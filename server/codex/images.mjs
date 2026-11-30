@@ -1,17 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { localFilePath } from '../../lib/platform.mjs';
 
-export function generatedImageSource(item) {
-  if (item.failure || item.status !== 'completed') return null;
-  if (item.savedPath) return localFilePath(item.savedPath);
-  if (item.fileId) return 'codex-file:' + item.fileId;
-  const result = item.result?.trim();
-  if (!result) return null;
-  return /^(?:data:image\/|https?:\/\/|file:\/\/)/i.test(result) || path.isAbsolute(localFilePath(result))
-    ? result : 'data:image/png;base64,' + result;
-}
 
 export async function readCodexImage(fileId, { readAuth = () => fs.readFile(path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'auth.json'), 'utf8'), request = fetch } = {}) {
   const { tokens } = JSON.parse(await readAuth());

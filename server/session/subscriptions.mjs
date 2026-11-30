@@ -3,6 +3,7 @@ import { watchChat } from '../agent/updates.mjs';
 import { nativeWindow, subscribeCatalog, cursorSource } from '../native-windows.mjs';
 import { visualCapture, visualWindows, isWayland } from '../visual/capture.mjs';
 import { terminalService } from '../terminal-service.mjs';
+import { bindConnectionDelivery } from './connection-view.mjs';
 
 export const subscriptionMethods = {
   stopChatUpdates() {
@@ -23,10 +24,14 @@ export const subscriptionMethods = {
     this.terminalSubscription = subscription;
     if (!this.visible || this.mode !== 'terminal') return;
     const generation = this.terminalGeneration;
-    const stop = await terminalService.subscribe(id, message => {
-      if (this.terminalGeneration === generation && this.visible && this.mode === 'terminal' && !this.disposed)
-        this.emit({ ...message, subscription });
-    });
+    const stop = await terminalService.subscribe(id, bindConnectionDelivery(message => {
+      if (this.terminalGeneration !== generation || !this.visible || this.mode !== 'terminal' || this.disposed) return;
+      this.emit({ ...message, subscription });
+      if (message.t === 'termClosed') {
+        this.terminalId = this.terminalSubscription = '';
+        this.stopTerminalUpdates();
+      }
+    }));
     if (this.terminalGeneration !== generation) stop();
     else this.terminalUpdatesStop = stop;
   },
@@ -147,7 +152,7 @@ export const subscriptionMethods = {
         const stopOwnerWatch = owner && source.subscribe(error => {
           if (error || !watchingView() || !this.visible || this.mode !== 'chat' || this.cdp !== cdp
               || this.threadId !== owner.threadId || !this.lastBusy) return;
-          source.invalidate();
+          if (!this.fusionRun) source.invalidate();
           this.connectionView.run(() => this.pollChat(true).catch(() => {}), connection);
         }, owner, 'fusion-control');
         this.chatUpdatesStop = () => { stopWindowWatch(); stopOwnerWatch?.(); };

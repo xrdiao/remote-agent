@@ -15,6 +15,12 @@ export function createMessageID() {
 export class OpenCodeClient {
   constructor(url = OPENCODE_URL) { this.url = url; }
 
+  async health(signal) {
+    const status = await this.request('/global/health', { signal });
+    if (status?.healthy !== true) throw new Error('OpenCode 原生接口未就绪或协议不匹配');
+    return status;
+  }
+
   async request(route, { directory, query = {}, method = 'GET', body, signal, response = false } = {}) {
     const url = new URL(this.url + route);
     if (directory != null) directory = localFilePath(directory);

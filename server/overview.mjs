@@ -1,4 +1,4 @@
-import { nativeTargets, nativeWindowAt, nativeSessionCatalog } from './native-windows.mjs';
+import { devinSource, nativeTargets, nativeWindowAt, nativeSessionCatalog } from './native-windows.mjs';
 import { windowName } from '../lib/notify.mjs';
 import { allFusionRuns, fusionSummary, FUSION_ACTIVE } from './fusion/state.mjs';
 import { readLibrary, sessionId, rememberSessionStatuses, storedSessionStatus } from '../lib/session-library.mjs';
@@ -43,11 +43,9 @@ function cursorWindowRank(roots, native, workspace, host) {
     && roots.some(root => (root.host || '') === host && samePath(root.root, workspace, !host)) ? 2 : 0;
 }
 
-// MCP accepts exact current window/thread bindings, unlike phone navigation
-// which may open a historical project's window. Read roots and directory from
-// each actual Cursor renderer; cached roots can survive a workspace switch.
-export async function mcpOverviewSnapshot(deviceId, app) {
-  if (app && app !== 'cursor') return overviewSnapshot(deviceId);
+// MCP accepts exact current window/thread bindings. Cached Cursor roots can
+// survive a workspace switch, so read the roots and directory per renderer.
+async function readMcpCursorWindows() {
   const cursorWindows = new Map();
   await Promise.all(nativeTargets().filter(win => win.app === 'cursor').map(async win => {
     const source = nativeWindowAt(win.ws);
@@ -64,7 +62,33 @@ export async function mcpOverviewSnapshot(deviceId, app) {
         cursorWindows.set(win.pageId || win.id, { roots, catalog, source });
     } catch { /* Unverified windows can only contribute dormant historical rows. */ }
   }));
-  return overviewSnapshot(deviceId, undefined, cursorWindows);
+  return cursorWindows;
+}
+
+export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, ownerProbes } = {}) {
+  const cursorWindows = !app || app === 'cursor' ? await readMcpCursorWindows() : null;
+  const snapshot = overviewSnapshot(deviceId, undefined, cursorWindows);
+  if (app && app !== 'codex' || !nativeTargets().some(win => win.app === 'codex')) return snapshot;
+
+  // Use the current desktop connection in MCP while keeping phone directory keys stable.
+  const backendRows = snapshot.sessions.filter(row => row.app === 'codex' && row.windowId === CODEX_BACKEND
+    && (!threadId || row.threadId === threadId) && !codexBackend.phoneControl(row.threadId)
+    && (!allowSession || allowSession(row)));
+  const owners = new Map();
+  await Promise.all(backendRows.map(async row => {
+    const probe = codexAdapter.backendOwner(row.threadId, false);
+    ownerProbes?.set(row.threadId, probe);
+    const owner = await probe.catch(() => null);
+    if (owner?.cwd && samePath(owner.cwd, row.workspace) && nativeTargets().some(target => target.app === 'codex'
+        && target.pageId === owner.pageId && target.ws === owner.chatWs)) owners.set(row.threadId, owner);
+  }));
+  if (!owners.size) return snapshot;
+  snapshot.sessions = snapshot.sessions.flatMap(row => {
+    const owner = row.app === 'codex' && !row.host && owners.get(row.threadId);
+    if (!owner) return [row];
+    return row.windowId === CODEX_BACKEND ? [{ ...row, windowId: owner.pageId, codexOwner: owner }] : [];
+  });
+  return snapshot;
 }
 
 export function overviewSnapshot(deviceId, selection, cursorWindows = null) {
@@ -138,9 +162,11 @@ export function overviewSnapshot(deviceId, selection, cursorWindows = null) {
       const preview = key !== sessionId(win.app, snap?.chat?.thread) || cachedPreview?.at >= source.updatedAt ? cachedPreview?.value : null;
       const value = {
         win: id, windowId, threadId: key, app: win.app, projectId: project, title: record?.title || s.title || '未命名会话',
-        busy: !!s.busy, waiting: s.waiting || '', waitingText: s.waitingText || '', last: preview?.available ? preview.last : s.last || '',
+        busy: !!s.busy, waiting: s.waitingKind === 'question' ? 'q:' : s.waiting || '',
+        waitingText: s.waitingText || '', last: preview?.available ? preview.last : s.last || '',
         run: s.run || null, statusKnown: s.statusKnown ?? (!!s.busy || !!s.waiting || !!s.run),
-        ...(win.app === 'codex' ? { nativeOwner: !!s.nativeOwner, observedAt: s.observedAt || source.updatedAt || 0 } : {}),
+        observedAt: s.observedAt || source.updatedAt || 0,
+        ...(win.app === 'codex' ? { nativeOwner: !!s.nativeOwner } : {}),
         startedAt: s.busy ? (s.run?.startedAt || (Number.isFinite(s.runAt) ? s.runAt : Number.isFinite(s.generation?.start) ? s.generation.start : 0)) : 0,
         tasks: s.tasks?.total > 0 ? { done: s.tasks.done, total: s.tasks.total, current: s.tasks.current || '' } : null,
         actions: s.actions || [], devin: !!s.devin, changed: s.changed || 0, acceptAll: !!s.acceptAll, changes: s.changes || null, lastUsed: Number.isFinite(s.lastUsed) ? s.lastUsed : 0,
@@ -168,18 +194,30 @@ export function overviewSnapshot(deviceId, selection, cursorWindows = null) {
   const api = !selection || selectedApp === 'opencode' ? openCode.overview(selectedThread) : { windows: [], sessions: [] };
   const records = !selection ? codexBackend.records.values() : selectedApp === 'codex' ? [codexBackend.records.get(selectedThread)].filter(Boolean) : [];
   const backendStates = new Map(codexBackend.states(selectedThread).map(row => [row.thread, row]));
+  const nativeCatalog = nativeSessionCatalog('codex');
+  const codexDirectory = nativeCatalog?.observedAt >= now - 15_000 && nativeTargets().some(win =>
+    win.app === 'codex' && nativeWindowAt(win.ws)?.cdp?.ws?.readyState === 1)
+    ? new Map(nativeCatalog.rows.map(row => [sessionId('codex', row.id), row])) : null;
   for (const row of records) {
     const record = readLibrary().codex?.[row.id];
     if (record?.archived || record?.deleted || excluded.sessions.has('codex:' + row.id) || !codexBackend.canAccess(row.id, deviceId)) continue;
     const workspace = localFilePath(row.cwd), key = projectId('codex', workspace, '', CODEX_BACKEND);
     const desktop = collected.get(JSON.stringify([key, row.id]))?.value;
     collected.delete(JSON.stringify([key, row.id]));
-    const state = codexCardState(desktop, backendStates.get(row.id), codexBackend.hasWriter(row.id));
-    const question = codexAdapter.backendQuestionState(row.id);
+    const backend = backendStates.get(row.id), writer = codexBackend.hasWriter(row.id);
+    let state = codexCardState(desktop, backend, writer);
+    const native = codexDirectory?.get(row.id);
+    if (!writer && !state?.statusKnown && !state?.busy && !state?.waiting && !state?.run
+        && ['active', 'idle'].includes(native?.nativeStatus) && !native.archived && !native.host && samePath(native.workspace, workspace))
+      state = { busy: native.running, waiting: native.waiting, statusKnown: true, observedAt: nativeCatalog.observedAt };
+    const question = writer ? {} : codexAdapter.backendQuestionState(row.id);
     const win = { projectId: key, win: 'codex', windowId: CODEX_BACKEND, app: 'codex', workspace, host: '', project: path.basename(workspace) };
     api.windows.push(win);
-    api.sessions.push({ ...win, threadId: row.id, title: row.title, busy: !!state?.busy, waiting: state?.waiting || question.waiting, waitingText: state?.waitingText || question.waitingText,
-      last: state?.last || '', run: state?.run || null, statusKnown: !!state?.statusKnown || !!question.waiting,
+    const waiting = state?.waitingKind === 'question' ? 'q:' : state?.waiting || question.waiting;
+    api.sessions.push({ ...win, threadId: row.id, title: row.title, busy: !!state?.busy, waiting, waitingText: state?.waitingText || question.waitingText,
+      last: state?.last || '', run: state?.run || null, observedAt: state?.observedAt || 0, statusKnown: !!state?.statusKnown || !!waiting,
+      statusUnloaded: !state?.statusKnown && !state?.busy && !waiting && !state?.run
+        && native?.nativeStatus !== 'systemError' && (!backend || backend.statusUnloaded === true),
       startedAt: state?.busy ? state.run?.startedAt || state.startedAt || state.generation?.start || 0 : 0,
       tasks: state?.tasks || null, actions: [], changed: 0, lastUsed: row.updatedAt * 1000 });
   }
@@ -199,7 +237,9 @@ export function overviewSnapshot(deviceId, selection, cursorWindows = null) {
   for (const row of api.sessions) {
     const record = readLibrary()[row.app]?.[row.threadId];
     sessions.push({ ...row, project: projects.get(row.projectId)?.project || row.project,
-      title: record?.title || row.title, favorite: record?.favorite === true, dormant: row.app === 'opencode' && !openCode.connected });
+      title: record?.title || row.title, favorite: record?.favorite === true,
+      lastMessageAt: Math.max(Number(record?.lastMessageAt) || 0, row.lastMessageAt || 0),
+      dormant: row.app === 'opencode' && !openCode.connected });
   }
   const present = new Set(sessions.map(s => s.app + ':' + s.threadId));
   for (const app of Object.keys(APP)) {
@@ -234,11 +274,14 @@ export function overviewSnapshot(deviceId, selection, cursorWindows = null) {
     }
   }
   rememberSessionStatuses(sessions);
-  for (const row of sessions) if (row.dormant || row.statusKnown === false || row.run?.status === 'unknown') {
-    const status = storedSessionStatus(row.app, row.threadId, row.host || '');
-    if (row.app === 'codex' && (status?.busy || status?.waiting || status?.run?.status === 'running')) continue;
-    if (status) Object.assign(row, { busy: status.busy, waiting: status.waiting, run: status.run,
-      statusKnown: true, cachedStatusAt: status.at, startedAt: status.run?.startedAt || 0 });
+  for (const row of sessions) {
+    const previous = storedSessionStatus(row.app, row.threadId, row.host || '');
+    // A persisted terminal is useful history, but a cached idle or active status does not
+    // prove what an unavailable native connection is doing now.
+    row.lastActivityAt = Math.max(...[row.lastMessageAt, row.run?.startedAt, previous?.lastActivityAt ?? previous?.run?.startedAt]
+      .filter(at => Number.isFinite(at) && at > 0 && at <= now), 0);
+    if (row.dormant && previous?.run && ['completed', 'stopped', 'error'].includes(previous.run.status))
+      Object.assign(row, { run: previous.run, cachedStatusAt: previous.at });
   }
   const fusion = selection ? [] : allFusionRuns()
     .filter(run => FUSION_ACTIVE.includes(run.status) || ['awaiting_user', 'blocked'].includes(run.status) || now - run.updated < FUSION_RECENT_MS)
@@ -288,7 +331,8 @@ export async function overviewPreview(deviceId, { win, windowId, threadId }) {
     const rows = openCode.messageRows(threadId);
     const turn = rows.findLastIndex(row => row.info.role === 'user' && [...row.parts.values()].some(part => part.type === 'text' && !part.synthetic && part.text?.trim()));
     const chat = openCode.chat(threadId, { rows: rows.slice(Math.max(0, turn)), tools: new Set() });
-    rememberSessionStatuses([{ app: 'opencode', threadId, busy: chat.busy, waiting: chat.waiting, run: null, statusKnown: openCode.connected }]);
+    rememberSessionStatuses([{ app: 'opencode', threadId, busy: chat.busy,
+      waiting: chat.waiting === 'question' ? 'q:' : chat.waiting, run: openCode.overviewRun(threadId, rows), statusKnown: openCode.connected }]);
     const text = chat.items.filter(row => ['human', 'assistant'].includes(row.k)).map(row => row.t).join('\n\n').slice(-600);
     return { win, windowId, threadId, available: true,
       last: (chat.items.findLast(row => row.k === 'assistant')?.t || '').slice(-600), text,
@@ -297,7 +341,10 @@ export async function overviewPreview(deviceId, { win, windowId, threadId }) {
         state: row.status === 'error' ? 'error' : row.status === 'completed' ? 'done' : 'run' })) };
   }
   if (session.dormant) return { win, windowId, threadId, available: false, last: '', text: '' };
-  const value = await nativeWindowAt(target.ws).preview(threadId, session);
+  const source = session.app === 'devin' && !session.host && session.workspace
+    ? await devinSource(threadId, windowId, { root: session.workspace }) : target && nativeWindowAt(target.ws);
+  if (!source) return { win, windowId, threadId, available: false, last: '', text: '' };
+  const value = await source.preview(threadId, session);
   return { win, windowId, threadId, available: value.available, last: value.last || '', text: value.text || '',
     model: value.model || '', effort: value.effort || '', tasks: value.tasks || null, tools: value.tools || [] };
 }

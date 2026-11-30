@@ -40,6 +40,12 @@ export async function executeRemotePeer({ project, jobId, model, prompt, access 
       throw new Error('远端模型不是当前原生已确认的默认模型，请先重新读取目标能力');
     if (previousJobId && !catalog.sessionReuse) throw new Error('目标 RA Peer 尚未支持原生 Worker 会话续接');
     const opened = await request('agent-open', { jobId, ...(previousJobId ? { previousJobId } : {}) });
+    if (opened.state === 'dispatch_capacity_full') {
+      const { inUse, limit } = opened.dispatchCapacity;
+      throw new Error(`目标电脑 OpenCode 自动派发容量已满（${inUse}/${limit}），有空位后再续接`);
+    }
+    if (opened.state === 'dispatch_queue_pending')
+      throw new Error('目标电脑的 OpenCode 有更早的等待任务，请在容量可用后续接');
     if (opened.state !== 'open' || !opened.threadId)
       throw new Error('远端创建结果未知：不能重新创建重复会话');
     if (previousJobId && opened.threadId !== expectedThreadId)

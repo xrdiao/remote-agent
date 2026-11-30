@@ -1,6 +1,7 @@
 package com.agentremote;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
@@ -9,24 +10,38 @@ import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import org.json.JSONObject;
+import java.util.Locale;
 
 public final class PhoneControlActivity extends Activity {
     private static final int SHARE_SCREEN = 57;
+    private static final int ARM_SCREEN = 58;
     static final String CONFIG = "phone_config";
     private PhoneProjectionService service;
     private String choosingFor;
+    private Long choosingDuration;
     private TextView status;
-    private Button setup, ready, own, accept, reject, stop;
+    private Button setup, ready, own, accept, reject, stop, resumeArmed;
+    private Switch armed;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable clock = new Runnable() {
+        @Override public void run() { renderStatus(); main.postDelayed(this, 1000); }
+    };
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        if (saved != null) choosingFor = saved.getString("choosingFor");
+        if (saved != null) {
+            choosingFor = saved.getString("choosingFor");
+            if (saved.containsKey("choosingDuration")) choosingDuration = saved.getLong("choosingDuration");
+        }
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
         int inset = Math.round(24 * getResources().getDisplayMetrics().density);
@@ -40,6 +55,17 @@ public final class PhoneControlActivity extends Activity {
         status.setTextSize(16);
         column.addView(status);
         setup = button(column, "前往无障碍设置", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        armed = new Switch(this);
+        armed.setText("允许远程控制");
+        armed.setFilterTouchesWhenObscured(true);
+        armed.setOnClickListener(view -> {
+            if (service == null) return;
+            if (service.armed()) service.finish("远控授权已关闭。");
+            else chooseDuration();
+            render();
+        });
+        column.addView(armed);
+        resumeArmed = button(column, "重新授权屏幕共享", () -> requestArmedShare(0));
         ready = button(column, "设为可被控", () -> {
             if (service != null) service.waitForController(getIntent().getStringExtra(CONFIG), false);
         });
@@ -72,6 +98,8 @@ public final class PhoneControlActivity extends Activity {
     }
 
     @Override protected void onResume() { super.onResume(); update(); }
+    @Override protected void onStart() { super.onStart(); main.post(clock); }
+    @Override protected void onStop() { main.removeCallbacks(clock); super.onStop(); }
 
     private void update() {
         if (service != null) service.resumeFromChat(getIntent().getStringExtra(CONFIG));
@@ -94,35 +122,80 @@ public final class PhoneControlActivity extends Activity {
         }
         boolean accessible = PhoneAccessibilityService.current() != null;
         boolean online = service != null && service.connected();
+        boolean isArmed = service != null && service.armed();
         boolean pending = service != null && service.request() != null && !service.accepted();
-        status.setText(!accessible && !online ? "启用 Remote Agent 无障碍操作后，电脑才可以点击、滚动和输入文字。" :
-                service != null ? service.status() : "正在准备手机远控…");
+        renderStatus();
         setup.setVisibility(accessible || service != null && service.accepted() ? View.GONE : View.VISIBLE);
-        ready.setVisibility(accessible && !online ? View.VISIBLE : View.GONE);
+        armed.setChecked(isArmed);
+        armed.setEnabled(service != null && (isArmed || !online && accessible && choosingDuration == null));
+        resumeArmed.setVisibility(isArmed && accessible && !service.accepted() ? View.VISIBLE : View.GONE);
+        resumeArmed.setEnabled(choosingDuration == null);
+        ready.setVisibility(accessible && !online && !isArmed ? View.VISIBLE : View.GONE);
         ready.setEnabled(service != null);
-        own.setVisibility(accessible && !pending && (service == null || !service.accepted()) ? View.VISIBLE : View.GONE);
+        own.setVisibility(accessible && !pending && !isArmed && (service == null || !service.accepted()) ? View.VISIBLE : View.GONE);
         own.setEnabled(service != null);
         accept.setVisibility(pending ? View.VISIBLE : View.GONE);
         accept.setText(service != null && service.resuming() ? "重新授权屏幕共享" : "允许看屏和操作");
         accept.setEnabled(choosingFor == null);
         reject.setVisibility(pending ? View.VISIBLE : View.GONE);
-        stop.setVisibility(online ? View.VISIBLE : View.GONE);
+        stop.setVisibility(online || isArmed ? View.VISIBLE : View.GONE);
+        stop.setText(isArmed ? "立即停止" : "停止远控");
+    }
+
+    private void renderStatus() {
+        if (service != null && service.armed()) {
+            long seconds = service.remainingSeconds();
+            status.setText(String.format(Locale.ROOT, "%s\n剩余 %02d:%02d:%02d", service.armedStatus(), seconds / 3600, seconds % 3600 / 60, seconds % 60));
+        } else if (PhoneAccessibilityService.current() == null && (service == null || !service.connected()))
+            status.setText("启用 Remote Agent 无障碍操作后，电脑才可以点击、滚动和输入文字。");
+        else status.setText(service == null ? "正在准备手机远控…" : service.status());
+    }
+
+    private void chooseDuration() {
+        if (!service.canArm()) return;
+        long[] durations = {PhoneProjectionService.ARM_HALF_HOUR_MS, PhoneProjectionService.ARM_TWO_HOURS_MS};
+        int[] selected = {1};
+        new AlertDialog.Builder(this).setTitle("远程控制有效期")
+                .setSingleChoiceItems(new String[]{"30 分钟", "2 小时"}, selected[0],
+                        (dialog, choice) -> selected[0] = choice)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("继续", (dialog, button) -> requestArmedShare(durations[selected[0]]))
+                .show();
+    }
+
+    private void requestArmedShare(long duration) {
+        if (service == null || choosingDuration != null || !service.canArm() ||
+                (duration == 0 ? !service.armed() || service.accepted() : service.connected())) return;
+        choosingDuration = duration;
+        requestCapture(ARM_SCREEN);
     }
 
     private void share() {
-        if (service == null || choosingFor != null || PhoneAccessibilityService.current() == null) return;
+        if (service == null || choosingFor != null || choosingDuration != null || PhoneAccessibilityService.current() == null) return;
         choosingFor = service.request();
         if (choosingFor == null) return;
+        requestCapture(SHARE_SCREEN);
+    }
+
+    private void requestCapture(int requestCode) {
         MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
         Intent capture = Build.VERSION.SDK_INT >= 34
                 ? manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
                 : manager.createScreenCaptureIntent();
-        startActivityForResult(capture, SHARE_SCREEN);
+        startActivityForResult(capture, requestCode);
         render();
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == ARM_SCREEN) {
+            Long duration = choosingDuration;
+            choosingDuration = null;
+            if (service != null && duration != null && result == RESULT_OK && data != null)
+                service.confirmArmed(getIntent().getStringExtra(CONFIG), duration, data);
+            render();
+            return;
+        }
         if (request != SHARE_SCREEN) return;
         String id = choosingFor;
         choosingFor = null;
@@ -136,6 +209,7 @@ public final class PhoneControlActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putString("choosingFor", choosingFor);
+        if (choosingDuration != null) state.putLong("choosingDuration", choosingDuration);
     }
 
     @Override protected void onDestroy() {

@@ -305,19 +305,63 @@
     return choices;
   };
   const devinSelectedModel = p => devinConfigs(p).find(c => p.selectedModels?.includes(c.modelUid));
-  const devinPricing = (config = devinSelectedModel(devinPickerProps())) => {
+  const devinPricing = (config = devinSelectedModel(devinPickerProps()), picker = devinPickerProps()) => {
     if (!config) return null;
-    const tag = devinPickerProps()?.getCostTag?.(config);
+    const tag = picker?.getCostTag?.(config);
     const costs = (config.costs || []).map(({ label, value, denominator, info, unit, fuzzy }) => ({ label, value, denominator, info, unit, fuzzy }));
     if (!costs.length && !tag?.label) return null;
     return { costs, tag: tag?.label || '', tooltip: typeof tag?.tooltip === 'string' ? tag.tooltip : '',
       ...(config.modelCost?.type === 'credit' && /^[\d.]+x\s*$/.test(tag?.label || '') ? { creditMultiplier: config.modelCost.multiplier } : {}) };
   };
-  const devinVariants = (part, includePricing = false) => {
-    const p = devinPickerProps(), current = devinSelectedModel(p);
+  const devinVariants = (part, includePricing = false, p = devinPickerProps()) => {
+    const current = devinSelectedModel(p);
     if (!current) return [];
     const key = part === 'lead' ? 'Lead' : part === 'sidekick' ? 'Sidekick' : part === 'fast' ? 'Fast Mode' : current.familyMetadata?.['Reasoning Effort'] ? 'Reasoning Effort' : 'Effort';
-    return devinConfigs(p).filter(c => !c.disabled && c.familyUid === current.familyUid && c.familyMetadata?.[key] && Object.entries(current.familyMetadata || {}).every(([k, v]) => k === key || (c.familyMetadata?.[k]?.name === v.name && c.familyMetadata?.[k]?.order === v.order))).map(c => ({ config: c, label: c.familyMetadata[key].name, checked: c.modelUid === current.modelUid, order: c.familyMetadata[key].order, ...(includePricing ? { pricing: devinPricing(c) } : {}) }));
+    return devinConfigs(p).filter(c => !c.disabled && c.familyUid === current.familyUid && c.familyMetadata?.[key] && Object.entries(current.familyMetadata || {}).every(([k, v]) => k === key || (c.familyMetadata?.[k]?.name === v.name && c.familyMetadata?.[k]?.order === v.order))).map(c => ({ config: c, label: c.familyMetadata[key].name, checked: c.modelUid === current.modelUid, order: c.familyMetadata[key].order, ...(includePricing ? { pricing: devinPricing(c, p) } : {}) }));
+  };
+  const cursorEffortRows = picker => {
+    if (!picker) return [];
+    const selected = (picker.selections || picker.initialSelections || [])[0];
+    const model = picker.models.find(row => row.name === selected?.modelId || row.id === selected?.modelId);
+    const definition = model?.parameterDefinitions?.find(row => row.id === 'reasoning_effort');
+    const value = selected?.parameters?.find(row => row.id === 'reasoning_effort')?.value;
+    return (definition?.parameterType?.enumParameter?.values || []).filter(row => row.displayName)
+      .map(row => ({ label: row.displayName, checked: row.value === value }));
+  };
+  const nativeSettingMenu = (app, id, kind) => {
+    if (app === 'cursor') {
+      const catalog = cursorPickerProps(true), handle = cursorSessionServices()?.data.getHandleIfLoaded(id);
+      const selected = handle?.data?.composerId === id ? handle.data.modelConfig?.selectedModels : null;
+      if (!catalog || selected?.length !== 1) return null;
+      const model = catalog.models.find(row => row.name === selected[0].modelId || row.id === selected[0].modelId);
+      if (!model) return null;
+      const picker = { ...catalog, selections: [{ ...selected[0], modelId: model.name }] };
+      const fast = model.parameterDefinitions?.some(row => row.id === 'fast')
+        ? { on: selected[0].parameters?.some(row => row.id === 'fast' && row.value === 'true') || false } : null;
+      return { model: model.clientDisplayName || model.inputboxShortModelName || model.name, fast,
+        items: kind === 'model' ? cursorModelRows(picker) : cursorEffortRows(picker) };
+    }
+
+    const session = devinSessionRecord(id), config = session?.configOptions?.find(row => row.category === 'model');
+    const models = devinAcpModelItems(id), provider = devinSessionRecord(activeThread())?.providerId;
+    const catalog = provider && provider === session?.providerId ? devinPickerProps(true) : null;
+    const selected = models?.find(row => row.id === config?.currentValue);
+    if (!selected) return null;
+    // The workspace picker supplies metadata only. ACP owns the selected variant.
+    const picker = { ...catalog, selectedModels: [selected.id] };
+    const native = new Map(devinConfigs(picker).map(row => [row.modelUid, row]));
+    const fastRows = devinVariants('fast', false, picker);
+    const fast = fastRows.length > 1 ? { on: fastRows.find(row => row.checked)?.order === 1 } : null;
+    const items = kind === 'model'
+      ? models.map(row => {
+        const option = native.get(row.id), pricing = catalog && option && devinPricing(option, catalog);
+        return { id: row.id, label: row.label, checked: row.id === selected.id,
+          ...(option?.disabled ? { disabled: true } : {}), ...(pricing ? { pricing } : {}) };
+      })
+      : devinVariants('effort', true, picker).sort((a, b) => a.order - b.order)
+        .map(({ label, checked, pricing }) => ({ label, checked, ...(pricing ? { pricing } : {}) }));
+    if (kind === 'effort' && !items.some(row => row.checked)) return null;
+    return { model: selected.label, fast, items };
   };
   const effortItems = (includePricing = false, includeHidden = false) => {
     const codex = codexPickerProps();
@@ -334,14 +378,8 @@
     const p = powerProps();
     if (p) return p.powerSelections.filter(x => !x.isLocked).map(x => ({ label: x.reasoningEffort, checked: x.reasoningEffort === p.selectedPowerSelection?.reasoningEffort }));
     const cp = devinSurface() ? null : cursorPickerProps();
-    if (cp) {
-      const sel = (cp.selections || cp.initialSelections || [])[0];
-      const model = cp.models.find(m => m.name === sel?.modelId || m.id === sel?.modelId);
-      const def = model?.parameterDefinitions?.find(d => d.id === 'reasoning_effort');
-      const cur = sel?.parameters?.find(x => x.id === 'reasoning_effort')?.value;
-      const vals = def?.parameterType?.enumParameter?.values;
-      if (vals?.length) return vals.filter(v => v.displayName).map(v => ({ label: v.displayName, checked: v.value === cur }));
-    }
+    const cursorRows = cursorEffortRows(cp);
+    if (cursorRows.length) return cursorRows;
     return devinVariants('effort', includePricing).sort((a, b) => a.order - b.order).map(({ label, checked, pricing }) => ({ label, checked, ...(pricing ? { pricing } : {}) }));
   };
   const effortName = () => remoteContext?.app === 'devin' || devinSurface() && activeThread() ? null : effortItems().find(x => x.checked)?.label || (doc.querySelector('.vscode-model-picker__trigger') ? /\b(Low|Medium|High|Max|Extra High|Ultra)(?: Fast)?$/i.exec(normLabel(modelButton()?.innerText))?.[1] || 'Effort' : null);

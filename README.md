@@ -243,14 +243,15 @@ RA 能操作当前电脑用户的真实文件与终端。只配对可信入口�
 
 源码目录：`server/` 中继、应用适配与 Fusion；`app/` 手机网页；`lib/` 认证、文件、通知等公共能力；`cli/` 设置与配对工具；`ubuntu_start/`、`window_start/` 平台快捷入口；`android/`、`ios/` 原生壳；`push-service/` iOS 推送转发服务。
 
-开发检查分两层：
+日常静态检查和配对浏览器验收使用各自入口。
 
 ```bash
-npm run check        # 日常维护：语法、消息协议、注入脚本导出快照核对及快速行为测试
-npm run check:full   # 提交、推送或发版前：在日常检查基础上加跑规格测试套件
+npm run check                       # 静态检查
+RA_CHECK_JOBS=4 npm run check       # 按宿主资源调整语法检查并发
+npm run qa:browser -- --list         # 查看配对浏览器场景
 ```
 
-修改规则、受影响功能的真机验收与原生构建发布约定见 [AGENTS.md](AGENTS.md)。
+独立开发和验收工作默认并行。执行模型分配文件、构建输出、配对入口和测试会话。已就绪的静态检查随修改执行，配对浏览器在对应构建冻结后验收。修改、验收和发布流程见 [AGENTS.md](AGENTS.md) 与 [浏览器验收指南](scripts/browser-tests/README.md)。
 
 ## 许可与致谢
 

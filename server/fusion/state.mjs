@@ -1,3 +1,4 @@
+import { dispatchQueueChanged, registerDispatchActivity } from '../agent/dispatch-capacity.mjs';
 import { assertNativeSessionUnclaimedByTask } from '../session/task-ownership.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,6 +8,7 @@ import { workspaces } from '../../lib/files.mjs';
 import { computerId } from '../../lib/auth.mjs';
 import { normPath, pathKey, findBin, localFilePath } from '../../lib/platform.mjs';
 import { FusionStore } from './store.mjs';
+import { CODEX_BACKEND } from '../codex/state.mjs';
 
 export const FUSION_ACTIVE = ['running', 'waiting', 'recovering', 'stopping'];
 export const NATIVE_UNSETTLED = ['preparing', 'submitting', 'running', 'unknown', 'stopping'];
@@ -143,12 +145,18 @@ export class FusionState {
         assertNativeSessionUnclaimedByTask(binding);
     }
     const value = structuredClone(next);
+    const previousActivity = this === fusionState ? localDispatchActivity(record.value) : [];
     this.#write(value, current);
     record.value = freeze(value);
     owner.current = current;
     if (next.removedAt) for (const selection of Object.values(this.#owners))
       if (selection.current === run.id) selection.current = '';
     this.notify(run);
+    if (previousActivity.length) {
+      const active = new Set(localDispatchActivity(value).map(row => row.id));
+      for (const app of new Set(previousActivity.filter(row => !active.has(row.id)).map(row => row.app)))
+        dispatchQueueChanged(app);
+    }
     return result;
   }
   notify(run) {
@@ -167,6 +175,44 @@ export const assertFusionReady = () => fusionState.assertReady();
 export const allFusionRuns = options => fusionState.all(options);
 export const commitFusion = (run, edit) => stateOfFusionRun(run).commit(run, edit);
 
+function localDispatchActivity(run) {
+  if (run.removedAt) return [];
+  const pending = run.agents.flatMap(agent => (agent.creations || [])
+    .filter(creation => ['creating', 'unknown'].includes(creation.status))
+    .map(creation => ({ creation, agent })));
+  const identity = { owner: run.deviceId, runId: run.id, updatedAt: run.updated };
+  const active = run.attempts.flatMap(attempt => {
+    if (attempt.endedAt || !NATIVE_UNSETTLED.includes(attempt.status)) return [];
+    const binding = run.bindings.find(row => row.id === attempt.bindingId);
+    if (attempt.kind === 'main') return binding?.app === 'codex' && binding.windowId === CODEX_BACKEND
+      ? [{ ...identity, id: attempt.id, app: binding.app, threadId: binding.threadId,
+        project: binding.project.root, status: attempt.status, bindingId: binding.id, reason: attempt.error }]
+      : [];
+    if (attempt.kind !== 'task') return [];
+    const task = run.tasks.find(row => row.id === attempt.taskId);
+    const work = run.works.find(row => row.id === attempt.workId);
+    if (!task || task.executor === 'main' || !work || binding?.remote || work.project.host?.startsWith('ra-peer:')) return [];
+    return [{ ...identity, id: attempt.id, app: attempt.app, threadId: binding?.threadId,
+      project: work.project.root, taskId: task.id, status: attempt.status,
+      reason: attempt.error || attempt.reason, bindingId: binding?.id }];
+  });
+  const byId = new Map(active.map(row => [row.id, row]));
+  for (const { creation, agent } of pending) {
+    const attempt = byId.get(creation.attemptId);
+    if (attempt) {
+      attempt.threadId ||= creation.nativeThreadId;
+      attempt.creationId = creation.id;
+      attempt.creationStatus = creation.status;
+    } else byId.set(creation.id, { ...identity, id: creation.id, app: creation.app, threadId: creation.nativeThreadId,
+      project: run.project.id === creation.projectId ? run.project.root
+        : run.works.find(work => work.project.id === creation.projectId)?.project.root,
+      projectId: creation.projectId, attemptId: creation.attemptId, workerId: agent.id,
+      status: creation.status, reason: creation.error || creation.reason });
+  }
+  return [...byId.values()];
+}
+registerDispatchActivity('fusion', () => allFusionRuns().flatMap(localDispatchActivity));
+
 export function newFusionRun(deviceId, project, main, tier = 'balanced') {
   const now = Date.now();
   return { id: crypto.randomUUID(), computer: computerId(), deviceId, created: now, updated: now, revision: 0,
@@ -177,7 +223,8 @@ export function newFusionRun(deviceId, project, main, tier = 'balanced') {
 }
 export function rememberFusionMainWindow(controller, selection, roots) {
   const binding = controller.bindings.find(row => row.id === controller.main.bindingId);
-  if (!binding || binding.app !== selection.app || binding.threadId !== selection.threadId
+  if (!binding || binding.app === 'codex' && binding.windowId === CODEX_BACKEND
+      || binding.app !== selection.app || binding.threadId !== selection.threadId
       || !roots.some(root => fusionProject(root.root, root.host || '')?.id === binding.project.id)) return;
   if (binding.windowId === selection.windowId && controller.main.windowId === selection.windowId) return;
   commitFusion(controller, next => {
@@ -265,15 +312,14 @@ export function fusionBindingInUse(app, thread) {
   return allFusionRuns().some(controller => controller.bindings.some(binding => binding.role !== 'main' && binding.app === app && binding.threadId === thread
     && controller.attempts.some(attempt => attempt.bindingId === binding.id && NATIVE_UNSETTLED.includes(attempt.status))));
 }
-export function fusionSessionReserved({ app, threadId, project }) {
+export function fusionSessionReserved({ app, threadId }) {
   assertFusionReady();
   if ([...fusionState.failures.values()].some(failure => failure.stage === 'load')) throw Error('task_occupancy_unavailable');
   return allFusionRuns().some(run => run.bindings.some(binding =>
     binding.app === app && !binding.host && binding.threadId === threadId)
     || [run.main, ...run.agents].some(owner => owner.creations?.some(creation =>
       creation.app === app && !['bound', 'rejected'].includes(creation.status)
-      && (creation.nativeThreadId === threadId || creation.requestedThreadId === threadId
-        || !creation.nativeThreadId && creation.projectId === project.id))));
+      && (creation.nativeThreadId === threadId || creation.requestedThreadId === threadId))));
 }
 export function fusionWindowInUse(window) {
   const target = String(window.id).replace(/^(cursor|devin|codex):/, '');

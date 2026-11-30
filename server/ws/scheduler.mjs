@@ -7,7 +7,7 @@ import { SendLifecycle } from './send-lifecycle.mjs';
 
 const questions = new Set(['question', 'codexRequest', 'opencodeQuestion']);
 const sameWindow = (session, msg) => !msg.sel || msg.sel.split('|', 2).join('|') === session.selectionKey().split('|', 2).join('|');
-const pureNavigation = msg => msg.newSession !== true && msg.create !== true
+const pureNavigation = msg => msg.t !== 'newProject' && msg.newSession !== true && msg.create !== true
   && !(msg.t === 'openAgent' && /^(?:new:|project-new:)/.test(msg.id || ''));
 const switched = () => new Error('窗口已切换');
 const disconnected = () => new Error('连接已断开，操作未执行');

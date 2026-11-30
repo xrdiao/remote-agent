@@ -57,16 +57,16 @@
     if (k === 'human') {
       item.t = canonical?.k === k ? canonical.t : aria === 'User message' ? (readable ? devinUserText(readable) : '') : (readable.innerText || readable.textContent || '').trim();
       const images = messageImages(el);
-      if (images.length) item.images = images;
+      if (images.length) { item.images = images; item.imageSources = messageImages(el, true); }
     }
     else if (k === 'assistant') {
       const devinRoot = aria === 'Devin message' ? el.querySelector('.prose-main') : null;
       const md = [...el.querySelectorAll('.markdown-root, .ui-markdown, .rendered-markdown, .anysphere-markdown-container-root')].find(n => !n.closest(THINKING_ROOT));
       const body = devinRoot || md || withoutThinking(el);
       item.t = canonical?.k === k ? canonical.t : (body.innerText || body.textContent || '').trim();
-      item.h = devinRoot ? devinRich(devinRoot) : md ? clean(md) : esc((withoutThinking(el).innerText || '').trim()).replace(/\n/g, '<br>');
+      item.h = devinRoot ? devinRich(devinRoot) : md ? clean(md, false, true) : esc((withoutThinking(el).innerText || '').trim()).replace(/\n/g, '<br>');
       const images = messageImages(body);
-      if (images.length) item.images = images;
+      if (images.length) { item.images = images; item.imageSources = messageImages(body, true); }
     }
     else item.t = summary(withoutThinking(el));
     if (k === 'tool') {

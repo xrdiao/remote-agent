@@ -17,7 +17,7 @@
   "request_retries": 0,
   "concurrency": 1,
   "scoring_workers": 1,
-  "sandbox_memory_bytes": 2147483648,
+  "sandbox_memory_bytes": 4294967296,
   "sandbox_tasks_max": 64,
   "sandbox_swap_bytes": 0,
   "scoring_process_timeout_s": 300,

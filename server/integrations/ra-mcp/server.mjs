@@ -1,11 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { DATA_DIR } from '../../../lib/auth.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
 import { createMcpAuthorization } from './authorization.mjs';
 import { compactDefinitions, dispatchCompact, hasControl } from './compact.mjs';
+import { createMcpEvents } from './events.mjs';
+import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
 
 const HEADERS = {'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer'};
 
@@ -15,7 +19,8 @@ const TRACE_ROUTES = new Set(['/mcp','/oauth/register','/oauth/authorize','/oaut
   '/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp',
   '/.well-known/oauth-authorization-server','/.well-known/openid-configuration']);
 const TRACE_METHODS = new Set(['initialize','notifications/initialized','tools/list','tools/call','ping',
-  'resources/list','prompts/list','resources/templates/list']);
+  'resources/list','prompts/list','resources/templates/list','events/list','events/subscribe','events/unsubscribe',
+  'events/status','events/pull','events/ack']);
 const TRACE_VERSIONS = new Set(['2025-11-25','2025-06-18','2025-03-26','2024-11-05','2024-10-07']);
 const TRACE_ERRORS = new Set([-32700,-32600,-32601,-32602,-32603,-32000,-32001,-32002]);
 const versionKind = v => TRACE_VERSIONS.has(v)?v:v?'other':'missing';
@@ -58,11 +63,118 @@ function connectionDiagnostics() {
     return t;
   };
 }
-function observeTransport(transport,t) {
-  if(!t)return;
+const WORK_MARKER = path.join(DATA_DIR, 'ra-mcp-work-events-trace');
+const WORK_WINDOW_MS = 5 * 60_000;
+const WORK_STAGES = new Set([
+  'http_received', 'http_finished', 'http_closed', 'rpc_received', 'rpc_id_ambiguous', 'rpc_response',
+  'verification_started', 'verification_failed', 'verification_passed', 'proof_reused',
+  'authorization_lost', 'persistence_failed', 'persisted', 'lookup_started', 'dns_result', 'address_rejected', 'proxy_dns_failed',
+  'egress_selected', 'egress_preconnect_failed',
+  'post_started', 'callback_tcp_connected', 'callback_proxy_connect', 'callback_tls_connected', 'callback_http', 'callback_response_end',
+  'response_aborted', 'response_too_large', 'callback_deadline', 'callback_timeout', 'callback_aborted',
+  'callback_tls_error', 'callback_connection_error', 'challenge_mismatch', 'challenge_matched',
+]);
+const CALLBACK_STAGES = new Set(['dns', 'tcp', 'tls', 'proxy_connect', 'target_tls', 'headers', 'body', 'complete']);
+const DNS_SOURCES = new Set(['literal', 'system', 'proxy_doh']);
+const EGRESS_FIELDS = {
+  egress_source: new Set(['explicit', 'environment', 'desktop', 'direct']),
+  egress_policy: new Set(['explicit_direct', 'explicit_route', 'webhook_bypass', 'environment_bypass',
+    'desktop_after_wildcard', 'automatic']),
+  egress_selection: new Set(['reference', 'cached', 'pinned']),
+  egress_fallback: new Set(['proxy_dns_probe_failed', 'proxy_unavailable']),
+};
+
+function workEventsDiagnostics() {
+  if (typeof process.getuid !== 'function') return { begin: () => null, close() {} };
+  const uid = process.getuid();
+  let observed, window;
+  const refresh = () => {
+    let stat;
+    try { stat = fs.lstatSync(WORK_MARKER, { throwIfNoEntry: false }); } catch { /* Disable on unreadable marker. */ }
+    if (!stat?.isFile() || stat.uid !== uid || stat.nlink !== 1 || stat.size !== 0 || (stat.mode & 0o7777) !== 0o600) {
+      window = undefined;
+      return;
+    }
+    const key = `${stat.dev}:${stat.ino}:${stat.mtimeMs}`;
+    if (key === observed) return;
+    observed = key;
+    const now = Date.now(), until = stat.mtimeMs + WORK_WINDOW_MS;
+    window = stat.mtimeMs <= now && now < until
+      ? { until, deadline: performance.now() + (until - now), remaining: 180 } : undefined;
+  };
+  refresh();
+  const poll = setInterval(refresh, 1000).unref();
+
+  const begin = (req, res) => {
+    const current = window;
+    if (!current || req.method !== 'POST') return;
+    const activeAt = time => window === current && current.remaining > 0
+      && time < current.until && performance.now() < current.deadline;
+    if (!activeAt(Date.now())) return;
+    const correlationId = randomUUID();
+    const log = (id, method, challengeStage, httpResult, rpcResult, details) => {
+      const now = Date.now();
+      if (!activeAt(now) || !WORK_STAGES.has(challengeStage)) return;
+      current.remaining--;
+      const row = { at: new Date(now).toISOString(), method,
+        http_result: Number.isInteger(httpResult) && httpResult >= 100 && httpResult <= 599 ? httpResult : null,
+        rpc_result: rpcResult === 'ok' || Number.isInteger(rpcResult) ? rpcResult : null,
+        challenge_stage: challengeStage, correlation_id: id };
+      if (details) {
+        if (details.family === 4 || details.family === 6) row.family = details.family;
+        for (const key of ['ipv4_count', 'ipv6_count', 'elapsed_ms'])
+          if (Number.isSafeInteger(details[key]) && details[key] >= 0) row[key] = details[key];
+        if (CALLBACK_STAGES.has(details.transport_stage)) row.transport_stage = details.transport_stage;
+        if (DNS_SOURCES.has(details.dns_source)) row.dns_source = details.dns_source;
+        if (challengeStage === 'egress_selected' || challengeStage === 'egress_preconnect_failed') {
+          for (const [key, allowed] of Object.entries(EGRESS_FIELDS))
+            if (allowed.has(details[key])) row[key] = details[key];
+        }
+      }
+      try {
+        console.log('[ra-mcp-work-events-trace] ' + JSON.stringify(row));
+      } catch { /* Diagnostic output must not affect the request. */ }
+    };
+    const http = (stage, status) => log(correlationId, 'POST', stage, status);
+    const finalize = stage => http(stage, res.headersSent ? res.statusCode : null);
+    http('http_received');
+    res.once('finish', () => finalize('http_finished'));
+    res.once('close', () => { if (!res.writableFinished) finalize('http_closed'); });
+
+    // SDK request IDs are used only inside this HTTP request, including for mixed batches.
+    const traces = new Map();
+    let sequence = 0;
+    return {
+      receive(message) {
+        if (!activeAt(Date.now()) || !('method' in message && 'id' in message)) return;
+        let note;
+        if (message.method === 'events/subscribe') {
+          const id = `${correlationId}.${++sequence}`;
+          note = (stage, status, result, details) => log(id, 'events/subscribe', stage, status, result, details);
+          note('rpc_received');
+        }
+        if (traces.has(message.id)) {
+          traces.get(message.id)?.('rpc_id_ambiguous');
+          note?.('rpc_id_ambiguous');
+          note = undefined;
+        }
+        traces.set(message.id, note);
+      },
+      respond(message) {
+        if ('result' in message || 'error' in message)
+          traces.get(message.id)?.('rpc_response', null, message.error?.code ?? 'ok');
+      },
+      forRequest: id => traces.get(id),
+    };
+  };
+  return { begin, close() { clearInterval(poll); window = undefined; } };
+}
+function observeTransport(transport,t,workTrace) {
+  if(!t&&!workTrace)return;
   const incoming=transport.onmessage;
   transport.onmessage=(message,extra)=>{
-    try{
+    workTrace?.receive(message);
+    if(t)try{
       const m=message?.method;
       if(t.rpc.length<8&&typeof m==='string'){
         const item={method:TRACE_METHODS.has(m)?m:'other'};
@@ -74,7 +186,8 @@ function observeTransport(transport,t) {
   };
   const send=transport.send.bind(transport);
   transport.send=(message,options)=>{
-    try{
+    workTrace?.respond(message);
+    if(t)try{
       if(message?.error&&t.rpcErrors.length<8)t.rpcErrors.push(TRACE_ERRORS.has(message.error.code)?message.error.code:'other');
       if(message?.result?.isError===true)t.toolError=true;
       if(Array.isArray(message?.result?.tools))t.toolCount=message.result.tools.length;
@@ -82,14 +195,23 @@ function observeTransport(transport,t) {
     return send(message,options);
   };
 }
-export function createRemoteMcpServer(publicUrl) {
-  const auth=createMcpAuthorization(publicUrl), beginTrace=connectionDiagnostics();
+function startEvents(auth) {
+  if (typeof auth.canSubscribe !== 'function') return null;
+  try { return createMcpEvents({ auth }); }
+  catch { console.error('[ra-events] subscription store unavailable'); return null; }
+}
+export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization(publicUrl),
+  definitions = compactDefinitions, dispatch = dispatchCompact, diagnostics = true,
+  events = startEvents(auth) } = {}) {
+  const beginTrace=diagnostics ? connectionDiagnostics() : () => null;
+  const workDiagnostics=workEventsDiagnostics();
   async function handle(req,res,url) {
     const trace=beginTrace(req,res,url);
     // QA trace only: method/path/status; never log tokens, cookies, OAuth codes, or query strings.
-    if (process.env.RA_MCP_TRACE === '1') res.once('finish', () =>
+    if (diagnostics && process.env.RA_MCP_TRACE === '1') res.once('finish', () =>
       console.log('[ra-mcp-qa]', req.method, url.pathname, res.statusCode));
     if(url.pathname!=='/mcp')return auth.handle(req,res,url,trace);
+    const workTrace=workDiagnostics.begin(req,res);
     if(req.headers.host!==new URL(publicUrl).host){
       res.writeHead(421,HEADERS).end('invalid_host');return;
     }
@@ -105,14 +227,9 @@ export function createRemoteMcpServer(publicUrl) {
     // Preserve anonymous POST tool discovery, but challenge unauthenticated GET SSE connections.
     if (!access && req.method === 'GET') return auth.challenge(res);
     const sdk=new Server({name:'remote-agent',version:'0.3.0'},
-      {capabilities:{tools:{}},instructions:[
-        'Use ra_read for discovery and status, and ra_control for an authorized action.',
-        'Discover exact parameters with ra_read describe. Existing safe idle sessions are reused by default.',
-        'Use stable operation_id or client_request_id for retry. Never resend UNKNOWN under a new ID.',
-        'Keep native permission and question requests pending until explicitly authorized.'
-      ].join(' ')});
+      {capabilities:{tools:{},...(events ? {events:{}} : {})},instructions:RA_MCP_GUIDANCE});
     const canWrite=hasControl(access?.scope);
-    sdk.setRequestHandler(ListToolsRequestSchema,async()=>({tools:compactDefinitions.filter(tool=>
+    sdk.setRequestHandler(ListToolsRequestSchema,async()=>({tools:definitions.filter(tool=>
       !access||canWrite||tool.annotations.readOnlyHint)}));
     const oauthRequired=(scope,error='invalid_token')=>({
       content:[{type:'text',text:'Connect and approve this Remote Agent device to use this tool.'}],
@@ -124,23 +241,30 @@ export function createRemoteMcpServer(publicUrl) {
     });
     const cancellation = new AbortController();
     res.once('close', () => cancellation.abort());
+    const authorized = () => {
+      if (!access || cancellation.signal.aborted) return false;
+      const current = auth.token(req);
+      return current?.device.id === access.device.id && current.client === access.client && current.scope === access.scope;
+    };
+    if (events) for (const method of ['events/list','events/subscribe','events/unsubscribe','events/status','events/pull','events/ack']) {
+      sdk.setRequestHandler(z.object({ method: z.literal(method), params: z.unknown().optional() }),
+        (message, context) => events.handle(method, message.params, access, () => authorized() && !context.signal.aborted,
+          workTrace?.forRequest(context.requestId)));
+    }
     sdk.setRequestHandler(CallToolRequestSchema,async (message, context)=>{
       const {name,arguments:args={}}=message.params;
       const required=name==='ra_read'?'ra:read':'ra:control';
       if(!access)return oauthRequired(required);
       if(name==='ra_control'&&!canWrite)return oauthRequired(required,'insufficient_scope');
-      return dispatchCompact(access,name,args,{
+      return dispatch(access,name,args,{
         signal: AbortSignal.any([cancellation.signal, context.signal]),
-        authorized: () => {
-          const current = auth.token(req);
-          return current?.device.id === access.device.id && current.client === access.client && current.scope === access.scope;
-        },
+        authorized,
       });
     });
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
     try {
       await sdk.connect(transport);
-      observeTransport(transport,trace);
+      observeTransport(transport,trace,workTrace);
       await transport.handleRequest(req,res);
     }catch(error){
       if(trace)trace.transportError=true;
@@ -150,5 +274,5 @@ export function createRemoteMcpServer(publicUrl) {
       else res.once('close',()=>sdk.close().catch(()=>{}));
     }
   }
-  return {handle,auth};
+  return {handle,auth,manualWakeup:events?.manualWakeup,close() { workDiagnostics.close(); events?.close(); }};
 }

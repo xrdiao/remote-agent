@@ -13,7 +13,7 @@ const tool = (name, description, inputSchema = schema(), readOnlyHint = true) =>
 export const phoneTools = [
   tool('phone_observe', 'Read the current Android accessibility snapshot: visible text, element hierarchy, window information, numbered controls and screen geometry. Call this again after an uncertain action, then decide the next step from the current state. Supply since only if you already have that tree revision.', schema({ since: integer })),
   tool('phone_apps', 'List apps that can be launched on this authorized Android phone.'),
-  tool('phone_act', 'Execute up to 12 steps in order and return the resulting snapshot. Select a control by one or more exact matching fields, or use its id AND revision. When changing screens use expect (app, visible text substring, target, or changed). A failed action or expectation stops the batch. Tap and swipe take normalized coordinates and the screen revision from phone_screenshot.',
+  tool('phone_act', 'Execute up to 12 steps in order and return the resulting snapshot. Select a control by exact matching fields, or use its id AND revision. A failed action or expectation stops the batch. Armed mode uses exact nodes for clicks, input and scrolling. Only start payments, transfers, password changes or other high-risk submissions on an explicit user task instruction.',
     schema({ steps: { type: 'array', items: step, minItems: 1, maxItems: 12 } }, ['steps']), false),
   tool('phone_read_list', 'Read the visible text in a scrollable list across up to five pages, deduplicated. Select the list with an exact label or resource selector when the page has multiple lists. The tool scrolls the phone and stops if the active window changes.',
     schema({ target, pages: { type: 'integer', minimum: 1, maximum: 5 } }), false),
@@ -46,6 +46,45 @@ function validateStep(value) {
     if (!Number.isSafeInteger(value.screen) || value.screen <= 0 || !points.every(key => isPoint(value[key])))
       throw Error('Gesture requires the screen revision and normalized points');
   }
+}
+
+const fieldsForStep = action => action === 'launch' ? ['app'] : supported.has(action) ? ['target', ...(action === 'text' ? ['text'] : [])]
+  : global.has(action) ? [] : ['screen', 'x', 'y', ...(action === 'swipe' ? ['endX', 'endY'] : [])];
+const boundedText = (minLength, maxLength) => ({ type: 'string', minLength, maxLength, pattern: '^[^\\u0000]*$' });
+const safeInteger = minimum => ({ type: 'integer', minimum, maximum: Number.MAX_SAFE_INTEGER });
+const selectors = Object.fromEntries(fields.map(key => [key, boundedText(1, 160)]));
+const listTarget = { ...schema(selectors), minProperties: 1 };
+const mcpTarget = { oneOf: [listTarget, schema({ ...selectors, id: safeInteger(0), revision: safeInteger(1) }, ['id', 'revision'])] };
+const mcpApp = { type: 'string', maxLength: 160, pattern: '^[a-zA-Z][\\w]*(?:\\.[a-zA-Z][\\w]*)+$' };
+const mcpExpect = { ...schema({ app: mcpApp, target: mcpTarget, text: boundedText(1, 160), changed: { const: true } }), minProperties: 1 };
+const mcpStepFields = { app: mcpApp, target: mcpTarget, text: boundedText(0, 2000), screen: safeInteger(1), x: point, y: point, endX: point, endY: point };
+
+export const mcpPhoneSchemas = {
+  phone_act: { steps: { type: 'array', minItems: 1, maxItems: 12, items: { oneOf: actions.map(action => {
+    const required = fieldsForStep(action);
+    const properties = Object.fromEntries(required.map(key => [key, mcpStepFields[key]]));
+    return schema({ action: { const: action }, ...properties, expect: mcpExpect }, ['action', ...required]);
+  }) } } },
+  phone_read_list: { target: listTarget },
+};
+
+const cleanString = value => value === undefined || !value.includes('\0');
+const cleanTarget = value => fields.every(key => cleanString(value?.[key]));
+
+export function validateMcpPhoneArgs(name, args) {
+  if (name === 'phone_act') {
+    if (!Array.isArray(args.steps) || args.steps.length < 1 || args.steps.length > 12) throw Error('invalid_steps');
+    for (const value of args.steps) {
+      try {
+        validateStep(value);
+        if (!shape(value, ['action', 'expect', ...fieldsForStep(value.action)]) || !cleanString(value.text) ||
+            !cleanString(value.expect?.text) || !cleanTarget(value.target) || !cleanTarget(value.expect?.target))
+          throw Error('invalid_steps');
+      } catch { throw Error('invalid_steps'); }
+    }
+  }
+  if (name === 'phone_read_list' && args.target !== undefined && (!validTarget(args.target, false) || !cleanTarget(args.target)))
+    throw Error('invalid_target');
 }
 
 function matching(state, target, action) {
@@ -92,6 +131,7 @@ async function action(act, content, signal) {
   const ack = await act(content);
   signal.throwIfAborted();
   if (!ack.ok) {
+    if (ack.reason?.startsWith('phone_')) throw Error(ack.reason);
     const message = ['outcomeUnknown', 'observationRequired'].includes(ack.reason)
       ? '手机操作结果未确定。请先调用 phone_observe 核对状态，再决定下一步。'
       : `Phone action ${ack.reason || 'failed'}`;
@@ -136,6 +176,7 @@ async function execute(ctx, steps, signal, act) {
       }
     } catch (error) {
       signal.throwIfAborted();
+      if (ctx.armed && error.reason === 'outcomeUnknown') throw error;
       return { error: error.message, step: index + 1, operationId: error.operationId, acknowledged, verified, state: ctx.state() };
     }
   }
@@ -144,6 +185,7 @@ async function execute(ctx, steps, signal, act) {
     return { acknowledged, verified, state: await observation(ctx, signal) };
   } catch (error) {
     signal.throwIfAborted();
+    if (ctx.armed && error.reason === 'outcomeUnknown') throw error;
     return { error: error.message, acknowledged, verified, state: ctx.state() };
   }
 }
@@ -186,11 +228,14 @@ async function readList(ctx, args, signal, act) {
     for (const value of page.text) text.add(value);
     pages++;
     if (pages === limit) break;
-    const swipe = listSwipe(state, page.root);
+    const swipe = ctx.armed ? page.root.actions?.includes('scrollForward') && {
+      kind: 'node', action: 'scrollForward', node: page.root.id, revision: state.revision,
+    } : listSwipe(state, page.root);
     if (!swipe) { reason = 'listBoundsUnavailable'; break; }
     try { await action(act, swipe, signal); }
     catch (error) {
       signal.throwIfAborted();
+      if (ctx.armed && error.reason === 'outcomeUnknown') throw error;
       return { error: error.message, reason: error.reason, operationId: error.operationId, app: initial.app, pages, text: [...text].slice(0, 200) };
     }
     const next = await waitFor(ctx, () => {
@@ -214,13 +259,14 @@ export async function runPhoneTool(ctx, name, args, callerSignal) {
     if (!shape(args, ['since']) || args.since !== undefined && !Number.isSafeInteger(args.since)) throw Error('Invalid observation arguments');
     if (ctx.needsObservation()) {
       await ctx.exclusive(signal, act => action(act, { kind: 'inspect' }, signal));
-      return observation(ctx, signal);
+      if (!ctx.armed) return observation(ctx, signal);
     }
     const state = await observation(ctx, signal);
     return state.revision === args.since ? { unchanged: true, revision: state.revision, app: state.app, screen: state.screen } : state;
   }
   if (name === 'phone_screenshot') {
     if (!shape(args, [])) throw Error('Invalid screenshot arguments');
+    if (ctx.armed) return ctx.exclusive(signal, async act => (await action(act, { kind: 'snapshot' }, signal)).image);
     const { frame, screen } = await waitFor(ctx, ctx.image, 5500, signal, 'The phone has not produced a current screenshot');
     return { image: frame.toString('base64'), screen };
   }

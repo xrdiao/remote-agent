@@ -21,12 +21,21 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
 
 public final class PhoneAccessibilityService extends AccessibilityService {
     private static final int MAX_NODES = 160;
     private static final int MAX_OBSERVATION_BYTES = 48 * 1024;
+    private static final Pattern SECRET_FIELD = Pattern.compile(
+            "密码|验证码|安全码|恢复码|私钥|助记词|完整卡号|银行卡号|(?<![a-z])(?:password|passcode|pin|otp|cvv|cvc|verification[ _-]?code|security[ _-]?code|recovery[ _-]?code|private[ _-]?key|seed[ _-]?phrase|card[ _-]?number)(?![a-z])",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern CARD_NUMBER = Pattern.compile("(?<![0-9])[0-9](?:[ -]?[0-9]){12,18}(?![0-9])");
+    private static final Pattern HIGH_RISK_SUBMIT = Pattern.compile(
+            "^(?:确认付款|确认支付|确认转账|立即支付|支付|付款|确认修改密码|保存新密码|pay now|confirm payment|confirm transfer|send money|change password|save new password)$",
+            Pattern.CASE_INSENSITIVE);
     private static PhoneAccessibilityService connected;
     private Snapshot latest, previous;
     private boolean gestureInProgress;
@@ -48,7 +57,10 @@ public final class PhoneAccessibilityService extends AccessibilityService {
         PhoneProjectionService.accessibilityChanged();
     }
 
-    @Override public void onInterrupt() { invalidate(); }
+    @Override public void onInterrupt() {
+        invalidate();
+        PhoneProjectionService.accessibilityInterrupted();
+    }
 
     @Override public void onDestroy() {
         invalidate();
@@ -65,7 +77,43 @@ public final class PhoneAccessibilityService extends AccessibilityService {
         latest = previous = null;
     }
 
-    JSONObject snapshot(int version, boolean detailed) throws JSONException {
+    record Foreground(String app, int window, String reason) {}
+
+    boolean protectedControlSurface(String app) {
+        return getPackageName().equals(app) || "com.android.systemui".equals(app) ||
+                "com.android.permissioncontroller".equals(app) || "com.google.android.permissioncontroller".equals(app) ||
+                "com.oplus.securitypermission".equals(app);
+    }
+
+    Foreground foreground() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return new Foreground("", -1, "phone_secure_window_unverified");
+        String app = bounded(root.getPackageName());
+        int window = root.getWindowId();
+        if (protectedControlSurface(app)) {
+            root.recycle();
+            return new Foreground(app, window, "phone_sensitive_app_blocked");
+        }
+        ArrayDeque<AccessibilityNodeInfo> queued = new ArrayDeque<>();
+        queued.add(root);
+        try {
+            for (int visited = 0; visited < 600 && !queued.isEmpty(); visited++) {
+                AccessibilityNodeInfo node = queued.remove();
+                try {
+                    if (protectedNode(node)) return new Foreground(app, window, "phone_sensitive_screen_blocked");
+                    for (int i = 0; i < node.getChildCount() && queued.size() < 600; i++) {
+                        AccessibilityNodeInfo child = node.getChild(i);
+                        if (child != null) queued.add(child);
+                    }
+                } finally { node.recycle(); }
+            }
+        } finally {
+            while (!queued.isEmpty()) queued.remove().recycle();
+        }
+        return new Foreground(app, window, null);
+    }
+
+    JSONObject snapshot(int version, boolean detailed, boolean force, boolean armed) throws JSONException {
         JSONArray entries = new JSONArray();
         JSONArray elements = new JSONArray();
         AccessibilityNodeInfo root = getRootInActiveWindow();
@@ -75,13 +123,14 @@ public final class PhoneAccessibilityService extends AccessibilityService {
         ArrayDeque<Visit> queue = new ArrayDeque<>();
         if (root != null) queue.add(new Visit(root, -1));
         boolean truncated = false;
+        boolean sensitive = armed && protectedControlSurface(app);
         int bytes = 0;
         try {
             for (int visited = 0; visited < 600 && !queue.isEmpty() && nodes.size() < MAX_NODES; visited++) {
                 Visit visit = queue.remove();
                 AccessibilityNodeInfo node = visit.info;
                 try {
-                    if (protectedNode(node)) continue;
+                    if (protectedNode(node)) { sensitive = true; continue; }
                     int actionId = -1, parent = visit.parent;
                     JSONArray actions = new JSONArray();
                     if (node.isVisibleToUser() && node.isEnabled()) {
@@ -115,11 +164,17 @@ public final class PhoneAccessibilityService extends AccessibilityService {
             truncated |= !queue.isEmpty();
             while (!queue.isEmpty()) queue.remove().info.recycle();
         }
-        JSONObject observation = detailed ? new JSONObject().put("window", window).put("windows", windows())
+        if (armed && sensitive) {
+            for (Target target : nodes) target.info.recycle();
+            nodes.clear();
+            entries = new JSONArray();
+            elements = new JSONArray().put(new JSONObject().put("parent", -1).put("text", "[REDACTED]"));
+        }
+        JSONObject observation = detailed ? new JSONObject().put("window", window).put("windows", armed && sensitive ? new JSONArray() : windows())
                 .put("elements", elements).put("truncated", truncated) : null;
         String layout = detailed ? entries.toString() + observation : entries.toString();
         Snapshot next = new Snapshot(version, window, app, layout, nodes);
-        if (latest != null && latest.window == window && latest.app.equals(app) && latest.layout.equals(layout) && latest.nodes.equals(nodes)) {
+        if (!force && latest != null && latest.window == window && latest.app.equals(app) && latest.layout.equals(layout) && latest.nodes.equals(nodes)) {
             next.recycle();
             return null;
         }
@@ -194,13 +249,15 @@ public final class PhoneAccessibilityService extends AccessibilityService {
         return apps;
     }
 
-    boolean nodeAction(int version, int index, String action, String text) {
+    boolean nodeAction(int version, int index, String action, String text, boolean armed) {
         Snapshot target = latest != null && latest.revision == version ? latest : previous;
-        if (target == null || target.revision != version || index < 0 || index >= target.nodes.size()) return false;
+        if (target == null || armed && target != latest || target.revision != version || index < 0 || index >= target.nodes.size()) return false;
         if (!isActiveWindow(target.window, target.app)) return false;
+        if (armed && protectedControlSurface(target.app)) return false;
         Target selected = target.nodes.get(index);
         AccessibilityNodeInfo node = selected.info;
         if (!node.refresh() || !node.isVisibleToUser() || !node.isEnabled() || protectedNode(node) || !selected.label.equals(label(node))) return false;
+        if (armed && (HIGH_RISK_SUBMIT.matcher(selected.label.trim()).matches() || "text".equals(action) && secret(text))) return false;
         for (AccessibilityNodeInfo.AccessibilityAction item : node.getActionList()) {
             if (!action.equals(actionName(item.getId()))) continue;
             if (!"text".equals(action)) return node.performAction(item.getId());
@@ -258,7 +315,25 @@ public final class PhoneAccessibilityService extends AccessibilityService {
     }
 
     private static boolean protectedNode(AccessibilityNodeInfo node) {
-        return node.isPassword() || Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive();
+        return node.isPassword() || Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive() ||
+                secret(node.getText()) || secret(node.getContentDescription()) || secret(node.getViewIdResourceName()) ||
+                Build.VERSION.SDK_INT >= 26 && secret(node.getHintText());
+    }
+
+    private static boolean secret(CharSequence text) {
+        if (text == null) return false;
+        if (SECRET_FIELD.matcher(text).find()) return true;
+        Matcher numbers = CARD_NUMBER.matcher(text);
+        while (numbers.find()) {
+            String digits = numbers.group().replace(" ", "").replace("-", "");
+            int sum = 0;
+            for (int i = digits.length() - 1, offset = 0; i >= 0; i--, offset++) {
+                int value = (digits.charAt(i) - '0') * (offset % 2 == 0 ? 1 : 2);
+                sum += value > 9 ? value - 9 : value;
+            }
+            if (sum > 0 && sum % 10 == 0) return true;
+        }
+        return false;
     }
 
     private static String label(AccessibilityNodeInfo node) {

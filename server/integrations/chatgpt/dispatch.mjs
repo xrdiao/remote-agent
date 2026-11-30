@@ -8,6 +8,7 @@ import { fail, loadPolicy, privateDirectory, workspaceFor, sessionFor, inside } 
 import { validateTool, exposedTools } from './tools.mjs';
 import * as files from './local-files.mjs';
 import { readSession, sendMessage } from './session.mjs';
+import { controlLogEntry, controlLogOutcome } from '../../control-log.mjs';
 
 const canonical = v => JSON.stringify(Object.keys(v).sort().map(k=>[k,v[k]]));
 const hash = v => crypto.createHash('sha256').update(v).digest('hex');
@@ -55,16 +56,19 @@ export function createDispatch(configPath) {
     if(fs.readdirSync(state).filter(n=>n.endsWith('.json')).length>=1000)throw fail('operation_journal_capacity',409);
     const file=path.join(state,id+'.json'), row={operation_id:id,tool:name,state:'STARTED',requestHash,startedAt:utc()};
     writeRecord(file,row,true);active.add(id);
+    const audit = controlLogEntry({ source: 'local', client: initial.clientId, id, action: name, at: Date.parse(row.startedAt) });
+    const finish = next => {
+      try { writeRecord(file,next); }
+      catch { next={...view(row),state:'UNKNOWN',reason:'operation_result_not_persisted'}; }
+      controlLogOutcome(audit, name, next.state, next.error || next.reason || next.result?.reason);
+      return view(next);
+    };
     try{
       const result=await run();
-      const next={...row,state:result.state||'SUCCEEDED',result,finishedAt:utc()};
-      try{writeRecord(file,next);}catch{return {...view(row),state:'UNKNOWN',reason:'operation_result_not_persisted'};}
-      return view(next);
+      return finish({...row,state:result.state||'SUCCEEDED',result,finishedAt:utc()});
     }catch(e){
       const code=errCode(e);
-      const next={...row,state:e.status===502?'UNKNOWN':'FAILED',error:code,finishedAt:utc()};
-      try{writeRecord(file,next);}catch{return {...view(row),state:'UNKNOWN',reason:'operation_result_not_persisted'};}
-      return view(next);
+      return finish({...row,state:e.status===502?'UNKNOWN':'FAILED',error:code,finishedAt:utc()});
     }finally{active.delete(id);}
   }
   return {socketPath:initial.socketPath, async run(message){

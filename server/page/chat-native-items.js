@@ -84,9 +84,12 @@
   const cursorNativeBubble = async message => {
     const i = message.bubbleId, tool = message.toolFormerData;
     if (!tool) {
-      const images = cursorMessageImages(message);
+      const human = message.type === 1;
+      const native = human ? cursorMessageImages(message) : nativeImageSources(message);
+      const images = human ? native : mergeImageSources(markdownImageSources(message.text), native);
       const at = Number(message.startedAtMs) || Date.parse(message.createdAt || '') || 0;
-      if (message.text?.trim() || images.length) return nativeMarkdownItem(i, message.type === 1 ? 'human' : 'assistant', message.text || '', at, images);
+      if (message.text?.trim() || images.length)
+        return { ...nativeMarkdownItem(i, human ? 'human' : 'assistant', message.text || '', at, images), ...(images.length ? { imageSources: human ? native : [] } : {}) };
       return null;
     }
     const file = tool.params?.relativeWorkspacePath || tool.params?.targetFile;
@@ -97,10 +100,14 @@
       if (typeof tool.result?.output === 'string') details.output = tool.result.output.slice(0, 4000);
     }
     if (kind === 'edit') details = await cursorNativeDiff(tool.result) || {};
+    const cursorGeneratedImage = imageSource(cursorGeneratedImagePath(tool));
+    const images = mergeImageSources(nativeImageSources(tool.result ?? tool.output, isImageTool(tool.name)), [cursorGeneratedImage]);
     return { i, k: 'tool', src: 'cursor', t: tool.params?.commandDescription || tool.params?.command || tool.toolCall?.tool?.value?.description || tool.name || '',
       kind, execution: tool.name !== 'ask_question' && (kind !== 'edit' || !!details.diff?.length), ...details,
       ...(file ? { f: file } : {}), done: tool.status === 'completed' || tool.status === 'cancelled',
-      ...(tool.error || tool.status === 'error' ? { keep: true } : {}) };
+      ...(images.length ? { images, imageSources: [] } : {}),
+      ...(cursorGeneratedImage ? { cursorGeneratedImage } : {}),
+      ...(tool.error || tool.status === 'error' || images.length ? { keep: true } : {}) };
   };
   const cursorStructuredItems = async (thread, data) => {
     const rows = [], todos = data.todos || [];
@@ -118,25 +125,34 @@
     }
     return rows;
   };
+  const mergeCursorNativeItems = (mounted, rows, positions) => {
+    const native = new Map(rows.filter(item => item && (item.k !== 'tool' || item.kind === 'command' || item.kind === 'edit' || item.images?.length)).map(item => [item.i, item]));
+    const existing = new Set(mounted.map(item => item.i));
+    const missing = [...native.values()].filter(item => !existing.has(item.i));
+    const items = [];
+    let next = 0;
+    for (const item of mounted) {
+      const position = positions.get(item.i.split(':think')[0]);
+      while (next < missing.length && positions.get(missing[next].i) < position) items.push(missing[next++]);
+      const n = native.get(item.i);
+      if (!n) { items.push(item); continue; }
+      const images = mergeImageSources(n.images, item.images);
+      const imageSources = mergeImageSources(n.imageSources, item.imageSources);
+      items.push({ ...item, ...n, ...(images.length ? { images, imageSources } : {}) });
+    }
+    items.push(...missing.slice(next));
+    return items;
+  };
   // The native transcript survives virtualization; mounted DOM rows retain their UI actions.
   const cursorCurrentChat = async (chat, limit) => {
     if (!chat?.thread) return chat;
     const data = cursorSessionServices().data.getComposerDataIfLoaded(chat.thread);
+    if (data?.composerId !== chat.thread) return chat;
     const headers = data.fullConversationHeadersOnly;
     const positions = new Map(headers.map((header, index) => [header.bubbleId, index]));
     const messages = await cursorMessages(chat.thread, data, headers.slice(-limit));
     const rows = await Promise.all(messages.map(cursorNativeBubble));
-    const native = new Map(rows.filter(item => item && (item.k !== 'tool' || item.kind === 'command' || item.kind === 'edit')).map(item => [item.i, item]));
-    const existing = new Set(chat.items.map(item => item.i));
-    const missing = [...native.values()].filter(item => !existing.has(item.i));
-    const items = [];
-    let next = 0;
-    for (const item of chat.items) {
-      const position = positions.get(item.i.split(':think')[0]);
-      while (next < missing.length && positions.get(missing[next].i) < position) items.push(missing[next++]);
-      items.push(native.has(item.i) ? { ...item, ...native.get(item.i) } : item);
-    }
-    items.push(...missing.slice(next));
+    const items = mergeCursorNativeItems(chat.items, rows, positions);
     let first = headers.length;
     for (const { i } of items) {
       const position = positions.get(i.split(':think')[0]);
@@ -144,6 +160,14 @@
     }
     items.push(...await cursorStructuredItems(chat.thread, data));
     const historyBefore = headers[first]?.bubbleId || null;
+    const live = cursorSessionServices().data.getComposerDataIfLoaded(chat.thread);
+    const run = agentRun('cursor', chat.thread);
+    const steerRun = live?.chatGenerationUUID && cursorQueue(live)?.isSteeringAvailable?.() ? live.chatGenerationUUID : null;
     return { ...chat, items, historyBefore, earlier: !!historyBefore && first > 0,
-      performance: nativePerformance('cursor', chat.thread, agentRun('cursor', chat.thread), chat.model, data) };
+      ...(live?.composerId === chat.thread && {
+        ...(['generating', 'completed', 'aborted'].includes(live.status) && { busy: live.status === 'generating' }),
+        ...(Array.isArray(live.queueItems) && { queued: live.queueItems.map(item => ({ id: item.id, t: item.query, src: 'cursor',
+          ...(steerRun && !item.delivery && live.editingQueueItemId !== item.id && { steerRun }) })) }),
+      }),
+      performance: nativePerformance('cursor', chat.thread, run, chat.model, live || data) };
   };

@@ -412,28 +412,32 @@
       const scopedEntry = remoteContext ? codexHistoryState(conversation, false, scopes, thread).entries.at(-1) : null;
       const turn = remoteContext ? scopedEntry && codexTurnSource(scopedEntry, scopes, false, { before: Infinity, limit: 1 })?.metadata : turns.findLast(turn => turn?.turnId);
       if (!turn) return null;
-      const completed = ['complete', 'completed'].includes(turn.status);
+      const completed = ['complete', 'completed'].includes(turn.status), startedAt = Number(turn.turnStartedAtMs) || 0;
+      const endedAt = startedAt > 0 && Number.isFinite(turn.durationMs) ? startedAt + turn.durationMs : 0;
       const status = turn.error || ['failed', 'error'].includes(turn.status) ? 'error'
-        : ['interrupted', 'aborted'].includes(turn.status) ? 'stopped'
+        : ['interrupted', 'aborted'].includes(turn.status) ? endedAt > 0 ? 'stopped' : 'unknown'
         : completed ? 'completed' : turn.status === 'inProgress' ? 'running' : 'unknown';
-      return { id: remoteContext ? scopedEntry.turnId : turn.turnId, status, startedAt: Number(turn.turnStartedAtMs) || 0,
-        completedAt: completed && Number.isFinite(turn.durationMs) ? turn.turnStartedAtMs + turn.durationMs : 0 };
+      return { id: remoteContext ? scopedEntry.turnId : turn.turnId, status, startedAt,
+        completedAt: ['completed', 'stopped', 'error'].includes(status) ? endedAt : 0 };
     }
     if (app === 'devin') {
       const session = devinSessionRecord(thread);
       const [requestId, request] = Object.entries(devinAgentRequests(thread)).findLast(([, row]) => row.method === 'session/prompt' && row.params?.sessionId === thread) || [];
       if (!request) return null;
-      const status = session?.status === 'unknown_error' || (remoteContext ? request.status === 'failed' : request.error) ? 'error'
+      const legacy = !!devinLegacy();
+      const status = legacy && session?.status === 'cancelled' ? 'stopped'
+        : session?.status === 'unknown_error' || (legacy || remoteContext ? request.status === 'failed' : request.error) ? 'error'
         : ['active', 'pending', 'canceling'].includes(session?.status) ? 'running'
         : request.status === 'completed' ? (request.result?.stopReason === 'cancelled' ? 'stopped' : 'completed') : 'unknown';
-      return { id: remoteContext ? requestId : request.id, status, startedAt: Number(request.startedAt || request.createdAt) || 0,
+      return { id: legacy || remoteContext ? requestId : request.id, status, startedAt: Number(request.startedAt || request.createdAt) || 0,
         completedAt: status === 'completed' ? Number(request.completedAt) || 0 : 0 };
     }
     const data = cursorSessionServices()?.data.getComposerDataIfLoaded(thread);
     const headers = data?.fullConversationHeadersOnly || [], human = headers.findLastIndex(row => row.type === 1);
     if (human < 0) return null;
     const start = headers[human], running = cursorSessionRunning(thread, data);
-    const status = running ? 'running' : data.status === 'aborted' ? 'stopped' : data.status === 'completed' ? 'completed' : 'unknown';
+    const status = running ? 'running' : data.status === 'aborted' ? (data.abortReason === 'error' ? 'error' : 'stopped')
+      : data.status === 'completed' ? 'completed' : 'unknown';
     return { id: data.latestChatGenerationUUID || start.bubbleId, status,
       startedAt: Number(start.startedAtMs) || Date.parse(start.createdAt || '') || 0,
       completedAt: status === 'completed' ? Math.max(0, ...headers.slice(human + 1).map(row => Number(row.completedAtMs) || 0)) : 0 };
@@ -445,6 +449,7 @@
       const requests = (conversation.requests || []).filter(request => request.params?.threadId === thread && request.method !== 'item/tool/call');
       const questions = codexAsyncQuestionState(thread, manager.hostId).questions;
       return { waiting: requests.length || questions.length ? JSON.stringify([thread, ...requests.map(request => [request.method, request.params.turnId, request.id]), ...questions.map(state => state.question.id)]) : null,
+        waitingKind: questions.length || requests.some(request => request.method === 'item/tool/requestUserInput') ? 'question' : '',
         waitingText: [...requests.map(request => (request.params.questions || []).map(question => question.question).join('\n') || request.params.command || request.params.reason || ''), ...questions.map(state => state.question.title)].join('\n'),
         workspace: manager.hostId === 'local' ? localFilePath(conversation.cwd || '') : conversation.cwd || '', nativeOwner: manager.getStreamRole(thread)?.role === 'owner' };
     }
@@ -453,11 +458,11 @@
       if (!data) return null;
       const uri = data.workspaceIdentifier?.uri;
       const waitingToolIds = decisions.map(decision => decision.toolCallId);
+      const tools = decisions.map(decision => terminal?.tool || capability.getBubbleDataByToolCallId(decision.toolCallId));
       return { waiting: decisions.length ? JSON.stringify([thread, ...waitingToolIds]) : null, waitingToolIds,
-        waitingText: decisions.map(decision => {
-          const tool = terminal?.tool || capability.getBubbleDataByToolCallId(decision.toolCallId);
-          return tool?.params?.questions?.map(question => question.prompt).join('\n') || tool?.params?.command || tool?.name || '';
-        }).join('\n'), nativeOwner: !!data.conversationActionManager && !data.conversationActionManager.signal.aborted,
+        waitingKind: tools.some(tool => tool?.params?.questions?.length) ? 'question' : '',
+        waitingText: tools.map(tool => tool?.params?.questions?.map(question => question.prompt).join('\n')
+          || tool?.params?.command || tool?.name || '').join('\n'), nativeOwner: !!data.conversationActionManager && !data.conversationActionManager.signal.aborted,
         ...(uri ? { workspace: uri.scheme === 'file' ? uriFilePath(uri) : uri.path } : {}) };
     }
     const session = devinSessionRecord(thread);
@@ -478,8 +483,23 @@
       if (app === 'codex' && !managers.has(host)) managers.set(host, codexConversationManager(null, scopes, host));
       const manager = managers.get(host);
       const run = agentRun(app, row.thread, scopes, manager);
-      const native = manager && nativeWaiting('codex', row.thread, manager);
-      return { ...row, ...(native || (session?.cwd ? { workspace: localFilePath(session.cwd) } : {})), ...(run ? { run, busy: run.status === 'running' || !!row.busy,
+      const native = nativeWaiting(app, row.thread, manager);
+      // A remotely bound Devin session can finish while its transcript is not mounted.
+      if (session && run?.status === 'completed') {
+        const messages = devinMessages(row.thread);
+        const human = messages.findLastIndex(message => message.kind === 'user_message');
+        const timestamp = messages[human]?.content?.find(block => block._meta?.['cognition.ai/timestamp'])?._meta['cognition.ai/timestamp'];
+        const sentAt = typeof timestamp === 'number' ? timestamp : Date.parse(timestamp);
+        const reply = sentAt >= run.startedAt && (!run.completedAt || sentAt <= run.completedAt)
+          ? messages.findLast((message, index) => index > human && message.kind === 'agent_message') : null;
+        row = { ...row, busy: false,
+          last: devinMessageText(reply?.content).trim().replace(/\s+/g, ' ').slice(0, 160) };
+      }
+      const waiting = native?.waiting && !row.waiting?.startsWith('q:') ? native : row;
+      return { ...row, ...(app === 'codex' ? native : session?.cwd ? { workspace: localFilePath(session.cwd) } : {}),
+        ...(waiting.waiting ? { waiting: waiting.waiting, waitingKind: waiting.waitingKind, waitingText: waiting.waitingText } : {}),
+        ...(session?.status === 'idle' && devinLegacy() && !row.busy && !waiting.waiting && !run ? { statusKnown: true } : {}),
+        ...(run ? { run, busy: run.status === 'running' || !!row.busy,
         ...(run.status !== 'unknown' ? { runId: app + ':' + run.id, runAt: run.startedAt } : {}) } : {}) };
     };
     let generation = null;

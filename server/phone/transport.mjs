@@ -43,7 +43,7 @@ export class PhoneTransport {
     if (session.ended) return 'ended';
     if (session.permissionRequired) return 'permission';
     return session.active && session.host.online && session.host.socket.readyState === 1 &&
-      this.upload?.socket.readyState === 1 && this.geometry && this.layout ? 'ready' : 'reconnecting';
+      (session.armed || this.upload?.socket.readyState === 1) && this.geometry && this.layout ? 'ready' : 'reconnecting';
   }
 
   publish() {
@@ -84,6 +84,7 @@ export class PhoneTransport {
   }
 
   startFrames() {
+    if (this.session.armed) return;
     if (!this.geometry || !this.upload || this.framesReady) return;
     this.framesReady = sendPhone(this.session.host, { type: 'framesReady' });
   }
@@ -123,11 +124,13 @@ export class PhoneTransport {
 
   treeNativeRevision(revision) {
     if (this.layout?.revision === revision) return this.nativeTree;
+    if (this.session.armed) return null;
     if (this.previousTree?.revision === revision && this.previousTree.native === this.nativeTree - 1) return this.previousTree.native;
     return null;
   }
 
   receiveFrame(client, bytes) {
+    if (this.session.armed) return false;
     if (this.upload !== client || !this.session.active || !this.session.host.online || this.session.permissionRequired ||
       bytes.length < 8 || bytes[4] !== 255 || bytes[5] !== 216) return false;
     if (!this.geometry || bytes.readUInt32BE(0) !== this.nativeScreen) return true;

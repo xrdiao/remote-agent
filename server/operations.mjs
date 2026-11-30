@@ -1,10 +1,26 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { desktopAction as isDesktopAction } from '../lib/shared-rules.mjs';
 import { bindConnectionDelivery } from './session/connection-view.mjs';
+import { controlLogEntry, controlLogOutcome } from './control-log.mjs';
 
 const results = new Set(['status', 'sent', 'sendFailed', 'queueDone', 'questionDone', 'opencodeQuestionDone', 'menuPicked', 'saved', 'computerFileDone', 'sessionBatchProgress', 'codexArchived', 'clickDone', 'overviewManaged', 'termCreated', 'termRemoved', 'termError']);
 const terminalResults = new Set(['overviewManaged', 'computerFileDone', 'sendFailed', 'termCreated', 'termRemoved', 'termError']);
 const computerActions = new Set(['saveComputerFile', 'computerFileAction', 'newTerminal', 'closeTerminal']);
+const auditReceipts = {
+  overviewManage: 'overviewManaged', saveComputerFile: 'saved', saveFile: 'saved',
+  computerFileAction: 'computerFileDone', newTerminal: 'termCreated', closeTerminal: 'termRemoved',
+  queue: 'queueDone', question: 'questionDone', codexRequest: 'questionDone',
+  opencodeQuestion: 'opencodeQuestionDone', pickMenu: 'menuPicked',
+  codexArchive: 'codexArchived', click: 'clickDone', send: 'sent',
+};
+
+function confirmedAuditReceipt(kind, message) {
+  if (!Object.hasOwn(auditReceipts, kind) || auditReceipts[kind] !== message.t || message.pending) return false;
+  if (kind === 'send') return !!(message.messageId || message.queueId);
+  if (kind === 'click') return message.clicked === true;
+  return message.ok === true || ['termCreated', 'termRemoved', 'codexArchived'].includes(message.t);
+}
 
 export function desktopAction(session, message) {
   return isDesktopAction(message, session.app, session.mode);
@@ -16,6 +32,7 @@ class DesktopOperation {
   #awaitingReceipt = false;
   #done = false;
   #publish;
+  #audit;
 
   constructor(session, message, publish) {
     const computerAction = computerActions.has(message.t);
@@ -25,10 +42,21 @@ class DesktopOperation {
     this.app = computerAction ? '' : message.t === 'overviewManage' ? String(message.win).split(':')[0] : session.app;
     this.sel = computerAction ? '' : message.sel || session.selectionKey();
     this.requestId = message.requestId;
+    this.signature = createHash('sha256').update(JSON.stringify(message)).digest('hex');
     this.#publish = publish;
+    this.#audit = controlLogEntry({ source: 'pwa', device: this.deviceId, id: this.id,
+      action: this.kind, at: Date.now() });
   }
 
   get done() { return this.#done; }
+
+  failSavePreflight(session, message, reason) {
+    if (this.#done || !this.#audit || this.kind !== 'saveComputerFile'
+        || session.deviceId !== this.deviceId || message.operationId !== this.id
+        || typeof this.requestId !== 'string' || !this.requestId || message.requestId !== this.requestId) return;
+    controlLogOutcome(this.#audit, this.kind, 'FAILED', reason);
+    this.#audit = undefined;
+  }
 
   expectReceipt() {
     if (!this.#done) this.#awaitingReceipt = true;
@@ -43,6 +71,11 @@ class DesktopOperation {
 
   emit(message) {
     if (this.#done) return;
+    if (this.#audit && confirmedAuditReceipt(this.kind, message)
+        && (!this.requestId || message.requestId === this.requestId)) {
+      controlLogOutcome(this.#audit, this.kind, 'ACKNOWLEDGED');
+      this.#audit = undefined;
+    }
     const sel = this.kind === 'send' && (message.t === 'sent' || message.t === 'sendFailed' && message.materializedFrom === this.sel) ? message.sel || this.sel : this.sel;
     this.#events.set(message.t, { revision: ++this.#revision, message: { ...message, sel, app: this.app } });
     if (terminalResults.has(message.t) || message.t === 'sent' && !message.pending) this.#complete();
@@ -100,6 +133,7 @@ export class OperationRegistry {
     }
     // A retained SEND is still a duplicate after the session changes app or mode.
     if (previous) {
+      if (previous.signature !== createHash('sha256').update(JSON.stringify(message)).digest('hex')) return { collision: true };
       previous.publish();
       return { operation: previous, duplicate: true };
     }
@@ -168,6 +202,8 @@ export class OperationRegistry {
 const registry = new OperationRegistry();
 export const currentOperation = () => registry.current();
 export const withOperation = (operation, action) => registry.run(operation, action);
+export const captureSavePreflightFailure = (session, message, reason) =>
+  registry.current()?.failSavePreflight(session, message, reason);
 export const bindOperation = action => registry.bind(action);
 export const publishDesktopState = (deviceId, message) => registry.publishState(deviceId, message);
 export const beginOperation = (session, message) => registry.begin(session, message);

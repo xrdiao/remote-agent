@@ -3,6 +3,7 @@ const fusionPending = new Map(), fusionContents = new Map(), fusionInputDrafts =
 let fusionNewDraft = null, fusionSheetRun = '', fusionSheetTask = '', activeFusionController = null, fusionViewOwner = null;
 const fusionAudits = new Map();
 const fusionBoards = new Map(), fusionComputerFolds = new Map();
+const fusionWorkspaceErrors = new Map();
 const fusionInteractionCards = new Map();
 let fusionFocusInteraction = '', fusionPendingGroup = null;
 let fusionPanelOpen = false, fusionPanelCollapsed = false, fusionChatKey = '', fusionFocusTask = '', fusionFocusPending = false;
@@ -71,13 +72,16 @@ function fusionOpenTarget(run) {
 function fusionWorkbenchTile(entry, run) {
   const online = ovComputerStatus(entry) === 'online', state = fusionOverviewState(run);
   const target = fusionOpenTarget(run);
-  const label = ({ run: '运行中', wait: '待处理', done: '已完成', err: '执行阻塞', idle: '空闲' })[state];
+  const label = !online ? I18N.tr('未连接') : !run.main.bindingId && !run.main.preparing ? fusionStatus('ready')
+    : ['stopping', 'stopped', 'recovering', 'closing'].includes(run.status) ? fusionStatus(run.status)
+      : I18N.tr(({ run: '运行中', wait: '待处理', done: '已完成', err: '执行阻塞', idle: '空闲' })[state]);
   const progress = run.tasks.total ? run.tasks : run.works, context = `${entry.name} · ${run.project.name}`;
   return `<div class="ov-tile ov-session ov-compact ov-st-${state} fusion-workbench${!online ? ' ov-off' : ''}" style="--p:${progress.total ? progress.done / progress.total * 100 : 0}%" role="button" tabindex="0" data-fusion-open="${esc(run.id)}" data-computer="${esc(entry.id)}" data-ov-menu="${esc(fusionWorkbenchRecord(run).key)}">`
     + `<span class="ov-card-surface" aria-hidden="true"></span>${ovOpenFeedback(target)}${ovLogo(fusionLogo('fusion'))}`
-    + `<div class="ov-state"><span class="ov-badge">${I18N.tr(ovT(label))}</span></div><div class="ov-title ovRaw">${esc(fusionDisplayTitle(run.title))}</div>`
+    + `<div class="ov-state"><span class="ov-badge">${esc(label)}</span></div><div class="ov-title ovRaw">${esc(fusionDisplayTitle(run.title))}</div>`
     + `<div class="ov-context ovRaw" title="${esc(context)}">${esc(context)}</div>`
-    + `<div class="ov-foot"><span class="ov-num">${run.tasks.done}<small>/${run.tasks.total} ${I18N.tr('任务')}</small></span>${ovSeg(run.overview.counts)}</div></div>`;
+    + (run.overview.current ? `<p class="fusion-workbench-current ovRaw">${esc(run.overview.current.text)}</p>` : '')
+    + `<div class="ov-foot"><span class="ov-num">${progress.done}<small>/${progress.total} ${I18N.tr(run.tasks.total || !run.works.total ? '任务' : '工作项')}</small></span>${ovSeg(run.overview.counts)}</div></div>`;
 }
 function fusionUpdateWorkspace(computer, run) {
   const workspace = fusionWorkspaces.get(computer);
@@ -90,29 +94,49 @@ function fusionUpdateWorkspace(computer, run) {
     paintFusionRun(); updateTitle();
   }
 }
+function fusionComputers() { return ovList.filter(entry => !ovS.comp || entry.id === ovS.comp); }
+function fusionAttention() {
+  const computers = fusionComputers(), unread = computers.some(entry => !fusionWorkspaces.has(entry.id)
+    || fusionWorkspaceErrors.has(entry.id) || ovComputerStatus(entry) !== 'online');
+  const cards = computers.flatMap(entry => {
+    const online = ovComputerStatus(entry) === 'online';
+    return (fusionWorkspaces.get(entry.id)?.runs || []).flatMap(run => run.overview.attention.map(item => {
+      const id = item.planId || item.questionId || item.taskId;
+      const key = item.kind + ':' + id;
+      const label = ({ plan: '方案待确认', question: '主 Agent 提问', native: '原生操作待处理' })[item.kind];
+      const selector = item.kind === 'native' ? `data-fusion-board-tasks="${esc(run.id)}" data-focus-task="${esc(id)}"` : `data-fusion-locate="${esc(key)}"`;
+      return `<article class="fusion-attention-card fusion-tone-wait" data-ov-node="${esc('fusion-attention:' + fusionStateKey(entry.id, run.id) + '|' + key)}">`
+        + `<div class="fusion-attention-heading">${fusionLogo(run.main.app)}<span class="fusion-state">${I18N.tr(label)}</span></div>`
+        + `<p class="fusion-attention-title ovRaw">${esc(item.text)}</p>`
+        + `<p class="fusion-attention-context ovRaw">${esc([entry.name, run.project.name, fusionDisplayTitle(run.title)].join(' · '))}</p>`
+        + `<button ${selector} data-fusion-attention="${esc(key)}" data-fusion-run="${esc(run.id)}" data-computer="${esc(entry.id)}" aria-haspopup="dialog"${online ? '' : ' disabled'}>${I18N.tr(online ? '查看' : '电脑尚未连接')}</button></article>`;
+    }));
+  });
+  return `<section class="ra-section fusion-attention" aria-labelledby="ra-fusion-attention-title"><div class="ra-section-head"><h2 id="ra-fusion-attention-title">${I18N.tr('需要你')}</h2></div>`
+    + (cards.length ? `<div class="fusion-attention-grid">${cards.join('')}</div>` : '')
+    + (unread || !cards.length ? `<p class="hint">${I18N.tr(unread ? '部分电脑的待处理状态暂未核实' : '暂无待处理的编排事项')}</p>` : '') + '</section>';
+}
 function fusionBoard() {
-  const computers = ovList.filter(value => !ovS.comp || value.id === ovS.comp);
-  const all = computers.flatMap(entry => (fusionWorkspaces.get(entry.id)?.runs || []).map(run => ({ entry, run })));
+  const computers = fusionComputers();
   const counts = { run: 0, wait: 0, done: 0, err: 0, idle: 0 };
-  for (const { run } of all) counts[fusionOverviewState(run)]++;
+  for (const entry of computers) for (const run of fusionWorkspaces.get(entry.id)?.runs || []) counts[fusionOverviewState(run)]++;
   const stats = [['run', '运行中'], ['wait', '待处理'], ['done', '已完成'], ['err', '执行阻塞']]
     .filter(([key]) => counts[key]).map(([key, label]) => `<span class="fusion-stat fusion-tone-${key}"><i></i><b>${counts[key]}</b>${I18N.tr(label)}</span>`).join('');
-  const attention = all.flatMap(({ entry, run }) => run.overview.attention.map(item =>
-    `<button class="ov-lane-item" ${item.kind === 'question' || item.kind === 'plan'
-      ? `data-fusion-locate="${item.kind}:${esc(item.questionId || item.planId)}" data-fusion-run="${esc(run.id)}"`
-      : `data-fusion-board-tasks="${esc(run.id)}" data-focus-task="${esc(item.taskId || '')}"`} data-computer="${esc(entry.id)}">${fusionLogo(run.main.app)}<span class="ovRaw">${esc(item.kind === 'plan' ? I18N.tr('确认方案') + ' · ' + item.text : item.text)}</span><small class="ovRaw">${esc(entry.name)}</small></button>`)).join('');
   return `<section class="fusion-board ra-section" aria-labelledby="ra-orchestration-title"><div class="ra-section-head"><h2 id="ra-orchestration-title">${I18N.tr('自主编排')}</h2></div>`
     + (stats ? `<div class="fusion-home-summary">${stats}</div>` : '')
-    + (attention ? `<div class="ov-lane fusion-attention">${attention}</div>` : '')
     + computers.map(entry => {
       const workspace = fusionWorkspaces.get(entry.id), runs = workspace?.runs || [], online = ovComputerStatus(entry) === 'online';
       const folded = fusionComputerFolds.has(entry.id) ? fusionComputerFolds.get(entry.id) : !online;
       const running = runs.filter(run => fusionOverviewState(run) === 'run').length;
+      const error = fusionWorkspaceErrors.get(entry.id);
+      const message = !workspace ? online ? '正在读取自主编排状态…' : '电脑尚未连接'
+        : !runs.length ? workspace.apps.some(app => app.controller) ? '暂无主工作台' : '这台电脑没有提供主控能力的 Agent' : '';
       return `<section class="ov-computer" data-fusion-computer="${esc(entry.id)}"><div class="ov-computer-row">`
         + `<button class="ov-computer-toggle" data-fusion-fold="${esc(entry.id)}" aria-expanded="${!folded}"><i class="fusion-computer-dot${online ? ' online' : ''}"></i><span class="lbl"><strong class="ovRaw">${esc(entry.name)}</strong><small>${!online ? I18N.tr('未连接') + ' · ' : ''}${runs.length} ${I18N.tr('个工作台')}${running ? ' · ' + running + ' ' + I18N.tr('运行中') : ''}</small></span></button>`
-        + `<button class="ov-computer-action" data-fusion-new data-computer="${esc(entry.id)}" ${online ? '' : 'disabled'}>＋ ${I18N.tr('启用')}</button>`
+        + `<button class="ov-computer-action" data-fusion-new data-computer="${esc(entry.id)}" ${online ? '' : 'disabled'}>＋ ${I18N.tr('启用编排')}</button>`
         + `<button class="ov-computer-fold" data-fusion-fold="${esc(entry.id)}" aria-expanded="${!folded}" aria-label="${I18N.tr(folded ? '展开电脑' : '收起电脑')}"><svg class="ov-computer-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m9 5 7 7-7 7"/></svg></button></div>`
-        + (folded ? '' : `<div class="ov-board fusion-grid">${!workspace ? `<p class="hint">${I18N.tr(online ? '正在读取自主编排状态…' : '电脑尚未连接')}</p>` : !runs.length ? `<p class="hint">${I18N.tr('暂无主工作台')}</p>` : runs.map(run => fusionWorkbenchTile(entry, run)).join('')}</div>`) + '</section>';
+        + (folded ? '' : `<div class="ov-board fusion-grid">${error ? `<p class="fusion-error ovRaw">${esc(error)}</p>` : message ? `<p class="hint">${I18N.tr(message)}</p>` : ''}`
+          + runs.map(run => `<div class="fusion-workbench-item" data-ov-node="${esc('fusion-workbench:' + fusionStateKey(entry.id, run.id))}">${fusionWorkbenchTile(entry, run)}<button class="fusion-workbench-details" data-fusion-board-tasks="${esc(run.id)}" data-computer="${esc(entry.id)}" aria-haspopup="dialog"${online ? '' : ' disabled'}>${I18N.tr('任务与进度')} ›</button></div>`).join('') + '</div>') + '</section>';
     }).join('') + (computers.length ? '' : `<p class="hint">${I18N.tr('还没有配对的电脑')}</p>`) + '</section>';
 }
 function fusionLogo(app) { return `<span class="fusion-logo" data-logo="${esc(app)}" aria-label="${esc(OV_AGENT[app] || app)}"></span>`; }
@@ -149,13 +173,13 @@ function releaseFusionView() {
   document.body.classList.remove('fusionPanelVisible');
   if (owner) sendFusion(owner.computer, { t: 'fusionRead', runId: owner.runId, view: 'close', subscriptionId: owner.requestId });
 }
-function readFusionView(computer, runId, kind, ids = {}, surface) {
+function readFusionView(computer, runId, kind, { attention, ...ids } = {}, surface) {
   releaseFusionView();
   const run = currentFusionRun(), embedded = fusionChatActive(run) && run.computer === computer && run.id === runId;
   surface ||= embedded && ['tasks', 'task'].includes(kind) ? (kind === 'task' && !document.body.classList.contains('split') ? 'sheet' : 'panel') : 'sheet';
   if (surface !== 'strip') ovCancelOpening();
   if (surface === 'panel') closeSheet();
-  const owner = fusionViewOwner = { computer, runId, kind, ...ids, surface, requestId: crypto.randomUUID() };
+  const owner = fusionViewOwner = { computer, runId, kind, ...ids, surface, attention, requestId: crypto.randomUUID() };
   fusionSheetRun = fusionStateKey(computer, runId); fusionSheetTask = ids.taskId || '';
   if (surface !== 'strip') { fusionSurface().dataset.fusionView = ''; fusionSurface().scrollTop = 0; }
   fusionDraw(kind, `<p class="hint">${I18N.tr('正在读取工作台…')}</p>`);
@@ -217,11 +241,11 @@ function fusionAppSelect(computer, selected, disabled = false) {
   return `<label>${I18N.tr('主 Agent 所属软件')}<select name="app" required ${disabled ? 'disabled' : ''}><option value="">${I18N.tr('请选择软件')}</option>${apps.map(app => `<option value="${esc(app.app)}" ${selected === app.app ? 'selected' : ''}>${esc(app.name)}${app.connected === false ? ' · ' + I18N.tr('未连接') : ''}</option>`).join('')}</select></label>`;
 }
 function paintFusionNew() {
-  const draft = fusionNewDraft, computers = ovList.filter(value => !ovS.comp || value.id === ovS.comp);
-  openSheet('fusion-create', `<h3>${I18N.tr('启用自主编排工作台')}</h3><form class="fusion-form" id="fusionNewForm">`
+  const draft = fusionNewDraft, computers = fusionComputers();
+  openSheet('fusion-create', `<h3>${I18N.tr('启用自主编排工作台')}</h3><p class="hint">${I18N.tr('选择执行电脑和主 Agent，然后打开或新建工作项目。')}</p><form class="fusion-form fusion-wizard" id="fusionNewForm">`
     + `<label>${I18N.tr('所属电脑')}<select name="computer" required><option value="">${I18N.tr('请选择执行电脑')}</option>${computers.map(entry => `<option value="${esc(entry.id)}" ${entry.id === draft.computer ? 'selected' : ''}>${esc(entry.name)}</option>`).join('')}</select></label>`
-    + fusionAppSelect(draft.computer, draft.app) + `<p class="hint">${I18N.tr('子 Agent 的软件和模型由主 Agent 按任务选择。')}</p>` + fusionTierSelect(draft.tier)
-    + `<p class="hint">${I18N.tr('复用已有项目窗口；没有该项目窗口时，使用现有打开项目流程。启用时创建独立的原生主会话。')}</p><button class="primary" type="submit">${I18N.tr('打开／新建项目')}</button></form>`);
+    + fusionAppSelect(draft.computer, draft.app) + fusionTierSelect(draft.tier)
+    + `<button class="primary" type="submit">${I18N.tr('打开／新建项目')}</button></form>`);
   const form = $('fusionNewForm');
   form.onchange = event => {
     draft[event.target.name] = event.target.value;
@@ -246,13 +270,14 @@ function showFusionConfig(run) {
   if (!draft) fusionConfigDrafts.set(fusionSheetRun, draft = { ...run.main, tier: run.tier,
     budgetLimit: run.budget?.limit || '', budgetUnit: run.budget?.unit || '' });
   const candidate = run.capabilities.find(value => value.app === draft.app), model = candidate?.models.find(value => value.model === draft.model);
-  openSheet('fusion-config', `<h3>${I18N.tr('主工作台设置')}</h3><p>${esc(ovCompName(run.computer))} · ${esc(run.project.name)}</p><form class="fusion-form" id="fusionConfigForm">`
-    + (run.main.bindingId ? `<p>${I18N.tr('主会话已启用。模型、强度、文件、终端和权限继续使用普通会话入口。')}</p>`
+  openSheet('fusion-config', `<h3>${I18N.tr('主工作台设置')}</h3><p class="ovRaw">${esc(ovCompName(run.computer))} · ${esc(run.project.name)}</p><form class="fusion-form fusion-wizard" id="fusionConfigForm">`
+    + (run.main.bindingId ? `<p>${I18N.tr('在主对话输入目标，使用会话的权限菜单和原生审批。')}</p>`
       : fusionAppSelect(run.computer, draft.app, run.main.preparing) + `<button type="button" data-fusion-prepare ${run.main.preparing ? 'disabled' : ''}>${I18N.tr(run.main.preparing ? '正在准备项目…' : '读取原生模型')}</button>`
       + (run.main.projectTrust ? `<button type="button" data-fusion-trust>${I18N.tr('确认项目信任')}</button>` : '')
       + `<label>${I18N.tr('主模型')}<select name="model" required><option value="">${I18N.tr('请选择主模型')}</option>${(candidate?.models || []).map(value => `<option value="${esc(value.model)}" ${draft.model === value.model ? 'selected' : ''}>${esc(value.label || value.model)}</option>`).join('')}</select></label>`
       + (model?.efforts.length ? `<label>${I18N.tr('思考强度')}<select name="effort" required><option value="">${I18N.tr('请选择思考强度')}</option>${model.efforts.map(value => `<option value="${esc(value.label || value)}" ${(value.label || value) === draft.effort ? 'selected' : ''}>${esc(value.label || value)}</option>`).join('')}</select></label>` : ''))
     + fusionTierSelect(draft.tier) + `<details><summary>${I18N.tr('主动设置预算（可选）')}</summary><label>${I18N.tr('预算限额')}<input name="budgetLimit" type="number" min="0" step="any" value="${esc(draft.budgetLimit)}"></label><label>${I18N.tr('原生单位')}<input name="budgetUnit" value="${esc(draft.budgetUnit)}"></label><p class="hint">${I18N.tr('留空不设预算；未知金额不推算桌面订阅账单。')}</p></details>`
+    + (!run.main.bindingId ? `<p class="hint">${I18N.tr('启用后会创建独立的原生主会话。目标在主对话输入，权限由原生会话管理。')}</p>` : '')
     + (run.main.error ? `<p class="fusion-error">${esc(run.main.error)}</p>` : '')
     + `<button type="submit" class="primary" ${run.main.preparing ? 'disabled' : ''}>${I18N.tr(run.main.bindingId ? '保存设置' : '启用主 Agent')}</button></form>`
     + (run.main.bindingId ? `<button data-fusion-open="${esc(run.id)}" data-computer="${esc(run.computer)}">${I18N.tr('进入主对话')}</button>` : ''));
@@ -354,7 +379,8 @@ document.addEventListener('window-ready', fusionEnsureBoard);
 document.addEventListener('visibilitychange', fusionMarkResultRead);
 function fusionRememberBoard(run) {
   const board = run.board || run, key = fusionStateKey(run.computer, run.id), previous = fusionBoards.get(key);
-  fusionBoards.set(key, { ...board, id: run.id, computer: run.computer, main: run.main, status: run.status });
+  fusionBoards.set(key, { ...board, id: run.id, computer: run.computer, main: run.main, status: run.status,
+    overview: run.overview, blockedReason: run.blockedReason });
   if (currentFusionRun()?.id !== run.id || currentFusionRun().computer !== run.computer) return;
   paintFusionTaskStrip();
   if (fusionChatActive() && lastChat?.thread === currentComputer()?.threadId
@@ -400,41 +426,63 @@ function fusionLocateInteraction(computer, runId, key) {
   readFusionView(computer, runId, 'tasks', {}, 'strip');
   if (lastChat) renderChat(lastChat, chatStale);
 }
-function fusionInteractionNode(run, work, kind, item) {
-  const key = fusionStateKey(run.computer, run.id) + '|' + kind + ':' + item.id;
-  let node = fusionInteractionCards.get(key);
-  if (!node) { node = document.createElement('section'); node.className = 'fusion-interaction'; fusionInteractionCards.set(key, node); }
+function fusionCardNode(run, interaction, className, container) {
+  const key = fusionStateKey(run.computer, run.id) + '|' + interaction;
+  const existing = container ? container.firstElementChild : fusionInteractionCards.get(key);
+  if (existing?.dataset.fusionCardKey === key) return existing;
+  const node = document.createElement('section');
+  node.className = className; node.dataset.fusionCardKey = key;
+  if (container) container.replaceChildren(node); else fusionInteractionCards.set(key, node);
+  return node;
+}
+function fusionPlanDetails(plan) {
+  return `<div class="fusion-plan-details"><section><strong>${I18N.tr('涉及范围')}</strong>`
+    + (plan.scope.length ? `<ul>${plan.scope.map(path => `<li class="ovRaw">${esc(path)}</li>`).join('')}</ul>` : `<p class="hint">${I18N.tr('方案未提供路径')}</p>`)
+    + `</section><section><strong>${I18N.tr('完成标准')}</strong><ul>${plan.criteria.map(criterion => `<li class="ovRaw"><small>${esc(criterion.id)}</small> ${esc(criterion.text)}</li>`).join('')}</ul></section>`
+    + `<section class="fusion-plan-risk"><strong>${I18N.tr('主 Agent 提供的风险与审批依据')}</strong>`
+    + (plan.policyEvidence ? `<p class="ovRaw">${esc(plan.policyEvidence)}</p>` : `<p class="hint">${I18N.tr('主 Agent 未提供风险或审批依据')}</p>`) + '</section></div>';
+}
+function fusionInteractionNode(run, work, kind, item, container) {
+  const node = fusionCardNode(run, kind + ':' + item.id, 'fusion-interaction', container);
   node.dataset.fusionInteraction = kind + ':' + item.id;
   node.dataset.fusionComputer = run.computer; node.dataset.fusionRun = run.id;
-  const signature = JSON.stringify({ item, title: work?.title });
+  const plan = kind === 'plan', stopped = plan && container && ['stopping', 'stopped'].includes(work.status);
+  const signature = JSON.stringify({ item, title: work?.title, project: work?.project, status: stopped && work.status });
   if (node._interaction === signature) return node;
   node._interaction = signature;
-  const done = kind === 'plan' ? item.confirmed || item.decision : item.answeredAt;
-  node.classList.toggle('fusion-interaction-pending', !done);
+  const done = plan ? item.confirmed || item.decision : item.answeredAt;
+  node.classList.toggle('fusion-interaction-pending', !done && !stopped);
   fusionPreserveSheet(() => {
   const planStatus = item.decision === 'revise' ? '已要求修改' : item.decision === 'reject' ? '方案已拒绝' : '方案已确认';
-  node.innerHTML = `<div class="fusion-dispatch-head"><strong>${I18N.tr(kind === 'plan' ? '确认方案' : '主 Agent 提问')}</strong><span>${I18N.tr(done ? kind === 'plan' ? planStatus : '已回复' : kind === 'plan' ? '待你确认方案' : '待你回答')}</span></div>`
-    + `<small class="ovRaw">${esc([work?.title, work?.project?.root].filter(Boolean).join(' · '))}</small><p class="ovRaw">${esc(kind === 'plan' ? item.summary : item.text)}</p>`
-    + (kind === 'plan' ? `<details><summary>${I18N.tr('方案与完成标准')}</summary><pre class="ovRaw">${esc(item.scope.join('\n'))}\n${esc(item.criteria.map(row => row.text).join('\n'))}</pre></details>`
-      + (done ? item.feedback ? `<p class="ovRaw">${esc(item.feedback)}</p>` : ''
-        : `<div class="fusion-plan-actions"><button class="primary" data-fusion-confirm="${esc(item.id)}" data-decision="confirm">${I18N.tr('确认执行')}</button><button data-fusion-confirm="${esc(item.id)}" data-decision="reject">${I18N.tr('拒绝方案')}</button></div>`
-        + `<details class="fusion-plan-revision"><summary>${I18N.tr('要求修改')}</summary><form class="fusion-form"><textarea name="answer" rows="3" required aria-label="${I18N.tr('希望如何修改方案')}"></textarea><button type="submit" class="primary">${I18N.tr('提交修改意见')}</button></form></details><span class="fusion-answer-status" role="status"></span>`)
+  const label = stopped ? fusionStatus(work.status) : I18N.tr(done ? plan ? planStatus : '已回复' : plan ? '待你确认方案' : '待你回答');
+  const project = work?.project || run.project;
+  node.innerHTML = `<div class="fusion-dispatch-head"><strong>${I18N.tr(plan ? '确认方案' : '主 Agent 提问')}</strong><span>${esc(label)}</span></div>`
+    + (container
+      ? (work ? `<h4 class="ovRaw">${esc(work.title)}</h4>` : '')
+        + `<p class="fusion-plan-project"><strong>${I18N.tr('涉及项目')}</strong><br><span class="ovRaw">${esc([project.name, project.host, project.root].filter(Boolean).join(' · '))}</span></p>`
+      : `<small class="ovRaw">${esc([work?.title, work?.project?.root].filter(Boolean).join(' · '))}</small>`)
+    + `<p class="ovRaw">${esc(plan ? item.summary : item.text)}</p>`
+    + (plan ? (container ? fusionPlanDetails(item) : `<details><summary>${I18N.tr('方案与完成标准')}</summary>${fusionPlanDetails(item)}</details>`)
+      + (done || stopped ? item.feedback ? `<p class="ovRaw">${esc(item.feedback)}</p>` : ''
+        : `<div class="fusion-plan-actions"><button class="primary" data-fusion-confirm="${esc(item.id)}" data-work="${esc(work.id)}" data-decision="confirm">${I18N.tr('批准继续')}</button><button data-fusion-confirm="${esc(item.id)}" data-work="${esc(work.id)}" data-decision="reject">${I18N.tr('拒绝方案')}</button>`
+        + (container ? `<button data-fusion-stop data-work="${esc(work.id)}">${I18N.tr('终止工作项')}</button>` : '') + '</div>'
+        + `<details class="fusion-plan-revision"><summary>${I18N.tr('补充后要求重新规划')}</summary><form class="fusion-form"><textarea name="answer" rows="3" required aria-label="${I18N.tr('希望如何修改方案')}"></textarea><button type="submit" class="primary">${I18N.tr('提交修改意见')}</button></form></details><span class="fusion-answer-status" role="status"></span>`)
       : done ? (!item.answerNative ? `<p class="fusion-answer-text ovRaw">${esc(item.answer)}</p>` : '')
         : `<form class="fusion-form"><div class="fusion-question-options">${item.options.map((option, index) => `<button type="button" data-fusion-option="${index}">${esc(option)}</button>`).join('')}</div><textarea name="answer" rows="3" required aria-label="${I18N.tr('回答主 Agent')}"></textarea><button type="submit" class="primary">${I18N.tr('交给主 Agent')}</button><span class="fusion-answer-status" role="status"></span></form>`);
   const form = node.querySelector('form');
   if (form) {
-    const draftKey = fusionAnswerKey(run, item);
+    const workId = work?.id || item.workId, draftKey = fusionAnswerKey(run, { ...item, workId });
     form.elements.answer.value = fusionInputDrafts.get(draftKey) || '';
     form.oninput = () => fusionInputDrafts.set(draftKey, form.elements.answer.value);
     form.onsubmit = event => {
       event.preventDefault();
       if (!form.elements.answer.value.trim()) return;
       fusionInputDrafts.set(draftKey, form.elements.answer.value);
-      const message = kind === 'plan' ? { t: 'fusionConfirm', planId: item.id, decision: 'revise', purpose: 'plan' }
+      const message = plan ? { t: 'fusionConfirm', planId: item.id, decision: 'revise', purpose: 'plan' }
         : { t: 'fusionInput', questionId: item.id, purpose: 'answer' };
-      if (sendFusion(run.computer, { ...message, runId: run.id, workId: item.workId, taskId: item.taskId, text: form.elements.answer.value })) {
+      if (sendFusion(run.computer, { ...message, runId: run.id, workId, taskId: item.taskId, text: form.elements.answer.value })) {
         form.querySelector('[type=submit]').disabled = true;
-        node.querySelector('.fusion-answer-status').textContent = I18N.tr('已登记，等待主 Agent 处理');
+        node.querySelector('.fusion-answer-status').textContent = I18N.tr('正在提交…');
       }
     };
   }
@@ -451,16 +499,14 @@ function fusionChatAnchor(items, native) {
   const next = items.findIndex((item, index) => index > start && item.k === 'human');
   return next < 0 ? items.length : next;
 }
-function fusionNativeNode(run, item) {
-  const key = fusionStateKey(run.computer, run.id) + '|native:' + item.id;
-  let node = fusionInteractionCards.get(key);
-  if (!node) { node = document.createElement('section'); node.className = 'fusion-interaction fusion-native-card'; fusionInteractionCards.set(key, node); }
+function fusionNativeNode(run, item, container) {
+  const node = fusionCardNode(run, 'native:' + item.id, 'fusion-interaction fusion-native-card', container);
   node.dataset.fusionNativeCard = item.id; node.dataset.fusionRun = run.id; node.dataset.fusionComputer = run.computer;
   const signature = JSON.stringify(item);
   if (node._nativeInteraction !== signature) fusionPreserveSheet(() => {
     node.innerHTML = `<div class="fusion-dispatch-head"><strong>${I18N.tr('待处理')} · ${I18N.tr('原生交互')}</strong></div>`
       + `<p class="ovRaw">${esc(OV_AGENT[item.app])} · ${esc(item.goal)}</p>`
-      + `<details class="fusion-native-details"><summary>${I18N.tr('交互详情')}</summary>${fusionNativeHtml(run, item)}</details>`;
+      + (container ? fusionNativeHtml(run, item) : `<details class="fusion-native-details"><summary>${I18N.tr('交互详情')}</summary>${fusionNativeHtml(run, item)}</details>`);
     node._nativeInteraction = signature;
   }, node);
   return node;
@@ -578,10 +624,45 @@ function fusionPreserveSheet(paint, surface = null) {
   }
   next.scrollTop = scroll;
 }
+function showFusionAttention(run, key) {
+  const separator = key.indexOf(':'), kind = key.slice(0, separator), id = key.slice(separator + 1);
+  let body = fusionSurface().querySelector('.fusion-attention-detail-body');
+  if (!body) {
+    fusionDraw('tasks', `<section class="fusion-attention-detail" aria-labelledby="fusion-attention-detail-title">`
+      + `<div class="fusion-panel-heading"><h3 id="fusion-attention-detail-title">${I18N.tr('待处理详情')}</h3><button data-fusion-collapse>${I18N.tr('关闭')}</button></div>`
+      + `<p class="fusion-attention-context ovRaw">${esc([ovCompName(run.computer), fusionDisplayTitle(run.title)].join(' · '))}</p>`
+      + '<div class="fusion-attention-detail-body"></div>'
+      + (kind === 'native' ? `<button data-fusion-task="${esc(id)}">${I18N.tr('查看任务与进度')}</button>` : '') + '</section>');
+    body = fusionSurface().querySelector('.fusion-attention-detail-body');
+  }
+  if (kind === 'plan') {
+    const work = run.works.find(row => row.planId === id), plan = work?.plans.find(row => row.id === id);
+    if (plan) return fusionInteractionNode(run, work, kind, plan, body);
+  } else if (kind === 'question') {
+    const question = run.questions.find(row => row.id === id);
+    if (question) return fusionInteractionNode(run, run.works.find(row => row.id === question.workId), kind, question, body);
+  } else if (kind === 'native') {
+    const interaction = run.nativeInteractions.find(row => row.taskId === id);
+    if (interaction) return fusionNativeNode(run, interaction, body);
+  }
+  body.innerHTML = `<p class="hint">${I18N.tr(kind === 'native' ? '当前没有可核实的原生交互，查看任务以核对最新状态。' : '事项已更新，请返回工作台查看当前待处理项。')}</p>`;
+}
+function fusionRunProgress(run) {
+  const tasks = run.tasks.length > 0, rows = tasks ? run.tasks : run.works;
+  const done = rows.filter(row => row.status === (tasks ? 'accepted' : 'completed')).length;
+  const current = run.overview.current;
+  if (!rows.length && !current && !run.blockedReason) return '';
+  return `<section class="fusion-progress-card fusion-run-progress"><div class="fusion-progress-heading"><strong>${I18N.tr('编排进度')}</strong>`
+    + (rows.length ? `<span>${done}/${rows.length} ${I18N.tr(tasks ? '项任务已验收' : '项工作已完成')}</span>` : '') + '</div>'
+    + (rows.length ? `<progress value="${done}" max="${rows.length}" aria-label="${I18N.tr('编排进度')}"></progress>` : '')
+    + (current ? `<p class="ovRaw">${esc(fusionStatus(current.status))} · ${esc(current.text)}</p>` : '')
+    + (run.blockedReason ? `<p class="fusion-error ovRaw">${esc(run.blockedReason)}</p>` : '') + '</section>';
+}
 function showFusionTasks(run) {
   if (!run) return;
   fusionRememberBoard(run);
   if (fusionViewOwner.surface === 'strip') return;
+  if (fusionViewOwner.attention) return showFusionAttention(run, fusionViewOwner.attention);
   const same = fusionSurface().dataset.fusionView === 'tasks';
   const taskRow = task => `<button class="fusion-tree-task${task.needsUser ? ' fusion-needs-user' : ''}${fusionFocusTask === task.id ? ' fusion-focused' : ''}" data-fusion-task="${esc(task.id)}"><span class="lbl"><strong class="ovRaw">${esc(task.id)} ${esc(task.goal)}</strong><small>${task.dependsOn.length ? I18N.tr('依赖') + ' ' + esc(task.dependsOn.join(', ')) : I18N.tr('无前置依赖')}</small></span>${fusionStateBadge(task)}</button>`;
   const group = (id, label, app, model, tasks) => `<details class="fusion-tree-agent${tasks.some(task => task.needsUser) ? ' fusion-needs-user' : ''}" data-fusion-agent="${esc(id)}"><summary class="fusion-agent-heading">${fusionLogo(app)}<span><strong class="ovRaw" title="${esc(label)}">${esc(label)}</strong><small class="ovRaw">${esc([OV_AGENT[app], model].filter(Boolean).join(' · '))}</small><small>${I18N.tr('任务')} ${tasks.length}</small></span></summary>${tasks.map(taskRow).join('')}</details>`;
@@ -589,6 +670,7 @@ function showFusionTasks(run) {
     fusionSheetRun = fusionStateKey(run.computer, run.id); fusionSheetTask = '';
     fusionDraw('tasks', `<div class="fusion-panel-heading"><h3>${I18N.tr('Agent 关系与分工')}</h3><button data-fusion-collapse aria-label="${I18N.tr('收起')}">${I18N.tr('收起')} ‹</button></div>`
       + `<div class="fusion-main-agent">${fusionLogo(run.main.app)}<span><strong>${I18N.tr('主 Agent')} · ${esc(OV_AGENT[run.main.app])}</strong><small>${esc([run.main.model, run.main.effort].filter(Boolean).join(' · '))}</small><small>${I18N.tr('规划、派工、验收与交付')}</small></span><span class="fusion-state">${esc(fusionStatus(run.status))}</span></div>`
+      + fusionRunProgress(run)
       + `<div class="fusion-tree">${run.agents.map(agent => {
         const tasks = run.tasks.filter(task => task.workerId === agent.id).sort((a, b) => b.updated - a.updated), latest = tasks[0];
         return latest ? group(agent.id, agent.label, latest.app, [latest.model, latest.effort].filter(Boolean).join(' · '), tasks) : '';
@@ -597,12 +679,13 @@ function showFusionTasks(run) {
       + `<details class="fusion-work-items"><summary>${I18N.tr('工作项')} · ${run.works.length}</summary>${run.works.map(work => {
         const plan = work.plans.find(row => row.id === work.planId);
         return `<section class="fusion-task"><h4 class="ovRaw">${esc(work.title)} · ${esc(fusionStatus(work.status))}</h4><p class="ovRaw">${esc(work.goal)}</p><p class="hint ovRaw">${esc(work.project.root)}</p>`
-          + (plan ? `<details><summary>${I18N.tr('方案与完成标准')}</summary><pre class="ovRaw">${esc(plan.summary)}\n${esc(plan.scope.join('\n'))}\n${esc(plan.criteria.map(row => row.id + ' · ' + row.text).join('\n'))}</pre></details>` : '')
+          + (plan ? `<details><summary>${I18N.tr('方案与完成标准')}</summary><p class="ovRaw">${esc(plan.summary)}</p>${fusionPlanDetails(plan)}</details>` : '')
           + work.deliveries.map(delivery => fusionAuditHtml('delivery', { workId: work.id, index: delivery.index }, I18N.tr('交付与证据') + ' · ' + delivery.summary)).join('')
           + `<div class="fusion-actions"><button data-fusion-answer-work="${esc(work.id)}">${I18N.tr('补充需求')}</button><button data-fusion-stop data-work="${esc(work.id)}">${I18N.tr('停止这项工作')}</button></div></section>`;
       }).join('')}</details>`
       + run.questions.filter(question => !question.answeredAt).map(question => fusionInteractionButton('question', question.id)).join('')
       + run.works.flatMap(work => work.plans.filter(plan => !plan.confirmed && !plan.decision).map(plan => fusionInteractionButton('plan', plan.id))).join('')
+      + `<p class="hint">${I18N.tr('暂停与接管不可用。')}</p>`
       + `<div class="fusion-detail-actions"><button data-fusion-new-input="${esc(run.id)}">${I18N.tr('交办新需求')}</button><button data-fusion-stop>${I18N.tr('停止整个工作台')}</button><button data-fusion-resume>${I18N.tr('核对并继续')}</button></div>`);
     fusionSurface().dataset.fusionView = 'tasks';
   };
@@ -621,11 +704,12 @@ function showFusionTask(run, taskId) {
   const paint = () => {
     fusionSheetRun = fusionStateKey(run.computer, run.id); fusionSheetTask = taskId;
     const attempt = run.attempts.at(-1), summary = task.summary;
-    const steps = [['派工', task.attemptCount > 0], ['执行', !!summary.endedAt], ['验收', task.status === 'accepted'], ['交付', summary.delivered]];
+    const steps = [['派工', task.attemptCount > 0], ['执行', !!summary.endedAt, summary.endedAt],
+      ['验收', task.status === 'accepted', task.status === 'accepted' && summary.reviewedAt], ['交付', summary.delivered]];
     const step = task.status === 'accepted' ? 3 : summary.endedAt ? 2 : task.attemptCount ? 1 : 0;
     fusionDraw('task', `<button class="fusion-detail-back" data-fusion-tasks>‹ ${I18N.tr('Agent 关系与分工')}</button><h3 class="fusion-detail-title ovRaw">${esc(task.id)} ${esc(task.goal)}</h3>`
       + `<div class="fusion-tags"><span class="ovRaw">${esc(OV_AGENT[task.app])} · ${esc([task.model, task.effort].filter(Boolean).join(' · '))}</span><span>${I18N.tr(task.access === 'write' ? '写入' : '只读')}</span>${task.dependsOn.length ? `<span>${I18N.tr('依赖')} ${esc(task.dependsOn.join(', '))}</span>` : ''}<span>${I18N.tr('第 {n} 次执行').replace('{n}', task.attemptCount)}</span></div>`
-      + `<ol class="fusion-milestones" aria-label="${I18N.tr('任务进度')}">${steps.map(([label, done], index) => `<li class="${done ? 'done' : index === step ? 'current' : ''}">${I18N.tr(label)}</li>`).join('')}</ol>`
+      + `<ol class="fusion-milestones" aria-label="${I18N.tr('任务进度')}">${steps.map(([label, done, at], index) => `<li class="${done ? 'done' : index === step ? 'current' : ''}"${!done && index === step ? ' aria-current="step"' : ''}><span>${I18N.tr(label)}${at ? `<time datetime="${new Date(at).toISOString()}" title="${esc(new Date(at).toLocaleString())}">${esc(new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</time>` : ''}</span></li>`).join('')}</ol>`
       + `<section class="fusion-progress-card"><div class="fusion-progress-heading">${fusionLogo(task.app)}<span>${I18N.tr('进展概括')}</span>${task.updated ? `<time datetime="${new Date(task.updated).toISOString()}">${esc(new Date(task.updated).toLocaleString())}</time>` : ''}</div><p class="ovRaw">${esc(summary.text || fusionTaskStatus(task))}</p>`
       + `<div class="fusion-tags"><span>${I18N.tr('改动文件')} ${summary.files ?? I18N.tr('未提供')}</span><span>${I18N.tr('耗时')} ${summary.durationMs == null ? I18N.tr('未提供') : fusionDuration(summary.durationMs)}</span><span>${I18N.tr('原生回执')} · ${I18N.tr(summary.submission === 'accepted' ? '已接受' : summary.submission === 'not_submitted' ? '未提交' : '待核对')}</span></div>${fusionStateBadge(task)}</section>`
       + (run.board.nativeInteractions.some(row => row.taskId === task.id) ? `<button class="fusion-pending-link" data-fusion-locate="native:${esc(attempt?.id || '')}">${I18N.tr('待处理')} · ${I18N.tr('前往主对话')} ›</button>` : '')
@@ -649,9 +733,41 @@ function fusionFillDialogue() {
   const target = detail.querySelector('.fusion-content');
   if (target._chat === content && target._binding === bindingId) return;
   target._chat = content; target._binding = bindingId;
+  const rows = (content?.items || []).filter(item => ['human', 'assistant'].includes(item.k) || item.k === 'tool' && item.images?.length);
   target.innerHTML = (content?.earlier ? `<button data-fusion-content="${esc(bindingId)}" data-history="true" data-before="${esc(content.before || '')}">${I18N.tr('加载更早内容')}</button>` : '')
-    + (content ? content.items.filter(item => ['human', 'assistant'].includes(item.k)).map(item => `<article class="fusion-task"><small>${I18N.tr(item.k === 'human' ? '任务输入' : 'Agent 回复')}</small><div class="markdown ovRaw">${codexMarkdown.render(item.t || '')}</div></article>`).join('') : `<p class="hint">${I18N.tr(bindingId ? '正在读取原生内容…' : '原生会话尚未建立')}</p>`)
+    + (content ? rows.map(item => `<article class="fusion-task"><small>${I18N.tr(item.k === 'human' ? '任务输入' : 'Agent 回复')}</small><div class="markdown ovRaw"></div></article>`).join('') : `<p class="hint">${I18N.tr(bindingId ? '正在读取原生内容…' : '原生会话尚未建立')}</p>`)
     + (bindingId ? `<button data-fusion-content="${esc(bindingId)}">${I18N.tr('刷新对话')}</button>` : '');
+  const bodies = target.querySelectorAll('.fusion-task > .markdown');
+  for (const [index, item] of rows.entries()) {
+    const body = bodies[index], imageRefs = replyImageRefs(item);
+    body.innerHTML = item.k === 'assistant' && (item.images?.length || imageRefs.size)
+      ? codexReplyHtml(item, imageRefs) : codexMarkdown.render(item.t || '', { imageRefs });
+    appendChatImages(body, item, imageRefs);
+    if (item.k !== 'human') addImageCopyButtons(body);
+  }
+  if (target.querySelector('[data-chat-image]')) {
+    const computer = ovList.find(row => row.id === owner.computer)?.c;
+    if (computer) {
+      try { loadChatImages(target, peerRelay(computer)); }
+      catch (error) { for (const img of target.querySelectorAll('[data-chat-image]')) img.alt = error.message; }
+    }
+  }
+}
+function openFusionDialogueFile(chip) {
+  const owner = fusionViewOwner;
+  const detail = chip.closest('[data-fusion-dialogue]');
+  if (!owner || owner.kind !== 'task' || !fusionSurface().contains(detail)) return;
+  const run = fusionRunFor(owner.computer, owner.runId);
+  const binding = run?.bindings.find(row => row.id === detail.dataset.binding);
+  const computer = ovList.find(row => row.id === owner.computer)?.c;
+  if (!computer || !binding?.project.root || binding.host || binding.project.host) {
+    status('无法确定此任务文件所在的工作区，请从原生对话打开', false);
+    return;
+  }
+  const ref = chip.dataset.file;
+  const file = /^(?:file:\/\/|[A-Z]:[\\/]|[\\/])/i.test(ref)
+    ? ref : binding.project.root.replace(/[\\/]$/, '') + '/' + ref;
+  return openFile(file, '', false, computer);
 }
 function showFusionInput(run, workId, taskId = '', questionId = '') {
   const question = run.questions.find(row => row.id === questionId), key = `${run.id}:${workId}:${taskId}:${questionId}`;
@@ -710,7 +826,10 @@ function receiveFusion(message, link) {
   const ownerActive = fusionViewOwner && pending?.ownerId === fusionViewOwner.requestId;
   if (message.t === 'fusionError') {
     if (pending?.purpose === 'answer' || pending?.purpose === 'plan') {
-      const node = fusionInteractionCards.get(fusionStateKey(computer, pending.runId) + (pending.purpose === 'plan' ? '|plan:' + pending.planId : '|question:' + pending.questionId));
+      const key = pending.purpose === 'plan' ? 'plan:' + pending.planId : 'question:' + pending.questionId;
+      const drawer = ownerActive && fusionViewOwner.attention === key;
+      const node = drawer ? fusionSurface().querySelector('[data-fusion-interaction]')
+        : fusionInteractionCards.get(fusionStateKey(computer, pending.runId) + '|' + key);
       const submit = node?.querySelector('[type=submit]');
       if (submit) submit.disabled = false;
       const feedback = node?.querySelector('.fusion-answer-status');
@@ -722,9 +841,14 @@ function receiveFusion(message, link) {
       if (pending.type === 'fusionContent') for (const button of fusionSurface().querySelectorAll('[data-fusion-content]'))
         if (button.dataset.fusionContent === pending.bindingId) button.disabled = false;
     }
+    if (pending?.type === 'fusionWorkspace' && !pending.projectOwner && !pending.purpose) {
+      fusionWorkspaceErrors.set(computer, message.message);
+      if (ovS.level === 'fusion') ovRender();
+    }
     return true;
   }
   if (message.t === 'fusionWorkspace') {
+    fusionWorkspaceErrors.delete(computer);
     fusionWorkspaces.set(computer, message);
     if (projectActive && message.browse) showProjects(message.browse, pending.projectOwner);
     if (sheetKind === 'fusion-create' && fusionNewDraft?.computer === computer)
@@ -771,16 +895,15 @@ function receiveFusion(message, link) {
 
 document.addEventListener('click', event => {
   if (event.defaultPrevented) return;
-  const button = event.target.closest('[data-fusion-fold], [data-fusion-collapse], [data-fusion-relations], [data-fusion-retry], [data-fusion-new], [data-fusion-new-input], [data-fusion-board-tasks], [data-fusion-open], [data-fusion-config], [data-fusion-tasks], [data-fusion-task], [data-fusion-prepare], [data-fusion-trust], [data-fusion-confirm], [data-fusion-stop], [data-fusion-resume], [data-fusion-native], [data-fusion-content], [data-fusion-answer-work], [data-fusion-locate], [data-fusion-option]');
+  const button = event.target.closest('[data-fusion-fold], [data-fusion-collapse], [data-fusion-relations], [data-fusion-retry], [data-fusion-new], [data-fusion-new-input], [data-fusion-board-tasks], [data-fusion-open], [data-fusion-config], [data-fusion-tasks], [data-fusion-task], [data-fusion-prepare], [data-fusion-trust], [data-fusion-confirm], [data-fusion-stop], [data-fusion-resume], [data-fusion-native], [data-fusion-content], [data-fusion-answer-work], [data-fusion-locate], [data-fusion-option], [data-fusion-attention]');
   if (!button || button.disabled) return;
   const surface = button.closest('[data-fusion-run]');
   const computer = button.dataset.computer || surface?.dataset.fusionComputer || currentComputer()?.id;
   const runId = surface?.dataset.fusionRun || currentFusionRun()?.id, run = fusionRunFor(computer, runId);
+  if ('fusionAttention' in button.dataset) return readFusionView(computer, runId, 'tasks', { attention: button.dataset.fusionAttention }, 'sheet');
   if ('fusionLocate' in button.dataset) return fusionLocateInteraction(computer, runId, button.dataset.fusionLocate);
   if ('fusionOption' in button.dataset) {
-    const node = button.closest('[data-fusion-interaction]'), questionId = node.dataset.fusionInteraction.slice('question:'.length);
-    const question = fusionBoards.get(fusionStateKey(computer, runId)).questions.find(row => row.id === questionId);
-    const field = node.querySelector('textarea'); field.value = question.options[Number(button.dataset.fusionOption)];
+    const field = button.closest('[data-fusion-interaction]').querySelector('textarea'); field.value = button.textContent;
     field.dispatchEvent(new Event('input', { bubbles: true })); field.focus(); return;
   }
   if ('fusionFold' in button.dataset) {
@@ -798,7 +921,7 @@ document.addEventListener('click', event => {
     return readFusionView(computer, runId, 'tasks');
   }
   if ('fusionNew' in button.dataset) return showFusionNew(button.dataset.computer || ovS.comp || '');
-  if ('fusionRetry' in button.dataset) { const { computer, runId, kind, surface, taskId, workId, questionId } = fusionViewOwner; return readFusionView(computer, runId, kind, { taskId, workId, questionId }, surface); }
+  if ('fusionRetry' in button.dataset) { const { computer, runId, kind, surface, taskId, workId, questionId, attention } = fusionViewOwner; return readFusionView(computer, runId, kind, { taskId, workId, questionId, attention }, surface); }
   if ('fusionNewInput' in button.dataset) return focusFusionInput(computer, button.dataset.fusionNewInput);
   if ('fusionBoardTasks' in button.dataset) { fusionFocusTask = button.dataset.focusTask || ''; fusionFocusPending = !!fusionFocusTask; return readFusionView(computer, button.dataset.fusionBoardTasks, 'tasks'); }
   if ('fusionOpen' in button.dataset) return openFusionController(computer, button.dataset.fusionOpen);
@@ -808,7 +931,7 @@ document.addEventListener('click', event => {
   if ('fusionTrust' in button.dataset) return showProjectTrust(run.main.projectTrust, { computer, app: run.main.app, runId, requestId: crypto.randomUUID() });
   if ('fusionPrepare' in button.dataset) { button.disabled = true; return sendFusion(computer, { t: 'fusionPrepare', runId,
     main: { app: fusionConfigDrafts.get(fusionStateKey(computer, runId)).app } }); }
-  if ('fusionConfirm' in button.dataset) return sendFusion(computer, { t: 'fusionConfirm', runId, planId: button.dataset.fusionConfirm, decision: button.dataset.decision, purpose: 'plan' });
+  if ('fusionConfirm' in button.dataset) return sendFusion(computer, { t: 'fusionConfirm', runId, workId: button.dataset.work, planId: button.dataset.fusionConfirm, decision: button.dataset.decision, purpose: 'plan' });
   if ('fusionStop' in button.dataset) return sendFusion(computer, { t: 'fusionStop', runId, workId: button.dataset.work, taskId: button.dataset.task });
   if ('fusionResume' in button.dataset) return sendFusion(computer, { t: 'fusionResume', runId });
   if ('fusionContent' in button.dataset) {

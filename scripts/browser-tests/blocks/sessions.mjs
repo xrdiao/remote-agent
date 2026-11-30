@@ -6,10 +6,87 @@ import { CODEX_CDP_URL } from '../../../server/config.mjs';
 import { helpersCall } from '../../../server/page/build.mjs';
 import { OpenCodeClient } from '../../../server/opencode/client.mjs';
 import { CodexClient } from '../../../server/codex/client.mjs';
+import { samePath } from '../../../lib/platform.mjs';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+const archiveButton = '#sheet [data-agent-action="archive"]';
+
+async function openArchiveMenu(b, card) {
+  await b.hold(`${card} .ov-title`);
+  await b.wait("sheetKind==='agent-actions'&&!document.querySelector('#sheet [role=status]')", '原生管理菜单');
+  if (!await b.has(archiveButton)) throw new Unavailable('此原生会话未提供归档操作');
+}
+
+async function codexProjectThreads(client, root) {
+  const list = async archived => {
+    const ids = [];
+    let cursor;
+    do {
+      const page = await client.request('thread/list', { cwd: root, archived, limit: 100, cursor });
+      ids.push(...page.data.filter(row => samePath(row.cwd, root)).map(row => row.id));
+      cursor = page.nextCursor;
+    } while (cursor);
+    return ids.sort();
+  };
+  const [active, archived] = await Promise.all([list(false), list(true)]);
+  return { active, archived };
+}
+
+async function codexSuccessor(read, id, root) {
+  const { id: nativeId, cwd, path: rollout, status } = await read(id, false);
+  const proof = { id, projectMatches: nativeId === id && samePath(cwd, root), nativeState: status?.type };
+  if (!proof.projectMatches || !rollout) return proof;
+  const lines = (await fs.readFile(rollout, 'utf8')).trimEnd().split(/\r?\n/u);
+  const { type, payload } = JSON.parse(lines[0]);
+  proof.metaOnly = lines.length === 1 && type === 'session_meta';
+  proof.owned = type === 'session_meta' && payload.id === id && samePath(payload.cwd, root) && payload.originator === 'remote-agent';
+  return proof;
+}
 
 export default [
+  { id: 'sessions.new-project-conversation', title: '实际新建项目后原生会话可切模型并完成首轮', refs: ['F04', 'F06', 'F08', 'M03'], mode: 'generate', apps: true, async run(c, app) {
+    const parent = path.join(c.workspaceDirectory, 'projects', app);
+    const root = path.join(parent, 'new-project-' + c.marker);
+    await fs.mkdir(parent, { recursive: true });
+    await c.open(await c.target(app));
+    const target = { app, comp: c.computer, thread: '', root, slot: 'created-folder', owned: true };
+    c.owned.push(target);
+    const trace = c.b.traceNavigation, cursor = c.b.events.length;
+    c.b.traceNavigation = true;
+    try { await c.openProject(target, { newFolder: true }); }
+    finally { c.b.traceNavigation = trace; }
+    const navigation = c.b.events.slice(cursor).find(event => event.type === 'navigation-request' && event.message === 'newProject');
+    c.check(Number.isInteger(navigation?.navigationId), '新建项目请求拥有独立导航 ID');
+    c.check(c.b.events.slice(cursor).some(event => event.type === 'navigation-response' && event.message === 'attached'
+      && event.ready === true && event.navigationId === navigation.navigationId && event.thread === target.thread), '新原生会话以同一导航 ID 返回就绪首屏');
+    c.check((await fs.stat(root)).isDirectory(), '项目文件夹由手机端创建');
+    const project = await c.verifyProject(target);
+    const choices = await c.menu('model');
+    const next = choices.find(row => !row.checked && !row.disabled && !/recommended set/i.test(row.label));
+    if (!next) throw new Unavailable('新项目原生模型菜单没有第二个模型样本');
+    await c.b.click(`#sheet [data-kind="model"]${by('data-label', next.label)}`);
+    await c.b.wait('!menuPending&&!modelSwitchRequest', '新项目模型写入回执');
+    c.check((await c.menu('model')).some(row => row.label === next.label && row.checked), '新项目原生回读已切换模型');
+    await c.b.dismiss();
+    const ack = await c.send(target, `只回复 ${c.marker}，不调用工具。`);
+    await c.b.wait(`lastChat.items.some(i=>i.k==='assistant'&&i.t?.includes(${attr(c.marker)}))`, '新项目首轮真实原生回复', c.options.generationTimeout);
+    c.equal(await c.b.read('lastChat.thread'), target.thread, '模型和回复属于新项目会话');
+    return { project, navigationId: navigation.navigationId, model: next.label, ack: ack.native };
+  } },
   { id: 'sessions.id-read', title: 'Devin 未在桌面展开的已有 ID 可读取摘要和正文', refs: ['F04', 'F07', 'R01'], mode: 'read', apps: ['devin'], async run(c, app) {
-    const target = await c.target(app, 'cold'), page = (await listWindows(null, app)).find(page => page.id === target.window);
+    const target = await c.target(app, 'cold'), pages = await listWindows(null, app);
+    const connection = helpersCall(`nativeSessionInfo('devin', ${attr(target.thread)}, 'connection')`);
+    const states = await Promise.all(pages.map(async page => {
+      const native = new Cdp(page.ws);
+      try {
+        await native.connect();
+        return { page, connector: await native.evaluate(connection) };
+      } finally { native.close(); }
+    }));
+    const owner = states.find(row => row.connector === 'success');
+    const page = owner?.page || states.find(row => row.page.id === target.window && row.connector !== 'failed')?.page;
     if (!page) throw new Unavailable('Devin 桌面连接尚未就绪');
     const native = new Cdp(page.ws); await native.connect();
     try {
@@ -21,16 +98,15 @@ export default [
       c.equal(await native.evaluate(helpersCall('activeThread()')), before, '读取摘要没有切换桌面会话');
       await c.open(target);
       c.equal(await c.b.read('lastChat.thread'), target.thread, '按相同 ID 打开正文');
+      if (owner) c.equal(await c.b.read("viewSel.split('|')[1]"), page.id, '正文使用同一会话已确认的原生持有窗口');
       c.check(await c.b.read('lastChat.items.length>0'), '已有会话正文实际呈现');
-      return { thread: target.thread, desktopBefore: before, previewAvailable: preview.available };
+      return { thread: target.thread, desktopBefore: before, ownerWindow: owner?.page.id, previewAvailable: preview.available };
     } finally { native.close(); }
   } },
   { id: 'sessions.archive', title: '原生归档成功后移除列表和管理缓存', refs: ['F05', 'F09'], mode: 'write', apps: ['codex', 'opencode'], async run(c, app) {
     const target = await c.target(app, 'archive', true), card = await c.reveal(target);
-    await c.b.hold(`${card} .ov-title`);
-    await c.b.wait("sheetKind==='agent-actions'&&!document.querySelector('#sheet [role=status]')", '原生管理菜单');
-    if (!await c.b.has('#sheet [data-agent-action="archive"]')) throw new Unavailable('此原生会话未提供归档操作');
-    await c.b.click('#sheet [data-agent-action="archive"]');
+    await openArchiveMenu(c.b, card);
+    await c.b.click(archiveButton);
     if (await c.b.has('#askOk')) await c.b.click('#askOk');
     await c.b.wait(`!ovRecs().some(row=>row.app===${attr(app)}&&row.threadId===${attr(target.thread)})`, '归档后普通列表移除');
     c.check(!(await c.overview()).sessions.some(row => row.app === app && row.threadId === target.thread), '原生目录同步确认归档');
@@ -57,6 +133,150 @@ export default [
     c.cleanup.sessions.push({ thread: target.thread, ok: true, action: 'archive' });
     c.owned.splice(c.owned.indexOf(target), 1); await c.persistResources();
     return { thread: target.thread, archived: true };
+  } },
+  { id: 'sessions.codex-after-archive-empty', title: '归档当前 Codex 会话后无持久空后继', refs: ['F05', 'F09'], mode: 'generate', apps: ['codex'], async run(c, app) {
+    const { b, computer: comp } = c, slot = 'archive-empty-successor';
+    if (!await b.read(`currentComputer()?.id===${attr(comp)}&&currentApp==='codex'&&mode==='chat'
+      &&windowReady&&!selectedConversation.navigation&&document.body.classList.contains('conv')`))
+      throw new Unavailable('需要从已就绪的 Codex 对话使用项目选择器');
+    const root = path.resolve(c.workspaceDirectory, 'projects', app, slot);
+    const target = { app, comp, root, thread: '', slot, owned: true };
+    await fs.mkdir(root, { recursive: true });
+    c.owned.push(target);
+    await c.persistResources();
+    await c.openProject(target);
+    const { thread } = target;
+    const { HOME, CODEX_HOME } = { ...process.env, ...c.options.registryConfig?.relay?.env };
+    const client = new CodexClient({ spawnProcess: (bin, args, options) => spawn(bin, args, {
+      ...options, env: { ...options.env, HOME, CODEX_HOME },
+    }) });
+    const read = async (id, includeTurns) => (await client.request('thread/read', { threadId: id, includeTurns })).thread;
+    const detection = { action: 'codex-archive-successor-detection', thread, root, computer: comp };
+    const trace = b.traceNavigation;
+    let start, failure;
+    const archiveReceipt = () => {
+      const events = b.events.slice(start);
+      const request = events.find(event => event.type === 'overview-manage-request' && event.action === 'archive'
+        && event.operationId && event.computer === comp && event.thread === thread);
+      const ack = request && events.find(event => event.type === 'overview-manage-ack' && event.operationId === request.operationId);
+      return request && { operationId: request.operationId, ok: ack?.ok };
+    };
+    const navigation = () => {
+      const events = b.events.slice(start);
+      const requests = events.filter(event => event.type === 'navigation-request' && event.message === 'attach'
+        && event.id === target.win && event.thread === '');
+      return requests.map(request => ({ request, responses: events.filter(event => event.type === 'navigation-response'
+        && event.navigationId === request.navigationId && event.socket === request.socket) }));
+    };
+    try {
+      await client.connect();
+      const { window } = await c.nativeSelection(target);
+      if (window !== 'backend') throw new Unavailable('需要本轮专用项目中的 Codex app-server 会话');
+      target.projectRead = await c.verifyProject(target);
+      await c.persistResources();
+      const marker = `${c.marker}-ARCHIVE`;
+      const sent = await c.sendGeneration(target, `只回复 ${marker}，不调用工具。`);
+      c.assertSingleDispatch(sent);
+      await b.wait(`lastChat?.thread===${attr(thread)}&&lastChat.items.some(i=>i.k==='assistant'&&i.t?.includes(${attr(marker)}))`, '本轮专用会话的原生回复');
+      const source = await read(thread, true);
+      c.check(source.id === thread && samePath(source.cwd, root), '原生读回确认归档源属于本轮项目');
+      const turn = source.turns.find(row => row.items.some(item => item.type === 'userMessage'
+        && item.content.some(part => part.type === 'text' && part.text.includes(marker))));
+      c.check(turn?.status === 'completed' && turn.items.some(item => item.type === 'agentMessage' && item.text.includes(marker)),
+        '同一原生轮次已完成并持久化 QA 回复');
+      detection.turn = { id: turn.id, status: turn.status, receipt: sent.native };
+      detection.before = await codexProjectThreads(client, root);
+      c.check(detection.before.active.length === 1 && detection.before.active[0] === thread && !detection.before.archived.length,
+        '专用项目的原生目录基线只有本轮归档源');
+
+      const card = await c.reveal(target);
+      await openArchiveMenu(b, card);
+      await b.click(archiveButton);
+      c.equal((await c.nativeSelection(target)).window, window, '确认归档前仍绑定本轮 Codex 原生会话');
+      start = b.events.length;
+      b.traceNavigation = true;
+      await b.click('#askOk');
+      const receipt = await b.wait(() => {
+        const result = archiveReceipt();
+        return result?.ok !== undefined && result;
+      }, '精确会话归档操作的原生回执');
+      c.check(receipt.ok, '本轮会话的原生归档操作成功');
+      await b.wait(async () => {
+        const settled = await b.read(`!selectedConversation.navigation&&!ovBusy.has(${attr(target.key)})&&!document.querySelector(${attr(card)})
+          &&!ovRecs().some(r=>r.comp===${attr(comp)}&&r.app==='codex'&&r.threadId===${attr(thread)})`);
+        const latest = navigation().at(-1);
+        return settled && (!latest || latest.responses.some(event => event.message === 'attached' || event.message === 'attachFailed'));
+      }, '归档后卡片移除且最新导航结算');
+      const catalog = await c.overview();
+      c.check(catalog.id === comp && !catalog.sessions.some(row => row.app === app && row.threadId === thread), '签名目录确认原会话已移除');
+    } catch (error) { failure = error; }
+
+    try {
+      if (start !== undefined) {
+        detection.after = await codexProjectThreads(client, root);
+        const baseline = new Set([...detection.before.active, ...detection.before.archived]);
+        const ids = [...new Set([...detection.after.active, ...detection.after.archived])].filter(id => !baseline.has(id));
+        const readbacks = await Promise.allSettled(ids.map(id => codexSuccessor(read, id, root)));
+        detection.successors = readbacks.map((result, index) => result.status === 'fulfilled' ? result.value
+          : { id: ids[index], readError: result.reason.code || result.reason.name });
+        if (!failure) {
+          c.check(detection.after.archived.includes(thread) && !detection.after.active.includes(thread), '同一个原生 ID 已从活跃目录转入归档目录');
+          try { c.equal(ids.length, 0, `归档后新增持久原生会话数为零（新增 ${ids.length}）`); }
+          catch (error) { throw Object.assign(error, { kind: 'product' }); }
+        }
+      }
+    } catch (error) { failure ??= error; }
+    finally {
+      if (start !== undefined) {
+        detection.archive = archiveReceipt();
+        detection.navigation = navigation();
+      }
+      b.traceNavigation = trace;
+      b.steps.push(detection);
+    }
+
+    const cleanup = { action: 'codex-archive-successor-cleanup', thread, root, successors: [], ok: false };
+    c.cleanup.sessions.push(cleanup);
+    try {
+      let state = detection.after ?? await codexProjectThreads(client, root);
+      if (start === undefined && !state.archived.includes(thread)) {
+        const source = await read(thread, false);
+        const dispatch = c.phaseDispatches.get(target);
+        if (source.id !== thread || !samePath(source.cwd, root) || dispatch && !dispatch.confirmed)
+          throw new Error('归档源的原生归属或原发送结果待核对');
+        await c.stopOwnedRun(target);
+        await client.request('thread/archive', { threadId: thread });
+        cleanup.sourceMethod = 'thread/archive';
+        state = await codexProjectThreads(client, root);
+      }
+      if (!state.archived.includes(thread) || state.active.includes(thread))
+        throw new Error('原归档操作的持久结果待核对');
+      for (const { id, owned, metaOnly, nativeState } of detection.successors ?? []) {
+        const entry = { id };
+        cleanup.successors.push(entry);
+        if (state.active.includes(id) && owned && metaOnly && nativeState === 'notLoaded') {
+          entry.method = 'thread/archive';
+          try { await client.request('thread/archive', { threadId: id }); }
+          catch (error) { entry.requestError = error.code || error.name; }
+        }
+      }
+      cleanup.native = await codexProjectThreads(client, root);
+      for (const entry of cleanup.successors) entry.archived = cleanup.native.archived.includes(entry.id) && !cleanup.native.active.includes(entry.id);
+      if (cleanup.native.active.length || cleanup.successors.some(entry => !entry.archived))
+        throw new Error('原生目录仍有未确认清理的本轮会话');
+      await fs.rm(root, { recursive: true });
+      cleanup.projectRemoved = true;
+      cleanup.ok = true;
+    } catch (error) {
+      c.cleanup.errors.push({ thread, root, action: cleanup.action, error: error.message });
+    } finally {
+      client.close();
+      // Cleanup evidence owns the original ID even when the archive result is unconfirmed.
+      c.owned.splice(c.owned.indexOf(target), 1);
+      await c.persistResources();
+    }
+    if (failure) throw failure;
+    return detection;
   } },
   { id: 'sessions.native-created', title: '空会话有原生 ID、持久记录和电脑端目录入口', refs: ['F04', 'F05', 'M03'], mode: 'write', apps: true, async run(c, app) {
     const target = await c.target(app, 'native-created', true); await c.open(target);
@@ -116,7 +336,15 @@ export default [
   { id: 'sessions.rename', title: '重命名确认到原生目录', refs: ['F05'], mode: 'write', apps: true, async run(c, app) {
     const target = await c.target(app, 'A', true), title = c.marker + '-' + app;
     const card = await c.reveal(target); await c.b.hold(`${card} .ov-title`);
+    const started = c.b.events.length;
     await c.b.dialog(title, () => c.b.click('#sheet [data-agent-action="rename"]'));
+    if (app === 'devin') {
+      const sent = await c.b.wait(() => c.b.events.slice(started).find(row => row.type === 'overview-manage-request'
+        && row.computer === target.comp && row.thread === target.thread && row.action === 'rename'), 'Devin 同一会话的重命名请求');
+      const receipt = await c.b.wait(() => c.b.events.slice(started).find(row => row.type === 'overview-manage-ack'
+        && row.operationId === sent.operationId), 'Devin 同一重命名操作的回执');
+      c.check(receipt.ok, receipt.error || 'Devin 原生确认重命名成功');
+    }
     const feedback = await c.b.wait(`!ovBusy.has(${attr(target.key)})&&[...document.querySelectorAll('#ovToasts .ov-toast')]
       .some(e=>e.getClientRects().length&&e.textContent===I18N.tr('已重命名会话'))
       ? {title:ovRecs().find(r=>r.key===${attr(target.key)})?.title||''} : null`, '首页出现重命名确认');

@@ -1,0 +1,24 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { CONFIG } from '../../config.mjs';
+import { inside } from '../chatgpt/auth.mjs';
+import { IS_WIN } from '../../../lib/platform.mjs';
+
+const testRoot = process.env.RA_MCP_TEST_ROOT;
+const configuredRoot = IS_WIN ? CONFIG.mcp?.workspaceRoot : undefined;
+export const workspaceRestricted = Boolean(testRoot) || configuredRoot !== undefined;
+
+export function workspaceRoot(errorCode = 'root_unavailable') {
+  if (!testRoot && configuredRoot !== undefined &&
+      (typeof configuredRoot !== 'string' || !path.isAbsolute(configuredRoot))) throw Error(errorCode);
+  const root = fs.realpathSync(testRoot || configuredRoot || os.homedir());
+  if (!fs.statSync(root).isDirectory()) throw Error(errorCode);
+  return root;
+}
+
+export function workspaceAllowsSession(row) {
+  if (!workspaceRestricted) return true;
+  try { return Boolean(row.workspace) && inside(workspaceRoot(), fs.realpathSync(row.workspace)); }
+  catch { return false; }
+}

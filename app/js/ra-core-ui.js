@@ -15,6 +15,7 @@ const RaCoreUI = (() => {
   };
   const labels = {
     ready: '可用', unavailable: '不可用', unverified: '待核验', unregistered: '未登记',
+    online: '在线', offline: '离线', loading: '连接中', auth: '需要重新授权', old: '中继版本过旧', foreign: '其他网页入口',
     active: '已激活', expired: '已过期', exhausted: '用量已用完', revoked: '已撤销', stale: '绑定已变更',
     RESERVED: '已登记操作', STARTED: '正在执行', SUCCEEDED: '已完成', FAILED: '执行失败', UNKNOWN: '结果待核对',
   };
@@ -228,7 +229,7 @@ const RaCoreUI = (() => {
     clearTimeout(previous?.workTimer);
     view = level ? { key, socket, id, level, owner: connection?.owner, binding: { app, thread, key: JSON.stringify([app, thread]) },
       controller: new AbortController(), loading: !!connection,
-      originId: previous?.id === id ? previous.originId : '' } : { key, socket };
+      originId: previous && previous.id === id ? previous.originId : '' } : { key, socket };
     if (connection) {
       const state = view;
       queueMicrotask(() => { if (view === state) loadView(state); });
@@ -252,16 +253,19 @@ const RaCoreUI = (() => {
     return [Number.isSafeInteger(data.entryCount) ? `${tr('目录条目')} ${data.entryCount}` : '',
       Number.isSafeInteger(data.size) ? `${data.size} B` : '', data.truncated ? tr('结果已截断') : '',
       data.sent ? tr('输入已提交') : '', data.closed ? tr('终端已关闭') : '',
+      data.exited && !data.closed ? tr('终端已退出') : '',
       Number.isSafeInteger(data.exitCode) ? `${tr('退出码')} ${data.exitCode}` : ''].filter(Boolean).join(' · ');
   }
 
   function rowCard(row) {
     const state = labels[row.state] ? row.state : 'UNKNOWN';
-    return `<article class="ra-card" data-ov-node="ra-operation:${esc(row.id)}"><strong>${esc(actionLabel(row.action))}</strong>
-      <p>${stateBadge(state)} · ${esc(displayTime(row.finishedAt || row.startedAt || row.reservedAt))}</p>
-      <p class="ovRaw">${esc(ref(row.origin))}</p><p class="ovRaw">${esc(nodeName(row.nodeId))} · ${esc(row.workspaceId)}</p>
-      ${row.error ? message(errorText(row.error), true) : summary(row) ? message(summary(row)) : ''}
-      ${button('ra-operation', '查看回执', `data-id="${esc(row.id)}"`)}</article>`;
+    const note = row.error ? errorText(row.error) : summary(row);
+    return `<article class="ra-card ra-receipt-row" data-ov-node="ra-operation:${esc(row.id)}">
+      <div class="ra-receipt-main"><strong>${esc(actionLabel(row.action))}</strong>${stateBadge(state)}
+        <p class="ovRaw">${esc(nodeName(row.origin.computerId))} → ${esc(nodeName(row.nodeId))} · ${esc(row.workspaceId)}</p>
+        <p>${esc(displayTime(row.finishedAt ?? row.startedAt ?? row.reservedAt))}</p>
+        ${note ? message(note, !!row.error) : ''}</div>
+      ${button('ra-operation', '查看回执', `data-id="${esc(row.id)}" aria-haspopup="dialog"`)}</article>`;
   }
 
   function heading(id, label) {
@@ -287,7 +291,7 @@ const RaCoreUI = (() => {
     return `<section class="ra-section" data-ra-work="${viewState()}" data-ra-records="${records}" data-ra-source="${esc(view?.id || '')}" aria-labelledby="ra-work-title">
       ${heading('ra-work-title', '关联操作')}${status}${picker}
       ${view?.workLoading ? message(tr('正在读取操作记录…')) : view?.workError ? message(view.workError, true) : ''}
-      ${operations.length ? `<div class="ra-grid">${operations.map(rowCard).join('')}</div>`
+      ${operations.length ? `<div class="ra-grid ra-receipts">${operations.map(rowCard).join('')}</div>`
         : !status && !view?.workLoading && !view?.workError ? message(tr(origins.length ? '这个会话暂无关联操作。' : '暂无可读取的原会话。打开概览中的会话卡片以查看跨设备操作。')) : ''}
       </section>`;
   }
@@ -308,63 +312,213 @@ const RaCoreUI = (() => {
       `${tr('到期')} ${displayTime(row.expiresAt)}`, `${tr('用量')} ${row.uses}/${row.maxUses}`].join(' · ');
   }
 
-  function devices(entries) {
-    const scope = view?.id, nodeMap = new Map((view?.data?.nodes || []).map(node => [node.id, node]));
-    const controls = `aria-haspopup="dialog" data-id="${esc(scope || '')}"${scope ? '' : ' disabled'}`;
-    const ids = [...new Set([...nodeMap.keys(), ...entries.filter(e => !ovS.comp || e.id === scope).map(e => e.id)])];
-    const cards = ids.map(id => {
-      const node = nodeMap.get(id), entry = entries.find(row => row.id === id);
-      const link = entry?.c && linkForComputerKey(entry.c.key);
-      const status = !entry || entry.foreign ? 'unverified' : link?.authed && link.socket?.readyState === 1
-        ? 'ready' : ['offline', 'auth', 'old'].includes(ovComputerStatus(entry)) ? 'unavailable' : 'unverified';
-      const connection = !entry ? '中继已登记节点' : entry.foreign ? '从其网页入口连接'
-        : status === 'ready' ? '配对连接在线' : link?.rejected ? '需要重新授权' : status === 'unavailable' ? '配对连接不可用' : '配对连接待确认';
-      const remote = node?.kind === 'peer';
-      return `<article class="ra-card" data-ov-node="ra-node:${esc(id)}" data-ra-node="${esc(id)}" data-ra-connection="${status}">
-        <strong class="ovRaw">${esc(nodeName(id, entries))}</strong>${message(tr(connection))}
-        ${node?.kind === 'local' ? capabilities(node.capabilities, status === 'unavailable') : ''}
-        ${remote && node.knownIncomingGrants > 0 ? message(`${tr('本机发出的授权')} · ${node.knownIncomingGrants}`) : ''}
-        ${remote ? (node.workspaces || []).map(workspace => {
-          const activation = view.data.activations.find(row => row.nodeId === id && row.workspaceId === workspace.id);
-          const registered = workspace.state === 'registered';
-          return `<div data-ra-workspace="${esc(workspace.id)}" data-ra-registration="${registered ? 'registered' : 'unavailable'}">
-            <p>${tr('远端工作区')} · ${tr(registered ? '已登记' : '不可用')}</p><p class="ovRaw">${esc(workspace.id)}</p>
-            ${capabilities(workspace.capabilities, !registered)}${message(activationInfo(activation))}</div>`;
-        }).join('') : ''}
-        ${id !== scope && view?.data && (!node || remote && !node.workspaces?.length)
-          ? `<p data-ra-registration="unregistered">${tr('远端工作区')} · ${stateBadge('unregistered')}</p>` : ''}
-        ${entry && !entry.foreign && status === 'unavailable' ? button(link?.rejected ? 'auth' : 'retry', link?.rejected ? '重新授权' : '重新连接', `data-id="${esc(id)}"`) : ''}
-        </article>`;
+  function deviceInfo(id, entries = ovList) {
+    const entry = entries.find(row => row.id === id), node = view?.data?.nodes.find(row => row.id === id);
+    const link = entry?.c && linkForComputerKey(entry.c.key);
+    let state = entry ? ovComputerStatus(entry) : 'unverified';
+    if (entry?.foreign) state = 'foreign';
+    else if (state === 'loading' && link?.authed && link.socket?.readyState === 1) state = 'online';
+    const availability = state === 'online' ? 'ready' : ['offline', 'auth', 'old'].includes(state) ? 'unavailable' : 'unverified';
+    const os = ovSt.get(id)?.data?.os;
+    const platform = ({ linux: 'Linux', win32: 'Windows', darwin: 'macOS' })[os] || os;
+    return { id, entry, node, state, availability, platform, name: nodeName(id, entries) };
+  }
+
+  function deviceWorkspaces({ id, node }) {
+    const workspaces = node?.workspaces || [];
+    if (!workspaces.length) {
+      return view?.data && id !== view.id ? `<p data-ra-registration="unregistered">${tr('远端工作区')} · ${stateBadge('unregistered')}</p>` : '';
+    }
+    return workspaces.map(workspace => {
+      const activation = view.data.activations.find(row => row.nodeId === id && row.workspaceId === workspace.id);
+      const registered = workspace.state === 'registered';
+      return `<div class="ra-workspace" data-ra-workspace="${esc(workspace.id)}" data-ra-registration="${registered ? 'registered' : 'unavailable'}">
+        <p>${tr('远端工作区')} · ${tr(registered ? '已登记' : '不可用')}</p>
+        <p class="ovRaw">${esc(workspace.id)}</p>
+        ${capabilities(workspace.capabilities, !registered)}${message(activationInfo(activation))}
+        ${activation?.actions.length ? message(activation.actions.map(actionLabel).join(' · ')) : ''}</div>`;
     }).join('');
+  }
+
+  function deviceCard(device, sourceCard = false) {
+    const { id, node, name, state, availability, platform } = device;
+    const attrs = `data-id="${esc(id)}"`;
+    const dialog = attrs + ' aria-haspopup="dialog"';
+    const retry = state === 'auth' ? button('auth', '重新授权', attrs) : state === 'offline' ? button('retry', '重新连接', attrs) : '';
+    const workspace = deviceWorkspaces(device);
+    return `<article class="ra-card ra-device-card${sourceCard ? ' ra-device-source' : ''}" data-ov-node="ra-node:${esc(id)}"
+      data-ra-node="${esc(id)}" data-ra-connection="${availability}">
+      <div class="ra-device-head"><div><strong class="ovRaw">${esc(name)}</strong>
+        ${platform ? `<p class="ovRaw">${esc(platform)}</p>` : ''}</div>${stateBadge(state)}</div>
+      ${node?.kind === 'local' ? capabilities(node.capabilities, availability === 'unavailable') : ''}
+      ${node?.workspaces?.length ? `<details class="ra-device-workspaces"><summary>${tr('远端工作区')} · ${node.workspaces.length}</summary>${workspace}</details>` : workspace}
+      <div class="ra-controls">
+        ${sourceCard ? button('ra-peer', '电脑互控', dialog) + button('ra-phone', '手机控制', dialog) : ''}
+        ${button('ra-device-detail', '查看详情', dialog)}${retry}
+      </div></article>`;
+  }
+
+  function devices(entries) {
+    const scope = view?.id, sourceDevice = scope && deviceInfo(scope, entries);
+    const ids = new Set((view?.data?.nodes || []).map(node => node.id));
+    for (const entry of entries) if (!ovS.comp || entry.id === scope) ids.add(entry.id);
+    if (scope) ids.add(scope);
+    const otherDevices = [...ids].filter(id => id !== scope).map(id => deviceInfo(id, entries));
+    const paired = otherDevices.filter(device => device.entry?.c), other = otherDevices.filter(device => !device.entry?.c);
     return `<section class="ra-section" data-ra-devices="${viewState()}" data-ra-source="${esc(scope || '')}" aria-labelledby="ra-devices-title">
-      ${heading('ra-devices-title', '设备与能力')}
-      ${scope ? message(`${tr('发起电脑')} · ${nodeName(scope, entries)} · ${scope}`) : ''}
-      <div class="ra-controls">${button('ra-peer', '电脑互控', controls)}${button('ra-phone', '手机控制', controls)}</div>
-      ${viewStatus()}${view?.accessOrigin ? message(`${tr('激活所属会话')} · ${ref(view.accessOrigin)}`) : ''}
-      <div class="ra-grid">${cards}</div></section>`;
+      ${heading('ra-devices-title', '发起电脑')}
+      ${sourceDevice && (sourceDevice.entry || sourceDevice.node) ? deviceCard(sourceDevice, true) : ''}
+      ${viewStatus()}
+      ${paired.length ? `<h3 class="ra-device-group">${tr('已配对电脑')}</h3>
+        <div class="ra-grid ra-device-grid">${paired.map(device => deviceCard(device)).join('')}</div>` : ''}
+      ${other.length ? `<h3 class="ra-device-group">${tr('其他电脑')}</h3>
+        <div class="ra-grid ra-device-grid">${other.map(device => deviceCard(device)).join('')}</div>` : ''}
+      </section>`;
+  }
+
+  const detailButton = (action, label) => `<button type="button" class="ra-control" data-ra-device-action="${action}">${esc(tr(label))}</button>`;
+
+  function devicePage(kind, title, back, content) {
+    openSheet(kind, `<section class="ra-device-page" data-ra-device-page aria-labelledby="ra-device-page-title">
+      <header class="ra-detail-head">${detailButton('back', '返回')}<h3 id="ra-device-page-title">${esc(title)}</h3></header>
+      ${content}</section>`);
+    const page = $('sheet').querySelector('[data-ra-device-page]');
+    page.querySelector('[data-ra-device-action="back"]').onclick = back;
+    return page;
+  }
+
+  function deviceDetail(id) {
+    const device = deviceInfo(id);
+    const { entry, node, name, platform, state, availability } = device;
+    if (!entry && !node) return;
+    const canManage = entry?.c && !entry.foreign;
+    const canUse = canManage && availability === 'ready';
+    const caps = node?.capabilities || [];
+    const canOpen = key => canUse && caps.some(cap => cap.id === key && cap.availability !== 'unavailable');
+    const page = devicePage('ra-device-detail', name, closeSheet, `<article class="ra-card">
+      <div class="ra-device-head"><strong>${esc(tr('连接状态'))}</strong>${stateBadge(state)}</div>
+      <ul class="ra-list">
+        ${detailField('电脑 ID', id)}
+        ${platform ? detailField('系统', platform) : ''}
+      </ul>
+      <div class="ra-controls">
+        ${canManage ? detailButton('diagnose', '连接诊断') : ''}
+        ${canManage && state === 'auth' ? detailButton('authorize', '重新授权') : ''}
+        ${canManage && state === 'offline' ? detailButton('reconnect', '重新连接') : ''}
+        ${canOpen('files') ? detailButton('files', '本机文件') : ''}
+        ${canOpen('terminal') ? detailButton('terminal', '本机终端') : ''}
+      </div>
+      </article>
+      ${caps.length ? `<article class="ra-card"><strong>${esc(tr('本机能力'))}</strong>
+        ${capabilities(caps, availability === 'unavailable')}</article>` : ''}
+      <article class="ra-card"><strong>${esc(tr('工作区与权限'))}</strong>
+        ${node?.knownIncomingGrants > 0 ? message(`${tr('本机发出的授权')} · ${node.knownIncomingGrants}`) : ''}
+        ${deviceWorkspaces(device)}
+        <div class="ra-controls">${detailButton('scope', '查看 Scope / Armed')}</div></article>`);
+    page.addEventListener('click', event => {
+      switch (event.target.closest('[data-ra-device-action]')?.dataset.raDeviceAction) {
+        case 'diagnose': showConnectionDetails(id); return checkComputerConnection(id);
+        case 'authorize': closeSheet(); return authorizeComputer(id);
+        case 'reconnect': closeSheet(); return reconnectComputer(id);
+        case 'files': return openComputerFiles(id);
+        case 'terminal': closeSheet(); return openComputerTerminal(id);
+        case 'scope': return deviceScope(device);
+      }
+    });
+  }
+
+  function deviceScope(device) {
+    const { id, name } = device;
+    const sourceId = view?.id;
+    const isSource = sourceId === id;
+    const canManage = ovList.some(entry => entry.id === sourceId && entry.c && !entry.foreign);
+    const nativePhone = isSource && canManage && typeof window.AgentRemoteApp?.openPhoneControl === 'function';
+    const targets = isSource
+      ? (view?.data?.nodes || []).filter(node => node.workspaces?.length)
+      : [];
+    const workspaces = isSource ? targets.map(node => `<div class="ra-scope-workspace"><h4 class="ovRaw">${esc(nodeName(node.id))}</h4>
+      ${deviceWorkspaces({ id: node.id, node })}</div>`).join('') : deviceWorkspaces(device);
+    const page = devicePage('ra-device-scope', tr('Scope / Armed'), () => deviceDetail(id), `
+      <article class="ra-card"><strong>${esc(tr('电脑工作区权限'))}</strong>
+        <p class="ovRaw">${esc(name)}</p>
+        ${viewStatus()}
+        ${view?.accessOrigin ? message(`${tr('激活所属会话')} · ${ref(view.accessOrigin)}`) : ''}
+        ${workspaces || (view?.data ? message(tr('暂无已登记的远端工作区。')) : '')}
+        ${canManage ? `<div class="ra-controls">${detailButton('peer', '管理电脑互控')}</div>` : ''}</article>
+      ${isSource ? `<article class="ra-card"><strong>${esc(tr('手机限时远控（Armed）'))}</strong>
+        ${message(tr('请在被控 Android 手机查看限时远控状态和到期时间。'))}
+        <div class="ra-controls">
+          ${canManage ? detailButton('phone', '手机控制') : ''}
+          ${nativePhone ? detailButton('native-phone', '在此手机查看') : ''}
+        </div>
+        <p class="ra-status" data-ra-phone-status role="status"></p></article>` : ''}`);
+    page.addEventListener('click', event => {
+      switch (event.target.closest('[data-ra-device-action]')?.dataset.raDeviceAction) {
+        case 'peer': return showPeerTasks(sourceId);
+        case 'phone': return showPhoneControl(sourceId);
+        case 'native-phone':
+          try {
+            openPhoneHost(peerRelay(device.entry.c));
+          } catch (error) {
+            page.querySelector('[data-ra-phone-status]').textContent = error.message;
+          }
+      }
+    });
+  }
+
+  const copyButton = label => `<button type="button" class="ra-control" data-ra-copy>${esc(tr(label))}</button>`;
+
+  function detailField(label, value, copyLabel = '') {
+    return `<li><span>${esc(tr(label))}</span><span class="ra-detail-value">
+      <span class="ovRaw"${copyLabel ? ' data-ra-copy-value' : ''}>${esc(value)}</span>${copyLabel ? copyButton(copyLabel) : ''}</span></li>`;
+  }
+
+  function receiptOutput(kind, title, text) {
+    return typeof text === 'string' ? `<section class="ra-receipt-output">
+      <div class="ra-section-head"><h4>${esc(tr(title))}</h4></div>
+      <pre class="ra-output" data-ra-result="${kind}" data-ra-copy-value>${esc(text)}</pre>${copyButton('复制输出')}</section>` : '';
   }
 
   function receipt(row, result) {
-    return `<div class="ra-details"><p>${stateBadge(labels[row.state] ? row.state : 'UNKNOWN')}</p>
+    const resultSummary = summary(row);
+    const duration = row.startedAt != null && row.finishedAt != null ? row.finishedAt - row.startedAt : -1;
+    return `<div class="ra-details ra-receipt"><p>${stateBadge(labels[row.state] ? row.state : 'UNKNOWN')}</p>
       <ul class="ra-list">
-        <li><span>${tr('原会话')}</span><span class="ovRaw">${esc(ref(row.origin))}</span></li>
-        <li><span>${tr('发起电脑')}</span><span class="ovRaw">${esc(nodeName(row.origin.computerId))}</span></li>
-        <li><span>${tr('目标电脑')}</span><span class="ovRaw">${esc(nodeName(row.nodeId))}</span></li>
-        <li><span>${tr('工作区')}</span><span class="ovRaw">${esc(row.workspaceId)}</span></li>
-        <li><span>${tr('操作 ID')}</span><span class="ovRaw">${esc(row.id)}</span></li>
-        ${(row.artifacts || []).map(artifact => `<li><span>${tr(artifact.kind === 'directory' ? '目录引用' : '文件引用')}</span><span class="ovRaw">${esc(artifact.id)}</span></li>`).join('')}
-      </ul>${row.error ? message(errorText(row.error), true) : ''}${summary(row) ? message(summary(row)) : ''}
-      ${typeof result?.text === 'string' ? `<pre class="ra-output" data-ra-result="text">${esc(result.text)}</pre>` : ''}
-      ${typeof result?.output === 'string' ? `<pre class="ra-output" data-ra-result="terminal">${esc(result.output)}</pre>` : ''}
+        ${detailField('原会话', ref(row.origin))}
+        ${row.origin.projectId ? detailField('原项目', row.origin.projectId) : ''}
+        ${detailField('发起电脑', nodeName(row.origin.computerId))}
+        ${detailField('目标电脑', nodeName(row.nodeId))}
+        ${detailField('工作区', row.workspaceId)}
+        ${detailField('操作 ID', row.id, '复制 ID')}
+        ${detailField('激活 ID', row.activationId)}
+        ${row.reservedAt != null ? detailField('登记时间', displayTime(row.reservedAt)) : ''}
+        ${row.startedAt != null ? detailField('开始时间', displayTime(row.startedAt)) : ''}
+        ${row.finishedAt != null ? detailField('结束时间', displayTime(row.finishedAt)) : ''}
+        ${duration >= 0 ? detailField('执行耗时', duration < 1000 ? `${duration} ms` : `${duration / 1000} s`) : ''}
+        ${row.useNumber != null && row.useLimit != null ? detailField('授权用量', `${row.useNumber}/${row.useLimit}`) : ''}
+        ${row.peerStatus != null ? detailField('目标响应', `HTTP ${row.peerStatus}`) : ''}
+        ${(row.artifacts || []).map(artifact =>
+          detailField(artifact.kind === 'directory' ? '目录引用' : '文件引用', artifact.id)).join('')}
+      </ul>
+      ${row.error ? message(errorText(row.error), true) : ''}
+      ${resultSummary ? message(resultSummary) : ''}
+      ${receiptOutput('text', '文件预览', result?.text)}
+      ${receiptOutput('terminal', '终端输出', result?.output)}
       ${result?.entries?.length ? `<ul class="ra-list ra-file-list">${result.entries.map(row =>
-        `<li><span class="ovRaw">${esc(row.name)}</span><span>${esc(tr(({ directory: '目录', file: '文件', symlink: '符号链接', other: '其他' })[row.type] || row.type))}</span></li>`).join('')}</ul>` : ''}
+        detailField(({ directory: '目录', file: '文件', symlink: '符号链接', other: '其他' })[row.type] || row.type, row.name)).join('')}</ul>` : ''}
       </div>`;
   }
 
   function operation(id) {
     const row = view?.operations?.find(value => value.id === id);
-    if (row) openSheet('ra-core-receipt', `<h3>${esc(actionLabel(row.action))}</h3>${receipt(row)}`);
+    if (row) openSheet('ra-core-receipt', `<h3>${esc(actionLabel(row.action))}</h3>${receipt(row)}
+      ${message(tr('日志保留操作摘要和引用。完整参数与正文请在执行时查看。'))}`);
   }
+
+  $('sheet').addEventListener('click', event => {
+    const control = event.target.closest('[data-ra-copy]');
+    if (control) copyText(control.parentElement.querySelector('[data-ra-copy-value]').textContent, control, false);
+  });
 
   const submissionKey = (owner, app, thread) => JSON.stringify([owner.id, owner.device, app, thread]);
   const submitted = $('raSubmitted');
@@ -661,5 +815,5 @@ const RaCoreUI = (() => {
     loadAccess(state);
   }
 
-  return { sync, work, devices, refresh, selectOrigin, operation, open };
+  return { sync, work, devices, deviceDetail, refresh, selectOrigin, operation, open };
 })();

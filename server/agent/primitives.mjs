@@ -25,26 +25,6 @@ export const appPlans = {};
 
 const quotaName = app => ({ cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion' }[app] || app || 'Agent');
 
-export function quotaState(usage) {
-  const limits = (usage?.limits || []).map(limit => {
-    const raw = limit?.pct;
-    const pct = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN;
-    return Number.isFinite(pct) ? { ...limit, pct } : null;
-  }).filter(Boolean);
-  if (!limits.length || usage?.missing) return { state: 'unknown', limits: [] };
-  const exhausted = limits.filter(limit => limit.basis === 'remaining' ? limit.pct <= 0 : limit.pct >= 100);
-  if (exhausted.length) return { state: 'exhausted', limits, exhausted };
-  const warning = limits.filter(limit => limit.basis === 'remaining' ? limit.pct <= 1 : limit.pct >= 99);
-  return { state: warning.length ? 'warning' : 'ok', limits, warning };
-}
-
-export function quotaBlockedMessage(app, usage) {
-  const state = quotaState(usage);
-  if (state.state !== 'exhausted') return '';
-  const labels = state.exhausted.map(limit => limit.label).filter(Boolean).join('、');
-  return `${quotaName(app)} ${labels || '账号额度'}已用尽，请等待额度重置、升级套餐或切换账号后重试。`;
-}
-
 export function quotaErrorMessage(app, error) {
   const raw = String(error?.message || error || '').trim();
   if (!raw) return '';

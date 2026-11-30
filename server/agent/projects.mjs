@@ -74,13 +74,18 @@ export const methods = {
 
 
   // Only local workspaces: remote (SSH / Cursor cloud agent) files are not read from the phone.
-  async currentRoots(knownRoots) {
+  async currentRoots(knownRoots, knownImageProject) {
     const binding = ConversationRef.capture(this);
-    const roots = knownRoots ?? await runAdapterMethod(this, 'currentRoots');
+    const previous = binding.sessionProject;
+    let imageProject = knownImageProject ?? (knownRoots === previous?.roots && previous?.generation === binding.sel
+      ? previous.imageProject : null);
+    const captureImageProject = project => { imageProject = project; };
+    const roots = knownRoots ?? await runAdapterMethod(this, 'currentRoots', captureImageProject);
     binding.assertCurrent(this);
     cdpRead.getStore()?.throwIfAborted();
     if (this.connectionView && !this.connectionView.matchesDelivery()) throw new Error('连接已移交');
     SessionBinding.commit(this, { sessionProject: Object.freeze({ selection: binding.key, generation: binding.sel,
+      imageProject: imageProject ? Object.freeze({ ...imageProject }) : null,
       roots: Object.freeze(roots.map(root => Object.freeze({ ...root }))) }),
       ...(binding.app === 'devin' ? { sessionCwd: roots[0]?.root || '' } : {}) });
     return roots;
@@ -109,7 +114,7 @@ export const methods = {
         })()`),
         withDraft ? chat.evaluate(helpersCall('composerDraft()')) : null,
       ]);
-      return { thread: state?.thread || '', busy: !!state?.busy || terminalBusy, agentBusy: !!state?.busy, ...(withDraft ? { draft: !!draft } : {}) };
+      return { thread: state?.thread || '', busy: !!state?.busy || terminalBusy, agentBusy: !!state?.busy, terminalBusy, ...(withDraft ? { draft: !!draft } : {}) };
     };
     if (id === this.windowId || `${app}:${id}` === this.windowId)
       return inspect(this.editorCdp, app === 'codex' ? this.cdp : this.editorCdp);
@@ -474,7 +479,7 @@ export const methods = {
         if (!thread) throw new Error('Cursor 项目会话尚未就绪，请重试');
         if (this.threadId !== thread) this.clearViewState();
         SessionBinding.commit(this, { threadId: thread, selectedThread: thread });
-      } else if (!await this.waitFor('agentStartupState("cursor")', 250))
+      } else if (!pending.newSession && !await this.waitFor('agentStartupState("cursor")', 250))
         throw new Error('Cursor 项目已切换，会话面板尚未就绪');
     }
     if (this.app === 'devin' && !pending.threadId && !pending.newSession) {

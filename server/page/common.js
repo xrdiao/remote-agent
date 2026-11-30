@@ -148,11 +148,20 @@
     return col && parent && col !== parent ? ` style="color:${col}"` : '';
   };
 
-  const messageImages = node => [...(node?.querySelectorAll('img') || [])].filter(vis)
-    .map(img => img.currentSrc || img.src).filter(src => /^(https?:|data:image\/|blob:|file:)/.test(src));
+  const messageImageSource = img => {
+    if (img.matches('[aria-hidden="true"], [role="presentation"], [role="none"], .codicon, .icon')
+      || img.closest('.avatar, .avatar-icon, [data-avatar], [data-testid="avatar"]')) return '';
+    const current = imageSource(img.currentSrc), lazy = imageSource(img.getAttribute('data-src'));
+    if (lazy && current.startsWith('data:') && img.getAttribute('loading') === 'lazy') return lazy;
+    return current || lazy || imageSource(img.src);
+  };
+  const messageImages = (node, legacy = false) => mergeImageSources([...(node?.querySelectorAll('img') || [])].map(img => {
+    const source = messageImageSource(img);
+    return !legacy || source === (img.currentSrc || img.src) && vis(img) ? source : '';
+  }));
 
   // devin: also keep links (http/https only) and h6 for Devin's markdown renderer; Cursor never sets it.
-  const clean = (node, devin = false) => {
+  const clean = (node, devin = false, preserveImageRefs = false) => {
     let out = '';
     for (const n of node.childNodes) {
       if (n.nodeType === 3) { out += esc(n.textContent); continue; }
@@ -189,14 +198,19 @@
         continue;
       }
       const tag = n.tagName;
+      if (tag === 'IMG' && preserveImageRefs) {
+        const src = messageImageSource(n);
+        if (src && !src.startsWith('data:')) out += `<span data-chat-image-ref="${esc(src)}" data-chat-image-alt="${esc(n.alt || '')}"></span>`;
+        continue;
+      }
       if (['STYLE', 'SCRIPT', 'BUTTON', 'svg', 'SVG', 'IMG'].includes(tag)) continue;
       if (tag === 'BR') { out += '<br>'; continue; }
       if (tag === 'HR') { out += '<hr>'; continue; }
       if (tag === 'A' && /^https?:\/\//i.test(n.getAttribute('href') || '')) {
-        out += `<a href="${esc(n.getAttribute('href'))}"${devin ? ' target="_blank" rel="noopener noreferrer"' : ''}>${clean(n, devin)}</a>`;
+        out += `<a href="${esc(n.getAttribute('href'))}"${devin ? ' target="_blank" rel="noopener noreferrer"' : ''}>${clean(n, devin, preserveImageRefs)}</a>`;
         continue;
       }
-      const inner = clean(n, devin);
+      const inner = clean(n, devin, preserveImageRefs);
       const t = tag.toLowerCase();
       const paint = colorAttr(n);
       const block = BLOCK.has(tag);

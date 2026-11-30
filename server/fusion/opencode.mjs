@@ -23,23 +23,34 @@ export const fusionOpenCode = {
           efforts: variants.length ? [...new Set(['default', ...variants])] : [] };
       }));
   },
-  async open(binding, { archived = false } = {}) {
+  async open(binding, { archived = false, routingOnly = false } = {}) {
     await openCode.connect();
     const session = await openCode.client.request(`/session/${binding.threadId}`, { directory: binding.project.root });
     if (session.id !== binding.threadId || !samePath(session.directory, binding.project.root))
       throw new Error('OpenCode 原生子会话身份或项目不一致');
     const native = identity(session);
     if (session.time.archived && !archived) throw new Error('OpenCode 原生子会话已归档');
-    const context = { app: windowId, backend: windowId, page: { id: windowId }, native, archived: !!session.time.archived };
+    const context = { app: windowId, backend: windowId, page: { id: windowId }, native, archived: !!session.time.archived, routingOnly };
     if (!context.archived) {
       openCode.sessions.set(session.id, { ...session, directory: native.cwd });
-      await openCode.loadMessages(session.id);
+      if (!routingOnly) await this.loadContext(context);
     }
     return context;
   },
+  async loadContext(context) {
+    await openCode.loadMessages(context.native.threadId);
+    context.routingOnly = false;
+  },
   async create(_agent, _context, spec) {
     await openCode.connect();
-    return identity(await createSession(spec.root, { title: spec.title }));
+    spec.beforeCreate?.();
+    return identity(await createSession(spec.root, { title: spec.title }, session => spec.onCreated?.(session.id, session.directory)));
+  },
+  async routingStatus(context) {
+    const id = context.native.threadId;
+    const statuses = await openCode.client.request('/session/status', { directory: context.native.cwd });
+    return { busy: !!statuses[id] && statuses[id].type !== 'idle',
+      waiting: [...openCode.questions.values(), ...openCode.permissions.values()].some(row => row.sessionID === id) };
   },
   async prepareTask(context, attempt, task) {
     const denied = ['task', 'worktree_create', 'worktree_delete', ...(task.access === 'read' ? ['edit', 'bash'] : [])];
@@ -48,11 +59,18 @@ export const fusionOpenCode = {
     } });
     context.model = attempt.model;
     context.effort = attempt.effort;
+    if (attempt.sessionRoute === 'created')
+      openCode.selections.set(context.native.threadId, { key: attempt.model, variant: attempt.effort === 'default' ? '' : attempt.effort });
     return createMessageID();
   },
   info(_agent, context, catalog) {
     if (catalog === 'sendError') return null;
-    const id = context.native.threadId, selected = openCode.selection(id);
+    const id = context.native.threadId;
+    if (catalog === 'routingSettings') {
+      const selected = openCode.confirmedSelection(id);
+      return selected && { model: selected.key, effort: selected.variant };
+    }
+    const selected = openCode.selection(id);
     return { model: context.model || selected.key, effort: context.effort ?? selected.variant,
       usage: openCode.context(id), usageBasis: 'OpenCode 原生会话用量' };
   },

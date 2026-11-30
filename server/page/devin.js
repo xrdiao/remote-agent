@@ -1,6 +1,9 @@
-  // Devin's shared ACP engine owns sessions; Redux only retains window configuration.
+  // Current Devin keeps sessions in the ACP engine. Older builds own them in Redux.
   const devinClient = () => window.__remoteAgentDevinNative;
-  const devinNativeId = id => id.startsWith('acp/') ? 'devin-' + id : id;
+  const devinLegacy = () => window.__remoteAgentDevinLegacy ? devinClient() : null;
+  const devinNativeId = id => devinLegacy() ? id.replace(/^devin-(?=acp\/)/, '') : id.startsWith('acp/') ? 'devin-' + id : id;
+  const devinCliSession = id => id.replace(/^devin-/, '').startsWith('acp/devin-cli/');
+  const devinLegacyState = () => devinLegacy().acpStore.getState().acp;
   const devinDirectoryRow = id => window.__remoteAgentDevinDirectory?.get(id.replace(/^devin-/, ''));
   let devinUiHandles;
   const devinUiSession = id => {
@@ -20,25 +23,38 @@
       || (key.startsWith('devin-acp/devin-cli/') && devinDirectoryRow(id) && 'devin-cli');
     return provider ? engine.hostFor(provider)[method](key) : null;
   };
-  const devinSessionHandle = id => devinUiSession(id) || devinEngineHandle(id, 'peekSession');
-  const devinSessionData = id => devinSessionHandle(id)?.store.getState();
+  const devinSessionHandle = id => devinLegacy() ? null : devinUiSession(id) || devinEngineHandle(id, 'peekSession');
+  const devinSessionData = id => devinLegacy() ? devinLegacyState().perSession[devinNativeId(id)] : devinSessionHandle(id)?.store.getState();
   const devinMessages = (id, data = devinSessionData(id)) => {
     if (!data) return [];
+    if (devinLegacy()) return devinLegacy().getAllMessages(data);
     const rows = [...data.messages];
     rows.splice(data.optimisticInsertIndex ?? rows.length, 0, ...data.optimisticMessages);
     return rows;
   };
   const devinSessionRecord = id => {
+    if (!id) return null;
     const native = devinClient(), key = devinNativeId(id);
     const directory = devinDirectoryRow(id);
+    if (devinLegacy()) {
+      const row = devinLegacyState().sessions.find(session => session.sessionId === key);
+      if (!row && (!directory || !devinCliSession(id))) return null;
+      return { ...row, sessionId: key, providerId: row?.providerId || 'devin-cli',
+        title: row?.title || directory?.title || '', cwd: row?.cwd || directory?.workspace || '',
+        configOptions: row?.configOptions || [], status: row?.status || 'unknown' };
+    }
     const known = native.isKnownSession(key);
     const row = native.getSessionRow(key), data = devinSessionData(id), info = data?.sessionInfo;
     if (!known && !directory && !info) return null;
     const providerId = native.sessionProviderId(key);
+    // Check the newly used native cwd before localFilePath can remove dot segments.
+    const cliInfoCwd = IS_WIN && providerId === 'devin-cli' && !directory?.workspace && typeof info?.cwd === 'string'
+      && (!info.host || info.host === 'local') && (!info.hostId || info.hostId === 'local')
+      && /^[a-z]:[\\/]/i.test(info.cwd) && !/[\\/]\.{1,2}(?:[\\/]|$)/.test(info.cwd) ? info.cwd : '';
     const active = data?.promptInFlight || data?.pendingPrompts > 0 || row && native.deriveAgentStatus(row).isWorking;
     return { ...info, sessionId: id.replace(/^devin-/, ''), providerId,
       title: info?.title || native.sessionTitle(key) || directory?.title || '',
-      cwd: (providerId === 'devin-cli' ? directory?.workspace : info?.cwd) || native.sessionCwdOf(key) || '',
+      cwd: (providerId === 'devin-cli' ? directory?.workspace || cliInfoCwd : info?.cwd) || native.sessionCwdOf(key) || '',
       configOptions: info?.configOptions || native.sessionConfigOptions(key), status: data?.loadStatus === 'failed' ? 'unknown_error' : active ? 'active' : 'idle',
       updatedAt: row?.updated_at, latest_message_event_at: row?.latest_message_event_at,
       _meta: { ...info?._meta, 'cognition.ai/isArchived': row?.is_archived === true } };
@@ -71,7 +87,8 @@
       if (blocks.some(block => block._meta?.['cognition.ai/isOptimistic'])) return [];
       const text = devinMessageText(blocks);
       const images = devinMessageImages(message);
-      const at = Date.parse(blocks.find(block => block._meta?.['cognition.ai/timestamp'])?._meta['cognition.ai/timestamp'] || '') || 0;
+      const timestamp = blocks.find(block => block._meta?.['cognition.ai/timestamp'] != null)?._meta['cognition.ai/timestamp'];
+      const at = (typeof timestamp === 'number' ? timestamp : Date.parse(timestamp || '')) || 0;
       if (message.kind === 'agent_thought') items.push({ i: id + ':think', k: 'thinking', t: `Thoughts\n${text}` });
       else if (text || images.length) items.push(nativeMarkdownItem(id, message.kind === 'user_message' ? 'human' : 'assistant', text, at, images));
     } else if (message.kind === 'tool_call') {
@@ -101,9 +118,12 @@
     }
     return items.map(item => ({ ...item, src: 'devin' }));
   });
-  const devinSessions = () => devinClient().listedSessions().map(row => devinSessionRecord(row.sessionId));
+  const devinSessions = () => (devinLegacy() ? devinLegacyState().sessions : devinClient().listedSessions())
+    .map(row => devinSessionRecord(row.sessionId));
   const devinRequestRecords = () => window.__remoteAgentDevinRequests ||= new Map();
   const devinAgentRequests = id => {
+    if (devinLegacy()) return Object.fromEntries(Object.entries(devinLegacyState().agentRequests.byId)
+      .filter(([, row]) => !id || row.params?.sessionId === devinNativeId(id)));
     const rows = [...devinRequestRecords()].filter(([, row]) => !id || row.params.sessionId === id);
     const data = id && devinSessionData(id), turn = data?.currentTurnId;
     if (turn != null && turn !== '' && !rows.some(([, row]) => row.turnId === turn || row.method === 'session/prompt' && row.status === 'started')) {
@@ -120,6 +140,14 @@
   };
   const devinNativePromptMatches = (nativeText, submitted) => typeof nativeText === 'string' && typeof submitted === 'string'
     && (nativeText === submitted || submitted.includes('\n') && nativeText === submitted.replace(/\n/g, '\n\n\n'));
+  const devinTaskTerminal = (request, reason, ended, failed) => {
+    if (!ended) return null;
+    if (reason === 'cancelled') return { status: 'cancelled' };
+    if (failed) return { status: 'failed', error: String(request?.errorMessage || '').slice(0, 400) };
+    if (request?.status === 'completed' || ['end_turn', 'max_tokens', 'max_turn_requests', 'refusal'].includes(reason))
+      return { status: 'completed' };
+    return null;
+  };
   const devinCancelState = (thread, handle = devinSessionHandle(thread)) => {
     const data = handle?.store.getState(), session = devinSessionRecord(thread);
     if (!data || !session) return null;
@@ -157,7 +185,20 @@
       : waiting ? { key: pending[0].key, id: pending[0].id, direction: 'incoming_permission', turnId: data.currentTurnId } : null;
     const identifier = value => typeof value === 'string' && value.length > 0 && value.length <= 4096
       || typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-    return { thread, providerId: session.providerId, turnId: data.currentTurnId,
+    const turnId = data.currentTurnId;
+    const messageId = user?.content?.find(block => block.messageId != null)?.messageId;
+    const terminals = [...devinRequestRecords().values()].filter(row => row.method === 'session/prompt'
+      && row.params?.sessionId === thread && (row.turnId == null || row.turnId === turnId)
+      && !!userClientId && row.params._meta?.['cognition.ai/clientMessageId'] === userClientId
+      && ['completed', 'failed'].includes(row.status));
+    const nativeOutcome = terminals.length === 1 ? terminals[0] : null;
+    const ownsTurn = identifier(turnId) && !!human && (turnId === userClientId || turnId === messageId || !!nativeOutcome);
+    const cause = data.turnStats?.[turnId]?.cause;
+    const reason = nativeOutcome?.result?.stopReason ?? (cause === 'complete' ? data.lastPromptStopReason : null);
+    const terminal = devinTaskTerminal(nativeOutcome, reason, ownsTurn && terminals.length <= 1
+      && data.promptInFlight === false && data.pendingPrompts === 0 && !data.optimisticMessages?.length
+      && !pending.length && !flights.length, nativeOutcome?.nativeFailure === true);
+    return { thread, providerId: session.providerId, turnId, terminal,
       active: identifier(data.currentTurnId) && String(data.currentTurnId).length <= 300
         && !!nativeRequest?.key && identifier(nativeRequest.id) && !!human
         && (inFlight || waiting) && [0, 1].includes(data.pendingPrompts)
@@ -170,6 +211,26 @@
       pending };
   };
   const devinSend = async (provider, request, requestId = crypto.randomUUID()) => {
+    const legacy = devinLegacy();
+    if (legacy) {
+      const id = request.params.sessionId;
+      // The legacy cancel thunk also replies to outstanding requests. The
+      // current exact-turn stop needs its own native cancellation evidence.
+      if (request.method === 'session/cancel') throw new Error('此 Devin 版本未提供已核对的原生轮次停止');
+      if (id && devinSessionRecord(id)?.providerId !== provider) throw new Error('Devin 原生请求与会话连接器不匹配');
+      const send = legacy.tryGetAcpSingleton('sendAgentRequest');
+      if (typeof send !== 'function') throw new Error('Devin 原生连接尚未就绪');
+      const result = await legacy.acpStore.dispatch(legacy.sendAgentRequestThunk(provider,
+        id ? { ...request, params: { ...request.params, sessionId: devinNativeId(id) } } : request, send));
+      if (request.method === 'session/set_config_option') {
+        const { configId, value } = request.params;
+        const option = result?.configOptions?.find(option => option.id === configId);
+        if (option?.currentValue !== value
+            || devinSessionRecord(id)?.configOptions.find(option => option.id === configId)?.currentValue !== value)
+          throw new Error('Devin 尚未确认原生设置变更');
+      }
+      return result;
+    }
     const records = devinRequestRecords(), record = { id: requestId, method: request.method, params: request.params,
       status: 'started', startedAt: Date.now(), createdAt: Date.now() };
     records.set(requestId, record);
@@ -193,12 +254,20 @@
       }
       return result;
     } catch (error) {
-      Object.assign(record, { status: 'failed', completedAt: Date.now(), errorMessage: String(error.message || error) });
+      Object.assign(record, { status: 'failed', completedAt: Date.now(), errorMessage: String(error.message || error),
+        nativeFailure: Number.isInteger(error.jsonRpcCode) && error.delivery?.stage !== 'outcome-unknown' });
       if (request.method === 'session/prompt') handle.store.getState().setPromptInFlight(false);
       throw error;
     }
   };
   const devinClientRequests = id => {
+    if (devinLegacy()) return Object.fromEntries(Object.entries(devinLegacyState().clientRequests)
+      .filter(([, row]) => {
+        if (row.status !== 'pending') return false;
+        const { method, params } = row.request;
+        const session = method === 'ext/method' && params.method === '_session/elicitation' ? params.params?.sessionId : params.sessionId;
+        return session && (session.startsWith('acp/') ? session : `acp/${row.providerId}/${session}`) === devinNativeId(id);
+      }));
     const session = devinSessionRecord(id), pending = devinSessionHandle(id)?.pendingRequests;
     return Object.fromEntries([...(pending || [])].map(([key, request]) => {
       const params = request.method === 'ext/method' && request.params.method === '_session/elicitation'
@@ -207,6 +276,23 @@
     }));
   };
   const devinReadSession = async (id, read) => {
+    const legacy = devinLegacy();
+    if (legacy) {
+      if (!devinSessionRecord(id) && devinCliSession(id)) await nativeSessionCatalog('devin', [id]);
+      const session = devinSessionRecord(id);
+      if (!session) throw new Error('Devin 尚未在这个窗口提供该会话：' + id);
+      let data = devinSessionData(id);
+      const connector = data?.connectorStates?.[session.providerId];
+      if (!data?.messages || data.lastKnownTranscriptSummary || connector === 'failed') {
+        const { workspaceFolders, homeDir } = devinLegacyState();
+        await legacy.acpStore.dispatch(legacy.loadSessionThunk({ sessionId: devinNativeId(id), workspaceFolders,
+          homeDir: homeDir || undefined, force: connector === 'failed', caller: 'transcripts', skipQueueDrain: true }));
+        data = devinSessionData(id);
+      }
+      if (data?.connectorStates?.[session.providerId] === 'failed') throw new Error('Devin 原生会话读取失败：' + id);
+      if (!data?.messages || data.lastKnownTranscriptSummary) throw new Error('Devin 原生会话尚未就绪：' + id);
+      return await read(null, data);
+    }
     const ui = devinUiSession(id);
     let handle = ui || devinEngineHandle(id, 'acquire');
     if (!handle && devinNativeId(id).startsWith('devin-acp/devin-cli/')) {
@@ -235,6 +321,7 @@
     } finally { if (!ui) handle.release(); }
   };
   const devinWatch = (changed, thread = '') => {
+    if (devinLegacy()) return { refresh() {}, stop: devinLegacy().acpStore.subscribe(changed) };
     const native = devinClient(); let handle, owned, stop, selected;
     const refresh = () => {
       devinUiHandles = null;
@@ -635,39 +722,81 @@
     return cursor?.state === 'generating' || !!stopGenerationButton() || !!legacyStopIcon() || devinSubmitBusy();
   };
   // Queue data comes from the bound session; native controller callbacks use the same entry IDs.
-  const devinQueueBar = () => [...document.querySelectorAll('span.text-12')].find(s => {
+  const devinQueueBars = () => [...doc.querySelectorAll('span.text-12')].filter(s => {
     const text = s.innerText || '';
     const count = Number(/\d+/.exec(text)?.[0]);
-    return count > 0 && text.trim() === devinText('inputBox.queuedMessagesCount', { count })
-      || /\d+\s+messages?\s+queued/i.test(text) || /排队(?:中)?\s*\d+\s*条/.test(text);
+    return vis(s) && (count > 0 && text.trim() === devinText('inputBox.queuedMessagesCount', { count })
+      || /\d+\s+messages?\s+queued/i.test(text) || /排队(?:中)?\s*\d+\s*条/.test(text));
   });
-  const devinQueueCount = () => devinQueued().length;
-  const devinQueued = (thread = remoteContext?.app === 'devin' ? remoteContext.threadId : activeThread(), messageId = null) => {
+  const devinCloudQueueState = thread => devinLegacy() && devinSessionRecord(thread)?.providerId === 'devin-cloud'
+    ? devinNativeSubmission(thread, true)?.session?.store.getState() : null;
+  const devinQueueRows = (thread = remoteContext?.app === 'devin' ? remoteContext.threadId : activeThread()) => {
+    if (!thread) return [];
     const data = devinSessionData(thread);
-    if (messageId !== null) {
-      const row = [...(data?.localQueuedMessages || []), ...(data?.queuedMessages || [])].find(row => String(row.id) === messageId);
-      return row && devinMessageText(row.content);
+    const cloud = devinCloudQueueState(thread)?.queuedMessages ?? data?.cloudQueuedMessages;
+    const rows = new Map();
+    for (const queue of [data?.localQueuedMessages, data?.queuedMessages, cloud]) {
+      for (const row of queue || []) if (!rows.has(String(row.id))) rows.set(String(row.id), row);
     }
-    return (data?.localQueuedMessages?.length ? data.localQueuedMessages : data?.queuedMessages || []).map(row => ({
-      id: String(row.id), t: devinMessageText(row.content).slice(0, 4000), src: 'devin',
-      imageCount: row.content.filter(block => block.content?.type === 'image').length,
-    }));
+    return [...rows.values()];
+  };
+  const devinQueueCount = () => devinQueueRows().length;
+  const devinQueued = (thread = remoteContext?.app === 'devin' ? remoteContext.threadId : activeThread(), messageId = null) => {
+    const queue = devinQueueRows(thread);
+    const blocks = row => Array.isArray(row.contentBlocks)
+      ? row.contentBlocks.map(content => ({ content, _meta: content._meta })) : row.content || [];
+    if (messageId !== null) {
+      const row = queue.find(row => String(row.id) === messageId);
+      return row && devinMessageText(blocks(row));
+    }
+    const controls = queue.length && thread === activeThread()
+      ? devinQueueControls(new Set(queue.map(row => String(row.id)))) : [];
+    return queue.map(row => {
+      const content = blocks(row);
+      const id = String(row.id), control = controls.find(({ props }) => props.entries.some(entry => String(entry.id) === id));
+      const entry = control?.props.entries.find(entry => String(entry.id) === id);
+      return { id, t: devinMessageText(content).slice(0, 4000), src: 'devin',
+        ...(entry ? { sendDisabled: !devinQueueSendEnabled(control.props, entry), sending: !!entry.sending } : {}),
+        imageCount: content.filter(block => block.content?.type === 'image').length };
+    });
+  };
+  const devinQueueControls = ids => devinQueueBars().flatMap(bar => {
+    const props = devinCommittedFibers(bar).map(fiber => fiber.memoizedProps).find(props => typeof props?.onRemove === 'function'
+      && Array.isArray(props.entries) && props.entries.some(entry => ids.has(String(entry.id))));
+    return props ? [{ bar, props }] : [];
+  });
+  const devinQueueSendEnabled = (props, entry) => !props.controlsDisabled && !entry.sendDisabled
+    && !entry.sending && typeof props.onSendNow === 'function';
+  const devinQueueDelivery = (thread, queueId) => {
+    const data = devinSessionData(thread), messages = devinMessages(thread, data);
+    const index = messages.findLastIndex(row => row.kind === 'user_message'
+      && row.content?.some(block => block._meta?.['cognition.ai/clientMessageId'] === queueId)
+      && !row.content.some(block => block._meta?.['cognition.ai/isOptimistic']));
+    const cloud = devinCloudQueueState(thread);
+    const delivered = cloud?.queuedMessagesDeliveredIds ?? data?.queuedMessagesDeliveredIds ?? data?.cloudQueueSnapshotDeliveredIds;
+    return { thread, queueId, queued: devinQueueRows(thread).some(row => String(row.id) === queueId),
+      messageId: index < 0 ? null : 'acp' + index, turnId: messages[index]?.turnId ?? null,
+      delivered: !!delivered?.includes(queueId) };
   };
   const devinQueueTarget = (id, action) => {
-    const bar = devinQueueBar();
-    const props = bar && codexFiberProps(bar, Infinity).find(props => Array.isArray(props.entries) && props.entries.some(entry => String(entry.id) === id) && typeof props.onRemove === 'function');
-    if (!props) return null;
+    if (!devinQueueRows(activeThread()).some(row => String(row.id) === id)) return null;
+    const [control] = devinQueueControls(new Set([id]));
+    if (!control) return null;
+    const { bar, props } = control;
     if (!action) return center(bar);
     if (props.controlsDisabled) return null;
     const entry = props.entries.find(entry => String(entry.id) === id);
-    const handler = action === 'send' && !entry.sendDisabled ? props.onSendNow : action === 'remove' ? props.onRemove : null;
+    const handler = action === 'send' && devinQueueSendEnabled(props, entry) ? props.onSendNow : action === 'remove' ? props.onRemove : null;
     if (!handler) return null;
     handler(entry.id);
     return true;
   };
   const devinQueueClearTarget = () => {
-    const b = [...document.querySelectorAll('button[aria-label]')].find(e => vis(e) && nativeLabel(e.getAttribute('aria-label'), 'Clear all'));
-    return b && devinQueueBar() ? center(b) : null;
+    const [control] = devinQueueControls(new Set(devinQueueRows(activeThread()).map(row => String(row.id))));
+    if (!control?.props.onClearAll) return null;
+    const b = [...doc.querySelectorAll('button[aria-label]')].find(e => vis(e) && !e.disabled
+      && devinCommittedFibers(e).some(fiber => fiber.memoizedProps?.onClick === control.props.onClearAll));
+    return b ? center(b) : null;
   };
 
   // First call (no action) returns the row center to hover over; hover-only buttons appear after that.
@@ -1069,11 +1198,54 @@
     return [...new Set(values)];
   };
   const devinQuestionContext = value => typeof value?.submitAllWithText === 'function' && 'currentQuestion' in value;
-  const devinNativeSubmission = id => {
-    for (const { el, fiber, values } of devinEditorContexts()) {
-      if (!vis(el) || !values.some(value => value.sessionId === devinNativeId(id) && value.store)) continue;
-      const props = codexFiberProps(el, Infinity).find(p => p['data-devin-input-box'] && p.channelId && typeof p.onSubmit === 'function');
-      if (props) return { el, props, question: values.find(devinQuestionContext) || null };
+  const devinCommittedFibers = el => {
+    const fibers = codexFibers(el);
+    const root = fibers.at(-1);
+    if (!root || root.stateNode?.current === root || !fibers[0].alternate) return fibers;
+    const alternate = [];
+    for (let fiber = fibers[0].alternate; fiber; fiber = fiber.return) alternate.push(fiber);
+    return alternate.at(-1) === root.stateNode?.current ? alternate : fibers;
+  };
+  const devinLegacySubmitControl = id => {
+    const key = devinNativeId(id);
+    if (!key || devinLegacyState().focusedSessionId !== key) return null;
+    const matching = [...devinEditorContexts()].flatMap(({ el }) => {
+      if (!vis(el) || inItem(el)) return [];
+      const fibers = devinCommittedFibers(el);
+      const props = fibers.map(fiber => fiber.memoizedProps).filter(Boolean);
+      const composer = props.find(value => typeof value.handleSend === 'function');
+      if (!composer || !props.some(value => value.sessionId === key)) return [];
+      const values = devinContextValues(fibers[0]);
+      const input = values.find(value => value.composerRef?.current && typeof value.getSelectedImages === 'function');
+      return [{ handleSend: composer.handleSend, input, values }];
+    });
+    if (matching.length !== 1) return null;
+    const [owner] = matching;
+    // The native split control shares one submit callback with its menu and fork buttons.
+    const controls = [...doc.querySelectorAll('button[aria-label]')].flatMap(el => {
+      if (!vis(el) || !['Send', 'Queue', 'Cancel'].some(label => nativeLabel(el.getAttribute('aria-label'), label))) return [];
+      const props = devinCommittedFibers(el).map(fiber => fiber.memoizedProps).find(value => value?.handleSend === owner.handleSend
+        && typeof value.isInputEmpty === 'boolean' && typeof value.isQueueDisabled === 'boolean');
+      return props ? [{ el, props, input: owner.input, values: owner.values }] : [];
+    });
+    return controls.length === 1 ? controls[0] : null;
+  };
+  const devinNativeSubmission = (id, exactStoreOwner = false) => {
+    if (!id) return null;
+    const key = devinNativeId(id);
+    for (const { el, values } of devinEditorContexts()) {
+      if (!vis(el)) continue;
+      const session = values.find(value => {
+        if (!value.store || typeof value.sessionId !== 'string') return false;
+        if (!exactStoreOwner) return value.sessionId === key;
+        if (devinNativeId(value.sessionId) !== key) return false;
+        const owner = value.store.getState().sessionId;
+        return typeof owner === 'string' && devinNativeId(owner) === key;
+      });
+      if (!session) continue;
+      const props = codexFiberProps(el, Infinity).find(p => p['data-devin-input-box'] && p.channelId
+        && (!exactStoreOwner || !p.isSecondaryComposer) && typeof p.onSubmit === 'function');
+      if (props) return { el, props, session, question: values.find(devinQuestionContext) || null };
     }
     return null;
   };
@@ -1082,31 +1254,79 @@
     const active = activeThread();
     if (active && active !== id) throw new Error('Devin 会话已切换，请重试');
   };
+  const devinFlowActions = (id, session = devinSessionRecord(id),
+    control = session && devinLegacy() && devinLegacySubmitControl(id),
+    submission = session && !control ? devinNativeSubmission(id, true) : null) => {
+    const provider = session?.providerId || '';
+    const connector = provider && devinLegacy()?.tryGetAcpSingleton('connectorService')?.getConnectorById(provider);
+    const data = session && (submission?.session?.store.getState() ?? devinSessionData(id));
+    const meta = (connector?.capabilities ?? data?.connectionInfo?.agentCapabilities)?._meta;
+    const steer = meta?.['cognition.ai/midTurnPrompts'] === true;
+    const queue = meta?.['cognition.ai/queuedMessages'] === true || typeof submission?.props.onEnqueue === 'function'
+      || !!control && (!control.props.isQueueDisabled || steer && provider === 'devin-cli' && !!control.input);
+    return { queue, queueNow: queue || !!data?.queuedMessages?.length || !!data?.localQueuedMessages?.length, steer, provider };
+  };
+  const devinLegacyEnqueue = async (id, control) => {
+    const { input, values } = control, editor = input.composerRef.current;
+    if (input.getSelectedQuotes().length) throw new Error('当前 Devin 输入框含有引用，请使用原生发送');
+    const api = values.find(value => typeof value.api?.readTerminalForAcp === 'function')?.api;
+    const images = input.getSelectedImages();
+    const contentBlocks = await editor.toAcpBlocks({ readTerminal: api?.readTerminalForAcp.bind(api) });
+    for (const image of images) contentBlocks.push({ type: 'image', data: image.base64Data, mimeType: image.mimeType });
+    if (!contentBlocks.length) throw new Error('Devin 原生输入框为空');
+    devinCheckSession(id);
+    const sessionId = devinNativeId(id);
+    if (devinLegacyState().focusedSessionId !== sessionId || !['active', 'pending'].includes(devinSessionRecord(id)?.status))
+      throw new Error('Devin 当前轮次已结束或会话已切换');
+    // This is the desktop's Redux queue, drained by its own ACP end_turn listener.
+    const queueId = crypto.randomUUID();
+    devinLegacy().acpStore.dispatch({ type: 'acp/addQueuedMessage',
+      payload: { sessionId, message: { id: queueId, contentBlocks } } });
+    const row = devinQueued(id).find(item => item.id === queueId);
+    if (!row) throw new Error('Devin 原生队列没有接受这条消息');
+    editor.clear();
+    input.setSelectedImages([]);
+    return { queueId: row.id, imageCount: row.imageCount };
+  };
   const devinSubmitComposer = async (id, spec = {}) => {
     devinCheckSession(id);
-    if (!devinSessionRecord(id)) throw new Error('Devin 原生目录中没有这个会话');
-    const found = devinNativeSubmission(id);
-    if (!found) throw new Error('Devin 原生输入框尚未就绪');
-    if (spec.imageCount && attachmentRows().length < spec.imageCount) throw new Error('Devin 输入框里的图片已变化，请重新附加后发送');
-    if (spec.submit) return found.props.onSubmit();
-    const before = new Set(devinQueued(id).map(row => row.id));
-    if (typeof found.props.onEnqueue !== 'function') {
-      found.props.onSubmit();
-      return { queued: true, now: spec.now === true };
+    const session = devinSessionRecord(id);
+    if (!session) throw new Error('Devin 原生目录中没有这个会话');
+    const control = devinLegacy() && session.providerId !== 'devin-cloud' && devinLegacySubmitControl(id);
+    if (control) {
+      const { props, input, el } = control;
+      const images = input ? input.getSelectedImages().length : attachmentRows().length;
+      if (spec.imageCount && images < spec.imageCount) throw new Error('Devin 输入框里的图片已变化，请重新附加后发送');
+      if (props.isEditingPastMessage || props.isSubmitting || props.isCanceling || props.isSendDisabledMessage
+          || props.isInputEmpty && !images || el.getAttribute('aria-disabled') === 'true')
+        throw new Error('当前 Devin 会话的原生发送操作不可用');
+      const { queue, steer } = devinFlowActions(id, session, control);
+      if (spec.submit ? props.isRunning : !props.isRunning) throw new Error('Devin 原生轮次状态已变化，请重试');
+      if (!spec.submit && !spec.now && queue && props.isQueueDisabled) return devinLegacyEnqueue(id, control);
+      if (Object.keys(devinClientRequests(id)).length) throw new Error('请先处理 Devin 当前原生请求');
+      if (!spec.submit && !(spec.now ? steer || queue : queue))
+        throw new Error(spec.now ? '当前 Devin 会话没有可用的原生立即发送操作' : '当前 Devin 会话没有可用的原生排队操作');
+      return props.handleSend({ shouldInterrupt: spec.now === true && !steer });
     }
-    found.props.onEnqueue();
+    const found = devinNativeSubmission(id, true);
+    if (!found) {
+      const cloud = devinLegacy() && session.providerId === 'devin-cloud' && devinLegacySubmitControl(id);
+      if (spec.submit && cloud && !cloud.el.disabled && !cloud.props.isInputEmpty) return cloud.el.click();
+      throw new Error('Devin 原生输入框尚未就绪');
+    }
+    if (spec.imageCount && attachmentRows().length < spec.imageCount) throw new Error('Devin 输入框里的图片已变化，请重新附加后发送');
+    if (spec.submit || spec.now && devinFlowActions(id, session, control, found).steer) return found.props.onSubmit();
+    if (typeof found.props.onEnqueue !== 'function') {
+      if (spec.now) return found.props.onSubmit();
+      throw new Error('当前 Devin 会话没有可用的原生排队操作');
+    }
+    const before = new Set(devinQueued(id).map(row => row.id));
+    await found.props.onEnqueue();
     await new Promise(resolve => requestAnimationFrame(resolve));
     const row = devinQueued(id).find(row => !before.has(row.id));
-    if (!row) throw new Error('Devin 原生队列没有接受这条消息');
-    if (spec.now === true && activeThread() === id) {
-      try {
-        if (devinQueueTarget(row.id, 'send')) return { queued: true, now: true };
-      } catch {
-        // A native handler can throw after acting. Check the original queue before confirming it.
-        if (!devinQueued(id).some(item => item.id === row.id)) return { queued: true, now: true };
-      }
-    }
-    return { queued: true, now: false, queueId: row.id, imageCount: row.imageCount,
+    if (!row) return;
+    if (spec.now === true && activeThread() === id && devinQueueTarget(row.id, 'send')) return;
+    return { queueId: row.id, imageCount: row.imageCount,
       ...(spec.now === true ? { message: '未能立即发送，消息仍在排队' } : {}) };
   };
   const devinNativeQuestionText = async (id, spec = {}) => {

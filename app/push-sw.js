@@ -25,7 +25,7 @@ async function deliverPush(text) {
     renotify: true,
     icon: PUSH_ENTRY + 'icon-192.png',
     badge: PUSH_ENTRY + 'icon-192.png',
-    data: { ...RemoteAgentRules.notificationTarget(d), seq, createdAt: Number(d.createdAt) || 0 },
+    data: { ...RemoteAgentRules.notificationTarget(d), kind: d.kind, seq, createdAt: Number(d.createdAt) || 0 },
   });
   if (seq) await cache.put(key, new Response(String(seq)));
 }

@@ -1,4 +1,4 @@
-import { answerComposerQuestion, stopComposer, windowQueue } from './capabilities/window-actions.mjs';
+import { answerComposerQuestion, stopWindowThread, windowQueue } from './capabilities/window-actions.mjs';
 import { withDesktopFiles } from './capabilities/desktop-editor.mjs';
 import { withMentionLock } from './capabilities/mention-lock.mjs';
 import { ConversationRef, SessionBinding } from '../session/binding.mjs';
@@ -20,6 +20,7 @@ import { NativeCdp, nativeWindow, nativeWindowAt, nativeSessionCatalog, nativeTa
 import { bindOperation, currentOperation } from '../operations.mjs';
 import { markSendSubmitted } from '../ws/send-lifecycle.mjs';
 import { codexBackend, CODEX_BACKEND, isCompletedFileChange, codexChildThreadIds } from '../codex/state.mjs';
+import { assertCodexTaskApprovalOwner } from '../session/task-ownership.mjs';
 import { safeHomePath, createProjectFolder, projectList } from '../agent/project-paths.mjs';
 import { rememberSelection } from '../../lib/auth.mjs';
 import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../lib/uploads.mjs';
@@ -35,7 +36,7 @@ import {
   backendCodexUsage, chatGptAccountIdentified, codexAccountMetadata, desktopCodexSource,
   ensureBackendAccount, publishCodexAccount, readCodexUsage, sameChatGptAccount,
 } from './codex/account-usage.mjs';
-import { readCodexModelMenu, pickCodexModelMenu } from './codex/model-settings.mjs';
+import { defaultCodexModelEffort, readCodexModelMenu, pickCodexModelMenu } from './codex/model-settings.mjs';
 import {
   closeBackendSettings, withBackendSettings, withCodexSettings, showCodexSettings,
   saveCodexInstructions, closeCodexSettings,
@@ -130,9 +131,13 @@ function backendQuestionState(id) {
       requests.set(row.id, row);
       sources.set(row.id, { source, at: current.at });
     }
-    if (status?.waiting) { waiting = 'approval'; waitingText = status.waitingText || ''; }
+    if (status?.waiting) {
+      if (waiting !== 'q:') waiting = status.waitingKind === 'question' || status.waiting.startsWith('q:') ? 'q:' : 'approval';
+      waitingText = status.waitingText || '';
+    }
   }
-  return { requests: [...requests.values()], sources, waiting: requests.size ? 'approval' : waiting,
+  const question = waiting === 'q:' || [...requests.keys()].some(id => id.startsWith('async:'));
+  return { requests: [...requests.values()], sources, waiting: question ? 'q:' : requests.size ? 'approval' : waiting,
     waitingText: [...requests.values()].map(row => row.text).join('\n') || waitingText };
 }
 
@@ -263,12 +268,7 @@ const backendRoutes = {
         throw new Error('请求已更新，请查看最新选项');
       if (m.actionId === 'capacity-retry') await codexBackend.retry(this.threadId, m.item);
       else {
-        const thread = await awaitCdpRead(codexBackend.fork(this.threadId, m.item, async source => {
-          const owner = { thread: source };
-          const settings = await codexModelSettings(owner);
-          const models = await codexModelList(owner, settings);
-          return models.find(model => codexModelId(model) === settings.model)?.defaultReasoningEffort;
-        }));
+        const thread = await awaitCdpRead(codexBackend.fork(this.threadId, m.item, defaultCodexModelEffort));
         await bindBackend(this, { threadId: thread.id });
       }
       clicked = true;
@@ -387,6 +387,7 @@ const backendRoutes = {
     else throw new Error('当前后台没有此设置');
     await codexBackend.withWriter(id, async thread => {
       binding.assertCurrent(this);
+      assertCodexTaskApprovalOwner(id);
       await codexBackend.client.request('thread/settings/update', { threadId: id, ...update });
       const turn = thread.turns.findLast(turn => turn.status === 'inProgress');
       const result = turn && await codexBackend.client.request('turn/settings/update', {
@@ -894,10 +895,11 @@ export const adapter = {
     if (!binding.isCurrent(this)) throw new Error('会话已切换，消息未发送');
     const operation = currentOperation();
     const accept = result => {
+      this.mcpCodexBackendReceipt?.(result);
       const consumedUploadIds = consumePendingUploads(files, sel);
       if (inputDraft === text && codexBackend.draft(id) === inputDraft && codexBackend.draftTimes.get(id) === inputDraftTime)
         codexBackend.draft(id, '');
-      rememberSessionMessage('codex', id, Date.now());
+      if (!result.queued) rememberSessionMessage('codex', id, Date.now());
       this.emit({ t: 'sent', ...receipt, ...result, sel, sentAt: Date.now(), consumedUploadIds });
       if (sel !== this.selectionKey() || binding.isCurrent(this))
         this.emit({ t: 'attachments', sel, list: uploadAttachments(sel, this.deviceId) });
@@ -908,10 +910,12 @@ export const adapter = {
       else operation?.releaseReceipt();
       this.emit({ t: 'sent', ...receipt, pending: true, message: error.message, sel });
     };
-    const result = await codexBackend.send(id, input, when, randomUUID(), {
-      beforeSubmit: () => {
+    const taskRequest = this.mcpCodexBackendSubmit ? receipt?.requestId : '';
+    const result = await codexBackend.send(id, input, when, taskRequest || randomUUID(), {
+      beforeSubmit: (method, turnId) => {
         if (!binding.isCurrent(this)) throw new Error('会话已切换，消息未发送');
         markSendSubmitted();
+        this.mcpCodexBackendSubmit?.({ threadId: id, requestId: taskRequest, method, turnId });
       },
       unknown,
       acceptLate: bindOperation(accept),
@@ -1024,10 +1028,12 @@ export const adapter = {
     })) });
   },
 
-  async currentRoots() {
+  async currentRoots(captureImageProject) {
     if (this.codexBackend) return [{ root: this.codexDirectory, host: '' }];
     if (this.threadId) {
       const context = await this.cdp.evaluate(helpersCall(`nativeSessionInfo('codex', ${JSON.stringify(this.threadId)}, 'context')`));
+      if (context.threadId === this.threadId && context.cwd)
+        captureImageProject?.({ root: context.cwd, host: context.host || '' });
       return [{ root: context.cwd, host: context.host }, ...context.roots.filter(root => !samePath(root.root, context.cwd, !root.host) || root.host !== context.host)]
         .filter(root => !root.host).map(root => ({ ...root, root: localFilePath(root.root) }));
     }
@@ -1920,16 +1926,22 @@ async typeWithCodexMentions(text, mentions) {
 };
 
 async function answerWindowRequest(m) {
-  const call = method => nativeWindow(this.cdp).composerCall(method);
+  const binding = ConversationRef.capture(this);
+  const call = method => nativeWindow(binding.cdp).composerCall(method, { app: 'codex', threadId: binding.threadId });
   let result;
   if (m.field != null) {
     if (!await call(`codexRequestField(${JSON.stringify(String(m.id))}, ${Number(m.field)}, ${JSON.stringify(String(m.value || ''))})`)) throw new Error('请求输入框已不存在');
   } else {
     result = await call(`codexRequestAction(${JSON.stringify(String(m.id))}, ${Number(m.n)}, ${JSON.stringify(m.fields || [])}, ${m.advance === true})`);
     if (!result) {
-      const pos = await this.cdp.evaluate(helpersCall(`codexRequestTarget(${JSON.stringify(String(m.id))}, ${Number(m.n)})`));
+      const pos = await binding.cdp.evaluate(helpersCall(`codexRequestTarget(${JSON.stringify(String(m.id))}, ${Number(m.n)})`));
       if (!pos) throw new Error('请求已经处理或不存在');
+      binding.assertCurrent(this);
       await this.tapCss(pos.x, pos.y);
+      binding.assertCurrent(this);
+      const requestStillPending = await call(`codexRequestData().some(r => r.id === ${JSON.stringify(String(m.id))})`);
+      if (requestStillPending) throw Object.assign(new Error('Codex 尚未确认收到回答，请核对原生请求'), { outcomeUnknown: true });
+      result = true;
     }
   }
   this.pollChat(true).catch(() => {});
@@ -1953,7 +1965,7 @@ export const nativeCapabilities = {
       typeDraft: adapter.typeDraft,
       submitPrompt: adapter.submitPrompt,
     },
-    actions: { stop: stopComposer, question: answerComposerQuestion, codexRequest: answerWindowRequest,
+    actions: { stop: stopWindowThread, question: answerComposerQuestion, codexRequest: answerWindowRequest,
       toolDetails: backendRoutes.toolDetails },
     queue: windowQueue,
   },

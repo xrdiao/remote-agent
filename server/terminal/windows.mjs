@@ -10,8 +10,8 @@ export function spawnPty(shell, args, options) {
   if (!pty) throw new Error(`RA 终端无法加载 node-pty，请重新安装依赖：${loadError.message}`);
   const child = pty.spawn(shell, args, options);
   child.onExit(() => {
-    child._agent.inSocket.destroy();
-    child._agent._conoutSocketWorker.dispose();
+    try { child?._agent?.inSocket?.destroy?.(); } catch {}
+    try { child?._agent?._conoutSocketWorker?.dispose?.(); } catch {}
   });
   return child;
 }

@@ -252,6 +252,7 @@
       images: content.filter(c => c.type === 'image' || c.type === 'localImage'),
       attachments: user.attachments || [], sentAtMs: user.targetTurnStartedAtMs || metadata.turnStartedAtMs };
   };
+  const codexImageTool = item => isImageTool(item.tool || item.name || item.toolName);
   const codexStoredTurn = (entry, scopes = codexHistoryScopes(), patchesOnly = false, source = codexTurnSource(entry, scopes)) => {
     if (!source) return null;
     const { metadata, rawItems, positions, nativeComplete, slots, ids } = source;
@@ -267,7 +268,12 @@
       const done = complete || !!metadata.agentMessageCompletedAtMsById?.[id];
       const user = codexUserItem(item, metadata, steering);
       if (user) return user;
-      if (item.type === 'agentMessage') return { type: 'assistant-message', responseAnnotationTargetId: item.id, content: item.text, phase: item.phase, completed: done };
+      if (item.type === 'agentMessage') {
+        const content = item.text ?? (Array.isArray(item.content) ? item.content.map(part => part.text || '').filter(Boolean).join('\n') : item.content || '');
+        const images = nativeImageSources(item);
+        return { type: 'assistant-message', responseAnnotationTargetId: item.id, content, phase: item.phase, completed: done,
+          ...(images.length ? { images } : {}) };
+      }
       if (item.type === 'reasoning') return { type: 'reasoning', id: item.id, content: [...(item.summary || []), ...(item.content || [])].map(t => typeof t === 'string' ? t : t.text || '').join('\n'), completed: complete };
       if (item.type === 'commandExecution') return { type: 'exec', callId: item.id, cmd: [item.command], executionStatus: item.status,
         output: { aggregatedOutput: item.aggregatedOutput, exitCode: item.exitCode } };
@@ -276,9 +282,14 @@
       if (item.type === 'todo-list') return item;
       if (item.type === 'mcpToolCall') return { ...item, type: 'mcp-tool-call' };
       if (item.type === 'dynamicToolCall') return { ...item, type: 'dynamic-tool-call' };
+      if (item.type === 'functionCallOutput') {
+        const images = nativeImageSources(item.output, codexImageTool(item));
+        if (images.length) return { ...item, type: 'dynamic-tool-call', images };
+      }
       if (item.type === 'collabAgentToolCall') return item;
       if (item.type === 'webSearch') return { type: 'web-search', id: item.id, query: item.query };
-      if (item.type === 'imageView') return { type: 'generated-image', id: item.id, path: item.path };
+      if (item.type === 'imageView' || item.type === 'imageGeneration' || item.type === 'generated-image')
+        return { ...item, type: 'generated-image' };
       if (item.type === 'contextCompaction') return { type: 'context-compaction', id: item.id, source: item.source, status: complete ? 'completed' : 'inProgress' };
       return [];
     }).map(item => ({ ...item, sourceIndex: positions.get(item.callId || item.responseAnnotationTargetId || item.id || item.nativeIds?.[0]) }));
@@ -368,10 +379,16 @@
       const liveHeaders = live.fullConversationHeadersOnly || [];
       const latestUser = liveHeaders.findLast(header => header.type === 1);
       const status = live.status;
-      const matches = accepted(user, acceptedUser) && !wrongGeneration;
+      // Cursor can retain a different user request ID after a generation fails.
+      // The task's previously observed generation identifies the retained abort.
+      const recordedFailure = remoteContext?.app === 'cursor' && peek?.source === 'memory' && live.composerId === threadId
+        && status === 'aborted' && live.abortReason === 'error' && !live.chatGenerationUUID
+        && !live.conversationActionManager && Array.isArray(live.queueItems) && live.queueItems.length === 0
+        && !!id && latestUser?.bubbleId === id && !!generationId && generationId === latestGeneration;
+      const matches = accepted(user, acceptedUser) && (!wrongGeneration || recordedFailure);
       const current = matches && !!latestGeneration && latestUser?.bubbleId === user.bubbleId
         && (!generationId || generationId === latestGeneration)
-        && (nativeGeneration === latestGeneration || !nativeGeneration && status !== 'generating');
+        && (recordedFailure || nativeGeneration === latestGeneration || !nativeGeneration && status !== 'generating');
       const nativeAbort = !user && !!id && !!generationId && latestGeneration === generationId && status === 'aborted';
       if (supersededBy) {
         const before = liveHeaders.findIndex(header => header.type === 1 && header.bubbleId === user.bubbleId);
@@ -390,6 +407,8 @@
           ...cursorFusionSettings(threadId), nativeModel: acceptedUser.modelInfo?.modelName || '',
         } } : {}),
         text: final?.text || '', completed: !!(ended && current && final && status === 'completed'), ended: !!ended,
+        active: current && status === 'generating', interrupted: ended && current && status === 'aborted' && live.abortReason === 'user',
+        failed: ended && current && status === 'aborted' && live.abortReason === 'error',
         error: (current || nativeAbort) && status === 'aborted' ? `Cursor 原生执行已中断：${live.abortReason || '原因未知'}` : '', items: [] };
     }
     const scoped = remoteContext?.app === 'codex';
@@ -452,7 +471,7 @@
     for (const [sourceIndex, item] of source.entries()) {
       if (limit && sourceIndex < source.length - limit && item.type !== 'user-message' && item !== lastReply) { turn.partial = true; continue; }
       const start = out.length;
-      const id = `${thread}:${item.type}:${item.sourceItemId || item.callId || item.responseAnnotationTargetId || item.clientUserMessageId || item.id || ''}`;
+      const id = `${thread}:${item.type}:${item.sourceItemId || item.callId || item.responseAnnotationTargetId || item.clientUserMessageId || item.id || item.messageId || item.chatGptMessageId || ''}`;
       if (item.type === 'context-compaction') {
         const automatic = item.source === 'auto' || item.source === 'automatic';
         const live = item.status === 'inProgress';
@@ -476,12 +495,19 @@
         if (atts) t += `${t ? '\n' : ''}[附件 ${atts}]`;
         if (!t.trim() && !imgs && !atts) continue;
         const nativeIds = item.nativeIds || [item.clientUserMessageId, item.sourceItemId, item.id].filter(Boolean);
-        out.push({ i: id, k: 'human', t, ...(nativeIds.length ? { nativeIds } : {}), ...(images.length ? { images } : {}), ...(item.sentAtMs ? { sentAt: item.sentAtMs } : {}) });
-      } else if (item.type === 'assistant-message' && item.content) {
+        out.push({ i: id, k: 'human', t, ...(nativeIds.length ? { nativeIds } : {}), ...(images.length ? { images, imageSources: images } : {}), ...(item.sentAtMs ? { sentAt: item.sentAtMs } : {}) });
+      } else if (item.type === 'assistant-message') {
         const rendered = markdown.get(item.responseAnnotationTargetId);
-        const block = rendered?.content === item.content ? rendered.block : null;
-        if (item.phase === 'commentary') out.push({ i: id, k: 'thinking', t: `工作过程\n${item.content}`, live: !item.completed });
-        else out.push({ i: id, k: 'assistant', t: item.content, completed: item.completed, htmlRead: !!block, bodyFormat: block ? 'html' : 'markdown', h: block ? clean(block) : esc(item.content).replace(/\n/g, '<br>'), ...(block ? { images: messageImages(block) } : {}) });
+        const block = rendered && rendered.content === item.content ? rendered.block : null;
+        const content = typeof item.content === 'string' ? item.content : '';
+        const native = nativeImageSources(item);
+        const images = mergeImageSources(markdownImageSources(content), native, messageImages(block));
+        if (!content && !images.length) continue;
+        const imageSources = messageImages(block, true);
+        const pictures = images.length ? { images, imageSources } : {};
+        if (item.phase === 'commentary') out.push({ i: id, k: 'thinking', t: `工作过程\n${content}`, live: !item.completed, ...pictures });
+        else out.push({ i: id, k: 'assistant', t: content, completed: item.completed, htmlRead: !!block, bodyFormat: block ? 'html' : 'markdown',
+          h: block ? clean(block, false, true) : esc(content).replace(/\n/g, '<br>'), ...pictures });
       } else if (item.type === 'exec') {
         const cmd = (item.cmd || []).join('\n'), details = tools.has(id);
         out.push({ i: id, k: 'tool', src: 'codex', kind: 'command', t: cmd.slice(0, 240), lazy: true, details,
@@ -504,15 +530,25 @@
       } else if (item.type === 'web-search') {
         out.push({ i: id, k: 'tool', kind: 'search', src: 'codex', t: `搜索 ${textOf(item.query)}`.trim().slice(0, 240) });
       } else if (item.type === 'mcp-tool-call' || item.type === 'dynamic-tool-call') {
-        const name = textOf(item.toolName || item.name || item.server) || item.type;
+        const name = textOf(item.toolName || item.name || item.tool || item.server) || item.type;
         const status = textOf(item.status || item.executionStatus);
-        const raw = item.result ?? item.output ?? item.content;
-        const result = (typeof raw === 'string' ? raw : raw == null ? '' : JSON.stringify(raw)).slice(0, 4000);
-        out.push({ i: id, k: 'tool', kind: 'other', src: 'codex', t: `${item.type === 'mcp-tool-call' ? 'MCP' : '工具'} ${name}${status ? ' · ' + status : ''}${result ? ' · ' + result : ''}`.slice(0, 4400), keep: true });
+        const raw = item.result ?? item.output ?? item.contentItems ?? item.content;
+        const images = mergeImageSources(nativeImageSources(item.images, true), nativeImageSources(raw, codexImageTool(item)));
+        const parts = Array.isArray(raw) ? raw : raw?.content;
+        const result = (images.length && Array.isArray(parts) ? parts.map(part => textOf(part?.text)).filter(Boolean).join('\n')
+          : images.includes(raw) ? '' : typeof raw === 'string' ? raw : raw == null ? '' : JSON.stringify(raw)).slice(0, 4000);
+        out.push({ i: id, k: 'tool', kind: 'other', src: 'codex', t: `${item.type === 'mcp-tool-call' ? 'MCP' : '工具'} ${name}${status ? ' · ' + status : ''}${result ? ' · ' + result : ''}`.slice(0, 4400), keep: true,
+          ...(status ? { status } : {}), ...(images.length ? { images, imageSources: [] } : {}) });
       } else if (item.type === 'generated-image' || item.type === 'chatgpt-delayed-image-gen' || item.type === 'chatgpt-delayed-image-gen-received') {
-        if (!el && !item.path) continue;
-        const images = item.path ? [item.path] : messageImages(el);
-        out.push({ i: id, k: 'tool', kind: 'other', src: 'codex', t: item.type === 'chatgpt-delayed-image-gen' ? '正在生成图片' : '生成的图片', images, keep: true });
+        const owner = item.sourceItemId || item.id || item.messageId;
+        const host = owner && el?.querySelector(`[data-local-conversation-item-target-ids="${encodeURIComponent(owner).replace(/'/g, '%27')}"]`);
+        const projected = nativeImageSources(item.images, true);
+        const native = projected.length ? projected : generatedImageSources(item);
+        const images = native.length ? native : messageImages(host);
+        const waiting = !finished && (item.type === 'chatgpt-delayed-image-gen' || ['inProgress', 'in_progress'].includes(item.status));
+        if (!images.length && !waiting) continue;
+        out.push({ i: id, k: 'tool', kind: 'other', src: 'codex', t: waiting ? '正在生成图片' : '生成的图片', keep: true, live: waiting,
+          ...(item.status ? { status: item.status } : {}), ...(images.length ? { images, imageSources: native.length ? native : messageImages(host, true) } : {}) });
       } else if (item.type === 'chatgpt-tool-approval') {
         out.push({ i: id, k: 'tool', kind: 'other', src: 'codex', t: `等待批准 ${textOf(item.title)}`.trim().slice(0, 240) });
       } else if (item.type === 'collabAgentToolCall' || item.type === 'chatgpt-subagent-activity') {

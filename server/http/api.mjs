@@ -15,6 +15,7 @@ import { helpersCall } from '../page/build.mjs';
 import { withTemporarySession } from '../session.mjs';
 import { videoGrant, serveVideo, servePdf } from './video.mjs';
 import { transferApi, serveTransfer, filePlatform } from './transfer.mjs';
+import { peerTransferApi } from './transfer/peer.mjs';
 import { voiceStatus, loadWorker } from '../voice/service.mjs';
 import { voiceEngines } from '../voice/config.mjs';
 import { uploads, removeUpload, registerUpload, updateUpload } from '../../lib/uploads.mjs';
@@ -66,7 +67,7 @@ async function actOnWindow(deviceId, { win, threadId, act, index, text, question
   });
 }
 
-export async function handleApi(req, res, route, raCore) {
+export async function handleApi(req, res, route, raCore, getPairedHub) {
   const ip = clientIp(req);
   if (req.method === 'POST' && !originAllowed(req)) return json(req, res, 403, { error: 'bad origin' });
   if (route === '/api/peer-task') return receivePeerTask(req, res);
@@ -119,7 +120,8 @@ export async function handleApi(req, res, route, raCore) {
   }
 
   if (device && req.method === 'POST' && route !== '/api/upload' && route !== '/api/transfer/upload') {
-    const limit = route === '/api/transfer/download' ? 1024 * 1024 : route === '/api/ra-core/invoke' ? 224 * 1024 : undefined;
+    const limit = route === '/api/transfer/download' || route === '/api/transfer/peer-source' ? 1024 * 1024
+      : route === '/api/ra-core/invoke' ? 224 * 1024 : undefined;
     try { await verifyBufferedBody(req, limit); }
     catch (error) { if (!res.destroyed) return json(req, res, 400, { error: error.message }); return; }
   }
@@ -172,6 +174,19 @@ export async function handleApi(req, res, route, raCore) {
     return json(req, res, 200, { ok: true });
   }
   if (needsTotp(device)) return json(req, res, 401, { needTotp: true, error: '需要二次验证' });
+  if (route === '/api/hub' && getPairedHub) {
+    if (!['GET', 'POST'].includes(req.method)) return json(req, res, 405, { error: 'method_not_allowed' });
+    try {
+      const hub = await getPairedHub();
+      const result = req.method === 'POST' ? hub.configure(device, await readJson(req)) : hub.describe(device);
+      return json(req, res, 200, result);
+    } catch (error) {
+      const code = error.message;
+      const known = ['hub_wss_required', 'invalid_hub_pairing', 'invalid_hub_action',
+        'hub_disconnect_before_pairing', 'hub_local_authorization_required'].includes(code);
+      return json(req, res, known ? 400 : 503, { error: known ? code : 'hub_unavailable' });
+    }
+  }
   if (route.startsWith('/api/ra-core/')) return handleRaCore(req, res, route, device.id, () => {
     const paired = findDevice(bearer(req));
     return paired?.id === device.id && !needsTotp(paired);
@@ -245,6 +260,8 @@ export async function handleApi(req, res, route, raCore) {
     try { await loadWorker(engine); return json(req, res, 200, voiceStatus()); }
     catch (error) { return json(req, res, 503, { error: error.message }); }
   }
+  if (route === '/api/transfer/peer' || route === '/api/transfer/peer-source')
+    return peerTransferApi(req, res, route, device, getPairedHub);
   if (route.startsWith('/api/transfer/')) return transferApi(req, res, route, device);
   if (route.startsWith('/api/chat-image/') && req.method === 'GET') {
     let image;

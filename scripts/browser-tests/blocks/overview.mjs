@@ -1,14 +1,354 @@
+import { randomUUID } from 'node:crypto';
 import { attr, by } from '../context.mjs';
 import { Unavailable } from '../browser.mjs';
+import { assertOverviewPaint, makeOverviewObserver } from '../overview-state-checks.mjs';
 
 const tab = level => `#ovTabs ${by('data-v', level)}`;
 const filter = level => `#ovFilters ${by('data-v', level)}`;
 const search = '#ovFilters [data-ov-search]';
 
+async function cardSend(c, target, prompt, card) {
+  const { b } = c;
+  if (c.options.targets?.[target.app]?.model) { await c.open(target); await c.selectSendModel(target); }
+  await c.expand(target);
+  const offset = b.events.length;
+  const selection = await b.read('viewSel');
+  c.check(selection.split('|').at(-1) === target.thread, '卡片发送前绑定本轮原生会话');
+  await c.draft(prompt, card + ' [data-ov-input]');
+  await b.click(card + ' [data-ov="send"]');
+  const command = await b.wait(() => b.events.slice(offset).find(event => event.type === 'send'
+    && event.sel === selection && event.operationId), '指定卡片的真实发送操作');
+  const ack = await b.wait(() => b.events.slice(offset).find(event => event.type === 'native-send-ack'
+    && event.requestId === command.requestId && event.sel === selection && event.messageId && !event.queueId
+    && (!event.operationId || event.operationId === command.operationId)),
+  '同一卡片和请求的真实原生接受', b.timeout, () => {
+    const failure = b.events.slice(offset).find(event => event.type === 'native-send-failed'
+      && event.requestId === command.requestId && event.sel === selection && !event.unknown);
+    return failure && new Error(failure.message || '卡片原生发送明确失败');
+  });
+  return { ids: [ack.messageId], native: { selection, requestId: command.requestId, operationId: command.operationId, messageId: ack.messageId } };
+}
+
+function nativeOutcomeUnknown(c, target, requestId, error) {
+  const entry = { app: target.app, thread: target.thread, root: target.root, requestId,
+    error: '原生发送原 ID 待核对，保留本轮会话和项目' };
+  c.b.steps.push({ action: 'overview-native-submit-unverified', ...entry });
+  c.cleanup.errors.push(entry);
+  c.owned.splice(c.owned.indexOf(target), 1);
+  return Object.assign(new Unavailable(entry.error), { cause: error, prerequisite: 'native-send-unknown' });
+}
+
+async function nativeSourceSend(c, target, prompt) {
+  if (target.app === 'opencode') {
+    const { OpenCodeClient, createMessageID } = await import('../../../server/opencode/client.mjs');
+    const url = c.options.registryConfig.relay.env.OPENCODE_URL;
+    if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url || '')) throw new Unavailable('需要已登记的本机 OpenCode 原生接口');
+    const open = new OpenCodeClient(url), endpoint = '/session/' + encodeURIComponent(target.thread);
+    const request = { directory: target.root, signal: AbortSignal.timeout(c.options.timeout) };
+    const session = await open.request(endpoint, request);
+    c.check(session.id === target.thread && session.directory === target.root, '本机原生接口回读本轮目标，目录和会话均相符');
+    const model = c.options.targets?.opencode?.nativeModel;
+    if (model) {
+      const { providers } = await open.request('/config/providers', request);
+      const configured = providers.find(row => row.id === model.providerID)?.models?.[model.modelID];
+      if (!configured || configured.id !== model.modelID)
+        throw new Unavailable('OpenCode 原生模型目录没有本轮专用 providerID/modelID');
+    }
+    const messageId = createMessageID(), posted = await open.request(endpoint + '/prompt_async', { directory: target.root,
+      signal: AbortSignal.timeout(c.options.timeout), method: 'POST', response: true,
+      body: { messageID: messageId, ...(model && { model }), parts: [{ type: 'text', text: prompt }] } }).catch(error => {
+      if (error.status >= 400 && error.status < 500) throw error;
+      throw nativeOutcomeUnknown(c, target, messageId, error);
+    });
+    c.equal(posted.status, 204, 'OpenCode 本机原生派发返回实际 HTTP 204');
+    const receipt = await c.b.wait(async () => {
+      const all = await c.isolatedOpenCodeMessages(target);
+      return all.find(row => row.info?.id === messageId && row.info.role === 'user' && row.info.sessionID === target.thread
+        && row.parts.some(part => part.type === 'text' && part.text === prompt))?.info;
+    }, '本机原生消息持久回读').catch(error => { throw nativeOutcomeUnknown(c, target, messageId, error); });
+    return { ids: [messageId], native: { messageId, acceptedAt: receipt.time.created, source: 'opencode-native-http',
+      status: posted.status, ...(model && { expectedModel: model }) } };
+  }
+
+  const windowId = c.options.targets?.overview?.desktopWindows?.[target.app];
+  if (!windowId) throw new Unavailable('需要 --targets 登记本轮可用的独立原生桌面窗口 overview.desktopWindows');
+  const { Cdp } = await import('../../../server/cdp.mjs');
+  const { listWindows, codexWindows } = await import('../../../server/windows.mjs');
+  const { CODEX_CDP_URL } = await import('../../../server/config.mjs');
+  const { PAGE_SRC } = await import('../../../server/page/build.mjs');
+  const windows = target.app === 'codex'
+    ? (await codexWindows(c.options.registryConfig.relay.env.CODEX_CDP_URL || CODEX_CDP_URL, false, windowId)).map(row => ({ id: row.pageId, ws: row.chatWs }))
+    : await listWindows(null, target.app);
+  const window = windows.find(row => row.id === windowId && row.ws);
+  if (!window) throw new Unavailable('登记的独立桌面窗口没有可读原生对话面板');
+  const desktop = new Cdp(window.ws), app = attr(target.app), id = attr(target.thread), requestId = randomUUID();
+  const call = (body) => desktop.evaluate(`(async()=>{const h=${PAGE_SRC}; ${body}})()`, { timeout: c.options.timeout });
+  const selected = `h.activeThread()===${id}`;
+  try {
+    await desktop.connect();
+    const initial = await call(`
+      if (!(${selected})) return null;
+      const owner=await h.nativeSessionInfo(${app},${id},'context');
+      const state=h.agentStates(${app}).find(row=>row.thread===${id});
+      return (${selected})&&owner?.cwd===${attr(target.root)}&&!owner.host&&!state?.busy&&!state?.waiting
+        &&!h.composerDraft()?{cwd:owner.cwd}:null;
+    `);
+    if (!initial) throw new Unavailable('桌面未独立选中本轮创建的空闲 QA 会话，保持原选择与草稿');
+    const ok = await call(`
+      if (!(${selected})||h.composerDraft()) return false;
+      if (${app}==='cursor') return h.nativeSessionAction(${app},${id},'send',{text:${attr(prompt)},requestId:${attr(requestId)},when:'idle',requireActive:true});
+      if (!h.setComposerDraft(${attr(prompt)},${target.app === 'codex' ? id : 'undefined'})||!(${selected})) return false;
+      return ${app}==='codex'?h.submitCodexMessage('',true,${attr(requestId)},${id})
+        :h.nativeSessionAction(${app},${id},'submitPrompt',{});
+    `).catch(error => { throw nativeOutcomeUnknown(c, target, requestId, error); });
+    if (ok === false) throw new Error('精确桌面目标的原生发送没有确认提交');
+    const native = await c.b.wait(() => call(`
+      if (!(${selected})) return null;
+      const message=h.extract()?.items?.find(o=>o.k==='human'&&o.t?.trim()===${attr(prompt.trim())});
+      return message && { id: message.i, ids: message.nativeIds || [] };
+    `), '精确桌面渲染器出现实际原生用户消息').catch(error => { throw nativeOutcomeUnknown(c, target, requestId, error); });
+    c.check(native.id, '独立桌面原生消息有精确标识');
+    return { ids: [native.id, ...native.ids], native: { window: window.id, requestId, messageId: native.id, source: 'desktop-native-renderer' } };
+  } finally { desktop.close(); }
+}
+
+async function reconnectWithOldSnapshot(c, target, observer, before) {
+  const { b } = c, route = new URL('/api/overview', c.options.appUrl).href;
+  const previous = b.cdp.handlers.get('Fetch.requestPaused');
+  let held, fault;
+  b.cdp.on('Fetch.requestPaused', event => {
+    if (event.request.url !== route || held) return b.cdp.send('Fetch.continueResponse', { requestId: event.requestId });
+    return (async () => {
+      try {
+        const body = await b.cdp.send('Fetch.getResponseBody', { requestId: event.requestId });
+        const data = JSON.parse(body.base64Encoded ? Buffer.from(body.body, 'base64').toString('utf8') : body.body);
+        const original = data.id === target.comp && data.sessions.find(row => row.app === target.app && row.threadId === target.thread);
+        if (original?.run?.id === before.native.run?.id && data.now > before.directoryAt) {
+          held = { requestId: event.requestId, directoryAt: data.now, runId: original.run.id, status: original.run.status };
+          return;
+        }
+        await b.cdp.send('Fetch.continueResponse', { requestId: event.requestId });
+      } catch (error) { fault = error; }
+    })();
+  });
+  try {
+    await b.cdp.send('Fetch.enable', { patterns: [{ urlPattern: route, requestStage: 'Response' }] });
+    const old = await b.wait(() => held, '留住指定会话的真实总览响应', b.timeout, () => fault);
+    await b.read(`(()=>{
+      const active=linkForComputerKey(currentComputer()?.key);
+      if (active?.expectedId!==${attr(target.comp)}||active.socket?.readyState!==1) throw Error('签名连接已经变化');
+      globalThis.qaOverviewOldSocket=active.socket;
+      active.socket.close(4000,'RA QA reconnect');
+      return true;
+    })()`);
+    await b.wait(`(()=>{
+      const active=linkForComputerKey(currentComputer()?.key);
+      return active?.expectedId===${attr(target.comp)}&&active.authed&&active.socket?.readyState===1&&active.socket!==globalThis.qaOverviewOldSocket;
+    })()`, '原配对电脑建立真实新连接', 5500);
+    await b.cdp.send('Fetch.continueResponse', { requestId: old.requestId });
+    const applied = await b.wait(async () => {
+      const value = await observer.read();
+      if (value.directoryAt === old.directoryAt) throw Error('上一签名连接的迟到响应覆盖了当前目录');
+      return value.directoryAt > old.directoryAt && value.native?.run?.id === old.runId && value;
+    }, '刷新后仅接收新连接的同一原生轮次');
+    c.check(applied.native.lastActivityAt >= before.native.lastActivityAt && applied.common, '恢复保留真实活动及精确会话归属');
+    return { ignored: old, appliedAt: applied.directoryAt };
+  } finally {
+    await b.cdp.send('Fetch.disable');
+    if (previous) b.cdp.on('Fetch.requestPaused', previous);
+    else b.cdp.handlers.delete('Fetch.requestPaused');
+    await b.read('delete globalThis.qaOverviewOldSocket');
+  }
+}
+
+async function verifyOverviewScopes(c, target, card, observer) {
+  const { b } = c;
+  await b.click(tab('sessions'));
+  await c.revealCard(target, 'sessions');
+  const all = await observer.read();
+  c.check(all.card?.state === 'idle' && all.common && !all.unread && !all.opened, '会话入口未改变原已读空闲状态');
+  const title = await b.read(`ovRecs().find(r=>r.key===${attr(target.key)})?.title`);
+  await b.fill(search, title);
+  c.check(await b.read(`ovS.query===${attr(title)}&&!!document.querySelector(${attr(card)})`), '总览真实搜索仍命中精确会话');
+  await b.fill(search, '');
+  const favorite = async expected => {
+    if (!await b.has(card)) await c.revealCard(target, ovLevelForFavorite(expected));
+    await b.hold(card + ' .ov-title');
+    await b.click('#sheet [data-agent-action="favorite"]');
+    await b.wait(`ovRecs().find(r=>r.key===${attr(target.key)})?.favorite===${expected}`, '同一自有会话真实收藏回执');
+  };
+  const ovLevelForFavorite = expected => expected ? 'sessions' : 'favorites';
+  await favorite(true);
+  try {
+    await b.click(filter('favorites'));
+    const shown = await observer.observe('favorites/read-idle', native => native?.favorite,
+      state => state.level === 'favorites' && state.card?.state === 'idle' && state.common && !state.unread);
+    c.equal(shown.native.run.id, all.native.run.id, '收藏使用原会话和原自然收尾轮次');
+  } finally { await favorite(false); }
+  await b.click(filter('all'));
+  await c.reveal(target);
+  const beforeRefresh = await observer.read();
+  await b.cdp.send('Page.reload', { ignoreCache: true });
+  await b.wait(`typeof authed!=='undefined'&&authed&&ws?.readyState===1&&currentComputer()?.id===${attr(target.comp)}`, '重载仍由原签名设备连接');
+  await c.reveal(target);
+  const afterRefresh = await observer.observe('refresh/read-idle', native => native?.known && native.run?.id === beforeRefresh.native.run.id,
+    state => state.scope === target.project && state.common && state.card?.state === 'idle' && !state.unread && !state.native.favorite);
+  c.check(afterRefresh.directoryAt > beforeRefresh.directoryAt, '重载只以新的真实目录确认已读状态');
+  return { searchTitle: title, old: beforeRefresh.directoryAt, fresh: afterRefresh.directoryAt };
+}
+
+export async function liveTransitions(c, app, entry = 'composer') {
+  const { b } = c, compareApp = entry === 'recovery' && c.options.targets?.overview?.comparisonApp;
+  if (compareApp && (!['codex', 'cursor', 'devin', 'opencode'].includes(compareApp) || compareApp === app))
+    throw new Unavailable('overview.comparisonApp 需要与启动入口不同且已就绪的真实应用');
+  const control = compareApp ? await c.target(compareApp, 'overview-cross-agent-control', true) : null;
+  const target = await c.target(app, 'live-transitions', true);
+  const card = await c.reveal(target), observer = makeOverviewObserver(c, target, card);
+  const other = control && makeOverviewObserver(c, control);
+  const controlState = value => ({ known: value.native?.known, busy: value.native?.busy, run: value.native?.run?.id,
+    waiting: value.native?.waiting, activity: value.native?.lastActivityAt, common: value.common, bucket: value.bucket, unread: value.unread });
+  const controlBefore = other && await other.read();
+  if (other && !(controlBefore.native?.known && !controlBefore.native.busy && !controlBefore.native.waiting && !controlBefore.native.run))
+    throw new Unavailable('另一软件没有本轮状态已知的独立空闲对照线程');
+  const verifyOther = async phase => {
+    if (!other) return;
+    const actual = await other.read();
+    c.equal(JSON.stringify(controlState(actual)), JSON.stringify(controlState(controlBefore)), `${phase} 未改变另一软件的线程活动或分组`);
+    return controlState(actual);
+  };
+  const observe = (stage, nativeMatches, cardMatches, timeout) => observer.observe(stage, (native, state) => {
+    if (native?.waiting) throw new Unavailable(`原生会话等待外部确认，完成路径无法继续 ${stage}`);
+    return nativeMatches(native) && !state.conversation && state.scope === target.project;
+  }, cardMatches, timeout);
+  const idle = state => state.card?.state === 'idle' && !!state.card.badge && !state.unread && state.runningCount === 0;
+  let initial;
+  try {
+    initial = await observe('idle/infrequent', native => native?.known && !native.busy && !native.run,
+      state => idle(state) && state.common === false && state.bucket === 'inactive' && state.card.group === 'inactive');
+  } catch (error) {
+    const state = await observer.read();
+    if (state.native?.known === false && !state.native.busy && !state.native.waiting && !state.native.run)
+      throw new Unavailable(`${app} 未得到状态已知的不常用原生基线`);
+    throw error;
+  }
+  assertOverviewPaint(c, initial, 'idle');
+  const marker = c.marker + '-OVERVIEW-' + entry;
+  const prompt = app === 'devin'
+    ? `Count from 1 to 180 on separate lines and finish with ${marker}. Do not use tools or write files.`
+    : `Run exactly one local terminal command: sleep 15. Wait for it to exit successfully, then reply only ${marker}. Do not change files.`;
+  let receipt;
+  if (entry === 'card') {
+    receipt = await cardSend(c, target, prompt, card);
+    await b.wait(`!pendingSends.has(${attr(receipt.native.requestId)})`, '卡片处理同一发送回执');
+    if (await b.has(card + ' .ov-close')) await b.click(card + ' .ov-close');
+  } else if (entry === 'desktop' || entry === 'native-api') {
+    const first = b.events.length;
+    c.check(!initial.opened && !initial.conversation, '独立原生触发前目标卡片和对话保持关闭');
+    receipt = await nativeSourceSend(c, target, prompt);
+    c.check(!b.events.slice(first).some(event => event.type === 'send' && event.sel?.endsWith('|' + target.thread)),
+      '该消息从独立原生入口接受');
+  } else {
+    await c.open(target);
+    receipt = await c.sendGeneration(target, prompt, { complete: false });
+    await b.home();
+  }
+  const running = await observe('running', native => native?.busy,
+    state => state.card?.state === 'run' && !!state.card.badge && state.runningCount === 1 && !state.unread
+      && state.common === true && state.bucket === 'run');
+  assertOverviewPaint(c, running, 'run');
+  c.check(running.card.background !== initial.card.background && running.card.border !== initial.card.border,
+    '运行卡片的底色和边框均区别于空闲卡片');
+  c.check(running.native.lastActivityAt > 0 && running.native.lastActivityAt <= running.directoryAt,
+    '近期活动取自同一中继时钟及该会话的原生证据');
+  await b.click('#ovSummary [data-ov="status"][data-v="run"]');
+  const filtered = await observer.read();
+  c.check(filtered.filter === 'run' && filtered.runningCount === 1 && filtered.card?.state === 'run',
+    '运行筛选保留精确目标及同作用域计数');
+  await b.click('#ovSummary [data-ov="status"][data-v="total"]');
+  const runId = running.native.run?.id;
+  if (!runId || running.native.run.status !== 'running') {
+    // The real running card and count are in the evidence even when the directory has no run identity.
+    await c.open(target);
+    await c.finishGeneration(target, '结束目录没有轮次标识的原生生成');
+    if (receipt.native.selection) c.assertSingleDispatch(receipt);
+    throw Object.assign(new Error(`${app} 专用会话已实际运行，概览目录没有原生运行轮次标识，未读完成无法关联`), { kind: 'product' });
+  }
+  if (target.app === 'codex' && ['card', 'desktop'].includes(entry))
+    receipt.nativeStandard = await c.verifyCodexTurnTier(target, runId);
+  await verifyOther('目标正在运行');
+  const reconnect = entry === 'recovery' ? await reconnectWithOldSnapshot(c, target, observer, running) : null;
+  const isCompleted = native => native?.known && !native.busy && native.run?.id === runId && native.run.status === 'completed';
+  const completed = await observe('completed/unread', isCompleted,
+    state => state.card?.state === 'done' && !!state.card.badge && state.runningCount === 0 && state.unread?.runId === runId
+      && state.common && state.bucket === 'done', c.options.generationTimeout);
+  assertOverviewPaint(c, completed, 'done');
+  if (receipt.native.expectedModel) {
+    const model = receipt.native.expectedModel;
+    const reply = await b.wait(async () => (await c.isolatedOpenCodeMessages(target)).find(row => row.info?.role === 'assistant'
+      && row.info.sessionID === target.thread && row.info.parentID === receipt.native.messageId
+      && row.info.time?.completed === completed.native.run.completedAt),
+    'OpenCode 原生回复确认同一完成轮次与专用模型');
+    c.equal(reply.info.providerID, model.providerID, '原生回复使用登记 provider');
+    c.equal(reply.info.modelID, model.modelID, '原生回复使用登记 model');
+    receipt.native.replyId = reply.info.id;
+    const part = reply.parts.find(row => row.type === 'text' && !row.synthetic && row.text?.includes(marker));
+    c.check(!!part?.id, '同一 OpenCode 原生完成回复包含本轮正文标记');
+    receipt.native.replyPartId = part.id;
+    b.steps.push({ action: 'overview-opencode-native-reply', thread: target.thread, messageId: receipt.native.messageId,
+      replyId: reply.info.id, partId: part.id });
+  }
+  c.check(completed.native.run.completedAt >= running.native.run.startedAt, '轮次起止时间来自同一原生运行');
+  c.check(running.card.badge !== initial.card.badge && completed.card.badge !== running.card.badge, '卡片实际切换三种状态文案');
+
+  await b.click(tab('sessions'));
+  await c.revealCard(target, 'sessions');
+  if (control) {
+    await c.revealCard(control, 'sessions');
+    const otherCard = await other.read();
+    c.check(otherCard.card?.visible && otherCard.card.state === 'idle' && otherCard.card.group === 'inactive'
+      && (await observer.read()).card?.state === 'done', '同一签名页面同时显示一个软件完成、另一软件不常用空闲');
+  }
+  const order = await b.read(`(()=>{
+    const tile=document.querySelector(${attr(card)}), rows=[...tile.parentElement.children];
+    const index=rows.indexOf(tile), pending=rows.filter(el=>el.matches('.ov-st-run,.ov-st-wait,.ov-st-idle,.ov-inactive'));
+    return {index,after:pending.filter(el=>rows.indexOf(el)>index).length,total:pending.length,
+      section:rows.slice(0,index).findLast(el=>el.classList.contains('ov-div'))?.textContent,
+      expectedSection:ovT('已完成')};
+  })()`);
+  c.check(order.section?.startsWith(order.expectedSection + ' · '), '未读会话位于实际已完成分组');
+  c.check(order.total > 0 && order.after === order.total, '已完成未读卡片排在待确认、正在运行和空闲分组之前');
+  b.steps.push({ action: 'overview-completed-order', ...order });
+
+  // Opening this exact card consumes its unread state.
+  await b.click(`${card} [data-ov="full"]`);
+  const nativeReply = await b.wait(`(()=>{
+    if(!windowReady||selectedConversation.navigation||chatStale||lastChat?.thread!==${attr(target.thread)}||lastChat.busy)return null;
+    const items=lastChat.items, ids=new Set(${JSON.stringify(receipt.ids)});
+    const human=items.filter(item=>item.k==='human'&&(ids.has(item.i)||item.nativeIds?.some(id=>ids.has(id))));
+    if(human.length!==1||!human[0].t?.includes(${attr(marker)}))return null;
+    const replyPart=${JSON.stringify(receipt.native.replyPartId || '')};
+    return items.slice(items.indexOf(human[0])+1).find(item=>item.k==='assistant'&&(!replyPart||item.i===replyPart)
+      &&item.t?.includes(${attr(marker)}))?.i;
+  })()`, '打开未读卡片回读同一原生轮的完成回复');
+  await c.reveal(target);
+  const read = await observe('read/idle/common', isCompleted, state => idle(state) && state.common === true && state.bucket === 'idle' && state.card.group === 'idle');
+  c.check(read.native.lastActivityAt >= running.native.lastActivityAt && !read.native.favorite,
+    '自然完成和阅读后仍按实际活动保持常用，无需收藏');
+  const toggle = '#ovBoard ' + by('data-ov', 'group') + by('data-id', target.project + '|idle');
+  await b.click(toggle);
+  c.check(await b.read(`document.querySelector(${attr(toggle)})?.getAttribute('aria-expanded')==='false'&&!document.querySelector(${attr(card)})`),
+    '常用空闲组真实折叠并隐藏目标卡片');
+  await b.click(toggle);
+  await b.wait(`!!document.querySelector(${attr(card)})`, '常用空闲组重新展开显示原会话');
+  if (receipt.native.selection) c.assertSingleDispatch(receipt);
+  const surfaces = entry === 'recovery' ? await verifyOverviewScopes(c, target, card, observer) : null;
+  const neighbor = control && { app: control.app, thread: control.thread, after: await verifyOther('完成与恢复后') };
+  return { entry, thread: target.thread, receipt, runId, nativeReply, order, reconnect, surfaces, neighbor, snapshots: observer.snapshots };
+}
+
 async function raSnapshot(c, surface) {
   const b = c.b;
-  await b.wait(`[...document.querySelectorAll('[data-ov-computer] option')].some(o=>o.value===${attr(c.computer)})`, '当前电脑已出现在范围列表');
-  await b.select('[data-ov-computer]', c.computer);
+  await b.selectComputerScope(c.computer);
   await b.wait(`document.querySelector('[data-ra-${surface}="ready"]')?.dataset.raSource===${attr(c.computer)}`, '当前电脑的 RA Core 快照');
   return b.read(`(async()=>{
     const owner=peerRelay(currentComputer()), response=await api('/api/ra-core/snapshot',{computer:owner});
@@ -18,6 +358,16 @@ async function raSnapshot(c, surface) {
 }
 
 export default [
+  { id: 'overview.live-transitions', title: '原生运行、完成未读和已读状态在概览实时迁移', refs: ['F03', 'R01'],
+    mode: 'generate', apps: true, run: liveTransitions },
+  { id: 'overview.card-transitions', title: '卡片直接发送后的同一原生状态、分组及未读恢复', refs: ['F03', 'F06', 'R01'],
+    mode: 'generate', apps: true, run: (c, app) => liveTransitions(c, app, 'card') },
+  { id: 'overview.desktop-transitions', title: '桌面原生输入后的同一状态、归属与分组', refs: ['F03', 'R01'],
+    mode: 'generate', apps: ['codex', 'cursor', 'devin'], run: (c, app) => liveTransitions(c, app, 'desktop') },
+  { id: 'overview.native-api-transitions', title: '本机 OpenCode 原生接口派发后的同一状态与分组', refs: ['F03', 'R01'],
+    mode: 'generate', apps: ['opencode'], run: (c, app) => liveTransitions(c, app, 'native-api') },
+  { id: 'overview.status-source-recovery', title: '真实重连丢弃迟到目录、筛选搜索和原状态恢复', refs: ['F01', 'F03', 'R01', 'R12'],
+    mode: 'generate', apps: true, run: (c, app) => liveTransitions(c, app, 'recovery') },
   { id: 'overview.actions', title: '长按卡片管理菜单及可用操作', refs: ['F03', 'F05'], mode: 'read', apps: true, async run(c, app) {
     const target = await c.target(app), card = await c.reveal(target);
     await c.b.hold(`${card} .ov-title`); await c.b.wait("sheetKind==='agent-actions'", '卡片管理菜单');
@@ -26,11 +376,11 @@ export default [
     c.check(actions.includes('archive') || actions.includes('delete'), '卡片提供原生归档或删除操作');
     await c.b.dismiss(); return { actions };
   } },
-  { id: 'overview.levels', title: '概览、工作、设备三项底部导航', refs: ['F03'], mode: 'read', async run(c) {
+  { id: 'overview.levels', title: '概览、工作台、设备三项底部导航', refs: ['F03'], mode: 'read', async run(c) {
     const b = c.b;
     await b.home();
     c.check(await b.read(`[...document.querySelectorAll('#ovTabs > button')].map(e=>e.textContent.trim()).join('|')
-      ===[ovT('概览'),I18N.tr('工作'),I18N.tr('设备')].join('|')`), '底部恰有三项，顺序和标签正确');
+      ===[ovT('概览'),ovT('工作台'),I18N.tr('设备')].join('|')`), '底部恰有三项，顺序和标签正确');
     try {
       for (const level of ['sessions', 'fusion', 'devices']) {
         await b.click(tab(level));
@@ -44,12 +394,20 @@ export default [
   { id: 'overview.filters', title: '项目入口、搜索、收藏及批量入口保留', refs: ['F03', 'F05'], mode: 'read', async run(c) {
     const b = c.b;
     await b.home(); await b.click(tab('sessions'));
+    for (const state of ['wait', 'run']) {
+      await b.click(`#ovSummary [data-v="${state}"]`);
+      c.check(await b.read(`ovS.status===${attr(state)} &&
+        document.querySelector('#ovSummary [aria-pressed=true]')?.dataset.v===${attr(state)} &&
+        [...document.querySelectorAll('#ovBoard [data-ov-session]')].every(el=>el.classList.contains('ov-st-'+${attr(state)}))`),
+      '会话统计筛选对应真实卡片状态 ' + state);
+    }
+    await b.click('#ovSummary [data-v="total"]');
     await b.wait(`ovSt.get(${attr(c.computer)})?.data?.windows.some(w=>w.project&&w.app!=='fusion')`, '真实项目目录');
     const project = await b.read(`(()=>{
       const row=ovSt.get(${attr(c.computer)}).data.windows.find(w=>w.project&&w.app!=='fusion');
       return {key:${attr(c.computer)}+'|'+row.projectId,name:row.project};
     })()`);
-    await b.select('[data-ov-computer]', c.computer);
+    await b.selectComputerScope(c.computer);
     await b.click(filter('projects'));
     await b.fill(search, project.name);
     const fold = `[data-ov="fold"]${by('data-id', c.computer)}[aria-expanded="false"]`;
@@ -72,7 +430,7 @@ export default [
     await b.menu('overviewBatch');
     c.check(await b.has('[data-ov="batch-all"]'), '收藏筛选中的批量入口可用');
     await b.dismiss();
-    await b.select('[data-ov-computer]', '');
+    await b.selectComputerScope('');
     await b.click(tab('sessions'));
     return { project: project.key, favoriteCount: favorites.count };
   } },
@@ -135,7 +493,7 @@ export default [
         const label = rendered.find(row => row.id === id)?.capabilities.find(row => row.id === cap.id && row.workspace === workspace);
         c.equal(label?.state, cap.availability, '能力使用真实快照状态 ' + cap.id);
       }
-      await b.select('[data-ov-computer]', '');
+      await b.selectComputerScope('');
       await b.wait(`document.querySelector('[data-ra-devices="ready"]')?.dataset.raSource===${attr(c.computer)}`, '全部电脑范围的设备页已就绪');
       const known = await b.read('ovList.map(row=>row.id)');
       const expectedUnregistered = [...new Set([...known, ...nodes.map(row => row.id)])]
@@ -161,7 +519,7 @@ export default [
           currentOrigin:new URL(peerRelay(currentComputer()).relay).origin};
       })()`);
       if (!source || source.origin === source.currentOrigin) throw new Unavailable('需要两台已配对且中继地址不同的在线电脑');
-      await b.select('[data-ov-computer]', source.id);
+      await b.selectComputerScope(source.id);
       const picker = '[data-ra-devices] [data-ov="ra-phone"]';
       await b.wait(`document.querySelector(${attr(picker)})?.dataset.id===${attr(source.id)}`, '手机入口更新为所选电脑');
       b.cdp.on(method, event => {
@@ -185,7 +543,7 @@ export default [
     } finally {
       if (previous) b.cdp.on(method, previous); else b.cdp.handlers.delete(method);
       await b.dismiss();
-      await b.select('[data-ov-computer]', '');
+      await b.selectComputerScope('');
       await b.click(tab('sessions'));
     }
   } },
@@ -218,7 +576,7 @@ export default [
       return { operations: rows.length, hasOrigin: true };
     } finally {
       await b.dismiss();
-      await b.select('[data-ov-computer]', '');
+      await b.selectComputerScope('');
       await b.click(tab('sessions'));
     }
   } },
@@ -328,14 +686,37 @@ export default [
     return { thread: target.thread, restored: true };
   } },
   { id: 'overview.favorite', title: '收藏状态保存和恢复', refs: ['F03', 'F05'], mode: 'write', apps: true, async run(c, app) {
-    const target = await c.target(app, 'A', true), card = await c.reveal(target);
-    const before = await c.b.read(`ovRecs().find(r=>r.key===${attr(target.key)})?.favorite===true`);
-    for (const expected of [!before, before]) {
-      await c.b.hold(`${card} .ov-title`); await c.b.click('#sheet [data-agent-action="favorite"]');
-      await c.b.wait(`ovRecs().find(r=>r.threadId===${attr(target.thread)})?.favorite===${expected}`, '收藏回执');
-      await c.b.dismiss();
+    const { b } = c, target = await c.target(app, 'A', true);
+    await c.reveal(target);
+    const row = `ovRecs().find(r=>r.comp===${attr(target.comp)}&&r.app===${attr(app)}
+      &&r.project===${attr(target.project)}&&r.threadId===${attr(target.thread)})`;
+    const readSaved = async () => {
+      const directory = await c.overview();
+      const session = directory.sessions.find(r => r.app === app && r.threadId === target.thread
+        && `${directory.id}|${r.projectId}` === target.project);
+      c.check(directory.id === target.comp && typeof session?.favorite === 'boolean', '中继目录返回同一电脑和项目的真实会话收藏状态');
+      return session.favorite;
+    };
+    const before = await readSaved();
+    const setFavorite = async expected => {
+      // 收藏可以把会话移到另一个折叠分组，每次先按原生会话重新展开。
+      const card = await c.reveal(target);
+      await b.hold(`${card} .ov-title`);
+      await b.click('#sheet [data-agent-action="favorite"]');
+      await b.wait(`(${row})?.favorite===${expected}`, '同一会话收藏回执');
+      c.equal(await readSaved(), expected, '中继独立回读收藏状态');
+    };
+    try {
+      await setFavorite(!before);
+      await b.click(filter('favorites'));
+      const card = by('data-ov-session', target.key);
+      await b.wait(`ovS.level==='favorites'&&!!document.querySelector(${attr(card)})===${!before}`, '同一会话在收藏筛选中的显示状态');
+    } finally {
+      await b.dismiss();
+      await b.wait(`!ovBusy.has(${attr(target.key)})`, '收藏操作已结束');
+      if (await readSaved() !== before) await setFavorite(before);
     }
-    c.equal(await c.b.read(`ovRecs().find(r=>r.threadId===${attr(target.thread)})?.favorite===true`), before, '收藏恢复原值');
+    c.equal(await readSaved(), before, '收藏恢复原值');
     return { thread: target.thread, restored: true };
   } },
 ];

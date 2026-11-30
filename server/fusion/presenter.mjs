@@ -3,6 +3,7 @@ import { fusionSummary, NATIVE_UNSETTLED, stateOfFusionRun } from './state.mjs';
 import { fusionPendingReviews } from './control.mjs';
 import { indexFusionRun } from './run-index.mjs';
 import { fusionRuntime } from './runner.mjs';
+import { cdpRead } from '../cdp.mjs';
 
 export const fusionViewers = new Set();
 
@@ -190,10 +191,17 @@ export function fusionRunView(run, view, runner = fusionRuntime.runners.get(run)
 
 }
 export function attachFusionPresenter(runtime = fusionRuntime, viewers = fusionViewers) {
+  const publishedMainTurns = new WeakMap();
   return runtime.state.subscribe(run => {
     const runner = runtime.runners.get(run);
     const summary = safeFusionControllerView(run, runner);
     if (!summary) return;
+    // The native controller can settle while the displayed transcript's
+    // observer has no new DOM mutation. Read the same main binding on its terminal event.
+    const latestMain = run.attempts.findLast(row => row.kind === 'main' && row.bindingId === run.main.bindingId && row.acceptedAt);
+    const terminal = latestMain?.app === 'codex' && latestMain.endedAt && latestMain.nativeTerminal && latestMain.native;
+    const refresh = terminal?.turnId && publishedMainTurns.get(run) !== terminal.turnId;
+    if (refresh) publishedMainTurns.set(run, terminal.turnId);
     for (const viewer of viewers) {
       try {
         viewer.emit({ t: 'fusionUpdate', computer: run.computer, run: summary });
@@ -201,6 +209,11 @@ export function attachFusionPresenter(runtime = fusionRuntime, viewers = fusionV
           if (viewer.fusionDetail?.runId === run.id) viewer.fusionDetail = null;
           if (viewer.fusionRun?.id === run.id) viewer.fusionRun = null;
           continue;
+        }
+        if (refresh && viewer.fusionRun === run && viewer.app === 'codex' && viewer.visible && viewer.mode === 'chat'
+            && viewer.bindingReady && viewer.threadId === terminal.threadId) {
+          viewer.connectionView.run(() => cdpRead.run(null, () => viewer.pollChat(true))
+            .catch(error => runtime.state.report('main transcript', error, run)));
         }
         if (viewer.fusionDetail?.runId === run.id) {
           const view = viewer.fusionDetail.view;

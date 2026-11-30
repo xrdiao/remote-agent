@@ -1,0 +1,24 @@
+services:
+  hub:
+    build:
+      context: ../..
+      dockerfile: deploy/hub/Dockerfile
+    environment:
+      RA_HUB_ISSUER: ${RA_HUB_ISSUER:?Set RA_HUB_ISSUER to your HTTPS origin}
+      RA_HUB_HOST: 0.0.0.0
+      RA_HUB_PORT: "8787"
+      RA_HUB_DATA_DIR: /var/lib/ra-hub
+    ports:
+      - "127.0.0.1:${RA_HUB_PUBLISH_PORT:-8787}:8787"
+    volumes:
+      - "${RA_HUB_STATE_DIR:?Set RA_HUB_STATE_DIR to a private state directory}:/var/lib/ra-hub"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then(r=>{if(!r.ok)process.exitCode=1}).catch(()=>{process.exitCode=1})"]
+      interval: 15s
+      timeout: 5s
+      retries: 3

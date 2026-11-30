@@ -254,8 +254,9 @@ function finishWinBinding(error, nextTarget) {
   }
   if (!authed || !windowReady || selectedConversation.navigation || currentComputer()?.id !== binding.target.computer) return;
   const current = currentComputer();
-  if (currentApp === 'codex' && binding.target.win === 'codex' && binding.target.threadId
-      && current.threadId === binding.target.threadId) binding.target = { ...binding.target, windowId: current.windowId };
+  // A verified native thread can move to a different window when the relay opens its project.
+  if (binding.target.threadId && current.threadId === binding.target.threadId && current.windowId
+      && currentApp === binding.target.win.split(':')[0]) binding.target = { ...binding.target, windowId: current.windowId };
   if (!winTargetReady(binding.target)) {
     return openWin(JSON.stringify({ ...binding.target, background: true }));
   }
@@ -682,6 +683,7 @@ $('sheet').addEventListener('click', async e => {
   else if (act === 'computers') showComputers();
   else if (act === 'addComputer') addComputer();
   else if (act === 'devices') showDevices();
+  else if (act === 'hubSettings') showHubSettings();
   else if (b.dataset.remove) return removePairedDevices([b.dataset.remove]);
   else if (b.dataset.computerPub != null) {
     const entry = unseenPublished().find(c => c.id === b.dataset.computerPub);

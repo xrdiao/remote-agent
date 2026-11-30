@@ -32,12 +32,16 @@ async function codexModelList(owner, settings) {
   let cursor = null;
   do {
     const params = { cursor, limit: 100, includeHidden: true, modelProvider: settings.modelProvider || null };
-    const page = owner.thread ? await codexBackend.client.request('model/list', params)
+    const page = owner.thread ? await (owner.client || codexBackend.client).request('model/list', params)
       : await owner.cdp.evaluate(helpersCall(`nativeSessionInfo('codex', ${JSON.stringify(owner.id)}, 'modelPage', ${JSON.stringify(params)})`, owner.context));
     models.push(...page.data);
     cursor = page.nextCursor;
   } while (cursor);
   return models;
+}
+
+export function readCodexBackendModels(client, modelProvider) {
+  return codexModelList({ thread: true, client }, { modelProvider });
 }
 
 const codexModelLists = new WeakMap();
@@ -61,6 +65,13 @@ async function codexMenuModels(owner, settings, account) {
 }
 
 const codexModelId = model => model.model || model.id;
+export async function defaultCodexModelEffort(thread) {
+  const owner = { thread };
+  const settings = await codexModelSettings(owner);
+  const models = await codexModelList(owner, settings);
+  return models.find(model => codexModelId(model) === settings.model)?.defaultReasoningEffort;
+}
+
 const codexTierId = value => value === 'default' ? null : value ?? null;
 const isFastTier = value => value === 'fast' || value === 'priority';
 const sameCodexTier = (a, b) => codexTierId(a) === codexTierId(b) || isFastTier(a) && isFastTier(b);
@@ -71,7 +82,7 @@ async function codexSpeedOptions(owner, model, settings) {
     return { options, selected: effective ? settings.serviceTier : selected };
   }
   if (!model?.serviceTiers?.length) return { options: [], selected: null };
-  const data = owner.thread ? await codexBackend.client.request('configRequirements/read', {})
+  const data = owner.thread ? await (owner.client || codexBackend.client).request('configRequirements/read', {})
     : await owner.cdp.evaluate(helpersCall(`nativeSessionInfo('codex', ${JSON.stringify(owner.id)}, 'speedRequirements')`, owner.context));
   const requirements = data?.requirements?.featureRequirements;
   const fast = requirements?.fast_mode !== false;
@@ -85,6 +96,10 @@ async function codexSpeedOptions(owner, model, settings) {
     options.push({ id: tier.id, label: tier.name || tier.id, description: tier.description || '', icon });
   }
   return { options, selected: settings.serviceTier ?? model.defaultServiceTier ?? null };
+}
+
+export async function readCodexBackendSpeedOptions(client, model) {
+  return (await codexSpeedOptions({ thread: true, client }, model, {})).options;
 }
 function codexSpeedState({ options, selected }) {
   const items = options.map(row => ({ ...row, checked: sameCodexTier(row.id, selected) }));

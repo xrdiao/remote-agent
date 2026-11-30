@@ -6,7 +6,28 @@ ChatGPT / Codex / 其他 Remote MCP Harness → HTTPS 入口 → RA Relay 的 `/
 
 RA MCP 不要求单独的 RA 账号。OAuth 用于兼容远程 MCP 客户端，支持 DCR、Authorization Code、PKCE S256、令牌刷新和撤销。授权绑定现有 RA 设备；使用令牌时仍复核设备配对与二次验证状态。MCP 接入不会替代手机端原有配对、PWA 或 WebSocket 工作流。
 
-默认不启用 MCP 入口；服务需显式配置 `RA_MCP_PUBLIC_URL`。MCP 复用原生应用和 RA 的控制能力，任务状态、操作回执和客户端协议由接入层维护。发现问题时分别核对原生应用、RA 共享功能、应用适配器和 MCP，避免用接入层补丁掩盖原生状态或共享功能错误。
+默认不启用 MCP 入口。MCP 复用原生应用和 RA 的控制能力，任务状态、操作回执和客户端协议由接入层维护。发现问题时分别核对原生应用、RA 共享功能、应用适配器和 MCP，避免用接入层补丁掩盖原生状态或共享功能错误。
+
+## 每台电脑单独启用
+
+每台 Windows 或 Ubuntu 电脑运行自己的 RA Relay，使用独立的 HTTPS 地址。在 ChatGPT 中为每台电脑添加一个自定义 MCP 连接，填入该电脑的 `https://<域名>/mcp`，再用该电脑生成的配对码授权。建议用电脑名命名连接，便于发送前核对目标。
+
+在目标电脑的 `~/.agent-remote/config.json` 增加 `mcp` 项。Windows 对应 `%USERPROFILE%\.agent-remote\config.json`。编辑时保留文件里的其他设置。以下是 Windows 项目目录示例：
+
+```json
+{
+  "mcp": {
+    "publicUrl": "https://ra-windows.example.com",
+    "workspaceRoot": "D:/projects/my-project"
+  }
+}
+```
+
+Ubuntu 使用本机的绝对目录，例如 `/home/alex/projects/my-project`。`publicUrl` 填 HTTPS 源地址，末尾省略 `/` 和 `/mcp`。让 HTTPS 入口转发到本机 Relay，并保留请求的原始 Host。修改配置后重启这台电脑的 Relay。
+
+`workspaceRoot` 指向一个已存在的项目目录。它限制 MCP 的文件操作、会话与任务选择、以及终端的起始目录。原生 Agent 和终端进程仍按操作系统权限运行。文件工具的 `path` 使用相对路径，目录分隔符写 `/`。Windows 项目可放在 NTFS 或 exFAT 上，RA 配对、任务和回执数据应保留在 NTFS 上的用户目录。
+
+已有部署可以继续使用 `RA_MCP_PUBLIC_URL`，它优先于 `mcp.publicUrl`。省略 `workspaceRoot` 时沿用原规则，文件和任务以用户目录为根，继续按原有配对授权发现会话和创建终端。隔离 QA 的 `RA_MCP_TEST_ROOT` 优先于 `mcp.workspaceRoot`。长期使用请给每台电脑配置固定的 HTTPS 地址。
 
 ## 隔离 QA 入口
 
@@ -44,11 +65,33 @@ Quick Tunnel 地址可能随隧道重建改变。长期使用需要稳定的 HTT
 
 ## 双工具接口
 
-`ra_read` 包含 16 个只读动作和 `describe`。具有控制 scope 的客户端也可调用 `ra_control` 的 15 个控制动作。匿名发现显示两项 schema。只读 scope 仅列 `ra_read`。请求示例为 `ra_read({action:"describe",params:{action:"submit_task"}})`。省略 `params.action` 列出动作签名，指定时返回该动作完整的参数 schema。
+`ra_read` 提供只读动作和 `describe`。具有控制 scope 的客户端也可调用 `ra_control`。匿名发现显示两项工具定义。只读 scope 仅列 `ra_read`。MCP 初始化提供默认主指引，Fusion 主控使用同源规则。未收到初始化指引时，无参 `describe` 提供指引和动作索引。`ra_read({action:"describe",params:{action:"submit_task"}})` 仅提供该动作的参数 schema 和语义。单次读取直接调用所需动作。
 
 `computer_id` 标识运行 Relay 的电脑，`device_id` 标识当前 OAuth 绑定的配对设备。`list_devices` 原有的 `id` 仍是电脑 ID，能力和操作回执原有的 `device` 仍是配对设备 ID。
 
 经现有配对授权的 Codex 后台会话可在首个 MCP 请求时连接本机 app-server。若桌面正在持有该线程，后台入口返回 `codex_backend_native_owner`，应通过授权目录中的桌面绑定访问。手机专属会话仍由原设备授权名单约束。
+
+## Work 事件回调与终端主动唤醒
+
+任务事件和人工接续分别登记。`task.completed`、`task.failed`、`task.approval_required`、`task.cancelled`、`task.question_required` 等任务事件由真实原生观察与原任务台账产生，按原 task、project、thread、native turn 对账。`work.wakeup` 表示本机操作者请求 Work 审阅已有授权工作，其 payload 仅含 `computer_id`、`source=manual`、`project_path`、`request_id`，不携带任务状态、不占原生任务席位，也不赋予新的执行授权。
+
+接入顺序：
+
+1. 加载支持该事件的 Relay，在 MCP 客户端刷新工具。宿主从 `events/list` 获取事件定义；`ra_read describe` 只描述动作，不代替事件发现。
+2. 通过该连接的原生 `subscribe_to_events` / `update_subscription` 为 Work 增加 `work.wakeup`，参数为实际 `target` 电脑 ID 与绝对 `project_path`。更新时包含完整原有事件集合，以保留已有回调。RA 本地 `sub_...` ID 用于下方 CLI；不能假定它也是宿主 update 工具可选 `triggers[].id` 的标识。原过滤未变化时使用 event/params 让宿主匹配，并回读确认原订阅仍在。
+3. 由平台提供真实接收地址并完成签名挑战。工具明确支持、订阅登记成功、HTTP 投递成功、Work 实际运行分别取证；一般 Automations 事件发现入口失败不代表该连接的原生事件订阅不可用。
+4. 在 Linux Relay 的同一操作系统账号下，从项目目录执行：
+
+```bash
+node cli/work-wakeup.mjs "$RELAY_PID" wake "$WORK_WAKEUP_SUBSCRIPTION_ID" "$PROJECT" "$REQUEST_ID"
+node cli/work-wakeup.mjs "$RELAY_PID" status "$REQUEST_ID"
+```
+
+CLI 使用私有数据目录中的按 PID Unix socket，不读取或复制 Work 回调密钥。每次人工意图固定一个 request ID；相同 ID 与参数返回原回执，不重复投递；不同订阅/项目复用该 ID 返回冲突。每个请求只尝试一次网络投递，发送中断保留 `unconfirmed`，不自动重发。订阅失效、撤销或项目不符时拒绝。Linux 之外未验，不宣称支持。
+
+Work 对独立 `work.wakeup` 按 event ID 去重，在最新用户授权及 HANDOFF 范围内检查可执行项，尊重已关闭和跳过范围。不得伪造 `task.completed` 唤醒，不用空任务占席；正常任务仍由真实 task 回调推进。HTTP `accepted` 只代表接收方响应；本地 `platform_wake=not_observable` 保持原义，另用平台 run ID 和实际消费结果证明确实运行。自动回路不以轮询或主动 `get_task` 结算替代回调。
+
+v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、原生提问→Work 单次回答→同 turn 完成的真实 webhook 闭环。原 completed、failed、approval_required、work.wakeup 四订阅保持，新增 cancelled、question_required，现为六条有效订阅。事件、原生 turn、HTTP 与 Work run 证据见 [取消/提问与 F06 结果](../../_shots/rong-v557-cancel-question-f06-20261130/RESULT.md)；当前版本及续期观察见 [HANDOFF](../../HANDOFF.md)。旧 manifest 中“宿主未公开/平台未验”仅描述其制作时点。
 
 ## 任务级工作流
 
@@ -70,11 +113,17 @@ Quick Tunnel 地址可能随隧道重建改变。长期使用需要稳定的 HTT
 推荐流程：
 
 1. 调用 `list_app_capabilities`，根据实际原生服务、会话和动作能力选择应用。安装了应用、发现窗口、可执行动作与已经验收通过不能互相替代。
-2. 对已授权的完整开发任务，优先调用 `ra_control({action:"submit_task",params:{app,project_path,prompt,client_request_id}})`。在 prompt 中明确目标、项目边界、限制和验收标准。
-3. 也可提供发现结果中的精确 `window_id` 与 `thread_id`。省略两者时，默认只自动复用同项目中唯一安全的空闲会话。多个候选返回可选绑定，零候选返回 `no_reusable_session`。可传同设备的 `continue_task_id` 精确指定继续的会话。明确要求新建时传 `session_policy: "new"`，并确认对应原生应用支持创建。
-4. 用 `ra_read` 的 `get_task` 查询进展，`wait_ms` 可选，范围 0–25000。原生等待用户决策和终态会提前返回。以 `read_task_output` 读取结果。返回 `ACKNOWLEDGED` 或 `RUNNING` 只表示已提交；完成后仍需核对真实文件、diff、任务输出及必要测试。
+2. 对已授权的执行任务，调用 `ra_control({action:"submit_task",params:{app,project_path,prompt,client_request_id}})`。正文只写本轮目标、必要变化或约束、交付或停止条件。复用会话继承已有上下文，新会话只补所缺的必要信息。仅检查或仅切换时，按用户给的条件收尾。原请求和任务记录保留。
+3. 也可提供发现结果中的精确 `window_id` 与 `thread_id`，或传同设备的 `continue_task_id`。省略精确绑定时自动尝试复用同软件、同项目、同原生模型及思考强度的空闲会话，找不到安全匹配时独立创建。`session_policy: "new"` 明确要求创建新会话。
+4. 交互式状态查询可用 `ra_read` 的 `get_task`，`wait_ms` 可选，范围 0–25000；这可能主动核对并结算任务。真实 webhook 自动回路依赖任务事件，使用原账本和 `read_task_output` 核验已保存结果，不用主动结算冒充自主回调。分别核对 ACK（原生接收回执）、原生终态、功能验收和整体交付。
 5. 原生等待权限或问题时，读取当前结构化 pending request，仅对已授权的确切任务与 request ID 使用 `approve_task`。动作结果和原生状态需要一致。
 6. 仅在需要诊断、验证或直接操作文件时使用低层文件与终端接口，避免把原生 Agent 已能完成的完整任务拆回大量上层命令。
+
+长期工作用稳定需求 ID 关联项目、范围、判据、状态、依赖、任务、证据和下一动作。每次结果更新整个授权范围内相关工作，保留未验收项和下一触发。证据按原对象、相关指纹和失效条件复用。同一路径连续两次查询无新增证据时，改用其他路径或记下具体阻塞和恢复条件。执行派发、取消或加载前按动作需要读新鲜状态。
+
+Git 工作区的根目录和子目录共用任务与事件的项目范围。每个 linked worktree 有独立范围，普通非 Git 目录以其真实路径为范围。`get_task` 的 `project_scope` 表示项目范围，`project` 表示原生工作目录。指定 `continue_task_id` 时沿用原任务的线程和原生目录。
+
+每个项目由一个主控接续，分别保存工作项和订阅。处理 `task.*` 回调时核对 `computer_id`，按原 `task_id` 回读项目和线程。Fusion 回调还使用 `run_id` 和 `attempt_id` 定位原工作项。同机重载前检查所有受影响项目的在途任务及原生会话，记录待恢复的原任务 ID。重载后按原 ID 对账，保留未确认结果。
 
 `list_sessions` 保留无参调用和 `sessions` 数组。默认按 Agent 轮流取经过授权的本机会话，每个 Agent 内按窗口和会话身份稳定排序。可用 `app` 仅看一个 Agent，`limit` 为 1–150，省略时为 150。使用相同配对、`app` 和 `limit`，将上一页的 `next_cursor` 原样传作 `cursor`。`next_cursor: null` 表示读完。授权范围内的目录身份变化时会返回 `session_cursor_stale`，请从第一页重新遍历。
 
@@ -99,6 +148,13 @@ Model/Effort/Fast 从手机同一菜单读取真实候选，选择后再次读�
 同一 ID 携带不同参数时返回 MCP 工具错误 `isError: true`，业务码 `operation_id_conflict` 同时包含在 `structuredContent.error` 和兼容的 JSON 文本中。原操作与回执仍可用。上层客户端若只显示通用错误，可查询原操作 ID 核对回执。
 
 `UNKNOWN` 表示副作用尚不能确认，不表示没有执行。不能换新 ID 重发或另建同等任务。先对照任务和原生状态；只有匹配原任务、会话、消息及原生 turn 的证据才能收敛状态。没有足够证据时保留未知，不伪造成功或失败。
+
+自动派发容量按目标电脑和软件（app）配置。同一电脑的 MCP 和 Fusion 跨项目共享该软件的容量，Codex、Cursor、Devin、OpenCode 分别默认 3。使用 `dispatchConcurrencyByApp` 逐软件配置，例如 `{"codex": 3, "cursor": 3, "devin": 3}`。已有的 `dispatchConcurrency` 用作未单独配置软件的默认值。各软件独立准入，显式原生续接沿用原语义，已进入 RA 台账的续接占用计入该软件。
+
+默认为 idle 的自动路由或强制新会话，在 `submit_task` 或首次 `start_task` 时把授权执行意图与原任务一起落盘。容量满时返回 `QUEUED`，同软件容量释放后自动补位，重启恢复原队列。各项目当前可执行的等待任务公平领取，Fusion 保留项目内优先级。每次实际执行前重新核验原设备、OAuth 客户端、项目和原生目标。已授权任务可以跨连接等待。原生审批仍由原生软件处理。
+`create_task`、`retry_task` 创建的任务需要用同一 `task_id` 调用 `start_task`。`next_action: "await_automatic_dispatch"` 表示在回执对应的状态下已有持久执行授权，等待自动启动并沿原 ID 查询。`review_dispatch_capacity` 表示本次准入未能启动且没有持久执行意图，应等有新的容量证据再处理该任务。准入检查实际看到容量满时，`waiting_reason` 为 `dispatch_capacity_full`。显式原生 `when: "queue"` 沿用原生语义。已确认未启动的等待任务可用原 `task_id` 取消。用稳定 `client_request_id` 取回原提交回执，用 `get_task` 查当前状态。若进程中断导致操作回执保持 `UNKNOWN`，可在本人任务列表用 `dispatch_operation_id` 关联已落盘任务。已进入原生提交的记录继续按原 ID 对账。
+
+任务的 `updated` 是台账写入时间。`state_source: "native_observation"`、`fresh: true` 和 `state_observed_at` 表示这次读取中取得了可关联的原生观察。台账、输出和操作回执的快照用 `fresh: false` 表示。对审批或提问，先用 `get_task` 核对当前请求及授权，再按原请求 ID 处理。
 
 发送处理开始之前的项目、绑定、授权或就绪检查明确失败时，任务为 FAILED；一旦开始原生发送，无法确认实际结果就保留 UNKNOWN。操作已执行但最终回执存储失败时，也必须保持未知语义与去重边界。已返回的 task ID 或原生回执可用于查询，不能据此重复派工。
 

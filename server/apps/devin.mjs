@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { editorRoots } from '../../lib/files.mjs';
 import { agentMarks } from '../../lib/marks.mjs';
-import { IS_WIN, mod, localFilePath, samePath } from '../../lib/platform.mjs';
+import { IS_WIN, devinEditorApp, mod, localFilePath, samePath } from '../../lib/platform.mjs';
 import { listWindows } from '../windows.mjs';
 import { cdpRead, awaitCdpRead, pollUntil } from '../cdp.mjs';
 import { PAGE_SRC, helpersCall } from '../page/build.mjs';
@@ -45,8 +45,11 @@ export const navigation = {
     ]);
     origin.assertCurrent(this);
     const { project } = req;
-    if (!trust.required && this.projectMatches(roots, project.root, project.host || '')
-        && this.projectMatches([project], row?.workspace || '')) return { projectRoot: project.root };
+    if (trust.required || !this.projectMatches(roots, project.root, project.host || '')
+        || !this.projectMatches([project], row?.workspace || '')) return;
+    const owner = await devinSource(id, this.windowId, project, { legacyOwnerOnly: true });
+    origin.assertCurrent(this);
+    if (!owner || owner.win.id === this.windowId) return { projectRoot: project.root };
   },
 
   projectThreadCarrier(req) {
@@ -60,7 +63,14 @@ export const navigation = {
 
 export const adapter = {
   async answerRequest(message) {
-    await this.cdp.evaluate(helpersCall(`nativeSessionAction('devin', ${JSON.stringify(this.threadId)}, 'question', ${JSON.stringify({ id: message.id, n: message.n, fields: message.fields })})`));
+    const binding = ConversationRef.capture(this);
+    await this.assertSelectedThread();
+    binding.assertCurrent(this);
+    const ack = await binding.cdp.evaluate(helpersCall(`nativeSessionAction('devin', ${JSON.stringify(binding.threadId)}, 'question', ${JSON.stringify({ id: message.id, n: message.n, fields: message.fields })})`));
+    if (!(ack === true || ack && !ack.error && (ack.accepted === true || ack.ok === true || ack.submitted === true)))
+      throw Object.assign(new Error('Devin 尚未确认收到回答，请核对原生请求'), { outcomeUnknown: true });
+    binding.assertCurrent(this);
+    return true;
   },
   async newChat(projectRoot) {
     if (!projectRoot) return this.devinNewChat();
@@ -77,7 +87,7 @@ export const adapter = {
     return st;
   },
 
-  async openAgent(id, title = '', { reuseWindow = false, projectRoot = '' } = {}) {
+  async openAgent(id, title = '', { reuseWindow = false, projectRoot = '', dispatchAgent = false } = {}) {
     if (IS_WIN && id.startsWith('window:devin:')) {
       await this.attach(id.slice('window:'.length));
       await this.listAgents();
@@ -99,12 +109,15 @@ export const adapter = {
         const state = await origin.cdp.evaluate(`(async () => {
           const h = ${PAGE_SRC}, id = ${JSON.stringify(id)};
           const surface = h.devinSurface(), title = document.title;
-          if (surface !== 'editor') return { surface, session: h.devinSession(), title };
+          if (surface !== 'editor' && !(surface === 'agent' && ${dispatchAgent}))
+            return { surface, session: h.devinSession(), title };
           if (!h.hasComposer()) return { surface, title };
           if (h.activeThread() !== id) {
             if (${tab} && h.devinSession()?.tabs.some(tab => tab.id === id)) {
               if (!h.clickDevinTab(id)) throw new Error('这个会话标签已经关闭了');
-            } else await h.nativeSessionAction('devin', id, 'open');
+            } else if (surface !== 'agent' || !await h.agentTarget(id, true)) {
+              await h.nativeSessionAction('devin', id, 'open');
+            }
           }
           return { surface, title, opened: true, first: await (${devinThreadReady})(id) };
         })()`);
@@ -113,8 +126,12 @@ export const adapter = {
       };
       return await this.withFocus(async () => {
         let state = await open();
-        if (state.surface !== 'editor') {
-          if (reuseWindow) throw new Error('请先把已绑定的 Devin 窗口切到 Editor，再打开 Fusion 主会话');
+        if (state.surface !== 'editor' && !(dispatchAgent && state.surface === 'agent' && state.opened)) {
+          if (reuseWindow) {
+            const error = new Error('请先把已绑定的 Devin 窗口切到 Editor，再打开 Fusion 主会话');
+            if (IS_WIN && state.surface === 'agent') error.code = 'devin_editor_surface_required';
+            throw error;
+          }
           await this.ensureDevinIde(id, projectRoot, state);
           state = await open();
         }
@@ -123,7 +140,7 @@ export const adapter = {
           state = await open();
         }
         this.winTitle = state.title;
-        if (state.surface !== 'editor') {
+        if (state.surface !== 'editor' && !(dispatchAgent && state.surface === 'agent' && state.opened)) {
           if (!id || id.length > 200) throw new Error('这条 Agent 已经不在列表里');
           const pos = await this.cdp.evaluate(helpersCall(`agentTarget(${JSON.stringify(id)}, true)`));
           if (!pos) throw new Error('这条 Agent 已经不在列表里');
@@ -155,7 +172,7 @@ export const adapter = {
     }
     const session = await this.cdp.evaluate(helpersCall('devinSession()'));
     if (session?.surface === 'agent') return session.cwd ? [{ root: localFilePath(session.cwd), host: null, source: 'devin', workspaceFile: '' }] : [];
-    return (await editorRoots(this.editorCdp, 'devin')).filter(w => !w.host);
+    return (await editorRoots(this.editorCdp, devinEditorApp)).filter(w => !w.host);
   },
 
   async queueAction(id, action) {
@@ -186,34 +203,53 @@ export const adapter = {
   },
 
   async mentionQuery(q, cat, seq, trigger, query) {
+    const binding = ConversationRef.capture(this), { cdp } = binding;
     const out = await this.withMentionLock(seq, async () => {
       if (this.mentionSeq !== seq) return null;
+      binding.assertCurrent(this);
+      await this.assertSelectedThread();
+      binding.assertCurrent(this);
       return this.withComposerQuery(query, async before => {
         let prefix = '';
-        await this.cdp.send('Input.insertText', { text: '@' });
+        binding.assertCurrent(this);
+        await cdp.send('Input.insertText', { text: '@' });
         await new Promise(r => setTimeout(r, 450));
+        binding.assertCurrent(this);
         if (cat) {
-          const root = await this.mentionSettle(seq);
+          const root = await this.mentionSettle(seq, binding);
           if (this.mentionSeq !== seq) return null;
           const idx = root.findIndex(r => r.label.toLowerCase() === cat.toLowerCase());
           if (idx >= 0) {
-            for (let i = 0; i < idx; i++) await this.key('ArrowDown');
-            await this.key('Enter');
+            await this.assertSelectedThread();
+            binding.assertCurrent(this);
+            for (let i = 0; i < idx; i++) {
+              binding.assertCurrent(this);
+              await this.key('ArrowDown', { cdp });
+            }
+            binding.assertCurrent(this);
+            await this.key('Enter', { cdp });
             await new Promise(r => setTimeout(r, 350));
-            const now = await this.cdp.evaluate(helpersCall('composerState()'));
+            binding.assertCurrent(this);
+            const now = await cdp.evaluate(helpersCall('composerState()'));
             prefix = (now || '').slice((before || '').length).trim();
           }
         } else if (q) {
-          await this.cdp.send('Input.insertText', { text: q });
+          await this.assertSelectedThread();
+          binding.assertCurrent(this);
+          await cdp.send('Input.insertText', { text: q });
         }
-        const rows = await this.mentionSettle(seq);
+        const rows = await this.mentionSettle(seq, binding);
+        await this.assertSelectedThread();
+        binding.assertCurrent(this);
         return { rows, prefix };
       });
-    }).catch(e => { this.emit({ t: 'status', ok: false, msg: e.message }); return null; });
-    if (out && this.mentionSeq === seq) {
-      this.emit({ t: 'mentions', sel: this.selectionKey(), seq, q, cat, prefix: out.prefix, root: !q && !cat, rows: out.rows.slice(0, 40).map(r => ({ label: r.label, sub: r.sub })) });
+    }).catch(e => {
+      if (binding.isCurrent(this) && this.mentionSeq === seq) this.emit({ t: 'status', ok: false, msg: e.message, sel: binding.key });
+      return null;
+    });
+    if (out && binding.isCurrent(this) && this.mentionSeq === seq) {
+      this.emit({ t: 'mentions', sel: binding.key, seq, q, cat, prefix: out.prefix, root: !q && !cat, rows: out.rows.slice(0, 40).map(r => ({ label: r.label, sub: r.sub })) });
     }
-  
   },
 
   async withFiles(fn, { act = false } = {}) {
@@ -299,7 +335,7 @@ async openDevinProjectSession(threadId, createdRoot = '', projectRoot = createdR
 },
 
 async devinWindowRoots(cdp = this.editorCdp) {
-  return (await editorRoots(cdp, IS_WIN ? 'code' : 'devin')).map(root => ({ ...root, source: 'devin' }));
+  return (await editorRoots(cdp, devinEditorApp)).map(root => ({ ...root, source: 'devin' }));
 },
 async readWindowsDevinMode(requestId) {
   const sel = this.sel, thread = this.threadId;
@@ -389,9 +425,28 @@ mergeDevinHistory(chat) {
 
 async devinQueueAction(id, action) {
   if (!['send', 'remove'].includes(action)) throw new Error('不支持的排队操作');
-  if (!await this.cdp.evaluate(helpersCall(`devinQueueTarget(${JSON.stringify(String(id))}, ${JSON.stringify(action)})`)))
+  const binding = ConversationRef.capture(this), { cdp, threadId } = binding;
+  const nativeId = JSON.stringify(String(id)), thread = JSON.stringify(threadId);
+  const call = `nativeSessionInfo('devin', ${thread}, 'queueDelivery', ${nativeId})`;
+  const before = await cdp.evaluate(helpersCall(call));
+  binding.assertCurrent(this);
+  if (!before.queued || before.messageId || before.delivered || !await cdp.evaluate(`(() => {
+    const h = ${PAGE_SRC};
+    return h.activeThread() === ${thread} && h.devinQueueTarget(${nativeId}, ${JSON.stringify(action)});
+  })()`))
     throw new Error('这条排队消息已执行或当前不可操作');
+  const confirmed = await pollUntil(async () => {
+    binding.assertCurrent(this);
+    const after = await cdp.evaluate(helpersCall(call));
+    binding.assertCurrent(this);
+    if (after.thread !== threadId || after.queueId !== String(id) || after.queued) return null;
+    const delivered = !!after.messageId || after.delivered;
+    if (action === 'remove') return delivered ? null : {};
+    return delivered && { messageId: after.messageId, turnId: after.turnId, delivered: true };
+  }, { timeout: 5000 }).catch(error => { throw Object.assign(error, { outcomeUnknown: true }); });
   this.pollChat(true).catch(() => {});
+  if (!confirmed) throw Object.assign(new Error('Devin 原生队列操作结果未确认，请核对原消息'), { outcomeUnknown: true });
+  return confirmed;
 },
 
 
@@ -670,7 +725,7 @@ async ensureDevinIde(threadId = '', project = '', observed) {
   const id = threadId || (!project && session?.key) || '';
   const row = !project && id ? await this.devinProjectRow(id) : null;
   const cwd = project || row?.workspace || (id === session?.key ? session.cwd : '')
-    || (!id && (await editorRoots(this.editorCdp, 'devin'))[0]?.root);
+    || (!id && (await editorRoots(this.editorCdp, devinEditorApp))[0]?.root);
   if (!cwd) throw new Error('尚未确定 Devin 目标项目，请选择项目后进入 IDE');
   await this.setSurface('editor', { key: id, cwd });
   return true;
@@ -969,12 +1024,14 @@ async envPick(label) {
 
 // ---- Devin "@" mentions: drive Devin's own typeahead so the result is a real chip ----
 // Waits until the listbox stops changing (it loads asynchronously) and returns its rows.
-async mentionSettle(seq) {
+async mentionSettle(seq, binding) {
+  const cdp = binding?.cdp || this.cdp;
   let last = '', same = 0, rows = null;
   for (let i = 0; i < 18; i++) {
     await new Promise(r => setTimeout(r, 150));
     if (seq != null && this.mentionSeq !== seq) return [];
-    rows = await this.cdp.evaluate(helpersCall('mentionRows()'));
+    binding?.assertCurrent(this);
+    rows = await cdp.evaluate(helpersCall('mentionRows()'));
     const sig = JSON.stringify((rows || []).map(r => [r.label, r.sub]));
     same = sig === last ? same + 1 : 0;
     last = sig;
@@ -1008,8 +1065,14 @@ async insertMention(m) {
     await new Promise(r => setTimeout(r, 450));
     if (m.q) await this.cdp.send('Input.insertText', { text: m.q });
     const rows = await this.mentionSettle();
-    const hit = rows.find(r => r.label === m.label && r.sub === (m.sub || '')) || rows.find(r => r.label === m.label);
-    if (!hit) { await this.mentionUndo(1 + (m.q || '').length, before); return false; }
+    const exact = rows.filter(r => r.label === m.label && r.sub === (m.sub || ''));
+    const file = m.q?.startsWith('file:');
+    const hit = file ? (exact.length === 1 ? exact[0] : null) : exact[0] || rows.find(r => r.label === m.label);
+    if (!hit) {
+      await this.mentionUndo(1 + (m.q || '').length, before);
+      if (file) throw new Error('Devin 原生文件候选已变化，请重新选择文件');
+      return false;
+    }
     await this.tapCss(hit.x, hit.y);
     await new Promise(r => setTimeout(r, 400));
     return true;

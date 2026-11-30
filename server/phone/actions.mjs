@@ -2,12 +2,13 @@ import { nodeActions, sendPhone } from './transport.mjs';
 
 const globalActions = new Set(['back', 'home', 'recents']);
 const isPoint = value => typeof value === 'number' && value >= 0 && value <= 1;
-const readOnly = kind => kind === 'inspect' || kind === 'apps';
+const readOnly = kind => kind === 'inspect' || kind === 'apps' || kind === 'snapshot';
 const failure = reason => ({ ok: false, reason });
 
 function actionContent(message, transport, agent) {
   const { kind, revision, node, action, text, x, y, endX, endY, duration } = message;
   if (kind === 'inspect' || agent && kind === 'apps') return { kind };
+  if (agent && transport.session.armed && kind === 'snapshot') return { kind };
   if (agent && kind === 'launch' && typeof message.app === 'string' && /^[A-Za-z][\w]*(?:\.[A-Za-z][\w]*)+$/.test(message.app))
     return { kind, app: message.app };
   if (kind === 'system' && globalActions.has(action)) return { kind, action };
@@ -45,11 +46,16 @@ export class PhoneActionScheduler {
 
   async exclusive(signal, run) {
     signal.throwIfAborted();
-    if (this.batch || this.pending) throw Error('The phone is processing another operation');
+    if (this.batch || this.pending)
+      throw Error(this.session.armed ? 'phone_operation_in_progress' : 'The phone is processing another operation');
     const batch = this.batch = {};
     sendPhone(this.session.viewer, { type: 'agentBusy', busy: true });
     try {
       return await run(message => this.submit(message, { batch, signal }));
+    } catch (error) {
+      if (this.session.armed && batch.mutated && signal.aborted && !error?.outcomeUnknown)
+        throw Object.assign(Error('phone_action_outcome_unknown'), { outcomeUnknown: true });
+      throw error;
     } finally {
       if (this.batch === batch) {
         if (signal.aborted && batch.mutated) this.requireObservation(true);
@@ -94,7 +100,8 @@ export class PhoneActionScheduler {
     if (this.observationRequired && !readOnly(content.kind)) return Promise.resolve(failure('observationRequired'));
     return new Promise((resolve, reject) => {
       const id = ++this.nextId;
-      const action = { id, kind: content.kind, viewer, requestId, epoch: transport.epoch, host: session.host, resolve };
+      const action = { id, kind: content.kind, viewer, requestId, epoch: transport.epoch, nativeTree: transport.nativeTree,
+        host: session.host, resolve };
       const cancelled = () => {
         // Android may still be executing a gesture. Drain its ACK or deadline without re-dispatching.
         action.resolve = null;
@@ -130,6 +137,12 @@ export class PhoneActionScheduler {
     const { pending } = this;
     if (!pending || pending.host !== host || pending.epoch !== this.session.transport.epoch || pending.id !== message.id ||
         typeof message.ok !== 'boolean') return;
+    const nativeTree = this.session.transport.nativeTree;
+    if (message.ok && this.session.armed && pending.kind === 'inspect' &&
+        (message.treeRevision !== nativeTree || nativeTree <= pending.nativeTree)) {
+      this.finish(pending, failure('phone_secure_window_unverified'));
+      return;
+    }
     const { ok } = message;
     const apps = pending.kind === 'apps' && Array.isArray(message.apps) ? message.apps.slice(0, 220)
       .filter(item => typeof item?.app === 'string' && typeof item.name === 'string')
@@ -137,11 +150,22 @@ export class PhoneActionScheduler {
     let reason;
     if (!ok) {
       // Older Android builds report a cancelled, possibly partial gesture as unsupported.
-      reason = ['stale', 'locked', 'busy'].includes(message.reason) || (message.reason === 'unsupported' && pending.kind !== 'gesture')
+      reason = ['stale', 'locked', 'busy', 'phone_sensitive_app_blocked', 'phone_sensitive_screen_blocked',
+        'phone_secure_window_unverified', 'phone_paused_or_locked'].includes(message.reason) || (message.reason === 'unsupported' && pending.kind !== 'gesture')
         ? message.reason : 'outcomeUnknown';
     }
     // The v3 inspect ACK follows a fresh accessibility read, even when the snapshot is unchanged.
     if (ok && pending.resolve && pending.kind === 'inspect' && this.session.transport.state === 'ready') this.requireObservation(false);
-    this.finish(pending, { ok, apps, reason });
+    let image;
+    if (ok && pending.kind === 'snapshot') {
+      const { jpeg, width, height } = message;
+      if (typeof jpeg !== 'string' || jpeg.length > 120000 || jpeg.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(jpeg) ||
+          ![width, height].every(value => Number.isSafeInteger(value) && value > 0 && value <= 960) || !jpeg.startsWith('/9j/')) {
+        this.finish(pending, failure('phone_secure_window_unverified'));
+        return;
+      }
+      image = { image: jpeg, screen: { width, height } };
+    }
+    this.finish(pending, { ok, apps, reason, image });
   }
 }

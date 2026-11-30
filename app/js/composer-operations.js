@@ -42,7 +42,7 @@ function sendReceipt(value, terminal) {
     mentions: JSON.stringify(mentionsFor(value)), attachmentIds: desktopAttachments.map(file => file.id),
     imageCount: currentApp === 'devin' ? desktopAttachments.filter(file => file.preview).length : 0,
     ...(mode === 'chat' ? { scope: messageScope(), thread: targetThread, before: new Set((latest?.items || []).filter(it => it.k === 'human').map(it => it.i)),
-      beforeQueues: new Set((latest?.queued || []).map(it => it.id)), queuedSameText: (latest?.queued || []).filter(it => echoTextMatches(it, value)).length } : {}) });
+      beforeQueues: new Set((latest?.queued || []).map(it => it.id)) } : {}) });
   document.dispatchEvent(new Event('composer-state'));
   return { requestId, draft: activeDraft, draftEpoch };
 }
@@ -58,7 +58,7 @@ function confirmSent(m, render = true, computer = currentComputer()?.id || '') {
   if (!sent || sent.computer !== computer) return;
   applyReceiptSelection(sent, m);
   const here = computer === (currentComputer()?.id || '') && mode === sent.mode && draftKey() === sent.draft;
-  if (m.pending) {
+  if (m.pending || sent.mode === 'chat' && sent.app !== 'fusion' && !m.messageId && !m.queueId && m.hasUserMessage !== false) {
     sent.state = m.message ? 'unknown' : 'pending';
     if (m.message) {
       sent.confirmationError = m.message;
@@ -122,6 +122,7 @@ function receiveSendFailure(message, computer, report = !message.cancelled) {
   const sent = pendingSends.get(message.requestId);
   if (!sent || sent.computer !== computer) return;
   applyReceiptSelection(sent, message);
+  if (message.unknown) return confirmSent({ ...message, pending: true }, report, computer);
   failPendingSend(message.requestId, message.message || '发送失败，请重试', report, computer);
 }
 function failPendingSend(requestId, message = '发送失败，请重试', report = true, computer = currentComputer()?.id || '') {
@@ -150,20 +151,6 @@ function disconnectPendingSends(computer = currentComputer()?.id || '') {
   }
   if (pendingEchoes.some(echoInSelection)) queueChatRender();
 }
-function reconcileSent(chat) {
-  if (currentApp === 'codex' || currentApp === 'opencode') return;
-  const matched = new Set(submittedMessages.filter(sent => sent.scope === messageScope() && (!sent.thread || sent.thread === chat.thread))
-    .flatMap(sent => [sent.messageId, sent.queueId].filter(Boolean)));
-  for (const [requestId, sent] of pendingSends) {
-    if (sent.mode !== 'chat' || sent.scope !== messageScope() || (sent.thread && sent.thread !== chat.thread)) continue;
-    const queued = (chat.queued || []).find(it => !sent.beforeQueues.has(it.id) && !matched.has(it.id)
-      && (it.imageCount || 0) >= sent.imageCount && it.t?.trim() === sent.text.trim().slice(0, 4000));
-    if (queued) { matched.add(queued.id); confirmSent({ requestId, queueId: queued.id, messageId: queued.messageId, sel: viewSel, queued: true }, false); continue; }
-    if (sent.queuedSameText) continue;
-    const item = chat.items.find(it => receiptMatchesHuman(it, sent) && !matched.has(it.i) && !it.nativeIds?.some(id => matched.has(id)) && !messageTimes.has(generationKey(chat) + '|' + it.i));
-    if (item) { matched.add(item.i); confirmSent({ requestId, messageId: item.i, sel: viewSel, queued: false, sentAt: item.sentAt || Date.now() }, false); }
-  }
-}
 function receiptMatchesHuman(it, receipt) {
   if (it.k !== 'human' || receipt.before.has(it.i) || (it.nativeIds || []).some(id => receipt.beforeQueues.has(id))) return false;
   if ((it.images?.length || 0) < (receipt.imageCount || 0)) return false;
@@ -173,7 +160,13 @@ function receiptMatchesHuman(it, receipt) {
 }
 function receiveQueueDone(m) {
   receiveQueueEdit(m);
-  if (!m.ok || m.sel !== viewSel || m.action === 'read') return;
+  if (m.sel !== viewSel || m.action === 'read') return;
+  if (currentApp === 'cursor' && ['send', 'steer'].includes(m.action)) {
+    status(m.ok ? m.action === 'steer' ? '已发送' : '已立即发送这条排队消息' : m.error, m.ok);
+  }
+  if (currentApp === 'devin' && ['send', 'remove'].includes(m.action))
+    status(m.ok ? m.action === 'send' ? '已立即发送这条排队消息' : '已删除这条排队消息' : m.error, m.ok);
+  if (!m.ok) return;
   if (currentApp === 'codex' && m.action === 'edit') {
     const key = [currentComputer()?.id || '', currentApp, viewSel.split('|').pop() || ''].join('|');
     for (const row of sentInputCache.get(key) || []) if ((m.echoes || []).includes(row.requestId)) {
@@ -190,7 +183,7 @@ function receiveQueueDone(m) {
       if (m.messageId) echo.messageId = m.messageId;
       const receipt = submittedMessages.find(row => row.requestId === echo.requestId);
       if (receipt) Object.assign(receipt, { text: m.text, ...(m.queueId && { queueId: m.queueId }), ...(m.messageId && { messageId: m.messageId }) });
-    } else if (m.action !== 'send') removed.add(echo.requestId);
+    } else if (!['send', 'steer'].includes(m.action)) removed.add(echo.requestId);
   }
   pendingEchoes = pendingEchoes.filter(row => !removed.has(row.requestId));
   for (let n = submittedMessages.length - 1; n >= 0; n--) if (removed.has(submittedMessages[n].requestId)) submittedMessages.splice(n, 1);

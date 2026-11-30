@@ -16,6 +16,7 @@ import { openCodeAttachment } from '../opencode/attachments.mjs';
 import { watchChatUpdates } from '../agent/updates.mjs';
 import { markSendSubmitted } from '../ws/send-lifecycle.mjs';
 import { SourceRef, projectWritablePath } from '../session/source-ref.mjs';
+import { normalizeOpenCodeQuestions, validateOpenCodeAnswers } from '../integrations/ra-mcp/questions.mjs';
 
 export const capabilities = {
   model: true, effort: true, fast: false, queue: false, steer: false, queueEdit: false,
@@ -61,7 +62,8 @@ function publish(s, sent) {
     model: openCode.models.get(selected.key)?.name || selected.key,
     effort: selected.variant || '默认（服务端）', permission: '手动审批', context: openCode.context(s.openCodeDirectory),
     global: [], questions: null, queued: [], subagents: [] };
-  rememberSessionStatuses([{ app: 'opencode', threadId: chat.thread, busy: chat.busy, waiting: chat.waiting, run: null, statusKnown: openCode.connected }]);
+  rememberSessionStatuses([{ app: 'opencode', threadId: chat.thread, busy: chat.busy,
+    waiting: chat.waiting === 'question' ? 'q:' : chat.waiting, run: openCode.overviewRun(chat.thread), statusKnown: openCode.connected }]);
   s.emit({ t: 'chat', sel: s.selectionKey(), chat: { ...chat, windowed: true, earlier: !!page && hasEarlier(s.threadId, page), empty: !s.threadId } }, sent);
 }
 
@@ -162,9 +164,10 @@ async function list(s, m = {}) {
   s.emit({ t: 'agents', app: 'opencode', sel: s.selectionKey(), silent: m.silent === true, list: rows });
 }
 
-export async function createSession(directory, body = {}) {
+export async function createSession(directory, body = {}, onCreated) {
   const native = await openCode.client.request('/session', { directory, method: 'POST', body, signal: cdpRead.getStore() });
   native.directory = localFilePath(native.directory);
+  onCreated?.(native);
   openCode.sessions.set(native.id, native);
   openCode.selections.set(native.id, openCode.selection(directory));
   openCode.changed(native.id);
@@ -251,13 +254,18 @@ const routes = {
     this.draftEpoch = m.draftEpoch || this.draftEpoch;
     const { threadId: threadID, key: selectedScope } = binding;
     const messageID = createMessageID();
+    const compact = command === COMPACT;
+    if (this.beforeOpenCodeTaskSubmit) {
+      if (compact) throw Object.assign(Error('native_task_control_receipt_unavailable'), { outcomeUnknown:false });
+      this.beforeOpenCodeTaskSubmit({ threadId:threadID, requestId:m.requestId, messageId:messageID,
+        method:command ? 'command' : 'prompt_async' });
+    }
     this.openCodeSends ||= new Map();
     const pending = { binding, messageID, threadID, materializedFrom: origin.key !== binding.key ? origin.key : undefined, text: m.text?.trim() ? m.text : '', draft: m.draft,
       attachments: parts.filter(part => part.type === 'file').map(({ filename, mime }) => ({ filename, mime })),
       command: !!command, sel: selectedScope, files, inputSelection: selectedScope,
       inputDraft: this.openCodeDrafts?.get(selectedScope), operation: currentOperation() };
     pending.operation?.expectReceipt();
-    const compact = command === COMPACT;
     if (!compact)
       pending.unsubscribe = openCode.subscribe(bindConnectionDelivery(id => {
         if (!id || id === pending.threadID) confirmSend(this, m.requestId, pending);
@@ -319,9 +327,16 @@ const routes = {
     }
     if (binding.isCurrent(this)) publish(this);
   },
-  async stop() {
-    const response = await openCode.client.request(`/session/${this.threadId}/abort`, { directory: this.openCodeDirectory, method: 'POST', signal: cdpRead.getStore(), response: true });
-    return response.status === 204 || await response.json() === true;
+  async stop(m) {
+    const binding = ConversationRef.capture(this);
+    if (m.sel && m.sel !== binding.key) return false;
+    const session = openCode.sessions.get(binding.threadId);
+    if (!session || !samePath(session.directory, binding.openCodeDirectory)) throw new Error('OpenCode 停止目标不属于当前会话');
+    const response = await openCode.client.request(`/session/${encodeURIComponent(binding.threadId)}/abort`, { directory: binding.openCodeDirectory, method: 'POST', signal: cdpRead.getStore(), response: true });
+    const accepted = response.status === 204 || await response.json() === true;
+    if (binding.isCurrent(this)) this.emit({ t: 'status', ok: accepted, msg: accepted
+      ? '已请求停止，正在核对原生状态' : '停止结果未确认，请核对原生运行状态' });
+    return accepted;
   },
   async refresh() {
     const binding = ConversationRef.capture(this), id = binding.threadId;
@@ -432,22 +447,45 @@ const routes = {
     openCode.changed(this.threadId);
   },
   async click(m) {
+    const binding = ConversationRef.capture(this);
     const id = String(m.item).slice('permission:'.length), request = openCode.permissions.get(id);
+    let clicked = false, unknown = false;
     try {
-      if (m.sel !== this.selectionKey() || request?.sessionID !== this.threadId) throw new Error('审批已处理或会话已切换');
+      if (m.sel !== binding.key || request?.sessionID !== binding.threadId) throw new Error('审批已处理或会话已切换');
       if (!['once', 'reject'].includes(m.actionId)) throw new Error('未知的 OpenCode 审批操作');
-      const result = await openCode.client.request(`/permission/${id}/reply`, { directory: this.openCodeDirectory, method: 'POST', body: { reply: m.actionId }, signal: cdpRead.getStore() });
-      openCode.permissions.delete(id); openCode.approvalErrors.delete(id); openCode.changed(this.threadId);
-      return result;
-    } finally { this.emit({ t: 'clickDone', sel: m.sel, item: m.item, actionId: m.actionId }); }
+      let result;
+      try {
+        result = await openCode.client.request(`/permission/${encodeURIComponent(id)}/reply`, { directory: binding.openCodeDirectory,
+          method: 'POST', body: { reply: m.actionId }, signal: cdpRead.getStore() });
+      } catch (error) {
+        if (error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
+        unknown = true;
+      }
+      if (result !== true) {
+        unknown = true;
+        throw new Error('OpenCode 尚未确认审批结果，请核对原生请求');
+      }
+      clicked = true;
+      openCode.permissions.delete(id); openCode.approvalErrors.delete(id); openCode.changed(binding.threadId);
+      return true;
+    } finally { this.emit({ t: 'clickDone', sel: m.sel, item: m.item, actionId: m.actionId, requestId: m.requestId, clicked, unknown }); }
   },
   async opencodeQuestion(m) {
     const request = openCode.questions.get(m.id);
     if (m.sel !== this.selectionKey() || request?.sessionID !== this.threadId) throw new Error('提问已处理或会话已切换');
-    const result = await openCode.client.request(`/question/${m.id}/${m.reject ? 'reject' : 'reply'}`, {
-      directory: this.openCodeDirectory, method: 'POST', signal: cdpRead.getStore(), ...(m.reject ? {} : { body: { answers: m.answers } }),
-    });
-    openCode.questions.delete(m.id); openCode.changed(this.threadId);
+    const reject = m.reject === true;
+    const answers = reject ? undefined : validateOpenCodeAnswers(m.answers, normalizeOpenCodeQuestions(request.questions));
+    let result;
+    try {
+      result = await openCode.client.request(`/question/${encodeURIComponent(m.id)}/${reject ? 'reject' : 'reply'}`, {
+        directory: this.openCodeDirectory, method: 'POST', signal: cdpRead.getStore(), ...(reject ? {} : { body: { answers } }),
+      });
+    } catch (error) {
+      if (error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
+      throw Object.assign(new Error('OpenCode 回答结果未确认，请核对原生请求'), { outcomeUnknown: true });
+    }
+    if (result !== true) throw Object.assign(new Error('OpenCode 尚未确认收到回答，请核对原生请求'), { outcomeUnknown: true });
+    openCode.questions.delete(m.id); openCode.changed(request.sessionID);
     return result;
   },
   sessionActions(m) { this.emit({ t: 'sessionActions', app: 'opencode', id: m.id, requestId: m.requestId, actions: ['rename', 'archive', 'delete'] }); },

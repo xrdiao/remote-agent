@@ -4,6 +4,9 @@ import { manageOverviewSession } from '../overview-actions.mjs';
 import { codexBackend } from '../codex/state.mjs';
 import { ConversationRef } from '../session/binding.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
+import { helpersCall } from '../page/build.mjs';
+import { openCode } from '../opencode/state.mjs';
+import { readCodexRoutingSettings, rememberRoutingSettings } from './task-routing.mjs';
 
 // Shared by phone Session dispatch and structured clients. Selection, ownership,
 // serialization and window leases remain in Session.handle.
@@ -14,7 +17,28 @@ export function dispatchAgentControl(session, message, route = resolveRoute(sess
   } else if (!session.cdp && session.app !== 'opencode' && !session.codexBackend)
     throw new Error(session.appMessage('尚未连接到 {app} 窗口'));
   if (!route) throw new Error(`未知指令: ${message.t}`);
-  return route.run(session, message);
+  if (message.t !== 'pickMenu' || !['model', 'effort'].includes(message.kind) || !session.threadId)
+    return route.run(session, message);
+  const binding = ConversationRef.capture(session);
+  return Promise.resolve(route.run(session, message)).then(result => {
+    if (binding.isCurrent(session)) recordManualRoutingSettings(session, binding).catch(error => {
+      console.warn('[ra-routing] native setting readback:', error.message);
+    });
+    return result;
+  });
+}
+
+async function recordManualRoutingSettings(session, binding) {
+  const { app, cdp, threadId, codexBackend: backend } = binding;
+  const workspace = binding.sessionProject?.root || binding.openCodeDirectory
+    || binding.codexOwnerRoot || binding.codexDirectory || binding.sessionCwd;
+  if (!workspace) return;
+  const selected = app === 'opencode' ? openCode.confirmedSelection(threadId) : null;
+  const actual = app === 'opencode' ? selected && { model: selected.key, effort: selected.variant }
+    : backend ? await readCodexRoutingSettings(codexBackend, threadId)
+      : await cdp.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(app)}, ${JSON.stringify(threadId)}, 'settings')`));
+  if (actual && binding.isCurrent(session))
+    rememberRoutingSettings({ ...binding, workspace, host: binding.sessionProject?.host || '' }, actual);
 }
 
 export async function executeAgentControl(session, operation) {
@@ -75,9 +99,10 @@ export async function readAgentSetting(session, kind, events, requestId) {
   })), model: menu.model, fast: menu.fast, selection: session.selectionKey() };
 }
 
-export async function setAgentSetting(session, kind, value, events, requestId) {
+export async function setAgentSetting(session, kind, value, events, requestId, normalize) {
   const before = await readAgentSetting(session, kind, events, requestId);
   const candidates = before.items.filter(item => !item.disabled && (item.value === value || item.label === value
+    || normalize && (normalize(item.value) === normalize(value) || normalize(item.label) === normalize(value))
     || kind === 'fast' && (value === 'on' && item.icon === 'fast' || value === 'off' && item.id === null)));
   if (candidates.length !== 1) throw Object.assign(new Error('native_setting_not_available'), { outcomeUnknown: false });
   const [choice] = candidates;

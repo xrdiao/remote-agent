@@ -63,7 +63,9 @@ export default [
   } },
   { id: 'models.codex-menu', title: 'Codex 模型菜单和原生速度档位往返', refs: ['F08', 'W04'], mode: 'write', apps: ['codex'], async run(c, app) {
     const b = c.b;
-    await c.open(await c.target(app, 'models', true));
+    const target = await c.target(app, 'models', true);
+    await c.open(target);
+    await c.selectSendModel(target);
     const choices = await c.menu('model');
     c.check(choices.some(row => row.checked), '模型菜单显示当前模型');
     let menuRequests = 0;
@@ -113,6 +115,7 @@ export default [
   } },
   { id: 'models.change', title: '切换模型并读回、恢复', refs: ['F08', 'S02'], mode: 'write', apps: true, async run(c, app) {
     const target = await c.target(app, 'models', true); await c.open(target);
+    await c.selectSendModel(target);
     const choices = await c.menu('model'), original = choices.find(row => row.checked), next = choices.find(row => !row.checked && !row.disabled && !(app === 'codex' && row.label === 'Default Recommended set of models'));
     if (!original || !next) throw new Unavailable('原生模型菜单不足两个可选模型或未标识当前模型');
     const values = [];

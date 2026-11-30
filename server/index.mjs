@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PORT, HOST, CDP_URL, CODEX_CDP_URL, EDITORS, TUNNEL, PUBLISH_REPO, ALLOWED_ORIGINS, loadConfig } from './config.mjs';
+import { CONFIG, PORT, HOST, CDP_URL, CODEX_CDP_URL, EDITORS, TUNNEL, PUBLISH_REPO, ALLOWED_ORIGINS, loadConfig } from './config.mjs';
 import { DATA_DIR, computerId, listDevices, saveState, saveConfig, normalizeAppUrl } from '../lib/auth.mjs';
 import { startWatcher } from '../lib/notify.mjs';
 import { themeFor } from '../lib/theme.mjs';
@@ -26,6 +26,9 @@ import { openCode } from './opencode/state.mjs';
 import { codexBackend } from './codex/state.mjs';
 import { initializeUploads } from '../lib/uploads.mjs';
 import { stopPeerJobs } from './peer/jobs.mjs';
+import { connectNativeTaskSignals } from './agent/native-task-signals.mjs';
+import { initializeDurableTaskDispatch } from './integrations/ra-mcp/tools.mjs';
+import { listenForWorkWakeups } from './integrations/ra-mcp/work-wakeup.mjs';
 import { SessionRecovery } from './ws/recovery.mjs';
 import { RaCoreJournal } from './ra-core/journal.mjs';
 import { createOriginRegistry } from './ra-core/origin.mjs';
@@ -33,9 +36,23 @@ import { createNodeRegistry } from './ra-core/registry.mjs';
 import { createRaCoreService } from './ra-core/service.mjs';
 
 const recovery = new SessionRecovery();
-let raCore, raCoreJournal, chatgptBridge;
-const remoteMcp = process.env.RA_MCP_PUBLIC_URL ? import('./integrations/ra-mcp/server.mjs')
-  .then(({ createRemoteMcpServer }) => createRemoteMcpServer(process.env.RA_MCP_PUBLIC_URL)) : null;
+let raCore, raCoreJournal, chatgptBridge, hubAdapter, pairedHub, pairedHubInstance;
+const remoteMcpUrl = process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
+const hubUrl = process.env.RA_HUB_ADAPTER_URL || '';
+const getPairedHub = () => pairedHub ??= import('./hub/adapter.mjs')
+  .then(({ createPairedHubAdapter }) => pairedHubInstance = createPairedHubAdapter({
+    defaultUrl: hubUrl, onPaired: () => hubAdapter?.close(),
+  }));
+let remoteMcp, stopDurableTaskDispatch, workWakeupSocket;
+const getRemoteMcp = () => remoteMcp ??= import('./integrations/ra-mcp/server.mjs')
+  .then(({ createRemoteMcpServer }) => {
+    const mcp = createRemoteMcpServer(remoteMcpUrl);
+    stopDurableTaskDispatch = initializeDurableTaskDispatch(mcp.auth.canDispatch);
+    if (mcp.manualWakeup) void listenForWorkWakeups(DATA_DIR, mcp.manualWakeup)
+      .then(socket => { workWakeupSocket = socket; })
+      .catch(() => console.error('[ra-mcp] local Work wakeup socket unavailable'));
+    return mcp;
+  });
 
 function initializeRaCore() {
   try {
@@ -54,6 +71,10 @@ function initializeRaCore() {
 }
 
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => {
+  stopDurableTaskDispatch?.();
+  workWakeupSocket?.close();
+  hubAdapter?.close();
+  pairedHubInstance?.close();
   try { chatgptBridge?.close(); } catch (error) { console.error('[chatgpt] bridge cleanup failed'); }
   raCoreJournal?.close();
   try { stopPeerJobs(); } catch (error) { console.error('[peer]', error.message); }
@@ -70,14 +91,16 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
   // The same app also runs from GitHub Pages; there url.json holds the encrypted relay address instead.
-  if (remoteMcp && (url.pathname === '/mcp' || url.pathname.startsWith('/oauth/')
+  if (remoteMcpUrl && (url.pathname === '/mcp' || url.pathname.startsWith('/oauth/')
       || url.pathname.startsWith('/.well-known/oauth-') || url.pathname === '/.well-known/openid-configuration')) {
-    try { return (await remoteMcp).handle(req, res, url); }
+    try {
+      return (await getRemoteMcp()).handle(req, res, url);
+    }
     catch (error) { console.error('[ra-mcp] unavailable: ' + error.message);
       return json(req, res, 503, { error: 'ra_mcp_unavailable' }); }
   }
   if (url.pathname === '/url.json') return json(req, res, 200, { self: true });
-  if (url.pathname.startsWith('/api/')) return handleApi(req, res, url.pathname, raCore);
+  if (url.pathname.startsWith('/api/')) return handleApi(req, res, url.pathname, raCore, getPairedHub);
   if (req.method === 'GET' && serveApp(res, url.pathname === '/' ? 'index.html' : url.pathname)) return;
   res.writeHead(404, SECURITY_HEADERS).end('not found');
 });
@@ -127,6 +150,20 @@ const lanIps = () => Object.values(os.networkInterfaces()).flat()
 
 server.listen(PORT, HOST, async () => {
   initializeRaCore();
+  startNativeWindows(watchTargets);
+  attachFusionPresenter();
+  const dispatchReady = remoteMcpUrl ? getRemoteMcp().catch(() => console.error('[ra-mcp] startup unavailable')) : undefined;
+  fusionRuntime.initialize({ adapterRegistry: AGENT_REGISTRY, dispatchReady });
+  connectNativeTaskSignals(codexBackend, openCode);
+  if (fs.existsSync(path.join(DATA_DIR, 'hub-adapter', 'binding.json'))) {
+    getPairedHub().catch(() => console.error('[hub-adapter] startup rejected'));
+  } else if (hubUrl.startsWith('ws://')) {
+    import('./integrations/ra-mcp/hub-adapter.mjs').then(({ startHubAdapter }) => {
+      hubAdapter = startHubAdapter(hubUrl, {
+        getAuthorization: async () => remoteMcpUrl ? (await getRemoteMcp()).auth : null,
+      });
+    }).catch(() => console.error('[hub-adapter] startup rejected'));
+  }
   // Optional, local-only integration. An owner-approved policy is required.
   // Normal RA startup exposes no additional service or tools by default.
   if (process.env.RA_CHATGPT_CONFIG) {
@@ -141,9 +178,7 @@ server.listen(PORT, HOST, async () => {
   console.log(`已配对 ${listDevices().length} 台设备。添加新设备：npm run pair`);
   detectAppUrl();
   startProjectWindowCleanup();
-  startNativeWindows(watchTargets);
-  attachFusionPresenter();
-  fusionRuntime.initialize({ adapterRegistry: AGENT_REGISTRY });
+  if (dispatchReady) await dispatchReady;
   startWatcher({
     listWindows: () => [...nativeTargets(), ...(codexBackend.threads.size ? [{ id: 'codex:backend', pageId: 'backend', title: 'Codex', app: 'codex', ws: 'codex-backend', kind: 'api' }] : [])],
     openCdp: async ws => {

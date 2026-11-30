@@ -44,13 +44,22 @@ export function scopedNativePermissions(grant, access, scope, nativeBase) {
 }
 
 import { OPENCODE_URL } from '../config.mjs';
+import { dispatchCapacity, dispatchQueueChanged, reconcileDispatchCapacity, registerDispatchActivity,
+  nextDispatchWaiter } from '../agent/dispatch-capacity.mjs';
 import { computerId } from '../../lib/auth.mjs';
 import { createMessageID } from '../opencode/client.mjs';
 import { PeerError, readPeerFile, writePeerFile } from './access.mjs';
+import { peerWorkspaceGrants } from './workspace.mjs';
 
 const journalName = 'peer-native-requests.json';
 const journal = () => readPeerFile(journalName, {});
 const persist = rows => writePeerFile(journalName, rows);
+const occupiesDispatch = row => ['opening', 'open', 'stopped'].includes(row?.phase) && !row.terminal;
+const peerApp = 'opencode';
+registerDispatchActivity('native-peer', app => app === peerApp ? Object.values(journal()).filter(occupiesDispatch)
+  .map(row => ({ id: row.id, app: peerApp, threadId: row.threadId, owner: row.grant,
+    project: row.root, status: row.phase, reason: row.submission, updatedAt: row.updatedAt || row.submittedAt || row.createdAt })) : [],
+  reconcilePeerJobs);
 const locks = new Map();
 function sequential(key, fn) {
   const previous = locks.get(key) || Promise.resolve();
@@ -86,7 +95,14 @@ function rowFor(grant, id) {
     throw new PeerError(404, '远程 Agent 任务不存在或工作区已变化');
   return { key, row };
 }
-function save(key, row) { const rows = journal(); rows[key] = row; persist(rows); return row; }
+function save(key, row) {
+  const rows = journal();
+  const released = occupiesDispatch(rows[key]) && !occupiesDispatch(row);
+  rows[key] = { ...row, updatedAt: Date.now() };
+  persist(rows);
+  if (released) dispatchQueueChanged(peerApp);
+  return row;
+}
 function statusSummary(row, messages, busy) {
   const assistant = messages.filter(x => x.info?.role === 'assistant');
   const errors = assistant.map(x => x.info?.error?.data?.message).filter(Boolean);
@@ -122,6 +138,32 @@ async function nativeJobState(row) {
   const status = pending.length ? { ...base, state: 'awaiting_user', waiting: pending[0] } : base;
   return { current, busy, latest, pending: sessionRequests.some(items => items.length), status };
 }
+
+const canCheckPeerTerminal = row => row?.phase === 'open' && row.submission === 'submitted' && !!row.messageId && !row.terminal;
+const peerTerminal = (row, native) => canCheckPeerTerminal(row) && native.current && !native.busy && !native.pending
+  && ['completed', 'failed'].includes(native.status.state) ? native.status : null;
+
+function reconcilePeerJobs(hint) {
+  if (hint && hint.app !== peerApp) return;
+  const authorized = row => peerWorkspaceGrants().some(grant => grant.id === row.grant && grant.root === row.root);
+  return Promise.allSettled(Object.entries(journal()).filter(([, row]) => canCheckPeerTerminal(row)
+    && (!hint?.threadId || row.threadId === hint.threadId) && (!hint?.project || row.root === hint.project)).map(([key, row]) =>
+    sequential(row.grant + ':' + (row.sessionOwnerJobId || row.id), async () => {
+      const current = journal()[key];
+      if (!canCheckPeerTerminal(current) || !authorized(current)) return;
+      const [session, native] = await Promise.all([api(sessionApi(current)), nativeJobState(current)]);
+      if (session?.id !== current.threadId || session.directory !== current.root) return;
+      const terminal = peerTerminal(current, native);
+      if (terminal && authorized(current)) save(key, { ...current, terminal });
+    })));
+}
+
+function peerDispatchBlocked(jobId) {
+  const capacity = dispatchCapacity(peerApp);
+  if (!capacity.available) return { jobId, state: 'dispatch_capacity_full', dispatchCapacity: capacity };
+  if (nextDispatchWaiter(peerApp)) return { jobId, state: 'dispatch_queue_pending', dispatchCapacity: capacity };
+}
+
 export async function peerNativeAction(grant, action, args = {}) {
   if (action === 'agent-catalog') {
     const config = await api('/config' + directoryQuery(grant.root));
@@ -130,6 +172,7 @@ export async function peerNativeAction(grant, action, args = {}) {
   const id = args.jobId, key = jobKey(grant, id);
   const previousId = action === 'agent-open' ? args.previousJobId : undefined;
   const previousKey = previousId === undefined ? '' : jobKey(grant, previousId);
+  if (action === 'agent-open' && !journal()[key]) await reconcileDispatchCapacity({ app: peerApp });
   const rows = journal(), lockOwner = rows[key] || rows[previousKey];
   return sequential(lockOwner ? jobKey(grant, lockOwner.sessionOwnerJobId || lockOwner.id) : key, async () => {
     if (action === 'agent-open') {
@@ -152,12 +195,21 @@ export async function peerNativeAction(grant, action, args = {}) {
           throw new PeerError(409, '前序原生会话未确认空闲并结束，不能续接');
         const latest = journal();
         if (latest[key] || latest[previousKey]?.replacedBy) throw new PeerError(409, '远程任务的会话归属已变化');
-        latest[previousKey] = { ...previous, terminal, replacedBy: id };
+        if (!latest[previousKey].terminal) {
+          latest[previousKey] = { ...latest[previousKey], terminal };
+          persist(latest);
+          dispatchQueueChanged(peerApp);
+        }
+        const blocked = peerDispatchBlocked(id);
+        if (blocked) return blocked;
+        latest[previousKey] = { ...latest[previousKey], replacedBy: id };
         latest[key] = { ...intent, phase: 'open', threadId: previous.threadId, previousJobId: previousId,
           sessionOwnerJobId: previous.sessionOwnerJobId || previous.id, previousMessageId: native.latest };
         persist(latest);
         return { jobId: id, state: 'open', threadId: previous.threadId };
       }
+      const blocked = peerDispatchBlocked(id);
+      if (blocked) return blocked;
       save(key, intent);
       try {
         const session = await api('/session?directory=' + encodeURIComponent(grant.root),
@@ -286,11 +338,21 @@ export async function peerNativeAction(grant, action, args = {}) {
     }
     if (action === 'agent-status') {
       const identity = { computer: computerId(), root: grant.root };
-      if (row.phase === 'stopped') return { ...identity, jobId: id, state: 'stopped', threadId: row.threadId };
+      if (row.phase === 'stopped') {
+        const status = { state: 'stopped', threadId: row.threadId };
+        if (!row.terminal) {
+          const native = await nativeJobState(row).catch(() => null);
+          if (native && !native.busy && !native.pending) save(key, { ...row, terminal: status });
+        }
+        return { ...identity, ...status, jobId: id };
+      }
       if (row.phase !== 'open' || row.submission !== 'submitted')
         return { ...identity, jobId: id, state: 'unknown', phase: row.phase, submission: row.submission };
-      const status = row.replacedBy ? row.terminal : (await nativeJobState(row)).status;
-      return { ...identity, ...status, jobId: id };
+      if (row.terminal) return { ...identity, ...row.terminal, jobId: id };
+      const native = await nativeJobState(row);
+      const terminal = peerTerminal(row, native);
+      if (terminal) save(key, { ...row, terminal });
+      return { ...identity, ...native.status, jobId: id };
     }
     if (action === 'agent-stop') {
       if (row.phase === 'stopped') return { jobId: id, state: 'stopped' };

@@ -25,7 +25,7 @@ export default [
   { id: 'terminal.return-chat', title: '终端返回主页后打开 B 正文', refs: ['F13', 'R03'], mode: 'write', apps: true, async run(c, app) {
     const { id } = await terminal(c, app), b = await c.target(app, 'B', true); await c.open(b);
     c.equal(await c.b.read('mode'), 'chat', '卡片进入 B 正文模式'); c.equal(await c.b.read('lastChat.thread'), b.thread, '不闪回 A 会话');
-    await c.b.click('#tabTerm'); await c.b.click('#pickTerms');
+    await c.b.click('#tabTerm'); await c.terminalMenu();
     c.check(await c.b.has(by('data-term', id)), '返回主页未销毁原终端'); await c.b.dismiss(); return { id, thread: b.thread };
   } },
   { id: 'terminal.fold', title: '终端输入折叠和展开保留命令', refs: ['F13'], mode: 'write', apps: true, async run(c, app) {

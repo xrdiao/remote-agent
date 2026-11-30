@@ -1,0 +1,163 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { deviceInvitePin, hubDigest, hubKeyPair, hubSecret, validComputerId } from './protocol.mjs';
+
+function checkPrivateFile(file, directory) {
+  const stat = fs.lstatSync(file);
+  if (!(directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1)
+      || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077))))
+    throw Error('hub_private_storage_required');
+}
+export function hubPrivateDirectory(dir) {
+  if (!dir || !path.isAbsolute(dir)) throw Error('hub_data_dir_must_be_absolute');
+  fs.mkdirSync(dir, { mode: 0o700, recursive: true });
+  checkPrivateFile(dir, true);
+}
+const order = value => Array.isArray(value) ? value.map(order)
+  : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k, order(value[k])])) : value;
+
+export function openHubStore(dir, { initialize = false } = {}) {
+  hubPrivateDirectory(dir);
+  const file = path.join(dir, 'hub.sqlite');
+  if (initialize && !fs.existsSync(file)) fs.closeSync(fs.openSync(file, 'wx', 0o600));
+  checkPrivateFile(file, false);
+  const db = new DatabaseSync(file);
+  db.exec(`PRAGMA busy_timeout=3000;
+    CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK(id=1), private TEXT, public TEXT, recovery TEXT);
+    CREATE TABLE IF NOT EXISTS invitations (digest TEXT PRIMARY KEY, kind TEXT, expires INTEGER);
+    CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, kind TEXT, subject TEXT, public TEXT, label TEXT, scope TEXT,
+      state TEXT, expires INTEGER);
+    CREATE TABLE IF NOT EXISTS computers (id TEXT PRIMARY KEY, public TEXT UNIQUE, label TEXT);
+    CREATE TABLE IF NOT EXISTS grants (id TEXT PRIMARY KEY, client TEXT, scope TEXT);
+    CREATE TABLE IF NOT EXISTS receipts (id INTEGER PRIMARY KEY, computer TEXT, client TEXT, action TEXT,
+      op TEXT, request TEXT, digest TEXT, created INTEGER);
+    CREATE UNIQUE INDEX IF NOT EXISTS receipt_operation ON receipts(computer,op) WHERE op IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS receipt_request ON receipts(computer,client,action,request) WHERE request IS NOT NULL;`);
+  const get = (sql, ...args) => db.prepare(sql).get(...args);
+  const all = (sql, ...args) => db.prepare(sql).all(...args);
+  const run = (sql, ...args) => db.prepare(sql).run(...args);
+  const atomic = fn => {
+    db.exec('BEGIN IMMEDIATE');
+    try { const result = fn(); db.exec('COMMIT'); return result; }
+    catch (error) { db.exec('ROLLBACK'); throw error; }
+  };
+  const owner = () => get('SELECT private,public,recovery FROM owner WHERE id=1');
+  const prune = () => {
+    const now = Date.now();
+    run('DELETE FROM invitations WHERE expires<=?', now);
+    run('DELETE FROM requests WHERE expires<=?', now);
+  };
+  const createOwner = () => {
+    const recovery = hubSecret();
+    const key = hubKeyPair();
+    run('INSERT INTO owner VALUES(1,?,?,?)', key.privateKey, key.publicKey, hubDigest(recovery));
+    return recovery;
+  };
+  let initialRecovery;
+  try {
+    if (initialize) initialRecovery = atomic(() => {
+      if (owner()) throw Error('hub_already_initialized');
+      return createOwner();
+    });
+    if (!owner()) throw Error('hub_not_initialized');
+  } catch (error) { db.close(); throw error; }
+  return {
+    initialRecovery,
+    key: owner,
+    close: () => db.close(),
+    createInvite(kind) {
+      if (!['device', 'oauth'].includes(kind)) throw Error('invalid_invite_kind');
+      return atomic(() => {
+        prune();
+        if (get('SELECT count(*) AS n FROM invitations').n >= 24) throw Error('hub_invites_full');
+        const code = kind === 'device' ? hubDigest(owner().public) + '.' + hubSecret() : hubSecret();
+        run('INSERT INTO invitations VALUES(?,?,?)', hubDigest(code), kind, Date.now() + 180000);
+        return code;
+      });
+    },
+    computer: id => get('SELECT * FROM computers WHERE id=?', id),
+    computers: () => all('SELECT id,label FROM computers ORDER BY label,id'),
+    grant: id => get('SELECT * FROM grants WHERE id=?', id),
+    grants: () => all('SELECT * FROM grants ORDER BY id'),
+    pending: () => all("SELECT id,kind,subject,label,scope,public FROM requests WHERE state='pending' AND expires>? ORDER BY expires", Date.now()),
+    request(kind, subject, { code, key = '', label, scope = '' }) {
+      return atomic(() => {
+        prune();
+        if (kind === 'device') {
+          const bound = get('SELECT public FROM computers WHERE id=?', subject);
+          if (bound) return { state: bound.public === key ? 'approved' : 'denied' };
+          const pending = get('SELECT public,state FROM requests WHERE kind=? AND subject=?', kind, subject);
+          if (pending) return { state: pending.public === key ? pending.state : 'denied' };
+        }
+        if (kind === 'device' ? !deviceInvitePin(code) : typeof code !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(code))
+          return { state: 'denied' };
+        const digest = hubDigest(code);
+        if (!get('SELECT 1 FROM invitations WHERE digest=? AND kind=?', digest, kind)) return { state: 'denied' };
+        if (get("SELECT count(*) AS n FROM requests WHERE state='pending'").n >= 24) throw Error('hub_requests_full');
+        run('DELETE FROM invitations WHERE digest=?', digest);
+        const id = hubSecret();
+        run("INSERT INTO requests VALUES(?,?,?,?,?,?,'pending',?)", id, kind, subject, key, label, scope, Date.now() + 600000);
+        return { id, state: 'pending', code: id.slice(0, 8) };
+      });
+    },
+    status(id) {
+      const row = get('SELECT state,expires FROM requests WHERE id=?', id);
+      if (!row || row.expires <= Date.now()) throw Error('hub_request_expired');
+      return { state: row.state, device: id };
+    },
+    decide(id, approve) {
+      return atomic(() => {
+        prune();
+        const row = get("SELECT * FROM requests WHERE id=? AND state='pending'", id);
+        if (!row) throw Error('hub_request_not_pending');
+        if (approve) {
+          if (row.kind === 'device') run('INSERT INTO computers VALUES(?,?,?)', row.subject, row.public, row.label);
+          else run('INSERT INTO grants VALUES(?,?,?)', row.id, row.subject, row.scope);
+        }
+        run('UPDATE requests SET state=? WHERE id=?', approve ? 'approved' : 'denied', id);
+      });
+    },
+    revoke(kind, id) {
+      if (kind === 'device' && validComputerId(id)) {
+        return atomic(() => {
+          run("DELETE FROM requests WHERE kind='device' AND subject=?", id);
+          return run('DELETE FROM computers WHERE id=?', id).changes > 0;
+        });
+      }
+      if (kind === 'oauth') return run('DELETE FROM grants WHERE id=?', id).changes > 0;
+      throw Error('invalid_revoke_target');
+    },
+    recover(code) {
+      return atomic(() => {
+        if (!timingSafeEqual(Buffer.from(hubDigest(code)), Buffer.from(owner().recovery))) throw Error('invalid_recovery_code');
+        db.exec('DELETE FROM invitations; DELETE FROM requests; DELETE FROM grants; DELETE FROM computers; DELETE FROM owner;');
+        return createOwner();
+      });
+    },
+    findOperation(computer, client, action, operationId, requestId) {
+      if (operationId) return get('SELECT * FROM receipts WHERE computer=? AND client=? AND op=?', computer, client, operationId);
+      return get('SELECT * FROM receipts WHERE computer=? AND client=? AND action=? AND request=?', computer, client, action, hubDigest(requestId));
+    },
+    reserve(computer, client, action, operationId, requestId, params, canDispatch) {
+      return atomic(() => {
+        const request = requestId ? hubDigest(requestId) : null;
+        const digest = createHmac('sha256', owner().private).update(JSON.stringify(order([action, params]))).digest('hex');
+        const byOp = operationId && get('SELECT * FROM receipts WHERE computer=? AND op=?', computer, operationId);
+        const byRequest = request && get('SELECT * FROM receipts WHERE computer=? AND client=? AND action=? AND request=?', computer, client, action, request);
+        const seen = byOp || byRequest;
+        if (seen) {
+          if (seen.client !== client || seen.digest !== digest || seen.op !== (operationId || null) || seen.request !== request)
+            throw Error('operation_id_conflict');
+          return false;
+        }
+        if (!canDispatch) return null;
+        if (get('SELECT count(*) AS n FROM receipts').n >= 10000) throw Error('hub_receipt_capacity');
+        run('INSERT INTO receipts(computer,client,action,op,request,digest,created) VALUES(?,?,?,?,?,?,?)',
+          computer, client, action, operationId || null, request, digest, Date.now());
+        return true;
+      });
+    },
+  };
+}

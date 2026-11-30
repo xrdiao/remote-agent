@@ -1,0 +1,124 @@
+import { taskStates } from './task-state.mjs';
+import { mcpPhoneSchemas, phoneTools, validateMcpPhoneArgs } from '../../phone/agent.mjs';
+import { NEW_TASK_APPROVAL_MODES } from '../../agent/new-task-approval.mjs';
+
+export const mcpOperationUuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const text=(max=16000)=>({type:'string',minLength:1,maxLength:max});
+
+const mutation={readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true};
+const reading={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true};
+const tool=(name,description,properties={},annotations=reading)=>({
+  name,description,inputSchema:{type:'object',properties,required:Object.keys(properties),additionalProperties:false},
+  annotations,securitySchemes:[{type:'oauth2',scopes:[annotations.readOnlyHint?'ra:read':'ra:control']}]
+});
+const file={path:text(1024)};
+const sess={app:{type:'string',enum:['opencode','codex','cursor','devin']},window_id:text(2048),thread_id:text(256)};
+export const SESSION_PAGE_LIMIT = 150;
+const sessionListInput = {
+  app: sess.app,
+  limit: { type: 'integer', minimum: 1, maximum: SESSION_PAGE_LIMIT },
+  cursor: { ...text(75), pattern: '^[1-9][0-9]{0,9}\\.[a-f0-9]{64}$' },
+};
+const taskListInput = {
+  app: sess.app,
+  project_path: text(2048),
+  state: { type: 'string', enum: [...taskStates] },
+  limit: { type: 'integer', minimum: 1, maximum: 100 },
+  cursor: { ...text(75), pattern: '^[1-9][0-9]{0,9}\\.[a-f0-9]{64}$' },
+};
+const operation={operation_id:{type:'string',pattern:mcpOperationUuid.source}};
+const terminal={terminal_id:text(64)};
+const taskOptional=(max=2048)=>({type:'string',minLength:0,maxLength:max});
+const taskId={task_id:{type:'string',pattern:mcpOperationUuid.source}};
+const when={type:'string',enum:['idle','queue','now']};
+const setting={kind:{type:'string',enum:['model','effort','fast']}};
+const taskInput={app:sess.app,project_path:text(2048),prompt:{...text(16000),
+  description:'This turn’s goal, essential changes and constraints, and delivery or stop condition. A reused thread inherits its context. For a new thread, include any essential context it lacks.'},
+  window_id:taskOptional(2048),thread_id:taskOptional(256),model:taskOptional(180),effort:taskOptional(80),fast:taskOptional(80),new_session:{type:'boolean'},
+  approval_mode:{type:'string',enum:NEW_TASK_APPROVAL_MODES},when,...operation};
+const newTaskApprovalHelp = 'approval_mode applies only to newly created sessions. Codex uses native Approve for me by default or ask when configured. Other providers keep native defaults. Check approval_initialization for the actual mode or blocker.';
+export const dispatchCapacityHelp = 'Automatic dispatch has a configurable limit per target computer and app (default 3). MCP and Fusion share that app’s capacity across projects. Other apps have independent capacity. Authorized idle-mode automatic tasks start on the same task ID when their app has capacity. Explicit native queue controls keep their native semantics.';
+const taskRouteHelp = 'Use window_id with thread_id to select a session, or continue_task_id to select an owned task’s session. new_session=true or session_policy=new forces creation. For Codex, window_id=backend without thread_id selects a new backend session. Automatic native queue requires a matching existing Codex session and prefers a busy match.';
+const taskTool=(name,description,properties,required=[],annotations=reading)=>{
+  const entry=tool(name,description,properties,annotations);
+  entry.inputSchema.required=required;
+  return entry;
+};
+
+const phoneId={phone_id:{type:'string',pattern:'^[a-f0-9]{8}$'}};
+export const phoneDefinitions=[
+  tool('list_phones','List paired Android phones with a live owner-granted Armed authorization.'),
+  ...phoneTools.map(({name,description,inputSchema,annotations})=>{
+    const write=!annotations.readOnlyHint;
+    const properties={...phoneId,...inputSchema.properties,...mcpPhoneSchemas[name],...(write?operation:{})};
+    if (name==='phone_observe') properties.since={type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER};
+    return taskTool(name,description,properties,
+      ['phone_id',...inputSchema.required,...(write?['operation_id']:[])],write?mutation:reading);
+  }),
+  tool('phone_release_lease','Release the current paired controller’s write lease.',{...phoneId,...operation},mutation),
+  tool('phone_disarm','Revoke the phone’s Armed session and abort outstanding work.',{...phoneId,...operation},mutation),
+];
+export const phoneNames=new Set(phoneDefinitions.map(def=>def.name));
+
+export const definitions=[
+  ...phoneDefinitions,
+  tool('list_devices','List the paired RA computer represented by this server.'),
+  tool('list_agents','Discover native agents available on this paired computer.'),
+  taskTool('list_sessions','List authorized local RA sessions. Optionally filter by app. Continue with next_cursor as cursor and the same filters and limit. Defaults to a fair page of up to 150 sessions.',sessionListInput),
+  taskTool('read_session','Read session status and bounded native conversation messages in chronological order. For Codex, Cursor and Devin, use limit (1–30) and next_before as before to page within recent history.',
+    {...sess,limit:{type:'integer',minimum:1,maximum:30},before:text(2048)},Object.keys(sess)),
+  taskTool('send_message','Send to an exact native session. Default idle refuses busy; explicitly choose queue or now (native steer/Devin interrupt). Unsupported modes fail. ACK is not completion. For task events, use submit_task with the same thread_id.',{...sess,message:text(),when,...operation},[...Object.keys(sess),'message','operation_id'],mutation),
+  tool('read_session_setting','Read native model/effort/fast candidates and checked values through the phone control path.',{...sess,...setting}),
+  tool('set_session_setting','Set an exact advertised candidate and read it back. Settings apply to the next submission, including while a turn runs.',{...sess,...setting,value:text(180),...operation},mutation),
+  tool('list_session_actions','Read the same native session management actions as the phone overview.',sess),
+  taskTool('manage_session','Use the phone session manager for rename/archive/delete. Only advertised native actions are supported.',{...sess,action:{type:'string',enum:['rename','archive','delete']},name:taskOptional(80),...operation},[...Object.keys(sess),'action','operation_id'],mutation),
+  tool('read_session_queue','Read this session native queue through the phone projection.',sess),
+  taskTool('queue_action','Operate an exact native queue item through the phone executor; never simulate steer with stop+send.',{...sess,action:{type:'string',enum:['read','edit','send','remove']},queue_id:text(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','queue_id','operation_id'],mutation),
+  tool('operation_status','Read the original operation receipt by operation_id. Use get_task on its task_id for current task state. For UNKNOWN read only the original IDs and use newly verified native evidence to resolve it.',operation),
+  tool('list_files','List directory entries, relative to the paired computer root.',file),
+  tool('read_file','Read bounded UTF-8 file and SHA-256 in the paired computer root.',file),
+  tool('create_file','Create UTF-8 file without overwriting an existing file.',{...file,content:text(131072),...operation},mutation),
+  tool('save_file','Replace existing UTF-8 file only if its SHA-256 matches.',{...file,content:text(131072),
+    expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'},...operation},mutation),
+  tool('list_terminals','List RA terminals belonging to this paired client.'),
+  tool('open_terminal','Open an RA terminal in the requested directory; shell commands can access other OS paths.',{cwd:text(1024),...operation},mutation),
+  tool('send_terminal','Submit text to a previously opened RA terminal.',{...terminal,command:text(8192),...operation},mutation),
+  tool('read_terminal','Read a snapshot of a previously opened RA terminal.',terminal),
+  tool('close_terminal','Close a previously opened RA terminal.',{...terminal,...operation},mutation),
+  taskTool('list_app_capabilities','Discover real native agent session capabilities for Codex, Cursor, Devin and OpenCode; unavailable sessions are not writable.',{},[]),
+  taskTool('list_dispatch_capacity','Read automatic dispatch capacity by app with source, ownership, reason and freshness diagnostics. Malformed journal records are reported separately from dispatch holders.',{app:sess.app},[]),
+  taskTool('create_task','Create only. Use start_task on the returned task_id when execution is authorized and ready. ' + taskRouteHelp + ' ' + newTaskApprovalHelp,taskInput,['app','project_path','prompt','operation_id'],mutation),
+  taskTool('submit_task','Create and start with a stable client_request_id or operation_id. Correct parameter validation errors returned without an operation receipt using the same ID. Once an operation is bound, keep its original parameters and follow events or read its status on the original ID. Automatic idle dispatch or forced creation waits durably for capacity. ' + dispatchCapacityHelp + ' ' + taskRouteHelp + ' ' + newTaskApprovalHelp,
+    {...taskInput,exclusive_approval:{type:'boolean',description:'For a new idle Codex backend task using ask, reserve RA approval responses and retain its native approval settings while the task is active. The submitting MCP client can answer via approve_task.'}},['app','project_path','prompt','operation_id'],mutation),
+  taskTool('start_task','Request execution of the same create-only task using task_id and a stable client_request_id or operation_id. For review_dispatch_capacity, advance independent work and re-evaluate on new capacity evidence. Durably authorized automatic waits start on their own.',{...taskId,...operation},['task_id','operation_id'],mutation),
+  taskTool('get_task','Read task state on its original task_id. fresh=true and state_observed_at identify a correlated native observation in this read. updated is the ledger write time. For UNKNOWN keep the original IDs. A Codex approval_blocker is diagnostic. Use approve_task only for a verified current pending.id and authorized decision.',taskId,['task_id']),
+  taskTool('list_tasks','List stored task snapshots owned by the current paired device. Active and UNKNOWN tasks sort before settled history. Optionally filter by app, checkout scope via project_path, or state; use limit and next_cursor as cursor for stable pages. complete, invalid_record_count, observed_at, state_source and fresh describe the ledger scan. Use get_task for current task state.',taskListInput,[]),
+  taskTool('read_task_output','Read bounded stored progress or output. Check the actual outcome against the acceptance criteria.',taskId,['task_id']),
+  taskTool('cancel_task','Cancel a queued task or request a native agent abort. For UNKNOWN, settle on the original ID when native evidence proves no submission or an exact terminal turn. Unresolved UNKNOWN is kept without retrying or aborting.',{...taskId,...operation},['task_id','operation_id'],mutation),
+  taskTool('approve_task','Answer a native question or permission request through the native app. Codex backend once confirms a command decision when the native server resolves that request. Unconfirmed decisions retain the original request and may be reconciled by native evidence. Codex backend file decisions apply to one request. Extra permissions use the native turn scope shown by grantScope. Reject can cancel the turn. Never resend the same request.',{...taskId,kind:{type:'string',enum:['permission','question']},
+    request_id:text(140),decision:{type:'string',enum:['once','reject']},answers_json:taskOptional(3200),...operation},
+    ['task_id','kind','request_id','operation_id'],mutation),
+  taskTool('retry_task','After verifying a FAILED or CANCELLED outcome and deciding on an authorized new attempt, clone the task. The new task requires start_task. For UNKNOWN use get_task or operation_status with the original IDs only.',{...taskId,...operation},['task_id','operation_id'],mutation),
+
+];
+export function checkArgs(def,args) {
+  if(!args||typeof args!=='object'||Array.isArray(args))throw Error('invalid_args');
+  if(Object.keys(args).some(k=>!Object.hasOwn(def.inputSchema.properties,k)))throw Error('invalid_args');
+  for(const [name,schema] of Object.entries(def.inputSchema.properties)){
+    const value=args[name];
+    if(value===undefined&&!def.inputSchema.required.includes(name))continue;
+    if (phoneNames.has(def.name) && (schema.type === 'array' || schema.type === 'object')) continue;
+    if (schema.type === 'boolean') {
+      if (typeof value !== 'boolean') throw Error('invalid_'+name);
+      continue;
+    }
+    if (schema.type === 'integer') {
+      if (!Number.isInteger(value) || value < schema.minimum || value > schema.maximum) throw Error('invalid_'+name);
+      continue;
+    }
+    if(typeof value!=='string'||value.length<(schema.minLength||0)||value.length>(schema.maxLength||1e7)
+      ||value.includes('\0')||schema.pattern&&!new RegExp(schema.pattern).test(value)
+      ||schema.enum&&!schema.enum.includes(value))throw Error('invalid_'+name);
+  }
+  if (phoneNames.has(def.name)) validateMcpPhoneArgs(def.name,args);
+}

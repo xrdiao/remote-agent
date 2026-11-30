@@ -1,0 +1,51 @@
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
+
+export const HUB_VERSION = 2;
+export const MAX_HUB_FRAME = 4 * 1024 * 1024;
+export const HUB_TRANSFER_BLOCK = 1024 * 1024;
+export const hubSecret = () => randomBytes(24).toString('base64url');
+export const hubDigest = value => createHash('sha256').update(value).digest('hex');
+export const validComputerId = value => typeof value === 'string' && /^[a-f0-9]{16}$/.test(value);
+export const validOperationId = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+export const validHubRequestId = value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(value);
+export const validTransferRead = value => validOperationId(value?.ticket) && (
+  value.offset === undefined && value.length === undefined ||
+  Number.isSafeInteger(value.offset) && value.offset >= 0 && Number.isInteger(value.length)
+  && value.length > 0 && value.length <= HUB_TRANSFER_BLOCK);
+export const deviceInvitePin = code => typeof code === 'string' && /^([a-f0-9]{64})\.[A-Za-z0-9_-]{32}$/.exec(code)?.[1];
+export const isDesktopAction = value => typeof value === 'string' && value !== 'list_phones' && !value.startsWith('phone_');
+
+export function hubKeyPair() {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  return {
+    privateKey: privateKey.export({ format: 'pem', type: 'pkcs8' }),
+    publicKey: publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'),
+  };
+}
+
+export function hubPublicKey(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{59}$/.test(value)) throw Error('invalid_hub_key');
+  const key = createPublicKey({ key: Buffer.from(value, 'base64url'), format: 'der', type: 'spki' });
+  if (key.asymmetricKeyType !== 'ed25519') throw Error('invalid_hub_key');
+  return key;
+}
+
+export const signHubFrame = (purpose, nonce, payload, privateKey) =>
+  sign(null, Buffer.from(JSON.stringify([HUB_VERSION, purpose, nonce, payload])), privateKey).toString('base64url');
+
+export function verifyHubFrame(purpose, nonce, payload, proof, publicKey) {
+  if (typeof proof !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(proof)) return false;
+  try {
+    return verify(null, Buffer.from(JSON.stringify([HUB_VERSION, purpose, nonce, payload])),
+      hubPublicKey(publicKey), Buffer.from(proof, 'base64url'));
+  } catch { return false; }
+}
+
+export function parseHubUrl(value) {
+  const url = new URL(value);
+  if (url.protocol === 'https:') url.protocol = 'wss:';
+  if (url.protocol !== 'wss:' || url.username || url.password || url.search || url.hash
+      || !['/', '/adapter'].includes(url.pathname)) throw Error('hub_wss_required');
+  url.pathname = '/adapter';
+  return url.href;
+}

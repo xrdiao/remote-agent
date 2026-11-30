@@ -1,13 +1,13 @@
 // Caches the app shell so the installed app opens instantly; live data (url.json, relay) always goes to the network.
-importScripts('push-sw.js?v=478');
+importScripts('push-sw.js?v=538');
 const CACHE_PREFIX = 'remote-agent:' + self.registration.scope + ':';
-const CACHE = CACHE_PREFIX + 'v530'; // keep in sync with APP_VERSION in js/core.js
-const SHELL = ['push-sw.js?v=478', 'js/shared-rules.js?v=501', 'js/ui-helpers.js?v=501', './', 'index.html',   'app.css?v=525', 'i18n.js?v=525', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'logo.png',
-  'js/core.js?v=530', 'js/fusion.js?v=525-remote-qa1', 'js/gate.js?v=525', 'js/auth.js?v=525', 'js/net.js?v=525', 'js/computer-connection.js?v=525', 'js/command-transport.js?v=528', 'js/desktop-operations.js?v=525', 'js/connection-resume.js?v=530', 'js/session-selection.js?v=530', 'js/relay-events.js?v=525', 'js/source-ref.js?v=525', 'js/peers.js?v=525', 'js/phone-control.js?v=525', 'js/sheets.js?v=528', 'js/notify.js?v=530', 'js/mode.js?v=386', 'js/chat.js?v=525',
-  'js/history.js?v=530', 'js/files.js?v=525', 'js/screen.js?v=382',   'js/terminal.js?v=525', 'js/composer-operations.js?v=525', 'js/composer.js?v=525', 'js/voice.js?v=501', 'js/local-voice.js?v=501', 'js/voice-worklet.js?v=133',
-  'js/transfer.js?v=527', 'js/scanner.js',
-  'js/latency.js?v=367', 'js/image-editor.js?v=447', 'js/ra-core-ui.js?v=525', 'js/overview.js?v=525',
-  'markdown-it/markdown-it-15.0.3.min.js', 'js/markdown.js?v=449',
+const CACHE = CACHE_PREFIX + 'v558'; // keep in sync with APP_VERSION in js/core.js
+const SHELL = ['push-sw.js?v=538', 'js/shared-rules.js?v=501', 'js/ui-helpers.js?v=501', './', 'index.html',   'app.css?v=557', 'i18n.js?v=525', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'logo.png',
+  'js/core.js?v=558', 'js/fusion.js?v=543', 'js/gate.js?v=525', 'js/auth.js?v=525', 'js/net.js?v=525', 'js/computer-connection.js?v=532', 'js/command-transport.js?v=533', 'js/desktop-operations.js?v=532', 'js/connection-resume.js?v=530', 'js/session-selection.js?v=530', 'js/relay-events.js?v=545', 'js/source-ref.js?v=525', 'js/peers.js?v=525', 'js/phone-control.js?v=525', 'js/sheets.js?v=544', 'js/notify.js?v=534', 'js/mode.js?v=386', 'js/chat.js?v=540',
+  'js/history.js?v=544', 'js/files.js?v=543', 'js/screen.js?v=382',   'js/terminal.js?v=545', 'js/composer-operations.js?v=544', 'js/composer.js?v=545', 'js/voice.js?v=501', 'js/local-voice.js?v=501', 'js/voice-worklet.js?v=133',
+  'js/transfer.js?v=536', 'js/scanner.js',
+  'js/latency.js?v=367', 'js/image-editor.js?v=447', 'js/ra-core-ui.js?v=540', 'js/overview.js?v=557',
+  'markdown-it/markdown-it-15.0.3.min.js', 'js/markdown.js?v=539',
   'vendor/xterm.js?v=6.0.0', 'vendor/xterm.css?v=6.0.0',
   'katex/katex.min.js', 'katex/katex.min.css',
   'katex/fonts/KaTeX_AMS-Regular.woff2', 'katex/fonts/KaTeX_Caligraphic-Bold.woff2',

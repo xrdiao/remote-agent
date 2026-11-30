@@ -3,6 +3,7 @@ import { PhoneSessionRegistry } from './session-registry.mjs';
 import { maxFrame } from './transport.mjs';
 
 const registry = new PhoneSessionRegistry();
+export const phoneCapabilities = registry.capabilities;
 
 export const phoneTargets = deviceId => registry.targets(deviceId);
 export const stopPhoneControl = (deviceId, id) => registry.stop(deviceId, id);

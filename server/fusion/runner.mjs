@@ -1,10 +1,14 @@
+import { dispatchCapacity, onDispatchQueueChanged, reconcileDispatchCapacity,
+  registerDispatchWaiters, nextDispatchWaiter } from '../agent/dispatch-capacity.mjs';
+import { publishFusionTaskEvent } from './task-events.mjs';
 import { FusionAgent } from './agent.mjs';
+import { CODEX_BACKEND } from '../codex/state.mjs';
 import { remotePeerProject, remotePeerCatalog } from './remote-peer.mjs';
 import { FusionController } from './controller.mjs';
 import { FusionScheduler } from './scheduler.mjs';
 import { nativeCostSnapshot } from './cost.mjs';
-import { FUSION_READ_ACTIONS, validateFusionAction } from './contract.mjs';
-import { applyFusionControl, fusionActor, fusionEventView, fusionPendingReviews, fusionReviewQueue, authorizeFusionTask, fusionDeliveryReady } from './control.mjs';
+import { FUSION_READ_ACTIONS, RA_MAIN_SWEEP, validateFusionAction } from './contract.mjs';
+import { applyFusionControl, fusionActor, fusionEventView, fusionPendingReviews, fusionReviewQueue, authorizeFusionTask, fusionDeliveryIssue, fusionDeliveryReady, unconfirmedControlDiagnostic } from './control.mjs';
 import { fusionState, stateOfFusionRun, fusionEvent, commitFusion, fusionAttemptWorkIds, newFusionAttempt,
   fusionReviewBatch, fusionReviewKey, recordFusionReceipt, NATIVE_UNSETTLED } from './state.mjs';
 
@@ -125,7 +129,8 @@ export class FusionRunner {
     }
     this.wake();
     if (action.action === 'wait' && run.stopRequested) return { cancelled: true };
-    const deliveryAction = ['wait', 'review'].includes(action.action);
+    const deliveryAction = ['wait', 'review'].includes(action.action)
+      || action.action === 'read_workspace' && result.view === 'overview';
     let deliveryReady = deliveryAction ? fusionDeliveryReady(run, native.turnId) : [];
     if (action.action === 'wait' && !deliveryReady.length && !this.pendingEvents().length && this.hasPendingWork() && !run.stopRequested) {
       const delivered = await new Promise(resolve => this.waiters.set(this.waitKey(native), { native, resolve }));
@@ -211,62 +216,60 @@ export class FusionRunner {
   }
   async reviewResults() {
     const run = this.run;
-    if (this.waiters.size || run.stopRequested
-      || run.attempts.some(row => row.status === 'unknown' || row.kind === 'main' && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued'))) return;
-    let pending = fusionPendingReviews(run);
-    if (run.reviewBlock) {
-      if (run.reviewBlock.key === fusionReviewKey(run, pending)) {
-        if (run.status !== 'blocked') this.commit(next => {
-          next.status = 'blocked'; next.blockedReason = next.reviewBlock.reason;
-        });
-        return;
+    const mainUnavailable = () => this.closed || this.writeBlocked || this.waiters.size || run.stopRequested
+      || run.attempts.some(row => row.kind === 'main' && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued'));
+    const mainActive = () => ['waiting', 'running'].includes(run.status) || run.status === 'blocked' && !!run.reviewBlock;
+    if (mainUnavailable() || !mainActive()) return;
+    const ready = () => {
+      const reviews = fusionPendingReviews(run);
+      const key = fusionReviewKey(run, reviews);
+      const blocked = run.reviewBlock?.key === key;
+      const pending = blocked ? [] : reviews.filter(row => !row.waitingFor);
+      const previousMain = run.attempts.findLast(row => row.kind === 'main');
+      if (pending.length && previousMain?.status === 'failed') {
+        this.blockMain(new Error(previousMain.error || previousMain.result?.error || '主控原生执行失败，待核对后继续'));
+        return null;
       }
-      this.commit(next => {
-        delete next.reviewBlock;
-        if (next.status === 'blocked') { next.status = 'waiting'; next.blockedReason = ''; }
+      const delivery = previousMain?.status !== 'ended' ? [] : fusionDeliveryReady(run).filter(work => !run.attempts.some(attempt =>
+        (!attempt.endedAt || attempt.submission !== 'not_submitted')
+        && attempt.delivery?.some(row => row.workId === work.workId && row.planId === work.planId)));
+      const decisions = this.pendingPlanDecisions();
+      return { pending, delivery, decisions, key, blocked };
+    };
+    const actionable = batch => batch && (batch.pending.length || batch.delivery.length || batch.decisions.length);
+    const current = ready();
+    if (!current) return;
+    if (run.reviewBlock && !current.blocked) this.commit(next => {
+      delete next.reviewBlock;
+      if (next.status === 'blocked') { next.status = 'waiting'; next.blockedReason = ''; }
+    });
+    if (!actionable(current)) {
+      if (current.blocked && run.status !== 'blocked') this.commit(next => {
+        next.status = 'blocked'; next.blockedReason = next.reviewBlock.reason;
       });
-    }
-    if (!['waiting', 'running'].includes(run.status)) return;
-    pending = pending.filter(row => !row.waitingFor);
-    const previousMain = run.attempts.findLast(row => row.kind === 'main');
-    if (pending.length && previousMain?.status === 'failed') {
-      this.blockMain(new Error(previousMain.error || previousMain.result?.error || '主控原生执行失败，待核对后继续'));
       return;
     }
-    const deliveryReady = () => run.attempts.findLast(row => row.kind === 'main')?.status === 'ended'
-      && fusionDeliveryReady(run).filter(work => !run.attempts.some(attempt => attempt.delivery?.some(row =>
-        row.workId === work.workId && row.planId === work.planId)));
-    if ((!pending.length && !deliveryReady()?.length && !this.pendingPlanDecisions().length) || !await this.controller.idle()) return;
-    if (this.closed || run.stopRequested || run.attempts.some(row => row.status === 'unknown'
-      || row.kind === 'main' && (row.status === 'queued' || NATIVE_UNSETTLED.includes(row.status)))) return;
-    pending = fusionPendingReviews(run).filter(row => !row.waitingFor);
-    const delivery = pending.length ? [] : deliveryReady() || [];
-    const decisions = pending.length || delivery.length ? [] : this.pendingPlanDecisions();
-    if (!pending.length && !delivery.length && !decisions.length) return;
+    if (!await this.controller.idle() || mainUnavailable() || !mainActive()) return;
+    const batch = ready();
+    if (!actionable(batch)) return;
+    const { pending, delivery, decisions, key } = batch;
     const id = this.commit(next => {
       const attempt = newFusionAttempt(next, null, null, 'main');
-      if (delivery.length) {
-        Object.assign(attempt, { origin: 'events', bindingId: next.main.bindingId, eventIds: [], delivery,
-          prompt: `Fusion 有 ${delivery.length} 项工作已完成验收，等待正式交付。按下列 workId 读取工作详情、事件与证据，满足当前方案的标准后调用 finish，再给用户总结。不要重新派工。
-${JSON.stringify(delivery.map(work => work.read))}
-本次输入：${attempt.id}` });
-        return attempt.id;
-      }
-      if (decisions.length) {
-        const eventIds = decisions.map(event => event.id);
-        Object.assign(attempt, { origin: 'events', bindingId: next.main.bindingId, eventIds, planDecisionIds: eventIds,
-          prompt: `Fusion 有尚未处理的用户方案决定。按下列工作 ID 调用 read_workspace 读取当前方案和事件，只处理仍属于当前方案的决定。confirm 按已授权范围继续；revise 依据修改意见为同一工作登记仍需确认的新方案；reject 确认收到并停止该方案，不派工。
-${JSON.stringify(decisions.map(({ id, data }) => ({ eventId: id, workId: data.workId, planId: data.planId })))}
-本次输入：${attempt.id}` });
-        return attempt.id;
-      }
-      const ids = new Set(pending.map(row => row.attemptId));
-      const batch = fusionReviewBatch(attempt, [...ids]);
-      batch.key = fusionReviewKey(next, fusionPendingReviews(next));
+      const reviewIds = new Set(pending.map(row => row.attemptId));
+      const decisionIds = new Set(decisions.map(event => event.id));
+      if (pending.length) fusionReviewBatch(attempt, [...reviewIds]).key = key;
       Object.assign(attempt, { origin: 'events', bindingId: next.main.bindingId,
-        eventIds: next.events.filter(row => ids.has(row.data.attemptId) && ['task_result', 'native_error'].includes(row.type)).map(row => row.id),
-        prompt: `Fusion 有 ${pending.length} 项子结果待处置。read_workspace读取pendingReviews，逐项read_task；成功结果review，失败明确补做、取消或提问。已读不等于验收；处理全部可处理项，满足工作标准再finish。保留用户暂停与未知执行，不重发。
-本次输入：${attempt.id}` });
+        eventIds: next.events.filter(row => decisionIds.has(row.id)
+          || reviewIds.has(row.data.attemptId) && ['task_result', 'native_error'].includes(row.type)).map(row => row.id),
+        ...(delivery.length ? { delivery } : {}),
+        ...(decisions.length ? { planDecisionIds: [...decisionIds] } : {}),
+        prompt: [
+          RA_MAIN_SWEEP + ' 先读 read_workspace。',
+          decisions.length && `先核对当前方案决定。confirm 按授权继续，revise 沿用原 workId 登记待确认方案，reject 停止该方案。事件：${JSON.stringify([...decisionIds])}`,
+          pending.length && `有 ${pending.length} 项待处置。沿 pendingReviews.read 及 read_task 核对，成功结果 review，失败明确补做、取消或提问。`,
+          delivery.length && `读取已就绪的工作与证据，满足判据后 finish：${JSON.stringify(delivery.map(work => work.read))}`,
+          `本次输入：${attempt.id}`,
+        ].filter(Boolean).join('\n') });
       return attempt.id;
     });
     this.schedule(id);
@@ -295,30 +298,49 @@ ${JSON.stringify(decisions.map(({ id, data }) => ({ eventId: id, workId: data.wo
       if (main) return !run.attempts.some(value => value.id !== attemptId && value.kind === 'main' && NATIVE_UNSETTLED.includes(value.status));
       return !this.workIsBlocked(work(), task()) && !['stopping', 'stopped'].includes(work().status)
         && !task().stopRequested && !['cancelled', 'stopping'].includes(task().status)
-        && !run.attempts.some(value => value.id !== attemptId && NATIVE_UNSETTLED.includes(value.status)
-          && run.tasks.find(item => item.id === value.taskId)?.workerId === task().workerId)
         && task().dependsOn.every(id => run.tasks.find(value => value.id === id)?.status === 'accepted');
+    };
+    // A persisted preparing attempt already owns its seat. Continue it under
+    // the original attempt and creation IDs even if the app is full.
+    const local = main ? row.app === 'codex' && run.main.windowId === CODEX_BACKEND : !remotePeerProject(work().project);
+    const dispatch = !recovering && local && row.status !== 'preparing'
+      ? { id: attemptId, app: row.app, project: main ? run.project.id : work().project.id, order: row.created } : undefined;
+    let capacityChecked = false;
+    const claim = () => {
+      if (dispatch) {
+        if (!dispatchCapacity(row.app).available) {
+          if (!capacityChecked) {
+            capacityChecked = true;
+            publishFusionTaskEvent(run, attempt(), 'blocked', 'dispatch_capacity_full', 'dispatch_capacity_full');
+            reconcileDispatchCapacity({ app: row.app }).catch(error => this.report('capacity', error));
+          }
+          return false;
+        }
+        const next = nextDispatchWaiter(row.app);
+        if (next && (next.source !== 'fusion' || next.id !== attemptId)) return false;
+      }
+      if (!recovering) this.commit(next => {
+        const attempt = next.attempts.find(value => value.id === attemptId);
+        attempt.status = 'preparing';
+        if (!main) {
+          const task = next.tasks.find(value => value.id === row.taskId);
+          task.status = 'preparing';
+          attempt.inputIds = task.inputs.filter(input => !input.deliveredAt).map(input => input.id);
+        }
+        const effect = next.effects.find(value => value.kind === 'execute' && value.data.attemptId === attemptId);
+        if (effect) { effect.status = 'executing'; effect.startedAt ||= Date.now(); }
+      });
+      return true;
     };
     const job = this.scheduler.submit({
       runId: run.id, lane: main ? 'main' : 'worker', app: row.app, attemptId,
-      workerKey: main ? '' : JSON.stringify([run.id, task().workerId]), priority: main ? 0 : task().priority,
-      ready, execute: async () => {
+      priority: main ? 0 : task().priority, dispatch,
+      ready, claim, execute: async () => {
         if (!ready()) {
           if (!main && this.workIsBlocked(work(), task()))
             throw Object.assign(new Error('工作项等待用户确认'), { awaitingUser: true });
           throw Object.assign(new Error('未提交的 Fusion 任务已取消'), { cancelled: true });
         }
-        if (!recovering) this.commit(next => {
-          const attempt = next.attempts.find(value => value.id === attemptId);
-          attempt.status = 'preparing';
-          if (!main) {
-            const task = next.tasks.find(value => value.id === row.taskId);
-            task.status = 'preparing';
-            attempt.inputIds = task.inputs.filter(input => !input.deliveredAt).map(input => input.id);
-          }
-          const effect = next.effects.find(value => value.kind === 'execute' && value.data.attemptId === attemptId);
-          if (effect) { effect.status = 'executing'; effect.startedAt ||= Date.now(); }
-        });
         return this.agent.execute(run, attemptId, attempt().prompt, recovering, () => {
           if (this.writeBlocked || this.closed) throw new Error('Fusion 执行已暂停');
           if (main) return;
@@ -348,8 +370,15 @@ ${JSON.stringify(decisions.map(({ id, data }) => ({ eventId: id, workId: data.wo
     this.settleExecution(run, attempt, 'done');
   }
   completed(attemptId, result) {
-    if (!this.closed && !this.run.attempts.find(row => row.id === attemptId)?.endedAt)
+    const attempt = () => this.run.attempts.find(row => row.id === attemptId);
+    if (!this.closed && !attempt()?.endedAt) {
       this.commit(next => this.completeAttempt(next, next.attempts.find(row => row.id === attemptId), result));
+      const terminal = attempt()?.nativeTerminal;
+      if (terminal?.native?.turnId && !terminal.stopped && (terminal.error || terminal.completed)) {
+        const state = terminal.error ? 'failed' : 'completed';
+        publishFusionTaskEvent(this.run, attempt(), state, state, terminal.native.turnId);
+      }
+    }
     this.wake();
   }
   settleExecution(run, attempt, status) {
@@ -369,6 +398,7 @@ ${JSON.stringify(decisions.map(({ id, data }) => ({ eventId: id, workId: data.wo
         const effect = next.effects.find(value => value.kind === 'execute' && value.data.attemptId === attemptId);
         if (effect) effect.status = 'pending';
       });
+      publishFusionTaskEvent(this.run, attempt, 'blocked', 'awaiting_user', 'awaiting_user');
       return;
     }
     const unknown = !error.cancelled && !error.nativeRejected && attempt.submission !== 'not_submitted';
@@ -380,6 +410,9 @@ ${JSON.stringify(decisions.map(({ id, data }) => ({ eventId: id, workId: data.wo
       if (task?.attemptIds.at(-1) === row.id) task.status = row.status;
       const agent = task && next.agents.find(value => value.id === task.workerId);
       if (agent) agent.status = unknown ? 'unknown' : error.creationUnknown ? 'blocked' : 'idle';
+      if (error.cancelled) row.outboundEvent = { type: 'cancelled', state: 'cancelled', occurrence: row.id, at: Date.now(),
+        continuation: { source: 'fusion_runner', task_id: row.taskId, thread_id: row.native?.threadId || '',
+          waiting_reason: '', next_action: 'review_cancellation' } };
       if (!error.cancelled) fusionEvent(next, 'native_error', { workId: row.workId, taskId: row.taskId, attemptId,
         reason: error.message, submission: row.submission }, `error:${attemptId}`);
       this.settleExecution(next, row, error.cancelled ? 'cancelled' : unknown ? 'outcomeUnknown' : 'failed');
@@ -389,6 +422,14 @@ ${JSON.stringify(decisions.map(({ id, data }) => ({ eventId: id, workId: data.wo
         next.blockedReason = error.message;
       }
     });
+    if (error.cancelled) {
+      const saved = this.run.attempts.find(row => row.id === attemptId);
+      if (saved) publishFusionTaskEvent(this.run, saved, 'cancelled', 'cancelled', saved.id);
+    } else if (!unknown && !error.creationUnknown) {
+      if (error.message === 'native_task_approval_initialization_blocked')
+        publishFusionTaskEvent(this.run, attempt, 'blocked', 'approval_initialization_blocked', 'approval_initialization_blocked');
+      else publishFusionTaskEvent(this.run, attempt, 'failed', 'failed', 'failed');
+    }
     this.wake();
   }
   async mainEnded(attemptId, turn) {
@@ -423,11 +464,10 @@ ${JSON.stringify(decisions.map(({ id, data }) => ({ eventId: id, workId: data.wo
           const receivedReadError = event.type === 'control_error' && FUSION_READ_ACTIONS.includes(event.data.action) && event.data.details
             && main.native?.threadId && event.data.native?.threadId === main.native.threadId
             && event.data.native?.turnId === candidate.nativeTurnId && event.deliveredTo === candidate.nativeTurnId;
-          return !candidate.eventIds.includes(event.id) && (!event.data.workId || event.data.workId === work.id) && !receivedReadError;
+          return !candidate.eventIds.includes(event.id) && (!event.data.workId || event.data.workId === work.id)
+            && !receivedReadError && !unconfirmedControlDiagnostic(next, event);
         });
-        const unresolved = next.tasks.some(task => task.workId === work.id && task.executor !== 'main' && task.required && task.status !== 'accepted')
-          || fusionPendingReviews(next).some(row => row.workId === work.id)
-          || next.attempts.some(row => row.id !== main.id && row.workId === work.id && NATIVE_UNSETTLED.includes(row.status));
+        const unresolved = fusionDeliveryIssue(next, work);
         const stopping = stopped || ['stopping', 'stopped'].includes(work.status);
         if (!turn.completed || turn.error || arrived || unresolved || stopping || candidate.planId !== work.planId) {
           if (!turn.supersededBy) work.status = stopping ? work.status === 'stopped' ? 'stopped' : 'stopping' : 'running';
@@ -696,13 +736,27 @@ export class FusionRuntime {
     }));
     return this.runners.get(run);
   }
-  initialize({ adapterRegistry } = {}) {
+  initialize({ adapterRegistry, dispatchReady } = {}) {
     if (this.initialized) return [];
     this.initialized = true;
     this.adapterRegistry = adapterRegistry;
     this.state.initialize();
-    return this.state.all().filter(run => run.main.bindingId).map(run => Promise.resolve().then(async () => {
+    registerDispatchWaiters('fusion', app => this.scheduler.dispatchWaiters(app));
+    onDispatchQueueChanged(app => this.scheduler.drain(app));
+    // Register both consumers before persisted jobs compete for a released seat.
+    const ready = Promise.resolve(dispatchReady);
+    return this.state.all().filter(run => run.main.bindingId).map(run => ready.then(async () => {
       const runner = this.runner(run);
+      const cancelledCreations = run.agents.flatMap(owner => (owner.creations || []).filter(creation =>
+        creation.status === 'creating' && creation.nativeCreationPhase === 'preflight' && !creation.nativeThreadId
+        && run.attempts.some(attempt => attempt.id === creation.attemptId && attempt.endedAt
+          && attempt.submission === 'not_submitted')).map(creation => creation.id));
+      if (cancelledCreations.length) runner.commit(next => {
+        for (const owner of next.agents) for (const creation of owner.creations || []) {
+          if (cancelledCreations.includes(creation.id))
+            Object.assign(creation, { status:'rejected', nativeCreationPhase:'not_dispatched', nativeCreationObservedAt:Date.now() });
+        }
+      });
       if (run.stopRequested && run.status === 'stopped') return;
       runner.recoveringFromDisk = true;
       runner.commit(next => { next.status = next.stopRequested ? 'stopping' : 'recovering'; });

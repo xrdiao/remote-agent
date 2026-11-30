@@ -40,7 +40,7 @@ export class FusionController {
       if (binding.windowId !== context.page.id || run.main.windowId !== context.page.id) this.runner.commit(next => {
         next.bindings.find(row => row.id === binding.id).windowId = next.main.windowId = context.page.id;
       });
-      context.cdp.onclose = error => this.failed(context, error);
+      if (context.cdp) context.cdp.onclose = error => this.failed(context, error);
       this.unsubscribe = this.provider(context).subscribe(context, error => {
         if (error) this.failed(context, error);
         else if (this.context === context) this.check();
@@ -140,7 +140,11 @@ export class FusionController {
       const unseen = !run.observedMainMessages.includes(turn.id);
       const userInput = unseen && (newAttempt || attempt && (attempt.origin === 'user'
         || attempt.native?.messageId && turn.id !== attempt.native.messageId));
-      if (newAttempt || attempt && (!attempt.acceptedAt || attempt.status === 'unknown' || unseen)) {
+      const active = turn.current && !turn.ended && !turn.error && !run.stopRequested
+        && !attempt?.endedAt && !attempt?.nativeTerminal && !attempt?.stopRequested && attempt?.status !== 'stopping';
+      const activateRun = active && (['ready', 'waiting', 'recovering'].includes(run.status)
+        || run.status === 'blocked' && (userInput || attempt?.status === 'unknown' && !run.reviewBlock));
+      if (newAttempt || attempt && (!attempt.acceptedAt || attempt.status === 'unknown' || unseen || activateRun)) {
         const id = this.runner.commit(next => {
           const row = newAttempt ? newFusionAttempt(next, null, null, 'main') : next.attempts.find(row => row.id === attempt.id);
           if (newAttempt) Object.assign(row, { origin: 'user', bindingId: next.main.bindingId });
@@ -155,13 +159,13 @@ export class FusionController {
             }
             delete row.error; delete row.outcomeUnknown;
           }
+          if (activateRun && row.status === 'running') { next.status = 'running'; next.blockedReason = ''; }
           if (!next.observedMainTurns.includes(turn.turnId)) next.observedMainTurns.push(turn.turnId);
           if (unseen) next.observedMainMessages.push(turn.id);
           if (userInput) {
             const event = fusionEvent(next, 'user_input', { text: turn.user, native: { ...row.native, messageId: turn.id } },
               `user:${turn.threadId}:${turn.id}`);
             event.deliveredTo = turn.turnId;
-            if (next.status === 'blocked') { next.status = 'running'; next.blockedReason = ''; }
             this.acknowledgeUserAnswers(next, turn.threadId);
           }
           return row.id;
@@ -315,7 +319,7 @@ export class FusionController {
     await this.start();
     if (!this.context) return false;
     await this.check();
-    return !!this.latest?.turn.ended || this.latest?.turn.turnId === '' && !this.latest.requests.length;
+    return !!this.latest && (this.latest.turn.ended || !this.latest.turn.turnId && !this.latest.requests.length);
   }
   readAttempt(context, attempt) {
     return this.provider(context).readTurn(this.runner.agent, context,

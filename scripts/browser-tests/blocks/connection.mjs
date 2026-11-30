@@ -1,4 +1,5 @@
 import { attr } from '../context.mjs';
+import { runPairingDevice } from '../pairing-device.mjs';
 
 export default [
   { id: 'connection.ready', title: '原配对认证及实时连接', refs: ['F01', 'F02', 'W01'], mode: 'read', async run(c) {
@@ -25,6 +26,10 @@ export default [
     c.check([401, 403].includes(response.status), '无配对签名的目录请求被拒绝');
     return { status: response.status };
   } },
-  { id: 'connection.pairing-device', title: '新配对、2FA、撤销与重放', refs: ['F02', 'F21'], mode: 'manual',
-    reason: '需要专门的第二配对身份与授权场景；不撤销用户现有配对。' },
+  { id: 'connection.pairing-device', title: '机主批准临时设备配对、签名重放拒绝与撤销', refs: ['F02', 'F21'],
+    mode: 'write', run: c => runPairingDevice(c) },
+  { id: 'connection.pairing-device.2fa', title: '2FA 启用时新设备验证及机主批准', refs: ['F02', 'F21'],
+    mode: 'write', run: c => runPairingDevice(c, 'secondFactor') },
+  { id: 'connection.pairing-device.online-invitation', title: '在线邀请的一次性消费、批准及撤销', refs: ['F02', 'F21'],
+    mode: 'write', run: c => runPairingDevice(c, 'onlineInvitation') },
 ];

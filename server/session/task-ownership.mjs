@@ -1,10 +1,27 @@
 // The optional MCP integration installs its durable task reader once.
 let taskOwner = () => false;
+let approvalOwner = () => undefined;
 
 export function registerNativeTaskOwnership(check) {
   taskOwner = check;
 }
 
+export function registerCodexTaskApprovalOwnership(findOwner) {
+  approvalOwner = findOwner;
+}
+
+export function assertCodexTaskApprovalOwner(threadId, taskId) {
+  const owner = approvalOwner(threadId);
+  if (owner && owner !== taskId) throw new Error('native_approval_owned_by_submitter');
+}
+
 export function assertNativeSessionUnclaimedByTask(binding) {
-  if (!binding.host && taskOwner(binding, { exact: true })) throw new Error('native_session_claimed');
+  if (!binding.host && taskOwner(binding)) throw new Error('native_session_claimed');
+}
+import { reconcileDispatchClaims } from '../agent/dispatch-capacity.mjs';
+
+
+export function reconcileNativeSessionTaskClaim(binding) {
+  if (!binding.host && taskOwner(binding))
+    return reconcileDispatchClaims({ app: binding.app, threadId: binding.threadId });
 }

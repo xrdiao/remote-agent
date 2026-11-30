@@ -2,7 +2,7 @@ import { ConversationRef } from '../session/binding.mjs';
 // 对话：聊天轮询、历史加载、发送与附件
 import fs from 'node:fs';
 import path from 'node:path';
-import { mod, pathKey } from '../../lib/platform.mjs';
+import { mod, pathKey, samePath } from '../../lib/platform.mjs';
 import { codexContext } from '../windows.mjs';
 import { cdpRead, awaitCdpRead } from '../cdp.mjs';
 import { PAGE_SRC, helpersCall } from '../page/build.mjs';
@@ -228,6 +228,10 @@ export const methods = {
     const draftGeneration = this.draftGeneration, draftRevision = this.draftRevision;
     const readDraft = !this.mentionBusy && !this.draftWriting && !this.queueEditing;
     const source = nativeWindow(cdp);
+    const fusion = this.app === 'codex' && this.fusionRun;
+    const main = fusion && fusion.bindings.find(row => row.id === fusion.main.bindingId && row.app === detailBinding.app
+      && row.threadId === detailBinding.threadId && row.windowId === detailBinding.windowId
+      && detailBinding.codexOwnerRoot && samePath(row.project.root, detailBinding.codexOwnerRoot, !row.host));
     let freshSnapshot = null, toolDetailsRead;
     const enrichTools = async chat => {
       if (this.app !== 'codex') return;
@@ -254,6 +258,12 @@ export const methods = {
       if (state.requested) { state.sent = true; state.resolve(); }
     };
     const read = async () => {
+      // The controller can finish a thread while the shared renderer displays a different session.
+      if (source && main) {
+        const { chat } = await source.readConversation({ app: main.app, threadId: main.threadId,
+          host: main.host || '', cwd: main.project.root }, true);
+        return chat && structuredClone(chat);
+      }
       const child = this.mainTab?.cdp === cdp ? this.mainTab.child || '' : '';
       const known = (this.itemCache?.get(this.threadId || '')?.completeTurns || []).map(([id]) => id);
       let snapshot;
@@ -762,11 +772,12 @@ export const methods = {
       this.pollChat(true).catch(() => {});
     }
     this.syncAttachments().catch(() => {});
-    if (now && !queued && !receiptToken?.pending) this.emit({ t: 'status', ok: true, msg: '已打断当前任务并发送' });
+    if (now && !queued && !receiptToken?.pending)
+      this.emit({ t: 'status', ok: true, msg: receiptApp === 'devin' ? 'Devin 已接收这条消息' : '已打断当前任务并发送' });
     return queued;
   },
-  async answerQuestion(qi, oi, part, text) {
-    return runNativeAction(this, 'question', qi, oi, part, text);
+  async answerQuestion(qi, oi, part, text, message) {
+    return runNativeAction(this, 'question', qi, oi, part, text, message);
   },
 
 
@@ -819,13 +830,16 @@ export const methods = {
   },
   async setDraft(text) {
     if (this.app === 'fusion' || text.length > 20000) return false;
-    if (!this.cdp) return false;
-    if (this.app === 'codex') {
-      const value = await nativeWindow(this.cdp).composerCall(`nativeSessionInfo('codex', ${JSON.stringify(this.threadId)}, 'draft', ${JSON.stringify({ text, format: 'plain' })})`, { app: 'codex', threadId: this.threadId });
+    const binding = ConversationRef.capture(this), { cdp, threadId } = binding;
+    if (!cdp) return false;
+    if (binding.app === 'codex') {
+      const value = await nativeWindow(cdp).composerCall(`nativeSessionInfo('codex', ${JSON.stringify(threadId)}, 'draft', ${JSON.stringify({ text, format: 'plain' })})`, { app: 'codex', threadId });
+      if (!binding.isCurrent(this)) return false;
       if (value === text) this.lastDraft = value;
       return value === text;
     }
-    const native = await this.cdp.evaluate(`(() => { const h = ${PAGE_SRC}; return (!${JSON.stringify(this.selectedThread || '')} || h.activeThread() === ${JSON.stringify(this.selectedThread || '')}) && (h.composerDraft() === ${JSON.stringify(text)} || h.setComposerDraft(${JSON.stringify(text)})) ? { draft: h.composerDraft() } : null; })()`);
+    const native = await cdp.evaluate(`(() => { const h = ${PAGE_SRC}; return (!${JSON.stringify(this.selectedThread || '')} || h.activeThread() === ${JSON.stringify(this.selectedThread || '')}) && (h.composerDraft() === ${JSON.stringify(text)} || h.setComposerDraft(${JSON.stringify(text)})) ? { draft: h.composerDraft() } : null; })()`);
+    if (!binding.isCurrent(this)) return false;
     if (native?.draft === text.replace(/\n+$/g, '')) { this.lastDraft = native.draft; return true; }
     return false;
   },

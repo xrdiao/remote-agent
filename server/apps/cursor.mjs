@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { answerComposerQuestion, stopWindowThread, windowQueue } from './capabilities/window-actions.mjs';
+import { stopWindowThread, windowQueue } from './capabilities/window-actions.mjs';
 import { cdpRead, pollUntil } from '../cdp.mjs';
 import { changeDesktopFiles, desktopUsageContext, showDesktopSettings, terminalProjectFromRoots, withDesktopFiles } from './capabilities/desktop-editor.mjs';
 import { fusionModelMenu } from './capabilities/fusion-model-menu.mjs';
@@ -14,6 +14,33 @@ import { rememberCursorSessionProject, storedProjectSession } from '../project-w
 
 // Phone viewers of the same window share its native menu/thought UI.
 const cursorUiReads = new Map();
+
+async function answerCursorQuestion(_qi, _oi, part, text, message) {
+  const binding = ConversationRef.capture(this);
+  await this.assertSelectedThread();
+  binding.assertCurrent(this);
+  if (!message?.nativeQuestionId || !binding.threadId) throw new Error('原生问题已更新，请重新查看');
+  const args = { id: message.nativeQuestionId, questionId: message.questionId, optionId: message.optionId, part, text };
+  const result = await binding.cdp.evaluate(helpersCall(
+    `nativeSessionAction('cursor', ${JSON.stringify(binding.threadId)}, 'question', ${JSON.stringify(args)})`,
+    { app: 'cursor', threadId: binding.threadId }));
+  binding.assertCurrent(this);
+  if (result !== true) throw Object.assign(new Error('Cursor 尚未确认收到回答，请核对原生请求'), { outcomeUnknown: true });
+  this.refreshSoon(300);
+  return part === 'option' ? 'selected' : result;
+}
+
+async function cursorQueueDelivery(message, action) {
+  const binding = ConversationRef.capture(this);
+  await this.assertSelectedThread();
+  binding.assertCurrent(this);
+  const request = { id: String(message.id), runId: message.runId };
+  const result = await binding.cdp.evaluate(helpersCall(
+    `nativeSessionAction('cursor', ${JSON.stringify(binding.threadId)}, ${JSON.stringify(action)}, ${JSON.stringify(request)})`));
+  if (binding.isCurrent(this)) this.refreshSoon(300);
+  return result;
+}
+
 const projectPanelHidden = `(() => {
   const workbench = document.querySelector('.monaco-workbench');
   const panel = workbench?.querySelector('.part.auxiliarybar');
@@ -23,7 +50,7 @@ const projectPanelHidden = `(() => {
 // Implementation support; runtime availability comes from the selected view and native menus.
 export const capabilities = {
   model: true, effort: true, fast: true,
-  queue: true, steer: false, queueEdit: true,
+  queue: true, steer: true, queueEdit: true,
   questions: true, approvals: true, attachments: true, fileReferences: false,
   editor: true, terminal: true, settings: true, usage: true,
   fork: false, extraActions: true,
@@ -79,18 +106,38 @@ export const adapter = {
   async newChat(project = '') {
     const origin = ConversationRef.capture(this);
     await this.adapter.ensureProjectPanel.call(this);
-    const before = project ? '' : await this.cdp.evaluate(helpersCall('activeThread()'));
-    const created = project ? await this.cdp.evaluate(helpersCall(`nativeSessionAction('cursor', '', 'createProjectChat', ${JSON.stringify(project)})`)) : '';
+    const coldProject = project && this.winTitle !== 'Cursor Agents'
+      && !await origin.cdp.evaluate(helpersCall('agentStartupState("cursor")'));
+    let materialized = '';
+    if (coldProject) {
+      const roots = await editorRoots(this.editorCdp, 'cursor');
+      if (!this.projectMatches(roots, project, '')) throw new Error('当前窗口不属于所选项目，尚未创建会话');
+      const entry = await this.waitFor(`nativeSessionInfo('cursor', '', 'projectCreationEntry')`, 50);
+      if (!entry) throw new Error('Cursor 原生新建会话入口尚未就绪');
+      if (entry === 'toolbar') {
+        origin.assertCurrent(this);
+        const before = await origin.cdp.evaluate(helpersCall('activeThread()'));
+        await this.pressControl('newChat');
+        // Cursor may reveal an empty draft without creating a stored conversation.
+        const mounted = await this.waitFor(`nativeSessionInfo('cursor', '', 'projectCreationDraft')`, 50);
+        if (!mounted) throw new Error('Cursor 新会话输入区尚未就绪');
+        if (mounted.thread && mounted.thread !== 'empty-state-draft' && mounted.thread !== before) materialized = mounted.thread;
+      }
+    }
+    origin.assertCurrent(this);
+    const before = project ? '' : await origin.cdp.evaluate(helpersCall('activeThread()'));
+    const created = project ? materialized
+      || await origin.cdp.evaluate(helpersCall(`nativeSessionAction('cursor', '', 'createProjectChat', ${JSON.stringify(project)})`)) : '';
     if (!project) await this.pressControl('newChat');
     for (let i = 0; i < 40; i++) {
       await new Promise(r => setTimeout(r, 150));
       const chat = await this.cdp.evaluate(helpersCall('extract()'));
-      if (!chat || (project ? chat.thread !== created || chat.items.length : chat.thread === before && chat.items.length)) continue;
+      if (!chat || (project ? !created || chat.thread !== created || chat.items.length : chat.thread === before && chat.items.length)) continue;
       if (project) {
-        const context = await cursorThreadContext(this.cdp, created);
+        const context = await cursorThreadContext(this.cdp, chat.thread);
         if (!context.roots.some(root => !root.host && samePath(root.root, project)))
           throw new Error('Cursor 新会话的原生工作区与所选项目不一致');
-        rememberCursorSessionProject(created, project, this.windowId);
+        rememberCursorSessionProject(chat.thread, project, this.windowId);
       }
       origin.assertCurrent(this);
       cdpRead.getStore()?.throwIfAborted();
@@ -159,7 +206,8 @@ export const adapter = {
       cdpRead.getStore()?.throwIfAborted();
       if (this.threadId !== id) this.clearViewState();
       SessionBinding.commit(this, { threadId: id, selectedThread: id });
-      await this.currentRoots(cursorContextRoots(id, opened.info));
+      const roots = cursorContextRoots(id, opened.info);
+      await this.currentRoots(roots, cursorImageProject(id, opened.info, roots));
       this.publishThread('已切换会话');
       confirmed = true;
     } finally {
@@ -178,12 +226,12 @@ export const adapter = {
     emit({ list: list || [], loading: list === null });
   },
 
-  async currentRoots(confirmedRoots = null) {
-    // The exact native context was verified before this binding was committed.
-    if (this.threadId && Array.isArray(confirmedRoots)) return confirmedRoots;
+  async currentRoots(captureImageProject) {
     if (this.threadId) {
-      const context = await cursorThreadContext(this.cdp, this.threadId);
-      return cursorContextRoots(this.threadId, context);
+      const id = this.threadId, context = await cursorThreadContext(this.cdp, id);
+      const roots = cursorContextRoots(id, context);
+      captureImageProject?.(cursorImageProject(id, context, roots));
+      return roots;
     }
     if (this.winTitle === 'Cursor Agents') {
       const workspace = await this.cdp.evaluate(helpersCall('cursorWorkspace()'));
@@ -239,9 +287,13 @@ export const adapter = {
 
   async submitPrompt(now, busy, when, queued, mentions, _receipt, files, text, target) {
     const { cdp, thread } = target;
-    return this.submitPromptKey('', queued, () => cdp.evaluate(helpersCall(
-      `nativeSessionAction('cursor', ${JSON.stringify(thread)}, 'send', ${JSON.stringify({ text, requestId: randomUUID(), when: when || '', requireActive: true })})`,
-    )), { cdp, text, thread });
+    return this.submitPromptKey('', queued, async () => {
+      const result = await cdp.evaluate(helpersCall(
+        `nativeSessionAction('cursor', ${JSON.stringify(thread)}, 'send', ${JSON.stringify({ text, requestId: randomUUID(), when: when || '', requireActive: true })})`,
+      ));
+      if (result?.dispatchRejected) throw Object.assign(Error(result.dispatchRejected), { outcomeUnknown:false });
+      return result;
+    }, { cdp, text, thread });
   },
 
   async fileAgentMarks(f, text, changes, diff) {
@@ -265,6 +317,13 @@ function cursorContextRoots(id, context) {
     if (saved?.workspaceConfirmed) return [{ root: saved.workspace, host: '' }];
   }
   return context.roots.filter(root => !root.host).map(root => ({ ...root, root: localFilePath(root.root) }));
+}
+
+function cursorImageProject(id, context, roots) {
+  if (context.threadId !== id) return null;
+  if (context.cwd) return { root: context.cwd, host: context.host || '' };
+  // cursorContextRoots may recover this conversation's confirmed native project.
+  return roots[0] || null;
 }
 
 export const methods = {
@@ -376,7 +435,11 @@ async toggleMax() {
 export const nativeCapabilities = {
   window: {
     composer: { directSubmit: true, typeDraft: adapter.typeDraft, submitPrompt: adapter.submitPrompt },
-    actions: { stop: stopWindowThread, question: answerComposerQuestion },
-    queue: windowQueue,
+    actions: { stop: stopWindowThread, question: answerCursorQuestion },
+    queue: {
+      ...windowQueue,
+      send(m) { return cursorQueueDelivery.call(this, m, 'queueSend'); },
+      steer(m) { return cursorQueueDelivery.call(this, m, 'queueSteer'); },
+    },
   },
 };

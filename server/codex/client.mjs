@@ -1,11 +1,21 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { EventEmitter } from 'node:events';
-import { readdir, access } from 'node:fs/promises';
+import { readdir, access, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
+import WebSocket from 'ws';
 
 const REQUEST_TIMEOUT_MS = 30000;
+
+function appServerEnvironment() {
+  const proxy = process.env.CODEX_APP_SERVER_PROXY;
+  if (!proxy) return process.env;
+  const local = 'localhost,127.0.0.1,::1';
+  return { ...process.env, HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy,
+    http_proxy: proxy, https_proxy: proxy, all_proxy: proxy, NO_PROXY: local, no_proxy: local };
+}
 
 export async function codexBinary() {
   if (process.env.CODEX_BIN) { await access(process.env.CODEX_BIN); return process.env.CODEX_BIN; }
@@ -21,49 +31,103 @@ export async function codexBinary() {
   throw new Error('未找到 Codex 后台程序，请安装 Codex 扩展或配置 CODEX_BIN');
 }
 
-// A relay owns one app-server. Phone connections own subscriptions, never the process.
+function connectSocket(socket) {
+  return new Promise((resolve, reject) => {
+    const connection = new WebSocket('ws+unix://' + socket + ':/', { handshakeTimeout: 2000 });
+    connection.once('error', reject);
+    connection.once('open', () => {
+      connection.off('error', reject);
+      resolve(connection);
+    });
+  });
+}
+
+async function existingSocket(socket) {
+  try { return await connectSocket(socket); }
+  catch (error) {
+    if (!['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw error;
+  }
+}
+
+// Linux relay processes reconnect to the same private Codex app-server.
+// Other transports still use a relay-owned stdio instance.
 export class CodexClient extends EventEmitter {
-  constructor({ binary = codexBinary, spawnProcess = spawn } = {}) {
+  constructor({ binary = codexBinary, spawnProcess = spawn, socket } = {}) {
     super();
     this.binary = binary;
     this.spawnProcess = spawnProcess;
+    this.socket = socket;
     this.pending = new Map();
     this.nextId = 0;
     this.generation = 0;
+  }
+
+  async openSocket() {
+    const existing = await existingSocket(this.socket);
+    if (existing) return existing;
+    await mkdir(path.dirname(this.socket), { recursive: true, mode: 0o700 });
+    const binary = await this.binary();
+    const child = this.spawnProcess(binary, ['-c', 'thread_unload_delay_secs=0', 'app-server', '--listen', 'unix://' + this.socket], {
+      detached: true, stdio: 'ignore', env: appServerEnvironment(),
+    });
+    let failure;
+    child.once('error', error => { failure = error; });
+    child.once('exit', (code, signal) => { failure = Error(`Codex 后台启动退出（${signal || code}）`); });
+    child.unref();
+    const deadline = Date.now() + 8000;
+    do {
+      const connected = await existingSocket(this.socket);
+      if (connected) return connected;
+      if (failure) throw failure;
+      await delay(40);
+    } while (Date.now() < deadline);
+    child.kill();
+    throw Error('Codex 后台 socket 启动超时');
   }
 
   connect() {
     if (this.ready) return Promise.resolve();
     if (this.connecting) return this.connecting;
     this.connecting = (async () => {
-      const binary = await this.binary();
-      const child = this.child = this.spawnProcess(binary, ['-c', 'thread_unload_delay_secs=0', 'app-server', '--stdio'], {
-        stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+      const websocket = this.socket ? this.websocket = await this.openSocket() : null;
+      const child = websocket ? null : this.child = this.spawnProcess(await this.binary(), ['-c', 'thread_unload_delay_secs=0', 'app-server', '--stdio'], {
+        stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: appServerEnvironment(),
       });
       this.generation++;
       this.stderr = '';
-      child.stderr.on('data', data => { this.stderr = (this.stderr + data).slice(-4000); });
-      const lines = createInterface({ input: child.stdout });
-      lines.on('line', line => this.receive(JSON.parse(line)));
+      const transport = websocket || child;
+      this.transport = transport;
+      const lines = child && createInterface({ input: child.stdout });
       const closed = error => {
-        if (this.child !== child) return;
+        if (this.transport !== transport) return;
+        this.transport = null;
         this.child = null;
+        this.websocket = null;
         this.ready = false;
-        lines.close();
+        lines?.close();
         const disconnected = Object.assign(new Error(error.message, { cause: error }), { code: 'CODEX_RPC_DISCONNECTED' });
         for (const pending of this.pending.values()) pending.reject(disconnected);
         this.pending.clear();
         this.emit('disconnected', error);
       };
-      child.once('error', closed);
-      child.stdin.once('error', closed);
-      child.once('exit', (code, signal) => closed(new Error(`Codex 后台已退出（${signal || code}）${this.stderr ? ': ' + this.stderr : ''}`)));
+      if (websocket) {
+        websocket.on('message', bytes => this.receive(JSON.parse(bytes)));
+        websocket.on('error', closed);
+        websocket.once('close', code => closed(Error(`Codex 后台连接已断开（${code}）`)));
+      } else {
+        child.stderr.on('data', data => { this.stderr = (this.stderr + data).slice(-4000); });
+        lines.on('line', line => this.receive(JSON.parse(line)));
+        child.once('error', closed);
+        child.stdin.once('error', closed);
+        child.once('exit', (code, signal) => closed(new Error(`Codex 后台已退出（${signal || code}）${this.stderr ? ': ' + this.stderr : ''}`)));
+      }
       try {
         await this.request('initialize', { clientInfo: { name: 'remote-agent', version: '1.0' }, capabilities: { experimentalApi: true } });
         this.notify('initialized');
         this.ready = true;
       } catch (error) {
-        child.kill();
+        websocket?.close();
+        child?.kill();
         closed(error);
         throw error;
       }
@@ -82,7 +146,11 @@ export class CodexClient extends EventEmitter {
     }
   }
 
-  write(packet) { this.child.stdin.write(JSON.stringify(packet) + '\n'); }
+  write(packet) {
+    const data = JSON.stringify(packet);
+    if (this.websocket) this.websocket.send(data);
+    else this.child.stdin.write(data + '\n');
+  }
   request(method, params = {}, { onLateResult, onLateError = () => {}, lateSignal, timeout = REQUEST_TIMEOUT_MS } = {}) {
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
@@ -130,5 +198,8 @@ export class CodexClient extends EventEmitter {
     }
   }
   reject(id, message) { this.write({ id, error: { code: -32601, message } }); }
-  close() { this.child?.kill(); }
+  close() {
+    this.websocket?.close();
+    this.child?.kill();
+  }
 }

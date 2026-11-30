@@ -1,8 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { bindDeviceConnection, computerId } from '../../lib/auth.mjs';
-import { createPhoneConversation } from './conversation.mjs';
 import { PhoneActionScheduler } from './actions.mjs';
+import { PhoneCapabilityService } from './capability.mjs';
 import { PhoneTransport, sendPhone } from './transport.mjs';
 
 const participants = session => [...new Set([session.owner.id, session.host.device.id])];
@@ -13,8 +13,9 @@ export class PhoneSessionRegistry {
   #tickets = new Map();
   #sessions = new Map();
 
-  constructor({ createConversation = createPhoneConversation } = {}) {
+  constructor({ createConversation = async (...args) => (await import('./conversation.mjs')).createPhoneConversation(...args) } = {}) {
     this.createConversation = createConversation;
+    this.capabilities = new PhoneCapabilityService(this.#hosts, (session, reason) => this.#end(session, reason));
   }
 
   #issue(item) {
@@ -35,7 +36,7 @@ export class PhoneSessionRegistry {
 
   targets(deviceId) {
     return {
-      phones: [...this.#hosts.values()].filter(host => host.online && host.device.id !== deviceId && !host.session)
+      phones: [...this.#hosts.values()].filter(host => host.online && host.device.id !== deviceId && !host.session && !host.armedHost)
         .map(host => ({ ...host.device, conversation: host.agentVersion === 3 })),
       conversations: [...this.#sessions.values()].filter(session => session.chat && authorized(session, deviceId))
         .map(session => ({ ...this.#target(session), canReshare: session.host.device.id === deviceId })),
@@ -57,11 +58,12 @@ export class PhoneSessionRegistry {
   ticket({ id: deviceId, name }, { role, phone, session: id } = {}) {
     const device = { id: deviceId, name };
     const session = this.#sessions.get(id);
-    if (role === 'resume' && session?.active && session.host.device.id === deviceId)
+    if (role === 'resume' && session?.active && session.host.device.id === deviceId &&
+        (!session.armed || !session.host.online && !this.capabilities.expired(session)))
       return this.#issue({ role: 'host', device, session, host: session.host });
     if (role === 'host' && !this.#hosts.has(deviceId)) return this.#issue({ role, device });
     const host = this.#hosts.get(phone);
-    if (role === 'controller' && deviceId !== phone && host?.online && host.agentVersion === 3 && !host.session)
+    if (role === 'controller' && deviceId !== phone && host?.online && host.agentVersion === 3 && !host.session && !host.armedHost)
       return this.#issue({ role, device, host });
     if (role === 'viewer' && authorized(session, deviceId) && session.chat && !session.viewer)
       return this.#issue({ role, device, session });
@@ -114,11 +116,13 @@ export class PhoneSessionRegistry {
     if (!session) {
       if (this.#hosts.has(id)) return false;
       client.online = true;
+      client.armedHost = hello.agentVersion === 3 && hello.armed === true;
       this.#hosts.set(id, client);
-      sendPhone(client, { type: 'online' });
+      sendPhone(client, { type: 'online', ...(client.armedHost ? { armedVersion: 3 } : {}) });
       return true;
     }
     if (client.agentVersion !== 3 || !session.active || session.ended || session.host !== host || this.#hosts.get(id) !== host) return false;
+    if (session.armed && (hello.armed !== true || host.online || this.capabilities.expired(session))) return false;
     // Fence the previous connection before its asynchronous close and any in-flight ACK.
     host.online = false;
     host.session = null;
@@ -130,6 +134,13 @@ export class PhoneSessionRegistry {
     client.session = session;
     client.online = true;
     this.#hosts.set(id, client);
+    if (session.armed) {
+      client.armedHost = client.armedOnce = true;
+      session.permissionRequired = hello.capture !== true;
+      sendPhone(client, { type: 'armedResume' });
+      this.capabilities.publish(session);
+      return true;
+    }
     if (hello.capture === true && !session.permissionRequired) this.#startCapture(session);
     else {
       session.permissionRequired = true;
@@ -145,7 +156,7 @@ export class PhoneSessionRegistry {
   }
 
   #request(host, requester) {
-    if (!host.online || host.socket.readyState !== 1 || host.agentVersion !== 3 || host.session ||
+    if (!host.online || host.socket.readyState !== 1 || host.agentVersion !== 3 || host.session || host.armedHost ||
         this.#hosts.get(host.device.id) !== host || host.device.id === requester?.device.id) return false;
     const session = { id: randomUUID(), host, owner: requester?.device || host.device, requester, active: false,
       access: new AbortController(), events: new EventEmitter() };
@@ -204,21 +215,10 @@ export class PhoneSessionRegistry {
   }
 
   async #startConversation(session) {
-    const { transport, actions, access, events } = session;
     try {
       const chat = await this.createConversation({ id: session.id, devices: participants(session), title: session.host.device.name }, {
-        signal: access.signal,
+        ...this.capabilities.context(session),
         onLost: () => this.#end(session, 'conversationFailed'),
-        begin: callerSignal => {
-          if (transport.state === 'permission') throw Error('请在被控手机上重新授权屏幕共享，授权后可继续当前会话。');
-          if (transport.state !== 'ready') throw Error('手机连接不可用，请在连接恢复后重新观察手机。');
-          return AbortSignal.any([callerSignal, access.signal, transport.epoch.signal]);
-        },
-        events,
-        state: () => transport.state === 'ready' && transport.observation && { ...transport.observation, screen: transport.geometry },
-        image: () => transport.state === 'ready' && transport.frame && { frame: transport.frame.subarray(4), screen: transport.geometry },
-        needsObservation: () => actions.observationRequired,
-        exclusive: (signal, run) => actions.exclusive(signal, run),
       });
       if (session.ended) { chat.close(); return; }
       session.chat = chat;
@@ -234,10 +234,59 @@ export class PhoneSessionRegistry {
     }
   }
 
+  #messageArmed(host, message) {
+    let session = host.session;
+    if (message.type === 'arm' && message.version === 3 && !session && !host.armedOnce) {
+      session = { id: randomUUID(), host, owner: host.device, active: true, armed: true,
+        events: new EventEmitter(), access: new AbortController(), authorization: [] };
+      session.transport = new PhoneTransport(session);
+      session.actions = new PhoneActionScheduler(session);
+      if (!this.capabilities.arm(session, message.durationMs)) return false;
+      host.armedOnce = true;
+      host.session = session;
+      this.#sessions.set(session.id, session);
+      return true;
+    }
+    if (!session) return message.type === 'stop';
+    if (this.capabilities.expired(session)) return true;
+    switch (message.type) {
+      case 'stop':
+        this.#end(session, 'stopped');
+        return true;
+      case 'projectionPaused':
+        if (!['system', 'locked', 'accessibility', 'display'].includes(message.reason)) return false;
+        session.permissionRequired = true;
+        session.transport.reset('phone_paused_or_locked');
+        this.capabilities.release(session, false);
+        this.capabilities.publish(session);
+        return true;
+      case 'projectionReady':
+        if (!session.permissionRequired) return false;
+        session.permissionRequired = false;
+        return true;
+      case 'ack':
+        if (!session.permissionRequired) session.actions.acknowledge(host, message);
+        return true;
+      case 'screen':
+      case 'tree': {
+        if (session.permissionRequired) return true;
+        const before = session.transport.state;
+        const valid = session.transport[message.type](message);
+        if (valid && before !== session.transport.state) {
+          if (session.transport.state === 'ready') this.#finishRecovery(session);
+          this.capabilities.publish(session);
+        }
+        return valid;
+      }
+      default: return false;
+    }
+  }
+
   message(client, message) {
     const { role, session } = client;
     if (role === 'host') {
       if (!client.online || this.#hosts.get(client.device.id) !== client) return false;
+      if (client.armedHost) return this.#messageArmed(client, message);
       if (message.type === 'self') { if (!session) this.#request(client, null); return true; }
       if (!session) {
         if (message.type === 'stop') { client.socket.close(); return true; }
@@ -280,6 +329,15 @@ export class PhoneSessionRegistry {
       if (!client.online || this.#hosts.get(client.device.id) !== client) return;
       client.online = false;
       if (!session) { this.#hosts.delete(client.device.id); return; }
+      if (session.armed) {
+        if (!client.authorization.valid) this.#end(session, 'authorizationExpired');
+        else {
+          this.#startRecoveryWindow(session);
+          session.transport.reset('phone_paused_or_locked');
+          this.capabilities.release(session, false);
+        }
+        return;
+      }
     } else client.session = null;
     if (!session || session.ended) return;
     if (role === 'host' && session.host === client || role === 'upload' && session.transport.upload === client) {
@@ -313,6 +371,7 @@ export class PhoneSessionRegistry {
     if (this.#sessions.get(session.id) !== session) return;
     this.#sessions.delete(session.id);
     session.ended = true;
+    if (session.armed) this.capabilities.clear(session);
     const { host, requester, viewer, download, authorization } = session;
     host.session = session.requester = session.viewer = session.download = null;
     if (!host.online && this.#hosts.get(host.device.id) === host) this.#hosts.delete(host.device.id);

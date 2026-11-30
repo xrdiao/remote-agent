@@ -1,5 +1,6 @@
 import { helpersCall } from '../../page/build.mjs';
 import { nativeWindow } from '../../native-windows.mjs';
+import { ConversationRef } from '../../session/binding.mjs';
 
 export const windowQueue = {
   read(m) { return this.queuedText(m.id); },
@@ -13,24 +14,29 @@ async function stopFromComposer(context, cdp, scope) {
   if (cdp !== context.cdp || scope !== context.selectionKey()) return;
   const clicked = await cdp.evaluate(helpersCall('stopTarget(true)'));
   if (cdp === context.cdp && scope === context.selectionKey())
-    context.emit({ t: 'status', msg: clicked ? '已点击停止' : '当前没有停止按钮' });
+    context.emit({ t: 'status', ok: !!clicked, msg: clicked ? '已请求停止，正在核对原生状态' : '当前没有可用的原生停止操作' });
 }
 
-export async function stopComposer(message) {
-  const cdp = this.cdp, scope = this.selectionKey();
-  if (message.sel && message.sel !== scope) return;
-  await nativeWindow(cdp)?.stopRetry();
-  return stopFromComposer(this, cdp, scope);
-}
-
-// Cursor and Devin expose a thread-addressed native operation once a thread exists.
+// Once a thread exists, use its exact native stop operation.
 export async function stopWindowThread(message) {
-  const cdp = this.cdp, scope = this.selectionKey(), app = this.app, thread = this.threadId;
+  const binding = ConversationRef.capture(this), { cdp, key: scope, app, threadId: thread } = binding;
   if (message.sel && message.sel !== scope) return;
-  await nativeWindow(cdp)?.stopRetry();
+  const source = nativeWindow(cdp);
+  await source?.stopRetry();
+  binding.assertCurrent(this);
   if (!thread) return stopFromComposer(this, cdp, scope);
-  await cdp.evaluate(helpersCall(`nativeSessionAction(${JSON.stringify(app)}, ${JSON.stringify(thread)}, 'stop')`));
-  if (cdp === this.cdp && scope === this.selectionKey()) this.pollChat(true).catch(() => {});
+  await this.assertSelectedThread();
+  binding.assertCurrent(this);
+  const target = app === 'devin' && message.devinTurnId != null ? { phoneTurnId: message.devinTurnId } : null;
+  const action = `nativeSessionAction(${JSON.stringify(app)}, ${JSON.stringify(thread)}, 'stop'${target ? ', ' + JSON.stringify(target) : ''})`;
+  const confirmed = app === 'codex' && source
+    ? await source.composerCall(action, { app, threadId: thread }) : await cdp.evaluate(helpersCall(action));
+  if (binding.isCurrent(this)) {
+    this.emit({ t: 'status', ok: confirmed === true, msg: confirmed === true
+      ? '已请求停止，正在核对原生状态' : '停止结果未确认，请核对原生运行状态' });
+    this.pollChat(true).catch(() => {});
+  }
+  return confirmed === true;
 }
 
 export async function answerComposerQuestion(qi, oi, part, text) {

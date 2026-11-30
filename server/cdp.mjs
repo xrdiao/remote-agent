@@ -10,12 +10,14 @@ const helperInstalls = new WeakMap();
 
 export function awaitCdpRead(pending) {
   const signal = cdpRead.getStore();
-  signal?.throwIfAborted();
   if (!signal) return pending;
   return new Promise((resolve, reject) => {
     const cancel = () => reject(signal.reason);
-    signal.addEventListener('abort', cancel, { once: true });
+    // The caller has already started this read. Observe its settlement even
+    // when the navigation has been cancelled before reaching this wait.
     Promise.resolve(pending).then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
+    if (signal.aborted) cancel();
+    else signal.addEventListener('abort', cancel, { once: true });
   });
 }
 

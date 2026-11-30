@@ -1,6 +1,7 @@
 package com.agentremote;
 
 import android.app.Activity;
+import android.accessibilityservice.AccessibilityService;
 import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -14,6 +15,7 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
+import android.hardware.HardwareBuffer;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
@@ -29,6 +31,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
+import android.util.Base64;
 import android.util.Log;
 import android.view.Display;
 
@@ -56,9 +59,11 @@ import okio.ByteString;
 
 public final class PhoneProjectionService extends Service {
     private static final String START = "com.agentremote.PHONE_START", STOP = "com.agentremote.PHONE_STOP";
+    private static final String START_ARMED = "com.agentremote.PHONE_START_ARMED";
     private static final String CHANNEL = "phone-control";
     private static final String TAG = "RA.PhoneControl";
     private static final int NOTIFICATION = 7302, MAX_FRAME = 512 * 1024;
+    static final long ARM_HALF_HOUR_MS = 1_800_000L, ARM_TWO_HOURS_MS = 7_200_000L;
     private static final MediaType JSON = MediaType.get("application/json");
     private static PhoneProjectionService sharing;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -76,6 +81,10 @@ public final class PhoneProjectionService extends Service {
     private boolean sharingAccepted, treeQueued, receiverRegistered, agent;
     private boolean online, openOwnConversation, conversationFailed;
     private boolean resumable;
+    private boolean armed, armRegistered;
+    private long armDuration, armDeadline;
+    private String armedState = "disarmed";
+    private final Runnable expire = () -> finish("远控授权已过期。");
     private int reconnectDelay = 500;
     private final Runnable reconnect = () -> requestLink(true);
     private volatile boolean live;
@@ -95,10 +104,13 @@ public final class PhoneProjectionService extends Service {
 
     @Override public IBinder onBind(Intent intent) { return binder; }
     String status() { return status; }
-    String request() { return online ? requested : null; }
+    String request() { return online && !armed ? requested : null; }
     boolean connected() { return config != null; }
     boolean resuming() { return resumable; }
     boolean accepted() { return sharingAccepted; }
+    boolean armed() { return armed; }
+    long remainingSeconds() { return Math.max(0L, (armDeadline - SystemClock.elapsedRealtime() + 999L) / 1000L); }
+    String armedStatus() { return armedLabel() + " · " + (controllerName == null ? "暂无控制端" : controllerName); }
     void onChange(Runnable listener) { onChange = listener; }
     void change(String value) { status = value; if (onChange != null) onChange.run(); }
 
@@ -109,6 +121,7 @@ public final class PhoneProjectionService extends Service {
     }
 
     void requestOwnConversation(String payload) {
+        if (armed) return;
         if (connected()) {
             if (online && requested == null) send(packet("type", "self"));
         } else waitForController(payload, true);
@@ -209,7 +222,7 @@ public final class PhoneProjectionService extends Service {
                 main.post(() -> {
                     if (closing.get() || !link.current(socket, video, generation)) return;
                     socket.send(video ? packet("type", "hello", "ticket", ticket)
-                            : packet("type", "hello", "ticket", ticket, "agentVersion", 3, "capture", sharingAccepted));
+                            : packet("type", "hello", "ticket", ticket, "agentVersion", 3, "capture", sharingAccepted, "armed", armed));
                 });
             }
             @Override public void onMessage(WebSocket socket, String text) {
@@ -247,6 +260,7 @@ public final class PhoneProjectionService extends Service {
             }
             live = false;
             online = false;
+            if (armed) { armedState = "paused"; controllerName = null; }
             framesReady = false;
             cancelTree();
             link.close();
@@ -258,6 +272,16 @@ public final class PhoneProjectionService extends Service {
         switch (message.getString("type")) {
             case "online" -> {
                 online = true;
+                if (armed) {
+                    if (message.optInt("armedVersion") != 3 || !armedReady()) {
+                        finish("无法建立受保护的远控授权。");
+                        return;
+                    }
+                    armRegistered = true;
+                    send(packet("type", "arm", "durationMs", armDuration, "version", 3));
+                    startArmedCapture(false);
+                    return;
+                }
                 if (openOwnConversation) {
                     openOwnConversation = false;
                     send(packet("type", "self"));
@@ -265,6 +289,7 @@ public final class PhoneProjectionService extends Service {
                 change("等待已配对设备请求控制。");
             }
             case "request" -> {
+                if (armed) return;
                 online = true;
                 requested = message.getString("id");
                 controllerName = message.getString("name");
@@ -276,6 +301,7 @@ public final class PhoneProjectionService extends Service {
                 } else change(controllerName + " 请求控制手机。");
             }
             case "started" -> {
+                if (armed) return;
                 if (!sharingAccepted || projection == null) { finish("屏幕共享尚未授权。"); return; }
                 online = resumable = true;
                 link.media = openSocket(message.getString("ticket"), true);
@@ -288,7 +314,7 @@ public final class PhoneProjectionService extends Service {
                 publishTree();
             }
             case "framesReady" -> {
-                if (!live || capture == null) return;
+                if (armed || !live || capture == null) return;
                 reconnectDelay = 500;
                 framesReady = true;
                 ImageReader reader = imageReader;
@@ -296,8 +322,26 @@ public final class PhoneProjectionService extends Service {
                 capture.post(() -> frame(reader, current));
                 change("手机远控已连接。");
             }
+            case "armedStatus" -> {
+                if (!armed || !armRegistered) return;
+                String state = message.optString("state");
+                if (!"armed".equals(state) && !"paused".equals(state) && !"active".equals(state)) return;
+                armedState = sharingAccepted ? state : "paused";
+                String session = message.optString("session");
+                if (!session.isEmpty()) { requested = session; resumable = true; }
+                JSONObject controller = message.optJSONObject("controller");
+                controllerName = "active".equals(armedState) && controller != null ? controller.optString("label") : null;
+                if (sharingAccepted) change(armedLabel());
+            }
+            case "armedResume" -> {
+                if (!armed || !armRegistered) return;
+                online = true;
+                reconnectDelay = 500;
+                if (sharingAccepted) startArmedCapture(false);
+            }
             case "action" -> handleAction(message);
             case "conversation" -> {
+                if (armed) return;
                 conversation = message.getJSONObject("target");
                 change("手机控制会话已就绪。");
             }
@@ -306,7 +350,7 @@ public final class PhoneProjectionService extends Service {
                 change("无法创建手机控制会话：" + message.optString("message"));
             }
             case "ended" -> {
-                if (sharingAccepted || resumable) finish(conversationFailed ? status : "远控已结束。");
+                if (armed || sharingAccepted || resumable) finish(conversationFailed ? status : "远控已结束。");
                 else {
                     requested = null;
                     controllerName = null;
@@ -325,6 +369,22 @@ public final class PhoneProjectionService extends Service {
         if (permission == null || id == null || !id.equals(requested) || sharingAccepted) return;
         Intent intent = new Intent(this, PhoneProjectionService.class).setAction(START)
                 .putExtra("request", id).putExtra("projection", permission);
+        startProjectionService(intent);
+    }
+
+    boolean canArm() {
+        return !locked() && PhoneAccessibilityService.current() != null;
+    }
+
+    void confirmArmed(String payload, long duration, Intent permission) {
+        if (!canArm() || permission == null) return;
+        if (duration == 0 ? !armed || !armRegistered || sharingAccepted || armExpired()
+                : connected() || armed || !validArmDuration(duration)) return;
+        startProjectionService(new Intent(this, PhoneProjectionService.class).setAction(START_ARMED)
+                .putExtra("duration", duration).putExtra(PhoneControlActivity.CONFIG, payload).putExtra("projection", permission));
+    }
+
+    private void startProjectionService(Intent intent) {
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
         else startService(intent);
     }
@@ -332,14 +392,27 @@ public final class PhoneProjectionService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null || STOP.equals(intent.getAction())) { finish("远控已停止。"); return START_NOT_STICKY; }
         String id = intent.getStringExtra("request");
+        boolean armedStart = START_ARMED.equals(intent.getAction());
+        long duration = intent.getLongExtra("duration", Long.MIN_VALUE);
+        boolean resumeArm = armedStart && duration == 0;
         Intent permission = Build.VERSION.SDK_INT >= 33 ? intent.getParcelableExtra("projection", Intent.class)
                 : intent.getParcelableExtra("projection");
-        if (!START.equals(intent.getAction()) || id == null || !id.equals(requested) || sharingAccepted ||
+        boolean valid = armedStart ? canArm() && (resumeArm ? armed && armRegistered && !armExpired()
+                : !armed && !connected() && validArmDuration(duration))
+                : START.equals(intent.getAction()) && !armed && id != null && id.equals(requested);
+        if (!valid || sharingAccepted ||
                 permission == null || locked() || PhoneAccessibilityService.current() == null) {
             if (!sharingAccepted) finish("屏幕共享权限已失效，请重新发起。");
             return START_NOT_STICKY;
         }
         try {
+            if (armedStart && !resumeArm) {
+                armed = true;
+                armDuration = duration;
+                armedState = "paused";
+                armDeadline = SystemClock.elapsedRealtime() + duration;
+                main.postDelayed(expire, duration);
+            }
             if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
             else startForeground(NOTIFICATION, notification());
             MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
@@ -361,11 +434,42 @@ public final class PhoneProjectionService extends Service {
             resize();
             sharingAccepted = true;
             sharing = this;
+            if (resumeArm) main.removeCallbacks(screenCheck);
             main.post(screenCheck);
-            send(packet("type", "accept", "id", id));
-            change("屏幕共享已授权，正在连接电脑。");
+            if (!armedStart) {
+                send(packet("type", "accept", "id", id));
+                change("屏幕共享已授权，正在连接电脑。");
+            } else if (resumeArm) startArmedCapture(true);
+            else connect(intent.getStringExtra(PhoneControlActivity.CONFIG), false, null);
         } catch (RuntimeException error) { finish("无法启动 Android 屏幕共享。"); }
         return START_NOT_STICKY;
+    }
+
+    private void startArmedCapture(boolean resume) {
+        if (!armedReady()) { finish("远控授权条件已失效。"); return; }
+        if (resume) send(packet("type", "projectionReady"));
+        live = agent = true;
+        sendGeometry();
+        publishTree(true);
+    }
+
+    private static boolean validArmDuration(long duration) {
+        return duration == ARM_HALF_HOUR_MS || duration == ARM_TWO_HOURS_MS;
+    }
+
+    private boolean armExpired() { return SystemClock.elapsedRealtime() >= armDeadline; }
+
+    private boolean armedReady() {
+        return armed && sharingAccepted && projection != null && !armExpired() &&
+                !locked() && PhoneAccessibilityService.current() != null;
+    }
+
+    private String armedLabel() {
+        return switch (armedState) {
+            case "active" -> "控制中";
+            case "armed" -> "远控已就绪";
+            default -> "远控已暂停";
+        };
     }
 
     private Notification notification() {
@@ -375,7 +479,7 @@ public final class PhoneProjectionService extends Service {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
         return builder.setSmallIcon(R.drawable.ic_notify).setContentTitle("Remote Agent 正在共享屏幕")
-                .setContentText(controllerName + " 正在连接此手机").setOngoing(true)
+                .setContentText(armed ? "限时手机控制" : controllerName + " 正在连接此手机").setOngoing(true)
                 .addAction(new Notification.Action.Builder(null, "停止远控", stop).build()).build();
     }
 
@@ -393,9 +497,9 @@ public final class PhoneProjectionService extends Service {
 
     private final Runnable screenCheck = new Runnable() {
         @Override public void run() {
-            if (!sharingAccepted) return;
-            if (locked()) pauseProjection("locked", "手机已锁屏。解锁后可重新授权。");
-            else main.postDelayed(this, 500);
+            if (armed && armExpired()) { finish("远控授权已过期。"); return; }
+            if (sharingAccepted && locked()) pauseProjection("locked", "手机已锁屏。解锁后可重新授权。");
+            else if (sharingAccepted || armed) main.postDelayed(this, 500);
         }
     };
 
@@ -405,7 +509,7 @@ public final class PhoneProjectionService extends Service {
         if (current == null || reader == null) return;
         Geometry next = new Geometry(++screenRevision, current.width, current.height, current.imageWidth, current.imageHeight, current.rotation);
         geometry = next;
-        reader.setOnImageAvailableListener(source -> frame(source, next), capture);
+        reader.setOnImageAvailableListener(source -> { if (armed) discardFrame(source); else frame(source, next); }, capture);
     }
 
     private void resize() {
@@ -419,7 +523,7 @@ public final class PhoneProjectionService extends Service {
         Geometry next = new Geometry(++screenRevision, w, h, Math.round(w * scale), Math.round(h * scale), rotation);
         ImageReader previous = imageReader;
         imageReader = ImageReader.newInstance(next.imageWidth, next.imageHeight, PixelFormat.RGBA_8888, 2);
-        imageReader.setOnImageAvailableListener(reader -> frame(reader, next), capture);
+        imageReader.setOnImageAvailableListener(source -> { if (armed) discardFrame(source); else frame(source, next); }, capture);
         geometry = next;
         if (virtualDisplay == null) {
             virtualDisplay = projection.createVirtualDisplay("Remote Agent", next.imageWidth, next.imageHeight, metrics.densityDpi,
@@ -466,11 +570,25 @@ public final class PhoneProjectionService extends Service {
         }
     }
 
+    private void discardFrame(ImageReader reader) {
+        // Full-display pixels cannot be tied to an attested foreground window.
+        try (Image ignored = reader.acquireLatestImage()) {
+        } catch (IllegalStateException ignored) {
+            // ImageReader can be closed while releasing a display or switching its size.
+        }
+    }
+
     static void accessibilityChanged() {
         PhoneProjectionService service = sharing;
         if (service == null) return;
         if (PhoneAccessibilityService.current() == null) service.pauseProjection("accessibility", "无障碍服务已关闭。启用后可重新授权。");
         else service.scheduleTree();
+    }
+
+    static void accessibilityInterrupted() {
+        PhoneProjectionService service = sharing;
+        if (service != null && service.armed)
+            service.pauseProjection("accessibility", "无障碍操作已中断。请重新授权。");
     }
 
     private final Runnable publishQueuedTree = () -> { treeQueued = false; publishTree(); };
@@ -486,15 +604,18 @@ public final class PhoneProjectionService extends Service {
         treeQueued = false;
     }
 
-    private void publishTree() {
+    private void publishTree() { publishTree(false); }
+
+    private int publishTree(boolean force) {
         PhoneAccessibilityService access = PhoneAccessibilityService.current();
-        if (!live || access == null) return;
-        if (locked()) { pauseProjection("locked", "手机已锁屏。解锁后可重新授权。"); return; }
+        if (!live || access == null) return 0;
+        if (locked()) { pauseProjection("locked", "手机已锁屏。解锁后可重新授权。"); return 0; }
         try {
-            JSONObject tree = access.snapshot(treeRevision + 1, agent);
-            if (tree != null) { treeRevision++; send(tree.toString()); }
+            JSONObject tree = access.snapshot(treeRevision + 1, agent, force, armed);
+            if (tree != null) { treeRevision++; send(tree.toString()); return treeRevision; }
         }
         catch (JSONException error) { pauseProjection("accessibility", "无法读取 Android 控件。请重新授权。"); }
+        return 0;
     }
 
     private boolean locked() {
@@ -502,6 +623,7 @@ public final class PhoneProjectionService extends Service {
     }
     private void handleAction(JSONObject message) throws JSONException {
         if (!live) return;
+        if (armed && armExpired()) { finish("远控授权已过期。"); return; }
         long id = message.getLong("id");
         if (id <= 0 || link.isPending(id)) return;
         String previous = link.reply(id);
@@ -511,7 +633,11 @@ public final class PhoneProjectionService extends Service {
             send(packet("type", "ack", "id", id, "ok", false, "reason", "outcomeUnknown"));
             return;
         }
-        if (locked()) { ack(action, false, "locked"); pauseProjection("locked", "手机已锁屏。解锁后可重新授权。"); return; }
+        if (locked()) {
+            ack(action, false, armed ? "phone_paused_or_locked" : "locked");
+            pauseProjection("locked", "手机已锁屏。解锁后可重新授权。");
+            return;
+        }
         PhoneAccessibilityService access = PhoneAccessibilityService.current();
         if (access == null) { pauseProjection("accessibility", "无障碍服务已关闭。启用后可重新授权。"); return; }
         String kind = message.getString("kind");
@@ -521,18 +647,25 @@ public final class PhoneProjectionService extends Service {
         }
         switch (kind) {
             case "inspect" -> {
-                publishTree();
-                ack(action, true, "");
+                int revision = publishTree(armed);
+                if (!armed) ack(action, true, "");
+                else if (revision > 0) sendAck(action, packet("type", "ack", "id", id, "ok", true, "treeRevision", revision));
             }
+            case "snapshot" -> { if (armed) captureWindow(access, action); else ack(action, false, "unsupported"); }
             case "apps" -> {
                 if (agent) sendAck(action, packet("type", "ack", "id", id, "ok", true, "apps", access.apps()));
                 else ack(action, false, "unsupported");
             }
-            case "launch" -> ack(action, agent && access.launch(message.getString("app")), "unsupported");
+            case "launch" -> {
+                String app = message.getString("app");
+                if (armed && access.protectedControlSurface(app)) ack(action, false, "phone_sensitive_app_blocked");
+                else ack(action, agent && access.launch(app), "unsupported");
+            }
             case "system" -> ack(action, access.systemAction(message.getString("action")), "unsupported");
             case "node" -> ack(action, access.nodeAction(message.getInt("revision"), message.getInt("node"),
-                    message.getString("action"), message.optString("text")), "stale");
+                    message.getString("action"), message.optString("text"), armed), "stale");
             case "gesture" -> {
+                if (armed) { ack(action, false, "phone_secure_window_unverified"); return; }
                 Geometry bounds = geometry;
                 if (bounds == null || bounds.revision != message.getInt("revision") ||
                         displays.getDisplay(Display.DEFAULT_DISPLAY).getRotation() != bounds.rotation) { ack(action, false, "stale"); return; }
@@ -546,6 +679,51 @@ public final class PhoneProjectionService extends Service {
             }
             default -> ack(action, false, "unsupported");
         }
+    }
+
+    private void captureWindow(PhoneAccessibilityService access, PhoneLink.Action action) {
+        if (Build.VERSION.SDK_INT < 34) { ack(action, false, "phone_secure_window_unverified"); return; }
+        PhoneAccessibilityService.Foreground before = access.foreground();
+        if (before.reason() != null) { ack(action, false, before.reason()); return; }
+        access.takeScreenshotOfWindow(before.window(), getMainExecutor(), new AccessibilityService.TakeScreenshotCallback() {
+            @Override public void onSuccess(AccessibilityService.ScreenshotResult result) {
+                try (HardwareBuffer buffer = result.getHardwareBuffer()) {
+                    if (!armedReady() || !live || action.generation() != link.generation || !link.isPending(action.id())) return;
+                    PhoneAccessibilityService.Foreground after = access.foreground();
+                    if (!before.equals(after)) {
+                        ack(action, false, after.reason() == null ? "stale" : after.reason());
+                        return;
+                    }
+                    Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                    if (hardware == null) { ack(action, false, "phone_secure_window_unverified"); return; }
+                    Bitmap pixels = null, scaled = null;
+                    try {
+                        pixels = hardware.copy(Bitmap.Config.ARGB_8888, false);
+                        if (pixels == null) { ack(action, false, "phone_secure_window_unverified"); return; }
+                        float scale = Math.min(1f, 640f / Math.max(pixels.getWidth(), pixels.getHeight()));
+                        scaled = Bitmap.createScaledBitmap(pixels, Math.max(1, Math.round(pixels.getWidth() * scale)),
+                                Math.max(1, Math.round(pixels.getHeight() * scale)), true);
+                        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                        if (!scaled.compress(Bitmap.CompressFormat.JPEG, 60, bytes) || bytes.size() > 90000) {
+                            ack(action, false, "phone_secure_window_unverified");
+                            return;
+                        }
+                        if (armedReady() && link.finish(action, packet("type", "ack", "id", action.id(), "ok", false, "reason", "stale")))
+                            send(packet("type", "ack", "id", action.id(), "ok", true,
+                                    "width", scaled.getWidth(), "height", scaled.getHeight(), "jpeg", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)));
+                    } finally {
+                        if (scaled != null && scaled != pixels) scaled.recycle();
+                        if (pixels != null) pixels.recycle();
+                        hardware.recycle();
+                    }
+                } catch (RuntimeException error) { ack(action, false, "phone_secure_window_unverified"); }
+            }
+
+            @Override public void onFailure(int error) {
+                ack(action, false, error == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
+                        ? "phone_sensitive_screen_blocked" : "phone_secure_window_unverified");
+            }
+        });
     }
 
     private static float coordinate(JSONObject message, String name, int pixels) throws JSONException {
@@ -585,28 +763,39 @@ public final class PhoneProjectionService extends Service {
         if (captureThread != null) { captureThread.quitSafely(); captureThread = null; }
         if (projection != null) { MediaProjection previous = projection; projection = null; previous.stop(); }
         geometry = null;
-        stopForeground(STOP_FOREGROUND_REMOVE);
+        if (!armed) stopForeground(STOP_FOREGROUND_REMOVE);
     }
 
     private void pauseProjection(String reason, String message) {
         if (!sharingAccepted) return;
-        if (!resumable) { finish(message); return; }
+        if (armed && ("system".equals(reason) || "accessibility".equals(reason))) { finish(message); return; }
+        if (!resumable && !armRegistered) { finish(message); return; }
         Log.i(TAG, "Projection paused (" + reason + ")");
-        // Queue the pause on the control socket before releasing the screen upload.
         send(packet("type", "projectionPaused", "reason", reason));
         releaseProjection();
         WebSocket video = link.media;
         link.media = null;
         if (video != null) video.close(1000, null);
+        if (armed) {
+            controllerName = null;
+            armedState = "paused";
+            main.post(screenCheck);
+        }
         change(message);
     }
 
     void finish(String message) {
         if (config != null) Log.i(TAG, "Phone control ended: " + message);
         main.removeCallbacks(reconnect);
+        main.removeCallbacks(expire);
         if (ticketRequest != null) { ticketRequest.cancel(); ticketRequest = null; }
-        send(packet("type", "stop"));
+        live = false;
+        link.abandonAction();
+        if (!armed || armRegistered) send(packet("type", "stop"));
         link.close();
+        armed = armRegistered = false;
+        armDuration = armDeadline = 0;
+        armedState = "disarmed";
         releaseProjection();
         requested = null;
         controllerName = null;

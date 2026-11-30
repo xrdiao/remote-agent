@@ -11,8 +11,13 @@ import { collisionPath } from '../../lib/file-actions.mjs';
 import { IS_WIN, pathKey } from '../../lib/platform.mjs';
 import { transferDigestBlockSize } from '../../lib/shared-rules.mjs';
 import { verifyBodyDigest } from '../../lib/device-proof.mjs';
+import { receiveUploadChunk, uploadBinding, uploadChunkStatus } from './transfer/resumable.mjs';
+import { readCheckpoints, removeCheckpoint, transferDirectory, writeCheckpoint } from './transfer/checkpoints.mjs';
 
-const downloads = new Map();
+const downloadRecords = transferDirectory('downloads');
+const downloads = new Map(readCheckpoints(downloadRecords));
+const downloadRetention = 30 * 60 * 1000;
+const archivePath = ticket => path.join(downloadRecords, ticket + '.zip');
 export const filePlatform = await import(IS_WIN ? './transfer/windows.mjs' : './transfer/posix.mjs');
 const localPath = filePlatform.localPath;
 
@@ -50,6 +55,137 @@ async function* verifiedTransfer(req, source) {
   verifyBodyDigest(req, digest.digest('base64url'));
 }
 
+function uploadDestination(directory, name, mode) {
+  if (!['rename', 'replace', 'skip'].includes(mode)) throw Error('请选择同名文件的处理方式');
+  return filePlatform.uploadPath(localPath(directory), name);
+}
+
+export function receiveTransferChunk({ deviceId, uploadId, directory, name, mode, total, offset, source, sourceKey }) {
+  if (typeof sourceKey !== 'string' || !sourceKey) throw Error('缺少传输源记录');
+  const destination = uploadDestination(directory, name, mode);
+  return receiveUploadChunk({ deviceId, id: uploadId, destination, mode, total, offset, source, sourceKey, existingDirectory });
+}
+
+export function checkPeerUploadBinding(deviceId, { id, source, ticket, directory, name, mode }) {
+  const destination = uploadDestination(directory, name, mode);
+  const binding = uploadBinding(deviceId, id);
+  if (!binding) return;
+  const [boundSource, boundTicket] = binding.sourceKey ? JSON.parse(binding.sourceKey) : [];
+  if (boundSource !== source || boundTicket !== ticket || binding.destination !== destination || binding.mode !== mode)
+    throw Error('传输编号已绑定到其他文件');
+}
+
+function saveDownload(ticket, grant, changes = {}) {
+  const { timer, preparation, preparationError, ...record } = { ...grant, ...changes };
+  writeCheckpoint(downloadRecords, ticket, record);
+  Object.assign(grant, changes);
+}
+
+function scheduleDownloadExpiry(ticket, grant, delay = Math.max(0, grant.expires - Date.now())) {
+  clearTimeout(grant.timer);
+  grant.timer = setTimeout(async () => {
+    await grant.preparation?.catch(() => {});
+    if (grant.expires > Date.now()) return;
+    downloads.delete(ticket);
+    try {
+      await fsp.rm(archivePath(ticket), { force: true });
+      await fsp.rm(archivePath(ticket) + '.part', { force: true });
+      removeCheckpoint(downloadRecords, ticket);
+    } catch (error) { console.error('[transfer] 下载记录清理失败', error.code || error.message); }
+  }, delay);
+  grant.timer.unref();
+}
+
+for (const [ticket, grant] of downloads) scheduleDownloadExpiry(ticket, grant);
+
+export function downloadGrant(ticket, peer) {
+  const grant = downloads.get(ticket);
+  if (!grant || grant.peer !== peer || grant.expires <= Date.now()) return;
+  const device = listDevices().find(device => device.id === grant.deviceId);
+  if (!device || needsTotp(device)) return;
+  if (peer && grant.expires - Date.now() < downloadRetention - 60 * 1000) {
+    saveDownload(ticket, grant, { expires: Date.now() + downloadRetention });
+    scheduleDownloadExpiry(ticket, grant);
+  }
+  return grant;
+}
+
+async function sealArchive(ticket, grant) {
+  const file = archivePath(ticket), temporary = file + '.part';
+  let identity;
+  try { identity = await fileIdentity(file); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (!identity) {
+    try {
+      const excludedDirectory = await fsp.realpath(downloadRecords);
+      await pipeline(zipFiles(grant.files, false, excludedDirectory), fs.createWriteStream(temporary, { mode: 0o600 }));
+      await fsp.rename(temporary, file);
+      identity = await fileIdentity(file);
+    } finally { await fsp.rm(temporary, { force: true }); }
+  }
+  saveDownload(ticket, grant, { identity });
+}
+
+function prepareArchive(ticket, grant) {
+  if (!grant.preparation) {
+    grant.preparation = sealArchive(ticket, grant);
+    void grant.preparation.catch(error => { grant.preparationError = error; });
+  }
+  return grant.preparation;
+}
+
+export async function prepareTransferDownload(deviceId, paths, peer) {
+  if (!Array.isArray(paths) || !paths.length) throw Error('请选择文件或文件夹');
+  const files = [...new Map(paths.map(value => { const file = localPath(value); return [pathKey(file), file]; })).values()];
+  const stats = await Promise.all(files.map(file => fsp.stat(file)));
+  if (stats.some(s => !s.isFile() && !s.isDirectory())) throw Error('只能下载普通文件或文件夹');
+  const archive = files.length > 1 || stats[0].isDirectory();
+  const name = archive ? `RemoteAgent-${new Date().toISOString().replace(/[:.]/g, '-')}.zip` : path.basename(files[0]);
+  const ticket = crypto.randomUUID(), identity = archive ? undefined : await fileIdentity(files[0]);
+  const grant = { files, archive, identity, name, deviceId, peer, expires: Date.now() + downloadRetention };
+  saveDownload(ticket, grant);
+  downloads.set(ticket, grant);
+  scheduleDownloadExpiry(ticket, grant);
+  if (archive) prepareArchive(ticket, grant);
+  return { ticket, url: '/api/transfer/get/' + ticket, name, preparing: archive };
+}
+
+async function describeDownload(ticket, grant) {
+  if (!grant.identity) {
+    if (grant.preparationError) throw grant.preparationError;
+    prepareArchive(ticket, grant);
+    return { preparing: true };
+  }
+  const file = await openDownloadFile(ticket, grant);
+  await file.close();
+  return { name: grant.name, size: grant.identity.size, etag: identityEtag(grant.identity), archive: grant.archive };
+}
+
+export async function transferDownloadInfo(ticket, peer) {
+  const grant = downloadGrant(ticket, peer);
+  if (!grant) throw invalidDownload();
+  return describeDownload(ticket, grant);
+}
+
+export async function readTransferRange(ticket, peer, offset, length) {
+  const grant = downloadGrant(ticket, peer);
+  if (!grant) throw invalidDownload();
+  if (!grant.identity) throw Error('压缩包尚未准备完成');
+  if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 || offset > grant.identity.size - length)
+    throw Error('下载范围无效');
+  const file = await openDownloadFile(ticket, grant);
+  try {
+    const bytes = Buffer.allocUnsafe(length);
+    for (let received = 0; received < length;) {
+      const { bytesRead } = await file.read(bytes, received, length - received, offset + received);
+      if (!bytesRead) throw changedDownload();
+      received += bytesRead;
+    }
+    if (!await sameDownloadFile(file, grant.identity)) throw changedDownload();
+    return bytes;
+  } finally { await file.close(); }
+}
+
 export async function transferApi(req, res, route, device) {
   const query = new URL(req.url, 'http://localhost').searchParams;
   let temporary = '';
@@ -80,23 +216,25 @@ export async function transferApi(req, res, route, device) {
     }
     if (route === '/api/transfer/download' && req.method === 'POST') {
       const { paths } = JSON.parse(await readBody(req, 1024 * 1024));
-      if (!Array.isArray(paths) || !paths.length) throw Error('请选择文件或文件夹');
-      const files = [...new Map(paths.map(value => { const file = localPath(value); return [pathKey(file), file]; })).values()];
-      const stats = await Promise.all(files.map(file => fsp.stat(file)));
-      if (stats.some(s => !s.isFile() && !s.isDirectory())) throw Error('只能下载普通文件或文件夹');
-      const archive = files.length > 1 || stats[0].isDirectory();
-      const name = archive ? `RemoteAgent-${new Date().toISOString().replace(/[:.]/g, '-')}.zip` : path.basename(files[0]);
-      for (const [id, grant] of downloads) if (grant.expires < Date.now()) downloads.delete(id);
-      const id = crypto.randomUUID();
-      downloads.set(id, { files, archive, name, deviceId: device.id, expires: Date.now() + 30 * 60 * 1000 });
-      return json(req, res, 200, { url: '/api/transfer/get/' + id, name });
+      return json(req, res, 200, await prepareTransferDownload(device.id, paths));
     }
+    if (route === '/api/transfer/download' && req.method === 'GET') {
+      const ticket = query.get('ticket'), grant = downloadGrant(ticket);
+      if (!grant || grant.deviceId !== device.id) throw invalidDownload();
+      return json(req, res, 200, await describeDownload(ticket, grant));
+    }
+    if (route === '/api/transfer/upload' && req.method === 'GET' && query.has('uploadId'))
+      return json(req, res, 200, uploadChunkStatus(device.id, query.get('uploadId')));
     if (route === '/api/transfer/upload' && req.method === 'POST') {
-      const directory = localPath(query.get('directory'));
-      const relative = query.get('name') || '';
-      const destination = filePlatform.uploadPath(directory, relative);
       const mode = query.get('mode');
-      if (!['rename', 'replace', 'skip'].includes(mode)) throw Error('请选择同名文件的处理方式');
+      const destination = uploadDestination(query.get('directory'), query.get('name') || '', mode);
+      if (query.has('uploadId')) {
+        if (query.has('kind')) throw Error('上传分块参数无效');
+        const result = await receiveUploadChunk({ source: req, contentLength: req.headers['content-length'], deviceId: device.id,
+          id: query.get('uploadId'), total: query.get('total'), offset: query.get('offset'), destination, mode,
+          existingDirectory, verify: source => verifiedTransfer(req, source) });
+        return json(req, res, 200, result);
+      }
       if (query.get('kind') === 'directory') {
         for await (const chunk of verifiedTransfer(req, req)) if (chunk.length) throw Error('目录上传不接受文件内容');
         await fsp.mkdir(destination, { recursive: true });
@@ -134,26 +272,70 @@ export async function transferApi(req, res, route, device) {
     return json(req, res, 404, { error: 'not found' });
   } catch (error) {
     if (temporary) await fsp.unlink(temporary).catch(() => {});
-    if (!res.destroyed) return json(req, res, 400, { error: error.message });
+    if (!res.destroyed) return json(req, res, error.status || 400, { error: error.message });
   }
 }
 
-export async function serveTransfer(req, res, ticket) {
-  const grant = downloads.get(ticket);
-  const device = grant && listDevices().find(d => d.id === grant.deviceId);
-  if (!grant || grant.expires <= Date.now() || !device || needsTotp(device)) return json(req, res, 401, { error: '下载链接已过期或设备授权失效，请重新选择下载' });
-  const headers = { ...SECURITY_HEADERS, ...corsHeaders(req), 'content-type': grant.archive ? 'application/zip' : 'application/octet-stream', 'content-disposition': `attachment; filename="download${grant.archive ? '.zip' : ''}"; filename*=UTF-8''${encodeURIComponent(grant.name).replace(/'/g, '%27')}` };
+const fileStamp = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+const identityEtag = identity => '"' + crypto.createHash('sha256').update(identity.stamp).digest('hex') + '"';
+const invalidDownload = () => Object.assign(Error('下载链接已过期或设备授权失效，请重新选择下载'), { status: 401 });
+const changedDownload = () => Object.assign(Error('源文件已变化，请重新选择下载'), { status: 409 });
+const sameDownloadFile = async (file, identity) => fileStamp(await file.stat({ bigint: true })) === identity.stamp;
+
+async function fileIdentity(file) {
+  const stat = await fsp.stat(file, { bigint: true });
+  if (!stat.isFile() || stat.size > BigInt(Number.MAX_SAFE_INTEGER)) throw Error('下载文件不可用');
+  return { size: Number(stat.size), stamp: fileStamp(stat) };
+}
+
+async function openDownloadFile(ticket, grant) {
+  const file = await fsp.open(grant.archive ? archivePath(ticket) : grant.files[0], 'r');
   try {
-    if (!grant.archive) {
-      const stat = await fsp.stat(grant.files[0]);
-      res.writeHead(200, { ...headers, 'content-length': stat.size });
-      await pipeline(fs.createReadStream(grant.files[0]), res);
-      return;
-    }
-    res.writeHead(200, headers);
-    await pipeline(zipFiles(grant.files), res);
+    if (!await sameDownloadFile(file, grant.identity)) throw changedDownload();
+    return file;
+  } catch (error) { await file.close(); throw error; }
+}
+
+function byteRange(value, size) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(value);
+  if (!match || !size || !match[1] && !match[2]) return null;
+  if (match.slice(1).some(value => value && !Number.isSafeInteger(Number(value)))) return null;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start <= end ? { start, end } : null;
+}
+
+async function serveFileDownload(req, res, ticket, grant, headers) {
+  const file = await openDownloadFile(ticket, grant);
+  let stream;
+  try {
+    const { size } = grant.identity, etag = identityEtag(grant.identity);
+    const partial = req.headers.range && (!req.headers['if-range'] || req.headers['if-range'] === etag);
+    const range = partial ? byteRange(req.headers.range, size) : { start: 0, end: size - 1 };
+    if (!range) { res.writeHead(416, { ...headers, 'content-range': `bytes */${size}` }).end(); return; }
+    const { start, end } = range;
+    res.writeHead(partial ? 206 : 200, { ...headers, 'accept-ranges': 'bytes', etag, 'content-length': end - start + 1,
+      ...(partial ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}) });
+    if (!size) { res.end(); return; }
+    stream = file.createReadStream({ start, end, autoClose: false });
+    await pipeline(stream, async function* (source) {
+      let last;
+      for await (const chunk of source) { if (last) yield last; last = chunk; }
+      if (!await sameDownloadFile(file, grant.identity)) throw changedDownload();
+      if (last) yield last;
+    }, res);
+  } finally { stream?.destroy(); await file.close(); }
+}
+
+export async function serveTransfer(req, res, ticket) {
+  try {
+    const grant = downloadGrant(ticket);
+    if (!grant) throw invalidDownload();
+    if (grant.archive && !grant.identity) await prepareArchive(ticket, grant);
+    const headers = { ...SECURITY_HEADERS, ...corsHeaders(req), 'content-type': grant.archive ? 'application/zip' : 'application/octet-stream', 'content-disposition': `attachment; filename="download${grant.archive ? '.zip' : ''}"; filename*=UTF-8''${encodeURIComponent(grant.name).replace(/'/g, '%27')}` };
+    return await serveFileDownload(req, res, ticket, grant, headers);
   } catch (error) {
     if (res.headersSent) res.destroy(error);
-    else json(req, res, 400, { error: error.message });
+    else json(req, res, error.status || 400, { error: error.message });
   }
 }

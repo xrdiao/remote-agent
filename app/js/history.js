@@ -199,7 +199,7 @@ async function scMigrate() {
 }
 setTimeout(scMigrate, 2000);
 const scKeyFor = sess => `${currentComputer()?.id || '-'}|${currentApp || '?'}|${currentComputer()?.windowId || ''}|${sess}`;
-// A newer copy of a row replaces the stored one, except where the stored one holds more (thought text, task items).
+// Some partial updates omit content already read for the same native row.
 function scKeep(prev, it) {
   if (!prev) return it;
   if (it.k === 'thinking' && prev.k === 'thinking') {
@@ -207,6 +207,8 @@ function scKeep(prev, it) {
     if (body(prev.t).length > body(it.t).length) { const m = { ...it, t: prev.t }; delete m.more; return m; }
   }
   if (it.k === 'tasks' && prev.k === 'tasks' && prev.items && !it.items && prev.done === it.done && prev.total === it.total) return { ...it, items: prev.items };
+  if (currentApp === 'codex' && prev.k === it.k && prev.src === it.src && (it.k === 'assistant' || it.k === 'tool')
+    && prev.images?.length && !it.images?.length) return { ...it, images: prev.images, imageRefs: prev.imageRefs, imagePaths: prev.imagePaths };
   return it;
 }
 // Native Codex order numbers can restart; align the cached transcript with the live tail by message ID.
@@ -691,7 +693,7 @@ function visibleChatItems(items, busy, retained = new Set()) {
   const shown = executionRecordsShown();
   const latestTurn = busy ? Math.max(0, items.findLastIndex(it => it.k === 'human')) : items.length;
   return items.filter((it, n) => {
-    if (it.k === 'tool' && (it.childId || it.children?.length || it.agents?.length)) return true;
+    if (it.k === 'tool' && (it.childId || it.children?.length || it.agents?.length || it.images?.length)) return true;
     if (it.k === 'tool' && retained.has(String(it.i))) return true;
     if (it.k === 'tool' && it.kind === 'edit' && (it.src === 'codex' || it.src === 'devin')) return true;
     if (!executionRecord(it)) return !(it.k === 'tool' && it.done);
@@ -709,7 +711,6 @@ function setRenderedChat(chat) {
   lastChat = chat;
 }
 function renderChat(chat, stale, loading = false, keepReading = true, historyInsertion = false) {
-  if (chat) reconcileSent(chat);
   chat = withMessageTimes(chat);
   rememberChatMessageTime(chat);
   pruneEchoes(chat);
@@ -1005,6 +1006,12 @@ function clearQuestionDraft(request, scope = questionScope()) {
 function syncQuestionDrafts(requests) {
   const scope = questionScope(), active = new Set(requests);
   for (const id of questionDraftRequests.get(scope) || []) if (!active.has(id)) clearQuestionDraft(id, scope);
+  for (const [requestId, pending] of questionSubmissions) {
+    const id = pending.message.id || pending.message.nativeQuestionId;
+    if (pending.unknown && id && pending.scope === scope && !active.has(id)) questionSubmissions.delete(requestId);
+  }
+  for (const [requestId, pending] of openCodeQuestionSubmissions)
+    if (pending.unknown && pending.scope === scope && !active.has(pending.id)) openCodeQuestionSubmissions.delete(requestId);
   questionDraftRequests.set(scope, active);
 }
 const devinQuestionId = qs => JSON.stringify(['devin', qs.textKey || '', qs.list[0]?.text || '', qs.pager?.cur ?? 0]);
@@ -1018,6 +1025,13 @@ function questionBusy() {
 function sendQuestion(message) {
   if (qnPending) return;
   if (!ws || ws.readyState !== 1 || !authed || !windowReady) { status('未连接', false); return; }
+  if (message.t === 'question' && currentApp === 'cursor') {
+    if (!qnState?.id) return status('原生问题已更新，请重新查看', false);
+    const question = qnState.list[message.qi];
+    const option = question?.options[message.oi];
+    message = { ...message, nativeQuestionId: qnState.id, questionId: question?.id,
+      optionId: option?.free ? '__freeform_other__' : option?.id };
+  }
   const requestId = [...crypto.getRandomValues(new Uint32Array(4))].join('-');
   const answerKey = message.id ? [currentComputer()?.id || '', viewSel, 'chat', message.id].join('|') : '';
   qnPending = { requestId, scope: questionScope(), answerKey, message };
@@ -1051,9 +1065,14 @@ function submitQuestionCompose() {
 function finishQuestion(m) {
   const pending = questionSubmissions.get(m.requestId);
   if (!pending) return;
+  if (m.unknown && (pending.message.id || pending.message.nativeQuestionId) && pending.message.part !== 'option') {
+    pending.unknown = true;
+    if (qnPending === pending) status(m.error || '回答结果未确认，请核对原生问题', false);
+    return;
+  }
   questionSubmissions.delete(m.requestId);
   if (qnPending === pending) qnPending = null;
-  const submitted = m.ok && !m.advanced;
+  const submitted = m.ok && !m.advanced && !m.selectionOnly;
   if (submitted && pending.message.id) clearQuestionDraft(pending.message.id, pending.scope);
   if (submitted && pending.message.qkey) qnDrafts.delete(pending.message.qkey);
   if (pending.scope !== questionScope()) {
@@ -1074,7 +1093,7 @@ function finishQuestion(m) {
   }
   qnSig = '';
   renderQuestions(qnState);
-  if (!qnPending) status(m.ok ? m.advanced ? '已进入下一题' : '已提交' : m.error || '回答提交失败', m.ok);
+  if (!qnPending) status(m.ok ? m.selectionOnly ? '选项已更新' : m.advanced ? '已进入下一题' : '已提交' : m.error || '回答提交失败', m.ok);
 }
 function renderQuestions(qs) {
   const bar = $('qnBar');
@@ -1085,8 +1104,12 @@ function renderQuestions(qs) {
   const open = qnView !== viewSel || keys(qs).some(key => !known.has(key)) || bar.querySelector('.qnCard')?.open !== false;
   if (qnView !== viewSel) { qnView = viewSel; qnSig = ''; }
   const scope = questionScope();
-  const pending = [...questionSubmissions.values()].find(row => row.scope === scope
-    && (row.message.id ? qs?.requests?.some(request => request.id === row.message.id) : qs?.list?.length)) || null;
+  const pending = [...questionSubmissions.values()].find(row => {
+    if (row.scope !== scope) return false;
+    if (row.message.id) return qs?.requests?.some(request => request.id === row.message.id);
+    if (row.message.nativeQuestionId) return qs?.id === row.message.nativeQuestionId;
+    return !!qs?.list?.length;
+  }) || null;
   if (pending !== qnPending) {
     qnPending = pending;
     qnSig = '';
@@ -1095,6 +1118,7 @@ function renderQuestions(qs) {
   qnState = qs;
   if (!chatStale && !selectedConversation.navigation) syncQuestionDrafts([
     ...(qs?.requests || []).map(request => request.id),
+    ...(qs?.id ? [qs.id] : []),
     ...(qs?.devin && qs.list?.length ? [devinQuestionId(qs)] : []),
     ...(lastChat?.items || []).filter(item => item.k === 'opencodeQuestion').map(item => item.requestID),
   ]);
@@ -1221,6 +1245,7 @@ $('qnBar').addEventListener('keydown', e => {
 const ICONS = {
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
   enter: '<polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>',
@@ -1246,7 +1271,9 @@ function queuedMessagesHtml({ count, pending, queued, devin }) {
   return pending.map(p => `<div class="q pending"><span class="qt">${esc(p.text)}</span><span class="sub">${I18N.tr(p.syncing ? '正在同步…' : p.confirmed ? '已排队' : p.unknown ? '发送结果待确认' : '发送中…')}</span></div>`).join('')
     + queued.map(q => `<div class="q"><span class="qt">${esc(q.t || '(空)')}</span>`
       + (supportsCapability('queueEdit') ? ibtn('edit', devin ? '从队列取出，放回输入框' : '修改', `data-q="${esc(q.id)}" data-a="edit"`) : '')
-      + ibtn('enter', '打断当前这一轮，立刻发送', `data-q="${esc(q.id)}" data-a="send"`)
+      + ibtn('enter', devin ? (q.sendDisabled ? '当前原生队列无法立即发送' : '从原生队列立即发送') : '打断当前这一轮，立刻发送',
+        `data-q="${esc(q.id)}" data-a="send"${devin && q.sendDisabled ? ' disabled' : ''}`)
+      + (q.steerRun ? ibtn('plus', I18N.tr('立即追加'), `data-q="${esc(q.id)}" data-a="steer" data-run="${esc(q.steerRun)}"`) : '')
       + ibtn('x', '删除', `data-q="${esc(q.id)}" data-a="remove"`, 'del') + '</div>').join('')
     + (count && devin && !queued.length ? `<div class="q"><span class="qt">内容读不到，只显示数量</span></div>` : '');
 }
@@ -1288,10 +1315,10 @@ function renderQueue(busy, queued, subs = [], readonly = false, changed = 0, qCo
 }
 
 let queueEditRequest = null;
-function sendQueueAction(id, action, text, requestId) {
+function sendQueueAction(id, action, text, requestId, runId) {
   const echoes = pendingEchoes.filter(p => echoInSelection(p) && (action === 'clear'
     ? p.kind === 'queue' || p.represented : p.represented && p.queueId === id)).map(p => p.requestId);
-  return send({ t: 'queue', id, action, text, requestId, echoes });
+  return send({ t: 'queue', id, action, text, requestId, echoes, ...(runId && { runId }) });
 }
 function editQueued(id) {
   const q = (lastChat?.queued || []).find(x => x.id === id);
@@ -1336,10 +1363,19 @@ function receiveQueueEdit(m, computer = currentComputer()?.id || '') {
   } else { queueEditRequest = null; closeSheet(); queueDraftSync(); }
 }
 
-$('changeNotice').onclick = e => {
-  const b = e.target.closest('button');
-  if (!b) return;
-  if ('changes' in b.dataset) { status('读取改动的文件…'); return send({ t: 'changes' }); }
+function requestSessionChanges() {
+  status('读取改动的文件…');
+  return send({ t: 'changes' });
+}
+$('changeNotice').onclick = e => { if (e.target.closest('[data-changes]')) requestSessionChanges(); };
+$('sessionQuick').onclick = e => {
+  switch (e.target.closest('[data-session-tool]')?.dataset.sessionTool) {
+    case 'model': return $('pickModel').click();
+    case 'permission': return ($('pickPerm').hidden ? $('pickMode') : $('pickPerm')).click();
+    case 'files': return $('pickEditor').click();
+    case 'diff': return requestSessionChanges();
+    case 'screen': return setMode('screen');
+  }
 };
 $('queueBar').onclick = async e => {
   const b = e.target.closest('button');
@@ -1360,8 +1396,20 @@ $('queueBar').onclick = async e => {
     status('正在清空排队消息…');
     return;
   }
-  if (b.dataset.a === 'send' && !await ask('立即发送这条消息？\nAgent 当前这一轮会被打断。', '立即发送', true)) return;
+  if (b.dataset.a === 'send' && currentApp === 'devin' && !devinActionState('queueNow')?.available)
+    return status(devinActionState('queueNow')?.reason || '当前原生队列未提供立即发送', false);
+  if (b.dataset.a === 'send' && !await ask(currentApp === 'devin'
+    ? '立即从原生队列发送这条消息？' : '立即发送这条消息？\nAgent 当前这一轮会被打断。', '立即发送', true)) return;
   if (b.dataset.a === 'remove' && !await ask('删除这条排队消息？', '删除', true)) return;
+  if (b.dataset.a === 'steer' || b.dataset.a === 'send' && currentApp === 'cursor') {
+    if (sendQueueAction(b.dataset.q, b.dataset.a, undefined, crypto.randomUUID(), b.dataset.run)) status('正在发送…');
+    return;
+  }
+  if (currentApp === 'devin' && ['send', 'remove'].includes(b.dataset.a)) {
+    if (sendQueueAction(b.dataset.q, b.dataset.a, undefined, crypto.randomUUID()))
+      status(b.dataset.a === 'send' ? '正在发送…' : '正在删除队列消息…');
+    return;
+  }
   sendQueueAction(b.dataset.q, b.dataset.a);
   status(b.dataset.a === 'send' ? '已立即发送这条排队消息' : '已删除这条排队消息');
 };
@@ -1759,7 +1807,8 @@ list.addEventListener('scroll', () => {
     return;
   }
   if (!restoringChatScroll && turnNavUser) showTurnNav();
-  if (!restoringChatScroll && (chatUserScroll || bottomScrollIntent) && scrollMode !== 'programmatic' && !atBottom() && chatScrollTop() < lastScrollTop) {
+  if (!restoringChatScroll && (chatUserScroll || bottomScrollIntent || (currentApp === 'devin' && isFollowingBottom()))
+      && scrollMode !== 'programmatic' && !atBottom() && chatScrollTop() < lastScrollTop) {
     setScrollMode('freeScroll');
     bottomScrollIntent = null;
   }
@@ -1817,6 +1866,13 @@ function jumpToLatest() {
   }
 }
 $('toBottom').onclick = jumpToLatest;
+$('toBottom').addEventListener('touchend', e => {
+  // A tap during inertial scrolling may deliver touchend without a click.
+  const touch = e.changedTouches[0];
+  if (!touch || !e.currentTarget.contains(document.elementFromPoint(touch.clientX, touch.clientY))) return;
+  e.preventDefault();
+  jumpToLatest();
+}, { passive: false });
 $('older').onclick = () => loadOlderMessages();
 
 // LaTeX in text typed by the user ($..$, $..$, \\(..\\), \\[..\\]): turned into .math placeholders for KaTeX.
@@ -1911,19 +1967,20 @@ function forTerminalPaste(text) {
   return text.replace(/\n/g, '\r\n');
 }
 const chatImageUrls = new Map();
-function loadChatImages(root) {
+function loadChatImages(root, owner) {
   return Promise.all([...root.querySelectorAll('[data-chat-image], .sentImage img')].map(img => {
     const id = img.dataset.chatImage;
     if (!id) return img.decode().catch(() => {});
-    const key = `${currentComputer()?.id}|${id}`;
-    if (!chatImageUrls.has(key)) chatImageUrls.set(key, api('/api/chat-image/' + id).then(async response => {
+    const key = `${(owner || currentComputer())?.id}|${id}`;
+    if (!chatImageUrls.has(key)) chatImageUrls.set(key, api('/api/chat-image/' + id, owner ? { computer: owner } : {}).then(async response => {
       if (!response.ok) throw new Error('图片读取失败');
       return URL.createObjectURL(await response.blob());
     }));
     return chatImageUrls.get(key).then(async url => {
       img.src = url;
-      img.parentElement.href = url;
-      addImageCopyButtons(img.parentElement);
+      const anchor = img.closest('a');
+      if (anchor && !anchor.hasAttribute('href')) anchor.href = url;
+      if (img.parentElement) addImageCopyButtons(img.parentElement);
       await img.decode();
     }).catch(error => { img.alt = error.message; chatImageUrls.delete(key); });
   }));
@@ -1989,11 +2046,11 @@ async function copyText(text, btn, terminal = true) {
 document.addEventListener('click', async e => {
   const imageCopy = e.target.closest('[data-copy-image]');
   if (imageCopy) { e.preventDefault(); await copyGeneratedImage(imageCopy.closest('.generatedImage').querySelector('img'), imageCopy); return; }
-  const sentImage = e.target.closest('#items .sentImage');
-  if (sentImage) {
+  const preview = e.target.closest('[data-chat-image-preview], #items .sentImage');
+  if (preview) {
     e.preventDefault();
-    const img = sentImage.querySelector('img');
-    if (img.complete && img.naturalWidth) openChatImage(img.currentSrc || img.src);
+    const img = preview.matches('img') ? preview : preview.querySelector('img');
+    if (img.complete && img.naturalWidth) openChatImage(img.currentSrc || img.src, img.dataset.chatImage);
     return;
   }
   const copyBtn = e.target.closest('.copy');
@@ -2005,6 +2062,8 @@ document.addEventListener('click', async e => {
     return;
   }
   const b = e.target.closest('button[data-item]');
+  const fusionFile = !b && e.target.closest('[data-fusion-dialogue] [data-file]');
+  if (fusionFile) return openFusionDialogueFile(fusionFile);
   const f = !b && e.target.closest('#items [data-file]');
   if (f) return openFile(f.dataset.file);
   if (!b) return;
@@ -2020,7 +2079,13 @@ document.addEventListener('click', async e => {
   if (RISKY.test(b.textContent.trim()) && !await ask(`确定要点「${b.textContent.trim()}」吗？`, b.textContent.trim())) return;
   b.closest('.btns')?.querySelectorAll('button').forEach(button => { button.disabled = true; });
   send({ t: 'click', item: b.dataset.item, n: Number(b.dataset.n), actionId: b.dataset.actionId, label: b.dataset.actionLabel, sel: viewSel });
-  status('已点击：' + b.textContent);
+  if (currentApp === 'opencode' && b.dataset.item.startsWith('permission:')) status('正在提交审批…');
+  else status('已点击：' + b.textContent);
+});
+document.addEventListener('keydown', e => {
+  if (!['Enter', ' '].includes(e.key) || !e.target.matches?.('[data-chat-image-preview]')) return;
+  e.preventDefault();
+  e.target.click();
 });
 
 $('pickMode').onclick = () => requestMenu('mode', '读取模式列表…');

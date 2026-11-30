@@ -186,9 +186,10 @@
     if (queueEditing() === id) return includeEditing ? document.getElementById('active-frame') ? codexPromptText() : composerDraft() : undefined;
     return (document.getElementById('active-frame') ? codexQueued(true) : queued(true)).find(item => item.id === id)?.t;
   };
+  const cursorQueue = data => data?.capabilities.find(capability => typeof capability.saveEditedItemBackToQueue === 'function');
   const saveQueueEdit = id => {
     const data = cursorSessionServices()?.data.getComposerDataIfLoaded(activeThread());
-    const queue = data?.capabilities.find(capability => typeof capability.saveEditedItemBackToQueue === 'function');
+    const queue = cursorQueue(data);
     const item = queue?.getQueueItems().find(item => item.id === id);
     if (!item || queueEditing() !== id) return false;
     const original = queue.toComposerQueueItem(item);

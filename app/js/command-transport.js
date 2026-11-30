@@ -17,7 +17,7 @@ function signedCommands(socket, scope, connection, onError) {
 const desktopAction = message => RemoteAgentRules.desktopAction(message, currentApp, mode);
 function send(obj, target) {
   if (!['terminals', 'openTerminal', 'closeTerminal', 'newTerminal', 'termWrite', 'termResize', 'termSend', 'termComplete', 'termHistory'].includes(obj.t)) obj.sel ??= viewSel;
-  if (['attach', 'openAgent', 'openProject'].includes(obj.t)) beginNavigation(obj, target);
+  if (['attach', 'openAgent', 'openProject', 'newProject'].includes(obj.t)) beginNavigation(obj, target);
   if (obj.t === 'attach') {
     const name = {cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode'}[String(obj.id || '').split(':')[0]];
     if (name) $('titleText').textContent = name + '…';

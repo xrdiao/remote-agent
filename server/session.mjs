@@ -1,4 +1,5 @@
 import { parseAgentRef } from '../lib/shared-rules.mjs';
+import { samePath } from '../lib/platform.mjs';
 import { cdpRead } from './cdp.mjs';
 import { PAGE_SRC, helpersCall } from './page/build.mjs';
 import { AgentContext } from './agent/index.mjs';
@@ -27,6 +28,19 @@ export async function withTemporarySession(client, deviceId, action) {
   const session = new Session(client, deviceId);
   try { return await action(session); }
   finally { session.dispose(); }
+}
+
+function chatImageContext(session, selection, thread) {
+  const binding = ConversationRef.capture(session);
+  if (!thread || thread !== binding.threadId || selection !== binding.key) return {};
+  if (binding.codexBackend) {
+    const native = codexBackend.threads.get(thread);
+    return native?.id === thread && samePath(native.cwd, binding.codexDirectory)
+      ? { root: binding.codexDirectory, childRoots: codexBackend.childChats.get(thread) } : {};
+  }
+  const project = binding.sessionProject;
+  const owner = project?.selection === binding.key && project.generation === binding.sel ? project.imageProject : null;
+  return { root: owner?.root, host: owner?.host, wsUrl: binding.cdp?.wsUrl };
 }
 
 export class Session extends AgentContext {
@@ -116,9 +130,13 @@ export class Session extends AgentContext {
       (this.chatBySel ||= new Map()).delete(obj.sel);
       this.chatBySel.set(obj.sel, obj.chat);
       if (this.chatBySel.size > 12) this.chatBySel.delete(this.chatBySel.keys().next().value);
-      obj = { ...obj, chat: chatForWire(obj.chat, this.cdp?.wsUrl || '') };
     }
-    if (obj?.t === 'historyPage') obj = { ...obj, items: chatForWire({ items: obj.items }, this.cdp?.wsUrl || '').items };
+    if (['chat', 'attached', 'projectReady'].includes(obj?.t) && obj.chat?.items) {
+      obj = { ...obj, chat: chatForWire(obj.chat, chatImageContext(this, obj.sel, obj.chat.thread)) };
+    }
+    if (obj?.t === 'historyPage') {
+      obj = { ...obj, items: chatForWire({ items: obj.items }, chatImageContext(this, obj.sel, obj.thread)).items };
+    }
     if (['attached', 'windows', 'plans', 'connAgents', 'agentCatalog'].includes(obj?.t)) {
       const { chat, ...metadata } = obj;
       this.connectionMessages.set(obj.t, metadata);
@@ -217,7 +235,7 @@ export class Session extends AgentContext {
         if (msg.sel !== this.selectionKey()) throw new Error('会话已切换，草稿未同步');
         const epoch = this.draftEpoch || '';
         if ((msg.draftEpoch || '') !== epoch) return this.emit({ t: 'draftAck', sel: msg.sel, ok: false,
-          draftEpoch: epoch, requestedEpoch: msg.draftEpoch || '', revision: msg.revision });
+          draftEpoch: epoch, requestedEpoch: msg.draftEpoch || '', revision: msg.revision, reason: 'epoch' });
       }
       if (route?.native) return this.dispatch(msg, route);
       if (route?.pre) {

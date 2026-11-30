@@ -3,13 +3,17 @@ import { IS_WIN, localFilePath, samePath } from '../../lib/platform.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
 import { CodexClient } from './client.mjs';
+import { assertCodexTaskApprovalOwner } from '../session/task-ownership.mjs';
 import { DATA_DIR } from '../../lib/auth.mjs';
-import { cdpRead } from '../cdp.mjs';
+import { rememberSessionMessage } from '../../lib/session-library.mjs';
+import { cdpRead, pollUntil } from '../cdp.mjs';
 import { withOperation } from '../operations.mjs';
 import { elicitationFields } from '../../lib/shared-rules.mjs';
 import { codexFileDiff } from '../../lib/codex-diff.mjs';
-import { generatedImageSource } from './images.mjs';
+import { chatImageReaders } from '../page/chat-image-sources.mjs';
+import { dispatchCapacity, dispatchQueueChanged, registerDispatchActivity } from '../agent/dispatch-capacity.mjs';
 
 export const CODEX_BACKEND = 'backend';
 export const codexAccountKey = value => value ? JSON.stringify([value.account?.type || '', value.userId || '',
@@ -30,7 +34,16 @@ const capacityFailure = turn => turn?.status === 'failed' && !turn.nativeRetryin
 const requestKey = row => (row.method === 'item/tool/requestUserInput' ? 'async:' : 'approval:')
   + JSON.stringify([row.params.threadId, row.params.turnId, row.id]);
 const threadSettings = ({ thread, sandbox, reasoningEffort, ...settings }) => ({ ...settings, sandboxPolicy: sandbox, effort: reasoningEffort });
+const autoReviewer = value => value === 'auto_review' || value === 'guardian_subagent';
 const reasoningText = item => (item.summary?.length ? item.summary : item.content || []).join('\n');
+const { generatedImageSources, markdownImageSources, nativeImageSources, mergeImageSources } = chatImageReaders();
+const imageTool = /(?:^|[^a-z])(?:image[_-]?gen(?:eration)?|generat(?:e|ed)[_-]?image|view[_-]?image)(?:$|[^a-z])/i;
+function toolOutputText(result, images) {
+  const inline = images.filter(source => source.startsWith('data:image/'));
+  if (!inline.length) return JSON.stringify(result);
+  const bytes = new Set(inline.flatMap(source => [source, source.slice(source.indexOf(',') + 1)]));
+  return JSON.stringify(result, (_key, value) => bytes.has(value) ? '[图片]' : value);
+}
 export const isCompletedFileChange = item => item.type === 'fileChange' && item.status === 'completed' && item.changes.length > 0;
 export const codexChildThreadIds = item => {
   if (item?.type === 'collabAgentToolCall') return item.receiverThreadIds || [];
@@ -38,7 +51,7 @@ export const codexChildThreadIds = item => {
   return [];
 };
 const chatTypes = new Set(['userMessage', 'todo-list', 'imageGeneration', 'imageView', 'contextCompaction',
-  'commandExecution', 'fileChange', 'collabAgentToolCall', 'subAgentActivity', 'mcpToolCall']);
+  'commandExecution', 'fileChange', 'collabAgentToolCall', 'subAgentActivity', 'mcpToolCall', 'dynamicToolCall']);
 
 function readCatalog(file) {
   if (!file || !fs.existsSync(file)) return [];
@@ -69,6 +82,7 @@ export class CodexState extends EventEmitter {
     this.requests = new Map();
     this.answeredRequests = new WeakSet();
     this.phoneTools = new Map();
+    this.fusionProfiles = new Map();
     this.phoneCalls = new Map();
     this.queues = new Map();
     this.submissions = new Map();
@@ -156,11 +170,24 @@ export class CodexState extends EventEmitter {
   async account() {
     await this.client.connect();
     const generation = this.client.generation, revision = this.accountRevision;
-    const value = await this.client.request('account/read', { refreshToken: false });
-    if (!this.client.ready || this.client.generation !== generation || this.accountRevision !== revision)
-      throw new Error('Codex 后台账号连接已变化');
-    this.accountCache = { generation, value };
-    return value;
+    if (this.accountRead?.generation === generation && this.accountRead.revision === revision)
+      return this.accountRead.result;
+    const read = { generation, revision };
+    const started = Date.now();
+    read.result = this.client.request('account/read', { refreshToken: false }).then(value => {
+      if (!this.client.ready || this.client.generation !== generation || this.accountRevision !== revision)
+        throw new Error('Codex 后台账号连接已变化');
+      this.accountCache = { generation, value };
+      return value;
+    }, error => {
+      if (error.code === 'CODEX_RPC_TIMEOUT') console.warn('[Codex app-server] account/read timeout', {
+        generation, revision, elapsedMs: Date.now() - started, ready: this.client.ready,
+        pending: this.client.pending.size,
+      });
+      throw error;
+    }).finally(() => { if (this.accountRead === read) this.accountRead = null; });
+    this.accountRead = read;
+    return read.result;
   }
   cachedAccount() {
     if (this.client.ready && this.accountCache?.generation === this.client.generation) return this.accountCache.value;
@@ -180,6 +207,8 @@ export class CodexState extends EventEmitter {
       if (!session) throw new Error('Codex 后台尚未识别电脑端选中的账号，请先在电脑端打开该会话');
       if (this.writers.size || this.using.size || this.loading.size) throw new Error('Codex 后台还有会话占用账号，结束后可同步电脑端账号');
       await this.client.request('accountSession/switch', { sessionId: session.sessionId, accountId: workspace, allowBrowserLogin: false });
+      this.accountRevision++;
+      this.accountCache = null;
       const updated = await this.account();
       if (codexAccountKey(updated) !== key) throw new Error('Codex 后台尚未确认账号切换完成');
       return updated;
@@ -253,11 +282,13 @@ export class CodexState extends EventEmitter {
       if (this.releasing.get(id) === release) this.releasing.delete(id);
     }
   }
-  async acquireWriter(method, params, prepare, phoneGeneration) {
+  async acquireWriter(method, params, prepare, phoneGeneration, onLateThread) {
     const current = () => phoneGeneration === undefined || this.client.ready && this.client.generation === phoneGeneration;
     const result = await this.client.request(method, params, {
       onLateResult: ({ thread }) => {
         const id = thread?.id;
+        if (current() && id && onLateThread) Promise.resolve().then(() => onLateThread(thread))
+          .catch(error => this.changed(id, error));
         if (current() && id && !this.writers.has(id) && !this.loading.has(id)) {
           this.writers.add(id);
           this.releaseWriter(id).catch(error => this.changed(id, error));
@@ -371,8 +402,14 @@ export class CodexState extends EventEmitter {
     if (!this.statistics.has(id)) this.statistics.set(id, {});
     return this.statistics.get(id);
   }
+  observeUserMessage(thread, turn) {
+    if (turn?.startedAt > 0 && turn.items?.some(item => item.type === 'userMessage') && !this.childParents.has(thread.id))
+      rememberSessionMessage('codex', thread.id, turn.startedAt * 1000);
+  }
+
   remember(thread) {
     if (this.childParents.has(thread.id)) return;
+    this.observeUserMessage(thread, thread.turns?.findLast(turn => turn.startedAt > 0 && turn.items?.some(item => item.type === 'userMessage')));
     thread.cwd = localFilePath(thread.cwd);
     const previous = this.records.get(thread.id);
     const phoneControl = thread.phoneControl || previous?.phoneControl;
@@ -384,14 +421,17 @@ export class CodexState extends EventEmitter {
       cdpRead.run(null, () => withOperation(null, () => this.emit('catalogChanged', thread.id)));
   }
 
-  async create(cwd, { title = '新会话', model, effort, phone } = {}) {
+  async create(cwd, { title = '新会话', model, effort, phone, beforeCreate, onCreated, onLateCreated } = {}) {
     cwd = localFilePath(cwd);
+    const matchesProject = thread => samePath(path.resolve(localFilePath(thread.cwd)), path.resolve(cwd));
     await this.client.connect();
     phone?.signal.throwIfAborted();
+    beforeCreate?.();
     const thread = await this.acquireWriter('thread/start', { cwd, ...(model ? { model } : {}),
       ...(phone ? { ...phone.start, ...phoneRestrictions, environments: [] } : {}) }, async thread => {
       phone?.signal.throwIfAborted();
-      if (!samePath(path.resolve(localFilePath(thread.cwd)), path.resolve(cwd))) throw new Error('Codex 返回的会话项目与所选目录不一致');
+      if (!matchesProject(thread)) throw new Error('Codex 返回的会话项目与所选目录不一致');
+      onCreated?.(thread);
       // Native naming commits an empty thread before it can be restored after process exit.
       await this.client.request('thread/name/set', { threadId: thread.id, name: title });
       thread.name = title;
@@ -399,7 +439,9 @@ export class CodexState extends EventEmitter {
         await this.client.request('thread/settings/update', { threadId: thread.id, effort });
         thread.settings.effort = effort;
       }
-    }, phone ? this.client.generation : undefined);
+    }, phone ? this.client.generation : undefined, onLateCreated && (thread => {
+      if (matchesProject(thread)) return onLateCreated(thread);
+    }));
     try {
       if (phone) {
         phone.signal.throwIfAborted();
@@ -417,6 +459,18 @@ export class CodexState extends EventEmitter {
     } finally { await this.releaseIdle(thread.id); }
   }
 
+  bindFusionProfile(id, profile) {
+    if (this.phoneControl(id) || this.fusionProfiles.has(id))
+      throw new Error('Codex 后台会话已有原生工具控制者');
+    const binding = { profile, starting: false };
+    this.fusionProfiles.set(id, binding);
+    return () => {
+      if (this.fusionProfiles.get(id) !== binding) return;
+      this.fusionProfiles.delete(id);
+      dispatchQueueChanged('codex');
+    };
+  }
+
   load(id, { deferGoalContinuation = false } = {}) {
     if (this.loading.has(id)) return this.loading.get(id);
     if (this.writers.has(id) && !this.releasing.has(id)) return Promise.resolve(this.threads.get(id));
@@ -425,7 +479,8 @@ export class CodexState extends EventEmitter {
       await this.releasing.get(id)?.promise;
       let thread = this.threads.get(id);
       if (!this.writers.has(id)) {
-        thread = await this.acquireWriter('thread/resume', { threadId: id, ...(deferGoalContinuation ? { deferGoalContinuation } : {}),
+        thread = await this.acquireWriter('thread/resume', { threadId: id, ...this.fusionProfiles.get(id)?.profile,
+          ...(deferGoalContinuation ? { deferGoalContinuation } : {}),
           ...(this.phoneControl(id) ? phoneRestrictions : {}) }, thread => {
           if (thread.id !== id) throw new Error('Codex 返回的会话 ID 与所选会话不一致');
           const previous = this.records.get(id);
@@ -483,13 +538,16 @@ export class CodexState extends EventEmitter {
     return this.reading.get(id);
   }
 
-  async readNativeThread(id) {
+  async readNativeThread(id, signal) {
+    signal?.throwIfAborted();
+    const options = signal ? { timeout: 3000 } : undefined;
     try {
-      return (await this.client.request('thread/read', { threadId: id, includeTurns: true })).thread;
+      return (await this.client.request('thread/read', { threadId: id, includeTurns: true }, options)).thread;
     } catch (error) {
       if (!error.message.includes(`thread ${id} is not materialized yet`)
         || !error.message.includes('includeTurns is unavailable before first user message')) throw error;
-      const { thread } = await this.client.request('thread/read', { threadId: id, includeTurns: false });
+      signal?.throwIfAborted();
+      const { thread } = await this.client.request('thread/read', { threadId: id, includeTurns: false }, options);
       if (thread.id !== id) throw error;
       return { ...thread, turns: [] };
     }
@@ -505,6 +563,56 @@ export class CodexState extends EventEmitter {
       ...(thread.model ? { model: thread.model } : {}),
       ...(thread.reasoningEffort ? { effort: thread.reasoningEffort } : {}),
     } };
+  }
+
+  // Called with the native writer retained through the first submission.
+  async initializeNewTaskApproval(id, project, requested) {
+    const thread = this.threads.get(id), generation = this.client.generation;
+    const receipt = (state, actual, reason) => ({ thread_id: id, requested, actual, state, ...(reason ? { reason } : {}) });
+    const live = () => this.client.ready && this.client.generation === generation && this.hasWriter(id)
+      && !this.releasing.has(id) && !thread?.disconnected && this.threads.get(id) === thread;
+    const fresh = () => live() && thread?.id === id && samePath(path.resolve(localFilePath(thread.cwd)), project)
+      && thread.turns.length === 0 && thread.status?.type !== 'active' && !this.queues.get(id)?.length
+      && ![...this.requests.values()].some(request => request.params?.threadId === id);
+    if (!fresh()) return receipt('blocked', null, 'native_new_task_thread_unverified');
+
+    const permissionBaseline = ({ approvalPolicy, sandboxPolicy, activePermissionProfile }) =>
+      ({ approvalPolicy, sandboxPolicy, activePermissionProfile: activePermissionProfile ?? null });
+    const baseline = structuredClone(permissionBaseline(thread.settings));
+    const { approvalPolicy, sandboxPolicy } = baseline;
+    const actualMode = () => thread.settings.approvalsReviewer === 'user' ? 'ask'
+      : autoReviewer(thread.settings.approvalsReviewer) ? 'approve_for_me' : null;
+    if (sandboxPolicy?.type === 'dangerFullAccess') return receipt('blocked', 'full_access', 'native_new_task_full_access');
+    if (approvalPolicy === 'never') return receipt('blocked', 'approvals_disabled', 'native_new_task_approvals_disabled');
+    const delegated = approvalPolicy === 'on-request' || !!approvalPolicy?.granular;
+    if (!['readOnly', 'workspaceWrite'].includes(sandboxPolicy?.type)
+        || !delegated && !['untrusted', 'on-failure'].includes(approvalPolicy))
+      return receipt('blocked', null, 'native_new_task_approval_baseline_unverified');
+    if (requested === 'approve_for_me' && !delegated)
+      return receipt('native_default', actualMode() === 'ask' ? 'ask' : null, 'native_approval_policy_does_not_support_review');
+    if (requested === actualMode()) return receipt('confirmed', requested);
+
+    const approvalsReviewer = requested === 'ask' ? 'user' : IS_WIN ? 'guardian_subagent' : 'auto_review';
+    let reason;
+    try {
+      // Omit policy, sandbox and permissions fields so Codex retains them.
+      await this.client.request('thread/settings/update', { threadId: id, approvalsReviewer }, { timeout: 3000 });
+    } catch (error) {
+      reason = error.code === -32601 || error.code === -32602 ? 'native_approval_mode_unsupported'
+        : Number.isInteger(error.code) ? 'native_approval_mode_rejected' : 'native_approval_readback_unconfirmed';
+    }
+    if (!reason && actualMode() !== requested)
+      await pollUntil(() => !live() || actualMode() === requested, { timeout: 1500 });
+    if (!fresh()) return receipt('blocked', null, 'native_new_task_thread_unverified');
+    if (!isDeepStrictEqual(permissionBaseline(thread.settings), baseline))
+      return receipt('blocked', null, 'native_new_task_approval_baseline_changed');
+    if (actualMode() === requested) {
+      this.remember(thread);
+      return receipt('confirmed', requested);
+    }
+    const actual = !reason || reason === 'native_approval_readback_unconfirmed' ? null : actualMode();
+    return receipt(requested === 'ask' ? 'blocked' : actual ? 'native_default' : 'unconfirmed', actual,
+      reason || 'native_approval_readback_unconfirmed');
   }
 
   async fork(id, turnId, defaultEffort) {
@@ -544,13 +652,7 @@ export class CodexState extends EventEmitter {
       let rows, revision;
       do {
         revision = this.queueRevisions.get(id);
-        rows = [];
-        let cursor;
-        do {
-          const result = await this.client.request('thread/queue/list', { threadId: id, cursor });
-          rows.push(...result.data);
-          cursor = result.nextCursor;
-        } while (cursor);
+        rows = await this.readNativeQueue(id);
       } while (revision !== this.queueRevisions.get(id));
       const removed = this.queues.get(id)?.some(row => !rows.some(current => current.id === row.id));
       this.queues.set(id, rows);
@@ -558,6 +660,22 @@ export class CodexState extends EventEmitter {
       this.changed(id);
     })().finally(() => this.queueReads.delete(id)));
     return this.queueReads.get(id);
+  }
+
+  async readNativeQueue(id, signal) {
+    const rows = [], cursors = new Set();
+    let cursor;
+    do {
+      signal?.throwIfAborted();
+      const result = await this.client.request('thread/queue/list', { threadId: id, cursor },
+        signal ? { timeout: 3000 } : undefined);
+      if (!Array.isArray(result.data)) throw new Error('Codex 返回了无效的队列列表');
+      rows.push(...result.data);
+      cursor = result.nextCursor;
+      if (cursor && cursors.has(cursor)) throw new Error('Codex 返回了重复的队列游标');
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+    return rows;
   }
 
   refreshQueue(id) {
@@ -624,6 +742,7 @@ export class CodexState extends EventEmitter {
       }
       else thread.turns.push(p.turn);
       if (method === 'turn/started') {
+        this.observeUserMessage(thread, old || p.turn);
         delete thread.error;
         const statistics = this.statisticsFor(id);
         statistics[p.turn.id] = { ...statistics[p.turn.id], model: thread.settings.model || thread.model };
@@ -642,6 +761,7 @@ export class CodexState extends EventEmitter {
         const item = p.item.type === 'contextCompaction' ? { ...p.item, source: previous?.source || (this.manualCompactions.has(id) ? 'manual' : 'auto') } : p.item;
         if (previous) Object.assign(previous, item);
         else turn.items.push(item);
+        if (item.type === 'userMessage') this.observeUserMessage(thread, turn);
         if (method === 'item/completed' && item.type === 'collabAgentToolCall' && item.tool === 'spawnAgent'
           && item.senderThreadId === id && this.hasWriter(id))
           for (const child of item.receiverThreadIds)
@@ -752,7 +872,8 @@ export class CodexState extends EventEmitter {
     });
   }
 
-  async answer(id, requestId, n, fields = [], expectedTurnId) {
+  async answer(id, requestId, n, fields = [], expectedTurnId, approvalTaskId) {
+    assertCodexTaskApprovalOwner(id, approvalTaskId);
     const request = [...this.requests.values()].find(row => requestKey(row) === requestId && row.params.threadId === id
       && (expectedTurnId === undefined || row.params.turnId === expectedTurnId));
     if (!request) throw new Error('这条请求已处理或不属于当前会话');
@@ -833,7 +954,7 @@ export class CodexState extends EventEmitter {
   async send(id, input, when, requestId, delivery) {
     const request = async (method, params, accept) => {
       if (!delivery) return accept(await this.client.request(method, params));
-      delivery.beforeSubmit();
+      delivery.beforeSubmit(method, params.expectedTurnId);
       const late = new AbortController();
       const queued = method === 'thread/queue/add';
       let stopObserving, deadline, releaseWriter;
@@ -896,6 +1017,13 @@ export class CodexState extends EventEmitter {
           return { queued: true, queueId: row.id, messageId: `${id}:user-message:${row.clientUserMessageId}`, thread: id };
         });
       }
+      const fusion = !turn && this.fusionProfiles.get(id);
+      if (fusion) {
+        const capacity = dispatchCapacity('codex', { details: true });
+        if (!capacity.available && !capacity.holders.some(rows => rows.some(row => row.source === 'fusion' && row.threadId === id)))
+          throw new Error('Codex 共享并发已满，请等待席位释放后再发送');
+        fusion.starting = true;
+      }
       return request(turn ? 'turn/steer' : 'turn/start', {
         threadId: id, input, clientUserMessageId: requestId, ...(turn ? { expectedTurnId: turn.id } : {}),
       }, result => {
@@ -916,6 +1044,10 @@ export class CodexState extends EventEmitter {
         // for exact cancellation until the native transcript materializes.
         this.submissions.set(id, { ...accepted, input: structuredClone(input) });
         return accepted;
+      }).finally(() => {
+        if (!fusion) return;
+        fusion.starting = false;
+        dispatchQueueChanged('codex');
       });
     });
   }
@@ -939,18 +1071,20 @@ export class CodexState extends EventEmitter {
       if (thread.id !== id || thread.parentThreadId !== parent.id
         || parent.projectId && thread.projectId !== parent.projectId) return;
       // Archiving/closing the parent while the read is pending must not restore its cache.
-      if (this.childChats.get(parent.id) === cache) cache.set(id, this.chat(id, 60, thread));
+      if (this.childChats.get(parent.id) === cache) cache.set(id, { ...this.chat(id, 60, thread), imageRoot: localFilePath(thread.cwd) });
     }));
   }
 
   chat(id, limit = 60, thread = this.threads.get(id), tools = null) {
     const turn = thread.disconnected ? null : busyTurn(thread), latest = thread.turns.at(-1), items = [];
     const all = thread.turns.flatMap(row => {
-      const last = row.status === 'completed' && row.items.findLast(item => item.type === 'agentMessage' && item.text?.trim());
+      const last = row.status === 'completed' && row.items.findLast(item => item.type === 'agentMessage'
+        && (item.text?.trim() || nativeImageSources(item).length));
       const plan = this.statistics.get(id)?.[row.id]?.plan || [];
       return [...row.items, ...(plan.length ? [{ type: 'todo-list', id: row.id + ':tasks', plan }] : [])].map(item => ({ item, turn: row, finalReply: item === last }));
     }).filter(({ item }) => item.type === 'reasoning' ? !!reasoningText(item).trim()
-      : item.type === 'agentMessage' || item.type === 'plan' ? !!item.text?.trim() : chatTypes.has(item.type));
+      : item.type === 'agentMessage' ? !!item.text?.trim() || !!nativeImageSources(item).length
+      : item.type === 'plan' ? !!item.text?.trim() : chatTypes.has(item.type));
     const start = Math.max(0, all.length - limit);
     const firstTurn = all[start]?.turn;
     const opening = [];
@@ -963,7 +1097,9 @@ export class CodexState extends EventEmitter {
         items.push({ ...base, ...(item.clientId ? { i: `${id}:user-message:${item.clientId}`, nativeIds: [item.id, item.clientId] } : {}),
           k: 'human', t: textInput(item.content), sentAt: base.order, ...(images.length ? { images } : {}) });
       } else if (item.type === 'agentMessage' || item.type === 'plan') {
-        const reply = { ...base, k: 'assistant', bodyFormat: 'markdown', t: item.text };
+        const messageImages = item.type === 'agentMessage' ? mergeImageSources(nativeImageSources(item), markdownImageSources(item.text)) : [];
+        const reply = { ...base, k: 'assistant', bodyFormat: 'markdown', t: item.text || '',
+          ...(messageImages.length ? { images: messageImages, imageSources: [] } : {}) };
         if (finalReply) {
           reply.b = ['Copy message', 'Fork chat from here'];
           reply.btnItem = owner.id;
@@ -982,11 +1118,14 @@ export class CodexState extends EventEmitter {
         const text = reasoningText(item);
         if (text) items.push({ ...base, k: 'thinking', t: '思考\n' + text, live: !thread.disconnected && owner.status === 'inProgress' });
       } else if (item.type === 'imageGeneration') {
-        const image = generatedImageSource(item);
-        items.push({ ...base, k: image ? 'assistant' : 'notice', t: image ? '' : item.failure ? '图片生成失败：' + item.failure.type
+        const images = generatedImageSources(item);
+        items.push({ ...base, k: images.length ? 'assistant' : 'notice', t: images.length ? '' : item.failure ? '图片生成失败：' + item.failure.type
           : item.status === 'completed' ? '图片生成完成' : item.status === 'failed' ? '图片生成失败' : '正在生成图片',
-          ...(image ? { images: [image] } : { live: item.status === 'inProgress' }) });
-      } else if (item.type === 'imageView') items.push({ ...base, k: 'assistant', t: '', images: [item.path] });
+          ...(images.length ? { images, imageSources: images } : {}), live: item.status === 'inProgress' });
+      } else if (item.type === 'imageView') {
+        const images = nativeImageSources(item, true);
+        if (images.length) items.push({ ...base, k: 'assistant', t: '', images, imageSources: images });
+      }
       else if (item.type === 'contextCompaction') items.push({ ...base, k: 'notice', kind: 'compaction',
         t: `${owner.status === 'inProgress' ? '正在' : owner.status === 'completed' ? '已完成' : '已中断'}${item.source === 'auto' || item.source === 'automatic' ? '自动' : ''}压缩上下文`, live: owner.status === 'inProgress' });
       else if (item.type === 'commandExecution') items.push({ ...base, k: 'tool', src: 'codex', kind: 'command', t: item.command.slice(0, 240),
@@ -1004,8 +1143,14 @@ export class CodexState extends EventEmitter {
           ...(details ? { output: item.agentsStates ? JSON.stringify(item.agentsStates) : '', children: childIds.filter(child => this.childChats.get(id)?.has(child)).map(child => ({
             id: child, title: item.agentsStates?.[child]?.nickname || child, items: this.childChats.get(id).get(child).items,
           })) } : {}) });
-      } else if (item.type === 'mcpToolCall') items.push({ ...base, k: 'tool', src: 'codex', kind: 'command', t: `${item.server} · ${item.tool}`.slice(0, 240),
-        ...(!tools || tools.has(item.id) ? { output: JSON.stringify(item.result || item.error || '') } : {}), status: item.status });
+      } else if (item.type === 'mcpToolCall' || item.type === 'dynamicToolCall') {
+        const result = item.result || item.contentItems || item.error || '';
+        const images = item.status === 'failed' || item.success === false ? [] : nativeImageSources(result, imageTool.test(item.tool));
+        const provider = item.server || item.namespace;
+        items.push({ ...base, k: 'tool', src: 'codex', kind: 'command', t: [provider, item.tool].filter(Boolean).join(' · ').slice(0, 240),
+          ...(!tools || tools.has(item.id) ? { output: toolOutputText(result, images) } : {}), status: item.status,
+          ...(images.length ? { images, imageSources: [] } : {}) });
+      }
     }
     if (tools) for (const item of items) if (item.k === 'tool') { item.lazy = true; item.details = tools.has(item.i); }
     if (thread.disconnected) items.push({ i: id + ':disconnected', k: 'notice', t: 'Codex 后台中断，结果待核对：' + thread.disconnected });
@@ -1021,7 +1166,8 @@ export class CodexState extends EventEmitter {
     const task = items.findLast(item => item.k === 'tasks');
     return { thread: id, title: thread.name || this.records.get(id)?.title || thread.preview, items, busy: !!turn,
       tasks: task ? { done: task.done, total: task.total, current: task.items.find(item => item.status === 'in_progress')?.t || '' } : null,
-      run: latest ? { id: latest.id, status: turn ? 'running' : ({ inProgress: 'unknown', interrupted: 'stopped', failed: 'error' }[latest.status] || latest.status),
+      run: latest ? { id: latest.id, status: turn ? 'running' : latest.status === 'interrupted' && !(latest.completedAt > 0)
+        ? 'unknown' : ({ inProgress: 'unknown', interrupted: 'stopped', failed: 'error' }[latest.status] || latest.status),
         startedAt: latest.startedAt * 1000, completedAt: latest.completedAt * 1000 } : null,
       model: settings.model || thread.model || '', effort: settings.effort ?? settings.reasoningEffort ?? thread.reasoningEffort,
       permission: settings.approvalsReviewer === 'auto_review' || IS_WIN && settings.approvalsReviewer === 'guardian_subagent' ? 'Approve for me' : settings.sandboxPolicy?.type === 'dangerFullAccess' ? 'Full access' : 'Ask for approval',
@@ -1082,7 +1228,9 @@ export class CodexState extends EventEmitter {
     return ids.filter(id => !this.childParents.has(id)).map(id => {
       const thread = this.threads.get(id), chat = this.chat(id);
       return { thread: id, title: chat.title, busy: chat.busy, waiting: chat.waiting, waitingText: chat.waitingText,
-        observedAt: thread.observedAt || 0, statusKnown: !thread.disconnected && (!!chat.run || ['active', 'idle'].includes(thread.status?.type)),
+        observedAt: thread.observedAt || 0, statusKnown: !thread.disconnected && (chat.run ? chat.run.status !== 'unknown' : ['active', 'idle'].includes(thread.status?.type)),
+        statusUnloaded: !thread.disconnected && !chat.run && !chat.waiting && thread.status?.type === 'notLoaded',
+        waitingKind: chat.questions.requests.some(row => row.id.startsWith('async:')) ? 'question' : '',
         last: chat.items.findLast(item => item.k === 'assistant')?.t || '', generation: chat.generation,
         runId: chat.run?.id || '', run: chat.run, tasks: chat.tasks };
     });
@@ -1090,4 +1238,13 @@ export class CodexState extends EventEmitter {
   close() { this.client.close(); }
 }
 
-export const codexBackend = new CodexState();
+const codexSocket = process.platform === 'linux' ? path.join(DATA_DIR, 'codex-native', 'app.sock') : undefined;
+export const codexBackend = new CodexState({ client: new CodexClient({ socket: codexSocket }) });
+
+// Before the Fusion observer records an attempt, the backend owns admission.
+registerDispatchActivity('fusion-backend', app => app !== 'codex' ? [] : [...codexBackend.fusionProfiles]
+  .flatMap(([threadId, { starting }]) => {
+    const thread = codexBackend.threads.get(threadId);
+    return starting || thread && !thread.disconnected && busyTurn(thread)
+      ? [{ id: threadId, app, threadId, project: thread?.cwd, status: starting ? 'submitting' : 'running' }] : [];
+  }));

@@ -1,5 +1,49 @@
 # 当前检查范围
 
+rong 单机验收先覆盖正式配对浏览器的会话、正文、附件、原生交互、通知、配对和 Fusion，再开展跨机验证。候选目录增加以下可选场景。用例结果按正式运行版本和证据单独登记。
+
+| 文档 | 正式入口用例 | 断言与前置 |
+| --- | --- | --- |
+| F05/F09 | `sessions.codex-after-archive-empty` | 专用项目归档同一 Codex 原生线程，检查归档回执、导航结算和原生目录新增 ID。若发现空后继，另记定向清理状态。 |
+| F06/F11/R10 | `composer.attachments-cancel`、`composer.attachments-and-errors-cross-agent` | Cursor、Devin 各验真实多图上传及取消。OpenCode 用明确不接受图片的原生模型核对中继拒绝、原生未投递和草稿保留。Cursor、Devin 的明确拒绝支路等待可重复条件。 |
+| F10/F11/F19/R10/X08 | `fusion.create,fusion.details-media` | 用专用工作台和真实子任务回复取得签名图片，验证原始字节、双指缩放、还原和任务项目路径预览。 |
+| F19/X10/X11 | `fusion.create,fusion.stop,fusion.resume` | 已确认停止后核对继续，检查同一主控绑定、窗口和任务数量。重启恢复另需授权的重载窗口。 |
+| F14/S10 | `client.notifications-click` | 需要真实桌面通知点击及匹配原生落点。用 `systemNotificationEvidence` 收集 Chrome 事件，缺少点击记为 BLOCKED。 |
+| F02/F21 | `connection.pairing-device.2fa`、`connection.pairing-device.online-invitation` | 实际配置的 2FA 或在线邀请，通过临时身份、机主批准及撤销核对。2FA 关闭时不改配置。 |
+
+## 总览会话状态与近期真实活动
+
+所有入口共用同一套配对浏览器总览观察断言。输入源分别记录手机主输入、卡片发送、OAuth MCP、精确原生桌面窗口、本机 OpenCode API 的真实操作和原生回执。运行或等待、完成未读、已读空闲、不常用及收藏的状态、统计和样式按同一精确电脑/项目/会话/轮次检查。近期依据真实消息与轮次活动以及中继时钟。只打开会话、改名或收到较新的目录更新时间不会使空会话变常用。
+
+- `overview.live-transitions`、`overview.card-transitions`、`overview.external-transitions`、`overview.desktop-transitions`、`overview.native-api-transitions` 分别走实际业务入口。`overview.status-source-recovery` 使用真实总览响应和连接重建验证迟到响应、搜索、收藏及刷新。
+- `overview.waiting-approval`、`overview.waiting-question`、`overview.native-stop`、`overview.card-stop` 核对原生请求或停止回执。样本读回用例按所选应用登记精确失败、未知、停止及等待状态。缺原生证据记为 BLOCKED。
+- Fusion 工作台收藏和普通会话分组使用各自真实数据源。`fusion.management` 新增从工作台收藏至普通总览的交叉检查。工作台原生停止/审阅/交付继续由既有用例验证。
+
+运行命令、样本边界、软件变体及历史证据见 [总览状态验收](../../_shots/rong-v543-overview-status-20261129/RECHECK.md) 和 [功能反向矩阵](../../_shots/rong-v543-overview-status-20261129/coverage.md)。
+
+## v543 rong 正式配对浏览器扩展
+
+以下场景已进入独立候选目录。运行按真实应用、原生回执和清理结果登记。历史 PASS、实际失败及样本边界可在[功能反向矩阵](../../_shots/rong-v542-single-host-full-browser-cases-20261129/coverage-reverse.md)追溯，合并后的参数见[正式运行入口](../../_shots/rong-v542-single-host-full-browser-cases-20261129/RECHECK.md)。
+
+| 操作 | 本批入口 | 断言与边界 |
+| --- | --- | --- |
+| 会话归属与导航 | `sessions.cursor-projectless`、`sessions.batch-partial-native`、`sessions.navigation-native-failure`、`sessions.navigation-late-first-screen`、`sessions.paired-tabs-native-sync` | 比对原生电脑、窗口、项目、会话及导航代次。双配对标签支持同会话同步与不同会话隔离，两个原生桌面窗口另验。 |
+| 发送、文件引用与图片编辑 | `composer.inflight-draft`、`composer.local-file-references`、`composer.devin-file-reference`、`composer.image-editor` | 收到本轮真实旧回执后保留新草稿。图片裁剪、画笔、旋转、撤销、重做和切换均操作画布，按实际 PNG 哈希和尺寸核对保存与取消。跨应用附件与失败保留继续使用上表已有用例。 |
+| 正文与生成 | `conversation.turn-navigation`、`conversation.native-page-anchor`、`conversation.live-reading-anchor`、`conversation.native-page-image`、`conversation.progressive-image`、`conversation.opencode-native-tool-attachment`、`conversation.codex-image-only-reference`、`conversation.codex-live-task-sheet`、`conversation.rich-literal-wire`、`conversation.opencode-page-three-tools` | 匹配原生轮次或历史请求，核对失焦期间的活页、阅读锚点、真实签名图片、原生工具与最终正文。渐进帧需要真实过程帧。`conversation.cache-search-location` 需要 Android 原生全文索引桥，Chrome 标记 UNSUPPORTED。 |
+| 模型与问题 | `models.fast-roundtrip`、`models.effort-roundtrip`、`models.opencode-permission-roundtrip`、`models.native-settings-navigation`、`questions.codex-multi-send`、`questions.codex-request-isolation`、`questions.opencode-custom-sync`、`questions.cursor-custom-selection`、`questions.devin-native-pager` | 设置回读和恢复基于同一原生会话。原生问题按请求 ID 核对各项选择。拒绝回执与浏览器视口同步各有断言，原生桌面先回答和特定设置失败需要匹配样本。 |
+| 文件和终端 | `files.editor-search`、`files.save-late-switch`、`files.mp4-preview`、`files.transfer-cancel-switch`、`files.transfer-retry-switch`、`terminal.tab-history`、`terminal.interactive-interrupt`、`terminal.private-password`、`terminal.multi-reconnect-close` | 真实落盘和文件 SHA-256，延后操作真实回执，检验重试、切换、解码和独立 PTY 的生命周期。密码使用本轮随机标记，证据保留验证结果和关联 ID。 |
+| 通知、画面与连接 | `client.notifications-wait-stop`、`client.visual-window-lifecycle`、`connection.offline-draft`、`connection.unknown-send-resume`、`connection.cache-version-recovery`、`connection.pairing-qr-denial-expiry` | 真实通知来源、自有窗口与捕获释放、原请求回读和配对拒绝/过期。通知点击沿用 `client.notifications-click`。版本恢复需要同一真实专用配对标签在刷新前仍运行旧版。 |
+| Fusion | `fusion.extra.plan-decisions`、`fusion.extra.budget-native-source`、`fusion.extra.worker-different-task`、`fusion.extra.native-interaction`、`fusion.extra.native-permission-once`、`fusion.extra.scoped-stop-isolation`、`fusion.extra.unknown-creation-protected`、`fusion.extra.restart-baseline`、`fusion.extra.restart-readback` | 主控工具与原生轮次收尾、审阅、交付、工作台生命周期按同一 ID 验证。历史 UNKNOWN 缺精确回执，实测拒绝删除与保留关联。重载前后需要同一自有样本及正式切换记录。 |
+| 压力 | `sessions.cross-app-same-name-stress`、`stress.browser-resume`、`stress.mixed-local`、`files.preview-repeat` | 保留已有重复导航及菜单入口。浏览器采样包括目标、延迟、资源和释放。真机语音、系统休眠、跨物理机或跨平台及尚无精确样本的长测组合单列。 |
+
+第二批 A 加入 Codex `composer.attachments-and-errors`，覆盖一次选三张实际图片、取消其中一张、真实项目文件的 `@` 引用，以及同一发送明确失败后保留正文、保留附件和引用。Cursor `conversation.history` 单列本地缓存展开，原生分页须取得同一线程、同一请求和游标的原生消息页。
+
+Fusion 分为 `fusion.advanced.parallel`、`fusion.advanced.dependencies` 和 `fusion.advanced.rework-reuse`。每项按本轮工作台、工作项、子任务、审阅和主控原生轮次记录，审批、预算和重启恢复新增独立入口，正式结果分别登记。`connection.pairing-device` 逐项列出新身份配对、2FA、撤销及受保护读取的签名重放结果。正式批次结果见 [第二批 A 报告](../../_shots/rong-p1a-20261129/REPORT.md)。
+
+v533 的 `sessions.new-project-conversation` 从手机版「新建项目并创建会话」实际创建新目录，验证同一导航 ID 的原生首屏、切换模型回读、首次发送 ACK 和回复。它与既有 `sessions.project` 使用已有目录的用例一同覆盖两个入口。
+
+v532 增加隔离配对的 `--mobile` 套件。沿用本目录的会话、发送、模型、文件、PTY 与 Fusion 场景，录制真实触控手势和匹配请求的原生回执。`conversation.touch-scroll` 检查竖屏惯性滑动与「最新」，`questions.multi` 和 `questions.opencode-permission` 需要原生请求，`execution.stop` 在隔离 OpenCode 读取同一轮次的原生中断，`files.transfer-chunks` 用真实签名上传与落盘 SHA-256 检查 33 MiB 分块。用例和结果映射见 `_shots/ra-six-issue-reliability/REPORT.md`。另一平台、真实设备、外部通知和双机须有对应证据。
+
 2026-11-16：按用户确认，删除全部 32 个旧测试套件、浏览器执行器模拟测试及 page/Fusion/Office 共用夹具。功能验收只保留配对浏览器场景，精确时序或协议验证仅允许本轮 `_shots/` 临时夹具，用后删除。语法、协议及 page exports 属于静态检查，继续保留。`npm test` 指向配对浏览器，旧的全量和 Codex 单套入口已移除。
 
 Office 场景使用 `--targets` 运行时文档，缺少文档记为 blocked。浏览器通过不等于手机或另一平台通过。删除清单和本轮证据见 `_shots/locks-permissions-20261116/`。

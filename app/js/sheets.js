@@ -98,7 +98,7 @@ function agentSessionAvailable(row, app = currentApp) {
 }
 function receiveSessionLibrary(message) {
   if (message.computer !== currentComputer()?.id) return;
-  sharedAgentLibrary = message;
+  sharedAgentLibrary = { ...message, receivedAt: performance.now() };
   for (const app of ['cursor', 'devin', 'codex', 'opencode']) {
     const prefix = currentComputer().key + ':' + app;
     for (const [key, list] of [...agentLists]) {
@@ -129,10 +129,9 @@ function receiveSessionChange(message) {
   if (message.action !== 'rename' && currentApp === message.app && here.threadId === message.id)
     send({ t: 'attach', id: here.win, windowId: here.windowId, threadId: '' });
 }
-function agentSessionCommon(record) {
-  const lastMessageAt = Number(record.lastMessageAt) || 0;
-  const ageDays = lastMessageAt > 0 && lastMessageAt <= Date.now() ? (Date.now() - lastMessageAt) / 86400000 : Infinity;
-  return record.favorite === true || (lastMessageAt > 0 && ageDays <= 7);
+function agentSessionCommon(record, now) {
+  const at = record.lastMessageAt;
+  return record.favorite === true || Number.isFinite(at) && at > 0 && at <= now && now - at <= 7 * 86400000;
 }
 function agentUsageInfo(a) {
   const thread = agentThreadKey(a);
@@ -141,7 +140,11 @@ function agentUsageInfo(a) {
   const lastUsed = Math.max(Number(a.lastUsed) || 0, Number(saved.last) || 0, opened);
   const shared = sharedAgentRecord(a.id);
   const favorite = shared.favorite === true;
-  return { ...a, ...(shared.title && !a.ui ? { title: shared.title } : {}), lastUsed, favorite, common: agentSessionCommon(shared) };
+  const lastMessageAt = Math.max(shared.lastMessageAt || 0, shared.statuses?.[a.host || '']?.lastActivityAt || 0);
+  const now = Number.isFinite(sharedAgentLibrary.now) ? sharedAgentLibrary.now + performance.now() - sharedAgentLibrary.receivedAt
+    : ovSt.get(currentComputer()?.id)?.data?.now ?? Date.now();
+  return { ...a, ...(shared.title && !a.ui ? { title: shared.title } : {}), lastUsed, favorite,
+    common: a.running === true || !!a.waiting || agentSessionCommon({ favorite, lastMessageAt }, now) };
 }
 function agentFavoriteState(id) {
   return sharedAgentRecord(id).favorite === true;
@@ -1401,6 +1404,70 @@ function bindAutostartSwitch(row, computer) {
   readOrSet();
 }
 
+function showHubSettings() {
+  const computer = currentComputer();
+  if (!computer) return;
+  openSheet('hub-settings', `<h3>自建 Hub</h3><p class="hint" id="hubConnectionState" role="status">正在读取…</p>
+    <form id="hubPairForm" class="terminalSizeForm" hidden>
+      <label>Hub URL<input name="url" type="url" placeholder="https://hub.example.com" required></label>
+      <label>一次性配对码<input name="code" type="password" autocomplete="off" required></label>
+      <label><input name="control" type="checkbox">允许控制 Agent、文件和终端</label>
+      <button type="submit">连接并申请配对</button>
+    </form>
+    <div id="hubPairedActions" class="askBtns" hidden><button id="hubDisconnect" type="button">断开本机</button></div>
+    <div id="hubDeviceList"></div>`);
+  const connection = $('hubConnectionState');
+  const form = $('hubPairForm');
+  const submit = form.querySelector('[type=submit]');
+  const disconnect = $('hubDisconnect');
+  const states = { disabled: '未连接', connecting: '连接中', approval_pending: '等待 Hub 机主批准',
+    online: '在线', offline: '离线，正在重新连接', managed_elsewhere: '由另一已配对入口管理',
+    local_authorization_revoked: '本机授权已失效', device_not_paired: 'Hub 配对已失效',
+    hub_identity_changed: 'Hub 身份已变更', unsupported_protocol_version: 'Hub 协议版本不兼容',
+    connection_replaced: '同一设备已通过另一实例连接 Hub' };
+  const errors = { hub_wss_required: '请输入有效的 HTTPS 或 WSS 地址', invalid_hub_pairing: '请检查一次性配对码',
+    hub_disconnect_before_pairing: '请先断开现有 Hub', hub_local_authorization_required: '此入口没有管理权限' };
+  const current = () => connection.isConnected && sheetKind === 'hub-settings' && currentComputer()?.key === computer.key;
+  let busy = false;
+  const update = async action => {
+    if (busy || !current()) return;
+    busy = true;
+    submit.disabled = disconnect.disabled = true;
+    try {
+      const res = action ? await post('/api/hub', action, { computer }) : await api('/api/hub', { computer });
+      const data = await res.json();
+      if (!current()) return;
+      if (!res.ok) throw Error(errors[data.error] || '无法连接电脑上的 Hub 设置');
+      const managing = data.state !== 'managed_elsewhere';
+      const active = managing && data.state !== 'disabled';
+      connection.textContent = (states[data.state] || '无法读取状态') + (active && data.url ? ' · ' + data.url : '')
+        + (data.state === 'approval_pending' && data.binding_fingerprint ? ' · ' + data.binding_fingerprint : '');
+      form.hidden = !managing || active;
+      $('hubPairedActions').hidden = !active;
+      if (form.hidden) form.elements.code.value = '';
+      if (!active && data.url && !form.elements.url.value) form.elements.url.value = data.url;
+      $('hubDeviceList').innerHTML = (data.devices || []).map(row =>
+        `<div class="opt"><span class="lbl">${esc(row.name)}</span><span class="tag">${row.online ? '在线' : '离线'}</span></div>`).join('');
+    } catch (error) {
+      if (current()) connection.textContent = error instanceof TypeError ? '无法读取电脑上的 Hub 设置' : error.message;
+    } finally {
+      busy = false;
+      submit.disabled = disconnect.disabled = false;
+    }
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    const { url, code, control } = form.elements;
+    void update({ action: 'pair', url: url.value.trim(), code: code.value.trim(), control: control.checked });
+  };
+  disconnect.onclick = () => void update({ action: 'disconnect' });
+  const poll = async () => {
+    await update();
+    if (current()) setTimeout(poll, 3000);
+  };
+  void poll();
+}
+
 let usageTimer = null;
 function showMainMenu() {
   const home = !document.body.classList.contains('conv');
@@ -1439,6 +1506,7 @@ function showMainMenu() {
     ${inApp ? '<button class="opt" data-act="changeUrl"><span class="lbl">更换 App 地址</span></button>' : ''}
     <button class="opt" data-act="reconnect"><span class="lbl">重新连接</span></button>
     <button class="opt" data-act="devices"><span class="lbl">已配对设备</span></button>
+    <button class="opt" data-act="hubSettings"><span class="lbl">自建 Hub</span></button>
     <button class="opt" data-act="logout"><span class="lbl">删除这台电脑</span></button>`;
   const settingsItems = `
     ${iosApp && !window.AgentRemoteApp?.pushRegister ? '' : notifyItem}

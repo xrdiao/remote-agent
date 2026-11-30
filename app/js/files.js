@@ -217,7 +217,7 @@ function videoGestures(video) {
   fit.onclick = () => { pointers.clear(); gesture = null; zoom = 1; x = y = 0; paint(); };
   return preview;
 }
-function openChatImage(source) {
+function openChatImage(source, imageId = '') {
   fileRequestId++;
   finishFileRead();
   finishFileSave();
@@ -230,6 +230,12 @@ function openChatImage(source) {
     history.pushState({ viewer: true }, '');
   }
   showFile({ name: '图片', image: source });
+  const url = new URL(source, location.href);
+  if (['blob:', 'data:'].includes(url.protocol) || url.origin === location.origin) {
+    const ext = imageId.split('.').slice(1).join('.') || /^data:image\/([a-z0-9.+-]+)/i.exec(source)?.[1];
+    fileDownload = { image: source, name: ext ? 'image.' + ext : 'image' };
+    $('vDownload').hidden = false;
+  }
   $('vWrap').hidden = true;
   const image = $('vBody').querySelector('img');
   image.draggable = false;
@@ -251,6 +257,13 @@ $('vDownload').onclick = async () => {
   const target = fileDownload;
   $('vDownload').disabled = true;
   try {
+    if (target.image) {
+      const link = document.createElement('a');
+      link.href = target.image;
+      link.download = target.name;
+      link.click();
+      return;
+    }
     const computer = target.source.computer();
     if (!computer) throw new Error('电脑授权已变化，请重新打开文件');
     await downloadComputerFiles(computer, [target.path]);
@@ -266,7 +279,7 @@ async function openFile(ref, diff = '', fromChanges = false, computer = null) {
   const requestId = ++fileRequestId;
   finishFileRead();
   finishFileSave();
-  returnToBrowser = computer ? { browser: computerFiles, scroll: $('sheet').scrollTop } : null;
+  returnToBrowser = computer && sheetKind === 'computer-files' ? { browser: computerFiles, scroll: $('sheet').scrollTop } : null;
   stopVideo();
   leaveEdit();
   viewing = null;

@@ -1,5 +1,18 @@
 import path from 'node:path';
 
+export const RA_MAIN_SWEEP = 'After events or handoffs, review the authorized outstanding work; check changed or uncertain state, not unchanged evidence.';
+export const RA_WORK_GUIDANCE = [
+  'Choose agents, models, effort and speed by task fit, cost and user requirements. Use supported native settings; reuse matching idle sessions, creating only when needed. Run independent work within actual per-app capacity.',
+  'Send only goals, essential changes, constraints and completion conditions. Reuse context, authorization and valid evidence.',
+  'RA schedules submitted tasks and automatically refills authorized capacity queues on their original IDs. Controllers plan, verify and dispatch subsequent work; do not restart automatic waits.',
+  'Track requirements, dependencies, task IDs, evidence and next actions. Use stable request IDs; reconcile UNKNOWN on original IDs with native evidence. Match and deduplicate events by ID, type, time, device, project, task, thread and native receipt. Distinguish submission, native outcome, acceptance, delivery, wake and handling.',
+  RA_MAIN_SWEEP + ' Advance independent ready work, merge verified candidates and deliver promptly. When authorized and safe, load frozen builds and test affected real entry points. Request only necessary native or host permission.',
+  'Honor latest user instructions and explicit stops; resume stopped scope only on user direction. Before waiting or ending, complete ready handoffs and acceptance. Finish with evidence or record the exact outstanding work and next trigger.',
+].join('\n');
+export const RA_MCP_GUIDANCE = 'Use ra_read for discovery and status, ra_control for authorized actions. Use describe(action) for exact contracts.\n'
+  + 'Use list_tasks for paged ledger discovery, get_task for uncertain active tasks, and operation_status for unresolved receipts.\n'
+  + RA_WORK_GUIDANCE;
+
 export const FUSION_READ_ACTIONS = ['read_workspace', 'read_task', 'list_projects', 'list_models'];
 export const FUSION_ACTIONS = [...FUSION_READ_ACTIONS, 'create_work', 'plan', 'dispatch',
   'continue_task', 'review', 'wait', 'ask_user', 'cancel_task', 'finish', 'set_priority'];
@@ -114,11 +127,14 @@ export function validateFusionAction(action) {
 const string = { type: 'string' }, strings = { type: 'array', items: string };
 const scope = { ...strings, minItems: 1, description: 'Non-empty project-relative filesystem paths; ["."] means the project root. Put explanations in summary, never inside a path.' };
 const criterion = { type: 'object', additionalProperties: false, required: ['id', 'text'], properties: { id: string, text: string } };
-const execution = { type: 'object', additionalProperties: false, required: ['app', 'model', 'effort', 'input'], properties: {
+const execution = { type: 'object', additionalProperties: false, required: ['app', 'model', 'effort'], properties: {
   app: { ...string, description: 'A registered native application ID from read_workspace.apps.' },
   model: { ...string, description: 'Exact model ID returned by list_models.' },
   effort: { ...string, description: 'Choose exactly one effort from the selected list_models model efforts[]; if that list is empty, pass an empty string. Do not invent low/medium/high.' },
-  input: string,
+} };
+const dispatchExecution = { ...execution, required: [...execution.required, 'input'], properties: {
+  ...execution.properties,
+  input: { ...string, description: 'Only essential context the Worker lacks, changes and constraints for this attempt, including any explicit stop condition. The task fields carry the goal, scope and acceptance.' },
 } };
 const cost = { type: 'object', additionalProperties: false, required: ['reason', 'sources'], properties: {
   selfExecute: string, delegate: string, overhead: string, reason: { ...string, description: 'Task fit and total coordination cost.' },
@@ -136,7 +152,7 @@ const worker = { type: 'object', additionalProperties: false, required: ['worker
   compared: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['workerId', 'reason'],
     properties: { workerId: string, reason: string } } },
 } };
-const dispatchedTask = { ...task, required: [...task.required, 'id', 'execution', 'cost', 'worker'], properties: { ...task.properties, execution, cost, worker } };
+const dispatchedTask = { ...task, required: [...task.required, 'id', 'execution', 'cost', 'worker'], properties: { ...task.properties, execution: dispatchExecution, cost, worker } };
 const evidence = { type: 'object', additionalProperties: false, required: ['criterion', 'detail', 'reference'], properties: {
   ...Object.fromEntries(Object.entries(EVIDENCE_FIELDS).map(([name, description]) => [name, { ...string, description }])),
 } };
@@ -148,7 +164,7 @@ export const FUSION_TOOLS = [{ type: 'function', name: 'ra_fusion',
     criteria: { type: 'array', minItems: 1, items: criterion }, requiresConfirmation: { type: 'boolean',
       description: 'Required for plan. True when user or project approval is still needed.' }, policyEvidence: string,
     tasks: { type: 'array', minItems: 1, items: dispatchedTask },
-    input: { ...string, description: 'JSON for read options (copy returned read). For continue_task, plain text with changes only.' },
+    input: { ...string, description: 'JSON for read options (copy returned read). For continue_task, plain text with changes and any revised constraints or stop condition.' },
     execution, cost,
     verdict: { type: 'string', enum: ['accept', 'rework'] }, evidence: { type: 'array', items: evidence },
     reason: string, question: string, options: strings, priority: { type: 'integer' },

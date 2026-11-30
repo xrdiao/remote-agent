@@ -8,6 +8,19 @@ import { tapCss } from './agent/primitives.mjs';
 import { projectSessionIds, reconcileSessionCatalog, updateProjectWindowTargets } from './project-windows.mjs';
 import { codexSessionStates } from './windows.mjs';
 import { rememberSessionStatuses, sessionId } from '../lib/session-library.mjs';
+import { signalDispatchTerminal } from './agent/dispatch-capacity.mjs';
+import { isDesktopTaskApp, signalNativeTaskChange } from './agent/task-events.mjs';
+
+// The page extract keeps the native turn on _nativeState for session status.
+// Desktop send receipts only carry the user message id, so the published chat
+// must keep that same turn. Fusion media reads it as lastChat.run.
+export function conversationChatSnapshot(chat) {
+  const state = chat?._nativeState || null;
+  if (!chat) return { chat, state };
+  delete chat._nativeState;
+  if (state?.run) chat.run = state.run;
+  return { chat, state };
+}
 
 // Native connections and read state belong to windows, not to a phone's current view.
 const windows = new Map();
@@ -187,22 +200,32 @@ export function cursorSource(thread, project = null) {
   }
   return selected;
 }
-export async function devinSource(thread, preferred = '', project = null) {
+export async function devinSource(thread, preferred = '', project = null, { legacyOwnerOnly = false } = {}) {
   const id = sessionId('devin', thread);
   const sources = [...windows.values()].filter(source => source.win?.app === 'devin' && source.cdp.ws?.readyState === 1);
-  const choose = candidates => candidates.find(source => source.win.id === preferred)
-    || candidates.find(source => source.thread === id) || candidates[0];
-  const confirmed = () => choose(sources.filter(source => {
+  const choose = candidates => candidates.find(source => source.snapshot?.chat?.thread === id)
+    || candidates.find(source => source.thread === id)
+    || candidates.find(source => source.win.id === preferred) || candidates[0];
+  const candidates = () => sources.filter(source => {
     const row = source.devinCatalog?.get(id);
     return row?.workspace && !row.archived && (!project || samePath(row.workspace, project.root));
-  }));
-  const cached = confirmed();
-  if (cached || !sources.length) return cached;
+  });
+  if (!sources.length) return;
+  let registered = candidates();
   if (id.startsWith('acp/devin-cli/')) {
-    await awaitCdpRead(refreshSessionCatalog(choose(sources), true));
-    return confirmed();
+    if (!registered.length) {
+      await awaitCdpRead(refreshSessionCatalog(choose(sources), true));
+      registered = candidates();
+    }
+    const expression = helpersCall(`nativeSessionInfo('devin', ${JSON.stringify(id)}, 'connection')`);
+    const connections = await Promise.all(registered.map(async source =>
+      ({ source, state: await source.cdp.evaluate(expression) })));
+    const owner = choose(connections.filter(row => row.state === 'success').map(row => row.source));
+    if (owner || legacyOwnerOnly) return owner;
+    return choose(connections.filter(row => row.state !== 'failed').map(row => row.source)) || choose(registered);
   }
-  return choose(sources.filter(source => source.thread === id || source.catalog?.some(row => row.id === id)));
+  if (!legacyOwnerOnly) return choose(registered)
+    || choose(sources.filter(source => source.thread === id || source.catalog?.some(row => row.id === id)));
 }
 export const nativeWindowAt = url => windows.get(url);
 function liveReadWindow(url, app, pageId) {
@@ -291,7 +314,22 @@ export class NativeWindow {
             const deadline = Date.now() + 8000;
             while (!map() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100));
             if (!map()) throw new Error('Devin 原生会话模块尚未就绪');
-            window.__remoteAgentDevinNative = await import('@exa/chat-client');
+            const native = await import('@exa/chat-client');
+            const sessionMethods = ['listedSessions', 'isKnownSession', 'getSessionRow', 'sessionProviderId', 'sessionTitle',
+              'sessionCwdOf', 'sessionConfigOptions', 'deriveAgentStatus', 'subscribeSessionFeed'];
+            const engineMethods = ['peekSession', 'hostFor'];
+            const shared = sessionMethods.every(name => typeof native[name] === 'function')
+              && engineMethods.every(name => typeof native.sharedAcpEngine?.[name] === 'function');
+            const store = native.acpStore;
+            const legacy = ['getState', 'subscribe', 'dispatch'].every(name => typeof store?.[name] === 'function')
+              && Array.isArray(store.getState().acp?.sessions)
+              && ['getAllMessages', 'loadSessionThunk', 'sendAgentRequestThunk', 'tryGetAcpSingleton']
+                .every(name => typeof native[name] === 'function');
+            if (!shared && !legacy) {
+              throw new Error('当前 Devin 原生会话模块不支持 RA 所需的读取接口');
+            }
+            window.__remoteAgentDevinNative = native;
+            window.__remoteAgentDevinLegacy = !shared;
           })()`);
         }).catch(error => {
           if (this.nativeApi === loading) this.nativeApi = null;
@@ -496,7 +534,10 @@ export class NativeWindow {
   invalidate() {
     this.revision++;
     this.updatedAt = 0;
-    this.reading?.controller.abort(new Error('原生窗口内容已切换'));
+    if (this.reading) {
+      const reason = this.reading.superseded = new Error('原生窗口内容已切换');
+      this.reading.controller.abort(reason);
+    }
     this.reading = null;
   }
   rememberCodexOwner(id, owner, pageId, revision) {
@@ -563,9 +604,8 @@ export class NativeWindow {
         run: composer.composerMode[0].toUpperCase() + composer.composerMode.slice(1),
         ide: { on: composer.isAutoContextOn, file: composer.ideContext?.activeFile || null } };
       if (chat && composer) chat.draft = composer.prompt;
-      const state = chat?._nativeState;
-      if (chat) delete chat._nativeState;
-      const result = { chat, state }, key = JSON.stringify(result), changed = view.key !== key;
+      const { chat: published, state } = conversationChatSnapshot(chat);
+      const result = { chat: published, state }, key = JSON.stringify(result), changed = view.key !== key;
       if (state) rememberSessionStatuses([{ ...state, app: context.app, threadId: state.thread }]);
       view.snapshot = result; view.key = key; view.readRevision = revision; view.at = Date.now();
       if (changed) withOperation(null, () => { for (const listener of view.listeners) listener(); });
@@ -582,14 +622,26 @@ export class NativeWindow {
     return awaitCdpRead(view.reading);
   }
   async read(fresh = false) {
-    const wantedRevision = this.revision;
-    while (this.reading) {
-      const result = await awaitCdpRead(this.reading.promise);
-      if (!fresh || this.readRevision >= wantedRevision) return result;
+    const signal = cdpRead.getStore();
+    for (;;) {
+      signal?.throwIfAborted();
+      if (!this.reading && !fresh && this.snapshot && this.readRevision === this.revision
+          && Date.now() - this.updatedAt < this.interval()) return this.snapshot;
+      const read = this.reading || this.startSnapshotRead(fresh);
+      try {
+        const result = await awaitCdpRead(read.promise);
+        if (read.revision === this.revision) return result;
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error !== read.superseded) throw error;
+        // Other viewers can still be reading the current binding. Join the
+        // replacement snapshot without converting their reads into navigation errors.
+      }
     }
-    if (!fresh && this.snapshot && this.readRevision === this.revision && Date.now() - this.updatedAt < this.interval()) return this.snapshot;
+  }
+  startSnapshotRead(fresh) {
     const revision = this.revision, controller = new AbortController();
-    const read = { controller };
+    const read = { controller, revision };
     const app = this.win?.app;
     read.promise = cdpRead.run(controller.signal, async () => {
       await this.connect();
@@ -624,12 +676,29 @@ export class NativeWindow {
       } else if (!fresh && !this.catalogDeferred) this.readCatalog().catch(error => publishCatalog(app, error));
       const key = JSON.stringify(result);
       const changed = key !== this.snapshotKey;
+      const previousStates = this.snapshot?.states;
       this.snapshotKey = key;
       this.snapshot = result;
       this.thread = result.chat?.thread;
       this.readError = null;
       this.readRevision = revision;
       this.updatedAt = Date.now();
+      if (changed) {
+        const previousByThread = new Map((previousStates || []).map(state => [state.thread, state]));
+        for (const state of result.states || []) {
+          const previous = previousByThread.get(state.thread);
+          const waitingChanged = state.waiting && state.waiting !== previous?.waiting;
+          const ended = !state.busy && !state.waiting && (previous?.busy || previous?.waiting
+            || ['completed', 'error', 'stopped'].includes(state.run?.status)
+              && (state.run.id !== previous?.run?.id || state.run.status !== previous?.run?.status));
+          if (isDesktopTaskApp(app)) {
+            if (waitingChanged || ended) signalNativeTaskChange(app, state.thread, this.win.pageId || this.win.id);
+          } else {
+            if (ended) signalDispatchTerminal(app, state.thread);
+            if (waitingChanged || ended) signalNativeTaskChange(app, state.thread);
+          }
+        }
+      }
       if (changed) withOperation(null, () => { for (const notify of this.listeners) notify(); });
       if (changed && app === 'cursor') withOperation(null, () => {
         for (const source of windows.values()) {
@@ -657,7 +726,7 @@ export class NativeWindow {
       }
     });
     this.reading = read;
-    return awaitCdpRead(read.promise);
+    return read;
   }
   readCatalog() {
     if (this.foregroundReads) return this.deferBackgroundRead('window-catalog', () => this.readCatalog(), null);

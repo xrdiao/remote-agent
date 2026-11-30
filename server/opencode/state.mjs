@@ -4,7 +4,11 @@ import { OpenCodeClient, readEvents } from './client.mjs';
 import { cdpRead } from '../cdp.mjs';
 import { withOperation } from '../operations.mjs';
 import { readState, saveState } from '../../lib/auth.mjs';
+import { rememberSessionMessage } from '../../lib/session-library.mjs';
 import { isAbortedOpenCodeRequest } from './requests.mjs';
+import { chatImageReaders } from '../page/chat-image-sources.mjs';
+
+const { markdownImageSources } = chatImageReaders();
 
 export class OpenCodeState {
   constructor(client = new OpenCodeClient(), automaticSessions = [], saveApprovals = () => {}) {
@@ -29,7 +33,7 @@ export class OpenCodeState {
     this.error = '';
   }
 
-  changed(id = '') { for (const listener of this.listeners) listener(id); }
+  changed(id = '', event) { for (const listener of this.listeners) listener(id, event); }
   subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
 
   async connect() {
@@ -48,12 +52,13 @@ export class OpenCodeState {
     const deadline = setTimeout(() => controller.abort(new DOMException('OpenCode 初始化超时', 'TimeoutError')), 10000);
     deadline.unref?.();
     try {
-      await this.client.request('/global/health', { signal: controller.signal });
+      await this.client.health(controller.signal);
       const response = await this.client.request('/global/event', { signal: controller.signal, response: true });
       const pending = [];
       let loading = true, streamError;
       this.stream = (async () => {
         for await (const event of readEvents(response)) {
+          if (this.controller !== controller || controller.signal.aborted) return;
           if (loading) pending.push(event);
           else this.apply(event.payload);
         }
@@ -70,6 +75,7 @@ export class OpenCodeState {
         this.client.request('/config/providers', { signal: controller.signal }),
         this.client.request('/config', { signal: controller.signal }),
       ]);
+      controller.signal.throwIfAborted();
       this.sessions = new Map(sessions.filter(row => !row.parentID && !row.time.archived).map(row => [row.id, { ...row, directory: localFilePath(row.directory) }]));
       this.childSessions = new Map(sessions.filter(row => row.parentID && !row.time.archived).map(row => [row.id, { ...row, directory: localFilePath(row.directory) }]));
       this.models.clear();
@@ -87,6 +93,7 @@ export class OpenCodeState {
           this.client.request('/permission', { directory, signal: controller.signal }),
           this.client.request('/question', { directory, signal: controller.signal }),
         ]);
+        controller.signal.throwIfAborted();
         for (const [id, status] of Object.entries(statuses)) this.statuses.set(id, status);
         for (const request of permissions) this.permissions.set(request.id, request);
         for (const request of questions) this.questions.set(request.id, request);
@@ -159,7 +166,7 @@ export class OpenCodeState {
 
   async discover(report) {
     try {
-      await this.client.request('/global/health', { signal: AbortSignal.timeout(1200) });
+      await this.client.health(AbortSignal.timeout(1200));
       if (!this.connected && !this.connecting) {
         this.connect().catch(error => {
           this.error = error.message;
@@ -192,6 +199,8 @@ export class OpenCodeState {
       case 'message.updated': {
         const message = this.message(p.info.sessionID, p.info.id);
         Object.assign(message, { info: p.info, revision: this.revision });
+        if (p.info.role === 'user' && !p.info.synthetic && this.sessions.has(p.info.sessionID))
+          rememberSessionMessage('opencode', p.info.sessionID, p.info.time?.created);
         break;
       }
       case 'message.part.updated': {
@@ -222,7 +231,7 @@ export class OpenCodeState {
         break;
       default: return;
     }
-    this.changed(id);
+    this.changed(id, event);
   }
 
   message(sessionID, messageID) {
@@ -324,11 +333,16 @@ export class OpenCodeState {
     if ((this.todos.get(id)?.revision || 0) <= revision) this.todos.set(id, { items, revision });
   }
 
+  confirmedSelection(id) {
+    const native = (this.sessions.get(id) || this.childSessions.get(id))?.model;
+    return this.selections.get(id) || (native?.providerID && native.id ? {
+      key: `${native.providerID}/${native.id}`,
+      variant: native.variant && native.variant !== 'default' ? native.variant : '',
+    } : null);
+  }
+
   selection(id) {
-    const session = this.sessions.get(id) || this.childSessions.get(id);
-    const native = session?.model;
-    return this.selections.get(id) || { key: native ? `${native.providerID}/${native.id}` : this.defaultModel,
-      variant: native?.variant && native.variant !== 'default' ? native.variant : '' };
+    return this.confirmedSelection(id) || { key: this.defaultModel, variant: '' };
   }
 
   context(id) {
@@ -389,7 +403,9 @@ export class OpenCodeState {
           items.push({ i: part.id, k: 'assistant', t: '', images: [part.url] });
         if (part.type === 'text') {
           if (part.synthetic || !part.text?.trim()) continue;
-          items.push({ i: part.id, k: 'assistant', t: part.text || '' });
+          const images = markdownImageSources(part.text);
+          items.push({ i: part.id, k: 'assistant', t: part.text,
+            ...(images.length ? { images, imageSources: [] } : {}) });
         }
         if (part.type === 'reasoning' && part.text?.trim()) items.push({ i: part.id, k: 'thinking', t: '思考\n' + (part.text || ''), live: !info.time?.completed });
         if (part.type === 'tool') {
@@ -460,6 +476,23 @@ export class OpenCodeState {
       current: todos.find(todo => todo.status === 'in_progress')?.content || '' } : null;
   }
 
+  overviewRun(id, rows = this.messageRows(id)) {
+    const user = rows.findLast(({ info }) => info.role === 'user' && info.sessionID === id && !info.synthetic)?.info;
+    if (!user || !(user.time?.created > 0)) return null;
+    const reply = rows.findLast(({ info }) => info.role === 'assistant' && info.sessionID === id
+      && info.parentID === user.id && !info.synthetic)?.info;
+    const native = this.statuses.get(id), ended = reply?.time?.completed >= user.time.created;
+    const run = { id: user.id, status: 'unknown', startedAt: user.time.created, completedAt: 0 };
+    if (!this.connected) return run;
+    if (native && native.type !== 'idle') run.status = 'running';
+    else if (ended) {
+      if (reply.error) run.status = reply.error.name === 'MessageAbortedError' && reply.error.data?.message === 'Aborted' ? 'stopped' : 'error';
+      else if (['stop', 'end-turn', 'completed'].includes(reply.finish)) run.status = 'completed';
+      if (run.status !== 'unknown') run.completedAt = reply.time.completed;
+    }
+    return run;
+  }
+
   overview(threadId) {
     const windows = new Map(), sessions = [];
     const selected = this.sessions.get(threadId);
@@ -471,11 +504,13 @@ export class OpenCodeState {
       const lastReply = rows.findLast(row => row.info.role === 'assistant'
         && [...row.parts.values()].some(part => part.type === 'text' && !part.synthetic && part.text?.trim()));
       const chat = this.chat(session.id, { rows: lastReply ? [lastReply] : [], tools: new Set() });
-      const last = chat.items.findLast(row => row.k === 'assistant')?.t || '';
+      const last = chat.items.findLast(row => row.k === 'assistant')?.t || '', run = this.overviewRun(session.id, rows);
       sessions.push({ ...windows.get(pathKey(root)), threadId: session.id, title: session.title,
-        busy: chat.busy, waiting: chat.waiting, waitingText: chat.waitingText, last,
-        run: null, statusKnown: this.connected, startedAt: 0, tasks: this.taskProgress(session.id), actions: [],
-        changed: chat.changed, lastUsed: session.time.updated, lastMessageAt: session.time.updated });
+        busy: this.connected && chat.busy, waiting: this.connected ? chat.waiting === 'question' ? 'q:' : chat.waiting : '',
+        waitingText: chat.waitingText, last,
+        run, statusKnown: this.connected && run?.status !== 'unknown', startedAt: chat.busy ? run?.startedAt || 0 : 0,
+        tasks: this.taskProgress(session.id), actions: [], changed: chat.changed,
+        lastUsed: session.time.updated, lastMessageAt: run?.startedAt || 0 });
     }
     return { windows: [...windows.values()], sessions };
   }

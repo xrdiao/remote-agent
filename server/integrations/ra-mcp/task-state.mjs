@@ -1,0 +1,42 @@
+const active = ['ACKNOWLEDGED', 'RUNNING', 'WAITING'];
+const terminal = ['COMPLETED', 'FAILED', 'CANCELLED'];
+export const settled = new Set(terminal);
+const observed = [...active, ...terminal, 'UNKNOWN'];
+const transitions = new Map(Object.entries({
+  QUEUED: ['STARTING', 'CANCELLED'],
+  STARTING: ['QUEUED', 'CREATED', 'SUBMITTING', 'CANCELLED', 'FAILED', 'UNKNOWN'],
+  CREATED: ['SUBMITTING', 'CANCELLED', 'FAILED', 'UNKNOWN'],
+  SUBMITTING: ['STARTING', 'CREATED', ...observed],
+  ACKNOWLEDGED: observed,
+  RUNNING: observed,
+  WAITING: observed,
+  UNKNOWN: observed,
+  COMPLETED: [],
+  FAILED: [],
+  CANCELLED: [],
+}));
+export const taskStates = new Set(transitions.keys());
+
+export function assertTaskTransition(previous, row) {
+  if (!taskStates.has(row.state)) throw Error('invalid_task_state');
+  if (!previous || previous.state === row.state) return;
+  if (!transitions.get(previous.state)?.includes(row.state)) throw Error('invalid_task_state_transition');
+}
+
+export function codexBackendAttempt(row, phase) {
+  const attempt = row.codex_submit;
+  return row.app === 'codex' && row.window_id === 'backend' && !!row.thread_id
+    && attempt?.version === 1 && attempt.phase === phase
+    && attempt.threadId === row.thread_id && attempt.requestId === row.task_id;
+}
+
+export function taskStartFailure(row, error, isWindows) {
+  const phase = row.dispatch_boundary.phase;
+  if (phase === 'submit_preflight' && error.outcomeUnknown === false && codexBackendAttempt(row, 'preflight')) {
+    return { state: 'FAILED', note: '' };
+  }
+  const attempted = ['creating', 'submitting'].includes(phase) && error.outcomeUnknown !== false;
+  const storageUnknown = isWindows && error.message === 'write_outcome_unknown' && error.outcomeUnknown === true;
+  if (!row.native_creation && !attempted && !storageUnknown) return { state: 'FAILED', note: row.note };
+  return { state: 'UNKNOWN', note: row.note || (phase === 'creating' ? 'native_creation_unconfirmed' : 'native_submit_unconfirmed') };
+}

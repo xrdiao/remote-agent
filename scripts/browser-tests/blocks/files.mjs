@@ -1,10 +1,18 @@
 import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { extractZip } from '../../../lib/archive.mjs';
 import { attr, by } from '../context.mjs';
 import { Unavailable } from '../browser.mjs';
 
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const transferChunkSize = 8 * 1024 * 1024;
+async function fileHash(file) {
+  const digest = crypto.createHash('sha256');
+  for await (const bytes of createReadStream(file)) digest.update(bytes);
+  return digest.digest('hex');
+}
 async function sample(c) {
   const root = path.resolve(c.directory, 'files'); await fs.mkdir(path.join(root, 'empty folder'), { recursive: true });
   const file = path.join(root, '中文 sample.txt'), hidden = path.join(root, '.hidden.txt');
@@ -24,6 +32,26 @@ async function browse(c, root) {
 async function transferPath(c, root) {
   await c.b.click('#transferPathButton'); await c.b.fill('#transferPath', root); await c.b.click('#transferPathForm button');
   await c.b.wait(`(transferPicker||transferDirectory)?.path===${attr(root.replaceAll(path.sep, '/'))}`, '传输目录');
+}
+async function chooseUpload(c, source, destination) {
+  await c.b.menu('transfer'); await c.b.click('#transferUploadTab'); await c.b.click('#transferChangeTarget');
+  await transferPath(c, destination); await c.b.click('#transferUseDirectory');
+  await c.b.files('#transferFileInput', [source]);
+}
+async function upload(c, source, destination) {
+  await chooseUpload(c, source, destination); await c.b.click('#transferStart');
+  await c.b.wait('!transferUploading&&transferUploads.length===0', '上传完成');
+}
+async function chunkedSample(c, prefix) {
+  const { root } = await sample(c), source = path.join(root, `${prefix}.bin`);
+  const destination = path.join(root, `${prefix}-received`), size = 33 * 1024 * 1024 + 7;
+  await fs.mkdir(destination, { recursive: true });
+  const file = await fs.open(source, 'w');
+  try {
+    await file.truncate(size);
+    for (const offset of [0, transferChunkSize - 2, size - 4]) await file.write(Buffer.from('RAQA'), 0, 4, offset);
+  } finally { await file.close(); }
+  return { source, destination, target: path.join(destination, path.basename(source)), size };
 }
 async function transferChoose(c, files) {
   if (await c.b.read('transferSelection.size>0')) await c.b.click('#transferClear');
@@ -48,6 +76,122 @@ async function officeDocuments(c, types, root) {
     files[type] = { file, contains: documents[type].contains || [] };
   }
   return files;
+}
+
+export async function checkUploadResume(c, beforeResume) {
+  const { b } = c, { source, destination, target, size } = await chunkedSample(c, 'resume-source');
+  const observed = [], interruptedOffset = 2 * transferChunkSize, name = path.basename(source);
+  let disconnected = false, interceptionError;
+  b.cdp.on('Fetch.requestPaused', event => {
+    const url = new URL(event.request.url), requestId = event.requestId;
+    let command = 'Fetch.continueRequest', params = { requestId };
+    if (event.request.method === 'POST' && url.searchParams.get('name') === name) {
+      const offset = Number(url.searchParams.get('offset'));
+      observed.push({ offset, id: url.searchParams.get('uploadId') });
+      if (!disconnected && offset === interruptedOffset) {
+        disconnected = true;
+        command = 'Fetch.failRequest';
+        params = { requestId, errorReason: 'ConnectionReset' };
+      }
+    }
+    void b.cdp.send(command, params).catch(error => { interceptionError = error; });
+  });
+  await b.cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/transfer/upload?*' }] });
+  try {
+    await chooseUpload(c, source, destination);
+    const firstEvent = b.events.length;
+    await b.click('#transferStart');
+    const uploadId = await b.wait("!transferUploading&&transferUploads.find(item=>item.failed)?.uploadId", '第三个真实上传请求断链', undefined, () => interceptionError);
+    c.check(disconnected && await b.wait(() => b.events.slice(firstEvent).some(event => event.type === 'network-error' && event.path === '/api/transfer/upload'),
+      '上传连接中断事件'), '浏览器确实记录上传连接中断');
+    c.equal(observed.map(row => row.offset).join(','), [0, transferChunkSize, interruptedOffset].join(','), '断线发生在第三块');
+    const status = () => b.read(`(async()=>{
+      const response=await api('/api/transfer/upload?uploadId='+${attr(uploadId)},{computer:transferComputer});
+      return {status:response.status,...await response.json()};
+    })()`);
+    let checkpoint = await status();
+    c.equal(checkpoint.status, 200, '原配对身份可查询上传断点');
+    c.equal(checkpoint.offset, interruptedOffset, '前两块已提交');
+    c.check(!checkpoint.result && !(await fs.readdir(destination)).includes(name), '断线不会发布半个文件');
+    await beforeResume?.();
+    checkpoint = await status();
+    c.equal(checkpoint.offset, interruptedOffset, '恢复前原 ID 保留已提交偏移');
+    const boundary = observed.length;
+    await b.click('#transferRetry');
+    await b.wait('!transferUploading&&transferUploads.length===0', '同上传 ID 续传完成', undefined, () => interceptionError);
+    c.equal(observed.slice(boundary).map(row => row.offset).join(','),
+      [interruptedOffset, 3 * transferChunkSize, 4 * transferChunkSize].join(','), '恢复只发送未提交的三个分块');
+    c.check(observed.every(row => row.id === uploadId), '断线前后的分块使用同一上传 ID');
+    const completed = await status();
+    c.equal(completed.result?.path, target, '原上传 ID 返回唯一最终路径');
+    c.equal((await fs.stat(target)).size, size, '续传完成后的文件大小一致');
+    const sha256 = await fileHash(target);
+    c.equal(sha256, await fileHash(source), '续传完成后的全文件 SHA-256 一致');
+    return { uploadId, interruptedOffset, bytes: size, sha256 };
+  } finally {
+    await b.cdp.send('Fetch.disable'); b.cdp.handlers.delete('Fetch.requestPaused');
+    if (await b.has('#transferCancel')) { await b.click('#transferCancel'); await b.wait('!transferUploading', '上传收尾'); }
+    if (await b.has('#transferProgress .transferRemove')) await b.click('#transferProgress .transferRemove');
+    if (await b.has('#transferClose')) await b.click('#transferClose');
+    await fs.rm(source, { force: true }); await fs.rm(target, { force: true });
+  }
+}
+
+export async function checkZipRange(c, beforeResume) {
+  const { b } = c, { root } = await sample(c), name = '中文 续传目录';
+  const source = path.join(root, name), downloads = path.join(c.directory, 'range-download');
+  const fileName = '文件 内容.txt', empty = '空文件夹';
+  const original = Buffer.from((c.marker + '\n中文归档字节\n').repeat(256));
+  await fs.mkdir(path.join(source, empty), { recursive: true }); await fs.mkdir(downloads, { recursive: true });
+  await fs.writeFile(path.join(source, fileName), original);
+  await b.cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads, eventsEnabled: true });
+  try {
+    await b.menu('transfer'); await b.click('#transferDownloadTab'); await transferPath(c, root);
+    await transferChoose(c, [source]); await b.click('#transferDownload');
+    const link = await b.wait(`(()=>{const link=document.querySelector('#transferStatus a');return link&&{url:link.href,name:link.download}})()`, '目录 ZIP 原始下载链接');
+    const ticket = new URL(link.url).pathname.split('/').at(-1);
+    const status = () => b.read(`(async()=>{
+      const response=await api('/api/transfer/download?ticket='+${attr(ticket)},{computer:transferComputer});
+      return {status:response.status,...await response.json()};
+    })()`);
+    const { status: grantStatus, archive, size, etag } = await status();
+    c.equal(grantStatus, 200, '已配对设备可读取同一 ZIP 票据');
+    c.check(archive && size > 1024 && !!etag, '服务器公布已封存 ZIP 的大小与 ETag');
+    const readRange = async (start, end) => {
+      const result = await b.read(`(async()=>{
+        const response=await fetch(${attr(link.url)}, {headers:{Range:${attr(`bytes=${start}-${end}`)}, 'If-Range':${attr(etag)}}});
+        return {status:response.status,etag:response.headers.get('etag'),range:response.headers.get('content-range'),
+          body:btoa(String.fromCharCode(...new Uint8Array(await response.arrayBuffer())))};
+      })()`);
+      c.equal(result.status, 206, '同一票据实际返回部分 ZIP 响应');
+      c.equal(result.range, `bytes ${start}-${end}/${size}`, 'Content-Range 与请求区间相符');
+      c.equal(result.etag, etag, 'ZIP 两段取自同一封存快照');
+      const bytes = Buffer.from(result.body, 'base64');
+      c.equal(bytes.length, end - start + 1, '返回字节数符合区间');
+      return bytes;
+    };
+    const first = await readRange(0, 1023);
+    const fullPath = path.join(downloads, link.name);
+    const full = await b.wait(async () => {
+      try { return await fs.readFile(fullPath); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }, '界面实际下载完整 ZIP');
+    await fs.writeFile(path.join(source, fileName), c.marker + '\nZIP 封存之后的源文件变化');
+    await beforeResume?.();
+    const after = await status();
+    c.equal(after.etag, etag, '恢复后的原票据 ETag 一致');
+    const joined = Buffer.concat([first, await readRange(1024, size - 1)]), sha256 = hash(joined);
+    c.equal(sha256, hash(full), '区间合并 ZIP 与真实完整下载的 SHA-256 一致');
+    const unpacked = path.join(downloads, 'unpacked');
+    await extractZip(fullPath, unpacked);
+    c.equal(await fileHash(path.join(unpacked, name, fileName)), hash(original), 'ZIP 保留中文路径及文件原始字节');
+    c.check((await fs.stat(path.join(unpacked, name, empty))).isDirectory(), 'ZIP 保留实际空目录');
+    return { ticket, etag, bytes: size, sha256 };
+  } finally {
+    await b.cdp.send('Browser.setDownloadBehavior', { behavior: 'default' });
+    if (await b.has('#transferClose')) await b.click('#transferClose');
+    await fs.rm(source, { force: true, recursive: true });
+    await fs.rm(downloads, { force: true, recursive: true });
+  }
 }
 
 export default [
@@ -125,7 +269,8 @@ export default [
     return { documents: 4 };
   } },
   { id: 'files.references', title: '正文文件名打开预览，普通代码保留复制', refs: ['F07', 'F10'], mode: 'read', apps: true, async run(c, app) {
-    await c.open(await c.target(app));
+    const target = c.owned.find(row => row.app === app && row.slot === 'file-references') || await c.target(app);
+    await c.open(target);
     const reference = await c.b.read("[...document.querySelectorAll('#items code[data-file]')].find(e=>/\\.(pdf|docx)$/i.test(e.dataset.file))?.dataset.file||null");
     if (!reference) throw new Unavailable('需要正文含真实 PDF／Word 文件引用的样本，未用伪造消息代替');
     c.check(!await c.b.read(`document.querySelector('#items code'+${attr(by('data-file', reference))}).classList.contains('copyable')`), '文件引用不走代码复制');
@@ -222,15 +367,31 @@ export default [
     const { root } = await sample(c), source = path.resolve(c.directory, '中文 upload-payload.txt');
     const bytes = Buffer.from(c.marker + '\n上传字节校验\n'); await fs.writeFile(source, bytes);
     const destination = path.join(root, 'received'); await fs.mkdir(destination, { recursive: true });
-    await c.b.menu('transfer'); await c.b.click('#transferUploadTab'); await c.b.click('#transferChangeTarget');
-    await transferPath(c, destination); await c.b.click('#transferUseDirectory');
-    await c.b.files('#transferFileInput', [source]); await c.b.click('#transferStart');
-    await c.b.wait('!transferUploading&&transferUploads.length===0', '上传完成');
+    await upload(c, source, destination);
     c.check(await c.b.read("document.getElementById('transferFileInput').value===''&&document.getElementById('transferStart').disabled"), '上传后清空文件选择并禁用重复提交');
     const actual = await fs.readFile(path.join(destination, path.basename(source)));
     c.equal(hash(actual), hash(bytes), '上传后的文件哈希一致'); await c.b.click('#transferClose');
     return { bytes: actual.length, sha256: hash(actual) };
   } },
+  { id: 'files.transfer-chunks', title: '配对浏览器分块上传并核对落盘字节', refs: ['F12', 'W08'], mode: 'write', async run(c) {
+    const { source, destination, target, size } = await chunkedSample(c, 'chunked-source');
+    const events = c.b.events.length;
+    try {
+      await upload(c, source, destination);
+      const chunks = c.b.events.slice(events).filter(e => e.type === 'request' && e.method === 'POST' && e.path === '/api/transfer/upload');
+      c.equal(chunks.length, 5, '真实上传按 8 MiB 上限分为五次请求');
+      c.equal((await fs.stat(target)).size, size, '最终原子落盘大小一致');
+      const sha256 = await fileHash(target);
+      c.equal(sha256, await fileHash(source), '分块上传前后的全文件 SHA-256 一致');
+      return { bytes: size, chunks: chunks.length, sha256 };
+    } finally {
+      if (await c.b.has('#transferClose')) await c.b.click('#transferClose');
+      await fs.rm(source, { force: true });
+      await fs.rm(target, { force: true });
+    }
+  } },
+  { id: 'files.transfer-resume', title: '分块上传断链后用原 ID 续传并核对落盘 SHA-256', refs: ['F12', 'W08'], mode: 'write', run: c => checkUploadResume(c) },
+  { id: 'files.zip-range', title: '目录 ZIP 按原票据分段续传与解包核对', refs: ['F12', 'W08'], mode: 'write', run: c => checkZipRange(c) },
   { id: 'files.download', title: '下载到浏览器后逐字节核对', refs: ['F12', 'W08'], mode: 'write', async run(c) {
     const { root, file } = await sample(c), downloads = path.resolve(c.directory, 'downloads'); await fs.mkdir(downloads, { recursive: true });
     await c.b.cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads, eventsEnabled: true });

@@ -8,6 +8,9 @@ function receiveRelayEvent(link, event, handshake) {
   if (m.t === 'operation') return receiveDesktopOperation(link, m);
   if (m.t === 'auth' && !authenticateComputerSocket(link, m, handshake)) return;
   if (receiveFusion(m, link)) return;
+  const navigation = link.receive && currentComputer()?.key === computer.key && selectedConversation.navigation;
+  const thread = navigation?.id === link.navigationId && navigation?.target?.threadId;
+  if (thread && ['attached', 'chat', 'projectReady'].includes(m.t) && m.chat?.thread && m.chat.thread !== thread) return;
   if (mode === 'terminal' && currentComputer()?.key === computer.key && ['terminals', 'termSnapshot'].includes(m.t)) link.finishFirstScreen();
   const currentNavigation = m.navigationId == null || m.navigationId === link.navigationId;
   if (currentNavigation && m.t === 'attached') {
@@ -48,7 +51,7 @@ function receiveRelayEvent(link, event, handshake) {
   if (m.t === 'attached' || m.t === 'chat') deliverDeferredOperations(link);
   if (link.authed && ['auth', 'agentCatalog', 'agents', 'sessionLibrary'].includes(m.t)) {
     const entry = ovList.find(row => row.id === expectedId);
-    if (entry) ovFetch(entry);
+    if (entry) ovFetch(entry, true);
   }
   if (['auth', 'attached', 'attachFailed'].includes(m.t) || wasReady !== computerBindingReady(link)) ovRender();
   if (link.rejected) socket.close();
@@ -68,7 +71,8 @@ function receiveForegroundEvent(link, m, resumed = false) {
   else if (m.t === 'clickDone') {
     if (m.sel !== viewSel) return;
     const button = [...$('items').querySelectorAll('button[data-item]')].find(b => b.dataset.item === String(m.item) && b.dataset.actionId === (m.actionId || ''));
-    button?.closest('.btns')?.querySelectorAll('button').forEach(b => { b.disabled = false; });
+    if (!m.unknown) button?.closest('.btns')?.querySelectorAll('button').forEach(b => { b.disabled = false; });
+    if (currentApp === 'opencode' && typeof m.item === 'string' && m.item.startsWith('permission:') && m.clicked) status('已提交审批');
   }
   else if (m.t === 'codexRetryState') {
     if (m.sel === viewSel) status(m.error ? '自动重试结果未确认：' + m.error : `正在自动重试…（${m.count}/${m.limit}）`, !m.error);

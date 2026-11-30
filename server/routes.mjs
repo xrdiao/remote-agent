@@ -1,3 +1,4 @@
+import { ConversationRef } from './session/binding.mjs';
 import { updateDevice } from '../lib/auth.mjs';
 import { cdpRead } from './cdp.mjs';
 import { listWindows, phoneWindows, codexWindows } from './windows.mjs';
@@ -9,12 +10,13 @@ import { launchAgents, detectAgents } from './launch.mjs';
 import { inspectCompatibility } from './apps/compatibility.mjs';
 import { AGENT_REGISTRY, nativeRoute, runAdapterMethod, runNativeAction, runNativeQueue } from './apps/index.mjs';
 import { unsupportedCapability } from './apps/adapter.mjs';
-import { readLibrary, importLibrary, favoriteSession } from '../lib/session-library.mjs';
+import { sessionLibrarySnapshot, importLibrary, favoriteSession } from '../lib/session-library.mjs';
 import { computerId } from '../lib/auth.mjs';
 import { scanProjectWindows, projectWindowSettings } from './project-windows.mjs';
 import { nativeWindow, nativeWindowAt, configureNativeRetry, withNativeWindowRead } from './native-windows.mjs';
 import { manageOverviewSession } from './overview-actions.mjs';
-import { withOperation, lookupOperations } from './operations.mjs';
+import { withOperation, lookupOperations, captureSavePreflightFailure } from './operations.mjs';
+import { controlLogEntry, controlLogOutcome } from './control-log.mjs';
 import { realpath } from 'node:fs/promises';
 import { writeTextFile } from '../lib/files.mjs';
 import { fileAction } from '../lib/file-actions.mjs';
@@ -131,8 +133,9 @@ function readAllPlans(session, windows) {
 }
 
 const questionDone = (s, m, result) => s.emit({ t: 'questionDone', requestId: m.requestId, sel: s.selectionKey(), ok: true,
-  ...(result === 'advanced' ? { advanced: true } : {}) });
-const questionFailed = (s, m, error) => s.emit({ t: 'questionDone', requestId: m.requestId, sel: s.selectionKey(), ok: false, error: error?.message });
+  ...(result === 'advanced' ? { advanced: true } : result === 'selected' ? { selectionOnly: true } : {}) });
+const questionFailed = (s, m, error) => s.emit({ t: 'questionDone', requestId: m.requestId, sel: m.sel || s.selectionKey(), ok: false,
+  unknown: error?.outcomeUnknown === true || error?.code === 'CDP_TRANSPORT', error: error?.message });
 
 const terminalRoute = run => ({ fast: true, connection: true, fastRun: run, errorStatus: false,
   fail: (s, m, error) => s.emit({ t: 'termError', requestId: m.requestId, id: m.id,
@@ -156,7 +159,17 @@ export const ROUTES = {
   },
   saveComputerFile: { fast: true, connection: true,
     fastRun: async (s, m) => {
-      const file = await realpath(String(m.path ?? ''));
+      let file;
+      try {
+        file = await realpath(String(m.path ?? ''));
+      } catch (error) {
+        // Only this stage proves that the write was never attempted.
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+          captureSavePreflightFailure(s, m, 'path_not_found');
+        else if (error.code === 'EACCES' || error.code === 'EPERM')
+          captureSavePreflightFailure(s, m, 'permission_denied');
+        throw error;
+      }
       const size = await writeTextFile(file, String(m.text ?? ''));
       s.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: true, size });
     },
@@ -188,7 +201,7 @@ export const ROUTES = {
   sessionManage: { run: (s, m) => s.manageSession(String(m.id || ''), String(m.action || ''), m.name) },
   sessionLibrary: { fast: true, fastRun: (s, m) => {
     importLibrary(m.entries);
-    s.emit({ t: 'sessionLibrary', computer: computerId(), records: readLibrary() });
+    s.emit({ t: 'sessionLibrary', ...sessionLibrarySnapshot() });
   } },
   sessionFavorite: { fast: true, fastRun: (s, m) => {
     try { favoriteSession(String(m.app || ''), m.id, m.favorite === true); }
@@ -254,16 +267,17 @@ export const ROUTES = {
   },
   lang: { connection: true,  pre: (s, m) => { updateDevice(s.deviceId, { lang: m.v === 'en' ? 'en' : 'zh' }); } },
   draft: {
-    fail: (s, m) => s.emit({ t: 'draftAck', sel: m.sel, ok: false, draftEpoch: m.draftEpoch || '', revision: m.revision }),
+    fail: (s, m) => s.emit({ t: 'draftAck', sel: m.sel, ok: false, draftEpoch: m.draftEpoch || '',
+      revision: m.revision, reason: 'binding' }),
     pre: async (s, m) => {
       if (s.queueEditing) { s.queueEditing.request = m; return; }
       const read = m.text === undefined;
       let text = read ? '' : String(m.text);
-      const sel = s.selectionKey(), epoch = s.draftEpoch || '';
+      const binding = ConversationRef.capture(s), sel = binding.key, epoch = s.draftEpoch || '';
       s.draftRevision = m.revision;
       s.draftGeneration++;
       s.draftWriting = true;
-      let ok = false;
+      let ok = false, reason = 'native-readback';
       try {
         if (read) {
           text = s.app === 'codex'
@@ -272,9 +286,12 @@ export const ROUTES = {
           ok = typeof text === 'string';
         }
         else ok = await s.setDraft(text);
-      } catch {}
+      } catch (error) { reason = error?.code === 'CDP_TRANSPORT' ? 'native-transport' : 'native-editor'; }
       finally { s.draftWriting = false; }
-      return s.emit({ t: 'draftAck', sel, ok, text, read, draftEpoch: epoch, revision: m.revision });
+      if (!binding.isCurrent(s)) { ok = false; reason = 'binding'; }
+      else if (epoch !== (s.draftEpoch || '')) return s.emit({ t: 'draftAck', sel, ok: false, read,
+        draftEpoch: s.draftEpoch || '', requestedEpoch: epoch, revision: m.revision, reason: 'epoch' });
+      return s.emit({ t: 'draftAck', sel, ok, ...(ok ? { text } : { reason }), read, draftEpoch: epoch, revision: m.revision });
     },
   },
 
@@ -334,7 +351,10 @@ export const ROUTES = {
   }),
   termSend: terminalRoute(async (s, m) => {
     terminalInputTarget(s, m);
+    const audit = controlLogEntry({ source: 'pwa', device: s.deviceId, id: m.requestId,
+      action: 'termSend', at: Date.now() });
     await terminalService.submit(m.id, String(m.text));
+    controlLogOutcome(audit, 'termSend', 'ACKNOWLEDGED');
     s.emit({ t: 'termSent', id: m.id, subscription: m.subscription, requestId: m.requestId });
   }),
   termComplete: terminalRoute(async (s, m) => {
@@ -350,7 +370,7 @@ export const ROUTES = {
   projects: { switchRead: true,  run: (s, m) => s.showProjects(String(m.path ?? '')) },
   docs: { switchRead: true, run: (s, m) => s.showDocs(m.requestId) },
   openProject: { navigation: true,  run: (s, m) => s.useProject(String(m.path ?? ''), m.newSession === true) },
-  newProject: { run: (s, m) => s.newProject(String(m.parent ?? ''), String(m.name ?? '').trim(), m.newSession === true) },
+  newProject: { navigation: true, run: (s, m) => s.newProject(String(m.parent ?? ''), String(m.name ?? '').trim(), m.newSession === true) },
   projectTrust: { run: (s, m) => s.confirmProjectTrust(m.approve === true, m.returnTo) },
   codexSetting: {
     run: (s, m) => {
@@ -398,10 +418,12 @@ export const ROUTES = {
     readOnly: (s, m) => m.action === 'read',
     run: runNativeQueue,
     after: (s, m, result) => {
-      s.emit({ t: 'queueDone', sel: m.sel || s.selectionKey(), requestId: m.requestId, id: m.id, action: m.action, text: m.action === 'read' ? result : m.text, echoes: m.echoes, ...(m.action === 'edit' && result), ok: true });
+      s.emit({ t: 'queueDone', sel: m.sel || s.selectionKey(), requestId: m.requestId, id: m.id, action: m.action, text: m.action === 'read' ? result : m.text, echoes: m.echoes,
+        ...((['edit', 'steer'].includes(m.action) || s.app === 'devin' && m.action === 'send') && result), ok: true });
       if (m.action === 'edit') s.emit({ t: 'status', ok: true, msg: s.app === 'devin' ? '已取回输入框，编辑后需重新发送' : s.app === 'codex' && result.queued === false ? '已修改并已发送' : '已修改，仍在排队' });
     },
-    fail: (s, m, error) => s.emit({ t: 'queueDone', sel: m.sel || s.selectionKey(), requestId: m.requestId, id: m.id, action: m.action, ok: false, error: error?.message }),
+    fail: (s, m, error) => s.emit({ t: 'queueDone', sel: m.sel || s.selectionKey(), requestId: m.requestId, id: m.id, action: m.action,
+      ok: false, ...((error?.outcomeUnknown === true || error?.code === 'CDP_TRANSPORT') && { unknown: true }), error: error?.message }),
   },
   stop: {
     fast: true,
@@ -427,7 +449,7 @@ export const ROUTES = {
   attachments: { switchRead: true,  readOnly: true, fusionFree: true, run: s => s.syncAttachments() },
   removeAttachment: { run: (s, m) => s.removeAttachment(String(m.id)) },
   question: {
-    run: (s, m) => s.answerQuestion(m.qi, m.oi, m.part === 'text' && s.app === 'devin' ? 'text' : ['option', 'submit', 'skip', 'prev', 'next'].includes(m.part) ? m.part : 'option', m.text),
+    run: (s, m) => s.answerQuestion(m.qi, m.oi, m.part === 'text' && s.app === 'devin' ? 'text' : ['option', 'submit', 'skip', 'prev', 'next'].includes(m.part) ? m.part : 'option', m.text, m),
     after: questionDone, fail: questionFailed,
   },
   workdir: { switchRead: true,  run: s => runAppMethod(s, 'workdirList') },
@@ -466,7 +488,8 @@ export const ROUTES = {
   send: {
     fusionFree: true,
     run: (s, m) => s.sendMessage(String(m.text ?? ''), m.submit !== false, m.when, cleanMentions(m.mentions), { requestId: m.requestId, draft: m.draft, text: m.text, draftEpoch: m.draftEpoch }),
-    fail: (s, m, error) => s.emit({ t: 'sendFailed', requestId: m.requestId, message: quotaErrorMessage(s.app, error) || error?.message, cancelled: error?.cancelled === true }),
+    fail: (s, m, error) => s.emit({ t: 'sendFailed', requestId: m.requestId, message: quotaErrorMessage(s.app, error) || error?.message,
+      cancelled: error?.cancelled === true, unknown: error?.outcomeUnknown === true || error?.code === 'CDP_TRANSPORT' }),
   },
   mentionQuery: { switchRead: true,  run: (s, m) => s.mentionQuery(String(m.q ?? '').slice(0, 80), m.cat ? String(m.cat).slice(0, 40) : '', Number(m.seq) || 0, m.trigger === '/' ? '/' : '@', { text: String(m.text ?? ''), start: m.start, caret: m.caret }) },
   codexRequest: {
@@ -476,7 +499,8 @@ export const ROUTES = {
   opencodeQuestion: {
     run: s => { throw unsupportedCapability(s.app, 'opencodeQuestion'); },
     after: (s, m) => s.emit({ t: 'opencodeQuestionDone', requestId: m.requestId, sel: s.selectionKey(), id: m.id, ok: true }),
-    fail: (s, m, error) => s.emit({ t: 'opencodeQuestionDone', requestId: m.requestId, sel: s.selectionKey(), id: m.id, ok: false, error: error.message }),
+    fail: (s, m, error) => s.emit({ t: 'opencodeQuestionDone', requestId: m.requestId, sel: m.sel || s.selectionKey(), id: m.id, ok: false,
+      unknown: error?.outcomeUnknown === true, error: error.message }),
   },
   codexPick: { run: (s, m) => runAppMethod(s, 'codexPick', m) },
   codexGoal: { readOnly: (s, m) => m.action === 'read', run: (s, m) => s.app === 'codex' && runAppMethod(s, 'codexGoal', m) },

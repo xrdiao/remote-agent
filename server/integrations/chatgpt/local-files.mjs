@@ -55,7 +55,7 @@ export function readFile(root,input) {
   const r=readBytes(resolve(root,input));
   return {path:input,text:r.text,size:r.bytes.length,sha256:r.sha256};
 }
-export function writeFile(root,input,text,expected) {
+export function writeFile(root,input,text,expected,publishFile) {
   const creating = expected===undefined, data=textBuffer(text), file=resolve(root,input,creating);
   const previous=creating?null:readBytes(file);
   if(previous && previous.sha256!==expected)throw fail('expected_sha256_mismatch',409);
@@ -65,18 +65,21 @@ export function writeFile(root,input,text,expected) {
     fd=fs.openSync(tmp,'wx',previous?previous.st.mode&0o777:0o600);
     fs.writeFileSync(fd,data);fs.fsyncSync(fd);fs.closeSync(fd);fd=undefined;
     if(resolve(root,input,creating)!==file)throw fail('workspace_path_changed',409);
-    if(creating)fs.linkSync(tmp,file); // publish atomically; EEXIST never overwrites
-    else {
+    if(!creating){
       const current=readBytes(file);
       if(current.sha256!==expected || current.st.ino!==previous.st.ino || current.st.dev!==previous.st.dev)
         throw fail('file_changed_before_write',409);
-      fs.renameSync(tmp,file);
     }
+    if(publishFile)publishFile(tmp,file,creating);
+    else if(creating)fs.linkSync(tmp,file); // publish atomically; EEXIST never overwrites
+    else fs.renameSync(tmp,file);
     published=true;
     // Durable receipt is separate from content; if fsync fails after publication,
     // report an unknown outcome instead of retrying.
-    const parent=fs.openSync(path.dirname(file),fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW);
-    try{fs.fsyncSync(parent);}finally{fs.closeSync(parent);}
+    if(!publishFile){
+      const parent=fs.openSync(path.dirname(file),fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW);
+      try{fs.fsyncSync(parent);}finally{fs.closeSync(parent);}
+    }
     return {path:input,size:data.length,sha256:digest(data)};
   }catch(e){if(published)throw Object.assign(fail('write_outcome_unknown',502),{outcomeUnknown:true});throw e;}
   finally {if(fd!==undefined)fs.closeSync(fd);try{fs.unlinkSync(tmp);}catch(e){if(e.code!=='ENOENT'){if(published)throw Object.assign(fail('write_outcome_unknown',502),{outcomeUnknown:true});throw e;}}}

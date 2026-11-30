@@ -99,7 +99,7 @@ export const bindingMethods = {
       origin.assertCurrent(this);
       await this.attach({ ...req, id: carrier?.id || app, windowId: carrier?.id || '', restore: false, project: null, threadId: '', projectSwitch: true }, windows);
       if (!this.cdp || this.app !== app) throw new Error('所选 Agent 尚未连接，请重试');
-      if (!req.project.host) return this.useProject(req.project.root, false, req.threadId || '', '', req.windowId || '');
+      if (!req.project.host) return this.useProject(req.project.root, false, req.threadId || '', '', source?.win?.id || req.windowId || '');
       if (!this.projectMatches(await this.currentRoots(), req.project.root, req.project.host)) {
         const pages = app === 'codex' ? await AGENT_REGISTRY.codex.discover(true) : await AGENT_REGISTRY[app].discover();
         let match;

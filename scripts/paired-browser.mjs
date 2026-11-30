@@ -49,7 +49,7 @@ async function launch(executable, args, env, name) {
   });
 }
 
-async function verifyPage(config, version) {
+async function verifyPage(config, version, connectPage) {
   const endpoint = `http://127.0.0.1:${config.browser.port}`;
   const expected = /const APP_VERSION = '(v\d+)'/.exec(fs.readFileSync(local('app/js/core.js'), 'utf8'))?.[1];
   if (!expected) throw new Error('当前工作区未声明网页版本');
@@ -65,10 +65,10 @@ async function verifyPage(config, version) {
       navigate = true;
     } finally { browser.close(); }
   }
-  const page = new Cdp(target.webSocketDebuggerUrl);
-  await page.connect();
+  const page = connectPage ? await connectPage(config.browser.port, target.id) : new Cdp(target.webSocketDebuggerUrl);
+  if (!connectPage) await page.connect();
   try {
-    await page.send('Page.enable');
+    if (!connectPage) await page.send('Page.enable');
     await page.send('Page.bringToFront');
     if (navigate || !await page.evaluate(`typeof APP_VERSION === 'string'`)) await page.send('Page.navigate', { url: config.appUrl });
     else if (await page.evaluate('APP_VERSION') !== expected) {
@@ -83,7 +83,7 @@ async function verifyPage(config, version) {
       return result.authenticated && result.version === expected ? result : null;
     }, `网页 ${expected} 的原配对认证`);
     return { ...state, targetId: target.id };
-  } finally { page.close(); }
+  } finally { if (!connectPage) page.close(); }
 }
 
 export async function ensurePairedBrowser(config, runtime = {}) {
@@ -105,7 +105,7 @@ export async function ensurePairedBrowser(config, runtime = {}) {
     started.browser = true;
     version = await until(() => io.probe(browserUrl), '原配对浏览器');
   }
-  const page = await io.verifyPage(config, version);
+  const page = await io.verifyPage(config, version, io.connectPage);
   if (!page.authenticated) throw new Error('原配对认证未恢复；未创建新配对');
   return { browserPort: config.browser.port, appOrigin: new URL(config.appUrl).origin, started, pids, ...page, newPairing: false };
 }

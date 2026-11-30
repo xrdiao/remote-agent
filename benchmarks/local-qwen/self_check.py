@@ -17,6 +17,12 @@ def main():
         assert correct["base_status"] == correct["plus_status"] == "pass", correct
         assert wrong["base_status"] != "pass" and wrong["plus_status"] != "pass", wrong
         results[name] = {"canonical": correct, "wrong": wrong}
+    task_id, task = next(row for row in tasks["mbpp_plus"] if row[0] == "Mbpp/255")
+    large_output = score_one(config, root, "mbpp_plus", task_id + "_canonical_memory", task,
+                             task["prompt"] + task["canonical_solution"])
+    assert large_output["base_status"] == large_output["plus_status"] == "pass", large_output
+    assert large_output["plus_tested"] == large_output["plus_total"], large_output
+    results["mbpp_large_output"] = {"task_id": task_id, "canonical": large_output}
     fixture = {
         "key": -1, "prompt": "Include orbit.",
         "instruction_id_list": ["keywords:existence"],

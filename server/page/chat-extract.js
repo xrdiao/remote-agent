@@ -39,7 +39,7 @@
         subagents: subagents(),
         changed: changedCount(),
         questions: codexThread() ? { codex: true, requests: codexRequestData() } : pendingCodexRequests.length ? { codex: true, requests: pendingCodexRequests } : null,
-        ...(devinSurface() ? { session: devinSession(), workdir: workdirInfo() } : {}),
+        ...(devinSurface() ? { session: devinSession(), workdir: workdirInfo(), devinActions: devinActionProfile(activeThread()) } : {}),
         readonly: !hasComposer(),
         mode: devinSurface() && activeThread() ? nativeSessionInfo('devin', activeThread(), 'mode').items.find(item => item.checked)?.label || null
           : devinModeChip()?.innerText.trim() || CONTROLS.mode()?.innerText.trim() || null,
@@ -84,9 +84,22 @@
         const entry = state?.entries.find(entry => entry.turnKey === key);
         const stored = entry && codexStoredTurn(entry, state.scopes);
         const visible = codexTurnData(el);
-        const keyOf = item => `${item.type}:${item.sourceItemId || item.callId || item.responseAnnotationTargetId || item.clientUserMessageId || item.id || ''}`;
+        const keyOf = item => `${item.type}:${item.sourceItemId || item.callId || item.responseAnnotationTargetId || item.clientUserMessageId || item.id || item.messageId || item.chatGptMessageId || ''}`;
+        const declaredImages = item => {
+          if (!item) return [];
+          if (/^(?:generated-image|chatgpt-delayed-image-gen(?:-received)?)$/.test(item.type)) return generatedImageSources(item);
+          if (/^(?:mcp|dynamic)-tool-call$/.test(item.type))
+            return mergeImageSources(item.images, nativeImageSources(item.result ?? item.output ?? item.contentItems ?? item.content, codexImageTool(item)));
+          return item.type === 'assistant-message' ? nativeImageSources(item) : [];
+        };
         const combined = new Map((visible?.items || []).map(item => [keyOf(item), item]));
-        for (const item of stored?.items || []) combined.set(keyOf(item), { ...combined.get(keyOf(item)), ...item });
+        for (const item of stored?.items || []) {
+          const key = keyOf(item), prior = combined.get(key);
+          const declared = declaredImages(item);
+          const completedImage = declared.length && item.type === 'generated-image' && stored.status === 'complete';
+          const images = completedImage ? declared : mergeImageSources(declared, declaredImages(prior));
+          combined.set(key, { ...prior, ...item, ...(images.length ? { images } : {}) });
+        }
         const turn = stored ? { ...visible, ...stored, items: [...combined.values()] } : visible;
         return collect(el, entry ? { ...entry, turn } : null);
       }
@@ -97,7 +110,7 @@
         const at = bubbleTimes.byId.get(el.dataset.messageId || el.querySelector('[data-message-id]')?.dataset.messageId || '');
         if (at) main.sentAt = at;
       }
-      if (main.k === 'assistant' && !main.h && !main.b) return thoughts;
+      if (main.k === 'assistant' && !main.h && !main.b && !main.images?.length) return thoughts;
       return [...thoughts, ...(main.k === 'tool' ? cursorToolItems(el) : [main])];
     });
     const capacity = codexCapacityItem();
@@ -109,11 +122,23 @@
     const latest = page && state.entries.at(-1);
     const latestEntry = latest ? { ...latest, turn: codexStoredTurn(latest, state.scopes, false, codexTurnSource(latest, state.scopes, true)) }
       : nativeTail.at(-1) || (codexId && codexLatestEntry(latestTurn));
+    const indexed = new Map(items.map(item => [item.i, item]));
     for (const entry of nativeTail) {
-      const rows = collect(null, entry), ids = new Set(items.map(item => item.i));
-      items.push(...rows.filter(item => !ids.has(item.i)));
+      for (const item of collect(null, entry)) {
+        const prior = indexed.get(item.i);
+        if (!prior) { indexed.set(item.i, item); items.push(item); }
+        else if (item.images?.length) {
+          prior.images = mergeImageSources(prior.images, item.images);
+          prior.imageSources = mergeImageSources(prior.imageSources, item.imageSources);
+        }
+      }
     }
     mergeCodexCapacity(items, state, capacity, !!page);
+    const codexRun = codexId ? agentRun('codex', codexId, scopes, manager) : null;
+    // The visible composer can lag the native state of the same turn.
+    const currentCodexRun = codexRun?.id && codexRun.id === latestEntry?.turnId && codexRun.status !== 'unknown'
+      && (!latestTurn || latestEntry.turnKey === latestTurn.getAttribute('data-turn-key'));
+    const busy = currentCodexRun ? codexRun.status === 'running' : isBusy();
     const latestData = latestEntry?.turn || (latestTurn && codexTurnData(latestTurn));
     const turnTime = latestData?.items?.find(it => it.type === 'worked-for');
     let generation = turnTime?.startedAtMs ? { start: turnTime.startedAtMs, end: turnTime.completedAtMs || null } : null;
@@ -122,7 +147,7 @@
       const start = latestData.items?.find(it => it.type === 'user-message')?.sentAtMs;
       if (Number.isFinite(start)) {
         let end = null;
-        if (latestData.status === 'complete' || !isBusy()) {
+        if (latestData.status === 'complete' || !busy) {
           for (const it of latestData.items || []) {
             for (const e of [it.sentAtMs, Number.isFinite(it.startedAtMs) ? it.startedAtMs + (it.durationMs || 0) : NaN])
               if (Number.isFinite(e)) end = end == null ? e : Math.max(end, e);
@@ -144,7 +169,7 @@
       capacityPresent: !!capacity,
       items,
       global,
-      busy: isBusy(),
+      busy,
       queued: devinSurface() ? devinQueued() : (codexFacts()?.queued || queued()),
       ...(devinLog() ? { queuedCount: devinQueueCount() } : {}),
       subagents: subagents(),
@@ -163,9 +188,9 @@
       context: contextPct(),
       performance: log || devinSurface()
         ? nativePerformance('devin', activeThread(), agentRun('devin', activeThread()), agentModelName(), devinSessionData(activeThread()))
-        : codexId ? nativePerformance('codex', codexId, agentRun('codex', codexId, scopes, manager), agentModelName(), manager?.getConversation(codexId)) : null,
+        : codexId ? nativePerformance('codex', codexId, codexRun, agentModelName(), manager?.getConversation(codexId)) : null,
       draft: composerDraft(),
-      ...(devinSurface() ? { surface: devinSurface() } : {}),
+      ...(devinSurface() ? { surface: devinSurface(), devinActions: devinActionProfile(activeThread()) } : {}),
       ...(codexFacts()?.view ? { codex: codexFacts().view } : {}),
     };
   };
@@ -292,7 +317,8 @@
       ...((app === 'devin' || app === 'cursor') ? { mode: nativeSessionInfo(app, thread, 'mode').items.find(item => item.checked)?.label || null } : {}),
       performance: nativePerformance(app, thread, run, agentModelName(), performanceData),
       ...(draft !== undefined ? { draft } : {}),
-      ...(app === 'devin' ? { surface: devinSurface(), session: { key: thread, cwd: remoteContext.cwd }, workdir: { cwd: remoteContext.cwd } } : {}),
+      ...(app === 'devin' ? { surface: devinSurface(), devinActions: devinActionProfile(thread),
+        session: { key: thread, cwd: remoteContext.cwd }, workdir: { cwd: remoteContext.cwd } } : {}),
       ...(run?.startedAt ? { generation: { start: run.startedAt, end: run.status === 'running' ? null : run.completedAt || null } } : {}) };
   };
   const contextPct = () => {

@@ -1,0 +1,140 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { fileReadReason, writeLedgerFile } from './ledger-file.mjs';
+import { settled, taskStates } from './task-state.mjs';
+
+export const TASK_APPS = new Set(['opencode', 'codex', 'cursor', 'devin']);
+const taskId = /^[0-9a-f-]{36}$/;
+
+export function createTaskStore(directory, { attentionFor, resolveScope }) {
+  const active = new Map([...TASK_APPS].map(app => [app, new Map()]));
+  const byDevice = new Map(), attention = new Map(), invalid = new Map();
+  let loadedAt;
+
+  const filename = id => {
+    if (!taskId.test(String(id || ''))) throw Error('invalid_task_id');
+    return path.join(directory, id + '.json');
+  };
+  const valid = (row, id) => row && row.task_id === id && typeof row.device === 'string'
+    && TASK_APPS.has(row.app) && taskStates.has(row.state) && typeof row.project === 'string' && row.project
+    && typeof row.prompt === 'string';
+
+  function insert(row, projected) {
+    const { task_id: id, device, app, project, project_scope, state, created } = row;
+    if (!byDevice.has(device)) byDevice.set(device, new Map());
+    byDevice.get(device).set(id, { id, app, project, project_scope, state, created: created || 0 });
+    if (settled.has(state)) active.get(app).delete(id);
+    else active.get(app).set(id, row);
+    if (projected) attention.set(id, projected);
+    else attention.delete(id);
+    invalid.delete(id);
+  }
+
+  function initialize() {
+    if (loadedAt) return;
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const files = fs.readdirSync(directory);
+    for (const name of files) {
+      const id = name.slice(0, -5);
+      if (!name.endsWith('.json') || !taskId.test(id)) continue;
+      let row;
+      try { row = JSON.parse(fs.readFileSync(filename(id), 'utf8')); }
+      catch (error) {
+        if (error.code !== 'ENOENT') invalid.set(id, { record: name, reason: fileReadReason(error) });
+        continue;
+      }
+      if (valid(row, id)) insert(row, attentionFor(row));
+      else invalid.set(id, { record: name, reason: 'invalid_task_record',
+        ...(typeof row?.device === 'string' ? { device: row.device } : {}),
+        ...(TASK_APPS.has(row?.app) ? { app: row.app } : {}) });
+    }
+    loadedAt = Date.now();
+  }
+
+  function read(id) {
+    let row;
+    try { row = JSON.parse(fs.readFileSync(filename(id), 'utf8')); }
+    catch (error) {
+      if (error.code === 'ENOENT') throw Error('task_not_found');
+      if (error instanceof SyntaxError) throw Error('invalid_task_record');
+      throw error;
+    }
+    if (!valid(row, id)) throw Error('invalid_task_record');
+    return row;
+  }
+
+  function write(row, create) {
+    initialize();
+    const target = filename(row.task_id);
+    if (!valid(row, row.task_id)) throw Error('invalid_task_record');
+    const snapshot = structuredClone(row);
+    const projected = attentionFor(snapshot);
+    writeLedgerFile(target, snapshot, create);
+    insert(snapshot, projected);
+  }
+
+  function activeRows(app) {
+    initialize();
+    return app ? [...(active.get(app)?.values() || [])] : [...active.values()].flatMap(rows => [...rows.values()]);
+  }
+
+  function pendingRows() {
+    initialize();
+    return [...attention.values()];
+  }
+
+  function diagnostics(app) {
+    initialize();
+    return { loadedAt, invalid: [...invalid.values()].filter(row => !app || !row.app || row.app === app) };
+  }
+
+  function list(device, { limit = 60, app, project_path, state, cursor } = {}) {
+    initialize();
+    const scope = project_path && resolveScope(project_path);
+    const inScope = row => {
+      if (!scope) return true;
+      if (row.project_scope) return row.project_scope === scope;
+      try { return resolveScope(row.project) === scope; }
+      catch { return row.project === scope; }
+    };
+    const candidates = [...(byDevice.get(device)?.values() || [])]
+      .filter(row => (!app || row.app === app) && (!state || row.state === state) && inScope(row));
+    const isSettled = row => settled.has(row.state);
+    candidates.sort((a, b) => Number(isSettled(a)) - Number(isSettled(b))
+      || (isSettled(a) ? b.created - a.created : a.created - b.created) || a.id.localeCompare(b.id));
+    const relevantErrors = () => diagnostics(app).invalid.filter(row => !row.device || row.device === device);
+    const keys = candidates.map(row => row.id);
+    const digest = () => createHash('sha256').update(JSON.stringify([
+      device, app, scope, state, limit, keys, relevantErrors().map(row => row.record).sort(),
+    ])).digest('hex');
+    let offset = 0;
+    if (cursor) {
+      const [start, expected] = cursor.split('.');
+      if (expected !== digest()) throw Error('task_cursor_stale');
+      offset = Number(start);
+      if (!Number.isSafeInteger(offset) || offset < 1 || offset >= keys.length) throw Error('invalid_cursor');
+    }
+    const rows = [];
+    let next = offset;
+    while (next < keys.length && rows.length < limit) {
+      const id = keys[next++];
+      try {
+        const row = read(id);
+        if (row.device !== device) throw Error('invalid_task_record');
+        rows.push(row);
+      } catch (error) {
+        invalid.set(id, { record: id + '.json', device, app: byDevice.get(device).get(id).app,
+          reason: error.message === 'task_not_found' ? 'missing_task_record' : error.code || 'invalid_task_record' });
+      }
+    }
+    const errors = relevantErrors();
+    return { rows, next_cursor: next < keys.length ? `${next}.${digest()}` : null,
+      matched: keys.length, active: candidates.filter(row => !isSettled(row)).length,
+      complete: !errors.length, invalid_record_count: errors.length,
+      invalid_records: errors.filter(row => row.device === device).slice(0, 20).map(({record, reason}) => ({record, reason})),
+      observed_at: Date.now(), index_loaded_at: loadedAt, state_source: 'task_ledger', fresh: false };
+  }
+
+  return { read, write, activeRows, pendingRows, list, diagnostics };
+}

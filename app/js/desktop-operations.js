@@ -1,11 +1,35 @@
 /* Requests live across sockets. Only their owning computer and device can settle them. */
 const desktopOperations = (() => {
   const requests = new Map();
+  const sendReceiptPrefix = 'ra.pending-send.';
+  function rememberSend(id, request) {
+    const { computer, device, sel, requestId } = request;
+    if (request.kind !== 'send' || !computer || !device || !requestId) return;
+    try {
+      localStorage.setItem(sendReceiptPrefix + id, JSON.stringify({ computer, device, sel, requestId, at: Date.now() }));
+    } catch { /* The current tab still tracks the operation. */ }
+  }
+  function forgetSend(id) {
+    try { localStorage.removeItem(sendReceiptPrefix + id); } catch {}
+  }
+  function restoreSends(link) {
+    try {
+      const now = Date.now();
+      for (const key of Object.keys(localStorage).filter(key => key.startsWith(sendReceiptPrefix))) {
+        const id = key.slice(sendReceiptPrefix.length);
+        const row = JSON.parse(localStorage.getItem(key));
+        if (!row || !Number.isFinite(row.at) || now - row.at > 86400000) { forgetSend(id); continue; }
+        if (!requests.has(id) && owned(link, row)) requests.set(id, { ...row, kind: 'send', recovered: true });
+      }
+    } catch { /* Recovery only queries the ids still available to this tab. */ }
+  }
   function register(message, computer, socket, { device = currentComputer()?.device, complete, resultType, overview, promise } = {}) {
     message.operationId ||= crypto.randomUUID();
     if (requests.has(message.operationId)) return false;
-    requests.set(message.operationId, { computer, device, kind: message.t, sel: message.sel, requestId: message.requestId,
-      revision: 0, deferred: null, complete, resultType, overview, promise });
+    const request = { computer, device, kind: message.t, sel: message.sel, requestId: message.requestId,
+      revision: 0, deferred: null, complete, resultType, overview, promise };
+    requests.set(message.operationId, request);
+    rememberSend(message.operationId, request);
     socket.sendCommand(message);
     return true;
   }
@@ -16,6 +40,17 @@ const desktopOperations = (() => {
     const request = requests.get(result.id);
     if (!request || !owned(link, request)) return;
     const foreground = !!link.receive && currentComputer()?.id === request.computer;
+    if (request.recovered) {
+      if (!foreground || !windowReady || viewSel !== request.sel) { request.deferred = result; return; }
+      request.deferred = null;
+      if (!result.done) return;
+      const ack = result.events.findLast(({ message }) => message.requestId === request.requestId && message.t === 'sent'
+        && !message.pending && (message.messageId || message.queueId));
+      status(!ack ? '上次发送结果未确认，请先核对电脑对话' : ack.message.queued ? '上次消息已进入原生队列' : '上次消息已被 Agent 接收', !!ack);
+      requests.delete(result.id);
+      if (ack) forgetSend(result.id);
+      return;
+    }
     if (!request.complete && (request.kind !== 'send' && !foreground || result.unknown && foreground && !windowReady && mode !== 'terminal')) {
       const last = request.deferred;
       if (!last?.done && (!last || last.events.at(-1)?.revision <= result.events.at(-1)?.revision || result.done)) request.deferred = result;
@@ -41,14 +76,15 @@ const desktopOperations = (() => {
   }
   function finish(id, request) {
     requests.delete(id);
+    if (request.kind === 'send' && !pendingSends.has(request.requestId)) forgetSend(id);
     if (request.complete)
       request.complete({ ok: false, error: '操作结果无法确认，请先核对电脑上的状态。', requestId: request.requestId });
     else if (request.kind === 'send')
-      failPendingSend(request.requestId, '发送结果无法确认。草稿已保留，请先核对对话再重试。', true, request.computer);
+      confirmSent({ requestId: request.requestId, pending: true, message: '请先核对电脑端原对话，草稿已保留' }, true, request.computer);
     else if (request.kind === 'question' || request.kind === 'codexRequest')
-      finishQuestion({ requestId: request.requestId, ok: false, error: '回答结果无法确认，请核对卡片后重试' });
+      finishQuestion({ requestId: request.requestId, ok: false, unknown: true, error: '回答结果无法确认，请核对原生问题' });
     else if (request.kind === 'opencodeQuestion')
-      finishOpenCodeQuestion({ requestId: request.requestId, ok: false, error: '回答结果无法确认，请核对问卷后重试' });
+      finishOpenCodeQuestion({ requestId: request.requestId, ok: false, unknown: true, error: '回答结果无法确认，请核对原生问卷' });
   }
   return Object.freeze({
     register, receive,
@@ -59,6 +95,7 @@ const desktopOperations = (() => {
       for (const request of requests.values()) if (request.deferred && owned(link, request)) receive(link, request.deferred);
     },
     lookup(link) {
+      restoreSends(link);
       const ids = [], questionIds = [], pendingIds = [];
       for (const [id, request] of requests) {
         if (request.computer !== link.expectedId) continue;

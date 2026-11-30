@@ -215,14 +215,15 @@ Detailed guides and design records may contain older workflows. Use this README,
 
 Source directories: `server/` for the relay, application adapters and Fusion; `app/` for the phone web UI; `lib/` for shared authentication, file and notification capabilities; `cli/` for setup and pairing tools; `ubuntu_start/` and `window_start/` for platform launchers; `android/` and `ios/` for native shells; `push-service/` for iOS push forwarding.
 
-Development checks come in two tiers:
+Static checks and paired-browser acceptance have separate commands.
 
 ```bash
-npm run check        # Daily maintenance: syntax, message protocols, injected-script export snapshot, and fast behavioral tests
-npm run check:full   # Before committing, pushing or releasing: adds the full spec test suites on top of the daily check
+npm run check                       # Static checks
+RA_CHECK_JOBS=4 npm run check       # Set syntax-check concurrency for the host
+npm run qa:browser -- --list         # List paired-browser scenarios
 ```
 
-See [AGENTS.md](AGENTS.md) for modification rules, physical-device acceptance of affected features, and native build/release conventions.
+Independent development and acceptance work runs in parallel by default. The implementing model assigns files, build outputs, paired browser profiles, and test sessions. Ready static checks can run alongside edits. Paired-browser acceptance uses the frozen build. See [AGENTS.md](AGENTS.md) and the [browser acceptance guide](scripts/browser-tests/README.md).
 
 ## License and acknowledgements
 

@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR } from '../../../lib/auth.mjs';
+import { REQUEST_BINDING_DIR, readClientRequestBinding, archiveClientRequestBinding } from './operation-archive.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { definitions, checkArgs, runTool } from './tools.mjs';
-import { getStoredTask } from './tasks.mjs';
+import { definitions, checkArgs } from './schemas.mjs';
 import { publicErrorCode } from './errors.mjs';
+import { phoneBlockReasons } from '../../phone/safety.mjs';
+import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
 
 const byAction = new Map(definitions.map(def => [def.name, def]));
 const read = definitions.filter(def => def.annotations.readOnlyHint === true).map(def => def.name);
@@ -15,7 +16,6 @@ if (read.length + control.length !== byAction.size || byAction.size !== definiti
 
 const taskActions = new Set(['create_task', 'submit_task']);
 const requestId = { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,160}$' };
-const operationIdPattern = new RegExp(byAction.get('operation_status').inputSchema.properties.operation_id.pattern);
 const policy = { type: 'string', enum: ['reuse', 'new'], default: 'reuse' };
 const wait = { type: 'integer', minimum: 0, maximum: 25000, default: 0 };
 const descriptionParams = {
@@ -27,7 +27,7 @@ function schemaFor(def) {
   const input = def.inputSchema;
   const properties = { ...input.properties };
   let required = [...input.required];
-  if (!def.annotations.readOnlyHint) {
+  if (!def.annotations.readOnlyHint && !def.name.startsWith('phone_')) {
     properties.client_request_id = requestId;
     required = required.filter(key => key !== 'operation_id');
   }
@@ -42,20 +42,19 @@ function schemaFor(def) {
 function signature(def) {
   const input = schemaFor(def);
   return def.name + '(' + Object.keys(input.properties)
-    .filter(key => def.annotations.readOnlyHint || !['operation_id', 'client_request_id'].includes(key))
+    .filter(key => def.annotations.readOnlyHint || input.required.includes(key) || !['operation_id', 'client_request_id'].includes(key))
     .map(key => key + (input.required.includes(key) ? '' : '?')).join(',') + ')';
 }
 
 export const compactDefinitions = [true, false].map(readOnlyHint => {
   const actions = readOnlyHint ? read : control;
-  const entries = actions.map(name => signature(byAction.get(name)));
   const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
   const summary = readOnlyHint
-    ? 'Read native Remote Agent data. Use describe(action?) to inspect action details.'
-    : 'Control Remote Agent. Use ra_read describe for exact schemas. Prefer stable client_request_id or operation_id for retries; never repeat UNKNOWN under a new ID. Only session_policy=new creates a session.';
+    ? 'Discover paired Remote Agent capabilities and read status or data. Use describe() for the action index or describe(action) for a schema.'
+    : 'Control paired Remote Agent resources within authorization. Use ra_read describe(action) for action semantics. submit_task requests execution; create_task prepares a task for start_task.';
   return {
     name: readOnlyHint ? 'ra_read' : 'ra_control',
-    description: summary + ' ' + entries.join(' | '),
+    description: summary,
     securitySchemes,
     _meta: { securitySchemes },
     annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: true },
@@ -69,7 +68,7 @@ export const compactDefinitions = [true, false].map(readOnlyHint => {
 
 const scopes = value => String(value || '').split(/\s+/);
 export const hasControl = scope => scopes(scope).includes('ra:control');
-const hasRead = scope => hasControl(scope) || scopes(scope).includes('ra:read');
+export const hasRead = scope => hasControl(scope) || scopes(scope).includes('ra:read');
 const obj = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const fail = (code, fields) => { throw Object.assign(new Error(code), { fields }); };
 const active = task => ['RUNNING', 'ACKNOWLEDGED', 'STARTING', 'CREATED', 'SUBMITTING'].includes(task.state)
@@ -92,6 +91,7 @@ async function pollTask(access, args, ms, signal, authorized) {
     if (!authorized()) fail('device_pairing_revoked');
   };
   try {
+    const { runTool } = await import('./tools.mjs');
     let snapshot;
     while (true) {
       recheck();
@@ -119,6 +119,7 @@ async function pollTask(access, args, ms, signal, authorized) {
       await delay(Math.max(0, Math.min(400, deadline - performance.now())), null, { signal: stop });
     }
     recheck();
+    const { getStoredTask } = await import('./tasks.mjs');
     return { ...(snapshot || getStoredTask(access.device, args.task_id)),
       timed_out: true, ...(snapshot ? {} : { fresh: false }) };
   } finally {
@@ -130,21 +131,34 @@ async function pollTask(access, args, ms, signal, authorized) {
   }
 }
 
-function reserveRequestId(access, action, clientRequestId, args, explicit, options) {
-  const { operation_id: proposed, ...parameters } = args;
-  if (!clientRequestId) return proposed;
+function requestBindingPath(access, action, clientRequestId) {
   const digest = createHash('sha256').update(JSON.stringify([
     'remote-agent-mcp-operation-v2', access.client, access.device.id, action, clientRequestId,
   ])).digest('hex');
+  return path.join(REQUEST_BINDING_DIR, digest);
+}
+
+export function lookupOperationId(access, action, clientRequestId) {
+  if (typeof clientRequestId !== 'string' || !new RegExp(requestId.pattern).test(clientRequestId))
+    fail('invalid_client_request_id');
+  const target = requestBindingPath(access, action, clientRequestId);
+  try { return readClientRequestBinding(target).id; }
+  catch (error) {
+    if (error.code === 'ENOENT') fail('operation_not_found');
+    throw error;
+  }
+}
+
+function reserveRequestId(access, action, clientRequestId, args, explicit, options) {
+  const { operation_id: proposed, ...parameters } = args;
+  if (!clientRequestId) return proposed;
   const fingerprint = createHash('sha256').update(JSON.stringify([
     parameters, ...(taskActions.has(action) ? [options.sessionPolicy, options.continuation ?? null] : []),
   ])).digest('hex');
-  const directory = path.join(DATA_DIR, 'ra-mcp-request-ids-v2');
-  const target = path.join(directory, digest);
+  const target = requestBindingPath(access, action, clientRequestId);
+  const directory = path.dirname(target);
   const binding = () => {
-    const saved = JSON.parse(fs.readFileSync(target, 'utf8'));
-    if (typeof saved?.id !== 'string' || !operationIdPattern.test(saved.id) || !/^[a-f0-9]{64}$/.test(saved.fingerprint))
-      fail('operation_receipt_unconfirmed');
+    const saved = readClientRequestBinding(target);
     if (saved.fingerprint !== fingerprint || explicit && saved.id !== proposed)
       throw Object.assign(Error('operation_id_conflict'), { operationId: saved.id });
     return saved.id;
@@ -152,8 +166,6 @@ function reserveRequestId(access, action, clientRequestId, args, explicit, optio
   try { return binding(); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  if (fs.readdirSync(directory).filter(name => /^[a-f0-9]{64}$/.test(name)).length >= 3000)
-    fail('operation_journal_capacity');
   const tmp = target + '.' + randomUUID() + '.tmp';
   try {
     fs.writeFileSync(tmp, JSON.stringify({ id: proposed, fingerprint }), { mode: 0o600, flag: 'wx' });
@@ -197,7 +209,16 @@ function safeReceipt(row) {
     ...(obj(row.result) && row.result.error ? { result: safeReceipt(row.result) } : {}) };
 }
 
-export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true } = {}) {
+function operationReceipt(row) {
+  const receipt = safeReceipt(row);
+  const task = receipt.result;
+  return { ...receipt, state_source: 'operation_receipt', fresh: false,
+    ...(task?.task_id ? { result: { ...task, state_source: 'operation_task_snapshot', fresh: false } } : {}),
+    ...(receipt.state === 'UNKNOWN' ? { waiting_reason: 'operation_outcome_unconfirmed',
+      next_action: task?.task_id ? 'get_task' : 'operation_status' } : {}) };
+}
+
+export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp' } = {}) {
   let def, inputSchema, id, describedAction;
   try {
     const reading = name === 'ra_read';
@@ -211,7 +232,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       inputSchema = descriptionParams;
       const params = Object.hasOwn(envelope, 'params') ? envelope.params : {};
       parameterError(descriptionParams, params);
-      if (!Object.hasOwn(params, 'action')) return resultPacket({ actions: definitions.map(entry => ({
+      if (!Object.hasOwn(params, 'action')) return resultPacket({ guidance: RA_MCP_GUIDANCE, actions: definitions.map(entry => ({
         action: entry.name, signature: signature(entry), readOnlyHint: entry.annotations.readOnlyHint,
       })) });
       const described = byAction.get(params.action);
@@ -241,24 +262,38 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const explicit = Object.hasOwn(args, 'operation_id');
     if (!reading && !explicit) args.operation_id = randomUUID();
     checkArgs(def, args);
+    const tools = ms ? null : await import('./tools.mjs');
     if (!authorized()) fail('device_pairing_revoked');
-    const options = { compact: true, sessionPolicy, continuation: params.continue_task_id };
+    const options = { compact: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
+      controllerClient: access.client, source };
+    if (taskActions.has(action)) options.taskRoute = tools.prepareTaskInput(args, options);
     if (!reading) args.operation_id = id = reserveRequestId(access, action, clientRequestId, args, explicit, options);
     const result = ms ? await pollTask(access, args, ms, signal, authorized)
-      : await runTool(access.device, access.scope, action, args, options);
+      : await tools.runTool(access.device, access.scope, action, args, options);
     if (reading) {
-      if (['get_task', 'read_task_output', 'operation_status'].includes(action)) return resultPacket(safeReceipt(result));
+      if (action === 'operation_status') return resultPacket(operationReceipt(result));
+      if (['get_task', 'read_task_output'].includes(action)) return resultPacket(safeReceipt(result));
       if (action === 'list_tasks') return resultPacket({ ...result, tasks: result.tasks.map(safeReceipt) });
+      if (action === 'phone_screenshot' && result.image) {
+        const packet = resultPacket({ screen: result.screen });
+        packet.content.push({ type: 'image', mimeType: 'image/jpeg', data: result.image });
+        return packet;
+      }
       return resultPacket(result);
     }
-    const failed = ['FAILED', 'UNKNOWN'].includes(result.state);
-    return resultPacket({ ...safeReceipt(result), operation_id: id }, failed);
+    if (clientRequestId) {
+      try { archiveClientRequestBinding(requestBindingPath(access, action, clientRequestId), result); }
+      catch (error) { console.error('[ra-mcp] request binding archive', id, error.code || 'archive_failed'); }
+    }
+    const failed = ['FAILED', 'UNKNOWN', 'BLOCKED'].includes(result.state);
+    return resultPacket({ ...operationReceipt(result), operation_id: id }, failed);
   } catch (error) {
     const code = signal?.aborted ? 'request_cancelled' : publicErrorCode(error);
     const field = code.startsWith('invalid_') ? code.slice(8) : '';
     const fields = error.fields || (inputSchema && Object.hasOwn(inputSchema.properties, field) ? [field] : []);
     const operationId = id || (code === 'operation_id_conflict' ? error.operationId : undefined);
-    return resultPacket({ error: code, ...(operationId ? { operation_id: operationId } : {}),
+    return resultPacket({ error: code, ...(phoneBlockReasons.has(code) ? { state: 'BLOCKED' } : {}),
+      ...(operationId ? { operation_id: operationId } : {}),
       ...candidateReferences(code, error.candidates),
       ...(fields.length ? { fields } : {}),
       ...(inputSchema && (code.startsWith('invalid_') || code === 'missing_required_argument')

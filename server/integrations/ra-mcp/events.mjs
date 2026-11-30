@@ -1,0 +1,715 @@
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { McpError } from '@modelcontextprotocol/sdk/types.js';
+import { DATA_DIR, computerId } from '../../../lib/auth.mjs';
+import { localFilePath } from '../../../lib/platform.mjs';
+import { subscribeTaskEvents } from '../../agent/task-events.mjs';
+import { allFusionRuns } from '../../fusion/state.mjs';
+import { fusionTaskEvent } from '../../fusion/task-events.mjs';
+import { hasRead } from './compact.mjs';
+import { projectScope, taskEventScope, restoreDesktopCallback,
+  pendingOutboundEvents, recordOutboundDelivery, pendingTaskContinuations } from './tasks.mjs';
+import { taskEventId as eventIdFor } from './task-outbox.mjs';
+import { CallbackError, callbackUrl, createWebhookDelivery, webhookSecret } from './webhook.mjs';
+import { WORK_WAKEUP, WAKEUP_RECEIPT } from './work-wakeup.mjs';
+
+const events = {
+  'task.completed': 'A tracked RA task has a confirmed completion.',
+  'task.failed': 'A tracked RA task has a confirmed failure.',
+  'task.cancelled': 'A tracked RA task has a confirmed native interruption.',
+  'task.question_required': 'A tracked RA task is waiting on a verified native user question.',
+  'task.approval_required': 'A tracked RA task is waiting on a verified native approval request.',
+  'task.blocked': 'A tracked RA task cannot proceed because of capacity or a confirmed prerequisite.',
+};
+const apps = ['codex', 'cursor', 'devin', 'opencode'];
+const string = { type: 'string' };
+const inputSchema = { type: 'object', additionalProperties: false, required: ['target'],
+  anyOf: [{ required: ['project_path'] }, { required: ['task_id'] }],
+  properties: {
+    target: { ...string, description: 'Computer ID returned by ra_read list_devices.' },
+    project_path: { ...string, description: 'Absolute path within an authorized local checkout. Linked worktrees are separate projects.' },
+    app: { ...string, enum: apps },
+    task_id: { ...string, description: 'An owned RA MCP or Fusion task ID.' },
+  } };
+const payloadSchema = { type: 'object', additionalProperties: false,
+  required: ['computer_id', 'source', 'app', 'task_id', 'state'],
+  properties: { computer_id: string, source: { ...string, enum: ['mcp', 'fusion'] }, app: { ...string, enum: apps },
+    task_id: string, thread_id: string, state: string, run_id: string, attempt_id: string } };
+const definitions = Object.entries(events).map(([name, description]) =>
+  ({ name, description, delivery: ['webhook'], inputSchema, payloadSchema }));
+definitions.push({
+  name: WORK_WAKEUP, description: 'A local RA operator requests a Work scheduling review. This event has no task status.',
+  delivery: ['webhook'],
+  inputSchema: { type: 'object', additionalProperties: false, required: ['target', 'project_path'],
+    properties: { target: inputSchema.properties.target, project_path: inputSchema.properties.project_path } },
+  payloadSchema: { type: 'object', additionalProperties: false, required: ['computer_id', 'source', 'project_path', 'request_id'],
+    properties: { computer_id: string, source: { ...string, enum: ['manual'] }, project_path: string, request_id: string } },
+});
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const object = value => value && typeof value === 'object' && !Array.isArray(value);
+const validFields = (value, fields) => object(value) && Object.keys(value).every(key => fields.includes(key));
+const ref = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
+const invalid = () => { throw new McpError(-32602, 'Invalid event parameters'); };
+const forbidden = () => { throw new McpError(-32024, 'Event access denied'); };
+const quota = () => { throw new McpError(-32025, 'Event subscription limit reached'); };
+const backoff = [1000, 5000, 30000, 120000];
+const ttlMax = 7 * 86400000;
+const proofWindow = 5 * 60000;
+
+function filtersFor(args, name) {
+  if (!validFields(args, ['target', 'project_path', 'app', 'task_id']) || !ref(args.target, 80)
+      || args.app !== undefined && !apps.includes(args.app)
+      || args.task_id !== undefined && !ref(args.task_id, 128)
+      || args.project_path !== undefined && (!ref(args.project_path, 1024) || !path.isAbsolute(localFilePath(args.project_path)))
+      || args.project_path === undefined && args.task_id === undefined) invalid();
+  if (name === WORK_WAKEUP && (!args.project_path || args.app !== undefined || args.task_id !== undefined)) invalid();
+  return { target: args.target, ...(args.project_path === undefined ? {} : { project_path: path.normalize(localFilePath(args.project_path)) }),
+    ...(args.app === undefined ? {} : { app: args.app }), ...(args.task_id === undefined ? {} : { task_id: args.task_id }) };
+}
+
+function ownedTaskScopes(device, taskId, identity) {
+  if (identity?.source !== 'fusion') {
+    const mcp = taskEventScope(device, taskId);
+    if (mcp || identity) return mcp ? [mcp] : [];
+  }
+  return allFusionRuns().filter(run => run.deviceId === device && (!identity || run.id === identity.runId)).flatMap(run =>
+    run.tasks.filter(task => task.id === taskId && task.executor !== 'main').flatMap(task => {
+      const work = run.works.find(work => work.id === task.workId);
+      if (!work || work.project.host) return [];
+      if (identity) {
+        const attempt = run.attempts.find(row => row.id === identity.attemptId
+          && row.kind === 'task' && row.taskId === taskId && row.workId === work.id);
+        if (!attempt) return [];
+        const binding = run.bindings.find(row => row.id === attempt.bindingId);
+        if (binding && (binding.remote || binding.host || binding.project.id !== work.project.id || binding.app !== attempt.app)) return [];
+        return [{ owner: device, source: 'fusion', app: attempt.app, project: work.project.root,
+          taskId, threadId: binding?.threadId, runId: run.id, attemptId: attempt.id,
+          nativeMessageId: attempt.native?.messageId, nativeTurnId: attempt.native?.turnId }];
+      }
+      const app = run.assignments.findLast(assignment => assignment.taskId === task.id)?.app;
+      return [{ project: work.project.root, app }];
+    }));
+}
+
+function checkedProject({ project, projectScope: storedScope }) {
+  try {
+    const current = projectScope(project);
+    return !storedScope || current === storedScope ? current : null;
+  } catch { return null; }
+}
+
+const capabilities = Object.freeze({ webhook: true, pull: true, ack: true, run_now: false, platform_wake: 'not_observable' });
+
+export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targetId = computerId,
+  file = path.join(DATA_DIR, 'ra-mcp-events.json'), taskScopes = ownedTaskScopes, retry = backoff,
+  restoreDesktopTaskId = process.env.RA_MCP_RESTORE_DESKTOP_CALLBACK_TASK_ID,
+  pendingEvents = pendingOutboundEvents, recordOutbound = recordOutboundDelivery,
+  continuations = pendingTaskContinuations, fusionRuns = allFusionRuns } = {}) {
+  const subscriptions = new Map();
+  const wakeups = new Map();
+  let stored;
+  try { stored = JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT') throw Error('Invalid MCP event store'); }
+  if (stored && !Array.isArray(stored)) throw Error('Invalid MCP event store');
+  for (const row of stored || []) {
+    if (row.kind === WAKEUP_RECEIPT) wakeups.set(row.request_id, row);
+    else if (row.expiresAt > Date.now()) {
+      for (const item of row.queue) if (item.desktop) {
+        item.outbound = true;
+        delete item.desktop;
+      }
+      subscriptions.set(row.id, row);
+    }
+  }
+  for (const record of wakeups.values())
+    if (!subscriptions.has(record.subscription_id)) endRemovedWakeup(record);
+  const verifications = new Map(), verifyRates = new Map(), requests = new Map(), active = new Map();
+  const pendingOutbound = new Map();
+  let timer, closed = false, restorePending = restoreDesktopTaskId;
+  const outboundKey = task => JSON.stringify([task.owner, task.taskId, task.name, task.occurrence]);
+  function assignCursor(row) {
+    row.cursorAt = (row.cursorAt || 0) + 1;
+    return String(row.cursorAt);
+  }
+  function retain(row, event, task, reason, extra = {}) {
+    const cursor = assignCursor(row);
+    const entry = { event, project: task.project || '', reason, cursor, at: Date.now(),
+      attempt: extra.attempt || 0, continuation: task.continuation || extra.continuation || null,
+      nativeRefs: task.nativeRefs || null,
+      ...(task.verification ? { verification: task.verification, handledAt: task.handledAt } : {}),
+      ...(Number.isInteger(extra.httpStatus) ? { httpStatus: extra.httpStatus } : {}),
+      ...(extra.errorReason ? { errorReason: String(extra.errorReason).slice(0, 80) } : {}),
+      ...(extra.settlement ? { settlement: extra.settlement } : {}) };
+    row.held ||= [];
+    const index = row.held.findIndex(item => item.event.eventId === event.eventId);
+    let stored = 'held';
+    if (index >= 0) row.held[index] = entry;
+    else if (row.held.length < 128) row.held.push(entry);
+    else {
+      row.overflow ||= [];
+      if (row.overflow.length >= 1024) {
+        row.retentionExhausted = { at: Date.now(), reason };
+        return null;
+      }
+      row.overflow.push({ eventId: event.eventId, name: event.name, task_id: event.data.task_id,
+        project: entry.project, thread_id: event.data.thread_id || '', reason, cursor, at: entry.at,
+        continuation: entry.continuation });
+      stored = 'overflow';
+    }
+    let oldSeen = null, pushed = false;
+    if (!row.seen.includes(event.eventId)) {
+      row.seen.push(event.eventId);
+      pushed = true;
+      if (row.seen.length > 1024) oldSeen = row.seen.shift();
+    }
+    return { oldSeen, pushed, stored };
+  }
+  const persist = () => {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = file + '.' + randomUUID() + '.tmp';
+    try {
+      fs.writeFileSync(tmp, JSON.stringify([...subscriptions.values(), ...wakeups.values()]), { flag: 'wx', mode: 0o600 });
+      fs.renameSync(tmp, file);
+    } finally { fs.rmSync(tmp, { force: true }); }
+  };
+  const allowed = owner => {
+    try { return auth.canSubscribe(owner) === true; } catch { return false; }
+  };
+  const fits = (subscription, task, scope) => !!scope && subscription.owner.device === task.owner
+    && (!subscription.project || checkedProject(subscription) === scope)
+    && (!subscription.filters.app || subscription.filters.app === task.app)
+    && (!subscription.filters.task_id || subscription.filters.task_id === task.taskId);
+  const originalTask = task => taskScopes(task.owner, task.taskId, task)
+    .find(row => row.source === task.source && row.app === task.app && row.project === task.project
+      && (!task.threadId || row.threadId === task.threadId));
+  const live = row => !closed && subscriptions.get(row.id) === row && row.expiresAt > Date.now()
+    && allowed(row.owner) && row.filters.target === targetId();
+  function endRemovedWakeup(record) {
+    if (record?.state === 'queued' || record?.state === 'sending') {
+      record.state = record.state === 'queued' ? 'cancelled' : 'unconfirmed';
+      record.finished_at = new Date().toISOString();
+      record.reason = 'subscription_unavailable';
+    }
+  }
+  function remove(id) {
+    const row = subscriptions.get(id);
+    active.get(id)?.abort();
+    if (row?.name === WORK_WAKEUP) {
+      for (const item of row.queue) endRemovedWakeup(wakeups.get(item.event.data.request_id));
+    }
+    return subscriptions.delete(id);
+  }
+  function manualWakeup(params, uid) {
+    if (!params || !['wake', 'status'].includes(params.action)
+        || !validFields(params, params.action === 'wake' ? ['action', 'request_id', 'subscription_id', 'project_path'] : ['action', 'request_id'])
+        || typeof params.request_id !== 'string' || !/^[A-Za-z0-9_.:-]{4,128}$/.test(params.request_id))
+      return { error: 'invalid_work_wakeup_parameters' };
+    const prior = wakeups.get(params.request_id);
+    if (params.action === 'status') return prior ? { ...prior } : { error: 'work_wakeup_not_found' };
+    if (!ref(params.subscription_id, 80) || !ref(params.project_path, 1024))
+      return { error: 'invalid_work_wakeup_parameters' };
+    const project = checkedProject({ project: params.project_path });
+    if (!project) return { error: 'work_wakeup_project_unavailable' };
+    if (prior) return prior.project === project && prior.subscription_id === params.subscription_id
+      ? { ...prior } : { error: 'work_wakeup_request_id_conflict' };
+    const row = subscriptions.get(params.subscription_id);
+    if (!row || row.name !== WORK_WAKEUP || !live(row) || checkedProject(row) !== project)
+      return { error: 'work_wakeup_subscription_unavailable' };
+    if (row.queue.length >= 64) return { error: 'work_wakeup_queue_full' };
+    const request_id = params.request_id, computer_id = row.filters.target;
+    const event_id = 'evt_' + hash([WORK_WAKEUP, computer_id, request_id]);
+    const requested_at = new Date().toISOString();
+    const record = { kind: WAKEUP_RECEIPT, name: WORK_WAKEUP, request_id, event_id, subscription_id: row.id,
+      computer_id, project, requested_at, actor: { type: 'local_operator', uid }, state: 'queued',
+      platform_wake: 'not_observable' };
+    row.queue.push({ event: { name: WORK_WAKEUP, eventId: event_id, timestamp: requested_at, cursor: null,
+      data: { computer_id, source: 'manual', project_path: project, request_id } },
+      project, nextAt: Date.now() });
+    wakeups.set(request_id, record);
+    try { persist(); } catch (error) {
+      wakeups.delete(request_id);
+      row.queue.pop();
+      throw error;
+    }
+    schedule();
+    return { ...record };
+  }
+  function prune() {
+    let changed = false;
+    for (const row of subscriptions.values()) {
+      if (!live(row)) changed = remove(row.id) || changed;
+      else if (row.oldSecret && row.rotateUntil <= Date.now()) {
+        delete row.oldSecret;
+        delete row.rotateUntil;
+        changed = true;
+      }
+    }
+    if (changed) persist();
+  }
+  function schedule() {
+    clearTimeout(timer);
+    if (closed || active.size >= 4) return;
+    let nextAt = Infinity;
+    for (const row of subscriptions.values()) if (row.queue.length && !active.has(row.id))
+      nextAt = Math.min(nextAt, row.queue[0].nextAt);
+    if (Number.isFinite(nextAt)) {
+      timer = setTimeout(pump, Math.max(0, nextAt - Date.now()));
+      timer.unref?.();
+    }
+  }
+  function pump() {
+    try {
+      prune();
+      for (const row of subscriptions.values()) {
+        if (active.size >= 4) break;
+        const item = row.queue[0];
+        if (!item || item.nextAt > Date.now() || active.has(row.id)) continue;
+        const controller = new AbortController();
+        active.set(row.id, controller);
+        void deliver(row, item, controller.signal).catch(() => {
+          console.warn('[ra-events] delivery settlement failed');
+        }).finally(() => { active.delete(row.id); schedule(); });
+      }
+      schedule();
+    } catch { console.warn('[ra-events] delivery state unavailable'); }
+  }
+  async function deliver(row, item, signal) {
+    if (row.name === WORK_WAKEUP) return deliverWakeup(row, item, signal);
+    const { computer_id, source, app, task_id, thread_id, run_id, attempt_id } = item.event.data;
+    const task = { owner: row.owner.device, source, app, taskId: task_id, threadId: thread_id,
+      runId: run_id, attemptId: attempt_id, project: item.project };
+    const authorized = () => {
+      if (!live(row) || computer_id !== row.filters.target) return false;
+      const original = originalTask(task);
+      const scope = original && checkedProject(original);
+      return (!item.projectScope || item.projectScope === scope) && fits(row, task, scope);
+    };
+    let status, failure, transient;
+    if (!item.settlement) {
+      try {
+        if (authorized()) {
+          const result = await delivery.send(row, item.event, signal, authorized, item.egressRoute);
+          status = result.status;
+          if (!item.egressRoute && result.routeRef) item.egressRoute = result.routeRef;
+          transient = [408, 425, 429].includes(status) || status >= 500;
+        }
+      } catch (error) {
+        failure = error;
+        transient = error instanceof CallbackError && error.transient;
+      }
+    }
+    const stillSubscribed = subscriptions.get(row.id) === row && !closed;
+    const accepted = status >= 200 && status < 300;
+    const settle = () => {
+      item.settlement ||= { state: accepted ? 'accepted' : failure?.unknown ? 'unconfirmed' : 'failed',
+        ...(Number.isInteger(status) ? { httpStatus: status } : {}), at: Date.now() };
+    };
+    if (item.outbound && (item.settlement || status !== undefined || failure)) {
+      if (stillSubscribed && !item.settlement && transient && item.attempt < retry.length) {
+        item.nextAt = Date.now() + retry[item.attempt++];
+        persist();
+        return;
+      }
+      settle();
+      try {
+        if (stillSubscribed) persist();
+        await recordOutbound(row.owner.device, item.event.data.task_id, item.event, row.id, item.settlement);
+      } catch (error) {
+        item.nextAt = Date.now() + backoff.at(-1);
+        throw error;
+      }
+    }
+    if (closed || subscriptions.get(row.id) !== row) return;
+    if (status === 410 || item.settlement?.httpStatus === 410 || !live(row)) remove(row.id);
+    else if (!item.settlement && transient && item.attempt < retry.length) item.nextAt = Date.now() + retry[item.attempt++];
+    else if (accepted || item.settlement?.state === 'accepted') {
+      row.acceptedEvidence ||= [];
+      row.acceptedEvidence.push({ event: item.event, project: item.project, nativeRefs: item.nativeRefs,
+        ...(item.verification ? { verification: item.verification, handledAt: item.handledAt } : {}) });
+      if (row.acceptedEvidence.length > 1024) row.acceptedEvidence.shift();
+      row.accepted ||= [];
+      if (!row.accepted.includes(item.event.eventId)) row.accepted.push(item.event.eventId);
+      if (row.accepted.length > 1024) row.accepted.shift();
+      row.queue.shift();
+    } else {
+      const reason = item.settlement?.state === 'unconfirmed' ? 'unconfirmed'
+        : transient ? 'retry_exhausted' : failure ? 'disconnected' : 'delivery_failed';
+      const held = retain(row, item.event, { project: item.project, continuation: item.continuation, nativeRefs: item.nativeRefs,
+        verification: item.verification, handledAt: item.handledAt }, reason, {
+        attempt: item.attempt, httpStatus: status ?? item.settlement?.httpStatus, errorReason: failure?.reason,
+        settlement: item.settlement });
+      if (held) row.queue.shift();
+      else item.nextAt = Date.now() + backoff.at(-1);
+    }
+    persist();
+    flushOutbound();
+  }
+
+  async function deliverWakeup(row, item, signal) {
+    const data = item.event.data;
+    const record = wakeups.get(data.request_id);
+    const authorized = () => live(row) && checkedProject(row) === record?.project
+      && record?.project === data.project_path && item.event.name === WORK_WAKEUP
+      && record?.event_id === item.event.eventId && record?.subscription_id === row.id
+      && row.filters.target === data.computer_id;
+    if (record?.state === 'queued' && authorized()) {
+      record.state = 'sending';
+      record.attempted_at = new Date().toISOString();
+      try { persist(); }
+      catch (error) {
+        record.state = 'queued';
+        delete record.attempted_at;
+        item.nextAt = Date.now() + backoff.at(-1);
+        throw error;
+      }
+      let status, failure;
+      try { status = (await delivery.send(row, item.event, signal, authorized)).status; }
+      catch (error) { failure = error; }
+      if (closed) return;
+      record.state = status >= 200 && status < 300 ? 'accepted'
+        : !live(row) || failure?.unknown || status === 408 || status >= 500 ? 'unconfirmed' : 'failed';
+      record.finished_at = new Date().toISOString();
+      if (Number.isInteger(status)) record.http_status = status;
+      record.reason = record.state === 'accepted' ? 'http_accepted'
+        : failure instanceof CallbackError ? failure.reason : status ? 'http_rejected' : 'delivery_disconnected';
+      if (status === 410) remove(row.id);
+    } else if (record?.state === 'sending' || record?.state === 'queued') {
+      record.state = record.state === 'sending' ? 'unconfirmed' : 'cancelled';
+      record.reason = record.attempted_at ? 'interrupted_delivery' : 'authorization_unavailable';
+      record.finished_at = new Date().toISOString();
+    }
+    const retained = subscriptions.get(row.id) === row;
+    if (retained) row.queue.shift();
+    try { persist(); } catch (error) {
+      if (retained) {
+        item.nextAt = Date.now() + backoff.at(-1);
+        row.queue.unshift(item);
+      }
+      throw error;
+    }
+  }
+
+  const consumer = {
+    observes: app => [...subscriptions.values()].some(row => row.name !== 'task.blocked' && row.name !== WORK_WAKEUP && live(row)
+      && (!row.filters.app || row.filters.app === app)),
+    wants(task) {
+      const scope = checkedProject(task);
+      return [...subscriptions.values()].some(row => row.name !== WORK_WAKEUP && live(row) && fits(row, task, scope));
+    },
+    publish(task) {
+      if (!Object.hasOwn(events, task.name) || !apps.includes(task.app) || !ref(task.taskId, 128)) return;
+      const original = originalTask(task);
+      const scope = original && checkedProject(original);
+      if (!scope) return;
+      if (task.deliveries) pendingOutbound.set(outboundKey(task), task);
+      prune();
+      const added = [];
+      const eventId = eventIdFor(task);
+      const nativeRefs = task.threadId ? {
+        ...(task.nativeMessageId ? { native_message_id: String(task.nativeMessageId) } : {}),
+        ...(task.nativeTurnId !== undefined && task.nativeTurnId !== null ? { native_turn_id: String(task.nativeTurnId) } : {}),
+      } : {};
+      for (const row of subscriptions.values()) {
+        if (row.name !== task.name || !live(row) || !fits(row, task, scope)) continue;
+        const prior = task.deliveries?.[row.id];
+        const queued = row.queue.some(item => item.event.eventId === eventId)
+          || row.held?.some(item => item.event.eventId === eventId)
+          || row.overflow?.some(item => item.eventId === eventId);
+        if (prior?.state === 'accepted' || row.accepted?.includes(eventId) || queued) continue;
+        const data = { computer_id: row.filters.target, source: task.source, app: task.app, task_id: task.taskId, state: task.state,
+          ...(ref(task.threadId, 256) ? { thread_id: task.threadId } : {}),
+          ...(task.source === 'fusion' ? { run_id: task.runId, attempt_id: task.attemptId } : {}) };
+        const event = { eventId, name: task.name, timestamp: new Date(task.at ?? Date.now()).toISOString(), data, cursor: null };
+        if (row.seen.includes(eventId) && !prior) continue;
+        if (prior || row.queue.length >= 64) {
+          const retained = retain(row, event, { ...task, nativeRefs }, prior ? 'delivery_failed' : 'queue_full', { settlement: prior });
+          if (!retained) continue;
+          added.push({ row, kind: retained.stored, oldSeen: retained.oldSeen, pushed: retained.pushed });
+          continue;
+        }
+        if (row.seen.includes(eventId)) continue;
+        row.queue.push({ event, project: task.project, projectScope: scope, nativeRefs, attempt: 0, nextAt: Date.now(),
+          continuation: task.continuation || null,
+          ...(task.deliveries ? { outbound: true } : {}) });
+        row.seen.push(eventId);
+        added.push({ row, kind: 'queue', oldSeen: row.seen.length > 1024 ? row.seen.shift() : null, pushed: true });
+      }
+      if (!added.length) return;
+      try { persist(); }
+      catch (error) {
+        for (const change of added) {
+          if (change.kind === 'queue') change.row.queue.pop();
+          else if (change.kind === 'held') change.row.held.pop();
+          else change.row.overflow.pop();
+          if (change.pushed) change.row.seen.pop();
+          if (change.oldSeen) change.row.seen.unshift(change.oldSeen);
+        }
+        throw error;
+      }
+      schedule();
+    },
+  };
+  function flushOutbound() {
+    for (const [key, task] of pendingOutbound) {
+      try {
+        consumer.publish(task);
+        pendingOutbound.delete(key);
+      } catch { console.warn('[ra-events] durable event enqueue failed'); }
+    }
+  }
+  async function recoverDurableEvents() {
+    try {
+      if (restorePending && [...subscriptions.values()].some(row => row.name === 'task.completed' && live(row)
+          && (!row.filters.app || ['cursor', 'devin'].includes(row.filters.app)))) {
+        try {
+          const restored = await restoreDesktopCallback(restorePending, task => [...subscriptions.values()].some(row =>
+            row.name === task.name && live(row) && fits(row, task, checkedProject(task)) && !row.seen.includes(eventIdFor(task))));
+          if (restored) restorePending = null;
+        } catch {
+          restorePending = null;
+          console.warn('[ra-events] original desktop callback unavailable');
+        }
+      }
+      for (const task of pendingEvents()) pendingOutbound.set(outboundKey(task), task);
+      for (const run of fusionRuns()) {
+        for (const attempt of run.attempts || []) {
+          const saved = attempt.outboundEvent;
+          if (!saved?.type) continue;
+          const task = fusionTaskEvent(run, attempt, saved.type, saved.state, saved.occurrence);
+          if (task) pendingOutbound.set(outboundKey(task), task);
+        }
+      }
+      if (!closed) flushOutbound();
+    } catch { console.warn('[ra-events] durable event recovery failed'); }
+  }
+  const unsubscribeSource = subscribeTaskEvents(consumer);
+  void recoverDurableEvents();
+  schedule();
+
+  async function verify(row, url, authorized, note) {
+    const now = Date.now(), key = hash([row.owner, row.url]);
+    const secret = hash(row.secret);
+    for (const [id, proof] of verifications) if (proof.expires <= now) verifications.delete(id);
+    const cached = verifications.get(key);
+    if (cached?.secret === secret) {
+      note?.('proof_reused');
+      return cached.pending;
+    }
+    for (const [host, rate] of verifyRates) if (rate.until <= now) verifyRates.delete(host);
+    if (verifications.size >= 256 || verifyRates.size >= 256) quota();
+    const rate = verifyRates.get(url.hostname) || { until: now + 60000, count: 0 };
+    if (++rate.count > 8) quota();
+    verifyRates.set(url.hostname, rate);
+    const proof = { secret, expires: now + proofWindow };
+    proof.pending = Promise.resolve().then(() => {
+      note?.('verification_started');
+      return delivery.verify(row, authorized, note);
+    }).catch(error => {
+      if (!error?.unknown && verifications.get(key) === proof) verifications.delete(key);
+      const reason = error instanceof CallbackError ? error.reason : 'challenge_failed';
+      throw new McpError(-32015, 'CallbackEndpointError', { reason });
+    });
+    verifications.set(key, proof);
+    return proof.pending;
+  }
+
+  function refreshOf(row) {
+    if (Number.isFinite(row.refreshBefore)) return row.refreshBefore;
+    const remaining = Math.max(0, row.expiresAt - Date.now());
+    return row.expiresAt - Math.min(3600000, Math.max(1000, Math.floor(remaining / 5) || 1000));
+  }
+  function ownedSubscription(params, owner) {
+    if (!validFields(params, methodFields(params)) || !ref(params.id, 80)) invalid();
+    const row = subscriptions.get(params.id);
+    if (!row || row.owner.device !== owner.device || row.owner.client !== owner.client || !live(row)) forbidden();
+    return row;
+  }
+  function methodFields(params) {
+    return params.event_id !== undefined ? ['id', 'event_id', 'verification', '_meta']
+      : params.cursor !== undefined ? ['id', 'cursor', '_meta'] : ['id', '_meta'];
+  }
+  function heldView(item) {
+    return { event_id: item.event?.eventId || item.eventId, name: item.event?.name || item.name,
+      task_id: item.event?.data.task_id || item.task_id, thread_id: item.event?.data.thread_id || item.thread_id || '',
+      project: item.project, reason: item.reason, cursor: item.cursor, at: new Date(item.at).toISOString(),
+      attempt: item.attempt || 0, ...(item.httpStatus ? { http_status: item.httpStatus } : {}),
+      ...(item.errorReason ? { error_reason: item.errorReason } : {}),
+      ...(item.settlement ? { delivery: item.settlement.state } : {}),
+      handled: Boolean(item.handledAt), continuation: item.continuation || null,
+      ...(item.verification ? { verification: item.verification } : {}),
+      ...(item.event ? { timestamp: item.event.timestamp, computer_id: item.event.data.computer_id,
+        ...(item.nativeRefs || {}) } : {}),
+      platform_wake: 'not_observable' };
+  }
+  function continuationView(row) {
+    if (row.name === WORK_WAKEUP) return [];
+    let rows = [];
+    try { rows = continuations(); } catch { return []; }
+    return rows.filter(item => fits(row, item, checkedProject(item)))
+      .map(item => ({ source: item.source, task_id: item.task_id, project: item.project,
+      thread_id: item.thread_id || '', waiting_reason: item.waiting_reason || '', next_action: item.next_action,
+      at: Number.isFinite(item.at) ? new Date(item.at).toISOString() : null }));
+  }
+  function retention(method, params, owner) {
+    const row = ownedSubscription(params, owner);
+    if (method === 'events/status') {
+      const last = row.held?.at(-1) || row.overflow?.at(-1);
+      return { id: row.id, expiresAt: new Date(row.expiresAt).toISOString(),
+        refreshBefore: new Date(refreshOf(row)).toISOString(), cursor: String(row.cursorAt || 0),
+        queue: row.queue.length, held: row.held?.length || 0, overflow: row.overflow?.length || 0,
+        accepted: row.accepted?.length || 0,
+        handled: [...(row.held || []), ...(row.overflow || []), ...(row.acceptedEvidence || [])].filter(item => item.handledAt).length,
+        lastFailure: last ? { reason: last.reason, cursor: last.cursor, at: new Date(last.at).toISOString() } : null,
+        retentionExhausted: row.retentionExhausted || null, continuations: continuationView(row), capabilities };
+    }
+    if (method === 'events/pull') {
+      if (params.cursor != null && (typeof params.cursor !== 'string' || !/^[0-9]{1,15}$/.test(params.cursor))) invalid();
+      const after = params.cursor == null ? 0 : Number(params.cursor);
+      const events = [...(row.held || []), ...(row.overflow || [])].filter(item => Number(item.cursor) > after).map(heldView);
+      return { id: row.id, cursor: String(row.cursorAt || 0), events, continuations: continuationView(row),
+        truncated: Boolean(row.retentionExhausted) };
+    }
+    if (!ref(params.event_id, 80)) invalid();
+    const item = [...row.queue, ...(row.held || []), ...(row.acceptedEvidence || [])]
+      .find(entry => entry.event?.eventId === params.event_id);
+    if (!item) throw new McpError(-32602, 'Original event verification evidence is not retained');
+    const proof = params.verification;
+    if (!validFields(proof, ['name', 'timestamp', 'computer_id', 'project', 'task_id', 'thread_id',
+      'native_message_id', 'native_turn_id', 'evidence']) || !ref(proof.evidence, 512)) invalid();
+    const expected = { name: item.event.name, timestamp: item.event.timestamp,
+      computer_id: item.event.data.computer_id, project: item.project, task_id: item.event.data.task_id,
+      thread_id: item.event.data.thread_id, native_message_id: item.nativeRefs?.native_message_id,
+      native_turn_id: item.nativeRefs?.native_turn_id };
+    if (Object.entries(expected).some(([key, value]) => proof[key] !== value)) forbidden();
+    if (item.handledAt && item.verification?.evidence !== proof.evidence)
+      throw new McpError(-32602, 'Event already has a different handling receipt');
+    if (!item.handledAt) {
+      item.handledAt = Date.now();
+      item.verification = { ...expected, evidence: proof.evidence };
+      try { persist(); }
+      catch {
+        delete item.handledAt;
+        delete item.verification;
+        throw new McpError(-32603, 'Event subscription storage unavailable');
+      }
+    }
+    return { id: row.id, event_id: params.event_id, handled: true, handledAt: new Date(item.handledAt).toISOString(),
+      verification: item.verification, platform_wake: 'not_observable',
+      delivery: row.accepted?.includes(params.event_id) ? 'accepted' : item.settlement?.state || 'pending_or_unconfirmed',
+      run_now: false };
+  }
+
+  async function handle(method, params = {}, access, authorized, note) {
+    if (!access || !hasRead(access.scope) || !authorized()) forbidden();
+    if (method === 'events/list') {
+      if (!validFields(params, ['cursor', '_meta']) || params.cursor != null) invalid();
+      return { events: definitions };
+    }
+    if (method === 'events/status' || method === 'events/pull' || method === 'events/ack')
+      return retention(method, params, { device: access.device.id, client: access.client });
+    const subscribing = method === 'events/subscribe';
+    if (!validFields(params, subscribing ? ['name', 'arguments', 'delivery', 'cursor', 'ttlMs', '_meta']
+      : ['name', 'arguments', 'delivery', '_meta'])) invalid();
+    if (typeof params.name !== 'string') invalid();
+    if (params.name !== WORK_WAKEUP && !Object.hasOwn(events, params.name))
+      throw new McpError(-32023, 'Unknown event', { kind: 'event' });
+    const filters = filtersFor(params.arguments, params.name);
+    if (filters.target !== targetId()) forbidden();
+    const owner = { device: access.device.id, client: access.client };
+    if (!allowed(owner)) forbidden();
+    if (!validFields(params.delivery, subscribing ? ['mode', 'url', 'secret'] : ['mode', 'url'])) invalid();
+    if (params.delivery.mode !== 'webhook') throw new McpError(-32026, 'Unsupported delivery mode');
+    const url = callbackUrl(params.delivery.url);
+    if (!url) invalid();
+    let project;
+    if (filters.project_path) {
+      try { project = projectScope(filters.project_path); }
+      catch { if (subscribing) forbidden(); }
+    }
+    const canonical = project ? { ...filters, project_path: project } : filters;
+    const keyFor = value => 'sub_' + hash([owner, url.href, params.name, value]);
+    const canonicalId = keyFor(canonical);
+    const requestedId = keyFor(filters);
+    const existing = project && [...subscriptions.values()].find(row => row.owner.device === owner.device
+      && row.owner.client === owner.client && row.url === url.href && row.name === params.name
+      && row.filters.target === filters.target && row.filters.app === filters.app && row.filters.task_id === filters.task_id
+      && checkedProject(row) === project);
+    const id = existing?.id || (!subscribing && subscriptions.has(requestedId) ? requestedId : canonicalId);
+    if (!subscribing) {
+      if (requests.has(id)) requests.get(id).cancelled = true;
+      if (remove(id)) persist();
+      schedule();
+      return {};
+    }
+    if (!webhookSecret(params.delivery.secret)
+        || params.cursor != null || params.ttlMs != null && (!Number.isSafeInteger(params.ttlMs) || params.ttlMs <= 0)) invalid();
+    const taskAllowed = () => !filters.task_id || taskScopes(owner.device, filters.task_id)
+      .some(task => {
+        const scope = checkedProject(task);
+        return scope && (!project || scope === project) && (!filters.app || task.app === filters.app);
+      });
+    if (!taskAllowed()) forbidden();
+    prune();
+    if (requests.size >= 16 || !subscriptions.has(id) && (subscriptions.size >= 128 ||
+        [...subscriptions.values()].filter(row => row.owner.device === owner.device && row.owner.client === owner.client).length >= 16)) quota();
+    const operation = requests.get(id) || { count: 0, cancelled: false };
+    operation.count++;
+    requests.set(id, operation);
+    const stillAllowed = () => !closed && !operation.cancelled && authorized() && allowed(owner) && taskAllowed();
+    const requested = { id, owner, url: url.href, filters: canonical, project, projectScope: project,
+      name: params.name, secret: params.delivery.secret };
+    try {
+      try { await verify(requested, url, stillAllowed, note); }
+      catch (error) {
+        if (error instanceof McpError && error.code === -32015) note?.('verification_failed');
+        throw error;
+      }
+      note?.('verification_passed');
+      if (!stillAllowed()) {
+        note?.('authorization_lost');
+        forbidden();
+      }
+      const previous = subscriptions.get(id);
+      const row = previous || { ...requested, queue: [], seen: [] };
+      const rollback = previous && { ...previous };
+      if (project) {
+        row.project = project;
+        row.projectScope = project;
+      }
+      if (row.secret !== requested.secret) {
+        row.oldSecret = row.secret;
+        row.rotateUntil = Date.now() + proofWindow;
+        row.secret = requested.secret;
+      }
+      const ttl = Math.min(ttlMax, params.ttlMs ?? 86400000);
+      row.expiresAt = Date.now() + ttl;
+      row.refreshBefore = row.expiresAt - Math.min(3600000, Math.max(1000, Math.floor(ttl / 5)));
+      subscriptions.set(id, row);
+      try { persist(); }
+      catch {
+        note?.('persistence_failed');
+        if (!rollback) subscriptions.delete(id);
+        else {
+          delete row.oldSecret;
+          delete row.rotateUntil;
+          Object.assign(row, rollback);
+        }
+        throw new McpError(-32603, 'Event subscription storage unavailable');
+      }
+      note?.('persisted');
+      void recoverDurableEvents();
+      schedule();
+      // Webhooks have no replay cursor. The retention cursor belongs to events/status and events/pull.
+      return { id, refreshBefore: new Date(row.refreshBefore).toISOString(), cursor: null, truncated: false, capabilities };
+    } finally {
+      if (--operation.count === 0) requests.delete(id);
+    }
+  }
+  return { handle, manualWakeup, close() {
+    closed = true;
+    clearTimeout(timer);
+    unsubscribeSource();
+    for (const controller of active.values()) controller.abort();
+  } };
+}
