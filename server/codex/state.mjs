@@ -99,6 +99,7 @@ export class CodexState extends EventEmitter {
     this.reading = new Map();
     this.queueReads = new Map();
     this.queueRevisions = new Map();
+    this.queueContinuations = new Map();
     this.goals = new Map();
     this.retrySettings = new Map();
     this.retryAttempts = new Map();
@@ -118,6 +119,7 @@ export class CodexState extends EventEmitter {
       this.requests.clear();
       this.goals.clear();
       this.queues.clear();
+      this.queueContinuations.clear();
       this.childChats.clear();
       this.manualCompactions.clear();
       this.retryAttempts.clear();
@@ -311,6 +313,7 @@ export class CodexState extends EventEmitter {
     }
   }
   threadClosed(id) {
+    this.queueContinuations.delete(id);
     this.submissions.delete(id);
     this.childChats.delete(id);
     this.writers.delete(id);
@@ -901,47 +904,95 @@ export class CodexState extends EventEmitter {
     await this.client.replyToRequest(request, result);
   }
 
+  async interruptTurn(id, turn) {
+    const phone = this.phoneTools.get(id);
+    if (phone) {
+      phone.cancelledTurn = turn.id;
+      this.abortPhoneCalls(id, new Error('用户停止了手机操作，请先核对手机状态。'), turn.id);
+    }
+    try {
+      await this.client.request('turn/interrupt', { threadId: id, turnId: turn.id });
+    } catch (error) {
+      if (error.message.toLowerCase() !== 'no active turn to interrupt') throw error;
+      const current = await this.refresh(id, { reconcile: true });
+      if (current.turns.some(row => row.id === turn.id && row.status === 'inProgress')) throw error;
+    }
+  }
+
   async stop(id, expectedTurnId) {
     const turn = busyTurn(this.threads.get(id));
+    if (expectedTurnId !== undefined && turn && turn.id !== expectedTurnId) throw new Error('原生已不在该任务轮次');
+    this.queueContinuations.delete(id);
     if (!turn) return;
-    if (expectedTurnId !== undefined && turn.id !== expectedTurnId) throw new Error('原生已不在该任务轮次');
     if (!this.hasWriter(id) || this.releasing.has(id)) {
       await this.refresh(id);
       return;
     }
-    return this.withWriter(id, async thread => {
-      if (busyTurn(thread)?.id !== turn.id) return;
-      const phone = this.phoneTools.get(id);
-      if (phone) {
-        phone.cancelledTurn = turn.id;
-        this.abortPhoneCalls(id, new Error('用户停止了手机操作，请先核对手机状态。'), turn.id);
-      }
-      try {
-        await this.client.request('turn/interrupt', { threadId: id, turnId: turn.id });
-      } catch (error) {
-        if (error.message.toLowerCase() !== 'no active turn to interrupt') throw error;
-        const current = await this.refresh(id, { reconcile: true });
-        if (current.turns.some(row => row.id === turn.id && row.status === 'inProgress')) throw error;
-      }
+    return this.withWriter(id, thread => {
+      if (busyTurn(thread)?.id === turn.id) return this.interruptTurn(id, turn);
     });
+  }
+
+  cancelTurn(id, expectedTurnId) {
+    const existing = this.queueContinuations.get(id);
+    if (existing && existing.turnId === expectedTurnId) return existing.promise;
+    const thread = this.threads.get(id), turn = busyTurn(thread);
+    if (!turn || turn.id !== expectedTurnId || !this.client.ready || !this.hasWriter(id) || this.releasing.has(id) || thread.disconnected)
+      throw new Error('原生已不在该任务轮次');
+    const generation = this.client.generation, cwd = thread.cwd, release = this.#retainWriter(id);
+    const cancellation = { turnId: turn.id };
+    this.queueContinuations.set(id, cancellation);
+    const current = () => {
+      const latest = thread.turns.at(-1);
+      return this.queueContinuations.get(id) === cancellation && this.client.ready
+        && this.client.generation === generation && this.hasWriter(id) && this.threads.get(id) === thread
+        && samePath(thread.cwd, cwd) && latest?.id === turn.id && latest.status === 'interrupted'
+        && latest.completedAt > 0 && !busyTurn(thread);
+    };
+    cancellation.promise = (async () => {
+      await this.interruptAndWait(id, turn, async () => {
+        await this.interruptTurn(id, turn);
+        if (this.client.ready && this.client.generation === generation && busyTurn(thread)?.id === turn.id)
+          await this.refresh(id, { reconcile: true });
+      });
+      if (!current()) return;
+      try {
+        // The native interrupt leaves the rest of the queue paused. Start its
+        // current head by native ID only after the exact interruption settles.
+        const [head] = await this.readNativeQueue(id);
+        if (head && current())
+          await this.client.request('thread/queue/start', { threadId: id, queuedSubmissionId: head.id });
+      } catch (error) {
+        this.changed(id, new Error('Codex 本轮已停止，继续队列失败：' + error.message, { cause: error }));
+      }
+    })().finally(() => {
+      if (this.queueContinuations.get(id) === cancellation) this.queueContinuations.delete(id);
+      release();
+    });
+    return cancellation.promise;
+  }
+
+  async interruptAndWait(id, turn, interrupt) {
+    let stop, timer;
+    const ended = new Promise((resolve, reject) => {
+      stop = this.subscribe(id, error => {
+        if (error) reject(error);
+        else if (this.threads.get(id)?.turns.some(row => row.id === turn.id && row.status !== 'inProgress')) resolve();
+      });
+      timer = setTimeout(() => reject(new Error('Codex 尚未确认原轮次停止，请先核对队列')), 15000);
+    });
+    try { await Promise.all([interrupt(), ended]); }
+    finally { clearTimeout(timer); stop(); }
   }
 
   async startQueued(id, queueId) {
     const thread = await this.load(id), turn = busyTurn(thread);
     const queued = this.queues.get(id)?.find(row => row.id === queueId);
     if (!queued) throw new Error('排队消息已不存在');
+    // An explicit queue selection supersedes a pending automatic continuation.
+    this.queueContinuations.delete(id);
     if (turn) {
-      let stop, timer;
-      const ended = new Promise((resolve, reject) => {
-        stop = this.subscribe(id, error => {
-          if (error) reject(error);
-          else if (turn.status !== 'inProgress') resolve();
-        });
-        timer = setTimeout(() => reject(new Error('Codex 尚未确认原轮次停止，请先核对队列')), 15000);
-      });
-      try {
-        await Promise.all([this.client.request('turn/interrupt', { threadId: id, turnId: turn.id }), ended]);
-      } finally { clearTimeout(timer); stop(); }
+      await this.interruptAndWait(id, turn, () => this.client.request('turn/interrupt', { threadId: id, turnId: turn.id }));
       await this.readQueue(id);
       if (!this.queues.get(id)?.some(row => row.id === queueId)) {
         if (queued.clientUserMessageId && thread.turns.some(turn => turn.items.some(item => item.type === 'userMessage' && item.clientId === queued.clientUserMessageId))) return;
@@ -1187,6 +1238,7 @@ export class CodexState extends EventEmitter {
   }
 
   forget(id) {
+    this.queueContinuations.delete(id);
     this.losePhoneTools(id, new Error('Codex 手机会话已归档'));
     this.manualCompactions.delete(id);
     this.childChats.delete(id);

@@ -260,7 +260,13 @@ export class Context {
     }
     if (!await b.has(card)) {
       const groups = await b.read("[...document.querySelectorAll('[data-ov=group][aria-expanded=false]')].map(e=>e.dataset.id)");
-      for (const group of groups) { await b.click(`[data-ov="group"]${by('data-id', group)}`); if (await b.has(card)) break; }
+      for (const group of groups) {
+        const toggle = `[data-ov="group"]${by('data-id', group)}`;
+        // Wait for this group to commit independently of other Overview animations.
+        await b.click(toggle, { settle: false });
+        await b.wait(`document.querySelector(${attr(toggle)})?.getAttribute('aria-expanded')==='true'`, '会话分组展开');
+        if (await b.has(card)) break;
+      }
     }
     await b.wait(`!!document.querySelector(${attr(card)})`, '会话卡片');
     return card;

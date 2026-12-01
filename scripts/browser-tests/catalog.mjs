@@ -16,9 +16,10 @@ import fusionDetails from './blocks/fusion-details.mjs';
 import client from './blocks/client.mjs';
 import stress from './blocks/stress.mjs';
 import execution from './blocks/execution.mjs';
+import executionNativeFifo from './blocks/execution-native-fifo.mjs';
 
 export const apps = ['codex', 'cursor', 'devin', 'opencode'];
-export const blocks = { connection, overview: [...overview, ...overviewExternal, ...overviewAttention], sessions, composer, execution, conversation: [...conversation, generatedImages],
+export const blocks = { connection, overview: [...overview, ...overviewExternal, ...overviewAttention], sessions, composer, execution: [...execution, ...executionNativeFifo], conversation: [...conversation, generatedImages],
   models, questions, files, terminal, fusion: [...fusion, ...fusionDetails], client, stress };
 const extraCaseIds = new Set();
 for (const [block, cases] of Object.entries(extraBlocks)) {

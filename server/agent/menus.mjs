@@ -18,10 +18,14 @@ export const methods = {
     return true;
   },
   async ensureSettings(editorCdp = this.editorCdp) {
-    const waitOpen = () => editorCdp.evaluate(helpersCall("waitSettings('open')"));
-    if (await editorCdp.evaluate(helpersCall('settingsOpen()'))) return;
+    const shell = typeof this.desktopSettingsOwned === 'function';
+    const waitOpen = () => editorCdp.evaluate(helpersCall(`waitSettings('open', '', ${shell ? 5000 : 1200}, ${shell})`));
+    if (await editorCdp.evaluate(helpersCall(`settingsOpen(${shell})`))) return;
     // Click the gear directly. A coordinate click on the 24px footer button often misses.
-    if (await editorCdp.evaluate(helpersCall('clickSettingsButton()')) && await waitOpen()) return;
+    if (await editorCdp.evaluate(helpersCall(`clickSettingsButton(${shell})`))) {
+      if (await waitOpen()) return;
+      if (shell) throw new Error('Devin 原生设置页面尚未就绪');
+    }
     // Cursor and Devin both bind Settings to Ctrl+Comma.
     const comma = { key: ',', code: 'Comma', windowsVirtualKeyCode: 188, modifiers: 2 };
     await editorCdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...comma });
@@ -29,8 +33,8 @@ export const methods = {
     if (await waitOpen()) return;
     throw new Error('设置没有打开');
   },
-  async closeSettings(editorCdp = this.editorCdp) {
-    const how = await editorCdp.evaluate(helpersCall('clickCloseSettings()'));
+  async closeSettings(editorCdp = this.editorCdp, devinThread = '') {
+    const how = await editorCdp.evaluate(helpersCall(`clickCloseSettings(${JSON.stringify(devinThread)})`));
     if (how === 'tab') await this.key('Ctrl+w', { cdp: editorCdp });
   },
   async showSettings(requestId = 0, section = '') {
@@ -38,9 +42,15 @@ export const methods = {
   },
   async closeDesktopSettings() {
     const owned = this.desktopSettingsOwned;
-    this.desktopSettingsOwned = undefined;
-    this.desktopSettingsSection = '';
-    if (owned && this.editorCdp) await this.closeSettings();
+    try {
+      if (typeof owned === 'function') await owned();
+      else if (owned && this.editorCdp) await this.closeSettings();
+    } finally {
+      if (this.desktopSettingsOwned === owned) {
+        this.desktopSettingsOwned = undefined;
+        this.desktopSettingsSection = '';
+      }
+    }
   },
   async toggleSetting(label, value) {
     await this.ensureSettings();
@@ -134,13 +144,14 @@ export const methods = {
       return runAdapterMethod(this, 'readModelMenu', kind, requestId);
     if (this.app === 'codex' && kind === 'permission' && await runAdapterMethod(this, 'readPermissionMenu', requestId)) return;
     const sel = this.sel;
+    const fastCall = helpersCall(`fastInfo(${JSON.stringify(this.app === 'devin' ? this.threadId || '' : '')})`);
     if (kind === 'effort') {
       let items = await this.cdp.evaluate(helpersCall('effortItems(true)'));
-      let fast = await this.cdp.evaluate(helpersCall('fastInfo()'));
+      let fast = await this.cdp.evaluate(fastCall);
       if (!items.length) {
         await this.pressControl('model');
         await this.waitFor('menuOpen()');
-        fast = await this.cdp.evaluate(helpersCall('fastInfo()'));
+        fast = await this.cdp.evaluate(fastCall);
         const pos = await this.cdp.evaluate(helpersCall('effortTrigger()'));
         if (pos) {
           await this.tapCss(pos.x, pos.y);
@@ -158,7 +169,7 @@ export const methods = {
       // Devin can read the picker options without opening the menu.
       const [items, fast, fusion] = await Promise.all([
         this.cdp.evaluate(helpersCall('modelItemsFast()')),
-        this.cdp.evaluate(helpersCall('fastInfo()')),
+        this.cdp.evaluate(fastCall),
         this.cdp.evaluate(helpersCall('fusionConfig(true)')),
       ]);
       if (items?.length) {
@@ -173,7 +184,7 @@ export const methods = {
     let fast = null;
     for (let i = 0; i < 12 && !items.length; i++) {
       await new Promise(r => setTimeout(r, 150));
-      if (kind === 'model') fast ||= await this.cdp.evaluate(helpersCall('fastInfo()'));
+      if (kind === 'model') fast ||= await this.cdp.evaluate(fastCall);
       items = await this.cdp.evaluate(helpersCall(`menuItems(${JSON.stringify(kind)})`));
       if (kind === 'model' && !items.length) {
         await this.openModelList();
@@ -244,12 +255,13 @@ export const methods = {
     await this.showParams(model, label);
     this.refreshSoon(300);
   },
-  async syncFast(on) {
-    const result = await this.cdp.evaluate(`(async () => {
+  async syncFast(on, binding) {
+    const cdp = binding?.cdp || this.cdp;
+    const result = await cdp.evaluate(`(async () => {
       const h = ${PAGE_SRC};
       const deadline = performance.now() + 1200;
       do {
-        const fast = h.fastInfo();
+        const fast = h.fastInfo(${JSON.stringify(binding?.threadId || '')});
         if (fast?.on === ${on}) {
           const fusion = h.fusionConfig(true);
           return { fast, fusion, ...(${this.app === 'devin'} && !fusion ? { effort: { items: h.effortItems(true), pricing: h.devinPricing() } } : {}) };
@@ -258,6 +270,7 @@ export const methods = {
       } while (performance.now() < deadline);
       return null;
     })()`);
+    binding?.assertCurrent(this);
     if (!result) throw new Error('Fast 模式未同步到电脑，请重试');
     const { effort, ...state } = result;
     if (state.fusion) this.fusion = state.fusion;
@@ -276,7 +289,10 @@ export const methods = {
     }
     if (kind === 'fast') {
       const on = label === 'on';
-      if (!await this.cdp.evaluate(helpersCall(`pickFast(${on})`))) {
+      const binding = this.app === 'devin' ? ConversationRef.capture(this) : null;
+      const picked = await this.cdp.evaluate(helpersCall(`pickFast(${on}, ${JSON.stringify(binding?.threadId || '')})`));
+      binding?.assertCurrent(this);
+      if (!picked) {
         let pos = await this.cdp.evaluate(helpersCall('fastTarget()'));
         if (!pos) {
           await this.pressControl('model');
@@ -286,8 +302,9 @@ export const methods = {
         const current = await this.cdp.evaluate(helpersCall('fastInfo()'));
         if (current.on !== on) await this.cdp.evaluate(helpersCall('clickCursorFast()'));
       }
-      try { await this.syncFast(on); }
-      finally { await this.closeMenus(); }
+      try { await this.syncFast(on, binding); }
+      finally { if (!binding || binding.isCurrent(this)) await this.closeMenus(); }
+      binding?.assertCurrent(this);
       this.emit({ t: 'status', ok: true, msg: '设置已更新' });
       return;
     }

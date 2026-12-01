@@ -1469,6 +1469,7 @@ function conversationTurns() {
   const rows = [...(SC.key ? SC.items.values() : lastChat?.items || [])].filter(it => it.k === 'human');
   return currentApp === 'codex' ? rows : rows.sort((a, b) => (a.order ?? acpNum(a.i)) - (b.order ?? acpNum(b.i)));
 }
+const turnHighlightTimers = new WeakMap();
 function jumpToTurn(id) {
   stopChatMotion(() => {
     const target = itemsEl.querySelector(`[data-i="${CSS.escape(String(id))}"]`);
@@ -1491,8 +1492,12 @@ function jumpToTurn(id) {
   if (!el) { setScrollMode('freeScroll'); return; }
   historyArmed = false;
   turnNavCursor = { id, sel: viewSel, thread: lastChat.thread };
+  clearTimeout(turnHighlightTimers.get(el));
   el.classList.add('turnHighlight');
-  setTimeout(() => el.classList.remove('turnHighlight'), 1800);
+  turnHighlightTimers.set(el, setTimeout(() => {
+    el.classList.remove('turnHighlight');
+    turnHighlightTimers.delete(el);
+  }, 1800));
   updateToBottom();
   showTurnNav();
 }

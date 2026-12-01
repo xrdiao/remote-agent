@@ -219,6 +219,8 @@ export class Session extends AgentContext {
           || first?.binding.key !== msg.sel || !first.successor?.isCurrent(this)) throw new Error('会话已切换，操作未执行');
       msg = { ...msg, sel: origin.key };
     }
+    if (msg.t === 'stop' && msg.codexTurnId !== undefined && !origin.codexBackend)
+      throw new Error('当前会话不再由 Codex 后台控制');
     if (origin.codexBackend && ['send', 'pickMenu', 'queue', 'codexRequest', 'codexPlan', 'codexPick', 'stop'].includes(msg.t))
       msg = await this.followCodexOwner(msg, origin);
     const binding = ConversationRef.capture(this);

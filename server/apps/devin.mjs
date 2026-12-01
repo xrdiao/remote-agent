@@ -182,7 +182,41 @@ export const adapter = {
   changeAction: changeDesktopFiles,
   terminalProject: terminalProjectFromRoots,
   usageContext: desktopUsageContext,
-  showSettings: showDesktopSettings,
+  async showSettings(requestId, section) {
+    if (IS_WIN || this.desktopSettingsOwned !== undefined) return showDesktopSettings.call(this, requestId, section);
+    const binding = ConversationRef.capture(this), { editorCdp, threadId } = binding;
+    const thread = JSON.stringify(threadId);
+    const editor = threadId && await editorCdp.evaluate(`(() => {
+      const h = ${PAGE_SRC}, id = ${thread};
+      const shell = document.querySelector('.desktop-shell-root');
+      const actions = h.nativeSessionInfo('devin', id, 'devinActions');
+      return h.activeThread() === id && h.devinSurface() === 'editor' && (!shell || getComputedStyle(shell).visibility === 'hidden')
+        && actions?.runtime === 'legacy-acp' && actions.provider === 'devin-cli';
+    })()`);
+    binding.assertCurrent(this);
+    const close = editor ? async () => {
+      binding.assertCurrent(this);
+      await this.closeSettings(editorCdp, threadId);
+      const restored = await pollUntil(() => {
+        binding.assertCurrent(this);
+        return editorCdp.evaluate(`(() => {
+          const h = ${PAGE_SRC};
+          return !h.settingsOpen(true) && h.activeThread() === ${thread};
+        })()`);
+      }, { timeout: 4000 });
+      binding.assertCurrent(this);
+      if (!restored) throw new Error('Devin 设置关闭后未回到原会话');
+    } : undefined;
+    try {
+      return await showDesktopSettings.call(this, requestId, section, close);
+    } catch (error) {
+      if (close && this.desktopSettingsOwned === close && binding.isCurrent(this)) {
+        try { await this.closeDesktopSettings(); }
+        catch (restore) { throw new Error(`${error.message}；${restore.message}`, { cause: error }); }
+      }
+      throw error;
+    }
+  },
 
   async listChanges() {
     const s = await this.withFiles(async s => s);
@@ -236,15 +270,20 @@ export const adapter = {
         } else if (q) {
           await this.assertSelectedThread();
           binding.assertCurrent(this);
+          if (q.startsWith('file:')) await this.checkDevinFileReferenceScope(binding);
           await cdp.send('Input.insertText', { text: q });
         }
+        if (prefix === '@file:') await this.checkDevinFileReferenceScope(binding);
         const rows = await this.mentionSettle(seq, binding);
         await this.assertSelectedThread();
         binding.assertCurrent(this);
         return { rows, prefix };
       });
     }).catch(e => {
-      if (binding.isCurrent(this) && this.mentionSeq === seq) this.emit({ t: 'status', ok: false, msg: e.message, sel: binding.key });
+      if (binding.isCurrent(this) && this.mentionSeq === seq) {
+        this.emit({ t: 'status', ok: false, msg: e.message, sel: binding.key });
+        return { rows: [], prefix: '' };
+      }
       return null;
     });
     if (out && binding.isCurrent(this) && this.mentionSeq === seq) {
@@ -290,7 +329,7 @@ export const adapter = {
     const id = target.thread || '', action = queued || now || when === 'queue' ? 'queue' : 'submitPrompt';
     if (!id && action === 'submitPrompt') return this.submitPromptKey('Enter', queued);
     return this.submitPromptKey(null, queued, () => target.cdp.evaluate(helpersCall(
-      `nativeSessionAction('devin', ${JSON.stringify(id)}, ${JSON.stringify(action)}, ${JSON.stringify({ now: !!now, imageCount: target.imageCount })})`,
+      `nativeSessionAction('devin', ${JSON.stringify(id)}, ${JSON.stringify(action)}, ${JSON.stringify({ now: !!now, when, imageCount: target.imageCount })})`,
     )), { ...target, text }, {
       readEvidence: (cdp, target, timeout) => cdp.evaluate(helpersCall(
         `nativeSessionInfo('devin', ${JSON.stringify(target.thread)}, 'receipt')`,
@@ -1023,6 +1062,13 @@ async envPick(label) {
 
 
 // ---- Devin "@" mentions: drive Devin's own typeahead so the result is a real chip ----
+async checkDevinFileReferenceScope(binding) {
+  const id = JSON.stringify(binding.threadId);
+  const matches = await binding.cdp.evaluate(helpersCall(`nativeSessionInfo('devin', ${id}, 'fileReferenceScope')`));
+  binding.assertCurrent(this);
+  if (!matches) throw new Error('当前 Devin IDE 的文件搜索范围与会话项目不一致，请先在该项目的 IDE 窗口打开会话');
+},
+
 // Waits until the listbox stops changing (it loads asynchronously) and returns its rows.
 async mentionSettle(seq, binding) {
   const cdp = binding?.cdp || this.cdp;
@@ -1060,13 +1106,14 @@ withMentionLock,
 // Type "@q" and click the option with this label (and folder) so Devin turns it into a chip. False = not found.
 async insertMention(m) {
   return this.withMentionLock(null, async () => {
+    const file = m.q?.startsWith('file:');
+    if (file) await this.checkDevinFileReferenceScope(ConversationRef.capture(this));
     const before = await this.cdp.evaluate(helpersCall('composerState()'));
     await this.cdp.send('Input.insertText', { text: '@' });
     await new Promise(r => setTimeout(r, 450));
     if (m.q) await this.cdp.send('Input.insertText', { text: m.q });
     const rows = await this.mentionSettle();
     const exact = rows.filter(r => r.label === m.label && r.sub === (m.sub || ''));
-    const file = m.q?.startsWith('file:');
     const hit = file ? (exact.length === 1 ? exact[0] : null) : exact[0] || rows.find(r => r.label === m.label);
     if (!hit) {
       await this.mentionUndo(1 + (m.q || '').length, before);

@@ -2,15 +2,24 @@
     const b = e.getBoundingClientRect();
     return b.width > 2 && b.height > 2 && b.bottom > 0 && b.right > 0 && b.top < innerHeight && b.left < innerWidth;
   };
-  // The gear's label flips to "Close Settings". Devin opens a settings editor tab instead.
-  const settingsOpen = () => {
+  const devinShellSettings = () => {
+    const shell = doc.querySelector('.desktop-shell-root');
+    if (!shell || !onScreen(shell) || getComputedStyle(shell).visibility === 'hidden') return null;
+    const mount = shell.querySelector('.windsurf-devin-app-mount');
+    const route = mount?.querySelector('a[aria-current="page"][href$="/settings/local"]');
+    return route && mount.querySelector('section[aria-label="general"] > div > h2') ? mount : null;
+  };
+  const devinShellSections = root => [...root.querySelectorAll('section[aria-label]')]
+    .map(group => ({ group, heading: group.querySelector(':scope > div > h2') })).filter(row => row.heading && vis(row.heading));
+  const settingsOpen = (shell = false) => {
+    if (shell && devinShellSettings()) return true;
     if ([...doc.querySelectorAll('.cursor-settings-pane-outer-wrapper')].some(vis)) return true;
     if ([...doc.querySelectorAll('button, a, [role=button]')].some(e => onScreen(e) && e.getAttribute('aria-label') === 'Close Settings')) return true;
     if ([...doc.querySelectorAll('input')].some(e => onScreen(e) && /search settings/i.test(e.getAttribute('aria-label') || ''))) return true;
     return [...doc.querySelectorAll('.tab.active')].some(tab => onScreen(tab) && /settings/i.test(tab.getAttribute('aria-label') || tab.innerText || ''));
   };
-  const clickSettingsButton = () => {
-    if (IS_WIN && devinSurface()) {
+  const clickSettingsButton = (shell = false) => {
+    if (shell || IS_WIN && devinSurface()) {
       const api = codexFiberProps(document.querySelector('#chat'), Infinity).find(props => props.vscodeAPI?.executeCommand)?.vscodeAPI;
       return api ? api.executeCommand('workbench.action.openWindsurfSettings').then(() => true) : false;
     }
@@ -20,7 +29,14 @@
     b.click();
     return true;
   };
-  const clickCloseSettings = () => {
+  const clickCloseSettings = (devinThread = '') => {
+    if (devinThread && devinShellSettings()) {
+      if (devinLegacyState().focusedSessionId !== devinNativeId(devinThread))
+        throw new Error('Devin 设置已不属于原会话');
+      const api = codexFiberProps(doc.querySelector('#chat'), Infinity).find(props => props.vscodeAPI?.executeCommand)?.vscodeAPI;
+      if (!api) throw new Error('Devin 原生设置无法返回编辑器');
+      return api.executeCommand('devin.agentWindow.switchToEditorMode').then(() => 'button');
+    }
     const b = [...doc.querySelectorAll('button, a, [role=button]')].find(e => onScreen(e) && e.getAttribute('aria-label') === 'Close Settings');
     if (b) { b.click(); return 'button'; }
     const tab = [...doc.querySelectorAll('.tab.active')].find(e => onScreen(e) && /settings/i.test(e.getAttribute('aria-label') || ''));
@@ -86,13 +102,20 @@
   };
   const desktopSettingsData = (section = '', app = '') => {
     const cursor = app === 'devin' ? null : settingsPanel();
-    const root = cursor || devinSettingsRoot();
+    const shell = app === 'devin' ? devinShellSettings() : null;
+    const root = cursor || shell || devinSettingsRoot();
     if (!root) return { sections: [], nav: [], current: '', choices: [] };
     const mark = el => { el.dataset.remoteSetting ||= crypto.randomUUID(); return el.dataset.remoteSetting; };
-    const nav = cursor ? [...root.querySelectorAll('.cursor-settings-sidebar-nav-cell')].map(e => e.textContent.trim()).filter(name => name !== 'VS Code Settings') : devinSettingsNav();
+    const shellRows = shell && devinShellSections(shell);
+    const nav = cursor ? [...root.querySelectorAll('.cursor-settings-sidebar-nav-cell')].map(e => e.textContent.trim()).filter(name => name !== 'VS Code Settings')
+      : shellRows ? shellRows.map(row => row.heading.textContent.trim()) : devinSettingsNav();
     const heading = root.querySelector('h1');
-    const current = cursor ? heading?.textContent.trim() || section || nav[0] : section || nav[0];
-    const groups = cursor ? [...root.querySelectorAll('.ui-section')] : [...root.querySelectorAll('section')].filter(e => e.querySelector('h2')?.textContent.trim() === current);
+    const visible = shellRows?.filter(row => onScreen(row.heading));
+    const selected = section ? visible?.find(row => row.heading.textContent.trim() === section) : visible?.[0];
+    const current = cursor ? heading?.textContent.trim() || section || nav[0]
+      : shellRows ? selected?.heading.textContent.trim() || '' : section || nav[0];
+    const groups = cursor ? [...root.querySelectorAll('.ui-section')]
+      : shellRows ? selected ? [selected.group] : [] : [...root.querySelectorAll('section')].filter(e => e.querySelector('h2')?.textContent.trim() === current);
     const selector = '[role=switch], [role=combobox], button, [role=button], input:not([type=hidden]):not([type=password]), textarea, select';
     const sections = groups.map(group => {
       const items = [];
@@ -117,10 +140,17 @@
       const summary = group.cloneNode(true); summary.querySelectorAll(selector).forEach(e => e.remove());
       return { title: group.querySelector('h2,h3')?.textContent.trim() || current, items, summary: items.length ? '' : summary.textContent.trim().slice(0,2000) };
     });
-    const choices = [...doc.querySelectorAll('[role=option],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]')].filter(el => onScreen(el) && !el.closest('[role=menubar]')).map(el => ({ id:mark(el),label:(el.textContent||el.getAttribute('aria-label')||'').trim(),on:el.getAttribute('aria-selected')==='true'||el.getAttribute('aria-checked')==='true' })).filter(c=>c.label);
+    const choices = [...(shell || doc).querySelectorAll('[role=option],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]')].filter(el => onScreen(el) && !el.closest('[role=menubar]')).map(el => ({ id:mark(el),label:(el.textContent||el.getAttribute('aria-label')||'').trim(),on:el.getAttribute('aria-selected')==='true'||el.getAttribute('aria-checked')==='true' })).filter(c=>c.label);
     return { sections, nav, current, choices };
   };
   const desktopSettingsNav = (section, app = '') => {
+    const shell = app === 'devin' ? devinShellSettings() : null;
+    if (shell) {
+      const row = devinShellSections(shell).find(({ heading }) => heading.textContent.trim() === section);
+      if (!row) return false;
+      row.group.scrollIntoView({ block: 'start', behavior: 'instant' });
+      return true;
+    }
     const root = app === 'devin' ? devinSettingsRoot() : settingsPanel();
     if (IS_WIN && app === 'devin') {
       const group = [...(root?.querySelectorAll('section') || [])].find(e => e.querySelector('h2')?.textContent.trim() === section);
@@ -169,10 +199,10 @@
     field.dispatchEvent(new win.Event('input', { bubbles: true }));
     field.dispatchEvent(new win.Event('change', { bubbles: true }));
   };
-  const waitSettings = (kind, before = '', timeout = 1200) => new Promise(resolve => {
+  const waitSettings = (kind, before = '', timeout = 1200, shell = false) => new Promise(resolve => {
     const started = Date.now();
     const read = () => {
-      const data = kind === 'open' ? settingsOpen() : kind === 'cursor' ? readSettings() : kind === 'devin' ? devinSettingsCards() : codexSettingsData();
+      const data = kind === 'open' ? settingsOpen(shell) : kind === 'cursor' ? readSettings() : kind === 'devin' ? devinSettingsCards() : codexSettingsData();
       const current = kind === 'codex' ? data.nav.find(n => n.current) : null;
       const ready = kind === 'open' ? data : kind === 'codex' ? data.nav.length && data.title && (data.dialog || !current || data.title === current.label) : data?.length;
       if ((ready && (!before || JSON.stringify(data) !== before)) || Date.now() - started >= timeout) return resolve(data);

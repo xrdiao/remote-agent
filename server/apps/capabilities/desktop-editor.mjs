@@ -50,12 +50,14 @@ export async function desktopUsageContext() {
   return this.cdp.evaluate(helpersCall('contextPct()'));
 }
 
-export async function showDesktopSettings(requestId = 0, section = '') {
-  if (this.desktopSettingsOwned === undefined) this.desktopSettingsOwned = !await this.editorCdp.evaluate(helpersCall('settingsOpen()'));
+export async function showDesktopSettings(requestId = 0, section = '', closeOwned) {
+  if (this.desktopSettingsOwned === undefined)
+    this.desktopSettingsOwned = !await this.editorCdp.evaluate(helpersCall(`settingsOpen(${!!closeOwned})`)) && (closeOwned || true);
+  const shell = typeof this.desktopSettingsOwned === 'function';
   await this.ensureSettings();
   const data = await this.editorCdp.evaluate(`(async () => {
     const h = ${PAGE_SRC}, app = ${JSON.stringify(this.app)}, section = ${JSON.stringify(section)};
-    if (section) h.desktopSettingsNav(section, app);
+    if (section && !h.desktopSettingsNav(section, app) && ${shell}) throw new Error('Devin 原生设置中没有此栏目');
     const start = Date.now();
     do {
       const data = h.desktopSettingsData(section, app);
@@ -64,6 +66,7 @@ export async function showDesktopSettings(requestId = 0, section = '') {
     } while (Date.now() - start < 1200);
     return h.desktopSettingsData(section, app);
   })()`);
+  if (shell && (!data.sections.length || !data.current)) throw new Error('Devin 原生设置尚未显示栏目内容');
   this.desktopSettingsSection = data.current;
   this.emit({ t: 'settings', ...data });
 }

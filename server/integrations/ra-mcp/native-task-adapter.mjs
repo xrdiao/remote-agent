@@ -474,7 +474,7 @@ export async function cancelExactCodexBackendTurn(backend, row, receipt, { promp
     const current = await read();
     if (current.turn.id !== initial.turn.id) fail('native_cancel_turn_changed');
     // The exact same executor as the phone, with the frozen native turn guard.
-    await backend.stop(row.threadId, initial.turn.id);
+    await backend.cancelTurn(row.threadId, initial.turn.id);
     await backend.refresh(row.threadId, { reconcile: true });
     const final = codexBackendTaskState(backend, row, receipt, prompt, undefined, submission);
     const stopped = final?.turn || backend.threads.get(row.threadId)?.turns.find(turn => turn.id === initial.turn.id);

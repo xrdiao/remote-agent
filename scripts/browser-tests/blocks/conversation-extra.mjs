@@ -356,7 +356,9 @@ export default [
   { id: 'conversation.native-page-image', title: '更早原生页首次带回的图片签名解码和预览', refs: ['F07', 'F10', 'R07'], mode: 'read', apps: ['codex', 'cursor', 'opencode'], async run(c, app) {
     mobile(c);
     const target = await openLong(c, app), { b } = c, pages = [];
-    for (let index = 0; index < 3; index++) {
+    const maxPages = c.options.targets?.[app]?.historyImagePages ?? 3;
+    if (!Number.isSafeInteger(maxPages) || maxPages < 3) throw new Error('historyImagePages 必须为至少 3 页的整数');
+    for (let index = 0; index < maxPages; index++) {
       const page = await nativePage(c, target);
       if (!page) break;
       pages.push(page.evidence);

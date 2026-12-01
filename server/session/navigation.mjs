@@ -417,6 +417,7 @@ export const bindingMethods = {
     origin.assertCurrent(this);
     cdpRead.getStore()?.throwIfAborted();
     if (!owner) return msg;
+    if (msg.t === 'stop' && msg.codexTurnId !== undefined) throw new Error('当前会话不再由 Codex 后台控制');
     const files = pendingUploads(origin.key, this.deviceId);
     await this.attach({ id: 'codex', windowId: owner.pageId, threadId: origin.threadId, nativeOwner: { cwd: owner.cwd } });
     const binding = ConversationRef.capture(this);

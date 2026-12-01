@@ -369,6 +369,8 @@ function devinComposerAction() {
 function devinSecondaryAction() {
   if (devinComposerAction() !== 'queue') return '';
   if (devinActionState('steer')?.available) return 'steer';
+  const { runtime, provider } = lastChat.devinActions;
+  if (runtime === 'legacy-acp' && provider === 'devin-cli') return '';
   if (devinActionState('queueNow')?.available) return 'now';
   return '';
 }
@@ -382,11 +384,20 @@ $('stop').onclick = async () => {
     return status(devinActionState('cancel')?.reason || '正在核对当前 Devin 会话的原生停止能力', false);
   const source = SourceRef.current('stop'), originalMode = mode;
   const devinTurnId = currentApp === 'devin' ? lastChat?.devinActions?.turnId : null;
-  if (!await ask('停止 Agent？\n它这一轮正在做的事会中断。', '停止', true)) return;
-  if (mode !== originalMode || !source.isCurrent()) return;
+  const codexTurnId = currentApp === 'codex' && !chatStale && viewSel.split('|')[1] === 'backend'
+    && lastChat?.thread === viewSel.split('|').at(-1) && lastChat.busy && lastChat.queued?.length ? lastChat.run?.id : null;
+  const question = codexTurnId ? '停止 Codex？\n仅停止本轮后，下一条排队消息将继续运行。'
+    : '停止 Agent？\n它这一轮正在做的事会中断。';
+  const choice = await ask(question,
+    codexTurnId ? '停止并暂停队列' : '停止', true, codexTurnId ? '仅停止本轮' : '');
+  if (!choice || mode !== originalMode || !source.isCurrent()) return;
   if (devinTurnId != null && lastChat?.devinActions?.turnId !== devinTurnId)
     return status('Devin 原生轮次已变化，请核对后再停止', false);
-  if (send({ t: 'stop', sel: source.selection, ...(devinTurnId != null && { devinTurnId }) }) === false) return;
+  const exact = choice === 'alternate';
+  if (exact && (chatStale || !lastChat?.busy || lastChat.run?.id !== codexTurnId))
+    return status('Codex 原生轮次已变化，请核对后再停止', false);
+  if (send({ t: 'stop', sel: source.selection, ...(devinTurnId != null && { devinTurnId }),
+    ...(exact && { codexTurnId }) }) === false) return;
   status('正在停止…');
 };
 function updateSendMode() {

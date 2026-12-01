@@ -1,13 +1,51 @@
-# Remote Agent 当前交接（2026-11-30）
+# Remote Agent 当前交接（2026-12-01）
+
+## rong 正式 v561 · D08 实机验收通过
+
+- v561 PID 2125535，HTTP 200，源码/QA 指纹不变，六订阅保留。D08 签名 PWA 新建空会话、持久改名和 CLI/SQLite 冷读 14 条断言通过，测试资源清退，原视图及草稿恢复。
+- 历史覆盖 393 项：278 PASS、93 BLOCKED、19 OUT_OF_SCOPE、3 UNSUPPORTED、0 FAIL；仅 D08 更新为 v561 PASS。
+- Cursor（含 D04 和新版兼容）暂缓，旧未落盘 Devin 空会话限制保留。无新增源码修改或重载。
+- [正式 D08](_shots/rong-v560-d04-d08-followup-20261201/v561-acceptance/RESULT.md) · [独立审计](_shots/rong-v560-d04-d08-followup-20261201/v561-acceptance/INDEPENDENT_AUDIT.json) · [切版回退](_shots/rong-v560-d04-d08-followup-20261201/v561-formal-cutover/RESULT.json) · [v560 历史](_shots/rong-v560-single-host-closeout-20261201/phase3/acceptance/RESULT.md)
+
+## Rong 单机专项 · v559 正式、v560 候选
+
+- 3939 正式 v559，PID 1954764，HTTP 200。阶段一 10 PASS、1 FAIL、3 BLOCKED、1 UNSUPPORTED。D01 的精确停止回归已进入候选。四路签名 profile 原会话、视图及草稿保留。
+- Cursor、Devin 候选双线已合流冻结，28 项隔离回放通过，增量补丁正反检查通过。产品 `eb148990ae46ae20c12cee346d655cbbcb06814b9e4361c58add69de390aea3e`，QA `7bf6a1c5b4d75e755feabf612294a5fe91f33eea71004f8bb32504578b85bb04`。v560 未部署，正式实机复验仍待完成。
+- OpenCode 4096 优雅关闭超时，原 PID 2967436 仍在监听，健康端点超时。D04 两项压力测试和 OpenCode 两条遗留会话清理受阻。D08 保留原生 ACK、Redux 标题和冷目录无标题的证据，等待可验证持久化来源。
+- [专项结果](_shots/rong-v560-single-host-closeout-20261201/RESULT.md) · [冻结](_shots/rong-v560-single-host-closeout-20261201/phase2/merge/freeze.json) · [切版前置](_shots/rong-v560-single-host-closeout-20261201/phase3/preflight.json) · [v559 切版回执](_shots/rong-five-stage-v558-20261130/v559-official-cutover-20261201/RESULT.json)
+
+## Rong 五阶段收口（2026-12-01）
+
+- 正式中继保持 v558（PID 1578419、本机 HTTP 200）。v558 的 393 项合并证据为 270 PASS、92 BLOCKED、10 FAIL、19 OUT_OF_SCOPE、2 UNSUPPORTED；PASS 包含有版本来源的历史证据。额外 Codex FIFO 中间取消失败留补充证据。
+- 候选 v559：产品 `e9713eb8dcfc01cdd97f86fbd16d0f02f5616223249350259114cab87fc410f5`，QA `763045dbd8e7bcedc805a345f77b8c8a25243dac7346bbec32441876aaf2e0fb`。34 项隔离回归、完整静态冻结及补丁正反验证通过。在 11 份注册配置中未找到已签名隔离候选环境，真实候选验收 0 项，发布待决。
+- 保留 Cursor 导航/历史分页/混合压力、Devin 设置导航/重命名/文件候选的基线失败。两条 OpenCode 专用会话和目录在本机 4096 原生读取超时后按原 ID 保留。原正式配对、3939 和产品源码未修改。
+- [最终报告](_shots/rong-five-stage-v558-20261130/RESULT.md) · [待决清单](_shots/rong-five-stage-v558-20261130/OPEN-DECISIONS.md) · [候选补丁](_shots/rong-five-stage-v558-20261130/phase3/work-integration/candidate.patch)
 
 ## 当前正式版本：v558 UNKNOWN 最低调度优先级
 
-- rong `/home/rong/atest/remote-agent` 已从 v557 加载 **v558**，3939 PID **1542251**。统一调度规则：所有 app 的 `UNKNOWN` 只保留为原 ID 审计记录，不占 worker 容量、不参与自动 reconciliation/启动恢复；明确运行中的 `RUNNING/WAITING/ACKNOWLEDGED` 仍正常占席。原 task 不改成终态。
-- 实测容量：Devin **0/3**、Codex **0/4**、Cursor **0/3**、OpenCode **0/3**；历史 UNKNOWN 分别出现在 isolated 明细中。定向任务调度、全局容量聚合、311 文件语法、258 模块 imports、协议、196 page exports、app shell 与全量 freeze 均 PASS。
-- `scripts/page-exports.json` 哈希保持 `857e88072636fdcd8c5bc926cc9c89992ce906748e6d91c43bf9d4d5139e43a1`。3939 重载一次；Devin PID1513458、Codex daemon PID786381、cloudflared PID2072288 保持。
-- 结果：[v558 专项结果](_shots/rong-v557-devin-cursor-tail-20261130/v558-unknown-policy-result.json)。当前正式工作树已提交为 `Release v558: UNKNOWN lowest dispatch priority`（不推送）。lihe 仍为 v538 且有 113 处独立未提交修改，本轮未覆盖同步。
+- rong /home/rong/atest/remote-agent 当前正式 3939 PID **1578419**，实际服务版本 **v558**，HTTP 200。Git HEAD 52c5ba1cb7b7e9b14698e1e62957b4166308c850；v558 冻结产品指纹 bc5ea2facf236dac8bfef684b1cf7cbdab043216d863f09e418589cccc6251ae，QA eaeb14a00fb0906fa6b6df9a061c35f4ed9cadab16297a152398d8c070adc938，scripts/page-exports.json SHA-256 857e88072636fdcd8c5bc926cc9c89992ce906748e6d91c43bf9d4d5139e43a1。运行证明：[_shots/rong-mobile-v546-v558-closeout-20261130/phase1-ledger-closeout/runtime-proof.json](_shots/rong-mobile-v546-v558-closeout-20261130/phase1-ledger-closeout/runtime-proof.json)。
+- MCP 公网入口已恢复为既有固定域名；Protected Resource Discovery / OIDC Discovery 均已实测 HTTP 200，匿名 /mcp 返回预期 HTTP 401。没有重新配对或更换 OAuth 凭据。
+- server/integrations/ra-mcp/tasks.mjs 的意外尾部右花括号已移除，文件 SHA-256 68efb6b8967966e1998828acb520a40530906021c9c13ff542f30d2cbef0cdcd 与 HEAD 完全一致，node --check PASS。修正后未重载 3939，PID 保持 1578419。除本次按要求更新 HANDOFF.md 外，无产品源码 tracked diff，未暂存；.omo/、.opencode/ 两个旧未跟踪文件保持原样。
+- UNKNOWN 最低调度优先级策略保持 v558 规则；本轮没有新增产品源码改动。
 
-## 当前专项：Cursor / Devin 公共回调修复
+## v558 配对浏览器正式验收收口（2026-11-30）
+
+- 三个 Codex Worker 的本轮结果：**2 PASS、35 BLOCKED**。Worker 1：1/7；Worker 2：0/6；Worker 3：1/22。三个报告及原始运行证据位于 _shots/rong-mobile-v546-v558-closeout-20261130/work-coordinated/。
+- 合并后 393 项目录覆盖为：**208 PASS、62 BLOCKED、94 NOT_TESTED、19 OUT_OF_SCOPE、8 FAIL、2 UNSUPPORTED**。状态与历史证据已同步至 STATUS.json 和 coverage-matrix.json；历史 FAIL 原始文件保留，并在矩阵 history / previous 中保留原状态。
+- 本次确认并入的有效 PASS：Codex conversation.turn-navigation（10 次往返，单次 232–280 ms）；files.mp4-preview（2.837 s，HTTP 206、2225 字节、SHA 一致、解码 8 帧并释放视频节点）；stress.browser-resume Codex/Cursor/OpenCode v558（各 20 次）；Devin v544 的 20 次 PASS 沿用。历史 touch-scroll、Codex archive-empty、OpenCode cross-agent、Fusion create/stop/resume PASS 均未重跑。
+- 主要 BLOCKED：Codex live-reading 缺同轮 thread_settings_applied 前置；Cursor turn-navigation 超时发生在源码漂移窗口，不能记 FAIL/PASS；Devin/OpenCode 导航未启动；FIFO、附件和双标签在起测门禁前停止；mixed-local、模型设置在源码漂移后停止；Overview 缺可追溯冷态基线。普通图片 zoom 因无真实多点触控设备 BLOCKED，download/clipboard 未启动且未读写用户剪贴板。
+- 源码监视器在测试期间记录多个文件写入，最终残留为 tasks.mjs 的意外两行；已只移除该额外尾部，恢复到 HEAD，语法检查通过。漂移窗口内结果按 BLOCKED/无效处理，不提升为 PASS。3939 未因本轮收口再次重载。
+- 清理：Profile 1 原会话/视口/签名入口恢复；Profile 2、4 原入口未改变；Profile 3 原 Codex 会话和签名入口恢复，临时 Cursor 项目/窗口已清理。活动测试资源 **0**；保留一条已归档空原生存储记录，不影响活动状态。无 Git 暂存/提交/推送。
+- 协作方式说明：这三个任务实际由 RA 直接派发到三个 Codex backend 原生线程；**不是一个可见的 ChatGPT Work 主控任务**，不能将本轮记作 Work→Codex 事件闭环验收通过。下一轮若要求 Work 协作，必须先建立真实可见的 Work 主控，再由 Work 派发和收取事件回执。
+- 汇总报告：[phase1-ledger-closeout/RESULT.md](_shots/rong-mobile-v546-v558-closeout-20261130/phase1-ledger-closeout/RESULT.md)；台账备份在同目录 before/。
+
+## 上一批验收后的计划（历史）
+
+- 在当前冻结基线恢复后，优先续验 Worker 2 的 FIFO/附件、Worker 1 的 Cursor 导航和普通图片下载/剪贴板、Worker 3 的 mixed-local 与模型设置；只重跑此前 BLOCKED 项，不重跑有效 PASS。
+- Codex live-reading 先解决真实 thread_settings_applied 同轮前置问题；Overview 仍需可追溯冷态基线，未具备时继续 BLOCKED。
+- 下一轮并发仍最多三个 Codex worker、浏览器 runner --jobs 3；但由真实 Work 主控负责任务拆分、派发、回调收敛和独立验收。
+
+## 已完成专项：Cursor / Devin 公共回调修复
 
 - 正式 v557 的 3939 当前 PID `1483268`，产品 `008935f0dcd5581b65f00e72662ba7cdc5821875eb840d81bf12a89a2a422e0f`。原批次 **1/1** 和本次额外 **1/1** 均已使用。新 Relay 正在监听，Devin、独立 Codex 与隧道 PID 及 `page-exports` 已冷读核对。原加载回执保留 `BLOCKED_AFTER_STOP_ENTRY`，短时子进程 PID `1483280` 的历史身份未捕获。19:06 已通过修正后的只读检查补证，确认当前 Relay PID `1483268`、独立 Devin 9223 监听进程 PID `1317593` 及原轮次 `end_turn`。未再次重载。[只读补证](_shots/rong-v557-cursor-devin-callbacks-20261130/supplemental-postload-check-fix/postload-proof.json)[原加载回执](_shots/rong-v557-cursor-devin-callbacks-20261130/supplemental-load-review-fix/attempt-01/load-result.json) · [现场与验收](_shots/rong-v557-cursor-devin-callbacks-20261130/evt_21bc15cabe9e1fd47f6d19bcdeef9abdb03840a2ce5d5c170b436972dbea125c-work.json)
 - 加载后检查工具缺陷已在隔离目录修复：停机前才检查Relay全部子进程空闲；加载后改为精确核验Devin进程/9223/独立祖先及原turn完成，兼容原生 `end_turn + terminal.completed`。定向 **2/2 PASS**，正反补丁检查PASS。主控执行的只读补证返回 `READ_ONLY_POSTLOAD_PROOF_VERIFIED`：PID1483268、Devin PID1317593、原task/turn `NATIVE_COMPLETED`。原 `BLOCKED_AFTER_STOP_ENTRY` 回执及PID1483280身份未捕获事实均保留；不把历史异常改写为PASS。补证[原件](_shots/rong-v557-cursor-devin-callbacks-20261130/POSTLOAD-READONLY-CLOSEOUT-20261130.json) · [隔离修复](_shots/rong-v557-cursor-devin-callbacks-20261130/supplemental-postload-check-fix/result.json)。
@@ -25,7 +63,7 @@
 - 原 Work `6b0bcee962f88191bbed5d2e6c8379b7` 已更新为“RA Work–Codex 事件闭环”，六订阅继续启用：completed、failed、approval_required、cancelled、question_required、work.wakeup。原四订阅 ID/过滤保持。收尾指令关闭本次探针与已清理 F06，后续仅依最新授权和真实事件推进。北京时间13:20:32容量 **0/4**，4席可用。[容量快照](_shots/rong-v557-cancel-question-f06-20261130/capacity-final.json)
 - 原 D1–D4、Fusion双子与终端 `work.wakeup` PASS 沿用。[v556结果](_shots/rong-v556-work-codex-cutover-20261130/RESULT.md) · [主动唤醒结果](_shots/ra-work-manual-wakeup-20261130/RESULT.md)。自动续期仍待真实窗口：北京时间12月1日06:28起；新增取消/提问约12:00进入续期窗口，未创建轮询。Work UI仅保留[文档待办](docs/work-status-ui-backlog.md)，未实现。
 
-以下为历史版本记录，只描述当时状态；当前状态及下一步以上述 v557 条目为准。原本轮接手与增量交接原件已保存在本轮证据目录。
+以下为历史版本记录，只描述当时状态；当前状态及下一步以上述 v558 条目为准。原本轮接手与增量交接原件已保存在本轮证据目录。
 
 ## v556 实机验收结果（2026-11-30）
 - rong 正式 3939 已加载 **v556**，PID **1149102**，重载一次。产品指纹 `42271acfe29086c042a5dbc50f4ab25c49b340d5e494ffbc434effceeeb86592`，QA 指纹 `16a236a9298fab6cf6c60a4efa576c9ee96b857518b74af2041259dd18600fcb`。独立 Codex daemon、OAuth、配对、隧道、原任务与归档绑定已核对保留。[加载回执](_shots/rong-v556-work-codex-cutover-20261130/load-result.json)

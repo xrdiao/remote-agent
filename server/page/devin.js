@@ -1254,6 +1254,7 @@
     const active = activeThread();
     if (active && active !== id) throw new Error('Devin 会话已切换，请重试');
   };
+  const devinLegacyCli = session => !!devinLegacy() && session?.providerId === 'devin-cli';
   const devinFlowActions = (id, session = devinSessionRecord(id),
     control = session && devinLegacy() && devinLegacySubmitControl(id),
     submission = session && !control ? devinNativeSubmission(id, true) : null) => {
@@ -1261,9 +1262,11 @@
     const connector = provider && devinLegacy()?.tryGetAcpSingleton('connectorService')?.getConnectorById(provider);
     const data = session && (submission?.session?.store.getState() ?? devinSessionData(id));
     const meta = (connector?.capabilities ?? data?.connectionInfo?.agentCapabilities)?._meta;
-    const steer = meta?.['cognition.ai/midTurnPrompts'] === true;
+    const midTurnPrompts = meta?.['cognition.ai/midTurnPrompts'] === true;
+    // The legacy CLI starts another ACP turn when the desktop sends a mid-turn prompt.
+    const steer = midTurnPrompts && !devinLegacyCli(session);
     const queue = meta?.['cognition.ai/queuedMessages'] === true || typeof submission?.props.onEnqueue === 'function'
-      || !!control && (!control.props.isQueueDisabled || steer && provider === 'devin-cli' && !!control.input);
+      || !!control && (!control.props.isQueueDisabled || midTurnPrompts && provider === 'devin-cli' && !!control.input);
     return { queue, queueNow: queue || !!data?.queuedMessages?.length || !!data?.localQueuedMessages?.length, steer, provider };
   };
   const devinLegacyEnqueue = async (id, control) => {
@@ -1292,6 +1295,8 @@
     devinCheckSession(id);
     const session = devinSessionRecord(id);
     if (!session) throw new Error('Devin 原生目录中没有这个会话');
+    if (devinLegacyCli(session) && (spec.now || spec.when === 'now'))
+      throw new Error('当前 Devin CLI 不支持追加到同一轮。请排队，或对已排队的消息选择立即发送。');
     const control = devinLegacy() && session.providerId !== 'devin-cloud' && devinLegacySubmitControl(id);
     if (control) {
       const { props, input, el } = control;

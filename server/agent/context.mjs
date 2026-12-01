@@ -75,6 +75,7 @@ export class AgentContext extends AgentServices {
   }
 
   acceptsChat(chat) {
+    if (typeof this.desktopSettingsOwned === 'function' && this.threadId && !chat?.thread) return false;
     if (this.selectedThread && chat?.thread && chat.thread !== this.selectedThread) {
       if (this.offThread !== chat.thread) {
         this.offThread = chat.thread;

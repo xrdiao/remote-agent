@@ -459,7 +459,26 @@
       } };
   };
   const cursorFastRow = () => [...doc.querySelectorAll('[role=menuitemcheckbox], [role=switch]')].find(e => vis(e) && /^Fast(?: Mode)?$/i.test(normLabel(e.innerText)));
-  const fastInfo = () => {
+  const devinLegacyFast = id => {
+    if (!id || !devinLegacy()) return null;
+    const session = devinSessionRecord(id);
+    if (session?.providerId !== 'devin-cli') return null;
+    if (activeThread() !== id) throw new Error('Devin 会话已切换，请重新读取 Fast 设置');
+    const configs = session.configOptions.filter(option => option.category === 'model');
+    if (configs.length !== 1) return { rows: [] };
+    const config = configs[0];
+    const options = new Set(config.options.flatMap(group => group.options || [group]).map(option => option.value));
+    const picker = { ...devinPickerProps(true), selectedModels: [config.currentValue] };
+    const rows = devinVariants('fast', false, picker).filter(row => options.has(row.config.modelUid));
+    return { session, config, rows };
+  };
+  const fastInfo = (id = '') => {
+    const native = devinLegacyFast(id);
+    if (native) {
+      const current = native.rows.find(row => row.checked);
+      return current && native.rows.some(row => (row.order === 1) !== (current.order === 1))
+        ? { on: current.order === 1 } : null;
+    }
     const p = fastProps();
     if (p) {
       const fast = p.serviceTierOptions.find(x => x.iconKind === 'fast');
@@ -476,7 +495,16 @@
     const el = cursorFastRow();
     return el ? { on: el.getAttribute('aria-checked') === 'true' } : null;
   };
-  const pickFast = on => {
+  const pickFast = (on, id = '') => {
+    const native = devinLegacyFast(id);
+    if (native) {
+      const { session, config, rows } = native;
+      const target = rows.filter(row => (row.order === 1) === on);
+      if (!rows.some(row => row.checked) || target.length !== 1)
+        throw new Error('当前 Devin 会话没有对应的原生 Fast 设置');
+      if (target[0].checked) return true;
+      return changeDevinModelOption(session.providerId, id, config.id, target[0].config.modelUid).then(() => true);
+    }
     if (remoteContext?.app === 'cursor') {
       const props = cursorPickerProps(true), selections = props?.selections, selected = selections?.[0];
       const model = props?.models.find(model => model.name === selected?.modelId || model.id === selected?.modelId);

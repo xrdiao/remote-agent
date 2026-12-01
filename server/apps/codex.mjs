@@ -329,11 +329,11 @@ const backendRoutes = {
     this.emit({ t: 'draftAck', sel: key, ok: true, text, read, draftEpoch: m.draftEpoch || '', revision: m.revision });
   },
   async stop(m) {
-    if (m.sel && m.sel !== this.selectionKey()) throw new Error('会话已切换，操作未执行');
+    if ((m.sel || m.codexTurnId !== undefined) && m.sel !== this.selectionKey()) throw new Error('会话已切换，操作未执行');
     const id = this.threadId;
     m = await this.followCodexOwner(m);
     if (!this.codexBackend) return this.handle(m);
-    return codexBackend.stop(id);
+    return m.codexTurnId === undefined ? codexBackend.stop(id) : codexBackend.cancelTurn(id, m.codexTurnId);
   },
   async refresh() {
     const binding = ConversationRef.capture(this);
@@ -528,7 +528,8 @@ const backendRoutes = {
     const request = this.codexUsageRequest = { sel, generation, automatic: m.automatic === true };
     const current = () => this.sel === generation && this.selectionKey() === sel && this.codexUsageRequest === request;
     const publish = metadata => { if (current()) publishCodexAccount(this, metadata); };
-    const context = codexBackend.chat(thread).context;
+    const transcript = codexBackend.threads.get(thread);
+    const context = transcript ? codexBackend.chat(thread, undefined, transcript).context : null;
     request.promise = (async () => {
       let data, observed;
       const sameConnection = () => observed && codexBackend.client.ready && codexBackend.client.generation === observed.generation

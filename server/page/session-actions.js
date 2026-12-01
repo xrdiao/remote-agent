@@ -614,6 +614,15 @@
   };
   const nativeSessionInfo = (app, id, catalog = false, previous = null) => {
     if (app === 'devin' && catalog === 'devinActions') return devinActionProfile(id);
+    if (app === 'devin' && catalog === 'fileReferenceScope') {
+      if (!devinLegacy() || !devinCliSession(id)) return true;
+      const session = devinSessionRecord(id);
+      if (session?.providerId !== 'devin-cli' || !session.cwd) return false;
+      const control = activeThread() === id && devinLegacySubmitControl(id);
+      const api = control?.values.find(value => typeof value.api?.getWorkspaceFolderPaths === 'function')?.api;
+      const roots = api?.getWorkspaceFolderPaths();
+      return roots?.length === 1 && /^file:\/\/\//i.test(roots[0]) && samePath(roots[0], session.cwd);
+    }
     if (app === 'devin' && catalog === 'queueDelivery') return devinQueueDelivery(id, String(previous));
     if (app === 'cursor' && catalog === 'projectCreationEntry')
       return agentStartupState(app) ? 'mounted' : control('newChat') ? 'toolbar' : '';
@@ -1440,9 +1449,11 @@
       const cli = native.tryGetAcpSingleton('connectorService')?.getConnectorById('devin-cli');
       const provider = parent?.providerId || (cli?.status === 'connected' && cli.id);
       if (!provider) throw new Error('当前 Devin 窗口没有就绪的原生连接');
+      // Legacy Devin CLI otherwise keeps new empty sessions in memory, where rename does not persist.
+      const persistOnCreate = provider === 'devin-cli' && cli?.capabilities?._meta?.['cognition.ai/persistOnCreate'] === true;
       const created = await devinSend(provider,
         { method: 'session/new', params: { cwd: localFilePath(name.root), mcpServers: name.mcp ? [name.mcp] : [],
-          _meta: { 'cognition.ai/skipPreferenceSeeding': true } } });
+          _meta: { 'cognition.ai/skipPreferenceSeeding': true, ...(persistOnCreate ? { 'cognition.ai/persistOnCreate': true } : {}) } } });
       created.sessionId = created.sessionId.replace(/^devin-/, '');
       window.__remoteAgentNativeCreations.get(name.requestId).nativeThreadId = created.sessionId;
       return devinReadSession(created.sessionId, async () => {

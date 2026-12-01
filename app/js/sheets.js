@@ -272,7 +272,7 @@ $('shade').onclick = () => { closeSheet(); };
 // Confirmation for anything that interrupts the Agent or throws work away; resolves false if dismissed.
 let askDone = null;
 const confirmationScope = () => [currentComputer()?.id || '', viewSel, mode].join('|');
-function ask(question, ok = '确定', scoped = false) {
+function ask(question, ok = '确定', scoped = false, alternate = '') {
   askDone?.(false);
   const owner = scoped ? confirmationScope() : '';
   return new Promise(resolve => {
@@ -280,11 +280,14 @@ function ask(question, ok = '确定', scoped = false) {
     askDone = v => {
       if (scoped) document.removeEventListener('composer-state', changed);
       askDone = null;
-      resolve(v && (!scoped || owner === confirmationScope()));
+      resolve(!scoped || owner === confirmationScope() ? v : false);
     };
     if (scoped) document.addEventListener('composer-state', changed);
     openSheet('ask', `<h3 class="askQ">${esc(question)}</h3><div class="askBtns">`
-      + `<button id="askNo">取消</button><button id="askOk" class="danger">${esc(ok)}</button></div>`);
+      + '<button id="askNo">取消</button>'
+      + (alternate ? `<button id="askAlternate">${esc(alternate)}</button>` : '')
+      + `<button id="askOk" class="danger">${esc(ok)}</button></div>`);
+    if (alternate) $('askAlternate').onclick = () => { askDone?.('alternate'); closeSheet(); };
     $('askOk').onclick = () => { askDone?.(true); closeSheet(); };
     $('askNo').onclick = () => { closeSheet(); };
   });
