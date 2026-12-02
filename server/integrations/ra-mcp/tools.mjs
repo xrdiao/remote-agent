@@ -1,7 +1,6 @@
 import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, isWindowlessTask, taskAddressCapability,
   taskAgentIds, taskSessionKey, taskTransport, validTaskAddress } from '../../agents/definitions.mjs';
 import { getUiAdapter } from '../../agents/registry.mjs';
-import { CODEX_BACKEND } from '../../codex/state.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import { publicErrorCode } from './errors.mjs';
 import fs from 'node:fs';
@@ -32,8 +31,8 @@ import { nativeTaskLedger, discoverNativeApps, hasReadyCursorSession, listNative
 export { checkArgs, definitions } from './schemas.mjs';
 const filePath = process.platform === 'win32' ? windowsMcpPath : input => input;
 const publishFile = process.platform === 'win32' ? publishWindowsMcpFile : undefined;
-const selected = async (device, args, exactBackend = false) => {
-  const snapshot=await mcpOverviewSnapshot(device.id,args.app,{threadId:args.thread_id,allowSession:workspaceAllowsSession,exactBackend});
+const selected = async (device, args, snapshotOptions) => {
+  const snapshot=await mcpOverviewSnapshot(device.id,args.app,{...snapshotOptions,threadId:args.thread_id,allowSession:workspaceAllowsSession});
   const list=snapshot.sessions.filter(s=>s.app===args.app&&s.windowId===args.window_id&&s.threadId===args.thread_id&&!s.dormant&&workspaceAllowsSession(s));
   if(list.length!==1 || list[0].host)throw Error('session_not_found_or_remote');
   return list[0];
@@ -80,6 +79,7 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
   if(previous){
     if((previous.hash!==key&&previous.hash!==legacyKey)||previous.device!==device.id)throw Error('operation_id_conflict');
     if(name==='approve_task')throw Error('approval_operation_already_processed');
+    if (name === 'send_message' && previous.result?.native_append) return readOperationReceipt(device, id);
     archiveReceipt(previous);
     return recoverTaskReceipt(device, previous);
   }
@@ -97,6 +97,9 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
         throw Error('native_submit_identity_mismatch');
       nativeSend = { app: args.app, project_path: args.project_path, window_id: args.window_id, thread_id: args.thread_id,
         request_id: id, native_message_id: proof.messageId,
+        ...(proof.originalNativeMessageId && { native_append: {
+          original_native_message_id: proof.originalNativeMessageId, state: 'NATIVE_SUBMITTING',
+        } }),
         state: 'UNKNOWN', reason: 'native_receipt_pending' };
       persist(id, { ...row, result: nativeSend });
     } : undefined;
@@ -129,7 +132,7 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
 }
 function readSession(device, args) {
   return readNativeSession(device, args, { auth: { scope: 'ra:read', allowSession: workspaceAllowsSession },
-    selectSession: ref => selected(device, ref, ref.app === 'codex' && ref.window_id === CODEX_BACKEND),
+    selectSession: (ref, snapshotOptions) => selected(device, ref, snapshotOptions),
     assertDevice: () => getValidDevice(device.id) });
 }
 
@@ -276,6 +279,7 @@ async function readOperationReceipt(device,id) {
     } finally { locks.delete(id); }
   }
   const sent=row.result;
+  const append = sent?.native_append;
   const fenced = taskAddressCapability(sent?.app, sent?.window_id, 'directSubmissionFence');
   const adapterLedger = nativeTaskLedger(sent?.app);
   if(row.name!=='send_message'||row.state!=='UNKNOWN'&&!recoveringFencedSend||sent?.state!=='UNKNOWN'
@@ -288,12 +292,17 @@ async function readOperationReceipt(device,id) {
     let proof;
     try {
       proof=await readNativeSendAcknowledgement(device,{app:sent.app,window_id:sent.window_id,
-        thread_id:sent.thread_id,operation_id:id,project_path:sent.project_path},{scope:'ra:read',allowSession:workspaceAllowsSession});
+        thread_id:sent.thread_id,operation_id:id,project_path:sent.project_path,...(append && { when: 'now' })},
+      {scope:'ra:read',allowSession:workspaceAllowsSession,assertDevice:()=>getValidDevice(device.id)});
     }catch{return taskReceipt;}
+    const observedAppend = proof?.native_append;
+    const withdrawn = append && observedAppend?.state === 'CANCELLED' && !observedAppend.native_result_id;
+    if (append && (!observedAppend || observedAppend.original_native_message_id !== append.original_native_message_id
+        || !withdrawn && !['same_turn','next_turn'].includes(observedAppend.disposition))) return taskReceipt;
     if(!proof||proof.app!==sent.app||proof.window_id!==sent.window_id||proof.thread_id!==sent.thread_id
         ||proof.request_id!==id||typeof proof.native_message_id!=='string'
         ||(fenced ? proof.project_path !== sent.project_path || proof.native_message_id !== (sent.native_message_id || id)
-          || proof.native_turn_id == null || !sent.native_message_id && proof.native_turn_id !== id
+          || proof.native_turn_id == null && !withdrawn || !sent.native_message_id && proof.native_turn_id !== id
           : !adapterLedger.directProof?.(sent, proof)))return taskReceipt;
     getValidDevice(device.id);
     const current=record(id);
@@ -304,7 +313,8 @@ async function readOperationReceipt(device,id) {
         ||current.result?.thread_id!==sent.thread_id)return taskReceipt;
     const {reason,...previousResult}=sent;
     const reconciled={...row,state:'ACKNOWLEDGED',result:{...previousResult,state:'ACKNOWLEDGED',
-      native_message_id:proof.native_message_id,native_turn_id:proof.native_turn_id,queued:false,native_queue_id:''},
+      native_message_id:proof.native_message_id,native_turn_id:proof.native_turn_id,queued:false,native_queue_id:'',
+      ...(append && { native_append: observedAppend })},
       ...(recoveringFencedSend ? { completedAt:Date.now() } : {}),
       reconciledAt:Date.now(),original_receipt:{state:'UNKNOWN',reason}};
     try {persist(id,reconciled);}catch{return taskReceipt;}
@@ -476,7 +486,14 @@ async function exec(device,name,args,options) {
       : local.writeFile(workspaceRoot(),filePath(args.path),args.content,
       name==='save_file'?args.expected_sha256:undefined,publishFile));
   if(name==='send_message')return mutate(({ beforeDirectSend })=>
-    sendNativeMessage(device,args,beforeDirectSend ? { ...controlAuth, beforeSubmit: beforeDirectSend } : controlAuth));
+    sendNativeMessage(device,args,{ ...controlAuth,
+      ...(beforeDirectSend && { beforeSubmit: beforeDirectSend }),
+      ...(args.app === 'claude' && args.when === 'now' && { authorizeDispatch: () => {
+        options?.signal?.throwIfAborted();
+        if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
+      } }),
+      ...(args.when === 'queue' && options?.authorized?.() && { queueClient: options.controllerClient }),
+    }));
   if(name==='list_terminals'){
     const owned=[...terminalOwner].filter(([,id])=>id===device.id);
     return {terminals:terminalService.list().filter(t=>owned.some(([tid])=>t.id===tid))};

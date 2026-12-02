@@ -220,12 +220,13 @@ export class FusionController {
   }
   async toolReplyReceipt(context, data) {
     const expected = data.codexReceipt, native = data.native;
-    if (!expected || context.app !== 'codex' || expected.bindingId !== this.run.main.bindingId
+    const source = context.app === 'codex' ? 'thread/read' : this.provider(context).toolReceiptSource;
+    if (!expected || !source || expected.bindingId !== this.run.main.bindingId
         || expected.host !== (context.native.host || '') || native.threadId !== context.native.threadId) return null;
     let receipt;
     try { receipt = await this.provider(context).toolReplyReceipt(this.runner.agent, context, data); }
     catch { return null; }
-    if (this.context !== context || receipt?.status !== 'consumed' || receipt.source !== 'thread/read'
+    if (this.context !== context || receipt?.status !== 'consumed' || receipt.source !== source
         || receipt.host !== expected.host || receipt.threadId !== native.threadId
         || receipt.turnId !== native.turnId || receipt.callId !== native.callId || receipt.tool !== expected.tool
         || toolFingerprint(receipt.arguments) !== expected.argumentsHash
@@ -234,7 +235,7 @@ export class FusionController {
       turnId: receipt.turnId, callId: receipt.callId, confirmedAt: Date.now() };
   }
   async reconcileToolReplies(context) {
-    if (context.app !== 'codex') return;
+    if (context.app !== 'codex' && !this.provider(context).toolReceiptSource) return;
     const pending = this.run.effects.filter(row => row.kind === 'tool-reply' && row.status === 'outcomeUnknown'
       && row.data.codexReceipt?.bindingId === this.run.main.bindingId
       && row.data.native.threadId === context.native.threadId);
@@ -266,8 +267,9 @@ export class FusionController {
     try {
       if (this.run.effects.some(row => row.id === id)) return;
       const cursor = context.app === 'cursor';
+      const requiresNativeReceipt = context.app === 'codex' || !!this.provider(context).toolReceiptSource;
       const tool = request.params.tool, action = request.params.arguments?.action;
-      if (tool === FUSION_READ_TOOL.name && context.app === 'codex' && context.fusionMcp)
+      if (tool === FUSION_READ_TOOL.name && requiresNativeReceipt && context.fusionMcp)
         return await this.replySnapshot(context, request, native);
       if (cursor) console.info('[Fusion] Cursor MCP request', this.run.id, native.threadId, native.turnId, native.generationId, native.requestId);
       let result, value, errorEvent;
@@ -292,7 +294,7 @@ export class FusionController {
       for (const eventId of delivery) this.delivering.add(eventId);
       if (this.context !== context) return;
       const data = { native, eventIds: delivery, ...(cursor ? { tool, action, success: result.success } : {}),
-        ...(context.app === 'codex' ? { codexReceipt: { bindingId: this.run.main.bindingId, host: context.native.host || '',
+        ...(requiresNativeReceipt ? { codexReceipt: { bindingId: this.run.main.bindingId, host: context.native.host || '',
           tool, transport: context.fusionMcp ? 'mcp' : 'dynamic', argumentsHash: toolFingerprint(request.params.arguments), resultHash: toolFingerprint(result),
           value: errorEvent ? null : { agents: value.agents, pendingReviews: value.pendingReviews } } } : {}) };
       let confirmed;
@@ -301,13 +303,13 @@ export class FusionController {
           let receipt, sendError;
           try { receipt = await this.provider(context).replyTool(this.runner.agent, context, request, result); }
           catch (error) {
-            if (context.app !== 'codex' || error.fusionStoreError) throw error;
+            if (!requiresNativeReceipt || error.fusionStoreError) throw error;
             sendError = error;
           }
           if (cursor && receipt !== true) throw new Error('Cursor MCP 回复未收到原生工具桥回执');
-          if (context.app === 'codex') {
+          if (requiresNativeReceipt) {
             confirmed = await this.toolReplyReceipt(context, data);
-            if (!confirmed) throw Object.assign(new Error('Codex 管理工具回复结果待原生记录核对，不会自动重发',
+            if (!confirmed) throw Object.assign(new Error('管理工具回复结果待原生记录核对，不会自动重发',
               sendError ? { cause: sendError } : undefined), { fusionReplyUnconfirmed: true });
           }
         },

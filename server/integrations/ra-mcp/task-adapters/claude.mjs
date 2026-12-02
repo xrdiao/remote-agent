@@ -1,6 +1,12 @@
 import { agentDefinitions } from '../../../agents/definitions.mjs';
 import { randomUUID } from 'node:crypto';
 import { claudeCode, claudeDirectory } from '../../../claude/state.mjs';
+import { claudeSettings } from '../../../claude/settings.mjs';
+import { claudeSetting, changeClaudeSetting } from '../../../claude/session-settings.mjs';
+import { forkClaudeSession } from '../../../claude/fork.mjs';
+import { claudeMcpContent } from '../../../claude/content.mjs';
+import { beginNativeAppend, claudeQueueAction, claudeQueueRows, enqueueClaude, readMcpNativeAppend,
+  updateNativeAppend } from '../../../claude/queue.mjs';
 import { contentText, matchesUser, UUID } from '../../../claude/protocol.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../task-adapter.mjs';
 import { workspaceAllowsSession } from '../workspace.mjs';
@@ -54,9 +60,9 @@ export function createClaudeTaskAdapter(definition, {
     for (const row of rows) {
       const project = await claudeDirectory(row.cwd).catch(() => null);
       if (!project || directory && project !== directory || !permitted(context, project, row.sessionId)) continue;
-      allowed.push({ row, ref: toSession(context, project, row) });
+      allowed.push(toSession(context, project, row));
     }
-    return { sessions: allowed.map(item => item.ref), allowed, sdkVersion: report.version,
+    return { sessions: allowed, sdkVersion: report.version,
       bundledCliVersion: report.bundledCliVersion, runtimeReason: report.executable.reason };
   }
   const taskIds = (request, context) => {
@@ -82,6 +88,16 @@ export function createClaudeTaskAdapter(definition, {
     observedAt: Date.now(), proof: evidence('submission', binding,
       idsFor(outcome === 'submitted' ? messageId : undefined, requestId)),
   });
+  const appendTerminal = row => !!row?.native_result_id || row?.state === 'CANCELLED';
+  const appendSubmission = (binding, id, row) => {
+    const { state, original_native_message_id, disposition, native_result_id, user_message_uuids, native_turn_id } = row;
+    const terminal = appendTerminal(row);
+    const ids = { nativeMessageId: id, nativeRequestId: id, nativeTurnId: native_turn_id };
+    return { binding, ...ids, outcome: terminal ? 'submitted' : 'unknown', operationId: id,
+      ...(terminal ? {} : { reason: 'native_receipt_pending' }),
+      nativeAppend: { state, original_native_message_id, ...(terminal && { disposition, native_result_id, user_message_uuids }) },
+      proof: evidence('submission', binding, ids) };
+  };
   const observation = (binding, messageId, value) => {
     const active = value.state === 'running' || value.state === 'waiting';
     const ids = idsFor(messageId, value.requestId);
@@ -133,12 +149,14 @@ export function createClaudeTaskAdapter(definition, {
     return observation(exact, accepted || detached ? messageId : undefined, { state: 'unknown', reason, detached, requestId });
   }
 
-  function validate({ model, when, effort, fast, approval_mode: approvalMode, attachments }) {
-    if (when && when !== 'idle' || effort || fast || attachments?.length || approvalMode && approvalMode !== 'ask')
+  function validate({ model, when, effort, fast, approval_mode: approvalMode }) {
+    if (when && when !== 'idle' || approvalMode && approvalMode !== 'ask')
       throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
     if (model && !/^[A-Za-z\d._:-]{1,180}$/.test(model))
       throw new TaskAdapterError('definitely_not_applied', 'invalid_task_model');
-    return { model };
+    if (effort && !/^[a-z]{1,20}$/.test(effort) || fast && !['on', 'off'].includes(fast))
+      throw new TaskAdapterError('definitely_not_applied', 'native_setting_not_available');
+    return { model, effort, fast };
   }
   function action(action, binding, turn, context, outcome, ids, reason) {
     return { action, binding, outcome, reason, ...idsFor(turn.messageId, turn.requestId), requestId: ids.requestId,
@@ -198,10 +216,13 @@ export function createClaudeTaskAdapter(definition, {
       if (catalog.reason || catalog.runtimeReason) return { sessions: [], route: { reason: catalog.reason || catalog.runtimeReason } };
       const { routing, free } = query;
       if (routing.when && routing.when !== 'idle') return { sessions: [], route: { reason: 'native_operation_unsupported' } };
-      for (const { row, ref } of catalog.allowed) {
+      for (const ref of catalog.sessions) {
         if (ref.session.busy || routing.model
-            || free && !free({ app: definition.id, threadId: row.sessionId, project: routing.project })
-            || await state.foreignWrite(ref, row)) continue;
+            || free && !free({ app: definition.id, threadId: ref.threadId, project: routing.project })) continue;
+        // Discovery can trail a completed writer. Validate the precise revision
+        // through the same binding used to resume, then check for concurrent writes.
+        const info = await state.info(ref).catch(() => null);
+        if (!info || await state.foreignWrite(ref, info)) continue;
         return { sessions: [ref], route: {
           window_id: ref.windowId, thread_id: ref.threadId, sessionRoute: 'reused', reason: 'claude_sdk_session_reusable',
         } };
@@ -217,11 +238,16 @@ export function createClaudeTaskAdapter(definition, {
       scope(context, false);
       const before = args.before ? history.findIndex(row => row.uuid === args.before) : history.length;
       if (before < 0) throw new TaskAdapterError('binding_mismatch', 'native_history_cursor_invalid');
+      const attachments = row => Array.isArray(row.message?.content) ? row.message.content.filter(block =>
+        block?.type === 'image' || block?.type === 'document').map(block => ({ type: block.type, media_type: block.source?.media_type })) : [];
       const messages = history.slice(0, before).filter(row => ['user', 'assistant'].includes(row.type)
-        && contentText(row.message?.content).trim());
+        && (contentText(row.message?.content).trim() || attachments(row).length));
       const recent = messages.slice(-Math.min(30, args.limit || 30));
       return { app: exact.app, window_id: exact.windowId, thread_id: exact.threadId, busy,
-        messages: recent.map(row => ({ role: row.type, text: contentText(row.message.content).slice(0, 8000) })),
+        messages: recent.map(row => {
+          const media = attachments(row);
+          return { role: row.type, text: contentText(row.message.content).slice(0, 8000), ...(media.length && { attachments: media }) };
+        }),
         ...(messages.length > recent.length ? { next_before: recent[0].uuid } : {}) };
     },
 
@@ -261,7 +287,8 @@ export function createClaudeTaskAdapter(definition, {
     async send(binding, args, context) {
       const exact = await checked(binding, context, true);
       validate(args);
-      if (typeof args.message !== 'string' || !args.message.trim() || Buffer.byteLength(args.message) > 16000)
+      if (typeof args.message !== 'string' || Buffer.byteLength(args.message) > 16000
+          || !args.message.trim() && !args.attachments?.length && !args.file_references?.length)
         throw new TaskAdapterError('definitely_not_applied', 'invalid_task_prompt');
       const requestId = args.operation_id || context.idempotencyKey;
       if (!requestUuid(requestId) || context.taskId && context.taskId !== requestId)
@@ -273,7 +300,13 @@ export function createClaudeTaskAdapter(definition, {
       if (created && (created.thread_id !== exact.threadId || (created.window_id || undefined) !== exact.windowId ||
           created.project !== exact.projectPath || created.app !== exact.app || created.transport !== transport ||
           created.task_id !== context.taskId)) throw new TaskAdapterError('binding_mismatch', 'native_creation_identity_mismatch');
-      const turn = await state.start(exact, { requestId, messageId, taskId: context.taskId, prompt: args.message, model: args.model,
+      const content = await claudeMcpContent(exact, args.message, args);
+      const stored = claudeSettings.get(exact.threadId);
+      const model = args.model || stored.model;
+      const effort = args.effort || (model === stored.model ? stored.effort : undefined);
+      const fast = args.fast ? args.fast === 'on' : model === stored.model ? stored.fast : undefined;
+      if (args.effort || args.fast) await state.checkSettings(exact.projectPath, { model, effort, fast });
+      const turn = await state.start(exact, { requestId, messageId, taskId: context.taskId, prompt: args.message, content, model, effort, fast,
         created: Boolean(created), beforeSubmit: () => {
           scope(context, true);
           context.auth?.authorizeDispatch?.();
@@ -286,11 +319,43 @@ export function createClaudeTaskAdapter(definition, {
           ? 'session_busy_or_waiting' : 'native_receipt_pending', turn.accepted);
     },
 
+    async steer(binding, args, context) {
+      const exact = await checked(binding, context, true);
+      const id = args.operation_id;
+      if (context.taskId || !requestUuid(id) || id !== context.operationId || typeof context.auth?.beforeSubmit !== 'function'
+          || args.attachments?.length || args.file_references?.length)
+        throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
+      if (!args.message?.trim() || Buffer.byteLength(args.message) > 16000)
+        throw new TaskAdapterError('definitely_not_applied', 'invalid_task_prompt');
+      const result = Promise.withResolvers();
+      state.appendNext(exact, { id, text: args.message, beforeSubmit: original => {
+        scope(context, true);
+        context.auth.authorizeDispatch?.();
+        context.auth.beforeSubmit({ threadId: exact.threadId, requestId: id, messageId: id, originalNativeMessageId: original });
+        beginNativeAppend(exact, id, original, args.message, { mcp: true });
+      }, update: change => {
+        const row = updateNativeAppend(exact, id, change);
+        if (appendTerminal(row) || row.state === 'UNKNOWN') result.resolve(row);
+      } });
+      let timer;
+      try {
+        const row = await Promise.race([result.promise, new Promise(resolve => {
+          timer = setTimeout(() => resolve(readMcpNativeAppend(exact, id)), Math.min(2500, ackTimeoutMs));
+        })]);
+        return appendSubmission(exact, id, row);
+      } finally { clearTimeout(timer); }
+    },
+
     readProgress: observe,
     async reconcile(binding, request, context) {
       if (request.task) return observe(binding, request, context);
       const requestId = request.args?.operation_id;
       if (!requestUuid(requestId)) return null;
+      if (request.args.when === 'now') {
+        const exact = await checked(binding, context);
+        const row = readMcpNativeAppend(exact, requestId);
+        return appendTerminal(row) ? appendSubmission(exact, requestId, row) : null;
+      }
       const current = await observe(binding, { args: { ...request.args, native_message_id: requestId } }, context);
       return current.accepted ? submission(current.binding, context, requestId, requestId, 'submitted', undefined, 'sdk_readback') : null;
     },
@@ -328,15 +393,53 @@ export function createClaudeTaskAdapter(definition, {
       nativeMessageId, captureLocal: true, changed: true, terminal,
     })),
 
+    async enqueue(binding, args, context) {
+      const exact = await checked(binding, context, true);
+      if (!context.auth?.queueClient || args.attachments?.length || args.file_references?.length)
+        throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
+      await state.info(exact);
+      scope(context, true);
+      const row = enqueueClaude(exact, args.operation_id, args.message, context.auth.queueClient);
+      return { ...row, queue_id: row.id, queued: row.state === 'QUEUED', thread_id: exact.threadId };
+    },
+    async readQueue(binding, _args, context) {
+      const exact = await checked(binding, context);
+      return { queue: 'ra_next_turn', items: claudeQueueRows(exact) };
+    },
+    async queueAction(binding, args, context) {
+      const exact = await checked(binding, context, args.queue_action !== 'read');
+      return claudeQueueAction(exact, args.queue_id, args.queue_action, args.text);
+    },
+    async readSettings(binding, args, context) {
+      const exact = await checked(binding, context);
+      await state.info(exact);
+      return claudeSetting(state, exact, args.kind);
+    },
+    async updateSettings(binding, args, context) {
+      const exact = await checked(binding, context, true);
+      await state.info(exact);
+      const result = await changeClaudeSetting(state, exact, args.kind, args.value, () => {
+        scope(context, true);
+        context.auth?.authorizeDispatch?.();
+      }, { applyLive: false });
+      return { ...result, state: 'CONFIRMED', applies_to: 'next_submission' };
+    },
     async manageSession(binding, args, context) {
       const exact = await checked(binding, context, args.action !== 'session_actions');
       const { sdk } = await state.sdk();
-      const methods = { rename: 'renameSession', archive: 'archiveSession', delete: 'deleteSession' };
+      const methods = { rename: 'renameSession', archive: 'archiveSession', delete: 'deleteSession', fork: 'forkSession' };
       if (args.action === 'session_actions') {
         await state.info(exact);
-        return { actions: Object.keys(methods).filter(key => typeof sdk[methods[key]] === 'function') };
+        return { actions: Object.keys(methods).filter(key => typeof sdk[methods[key]] === 'function'
+          && (key !== 'fork' || typeof sdk.importSessionToStore === 'function')) };
       }
       const name = args.session_action;
+      if (args.up_to_message_id && name !== 'fork')
+        throw new TaskAdapterError('definitely_not_applied', 'invalid_claude_fork_boundary');
+      if (name === 'fork') return forkClaudeSession(state, exact,
+        { title: (args.name || '').trim(), upToMessageId: args.up_to_message_id },
+        () => { scope(context, true); context.auth?.authorizeDispatch?.(); },
+        id => permitted(context, exact.projectPath, id));
       const method = Object.hasOwn(methods, name) && methods[name];
       if (!method || typeof sdk[method] !== 'function') throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
       const title = (args.name || '').trim();

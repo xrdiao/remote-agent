@@ -10,7 +10,7 @@ import { desktopTaskTransport as transport } from '../integrations/ra-mcp/legacy
 import { normalizeLegacyProgress } from './task-progress-wire.mjs';
 import { codexBackendSubmission } from './task-native.mjs';
 export { normalizeLegacyProgress } from './task-progress-wire.mjs';
-import { canInspectInterruptedRouting } from './task-ledger.mjs';
+import { canInspectInterruptedRouting, codexLegacySubmitBoundary } from './task-ledger.mjs';
 
 const { resolveDeps, deviceIdOf, requireScope, selectArgs, selectSession, withNativeControl,
   manageNativeSession, sameProject, fail, codexRouteReadback } = transport;
@@ -211,13 +211,17 @@ export async function readNativeSendAcknowledgement(device, args, auth, deps) {
 }
 
 export async function readTaskNativeProgress(device, row, { reconcileSubmission = false, terminalOnly = false } = {}, deps) {
+  const legacy = codexLegacySubmitBoundary(row);
   const state=await readNativeProgress(device,{
     app:row.app,window_id:row.window_id,thread_id:row.thread_id,
     project_path:row.project,after_message_id:row.native_message_id || row.dispatch_boundary?.message_id
-      || (row.native_queued ? row.native_queue_id : ''),expected_prompt:row.prompt,
+      || legacy?.receipt || (row.native_queued ? row.native_queue_id : ''),expected_prompt:row.prompt,
     expected_native_submission:row.native_submission,native_queued:row.native_queued,
+    expected_native_queue_id:row.native_queue_id,
     expected_codex_submit:row.codex_submit,
     reconcile_codex_send:reconcileSubmission,terminal_only:terminalOnly,
+    expected_legacy_boundary:legacy,
+    recover_writer:!legacy && !terminalOnly && ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state),
     check_dispatch_occupancy:canInspectInterruptedRouting(row),
     expected_native_request_id:row.native_request_id,
     expected_command_approval:row.approval_response?.state==='UNCONFIRMED'
@@ -271,6 +275,7 @@ export async function readNativeProgress(device, args, deps, { taskProof = false
       args = { ...args, after_message_id: `${sel.threadId}:user-message:${requestId}` };
       reconciledRequestId = requestId;
     }
+    if (args.expected_legacy_boundary?.receipt === args.after_message_id) reconciledRequestId = requestId;
   }
   let info;
   try { info = await env.progress(id, selected.row, { ...args, expected_native_submission: submission }) || {}; }
@@ -280,7 +285,7 @@ export async function readNativeProgress(device, args, deps, { taskProof = false
     const current = await selectSession(id, sel, env, reviewer, args.project_path).catch(() => null);
     if (!current || current.verdict.target?.ws !== selected.verdict.target?.ws)
       info = { reason: 'native_read_binding_changed' };
-    else if (taskProof && env.codexWindowWriter
+    else if (taskProof && env.codexWindowWriter && !(submission && (info.exactCompletion || info.exactFailure || info.exactCancellation))
         && !await env.codexWindowWriter(current.row, current.native).catch(() => false))
       info = { reason: 'codex_runtime_owner_unverified' };
   }
@@ -426,7 +431,8 @@ export async function cancelNativeTask(device, task, options = {}, deps) {
       if ((current.verdict.backend ? CODEX_BACKEND : current.verdict.target?.ws) !== transport) fail('native_window_context_changed');
     };
     const result = await env.exactCancel(row, receipt, !!options.checkOnly, {
-      prompt: task.prompt, submission: task.native_submission, binding: options.binding?.native, beforeStop,
+      prompt: task.prompt, submission: task.native_submission, attempt: task.codex_submit,
+      expectedTurnId: task.native_turn_id, binding: options.binding?.native, beforeStop,
     });
     if (result?.supported !== true) return { ...base, supported: false, reason: result?.reason || 'native_cancel_adapter_unavailable' };
     if (options.checkOnly) return { ...base, supported: true,

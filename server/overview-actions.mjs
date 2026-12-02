@@ -9,6 +9,8 @@ import { samePath } from '../lib/platform.mjs';
 import { catalogSessions, storedProjectSession } from './project-windows.mjs';
 import { manageFusionWorkbench } from './fusion/owner.mjs';
 import { manageOpenCodeSession } from './apps/opencode.mjs';
+import { manageClaudeSession } from './apps/claude.mjs';
+import { claudeRef, settleClaudeOverview } from './claude/overview.mjs';
 import { codexBackend, CODEX_BACKEND } from './codex/state.mjs';
 import { adapter as codexAdapter } from './apps/codex.mjs';
 import { publishSessionChange } from '../lib/session-library.mjs';
@@ -45,7 +47,8 @@ export async function inspectCodexOverviewSession(deviceId, request) {
 export async function manageOverviewSession(deviceId, body) {
   if (body.computer !== computerId()) throw new Error('所选电脑已变化，请刷新概览后重试');
   if (body.win === 'fusion') return manageFusionWorkbench(body);
-  const { session, target } = overviewSession(deviceId, body);
+  if (body.win === 'claude') await settleClaudeOverview(body.threadId);
+  const { session, target } = overviewSession(deviceId, body, { metadataOnly: body.action === 'favorite' });
   const { app, threadId, windowId } = session, action = body.action;
   const id = app === 'codex' ? `thread:${windowId}:${threadId}` : threadId;
   if (action === 'favorite') {
@@ -64,10 +67,14 @@ export async function manageOverviewSession(deviceId, body) {
   }
   if (app === 'codex' && (windowId === CODEX_BACKEND || action === 'rename' && !session.host && !session.dormant)) {
     if (action === 'actions') {
-      const owner = await codexAdapter.backendOwner(threadId, false, windowId).catch(() => null);
-      return { actions: (owner ? owner.role === 'owner' : codexBackend.canWrite(threadId)) ? ['rename', 'archive'] : [] };
+      try {
+        const owner = await codexAdapter.backendOwner(threadId, false, windowId);
+        const applicable = owner ? owner.role === 'owner' && samePath(owner.cwd, session.workspace)
+          : codexBackend.canWrite(threadId) || codexBackend.canResume(threadId, session.workspace);
+        return { actions: applicable ? ['rename', 'archive'] : [] };
+      } catch { return { actions: [] }; }
     }
-    const title = await codexAdapter.manageBackendThread(threadId, action, body.name, windowId);
+    const title = await codexAdapter.manageBackendThread(threadId, action, body.name, windowId, session.workspace);
     publishSessionChange('codex', threadId, { action, ...(action === 'rename' ? { title } : {}) });
     return { ok: true };
   }
@@ -77,6 +84,7 @@ export async function manageOverviewSession(deviceId, body) {
   }
   if (action === 'actions' && app === 'codex') return { actions: ['rename', 'archive'] };
   if (app === 'opencode') return manageOpenCodeSession(threadId, action, body.name);
+  if (app === 'claude') return manageClaudeSession(claudeRef(deviceId, threadId, session.workspace), action, body.name);
   if (!['actions', 'rename', 'archive', 'delete', 'remove'].includes(action)) throw new Error('不支持的会话操作');
   const messages = [];
   return withTemporarySession({ readyState: 1, send: raw => messages.push(JSON.parse(raw)) }, deviceId, async s => {

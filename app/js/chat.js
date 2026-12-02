@@ -4,6 +4,13 @@ const cache = new Map();
 const openCodeTools = new Set();
 $('cachedMore').onclick = () => loadOlderMessages();
 itemsEl.addEventListener('click', async e => {
+  const branch = e.target.closest('[data-claude-fork]');
+  if (branch && currentApp === 'claude') {
+    const sel = viewSel, id = lastChat?.thread;
+    if (id && await ask('从这轮的原生消息分叉会话？', '分叉') && sel === viewSel && lastChat?.thread === id)
+      send({ t: 'sessionManage', action: 'fork', id, sel, upToMessageId: branch.dataset.claudeFork });
+    return;
+  }
   const copy = e.target.closest('[data-copy-message]');
   if (copy) { await copyText(copy.closest('.msg').copyText, copy, false); return; }
   const fold = e.target.closest('[data-fold]');
@@ -27,7 +34,7 @@ itemsEl.addEventListener('click', async e => {
     box.classList.toggle('open');
     const children = box.querySelector(':scope > .taskChildren');
     if (children) children.hidden = !box.classList.contains('open');
-    if (['opencode', 'codex'].includes(currentApp) && tr.dataset.lazy) {
+    if (['opencode', 'codex', 'claude'].includes(currentApp) && tr.dataset.lazy) {
       const open = box.classList.contains('open');
       if (open) openCodeTools.add(box.dataset.i);
       else openCodeTools.delete(box.dataset.i);
@@ -393,7 +400,10 @@ function renderItem(it, readOnly = false) {
     if (it.src === 'devin' && !readOnly) el.insertAdjacentHTML('beforeend', `<div class="rv"><button class="foldBtn" data-fold="${esc(it.i)}" title="折叠这一轮">▾</button><span class="turnSum"></span><button class="revertBtn" data-revert="${esc(it.i)}">回到这里</button></div>`);
   }
   // it.h comes from the whitelist sanitizer in server/page/common.js (clean): plain tags only, text escaped.
-  else if (it.k === 'assistant') { el.copyText = it.t || ''; el.innerHTML = currentApp === 'codex' || it.bodyFormat === 'markdown' ? codexReplyHtml(it, imageRefs) : currentApp === 'opencode' ? codexMarkdown.render(it.t || '', { imageRefs }) : it.h || ''; dressMessage(el); }
+  else if (it.k === 'assistant') { el.copyText = it.t || ''; el.innerHTML = currentApp === 'codex' || it.bodyFormat === 'markdown' ? codexReplyHtml(it, imageRefs) : isApiApp(currentApp) ? codexMarkdown.render(it.t || '', { imageRefs }) : it.h || ''; dressMessage(el);
+    if (currentApp === 'claude' && it.forkMessageId && !it.live && !readOnly)
+      el.insertAdjacentHTML('beforeend', `<button data-claude-fork="${esc(it.forkMessageId)}">从此轮分叉</button>`);
+  }
   else if (it.k === 'opencodeQuestion') el.innerHTML = openCodeQuestionHtml(it);
   else if (it.k === 'thinking') {
     const lines = String(it.t || '').split('\n');

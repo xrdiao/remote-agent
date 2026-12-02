@@ -5,7 +5,7 @@ const ovLevel = level => ({ work: 'fusion', 'peer-tasks': 'devices', 'device-con
 const ovS = { ...OV_ROOT, level: ovLevel(store.get('ov-level')) };
 const ovIsOverview = () => ['sessions', 'projects', 'favorites'].includes(ovS.level);
 const OV_RANK = { done: 0, wait: 1, err: 1, run: 2, idle: 3, unknown: 4, unloaded: 5 };
-const OV_AGENT = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', opencode: 'OpenCode' };
+const OV_AGENT = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', opencode: 'OpenCode', claude: 'Claude Code' };
 const OV_EN = {
   '返回概览': 'Back to overview', '上一级': 'Up one level', '菜单': 'Menu', '全部': 'All', '在线': 'Online', '项目': 'Projects', '会话': 'Sessions',
   '工作台': 'Workbench', '文件': 'Files', 'RA 终端': 'Terminal', '待确认': 'Needs approval', '同步': 'Sync', '新建': 'New',
@@ -174,7 +174,17 @@ function ovPreviewHtml(r) {
     : !preview?.value ? ovT('正在读取最新消息…')
     : !preview.value.available ? ovT('暂无可读取的摘要')
     : !preview.value.last ? ovT('暂无文本消息') : '';
-  return hint ? `<div class="ov-hint">${esc(hint)}</div>` : `<div class="ov-last" data-ov-scroll="preview:${esc(r.key)}">${ovText(preview.value.text)}</div>`;
+  return (hint ? `<div class="ov-hint">${esc(hint)}</div>` : `<div class="ov-last" data-ov-scroll="preview:${esc(r.key)}">${ovText(preview.value.text)}</div>`)
+    + ovContextMeta(r, preview?.value);
+}
+// Model, latest tool and context usage of the last turn, for agents that report context here.
+function ovContextMeta(r, value) {
+  if (!value?.context) return '';
+  const { pct, used, limit } = value.context, tool = r.state !== 'run' && value.tools?.at(-1);
+  const usage = pct == null ? I18N.tr('尚未统计') : `${pct}%` + (used == null || !limit ? '' : ` · ${fmtTok(used)} / ${fmtTok(limit)}`);
+  return '<div class="ov-meta">' + (r.state !== 'run' && value.model ? `<span class="ovRaw">${esc(value.model)}</span>` : '')
+    + (tool ? `<span class="ovRaw">${tool.state === 'done' ? '✓' : tool.state === 'error' ? '!' : '◌'} ${esc(tool.label.slice(0, 80))}</span>` : '')
+    + `<span>${I18N.tr('上下文')} ${esc(usage)}</span></div>`;
 }
 function ovFetch(e, updated = false) {
   const st = ovStOf(e.id);

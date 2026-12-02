@@ -66,7 +66,7 @@ export const subscriptionMethods = {
       this.navigationFirstScreen = null;
       this.stopChatUpdates();
     }
-    if (!this.editorCdp && this.app !== 'opencode' && !this.codexBackend && this.mode !== 'screen') return;
+    if (!this.editorCdp && this.app !== 'opencode' && !isHeadlessAgent(this.app) && !this.codexBackend && this.mode !== 'screen') return;
     if (!this.visible && this.mode === 'screen') return this.stopVisual();
     if (this.visible) return this.setMode(this.mode, false, true);
   },

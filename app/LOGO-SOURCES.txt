@@ -18,3 +18,9 @@ Codex
   Notes:  Product mark (cloud outline with >_ ). White fill on dark tiles, original #0D0D0D on light.
   Also shipped beside blossom-*.svg (OpenAI monoblossom) as the extension marketplace icon;
   the cloud mark is the Codex-specific product symbol used inside the extension UI.
+
+Claude Code
+  Source: Official Anthropic Claude Code VS Code extension (publisher anthropic, extension
+          claude-code 2.1.334), packaged asset: resources/claude-logo.svg
+  Notes:  Claude spark mark, original #D97757 fill kept for both tiles (dark and light files are identical).
+          Only the width/height/style attributes were removed; geometry unchanged.

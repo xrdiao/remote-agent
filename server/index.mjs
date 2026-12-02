@@ -25,6 +25,7 @@ import { terminalService } from './terminal-service.mjs';
 import { openCode } from './opencode/state.mjs';
 import { codexBackend } from './codex/state.mjs';
 import { claudeCode } from './claude/state.mjs';
+import { authorizeClaudeQueueMcp, startClaudeQueue } from './claude/queue.mjs';
 import { initializeUploads } from '../lib/uploads.mjs';
 import { stopPeerJobs } from './peer/jobs.mjs';
 import { connectNativeTaskSignals } from './agent/native-task-signals.mjs';
@@ -49,6 +50,7 @@ const getRemoteMcp = () => remoteMcp ??= import('./integrations/ra-mcp/server.mj
   .then(({ createRemoteMcpServer }) => {
     const mcp = createRemoteMcpServer(remoteMcpUrl);
     stopDurableTaskDispatch = initializeDurableTaskDispatch(mcp.auth.canDispatch);
+    authorizeClaudeQueueMcp(mcp.auth.canDispatch);
     if (mcp.manualWakeup) void listenForWorkWakeups(DATA_DIR, mcp.manualWakeup)
       .then(socket => { workWakeupSocket = socket; })
       .catch(() => console.error('[ra-mcp] local Work wakeup socket unavailable'));
@@ -71,6 +73,8 @@ function initializeRaCore() {
   }
 }
 
+const stopClaudeQueue = startClaudeQueue();
+
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => {
   stopDurableTaskDispatch?.();
   workWakeupSocket?.close();
@@ -81,6 +85,7 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(s
   try { stopPeerJobs(); } catch (error) { console.error('[peer]', error.message); }
   terminalService.dispose();
   openCode.close();
+  stopClaudeQueue();
   claudeCode.close();
   codexBackend.close();
   process.exit(code);

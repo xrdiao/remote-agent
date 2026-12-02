@@ -451,7 +451,7 @@
       nativeIds: user?.nativeIds || [], lastUserId: found ? users(found).at(-1)?.clientUserMessageId || '' : '',
       user: user?.message || '', nativeInput: user?.nativeInput || null, text: reply?.content || '',
       accepted: !!user && codexSendState(false, state.thread).runs.some(value => value.id === found?.entry.turnId),
-      active, ended, interrupted: turn?.status === 'interrupted',
+      active, ended, interrupted: turn?.status === 'interrupted', failed: turn?.status === 'failed',
       completed: ['complete', 'completed'].includes(turn?.status) && !!reply?.completed && !error, error,
       items: turn ? codexTurnItems(found.el, found.entry) : [] };
 

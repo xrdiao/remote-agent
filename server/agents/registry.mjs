@@ -7,6 +7,7 @@ import { createFusionProviderRegistry, defineFusionProvider } from '../fusion/pr
 import { NativeAgentProvider } from '../fusion/providers/window.mjs';
 import { backgroundCodex } from '../fusion/providers/codex-backend.mjs';
 import { fusionOpenCode } from '../fusion/opencode.mjs';
+import { fusionClaude } from '../fusion/providers/claude.mjs';
 import { agentDefinitions } from './definitions.mjs';
 import { EDITORS } from '../config.mjs';
 import { listWindows, codexWindows } from '../windows.mjs';
@@ -33,7 +34,8 @@ const bindings = {
   opencode: { implementation: opencode, discover: () => openCode.discover(),
     task: createOpenCodeTaskAdapter(agentDefinitions.opencode), fusion: { api: fusionOpenCode } },
   fusion: { implementation: fusion },
-  claude: { implementation: claude, discover: claude.discoverClaude, task: createClaudeTaskAdapter(agentDefinitions.claude) },
+  claude: { implementation: claude, discover: claude.discoverClaude, task: createClaudeTaskAdapter(agentDefinitions.claude),
+    fusion: { sdk: fusionClaude } },
 };
 
 export function createAgentRegistry(definitions, bindings = {}) {

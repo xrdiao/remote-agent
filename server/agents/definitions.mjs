@@ -104,12 +104,15 @@ export const agentDefinitions = defineAgentDefinitions([
   },
   {
     id: 'claude', name: 'Claude', role: 'executor',
-    ui: { kind: 'headless', connection: true, capabilities: {
-      ...noComposerUi, questions: true, approvals: true, usage: false,
+    ui: { kind: 'headless', connection: true, sessionLibrary: true, capabilities: {
+      ...noComposerUi, model: true, effort: true, fast: true, questions: true, approvals: true, attachments: true, editor: true,
+      terminal: true, usage: true, queue: true, queueEdit: true,
     } },
     task: { order: 4, catalogOrder: 4, windowless: true, fencedSubmission: true, transports: { sdk: 'claude:agent-sdk' },
       directSubmissionFence: true, nativeDefaultApproval: true, retainCancelTurn: true,
-      capabilities: { ...nativeTask, readSettings: false, updateSettings: false } },
+      capabilities: { ...nativeTask, raQueue: true, steer: true } },
+    fusion: { kind: 'sdk', localController: 'sdk', localWorker: 'sdk', routes: { sdk: { transport: 'claude:agent-sdk',
+      windowId: 'claude', controller: true, worker: true, sharedMainCapacity: true } } },
   },
 ]);
 
@@ -161,7 +164,7 @@ export function taskSendModes(app, windowId, tracked = false) {
   const task = agentDefinitions[app]?.task;
   const route = taskTransport(task, windowId, windowId ? undefined : 'session');
   if (tracked) return (task?.submissionModes || ['idle']).filter(mode => !route?.sendModes || route.sendModes.includes(mode));
-  return route?.sendModes || ['idle', ...(task?.capabilities?.nativeQueue ? ['queue'] : []),
+  return route?.sendModes || ['idle', ...((task?.capabilities?.nativeQueue || task?.capabilities?.raQueue) ? ['queue'] : []),
     ...(task?.capabilities?.steer ? ['now'] : [])];
 }
 export function taskAddressCapability(app, windowId, key) {

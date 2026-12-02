@@ -5,7 +5,6 @@ import { addViewer, removeViewer } from '../lib/notify.mjs';
 import { clientIp } from './http/ratelimit.mjs';
 import { originAllowed } from './http/static.mjs';
 import { subscribeLibrary } from '../lib/session-library.mjs';
-import { sessionLibraryForDevice } from './overview.mjs';
 import { subscribeOperations } from './operations.mjs';
 import { voiceWss } from './voice/service.mjs';
 import { phoneWss } from './phone/control.mjs';
@@ -126,7 +125,7 @@ function connect(ws, req, recovery) {
     scheduler = new CommandScheduler(session, authorized);
     commands = commandVerifier(device, '/ws');
     const recipient = session.connectionView.recipient();
-    unsubscribeLibrary = subscribeLibrary(recipient, () => sessionLibraryForDevice(device.id));
+    unsubscribeLibrary = subscribeLibrary(recipient);
     addViewer(session);
     ws.send(JSON.stringify({ t: 'auth', ok: true, ...identity, lastSelection: lastSelection(device.id),
       resumeId: session.resumeId, resumed, mode: session.mode, draftEpoch: session.draftEpoch || '',

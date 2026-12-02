@@ -254,9 +254,21 @@ function codexBackendInterrupted(turn) {
   return turn?.status === 'interrupted' && Number.isFinite(turn.completedAt) && turn.completedAt > 0;
 }
 
-export async function cancelExactCodexBackendTurn(backend, row, receipt, { prompt, submission, binding, beforeStop } = {}) {
+export async function cancelExactCodexBackendTurn(backend, row, receipt, { prompt, submission, attempt, expectedTurnId, binding, beforeStop } = {}) {
+  const keyOf = turnId => JSON.stringify({ threadId: row.threadId, turnId, receipt });
+  const matchesTurn = turnId => (expectedTurnId == null || turnId === expectedTurnId)
+    && (attempt?.method !== 'turn/steer' || attempt.turnId === turnId)
+    && (binding === undefined || binding === keyOf(turnId));
+  if (submission && !matchesTurn(submission.turnId)) fail('native_cancel_turn_changed');
   const read = async () => {
-    if (!backend.hasWriter(row.threadId)) fail('codex_runtime_owner_unverified');
+    if (!backend.hasWriter(row.threadId)) {
+      if (!submission) fail('codex_runtime_owner_unverified');
+      await backend.load(row.threadId, { resumeProject: row.workspace, deferGoalContinuation: true,
+        recoverWriter: thread => {
+          const state = codexBackendTaskState(backend, row, receipt, prompt, thread, submission);
+          return state?.latest && state.turn.status === 'inProgress' && thread.status?.type === 'active' && matchesTurn(state.turn.id);
+        } });
+    }
     await backend.refresh(row.threadId, { reconcile: true });
     const thread = backend.threads.get(row.threadId);
     let state = codexBackendTaskState(backend, row, receipt, prompt, thread, submission);
@@ -274,12 +286,12 @@ export async function cancelExactCodexBackendTurn(backend, row, receipt, { promp
         state = { latest: true, turn };
     }
     // Steer adds a user item to the same native turn. Only turn identity governs stop ownership.
-    if (!state?.latest || state.turn.status !== 'inProgress' || !backend.hasWriter(row.threadId)
+    if (!state?.latest || state.turn.status !== 'inProgress' || !matchesTurn(state.turn.id) || !backend.hasWriter(row.threadId)
         || backend.releasing.has(row.threadId)) fail('cannot_prove_active_native_turn_for_cancel');
     return state;
   };
   const initial = await read();
-  const key = JSON.stringify({ threadId: row.threadId, turnId: initial.turn.id, receipt });
+  const key = keyOf(initial.turn.id);
   if (binding !== undefined && binding !== key) fail('native_cancel_turn_changed');
   return { binding: key, turn: { turnId: initial.turn.id }, stop: async () => {
     await beforeStop?.();
@@ -324,14 +336,24 @@ function codexBackendRequest(row, state) {
     options, native, permissionKey: key, ...(permissions ? { grantScope: 'turn' } : {}) };
 }
 
-export function readCodexBackendProgress(backend, row, args, thread) {
+export function readCodexBackendProgress(backend, row, args, thread, { freshNative = false } = {}) {
   const receipt = args.after_message_id;
   const expected = args.expected_native_submission;
   if (expected && expected.requestId !== args.expected_native_request_id) return {};
   const state = codexBackendTaskState(backend, row, receipt, args.expected_prompt, thread, expected);
   if (!state) return {};
   const { turn, current, latest, busy, requests } = state, approval = args.expected_command_approval;
-  if (!backend.hasWriter(row.threadId) && !backend.hasObservedTurn?.(row.threadId, turn.id))
+  if (args.expected_turn_id != null && args.expected_turn_id !== turn.id) return {};
+  const attempt = args.expected_codex_submit;
+  const legacy = args.expected_legacy_boundary;
+  if (attempt?.method === 'turn/steer' && attempt.turnId !== turn.id || legacy?.turnId && legacy.turnId !== turn.id)
+    return { reason: 'native_turn_changed' };
+  const committed = attempt?.version === 1 && attempt.phase === 'committing'
+    && ['turn/start', 'turn/steer', 'thread/queue/add'].includes(attempt.method) && REQUEST_ID.test(attempt.requestId || '')
+    && attempt.threadId === row.threadId && attempt.requestId === args.expected_native_request_id
+    && receipt === row.threadId + ':user-message:' + attempt.requestId;
+  if (!backend.hasWriter(row.threadId) && !backend.hasObservedTurn?.(row.threadId, turn.id)
+      && !(freshNative && (expected || committed || legacy?.receipt === receipt)))
     return { reason: 'codex_runtime_owner_unverified' };
   const reply = turn.items.findLast(item => ['agentMessage', 'plan'].includes(item.type) && item.text?.trim());
   const hasTurnRequest = requests.some(request => request.params.turnId === turn.id);
@@ -342,6 +364,7 @@ export function readCodexBackendProgress(backend, row, args, thread) {
   const exactCancellation = codexBackendInterrupted(turn);
   const unconfirmedInterruption = turn.status === 'interrupted' && !exactCancellation;
   const terminal = exactCompletion || exactFailure || exactCancellation;
+  if (legacy && !terminal) return { reason: 'native_submission_receipt_unverifiable' };
   const nativeSubmission = expected || codexBackendSubmission(row, args.expected_native_request_id, receipt, turn.id, args.expected_prompt);
   const command = approval?.turnId === turn.id && !requests.some(request => request.id === approval.requestId
     && request.params.turnId === turn.id) && turn.items.find(item => item.type === 'commandExecution' && item.id === approval.itemId);
@@ -387,19 +410,39 @@ export async function readCodexBackendTaskProgress(backend, row, args) {
   const cached = args.after_message_id ? readCodexBackendProgress(backend, row, args) : {};
   if (cached.waiting || cached.exactCompletion || cached.exactFailure || !args.terminal_only && cached.exactActive)
     return { available:true, ...cached };
+  await backend.client.connect?.();
   const generation = backend.client.generation;
   const signal = cdpRead.getStore() || AbortSignal.timeout(8000);
   const thread = await backend.readNativeThread(row.threadId, signal);
   const current = () => backend.client.generation === generation && backend.client.ready;
   signal.throwIfAborted();
   if (!current()) return {};
-  const observed = args.after_message_id ? readCodexBackendProgress(backend, row, args, thread) : {};
+  let observed = args.after_message_id ? readCodexBackendProgress(backend, row, args, thread, { freshNative: true }) : {};
   const needsWriter = !backend.hasWriter(row.threadId);
   let queue;
-  if (!observed.nativeTurnId && !needsWriter && (args.reconcile_codex_send || args.native_queued)) {
+  if (!observed.nativeTurnId && (args.reconcile_codex_send || args.native_queued)) {
     const preflight = args.expected_codex_submit?.phase === 'preflight';
     queue = await readCodexBackendSubmitQueue(backend, row,
       preflight ? { ...args, after_message_id:'' } : args, thread, generation, signal);
+  }
+  if (needsWriter && args.recover_writer && (observed.exactActive || queue?.reconciledQueueId)) {
+    // Recover only a tracked, exact attachment to a thread still loaded by
+    // this native server. Manual UNKNOWN readback never enters this path.
+    const live = await backend.load(row.threadId, { resumeProject: row.workspace, deferGoalContinuation: true,
+      recoverWriter: async native => {
+        if (observed.exactActive) {
+          const state = codexBackendTaskState(backend, row, args.after_message_id, args.expected_prompt,
+            native, observed.nativeSubmission);
+          return state?.latest && state.turn.id === observed.nativeTurnId && state.turn.status === 'inProgress'
+            && native.status?.type === 'active';
+        }
+        const verified = await readCodexBackendSubmitQueue(backend, row, args, native, generation, signal);
+        return verified.reconciledQueueId === queue.reconciledQueueId;
+      } }).catch(() => null);
+    signal.throwIfAborted();
+    if (!current()) return {};
+    if (live && args.after_message_id)
+      observed = readCodexBackendProgress(backend, row, args, live, { freshNative: true });
   }
   if (observed.reason === 'codex_runtime_owner_unverified') return observed;
   if (!observed.nativeTurnId && queue) return current() ? { available:true, ...queue } : {};
@@ -460,6 +503,7 @@ export async function readCodexBackendSubmitQueue(backend, row, args, thread, ge
   const matching = queue.filter(entry => entry.clientUserMessageId === requestId);
   const [entry] = matching;
   if (matching.length !== 1 || !REQUEST_ID.test(entry?.id || '') || entry.input?.length !== 1
+      || args.expected_native_queue_id && entry.id !== args.expected_native_queue_id
       || entry.input[0].type !== 'text' || entry.input[0].text !== args.expected_prompt) return {};
   return { reconciledQueueId: entry.id };
 }
@@ -570,7 +614,7 @@ export async function readNativeConversationProgress(source, row, args) {
   }
   if (row.app === 'codex' && receipt && args.expected_cancel_turn_id !== undefined) {
     const turn = await readNativeTurn(source.cdp, row, receipt, true);
-    if (turn?.interrupted && turn.threadId === row.threadId && turn.turnId === args.expected_cancel_turn_id) {
+    if (turn?.interrupted && turn.ended && turn.threadId === row.threadId && turn.turnId === args.expected_cancel_turn_id) {
       codexSubmissionInput(row, receipt, args.expected_prompt, args.expected_native_submission, turn);
       assertNativeProject(await readNativeContext(source.cdp, row.app, row.threadId), project, row.threadId);
       return { available: true, busy: false, waiting: '', run: { id: turn.turnId, status: 'stopped' },
@@ -601,6 +645,8 @@ export async function readNativeConversationProgress(source, row, args) {
     catch (error) { requestBlocker = error.approvalBlocker; }
   }
   const matches = matchesCodexReceipt(row, receipt, turn);
+  if (matches && args.expected_turn_id != null && turn.turnId !== args.expected_turn_id)
+    return { available: false, reason: 'native_turn_changed' };
   if (matches && args.expected_native_submission)
     codexSubmissionInput(row, receipt, args.expected_prompt, args.expected_native_submission, turn);
   const currentTurn = matches && turn.current === true;
@@ -619,20 +665,21 @@ export async function readNativeConversationProgress(source, row, args) {
   const exactCompletion = matches && turn.ended === true && turn.completed === true && !turn.error
     && !waitingRequest && !!str(turn.text).trim() && (!currentTurn || runMatches && !state.busy && !state.waiting
       && !['running', 'in_progress', 'busy', 'inProgress'].includes(state.run?.status));
-  const run = exactCompletion ? { id: turn.turnId, status: 'completed' } : state.run;
+  const exactFailure = row.app === 'codex' && matches && !!args.expected_native_submission && turn.ended && turn.failed;
+  const run = exactCompletion || exactFailure ? { id: turn.turnId, status: exactFailure ? 'error' : 'completed' } : state.run;
   const text = currentTurn || exactCompletion ? str(turn.text).slice(0, 16000) : '';
   let approvalBlocker;
   if (row.app === 'codex' && currentTurn && state.waiting && !waitingRequest) {
     approvalBlocker = runMatches && requestBlocker?.turn_id === turn.turnId
       ? requestBlocker : codexApprovalBlocker(row, turn.turnId, runMatches ? undefined : 'native_request_turn_mismatch');
   }
-  return { available: true, busy: exactCompletion ? false : !!state.busy, commandApproval,
+  return { available: true, busy: exactCompletion || exactFailure ? false : !!state.busy, commandApproval,
     waiting: waitingRequest ? waitingRequest.id : exactCompletion ? '' : str(state.waiting), run, waitingRequest, waitingBinding, approvalBlocker,
-    last: text, lastUserMessageId: row.app === 'codex' && (currentTurn || exactCompletion) ? receipt : str(turn?.lastUserMessageId), currentTurn,
+    last: text, lastUserMessageId: row.app === 'codex' && (currentTurn || exactCompletion || exactFailure) ? receipt : str(turn?.lastUserMessageId), currentTurn,
     ...(row.app === 'codex' && matches ? { nativeTurnId: turn.turnId, exactActive: currentTurn && runMatches && turn.active } : {}),
     assistantAfter: (currentTurn || exactCompletion) && !!text.trim(),
-    statusKnown: (currentTurn && runMatches || exactCompletion) && turn.ended === true,
-    completed: exactCompletion, exactCompletion,
+    statusKnown: (currentTurn && runMatches || exactCompletion || exactFailure) && turn.ended === true,
+    completed: exactCompletion, exactCompletion, exactFailure, ...(exactFailure && { error: turn.error }),
     reason: matches && !currentTurn && !exactCompletion ? 'native_turn_changed' : !matches ? 'no_native_send_correlation'
       : approvalBlocker?.reason || '',
   };

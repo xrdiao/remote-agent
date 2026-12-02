@@ -309,7 +309,8 @@ async function runAgentMenuAction(id, action, extra, target, entry) {
       else status(message, ok);
     };
     try {
-      await ovManageSession(target, action, extra);
+      const result = await ovManageSession(target, action, extra);
+      if (action === 'fork') return feedback('已分叉会话 ' + result.thread_id);
       feedback(action === 'favorite' ? extra.favorite ? '已收藏' : '已取消收藏' : target.fusion
         ? action === 'rename' ? '已重命名工作台' : action === 'stop' ? '已请求停止工作台' : '已删除工作台' : action === 'rename' ? '已重命名会话' : '已删除／归档会话');
     } catch (error) { feedback(error.message, false); }
@@ -386,6 +387,10 @@ $('sheet').addEventListener('click', async e => {
       const on = !(target ? target.favorite : agentFavoriteState(id));
       closeSheet();
       return runAgentMenuAction(id, 'favorite', { favorite: on }, target, entry);
+    }
+    if (b.dataset.agentAction === 'fork') {
+      closeSheet();
+      return runAgentMenuAction(id, 'fork', {}, target, entry);
     }
     if (b.dataset.agentAction === 'rename') {
       const next = window.prompt(target?.fusion ? I18N.tr('新的工作台名称') : '新的会话名称', name);
@@ -574,7 +579,7 @@ $('sheet').addEventListener('click', async e => {
     if (!['codex-run', 'codex-chat', 'model', 'effort'].includes(b.dataset.kind)) beginSwitch(b.dataset.kind);
     return send({ t: 'pickMenu', kind: b.dataset.kind, label: b.dataset.label,
       ...(confirmFullAccess ? { confirmFullAccess: true } : {}),
-      ...(currentApp === 'codex' && b.dataset.kind === 'model' ? { name: b.dataset.modelId } : {}) });
+      ...(['codex', 'claude'].includes(currentApp) && b.dataset.kind === 'model' ? { name: b.dataset.modelId } : {}) });
   }
   if (b.dataset.chopen) { const diff = changeFiles.find(f => f.name === b.dataset.chopen)?.diff || ''; closeSheet(); return openFile(b.dataset.chopen, diff, true); }
   if (b.dataset.ch) {

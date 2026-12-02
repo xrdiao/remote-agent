@@ -399,11 +399,14 @@ export class Context {
     };
     if (newFolder) await b.dialog(path.basename(root), () => b.click('[data-computer-project="new"]'));
     else await b.click('[data-computer-project="chat"]');
-    const ready = `windowReady&&!selectedConversation.navigation&&lastChat?.thread&&lastChat.thread!==${attr(previous)}&&currentApp===${attr(app)}`;
+    const conversation = app === 'claude'
+      ? `lastChat?.empty===true&&viewSel.split('|')[1]===${attr(target.root)}`
+      : `lastChat?.thread&&lastChat.thread!==${attr(previous)}`;
+    const ready = `windowReady&&!selectedConversation.navigation&&(${conversation})&&currentApp===${attr(app)}`;
     await b.wait(`(${ready})||!!document.querySelector('[data-project-trust="yes"]')`, '项目创建或信任确认', b.timeout, projectFailure);
     if (await b.has('[data-project-trust="yes"]')) await b.click('[data-project-trust="yes"]');
     await b.wait(ready, '新建原生会话', b.timeout, projectFailure);
-    const selection = await b.read("({thread:lastChat.thread,win:currentWindow,window:viewSel.split('|')[1]})");
+    const selection = await b.read("({thread:lastChat.thread||'',win:currentWindow,window:viewSel.split('|')[1]})");
     if (p0GenerationSlots.has(target.slot)) {
       const candidate = { ...target, ...selection };
       candidate.projectRead = await this.verifyProject(candidate);

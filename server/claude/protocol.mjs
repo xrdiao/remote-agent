@@ -6,6 +6,9 @@ const limit = (value, size) => typeof value === 'string' ? value.slice(0, size) 
 export const contentText = content => typeof content === 'string' ? content : Array.isArray(content)
   ? content.filter(block => block?.type === 'text').map(block => block.text || '').join('\n') : '';
 
+const hasPromptContent = content => Boolean(contentText(content).trim())
+  || Array.isArray(content) && content.some(block => block?.type === 'image' || block?.type === 'document');
+
 export function matchesPrompt(frame, sessionId, messageId) {
   if (frame.session_id !== sessionId || frame.parent_tool_use_id || frame.parent_agent_id || frame.agent_id) return false;
   const ids = frame.user_message_uuids;
@@ -16,7 +19,7 @@ export function matchesPrompt(frame, sessionId, messageId) {
 export function matchesUser(frame, sessionId, messageId) {
   return frame.type === 'user' && frame.uuid === messageId && frame.session_id === sessionId
     && !frame.parent_tool_use_id && !frame.parent_agent_id && !frame.agent_id && !frame.isSynthetic
-    && frame.message?.role === 'user' && Boolean(contentText(frame.message.content).trim());
+    && frame.message?.role === 'user' && hasPromptContent(frame.message.content);
 }
 
 export function terminalState(frame) {

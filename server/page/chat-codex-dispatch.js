@@ -35,13 +35,18 @@
         && node.value?.kind === 'local' && node.value.conversationId === thread));
     return owners.size === 1 ? owners.values().next().value : null;
   };
-  const submitCodexMessage = async (follow = '', dispatch = false, requestId = '', expectedThread, trackClientId = false) => {
+  const submitCodexMessage = async (follow = '', dispatch = false, requestId = '', expectedThread, trackClientId = false, expectedTurn) => {
     const editor = codexPromptEl();
     const target = codexComposerProps(editor, expectedThread);
     const props = target?.find(p => typeof p.handleSubmit === 'function' && 'submitDisabled' in p);
     if (!props || props.submitDisabled || props.isInteractionBlocked || props.interactionsEnabled === false) return false;
     const thread = codexComposerThread(target) ?? expectedThread ?? codexThread();
     if (typeof props.conversationId === 'string' && props.conversationId !== thread) return false;
+    if (follow === 'steer') {
+      const state = codexReceiptState(thread), latest = state.entries.at(-1);
+      if (!expectedTurn || latest?.turnId !== expectedTurn || codexStoredTurn(latest, state.scopes)?.status !== 'inProgress')
+        return false;
+    }
     let submit = props.handleSubmit;
     if (follow || trackClientId) {
       // The button handler receives a DOM event and fixes the primary action.

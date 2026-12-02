@@ -194,6 +194,7 @@ const I18N = (() => {
     "请回答所有问题": "Please answer every question",
     "请在电脑运行 scripts/start-opencode.sh": "Run scripts/start-opencode.sh on the computer",
     "未启动 · 点击启动后在后台运行": "Stopped · Launches in the background",
+    "按需运行，无需启动": "Runs on demand · no launch needed",
     "打开主对话": "Open main conversation",
     "查看任务": "View tasks",
     "停止工作台": "Stop workbench",

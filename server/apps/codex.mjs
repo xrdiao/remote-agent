@@ -16,7 +16,7 @@ import { FOCUS_COMPOSER } from '../agent/primitives.mjs';
 import { resetThinkingCaches } from '../agent/thinking-cache.mjs';
 import { computerId, readState, saveState } from '../../lib/auth.mjs';
 import { fusionProject, allFusionRuns } from '../fusion/state.mjs';
-import { removeLibrarySession, publishSessionChange, rememberSessionMessage, rememberSessionStatuses, sessionId } from '../../lib/session-library.mjs';
+import { readLibrary, removeLibrarySession, publishSessionChange, rememberSessionMessage, rememberSessionStatuses, sessionId } from '../../lib/session-library.mjs';
 import { NativeCdp, nativeWindow, nativeWindowAt, nativeSessionCatalog, nativeTargets } from '../native-windows.mjs';
 import { bindOperation, currentOperation } from '../operations.mjs';
 import { markSendSubmitted } from '../ws/send-lifecycle.mjs';
@@ -53,7 +53,8 @@ const goalVersion = goal => goal ? JSON.stringify([goal.updatedAt, goal.status, 
 
 async function codexGoalRequest(session, id, action, message) {
   const owner = session.codexBackend ? await adapter.backendOwner(id, action !== 'read', session.codexAccountWindowId) : null;
-  if (session.codexBackend && action !== 'read' && (owner ? owner.role !== 'owner' : !codexBackend.canWrite(id)))
+  if (session.codexBackend && (!codexBackend.canAccess(id, session.deviceId)
+      || owner && (!samePath(owner.cwd, session.codexDirectory) || action !== 'read' && owner.role !== 'owner')))
     throw new Error('Codex 原生会话写入所有者未确认');
   const attached = session.codexBackend ? null : session.cdp;
   const cdp = attached || (owner && new Cdp(owner.chatWs));
@@ -92,12 +93,20 @@ async function codexGoalRequest(session, id, action, message) {
       codexBackend.changed(id);
       return goal;
     };
-    return action === 'read' ? await update() : await codexBackend.withWriter(id, update, { deferGoalContinuation: true });
+    if (action === 'read') {
+      const native = await codexBackend.readNativeMetadata(id);
+      if (!samePath(native.cwd, session.codexDirectory)) throw new Error('Codex 原生会话项目已变化');
+      return await update();
+    }
+    return await codexBackend.withWriter(id, update, { deferGoalContinuation: true, resumeProject: session.codexDirectory });
   } finally { if (owner) cdp.close(); }
 }
 
 function backendAgentRows(s) {
-  return [...codexBackend.records.values()].filter(row => codexBackend.canAccess(row.id, s.deviceId)).map(row => ({ id: `thread:${CODEX_BACKEND}:${row.id}`,
+  return [...codexBackend.records.values()].filter(row => {
+    const saved = readLibrary().codex?.[row.id];
+    return !saved?.archived && !saved?.deleted && codexBackend.canAccess(row.id, s.deviceId);
+  }).map(row => ({ id: `thread:${CODEX_BACKEND}:${row.id}`,
     title: row.title, workspace: row.cwd, window: path.basename(row.cwd), group: '', lastUsed: row.updatedAt * 1000,
     current: s.codexBackend && row.id === s.threadId, running: !codexBackend.threads.get(row.id)?.disconnected && (codexBackend.threads.get(row.id)?.turns.some(turn => turn.status === 'inProgress') || false) }));
 }
@@ -219,7 +228,10 @@ async function bindBackend(s, req) {
   let directory = req.project?.root ? safeHomePath(req.project.root).real
     : req.threadId ? null : safeHomePath(s.codexDirectory || os.homedir()).real;
   if (!req.threadId && !req.newSession) await codexBackend.refreshDirectory().catch(() => {});
-  const id = req.threadId || (!req.newSession && [...codexBackend.records.values()].filter(row => !row.phoneControl && samePath(path.resolve(localFilePath(row.cwd)), directory))
+  const id = req.threadId || (!req.newSession && [...codexBackend.records.values()].filter(row => {
+    const saved = readLibrary().codex?.[row.id];
+    return !saved?.archived && !saved?.deleted && !row.phoneControl && samePath(path.resolve(localFilePath(row.cwd)), directory);
+  })
     .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))[0]?.id);
   if (id && !codexBackend.canAccess(id, s.deviceId)) throw new Error('当前设备未获准访问此手机会话');
   if (id && !codexBackend.hasWriter(id)) {
@@ -309,12 +321,12 @@ const backendRoutes = {
   newProject(m) { return bindBackend(this, { project: { root: createProjectFolder(m.parent, m.name) }, newSession: true }); },
   projects(m) {
     const data = projectList(m.path || '');
-    if (!m.path) data.recent = [...new Set([...codexBackend.records.values()]
-      .filter(row => codexBackend.canAccess(row.id, this.deviceId)).map(row => row.cwd))]
+    if (!m.path) data.recent = [...new Set([...codexBackend.records.values()].map(row => row.cwd))]
       .map(root => ({ name: path.basename(root), path: root }));
     this.emit({ t: 'projects', ...data });
   },
-  send(m) { return this.sendMessage(String(m.text || ''), m.submit !== false, m.when, m.mentions || [], { requestId: m.requestId, draft: m.draft, text: m.text, draftEpoch: m.draftEpoch }); },
+  send(m) { return this.sendMessage(String(m.text || ''), m.submit !== false, m.when, m.mentions || [],
+    { requestId: m.requestId, draft: m.draft, text: m.text, draftEpoch: m.draftEpoch, expectedCodexTurnId: m.expectedCodexTurnId }); },
   async draft(m) {
     if ((m.draftEpoch || '') !== (this.draftEpoch || '')) return;
     const read = m.text === undefined, key = this.selectionKey();
@@ -338,11 +350,15 @@ const backendRoutes = {
     this.emit({ t: 'draftAck', sel: key, ok: true, text, read, draftEpoch: m.draftEpoch || '', revision: m.revision });
   },
   async stop(m) {
-    if ((m.sel || m.codexTurnId !== undefined) && m.sel !== this.selectionKey()) throw new Error('会话已切换，操作未执行');
+    const expected = m.expectedCodexTurnId ?? m.codexTurnId;
+    if ((m.sel || expected !== undefined) && m.sel !== this.selectionKey()) throw new Error('会话已切换，操作未执行');
     const id = this.threadId;
     m = await this.followCodexOwner(m);
-    if (!this.codexBackend) return this.handle(m);
-    return m.codexTurnId === undefined ? codexBackend.stop(id) : codexBackend.cancelTurn(id, m.codexTurnId);
+    if (!this.codexBackend) {
+      if (expected !== undefined) throw new Error('Codex 原生轮次所有者已变化');
+      return this.handle(m);
+    }
+    return m.codexTurnId === undefined ? codexBackend.stop(id, expected) : codexBackend.cancelTurn(id, m.codexTurnId);
   },
   async refresh() {
     const binding = ConversationRef.capture(this);
@@ -636,14 +652,16 @@ const backendRoutes = {
   async codexRename(m) {
     const id = parseAgentRef(m.id).id;
     if (!codexBackend.canAccess(id, this.deviceId)) throw new Error('当前设备未获准访问此手机会话');
-    const title = await adapter.manageBackendThread(id, 'rename', m.name);
+    const project = codexBackend.records.get(id)?.cwd || (id === this.threadId ? this.codexDirectory : undefined);
+    const title = await adapter.manageBackendThread(id, 'rename', m.name, '', project && safeHomePath(project).real);
     publishSessionChange('codex', id, { action: 'rename', title });
     return backendRoutes.agents.call(this, {});
   },
   async codexArchive(m) {
     const id = parseAgentRef(m.id).id;
     if (!codexBackend.canAccess(id, this.deviceId)) throw new Error('当前设备未获准访问此手机会话');
-    await adapter.manageBackendThread(id, 'archive');
+    const project = codexBackend.records.get(id)?.cwd || (id === this.threadId ? this.codexDirectory : undefined);
+    await adapter.manageBackendThread(id, 'archive', undefined, '', project && safeHomePath(project).real);
     publishSessionChange('codex', id, { action: 'archive' });
     this.emit({ t: 'codexArchived', id: m.id });
     return backendRoutes.agents.call(this, {});
@@ -786,18 +804,25 @@ export const adapter = {
     }
     if (codexBackend.phoneControl(id) || codexBackend.hasWriter(id)) return null;
     const owners = matches.filter(row => row.role === 'owner');
-    if (owners.length > 1) throw new Error('Codex 原生会话有多个写入所有者');
+    if (owners.length > 1) {
+      const selected = owners.filter(row => row.pageId === preferred);
+      if (selected.length === 1) return selected[0];
+      throw new Error('Codex 原生会话有多个写入所有者');
+    }
     return owners[0] || matches.find(row => row.pageId === preferred && row.visible) || matches.find(row => row.visible)
       || matches.find(row => row.pageId === preferred) || matches[0] || null;
   },
-  async manageBackendThread(id, action, name, preferred = '') {
+  async manageBackendThread(id, action, name, preferred = '', project) {
     if (!['rename', 'archive'].includes(action)) throw new Error('不支持的 Codex 会话操作');
     const rename = action === 'rename', title = rename ? String(name ?? '').trim().slice(0, 80) : '';
     if (rename && !title) throw new Error('会话名称不能为空');
     const perform = async () => {
       const owner = await adapter.backendOwner(id, !rename, preferred);
-      if (!owner) return rename ? codexBackend.renameInsideCommand(id, title) : codexBackend.manage(id, action);
-      if (owner.role !== 'owner') throw new Error('Codex 原生会话写入所有者未确认');
+      if (!owner) {
+        const options = { resumeProject: project, deferGoalContinuation: true };
+        return rename ? codexBackend.renameInsideCommand(id, title, options) : codexBackend.manage(id, action, undefined, options);
+      }
+      if (owner.role !== 'owner' || project && !samePath(owner.cwd, project)) throw new Error('Codex 原生会话写入所有者未确认');
       // The desktop client truncates at 60 before persisting, making an exact acknowledgement impossible.
       if (rename && title.length > 60) throw new Error('Codex 桌面会话名称不能超过 60 个字符');
       const cdp = new Cdp(owner.chatWs);
@@ -888,7 +913,9 @@ export const adapter = {
     if (receipt) this.draftEpoch = receipt.draftEpoch || '';
     const binding = ConversationRef.capture(this), { threadId: id, key: sel } = binding, files = pendingUploads(sel, this.deviceId);
     const resumeProject = this.codexDirectory;
-    if (!codexBackend.canAccess(id, this.deviceId) || codexBackend.client.readOnly)
+    const expectedTurnId = receipt?.expectedCodexTurnId
+      ?? codexBackend.threads.get(id)?.turns.findLast(turn => turn.status === 'inProgress')?.id;
+    if (!codexBackend.canAccess(id, this.deviceId))
       throw Object.assign(new Error('Codex 原生会话写入所有者未确认'), {
         code: 'codex_runtime_owner_unverified', outcomeUnknown: false,
       });
@@ -942,7 +969,7 @@ export const adapter = {
           operation?.finish();
         }
       }),
-    }, { resumeProject });
+    }, { resumeProject, expectedTurnId });
     if (!result.pending) accept(result);
     return result.queued;
   },
@@ -1114,6 +1141,9 @@ export const adapter = {
     const stillSelected = () => binding.isCurrent(this);
     const hasLocalFiles = mentions?.some(m => m.section === 'local-files');
     const before = await cdp.evaluate(helpersCall('codexSendState(true)'));
+    const expectedTurn = when === 'now' ? receipt?.expectedCodexTurnId || before.lastTurn : undefined;
+    if (when === 'now' && (!busy || !expectedTurn || before.lastTurn !== expectedTurn))
+      throw Object.assign(new Error('Codex 原生轮次已变化，追加未提交'), { outcomeUnknown: false });
     const hasAttachments = hasLocalFiles || before.hasDraftAttachments;
     if (before.payload == null) throw new Error('Codex 输入尚未就绪');
     const expected = (await serializedCodexPrompt(cdp, before.thread)).trim();
@@ -1165,7 +1195,7 @@ export const adapter = {
       }
       try {
         const submitted = await cdpRead.run(null, () => cdp.evaluate(helpersCall(
-          `submitCodexMessage(${JSON.stringify(action)}, true, ${JSON.stringify(nativeRequestId)}, ${JSON.stringify(before.thread)}, ${trackClientId})`,
+          `submitCodexMessage(${JSON.stringify(action)}, true, ${JSON.stringify(nativeRequestId)}, ${JSON.stringify(before.thread)}, ${trackClientId}, ${JSON.stringify(expectedTurn)})`,
         )));
         if (!submitted) throw new Error('Codex 提交入口当前不可用');
       } catch (error) {
@@ -1182,7 +1212,7 @@ export const adapter = {
       return queued;
     }
     let submitted, transportError;
-    try { submitted = await cdp.evaluate(helpersCall(`submitCodexMessage(${JSON.stringify(action)}, false, '', ${JSON.stringify(before.thread)})`)); }
+    try { submitted = await cdp.evaluate(helpersCall(`submitCodexMessage(${JSON.stringify(action)}, false, '', ${JSON.stringify(before.thread)}, false, ${JSON.stringify(expectedTurn)})`)); }
     catch (error) {
       if (error.code !== 'CDP_TRANSPORT') throw error;
       transportError = error.message;

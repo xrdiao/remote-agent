@@ -831,7 +831,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   $('pickModelLabel').textContent = mdl + effSuffix;
   $('pickModel').title = chat?.fusion ? `${chat.fusion.lead} · ${chat.fusion.effort} · ${chat.fusion.sidekick}${chat.fusion.fast ? ' · Fast' : ''}` : (chat?.model || '更换模型');
   const permName = PERM_LABEL[chat?.permission]?.[0];
-  $('pickPerm').hidden = true;
+  $('pickPerm').hidden = currentApp !== 'claude' || !chat?.permission;
   if (chat?.permission) { $('pickPerm').textContent = ({ 'Ask for approval': '询问', 'Approve for me': '替我审核', 'Full access': '完全批准' }[chat.permission] || permName || chat.permission); $('pickPerm').title = permName || chat.permission; }
   const codexBar = currentApp === 'codex' ? chat?.codex : null;
   $('add').hidden = false;
@@ -1303,16 +1303,18 @@ function queuedMessages(queued = chatStale ? [] : lastChat?.queued || [], qCount
   const pending = pendingEchoes.filter(p => p.kind === 'queue' && echoInSelection(p) && !p.represented);
   const nativeCount = Math.max(queued.length, devin ? qCount || 0 : 0);
   const count = queued.length ? nativeCount + pending.length : Math.max(nativeCount, pending.length);
-  return { count, pending, queued, devin };
+  return { count, pending, queued, devin, raQueue: currentApp === 'claude' };
 }
-function queuedMessagesHtml({ count, pending, queued, devin }) {
+function queuedMessagesHtml({ count, pending, queued, devin, raQueue }) {
   return pending.map(p => `<div class="q pending"><span class="qt">${esc(p.text)}</span><span class="sub">${I18N.tr(p.syncing ? '正在同步…' : p.confirmed ? '已排队' : p.unknown ? '发送结果待确认' : '发送中…')}</span></div>`).join('')
     + queued.map(q => `<div class="q"><span class="qt">${esc(q.t || '(空)')}</span>`
-      + (supportsCapability('queueEdit') ? ibtn('edit', devin ? '从队列取出，放回输入框' : '修改', `data-q="${esc(q.id)}" data-a="edit"`) : '')
-      + ibtn('enter', devin ? (q.sendDisabled ? '当前原生队列无法立即发送' : '从原生队列立即发送') : '打断当前这一轮，立刻发送',
+      + (raQueue && q.state !== 'QUEUED' ? `<span class="sub">${q.state === 'UNKNOWN' ? '原消息结果待核对' : q.queue === 'native_next' ? '等待原生轮次回执' : '正在晋升'}</span>`
+        + (q.state === 'NATIVE_QUEUED' ? ibtn('x', '撤回原生排队项', `data-q="${esc(q.id)}" data-a="remove"`, 'del') : '') + '</div>'
+        : (supportsCapability('queueEdit') ? ibtn('edit', devin ? '从队列取出，放回输入框' : '修改', `data-q="${esc(q.id)}" data-a="edit"`) : '')
+      + ibtn('enter', devin ? (q.sendDisabled ? '当前原生队列无法立即发送' : '从原生队列立即发送') : raQueue ? '空闲后发送' : '打断当前这一轮，立刻发送',
         `data-q="${esc(q.id)}" data-a="send"${devin && q.sendDisabled ? ' disabled' : ''}`)
       + (q.steerRun ? ibtn('plus', I18N.tr('立即追加'), `data-q="${esc(q.id)}" data-a="steer" data-run="${esc(q.steerRun)}"`) : '')
-      + ibtn('x', '删除', `data-q="${esc(q.id)}" data-a="remove"`, 'del') + '</div>').join('')
+      + ibtn('x', '删除', `data-q="${esc(q.id)}" data-a="remove"`, 'del') + '</div>')).join('')
     + (count && devin && !queued.length ? `<div class="q"><span class="qt">内容读不到，只显示数量</span></div>` : '');
 }
 const queueClearButton = queue => queue.devin ? ibtn('trash', '清空', 'data-a="clear" data-q=""', 'del') : '';
@@ -1328,6 +1330,7 @@ function showQueuedMessages() {
 }
 function renderQueue(busy, queued, subs = [], readonly = false, changed = 0, qCount = 0) {
   const bar = $('queueBar'), queue = queuedMessages(queued, qCount);
+  const append = currentApp === 'claude' && !chatStale && lastChat?.appendNotices?.at(-1);
   let html = '';
   if (readonly && !chatStale && lastChat?.subagent) html += `<div class="run sub"><span>正在查看子 Agent 的对话（只读）</span>${ibtn('back', '返回主对话', 'data-main')}</div>`;
   if (subs.length && !readonly) {
@@ -1345,6 +1348,8 @@ function renderQueue(busy, queued, subs = [], readonly = false, changed = 0, qCo
     const label = esc(I18N.tr(`改动了 ${changed} 个文件 ›`));
     notice.innerHTML = `<button data-changes title="${label}" aria-label="${label}">${fileEntryIcon(false)}<span>${changed}</span></button>`;
   }
+  if (append) html += `<div class="q"><span class="qt">${esc(append.t)}</span><span class="sub">${esc(
+    append.state === 'CANCELLED' ? '原生追加已取消' : append.disposition === 'same_turn' ? '原生结果确认同轮追加' : '原生结果确认下一轮')}</span></div>`;
   bar.innerHTML = html;
   bar.classList.toggle('show', Boolean(html));
   if (sheetKind === 'queued') renderQueuedList(queue);
@@ -1409,6 +1414,7 @@ $('changeNotice').onclick = e => { if (e.target.closest('[data-changes]')) reque
 $('sessionQuick').onclick = e => {
   switch (e.target.closest('[data-session-tool]')?.dataset.sessionTool) {
     case 'model': return $('pickModel').click();
+    case 'claude-goal': return openClaudeGoal();
     case 'permission': return ($('pickPerm').hidden ? $('pickMode') : $('pickPerm')).click();
     case 'files': return $('pickEditor').click();
     case 'diff': return requestSessionChanges();
@@ -1436,6 +1442,10 @@ $('queueBar').onclick = async e => {
   }
   if (b.dataset.a === 'send' && currentApp === 'devin' && !devinActionState('queueNow')?.available)
     return status(devinActionState('queueNow')?.reason || '当前原生队列未提供立即发送', false);
+  if (currentApp === 'claude' && b.dataset.a === 'send') {
+    if (sendQueueAction(b.dataset.q, 'send', undefined, crypto.randomUUID())) status('等待下一轮发送…');
+    return;
+  }
   if (b.dataset.a === 'send' && !await ask(currentApp === 'devin'
     ? '立即从原生队列发送这条消息？' : '立即发送这条消息？\nAgent 当前这一轮会被打断。', '立即发送', true)) return;
   if (b.dataset.a === 'remove' && !await ask('删除这条排队消息？', '删除', true)) return;
@@ -2122,7 +2132,7 @@ document.addEventListener('click', async e => {
   if (RISKY.test(b.textContent.trim()) && !await ask(`确定要点「${b.textContent.trim()}」吗？`, b.textContent.trim())) return;
   b.closest('.btns')?.querySelectorAll('button').forEach(button => { button.disabled = true; });
   send({ t: 'click', item: b.dataset.item, n: Number(b.dataset.n), actionId: b.dataset.actionId, label: b.dataset.actionLabel, sel: viewSel });
-  if (currentApp === 'opencode' && b.dataset.item.startsWith('permission:')) status('正在提交审批…');
+  if (isApiApp(currentApp) && b.dataset.item.startsWith('permission:')) status('正在提交审批…');
   else status('已点击：' + b.textContent);
 });
 document.addEventListener('keydown', e => {

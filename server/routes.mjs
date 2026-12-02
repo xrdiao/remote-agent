@@ -5,14 +5,13 @@ import { cdpRead } from './cdp.mjs';
 import { listWindows, phoneWindows, codexWindows } from './windows.mjs';
 import { CODEX_CDP_URL } from './config.mjs';
 import { PAGE_SRC, helpersCall } from './page/build.mjs';
-import { appPlans } from './agent/context.mjs';
+import { appPlans, agentErrorMessage } from './agent/context.mjs';
 import { probeLatency } from './latency.mjs';
 import { launchAgents, detectAgents } from './launch.mjs';
 import { inspectCompatibility } from './apps/compatibility.mjs';
 import { AGENT_REGISTRY, nativeRoute, runAdapterMethod, runNativeAction, runNativeQueue } from './apps/index.mjs';
 import { unsupportedCapability } from './apps/adapter.mjs';
-import { importLibrary, favoriteSession } from '../lib/session-library.mjs';
-import { sessionLibraryForDevice } from './overview.mjs';
+import { importLibrary, favoriteSession, sessionLibrarySnapshot } from '../lib/session-library.mjs';
 import { computerId } from '../lib/auth.mjs';
 import { scanProjectWindows, projectWindowSettings } from './project-windows.mjs';
 import { nativeWindow, nativeWindowAt, configureNativeRetry, withNativeWindowRead } from './native-windows.mjs';
@@ -203,7 +202,7 @@ export const ROUTES = {
   sessionManage: { run: (s, m) => s.manageSession(String(m.id || ''), String(m.action || ''), m.name) },
   sessionLibrary: { fast: true, fastRun: (s, m) => {
     importLibrary(m.entries);
-    s.emit({ t: 'sessionLibrary', ...sessionLibraryForDevice(s.deviceId) });
+    s.emit({ t: 'sessionLibrary', ...sessionLibrarySnapshot() });
   } },
   sessionFavorite: { fast: true, fastRun: (s, m) => {
     try { favoriteSession(String(m.app || ''), m.id, m.favorite === true); }
@@ -320,8 +319,8 @@ export const ROUTES = {
       try { return await s.pickMenu(m.kind, m.label, m.name, m.confirmFullAccess === true); }
       catch (error) { if (m.kind === 'model' || m.kind === 'effort') await s.closeMenus(); throw error; }
     },
-    after: (s, m, result) => { if (['model', 'effort', 'fast'].includes(m.kind) || m.kind === 'permission' && ['codex', 'opencode'].includes(s.app)) s.emit({ t: 'menuPicked', sel: s.selectionKey(), requestId: m.requestId, kind: m.kind, label: m.label, ok: !result?.pending, ...(result?.pending && { pending: true }) }); },
-    fail: (s, m) => { if (['model', 'effort', 'fast'].includes(m.kind) || m.kind === 'permission' && ['codex', 'opencode'].includes(s.app)) s.emit({ t: 'menuPicked', sel: s.selectionKey(), requestId: m.requestId, kind: m.kind, label: m.label, ok: false }); },
+    after: (s, m, result) => { if (['model', 'effort', 'fast'].includes(m.kind) || m.kind === 'permission' && ['codex', 'opencode', 'claude'].includes(s.app)) s.emit({ t: 'menuPicked', sel: s.selectionKey(), requestId: m.requestId, kind: m.kind, label: m.label, ok: !result?.pending, ...(result?.pending && { pending: true }) }); },
+    fail: (s, m) => { if (['model', 'effort', 'fast'].includes(m.kind) || m.kind === 'permission' && ['codex', 'opencode', 'claude'].includes(s.app)) s.emit({ t: 'menuPicked', sel: s.selectionKey(), requestId: m.requestId, kind: m.kind, label: m.label, ok: false }); },
   },
   fusionOptions: { run: (s, m) => runAppMethod(s, 'fusionOptions', String(m.part ?? '')) },
   fusionPick: { run: (s, m) => runAppMethod(s, 'fusionPick', String(m.part ?? ''), m.value) },
@@ -488,8 +487,9 @@ export const ROUTES = {
   } },
   send: {
     fusionFree: true,
-    run: (s, m) => s.sendMessage(String(m.text ?? ''), m.submit !== false, m.when, cleanMentions(m.mentions), { requestId: m.requestId, draft: m.draft, text: m.text, draftEpoch: m.draftEpoch }),
-    fail: (s, m, error) => s.emit({ t: 'sendFailed', requestId: m.requestId, message: error?.message,
+    run: (s, m) => s.sendMessage(String(m.text ?? ''), m.submit !== false, m.when, cleanMentions(m.mentions),
+      { requestId: m.requestId, draft: m.draft, text: m.text, draftEpoch: m.draftEpoch, expectedCodexTurnId: m.expectedCodexTurnId }),
+    fail: (s, m, error) => s.emit({ t: 'sendFailed', requestId: m.requestId, message: agentErrorMessage(s.app, error),
       cancelled: error?.cancelled === true, unknown: error?.outcomeUnknown === true || error?.code === 'CDP_TRANSPORT' }),
   },
   mentionQuery: { switchRead: true,  run: (s, m) => s.mentionQuery(String(m.q ?? '').slice(0, 80), m.cat ? String(m.cat).slice(0, 40) : '', Number(m.seq) || 0, m.trigger === '/' ? '/' : '@', { text: String(m.text ?? ''), start: m.start, caret: m.caret }) },

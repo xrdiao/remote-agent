@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { bindDeviceConnection } from '../../lib/auth.mjs';
 import { Session } from '../session.mjs';
+import { isHeadlessAgent } from '../agents/definitions.mjs';
 
 const RESUME_MS = 5 * 60 * 1000;
 const CLAIM_DRAIN_MS = 3000;
 
 function resumable(session) {
   return session.mode === 'terminal'
-    || session.bindingReady && (session.app === 'opencode' || session.codexBackend
+    || session.bindingReady && (session.app === 'opencode' || isHeadlessAgent(session.app) || session.codexBackend
       || session.cdp?.ws?.readyState === 1 && ['cursor', 'devin', 'codex'].includes(session.app));
 }
 

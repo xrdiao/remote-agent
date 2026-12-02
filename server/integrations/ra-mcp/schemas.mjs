@@ -35,7 +35,7 @@ const terminal={terminal_id:text(64)};
 const taskOptional=(max=2048)=>({type:'string',minLength:0,maxLength:max});
 const taskId={task_id:{type:'string',pattern:mcpOperationUuid.source}};
 const when={type:'string',enum:['idle','queue','now']};
-const setting={kind:{type:'string',enum:['model','effort','fast']}};
+const setting={kind:{type:'string',enum:['model','effort','fast','permission']}};
 const taskInput={app:sess.app,project_path:text(2048),prompt:{...text(16000),
   description:'This turn’s goal, essential changes and constraints, and delivery or stop condition. A reused thread inherits its context. For a new thread, include any essential context it lacks.'},
   window_id:taskOptional(2048),thread_id:taskOptional(256),model:taskOptional(180),effort:taskOptional(80),fast:taskOptional(80),new_session:{type:'boolean'},
@@ -71,13 +71,15 @@ export const definitions=[
   taskTool('list_sessions','List authorized local RA sessions. Optionally filter by app. Continue with next_cursor as cursor and the same filters and limit. Defaults to a fair page of up to 150 sessions.',sessionListInput),
   taskTool('read_session','Read session status and bounded native conversation messages in chronological order. For Codex, Cursor, Devin and Claude, use limit (1–30) and next_before as before to page within recent history.',
     {...sess,limit:{type:'integer',minimum:1,maximum:30},before:text(2048)},Object.keys(sess)),
-  taskTool('send_message','Send to an exact native session. Default idle refuses busy; explicitly choose queue or now (native steer/Devin interrupt). Cursor now queues the message and steers that exact item into the active generation. ACK requires native proof of same-generation steer. Unconfirmed delivery returns UNKNOWN with observed IDs. Unsupported modes fail. ACK is not completion. For task events, use submit_task with the same thread_id.',{...sess,message:text(),when,...operation},[...Object.keys(sess),'message','operation_id'],mutation),
+  taskTool('send_message','Send to an exact native session. Default idle refuses busy; explicitly choose queue or now. Cursor now requires exact same-generation steer proof. Claude now requests text-only priority next on its current same-device native writer. Read the original operation_status for native_append with same_turn or next_turn and the native result UUID. UNKNOWN preserves the original ID for readback. Devin now may interrupt. Unsupported modes fail. For task events, use submit_task with the same thread_id.',{...sess,message:taskOptional(16000),when,...operation,
+    attachments:{type:'array',maxItems:4,items:text(256000),description:'Claude direct send only. Inline PNG/JPEG/GIF/WebP or UTF-8 text data URLs.'},
+    file_references:{type:'array',maxItems:8,items:text(1024),description:'Claude direct send only. Relative paths in the bound project, read through native approval.'}}, [...Object.keys(sess),'message','operation_id'],mutation),
   tool('read_session_setting','Read native model/effort/fast candidates and checked values through the phone control path.',{...windowSession,...setting}),
   tool('set_session_setting','Set an exact advertised candidate and read it back. Settings apply to the next submission, including while a turn runs.',{...windowSession,...setting,value:text(180),...operation},mutation),
   tool('list_session_actions','Read the same native session management actions as the phone overview.',sess),
-  taskTool('manage_session','Use the phone session manager for rename/archive/delete. Only advertised native actions are supported.',{...sess,action:{type:'string',enum:['rename','archive','delete']},name:taskOptional(80),...operation},[...Object.keys(sess),'action','operation_id'],mutation),
-  tool('read_session_queue','Read this session native queue through the phone projection.',windowSession),
-  taskTool('queue_action','Operate an exact native queue item through the phone executor; never simulate steer with stop+send.',{...windowSession,action:{type:'string',enum:['read','edit','send','remove']},queue_id:text(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','queue_id','operation_id'],mutation),
+  taskTool('manage_session','Use the phone session manager for rename/archive/delete. Only advertised native actions are supported.',{...sess,action:{type:'string',enum:['rename','archive','delete','fork']},name:taskOptional(80),up_to_message_id:{type:'string',pattern:mcpOperationUuid.source},...operation},[...Object.keys(sess),'action','operation_id'],mutation),
+  tool('read_session_queue','Read the exact session queue. Claude reports the RA next-turn queue.',windowSession),
+  taskTool('queue_action','Operate an exact queue item. Claude sends in the next available turn through the RA queue.',{...windowSession,action:{type:'string',enum:['read','edit','send','remove']},queue_id:text(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','queue_id','operation_id'],mutation),
   tool('operation_status','Read the original operation receipt by operation_id. Use get_task on its task_id for current task state. For UNKNOWN read only the original IDs and use newly verified native evidence to resolve it.',operation),
   tool('list_files','List directory entries, relative to the paired computer root.',file),
   tool('read_file','Read bounded UTF-8 file and SHA-256 in the paired computer root.',file),
@@ -114,7 +116,8 @@ const threadActions = new Set(['read_session', 'send_message', 'list_session_act
 for (const { name, inputSchema } of definitions) {
   if (!threadActions.has(name)) continue;
   const capability = addressedCapabilities[name];
-  const windowless = headlessAppIds.filter(app => !capability || agentDefinitions[app].task.capabilities[capability]);
+  const windowless = headlessAppIds.filter(app => !capability || agentDefinitions[app].task.capabilities[capability]
+    || capability === 'nativeQueue' && agentDefinitions[app].task.capabilities.raQueue);
   inputSchema.required = inputSchema.required.filter(key => key !== 'window_id');
   inputSchema.properties = { ...inputSchema.properties, app: { ...sess.app,
     enum: taskAgentIds.filter(app => windowedAppIds.includes(app) || windowless.includes(app)) }, project_path: text(2048) };
@@ -135,6 +138,12 @@ export function checkArgs(def,args) {
     const value=args[name];
     if(value===undefined&&!def.inputSchema.required.includes(name))continue;
     if (phoneNames.has(def.name) && (schema.type === 'array' || schema.type === 'object')) continue;
+    if (schema.type === 'array') {
+      if (args.app !== 'claude' || !Array.isArray(value) || value.length > schema.maxItems
+          || value.some(item => typeof item !== 'string' || !item.length || item.length > schema.items.maxLength || item.includes('\0')))
+        throw Error('invalid_'+name);
+      continue;
+    }
     if (schema.type === 'boolean') {
       if (typeof value !== 'boolean') throw Error('invalid_'+name);
       continue;
@@ -147,6 +156,7 @@ export function checkArgs(def,args) {
       ||value.includes('\0')||schema.pattern&&!new RegExp(schema.pattern).test(value)
       ||schema.enum&&!schema.enum.includes(value))throw Error('invalid_'+name);
   }
+  if (def.name === 'send_message' && args.app !== 'claude' && !args.message.trim()) throw Error('invalid_message');
   if (threadActions.has(def.name)) {
     if (isWindowlessTask(args.app, args.window_id)) {
       if (!args.project_path) throw Error('invalid_project_path');

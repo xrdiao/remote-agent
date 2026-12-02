@@ -824,6 +824,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
         if (row.state === 'WAITING' && ['permission','question'].includes(proof.pending?.kind)
             && REQUEST_ID.test(proof.pending.id || '')) row.pending=proof.pending;
         row.native_message_id=messageId; row.native_submission=submission;
+        if (row.app === 'codex' && proof.nativeTurnId && row.native_turn_id == null) row.native_turn_id=proof.nativeTurnId;
         if (disposition !== 'interrupted') row.submitted=Date.now();
         row.error=failed?limit(proof.error||'native_turn_failed',2000):'';
         row.note=stopped?'native_turn_interruption_confirmed':note;
@@ -1070,7 +1071,8 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
     const generationBound = definition?.generationBound;
     const exactCancel=definition?.cancelBinding === 'turn' || generationBound;
     if(exactCancel && taskProjectChanged(row))throw Error('task_project_changed');
-    const cancelRecord=()=>({...publicTask(row),prompt:row.prompt,native_submission:row.native_submission});
+    const cancelRecord=()=>({...publicTask(row),prompt:row.prompt,native_submission:row.native_submission,
+      ...(row.app === 'codex' && row.codex_submit ? { codex_submit:row.codex_submit } : {})});
     let binding;
     {
       // Refuse unsupported/unimplemented adapters before touching task state.

@@ -66,15 +66,15 @@ export async function readSessionHistory(row, { limit = 30, before }) {
   let transcript;
   try {
     transcript = await cdpRead.run(AbortSignal.timeout(20000), async () => {
-      if (row.app === 'codex' && !row.host) {
-        try {
-          const value = await awaitCdpRead(readBackend(row));
-          if (value || row.windowId === CODEX_BACKEND) return value;
-        } catch (error) {
-          if (row.windowId === CODEX_BACKEND || error.code === 'native_project_context_mismatch') throw error;
-        }
+      if (row.app !== 'codex' || row.host) return awaitCdpRead(readDesktop(row));
+      if (row.windowId === CODEX_BACKEND) return awaitCdpRead(readBackend(row));
+      try {
+        const value = await awaitCdpRead(readDesktop(row));
+        if (value) return value;
+      } catch (error) {
+        if (error.code === 'native_project_context_mismatch') throw error;
       }
-      return awaitCdpRead(readDesktop(row));
+      return awaitCdpRead(readBackend(row));
     });
   } catch (error) {
     if (error.code === 'native_project_context_mismatch') throw error;

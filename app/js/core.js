@@ -1,5 +1,7 @@
 const $ = id => document.getElementById(id);
 const PRIMARY = /^(run|allow|accept|approve|keep|continue|build|yes|retry|运行|允许|接受|继续|重试)/i;
+// Apps driven through a local API or runtime instead of an editor window.
+const isApiApp = app => app === 'opencode' || app === 'claude';
 const store = {
   get: k => localStorage.getItem('cr-' + k),
   set: (k, v) => v == null ? localStorage.removeItem('cr-' + k) : localStorage.setItem('cr-' + k, v),
@@ -77,7 +79,7 @@ function receiveAgents(m) {
   if (sheetKind === 'agents' && changed) showAgents(list);
 }
 function requestAgentCatalog() {
-  if (mode !== 'terminal' && authed && windowReady && !selectedConversation.navigation && ['cursor', 'devin', 'codex', 'opencode'].includes(currentApp))
+  if (mode !== 'terminal' && authed && windowReady && !selectedConversation.navigation && ['cursor', 'devin', 'codex', 'opencode', 'claude'].includes(currentApp))
     return send({ t: 'agents', automatic: true, silent: true });
 }
 function openAgentList(refresh = false, entry = null) {

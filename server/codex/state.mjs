@@ -8,7 +8,7 @@ import { CodexClient } from './client.mjs';
 import { codexDirectoryRow, codexPages, listCodexDirectory, readCodexHistory } from './directory.mjs';
 import { assertCodexTaskApprovalOwner } from '../session/task-ownership.mjs';
 import { DATA_DIR } from '../../lib/auth.mjs';
-import { rememberSessionMessage } from '../../lib/session-library.mjs';
+import { observeSessionTitle, rememberSessionMessage, syncLibrarySessions } from '../../lib/session-library.mjs';
 import { cdpRead, pollUntil } from '../cdp.mjs';
 import { withOperation } from '../operations.mjs';
 import { elicitationFields } from '../../lib/shared-rules.mjs';
@@ -155,11 +155,11 @@ export class CodexState extends EventEmitter {
     return !phone || Array.isArray(phone.devices) && phone.devices.includes(deviceId);
   }
   canWrite(id) {
-    return !this.client.readOnly && this.client.ready && !this.archivedThreads.has(id)
+    return this.client.ready && !this.archivedThreads.has(id)
       && (this.hasWriter(id) || this.managedThreads.has(id));
   }
   canResume(id, project) {
-    if (!this.client.ready || this.client.readOnly || this.archivedThreads.has(id)) return false;
+    if (!this.client.ready || this.archivedThreads.has(id)) return false;
     const row = this.records.get(id);
     return !!project && !!row && samePath(row.cwd, project) && ['idle', 'notLoaded'].includes(row.status?.type);
   }
@@ -354,7 +354,6 @@ export class CodexState extends EventEmitter {
     }
   }
   async acquireWriter(method, params, prepare, phoneGeneration, onLateThread) {
-    if (this.client.readOnly) throw new Error('外部 Codex 连接只支持读取');
     const generation = this.client.generation;
     const current = () => this.client.ready && this.client.generation === generation
       && (phoneGeneration === undefined || phoneGeneration === generation);
@@ -504,7 +503,6 @@ export class CodexState extends EventEmitter {
   }
 
   async create(cwd, { title = '新会话', model, effort, phone, beforeCreate, onCreated, onLateCreated } = {}) {
-    if (this.client.readOnly) throw new Error('外部 Codex 连接只支持读取');
     cwd = localFilePath(cwd);
     const matchesProject = thread => samePath(path.resolve(localFilePath(thread.cwd)), path.resolve(cwd));
     await this.client.connect();
@@ -555,7 +553,7 @@ export class CodexState extends EventEmitter {
     };
   }
 
-  load(id, { deferGoalContinuation = false, resumeProject } = {}) {
+  load(id, { deferGoalContinuation = false, resumeProject, recoverWriter } = {}) {
     if (this.loading.has(id)) return this.loading.get(id);
     if (this.writers.has(id) && !this.releasing.has(id)) return Promise.resolve(this.threads.get(id));
     if (!this.loading.has(id)) this.loading.set(id, (async () => {
@@ -567,22 +565,29 @@ export class CodexState extends EventEmitter {
           code: 'codex_runtime_owner_unverified', outcomeUnknown: false,
         });
         const internal = this.canWrite(id);
-        if (!internal && (!resumeProject || this.client.readOnly || this.archivedThreads.has(id))) throw denied();
+        if (!internal && (!resumeProject || this.archivedThreads.has(id))) throw denied();
         const project = resumeProject || this.metadata.get(id)?.cwd;
         const generation = this.client.generation;
         const native = await this.readNativeThread(id).catch(error => { throw Object.assign(error, { outcomeUnknown: false }); });
         if (!this.client.ready || this.client.generation !== generation || this.archivedThreads.has(id) || internal && !this.canWrite(id)
             || !project || !samePath(localFilePath(native.cwd), project) || !codexDirectoryRow(native, false)
-            || /[\\/]archived_sessions[\\/]/.test(native.path || '')
-            || !['idle', 'notLoaded'].includes(native.status?.type) || busyTurn(native)) throw denied();
+            || /[\\/]archived_sessions[\\/]/.test(native.path || '')) throw denied();
+        if (recoverWriter) {
+          // A cold history or queue entry cannot authorize reopening a turn.
+          if (native.status?.type !== 'active'
+              || !(await codexPages(this.client, 'thread/loaded/list', {})).includes(id)
+              || !await recoverWriter(native) || !this.client.ready || this.client.generation !== generation
+              || this.archivedThreads.has(id)) throw denied();
+        } else if (!['idle', 'notLoaded'].includes(native.status?.type) || busyTurn(native)) throw denied();
         try {
           // Only an explicit continuation requests native ownership. An
           // observer's notLoaded status alone grants no write authority.
           thread = await this.acquireWriter('thread/resume', { ...this.fusionProfiles.get(id)?.profile, threadId: id,
             ...(deferGoalContinuation || !internal ? { deferGoalContinuation: true } : {}),
-            ...(this.phoneControl(id) ? phoneRestrictions : {}) }, thread => {
+            ...(this.phoneControl(id) ? phoneRestrictions : {}) }, async thread => {
             if (!samePath(localFilePath(thread.cwd), project)) throw denied();
-            if (!internal && (thread.status?.type !== 'idle' || !Array.isArray(thread.turns) || busyTurn(thread))) throw denied();
+            if (recoverWriter ? !await recoverWriter(thread)
+              : !internal && (thread.status?.type !== 'idle' || !Array.isArray(thread.turns) || busyTurn(thread))) throw denied();
           });
         } catch (error) {
           throw Object.assign(error, { outcomeUnknown: false });
@@ -647,8 +652,7 @@ export class CodexState extends EventEmitter {
 
   async readModelState(id) {
     if (this.hasWriter(id)) return this.threads.get(id);
-    await this.client.connect();
-    const { thread } = await this.client.request('thread/read', { threadId: id, includeTurns: false });
+    const thread = await this.readNativeMetadata(id);
     return { ...thread, settings: {
       ...this.metadata.get(id)?.settings, ...this.threads.get(id)?.settings,
       ...(thread.modelProvider ? { modelProvider: thread.modelProvider } : {}),
@@ -793,14 +797,24 @@ export class CodexState extends EventEmitter {
       return;
     }
     if (['thread/archived', 'thread/unarchived', 'thread/deleted'].includes(method)) {
-      if (method === 'thread/unarchived') this.archivedThreads.delete(p.threadId);
-      else {
-        this.archivedThreads.add(p.threadId);
-        this.records.delete(p.threadId);
+      if (method === 'thread/unarchived') {
+        this.archivedThreads.delete(p.threadId);
+        this.directoryAt = 0;
+        this.directoryRevision++;
+        this.emit('catalogChanged', p.threadId);
+      } else {
+        if (method === 'thread/deleted') syncLibrarySessions('codex', [[p.threadId, 'deleted']]);
+        this.forget(p.threadId);
       }
-      this.directoryAt = 0;
-      this.directoryRevision++;
       return;
+    }
+    if (method === 'thread/name/updated' && this.records.has(p.threadId)) {
+      const row = this.records.get(p.threadId);
+      this.directoryRevision++;
+      this.records.set(p.threadId, { ...row, name: p.threadName, title: p.threadName || row.title });
+      if (p.threadName) observeSessionTitle('codex', p.threadId, p.threadName);
+      else this.directoryAt = 0;
+      this.emit('catalogChanged', p.threadId);
     }
     if (method === 'thread/started' || method === 'thread/name/updated') {
       if (this.owns(p.thread?.id || p.threadId) && p.thread) this.remember(p.thread);
@@ -1024,7 +1038,8 @@ export class CodexState extends EventEmitter {
 
   async stop(id, expectedTurnId) {
     const turn = busyTurn(this.threads.get(id));
-    if (expectedTurnId !== undefined && turn && turn.id !== expectedTurnId) throw new Error('原生已不在该任务轮次');
+    if (expectedTurnId !== undefined && (!turn || turn.id !== expectedTurnId || !this.hasWriter(id) || this.releasing.has(id)))
+      throw new Error('原生已不在该任务轮次');
     this.queueContinuations.delete(id);
     if (!turn) return;
     if (!this.hasWriter(id) || this.releasing.has(id)) {
@@ -1106,6 +1121,9 @@ export class CodexState extends EventEmitter {
   }
 
   async send(id, input, when, requestId, delivery, writerOptions) {
+    const expectedTurnId = writerOptions?.expectedTurnId ?? busyTurn(this.threads.get(id))?.id;
+    const rejectSteer = () => Object.assign(new Error('Codex 原生轮次已变化，追加未提交'), { outcomeUnknown: false });
+    if (when === 'now' && (!this.hasWriter(id) || !expectedTurnId)) throw rejectSteer();
     const request = async (method, params, accept) => {
       if (!delivery) return accept(await this.client.request(method, params));
       delivery.beforeSubmit(method, params.expectedTurnId);
@@ -1160,6 +1178,7 @@ export class CodexState extends EventEmitter {
     };
     return this.withWriter(id, async thread => {
       const turn = busyTurn(thread);
+      if (when === 'now' && turn?.id !== expectedTurnId) throw rejectSteer();
       if (turn && when === 'idle') throw new Error('Codex 后台会话仍有未结束的轮次');
       this.retryAttempts.delete(id);
       const title = Array.from(textInput(input).trim().split('\n')[0]).slice(0, 100).join('').trim();
@@ -1359,20 +1378,22 @@ export class CodexState extends EventEmitter {
     for (const [owner, settings] of this.retrySettings) if (settings.id === id) this.retrySettings.delete(owner);
     this.emit('catalogChanged', id);
   }
-  async manage(id, action, name) {
+  async manage(id, action, name, options) {
     if (!['rename', 'archive'].includes(action)) throw new Error('不支持的 Codex 会话操作');
     return this.runCommand(id, async () => {
       if (action === 'archive') return this.withWriter(id, async () => {
         await this.client.request('thread/archive', { threadId: id });
         this.forget(id);
         this.changed(id);
-      });
-      return this.renameInsideCommand(id, name);
+      }, options);
+      return this.renameInsideCommand(id, name, options);
     });
   }
-  async renameInsideCommand(id, name) {
+  async renameInsideCommand(id, name, options) {
     name = name.trim();
-    if (!this.hasWriter(id)) return this.withWriter(id, () => this.renameInsideCommand(id, name));
+    if (!this.hasWriter(id)) return this.withWriter(id, () => this.renameInsideCommand(id, name), options);
+    if (options?.resumeProject && !samePath(this.threads.get(id)?.cwd, options.resumeProject))
+      throw new Error('Codex 原生会话项目已变化，请重新选择项目');
     await this.client.connect();
     await this.client.request('thread/name/set', { threadId: id, name });
     const { thread } = await this.client.request('thread/read', { threadId: id, includeTurns: false });
@@ -1400,8 +1421,7 @@ export class CodexState extends EventEmitter {
 }
 
 const codexSocket = process.platform === 'linux' ? path.join(DATA_DIR, 'codex-native', 'app.sock') : undefined;
-export const codexBackend = new CodexState({ client: new CodexClient({ socket: codexSocket,
-  endpoint: process.env.CODEX_APP_SERVER_URL, tokenFile: process.env.CODEX_APP_SERVER_TOKEN_FILE }) });
+export const codexBackend = new CodexState({ client: new CodexClient({ socket: codexSocket }) });
 
 // Before the Fusion observer records an attempt, the backend owns admission.
 registerDispatchActivity('fusion-backend', app => app !== 'codex' ? [] : [...codexBackend.fusionProfiles]

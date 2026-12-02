@@ -93,7 +93,8 @@ export function createCodexTaskAdapter(definition) {
         .map(row => ({ ...bind(context, row), session: row })) };
     },
     async readSession(binding, args, context) {
-      return readDesktopSession(binding, args, context, await context.selectSession(args));
+      const selectSession = ref => context.selectSession(ref, { exactBackend: ref.window_id === settings.addressing.backend.windowId });
+      return readDesktopSession(binding, args, { ...context, selectSession }, await selectSession(args));
     },
     validateTask({ model }) { return { model }; },
     planCreate(input, context) {

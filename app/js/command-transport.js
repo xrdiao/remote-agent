@@ -19,7 +19,7 @@ function send(obj, target) {
   if (!['terminals', 'openTerminal', 'closeTerminal', 'newTerminal', 'termWrite', 'termResize', 'termSend', 'termComplete', 'termHistory'].includes(obj.t)) obj.sel ??= viewSel;
   if (['attach', 'openAgent', 'openProject', 'newProject'].includes(obj.t)) beginNavigation(obj, target);
   if (obj.t === 'attach') {
-    const name = {cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode'}[String(obj.id || '').split(':')[0]];
+    const name = {cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode', claude: 'Claude Code'}[String(obj.id || '').split(':')[0]];
     if (name) $('titleText').textContent = name + '…';
   }
   if (obj.t === 'openMenu') {
@@ -27,7 +27,7 @@ function send(obj, target) {
     menuPending = { requestId: obj.requestId, kind: obj.kind, sel: viewSel };
   }
   if (obj.t === 'pickMenu' && (['model', 'effort', 'fast'].includes(obj.kind) || obj.kind === 'permission'
-      && (currentApp === 'opencode' || currentApp === 'codex' && supportsCapability('permissionReceipt', false)))) {
+      && (isApiApp(currentApp) || currentApp === 'codex' && supportsCapability('permissionReceipt', false)))) {
     clearSwitchWatch();
     obj.requestId = ++menuPickRequest;
     modelSwitchRequest = { requestId: obj.requestId, sel: viewSel };

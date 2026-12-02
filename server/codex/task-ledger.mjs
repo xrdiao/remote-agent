@@ -19,7 +19,22 @@ export function codexBackendAttempt(row, phase) {
     && attempt.threadId === row.thread_id && attempt.requestId === row.task_id;
 }
 
+export function codexLegacySubmitBoundary(row) {
+  const boundary = row.dispatch_boundary, id = row.task_id;
+  const receipt = `${row.thread_id}:user-message:${id}`;
+  if (row.app !== 'codex' || row.window_id !== CODEX_BACKEND || !row.thread_id || row.codex_submit || row.native_submission
+      || !REQUEST_ID.test(id || '') || row.native_request_id !== id || boundary?.phase !== 'submitting'
+      || boundary.request_id !== id || boundary.thread_id !== row.thread_id
+      || !['turn/start', 'turn/steer', 'thread/queue/add'].includes(boundary.method)
+      || boundary.message_id && boundary.message_id !== receipt || row.native_message_id && row.native_message_id !== receipt
+      || boundary.turn_id && row.native_turn_id && boundary.turn_id !== row.native_turn_id) return null;
+  const turnId = boundary.turn_id ?? row.native_turn_id;
+  if (boundary.method === 'turn/steer' && !REQUEST_ID.test(turnId || '')) return null;
+  return { receipt, turnId };
+}
+
 export function canReconcileCodexSubmission(row) {
+  if (row.state === 'UNKNOWN' && codexLegacySubmitBoundary(row)) return true;
   if (row.app !== 'codex' || !row.window_id || !row.thread_id || row.native_queued || row.submitted
       || row.native_request_id !== row.task_id || row.note && row.note !== 'native_codex_submit_unconfirmed') return false;
   const preflight = codexBackendAttempt(row, 'preflight');
@@ -103,6 +118,7 @@ function lateReceipt(row, receipt, source) {
 }
 
 function classifySubmission(row, proof) {
+  const legacy = codexLegacySubmitBoundary(row);
   const attempt = row.codex_submit, backend = row.window_id === 'backend';
   const bound = backend && attempt?.version === 1 && attempt.requestId === row.task_id && attempt.threadId === row.thread_id;
   if (bound && attempt.phase === 'preflight' && proof?.available === true && proof.notSubmitted === true
@@ -120,10 +136,11 @@ function classifySubmission(row, proof) {
       || submission.turnId !== proof.nativeTurnId || backend && (submission.transport !== 'codex:app-server'
         || submission.requestId !== row.native_request_id || attempt?.turnId && attempt.turnId !== proof.nativeTurnId)) return;
   const idle = proof.busy === false && !proof.waiting && !proof.pending;
-  const disposition = idle && proof.confirmedCancellation ? (backend ? 'interrupted' : 'cancelled')
+  if (legacy?.turnId && legacy.turnId !== proof.nativeTurnId) return;
+  const disposition = idle && proof.confirmedCancellation ? (backend && !legacy ? 'interrupted' : 'cancelled')
     : idle && proof.confirmedCompletion && proof.exactCompletion && !proof.error ? 'completed'
     : idle && backend && proof.confirmedFailure ? 'failed'
-    : (!bound || attempt.phase !== 'preflight') && proof.exactActive && proof.currentTurn && proof.busy ? 'active' : undefined;
+    : !legacy && (!bound || attempt.phase !== 'preflight') && proof.exactActive && proof.currentTurn && proof.busy ? 'active' : undefined;
   return disposition && { disposition, messageId, submission, note: 'native_codex_submit_exact_turn_reconciled' };
 }
 

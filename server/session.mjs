@@ -22,6 +22,7 @@ import { ConnectionView } from './session/connection-view.mjs';
 import { bindingMethods } from './session/navigation.mjs';
 import { ConversationRef } from './session/binding.mjs';
 import { subscriptionMethods } from './session/subscriptions.mjs';
+import { isHeadlessAgent } from './agents/definitions.mjs';
 import { codexBackend } from './codex/state.mjs';
 import { openCode } from './opencode/state.mjs';
 
@@ -44,6 +45,7 @@ function chatImageContext(session, selection, thread) {
     return native?.id === thread && samePath(native.directory, binding.openCodeDirectory)
       ? { root: binding.openCodeDirectory } : {};
   }
+  if (isHeadlessAgent(binding.app)) return { root: binding.windowId };
   const project = binding.sessionProject;
   const owner = project?.selection === binding.key && project.generation === binding.sel ? project.imageProject : null;
   return { root: owner?.root, host: owner?.host, wsUrl: binding.cdp?.wsUrl };

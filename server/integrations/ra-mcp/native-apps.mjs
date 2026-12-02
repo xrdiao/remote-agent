@@ -23,6 +23,7 @@ const submissionResult = result => ({
   ...(result.generationId ? { native_generation_id: result.generationId } : {}),
   queued: !!result.queued, native_queue_id: result.nativeQueueId || '',
   ...(result.nativeSubmission ? { native_submission: result.nativeSubmission } : {}),
+  ...(result.nativeAppend ? { native_append: result.nativeAppend } : {}),
   ...(result.reason ? { reason: result.reason } : {}),
   ...(result.approvalInitialization ? { approval_initialization: result.approvalInitialization } : {}),
 });
@@ -249,6 +250,8 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
     },
     async sendNativeMessage(device, args, auth, deps) {
       const { adapter, binding, context } = selected(args?.app, 'send', device, args, auth, deps);
+      if (args.when === 'queue' && adapter.enqueue)
+        return adapter.enqueue(binding, args, context);
       const send = args.when === 'now' && adapter.steer ? adapter.steer : adapter.send;
       const result = await send.call(adapter, binding, args, context);
       if (result?.outcome === 'not_submitted') throw new TaskAdapterError('definitely_not_applied', result.reason || 'native_send_failed');

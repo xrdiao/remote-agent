@@ -333,7 +333,6 @@ async function createRealDeps() {
     },
     codexCreationReady: async () => {
       try {
-        if (codexState.codexBackend.client.readOnly) return false;
         await codexState.codexBackend.client.connect();
         return codexState.codexBackend.client.ready;
       } catch { return false; }
@@ -531,7 +530,7 @@ export async function readLegacyNativeCatalog(device, reviewer, deps) {
   return { env, id, rows, reviewer, ownerProbes, snapshot, native };
 }
 
-export async function probeLegacyNativeApp(app, { env, id, rows, reviewer, ownerProbes, native }) {
+export async function probeLegacyNativeApp(app, { env, id, rows, reviewer, ownerProbes, native }, { existingSessionInteractions = false } = {}) {
   const list = rows.filter(row => row.app === app);
   const { name, task } = agentDefinitions[app];
   const impl = { create_session: !!task.capabilities.createSession, send: !!task.capabilities.send,
@@ -573,10 +572,11 @@ export async function probeLegacyNativeApp(app, { env, id, rows, reviewer, owner
   const canCreateTask = writableSession || canCreateSession;
   const serviceReady = nativeSessionReady || canCreateSession;
   const cancelSupported = impl.cancel && typeof env.exactCancel === 'function';
-  const approveSupported = impl.approve || typeof env.preparePermission === 'function';
+  const approveSupported = existingSessionInteractions ? task.capabilities.permissionApproval
+    : impl.approve || typeof env.preparePermission === 'function';
   const canSend = impl.send && (writableSession || verdicts.some(verdict => verdict.ok && verdict.resumable));
   const canCancel = cancelSupported && writableSession;
-  const canApprove = canCreateTask && approveSupported;
+  const canApprove = approveSupported && (existingSessionInteractions ? nativeSessionReady : canCreateTask);
   // Availability describes the adapter. A particular turn or pending request is checked separately.
   const action = (implemented, available, unavailableReason, unknown = false) => ({
     available: !!available,
@@ -625,8 +625,8 @@ export async function probeLegacyNativeApp(app, { env, id, rows, reviewer, owner
       // Native registry support does not imply this MCP exposes the action;
       // override registry approval/question flags with real adapter support.
       approvals: canApprove,
-      questions: task.capabilities.question && serviceReady
-        && typeof env.prepareQuestion === 'function',
+      questions: task.capabilities.question && (existingSessionInteractions ? nativeSessionReady
+        : serviceReady && typeof env.prepareQuestion === 'function'),
     }),
   };
 }

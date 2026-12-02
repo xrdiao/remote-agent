@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { IS_WIN, IS_MAC, installDirs } from '../lib/platform.mjs';
 import { listWindows } from './windows.mjs';
 import { EDITORS } from './config.mjs';
+import { connectionAgentIds, isHeadlessAgent } from './agents/definitions.mjs';
 import { detectOpenCode, launchOpenCode } from './opencode/launch.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -58,6 +59,17 @@ export function launchAgents(s, apps, probe) {
     .catch(() => {});
 }
 
+// A headless agent starts per turn through its own runtime; there is nothing to launch.
+async function headlessAgents() {
+  const { getUiAdapter } = await import('./agents/registry.mjs');
+  return Promise.all(connectionAgentIds.filter(isHeadlessAgent).map(async app => {
+    const report = [];
+    const found = await getUiAdapter(app).discover(report).catch(() => []);
+    return { app, status: found.length ? 'running' : 'missing', installed: found.length > 0, running: found.length > 0,
+      launchSupported: false, ...(found.length ? {} : { reason: report[0]?.error || '未找到命令行' }) };
+  }));
+}
+
 let detecting = null;
 // Installation checks reuse the launcher resolvers, without starting applications.
 export function detectAgents() {
@@ -69,7 +81,7 @@ export function detectAgents() {
       launchSupported: r.app === 'opencode' || !IS_MAC,
       ...(r.app === 'codex' && ['installed', 'running', 'reused'].includes(r.status) && !extensions.some(n => /^openai\.chatgpt-/.test(n))
         ? { installed: null, reason: '已找到 VS Code，Codex 扩展待确认' } : {}),
-    }));
+    })).concat(await headlessAgents());
   }).finally(() => { detecting = null; });
   return detecting;
 }

@@ -327,7 +327,7 @@ export function createCursorTaskAdapter(definition) {
         return { app, ready: false };
       }
       const snapshot = await (context.legacyCatalog?.() || readLegacyNativeCatalog(context.device, context.allowSession, context.deps));
-      const report = await probeLegacyNativeApp(app, snapshot);
+      const report = await probeLegacyNativeApp(app, snapshot, { existingSessionInteractions: true });
       return { app, state: report.service_available ? 'ready' : 'unavailable', observedAt: Date.now(),
         sessions: report.sessions.map(row => bind(context, row)), operations: report.actions,
         ready: !!snapshot.snapshot.ready, pendingWindows: snapshot.snapshot.pendingWindows || 0, legacy: report };

@@ -5,9 +5,13 @@ import { TaskAdapterError } from '../integrations/ra-mcp/task-adapter.mjs';
 import { claudeProfileReason, cliOption, loadClaudeSdk, readClaudeAgents } from './sdk.mjs';
 import { contentText, matchesPrompt, matchesUser, questionAnswers, requestSnapshot, terminalState, UUID } from './protocol.mjs';
 import { claudeReceipts } from './receipts.mjs';
+import { transcriptRow } from './transcript.mjs';
+import { NATIVE_MODE } from './settings.mjs';
 
 const FOREIGN_WRITE_MS = 10000;
 const MAX_FINISHED = 128;
+const METADATA_MS = 10 * 60 * 1000;
+const METADATA_TIMEOUT_MS = 20000;
 const denial = message => ({ behavior: 'deny', message });
 const sameBinding = (a, b) => a.app === b.app && a.transportId === b.transportId && a.deviceId === b.deviceId
   && a.projectPath === b.projectPath && a.threadId === b.threadId;
@@ -52,10 +56,18 @@ export async function claudeDirectory(value) {
 }
 
 class ClaudeTurn {
-  constructor(binding, { requestId, messageId, taskId, prompt, changed }) {
-    Object.assign(this, { binding, requestId, messageId, taskId, prompt, changed });
+  constructor(binding, { requestId, messageId, taskId, prompt, content, model, mode, changed, viewed }) {
+    Object.assign(this, { binding, requestId, messageId, taskId, prompt, changed, viewed });
+    this.content = content || prompt;
+    this.model = model || '';
+    this.mode = mode;
+    this.startedAt = Date.now();
+    // Display state for an open conversation; receipts never read it.
+    this.live = [];
+    this.chars = 0;
     this.acceptance = Promise.withResolvers();
-    this.inputDone = Promise.withResolvers();
+    this.inputChanged = Promise.withResolvers();
+    this.inputClosed = false;
     this.requests = new Map();
     this.transcriptIds = new Map();
     this.output = '';
@@ -66,8 +78,23 @@ class ClaudeTurn {
     if (this.finished) return;
     this.yielded = true;
     yield { type: 'user', uuid: this.messageId, session_id: this.binding.threadId, parent_tool_use_id: null,
-      message: { role: 'user', content: this.prompt } };
-    await this.inputDone.promise;
+      message: { role: 'user', content: this.content } };
+    while (!this.inputClosed) {
+      const followup = this.followup;
+      if (followup && !followup.yielded) {
+        followup.yielded = true;
+        yield { type: 'user', uuid: followup.id, session_id: this.binding.threadId, parent_tool_use_id: null,
+          priority: 'next', origin: { kind: 'human' }, message: { role: 'user', content: followup.text } };
+      } else {
+        await this.inputChanged.promise;
+        this.inputChanged = Promise.withResolvers();
+      }
+    }
+  }
+
+  closeInput() {
+    this.inputClosed = true;
+    this.inputChanged.resolve();
   }
 
   accept(source) {
@@ -79,6 +106,14 @@ class ClaudeTurn {
 
   apply(frame) {
     if (this.finished || frame.session_id !== this.binding.threadId) return;
+    this.display(frame);
+    if (this.yielded && frame.type === 'active_goal' && (frame.value === null || typeof frame.value?.condition === 'string'))
+      this.nativeGoal = frame.value === null ? null : { condition: frame.value.condition.slice(0, 16000),
+        iterations: Number.isSafeInteger(frame.value.iterations) ? frame.value.iterations : null };
+    if (this.yielded && frame.type === 'rate_limit_event' && frame.rate_limit_info) {
+      const { status, resetsAt, utilization, rateLimitType } = frame.rate_limit_info;
+      this.rateLimit = { status, resetsAt, utilization, rateLimitType, observedAt: Date.now() };
+    }
     if (frame.type === 'system' && frame.subtype === 'init') {
       this.capabilities = new Set(Array.isArray(frame.capabilities) ? frame.capabilities : []);
       this.cliVersion = frame.claude_code_version;
@@ -87,7 +122,14 @@ class ClaudeTurn {
       this.finish({ state: 'unknown', reason: 'session_busy_or_waiting' });
       return;
     }
-    const exact = matchesPrompt(frame, this.binding.threadId, this.messageId);
+    const ids = frame.user_message_uuids, tail = this.followup;
+    const joined = tail?.yielded && !tail.done && !frame.parent_tool_use_id && !frame.parent_agent_id && !frame.agent_id
+      && Array.isArray(ids) && ids.length === 2 && ids.includes(this.messageId) && ids.includes(tail.id)
+      && (!frame.user_message_uuid || ids.includes(frame.user_message_uuid));
+    const exact = joined || matchesPrompt(frame, this.binding.threadId, this.messageId);
+    if (/^\/goal(?:\s|$)/i.test(this.prompt.trim()) && this.yielded && frame.type === 'system'
+        && frame.subtype === 'local_command_output' && typeof frame.content === 'string')
+      this.localOutput = frame.content.slice(0, 16000);
     if (this.yielded && (frame.isReplay === true && matchesUser(frame, this.binding.threadId, this.messageId)
         || exact && validId(frame.uuid) && (frame.type === 'assistant' || frame.type === 'result')))
       this.accept('sdk_stream');
@@ -128,15 +170,55 @@ class ClaudeTurn {
       for (const item of frame.permission_denials || []) this.confirmRequest(item.tool_use_id, frame.uuid, true, true);
       const state = terminalState(frame);
       const output = String(typeof frame.result === 'string' ? frame.result : this.output).slice(0, 16000);
+      if (joined) {
+        tail.done = true;
+        tail.update({ state: state.toUpperCase(), disposition: 'same_turn', native_turn_id: this.messageId,
+          native_message_id: tail.id, native_result_id: frame.uuid, user_message_uuids: [...ids] });
+      }
       this.finish({ state, output, resultId: frame.uuid, terminalReason: frame.terminal_reason,
+        ...(this.localOutput && { localOutput: this.localOutput }),
         reason: state === 'failed' ? frame.subtype : state === 'unknown' ? 'claude_native_result_unclassified' : undefined });
     }
+  }
+
+  // What the phone shows while the turn runs. Subagent frames stay out, and
+  // nothing here accepts, finishes or confirms the turn.
+  display(frame) {
+    if (frame.type === 'system') {
+      if (frame.subtype === 'init' && frame.model) this.model = frame.model;
+      if (['init', 'status'].includes(frame.subtype) && frame.permissionMode) this.mode = frame.permissionMode;
+      if (frame.subtype === 'init' && Array.isArray(frame.slash_commands))
+        this.commands = { names: frame.slash_commands, terminal: frame.terminal_slash_commands || [] };
+      else if (frame.subtype !== 'status') return;
+    } else if (!this.yielded || frame.parent_tool_use_id || frame.parent_agent_id || frame.agent_id) return;
+    else if (frame.type === 'stream_event') {
+      const event = frame.event;
+      if (event?.type === 'message_start') this.partialMessage = { id: event.message?.id || '', blocks: [] };
+      else if (event?.type === 'content_block_start' && this.partialMessage && Number.isSafeInteger(event.index) && event.index >= 0 && event.index < 1000)
+        this.partialMessage.blocks[event.index] = { type: event.content_block?.type, text: event.content_block?.text || event.content_block?.thinking || '' };
+      else if (event?.type === 'content_block_delta' && this.partialMessage?.blocks[event.index]) {
+        const delta = event.delta?.text ?? event.delta?.thinking ?? '';
+        this.partialMessage.blocks[event.index].text += delta;
+        this.chars += delta.length;
+        this.firstOutputAt ||= Date.now();
+      } else if (event?.type === 'message_stop') this.partialMessage = null;
+      else return;
+    } else if ((frame.type === 'assistant' || frame.type === 'user' && !frame.isReplay) && validId(frame.uuid) && frame.uuid !== this.messageId) {
+      this.live.push(transcriptRow(frame, frame.timestamp || Date.now()));
+    } else if (frame.type === 'result') {
+      this.result = { usage: frame.usage, durationMs: frame.duration_ms, modelUsage: frame.modelUsage,
+        nativeCostUsd: frame.total_cost_usd, rateLimit: this.rateLimit };
+      this.partialMessage = null;
+    } else return;
+    this.viewed?.(this);
   }
 
   finish(result) {
     if (this.finished) return;
     this.finished = result;
-    this.inputDone.resolve();
+    this.completedAt = Date.now();
+    this.partialMessage = null;
+    if (!this.followup || this.followup.done) this.closeInput();
     this.acceptance.resolve(false);
     for (const request of this.requests.values()) {
       request.settle(denial('Claude turn ended'));
@@ -193,6 +275,10 @@ export class ClaudeState {
   #finished = new Map();
   #lastMessage = new Map();
   #listeners = new Set();
+  #viewers = new Set();
+  #metadata = new Map();
+  #settingsProbes = new Map();
+  #contextLimits = new Map();
 
   constructor({ loadSdk = loadClaudeSdk, executable = cliOption, readAgents = readClaudeAgents, receipts = claudeReceipts,
     now = Date.now } = {}) {
@@ -208,6 +294,19 @@ export class ClaudeState {
     return () => this.#listeners.delete(listener);
   }
 
+  // Display updates are separate from the receipt signals used by task owners.
+  watchView(listener) {
+    this.#viewers.add(listener);
+    return () => this.#viewers.delete(listener);
+  }
+
+  #view(turn) {
+    for (const listener of this.#viewers) {
+      try { listener(turn.binding); }
+      catch { /* A view cannot change the outcome of an SDK action. */ }
+    }
+  }
+
   close() {
     for (const turn of this.#active.values()) {
       turn.finish({ state: 'unknown', reason: 'claude_relay_shutdown_without_exact_result' });
@@ -220,6 +319,7 @@ export class ClaudeState {
       try { listener(turn.binding, turn.messageId, terminal); }
       catch { /* A listener cannot change the outcome of an SDK action. */ }
     }
+    this.#view(turn);
   }
 
   async available() {
@@ -245,8 +345,8 @@ export class ClaudeState {
     return report;
   }
 
-  async list(directory) {
-    const { sdk, executable } = await this.sdk();
+  async catalog(directory) {
+    const { sdk } = await this.sdk();
     const root = directory ? await claudeDirectory(directory) : undefined;
     const sessions = await sdk.listSessions(root ? { dir: root, includeWorktrees: false } : {});
     const rows = new Map();
@@ -256,7 +356,13 @@ export class ClaudeState {
       if (!cwd || root && cwd !== root) continue;
       rows.set(JSON.stringify([cwd, row.sessionId]), { ...row, cwd });
     }
-    const catalog = [...rows.values()];
+    return [...rows.values()];
+  }
+
+  async list(directory) {
+    const { executable } = await this.sdk();
+    const root = directory ? await claudeDirectory(directory) : undefined;
+    const catalog = await this.catalog(root);
     if (!catalog.length) return catalog;
     const native = await this.readAgents(executable.pathToClaudeCodeExecutable, root || homedir());
     if (native.state !== 'ready') return catalog;
@@ -278,6 +384,127 @@ export class ClaudeState {
   }
 
   busy(sessionId) { return this.#active.has(sessionId) || this.#mutating.has(sessionId); }
+
+  // The running turn of a conversation for display, whoever submitted it. Control
+  // still requires current() with the submitting owner.
+  viewing(binding) {
+    const turn = this.#active.get(binding.threadId);
+    return turn && !turn.finished && turn.binding.projectPath === binding.projectPath ? turn : null;
+  }
+
+  latest(binding) {
+    const turn = this.#lastTurn(binding.threadId);
+    return turn?.binding.projectPath === binding.projectPath ? turn : null;
+  }
+
+  activeTurns() { return [...this.#active.values()].filter(turn => !turn.finished); }
+
+  get contextLimits() { return this.#contextLimits; }
+
+  // Models and commands come from a process that receives no prompt: it keeps no
+  // session, starts no hooks or MCP servers, and is closed after the native reply.
+  metadata(directory) {
+    const cached = this.#metadata.get(directory);
+    if (cached?.value && this.now() - cached.at < METADATA_MS) return Promise.resolve(cached.value);
+    if (cached?.pending) return cached.pending;
+    const entry = { ...cached, at: this.now() };
+    entry.pending = this.#readMetadata(directory).then(value => {
+      Object.assign(entry, { value, at: this.now(), pending: null });
+      return value;
+    }, error => {
+      entry.pending = null;
+      if (!entry.value) this.#metadata.delete(directory);
+      throw error;
+    });
+    this.#metadata.set(directory, entry);
+    return entry.pending;
+  }
+
+  cachedMetadata(directory) { return this.#metadata.get(directory)?.value || { models: [], commands: [] }; }
+
+  probeController(directory, controller) { return this.#readMetadata(directory, undefined, controller); }
+
+  checkSettings(directory, profile) {
+    const checks = this.#settingsProbes.get(directory) || new Set();
+    this.#settingsProbes.set(directory, checks);
+    const pending = this.#readMetadata(directory, profile).finally(() => {
+      checks.delete(pending);
+      if (!checks.size) this.#settingsProbes.delete(directory);
+    });
+    checks.add(pending);
+    return pending;
+  }
+
+  async #readMetadata(directory, profile, controller) {
+    const { sdk, executable } = await this.runtime();
+    const cwd = await claudeDirectory(directory);
+    const idle = Promise.withResolvers();
+    const query = sdk.query({ prompt: (async function* () { await idle.promise; })(), options: {
+      cwd, pathToClaudeCodeExecutable: executable.pathToClaudeCodeExecutable, settingSources: ['user', 'project', 'local'],
+      ...(profile?.model && { model: profile.model }),
+      ...(controller && { mcpServers: controller.servers }),
+      persistSession: false, strictMcpConfig: true, settings: { disableAllHooks: true }, permissionMode: 'default',
+      canUseTool: async () => denial('Metadata only'),
+    } });
+    let timer;
+    try {
+      const native = await Promise.race([(async () => {
+        const init = await query.initializationResult();
+        if (controller) {
+          const servers = typeof query.mcpServerStatus === 'function' ? await query.mcpServerStatus() : [];
+          const server = servers.find(row => row.name === 'ra-fusion' && row.status === 'connected');
+          if (!server || !controller.names.every(name => server.tools?.some(tool => tool.name === name
+              || tool.name === 'mcp__ra-fusion__' + name)))
+            throw new TaskAdapterError('unsupported', 'native_fusion_tool_catalog_unconfirmed');
+        }
+        if (!profile) return init;
+        if (typeof query.applyFlagSettings !== 'function' || typeof query.getSettings !== 'function')
+          throw new TaskAdapterError('unsupported', 'native_setting_not_available');
+        const flags = {
+          ...(profile.effort && { effortLevel: profile.effort }),
+          ...(typeof profile.fast === 'boolean' && { fastMode: profile.fast }),
+        };
+        const model = init.models?.find(row => profile.model
+          ? row.value === profile.model || row.resolvedModel === profile.model : row.value === 'default');
+        if (profile.effort && !model?.supportedEffortLevels?.includes(profile.effort)
+            || profile.fast === true && (!model?.supportsFastMode || init.fast_mode_disabled_reason
+              && init.fast_mode_disabled_reason !== 'sdk_opt_in_required'))
+          throw new TaskAdapterError('definitely_not_applied', 'native_setting_not_available');
+        await query.applyFlagSettings(flags);
+        const settings = await query.getSettings();
+        const effective = settings?.effective || settings?.settings;
+        const effort = settings?.applied?.effort ?? effective?.effortLevel;
+        const fast = settings?.applied?.fast_mode_state;
+        if (profile.effort && effort !== profile.effort || typeof profile.fast === 'boolean' &&
+          (fast ? (fast === 'on') !== profile.fast : effective?.fastMode !== profile.fast))
+          throw new TaskAdapterError('definitely_not_applied', 'native_setting_not_available');
+        return init;
+      })(), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new TaskAdapterError('temporarily_unavailable', 'claude_metadata_unavailable')), METADATA_TIMEOUT_MS);
+      })]);
+      return { models: (native.models || []).filter(row => typeof row?.value === 'string' && row.value),
+        commands: (native.commands || []).filter(row => typeof row?.name === 'string' && row.name),
+        ...(native.fast_mode_disabled_reason && { fastDisabledReason: native.fast_mode_disabled_reason }) };
+    } finally {
+      clearTimeout(timer);
+      idle.resolve();
+      try { query.close(); } catch {}
+    }
+  }
+
+  async #metadataIdle(directory) {
+    const pending = this.#metadata.get(directory)?.pending;
+    await Promise.allSettled([pending, ...(this.#settingsProbes.get(directory) || [])].filter(Boolean));
+  }
+
+  #rememberCommands(turn) {
+    if (!turn.commands) return;
+    const { names, terminal } = turn.commands, root = turn.binding.projectPath, cached = this.#metadata.get(root);
+    if (!cached?.value) return;
+    const known = new Map(cached.value.commands.map(row => [row.name, row]));
+    cached.value = { ...cached.value, commands: names.filter(name => !terminal.includes(name))
+      .map(name => known.get(name) || { name, description: '' }) };
+  }
 
   async nativeOwner(binding, runtime) {
     try {
@@ -378,8 +605,10 @@ export class ClaudeState {
     return turn && sameBinding(binding, turn.binding) && turn.taskId === taskId ? turn : null;
   }
 
-  async start(binding, { requestId, messageId, taskId, prompt, model, mode, created, beforeSubmit }) {
+  async start(binding, { requestId, messageId, taskId, prompt, content, model, mode, effort, fast, created, beforeSubmit, worker, controller }) {
     const report = await this.runtime();
+    // Let this project's metadata process close before checking its native writer.
+    await this.#metadataIdle(binding.projectPath);
     let info = await this.info(binding, { newSession: created });
     const previous = this.#lastTurn(binding.threadId);
     const duplicate = async () => this.#finished.has(turnKey(binding.threadId, messageId)) ||
@@ -392,7 +621,9 @@ export class ClaudeState {
     if (await this.foreignWrite(binding, info, { runtime: report }) || this.busy(binding.threadId) ||
         this.#lastTurn(binding.threadId) !== previous)
       throw new TaskAdapterError('definitely_not_applied', 'session_busy_or_waiting');
-    const turn = new ClaudeTurn(binding, { requestId, messageId, taskId, prompt, changed: value => this.#emit(value) });
+    const turn = new ClaudeTurn(binding, { requestId, messageId, taskId, prompt, content, model,
+      mode: mode === NATIVE_MODE ? '' : mode || 'default', changed: value => this.#emit(value), viewed: value => this.#view(value) });
+    turn.fusion = Boolean(controller || worker);
     this.#active.set(binding.threadId, turn);
     try {
       // Core persists the exact native UUID before query() can consume the prompt.
@@ -407,8 +638,17 @@ export class ClaudeState {
         includePartialMessages: true,
         settingSources: ['user', 'project', 'local'],
         ...(info ? { resume: binding.threadId } : { sessionId: binding.threadId }),
-        ...(model ? { model } : {}), permissionMode: mode || 'default',
-        canUseTool: (name, input, options) => turn.request(name, input, options),
+        ...(model ? { model } : {}), ...(mode === NATIVE_MODE ? {} : { permissionMode: mode || 'default' }),
+        ...(effort && { effort }), ...(typeof fast === 'boolean' && { settings: { fastMode: fast } }),
+        ...(controller && { strictMcpConfig: true, mcpServers: controller.servers,
+          systemPrompt: { type: 'preset', preset: 'claude_code', append: controller.instructions } }),
+        ...(worker && { strictMcpConfig: true, ...(worker.readOnly && { tools: ['Read', 'Grep', 'Glob'] }) }),
+        canUseTool: (name, input, options) => {
+          if (worker?.readOnly && !['Read', 'Grep', 'Glob'].includes(name)) return denial('Fusion worker is read-only');
+          const current = this.#active.get(binding.threadId);
+          return current && (current === turn || current.query === turn.query)
+            ? current.request(name, input, options) : denial('Claude request is stale');
+        },
       } });
     } catch (cause) {
       this.#active.delete(binding.threadId);
@@ -422,6 +662,15 @@ export class ClaudeState {
 
   #remember(turn) {
     turn.released = true;
+    // Open views keep their reference until they reload the native history.
+    turn.live = [];
+    turn.content = undefined;
+    for (const [model, usage] of Object.entries(turn.result?.modelUsage || {}))
+      if (usage?.contextWindow > 0) {
+        this.#contextLimits.set(model, usage.contextWindow);
+        if (usage.canonicalModel) this.#contextLimits.set(usage.canonicalModel, usage.contextWindow);
+      }
+    this.#rememberCommands(turn);
     this.#finished.set(turnKey(turn.binding.threadId, turn.messageId), turn);
     if (this.#finished.size > MAX_FINISHED) this.#finished.delete(this.#finished.keys().next().value);
     const id = turn.binding.threadId;
@@ -430,20 +679,111 @@ export class ClaudeState {
     if (this.#lastMessage.size > MAX_FINISHED) this.#lastMessage.delete(this.#lastMessage.keys().next().value);
   }
 
+  canAppendNext(turn) {
+    if (!turn?.accepted || turn.taskId || turn.fusion || turn.finished || turn.cancelRequested || turn.followup || turn.sharedInput
+        || !turn.capabilities?.has('msg_lifecycle_v1') || !turn.capabilities.has('request_marker_lists_v1')) return false;
+    const tools = new Set();
+    for (const row of turn.live) for (const block of row.content) {
+      if (row.role === 'assistant' && block.type === 'tool_use' && turn.transcriptIds.has(row.id)) tools.add(block.id);
+      if (row.role === 'user' && block.type === 'tool_result') tools.delete(block.tool_use_id);
+    }
+    return tools.size > 0 || !!turn.snapshot().pending;
+  }
+
+  appendNext(binding, { id, text, beforeSubmit, update }) {
+    const turn = this.current(binding);
+    if (!this.canAppendNext(turn) || !validId(id) || id === turn.messageId)
+      throw new TaskAdapterError('definitely_not_applied', 'claude_native_append_not_current');
+    beforeSubmit(turn.messageId);
+    turn.followup = { id, text, update };
+    turn.inputChanged.resolve();
+    this.#view(turn);
+  }
+
+  async cancelNativeAppend(binding, id) {
+    const turn = this.#active.get(binding.threadId), row = turn?.followup;
+    if (!turn || !sameBinding(binding, turn.binding) || !row || row.id !== id || row.started || row.done
+        || row.cancelRequested || typeof turn.query.cancelAsyncMessage !== 'function')
+      throw new TaskAdapterError('definitely_not_applied', 'claude_native_append_not_current');
+    row.cancelRequested = true;
+    let cancelled;
+    try { cancelled = await turn.query.cancelAsyncMessage(id); }
+    catch (cause) { throw new TaskAdapterError('outcome_unknown', 'native_receipt_pending', { cause }); }
+    if (cancelled !== true) throw new TaskAdapterError('outcome_unknown', 'native_receipt_pending');
+    if (!row.done && !row.started) {
+      row.done = true;
+      row.update({ state: 'CANCELLED', native_message_id: id });
+      if (turn.finished) turn.closeInput();
+    }
+  }
+
+  #nextTurn(turn, followup) {
+    const next = new ClaudeTurn(turn.binding, { requestId: followup.id, messageId: followup.id, prompt: followup.text,
+      model: turn.model, mode: turn.mode, changed: value => this.#emit(value), viewed: value => this.#view(value) });
+    Object.assign(next, { query: turn.query, yielded: true, sharedInput: true, capabilities: turn.capabilities });
+    this.#active.set(turn.binding.threadId, next);
+    return next;
+  }
+
+  async #release(turn, keep = false) {
+    if (!keep && this.#active.get(turn.binding.threadId) === turn) this.#active.delete(turn.binding.threadId);
+    if (turn.released) return;
+    this.#remember(turn);
+    await this.persistResult(turn);
+    this.#emit(turn, ['completed', 'failed', 'cancelled'].includes(turn.snapshot().state));
+  }
+
   async #consume(turn) {
+    let active = turn;
     try {
       for await (const frame of turn.query) {
-        turn.apply(frame);
-        if (turn.finished) break;
+        if (frame.session_id !== turn.binding.threadId) continue;
+        const followup = turn.followup;
+        const lifecycle = followup?.yielded && frame.type === 'command_lifecycle'
+          && frame.command_uuid === followup.id ? frame.state : '';
+        if (lifecycle === 'queued' && !followup.done && !followup.started)
+          followup.update({ state: 'NATIVE_QUEUED' });
+        if (lifecycle === 'cancelled' && !followup.done && active === turn && !followup.started) {
+          followup.done = true;
+          followup.update({ state: 'CANCELLED', native_message_id: followup.id });
+        }
+        if (lifecycle === 'started' && !followup.done) followup.started = true;
+        if (active === turn && turn.finished && followup?.yielded && !followup.done
+            && (lifecycle === 'started' || matchesPrompt(frame, turn.binding.threadId, followup.id))) {
+          active = this.#nextTurn(turn, followup);
+          if (lifecycle === 'started') active.accept('sdk_lifecycle');
+          followup.update({ state: 'NATIVE_RUNNING', disposition: 'next_turn',
+            native_turn_id: followup.id, native_message_id: followup.id });
+        }
+        active.apply(frame);
+        if (!turn.finished) continue;
+        if (!followup || followup.done) break;
+        if (active === turn) {
+          await this.#release(turn, true);
+          continue;
+        }
+        if (!active.finished) continue;
+        const users = frame.user_message_uuids;
+        if (Array.isArray(users) ? !users.includes(followup.id) || users.includes(turn.messageId)
+          : frame.user_message_uuid !== followup.id) break;
+        followup.done = true;
+        const result = active.finished;
+        followup.update({ state: result.state.toUpperCase(), disposition: 'next_turn',
+          native_turn_id: followup.id, native_message_id: followup.id, native_result_id: result.resultId,
+          ...(Array.isArray(users) && { user_message_uuids: [...users] }) });
+        break;
       }
     } catch { /* Without a matching result, an interrupted transport leaves the outcome open. */ }
     finally {
-      turn.finish({ state: 'unknown', reason: 'claude_stream_closed_without_exact_result' });
+      if (turn.followup && !turn.followup.done) {
+        turn.followup.done = true;
+        turn.followup.update({ state: 'UNKNOWN' });
+      }
+      turn.closeInput();
+      active.finish({ state: 'unknown', reason: 'claude_stream_closed_without_exact_result' });
       try { turn.query.close(); } catch {}
-      if (this.#active.get(turn.binding.threadId) === turn) this.#active.delete(turn.binding.threadId);
-      this.#remember(turn);
-      await this.persistResult(turn);
-      this.#emit(turn, ['completed', 'failed', 'cancelled'].includes(turn.snapshot().state));
+      if (active !== turn) await this.#release(turn);
+      await this.#release(active);
     }
   }
 
@@ -496,6 +836,24 @@ export class ClaudeState {
     } finally { clearTimeout(timer); }
   }
 
+  // A menu choice also applies to the running turn it was made in. The native
+  // reply names the mode now in effect, which can differ from the request.
+  async applySettings(turn, change) {
+    if (this.current(turn.binding, turn.messageId, turn.taskId) !== turn || turn.taskId) return;
+    try {
+      if ('model' in change) await turn.query.setModel(change.model || undefined);
+      if (change.mode && change.mode !== NATIVE_MODE) {
+        const receipt = await turn.query.setPermissionMode(change.mode);
+        if (receipt?.mode && receipt.mode !== change.mode)
+          throw new TaskAdapterError('definitely_not_applied', 'native_setting_not_available');
+        turn.mode = change.mode;
+      }
+    } catch (error) {
+      if (!turn.finished) throw error;
+    }
+    this.#view(turn);
+  }
+
   canInterrupt(turn) {
     return !!(turn?.accepted && !turn.cancelRequested && turn.capabilities?.has('interrupt_receipt_v1')
       && typeof turn.query.interrupt === 'function');
@@ -508,8 +866,8 @@ export class ClaudeState {
     let receipt;
     try { receipt = await turn.query.interrupt(); }
     catch { return null; }
-    if (!Array.isArray(receipt?.still_queued) || receipt.still_queued.length) return null;
-    turn.cancelReceipt = { stillQueued: [] };
+    if (!Array.isArray(receipt?.still_queued) || receipt.still_queued.some(id => id !== turn.followup?.id)) return null;
+    turn.cancelReceipt = { stillQueued: receipt.still_queued };
     if (turn.released) await this.persistResult(turn);
     this.#emit(turn, turn.snapshot().state === 'cancelled');
     return turn.cancelReceipt;

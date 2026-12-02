@@ -119,16 +119,19 @@ export function readClaudeAgents(executable, cwd) {
 export async function claudeProfileReason() {
   const root = process.env.CLAUDE_CONFIG_DIR ?? path.join(homedir(), '.claude');
   if (!path.isAbsolute(root)) return 'claude_profile_path_invalid';
-  // Follow symlinks before handing the profile to the SDK's local readers.
-  // Windows has no uid equivalent and uses the OS access check.
-  const owner = process.geteuid?.();
+  // The SDK and native owner probe enumerate the child directories.
+  // The profile root only needs to allow traversal to those known paths.
   for (const directory of [root, path.join(root, 'projects'), path.join(root, 'sessions')]) {
+    let info;
     try {
-      const info = await stat(directory);
-      if (!info.isDirectory() || owner !== undefined && info.uid !== owner) return 'claude_profile_unavailable';
+      info = await stat(directory);
     } catch (error) {
-      if (error.code !== 'ENOENT') return 'claude_profile_unavailable';
+      if (error.code === 'ENOENT') continue;
+      return 'claude_profile_unavailable';
     }
+    if (!info.isDirectory()) return 'claude_profile_unavailable';
+    try { await access(directory, directory === root ? constants.X_OK : constants.R_OK | constants.X_OK); }
+    catch { return 'claude_profile_unavailable'; }
   }
 }
 
