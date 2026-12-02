@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
-import { FUSION_TOOLS, fusionControllerPrompt } from './control.mjs';
+import { FUSION_TOOLS, fusionControllerPrompt, readFusionSnapshot } from './control.mjs';
 import { fusionEvent, newFusionAttempt } from './state.mjs';
-import { FusionControlError } from './contract.mjs';
+import { FUSION_READ_TOOL, FusionControlError } from './contract.mjs';
 import { runNativeEffect, recordNativeTerminal } from './effects.mjs';
 
 const requestKey = (turnId, requestId) => JSON.stringify([turnId, String(requestId)]);
@@ -248,6 +248,17 @@ export class FusionController {
       delete effect.error;
     });
   }
+  async replySnapshot(context, request, native) {
+    let result;
+    try {
+      const value = readFusionSnapshot(this.run, request.params.arguments, native);
+      result = { success: true, contentItems: [{ type: 'inputText', text: JSON.stringify(value) }] };
+    } catch (error) {
+      const details = error instanceof FusionControlError ? error.feedback : null;
+      result = { success: false, contentItems: [{ type: 'inputText', text: details ? JSON.stringify(details) : error.message }] };
+    }
+    if (this.context === context) await this.provider(context).replyTool(this.runner.agent, context, request, result);
+  }
   async reply(context, request, native) {
     const key = requestKey(native.turnId, native.requestId);
     const delivery = [];
@@ -256,6 +267,8 @@ export class FusionController {
       if (this.run.effects.some(row => row.id === id)) return;
       const cursor = context.app === 'cursor';
       const tool = request.params.tool, action = request.params.arguments?.action;
+      if (tool === FUSION_READ_TOOL.name && context.app === 'codex' && context.fusionMcp)
+        return await this.replySnapshot(context, request, native);
       if (cursor) console.info('[Fusion] Cursor MCP request', this.run.id, native.threadId, native.turnId, native.generationId, native.requestId);
       let result, value, errorEvent;
       try {

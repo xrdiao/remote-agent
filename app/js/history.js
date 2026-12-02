@@ -37,18 +37,47 @@ const idbGet = k => scReq('readonly', s => s.get(k));
 const idbPut = (k, v) => scTrackWrite(k, scReq('readwrite', s => s.put(v, k)));
 let chatPreviewTimer = 0, chatPreviewDirty = false, computerResumeDirty = false, computerResumeAt = 0;
 const computerResumes = new Map();
-const computerResumeReady = idbGet('computer-resumes').then(saved => {
-  for (const [id, value] of saved?.entries || []) {
-    if (loadComputers().some(c => c.id === id)) computerResumes.set(id, value);
+const parseJson = s => { try { return s ? JSON.parse(s) : null; } catch { return null; } };
+const resumeTabKey = 'remote-agent:computer-resumes';
+let resumeTabId;
+// Duplicated tabs may inherit sessionStorage. Only one live document can
+// use the inherited record, while a reload can reclaim it after teardown.
+function holdResumeTab(id) {
+  return new Promise((resolve, reject) => {
+    navigator.locks.request(resumeTabKey + ':' + id, { ifAvailable: true }, lock => {
+      resolve(!!lock);
+      if (lock) return new Promise(() => {});
+    }).catch(reject);
+  });
+}
+const resumePairings = () => new Map(loadComputers().filter(c => c.id && c.device).map(c => [c.id, c.device]));
+const computerResumeReady = (async () => {
+  if (!navigator.locks) return;
+  const saved = parseJson(sessionStorage.getItem(resumeTabKey));
+  const navigation = performance.getEntriesByType('navigation')[0]?.type;
+  const previous = saved?.tab && navigation !== 'navigate' && await holdResumeTab(saved.tab);
+  resumeTabId = previous ? saved.tab : crypto.randomUUID();
+  if (!previous) {
+    await holdResumeTab(resumeTabId);
+    sessionStorage.setItem(resumeTabKey, JSON.stringify({ tab: resumeTabId }));
+    return;
   }
-  if (saved && Date.now() - saved.at < 5 * 60 * 1000) ovRestoreComputers(saved);
-});
+  const pairings = resumePairings();
+  for (const [id, value] of saved.entries || []) {
+    if (value.device && pairings.get(id) === value.device) computerResumes.set(id, value);
+  }
+  if (saved.view && Date.now() - saved.at < 5 * 60 * 1000
+      && saved.pairings.length === pairings.size && saved.pairings.every(([id, device]) => pairings.get(id) === device)) {
+    ovS.level = ovLevel(saved.view.ov.level);
+    ovRestoreComputers({ ...saved, entries: [...computerResumes] });
+  }
+})();
 function saveComputerResume(link) {
   if (linkForComputerKey(link.computer.key) !== link || !link.auth?.resumeId || !computerBindingReady(link)) return;
   const foreground = link.socket === ws && !!link.receive;
   const { chat, ...binding } = link.binding;
   computerResumes.set(link.expectedId, {
-    resumeId: link.auth.resumeId, binding,
+    resumeId: link.auth.resumeId, device: link.auth.device, binding,
     overview: ovSt.get(link.expectedId)?.data,
     offset: ovSt.get(link.expectedId)?.offset || 0,
   });
@@ -96,10 +125,20 @@ function flushPreviewSaves() {
   clearTimeout(chatPreviewTimer); chatPreviewTimer = 0;
   if (computerResumeDirty) {
     computerResumeDirty = false;
-    const ids = new Set(loadComputers().map(c => c.id));
-    for (const id of computerResumes.keys()) if (!ids.has(id)) computerResumes.delete(id);
+    const pairings = resumePairings();
+    for (const [id, value] of computerResumes) if (pairings.get(id) !== value.device) computerResumes.delete(id);
     for (const [id, value] of computerResumes) value.folded = !!ovSt.get(id)?.folded && ovCollapsed.has(id);
-    idbPut('computer-resumes', { at: computerResumeAt, entries: [...computerResumes], view: ovHistory() });
+    if (resumeTabId) {
+      const saved = { tab: resumeTabId, at: computerResumeAt, pairings: [...pairings], entries: [...computerResumes], view: ovHistory() };
+      try {
+        sessionStorage.setItem(resumeTabKey, JSON.stringify(saved));
+      } catch (error) {
+        if (error.name !== 'QuotaExceededError') throw error;
+        // Keep the exact binding and view even when Overview snapshots exceed the tab quota.
+        saved.entries = saved.entries.map(([id, { overview, ...binding }]) => [id, binding]);
+        sessionStorage.setItem(resumeTabKey, JSON.stringify(saved));
+      }
+    }
   }
   if (chatPreviewDirty && !scClears.size) {
     chatPreviewDirty = false;
@@ -132,7 +171,6 @@ const idbKeys = () => scReq('readonly', s => s.getAllKeys());
 // The Android app keeps the sessions in its own SQLite database (not in WebView storage, which Android may
 // clear); in a browser they stay in IndexedDB. Keys are 'h:<key>' (rows) and 'm:<key>' (size, count, time).
 const nativeHist = () => (window.AgentRemoteApp && window.AgentRemoteApp.histGet) ? window.AgentRemoteApp : null;
-const parseJson = s => { try { return s ? JSON.parse(s) : null; } catch { return null; } };
 // Cache keys are '<computer>|<app>|<window>|<session id>'; the readable session name is kept beside them.
 const SC_APPS = { devin: 'Devin', cursor: 'Cursor', codex: 'Codex' };
 const scTitles = parseJson(store.get('scTitles')) || {};

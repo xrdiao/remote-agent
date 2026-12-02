@@ -6,11 +6,11 @@ import os from 'node:os';
 import { openCode } from '../opencode/state.mjs';
 import { cdpRead, awaitCdpRead } from '../cdp.mjs';
 import { safeHomePath, projectList, createProjectFolder } from '../agent/project-paths.mjs';
-import { rememberSelection } from '../../lib/auth.mjs';
+import { invalidateSelection, rememberSelection } from '../../lib/auth.mjs';
 import { resolveLocal, writeTextFile } from '../../lib/files.mjs';
 import { publishSessionChange, rememberSessionMessage, removeLibrarySession, rememberSessionStatuses } from '../../lib/session-library.mjs';
 import { currentOperation, withOperation } from '../operations.mjs';
-import { createMessageID } from '../opencode/client.mjs';
+import { createMessageID, openCodeSessionMissing } from '../opencode/client.mjs';
 import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../lib/uploads.mjs';
 import { openCodeAttachment } from '../opencode/attachments.mjs';
 import { watchChatUpdates } from '../agent/updates.mjs';
@@ -122,7 +122,6 @@ function watch(s) {
     if (s.threadId && !openCode.sessions.has(s.threadId)) {
       s.clearViewState();
       SessionBinding.commit(s, { threadId: '', selectedThread: '' });
-      rememberSelection(s.deviceId, selection(s));
       attached(s);
       s.stopChatUpdates();
       s.chatUpdatesStop = watch(s);
@@ -143,6 +142,8 @@ async function bind(s, req) {
     .filter(row => samePath(row.directory, directory)).sort((a, b) => b.time.updated - a.time.updated)[0]);
   if (thread) await awaitCdpRead(Promise.all([openCode.loadMessages(thread.id), openCode.loadTasks(thread.id)]));
   origin.assertCurrent(s);
+  if (thread && !samePath(openCode.sessions.get(thread.id)?.directory || '', directory))
+    throw new Error('OpenCode 会话状态已变化，请重新选择');
   const threadId = thread?.id || '';
   s.replaceBinding({ app: 'opencode', targetId: 'opencode', windowId: directory, openCodeDirectory: directory,
     threadId, selectedThread: threadId, bindingReady: true, selectionHome: false, winTitle: 'OpenCode' });
@@ -211,7 +212,16 @@ export async function manageOpenCodeSession(id, action, name) {
     openCode.forgetSession(id);
     publishSessionChange('opencode', id, { action: 'archive' });
   } else if (action === 'delete' || action === 'remove') {
-    await openCode.client.request(`/session/${id}`, { directory, method: 'DELETE', signal: cdpRead.getStore() });
+    const target = { app: 'opencode', threadId: id, project: { root: directory, host: '' } };
+    let deleted;
+    try {
+      deleted = await openCode.client.request(`/session/${id}`, { directory, method: 'DELETE', signal: cdpRead.getStore() });
+    } catch (error) {
+      if (openCodeSessionMissing(error)) invalidateSelection(target);
+      throw error;
+    }
+    if (deleted !== true) throw new Error('OpenCode 尚未确认删除会话，请核对原生状态');
+    invalidateSelection(target);
     openCode.forgetSession(id);
     removeLibrarySession('opencode', id, 'delete');
   } else throw new Error('不支持的 OpenCode 会话操作');

@@ -34,3 +34,9 @@
 
 ## 验收入口
 `npm test` 即 `npm run qa:browser`，按实际受影响软件/功能选择；见 scripts/browser-tests/README.md。覆盖连接、会话/项目、发送/控制、原生菜单/权限、历史/文件、终端及 Fusion 真实主子任务闭环。保留 session-first 动态任务池、原生自调度和必要断言；不以静态、模拟、ACK 或单一入口代替真实全链路。
+
+## 正式中继操作归属
+
+正式 RA 中继（3939）的停止、重启、重载、切版启动和回退启动一律由 rong 本机 Codex backend 实际执行。Work 负责前置核对、派发、回执审查和独立读回，不通过远程终端或控制器直接发送进程信号、操作 systemd 或启动正式中继。复用匹配空闲会话，使用 `gpt-6.2-sol` / `high` / `fast=priority` 和稳定的 `client_request_id`。
+
+本机 Codex 执行前核对目标 PID、unit、当前版本、冻结与回退资产、在途任务和授权范围。执行后核对 PID、HTTP、版本、冻结指纹、项目订阅和隧道。Work 以真实原生完成回执和独立实机读回共同确认结果。Codex 不可用或额度耗尽时暂停正式中继操作并报告。

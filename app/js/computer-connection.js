@@ -102,7 +102,8 @@ async function openComputerSocket(computer, relay) {
   const link = computerConnection({ ...computer, id: expectedId });
   if (link.authed && link.socket?.readyState === 1) return link;
   if (link.relay === relay && link.socket?.readyState < 2) return link;
-  const saved = computerResumes.get(expectedId);
+  const resume = computerResumes.get(expectedId);
+  const saved = resume?.device && resume.device === computer.device ? resume : null;
   const old = link.socket;
   link.socket = null;
   link.finishFirstScreen?.();

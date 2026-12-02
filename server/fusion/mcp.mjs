@@ -87,7 +87,7 @@ export class FusionMcpServer {
       });
       if (method === 'ping') return await this.send(response, id, {});
       if (method === 'tools/list') return await this.send(response, id, {
-        tools: channel.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+        tools: channel.tools.map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations })),
       });
       if (method !== 'tools/call') return await this.send(response, id, null, { code: -32601, message: 'Unknown MCP method' });
       if (!channel.tools.some(tool => tool.name === params.name)) throw new Error('没有登记这个主控工具');

@@ -1,6 +1,6 @@
 import { localFilePath } from '../../lib/platform.mjs';
 import { editorRoots } from '../../lib/files.mjs';
-import { lastSelection } from '../../lib/auth.mjs';
+import { recoverEntrySelection } from './selection-recovery.mjs';
 import { pendingUploads, updateUpload, uploads } from '../../lib/uploads.mjs';
 import { Cdp, cdpRead } from '../cdp.mjs';
 import { listWindows } from '../windows.mjs';
@@ -20,10 +20,9 @@ export const bindingMethods = {
     const origin = ConversationRef.capture(this);
     let req = target && typeof target === 'object' ? target : { id: target || '' };
     const app = String(req.id || '').replace(/:.*$/, '');
-    if (req.restore) {
-      const saved = lastSelection(this.deviceId, app);
-      if (saved) req = { ...req, ...saved };
-    }
+    const verifyRecovery = !this.fusionBinding && !req.projectSwitch && !req.nativeOwner && !hasLaunched(app);
+    if (req.restore || verifyRecovery && req.initial)
+      req = await recoverEntrySelection(this.deviceId, app, req, () => origin.assertCurrent(this), verifyRecovery);
     if (req.threadId && !codexBackend.canAccess(req.threadId, this.deviceId)) throw new Error('当前设备未获准访问此手机会话');
     const fusionMain = req.threadId && !req.projectSwitch && !this.fusionBinding && allFusionRuns().flatMap(run => run.bindings
       .filter(binding => binding.id === run.main.bindingId)).find(binding => binding.reuseWindow && binding.app === app && binding.threadId === req.threadId);

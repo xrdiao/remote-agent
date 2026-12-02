@@ -1,6 +1,6 @@
 import { authenticateDevice, commandVerifier } from '../lib/device-proof.mjs';
 import { WebSocketServer } from 'ws';
-import { needsTotp, findDevice, updateDevice, computerId, computerName, bindDeviceConnection, lastSelection } from '../lib/auth.mjs';
+import { needsTotp, findDevice, updateDevice, computerId, computerName, bindDeviceConnection, lastSelection, pruneRevokedSelections } from '../lib/auth.mjs';
 import { addViewer, removeViewer } from '../lib/notify.mjs';
 import { clientIp } from './http/ratelimit.mjs';
 import { originAllowed } from './http/static.mjs';
@@ -14,6 +14,7 @@ import { SessionRecovery } from './ws/recovery.mjs';
 const BACKGROUND_MS = 5 * 60 * 1000;
 
 export function attachWss(server, recovery = new SessionRecovery()) {
+  pruneRevokedSelections();
   const voice = voiceWss();
   const phone = phoneWss();
   const wss = new WebSocketServer({

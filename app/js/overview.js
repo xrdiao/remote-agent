@@ -1199,7 +1199,6 @@ $('overview').addEventListener('click', e => {
     case 'proj': return ovMove({ comp: id.split('|')[0], proj: id, level: 'projects', open: null }, true);
     case 'level': case 'filter': {
       const level = ovLevel(v);
-      store.set('ov-level', level);
       return ovMove({ level, proj: null, open: null, status: 'total', ...(a === 'level' && level === 'sessions' ? { query: '' } : {}) });
     }
     case 'batch-all':

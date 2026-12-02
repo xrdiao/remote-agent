@@ -8,10 +8,6 @@
       if (usage) tokens = { input: usage.inputTokens, output: usage.outputTokens,
         cacheRead: usage.cacheReadTokens, cacheWrite: usage.cacheWriteTokens };
       counter = tokens?.output ?? null;
-      if (run.status === 'completed') {
-        const last = data.conversationMap[data.fullConversationHeadersOnly.at(-1)?.bubbleId];
-        if (Number.isFinite(last?.startedAtMs) && Number.isFinite(last?.turnDurationMs)) completedAt = last.startedAtMs + last.turnDurationMs;
-      }
     } else if (app === 'codex') {
       const usage = data.latestTokenUsageInfo;
       if (usage?.last) tokens = { input: usage.last.inputTokens, output: usage.last.outputTokens,
@@ -86,10 +82,14 @@
     if (!tool) {
       const human = message.type === 1;
       const native = human ? cursorMessageImages(message) : nativeImageSources(message);
-      const images = human ? native : mergeImageSources(markdownImageSources(message.text), native);
+      const markdown = human ? [] : markdownImageSources(message.text);
+      const cursorMarkdownImages = markdown.filter(RemoteAgentRules.isLocalFileReference);
+      const images = mergeImageSources(markdown, native);
       const at = Number(message.startedAtMs) || Date.parse(message.createdAt || '') || 0;
       if (message.text?.trim() || images.length)
-        return { ...nativeMarkdownItem(i, human ? 'human' : 'assistant', message.text || '', at, images), ...(images.length ? { imageSources: human ? native : [] } : {}) };
+        return { ...nativeMarkdownItem(i, human ? 'human' : 'assistant', message.text || '', at, images),
+          ...(images.length ? { imageSources: human ? native : [] } : {}),
+          ...(cursorMarkdownImages.length ? { cursorMarkdownImages } : {}) };
       return null;
     }
     const file = tool.params?.relativeWorkspacePath || tool.params?.targetFile;
@@ -136,8 +136,12 @@
       while (next < missing.length && positions.get(missing[next].i) < position) items.push(missing[next++]);
       const n = native.get(item.i);
       if (!n) { items.push(item); continue; }
-      const images = mergeImageSources(n.images, item.images);
-      const imageSources = mergeImageSources(n.imageSources, item.imageSources);
+      // The mounted Markdown renderer may surface temporary blob URLs for the
+      // same local images already declared by the native reply.
+      const mountedImages = sources => n.cursorMarkdownImages
+        ? sources?.filter(source => !source.startsWith('blob:')) : sources;
+      const images = mergeImageSources(n.images, mountedImages(item.images));
+      const imageSources = mergeImageSources(n.imageSources, mountedImages(item.imageSources));
       items.push({ ...item, ...n, ...(images.length ? { images, imageSources } : {}) });
     }
     items.push(...missing.slice(next));
@@ -145,9 +149,10 @@
   };
   // The native transcript survives virtualization; mounted DOM rows retain their UI actions.
   const cursorCurrentChat = async (chat, limit) => {
-    if (!chat?.thread) return chat;
+    if (!chat) return chat;
+    if (!chat.thread) return { ...chat, questions: null };
     const data = cursorSessionServices().data.getComposerDataIfLoaded(chat.thread);
-    if (data?.composerId !== chat.thread) return chat;
+    if (data?.composerId !== chat.thread) return { ...chat, questions: null };
     const headers = data.fullConversationHeadersOnly;
     const positions = new Map(headers.map((header, index) => [header.bubbleId, index]));
     const messages = await cursorMessages(chat.thread, data, headers.slice(-limit));
@@ -163,7 +168,7 @@
     const live = cursorSessionServices().data.getComposerDataIfLoaded(chat.thread);
     const run = agentRun('cursor', chat.thread);
     const steerRun = live?.chatGenerationUUID && cursorQueue(live)?.isSteeringAvailable?.() ? live.chatGenerationUUID : null;
-    return { ...chat, items, historyBefore, earlier: !!historyBefore && first > 0,
+    return { ...chat, items, questions: cursorNativeQuestions(chat.thread, true), historyBefore, earlier: !!historyBefore && first > 0,
       ...(live?.composerId === chat.thread && {
         ...(['generating', 'completed', 'aborted'].includes(live.status) && { busy: live.status === 'generating' }),
         ...(Array.isArray(live.queueItems) && { queued: live.queueItems.map(item => ({ id: item.id, t: item.query, src: 'cursor',

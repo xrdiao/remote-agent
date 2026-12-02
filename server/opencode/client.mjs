@@ -12,6 +12,12 @@ export function createMessageID() {
   return 'msg_' + prefix.toString(16).padStart(12, '0') + crypto.randomBytes(7).toString('hex');
 }
 
+export function openCodeSessionMissing(error) {
+  if (error?.status !== 404) return false;
+  try { return JSON.parse(error.nativeBody)?.name === 'NotFoundError'; }
+  catch { return false; }
+}
+
 export class OpenCodeClient {
   constructor(url = OPENCODE_URL) { this.url = url; }
 
@@ -28,7 +34,10 @@ export class OpenCodeClient {
       if (value != null) url.searchParams.set(key, value);
     const result = await fetch(url, { method, signal,
       ...(body !== undefined ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) });
-    if (!result.ok) throw Object.assign(new Error(`OpenCode ${result.status}: ${await result.text()}`), { status: result.status });
+    if (!result.ok) {
+      const nativeBody = await result.text();
+      throw Object.assign(new Error(`OpenCode ${result.status}: ${nativeBody}`), { status: result.status, nativeBody });
+    }
     if (response) return result;
     return result.status === 204 ? null : result.json();
   }

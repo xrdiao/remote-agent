@@ -1690,14 +1690,15 @@
     }
     if (action === 'question' && app === 'cursor' && remoteContext) {
       if (remoteContext.app !== app || remoteContext.threadId !== id) throw new Error('请求不属于这个任务 Binding');
-      const { capability, decisions } = cursorPendingTool(), questions = cursorNativeQuestions();
-      if (!questions || name.id !== questions.id || (name.messageId || name.questionKey) && name.questionKey !== JSON.stringify(questions)
-          || !name.messageId && activeThread() !== id) throw new Error('这个问题已更新，请重新查看');
+      const { data, capability, decisions } = cursorPendingTool(id);
+      const questions = cursorNativeQuestions(id, !name.messageId);
+      if (!questions || name.id !== questions.id || (name.messageId || name.questionKey) && name.questionKey !== JSON.stringify(questions))
+        throw new Error('这个问题已更新，请重新查看');
       const bubbleId = capability.getPendingDecisionBubbleIdForToolCall(questions.id);
       const pending = decisions.find(row => row.toolCallId === questions.id);
       if (!pending || !bubbleId) throw new Error('这个问题已不再等待回答');
       const bubble = capability.getBubbleDataByToolCallId(questions.id);
-      const userId = name.messageId || cursorPendingTool(id).data?.fullConversationHeadersOnly?.findLast(header => header.type === 1)?.bubbleId;
+      const userId = name.messageId || data.fullConversationHeadersOnly?.findLast(header => header.type === 1)?.bubbleId;
       const confirmed = async (ack, requestId, expected = null) => {
         if (ack === false || !!ack && (ack.error || ack.accepted === false
             || ack.ok === false || ack.submitted === false)) return false;
@@ -1762,9 +1763,10 @@
       }
       if (name.part === 'submit') {
         if (!questions.canSubmit) throw new Error('请完成所有问题后再提交');
+        const { currentSelections = {}, freeformTexts = {} } = bubble.additionalData || {};
         capability.setBubbleDataOrThrow(bubbleId, nativeValue({ status: 'completed', additionalData: { status: 'submitted' } }));
         const ack = await capability.acceptToolCall(questions.id);
-        return await confirmed(ack, questions.id);
+        return await confirmed(ack, questions.id, { currentSelections, freeformTexts });
       }
       if (name.part !== 'option') throw new Error('这个问题没有对应的操作');
       const choices = name.questionId === undefined ? [] : questions.list.map((item, index) => item.id === name.questionId ? index : -1).filter(index => index >= 0);

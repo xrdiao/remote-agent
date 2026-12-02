@@ -98,13 +98,20 @@ async function nativeSourceSend(c, target, prompt) {
       if (!(${selected})||h.composerDraft()) return false;
       if (${app}==='cursor') return h.nativeSessionAction(${app},${id},'send',{text:${attr(prompt)},requestId:${attr(requestId)},when:'idle',requireActive:true});
       if (!h.setComposerDraft(${attr(prompt)},${target.app === 'codex' ? id : 'undefined'})||!(${selected})) return false;
-      return ${app}==='codex'?h.submitCodexMessage('',true,${attr(requestId)},${id})
-        :h.nativeSessionAction(${app},${id},'submitPrompt',{});
+      return ${app}==='codex'?h.submitCodexMessage('',true,${attr(requestId)},${id}):true;
     `).catch(error => { throw nativeOutcomeUnknown(c, target, requestId, error); });
     if (ok === false) throw new Error('精确桌面目标的原生发送没有确认提交');
+    if (target.app === 'devin') {
+      await c.b.wait(() => call(`return (${selected})&&h.hasComposer()&&h.composerDraft()===${attr(prompt)};`), 'Devin 桌面原生输入回读');
+      const submitted = await call(`
+        if (!(${selected})||h.composerDraft()!==${attr(prompt)}) return false;
+        return h.nativeSessionAction(${app},${id},'submitPrompt',{});
+      `).catch(error => { throw nativeOutcomeUnknown(c, target, requestId, error); });
+      if (submitted === false) throw new Error('精确桌面会话或原生草稿已变化，未提交');
+    }
     const native = await c.b.wait(() => call(`
       if (!(${selected})) return null;
-      const message=h.extract()?.items?.find(o=>o.k==='human'&&o.t?.trim()===${attr(prompt.trim())});
+      const message=(await h.extract())?.items?.find(o=>o.k==='human'&&o.t?.trim()===${attr(prompt.trim())});
       return message && { id: message.i, ids: message.nativeIds || [] };
     `), '精确桌面渲染器出现实际原生用户消息').catch(error => { throw nativeOutcomeUnknown(c, target, requestId, error); });
     c.check(native.id, '独立桌面原生消息有精确标识');
@@ -188,13 +195,26 @@ async function verifyOverviewScopes(c, target, card, observer) {
   await b.click(filter('all'));
   await c.reveal(target);
   const beforeRefresh = await observer.read();
-  await b.cdp.send('Page.reload', { ignoreCache: true });
+  await b.cdp.send('Page.reload', { ignoreCache: false });
   await b.wait(`typeof authed!=='undefined'&&authed&&ws?.readyState===1&&currentComputer()?.id===${attr(target.comp)}`, '重载仍由原签名设备连接');
   await c.reveal(target);
   const afterRefresh = await observer.observe('refresh/read-idle', native => native?.known && native.run?.id === beforeRefresh.native.run.id,
     state => state.scope === target.project && state.common && state.card?.state === 'idle' && !state.unread && !state.native.favorite);
   c.check(afterRefresh.directoryAt > beforeRefresh.directoryAt, '重载只以新的真实目录确认已读状态');
   return { searchTitle: title, old: beforeRefresh.directoryAt, fresh: afterRefresh.directoryAt };
+}
+
+async function returnToOverview(c, target) {
+  const { b } = c;
+  await b.dismiss();
+  if (await b.read("document.body.classList.contains('conv')")) {
+    await b.click('#ovBack', { settle: false });
+  }
+  await b.wait(`(()=>{
+    const board=document.getElementById('ovBoard');
+    return !document.body.classList.contains('conv')&&board?.getClientRects().length
+      &&authed&&ws?.readyState===1&&currentComputer()?.id===${attr(target.comp)};
+  })()`, '同一签名设备的 Overview 已可见');
 }
 
 export async function liveTransitions(c, app, entry = 'composer') {
@@ -220,6 +240,7 @@ export async function liveTransitions(c, app, entry = 'composer') {
     if (native?.waiting) throw new Unavailable(`原生会话等待外部确认，完成路径无法继续 ${stage}`);
     return nativeMatches(native) && !state.conversation && state.scope === target.project;
   }, cardMatches, timeout);
+  const painted = state => state.card?.visible && state.card.chromeSurface;
   const idle = state => state.card?.state === 'idle' && !!state.card.badge && !state.unread && state.runningCount === 0;
   let initial;
   try {
@@ -240,7 +261,10 @@ export async function liveTransitions(c, app, entry = 'composer') {
   if (entry === 'card') {
     receipt = await cardSend(c, target, prompt, card);
     await b.wait(`!pendingSends.has(${attr(receipt.native.requestId)})`, '卡片处理同一发送回执');
-    if (await b.has(card + ' .ov-close')) await b.click(card + ' .ov-close');
+    if (await b.read(`ovS.open===${attr(target.key)}`)) {
+      await b.click(card + ' .ov-close', { settle: false });
+      await b.wait(`ovS.open!==${attr(target.key)}`, '同一实际卡片关闭扩展输入');
+    }
   } else if (entry === 'desktop' || entry === 'native-api') {
     const first = b.events.length;
     c.check(!initial.opened && !initial.conversation, '独立原生触发前目标卡片和对话保持关闭');
@@ -250,10 +274,10 @@ export async function liveTransitions(c, app, entry = 'composer') {
   } else {
     await c.open(target);
     receipt = await c.sendGeneration(target, prompt, { complete: false });
-    await b.home();
+    await returnToOverview(c, target);
   }
   const running = await observe('running', native => native?.busy,
-    state => state.card?.state === 'run' && !!state.card.badge && state.runningCount === 1 && !state.unread
+    state => painted(state) && state.card.state === 'run' && !!state.card.badge && state.runningCount === 1 && !state.unread
       && state.common === true && state.bucket === 'run');
   assertOverviewPaint(c, running, 'run');
   c.check(running.card.background !== initial.card.background && running.card.border !== initial.card.border,
@@ -279,7 +303,7 @@ export async function liveTransitions(c, app, entry = 'composer') {
   const reconnect = entry === 'recovery' ? await reconnectWithOldSnapshot(c, target, observer, running) : null;
   const isCompleted = native => native?.known && !native.busy && native.run?.id === runId && native.run.status === 'completed';
   const completed = await observe('completed/unread', isCompleted,
-    state => state.card?.state === 'done' && !!state.card.badge && state.runningCount === 0 && state.unread?.runId === runId
+    state => painted(state) && state.card.state === 'done' && !!state.card.badge && state.runningCount === 0 && state.unread?.runId === runId
       && state.common && state.bucket === 'done', c.options.generationTimeout);
   assertOverviewPaint(c, completed, 'done');
   if (receipt.native.expectedModel) {
@@ -330,16 +354,18 @@ export async function liveTransitions(c, app, entry = 'composer') {
     return items.slice(items.indexOf(human[0])+1).find(item=>item.k==='assistant'&&(!replyPart||item.i===replyPart)
       &&item.t?.includes(${attr(marker)}))?.i;
   })()`, '打开未读卡片回读同一原生轮的完成回复');
+  await returnToOverview(c, target);
   await c.reveal(target);
   const read = await observe('read/idle/common', isCompleted, state => idle(state) && state.common === true && state.bucket === 'idle' && state.card.group === 'idle');
   c.check(read.native.lastActivityAt >= running.native.lastActivityAt && !read.native.favorite,
     '自然完成和阅读后仍按实际活动保持常用，无需收藏');
   const toggle = '#ovBoard ' + by('data-ov', 'group') + by('data-id', target.project + '|idle');
   await b.click(toggle);
-  c.check(await b.read(`document.querySelector(${attr(toggle)})?.getAttribute('aria-expanded')==='false'&&!document.querySelector(${attr(card)})`),
+  await b.wait(`document.querySelector(${attr(toggle)})?.getAttribute('aria-expanded')==='false'&&!document.querySelector(${attr(card)})`,
     '常用空闲组真实折叠并隐藏目标卡片');
   await b.click(toggle);
-  await b.wait(`!!document.querySelector(${attr(card)})`, '常用空闲组重新展开显示原会话');
+  await b.wait(`document.querySelector(${attr(toggle)})?.getAttribute('aria-expanded')==='true'&&!!document.querySelector(${attr(card)})`,
+    '常用空闲组重新展开显示原会话');
   if (receipt.native.selection) c.assertSingleDispatch(receipt);
   const surfaces = entry === 'recovery' ? await verifyOverviewScopes(c, target, card, observer) : null;
   const neighbor = control && { app: control.app, thread: control.thread, after: await verifyOther('完成与恢复后') };

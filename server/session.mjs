@@ -23,6 +23,7 @@ import { bindingMethods } from './session/navigation.mjs';
 import { ConversationRef } from './session/binding.mjs';
 import { subscriptionMethods } from './session/subscriptions.mjs';
 import { codexBackend } from './codex/state.mjs';
+import { openCode } from './opencode/state.mjs';
 
 export async function withTemporarySession(client, deviceId, action) {
   const session = new Session(client, deviceId);
@@ -37,6 +38,11 @@ function chatImageContext(session, selection, thread) {
     const native = codexBackend.threads.get(thread);
     return native?.id === thread && samePath(native.cwd, binding.codexDirectory)
       ? { root: binding.codexDirectory, childRoots: codexBackend.childChats.get(thread) } : {};
+  }
+  if (binding.app === 'opencode') {
+    const native = openCode.sessions.get(thread);
+    return native?.id === thread && samePath(native.directory, binding.openCodeDirectory)
+      ? { root: binding.openCodeDirectory } : {};
   }
   const project = binding.sessionProject;
   const owner = project?.selection === binding.key && project.generation === binding.sel ? project.imageProject : null;

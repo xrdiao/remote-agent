@@ -155,6 +155,10 @@ export function overviewSnapshot(deviceId, selection, cursorWindows = null) {
       const cursorOwner = win.app === 'cursor' ? cursorWindowRank(roots, nativeCursor, workspace, host) : 0;
       const cursorControlReady = cursorVerified && cursorOwner === 2 && !host
         && (!workspace || roots.length === 1);
+      const idleScope = win.app === 'cursor' && s.cursorEmptyIdle;
+      const cursorEmptyIdle = !!idleScope?.workspace && !s.busy && !s.waiting && !s.run && s.thread === key
+        && host === idleScope.host && samePath(idleScope.workspace, workspace, !host) && belongs(idleScope)
+        && source.cdp.ws?.readyState === 1 && source.readRevision === source.revision && source.updatedAt > 0;
       const project = projectId(win.app, workspace, host, windowId);
       if (!projects.has(project)) projects.set(project, { projectId: project, win: id, windowId, app: win.app,
         workspace, host, project: path.posix.basename(workspace) || workspace || windowName(win.title, APP[win.app]), loading: false });
@@ -164,7 +168,7 @@ export function overviewSnapshot(deviceId, selection, cursorWindows = null) {
         win: id, windowId, threadId: key, app: win.app, projectId: project, title: record?.title || s.title || '未命名会话',
         busy: !!s.busy, waiting: s.waitingKind === 'question' ? 'q:' : s.waiting || '',
         waitingText: s.waitingText || '', last: preview?.available ? preview.last : s.last || '',
-        run: s.run || null, statusKnown: s.statusKnown ?? (!!s.busy || !!s.waiting || !!s.run),
+        run: s.run || null, statusKnown: s.statusKnown ?? (!!s.busy || !!s.waiting || !!s.run || cursorEmptyIdle),
         observedAt: s.observedAt || source.updatedAt || 0,
         ...(win.app === 'codex' ? { nativeOwner: !!s.nativeOwner } : {}),
         startedAt: s.busy ? (s.run?.startedAt || (Number.isFinite(s.runAt) ? s.runAt : Number.isFinite(s.generation?.start) ? s.generation.start : 0)) : 0,

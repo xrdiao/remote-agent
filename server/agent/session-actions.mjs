@@ -1,3 +1,4 @@
+import { invalidateSelection } from '../../lib/auth.mjs';
 import { parseAgentRef } from '../../lib/shared-rules.mjs';
 import { Cdp } from '../cdp.mjs';
 import { listWindows } from '../windows.mjs';
@@ -87,9 +88,13 @@ export const methods = {
         action = app === 'devin' && before?.actions.includes('archive') ? 'archive' : before?.actions.includes('delete') ? 'delete' : 'archive';
       }
       if (!before?.actions.includes(action)) throw new Error('此会话没有对应的原生操作入口');
+      const context = action === 'delete'
+        ? await cdp.evaluate(helpersCall(`nativeSessionInfo(${args}, 'context')`)).catch(() => null) : null;
       const result = await cdp.evaluate(helpersCall(`nativeSessionAction(${args}, ${JSON.stringify(action)}, ${JSON.stringify(title)})`));
       if (!result?.confirmed) throw new Error('桌面端尚未确认会话操作完成，请刷新列表查看');
       action = result.action;
+      if (action === 'delete' && context?.app === app && context.threadId === id)
+        invalidateSelection({ app, threadId: id, project: { root: context.cwd, host: context.host } });
     });
     if (action === 'delete') removeLibrarySession(app, id);
     publishSessionChange(app, id, { action, ...(action === 'rename' ? { title } : {}) });

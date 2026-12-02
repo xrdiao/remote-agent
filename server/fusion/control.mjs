@@ -9,7 +9,7 @@ import { FUSION_TIERS, validateExecution, validateCost, modelQuery, fusionModelV
 import { remotePeerProject, peerFusionProjects, verifyRemotePeerProject } from './remote-peer.mjs';
 import { nativeAgentProviders } from './providers.mjs';
 import { indexFusionRun } from './run-index.mjs';
-import { RA_WORK_GUIDANCE, FUSION_ACTIONS, ACTION_FIELDS, FusionControlError, WORKSPACE_VIEWS, EVIDENCE_FIELDS, scopeList, validateFusionAction } from './contract.mjs';
+import { RA_WORK_GUIDANCE, FUSION_ACTIONS, ACTION_FIELDS, FusionControlError, WORKSPACE_VIEWS, EVIDENCE_FIELDS, scopeList, validateFusionAction, validateFusionSnapshot } from './contract.mjs';
 export { FUSION_ACTIONS, FUSION_TOOLS } from './contract.mjs';
 
 const FUSION_SCHEDULING = 'dependsOn 指定须先验收的前置任务。同一 Worker 顺序执行，各 Task 保有自己的输入、Attempt 和评审。独立复核与被复核执行分开。';
@@ -432,6 +432,40 @@ function cancelTask(controller, task, reason) {
   task.status = controller.attempts.some(row => row.taskId === task.id && row.status === 'stopping') ? 'stopping' : 'cancelled';
 }
 
+function readFusionTask(controller, action) {
+  const task = findTask(controller, action.taskId);
+  const attempts = controller.attempts.filter(row => row.taskId === task.id);
+  const selected = action.attemptId ? attempts.find(row => row.id === action.attemptId) : attempts.at(-1);
+  if (action.attemptId && !selected) throw new Error('执行记录不属于这个任务');
+  const read = section => ({ action: 'read_task', taskId: task.id, input: JSON.stringify({ section }) });
+  if (action.input !== undefined) {
+    const query = JSON.parse(action.input);
+    if (!query || typeof query !== 'object' || Array.isArray(query)) throw new Error('read_task input 需要读取条件的 JSON 对象');
+    const sections = { inputs: task.inputs, reviews: task.reviews,
+      assignments: controller.assignments.filter(row => row.taskId === task.id), history: attempts };
+    if (Object.hasOwn(sections, query.section)) return textPage(JSON.stringify(sections[query.section]), query, { taskId: task.id, section: query.section });
+    if (!selected) throw new Error('任务尚无执行证据');
+    return readEvidence(selected, query);
+  }
+  const { prompt, promptContext, beforeIds, result, changes, baseline, ...attempt } = selected || {};
+  const { reviews, inputs, assignmentIds, attemptIds, ...spec } = task;
+  const assignment = controller.assignments.find(row => row.id === selected?.assignmentId);
+  const { input, ...assignmentInfo } = assignment || {};
+  return { task: { ...spec, attemptCount: attemptIds.length, memory: taskMemory(task) }, work: workView(findWork(controller, task.workId)),
+    ...(selected?.endedAt && selected.status === 'awaiting_review' ? { review: reviewTemplate(task, selected) } : {}),
+    assignments: assignment ? [{ ...assignmentInfo, input: { characters: input.length, read: read('assignments') } }] : [],
+    attempts: selected ? [{ ...attempt, result: resultView(selected), changes: snapshotView(selected, 'changes'), baseline: snapshotView(selected, 'baseline') }] : [],
+    read: { inputs: read('inputs'), reviews: read('reviews'), assignments: read('assignments'), history: read('history') },
+    binding: controller.bindings.find(row => row.id === selected?.bindingId) };
+}
+export function readFusionSnapshot(controller, action, native) {
+  fusionActor(controller, native);
+  const query = validateFusionSnapshot(action);
+  if (action.action === 'read_workspace') return fusionWorkspaceView(controller, query);
+  if (action.action === 'read_task') return readFusionTask(controller, action);
+  return fusionModelView(controller, action.app, query);
+}
+
 export function applyFusionControl(controller, action, native, { catalog } = {}) {
   const key = fusionActor(controller, native);
   if (!action || !FUSION_ACTIONS.includes(action.action)) validateFusionAction(action);
@@ -439,32 +473,7 @@ export function applyFusionControl(controller, action, native, { catalog } = {})
   if (previous) return previous.result;
   const query = validateFusionAction(action);
   if (action.action === 'read_workspace') return fusionWorkspaceView(controller, query);
-  if (action.action === 'read_task') {
-    const task = findTask(controller, action.taskId);
-    const attempts = controller.attempts.filter(row => row.taskId === task.id);
-    const selected = action.attemptId ? attempts.find(row => row.id === action.attemptId) : attempts.at(-1);
-    if (action.attemptId && !selected) throw new Error('执行记录不属于这个任务');
-    const read = section => ({ action: 'read_task', taskId: task.id, input: JSON.stringify({ section }) });
-    if (action.input !== undefined) {
-      const query = JSON.parse(action.input);
-      if (!query || typeof query !== 'object' || Array.isArray(query)) throw new Error('read_task input 需要读取条件的 JSON 对象');
-      const sections = { inputs: task.inputs, reviews: task.reviews,
-        assignments: controller.assignments.filter(row => row.taskId === task.id), history: attempts };
-      if (Object.hasOwn(sections, query.section)) return textPage(JSON.stringify(sections[query.section]), query, { taskId: task.id, section: query.section });
-      if (!selected) throw new Error('任务尚无执行证据');
-      return readEvidence(selected, query);
-    }
-    const { prompt, promptContext, beforeIds, result, changes, baseline, ...attempt } = selected || {};
-    const { reviews, inputs, assignmentIds, attemptIds, ...spec } = task;
-    const assignment = controller.assignments.find(row => row.id === selected?.assignmentId);
-    const { input, ...assignmentInfo } = assignment || {};
-    return { task: { ...spec, attemptCount: attemptIds.length, memory: taskMemory(task) }, work: workView(findWork(controller, task.workId)),
-      ...(selected?.endedAt && selected.status === 'awaiting_review' ? { review: reviewTemplate(task, selected) } : {}),
-      assignments: assignment ? [{ ...assignmentInfo, input: { characters: input.length, read: read('assignments') } }] : [],
-      attempts: selected ? [{ ...attempt, result: resultView(selected), changes: snapshotView(selected, 'changes'), baseline: snapshotView(selected, 'baseline') }] : [],
-      read: { inputs: read('inputs'), reviews: read('reviews'), assignments: read('assignments'), history: read('history') },
-      binding: controller.bindings.find(row => row.id === selected?.bindingId) };
-  }
+  if (action.action === 'read_task') return readFusionTask(controller, action);
   if (action.action === 'list_projects') return workspaces().map(row => fusionProject(row.root, row.host || '')).filter(Boolean);
   if (action.action === 'list_models') return fusionModelView(controller, action.app, modelQuery(action.input), catalog);
   if (action.action === 'wait' && fusionPendingReviews(controller).some(row => !row.waitingFor)) throw new Error('仍有待验收的子执行，请沿 pendingReviews.read 读取并逐项 review；失败需明确补做、取消或提问，已读不等于已验收');

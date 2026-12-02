@@ -225,19 +225,32 @@
     const terminal = !decisions.length ? cursorTerminalApproval(thread, data) : null;
     return { data, capability, decisions: terminal ? [terminal] : decisions, terminal };
   };
-  const cursorNativeQuestions = () => {
-    const { capability, decisions, terminal } = cursorPendingTool();
-    if (terminal) return null;
+  const cursorNativeQuestions = (thread = remoteContext?.threadId || activeThread(), mounted = false) => {
+    const { data, capability, decisions, terminal } = cursorPendingTool(thread);
+    if (terminal || !thread || data?.composerId !== thread) return null;
+    if (mounted && (activeThread() !== thread || !data.chatGenerationUUID
+        || !data.conversationActionManager || data.conversationActionManager.signal.aborted)) return null;
     const matches = decisions.filter(decision => capability.getBubbleDataByToolCallId(decision.toolCallId)?.name === 'ask_question');
     if (matches.length !== 1) return null;
     const decision = matches[0];
-    const bubble = decision && capability.getBubbleDataByToolCallId(decision.toolCallId);
-    if (!bubble?.params?.questions) return null;
+    const bubble = capability.getBubbleDataByToolCallId(decision.toolCallId);
+    if (!bubble?.params?.questions?.length) return null;
+    if (mounted) {
+      const bubbleId = capability.getPendingDecisionBubbleIdForToolCall(decision.toolCallId);
+      const headers = data.fullConversationHeadersOnly || [];
+      const currentUser = headers.findLastIndex(header => header.type === 1);
+      const at = headers.findIndex(header => header.bubbleId === bubbleId);
+      // Some Cursor versions drop the header while the sole native decision remains live.
+      if (!bubbleId || currentUser < 0 || (at < 0 ? decisions.length !== 1 : at <= currentUser)) return null;
+    }
     const { currentSelections = {}, freeformTexts = {} } = bubble.additionalData || {};
     return { id: decision.toolCallId, list: bubble.params.questions.map(question => ({ id: question.id, text: question.prompt, multi: !!question.allowMultiple,
       options: [...question.options.map(option => ({ id: option.id, label: option.label, sel: !!currentSelections[question.id]?.includes(option.id) })),
         { label: '其他…', free: true, value: freeformTexts[question.id] || '', sel: !!currentSelections[question.id]?.includes('__freeform_other__') }] })),
-      canSubmit: bubble.params.questions.every(question => currentSelections[question.id]?.length > 0) };
+      canSubmit: bubble.params.questions.every(({ id }) => {
+        const choices = currentSelections[id];
+        return choices?.length > 0 && (!mounted || !choices.includes('__freeform_other__') || !!freeformTexts[id]?.trim());
+      }) };
   };
   const nativeMarkdownItem = (id, kind, text, at, images = []) => ({ i: id, k: kind, t: text,
     ...(kind === 'human' && at ? { sentAt: at } : {}),

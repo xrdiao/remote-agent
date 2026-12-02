@@ -253,6 +253,16 @@
       return data.status === 'generating';
     return !!window.__SSG_COMPOSER_PROVIDER__?.getStates?.().some(row => row.id === thread && row.state === 'generating') || fallback;
   };
+  const cursorEmptyIdle = thread => {
+    if (!thread) return null;
+    const services = cursorSessionServices(), data = services?.data.getComposerDataIfLoaded(thread);
+    if (data?.composerId !== thread || data.status !== 'none' || data.isArchived || data.chatGenerationUUID
+        || !Array.isArray(data.fullConversationHeadersOnly) || data.fullConversationHeadersOnly.length !== 0) return null;
+    const workspace = services.composer.composerChatService._workspaceContextService.getWorkspace();
+    const uri = cursorSessionWorkspaceUris(data, null, workspace)?.[0];
+    return uri ? { workspace: uri.scheme === 'file' ? uriFilePath(uri) : uri.path,
+      host: uri.scheme === 'file' ? '' : uri.authority.replace(/^ssh-remote\+/, '') } : null;
+  };
   const agentList = () => {
     const composers = cursorSessionServices()?.data.allComposersData.allComposers || [];
     const names = new Map(composers.map(c => [c.composerId, c.name]));
@@ -433,14 +443,15 @@
         completedAt: status === 'completed' ? Number(request.completedAt) || 0 : 0 };
     }
     const data = cursorSessionServices()?.data.getComposerDataIfLoaded(thread);
-    const headers = data?.fullConversationHeadersOnly || [], human = headers.findLastIndex(row => row.type === 1);
+    if (data?.composerId !== thread) return null;
+    const headers = data.fullConversationHeadersOnly || [], human = headers.findLastIndex(row => row.type === 1);
     if (human < 0) return null;
     const start = headers[human], running = cursorSessionRunning(thread, data);
     const status = running ? 'running' : data.status === 'aborted' ? (data.abortReason === 'error' ? 'error' : 'stopped')
       : data.status === 'completed' ? 'completed' : 'unknown';
-    return { id: data.latestChatGenerationUUID || start.bubbleId, status,
-      startedAt: Number(start.startedAtMs) || Date.parse(start.createdAt || '') || 0,
-      completedAt: status === 'completed' ? Math.max(0, ...headers.slice(human + 1).map(row => Number(row.completedAtMs) || 0)) : 0 };
+    const startedAt = Number(start.startedAtMs) || Date.parse(start.createdAt || '') || 0;
+    return { id: data.latestChatGenerationUUID || start.bubbleId, status, startedAt,
+      completedAt: status === 'completed' ? cursorRunCompletedAt(data, start, headers.at(-1), startedAt) : 0 };
   };
   const nativeWaiting = (app, thread, manager = null) => {
     if (app === 'codex') {
@@ -467,8 +478,17 @@
     }
     const session = devinSessionRecord(thread);
     if (!session) return null;
-    const requests = Object.values(devinClientRequests(thread)).filter(request => request.status === 'pending'
-      && request.request.params?.sessionId === thread);
+    // The native request reader already scopes short and nested IDs to the
+    // thread. Recover those requests only on the same live legacy connector.
+    const legacy = devinLegacy();
+    const requests = Object.values(devinClientRequests(thread)).filter(({ status, providerId, request }) => {
+      if (status !== 'pending' || providerId !== session.providerId) return false;
+      if (request.params?.sessionId === thread) return true;
+      return ['active', 'pending'].includes(session.status)
+        && legacy?.tryGetAcpSingleton('connectorService')?.getConnectorById(providerId)?.status === 'connected'
+        && (request.method === 'session/request_permission' || request.method === 'elicitation/create'
+          || request.method === 'ext/method' && request.params.method === '_session/elicitation');
+    });
     return { waiting: requests.length ? JSON.stringify([thread, ...requests.map(request => request.request.id)]) : null,
       waitingText: requests.map(request => request.request.params?.toolCall?.title || '').join('\n'), workspace: localFilePath(session.cwd || '') };
   };
@@ -477,6 +497,8 @@
     app ||= codexPromptEl() ? 'codex' : devinSurface() ? 'devin' : 'cursor';
     const scopes = app === 'codex' ? codexHistoryScopes() : [];
     const managers = new Map();
+    const cursorThread = app === 'cursor' ? activeThread() : '';
+    const cursorIdle = cursorEmptyIdle(cursorThread);
     const withRun = row => {
       const host = row.host || 'local';
       const session = app === 'devin' ? devinSessionRecord(row.thread) : null;
@@ -498,6 +520,7 @@
       const waiting = native?.waiting && !row.waiting?.startsWith('q:') ? native : row;
       return { ...row, ...(app === 'codex' ? native : session?.cwd ? { workspace: localFilePath(session.cwd) } : {}),
         ...(waiting.waiting ? { waiting: waiting.waiting, waitingKind: waiting.waitingKind, waitingText: waiting.waitingText } : {}),
+        ...(cursorIdle && row.thread === cursorThread && !row.busy && !waiting.waiting && !run ? { cursorEmptyIdle: cursorIdle } : {}),
         ...(session?.status === 'idle' && devinLegacy() && !row.busy && !waiting.waiting && !run ? { statusKnown: true } : {}),
         ...(run ? { run, busy: run.status === 'running' || !!row.busy,
         ...(run.status !== 'unknown' ? { runId: app + ':' + run.id, runAt: run.startedAt } : {}) } : {}) };
@@ -513,9 +536,12 @@
       return [...agents.values()].map(withRun);
     }
     const agents = agentList();
-    return agents.length ? agents.map(a => withRun(a.current && current ? { ...current, host: a.host || '', lastUsed: a.lastUsed || 0 } : {
-      thread: a.id, agentId: a.id, host: a.host || '', title: a.title, busy: a.running, waiting: null, last: a.last || '', lastUsed: a.lastUsed || 0,
-    })) : current ? [withRun(current)] : [];
+    const rows = agents.length ? agents.map(a => withRun(a.current && current && (app !== 'cursor' || current.thread === a.id)
+      ? { ...current, host: a.host || '', lastUsed: a.lastUsed || 0 } : {
+        thread: a.id, agentId: a.id, host: a.host || '', title: a.title, busy: a.running, waiting: null, last: a.last || '', lastUsed: a.lastUsed || 0,
+      })) : current ? [withRun(current)] : [];
+    if (cursorIdle && !rows.some(row => row.thread === cursorThread)) rows.push(withRun({ thread: cursorThread, ...cursorIdle }));
+    return rows;
   };
 
   // Integrated terminals: the Agents window puts them in editor tabs (aria-controls contains terminal-).

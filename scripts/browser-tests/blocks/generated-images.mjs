@@ -232,15 +232,17 @@ async function cleanupImages(directory, before, accept) {
   return removed;
 }
 
-async function verifyFinal(c, trace, phase, reply, ref, file) {
+async function verifyFinal(c, trace, phase, reply, ref, file, total = 1) {
   const row = rowSelector(reply.id);
-  const wire = await c.b.wait(`(()=>{const row=lastChat.items.find(row=>row.i===${attr(reply.id)});return row&&(row.images||[]);})()`,
+  const wire = await c.b.wait(`(()=>{const row=lastChat.items.find(row=>row.i===${attr(reply.id)});
+    return row&&{images:row.images||[],image:row.imageRefs?.[${attr(ref)}]};})()`,
     `${phase} 原生最终 Markdown 条目进入真实对话`);
-  c.check(wire.length === 1 && wire[0].startsWith('chat-image:'), `${phase} 最终 Markdown 的重复图片引用只产生一个签名图片引用`);
-  const selector = imageSelector(reply.id, wire[0].slice('chat-image:'.length));
+  c.check(wire.images.length === total && wire.image?.startsWith('chat-image:') && wire.images.includes(wire.image),
+    `${phase} 最终 Markdown 中每张实际图片仅产生一个归属明确的签名引用`);
+  const selector = imageSelector(reply.id, wire.image.slice('chat-image:'.length));
   const dom = await c.b.wait(() => readImage(c.b, selector), `${phase} 最终 Markdown 图片实际加载`);
-  c.equal(await c.b.read(`document.querySelectorAll(${attr(row + ' img')}).length`), 1, '实际最终正文只渲染一个 img');
-  c.equal(`${dom.width}×${dom.height}`, `${file.width}×${file.height}`, 'DOM 原始尺寸与磁盘 PNG 一致');
+  c.equal(await c.b.read(`document.querySelectorAll(${attr(row + ' img')}).length`), total, '实际最终正文没有重复 img');
+  if (file.format === 'png') c.equal(`${dom.width}×${dom.height}`, `${file.width}×${file.height}`, 'DOM 原始尺寸与磁盘 PNG 一致');
   const result = await verifyResponse(c, trace, phase, dom, file);
   const chip = row + ' code' + by('data-file', ref);
   c.check(await c.b.has(chip), '图像旁存在可操作的原文件路径芯片');
@@ -320,7 +322,8 @@ export default {
         `有原生图片生成工具时请直接调用（Codex 用 imagegen，Cursor 对工具指定文件名 ${jpeg}），把工具生成的同一张图复制或无损转为项目内 ${ref}。` +
         `只有没有原生生图工具时才用实际代码工具现场绘制、写入至少 32×32 的 PNG 到 ${ref}，可用 Python 标准库。` +
         `不使用网络下载、旧文件、远程链接或内联数据图片。只写本轮 PNG 与工具原生输出，不修改其他文件。` +
-        `最后原样回复以下标记和两张相同引用的 Markdown，不用代码围栏。\n\n${body}`;
+        `最后原样回复以下标记和两张相同引用的 Markdown，不用代码围栏。\n\n${body}` +
+        (app === 'cursor' ? '\n\n原生生图成功时，最后再用一条 Markdown 图片语法引用该工具返回的原始 JPG 的完整绝对路径（必要时用尖括号），不要改用 PNG 或相对路径。' : '');
       const receipt = evidence.receipt = await c.sendGeneration(target, prompt, { complete: false });
       const user = receipt.ids[0];
       const snapshot = `(()=>{
@@ -377,10 +380,9 @@ export default {
       const replies = record.replies.filter(row => row.text?.includes(c.marker) && row.text.includes(ref));
       c.equal(replies.length, 1, '原生最终 Markdown 来自当前生成轮次的一个正文条目');
       const reply = replies[0];
-      const markdownImages = [...reply.text.matchAll(/!\[[^\]\n]*\]\(([^)\s]+)\)/g)];
-      c.equal(markdownImages.length, 2, '原生最终 Markdown 有两处图片语法');
-      c.check(markdownImages.every(match => match[1] === ref),
-        '原生最终 Markdown 含两处同项目图片语法，实际检查去重');
+      const markdownImages = [...reply.text.matchAll(/!\[[^\]\n]*\]\((?:<([^>\n]+)>|([^)\s]+))\)/g)]
+        .map(match => match[1] || match[2]);
+      c.equal(markdownImages.filter(image => image === ref).length, 2, '原生最终 Markdown 含两处同项目图片语法');
       evidence.source = imageTools.length ? 'native-imagegen' : 'model-code-tool-png';
       const writes = record.tools.filter(tool => tool.status === 'completed' && fileTool(tool)
         && (tool.exitCode == null || tool.exitCode === 0));
@@ -405,14 +407,23 @@ export default {
         if (app === 'cursor') c.check(writes.some(write => write.output.includes(path.basename(filename))), '原生代码工具从同一已核对的 Cursor 生图文件转换');
       }
       if (app === 'cursor') c.equal(Object.keys(assets).length, imageTools.length, 'Cursor 原生工具成功回执含实际生图资产');
+      const assetRefs = markdownImages.filter(image => image !== ref);
+      const cursorRef = app === 'cursor' && imageTools.length ? assetRefs[0] : null;
+      c.equal(assetRefs.length, cursorRef ? 1 : 0, 'Markdown 独立引用 Cursor 原生工具返回的 JPG，保留两处项目 PNG 引用');
+      const cursorAsset = cursorRef && Object.values(assets).find(asset => asset.path === localFilePath(cursorRef));
+      if (cursorRef) c.check(cursorAsset?.format === 'jpeg', 'Markdown JPG 引用与同一轮原生工具结果路径一致');
+      if (app === 'cursor' && imageTools.length) c.check(cursorRef, '成功的 Cursor 原生工具 JPG 必须出现在最终 Markdown');
+      const totalImages = cursorAsset ? 2 : 1;
       evidence.process = { frames: [...trace.processImages.values()], dom: [...observed.values()], checked: [] };
-      evidence.warm = await verifyFinal(c, trace, 'warm', reply, ref, file);
+      evidence.warm = await verifyFinal(c, trace, 'warm', reply, ref, file, totalImages);
+      if (cursorAsset) evidence.cursorWarm = await verifyFinal(c, trace, 'warm', reply, cursorRef, cursorAsset, totalImages);
       evidence.touches = await checkTouches(c, evidence.warm, file);
       evidence.warmHealth = await c.assertRenderedHealth();
       const toolAsset = tool => assets[tool.id] || (app === 'codex' ? file : null);
       for (const tool of imageTools) evidence.toolImages.push({ tool: tool.id,
         warm: await verifyToolPicture(c, trace, 'warm', tool, toolAsset(tool)) });
-      const terminal = [evidence.warm, ...evidence.toolImages.flatMap(({ warm }) => warm.actual.map(image => ({ ...image, row: warm.row })))];
+      const terminal = [evidence.warm, ...(evidence.cursorWarm ? [evidence.cursorWarm] : []),
+        ...evidence.toolImages.flatMap(({ warm }) => warm.actual.map(image => ({ ...image, row: warm.row })))];
       const processPictures = new Map([...trace.processImages, ...[...observed].map(([key, { image }]) => [key, image])]);
       for (const [key, image] of processPictures) {
         const sample = observed.get(key);
@@ -448,7 +459,13 @@ export default {
       c.equal(evidence.coldNative.replies.find(row => row.id === reply.id)?.text, reply.text, '冷回读保持同一原生正文及 Markdown 图片');
       const coldFile = evidence.coldFile = await inspectFile(filePath);
       c.equal(coldFile.sha256, file.sha256, '冷回读后的磁盘原文件字节一致');
-      evidence.cold = await verifyFinal(c, trace, 'cold', reply, ref, coldFile);
+      evidence.cold = await verifyFinal(c, trace, 'cold', reply, ref, coldFile, totalImages);
+      if (cursorAsset) {
+        const cursorColdFile = await inspectFile(cursorAsset.path);
+        c.equal(cursorColdFile.sha256, cursorAsset.sha256, 'Cursor 原生 JPG 文件在冷读时未改变');
+        evidence.cursorCold = await verifyFinal(c, trace, 'cold', reply, cursorRef, cursorColdFile, totalImages);
+        c.equal(evidence.cursorCold.dom.id, evidence.cursorWarm.dom.id, 'Cursor 原生 JPG 的最终回复引用热态和冷态标识一致');
+      }
       c.equal(evidence.cold.dom.sha256, evidence.warm.dom.sha256, '冷回读的实际图片字节一致');
       c.equal(evidence.cold.dom.id, evidence.warm.dom.id, '冷回读保持同一图片引用');
       evidence.coldHealth = await c.assertRenderedHealth();
@@ -458,6 +475,11 @@ export default {
         c.check(coldTool?.status === tool.status && coldTool.callId === tool.callId, '冷回读仍有同一原生生图工具回执');
         c.equal(assetSource(coldTool, evidence.coldNative.tools), assetSource(tool, writes), '冷回读仍关联同一原生生成资产');
         proof.cold = await verifyToolPicture(c, trace, 'cold', tool, toolAsset(tool));
+        if (cursorAsset && assets[tool.id] === cursorAsset) {
+          c.check(proof.warm.actual.some(image => image.dom.id === evidence.cursorWarm.dom.id)
+            && proof.cold.actual.some(image => image.dom.id === evidence.cursorCold.dom.id),
+          '同一原生 JPG 在独立工具行和最终正文中复用相同的签名图片');
+        }
       }
       c.assertSingleDispatch(receipt);
       for (const proof of evidence.toolImages) {

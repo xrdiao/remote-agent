@@ -3,7 +3,7 @@ import { localFilePath, pathKey } from '../../lib/platform.mjs';
 import { OpenCodeClient, readEvents } from './client.mjs';
 import { cdpRead } from '../cdp.mjs';
 import { withOperation } from '../operations.mjs';
-import { readState, saveState } from '../../lib/auth.mjs';
+import { invalidateSelection, readState, saveState } from '../../lib/auth.mjs';
 import { rememberSessionMessage } from '../../lib/session-library.mjs';
 import { isAbortedOpenCodeRequest } from './requests.mjs';
 import { chatImageReaders } from '../page/chat-image-sources.mjs';
@@ -95,7 +95,9 @@ export class OpenCodeState {
         ]);
         controller.signal.throwIfAborted();
         for (const [id, status] of Object.entries(statuses)) this.statuses.set(id, status);
-        for (const request of permissions) this.permissions.set(request.id, request);
+        // OpenCode can retain a pending approval after its session is deleted.
+        for (const request of permissions) if (this.sessions.has(request.sessionID) || this.childSessions.has(request.sessionID))
+          this.permissions.set(request.id, request);
         for (const request of questions) this.questions.set(request.id, request);
       }));
       // Pending requests can outlive aborted turns across a relay restart.
@@ -190,9 +192,12 @@ export class OpenCodeState {
         if (!p.info.time.archived) (p.info.parentID ? this.childSessions : this.sessions).set(p.info.id, { ...p.info, directory: localFilePath(p.info.directory) });
         else this.forgetSession(p.info.id);
         break;
-      case 'session.deleted':
-        this.forgetSession(p.info.id);
+      case 'session.deleted': {
+        const { id, directory } = p.info;
+        invalidateSelection({ app: 'opencode', threadId: id, project: { root: directory, host: '' } });
+        this.forgetSession(id);
         break;
+      }
       case 'session.status': this.statuses.set(p.sessionID, p.status); break;
       case 'session.idle': this.statuses.set(p.sessionID, { type: 'idle' }); break;
       case 'todo.updated': this.todos.set(p.sessionID, { items: p.todos, revision: this.revision }); break;

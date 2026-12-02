@@ -6,6 +6,7 @@ import { samePath } from '../../lib/platform.mjs';
 import { fusionMcp } from './mcp.mjs';
 import { CODEX_BACKEND, codexBackend } from '../codex/state.mjs';
 import { fusionOpenCode } from './opencode.mjs';
+import { FUSION_READ_TOOL } from './contract.mjs';
 
 const providers = new Map();
 
@@ -241,18 +242,21 @@ export const backgroundCodex = {
     if (context.fusionMcp) return { profileReady: true };
     const binding = run.bindings.find(row => row.id === run.main.bindingId);
     const { threadId } = context.native;
+    const tools = [...spec.tools, FUSION_READ_TOOL];
     context.fusionMcp = await fusionMcp.bind(binding, {
-      ...spec, identify: input => identifyBackendCall(context, input), changed: () => context.fusionChanged?.(),
+      ...spec, tools, identify: input => identifyBackendCall(context, input), changed: () => context.fusionChanged?.(),
       recordConfig: mcp => agent.commit(run, next => { next.bindings.find(row => row.id === binding.id).mcp = mcp; }),
     });
     const developerInstructions = spec.instructions
-      + '\n如果原生工具通过 functions.exec 提供，请在 ALL_TOOLS 查找 ra_fusion，再调用对应的工具函数。';
+      + '\n先用 ra_fusion_read 的 read_workspace 查看快照；read_task 查看已有结果，list_models 查看已登记的模型索引。'
+      + '\n刷新原生模型目录、读取详情或远端执行资料、处理事件和待审结果、留下 Worker 复用依据或交付证据，继续使用 ra_fusion 对应动作及原生审批。'
+      + '\n在 functions.exec 中按工具名查找对应函数。';
     context.releaseFusionProfile = codexBackend.bindFusionProfile(threadId, { developerInstructions,
       config: { 'mcp_servers.ra-fusion': { url: context.fusionMcp.config.url } } });
     await codexBackend.withWriter(threadId, async () => {
       const { data } = await codexBackend.client.request('mcpServerStatus/list', { threadId, serverName: 'ra-fusion' });
       const server = data.find(row => row.name === 'ra-fusion');
-      if (!server || !spec.names.every(name => server.tools?.[name]))
+      if (!server || !tools.every(({ name }) => server.tools?.[name]))
         throw new Error('Codex 后台未确认 Fusion 主控工具已注册');
     });
     return { profileReady: true };

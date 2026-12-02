@@ -1,11 +1,119 @@
-# Remote Agent 当前交接（2026-12-01）
+# Remote Agent 当前交接（2026-12-02）
 
-## rong 正式 v561 · D08 实机验收通过
+## 2026-12-02 12:14 CST · OpenCode 原生删除投影修复候选
 
-- v561 PID 2125535，HTTP 200，源码/QA 指纹不变，六订阅保留。D08 签名 PWA 新建空会话、持久改名和 CLI/SQLite 冷读 14 条断言通过，测试资源清退，原视图及草稿恢复。
-- 历史覆盖 393 项：278 PASS、93 BLOCKED、19 OUT_OF_SCOPE、3 UNSUPPORTED、0 FAIL；仅 D08 更新为 v561 PASS。
-- Cursor（含 D04 和新版兼容）暂缓，旧未落盘 Devin 空会话限制保留。无新增源码修改或重载。
-- [正式 D08](_shots/rong-v560-d04-d08-followup-20261201/v561-acceptance/RESULT.md) · [独立审计](_shots/rong-v560-d04-d08-followup-20261201/v561-acceptance/INDEPENDENT_AUDIT.json) · [切版回退](_shots/rong-v560-d04-d08-followup-20261201/v561-formal-cutover/RESULT.json) · [v560 历史](_shots/rong-v560-single-host-closeout-20261201/phase3/acceptance/RESULT.md)
+- 已核验候选只改两个 OpenCode Adapter 文件。真实原生删除和 RA 确认删除的流程复用现有 Library 投影清退机制。定向合成回归 9/9，与已知 QA 候选叠加 10/10。已派发 rong 私有签名纯文本实机复验，等待原生回执。 [补丁、测试与范围](_shots/rong-v562-single-machine-closeout-20261201/v564-opencode-ordinary-delete-projection/RESULT.md)
+- 共享图片引用和撤销只有设计，缓存未改。正式 v563、本次正式矩阵及 Claude 合流门禁未变。 [图片合同](_shots/rong-v562-single-machine-closeout-20261201/v564-opencode-ordinary-delete-projection/IMAGE-OWNERSHIP.md)
+
+## 2026-12-02 12:04 CST · 普通与 QA 媒体受众对照结算
+
+- 隔离真实实测 8 PASS / 1 FAIL。两组 QA 和两个普通签名设备的热读、冷重连、Overview、WebSocket 与跨受众图片对照通过，QA 两组可精确清理。新增普通 OpenCode 原生删除后的 Library 与图片缓存残留，仅隔离候选实测。本组所有临时签名、会话、进程与目录已清退。 [实测、清退与源码证据](_shots/rong-v562-single-machine-closeout-20261201/v564-qa-audience-isolated-controls/RESULT.md)
+- 已复用 rong 本机 Codex backend，准备仅限 OpenCode Adapter 的 Library 清理候选及共享图片回收的只读契约审查。等待原生回执。正式图片签名受众权限与回退门禁、审批模型授权和 Claude 共享路径比对仍待解决。没有正式消息或切版，正式矩阵不变。 [项目台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## 2026-12-02 11:57 CST · OpenCode 媒体受众独立复核
+
+- 候选补丁和原件核对完成。隔离用例的真实 PNG、热冷签名读取、非受众拒绝、下载、剪贴板和精确清退证据有效。共享 3939 的正式下载与复制仍 BLOCKED。普通配对设备保留主机终端和通用文件权限，候选 QA HTTP 需与 2FA 策略对齐，MCP OAuth 主体需按 QA 身份隔离；旧 v563 回退前要精确撤销 QA 身份并冷读验证。当前未部署或发正式测试。 [复核报告](_shots/rong-v562-single-machine-closeout-20261201/v564-qa-audience-candidate-review/RESULT.md)
+- 独立补齐第二 QA 组图片正向、两个普通签名观察者的正向及跨受众对照已交给 rong 本机现有 Codex 会话，等待原生回执。Claude 实际重叠仍未知，rong 候选 11 个改动文件中 7 个触及已知共享依赖。OpenCode 审批继续等待已授权的工具模型。 [项目台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## 2026-12-02 11:55 CST · OpenCode 替代模型盘点结算
+
+- 原生完成 webhook 和实机原件已核对。4096 目录 HTTP 200；唯一登记本机模型 Strata 按用户指令停止重试；OpenCode 托管目录及 Google 仍缺允许独立 QA 实例使用的有效私有授权。模型生成、工具调用及审批请求各为零。正式 v563 PID 3468991 与 OpenCode PID 2040804 健康、冻结指纹一致。 [盘点与证据](_shots/rong-v562-single-machine-closeout-20261201/v563-opencode-approval-alternate-provider/RESULT.md)
+- OpenCode 拒绝、过期及晚到回复仍 BLOCKED。续验需要专属本机工具模型健康入口，或可供独立 OpenCode 使用的受管私有 provider/model。正式审批还需自己的受众隔离证据。媒体受众边界独立复核继续由其原生回执结算。 [项目台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## 2026-12-02 11:48 CST · QA 媒体隔离候选与审批模型更换
+
+- 受众候选的原生完成 webhook 及证据已核对。rong 隔离实例以三个真实签名身份验证 OpenCode 用户消息、签名图片、Overview 和冷读清退。下载字节及剪贴板像素匹配，普通身份及第二 QA 组未收到目标组标记事件。测试候选仅覆盖用户消息和图片，审批、工具、外部 MCP 与实际推送投递缺正式证据。 [候选报告](_shots/rong-v562-single-machine-closeout-20261201/v564-qa-audience-isolation-candidate/RESULT.md)
+- 停止 Strata CUDA 重试。已复用两个 rong Codex backend 会话并行筛选已授权替代模型和独立复核媒体候选的部署权限边界。两项派发均 ACK，等待各自原生 webhook。正式 v563 未部署受众候选，正式图片及审批矩阵未升格。Claude 实际差异仍缺 NUC 清单。 [项目台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## 2026-12-02 11:39 CST · OpenCode 私有模型前置
+
+- rong 已有 Strata 工具模型资产完成私有试跑。CUDA 可以枚举设备，创建主上下文返回 `999 / CUDA_ERROR_UNKNOWN`，未取得工具调用和审批样本。具体驱动或权限根因未确认。四次本组私有试跑均已清退，正式 v563 / OpenCode 4096 首尾健康 HTTP 200，覆盖矩阵不变。 [模型报告](_shots/rong-v562-single-machine-closeout-20261201/v563-opencode-qa-model-private-path/RESULT.md)
+- 审批分支继续等可运行的授权私有模型。受众隔离候选独立执行，正式图片仍待完整隔离证据。 [项目台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## 2026-12-02 11:33 CST · 正式验收准备与 Claude 比对工具
+
+- 普通图片正式验收的证据输入合同与检查器完成，11 项离线自检通过。核对签名身份、原生绑定、业务事件、受众、冷读和清退。正式当前 v563 PID `3468991`，本轮未启动正式用例。 [准备报告](_shots/rong-v562-single-machine-closeout-20261201/v563-qa-audience-native-ready-claude-diff/RESULT.md)
+- Claude 比对器及 rong 侧共享接口清单已交付。实际冲突仍缺 NUC 脱敏差异清单，未接触 NUC。隔离候选和私有模型两组继续按原任务执行。 [项目台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## 2026-12-02 11:26 CST · QA 受众隔离接续
+
+- 按最新批准并行派发三组，分别负责 QA 受众隔离候选与正反向验证、OpenCode 授权私有模型和隔离审批、正式媒体验收准备及 Claude 范围比对。仅 rong，本轮正式 v563 冻结资产与运行中继不动。 [带回执的接续台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+- 普通图片两项隔离实测 PASS 与正式阻塞保留。只有候选验证消息持久化、共享库/Overview、客户端广播、推送、事件和冷清退各环节，正式业务才进入启动核对。公共候选保持在独立工作树，Claude 分支材料尚缺。 [原正式受众证据](_shots/rong-v562-single-machine-closeout-20261201/v563-normal-image-formal-safe-scope/RESULT.md)
+
+## 2026-12-02 11:09 CST · 普通图片正式验收边界
+
+- 正式 OpenCode 的 `noReply` 仍触发共享会话库广播，非空测试行也可进入已配对设备的 Overview。当前无专用受众过滤，正式两项在准备阶段保留 BLOCKED，未生成任何正式测试消息。下载逐字节一致与复制像素一致的真实签名隔离 PASS 继续有效。 [受众审计](_shots/rong-v562-single-machine-closeout-20261201/v563-normal-image-formal-safe-scope/RESULT.md) · [隔离实测](_shots/rong-v562-single-machine-closeout-20261201/v563-normal-image-download-clipboard-native-qa/RESULT.md)
+- 3939 保持 v563 PID `3468991`，冻结指纹、OpenCode 4096、配对、选择和六订阅保持一致。当前已派发组均已按原回调结算。公共源码有待 Claude 范围比对；OpenCode 过期审批另缺可用的本组真实模型。 [接续台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## 2026-12-02 11:04 CST · 普通会话图片隔离实测
+
+- 冻结 v563 的真实原生 OpenCode 附件、签名热读和刷新冷读已对应同一消息。下载文件与 PNG 原图字节一致，独立 X11 剪贴板读回的 PNG 与原图像素一致，两项隔离 PASS。原生会话冷读 404，私有显示、浏览器、配对和测试目录已清退。正式指纹无变化。 [实测报告](_shots/rong-v562-single-machine-closeout-20261201/v563-normal-image-download-clipboard-native-qa/RESULT.md)
+- 已在 rong 接续正式作用域核对，只有确认 noReply 纯 QA 图片不会对组外发出通知或动用户资源才定向启动。隔离通过保留证据，正式覆盖暂未升级。 [接续台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## 2026-12-02 10:55 CST · 审批模型前置与独立媒体 QA
+
+- rong 上历史接入 RA 的 Strata 本机模型端口经实际采样无监听，历史实例已退出。OpenCode 过期审批仍缺运行中的、明确授权给本组且可私有接入的工具模型。正式业务也继续受共享 Overview 的受众范围限制。 [前置报告](_shots/rong-v562-single-machine-closeout-20261201/v563-native-qa-local-provider-scope/RESULT.md)
+- 已在 rong 接续普通会话图片下载和隔离剪贴板两项。正式 v563 运行状态保持，本轮不合并共享产品修改。 [接续台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## 2026-12-02 10:49 CST · OpenCode 专用签名验证
+
+- 正式与隔离 v563 的专用设备、签名 HTTP/WS/SW 和独占 OpenCode 空会话附着均实测通过。各 QA 会话清退后独立冷读 404，设备、恢复指针和进程均清退。正式 PID `3468991` 且七项资产、源码、QA 指纹首尾一致。 [回调实证](_shots/rong-v562-single-machine-closeout-20261201/v563-opencode-approval-owned-native-qa/RESULT.md)
+- `questions.approval|shared` 仍 BLOCKED。正式等待和终态可显示于其他已配对设备的 Overview，隔离 OpenCode 找不到已授权的可用本地模型。两路均未产生审批；正式覆盖矩阵未增加 PASS。接续只核 rong 现有 RA QA 归属本地模型，正式中继、全局设置和公共层维持现状。 [接续台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## 2026-12-02 10:40 CST · 正式 QA 入口和签名资源
+
+- 双路径 QA 独立入口实测 7/7，正式 v563 PID `3468991` 的 checkout CWD 和冻结绝对入口均匹配，首尾指纹一致。旧 v556 签名登记被真实拒绝，未执行 OpenCode 审批，正式矩阵不变。 [入口报告](_shots/rong-v562-single-machine-closeout-20261201/v563-native-e2e-qa-runner/RESULT.md)
+- 已在 rong 接续 OpenCode 过期审批验证，使用当前专用签名身份和本组原生工作区。只有能证明无组外通知时才运行正式业务，否则使用同机真实原生隔离环境。公共层和正式中继生命周期继续暂缓。 [接续台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## 2026-12-02 10:30 CST · 隔离合同测试结算
+
+- 冻结 v563 已通过静态检查、Adapter Contract 7/7 和 Mock Adapter 7/7。日志与真实完成回执已审查。Native E2E 本轮只列目录，正式矩阵无新增 PASS。正式首尾 v563 PID `3468991`、4096 PID `2040804`、运行代次和指纹一致。 [独立验收报告](_shots/rong-v562-single-machine-closeout-20261201/adapter-contract-isolated-qa/RESULT.md)
+- 正式 QA runner 的工作目录与入口同根假设不适用当前正式 unit。已向 rong 本机 backend 派发独立 QA 入口兼容及有限 Native E2E，保留原有身份、签名、资产与进程代次校验。共享产品层和正式生命周期仍无新操作。 [接续台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## 2026-12-02 10:22 CST · rong Adapter 审计结算
+
+- rong 只读审计已按原 ID 收到完成回调。文件图覆盖 121 个文件，包含 906 条字面依赖和 40 条经核对的调用/注册关系。29 个产品及 QA 差异逐文件匹配冻结 v563，OpenCode 候选仍在隔离目录。正式 3939 v563 PID `3468991`，3939 与 4096 在 10:15 采样均为 HTTP 200。 [审计报告](_shots/rong-v562-single-machine-closeout-20261201/adapter-contract-boundary-audit/RESULT.md) · [依赖图](_shots/rong-v562-single-machine-closeout-20261201/adapter-contract-boundary-audit/dependency-graph.json)
+- Claude 当前依赖与实际文件冲突待定，缺 NUC 基线 SHA、相对改动路径及共享 import、注册和接口签名差异。公共层保持暂缓。已在 rong 复用同一 backend 会话派发隔离 Contract/Mock QA，只写本组测试证据。Native E2E 独立记录。 [接续台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## 2026-12-02 10:16 CST · Adapter 依赖核对和维护前置结算
+
+- rong 侧文件级审计已列出接口、运行时能力与现存跨软件依赖。OpenCode 的隔离候选只改一处公共恢复模块，尚无 NUC 文件/接口清单可比对。独立只读审计已派发，接续按原回调。 [主控审计](_shots/rong-v562-single-machine-closeout-20261201/ADAPTER-BOUNDARY-AUDIT.md)
+- Fusion 精确维护前置真实完成。确认正式 v563 PID `3468991`、4096 HTTP 200、六订阅有效。两条记录仍为 `outcomeUnknown`，正式操作和事务写入均为零。上次 `/proc/PID/cwd` 的 EACCES 路径已复现；本轮只完成六个隔离维护场景及六项身份门禁。 [维护前置报告](_shots/rong-v562-single-machine-closeout-20261201/v563-exact-local-backend-preflight/RESULT.md)
+
+## 2026-12-02 10:13 CST · Claude 接入并行边界
+
+- 正式冻结 v563 PID `3468991`，本地 3939 与 4096 HTTP 200（10:11 读回）。本轮保留正式版本，既有 Fusion 精确维护任务只继续已派发的只读前置和隔离演练。 [正式读回](_shots/rong-v562-single-machine-closeout-20261201/v564-opencode-overview-residue/formal-after.json)
+- OpenCode 已收到真实完成回调。相同原生 404 的双签名基线复现了目录残留，候选修复后两台签名设备均不再显示旧行，有效对照正常，14/14 定向回归通过。候选触及公共 `server/session/selection-recovery.mjs`，留在隔离目录。正式业务判定仍为 FAIL。 [候选实证](_shots/rong-v562-single-machine-closeout-20261201/v564-opencode-overview-residue/RESULT.md)
+- 只读审计已派发至 rong。公共接口、Core、生命周期、事件归一化、调度、跨软件投影和共享 UI 暂缓写入。保持独立 QA 和无共享冲突的工作。全部执行任务限 rong。NUC 当前 Claude 修改路径和接口清单尚缺，实际冲突待比对。 [接续台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## 2026-12-02 10:01 CST · v563 恢复后接续
+
+- 本轮真实 `work.wakeup` 已入账。恢复后的冻结 v563 为 3939 PID `3468991`，本地、隧道和 OpenCode 4096 均为 HTTP 200，恢复记录确认配对及身份材料保全。现场状态以本轮只读前置的最新采样为准。 [恢复回执](_shots/rong-v562-single-machine-closeout-20261201/v563-relay-recovery-20261202T020017Z/recovery.json)
+- 同版维护 `c` 止于 `same_uid_process_ownership_unreadable`，两条 Fusion 效果的写入尝试为 0。旧计划绑定已结束的代次。只读前置组在复核两条原记录的脱敏元数据和当前 writer 边界，同时演练同版恢复。完成后按真实回调核对新计划，再给 rong 本机 Codex backend 派发正式维护。 [旧维护终态](_shots/rong-v562-single-machine-closeout-20261201/v563-exact-effects-refresh/run-v563-clean-20261202-c/terminal.json)
+- OpenCode 正式签名冷恢复已有 4096 权威 404 和回首页证据，Overview 仍显示旧会话。独立本机 Codex 正在隔离修复并验证。正式判定为 FAIL，候选结果须独立记录。 [原始实测](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-signed-recovery-visual/RESULT.md)
+- 两组当前按原生回调结算，派发回执已留档。正式 3939 所有生命周期操作归 rong 本机 Codex backend，Work 负责调度与独立验收。 [执行规则](AGENTS.md) · [接续台账](_shots/rong-v562-single-machine-closeout-20261201/v563-formal-resume-20261202.json)
+
+## rong 正式 v563 已验证，仓库已同步
+
+- 2026-12-02 北京时间 10:00，rong 3939 已恢复冻结 v563，PID **3468991**，由原 systemd 用户服务托管。本地首页、设备身份及 OAuth 发现返回 HTTP 200，匿名 MCP 401；手机网页使用的公网中继已返回 HTTP 200，核心资源哈希与 v563 冻结一致。4096 及原隧道进程保持，原配对和 OAuth 身份材料核对一致。[恢复回执](_shots/rong-v562-single-machine-closeout-20261201/v563-relay-recovery-20261202T020017Z/recovery.json)
+- 仓库根目录已应用 15 文件冻结补丁，产品 `8151da58b1d274ba65161b6b9603908d4a4c75b07644f2a21c2b05ce2cb09644`、QA `04e74f7ae6c4c3abac57882389303dbad6abab7afa8b60803b32e69685b1ab35`，与正式发布一致。保留原 v562 文件和反向补丁。正式业务增量待验。[源码同步与回退](_shots/rong-v562-single-machine-closeout-20261201/v563-verify-sync-20261202/source-sync.json)
+- 两条 Fusion 回复仍为 `outcomeUnknown`，其关联原生轮次均已结束、无对应运行席位。旧事务分片哈希已漂移，当前中继内存持有并整片回写，现有在线入口无法定点取消这两条回复。需要新的停机窗口和精确记录预检，历史回复、其他占用和用户任务保持原值。[脱敏元数据核对](_shots/rong-v562-single-machine-closeout-20261201/v563-verify-sync-20261202/fusion-verification.json)
+
+## rong 单机验收 · v562 历史记录
+
+- 3939 v562 PID 2771559，HTTP 200。4096 健康。本轮 36 条实测为 3 PASS、7 FAIL、26 BLOCKED。
+- 全矩阵 393 条，328 PASS、7 FAIL、36 BLOCKED、19 OUT_OF_SCOPE、3 UNSUPPORTED。未改范围外记录和旧历史。
+- v563 签名视觉、OpenCode 恢复协议及浏览器冷恢复已有隔离证据，正式增量结果单独记录。
+- [验收报告](_shots/rong-v562-single-machine-closeout-20261201/RESULT.md) · [逐键结果](_shots/rong-v562-single-machine-closeout-20261201/results.json) · [上一份 v562 交接](_shots/rong-v562-single-machine-closeout-20261201/phase4-formal-closeout-draft/HANDOFF-prior-current.md)
+
+## rong 正式 v561 · Devin D08 与 Cursor D04 实机验收通过
+
+- 正式 3939 v561 PID 2125535、HTTP 200。D08：签名 PWA 新建空 Devin CLI 会话、原生持久化重命名及 CLI/SQLite 冷读，14 条断言通过。D04-Cursor：profile3 正式签名混合压力 123.289 秒、51 轮（Cursor 26 / OpenCode 25）；全部导航在同 socket、同 navigation ID 匹配签名 attach / attached ready / chat。Cursor 安装版 3.22.12 的当前 RA 会话读写和已持久化线程导航可用。
+- 本轮 Cursor/OpenCode 测试会话 0 活动，OpenCode B 冷读 404、项目已清退，profile3 原视图/草稿恢复。唯一可枚举 Cursor QA workbench 保留，未强行关闭。profile1 的旧草稿前置阻塞历史保留、未触碰。
+- 覆盖矩阵 393 项：279 PASS、92 BLOCKED、19 OUT_OF_SCOPE、0 FAIL、3 UNSUPPORTED。仅 D08 与 D04-Cursor 更新为 v561 PASS；历史 v560 BLOCKED 原件保留。51 轮压力仅覆盖已持久化 Cursor 线程，不代表空新窗口竞态已解决。
+- Cursor 3.22.12 当前适配可用；不因此推断未来 Grok Build / 新架构兼容。未改产品源码、未重载、未 git commit/push。
+- [D04-Cursor 正式结果](_shots/rong-v561-cursor-acceptance-20261201/RESULT.md) · [机器结果](_shots/rong-v561-cursor-acceptance-20261201/results.json) · [清退证明](_shots/rong-v561-cursor-acceptance-20261201/cleanup.json) · [D08 验收](_shots/rong-v560-d04-d08-followup-20261201/v561-acceptance/RESULT.md)
+
 
 ## Rong 单机专项 · v559 正式、v560 候选
 

@@ -71,7 +71,7 @@ function dataReference(source, localFile = false) {
   return imageToken(validated, data[2], Buffer.from(data[3], 'base64'));
 }
 
-function imageReference(source, { root = '', wsUrl = '', host = '' } = {}, native = false, cursorGenerated = false) {
+function imageReference(source, { root = '', wsUrl = '', host = '' } = {}, native = false, cursorAsset = false) {
   if (/^chat-image:[a-f0-9]{64}\.[a-z0-9.+-]+$/i.test(source)) return { ref: source };
   if (/^data:/i.test(source)) {
     const ref = dataReference(source);
@@ -83,8 +83,8 @@ function imageReference(source, { root = '', wsUrl = '', host = '' } = {}, nativ
     return { ref: imageToken(renderer + '\n' + source, 'source', JSON.stringify({ wsUrl: renderer, source })) };
   }
   if (host) return null;
-  const cursorAssets = cursorGenerated && root ? cursorImageAssetDir(root, os.homedir()) : '';
-  const local = localImageReference(source, root, native && !cursorGenerated, cursorAssets);
+  const cursorAssets = cursorAsset && root ? cursorImageAssetDir(root, os.homedir()) : '';
+  const local = localImageReference(source, root, native && !cursorAsset, cursorAssets);
   if (!local) return null;
   const { key, record, openPath } = local;
   return { ref: imageToken((record.root || '') + '\n' + key, 'source', JSON.stringify(record)), openPath };
@@ -92,7 +92,7 @@ function imageReference(source, { root = '', wsUrl = '', host = '' } = {}, nativ
 
 export function chatForWire(chat, { root = '', wsUrl = '', host = '', childRoots = null } = {}) {
   const local = host || !path.isAbsolute(root) ? '' : realPath(root);
-  const itemsForWire = (items, context) => items.map(({ imageSources, cursorGeneratedImage, ...item }) => {
+  const itemsForWire = (items, context) => items.map(({ imageSources, cursorGeneratedImage, cursorMarkdownImages, ...item }) => {
     if (item.children?.length) item.children = item.children.map(child => {
       const childRoot = childRoots?.get(child.id)?.imageRoot || '';
       const childContext = { ...context, root: path.isAbsolute(childRoot) ? realPath(childRoot) : '' };
@@ -103,7 +103,8 @@ export function chatForWire(chat, { root = '', wsUrl = '', host = '', childRoots
     const native = imageSources && new Set(imageSources);
     const mapped = [...new Set(item.images)].filter(source => typeof source === 'string')
       .map(source => [source, imageReference(source, context, !native || native.has(source),
-        item.k === 'tool' && item.src === 'cursor' && source === cursorGeneratedImage)]).filter(([, image]) => image);
+        item.k === 'tool' && item.src === 'cursor' && source === cursorGeneratedImage
+          || item.k === 'assistant' && cursorMarkdownImages?.includes(source))]).filter(([, image]) => image);
     const refs = mapped.filter(([source, { ref }]) => source !== ref && (
       item.t?.includes(source) || item.h?.includes(source)
       || !/^(?:data:|blob:|codex-(?:file|image):)/i.test(source) && (item.bodyFormat === 'markdown' || item.h?.includes('data-chat-image-ref'))

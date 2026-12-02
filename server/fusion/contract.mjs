@@ -14,6 +14,7 @@ export const RA_MCP_GUIDANCE = 'Use ra_read for discovery and status, ra_control
   + RA_WORK_GUIDANCE;
 
 export const FUSION_READ_ACTIONS = ['read_workspace', 'read_task', 'list_projects', 'list_models'];
+const SNAPSHOT_ACTIONS = ['read_workspace', 'read_task', 'list_models'];
 export const FUSION_ACTIONS = [...FUSION_READ_ACTIONS, 'create_work', 'plan', 'dispatch',
   'continue_task', 'review', 'wait', 'ask_user', 'cancel_task', 'finish', 'set_priority'];
 export const ACTION_FIELDS = {
@@ -171,3 +172,19 @@ export const FUSION_TOOLS = [{ type: 'function', name: 'ra_fusion',
   } },
 }];
 
+export const FUSION_READ_TOOL = {
+  name: 'ra_fusion_read',
+  description: '查看当前工作台、任务和已登记的原生模型索引。不确认事件或审核送达，不刷新模型资料。',
+  annotations: { readOnlyHint: true },
+  inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: {
+    action: { type: 'string', enum: SNAPSHOT_ACTIONS }, workId: string, taskId: string, attemptId: string, app: string, input: string,
+  } },
+};
+
+export function validateFusionSnapshot(action) {
+  if (!SNAPSHOT_ACTIONS.includes(action?.action)) throw new Error('仅支持读取当前 Fusion 工作台、任务和已登记的模型索引');
+  const query = validateFusionAction(action);
+  if (action.action === 'list_models' && query.view && query.view !== 'index')
+    throw new Error('模型资料详情或刷新使用 ra_fusion');
+  return query;
+}
