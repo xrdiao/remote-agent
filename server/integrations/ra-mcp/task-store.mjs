@@ -1,10 +1,11 @@
+import { taskAgentIds } from '../../agents/definitions.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileReadReason, writeLedgerFile } from './ledger-file.mjs';
 import { settled, taskStates } from './task-state.mjs';
 
-export const TASK_APPS = new Set(['opencode', 'codex', 'cursor', 'devin']);
+export const TASK_APPS = new Set(taskAgentIds);
 const taskId = /^[0-9a-f-]{36}$/;
 
 export function createTaskStore(directory, { attentionFor, resolveScope }) {

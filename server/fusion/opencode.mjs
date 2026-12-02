@@ -10,7 +10,7 @@ const nativeRequest = (context, suffix = '', options) => openCode.client.request
   `/session/${context.native.threadId}${suffix}`, { directory: context.native.cwd, ...options });
 
 export const fusionOpenCode = {
-  app: windowId, name: 'OpenCode', controller: false, worker: true, windowId,
+  app: windowId, name: 'OpenCode', kind: 'api', transport: 'api', controller: false, worker: true, windowId,
   async connected() {
     return (await openCode.client.request('/global/health', { signal: AbortSignal.timeout(2500) })).healthy === true;
   },

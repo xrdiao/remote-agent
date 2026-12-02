@@ -13,6 +13,8 @@ export function fusionTaskEvent(run, attempt, type, state, occurrence) {
   const work = run.works.find(row => row.id === attempt.workId);
   const binding = run.bindings.find(row => row.id === attempt.bindingId);
   if (!work || work.project.host || binding?.remote) return;
+  if (binding && (binding.app !== attempt.app || binding.project.id !== work.project.id)
+      || attempt.native?.threadId && attempt.native.threadId !== binding?.threadId) return;
   const saved = attempt.outboundEvent;
   const original = saved?.type === type && JSON.stringify(saved.occurrence) === JSON.stringify(occurrence) ? saved : null;
   return { owner: run.deviceId, source: 'fusion', app: attempt.app, project: work.project.root,

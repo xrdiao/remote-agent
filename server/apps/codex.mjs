@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { answerComposerQuestion, stopWindowThread, windowQueue } from './capabilities/window-actions.mjs';
 import { withDesktopFiles } from './capabilities/desktop-editor.mjs';
 import { withMentionLock } from './capabilities/mention-lock.mjs';
@@ -646,13 +647,7 @@ function serializedCodexPrompt(cdp, thread) {
 }
 
 // Native support; availability still follows the selected thread, model and controls.
-export const capabilities = {
-  model: true, effort: true, fast: true,
-  queue: true, steer: true, queueEdit: true,
-  questions: true, approvals: true, permissionReceipt: true, attachments: true, fileReferences: true,
-  editor: true, terminal: true, settings: true, usage: true,
-  fork: true, extraActions: true,
-};
+export const capabilities = agentDefinitions.codex.ui.capabilities;
 
 async function readCodexMenu(context, button, select = items => items.length ? items : null) {
   const pos = await context.cdp.evaluate(helpersCall(`codexButtonPoint(${JSON.stringify(button)})`));

@@ -340,7 +340,7 @@ export class FusionController {
   }
   matchesAttempt(context, attempt, turn) {
     const native = attempt.native;
-    return attempt.bindingId === this.run.main.bindingId && !!native?.messageId
+    return attempt.bindingId === this.run.main.bindingId && attempt.app === context.app && !!native?.messageId
       && turn.threadId === context.native.threadId && turn.threadId === native.threadId
       && turn.turnId === native.turnId && turn.id === native.messageId
       && (context.app !== 'cursor' || !native.generationId || !turn.generationId || turn.generationId === native.generationId);

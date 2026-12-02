@@ -23,5 +23,5 @@ import { reconcileDispatchClaims } from '../agent/dispatch-capacity.mjs';
 
 export function reconcileNativeSessionTaskClaim(binding) {
   if (!binding.host && taskOwner(binding))
-    return reconcileDispatchClaims({ app: binding.app, threadId: binding.threadId });
+    return reconcileDispatchClaims({ app: binding.app, threadId: binding.threadId, windowId: binding.windowId });
 }

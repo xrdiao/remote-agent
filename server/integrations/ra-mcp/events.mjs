@@ -1,3 +1,4 @@
+import { agentDefinitions, taskCatalogAgentIds as apps } from '../../agents/definitions.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,7 +23,6 @@ const events = {
   'task.approval_required': 'A tracked RA task is waiting on a verified native approval request.',
   'task.blocked': 'A tracked RA task cannot proceed because of capacity or a confirmed prerequisite.',
 };
-const apps = ['codex', 'cursor', 'devin', 'opencode'];
 const string = { type: 'string' };
 const inputSchema = { type: 'object', additionalProperties: false, required: ['target'],
   anyOf: [{ required: ['project_path'] }, { required: ['task_id'] }],
@@ -461,7 +461,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
   async function recoverDurableEvents() {
     try {
       if (restorePending && [...subscriptions.values()].some(row => row.name === 'task.completed' && live(row)
-          && (!row.filters.app || ['cursor', 'devin'].includes(row.filters.app)))) {
+          && (!row.filters.app || agentDefinitions[row.filters.app]?.task?.legacyDesktopCallback))) {
         try {
           const restored = await restoreDesktopCallback(restorePending, task => [...subscriptions.values()].some(row =>
             row.name === task.name && live(row) && fits(row, task, checkedProject(task)) && !row.seen.includes(eventIdFor(task))));

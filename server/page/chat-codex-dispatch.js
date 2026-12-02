@@ -29,6 +29,12 @@
   const codexDispatchReceiptKey = (thread, requestId) => 'remote-agent:codex-dispatch:' + JSON.stringify([thread, requestId]);
   const codexDispatchClientId = (thread, requestId) =>
     doc.defaultView.sessionStorage.getItem(codexDispatchReceiptKey(thread, requestId));
+  const codexLocalComposerOwner = (props, thread) => {
+    const owners = new Set(props.flatMap(p => typeof p.value?.values === 'function' ? [...p.value.values()] : [])
+      .filter(node => node?.token?.__scopeBrand === 'ComposerScope'
+        && node.value?.kind === 'local' && node.value.conversationId === thread));
+    return owners.size === 1 ? owners.values().next().value : null;
+  };
   const submitCodexMessage = async (follow = '', dispatch = false, requestId = '', expectedThread, trackClientId = false) => {
     const editor = codexPromptEl();
     const target = codexComposerProps(editor, expectedThread);
@@ -48,7 +54,10 @@
       submit = [...callbacks][0];
     }
     if (dispatch) {
-      if (target.find(p => p.composerController)?.composerController.getText() == null) return false;
+      const controller = target.find(p => p.composerController)?.composerController;
+      if (controller?.getText() == null) return false;
+      const owner = trackClientId ? codexLocalComposerOwner(target, thread) : null;
+      const localThread = owner?.value.clientThreadId;
       const submissions = window.__remoteAgentCodexSubmissions ||= new Set();
       const requests = window.__remoteAgentCodexSubmitRequests ||= new Map();
       const router = !thread && requestId && codexRootProps().find(p => typeof p.value?.router?.navigate === 'function')?.value.router;
@@ -60,7 +69,13 @@
           // Native binds its allocated message identity before dispatching.
           // The webview outlives the relay, including a relay restart while the ACK is pending.
           bind(clientId, threadId) {
-            if (threadId !== thread || typeof clientId !== 'string' || !clientId)
+            const current = threadId !== thread && codexComposerProps(codexPromptEl(), thread);
+            // A promoted local thread keeps its client identity in the mounted ComposerScope.
+            const sameOwner = current && /^client-new-thread:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(localThread || '')
+              && threadId === localThread && codexVisibleThread() === thread
+              && codexLocalComposerOwner(current, thread) === owner && owner.value.clientThreadId === localThread
+              && current.find(p => p.composerController)?.composerController === controller;
+            if (typeof clientId !== 'string' || !clientId || (threadId !== thread && !sameOwner))
               throw new Error('Codex 原生提交身份不一致');
             const key = codexDispatchReceiptKey(thread, requestId);
             const storage = doc.defaultView.sessionStorage;

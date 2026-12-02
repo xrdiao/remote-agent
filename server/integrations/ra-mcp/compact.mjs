@@ -4,6 +4,7 @@ import path from 'node:path';
 import { REQUEST_BINDING_DIR, readClientRequestBinding, archiveClientRequestBinding } from './operation-archive.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { definitions, checkArgs } from './schemas.mjs';
+import { isWindowlessTask } from '../../agents/definitions.mjs';
 import { publicErrorCode } from './errors.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
 import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
@@ -198,7 +199,8 @@ function candidateReferences(code, candidates) {
     && !path.posix.isAbsolute(value) && !path.win32.isAbsolute(value) && !/^file:/i.test(value);
   return { candidates: candidates.slice(0, 20).filter(candidate => obj(candidate)
     && fields.app.enum.includes(candidate.app)
-    && isReference(candidate.window_id, 'window_id') && isReference(candidate.thread_id, 'thread_id'))
+    && (isWindowlessTask(candidate.app, candidate.window_id) || isReference(candidate.window_id, 'window_id'))
+    && isReference(candidate.thread_id, 'thread_id'))
     .map(({ app, window_id, thread_id }) => ({ app, window_id, thread_id })) };
 }
 
@@ -265,7 +267,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const tools = ms ? null : await import('./tools.mjs');
     if (!authorized()) fail('device_pairing_revoked');
     const options = { compact: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
-      controllerClient: access.client, source };
+      controllerClient: access.client, clientRequestId, source };
     if (taskActions.has(action)) options.taskRoute = tools.prepareTaskInput(args, options);
     if (!reading) args.operation_id = id = reserveRequestId(access, action, clientRequestId, args, explicit, options);
     const result = ms ? await pollTask(access, args, ms, signal, authorized)

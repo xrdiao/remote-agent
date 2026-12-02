@@ -52,7 +52,7 @@ export async function readOpenCodeTaskCancellation(client, row, args, signal, sa
   const failed = !!info.error && !cancelled;
   const clear = args.opencode_cancel_acknowledged && (!info.finish || completed || !!info.error);
   return { available: true, statusKnown: true, currentTurn: true, assistantAfter: true,
-    lastUserMessageId: user.info.id, last: parts.filter(part => part.type === 'text' && !part.synthetic)
+    lastUserMessageId: user.info.id, resultId: info.id, last: parts.filter(part => part.type === 'text' && !part.synthetic)
       .map(part => part.text || '').join('\n'),
     completed, exactCompletion: completed, cancelled, exactCancellation: cancelled,
     ...(failed ? { run: { id: user.info.id, status: 'error' }, error: info.error.data?.message || info.error.name } : {}),

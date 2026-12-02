@@ -491,18 +491,18 @@
       const picker = cursorPickerProps(true);
       if (!picker) return null;
       const selected = (picker.selections || picker.initialSelections || [])[0];
-      const key = dispatchKey(requested.model || selected?.modelId);
-      const model = picker.models.filter(row => [row.name, row.id, row.clientDisplayName, row.inputboxShortModelName]
-        .some(label => label && dispatchKey(label) === key));
-      if (model.length !== 1) return null;
-      const [item] = model;
+      const value = requested.model || selected?.modelId;
+      const rows = cursorTaskModelRows(picker);
+      const choice = cursorSettingChoice(rows, value, dispatchKey);
+      if (!choice) return null;
+      const item = picker.models.find(row => row.name === choice.id);
       const definition = item.parameterDefinitions?.find(row => row.id === 'reasoning_effort');
       if (!definition) return requested.effort ? null : { model: item.name, effort: '' };
-      const values = definition.parameterType?.enumParameter?.values || [];
-      const effort = dispatchKey(requested.effort || (selected?.modelId === item.name
-        ? selected.parameters?.find(row => row.id === 'reasoning_effort')?.value : ''));
-      const matching = values.filter(row => dispatchKey(row.value) === effort || dispatchKey(row.displayName) === effort);
-      return matching.length === 1 ? { model: item.name, effort: matching[0].value } : null;
+      const rowsForModel = cursorEffortRows({ ...picker, selections: [{ modelId: item.name }] });
+      const current = selected && (selected.modelId === item.name || selected.modelId === item.id);
+      const effort = requested.effort || (current && selected.parameters?.find(row => row.id === 'reasoning_effort')?.value);
+      const match = cursorSettingChoice(rowsForModel, effort, dispatchKey);
+      return match ? { model: item.name, effort: match.id } : null;
     }
     const picker = devinPickerProps(true);
     if (!picker) return null;
@@ -526,7 +526,8 @@
       const data = peek?.source === 'memory' ? peek.handle?.data : peek?.data;
       if (data?.composerId !== id || data.isArchived || data.modelConfig?.selectedModels?.length !== 1) return null;
       const [selected] = data.modelConfig.selectedModels;
-      const model = selected.modelId;
+      const model = cursorPickerProps(true)?.models.find(row => row.id === selected.modelId || row.name === selected.modelId)?.name
+        || selected.modelId;
       const effort = selected.parameters?.find(row => row.id === 'reasoning_effort')?.value || '';
       const waiting = cursorPendingTool(id).decisions.length > 0;
       const busy = cursorSessionRunning(id, data);
@@ -1094,14 +1095,35 @@
       });
     return context;
   };
+  const cursorSteerButton = row => {
+    const buttons = [...row.querySelectorAll('button, [role="button"], [data-queue-action="steer"]')].filter(button => {
+      if (!vis(button) || button.closest(QUEUE_ROW) !== row || button.closest('[disabled], [aria-disabled="true"]')) return false;
+      const labels = [button.getAttribute('aria-label'), button.getAttribute('title'), button.textContent];
+      if (labels.some(label => /^Interrupt\b/i.test(label?.trim() || ''))) return false;
+      return button.getAttribute('data-queue-action') === 'steer'
+        || labels.some(label => /^Steer(?:\s*[⏎↵])?$/.test(label?.trim() || ''));
+    });
+    return buttons.length === 1 ? buttons[0] : null;
+  };
+
   const nativeSessionAction = async (app, id, action, name) => {
     if (app === 'cursor' && ['queueSend', 'queueSteer'].includes(action)) {
-      if (activeThread() !== id) throw new Error('会话已切换，排队消息未发送');
+      const tracking = action === 'queueSteer' && !!name.requestId;
+      const unconfirmed = (reason, message, native = {}) => {
+        if (tracking) return { reason, ...native };
+        throw new Error(message);
+      };
+      if (activeThread() !== id)
+        return unconfirmed('native_window_context_changed', '会话已切换，排队消息未发送');
       const services = cursorSessionServices(), handle = services.data.getHandleIfLoaded(id);
       const queue = cursorQueue(handle?.data);
-      const findItem = () => queue?.getQueueItems().find(row => row.id === name.id);
+      const findItem = () => {
+        const rows = queue?.getQueueItems().filter(row => row.id === name.id);
+        return rows?.length === 1 ? rows[0] : null;
+      };
       const item = findItem();
-      if (!item || item.delivery || handle.data.editingQueueItemId === item.id) throw new Error('这条排队消息已无法发送');
+      if (!item || item.delivery || handle.data.editingQueueItemId === item.id)
+        return unconfirmed('native_steer_queue_item_unavailable', '这条排队消息已无法发送');
       if (action === 'queueSend') {
         let failed;
         const submitted = queue.submitQueueItem(queue.toComposerQueueItem(item)).catch(error => { failed = error; });
@@ -1111,23 +1133,79 @@
         if (findItem()) throw new Error('Cursor 尚未确认立即发送，请核对队列');
         return true;
       }
-      if (!name.runId || handle.data.chatGenerationUUID !== name.runId || !queue.isSteeringAvailable())
-        throw new Error('Cursor 当前轮次已无法接收追加消息');
-      const promotion = queue.promoteQueueItemToSteer(item.id);
-      const pending = findItem()?.delivery;
-      if (!await promotion || pending?.expectedRunId !== name.runId || !pending.messageId)
-        throw new Error('Cursor 未接受追加，请核对队列');
+      const record = tracking ? window.__remoteAgentNativeSubmissions?.get(name.requestId) : null;
+      if (tracking && (remoteContext?.app !== app || remoteContext.threadId !== id || handle.data.composerId !== id
+          || record?.threadId !== id || record.status !== 'handler_finished' || record.queueId !== item.id
+          || record.steerGenerationId !== name.runId || record.steerAttempted
+          || queue.toComposerQueueItem(item)?.query !== name.text))
+        return { reason: 'native_steer_queue_binding_unconfirmed' };
+      if (!name.runId || handle.data.chatGenerationUUID !== name.runId
+          || (tracking && handle.data.status !== 'generating') || !queue.isSteeringAvailable())
+        return unconfirmed('native_turn_changed', 'Cursor 当前轮次已无法接收追加消息', { stillQueued: true });
+      let pending, previousMessages;
+      if (tracking) {
+        const rows = queueRows().filter(row => row.dataset.queueItemId === item.id);
+        if (rows.length !== 1)
+          return { reason: 'native_steer_control_unavailable', stillQueued: true };
+        const [row] = rows;
+        if (name.phase === 'hover') {
+          row.scrollIntoView({ block: 'nearest' });
+          return { hover: center(row) };
+        }
+        const button = cursorSteerButton(row);
+        if (!button?.isConnected) return { reason: 'native_steer_control_unavailable', stillQueued: true };
+        if (name.phase === 'ready') return { ready: true };
+        // The toolbar action drives native delivery. Invoking only the queue
+        // capability can leave an optimistic bubble and an unconsumed item.
+        if (!Array.isArray(handle.data.fullConversationHeadersOnly))
+          return { reason: 'native_steer_receipt_unconfirmed', stillQueued: true };
+        previousMessages = new Set(handle.data.fullConversationHeadersOnly.map(header => header.bubbleId));
+        record.steerAttempted = true;
+        button.click();
+      } else {
+        const promotion = queue.promoteQueueItemToSteer(item.id);
+        pending = findItem()?.delivery;
+        if (!await promotion || pending?.expectedRunId !== name.runId || !pending.messageId)
+          return unconfirmed('native_steer_receipt_unconfirmed', 'Cursor 未接受追加，请核对队列');
+      }
       for (let i = 0; i < 120; i++) {
-        const row = findItem();
-        const bubble = services.data.getComposerBubbleUntracked(handle, pending.messageId);
+        const queued = queue.getQueueItems();
+        const matches = queued.filter(value => value.id === item.id);
+        if (tracking && matches.length > 1)
+          return { reason: 'native_steer_receipt_unconfirmed', messageId: pending?.messageId, stillQueued: true };
+        const row = matches.length === 1 ? matches[0] : null;
+        const delivery = row?.delivery;
+        if (tracking && delivery?.messageId) {
+          const { kind, expectedRunId, injectionId, messageId } = delivery;
+          if ((kind !== 'promoting_to_steer' && !(pending && kind === 'steer'))
+              || expectedRunId !== name.runId || injectionId !== item.id
+              || typeof messageId !== 'string' || previousMessages.has(messageId)
+              || (pending && pending.messageId !== messageId)
+              || queued.some(value => value.id !== item.id && value.delivery?.messageId === messageId)) break;
+          // Cursor may mark delivery as steer before removing the same queue item.
+          pending ||= { kind, expectedRunId, injectionId, messageId };
+        }
         const { chatGenerationUUID, latestChatGenerationUUID } = handle.data;
-        if ((chatGenerationUUID || latestChatGenerationUUID) !== name.runId) break;
-        if (!row && bubble?.isSteer === true && bubble.isOptimistic === false)
-          return { generationId: name.runId, messageId: pending.messageId };
-        if (row && !row.delivery) break;
+        if ((chatGenerationUUID || latestChatGenerationUUID) !== name.runId || (tracking && activeThread() !== id)) break;
+        const bubble = pending && services.data.getComposerBubbleUntracked(handle, pending.messageId);
+        const headers = tracking && pending && handle.data.fullConversationHeadersOnly?.filter(header => header.bubbleId === pending.messageId);
+        // Check absence by ID, including an ambiguous duplicate from the native queue reader.
+        if (!queued.some(value => value.id === item.id || tracking && pending && value.delivery?.messageId === pending.messageId)
+            && bubble?.isSteer === true && bubble.isOptimistic === false
+            && (!tracking || (bubble.bubbleId === pending.messageId && (bubble.requestId === '' || bubble.requestId === name.runId)
+              && bubble.type === 1 && bubble.text === name.text && !bubble.isPlaceholder && !bubble.isSimulatedMsg && !bubble.isDisplayOnly
+              && headers?.length === 1 && headers[0].type === 1))) {
+          if (!tracking) return { generationId: name.runId, messageId: pending.messageId };
+          watchCursorSteeredTurn(services.data, id, name.turnId, name.runId);
+          return { threadId: id, queueId: item.id, generationId: name.runId, messageId: pending.messageId,
+            messageRequestId: bubble.requestId, delivery: pending };
+        }
+        if (pending && row && !row.delivery) break;
+        if (!pending && !row) break;
         await new Promise(resolve => setTimeout(resolve, 50));
       }
-      throw new Error('Cursor 尚未确认追加到当前轮，请核对原生消息和队列');
+      return unconfirmed('native_steer_receipt_unconfirmed', 'Cursor 尚未确认追加到当前轮，请核对原生消息和队列',
+        { messageId: pending?.messageId, stillQueued: !!findItem() });
     }
     if (app === 'codex' && (action === 'question' || action === 'permission') && name?.requestKey) {
       if (!remoteContext || remoteContext.app !== app || remoteContext.threadId !== id) throw new Error('请求不属于这个任务 Binding');
@@ -1271,6 +1349,17 @@
     if (action === 'question' && app === 'devin') {
       if (remoteContext && (remoteContext.app !== app || remoteContext.threadId !== id)) throw new Error('请求不属于这个任务 Binding');
       if (name.id.startsWith('devin-permission:')) return nativeSessionAction(app, id, 'permission', name);
+      if (name.questionKey) {
+        const context = await nativeSessionContext(app, id);
+        const state = devinNativePermissionState(id);
+        const questions = devinQuestions(id)?.requests?.filter(request => !request.id.startsWith('devin-permission:'));
+        if (!remoteContext || context.host || context.roots.length !== 1
+            || !samePath(context.cwd, name.project) || context.roots.some(root => root.host || !samePath(root.root, name.project))
+            || state?.thread !== id || state.turnId !== name.turnId || state.human?.i !== name.messageId
+            || !devinNativePromptMatches(state.human.t, name.prompt) || questions?.length !== 1
+            || questions[0].id !== name.id || JSON.stringify(questions[0]) !== name.questionKey
+            || ![0, 1].includes(name.n)) throw new Error('Devin 原生问题不属于该任务的当前轮次');
+      }
       const entry = devinElicitationEntries(id).find(entry => entry.id === name.id);
       if (!entry) throw new Error('这条问题已处理或不属于当前会话');
       const choice = ['accept', 'decline', 'cancel'][name.n];
@@ -1479,16 +1568,38 @@
       return devinSubmitComposer(id, { ...name, submit: action === 'submitPrompt' });
     if (action === 'questionText' && app === 'devin') return devinNativeQuestionText(id, name);
     if (action === 'send') {
+      let steerQueue;
       if (app === 'cursor' && name.requireActive) {
+        if (name.steerGenerationId && activeThread() !== id) return { dispatchRejected: 'native_window_context_changed' };
         if (activeThread() !== id) throw new Error('会话已切换，消息未发送');
         const loaded = cursorSessionServices().data.getComposerDataIfLoaded(id);
+        if (name.steerGenerationId && (loaded?.composerId !== id || loaded.status !== 'generating'
+            || loaded.chatGenerationUUID !== name.steerGenerationId))
+          return { dispatchRejected: 'native_turn_changed' };
+        if (name.steerGenerationId) {
+          steerQueue = cursorQueue(loaded);
+          if (name.when !== 'queue' || loaded.editingQueueItemId || typeof steerQueue?.getQueueItems !== 'function'
+              || typeof steerQueue.toComposerQueueItem !== 'function'
+              || typeof steerQueue.isSteeringAvailable !== 'function')
+            return { dispatchRejected: 'native_steer_queue_unavailable' };
+        }
         if (name.when === 'idle' && (cursorSessionRunning(id, loaded) || cursorPendingTool(id).decisions.length))
           return { dispatchRejected:'session_busy_or_waiting' };
+        if (name.settings) {
+          const models = loaded?.composerId === id && loaded.modelConfig?.selectedModels;
+          const selected = models?.length === 1 ? models[0] : null;
+          const effort = selected?.parameters?.find(row => row.id === 'reasoning_effort')?.value || '';
+          const model = selected?.modelId === name.settings.model ? selected?.modelId : cursorTaskPicker(id)?.model.name;
+          if (!selected || name.settings.model && model !== name.settings.model
+              || name.settings.effort != null && effort !== name.settings.effort)
+            return { dispatchRejected: 'native_settings_receipt_unconfirmed' };
+        }
       }
       const submissions = window.__remoteAgentNativeSubmissions ||= new Map();
       if (submissions.has(name.requestId)) return true;
       const record = { threadId: id, status: 'submitting', at: Date.now() };
       submissions.set(name.requestId, record);
+      const queueBefore = steerQueue && new Set(steerQueue.getQueueItems().map(item => item.id));
       let submitted;
       if (app === 'codex') {
         const host = remoteContext?.host || 'local';
@@ -1510,12 +1621,24 @@
           { method: 'session/prompt', params: { sessionId: id, prompt: [{ type: 'text', text: name.text }],
             _meta: { 'cognition.ai/clientMessageId': name.requestId } } }, name.requestId);
       }
-      Promise.resolve(submitted).then(() => { record.status = 'handler_finished'; }, error => {
+      const finished = Promise.resolve(submitted).then(() => {
+        record.status = 'handler_finished';
+        if (!steerQueue || activeThread() !== id) return;
+        const items = steerQueue.getQueueItems();
+        const matches = items.filter(item => !queueBefore.has(item.id) && !item.delivery
+          && steerQueue.toComposerQueueItem(item)?.query === name.text);
+        if (matches.length === 1 && matches[0].id && items.filter(item => item.id === matches[0].id).length === 1) {
+          record.queueId = matches[0].id;
+          record.steerGenerationId = name.steerGenerationId;
+          return { queueId: record.queueId };
+        }
+      }, error => {
         Object.assign(record, { status: 'error', message: String(error.message || error),
           outcome: error.delivery?.stage === 'outcome-unknown' ? 'unknown' : error.jsonRpcCode != null ? 'rejected' : 'unknown' });
         (window.__remoteAgentSubmitErrors ||= []).push({ requestId: name.requestId, message: String(error.message || error) });
         doc.defaultView.dispatchEvent(new doc.defaultView.Event('remote-agent-submit-error'));
       });
+      if (steerQueue) return await finished || true;
       return record.settings ? { settings: record.settings } : true;
     }
     if (action === 'stop') {
@@ -1618,6 +1741,30 @@
       await devinSend(session.providerId,
         { method: 'session/set_config_option', params: { sessionId: id, configId: config.id, value: option.value } });
       return true;
+    }
+    if (action === 'taskSetting' && app === 'cursor') {
+      if (!['model', 'effort'].includes(name.kind)) return { rejected: 'native_operation_unsupported' };
+      const context = await nativeSessionContext(app, id);
+      if (remoteContext?.app !== app || remoteContext.threadId !== id || activeThread() !== id
+          || context.threadId !== id || context.host || (name.project
+            ? context.roots.length !== 1 || context.roots[0].host || !samePath(context.cwd, name.project)
+            : context.projectless !== true)) return { rejected: 'native_window_context_changed' };
+      const picker = cursorTaskPicker(id);
+      if (!picker || typeof picker.service?.setModelConfigForComposer !== 'function')
+        return { rejected: 'native_settings_receipt_unconfirmed' };
+      const model = name.kind === 'model';
+      const choice = cursorSettingChoice(model ? cursorTaskModelRows(picker) : cursorEffortRows(picker), name.value, dispatchKey);
+      if (!choice) return { rejected: 'native_setting_not_available' };
+      if (!choice.checked) {
+        const selected = picker.selections[0];
+        const next = model ? { modelId: choice.id, parameters: [] } : { ...selected,
+          parameters: [...(selected.parameters || []).filter(row => row.id !== 'reasoning_effort'),
+            { id: 'reasoning_effort', value: choice.id }] };
+        await picker.service.setModelConfigForComposer(picker.handle, nativeValue({ selectedModels: [next] }));
+      }
+      if (activeThread() !== id) return null;
+      const menu = nativeSettingMenu(app, id, name.kind);
+      return menu?.items.some(item => item.id === choice.id && item.checked && !item.disabled) ? { menu } : null;
     }
     if (action === 'modelSetting' && app === 'devin') {
       const read = async () => {

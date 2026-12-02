@@ -1,3 +1,4 @@
+import { agentDefinitions, hasTaskAddress, isWindowlessTask, taskAgentIds, taskSendModes, taskTransports } from '../../agents/definitions.mjs';
 import { taskStates } from './task-state.mjs';
 import { mcpPhoneSchemas, phoneTools, validateMcpPhoneArgs } from '../../phone/agent.mjs';
 import { NEW_TASK_APPROVAL_MODES } from '../../agent/new-task-approval.mjs';
@@ -12,7 +13,10 @@ const tool=(name,description,properties={},annotations=reading)=>({
   annotations,securitySchemes:[{type:'oauth2',scopes:[annotations.readOnlyHint?'ra:read':'ra:control']}]
 });
 const file={path:text(1024)};
-const sess={app:{type:'string',enum:['opencode','codex','cursor','devin']},window_id:text(2048),thread_id:text(256)};
+const sess={app:{type:'string',enum:taskAgentIds},window_id:text(2048),thread_id:text(256)};
+const windowedAppIds = taskAgentIds.filter(app => taskTransports(agentDefinitions[app].task).some(route => !route.windowless));
+const headlessAppIds = taskAgentIds.filter(app => isWindowlessTask(app));
+const windowSession = { ...sess, app: { ...sess.app, enum: windowedAppIds } };
 export const SESSION_PAGE_LIMIT = 150;
 const sessionListInput = {
   app: sess.app,
@@ -38,7 +42,7 @@ const taskInput={app:sess.app,project_path:text(2048),prompt:{...text(16000),
   approval_mode:{type:'string',enum:NEW_TASK_APPROVAL_MODES},when,...operation};
 const newTaskApprovalHelp = 'approval_mode applies only to newly created sessions. Codex uses native Approve for me by default or ask when configured. Other providers keep native defaults. Check approval_initialization for the actual mode or blocker.';
 export const dispatchCapacityHelp = 'Automatic dispatch has a configurable limit per target computer and app (default 3). MCP and Fusion share that app’s capacity across projects. Other apps have independent capacity. Authorized idle-mode automatic tasks start on the same task ID when their app has capacity. Explicit native queue controls keep their native semantics.';
-const taskRouteHelp = 'Use window_id with thread_id to select a session, or continue_task_id to select an owned task’s session. new_session=true or session_policy=new forces creation. For Codex, window_id=backend without thread_id selects a new backend session. Automatic native queue requires a matching existing Codex session and prefers a busy match.';
+const taskRouteHelp = 'Use window_id with thread_id for a window-addressed transport. For a windowless transport, use project_path with thread_id and omit window_id. continue_task_id selects an owned task’s session. new_session=true or session_policy=new forces creation. For Codex, window_id=backend without thread_id selects a new backend session. Automatic native queue requires a matching existing session and native queue-to-turn receipts.';
 const taskTool=(name,description,properties,required=[],annotations=reading)=>{
   const entry=tool(name,description,properties,annotations);
   entry.inputSchema.required=required;
@@ -65,15 +69,15 @@ export const definitions=[
   tool('list_devices','List the paired RA computer represented by this server.'),
   tool('list_agents','Discover native agents available on this paired computer.'),
   taskTool('list_sessions','List authorized local RA sessions. Optionally filter by app. Continue with next_cursor as cursor and the same filters and limit. Defaults to a fair page of up to 150 sessions.',sessionListInput),
-  taskTool('read_session','Read session status and bounded native conversation messages in chronological order. For Codex, Cursor and Devin, use limit (1–30) and next_before as before to page within recent history.',
+  taskTool('read_session','Read session status and bounded native conversation messages in chronological order. For Codex, Cursor, Devin and Claude, use limit (1–30) and next_before as before to page within recent history.',
     {...sess,limit:{type:'integer',minimum:1,maximum:30},before:text(2048)},Object.keys(sess)),
-  taskTool('send_message','Send to an exact native session. Default idle refuses busy; explicitly choose queue or now (native steer/Devin interrupt). Unsupported modes fail. ACK is not completion. For task events, use submit_task with the same thread_id.',{...sess,message:text(),when,...operation},[...Object.keys(sess),'message','operation_id'],mutation),
-  tool('read_session_setting','Read native model/effort/fast candidates and checked values through the phone control path.',{...sess,...setting}),
-  tool('set_session_setting','Set an exact advertised candidate and read it back. Settings apply to the next submission, including while a turn runs.',{...sess,...setting,value:text(180),...operation},mutation),
+  taskTool('send_message','Send to an exact native session. Default idle refuses busy; explicitly choose queue or now (native steer/Devin interrupt). Cursor now queues the message and steers that exact item into the active generation. ACK requires native proof of same-generation steer. Unconfirmed delivery returns UNKNOWN with observed IDs. Unsupported modes fail. ACK is not completion. For task events, use submit_task with the same thread_id.',{...sess,message:text(),when,...operation},[...Object.keys(sess),'message','operation_id'],mutation),
+  tool('read_session_setting','Read native model/effort/fast candidates and checked values through the phone control path.',{...windowSession,...setting}),
+  tool('set_session_setting','Set an exact advertised candidate and read it back. Settings apply to the next submission, including while a turn runs.',{...windowSession,...setting,value:text(180),...operation},mutation),
   tool('list_session_actions','Read the same native session management actions as the phone overview.',sess),
   taskTool('manage_session','Use the phone session manager for rename/archive/delete. Only advertised native actions are supported.',{...sess,action:{type:'string',enum:['rename','archive','delete']},name:taskOptional(80),...operation},[...Object.keys(sess),'action','operation_id'],mutation),
-  tool('read_session_queue','Read this session native queue through the phone projection.',sess),
-  taskTool('queue_action','Operate an exact native queue item through the phone executor; never simulate steer with stop+send.',{...sess,action:{type:'string',enum:['read','edit','send','remove']},queue_id:text(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','queue_id','operation_id'],mutation),
+  tool('read_session_queue','Read this session native queue through the phone projection.',windowSession),
+  taskTool('queue_action','Operate an exact native queue item through the phone executor; never simulate steer with stop+send.',{...windowSession,action:{type:'string',enum:['read','edit','send','remove']},queue_id:text(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','queue_id','operation_id'],mutation),
   tool('operation_status','Read the original operation receipt by operation_id. Use get_task on its task_id for current task state. For UNKNOWN read only the original IDs and use newly verified native evidence to resolve it.',operation),
   tool('list_files','List directory entries, relative to the paired computer root.',file),
   tool('read_file','Read bounded UTF-8 file and SHA-256 in the paired computer root.',file),
@@ -85,7 +89,7 @@ export const definitions=[
   tool('send_terminal','Submit text to a previously opened RA terminal.',{...terminal,command:text(8192),...operation},mutation),
   tool('read_terminal','Read a snapshot of a previously opened RA terminal.',terminal),
   tool('close_terminal','Close a previously opened RA terminal.',{...terminal,...operation},mutation),
-  taskTool('list_app_capabilities','Discover real native agent session capabilities for Codex, Cursor, Devin and OpenCode; unavailable sessions are not writable.',{},[]),
+  taskTool('list_app_capabilities','Discover native agent session capabilities, including the headless Claude Code runtime; unavailable sessions are not writable.',{},[]),
   taskTool('list_dispatch_capacity','Read automatic dispatch capacity by app with source, ownership, reason and freshness diagnostics. Malformed journal records are reported separately from dispatch holders.',{app:sess.app},[]),
   taskTool('create_task','Create only. Use start_task on the returned task_id when execution is authorized and ready. ' + taskRouteHelp + ' ' + newTaskApprovalHelp,taskInput,['app','project_path','prompt','operation_id'],mutation),
   taskTool('submit_task','Create and start with a stable client_request_id or operation_id. Correct parameter validation errors returned without an operation receipt using the same ID. Once an operation is bound, keep its original parameters and follow events or read its status on the original ID. Automatic idle dispatch or forced creation waits durably for capacity. ' + dispatchCapacityHelp + ' ' + taskRouteHelp + ' ' + newTaskApprovalHelp,
@@ -101,6 +105,29 @@ export const definitions=[
   taskTool('retry_task','After verifying a FAILED or CANCELLED outcome and deciding on an authorized new attempt, clone the task. The new task requires start_task. For UNKNOWN use get_task or operation_status with the original IDs only.',{...taskId,...operation},['task_id','operation_id'],mutation),
 
 ];
+const addressedCapabilities = {
+  read_session_setting: 'readSettings', set_session_setting: 'updateSettings',
+  read_session_queue: 'nativeQueue', queue_action: 'nativeQueue',
+};
+const threadActions = new Set(['read_session', 'send_message', 'list_session_actions', 'manage_session',
+  ...Object.keys(addressedCapabilities)]);
+for (const { name, inputSchema } of definitions) {
+  if (!threadActions.has(name)) continue;
+  const capability = addressedCapabilities[name];
+  const windowless = headlessAppIds.filter(app => !capability || agentDefinitions[app].task.capabilities[capability]);
+  inputSchema.required = inputSchema.required.filter(key => key !== 'window_id');
+  inputSchema.properties = { ...inputSchema.properties, app: { ...sess.app,
+    enum: taskAgentIds.filter(app => windowedAppIds.includes(app) || windowless.includes(app)) }, project_path: text(2048) };
+  inputSchema.oneOf = [
+    { properties: { app: { enum: windowedAppIds } }, required: ['window_id'],
+      not: { required: ['project_path'] } },
+    ...windowless.map(app => ({
+      properties: { app: { enum: [app] }, ...(name === 'send_message' ? { when: { enum: taskSendModes(app) } } : {}) },
+      required: ['project_path'], not: { required: ['window_id'] },
+    })),
+  ];
+}
+
 export function checkArgs(def,args) {
   if(!args||typeof args!=='object'||Array.isArray(args))throw Error('invalid_args');
   if(Object.keys(args).some(k=>!Object.hasOwn(def.inputSchema.properties,k)))throw Error('invalid_args');
@@ -119,6 +146,17 @@ export function checkArgs(def,args) {
     if(typeof value!=='string'||value.length<(schema.minLength||0)||value.length>(schema.maxLength||1e7)
       ||value.includes('\0')||schema.pattern&&!new RegExp(schema.pattern).test(value)
       ||schema.enum&&!schema.enum.includes(value))throw Error('invalid_'+name);
+  }
+  if (threadActions.has(def.name)) {
+    if (isWindowlessTask(args.app, args.window_id)) {
+      if (!args.project_path) throw Error('invalid_project_path');
+      if (args.window_id !== undefined) throw Error('invalid_window_id');
+    } else {
+      if (!args.window_id) throw Error('invalid_window_id');
+      if (args.project_path !== undefined) throw Error('invalid_project_path');
+    }
+    if (!hasTaskAddress(args.app, args.window_id, args.thread_id)) throw Error('invalid_window_id');
+    if (args.when && !taskSendModes(args.app, args.window_id).includes(args.when)) throw Error('native_operation_unsupported');
   }
   if (phoneNames.has(def.name)) validateMcpPhoneArgs(def.name,args);
 }

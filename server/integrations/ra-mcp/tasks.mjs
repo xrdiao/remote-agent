@@ -1,3 +1,5 @@
+import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, isWindowlessTask, taskAddressCapability,
+  taskSendModes, taskSessionKey, taskTransport, validTaskAddress } from '../../agents/definitions.mjs';
 // RA MCP durable task lifecycle, independent of the OAuth transport.
 // Native app adapters are injected by the MCP tool dispatcher.
 import fs from 'node:fs';
@@ -5,11 +7,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { registerCodexTaskApprovalOwnership, registerNativeTaskOwnership } from '../../session/task-ownership.mjs';
 import { fusionProject, fusionSessionReserved } from '../../fusion/state.mjs';
-import { assertSendMode } from '../../agent/control.mjs';
 import { reconcileDispatchClaims, otherDispatchHolder, registerDispatchActivity } from '../../agent/dispatch-capacity.mjs';
 import { createTaskDispatch, dispatchInProgress, dispatchIsolation, limitedDispatch } from './task-dispatch.mjs';
-import { canInspectInterruptedRouting, readTaskNativeProgress } from './native-apps.mjs';
-import { codexBackendSubmission } from './native-task-adapter.mjs';
+import { nativeTaskLedger, readTaskNativeProgress, validateNativeTask } from './native-apps.mjs';
 import { isDesktopTaskApp, observeNativeTaskChanges, publishTaskEvent, signalNativeTaskChange, wantsTaskEvent } from '../../agent/task-events.mjs';
 import { NEW_TASK_APPROVAL_MODES, newTaskApprovalMode } from '../../agent/new-task-approval.mjs';
 import { awaitCdpRead, cdpRead } from '../../cdp.mjs';
@@ -17,50 +17,23 @@ import { withOperation } from '../../operations.mjs';
 import { DATA_DIR } from '../../../lib/auth.mjs';
 import { IS_WIN } from '../../../lib/platform.mjs';
 import { matchesStoredWindowsProject, windowsProjectPath } from '../../../lib/platform/windows.mjs';
-import { OPENCODE_URL } from '../../config.mjs';
-import { isAbortedOpenCodeRequest } from '../../opencode/requests.mjs';
-import { isOpenCodeTaskCancellation } from '../../opencode/task-cancellation.mjs';
-import { normalizeOpenCodeQuestions, validateOpenCodeAnswers, openCodeQuestionRejection, openCodePermissionRejection } from './questions.mjs';
 import { inside } from '../chatgpt/auth.mjs';
 import { createTaskStore, TASK_APPS as APPS } from './task-store.mjs';
 import { workspaceRoot } from './workspace.mjs';
-import { codexRouteError, startCodexRouteDiagnostic } from './codex-route-diagnostic.mjs';
-import { assertTaskTransition, codexBackendAttempt, settled, taskStartFailure } from './task-state.mjs';
+import { assertTaskTransition, settled, taskStartFailure } from './task-state.mjs';
 import { eventScope, migrateDesktopEvent, taskEventId, taskOutbox } from './task-outbox.mjs';
-import { desktopTerminalType, hasConfirmedCodexBackendInterruption, hasConfirmedCodexReject,
-  reconcileCodexCommandApproval } from './task-app-adapters.mjs';
+import { desktopTerminalType } from './task-app-adapters.mjs';
 
 const DIR = process.env.RA_MCP_TASKS_DIR || path.join(DATA_DIR, 'ra-mcp-tasks-v1');
 const LOCKS = new Map();
 const store = createTaskStore(DIR, { attentionFor: indexedAttention, resolveScope: projectScope });
-const MODEL = /^[A-Za-z0-9._:-]+\/[A-Za-z0-9._:+-]+$/;
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{4,160}$/;
 const uid = () => crypto.randomUUID();
 const limit = (x,n) => String(x || '').slice(0,n);
-function taskModel(value, app) {
+function taskModel(value) {
   if (value === undefined || value === null || value === '') return '';
-  if (typeof value !== 'string' || value.length > 180 || /[\0\r\n]/.test(value) || app === 'opencode' && !MODEL.test(value)) throw Error('invalid_task_model');
+  if (typeof value !== 'string' || value.length > 180 || /[\0\r\n]/.test(value)) throw Error('invalid_task_model');
   return value;
-}
-function ownsRequest(request, row) {
-  return !!request && (request.sessionID === row.thread_id || request.sessionId === row.thread_id);
-}
-function validatePermission(row, request, pending) {
-  if (!ownsRequest(request, row) || request.id !== pending.id || !REQUEST_ID.test(String(request.id)))
-    throw Error('native_request_identity_mismatch');
-  const patterns = request.patterns;
-  if (!Array.isArray(patterns) || !patterns.length || patterns.length > 20) throw Error('invalid_permission_patterns');
-  if (patterns.some(pattern => typeof pattern !== 'string' || !pattern || pattern.length > 1024)) throw Error('invalid_permission_patterns');
-  if (request.permission !== pending.permission) throw Error('native_request_changed');
-  const stored = Array.isArray(pending.patterns) ? pending.patterns : [];
-  if (JSON.stringify(stored) !== JSON.stringify(patterns)) throw Error('native_request_changed');
-}
-function validateQuestion(row, request, pending) {
-  if (!ownsRequest(request, row) || request.id !== pending.id || !REQUEST_ID.test(String(request.id)))
-    throw Error('native_request_identity_mismatch');
-  const shape = normalizeOpenCodeQuestions(request.questions);
-  if (JSON.stringify(pending.questions) !== JSON.stringify(shape)) throw Error('native_request_changed');
-  return shape;
 }
 function taskProjectPath(value) {
   if (typeof value !== 'string' || !value || value.length > 1024) throw Error('invalid_task_project');
@@ -122,14 +95,12 @@ function taskEvent(row, type, state, occurrence) {
     ...(saved ? { deliveries: saved.deliveries || {}, continuation: saved.continuation } : {}) });
 }
 
-function waitingEventEvidence(row, { pending, nativeTurnId, approvalEvidence }) {
-  if (row.app === 'codex' && (pending?.kind === 'permission' || row.window_id !== 'backend' && pending?.kind === 'question')) return {
-    turnId: pending.native?.turnId || nativeTurnId, id: pending.native?.requestId ?? pending.id,
-  };
-  return approvalEvidence;
+function waitingEventEvidence(row, status) {
+  const ledger = nativeTaskLedger(row.app);
+  return ledger?.waitingEvidence ? ledger.waitingEvidence(row, status) : status.approvalEvidence;
 }
 
-function matchesWaitingRequest(status, receipt, threadId) {
+function matchesWaitingRequest(status, receipt) {
   const { pending, nativeTurnId, nativeGenerationId, approvalEvidence } = status;
   if (!['permission', 'question'].includes(pending?.kind) || typeof pending.id !== 'string' || !REQUEST_ID.test(pending.id))
     return false;
@@ -138,9 +109,10 @@ function matchesWaitingRequest(status, receipt, threadId) {
     return !binding && !!approvalEvidence && approvalEvidence.id === pending.id && approvalEvidence.kind === pending.kind
       && approvalEvidence.messageId === receipt;
   }
-  return !!binding && nativeTurnId != null && binding.turnId === nativeTurnId
-    && (!binding.generationId || binding.generationId === nativeGenerationId)
-    && !!binding.messageId && (binding.messageId === receipt || receipt === `${threadId}:user-message:${binding.messageId}`);
+  if (!binding || nativeTurnId == null || binding.turnId !== nativeTurnId
+      || binding.generationId && binding.generationId !== nativeGenerationId || !binding.messageId) return false;
+  if (status.adapterRequestReceipt !== undefined) return status.adapterRequestReceipt === receipt;
+  return binding.messageId === receipt;
 }
 
 function approvalAttempted(row, requestId) {
@@ -319,60 +291,39 @@ async function exclusive(key,fn) {
   next.finally(()=>{if(LOCKS.get(key)===next)LOCKS.delete(key);}).catch(()=>{});
   return next;
 }
-async function api(route,{method='GET',body,timeout=11000}={}) {
-  let response;
-  try {response=await fetch(OPENCODE_URL+route,{method,headers:body?{'content-type':'application/json'}:{},
-    ...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(timeout)});}
-  catch(e){throw Object.assign(Error('native_api_unavailable'),{outcomeUnknown:method!=='GET'});}
-  const str=await response.text();
-  let value=null;try{value=JSON.parse(str);}catch{}
-  if (!response.ok) throw Object.assign(Error('native_http_'+response.status),{outcomeUnknown:method!=='GET'&&response.status>=500});
-  // OpenCode prompt_async and abort acknowledge successful asynchronous operations via HTTP 204.
-  // A 204 has no JSON body; a generic HTTP 200 with an empty body remains unconfirmed.
-  if (response.status===204 && method!=='GET') return { accepted: true, httpStatus: 204 };
-  return value;
-}
-const qs = root => '?directory='+encodeURIComponent(root);
-const sessionUrl = row => '/session/'+encodeURIComponent(row.thread_id)+qs(row.project);
-const sessionApi = (row,suffix='',opts={}) => api('/session/'+encodeURIComponent(row.thread_id)+suffix+qs(row.project),opts);
-
-function currentOpenCodeTurn(row, messages) {
-  if (!Array.isArray(messages)) return false;
-  const users=messages.filter(item=>item.info?.role==='user');
-  // A dedicated session's HTTP ACK is not itself a message ID. Bind only the
-  // sole native user message with the exact immutable submitted prompt.
-  if(row.mode==='new_opencode_session' && row.native_message_id==='native_session:'+row.thread_id && users.length===1){
-    const first=users[0], text=(first.parts||[]).filter(part=>part.type==='text').map(part=>part.text||'').join('\n');
-    if(first.info.id && text===row.prompt){row.native_message_id=first.info.id;save(row);}
-  }
-  return !!row.native_message_id && users.at(-1)?.info?.id===row.native_message_id;
-}
-
 const unconfirmedCancel = row => row.state === 'UNKNOWN' && row.note === 'native_cancel_requested_unconfirmed' && !!row.native_message_id;
 const unconfirmedApproval = row => row.state === 'UNKNOWN' && row.note === 'native_approval_submit_unconfirmed' && !!row.native_message_id;
-const codexInterruption = 'native_codex_turn_interrupted';
-const isolatedCodexInterruption = row => row.state === 'UNKNOWN' && row.note === codexInterruption;
-const openCodeSubmitUnconfirmed = row => row.app === 'opencode' && !row.submitted
-  && row.dispatch_boundary?.phase === 'submitting' && !!row.dispatch_boundary.message_id;
-const openCodeCreationWithoutSubmit = row => row.app === 'opencode' && !!row.native_creation && !row.native_message_id
-  && !row.submitted && ['created','submit_preflight'].includes(row.dispatch_boundary?.phase);
+const isolatedNativeInterruption = row => row.state === 'UNKNOWN' && row.note === nativeTaskLedger(row.app)?.interruptedNote;
+const canInspectInterruptedRouting = row => nativeTaskLedger(row.app)?.canInspectInterruptedRouting?.(row);
+const emptyCreationNote = row => agentDefinitions[row.app]?.task?.reconcileEmptyCreation
+  && !!row.native_creation && !row.native_message_id && !row.submitted
+  && ['created','submit_preflight'].includes(row.dispatch_boundary?.phase)
+  ? agentDefinitions[row.app].task.reconcileEmptyCreation : '';
+function canReconcileFencedSubmission(row) {
+  const boundary = row.dispatch_boundary;
+  return agentDefinitions[row.app]?.task?.fencedSubmission === true
+    && ['UNKNOWN', 'SUBMITTING'].includes(row.state) && !row.submitted
+    && !!row.thread_id && row.native_request_id === row.task_id && boundary?.phase === 'submitting'
+    && boundary.request_id === row.task_id && boundary.thread_id === row.thread_id && !!boundary.message_id;
+}
+export function canReconcileNativeSubmission(row) {
+  return canReconcileAdapterSubmission(row) || canReconcileFencedSubmission(row);
+}
 const desktopSubmitUnconfirmed = row => isDesktopTaskApp(row.app) && !row.submitted && !!row.native_message_id
   && row.dispatch_boundary?.phase === 'submitting';
 function observedDesktopTask(row) {
   return isDesktopTaskApp(row.app) && !!row.window_id && !!row.thread_id && !!row.native_message_id
     && row.native_request_id === row.task_id && !row.native_queued
-    && (['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state)
-      || row.state === 'UNKNOWN' && (row.note === 'native_cancel_requested_unconfirmed' && row.cancel_native_turn_id !== undefined
-        || row.note === 'native_approval_submit_unconfirmed' && row.approval_native_turn_id !== undefined
-          && row.answered_request_ids?.includes(row.pending?.id)));
+    && ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state);
 }
 
 function canCheckDispatchTerminal(row) {
-  if (isDesktopTaskApp(row.app)) return observedDesktopTask(row) || desktopSubmitUnconfirmed(row);
-  return canInspectInterruptedRouting(row) || canReconcileCodexSubmission(row) || openCodeSubmitUnconfirmed(row)
-    || openCodeCreationWithoutSubmit(row) || unconfirmedCancel(row) || unconfirmedApproval(row) || isolatedCodexInterruption(row)
-    || ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state) && !!row.native_message_id
-      && (!row.native_queued || row.app === 'codex' && row.window_id === 'backend');
+  if (isDesktopTaskApp(row.app)) return observedDesktopTask(row) || desktopSubmitUnconfirmed(row)
+    || unconfirmedCancel(row) || unconfirmedApproval(row);
+  return canInspectInterruptedRouting(row) || canReconcileNativeSubmission(row)
+    || emptyCreationNote(row) || unconfirmedCancel(row) || unconfirmedApproval(row) || isolatedNativeInterruption(row)
+    || ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state) && (!!row.native_message_id || !!row.native_queue_id)
+      && (!row.native_queued || canTrackTaskQueue(row.app));
 }
 
 const taskDispatch = createTaskDispatch({
@@ -383,8 +334,8 @@ const taskDispatch = createTaskDispatch({
     const owner = { id: row.device };
     return refreshTask(owner, row.task_id, current => cdpRead.run(AbortSignal.timeout(10000), () =>
       withOperation(null, () => awaitCdpRead(readTaskNativeProgress(owner, current, {
-        terminalOnly: true, reconcileSubmission: canReconcileCodexSubmission(current),
-      })))), { terminalOnly: true });
+        terminalOnly: true, reconcileSubmission: canReconcileNativeSubmission(current),
+      })))), { terminalOnly: true, automatic: true });
   },
   recoverTask: row => {
     if (!storedTaskProjectChanged(row)) recoverDispatch(load({ id: row.device }, row.task_id));
@@ -398,21 +349,38 @@ registerDispatchActivity('mcp', (app, options) => {
 }, taskDispatch.reconcile);
 const { scheduleReconciliation: scheduleTaskReconciliation } = taskDispatch;
 
-observeNativeTaskChanges((app, threadId, windowId, { captureLocal, codexDesktop }) => Promise.allSettled(heldTasks(app).filter(row => {
+function matchesNativeSignal(row, { binding, nativeRequestId, nativeMessageId, nativeTurnId, generationId, nativeQueueId }) {
+  if (binding.projectPath !== row.project || binding.deviceId && binding.deviceId !== row.device
+      || taskSessionKey(row.app, binding) !== taskSessionKey(row.app, row)
+      || taskTransport(agentDefinitions[row.app].task, row.window_id, row.thread_id)?.transportId !== binding.transportId) return false;
+  const pairs = [
+    [nativeRequestId, row.native_request_id],
+    [nativeMessageId, row.native_message_id || row.dispatch_boundary?.message_id],
+    [nativeTurnId, row.native_turn_id ?? row.native_submission?.turnId],
+    [generationId, row.native_generation_id],
+    [nativeQueueId, row.native_queue_id],
+  ].filter(([signal]) => signal != null && signal !== '');
+  return pairs.length > 0 && pairs.every(([signal, stored]) => signal === stored);
+}
+
+observeNativeTaskChanges((app, threadId, windowId, signal) => Promise.allSettled(heldTasks(app).filter(row => {
+  const { binding, captureLocal, poll, transportId, nativeMessageId } = signal;
   if (threadId && row.thread_id !== threadId || windowId && row.window_id !== windowId) return false;
-  if (codexDesktop) return row.window_id && row.window_id !== 'backend' && canCheckDispatchTerminal(row)
-    && !LOCKS.has(row.device+':'+row.task_id);
-  if (isDesktopTaskApp(app)) return (observedDesktopTask(row) || desktopSubmitUnconfirmed(row))
-    && !LOCKS.has(row.device+':'+row.task_id);
-  return captureLocal && app === 'codex' && row.window_id === 'backend' && canCheckDispatchTerminal(row)
-    || unconfirmedCancel(row) || unconfirmedApproval(row) || openCodeSubmitUnconfirmed(row)
+  if (row.state === 'UNKNOWN' || LOCKS.has(row.device+':'+row.task_id)) return false;
+  if (binding) return matchesNativeSignal(row, signal) && canCheckDispatchTerminal(row);
+  if (transportId && taskTransport(agentDefinitions[app].task, row.window_id, row.thread_id)?.transportId !== transportId) return false;
+  if (nativeMessageId != null) return row.native_message_id === nativeMessageId && canCheckDispatchTerminal(row)
+    && (captureLocal || wantsTaskEvent(eventScope(row)));
+  if (poll) return canCheckDispatchTerminal(row);
+  if (isDesktopTaskApp(app)) return observedDesktopTask(row) || desktopSubmitUnconfirmed(row);
+  return captureLocal && nativeTaskLedger(app)?.capturePending?.(row) && canCheckDispatchTerminal(row)
     || ['STARTING', 'CREATED', 'SUBMITTING', 'ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state)
       && wantsTaskEvent(eventScope(row));
 }).map(row => {
   const owner = { id: row.device };
   return refreshTask(owner, row.task_id, current => cdpRead.run(AbortSignal.timeout(10000), () =>
     withOperation(null, () => awaitCdpRead(readTaskNativeProgress(owner, current, {
-      terminalOnly: true, reconcileSubmission: canReconcileCodexSubmission(current),
+      terminalOnly: true, reconcileSubmission: canReconcileNativeSubmission(current),
     })))), { eventRead: true });
 })));
 
@@ -436,8 +404,9 @@ function recoverDispatch(row) {
   }
   save(row);
 }
-function taskOwnsSession({ app, threadId }, { ignore, queueDevice, tasks = heldTasks() } = {}) {
-  return !!threadId && tasks.some(row => row.task_id !== ignore && row.app === app && row.thread_id === threadId
+function taskOwnsSession(binding, { ignore, queueDevice, tasks = heldTasks() } = {}) {
+  const { app } = binding, key = taskSessionKey(app, binding);
+  return !!key && tasks.some(row => row.task_id !== ignore && row.app === app && taskSessionKey(app, row) === key
     && !(queueDevice && row.device === queueDevice
       && ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state) && (row.native_message_id || row.native_queue_id)));
 }
@@ -447,10 +416,12 @@ registerCodexTaskApprovalOwnership(threadId => heldTasks('codex').find(row =>
   row.window_id === 'backend' && row.thread_id === threadId && row.exclusive_approval_client
   && row.dispatch_isolation?.status !== 'released')?.task_id);
 
+const canTrackTaskQueue = app => agentDefinitions[app]?.task?.capabilities?.taskQueue === true;
 export function assertTaskQueue(app) {
-  assertSendMode(app, 'queue');
+  if (!agentDefinitions[app]?.task?.capabilities?.nativeQueue)
+    throw Object.assign(Error('native_operation_unsupported'), { outcomeUnknown: false });
   // The task action needs the native queue-to-turn receipt, not just the queue button.
-  if (app !== 'codex') throw Object.assign(Error('native_task_control_receipt_unavailable'), { outcomeUnknown: false });
+  if (!canTrackTaskQueue(app)) throw Object.assign(Error('native_task_control_receipt_unavailable'), { outcomeUnknown: false });
 }
 
 const queueDeviceOf = row => row.automatic_route && row.when === 'queue' ? row.device : undefined;
@@ -470,13 +441,13 @@ export function reusableSessionFilter(row) {
   };
 }
 
-export async function reconcileTaskSession({ app, thread_id: threadId }) {
-  if (taskOwnsSession({ app, threadId })) await reconcileDispatchClaims({ app, threadId });
+export async function reconcileTaskSession({ app, thread_id: threadId, window_id: windowId }) {
+  if (taskOwnsSession({ app, threadId, windowId })) await reconcileDispatchClaims({ app, threadId, windowId });
 }
 
 function taskSessionAvailable(row, queueDevice, onHeld) {
   if (!row.thread_id) return true;
-  const binding = { app: row.app, threadId: row.thread_id, project: fusionProject(row.project) };
+  const binding = { app: row.app, threadId: row.thread_id, windowId: row.window_id, project: fusionProject(row.project) };
   if (!binding.project) return false;
   const holder = sessionHolder(binding, { ignore: row.task_id, queueDevice });
   if (holder) onHeld?.(holder);
@@ -494,7 +465,7 @@ export function validateTaskInput(args) {
   if (typeof args.prompt!=='string' || !args.prompt.trim() || Buffer.byteLength(args.prompt)>16000)
     throw Error('invalid_task_prompt');
   taskProjectPath(args.project_path);
-  const model=taskModel(args.model,args.app);
+  const { model }=validateNativeTask({ ...args, model: taskModel(args.model) });
   const when=args.when||'idle';
   if(!['idle','now','queue'].includes(when))throw Error('invalid_when');
   for(const kind of ['effort','fast'])if(args[kind]!==undefined&&(typeof args[kind]!=='string'||args[kind].length>80||/[\0\r\n]/.test(args[kind])))throw Error('invalid_'+kind);
@@ -507,13 +478,14 @@ export function createTask(device,args, { automatic, reason, policy, dispatchInt
   const { model, when } = validateTaskInput(args);
   const project=projectRoot(args.project_path);
   const windowId=limit(args.window_id,2048),threadId=limit(args.thread_id,256);
-  if ((!!windowId)!=(!!threadId)) throw Error('task_native_session_must_be_complete');
+  if (!validTaskAddress(args.app, windowId, threadId) && !isTaskCreationAddress(args.app, windowId, threadId))
+    throw Error('task_native_session_must_be_complete');
   const task_id=operation?.taskId ?? uid();
   const row={task_id,device:device.id,app:args.app,project,project_scope:projectScope(project),prompt:args.prompt,
     prompt_sha256:crypto.createHash('sha256').update(args.prompt).digest('hex'),window_id:windowId,
     thread_id:threadId,model,when,effort:args.effort||'',fast:args.fast||'',state:'QUEUED',attempt:0,created:Date.now(),
     updated:Date.now(),native_message_id:'',pending:null,output:'',error:'',note:'',
-    mode:windowId?'existing_session':args.app==='opencode'?'new_opencode_session':'new_native_session'};
+    mode:threadId?'existing_session':(agentDefinitions[args.app]?.task?.creationMode || 'new_native_session')};
   if (operation) {
     row.operation_id = operation.operationId;
     row.operation_input_sha256 = operation.inputSha256;
@@ -536,78 +508,52 @@ export function listTasks(device, options) {
 }
 export function getStoredTask(device,id) {return publicTask(load(device,id));}
 
-export function canReconcileCodexSubmission(row) {
-  if (row.app !== 'codex' || !row.window_id || !row.thread_id || row.native_queued || row.submitted
-      || row.native_request_id !== row.task_id || row.note && row.note !== 'native_codex_submit_unconfirmed') return false;
-  const preflight = codexBackendAttempt(row, 'preflight');
-  if (preflight && ['STARTING', 'CREATED'].includes(row.state)) return true;
-  return ['UNKNOWN', 'SUBMITTING'].includes(row.state) && (row.window_id !== 'backend' || preflight
-    || codexBackendAttempt(row, 'committing')
-    || row.native_submission?.requestId === row.task_id && !!row.native_message_id);
-}
-
-function markCodexBackendPreflight(row) {
-  if (row.app !== 'codex' || row.window_id !== 'backend' || !row.thread_id || row.codex_submit) return;
-  row.note='native_codex_submit_unconfirmed';
-  row.native_request_id=row.task_id;
-  row.codex_submit={version:1,threadId:row.thread_id,requestId:row.task_id,phase:'preflight'};
+const canReconcileAdapterSubmission = row => nativeTaskLedger(row.app)?.canReconcile?.(row) === true;
+function markNativePreflight(row) {
+  Object.assign(row, nativeTaskLedger(row.app)?.preflight?.(row));
 }
 
 function setNativeCreation(row, created) {
-  row.window_id=created.window_id;row.thread_id=created.thread_id;
+  row.window_id=created.window_id || '';row.thread_id=created.thread_id;
   row.native_creation={task_id:row.task_id,app:row.app,project:row.project,
-    window_id:created.window_id,thread_id:created.thread_id,transport:created.transport,at:Date.now()};
+    window_id:row.window_id,thread_id:created.thread_id,transport:created.transport,at:Date.now()};
   row.sessionRoute='created';
-  markCodexBackendPreflight(row);
+  markNativePreflight(row);
 }
 
-export function recordLateCodexCreation(device, id, receipt) {
+export function recordLateNativeCreation(device, id, receipt) {
   return exclusive(device.id+':'+id, async () => {
     const row=load(device,id);
-    if (row.app !== 'codex' || row.state !== 'UNKNOWN' || row.thread_id || row.dispatch_boundary?.phase !== 'creating'
-        || receipt.window_id !== 'backend' || receipt.transport !== 'codex:app-server' || !receipt.thread_id) return;
+    const ledger = nativeTaskLedger(row.app);
+    if (!ledger?.lateCreation?.(row, receipt)) return;
     setNativeCreation(row, receipt);
-    row.note='native_codex_submit_unconfirmed';
+    row.note=ledger.submitNote;
     row.dispatch_boundary={phase:'created', at:Date.now()};
     save(row);
     scheduleTaskReconciliation(row);
   });
 }
 
-export function recordCodexBackendReceipt(device, id, receipt) {
+export function recordNativeReceipt(device, id, receipt, source) {
   return exclusive(device.id+':'+id, async () => {
     const row = load(device,id);
-    const attempt = row.codex_submit;
-    const expected = `${row.thread_id}:user-message:${id}`;
-    if (!canReconcileCodexSubmission(row) || row.window_id !== 'backend'
-        || attempt?.phase !== 'committing' || attempt.threadId !== row.thread_id
-        || receipt.thread !== row.thread_id || receipt.messageId !== expected) return;
-    if (receipt.queued) {
-      if (attempt.method !== 'thread/queue/add' || !receipt.queueId) return;
-      row.native_queued = true; row.native_queue_id = receipt.queueId;
-    } else {
-      if (attempt.turnId && attempt.turnId !== receipt.turnId) return;
-      const proof = codexBackendSubmission({threadId:row.thread_id,workspace:row.project}, id, expected, receipt.turnId, row.prompt);
-      if (!proof) return;
-      row.native_submission = proof;
+    const patch = nativeTaskLedger(row.app)?.lateReceipt?.(row, receipt, source);
+    if (!patch) return;
+    row.native_request_id = row.task_id;
+    row.native_message_id = patch.messageId;
+    if (patch.accepted) {
+      row.state = 'ACKNOWLEDGED';
+      row.submitted = Date.now();
+      row.error = '';
+      row.note = patch.note || '';
+      if (patch.queueId) {
+        row.native_queued = true;
+        row.native_queue_id = patch.queueId;
+      }
+      if (patch.submission) row.native_submission = patch.submission;
     }
-    row.state='ACKNOWLEDGED'; row.native_message_id=expected; row.submitted=Date.now(); row.error='';
-    row.note=receipt.queued ? 'native_queue_acknowledged' : 'native_codex_submit_late_receipt';
     save(row);
     if (!row.native_queued) scheduleTaskReconciliation(row);
-  });
-}
-
-export function recordCodexSendReceipt(device, id, receipt) {
-  return exclusive(device.id+':'+id, async () => {
-    const row = load(device,id);
-    if (row.app !== 'codex' || row.window_id === 'backend' || row.state !== 'UNKNOWN'
-        || row.note !== 'native_codex_submit_unconfirmed' || receipt.requestId !== id
-        || receipt.threadId !== row.thread_id || !receipt.messageId || row.native_message_id) return;
-    row.native_request_id=id;
-    row.native_message_id=receipt.messageId;
-    save(row);
-    scheduleTaskReconciliation(row);
   });
 }
 
@@ -651,13 +597,21 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
     if (compact || row.session_policy || row.reason) assertTaskSessionAvailable(row);
     row.state='STARTING';
     row.dispatch_boundary={phase:'preflight', at:Date.now()};
-    markCodexBackendPreflight(row);save(row);
+    markNativePreflight(row);save(row);
     let diagnostic;
+    const ledger = nativeTaskLedger(row.app);
+    const diagnosticError = error => ledger?.diagnosticError?.(error);
     const boundary = (phase, details = {}) => {
       row.dispatch_boundary={phase, at:Date.now(), ...details};
       save(row);
     };
     const bindCreated = created => {
+      const expected = taskTransport(agentDefinitions[row.app].task, row.window_id, row.thread_id);
+      const actual = taskTransport(agentDefinitions[row.app].task, created?.window_id, created?.thread_id);
+      if (!hasTaskAddress(row.app, created?.window_id, created?.thread_id) || expected?.transportId !== actual?.transportId
+          || row.window_id && row.window_id !== created.window_id
+          || !created.window_id && actual?.transportId !== created.transport)
+        throw Error('native_creation_identity_mismatch');
       setNativeCreation(row, created);
       diagnostic?.step('creation', 'native_creation_ack', row.thread_id);
       row.state='CREATED';
@@ -665,20 +619,20 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
     };
     try{
       if (row.dispatch_intent) authorizeDispatch(row.dispatch_intent);
-      taskModel(row.model,row.app);
-      if (queueDeviceOf(row)) assertTaskQueue(row.app);
-      else assertSendMode(row.app,row.when||'idle');
-      if(['cursor','devin'].includes(row.app)&&row.when&&row.when!=='idle')throw Error('native_task_control_receipt_unavailable');
+      validateNativeTask({ ...row, model: taskModel(row.model) });
+      if (row.when === 'queue') assertTaskQueue(row.app);
+      else if (!taskSendModes(row.app, row.window_id, true).includes(row.when || 'idle'))
+        throw Error('native_task_control_receipt_unavailable');
       if(taskProjectChanged(row))throw Error('task_project_changed');
       if (row.automatic_route) {
         await reconcileDispatchClaims({ app: row.app, project: row.project });
-        diagnostic = startCodexRouteDiagnostic(row);
+        diagnostic = ledger?.startDiagnostic?.(row);
         const route = await routeNative(row, diagnostic);
         diagnostic?.step('selection', route.reason, route.thread_id, { reused: route.sessionRoute === 'reused' });
         row.reason = route.reason;
         row.routing_settings = route.settings;
         if (route.sessionRoute === 'reused') {
-          row.window_id = route.window_id;
+          row.window_id = route.window_id || '';
           row.thread_id = route.thread_id;
           try { assertTaskSessionAvailable(row, diagnostic, 'claim'); }
           catch (error) {
@@ -690,7 +644,7 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
             diagnostic?.step('claim', 'accepted', row.thread_id);
             row.mode = 'existing_session';
             row.sessionRoute = 'reused';
-            markCodexBackendPreflight(row);
+            markNativePreflight(row);
             save(row);
           }
         }
@@ -700,23 +654,21 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       }
       const create = async () => {
         if(typeof createNative!=='function')throw Error('native_creation_adapter_unavailable');
-        row.requested_approval_mode = newTaskApprovalMode(row.requested_approval_mode);
+        if (!taskAddressCapability(row.app, row.window_id, 'nativeDefaultApproval'))
+          row.requested_approval_mode = newTaskApprovalMode(row.requested_approval_mode);
         const created=await createNative(row, () => boundary('creating'), bindCreated);
-        if(!created?.window_id||!created?.thread_id)throw Error('native_independent_session_unconfirmed');
+        if (!hasTaskAddress(row.app, created?.window_id, created?.thread_id)) throw Error('native_independent_session_unconfirmed');
         if (!row.native_creation) bindCreated(created);
         if (compact || row.session_policy || row.automatic_route || row.reason)
           assertTaskSessionAvailable(row, diagnostic, 'creation_claim');
       };
       const submit = async () => {
+        if (!taskSendModes(row.app, row.window_id, true).includes(row.when || 'idle'))
+          throw Object.assign(Error('native_task_control_receipt_unavailable'), { outcomeUnknown: false });
         row.state='SUBMITTING';
-        const backend = row.app === 'codex' && row.window_id === 'backend';
-        if (row.app === 'codex') {
-          row.note='native_codex_submit_unconfirmed';
-          row.native_request_id=row.task_id;
-          if (backend) markCodexBackendPreflight(row);
-        } else {
-          row.native_request_id=row.task_id;
-        }
+        row.native_request_id=row.task_id;
+        if (ledger?.submitNote) row.note=ledger.submitNote;
+        if (ledger?.requiresCommit?.(row)) markNativePreflight(row);
         boundary('submit_preflight');
         if(typeof sendExisting!=='function')throw Error('native_adapter_not_connected');
         const beforeSubmit = ({ threadId, requestId, method, messageId }) => {
@@ -725,32 +677,30 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
           boundary('submitting', { request_id:requestId, thread_id:threadId, method,
             ...(messageId ? { message_id:messageId } : {}) });
         };
-        const beforeBackendSubmit = backend ? ({threadId, requestId, method, turnId}) => {
-          if (!codexBackendAttempt(row, 'preflight') || threadId !== row.thread_id || requestId !== row.task_id
-              || !['turn/start','turn/steer','thread/queue/add'].includes(method) || (method === 'turn/steer') !== !!turnId)
-            throw Error('native_codex_submit_identity_mismatch');
+        const beforeNativeCommit = ledger?.requiresCommit?.(row) ? proof => {
+          const patch = ledger.commit(row, proof);
           if (compact || row.session_policy || row.reason) assertTaskSessionAvailable(row, diagnostic, 'commit_claim');
-          row.codex_submit={...row.codex_submit, phase:'committing', method, ...(turnId ? {turnId} : {})};
-          beforeSubmit({ threadId, requestId, method });
+          Object.assign(row, patch);
+          beforeSubmit(proof);
         } : undefined;
         return sendExisting(row, approval => {
           row.approval_initialization = approval;
           save(row);
-        }, beforeBackendSubmit, beforeSubmit, diagnostic);
+        }, beforeNativeCommit, beforeSubmit, diagnostic);
       };
       if (row.mode !== 'existing_session') await create();
       let outcome;
       try { outcome = await submit(); }
       catch (error) {
-        diagnostic?.step('submit_rejected', codexRouteError(error), row.thread_id, { before_write: error.outcomeUnknown === false });
+        diagnostic?.step('submit_rejected', diagnosticError(error), row.thread_id, { before_write: error.outcomeUnknown === false });
         const reason = error.routingReason || (['native_session_claimed', 'session_busy_or_waiting',
           'native_window_busy_waiting_or_draft'].includes(error.code || error.message) ? 'target_busy' : '');
         if (!row.automatic_route || row.sessionRoute !== 'reused' || error.outcomeUnknown !== false || !reason) throw error;
         if (row.when === 'queue') { row.reason = reason; throw error; }
-        diagnostic?.step('fallback', codexRouteError(error), row.thread_id, { from: 'submit' });
+        diagnostic?.step('fallback', diagnosticError(error), row.thread_id, { from: 'submit' });
         row.window_id = row.thread_id = row.native_request_id = row.note = '';
-        delete row.codex_submit;
-        row.mode = row.app === 'opencode' ? 'new_opencode_session' : 'new_native_session';
+        nativeTaskLedger(row.app)?.reset?.(row);
+        row.mode = agentDefinitions[row.app]?.task?.creationMode || 'new_native_session';
         delete row.sessionRoute;
         row.reason = reason;
         row.state = 'STARTING';
@@ -768,20 +718,23 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       row.native_queue_id=outcome?.native_queue_id||'';
       if(outcome?.state!=='ACKNOWLEDGED'||!(outcome.native_message_id || row.native_queued && row.native_queue_id))
         throw Error(outcome?.reason||'native_submit_not_confirmed');
-      if(row.app==='codex' && !row.native_queued){
-        if(!outcome.native_submission)throw Error('native_submission_receipt_missing');
-        row.native_submission=outcome.native_submission;
+      if (!row.native_queued) {
+        if (nativeTaskLedger(row.app)?.requiresSubmission && !outcome.native_submission)
+          throw Error('native_submission_receipt_missing');
+        if (outcome.native_submission) row.native_submission=outcome.native_submission;
       }
+      if (outcome.native_turn_id != null) row.native_turn_id = outcome.native_turn_id;
+      if (outcome.native_generation_id) row.native_generation_id = outcome.native_generation_id;
       diagnostic?.step('result', 'acknowledged', row.thread_id);
       row.state='ACKNOWLEDGED';row.submitted=Date.now();row.note=row.native_queued?'native_queue_acknowledged':'';save(row);
       if (observedDesktopTask(row)) setImmediate(() => signalNativeTaskChange(row.app, row.thread_id, row.window_id));
       else if (!row.native_queued) scheduleTaskReconciliation(row);
       return publicTask(row);
     } catch(error){
-      if(error?.created_session?.window_id && error.created_session.thread_id && !row.native_creation)
+      if (hasTaskAddress(row.app, error?.created_session?.window_id, error?.created_session?.thread_id) && !row.native_creation)
         bindCreated(error.created_session);
-      Object.assign(row, taskStartFailure(row, error, IS_WIN));
-      diagnostic?.step('result', codexRouteError(error), row.thread_id, { state: row.state });
+      Object.assign(row, taskStartFailure(row, error, IS_WIN, nativeTaskLedger(row.app)?.preflightUncommitted?.(row)));
+      diagnostic?.step('result', diagnosticError(error), row.thread_id, { state: row.state });
       row.error=limit(error.message,400);
       save(row);
       if (canCheckDispatchTerminal(row)) scheduleTaskReconciliation(row);
@@ -789,21 +742,22 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
     }
   });
 }
-function saveCodexInterruption(row, proof) {
-  const isolation = dispatchIsolation(row, proof.dispatchOccupancy, codexInterruption);
-  if (isolatedCodexInterruption(row) && isolation === row.dispatch_isolation) return;
-  row.state='UNKNOWN';row.note=codexInterruption;row.error=codexInterruption;row.pending=null;
+function saveNativeInterruption(row, proof) {
+  const interruptedNote = nativeTaskLedger(row.app).interruptedNote;
+  const isolation = dispatchIsolation(row, proof.dispatchOccupancy, interruptedNote);
+  if (isolatedNativeInterruption(row) && isolation === row.dispatch_isolation) return;
+  row.state='UNKNOWN';row.note=interruptedNote;row.error=interruptedNote;row.pending=null;
   row.dispatch_isolation=isolation;
   save(row);
 }
-export async function refreshTask(device,id,readExisting, { terminalOnly = false, eventRead = false } = {}) {
-  return exclusive(device.id+':'+id, () => refreshTaskRow(load(device,id), readExisting, { terminalOnly, eventRead }));
+export async function refreshTask(device,id,readExisting, { terminalOnly = false, eventRead = false, automatic = eventRead } = {}) {
+  return exclusive(device.id+':'+id, () => refreshTaskRow(load(device,id), readExisting, { terminalOnly, eventRead, automatic }));
 }
 
 function recordUnknownSettlement(row, operationId, basis, proof) {
   row.cancel_operation_id = operationId;
   row.unknown_settlement = { basis, observed_at: Date.now(), previous_note: row.note, previous_error: row.error,
-    ...(proof.nativeTurnId ? { turn_id: proof.nativeTurnId } : {}),
+    ...(proof.nativeTurnId != null && proof.nativeTurnId !== '' ? { turn_id: proof.nativeTurnId } : {}),
     ...(proof.lastUserMessageId ? { native_message_id: proof.lastUserMessageId } : {}) };
 }
 
@@ -813,99 +767,69 @@ function settleUnsubmittedUnknown(row, operationId, basis, proof) {
   return publicTask(row);
 }
 
-async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, cancelOperationId } = {}) {
+async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, automatic, cancelOperationId } = {}) {
+    if (automatic && row.state === 'UNKNOWN') return publicTask(row);
     if (terminalOnly && !canCheckDispatchTerminal(row)) return;
     if (storedTaskProjectChanged(row)) return publicTask({ ...row, note: 'task_project_changed' });
-    if (dispatchInProgress.has(row.state) && !canReconcileCodexSubmission(row)) recoverDispatch(row);
+    if (dispatchInProgress.has(row.state) && !canReconcileAdapterSubmission(row)) recoverDispatch(row);
+    if (automatic && row.state === 'UNKNOWN') return publicTask(row);
     const desktop = isDesktopTaskApp(row.app);
+    const ledger = nativeTaskLedger(row.app);
     if (eventRead && !canCheckDispatchTerminal(row)) return;
-    // Older confirmed cancellations may retain an already-aborted request.
-    // Reconcile only its exact native request/tool/user; do not answer it.
-    if(row.app==='opencode' && row.state==='CANCELLED' && row.note==='native_cancel_acknowledged'
-        && row.native_message_id && ['question','permission'].includes(row.pending?.kind) && REQUEST_ID.test(row.pending.id)) {
-      try {
-        const [messages, requests]=await Promise.all([sessionApi(row,'/message'),api('/'+row.pending.kind+qs(row.project))]);
-        const request=Array.isArray(requests)?requests.find(item=>item?.id===row.pending.id && ownsRequest(item,row)):null;
-        if(isAbortedOpenCodeRequest(request,messages,row.thread_id,row.native_message_id)) {
-          row.pending=null;row.note='native_cancel_aborted_request_confirmed';save(row);
-        }
-      } catch { /* Preserve the original terminal receipt when native proof is unavailable. */ }
+    if (agentDefinitions[row.app]?.task?.reconcileRetiredRequests && row.state === 'CANCELLED'
+        && row.note === 'native_cancel_acknowledged' && row.pending && typeof readExisting === 'function') {
+      const status = await readExisting(row).catch(() => null);
+      if (status?.retiredRequestId === row.pending.id) {
+        row.pending = null;
+        row.note = 'native_cancel_aborted_request_confirmed';
+        save(row);
+      }
     }
     if(['QUEUED','FAILED','CANCELLED','COMPLETED'].includes(row.state)){
-      if (row.app==='codex' && row.approval_response?.state==='UNCONFIRMED' && row.approval_native_command
+      if (ledger?.reconcileApproval && row.approval_response?.state==='UNCONFIRMED' && row.approval_native_command
           && typeof readExisting==='function') {
         let status;
         try { status=await readExisting(row); } catch { /* Preserve the terminal task and pending receipt. */ }
-        if (reconcileCodexCommandApproval(row,status?.commandApproval)) save(row);
+        if (ledger?.reconcileApproval?.(row,status?.commandApproval)) save(row);
       }
       return publicTask(row);
     }
-    if (['cursor','devin'].includes(row.app) && row.native_queued) {
+    if (isDesktopTaskApp(row.app) && row.native_queued) {
       return publicTask({...row,state:'ACKNOWLEDGED',note:'native_queue_promotion_receipt_unavailable'});
     }
-    if (canReconcileCodexSubmission(row) && typeof readExisting==='function') {
+    if (canReconcileAdapterSubmission(row) && typeof readExisting==='function') {
       let proof;
       try { proof = await readExisting(row); } catch { return publicTask(row); }
-      const attempt = row.codex_submit;
-      const backend = row.window_id === 'backend';
-      const bound = backend && attempt?.version === 1 && attempt.requestId === row.task_id
-        && attempt.threadId === row.thread_id;
-      if (bound && attempt.phase === 'preflight' && proof?.available === true && proof.notSubmitted === true
-          && !proof.nativeSubmission && !proof.reconciledRequestId && !proof.queueId && !proof.exactActive && !proof.busy && !proof.waiting && !proof.pending
-          && !row.native_message_id && !row.native_queue_id && !row.native_submission && !row.pending
-          && taskSessionAvailable(row)) {
+      const verified = ledger?.classifySubmission?.(row, proof);
+      if (!verified) return publicTask(row);
+      const { disposition, note, messageId, queueId, submission } = verified;
+      if (disposition === 'not_submitted' && taskSessionAvailable(row)) {
         if (cancelOperationId) recordUnknownSettlement(row, cancelOperationId, 'native_submit_never_dispatched', proof);
-        row.state='CANCELLED'; row.cancelled=Date.now();
-        row.note='native_codex_submit_never_dispatched'; save(row);
-        return publicTask(row);
-      }
-      if (bound && attempt.phase === 'committing' && attempt.method === 'thread/queue/add'
-          && !cancelOperationId
-          && proof?.available === true && proof.reconciledRequestId === row.task_id && REQUEST_ID.test(proof.queueId || '')) {
-        row.state='ACKNOWLEDGED'; row.native_queued=true; row.native_queue_id=proof.queueId;
-        row.native_message_id=`${row.thread_id}:user-message:${row.task_id}`;
-        row.submitted=Date.now(); row.error=''; row.note='native_queue_acknowledged'; save(row);
-        return publicTask(row);
-      }
-      const receipt = row.native_message_id || (proof?.reconciledRequestId === row.native_request_id
-        ? proof.nativeSubmission?.receipt : '');
-      if (receipt && proof?.available === true && proof.lastUserMessageId === receipt
-          && proof.nativeSubmission?.receipt === receipt && proof.nativeSubmission.threadId === row.thread_id
-          && proof.nativeTurnId && proof.nativeSubmission.turnId === proof.nativeTurnId
-          && (!backend || proof.nativeSubmission.transport === 'codex:app-server'
-            && proof.nativeSubmission.requestId === row.native_request_id && (!attempt?.turnId || attempt.turnId === proof.nativeTurnId))) {
-        const stopped = proof.confirmedCancellation === true && proof.busy === false && !proof.waiting && !proof.pending;
-        const completed = proof.confirmedCompletion === true && proof.exactCompletion === true && proof.busy === false
-          && !proof.waiting && !proof.pending && !proof.error;
-        const failed = backend && proof.confirmedFailure === true && proof.busy === false && !proof.waiting && !proof.pending;
-        const active = (!bound || attempt.phase !== 'preflight') && proof.exactActive === true
-          && proof.currentTurn === true && proof.busy === true;
-        if (stopped && backend) {
-          if (cancelOperationId) {
-            recordUnknownSettlement(row, cancelOperationId, 'native_turn_interruption_confirmed', proof);
-            row.native_message_id=receipt;row.native_submission=proof.nativeSubmission;
-            row.state='CANCELLED';row.cancelled=Date.now();row.pending=null;
-            row.note='native_turn_interruption_confirmed';save(row);
-            return publicTask(row);
-          }
-          row.native_message_id=receipt;row.native_submission=proof.nativeSubmission;row.submitted=Date.now();
-          saveCodexInterruption(row, proof);
-          return publicTask(row);
-        }
-        if (stopped || completed || failed || active && !cancelOperationId) {
-          if (cancelOperationId) recordUnknownSettlement(row, cancelOperationId, 'native_turn_terminal', proof);
-          row.state=stopped?'CANCELLED':completed?'COMPLETED':failed?'FAILED':proof.waiting?'WAITING':'RUNNING';
-          if (stopped) row.cancelled=Date.now();
-          if (completed) {row.completed=Date.now();row.output=limit(proof.text,16000);}
-          if (row.state === 'WAITING' && ['permission','question'].includes(proof.pending?.kind)
-              && REQUEST_ID.test(proof.pending.id || '')) row.pending=proof.pending;
-          row.native_message_id=receipt;row.native_submission=proof.nativeSubmission;row.submitted=Date.now();
-          row.error=failed?limit(proof.error||'native_turn_failed',2000):'';
-          row.note=stopped?'native_turn_interruption_confirmed':'native_codex_submit_exact_turn_reconciled';
-          const attention = row.state === 'WAITING' && waitingEventEvidence(row, proof);
-          rememberWaitingEvent(row, attention && [attention.turnId, attention.id]);
-          save(row);
-        }
+        row.state='CANCELLED'; row.cancelled=Date.now(); row.note=note; save(row);
+      } else if (disposition === 'queued' && !cancelOperationId) {
+        row.state='ACKNOWLEDGED'; row.native_queued=true; row.native_queue_id=queueId;
+        row.native_message_id=messageId; row.submitted=Date.now(); row.error=''; row.note='native_queue_acknowledged'; save(row);
+      } else if (disposition === 'interrupted' && !cancelOperationId) {
+        row.native_message_id=messageId; row.native_submission=submission; row.submitted=Date.now();
+        saveNativeInterruption(row, proof);
+      } else if (['cancelled', 'interrupted', 'completed', 'failed'].includes(disposition) || disposition === 'active' && !cancelOperationId) {
+        const stopped = disposition === 'cancelled' || disposition === 'interrupted';
+        const completed = disposition === 'completed', failed = disposition === 'failed';
+        if (cancelOperationId) recordUnknownSettlement(row, cancelOperationId,
+          disposition === 'interrupted' ? 'native_turn_interruption_confirmed' : 'native_turn_terminal', proof);
+        row.state=stopped?'CANCELLED':completed?'COMPLETED':failed?'FAILED':proof.waiting?'WAITING':'RUNNING';
+        if (stopped) { row.cancelled=Date.now(); row.pending=null; }
+        if (completed) { row.completed=Date.now(); row.output=limit(proof.text,16000); }
+        if ((stopped || completed || failed) && proof.adapterResultId) row.native_result_id=proof.adapterResultId;
+        if (row.state === 'WAITING' && ['permission','question'].includes(proof.pending?.kind)
+            && REQUEST_ID.test(proof.pending.id || '')) row.pending=proof.pending;
+        row.native_message_id=messageId; row.native_submission=submission;
+        if (disposition !== 'interrupted') row.submitted=Date.now();
+        row.error=failed?limit(proof.error||'native_turn_failed',2000):'';
+        row.note=stopped?'native_turn_interruption_confirmed':note;
+        const attention = row.state === 'WAITING' && waitingEventEvidence(row, proof);
+        rememberWaitingEvent(row, attention && [attention.turnId, attention.id]);
+        save(row);
       }
       return publicTask(row);
     }
@@ -925,20 +849,22 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, canc
       }
       return publicTask(row);
     }
-    if (row.state === 'UNKNOWN' && openCodeCreationWithoutSubmit(row) && typeof readExisting === 'function') {
+    const unsubmittedNote = emptyCreationNote(row);
+    if (row.state === 'UNKNOWN' && !eventRead && unsubmittedNote && typeof readExisting === 'function') {
       let proof;
       try { proof = await readExisting(row); } catch { return publicTask(row); }
       if (proof?.available && proof.notSubmitted && !proof.busy && !proof.waiting && !proof.pending
           && !proof.lastUserMessageId && !proof.queueId && !proof.exactActive && taskSessionAvailable(row)) {
         if (cancelOperationId) recordUnknownSettlement(row, cancelOperationId, 'native_submit_never_dispatched', proof);
-        row.state='CANCELLED';row.cancelled=Date.now();row.note='native_opencode_submit_never_dispatched';save(row);
+        row.state='CANCELLED';row.cancelled=Date.now();row.note=unsubmittedNote;save(row);
       }
       return publicTask(row);
     }
     const cancelling = unconfirmedCancel(row);
     const approving = unconfirmedApproval(row);
-    const submitting = row.state === 'UNKNOWN' && (openCodeSubmitUnconfirmed(row) || desktopSubmitUnconfirmed(row));
-    if (row.state === 'UNKNOWN' && !cancelOperationId && !cancelling && !approving && !submitting && !isolatedCodexInterruption(row))
+    const fencedSubmission = !terminalOnly && !eventRead && canReconcileFencedSubmission(row);
+    const submitting = fencedSubmission || row.state === 'UNKNOWN' && desktopSubmitUnconfirmed(row);
+    if (row.state === 'UNKNOWN' && !cancelOperationId && !cancelling && !approving && !submitting && !isolatedNativeInterruption(row))
       return publicTask(row);
     if(!row.thread_id)return publicTask({...row,state:'UNKNOWN',note:'native_session_not_confirmed'});
     {
@@ -950,6 +876,17 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, canc
       const confirmedCompletion = status?.confirmedCompletion === true && !status.error
         && (status.exactCompletion === true || status.currentTurn === true && !!String(status.text || '').trim());
       const expectedMessage = row.native_message_id || (submitting ? row.dispatch_boundary.message_id : '');
+      if (fencedSubmission && !status?.adapterSubmissionAccepted) return publicTask(row);
+      if (row.state !== 'UNKNOWN' && status?.adapterDetached && status.lastUserMessageId === expectedMessage) {
+        row.state = 'UNKNOWN';
+        if (status.note === 'native_session_missing') {
+          row.note = 'native_session_no_longer_exists';
+          row.error = 'native_session_missing';
+          row.pending = null;
+        } else row.note = limit(status.note || 'native_status_unavailable', 300);
+        save(row);
+        return publicTask(row);
+      }
       const exact = status?.available === true && !!expectedMessage && status.lastUserMessageId === expectedMessage;
       const expectedTurn = row.native_turn_id ?? row.native_submission?.turnId ?? (row.note === 'native_cancel_requested_unconfirmed' ? row.cancel_native_turn_id
         : row.note === 'native_approval_submit_unconfirmed' ? row.approval_native_turn_id : undefined);
@@ -958,25 +895,22 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, canc
         && (!expectedGeneration || expectedGeneration === status.nativeGenerationId);
       const desktopExact = desktop && turnMatches && row.native_request_id === row.task_id
         && (typeof status.nativeTurnId === 'string' && !!status.nativeTurnId || Number.isSafeInteger(status.nativeTurnId))
-        && (row.app !== 'cursor' || !!status.nativeGenerationId);
+        && (!agentDefinitions[row.app]?.task?.generationBound || !!status.nativeGenerationId);
       const desktopTerminal = desktopExact && status.busy === false && !status.waiting && !status.pending
         && (confirmedCompletion || status.confirmedFailure || status.confirmedCancellation);
       const confirmedCancellation = desktop
         ? desktopTerminal && status.confirmedCancellation
         : exact && status.confirmedCancellation === true && (
-          row.app === 'opencode' && cancelling
-          || row.app === 'codex' && cancelling && status.nativeTurnId === row.cancel_native_turn_id
-          || cancelOperationId && hasConfirmedCodexBackendInterruption(row, status)
-          || hasConfirmedCodexReject(row, status));
+          status.adapterCancellationConfirmed === true && cancelling
+          || cancelOperationId && ledger?.confirmInterruption?.(row, status)
+          || ledger?.confirmReject?.(row, status));
       if (!confirmedCancellation && exact && status.busy === false && !status.waiting && !status.pending
-          && hasConfirmedCodexBackendInterruption(row, status)) {
-        saveCodexInterruption(row, status);
+          && ledger?.confirmInterruption?.(row, status)) {
+        saveNativeInterruption(row, status);
         return publicTask(row);
       }
       const candidate=status?.pending;
-      const promotedMessage = row.native_queued && status?.nativeSubmission?.threadId === row.thread_id
-        && status.nativeSubmission.turnId === status.nativeTurnId
-        ? `${row.thread_id}:user-message:${status.nativeSubmission.messageId}` : '';
+      const promotedMessage = status?.promotedReceipt || ledger?.promotedReceipt?.(row, status);
       const terminal = (turnMatches || promotedMessage && status.lastUserMessageId === promotedMessage
         && (expectedTurn === undefined || status.nativeTurnId === expectedTurn))
         && status.busy === false && !status.waiting && !candidate
@@ -985,25 +919,28 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, canc
         if (!terminal) return publicTask(row);
         recordUnknownSettlement(row, cancelOperationId, 'native_turn_terminal', status);
       }
-      const currentExact = (desktop ? desktopExact : turnMatches) && status.currentTurn === true;
+      const currentExact = (desktop ? desktopExact : turnMatches || !!promotedMessage)
+        && status.currentTurn === true;
       const answered = approvalAttempted(row, candidate?.id);
-      const newPending = currentExact && !!status.waiting && !answered && matchesWaitingRequest(status, expectedMessage, row.thread_id);
+      const newPending = currentExact && !!status.waiting && !answered && matchesWaitingRequest(status, promotedMessage || expectedMessage);
       const waitingSignal = !desktop && currentExact && status.waiting && !answered && waitingEventEvidence(row, status);
       const binding = candidate?.native;
       const approval = waitingSignal?.turnId != null && waitingSignal.turnId === status.nativeTurnId
         && (newPending || !binding || !binding.messageId && binding.turnId === status.nativeTurnId
           && (!binding.generationId || binding.generationId === status.nativeGenerationId)) ? waitingSignal : null;
       const exactActive = currentExact && status.exactActive === true && status.busy === true && !status.waiting && !candidate;
-      const recoveredApproval = approving && (exactActive || newPending);
+      const adapterDecision = approving && exact && status.adapterApprovalReceipt;
+      const recoveredApproval = approving && (exactActive || newPending || adapterDecision);
       const activeSubmission = submitting && exact && (desktop ? desktopExact : true)
         && status.currentTurn === true && status.busy === true;
       const unboundWaiting = status?.waiting && (candidate || row.pending || status.approvalEvidence) && !newPending && !approval;
-      if (exact && !turnMatches || unboundWaiting || answered && status?.waiting) return publicTask(row);
-      if (row.state === 'UNKNOWN') {
-        if (!terminal && !recoveredApproval && !activeSubmission && !(approving && row.app === 'opencode' && exact
-            && (status.rejectedQuestion || status.rejectedPermission))) {
-          if (isOpenCodeTaskCancellation(row) && status?.dispatchOccupancy) {
-            const isolation = dispatchIsolation(row, status.dispatchOccupancy, 'native_opencode_cancel_state');
+      if (row.native_queued && !promotedMessage || exact && !turnMatches && !promotedMessage
+          || unboundWaiting || answered && status?.waiting) return publicTask(row);
+      if (row.state === 'UNKNOWN' || fencedSubmission) {
+        if (!terminal && !recoveredApproval && !activeSubmission && !(approving && exact && status.adapterRejection)) {
+          if (cancelling && status?.dispatchOccupancy) {
+            const isolation = dispatchIsolation(row, status.dispatchOccupancy,
+              agentDefinitions[row.app]?.task?.cancellationIsolationBasis || 'native_cancel_state');
             if (isolation !== row.dispatch_isolation) {
               row.dispatch_isolation = isolation;
               save(row);
@@ -1013,35 +950,42 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, canc
         }
         if (submitting) {
           row.native_message_id=expectedMessage;
+          if (fencedSubmission && status.nativeTurnId != null) row.native_turn_id=status.nativeTurnId;
           row.submitted=Date.now();
         }
       }
       const desktopWaiting = desktop && newPending;
       const desktopActive = desktop && exactActive;
       const resumed = row.state === 'WAITING' && exactActive;
-      const captureWaiting = newPending || approval && (eventRead || row.app === 'codex' && row.window_id === 'backend' && candidate);
+      const captureWaiting = newPending || approval && (eventRead || ledger?.capturePending?.(row) && candidate);
       if (desktop ? !desktopTerminal && !desktopWaiting && !desktopActive
-        : (terminalOnly || eventRead) && !terminal && !activeSubmission && !recoveredApproval && !resumed && !captureWaiting)
+        : (terminalOnly || eventRead) && !terminal && !promotedMessage && !activeSubmission && !recoveredApproval && !resumed && !captureWaiting)
         return desktop && !terminalOnly && !eventRead
           ? publicTask({ ...row, fresh:false, note:status?.note || row.note }) : undefined;
       if (status?.available !== true && status?.note !== 'native_session_missing')
         return publicTask({ ...row, state:row.native_queued?'ACKNOWLEDGED':row.state, fresh:false, note:status?.note || 'native_status_unavailable' });
+      if (promotedMessage) {
+        row.native_message_id = promotedMessage;
+        if (status.nativeTurnId != null) row.native_turn_id = status.nativeTurnId;
+        if (status.nativeGenerationId) row.native_generation_id = status.nativeGenerationId;
+        row.native_queued = false;
+      }
       if(status?.nativeSubmission){
-        if (row.native_queued && status.nativeSubmission.threadId === row.thread_id)
-          row.native_message_id=`${row.thread_id}:user-message:${status.nativeSubmission.messageId}`;
+        if (promotedMessage) row.native_message_id=promotedMessage;
         // Later progress checks use the same receipt that was verified against this native turn.
         if (row.native_queued && row.native_message_id) status.nativeSubmission.receipt = row.native_message_id;
         row.native_submission=status.nativeSubmission;row.native_queued=false;
       }
       if(status?.nativeQueued===false)row.native_queued=false;
-      reconcileCodexCommandApproval(row,status?.commandApproval);
+      if (terminal && status.adapterResultId) row.native_result_id=status.adapterResultId;
+      ledger?.reconcileApproval?.(row,status?.commandApproval);
       const pending=candidate&&typeof candidate==='object'&&!Array.isArray(candidate)
         &&['permission','question'].includes(candidate.kind)&&REQUEST_ID.test(String(candidate.id||''))?candidate:null;
       const unchangedDesktopState = desktop && row.native_turn_id !== undefined && (desktopActive && row.state === 'RUNNING'
         || desktopWaiting && row.state === 'WAITING' && JSON.stringify(row.pending) === JSON.stringify(candidate));
       const ownsTurn = !!row.native_message_id && (status?.lastUserMessageId === row.native_message_id
         || row.native_submission?.turnId && status?.nativeTurnId === row.native_submission.turnId);
-      const approvalBlocker = row.app === 'codex' && status?.currentTurn === true
+      const approvalBlocker = status?.currentTurn === true
         && row.native_message_id && status.lastUserMessageId === row.native_message_id
         && !pending ? status.approvalBlocker : undefined;
       if (desktopExact) {
@@ -1050,16 +994,16 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, canc
       }
       row.note=limit(status?.note,300);
       if (recoveredApproval) row.error='';
+      if (adapterDecision) row.approval_response = { request_id: adapterDecision.requestId, decision: adapterDecision.decision,
+        state: 'CONFIRMED', evidence: { turnId: status.nativeTurnId, toolUseId: adapterDecision.toolUseId,
+          nativeResultId: adapterDecision.nativeResultId, outcome: 'answered' } };
       row.pending=!ownsTurn || answered ? null : pending;
       row.native_last_user_message_id=limit(status?.lastUserMessageId,200);
       // Only the adapter's exact current turn may publish ordinary assistant text.
       // Final output remains reserved for confirmed completion.
       if(status?.currentTurn===true && row.native_message_id && status.lastUserMessageId===row.native_message_id
           && typeof status.text==='string' && status.text.trim()) row.progress=limit(status.text,16000);
-      if(row.app==='opencode' && status?.note==='native_session_missing'){
-        row.state='UNKNOWN';row.note='native_session_no_longer_exists';row.error='native_session_missing';row.pending=null;
-      }
-      else if(terminal && status.confirmedFailure && !confirmedCancellation){
+      if(terminal && status.confirmedFailure && !confirmedCancellation){
         row.state='FAILED';row.error=limit(status.error||'native_turn_failed',2000);row.pending=null;
       }
       else if(ownsTurn && status?.currentTurn === true && status.waiting){
@@ -1075,11 +1019,13 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, canc
       else if(terminal && confirmedCompletion) {
         row.state='COMPLETED';row.output=limit(status.text,16000);
         row.error='';row.completed=Date.now();
-      } else if(status?.currentTurn===true && reconcileOpenCodeQuestionRejection(row,status.rejectedQuestion)) {
-        // The native question was dismissed; absence of a final answer is not completion.
-      } else if(status?.currentTurn===true && status.busy===false && !status.pending
-          && reconcileOpenCodePermissionRejection(row,status.rejectedPermission)) {
-        // Exact native rejection plus our persisted ACK proves this turn stopped.
+      } else if (exact && status.adapterRejection) {
+        const proof = status.adapterRejection;
+        row.state = proof.confirmed ? 'CANCELLED' : 'UNKNOWN';
+        row.note = proof.reason;
+        row.error = proof.error;
+        row.pending = null;
+        if (proof.confirmed) row.completed = proof.completedAt;
       } else if (row.submitted) row.state='ACKNOWLEDGED';
       const firstApproval = rememberWaitingEvent(row, desktopWaiting ? [status.nativeTurnId, candidate.kind, candidate.id]
         : approval ? [approval.turnId, approval.id]
@@ -1113,28 +1059,19 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
           && !row.native_message_id && !row.native_last_user_message_id
           && (row.native_turn_id == null || row.native_turn_id === '') && !row.native_submission
           && !row.native_queue_id && !row.native_queued && !row.pending && !row.submitted
-          && row.codex_submit?.phase !== 'committing' && !storedTaskProjectChanged(row))
+          && !nativeTaskLedger(row.app)?.durableCommit?.(row) && !storedTaskProjectChanged(row))
         return settleUnsubmittedUnknown(row, operationId, isolation.basis, {});
       return refreshTaskRow(row, current => readTaskNativeProgress(device, current, {
-        reconcileSubmission: canReconcileCodexSubmission(current), terminalOnly: true,
+        reconcileSubmission: canReconcileNativeSubmission(current), terminalOnly: true,
       }), { cancelOperationId: operationId });
     }
-    if(!row.thread_id||!row.window_id)throw Error('native_session_not_confirmed');
-    const acpCancel=row.app==='devin' && /^acp\d+$/.test(row.native_message_id);
-    const exactCancel=acpCancel || row.app==='codex' || row.app==='cursor';
+    if (!hasTaskAddress(row.app, row.window_id, row.thread_id)) throw Error('native_session_not_confirmed');
+    const definition = agentDefinitions[row.app]?.task;
+    const generationBound = definition?.generationBound;
+    const exactCancel=definition?.cancelBinding === 'turn' || generationBound;
     if(exactCancel && taskProjectChanged(row))throw Error('task_project_changed');
     const cancelRecord=()=>({...publicTask(row),prompt:row.prompt,native_submission:row.native_submission});
     let binding;
-    if(row.app==='opencode'){
-      // A reused native session may have advanced to a different person's turn
-      // after this task was submitted. Never abort another turn.
-      let messages;
-      try { messages=await sessionApi(row,'/message'); } catch { messages=null; }
-      if(!currentOpenCodeTurn(row,messages)){
-        scheduleTaskReconciliation(row);
-        throw Error('cannot_prove_active_native_turn_for_cancel');
-      }
-    }
     {
       // Refuse unsupported/unimplemented adapters before touching task state.
       if(typeof cancelExisting!=='function')throw Error('native_cancel_adapter_unavailable');
@@ -1144,26 +1081,27 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
       if(!preflight?.supported)throw Error(limit(preflight?.reason,200)||'native_cancel_adapter_unavailable');
       if(!row.native_message_id)throw Error('native_receipt_missing');
       binding=preflight.binding;
+      adoptReviewedMessage(row, binding);
       if(exactCancel && (typeof binding?.native!=='string' || !binding.native || !binding.transport
           || !(typeof binding.turnId==='string' && binding.turnId.length>0 || Number.isSafeInteger(binding.turnId))))
         throw Error('native_cancel_binding_missing');
     }
     if(isDesktopTaskApp(row.app) && row.native_turn_id !== undefined && binding?.turnId !== row.native_turn_id)
       throw Error('native_cancel_turn_changed');
-    if(row.app==='cursor') {
+    if(generationBound) {
       if (!binding.generationId) throw Error('native_cancel_binding_missing');
       if (row.native_generation_id && row.native_generation_id !== binding.generationId) throw Error('native_cancel_turn_changed');
       row.cancel_native_generation_id=binding.generationId;
     }
-    if(exactCancel)row.cancel_native_turn_id=binding.turnId;
+    if (exactCancel || taskAddressCapability(row.app, row.window_id, 'retainCancelTurn') && binding?.turnId != null)
+      row.cancel_native_turn_id=binding.turnId;
     row.cancel_operation_id=operationId;
     row.state='UNKNOWN';row.note='native_cancel_requested_unconfirmed';save(row);
     try{
       let ack;
       ack=await cancelExisting(cancelRecord(),{...(binding?{binding}:{})});
       const confirmed=ack?.supported===true&&ack?.state==='ACKNOWLEDGED';
-      if(!confirmed)throw Error(row.app==='opencode'?'native_cancel_receipt_unconfirmed'
-        :(limit(ack?.reason,200)||'native_cancel_receipt_unconfirmed'));
+      if(!confirmed)throw Error(limit(ack?.reason,200)||'native_cancel_receipt_unconfirmed');
       row.cancel_acknowledged = true;
       save(row);
     }catch(e){row.error=limit(e.message,300);save(row);}
@@ -1171,35 +1109,11 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
     return publicTask(row);
   });
 }
-function reconcileOpenCodeQuestionRejection(row, evidence) {
-  if (row.app !== 'opencode' || !evidence || evidence.sessionID !== row.thread_id
-      || evidence.receipt !== row.native_message_id || !evidence.messageID || !evidence.callID
-      || evidence.error !== 'The user dismissed this question' || !Number.isFinite(evidence.completed)) return false;
-  const rejected = row.native_question_rejection;
-  const confirmed = rejected?.acknowledged === true && rejected.requestId
-    && rejected.sessionID === evidence.sessionID && rejected.receipt === evidence.receipt
-    && rejected.messageID === evidence.messageID && rejected.callID === evidence.callID;
-  row.state = confirmed ? 'CANCELLED' : 'UNKNOWN';
-  row.note = confirmed ? 'native_question_rejection_confirmed' : 'native_question_rejected_without_terminal_reply';
-  row.error = 'native_question_rejected'; row.pending = null;
-  if (confirmed) row.completed = evidence.completed;
-  return true;
-}
-
-function reconcileOpenCodePermissionRejection(row, evidence) {
-  if (row.app !== 'opencode' || !evidence || evidence.sessionID !== row.thread_id
-      || evidence.receipt !== row.native_message_id || !evidence.messageID || !evidence.callID
-      || evidence.error !== 'The user rejected permission to use this specific tool call.'
-      || !Number.isFinite(evidence.completed) || evidence.completed <= 0) return false;
-  const rejected = row.native_permission_rejection;
-  const confirmed = rejected?.acknowledged === true && rejected.requestId
-    && rejected.sessionID === evidence.sessionID && rejected.receipt === evidence.receipt
-    && rejected.messageID === evidence.messageID && rejected.callID === evidence.callID;
-  row.state = confirmed ? 'CANCELLED' : 'UNKNOWN';
-  row.note = confirmed ? 'native_permission_rejection_confirmed' : 'native_permission_rejected_without_terminal_reply';
-  row.error = 'native_permission_rejected'; row.pending = null;
-  if (confirmed) row.completed = evidence.completed;
-  return true;
+function adoptReviewedMessage(row, proof) {
+  if (!proof?.previousMessageId) return;
+  if (proof.previousMessageId !== row.native_message_id || !proof.nativeMessageId)
+    throw Error('native_receipt_task_mismatch');
+  row.native_message_id = proof.nativeMessageId;
 }
 
 export async function approveTask(device,id,{kind,request_id,decision,answers=[],operationId,controllerClient}={},prepareExisting) {
@@ -1213,42 +1127,50 @@ export async function approveTask(device,id,{kind,request_id,decision,answers=[]
     if (row.exclusive_approval_client && row.exclusive_approval_client !== controllerClient)
       throw Error('native_approval_owned_by_submitter');
     if (approvalAttempted(row, request_id)) throw Error('native_approval_already_answered');
-    const codexCommand = row.app === 'codex' && kind === 'permission' && row.pending.permission === 'commandExecution';
-    const codexPermission = row.app === 'codex' && kind === 'permission';
     const nativeMethod = row.pending.native?.method;
-    if((row.app==='codex' || row.app==='cursor' || row.app==='devin' && ['permission','question'].includes(kind)) && typeof prepareExisting==='function'){
+    if(typeof prepareExisting!=='function')throw Error('native_approval_adapter_unavailable');
+    {
       if(!['once','reject'].includes(decision))throw Error(kind+'_must_be_once_or_reject');
       if(taskProjectChanged(row))throw Error('task_project_changed');
       const prepared=await prepareExisting({...row},{kind,request_id,decision,answers});
       try{
         if(typeof prepared?.submit!=='function')throw Error('native_approval_adapter_unavailable');
+        adoptReviewedMessage(row, prepared);
+        const rejectionField = prepared.rejection?.kind === kind && decision === 'reject'
+          ? 'native_' + kind + '_rejection' : '';
+        if (rejectionField) {
+          const { kind: _kind, ...proof } = prepared.rejection;
+          if (proof.requestId !== request_id || proof.sessionID !== row.thread_id || proof.receipt !== row.native_message_id)
+            throw Error('native_receipt_task_mismatch');
+          row[rejectionField] = { ...proof, acknowledged: false };
+        }
         // Persist before the first native mutation, including option selection.
         recordApprovalAttempt(row, request_id, decision, operationId);
-        if (codexCommand) {
-          const { id: nativeRequestId, params } = JSON.parse(row.pending.permissionKey);
-          row.approval_native_command = { requestId: nativeRequestId, turnId: params.turnId, itemId: params.itemId };
-        } else {
+        const decisionPlan = prepared.approvalPlan;
+        if (decisionPlan?.command) row.approval_native_command = decisionPlan.command;
+        else {
           delete row.approval_native_command;
           row.state = 'UNKNOWN';
         }
         row.note='native_approval_submit_unconfirmed';
-        if(isDesktopTaskApp(row.app) || row.app==='codex')row.approval_native_turn_id=row.pending.native.turnId;
+        if (decisionPlan?.turnId != null || isDesktopTaskApp(row.app))
+          row.approval_native_turn_id=decisionPlan?.turnId ?? row.pending.native.turnId;
         save(row);
         try{
           const submitted = await prepared.submit();
-          const backendCommandOnce = codexCommand && row.window_id === 'backend' && decision === 'once';
-          if (submitted !== (codexCommand && !backendCommandOnce ? 'UNCONFIRMED' : true))
+          if (submitted !== (decisionPlan?.deferred ? 'UNCONFIRMED' : true))
             throw Error('native_approval_receipt_unconfirmed');
           if (submitted === true) {
+            if (rejectionField) row[rejectionField].acknowledged = true;
             row.pending = null;
             row.state = 'ACKNOWLEDGED'; row.error = ''; row.note = 'native_approval_acknowledged';
             row.approval_response = { request_id, decision, state: 'CONFIRMED',
               evidence: { method: nativeMethod, turnId: row.approval_native_turn_id, outcome: 'answered',
-                ...(backendCommandOnce ? { requestId: row.approval_native_command.requestId,
-                  itemId: row.approval_native_command.itemId } : {}) } };
+                ...prepared.receipt?.(),
+                ...decisionPlan?.receipt } };
           }
         } catch (error) {
-          if (codexPermission) row.approval_response.error = limit(error.message, 300);
+          if (decisionPlan?.retainError) row.approval_response.error = limit(error.message, 300);
           else row.error = limit(error.message, 300);
         }
         save(row);
@@ -1256,56 +1178,6 @@ export async function approveTask(device,id,{kind,request_id,decision,answers=[]
         return publicTask(row);
       }finally{prepared?.release?.();}
     }
-    if(row.app!=='opencode')throw Error('native_approval_adapter_unavailable');
-    let messages;
-    {
-      // A reused session may have advanced past this task's user turn. Never
-      // answer a request that belongs to somebody else's turn.
-      try{messages=await sessionApi(row,'/message');}catch{throw Error('native_turn_unavailable');}
-      if(!currentOpenCodeTurn(row,messages))
-        throw Error('native_turn_changed');
-    }
-    if(kind==='permission'&&!['once','reject'].includes(decision))throw Error('permission_must_be_once_or_reject');
-    if(kind==='question'&&!['once','reject'].includes(decision))throw Error('question_must_be_once_or_reject');
-    const all=await api('/'+kind+qs(row.project));
-    const request=Array.isArray(all)?all.find(item=>item && item.id===request_id && ownsRequest(item,row)):null;
-    if(!request || isAbortedOpenCodeRequest(request,messages,row.thread_id))throw Error('native_request_expired');
-    let reply;
-    if(kind==='permission'){
-      validatePermission(row,request,row.pending);
-      reply={reply:decision};
-    }
-    else {
-      const shape=validateQuestion(row,request,row.pending);
-      if(decision==='once')reply={answers:validateOpenCodeAnswers(answers,shape)};
-    }
-    if(kind==='question' && decision==='reject') {
-      const tool=request.tool;
-      row.native_question_rejection={requestId:request_id,sessionID:row.thread_id,receipt:row.native_message_id,
-        messageID:typeof tool?.messageID==='string'?limit(tool.messageID,300):'',
-        callID:typeof tool?.callID==='string'?limit(tool.callID,300):'',acknowledged:false};
-    }
-    if(kind==='permission' && decision==='reject') {
-      const tool=request.tool;
-      row.native_permission_rejection={requestId:request_id,sessionID:row.thread_id,receipt:row.native_message_id,
-        messageID:typeof tool?.messageID==='string'?limit(tool.messageID,300):'',
-        callID:typeof tool?.callID==='string'?limit(tool.callID,300):'',acknowledged:false};
-    }
-    if(typeof prepareExisting!=='function')throw Error('native_approval_adapter_unavailable');
-    const prepared=await prepareExisting({...row},{kind,request_id,decision,answers:reply?.answers,native_request:request});
-    recordApprovalAttempt(row, request_id, decision, operationId);
-    row.state='UNKNOWN';row.note='native_approval_submit_unconfirmed';save(row);
-    try{
-      const ack=await prepared.submit();
-      if(ack!==true)throw Error('native_approval_receipt_unconfirmed');
-      if(kind==='question' && decision==='reject') row.native_question_rejection.acknowledged=true;
-      if(kind==='permission' && decision==='reject') row.native_permission_rejection.acknowledged=true;
-      row.approval_response={ request_id, decision, state:'CONFIRMED', evidence:{ outcome:'answered' } };
-      row.state='ACKNOWLEDGED';row.pending=null;row.note='native_approval_acknowledged';row.error='';save(row);
-    }catch(e){row.error=limit(e.message,300);save(row);}
-    finally{prepared.release?.();}
-    scheduleTaskReconciliation(row);
-    return publicTask(row);
   });
 }
 export function retryTask(device,id, { compact, operation } = {}) {

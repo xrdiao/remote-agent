@@ -1,4 +1,5 @@
 import { readConfig } from '../../lib/auth.mjs';
+import { taskSessionKey } from '../agents/definitions.mjs';
 
 const activity = new Map();
 const waiters = new Map();
@@ -65,7 +66,7 @@ export function dispatchCapacity(app, { details = false } = {}) {
         continue;
       }
       holderCount++;
-      const key = row.threadId ? JSON.stringify(row.threadId) : JSON.stringify([source, row.id]);
+      const key = taskSessionKey(app, row) || JSON.stringify(['activity', source, row.id]);
       if (!active.has(key)) active.set(key, []);
       active.get(key).push({ source, ...row });
     }
@@ -78,13 +79,14 @@ export function dispatchCapacity(app, { details = false } = {}) {
       complete: !unknownInUse && sources.every(source => !source.invalidCount), unknownInUse } : {}) };
 }
 
-export function otherDispatchHolder({ app, threadId }) {
+export function otherDispatchHolder(binding) {
+  const { app } = binding, key = taskSessionKey(app, binding);
   return [...activity].some(([source, { read }]) => source !== 'mcp' && source !== 'fusion'
-    && read(app).some(row => row.app === app && row.threadId === threadId));
+    && read(app).some(row => row.app === app && taskSessionKey(app, row) === key));
 }
 
 export function reconcileDispatchClaims(hint) {
-  const key = hint ? JSON.stringify([hint.app, hint.threadId, hint.project]) : '';
+  const key = hint ? JSON.stringify([hint.app, hint.threadId, hint.windowId, hint.project]) : '';
   let pending = reconciliations.get(key);
   if (!pending) {
     pending = Promise.allSettled([...activity.values()].filter(source => source.reconcile)
@@ -102,6 +104,6 @@ export async function reconcileDispatchCapacity(hint) {
   return dispatchCapacity(hint.app);
 }
 
-export function signalDispatchTerminal(app, threadId) {
-  if (threadId) reconcileDispatchClaims({ app, threadId }).catch(() => {});
+export function signalDispatchTerminal(app, threadId, windowId) {
+  if (threadId) reconcileDispatchClaims({ app, threadId, windowId }).catch(() => {});
 }

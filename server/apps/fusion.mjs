@@ -1,11 +1,8 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { fusionState, findFusionRun } from '../fusion/state.mjs';
 import { rememberSelection } from '../../lib/auth.mjs';
 
-export const capabilities = {
-  model: false, effort: false, fast: false, queue: false, steer: false, queueEdit: false,
-  questions: false, approvals: false, attachments: false, fileReferences: false,
-  editor: false, terminal: false, settings: false, usage: true, fork: false, extraActions: false,
-};
+export const capabilities = agentDefinitions.fusion.ui.capabilities;
 
 export const adapter = {
   async attach(req) {

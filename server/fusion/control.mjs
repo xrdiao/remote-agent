@@ -7,7 +7,7 @@ import { workspaces } from '../../lib/files.mjs';
 import { commitFusion, fusionProject, fusionEffect, newFusionAttempt, fusionAttemptWorkIds, NATIVE_UNSETTLED } from './state.mjs';
 import { FUSION_TIERS, validateExecution, validateCost, modelQuery, fusionModelView } from './cost.mjs';
 import { remotePeerProject, peerFusionProjects, verifyRemotePeerProject } from './remote-peer.mjs';
-import { nativeAgentProviders } from './providers.mjs';
+import { fusionProviders } from '../agents/registry.mjs';
 import { indexFusionRun } from './run-index.mjs';
 import { RA_WORK_GUIDANCE, FUSION_ACTIONS, ACTION_FIELDS, FusionControlError, WORKSPACE_VIEWS, EVIDENCE_FIELDS, scopeList, validateFusionAction, validateFusionSnapshot } from './contract.mjs';
 export { FUSION_ACTIONS, FUSION_TOOLS } from './contract.mjs';
@@ -146,7 +146,7 @@ function taskMemory(task) {
     attemptId: review?.attemptId || task.attemptIds.at(-1),
     read: { action: 'read_task', taskId: task.id } };
 }
-export function fusionWorkspaceView(controller, query = {}) {
+export function fusionWorkspaceView(controller, query = {}, providers = fusionProviders) {
   if (query.view === 'dispatch') return {
     project: controller.project, peerWorkspaces: peerFusionProjects(), tier: FUSION_TIERS[controller.tier], budget: controller.budget,
     works: controller.works.filter(work => !['completed', 'stopped'].includes(work.status))
@@ -198,7 +198,7 @@ export function fusionWorkspaceView(controller, query = {}) {
   const sources = selectedWork && currentPlan(selectedWork)?.confirmed ? workSources(controller, selectedWork.id) : null;
   const result = { ...common, peerWorkspaces: peerFusionProjects(), main: { app, model, effort, bindingId },
     project: controller.project, tier: controller.tier, budget: controller.budget, scheduling: FUSION_SCHEDULING,
-    apps: nativeAgentProviders().map(({ app, name, controller, worker }) => ({ app, name, controller, worker })),
+    apps: providers.list().map(({ app, name, controller, worker }) => ({ app, name, controller, worker })),
     protocol: query.view !== 'protocol' ? { required: ACTION_FIELDS, read: workspaceRead('protocol'),
       views: `默认agents是子代理索引；工作详情用顶层workId，input只填section及分页；其他view=${WORKSPACE_VIEWS.join('/')}，worker需id。复制read，原文沿nextOffset继续。` } : { required: ACTION_FIELDS, evidence: EVIDENCE_FIELDS,
       read_workspace: '工作详情用顶层workId，不填input.view/id；input只承载section/offset/length。其他读取复制返回read。',
@@ -382,7 +382,7 @@ function workerResource(controller, worker) {
   const project = binding?.project || controller.works.find(row => row.id === controller.tasks.find(row => row.id === assignment?.taskId)?.workId)?.project;
   return { assignment, project };
 }
-function assign(controller, work, task, execution, cost, selection) {
+function assign(controller, work, task, execution, cost, selection, providers) {
   authorizeFusionTask(work, task);
   if (typeof execution?.input !== 'string') throw new Error('execution.input 需要字符串；没有补充时填空字符串');
   if (remotePeerProject(work.project)) {
@@ -393,7 +393,7 @@ function assign(controller, work, task, execution, cost, selection) {
     if (!cost || typeof cost.reason !== 'string' || !cost.reason.trim() || !Array.isArray(cost.sources))
       throw new Error('远端执行需要显式成本依据及来源列表；未知成本须如实说明');
   } else {
-    validateExecution(controller, execution); validateCost(controller, cost, execution);
+    validateExecution(controller, execution, providers); validateCost(controller, cost, execution);
   }
   let agent = controller.agents.find(row => row.id === (task.workerId || selection?.workerId));
   if (selection?.workerId !== null && selection && !agent) throw new Error('选择的 Worker 不存在');
@@ -466,13 +466,13 @@ export function readFusionSnapshot(controller, action, native) {
   return fusionModelView(controller, action.app, query);
 }
 
-export function applyFusionControl(controller, action, native, { catalog } = {}) {
+export function applyFusionControl(controller, action, native, { catalog, providers = fusionProviders } = {}) {
   const key = fusionActor(controller, native);
   if (!action || !FUSION_ACTIONS.includes(action.action)) validateFusionAction(action);
   const previous = controller.commands.find(row => row.key === key);
   if (previous) return previous.result;
   const query = validateFusionAction(action);
-  if (action.action === 'read_workspace') return fusionWorkspaceView(controller, query);
+  if (action.action === 'read_workspace') return fusionWorkspaceView(controller, query, providers);
   if (action.action === 'read_task') return readFusionTask(controller, action);
   if (action.action === 'list_projects') return workspaces().map(row => fusionProject(row.root, row.host || '')).filter(Boolean);
   if (action.action === 'list_models') return fusionModelView(controller, action.app, modelQuery(action.input), catalog);
@@ -543,7 +543,7 @@ export function applyFusionControl(controller, action, native, { catalog } = {})
         });
       }
       next.tasks.push(...tasks); checkDependencies(next, work);
-      result = { tasks: tasks.map((task, index) => assign(next, work, task, specs[index].execution, specs[index].cost, workers[index])) };
+      result = { tasks: tasks.map((task, index) => assign(next, work, task, specs[index].execution, specs[index].cost, workers[index], providers)) };
     } else if (action.action === 'continue_task') {
       const task = findTask(next, action.taskId), work = findWork(next, task.workId);
       if (next.attempts.some(row => row.taskId === task.id && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued'))) throw new Error('原生执行未结束或结果未知，不能重新提交');
@@ -552,7 +552,7 @@ export function applyFusionControl(controller, action, native, { catalog } = {})
       text(action.input, 'input');
       if (task.executor === 'main') throw new Error('主控直接在原生会话补做，不续派历史主控Task');
       if (action.title !== undefined) next.agents.find(row => row.id === task.workerId).label = workerLabel(action.title);
-      result = assign(next, work, task, { ...action.execution, input: action.input }, action.cost);
+      result = assign(next, work, task, { ...action.execution, input: action.input }, action.cost, undefined, providers);
     } else if (action.action === 'review') {
       const task = findTask(next, action.taskId), attempt = next.attempts.find(row => row.id === action.attemptId && row.taskId === task.id);
       if (!attempt?.endedAt || attempt.status !== 'awaiting_review') throw new Error('该原生执行尚无可验收结果');

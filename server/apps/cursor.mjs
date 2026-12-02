@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { randomUUID } from 'node:crypto';
 import { stopWindowThread, windowQueue } from './capabilities/window-actions.mjs';
 import { cdpRead, pollUntil } from '../cdp.mjs';
@@ -48,13 +49,7 @@ const projectPanelHidden = `(() => {
 })()`;
 
 // Implementation support; runtime availability comes from the selected view and native menus.
-export const capabilities = {
-  model: true, effort: true, fast: true,
-  queue: true, steer: true, queueEdit: true,
-  questions: true, approvals: true, attachments: true, fileReferences: false,
-  editor: true, terminal: true, settings: true, usage: true,
-  fork: false, extraActions: true,
-};
+export const capabilities = agentDefinitions.cursor.ui.capabilities;
 
 export const navigation = {
   threadCarrier(req) {
@@ -287,13 +282,16 @@ export const adapter = {
 
   async submitPrompt(now, busy, when, queued, mentions, _receipt, files, text, target) {
     const { cdp, thread } = target;
+    const task = this.cursorTaskSend;
+    const { requestId = randomUUID(), steerGenerationId, settings } = task || {};
+    const payload = { text, requestId, when: when || '', requireActive: true, steerGenerationId, settings };
     return this.submitPromptKey('', queued, async () => {
       const result = await cdp.evaluate(helpersCall(
-        `nativeSessionAction('cursor', ${JSON.stringify(thread)}, 'send', ${JSON.stringify({ text, requestId: randomUUID(), when: when || '', requireActive: true })})`,
+        `nativeSessionAction('cursor', ${JSON.stringify(thread)}, 'send', ${JSON.stringify(payload)})`,
       ));
       if (result?.dispatchRejected) throw Object.assign(Error(result.dispatchRejected), { outcomeUnknown:false });
       return result;
-    }, { cdp, text, thread });
+    }, { cdp, text, thread }, { requireUniqueEvidence: !!task });
   },
 
   async fileAgentMarks(f, text, changes, diff) {

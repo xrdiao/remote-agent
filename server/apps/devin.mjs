@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { answerComposerQuestion, stopWindowThread, windowQueue } from './capabilities/window-actions.mjs';
 import { changeDesktopFiles, desktopUsageContext, showDesktopSettings, terminalProjectFromRoots } from './capabilities/desktop-editor.mjs';
 import { fusionModelMenu } from './capabilities/fusion-model-menu.mjs';
@@ -23,13 +24,7 @@ const devinThreadReady = `async id => {
 }`;
 
 // Support belongs to Devin's adapter; selected-model and surface availability stay native.
-export const capabilities = {
-  model: true, effort: true, fast: true,
-  queue: true, steer: true, queueEdit: true,
-  questions: true, approvals: true, attachments: true, fileReferences: true,
-  editor: true, terminal: true, settings: true, usage: true,
-  fork: false, extraActions: true,
-};
+export const capabilities = agentDefinitions.devin.ui.capabilities;
 
 export const navigation = {
   canReuseWindow(req) {
@@ -334,7 +329,8 @@ export const adapter = {
       readEvidence: (cdp, target, timeout) => cdp.evaluate(helpersCall(
         `nativeSessionInfo('devin', ${JSON.stringify(target.thread)}, 'receipt')`,
       ), { timeout }),
-      allowRepeatedQueueText: true,
+      allowRepeatedQueueText: !this.devinTaskSend,
+      requireUniqueEvidence: !!this.devinTaskSend,
     });
   },
 

@@ -1,5 +1,6 @@
 import { dispatchCapacity, dispatchQueueChanged, nextDispatchWaiter, onDispatchQueueChanged,
   reconcileDispatchCapacity, reconcileDispatchClaims, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
+import { taskSessionKey } from '../../agents/definitions.mjs';
 
 export const limitedDispatch = row => row.automatic_route || row.reason === 'explicit_new' || row.session_policy === 'new';
 export const dispatchInProgress = new Set(['STARTING', 'CREATED', 'SUBMITTING']);
@@ -27,7 +28,7 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       if (row.state === 'UNKNOWN' && !details) return [];
       if (!holdsSeat && !(details && row.state === 'UNKNOWN')) return [];
       return [{ id: row.task_id, taskId: row.task_id, app: row.app, threadId: row.thread_id, owner: row.device,
-        project: row.project, projectScope: row.project_scope, status: row.state, reason: row.note || row.error || row.reason,
+        windowId: row.window_id, project: row.project, projectScope: row.project_scope, status: row.state, reason: row.note || row.error || row.reason,
         updatedAt: row.updated, occupies: holdsSeat }];
     });
   }
@@ -65,9 +66,11 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
     return {};
   }
 
-  async function reconcile({ app, threadId, project } = {}) {
+  async function reconcile({ app, threadId, windowId, project } = {}) {
+    const addressed = threadId && windowId !== undefined ? taskSessionKey(app, { threadId, windowId }) : null;
     return Promise.allSettled(activeRows(app).filter(row => !locked(row)
       && (!threadId || row.thread_id === threadId) && (!project || row.project === project)
+      && (!addressed || taskSessionKey(app, row) === addressed)
       && shouldReconcile(row, threadId)).map(reconcileTask));
   }
 

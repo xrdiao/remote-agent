@@ -14,7 +14,7 @@ function readWindowTranscript(cdp, target, timeout) {
 // Cursor and Devin compare a baseline to the native transcript after writing.
 // Each adapter supplies the evidence source and matching rules it supports.
 export async function submitPromptKey(key, queued, submit, target, {
-  readEvidence = readWindowTranscript, allowRepeatedQueueText = false,
+  readEvidence = readWindowTranscript, allowRepeatedQueueText = false, requireUniqueEvidence = false,
 } = {}) {
   const binding = ConversationRef.capture(this), cdp = binding.cdp, receipt = this.sendNativeReceipt;
   const stillSelected = () => binding.isCurrent(this);
@@ -49,13 +49,17 @@ export async function submitPromptKey(key, queued, submit, target, {
     let after;
     try { after = await read(Math.max(1, deadline - Date.now())); } catch { break; }
     if (!stillSelected() || before.thread && after.thread && after.thread !== before.thread) break;
-    const item = after.human.find(it => !human.has(`${it.i}:${it.sentAt || ''}`)
+    const newUser = it => !human.has(`${it.i}:${it.sentAt || ''}`)
       && (it.images?.length || 0) >= imageCount
-      && (!expected || norm(withoutAttachmentLabels(it.t)) === expected));
-    if (item) { receipt.messageId = item.i; return false; }
-    const pending = after.queued.find(it => norm(it.t) === queueText
+      && (!expected || norm(withoutAttachmentLabels(it.t)) === expected);
+    const item = after.human.find(newUser);
+    if (item && !requireUniqueEvidence) { receipt.messageId = item.i; return false; }
+    const newQueue = it => norm(it.t) === queueText
       && (it.imageCount || 0) >= imageCount
-      && (!queues.has(it.id) || allowRepeatedQueueText && queuedMatches(after.queued) > queuedMatches(before.queued)));
+      && (!queues.has(it.id) || allowRepeatedQueueText && queuedMatches(after.queued) > queuedMatches(before.queued));
+    const pending = after.queued.find(newQueue);
+    if (requireUniqueEvidence && after.human.filter(newUser).length + after.queued.filter(newQueue).length > 1) break;
+    if (item) { receipt.messageId = item.i; return false; }
     if (pending) { receipt.queueId = pending.id; return true; }
     await new Promise(resolve => setTimeout(resolve, 125));
   }

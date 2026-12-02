@@ -23,16 +23,9 @@ export function assertTaskTransition(previous, row) {
   if (!transitions.get(previous.state)?.includes(row.state)) throw Error('invalid_task_state_transition');
 }
 
-export function codexBackendAttempt(row, phase) {
-  const attempt = row.codex_submit;
-  return row.app === 'codex' && row.window_id === 'backend' && !!row.thread_id
-    && attempt?.version === 1 && attempt.phase === phase
-    && attempt.threadId === row.thread_id && attempt.requestId === row.task_id;
-}
-
-export function taskStartFailure(row, error, isWindows) {
+export function taskStartFailure(row, error, isWindows, preflightUncommitted) {
   const phase = row.dispatch_boundary.phase;
-  if (phase === 'submit_preflight' && error.outcomeUnknown === false && codexBackendAttempt(row, 'preflight')) {
+  if (phase === 'submit_preflight' && error.outcomeUnknown === false && preflightUncommitted) {
     return { state: 'FAILED', note: '' };
   }
   const attempted = ['creating', 'submitting'].includes(phase) && error.outcomeUnknown !== false;

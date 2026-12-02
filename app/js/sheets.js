@@ -309,7 +309,7 @@ function winLabel(title) {
 function windowEntries() {
   const saved = currentComputer()?.selections || {};
   const available = new Set(windows.flatMap(w => w.windowIds || [w.id]));
-  const entries = windows.filter(w => ['cursor', 'devin', 'codex', 'opencode'].includes(w.app)).map(w => {
+  const entries = windows.filter(w => ['cursor', 'devin', 'codex', 'opencode', 'claude'].includes(w.app)).map(w => {
     const selected = saved[w.app]?.id;
     return { ...w, id: selected && available.has(selected) ? selected : w.id };
   });
@@ -336,7 +336,7 @@ function showWindows() {
   if (sheetKind === 'windows' && $('sheet')._winSig === sig) return measureLatency(entries.map(w => w.id));
   $('sheet')._winSig = sig;
   const rows = entries.map(w => {
-    const software = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode' }[w.app] || w.app;
+    const software = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode', claude: 'Claude Code' }[w.app] || w.app;
     const plan = appPlans[w.app] ? `<span class="winPlan">${esc(appPlans[w.app])}</span>` : '';
     return `<button class="opt ${w.app === currentApp ? 'cur' : ''}" data-win="${esc(w.id)}"><span class="optLogo" data-logo="${esc(w.app)}"></span><span class="lbl">${esc(software)}${plan}</span><span data-latency="${esc(w.id)}">${latencyMarkup(w.id)}</span></button>`;
   }).join('');
@@ -364,7 +364,7 @@ function paintRail() {
   const railOn = document.body.matches('.split');
   if (rail._sig === sig) { if (railOn) measureLatency(entries.map(w => w.id)); return; }
   rail._sig = sig;
-  const names = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode' };
+  const names = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode', claude: 'Claude Code' };
   const agentRows = entries.map(w => {
     const plan = appPlans[w.app] ? `<span class="tag">${esc(appPlans[w.app])}</span>` : '';
     const label = names[w.app] || w.app;

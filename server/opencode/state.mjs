@@ -117,6 +117,17 @@ export class OpenCodeState {
     } finally { clearTimeout(deadline); }
   }
 
+  async createSession(directory, body, onCreated, signal) {
+    const native = await this.client.request('/session', { directory, method: 'POST', body, signal });
+    native.directory = localFilePath(native.directory);
+    onCreated?.(native);
+    this.sessions.set(native.id, native);
+    this.selections.set(native.id, this.selection(directory));
+    this.changed(native.id);
+    signal?.throwIfAborted();
+    return native;
+  }
+
   close() { this.connected = false; this.controller?.abort(); }
 
   approvalMode(id) { return this.automaticSessions.has(id) ? '自动审批' : '手动审批'; }

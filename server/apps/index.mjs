@@ -1,33 +1,10 @@
-import { EDITORS } from '../config.mjs';
-import { listWindows, codexWindows } from '../windows.mjs';
-import * as cursor from './cursor.mjs';
-import * as devin from './devin.mjs';
-import * as codex from './codex.mjs';
-import * as fusion from './fusion.mjs';
-import * as opencode from './opencode.mjs';
-import { openCode } from '../opencode/state.mjs';
-import { defineAgentAdapter, unsupportedCapability } from './adapter.mjs';
+import { UI_AGENT_REGISTRY, ADAPTERS } from '../agents/registry.mjs';
+import { unsupportedCapability } from './adapter.mjs';
 
-const registry = Object.create(null);
-const add = (metadata, { adapter, methods, capabilities, nativeCapabilities, navigation }) => {
-  const app = metadata.app;
-  if (registry[app]) throw new Error(`Duplicate agent adapter: ${app}`);
-  registry[app] = defineAgentAdapter({ ...metadata, adapter, methods, capabilities, nativeCapabilities, navigation });
-};
-
-const editor = app => EDITORS.find(item => item.app === app);
-add({ ...editor('cursor'), kind: 'window', discover: () => listWindows(null, 'cursor') }, cursor);
-add({ ...editor('devin'), kind: 'window', discover: () => listWindows(null, 'devin') }, devin);
-add({ ...editor('codex'), kind: 'window', discover: reportErrors => codexWindows(editor('codex').url, reportErrors) }, codex);
-add({ app: 'opencode', name: 'OpenCode', kind: 'api', discover: () => openCode.discover() }, opencode);
-add({ app: 'fusion', name: 'Fusion', kind: 'orchestrator' }, fusion);
-
-export const AGENT_REGISTRY = Object.freeze(registry);
-export const ADAPTERS = Object.freeze(Object.assign(Object.create(null),
-  Object.fromEntries(Object.entries(registry).map(([app, entry]) => [app, entry.adapter]))));
+export { UI_AGENT_REGISTRY as AGENT_REGISTRY, ADAPTERS };
 
 function selectedNative(context) {
-  const entry = AGENT_REGISTRY[context.app];
+  const entry = UI_AGENT_REGISTRY[context.app];
   return entry?.native[context.codexBackend ? 'backend' : entry.kind];
 }
 

@@ -1,3 +1,4 @@
+import { isHeadlessAgent } from '../agents/definitions.mjs';
 import { resolveRoute, flag } from '../routes.mjs';
 import { computerId } from '../../lib/auth.mjs';
 import { manageOverviewSession } from '../overview-actions.mjs';
@@ -6,7 +7,8 @@ import { ConversationRef } from '../session/binding.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
 import { helpersCall } from '../page/build.mjs';
 import { openCode } from '../opencode/state.mjs';
-import { readCodexRoutingSettings, rememberRoutingSettings } from './task-routing.mjs';
+import { rememberRoutingSettings } from './task-routing.mjs';
+import { readCodexRoutingSettings } from '../codex/task-settings.mjs';
 
 // Shared by phone Session dispatch and structured clients. Selection, ownership,
 // serialization and window leases remain in Session.handle.
@@ -14,7 +16,7 @@ export function dispatchAgentControl(session, message, route = resolveRoute(sess
   const fusionFree = session.app === 'fusion' && flag(route?.fusionFree, session, message);
   if (fusionFree) {
     if (route.fusion) return route.fusion(session, message);
-  } else if (!session.cdp && session.app !== 'opencode' && !session.codexBackend)
+  } else if (!session.cdp && session.app !== 'opencode' && !isHeadlessAgent(session.app) && !session.codexBackend)
     throw new Error(session.appMessage('尚未连接到 {app} 窗口'));
   if (!route) throw new Error(`未知指令: ${message.t}`);
   if (message.t !== 'pickMenu' || !['model', 'effort'].includes(message.kind) || !session.threadId)

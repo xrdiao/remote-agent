@@ -1,3 +1,4 @@
+import { agentDefinitions } from './agents/definitions.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DATA_DIR, readConfig, resolveAppEntry } from '../lib/auth.mjs';
@@ -6,15 +7,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const PORT = Number(process.env.PORT || 3939);
 export const TUNNEL = process.argv.includes('--tunnel');
 export const HOST = process.env.HOST || (TUNNEL ? '127.0.0.1' : '0.0.0.0');
-export const CDP_URL = (process.env.CDP_URL || `http://127.0.0.1:${process.platform === 'win32' && process.env.CDP_PORT || 9222}`).replace(/\/$/, '');
-export const DEVIN_CDP_URL = (process.env.DEVIN_CDP_URL || `http://127.0.0.1:${process.platform === 'win32' && process.env.DEVIN_CDP_PORT || 9223}`).replace(/\/$/, '');
-export const CODEX_CDP_URL = (process.env.CODEX_CDP_URL || `http://127.0.0.1:${process.platform === 'win32' && process.env.CODEX_CDP_PORT || 9224}`).replace(/\/$/, '');
+export const EDITORS = Object.values(agentDefinitions).filter(entry => entry.ui?.cdp).map(({ id, name, ui: { cdp } }) => ({
+  app: id, name,
+  url: (process.env[cdp.url] || `http://127.0.0.1:${process.platform === 'win32' && process.env[cdp.port] || cdp.defaultPort}`).replace(/\/$/, ''),
+}));
+const editorUrl = app => EDITORS.find(editor => editor.app === app).url;
+export const CDP_URL = editorUrl('cursor');
+export const DEVIN_CDP_URL = editorUrl('devin');
+export const CODEX_CDP_URL = editorUrl('codex');
 export const OPENCODE_URL = (process.env.OPENCODE_URL || 'http://127.0.0.1:4096').replace(/\/$/, '');
-export const EDITORS = [
-  { app: 'cursor', name: 'Cursor', url: CDP_URL },
-  { app: 'devin', name: 'Devin', url: DEVIN_CDP_URL },
-  { app: 'codex', name: 'Codex', url: CODEX_CDP_URL },
-];
 export const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 export const APP_DIR = path.join(__dirname, '..', 'app');
 

@@ -1,0 +1,147 @@
+import { codexTaskLedger } from '../../../codex/task-ledger.mjs';
+import { protectDesktopTaskAdapter, readDesktopSession } from './legacy.mjs';
+import { codexSignals } from '../../../codex/task-signals.mjs';
+import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../task-adapter.mjs';
+
+const protocol = () => import('../../../codex/task-transport.mjs');
+const directory = () => import('../legacy-native-apps.mjs');
+const unknown = code => new TaskAdapterError('outcome_unknown', code);
+const known = value => value == null || value === '' ? undefined : value;
+
+export function createCodexTaskAdapter(definition) {
+  const app = definition.id, settings = definition.task;
+  const bind = (context, input) => taskBinding(definition, context.device, input);
+  const result = (binding, context, payload) => ({ binding, operationId: context.operationId,
+    clientRequestId: context.clientRequestId, idempotencyKey: context.idempotencyKey, observedAt: Date.now(), ...payload });
+  const receipt = (binding, context, value) => {
+    const ids = { nativeRequestId: value.request_id, nativeMessageId: known(value.native_message_id),
+      nativeTurnId: known(value.native_turn_id ?? value.native_submission?.turnId), nativeQueueId: known(value.native_queue_id) };
+    return result(binding, context, { ...ids, queued: !!value.queued, nativeSubmission: value.native_submission,
+      approvalInitialization: value.approval_initialization, reason: value.reason,
+      outcome: value.state === 'ACKNOWLEDGED' ? 'submitted' : 'unknown', proof: evidence('submission', binding, ids) });
+  };
+  const send = async (binding, input, context) => {
+    const auth = context.auth;
+    const transportAuth = { ...auth,
+      beforeBackendSubmit: auth?.beforeNativeCommit || auth?.beforeBackendSubmit,
+      ...(auth?.onLateReceipt ? {
+        onBackendReceipt: value => auth.onLateReceipt(value, 'backend'),
+        onCodexReceipt: value => auth.onLateReceipt(value, 'window'),
+      } : {}),
+    };
+    return receipt(binding, context, await (await protocol()).sendNativeMessage(context.device, input, transportAuth, context.deps));
+  };
+
+  async function observe(binding, input, context) {
+    const native = await protocol();
+    const value = input.task ? await native.readTaskNativeProgress(context.device, input.task, input.options, context.deps)
+      : native.normalizeLegacyProgress(await native.readNativeProgress(context.device, input.args, context.deps));
+    const ids = { nativeMessageId: known(value.lastUserMessageId), nativeTurnId: known(value.nativeTurnId),
+      generationId: known(value.nativeGenerationId) };
+    const pending = value.pending;
+    return result(binding, context, { ...ids,
+      state: value.confirmedCancellation ? 'cancelled' : value.confirmedCompletion ? 'completed' : value.confirmedFailure ? 'failed'
+        : !value.available ? 'unknown' : value.waiting ? 'waiting' : value.busy ? 'running' : 'idle',
+      activeTurn: value.currentTurn || value.exactActive ? ids : undefined, nativeActive: value.exactActive, waiting: value.waiting,
+      pendingRequest: pending && { kind: pending.kind, requestId: pending.id, native: pending },
+      nativeQueue: value.nativeQueued, output: value.text, error: value.error, reason: value.note,
+      nativeSubmission: value.nativeSubmission, reconciledRequestId: value.reconciledRequestId, queueId: value.queueId,
+      notSubmitted: value.notSubmitted, dispatchOccupancy: value.dispatchOccupancy,
+      approvalEvidence: value.approvalEvidence, approvalBlocker: value.approvalBlocker, commandApproval: value.commandApproval,
+      proof: evidence('observation', binding, { ...ids, requestId: pending?.id, resultId: value.resultId,
+        ...value.waitingBinding,
+        reconciledRequestId: value.reconciledRequestId, queueId: value.queueId }),
+    });
+  }
+
+  async function prepare(binding, { task, options }, context) {
+    const prepared = await (await protocol()).prepareNativeTaskApproval(context.device, task, options, context.auth, context.deps);
+    return { ...prepared, binding, requestId: options.request_id, task, approvalPlan: codexTaskLedger.approvalPlan(task, options) };
+  }
+
+  async function decide(action, prepared, context) {
+    const { binding, task, requestId, approvalPlan } = prepared;
+    const native = await prepared.submit();
+    const ids = { requestId, nativeRequestId: task.pending.native?.requestId, nativeMessageId: task.native_message_id,
+      nativeTurnId: approvalPlan.turnId };
+    return result(binding, context, { action, ...ids, outcome: native === true ? (approvalPlan.deferred ? 'acknowledged' : 'confirmed')
+      : native === 'UNCONFIRMED' ? 'acknowledged' : 'unknown', proof: evidence(action, binding, ids) });
+  }
+
+  const control = async (action, input, context) =>
+    (await protocol()).controlNativeSession(context.device, { ...input, action }, context.auth, context.deps);
+
+  return protectDesktopTaskAdapter({
+    contractVersion: TASK_ADAPTER_VERSION,
+    ledger: codexTaskLedger,
+    async probeRuntime(context) {
+      const { readLegacyNativeCatalog, probeLegacyNativeApp } = await directory();
+      const snapshot = await (context.legacyCatalog?.() || readLegacyNativeCatalog(context.device, context.allowSession, context.deps));
+      const report = await probeLegacyNativeApp(app, snapshot);
+      return { app, state: report.service_available ? 'ready' : 'unavailable', observedAt: Date.now(),
+        operations: report.actions, sessions: report.sessions.map(row => bind(context, row)),
+        ready: !!snapshot.snapshot.ready, pendingWindows: Number(snapshot.snapshot.pendingWindows) || 0, legacy: report };
+    },
+    async listSessions(context, query) {
+      if (query.routing) {
+        const { desktopTaskTransport } = await directory();
+        const route = await desktopTaskTransport.routeSession(context.device, query.routing, context.auth, query.free, context.deps);
+        return { route, sessions: route?.thread_id ? [bind(context, { ...route, project: query.routing.project.root })] : [] };
+      }
+      const snapshot = await context.sessionSnapshot();
+      return { sessions: snapshot.sessions.filter(row => row.app === app && !row.host)
+        .map(row => ({ ...bind(context, row), session: row })) };
+    },
+    async readSession(binding, args, context) {
+      return readDesktopSession(binding, args, context, await context.selectSession(args));
+    },
+    validateTask({ model }) { return { model }; },
+    planCreate(input, context) {
+      return { input, binding: bind(context, { ...input, window_id: 'backend', thread_id: undefined, transportId: settings.createTransport }) };
+    },
+    async createSession({ input, binding }, context) {
+      const native = await (await protocol()).createNativeTaskSession(context.device, input, context.auth, context.deps);
+      const exact = bind(context, { ...input, ...native, transportId: binding.transportId });
+      return result(exact, context, { outcome: 'submitted', proof: evidence('creation', exact) });
+    },
+    async verifyBinding(binding, { args, preferred }, context) {
+      const { verifyExistingTaskSession } = await directory();
+      const row = await verifyExistingTaskSession(context.device, args, context.auth, context.deps, preferred);
+      const exact = bind(context, row);
+      return { binding: exact, proof: evidence('binding', exact),
+        // The established backend continuation can resolve to its verified
+        // desktop owner. Preserve that discovery projection for legacy callers.
+        ...(preferred && exact.transportId !== binding.transportId && row.codexOwner ? { relocatedFrom: binding } : {}) };
+    },
+    send,
+    steer: (binding, input, context) => send(binding, { ...input, when: 'now' }, context),
+    readProgress: observe,
+    async reconcile(binding, input, context) {
+      if (input.task) return observe(binding, input, context);
+      const ack = await (await protocol()).readNativeSendAcknowledgement(context.device, input.args, context.auth, context.deps);
+      return ack ? { ...receipt(binding, context, { ...ack, state: 'ACKNOWLEDGED' }), directAcknowledgement: ack } : null;
+    },
+    async prepareCancel(binding, { task, options }, context) {
+      const value = await (await protocol()).cancelNativeTask(context.device, task, { ...options, checkOnly: true }, context.deps);
+      return { binding, supported: value.supported, native: value.binding, reason: value.reason };
+    },
+    async cancel(binding, { task, options }, context) {
+      const value = await (await protocol()).cancelNativeTask(context.device, task, options, context.deps);
+      const ids = { requestId: task.native_request_id, nativeMessageId: task.native_message_id, nativeTurnId: options.binding?.turnId };
+      return result(binding, context, { ...ids, action: 'cancel', reason: value.reason,
+        outcome: value.state === 'ACKNOWLEDGED' ? 'acknowledged' : value.supported === false ? 'rejected' : 'unknown',
+        proof: evidence('cancel', binding, ids) });
+    },
+    verifyCancel: observe,
+    prepareApproval: prepare,
+    prepareQuestion: prepare,
+    approve: (_binding, prepared, context) => decide('approve', prepared, context),
+    answerQuestion: (_binding, prepared, context) => decide('answer', prepared, context),
+    subscribeSignals: (context, notify) => codexSignals(app, context, notify),
+    readSettings: (_binding, args, ctx) => control('read_setting', args, ctx),
+    updateSettings: (_binding, args, ctx) => control('set_setting', args, ctx),
+    readQueue: (_binding, args, ctx) => control('read_queue', args, ctx),
+    queueAction: (_binding, args, ctx) => control('queue', args, ctx),
+    manageSession: (_binding, args, ctx) => control(args.action, args, ctx),
+  });
+}

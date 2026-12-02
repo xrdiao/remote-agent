@@ -1,3 +1,4 @@
+import { agentDefinitions, connectionAgentIds, isHeadlessAgent } from './agents/definitions.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,16 +52,24 @@ export async function listWindows(report = null, app = null) {
     } catch (error) { report?.push({ app: 'codex', windows: 0, error: error.message }); }
   }
   if (!app || app === 'opencode') wins.push(...await openCode.discover(report));
+  const headless = connectionAgentIds.filter(id => (!app || app === id) && isHeadlessAgent(id));
+  if (headless.length) {
+    const { getUiAdapter } = await import('./agents/registry.mjs');
+    for (const id of headless) {
+      const discover = getUiAdapter(id)?.discover;
+      if (discover) wins.push(...await discover(report));
+    }
+  }
   if (!wins.length) throw new Error('连不上 Cursor、Devin 或 Codex。Cursor 用调试端口 9222，Devin 用 ./scripts/start-devin.sh（端口 9223），Codex 用 ./scripts/start-codex.sh（端口 9224）');
   return wins;
 }
 
 export function phoneWindows(wins, current) {
-  const apps = [...new Set(wins.filter(w => ['cursor', 'devin', 'codex', 'opencode'].includes(w.app)).map(w => w.app))];
+  const apps = [...new Set(wins.filter(w => connectionAgentIds.includes(w.app)).map(w => w.app))];
   return apps.map(app => {
     const rows = wins.filter(w => w.app === app);
     const row = rows.find(w => w.id === current) || rows[0];
-    return { id: row.id, title: { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode' }[app] || app,
+    return { id: row.id, title: agentDefinitions[app]?.name || app,
       kind: row.kind, app, windowIds: rows.map(w => w.id) };
   });
 }

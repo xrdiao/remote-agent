@@ -1,3 +1,4 @@
+import { isHeadlessAgent } from '../agents/definitions.mjs';
 import { localFilePath } from '../../lib/platform.mjs';
 import { editorRoots } from '../../lib/files.mjs';
 import { recoverEntrySelection } from './selection-recovery.mjs';
@@ -60,7 +61,7 @@ export const bindingMethods = {
     }
     if (carrier) req = await navigation.bindThreadCarrier.call(this, req, carrier);
     if (req.project && !req.project.host) req = { ...req, project: { ...req.project, root: localFilePath(req.project.root) } };
-    if (app === 'opencode') return AGENT_REGISTRY.opencode.adapter.attach.call(this, req);
+    if (app === 'opencode' || isHeadlessAgent(app)) return agent.adapter.attach.call(this, req);
     const backend = navigation?.backendAttach?.call(this, req);
     if (backend) return agent.adapter.attachBackend.call(this, backend);
     if (sameWindow && app === 'codex' && req.nativeOwner?.visible && !req.initial && !req.resume
@@ -149,7 +150,7 @@ export const bindingMethods = {
     const wins = windows || (codexPages ? codexPages.length ? [{id: 'codex', app: 'codex', title: 'Codex', ws: codexPages[0].ws, port: CODEX_CDP_URL, kind: 'local'}] : [] : targetApp ? await AGENT_REGISTRY[targetApp].discover() : await listWindows());
     cdpRead.getStore()?.throwIfAborted();
     origin.assertCurrent(this);
-    if (!appId && ['codex', 'opencode'].includes(wins[0]?.app)) return this.attach({ ...req, id: wins[0].app }, wins);
+    if (!appId && (['codex', 'opencode'].includes(wins[0]?.app) || isHeadlessAgent(wins[0]?.app))) return this.attach({ ...req, id: wins[0].app }, wins);
     if (appId === 'codex') {
       const pages = orderedProjectWindows('codex', codexPages);
       if (!pages.length) {
@@ -371,7 +372,7 @@ export const bindingMethods = {
     this.releaseBackendSettings();
     if (this.codexBackend) cdpRead.run(null, () => codexBackend.releaseIdle(this.threadId))
       .catch(error => this.emit({ t: 'status', ok: false, msg: error.message }));
-    if (this.app === 'opencode') this.adapter.detach.call(this);
+    if (this.app === 'opencode' || isHeadlessAgent(this.app)) this.adapter.detach.call(this);
     this.stopCatalogUpdates();
     this.rememberedSelection = '';
     const read = this.chatRead;

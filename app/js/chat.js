@@ -402,7 +402,7 @@ function renderItem(it, readOnly = false) {
   }
   else if (it.k === 'tool') {
     el.copyText = it.t || '';
-    if (it.kind && (it.src === 'devin' || it.src === 'codex' || it.src === 'opencode'
+    if (it.kind && (it.src === 'devin' || it.src === 'codex' || it.src === 'opencode' || it.src === 'claude'
       || it.src === 'cursor' && (it.kind === 'command' || it.kind === 'edit' && it.diff?.length))) {
       renderTool(el, it); el.classList.add('toolrow');
       if (it.lazy ? openCodeTools.has(it.i) : it.kind !== 'command' || it.keep) el.classList.add('open');

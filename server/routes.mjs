@@ -1,8 +1,9 @@
+import { connectionAgentIds } from './agents/definitions.mjs';
 import { ConversationRef } from './session/binding.mjs';
 import { updateDevice } from '../lib/auth.mjs';
 import { cdpRead } from './cdp.mjs';
 import { listWindows, phoneWindows, codexWindows } from './windows.mjs';
-import { CODEX_CDP_URL, EDITORS } from './config.mjs';
+import { CODEX_CDP_URL } from './config.mjs';
 import { PAGE_SRC, helpersCall } from './page/build.mjs';
 import { appPlans, quotaErrorMessage } from './agent/context.mjs';
 import { probeLatency } from './latency.mjs';
@@ -223,16 +224,15 @@ export const ROUTES = {
       const probe = s.agentProbe = (s.agentProbe || 0) + 1;
       const catalog = detectAgents();
       const agents = [], found = new Map();
-      const sources = [...EDITORS, { app: 'opencode' }];
       let finished = 0;
-      await Promise.all(sources.map(async editor => {
+      await Promise.all(connectionAgentIds.map(async app => {
         let wins = [];
-        try { wins = await listWindows(agents, editor.app); } catch {}
+        try { wins = await listWindows(agents, app); } catch {}
         for (const win of wins) found.set(win.id, win);
         finished++;
         if (s.agentProbe !== probe) return;
         s.emit({ t: 'windows', list: phoneWindows([...found.values()], s.targetId), current: s.targetId, plans: appPlans });
-        s.emit({ t: 'connAgents', agents: [...agents], complete: finished === sources.length });
+        s.emit({ t: 'connAgents', agents: [...agents], complete: finished === connectionAgentIds.length });
       }));
       if (s.agentProbe !== probe) return [...found.values()];
       const wins = [...found.values()];

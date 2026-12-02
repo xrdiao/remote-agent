@@ -47,3 +47,46 @@
     }
     return 0;
   };
+
+  const cursorSteeredTurnKey = (thread, message, generation) => JSON.stringify([thread, message, generation]);
+  const cursorSteeredTurnTerminal = (thread, message, generation) => {
+    const data = cursorSessionServices()?.data.getComposerDataIfLoaded(thread);
+    if (data?.composerId !== thread || data.chatGenerationUUID === generation) return null;
+    return window.__remoteAgentCursorSteeredTurns?.get(cursorSteeredTurnKey(thread, message, generation))?.terminal;
+  };
+
+  const watchCursorSteeredTurn = (service, thread, message, generation) => {
+    if (!message) return;
+    const records = window.__remoteAgentCursorSteeredTurns ||= new Map();
+    const key = cursorSteeredTurnKey(thread, message, generation);
+    if (records.has(key)) return;
+    const witness = {};
+    records.set(key, witness);
+    // Capture the native terminal state while this exact generation still owns
+    // it. The successor's state and assistant text cannot reconstruct it later.
+    const observe = () => {
+      const data = service.getComposerDataIfLoaded(thread);
+      if (data?.composerId !== thread || data.isArchived
+          || (data.chatGenerationUUID || data.latestChatGenerationUUID) !== generation) {
+        records.delete(key);
+        return true;
+      }
+      if (data.chatGenerationUUID || !['completed', 'aborted'].includes(data.status)
+          || nativeWaiting('cursor', thread)?.waitingToolIds?.length !== 0) return false;
+      const headers = data.fullConversationHeadersOnly || [];
+      const origins = headers.filter(header => header.bubbleId === message);
+      const origin = origins.length === 1 && origins[0], user = data.conversationMap?.[message];
+      if (origin?.type !== 1 || user?.type !== 1 || user.bubbleId !== message || user.requestId !== generation
+          || user.isSteer || user.isOptimistic || user.isPlaceholder || user.isSimulatedMsg || user.isDisplayOnly) return false;
+      const rest = headers.slice(headers.indexOf(origin) + 1);
+      if (rest.some(header => header.type === 1 && data.conversationMap?.[header.bubbleId]?.isSteer !== true)) return false;
+      const reply = rest.filter(header => header.type === 2).map(header => data.conversationMap?.[header.bubbleId]).findLast(bubble =>
+        bubble?.type === 2 && bubble.requestId === generation && !bubble.isPlaceholder && !bubble.isOptimistic
+        && !bubble.isSimulatedMsg && !bubble.isDisplayOnly && !bubble.toolFormerData && !bubble.thinking && bubble.text?.trim());
+      witness.terminal = { threadId: thread, messageId: message, generationId: generation, user: user.text,
+        status: data.status, abortReason: data.abortReason, text: (reply?.text || '').slice(0, 16000) };
+      return true;
+    };
+    if (observe()) return;
+    const timer = setInterval(() => { if (observe()) clearInterval(timer); }, 75);
+  };

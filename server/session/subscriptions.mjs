@@ -1,3 +1,4 @@
+import { isHeadlessAgent } from '../agents/definitions.mjs';
 import { cdpRead } from '../cdp.mjs';
 import { watchChat } from '../agent/updates.mjs';
 import { nativeWindow, subscribeCatalog, cursorSource } from '../native-windows.mjs';
@@ -125,7 +126,7 @@ export const subscriptionMethods = {
       await visualCapture.restore(windows);
       return;
     }
-    if (this.app === 'opencode' && this.mode === 'chat') return this.adapter.setMode.call(this);
+    if ((this.app === 'opencode' || isHeadlessAgent(this.app)) && this.mode === 'chat') return this.adapter.setMode.call(this);
     if (this.codexBackend && this.mode === 'chat') return this.adapter.setBackendMode.call(this);
     if (!this.editorCdp || this.selectionHome && this.mode === 'chat') return;
     if (this.mode === 'chat') {

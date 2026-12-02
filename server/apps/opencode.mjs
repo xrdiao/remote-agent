@@ -1,16 +1,18 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { ConversationRef, SessionBinding } from '../session/binding.mjs';
 import { bindConnectionDelivery } from '../session/connection-view.mjs';
 import path from 'node:path';
 import { localFilePath, samePath } from '../../lib/platform.mjs';
 import os from 'node:os';
 import { openCode } from '../opencode/state.mjs';
+import { manageOpenCodeSession as manageSession } from '../opencode/session-management.mjs';
 import { cdpRead, awaitCdpRead } from '../cdp.mjs';
 import { safeHomePath, projectList, createProjectFolder } from '../agent/project-paths.mjs';
-import { invalidateSelection, rememberSelection } from '../../lib/auth.mjs';
+import { rememberSelection } from '../../lib/auth.mjs';
 import { resolveLocal, writeTextFile } from '../../lib/files.mjs';
-import { publishSessionChange, rememberSessionMessage, removeLibrarySession, rememberSessionStatuses } from '../../lib/session-library.mjs';
+import { rememberSessionMessage, rememberSessionStatuses } from '../../lib/session-library.mjs';
 import { currentOperation, withOperation } from '../operations.mjs';
-import { createMessageID, openCodeSessionMissing } from '../opencode/client.mjs';
+import { createMessageID } from '../opencode/client.mjs';
 import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../lib/uploads.mjs';
 import { openCodeAttachment } from '../opencode/attachments.mjs';
 import { watchChatUpdates } from '../agent/updates.mjs';
@@ -18,11 +20,7 @@ import { markSendSubmitted } from '../ws/send-lifecycle.mjs';
 import { SourceRef, projectWritablePath } from '../session/source-ref.mjs';
 import { normalizeOpenCodeQuestions, validateOpenCodeAnswers } from '../integrations/ra-mcp/questions.mjs';
 
-export const capabilities = {
-  model: true, effort: true, fast: false, queue: false, steer: false, queueEdit: false,
-  questions: true, approvals: true, attachments: true, fileReferences: false,
-  editor: true, terminal: true, settings: false, usage: false, fork: false, extraActions: false,
-};
+export const capabilities = agentDefinitions.opencode.ui.capabilities;
 
 function selection(s) {
   return { id: 'opencode', app: 'opencode', windowId: s.openCodeDirectory, threadId: s.threadId,
@@ -165,15 +163,8 @@ async function list(s, m = {}) {
   s.emit({ t: 'agents', app: 'opencode', sel: s.selectionKey(), silent: m.silent === true, list: rows });
 }
 
-export async function createSession(directory, body = {}, onCreated) {
-  const native = await openCode.client.request('/session', { directory, method: 'POST', body, signal: cdpRead.getStore() });
-  native.directory = localFilePath(native.directory);
-  onCreated?.(native);
-  openCode.sessions.set(native.id, native);
-  openCode.selections.set(native.id, openCode.selection(directory));
-  openCode.changed(native.id);
-  cdpRead.getStore()?.throwIfAborted();
-  return native;
+export function createSession(directory, body = {}, onCreated) {
+  return openCode.createSession(directory, body, onCreated, cdpRead.getStore());
 }
 
 async function ensureSession(s) {
@@ -197,39 +188,9 @@ async function ensureSession(s) {
   return ConversationRef.capture(s);
 }
 
-export async function manageOpenCodeSession(id, action, name) {
-  const session = openCode.sessions.get(id);
-  if (!session) throw new Error('OpenCode 会话已不存在，请刷新列表');
-  const directory = session.directory;
-  if (action === 'actions') return { actions: ['rename', 'archive', 'delete'] };
-  if (action === 'rename') {
-    const updated = await openCode.client.request(`/session/${id}`, { directory, method: 'PATCH', body: { title: name }, signal: cdpRead.getStore() });
-    updated.directory = localFilePath(updated.directory);
-    openCode.sessions.set(id, updated);
-    publishSessionChange('opencode', id, { action: 'rename', title: updated.title });
-  } else if (action === 'archive') {
-    await openCode.client.request(`/session/${id}`, { directory, method: 'PATCH', body: { time: { archived: Date.now() } }, signal: cdpRead.getStore() });
-    openCode.forgetSession(id);
-    publishSessionChange('opencode', id, { action: 'archive' });
-  } else if (action === 'delete' || action === 'remove') {
-    const target = { app: 'opencode', threadId: id, project: { root: directory, host: '' } };
-    let deleted;
-    try {
-      deleted = await openCode.client.request(`/session/${id}`, { directory, method: 'DELETE', signal: cdpRead.getStore() });
-    } catch (error) {
-      if (openCodeSessionMissing(error)) invalidateSelection(target);
-      throw error;
-    }
-    if (deleted !== true) throw new Error('OpenCode 尚未确认删除会话，请核对原生状态');
-    invalidateSelection(target);
-    openCode.forgetSession(id);
-    removeLibrarySession('opencode', id, 'delete');
-  } else throw new Error('不支持的 OpenCode 会话操作');
-  openCode.changed();
-  return { ok: true };
+export function manageOpenCodeSession(id, action, name) {
+  return manageSession(openCode, id, action, name, cdpRead.getStore());
 }
-
-
 
 const routes = {
   agents(m) { return list(this, m); },
