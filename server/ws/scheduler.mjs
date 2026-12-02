@@ -1,5 +1,4 @@
 import { cdpRead } from '../cdp.mjs';
-import { quotaErrorMessage } from '../agent/context.mjs';
 import { beginOperation, withOperation } from '../operations.mjs';
 import { configureNativeRetry } from '../native-windows.mjs';
 import { ROUTES, resolveRoute, flag } from '../routes.mjs';
@@ -244,7 +243,7 @@ export class CommandScheduler {
       }
       route?.fail?.(session, msg, error);
       if (switching && msg.t !== 'attach') session.emit({ t: 'attachFailed', ready: session.bindingReady === true });
-      if (msg.t !== 'send') session.emit({ t: 'status', ok: false, msg: quotaErrorMessage(session.app, error) || error.message });
+      if (msg.t !== 'send') session.emit({ t: 'status', ok: false, msg: error.message });
     } finally {
       session.clearNavigationResult(navigation);
       clearTimeout(timer);

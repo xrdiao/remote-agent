@@ -73,7 +73,7 @@
       dialog: [...document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"], .monaco-dialog-box, .quick-input-widget')].some(vis),
       terminalBusy: terminalBusy || !!document.querySelector('.statusbar-item .codicon-modifier-spin'),
       agentKnown: hasComposer() || !!states?.length,
-      agentBusy: states?.some(s => s.busy || s.waiting || s.progress > 0) || !!composerDraft() || !!(codexThread() && (codexCapacityItem() || codexRequestData().length))
+      agentBusy: states?.some(s => s.busy || s.waiting || s.progress > 0) || !!composerDraft() || !!(codexThread() && codexRequestData().length)
         || !!window.__SSG_COMPOSER_PROVIDER__?.getStates?.().some(s => s.state === 'generating')
         || !!nativeSessions?.some(s => s.sessionId === activeThread() && ['active', 'pending', 'canceling'].includes(s.status)),
       lastInput: window.__remoteWindowInput.at };
@@ -353,7 +353,6 @@
       const client = codexQueryClient();
       const recent = client?.getQueryData(['recent-conversations-meta', 'updated_at', '[]', 'live']);
       const workspace = client?.getQueryData(['vscode', 'workspace-root-options', '{"hostId":"local"}']);
-      if (codexNeedsLogin()) return { login: true, rows: [], roots: [], thread: '' };
       if (!Array.isArray(recent) || !workspace) return null;
       return { rows: codexChatRows(true), roots: workspace.roots || [], thread: codexThread() };
     }

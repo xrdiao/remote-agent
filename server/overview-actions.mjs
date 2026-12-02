@@ -63,7 +63,10 @@ export async function manageOverviewSession(deviceId, body) {
     return { text: `codex://threads/${threadId}` };
   }
   if (app === 'codex' && (windowId === CODEX_BACKEND || action === 'rename' && !session.host && !session.dormant)) {
-    if (action === 'actions') return { actions: ['rename', 'archive'] };
+    if (action === 'actions') {
+      const owner = await codexAdapter.backendOwner(threadId, false, windowId).catch(() => null);
+      return { actions: (owner ? owner.role === 'owner' : codexBackend.canWrite(threadId)) ? ['rename', 'archive'] : [] };
+    }
     const title = await codexAdapter.manageBackendThread(threadId, action, body.name, windowId);
     publishSessionChange('codex', threadId, { action, ...(action === 'rename' ? { title } : {}) });
     return { ok: true };

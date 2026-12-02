@@ -12,7 +12,7 @@ import { IS_WIN, normPath, pathKey, localFilePath, samePath } from '../../lib/pl
 import { codexWindows, codexContext } from '../windows.mjs';
 import { CODEX_CDP_URL } from '../config.mjs';
 import { PAGE_SRC, helpersCall } from '../page/build.mjs';
-import { FOCUS_COMPOSER, quotaErrorMessage } from '../agent/primitives.mjs';
+import { FOCUS_COMPOSER } from '../agent/primitives.mjs';
 import { resetThinkingCaches } from '../agent/thinking-cache.mjs';
 import { computerId, readState, saveState } from '../../lib/auth.mjs';
 import { fusionProject, allFusionRuns } from '../fusion/state.mjs';
@@ -35,7 +35,7 @@ import { orderedProjectWindows } from '../project-windows.mjs';
 import { randomUUID } from 'node:crypto';
 import {
   backendCodexUsage, chatGptAccountIdentified, codexAccountMetadata, desktopCodexSource,
-  ensureBackendAccount, publishCodexAccount, readCodexUsage, sameChatGptAccount,
+  publishCodexAccount, readCodexUsage, sameChatGptAccount,
 } from './codex/account-usage.mjs';
 import { defaultCodexModelEffort, readCodexModelMenu, pickCodexModelMenu } from './codex/model-settings.mjs';
 import {
@@ -53,6 +53,8 @@ const goalVersion = goal => goal ? JSON.stringify([goal.updatedAt, goal.status, 
 
 async function codexGoalRequest(session, id, action, message) {
   const owner = session.codexBackend ? await adapter.backendOwner(id, action !== 'read', session.codexAccountWindowId) : null;
+  if (session.codexBackend && action !== 'read' && (owner ? owner.role !== 'owner' : !codexBackend.canWrite(id)))
+    throw new Error('Codex 原生会话写入所有者未确认');
   const attached = session.codexBackend ? null : session.cdp;
   const cdp = attached || (owner && new Cdp(owner.chatWs));
   const context = owner && { app: 'codex', threadId: id, cwd: owner.cwd, host: '' };
@@ -84,7 +86,6 @@ async function codexGoalRequest(session, id, action, message) {
     if (owner) await cdp.connect();
     if (cdp) return await change();
     await codexBackend.client.connect();
-    if (action === 'set' || action === 'resume') await ensureBackendAccount(session);
     const update = async thread => {
       const goal = await change(thread);
       codexBackend.goals.set(id, goal || null);
@@ -143,7 +144,8 @@ function backendQuestionState(id) {
 }
 
 function backendPublish(s, sent) {
-  if (!codexBackend.threads.has(s.threadId)) return false;
+  if (!codexBackend.owns(s.threadId) || !codexBackend.canAccess(s.threadId, s.deviceId)
+      || !codexBackend.threads.has(s.threadId)) return false;
   const chat = codexBackend.chat(s.threadId, s.codexHistoryLimit || 60, undefined, s.expandedTools || new Set());
   const requests = new Map(chat.questions.requests.map(row => [row.id, row]));
   const native = backendQuestionState(s.threadId);
@@ -162,6 +164,7 @@ function backendPublish(s, sent) {
 }
 
 function backendPublishDraft(s) {
+  if (!codexBackend.owns(s.threadId) || !codexBackend.canAccess(s.threadId, s.deviceId)) return;
   const text = codexBackend.draft(s.threadId);
   if (!s.draftWriting && !s.sending && text !== s.lastDraft) {
     s.lastDraft = text;
@@ -215,6 +218,7 @@ async function bindBackend(s, req) {
   const preferred = req.windowId && req.windowId !== CODEX_BACKEND ? req.windowId : s.codexAccountWindowId;
   let directory = req.project?.root ? safeHomePath(req.project.root).real
     : req.threadId ? null : safeHomePath(s.codexDirectory || os.homedir()).real;
+  if (!req.threadId && !req.newSession) await codexBackend.refreshDirectory().catch(() => {});
   const id = req.threadId || (!req.newSession && [...codexBackend.records.values()].filter(row => !row.phoneControl && samePath(path.resolve(localFilePath(row.cwd)), directory))
     .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))[0]?.id);
   if (id && !codexBackend.canAccess(id, s.deviceId)) throw new Error('当前设备未获准访问此手机会话');
@@ -223,7 +227,7 @@ async function bindBackend(s, req) {
     const preferredRoots = candidate && nativeWindowAt(candidate.ws)?.roots;
     const hintPreferred = preferOwnerHint(req.windowId, directory || codexBackend.records.get(id)?.cwd, preferredRoots);
     const owner = await adapter.backendOwner(id, true, preferred, { cached: true, hintPreferred });
-    if (owner) {
+    if (owner?.role === 'owner') {
       if (directory && !samePath(path.resolve(localFilePath(owner.cwd)), directory)) throw new Error('Codex 会话不属于所选项目');
       origin.assertCurrent(s);
       cdpRead.getStore()?.throwIfAborted();
@@ -232,7 +236,9 @@ async function bindBackend(s, req) {
       return;
     }
   }
+  if (id && codexBackend.hasWriter(id) && !codexBackend.owns(id)) await awaitCdpRead(codexBackend.discoverThread(id));
   const thread = await awaitCdpRead(id ? codexBackend.read(id) : codexBackend.create(directory));
+  if (id && !codexBackend.owns(id)) throw new Error('Codex 原生会话不可用');
   const account = codexBackend.cachedAccount();
   directory = safeHomePath(directory || thread.cwd).real;
   if (!samePath(path.resolve(localFilePath(thread.cwd)), directory)) throw new Error('Codex 会话不属于所选项目');
@@ -285,7 +291,7 @@ const backendRoutes = {
   async agents(m) {
     const list = backendAgentRows(this), windows = nativeTargets().filter(row => row.app === 'codex');
     for (const row of nativeSessionCatalog('codex')?.rows || []) {
-      if (row.archived || codexBackend.owns(row.id)) continue;
+      if (row.archived || codexBackend.owns(row.id) || codexBackend.phoneControl(row.id)) continue;
       const win = windows.find(win => nativeWindowAt(win.ws)?.roots?.some(root => samePath(root.root, row.workspace, !row.host) && (root.host || '') === (row.host || ''))) || windows[0];
       if (win) list.push({ ...row, id: `thread:${win.pageId || win.id}:${row.id}`, window: path.basename(row.workspace || '') || win.title, group: '', current: false });
     }
@@ -303,7 +309,9 @@ const backendRoutes = {
   newProject(m) { return bindBackend(this, { project: { root: createProjectFolder(m.parent, m.name) }, newSession: true }); },
   projects(m) {
     const data = projectList(m.path || '');
-    if (!m.path) data.recent = [...new Set([...codexBackend.records.values()].map(row => row.cwd))].map(root => ({ name: path.basename(root), path: root }));
+    if (!m.path) data.recent = [...new Set([...codexBackend.records.values()]
+      .filter(row => codexBackend.canAccess(row.id, this.deviceId)).map(row => row.cwd))]
+      .map(root => ({ name: path.basename(root), path: root }));
     this.emit({ t: 'projects', ...data });
   },
   send(m) { return this.sendMessage(String(m.text || ''), m.submit !== false, m.when, m.mentions || [], { requestId: m.requestId, draft: m.draft, text: m.text, draftEpoch: m.draftEpoch }); },
@@ -344,9 +352,9 @@ const backendRoutes = {
   async toolDetails(m) {
     const binding = ConversationRef.capture(this);
     if (m.sel !== binding.key) return;
-    if (this.codexBackend && m.open) {
+    if (this.codexBackend && m.open && codexBackend.owns(this.threadId) && codexBackend.canAccess(this.threadId, this.deviceId)) {
       const id = this.threadId, thread = codexBackend.threads.get(id) || await codexBackend.read(id);
-      if (!binding.isCurrent(this)) return;
+      if (!binding.isCurrent(this) || !codexBackend.owns(id)) return;
       const item = thread.turns.flatMap(turn => turn.items).find(item => item.id === m.i);
       if (codexChildThreadIds(item).length) {
         if (!samePath(localFilePath(thread.cwd), this.codexDirectory)) throw new Error('Codex 会话项目已变化，请重新打开会话');
@@ -418,7 +426,7 @@ const backendRoutes = {
       const ended = row => ['completed', 'interrupted', 'failed'].includes(row?.status);
       if (result?.status === 'targetUnavailable') {
         if (ended(thread.turns.find(row => row.id === turn.id))) return;
-        const { thread: current } = await codexBackend.client.request('thread/read', { threadId: id, includeTurns: true });
+        const current = await codexBackend.readNativeThread(id);
         if (current.id === id && ended(current.turns.find(row => row.id === turn.id))) return;
       }
       throw new Error('下轮权限已保存，当前轮次的审批方式未获确认');
@@ -604,6 +612,7 @@ const backendRoutes = {
     await this.batchSessions(m.ids, m.requestId, async row => {
       const { windowId, id } = parseAgentRef(row.id);
       if (windowId === CODEX_BACKEND) {
+        if (!codexBackend.canAccess(id, this.deviceId)) throw new Error('当前设备未获准访问此手机会话');
         const thread = await codexBackend.read(id);
         if (thread.turns.some(turn => turn.status === 'inProgress')) throw new Error('会话正在运行，已跳过');
         return backendRoutes.codexArchive.call(this, { id: row.id });
@@ -739,7 +748,7 @@ export const adapter = {
         const seen = nativeWindowAt(page.chatWs)?.cachedCodexOwner(id, page.pageId);
         return seen ? [{ ...page, ...seen }] : [];
       });
-      if (owners.length) return owners.find(owner => owner.pageId === preferred) || owners[0];
+      if (owners.length === 1) return owners[0];
     }
     const available = pages.filter(page => page.chatWs);
     const probe = async (page, hint = false) => {
@@ -766,9 +775,9 @@ export const adapter = {
       ]);
       const first = positive.status === 'fulfilled' ? positive.value : null;
       const stillDesktop = !codexBackend.phoneControl(id) && !codexBackend.hasWriter(id);
-      if (stillDesktop && first && (first.role === 'owner' || hints.every(result =>
+      if (stillDesktop && first && hints.every(result =>
         result.status === 'fulfilled' && result.value && result.value.role !== 'owner'
-        && (first.visible || !result.value.visible)))) return first;
+        && (first.role === 'owner' || first.visible || !result.value.visible))) return first;
       const rest = await Promise.allSettled(others.map(page => probe(page)));
       matches = [first, ...rest.flatMap(row => row.status === 'fulfilled' && row.value ? [row.value] : [])].filter(Boolean);
     } else {
@@ -776,8 +785,9 @@ export const adapter = {
       matches = results.flatMap(row => row.status === 'fulfilled' && row.value ? [row.value] : []);
     }
     if (codexBackend.phoneControl(id) || codexBackend.hasWriter(id)) return null;
-    return matches.find(row => row.pageId === preferred && row.role === 'owner') || matches.find(row => row.role === 'owner')
-      || matches.find(row => row.pageId === preferred && row.visible) || matches.find(row => row.visible)
+    const owners = matches.filter(row => row.role === 'owner');
+    if (owners.length > 1) throw new Error('Codex 原生会话有多个写入所有者');
+    return owners[0] || matches.find(row => row.pageId === preferred && row.visible) || matches.find(row => row.visible)
       || matches.find(row => row.pageId === preferred) || matches[0] || null;
   },
   async manageBackendThread(id, action, name, preferred = '') {
@@ -787,6 +797,7 @@ export const adapter = {
     const perform = async () => {
       const owner = await adapter.backendOwner(id, !rename, preferred);
       if (!owner) return rename ? codexBackend.renameInsideCommand(id, title) : codexBackend.manage(id, action);
+      if (owner.role !== 'owner') throw new Error('Codex 原生会话写入所有者未确认');
       // The desktop client truncates at 60 before persisting, making an exact acknowledgement impossible.
       if (rename && title.length > 60) throw new Error('Codex 桌面会话名称不能超过 60 个字符');
       const cdp = new Cdp(owner.chatWs);
@@ -816,7 +827,8 @@ export const adapter = {
     const matches = () => binding.isCurrent(this) && generation === this.chatWatchGeneration
       && this.mode === 'chat' && this.connectionView.matchesDelivery();
     const current = () => matches() && this.connectionView.acceptsDelivery();
-    if (!codexBackend.threads.has(binding.threadId)) await awaitCdpRead(codexBackend.read(binding.threadId));
+    if (!codexBackend.threads.has(binding.threadId) || !codexBackend.owns(binding.threadId))
+      await awaitCdpRead(codexBackend.read(binding.threadId));
     if (!matches()) return;
     if (!this.visible || !current()) { backendPublish(this); return; }
     const stop = watchChatUpdates(this, refresh => {
@@ -875,6 +887,15 @@ export const adapter = {
     if (!submit) return backendRoutes.draft.call(this, { text, draftEpoch: receipt?.draftEpoch });
     if (receipt) this.draftEpoch = receipt.draftEpoch || '';
     const binding = ConversationRef.capture(this), { threadId: id, key: sel } = binding, files = pendingUploads(sel, this.deviceId);
+    const resumeProject = this.codexDirectory;
+    if (!codexBackend.canAccess(id, this.deviceId) || codexBackend.client.readOnly)
+      throw Object.assign(new Error('Codex 原生会话写入所有者未确认'), {
+        code: 'codex_runtime_owner_unverified', outcomeUnknown: false,
+      });
+    if (!codexBackend.hasWriter(id) && await adapter.backendOwner(id, true, this.codexAccountWindowId))
+      throw Object.assign(new Error('Codex 会话已有桌面连接，请在原生窗口中发送'), {
+        code: 'codex_backend_native_owner', outcomeUnknown: false,
+      });
     const inputDraft = codexBackend.draft(id), inputDraftTime = codexBackend.draftTimes.get(id);
     const input = text.trim() ? [{ type: 'text', text }] : [];
     for (const [, file] of files) {
@@ -885,8 +906,6 @@ export const adapter = {
       if (mention.section === 'Skills') input.push({ type: 'skill', name: mention.label, path: mention.path || mention.key });
       else if (mention.section === 'files' || mention.path) input.push({ type: 'text', text: `引用文件：${mention.path || mention.key}` });
     }
-    cdpRead.getStore()?.throwIfAborted();
-    await ensureBackendAccount(this);
     cdpRead.getStore()?.throwIfAborted();
     if (!binding.isCurrent(this)) throw new Error('会话已切换，消息未发送');
     const operation = currentOperation();
@@ -917,13 +936,13 @@ export const adapter = {
       acceptLate: bindOperation(accept),
       rejectLate: bindOperation(error => {
         if (typeof error.code === 'number') {
-          this.emit({ t: 'sendFailed', requestId: receipt.requestId, message: quotaErrorMessage('codex', error) || error.message, cancelled: false, sel });
+          this.emit({ t: 'sendFailed', requestId: receipt.requestId, message: error.message, cancelled: false, sel });
         } else {
           unknown(error, false);
           operation?.finish();
         }
       }),
-    });
+    }, { resumeProject });
     if (!result.pending) accept(result);
     return result.queued;
   },
@@ -936,7 +955,6 @@ export const adapter = {
     const page = (await codexWindows(CODEX_CDP_URL)).find(p => p.pageId === this.codexPageId);
     if (page && this.cdp === this.editorCdp) await this.ensureCodexReady({ id: page.pageId, ws: page.ws }, false);
     if (this.pendingProject?.trust) return;
-    if (await this.checkCodexLogin()) return;
     const state = await this.waitFor('agentStartupState("codex")', 250);
     if (!state) throw new Error('Codex 项目与会话尚未就绪，请重试');
   },
@@ -947,7 +965,7 @@ export const adapter = {
 
   async listAgents(silent, readOnly, emit) {
     const binding = ConversationRef.capture(this), background = readOnly && !this.fusionBinding;
-    const pages = await codexWindows(CODEX_CDP_URL);
+    const [pages] = await Promise.all([codexWindows(CODEX_CDP_URL), codexBackend.refreshDirectory().catch(() => {})]);
     const list = [];
     const seen = new Set(), newRoots = new Set();
     const addNew = (p, root, label) => {
@@ -983,7 +1001,7 @@ export const adapter = {
           return parts.at(-1) || '';
         };
         for (const row of rows) {
-          if (codexBackend.owns(row.id)) continue;
+          if (codexBackend.owns(row.id) || codexBackend.phoneControl(row.id)) continue;
           if (seen.has(row.id)) continue;
           seen.add(row.id);
           const owner = pages.find((page, i) => states[i]?.thread === row.id && states[i]?.roots?.includes(row.workspace))
@@ -1341,7 +1359,6 @@ async selectCodexThread(convId, cdp = this.cdp) {
   const waitActive = (ms = 1800) => read(`codexWaitThread(${JSON.stringify(convId)}, ${Math.min(ms, remaining())})`);
   let opened = false, pos = null;
   do {
-    if (await read('codexNeedsLogin()')) throw new Error('请先在电脑端登录此窗口的 Codex，再打开所选会话');
     opened = await read(`openCodexThread(${JSON.stringify(convId)})`);
     if (opened) break;
     pos = await read('codexRecentPoint()');
@@ -1384,18 +1401,6 @@ async adoptCodexThread(thread, statusMsg) {
   }
 },
 
-async checkCodexLogin() {
-  if (!await this.cdp.evaluate(helpersCall('codexNeedsLogin()'))) return false;
-  const chat = { items: [], global: [], thread: '', readonly: true, loginRequired: true };
-  const raw = JSON.stringify(chat);
-  if (this.lastChat !== raw) {
-    this.lastChat = raw;
-    this.emit({ t: 'chat', sel: this.selectionKey(), chat });
-    this.emit({ t: 'status', ok: false, msg: '项目窗口已打开，请在电脑端登录此窗口的 Codex，登录后重新选择会话' });
-  }
-  return true;
-},
-
 codexEarlier(items, partial = items.partialTurns?.length > 0, start = 1) {
   if (partial) return true;
   const turns = [...new Set(items.map(it => Math.floor((it.order ?? Infinity) / 10000)))].sort((a, b) => a - b);
@@ -1405,7 +1410,6 @@ codexEarlier(items, partial = items.partialTurns?.length > 0, start = 1) {
 async waitCodexNewChatReady() {
   for (let i = 0; i < 120; i++) {
     if (this.pendingProject?.trust) return;
-    if (await this.checkCodexLogin()) return false;
     if (await this.cdp.evaluate(helpersCall('codexNewPoint()'))) return true;
     await new Promise(r => setTimeout(r, 250));
   }
@@ -1414,7 +1418,6 @@ async waitCodexNewChatReady() {
 
 async newCodexChat() {
   if (!this.cdp) throw new Error('还没有连上 Codex');
-  if (await this.checkCodexLogin()) throw new Error('请先在电脑端登录此窗口的 Codex，再新建会话');
   await this.cdp.evaluate(helpersCall('codexViewState(true)'));
   const before = await this.cdp.evaluate(helpersCall('codexThread()')) || '';
   const pos = await this.cdp.evaluate(helpersCall('codexNewPoint()'));

@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { EventEmitter } from 'node:events';
-import { readdir, access, mkdir } from 'node:fs/promises';
+import { readdir, access, mkdir, readFile, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,22 +19,41 @@ function appServerEnvironment() {
 }
 
 export async function codexBinary() {
-  if (process.env.CODEX_BIN) { await access(process.env.CODEX_BIN); return process.env.CODEX_BIN; }
-  const directory = process.env.VSCODE_EXTENSIONS || path.join(os.homedir(), '.vscode', 'extensions');
+  const executable = process.platform === 'win32' ? 'codex.exe' : 'codex';
+  const available = async file => {
+    try { await access(file, constants.X_OK); return (await stat(file)).isFile(); }
+    catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'EACCES'].includes(error.code)) throw error;
+      return false;
+    }
+  };
+  if (process.env.CODEX_BIN) { await access(process.env.CODEX_BIN, constants.X_OK); return process.env.CODEX_BIN; }
+  for (const directory of (process.env.PATH || '').split(path.delimiter).filter(path.isAbsolute)) {
+    const file = path.join(directory, executable);
+    if (await available(file)) return file;
+  }
   const platform = { linux: 'linux', darwin: 'darwin', win32: 'windows' }[process.platform];
   const arch = { x64: 'x86_64', arm64: 'aarch64' }[process.arch];
-  const versions = (await readdir(directory)).filter(name => name.startsWith('openai.chatgpt-'))
-    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-  for (const name of versions) {
-    const file = path.join(directory, name, 'bin', `${platform}-${arch}`, process.platform === 'win32' ? 'codex.exe' : 'codex');
-    try { await access(file); return file; } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const directories = [process.env.VSCODE_EXTENSIONS, ...['.vscode', '.vscode-insiders', '.vscode-oss', '.cursor']
+    .map(name => path.join(os.homedir(), name, 'extensions'))].filter(Boolean);
+  for (const directory of new Set(directories)) {
+    const names = await readdir(directory).catch(error => {
+      if (['ENOENT', 'ENOTDIR', 'EACCES'].includes(error.code)) return [];
+      throw error;
+    });
+    const versions = names.filter(name => name.startsWith('openai.chatgpt-'))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    for (const name of versions) {
+      const file = path.join(directory, name, 'bin', `${platform}-${arch}`, executable);
+      if (await available(file)) return file;
+    }
   }
   throw new Error('未找到 Codex 后台程序，请安装 Codex 扩展或配置 CODEX_BIN');
 }
 
-function connectSocket(socket) {
+function connectSocket(url, headers) {
   return new Promise((resolve, reject) => {
-    const connection = new WebSocket('ws+unix://' + socket + ':/', { handshakeTimeout: 2000 });
+    const connection = new WebSocket(url, { handshakeTimeout: 2000, headers });
     connection.once('error', reject);
     connection.once('open', () => {
       connection.off('error', reject);
@@ -43,20 +63,38 @@ function connectSocket(socket) {
 }
 
 async function existingSocket(socket) {
-  try { return await connectSocket(socket); }
+  try { return await connectSocket('ws+unix://' + socket + ':/'); }
   catch (error) {
     if (!['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw error;
   }
 }
 
+async function connectExternal(endpoint, tokenFile) {
+  const url = new URL(endpoint);
+  if (url.protocol === 'unix:') {
+    if (url.host || url.search || url.hash || !path.isAbsolute(decodeURIComponent(url.pathname)))
+      throw new Error('Codex App Server Unix socket 地址无效');
+    return connectSocket('ws+unix://' + decodeURIComponent(url.pathname) + ':/');
+  }
+  if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.hash
+      || (url.protocol === 'ws:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+    throw new Error('Codex App Server 需要 Unix socket、本机 WebSocket 或加密 WebSocket');
+  const token = tokenFile && (await readFile(tokenFile, 'utf8')).trim();
+  if (tokenFile && (!token || /[\r\n]/.test(token))) throw new Error('Codex App Server token 文件无效');
+  return connectSocket(url, token ? { Authorization: 'Bearer ' + token } : undefined);
+}
+
 // Linux relay processes reconnect to the same private Codex app-server.
 // Other transports still use a relay-owned stdio instance.
 export class CodexClient extends EventEmitter {
-  constructor({ binary = codexBinary, spawnProcess = spawn, socket } = {}) {
+  constructor({ binary = codexBinary, spawnProcess = spawn, socket, endpoint, tokenFile } = {}) {
     super();
     this.binary = binary;
     this.spawnProcess = spawnProcess;
     this.socket = socket;
+    this.endpoint = endpoint;
+    this.tokenFile = tokenFile;
+    this.readOnly = !!endpoint;
     this.pending = new Map();
     this.nextId = 0;
     this.generation = 0;
@@ -89,7 +127,8 @@ export class CodexClient extends EventEmitter {
     if (this.ready) return Promise.resolve();
     if (this.connecting) return this.connecting;
     this.connecting = (async () => {
-      const websocket = this.socket ? this.websocket = await this.openSocket() : null;
+      const websocket = this.endpoint ? this.websocket = await connectExternal(this.endpoint, this.tokenFile)
+        : this.socket ? this.websocket = await this.openSocket() : null;
       const child = websocket ? null : this.child = this.spawnProcess(await this.binary(), ['-c', 'thread_unload_delay_secs=0', 'app-server', '--stdio'], {
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: appServerEnvironment(),
       });
@@ -152,6 +191,8 @@ export class CodexClient extends EventEmitter {
     else this.child.stdin.write(data + '\n');
   }
   request(method, params = {}, { onLateResult, onLateError = () => {}, lateSignal, timeout = REQUEST_TIMEOUT_MS } = {}) {
+    if (this.readOnly && !['initialize', 'fuzzyFileSearch', 'thread/goal/get'].includes(method) && !/\/(read|list)$/.test(method))
+      return Promise.reject(Object.assign(new Error('外部 Codex 连接只支持读取'), { code: 'codex_runtime_owner_unverified', outcomeUnknown: false }));
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {

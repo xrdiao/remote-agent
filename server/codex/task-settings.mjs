@@ -33,7 +33,7 @@ export async function readCodexRoutingSettings(backend, id, diagnostic) {
   if (thread?.id !== id || thread.disconnected) return null;
   const status = typeof thread.status === 'string' ? thread.status : thread.status?.type;
   const busy = status === 'active' || thread.turns?.some(turn => turn.status === 'inProgress') ? true
-    : status === 'idle' || !writer && status === 'notLoaded' ? false : undefined;
+    : (writer || backend.canWrite?.(id)) && ['idle', 'notLoaded'].includes(status) ? false : undefined;
   const approval = [...backend.requests.values()].some(request => request.params?.threadId === id);
   const queued = busy === false && !approval ? !!(await backend.readNativeQueue(id)).length : null;
   const waiting = approval ? 'approval' : queued ? 'queue' : '';

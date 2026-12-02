@@ -2,8 +2,9 @@ import fs from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { TaskAdapterError } from '../integrations/ra-mcp/task-adapter.mjs';
-import { cliOption, loadClaudeSdk } from './sdk.mjs';
+import { claudeProfileReason, cliOption, loadClaudeSdk, readClaudeAgents } from './sdk.mjs';
 import { contentText, matchesPrompt, matchesUser, questionAnswers, requestSnapshot, terminalState, UUID } from './protocol.mjs';
+import { claudeReceipts } from './receipts.mjs';
 
 const FOREIGN_WRITE_MS = 10000;
 const MAX_FINISHED = 128;
@@ -14,24 +15,32 @@ const turnKey = (id, messageId) => JSON.stringify([id, messageId]);
 const validId = id => typeof id === 'string' && UUID.test(id);
 const recentWrite = (info, now) => info && now - info.lastModified < FOREIGN_WRITE_MS;
 
-async function hasLiveSessionWriter(sessionId) {
-  const directory = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), '.claude'), 'sessions');
+async function legacySessionOwner(sessionId) {
+  const config = process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), '.claude');
+  if (!path.isAbsolute(config)) return 'unknown';
+  const directory = path.join(config, 'sessions');
   const files = await fs.readdir(directory).catch(error => {
-    if (error.code === 'ENOENT') return [];
+    if (error.code === 'ENOENT') return null;
     throw error;
   });
+  if (!files) return 'unknown';
   for (const filename of files) {
     if (!/^[1-9]\d*\.json$/.test(filename)) continue;
+    const pid = Number(filename.slice(0, -5));
+    if (!Number.isSafeInteger(pid)) return 'unknown';
+    try { process.kill(pid, 0); }
+    catch (error) {
+      if (error.code === 'ESRCH') continue;
+      if (error.code !== 'EPERM') return 'unknown';
+    }
     const row = await fs.readFile(path.join(directory, filename), 'utf8').then(JSON.parse).catch(error => {
       if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
       throw error;
     });
-    if (row?.sessionId !== sessionId || !Number.isSafeInteger(row.pid) || filename !== `${row.pid}.json`) continue;
-    try { process.kill(row.pid, 0); }
-    catch (error) { if (error.code === 'ESRCH') continue; }
-    return true;
+    if (!row || row.pid !== pid || !validId(row.sessionId)) return 'unknown';
+    if (row.sessionId === sessionId) return 'busy';
   }
-  return false;
+  return 'clear';
 }
 
 export async function claudeDirectory(value) {
@@ -73,6 +82,10 @@ class ClaudeTurn {
     if (frame.type === 'system' && frame.subtype === 'init') {
       this.capabilities = new Set(Array.isArray(frame.capabilities) ? frame.capabilities : []);
       this.cliVersion = frame.claude_code_version;
+    }
+    if (frame.type === 'result' && !this.accepted && frame.startup_failure_reason === 'session_held_by_background') {
+      this.finish({ state: 'unknown', reason: 'session_busy_or_waiting' });
+      return;
     }
     const exact = matchesPrompt(frame, this.binding.threadId, this.messageId);
     if (this.yielded && (frame.isReplay === true && matchesUser(frame, this.binding.threadId, this.messageId)
@@ -176,13 +189,17 @@ class ClaudeTurn {
 
 export class ClaudeState {
   #active = new Map();
+  #mutating = new Set();
   #finished = new Map();
   #lastMessage = new Map();
   #listeners = new Set();
 
-  constructor({ loadSdk = loadClaudeSdk, executable = cliOption, now = Date.now } = {}) {
+  constructor({ loadSdk = loadClaudeSdk, executable = cliOption, readAgents = readClaudeAgents, receipts = claudeReceipts,
+    now = Date.now } = {}) {
     this.loadSdk = loadSdk;
     this.executable = executable;
+    this.readAgents = readAgents;
+    this.receipts = receipts;
     this.now = now;
   }
 
@@ -208,6 +225,8 @@ export class ClaudeState {
   async available() {
     const report = await this.loadSdk();
     if (!report.sdk) return report;
+    const reason = await claudeProfileReason();
+    if (reason) return { reason };
     const executable = await this.executable(report);
     return { ...report, executable };
   }
@@ -215,6 +234,8 @@ export class ClaudeState {
   async sdk() {
     const report = await this.available();
     if (!report.sdk) throw new TaskAdapterError('temporarily_unavailable', report.reason || 'claude_sdk_unavailable');
+    if (report.executable.protected && report.executable.reason)
+      throw new TaskAdapterError('temporarily_unavailable', report.executable.reason);
     return report;
   }
 
@@ -225,9 +246,22 @@ export class ClaudeState {
   }
 
   async list(directory) {
-    const { sdk } = await this.sdk();
-    const sessions = await sdk.listSessions(directory ? { dir: directory, includeWorktrees: false } : {});
-    return sessions.filter(row => validId(row.sessionId) && typeof row.cwd === 'string' && !row.archived);
+    const { sdk, executable } = await this.sdk();
+    const root = directory ? await claudeDirectory(directory) : undefined;
+    const sessions = await sdk.listSessions(root ? { dir: root, includeWorktrees: false } : {});
+    const rows = new Map();
+    for (const row of sessions) {
+      if (!validId(row.sessionId) || row.archived) continue;
+      const cwd = await claudeDirectory(row.cwd).catch(() => null);
+      if (!cwd || root && cwd !== root) continue;
+      rows.set(JSON.stringify([cwd, row.sessionId]), { ...row, cwd });
+    }
+    const catalog = [...rows.values()];
+    if (!catalog.length) return catalog;
+    const native = await this.readAgents(executable.pathToClaudeCodeExecutable, root || homedir());
+    if (native.state !== 'ready') return catalog;
+    const active = new Set(native.rows.map(row => row.sessionId).filter(validId));
+    return catalog.map(row => ({ ...row, nativeBusy: active.has(row.sessionId) }));
   }
 
   async info(binding, { newSession = false, allowArchived = false } = {}) {
@@ -243,20 +277,47 @@ export class ClaudeState {
     return info;
   }
 
-  busy(sessionId) { return this.#active.has(sessionId); }
+  busy(sessionId) { return this.#active.has(sessionId) || this.#mutating.has(sessionId); }
+
+  async nativeOwner(binding, runtime) {
+    try {
+      const { executable } = runtime || await this.runtime();
+      const native = await this.readAgents(executable.pathToClaudeCodeExecutable, binding.projectPath);
+      if (native.state === 'unsupported') return { state: await legacySessionOwner(binding.threadId), legacy: true };
+      if (native.state !== 'ready') return { state: 'unknown' };
+      for (const row of native.rows) {
+        if (row.sessionId === binding.threadId) return { state: 'busy' };
+        if (!validId(row.sessionId)) {
+          const cwd = await claudeDirectory(row.cwd).catch(() => null);
+          if (!cwd || cwd === binding.projectPath) return { state: 'unknown' };
+        }
+      }
+      return { state: 'clear' };
+    } catch {
+      return { state: 'unknown' };
+    }
+  }
 
   #lastTurn(sessionId) {
     return this.#finished.get(turnKey(sessionId, this.#lastMessage.get(sessionId)));
   }
 
-  async foreignWrite(binding, info) {
-    if (!recentWrite(info, this.now())) return false;
+  async foreignWrite(binding, info, { allowArchived = false, runtime } = {}) {
+    if (!info) return false;
     const id = binding.threadId;
     const turn = this.#lastTurn(id);
-    if (!turn?.finished.resultId || !turn.firstAssistantId || turn.binding.projectPath !== binding.projectPath
-        || !Number.isSafeInteger(info.fileSize)) return true;
-
     try {
+      if (this.busy(id) || !Number.isFinite(info.lastModified)) return true;
+      const owner = await this.nativeOwner(binding, runtime);
+      if (owner.state !== 'clear') return true;
+      const unchanged = async () => {
+        const current = await this.info(binding, { allowArchived });
+        return current.lastModified === info.lastModified && current.fileSize === info.fileSize
+          && this.#lastTurn(id) === turn && !this.busy(id);
+      };
+      if (!owner.legacy || !recentWrite(info, this.now())) return !await unchanged();
+      if (!turn?.finished.resultId || !turn.firstAssistantId || !sameBinding(turn.binding, binding)
+          || !Number.isSafeInteger(info.fileSize)) return true;
       const { sdk } = await this.sdk();
       if (typeof sdk.importSessionToStore !== 'function') return true;
       // Read the physical transcript through the SDK so a competing branch
@@ -276,10 +337,8 @@ export class ClaudeState {
           }
         }
       } }, { dir: binding.projectPath, includeSubagents: false });
-      if (foreign || !anchor || lastAssistant !== turn.lastAssistantId || await hasLiveSessionWriter(id)) return true;
-      const current = await this.info(binding);
-      return current.lastModified !== info.lastModified || current.fileSize !== info.fileSize
-        || this.#lastTurn(id) !== turn || this.busy(id);
+      return foreign || !anchor || lastAssistant !== turn.lastAssistantId || await legacySessionOwner(id) !== 'clear'
+        || !await unchanged();
     } catch {
       return true; // Ownership could not be confirmed for a recent write.
     }
@@ -287,8 +346,24 @@ export class ClaudeState {
 
   async history(binding, options) {
     const { sdk } = await this.sdk();
-    const rows = await sdk.getSessionMessages(binding.threadId, { dir: binding.projectPath, ...options });
-    return rows.filter(row => row.session_id === binding.threadId && !row.parent_tool_use_id && !row.parent_agent_id);
+    if (!validId(binding.threadId) || await claudeDirectory(binding.projectPath) !== binding.projectPath)
+      throw new TaskAdapterError('binding_mismatch', 'native_project_context_mismatch');
+    const rows = await sdk.getSessionMessages(binding.threadId, { ...options, dir: binding.projectPath });
+    return rows.filter(row => row.session_id === binding.threadId && !row.parent_tool_use_id && !row.parent_agent_id && !row.agent_id);
+  }
+
+  async mutateSession(binding, { allowArchived }, mutate) {
+    const id = binding.threadId;
+    const info = await this.info(binding, { allowArchived });
+    if (await this.foreignWrite(binding, info, { allowArchived }) || this.busy(id))
+      throw new TaskAdapterError('definitely_not_applied', 'session_busy_or_waiting');
+    this.#mutating.add(id);
+    try { return await mutate(); }
+    finally { this.#mutating.delete(id); }
+  }
+
+  recover(binding, messageId, taskId) {
+    return this.receipts.read(binding, messageId, taskId);
   }
 
   current(binding, messageId, taskId) {
@@ -308,10 +383,14 @@ export class ClaudeState {
     let info = await this.info(binding, { newSession: created });
     const previous = this.#lastTurn(binding.threadId);
     const duplicate = async () => this.#finished.has(turnKey(binding.threadId, messageId)) ||
+      await this.recover(binding, messageId, taskId) ||
       info && (await this.history(binding)).some(row => matchesUser(row, binding.threadId, messageId));
     if (await duplicate()) throw new TaskAdapterError('definitely_not_applied', 'claude_original_submission_exists');
     if (info) info = await this.info(binding);
-    if (await this.foreignWrite(binding, info) || this.busy(binding.threadId) || this.#lastTurn(binding.threadId) !== previous)
+    if (info && process.env.CLAUDE_CODE_RESUME_INTERRUPTED_TURN)
+      throw new TaskAdapterError('definitely_not_applied', 'native_operation_unsupported');
+    if (await this.foreignWrite(binding, info, { runtime: report }) || this.busy(binding.threadId) ||
+        this.#lastTurn(binding.threadId) !== previous)
       throw new TaskAdapterError('definitely_not_applied', 'session_busy_or_waiting');
     const turn = new ClaudeTurn(binding, { requestId, messageId, taskId, prompt, changed: value => this.#emit(value) });
     this.#active.set(binding.threadId, turn);
@@ -324,7 +403,8 @@ export class ClaudeState {
     }
     try {
       turn.query = report.sdk.query({ prompt: turn.input(), options: {
-        cwd: binding.projectPath, ...report.executable, includePartialMessages: true,
+        cwd: binding.projectPath, pathToClaudeCodeExecutable: report.executable.pathToClaudeCodeExecutable,
+        includePartialMessages: true,
         settingSources: ['user', 'project', 'local'],
         ...(info ? { resume: binding.threadId } : { sessionId: binding.threadId }),
         ...(model ? { model } : {}), permissionMode: mode || 'default',
@@ -362,8 +442,15 @@ export class ClaudeState {
       try { turn.query.close(); } catch {}
       if (this.#active.get(turn.binding.threadId) === turn) this.#active.delete(turn.binding.threadId);
       this.#remember(turn);
+      await this.persistResult(turn);
       this.#emit(turn, ['completed', 'failed', 'cancelled'].includes(turn.snapshot().state));
     }
+  }
+
+  async persistResult(turn) {
+    const terminal = turn.snapshot();
+    if (!turn.accepted || !terminal.resultId || !['completed', 'failed', 'cancelled'].includes(terminal.state)) return;
+    await this.receipts.write(turn, terminal).catch(() => {});
   }
 
   async accepted(turn, timeout) {
@@ -423,6 +510,7 @@ export class ClaudeState {
     catch { return null; }
     if (!Array.isArray(receipt?.still_queued) || receipt.still_queued.length) return null;
     turn.cancelReceipt = { stillQueued: [] };
+    if (turn.released) await this.persistResult(turn);
     this.#emit(turn, turn.snapshot().state === 'cancelled');
     return turn.cancelReceipt;
   }

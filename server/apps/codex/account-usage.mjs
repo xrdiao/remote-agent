@@ -17,22 +17,6 @@ export function desktopCodexSource(preferred) {
   return target && nativeWindowAt(target.ws);
 }
 
-async function desktopCodexAccount(preferred) {
-  const source = desktopCodexSource(preferred);
-  if (!source) return null;
-  await source.connect();
-  const account = await source.cdp.evaluate(helpersCall('refreshCodexUsage(false, true)'), { timeout: 8500 });
-  if (!account) throw new Error('Codex 窗口仍在读取账号，请稍后重试');
-  return account;
-}
-
-export async function ensureBackendAccount(s) {
-  const expected = await desktopCodexAccount(s.codexAccountWindowId);
-  const account = await codexBackend.alignAccount(expected);
-  if (!account.account && account.requiresOpenaiAuth) throw new Error('请先在电脑端登录 Codex');
-  return account;
-}
-
 export function codexAccountMetadata(value) {
   return { account: accountStamp(value), plan: accountPlan(value) };
 }
@@ -94,7 +78,6 @@ export function backendCodexUsage(publish, expectedAccount, observeAccount) {
 }
 
 export function publishCodexAccount(session, metadata) {
-  if (session.codexAccount?.account !== metadata.account) session.codexModelCatalog = null;
   session.codexAccount = metadata;
   appPlans.codex = metadata.plan;
   session.emit({ t: 'codexAccount', sel: session.selectionKey(), ...metadata });

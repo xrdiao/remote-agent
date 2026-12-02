@@ -282,7 +282,6 @@ export const methods = {
       let chat = await read();
       if (!this.liveRead(cdp, sel) || !this.acceptsChat(chat)) return;
       if (!chat && this.liveRead(cdp, sel) && await this.checkProjectTrust()) return;
-      if (!chat && this.app === 'codex' && this.liveRead(cdp, sel) && await this.checkCodexLogin()) return;
       if (!this.liveRead(cdp, sel) || this.historyLoading) return;
       if (!this.acceptsChat(chat)) return;
       if (this.app === 'devin') this.syncSession(chat);

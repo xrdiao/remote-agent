@@ -5,13 +5,14 @@ import { cdpRead } from './cdp.mjs';
 import { listWindows, phoneWindows, codexWindows } from './windows.mjs';
 import { CODEX_CDP_URL } from './config.mjs';
 import { PAGE_SRC, helpersCall } from './page/build.mjs';
-import { appPlans, quotaErrorMessage } from './agent/context.mjs';
+import { appPlans } from './agent/context.mjs';
 import { probeLatency } from './latency.mjs';
 import { launchAgents, detectAgents } from './launch.mjs';
 import { inspectCompatibility } from './apps/compatibility.mjs';
 import { AGENT_REGISTRY, nativeRoute, runAdapterMethod, runNativeAction, runNativeQueue } from './apps/index.mjs';
 import { unsupportedCapability } from './apps/adapter.mjs';
-import { sessionLibrarySnapshot, importLibrary, favoriteSession } from '../lib/session-library.mjs';
+import { importLibrary, favoriteSession } from '../lib/session-library.mjs';
+import { sessionLibraryForDevice } from './overview.mjs';
 import { computerId } from '../lib/auth.mjs';
 import { scanProjectWindows, projectWindowSettings } from './project-windows.mjs';
 import { nativeWindow, nativeWindowAt, configureNativeRetry, withNativeWindowRead } from './native-windows.mjs';
@@ -202,7 +203,7 @@ export const ROUTES = {
   sessionManage: { run: (s, m) => s.manageSession(String(m.id || ''), String(m.action || ''), m.name) },
   sessionLibrary: { fast: true, fastRun: (s, m) => {
     importLibrary(m.entries);
-    s.emit({ t: 'sessionLibrary', ...sessionLibrarySnapshot() });
+    s.emit({ t: 'sessionLibrary', ...sessionLibraryForDevice(s.deviceId) });
   } },
   sessionFavorite: { fast: true, fastRun: (s, m) => {
     try { favoriteSession(String(m.app || ''), m.id, m.favorite === true); }
@@ -488,7 +489,7 @@ export const ROUTES = {
   send: {
     fusionFree: true,
     run: (s, m) => s.sendMessage(String(m.text ?? ''), m.submit !== false, m.when, cleanMentions(m.mentions), { requestId: m.requestId, draft: m.draft, text: m.text, draftEpoch: m.draftEpoch }),
-    fail: (s, m, error) => s.emit({ t: 'sendFailed', requestId: m.requestId, message: quotaErrorMessage(s.app, error) || error?.message,
+    fail: (s, m, error) => s.emit({ t: 'sendFailed', requestId: m.requestId, message: error?.message,
       cancelled: error?.cancelled === true, unknown: error?.outcomeUnknown === true || error?.code === 'CDP_TRANSPORT' }),
   },
   mentionQuery: { switchRead: true,  run: (s, m) => s.mentionQuery(String(m.q ?? '').slice(0, 80), m.cat ? String(m.cat).slice(0, 40) : '', Number(m.seq) || 0, m.trigger === '/' ? '/' : '@', { text: String(m.text ?? ''), start: m.start, caret: m.caret }) },

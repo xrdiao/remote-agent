@@ -31,7 +31,7 @@ function projectHistory(chat, threadId, readStatus = false) {
 async function readBackend(row) {
   const id = row.threadId;
   await codexBackend.client.connect();
-  const thread = codexBackend.hasWriter(id) ? codexBackend.threads.get(id) : await codexBackend.readNativeThread(id);
+  const thread = codexBackend.hasWriter(id) ? codexBackend.threads.get(id) : await codexBackend.readNativeThread(id, cdpRead.getStore());
   assertNativeProject(thread && { threadId: thread.id, cwd: localFilePath(thread.cwd) }, row.workspace, id);
   return projectHistory(codexBackend.chat(id, NATIVE_LIMIT, thread, new Set()), id);
 }
@@ -65,8 +65,17 @@ export async function readSessionHistory(row, { limit = 30, before }) {
   }
   let transcript;
   try {
-    transcript = await cdpRead.run(AbortSignal.timeout(20000), () =>
-      awaitCdpRead(row.app === 'codex' && row.windowId === CODEX_BACKEND ? readBackend(row) : readDesktop(row)));
+    transcript = await cdpRead.run(AbortSignal.timeout(20000), async () => {
+      if (row.app === 'codex' && !row.host) {
+        try {
+          const value = await awaitCdpRead(readBackend(row));
+          if (value || row.windowId === CODEX_BACKEND) return value;
+        } catch (error) {
+          if (row.windowId === CODEX_BACKEND || error.code === 'native_project_context_mismatch') throw error;
+        }
+      }
+      return awaitCdpRead(readDesktop(row));
+    });
   } catch (error) {
     if (error.code === 'native_project_context_mismatch') throw error;
   }

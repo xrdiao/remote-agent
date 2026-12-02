@@ -56,7 +56,7 @@ const cursorDraftThread = id => id === 'empty-state-draft' || id.startsWith('dra
 
 export async function inspectNativeWindow(cdp, app, allowCursorDraft = false) {
   const startup = await call(cdp, `agentStartupState(${JSON.stringify(app)}, true)`);
-  if (!startup || startup.login) fail('native_window_not_ready');
+  if (!startup) fail('native_window_not_ready');
   const state = await call(cdp, 'agentState()');
   const draft = await call(cdp, 'composerDraft()');
   if (!state || str(state.thread) !== str(startup.thread)) fail('native_window_context_changed');
@@ -83,7 +83,7 @@ export async function readDesktopDispatchSettings(row, targets, sourceFor, fresh
 
 export async function inspectDesktopDispatchWindow(cdp, editorCdp, app) {
   const startup = await call(cdp, `agentStartupState(${JSON.stringify(app)}, true)`);
-  if (!startup || startup.login) fail('native_window_not_ready');
+  if (!startup) fail('native_window_not_ready');
   const id = str(startup.thread);
   const draft = app === 'cursor' && cursorDraftThread(id);
   const [state, context] = await Promise.all([

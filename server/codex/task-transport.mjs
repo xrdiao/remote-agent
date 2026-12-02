@@ -123,7 +123,7 @@ export async function sendNativeMessage(device, args, auth, deps) {
   const when = args.when || 'idle';
   const requestedApproval = args.created_session ? args.new_task_approval_mode : undefined;
   assertSendMode(args.app, when);
-  return withNativeControl(device, args, auth, { allowBusy: ['now', 'queue'].includes(when) },
+  return withNativeControl(device, args, auth, { allowBusy: ['now', 'queue'].includes(when), resumeCodex: true },
     async ({ view, row, verdict, env, events, requestId, sel, native, setSetting }) => {
       if (args.routing_settings) {
         const target = { app: row.app, project: fusionProject(args.project_path), ...args.routing_settings, when };
@@ -280,6 +280,9 @@ export async function readNativeProgress(device, args, deps, { taskProof = false
     const current = await selectSession(id, sel, env, reviewer, args.project_path).catch(() => null);
     if (!current || current.verdict.target?.ws !== selected.verdict.target?.ws)
       info = { reason: 'native_read_binding_changed' };
+    else if (taskProof && env.codexWindowWriter
+        && !await env.codexWindowWriter(current.row, current.native).catch(() => false))
+      info = { reason: 'codex_runtime_owner_unverified' };
   }
   if (args.expected_codex_submit?.phase === 'preflight' && !info.nativeSubmission) reconciledRequestId = undefined;
   submission = info.nativeSubmission || submission;

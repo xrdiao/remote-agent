@@ -39,12 +39,14 @@ export function createClaudeTaskAdapter(definition, {
 
   const toSession = (context, project, row) => ({
     ...bind(context, project, row.sessionId),
-    session: { title: row.customTitle || row.summary || '', busy: state.busy(row.sessionId),
+    session: { title: row.customTitle || row.summary || '', busy: state.busy(row.sessionId) || row.nativeBusy === true,
       waiting: '', dormant: false, updated: row.lastModified },
   });
   async function sessions(context, directory) {
     const report = await state.available();
     if (!report.sdk) return { sessions: [], reason: report.reason };
+    if (report.executable.protected && report.executable.reason)
+      return { sessions: [], reason: report.executable.reason };
     let rows;
     try { rows = await state.list(directory); }
     catch { return { sessions: [], reason: 'claude_session_catalog_unavailable' }; }
@@ -109,6 +111,10 @@ export function createClaudeTaskAdapter(definition, {
         return observation(exact, messageId, { ...snapshot, approvalReceipt, requestId,
           accepted: !!turn.accepted, detached: !!turn.released && !snapshot.resultId });
     }
+    if (request.task && request.options?.terminalOnly !== true) {
+      const recovered = await state.recover(exact, messageId, taskId);
+      if (recovered) return observation(exact, messageId, recovered);
+    }
     let accepted = false;
     try {
       await state.info(exact, { allowArchived: true });
@@ -124,7 +130,7 @@ export function createClaudeTaskAdapter(definition, {
       : accepted ? 'claude_history_has_prompt_without_terminal_proof'
         : turn?.snapshot().reason || 'claude_exact_receipt_unavailable';
     const detached = !turn && request.task?.native_message_id === messageId;
-    return observation(exact, accepted || detached ? messageId : undefined, { state: 'unknown', reason, accepted, detached, requestId });
+    return observation(exact, accepted || detached ? messageId : undefined, { state: 'unknown', reason, detached, requestId });
   }
 
   function validate({ model, when, effort, fast, approval_mode: approvalMode, attachments }) {
@@ -207,13 +213,14 @@ export function createClaudeTaskAdapter(definition, {
       const exact = await checked(binding, context);
       await state.info(exact);
       const history = await state.history(exact);
+      const busy = state.busy(exact.threadId) || (await state.nativeOwner(exact)).state === 'busy';
       scope(context, false);
       const before = args.before ? history.findIndex(row => row.uuid === args.before) : history.length;
       if (before < 0) throw new TaskAdapterError('binding_mismatch', 'native_history_cursor_invalid');
       const messages = history.slice(0, before).filter(row => ['user', 'assistant'].includes(row.type)
         && contentText(row.message?.content).trim());
       const recent = messages.slice(-Math.min(30, args.limit || 30));
-      return { app: exact.app, window_id: exact.windowId, thread_id: exact.threadId, busy: state.busy(exact.threadId),
+      return { app: exact.app, window_id: exact.windowId, thread_id: exact.threadId, busy,
         messages: recent.map(row => ({ role: row.type, text: contentText(row.message.content).slice(0, 8000) })),
         ...(messages.length > recent.length ? { next_before: recent[0].uuid } : {}) };
     },
@@ -275,7 +282,8 @@ export function createClaudeTaskAdapter(definition, {
         } });
       const accepted = await state.accepted(turn, ackTimeoutMs).catch(() => false);
       return submission(exact, context, requestId, messageId, accepted ? 'submitted' : 'unknown',
-        accepted ? undefined : 'native_receipt_pending', turn.accepted);
+        accepted ? undefined : turn.finished?.reason === 'session_busy_or_waiting'
+          ? 'session_busy_or_waiting' : 'native_receipt_pending', turn.accepted);
     },
 
     readProgress: observe,
@@ -324,26 +332,30 @@ export function createClaudeTaskAdapter(definition, {
       const exact = await checked(binding, context, args.action !== 'session_actions');
       const { sdk } = await state.sdk();
       const methods = { rename: 'renameSession', archive: 'archiveSession', delete: 'deleteSession' };
-      await state.info(exact, { allowArchived: args.session_action === 'delete' });
-      if (args.action === 'session_actions')
+      if (args.action === 'session_actions') {
+        await state.info(exact);
         return { actions: Object.keys(methods).filter(key => typeof sdk[methods[key]] === 'function') };
+      }
       const name = args.session_action;
       const method = Object.hasOwn(methods, name) && methods[name];
       if (!method || typeof sdk[method] !== 'function') throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
-      if (state.busy(exact.threadId)) throw new TaskAdapterError('definitely_not_applied', 'session_busy_or_waiting');
       const title = (args.name || '').trim();
       if (name === 'rename' && !title) throw new TaskAdapterError('definitely_not_applied', 'invalid_session_name');
-      scope(context, true);
-      try {
-        const opts = { dir: exact.projectPath };
-        await sdk[method](exact.threadId, ...(name === 'rename' ? [title, opts] : [opts]));
-        const current = await sdk.getSessionInfo(exact.threadId, opts);
-        if (name === 'delete' ? current !== undefined : name === 'archive' ? current?.archived !== true : current?.customTitle !== title)
-          throw new Error('claude_session_mutation_unconfirmed');
-      } catch (cause) {
-        throw new TaskAdapterError('outcome_unknown', 'claude_session_mutation_unconfirmed', { cause });
-      }
-      return { ok: true, action: name, thread_id: exact.threadId };
+      return state.mutateSession(exact, { allowArchived: name === 'delete' }, async () => {
+        await checked(binding, context, true);
+        context.auth?.authorizeDispatch?.();
+        try {
+          const opts = { dir: exact.projectPath };
+          await sdk[method](exact.threadId, ...(name === 'rename' ? [title, opts] : [opts]));
+          const current = await sdk.getSessionInfo(exact.threadId, opts);
+          if (name === 'delete' ? current !== undefined : name === 'archive'
+            ? current?.archived !== true : current?.customTitle !== title)
+            throw new Error('claude_session_mutation_unconfirmed');
+        } catch (cause) {
+          throw new TaskAdapterError('outcome_unknown', 'claude_session_mutation_unconfirmed', { cause });
+        }
+        return { ok: true, action: name, thread_id: exact.threadId };
+      });
     },
   };
 }

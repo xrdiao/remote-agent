@@ -8,7 +8,7 @@ import { automaticSessionReason, rememberRoutingSettings, reusableSessionReason,
 import { leaseWindow } from '../../window-use.mjs';
 import { ConversationRef } from '../../session/binding.mjs';
 import { PAGE_SRC, helpersCall } from '../../page/build.mjs';
-import { IS_WIN, devinEditorApp, samePath } from '../../../lib/platform.mjs';
+import { IS_WIN, devinEditorApp, localFilePath, samePath } from '../../../lib/platform.mjs';
 import { sameWindowsRealProject } from '../../../lib/platform/windows.mjs';
 import { workspaceAllowsSession } from './workspace.mjs';
 import { cdpRead } from '../../cdp.mjs';
@@ -85,7 +85,7 @@ async function evaluate(row, app, native, env, deviceId, ownerProbe) {
     if (!info?.exists || !info.allowed) return { ok: false, reason: 'codex_backend_unavailable' };
     if (info.nativeOwner) return { ok: false, reason: 'codex_backend_native_owner' };
     if (!info.ready) return { ok: false, reason: 'codex_backend_unavailable' };
-    return { ok: true, backend: true, writer: !!info.writer };
+    return { ok: true, backend: true, writer: !!info.writer, writable: info.writable, resumable: info.resumable };
   }
   if (row.dormant) return { ok: false, reason: 'native_window_not_ready' };
   const targets = (native.targets || []).filter(item => item.app === app
@@ -256,6 +256,13 @@ async function createRealDeps() {
       catalogReady: app => !!native.nativeSessionCatalog(app)?.ready,
     }),
     sourceFor,
+    async codexWindowWriter(row, nativeInfo) {
+      const source = sourceFor(row, nativeInfo);
+      await source.connect();
+      const owner = await source.cdp.evaluate(helpersCall(
+        `nativeSessionInfo('codex', ${JSON.stringify(row.threadId)}, 'owner')`), { timeout: 3000 });
+      return !!owner?.cwd && await sameProject(localFilePath(owner.cwd), row.workspace);
+    },
     capabilities: async app => registry.getUiAdapter(app)?.capabilities || {},
     async routingTarget(app, project, requested, native) {
       if (desktopDispatchApp(app)) {
@@ -306,8 +313,8 @@ async function createRealDeps() {
     projectMatches: sameProject,
     readContext: async (sel, info) => {
       if (sel.app === 'codex' && sel.windowId === CODEX_BACKEND) {
-        const { thread } = await codexState.codexBackend.client.request('thread/read',
-          { threadId: sel.threadId, includeTurns: false });
+        const backend = codexState.codexBackend;
+        const thread = await backend.readNativeMetadata(sel.threadId);
         return thread && { threadId: thread.id, cwd: thread.cwd };
       }
       return readNativeContext(sourceFor(sel, info).cdp, sel.app, sel.threadId);
@@ -326,6 +333,7 @@ async function createRealDeps() {
     },
     codexCreationReady: async () => {
       try {
+        if (codexState.codexBackend.client.readOnly) return false;
         await codexState.codexBackend.client.connect();
         return codexState.codexBackend.client.ready;
       } catch { return false; }
@@ -333,6 +341,7 @@ async function createRealDeps() {
     createCodexSession: (project, title, onCreated, beforeCreate, onLateCreated) => codexState.codexBackend.create(project,
       { title, onCreated, beforeCreate, onLateCreated }),
     withNewCodexWriter: (row, action) => codexState.codexBackend.withWriter(row.threadId, action),
+    withCodexSendWriter: (row, action) => codexState.codexBackend.withWriter(row.threadId, action, { resumeProject: row.workspace }),
     initializeCodexApproval: (row, mode) => codexState.codexBackend.initializeNewTaskApproval(row.threadId, row.workspace, mode),
     prepareView: prepareNativeView,
     createOnView: createNativeSessionOnView,
@@ -377,18 +386,19 @@ async function createRealDeps() {
     prepareBackendInteraction: (row, receipt, pending, options) =>
       prepareCodexBackendInteraction(codexState.codexBackend, row, receipt, pending, options),
     isBackendThread: row => row.app === 'codex' && str(row.windowId) === CODEX_BACKEND,
-    backendInfo: async (id, deviceId, _row, ownerProbe) => {
+    backendInfo: async (id, deviceId, row, ownerProbe) => {
       const backend = codexState.codexBackend;
       if (!backend.records.has(id)) return { exists: false };
       if (!backend.canAccess(id, deviceId)) return { exists: true, allowed: false };
       let nativeOwner = false;
-      try { nativeOwner = !!await (ownerProbe || registry.getUiAdapter('codex').adapter.backendOwner(id, false, '')); }
+      try { nativeOwner = (await (ownerProbe || registry.getUiAdapter('codex').adapter.backendOwner(id, false, '')))?.role === 'owner'; }
       catch { nativeOwner = true; }
       // Like the phone path, the matching authorized background thread may
       // be the first consumer of the app-server after a relay restart.
       if (!nativeOwner) try { await backend.client.connect(); } catch { /* readiness remains false */ }
       return { exists: true, allowed: backend.canAccess(id, deviceId), ready: !!backend.client.ready,
-        writer: backend.hasWriter(id), nativeOwner };
+        writer: backend.hasWriter(id), writable: backend.canWrite(id),
+        resumable: backend.canResume(id, row.workspace), nativeOwner };
     },
     newRequestId: async () => crypto.randomUUID(),
     withSession: (id, client, action) => sessionModule.withTemporarySession(client, id, action),
@@ -544,7 +554,7 @@ export async function probeLegacyNativeApp(app, { env, id, rows, reviewer, owner
       workspace: str(row.workspace),
       native: verdict.ok,
       backend: !!verdict.backend,
-      sendable: verdict.ok && !row.busy && !row.waiting,
+      sendable: verdict.ok && (verdict.writable !== false || verdict.resumable) && !row.busy && !row.waiting,
       busy: !!row.busy,
       waiting: str(row.waiting),
     };
@@ -559,13 +569,14 @@ export async function probeLegacyNativeApp(app, { env, id, rows, reviewer, owner
   if (limited.some(row => row.reason === 'native_cdp_unavailable')) limitations.push('native_cdp_unavailable');
   if (limited.some(row => row.reason === 'native_window_not_ready')) limitations.push('native_window_not_ready');
   const nativeSessionReady = sessions.length > 0;
-  const canCreateTask = nativeSessionReady || canCreateSession;
+  const writableSession = verdicts.some(verdict => verdict.ok && verdict.writable !== false);
+  const canCreateTask = writableSession || canCreateSession;
   const serviceReady = nativeSessionReady || canCreateSession;
   const cancelSupported = impl.cancel && typeof env.exactCancel === 'function';
   const approveSupported = impl.approve || typeof env.preparePermission === 'function';
-  const canSend = nativeSessionReady && impl.send;
-  const canCancel = cancelSupported && nativeSessionReady;
-  const canApprove = serviceReady && approveSupported;
+  const canSend = impl.send && (writableSession || verdicts.some(verdict => verdict.ok && verdict.resumable));
+  const canCancel = cancelSupported && writableSession;
+  const canApprove = canCreateTask && approveSupported;
   // Availability describes the adapter. A particular turn or pending request is checked separately.
   const action = (implemented, available, unavailableReason, unknown = false) => ({
     available: !!available,
@@ -629,7 +640,8 @@ export async function verifyExistingTaskSession(device, args, auth, deps, prefer
     const matches = sessions.filter(row => row.app === selection.app && matchesPreferredTaskSession(row, preferred));
     if (matches.length === 1) selection = { ...selection, windowId: matches[0].windowId };
   }
-  const { row } = await selectSession(id, selection, env, auth.allowSession, '', null, true);
+  const { row, verdict } = await selectSession(id, selection, env, auth.allowSession, '', null, true);
+  if (verdict.writable === false && !verdict.resumable) fail('codex_runtime_owner_unverified');
   return row;
 }
 
@@ -705,6 +717,7 @@ export async function reusableNativeSessions(device, { app, project, model, effo
   let idleQueueTarget;
   for (const row of sessions.slice().sort((a, b) => order(a) - order(b))) {
     if (row.app !== app) continue;
+    if (row.app === 'codex' && row.windowId === CODEX_BACKEND && row.readOnly) continue;
     const filtered = routingDirectoryRejection(row, desktopDispatch, seen, auth, project);
     if (filtered) {
       diagnostic?.candidate(filtered, !row.host && row.workspace === project.root && filtered !== 'access_denied' ? row.threadId : null);
@@ -764,6 +777,13 @@ async function withNativeControl(device, args, auth, options, action, deps) {
   const { row, native, verdict } = args.created_session
     ? await selectCreatedSession(id, sel, env, reviewer, args)
     : await selectSession(id, sel, env, reviewer, args.project_path, null, false, options.desktopDispatch);
+  const canAcquire = verdict => options.resumeCodex && verdict.resumable && typeof env.withCodexSendWriter === 'function';
+  if (!options.readOnly && verdict.writable === false && !canAcquire(verdict)) fail('codex_runtime_owner_unverified');
+  const assertWindowWriter = async () => {
+    if (!options.readOnly && sel.app === 'codex' && !verdict.backend && env.codexWindowWriter
+        && !await env.codexWindowWriter(row, native)) fail('codex_runtime_owner_unverified');
+  };
+  await assertWindowWriter();
   const events = [], client = Object.assign(new EventEmitter(), { readyState: 1,
     send(raw) { const message = JSON.parse(raw); events.push(message); },
     ping(payload) { this.emit('pong', payload); } });
@@ -774,6 +794,7 @@ async function withNativeControl(device, args, auth, options, action, deps) {
     view.controlAuthorization = async () => {
       if (!await env.validDevice(id)) fail('device_pairing_revoked');
       if (reviewer && !reviewer(row)) fail('session_not_allowed');
+      await assertWindowWriter();
       auth.authorizeDispatch?.();
     };
     const release = !verdict.backend ? leaseWindow(sel.app, sel.windowId, view, true) : () => {};
@@ -792,6 +813,7 @@ async function withNativeControl(device, args, auth, options, action, deps) {
         const current = await selectSession(id, sel, env, reviewer, args.project_path, null, false, options.desktopDispatch);
         if (current.verdict.backend !== verdict.backend || current.verdict.target?.ws !== verdict.target?.ws)
           fail('native_window_context_changed');
+        if (!options.readOnly && current.verdict.writable === false && !canAcquire(current.verdict)) fail('codex_runtime_owner_unverified');
         return current;
       };
       const current = await reselect();
@@ -807,7 +829,10 @@ async function withNativeControl(device, args, auth, options, action, deps) {
       return await runAgentControl(view, () => {
         auth.beforeAction?.();
         started = true;
-        return action({ view, row: current.row, verdict, env, events, requestId, sel, native, setSetting });
+        const execute = () => action({ view, row: current.row, verdict, env, events, requestId, sel, native, setSetting });
+        if (current.verdict.writable === false && canAcquire(current.verdict))
+          return env.withCodexSendWriter(current.row, async () => { await view.controlAuthorization(); return execute(); });
+        return execute();
       });
     } finally { release(); }
   });
@@ -821,9 +846,13 @@ async function withNativeControl(device, args, auth, options, action, deps) {
 async function manageNativeSession(device, args, auth, deps) {
   const env = await resolveDeps(deps), id = deviceIdOf(device), sel = selectArgs(args);
   requireScope(auth, args.action === 'session_actions' ? ['ra:read', 'ra:control'] : ['ra:control']);
-  const { row } = await selectSession(id, sel, env, auth?.allowSession || env.allowSession);
+  const { row, verdict } = await selectSession(id, sel, env, auth?.allowSession || env.allowSession);
   if (typeof env.manageSession !== 'function') fail('native_operation_unsupported');
   const action = args.action === 'session_actions' ? 'actions' : args.session_action;
+  if (verdict.writable === false) {
+    if (action === 'actions') return { actions: [] };
+    fail('codex_runtime_owner_unverified');
+  }
   if (args.action === 'manage_session' && !['rename', 'archive', 'delete'].includes(action)) fail('native_operation_unsupported');
   if (action === 'rename' && !str(args.name).trim()) fail('invalid_name');
   try { return await env.manageSession(id, row, action, args.name); }

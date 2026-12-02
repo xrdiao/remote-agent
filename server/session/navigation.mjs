@@ -281,22 +281,17 @@ export const bindingMethods = {
     } else if (startup) {
       const pending = this.startupPending = {};
       try {
-        const state = await this.withFocus(async () => {
+        await this.withFocus(async () => {
           await this.adapter.openDefaultSession?.call(this);
           if (this.pendingProject?.trust) return null;
           const state = await this.waitFor(`agentStartupState(${JSON.stringify(win.app)}, true)`, 250);
           if (!state) throw new Error('会话输入区尚未就绪，请重试');
           cdpRead.getStore()?.throwIfAborted();
           SessionBinding.commit(this, { threadId: state.thread || '', selectedThread: state.thread || '' });
-          return state;
         });
         cdpRead.getStore()?.throwIfAborted();
         this.startupPending = null;
         if (this.pendingProject?.trust) return;
-        if (state.login) {
-          this.emit({ t: 'attachFailed', ready: false, message: '请先在电脑端登录 Codex，再重试当前会话' });
-          return;
-        }
         this.bindingReady = true;
         await attached();
         await this.withFocus(() => this.setMode(this.mode, true));

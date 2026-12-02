@@ -256,13 +256,10 @@ function codexBackendInterrupted(turn) {
 
 export async function cancelExactCodexBackendTurn(backend, row, receipt, { prompt, submission, binding, beforeStop } = {}) {
   const read = async () => {
+    if (!backend.hasWriter(row.threadId)) fail('codex_runtime_owner_unverified');
     await backend.refresh(row.threadId, { reconcile: true });
-    let thread = backend.threads.get(row.threadId);
+    const thread = backend.threads.get(row.threadId);
     let state = codexBackendTaskState(backend, row, receipt, prompt, thread, submission);
-    if (state?.latest && state.turn.status === 'inProgress' && !backend.hasWriter(row.threadId)) {
-      thread = await backend.load(row.threadId, { deferGoalContinuation: true });
-      state = codexBackendTaskState(backend, row, receipt, prompt, thread, submission);
-    }
     if (!state) {
       const accepted = backend.submissions.get(row.threadId), turn = thread?.turns.at(-1);
       const prefix = `${row.threadId}:user-message:`;
@@ -334,6 +331,8 @@ export function readCodexBackendProgress(backend, row, args, thread) {
   const state = codexBackendTaskState(backend, row, receipt, args.expected_prompt, thread, expected);
   if (!state) return {};
   const { turn, current, latest, busy, requests } = state, approval = args.expected_command_approval;
+  if (!backend.hasWriter(row.threadId) && !backend.hasObservedTurn?.(row.threadId, turn.id))
+    return { reason: 'codex_runtime_owner_unverified' };
   const reply = turn.items.findLast(item => ['agentMessage', 'plan'].includes(item.type) && item.text?.trim());
   const hasTurnRequest = requests.some(request => request.params.turnId === turn.id);
   const exactCompletion = turn.status === 'completed' && (!!reply || !hasTurnRequest && turn.items.some(item =>
@@ -390,26 +389,19 @@ export async function readCodexBackendTaskProgress(backend, row, args) {
     return { available:true, ...cached };
   const generation = backend.client.generation;
   const signal = cdpRead.getStore() || AbortSignal.timeout(8000);
-  let thread = await backend.readNativeThread(row.threadId, signal);
+  const thread = await backend.readNativeThread(row.threadId, signal);
   const current = () => backend.client.generation === generation && backend.client.ready;
   signal.throwIfAborted();
   if (!current()) return {};
-  let observed = args.after_message_id ? readCodexBackendProgress(backend, row, args, thread) : {};
+  const observed = args.after_message_id ? readCodexBackendProgress(backend, row, args, thread) : {};
   const needsWriter = !backend.hasWriter(row.threadId);
   let queue;
-  if (!observed.nativeTurnId && (args.reconcile_codex_send || args.native_queued && needsWriter)) {
+  if (!observed.nativeTurnId && !needsWriter && (args.reconcile_codex_send || args.native_queued)) {
     const preflight = args.expected_codex_submit?.phase === 'preflight';
     queue = await readCodexBackendSubmitQueue(backend, row,
       preflight ? { ...args, after_message_id:'' } : args, thread, generation, signal);
   }
-  if (needsWriter && (observed.exactActive || queue?.reconciledQueueId)) {
-    // Subscribe to the original native writer after a relay restart. Native
-    // goals must not continue merely because a task is being observed.
-    thread = await backend.load(row.threadId, { deferGoalContinuation: true });
-    signal.throwIfAborted();
-    if (!current()) return {};
-    observed = readCodexBackendProgress(backend, row, args, thread);
-  }
+  if (observed.reason === 'codex_runtime_owner_unverified') return observed;
   if (!observed.nativeTurnId && queue) return current() ? { available:true, ...queue } : {};
   const terminal = observed.exactCompletion || observed.exactFailure || observed.exactCancellation;
   const dispatchOccupancy = observed.exactCancellation && observed.nativeTurnId !== args.expected_cancel_turn_id
@@ -434,7 +426,8 @@ export async function readCodexBackendOccupancy(backend, row, thread, generation
   if (requests || queue.length || active(thread.turns) || active(live?.turns)
       || [thread,live].some(record => record?.status?.type === 'active')) return 'occupied';
   const terminal = turns => turns.every(turn => ['completed','failed'].includes(turn.status) || codexBackendInterrupted(turn));
-  if (['idle','notLoaded'].includes(thread.status?.type) && terminal(thread.turns) && (!live || terminal(live.turns)))
+  if (backend.hasWriter(row.threadId) && ['idle','notLoaded'].includes(thread.status?.type)
+      && terminal(thread.turns) && (!live || terminal(live.turns)))
     return 'clear';
 }
 

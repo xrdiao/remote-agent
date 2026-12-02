@@ -176,11 +176,6 @@ function applyCodexAccount(value) {
   if (previous !== value.account) {
     codexAccounts.set(key, value.account);
     quotaCache.delete(key);
-    if (previous !== undefined) {
-      for (const name of [...menuCache.keys()]) if (name.startsWith(menuCachePrefix())) menuCache.delete(name);
-      menuRequest++;
-      if (menuPending) showMenuError(menuPending.kind, 'Codex 账号已更新，请重新读取菜单');
-    }
     renderQuota({ missing: true, quota: [], limits: [] });
   }
   appPlans = { ...appPlans, codex: value.plan || '' };

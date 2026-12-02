@@ -110,7 +110,8 @@ async function list(s, m) {
     list: [{ id: NEW + encodeURIComponent(origin.windowId), title: '＋ 新建会话', workspace: origin.windowId, ui: true },
       ...rows.filter(row => row.cwd === origin.windowId).map(row => ({
         id: row.sessionId, title: row.customTitle || row.summary, workspace: row.cwd, window: path.basename(row.cwd),
-        current: row.sessionId === origin.threadId, running: claudeCode.busy(row.sessionId), lastUsed: row.lastModified,
+        current: row.sessionId === origin.threadId, running: claudeCode.busy(row.sessionId) || row.nativeBusy === true,
+        lastUsed: row.lastModified,
       }))] });
 }
 
@@ -233,8 +234,10 @@ const routes = {
 
 export async function discoverClaude(report) {
   const result = await claudeCode.available();
-  report?.push({ app: 'claude', windows: result.sdk ? 1 : 0, ...(result.reason && { error: result.reason }) });
-  return result.sdk ? [{ id: 'claude', app: 'claude', name, title: name, kind: 'local' }] : [];
+  const reason = result.reason || (result.executable?.protected && result.executable.reason);
+  const available = result.sdk && !reason;
+  report?.push({ app: 'claude', windows: available ? 1 : 0, ...(reason && { error: reason }) });
+  return available ? [{ id: 'claude', app: 'claude', name, title: name, kind: 'local' }] : [];
 }
 
 export const adapter = {

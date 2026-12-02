@@ -385,12 +385,10 @@ export const methods = {
       await this.openBound({ id: 'codex', app: 'codex', title: page.rawTitle || target.title, ws: page.ws, port: CODEX_CDP_URL },
         page.ws, page.chatWs, { windowId: target.id, threadId: this.pendingProject?.threadId || '', deferred: true });
     }
-    if (await this.checkCodexLogin()) return false;
     if (needThread) return this.waitCodexNewChatReady();
     const state = await this.cdp.evaluate(helpersCall('agentStartupState("codex", true)'), { timeout: Math.max(1, deadline - Date.now()) })
       || await this.waitFor('agentStartupState("codex", true)', Math.max(0, Math.ceil((deadline - Date.now()) / 120)));
     if (!state) throw new Error('项目已打开，但 Codex 会话数据尚未就绪');
-    if (state.login) { await this.checkCodexLogin(); return false; }
     if (this.fusionBinding && !await this.waitFor('modelItemsFast(true)?.length > 0', Math.max(0, Math.ceil((deadline - Date.now()) / 120))))
       throw new Error('Codex 侧边栏已打开，但主工作台的原生模型目录尚未就绪');
     return true;

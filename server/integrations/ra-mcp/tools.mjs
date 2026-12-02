@@ -1,6 +1,7 @@
 import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, isWindowlessTask, taskAddressCapability,
   taskAgentIds, taskSessionKey, taskTransport, validTaskAddress } from '../../agents/definitions.mjs';
 import { getUiAdapter } from '../../agents/registry.mjs';
+import { CODEX_BACKEND } from '../../codex/state.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import { publicErrorCode } from './errors.mjs';
 import fs from 'node:fs';
@@ -31,8 +32,8 @@ import { nativeTaskLedger, discoverNativeApps, hasReadyCursorSession, listNative
 export { checkArgs, definitions } from './schemas.mjs';
 const filePath = process.platform === 'win32' ? windowsMcpPath : input => input;
 const publishFile = process.platform === 'win32' ? publishWindowsMcpFile : undefined;
-const selected = async (device, args) => {
-  const snapshot=await mcpOverviewSnapshot(device.id,args.app,{threadId:args.thread_id,allowSession:workspaceAllowsSession});
+const selected = async (device, args, exactBackend = false) => {
+  const snapshot=await mcpOverviewSnapshot(device.id,args.app,{threadId:args.thread_id,allowSession:workspaceAllowsSession,exactBackend});
   const list=snapshot.sessions.filter(s=>s.app===args.app&&s.windowId===args.window_id&&s.threadId===args.thread_id&&!s.dormant&&workspaceAllowsSession(s));
   if(list.length!==1 || list[0].host)throw Error('session_not_found_or_remote');
   return list[0];
@@ -128,7 +129,7 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
 }
 function readSession(device, args) {
   return readNativeSession(device, args, { auth: { scope: 'ra:read', allowSession: workspaceAllowsSession },
-    selectSession: ref => selected(device, ref),
+    selectSession: ref => selected(device, ref, ref.app === 'codex' && ref.window_id === CODEX_BACKEND),
     assertDevice: () => getValidDevice(device.id) });
 }
 

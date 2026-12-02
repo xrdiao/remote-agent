@@ -19,7 +19,7 @@ import { peerTransferApi } from './transfer/peer.mjs';
 import { voiceStatus, loadWorker } from '../voice/service.mjs';
 import { voiceEngines } from '../voice/config.mjs';
 import { uploads, removeUpload, registerUpload, updateUpload } from '../../lib/uploads.mjs';
-import { overviewSnapshot, overviewPreview } from '../overview.mjs';
+import { overviewSnapshot, overviewPreview, refreshCodexOverview } from '../overview.mjs';
 import { inspectCodexOverviewSession, manageOverviewSession } from '../overview-actions.mjs';
 import { uploadDocument, imageTypes } from '../../lib/shared-rules.mjs';
 import { localFilePath } from '../../lib/platform.mjs';
@@ -336,7 +336,10 @@ export async function handleApi(req, res, route, raCore, getPairedHub) {
       return json(req, res, 409, { error: e.message });
     }
   }
-  if (route === '/api/overview' && req.method === 'GET') return json(req, res, 200, { id: computerId(), name: computerName(), ...overviewSnapshot(device.id) });
+  if (route === '/api/overview' && req.method === 'GET') {
+    await refreshCodexOverview();
+    return json(req, res, 200, { id: computerId(), name: computerName(), ...overviewSnapshot(device.id) });
+  }
   if (route === '/api/overview/preview' && req.method === 'GET') {
     try {
       const target = Object.fromEntries(new URL(req.url, 'http://relay').searchParams);
