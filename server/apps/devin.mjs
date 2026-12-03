@@ -23,6 +23,36 @@ const devinThreadReady = `async id => {
   return { thread, ready: ready && h.activeThread() === id, context };
 }`;
 
+function devinAbsoluteFilePath(value) {
+  try {
+    const file = localFilePath(value);
+    return path.isAbsolute(file) && (!IS_WIN || /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+)/i.test(file)) ? file : '';
+  } catch { return ''; }
+}
+
+async function devinProjectFileRows(binding, rows) {
+  if (!rows.length || !binding.threadId) return rows;
+  const id = JSON.stringify(binding.threadId);
+  const scope = await binding.cdp.evaluate(helpersCall(`nativeSessionInfo('devin', ${id}, 'fileReferenceScope')`));
+  const project = devinAbsoluteFilePath(scope?.cwd);
+  if (!project) return rows;
+  const roots = (scope.roots || []).map(devinAbsoluteFilePath);
+  const inProject = file => {
+    const relative = path.relative(project, file);
+    return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+  };
+  return rows.filter(({ label, folder }) => {
+    const file = devinAbsoluteFilePath(label);
+    if (file) return inProject(file);
+    if (!folder || /…|(?:^|[\\/])\.{3}(?:[\\/]|$)/.test(folder)) return true;
+    const absoluteFolder = devinAbsoluteFilePath(folder);
+    if (absoluteFolder) return inProject(path.resolve(absoluteFolder, label));
+    if (/^(?:[~\\/]|[a-z][\w+.-]*:)/i.test(folder)) return true;
+    // Relative folders can only rule out a file when every native search root is known.
+    return !roots.length || roots.some(root => !root || inProject(path.resolve(root, folder, label)));
+  });
+}
+
 // Support belongs to Devin's adapter; selected-model and surface availability stay native.
 export const capabilities = agentDefinitions.devin.ui.capabilities;
 
@@ -265,11 +295,10 @@ export const adapter = {
         } else if (q) {
           await this.assertSelectedThread();
           binding.assertCurrent(this);
-          if (q.startsWith('file:')) await this.checkDevinFileReferenceScope(binding);
           await cdp.send('Input.insertText', { text: q });
         }
-        if (prefix === '@file:') await this.checkDevinFileReferenceScope(binding);
-        const rows = await this.mentionSettle(seq, binding);
+        let rows = await this.mentionSettle(seq, binding);
+        if (q.startsWith('file:') || prefix === '@file:') rows = await devinProjectFileRows(binding, rows);
         await this.assertSelectedThread();
         binding.assertCurrent(this);
         return { rows, prefix };
@@ -1058,13 +1087,6 @@ async envPick(label) {
 
 
 // ---- Devin "@" mentions: drive Devin's own typeahead so the result is a real chip ----
-async checkDevinFileReferenceScope(binding) {
-  const id = JSON.stringify(binding.threadId);
-  const matches = await binding.cdp.evaluate(helpersCall(`nativeSessionInfo('devin', ${id}, 'fileReferenceScope')`));
-  binding.assertCurrent(this);
-  if (!matches) throw new Error('当前 Devin IDE 的文件搜索范围与会话项目不一致，请先在该项目的 IDE 窗口打开会话');
-},
-
 // Waits until the listbox stops changing (it loads asynchronously) and returns its rows.
 async mentionSettle(seq, binding) {
   const cdp = binding?.cdp || this.cdp;
@@ -1074,7 +1096,7 @@ async mentionSettle(seq, binding) {
     if (seq != null && this.mentionSeq !== seq) return [];
     binding?.assertCurrent(this);
     rows = await cdp.evaluate(helpersCall('mentionRows()'));
-    const sig = JSON.stringify((rows || []).map(r => [r.label, r.sub]));
+    const sig = JSON.stringify((rows || []).map(r => [r.label, r.sub, r.folder]));
     same = sig === last ? same + 1 : 0;
     last = sig;
     if (rows?.length && same >= 1 && i >= 2) break;
@@ -1101,22 +1123,29 @@ withMentionLock,
 
 // Type "@q" and click the option with this label (and folder) so Devin turns it into a chip. False = not found.
 async insertMention(m) {
+  const binding = ConversationRef.capture(this), { cdp } = binding;
   return this.withMentionLock(null, async () => {
-    const file = m.q?.startsWith('file:');
-    if (file) await this.checkDevinFileReferenceScope(ConversationRef.capture(this));
-    const before = await this.cdp.evaluate(helpersCall('composerState()'));
-    await this.cdp.send('Input.insertText', { text: '@' });
+    binding.assertCurrent(this);
+    await this.assertSelectedThread();
+    const before = await cdp.evaluate(helpersCall('composerState()'));
+    binding.assertCurrent(this);
+    await cdp.send('Input.insertText', { text: '@' });
     await new Promise(r => setTimeout(r, 450));
-    if (m.q) await this.cdp.send('Input.insertText', { text: m.q });
-    const rows = await this.mentionSettle();
-    const exact = rows.filter(r => r.label === m.label && r.sub === (m.sub || ''));
-    const hit = file ? (exact.length === 1 ? exact[0] : null) : exact[0] || rows.find(r => r.label === m.label);
+    await this.assertSelectedThread();
+    binding.assertCurrent(this);
+    if (m.q) await cdp.send('Input.insertText', { text: m.q });
+    const matching = (await this.mentionSettle(null, binding)).filter(r => r.label === m.label);
+    const exact = matching.filter(r => r.sub === (m.sub || ''));
+    const candidates = exact.length ? exact : matching;
+    const [hit] = m.q?.startsWith('file:') ? await devinProjectFileRows(binding, candidates) : candidates;
+    await this.assertSelectedThread();
+    binding.assertCurrent(this);
     if (!hit) {
       await this.mentionUndo(1 + (m.q || '').length, before);
-      if (file) throw new Error('Devin 原生文件候选已变化，请重新选择文件');
+      if (candidates.length) throw new Error('Devin 文件不在当前会话项目内');
       return false;
     }
-    await this.tapCss(hit.x, hit.y);
+    await this.tapCss(hit.x, hit.y, 'left', cdp);
     await new Promise(r => setTimeout(r, 400));
     return true;
   });

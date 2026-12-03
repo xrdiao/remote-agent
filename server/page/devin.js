@@ -921,7 +921,8 @@
     return [...lb.querySelectorAll('[role="option"]')].filter(vis).map(o => {
       const r = o.getBoundingClientRect();
       const lines = (o.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
-      return { label: lines[0] || '', sub: lines.slice(1).join(' · ').slice(0, 120), sel: o.getAttribute('aria-selected') === 'true', x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      return { label: lines[0] || '', sub: lines.slice(1).join(' · ').slice(0, 120), folder: lines.length === 2 ? lines[1] : '',
+        sel: o.getAttribute('aria-selected') === 'true', x: r.x + r.width / 2, y: r.y + r.height / 2 };
     }).filter(r => r.label && r.label !== 'Loading…');
   };
   // Devin: the question card sits in a `[data-band-item]` above the composer, one question at a time

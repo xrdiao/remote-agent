@@ -616,13 +616,13 @@
   const nativeSessionInfo = (app, id, catalog = false, previous = null) => {
     if (app === 'devin' && catalog === 'devinActions') return devinActionProfile(id);
     if (app === 'devin' && catalog === 'fileReferenceScope') {
-      if (!devinLegacy() || !devinCliSession(id)) return true;
+      if (!devinClient() || !devinCliSession(id) || activeThread() !== id) return null;
       const session = devinSessionRecord(id);
-      if (session?.providerId !== 'devin-cli' || !session.cwd) return false;
-      const control = activeThread() === id && devinLegacySubmitControl(id);
+      if (session?.providerId !== 'devin-cli' || !session.cwd) return null;
+      const control = devinLegacy() && devinLegacySubmitControl(id);
       const api = control?.values.find(value => typeof value.api?.getWorkspaceFolderPaths === 'function')?.api;
       const roots = api?.getWorkspaceFolderPaths();
-      return roots?.length === 1 && /^file:\/\/\//i.test(roots[0]) && samePath(roots[0], session.cwd);
+      return { cwd: session.cwd, roots: Array.isArray(roots) ? roots : [] };
     }
     if (app === 'devin' && catalog === 'queueDelivery') return devinQueueDelivery(id, String(previous));
     if (app === 'cursor' && catalog === 'projectCreationEntry')
