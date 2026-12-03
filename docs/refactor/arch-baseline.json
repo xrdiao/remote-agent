@@ -43,11 +43,11 @@
     }
   },
   "directNativeImports": {
-    "total": 111,
+    "total": 87,
     "byEntry": {
-      "pwa": 75,
-      "mcp": 24,
-      "fusion": 11,
+      "pwa": 62,
+      "mcp": 17,
+      "fusion": 7,
       "peer": 1
     }
   }

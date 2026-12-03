@@ -95,3 +95,47 @@ OpenCode 的 HTTP/SSE、会话与设置状态迁入 `server/drivers/opencode/`�
 - `npm run test:regression` 通过 **242** 项，失败 **0**。`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。
 - 源码指纹 `918a46f7c2926eb260679e4684756d16c76c9212b2e70c52230f8aac6a07ad1a`。QA 脚本指纹 `91cdc0d50e4ce2b0d029f8f2b7a34d3e7ee7448afb6728e3a35591dfdad8a70b`。
 - 本阶段以离线验证交付。正式环境上线和实机验收由主控另行执行。
+
+## 阶段 2 · Claude 驱动 · 2026-12-03
+
+Claude Agent SDK 和原生状态迁入 `server/drivers/claude/`。PWA、MCP、Fusion 由代理注册表接入驱动，概览与服务生命周期使用驱动的公开入口。peer 签名工作区的原生任务入口仍只提供 OpenCode。
+
+### 迁移与删减
+
+`9f44d7e` 迁入核心模块，`9f862c2` 切换入口并移除旧路径。
+
+| 原路径 | 驱动内路径 | 行数 |
+| --- | --- | ---: |
+| `server/claude/*.mjs` | SDK、状态、队列、会话设置、历史、内容、文件引用等 13 个模块 | 2,080 行迁移，旧路径移除 |
+| `server/apps/claude.mjs` | `ui.mjs` | 594 → 588 |
+| `server/integrations/ra-mcp/task-adapters/claude.mjs` | `task.mjs` | 464 → 467 |
+| `server/fusion/providers/claude.mjs` | `fusion.mjs` | 251 → 257 |
+
+删除 16 个旧路径和迁移期间的过渡导出。`driver.mjs` 实现分组契约，`session-management.mjs` 合并三个入口的原生改名和归档，连同删除操作共用写入保护和 SDK 读回。分叉继续使用已有的原生边界校验与导入实现。Git 按重命名匹配统计，`server/`、`lib/` 共新增 464 行、删除 274 行，净增 190 行，主要来自驱动契约、原生回执和入口接线。
+
+### 行为对照
+
+- v538 没有 Claude 接入，本次以 v566 的既有行为和回归为基准。PWA 普通发送、同会话追加和 RA 下一轮队列保留原有回执。MCP 与 Fusion 保留各自的任务、attempt 和原生 UUID，发送待确认时继续沿用原 ID。Claude 只有在 SDK 消费首条消息时才持久化预留的会话。
+- 取消、审批、提问共用驱动操作。MCP 仍核对精确任务、回调和原生轮次，PWA 维持原有会话交互范围，Fusion 仍核对 attempt 所属轮次。审批和提问只有收到原生结果才视为已确认。
+- PWA 模型与审批菜单保留受支持的当前轮调整。MCP 会话设置用于下一次提交，Fusion 的模型和思考强度随 attempt 传入 SDK。历史图片、工具投影、@ 文件引用和斜杠命令沿用已有逻辑。
+- 会话操作发送后统一读取同一原生会话的结果。缺少读回证据时保留“结果待确认”，PWA 仅在确认后更新资料库。Goal 沿用原生快照和 `/goal` 读取、设置和清除；能力声明中 `goalPause`、`goalResume` 为 `false`。
+
+### 指标
+
+| 指标 | 阶段 1 | 阶段 2 |
+| --- | ---: | ---: |
+| Claude 发送 / 取消 / 审批 / 设置实现数 | 1 / 1 / 1 / 1 | 1 / 1 / 1 / 1 |
+| 全部驱动外软件专属分支 | 774 | 774 |
+| Claude 驱动外专属分支 | 10 | 10 |
+| 驱动外专属分支涉及文件 | 73 | 73 |
+| 全部入口直接导入原生模块 | 111 | 87 |
+| PWA / MCP / Fusion / peer 直接导入 | 75 / 24 / 11 / 1 | 62 / 17 / 7 / 1 |
+
+`arch-baseline.json` 将直接导入上限收紧到实测值。Claude 四项实现均位于驱动的 `state.mjs`。
+
+### 验证
+
+- 新增 7 项驱动契约测试，覆盖注册与能力、发送和原 ID 读回、取消/审批/提问、UUID 预留、会话写入与读回、Goal、设置/文件/事件。既有回归断言保留，仅随迁移更新夹具导入路径。
+- `npm run test:regression` 通过 **249** 项，失败 **0**。`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。
+- 源码指纹 `931420fc06b0b3f870b11982ad9c01fbef528991ef55b75b0ce5dfeed3fa7aca`。QA 脚本指纹 `91cdc0d50e4ce2b0d029f8f2b7a34d3e7ee7448afb6728e3a35591dfdad8a70b`。
+- 本阶段为离线验证，正式环境上线和实机验收由主控另行执行。
