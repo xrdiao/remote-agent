@@ -2,8 +2,8 @@ import fs from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
-import { claudeProfileReason, cliOption, loadClaudeSdk, readClaudeAgents } from './sdk.mjs';
-import { contentText, matchesPrompt, matchesUser, questionAnswers, requestSnapshot, terminalState, UUID } from './protocol.mjs';
+import { claudeProfileReason, cliOption, loadClaudeSdk, readClaudeAgents, readClaudeAuthStatus } from './sdk.mjs';
+import { authenticationMessage, CLAUDE_AUTH_FAILURE, contentText, matchesPrompt, matchesUser, questionAnswers, requestSnapshot, terminalState, UUID } from './protocol.mjs';
 import { claudeReceipts } from './receipts.mjs';
 import { transcriptRow } from './transcript.mjs';
 import { NATIVE_MODE } from './settings.mjs';
@@ -132,6 +132,21 @@ class ClaudeTurn {
       && Array.isArray(ids) && ids.length === 2 && ids.includes(this.messageId) && ids.includes(tail.id)
       && (!frame.user_message_uuid || ids.includes(frame.user_message_uuid));
     const exact = joined || matchesPrompt(frame, this.binding.threadId, this.messageId);
+    const unstamped = frame.user_message_uuid == null && (ids == null || Array.isArray(ids) && !ids.length);
+    if (!frame.parent_tool_use_id && !frame.parent_agent_id && !frame.agent_id &&
+        ((this.yielded || frame.type === 'result' && frame.startup_failure_reason) && (exact || (unstamped && !tail?.yielded)))) {
+      const auth = frame.type === 'assistant' ? authenticationMessage(frame, { assistant: true })
+        : frame.type === 'result' ? authenticationMessage(frame) : '';
+      if (auth) {
+        if (joined) {
+          tail.done = true;
+          tail.update({ state: 'FAILED', disposition: 'same_turn', native_turn_id: this.messageId,
+            native_message_id: tail.id, ...(validId(frame.uuid) && { native_result_id: frame.uuid }) });
+        }
+        this.failAuthentication(auth, frame.type === 'result' && validId(frame.uuid) ? frame.uuid : undefined);
+        return;
+      }
+    }
     if (/^\/goal(?:\s|$)/i.test(this.prompt.trim()) && this.yielded && frame.type === 'system'
         && frame.subtype === 'local_command_output' && typeof frame.content === 'string')
       this.localOutput = frame.content.slice(0, 16000);
@@ -183,7 +198,10 @@ class ClaudeTurn {
       this.finish({ state, output, resultId: frame.uuid, terminalReason: frame.terminal_reason,
         ...(this.fast === true && ['on', 'off', 'cooldown'].includes(frame.fast_mode_state) && { fastMode: frame.fast_mode_state }),
         ...(this.localOutput && { localOutput: this.localOutput }),
-        reason: state === 'failed' ? frame.subtype : state === 'unknown' ? 'claude_native_result_unclassified' : undefined });
+        ...(state === 'failed' && { error: (frame.errors?.filter(error => typeof error === 'string').join('\n')
+          || output || 'Claude native execution failed').slice(0, 2000) }),
+        reason: state === 'failed' ? (frame.subtype?.startsWith('error_') ? frame.subtype : 'claude_native_failure')
+          : state === 'unknown' ? 'claude_native_result_unclassified' : undefined });
     }
   }
 
@@ -217,6 +235,11 @@ class ClaudeTurn {
       this.partialMessage = null;
     } else return;
     this.viewed?.(this);
+  }
+
+  failAuthentication(error, resultId) {
+    this.finish({ state: 'failed', error, errorCode: CLAUDE_AUTH_FAILURE, reason: CLAUDE_AUTH_FAILURE,
+      ...(resultId && { resultId }) });
   }
 
   finish(result) {
@@ -267,7 +290,7 @@ class ClaudeTurn {
   }
 
   snapshot() {
-    if (this.released) return this.finished.state === 'cancelled' && !this.cancelReceipt
+    if (this.finished) return this.finished.state === 'cancelled' && !this.cancelReceipt
       ? { ...this.finished, state: 'unknown', reason: 'native_cancel_receipt_unconfirmed' } : this.finished;
     if (!this.accepted) return { state: 'unknown', reason: 'native_receipt_pending' };
     const pending = [...this.requests.values()].find(request => !request.settled)?.snapshot;
@@ -283,14 +306,17 @@ export class ClaudeState {
   #listeners = new Set();
   #viewers = new Set();
   #metadata = new Map();
+  #auth = null;
   #settingsProbes = new Map();
   #contextLimits = new Map();
 
-  constructor({ loadSdk = loadClaudeSdk, executable = cliOption, readAgents = readClaudeAgents, receipts = claudeReceipts,
+  constructor({ loadSdk = loadClaudeSdk, executable = cliOption, readAgents = readClaudeAgents,
+    readAuth = readClaudeAuthStatus, receipts = claudeReceipts,
     now = Date.now } = {}) {
     this.loadSdk = loadSdk;
     this.executable = executable;
     this.readAgents = readAgents;
+    this.readAuth = readAuth;
     this.receipts = receipts;
     this.now = now;
   }
@@ -335,6 +361,18 @@ export class ClaudeState {
     if (reason) return { reason };
     const executable = await this.executable(report);
     return { ...report, executable };
+  }
+
+  async probe() {
+    const report = await this.available();
+    const launcher = report.executable?.pathToClaudeCodeExecutable;
+    if (!launcher || report.executable.reason) return report;
+    const profile = process.env.CLAUDE_CONFIG_DIR;
+    if (this.#auth?.launcher !== launcher || this.#auth.profile !== profile || this.now() - this.#auth.at >= 5000) {
+      this.#auth = { launcher, profile, at: this.now(), pending: Promise.resolve().then(() => this.readAuth(launcher))
+        .catch(() => ({ state: 'unknown' })) };
+    }
+    return { ...report, auth: await this.#auth.pending };
   }
 
   async sdk() {
@@ -667,6 +705,12 @@ export class ClaudeState {
         },
       } });
     } catch (cause) {
+      const auth = authenticationMessage(cause);
+      if (auth) {
+        turn.failAuthentication(auth);
+        await this.#release(turn);
+        return turn;
+      }
       this.#active.delete(binding.threadId);
       turn.finish({ state: 'unknown', reason: 'claude_query_start_unconfirmed' });
       this.#remember(turn);
@@ -789,14 +833,18 @@ export class ClaudeState {
           ...(Array.isArray(users) && { user_message_uuids: [...users] }) });
         break;
       }
-    } catch { /* Without a matching result, an interrupted transport leaves the outcome open. */ }
-    finally {
+    } catch (error) {
+      const auth = authenticationMessage(error);
+      if (auth) active.failAuthentication(auth);
+      // Other stream errors still need the exact native result.
+    } finally {
       if (turn.followup && !turn.followup.done) {
         turn.followup.done = true;
         turn.followup.update({ state: 'UNKNOWN' });
       }
       turn.closeInput();
-      active.finish({ state: 'unknown', reason: 'claude_stream_closed_without_exact_result' });
+      if (active.closedByRelay) active.finish({ state: 'cancelled', closedByRelay: true });
+      else active.finish({ state: 'unknown', reason: 'claude_stream_closed_without_exact_result' });
       try { turn.query.close(); } catch {}
       if (active !== turn) await this.#release(turn);
       await this.#release(active);
@@ -805,7 +853,8 @@ export class ClaudeState {
 
   async persistResult(turn) {
     const terminal = turn.snapshot();
-    if (!turn.accepted || !terminal.resultId || !['completed', 'failed', 'cancelled'].includes(terminal.state)) return;
+    if (terminal.errorCode !== CLAUDE_AUTH_FAILURE && !terminal.closedByRelay
+        && (!turn.accepted || !terminal.resultId || !['completed', 'failed', 'cancelled'].includes(terminal.state))) return;
     await this.receipts.write(turn, terminal).catch(() => {});
   }
 
@@ -816,6 +865,7 @@ export class ClaudeState {
         timer = setTimeout(() => resolve(false), timeout);
       })]);
       if (result) return true;
+      if (turn.finished?.errorCode === CLAUDE_AUTH_FAILURE) return !!turn.accepted;
       const found = (await this.history(turn.binding)).some(row => matchesUser(row, turn.binding.threadId, turn.messageId));
       if (found) turn.accept('sdk_history');
       return found;
@@ -871,14 +921,25 @@ export class ClaudeState {
   }
 
   canInterrupt(turn) {
-    return !!(turn?.accepted && !turn.cancelRequested && turn.capabilities?.has('interrupt_receipt_v1')
-      && typeof turn.query.interrupt === 'function');
+    if (!turn?.query || turn.finished || turn.cancelRequested) return false;
+    if (turn.capabilities?.has('interrupt_receipt_v1') && typeof turn.query.interrupt === 'function')
+      return !!turn.accepted;
+    // Older CLIs lack a native interruption receipt. The exact in-process
+    // SDK query can still be closed for its original task and no queued input.
+    return !!turn.yielded && validId(turn.taskId) && turn.requestId === turn.taskId
+      && turn.messageId === turn.taskId && (!turn.followup || turn.followup.done)
+      && typeof turn.query.close === 'function';
   }
 
   async interrupt(turn) {
     if (!this.canInterrupt(turn) || this.current(turn.binding, turn.messageId, turn.taskId) !== turn)
       throw new TaskAdapterError('binding_mismatch', 'cannot_prove_active_native_turn_for_cancel');
     turn.cancelRequested = true;
+    if (!turn.capabilities?.has('interrupt_receipt_v1') || typeof turn.query.interrupt !== 'function') {
+      try { turn.query.close(); } catch { return null; }
+      turn.closedByRelay = true;
+      return turn.cancelReceipt = { stillQueued: [] };
+    }
     let receipt;
     try { receipt = await turn.query.interrupt(); }
     catch { return null; }

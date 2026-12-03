@@ -5,7 +5,7 @@ import { claudeSettings } from './settings.mjs';
 import { claudeDriver, createClaudeDriver } from './driver.mjs';
 import { beginNativeAppend, readMcpNativeAppend,
   updateNativeAppend } from './queue.mjs';
-import { contentText, matchesUser, UUID } from './protocol.mjs';
+import { CLAUDE_AUTH_FAILURE, contentText, matchesUser, UUID } from './protocol.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../integrations/ra-mcp/task-adapter.mjs';
 import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
 
@@ -62,7 +62,8 @@ export function createClaudeTaskAdapter(definition, {
       allowed.push(toSession(context, project, row));
     }
     return { sessions: allowed, sdkVersion: report.version,
-      bundledCliVersion: report.bundledCliVersion, runtimeReason: report.executable.reason };
+      bundledCliVersion: report.bundledCliVersion, runtimeReason: report.auth?.state === 'unavailable'
+        ? CLAUDE_AUTH_FAILURE : report.executable.reason, auth: report.auth };
   }
   const taskIds = (request, context) => {
     const task = request.task;
@@ -102,11 +103,14 @@ export function createClaudeTaskAdapter(definition, {
     const ids = idsFor(messageId, value.requestId);
     const pending = value.pending;
     const approval = value.approvalReceipt;
-    return { state: value.state, binding, ...ids, reason: value.reason, output: value.output, observedAt: Date.now(),
+    return { state: value.state, binding, ...ids, reason: value.reason, output: value.output,
+      error: value.error, errorCode: value.errorCode, observedAt: Date.now(),
+      ...(value.state === 'failed' && value.errorCode === CLAUDE_AUTH_FAILURE && !value.accepted && { submissionFailed: true }),
       ...(pending ? { pendingRequest: { kind: pending.kind, requestId: pending.id,
         nativeToolUseId: pending.native.toolUseId, native: pending } } : {}),
       ...(active ? { activeTurn: idsFor(messageId) } : {}),
       proof: evidence('observation', binding, { ...ids, resultId: value.resultId, requestId: pending?.id,
+        ...(value.errorCode === CLAUDE_AUTH_FAILURE && !value.accepted && { submissionMessageId: messageId }),
         approvalRequestId: approval?.requestId, approvalResultId: approval?.nativeResultId }),
       ...(value.terminalReason ? { terminalReason: value.terminalReason } : {}),
       ...(approval ? { approvalReceipt: approval } : {}),
@@ -124,7 +128,7 @@ export function createClaudeTaskAdapter(definition, {
       const approvalReceipt = turn.requests.get(request.task?.approval_response?.request_id)?.receipt;
       if (turn.accepted || snapshot.state !== 'unknown')
         return observation(exact, messageId, { ...snapshot, approvalReceipt, requestId,
-          accepted: !!turn.accepted, detached: !!turn.released && !snapshot.resultId });
+          accepted: !!turn.accepted, detached: snapshot.state === 'unknown' && !!turn.released && !snapshot.resultId });
     }
     if (request.task && request.options?.terminalOnly !== true) {
       const recovered = await state.recover(exact, messageId, taskId);
@@ -195,13 +199,15 @@ export function createClaudeTaskAdapter(definition, {
       const unavailableReason = catalog.reason || catalog.runtimeReason;
       const available = !unavailableReason;
       const status = (value, reason) => ({ available: value, status: value ? 'supported' : 'temporarily_unavailable', reason });
+      const authReason = catalog.auth?.error || unavailableReason || (catalog.auth?.state === 'ready' ? '' : 'claude_cli_auth_not_probed');
       return { app: definition.id, state: available ? 'ready' : 'unavailable', ready: available,
         observedAt: Date.now(), sessions: catalog.sessions, sdkVersion: catalog.sdkVersion,
-        bundledCliVersion: catalog.bundledCliVersion, reason: unavailableReason || 'claude_cli_auth_not_probed',
+        bundledCliVersion: catalog.bundledCliVersion,
+        reason: catalog.auth?.error || unavailableReason || (catalog.auth?.state === 'ready' ? '' : 'claude_cli_auth_not_probed'),
         operations: {
-          create_task: status(available, unavailableReason || 'claude_cli_auth_not_probed'),
-          create_session: status(available, unavailableReason || 'claude_cli_auth_not_probed'),
-          send: status(available && catalog.sessions.length > 0, unavailableReason || 'claude_cli_auth_not_probed'),
+          create_task: status(available, authReason),
+          create_session: status(available, authReason),
+          send: status(available && catalog.sessions.length > 0, authReason),
           cancel: status(false, unavailableReason || 'claude_exact_active_turn_required'),
           approve: status(false, unavailableReason || 'native_approval_not_current'),
         } };
@@ -320,6 +326,10 @@ export function createClaudeTaskAdapter(definition, {
       });
       const { outcome } = await driver.submission.readReceipt(turn, ackTimeoutMs, { tolerateReadError: true });
       const accepted = outcome === 'submitted';
+      if (turn.finished?.errorCode === CLAUDE_AUTH_FAILURE) {
+        return { ...submission(exact, context, requestId, messageId, accepted ? 'submitted' : 'unknown', CLAUDE_AUTH_FAILURE, turn.accepted),
+          failure: { code: CLAUDE_AUTH_FAILURE, message: turn.finished.error } };
+      }
       return submission(exact, context, requestId, messageId, accepted ? 'submitted' : 'unknown',
         accepted ? undefined : turn.finished?.reason === 'session_busy_or_waiting'
           ? 'session_busy_or_waiting' : 'native_receipt_pending', turn.accepted);

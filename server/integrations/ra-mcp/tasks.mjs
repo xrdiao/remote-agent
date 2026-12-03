@@ -771,6 +771,15 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       row.native_request_id=String(outcome?.request_id||row.native_request_id||'').slice(0,160);
       row.native_queued=outcome?.queued===true;
       row.native_queue_id=outcome?.native_queue_id||'';
+      if (outcome?.state === 'FAILED' && outcome.native_error) {
+        if (outcome.native_turn_id != null) row.native_turn_id = outcome.native_turn_id;
+        row.state = 'FAILED';
+        row.error = row.note = limit(outcome.error, 300);
+        row.native_error = limit(outcome.native_error, 2000);
+        row.pending = null;
+        save(row);
+        return publicTask(row);
+      }
       if (outcome?.state !== 'ACKNOWLEDGED' || idleQueue && row.native_queued
           || !(outcome.native_message_id || row.native_queued && row.native_queue_id))
         throw Error(outcome?.reason||'native_submit_not_confirmed');
@@ -946,7 +955,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       const expectedMessage = row.native_message_id || (submitting ? row.dispatch_boundary.message_id : '');
       if (fencedSubmission && status?.adapterSubmissionFailed) {
         if (cancelOperationId) recordUnknownSettlement(row, cancelOperationId, 'native_opencode_submission_failed', status);
-        row.state='FAILED';row.error='native_opencode_submission_failed';row.note=row.error;
+        row.state='FAILED';row.error=status.errorCode || 'native_opencode_submission_failed';row.note=row.error;
         row.native_error=limit(status.error,2000);row.pending=null;
         save(row);
         return publicTask(row, { nativeObservedAt: observedAt });
@@ -1080,7 +1089,8 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       if(status?.currentTurn===true && row.native_message_id && status.lastUserMessageId===row.native_message_id
           && typeof status.text==='string' && status.text.trim()) row.progress=limit(status.text,16000);
       if(terminal && status.confirmedFailure && !confirmedCancellation){
-        row.state='FAILED';row.error=limit(status.error||'native_turn_failed',2000);row.pending=null;
+        row.state='FAILED';row.error=limit(status.errorCode||status.error||'native_turn_failed',2000);row.pending=null;
+        if (status.errorCode && status.error) row.native_error=limit(status.error,2000);
       }
       else if(ownsTurn && status?.currentTurn === true && status.waiting){
         row.state='WAITING';

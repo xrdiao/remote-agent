@@ -22,6 +22,23 @@ export function matchesUser(frame, sessionId, messageId) {
     && frame.message?.role === 'user' && hasPromptContent(frame.message.content);
 }
 
+export const CLAUDE_AUTH_FAILURE = 'claude_authentication_failed';
+const authErrors = new Set(['authentication_failed', 'oauth_org_not_allowed', 'cloud_credential_error',
+  'gateway_signin_required', 'gateway_access_denied', 'org_verify_failed']);
+const authText = /^(?:(?:Error|API Error):\s*)?(?:(?:Not logged in|Invalid API key)\s*(?:[·.\-]\s*)?(?:Please run \/login)?[.!]?|(?:OAuth (?:access )?token|OAuth credentials?)(?: has| have| is| are)? expired\b[^\r\n]*|401\b[^\r\n]*\bauthentication_error\b[^\r\n]*|Authentication (?:failed|required)\b[^\r\n]*)$/i;
+
+export function authenticationMessage(value, { assistant = false } = {}) {
+  const reason = [value?.code, value?.error, value?.startup_failure_reason].find(code => authErrors.has(code));
+  const text = [value?.result, ...(Array.isArray(value?.errors) ? value.errors : []),
+    assistant ? contentText(value?.message?.content) : value?.message]
+    .filter(value => typeof value === 'string' && value.trim()).map(value => value.trim());
+  // Older CLI builds can emit the canonical login notice without an error tag.
+  // A standard assistant reply with a model is not a native authentication error.
+  const mayUseText = !assistant || !value?.message?.model || value.message.model === '<synthetic>';
+  const recognized = mayUseText && text.find(line => authText.test(line));
+  return (recognized || (reason && (text[0] || reason) || '')).slice(0, 2000);
+}
+
 export function terminalState(frame) {
   const reason = frame.terminal_reason;
   if ((reason === 'aborted_streaming' || reason === 'aborted_tools') && frame.is_error === true) return 'cancelled';

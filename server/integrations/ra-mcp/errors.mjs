@@ -5,7 +5,7 @@ const codes = new Set([
   'phone_operation_in_progress', 'phone_action_outcome_unknown', 'phone_secure_window_unverified',
   'phone_sensitive_app_blocked', 'phone_sensitive_screen_blocked',
   'claude_sdk_missing', 'claude_sdk_version_unverified', 'claude_sdk_api_unavailable', 'claude_sdk_load_failed',
-  'claude_sdk_unavailable', 'claude_cli_path_invalid', 'claude_cli_unavailable',
+  'claude_sdk_unavailable', 'claude_cli_path_invalid', 'claude_cli_unavailable', 'claude_authentication_failed',
   'claude_session_catalog_unavailable', 'claude_original_submission_exists', 'claude_query_start_unconfirmed',
   'claude_pending_callback_not_live', 'claude_session_mutation_unconfirmed', 'native_history_cursor_invalid',
   'unknown_action', 'invalid_client_request_id', 'invalid_continue_task_id', 'invalid_wait_ms',

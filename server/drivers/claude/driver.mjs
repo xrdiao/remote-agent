@@ -43,12 +43,12 @@ export function createClaudeDriver(state = claudeCode) {
   return defineDriver({
     contractVersion: DRIVER_CONTRACT_VERSION,
     runtime: {
-      probe: () => state.available(),
+      probe: () => state.probe(),
       requireRuntime: () => state.runtime(),
       metadata: directory => state.metadata(directory),
       async discover(report) {
-        const result = await state.available();
-        const reason = result.reason || (result.executable?.protected && result.executable.reason);
+        const result = await state.probe();
+        const reason = result.auth?.error || result.reason || (result.executable?.protected && result.executable.reason);
         const available = result.sdk && !reason;
         report?.push({ app: 'claude', windows: available ? 1 : 0, ...(reason && { error: reason }) });
         return available ? [{ id: 'claude', app: 'claude', name, title: name, kind: 'local' }] : [];

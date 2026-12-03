@@ -313,3 +313,18 @@ Cursor 与 Devin 的页面操作、任务回执和窗口发现由各自驱动提
 - NUC Claude BLOCKED：本机 Claude 登录过期（`.credentials.json` expiresAt=0，直接运行 `claude -p` 同样报 OAuth expired）。RA 侧任务 `8a182f72-…` 立即 FAILED，但 error=operation_failed、note=success，未带出原生错误文字。会话列表读取正常。
 - lihe MCP 补测：Codex 同会话续写长任务 `c006945c-…` PASS，紧接着的后续消息 `aafb5bcb-…` PASS（传不是最新任务的 continue_task_id 会得到 task_continuation_mismatch）；Cursor 取消 `d3b6112d-…` PASS（native_turn_interruption_confirmed）。
 - FAIL：Devin 同会话续写 `041c5b90-1959-442c-9392-7752b7a43c73`，消息已到达原生（acp3），会话进入等待权限 `["acp/devin-cli/marmalade-halibut","4"]`，但任务记为 UNKNOWN/native_submit_unconfirmed、pending=null，approve_task 返回 invalid_native_request_id。
+
+### NUC Claude 实机验收 · 2026-12-03 03:41–03:53
+
+用户在 NUC 重新登录 Claude 后，在 NUC 3939（`2a949b9`，指纹 34058926…）经 MCP 对隔离项目 `~/atest/p5-accept/claude` 验收，会话 `d17fcc87-76a7-40c4-8899-2abd7f2e1ffb`。
+
+| 项目 | task | 结果 |
+| --- | --- | --- |
+| 新建 + 读文件 | `68554152-7f98-41a8-843b-099cb2085d87` | PASS，NUC_P5_FILE_OK |
+| 续写 + 前台 Bash 20s | `95bc3a44-7805-4480-9ad9-1f21d50420d8` | PASS |
+| 写文件审批（WAITING → approve once → CONFIRMED） | `cd92cdd9-7649-4201-884c-ed05b6befacf` | PASS，文件已创建 |
+| 设置读取（模型、权限）与写入（model=sonnet 读回 CONFIRMED） | — | PASS |
+| `when=queue` | — | FAIL：`native_operation_unsupported`。静态能力声明 raQueue/steer=true，但 task_submission_modes 只有 idle，与 Cursor/Devin 不一致 |
+| 长工具审批后取消 | `990b3600-e5e0-46bd-9347-f78586dae3e5` | FAIL：批准 60s Bash 后审批回执 UNCONFIRMED，任务转 UNKNOWN；运行中 cancel_task 返回 UNKNOWN 且未中断，命令跑完后审批补为 CONFIRMED、任务 COMPLETED |
+
+备注：Claude Code 会拦截超过约 20 秒的前台 sleep 或转后台，取消测试需用真实长命令。

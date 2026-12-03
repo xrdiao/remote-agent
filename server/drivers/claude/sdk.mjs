@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { authenticationMessage } from './protocol.mjs';
 import { fileURLToPath } from 'node:url';
 
 const packageName = '@anthropic-ai/claude-agent-sdk';
@@ -111,6 +112,27 @@ export function readClaudeAgents(executable, cwd) {
         }
       } catch { /* An incomplete native response is not an empty runtime. */ }
       resolve({ state: 'unknown' });
+    });
+    child.stdin?.end();
+  });
+}
+
+export function readClaudeAuthStatus(executable) {
+  if (!executable) return Promise.resolve({ state: 'unknown' });
+  return new Promise(resolve => {
+    const child = execFile(executable, ['auth', 'status'], {
+      timeout: 3500, maxBuffer: 256 * 1024, windowsHide: true,
+    }, (error, stdout, stderr) => {
+      try {
+        const status = JSON.parse(stdout);
+        if ((!error || error.code === 1) && typeof status?.loggedIn === 'boolean') {
+          resolve(status.loggedIn ? { state: 'ready' }
+            : { state: 'unavailable', error: authenticationMessage({ message: stderr }) || 'Not logged in · Please run /login' });
+          return;
+        }
+      } catch { /* Only an explicit native status or error establishes unavailability. */ }
+      const auth = authenticationMessage({ message: stderr });
+      resolve(auth ? { state: 'unavailable', error: auth } : { state: 'unknown' });
     });
     child.stdin?.end();
   });

@@ -15,10 +15,11 @@ const creationResult = ({ binding, modelUnconfirmed }) => ({
   window_id: binding.windowId, thread_id: binding.threadId, transport: binding.transportAddress || binding.transportId,
   ...(modelUnconfirmed ? { model_unconfirmed: true } : {}),
 });
-const submissionResult = (result, pending) => ({
+const submissionResult = (result, pending, failure) => ({
   app: result.binding.app, window_id: result.binding.windowId, thread_id: result.binding.threadId,
   ...(!result.binding.windowId && result.binding.projectPath ? { project_path: result.binding.projectPath } : {}),
-  request_id: result.nativeRequestId, state: result.outcome === 'submitted' ? 'ACKNOWLEDGED' : 'UNKNOWN',
+  request_id: result.nativeRequestId, state: failure ? 'FAILED' : result.outcome === 'submitted' ? 'ACKNOWLEDGED' : 'UNKNOWN',
+  ...(failure ? { error: failure.code, native_error: failure.message } : {}),
   ...(result.nativeMessageId ? { native_message_id: result.nativeMessageId } : {}),
   ...(result.nativeTurnId != null ? { native_turn_id: result.nativeTurnId } : {}),
   ...(result.generationId ? { native_generation_id: result.generationId } : {}),
@@ -113,6 +114,7 @@ function progressResult(result, binding, task) {
     available: result.state !== 'unknown',
     busy: result.state === 'running' || result.state === 'waiting',
     waiting: request?.requestId || result.waiting || '', text: result.output, pending, note: result.reason, error: result.error,
+    errorCode: exact ? result.errorCode : undefined,
     approvalEvidence: exact && (result.approvalEvidence || pending && {
       id: pending.id, kind: pending.kind, messageId: result.nativeMessageId, turnId: result.nativeTurnId,
     }),
@@ -268,7 +270,11 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
         context.auth?.onUnconfirmedSend?.(result);
       const pending = result.outcome === 'submitted' && result.pendingRequest && result.nativeTurnId != null
         ? progressResult({ ...result, state: 'waiting' }, binding).pending : undefined;
-      return submissionResult(result, pending);
+      const failure = result.failure && typeof result.failure.code === 'string' && typeof result.failure.message === 'string'
+        && result.failure.message.trim() && hasExactEvidence(binding, result)
+        && result.nativeRequestId && result.proof.exactIds.nativeRequestId === result.nativeRequestId
+        && result.nativeRequestId === (context.taskId || args.operation_id) ? result.failure : undefined;
+      return submissionResult(result, pending, failure);
     },
     async readNativeSendAcknowledgement(device, args, auth, deps) {
       const { adapter, binding, context } = selected(args?.app, 'reconcile', device, args, auth, deps);
