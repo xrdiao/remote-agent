@@ -48,3 +48,50 @@
 - `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。
 - 在临时目录加一条原生发送、一处软件分支和一条直连导入，`check --only arch` 对对应的五个限值报增长并以状态 1 退出。
 - Git 源码指纹为 `b04c9588ea222c0d1b541b145ef4a2a20f6bd63752556f299d093cc4cc0ff665`，QA 脚本指纹为 `cacdc6a703332aef31453d545b6cd2fcd8e9c54e5571e82b50c3dec909f78523`。本地提交，未推送。
+
+## 阶段 1 · OpenCode 驱动 · 2026-12-03
+
+OpenCode 的 HTTP/SSE、会话与设置状态迁入 `server/drivers/opencode/`。注册表从驱动取得 PWA、MCP 与 Fusion 三个面，peer 通过同一驱动执行原生动作。原生 HTTP 已收敛为一套发送、取消和审批/提问写入。工作台、任务账本与 peer job 仍各自核对所属的 session、message 和 request。
+
+### 迁移与删减
+
+| 原路径 | 驱动内路径 | 行数 |
+| --- | --- | --- |
+| `server/apps/opencode.mjs` | `ui.mjs` | 519 → 500 |
+| `server/integrations/ra-mcp/task-adapters/opencode.mjs` | `task.mjs` | 464 → 462 |
+| `server/fusion/opencode.mjs` | `fusion.mjs` | 159 → 162 |
+| `server/opencode/*.mjs` | 客户端、状态、启动、附件、会话管理与任务读回共 11 个模块 | 原 1,162 行随模块迁移，移除旧路径和过渡导出 |
+| `server/peer/native-agent.mjs` | 保留工作区授权和 job 账本，改调驱动入口 | 373 → 368 |
+
+`native-operations.mjs` 集中构造发送、取消、审批和提问的原生请求，`driver.mjs` 提供契约与回执。设置持久选择共用同一写入口。原生目录查询和恢复、概览预览、ChatGPT 绑定会话也走驱动。Office 文档文本提取迁入 `lib/document-text.mjs`，与预览 worker 共用。按 Git 改名前后匹配，`server/` 和 `lib/` 合计新增 498 行、删除 314 行，净增 184 行，包含驱动契约、入口边界及回执适配。
+
+### 行为对照
+
+- 普通消息、原生命令与 `/compact` 沿用 v538 的请求格式。PWA 与 MCP 使用已选模型，Fusion 使用 attempt 设置，peer 仍按目标原生配置核对显式模型。peer 省略模型时原生请求也省略模型。原生 HTTP 成功仅证明请求返回，发送结果仍由各自的原生用户消息或 job 协议判定。
+- MCP 继续沿用 v566 的 `native_default` 审批初始化、发送前持久化原请求 ID、同会话 `session.error` 与无用户消息的失败归因。无法确认的结果继续留在原 ID 对账。PWA 摘要、Fusion attempt 与 peer job 保留原有回执规则。
+- OpenCode 的 PWA 自动审批及手动审批共用原生回复调用。PWA 菜单按现有标签选择，MCP 设置按已公布的候选读回。Fusion 和 peer 都通过驱动写任务权限规则，peer 继续核对已授权目录、范围和请求身份，保留原有防重逻辑。
+- 取消使用同一个原生 `/abort`。MCP 保留精确任务/轮次验证和后续终态读回。PWA 维持 204 或布尔真值回执。Fusion 和 peer 保留原协议的传输确认。
+- PWA、MCP 与 Fusion 的会话归档沿用本地投影和原生更新。peer 仍按 job 关闭原生会话，并保持工作区级状态范围。
+
+### 指标
+
+| 指标 | 阶段 0 | 阶段 1 |
+| --- | ---: | ---: |
+| OpenCode 发送实现 | 4 | 1 |
+| OpenCode 取消实现 | 4 | 1 |
+| OpenCode 审批实现 | 5 | 1 |
+| OpenCode 设置实现 | 3 | 1 |
+| 全部驱动外软件专属分支 | 775 | 774 |
+| OpenCode 驱动外专属分支 | 43 | 42 |
+| 驱动外专属分支涉及文件 | 74 | 73 |
+| 全部入口直接导入原生模块 | 132 | 111 |
+| PWA / MCP / Fusion / peer 直接导入 | 84 / 33 / 13 / 2 | 75 / 24 / 11 / 1 |
+
+驱动外剩余分支按后续阶段清理。架构上限已按实测收紧。临时目录中的第二个 OpenCode 取消调用使 `arch` 以失败退出，报告 `1 → 2`。
+
+### 验证
+
+- 新增 6 项驱动契约测试，覆盖注册、发送三种请求格式、原生 ID 和 UNKNOWN、审批/提问、取消、设置/会话/事件及 peer HTTP 读取。原回归断言保留，移动夹具导入路径。
+- `npm run test:regression` 通过 **242** 项，失败 **0**。`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。
+- 源码指纹 `918a46f7c2926eb260679e4684756d16c76c9212b2e70c52230f8aac6a07ad1a`。QA 脚本指纹 `91cdc0d50e4ce2b0d029f8f2b7a34d3e7ee7448afb6728e3a35591dfdad8a70b`。
+- 本阶段以离线验证交付。正式环境上线和实机验收由主控另行执行。
