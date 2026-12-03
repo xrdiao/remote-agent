@@ -155,6 +155,63 @@ test('only a confirmed native resume of the same ID enables the explicitly reque
   assert.equal(methods(client).filter(method => method === 'turn/start').length, 1);
 });
 
+test('Codex immediate follow-up resumes without a local writer and steers once', async () => {
+  const id = randomUUID(), requestId = 'immediate-follow-up';
+  const input = [{ type: 'text', text: 'follow-up question' }];
+  const resumed = active(id), [turn] = resumed.turns;
+  const client = mock({
+    'thread/resume': ({ threadId, deferGoalContinuation }) => {
+      assert.equal(threadId, id);
+      assert.equal(deferGoalContinuation, true);
+      return { thread: resumed };
+    },
+    'thread/queue/list': () => ({ data: [] }),
+    'turn/steer': params => {
+      assert.deepEqual(params, { threadId: id, input, clientUserMessageId: requestId, expectedTurnId: turn.id });
+      return { turn: { ...turn, items: [{ id: 'follow-up', type: 'userMessage', clientId: requestId, content: input }] } };
+    },
+  });
+  const state = new CodexState({ client, file: null }), submissions = [];
+  assert(!state.hasWriter(id));
+  const result = await state.send(id, input, 'now', requestId, {
+    beforeSubmit: (method, turnId) => submissions.push([method, turnId]),
+  }, { resumeProject: project });
+  assert.deepEqual(result, { queued: false, thread: id, turnId: turn.id, messageId: `${id}:user-message:${requestId}` });
+  assert.deepEqual(submissions, [['turn/steer', turn.id]]);
+  assert.deepEqual(methods(client), ['thread/resume', 'thread/queue/list', 'turn/steer']);
+});
+
+test('Codex immediate follow-up leaves writer refusal to the App Server', async () => {
+  const id = randomUUID();
+  const refusal = Object.assign(new Error('thread already has an active writer'), { code: -32600 });
+  const client = mock({ 'thread/resume': () => { throw refusal; } });
+  const state = new CodexState({ client, file: null });
+  await assert.rejects(state.send(id, [{ type: 'text', text: 'follow-up' }], 'now', 'writer-refusal', undefined,
+    { resumeProject: project, expectedTurnId: 'active-turn' }), error => error === refusal && error.outcomeUnknown === false);
+  assert(!state.hasWriter(id));
+  assert.deepEqual(methods(client), ['thread/resume']);
+});
+
+test('Codex immediate follow-up does not send after resuming a changed or ended turn', async t => {
+  for (const status of ['active', 'idle']) {
+    await t.test(status, async () => {
+      const id = randomUUID();
+      const client = mock({
+        'thread/resume': () => ({ thread: status === 'active' ? active(id) : native(id, 'idle') }),
+        'thread/queue/list': () => ({ data: [] }),
+        'thread/unsubscribe': () => ({ status: 'notLoaded' }),
+      });
+      const state = new CodexState({ client, file: null });
+      await assert.rejects(state.send(id, [{ type: 'text', text: 'follow-up' }], 'now', 'changed-turn', {
+        beforeSubmit: () => assert.fail('changed or ended turn must not reach the submit boundary'),
+      }, { resumeProject: project, expectedTurnId: status === 'active' ? 'previous-active-turn' : undefined }), {
+        message: 'Codex 原生轮次已变化，追加未提交', outcomeUnknown: false,
+      });
+      assert.deepEqual(methods(client), ['thread/resume', 'thread/queue/list', ...(status === 'idle' ? ['thread/unsubscribe'] : [])]);
+    });
+  }
+});
+
 // The external read-only App Server connection mode was removed in step 2.
 test.skip('project mismatch, active native history, read-only connection and wrong resume reply never send', async () => {
   const id = randomUUID(), wrong = randomUUID();

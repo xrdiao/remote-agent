@@ -1143,7 +1143,6 @@ export class CodexState extends EventEmitter {
   async send(id, input, when, requestId, delivery, writerOptions) {
     const expectedTurnId = writerOptions?.expectedTurnId ?? busyTurn(this.threads.get(id))?.id;
     const rejectSteer = () => Object.assign(new Error('Codex 原生轮次已变化，追加未提交'), { outcomeUnknown: false });
-    if (when === 'now' && (!this.hasWriter(id) || !expectedTurnId)) throw rejectSteer();
     const request = async (method, params, accept) => {
       if (!delivery) return accept(await this.client.request(method, params));
       delivery.beforeSubmit(method, params.expectedTurnId);
@@ -1198,7 +1197,8 @@ export class CodexState extends EventEmitter {
     };
     return this.withWriter(id, async thread => {
       const turn = busyTurn(thread);
-      if (when === 'now' && turn?.id !== expectedTurnId) throw rejectSteer();
+      // Without a prior turn ID, use the active turn returned by resume.
+      if (when === 'now' && (!turn?.id || (expectedTurnId != null && turn.id !== expectedTurnId))) throw rejectSteer();
       if (turn && when === 'idle') throw new Error('Codex 后台会话仍有未结束的轮次');
       this.retryAttempts.delete(id);
       const title = Array.from(textInput(input).trim().split('\n')[0]).slice(0, 100).join('').trim();
