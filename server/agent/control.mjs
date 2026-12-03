@@ -6,7 +6,7 @@ import { codexBackend } from '../codex/state.mjs';
 import { ConversationRef } from '../session/binding.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
 import { helpersCall } from '../page/build.mjs';
-import { openCode } from '../opencode/state.mjs';
+import { openCodeDriver } from '../drivers/opencode/index.mjs';
 import { rememberRoutingSettings } from './task-routing.mjs';
 import { readCodexRoutingSettings } from '../codex/task-settings.mjs';
 
@@ -35,7 +35,7 @@ async function recordManualRoutingSettings(session, binding) {
   const workspace = binding.sessionProject?.root || binding.openCodeDirectory
     || binding.codexOwnerRoot || binding.codexDirectory || binding.sessionCwd;
   if (!workspace) return;
-  const selected = app === 'opencode' ? openCode.confirmedSelection(threadId) : null;
+  const selected = app === 'opencode' ? openCodeDriver.settings.confirmedSelection(threadId) : null;
   const actual = app === 'opencode' ? selected && { model: selected.key, effort: selected.variant }
     : backend ? await readCodexRoutingSettings(codexBackend, threadId)
       : await cdp.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(app)}, ${JSON.stringify(threadId)}, 'settings')`));

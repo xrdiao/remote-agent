@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { openCode } from '../../opencode/state.mjs';
+import { openCodeBinding, openCodeDriver } from '../../drivers/opencode/index.mjs';
 import { overviewSession, overviewPreview } from '../../overview.mjs';
 import { withTemporarySession } from '../../session.mjs';
 import { fail } from './auth.mjs';
@@ -9,19 +9,18 @@ import { fail } from './auth.mjs';
 // V1 sends only to exact, pre-authorized local OpenCode sessions. Other
 // native sessions may be explicitly registered for bounded preview reads.
 async function openCodeSession(s,w) {
-  await openCode.connect();
-  const live=await openCode.client.request('/session/'+encodeURIComponent(s.threadId),{
-    directory:w.root,signal:AbortSignal.timeout(8000)});
+  await openCodeDriver.runtime.connect();
+  const live=await openCodeDriver.session.readSession(openCodeBinding(s.threadId,w.root),{
+    signal:AbortSignal.timeout(8000)});
   if(live?.id!==s.threadId || live.parentID || live.time?.archived || s.windowId!==w.root
-      || fs.realpathSync(live.directory)!==w.root || !openCode.sessions.has(s.threadId))
+      || fs.realpathSync(live.directory)!==w.root || !openCodeDriver.session.cachedSession(s.threadId))
     throw fail('native_session_identity_changed',409);
   return live;
 }
 export async function readSession(client,s,w) {
   if(s.app==='opencode'){
     const live=await openCodeSession(s,w);
-    await openCode.loadMessages(s.threadId,undefined,AbortSignal.timeout(10000));
-    const chat=openCode.chat(s.threadId,{rows:openCode.messageRows(s.threadId).slice(-20),tools:new Set(),children:false});
+    const chat=await openCodeDriver.session.recentChat(s.threadId,20,AbortSignal.timeout(10000));
     const messages=chat.items.filter(x=>x.k==='human'||x.k==='assistant'||x.k==='notice')
       .slice(-20).map(x=>({role:x.k==='human'?'user':x.k==='assistant'?'assistant':'status',text:String(x.t||'').slice(0,8000),id:x.i}));
     return {session_id:s.id,native_thread_id:live.id,busy:!!chat.busy,waiting:!!chat.waiting,model:chat.model,messages};
@@ -39,12 +38,12 @@ export async function sendMessage(client,s,w,text,id,recheck) {
   if(!text.trim() || /^\s*\//.test(text))throw fail('plain_nonempty_message_required',400);
   await openCodeSession(s,w);
   const [statuses,permissions,questions]=await Promise.all([
-    openCode.client.request('/session/status',{directory:w.root,signal:AbortSignal.timeout(8000)}),
-    openCode.client.request('/permission',{directory:w.root,signal:AbortSignal.timeout(8000)}),
-    openCode.client.request('/question',{directory:w.root,signal:AbortSignal.timeout(8000)})]);
+    openCodeDriver.session.readStatus(w.root,{signal:AbortSignal.timeout(8000)}),
+    openCodeDriver.control.readRequests(w.root,'permission',{signal:AbortSignal.timeout(8000)}),
+    openCodeDriver.control.readRequests(w.root,'question',{signal:AbortSignal.timeout(8000)})]);
   if((statuses[s.threadId] && statuses[s.threadId].type!=='idle')
       || permissions.some(p=>p.sessionID===s.threadId) || questions.some(q=>q.sessionID===s.threadId)
-      || openCode.automaticSessions.has(s.threadId))throw fail('agent_busy_waiting_or_auto_approved',409);
+      || openCodeDriver.settings.isAutomatic(s.threadId))throw fail('agent_busy_waiting_or_auto_approved',409);
   let receipt=null;
   // Implement the local RA client contract without a network WebSocket.
   const clientView=Object.assign(new EventEmitter(),{readyState:1,send(raw,options,done){const p=JSON.parse(raw);

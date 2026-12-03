@@ -8,7 +8,7 @@ import { helpersCall } from './page/build.mjs';
 import { samePath } from '../lib/platform.mjs';
 import { catalogSessions, storedProjectSession } from './project-windows.mjs';
 import { manageFusionWorkbench } from './fusion/owner.mjs';
-import { manageOpenCodeSession } from './apps/opencode.mjs';
+import { manageOpenCodeSession } from './drivers/opencode/index.mjs';
 import { manageClaudeSession } from './apps/claude.mjs';
 import { claudeRef, settleClaudeOverview } from './claude/overview.mjs';
 import { codexBackend, CODEX_BACKEND } from './codex/state.mjs';

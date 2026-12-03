@@ -7,7 +7,7 @@ import { IS_WIN, IS_MAC, installDirs } from '../lib/platform.mjs';
 import { listWindows } from './windows.mjs';
 import { EDITORS } from './config.mjs';
 import { connectionAgentIds, isHeadlessAgent } from './agents/definitions.mjs';
-import { detectOpenCode, launchOpenCode } from './opencode/launch.mjs';
+import { detectOpenCode, launchOpenCode } from './drivers/opencode/index.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AGENTS = EDITORS.map(editor => editor.app);

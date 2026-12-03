@@ -1,4 +1,4 @@
-import { createOpenCodeTaskAdapter } from '../integrations/ra-mcp/task-adapters/opencode.mjs';
+import { createOpenCodeTaskAdapter, fusionOpenCode, openCodeDriver, openCodeUi } from '../drivers/opencode/index.mjs';
 import { createCursorTaskAdapter } from '../integrations/ra-mcp/task-adapters/cursor.mjs';
 import { createDevinTaskAdapter } from '../integrations/ra-mcp/task-adapters/devin.mjs';
 import { defineTaskAdapter } from '../integrations/ra-mcp/task-adapter.mjs';
@@ -6,17 +6,14 @@ import { createCodexTaskAdapter } from '../integrations/ra-mcp/task-adapters/cod
 import { createFusionProviderRegistry, defineFusionProvider } from '../fusion/provider-contract.mjs';
 import { NativeAgentProvider } from '../fusion/providers/window.mjs';
 import { backgroundCodex } from '../fusion/providers/codex-backend.mjs';
-import { fusionOpenCode } from '../fusion/opencode.mjs';
 import { fusionClaude } from '../fusion/providers/claude.mjs';
 import { agentDefinitions } from './definitions.mjs';
 import { EDITORS } from '../config.mjs';
 import { listWindows, codexWindows } from '../windows.mjs';
-import { openCode } from '../opencode/state.mjs';
 import { defineAgentAdapter } from '../apps/adapter.mjs';
 import * as cursor from '../apps/cursor.mjs';
 import * as devin from '../apps/devin.mjs';
 import * as codex from '../apps/codex.mjs';
-import * as opencode from '../apps/opencode.mjs';
 import * as fusion from '../apps/fusion.mjs';
 import * as claude from '../apps/claude.mjs';
 import { createClaudeTaskAdapter } from '../integrations/ra-mcp/task-adapters/claude.mjs';
@@ -31,7 +28,7 @@ const bindings = {
     fusion: { window: windowProvider(agentDefinitions.devin) } },
   codex: { implementation: codex, task: createCodexTaskAdapter(agentDefinitions.codex), discover: reportErrors => codexWindows(editor('codex').url, reportErrors),
     fusion: { window: windowProvider(agentDefinitions.codex), backend: backgroundCodex } },
-  opencode: { implementation: opencode, discover: () => openCode.discover(),
+  opencode: { implementation: openCodeUi, discover: () => openCodeDriver.runtime.discover(),
     task: createOpenCodeTaskAdapter(agentDefinitions.opencode), fusion: { api: fusionOpenCode } },
   fusion: { implementation: fusion },
   claude: { implementation: claude, discover: claude.discoverClaude, task: createClaudeTaskAdapter(agentDefinitions.claude),

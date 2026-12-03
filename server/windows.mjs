@@ -5,7 +5,7 @@ import path from 'node:path';
 import { IS_WIN } from '../lib/platform.mjs';
 import { Cdp } from './cdp.mjs';
 import { EDITORS } from './config.mjs';
-import { openCode } from './opencode/state.mjs';
+import { openCodeDriver } from './drivers/opencode/index.mjs';
 import { codexBinary } from './codex/client.mjs';
 
 const targetReads = new Map();
@@ -51,7 +51,7 @@ export async function listWindows(report = null, app = null) {
       wins.push({ id: 'codex', title: 'Codex', app: 'codex', kind: 'api' });
     } catch (error) { report?.push({ app: 'codex', windows: 0, error: error.message }); }
   }
-  if (!app || app === 'opencode') wins.push(...await openCode.discover(report));
+  if (!app || app === 'opencode') wins.push(...await openCodeDriver.runtime.discover(report));
   const headless = connectionAgentIds.filter(id => (!app || app === id) && isHeadlessAgent(id));
   if (headless.length) {
     const { getUiAdapter } = await import('./agents/registry.mjs');

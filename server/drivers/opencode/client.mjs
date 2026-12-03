@@ -40,8 +40,10 @@ export class OpenCodeClient {
     }
     if (response) return result;
     if (result.status === 204) return null;
-    const value = result.json();
-    return lenientJson ? value.catch(() => null) : value;
+    if (!lenientJson) return result.json();
+    const content = await result.text();
+    try { return content ? JSON.parse(content) : null; }
+    catch { return null; }
   }
 
   async sessions(signal) {

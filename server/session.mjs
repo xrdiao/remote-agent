@@ -24,7 +24,7 @@ import { ConversationRef } from './session/binding.mjs';
 import { subscriptionMethods } from './session/subscriptions.mjs';
 import { isHeadlessAgent } from './agents/definitions.mjs';
 import { codexBackend } from './codex/state.mjs';
-import { openCode } from './opencode/state.mjs';
+import { openCodeDriver } from './drivers/opencode/index.mjs';
 
 export async function withTemporarySession(client, deviceId, action) {
   const session = new Session(client, deviceId);
@@ -41,7 +41,7 @@ function chatImageContext(session, selection, thread) {
       ? { root: binding.codexDirectory, childRoots: codexBackend.childChats.get(thread) } : {};
   }
   if (binding.app === 'opencode') {
-    const native = openCode.sessions.get(thread);
+    const native = openCodeDriver.session.cachedSession(thread);
     return native?.id === thread && samePath(native.directory, binding.openCodeDirectory)
       ? { root: binding.openCodeDirectory } : {};
   }

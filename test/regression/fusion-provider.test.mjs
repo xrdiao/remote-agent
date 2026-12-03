@@ -24,7 +24,7 @@ const { AGENT_REGISTRY, UI_AGENT_REGISTRY, fusionProviders, createAgentRegistry,
 const { createFusionProviderRegistry } = rollback ? {} : await importRoot('server/fusion/provider-contract.mjs');
 const { backgroundCodex, fusionProviderFor, nativeAgentProviders, registerNativeAgentProvider }
   = await importRoot('server/fusion/providers.mjs');
-const { fusionOpenCode } = await importRoot('server/fusion/opencode.mjs');
+const { fusionOpenCode } = await importRoot('server/drivers/opencode/index.mjs');
 const { FusionAgent } = await importRoot('server/fusion/agent.mjs');
 const { FusionRunner, fusionRuntime } = await importRoot('server/fusion/runner.mjs');
 const { FusionController } = await importRoot('server/fusion/controller.mjs');
@@ -32,7 +32,7 @@ const { FUSION_OWNER } = await importRoot('server/fusion/owner.mjs');
 const { fusionState, fusionProject, newFusionRun, recordFusionReceipt } = await importRoot('server/fusion/state.mjs');
 const { fusionTaskEvent } = await importRoot('server/fusion/task-events.mjs');
 const { codexBackend } = await importRoot('server/codex/state.mjs');
-const { openCode } = await importRoot('server/opencode/state.mjs');
+const { openCode } = await importRoot('server/drivers/opencode/state.mjs');
 const { dispatchCapacity } = await importRoot('server/agent/dispatch-capacity.mjs');
 const { subscribeTaskEvents } = await importRoot('server/agent/task-events.mjs');
 const { addDevice, saveConfig } = await importRoot('lib/auth.mjs');

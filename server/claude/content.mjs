@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chatImageReaders } from '../page/chat-image-sources.mjs';
-import { openCodeAttachment } from '../opencode/attachments.mjs';
+import { openCodeAttachment } from '../drivers/opencode/index.mjs';
 import { TaskAdapterError } from '../integrations/ra-mcp/task-adapter.mjs';
 
 const { imageSource } = chatImageReaders();

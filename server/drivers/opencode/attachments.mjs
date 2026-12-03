@@ -5,22 +5,13 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { parseOffice } from 'officeparser';
+import { parseDocument } from '../../../lib/document-text.mjs';
 import { textExtensions, documentExtensions, imageTypes } from '../../../lib/shared-rules.mjs';
 
 const run = promisify(execFile);
 const textTypes = new Set(textExtensions.map(ext => '.' + ext));
 const images = imageTypes;
 const documents = new Set(documentExtensions.map(ext => '.' + ext));
-
-export async function parseDocument(file) {
-  const ast = await parseOffice(file, { ocr: false, extractAttachments: false });
-  if (!ast.toText().trim()) return '';
-  if (ast.type === 'xlsx') ast.content = ast.content.flatMap(sheet => [
-    { type: 'paragraph', children: [{ type: 'text', text: `工作表：${sheet.metadata.sheetName}` }] }, sheet,
-  ]);
-  return (await ast.to('md', { includeImages: false })).value;
-}
 
 async function documentText(file, extension) {
   if (extension !== '.doc') return parseDocument(file.path);

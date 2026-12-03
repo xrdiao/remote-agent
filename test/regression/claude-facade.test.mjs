@@ -161,7 +161,7 @@ const { listWindows } = await import('../../server/windows.mjs');
 const { Session } = await import('../../server/session.mjs');
 const { connectNativeTaskSignals } = await import('../../server/agent/native-task-signals.mjs');
 const { codexBackend } = await import('../../server/codex/state.mjs');
-const { openCode } = await import('../../server/opencode/state.mjs');
+const { openCode } = await import('../../server/drivers/opencode/state.mjs');
 const { pendingOutboundEvents, getStoredTask } = await import('../../server/integrations/ra-mcp/tasks.mjs');
 const { dispatchCapacity } = await import('../../server/agent/dispatch-capacity.mjs');
 fusionState.initialize();

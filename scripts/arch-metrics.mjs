@@ -47,6 +47,7 @@ const fingerprints = {
     approve: [/\brequest\(\s*`\/permission\/[^`]+\/reply`/g,
       /\b(?:client\.request\(endpoint,|api\(endpoint\s*\+)/g],
     settings: [
+      /\bthis\.selections\.set\(/g,
       /\bopenCode\.selections\.set\(key,\s*\{\s*key:\s*entry\[0\][\s\S]{0,520}?openCode\.selections\.set\(key,\s*\{\s*\.\.\.selected|\b(?:openCode|state)\.selections\.set\(/g,
     ],
   },

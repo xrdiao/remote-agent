@@ -29,10 +29,17 @@ export function taskTarget(state, project, requested, when) {
     effort: requested.effort || (requested.model && requested.model !== selected.key ? '' : selected.variant) };
 }
 
-export function readOpenCodeSetting(state, row, kind) {
+export function readOpenCodeSetting(state, row, kind, { menu = false } = {}) {
+  if (menu && kind === 'permission') {
+    const checked = state.approvalMode(row.threadId);
+    return { kind, items: ['手动审批', '自动审批'].map(label => ({ label, checked: checked === label })),
+      model: state.models.get(state.selection(row.threadId || row.windowId).key)?.name };
+  }
+  if (menu && !['model', 'effort'].includes(kind))
+    return { kind, items: [], model: state.models.get(state.selection(row.threadId || row.windowId).key)?.name };
   if (!['model', 'effort'].includes(kind))
     throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
-  const active = state.selection(row.threadId);
+  const active = state.selection(row.threadId || row.windowId);
   const model = state.models.get(active.key);
   const items = kind === 'model'
     ? [...state.models].map(([id, item]) => ({ id, value: id, label: item.label, checked: active.key === id }))
@@ -42,14 +49,32 @@ export function readOpenCodeSetting(state, row, kind) {
   return { kind, items, model: model?.name, selection: [row.app, row.windowId, row.threadId].join('|') };
 }
 
-export function updateOpenCodeSetting(state, row, kind, value) {
-  const available = readOpenCodeSetting(state, row, kind);
-  const candidates = available.items.filter(item => [item.label, item.value].includes(value));
-  if (candidates.length !== 1) reject('native_setting_not_available');
-  const selected = state.selection(row.threadId), choice = candidates[0];
-  state.selections.set(row.threadId, kind === 'model' ? { key: choice.id, variant: '' }
+export function updateOpenCodeSetting(state, row, kind, value, { menu = false, initial = false } = {}) {
+  const key = row.threadId || row.windowId;
+  if (initial && kind === 'model') {
+    state.setSelection(key, value);
+    return;
+  }
+  const available = readOpenCodeSetting(state, row, kind, { menu });
+  if (menu && kind === 'permission') {
+    if (!available.items.some(item => item.label === value)) throw new Error('未知的 OpenCode 审批模式');
+    state.setAutomatic(row.threadId, value === '自动审批');
+    state.changed(row.threadId);
+    return;
+  }
+  if (menu && !['model', 'effort'].includes(kind)) {
+    state.changed(row.threadId);
+    return;
+  }
+  const candidates = available.items.filter(item => menu ? item.label === value : [item.label, item.value].includes(value));
+  if (menu && !candidates.length)
+    throw new Error(kind === 'model' ? 'OpenCode 模型已不存在' : 'OpenCode 思考强度已不存在');
+  if (!menu && candidates.length !== 1) reject('native_setting_not_available');
+  const selected = state.selection(key), choice = candidates[0];
+  state.setSelection(key, kind === 'model' ? { key: choice.id, variant: '' }
     : { ...selected, variant: choice.label === defaultEffortLabel ? '' : choice.label });
   state.changed(row.threadId);
+  if (menu) return;
   const actual = routingSettings(state, row);
   if (actual) rememberRoutingSettings(row, actual);
   return { ...readOpenCodeSetting(state, row, kind), state: 'CONFIRMED', applies_to: 'next_submission' };

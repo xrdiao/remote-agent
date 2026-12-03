@@ -7,7 +7,7 @@ import { editorRoots, workspaceLabel } from '../lib/files.mjs';
 import path from 'node:path';
 import fs from 'node:fs';
 import { storedProjectSession, fusionTargets } from './project-windows.mjs';
-import { openCode } from './opencode/state.mjs';
+import { openCodeDriver } from './drivers/opencode/index.mjs';
 import { codexBackend, CODEX_BACKEND } from './codex/state.mjs';
 import { adapter as codexAdapter } from './apps/codex.mjs';
 import { Cdp } from './cdp.mjs';
@@ -216,7 +216,7 @@ export function overviewSnapshot(deviceId, selection, cursorWindows = null, { he
         collected.set(identity, { value, quality, owner, updatedAt: source.updatedAt });
     }
   }
-  const api = !selection || selectedApp === 'opencode' ? openCode.overview(selectedThread) : { windows: [], sessions: [] };
+  const api = !selection || selectedApp === 'opencode' ? openCodeDriver.session.overview(selectedThread) : { windows: [], sessions: [] };
   if (selection ? selectedApp === 'claude' : headless) {
     const claude = claudeOverview(deviceId, selectedThread);
     api.windows.push(...claude.windows);
@@ -272,7 +272,7 @@ export function overviewSnapshot(deviceId, selection, cursorWindows = null, { he
     sessions.push({ ...row, project: projects.get(row.projectId)?.project || row.project,
       title: record?.title || row.title, favorite: record?.favorite === true,
       lastMessageAt: Math.max(Number(record?.lastMessageAt) || 0, row.lastMessageAt || 0),
-      dormant: row.app === 'opencode' && !openCode.connected });
+      dormant: row.app === 'opencode' && !openCodeDriver.runtime.isConnected() });
   }
   const present = new Set(sessions.map(s => s.app + ':' + s.threadId));
   for (const app of Object.keys(APP)) {
@@ -375,13 +375,9 @@ export async function overviewPreview(deviceId, { win, windowId, threadId }) {
       tools: turn.filter(row => row.k === 'tool').slice(-3).map(row => ({ id: row.i, label: row.t.slice(0, 240), state: row.status === 'completed' ? 'done' : row.status === 'failed' ? 'error' : 'run' })) };
   }
   if (session.app === 'opencode') {
-    await openCode.connect();
-    await Promise.all([openCode.loadMessages(threadId), openCode.loadTasks(threadId)]);
-    const rows = openCode.messageRows(threadId);
-    const turn = rows.findLastIndex(row => row.info.role === 'user' && [...row.parts.values()].some(part => part.type === 'text' && !part.synthetic && part.text?.trim()));
-    const chat = openCode.chat(threadId, { rows: rows.slice(Math.max(0, turn)), tools: new Set() });
+    const { chat, run, statusKnown } = await openCodeDriver.session.preview(threadId);
     rememberSessionStatuses([{ app: 'opencode', threadId, busy: chat.busy,
-      waiting: chat.waiting === 'question' ? 'q:' : chat.waiting, run: openCode.overviewRun(threadId, rows), statusKnown: openCode.connected }]);
+      waiting: chat.waiting === 'question' ? 'q:' : chat.waiting, run, statusKnown }]);
     const text = chat.items.filter(row => ['human', 'assistant'].includes(row.k)).map(row => row.t).join('\n\n').slice(-600);
     return { win, windowId, threadId, available: true,
       last: (chat.items.findLast(row => row.k === 'assistant')?.t || '').slice(-600), text,

@@ -5,7 +5,7 @@ import { AGENT_REGISTRY } from '../apps/index.mjs';
 import { codexBackend } from '../codex/state.mjs';
 import { filePlatform } from '../http/transfer.mjs';
 import { nativeTargets, nativeWindowAt } from '../native-windows.mjs';
-import { openCode } from '../opencode/state.mjs';
+import { openCodeDriver } from '../drivers/opencode/index.mjs';
 import { peerId } from '../peer/access.mjs';
 import { boundPeerWorkspace, peerWorkspaceBindings, peerWorkspaceGrants } from '../peer/workspace.mjs';
 import { phoneTargets } from '../phone/control.mjs';
@@ -20,7 +20,7 @@ function access(file, mode) {
 function localCapabilities(deviceId) {
   const live = new Set(nativeTargets().filter(win => nativeWindowAt(win.ws)?.cdp.ws?.readyState === 1).map(win => win.app));
   if (codexBackend.client.ready) live.add('codex');
-  if (openCode.connected) live.add('opencode');
+  if (openCodeDriver.runtime.isConnected()) live.add('opencode');
   const { phones, conversations } = phoneTargets(deviceId);
   const phoneReady = phones.some(phone => phone.conversation) || conversations.some(row => row.state === 'ready');
   const canStartTerminal = access(IS_WIN ? findBin('bash') : terminalService.shell, fs.constants.X_OK);

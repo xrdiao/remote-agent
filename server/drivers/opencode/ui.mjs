@@ -1,24 +1,23 @@
-import { agentDefinitions } from '../agents/definitions.mjs';
-import { ConversationRef, SessionBinding } from '../session/binding.mjs';
-import { bindConnectionDelivery } from '../session/connection-view.mjs';
+import { agentDefinitions } from '../../agents/definitions.mjs';
+import { ConversationRef, SessionBinding } from '../../session/binding.mjs';
+import { bindConnectionDelivery } from '../../session/connection-view.mjs';
 import path from 'node:path';
-import { localFilePath, samePath } from '../../lib/platform.mjs';
+import { localFilePath, samePath } from '../../../lib/platform.mjs';
 import os from 'node:os';
-import { openCode } from '../opencode/state.mjs';
-import { manageOpenCodeSession as manageSession } from '../opencode/session-management.mjs';
-import { cdpRead, awaitCdpRead } from '../cdp.mjs';
-import { safeHomePath, projectList, createProjectFolder } from '../agent/project-paths.mjs';
-import { rememberSelection } from '../../lib/auth.mjs';
-import { resolveLocal, writeTextFile } from '../../lib/files.mjs';
-import { rememberSessionMessage, rememberSessionStatuses } from '../../lib/session-library.mjs';
-import { currentOperation, withOperation } from '../operations.mjs';
-import { createMessageID } from '../opencode/client.mjs';
-import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../lib/uploads.mjs';
-import { openCodeAttachment } from '../opencode/attachments.mjs';
-import { watchChatUpdates } from '../agent/updates.mjs';
-import { markSendSubmitted } from '../ws/send-lifecycle.mjs';
-import { SourceRef, projectWritablePath } from '../session/source-ref.mjs';
-import { normalizeOpenCodeQuestions, validateOpenCodeAnswers } from '../integrations/ra-mcp/questions.mjs';
+import { openCode } from './state.mjs';
+import { openCodeBinding, openCodeDriver } from './driver.mjs';
+import { cdpRead, awaitCdpRead } from '../../cdp.mjs';
+import { safeHomePath, projectList, createProjectFolder } from '../../agent/project-paths.mjs';
+import { rememberSelection } from '../../../lib/auth.mjs';
+import { resolveLocal, writeTextFile } from '../../../lib/files.mjs';
+import { rememberSessionMessage, rememberSessionStatuses } from '../../../lib/session-library.mjs';
+import { currentOperation, withOperation } from '../../operations.mjs';
+import { createMessageID } from './client.mjs';
+import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../../lib/uploads.mjs';
+import { watchChatUpdates } from '../../agent/updates.mjs';
+import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
+import { SourceRef, projectWritablePath } from '../../session/source-ref.mjs';
+import { normalizeOpenCodeQuestions, validateOpenCodeAnswers } from '../../integrations/ra-mcp/questions.mjs';
 
 export const capabilities = agentDefinitions.opencode.ui.capabilities;
 
@@ -36,7 +35,7 @@ const PAGE_SIZE = 30;
 const SEND_RECONCILE_MS = 15000;
 const COMPACT = { name: 'compact', description: '压缩当前会话的上下文' };
 async function commands(directory, signal) {
-  const rows = await openCode.client.request('/command', { directory, signal });
+  const rows = await openCodeDriver.runtime.listCommands(directory, { signal });
   return rows.some(row => row.name === COMPACT.name) ? rows : [COMPACT, ...rows];
 }
 const messageKey = row => ({ created: row.info.time?.created || 0, id: row.info.id });
@@ -108,7 +107,7 @@ function finishSend(s, requestID, pending, result) {
 }
 
 function watch(s) {
-  return watchChatUpdates(s, refresh => openCode.subscribe(id => {
+  return watchChatUpdates(s, refresh => openCodeDriver.events.subscribe(id => {
     while (openCode.childSessions.has(id)) id = openCode.childSessions.get(id).parentID;
     if (id && id !== s.threadId) return;
     refresh();
@@ -134,9 +133,9 @@ async function bind(s, req) {
   const native = req.threadId ? openCode.sessions.get(req.threadId) : null;
   if (req.threadId && !native) throw new Error('OpenCode 会话已不存在');
   const directory = safeHomePath(req.project?.root || native?.directory || req.windowId ||
-    [...openCode.sessions.values()].sort((a, b) => b.time.updated - a.time.updated)[0]?.directory || os.homedir()).real;
+    openCodeDriver.session.listSessions().sort((a, b) => b.time.updated - a.time.updated)[0]?.directory || os.homedir()).real;
   if (native && !samePath(native.directory, directory)) throw new Error('OpenCode 会话不属于所选项目');
-  const thread = native || (req.newSession ? await createSession(directory) : [...openCode.sessions.values()]
+  const thread = native || (req.newSession ? await createSession(directory) : openCodeDriver.session.listSessions()
     .filter(row => samePath(row.directory, directory)).sort((a, b) => b.time.updated - a.time.updated)[0]);
   if (thread) await awaitCdpRead(Promise.all([openCode.loadMessages(thread.id), openCode.loadTasks(thread.id)]));
   origin.assertCurrent(s);
@@ -156,7 +155,7 @@ async function bind(s, req) {
 
 async function list(s, m = {}) {
   await awaitCdpRead(openCode.connect());
-  const rows = [...openCode.sessions.values()].sort((a, b) => b.time.updated - a.time.updated).map(row => ({
+  const rows = openCodeDriver.session.listSessions().sort((a, b) => b.time.updated - a.time.updated).map(row => ({
     id: row.id, title: row.title, workspace: row.directory, window: path.basename(row.directory), group: '',
     current: s.threadId === row.id, running: openCode.statuses.get(row.id)?.type === 'busy', lastUsed: row.time.updated,
   }));
@@ -165,8 +164,9 @@ async function list(s, m = {}) {
   s.emit({ t: 'agents', app: 'opencode', sel: s.selectionKey(), silent: m.silent === true, list: rows });
 }
 
-export function createSession(directory, body = {}, onCreated) {
-  return openCode.createSession(directory, body, onCreated, cdpRead.getStore());
+async function createSession(directory) {
+  const { nativeResult } = await openCodeDriver.session.createSession(openCodeBinding('', directory), { signal: cdpRead.getStore() });
+  return nativeResult;
 }
 
 async function ensureSession(s) {
@@ -190,8 +190,9 @@ async function ensureSession(s) {
   return ConversationRef.capture(s);
 }
 
-export function manageOpenCodeSession(id, action, name) {
-  return manageSession(openCode, id, action, name, cdpRead.getStore());
+export async function manageOpenCodeSession(id, action, name) {
+  const binding = openCodeBinding(id, openCodeDriver.session.cachedSession(id)?.directory);
+  return (await openCodeDriver.session.manageSession(binding, { action, name }, { signal: cdpRead.getStore() })).nativeResult;
 }
 
 const routes = {
@@ -204,7 +205,7 @@ const routes = {
   newProject(m) { return bind(this, { project: { root: createProjectFolder(m.parent, m.name) }, newSession: true }); },
   projects(m) {
     const data = projectList(m.path || '');
-    if (!m.path) data.recent = [...new Set([...openCode.sessions.values()].map(row => row.directory))].map(root => ({ name: path.basename(root), path: root }));
+    if (!m.path) data.recent = [...new Set(openCodeDriver.session.listSessions().map(row => row.directory))].map(root => ({ name: path.basename(root), path: root }));
     this.emit({ t: 'projects', ...data });
   },
   async send(m) {
@@ -217,7 +218,7 @@ const routes = {
     const signal = cdpRead.getStore(), match = /^\s*\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(m.text || '');
     const command = match && (await commands(directory, signal)).find(row => row.name === match[1]);
     if (command === COMPACT && (files.length || match[2]?.trim())) throw new Error('压缩命令不接受参数或附件');
-    const parts = await Promise.all(files.map(([, file]) => openCodeAttachment(file, native)));
+    const parts = await Promise.all(files.map(([, file]) => openCodeDriver.files.uploadAttachment(file, native)));
     if (!command && m.text?.trim()) parts.unshift({ type: 'text', text: m.text });
     signal?.throwIfAborted();
     origin.assertCurrent(this);
@@ -237,33 +238,23 @@ const routes = {
       inputDraft: this.openCodeDrafts?.get(selectedScope), operation: currentOperation() };
     pending.operation?.expectReceipt();
     if (!compact)
-      pending.unsubscribe = openCode.subscribe(bindConnectionDelivery(id => {
+      pending.unsubscribe = openCodeDriver.events.subscribe(bindConnectionDelivery(id => {
         if (!id || id === pending.threadID) confirmSend(this, m.requestId, pending);
       }));
     this.openCodeSends.set(messageID, pending);
     const id = pending.threadID;
     const selected = { providerID: native.providerID, modelID: native.id };
-    const variant = model.variant ? { variant: model.variant } : {};
     const timeout = AbortSignal.timeout(30000);
     const postSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let summaryAccepted, unconfirmed;
     try {
-      if (compact) {
-        summaryAccepted = await openCode.client.request(`/session/${id}/summarize`, {
-          directory, method: 'POST', body: { ...selected, auto: false }, signal: postSignal,
-        });
-      } else if (command) {
-        await openCode.client.request(`/session/${id}/command`, {
-          directory, method: 'POST', body: {
-            messageID, command: command.name, arguments: match[2] || '', model: `${native.providerID}/${native.id}`, ...variant, parts,
-          }, signal: postSignal,
-        });
-        confirmSend(this, m.requestId, pending);
-      } else {
-        await openCode.client.request(`/session/${id}/prompt_async`, {
-          directory, method: 'POST', body: { messageID, model: selected, ...variant, parts }, signal: postSignal,
-        });
-      }
+      const sent = await openCodeDriver.submission.send(openCodeBinding(id, directory, this.deviceId), {
+        mode: 'start', method: compact ? 'summarize' : command ? 'command' : 'prompt_async',
+        messageId: compact ? undefined : messageID, model: selected, variant: model.variant, parts,
+        command: command?.name, commandArgs: match?.[2] || '',
+      }, { signal: postSignal });
+      if (compact) summaryAccepted = sent.nativeResult;
+      else if (command) confirmSend(this, m.requestId, pending);
     } catch (error) {
       if (!this.openCodeSends.has(messageID)) return;
       if (error.status >= 400 && error.status < 500) return rejectSend(this, m.requestId, pending, error.message);
@@ -302,8 +293,8 @@ const routes = {
     if (m.sel && m.sel !== binding.key) return false;
     const session = openCode.sessions.get(binding.threadId);
     if (!session || !samePath(session.directory, binding.openCodeDirectory)) throw new Error('OpenCode 停止目标不属于当前会话');
-    const response = await openCode.client.request(`/session/${encodeURIComponent(binding.threadId)}/abort`, { directory: binding.openCodeDirectory, method: 'POST', signal: cdpRead.getStore(), response: true });
-    const accepted = response.status === 204 || await response.json() === true;
+    const { nativeResult: accepted } = await openCodeDriver.control.cancel(
+      openCodeBinding(binding.threadId, binding.openCodeDirectory, this.deviceId), {}, { signal: cdpRead.getStore() });
     if (binding.isCurrent(this)) this.emit({ t: 'status', ok: accepted, msg: accepted
       ? '已请求停止，正在核对原生状态' : '停止结果未确认，请核对原生运行状态' });
     return accepted;
@@ -341,7 +332,8 @@ const routes = {
       const part = openCode.messageRows(id).flatMap(row => [...row.parts.values()]).find(part => part.id === m.i);
       const childId = part?.state?.metadata?.sessionId;
       if (childId) {
-        const child = await openCode.client.request(`/session/${childId}`, { directory: binding.openCodeDirectory, signal: cdpRead.getStore() });
+        const child = await openCodeDriver.session.readSession(openCodeBinding(childId, binding.openCodeDirectory),
+          { signal: cdpRead.getStore() });
         if (child.parentID !== id) throw new Error('子 Agent 不属于当前会话');
         openCode.childSessions.set(childId, { ...child, directory: localFilePath(child.directory) });
         await Promise.all([openCode.loadMessages(childId), openCode.loadTasks(childId)]);
@@ -390,31 +382,20 @@ const routes = {
     this.emit({ t: 'usage', sel, context: openCode.context(id || this.openCodeDirectory), automatic: m.automatic });
   },
   async openMenu(m) {
-    const selected = openCode.selection(this.threadId || this.openCodeDirectory), model = openCode.models.get(selected.key);
-    const items = m.kind === 'model' ? [...openCode.models].map(([id, row]) => ({ id, label: row.label, checked: selected.key === id }))
-      : m.kind === 'effort' ? [{ label: '默认（服务端）', checked: !selected.variant },
-        ...Object.keys(model?.variants || {}).map(label => ({ label, checked: selected.variant === label }))]
-      : m.kind === 'permission' ? ['手动审批', '自动审批'].map(label => ({ label, checked: openCode.approvalMode(this.threadId) === label })) : [];
-    this.emit({ t: 'menu', kind: m.kind, requestId: m.requestId, sel: this.selectionKey(), items, model: model?.name });
+    const binding = openCodeBinding(this.threadId, this.openCodeDirectory, this.deviceId);
+    const { items, model } = openCodeDriver.settings.readSettings(binding, m.kind, { menu: true });
+    this.emit({ t: 'menu', kind: m.kind, requestId: m.requestId, sel: this.selectionKey(),
+      items: items.map(({ id, label, checked }) => ({ ...(id === undefined ? {} : { id }), label, checked })), model });
   },
   async pickMenu(m) {
-    const key = this.threadId || this.openCodeDirectory, selected = openCode.selection(key);
-    if (m.kind === 'model') {
-      const entry = [...openCode.models].find(([, row]) => row.label === m.label);
-      if (!entry) throw new Error('OpenCode 模型已不存在');
-      openCode.selections.set(key, { key: entry[0], variant: '' });
-    } else if (m.kind === 'effort') {
-      const model = openCode.models.get(selected.key);
-      if (m.label !== '默认（服务端）' && !Object.hasOwn(model.variants, m.label)) throw new Error('OpenCode 思考强度已不存在');
-      openCode.selections.set(key, { ...selected, variant: m.label === '默认（服务端）' ? '' : m.label });
-    } else if (m.kind === 'permission') {
+    if (m.kind === 'permission') {
       if (!['手动审批', '自动审批'].includes(m.label)) throw new Error('未知的 OpenCode 审批模式');
       await ensureSession(this);
       const operation = currentOperation();
       if (operation) operation.sel = this.selectionKey();
-      openCode.setAutomatic(this.threadId, m.label === '自动审批');
     }
-    openCode.changed(this.threadId);
+    await openCodeDriver.settings.updateSettings(openCodeBinding(this.threadId, this.openCodeDirectory, this.deviceId),
+      m.kind, m.label, { menu: true });
   },
   async click(m) {
     const binding = ConversationRef.capture(this);
@@ -425,8 +406,9 @@ const routes = {
       if (!['once', 'reject'].includes(m.actionId)) throw new Error('未知的 OpenCode 审批操作');
       let result;
       try {
-        result = await openCode.client.request(`/permission/${encodeURIComponent(id)}/reply`, { directory: binding.openCodeDirectory,
-          method: 'POST', body: { reply: m.actionId }, signal: cdpRead.getStore() });
+        ({ nativeResult: result } = await openCodeDriver.control.approve(
+          openCodeBinding(binding.threadId, binding.openCodeDirectory, this.deviceId), { id, decision: m.actionId },
+          { signal: cdpRead.getStore(), consume: true }));
       } catch (error) {
         if (error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
         unknown = true;
@@ -436,7 +418,6 @@ const routes = {
         throw new Error('OpenCode 尚未确认审批结果，请核对原生请求');
       }
       clicked = true;
-      openCode.permissions.delete(id); openCode.approvalErrors.delete(id); openCode.changed(binding.threadId);
       return true;
     } finally { this.emit({ t: 'clickDone', sel: m.sel, item: m.item, actionId: m.actionId, requestId: m.requestId, clicked, unknown }); }
   },
@@ -447,15 +428,14 @@ const routes = {
     const answers = reject ? undefined : validateOpenCodeAnswers(m.answers, normalizeOpenCodeQuestions(request.questions));
     let result;
     try {
-      result = await openCode.client.request(`/question/${encodeURIComponent(m.id)}/${reject ? 'reject' : 'reply'}`, {
-        directory: this.openCodeDirectory, method: 'POST', signal: cdpRead.getStore(), ...(reject ? {} : { body: { answers } }),
-      });
+      ({ nativeResult: result } = await openCodeDriver.control.answerQuestion(
+        openCodeBinding(this.threadId, this.openCodeDirectory, this.deviceId),
+        { id: m.id, decision: reject ? 'reject' : 'once', answers }, { signal: cdpRead.getStore(), consume: true }));
     } catch (error) {
       if (error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
       throw Object.assign(new Error('OpenCode 回答结果未确认，请核对原生请求'), { outcomeUnknown: true });
     }
     if (result !== true) throw Object.assign(new Error('OpenCode 尚未确认收到回答，请核对原生请求'), { outcomeUnknown: true });
-    openCode.questions.delete(m.id); openCode.changed(request.sessionID);
     return result;
   },
   sessionActions(m) { this.emit({ t: 'sessionActions', app: 'opencode', id: m.id, requestId: m.requestId, actions: ['rename', 'archive', 'delete'] }); },
@@ -482,7 +462,8 @@ const routes = {
     this.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: true, size });
   },
   async changes() {
-    const files = await openCode.client.request(`/session/${this.threadId}/diff`, { directory: this.openCodeDirectory, signal: cdpRead.getStore() });
+    const files = await openCodeDriver.session.readChanges(openCodeBinding(this.threadId, this.openCodeDirectory),
+      { signal: cdpRead.getStore() });
     this.emit({ t: 'changes', historical: true, actions: [], files: files.map(row => ({ name: row.file, add: row.additions, del: row.deletions })) });
   },
 };

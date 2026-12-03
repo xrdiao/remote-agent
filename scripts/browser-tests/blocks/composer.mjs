@@ -10,7 +10,7 @@ import { codexWindows } from '../../../server/windows.mjs';
 import { CODEX_CDP_URL } from '../../../server/config.mjs';
 import { helpersCall } from '../../../server/page/build.mjs';
 import { CodexClient } from '../../../server/codex/client.mjs';
-import { OpenCodeClient } from '../../../server/opencode/client.mjs';
+import { OpenCodeClient } from '../../../server/drivers/opencode/client.mjs';
 
 const photos = [
   ['qa-red.png', 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGN4YW5PEmIY1TCqYfhqAAC7eF4QkaqmZAAAAABJRU5ErkJggg=='],

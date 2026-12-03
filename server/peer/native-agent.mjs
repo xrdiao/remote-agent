@@ -43,11 +43,10 @@ export function scopedNativePermissions(grant, access, scope, nativeBase) {
   return rules;
 }
 
-import { OPENCODE_URL } from '../config.mjs';
 import { dispatchCapacity, dispatchQueueChanged, reconcileDispatchCapacity, registerDispatchActivity,
   nextDispatchWaiter } from '../agent/dispatch-capacity.mjs';
 import { computerId } from '../../lib/auth.mjs';
-import { createMessageID } from '../opencode/client.mjs';
+import { createMessageID, openCodeBinding, openCodeDriver } from '../drivers/opencode/index.mjs';
 import { PeerError, readPeerFile, writePeerFile } from './access.mjs';
 import { peerWorkspaceGrants } from './workspace.mjs';
 
@@ -72,23 +71,15 @@ function jobKey(grant, id) {
   if (typeof id !== 'string' || !/^[0-9a-f-]{24,80}$/.test(id)) throw new PeerError(400, '远程任务 ID 无效');
   return grant.id + ':' + id;
 }
-async function api(route, { method = 'GET', body } = {}) {
-  let response;
-  try {
-    response = await fetch(OPENCODE_URL + route, {
-      method, headers: body === undefined ? {} : { 'content-type': 'application/json' },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(10000),
-    });
-  } catch { throw new PeerError(503, '目标 OpenCode 原生服务不可用'); }
-  let value = null;
-  const content = await response.text();
-  try { value = content ? JSON.parse(content) : null; } catch {}
-  if (!response.ok) throw new PeerError(502, '目标 OpenCode 原生操作未获确认：HTTP ' + response.status);
-  return value;
+const nativeOptions = () => ({ signal: AbortSignal.timeout(10000), lenientJson: true });
+const bindingOf = row => openCodeBinding(row.threadId, row.root);
+async function nativeResult(operation) {
+  try { return await operation; }
+  catch (error) {
+    if (error.status) throw new PeerError(502, '目标 OpenCode 原生操作未获确认：HTTP ' + error.status);
+    throw new PeerError(503, '目标 OpenCode 原生服务不可用');
+  }
 }
-const directoryQuery = root => '?directory=' + encodeURIComponent(root);
-const sessionApi = (row, suffix = '') => '/session/' + encodeURIComponent(row.threadId) + suffix + directoryQuery(row.root);
 function rowFor(grant, id) {
   const key = jobKey(grant, id), row = journal()[key];
   if (!row || row.grant !== grant.id || row.root !== grant.root)
@@ -117,11 +108,12 @@ function statusSummary(row, messages, busy) {
     submitted: row.submission === 'submitted' };
 }
 async function nativeJobState(row) {
-  const directory = directoryQuery(row.root);
-  const [messages, statuses, permissions, questions] = await Promise.all([
-    api(sessionApi(row, '/message')), api('/session/status' + directory),
-    api('/permission' + directory), api('/question' + directory),
-  ]);
+  const [messages, statuses, permissions, questions] = await nativeResult(Promise.all([
+    openCodeDriver.session.readHistory(bindingOf(row), { ...nativeOptions(), raw: true }),
+    openCodeDriver.session.readStatus(row.root, nativeOptions()),
+    openCodeDriver.control.readRequests(row.root, 'permission', nativeOptions()),
+    openCodeDriver.control.readRequests(row.root, 'question', nativeOptions()),
+  ]));
   if (![messages, permissions, questions].every(Array.isArray)) throw new PeerError(502, '远程 Agent 状态格式无效');
   const nativeStatus = statuses?.[row.threadId]?.type;
   const busy = !!nativeStatus && nativeStatus !== 'idle';
@@ -151,7 +143,9 @@ function reconcilePeerJobs(hint) {
     sequential(row.grant + ':' + (row.sessionOwnerJobId || row.id), async () => {
       const current = journal()[key];
       if (!canCheckPeerTerminal(current) || !authorized(current)) return;
-      const [session, native] = await Promise.all([api(sessionApi(current)), nativeJobState(current)]);
+      const [session, native] = await Promise.all([
+        nativeResult(openCodeDriver.session.readSession(bindingOf(current), nativeOptions())), nativeJobState(current),
+      ]);
       if (session?.id !== current.threadId || session.directory !== current.root) return;
       const terminal = peerTerminal(current, native);
       if (terminal && authorized(current)) save(key, { ...current, terminal });
@@ -166,7 +160,7 @@ function peerDispatchBlocked(jobId) {
 
 export async function peerNativeAction(grant, action, args = {}) {
   if (action === 'agent-catalog') {
-    const config = await api('/config' + directoryQuery(grant.root));
+    const config = await nativeResult(openCodeDriver.runtime.readConfig(grant.root, nativeOptions()));
     return { computer: computerId(), app: 'opencode', ready: true, defaultModel: config?.model || '', root: grant.root, sessionReuse: true };
   }
   const id = args.jobId, key = jobKey(grant, id);
@@ -187,7 +181,7 @@ export async function peerNativeAction(grant, action, args = {}) {
         const { row: previous } = rowFor(grant, previousId);
         if (previous.replacedBy || !previous.threadId || !['open', 'stopped'].includes(previous.phase) || previous.submission !== 'submitted')
           throw new PeerError(409, '前序远程执行不可续接');
-        const session = await api(sessionApi(previous));
+        const session = await nativeResult(openCodeDriver.session.readSession(bindingOf(previous), nativeOptions()));
         const native = await nativeJobState(previous);
         const terminal = previous.phase === 'stopped' ? { state: 'stopped', threadId: previous.threadId } : native.status;
         if (session?.id !== previous.threadId || session.directory !== grant.root || session.time?.archived
@@ -211,13 +205,13 @@ export async function peerNativeAction(grant, action, args = {}) {
       const blocked = peerDispatchBlocked(id);
       if (blocked) return blocked;
       save(key, intent);
-      try {
-        const session = await api('/session?directory=' + encodeURIComponent(grant.root),
-          { method: 'POST', body: { title: 'RA Fusion Remote · ' + id.slice(0, 8) } });
-        if (!session?.id || session.directory !== grant.root) throw new PeerError(502, '远程原生会话目录未确认');
-        save(key, { ...intent, phase: 'open', threadId: session.id });
-        return { jobId: id, state: 'open', threadId: session.id };
-      } catch (error) { throw error; } // Keep opening intent UNKNOWN; never silently create twice.
+      // A failed or unconfirmed write leaves the original creation intent for readback.
+      const { nativeResult: session } = await nativeResult(openCodeDriver.session.createSession(bindingOf(intent), {
+        ...nativeOptions(), unprojected: true, body: { title: 'RA Fusion Remote · ' + id.slice(0, 8) },
+      }));
+      if (!session?.id || session.directory !== grant.root) throw new PeerError(502, '远程原生会话目录未确认');
+      save(key, { ...intent, phase: 'open', threadId: session.id });
+      return { jobId: id, state: 'open', threadId: session.id };
     }
     const { row } = rowFor(grant, id);
     if (action === 'agent-submit') {
@@ -235,10 +229,10 @@ export async function peerNativeAction(grant, action, args = {}) {
         throw new PeerError(400, '远程 Agent 输入须为 1-16000 字节 UTF-8');
       if (typeof model !== 'string' || model.length > 180 || model && !/^[a-zA-Z0-9_./-]+$/.test(model))
         throw new PeerError(400, '远程模型名称无效');
-      const nativeConfig = await api('/config' + directoryQuery(grant.root));
+      const nativeConfig = await nativeResult(openCodeDriver.runtime.readConfig(grant.root, nativeOptions()));
       if (model && nativeConfig.model !== model) throw new PeerError(403, '远端模型尚未通过目标原生配置确认');
       const access = args.access || 'read', scope = args.scope || ['.'];
-      const nativeProject = await api('/project/current' + directoryQuery(grant.root));
+      const nativeProject = await nativeResult(openCodeDriver.runtime.readProject(grant.root, nativeOptions()));
       const candidates = [nativeProject?.worktree, ...(nativeProject?.sandboxes || [])]
         .filter(v => typeof v === 'string' && path.isAbsolute(v))
         .filter(v => { const relative = path.relative(v,grant.root); return relative && !relative.startsWith('..') && !path.isAbsolute(relative); })
@@ -252,19 +246,19 @@ export async function peerNativeAction(grant, action, args = {}) {
         if (previous.replacedBy !== id || native.busy || native.pending || native.latest !== row.previousMessageId)
           throw new PeerError(409, '远程原生会话在续接前已发生变化');
       }
-      await api(sessionApi(row), {
-        method: 'PATCH',body:{ permission:rules },
-      });
+      await nativeResult(openCodeDriver.settings.setPermissionRules(bindingOf(row), rules, nativeOptions()));
       const messageId = createMessageID();
-      const payload = { messageID: messageId, parts: [{ type: 'text', text: prompt }] };
+      let selectedModel;
       if (model) {
         const parts = model.split('/');
         if (parts.length < 2) throw new PeerError(400, '远程模型需要 provider/model');
-        payload.model = { providerID: parts[0], modelID: parts.slice(1).join('/') };
+        selectedModel = { providerID: parts[0], modelID: parts.slice(1).join('/') };
       }
       const submission = { ...row, access, scope, nativeBase, messageId, promptHash: crypto.createHash('sha256').update(prompt).digest('hex') };
       save(key, { ...submission, submission: 'submitting' });
-      await api(sessionApi(row, '/prompt_async'), { method: 'POST', body: payload });
+      await nativeResult(openCodeDriver.submission.send(bindingOf(row), {
+        mode: 'start', messageId, model: selectedModel, parts: [{ type: 'text', text: prompt }],
+      }, nativeOptions()));
       save(key, { ...submission, submission: 'submitted', submittedAt: Date.now() });
       return { jobId: id, state: 'submitted', threadId: row.threadId, messageId };
     }
@@ -286,7 +280,7 @@ export async function peerNativeAction(grant, action, args = {}) {
         const { status } = await nativeJobState(row);
         if (status.waiting?.id !== requestId || status.waiting.kind !== kind) throw new PeerError(409, '审批不属于当前原生轮次');
       }
-      const pending = await api('/' + kind + '?directory=' + encodeURIComponent(grant.root));
+      const pending = await nativeResult(openCodeDriver.control.readRequests(grant.root, kind, nativeOptions()));
       const requested = pending.find(entry => entry.id === requestId
         && (entry.sessionID === row.threadId || entry.sessionId === row.threadId));
       if (!requested) throw new PeerError(409, '远程审批请求不属于当前会话或已过期');
@@ -328,10 +322,10 @@ export async function peerNativeAction(grant, action, args = {}) {
         }
       }
       save(key, { ...row, approvals: { ...approved, [approvalId]: { state: 'submitting', at: Date.now() } } });
-      const endpoint = kind === 'permission' ? '/permission/' + encodeURIComponent(requestId) + '/reply'
-        : '/question/' + encodeURIComponent(requestId) + '/reply';
-      const body = kind === 'permission' ? { reply: choice } : { answers: choice };
-      const confirmed = await api(endpoint + '?directory=' + encodeURIComponent(grant.root), { method: 'POST', body });
+      const respond = kind === 'permission' ? openCodeDriver.control.approve : openCodeDriver.control.answerQuestion;
+      const { nativeResult: confirmed } = await nativeResult(respond(bindingOf(row), {
+        id: requestId, ...(kind === 'permission' ? { decision: choice } : { answers: choice }),
+      }, nativeOptions()));
       if (confirmed !== true) throw new PeerError(502, '远端原生审批未确认');
       save(key, { ...row, approvals: { ...approved, [approvalId]: { state: 'answered', at: Date.now() } } });
       return { jobId: id, state: 'answered', requestId };
@@ -358,13 +352,14 @@ export async function peerNativeAction(grant, action, args = {}) {
       if (row.phase === 'stopped') return { jobId: id, state: 'stopped' };
       if (row.replacedBy) return { jobId: id, state: row.terminal?.state || 'unknown' };
       if (row.phase !== 'open' || !row.threadId) return { jobId: id, state: 'unknown' };
-      await api(sessionApi(row, '/abort'), { method: 'POST' });
+      await nativeResult(openCodeDriver.control.cancel(bindingOf(row), {}, { ...nativeOptions(), response: false }));
       save(key, { ...row, phase: 'stopped' });
       return { jobId: id, state: 'stopped' };
     }
     if (action === 'agent-close') {
       if (row.phase === 'closed') return { jobId: id, state: 'closed' };
-      if (row.threadId && !row.replacedBy) await api(sessionApi(row), { method: 'DELETE' });
+      if (row.threadId && !row.replacedBy) await nativeResult(openCodeDriver.session.manageSession(bindingOf(row),
+        { action: 'delete' }, { ...nativeOptions(), unprojected: true }));
       save(key, { ...row, phase: 'closed' });
       return { jobId: id, state: 'closed' };
     }

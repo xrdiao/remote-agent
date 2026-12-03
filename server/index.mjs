@@ -22,7 +22,7 @@ import { AGENT_REGISTRY } from './apps/index.mjs';
 import { fusionRuntime } from './fusion/runner.mjs';
 import { attachFusionPresenter } from './fusion/presenter.mjs';
 import { terminalService } from './terminal-service.mjs';
-import { openCode } from './opencode/state.mjs';
+import { openCodeDriver } from './drivers/opencode/index.mjs';
 import { codexBackend } from './codex/state.mjs';
 import { claudeCode } from './claude/state.mjs';
 import { authorizeClaudeQueueMcp, startClaudeQueue } from './claude/queue.mjs';
@@ -63,7 +63,7 @@ function initializeRaCore() {
     const id = computerId();
     raCore = createRaCoreService({ journal: raCoreJournal, nodes: createNodeRegistry(id),
       origins: createOriginRegistry({ computerId: id, sessions: device => recovery.activeSessions(device),
-        agents: AGENT_REGISTRY, openCode, codex: codexBackend }) });
+        agents: AGENT_REGISTRY, openCodeDriver, codex: codexBackend }) });
   } catch (error) {
     raCoreJournal?.close();
     raCoreJournal = undefined;
@@ -84,7 +84,7 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(s
   raCoreJournal?.close();
   try { stopPeerJobs(); } catch (error) { console.error('[peer]', error.message); }
   terminalService.dispose();
-  openCode.close();
+  openCodeDriver.runtime.close();
   stopClaudeQueue();
   claudeCode.close();
   codexBackend.close();
@@ -161,7 +161,7 @@ server.listen(PORT, HOST, async () => {
   attachFusionPresenter();
   const dispatchReady = remoteMcpUrl ? getRemoteMcp().catch(() => console.error('[ra-mcp] startup unavailable')) : undefined;
   fusionRuntime.initialize({ adapterRegistry: AGENT_REGISTRY, dispatchReady });
-  connectNativeTaskSignals(codexBackend, openCode);
+  connectNativeTaskSignals(codexBackend);
   if (fs.existsSync(path.join(DATA_DIR, 'hub-adapter', 'binding.json'))) {
     getPairedHub().catch(() => console.error('[hub-adapter] startup rejected'));
   } else if (hubUrl.startsWith('ws://')) {
@@ -196,7 +196,7 @@ server.listen(PORT, HOST, async () => {
   });
   try {
     const wins = await listWindows();
-    if (wins.some(win => win.app === 'opencode')) await openCode.connect();
+    if (wins.some(win => win.app === 'opencode')) await openCodeDriver.runtime.connect();
     console.log(`已连上 ${wins.length} 个窗口：${wins.map(w => `${w.app}:${w.title}`).join(' | ')}`);
   } catch (e) {
     console.log(`!! ${e.message}`);

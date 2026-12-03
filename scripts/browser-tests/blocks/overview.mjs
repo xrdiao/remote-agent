@@ -40,7 +40,7 @@ function nativeOutcomeUnknown(c, target, requestId, error) {
 
 async function nativeSourceSend(c, target, prompt) {
   if (target.app === 'opencode') {
-    const { OpenCodeClient, createMessageID } = await import('../../../server/opencode/client.mjs');
+    const { OpenCodeClient, createMessageID } = await import('../../../server/drivers/opencode/client.mjs');
     const url = c.options.registryConfig.relay.env.OPENCODE_URL;
     if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url || '')) throw new Unavailable('需要已登记的本机 OpenCode 原生接口');
     const open = new OpenCodeClient(url), endpoint = '/session/' + encodeURIComponent(target.thread);

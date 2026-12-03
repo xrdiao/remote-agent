@@ -126,11 +126,13 @@ export class OpenCodeState {
     native.directory = localFilePath(native.directory);
     onCreated?.(native);
     this.sessions.set(native.id, native);
-    this.selections.set(native.id, this.selection(directory));
+    this.setSelection(native.id, this.selection(directory));
     this.changed(native.id);
     signal?.throwIfAborted();
     return native;
   }
+
+  setSelection(id, selection) { this.selections.set(id, selection); }
 
   close() { this.connected = false; this.controller?.abort(); }
 

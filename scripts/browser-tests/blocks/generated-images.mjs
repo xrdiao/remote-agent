@@ -8,7 +8,7 @@ import { Cdp } from '../../../server/cdp.mjs';
 import { CodexClient } from '../../../server/codex/client.mjs';
 import { helpersCall } from '../../../server/page/build.mjs';
 import { cursorGeneratedImagePath, cursorImageAssetDir } from '../../../server/page/chat-image-sources.mjs';
-import { OpenCodeClient } from '../../../server/opencode/client.mjs';
+import { OpenCodeClient } from '../../../server/drivers/opencode/client.mjs';
 import { listWindows } from '../../../server/windows.mjs';
 import { Unavailable } from '../browser.mjs';
 import { attr, by } from '../context.mjs';

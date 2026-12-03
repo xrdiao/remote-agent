@@ -1,24 +1,23 @@
 import fs from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { IS_WIN, localFilePath } from '../../../../lib/platform.mjs';
-import { sameWindowsRealProject } from '../../../../lib/platform/windows.mjs';
-import { openCode } from '../../../opencode/state.mjs';
-import { createOpenCodeDriver } from '../../../drivers/opencode/index.mjs';
-import { manageOpenCodeSession } from '../../../opencode/session-management.mjs';
-import { createMessageID, openCodeSessionMissing } from '../../../opencode/client.mjs';
-import { readOpenCodeTaskProgress } from '../../../opencode/task-progress.mjs';
-import { readCurrentTaskTurn, readTaskRequest, ownsRequest, userText, sessionRoute, verifyRequestRejection } from '../../../opencode/task-requests.mjs';
-import { isAbortedOpenCodeRequest } from '../../../opencode/requests.mjs';
-import { isOpenCodeTaskCancellation } from '../../../opencode/task-cancellation.mjs';
-import { preflightOpenCodeCreate, prepareOpenCodeTaskSettings, readOpenCodeSetting, routingSettings,
-  taskTarget, updateOpenCodeSetting } from '../../../opencode/task-settings.mjs';
-import { automaticSessionReason, rememberRoutingSettings } from '../../../agent/task-routing.mjs';
-import { nativeDefaultApproval } from '../../../agent/new-task-approval.mjs';
-import { normalizeOpenCodeQuestions } from '../questions.mjs';
-import { workspaceAllowsSession } from '../workspace.mjs';
-import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../task-adapter.mjs';
-import { openCodeSignals } from '../../../opencode/task-signals.mjs';
+import { IS_WIN, localFilePath } from '../../../lib/platform.mjs';
+import { sameWindowsRealProject } from '../../../lib/platform/windows.mjs';
+import { openCode } from './state.mjs';
+import { createOpenCodeDriver } from './driver.mjs';
+import { createMessageID, openCodeSessionMissing } from './client.mjs';
+import { readOpenCodeTaskProgress } from './task-progress.mjs';
+import { readCurrentTaskTurn, readTaskRequest, ownsRequest, userText, sessionRoute, verifyRequestRejection } from './task-requests.mjs';
+import { isAbortedOpenCodeRequest } from './requests.mjs';
+import { isOpenCodeTaskCancellation } from './task-cancellation.mjs';
+import { preflightOpenCodeCreate, prepareOpenCodeTaskSettings, routingSettings,
+  taskTarget } from './task-settings.mjs';
+import { automaticSessionReason, rememberRoutingSettings } from '../../agent/task-routing.mjs';
+import { nativeDefaultApproval } from '../../agent/new-task-approval.mjs';
+import { normalizeOpenCodeQuestions } from '../../integrations/ra-mcp/questions.mjs';
+import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
+import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../integrations/ra-mcp/task-adapter.mjs';
+import { openCodeSignals } from './task-signals.mjs';
 
 const modelName = /^[A-Za-z0-9._:-]+\/[A-Za-z0-9._:+-]+$/;
 const transportId = 'opencode:api';
@@ -54,12 +53,12 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     return !row.host && allowWorkspace(row) && (context.auth?.allowSession?.(row) ?? context.allowSession?.(row) ?? true);
   }
   async function connect() {
-    try { await state.connect(); }
+    try { await driver.runtime.connect(); }
     catch (cause) { throw new TaskAdapterError('temporarily_unavailable', 'native_api_unavailable', { cause }); }
     if (!state.connected) throw new TaskAdapterError('temporarily_unavailable', 'native_api_unavailable');
   }
-  async function readNative(route, binding) {
-    try { return await state.client.request(route, opts(binding)); }
+  async function readNative(read, binding) {
+    try { return await read(bindingDirectory(binding), opts(binding)); }
     catch (cause) { throw new TaskAdapterError('temporarily_unavailable', 'native_info_unavailable', { cause }); }
   }
   async function verified(binding, context, write = false) {
@@ -71,7 +70,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     const row = { app, windowId: binding.windowId, threadId: binding.threadId, workspace: project, host: '' };
     if (!allowed(row, context)) mismatch('session_not_allowed');
     await connect();
-    const session = await state.client.request(sessionRoute(binding.threadId), opts(binding)).catch(error => {
+    const session = await driver.session.readSession(binding, opts(binding)).catch(error => {
       if (openCodeSessionMissing(error)) throw new TaskAdapterError('temporarily_unavailable', 'native_session_missing');
       throw new TaskAdapterError('temporarily_unavailable', 'native_api_unavailable', { cause: error });
     });
@@ -89,7 +88,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     return { model };
   }
   function rows(context) {
-    const { sessions } = state.overview();
+    const { sessions } = driver.session.overview();
     return sessions.filter(row => row.app === app && allowed(row, context));
   }
   function exactUser(binding, id, prompt, command) {
@@ -99,7 +98,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
   }
   async function readAck(binding, timeout) {
     try {
-      await state.loadMessages(binding.threadId, undefined, AbortSignal.timeout(timeout));
+      await driver.session.readHistory(binding, { signal: AbortSignal.timeout(timeout) });
       return true;
     } catch {
       return false;
@@ -134,7 +133,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
         || args.created_session.transport !== transportId || !await sameProject(args.created_session.project, exact.projectPath)))
       mismatch('native_creation_identity_mismatch');
 
-    const status = await readNative('/session/status', exact);
+    const status = await readNative(driver.session.readStatus, exact);
     if (!status || typeof status !== 'object' || Array.isArray(status)) mismatch('native_info_unavailable');
     const chatStatus = status[exact.threadId];
     const busy = !!chatStatus && chatStatus.type !== 'idle';
@@ -156,7 +155,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     }
 
     const commandMatch = /^\s*\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(args.message);
-    const commands = commandMatch && await readNative('/command', exact);
+    const commands = commandMatch && await readNative(driver.runtime.listCommands, exact);
     const command = commands && commands.find(item => item.name === commandMatch[1]);
     const compact = commandMatch?.[1] === 'compact' && !command;
     if (compact && commandMatch[2]?.trim()) throw new TaskAdapterError('definitely_not_applied', 'invalid_message');
@@ -225,8 +224,8 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
         && ['question', 'permission'].includes(task.pending?.kind) && requestIdSyntax.test(task.pending.id)) {
       const { kind, id } = task.pending;
       const [messages, requests] = await Promise.all([
-        state.client.request(sessionRoute(exact.threadId) + '/message', opts(exact)),
-        state.client.request('/' + kind, opts(exact)),
+        driver.session.readHistory(exact, { ...opts(exact), raw: true }),
+        driver.control.readRequests(exact.projectPath, kind, opts(exact)),
       ]);
       const stale = Array.isArray(requests) && requests.find(request => request.id === id && ownsRequest(request, exact.threadId));
       if (isAbortedOpenCodeRequest(stale, messages, exact.threadId, messageId))
@@ -241,7 +240,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     let native, historyRead = false;
     try {
       native = await readOpenCodeTaskProgress(state, row, args, async () => {
-        await state.loadMessages(exact.threadId, undefined, opts(exact).signal);
+        await driver.session.readHistory(exact, opts(exact));
         historyRead = true;
         const chat = state.chat(exact.threadId, { rows: [], tools: new Set(), children: false });
         return { available: state.connected, busy: chat.busy, waiting: chat.waiting, statusKnown: state.connected };
@@ -305,15 +304,10 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     const { kind, request_id: id, decision } = options;
     const respond = kind === 'question' ? driver.control.answerQuestion : driver.control.approve;
     let ack;
-    try { ({ nativeResult: ack } = await respond(exact, { id, decision, answers: latest.body?.answers }, opts(exact))); }
+    try { ({ nativeResult: ack } = await respond(exact, { id, decision, answers: latest.body?.answers }, { ...opts(exact), consume: true })); }
     catch (error) {
       if (error.status >= 400 && error.status < 500 && error.status !== 408)
         throw new TaskAdapterError('definitely_not_applied', 'native_http_' + error.status);
-    }
-    if (ack === true) {
-      (kind === 'question' ? state.questions : state.permissions).delete(id);
-      if (kind === 'permission') state.approvalErrors.delete(id);
-      state.changed(exact.threadId);
     }
     return action(kind === 'question' ? 'answer' : 'approve', exact, context, latest.receipt,
       ack === true ? 'confirmed' : 'unknown', id, ack === true ? '' : 'native_approval_receipt_unconfirmed', latest.request.tool.callID);
@@ -321,7 +315,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
   async function prepareCancel(binding, { task }, context) {
     const { binding: exact } = await verified(binding, context, true);
     const turn = await readCurrentTaskTurn(state, exact, task, opts(exact), 'cannot_prove_active_native_turn_for_cancel');
-    const statuses = await readNative('/session/status', exact);
+    const statuses = await readNative(driver.session.readStatus, exact);
     if (!['busy', 'retry'].includes(statuses?.[exact.threadId]?.type)) mismatch('cannot_prove_active_native_turn_for_cancel');
     return { binding: exact, supported: true, native: { native: exact.threadId, transport: transportId,
       nativeMessageId: turn.receipt, previousMessageId: turn.previousMessageId } };
@@ -378,7 +372,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     async readSession(binding, args, context) {
       if (args.limit !== undefined || args.before !== undefined) unsupported();
       const { binding: exact } = await verified(binding, context);
-      await state.loadMessages(exact.threadId, undefined, opts(exact).signal);
+      await driver.session.readHistory(exact, opts(exact));
       authority(context, false);
       const chat = state.chat(exact.threadId, { rows: state.messageRows(exact.threadId).slice(-30), tools: new Set(), children: false });
       return { app, thread_id: exact.threadId, busy: chat.busy, waiting: chat.waiting,
@@ -401,11 +395,13 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       await context.auth?.beforeCreate?.();
       let created;
       try {
-        const native = await state.createSession(binding.projectPath, { title: 'RA MCP Task ' + input.task_id.slice(0,8) }, value => {
-          if (!value?.id || !sameProject(value.directory, binding.projectPath)) return;
-          created = { window_id: binding.windowId, thread_id: value.id, transport: transportId };
-          context.auth?.onCreated?.(created);
-        }, opts(binding).signal);
+        const { nativeResult: native } = await driver.session.createSession(binding, {
+          body: { title: 'RA MCP Task ' + input.task_id.slice(0,8) }, signal: opts(binding).signal, onCreated(value) {
+            if (!value?.id || !sameProject(value.directory, binding.projectPath)) return;
+            created = { window_id: binding.windowId, thread_id: value.id, transport: transportId };
+            context.auth?.onCreated?.(created);
+          },
+        });
         if (!created || native.id !== created.thread_id) mismatch('native_session_directory_mismatch');
         const exact = { ...binding, threadId: native.id, nativeSessionId: native.id };
         return { binding: exact, outcome: 'submitted', observedAt: Date.now(), proof: evidence('creation', exact) };
@@ -446,20 +442,20 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     subscribeSignals: (context, notify) => openCodeSignals(app, { openCode: context?.openCode || state }, notify),
     async readSettings(binding, args, context) {
       const { row } = await verified(binding, context);
-      return readOpenCodeSetting(state, row, args.kind);
+      return driver.settings.readSettings(row, args.kind);
     },
     async updateSettings(binding, args, context) {
-      const { row } = await verified(binding, context, true);
+      const { binding: exact } = await verified(binding, context, true);
       authority(context, true);
-      return updateOpenCodeSetting(state, row, args.kind, args.value);
+      return (await driver.settings.updateSettings(exact, args.kind, args.value)).nativeResult;
     },
     async manageSession(binding, args, context) {
-      const { row } = await verified(binding, context, args.action !== 'session_actions');
+      const { binding: exact } = await verified(binding, context, args.action !== 'session_actions');
       if (args.action === 'session_actions') return { actions: ['rename','archive','delete'] };
       if (args.session_action === 'rename' && !String(args.name || '').trim())
         throw new TaskAdapterError('definitely_not_applied', 'invalid_name');
       authority(context, true);
-      try { return await manageOpenCodeSession(state, row.threadId, args.session_action, args.name, opts(binding).signal); }
+      try { return (await driver.session.manageSession(exact, { action: args.session_action, name: args.name }, opts(binding))).nativeResult; }
       catch (cause) { throw new TaskAdapterError('outcome_unknown', 'native_operation_outcome_unknown', { cause }); }
     },
   };

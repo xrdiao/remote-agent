@@ -151,9 +151,9 @@ registerHooks({ load(url, context, next) {
   assert(String(result.source).includes(before));
   return { ...result, source: String(result.source).replace(before, 'createOpenCodeTaskAdapter(agentDefinitions.opencode, { ackTimeoutMs: 50 })') };
 }});
-const { openCode } = await load('server/opencode/state.mjs');
+const { openCode } = await load('server/drivers/opencode/state.mjs');
 const { resolveRoute } = await load('server/routes.mjs');
-const { fusionOpenCode } = await load('server/fusion/opencode.mjs');
+const { fusionOpenCode } = await load('server/drivers/opencode/index.mjs');
 state = openCode;
 state.connected = true;
 state.models.set('mock/model', model);

@@ -3,7 +3,7 @@ import { helpersCall } from '../page/build.mjs';
 import { ConversationRef } from '../session/binding.mjs';
 import { digestId, hash, RaCoreError } from './contract.mjs';
 
-export function createOriginRegistry({ computerId, sessions, agents, openCode, codex }) {
+export function createOriginRegistry({ computerId, sessions, agents, openCodeDriver, codex }) {
   function candidate(deviceId, session) {
     const binding = ConversationRef.capture(session);
     const { app, threadId, codexBackend, codexDirectory, openCodeDirectory, sessionProject } = binding;
@@ -12,8 +12,8 @@ export function createOriginRegistry({ computerId, sessions, agents, openCode, c
       || typeof threadId !== 'string' || !threadId || threadId.length > 512 || /[\x00-\x1f\x7f]/.test(threadId)) return;
     let roots;
     if (app === 'opencode') {
-      const native = openCode.sessions.get(threadId);
-      if (!openCode.connected || !native || !samePath(native.directory, openCodeDirectory)) return;
+      const native = openCodeDriver.session.cachedSession(threadId);
+      if (!openCodeDriver.runtime.isConnected() || !native || !samePath(native.directory, openCodeDirectory)) return;
       roots = [{ root: openCodeDirectory }];
     } else if (codexBackend) {
       const native = codex.threads.get(threadId);

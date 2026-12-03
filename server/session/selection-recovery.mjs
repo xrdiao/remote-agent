@@ -3,8 +3,7 @@ import { cdpRead } from '../cdp.mjs';
 import { withNativeWindowRead } from '../native-windows.mjs';
 import { helpersCall } from '../page/build.mjs';
 import { listWindows } from '../windows.mjs';
-import { openCode } from '../opencode/state.mjs';
-import { openCodeSessionMissing } from '../opencode/client.mjs';
+import { openCodeBinding, openCodeDriver } from '../drivers/opencode/index.mjs';
 
 async function desktopSelectionMissing(selection, signal) {
   const { app, threadId } = selection;
@@ -30,13 +29,8 @@ export function catalogProvesAbsence(app, threadId, catalog) {
 
 async function provesAbsence(selection, signal) {
   if (selection.project.host) return false;
-  if (selection.app === 'opencode') {
-    try {
-      await openCode.client.request('/session/' + encodeURIComponent(selection.threadId), {
-        directory: selection.project.root, signal,
-      });
-    } catch (error) { return openCodeSessionMissing(error); }
-  }
+  if (selection.app === 'opencode')
+    return openCodeDriver.session.isMissing(openCodeBinding(selection.threadId, selection.project.root), { signal });
   if (['devin', 'cursor'].includes(selection.app)) return desktopSelectionMissing(selection, signal);
   return false;
 }
