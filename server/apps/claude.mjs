@@ -5,6 +5,7 @@ import { SourceRef, projectWritablePath } from '../session/source-ref.mjs';
 import { safeHomePath, projectList, createProjectFolder } from '../agent/project-paths.mjs';
 import { invalidateSelection, rememberSelection } from '../../lib/auth.mjs';
 import { projectPathAllowed, samePath } from '../../lib/platform.mjs';
+import { claudeFileMentions } from '../claude/file-mentions.mjs';
 import { resolveLocal, writeTextFile } from '../../lib/files.mjs';
 import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../lib/uploads.mjs';
 import { publishSessionChange, rememberSessionMessage, rememberSessionStatuses, removeLibrarySession } from '../../lib/session-library.mjs';
@@ -550,9 +551,14 @@ export const adapter = {
   routes,
   currentRoots() { return [{ root: this.windowId, host: '' }]; },
   terminalProject() { return { root: this.windowId, host: '' }; },
-  // Claude Code has no file references; only slash commands are suggested.
+  // '/' suggests native slash commands; '@' suggests project files that Claude Code reads as @path.
   async mentionQuery(q, _category, seq, trigger) {
     const binding = ConversationRef.capture(this), query = q.toLowerCase();
+    if (trigger === '@') {
+      const rows = await claudeFileMentions(binding.windowId, q).catch(() => []);
+      if (binding.isCurrent(this)) this.emit({ t: 'mentions', sel: binding.key, seq, q, rows });
+      return;
+    }
     const { commands } = trigger === '/' ? await awaitCdpRead(claudeCode.metadata(binding.windowId)).catch(() => ({ commands: [] })) : { commands: [] };
     if (!binding.isCurrent(this)) return;
     this.emit({ t: 'mentions', sel: binding.key, seq, q, rows: commands

@@ -147,7 +147,9 @@ function mentionToken(input = composerInput()) {
   const end = (() => { let i = caret; while (i < value.length && !/[\s@]/.test(value[i])) i++; return i; })();
   if (isApiApp(currentApp)) {
     const m = /^\s*\/([^\s/@]*)$/.exec(head);
-    return m ? { start: caret - m[1].length - 1, caret, end, q: m[1], trigger: '/' } : null;
+    if (m) return { start: caret - m[1].length - 1, caret, end, q: m[1], trigger: '/' };
+    const file = currentApp === 'claude' && /(^|\s)@([^\s@]*)$/.exec(head);
+    return file ? { start: caret - file[2].length - 1, caret, end, q: file[2], trigger: '@' } : null;
   }
   if (!supportsCapability('fileReferences', currentApp === 'devin' || currentApp === 'codex')) return null;
   if (currentApp === 'codex') {
@@ -289,7 +291,7 @@ function pickMention(e, input = composerInput()) {
 }
 function selectComposerMention(r, input, t = mentionToken(input)) {
   if (!r || (!t && !MN.parent)) return;
-  if (isApiApp(currentApp) && t?.trigger === '/') {
+  if (isApiApp(currentApp) && (t?.trigger === '/' || currentApp === 'claude' && t?.trigger === '@')) {
     insertComposerText(r.label + (input.value[t.end] === ' ' ? '' : ' '), input, t.start, t.end);
     mentionHide(input);
     return;
