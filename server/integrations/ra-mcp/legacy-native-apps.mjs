@@ -16,7 +16,7 @@ import { cdpRead } from '../../cdp.mjs';
 import { assertNativeProject, nativeSettingWriter, readNativeContext, inspectNativeWindow, inspectDesktopDispatchWindow,
   readDesktopDispatchSettings, prepareNativeView, createNativeSessionOnView } from './native-task-adapter.mjs';
 import { isNativeWindowChange, retryNativeWindowRead } from './desktop-task-context.mjs';
-import { codexDesktopTaskEnvironment, codexRouteReadback, isBackendRow } from '../../drivers/codex/task/environment.mjs';
+import { codexDesktopTaskEnvironment, codexRouteReadback, evaluateCodexBackend, isBackendRow } from '../../drivers/codex/task/environment.mjs';
 import { readNativeConversationProgress, cancelExactNativeTurn, prepareCodexNativeInteraction } from '../../drivers/codex/task/task-native.mjs';
 import { prepareCursorNativeQuestion, prepareCursorNativePermission } from '../../cursor/task-native.mjs';
 
@@ -74,14 +74,7 @@ function selectArgs(args, withMessage = false) {
 
 async function evaluate(row, app, native, env, deviceId, ownerProbe, exactBackend = false) {
   if (row.host) return { ok: false, reason: 'remote_session' };
-  if (isBackendRow(row, app, env)) {
-    if (typeof env.backendInfo !== 'function') return { ok: false, reason: 'codex_backend_unavailable' };
-    const info = await env.backendInfo(str(row.threadId), deviceId, row, ownerProbe, exactBackend);
-    if (!info?.exists || !info.allowed) return { ok: false, reason: 'codex_backend_unavailable' };
-    if (info.nativeOwner && !exactBackend) return { ok: false, reason: 'codex_backend_native_owner' };
-    if (!info.ready) return { ok: false, reason: 'codex_backend_unavailable' };
-    return { ok: true, backend: true, writer: !!info.writer, writable: info.writable, resumable: info.resumable };
-  }
+  if (isBackendRow(row, app, env)) return evaluateCodexBackend(row, env, deviceId, ownerProbe, exactBackend);
   if (row.dormant) return { ok: false, reason: 'native_window_not_ready' };
   const targets = (native.targets || []).filter(item => item.app === app
     && str(item.pageId || item.id) === str(row.windowId) && item.ws);
@@ -549,25 +542,6 @@ export async function probeLegacyNativeApp(app, { env, id, rows, reviewer, owner
         : serviceReady && typeof env.prepareQuestion === 'function'),
     }),
   };
-}
-
-export async function verifyExistingTaskSession(device, args, auth, deps, preferred) {
-  requireScope(auth, ['ra:control']);
-  const env = await resolveDeps(deps), id = deviceIdOf(device);
-  let selection = selectArgs(args);
-  if (preferred?.app === 'codex' && preferred.window_id === CODEX_BACKEND) {
-    const { sessions = [] } = await env.snapshot(id, selection.app, selection.threadId);
-    const matches = sessions.filter(row => row.app === selection.app && matchesPreferredTaskSession(row, preferred));
-    if (matches.length === 1) selection = { ...selection, windowId: matches[0].windowId };
-  }
-  const { row, verdict } = await selectSession(id, selection, env, auth.allowSession, '', null, true);
-  if (verdict.writable === false && !verdict.resumable) fail('codex_runtime_owner_unverified');
-  return row;
-}
-
-function matchesPreferredTaskSession(row, preferred) {
-  return preferred.thread_id === row.threadId && (preferred.window_id === row.windowId
-    || preferred.app === 'codex' && preferred.window_id === CODEX_BACKEND && !!row.codexOwner);
 }
 
 const desktopRoutingState = (row, actual) => ({

@@ -2,10 +2,10 @@
   "version": 1,
   "implementations": {
     "codex": {
-      "send": 3,
-      "cancel": 4,
-      "approve": 3,
-      "settings": 10
+      "send": 1,
+      "cancel": 1,
+      "approve": 1,
+      "settings": 1
     },
     "claude": {
       "send": 1,
@@ -33,21 +33,21 @@
     }
   },
   "outsideDriverBranches": {
-    "total": 774,
+    "total": 663,
     "byApp": {
-      "codex": 336,
+      "codex": 235,
       "claude": 10,
       "opencode": 42,
-      "cursor": 183,
-      "devin": 203
+      "cursor": 178,
+      "devin": 198
     }
   },
   "directNativeImports": {
-    "total": 87,
+    "total": 76,
     "byEntry": {
-      "pwa": 62,
-      "mcp": 17,
-      "fusion": 7,
+      "pwa": 56,
+      "mcp": 13,
+      "fusion": 6,
       "peer": 1
     }
   }

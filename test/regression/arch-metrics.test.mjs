@@ -62,3 +62,23 @@ test('moving an effect behind a driver removes the entry branch and import while
   delete baseline.implementations.cursor.cancel;
   assert.throws(() => archRegressions(current, baseline), /Invalid architecture baseline metric/);
 });
+
+test('Codex gate accounts for its transport primitives and detects duplicate native writes', t => {
+  const { root, write } = workspace(t);
+  const state = 'server/drivers/codex/app-server/state.mjs';
+  const page = 'server/drivers/codex/window/page/session-actions.js';
+  const interrupt = "async stop(id) { return this.client.request('turn/interrupt', id); }";
+  const appServer = 'class Codex {\n  ' + interrupt + '\n}\n';
+  write('server/drivers/codex/operations.mjs', 'export function cancelCodexNative() {}');
+  write(state, appServer);
+  write(page, "if (manager) manager.interruptConversation(id);\nelse codexRpcCall(client, 'interruptConversationWithOutcome', id);");
+  const baseline = collectArchMetrics(root);
+  assert.equal(baseline.implementations.codex.cancel, 1);
+  assert.equal(baseline.codexTransportSites.cancel.length, 3);
+
+  write(state, appServer + "const extra = id => client.request('turn/interrupt', id);");
+  write('server/apps/duplicate.mjs', "const stop = id => client.request('turn/interrupt', id);");
+  assert.deepEqual(archRegressions(collectArchMetrics(root), baseline), [
+    'implementations.codex.cancel increased from 1 to 3',
+  ]);
+});

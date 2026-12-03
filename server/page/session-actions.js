@@ -736,7 +736,6 @@
       return { items: (config?.options || []).flatMap(group => group.options || [group]).map(option => ({
         label: option.name, id: option.value, desc: option.description || '', checked: option.value === config.currentValue })) };
     }
-    // Ranking evidence only: no assertion about loaded threads or write authority.
     if (catalog === 'cleanup' || catalog === 'name') return nativeSessionCleanup(app, id);
     if (catalog === 'dispatchTarget') return dispatchNativeTarget(app, previous);
     if (catalog === 'dispatchSettings') return desktopDispatchSettings(app, id);
@@ -766,12 +765,6 @@
     }
     if (catalog === 'settings') {
       if (app === 'cursor') return cursorFusionSettings(id);
-      if (app === 'codex') return (async () => {
-        const { conversation: value } = await codexModelOwner(id);
-        const settings = value.latestThreadSettings || {};
-        return { model: settings.model || value.latestModel, effort: settings.effort ?? value.latestReasoningEffort ?? '', family: settings.model || value.latestModel,
-          usage: value.latestTokenUsageInfo || null, usageBasis: '原生会话用量资料；不等于单任务账单' };
-      })();
       const config = devinSessionRecord(id)?.configOptions.find(row => row.category === 'model');
       return { model: config?.currentValue || '', family: '', effort: '', usage: null,
         usageBasis: '原生 ACP 会话未提供可归因的任务账单；模型 ID 包含原生强度' };

@@ -15,6 +15,36 @@ export function isBackendRow(row, app, env) {
     || (typeof env.isBackendThread === 'function' && env.isBackendThread(row)));
 }
 
+export async function evaluateCodexBackend(row, env, deviceId, ownerProbe, exactBackend) {
+  if (typeof env.backendInfo !== 'function') return { ok: false, reason: 'codex_backend_unavailable' };
+  const info = await env.backendInfo(str(row.threadId), deviceId, row, ownerProbe, exactBackend);
+  if (!info?.exists || !info.allowed) return { ok: false, reason: 'codex_backend_unavailable' };
+  if (info.nativeOwner && !exactBackend) return { ok: false, reason: 'codex_backend_native_owner' };
+  if (!info.ready) return { ok: false, reason: 'codex_backend_unavailable' };
+  return { ok: true, backend: true, writer: !!info.writer, writable: info.writable, resumable: info.resumable };
+}
+
+export async function verifyExistingCodexSession(device, args, auth, deps, preferred) {
+  const { desktopTaskTransport: { requireScope, resolveDeps, deviceIdOf, selectArgs, selectSession, fail } } =
+    await import('../../../integrations/ra-mcp/legacy-native-apps.mjs');
+  requireScope(auth, ['ra:control']);
+  const env = await resolveDeps(deps), id = deviceIdOf(device);
+  let selection = selectArgs(args);
+  if (preferred?.app === 'codex' && preferred.window_id === CODEX_BACKEND) {
+    const { sessions = [] } = await env.snapshot(id, selection.app, selection.threadId);
+    const matches = sessions.filter(row => row.app === selection.app && matchesPreferredTaskSession(row, preferred));
+    if (matches.length === 1) selection = { ...selection, windowId: matches[0].windowId };
+  }
+  const { row, verdict } = await selectSession(id, selection, env, auth.allowSession, '', null, true);
+  if (verdict.writable === false && !verdict.resumable) fail('codex_runtime_owner_unverified');
+  return row;
+}
+
+function matchesPreferredTaskSession(row, preferred) {
+  return preferred.thread_id === row.threadId && (preferred.window_id === row.windowId
+    || preferred.app === 'codex' && preferred.window_id === CODEX_BACKEND && !!row.codexOwner);
+}
+
 export function codexRouteReadback(row, target, actual, readFailed) {
   const native = actual && Object.hasOwn(actual, 'statusKnown');
   const state = native ? actual : row;

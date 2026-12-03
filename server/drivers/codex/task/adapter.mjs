@@ -106,8 +106,8 @@ export function createCodexTaskAdapter(definition) {
       return result(exact, context, { outcome: 'submitted', proof: evidence('creation', exact) });
     },
     async verifyBinding(binding, { args, preferred }, context) {
-      const { verifyExistingTaskSession } = await directory();
-      const row = await verifyExistingTaskSession(context.device, args, context.auth, context.deps, preferred);
+      const { verifyExistingCodexSession } = await import('./environment.mjs');
+      const row = await verifyExistingCodexSession(context.device, args, context.auth, context.deps, preferred);
       const exact = bind(context, row);
       return { binding: exact, proof: evidence('binding', exact),
         // The established backend continuation can resolve to its verified

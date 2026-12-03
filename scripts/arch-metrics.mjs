@@ -25,12 +25,14 @@ const fingerprints = {
       /\brequest\(\s*(?:['"]thread\/queue\/add['"]\s*,[\s\S]{0,1450}?\brequest\(\s*)?(?:turn\s*\?\s*['"]turn\/steer['"]\s*:\s*)?['"]turn\/start['"]\s*,\s*\{[^\n]*\binput(?!\s*:)/g,
       /\bPromise\.resolve\(\)\.then\(\(\) => submit\(options\)\)/g,
       /\bcodexRpcCall\([^,]+,\s*['"]sendFollowUpMessage['"]/g,
-      /\brequest\(\s*['"]turn\/steer['"]\s*,/g,
+      /\b(?:client\.)?request\(\s*['"]turn\/(?:start|steer)['"]\s*,/g,
+      /#submitTurnRequest\(method, params, options\) \{/g,
     ],
     cancel: [/\brequest\(\s*['"]turn\/interrupt['"]\s*,/g,
       /\bcodexRpcCall\([^,]+,\s*['"]interruptConversationWithOutcome['"]/g, /\bmanager\.interruptConversation\(/g],
     approve: [/\bclient\.replyToRequest\(/g,
-      /\bcodexRequestAction\s*=\s*async\b/g, /\bcodexRpcCall\(client, method, id, request\.id, response\)/g],
+      /\bcodexRequestAction\s*=\s*async\b/g, /\bcodexRpcCall\(client, method, id, request\.id, response\)/g,
+      /\breplyCodexWindow = \(client, method, id, requestId, response\)/g],
     settings: [/\brequest\(\s*['"]thread\/settings\/update['"]\s*,/g,
       /\bcodexRpcCall\([^,]+,\s*['"](?:updateThreadSettingsForNextTurn|sendRequest['"]\s*,\s*['"]thread\/settings\/update)['"]/g],
   },
@@ -67,6 +69,44 @@ const fingerprints = {
     settings: [/\bmethod:\s*['"]session\/set_config_option['"]/g,
       /\b(?:picker|p)\.onModelSelect\(/g, /\bcloud\.onCapabilityChange\(/g],
   },
+};
+
+const codexGates = {
+  send: /\bexport function submitCodexNative\(/g,
+  cancel: /\bexport function cancelCodexNative\(/g,
+  approve: /\bexport function answerCodexNative\(/g,
+  settings: /\bexport function updateCodexNativeSettings\(/g,
+};
+const codexDriver = 'server/drivers/codex/';
+const codexAppServer = codexDriver + 'app-server/state.mjs';
+const codexWindow = codexDriver + 'window/page/';
+const codexOperations = codexDriver + 'operations.mjs';
+
+// A Codex action has one gate and can use either native protocol. Record the
+// existing transport primitives separately and allow only one site per signature.
+// A second primitive, a direct invocation in another file, or a duplicate gate
+// still counts toward the per-action limit.
+const codexTransportPrimitives = {
+  send: [
+    [codexAppServer, /#submitTurnRequest\(method, params, options\) \{/g],
+    [codexWindow + 'chat-codex-dispatch.js', /\bPromise\.resolve\(\)\.then\(\(\) => submit\(options\)\)/g],
+    [codexWindow + 'session-actions.js', /\bcodexRpcCall\([^,]+,\s*['"]sendFollowUpMessage['"]/g],
+  ],
+  cancel: [
+    [codexAppServer, /\brequest\(\s*['"]turn\/interrupt['"]\s*,/g],
+    [codexWindow + 'session-actions.js', /\bcodexRpcCall\([^,]+,\s*['"]interruptConversationWithOutcome['"]/g],
+    [codexWindow + 'session-actions.js', /\bmanager\.interruptConversation\(/g],
+  ],
+  approve: [
+    [codexAppServer, /\bclient\.replyToRequest\(/g],
+    [codexWindow + 'codex.js', /\bcodexRequestAction\s*=\s*async\b/g],
+    [codexWindow + 'session-actions.js', /\breplyCodexWindow = \(client, method, id, requestId, response\)/g],
+  ],
+  settings: [
+    [codexOperations, /\brequest\(\s*['"]thread\/settings\/update['"]\s*,/g],
+    [codexWindow + 'session-actions.js', /\bcodexRpcCall\([^,]+,\s*['"]updateThreadSettingsForNextTurn['"]/g],
+    [codexWindow + 'session-actions.js', /\bcodexRpcCall\([^,]+,\s*['"]sendRequest['"]\s*,\s*['"]thread\/settings\/update['"]/g],
+  ],
 };
 
 const standaloneCodexQueue = /\brequest\(\s*['"]thread\/queue\/add['"]\s*,/g;
@@ -125,12 +165,29 @@ const counts = keys => Object.fromEntries(keys.map(key => [key, 0]));
 
 export function collectArchMetrics(root = rootDir) {
   const implementations = cells();
+  const codexTransportSites = Object.fromEntries(actions.map(action => [action, []]));
+  const codexGateActions = new Set();
   const outsideDriverBranches = { total: 0, byApp: counts(apps), byFile: {} };
   const directNativeImports = { total: 0, byEntry: counts(Object.keys(entryPoints)), byFile: {} };
   for (const full of sourceFiles(path.join(root, 'server'))) {
     const file = path.relative(root, full).split(path.sep).join('/');
     const source = fs.readFileSync(full, 'utf8');
     const mask = stripCode(source, true);
+    if (file === codexOperations) {
+      for (const [action, signature] of Object.entries(codexGates)) {
+        for (const match of codeMatches(source, mask, signature)) {
+          implementations.codex[action].push(file + ':' + lineAt(source, match.index));
+          codexGateActions.add(action);
+        }
+      }
+    }
+    for (const [action, sites] of Object.entries(codexTransportPrimitives)) {
+      for (const [owner, signature] of sites) {
+        if (file !== owner) continue;
+        const match = codeMatches(source, mask, signature).next().value;
+        if (match) codexTransportSites[action].push(file + ':' + lineAt(source, match.index));
+      }
+    }
     for (const app of apps) for (const action of actions) {
       const hits = new Set();
       for (const pattern of fingerprints[app][action]) {
@@ -165,10 +222,14 @@ export function collectArchMetrics(root = rootDir) {
       directNativeImports.byEntry[entry]++;
     }
   }
+  for (const action of codexGateActions) {
+    const leaves = new Set(codexTransportSites[action]);
+    implementations.codex[action] = implementations.codex[action].filter(site => !leaves.has(site));
+  }
   return { version: 1,
     implementations: Object.fromEntries(apps.map(app => [app,
       Object.fromEntries(actions.map(action => [action, implementations[app][action].length]))])),
-    outsideDriverBranches, directNativeImports, implementationSites: implementations };
+    outsideDriverBranches, directNativeImports, implementationSites: implementations, codexTransportSites };
 }
 
 export function archRegressions(current, baseline) {

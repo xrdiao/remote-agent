@@ -139,3 +139,57 @@ Claude Agent SDK 和原生状态迁入 `server/drivers/claude/`。PWA、MCP、Fu
 - `npm run test:regression` 通过 **249** 项，失败 **0**。`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。
 - 源码指纹 `931420fc06b0b3f870b11982ad9c01fbef528991ef55b75b0ce5dfeed3fa7aca`。QA 脚本指纹 `91cdc0d50e4ce2b0d029f8f2b7a34d3e7ee7448afb6728e3a35591dfdad8a70b`。
 - 本阶段为离线验证，正式环境上线和实机验收由主控另行执行。
+
+## 阶段 3 · Codex 驱动 · 2026-12-03
+
+App Server 与桌面/VS Code WebView 两种传输迁入 `server/drivers/codex/`。PWA、MCP、Fusion 使用共用的原生发送、取消、审批和设置入口。签名工作区 peer 的 Codex 发现沿用窗口目录，原生任务端点仍仅提供 OpenCode。
+
+### 迁移与删减
+
+| 提交 | 内容 |
+| --- | --- |
+| `a7d2351` | 建立两种传输目录，迁入 App Server 状态、任务账本、Codex WebView 探测及注入片段 |
+| `90bb935` | 明确选用后台传输时保留绑定，将写入竞争交给 App Server，补齐回归 |
+| `c9aefa3` | 切换 PWA、MCP、Fusion 及目录入口，删除过渡导出，合并重复原生调用 |
+| 本次提交 | 驱动回执测试、架构基线、迁移记录 |
+
+| 原路径或模块 | 驱动内落点与删减 |
+| --- | --- |
+| `server/codex/*.mjs` | 10 个模块迁入 `app-server/` 和 `task/`，包括连接、会话目录、状态、任务传输和账本 |
+| `server/apps/codex.mjs`、`server/apps/codex/*.mjs` | 4 个模块迁入 `ui/`，含型号、权限与账号菜单 |
+| `server/windows.mjs` | Codex 发现、会话目录与读取上下文迁入 `window/discovery.mjs`，共享文件从 290 行减至 65 行 |
+| `server/page/codex.js` 及 3 个 Codex 聊天片段、`server/page/session-actions.js` 和 `menus.js` | 注入逻辑集中于 `window/page/`，共享 `session-actions.js` 从 2,058 行减至 1,614 行 |
+| `legacy-native-apps.mjs` 与 `task-adapters/codex.mjs` | Codex 原生探测、精确后端绑定、任务操作和回执迁入 `task/`，旧共享文件从 905 行减至 783 行 |
+| `task-adapters/legacy.mjs` | 旧文件移除，Codex 原生守卫在失败处直接抛 `TaskAdapterError`。Cursor、Devin 沿用原有兼容处理，等待各自的驱动迁移 |
+| `server/fusion/providers/codex-backend.mjs` 及窗口提供方 | 两种 Codex provider 由 `fusion/` 提供，通用窗口提供方通过能力配置处理主控工具绑定 |
+
+按 Git 重命名匹配统计，`server/` 与 `lib/` 新增 1,410 行、删除 1,108 行，净增 302 行，包含分组契约、回执与两种传输的入口接线。
+
+### 行为对照
+
+- v538 的 `thread/resume` 续写保留原会话 ID 与项目检查，写入冲突由 App Server 拒绝。v566 的精确插话轮次证据仍有效。MCP 明确选择后台传输时保持原绑定，离线用例核对拒绝时发送次数为零、接受时为一次。
+- 窗口发现保留多窗口 owner 排名和所选窗口优先。未出现在目录中的后台会话可按原生 ID 读取，既有授权、项目归属和会话归档检查继续适用。
+- 新建后台任务的 `approve_for_me` 默认值及显式 `ask` 保持原生读回，审批初始化继续保护原生 sandbox 和 approval policy。发送超时继续按原任务、轮次和消息 ID 对账。
+- 普通提交、插话、排队与容量重试都经同一个 App Server 请求方法发送 `turn/start`、`turn/steer` 或 `thread/queue/add`。窗口中已挂载的 composer 与 Fusion 的直接会话 RPC 仍使用各自的原生参数和回执。取消保留精确 task/turn 核对和有意的队列继续行为。
+- Codex 的确定性绑定、接口与权限错误在失败处构造为类型化错误。已有原生 RPC 错误码和未决写入证据继续用于回执和账本。
+
+### 指标
+
+| 指标 | 阶段 2 | 阶段 3 |
+| --- | ---: | ---: |
+| Codex 发送 / 取消 / 审批 / 设置实现数 | 3 / 4 / 3 / 10 | 1 / 1 / 1 / 1 |
+| Codex 驱动外专属分支 | 336 | 235 |
+| 全部驱动外软件专属分支 | 774 | 663 |
+| 驱动外专属分支涉及文件 | 73 | 64 |
+| 全部入口直接导入原生模块 | 87 | 76 |
+| PWA / MCP / Fusion / peer 直接导入 | 62 / 17 / 7 / 1 | 56 / 13 / 6 / 1 |
+
+Codex 的每个动作由 `operations.mjs` 的共享入口计数。`arch-metrics --json` 同时列出 App Server、窗口 composer 和窗口 RPC 的原生调用坐标。基线测试在驱动内和外部分别加入一处重复原生中断，验证检查会报告 `1 → 3`。
+
+### 验证及窗口实机诊断
+
+- 新增 7 项离线回归，包括精确后台发送 1 项、驱动契约 5 项、架构 1 项。既有断言保留，随迁移更新夹具路径。
+- `npm run test:regression` 通过 **256** 项，失败 **0**。`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。
+- 侧栏 WebView 定位待实机核对。在多个 VS Code 窗口、侧栏收起或重载时，核对 workbench、`openai.chatgpt` 的 `webviewView`、目标 ID 和 WebSocket 是否仍一一对应，验证 `/json/list` 漏报时 `Target.getTargets` 的回退。核对多窗口同时持有同一会话时的所选窗口排名。
+- 窗口写入待实机核对。PWA/MCP 的已挂载 composer 发送，Fusion 的会话 RPC，取消、审批、设置应各自读回同一项目、会话和请求或轮次。还需实测桌面已连接时 App Server 对同会话并发写入的真实返回。
+- 源码指纹 `52875f0f432042c368268d56ac1ed5334afef4afe717ab5f61dea253eb4e55c9`。QA 脚本指纹 `84329eecea241b62ba2849644c555775ce99005c06af1655109bd4ada3246e67`。本阶段为离线验证，上线和实机验收由主控另行执行。

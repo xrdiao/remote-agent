@@ -115,6 +115,7 @@
       });
       return true;
     })();
+    // Ranking evidence only: no assertion about loaded threads or write authority.
     if (catalog === 'connectionHint') {
       const scopes = codexHistoryScopes(), manager = codexConversationManager(id, scopes, 'local');
       const client = manager || codexConnectedRpc('local', scopes);
@@ -135,6 +136,12 @@
       const manager = codexConversationManager(id, codexHistoryScopes(), 'local');
       return manager?.getStreamRole(id)?.role === 'owner' ? { cwd: localFilePath(manager.getConversation(id).cwd) } : null;
     }
+    if (catalog === 'settings') return (async () => {
+      const { conversation: value } = await codexModelOwner(id);
+      const settings = value.latestThreadSettings || {};
+      return { model: settings.model || value.latestModel, effort: settings.effort ?? value.latestReasoningEffort ?? '', family: settings.model || value.latestModel,
+        usage: value.latestTokenUsageInfo || null, usageBasis: '原生会话用量资料；不等于单任务账单' };
+    })();
     if (catalog === 'permissionSettings') return (async () => {
       const owner = await codexModelOwner(id);
       return codexPermissionLabel(codexConversationPermissions(owner.conversation));
