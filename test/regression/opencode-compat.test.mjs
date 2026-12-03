@@ -113,6 +113,16 @@ globalThis.fetch = async (url, options = {}) => {
   }
   if (endpoint === 'message') return json(row.messages);
   if (endpoint === 'todo') return json([]);
+  if (endpoint === 'summarize' && method === 'POST') {
+    assert(owned.has(id));
+    const task = stored(scenario.compactionTask);
+    assert.equal(task.dispatch_boundary.phase, 'submitting');
+    assert.equal(task.dispatch_boundary.method, 'summarize');
+    assert.equal(task.dispatch_boundary.request_id, task.task_id);
+    assert.equal(task.dispatch_boundary.thread_id, id);
+    assert.equal(task.dispatch_boundary.message_id, undefined);
+    return json(true);
+  }
   if (endpoint === 'prompt_async' || endpoint === 'command') {
     assert(owned.has(id));
     assert(body.messageID);
@@ -277,6 +287,32 @@ run('create-only waits for start and an unrelated assistant reply cannot settle 
   assert.equal(failed.native_result_id, failure);
   assert.equal(failed.error, 'operation_failed');
   assert.equal(stored(taskId).error, 'native failed on the exact prompt');
+});
+
+run('tracked compaction submits once to the original session and keeps completion unconfirmed', async () => {
+  const row = session(project), thread_id = row.info.id;
+  const { task_id } = await good('control', 'create_task', { ...address(thread_id), project_path: project, prompt: '/compact' });
+  scenario.compactionTask = task_id;
+  const posts = count('POST', '/summarize');
+  const args = { task_id, client_request_id: 'opencode-compact-once' };
+  const started = await rpc('control', 'start_task', args);
+  assert.equal(count('POST', '/summarize'), posts + 1, JSON.stringify(started.value));
+  assert.deepEqual(calls.findLast(call => call.route.endsWith('/summarize')), {
+    route: '/session/' + thread_id + '/summarize', method: 'POST', directory: project,
+    body: { providerID: 'mock', modelID: 'model', auto: false },
+  });
+  assert.equal(started.value.result.state, 'UNKNOWN');
+  assert.equal(started.value.result.error, 'native_compaction_completion_unconfirmed');
+  const messageID = 'msg_unrelated-' + stamp();
+  recordUser(row, { messageID, parts: [{ type: 'compaction', auto: false }] });
+  complete(row, messageID);
+  const readback = await get(task_id);
+  assert.equal(readback.state, 'UNKNOWN');
+  assert.equal(readback.native_request_id, task_id);
+  assert(!readback.native_message_id);
+  assert(!readback.native_result_id);
+  assert.equal((await rpc('control', 'start_task', args)).value.operation_id, started.value.operation_id);
+  assert.equal(count('POST', '/summarize'), posts + 1);
 });
 
 run('adapter distinguishes unsupported, unavailable, binding mismatch and scope before write', async () => {

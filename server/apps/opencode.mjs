@@ -228,11 +228,8 @@ const routes = {
     const { threadId: threadID, key: selectedScope } = binding;
     const messageID = createMessageID();
     const compact = command === COMPACT;
-    if (this.beforeOpenCodeTaskSubmit) {
-      if (compact) throw Object.assign(Error('native_task_control_receipt_unavailable'), { outcomeUnknown:false });
-      this.beforeOpenCodeTaskSubmit({ threadId:threadID, requestId:m.requestId, messageId:messageID,
-        method:command ? 'command' : 'prompt_async' });
-    }
+    this.beforeOpenCodeTaskSubmit?.({ threadId:threadID, requestId:m.requestId,
+      method:compact ? 'summarize' : command ? 'command' : 'prompt_async', messageId:compact ? undefined : messageID });
     this.openCodeSends ||= new Map();
     const pending = { binding, messageID, threadID, materializedFrom: origin.key !== binding.key ? origin.key : undefined, text: m.text?.trim() ? m.text : '', draft: m.draft,
       attachments: parts.filter(part => part.type === 'file').map(({ filename, mime }) => ({ filename, mime })),

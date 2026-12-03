@@ -590,24 +590,16 @@ export class CodexState extends EventEmitter {
         const generation = this.client.generation;
         const native = await this.readNativeThread(id).catch(error => { throw Object.assign(error, { outcomeUnknown: false }); });
         if (!this.client.ready || this.client.generation !== generation || this.archivedThreads.has(id) || internal && !this.canWrite(id)
-            || !project || !samePath(localFilePath(native.cwd), project) || !codexDirectoryRow(native, false)
+            || native?.id !== id || !project || !samePath(localFilePath(native.cwd), project) || !codexDirectoryRow(native, false)
             || /[\\/]archived_sessions[\\/]/.test(native.path || '')) throw denied();
-        if (recoverWriter) {
-          // A cold history or queue entry cannot authorize reopening a turn.
-          if (native.status?.type !== 'active'
-              || !(await codexPages(this.client, 'thread/loaded/list', {})).includes(id)
-              || !await recoverWriter(native) || !this.client.ready || this.client.generation !== generation
-              || this.archivedThreads.has(id)) throw denied();
-        } else if (!['idle', 'notLoaded'].includes(native.status?.type) || busyTurn(native)) throw denied();
+        // The original turn or queue entry must match on both sides of resume.
+        if (!await recoverWriter(native) || !this.client.ready || this.client.generation !== generation
+            || this.archivedThreads.has(id)) throw denied();
         try {
-          // Only an explicit continuation requests native ownership. An
-          // observer's notLoaded status alone grants no write authority.
           thread = await this.acquireWriter('thread/resume', { ...this.fusionProfiles.get(id)?.profile, threadId: id,
             ...(deferGoalContinuation || !internal ? { deferGoalContinuation: true } : {}),
             ...(this.phoneControl(id) ? phoneRestrictions : {}) }, async thread => {
-            if (!samePath(localFilePath(thread.cwd), project)) throw denied();
-            if (recoverWriter ? !await recoverWriter(thread)
-              : !internal && (thread.status?.type !== 'idle' || !Array.isArray(thread.turns) || busyTurn(thread))) throw denied();
+            if (!samePath(localFilePath(thread.cwd), project) || !await recoverWriter(thread)) throw denied();
           });
         } catch (error) {
           throw Object.assign(error, { outcomeUnknown: false });

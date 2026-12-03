@@ -143,8 +143,6 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     const commands = commandMatch && await readNative('/command', exact);
     const command = commands && commands.find(item => item.name === commandMatch[1]);
     const compact = commandMatch?.[1] === 'compact' && !command;
-    if (compact && context.taskId)
-      throw new TaskAdapterError('unsupported', 'native_task_control_receipt_unavailable');
     if (compact && commandMatch[2]?.trim()) throw new TaskAdapterError('definitely_not_applied', 'invalid_message');
     const messageId = compact ? undefined : createMessageID();
     const method = compact ? 'summarize' : command ? 'command' : 'prompt_async';
@@ -152,33 +150,38 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     context.auth?.authorizeDispatch?.();
     context.auth?.beforeAction?.();
     await context.auth?.beforeSubmit?.({ threadId: exact.threadId, requestId: id, method, messageId });
-    let postError;
+    let postResult, postError;
     const variant = selected.variant ? { variant: selected.variant } : {};
     const parts = command || compact ? [] : [{ type: 'text', text: args.message }];
     const model = { providerID: actual.providerID, modelID: actual.id };
     try {
-      await state.client.request(sessionRoute(exact.threadId) + '/' + method, { ...opts(exact, 30000), method: 'POST',
+      postResult = await state.client.request(sessionRoute(exact.threadId) + '/' + method, { ...opts(exact, 30000), method: 'POST',
         body: compact ? { ...model, auto: false } : command ? {
           messageID: messageId, command: command.name, arguments: commandMatch[2] || '', model: selected.key, ...variant, parts,
         } : { messageID: messageId, model, ...variant, parts } });
     } catch (error) { postError = error; }
 
-    if (!compact && !exactUser(exact, messageId, args.message, command)
+    if (compact) {
+      // A successful summarize response supplies no ID to correlate the result.
+      return receipt(exact, context, id, undefined, 'unknown', context.taskId && postResult === true
+        ? 'native_compaction_completion_unconfirmed' : 'native_receipt_unconfirmed');
+    }
+    if (!exactUser(exact, messageId, args.message, command)
         && postError?.status >= 400 && postError.status < 500 && postError.status !== 408)
       return receipt(exact, context, id, undefined, 'unknown', 'native_send_failed');
-    if (!compact && !exactUser(exact, messageId, args.message, command)) {
+    if (!exactUser(exact, messageId, args.message, command)) {
       const checkAt = Date.now() + Math.min(3000, ackTimeoutMs);
       while (Date.now() < checkAt && !exactUser(exact, messageId, args.message, command))
         await wait(Math.max(0, Math.min(100, checkAt - Date.now())));
       if (!exactUser(exact, messageId, args.message, command))
         await readAck(exact, Math.max(250, ackTimeoutMs - 3000));
     }
-    if (!compact && exactUser(exact, messageId, args.message, command)) {
+    if (exactUser(exact, messageId, args.message, command)) {
       const value = receipt(exact, context, id, messageId, 'submitted');
       if (approvalInitialization) value.approvalInitialization = approvalInitialization;
       return value;
     }
-    return receipt(exact, context, id, undefined, 'unknown', compact ? 'native_receipt_unconfirmed' : 'native_receipt_pending');
+    return receipt(exact, context, id, undefined, 'unknown', 'native_receipt_pending');
   }
 
   async function observe(binding, request, context) {

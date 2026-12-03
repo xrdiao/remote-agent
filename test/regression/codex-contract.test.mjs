@@ -626,3 +626,53 @@ run('persisted steer turn mismatch prevents any recovery writer acquisition', as
     finish(id);
   } finally { backend.load = load; }
 });
+
+run('cold task read resumes an unloaded Codex thread only for the original turn', async () => {
+  const thread_id = add();
+  const { result } = await good('control', 'submit_task', { app, window_id, thread_id, project_path: project,
+    client_request_id: 'cold-recovery', prompt: 'recover the original turn' });
+  assert.equal(result.state, 'ACKNOWLEDGED', JSON.stringify(result));
+  assert.equal(result.thread_id, thread_id);
+  const { task_id, native_message_id, native_turn_id } = result;
+  const thread = backend.threads.get(thread_id);
+  const nativeTurn = last(thread_id);
+  thread.status = { type: 'notLoaded' };
+  backend.writers.delete(thread_id);
+  backend.observedTurns.delete(thread_id);
+
+  const request = client.request, readNativeThread = backend.readNativeThread;
+  const before = commands.length, resumes = [];
+  let resumedThread = { ...thread, turns: [{ ...nativeTurn, id: randomUUID() }] };
+  backend.readNativeThread = CodexState.prototype.readNativeThread;
+  client.request = async (method, params) => {
+    assert.equal(params.threadId, thread_id);
+    if (method === 'thread/read') return { thread };
+    if (method === 'thread/turns/list') return { data: thread.turns };
+    if (method === 'thread/resume') {
+      resumes.push(params);
+      return { thread: resumedThread };
+    }
+    assert.equal(method, 'thread/unsubscribe');
+    return { status: 'notLoaded' };
+  };
+  try {
+    await get(task_id);
+    assert.equal(resumes.length, 1);
+    assert(!backend.hasWriter(thread_id), 'a changed turn in the resume response cannot acquire the writer');
+
+    resumedThread = thread;
+    const recovered = await get(task_id);
+    assert.equal(resumes.length, 2);
+    assert(resumes.every(params => params.deferGoalContinuation === true));
+    assert(backend.hasWriter(thread_id));
+    assert.equal(recovered.state, 'RUNNING');
+    assert.equal(recovered.native_message_id, native_message_id);
+    assert.equal(recovered.native_turn_id, native_turn_id);
+    finish(thread_id);
+    assert.equal((await get(task_id)).state, 'COMPLETED');
+    assert.equal(commands.length, before);
+  } finally {
+    client.request = request;
+    backend.readNativeThread = readNativeThread;
+  }
+});

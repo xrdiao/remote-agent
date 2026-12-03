@@ -426,15 +426,14 @@ export async function readCodexBackendTaskProgress(backend, row, args) {
       preflight ? { ...args, after_message_id:'' } : args, thread, generation, signal);
   }
   if (needsWriter && args.recover_writer && (observed.exactActive || queue?.reconciledQueueId)) {
-    // Recover only a tracked, exact attachment to a thread still loaded by
-    // this native server. Manual UNKNOWN readback never enters this path.
+    // Recover only with proof of the tracked turn or queue entry.
+    // Manual UNKNOWN readback never enters this path.
     const live = await backend.load(row.threadId, { resumeProject: row.workspace, deferGoalContinuation: true,
       recoverWriter: async native => {
         if (observed.exactActive) {
           const state = codexBackendTaskState(backend, row, args.after_message_id, args.expected_prompt,
             native, observed.nativeSubmission);
-          return state?.latest && state.turn.id === observed.nativeTurnId && state.turn.status === 'inProgress'
-            && native.status?.type === 'active';
+          return state?.latest && state.turn.id === observed.nativeTurnId && state.turn.status === 'inProgress';
         }
         const verified = await readCodexBackendSubmitQueue(backend, row, args, native, generation, signal);
         return verified.reconciledQueueId === queue.reconciledQueueId;

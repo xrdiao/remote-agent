@@ -44,7 +44,7 @@ const codes = new Set([
   'native_independent_session_unconfirmed', 'native_project_context_mismatch', 'native_project_context_pending', 'native_project_context_unavailable',
   'native_question_answer_shape_unsupported', 'native_question_option_ack_unconfirmed', 'native_question_option_not_exact', 'native_question_selection_unconfirmed',
   'codex_backend_unavailable', 'codex_backend_native_owner', 'native_queue_unavailable',
-  'native_receipt_missing', 'native_receipt_task_mismatch', 'native_request_absent', 'native_request_ambiguous',
+  'native_compaction_completion_unconfirmed', 'native_receipt_missing', 'native_receipt_task_mismatch', 'native_request_absent', 'native_request_ambiguous',
   'native_request_changed', 'native_request_expired', 'native_request_identity_mismatch', 'native_request_turn_mismatch',
   'native_request_unverifiable', 'native_selection_adapter_unavailable', 'native_send_failed', 'native_send_not_enabled_for_app',
   'native_send_outcome_unknown', 'native_session_directory_mismatch', 'native_session_identity_changed', 'native_session_missing',
