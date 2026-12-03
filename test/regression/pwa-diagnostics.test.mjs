@@ -97,4 +97,12 @@ test('PWA stop diagnostics join the send only when the exact native turn has one
   assert.deepEqual(await endpoint({ operation_id: stopId }, owner), original);
   const other = await endpoint({ operation_id: unrelated }, owner);
   assert.deepEqual(other.body.traces[0].events.map(row => row.operation_id), [unrelated]);
+
+  const queuedId = randomUUID(), queueId = randomUUID();
+  const queued = registry.begin(session, { t: 'send', operationId: queuedId, requestId, sel }).operation;
+  queued.emit({ t: 'sent', requestId, sel, queued: true, queueId });
+  const queuedRead = await endpoint({ operation_id: queuedId }, owner);
+  const queueReceipt = queuedRead.body.traces[0].events.find(row => row.reason === 'queue_receipt');
+  assert.equal(queueReceipt.queue_id, queueId);
+  assert.equal(queueReceipt.native_queue_id, undefined);
 });

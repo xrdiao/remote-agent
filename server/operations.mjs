@@ -51,7 +51,7 @@ function pwaReceipt(trace, message) {
     const acknowledged = message.t === 'sent' && !message.pending && !!(message.messageId || message.queueId);
     const to = acknowledged ? 'ACKNOWLEDGED' : message.cancelled ? 'CANCELLED'
       : message.unknown || message.pending || message.t === 'sent' ? 'UNKNOWN' : 'FAILED';
-    const reason = acknowledged ? 'readback_matched' : to === 'CANCELLED' ? 'pwa_send_cancelled_before_submit'
+    const reason = acknowledged ? (message.queued && message.queueId ? 'queue_receipt' : 'readback_matched') : to === 'CANCELLED' ? 'pwa_send_cancelled_before_submit'
       : to === 'FAILED' ? (trace.state === 'QUEUED' ? 'pwa_send_preflight_failed' : 'native_write_rejected') : 'readback_unconfirmed';
     const turn = message.turnId ?? message.native_submit_observation?.native_turn_id;
     if (acknowledged && turn != null && app === trace.app) {
@@ -60,7 +60,7 @@ function pwaReceipt(trace, message) {
       trace.threadId = message.thread || threadId || trace.threadId;
     }
     diagnosticEvent('state', {
-      reason, from: trace.state, to, native_message_id: message.messageId, native_queue_id: message.queueId,
+      reason, from: trace.state, to, native_message_id: message.messageId, queue_id: message.queueId,
       native_turn_id: turn, request_id: message.requestId,
       ...message.native_submit_observation,
       ...(app === trace.app && { window_id: windowId || trace.windowId, thread_id: message.thread || threadId || trace.threadId }),

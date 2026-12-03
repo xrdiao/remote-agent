@@ -48,7 +48,7 @@ const labels = new Set([
   'pwa_send_preflight_failed', 'pwa_send_disconnected', 'pwa_send_binding_changed', 'native_cancel_action_returned',
   'native_reservation_id', 'native_receipt_deadline_elapsed', 'native_message_role_mismatch',
   'claude_stream_closed_without_exact_result',
-  'claude_relay_shutdown_without_exact_result', 'claude_original_submission_exists', 'operation_receipt_lookup',
+  'claude_relay_shutdown_without_exact_result', 'claude_original_submission_exists', 'operation_receipt_lookup', 'queue_receipt',
 ]);
 const categories = {
   from: new Set(['QUEUED', 'STARTING', 'CREATED', 'SUBMITTING', 'ACKNOWLEDGED', 'RUNNING', 'WAITING', 'COMPLETED', 'FAILED', 'CANCELLED', 'UNKNOWN']),
@@ -62,7 +62,7 @@ const categories = {
   method: new Set(['query', 'prompt_async', 'turn/start', 'turn/steer', 'thread/queue/add', 'desktop-submit', 'send', 'command', 'summarize']),
 };
 const fields = {
-  id: ['window_id', 'thread_id', 'native_request_id', 'native_message_id', 'native_result_id', 'native_queue_id',
+  id: ['window_id', 'thread_id', 'native_request_id', 'native_message_id', 'native_result_id', 'native_queue_id', 'queue_id',
     'native_turn_id', 'native_generation_id', 'request_id', 'expected_message_id', 'observed_message_id',
     'expected_turn_id', 'observed_turn_id', 'expected_generation_id', 'observed_generation_id'],
   ids: ['baseline_message_ids', 'baseline_queue_ids', 'observed_message_ids', 'observed_queue_ids',
