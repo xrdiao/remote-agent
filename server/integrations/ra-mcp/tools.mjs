@@ -267,7 +267,8 @@ async function resolveTaskInput(device, { args, forced, explicit }, options, aut
 
 function recoverTaskReceipt(device, row) {
   const receipt = row.state === 'STARTED' ? { ...row, state:'UNKNOWN', error:'unconfirmed_outcome' } : row;
-  if (!row.task_id || !['STARTED','UNKNOWN','QUEUED'].includes(row.state)
+  const followsApproval = row.name === 'approve_task' && !!row.result?.approval_response?.evidence?.sdkAnsweredRequestId;
+  if (!row.task_id || !followsApproval && !['STARTED','UNKNOWN','QUEUED'].includes(row.state)
       || row.state === 'QUEUED' && !['submit_task','start_task'].includes(row.name)) return receipt;
   if (!createsTask.has(row.name) && !['start_task','cancel_task','approve_task'].includes(row.name)) return receipt;
   if (row.name === 'cancel_task' && row.state === 'UNKNOWN' && row.result?.cancel_operation_id === row.id) return receipt;
@@ -302,7 +303,8 @@ async function readOperationReceipt(device,id) {
       let task;
       try { task = await runTool(device, 'ra:read', 'get_task', { task_id: row.result.task_id }); }
       catch { return row; }
-      if (task.state !== 'CANCELLED' || task.cancel_operation_id !== id) return row;
+      if (task.cancel_operation_id !== id) return row;
+      if (task.state !== 'CANCELLED') return row.result?.cancel_waiting ? { ...row, result: task } : row;
       getValidDevice(device.id);
       const current = record(id);
       if (!current || current.hash !== row.hash || current.device !== device.id || current.state !== 'UNKNOWN') return row;

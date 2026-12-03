@@ -1,5 +1,6 @@
 import { agentDefinitions } from '../../agents/definitions.mjs';
 import { randomUUID } from 'node:crypto';
+import { setImmediate as nextTick } from 'node:timers/promises';
 import { claudeCode, claudeDirectory } from './state.mjs';
 import { claudeSettings } from './settings.mjs';
 import { claudeDriver, createClaudeDriver } from './driver.mjs';
@@ -112,10 +113,11 @@ export function createClaudeTaskAdapter(definition, {
       proof: evidence('observation', binding, { ...ids, resultId: value.resultId, requestId: pending?.id,
         ...(value.errorCode === CLAUDE_AUTH_FAILURE && !value.accepted && { submissionMessageId: messageId }),
         approvalRequestId: approval?.requestId, approvalResultId: approval?.nativeResultId,
-        approvalProgressId: approval?.nativeProgressId }),
+        approvalProgressId: approval?.nativeProgressId, approvalAssistantId: approval?.nativeAssistantId }),
       ...(value.terminalReason ? { terminalReason: value.terminalReason } : {}),
       ...(approval ? { approvalReceipt: approval } : {}),
       ...(value.accepted ? { accepted: true } : {}),
+      ...(value.cancelToolReturned ? { cancelToolReturned: true } : {}),
       ...(value.detached ? { detached: true } : {}),
     };
   };
@@ -129,7 +131,8 @@ export function createClaudeTaskAdapter(definition, {
       const approvalReceipt = turn.requests.get(request.task?.approval_response?.request_id)?.receipt;
       if (turn.accepted || snapshot.state !== 'unknown')
         return observation(exact, messageId, { ...snapshot, approvalReceipt, requestId,
-          accepted: !!turn.accepted, detached: snapshot.state === 'unknown' && !!turn.released && !snapshot.resultId });
+          accepted: !!turn.accepted, cancelToolReturned: turn.cancelRequested && !turn.unfinishedApprovedTools().length,
+          detached: snapshot.state === 'unknown' && !!turn.released && !snapshot.resultId });
     }
     if (request.task && request.options?.terminalOnly !== true) {
       const recovered = await state.recover(exact, messageId, taskId);
@@ -181,7 +184,7 @@ export function createClaudeTaskAdapter(definition, {
           .some(key => stored[key] !== native[key])) throw answerRejected();
     return { binding: exact, requestId: native.requestId, turn, prepared,
       ...(kind === 'permission' && options.decision === 'once' && {
-        approvalPlan: { awaitNativeProgress: true, turnId: messageId },
+        approvalPlan: { keepWaitingUntilConfirmed: true, turnId: messageId },
       }) };
   }
   async function answer(binding, { binding: exact, turn, prepared }, context, actionName) {
@@ -193,8 +196,10 @@ export function createClaudeTaskAdapter(definition, {
     const { id, native } = prepared.request.snapshot;
     return action(actionName, exact, turn, context, receipt ? 'confirmed' : 'acknowledged',
       { requestId: id, toolUseId: native.toolUseId, nativeResultId: receipt?.nativeResultId,
-        nativeProgressId: receipt?.nativeProgressId,
-        runningTurnId: receipt?.nativeProgressId && turn.snapshot().state === 'running' ? turn.messageId : undefined },
+        nativeProgressId: receipt?.nativeProgressId, nativeAssistantId: receipt?.nativeAssistantId,
+        sdkAnsweredRequestId: receipt?.sdkAnsweredRequestId,
+        runningTurnId: receipt && state.current(current, turn.messageId, turn.taskId) === turn
+          && turn.snapshot().state === 'running' ? turn.messageId : undefined },
       receipt ? undefined : 'claude_native_decision_unconfirmed');
   }
 
@@ -416,9 +421,14 @@ export function createClaudeTaskAdapter(definition, {
       if (!turn || prepared?.native !== exact.threadId || prepared.transport !== transport ||
           prepared.turnId !== messageId || prepared.messageId !== messageId)
         throw new TaskAdapterError('binding_mismatch', 'native_cancel_turn_changed');
-      const { nativeResult: receipt } = await driver.control.cancel(exact, { turn });
-      return action('cancel', exact, turn, context, receipt ? 'acknowledged' : 'unknown', {},
-        receipt ? undefined : 'native_cancel_receipt_unconfirmed');
+      const interruption = driver.control.cancel(exact, { turn });
+      const waiting = () => !turn.finished && !turn.closedByRelay && turn.unfinishedApprovedTools().length > 0;
+      const receipt = waiting() ? await Promise.race([interruption, nextTick()]) : await interruption;
+      const outcome = receipt?.outcome === 'submitted' ? 'acknowledged' : 'unknown';
+      return { ...action('cancel', exact, turn, context, outcome, {},
+        outcome === 'unknown' ? 'native_cancel_receipt_unconfirmed' : undefined),
+        ...((!receipt || outcome === 'acknowledged') && waiting()
+          && { cancelWaiting: { reason: 'native_tool_exit', detail: '等待工具结束' } }) };
     },
 
     verifyCancel: observe,

@@ -116,9 +116,10 @@ export interface TaskObservation {
   };
   accepted?: boolean;
   detached?: boolean;
+  cancelToolReturned?: boolean;
   submissionFailed?: boolean;
   approvalReceipt?: { requestId: string; toolUseId: string; decision: 'once' | 'reject' }
-    & ({ nativeResultId: string } | { nativeProgressId: string });
+    & { nativeResultId?: string; nativeProgressId?: string; nativeAssistantId?: string };
   output?: string;
   waiting?: string;
   error?: string;
@@ -136,6 +137,7 @@ export interface TaskObservation {
 }
 export interface NativeActionReceipt extends OperationIdentity {
   action: 'cancel' | 'approve' | 'answer';
+  cancelWaiting?: { reason: string; detail: string };
   outcome: 'confirmed' | 'acknowledged' | 'rejected' | 'unknown';
   binding: NativeSessionRef;
   requestId?: string;
@@ -184,7 +186,7 @@ export interface PreparedInteraction {
   previousMessageId?: string;
   rejection?: InteractionRejection;
   approvalPlan?: {
-    awaitNativeProgress?: boolean;
+    keepWaitingUntilConfirmed?: boolean;
     command?: { requestId: NativeId; turnId: NativeId; itemId: string };
     deferred?: boolean;
     retainError?: boolean;

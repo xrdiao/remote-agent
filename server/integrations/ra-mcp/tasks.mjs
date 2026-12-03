@@ -120,6 +120,11 @@ function approvalAttempted(row, requestId) {
   return !!requestId && (row.approval_response?.request_id === requestId || row.answered_request_ids?.includes(requestId));
 }
 
+function saveApprovalEvidence(row, { requestId, decision, ...evidence }, turnId) {
+  row.approval_response = { request_id: requestId, decision, state: 'CONFIRMED',
+    evidence: { ...row.approval_response?.evidence, turnId, ...evidence, outcome: 'answered' } };
+}
+
 function recordApprovalAttempt(row, requestId, decision, operationId) {
   const previous = row.approval_response?.request_id;
   const ids = row.answered_request_ids || [];
@@ -257,8 +262,8 @@ function save(row,create=false, { preserveUpdated = false } = {}) {
   return row;
 }
 function taskNextAction(row, waitingReason, nativeObservedAt) {
-  if (row.state === 'UNKNOWN') return { waiting_reason: row.dispatch_isolation
-    ? 'native_session_isolated' : 'native_outcome_unconfirmed', next_action: 'get_task' };
+  if (row.state === 'UNKNOWN') return { waiting_reason: row.cancel_waiting?.reason || (row.dispatch_isolation
+    ? 'native_session_isolated' : 'native_outcome_unconfirmed'), next_action: 'get_task' };
   if (row.state === 'QUEUED') {
     if (row.dispatch_intent) return { waiting_reason: waitingReason || (waitsForIdleQueue(row) && row.note === idleQueueWait
       ? idleQueueWait : 'automatic_dispatch_pending'), next_action: 'await_automatic_dispatch' };
@@ -1016,9 +1021,16 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
         && (newPending || !binding || !binding.messageId && binding.turnId === status.nativeTurnId
           && (!binding.generationId || binding.generationId === status.nativeGenerationId)) ? waitingSignal : null;
       const exactActive = currentExact && status.exactActive === true && status.busy === true && !status.waiting && !candidate;
-      const adapterDecision = approving && exact && status.adapterApprovalReceipt;
-      // A callback reply alone is not native execution evidence. Keep the
-      // waiting request bound until the adapter confirms it or the turn ends.
+      const adapterDecision = turnMatches && status.adapterApprovalReceipt;
+      const newApprovalEvidence = adapterDecision && Object.entries(adapterDecision).some(([key, value]) =>
+        key !== 'requestId' && key !== 'decision' && row.approval_response?.evidence?.[key] !== value);
+      const toolReturned = cancelling && row.cancel_waiting && turnMatches && status.cancelToolReturned;
+      if (cancelling && !terminal && (newApprovalEvidence || toolReturned)) {
+        if (newApprovalEvidence) saveApprovalEvidence(row, adapterDecision, status.nativeTurnId);
+        if (toolReturned) delete row.cancel_waiting;
+        save(row);
+      }
+      // A submitted decision with no acknowledgement must keep its binding.
       if (approving && row.state === 'WAITING' && exactActive && !adapterDecision) return publicTask(row);
       const recoveredApproval = approving && (exactActive || newPending || adapterDecision);
       const activeSubmission = submitting && exact && (desktop ? desktopExact : true)
@@ -1050,7 +1062,8 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       const resumed = row.state === 'WAITING' && exactActive;
       const captureWaiting = newPending || approval && (eventRead || ledger?.capturePending?.(row) && candidate);
       if (desktop ? !desktopTerminal && !desktopWaiting && !desktopActive
-        : (terminalOnly || eventRead) && !terminal && !promotedMessage && !activeSubmission && !recoveredApproval && !resumed && !captureWaiting)
+        : (terminalOnly || eventRead) && !terminal && !promotedMessage && !activeSubmission && !recoveredApproval
+          && !resumed && !captureWaiting && !newApprovalEvidence)
         return desktop && !terminalOnly && !eventRead
           ? publicTask({ ...row, fresh:false, note:status?.note || row.note }) : undefined;
       if (status?.available !== true && status?.note !== 'native_session_missing')
@@ -1068,7 +1081,10 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
         row.native_submission=status.nativeSubmission;row.native_queued=false;
       }
       if(status?.nativeQueued===false)row.native_queued=false;
-      if (terminal && status.adapterResultId) row.native_result_id=status.adapterResultId;
+      if (terminal) {
+        if (status.adapterResultId) row.native_result_id=status.adapterResultId;
+        delete row.cancel_waiting;
+      }
       ledger?.reconcileApproval?.(row,status?.commandApproval);
       const pending=candidate&&typeof candidate==='object'&&!Array.isArray(candidate)
         &&['permission','question'].includes(candidate.kind)&&REQUEST_ID.test(String(candidate.id||''))?candidate:null;
@@ -1085,11 +1101,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       }
       row.note=limit(status?.note,300);
       if (recoveredApproval) row.error='';
-      if (adapterDecision) {
-        const { requestId, decision, ...evidence } = adapterDecision;
-        row.approval_response = { request_id: requestId, decision, state: 'CONFIRMED',
-          evidence: { turnId: status.nativeTurnId, ...evidence, outcome: 'answered' } };
-      }
+      if (newApprovalEvidence) saveApprovalEvidence(row, adapterDecision, status.nativeTurnId);
       row.pending=!ownsTurn || answered ? null : pending;
       row.native_last_user_message_id=limit(status?.lastUserMessageId,200);
       // Only the adapter's exact current turn may publish ordinary assistant text.
@@ -1198,8 +1210,9 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
       let ack;
       ack=await cancelExisting(cancelRecord(),{...(binding?{binding}:{})});
       const confirmed=ack?.supported===true&&ack?.state==='ACKNOWLEDGED';
-      if(!confirmed)throw Error(limit(ack?.reason,200)||'native_cancel_receipt_unconfirmed');
-      row.cancel_acknowledged = true;
+      if (ack?.supported && ack.cancel_waiting) row.cancel_waiting = ack.cancel_waiting;
+      if (!confirmed && !row.cancel_waiting) throw Error(limit(ack?.reason,200)||'native_cancel_receipt_unconfirmed');
+      if (confirmed) row.cancel_acknowledged = true;
       save(row);
     }catch(e){row.error=limit(e.message,300);save(row);}
     scheduleTaskReconciliation(row);
@@ -1247,7 +1260,7 @@ export async function approveTask(device,id,{kind,request_id,decision,answers=[]
         if (decisionPlan?.command) row.approval_native_command = decisionPlan.command;
         else {
           delete row.approval_native_command;
-          if (!decisionPlan?.awaitNativeProgress) row.state = 'UNKNOWN';
+          if (!decisionPlan?.keepWaitingUntilConfirmed) row.state = 'UNKNOWN';
         }
         row.note='native_approval_submit_unconfirmed';
         if (decisionPlan?.turnId != null || isDesktopTaskApp(row.app))

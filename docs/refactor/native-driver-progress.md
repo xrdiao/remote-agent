@@ -362,3 +362,12 @@ NUC 的 Claude 任务 `when=queue` 此前返回 `native_operation_unsupported`�
 - NUC Claude 遗留：批准长时间 Bash 后 approval_response 仍为 UNCONFIRMED，任务停在 WAITING（未转 RUNNING），说明本机 SDK 0.3.334 在该场景未发出 tool_progress；取消确认比请求晚约 45 秒，是否在命令运行中真正中断待核实。
 - lihe 回归：Codex `63be543e-…`、Cursor `cd5f0a02-…` 续写 PASS。
 - Devin 修复未实机复测：旧会话 `acp/devin-cli/marmalade-halibut` 仍停在审批提示并占住 Devin 窗口，新建报 native_creation_window_missing_or_ambiguous；需在 lihe 的 Devin 窗口里处理该提示后复测。
+
+### Claude SDK 应答与执行证据分离
+
+NUC 任务 `998728c9-1860-45fc-bd18-8635fbf8cc7a` 的 40 秒 Bash 已应答 `canUseTool` 请求 `9a4ac831-…`。该轮缺少 `tool_progress`，审批持续 `UNCONFIRMED`，取消约 45 秒后才确认。
+
+- 驱动交付 `allow` 后让 SDK 处理回调，并核对原查询仍活动、回调未中止。审批回执记录 `outcome=answered` 和 `sdkAnsweredRequestId`，清除 pending，任务进入 `RUNNING`。SDK 不单独提供权限应答的原生执行确认。匹配的工具结果、助手续帧或工具进度到达后，用原事件 UUID 补记证据。
+- 对仍有已批准工具待返回的回合，取消沿用精确绑定的 SDK `interrupt()`。等待原生结果时，回执可返回 `cancel_waiting.detail=等待工具结束`。原生工具结果返回后清除该提示，只有匹配的原生中断结果才确认这条取消路径的终态。
+- 在隔离 HOME 中以本地假模型服务驱动实际 Claude SDK 0.3.334 / CLI 2.1.334。第二次探针保留默认原生后台设置，前台 Bash 已运行约 1.6 秒后发出中断。SDK 约 3 ms 返回中断回执，约 8 ms 返回 `aborted_tools`，21 ms 时 Bash 和子进程均已退出，未写入预定的自然结束标记。该探针没有复现 NUC 的延迟。两台正式 3939 均未操作。
+- 新增 4 项回归，覆盖无 `tool_progress` 的应答、工具结果和助手续帧补记、SDK 回调中止，以及延迟中断回执。完整回归 281 项通过，六项静态检查（含 arch）全部通过。源码指纹 `a00d03c89d247a14386de3395085c12ff31d7e470cd4d1025cf2ac7ce1a4917d`。

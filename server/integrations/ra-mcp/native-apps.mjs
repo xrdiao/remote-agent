@@ -92,10 +92,13 @@ function progressResult(result, binding, task) {
     && ids.requestNativeMessageId === pending.native.messageId && ids.requestNativeId !== undefined
     && ids.requestNativeId === pending.native.requestId;
   const approval = result.approvalReceipt;
+  const response = task?.approval_response;
+  const approvalToolId = response?.evidence?.toolUseId || task?.pending?.native?.toolUseId;
   const exactDecision = exact && (approval?.nativeResultId && ids.approvalResultId === approval.nativeResultId
-      || approval?.nativeProgressId && ids.approvalProgressId === approval.nativeProgressId)
-    && approval.requestId === task?.approval_response?.request_id && ids.approvalRequestId === approval.requestId
-    && approval.toolUseId === task?.pending?.native?.toolUseId && approval.decision === task.approval_response.decision;
+      || approval?.nativeProgressId && ids.approvalProgressId === approval.nativeProgressId
+      || approval?.nativeAssistantId && ids.approvalAssistantId === approval.nativeAssistantId)
+    && approval.requestId === response?.request_id && ids.approvalRequestId === approval.requestId
+    && !!approvalToolId && approval.toolUseId === approvalToolId && approval.decision === response.decision;
   return {
     ...(exactDecision ? { adapterApprovalReceipt: approval } : {}),
     ...(exact && result.accepted && result.proof.exactIds.nativeRequestId === task?.native_request_id
@@ -134,6 +137,7 @@ function progressResult(result, binding, task) {
     confirmedFailure: result.state === 'failed' && exact,
     confirmedCancellation: result.state === 'cancelled' && exact,
     adapterCancellationConfirmed: result.state === 'cancelled' && exact,
+    cancelToolReturned: exact && result.cancelToolReturned === true,
   };
 }
 
@@ -170,10 +174,15 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
           const ids = result.proof.exactIds;
           if (ids.toolUseId === task.pending?.native?.toolUseId) {
             if (ids.nativeResultId) receipt = { toolUseId: ids.toolUseId, nativeResultId: ids.nativeResultId };
-            if (ids.nativeProgressId && ids.requestId === result.requestId &&
-                ids.nativeTurnId === task.native_turn_id && ids.nativeMessageId === task.native_message_id) {
-              receipt = { toolUseId: ids.toolUseId, nativeProgressId: ids.nativeProgressId,
-                ...(ids.runningTurnId === task.native_turn_id && { running: true }) };
+            if (ids.requestId === result.requestId && ids.nativeTurnId === task.native_turn_id
+                && ids.nativeMessageId === task.native_message_id) {
+              const fields = ['nativeProgressId', 'nativeAssistantId'];
+              const evidence = Object.fromEntries(fields.filter(key => ids[key]).map(key => [key, ids[key]]));
+              if (ids.sdkAnsweredRequestId === result.requestId) evidence.sdkAnsweredRequestId = ids.sdkAnsweredRequestId;
+              if (receipt || Object.keys(evidence).length) {
+                receipt = { ...receipt, toolUseId: ids.toolUseId, ...evidence,
+                  ...(ids.runningTurnId === task.native_turn_id && { running: true }) };
+              }
             }
           }
           return true;
@@ -311,7 +320,9 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
           && hasExactEvidence(binding, result) && (options.binding?.turnId == null
             || terminalEvidence(binding, result, task) && result.nativeTurnId === options.binding.turnId
               && (!options.binding.generationId || result.generationId === options.binding.generationId))
-          ? 'ACKNOWLEDGED' : 'UNKNOWN', reason: result.reason };
+          ? 'ACKNOWLEDGED' : 'UNKNOWN', reason: result.reason,
+          ...(result.cancelWaiting && options.binding?.turnId != null && terminalEvidence(binding, result, task)
+            && result.nativeTurnId === options.binding.turnId && { cancel_waiting: result.cancelWaiting }) };
     },
     prepareNativeTaskApproval(device, task, options, auth, deps) {
       return prepareInteraction(device, task, options, auth, deps, (options.kind || task.pending?.kind) === 'question');

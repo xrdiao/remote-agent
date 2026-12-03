@@ -33,7 +33,7 @@ export function createClaudeDriver(state = claudeCode) {
     assertTurn(binding, turn);
     const response = prepared || state.prepareRequest(turn, requestId, kind, decision, answers);
     state.answer(turn, response);
-    const nativeResult = await state.decisionReceipt(response, timeout);
+    const nativeResult = await state.decisionReceipt(response, timeout, turn);
     return receipt(kind, binding, nativeResult ? 'submitted' : 'unknown', {
       ids: { nativeRequestId: response.request.snapshot.id, nativeMessageId: turn.messageId, nativeTurnId: turn.messageId },
       reason: nativeResult ? undefined : 'claude_native_decision_unconfirmed', nativeResult,

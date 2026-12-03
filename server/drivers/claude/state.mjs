@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { setImmediate as nextTick } from 'node:timers/promises';
 import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
 import { claudeProfileReason, cliOption, loadClaudeSdk, readClaudeAgents, readClaudeAuthStatus } from './sdk.mjs';
 import { authenticationMessage, CLAUDE_AUTH_FAILURE, contentText, matchesPrompt, matchesUser, questionAnswers, requestSnapshot, terminalState, UUID } from './protocol.mjs';
@@ -154,21 +155,32 @@ class ClaudeTurn {
     if (this.yielded && (frame.isReplay === true && matchesUser(frame, this.binding.threadId, this.messageId)
         || exact && validId(frame.uuid) && (frame.type === 'assistant' || frame.type === 'result')))
       this.accept('sdk_stream');
-    if (frame.type === 'user' && !frame.isReplay && validId(frame.uuid) && Array.isArray(frame.message?.content))
-      for (const block of frame.message.content)
-        if (block.type === 'tool_result') this.confirmRequest(block.tool_use_id, { nativeResultId: frame.uuid }, block.is_error === true);
     if (!this.yielded || frame.parent_tool_use_id || frame.parent_agent_id || frame.agent_id) return;
+    if (frame.type === 'user' && !frame.isReplay && validId(frame.uuid) && Array.isArray(frame.message?.content)
+        && (exact || unstamped && !tail?.yielded))
+      for (const block of frame.message.content)
+        if (block.type === 'tool_result') this.confirmRequest(block.tool_use_id, { nativeResultId: frame.uuid },
+          { rejected: block.is_error === true });
     if (frame.type === 'tool_progress' && validId(frame.uuid) &&
         Number.isFinite(frame.elapsed_time_seconds) && frame.elapsed_time_seconds >= 0 &&
         (exact || unstamped && !tail?.yielded)) {
-      this.confirmRequest(frame.tool_use_id, { nativeProgressId: frame.uuid }, false, frame.tool_name);
+      this.confirmRequest(frame.tool_use_id, { nativeProgressId: frame.uuid }, { toolName: frame.tool_name });
     }
     if (frame.type === 'assistant' && validId(frame.uuid)) {
+      if ((exact || unstamped && this.firstAssistantId && !tail?.yielded) && frame.message?.model !== '<synthetic>'
+          && !frame.error && contentText(frame.message?.content).trim()) {
+        const [request, ...other] = this.unfinishedApprovedTools();
+        if (request?.sdkAnswered && !other.length && frame.uuid !== request.assistantId
+            && (!frame.message.id || frame.message.id !== request.assistantMessageId)) {
+          this.recordApprovalEvidence(request, { nativeAssistantId: frame.uuid });
+        }
+      }
       // The SDK only stamps the first assistant frame. Later blocks are on
       // this query's stream and must still match their own persisted UUIDs.
       if (exact) this.firstAssistantId ??= frame.uuid;
       if (this.firstAssistantId && (exact || frame.user_message_uuid === undefined && frame.user_message_uuids === undefined)) {
         this.lastAssistantId = frame.uuid;
+        this.assistantMessageId = frame.message?.id;
         this.transcriptIds.set(frame.uuid, 'assistant');
       }
     } else if (frame.type === 'user' && !frame.isReplay && validId(frame.uuid)
@@ -193,7 +205,8 @@ class ClaudeTurn {
         }
       }
     } else if (frame.type === 'result' && exact && validId(frame.uuid)) {
-      for (const item of frame.permission_denials || []) this.confirmRequest(item.tool_use_id, { nativeResultId: frame.uuid }, true);
+      for (const item of frame.permission_denials || [])
+        this.confirmRequest(item.tool_use_id, { nativeResultId: frame.uuid }, { rejected: true, denialOnly: true });
       const state = terminalState(frame);
       const output = String(typeof frame.result === 'string' ? frame.result : this.output).slice(0, 16000);
       if (joined) {
@@ -271,14 +284,17 @@ class ClaudeTurn {
     if (previous) return previous.snapshot.native.fingerprint === snapshot.native.fingerprint
       ? previous.promise : Promise.resolve(denial('Claude request identity changed'));
     const { promise, resolve } = Promise.withResolvers();
-    const request = { snapshot, input, promise, confirmation: Promise.withResolvers(), settled: false, settle: result => {
-      if (request.settled) return false;
-      request.settled = true;
-      options.signal?.removeEventListener('abort', abort);
-      resolve(result);
-      this.changed(this);
-      return true;
-    } };
+    const request = { snapshot, input, promise, signal: options.signal, confirmation: Promise.withResolvers(),
+      assistantId: this.lastAssistantId, assistantMessageId: this.assistantMessageId, settled: false,
+      settle: result => {
+        if (request.settled) return false;
+        request.settled = true;
+        options.signal?.removeEventListener('abort', abort);
+        resolve(result);
+        this.changed(this);
+        return true;
+      },
+    };
     const abort = () => request.settle(denial('Claude request expired'));
     this.requests.set(snapshot.id, request);
     options.signal?.addEventListener('abort', abort, { once: true });
@@ -286,15 +302,26 @@ class ClaudeTurn {
     return promise;
   }
 
-  confirmRequest(toolUseId, evidence, rejected, toolName) {
+  confirmRequest(toolUseId, evidence, { rejected = false, toolName, denialOnly = false } = {}) {
     if (!toolUseId) return;
     const request = [...this.requests.values()].find(item => item.decision && item.snapshot.native.toolUseId === toolUseId);
-    if (!request?.settled || request.receipt || rejected !== (request.decision === 'reject')) return;
-    // Only native progress for the allowed invocation proves the tool has started.
+    if (!request?.settled || (request.decision === 'reject' ? !rejected : denialOnly || rejected && !request.sdkAnswered)) return;
     if (evidence.nativeProgressId && (request.snapshot.kind !== 'permission' || toolName !== request.snapshot.permission)) return;
-    request.receipt = { requestId: request.snapshot.id, toolUseId, ...evidence, decision: request.decision };
+    this.recordApprovalEvidence(request, evidence);
+  }
+
+  recordApprovalEvidence(request, evidence) {
+    if (Object.keys(evidence).every(key => request.receipt?.[key])) return;
+    const { id, native } = request.snapshot;
+    request.receipt = { requestId: id, toolUseId: native.toolUseId, decision: request.decision, ...request.receipt, ...evidence };
     request.confirmation.resolve(request.receipt);
     this.changed(this);
+  }
+
+  unfinishedApprovedTools() {
+    return [...this.requests.values()].filter(request => request.settled && request.decision === 'once'
+      && request.snapshot.kind === 'permission' && (request.sdkAnswered || request.receipt?.nativeProgressId)
+      && !request.receipt?.nativeResultId && !request.receipt?.nativeAssistantId);
   }
 
   snapshot() {
@@ -904,13 +931,24 @@ export class ClaudeState {
   answer(turn, prepared) {
     const { request, result, decision } = prepared;
     if (this.current(turn.binding, turn.messageId, turn.taskId) !== turn || turn.cancelRequested
-        || turn.requests.get(request.snapshot.id) !== request || request.settled)
+        || turn.requests.get(request.snapshot.id) !== request || request.settled || request.signal?.aborted)
       throw new TaskAdapterError('definitely_not_applied', 'native_approval_not_current');
     request.decision = decision;
     request.settle(result);
   }
 
-  async decisionReceipt(prepared, timeout) {
+  async decisionReceipt(prepared, timeout, turn) {
+    const { request, decision } = prepared;
+    if (request.snapshot.kind === 'permission' && decision === 'once') {
+      // Let the SDK resume its canUseTool handler before checking the live
+      // query. This acknowledges the answer, without asserting tool execution.
+      await nextTick();
+      if (!request.signal?.aborted && !turn.cancelRequested && this.current(turn.binding, turn.messageId, turn.taskId) === turn) {
+        request.sdkAnswered = true;
+        return { ...request.receipt, sdkAnsweredRequestId: request.snapshot.id };
+      }
+      return request.receipt || null;
+    }
     let timer;
     try {
       return await Promise.race([prepared.request.confirmation.promise, new Promise(resolve => {
