@@ -608,13 +608,15 @@ export class FusionAgent {
       }),
     });
   }
-  async configure(context, attempt) {
+  async configure(context, attempt, controller) {
+    const model = controller?.capabilities?.find(row => row.app === attempt.app)?.models.find(row => row.model === attempt.model);
     const provider = this.providerFor(context), current = await provider.info(this, context, 'settings');
     if (current.model !== attempt.model) await provider.action(this, context, 'model', attempt.model);
     if (attempt.effort && (current.effort !== attempt.effort || current.model !== attempt.model))
       await provider.action(this, context, 'effort', attempt.effort);
     const actual = await provider.info(this, context, 'settings');
-    if (actual.model !== attempt.model) throw new Error('原生未确认选中任务模型');
+    // v538: a native model of the same advertised family satisfies the assignment.
+    if (actual.model !== attempt.model && (!model?.family || actual.family !== model.family)) throw new Error('原生未确认选中任务模型');
     if (attempt.effort && actual.effort !== attempt.effort) throw new Error('原生未确认任务思考强度');
     return actual;
   }
@@ -666,7 +668,7 @@ export class FusionAgent {
           const reused = task && current().sessionRoute === 'reused';
           const messageId = task && provider.prepareTask ? await provider.prepareTask(context, current(), task) : current().messageId;
           if (task && !reused && !provider.prepareTask)
-            this.rememberBindingSettings(binding, await this.configure(context, current()));
+            this.rememberBindingSettings(binding, await this.configure(context, current(), run));
           if (task && !reused && provider.prepareTask)
             this.rememberBindingSettings(binding, await provider.info(this, context, 'settings'));
           const before = await provider.readTurn(this, context);
