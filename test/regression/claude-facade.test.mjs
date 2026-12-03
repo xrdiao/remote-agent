@@ -690,6 +690,35 @@ run('Claude expired OAuth survives accepted result subtype success with is_error
   assert.equal(event?.nativeTurnId, task.task_id);
 });
 
+run('Claude SDK provider error ends an accepted busy task with no result frame', async () => {
+  drive = (query, input) => query.emit(replay(input));
+  const { receipt } = await submit('native-provider-auth', 'SDK sends a provider authentication error');
+  const query = queries.at(-1);
+  await wait(() => readTask(receipt.task_id), row => row.state === 'RUNNING');
+  const cleanupNative = Promise.withResolvers();
+  query.finishNative = () => cleanupNative.promise;
+  try {
+    query.emit(linked(query.input, 'assistant', { isApiErrorMessage: true, message: { role: 'assistant',
+      model: 'claude-test', error: { type: 'authentication_error', message: loginNotice } } }));
+    assertAuthFailure(await wait(() => readTask(receipt.task_id), row => row.state === 'FAILED'), loginNotice);
+  } finally { cleanupNative.resolve(); }
+});
+
+run('Claude exits without a result and the original task releases its seat', async () => {
+  drive = (query, input) => query.emit(replay(input));
+  const { receipt } = await submit('native-dead-process', 'SDK stream exits without a result');
+  const query = queries.at(-1);
+  await wait(() => readTask(receipt.task_id), row => row.state === 'RUNNING');
+  query.close();
+  const { reconcileDispatchClaims } = await import('../../server/agent/dispatch-capacity.mjs');
+  const { tasks } = await wait(async () => {
+    await reconcileDispatchClaims({ app: 'claude', occupancy: true });
+    return (await call('read', 'list_tasks', { app: 'claude' })).receipt;
+  }, value => value.tasks.some(row => row.task_id === receipt.task_id && row.state === 'UNKNOWN'));
+  assert.match(tasks.find(row => row.task_id === receipt.task_id).note, /claude_stream_closed_without_exact_result|claude_history_has_prompt_without_terminal_proof/);
+  assert.equal(queries.at(-1), query);
+});
+
 run('Claude unknown auth failure is reconciled by original task without a resend', async () => {
   drive = (_query, input) => { history.get(input.session_id).pop(); };
   const { receipt } = await submit('native-late-auth', 'Do not acknowledge this submission yet');

@@ -141,6 +141,7 @@ class ClaudeTurn {
     const failedResult = frame.type === 'result' && (terminalState(frame) === 'failed' || frame.startup_failure_reason);
     const unstamped = frame.user_message_uuid == null && (ids == null || Array.isArray(ids) && !ids.length);
     if (!frame.parent_tool_use_id && !frame.parent_agent_id && !frame.agent_id
+        && (!frame.session_id || frame.session_id === this.binding.threadId)
         && (this.yielded || failedResult && frame.startup_failure_reason) && (exact || unstamped && !tail?.yielded)) {
       const auth = frame.type === 'assistant' ? authenticationMessage(frame, { assistant: true })
         : failedResult ? authenticationMessage(frame) : '';
@@ -274,6 +275,7 @@ class ClaudeTurn {
   failAuthentication(error, resultId) {
     this.finish({ state: 'failed', error, errorCode: CLAUDE_AUTH_FAILURE, reason: CLAUDE_AUTH_FAILURE,
       ...(resultId && { resultId }) });
+    this.changed(this);
   }
 
   finish(result) {
@@ -348,6 +350,7 @@ class ClaudeTurn {
 
   snapshot() {
     if (this.cancellationEvidence) return this.cancellationEvidence;
+    if (this.finished?.errorCode === CLAUDE_AUTH_FAILURE) return this.finished;
     if (this.released) return this.finished.state === 'cancelled' && !this.cancelReceipt
       ? { ...this.finished, state: 'unknown', reason: 'native_cancel_receipt_unconfirmed' } : this.finished;
     if (!this.accepted) return { state: 'unknown', reason: 'native_receipt_pending' };
@@ -404,7 +407,7 @@ export class ClaudeState {
     }
   }
 
-  #emit(turn, terminal = !!turn.cancellationEvidence) {
+  #emit(turn, terminal = !!turn.cancellationEvidence || turn.finished?.errorCode === CLAUDE_AUTH_FAILURE) {
     for (const listener of this.#listeners) {
       try { listener(turn.binding, turn.messageId, terminal); }
       catch { /* A listener cannot change the outcome of an SDK action. */ }
