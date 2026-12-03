@@ -341,7 +341,7 @@ async function createRealDeps() {
       { title, onCreated, beforeCreate, onLateCreated }),
     withNewCodexWriter: (row, action) => codexState.codexBackend.withWriter(row.threadId, action),
     withCodexSendWriter: (row, action) => codexState.codexBackend.withWriter(row.threadId, action, { resumeProject: row.workspace }),
-    initializeCodexApproval: (row, mode) => codexState.codexBackend.initializeNewTaskApproval(row.threadId, row.workspace, mode),
+    initializeCodexApproval: (row, mode) => codexState.codexBackend.initializeNewTaskApproval(row.threadId, row.workspace, mode, { requireRequested: true }),
     prepareView: prepareNativeView,
     createOnView: createNativeSessionOnView,
     windowState: async (target, desktopDispatch) => {

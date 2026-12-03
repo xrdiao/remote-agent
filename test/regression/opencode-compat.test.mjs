@@ -211,6 +211,8 @@ run('production registry uses the native API for create/send/read/settings/manag
   assert(!error, JSON.stringify(value));
   const ack = value.result;
   assert.equal(ack.state, 'ACKNOWLEDGED');
+  assert.deepEqual(ack.approval_initialization, { thread_id: ack.thread_id, requested: null, actual: null,
+    state: 'native_default', reason: 'native_approval_readback_unconfirmed' });
   assert.equal(ack.native_creation.transport, 'opencode:api');
   assert.equal(ack.native_message_id, ack.dispatch_boundary.message_id);
   assert.equal(calls.findLast(call => call.route.endsWith('/prompt_async')).body.variant, 'high');
@@ -240,6 +242,17 @@ run('production registry uses the native API for create/send/read/settings/manag
   const raw = await good('control', 'send_message', { ...address(ack.thread_id), message: '/fixture hello', client_request_id: 'raw-command' });
   assert.equal(raw.state, 'ACKNOWLEDGED');
   assert.equal(calls.findLast(call => call.route.endsWith('/command')).body.arguments, 'hello');
+});
+
+run('an explicit unsupported OpenCode approval mode blocks before sending', async () => {
+  const sends = count('POST', '/prompt_async');
+  const { error, value } = await submit('approval-explicit', 'do not send', { approval_mode: 'ask' });
+  assert(error, JSON.stringify(value));
+  const task = value.result;
+  assert.equal(task.state, 'FAILED');
+  assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: 'ask', actual: null,
+    state: 'blocked', reason: 'native_approval_mode_unsupported' });
+  assert.equal(count('POST', '/prompt_async'), sends);
 });
 
 run('create-only waits for start and an unrelated assistant reply cannot settle a task', async () => {

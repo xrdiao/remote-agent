@@ -13,7 +13,7 @@ import { isOpenCodeTaskCancellation } from '../../../opencode/task-cancellation.
 import { preflightOpenCodeCreate, prepareOpenCodeTaskSettings, readOpenCodeSetting, routingSettings,
   taskTarget, updateOpenCodeSetting } from '../../../opencode/task-settings.mjs';
 import { automaticSessionReason, rememberRoutingSettings } from '../../../agent/task-routing.mjs';
-import { nativeDefaultApproval as defaultApprovalForNativeApp } from '../../../agent/new-task-approval.mjs';
+import { nativeDefaultApproval } from '../../../agent/new-task-approval.mjs';
 import { normalizeOpenCodeQuestions } from '../questions.mjs';
 import { workspaceAllowsSession } from '../workspace.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../task-adapter.mjs';
@@ -131,10 +131,12 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     prepareOpenCodeTaskSettings(state, { ...row, busy, waiting: '' }, args);
     const selected = state.selection(exact.threadId), actual = state.models.get(selected.key);
     if (!actual) throw new TaskAdapterError('temporarily_unavailable', 'native_setting_not_available');
-    if (args.created_session && args.new_task_approval_mode) {
-      const approval = defaultApprovalForNativeApp(exact.threadId, args.new_task_approval_mode);
-      context.auth?.onApprovalInitialization?.(approval);
-      if (approval.state === 'blocked') throw new TaskAdapterError('definitely_not_applied', 'native_task_approval_initialization_blocked');
+    const approvalInitialization = args.created_session
+      ? nativeDefaultApproval(exact.threadId, args.new_task_approval_mode, { requireRequested: true }) : undefined;
+    if (approvalInitialization) {
+      context.auth?.onApprovalInitialization?.(approvalInitialization);
+      if (approvalInitialization.state === 'blocked')
+        throw new TaskAdapterError('definitely_not_applied', 'native_task_approval_initialization_blocked');
     }
 
     const commandMatch = /^\s*\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(args.message);
@@ -173,8 +175,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     }
     if (!compact && exactUser(exact, messageId, args.message, command)) {
       const value = receipt(exact, context, id, messageId, 'submitted');
-      if (args.created_session && args.new_task_approval_mode)
-        value.approvalInitialization = defaultApprovalForNativeApp(exact.threadId, args.new_task_approval_mode);
+      if (approvalInitialization) value.approvalInitialization = approvalInitialization;
       return value;
     }
     return receipt(exact, context, id, undefined, 'unknown', compact ? 'native_receipt_unconfirmed' : 'native_receipt_pending');

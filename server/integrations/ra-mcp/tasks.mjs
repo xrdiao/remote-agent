@@ -11,7 +11,7 @@ import { reconcileDispatchClaims, otherDispatchHolder, registerDispatchActivity 
 import { createTaskDispatch, dispatchInProgress, dispatchIsolation, limitedDispatch } from './task-dispatch.mjs';
 import { nativeTaskLedger, readTaskNativeProgress, validateNativeTask } from './native-apps.mjs';
 import { isDesktopTaskApp, observeNativeTaskChanges, publishTaskEvent, signalNativeTaskChange, wantsTaskEvent } from '../../agent/task-events.mjs';
-import { NEW_TASK_APPROVAL_MODES, newTaskApprovalMode } from '../../agent/new-task-approval.mjs';
+import { NEW_TASK_APPROVAL_MODES } from '../../agent/new-task-approval.mjs';
 import { awaitCdpRead, cdpRead } from '../../cdp.mjs';
 import { withOperation } from '../../operations.mjs';
 import { DATA_DIR } from '../../../lib/auth.mjs';
@@ -656,8 +656,6 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       }
       const create = async () => {
         if(typeof createNative!=='function')throw Error('native_creation_adapter_unavailable');
-        if (!taskAddressCapability(row.app, row.window_id, 'nativeDefaultApproval'))
-          row.requested_approval_mode = newTaskApprovalMode(row.requested_approval_mode);
         const created=await createNative(row, () => boundary('creating'), bindCreated);
         if (!hasTaskAddress(row.app, created?.window_id, created?.thread_id)) throw Error('native_independent_session_unconfirmed');
         if (!row.native_creation) bindCreated(created);

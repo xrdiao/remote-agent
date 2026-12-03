@@ -308,6 +308,8 @@ run('production Cursor Task registry routes create/read/send/progress with exact
   const operation = await good('control', 'start_task', { task_id: create.task_id });
   const ack = operation.result;
   assert.equal(ack.state, 'ACKNOWLEDGED');
+  assert.deepEqual(ack.approval_initialization, { thread_id: ack.thread_id, requested: null, actual: null,
+    state: 'native_default', reason: 'native_approval_readback_unconfirmed' });
   assert.equal(ack.native_creation.transport, ws);
   assert.equal(ack.native_generation_id, rows.get(ack.thread_id).current.generationId);
   assert.equal(ack.native_message_id, rows.get(ack.thread_id).current.id);
@@ -327,6 +329,17 @@ run('production Cursor Task registry routes create/read/send/progress with exact
   assert.notEqual(continued.result.native_generation_id, ack.native_generation_id);
   finish(rows.get(ack.thread_id), 'completed', 'continued native output');
   assert.equal((await get(continued.task_id)).state, 'COMPLETED');
+});
+
+run('an explicit unsupported Cursor approval mode blocks before sending', async () => {
+  const writes = count('send');
+  const { bad, value } = await submit('approval-explicit', 'do not send', { approval_mode: 'ask' });
+  assert(bad, JSON.stringify(value));
+  const task = value.result;
+  assert.equal(task.state, 'FAILED');
+  assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: 'ask', actual: null,
+    state: 'blocked', reason: 'native_approval_mode_unsupported' });
+  assert.equal(count('send'), writes);
 });
 
 run('direct queue and steer preserve the native queue and message IDs', async () => {

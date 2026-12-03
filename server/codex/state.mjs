@@ -681,10 +681,10 @@ export class CodexState extends EventEmitter {
     } };
   }
 
-  // Called with the native writer retained through the first submission.
-  async initializeNewTaskApproval(id, project, requested) {
+  // Retain the native writer through the first submission. Fusion supplies a configured preference.
+  async initializeNewTaskApproval(id, project, requested, { requireRequested = false } = {}) {
     const thread = this.threads.get(id), generation = this.client.generation;
-    const receipt = (state, actual, reason) => ({ thread_id: id, requested, actual, state, ...(reason ? { reason } : {}) });
+    const receipt = (state, actual, reason) => ({ thread_id: id, requested: requested ?? null, actual, state, ...(reason ? { reason } : {}) });
     const live = () => this.client.ready && this.client.generation === generation && this.hasWriter(id)
       && !this.releasing.has(id) && !thread?.disconnected && this.threads.get(id) === thread;
     const fresh = () => live() && thread?.id === id && samePath(path.resolve(localFilePath(thread.cwd)), project)
@@ -692,20 +692,26 @@ export class CodexState extends EventEmitter {
       && ![...this.requests.values()].some(request => request.params?.threadId === id);
     if (!fresh()) return receipt('blocked', null, 'native_new_task_thread_unverified');
 
-    const permissionBaseline = ({ approvalPolicy, sandboxPolicy, activePermissionProfile }) =>
+    const permissionBaseline = ({ approvalPolicy, sandboxPolicy, activePermissionProfile } = {}) =>
       ({ approvalPolicy, sandboxPolicy, activePermissionProfile: activePermissionProfile ?? null });
     const baseline = structuredClone(permissionBaseline(thread.settings));
     const { approvalPolicy, sandboxPolicy } = baseline;
-    const actualMode = () => thread.settings.approvalsReviewer === 'user' ? 'ask'
-      : autoReviewer(thread.settings.approvalsReviewer) ? 'approve_for_me' : null;
-    if (sandboxPolicy?.type === 'dangerFullAccess') return receipt('blocked', 'full_access', 'native_new_task_full_access');
-    if (approvalPolicy === 'never') return receipt('blocked', 'approvals_disabled', 'native_new_task_approvals_disabled');
+    const actualMode = () => thread.settings?.approvalsReviewer === 'user' ? 'ask'
+      : autoReviewer(thread.settings?.approvalsReviewer) ? 'approve_for_me' : null;
+    const baselineReceipt = (actual, reason) => receipt(requested ? 'blocked' : 'native_default', actual, reason);
+    if (sandboxPolicy?.type === 'dangerFullAccess') return baselineReceipt('full_access', 'native_new_task_full_access');
+    if (approvalPolicy === 'never') return baselineReceipt('approvals_disabled', 'native_new_task_approvals_disabled');
     const delegated = approvalPolicy === 'on-request' || !!approvalPolicy?.granular;
     if (!['readOnly', 'workspaceWrite'].includes(sandboxPolicy?.type)
         || !delegated && !['untrusted', 'on-failure'].includes(approvalPolicy))
-      return receipt('blocked', null, 'native_new_task_approval_baseline_unverified');
+      return baselineReceipt(null, 'native_new_task_approval_baseline_unverified');
+    if (!requested) {
+      const actual = actualMode();
+      return receipt('native_default', actual, actual ? undefined : 'native_approval_readback_unconfirmed');
+    }
     if (requested === 'approve_for_me' && !delegated)
-      return receipt('native_default', actualMode() === 'ask' ? 'ask' : null, 'native_approval_policy_does_not_support_review');
+      return receipt(requireRequested ? 'blocked' : 'native_default', actualMode() === 'ask' ? 'ask' : null,
+        'native_approval_policy_does_not_support_review');
     if (requested === actualMode()) return receipt('confirmed', requested);
 
     const approvalsReviewer = requested === 'ask' ? 'user' : IS_WIN ? 'guardian_subagent' : 'auto_review';
@@ -727,7 +733,7 @@ export class CodexState extends EventEmitter {
       return receipt('confirmed', requested);
     }
     const actual = !reason || reason === 'native_approval_readback_unconfirmed' ? null : actualMode();
-    return receipt(requested === 'ask' ? 'blocked' : actual ? 'native_default' : 'unconfirmed', actual,
+    return receipt(requireRequested || requested === 'ask' ? 'blocked' : actual ? 'native_default' : 'unconfirmed', actual,
       reason || 'native_approval_readback_unconfirmed');
   }
 

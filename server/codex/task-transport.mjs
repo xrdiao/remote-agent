@@ -121,7 +121,6 @@ export async function createNativeTaskSession(device, task, auth, deps) {
 export async function sendNativeMessage(device, args, auth, deps) {
   selectArgs(args, true);
   const when = args.when || 'idle';
-  const requestedApproval = args.created_session ? args.new_task_approval_mode : undefined;
   assertSendMode(args.app, when);
   return withNativeControl(device, args, auth, { allowBusy: ['now', 'queue'].includes(when), resumeCodex: true },
     async ({ view, row, verdict, env, events, requestId, sel, native, setSetting }) => {
@@ -156,11 +155,13 @@ export async function sendNativeMessage(device, args, auth, deps) {
       }
       const dispatch = async () => {
         let approval;
-        if (requestedApproval) {
+        if (args.created_session) {
           await view.controlAuthorization();
           auth.beforeAction?.();
+          const requestedApproval = args.new_task_approval_mode;
           approval = verdict.backend
-            ? await env.initializeCodexApproval(row, requestedApproval) : nativeDefaultApproval(row.threadId, requestedApproval);
+            ? await env.initializeCodexApproval(row, requestedApproval)
+            : nativeDefaultApproval(row.threadId, requestedApproval, { requireRequested: true });
           auth.onApprovalInitialization?.(approval);
           if (approval.state === 'blocked') fail('native_task_approval_initialization_blocked');
         }
@@ -192,7 +193,7 @@ export async function sendNativeMessage(device, args, auth, deps) {
         if (when === 'now' && outcome.queued) outcome = { ...outcome, state: 'UNKNOWN', reason: 'native_immediate_send_unconfirmed_still_queued' };
         return approval ? { ...outcome, approval_initialization: approval } : outcome;
       };
-      return requestedApproval && verdict.backend ? env.withNewCodexWriter(row, dispatch) : dispatch();
+      return args.created_session && verdict.backend ? env.withNewCodexWriter(row, dispatch) : dispatch();
     }, deps);
 }
 

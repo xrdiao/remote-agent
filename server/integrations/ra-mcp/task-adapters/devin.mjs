@@ -173,9 +173,9 @@ export function createDevinTaskAdapter(definition) {
       const source = nativeSource({ row, env, native, address });
       await checkSendMode(source, row, when);
       await applySettings(control, args);
-      if (args.created_session && args.new_task_approval_mode) {
+      if (args.created_session) {
         await view.controlAuthorization();
-        approvalInitialization = nativeDefaultApproval(row.threadId, args.new_task_approval_mode);
+        approvalInitialization = nativeDefaultApproval(row.threadId, args.new_task_approval_mode, { requireRequested: true });
         context.auth?.onApprovalInitialization?.(approvalInitialization);
         if (approvalInitialization.state === 'blocked') fail('definitely_not_applied', 'native_task_approval_initialization_blocked');
       }

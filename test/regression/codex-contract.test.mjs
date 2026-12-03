@@ -10,7 +10,7 @@ import test from 'node:test';
 const home=os.homedir();
 assert(home.startsWith(import.meta.dirname+'/.test-'));
 const project=fs.mkdtempSync(path.join(home,'project-'));
-const commands=[], replies=[], cleaned=[], owned=new Set(), queued=new Map();
+const commands=[], replies=[], approvalUpdates=[], cleaned=[], owned=new Set(), queued=new Map();
 const app='codex', window_id='backend', symbol=Symbol.for('ra.stage7.codex.fixture');
 let device, backend, client, caps, scenario;
 globalThis.fetch=()=>{throw Error('mock forbids network');};
@@ -23,7 +23,8 @@ const ledger=()=>fs.readdirSync(path.join(home,'.agent-remote/ra-mcp-tasks-v1'))
   .map(x=>JSON.parse(fs.readFileSync(path.join(home,'.agent-remote/ra-mcp-tasks-v1',x),'utf8')));
 function add(id=randomUUID()) {
   owned.add(id);
-  backend.threads.set(id,{id,cwd:project,settings:{collaborationMode:{mode:scenario.mode||'default'},approvalPolicy:'untrusted'},turns:[]});
+  backend.threads.set(id,{id,cwd:project,settings:{collaborationMode:{mode:scenario.mode||'default'},
+    ...(scenario.approvalSettings ?? { approvalPolicy:'untrusted', sandboxPolicy:{type:'workspaceWrite'}, approvalsReviewer:'user' })},turns:[]});
   backend.writers.add(id);
   return id;
 }
@@ -63,7 +64,7 @@ const fixture={
     try { return await call(); }
     finally { backend.writers.delete(row.threadId); }
   },
-  initializeCodexApproval:(row,mode)=>({thread_id:row.threadId,requested:mode,actual:mode,state:'confirmed'}),
+  initializeCodexApproval:(row,mode)=>backend.initializeNewTaskApproval(row.threadId,row.workspace,mode,{requireRequested:true}),
   manageSession:async (_d,row,action)=>{
     if(action==='archive') {
       assert(owned.has(row.threadId));
@@ -149,6 +150,18 @@ backend.cancelTurn=async (id,turnId)=>{
 };
 const foreign=[];
 client.write=packet=>{
+  if (packet.method === 'thread/settings/update') {
+    approvalUpdates.push(packet.params);
+    const { threadId, approvalsReviewer } = packet.params;
+    assert(scenario.approvalUpdate, 'unexpected native approval settings write');
+    if (scenario.approvalUpdate === 'reject') {
+      client.receive({id:packet.id,error:{code:-32601,message:'reviewer update unavailable'}});
+    } else {
+      client.receive({method:'thread/settings/updated',params:{threadId,threadSettings:{approvalsReviewer}}});
+      client.receive({id:packet.id,result:{}});
+    }
+    return;
+  }
   replies.push(packet);
   const pending=backend.requests.get(packet.id);
   assert.equal(packet.id,0);
@@ -202,6 +215,80 @@ const approve=(task,pending,decision='once',more={})=>rpc('control','approve_tas
 const finish=(id,items=[{id:'final-fixture',type:'agentMessage',text:'finished'}])=>{
   const t=last(id); t.status='completed';t.completedAt=Date.now();t.items.push(...items);
 };
+
+run('new MCP tasks keep and report the native Codex approval default without writing settings',async()=>{
+  const cases = [
+    ['full', { approvalPolicy:'never', sandboxPolicy:{type:'dangerFullAccess'} }, 'full_access'],
+    ['never', { approvalPolicy:'never', sandboxPolicy:{type:'workspaceWrite'} }, 'approvals_disabled'],
+    ['unreadable', {}, null],
+    ['ask', { approvalPolicy:'on-request', sandboxPolicy:{type:'workspaceWrite'}, approvalsReviewer:'user' }, 'ask'],
+    ['reviewer', { approvalPolicy:'on-request', sandboxPolicy:{type:'workspaceWrite'}, approvalsReviewer:'auto_review' }, 'approve_for_me'],
+  ];
+  const writes = commands.length, updates = approvalUpdates.length;
+  for (const [name, settings, actual] of cases) {
+    scenario.approvalSettings=settings;
+    const { bad, value }=await submit('approval-default-'+name,'preserve native defaults',{approval_mode:undefined});
+    assert(!bad,JSON.stringify(value));
+    const task=value.result;
+    assert.equal(task.state,'ACKNOWLEDGED');
+    assert.equal(task.requested_approval_mode,undefined);
+    const approval=task.approval_initialization;
+    assert.equal(approval.thread_id,task.thread_id);
+    assert.equal(approval.requested,null);
+    assert.equal(approval.state,'native_default');
+    assert.equal(approval.actual,actual);
+    assert.equal(commands.at(-1).requestId,task.task_id);
+    assert.equal((await submit('approval-default-'+name,'preserve native defaults',{approval_mode:undefined})).value.task_id,task.task_id);
+    finish(task.thread_id);
+    assert.equal((await get(task.task_id)).state,'COMPLETED');
+  }
+  assert.equal(commands.length,writes+cases.length);
+  assert.equal(approvalUpdates.length,updates);
+});
+
+run('explicit Codex approval must be supported before a new task can send',async()=>{
+  const writes=commands.length;
+  scenario.approvalSettings={approvalPolicy:'untrusted',sandboxPolicy:{type:'workspaceWrite'},approvalsReviewer:'user'};
+  const { bad, value }=await submit('approval-explicit-unsupported','do not send',{approval_mode:'approve_for_me'});
+  assert(bad,JSON.stringify(value));
+  const task=value.result;
+  assert.equal(task.state,'FAILED');
+  assert.deepEqual(task.approval_initialization,{thread_id:task.thread_id,requested:'approve_for_me',actual:'ask',
+    state:'blocked',reason:'native_approval_policy_does_not_support_review'});
+  assert.equal(commands.length,writes);
+  const confirmed=(await submit('approval-explicit-ask','send in ask mode')).value.result;
+  assert.equal(confirmed.state,'ACKNOWLEDGED');
+  assert.deepEqual(confirmed.approval_initialization,{thread_id:confirmed.thread_id,requested:'ask',actual:'ask',state:'confirmed'});
+  assert.equal(commands.length,writes+1);
+});
+
+run('explicit Codex reviewer changes require native confirmation and preserve sandbox policy',async()=>{
+  const writes=commands.length;
+  const approvalPolicy='on-request', sandboxPolicy={type:'workspaceWrite'};
+  scenario.approvalSettings={approvalPolicy,sandboxPolicy,approvalsReviewer:'user'};
+  scenario.approvalUpdate='reject';
+  const { bad, value }=await submit('approval-update-rejected','do not send',{approval_mode:'approve_for_me'});
+  assert(bad,JSON.stringify(value));
+  const rejected=value.result;
+  assert.equal(rejected.state,'FAILED');
+  assert.deepEqual(rejected.approval_initialization,{thread_id:rejected.thread_id,requested:'approve_for_me',actual:'ask',
+    state:'blocked',reason:'native_approval_mode_unsupported'});
+  assert.equal(commands.length,writes);
+
+  scenario.approvalUpdate='apply';
+  const accepted=(await submit('approval-update-confirmed','send after confirmation',{approval_mode:'approve_for_me'})).value.result;
+  assert.equal(accepted.state,'ACKNOWLEDGED');
+  assert.deepEqual(accepted.approval_initialization,{thread_id:accepted.thread_id,requested:'approve_for_me',
+    actual:'approve_for_me',state:'confirmed'});
+  const settings=backend.threads.get(accepted.thread_id).settings;
+  assert.deepEqual(approvalUpdates.slice(-2), [
+    { threadId: rejected.thread_id, approvalsReviewer: settings.approvalsReviewer },
+    { threadId: accepted.thread_id, approvalsReviewer: settings.approvalsReviewer },
+  ]);
+  assert.equal(settings.approvalPolicy,approvalPolicy);
+  assert.deepEqual(settings.sandboxPolicy,sandboxPolicy);
+  assert.equal(commands.length,writes+1);
+});
 
 run('Default remains native and Plan question id 0 resolves on exact App Server connection',async()=>{
   assert.notEqual(getTaskAdapter(app),getAgent(app).ui.adapter);
