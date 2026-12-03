@@ -109,8 +109,8 @@ function eventData(details) {
   return data;
 }
 
-function traceKey({ taskId, operationId, source }) {
-  return taskId ? 'task:' + taskId : source + ':' + operationId;
+function traceKey({ taskId, operationId, originOperationId, source }) {
+  return taskId ? 'task:' + taskId : source + ':' + (safeOperation(originOperationId) || operationId);
 }
 
 function validatePrivate(target, isDirectory) {
@@ -191,7 +191,7 @@ export function createTaskDiagnosticStore(directory, { capacity = 96, retentionD
     if (!trace || !phases.has(phase) || !sources.has(trace.source) || !trace.device) return;
     const taskId = safeOperation(trace.taskId), operationId = safeOperation(trace.operationId);
     if (!taskId && !operationId) return;
-    const key = traceKey({ taskId, operationId, source: trace.source });
+    const key = traceKey({ taskId, operationId, originOperationId: trace.originOperationId, source: trace.source });
     const at = now(), day = utcDay(at);
     const data = JSON.stringify({
       source: trace.source, phase,

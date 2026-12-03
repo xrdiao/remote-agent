@@ -18,7 +18,7 @@ registerHooks({ load(sourceURL, context, next) {
 const { handleApi } = await import(apiURL);
 const { CommandScheduler } = await import(url('server/ws/scheduler.mjs'));
 const { markSendSubmitted } = await import(url('server/ws/send-lifecycle.mjs'));
-const { bindOperation, captureOperation, currentOperation, lookupOperations } = await import(url('server/operations.mjs'));
+const { bindOperation, captureOperation, currentOperation, lookupOperations, OperationRegistry } = await import(url('server/operations.mjs'));
 const { diagnosticEvent } = await import(url('server/agent/task-diagnostics.mjs'));
 
 async function endpoint(params, fixtureDevice, method = 'GET') {
@@ -75,4 +75,26 @@ test('PWA keeps original operation diagnostics through native acknowledgement an
   assert.equal((await endpoint(params, undefined)).status, 401);
   assert.equal((await endpoint({ task_id: operationId, ...params }, owner)).status, 400);
   assert.equal((await endpoint(params, owner, 'DELETE')).status, 405);
+});
+
+test('PWA stop diagnostics join the send only when the exact native turn has one owner', async () => {
+  const registry = new OperationRegistry();
+  const owner = { id: 'device-stop', publicKey: true };
+  const threadId = randomUUID(), turnId = randomUUID(), operationId = randomUUID();
+  const session = { app: 'codex', mode: 'chat', deviceId: owner.id, windowId: 'backend', threadId,
+    selectionKey: () => 'codex|backend|' + threadId };
+  const sel = session.selectionKey(), requestId = randomUUID();
+  const { operation } = registry.begin(session, { t: 'send', operationId, requestId, sel });
+  operation.emit({ t: 'sent', requestId, sel, turnId, messageId: 'native-message' });
+  const stopId = randomUUID(), unrelated = randomUUID();
+  registry.diagnostic(session, { t: 'stop', sel, operationId: stopId, expectedCodexTurnId: turnId });
+  registry.diagnostic(session, { t: 'stop', sel, operationId: unrelated, expectedCodexTurnId: randomUUID() });
+
+  const original = await endpoint({ operation_id: operationId }, owner);
+  assert(original.body.traces[0].events.some(row => row.phase === 'cancel' && row.operation_id === stopId
+    && row.expected_turn_id === turnId));
+  assert(!original.body.traces[0].events.some(row => row.operation_id === unrelated));
+  assert.deepEqual(await endpoint({ operation_id: stopId }, owner), original);
+  const other = await endpoint({ operation_id: unrelated }, owner);
+  assert.deepEqual(other.body.traces[0].events.map(row => row.operation_id), [unrelated]);
 });

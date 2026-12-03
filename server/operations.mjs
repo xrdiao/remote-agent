@@ -28,12 +28,13 @@ export function desktopAction(session, message) {
 }
 
 const approvalActions = new Set(['question', 'codexRequest', 'opencodeQuestion']);
-export function pwaDiagnostic(session, message) {
+function beginPwaDiagnostic(session, message, originOperationId) {
   const action = message.t;
   if (!(action === 'send' && message.submit !== false) && action !== 'stop' && !approvalActions.has(action)) return;
   const trace = { source: 'pwa', device: session.deviceId, app: session.app,
     windowId: session.windowId, threadId: session.threadId, action,
-    operationId: message.operationId || randomUUID(), requestId: message.requestId, state: action === 'send' ? 'QUEUED' : undefined };
+    operationId: message.operationId || randomUUID(), originOperationId, requestId: message.requestId,
+    state: action === 'send' ? 'QUEUED' : undefined };
   const phase = action === 'send' ? 'dispatch' : action === 'stop' ? 'cancel' : 'approval';
   diagnosticEvent(phase, {
     action, mode: message.when, request_id: trace.requestId,
@@ -52,8 +53,15 @@ function pwaReceipt(trace, message) {
       : message.unknown || message.pending || message.t === 'sent' ? 'UNKNOWN' : 'FAILED';
     const reason = acknowledged ? 'readback_matched' : to === 'CANCELLED' ? 'pwa_send_cancelled_before_submit'
       : to === 'FAILED' ? (trace.state === 'QUEUED' ? 'pwa_send_preflight_failed' : 'native_write_rejected') : 'readback_unconfirmed';
+    const turn = message.turnId ?? message.native_submit_observation?.native_turn_id;
+    if (acknowledged && turn != null && app === trace.app) {
+      trace.nativeTurnId = turn;
+      trace.windowId = windowId || trace.windowId;
+      trace.threadId = message.thread || threadId || trace.threadId;
+    }
     diagnosticEvent('state', {
-      reason, from: trace.state, to, native_message_id: message.messageId, native_queue_id: message.queueId, request_id: message.requestId,
+      reason, from: trace.state, to, native_message_id: message.messageId, native_queue_id: message.queueId,
+      native_turn_id: turn, request_id: message.requestId,
       ...message.native_submit_observation,
       ...(app === trace.app && { window_id: windowId || trace.windowId, thread_id: message.thread || threadId || trace.threadId }),
     }, trace);
@@ -72,7 +80,7 @@ class DesktopOperation {
   #publish;
   #audit;
 
-  constructor(session, message, publish) {
+  constructor(session, message, publish, diagnostic) {
     const computerAction = computerActions.has(message.t);
     this.id = message.operationId;
     this.deviceId = session.deviceId;
@@ -80,7 +88,7 @@ class DesktopOperation {
     this.app = computerAction ? '' : message.t === 'overviewManage' ? String(message.win).split(':')[0] : session.app;
     this.sel = computerAction ? '' : message.sel || session.selectionKey();
     this.requestId = message.requestId;
-    this.diagnostic = pwaDiagnostic(session, message);
+    this.diagnostic = diagnostic;
     this.signature = createHash('sha256').update(JSON.stringify(message)).digest('hex');
     this.#publish = publish;
     this.#audit = controlLogEntry({ source: 'pwa', device: this.deviceId, id: this.id,
@@ -163,6 +171,20 @@ export class OperationRegistry {
     this.#publish(this.#entry(deviceId).clients, message);
   }
 
+  diagnostic(session, message) {
+    const turn = message.expectedCodexTurnId ?? message.devinTurnId;
+    let origin;
+    if (message.t === 'stop' && turn != null && session.threadId
+        && (!message.sel || message.sel === session.selectionKey())) {
+      const requests = this.#entries.get(session.deviceId)?.requests.values() || [];
+      const matches = [...requests].map(operation => operation.diagnostic).filter(trace =>
+        trace?.action === 'send' && trace.app === session.app && trace.windowId === session.windowId
+        && trace.threadId === session.threadId && trace.nativeTurnId === turn);
+      if (matches.length === 1) origin = matches[0].operationId;
+    }
+    return beginPwaDiagnostic(session, message, origin);
+  }
+
   begin(session, message) {
     const id = message.operationId;
     if (!id) return null;
@@ -193,7 +215,7 @@ export class OperationRegistry {
     const operation = new DesktopOperation(session, message, (packet, client) => {
       this.#publish(client ? [client] : entry.clients, packet);
       if (packet.done) this.#trim(entry);
-    });
+    }, this.diagnostic(session, message));
     entry.requests.set(id, operation);
     return { operation, duplicate: false };
   }
@@ -259,6 +281,7 @@ export const captureSavePreflightFailure = (session, message, reason) =>
   registry.current()?.failSavePreflight(session, message, reason);
 export const bindOperation = action => registry.bind(action);
 export const publishDesktopState = (deviceId, message) => registry.publishState(deviceId, message);
+export const pwaDiagnostic = (session, message) => registry.diagnostic(session, message);
 export const beginOperation = (session, message) => registry.begin(session, message);
 export const captureOperation = (session, message) => registry.capture(session, message);
 export const subscribeOperations = (deviceId, client, replay) => registry.subscribe(deviceId, client, replay);
