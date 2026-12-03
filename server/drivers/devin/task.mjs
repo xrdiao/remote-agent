@@ -170,7 +170,8 @@ export function createDevinTaskAdapter(definition) {
       const receipt = (outcome, facts = {}) => {
         const ids = { nativeRequestId: requestId, nativeMessageId: facts.nativeMessageId, nativeTurnId: facts.nativeTurnId,
           nativeQueueId: facts.nativeQueueId };
-        return result(exact, context, { outcome, ...facts, ...ids, approvalInitialization, proof: evidence('submission', exact, ids) });
+        return result(exact, context, { outcome, ...facts, ...ids, approvalInitialization,
+          proof: evidence('submission', exact, { ...ids, requestId: facts.pendingRequest?.requestId }) });
       };
       const source = nativeSource({ row, env, native, address });
       await checkSendMode(source, row, when);
@@ -225,7 +226,9 @@ export function createDevinTaskAdapter(definition) {
       }
       // The existing composer receipt proves acceptance even when the ACP
       // broker has not published its turn yet. Terminal/control proof is separate.
-      return receipt('submitted', { nativeMessageId, nativeTurnId: turn?.nativeTurnId });
+      const pending = turn?.waitingRequest;
+      return receipt('submitted', { nativeMessageId, nativeTurnId: turn?.nativeTurnId,
+        ...(pending && { pendingRequest: { kind: pending.kind, requestId: pending.id, native: pending } }) });
     }, context.deps);
   }
 

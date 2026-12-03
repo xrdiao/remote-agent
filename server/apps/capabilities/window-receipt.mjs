@@ -14,7 +14,7 @@ function readWindowTranscript(cdp, target, timeout) {
 // Cursor and Devin compare a baseline to the native transcript after writing.
 // Each adapter supplies the evidence source and matching rules it supports.
 export async function submitPromptKey(key, queued, submit, target, {
-  readEvidence = readWindowTranscript, allowRepeatedQueueText = false, requireUniqueEvidence = false,
+  readEvidence = readWindowTranscript, allowRepeatedQueueText = false, requireUniqueEvidence = false, observeDuringSubmit = false,
 } = {}) {
   const binding = ConversationRef.capture(this), cdp = binding.cdp, receipt = this.sendNativeReceipt;
   const stillSelected = () => binding.isCurrent(this);
@@ -32,23 +32,33 @@ export async function submitPromptKey(key, queued, submit, target, {
   const queuedMatches = rows => rows.filter(it => norm(it.t) === queueText).length;
   markSendSubmitted();
   this.lastDraft = text;
-  let result, transportError;
-  try { result = submit ? await submit() : await this.key(key, { cdp }); }
-  catch (error) {
-    if (error.code !== 'CDP_TRANSPORT') throw error;
-    transportError = error.message;
-  }
-  if (result?.queueId && (result.imageCount || 0) >= imageCount) {
+  let result, submitError, transportError;
+  const dispatch = async () => {
+    try { result = submit ? await submit() : await this.key(key, { cdp }); }
+    catch (error) {
+      if (error.code === 'CDP_TRANSPORT') transportError = error.message;
+      else submitError = error;
+    }
+  };
+  const dispatching = dispatch();
+  // Some native composer promises settle at the end of the turn, including
+  // any intervening permission or question. Read the native echo meanwhile.
+  if (!observeDuringSubmit) await dispatching;
+  const queuedResult = () => {
+    if (!result?.queueId || (result.imageCount || 0) < imageCount) return false;
     receipt.queueId = result.queueId;
     if (result.message) receipt.message = result.message;
     return true;
-  }
+  };
+  if (submitError) throw submitError;
+  if (queuedResult()) return true;
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
     if (!stillSelected()) break;
     let after;
     try { after = await read(Math.max(1, deadline - Date.now())); } catch { break; }
     if (!stillSelected() || before.thread && after.thread && after.thread !== before.thread) break;
+    if (queuedResult()) return true;
     const newUser = it => !human.has(`${it.i}:${it.sentAt || ''}`)
       && (it.images?.length || 0) >= imageCount
       && (!expected || norm(withoutAttachmentLabels(it.t)) === expected);
@@ -61,8 +71,10 @@ export async function submitPromptKey(key, queued, submit, target, {
     if (requireUniqueEvidence && after.human.filter(newUser).length + after.queued.filter(newQueue).length > 1) break;
     if (item) { receipt.messageId = item.i; return false; }
     if (pending) { receipt.queueId = pending.id; return true; }
+    if (submitError) throw submitError;
     await new Promise(resolve => setTimeout(resolve, 125));
   }
+  if (submitError) throw submitError;
   receipt.pending = true;
   if (transportError) receipt.message = transportError;
   return queued;

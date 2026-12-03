@@ -150,6 +150,10 @@ function nativeSource(row) {
       user(row, row.draft);
       if (stages.ambiguous) user(row, row.draft);
       if (stages.replaceAfterWrite) stages.socket = 'ws://fixture/devin-replaced-after-write';
+      if (stages.waitOnSubmit) {
+        row.pending = stages.waitOnSubmit(row);
+        return (row.finishSubmit = Promise.withResolvers()).promise;
+      }
       return true;
     }
     if (kind === 'stop') {
@@ -714,3 +718,44 @@ run('MCP Devin model settings validate the ACP candidate and require exact readb
   assert.equal((await good('read', 'read_session_setting', target)).items.find(item => item.checked).value, 'replacement');
   assert.deepEqual(touches('modelSetting').slice(start), [{ kind: 'modelSetting', id: row.threadId }]);
 });
+
+for (const kind of ['permission', 'question']) {
+  run(`an ACP submit held by immediate ${kind} records WAITING before the composer promise settles`, async () => {
+    const continued = kind === 'question';
+    let original;
+    if (continued) {
+      original = await submit('before-immediate-question', 'original prompt');
+      terminal(rows.get(original.result.thread_id), 'completed', 'original result');
+      assert.equal((await get(original.task_id)).state, 'COMPLETED');
+    }
+    stages.waitOnSubmit = row => kind === 'permission' ? permission(row, [allowOnce]) : question(row);
+    const started = touches('submitPrompt').length, decisions = touches(kind).length;
+    try {
+      const prompt = 'pause immediately for ' + kind;
+      const value = continued
+        ? await good('control', 'submit_task', { app, project_path: root, prompt,
+          continue_task_id: original.task_id, client_request_id: 'immediate-question' })
+        : await submit('immediate-permission', prompt);
+      const task = value.result;
+      const row = rows.get(task.thread_id);
+      assert.equal(task.state, 'WAITING');
+      if (continued) assert.equal(task.thread_id, original.result.thread_id);
+      assert.equal(task.native_message_id, row.human.at(-1).i);
+      assert.equal(task.native_turn_id, row.turnId);
+      assert.equal(task.pending.kind, kind);
+      assert.match(task.pending.id, /^devin[pq]-[a-f0-9]{64}$/);
+      assert(pendingOutboundEvents().some(event => event.taskId === task.task_id
+        && event.name === (continued ? 'task.question_required' : 'task.approval_required')));
+      const approve = { ...decision(task.task_id, task, 'once'),
+        ...(continued && { answers_json: '[["Blue"],["One"]]' }) };
+      await good('control', 'approve_task', approve);
+      assert.equal(touches(kind).length, decisions + 1);
+      assert.equal(touches('submitPrompt').length, started + 1);
+      row.finishSubmit.resolve(true);
+      terminal(row, 'completed', 'answered immediately');
+      assert.equal((await get(task.task_id)).state, 'COMPLETED');
+    } finally {
+      for (const session of rows.values()) session.finishSubmit?.resolve(true);
+    }
+  });
+}

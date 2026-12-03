@@ -15,7 +15,7 @@ const creationResult = ({ binding, modelUnconfirmed }) => ({
   window_id: binding.windowId, thread_id: binding.threadId, transport: binding.transportAddress || binding.transportId,
   ...(modelUnconfirmed ? { model_unconfirmed: true } : {}),
 });
-const submissionResult = result => ({
+const submissionResult = (result, pending) => ({
   app: result.binding.app, window_id: result.binding.windowId, thread_id: result.binding.threadId,
   ...(!result.binding.windowId && result.binding.projectPath ? { project_path: result.binding.projectPath } : {}),
   request_id: result.nativeRequestId, state: result.outcome === 'submitted' ? 'ACKNOWLEDGED' : 'UNKNOWN',
@@ -25,6 +25,7 @@ const submissionResult = result => ({
   queued: !!result.queued, native_queue_id: result.nativeQueueId || '',
   ...(result.nativeSubmission ? { native_submission: result.nativeSubmission } : {}),
   ...(result.nativeAppend ? { native_append: result.nativeAppend } : {}),
+  ...(pending ? { pending } : {}),
   ...(result.reason ? { reason: result.reason } : {}),
   ...(result.approvalInitialization ? { approval_initialization: result.approvalInitialization } : {}),
 });
@@ -265,7 +266,9 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
       if (result.outcome === 'unknown' && result.lateSend && result.nativeQueueId
           && hasSubmissionEvidence(binding, result, args.operation_id) && result.proof.exactIds.nativeQueueId === result.nativeQueueId)
         context.auth?.onUnconfirmedSend?.(result);
-      return submissionResult(result);
+      const pending = result.outcome === 'submitted' && result.pendingRequest && result.nativeTurnId != null
+        ? progressResult({ ...result, state: 'waiting' }, binding).pending : undefined;
+      return submissionResult(result, pending);
     },
     async readNativeSendAcknowledgement(device, args, auth, deps) {
       const { adapter, binding, context } = selected(args?.app, 'reconcile', device, args, auth, deps);

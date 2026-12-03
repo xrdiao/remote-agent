@@ -279,8 +279,9 @@
       // Send receipts read the already selected native store. Resuming here
       // reloads an active prompt and can wait for generation or approval.
       const data = devinSessionData(id);
-      if (!data || data.loadStatus === 'failed') throw new Error('Devin 原生会话尚未就绪');
-      const messages = devinMessages(id, data);
+      if (!Array.isArray(data?.messages) || data.loadStatus === 'failed' || data.lastKnownTranscriptSummary)
+        throw new Error('Devin 原生会话尚未就绪');
+      const messages = data.messages;
       const first = Math.max(0, messages.length - 120);
       return { thread: id, draft: composerDraft(), queued: devinQueued(id),
         human: devinMessageItems(messages.slice(first), 'acp', first).filter(item => item.k === 'human') };

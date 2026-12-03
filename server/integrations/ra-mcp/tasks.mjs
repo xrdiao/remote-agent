@@ -782,7 +782,15 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       if (outcome.native_turn_id != null) row.native_turn_id = outcome.native_turn_id;
       if (outcome.native_generation_id) row.native_generation_id = outcome.native_generation_id;
       diagnostic?.step('result', 'acknowledged', row.thread_id);
-      row.state='ACKNOWLEDGED';row.submitted=Date.now();row.note=row.native_queued?'native_queue_acknowledged':'';save(row);
+      row.state='ACKNOWLEDGED';row.submitted=Date.now();row.note=row.native_queued?'native_queue_acknowledged':'';
+      if (!row.native_queued && row.native_turn_id != null && matchesWaitingRequest({
+        pending: outcome.pending, nativeTurnId: row.native_turn_id, nativeGenerationId: row.native_generation_id,
+      }, row.native_message_id)) {
+        row.state = 'WAITING';
+        row.pending = outcome.pending;
+        rememberWaitingEvent(row, [row.native_turn_id, row.pending.kind, row.pending.id]);
+      }
+      save(row);
       if (observedDesktopTask(row)) setImmediate(() => signalNativeTaskChange(row.app, row.thread_id, row.window_id));
       else if (!row.native_queued) scheduleTaskReconciliation(row);
       return publicTask(row);

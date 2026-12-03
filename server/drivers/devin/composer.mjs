@@ -17,6 +17,7 @@ export const devinComposer = {
       ), { timeout }),
       allowRepeatedQueueText: !this.devinTaskSend,
       requireUniqueEvidence: !!this.devinTaskSend,
+      observeDuringSubmit: !!this.devinTaskSend && when === 'idle' && action === 'submitPrompt',
     });
   },
 };
