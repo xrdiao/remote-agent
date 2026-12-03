@@ -95,8 +95,11 @@ let viewSel = '';
 // Only migrated agents declare capabilities; others retain their existing entry rules.
 let capabilityOwner = '', agentCapabilities = null, capabilityBlock = '';
 function supportsCapability(name, existing = true) {
-  if (currentApp === 'devin' && ['queue', 'queueEdit', 'queueNow', 'steer', 'cancel', 'questions'].includes(name))
-    return devinActionState(name === 'queueEdit' ? 'queue' : name)?.available === true;
+  if (currentApp === 'devin' && ['queue', 'queueEdit', 'queueNow', 'steer', 'cancel', 'questions'].includes(name)) {
+    // The native action profile decides when present; without it keep the v538 static capabilities.
+    const devin = devinActionState(name === 'queueEdit' ? 'queue' : name);
+    if (devin) return devin.available === true;
+  }
   return capabilityOwner === currentApp && agentCapabilities ? agentCapabilities[name] === true : existing;
 }
 function capabilityState(name) {

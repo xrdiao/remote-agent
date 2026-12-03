@@ -53,15 +53,19 @@ function holdResumeTab(id) {
 const resumePairings = () => new Map(loadComputers().filter(c => c.id && c.device).map(c => [c.id, c.device]));
 const computerResumeReady = (async () => {
   if (!navigator.locks) return;
-  const saved = parseJson(sessionStorage.getItem(resumeTabKey));
+  let saved = parseJson(sessionStorage.getItem(resumeTabKey));
   const navigation = performance.getEntriesByType('navigation')[0]?.type;
   const previous = saved?.tab && navigation !== 'navigate' && await holdResumeTab(saved.tab);
   resumeTabId = previous ? saved.tab : crypto.randomUUID();
+  let restore = saved;
   if (!previous) {
     await holdResumeTab(resumeTabId);
     sessionStorage.setItem(resumeTabKey, JSON.stringify({ tab: resumeTabId }));
-    return;
+    // v538: a fresh launch restores the last view saved within five minutes.
+    restore = await idbGet('computer-resumes');
+    if (!restore?.pairings) return;
   }
+  saved = restore;
   const pairings = resumePairings();
   for (const [id, value] of saved.entries || []) {
     if (value.device && pairings.get(id) === value.device) computerResumes.set(id, value);
@@ -138,6 +142,7 @@ function flushPreviewSaves() {
         saved.entries = saved.entries.map(([id, { overview, ...binding }]) => [id, binding]);
         sessionStorage.setItem(resumeTabKey, JSON.stringify(saved));
       }
+      idbPut('computer-resumes', saved);
     }
   }
   if (chatPreviewDirty && !scClears.size) {
@@ -1440,8 +1445,9 @@ $('queueBar').onclick = async e => {
     status('正在清空排队消息…');
     return;
   }
-  if (b.dataset.a === 'send' && currentApp === 'devin' && !devinActionState('queueNow')?.available)
-    return status(devinActionState('queueNow')?.reason || '当前原生队列未提供立即发送', false);
+  const devinQueueNow = currentApp === 'devin' && devinActionState('queueNow');
+  if (b.dataset.a === 'send' && devinQueueNow && !devinQueueNow.available)
+    return status(devinQueueNow.reason || '当前原生队列未提供立即发送', false);
   if (currentApp === 'claude' && b.dataset.a === 'send') {
     if (sendQueueAction(b.dataset.q, 'send', undefined, crypto.randomUUID())) status('等待下一轮发送…');
     return;

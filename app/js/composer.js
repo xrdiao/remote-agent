@@ -383,12 +383,15 @@ function devinActionState(name) {
 }
 function devinComposerAction() {
   if (!devinBusyComposer()) return '';
+  // v538: without a native action profile a busy Devin composer queues by default.
+  if (!lastChat?.devinActions) return supportsCapability('queue') ? 'queue' : '';
   if (devinActionState('queue')?.available) return 'queue';
   if (devinActionState('steer')?.available) return 'steer';
   return '';
 }
 function devinSecondaryAction() {
   if (devinComposerAction() !== 'queue') return '';
+  if (!lastChat?.devinActions) return supportsCapability('steer') ? 'now' : '';
   if (devinActionState('steer')?.available) return 'steer';
   const { runtime, provider } = lastChat.devinActions;
   if (runtime === 'legacy-acp' && provider === 'devin-cli') return '';
@@ -403,8 +406,9 @@ function codexFollow() {
 const codexComposerTurn = () => currentApp === 'codex' && !chatStale && lastChat?.busy
   && lastChat.thread === viewSel.split('|').at(-1) ? lastChat.run?.id : undefined;
 $('stop').onclick = async () => {
-  if (currentApp === 'devin' && !devinActionState('cancel')?.available)
-    return status(devinActionState('cancel')?.reason || '正在核对当前 Devin 会话的原生停止能力', false);
+  const devinCancel = currentApp === 'devin' && devinActionState('cancel');
+  // Stop stays available as in v538 unless the native profile explicitly reports it unavailable.
+  if (devinCancel && !devinCancel.available) return status(devinCancel.reason || '当前 Devin 会话暂不能停止', false);
   const source = SourceRef.current('stop'), originalMode = mode;
   const devinTurnId = currentApp === 'devin' ? lastChat?.devinActions?.turnId : null;
   const expectedCodexTurnId = viewSel.split('|')[1] === 'backend' ? codexComposerTurn() : undefined;
