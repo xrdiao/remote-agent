@@ -107,6 +107,17 @@ const cdpFor = row => ({
         row[payload.kind] = choice.id;
         return { menu: fixtureSettingMenu(row, payload.kind) };
       }
+      if (name === 'queueSteer' && scenario.lateSteer) {
+        const item = row.queue.find(entry => entry.id === payload.id);
+        assert(item);
+        if (payload.phase === 'hover') return { hover: { x: 5, y: 5 } };
+        if (payload.phase === 'ready') return { ready: true };
+        assert.equal(payload.runId, row.current.generationId);
+        const messageId = 'steered-' + randomUUID();
+        row.steer = { id: messageId, user: item.t, requestId: 'wrong-generation', isSteer: true };
+        return { threadId: id, queueId: item.id, messageId, stillQueued: true,
+          delivery: { kind: 'promoting_to_steer', injectionId: item.id, expectedRunId: payload.runId, messageId } };
+      }
       if (name === 'stop') {
         if (payload.generationId !== row.current.generationId || payload.messageId !== row.current.id
             || payload.expectedPrompt !== row.current.user) return false;
@@ -134,6 +145,12 @@ const cdpFor = row => ({
     }
     const steer = nativeRead.match(/const thread = "[^"]+", id = ("[^"]+");/);
     if (steer) {
+      if (scenario.lateSteer) {
+        const id = JSON.parse(steer[1]);
+        row.steerReads = (row.steerReads || 0) + 1;
+        return row.steer?.visible && row.steer.id === id && { threadId: row.threadId, messageId: id,
+          user: row.steer.user, requestId: row.steer.requestId, isSteer: row.steer.isSteer, queueConsumed: row.queue.length === 0 };
+      }
       const turn = row.turns.get(JSON.parse(steer[1]));
       return turn?.accepted && { messageId: turn.id, generationId: turn.generationId,
         isSteer: turn.isSteer, user: turn.user };
@@ -148,6 +165,10 @@ const cdpFor = row => ({
       return turn && { ...turn };
     }
     assert.fail('unknown native read ' + source.slice(-240));
+  },
+  async send(method, payload) {
+    assert.equal(method, 'Input.dispatchMouseEvent');
+    assert.equal(payload.type, 'mouseMoved');
   },
 });
 const snapshot = async (id, wanted, request) => ({
@@ -396,6 +417,40 @@ run('public steer reports successor generation as UNKNOWN and never re-sends', a
     before: prior.generationId, observed: value.result.native_generation_id, nativeMessageId: value.result.native_message_id }));
 });
 
+run('late native Cursor steer delivery reconciles the original operation without sending again', async () => {
+  scenario.tracked = false;
+  scenario.queue = scenario.lateSteer = true;
+  const row = createSession(), original = runFor(row, 'current turn');
+  const args = { ...ref(row.threadId), message: 'late steer', when: 'now', operation_id: randomUUID() };
+  const writes = count('send');
+  const { value } = await rpc('control', 'send_message', args);
+  const status = () => good('read', 'operation_status', { operation_id: args.operation_id });
+  assert.equal(value.state, 'UNKNOWN');
+  assert.equal(value.result.native_message_id, row.steer.id);
+  const queueId = row.queue.pop().id;
+  row.steer.visible = true;
+  const initialReads = row.steerReads;
+  for (let i = 0; i < 20 && row.steerReads === initialReads; i++) await delay(50);
+  assert(row.steerReads > initialReads);
+  assert.equal((await status()).state, 'UNKNOWN');
+  row.steer.requestId = original.generationId;
+  let receipt;
+  for (let i = 0; i < 40; i++) {
+    receipt = await status();
+    if (receipt.state === 'ACKNOWLEDGED') break;
+    await delay(50);
+  }
+  assert.equal(receipt.state, 'ACKNOWLEDGED');
+  assert.equal(receipt.result.native_queue_id, queueId);
+  assert.equal(receipt.result.native_message_id, row.steer.id);
+  assert.equal(receipt.result.native_turn_id, original.turnId);
+  assert.equal(receipt.result.native_generation_id, original.generationId);
+  assert.equal(receipt.original_receipt.state, 'UNKNOWN');
+  assert.equal((await rpc('control', 'send_message', args)).value.state, 'ACKNOWLEDGED');
+  assert.equal(count('send'), writes + 1);
+  assert.equal(calls.filter(call => call.id === row.threadId && call.action === 'queueSteer' && !call.payload.phase).length, 1);
+});
+
 run('public steer rejects idle and stale generation; same UUID alone is insufficient', async () => {
   scenario.tracked = false;
   const row = createSession(), writes = count('send');
@@ -582,7 +637,7 @@ run('cancel refuses a successor generation, then separates native abort ACK from
   assert.equal(count('stop'), aborts + 1);
 });
 
-run('missing generation stays UNKNOWN until manual exact readback and never resends', async () => {
+run('missing generation reconciles in the background after exact readback and never resends', async () => {
   scenario.late = true;
   const { value } = await submit('late', 'late exact native generation');
   assert.equal(value.state, 'UNKNOWN');
@@ -594,14 +649,39 @@ run('missing generation stays UNKNOWN until manual exact readback and never rese
   row.current.generationId = 'generation-late-exact';
   row.current.accepted = true;
   finish(row, 'completed', 'late native proof');
-  signalNativeTaskChange(app, row.threadId, row.windowId);
-  await delay(15);
-  assert.equal(getStoredTask(paired, id).state, 'UNKNOWN');
-  const recovered = await get(id);
+  // B3 polls the native receipt for this live submission without a get_task or a window event.
+  for (let i = 0; i < 30 && getStoredTask(paired, id).state === 'UNKNOWN'; i++) await delay(50);
+  const recovered = getStoredTask(paired, id);
   assert.equal(recovered.state, 'COMPLETED');
   assert.equal(recovered.native_generation_id, 'generation-late-exact');
+  assert.equal(recovered.output, 'late native proof');
   assert.equal((await submit('late', 'late exact native generation')).value.operation_id, value.operation_id);
   assert.equal(count('send'), before);
+});
+
+run('late Cursor submission reattaches to the exact active generation', async () => {
+  scenario.late = true;
+  const prompt = 'late active turn', before = count('send');
+  const { value } = await submit('late-active', prompt);
+  assert.equal(value.state, 'UNKNOWN');
+  const row = rows.get(value.result.thread_id), original = row.current;
+  original.generationId = 'generation-late-original';
+  original.accepted = true;
+  for (let i = 0; i < 30 && getStoredTask(paired, value.task_id).state === 'UNKNOWN'; i++) await delay(50);
+  const recovered = getStoredTask(paired, value.task_id);
+  assert.equal(recovered.state, 'RUNNING');
+  assert.equal(recovered.native_message_id, original.id);
+  assert.equal(recovered.native_turn_id, original.turnId);
+  assert.equal(recovered.native_generation_id, original.generationId);
+  assert.equal(recovered.error, '');
+  const repeated = await submit('late-active', prompt);
+  assert.equal(repeated.value.operation_id, value.operation_id);
+  assert.equal(repeated.value.state, 'RUNNING');
+  assert.equal(count('send'), before + 1);
+  finish(row, 'completed', 'original active turn completed');
+  signalNativeTaskChange(app, row.threadId, row.windowId);
+  for (let i = 0; i < 20 && getStoredTask(paired, value.task_id).state === 'RUNNING'; i++) await delay(25);
+  assert.equal(getStoredTask(paired, value.task_id).state, 'COMPLETED');
 });
 
 run('readback refuses a replaced renderer and preserves exact native failure evidence', async () => {

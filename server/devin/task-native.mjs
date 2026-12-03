@@ -187,6 +187,21 @@ export async function readDevinProgress(source, row, args) {
   return observed;
 }
 
+export async function readDevinQueuedSubmission({ cdp }, row, queueId, prompt) {
+  const checkScope = async () => {
+    const context = await readNativeContext(cdp, 'devin', row.threadId);
+    assertNativeProject(context, row.workspace, row.threadId);
+    if (context.app !== 'devin' || context.roots?.length !== 1 || !samePath(context.roots[0].root, row.workspace))
+      fail('native_task_scope_unverifiable');
+    return context.provider;
+  };
+  const provider = await checkScope();
+  const value = await readDesktopPage(cdp, row, `devinQueueDelivery(${JSON.stringify(row.threadId)}, ${JSON.stringify(queueId)}, true)`);
+  if (await checkScope() !== provider || value?.thread !== row.threadId || value.queueId !== queueId || value.queued !== false
+      || !isDevinAcpReceipt(value.messageId) || !matchesDevinNativePrompt(value.prompt, prompt)) return null;
+  return value;
+}
+
 export async function prepareDevinAcpCancel(source, row, receipt, options = {}) {
   const prompt = options.prompt;
   if (typeof prompt !== 'string' || !prompt.trim()) fail('native_cancel_prompt_missing');

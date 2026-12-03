@@ -112,7 +112,13 @@ function setup() {
     uriFilePath: uri => uri.path, samePath: (a, b) => a === b,
     QUEUE_ROW: queueSelector, queueRows, center: () => ({ x: 20, y: 10 }),
     nativeWaiting: () => ({ waitingToolIds: state.waiting ? ['pending-request'] : [] }),
-    setTimeout: callback => queueMicrotask(callback),
+    setTimeout: callback => queueMicrotask(() => {
+      if (state.resetDelivery) {
+        delete queued[0].delivery;
+        state.resetDelivery = false;
+      }
+      callback();
+    }),
     setInterval: callback => { timers.add(callback); return callback; },
     clearInterval: callback => timers.delete(callback),
   });
@@ -245,8 +251,11 @@ test('the bare promotion reproduces rong hang and public Steer cannot ACK an opt
   assert.equal(queued[0].id, 'native-queue-1');
   target.chatGenerationUUID = runId;
   state.nativeStalls = true;
+  // B3 retains the exact promotion identity for a later read. The optimistic bubble still cannot ACK.
   assert.deepEqual(plain(await steer(api)), { reason: 'native_steer_receipt_unconfirmed',
-    stillQueued: true, messageId: 'message-from-native-queue-1' });
+    threadId: thread, queueId: 'native-queue-1', stillQueued: true, messageId: 'message-from-native-queue-1',
+    delivery: { kind: 'promoting_to_steer', expectedRunId: runId, injectionId: 'native-queue-1',
+      messageId: 'message-from-native-queue-1' } });
   assert.deepEqual(clicks, ['native-queue-1']);
   assert.deepEqual(promotions, ['native-queue-1']);
   assert.equal(queued[0].id, 'native-queue-1');
@@ -276,6 +285,17 @@ test('only one mounted enabled Steer is eligible and the row/generation are chec
   target.chatGenerationUUID = 'after-hover';
   assert.equal((await steer(api)).reason, 'native_turn_changed');
   assert.equal(clicks.length, 0);
+});
+
+test('a reset native promotion cannot supply an identity for late reconciliation', async () => {
+  const { api, state, clicks, promotions, queued } = setup();
+  assert.deepEqual(plain(await enqueue(api)), { queueId: 'native-queue-1' });
+  state.nativeStalls = state.resetDelivery = true;
+  assert.deepEqual(plain(await steer(api)), { reason: 'native_steer_receipt_unconfirmed',
+    messageId: 'message-from-native-queue-1', stillQueued: true });
+  assert.equal(queued[0].delivery, undefined);
+  assert.deepEqual(clicks, ['native-queue-1']);
+  assert.deepEqual(promotions, ['native-queue-1']);
 });
 
 test('native queue delivery never promotes an ambiguous, wrong-queue or wrong-generation proof into ACK', async () => {

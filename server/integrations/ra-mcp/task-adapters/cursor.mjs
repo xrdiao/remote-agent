@@ -153,6 +153,14 @@ export function createCursorTaskAdapter(definition) {
           const nativeQueueId = idValue(sent?.queueId) ? sent.queueId : undefined;
           let nativeMessageId = idValue(sent?.messageId) ? sent.messageId : undefined;
           let promoted, observed;
+          const lateSend = () => {
+            const delivery = promoted?.delivery;
+            if (nativeQueueId && nativeMessageId && idValue(steerTarget.turnId) && nativeMessageId !== steerTarget.turnId
+                && promoted?.threadId === row.threadId && promoted.queueId === nativeQueueId
+                && delivery?.kind === 'promoting_to_steer' && delivery.injectionId === nativeQueueId
+                && delivery.messageId === nativeMessageId && delivery.expectedRunId === steerTarget.generationId)
+              return steerTarget;
+          };
           try {
             if (nativeQueueId) {
               promoted = await promoteCursorTaskQueue(cdp, row,
@@ -167,7 +175,7 @@ export function createCursorTaskAdapter(definition) {
             if (nativeMessageId) observed = await readCursorSteerSubmission({ cdp }, row, nativeMessageId, args.message, nativeQueueId);
             await checkBinding();
           } catch {
-            return receipt('unknown', { nativeQueueId, nativeMessageId, reason: 'native_steer_receipt_unconfirmed' });
+            return receipt('unknown', { nativeQueueId, nativeMessageId, lateSend: lateSend(), reason: 'native_steer_receipt_unconfirmed' });
           }
           const generationId = idValue(observed?.requestId) ? observed.requestId : undefined;
           const facts = { nativeQueueId, nativeMessageId, generationId };
@@ -182,7 +190,7 @@ export function createCursorTaskAdapter(definition) {
               || delivery.expectedRunId !== steerTarget.generationId || delivery.messageId !== nativeMessageId
               || !observed?.isSteer || !observed.queueConsumed || promoted.messageRequestId !== observed.requestId
               || (observed.requestId !== '' && generationId !== steerTarget.generationId) || nativeMessageId === steerTarget.turnId)
-            return receipt('unknown', { ...facts, queued: promoted?.stillQueued === true,
+            return receipt('unknown', { ...facts, queued: promoted?.stillQueued === true, lateSend: lateSend(),
               reason: promoted?.reason || 'native_steer_receipt_unconfirmed' });
           return receipt('submitted', { ...facts, generationId: delivery.expectedRunId, nativeTurnId: steerTarget.turnId });
         }
@@ -212,12 +220,26 @@ export function createCursorTaskAdapter(definition) {
           return receipt('unknown', { reason: 'native_read_binding_changed', nativeMessageId: sent.messageId, approvalInitialization });
         }
         // An exact composer receipt is already a user message. If generation
-        // readback is missing, persist that ID for manual task reconciliation.
+        // readback is missing, persist the exact ID for task reconciliation.
         if (tracked && !turn)
           return receipt('unknown', { reason: 'native_submission_receipt_unverifiable', nativeMessageId: sent.messageId, approvalInitialization });
         return receipt('submitted', { nativeMessageId: sent.messageId, nativeTurnId: turn?.turnId,
           generationId: turn?.generationId, approvalInitialization });
       }, context.deps);
+  }
+
+  async function reconcileSteer(binding, args, context) {
+    const { lateSend, nativeMessageId, nativeQueueId, operation_id: nativeRequestId } = args;
+    if (!lateSend) return null;
+    const { address, row, env, native } = await select(binding, args, context, readScope);
+    const source = env.sourceFor(row, native);
+    if (source.cdp.wsUrl !== address || !binding.projectPath && row.workspace) return null;
+    const observed = await readCursorSteerSubmission(source, row, nativeMessageId, args.message, nativeQueueId);
+    await select(binding, args, context, readScope, false, address);
+    if (!observed?.isSteer || !observed.queueConsumed || observed.requestId !== '' && observed.requestId !== lateSend.generationId)
+      return null;
+    const ids = { nativeRequestId, nativeQueueId, nativeMessageId, nativeTurnId: lateSend.turnId, generationId: lateSend.generationId };
+    return useful(binding, context, { outcome: 'submitted', ...ids, proof: evidence('submission', binding, ids) });
   }
 
   async function observe(binding, { task, args }, context) {
@@ -374,7 +396,7 @@ export function createCursorTaskAdapter(definition) {
     send,
     steer: (binding, args, context) => send(binding, { ...args, when: 'now' }, context),
     readProgress: observe,
-    reconcile: (binding, input, context) => input.task ? observe(binding, input, context) : null,
+    reconcile: (binding, input, context) => input.task ? observe(binding, input, context) : reconcileSteer(binding, input.args, context),
     async prepareCancel(binding, { task }, context) {
       const release = leaseWindow(app, binding.windowId, {}, true);
       try {

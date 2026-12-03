@@ -258,6 +258,9 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
       if (!result || result.outcome === 'submitted' && !hasSubmissionEvidence(binding, result, context.taskId || args.operation_id)
           || !sameBinding(binding, result.binding))
         throw new TaskAdapterError('outcome_unknown', 'native_submit_identity_mismatch');
+      if (result.outcome === 'unknown' && result.lateSend && result.nativeQueueId
+          && hasSubmissionEvidence(binding, result, args.operation_id) && result.proof.exactIds.nativeQueueId === result.nativeQueueId)
+        context.auth?.onUnconfirmedSend?.(result);
       return submissionResult(result);
     },
     async readNativeSendAcknowledgement(device, args, auth, deps) {

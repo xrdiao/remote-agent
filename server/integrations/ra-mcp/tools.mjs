@@ -19,6 +19,8 @@ import { checkArgs, definitions, mcpOperationUuid, phoneDefinitions, phoneNames,
 import { phoneCapabilities } from '../../phone/control.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
 import { controlLogEntry, controlLogOutcome, confirmMcpControl } from '../../control-log.mjs';
+import { awaitCdpRead } from '../../cdp.mjs';
+import { checkLateReceipt } from './late-receipts.mjs';
 import * as taskService from './tasks.mjs';
 import { dispatchCapacity } from '../../agent/dispatch-capacity.mjs';
 import { TASK_APPS } from './task-store.mjs';
@@ -91,7 +93,7 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
   try {
     persist(id,row,true);
     const audit = controlLogEntry({ source, client, device: device.id, id, action: name, at: row.at, phoneId: args.phone_id });
-    let done, nativeSend;
+    let done, nativeSend, lateSend;
     const beforeDirectSend = name === 'send_message' && taskAddressCapability(args.app, args.window_id, 'directSubmissionFence') ? proof => {
       if (proof.requestId !== id || proof.threadId !== args.thread_id || !proof.messageId)
         throw Error('native_submit_identity_mismatch');
@@ -104,7 +106,8 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
       persist(id, { ...row, result: nativeSend });
     } : undefined;
     try {
-      const value=await action({ taskId, operationId:id, inputSha256:key, beforeDirectSend });
+      const value=await action({ taskId, operationId:id, inputSha256:key, beforeDirectSend,
+        onUnconfirmedSend: receipt => { lateSend = receipt; } });
       const state = name === 'approve_task' && value?.approval_response?.state === 'UNCONFIRMED' ? 'UNKNOWN' : value?.state || 'SUCCEEDED';
       done={...row,state,result:value,completedAt:Date.now()};
     }catch(e){
@@ -127,8 +130,39 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
     archiveReceipt(done);
     const result = done.result;
     controlLogOutcome(audit, name, done.state, done.error || result?.reason || result?.error);
+    if (lateSend && done.state === 'UNKNOWN' && result?.request_id === id)
+      checkLateSend(device, done, lateSend, args.message);
     return done;
   }finally{locks.delete(id);}
+}
+
+function checkLateSend(device, row, receipt, message) {
+  const { id } = row;
+  const { app, windowId, threadId, projectPath } = receipt.binding;
+  const { lateSend, nativeQueueId, nativeMessageId } = receipt;
+  checkLateReceipt(async () => {
+    if (locks.has(id)) return false;
+    locks.add(id);
+    try {
+      const current = record(id), sent = current?.result;
+      if (current?.state !== 'UNKNOWN' || current.hash !== row.hash || current.device !== device.id
+          || sent?.request_id !== id || sent.app !== app || sent.window_id !== windowId || sent.thread_id !== threadId
+          || sent.native_queue_id !== nativeQueueId || sent.native_message_id !== nativeMessageId) return true;
+      getValidDevice(device.id);
+      const proof = await awaitCdpRead(readNativeSendAcknowledgement(device, {
+        app, window_id: windowId, thread_id: threadId, project_path: projectPath, operation_id: id, message,
+        lateSend, nativeQueueId, nativeMessageId,
+      }, { scope: 'ra:read', allowSession: workspaceAllowsSession, assertDevice: () => getValidDevice(device.id) }));
+      if (!proof?.native_message_id || proof.native_queue_id !== nativeQueueId
+          || nativeMessageId && proof.native_message_id !== nativeMessageId) return false;
+      getValidDevice(device.id);
+      const { reason, ...previousResult } = sent;
+      persist(id, { ...current, state: 'ACKNOWLEDGED', error: undefined, result: { ...previousResult, ...proof },
+        reconciledAt: Date.now(), original_receipt: { state: 'UNKNOWN', reason } });
+      confirmMcpControl(id, current.at, current.source);
+      return true;
+    } finally { locks.delete(id); }
+  });
 }
 function readSession(device, args) {
   return readNativeSession(device, args, { auth: { scope: 'ra:read', allowSession: workspaceAllowsSession },
@@ -485,8 +519,9 @@ async function exec(device,name,args,options) {
         name==='save_file'?args.expected_sha256:undefined)
       : local.writeFile(workspaceRoot(),filePath(args.path),args.content,
       name==='save_file'?args.expected_sha256:undefined,publishFile));
-  if(name==='send_message')return mutate(({ beforeDirectSend })=>
+  if(name==='send_message')return mutate(({ beforeDirectSend, onUnconfirmedSend })=>
     sendNativeMessage(device,args,{ ...controlAuth,
+      onUnconfirmedSend,
       ...(beforeDirectSend && { beforeSubmit: beforeDirectSend }),
       ...(args.app === 'claude' && args.when === 'now' && { authorizeDispatch: () => {
         options?.signal?.throwIfAborted();

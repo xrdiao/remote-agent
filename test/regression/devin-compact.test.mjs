@@ -6,6 +6,7 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import vm from 'node:vm';
 import { pathToFileURL } from 'node:url';
 const load = relative => import(pathToFileURL(path.join(process.env.CANDIDATE, relative)).href);
 
@@ -94,6 +95,21 @@ function nativeSource(row) {
     if (expression.includes('function readDevinObservation(thread, receipt)')) {
       if (stages.replaceDuringRead) stages.socket = 'ws://fixture/devin-replaced';
       return observation(row);
+    }
+    const delivery = expression.match(/\n  return devinQueueDelivery\("([^"]+)", "([^"]+)", true\)/);
+    if (delivery) {
+      assert.equal(delivery[1], row.threadId);
+      assert.equal(delivery[2], row.deliveryQueueId);
+      row.deliveryReads = (row.deliveryReads || 0) + 1;
+      return vm.runInNewContext(expression, {
+        document: { getElementById: () => null, querySelectorAll: () => [] },
+        window: { __remoteAgentDevinNative: { sharedAcpEngine: {
+          peekSession(id) {
+            assert.equal(id, 'devin-' + row.threadId);
+            return { store: { getState: () => row.deliveryState } };
+          },
+        } } },
+      });
     }
     const scopedRead = expression.slice(expression.lastIndexOf('  return (async () => {'));
     if (scopedRead.includes('const turn = await codexFusionTurn(')) {
@@ -348,6 +364,48 @@ run('legacy ACP queue and queue-now remain distinct from shared ACP steer', asyn
   await good('control','queue_action',{ ...address(shared.threadId), action: 'remove', queue_id: shared.queue[0].id });
 });
 
+run('late Devin queue delivery reconciles only the original operation and queue item', async () => {
+  stages.tracked = false;
+  stages.queueInstead = true;
+  const row = session();
+  user(row, 'current turn');
+  const args = { ...address(row.threadId), message: 'deliver this queue item', when: 'now', operation_id: randomUUID() };
+  const before = touches('queue').length;
+  const { value } = await rpc('control', 'send_message', args);
+  const status = () => good('read', 'operation_status', { operation_id: args.operation_id });
+  assert.equal(value.state, 'UNKNOWN');
+  const queueId = row.queue.pop().id;
+  row.deliveryQueueId = queueId;
+  assert.equal(value.result.native_queue_id, queueId);
+  const nativeUser = (id, text, turnId) => ({
+    kind: 'user_message', turnId,
+    content: [{ content: { type: 'text', text },
+      _meta: { 'cognition.ai/clientMessageId': id } }],
+  });
+  const previous = nativeUser('previous-queue', args.message, row.turnId);
+  const messageId = user(row, args.message);
+  row.deliveryState = { messages: [previous], optimisticMessages: [nativeUser(queueId, args.message, row.turnId)] };
+  for (let i = 0; i < 20 && !row.deliveryReads; i++) await delay(50);
+  assert(row.deliveryReads > 0);
+  assert.equal((await status()).state, 'UNKNOWN');
+  row.deliveryState.messages.push(nativeUser(queueId, args.message, row.turnId));
+  row.deliveryState.optimisticMessages = [];
+  let receipt;
+  for (let i = 0; i < 40; i++) {
+    receipt = await status();
+    if (receipt.state === 'ACKNOWLEDGED') break;
+    await delay(50);
+  }
+  assert.equal(receipt.state, 'ACKNOWLEDGED');
+  assert.equal(receipt.result.native_queue_id, queueId);
+  assert.equal(receipt.result.native_message_id, messageId);
+  assert.equal(receipt.result.native_turn_id, row.turnId);
+  assert.equal(receipt.result.queued, false);
+  assert.equal(receipt.original_receipt.state, 'UNKNOWN');
+  assert.equal((await rpc('control', 'send_message', args)).value.state, 'ACKNOWLEDGED');
+  assert.equal(touches('queue').length, before + 1);
+});
+
 function permission(row, options) {
   const key = 'incoming-request', requestId = 0;
   const id = 'devin-permission:' + JSON.stringify([row.threadId, row.provider, key, requestId]);
@@ -504,7 +562,7 @@ run('unknown receipt stays fenced; a replaced renderer cannot settle another win
   assert.equal((await get(exact.task_id)).state,'COMPLETED');
 });
 
-run('late proof with an existing receipt requires manual reconciliation and keeps the original native ID', async () => {
+run('background reconciliation of a late receipt keeps the original native ID', async () => {
   stages.replaceAfterWrite = true;
   const args = { app, project_path: root, prompt: 'original native receipt', client_request_id: 'late-receipt', session_policy: 'new' };
   const { value } = await rpc('control', 'submit_task', args);
@@ -512,10 +570,9 @@ run('late proof with an existing receipt requires manual reconciliation and keep
   const row = rows.get(value.result.thread_id);
   assert.equal(value.result.native_message_id, row.human[0].i);
   terminal(row, 'completed', 'late exact native result');
-  signalNativeTaskChange(app, row.threadId, row.windowId);
-  await delay(15);
-  assert.equal(getStoredTask(device, value.task_id).state, 'UNKNOWN');
-  const recovered = await get(value.task_id);
+  // B3 uses the original receipt after the renderer stabilizes, with no window signal or get_task.
+  for (let i = 0; i < 30 && getStoredTask(device, value.task_id).state === 'UNKNOWN'; i++) await delay(50);
+  const recovered = getStoredTask(device, value.task_id);
   assert.equal(recovered.state, 'COMPLETED');
   assert.equal(recovered.native_message_id, row.human[0].i);
   assert.equal(recovered.native_turn_id, row.turnId);

@@ -3,7 +3,8 @@ import { nativeDefaultApproval } from '../../../agent/new-task-approval.mjs';
 import { fusionProject } from '../../../fusion/state.mjs';
 import { leaseWindow } from '../../../window-use.mjs';
 import { devinActionProfileKey, isDevinAcpReceipt, prepareDevinAcpCancel, prepareDevinLegacyCancel, prepareDevinNativePermission,
-  prepareDevinNativeQuestion, readDevinActionProfile, readDevinActionProfiles, readDevinProgress } from '../../../devin/task-native.mjs';
+  prepareDevinNativeQuestion, readDevinActionProfile, readDevinActionProfiles, readDevinProgress,
+  readDevinQueuedSubmission } from '../../../devin/task-native.mjs';
 import { readNativeContext, assertNativeProject } from '../desktop-task-context.mjs';
 import { protectDesktopTaskAdapter, readDesktopSession } from './legacy.mjs';
 import { desktopSignals } from './legacy-signals.mjs';
@@ -195,7 +196,7 @@ export function createDevinTaskAdapter(definition) {
         && event.sel === view.selectionKey() && !event.pending);
       if (sent?.queued || sent?.queueId) {
         const queue = idValue(sent.queueId) ? { queued: true, nativeQueueId: sent.queueId } : {};
-        if (when === 'now') return receipt('unknown', { ...queue, reason: 'native_immediate_send_unconfirmed_still_queued' });
+        if (when === 'now') return receipt('unknown', { ...queue, lateSend: queue.queued, reason: 'native_immediate_send_unconfirmed_still_queued' });
         if (queue.queued) return receipt('submitted', queue);
       }
       if (!idValue(sent?.messageId)) {
@@ -226,6 +227,17 @@ export function createDevinTaskAdapter(definition) {
       // broker has not published its turn yet. Terminal/control proof is separate.
       return receipt('submitted', { nativeMessageId, nativeTurnId: turn?.nativeTurnId });
     }, context.deps);
+  }
+
+  async function reconcileQueuedSend(binding, args, context) {
+    const { lateSend, nativeQueueId, operation_id: nativeRequestId } = args;
+    if (!lateSend) return null;
+    const selected = await select(binding, args, context, scopeRead);
+    const delivered = await readDevinQueuedSubmission(nativeSource(selected), selected.row, nativeQueueId, args.message);
+    await select(binding, args, context, scopeRead, { address: selected.address });
+    if (!delivered) return null;
+    const ids = { nativeRequestId, nativeQueueId, nativeMessageId: delivered.messageId, nativeTurnId: delivered.turnId };
+    return result(binding, context, { outcome: 'submitted', ...ids, proof: evidence('submission', binding, ids) });
   }
 
   async function observe(binding, { task, args }, context) {
@@ -369,7 +381,7 @@ export function createDevinTaskAdapter(definition) {
     send,
     steer: (binding, args, context) => send(binding, { ...args, when: 'now' }, context),
     readProgress: observe,
-    reconcile: (binding, input, context) => input.task ? observe(binding, input, context) : null,
+    reconcile: (binding, input, context) => input.task ? observe(binding, input, context) : reconcileQueuedSend(binding, input.args, context),
     async prepareCancel(binding, { task }, context) {
       const release = leaseWindow(app, binding.windowId, {}, true);
       try {

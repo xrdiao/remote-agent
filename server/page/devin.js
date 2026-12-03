@@ -767,15 +767,19 @@
   });
   const devinQueueSendEnabled = (props, entry) => !props.controlsDisabled && !entry.sendDisabled
     && !entry.sending && typeof props.onSendNow === 'function';
-  const devinQueueDelivery = (thread, queueId) => {
+  const devinQueueDelivery = (thread, queueId, withMessage = false) => {
     const data = devinSessionData(thread), messages = devinMessages(thread, data);
-    const index = messages.findLastIndex(row => row.kind === 'user_message'
+    const matches = row => row.kind === 'user_message'
       && row.content?.some(block => block._meta?.['cognition.ai/clientMessageId'] === queueId)
-      && !row.content.some(block => block._meta?.['cognition.ai/isOptimistic']));
+      && (!withMessage || !data?.optimisticMessages?.includes(row))
+      && !row.content.some(block => block._meta?.['cognition.ai/isOptimistic']);
+    const index = messages.findLastIndex(matches);
+    if (withMessage && (index < 0 || messages.findIndex(matches) !== index)) return null;
     const cloud = devinCloudQueueState(thread);
     const delivered = cloud?.queuedMessagesDeliveredIds ?? data?.queuedMessagesDeliveredIds ?? data?.cloudQueueSnapshotDeliveredIds;
     return { thread, queueId, queued: devinQueueRows(thread).some(row => String(row.id) === queueId),
       messageId: index < 0 ? null : 'acp' + index, turnId: messages[index]?.turnId ?? null,
+      ...(withMessage && { prompt: devinMessageText(messages[index].content) }),
       delivered: !!delivered?.includes(queueId) };
   };
   const devinQueueTarget = (id, action) => {

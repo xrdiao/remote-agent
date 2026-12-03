@@ -1143,6 +1143,9 @@
           || (tracking && handle.data.status !== 'generating') || !queue.isSteeringAvailable())
         return unconfirmed('native_turn_changed', 'Cursor 当前轮次已无法接收追加消息', { stillQueued: true });
       let pending, previousMessages;
+      const unconfirmedDelivery = delivery => unconfirmed('native_steer_receipt_unconfirmed',
+        'Cursor 尚未确认追加到当前轮，请核对原生消息和队列',
+        { messageId: pending?.messageId, stillQueued: !!findItem(), ...(delivery && { threadId: id, queueId: item.id, delivery }) });
       if (tracking) {
         const rows = queueRows().filter(row => row.dataset.queueItemId === item.id);
         if (rows.length !== 1)
@@ -1181,7 +1184,7 @@
               || expectedRunId !== name.runId || injectionId !== item.id
               || typeof messageId !== 'string' || previousMessages.has(messageId)
               || (pending && pending.messageId !== messageId)
-              || queued.some(value => value.id !== item.id && value.delivery?.messageId === messageId)) break;
+              || queued.some(value => value.id !== item.id && value.delivery?.messageId === messageId)) return unconfirmedDelivery();
           // Cursor may mark delivery as steer before removing the same queue item.
           pending ||= { kind, expectedRunId, injectionId, messageId };
         }
@@ -1200,12 +1203,11 @@
           return { threadId: id, queueId: item.id, generationId: name.runId, messageId: pending.messageId,
             messageRequestId: bubble.requestId, delivery: pending };
         }
-        if (pending && row && !row.delivery) break;
+        if (pending && row && !row.delivery) return unconfirmedDelivery();
         if (!pending && !row) break;
         await new Promise(resolve => setTimeout(resolve, 50));
       }
-      return unconfirmed('native_steer_receipt_unconfirmed', 'Cursor 尚未确认追加到当前轮，请核对原生消息和队列',
-        { messageId: pending?.messageId, stillQueued: !!findItem() });
+      return unconfirmedDelivery(pending);
     }
     if (app === 'codex' && (action === 'question' || action === 'permission') && name?.requestKey) {
       if (!remoteContext || remoteContext.app !== app || remoteContext.threadId !== id) throw new Error('请求不属于这个任务 Binding');

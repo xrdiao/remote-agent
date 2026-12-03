@@ -10,6 +10,7 @@ import { fusionProject, fusionSessionReserved } from '../../fusion/state.mjs';
 import { reconcileDispatchClaims, otherDispatchHolder, registerDispatchActivity } from '../../agent/dispatch-capacity.mjs';
 import { createTaskDispatch, dispatchInProgress, dispatchIsolation, limitedDispatch } from './task-dispatch.mjs';
 import { nativeTaskLedger, readTaskNativeProgress, validateNativeTask } from './native-apps.mjs';
+import { checkLateReceipt } from './late-receipts.mjs';
 import { isDesktopTaskApp, observeNativeTaskChanges, publishTaskEvent, signalNativeTaskChange, wantsTaskEvent } from '../../agent/task-events.mjs';
 import { NEW_TASK_APPROVAL_MODES } from '../../agent/new-task-approval.mjs';
 import { awaitCdpRead, cdpRead } from '../../cdp.mjs';
@@ -311,6 +312,33 @@ export function canReconcileNativeSubmission(row) {
 }
 const desktopSubmitUnconfirmed = row => isDesktopTaskApp(row.app) && !row.submitted && !!row.native_message_id
   && row.dispatch_boundary?.phase === 'submitting';
+
+function awaitingLateSubmission(row) {
+  const boundary = row.dispatch_boundary;
+  return row.state === 'UNKNOWN' && !row.submitted && row.native_request_id === row.task_id
+    && boundary?.phase === 'submitting' && boundary.request_id === row.task_id && boundary.thread_id === row.thread_id
+    && (canReconcileNativeSubmission(row) || desktopSubmitUnconfirmed(row));
+}
+
+function checkLateTaskSubmission(row) {
+  if (!awaitingLateSubmission(row)) return;
+  const { task_id: id, device, dispatch_boundary: boundary } = row;
+  const owner = { id: device };
+  const key = device + ':' + id;
+  checkLateReceipt(() => {
+    if (LOCKS.has(key)) return false;
+    return exclusive(key, async () => {
+      const current = load(owner, id);
+      if (!awaitingLateSubmission(current) || current.dispatch_boundary.at !== boundary.at
+          || current.thread_id !== boundary.thread_id || storedTaskProjectChanged(current)) return true;
+      const result = await refreshTaskRow(current, task => awaitCdpRead(readTaskNativeProgress(owner, task, {
+        terminalOnly: true, reconcileSubmission: canReconcileNativeSubmission(task),
+      })));
+      return result.state !== 'UNKNOWN' || !!current.submitted;
+    });
+  });
+}
+
 function observedDesktopTask(row) {
   return isDesktopTaskApp(row.app) && !!row.window_id && !!row.thread_id && !!row.native_message_id
     && row.native_request_id === row.task_id && !row.native_queued
@@ -737,7 +765,8 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       diagnostic?.step('result', diagnosticError(error), row.thread_id, { state: row.state });
       row.error=limit(error.message,400);
       save(row);
-      if (canCheckDispatchTerminal(row)) scheduleTaskReconciliation(row);
+      if (error.outcomeUnknown !== false && row.state === 'UNKNOWN') checkLateTaskSubmission(row);
+      else if (canCheckDispatchTerminal(row)) scheduleTaskReconciliation(row);
       return publicTask(row);
     }
   });
@@ -953,6 +982,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
           row.native_message_id=expectedMessage;
           if (fencedSubmission && status.nativeTurnId != null) row.native_turn_id=status.nativeTurnId;
           row.submitted=Date.now();
+          row.error='';
         }
       }
       const desktopWaiting = desktop && newPending;
