@@ -40,3 +40,312 @@ C5 私有会话：清除剩余按设备过滤的代码（MCP 概览、会话库�
 
 ## 完成条件
 每项一个提交（引用条目号）；`npm run test:regression` 与 `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell` 通过；因行为有意改变而更新的断言必须在断言旁注释；为 A/B 每项至少新增一个回归用例；不碰正式 3939，不 push。最后在本文件末尾记录每项的提交、改动文件、测试和仍未解决的问题。
+
+
+## 本轮逐项离线修复记录（repair/v566）
+
+正式 3939 和正式源码工作树未操作；未 push。实机均未验证。独立临时副本生成补丁，主工作树串行全量验证、逐项提交。
+
+### A1 — beed083
+
+改动文件：app/js/overview.js, test/regression/overview-status.test.mjs。
+
+回归：152 通过、0 失败、3 TODO；五项静态检查通过。
+
+新增 overview-status.test.mjs 两个用例：dormant/notLoaded 归 idle，真实读取失败保留 unknown。初次夹具 DOM stub 缺失，修复后全量通过。实际网页未验证。
+
+### A2 — 4593e60
+
+改动文件：server/codex/state.mjs, test/regression/codex-directory.test.mjs。
+
+回归：153 通过、0 失败、3 TODO；五项静态检查通过。
+
+A2 已修复。RA 读取 Codex 原生会话历史时，即使没有 writer，也会保存会话标题和最近一条用户消息的时间。
+
+- **源码改动** [server/codex/state.mjs](/home/lihe/atest/ra-repair/server/codex/state.mjs:487) 允许 `remember()` 为已确认在原生会话目录中的会话保存元数据。写入权限、会话 ID 和项目核对沿用原逻辑。
+- **新增回归** `reading a desktop Codex session without a writer persists its title and latest user message time`。用例确认读取只发出原生读请求，标题能从磁盘恢复，时间取自最近一条用户消息。修复前失败，修复后通过。[codex-directory.test.mjs](/home/lihe/atest/ra-repair/test/regression/codex-directory.test.mjs:59)
+- **旧断言** 无修改，因此没有需要说明的断言变更。
+- **验证与剩余事项** 隔离 HOME 定向回归 19 通过、0 失败、2 个既有跳过。语法检查和 `git diff --check` 通过。实机未验证。两条规定命令的全量验证、改动核验和提交留给宿主。本轮未暂存或提交。
+
+### A3 — 6cb1eb7
+
+改动文件：server/apps/devin.mjs, server/page/devin.js, server/page/session-actions.js, test/regression/devin-file-mentions.test.mjs。
+
+回归：158 通过、0 失败、3 TODO；五项静态检查通过。
+
+A3 已修复。Devin `@文件` 恢复 v538 的匹配顺序，优先匹配标签和目录，找不到时按标签回退。同名候选只点击一次，候选消失时保留原文本。插入前会重新核对原生会话。 [devin.mjs](/home/lihe/atest/ra-repair/server/apps/devin.mjs:1125)
+
+文件查询改为逐个检查候选。能确认在会话项目外的文件会被排除，路径信息不足的候选仍可选择。插入时再次检查项目归属。 [候选过滤](/home/lihe/atest/ra-repair/server/apps/devin.mjs:33) · [候选路径](/home/lihe/atest/ra-repair/server/page/devin.js:918) · [原生搜索范围](/home/lihe/atest/ra-repair/server/page/session-actions.js:618)
+
+隔离 HOME 下的 Devin 定向回归 **14 通过、0 失败**。新增 5 项用例，覆盖项目外过滤和未知路径保留、同名回退和重复候选只点击一次、插入时拦截项目外文件并撤销临时输入、候选消失时保留文本，以及切换会话后阻止点击。既有断言未修改，无需补充修改理由。增量静态检查和 `git diff --check` 通过。 [回归用例](/home/lihe/atest/ra-repair/test/regression/devin-file-mentions.test.mjs:82)
+
+实机 Devin 菜单和路径格式仍未验证，本轮只运行了离线夹具。两条全量命令由宿主独立执行，改动未暂存、未提交。
+
+### A4 — 5d3167c
+
+改动文件：server/integrations/ra-mcp/tasks.mjs, server/session/task-ownership.mjs, test/regression/fusion-provider.test.mjs。
+
+回归：159 通过、0 失败、3 TODO；五项静态检查通过。
+
+A4 已完成。Fusion 和 Claude 队列按原生会话键检查任务占用。`UNKNOWN` 记录仍可按原任务 ID 查询，即使带有旧的 `dispatch_isolation: occupied` 标记，也会放行。同一会话有运行中的任务时，仍会拒绝绑定。
+
+- 本地占用检查和对账入口恢复显式 `{ exact: true }`。[task-ownership.mjs](/home/lihe/atest/ra-repair/server/session/task-ownership.mjs:18)
+- MCP 共用占用查询跳过 `UNKNOWN`，沿用现有会话键匹配。[tasks.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/tasks.mjs:407)
+- 新增 `Fusion can bind sessions from historical MCP tasks but rejects an exactly claimed session`。修复前复现 `native_session_claimed`，修复后通过。既有断言保留，新增断言覆盖两类 `UNKNOWN`、已完成任务和运行中任务。[fusion-provider.test.mjs](/home/lihe/atest/ra-repair/test/regression/fusion-provider.test.mjs:325)
+
+隔离 HOME 下，`fusion-provider`、`claude-parity`、`codex-contract` 共通过 25 项，改动文件的语法检查和 `git diff --check` 也通过。
+
+实机仍未验证，本轮范围仅限离线。三处改动留在 `repair/v566` 工作树，待宿主独立运行两条全量命令并提交。
+
+### A5 — 6933178
+
+改动文件：server/codex/state.mjs, test/regression/native-context.test.mjs。
+
+回归：164 通过、0 失败、3 TODO；五项静态检查通过。
+
+A5 已修复，定向离线回归通过。Codex 立即追加在没有 RA writer 时，会先走现有的 `thread/resume`，由 App Server 决定是否授予写入权。续写仍核对会话 ID 和项目。已有预期轮次时继续核对该 ID，否则使用续写返回的活动轮次。轮次变化或已结束时停止发送。 [state.mjs](/home/lihe/atest/ra-repair/server/codex/state.mjs:1143)
+
+新增三项回归，均通过。既有断言未修改。 [native-context.test.mjs](/home/lihe/atest/ra-repair/test/regression/native-context.test.mjs:158)
+
+- `Codex immediate follow-up resumes without a local writer and steers once`
+- `Codex immediate follow-up leaves writer refusal to the App Server`
+- `Codex immediate follow-up does not send after resuming a changed or ended turn`
+
+隔离 HOME 下，`native-context` 通过 8 项、沿用 2 项既有跳过，`codex-contract` 通过 12 项。修改文件的语法检查及 `git diff --check` 均通过。
+
+实机行为仍未验证，本轮按约定仅跑离线回归。两条全量命令留给宿主独立执行。审查文档未改，工作树改动未暂存、未提交。
+
+### B1 — 597e10e
+
+改动文件：server/agent/dispatch-capacity.mjs, test/regression/sixth-replay.test.mjs。
+
+回归：165 通过、0 失败、3 TODO；五项静态检查通过。
+
+B1 已修复。MCP 容量统计中，每个读取失败的来源只预留 1 个席位，并保留错误和数据不完整标记。其余席位仍可派发，满额时继续排队。 [dispatch-capacity.mjs](/home/lihe/atest/ra-repair/server/agent/dispatch-capacity.mjs:38)
+
+新增回归 `MCP dispatch uses remaining seats when an activity source fails`。修复前，有空位的任务错误地进入 `QUEUED`。修复后，任务获得 `ACKNOWLEDGED`，重复请求只发送一次，满额时排队，来源恢复后可沿原任务 ID 启动。旧断言没有改动。 [sixth-replay.test.mjs](/home/lihe/atest/ra-repair/test/regression/sixth-replay.test.mjs:265)
+
+隔离 HOME 定向回归 4 项通过，两份改动文件的语法检查及 `git diff --check` 通过。实机行为未验证。两条全量命令、独立核验和提交由宿主后续执行。
+
+### B2 — 4f5e406
+
+改动文件：server/agent/new-task-approval.mjs, server/codex/state.mjs, server/codex/task-transport.mjs, server/integrations/ra-mcp/legacy-native-apps.mjs, server/integrations/ra-mcp/schemas.mjs, server/integrations/ra-mcp/task-adapters/cursor.mjs, server/integrations/ra-mcp/task-adapters/devin.mjs, server/integrations/ra-mcp/task-adapters/opencode.mjs, server/integrations/ra-mcp/task-state.mjs, server/integrations/ra-mcp/tasks.mjs, test/regression/codex-contract.test.mjs, test/regression/cursor-compact.test.mjs, test/regression/devin-compact.test.mjs, test/regression/opencode-compat.test.mjs。
+
+回归：171 通过、0 失败、3 TODO；五项静态检查通过。
+
+B2 已完成。MCP 新建 Codex、Cursor、Devin、OpenCode 任务时，省略 `approval_mode` 会沿用原生审批设置，并在 `approval_initialization.actual` 回报可确认的模式。无法读回时返回 `null` 和原因。显式请求的模式无法确认时，任务在发送前以 `FAILED` 结束。会话 ID、项目校验和操作去重沿用原有路径。
+
+**改动文件**
+
+- 审批逻辑与 Codex 提交流程：[new-task-approval.mjs](/home/lihe/atest/ra-repair/server/agent/new-task-approval.mjs)、[state.mjs](/home/lihe/atest/ra-repair/server/codex/state.mjs)、[task-transport.mjs](/home/lihe/atest/ra-repair/server/codex/task-transport.mjs)、[legacy-native-apps.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/legacy-native-apps.mjs)
+- MCP 适配器、任务状态与参数说明：[cursor.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/task-adapters/cursor.mjs)、[devin.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/task-adapters/devin.mjs)、[opencode.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/task-adapters/opencode.mjs)、[tasks.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/tasks.mjs)、[task-state.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/task-state.mjs)、[schemas.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/schemas.mjs)
+- 回归夹具：[codex-contract.test.mjs](/home/lihe/atest/ra-repair/test/regression/codex-contract.test.mjs)、[cursor-compact.test.mjs](/home/lihe/atest/ra-repair/test/regression/cursor-compact.test.mjs)、[devin-compact.test.mjs](/home/lihe/atest/ra-repair/test/regression/devin-compact.test.mjs)、[opencode-compat.test.mjs](/home/lihe/atest/ra-repair/test/regression/opencode-compat.test.mjs)
+
+**验证与剩余项**
+
+- 定向离线测试共 58 项通过，0 项失败，保留 Cursor 原有 3 个 Steer TODO。新增 6 个行为回归，覆盖原生默认、显式请求拒绝、Codex 原生确认、沙箱策略保持和重复请求只发送一次。旧断言未修改。
+- 本地依赖链接指向正式工作树，因此使用隔离 HOME 和离线依赖替身。补充运行的 Fusion 夹具 5 项通过，Claude 运行时可用性断言因隔离环境未加载真实 SDK 而失败。
+- `git diff --check` 通过。补丁留在工作树，未暂存或提交，审查文档未改。实机未验证，全量回归、静态检查和独立提交由主控负责。
+
+### B3 — 30728fd
+
+改动文件：server/devin/task-native.mjs, server/integrations/ra-mcp/late-receipts.mjs, server/integrations/ra-mcp/native-apps.mjs, server/integrations/ra-mcp/task-adapters/cursor.mjs, server/integrations/ra-mcp/task-adapters/devin.mjs, server/integrations/ra-mcp/tasks.mjs, server/integrations/ra-mcp/tools.mjs, server/page/devin.js, server/page/session-actions.js, test/regression/cursor-compact.test.mjs, test/regression/cursor-page.test.mjs, test/regression/devin-compact.test.mjs。
+
+回归：175 通过、0 失败、3 TODO；五项静态检查通过。
+
+B3 已实现。新提交进入 `UNKNOWN` 后，后台最多用 30 秒按原任务或操作 ID、项目、会话和已知原生回执读回。证据匹配后更新原台账。超时或证据不足时保留 `UNKNOWN`，后台对账只读，重复调用同一操作也不会重发。
+
+**改动文件**
+
+- 对账窗口与台账更新：[late-receipts.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/late-receipts.mjs)、[tasks.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/tasks.mjs)、[tools.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/tools.mjs)、[native-apps.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/native-apps.mjs)
+- Cursor Steer 和 Devin 队列证据：[Cursor Task Adapter](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/task-adapters/cursor.mjs)、[Devin Task Adapter](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/task-adapters/devin.mjs)、[Devin 原生任务](/home/lihe/atest/ra-repair/server/devin/task-native.mjs)、[session-actions.js](/home/lihe/atest/ra-repair/server/page/session-actions.js)、[devin.js](/home/lihe/atest/ra-repair/server/page/devin.js)
+
+**验证**  
+隔离 HOME 下运行 `cursor-compact`、`devin-compact`、`codex-contract` 和 `opencode-compat`，共 **48 通过、0 失败、3 个既有 TODO**。新增用例验证了错误的 generation 或 queue ID 会保留 `UNKNOWN`，正确证据到达后会结算原操作，原生写入仍只有一次。两处旧断言旁已注明原因：B3 允许任务在没有 `get_task` 或窗口事件的情况下完成对账。 [Cursor 夹具](/home/lihe/atest/ra-repair/test/regression/cursor-compact.test.mjs)、[Devin 夹具](/home/lihe/atest/ra-repair/test/regression/devin-compact.test.mjs)
+
+实机未验。三个既有 TODO 仍模拟旧版 Cursor 直接 Steer 协议。改动均留在指定工作树，未暂存或提交。
+B3 已修复。MCP 对本次发送产生的未确认回执最多后台核对 5 次，窗口上限 30 秒。核对沿用原操作、会话、项目和原生回执 ID，只读原生状态。证据不足时保留 `UNKNOWN`，同一操作只发送一次。
+
+Cursor 提升被原生撤销后，旧关联不会进入后台对账。Devin 的离线夹具复现了一个误判：乐观消息缺少标记时会被当成已送达。现在同时检查消息所在的原生集合，只有已确认的队列消息才能结算。
+
+**文件**
+
+- 对账调度与入口：[late-receipts.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/late-receipts.mjs)、[tasks.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/tasks.mjs)、[tools.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/tools.mjs)、[native-apps.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/native-apps.mjs)
+- 原生证据读取：[Cursor adapter](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/task-adapters/cursor.mjs)、[Devin adapter](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/task-adapters/devin.mjs)、[task-native.mjs](/home/lihe/atest/ra-repair/server/devin/task-native.mjs)、[session-actions.js](/home/lihe/atest/ra-repair/server/page/session-actions.js)、[devin.js](/home/lihe/atest/ra-repair/server/page/devin.js)
+- 回归夹具：[cursor-compact](/home/lihe/atest/ra-repair/test/regression/cursor-compact.test.mjs)、[cursor-page](/home/lihe/atest/ra-repair/test/regression/cursor-page.test.mjs)、[devin-compact](/home/lihe/atest/ra-repair/test/regression/devin-compact.test.mjs)
+
+**验证**
+
+- `npm run test:regression -- cursor`：25 通过，0 失败，3 项既有 TODO。
+- `npm run test:regression -- devin`：16 通过，0 失败。`git diff --check` 通过。
+- 旧断言旁已注明行为变化：Cursor 页面仍须返回未确认，并精确断言新增的原生关联字段。Cursor 和 Devin 的任务夹具由手动读回改为观察后台结算，保留原消息 ID 和不重发的校验。
+
+实机未执行，B3 与 C1/C2/C3 均未实机验证。全量回归、静态检查和独立提交由主控负责。本轮未暂存或提交，新增的 `late-receipts.mjs` 仍未跟踪。
+
+### B4 — 4c4c1af
+
+改动文件：server/agents/definitions.mjs, server/integrations/ra-mcp/legacy-native-apps.mjs, server/integrations/ra-mcp/schemas.mjs, server/integrations/ra-mcp/task-adapters/devin.mjs, server/integrations/ra-mcp/task-dispatch.mjs, server/integrations/ra-mcp/task-state.mjs, server/integrations/ra-mcp/tasks.mjs, server/integrations/ra-mcp/tools.mjs, test/regression/cursor-compact.test.mjs, test/regression/devin-compact.test.mjs。
+
+回归：177 通过、0 失败、3 TODO；五项静态检查通过。
+
+B4 已完成。Cursor 和 Devin 的 MCP 跟踪任务可用 `when=queue` 等待目标会话空闲。RA 保留原 task ID、operation ID 和会话绑定，空闲后通过现有 Task Adapter 提交。等待期间不占开发席位，重复请求沿原 ID 返回，原生提交结果不明时保留 `UNKNOWN`。`when=now` 维持原语义。
+
+- 调度和任务状态：[task-dispatch.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/task-dispatch.mjs)、[task-state.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/task-state.mjs)、[tasks.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/tasks.mjs)、[tools.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/tools.mjs)
+- 能力声明和 MCP 契约：[definitions.mjs](/home/lihe/atest/ra-repair/server/agents/definitions.mjs)、[schemas.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/schemas.mjs)、[legacy-native-apps.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/legacy-native-apps.mjs)、[devin.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/task-adapters/devin.mjs)
+
+隔离 HOME 下的定向离线验证通过。[Cursor 夹具](/home/lihe/atest/ra-repair/test/regression/cursor-compact.test.mjs) 14 通过，保留 3 个既有 Steer TODO，新增用例验证忙时等待、原会话回执和一次发送。[Devin 夹具](/home/lihe/atest/ra-repair/test/regression/devin-compact.test.mjs) 12 通过，新增用例验证 `create_task` 后经 `start_task` 排队、取消待发任务及原会话回执。旧断言均未修改。测试使用已有离线加载器隔离外部依赖。
+
+`git diff --check` 通过。补丁留在指定工作树，未暂存或提交。全量回归和静态检查由主控执行。本轮按范围仅做离线验证，B4 与 C1–C5 均无实机结论。
+
+### B5 — a8b8489
+
+改动文件：server/codex/task-transport.mjs, server/integrations/ra-mcp/desktop-task-context.mjs, server/integrations/ra-mcp/legacy-native-apps.mjs, server/integrations/ra-mcp/task-adapters/cursor.mjs, server/integrations/ra-mcp/task-adapters/devin.mjs, test/regression/cursor-compact.test.mjs, test/regression/devin-compact.test.mjs, test/regression/read-and-errors.test.mjs。
+
+回归：180 通过、0 失败、3 TODO；五项静态检查通过。
+
+B5 已完成。MCP 的设置、队列、进度和回执读取遇到原生窗口连接切换时，会重新定位原窗口、会话和项目，丢弃旧连接的结果，最多重试一次。写入仍走原流程。
+
+- **实现文件**：[desktop-task-context.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/desktop-task-context.mjs:15)、[legacy-native-apps.mjs](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/legacy-native-apps.mjs:772)、[Cursor 适配器](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/task-adapters/cursor.mjs:235)、[Devin 适配器](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/task-adapters/devin.mjs:236)、[Codex 传输](/home/lihe/atest/ra-repair/server/codex/task-transport.mjs:247)。
+- **离线验证**：隔离 HOME 跑了 `cursor-compact`、`devin-compact`、`codex-contract` 和 `read-and-errors`，共 47 通过、0 失败、3 个原有 Cursor Steer TODO。新增用例覆盖旧读数丢弃、项目变化时拒绝、连续切换时只重试一次，以及写入不重试。`git diff --check` 通过。
+- **断言调整**：Cursor 和 Devin 的旧用例要求下一次查询才能确认原生结果。B5 允许本次查询用新连接确认同一回合，因此更新了断言并在旁边注明原因。Codex 新用例验证返回的是新连接读到的回复。[Cursor 夹具](/home/lihe/atest/ra-repair/test/regression/cursor-compact.test.mjs:797)、[Devin 夹具](/home/lihe/atest/ra-repair/test/regression/devin-compact.test.mjs:541)、[Codex 夹具](/home/lihe/atest/ra-repair/test/regression/read-and-errors.test.mjs:111)。
+
+按本轮范围，实机未验证。全量回归、静态检查和独立提交留给主控。审查文档和 Git 暂存区没有改动，HEAD 仍为 `4c4c1af`。
+
+### B6 — dc6177a
+
+改动文件：server/claude/state.mjs, test/regression/claude-native.test.mjs。
+
+回归：191 通过、0 失败、0 TODO；五项静态检查通过。
+
+B6 已在指定副本修复，补丁待主控提交。
+
+- [server/claude/state.mjs](/tmp/ra-v566-parallel.7Ng9830R/claude-lane/server/claude/state.mjs:513) 移除了 `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` 对续发的直接拦截。`agents --json` 归属不明时回查旧版 PID 登记。确认同一会话有其他活跃 writer 时仍拒绝，并保留会话与项目校验、并发修订检查和原操作 ID 去重。
+- [test/regression/claude-native.test.mjs](/tmp/ra-v566-parallel.7Ng9830R/claude-lane/test/regression/claude-native.test.mjs:141) 新增 CLI 失败后回查 PID、解除占用后只提交一次的行为回归。旧断言旁已注明调整原因。仅匹配项目、PID 记录损坏或登记目录缺失，都不足以证明目标会话正在被写入。
+
+隔离 HOME 下，`claude-native`、`claude-facade`、`claude-concurrency` 共 **32 过、0 失败、1 项原有跳过**，`git diff --check` 通过。实机未验证，本轮限离线。全量回归、静态检查和提交由主控负责。
+
+### B7 — 5e16422
+
+改动文件：server/apps/opencode.mjs, server/codex/state.mjs, server/codex/task-native.mjs, server/integrations/ra-mcp/errors.mjs, server/integrations/ra-mcp/task-adapters/opencode.mjs, test/regression/codex-contract.test.mjs, test/regression/opencode-compat.test.mjs。
+
+回归：188 通过、0 失败、0 TODO；五项静态检查通过。
+
+B7 已在临时副本修复，补丁留在工作区，HEAD 仍为 `7ee9d72`。
+
+- **OpenCode** 跟踪任务可以向原会话提交一次 `/compact`。原生接口返回接受回执后，由于缺少可关联的消息 ID，任务保留 `UNKNOWN`，并报告 `native_compaction_completion_unconfirmed`。同一操作重放不会再次发送。[网页入口](/tmp/ra-v566-parallel.7Ng9830R/codex-lane/server/apps/opencode.mjs:231)、[任务适配器](/tmp/ra-v566-parallel.7Ng9830R/codex-lane/server/integrations/ra-mcp/task-adapters/opencode.mjs:141)、[MCP 错误码](/tmp/ra-v566-parallel.7Ng9830R/codex-lane/server/integrations/ra-mcp/errors.mjs:47)
+- **Codex MCP** 冷恢复可以在会话尚未加载时尝试 `thread/resume`。恢复前后都核对原会话、项目及回合或队列记录。原生回执返回替换回合时，RA 释放写入权。[Codex 状态](/tmp/ra-v566-parallel.7Ng9830R/codex-lane/server/codex/state.mjs:590)、[任务恢复](/tmp/ra-v566-parallel.7Ng9830R/codex-lane/server/codex/task-native.mjs:429)
+
+隔离 HOME 离线验证 **23 项通过**。两条新增回归均先复现失败，修复后通过，覆盖压缩重复提交、无关压缩记录、未加载会话恢复及替换回合拒绝。旧断言无需调整，`git diff --check` 通过。[OpenCode 夹具](/tmp/ra-v566-parallel.7Ng9830R/codex-lane/test/regression/opencode-compat.test.mjs:279)、[Codex 夹具](/tmp/ra-v566-parallel.7Ng9830R/codex-lane/test/regression/codex-contract.test.mjs:543)
+
+本轮仅执行 B7 定向离线验证。B7 与 C1–C5 实机均未验证，全量回归和静态检查留给主控。
+B7 已合流到指定工作树。HEAD 仍为 `c2616fc`，Git index 无暂存变更。
+
+- OpenCode 跟踪任务现在可向原会话提交一次 `/compact`。原生接口只返回布尔值，缺少可关联的结果 ID，任务因此保留 `UNKNOWN` 并报告 `native_compaction_completion_unconfirmed`。涉及 [网页发送入口](/home/lihe/atest/ra-repair/server/apps/opencode.mjs:231)、[OpenCode Task Adapter](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/task-adapters/opencode.mjs:143) 和 [MCP 错误码](/home/lihe/atest/ra-repair/server/integrations/ra-mcp/errors.mjs:47)。
+- Codex MCP 可尝试恢复未加载的会话。恢复前后均须核验原轮次或队列项，保留会话 ID 和项目校验，恢复过程不会重发提示词。涉及 [Codex 状态管理](/home/lihe/atest/ra-repair/server/codex/state.mjs:590) 和 [原生任务读回](/home/lihe/atest/ra-repair/server/codex/task-native.mjs:428)。
+
+隔离 HOME 下，[Codex 回归](/home/lihe/atest/ra-repair/test/regression/codex-contract.test.mjs:630) 16 项通过，[OpenCode 回归](/home/lihe/atest/ra-repair/test/regression/opencode-compat.test.mjs:292) 11 项通过。两条新增用例均在修复前复现失败，修复后分别验证了原轮次恢复与错轮次拒绝、压缩去重与无关结果隔离。旧断言无修改，`git diff --check` 通过。
+
+本轮仅执行 B7 离线验证。B7 和 C1–C5 的实机验收均未执行，全量回归、静态检查及独立提交留给主控。
+
+### C1 — c2616fc
+
+改动文件：server/windows.mjs, test/regression/codex-webview.test.mjs。
+
+回归：186 通过、0 失败、0 TODO；五项静态检查通过。
+
+实机：未验证。
+
+C1 的离线补丁已完成，仅修改指定临时副本。**当前版 VS Code Codex 扩展的实机问题仍未验证。**
+
+- [server/windows.mjs](/tmp/ra-v566-parallel.7Ng9830R/codex-lane/server/windows.mjs:236) 保留 `/json/list` 发现路径。若列表缺少侧栏目标，通过 `Target.getTargets` 按所选工作台的 iframe ID 查找，并在绑定前读回目标 URL 确认身份。
+- [codex-webview.test.mjs](/tmp/ra-v566-parallel.7Ng9830R/codex-lane/test/regression/codex-webview.test.mjs:65) 新增 3 个离线用例，覆盖列表漏报、多窗口匹配、绑定前目标变化，以及原有发现路径。隔离 HOME 中，原 HEAD 为 1 通过、2 失败，补丁后 3 个全部通过。未修改旧断言。
+
+`node --check` 和 `git diff --check` 通过。当前扩展是否暴露可连接的侧栏目标，以及窗口内发送、追加和控制，均需实机确认。全量回归、正式静态检查和提交由主控执行。
+
+### C2 — e5ddb37
+
+改动文件：server/codex/task-transport.mjs, test/regression/codex-contract.test.mjs。
+
+回归：189 通过、0 失败、0 TODO；五项静态检查通过。
+
+实机：未验证。
+
+C2 已修复。Codex App Server 断线后，自动对账可按原项目、会话和轮次重新订阅在途任务。恢复时延后 Goal 续跑，原消息只提交一次，`UNKNOWN` 仍沿原 ID 人工对账。
+
+- [server/codex/task-transport.mjs](/tmp/ra-v566-parallel.7Ng9830R/codex-lane/server/codex/task-transport.mjs:224) 启用自动对账中的在途订阅恢复，复用已有的原生身份校验。
+- [test/regression/codex-contract.test.mjs](/tmp/ra-v566-parallel.7Ng9830R/codex-lane/test/regression/codex-contract.test.mjs:582) 新增离线回归，模拟断线后自动订阅原轮次，并通过完成事件结算原任务。旧断言未改。
+
+隔离 HOME 下运行 `bash test/regression/run.sh codex-contract`。新增用例修复前失败，修复后 14 项全部通过。`git diff --check` 通过。
+
+C2 **实机未验证**，真实 App Server 断线重连仍待验收。补丁留在指定副本，供主控执行全量回归、静态检查和独立提交。
+C2 已合入工作树。Codex App Server 断线后，自动对账会重新订阅原在途回合，并沿用会话、项目和原生回合校验。
+
+- [server/codex/task-transport.mjs](/home/lihe/atest/ra-repair/server/codex/task-transport.mjs:226) 恢复断线对账时的原生订阅。
+- [test/regression/codex-contract.test.mjs](/home/lihe/atest/ra-repair/test/regression/codex-contract.test.mjs:682) 新增离线回归，验证自动重连只恢复一次、保留原会话及消息和回合 ID、收到完成事件后结算，且不重发。未修改既有断言。
+
+新增用例在修复前复现了断线后未发出 `thread/resume` 的问题。修复后，隔离 HOME 下的 Codex 契约测试 **17 项通过**，`git diff --check` 通过。C2 **实机未验证**，本轮按要求仅运行离线夹具。Git index 未改动，全量回归、静态检查和独立提交由主控执行。
+
+### C3 — 1780168
+
+改动文件：test/regression/cursor-compact.test.mjs。
+
+回归：183 通过、0 失败、0 TODO；五项静态检查通过。
+
+实机：未验证。
+
+C3 离线回归已完成。唯一修改是 [cursor-compact.test.mjs](/home/lihe/atest/ra-repair/test/regression/cursor-compact.test.mjs:431)，原有 3 个 TODO 已改为可执行测试。
+
+断言已按 Cursor 的提升协议更新。公开 `when: 'now'` 会先入队，再提升本次请求对应的队列项。测试核对原生队列、消息和原回合 ID，确认同文本的旧队列项保留。后继 generation 或缺少 Steer 标记时仍返回 `UNKNOWN`，重复请求与迟到回执对账均不会重复发送或提升。改动原因已注在对应断言旁。
+
+隔离 HOME 下运行 `npm run test:regression -- cursor`，31 项通过，0 失败，0 TODO。`git diff --check` 通过。
+
+C3 **实机未验证**，按本轮范围仅运行离线夹具。补丁留在工作树，待主控执行全量回归、静态检查和独立提交。
+
+### C4 — 3f2e382
+
+改动文件：server/apps/claude.mjs, server/claude/chat.mjs, server/claude/state.mjs, test/regression/claude-fast-receipt.test.mjs。
+
+回归：195 通过、0 失败、0 TODO；五项静态检查通过。
+
+实机：未验证。
+
+C4 的 **Fast 原生回执已接入，Goal 暂停／恢复仍受原生接口限制**。
+
+- Fast 菜单现在会刷新下一轮偏好。聊天只根据匹配原会话和消息 ID 的 Claude 原生结果，显示已开启、未开启、冷却中或待确认。改动见 [Claude 菜单](/tmp/ra-v566-parallel.7Ng9830R/claude-lane/server/apps/claude.mjs)、[轮次状态](/tmp/ra-v566-parallel.7Ng9830R/claude-lane/server/claude/state.mjs) 和 [聊天投影](/tmp/ra-v566-parallel.7Ng9830R/claude-lane/server/claude/chat.mjs)。
+- 隔离 HOME 下，[新增夹具](/tmp/ra-v566-parallel.7Ng9830R/claude-lane/test/regression/claude-fast-receipt.test.mjs) 4 项通过，覆盖上述四种状态、错绑回执和重复提交。`git diff --check` 与变更文件语法检查通过。没有修改旧断言。实机未执行，全量回归由主控负责。
+- Claude Code 2.1.334 的无交互 `/goal` 入口只提供读取、设置和清除，当前 SDK 没有可核对回执的暂停／恢复接口，这两项仍未实现。
+
+首次查看 SDK 时，副本的 `node_modules` 软链接指向了原工作树中的依赖。后续验证绕开了该链接，所有修改均留在临时副本，未暂存或提交。
+
+### C5 — 441f60a
+
+改动文件：server/apps/claude.mjs, server/apps/codex.mjs, server/claude/chat.mjs, server/claude/overview.mjs, server/claude/queue.mjs, server/claude/session-settings.mjs, server/claude/state.mjs, server/codex/state.mjs, server/integrations/ra-mcp/legacy-native-apps.mjs, server/overview-actions.mjs, server/overview.mjs, server/ra-core/origin.mjs, server/session/navigation.mjs, test/regression/claude-facade.test.mjs, test/regression/claude-nuc-offline.test.mjs, test/regression/claude-parity.test.mjs, test/regression/native-context.test.mjs。
+
+回归：196 通过、0 失败、0 TODO；五项静态检查通过。
+
+实机：未验证。
+
+C5 补丁已完成。Codex 概览、会话列表和 MCP 精确读取共用配对设备可见的会话。Claude 普通会话的审批、队列与原生追加按会话 ID 和项目共享。手机控制工具继续要求参与设备授权，MCP 任务归属和操作去重仍按原绑定校验。
+
+**实际改动**
+
+- Codex 与入口：`server/apps/codex.mjs`、`server/codex/state.mjs`、`server/overview.mjs`、`server/overview-actions.mjs`、`server/integrations/ra-mcp/legacy-native-apps.mjs`、`server/ra-core/origin.mjs`、`server/session/navigation.mjs`
+- Claude：`server/apps/claude.mjs`、`server/claude/{state,chat,overview,queue,session-settings}.mjs`
+- 夹具：`test/regression/{native-context,claude-nuc-offline,claude-parity}.test.mjs`。旧断言从按设备拒绝改为同会话跨设备可用，旁注了原因，并核对跨项目、重复审批和重复提交仍被拒绝。
+
+**验证**
+
+隔离 HOME 下定向运行 7 个离线夹具，61 项通过，2 项原有跳过。`git diff --check` 通过。另有 1 项 Claude fork 夹具因补丁副本缺少独立安装的 SDK，报 `claude_sdk_load_failed`。该断言保留。
+
+实机未验证。审查文档未修改，暂存区为空，HEAD 仍为 `bb651bdc`。全量回归、静态验收和提交由主控负责。
+C5 合流修正完成。原先失败的 3 个 Claude MCP 用例现已通过。隔离 HOME 下定向验证共 **45 通过、0 失败、1 项既有跳过**，`git diff --check` 通过。
+
+本轮修改了 3 个文件：
+
+- [claude-facade.test.mjs](/home/lihe/atest/ra-repair/test/regression/claude-facade.test.mjs:531) 将旧的跨设备拒绝断言改为验证第二台配对设备可以向同一 Claude 会话追加消息，覆盖同轮、下一轮和取消。继续验证错项目拒绝、按原操作 ID 去重，以及回执仅归提交设备。
+- [codex.mjs](/home/lihe/atest/ra-repair/server/apps/codex.mjs:449) 在回复活动手机控制会话的原生提问前检查设备权限，因为该回复可以继续当前轮次。
+- [native-context.test.mjs](/home/lihe/atest/ra-repair/test/regression/native-context.test.mjs:63) 验证配对设备共享收藏和精确历史读取，以及只有手机控制参与设备能回复原生提问，重复回复只产生一次原生回执。
+
+定向运行了 `claude-facade`、`claude-nuc-offline`、`claude-parity`、`native-context` 和 `codex-directory`。改动留在指定工作树，完整回归、项目静态检查和独立提交由主控执行。本轮 C1–C5 均未做实机验收。
+
+最终回归：196 通过、0 失败、0 TODO；静态检查退出码 0。
