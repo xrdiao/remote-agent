@@ -27,12 +27,6 @@ export async function putFile(name, buf, sha, repo = PUBLISH_REPO, branch = PAGE
   await run('gh', ['api', '-X', 'PUT', `repos/${repo}/contents/${name}`, '--input', '-'], JSON.stringify(body), options);
 }
 
-export async function remoteShas(repo = PUBLISH_REPO, branch = PAGES_BRANCH) {
-  const spec = [`repos/${repo}/git/trees/${branch || 'HEAD'}?recursive=1`, '--jq', '.tree[] | select(.type=="blob") | [.path, .sha] | @tsv'];
-  const out = await run('gh', ['api', ...spec]).catch(() => '');
-  return new Map(out.split('\n').filter(Boolean).map(l => l.split('\t')));
-}
-
 export function appFiles(dir = APP_DIR, prefix = '') {
   const out = [];
   for (const name of fs.readdirSync(dir)) {

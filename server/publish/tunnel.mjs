@@ -65,14 +65,6 @@ async function tunnelReady(url) {
   } catch { return false; }
 }
 
-// Restarting the relay keeps the existing origin while cloudflared reconnects.
-export async function publishedTunnel() {
-  const pid = findTunnelPid(), owned = pid === savedPid();
-  const url = owned ? loggedUrl() : savedUrl();
-  if (!quickUrl(url) || !pid) return '';
-  return await tunnelReady(url) ? url : '';
-}
-
 export function rememberTunnel(url, pid = findTunnelPid()) {
   saveState({ relayUrl: url });
   if (pid) fs.writeFileSync(pidPath, `${pid}\n`, { mode: 0o600 });
