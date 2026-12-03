@@ -223,7 +223,8 @@ export async function readTaskNativeProgress(device, row, { reconcileSubmission 
     expected_codex_submit:row.codex_submit,
     reconcile_codex_send:reconcileSubmission,terminal_only:terminalOnly,
     expected_legacy_boundary:legacy,
-    recover_writer:!legacy && !terminalOnly && ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state),
+    // Terminal-only reconciliation can also reattach the original in-flight turn.
+    recover_writer:!legacy && ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state),
     check_dispatch_occupancy:canInspectInterruptedRouting(row),
     expected_native_request_id:row.native_request_id,
     expected_command_approval:row.approval_response?.state==='UNCONFIRMED'

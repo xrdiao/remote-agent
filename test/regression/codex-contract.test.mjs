@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID, generateKeyPairSync } from 'node:crypto';
 import { registerHooks } from 'node:module';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
 const home=os.homedir();
@@ -128,6 +128,7 @@ const { CodexClient }=await import('../../server/codex/client.mjs');
 const { readCodexBackendTaskProgress, prepareCodexBackendInteraction, cancelExactCodexBackendTurn,
   prepareCodexNativeInteraction,readCodexNativeRequest }=await import('../../server/codex/task-native.mjs');
 const { getStoredTask, pendingOutboundEvents }=await import('../../server/integrations/ra-mcp/tasks.mjs');
+const { connectNativeTaskSignals }=await import('../../server/agent/native-task-signals.mjs');
 const { signalNativeTaskChange }=await import('../../server/agent/task-events.mjs');
 const { addDevice }=await import('../../lib/auth.mjs');
 const { getAgent, getTaskAdapter, getFusionProvider }=await import('../../server/agents/registry.mjs');
@@ -673,6 +674,66 @@ run('cold task read resumes an unloaded Codex thread only for the original turn'
     assert.equal(commands.length, before);
   } finally {
     client.request = request;
+    backend.readNativeThread = readNativeThread;
+  }
+});
+
+run('app-server disconnect automatically reattaches the original Codex turn and observes its completion', async () => {
+  const thread_id = add();
+  const { result } = await good('control', 'submit_task', { app, window_id, thread_id, project_path: project,
+    client_request_id: 'disconnect-recovery', prompt: 'keep tracking this turn' });
+  assert.equal(result.state, 'ACKNOWLEDGED');
+  assert.equal(result.thread_id, thread_id);
+  const { task_id, native_message_id, native_turn_id } = result;
+  assert.equal((await get(task_id)).state, 'RUNNING');
+  await nextTurn();
+
+  const native = structuredClone(backend.threads.get(thread_id));
+  native.status = { type: 'active' };
+  const resumes = [], before = commands.length, generation = client.generation;
+  const { connect, request } = client;
+  const readNativeThread = backend.readNativeThread;
+  const stopSignals = connectNativeTaskSignals(backend, { subscribe: () => () => {} });
+  client.connect = async () => {
+    if (client.ready) return;
+    client.generation++;
+    client.ready = true;
+  };
+  backend.readNativeThread = async id => {
+    assert.equal(id, thread_id);
+    return structuredClone(native);
+  };
+  client.request = async (method, params) => {
+    assert.equal(method, 'thread/resume');
+    assert.equal(client.generation, generation + 1);
+    resumes.push(params);
+    return { thread: structuredClone(native) };
+  };
+  try {
+    client.ready = false;
+    client.emit('disconnected', Error('fixture app-server disconnect'));
+    assert(!backend.hasWriter(thread_id));
+    await nextTurn();
+    assert.deepEqual(resumes, [{ threadId: thread_id, deferGoalContinuation: true }]);
+    assert(backend.hasWriter(thread_id));
+    assert.equal(last(thread_id).id, native_turn_id);
+
+    const completed = structuredClone(native.turns.at(-1));
+    completed.status = 'completed';
+    completed.items.push({ id: 'after-reconnect', type: 'agentMessage', text: 'finished after reconnect' });
+    client.receive({ method: 'turn/completed', params: { threadId: thread_id, turn: completed } });
+    await nextTurn();
+    const settled = getStoredTask(device, task_id);
+    assert.equal(settled.state, 'COMPLETED');
+    assert.equal(settled.thread_id, thread_id);
+    assert.equal(settled.native_message_id, native_message_id);
+    assert.equal(settled.native_turn_id, native_turn_id);
+    assert.equal(settled.output, 'finished after reconnect');
+    assert.equal(resumes.length, 1);
+    assert.equal(commands.length, before);
+  } finally {
+    stopSignals();
+    Object.assign(client, { connect, request });
     backend.readNativeThread = readNativeThread;
   }
 });
