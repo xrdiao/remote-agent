@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "branches": [
+    {
+      "file": "server/chat-images.mjs",
+      "code": "item.k === 'tool' && item.src === 'cursor' && source === cursorGeneratedImage",
+      "reason": "Cursor 工具结果的生成图片有专属来源证明。交付层在开放本地图片读取前必须核对原生来源，不能信任任意条目的同名字段。"
+    },
+    {
+      "file": "server/fusion/control.mjs",
+      "code": "if (execution.app !== 'opencode' || typeof execution.model !== 'string' || !/^[a-zA-Z0-9_.\\/-]{3,180}$/.test(execution.model)",
+      "reason": "现行签名 peer 原生任务协议只支持 OpenCode Worker。派工边界核对协议身份和服务端模型格式。"
+    },
+    {
+      "file": "server/fusion/remote-peer.mjs",
+      "code": "if (catalog.computer !== target || catalog.root !== root || catalog.app !== 'opencode' || !catalog.ready)",
+      "reason": "验证签名 peer 的 OpenCode 模型目录时，软件 ID 与电脑、项目路径和就绪状态共同构成协议身份。"
+    },
+    {
+      "file": "server/http/api.mjs",
+      "code": "if (!w || w.app !== 'devin') throw new Error('找不到这个窗口，或它不支持通知里的操作');",
+      "reason": "已发布的通知操作入口针对 Devin 原生窗口。操作前核对软件和当前会话，以拒绝过期或跨软件的通知。"
+    },
+    {
+      "file": "server/overview-actions.mjs",
+      "code": "if (request.computer !== computerId() || request.win !== 'codex') throw new Error('Codex 会话核对目标不一致');",
+      "reason": "已发布的 Codex 概览核对入口需要校验本机及 Codex 入口身份。对应的原生读取由驱动执行。"
+    }
+  ]
+}

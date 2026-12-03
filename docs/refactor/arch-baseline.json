@@ -33,21 +33,21 @@
     }
   },
   "outsideDriverBranches": {
-    "total": 452,
+    "total": 5,
     "byApp": {
-      "codex": 186,
-      "claude": 10,
-      "opencode": 42,
-      "cursor": 108,
-      "devin": 106
+      "codex": 1,
+      "claude": 0,
+      "opencode": 2,
+      "cursor": 1,
+      "devin": 1
     }
   },
   "directNativeImports": {
-    "total": 61,
+    "total": 42,
     "byEntry": {
-      "pwa": 51,
-      "mcp": 3,
-      "fusion": 6,
+      "pwa": 35,
+      "mcp": 2,
+      "fusion": 4,
       "peer": 1
     }
   }

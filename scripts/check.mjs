@@ -291,13 +291,14 @@ async function checkGlobals() {
 }
 
 async function checkArch() {
-  const { collectArchMetrics, archRegressions } = await import('./arch-metrics.mjs');
+  const { collectArchMetrics, archRegressions, archBranchExceptions } = await import('./arch-metrics.mjs');
   const baseline = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/refactor/arch-baseline.json'), 'utf8'));
+  const whitelist = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/refactor/arch-whitelist.json'), 'utf8'));
   const current = collectArchMetrics(ROOT);
-  const regressions = archRegressions(current, baseline);
+  const regressions = [...archRegressions(current, baseline), ...archBranchExceptions(current, whitelist)];
   for (const message of regressions) fail('arch: ' + message);
   if (!regressions.length) console.log(
-    `ok   arch: ${current.outsideDriverBranches.total} branches, ${current.directNativeImports.total} direct native imports, 20 action counts within baseline`);
+    `ok   arch: ${current.outsideDriverBranches.total} reviewed branches, ${current.directNativeImports.total} direct native imports, 20 action counts within baseline`);
 }
 
 const checks = new Map([

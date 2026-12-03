@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { archRegressions, collectArchMetrics } from '../../scripts/arch-metrics.mjs';
+import { archBranchExceptions, archRegressions, collectArchMetrics } from '../../scripts/arch-metrics.mjs';
 
 function workspace(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-arch-'));
@@ -104,4 +104,39 @@ test('Cursor and Devin gates count once and retain duplicate native effects in t
     'implementations.cursor.send increased from 1 to 2',
     'implementations.devin.settings increased from 1 to 2',
   ]);
+});
+
+test('arch allows only the reviewed software branch despite line number changes', t => {
+  const { root, write } = workspace(t);
+  const file = 'server/http/example.mjs';
+  const code = "if (request.app !== 'codex') return reject();";
+  const whitelist = { version: 1, branches: [{ file, code, reason: 'Fixed protocol identity' }] };
+  write(file, code);
+  const baseline = collectArchMetrics(root);
+  write(file, '// The check survives moving the line inside the same module.\n' + code);
+  assert.deepEqual(archBranchExceptions(collectArchMetrics(root), whitelist), []);
+
+  const replacement = "if (request.owner !== 'codex') return reject();";
+  write(file, replacement);
+  const current = collectArchMetrics(root);
+  assert.deepEqual(archRegressions(current, baseline), []);
+  assert.deepEqual(archBranchExceptions(current, whitelist), [
+    'unlisted software branch at ' + file + ':1 ' + replacement,
+    'stale branch exception in ' + file + ' ' + code,
+  ]);
+});
+
+test('one exception cannot authorize a second branch or a reason-free entry', t => {
+  const { root, write } = workspace(t);
+  const file = 'server/http/example.mjs';
+  const code = "if (request.app !== 'codex') return reject();";
+  const row = { file, code, reason: 'Fixed protocol identity' };
+  const whitelist = { version: 1, branches: [row] };
+  write(file, code + '\n' + code);
+  const current = collectArchMetrics(root);
+  assert.deepEqual(archBranchExceptions(current, whitelist), [
+    'branch exception matches more than one site at ' + file + ':2 ' + code,
+  ]);
+  assert.throws(() => archBranchExceptions(current, { ...whitelist, branches: [row, row] }), /Duplicate/);
+  assert.throws(() => archBranchExceptions(current, { ...whitelist, branches: [{ ...row, reason: '' }] }), /Invalid/);
 });

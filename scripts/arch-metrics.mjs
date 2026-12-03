@@ -207,7 +207,7 @@ const counts = keys => Object.fromEntries(keys.map(key => [key, 0]));
 export function collectArchMetrics(root = rootDir) {
   const implementations = cells();
   const transportSites = cells(), gateSites = cells();
-  const outsideDriverBranches = { total: 0, byApp: counts(apps), byFile: {} };
+  const outsideDriverBranches = { total: 0, byApp: counts(apps), byFile: {}, sites: [] };
   const directNativeImports = { total: 0, byEntry: counts(Object.keys(entryPoints)), byFile: {} };
   for (const full of sourceFiles(path.join(root, 'server'))) {
     const file = path.relative(root, full).split(path.sep).join('/');
@@ -243,10 +243,12 @@ export function collectArchMetrics(root = rootDir) {
       for (const line of [...hits].sort((a, b) => a - b)) implementations[app][action].push(file + ':' + line);
     }
     if (file.startsWith('server/drivers/')) continue;
-    const byApp = counts(apps);
+    const byApp = counts(apps), lines = source.split('\n');
     for (const pattern of [compareRight, compareLeft, caseLabel, appList]) {
       for (const match of codeMatches(source, mask, pattern)) {
         const matchedApps = match[1] ? [match[1]] : [...new Set([...match[0].matchAll(new RegExp(appId, 'g'))].map(row => row[1]))];
+        const line = lineAt(source, match.index);
+        outsideDriverBranches.sites.push({ file, line, code: lines[line - 1].trim(), apps: matchedApps });
         for (const app of matchedApps) byApp[app]++;
       }
     }
@@ -292,6 +294,32 @@ export function archRegressions(current, baseline) {
     if (!Number.isSafeInteger(limit) || limit < 0) throw Error('Invalid architecture baseline metric ' + key);
     return value > limit ? [key + ' increased from ' + limit + ' to ' + value] : [];
   });
+}
+
+export function archBranchExceptions(current, whitelist) {
+  if (whitelist?.version !== 1 || !Array.isArray(whitelist.branches))
+    throw Error('Invalid architecture branch whitelist');
+  const keyFor = ({ file, code }) => JSON.stringify([file, code]);
+  const allowed = new Map();
+  for (const row of whitelist.branches) {
+    if (typeof row?.file !== 'string' || !row.file.startsWith('server/')
+        || typeof row?.code !== 'string' || !row.code.trim() || /[\r\n]/.test(row.code)
+        || typeof row?.reason !== 'string' || !row.reason.trim())
+      throw Error('Invalid architecture branch whitelist entry');
+    const key = keyFor(row);
+    if (allowed.has(key)) throw Error('Duplicate architecture branch exception: ' + row.file + ' ' + row.code);
+    allowed.set(key, row);
+  }
+  const seen = new Set(), errors = [];
+  for (const site of current.outsideDriverBranches.sites) {
+    const key = keyFor(site), location = site.file + ':' + site.line;
+    if (!allowed.has(key)) errors.push('unlisted software branch at ' + location + ' ' + site.code);
+    else if (seen.has(key)) errors.push('branch exception matches more than one site at ' + location + ' ' + site.code);
+    else seen.add(key);
+  }
+  for (const [key, row] of allowed)
+    if (!seen.has(key)) errors.push('stale branch exception in ' + row.file + ' ' + row.code);
+  return errors;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

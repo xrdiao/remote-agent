@@ -240,3 +240,47 @@ Cursor 与 Devin 的页面操作、任务回执和窗口发现由各自驱动提
 - Cursor 需在 Editor 和 Agents 窗口核对项目定位、已挂载 composer 的真实发送回执，以及队列行的 Steer 控件在滚动和 hover 后的渲染状态。核对真实 bubble 和 `chatGenerationUUID` 属于原轮次，且原队列项已消费。
 - Devin 需在实际安装的 legacy/shared ACP 窗口分别核对工作区信任、当前 React composer 回调与 `providerId`、模型目录与原生默认回执、排队与取消回执。按原生能力验证 shared ACP 同轮追加及 legacy CLI 队列立即交付。
 - 源码指纹 `3196496bfc137dfd07ceb256d349f4de20fccb00be2e0f53f6b39aa1a11b7f33`。QA 脚本指纹 `34e4e5012954edd972c73db74289bf3e95c22478610583455d9c4eddf0457345`。本阶段为离线验证，正式环境实机验收由主控执行。
+
+## 阶段 5 · 入口层清理 · 2026-12-03
+
+入口按能力声明、已绑定的传输和驱动返回值处理概览、项目会话、菜单、聊天、通知与 Fusion 调度。九个重点文件的 293 处可识别软件专属分支全部清理，文件合计减少 732 行。发送、取消、审批和设置的 20 个软件/动作计数均为 1。四个入口沿用已有项目和会话核对、原生回执、权限及队列规则。
+
+| 提交 | 内容 |
+| --- | --- |
+| `1d7b2ab` | 移交概览、项目、窗口绑定、菜单与 Fusion 原生能力 |
+| `573dddb` | 清理其余入口，拆分设置与 Fusion 注入片段，移除兼容转发层 |
+| `16c8ee3` | 更新 README、RA MCP 架构和 [新增软件接入指南](adding-an-app.md) |
+| 本次提交 | 锁定最终基线、逐行白名单和新回归 |
+
+删除 `server/agent/index.mjs`、`server/fusion/providers.mjs`。`server/apps/compatibility.mjs` 合并到唯一调用方 `server/routes.mjs`。旧 `server/page/fusion-tools.js` 与 `server/page/settings.js` 分拆到 Cursor、Devin、Codex 及共享注入目录。Codex 路由诊断迁入驱动任务目录。删除项目路径和驱动入口中失去调用者的转发导出。
+
+### 各阶段指标
+
+| 阶段 | 动作实现合计 | 驱动外分支 / 文件 | 入口导入 PWA / MCP / Fusion / peer | 回归通过 | 生产代码行数 新增 / 删除 / 净变化 |
+| --- | ---: | ---: | --- | ---: | --- |
+| 0 · 基线和契约 | 63 | 775 / 74 | 132（84 / 33 / 13 / 2） | 236 | +87 / −0 / +87 |
+| 1 · OpenCode | 51 | 774 / 73 | 111（75 / 24 / 11 / 1） | 242 | +498 / −314 / +184 |
+| 2 · Claude | 51 | 774 / 73 | 87（62 / 17 / 7 / 1） | 249 | +464 / −274 / +190 |
+| 3 · Codex | 35 | 663 / 64 | 76（56 / 13 / 6 / 1） | 256 | +1,410 / −1,108 / +302 |
+| 4 · Cursor 与 Devin | 20 | 452 / 49 | 61（51 / 3 / 6 / 1） | 261 | +2,562 / −2,287 / +275 |
+| 5 · 入口层 | 20 | 5 / 5 | 42（35 / 2 / 4 / 1） | 263 | +2,523 / −2,099 / +424 |
+
+代码行数取相邻阶段 Git 差异，统计 `server/` 与 `lib/` 并启用重命名识别。相对最初工作点 `8885b4e`，整个阶段净增 1,462 行。剩余 42 条导入都指向共享注入组装、窗口发现或 CDP 窗口连接，仍计入相同指标。公共页面读取与连接协调留在共享层。
+
+最终基线为 Codex 1、Claude 0、OpenCode 2、Cursor 1、Devin 1 处驱动外分支。白名单按路径及实际源码行匹配，每项只允许一处。新增、重复或已失效的记录均使 `arch` 失败。[架构白名单](arch-whitelist.json)
+
+| 白名单文件 | 保留理由 |
+| --- | --- |
+| `server/chat-images.mjs` | Cursor 工具图片在交付前核对原生生成来源 |
+| `server/fusion/control.mjs` | 签名 peer Worker 的派工协议核对 OpenCode 与远端模型格式 |
+| `server/fusion/remote-peer.mjs` | 签名模型目录校验 OpenCode、电脑及项目 |
+| `server/http/api.mjs` | Devin 固有通知操作校验窗口软件及当前会话 |
+| `server/overview-actions.mjs` | Codex 专用概览核对接口校验电脑和入口 ID |
+
+### 验证与遗留
+
+- `npm run test:regression` 通过 **263** 项，失败 **0**。新增 2 项白名单回归，覆盖等量替换、移除后失效及重复分支。已有功能回归断言均保留。
+- `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。196 个注入导出和既有消息类型检查通过。
+- 签名 peer 原生任务范围为 OpenCode。Claude Goal 暂停和恢复依能力声明为不支持。
+- 实机待查项目沿用各阶段记录。重点包括 Codex 多窗口与侧栏 WebView 所有权、Cursor 队列提升后的原生 generation 和回执、Devin legacy/shared ACP 窗口的信任和模型读回。本轮为离线验证。
+- 源码指纹 `34058926ca97dabe534c1509d3f8c4699aa6e6822a6583f855a53c5c338a948f`。QA 脚本指纹 `0bdcf464768f695133705632801f4a9367662294fd980badec132f148da3e6a9`。
