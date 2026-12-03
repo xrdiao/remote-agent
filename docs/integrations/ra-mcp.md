@@ -133,9 +133,11 @@ Codex、Cursor、Devin 的 `read_session` 返回所选会话的结构化 `messag
 
 `next_before: null` 表示当前近期窗口读完。`native_earlier: true` 表示原生端仍可能有更早内容。空会话返回 `history_status: available` 和空列表，原生历史暂不可读时返回 `history_status: unavailable`。历史读取沿用现有配对会话授权。OpenCode 保留原有最近消息接口。
 
-`send_message` 和任务提交支持显式 `when`：`idle` 仅空闲发送，`queue` 请求原生排队，`now` 请求原生立即追加。Codex 使用原生 Steer；Devin 的立即发送遵循原生中断语义；Cursor 不支持 Steer，OpenCode 不支持 Queue/Steer/Fast，直接返回不支持。不会用 Stop 加重发模拟 Steer。
+`when: "idle"` 只在空闲时发送。`send_message` 的 `when: "queue"` 使用软件支持的队列，Claude 使用 RA 的下一轮队列，可通过 `queue_action` 读回原 `queue_id`。Codex 使用原生 Steer，Cursor 的 `now` 要求能核对同一 generation，Devin 的立即发送遵循原生中断语义。OpenCode 不支持 Queue、Steer 或 Fast。
 
-Cursor/Devin 的原生队列没有提供可持久关联晋升后消息的回执，因此任务接口只接受 `idle`；生成中通过 `send_message` 调用同一手机原生队列能力，返回实际队列回执，不冒充任务完成。Codex 任务支持原生消息 ID 绑定的 Queue/Steer。
+Cursor、Devin、Claude 的任务提交支持 `when: "queue"`。RA 绑定已有会话，等它空闲后用原任务 ID 发送，通过 `get_task` 或原操作 ID 查询。可用 `thread_id` 或 `continue_task_id` 指定会话，`session_policy: "new"` 不适用于空闲队列。Codex 任务使用可通过原生 ID 核对的 Queue 和 Steer。
+
+Claude 原生插话从 `send_message` 的 `when: "now"` 发起，仅支持文本，要求当前 SDK 回合支持原生 priority next 和消息归属标记。已有任务占用会话时，插话须由原任务所属设备发起。回执用原 `operation_id` 读取，`native_append.disposition` 区分 `same_turn` 和 `next_turn`。运行时查看 `actions.steer`，任务可用模式查看 `task_submission_modes`。
 
 Codex 桌面提交回执未确认时，`get_task` 可以用同一任务已取得的原生消息 ID 对账。只在原生记录明确确认同一线程与轮次后更新任务状态。原任务仍在运行时保留占用，原生终态得到确认后释放占用。缺少原生消息 ID 时保持 `UNKNOWN`；原操作回执保留，查询不会再次发送。
 

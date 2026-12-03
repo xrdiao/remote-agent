@@ -156,6 +156,7 @@ registerHooks({ load(url, context, next) {
 const { addDevice } = await import('../../lib/auth.mjs');
 const { fusionState } = await import('../../server/fusion/state.mjs');
 const { compactDefinitions, dispatchCompact } = await import('../../server/integrations/ra-mcp/compact.mjs');
+const { initializeDurableTaskDispatch } = await import('../../server/integrations/ra-mcp/tools.mjs');
 const { AGENT_REGISTRY, getFusionProvider } = await import('../../server/agents/registry.mjs');
 const { discoverNativeApps } = await import('../../server/integrations/ra-mcp/native-apps.mjs');
 const { listWindows } = await import('../../server/windows.mjs');
@@ -190,8 +191,8 @@ const stored = task_id => getStoredTask(device, task_id);
 const address = thread_id => ({ app, project_path: project, thread_id });
 const continueTask = (task, request) => call('control', 'submit_task', { app, project_path: project,
   prompt: 'continue the same native session', continue_task_id: task.task_id, client_request_id: request });
-async function wait(read, verify) {
-  const deadline = Date.now() + 2000;
+async function wait(read, verify, timeout = 2000) {
+  const deadline = Date.now() + timeout;
   do {
     const result = await read();
     if (verify(result)) return result;
@@ -843,5 +844,135 @@ for (const late of [false, true]) {
     assert.equal(result.note, 'native_turn_interruption_confirmed');
     assert.equal((await good('read', 'operation_status', { operation_id: cancelled.operation_id })).state, 'CANCELLED');
     assert.equal(query.stops, 1);
+  });
+}
+
+run('Claude queues behind the existing SDK turn and dispatches once using the original task ID', async () => {
+  drive = (query, input) => query.emit(replay(input));
+  const { receipt: original } = await submit('queue-owner', 'Keep this Claude turn open');
+  const first = queries.at(-1);
+  const thread = original.result.thread_id;
+  await wait(() => readTask(original.task_id), task => task.state === 'RUNNING');
+  const stop = initializeDurableTaskDispatch(({ device: owner, client }) => owner === device.id && client === access.client);
+  try {
+    const catalog = await discoverNativeApps(device, row => row.workspace === project, {}, [app]);
+    assert.deepEqual(catalog.apps.claude.task_submission_modes, ['idle', 'queue']);
+    assert.equal(catalog.apps.claude.actions.queue.available, true);
+    assert.equal(catalog.apps.claude.actions.steer.available, false);
+
+    const queue = { app, project_path: project, when: 'queue' };
+    const invalidNew = await call('control', 'submit_task', { ...queue, session_policy: 'new', prompt: 'No new session for this queue' });
+    assert.equal(invalidNew.receipt.error, 'invalid_when');
+    const queuedInput = { ...queue, prompt: 'Queued automatically in the existing project', client_request_id: 'automatic-queue' };
+    const queued = await good('control', 'submit_task', queuedInput);
+    assert.equal(queued.state, 'QUEUED');
+    assert.equal(queued.result.thread_id, thread);
+    assert.equal(queued.result.waiting_reason, 'session_busy_or_waiting');
+    assert.equal(queued.result.native_message_id, '');
+    const before = queries.length;
+    const cancelQueued = await good('control', 'submit_task', { ...queue, continue_task_id: original.task_id,
+      prompt: 'Cancel this before it starts', client_request_id: 'cancel-before-delivery' });
+    assert.equal(cancelQueued.state, 'QUEUED');
+    assert.equal((await good('control', 'cancel_task', { task_id: cancelQueued.task_id })).result.state, 'CANCELLED');
+    assert.equal(queries.length, before);
+
+    drive = (query, input) => { query.emit(replay(input)); asResult(query, input, 'queued response'); };
+    first.emit(completed(first.input, 'first response'));
+    const result = await wait(() => readTask(queued.task_id), task => task.state === 'COMPLETED', 6500);
+    assert.equal(result.output, 'queued response');
+    assert.equal(result.thread_id, thread);
+    assert.equal(result.native_message_id, queued.task_id);
+    assert.equal(queries.at(-1).options.resume, thread);
+    assert.equal(queries.at(-1).input.uuid, queued.task_id);
+    const operation = await good('read', 'operation_status', { operation_id: queued.operation_id });
+    assert.equal(operation.state, 'COMPLETED');
+    assert.equal(operation.task_id, queued.task_id);
+    assert.equal((await good('control', 'submit_task', queuedInput)).operation_id, queued.operation_id);
+    assert.equal(queries.length, before + 1);
+  } finally {
+    stop();
+  }
+});
+
+run('Claude UNKNOWN after a queued delivery is read back under the same task and never resubmitted', async () => {
+  drive = (query, input) => query.emit(replay(input));
+  const { receipt: original } = await submit('queue-late-owner', 'Keep the first SDK query open');
+  const first = queries.at(-1);
+  await wait(() => readTask(original.task_id), task => task.state === 'RUNNING');
+  const stop = initializeDurableTaskDispatch(({ device: owner, client }) => owner === device.id && client === access.client);
+  try {
+    const queued = await good('control', 'create_task', { app, project_path: project, when: 'queue',
+      continue_task_id: original.task_id, prompt: 'Late queued acknowledgment', client_request_id: 'queue-late-create' });
+    const start = { task_id: queued.task_id, client_request_id: 'queue-late-start' };
+    const waiting = await good('control', 'start_task', start);
+    assert.equal(waiting.state, 'QUEUED');
+    const before = queries.length;
+    drive = (_query, input) => { history.get(input.session_id).pop(); };
+    first.emit(completed(first.input));
+    const unknown = await wait(() => stored(queued.task_id), task => task.state === 'UNKNOWN', 6500);
+    assert.equal(unknown.thread_id, original.result.thread_id);
+    assert.equal(unknown.dispatch_boundary.message_id, queued.task_id);
+    assert.equal((await call('control', 'start_task', start)).receipt.operation_id, waiting.operation_id);
+    const second = queries.at(-1);
+    assert.equal(second.input.uuid, queued.task_id);
+    second.emit(completed(second.input, 'late delivery result'));
+    const result = await wait(() => readTask(queued.task_id), task => task.state === 'COMPLETED');
+    assert.equal(result.native_message_id, queued.task_id);
+    assert.equal(result.output, 'late delivery result');
+    assert.equal((await good('read', 'operation_status', { operation_id: waiting.operation_id })).result.task_id, queued.task_id);
+    assert.equal(queries.length, before + 1);
+  } finally {
+    stop();
+  }
+});
+
+for (const nativeSteer of [true, false]) {
+  run('Claude send_message now checks native capability and ownership on a tracked turn (' + nativeSteer + ')', async () => {
+    if (!nativeSteer) sdk.testCapabilities = ['interrupt_receipt_v1'];
+    try {
+      drive = (query, input) => {
+        query.emit(replay(input));
+        query.emit(linked(input, 'assistant', { message: { role: 'assistant', content: [
+          { type: 'tool_use', name: 'Bash', id: 'owned-append-tool', input: { command: 'fixture command' } },
+        ] } }));
+      };
+      const { receipt: original } = await submit('tracked-append-' + nativeSteer, 'Keep this SDK tool running');
+      const query = queries.at(-1), thread = original.result.thread_id;
+      await wait(() => readTask(original.task_id), task => task.state === 'RUNNING');
+      const catalog = device => discoverNativeApps(device, row => row.workspace === project, {}, [app]);
+      assert.equal((await catalog(device)).apps.claude.actions.steer.available, nativeSteer);
+      assert.equal((await catalog(stranger)).apps.claude.actions.steer.available, false);
+      const send = { ...address(thread), when: 'now', message: 'Append to the native tool turn', client_request_id: 'steer-' + nativeSteer };
+      assert.equal((await call('control', 'send_message', send, { ...access, device: stranger }))
+        .receipt.error, 'claude_native_append_not_current');
+      if (!nativeSteer) {
+        assert.equal((await call('control', 'send_message', send)).receipt.error, 'claude_native_append_not_current');
+        query.emit(completed(query.input));
+        await wait(() => readTask(original.task_id), task => task.state === 'COMPLETED');
+        return;
+      }
+      const count = queries.length;
+      const sending = call('control', 'send_message', send);
+      const { value: appended } = await query.pullInput();
+      assert.equal(appended.priority, 'next');
+      assert.equal(appended.session_id, thread);
+      query.emit({ type: 'command_lifecycle', uuid: randomUUID(), command_uuid: appended.uuid, session_id: thread, state: 'started' });
+      query.emit(replay(appended));
+      const terminal = completed(query.input, 'original and append completed');
+      terminal.user_message_uuids.push(appended.uuid);
+      query.emit(terminal);
+      const { receipt } = await sending;
+      assert.equal(receipt.operation_id, appended.uuid);
+      const operation = await wait(() => good('read', 'operation_status', { operation_id: receipt.operation_id }),
+        result => result.state === 'ACKNOWLEDGED');
+      assert.equal(operation.result.native_append.disposition, 'same_turn');
+      assert.equal(operation.result.native_append.native_result_id, terminal.uuid);
+      assert.equal(operation.result.native_turn_id, original.task_id);
+      assert.equal((await readTask(original.task_id)).native_result_id, terminal.uuid);
+      assert.equal((await good('control', 'send_message', send)).operation_id, receipt.operation_id);
+      assert.equal(queries.length, count);
+    } finally {
+      delete sdk.testCapabilities;
+    }
   });
 }

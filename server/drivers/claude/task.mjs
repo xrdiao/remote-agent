@@ -154,7 +154,7 @@ export function createClaudeTaskAdapter(definition, {
   }
 
   function validate({ model, when, effort, fast, approval_mode: approvalMode }) {
-    if (when && when !== 'idle' || approvalMode && approvalMode !== 'ask')
+    if (when && !definition.task.submissionModes.includes(when) || approvalMode && approvalMode !== 'ask')
       throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
     if (model && !/^[A-Za-z\d._:-]{1,180}$/.test(model))
       throw new TaskAdapterError('definitely_not_applied', 'invalid_task_model');
@@ -204,6 +204,8 @@ export function createClaudeTaskAdapter(definition, {
       const catalog = await sessions(context);
       const unavailableReason = catalog.reason || catalog.runtimeReason;
       const available = !unavailableReason;
+      const canQueue = available && catalog.sessions.length > 0;
+      const canSteer = available && catalog.sessions.some(ref => state.appendTarget(ref, { allowOwnedTask: true }));
       const status = (value, reason) => ({ available: value, status: value ? 'supported' : 'temporarily_unavailable', reason });
       const authReason = catalog.auth?.error || unavailableReason || (catalog.auth?.state === 'ready' ? '' : 'claude_cli_auth_not_probed');
       return { app: definition.id, state: available ? 'ready' : 'unavailable', ready: available,
@@ -214,6 +216,8 @@ export function createClaudeTaskAdapter(definition, {
           create_task: status(available, authReason),
           create_session: status(available, authReason),
           send: status(available && catalog.sessions.length > 0, authReason),
+          queue: status(canQueue, canQueue ? '' : catalog.auth?.error || unavailableReason || 'native_session_not_confirmed'),
+          steer: status(canSteer, canSteer ? '' : catalog.auth?.error || unavailableReason || 'claude_native_append_not_current'),
           cancel: status(false, unavailableReason || 'claude_exact_active_turn_required'),
           approve: status(false, unavailableReason || 'native_approval_not_current'),
         } };
@@ -226,19 +230,24 @@ export function createClaudeTaskAdapter(definition, {
       if (!query.routing) return catalog;
       if (catalog.reason || catalog.runtimeReason) return { sessions: [], route: { reason: catalog.reason || catalog.runtimeReason } };
       const { routing, free } = query;
-      if (routing.when && routing.when !== 'idle') return { sessions: [], route: { reason: 'native_operation_unsupported' } };
+      if (routing.when && !definition.task.submissionModes.includes(routing.when))
+        return { sessions: [], route: { reason: 'native_operation_unsupported' } };
+      const selected = ref => ({ sessions: [ref], route: {
+        window_id: ref.windowId, thread_id: ref.threadId, sessionRoute: 'reused', reason: 'claude_sdk_session_reusable',
+      } });
+      const queueing = routing.when === 'queue';
+      let busyTarget;
       for (const ref of catalog.sessions) {
-        if (ref.session.busy || routing.model
+        if (ref.session.busy && !queueing || routing.model
             || free && !free({ app: definition.id, threadId: ref.threadId, project: routing.project })) continue;
-        // Discovery can trail a completed writer. Validate the precise revision
-        // through the same binding used to resume, then check for concurrent writes.
+        // Confirm the existing session before binding a queued task. The
+        // regular SDK submit fence rechecks native occupancy at delivery.
         const info = await driver.session.readSession(ref).catch(() => null);
-        if (!info || await state.foreignWrite(ref, info)) continue;
-        return { sessions: [ref], route: {
-          window_id: ref.windowId, thread_id: ref.threadId, sessionRoute: 'reused', reason: 'claude_sdk_session_reusable',
-        } };
+        if (!info) continue;
+        if (!ref.session.busy && !await state.foreignWrite(ref, info)) return selected(ref);
+        if (queueing) busyTarget ??= ref;
       }
-      return { sessions: [], route: { reason: 'no_reusable_session' } };
+      return busyTarget ? selected(busyTarget) : { sessions: [], route: { reason: 'no_reusable_session' } };
     },
 
     async readSession(binding, args, context) {
@@ -353,7 +362,7 @@ export function createClaudeTaskAdapter(definition, {
       await driver.submission.send(exact, {
         mode: 'steer',
         native: {
-          id, text: args.message,
+          id, text: args.message, allowOwnedTask: true,
           beforeSubmit: original => {
             scope(context, true);
             context.auth.authorizeDispatch?.();

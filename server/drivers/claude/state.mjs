@@ -748,7 +748,7 @@ export class ClaudeState {
   }
 
   canAppendNext(turn) {
-    if (!turn?.accepted || turn.taskId || turn.fusion || turn.finished || turn.cancelRequested || turn.followup || turn.sharedInput
+    if (!turn?.accepted || turn.fusion || turn.finished || turn.cancelRequested || turn.followup || turn.sharedInput
         || !turn.capabilities?.has('msg_lifecycle_v1') || !turn.capabilities.has('request_marker_lists_v1')) return false;
     const tools = new Set();
     for (const row of turn.live) for (const block of row.content) {
@@ -758,9 +758,15 @@ export class ClaudeState {
     return tools.size > 0 || !!turn.snapshot().pending;
   }
 
-  appendNext(binding, { id, text, beforeSubmit, update }) {
-    const turn = this.interactive(binding);
-    if (!this.canAppendNext(turn) || !validId(id) || id === turn.messageId)
+  appendTarget(binding, { allowOwnedTask } = {}) {
+    const turn = allowOwnedTask ? this.viewing(binding) : this.interactive(binding);
+    if (turn?.taskId && !sameBinding(binding, turn.binding)) return null;
+    return this.canAppendNext(turn) ? turn : null;
+  }
+
+  appendNext(binding, { id, text, beforeSubmit, update, allowOwnedTask }) {
+    const turn = this.appendTarget(binding, { allowOwnedTask });
+    if (!turn || !validId(id) || id === turn.messageId)
       throw new TaskAdapterError('definitely_not_applied', 'claude_native_append_not_current');
     beforeSubmit(turn.messageId);
     turn.followup = { binding, id, text, update };
@@ -770,7 +776,8 @@ export class ClaudeState {
 
   async cancelNativeAppend(binding, id) {
     const turn = this.#active.get(binding.threadId), row = turn?.followup;
-    if (!turn || !sameClaudeConversation(binding, turn.binding) || !row || row.id !== id || row.started || row.done
+    if (!turn || !(turn.taskId ? sameBinding(binding, turn.binding) : sameClaudeConversation(binding, turn.binding))
+        || !row || row.id !== id || row.started || row.done
         || row.cancelRequested || typeof turn.query.cancelAsyncMessage !== 'function')
       throw new TaskAdapterError('definitely_not_applied', 'claude_native_append_not_current');
     row.cancelRequested = true;

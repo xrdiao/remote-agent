@@ -112,6 +112,7 @@ export const agentDefinitions = defineAgentDefinitions([
       terminal: true, usage: true, queue: true, queueEdit: true, goalPause: false, goalResume: false,
     } },
     task: { order: 4, catalogOrder: 4, windowless: true, fencedSubmission: true, transports: { sdk: 'claude:agent-sdk' },
+      waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       directSubmissionFence: true, imageOnlyInput: true, nativeDefaultApproval: true, retainCancelTurn: true,
       capabilities: { ...nativeTask, raQueue: true, steer: true } },
     fusion: { kind: 'sdk', localController: 'sdk', localWorker: 'sdk', routes: { sdk: { transport: 'claude:agent-sdk',
