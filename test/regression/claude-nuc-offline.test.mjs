@@ -51,7 +51,7 @@ const sdk = {
         yield* script(q, id, message);
       }
     })();
-    return Object.assign(gen, { close() { q.closed = true; }, interrupt: async () => ({ still_queued: [] }),
+    return Object.assign(gen, { close() { q.closed = true; }, interrupt: async () => { q.calls.push(['interrupt']); return { still_queued: [] }; },
       setModel: async value => { q.calls.push(['model', value]); }, setPermissionMode: async mode => { q.calls.push(['mode', mode]); return { mode }; },
       initializationResult: async () => ({ models: [{ value: 'default', displayName: 'Default' }, { value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5', description: 'd' },
         { value: 'sonnet', displayName: 'Sonnet' }], commands: [{ name: 'compact', description: 'Compact', argumentHint: '' }, { name: 'review', description: 'Review', argumentHint: '<pr>' }], account: { email: 'x@y' } }) });
@@ -381,4 +381,23 @@ test('PWA document upload sends an official PDF block and keeps invalid attachme
     assert.equal(uploads.get(valid).pending, false);
     await until(() => view.last('chat')?.chat && !view.last('chat').chat.busy);
   } finally { view.s.dispose(); }
+});
+
+test('PWA Claude stop forwards one interrupt for the current SDK turn', async () => {
+  const v = makeSession();
+  await attach(v, project, '', { newSession: true });
+  const gate = hold = Promise.withResolvers();
+  try {
+    await v.s.handle({ t: 'send', text: 'hold for stop', requestId: 'pwa-stop-send', sel: v.s.selectionKey() });
+    await until(() => v.last('sent'));
+    const q = queries.at(-1), sel = v.s.selectionKey();
+    await assert.rejects(v.s.handle({ t: 'stop', sel: 'stale', requestId: 'stale' }), /会话已切换/);
+    assert.deepEqual(q.calls, []);
+    await v.s.handle({ t: 'stop', sel, requestId: 'current' });
+    assert.deepEqual(q.calls, [['interrupt']]);
+  } finally {
+    gate.resolve();
+    hold = null;
+    v.s.dispose();
+  }
 });

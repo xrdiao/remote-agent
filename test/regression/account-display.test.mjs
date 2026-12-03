@@ -17,7 +17,8 @@ const { listCodexDirectory } = await load('server/codex/directory.mjs');
 const { readCodexModelMenu, pickCodexModelMenu } = await load('server/apps/codex/model-settings.mjs');
 const { publishCodexAccount } = await load('server/apps/codex/account-usage.mjs');
 const { inspectNativeWindow, inspectDesktopDispatchWindow } = await load('server/integrations/ra-mcp/native-task-adapter.mjs');
-const { ROUTES } = await load('server/routes.mjs');
+const { ROUTES, resolveRoute } = await load('server/routes.mjs');
+const { backgroundCodex } = await load('server/fusion/providers/codex-backend.mjs');
 const project = await mkdtemp(path.join(homedir(), 'project-'));
 const id = randomUUID();
 const nativeError = Object.assign(Error('Permission denied: internal server error'), { code: -32600 });
@@ -28,6 +29,7 @@ async function backendFixture(handlers, action) {
   const oldRelease = codexBackend.releaseIdle;
   const calls = [];
   codexBackend.client = { ready: true, generation: 1, async connect() {},
+    async replyToRequest(request, result) { calls.push({ method: 'native-reply', params: { request, result } }); },
     async request(method, params) {
       calls.push({ method, params });
       if (method === 'account/read') return failDisplayProbe();
@@ -203,4 +205,56 @@ test('PWA account display updates the quota cache without invalidating native op
   assert.equal(menuCache.size, 1);
   assert.equal(sandbox.menuRequest, 17);
   assert.equal(quotaCache.has('active'), false);
+});
+
+test('PWA Codex stops and approves only the selected native turn and request', async () => {
+  await backendFixture({ 'turn/interrupt': () => ({}) }, async ({ s, calls, thread }) => {
+    s.followCodexOwner = async message => message;
+    thread.turns.push({ id: 'turn-original', status: 'inProgress', items: [] });
+    const request = { id: 0, method: 'item/commandExecution/requestApproval',
+      params: { threadId: id, turnId: 'turn-original', availableDecisions: ['accept', 'decline'], command: 'fixture' } };
+    codexBackend.requests.set(0, request);
+    const sel = s.selectionKey();
+    const message = (type, values) => resolveRoute(s, type).run(s, { sel, ...values });
+    try {
+      await assert.rejects(message('stop', { expectedCodexTurnId: 'old-turn' }), /原生已不在该任务轮次/);
+      await message('codexRequest', { id: codexBackend.requestRows(id)[0].id, n: 0 });
+      await message('stop', { expectedCodexTurnId: 'turn-original' });
+      assert.deepEqual(calls, [
+        { method: 'native-reply', params: { request, result: { decision: 'accept' } } },
+        { method: 'turn/interrupt', params: { threadId: id, turnId: 'turn-original' } },
+      ]);
+    } finally { codexBackend.requests.delete(0); }
+  });
+});
+
+test('Fusion Codex backend reads and writes settings, then submits, approves and stops on the bound App Server thread', async () => {
+  const requestId = randomUUID();
+  await backendFixture({
+    'thread/settings/update': () => ({}),
+    'turn/start': () => ({ turn: { id: 'fusion-turn', status: 'inProgress', items: [] } }),
+    'turn/interrupt': () => ({}),
+  }, async ({ calls, thread }) => {
+    const provider = backgroundCodex;
+    const context = await provider.open({ threadId: id });
+    assert.equal((await provider.info(null, context, 'settings')).model, 'existing');
+    await provider.action(null, context, 'model', 'replacement');
+    await provider.action(null, context, 'effort', 'high');
+    assert.deepEqual(thread.settings, { model: 'replacement', modelProvider: 'provider', effort: 'high' });
+    const ack = await provider.submit(null, context, { requestId, text: 'Fusion Codex fixture' }, () => {});
+    assert.equal(ack.turnId, 'fusion-turn');
+    const request = { id: 0, method: 'item/commandExecution/requestApproval',
+      params: { threadId: id, turnId: ack.turnId, availableDecisions: ['accept'], command: 'fixture' } };
+    codexBackend.requests.set(0, request);
+    try {
+      const approve = { kind: 'codexRequest', id: codexBackend.requestRows(id)[0].id, n: 0 };
+      await assert.rejects(provider.interaction(null, context, approve, { turnId: 'old-turn' }), /不属于当前会话/);
+      await provider.interaction(null, context, approve, ack);
+      await provider.stop(null, context, ack);
+      assert.deepEqual(calls.map(call => call.method), ['thread/settings/update','thread/settings/update','turn/start','native-reply','turn/interrupt']);
+      assert.deepEqual(calls.slice(0, 2).map(call => call.params), [{ threadId: id, model: 'replacement' }, { threadId: id, effort: 'high' }]);
+      assert.equal(calls[2].params.clientUserMessageId, requestId);
+      assert.deepEqual(calls.at(-1).params, { threadId: id, turnId: ack.turnId });
+    } finally { codexBackend.requests.delete(0); }
+  });
 });

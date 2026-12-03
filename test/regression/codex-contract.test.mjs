@@ -81,6 +81,15 @@ const fixture={
     async attach(req){this.threadId=req.threadId;assert(owned.has(this.threadId));},
     async handle(packet){
       const threadId=this.threadId,requestId=packet.requestId,thread=backend.threads.get(threadId);
+      if (scenario.modelSettings && packet.t === 'openMenu') {
+        const items = ['fixture', 'replacement'].map(id => ({ id, label: id, checked: id === (thread.settings.model || 'fixture') }));
+        io.send(JSON.stringify({ t: 'menu', sel: packet.sel, kind: packet.kind, requestId, items }));
+        return;
+      }
+      if (scenario.modelSettings && packet.t === 'pickMenu') {
+        await client.request('thread/settings/update', { threadId, model: packet.name });
+        return;
+      }
       if(packet.t!=='send') assert.fail('unexpected view packet '+packet.t);
       const busy=thread.turns.findLast(t=>t.status==='inProgress');
       const method=packet.when==='queue'&&busy?'thread/queue/add':packet.when==='now'&&busy?'turn/steer':'turn/start';
@@ -151,6 +160,14 @@ backend.cancelTurn=async (id,turnId)=>{
 };
 const foreign=[];
 client.write=packet=>{
+  if (scenario.modelSettings && packet.method === 'thread/settings/update') {
+    const { threadId, model } = packet.params;
+    assert(owned.has(threadId));
+    commands.push({ method: packet.method, ...packet.params });
+    backend.threads.get(threadId).settings.model = model;
+    client.receive({ id: packet.id, result: {} });
+    return;
+  }
   if (packet.method === 'thread/settings/update') {
     approvalUpdates.push(packet.params);
     const { threadId, approvalsReviewer } = packet.params;
@@ -780,4 +797,18 @@ run('app-server disconnect automatically reattaches the original Codex turn and 
     Object.assign(client, { connect, request });
     backend.readNativeThread = readNativeThread;
   }
+});
+
+run('MCP Codex model settings only write an advertised choice and read it back for the same thread', async () => {
+  scenario.modelSettings = true;
+  const thread_id = add(), target = { app, window_id, thread_id, kind: 'model' };
+  assert.equal((await good('read', 'read_session_setting', target)).items.find(row => row.checked).value, 'fixture');
+  const start = commands.length;
+  assert((await rpc('control', 'set_session_setting', { ...target, value: 'unknown-model' })).bad);
+  assert.equal(commands.length, start);
+  const updated = await good('control', 'set_session_setting', { ...target, value: 'replacement', client_request_id: 'codex-fixture-model' });
+  assert.equal(updated.result.state, 'CONFIRMED');
+  assert.equal(updated.result.applies_to, 'next_submission');
+  assert.deepEqual(commands.slice(start), [{ method: 'thread/settings/update', threadId: thread_id, model: 'replacement' }]);
+  assert.equal((await good('read', 'read_session_setting', target)).items.find(row => row.checked).value, 'replacement');
 });

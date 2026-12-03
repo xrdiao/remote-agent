@@ -593,3 +593,56 @@ for (const disposition of ['same_turn', 'next_turn', 'cancelled']) {
     assert.equal(queries.length, count);
   });
 }
+
+run('MCP Claude reads back a permission setting for the next submission without changing the active SDK query', async () => {
+  drive = (query, input) => { query.emit(replay(input)); };
+  const { receipt } = await submit('settings-original', 'hold the SDK writer');
+  const q = queries.at(-1), thread = address(receipt.result.thread_id);
+  await wait(() => readTask(receipt.task_id), row => row.state === 'RUNNING');
+  q.setPermissionMode = () => assert.fail('MCP setting must apply to the next submission');
+  const prior = await good('read', 'read_session_setting', { ...thread, kind: 'permission' });
+  assert(prior.items.some(item => item.id === 'plan'));
+  const set = await good('control', 'set_session_setting', {
+    ...thread, kind: 'permission', value: 'plan', client_request_id: 'claude-setting-next',
+  });
+  assert.equal(set.result.applies_to, 'next_submission');
+  assert.equal((await good('read', 'read_session_setting', { ...thread, kind: 'permission' })).value, 'plan');
+  assert.equal(q.options.permissionMode, 'default');
+});
+
+run('Fusion Claude passes chosen settings to the SDK, consumes the permission receipt and interrupts the bound turn', async () => {
+  const provider = getFusionProvider(app), threadId = randomUUID(), attemptId = randomUUID();
+  const binding = { id: randomUUID(), threadId, project: { root: project, host: '' }, nativeProject: { reserved: true } };
+  const context = await provider.open(binding);
+  // The SDK metadata probe is already covered by the PWA and Claude-native fixtures.
+  // Keep the real Fusion settings and native submit/interaction methods on the test path.
+  const withModels = Object.create(provider, { models: { value: async () => [
+    { id: 'sonnet', efforts: ['high'] },
+  ] } });
+  const req = 'fusion-perm-fixture', tool = 'fusion-perm-tool';
+  drive = async (query, input) => {
+    query.emit(replay(input));
+    query.interrupt = async () => {
+      query.stops++;
+      query.emit(linked(input, 'result', { subtype: 'error_during_execution', terminal_reason: 'aborted_streaming', is_error: true }));
+      return { still_queued: [] };
+    };
+    const response = await query.options.canUseTool('Write', { file_path: path.join(project, 'fixture.txt') },
+      { requestId: req, toolUseID: tool, signal: new AbortController().signal });
+    assert.equal(response.behavior, 'allow');
+    query.emit(linked(input, 'user', { message: { content: [{ type: 'tool_result', tool_use_id: tool, is_error: false }] } }));
+  };
+  const chosen = { id: attemptId, model: 'sonnet', effort: 'high', sessionRoute: 'created' };
+  await withModels.prepareTask(context, chosen, { access: 'write' });
+  assert.equal((await withModels.info(null, context, 'settings')).model, 'sonnet');
+  const sent = await withModels.submit(null, context, { requestId: attemptId, text: 'Fusion Claude fixture' }, () => {});
+  assert.deepEqual([sent.thread, sent.messageId], [threadId, attemptId]);
+  const query = queries.at(-1);
+  assert.deepEqual([query.options.model, query.options.effort], ['sonnet', 'high']);
+  await wait(() => withModels.status(null, context), row => row.state.waiting === req);
+  const action = { kind: 'button', item: 'permission:' + req, actionId: 'once' };
+  await assert.rejects(withModels.interaction(null, context, action, { ...sent, turnId: 'different' }), /原生轮次不匹配/);
+  await withModels.interaction(null, context, action, sent);
+  await withModels.stop(null, context, sent);
+  assert.equal(query.stops, 1);
+});

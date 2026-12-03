@@ -77,6 +77,11 @@ function requestState(row) {
       entries: row.pending?.permission ? [row.pending.permission] : [] } };
 }
 
+const settingReceipt = row => ({ context: viewContext(row),
+  snapshot: { configId: 'fixture-acp-model', currentValue: row.model },
+  menu: { model: row.model, items: ['fixture-model', 'replacement'].map(id => ({ id, label: id, checked: id === row.model })) },
+});
+
 function nativeSource(row) {
   return { cdp: { wsUrl: stages.socket || ws, async evaluate(expression) {
     const tail = expression.slice(expression.lastIndexOf('\n})'));
@@ -89,6 +94,14 @@ function nativeSource(row) {
       if (kind === 'receipt') return { thread: row.threadId, draft: '', human: row.human.map(value => ({ ...value })), queued: row.queue.slice() };
       if (kind === 'fusionState') return requestState(row);
       if (kind === 'cancelState') return observation(row);
+    }
+    if (tail.includes("'settingsMenu', 'model'")) return settingReceipt(row);
+    if (tail.includes("'modelSetting'")) {
+      const args = JSON.parse(tail.match(/, 'modelSetting', (\{.*\})\)$/)[1]);
+      assert.deepEqual(args, { cwd: root, snapshot: settingReceipt(row).snapshot, value: 'replacement' });
+      writes.push({ kind: 'modelSetting', id: row.threadId });
+      row.model = args.value;
+      return settingReceipt(row);
     }
     const matrix = expression.match(/\n\s+return (\[[^\n]+\])\.map\(id => \[id, h\.nativeSessionInfo\('devin', id, 'devinActions'\)\]\);/);
     if (matrix) return JSON.parse(matrix[1]).map(id => [id, profile(rows.get(id))]);
@@ -174,6 +187,7 @@ const deps = {
   windowState: async () => ({ threadId: '', workspace: root, creationReady: !stages?.creationUnavailable, host: '' }),
   routingTarget: async () => stages.noModelPicker ? {} : { model: 'fixture-model', effort: 'medium' },
   desktopRoutingSettings: async row => ({ model: row.model, effort: 'medium', statusKnown: true, busy: row.busy, waiting: row.waiting }),
+  readDesktopSetting: async (row, _native, kind) => { assert.equal(kind, 'model'); return settingReceipt(row); },
   prepareView: async (view, row) => assert.equal(view.threadId, row.threadId),
   createOnView: async (_view, task, beforeCreate) => {
     beforeCreate();
@@ -683,4 +697,20 @@ run('Devin start_task can queue behind an owned turn and retains the original bi
     assert.equal(touches('submitPrompt').length, before + 1);
     assert.equal(touches('create').length, creates);
   } finally { stop(); }
+});
+
+run('MCP Devin model settings validate the ACP candidate and require exact readback', async () => {
+  const row = session();
+  const target = { ...address(row.threadId), kind: 'model' };
+  assert.equal((await good('read', 'read_session_setting', target)).items.find(item => item.checked).value, 'fixture-model');
+  const start = touches('modelSetting').length;
+  assert((await rpc('control', 'set_session_setting', { ...target, value: 'unknown' })).bad);
+  assert.equal(touches('modelSetting').length, start);
+  const updated = await good('control', 'set_session_setting', {
+    ...target, value: 'replacement', client_request_id: 'devin-fixture-model',
+  });
+  assert.equal(updated.result.state, 'CONFIRMED');
+  assert.equal(updated.result.applies_to, 'next_submission');
+  assert.equal((await good('read', 'read_session_setting', target)).items.find(item => item.checked).value, 'replacement');
+  assert.deepEqual(touches('modelSetting').slice(start), [{ kind: 'modelSetting', id: row.threadId }]);
 });

@@ -75,6 +75,7 @@ globalThis.fetch = async (url, options = {}) => {
   const body = calls.at(-1).body;
   if (route === '/global/health') return json({ healthy: true });
   if (route === '/command') return json([{ name: 'fixture' }]);
+  if (route === '/config/providers') return json({ providers: [{ id: 'mock', name: 'Mock', models: { model } }] });
   if (route === '/session' && method === 'POST') return json(session(directory).info);
   if (route === '/session/status') return json(Object.fromEntries([...rows].filter(([, row]) => row.info.directory === directory)
     .map(([id, row]) => [id, row.status])));
@@ -151,6 +152,8 @@ registerHooks({ load(url, context, next) {
   return { ...result, source: String(result.source).replace(before, 'createOpenCodeTaskAdapter(agentDefinitions.opencode, { ackTimeoutMs: 50 })') };
 }});
 const { openCode } = await load('server/opencode/state.mjs');
+const { resolveRoute } = await load('server/routes.mjs');
+const { fusionOpenCode } = await load('server/fusion/opencode.mjs');
 state = openCode;
 state.connected = true;
 state.models.set('mock/model', model);
@@ -537,4 +540,56 @@ run('uncertain approval retains original IDs until explicit task read despite na
   assert.equal(result.native_message_id, messageId);
   assert.equal(result.native_result_id, resultId);
   assert.equal(count('POST', '/' + requestId + '/reply'), 1);
+});
+
+run('PWA sends, approves, aborts and applies the selected OpenCode variant', async () => {
+  const row = session(project), threadId = row.info.id;
+  const events = [];
+  let body;
+  scenario.tracked = false;
+  scenario.send = (native, sent) => {
+    body = sent;
+    recordUser(native, sent);
+    pending(native, sent.messageID, 'permission', 'pwa-open-approval', 'pwa-tool');
+  };
+  const s = { app, windowId: project, threadId, openCodeDirectory: project, deviceId: device.id, sel: 1,
+    openCodePages: new Map([[threadId, { start: null, tools: new Set() }]]),
+    selectionKey: () => [app, project, threadId].join('|'), emit: event => events.push(event) };
+  const send = (t, values) => resolveRoute(s, t).run(s, { t, requestId: 'pwa-' + t, sel: s.selectionKey(), ...values });
+  await send('pickMenu', { kind: 'effort', label: 'high' });
+  await send('openMenu', { kind: 'effort' });
+  assert.equal(events.at(-1).items.find(item => item.checked).label, 'high');
+  await send('send', { text: 'pwa text' });
+  assert.deepEqual(body.model, { providerID: 'mock', modelID: 'model' });
+  assert.equal(body.variant, 'high');
+  assert.equal(events.find(event => event.t === 'sent').messageId, body.messageID);
+  assert.equal(await send('click', { item: 'permission:pwa-open-approval', actionId: 'once' }), true);
+  assert.equal(count('POST', '/permission/pwa-open-approval/reply'), 1);
+  assert.equal(await send('stop', { sel: 'old-selection' }), false);
+  assert.equal(await send('stop'), true);
+  assert.deepEqual(calls.filter(call => call.route.endsWith('/abort') && call.route.includes(threadId))
+    .map(call => [call.method, call.directory]), [['POST', project]]);
+});
+
+run('Fusion OpenCode uses attempt settings and responds to native permission and abort requests', async () => {
+  const row = session(project), threadId = row.info.id;
+  const context = { native: { threadId, cwd: project } };
+  scenario.tracked = false;
+  scenario.send = (native, body) => recordUser(native, body);
+  assert.deepEqual((await fusionOpenCode.models(project)).map(row => row.id), ['mock/model']);
+  const messageId = await fusionOpenCode.prepareTask(context,
+    { model: 'mock/model', effort: 'high', sessionRoute: 'created' }, { access: 'read' });
+  assert.equal(fusionOpenCode.info(null, context, 'settings').effort, 'high');
+  let recorded = false;
+  await fusionOpenCode.submit(null, context, { messageId, text: 'fusion text' }, () => { recorded = true; });
+  assert(recorded);
+  const post = calls.findLast(call => call.route.endsWith('/prompt_async'));
+  assert.deepEqual([post.route, post.body.messageID, post.body.variant], ['/session/' + threadId + '/prompt_async', messageId, 'high']);
+  const request = pending(row, messageId, 'permission', 'fusion-open-approval', 'fusion-tool');
+  const action = { kind: 'button', item: 'permission:' + request.id, actionId: 'once' };
+  await assert.rejects(fusionOpenCode.interaction(null, context, action, { turnId: 'different-turn' }), /不属于此子任务/);
+  assert.equal(await fusionOpenCode.interaction(null, context, action, { turnId: messageId }), true);
+  assert.equal(count('POST', '/permission/' + request.id + '/reply'), 1);
+  await fusionOpenCode.stop(null, context);
+  assert.equal(calls.at(-1).route, '/session/' + threadId + '/abort');
 });
