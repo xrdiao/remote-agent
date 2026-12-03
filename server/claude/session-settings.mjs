@@ -37,8 +37,10 @@ export async function changeClaudeSetting(state, binding, kind, value, authorize
   authorize();
   const current = claudeSettings.get(key);
   if (JSON.stringify(current) !== JSON.stringify(previous)) throw unavailable();
-  const turn = binding.threadId && state.current(binding);
-  if (applyLive && turn && (kind === 'permission' || kind === 'model')) await state.applySettings(turn, change);
+  if (applyLive && binding.threadId && (kind === 'permission' || kind === 'model')) {
+    const turn = state.interactive(binding);
+    if (turn) await state.applySettings(turn, change);
+  }
   claudeSettings.set(key, change);
   return claudeSetting(state, binding, kind);
 }

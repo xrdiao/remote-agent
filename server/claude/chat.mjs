@@ -83,8 +83,8 @@ export function runOf(ref, native) {
 }
 
 export function claudeChat(ref, rows, { start = 0, tools, turn = null } = {}) {
-  const id = ref.threadId, active = claudeCode.viewing(ref), own = id ? claudeCode.current(ref) : null;
-  const snapshot = turn?.snapshot(), pending = own?.snapshot().pending;
+  const id = ref.threadId, active = claudeCode.viewing(ref), interactive = id ? claudeCode.interactive(ref) : null;
+  const snapshot = turn?.snapshot(), pending = interactive?.snapshot().pending;
   const selected = claudeSettings.get(settingsKey(ref));
   const { items, todos } = chatItems(rows.slice(start), { all: rows, tools, busy: !!active, partial: active?.partialMessage });
   const latest = !turn || !rows.some(isPrompt) || rows.findLast(isPrompt).id === turn.messageId;
@@ -100,7 +100,7 @@ export function claudeChat(ref, rows, { start = 0, tools, turn = null } = {}) {
       items.push({ i: turn.messageId + ':fast', k: 'notice', t: fastReceipt[snapshot.fastMode] || '本轮 Fast 原生状态待确认' });
   }
   if (todos) items.push(taskItem(id, todos));
-  if (pending) items.push(pending.kind === 'question' ? questionCard(pending) : approvalCard(own, pending));
+  if (pending) items.push(pending.kind === 'question' ? questionCard(pending) : approvalCard(interactive, pending));
   // The phone merges history pages by order; trailing items stay last.
   const order = Math.max(0, ...rows.slice(-1).map(row => row.time), active?.startedAt || 0);
   const goalOutput = turn?.snapshot().localOutput;

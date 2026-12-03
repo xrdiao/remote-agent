@@ -69,11 +69,10 @@ async function readMcpCursorWindows() {
 export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, ownerProbes, exactBackend } = {}) {
   const [cursorWindows] = await Promise.all([
     !app || app === 'cursor' ? readMcpCursorWindows() : null,
-    exactBackend && app === 'codex' && threadId && codexBackend.canAccess(threadId, deviceId) ? codexBackend.discoverThread(threadId)
-      : !app || app === 'codex' ? refreshCodexOverview(threadId, deviceId) : null,
+    exactBackend && app === 'codex' && threadId ? codexBackend.discoverThread(threadId)
+      : !app || app === 'codex' ? refreshCodexOverview(threadId) : null,
   ]);
   const snapshot = overviewSnapshot(deviceId, undefined, cursorWindows);
-  snapshot.sessions = snapshot.sessions.filter(row => row.app !== 'codex' || codexBackend.canAccess(row.threadId, deviceId));
   if (exactBackend || app && app !== 'codex' || !nativeTargets().some(win => win.app === 'codex')) return snapshot;
 
   // Use the current desktop connection in MCP while keeping phone directory keys stable.
@@ -97,11 +96,9 @@ export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSessio
   return snapshot;
 }
 
-export async function refreshCodexOverview(threadId, deviceId) {
+export async function refreshCodexOverview(threadId) {
   try {
-    if (threadId) {
-      if (codexBackend.canAccess(threadId, deviceId)) await codexBackend.discoverThread(threadId);
-    }
+    if (threadId) await codexBackend.discoverThread(threadId);
     else await codexBackend.refreshDirectory();
   } catch { /* The independent desktop directory remains available. */ }
 }
@@ -230,7 +227,7 @@ export function overviewSnapshot(deviceId, selection, cursorWindows = null, { he
   const codexDirectory = liveCodexCatalog(now);
   for (const row of records) {
     const record = readLibrary().codex?.[row.id];
-    if (record?.archived || record?.deleted || excluded.sessions.has('codex:' + row.id) || !codexBackend.canAccess(row.id, deviceId)) continue;
+    if (record?.archived || record?.deleted || excluded.sessions.has('codex:' + row.id)) continue;
     const workspace = localFilePath(row.cwd), key = projectId('codex', workspace, '', CODEX_BACKEND);
     const desktop = collected.get(JSON.stringify([key, row.id]))?.value;
     collected.delete(JSON.stringify([key, row.id]));
@@ -335,21 +332,20 @@ export function overviewSnapshot(deviceId, selection, cursorWindows = null, { he
 
 export const refreshHeadlessOverview = refreshClaudeOverview;
 
-export function overviewSession(deviceId, { win, windowId, threadId }, { metadataOnly = false } = {}) {
+export function overviewSession(deviceId, { win, windowId, threadId }) {
   const sessions = overviewSnapshot(deviceId, { win, threadId }).sessions;
   let session = sessions.find(row => row.win === win && row.windowId === windowId && row.threadId === threadId);
   if (!session && String(win).split(':')[0] === 'cursor') {
     const matches = sessions.filter(row => row.app === 'cursor' && row.threadId === threadId && !row.dormant);
     if (matches.length === 1) [session] = matches;
   }
-  if (!session || !metadataOnly && session.app === 'codex' && !codexBackend.canAccess(threadId, deviceId))
-    throw new Error('会话已从目录移除，请刷新概览');
+  if (!session) throw new Error('会话已从目录移除，请刷新概览');
   const target = nativeTargets().find(row => row.app === session.app && (row.pageId || row.id) === session.windowId);
   return { session, target };
 }
 
 export async function overviewPreview(deviceId, { win, windowId, threadId }) {
-  if (win === 'codex') await refreshCodexOverview(threadId, deviceId);
+  if (win === 'codex') await refreshCodexOverview(threadId);
   if (win === 'claude') await settleClaudeOverview(threadId);
   const { session, target } = overviewSession(deviceId, { win, windowId, threadId });
   if (session.app === 'codex' && !session.host && (windowId === CODEX_BACKEND || codexAdapter.backendThread(threadId, session.host))) {

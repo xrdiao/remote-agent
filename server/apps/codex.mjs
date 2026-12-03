@@ -102,7 +102,7 @@ async function codexGoalRequest(session, id, action, message) {
 function backendAgentRows(s) {
   return [...codexBackend.records.values()].filter(row => {
     const saved = readLibrary().codex?.[row.id];
-    return !saved?.archived && !saved?.deleted && codexBackend.canAccess(row.id, s.deviceId);
+    return !saved?.archived && !saved?.deleted;
   }).map(row => ({ id: `thread:${CODEX_BACKEND}:${row.id}`,
     title: row.title, workspace: row.cwd, window: path.basename(row.cwd), group: '', lastUsed: row.updatedAt * 1000,
     current: s.codexBackend && row.id === s.threadId, running: !codexBackend.threads.get(row.id)?.disconnected && (codexBackend.threads.get(row.id)?.turns.some(turn => turn.status === 'inProgress') || false) }));
@@ -150,8 +150,7 @@ function backendQuestionState(id) {
 }
 
 function backendPublish(s, sent) {
-  if (!codexBackend.owns(s.threadId) || !codexBackend.canAccess(s.threadId, s.deviceId)
-      || !codexBackend.threads.has(s.threadId)) return false;
+  if (!codexBackend.owns(s.threadId) || !codexBackend.threads.has(s.threadId)) return false;
   const chat = codexBackend.chat(s.threadId, s.codexHistoryLimit || 60, undefined, s.expandedTools || new Set());
   const requests = new Map(chat.questions.requests.map(row => [row.id, row]));
   const native = backendQuestionState(s.threadId);
@@ -170,7 +169,7 @@ function backendPublish(s, sent) {
 }
 
 function backendPublishDraft(s) {
-  if (!codexBackend.owns(s.threadId) || !codexBackend.canAccess(s.threadId, s.deviceId)) return;
+  if (!codexBackend.owns(s.threadId)) return;
   const text = codexBackend.draft(s.threadId);
   if (!s.draftWriting && !s.sending && text !== s.lastDraft) {
     s.lastDraft = text;
@@ -230,7 +229,6 @@ async function bindBackend(s, req) {
     return !saved?.archived && !saved?.deleted && !row.phoneControl && samePath(path.resolve(localFilePath(row.cwd)), directory);
   })
     .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))[0]?.id);
-  if (id && !codexBackend.canAccess(id, s.deviceId)) throw new Error('当前设备未获准访问此手机会话');
   if (id && !codexBackend.hasWriter(id)) {
     const candidate = nativeTargets().find(win => win.app === 'codex' && win.pageId === preferred);
     const preferredRoots = candidate && nativeWindowAt(candidate.ws)?.roots;
@@ -282,8 +280,10 @@ const backendRoutes = {
       if (m.sel !== this.selectionKey()) throw new Error('会话已切换，请使用当前会话的按钮');
       if (!['fork', 'capacity-retry'].includes(m.actionId) || !codexBackend.chat(this.threadId, this.codexHistoryLimit || 60).items.some(item => item.btnItem === m.item && item.actions?.[m.n] === m.actionId))
         throw new Error('请求已更新，请查看最新选项');
-      if (m.actionId === 'capacity-retry') await codexBackend.retry(this.threadId, m.item);
-      else {
+      if (m.actionId === 'capacity-retry') {
+        codexBackend.assertPhoneToolAccess(this.threadId, this.deviceId);
+        await codexBackend.retry(this.threadId, m.item);
+      } else {
         const thread = await awaitCdpRead(codexBackend.fork(this.threadId, m.item, defaultCodexModelEffort));
         await bindBackend(this, { threadId: thread.id });
       }
@@ -292,6 +292,7 @@ const backendRoutes = {
   },
   codexRetry(m) {
     if (m.sel !== this.selectionKey()) return;
+    if (m.enabled === true) codexBackend.assertPhoneToolAccess(this.threadId, this.deviceId);
     this.codexRetrySettings = { ...m };
     codexBackend.setRetry(this, this.threadId, { enabled: m.enabled === true && this.visible && this.mode === 'chat',
       count: Math.max(1, Math.min(5, Math.round(Number(m.count) || 1))),
@@ -365,7 +366,7 @@ const backendRoutes = {
   async toolDetails(m) {
     const binding = ConversationRef.capture(this);
     if (m.sel !== binding.key) return;
-    if (this.codexBackend && m.open && codexBackend.owns(this.threadId) && codexBackend.canAccess(this.threadId, this.deviceId)) {
+    if (this.codexBackend && m.open && codexBackend.owns(this.threadId)) {
       const id = this.threadId, thread = codexBackend.threads.get(id) || await codexBackend.read(id);
       if (!binding.isCurrent(this) || !codexBackend.owns(id)) return;
       const item = thread.turns.flatMap(turn => turn.items).find(item => item.id === m.i);
@@ -447,7 +448,10 @@ const backendRoutes = {
   },
   async codexRequest(m) {
     if (codexBackend.requestRows(this.threadId).some(row => row.id === m.id)) {
-      if (m.field == null) await codexBackend.answer(this.threadId, m.id, m.n, m.fields);
+      if (m.field == null) {
+        codexBackend.assertPhoneToolAccess(this.threadId, this.deviceId);
+        await codexBackend.answer(this.threadId, m.id, m.n, m.fields);
+      }
       return;
     }
     const published = this.codexPublishedQuestions?.get(m.id);
@@ -472,6 +476,7 @@ const backendRoutes = {
       return row.input.filter(part => part.type === 'text').map(part => part.text).join('\n');
     }
     return codexBackend.withWriter(id, async () => {
+      if (m.action === 'edit' || m.action === 'send') codexBackend.assertPhoneToolAccess(id, this.deviceId);
       const row = codexBackend.queues.get(id)?.find(row => row.id === m.id);
       if (!row) throw new Error('排队消息已不存在');
       if (m.action === 'edit') await codexBackend.client.request('thread/queue/update', { threadId: id, queuedSubmissionId: m.id,
@@ -625,7 +630,6 @@ const backendRoutes = {
     await this.batchSessions(m.ids, m.requestId, async row => {
       const { windowId, id } = parseAgentRef(row.id);
       if (windowId === CODEX_BACKEND) {
-        if (!codexBackend.canAccess(id, this.deviceId)) throw new Error('当前设备未获准访问此手机会话');
         const thread = await codexBackend.read(id);
         if (thread.turns.some(turn => turn.status === 'inProgress')) throw new Error('会话正在运行，已跳过');
         return backendRoutes.codexArchive.call(this, { id: row.id });
@@ -648,7 +652,6 @@ const backendRoutes = {
   },
   async codexRename(m) {
     const id = parseAgentRef(m.id).id;
-    if (!codexBackend.canAccess(id, this.deviceId)) throw new Error('当前设备未获准访问此手机会话');
     const project = codexBackend.records.get(id)?.cwd || (id === this.threadId ? this.codexDirectory : undefined);
     const title = await adapter.manageBackendThread(id, 'rename', m.name, '', project && safeHomePath(project).real);
     publishSessionChange('codex', id, { action: 'rename', title });
@@ -656,7 +659,6 @@ const backendRoutes = {
   },
   async codexArchive(m) {
     const id = parseAgentRef(m.id).id;
-    if (!codexBackend.canAccess(id, this.deviceId)) throw new Error('当前设备未获准访问此手机会话');
     const project = codexBackend.records.get(id)?.cwd || (id === this.threadId ? this.codexDirectory : undefined);
     await adapter.manageBackendThread(id, 'archive', undefined, '', project && safeHomePath(project).real);
     publishSessionChange('codex', id, { action: 'archive' });
@@ -903,6 +905,7 @@ export const adapter = {
     if (!submit) return backendRoutes.draft.call(this, { text, draftEpoch: receipt?.draftEpoch });
     if (receipt) this.draftEpoch = receipt.draftEpoch || '';
     const binding = ConversationRef.capture(this), { threadId: id, key: sel } = binding, files = pendingUploads(sel, this.deviceId);
+    codexBackend.assertPhoneToolAccess(id, this.deviceId);
     const resumeProject = this.codexDirectory;
     const expectedTurnId = receipt?.expectedCodexTurnId
       ?? codexBackend.threads.get(id)?.turns.findLast(turn => turn.status === 'inProgress')?.id;
@@ -1255,6 +1258,7 @@ async codexGoal(message) {
   try {
     if (!id) throw new Error('请先打开或新建一个 Codex 会话');
     if (!['read', 'set', 'pause', 'resume', 'clear'].includes(action)) throw new Error('未知的 Goal 操作');
+    if (action === 'set' || action === 'resume') codexBackend.assertPhoneToolAccess(id, this.deviceId);
     if (action === 'set' && (typeof objective !== 'string' || !objective.trim() || objective.trim().length > 4000))
       throw new Error('请输入 1–4000 字的目标');
     const goal = await codexGoalRequest(this, id, action, message);

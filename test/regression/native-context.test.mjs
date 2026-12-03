@@ -32,10 +32,11 @@ registerHooks({ load(url, ctx, next) {
   return { ...loaded, source: nextSource };
 } });
 const { CodexState, codexBackend } = await import(root + 'server/codex/state.mjs');
-const { mcpOverviewSnapshot, overviewSnapshot, sessionLibraryForDevice } = await import(root + 'server/overview.mjs');
+const { mcpOverviewSnapshot, overviewSnapshot } = await import(root + 'server/overview.mjs');
+const { adapter: codexAdapter, nativeCapabilities: codexCapabilities } = await import(root + 'server/apps/codex.mjs');
 const { dispatchCompact } = await import(root + 'server/integrations/ra-mcp/compact.mjs');
 const { addDevice } = await import(root + 'lib/auth.mjs');
-const { favoriteSession, subscribeLibrary } = await import(root + 'lib/session-library.mjs');
+const { favoriteSession, sessionLibrarySnapshot, subscribeLibrary } = await import(root + 'lib/session-library.mjs');
 const { cancelExactCodexBackendTurn } = await import(root + 'server/codex/task-native.mjs');
 const project = await mkdtemp(path.join(homedir(), 'project-'));
 const other = await mkdtemp(path.join(homedir(), 'other-'));
@@ -59,43 +60,68 @@ function mock(wire, opts = {}) {
 }
 const methods = client => client.calls.map(row => row.method);
 
-// Library projection was returned to v563 semantics (no per-device filter) in step 2; the exact-read ACL part is covered by codex-directory.
-test.skip('public backend MCP read returns an unlisted exact thread and preserves device ACL and favorites', async () => {
+test('paired devices share Codex favorites and exact MCP reads while active phone tools require a participant', async () => {
   const owner = addDevice('owner').device;
   const outsider = addDevice('other device').device;
   const id = randomUUID(), unrelated = randomUUID();
+  const question = { id: 'phone-question', method: 'item/tool/requestUserInput', params: {
+    threadId: id, turnId: 'active-turn', questions: [{ id: 'confirm', question: 'Continue?', options: [{ label: 'Yes' }] }],
+  } };
+  const replies = [];
   const client = mock({
     'thread/list': () => ({ data: [] }),
     'thread/read': ({ threadId }) => ({ thread: native(threadId) }),
     'thread/turns/list': ({ threadId }) => { assert.equal(threadId, id); return { data: stored }; },
-  });
+  }, { async replyToRequest(request, result) { replies.push({ request, result }); } });
   const original = codexBackend.client;
   const recipient = Object.assign(new EventEmitter(), { readyState: 1, send(packet) { this.last = JSON.parse(packet); } });
-  const unsub = subscribeLibrary(recipient, () => sessionLibraryForDevice(outsider.id));
+  const unsub = subscribeLibrary(recipient);
   codexBackend.client = client;
   codexBackend.records.clear(); codexBackend.archivedThreads.clear(); codexBackend.directoryAt = 0;
   codexBackend.metadata.set(id, { phoneControl: { devices: [owner.id] } });
   const read = device => dispatchCompact({ device, scope: 'ra:read', client: 'fixture' }, 'ra_read',
     { action: 'read_session', params: { app: 'codex', window_id: 'backend', thread_id: id } });
   try {
-    favoriteSession('codex', id, true);
     favoriteSession('codex', unrelated, true);
-    assert.equal(recipient.last.records.codex[id], undefined);
-    assert.equal(recipient.last.records.codex[unrelated].favorite, true);
-    assert.equal(sessionLibraryForDevice(owner.id).records.codex[id].favorite, true);
     assert(!(await mcpOverviewSnapshot(owner.id, 'codex')).sessions.some(row => row.threadId === id));
+    favoriteSession('codex', id, true);
+    // Favorites for historical phone-control threads are part of the shared library.
+    assert.equal(recipient.last.records.codex[id].favorite, true);
+    assert.equal(recipient.last.records.codex[unrelated].favorite, true);
+    assert.equal(sessionLibrarySnapshot().records.codex[id].favorite, true);
+    codexBackend.phoneTools.set(id, {});
+    assert.doesNotThrow(() => codexBackend.assertPhoneToolAccess(id, owner.id));
     client.calls.length = 0;
-    const response = await read(owner);
-    assert(!response.isError, response.content[0].text);
-    const payload = JSON.parse(response.content[0].text);
-    assert.deepEqual((payload.result ?? payload).messages.map(row => row.text), ['original question', 'original answer']);
-    assert(methods(client).every(method => method === 'thread/read' || method === 'thread/turns/list'));
-    assert(!codexBackend.hasWriter(id));
-    client.calls.length = 0;
-    assert((await read(outsider)).isError);
-    assert.equal(client.calls.length, 0);
+    await assert.rejects(codexAdapter.sendBackendMessage.call({ deviceId: outsider.id, threadId: id }, 'test', true, 'idle'),
+      /未获准使用.*手机控制工具/);
+    assert.deepEqual(methods(client), []);
+    for (const device of [owner, outsider]) {
+      client.calls.length = 0;
+      // An exact history read uses the same backend for every paired device, including while phone tools are active.
+      const response = await read(device);
+      assert(!response.isError, response.content[0].text);
+      const payload = JSON.parse(response.content[0].text);
+      assert.deepEqual((payload.result ?? payload).messages.map(row => row.text), ['original question', 'original answer']);
+      assert(methods(client).includes('thread/turns/list'));
+      assert(methods(client).every(method => method === 'thread/read' || method === 'thread/turns/list'));
+      assert(!codexBackend.hasWriter(id));
+    }
+    codexBackend.writers.add(id);
+    codexBackend.request(question);
+    const [pending] = codexBackend.requestRows(id);
+    const answer = deviceId => codexCapabilities.backend.routes.codexRequest.call({ deviceId, threadId: id }, { id: pending.id, n: 0 });
+    await assert.rejects(answer(outsider.id), /未获准使用.*手机控制工具/);
+    assert.deepEqual(replies, []);
+    await answer(owner.id);
+    await assert.rejects(answer(owner.id), /已提交/);
+    assert.deepEqual(replies, [{ request: question, result: { answers: { confirm: { answers: ['Yes'] } } } }]);
+    codexBackend.phoneTools.delete(id);
+    assert.doesNotThrow(() => codexBackend.assertPhoneToolAccess(id, outsider.id));
   } finally {
     unsub();
+    codexBackend.phoneTools.delete(id);
+    codexBackend.requests.delete(question.id);
+    codexBackend.writers.delete(id);
     codexBackend.metadata.delete(id);
     codexBackend.records.clear(); codexBackend.archivedThreads.clear(); codexBackend.directoryAt = 0;
     codexBackend.client = original;

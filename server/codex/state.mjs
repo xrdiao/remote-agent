@@ -150,8 +150,12 @@ export class CodexState extends EventEmitter {
   }
   owns(id) { return this.records.has(id); }
   phoneControl(id) { return this.metadata.get(id)?.phoneControl; }
-  // Paired devices share the computer's Codex sessions (no per-device private sessions).
-  canAccess() { return true; }
+  assertPhoneToolAccess(id, deviceId) {
+    if (!this.phoneTools.has(id)) return;
+    const participants = this.phoneControl(id)?.devices;
+    if (!Array.isArray(participants) || !participants.includes(deviceId))
+      throw new Error('当前设备未获准使用此会话的手机控制工具');
+  }
   canWrite(id) {
     return this.client.ready && !this.archivedThreads.has(id)
       && (this.hasWriter(id) || this.managedThreads.has(id));

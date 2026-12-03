@@ -534,15 +534,15 @@ for (const disposition of ['same_turn', 'next_turn', 'cancelled']) {
     const first = await good('control', 'send_message', { ...address(id), message: 'first', client_request_id: 'first-' + disposition });
     const { query, input } = await ready.promise;
     const addressWithNow = { ...address(id), when: 'now', message: 'follow up' };
-    assert.equal((await call('control', 'send_message', addressWithNow, { ...access, device: stranger }))
+    const appendAccess = { ...access, device: stranger };
+    assert.equal((await call('control', 'send_message', { ...addressWithNow, project_path: other }, appendAccess))
       .receipt.error, 'claude_native_append_not_current');
-    assert.equal((await call('control', 'send_message', { ...addressWithNow, project_path: other }))
-      .receipt.error, 'claude_native_append_not_current');
-    assert.equal((await call('control', 'send_message', { ...addressWithNow, attachments: ['data:text/plain;base64,WA=='] }))
+    assert.equal((await call('control', 'send_message', { ...addressWithNow, attachments: ['data:text/plain;base64,WA=='] }, appendAccess))
       .receipt.error, 'native_operation_unsupported');
     const count = queries.length;
     const options = { ...addressWithNow, client_request_id: 'append-' + disposition };
-    const pending = call('control', 'send_message', options);
+    const pending = call('control', 'send_message', options, appendAccess);
+    // The second paired device can append to the same conversation and keeps its own operation receipt.
     const { value: next } = await query.pullInput();
     assert.equal(next.priority, 'next');
     assert.deepEqual(next.origin, { kind: 'human' });
@@ -556,8 +556,8 @@ for (const disposition of ['same_turn', 'next_turn', 'cancelled']) {
     assert.equal(receipt.operation_id, next.uuid);
     assert.equal(receipt.result.native_append.state, 'NATIVE_QUEUED');
     assert.equal(receipt.result.native_append.original_native_message_id, first.operation_id);
-    assert.equal((await call('control', 'send_message', options)).receipt.operation_id, next.uuid);
-    assert((await call('read', 'operation_status', { operation_id: next.uuid }, { ...access, device: stranger })).error);
+    assert.equal((await call('control', 'send_message', options, appendAccess)).receipt.operation_id, next.uuid);
+    assert((await call('read', 'operation_status', { operation_id: next.uuid })).error);
     if (disposition === 'cancelled') {
       let cancellations = 0;
       query.cancelAsyncMessage = async uuid => {
@@ -567,7 +567,7 @@ for (const disposition of ['same_turn', 'next_turn', 'cancelled']) {
         return true;
       };
       await good('control', 'queue_action', { ...address(id), action: 'remove', queue_id: next.uuid });
-      const observed = await good('read', 'operation_status', { operation_id: next.uuid });
+      const observed = await good('read', 'operation_status', { operation_id: next.uuid }, appendAccess);
       assert.equal(observed.state, 'ACKNOWLEDGED');
       assert.equal(observed.result.native_turn_id, undefined);
       assert.deepEqual(observed.result.native_append, { state: 'CANCELLED', original_native_message_id: input.uuid });
@@ -583,12 +583,13 @@ for (const disposition of ['same_turn', 'next_turn', 'cancelled']) {
       ? completed(input, 'BASE KIWI') : completed(next, 'KIWI');
     if (disposition === 'same_turn') terminal.user_message_uuids.push(next.uuid);
     query.emit(terminal);
-    const observed = await wait(() => good('read', 'operation_status', { operation_id: next.uuid }), row => row.state === 'ACKNOWLEDGED');
+    const observed = await wait(() => good('read', 'operation_status', { operation_id: next.uuid }, appendAccess),
+      row => row.state === 'ACKNOWLEDGED');
     assert.equal(observed.result.native_message_id, next.uuid);
     assert.equal(observed.result.native_turn_id, disposition === 'same_turn' ? input.uuid : next.uuid);
     assert.deepEqual(observed.result.native_append, { state: 'COMPLETED', disposition, original_native_message_id: input.uuid,
       native_result_id: terminal.uuid, user_message_uuids: disposition === 'same_turn' ? [input.uuid, next.uuid] : [next.uuid] });
-    assert.deepEqual((await good('control', 'send_message', options)).result.native_append, observed.result.native_append);
+    assert.deepEqual((await good('control', 'send_message', options, appendAccess)).result.native_append, observed.result.native_append);
     assert.equal(queries.length, count);
   });
 }

@@ -48,7 +48,7 @@ export async function manageOverviewSession(deviceId, body) {
   if (body.computer !== computerId()) throw new Error('所选电脑已变化，请刷新概览后重试');
   if (body.win === 'fusion') return manageFusionWorkbench(body);
   if (body.win === 'claude') await settleClaudeOverview(body.threadId);
-  const { session, target } = overviewSession(deviceId, body, { metadataOnly: body.action === 'favorite' });
+  const { session, target } = overviewSession(deviceId, body);
   const { app, threadId, windowId } = session, action = body.action;
   const id = app === 'codex' ? `thread:${windowId}:${threadId}` : threadId;
   if (action === 'favorite') {

@@ -107,7 +107,7 @@ export function claudeOverview(deviceId, threadId) {
       project: path.basename(root) || root };
     windows.set(projectId, win);
     const ref = claudeRef(deviceId, entry.id, entry.directory);
-    const turn = claudeCode.viewing(ref), pending = claudeCode.current(ref)?.snapshot().pending;
+    const turn = claudeCode.viewing(ref), pending = claudeCode.interactive(ref)?.snapshot().pending;
     const run = runOf(ref, entry.run || null);
     rows.push({ ...win, threadId: entry.id, title: entry.title, busy: !!turn,
       waiting: pending?.kind === 'question' ? 'q:' : pending ? 'approval' : '',

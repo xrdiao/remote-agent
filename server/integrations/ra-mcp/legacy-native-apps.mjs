@@ -386,17 +386,16 @@ async function createRealDeps() {
     prepareBackendInteraction: (row, receipt, pending, options) =>
       prepareCodexBackendInteraction(codexState.codexBackend, row, receipt, pending, options),
     isBackendThread: row => row.app === 'codex' && str(row.windowId) === CODEX_BACKEND,
-    backendInfo: async (id, deviceId, row, ownerProbe) => {
+    backendInfo: async (id, _deviceId, row, ownerProbe) => {
       const backend = codexState.codexBackend;
       if (!backend.records.has(id)) return { exists: false };
-      if (!backend.canAccess(id, deviceId)) return { exists: true, allowed: false };
       let nativeOwner = false;
       try { nativeOwner = (await (ownerProbe || registry.getUiAdapter('codex').adapter.backendOwner(id, false, '')))?.role === 'owner'; }
       catch { nativeOwner = true; }
       // Like the phone path, the matching authorized background thread may
       // be the first consumer of the app-server after a relay restart.
       if (!nativeOwner) try { await backend.client.connect(); } catch { /* readiness remains false */ }
-      return { exists: true, allowed: backend.canAccess(id, deviceId), ready: !!backend.client.ready,
+      return { exists: true, allowed: true, ready: !!backend.client.ready,
         writer: backend.hasWriter(id), writable: backend.canWrite(id),
         resumable: backend.canResume(id, row.workspace), nativeOwner };
     },

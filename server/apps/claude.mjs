@@ -16,7 +16,7 @@ import { watchChatUpdates } from '../agent/updates.mjs';
 import { claudeUploadBlock } from '../claude/content.mjs';
 import { beginNativeAppend, claudeAppendNotices, claudeQueueAction, claudeQueueRows, enqueueClaude,
   nativeAppendReceipt, updateNativeAppend, watchClaudeQueue } from '../claude/queue.mjs';
-import { claudeCode, claudeDirectory } from '../claude/state.mjs';
+import { claudeCode, claudeDirectory, sameClaudeConversation } from '../claude/state.mjs';
 import { UUID } from '../claude/protocol.mjs';
 import { claudeSettings } from '../claude/settings.mjs';
 import { changeClaudeSetting, claudeSetting } from '../claude/session-settings.mjs';
@@ -92,7 +92,7 @@ function publish(s, sent) {
       waiting: chat.waiting === 'question' ? 'q:' : chat.waiting, run, statusKnown: chat.busy || !!run && run.status !== 'unknown' }]);
   }
   const appendNotices = claudeAppendNotices(ref);
-  const active = claudeCode.current(ref);
+  const active = claudeCode.interactive(ref);
   s.emit({ t: 'chat', sel: s.selectionKey(), chat: { ...chat, queued: claudeQueueRows(ref), appendNotices,
     claudeCanAppend: claudeCode.canAppendNext(active), windowed: true, earlier: view.start > 0, empty: !s.threadId } }, sent);
 }
@@ -145,7 +145,7 @@ function watch(s) {
       refresh();
     });
     const stopQueue = watchClaudeQueue(binding => {
-      if (binding.deviceId === s.deviceId && binding.threadId === s.threadId && binding.projectPath === s.windowId) refresh();
+      if (sameClaudeConversation(binding, fromView(s))) refresh();
     });
     const timer = setInterval(() => { void foreignChange(s).then(changed => { if (changed) refresh(); }, () => {}); }, FOREIGN_POLL_MS);
     timer.unref?.();
@@ -403,7 +403,7 @@ const routes = {
   }),
   async stop(m) {
     assertView(this, m);
-    const turn = claudeCode.current(fromView(this));
+    const turn = claudeCode.interactive(fromView(this));
     if (!turn) return false;
     if (!await claudeCode.interrupt(turn)) throw Error('Claude Code 停止请求的原生回执待确认');
     return true;
@@ -440,7 +440,7 @@ const routes = {
     try {
       assertView(this, m);
       if (typeof m.item !== 'string' || !m.item.startsWith('permission:')) return false;
-      const turn = claudeCode.current(fromView(this));
+      const turn = claudeCode.interactive(fromView(this));
       const prepared = claudeCode.prepareRequest(turn, m.item.slice(11), 'permission', m.actionId);
       claudeCode.answer(turn, prepared);
       clicked = !!await claudeCode.decisionReceipt(prepared, 4500);
@@ -452,7 +452,7 @@ const routes = {
   },
   async opencodeQuestion(m) {
     assertView(this, m);
-    const turn = claudeCode.current(fromView(this));
+    const turn = claudeCode.interactive(fromView(this));
     const prepared = claudeCode.prepareRequest(turn, m.id, 'question', m.reject === true ? 'reject' : 'once', m.answers);
     claudeCode.answer(turn, prepared);
     if (!await claudeCode.decisionReceipt(prepared, 4500)) throw Error('Claude Code 提问回复的原生回执待确认');

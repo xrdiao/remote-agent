@@ -13,8 +13,9 @@ const MAX_FINISHED = 128;
 const METADATA_MS = 10 * 60 * 1000;
 const METADATA_TIMEOUT_MS = 20000;
 const denial = message => ({ behavior: 'deny', message });
-const sameBinding = (a, b) => a.app === b.app && a.transportId === b.transportId && a.deviceId === b.deviceId
+export const sameClaudeConversation = (a, b) => a.app === b.app && a.transportId === b.transportId
   && a.projectPath === b.projectPath && a.threadId === b.threadId;
+const sameBinding = (a, b) => a.deviceId === b.deviceId && sameClaudeConversation(a, b);
 const turnKey = (id, messageId) => JSON.stringify([id, messageId]);
 const validId = id => typeof id === 'string' && UUID.test(id);
 const recentWrite = (info, now) => info && now - info.lastModified < FOREIGN_WRITE_MS;
@@ -390,11 +391,15 @@ export class ClaudeState {
 
   busy(sessionId) { return this.#active.has(sessionId) || this.#mutating.has(sessionId); }
 
-  // The running turn of a conversation for display, whoever submitted it. Control
-  // still requires current() with the submitting owner.
   viewing(binding) {
     const turn = this.#active.get(binding.threadId);
-    return turn && !turn.finished && turn.binding.projectPath === binding.projectPath ? turn : null;
+    return turn && !turn.finished && sameClaudeConversation(binding, turn.binding) ? turn : null;
+  }
+
+  // Ordinary conversation controls are shared. Task and Fusion controls have their own bindings.
+  interactive(binding) {
+    const turn = this.viewing(binding);
+    return turn && !turn.taskId && (!turn.fusion || sameBinding(binding, turn.binding)) ? turn : null;
   }
 
   latest(binding) {
@@ -556,7 +561,7 @@ export class ClaudeState {
       // A recent mtime alone cannot identify another writer. Compare the physical
       // transcript when there is a prior turn from this binding to anchor the check.
       if (!owner.legacy || !recentWrite(info, this.now()) || !turn?.finished.resultId
-          || !turn.firstAssistantId || !sameBinding(turn.binding, binding)
+          || !turn.firstAssistantId || !sameClaudeConversation(turn.binding, binding)
           || !Number.isSafeInteger(info.fileSize)) return !await unchanged();
       const { sdk } = await this.sdk();
       if (typeof sdk.importSessionToStore !== 'function') return !await unchanged();
@@ -702,18 +707,18 @@ export class ClaudeState {
   }
 
   appendNext(binding, { id, text, beforeSubmit, update }) {
-    const turn = this.current(binding);
+    const turn = this.interactive(binding);
     if (!this.canAppendNext(turn) || !validId(id) || id === turn.messageId)
       throw new TaskAdapterError('definitely_not_applied', 'claude_native_append_not_current');
     beforeSubmit(turn.messageId);
-    turn.followup = { id, text, update };
+    turn.followup = { binding, id, text, update };
     turn.inputChanged.resolve();
     this.#view(turn);
   }
 
   async cancelNativeAppend(binding, id) {
     const turn = this.#active.get(binding.threadId), row = turn?.followup;
-    if (!turn || !sameBinding(binding, turn.binding) || !row || row.id !== id || row.started || row.done
+    if (!turn || !sameClaudeConversation(binding, turn.binding) || !row || row.id !== id || row.started || row.done
         || row.cancelRequested || typeof turn.query.cancelAsyncMessage !== 'function')
       throw new TaskAdapterError('definitely_not_applied', 'claude_native_append_not_current');
     row.cancelRequested = true;
@@ -729,7 +734,7 @@ export class ClaudeState {
   }
 
   #nextTurn(turn, followup) {
-    const next = new ClaudeTurn(turn.binding, { requestId: followup.id, messageId: followup.id, prompt: followup.text,
+    const next = new ClaudeTurn(followup.binding, { requestId: followup.id, messageId: followup.id, prompt: followup.text,
       model: turn.model, mode: turn.mode, fast: turn.fast, changed: value => this.#emit(value), viewed: value => this.#view(value) });
     Object.assign(next, { query: turn.query, yielded: true, sharedInput: true, capabilities: turn.capabilities });
     this.#active.set(turn.binding.threadId, next);

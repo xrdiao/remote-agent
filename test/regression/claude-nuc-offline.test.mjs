@@ -222,14 +222,15 @@ test('image-only prompt is accepted, approval shows the diff and is confirmed by
   await until(() => v.events.find(e => e.t === 'sent' && e.requestId === 'r2'));
   const card = await until(() => v.last('chat')?.chat.items.find(i => i.i?.startsWith('permission:')));
   assert.equal(v.last('chat').chat.waiting, 'approval'); assert.match(card.output, /\+bye/);
-  // another device sees the running turn but cannot decide it
   const v2 = makeSession('device-2');
   await attach(v2, project, A);
   assert.equal(v2.last('chat').chat.busy, true);
-  assert.ok(!v2.last('chat').chat.items.some(i => i.i?.startsWith('permission:')));
-  await assert.rejects(v2.s.handle({ t: 'click', item: card.i, actionId: 'once', sel, requestId: 'c0' }));
-  await v.s.handle({ t: 'click', item: card.i, actionId: 'once', sel, requestId: 'c1' });
-  assert.equal(v.last('clickDone').clicked, true);
+  // The permission request belongs to the active conversation. Either paired device may answer it once.
+  assert.equal(overviewSnapshot('device-2', { win: 'claude', threadId: A }).sessions[0]?.waiting, 'approval');
+  assert.equal(v2.last('chat').chat.items.find(i => i.i?.startsWith('permission:'))?.i, card.i);
+  await v2.s.handle({ t: 'click', item: card.i, actionId: 'once', sel: v2.s.selectionKey(), requestId: 'c0' });
+  assert.equal(v2.last('clickDone').clicked, true);
+  await assert.rejects(v.s.handle({ t: 'click', item: card.i, actionId: 'once', sel, requestId: 'c1' }));
   approval = null;
   await until(() => !v.last('chat').chat.busy);
   v.s.dispose(); v2.s.dispose();

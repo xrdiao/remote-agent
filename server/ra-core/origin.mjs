@@ -17,10 +17,9 @@ export function createOriginRegistry({ computerId, sessions, agents, openCode, c
       roots = [{ root: openCodeDirectory }];
     } else if (codexBackend) {
       const native = codex.threads.get(threadId);
-      if (!codex.canAccess(threadId, deviceId) || !codex.client.ready || !native || !samePath(native.cwd, codexDirectory)) return;
+      if (!codex.client.ready || !native || !samePath(native.cwd, codexDirectory)) return;
       roots = [{ root: codexDirectory }];
     } else {
-      if (app === 'codex' && !codex.canAccess(threadId, deviceId)) return;
       if (binding.cdp?.ws?.readyState !== 1 || binding.editorCdp?.ws?.readyState !== 1
         || sessionProject?.generation !== binding.sel || sessionProject.selection !== binding.key) return;
       roots = sessionProject.roots;

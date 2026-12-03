@@ -9,7 +9,7 @@ import { assertNativeSessionUnclaimedByTask } from '../session/task-ownership.mj
 import { fusionSessionReserved } from '../fusion/state.mjs';
 import { dispatchCapacity, dispatchQueueChanged, nextDispatchWaiter, onDispatchQueueChanged,
   registerDispatchActivity, registerDispatchWaiters } from '../agent/dispatch-capacity.mjs';
-import { claudeCode, claudeDirectory } from './state.mjs';
+import { claudeCode, claudeDirectory, sameClaudeConversation } from './state.mjs';
 import { claudeSettings } from './settings.mjs';
 import { UUID } from './protocol.mjs';
 
@@ -18,7 +18,7 @@ const file = path.join(DATA_DIR, 'claude-next-turn.json');
 const pending = new Set(), deferred = new Map(), listeners = new Set();
 let entries, authorizeMcp, wake;
 const unavailable = code => new TaskAdapterError('definitely_not_applied', code);
-const same = (a, b) => a.deviceId === b.deviceId && a.projectPath === b.projectPath && a.threadId === b.threadId;
+const same = (a, b) => a.deviceId === b.deviceId && sameClaudeConversation(a, b);
 const text = value => {
   if (typeof value !== 'string' || !value.trim() || Buffer.byteLength(value) > 16000) throw unavailable('invalid_task_prompt');
   return value;
@@ -62,7 +62,7 @@ const rowView = row => ({ id: row.id, t: row.text, state: row.state, queue: row.
   ...(row.native && { original_native_message_id: row.native, ...row.receipt }),
   ...(row.state === 'ACKNOWLEDGED' && { native_message_id: row.id }) });
 export const watchClaudeQueue = notify => { listeners.add(notify); return () => listeners.delete(notify); };
-export const claudeQueueRows = binding => [...load().values()].filter(row => same(row.binding, binding)
+export const claudeQueueRows = binding => [...load().values()].filter(row => sameClaudeConversation(row.binding, binding)
   && ['QUEUED', 'SUBMITTING', 'UNKNOWN', 'NATIVE_SUBMITTING', 'NATIVE_QUEUED', 'NATIVE_RUNNING'].includes(row.state)).map(rowView);
 
 export function nativeAppendReceipt(binding, id, prompt) {
@@ -91,7 +91,7 @@ export function updateNativeAppend(binding, id, { state, ...receipt }) {
   return rowView(store({ ...row, state, receipt: { ...row.receipt, ...receipt } }));
 }
 
-export const claudeAppendNotices = binding => [...load().values()].filter(row => row.native && same(row.binding, binding)
+export const claudeAppendNotices = binding => [...load().values()].filter(row => row.native && sameClaudeConversation(row.binding, binding)
   && (row.receipt?.native_result_id || row.state === 'CANCELLED')).slice(-8).map(rowView);
 
 export function enqueueClaude(binding, id, prompt, client) {
@@ -111,7 +111,7 @@ export function enqueueClaude(binding, id, prompt, client) {
 
 export function claudeQueueAction(binding, id, action, value) {
   const row = load().get(id);
-  if (!row || !same(row.binding, binding)) throw unavailable('native_project_context_mismatch');
+  if (!row || !sameClaudeConversation(row.binding, binding)) throw unavailable('native_project_context_mismatch');
   if (action === 'read') return rowView(row);
   if (row.native && row.state === 'NATIVE_QUEUED' && action === 'remove') {
     assertOwner(row);

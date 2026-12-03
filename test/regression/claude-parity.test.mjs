@@ -19,7 +19,7 @@ const { changeClaudeSetting } = await load('server/claude/session-settings.mjs')
 const { forkClaudeSession } = await load('server/claude/fork.mjs');
 const { DATA_DIR } = await load('lib/auth.mjs');
 const { fusionState } = await load('server/fusion/state.mjs');
-const { claudeQueueAction, enqueueClaude, startClaudeQueue } = await load('server/claude/queue.mjs');
+const { claudeQueueAction, claudeQueueRows, enqueueClaude, startClaudeQueue } = await load('server/claude/queue.mjs');
 const { getFusionProvider, getTaskAdapter } = await load('server/agents/registry.mjs');
 const deviceId = 'fixture';
 const ref = { app: 'claude', transportId: 'claude:agent-sdk', deviceId, projectPath: root, threadId: randomUUID() };
@@ -114,14 +114,18 @@ test('RA queue edits exact owned row, skips a restart fence, and promotes only t
   assert.equal(claudeQueueAction(ref, unknown, 'read').state, 'UNKNOWN');
   assert.throws(() => claudeQueueAction(ref, unknown, 'send'));
   enqueueClaude(ref, id, 'original');
-  assert.throws(() => claudeQueueAction({ ...ref, deviceId: 'other' }, id, 'edit', 'wrong'));
-  claudeQueueAction(ref, id, 'edit', 'edited');
+  const otherDevice = { ...ref, deviceId: 'other' };
+  assert(claudeQueueRows(otherDevice).some(row => row.id === id));
+  assert.throws(() => claudeQueueAction({ ...otherDevice, projectPath: root + '-wrong' }, id, 'edit', 'wrong'));
+  // The second device can edit this conversation's queue; the original submit ID and owner are retained.
+  assert.equal(claudeQueueAction(otherDevice, id, 'edit', 'edited').t, 'edited');
+  assert.throws(() => enqueueClaude(otherDevice, id, 'original'), { code: 'operation_id_conflict' });
   enqueueClaude(ref, discarded, 'remove');
   claudeQueueAction(ref, discarded, 'remove');
   fusionState.initialize();
   const close = startClaudeQueue();
   try {
-    claudeQueueAction(ref, id, 'send');
+    claudeQueueAction(otherDevice, id, 'send');
     for (let i = 0; i < 50 && claudeQueueAction(ref, id, 'read').state !== 'ACKNOWLEDGED'; i++) await delay(20);
     assert.equal(claudeQueueAction(ref, id, 'read').native_message_id, id);
     assert.deepEqual(prompts.map(row => [row.uuid, row.message.content]), [[id, 'edited']]);
@@ -189,9 +193,12 @@ for (const disposition of ['same_turn', 'next_turn']) {
     const turn = await state.start(ref, { requestId: ids[0], messageId: ids[0], prompt: 'original', created: true });
     for (let i = 0; i < 20 && !state.canAppendNext(turn); i++) await delay(10);
     assert(state.canAppendNext(turn));
-    assert.throws(() => state.appendNext({ ...ref, deviceId: 'wrong' }, { id: ids[1] }), { code: 'claude_native_append_not_current' });
-    state.appendNext(ref, { id: ids[1], text: 'additional', beforeSubmit: original => assert.equal(original, ids[0]),
+    assert.throws(() => state.appendNext({ ...ref, projectPath: root + '-wrong' }, { id: ids[1] }), { code: 'claude_native_append_not_current' });
+    const otherDevice = { ...ref, deviceId: 'other' };
+    // A second device can append to the same conversation, with the same native submission fence.
+    state.appendNext(otherDevice, { id: ids[1], text: 'additional', beforeSubmit: original => assert.equal(original, ids[0]),
       update: update => updates.push(update) });
+    assert.throws(() => state.appendNext(ref, { id: ids[1] }), { code: 'claude_native_append_not_current' });
     for (let i = 0; i < 20 && !closed; i++) await delay(10);
     assert(closed);
     assert.equal(observed.length, 2);
@@ -201,5 +208,6 @@ for (const disposition of ['same_turn', 'next_turn']) {
     assert.equal(updates.at(-1).state, 'COMPLETED');
     assert.equal(updates.at(-1).disposition, disposition);
     assert.deepEqual(updates.at(-1).user_message_uuids, disposition === 'same_turn' ? ids : [ids[1]]);
+    if (disposition === 'next_turn') assert.equal(state.find(otherDevice, ids[1]).binding.deviceId, otherDevice.deviceId);
   });
 }
