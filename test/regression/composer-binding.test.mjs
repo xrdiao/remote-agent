@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 
-const source = fs.readFileSync(new URL('../../server/page/chat-codex-dispatch.js', import.meta.url), 'utf8');
+const source = fs.readFileSync(new URL('../../server/drivers/codex/window/page/chat-codex-dispatch.js', import.meta.url), 'utf8');
 const thread = '01234567-1111-2222-3333-444444444444';
 const local = 'client-new-thread:12345678-1111-2222-3333-444444444444';
 const unrelated = 'client-new-thread:87654321-1111-2222-3333-444444444444';

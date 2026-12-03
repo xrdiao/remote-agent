@@ -11,12 +11,12 @@ import { chatImageReaders, cursorGeneratedImagePath } from './chat-image-sources
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 // The transcript fragments share one closure and retain their declaration order.
 const CHAT_FRAGMENTS = [
-  'chat-items.js', 'chat-codex-dispatch.js', 'chat-codex-history.js', 'chat-devin-transcript.js',
-  'chat-cursor-times.js', 'chat-codex-status.js', 'chat-native-items.js', 'chat-extract.js',
+  'chat-items.js', '../drivers/codex/window/page/chat-codex-dispatch.js', '../drivers/codex/window/page/chat-codex-history.js', 'chat-devin-transcript.js',
+  'chat-cursor-times.js', '../drivers/codex/window/page/chat-codex-status.js', 'chat-native-items.js', 'chat-extract.js',
 ];
 const FRAGMENTS = [
   'common.js', 'composer-target.js', 'devin-composer.js', 'devin.js', 'menus.js', CHAT_FRAGMENTS, 'composer.js', 'controls.js',
-  'agents.js', 'terminal.js', 'settings.js', 'terminal-dump.js', 'codex.js', 'fusion-tools.js', 'session-actions.js', 'compatibility.js', 'exports.js',
+  'agents.js', 'terminal.js', 'settings.js', 'terminal-dump.js', '../drivers/codex/window/page/codex.js', 'fusion-tools.js', 'session-actions.js', 'compatibility.js', 'exports.js',
 ];
 const readFragment = file => fs.readFileSync(path.join(DIR, file), 'utf8');
 const sources = FRAGMENTS.map(fragment =>

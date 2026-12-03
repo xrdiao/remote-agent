@@ -1,0 +1,214 @@
+import { readCodexRoutingSettings } from '../task/task-settings.mjs';
+import { codexApprovalSignal } from '../task/task-signals.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { samePath } from '../../../../lib/platform.mjs';
+import { fusionMcp } from '../../../fusion/mcp.mjs';
+import { CODEX_BACKEND, codexBackend } from '../app-server/state.mjs';
+import { FUSION_READ_TOOL } from '../../../fusion/contract.mjs';
+
+const codexThread = id => {
+  const cached = codexBackend.threads.get(id);
+  return cached && !cached.disconnected ? cached : codexBackend.read(id);
+};
+const codexIdentity = thread => ({ app: 'codex', threadId: thread.id, host: '', cwd: thread.cwd, roots: [{ root: thread.cwd, host: '' }] });
+function identifyBackendCall(context, { tool, arguments: args }) {
+  const { threadId, cwd } = context.native;
+  const channel = context.fusionMcp, generation = codexBackend.client.generation;
+  return new Promise((resolve, reject) => {
+    const done = (error, request) => {
+      clearTimeout(timer);
+      unsubscribe();
+      if (error) reject(error); else resolve(request);
+    };
+    const read = error => {
+      const thread = codexBackend.threads.get(threadId), turn = thread?.turns.at(-1);
+      if (error || context.fusionMcp !== channel || generation !== codexBackend.client.generation
+          || !codexBackend.hasWriter(threadId) || !thread || !samePath(thread.cwd, cwd))
+        return done(error || new Error('Codex 后台主控的原生会话归属已变化'));
+      if (turn && turn.status !== 'inProgress') return done(new Error('Codex 主控原生轮次已结束'));
+      const items = turn?.items.filter(row => row.type === 'mcpToolCall' && row.status === 'inProgress'
+        && row.server === 'ra-fusion' && row.tool === tool && isDeepStrictEqual(row.arguments, args)) || [];
+      if (items.length > 1) return done(new Error('Codex 主控当前有多个同参数原生调用'));
+      if (items.length === 1 && items[0].id) done(null, { id: items[0].id, params: {
+        threadId, turnId: turn.id, callId: items[0].id, tool, arguments: args,
+      } });
+    };
+    const unsubscribe = codexBackend.subscribe(threadId, read);
+    const timer = setTimeout(() => done(new Error('尚未核对到 Codex 主控的原生工具调用')), 3000);
+    read();
+  });
+}
+export const backgroundCodex = {
+  app: 'codex', name: 'Codex', kind: 'backend', transport: 'backend', windowId: CODEX_BACKEND, controller: true, worker: true,
+  modelSource: 'Codex 后台模型目录', lateCreationReceipt: true,
+  async connected() {
+    await codexBackend.client.connect();
+    return codexBackend.client.ready;
+  },
+  async open(binding) {
+    const thread = await codexBackend.readModelState(typeof binding === 'string' ? binding : binding.threadId);
+    return { app: 'codex', backend: CODEX_BACKEND, page: { id: CODEX_BACKEND }, native: codexIdentity(thread) };
+  },
+  async prepareProject() { await codexBackend.client.connect(); },
+  initializeApproval(binding, requested) {
+    return codexBackend.initializeNewTaskApproval(binding.threadId, binding.project.root, requested);
+  },
+  childRoots(context) { return codexBackend.childChats.get(context.native.threadId); },
+  async create(_agent, _context, spec) {
+    return codexIdentity(await codexBackend.create(spec.root, {
+      ...spec, onCreated: thread => spec.onCreated?.(thread.id, thread.cwd),
+      onLateCreated: spec.onLateCreated && (thread => spec.onLateCreated(thread.id, thread.cwd)),
+    }));
+  },
+  async models() {
+    await codexBackend.client.connect();
+    const models = [];
+    let cursor = null;
+    do {
+      const page = await codexBackend.client.request('model/list', { cursor, limit: 100, includeHidden: false });
+      models.push(...page.data.map(row => ({ id: row.model || row.id, label: row.displayName || row.id,
+        efforts: (row.supportedReasoningEfforts || []).map(item => item.reasoningEffort), source: 'Codex 后台模型目录' })));
+      cursor = page.nextCursor;
+    } while (cursor);
+    return models;
+  },
+  async info(_agent, { native: { threadId } }, catalog) {
+    if (catalog === 'sendError') return null;
+    if (catalog === 'name') {
+      const { thread } = await codexBackend.client.request('thread/read', { threadId, includeTurns: false });
+      return { exists: thread.id === threadId, title: thread.name, context: codexIdentity(thread) };
+    }
+    if (catalog === 'routingSettings') return readCodexRoutingSettings(codexBackend, threadId);
+    const thread = await codexBackend.readModelState(threadId);
+    const { model = thread.model, effort = thread.reasoningEffort } = thread.settings || {};
+    const usage = Object.values(codexBackend.statistics.get(threadId) || {}).findLast(row => row.usage)?.usage;
+    return { model, effort, family: model, usage: usage || null, usageBasis: 'Codex 后台原生会话用量' };
+  },
+  routingStatus({ native: { threadId } }, settings) {
+    return { busy: settings?.busy, waiting: codexBackend.requestRows(threadId).length > 0 };
+  },
+  async readTurn(_agent, { native: { threadId } }, { id = '', attemptId = '', generationId = '' } = {}) {
+    const { turns } = await codexThread(threadId);
+    const message = item => item.type === 'userMessage' && (item.clientId ? `${threadId}:user-message:${item.clientId}` : item.id);
+    const receipt = id || (attemptId ? `${threadId}:user-message:${attemptId}` : '');
+    const matching = receipt && turns.flatMap(turn => turn.items.filter(item => message(item) === receipt).map(user => ({ turn, user })));
+    const candidate = matching && matching.length === 1 ? matching[0] : undefined;
+    const matched = candidate && (!generationId || candidate.turn.id === generationId) ? candidate : undefined;
+    const turn = receipt ? matched?.turn : generationId ? turns.find(row => row.id === generationId) : turns.at(-1);
+    const user = receipt ? matched?.user : turn?.items.find(item => message(item));
+    const ended = ['completed', 'failed', 'interrupted'].includes(turn?.status);
+    const text = turn?.items.findLast(item => item.type === 'agentMessage' && item.text?.trim())?.text || '';
+    return { threadId, id: user && message(user), ids: turns.flatMap(row => row.items.map(message).filter(Boolean)),
+      user: user?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n'),
+      turnId: turn?.id, generationId: turn?.id, accepted: !!user, current: turn === turns.at(-1),
+      ended, completed: turn?.status === 'completed', text, error: turn?.error?.message };
+  },
+  action(_agent, { native: { threadId } }, action, value) {
+    if (action === 'send') return codexBackend.runCommand(threadId, () => codexBackend.send(threadId,
+      [{ type: 'text', text: value.text, text_elements: [] }], 'idle', value.requestId));
+    if (action === 'stop') return codexBackend.stop(threadId, value);
+    if (action === 'rename') return codexBackend.manage(threadId, action, value).then(title => ({ confirmed: true, title }));
+    if (!['model', 'effort'].includes(action)) throw new Error('不支持的 Codex 后台会话操作');
+    const field = action === 'effort' ? 'effort' : 'model';
+    return codexBackend.withWriter(threadId, async thread => {
+      await codexBackend.client.request('thread/settings/update', { threadId, [field]: value });
+      thread.settings[field] = value;
+      codexBackend.remember(thread);
+    });
+  },
+  submit(_agent, { native: { threadId } }, value, beforeSubmit, changed) {
+    return codexBackend.runCommand(threadId, async () => {
+      if (value.initializeApproval) await value.initializeApproval();
+      return codexBackend.send(threadId,
+        [{ type: 'text', text: value.text, text_elements: [] }], 'idle', value.requestId, {
+          beforeSubmit, unknown(_error, awaitingReceipt) { if (!awaitingReceipt) changed(_error); },
+          acceptLate: () => changed(), rejectLate: changed,
+        });
+    });
+  },
+  observe(context, action) { return codexBackend.withWriter(context.native.threadId, action); },
+  stop(agent, context, native) { return this.action(agent, context, 'stop', native.turnId); },
+  interaction(_agent, context, action, native) {
+    if (action.kind !== 'codexRequest') throw new Error('未知的 Codex 原生交互');
+    return this.answer(context.native.threadId, native.turnId, action);
+  },
+  async content(_agent, { native: { threadId } }, history, before) {
+    const thread = await codexThread(threadId);
+    const chat = codexBackend.chat(threadId, history ? Infinity : 80, thread);
+    if (history && before != null) {
+      const index = chat.items.findIndex(item => item.i === before);
+      if (index < 0) throw new Error('没有找到所选历史位置');
+      chat.items = chat.items.slice(Math.max(0, index - 80), index);
+      chat.earlier = index > 80;
+    }
+    if (chat.earlier) chat.before = chat.items[0]?.i;
+    return chat;
+  },
+  async bindController(agent, context, run, spec) {
+    if (context.fusionMcp) return { profileReady: true };
+    const binding = run.bindings.find(row => row.id === run.main.bindingId);
+    const { threadId } = context.native;
+    const tools = [...spec.tools, FUSION_READ_TOOL];
+    context.fusionMcp = await fusionMcp.bind(binding, {
+      ...spec, tools, identify: input => identifyBackendCall(context, input), changed: () => context.fusionChanged?.(),
+      recordConfig: mcp => agent.commit(run, next => { next.bindings.find(row => row.id === binding.id).mcp = mcp; }),
+    });
+    const developerInstructions = spec.instructions
+      + '\n先用 ra_fusion_read 的 read_workspace 查看快照；read_task 查看已有结果，list_models 查看已登记的模型索引。'
+      + '\n刷新原生模型目录、读取详情或远端执行资料、处理事件和待审结果、留下 Worker 复用依据或交付证据，继续使用 ra_fusion 对应动作及原生审批。'
+      + '\n在 functions.exec 中按工具名查找对应函数。';
+    context.releaseFusionProfile = codexBackend.bindFusionProfile(threadId, { developerInstructions,
+      config: { 'mcp_servers.ra-fusion': { url: context.fusionMcp.config.url } } });
+    await codexBackend.withWriter(threadId, async () => {
+      const { data } = await codexBackend.client.request('mcpServerStatus/list', { threadId, serverName: 'ra-fusion' });
+      const server = data.find(row => row.name === 'ra-fusion');
+      if (!server || !tools.every(({ name }) => server.tools?.[name]))
+        throw new Error('Codex 后台未确认 Fusion 主控工具已注册');
+    });
+    return { profileReady: true };
+  },
+  async unbindController(_agent, context) {
+    context.releaseFusionProfile?.();
+    await context.fusionMcp?.close();
+    context.fusionMcp = null;
+  },
+  subscribe(context, changed) { return codexBackend.subscribe(context.native.threadId, changed); },
+  toolRequests(_agent, context) { return context.fusionMcp.requests(); },
+  replyTool(_agent, context, request, result) { return context.fusionMcp.reply(request.id, result); },
+  async toolReplyReceipt(_agent, { native: { threadId, cwd } }, { native, codexReceipt }) {
+    if (codexReceipt.transport !== 'mcp') return null;
+    const thread = await codexBackend.readNativeThread(threadId);
+    if (thread.id !== threadId || !samePath(thread.cwd, cwd)) return null;
+    const item = thread.turns.find(turn => turn.id === native.turnId)?.items.find(row =>
+      row.type === 'mcpToolCall' && row.id === native.callId && row.server === 'ra-fusion');
+    if (!item || !['completed', 'failed'].includes(item.status) || !Array.isArray(item.result?.content)
+        || item.result.content.some(row => row.type !== 'text' || typeof row.text !== 'string')
+        || item.status === 'completed' && item.error != null) return null;
+    return { source: 'thread/read', status: 'consumed', host: '', threadId, turnId: native.turnId, callId: item.id,
+      tool: item.tool, arguments: item.arguments, result: { success: item.status === 'completed',
+        contentItems: item.result.content.map(row => ({ type: 'inputText', text: row.text })) } };
+  },
+  async status(_agent, context) {
+    const threadId = context.native.threadId;
+    const chat = await this.content(null, context, false);
+    const waiting = chat.questions.requests[0]?.id || '';
+    const request = [...codexBackend.requests.values()].find(row => row.params.threadId === threadId
+      && waiting === 'approval:' + JSON.stringify([threadId, row.params.turnId, row.id]));
+    return { chat, state: { run: chat.run, waiting, waitingText: chat.waitingText,
+      approval: request && codexApprovalSignal(request),
+      thread: threadId, busy: chat.busy } };
+  },
+  answer(threadId, expectedTurn, action) {
+    if (!expectedTurn) throw new Error('尚未核对该任务的原生轮次');
+    return codexBackend.answer(threadId, String(action.id), Number(action.n), action.fields || [], expectedTurn);
+  },
+  async cleanupState(_agent, { native: { threadId } }) {
+    const thread = await codexThread(threadId);
+    const archived = /[\\/]archived_sessions[\\/]/.test(thread.path || '');
+    return { exists: true, archived, running: thread.turns.some(turn => turn.status === 'inProgress'), context: codexIdentity(thread) };
+  },
+  async cleanup(_agent, { native: { threadId } }) {
+    await codexBackend.manage(threadId, 'archive');
+    return { confirmed: true, action: 'archive' };
+  },
+};
