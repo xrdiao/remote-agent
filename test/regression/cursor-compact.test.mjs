@@ -22,6 +22,8 @@ const ref = thread_id => ({ app, window_id: windowId, thread_id });
 const taskFiles = () => fs.readdirSync(taskDirectory).filter(name => name.endsWith('.json'))
   .map(name => JSON.parse(fs.readFileSync(path.join(taskDirectory, name), 'utf8')));
 const count = action => calls.filter(call => call.action === action).length;
+const steerClicks = row => calls.filter(call => call.id === row.threadId && call.action === 'queueSteer' && !call.payload.phase)
+  .map(call => call.payload.id);
 function createSession() {
   const threadId = 'fixture-cursor-' + ++next;
   const row = { app, windowId, threadId, workspace: project, host: '', statusKnown: true, busy: false,
@@ -82,17 +84,22 @@ const cdpFor = row => ({
       if (name === 'send') {
         assert.equal(payload.requireActive, true);
         if (payload.steerGenerationId) {
-          if (scenario.changedBeforeWrite || payload.steerGenerationId !== row.current?.generationId)
+          assert.equal(payload.when, 'queue');
+          scenario.beforeSteerEnqueue?.();
+          if (payload.steerGenerationId !== row.current?.generationId)
             return { dispatchRejected: 'native_turn_changed' };
         }
         if (scenario.tracked) assert(taskFiles().some(task => task.task_id === payload.requestId && task.thread_id === id
           && task.dispatch_boundary.request_id === payload.requestId && task.dispatch_boundary.phase === 'submitting'));
-        if (scenario.queue) row.queue.push({ id: 'queue-' + randomUUID(), t: payload.text });
-        else {
-          const original = row.current;
+        if (payload.when === 'queue') {
+          const queueId = 'queue-' + randomUUID();
+          row.queue.push({ id: queueId, t: payload.text });
+          if (payload.steerGenerationId) {
+            row.steerEnqueue = { queueId, requestId: payload.requestId, runId: payload.steerGenerationId };
+            return { queueId };
+          }
+        } else {
           const turn = runFor(row, payload.text, !scenario.late);
-          if (scenario.sameGeneration || scenario.nativeSteer) turn.generationId = original.generationId;
-          turn.isSteer = scenario.nativeSteer === true;
           if (scenario.late) turn.generationId = '';
           if (scenario.ambiguous) runFor(row, payload.text);
           if (scenario.end) finish(row, 'completed', 'native completion');
@@ -107,16 +114,30 @@ const cdpFor = row => ({
         row[payload.kind] = choice.id;
         return { menu: fixtureSettingMenu(row, payload.kind) };
       }
-      if (name === 'queueSteer' && scenario.lateSteer) {
-        const item = row.queue.find(entry => entry.id === payload.id);
+      if (name === 'queueSteer') {
+        const { id: queueId, requestId, runId, turnId, text, phase } = payload;
+        const index = row.queue.findIndex(entry => entry.id === queueId);
+        const item = row.queue[index];
         assert(item);
-        if (payload.phase === 'hover') return { hover: { x: 5, y: 5 } };
-        if (payload.phase === 'ready') return { ready: true };
-        assert.equal(payload.runId, row.current.generationId);
-        const messageId = 'steered-' + randomUUID();
-        row.steer = { id: messageId, user: item.t, requestId: 'wrong-generation', isSteer: true };
-        return { threadId: id, queueId: item.id, messageId, stillQueued: true,
-          delivery: { kind: 'promoting_to_steer', injectionId: item.id, expectedRunId: payload.runId, messageId } };
+        assert.deepEqual(row.steerEnqueue, { queueId, requestId, runId });
+        assert.equal(text, item.t);
+        if (runId !== row.current?.generationId) return { reason: 'native_turn_changed', stillQueued: true };
+        assert.equal(turnId, row.current.turnId);
+        if (phase === 'hover') {
+          scenario.onSteerHover?.();
+          return { hover: { x: 5, y: 5 } };
+        }
+        if (phase === 'ready') return { ready: true };
+        const { messageId = 'steered-' + randomUUID(), messageRequestId = '', isSteer = true,
+          isOptimistic = false } = scenario.promoteSteer?.(item) || {};
+        row.steer = { id: messageId, user: item.t, requestId: messageRequestId, isSteer, isOptimistic };
+        const delivery = { kind: 'promoting_to_steer', injectionId: queueId, expectedRunId: runId, messageId };
+        const receipt = { threadId: id, queueId, messageId, delivery };
+        if (isOptimistic) item.delivery = delivery;
+        else row.queue.splice(index, 1);
+        if (isOptimistic || !isSteer || runId !== row.current.generationId)
+          return { ...receipt, reason: 'native_steer_receipt_unconfirmed', stillQueued: isOptimistic };
+        return { ...receipt, generationId: runId, messageRequestId };
       }
       if (name === 'stop') {
         if (payload.generationId !== row.current.generationId || payload.messageId !== row.current.id
@@ -145,15 +166,13 @@ const cdpFor = row => ({
     }
     const steer = nativeRead.match(/const thread = "[^"]+", id = ("[^"]+");/);
     if (steer) {
-      if (scenario.lateSteer) {
-        const id = JSON.parse(steer[1]);
-        row.steerReads = (row.steerReads || 0) + 1;
-        return row.steer?.visible && row.steer.id === id && { threadId: row.threadId, messageId: id,
-          user: row.steer.user, requestId: row.steer.requestId, isSteer: row.steer.isSteer, queueConsumed: row.queue.length === 0 };
-      }
-      const turn = row.turns.get(JSON.parse(steer[1]));
-      return turn?.accepted && { messageId: turn.id, generationId: turn.generationId,
-        isSteer: turn.isSteer, user: turn.user };
+      const id = JSON.parse(steer[1]), bubble = row.steer;
+      const queueId = JSON.parse(nativeRead.match(/const queueId = ("[^"]+"), queue =/)[1]);
+      row.steerReads = (row.steerReads || 0) + 1;
+      if (bubble?.id !== id || bubble.isOptimistic) return null;
+      scenario.onSteerRead?.(bubble);
+      return { threadId: row.threadId, messageId: id, user: bubble.user, requestId: bubble.requestId, isSteer: bubble.isSteer,
+        queueConsumed: !row.queue.some(item => item.id === queueId || item.delivery?.messageId === id) };
     }
     const wanted = nativeRead.match(/const turn = await codexFusionTurn\(("[^"]*")/);
     if (wanted) {
@@ -169,7 +188,7 @@ const cdpFor = row => ({
   },
   async send(method, payload) {
     assert.equal(method, 'Input.dispatchMouseEvent');
-    assert.equal(payload.type, 'mouseMoved');
+    assert.deepEqual(payload, { type: 'mouseMoved', x: 5, y: 5 });
   },
 });
 const snapshot = async (id, wanted, request) => ({
@@ -307,15 +326,8 @@ const get = task_id => good('read', 'get_task', { task_id });
 const submit = (client_request_id, prompt, extra = {}) => rpc('control', 'submit_task',
   { app, project_path: project, prompt, client_request_id, session_policy: 'new', ...extra });
 
-// These cases model the older direct-steer protocol (send when:'now' + steerGenerationId). The adapter now
-// steers by queueing and promoting the queued item (Cursor's promoting_to_steer delivery), which this fake
-// does not implement. Kept as TODO until the promotion path has a fixture and a real Cursor 3.22 receipt.
-const DIRECT_STEER_TODO = 'adapter uses queue->promote steer; fixture models direct steer';
-const todoNames = new Set(['direct queue and steer preserve the native queue and message IDs',
-  'public steer reports successor generation as UNKNOWN and never re-sends',
-  'public steer rejects idle and stale generation; same UUID alone is insufficient']);
 function run(name, callback) {
-  test(name, todoNames.has(name) ? { todo: DIRECT_STEER_TODO } : {}, async () => {
+  test(name, async () => {
     scenario = { tracked: true };
     ackSdk = false;
     try { await callback(); }
@@ -416,10 +428,9 @@ run('an explicit unsupported Cursor approval mode blocks before sending', async 
   assert.equal(count('send'), writes);
 });
 
-run('direct queue and steer preserve the native queue and message IDs', async () => {
+run('queue and steer promotion preserve the native queue and message IDs', async () => {
   const row = createSession();
   scenario.tracked = false;
-  scenario.queue = true;
   const queued = await good('control', 'send_message', { ...ref(row.threadId), message: 'append later', when: 'queue', client_request_id: 'queue' });
   assert.equal(queued.state, 'ACKNOWLEDGED');
   const queueId = queued.result.native_queue_id;
@@ -430,21 +441,40 @@ run('direct queue and steer preserve the native queue and message IDs', async ()
   assert.equal(row.queue[0].t, 'edited queue');
   await good('control', 'queue_action', { ...ref(row.threadId), action: 'send', queue_id: queueId });
   assert.equal(row.queue.length, 0);
-  scenario.queue = false;
   const original = runFor(row, 'original running prompt');
-  scenario.nativeSteer = true;
-  const immediate = await good('control', 'send_message', { ...ref(row.threadId), message: 'steer now', when: 'now', client_request_id: 'now' });
+  const older = { id: 'older-queue-item', t: 'steer now' };
+  row.queue.push(older);
+  const args = { ...ref(row.threadId), message: older.t, when: 'now', client_request_id: 'now' };
+  const writes = count('send');
+  const immediate = await good('control', 'send_message', args);
   assert.equal(immediate.state, 'ACKNOWLEDGED');
-  assert.equal(immediate.result.native_message_id, row.current.id);
+  // Promotion consumes the new queue ID and produces a separate steer message on the original turn.
+  const promotedQueueId = row.steerEnqueue.queueId;
+  assert.equal(immediate.result.native_queue_id, promotedQueueId);
+  assert.equal(immediate.result.native_message_id, row.steer.id);
   assert.equal(immediate.result.native_generation_id, original.generationId);
   assert.equal(immediate.result.native_turn_id, original.id);
   assert.notEqual(immediate.result.native_message_id, original.id);
-  scenario.nativeSteer = false;
-  assert.equal(calls.findLast(item => item.action === 'send').payload.when, 'now');
-  scenario.queue = true;
+  assert.equal(row.current, original);
+  assert.deepEqual(row.queue, [older]);
+  // Public when: 'now' enqueues through the composer before invoking the native Steer control.
+  assert.equal(calls.findLast(item => item.action === 'send').payload.when, 'queue');
+  assert.deepEqual(calls.filter(call => call.id === row.threadId && call.action === 'queueSteer')
+    .map(call => call.payload.phase), ['hover', 'ready', undefined]);
+  const duplicate = await good('control', 'send_message', args);
+  assert.equal(duplicate.operation_id, immediate.operation_id);
+  assert.equal(duplicate.result.native_message_id, immediate.result.native_message_id);
+  assert.equal(count('send'), writes + 1);
+  assert.deepEqual(steerClicks(row), [promotedQueueId]);
+  await good('control', 'queue_action', { ...ref(row.threadId), action: 'remove', queue_id: older.id });
+
+  // A generation change after enqueue leaves the item available for manual queue control.
+  scenario.onSteerHover = () => runFor(row, 'successor after enqueue');
   const stillQueued = await rpc('control', 'send_message', { ...ref(row.threadId), message: 'unexpected queue', when: 'now' });
   assert.equal(stillQueued.value.state, 'UNKNOWN');
+  assert.equal(stillQueued.value.result.reason, 'native_turn_changed');
   assert.equal(stillQueued.value.result.native_queue_id, row.queue[0].id);
+  assert.deepEqual(steerClicks(row), [promotedQueueId]);
   await good('control', 'queue_action', { ...ref(row.threadId), action: 'remove', queue_id: row.queue[0].id });
   assert.equal(row.queue.length, 0);
 });
@@ -452,11 +482,17 @@ run('direct queue and steer preserve the native queue and message IDs', async ()
 run('public steer reports successor generation as UNKNOWN and never re-sends', async () => {
   scenario.tracked = false;
   const row = createSession(), prior = runFor(row, 'long task');
+  scenario.promoteSteer = item => {
+    const successor = runFor(row, item.t);
+    return { messageId: successor.id, messageRequestId: successor.generationId, isSteer: false };
+  };
   const args = { ...ref(row.threadId), message: 'try steer', when: 'now', operation_id: randomUUID() };
   const writes = count('send');
   const { value } = await rpc('control', 'send_message', args);
   assert.equal(value.state, 'UNKNOWN');
   assert.equal(value.result.reason, 'native_steer_generation_changed');
+  // The delivery retains the original queue ID alongside evidence of the successor generation.
+  assert.equal(value.result.native_queue_id, row.steerEnqueue.queueId);
   assert.equal(value.result.native_message_id, row.current.id);
   assert.equal(value.result.native_turn_id, row.current.id);
   assert.equal(value.result.native_generation_id, row.current.generationId);
@@ -466,13 +502,12 @@ run('public steer reports successor generation as UNKNOWN and never re-sends', a
   assert.equal(status.state, 'UNKNOWN');
   assert.equal((await rpc('control', 'send_message', args)).value.state, 'UNKNOWN');
   assert.equal(count('send'), writes + 1);
-  console.log('Mock successor evidence:', JSON.stringify({ operationId: args.operation_id, threadId: row.threadId,
-    before: prior.generationId, observed: value.result.native_generation_id, nativeMessageId: value.result.native_message_id }));
+  assert.deepEqual(steerClicks(row), [row.steerEnqueue.queueId]);
 });
 
 run('late native Cursor steer delivery reconciles the original operation without sending again', async () => {
   scenario.tracked = false;
-  scenario.queue = scenario.lateSteer = true;
+  scenario.promoteSteer = () => ({ isOptimistic: true, messageRequestId: 'wrong-generation' });
   const row = createSession(), original = runFor(row, 'current turn');
   const args = { ...ref(row.threadId), message: 'late steer', when: 'now', operation_id: randomUUID() };
   const writes = count('send');
@@ -481,7 +516,7 @@ run('late native Cursor steer delivery reconciles the original operation without
   assert.equal(value.state, 'UNKNOWN');
   assert.equal(value.result.native_message_id, row.steer.id);
   const queueId = row.queue.pop().id;
-  row.steer.visible = true;
+  row.steer.isOptimistic = false;
   const initialReads = row.steerReads;
   for (let i = 0; i < 20 && row.steerReads === initialReads; i++) await delay(50);
   assert(row.steerReads > initialReads);
@@ -501,7 +536,7 @@ run('late native Cursor steer delivery reconciles the original operation without
   assert.equal(receipt.original_receipt.state, 'UNKNOWN');
   assert.equal((await rpc('control', 'send_message', args)).value.state, 'ACKNOWLEDGED');
   assert.equal(count('send'), writes + 1);
-  assert.equal(calls.filter(call => call.id === row.threadId && call.action === 'queueSteer' && !call.payload.phase).length, 1);
+  assert.deepEqual(steerClicks(row), [queueId]);
 });
 
 run('public steer rejects idle and stale generation; same UUID alone is insufficient', async () => {
@@ -512,16 +547,25 @@ run('public steer rejects idle and stale generation; same UUID alone is insuffic
   assert.equal(idle.value.error, 'native_turn_inactive');
   assert.equal(count('send'), writes);
   const prior = runFor(row, 'long task');
-  scenario.changedBeforeWrite = true;
+  scenario.beforeSteerEnqueue = () => runFor(row, 'successor before enqueue');
   const stale = await attempt('stale generation');
   assert.equal(stale.value.error, 'native_turn_changed');
-  assert.equal(row.current.id, prior.id);
-  scenario.changedBeforeWrite = false;
-  scenario.sameGeneration = true;
+  // Cursor detects the changed generation before writing the queue item.
+  assert.notEqual(row.current.id, prior.id);
+  assert.equal(row.queue.length, 0);
+  assert.deepEqual(steerClicks(row), []);
+  delete scenario.beforeSteerEnqueue;
+  scenario.promoteSteer = () => ({ messageRequestId: row.current.generationId });
+  scenario.onSteerRead = bubble => { bubble.isSteer = false; };
   const withoutSteer = await attempt('same generation lacks native steer marker');
   assert.equal(withoutSteer.value.state, 'UNKNOWN');
   assert.equal(withoutSteer.value.result.reason, 'native_steer_receipt_unconfirmed');
-  assert.equal(withoutSteer.value.result.native_generation_id, prior.generationId);
+  // The promotion receipt and readback agree on the generation. The readback must also show the steer marker.
+  assert.equal(withoutSteer.value.result.native_generation_id, row.current.generationId);
+  assert.equal(withoutSteer.value.result.native_queue_id, row.steerEnqueue.queueId);
+  assert.equal(withoutSteer.value.result.native_message_id, row.steer.id);
+  assert.equal(row.queue.length, 0);
+  assert.deepEqual(steerClicks(row), [row.steerEnqueue.queueId]);
 });
 
 run('public settings use model ID and effort enum on the exact bound session', async () => {
