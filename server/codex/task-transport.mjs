@@ -7,6 +7,7 @@ import { leaseWindow } from '../window-use.mjs';
 import { PAGE_SRC } from '../page/build.mjs';
 import { workspaceAllowsSession } from '../integrations/ra-mcp/workspace.mjs';
 import { desktopTaskTransport as transport } from '../integrations/ra-mcp/legacy-native-apps.mjs';
+import { isNativeWindowChange, retryNativeWindowRead } from '../integrations/ra-mcp/desktop-task-context.mjs';
 import { normalizeLegacyProgress } from './task-progress-wire.mjs';
 import { codexBackendSubmission } from './task-native.mjs';
 export { normalizeLegacyProgress } from './task-progress-wire.mjs';
@@ -242,14 +243,19 @@ export async function readNativeProgress(device, args, deps, { taskProof = false
   requireScope(args?.auth, ['ra:read', 'ra:control']);
   const sel = selectArgs(args);
   const reviewer = typeof args?.auth?.allowSession === 'function' ? args.auth.allowSession : env.allowSession;
-  let selected;
-  try { selected = await selectSession(id, sel, env, reviewer, args.project_path); }
+  try {
+    return await retryNativeWindowRead(() => selectSession(id, sel, env, reviewer, args.project_path),
+      (selected, reselect) => readSelectedNativeProgress(id, sel, args, env, selected, reselect, taskProof));
+  }
   catch (error) {
     return { app: sel.app, window_id: sel.windowId, thread_id: sel.threadId, available: false,
       busy: false, waiting: '', last_reply: '', status_known: false, assistant_after: false,
       can_confirm_completion: false, waiting_request: null, approval_available: false,
-      last_user_message_id: '', reason: error.code || 'session_unavailable' };
+      last_user_message_id: '', reason: isNativeWindowChange(error) ? 'native_read_binding_changed' : error.code || 'session_unavailable' };
   }
+}
+
+async function readSelectedNativeProgress(id, sel, args, env, selected, reselect, taskProof) {
   let submission = args.expected_native_submission;
   const reconcile = sel.app === 'codex' && !selected.verdict.backend && args.reconcile_codex_send;
   const reconcileBackend = sel.app === 'codex' && selected.verdict.backend && args.reconcile_codex_send;
@@ -265,8 +271,11 @@ export async function readNativeProgress(device, args, deps, { taskProof = false
       }
       submission = await env.readSubmission(selected.row, args.after_message_id, args.expected_prompt);
     }
-    catch { return { available: false, busy: false, waiting: '', last_reply: '', can_confirm_completion: false,
-      current_turn: false, reason: args.reconcile_codex_send ? 'native_submission_receipt_unverifiable' : 'native_queue_promotion_unconfirmed' }; }
+    catch (error) {
+      if (isNativeWindowChange(error)) throw error;
+      return { available: false, busy: false, waiting: '', last_reply: '', can_confirm_completion: false,
+        current_turn: false, reason: args.reconcile_codex_send ? 'native_submission_receipt_unverifiable' : 'native_queue_promotion_unconfirmed' };
+    }
   }
   if (reconcileBackend) {
     const attempt = args.expected_codex_submit;
@@ -280,11 +289,17 @@ export async function readNativeProgress(device, args, deps, { taskProof = false
   }
   let info;
   try { info = await env.progress(id, selected.row, { ...args, expected_native_submission: submission }) || {}; }
-  catch (error) { info = { reason: error.code || 'native_info_unavailable' }; }
+  catch (error) {
+    if (!selected.verdict.backend && isNativeWindowChange(error)) throw error;
+    info = { reason: error.code || 'native_info_unavailable' };
+  }
   if (reconcileBackend && !await env.validDevice(id)) info = {};
   if (!selected.verdict.backend && info.available === true) {
-    const current = await selectSession(id, sel, env, reviewer, args.project_path).catch(() => null);
-    if (!current || current.verdict.target?.ws !== selected.verdict.target?.ws)
+    const current = await reselect().catch(error => {
+      if (isNativeWindowChange(error)) throw error;
+      return null;
+    });
+    if (!current)
       info = { reason: 'native_read_binding_changed' };
     else if (taskProof && env.codexWindowWriter && !(submission && (info.exactCompletion || info.exactFailure || info.exactCancellation))
         && !await env.codexWindowWriter(current.row, current.native).catch(() => false))
@@ -449,7 +464,8 @@ export async function cancelNativeTask(device, task, options = {}, deps) {
 export async function controlNativeSession(device, args, auth, deps) {
   if (['session_actions', 'manage_session'].includes(args.action)) return manageNativeSession(device, args, auth, deps);
   const readOnly = ['read_setting', 'read_queue'].includes(args.action);
-  return withNativeControl(device, args, auth, { readOnly, allowBusy: true, preserveDraft: true },
+  const retryRead = args.action === 'queue' && args.queue_action === 'read';
+  return withNativeControl(device, args, auth, { readOnly, retryRead, allowBusy: true, preserveDraft: true },
     async ({ view, events, requestId, env, row, native, setSetting }) => {
       if (['read_setting', 'set_setting'].includes(args.action)) {
         const value = args.action === 'read_setting' ? await readAgentSetting(view, args.kind, events, requestId)

@@ -9,6 +9,40 @@ import { sameWindowsRealProject } from '../../../lib/platform/windows.mjs';
 export const str = value => value == null ? '' : String(value);
 export const fail = code => { throw Object.assign(new Error(code), { code, outcomeUnknown: false }); };
 export const contextFor = row => ({ app: row.app, host: '', threadId: row.threadId });
+export const isNativeWindowChange = error => (error?.code || error?.message) === 'native_window_context_changed';
+
+// A read may acquire a new renderer for its original session and project.
+export async function retryNativeWindowRead(select, read) {
+  let original;
+  const selectSameSession = async () => {
+    const selected = await select();
+    const { app, windowId, threadId, workspace } = selected.row;
+    const backend = !!selected.verdict.backend;
+    if (original && (app !== original.app || windowId !== original.windowId || threadId !== original.threadId))
+      fail('binding_mismatch');
+    if (original && workspace !== original.workspace) fail('native_project_context_mismatch');
+    if (original && backend !== original.backend) fail('native_window_context_changed');
+    original ??= { app, windowId, threadId, workspace, backend };
+    return selected;
+  };
+  const attempt = async () => {
+    const selected = await selectSameSession();
+    if (selected.verdict.backend) return read(selected);
+    return read(selected, async () => {
+      const current = await selectSameSession();
+      if (current.verdict.target?.ws !== selected.verdict.target?.ws)
+        fail('native_window_context_changed');
+      return current;
+    });
+  };
+  try { return await attempt(); }
+  catch (error) {
+    if (original?.backend || !isNativeWindowChange(error)) throw error;
+    cdpRead.getStore()?.throwIfAborted();
+    return attempt();
+  }
+}
+
 export const call = (cdp, expression, context) => {
   if (context?.app !== 'codex') return cdp.evaluate(helpersCall(expression, context), { timeout: 10000 });
   const attached = nativeWindow(cdp), source = nativeWindowAt(cdp.wsUrl);

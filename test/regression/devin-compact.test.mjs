@@ -93,6 +93,7 @@ function nativeSource(row) {
     const matrix = expression.match(/\n\s+return (\[[^\n]+\])\.map\(id => \[id, h\.nativeSessionInfo\('devin', id, 'devinActions'\)\]\);/);
     if (matrix) return JSON.parse(matrix[1]).map(id => [id, profile(rows.get(id))]);
     if (expression.includes('function readDevinObservation(thread, receipt)')) {
+      stages.progressReads?.push(this.wsUrl);
       if (stages.replaceDuringRead) stages.socket = 'ws://fixture/devin-replaced';
       return observation(row);
     }
@@ -537,7 +538,7 @@ run('modern and legacy exact cancel use the original ACP request, session and tu
   assert.equal(touches('stop').length, 2);
 });
 
-run('unknown receipt stays fenced; a replaced renderer cannot settle another window', async () => {
+run('B5 keeps unknown receipts fenced and retries progress only in the same window', async () => {
   stages.ambiguous = true;
   const before = touches('submitPrompt').length;
   const ambiguousRequest = { app, project_path: root, prompt: 'ambiguous user echo',
@@ -557,10 +558,15 @@ run('unknown receipt stays fenced; a replaced renderer cannot settle another win
   const exact = await submit('renderer-switch','exact original native turn');
   const row = rows.get(exact.result.thread_id);
   terminal(row,'completed','owned completion');
-  stages.replaceDuringRead = true;
+  stages.progressReads = [];
+  stages.targetWindow = 'other-window';
   assert.equal((await get(exact.task_id)).state, 'ACKNOWLEDGED');
-  stages.replaceDuringRead = false;
-  assert.equal((await get(exact.task_id)).state,'COMPLETED');
+  assert.deepEqual(stages.progressReads, []);
+  delete stages.targetWindow;
+  stages.replaceDuringRead = true;
+  // B5 lets the same read confirm completion after it rebinds the original window and thread.
+  assert.equal((await get(exact.task_id)).state, 'COMPLETED');
+  assert.deepEqual(stages.progressReads, [ws, 'ws://fixture/devin-replaced']);
 });
 
 run('background reconciliation of a late receipt keeps the original native ID', async () => {

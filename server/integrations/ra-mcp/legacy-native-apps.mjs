@@ -14,6 +14,7 @@ import { workspaceAllowsSession } from './workspace.mjs';
 import { cdpRead } from '../../cdp.mjs';
 import { assertNativeProject, nativeSettingWriter, readNativeContext, inspectNativeWindow, inspectDesktopDispatchWindow,
   readDesktopDispatchSettings, prepareNativeView, createNativeSessionOnView } from './native-task-adapter.mjs';
+import { isNativeWindowChange, retryNativeWindowRead } from './desktop-task-context.mjs';
 import { readNativeConversationProgress, cancelExactNativeTurn, captureCodexNativeSubmission, prepareCodexNativeInteraction,
   readCodexBackendTaskProgress, readCodexBackendOccupancy, prepareCodexBackendInteraction, cancelExactCodexBackendTurn,
   readCodexDispatchReceipt, readCodexDispatchAcknowledgement } from '../../codex/task-native.mjs';
@@ -773,9 +774,15 @@ async function withNativeControl(device, args, auth, options, action, deps) {
   requireScope(auth, options.readOnly ? ['ra:read', 'ra:control'] : ['ra:control']);
   const sel = selectArgs(args), requestId = str(args.operation_id) || await env.newRequestId();
   const reviewer = typeof auth?.allowSession === 'function' ? auth.allowSession : env.allowSession;
-  const { row, native, verdict } = args.created_session
-    ? await selectCreatedSession(id, sel, env, reviewer, args)
-    : await selectSession(id, sel, env, reviewer, args.project_path, null, false, options.desktopDispatch);
+  const select = () => selectSession(id, sel, env, reviewer, args.project_path, null, false, options.desktopDispatch);
+  const run = (selected, recheckRead) => runNativeControl({ env, id, sel, requestId, reviewer, args, auth, options, action },
+    selected, recheckRead);
+  if (options.readOnly || options.retryRead) return retryNativeWindowRead(select, run);
+  return run(args.created_session ? await selectCreatedSession(id, sel, env, reviewer, args) : await select());
+}
+
+async function runNativeControl({ env, id, sel, requestId, reviewer, args, auth, options, action },
+  { row, native, verdict }, recheckRead) {
   const canAcquire = verdict => options.resumeCodex && verdict.resumable && typeof env.withCodexSendWriter === 'function';
   if (!options.readOnly && verdict.writable === false && !canAcquire(verdict)) fail('codex_runtime_owner_unverified');
   const assertWindowWriter = async () => {
@@ -809,7 +816,8 @@ async function withNativeControl(device, args, auth, options, action, deps) {
       }
       // Recheck authorization and the transport after attaching/selecting.
       const reselect = async () => {
-        const current = await selectSession(id, sel, env, reviewer, args.project_path, null, false, options.desktopDispatch);
+        const current = recheckRead ? await recheckRead()
+          : await selectSession(id, sel, env, reviewer, args.project_path, null, false, options.desktopDispatch);
         if (current.verdict.backend !== verdict.backend || current.verdict.target?.ws !== verdict.target?.ws)
           fail('native_window_context_changed');
         if (!options.readOnly && current.verdict.writable === false && !canAcquire(current.verdict)) fail('codex_runtime_owner_unverified');
@@ -825,7 +833,7 @@ async function withNativeControl(device, args, auth, options, action, deps) {
         });
         return receipt ?? setAgentSetting(view, kind, value, events, requestId, normalize);
       };
-      return await runAgentControl(view, () => {
+      const result = await runAgentControl(view, () => {
         auth.beforeAction?.();
         started = true;
         const execute = () => action({ view, row: current.row, verdict, env, events, requestId, sel, native, setSetting });
@@ -833,6 +841,11 @@ async function withNativeControl(device, args, auth, options, action, deps) {
           return env.withCodexSendWriter(current.row, async () => { await view.controlAuthorization(); return execute(); });
         return execute();
       });
+      if (recheckRead) {
+        await recheckRead();
+        assertBinding(view, row, sel.app, verdict.backend);
+      }
+      return result;
     } finally { release(); }
   });
   try { return await (options.desktopDispatch ? onDesktopDispatchWindow(sel.app, sel.windowId, control) : control()); }
@@ -862,22 +875,25 @@ async function readDesktopNativeSetting(device, args, auth, deps) {
   const env = await resolveDeps(deps), id = deviceIdOf(device), sel = selectArgs(args);
   requireScope(auth, ['ra:read', 'ra:control']);
   const reviewer = typeof auth?.allowSession === 'function' ? auth.allowSession : env.allowSession;
-  const { row, native, verdict } = await selectSession(id, sel, env, reviewer, args.project_path, null, true);
-  auth.authorizeDispatch?.();
-  let receipt;
-  try { receipt = await env.readDesktopSetting(row, native, args.kind); }
-  catch { fail('native_settings_receipt_unconfirmed'); }
-  if (receipt?.context?.app !== sel.app) fail('native_settings_receipt_unconfirmed');
-  assertNativeProject(receipt.context, row.workspace || '', row.threadId);
-  if (!receipt.menu) fail('native_settings_receipt_unconfirmed');
-  const current = await selectSession(id, sel, env, reviewer, args.project_path, null, true);
-  if (current.verdict.target.ws !== verdict.target.ws || current.row.workspace !== row.workspace)
-    fail('native_window_context_changed');
-  auth.beforeAction?.();
-  const { model, fast, items } = receipt.menu;
-  return { kind: args.kind, model, fast,
-    items: items.map(item => ({ ...item, value: String(item.id ?? item.label) })),
-    selection: new ConversationRef(sel).key };
+  const select = () => selectSession(id, sel, env, reviewer, args.project_path, null, true);
+  return retryNativeWindowRead(select, async ({ row, native }, reselect) => {
+    auth.authorizeDispatch?.();
+    let receipt;
+    try { receipt = await env.readDesktopSetting(row, native, args.kind); }
+    catch (error) {
+      if (isNativeWindowChange(error)) throw error;
+      fail('native_settings_receipt_unconfirmed');
+    }
+    if (receipt?.context?.app !== sel.app) fail('native_settings_receipt_unconfirmed');
+    assertNativeProject(receipt.context, row.workspace || '', row.threadId);
+    if (!receipt.menu) fail('native_settings_receipt_unconfirmed');
+    await reselect();
+    auth.beforeAction?.();
+    const { model, fast, items } = receipt.menu;
+    return { kind: args.kind, model, fast,
+      items: items.map(item => ({ ...item, value: String(item.id ?? item.label) })),
+      selection: new ConversationRef(sel).key };
+  });
 }
 
 export const desktopTaskTransport = Object.freeze({

@@ -6,6 +6,7 @@ import { prepareCursorCancel, prepareCursorNativePermission, prepareCursorNative
   readCursorSteerSubmission, readCursorSteerTarget, readCursorTaskProgress, setCursorTaskSetting } from '../../../cursor/task-native.mjs';
 import { protectDesktopTaskAdapter, readDesktopSession } from './legacy.mjs';
 import { desktopSignals } from './legacy-signals.mjs';
+import { retryNativeWindowRead } from '../desktop-task-context.mjs';
 import { workspaceAllowsSession } from '../workspace.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../task-adapter.mjs';
 
@@ -231,11 +232,15 @@ export function createCursorTaskAdapter(definition) {
   async function reconcileSteer(binding, args, context) {
     const { lateSend, nativeMessageId, nativeQueueId, operation_id: nativeRequestId } = args;
     if (!lateSend) return null;
-    const { address, row, env, native } = await select(binding, args, context, readScope);
-    const source = env.sourceFor(row, native);
-    if (source.cdp.wsUrl !== address || !binding.projectPath && row.workspace) return null;
-    const observed = await readCursorSteerSubmission(source, row, nativeMessageId, args.message, nativeQueueId);
-    await select(binding, args, context, readScope, false, address);
+    const observed = await retryNativeWindowRead(() => select(binding, args, context, readScope),
+      async ({ address, row, env, native }, reselect) => {
+        if (!binding.projectPath && row.workspace) return null;
+        const source = env.sourceFor(row, native);
+        if (source.cdp.wsUrl !== address) mismatch('native_window_context_changed');
+        const value = await readCursorSteerSubmission(source, row, nativeMessageId, args.message, nativeQueueId);
+        await reselect();
+        return value;
+      });
     if (!observed?.isSteer || !observed.queueConsumed || observed.requestId !== '' && observed.requestId !== lateSend.generationId)
       return null;
     const ids = { nativeRequestId, nativeQueueId, nativeMessageId, nativeTurnId: lateSend.turnId, generationId: lateSend.generationId };
@@ -248,15 +253,18 @@ export function createCursorTaskAdapter(definition) {
     const done = (fields, exact = binding) => useful(exact, context, fields);
     if (task && task.device !== deviceId(context)) return done({ state: 'unknown', reason: 'task_not_found' });
     try {
-      const selected = await select(binding, query, context, task ? undefined : readScope);
-      const { row, address, env, native } = selected;
-      const source = env.sourceFor(row, native);
-      if (source.cdp.wsUrl !== address) mismatch('native_window_context_changed');
-      const value = await readCursorTaskProgress(source, row, { after_message_id: messageId,
-        expected_prompt: task?.prompt ?? args?.expected_prompt, expected_turn_id: task?.native_turn_id ?? task?.approval_native_turn_id ?? args?.expected_turn_id,
-        expected_cancel_turn_id: task?.note === 'native_cancel_requested_unconfirmed' ? task.cancel_native_turn_id : args?.expected_cancel_turn_id,
-        expected_native_generation_id: task?.cancel_native_generation_id || task?.native_generation_id || args?.expected_native_generation_id });
-      await select(selected.binding, query, context, task ? undefined : readScope, false, address);
+      const { selected, value } = await retryNativeWindowRead(() => select(binding, query, context, task ? undefined : readScope),
+        async (selected, reselect) => {
+          const { row, address, env, native } = selected;
+          const source = env.sourceFor(row, native);
+          if (source.cdp.wsUrl !== address) mismatch('native_window_context_changed');
+          const value = await readCursorTaskProgress(source, row, { after_message_id: messageId,
+            expected_prompt: task?.prompt ?? args?.expected_prompt, expected_turn_id: task?.native_turn_id ?? task?.approval_native_turn_id ?? args?.expected_turn_id,
+            expected_cancel_turn_id: task?.note === 'native_cancel_requested_unconfirmed' ? task.cancel_native_turn_id : args?.expected_cancel_turn_id,
+            expected_native_generation_id: task?.cancel_native_generation_id || task?.native_generation_id || args?.expected_native_generation_id });
+          await reselect();
+          return { selected, value };
+        });
       const turn = { nativeMessageId: messageId, nativeTurnId: value.nativeTurnId, generationId: value.nativeGenerationId };
       const pending = value.waitingRequest;
       const ids = { ...turn, requestId: pending?.id, toolUseId: pending?.native?.requestId,
@@ -444,7 +452,8 @@ export function createCursorTaskAdapter(definition) {
       if (args.queue_action === 'edit' && !String(args.text || '').trim()) reject('definitely_not_applied', 'invalid_text');
       const transport = await taskTransport();
       const { executeAgentControl } = await agentControl();
-      return transport.withNativeControl(context.device, args, context.auth, { allowBusy: true, preserveDraft: true },
+      return transport.withNativeControl(context.device, args, context.auth,
+        { allowBusy: true, preserveDraft: true, retryRead: args.queue_action === 'read' },
         async ({ view, requestId }) => {
           try {
             const { value } = await executeAgentControl(view, { action: 'queue', requestId,

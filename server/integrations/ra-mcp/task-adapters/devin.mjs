@@ -7,6 +7,7 @@ import { devinActionProfileKey, isDevinAcpReceipt, prepareDevinAcpCancel, prepar
   readDevinQueuedSubmission } from '../../../devin/task-native.mjs';
 import { readNativeContext, assertNativeProject } from '../desktop-task-context.mjs';
 import { protectDesktopTaskAdapter, readDesktopSession } from './legacy.mjs';
+import { retryNativeWindowRead } from '../desktop-task-context.mjs';
 import { desktopSignals } from './legacy-signals.mjs';
 import { workspaceAllowsSession } from '../workspace.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../task-adapter.mjs';
@@ -232,9 +233,12 @@ export function createDevinTaskAdapter(definition) {
   async function reconcileQueuedSend(binding, args, context) {
     const { lateSend, nativeQueueId, operation_id: nativeRequestId } = args;
     if (!lateSend) return null;
-    const selected = await select(binding, args, context, scopeRead);
-    const delivered = await readDevinQueuedSubmission(nativeSource(selected), selected.row, nativeQueueId, args.message);
-    await select(binding, args, context, scopeRead, { address: selected.address });
+    const delivered = await retryNativeWindowRead(() => select(binding, args, context, scopeRead),
+      async (selected, reselect) => {
+        const value = await readDevinQueuedSubmission(nativeSource(selected), selected.row, nativeQueueId, args.message);
+        await reselect();
+        return value;
+      });
     if (!delivered) return null;
     const ids = { nativeRequestId, nativeQueueId, nativeMessageId: delivered.messageId, nativeTurnId: delivered.turnId };
     return result(binding, context, { outcome: 'submitted', ...ids, proof: evidence('submission', binding, ids) });
@@ -245,12 +249,15 @@ export function createDevinTaskAdapter(definition) {
     const query = task ? addressed(task) : args;
     const nativeMessageId = task ? task.native_message_id || task.dispatch_boundary?.message_id : args.after_message_id;
     try {
-      const selected = await select(binding, query, context, task ? undefined : scopeRead);
-      const value = await readDevinProgress(nativeSource(selected), selected.row, { after_message_id: nativeMessageId,
-        expected_prompt: task?.prompt ?? args?.expected_prompt,
-        expected_turn_id: task?.native_turn_id ?? task?.approval_native_turn_id ?? args?.expected_turn_id,
-        expected_cancel_turn_id: task?.cancel_native_turn_id ?? args?.expected_cancel_turn_id });
-      await select(selected.binding, query, context, task ? undefined : scopeRead, { address: selected.address });
+      const { selected, value } = await retryNativeWindowRead(() => select(binding, query, context, task ? undefined : scopeRead),
+        async (selected, reselect) => {
+          const value = await readDevinProgress(nativeSource(selected), selected.row, { after_message_id: nativeMessageId,
+            expected_prompt: task?.prompt ?? args?.expected_prompt,
+            expected_turn_id: task?.native_turn_id ?? task?.approval_native_turn_id ?? args?.expected_turn_id,
+            expected_cancel_turn_id: task?.cancel_native_turn_id ?? args?.expected_cancel_turn_id });
+          await reselect();
+          return { selected, value };
+        });
       const identity = { nativeMessageId, nativeTurnId: value.nativeTurnId };
       const pending = value.waitingRequest;
       return result(selected.binding, context, { ...identity, activeTurn: identity,
@@ -304,7 +311,7 @@ export function createDevinTaskAdapter(definition) {
   async function controlSession(args, context, operation) {
     const transport = await transportFor();
     const { readAgentSetting, executeAgentControl } = await import('../../../agent/control.mjs');
-    const onlyRead = ['setting-read', 'queue-read'].includes(operation) || args.queue_action === 'read';
+    const onlyRead = ['setting-read', 'queue-read'].includes(operation) || operation === 'queue-write' && args.queue_action === 'read';
     return transport.withNativeControl(context.device, args, context.auth,
       { allowBusy: true, preserveDraft: true, readOnly: onlyRead }, async options => {
         const { view, events, requestId, row, native, verdict, env, setSetting } = options;

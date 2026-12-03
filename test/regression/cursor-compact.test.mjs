@@ -159,8 +159,9 @@ const cdpFor = row => ({
     if (wanted) {
       const id = JSON.parse(wanted[1]), turn = row.turns.get(id);
       if (nativeRead.includes('const fusion = await nativeSessionInfo')) {
-        if (scenario.replaceSocketOnRead) scenario.socket = 'ws://fixture/replaced-cursor-page';
-        return { turn: turn && { ...turn }, fusion: pendingFusion(row), ownsOutput: false };
+        scenario.progressReads?.push(this.wsUrl);
+        const stale = scenario.replaceSocketOnRead?.();
+        return { turn: turn && { ...turn, ...(stale && { error: 'stale renderer failure' }) }, fusion: pendingFusion(row), ownsOutput: false };
       }
       return turn && { ...turn };
     }
@@ -190,10 +191,18 @@ const deps = {
   windowState: async () => ({ threadId: '', workspace: project, creationReady: !scenario?.creationUnavailable, host: '' }),
   routingTarget: async (_app, _project, requested) => requested.model
     ? { model: 'grok-4.7', effort: 'high' } : { model: 'cursor-test', effort: 'medium' },
-  readDesktopSetting: async (row, _native, kind) => ({ context: currentContext(row), menu: fixtureSettingMenu(row, kind) }),
+  readDesktopSetting: async (row, native, kind) => {
+    const receipt = { context: currentContext(row), menu: fixtureSettingMenu(row, kind) };
+    scenario.onSettingRead?.(row, native.targets[0].ws);
+    return receipt;
+  },
   desktopRoutingSettings: async row => ({ model: row.model || 'cursor-test', effort: row.effort || 'medium', statusKnown: true,
     busy: row.state === 'running', waiting: row.request ? 'approval' : '' }),
-  prepareView: async (view, row) => { assert.equal(view.threadId, row.threadId); assert(owned.has(row.threadId)); },
+  prepareView: async (view, row) => {
+    assert.equal(view.threadId, row.threadId);
+    assert(owned.has(row.threadId));
+    scenario.onPrepareView?.(view);
+  },
   createOnView: async (_view, task, beforeCreate) => {
     beforeCreate();
     assert(taskFiles().some(record => record.task_id === task.task_id && record.dispatch_boundary.phase === 'creating'));
@@ -536,6 +545,63 @@ run('public settings use model ID and effort enum on the exact bound session', a
   assert.equal(first.model, 'grok-4.7');
 });
 
+run('B5 settings re-read the same project on a replacement renderer', async () => {
+  const row = createSession(), replacement = ws + '-replacement', reads = [];
+  scenario.onSettingRead = (selected, address) => {
+    assert.equal(selected.threadId, row.threadId);
+    reads.push(address);
+    if (address === ws) {
+      scenario.socket = replacement;
+      row.effort = 'high';
+    }
+  };
+  const args = { ...ref(row.threadId), kind: 'effort' };
+  const value = await good('read', 'read_session_setting', args);
+  assert.deepEqual(reads, [ws, replacement]);
+  assert.equal(value.items.find(item => item.checked)?.value, 'high');
+
+  scenario.onSettingRead = (_, address) => {
+    reads.push(address);
+    scenario.socket = ws;
+    row.workspace = fs.mkdtempSync(path.join(home, 'other-project-'));
+  };
+  const rejected = await rpc('read', 'read_session_setting', args);
+  assert.equal(rejected.bad, true);
+  assert.equal(rejected.value.error, 'native_project_context_mismatch');
+  assert.deepEqual(reads, [ws, replacement, replacement]);
+});
+
+run('B5 queue read retries attachment once and a write never retries', async () => {
+  const row = createSession(), replacement = ws + '-replacement', prepares = [];
+  const address = ref(row.threadId);
+  row.queue.push({ id: 'original-queue-item', t: 'original queued text' });
+  scenario.onPrepareView = view => {
+    prepares.push(view.cdp.wsUrl);
+    scenario.socket = replacement;
+  };
+  const value = await good('read', 'read_session_queue', address);
+  assert.deepEqual(value.queued, row.queue);
+  assert.deepEqual(prepares, [ws, replacement]);
+
+  prepares.length = 0;
+  scenario.onPrepareView = view => {
+    prepares.push(view.cdp.wsUrl);
+    scenario.socket = view.cdp.wsUrl === ws ? replacement : ws;
+  };
+  const unstable = await rpc('read', 'read_session_queue', address);
+  assert.equal(unstable.bad, true);
+  assert.equal(unstable.value.error, 'native_window_context_changed');
+  assert.deepEqual(prepares, [replacement, ws]);
+
+  prepares.length = 0;
+  const writes = count('taskSetting');
+  const rejected = await rpc('control', 'set_session_setting', { ...address, kind: 'effort', value: 'high' });
+  assert.equal(rejected.bad, true);
+  assert.equal(rejected.value.error, 'native_window_context_changed');
+  assert.deepEqual(prepares, [replacement]);
+  assert.equal(count('taskSetting'), writes);
+});
+
 run('explicit existing-session task sets advertised tuple before send; invalid effort never sends', async () => {
   const row = createSession(), invalid = createSession(), writes = count('send');
   const fields = thread_id => ({ ...ref(thread_id), project_path: project, model: 'native-grok-id' });
@@ -728,17 +794,22 @@ run('late Cursor submission reattaches to the exact active generation', async ()
   assert.equal(getStoredTask(paired, value.task_id).state, 'COMPLETED');
 });
 
-run('readback refuses a replaced renderer and preserves exact native failure evidence', async () => {
+run('B5 progress retries a replaced renderer and preserves exact native failure evidence', async () => {
   const { value } = await submit('replace-renderer', 'same generation on read');
   assert.equal(value.state, 'ACKNOWLEDGED');
   const id = value.task_id, row = rows.get(value.result.thread_id);
   finish(row, 'failed');
-  scenario.replaceSocketOnRead = true;
-  assert.equal((await get(id)).state, 'ACKNOWLEDGED');
-  assert.equal(getStoredTask(paired, id).state, 'ACKNOWLEDGED');
-  scenario.replaceSocketOnRead = false;
+  const replacement = ws + '-replacement';
+  scenario.progressReads = [];
+  scenario.replaceSocketOnRead = () => {
+    if (scenario.socket === replacement) return false;
+    scenario.socket = replacement;
+    return true;
+  };
   const failure = await get(id);
+  // B5 discards the replaced renderer's evidence and confirms the failure in the same read.
   assert.equal(failure.state, 'FAILED');
+  assert.deepEqual(scenario.progressReads, [ws, replacement]);
   assert.equal(failure.native_generation_id, value.result.native_generation_id);
   assert.equal(getStoredTask(paired, id).error, 'native generation failed');
 });

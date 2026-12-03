@@ -108,6 +108,32 @@ test('Codex history honors authorization and rejects a changed project before re
   assert((await read(windowId)).error);
   assert.deepEqual(reads, []);
 });
+test('B5 Codex progress returns evidence from the replacement renderer for the original thread', async () => {
+  const { readNativeProgress } = await load('server/codex/task-transport.mjs');
+  const messageId = 'original-message', replacement = ws + '-replacement', addresses = [];
+  let address = ws;
+  const deps = {
+    validDevice: async id => id === device.id,
+    snapshot: async () => ({ sessions: [{ app, threadId, windowId, workspace: project, host: '' }] }),
+    nativeInfo: async () => ({ targets: [{ ...target, ws: address }] }),
+    progress: async (id, row, args) => {
+      assert.equal(id, device.id);
+      assert.equal(row.threadId, threadId);
+      assert.equal(row.workspace, project);
+      assert.equal(args.after_message_id, messageId);
+      addresses.push(address);
+      const last = address === ws ? 'stale reply' : 'verified reply';
+      address = replacement;
+      return { available: true, statusKnown: true, currentTurn: true, exactCompletion: true,
+        completed: true, assistantAfter: true, lastUserMessageId: messageId, last };
+    },
+  };
+  const progress = await readNativeProgress(device, { app, window_id: windowId, thread_id: threadId,
+    project_path: project, after_message_id: messageId, auth: { scope: 'ra:read' } }, deps);
+  assert.deepEqual(addresses, [ws, replacement]);
+  assert.equal(progress.can_confirm_completion, true);
+  assert.equal(progress.last_reply, 'verified reply');
+});
 test('v563 quota mapping retains its native app scope and ordinary messages', async () => {
   const { agentErrorMessage } = await load('server/agent/primitives.mjs');
   for (const [id, name] of Object.entries({ codex: 'Codex', cursor: 'Cursor', devin: 'Devin', fusion: 'Fusion', opencode: 'opencode' })) {
