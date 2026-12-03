@@ -462,3 +462,10 @@ Worker 1（`275899ec-1e35-44d9-96df-9c78da238885`）独立副本正向应用与�
 - **OpenCode 原生失败。** v566 与 v538 的普通消息请求都发送 `model: { providerID, modelID }`。上一轮省略的是 MCP 的模型参数，RA 仍解析模型并组装原生请求。正式 OpenCode 1.15.5 数据库的 `session_message` 现有 `seq INTEGER NOT NULL`，而同版本的干净临时库没有该列。在隔离实例里，显式模型和服务端默认都能保存原生用户消息。仅为临时库添加该列后，两种 `prompt_async` 请求均返回 HTTP 204，随后原生日志报 `SQLITE_CONSTRAINT_NOTNULL`，原生历史均无用户消息，与正式验收中的表现一致。具体请求格式沿用 v538。正式 OpenCode 数据库和服务保持原状。证据见 [正式原生日志](/home/lihe/.local/share/opencode/log/2026-12-03T065013.log:395) 和 [隔离实例对照输出](/home/lihe/atest/ra-repair/_shots/v566-post-acceptance/opencode-1.15.5-sqlite.txt)。
 - **OpenCode 回执。** 同一原生会话的 `session.error` 能关联到当前已记录的 `prompt_async` 尝试，且成功读取原生历史确认无对应用户消息时，沿原任务和操作 ID 记为 `FAILED`。错误码为 `native_opencode_submission_failed`，`native_error` 保留原生错误详情。迟到的证据可通过原任务 ID 读回。错误归属或消息历史未确认时保持 `UNKNOWN`，原生用户消息已出现时沿消息 ID 正常核对。回归覆盖即时失败、迟到失败、错会话、错消息、历史不可用和真实用户消息已出现的情况。
 - **验证。** `npm run test:regression` 203 通过、0 失败。`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell` 全部通过。`git diff --check` 通过。修复只落在 `repair/v566`，正式 RA 3939 未操作。本轮做了隔离 OpenCode 1.15.5 实测和离线回归，修复后的正式 MCP/桌面链路待实机验收。
+
+## 正式更新到 60f1576 与复测（2026-12-02 23:35 PST）
+
+- 更新：增量补丁 `v566-to-v566b.patch`（回滚 `v566b-to-v566-rollback.patch`），由 `~/tmp/cl/switch-v566b.sh` 自动回滚流程执行。指纹 `4b40e34f…` → `87193345…`，PID 213644 → 277528，确认保留。
+- Devin 新建任务、显式 ask、不传 model：任务 `1679c60c-7500-43dd-b38a-c2d849197050` 创建并完成，输出 `RA566B_DEVIN_ASK_OK`，approval_initialization native_default / actual=null。PASS。注：用的是已打开的 native-final-devin 窗口（模型可读），model_unconfirmed 路径仅有回归覆盖；新开的隔离 Devin 窗口未被识别为可创建（native_creation_window_missing_or_ambiguous），疑为工作区信任弹窗。
+- OpenCode：任务 `51f51195-88d0-46b4-a03e-1810da5e849c` 直接 FAILED/native_opencode_submission_failed，native_error 为 `NOT NULL constraint failed: session_message.seq`。PASS（RA 行为）。根因是本机 OpenCode 数据库结构与已装 1.15.5 不匹配，需升级 OpenCode 或修复其数据库。
+- 中继重启会带走从中继终端启动的 opencode serve；本次已用 setsid 重新启动。

@@ -4,8 +4,8 @@
 
 | 位置 | 内容 | 产品指纹 |
 | --- | --- | --- |
-| 正式 3939（lihe/rong/NUC） | v566（2026-12-02 22:39 由 v565 切换，补丁见 `~/atest/ra-v566-delivery/`，回滚补丁已预检），lihe 运行目录 `~/adxr_ws/src/remote-agent`（未提交），PID 213644 | `4b40e34f…` |
-| 分支 `repair/v566`，工作树 `~/atest/ra-repair` | 已上线的 v566 源码（含 v566-review A/B/C 修复） | `4b40e34f…` |
+| 正式 3939（lihe/rong/NUC） | v566（22:39 由 v565 切换；23:35 更新到 repair/v566 `60f1576`，增量补丁与回滚见 `~/atest/ra-v566-delivery/`），lihe 运行目录 `~/adxr_ws/src/remote-agent`（未提交），PID 277528 | `87193345…` |
+| 分支 `repair/v566`，工作树 `~/atest/ra-repair` | 已上线的 v566 源码（含 v566-review A/B/C 及实机修复） | `87193345…` |
 
 `repair/v566` 的提交历史就是现状：`f59f531` v563 基线 → `82e5353` 正式 v565 → `ee3a534` step3-final 候选 → 测试与 v566。以后每个修复一个提交，补丁和指纹从 Git 生成，不再在 `_shots/` 里叠候选副本。部署补丁与回滚补丁在 `~/atest/ra-v566-delivery/`。
 
