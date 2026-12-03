@@ -1,0 +1,45 @@
+# 任务状态时间窗与同会话并发审计
+
+基线为 106e4ce。以下值以毫秒计。按生产入口核对影响发送、创建、取消、审批、排队或账本对账的等待和证据关联窗口。界面动画、日志阈值、OAuth 到期与 webhook 投递重试各有独立生命周期。
+
+## 共享路径
+
+| 位置 | 基线 | 用途与到期结果 |
+| --- | --- | --- |
+| server/cdp.mjs:23,63,103,129 | 轮询 25/40/60/100/150，连接 10,000，RPC 15,000，evaluate 30,000 | 就绪到期返回空读。连接超时关闭 socket。RPC 超时抛 CDP_TRANSPORT；已经触发的写保留原 ID，结果待核对。 |
+| server/agent/dispatch-capacity.mjs:12,42,46,136 | 30,000，3 个周期后 holder 过期 | 探测占用、标记 holder 鲜度。过期 holder 释放容量。 |
+| server/integrations/ra-mcp/tasks.mjs:438,483,960,1013 | 单次读取 10,000，2 个占用周期无证据 | 核对精确终态或原生等待。超期、确认已空闲且无结果、原生消失或重启后提交无法证明时记 UNKNOWN，释放容量。 |
+| server/integrations/ra-mcp/tasks.mjs:36,343,1433 | 10,000，由 RA_NATIVE_CANCEL_CONFIRM_TIMEOUT_MS 配置 | SDK 已接受取消时先保持 RUNNING，带 cancel_requested。原生终态先到即结算，期限耗尽无证据记 UNKNOWN。 |
+| server/integrations/ra-mcp/task-dispatch.mjs:8,60,129 | 2,000 | RA 队列重读空闲状态，按原 task ID 继续派发。 |
+| server/integrations/ra-mcp/late-receipts.mjs:8–20 | 250/750/2,000/4,000/8,000，包络 30,000，每次读最多 10,000 | 原始请求登记的补回执只读。超过包络或读次数后保留待确认，启动与容量核对跳过旧 UNKNOWN。 |
+| server/integrations/ra-mcp/compact.mjs:22,111,120 | 默认 0，上限 25,000，复核授权 250，轮询 400 | 客户端 get_task 等待结束返回 timed_out 快照。账本状态由原生证据决定。 |
+| server/drivers/shared/desktop-task-context.mjs:48,76,80,101 | 目标探测 4,000，evaluate 3,900 或 10,000 | 核对窗口、线程、项目。超时 preflight 可明确未发送，写入之后需对账。 |
+| server/drivers/shared/desktop-task-runtime.mjs:139,140,266,280,287,335 | 创建就绪 3,000、轮询 100，目标读 4,000，编辑器就绪最多 45 次 × 100 | 避免在错误窗口或项目提交。读超时保留已创建绑定，将未提交提示与无法确认原生创建区分。 |
+| server/drivers/shared/desktop-signals.mjs:4 | 6,000 | 无精确信号时重新读会话。到期只触发观察。 |
+| server/ws/scheduler.mjs:232–236 | 30,000 | 中断 PWA 初次 attach 读并提示重试。 |
+
+## 驱动与 Fusion
+
+| 软件与位置 | 基线 | 用途与到期结果 |
+| --- | --- | --- |
+| Codex app-server/client.mjs:10,77,157,190 | 启动 8,000、RPC 30,000、审批 15,000 | RPC 到期返回 CODEX_RPC_TIMEOUT，有晚回执订阅时按原 RPC ID 保留回调。审批等待原请求 resolved 或回合结束。 |
+| Codex app-server/state.mjs:346,739,745,1144,1210 | 写入权 15,000，审批初始化 RPC/读回 3,000/1,500，等原轮次中断 15,000，迟到 ACK 30,000 | 获取写入权或有效模式不到期则拒绝下一步。取消与迟到写入沿原回合或请求 ID 对账。 |
+| Codex task/task-native.mjs:110–119,156,416,593,640 | 原生台账读回 3,000，读取 8,000/10,000 | 缺精确消息、代际或轮次证据时停止积极判定。若已写入，沿原 ID 对账。 |
+| Codex window/page/chat-codex-status.js:78、window/page/session-actions.js:368 | 窗口发送回执 5,000、设置读回 1,500 | 缺原生提交 ID 仍属待证。设置读回到期未确认有效值。 |
+| Cursor page/session-actions.js:141,184,218,353,448,460、task-native.mjs:285 | 提交 yield 50，提交回执 120 × 50，插话核对 8 × 35/50，控件就绪 600 | 缺原生 ID 继续待证。已入队但无 steer 控件保持队列，原 generation 仍需精确匹配。 |
+| Devin page/devin.js:313,1355,1388 | 加载 15,000、草稿门禁 1,000、重读 25 | 草稿门禁到期且 handler 未调用是未触发证据。调用后等待原生接受。 |
+| Devin page/session-actions.js:152、task-native.mjs:188,327、ui.mjs:605 | legacy 取消 5,000，历史发送匹配上界 30,000，CDP 取消 3,000，队列读回 5,000 | 需同一轮次停止或递交证据。固定历史上界可能漏掉晚到的原生用户消息。 |
+| Claude state.mjs:13,16,433,945,991、task.mjs:17,385 | 外部写入鲜度 10,000，元数据 20,000，认证观察 5,000，提交 20,000，审批 4,500，追加等待 2,500 | 原生认证错误可判 FAILED。ACK 到期仍缺提交确认。已应答的审批可保持 RUNNING，执行证据晚补。 |
+| Claude ui.mjs:337,393、fusion.mjs:110、queue.mjs:172,180,223 | UI 追加 2,500，PWA/Fusion/下一轮 ACK 20,000，下一轮轮询和延迟 3,000 | 继续按原生查询与用户消息 ID 观察，已交给 SDK 的消息保持一次发送。 |
+| OpenCode state.mjs:55,167,189,301、task-progress.mjs:22 | SSE/初始化和状态 10,000，健康 1,200，探测 1,500，进度 8,000 | 读失败意味着当前状态无法确认。与提交关联的 session.error 是失败证据。 |
+| OpenCode task.mjs:35,39,178,190–194、ui.mjs:37,263,287–305 | 控制 10,000，POST 30,000，MCP ACK 4,500，SSE 前段最多 3,000、轮询 100、回读至少 250，PWA 首查 15,000、再查 3,000 | HTTP 或 ACK 等待到期后查原消息 ID。没有明确拒绝时保留待核对。 |
+| Fusion agent.mjs:67,279,741,771 | 派发回执 30,000，预检或用量 5,000 | receipt 观察到期后保留已登记的 submit intent，尝试状态可能为 unknown。用量超时返回空证据。 |
+| Fusion remote-peer.mjs:34,61,81、agent.mjs:528 | 远端任务观察 600,000，轮询 600 | 已提交 job 保留远端原 ID，继续查询可恢复结果。 |
+| Fusion Codex fusion/app-server.mjs:38、Claude fusion.mjs:38、Codex window/page/fusion-tools.js:151,172 | 主控工具回执 3,000 | 超期后缺主控调用或管理工具回执证据。 |
+
+## 写入边界
+
+- PWA 的 scheduler 按连接排命令。普通 window lease 可同时存在多个 owner；部分 native route 和 stop 快路径直接到驱动。
+- MCP 使用任务 ID 账本锁和操作 ID 幂等。不同 task ID、PWA 与 Fusion 的同一会话写入不共用账本锁。桌面驱动另有排他 window lease。
+- Fusion 在复用选择和绑定时检查 MCP claim，派发前再读模型、原生状态和任务归属。代码的所有权单元是 attempt、controller 和 provider。
+- 同一原生会话采用相同写入键。已授权者先核对身份及原生代际，再提交一次实际写入。即时冲突拒绝，明确请求的既有队列可以继续等待。停止和审批以上次精确原生回合或待办证明为准。完成确认与写入序列化分别处理。
