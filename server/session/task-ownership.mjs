@@ -16,12 +16,12 @@ export function assertCodexTaskApprovalOwner(threadId, taskId) {
 }
 
 export function assertNativeSessionUnclaimedByTask(binding) {
-  if (!binding.host && taskOwner(binding)) throw new Error('native_session_claimed');
+  if (!binding.host && taskOwner(binding, { exact: true })) throw new Error('native_session_claimed');
 }
 import { reconcileDispatchClaims } from '../agent/dispatch-capacity.mjs';
 
 
 export function reconcileNativeSessionTaskClaim(binding) {
-  if (!binding.host && taskOwner(binding))
+  if (!binding.host && taskOwner(binding, { exact: true }))
     return reconcileDispatchClaims({ app: binding.app, threadId: binding.threadId, windowId: binding.windowId });
 }

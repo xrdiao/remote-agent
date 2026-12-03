@@ -406,11 +406,13 @@ function recoverDispatch(row) {
 }
 function taskOwnsSession(binding, { ignore, queueDevice, tasks = heldTasks() } = {}) {
   const { app } = binding, key = taskSessionKey(app, binding);
-  return !!key && tasks.some(row => row.task_id !== ignore && row.app === app && taskSessionKey(app, row) === key
+  return !!key && tasks.some(row => row.state !== 'UNKNOWN' && row.task_id !== ignore && row.app === app
+    && taskSessionKey(app, row) === key
     && !(queueDevice && row.device === queueDevice
       && ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state) && (row.native_message_id || row.native_queue_id)));
 }
 
+// The durable claim reader always matches an exact native session key.
 registerNativeTaskOwnership(taskOwnsSession);
 registerCodexTaskApprovalOwnership(threadId => heldTasks('codex').find(row =>
   row.window_id === 'backend' && row.thread_id === threadId && row.exclusive_approval_client

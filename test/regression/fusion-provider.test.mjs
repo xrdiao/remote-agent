@@ -37,6 +37,7 @@ const { dispatchCapacity } = await importRoot('server/agent/dispatch-capacity.mj
 const { subscribeTaskEvents } = await importRoot('server/agent/task-events.mjs');
 const { addDevice, saveConfig } = await importRoot('lib/auth.mjs');
 const { dispatchCompact } = await importRoot('server/integrations/ra-mcp/compact.mjs');
+const { getStoredTask } = await importRoot('server/integrations/ra-mcp/tasks.mjs');
 
 const project = fusionProject(root);
 const role = { controller: false, worker: true };
@@ -306,8 +307,33 @@ fs.writeFileSync(path.join(ledger, mcpTaskId + '.json'), JSON.stringify({
   task_id: mcpTaskId, device: device.id, app: 'opencode', thread_id: 'fixture-mcp-holder', window_id: 'opencode',
   project: root, project_scope: root, state: 'RUNNING', prompt: 'Fixture capacity holder', updated: Date.now(),
 }));
+const historicalTasks = [
+  { state: 'UNKNOWN', thread_id: 'fixture-mcp-unknown' },
+  { state: 'UNKNOWN', thread_id: 'fixture-mcp-isolated', dispatch_isolation: { status: 'occupied' } },
+  { state: 'COMPLETED', thread_id: 'fixture-mcp-completed' },
+].map(row => ({
+  task_id: randomUUID(), device: device.id, app: 'opencode', window_id: 'opencode',
+  project: root, project_scope: root, prompt: 'Fixture historical task', updated: Date.now(), ...row,
+}));
+for (const row of historicalTasks) {
+  fs.writeFileSync(path.join(ledger, row.task_id + '.json'), JSON.stringify(row));
+}
 saveConfig({ dispatchConcurrencyByApp: { opencode: 3 } });
 fusionRuntime.initialize({ adapterRegistry: UI_AGENT_REGISTRY });
+
+test('Fusion can bind sessions from historical MCP tasks but rejects an exactly claimed session', { skip: rollback }, () => {
+  const { run } = fixtureRun('fixture-a4');
+  const bindWorker = threadId => fusionState.commit(run, next => {
+    next.bindings.push({ id: randomUUID(), role: 'worker', app: 'opencode', windowId: 'opencode', threadId, project });
+  });
+  for (const row of historicalTasks) {
+    bindWorker(row.thread_id);
+    assert.equal(getStoredTask(device, row.task_id).state, row.state);
+  }
+  assert.throws(() => bindWorker('fixture-mcp-holder'), { message: 'native_session_claimed' });
+  assert.deepEqual(run.bindings.filter(row => row.role === 'worker').map(row => row.threadId),
+    historicalTasks.map(row => row.thread_id));
+});
 
 test('production OpenCode Fusion worker uses shared MCP capacity and isolates concurrent attempts of one worker', async () => {
   const sessions = new Map(), prompts = new Map(), archived = [], events = [];
