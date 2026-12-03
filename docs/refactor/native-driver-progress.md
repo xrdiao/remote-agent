@@ -485,3 +485,169 @@ Devin 三段证据原文
 NUC 首个验收准备任务 `b5b119cf-ee87-499f-ab65-2ef2cfa0ccaf` 的裸 `sleep 60` 被 Claude 工具拦截，随后原生选择后台运行，未产生审批请求。这条任务未用于取消判定。上表使用重新建立的隔离任务及原生前台 Bash 执行证据。
 
 已归档本轮 Codex QA 线程 `01a23c67-7336-78a0-a1ad-57c45bc11a21`，操作 `d5d04ed5-0fd7-4196-a299-85ec005009f6` 返回 `{"state":"SUCCEEDED","result":{"ok":true}}`。原始证据保存在 `~/atest/ra-v566-delivery/b202ee3-accept-receipts.json`，包含两台切换日志、lihe 指定任务和操作台账、NUC 审批及取消回执与 Codex 归档回执。
+
+### PWA 与 Fusion 实机验收
+
+2026-12-03，lihe 正式 3939（PID 1259652）与 NUC 3939（PID 485883）均使用 `b202ee3`、v566 和源码指纹 `c9d1d388e6c0009ede0e19befd321402e41f83b21538f6f2b4278098492308bc`。Codex、Cursor、Devin 在 lihe 串行实测，Claude 仅用 NUC。两台都新建独立 Chrome profile，通过现有机主页面核对同一六位码并批准，仅增加本轮测试设备。验收核对配对签名、实际手机版视口、活动 Service Worker 和缓存字节。正式服务和产品源码未改动，用户原设备未操作。
+
+正式脚本的 `CodexClient` 导入和 `codexWindows` 导出引用了重构前路径，直接 `--list` 无法启动。只在临时验收入口重定位这些导入，并复用仓库的 runner、浏览器操作、版本校验及资源清理。新增的定向测试使用真实 PWA 点击、文件选择和签名回读。lihe 的证据目录是 `/home/lihe/adxr_ws/src/remote-agent/_shots/b202ee3-browser-accept-20261203`。NUC 的测试入口与本机日志位于 `/home/oem/atest/ra-v566-nuc/_shots/b202ee3-browser-accept-20261203/`，汇总镜像为 `/home/lihe/adxr_ws/src/remote-agent/_shots/b202ee3-browser-accept-20261203/nuc-qa-summary.json`。
+
+PWA 操作以原始操作 ID、原生消息 ID 或会话 ID 追踪。只有 MCP 才记录任务账本的 `task_id`。浏览器详细操作、网络事件和逐步断言都在下方各行的原结果中。清理失败造成的初轮未派发用独立批次继续。表格使用每场景最后一次实际执行结果，旧回执仍保存在原报告里。
+
+#### 同一会话跨入口
+
+| 复现步骤 | 原任务及操作 | 结论与证据 |
+| --- | --- | --- |
+| 在正式仓库下建立无独立 Git 根的隔离子目录，MCP 新建 Codex 后台锚点，PWA 打开该原线程。MCP 持续同一线程启动前台 Bash，PWA 确认原生消息可见后按原任务 ID 取消。 | 锚点 `d9d19a21-1f2a-4dd0-92bf-406623e88fc2`，续写任务 `487c9351-ffa9-43fb-8008-827752289821`，发送操作 `b34aafc0-61cb-442a-abd5-b6a74ae81014`，取消操作 `6f8e87fc-0ca4-46a0-abcf-4d2c35234ae7`。 | **FAIL**。PWA 同一会话只有一条原生用户消息，MCP 取消回执 `{"state":"FAILED","error":"task_project_changed"}`。提交时 `project_scope` 为上层正式 Git 根，目录保持同一路径。原回合后来在 Codex 原生档案出现 `task_complete`，账本转为 `UNKNOWN/task_project_changed`。已归档线程 `01a23c7f-44be-74f1-827c-813c3fd15813`，归档操作 `5ce19dc9-47f1-420d-a264-3cf3c0fd3620`。原始回执和 PWA 状态见 `/home/lihe/adxr_ws/src/remote-agent/_shots/b202ee3-browser-accept-20261203/cross-entry`。 |
+| 在新隔离项目先初始化独立 Git 根，按相同步骤从 PWA 打开，再从 MCP 发送和取消。 | 锚点 `2ab76726-c0c6-4046-9231-7fcd6fe4f38c`，续写任务 `44218126-35de-4439-bef7-d1900ab8fb8c`，发送操作 `b34c2476-889b-4455-acd0-8d4aad1f8aa7`，取消操作 `b9b0a81f-c0eb-42be-899e-35bb6169739c`。 | **PASS**。PWA 先观察到同一原生消息运行中，取消后显示 `stopped`，原任务 `CANCELLED/native_turn_interruption_confirmed`。PWA 发送请求数为 0，原生消息只有一条。隔离线程归档操作 `65afbc4e-b6ea-4568-ab60-11093233bca3` 返回 `SUCCEEDED`。证据 `/home/lihe/adxr_ws/src/remote-agent/_shots/b202ee3-browser-accept-20261203/cross-entry-git/result.json` 和 `cross-entry-cancelled.png`。 |
+
+#### Fusion 与旧会话配置
+
+- **lihe Codex 创建 PASS，闭环 FAIL**。从 PWA 打开 Fusion → 新建隔离项目 → 绑定后台 Codex → 原生发送要求只派一个子 Agent 回复标记。工作台 `7455a9ac-2975-43cc-87f6-5037e0f428a6`，主线程 `01a23c7b-7024-77b1-867b-7c78d16007ae`。120 秒内没有创建子任务，末态回执 `{"status":"running","tasks":{"done":0,"total":0,"running":0},"works":{"done":0,"total":0},"busy":true}`。子任务、完成回调及主控验收均未取得。初次自动删除超时，随后通过 PWA 停止和移除指定工作台，原记录已写 `removedAt`。见 `/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-13-37-754Z-linux-1296149/report.md`、`/home/lihe/adxr_ws/src/remote-agent/_shots/b202ee3-browser-accept-20261203/fusion-cleanup.json`。
+- **旧配置核对**。旧 Codex 窗口会话缺少会话级 MCP 时仍有精确的旧版守卫，见 `server/drivers/codex/window/page/fusion-tools.js:40`。本轮新 Codex 后台工作台的绑定 `cfa600c2-44b0-427e-9099-c25bc3ed3294` 实际有会话级 MCP，主控错误字段为空。该旧错误未在这条新后台会话出现，未恢复或重放旧会话的工具请求。新窗口传输和派发超时原因尚无相同错误的运行证据。配置取证 `/home/lihe/adxr_ws/src/remote-agent/_shots/b202ee3-browser-accept-20261203/fusion-binding-evidence.json` 仅保留绑定 ID 和布尔值。
+- **NUC Claude 创建首屏 FAIL，派发 BLOCKED**。通过 PWA 新建隔离工作台并配置 Claude 主控，点击打开后 20 秒内未满足同一主会话首屏条件。工作台 `b972684f-18d9-4952-9585-058d14a23b72`，主线程 `e286832f-592a-4861-a667-7445530cc729`。本轮没有启动子任务派发。见 `/home/oem/atest/ra-v566-nuc/_shots/browser-tests/2026-12-03T15-28-03-630Z-linux-496471/report.md`。
+
+#### 产品问题与复现
+
+| 问题 | 最小复现与观察 |
+| --- | --- |
+| PWA 冷重开未恢复聊天视图 | 用配对浏览器打开任一新建隔离 Codex、Cursor、Devin 或 Claude 会话，退出原 PWA 文档，使用同一 profile 重新打开入口。签名连接、应用选择和原线程恢复，页面仍在概览。lihe 三款原始失败状态均为 `ready=true, mode="chat", conversation=false`。Claude 等待聊天视图超时。完整截图及日志见下方 `qa.reopen`。显式重连用例另有通过记录。 |
+| Codex 跨入口取消错误拒绝无独立 Git 根的项目 | 上方跨入口原任务尝试同项目同会话，MCP 拒绝 `task_project_changed`，原生回合自然完成。另一个独立 Git 根项目同流程取消通过。 |
+| Fusion 新工作台无法完成真实子任务闭环 | lihe 新后台主会话可以创建及发送，工作和子任务计数没有变化。NUC 的 Claude 主控打开后首屏超时。上节保留了请求和原生会话证据。 |
+| Devin 停止与插话回执不一致 | 在隔离会话启动生成，先验证已送达的原消息和在途轮次。停止用例的原生停止确认未成功。插话用例取得新消息回执，但追加前轮次 `01a23c8a-63e1-736e-b23d-99d290de28a2` 变成 `01a23c8a-69c0-728b-ad32-e2b23d9c8853`，没有达成同轮断言。原操作及截图见 `execution.stop`、`execution.steer`。 |
+| Cursor 返回原会话未恢复问题卡片 | 在本轮隔离会话 A 触发原生提问，打开隔离 B，再回到 A。返回后等待原问题 20 秒超时。原会话与截图见 `questions.answer/cursor`。 |
+| Cursor 纯图片迟迟未终结 | 在隔离会话上传单张测试 PNG 后不加文字发送。原生消息 ID `f6b6d499-30d9-4f91-a8c8-8ec9655e3b37`、操作 `1ae8d3d2-4ec1-4d9a-834c-300883e78e60` 已确认，120 秒未取得生成完成。见 `composer.image-only/cursor` 截图和原报告。 |
+
+Codex 纯图片的原 runner 在附加速度档核对处超时。原生同一消息对应的用户内容为 `input_image`，轮次 `01a23c78-2c17-7fb0-8fb5-c9d42e65ebfe` 已有 `task_complete`。因此纯图片送达及原生完成有独立证据，原速度断言失败单列验收工具边界。原生图片与终态取证 `/home/lihe/adxr_ws/src/remote-agent/_shots/b202ee3-browser-accept-20261203/codex-image-native.json`。Claude 第一轮通用用例使用了不适合窗口无关的空项目断言与过宽的标记匹配，定向复验使用真实已分配会话及精确追加文本。Claude 的专用排队和追加用例取得同一原生消息与回合证据。两台用例均沿原 ID 核对，未重复尝试悬而未决的原操作。
+
+OpenCode 按已知本机数据库环境问题记 `BLOCKED`，没有启动或修复服务。Devin QA 会话返回了原生能力表，实际缺失样本未取得。相同 CLI 的队列复验明确回报当前输入框无原生排队能力。缺少原生审批、问卷或长历史样本的子项记 `BLOCKED`。
+
+#### 逐项记录
+
+lihe 自动化场景汇总 46 PASS、12 FAIL、8 BLOCKED。曾因测试工具前置或额外断言失败、但有定向复验证据的，阅读同类后续条目。
+
+| 软件 / 步骤 | 结果 | 原生 ID 或操作 ID | 原始证据 |
+| --- | --- | --- | --- |
+| codex · `composer.attachments-and-errors` 多图排队与单图取消、项目文件补全、发送失败保留草稿 | PASS | `thread 01a23c8c-6313-7052-9161-eda1fdcf46ed · operationId 8b1c2ab0-f59f-4263-a8ac-a5e9973a0a53 · requestId f0bdf4d74c37fde68ee797c6fcd21134` | `L6/worker-1/2026-12-03T15-34-55-568Z-1350438-w1-task-4/results.json` · `composer-attachments-after-send-error.png` |
+| codex · `composer.image-only` 纯图片发送有缩略图和确定回执 | FAIL · 本轮 Codex 原生归档确认精确轮次速度超时（20000ms） | `operationId 2ef793f8-c15a-44a5-b9b6-c893f346b238 · messageId 01a23c77-e909-70d0-ad79-4756003cb35c:user-message:7cec9064-d080-4a19-9733-96a7ff48a386 · requestId 74defd066e4780fe27df09b48c7954c1` | `L1/worker-1/2026-12-03T15-13-37-754Z-1296149-w1-task-1/results.json` · `composer.image-only-codex.png` |
+| codex · `composer.send` 真实发送、回执、草稿清空与重进 | PASS | `thread 01a23c77-e909-70d0-ad79-4756003cb35c · operationId 5392738b-3197-4a91-aea6-967cd8611fc1 · messageId 01a23c77-e909-70d0-ad79-4756003cb35c:user-message:cfc9a74c-e99a-4446-ae30-dd3b96a2bce2 · requestId 64c6cb67bb4ee0c47b8e6d8d115a4329` | `L1/worker-1/2026-12-03T15-13-37-754Z-1296149-w1-task-1/results.json` |
+| codex · `connection.reconnect` 主动重连保持原会话和草稿 | PASS | `thread 01a23c85-d011-7fd2-a34b-92147adc5165` | `L4/worker-1/2026-12-03T15-28-15-693Z-1331486-w1-task-4/results.json` |
+| codex · `conversation.body` 正文与原生摘要归属一致 | PASS | — | `L2/worker-1/2026-12-03T15-25-29-018Z-1322490-w1-task-5/results.json` |
+| codex · `conversation.history` 历史分页、消息身份及首屏不变 | PASS | — | `L2/worker-1/2026-12-03T15-25-29-018Z-1322490-w1-task-8/results.json` |
+| codex · `execution.queue-delivery` 排队后按顺序自然发送 | PASS | `thread 01a23c87-244c-7901-accf-9d75bf53e0d3 · operationId 9811e4cd-d753-4937-96dc-0c0975a3f377, c131b250-631b-455c-aec8-b011d654c56e · messageId 01a23c87-244c-7901-accf-9d75bf53e0d3:user-message:fae84690-e72a-4cfe-8546-50d1340b5cf9, 01a23c87-244c-7901-accf-9d75bf53e0d3:user-message:af5c8951-bbeb-4bb3-826e-9d06693465e9 · queueId 01a23c87-4761-7432-a10f-2f8a406edffb · requestId 0d719ad5eb448c32cd466c86869bcebe, ee5b1a63d9320ad817dc0795af75d257` | `L5/worker-1/2026-12-03T15-30-17-014Z-1337981-w1-task-1/results.json` |
+| codex · `execution.steer` 生成时立即追加的原生回执 | PASS | `thread 01a23c89-ba3f-7b50-bdbc-dac1bf52aa06 · operationId 7b1e1c40-9b3d-4727-8751-2f03a67ce7d9, dc9c09a7-f500-4e99-9a69-0a7e5e7aa3b5 · messageId 01a23c89-ba3f-7b50-bdbc-dac1bf52aa06:user-message:4bf8249a-385c-4e59-9cbf-5e93c969f9af, 01a23c89-ba3f-7b50-bdbc-dac1bf52aa06:user-message:2cde0bdf-53f6-47ab-99ef-e7502ede1303 · requestId 6388936b9bd0d0d846f9066fcd6e6881, 61eb278ac9a2b5a8e63f95bdf1bf1c3a` | `L5/worker-1/2026-12-03T15-30-17-014Z-1337981-w1-task-7/results.json` |
+| codex · `execution.stop` 原生生成中停止并恢复可编辑 | PASS | `thread 01a23c8e-e3e1-71c1-87e9-519bfaaf76a3 · operationId 8179a6d3-bc56-4ade-846a-3e930c5c7790, f3b40ae1-1216-444b-90f9-6a8eab9c26bf · messageId 01a23c8e-e3e1-71c1-87e9-519bfaaf76a3:user-message:ad3aa220-8fc5-4e35-baf8-8a6247524962, 01a23c8e-e3e1-71c1-87e9-519bfaaf76a3:user-message:a0b558af-e702-459b-a05b-a34f55341fe7 · requestId ed071bf547a643eecea4cd766ee736b0, 23c8f0573c19af1e5c69ca84d82655fd` | `L8/worker-1/2026-12-03T15-38-44-162Z-1359284-w1-task-1/results.json` |
+| codex · `models.change` 切换模型并读回、恢复 | PASS | — | `L3/worker-1/2026-12-03T15-26-03-928Z-1323951-w1-task-3/results.json` |
+| codex · `models.codex-menu` Codex 模型菜单和原生速度档位往返 | PASS | — | `L3/worker-1/2026-12-03T15-26-03-928Z-1323951-w1-task-2/results.json` |
+| codex · `models.codex-permissions` Codex 三种权限实际切换并回读 | PASS | — | `L3/worker-1/2026-12-03T15-26-03-928Z-1323951-w1-task-1/results.json` |
+| codex · `models.effort-roundtrip` 思考强度往返与原生回执 | PASS | `thread 01a23c84-b9f6-7132-be7e-3f9604412480` | `L3/worker-1/2026-12-03T15-26-03-928Z-1323951-w1-task-8/results.json` |
+| codex · `models.read` 模型、强度和权限原生菜单 | PASS | — | `L2/worker-1/2026-12-03T15-25-29-018Z-1322490-w1-task-11/results.json` |
+| codex · `overview.card` 折叠卡片打开、返回、展开摘要 | PASS | — | `L2/worker-1/2026-12-03T15-25-29-018Z-1322490-w1-task-2/results.json` |
+| codex · `qa.file-attachment` PWA 文件附件入原生消息 | PASS | `thread 01a23c8b-6434-74d1-8a29-755e79e235f7 · operationId 3c6344a7-78a1-487c-8719-4a0f79a52b3d · messageId 01a23c8b-6434-74d1-8a29-755e79e235f7:user-message:edffdde7-1d8a-4419-92cc-576b48fbb9c9 · requestId ba7e5180093d458522f346b75c1b1fc0` | `L6/worker-1/2026-12-03T15-34-55-568Z-1350438-w1-task-1/results.json` · `pwa-file-attachment.png.png` |
+| codex · `qa.pwa-approval` 确认单次原生操作或如实缺少样本 | BLOCKED · 原生回合未产生可实际审批的卡片 | `operationId 7ddf3ed7-5516-430b-bc76-84a134320b6f · messageId 01a23c90-d979-7ec0-90d2-9fe19179c3a2:user-message:d87bfccb-a710-47e0-b79f-6408c2d293af · requestId 1430593cdb8547b9fd82c4f78cb98241` | `L11/worker-1/2026-12-03T15-40-52-772Z-1366708-w1-task-1/results.json` · `qa.pwa-approval-codex.png` |
+| codex · `qa.reopen` 卸载页面再打开恢复原会话与聊天视图 | FAIL · 重新打开后恢复原会话与聊天视图 | `thread 01a23c85-49f6-7250-a696-498934ae84b5` | `L4/worker-1/2026-12-03T15-28-15-693Z-1331486-w1-task-1/results.json` · `qa.reopen-codex.png` |
+| codex · `questions.answer` 真实问题、切换保留和回答 | PASS | `thread 01a23c8a-8955-7e00-82b0-8c547cdb1750 · operationId 0bb23bb9-c5a5-437b-abaf-2227177b171a · messageId 01a23c8a-8955-7e00-82b0-8c547cdb1750:user-message:8eed6aee-aafa-4e15-96f9-aa03e5bf8f9b · requestId 0190fcb9295198a380530aec8527be6c` | `L5/worker-1/2026-12-03T15-30-17-014Z-1337981-w1-task-10/results.json` |
+| codex · `sessions.native-created` 空会话有原生 ID、持久记录和电脑端目录入口 | PASS | `thread 01a23c86-6046-7c92-87e5-602afc4acd2b` | `L4/worker-1/2026-12-03T15-28-15-693Z-1331486-w1-task-7/results.json` |
+| cursor · `composer.attachments-and-errors-cross-agent` 多图取消及明确发送拒绝后保留正文与附件 | BLOCKED · Cursor 图片已进入原生输入框。发送前的活动会话检查缺少可重复控制的原生拒绝样本 | `thread 01a23c8c-6313-7052-9161-eda1fdcf46ed` | `L6/worker-1/2026-12-03T15-34-55-568Z-1350438-w1-task-5/results.json` · `composer.attachments-and-errors-cross-agent-cursor.png` |
+| cursor · `composer.image-only` 纯图片发送有缩略图和确定回执 | FAIL · 原生生成完成超时（120000ms） | `operationId 1ae8d3d2-4ec1-4d9a-834c-300883e78e60 · messageId f6b6d499-30d9-4f91-a8c8-8ec9655e3b37 · requestId d9854f667ea4b15d58bafdf5c77aaa3d` | `L1/worker-1/2026-12-03T15-13-37-754Z-1296149-w1-task-2/results.json` · `composer.image-only-cursor.png` |
+| cursor · `composer.send` 真实发送、回执、草稿清空与重进 | PASS | `thread 415ea502-362a-45f8-b0d9-f712d7176422 · operationId a101f27f-6b68-4ffa-9ff7-91bb50222fde · messageId 37ea6509-d902-4049-92ef-1d39202c8c7c · requestId 2ccce72d2c00100bfefece5316e8a088` | `L1/worker-1/2026-12-03T15-13-37-754Z-1296149-w1-task-2/results.json` |
+| cursor · `connection.reconnect` 主动重连保持原会话和草稿 | PASS | `thread f86d126a-59ae-4451-a03a-023505ee2dec` | `L4/worker-1/2026-12-03T15-28-15-693Z-1331486-w1-task-5/results.json` |
+| cursor · `conversation.body` 正文与原生摘要归属一致 | PASS | — | `L2/worker-1/2026-12-03T15-25-29-018Z-1322490-w1-task-6/results.json` |
+| cursor · `conversation.history` 历史分页、消息身份及首屏不变 | PASS | `thread 6f66fbfa-032e-4d8a-9da6-a2656b493689` | `L7/worker-1/2026-12-03T15-38-15-844Z-1357676-w1-task-1/results.json` · `cursor-native-history.png` |
+| cursor · `execution.queue-delivery` 排队后按顺序自然发送 | PASS | `thread a5425f5f-5aa5-490d-a88d-e39cbf3840f8 · operationId 1a9c9483-65a1-4146-809c-8c351b9445e3, d7b11279-aa6f-4bd6-83a3-5e1478418483 · messageId cd5c800e-dac8-42ae-bf71-3257a03f074a · queueId f5a21fac-e3e1-4ace-8ed9-f03b662b2790 · requestId 890b9aa035e8a05d23e15deb5060a876, 9fba545ce2fb7f464d0d8730286ebc02` | `L5/worker-1/2026-12-03T15-30-17-014Z-1337981-w1-task-2/results.json` |
+| cursor · `execution.steer` 生成时立即追加的原生回执 | PASS | `thread 421a7308-4433-4db8-98b1-c9152c9498e2 · operationId a22b6718-653b-4e5d-bed1-b0cabc819f93, 01b1954d-5c34-4a9e-a766-15823a06cd23 · messageId 88080b80-c2ce-4b41-b1dd-a259c99f3553 · queueId 191cc6b4-97e4-4489-9066-5d98f08d9399 · requestId 0c0a8373fbcfeb2c1d5d4c38d4fb1425, cab3ed5fc3b390f610bd61ff90683750` | `L5/worker-1/2026-12-03T15-30-17-014Z-1337981-w1-task-8/results.json` |
+| cursor · `execution.stop` 原生生成中停止并恢复可编辑 | PASS | `thread a5872f6f-ac5b-45a0-82a0-a52cc767aa2e · operationId 6b335dfd-6b3c-46b5-be1c-5cedf66f6724, 17d0bc73-513c-42b4-975a-02fb1dcb0243 · messageId 4af544fe-42e1-42e0-90e1-f45585c29468, 73bfa8a1-f23f-4e54-9bd3-8435a349106d · requestId 4edd9b21f438ab634728610dae0d7ca0, bac2c38ece83403c91be9335cb362947` | `L5/worker-1/2026-12-03T15-30-17-014Z-1337981-w1-task-5/results.json` |
+| cursor · `models.change` 切换模型并读回、恢复 | PASS | — | `L3/worker-1/2026-12-03T15-26-03-928Z-1323951-w1-task-4/results.json` |
+| cursor · `models.effort-roundtrip` 思考强度往返与原生回执 | PASS | `thread f9c4e1ea-4a0e-44bf-9c4d-eca33aba1664` | `L3/worker-1/2026-12-03T15-26-03-928Z-1323951-w1-task-9/results.json` |
+| cursor · `models.fast-roundtrip` 原生 Fast 开关往返与签名回读 | PASS | `thread fb9a67b9-c586-493c-8451-173e3cc6b9e2` | `L3/worker-1/2026-12-03T15-26-03-928Z-1323951-w1-task-6/results.json` |
+| cursor · `models.read` 模型、强度和权限原生菜单 | PASS | — | `L2/worker-1/2026-12-03T15-25-29-018Z-1322490-w1-task-12/results.json` |
+| cursor · `overview.card` 折叠卡片打开、返回、展开摘要 | PASS | — | `L2/worker-1/2026-12-03T15-25-29-018Z-1322490-w1-task-3/results.json` |
+| cursor · `qa.desktop-native-permission` 桌面原生权限读取与安全候选切换 | BLOCKED · 原生会话没有独立权限选择器 | `thread 96044fb8-e262-45e3-84bb-481d3ead6ff9` | `L12/worker-1/2026-12-03T15-42-18-262Z-1370589-w1-task-1/results.json` · `qa.desktop-native-permission-cursor.png` |
+| cursor · `qa.file-attachment` PWA 文件附件入原生消息 | PASS | `thread 6c4f56af-66a7-45c1-aff8-c40154c286ee · operationId 44b430d1-f08b-493b-82e4-6e922303106e · messageId b81579b5-310a-4ffa-8939-541964d35c45 · requestId 7cfba9bd85df5479ebba9c79a1411435` | `L6/worker-1/2026-12-03T15-34-55-568Z-1350438-w1-task-2/results.json` · `pwa-file-attachment.png.png` |
+| cursor · `qa.pwa-approval` 确认单次原生操作或如实缺少样本 | BLOCKED · 原生回合未产生可实际审批的卡片 | `operationId 79684f37-ec5a-4742-a19b-2c63ab0274e0 · messageId d5473317-6aff-4be4-924b-4e54abcf560c · requestId bb00b12e8af25cf96ac3e3b2f6e3c90f` | `L11/worker-1/2026-12-03T15-40-52-772Z-1366708-w1-task-2/results.json` · `qa.pwa-approval-cursor.png` |
+| cursor · `qa.reopen` 卸载页面再打开恢复原会话与聊天视图 | FAIL · 重新打开后恢复原会话与聊天视图 | `thread e2fd72f8-80b8-4720-b5ad-8982b2fb7d96` | `L4/worker-1/2026-12-03T15-28-15-693Z-1331486-w1-task-2/results.json` · `qa.reopen-cursor.png` |
+| cursor · `questions.answer` 真实问题、切换保留和回答 | FAIL · 返回 A 后恢复原生问题超时（20000ms） | `operationId da5a44d7-d09a-4328-858a-add78632d429 · messageId 89712c6b-8c1b-4c08-bd53-00999ae09f1b · requestId e0c0cf1847671a4234d4776543a32857` | `L9/worker-1/2026-12-03T15-39-18-432Z-1360679-w1-task-1/results.json` · `questions.answer-cursor.png` |
+| cursor · `sessions.native-created` 空会话有原生 ID、持久记录和电脑端目录入口 | PASS | `thread e32d209b-2f6a-42aa-9537-d898e0640d3c` | `L4/worker-1/2026-12-03T15-28-15-693Z-1331486-w1-task-8/results.json` |
+| devin · `composer.attachments-and-errors-cross-agent` 多图取消及明确发送拒绝后保留正文与附件 | BLOCKED · Devin 原生输入框就绪及图片计数变化缺少可重复的发送前拒绝样本 | `thread 01a23c8c-6313-7052-9161-eda1fdcf46ed` | `L6/worker-1/2026-12-03T15-34-55-568Z-1350438-w1-task-6/results.json` · `composer.attachments-and-errors-cross-agent-devin.png` |
+| devin · `composer.image-only` 纯图片发送有缩略图和确定回执 | PASS | `thread acp/devin-cli/healthy-xenon · operationId c27d4804-5a85-4952-99e7-d16340e740f9 · messageId acp3 · requestId 966060efdfd814d1913c9e3cb4dbf225` | `L1/worker-1/2026-12-03T15-13-37-754Z-1296149-w1-task-3/results.json` |
+| devin · `composer.send` 真实发送、回执、草稿清空与重进 | PASS | `thread acp/devin-cli/healthy-xenon · operationId c89093e5-0d49-4a54-8626-77e53c47543d · messageId acp0 · requestId cac4a924bf89f5bef63d9a9e5ea43e19` | `L1/worker-1/2026-12-03T15-13-37-754Z-1296149-w1-task-3/results.json` |
+| devin · `connection.reconnect` 主动重连保持原会话和草稿 | PASS | `thread acp/devin-cli/dorian-hydrant` | `L4/worker-1/2026-12-03T15-28-15-693Z-1331486-w1-task-6/results.json` |
+| devin · `conversation.body` 正文与原生摘要归属一致 | PASS | — | `L2/worker-1/2026-12-03T15-25-29-018Z-1322490-w1-task-7/results.json` |
+| devin · `conversation.history` 历史分页、消息身份及首屏不变 | PASS | `thread acp/devin-cli/extreme-telephone` | `L7/worker-1/2026-12-03T15-38-15-844Z-1357676-w1-task-2/results.json` |
+| devin · `execution.queue-delivery` 排队后按顺序自然发送 | BLOCKED · Devin devin-cli: 当前原生输入框未提供排队 | `thread acp/devin-cli/three-gondola` | `L13/worker-1/2026-12-03T15-42-42-431Z-1372123-w1-task-1/results.json` |
+| devin · `execution.steer` 生成时立即追加的原生回执 | FAIL · Devin 追加仍属于原生运行中的同一轮 + actual - expected  + '01a23c8a-69c0-728b-ad32-e2b23d9c8853' - '01a23c8a-63e1-736e-b23d-99d290de28a2'              ^  | `operationId 8492626c-dbfd-43a8-b535-251cbf97aa67, edc3319c-fb6a-482d-a456-79713ada86db · messageId acp0, acp1 · requestId b31c12f7fa772e548e5e1b9df9c86f88, 8423e3d8b3c80da0f6da74fa717053a3` | `L5/worker-1/2026-12-03T15-30-17-014Z-1337981-w1-task-9/results.json` · `execution.steer-devin.png` |
+| devin · `execution.stop` 原生生成中停止并恢复可编辑 | FAIL · 原生状态回读确认停止，不能以自然结束通过 | `operationId bc3cbe48-dae1-453a-9df2-7a86832bf0d3 · messageId acp0 · requestId 9a11bd6d1db3cd36c78bff2c6139e118` | `L5/worker-1/2026-12-03T15-30-17-014Z-1337981-w1-task-6/results.json` · `execution.stop-devin.png` |
+| devin · `models.change` 切换模型并读回、恢复 | PASS | — | `L3/worker-1/2026-12-03T15-26-03-928Z-1323951-w1-task-5/results.json` |
+| devin · `models.effort-roundtrip` 思考强度往返与原生回执 | PASS | `thread acp/devin-cli/steel-button` | `L3/worker-1/2026-12-03T15-26-03-928Z-1323951-w1-task-10/results.json` |
+| devin · `models.fast-roundtrip` 原生 Fast 开关往返与签名回读 | PASS | `thread acp/devin-cli/puzzle-muenster` | `L3/worker-1/2026-12-03T15-26-03-928Z-1323951-w1-task-7/results.json` |
+| devin · `models.read` 模型、强度和权限原生菜单 | PASS | — | `L2/worker-1/2026-12-03T15-25-29-018Z-1322490-w1-task-13/results.json` |
+| devin · `overview.card` 折叠卡片打开、返回、展开摘要 | PASS | — | `L2/worker-1/2026-12-03T15-25-29-018Z-1322490-w1-task-4/results.json` |
+| devin · `qa.desktop-native-permission` 桌面原生权限读取与安全候选切换 | BLOCKED · 原生会话没有独立权限选择器 | `thread acp/devin-cli/thoughtful-workshop` | `L12/worker-1/2026-12-03T15-42-18-262Z-1370589-w1-task-2/results.json` · `qa.desktop-native-permission-devin.png` |
+| devin · `qa.devin-profile-fallback` Devin 原生能力表缺失时的实际回退 | BLOCKED · 专用 QA 原生会话实际返回能力表，未改写产品状态制造回退 | `thread acp/devin-cli/fanatical-rhinoceros` | `L4/worker-1/2026-12-03T15-28-15-693Z-1331486-w1-task-10/results.json` · `qa.devin-profile-fallback-devin.png` |
+| devin · `qa.file-attachment` PWA 文件附件入原生消息 | PASS | `thread acp/devin-cli/prickle-tortoise · operationId 60a3b756-9e73-48de-bd56-8632d81cd5f6 · messageId acp0 · requestId 0a7682e6b8a3cb466d101e8f2ad31e42` | `L6/worker-1/2026-12-03T15-34-55-568Z-1350438-w1-task-3/results.json` · `pwa-file-attachment.png.png` |
+| devin · `qa.pwa-approval` 确认单次原生操作或如实缺少样本 | FAIL · 所选项目超时（20000ms） | `thread acp/devin-cli/grape-moral` | `L11/worker-1/2026-12-03T15-40-52-772Z-1366708-w1-task-3/results.json` · `qa.pwa-approval-devin.png` |
+| devin · `qa.reopen` 卸载页面再打开恢复原会话与聊天视图 | FAIL · 重新打开后恢复原会话与聊天视图 | `thread acp/devin-cli/sunrise-sunday` | `L4/worker-1/2026-12-03T15-28-15-693Z-1331486-w1-task-3/results.json` · `qa.reopen-devin.png` |
+| devin · `questions.answer` 真实问题、切换保留和回答 | PASS | `thread acp/devin-cli/sulfuric-event · operationId 6f31ade9-d92e-4826-9bd0-be1279839eb7 · messageId acp0 · requestId 95b40cbcede5e8472d0e11f0c1f6a159` | `L10/worker-1/2026-12-03T15-40-25-875Z-1365809-w1-task-1/results.json` |
+| devin · `sessions.native-created` 空会话有原生 ID、持久记录和电脑端目录入口 | PASS | `thread acp/devin-cli/quilled-princess` | `L4/worker-1/2026-12-03T15-28-15-693Z-1331486-w1-task-9/results.json` |
+| 全局 · `connection.ready` 原配对认证及实时连接 | PASS | — | `L2/worker-1/2026-12-03T15-25-29-018Z-1322490-w1-task-1/results.json` |
+| Fusion · `fusion.create` 独立项目启用并打开主工作台 | PASS | `thread 01a23c7b-7024-77b1-867b-7c78d16007ae` | `L1/worker-1/2026-12-03T15-13-37-754Z-1296149-w1-task-4/results.json` |
+| Fusion · `fusion.dispatch` 子任务、审阅和交付真实闭环 | FAIL · Fusion 已创建子任务超时（113681ms）；最后状态 {"status":"running","tasks":{"done":0,"total":0,"running":0},"works":{"done":0,"total":0},"busy":true} | `operationId af5f58d3-cbf5-41a5-9c32-9f14d179d73b · messageId 01a23c7b-7024-77b1-867b-7c78d16007ae:user-message:2a8d44f3-5cc7-46ab-840f-14d9d8f033dc · requestId 708c07105df2daa3b51dde1b4f8da6e8` | `L1/worker-1/2026-12-03T15-13-37-754Z-1296149-w1-task-4/results.json` · `fusion.dispatch-shared.png` |
+| 全局 · `runner.cleanup` 清理本轮资源 | FAIL · [{"thread":"01a23c8a-9fdb-7553-b045-b9a0d3b9d3eb","error":"控件 [data-ov=\"proj\"][data-id=\"9c2edc937b8afeb7\|[\\\"codex\\\",\\\"\\\",\\\"/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-30 | — | `L5/worker-1/2026-12-03T15-30-17-014Z-1337981-w1-task-10/results.json` |
+| 全局 · `runner.restore` 恢复配对浏览器原现场 | FAIL · [{"restore":"恢复原可见视图超时（20000ms）"}] | — | `L7/worker-1/results.json` |
+
+NUC 自动化场景汇总 18 PASS、5 FAIL、2 BLOCKED。曾因测试工具前置或额外断言失败、但有定向复验证据的，阅读同类后续条目。
+
+| 软件 / 步骤 | 结果 | 原生 ID 或操作 ID | 原始证据 |
+| --- | --- | --- | --- |
+| claude · `claude.native-next` Claude PWA 追加与原生同轮终态 | BLOCKED · 原生轮次已完成，本轮未产生指定工具批准边界 | `operationId f0720495-e2a7-4549-bfae-6f4f7b2d2a32 · messageId 0d2b7868-11be-46d0-866c-103b2ad506ed · requestId 1160a851-9be9-4568-9dfa-968715b5be49` | `N1/worker-1/2026-12-03T15-14-43-716Z-490373-w1-task-1/results.json` · `claude.native-next-claude.png` |
+| claude · `claude.session` Claude 配对目录打开原生会话 | PASS | `thread 0b7e7106-12fb-42f4-98d3-b65eb24f71d2` | `N1/worker-1/2026-12-03T15-14-43-716Z-490373-w1-task-3/results.json` |
+| claude · `composer.image-only` 纯图片发送有缩略图和确定回执 | PASS | `thread b5b754e1-8c03-49b9-b2d1-3ed3f5913d8b · operationId 7f4a1128-f896-4f5a-97d5-bfbc6dd5dc26 · messageId c69afe1d-5ebe-4c76-a875-7afa8381ed63 · requestId 98d7033d-f3a0-4350-9c60-c26c15a0007b` | `N2/worker-1/2026-12-03T15-18-07-027Z-491348-w1-task-1/results.json` |
+| claude · `composer.send` 真实发送、回执、草稿清空与重进 | PASS | `thread b5b754e1-8c03-49b9-b2d1-3ed3f5913d8b · operationId 47fba5c9-f5a5-4753-9c8b-6be9689ae0ce · messageId a3af8278-29da-4849-837d-8b480253b1cd · requestId 15cad960-2b83-4a46-bd52-2bcc203828c7` | `N2/worker-1/2026-12-03T15-18-07-027Z-491348-w1-task-1/results.json` |
+| claude · `connection.reconnect` 主动重连保持原会话和草稿 | PASS | — | `N2/worker-1/2026-12-03T15-18-07-027Z-491348-w1-task-8/results.json` |
+| claude · `conversation.body` 正文与原生摘要归属一致 | PASS | — | `N2/worker-1/2026-12-03T15-18-07-027Z-491348-w1-task-14/results.json` |
+| claude · `execution.queue-delivery` 排队后按顺序自然发送 | FAIL · 该会话实际发出排队请求超时（20000ms） | `operationId f2d49244-1822-4bc3-8687-298bf7726aaf, 8393d9dd-66f2-42a1-9066-94b0e4f471fe · messageId 9de8dd9c-2045-47dc-b79d-c0d5db16e111, c2a1c6f5-0ca1-4bc9-a7d6-2ec5fc4f6014 · requestId 1d394c22-f679-4a9e-8f96-77bf49ac2218, e9f548a8-a2f1-4f80-bd72-fa13fd7602d0` | `N2/worker-1/2026-12-03T15-18-07-027Z-491348-w1-task-3/results.json` · `execution.queue-delivery-claude.png` |
+| claude · `execution.stop` 原生生成中停止并恢复可编辑 | PASS | `thread 3c88db69-7a7a-4810-b70a-205a083119d6 · operationId e168240f-cd2f-44d3-a525-931c3af6ad4e, a2505975-5784-4964-ba16-bb5698ad24ad · messageId 83eb86a7-91d0-44ee-ad0f-72d39f5702f5, 286a1388-5995-4e92-ae47-e6194c8024e5 · requestId 99de6e44-11d4-4c49-a548-1a0fba543246, 2b19daf1-b1cf-49a0-b62e-a99152fa6fa8` | `N2/worker-1/2026-12-03T15-18-07-027Z-491348-w1-task-2/results.json` |
+| claude · `models.change` 切换模型并读回、恢复 | PASS | — | `N2/worker-1/2026-12-03T15-18-07-027Z-491348-w1-task-9/results.json` |
+| claude · `models.effort-roundtrip` 思考强度往返与原生回执 | FAIL · 只使用本轮归属确认的原生会话 | — | `N2/worker-1/2026-12-03T15-18-07-027Z-491348-w1-task-10/results.json` · `models.effort-roundtrip-claude.png` |
+| claude · `models.read` 模型、强度和权限原生菜单 | PASS | — | `N2/worker-1/2026-12-03T15-18-07-027Z-491348-w1-task-15/results.json` |
+| claude · `overview.card` 折叠卡片打开、返回、展开摘要 | PASS | — | `N2/worker-1/2026-12-03T15-18-07-027Z-491348-w1-task-13/results.json` |
+| claude · `qa.claude-controlled-queue` Claude 受控原生待批期间 queue | PASS | `thread f31ac42b-25b7-4b1c-9f85-f018e66589d9 · operationId d914f3d7-b346-43ef-b991-89e6d833d7c1, 05106dc5-4037-4b89-8149-ccbd325d1271 · messageId 54536f55-1f90-4c03-b09c-ed2ef7152195 · queueId d0583fac-d8d4-4bb7-b23f-8b21092d7586 · item permission:2c2a165f-0589-41ba-bfd7-d15dad6358ff · requestId 1b74a23c-cb23-4046-a2cd-f2bbbb105802, d0583fac-d8d4-4bb7-b23f-8b21092d7586` | `N7/worker-1/2026-12-03T15-35-02-817Z-499277-w1-task-1/results.json` |
+| claude · `qa.claude-controlled-steer` Claude 受控原生待批期间 steer | PASS | `thread 143fc35a-58d6-4035-a7e0-8105d04cb46d · operationId 9ba84b10-e423-4146-b1ad-f7496ca6ab1c, 52994f4b-67a4-40f5-9ffd-7ca04ca7ed90 · messageId e9fc1274-1fcf-43ea-bae7-8ac77ad29dee · queueId 7f245168-bc62-4f25-aa72-205a7a96c758 · item permission:b782ba48-a4af-4694-ac9e-04eaff257d45 · requestId 55408c9f-54a4-4812-a7f6-6696102281f7, 7f245168-bc62-4f25-aa72-205a7a96c758` | `N7/worker-1/2026-12-03T15-35-02-817Z-499277-w1-task-2/results.json` |
+| claude · `qa.claude-effort` Claude effort 原生菜单读取与两档回读 | PASS | `thread 89150176-046c-43ca-913b-a9f5c4ecc748 · operationId cce3cc77-1cb9-4175-ad59-d282f9303ef5 · messageId 6b0c3e5f-c129-4802-bcb2-965331c6ed8c · requestId a7ab1ba4-4f87-4595-9540-a98f4957b973` | `N5/worker-1/2026-12-03T15-29-56-484Z-496836-w1-task-2/results.json` |
+| claude · `qa.claude-fast` Claude Fast 候选读取和受支持时的切换 | PASS | `thread e63b3646-41a1-49bc-8eab-6ffec8a5b97e · operationId 7b1bf1d5-de4b-453e-9747-2cb62063422c · messageId 75ed1c37-64f5-4cfd-8fc5-de1674b02279 · requestId d5409d81-dcca-44d1-b001-df2b6d825ef5` | `N5/worker-1/2026-12-03T15-29-56-484Z-496836-w1-task-3/results.json` |
+| claude · `qa.claude-mention` Claude 文件补全进入原生提示 | PASS | `operationId b6848929-f53a-444e-9ceb-6cfa7ca7ad97, b61b2b39-e7f3-4547-818e-eb2a8900d4dd · messageId 21a28dde-a71c-4359-91c0-37f3e74e1c59, 27b1c37e-8b07-4ff0-b9a2-3edb42eb8308 · resultId msg_011Chf2M1vwT8t9pube2b3bu:0 · requestId c382ee2e-427a-4a16-be37-8a79ad76faaa, c278bcdd-19b8-461f-8157-b7f2a19a6505` | `N3/worker-1/2026-12-03T15-24-12-601Z-494865-w1-task-1/results.json` · `claude-file-reference.png.png` |
+| claude · `qa.claude-permission` Claude 权限设置原生读取切换恢复 | PASS | `thread 32b172cf-4dd2-4d01-b0fc-3d1cb0214ec1 · operationId e9084833-8b64-4a3e-86e5-9c0fa328c3d8 · messageId 61ebe765-8929-4cce-8ebc-959e82f31035 · requestId a008d161-4c14-4280-b021-86cfecfd7b97` | `N5/worker-1/2026-12-03T15-29-56-484Z-496836-w1-task-4/results.json` |
+| claude · `qa.file-attachment` PWA 文件附件入原生消息 | PASS | `thread def6a5bd-3710-472f-9363-bd53b7da95b3 · operationId e794e503-e2ec-4369-a189-e73ca486ab69, 1b2c560a-9296-4a48-9380-0be025986f4f · messageId 57a1f1a8-6489-478e-9f7c-3f7619db4a8d, 867e4a2c-c9b1-479f-8b19-8c9e0eaf9a0b · requestId 2c48d0bc-22e3-4390-8496-87c0169e087c, 6a843007-4bac-4170-9fa1-8af468e13544` | `N3/worker-1/2026-12-03T15-24-12-601Z-494865-w1-task-3/results.json` · `pwa-file-attachment.png.png` |
+| claude · `qa.pwa-approval` 确认单次原生操作或如实缺少样本 | PASS | `thread 00764822-b71f-4cc8-8d8d-9c257a194f0f · operationId 99dd3ab6-0d11-46f4-a8a6-d5f521c12c00 · messageId 864e4ab7-54df-479e-b768-21a12a55928e · item permission:e35dded1-e5ab-4a28-aa50-c80e33600f7b · requestId de27b80a-841d-4a43-a09d-43cd7b939358` | `N3/worker-1/2026-12-03T15-24-12-601Z-494865-w1-task-4/results.json` · `pwa-native-permission.png.png` |
+| claude · `qa.reopen` 卸载页面再打开恢复原会话与聊天视图 | FAIL · 自动恢复同一原生会话和视图超时（20000ms） | `operationId 7785a0f6-f922-4dfd-8656-0091c45367c6 · messageId 48c43c5a-b603-4bdc-a567-3fad417fa90c · requestId 2a97fa8d-832a-416b-bd63-9044aa83ef33` | `N5/worker-1/2026-12-03T15-29-56-484Z-496836-w1-task-1/results.json` · `qa.reopen-claude.png` |
+| claude · `questions.answer` 真实问题、切换保留和回答 | FAIL · 原生问题卡片实际可见 | `operationId 9eb32c2d-db36-4c8f-ad84-10107cef3950 · messageId c8bf3a88-57cd-4598-becf-533e6926c0e4 · requestId cb792810-c314-4d82-80a1-b4cd700e5218` | `N2/worker-1/2026-12-03T15-18-07-027Z-491348-w1-task-4/results.json` · `questions.answer-claude.png` |
+| 全局 · `connection.ready` 原配对认证及实时连接 | PASS | — | `N1/worker-1/2026-12-03T15-14-43-716Z-490373-w1-task-2/results.json` |
+| Fusion · `fusion.create` 独立项目启用并打开主工作台 | FAIL · Fusion 主会话首屏超时（20000ms） | — | `N4/worker-1/2026-12-03T15-28-03-630Z-496471-w1-task-1/results.json` · `fusion.create-shared.png` |
+| Fusion · `fusion.dispatch` 子任务、审阅和交付真实闭环 | BLOCKED · 依赖场景 fusion.create 的状态为 failed | — | `N4/worker-1/2026-12-03T15-28-03-630Z-496471-w1-task-1/results.json` |
+
+证据目录索引
+
+- L1 `/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-13-37-754Z-linux-1296149`
+- L2 `/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-25-29-018Z-linux-1322490`
+- L3 `/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-26-03-928Z-linux-1323951`
+- L4 `/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-28-15-693Z-linux-1331486`
+- L5 `/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-30-17-014Z-linux-1337981`
+- L6 `/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-34-55-568Z-linux-1350438`
+- L7 `/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-38-15-844Z-linux-1357676`
+- L8 `/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-38-44-162Z-linux-1359284`
+- L9 `/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-39-18-432Z-linux-1360679`
+- L10 `/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-40-25-875Z-linux-1365809`
+- L11 `/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-40-52-772Z-linux-1366708`
+- L12 `/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-42-18-262Z-linux-1370589`
+- L13 `/home/lihe/adxr_ws/src/remote-agent/_shots/browser-tests/2026-12-03T15-42-42-431Z-linux-1372123`
+- N1 `/home/oem/atest/ra-v566-nuc/_shots/browser-tests/2026-12-03T15-14-43-716Z-linux-490373`
+- N2 `/home/oem/atest/ra-v566-nuc/_shots/browser-tests/2026-12-03T15-18-07-027Z-linux-491348`
+- N3 `/home/oem/atest/ra-v566-nuc/_shots/browser-tests/2026-12-03T15-24-12-601Z-linux-494865`
+- N4 `/home/oem/atest/ra-v566-nuc/_shots/browser-tests/2026-12-03T15-28-03-630Z-linux-496471`
+- N5 `/home/oem/atest/ra-v566-nuc/_shots/browser-tests/2026-12-03T15-29-56-484Z-linux-496836`
+- N6 `/home/oem/atest/ra-v566-nuc/_shots/browser-tests/2026-12-03T15-32-41-922Z-linux-498375`
+- N7 `/home/oem/atest/ra-v566-nuc/_shots/browser-tests/2026-12-03T15-35-02-817Z-linux-499277`
+
+#### 收尾
+
+自动化逐项记录所拥有的会话、工作台和窗口。lihe 原自动清理漏掉的隔离 Codex B 已通过 `48889611-ab20-48a8-87cd-1f134cc01780` 补归档，两条跨入口测试会话已归档，失败 Fusion 工作台已明确停止和移除。两台只关闭本轮的独立 Chrome 窗口，保留 QA profile 与取证。正式 lihe PID 1259652、NUC PID 485883，收尾时两台 `NRestarts=0`。浏览器关闭记录分别位于 `/home/lihe/adxr_ws/src/remote-agent/_shots/b202ee3-browser-accept-20261203/browser-closed.json` 和 NUC 的 `/home/oem/atest/ra-v566-nuc/_shots/b202ee3-browser-accept-20261203/browser-closed.json`。回归 303 项通过，六项静态检查通过。本轮没有发布。
