@@ -14,10 +14,10 @@
       "settings": 1
     },
     "opencode": {
-      "send": 4,
-      "cancel": 4,
-      "approve": 5,
-      "settings": 3
+      "send": 1,
+      "cancel": 1,
+      "approve": 1,
+      "settings": 1
     },
     "cursor": {
       "send": 1,
@@ -33,22 +33,22 @@
     }
   },
   "outsideDriverBranches": {
-    "total": 775,
+    "total": 774,
     "byApp": {
       "codex": 336,
       "claude": 10,
-      "opencode": 43,
+      "opencode": 42,
       "cursor": 183,
       "devin": 203
     }
   },
   "directNativeImports": {
-    "total": 132,
+    "total": 111,
     "byEntry": {
-      "pwa": 84,
-      "mcp": 33,
-      "fusion": 13,
-      "peer": 2
+      "pwa": 75,
+      "mcp": 24,
+      "fusion": 11,
+      "peer": 1
     }
   }
 }
