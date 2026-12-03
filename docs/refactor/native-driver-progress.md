@@ -377,3 +377,7 @@ NUC 任务 `998728c9-1860-45fc-bd18-8635fbf8cc7a` 的 40 秒 Bash 已应答 `can
 - 上线 `9078d24`：lihe 补丁 `p6-to-p7.patch`，指纹 4783d6e4… → a00d03c8…，PID 922350 → 976754；NUC 工作树 6fe836b → 9078d24，PID 438127 → 452958。两台均确认保留，分支已推送。
 - NUC Claude 任务 `b0ada503-3369-4a3a-9bd7-39b6e34413f7`：批准 60 秒 Bash 后 approve_task 立即返回 RUNNING、approval CONFIRMED（sdkAnsweredRequestId）PASS。运行中 cancel_task 返回 cancel_waiting=等待工具结束；10 秒内 Python 进程已退出，自然结束标记文件未写出，约 62 秒后任务记为 CANCELLED/native_turn_interruption_confirmed。中断 PASS，但此间任务显示 UNKNOWN，确认滞后约一分钟。
 - lihe 回归：Codex `061871ef-…`、Cursor `274551c7-…` PASS。Devin 仍因旧会话停在审批提示未能复测。
+
+### Devin 续写复测 · 2026-12-03 04:41
+
+用户在 Devin 窗口拒绝旧审批后，会话 `acp/devin-cli/marmalade-halibut` 空闲（并补出了 acp7 回复）。续写任务 `1ea96ecb-963a-49de-a16e-d8060fa91ca8`（操作 `9497a650-54ef-4ab3-987d-824f707f5a2b`）：Devin 未弹审批，原生历史已有用户消息 acp8 和回复 acp12（P7_DEVIN_OK），但任务仍为 UNKNOWN/native_submit_unconfirmed、native_message_id 为空，对账未补回。FAIL。结论：Devin 续写已有会话的发送回执本身对不上，与是否审批无关（P5 的 041c5b90 也是续写）；新建会话的发送正常。
