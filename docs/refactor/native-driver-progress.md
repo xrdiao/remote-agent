@@ -651,3 +651,12 @@ NUC 自动化场景汇总 18 PASS、5 FAIL、2 BLOCKED。曾因测试工具前�
 #### 收尾
 
 自动化逐项记录所拥有的会话、工作台和窗口。lihe 原自动清理漏掉的隔离 Codex B 已通过 `48889611-ab20-48a8-87cd-1f134cc01780` 补归档，两条跨入口测试会话已归档，失败 Fusion 工作台已明确停止和移除。两台只关闭本轮的独立 Chrome 窗口，保留 QA profile 与取证。正式 lihe PID 1259652、NUC PID 485883，收尾时两台 `NRestarts=0`。浏览器关闭记录分别位于 `/home/lihe/adxr_ws/src/remote-agent/_shots/b202ee3-browser-accept-20261203/browser-closed.json` 和 NUC 的 `/home/oem/atest/ra-v566-nuc/_shots/b202ee3-browser-accept-20261203/browser-closed.json`。回归 303 项通过，六项静态检查通过。本轮没有发布。
+
+## 运行时状态与重启恢复
+
+- 运行时清单见 [runtime-state.md](runtime-state.md)。任务行、归属、原生绑定、审批与取消栅栏以及待派意图已持久化。连接、回调、锁和调度投影仍按原生状态重建。
+- 启动时逐软件执行一次原生占用核对，复用运行中的证据判定，核对结束后唤醒该软件的队列。已派发但未确认的任务只读原生，不重发。没有终态证据的空闲会话、已脱离的原生查询、归属变化及核对不到的中断提交释放容量并保留 UNKNOWN 原因。已存在的 UNKNOWN 跳过自动恢复。尚未跨过派发边界的持久意图继续按原 ID 和现有授权排队。
+- 持久取消请求先读取同一原生回合。已中断则补记 CANCELLED，证据缺失且期限已过则降为 UNKNOWN，尚在期限内则重新设置原期限。Claude 队列为脱离旧 SDK 查询的已提交记录持久化 UNKNOWN 原因，保留接收证据；正常回合记录精确终态证据，旧的接收回执继续可读。
+- 隔离子进程回归实际发出 SIGKILL，重启后覆盖提交已完成、提交无证据、运行、脱离、空闲无结果、等待审批、已取消与取消无证据、排队以及已有 UNKNOWN。断言容量、原任务 ID、原生待办 ID 和发送次数。Claude 队列夹具补验磁盘降级、既有接收回执和精确终态证据。
+- 离线回归 304 通过、0 失败。syntax、imports、page-exports、protocol、app-shell、arch 全部通过。验证环境使用隔离 HOME 和原生夹具。正式 3939 未参与。
+- 本地实现提交为 `2aa2210`、`b68a808`，运行时源指纹为 `feeb33115fd474ea1cac5735d355a33189b17d76bb23f25d5dcf9c7207f35887`。
