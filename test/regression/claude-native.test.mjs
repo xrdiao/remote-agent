@@ -138,19 +138,27 @@ test('official agents JSON is read through the configured executable; failures d
   }
 });
 
-test('native background ownership without PID blocks changes and does not mint a terminal receipt', async () => {
+test('only a native background row for the exact session blocks resume', async () => {
   let nativeRows;
-  const { state, id, session, rows, calls } = harness({ readAgents: async () => ({ state: 'ready', rows: nativeRows }) });
+  const { state, id, session, rows, calls, finished, completion } = harness({
+    readAgents: async () => ({ state: 'ready', rows: nativeRows }),
+  });
   rows.set(id, { sessionId: id, cwd: project, lastModified: 1, fileSize: 20 });
-  nativeRows = [{ kind: 'background', state: 'blocked', sessionId: id, cwd: project }];
+  const unidentified = { kind: 'background', state: 'working', cwd: project };
+  nativeRows = [unidentified, { kind: 'background', state: 'blocked', sessionId: id, cwd: project }];
   const adapter = checked(state);
   assert.equal((await adapter.readSession(session, {}, sender)).busy, true);
   const attempt = () => adapter.send(session, { operation_id: randomUUID(), message: 'fixture' }, sender);
   await assert.rejects(attempt(), { code: 'session_busy_or_waiting' });
-  nativeRows = [{ kind: 'background', state: 'working', cwd: project }];
-  await assert.rejects(attempt(), { code: 'session_busy_or_waiting' });
   assert.equal((await adapter.prepareCancel(session, { task: { task_id: randomUUID() } }, sender)).supported, false);
   assert.equal(calls.filter(([action]) => action === 'query').length, 0);
+  nativeRows = [unidentified];
+  try {
+    // B6: a project-only row does not identify a writer for this session.
+    assert.equal((await attempt()).outcome, 'submitted');
+    assert.equal(calls.filter(([action]) => action === 'query').length, 1);
+  } finally { finished.resolve(); }
+  await completion.promise;
 });
 
 test('native background refusal after preflight preserves original operation without a fallback query', async () => {
@@ -200,30 +208,58 @@ test('list and read canonicalize the requested root and ignore unsolicited sibli
   assert.deepEqual(calls[1], ['read', id, { dir: project }]);
 });
 
-test('an old but live native owner and a malformed owner block resume and archive without SDK mutations', async () => {
+test('an old but live native owner blocks resume and archive without SDK mutations', async () => {
   const { state, id, session, rows, calls } = harness();
   const adapter = checked(state);
   rows.set(id, { sessionId: id, cwd: project, lastModified: 1, fileSize: 20 });
   const marker = path.join(config, 'sessions', process.pid + '.json');
-  for (const data of [JSON.stringify({ pid: process.pid, sessionId: id }), '{unreadable-json']) {
-    await fs.writeFile(marker, data);
-    try {
-      await assert.rejects(adapter.send(session, { operation_id: randomUUID(), message: 'fixture' }, sender),
-        { code: 'session_busy_or_waiting' });
-      await assert.rejects(adapter.manageSession(session, { action: 'manage_session', session_action: 'archive' }, sender),
-        { code: 'session_busy_or_waiting' });
-    } finally { await fs.unlink(marker); }
-  }
-  assert(!calls.some(([action]) => ['query', 'archive'].includes(action)));
-  const registry = path.join(config, 'sessions');
-  await fs.rmdir(registry);
+  await fs.writeFile(marker, JSON.stringify({ pid: process.pid, sessionId: id }));
   try {
     await assert.rejects(adapter.send(session, { operation_id: randomUUID(), message: 'fixture' }, sender),
       { code: 'session_busy_or_waiting' });
-  } finally { await fs.mkdir(registry); }
+    await assert.rejects(adapter.manageSession(session, { action: 'manage_session', session_action: 'archive' }, sender),
+      { code: 'session_busy_or_waiting' });
+  } finally { await fs.unlink(marker); }
+  assert(!calls.some(([action]) => ['query', 'archive'].includes(action)));
 });
 
-test('proven idle explicit continuation uses resume on the selected protected subprocess', async () => {
+test('an unreadable marker or missing legacy registry does not block an otherwise valid operation', async () => {
+  const registry = path.join(config, 'sessions');
+  const marker = path.join(registry, process.pid + '.json');
+  const { state, id, session, rows, calls } = harness();
+  const adapter = checked(state);
+  rows.set(id, { sessionId: id, cwd: project, lastModified: 1, fileSize: 20 });
+  await fs.writeFile(marker, '{unreadable-json');
+  try {
+    // B6: a malformed PID marker cannot prove that it belongs to this session.
+    await adapter.manageSession(session, { action: 'manage_session', session_action: 'archive' }, sender);
+    assert.equal(rows.get(id).archived, true);
+    assert.equal(calls.filter(([action]) => action === 'archive').length, 1);
+  } finally { await fs.unlink(marker); }
+
+  const resumed = harness();
+  resumed.rows.set(resumed.id, { sessionId: resumed.id, cwd: project, lastModified: 1, fileSize: 20 });
+  await fs.rmdir(registry);
+  try {
+    // B6: a missing registry provides no evidence of another writer.
+    const sent = await checked(resumed.state).send(resumed.session, { operation_id: randomUUID(), message: 'fixture' }, sender);
+    assert.equal(sent.outcome, 'submitted');
+    assert.equal(resumed.calls.filter(([action]) => action === 'query').length, 1);
+  } finally {
+    resumed.finished.resolve();
+    await fs.mkdir(registry);
+  }
+  await resumed.completion.promise;
+});
+
+test('explicit continuation uses the protected subprocess with interrupted-turn resume enabled', async t => {
+  const flag = 'CLAUDE_CODE_RESUME_INTERRUPTED_TURN';
+  const previous = process.env[flag];
+  process.env[flag] = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env[flag];
+    else process.env[flag] = previous;
+  });
   const { state, id, session, rows, calls, finished, completion } = harness({
     readAgents: async (entry, cwd) => {
       assert.equal(entry, launcher);
@@ -241,6 +277,32 @@ test('proven idle explicit continuation uses resume on the selected protected su
   assert.equal(options.sessionId, undefined);
   finished.resolve();
   assert.equal(await completion.promise, taskId);
+});
+
+test('an agents CLI failure checks legacy PIDs and resumes a recently updated session exactly once', async () => {
+  const script = path.join(root, 'agents-failure-fixture');
+  await fs.writeFile(script, '#!/bin/sh\nprintf "%s\\n" "agents unavailable" >&2\nexit 1\n', { mode: 0o700 });
+  const { state, id, session, rows, calls, finished, completion } = harness({
+    readAgents: (_launcher, cwd) => readClaudeAgents(script, cwd),
+  });
+  rows.set(id, { sessionId: id, cwd: project, lastModified: Date.now(), fileSize: 20 });
+  const adapter = checked(state);
+  const taskId = randomUUID(), context = { ...sender, taskId };
+  const send = () => adapter.send(session, { operation_id: taskId, message: 'fixture' }, context);
+  const marker = path.join(config, 'sessions', process.pid + '.json');
+  await fs.writeFile(marker, JSON.stringify({ pid: process.pid, sessionId: id }));
+  try {
+    await assert.rejects(send(), { code: 'session_busy_or_waiting' });
+    assert(!calls.some(([action]) => action === 'query'));
+  } finally { await fs.unlink(marker); }
+  try {
+    const sent = await send();
+    assert.equal(sent.outcome, 'submitted');
+    assert.equal(sent.nativeMessageId, taskId);
+  } finally { finished.resolve(); }
+  assert.equal(await completion.promise, taskId);
+  await assert.rejects(send(), { code: 'claude_original_submission_exists' });
+  assert.deepEqual(calls.filter(([action]) => action === 'query').map(([, options]) => options.resume), [id]);
 });
 
 test('owned background query continues without a view and cold recovery requires the original recorded result', async () => {

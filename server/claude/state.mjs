@@ -23,28 +23,32 @@ async function legacySessionOwner(sessionId) {
   const config = process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), '.claude');
   if (!path.isAbsolute(config)) return 'unknown';
   const directory = path.join(config, 'sessions');
-  const files = await fs.readdir(directory).catch(error => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
+  const files = await fs.readdir(directory).catch(() => null);
   if (!files) return 'unknown';
+  let state = 'clear';
   for (const filename of files) {
     if (!/^[1-9]\d*\.json$/.test(filename)) continue;
     const pid = Number(filename.slice(0, -5));
-    if (!Number.isSafeInteger(pid)) return 'unknown';
+    if (!Number.isSafeInteger(pid)) {
+      state = 'unknown';
+      continue;
+    }
     try { process.kill(pid, 0); }
     catch (error) {
       if (error.code === 'ESRCH') continue;
-      if (error.code !== 'EPERM') return 'unknown';
+      if (error.code !== 'EPERM') {
+        state = 'unknown';
+        continue;
+      }
     }
-    const row = await fs.readFile(path.join(directory, filename), 'utf8').then(JSON.parse).catch(error => {
-      if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
-      throw error;
-    });
-    if (!row || row.pid !== pid || !validId(row.sessionId)) return 'unknown';
+    const row = await fs.readFile(path.join(directory, filename), 'utf8').then(JSON.parse).catch(() => null);
+    if (!row || row.pid !== pid || !validId(row.sessionId)) {
+      state = 'unknown';
+      continue;
+    }
     if (row.sessionId === sessionId) return 'busy';
   }
-  return 'clear';
+  return state;
 }
 
 export async function claudeDirectory(value) {
@@ -509,17 +513,23 @@ export class ClaudeState {
   async nativeOwner(binding, runtime) {
     try {
       const { executable } = runtime || await this.runtime();
-      const native = await this.readAgents(executable.pathToClaudeCodeExecutable, binding.projectPath);
-      if (native.state === 'unsupported') return { state: await legacySessionOwner(binding.threadId), legacy: true };
-      if (native.state !== 'ready') return { state: 'unknown' };
-      for (const row of native.rows) {
-        if (row.sessionId === binding.threadId) return { state: 'busy' };
-        if (!validId(row.sessionId)) {
+      let native;
+      try { native = await this.readAgents(executable.pathToClaudeCodeExecutable, binding.projectPath); }
+      catch { /* Probe failure still allows checking the configured profile's PID registry. */ }
+      if (native?.state === 'ready') {
+        if (native.rows.some(row => row.sessionId === binding.threadId)) return { state: 'busy' };
+        let complete = true;
+        for (const row of native.rows) {
+          if (validId(row.sessionId)) continue;
           const cwd = await claudeDirectory(row.cwd).catch(() => null);
-          if (!cwd || cwd === binding.projectPath) return { state: 'unknown' };
+          if (!cwd || cwd === binding.projectPath) {
+            complete = false;
+            break;
+          }
         }
+        if (complete) return { state: 'clear' };
       }
-      return { state: 'clear' };
+      return { state: await legacySessionOwner(binding.threadId), legacy: true };
     } catch {
       return { state: 'unknown' };
     }
@@ -536,17 +546,19 @@ export class ClaudeState {
     try {
       if (this.busy(id) || !Number.isFinite(info.lastModified)) return true;
       const owner = await this.nativeOwner(binding, runtime);
-      if (owner.state !== 'clear') return true;
+      if (owner.state === 'busy') return true;
       const unchanged = async () => {
         const current = await this.info(binding, { allowArchived });
         return current.lastModified === info.lastModified && current.fileSize === info.fileSize
           && this.#lastTurn(id) === turn && !this.busy(id);
       };
-      if (!owner.legacy || !recentWrite(info, this.now())) return !await unchanged();
-      if (!turn?.finished.resultId || !turn.firstAssistantId || !sameBinding(turn.binding, binding)
-          || !Number.isSafeInteger(info.fileSize)) return true;
+      // A recent mtime alone cannot identify another writer. Compare the physical
+      // transcript when there is a prior turn from this binding to anchor the check.
+      if (!owner.legacy || !recentWrite(info, this.now()) || !turn?.finished.resultId
+          || !turn.firstAssistantId || !sameBinding(turn.binding, binding)
+          || !Number.isSafeInteger(info.fileSize)) return !await unchanged();
       const { sdk } = await this.sdk();
-      if (typeof sdk.importSessionToStore !== 'function') return true;
+      if (typeof sdk.importSessionToStore !== 'function') return !await unchanged();
       // Read the physical transcript through the SDK so a competing branch
       // hidden by getSessionMessages' conversation projection is visible.
       let prompt = false, anchor = false, lastAssistant, foreign = false;
@@ -564,10 +576,10 @@ export class ClaudeState {
           }
         }
       } }, { dir: binding.projectPath, includeSubagents: false });
-      return foreign || !anchor || lastAssistant !== turn.lastAssistantId || await legacySessionOwner(id) !== 'clear'
+      return foreign || !anchor || lastAssistant !== turn.lastAssistantId || await legacySessionOwner(id) === 'busy'
         || !await unchanged();
     } catch {
-      return true; // Ownership could not be confirmed for a recent write.
+      return true; // The transcript revision could not be revalidated.
     }
   }
 
@@ -616,8 +628,6 @@ export class ClaudeState {
       info && (await this.history(binding)).some(row => matchesUser(row, binding.threadId, messageId));
     if (await duplicate()) throw new TaskAdapterError('definitely_not_applied', 'claude_original_submission_exists');
     if (info) info = await this.info(binding);
-    if (info && process.env.CLAUDE_CODE_RESUME_INTERRUPTED_TURN)
-      throw new TaskAdapterError('definitely_not_applied', 'native_operation_unsupported');
     if (await this.foreignWrite(binding, info, { runtime: report }) || this.busy(binding.threadId) ||
         this.#lastTurn(binding.threadId) !== previous)
       throw new TaskAdapterError('definitely_not_applied', 'session_busy_or_waiting');
