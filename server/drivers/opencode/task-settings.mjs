@@ -1,0 +1,76 @@
+import { automaticSessionReason, rememberRoutingSettings, routingEffort } from '../../agent/task-routing.mjs';
+import { fusionProject } from '../../fusion/state.mjs';
+import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
+
+const reject = code => { throw new TaskAdapterError('definitely_not_applied', code); };
+
+export async function preflightOpenCodeCreate(task, state) {
+  if (!task.model && !task.effort) return;
+  await state.connect();
+  if (!state.connected) reject('native_creation_adapter_unavailable');
+  const model = task.routing_settings?.model || task.model;
+  const selected = state.models.get(model || state.selection(task.project).key);
+  if (model && !selected) reject('native_setting_not_available');
+  const effort = task.routing_settings?.effort || task.effort;
+  if (selected && effort && !['default', '默认（服务端）'].includes(effort)
+      && !Object.hasOwn(selected.variants || {}, effort)) reject('native_setting_not_available');
+}
+
+export const defaultEffortLabel = '默认（服务端）';
+
+export function routingSettings(state, row) {
+  const selected = state.confirmedSelection(row.threadId);
+  return selected && { model: selected.key, effort: selected.variant };
+}
+
+export function taskTarget(state, project, requested, when) {
+  const selected = state.selection(project.root);
+  return { app: 'opencode', project, when, model: requested.model || selected.key,
+    effort: requested.effort || (requested.model && requested.model !== selected.key ? '' : selected.variant) };
+}
+
+export function readOpenCodeSetting(state, row, kind) {
+  if (!['model', 'effort'].includes(kind))
+    throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
+  const active = state.selection(row.threadId);
+  const model = state.models.get(active.key);
+  const items = kind === 'model'
+    ? [...state.models].map(([id, item]) => ({ id, value: id, label: item.label, checked: active.key === id }))
+    : [defaultEffortLabel, ...Object.keys(model?.variants || {})].map(label => ({
+      label, value: label, checked: (active.variant || defaultEffortLabel) === label,
+    }));
+  return { kind, items, model: model?.name, selection: [row.app, row.windowId, row.threadId].join('|') };
+}
+
+export function updateOpenCodeSetting(state, row, kind, value) {
+  const available = readOpenCodeSetting(state, row, kind);
+  const candidates = available.items.filter(item => [item.label, item.value].includes(value));
+  if (candidates.length !== 1) reject('native_setting_not_available');
+  const selected = state.selection(row.threadId), choice = candidates[0];
+  state.selections.set(row.threadId, kind === 'model' ? { key: choice.id, variant: '' }
+    : { ...selected, variant: choice.label === defaultEffortLabel ? '' : choice.label });
+  state.changed(row.threadId);
+  const actual = routingSettings(state, row);
+  if (actual) rememberRoutingSettings(row, actual);
+  return { ...readOpenCodeSetting(state, row, kind), state: 'CONFIRMED', applies_to: 'next_submission' };
+}
+
+export function prepareOpenCodeTaskSettings(state, row, args) {
+  const actual = () => routingSettings(state, row);
+  if (args.routing_settings) {
+    const target = { app: row.app, project: fusionProject(args.project_path), when: 'idle', ...args.routing_settings };
+    const settings = actual();
+    if (settings) rememberRoutingSettings(row, settings);
+    const reason = automaticSessionReason(target, row, settings);
+    if (reason !== 'exact_tuple_idle')
+      throw Object.assign(new TaskAdapterError('definitely_not_applied', reason), { routingReason: reason });
+    return;
+  }
+  if (args.model) updateOpenCodeSetting(state, row, 'model', args.model);
+  if (args.effort) updateOpenCodeSetting(state, row, 'effort', args.effort === 'default' ? defaultEffortLabel : args.effort);
+  const expected = args.confirmed_target;
+  const readback = actual();
+  if (expected && (expected.model && expected.model !== readback?.model
+      || expected.effort !== undefined && routingEffort(row.app, expected.effort) !== routingEffort(row.app, readback?.effort)))
+    reject('native_settings_receipt_unconfirmed');
+}

@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { IS_WIN, localFilePath } from '../../../../lib/platform.mjs';
 import { sameWindowsRealProject } from '../../../../lib/platform/windows.mjs';
 import { openCode } from '../../../opencode/state.mjs';
+import { createOpenCodeDriver } from '../../../drivers/opencode/index.mjs';
 import { manageOpenCodeSession } from '../../../opencode/session-management.mjs';
 import { createMessageID, openCodeSessionMissing } from '../../../opencode/client.mjs';
 import { readOpenCodeTaskProgress } from '../../../opencode/task-progress.mjs';
@@ -38,6 +39,7 @@ const reportAction = (available, reason) => ({ available, reason: available ? ''
 
 export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTimeoutMs = 4500,
   allowWorkspace = workspaceAllowsSession, } = {}) {
+  const driver = createOpenCodeDriver(state);
   const app = definition.id;
   const base = context => taskBinding(definition, context.device);
   const asBinding = (context, row) => ({ ...base(context), threadId: row.threadId, nativeSessionId: row.threadId,
@@ -165,17 +167,16 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     context.auth?.beforeAction?.();
     await context.auth?.beforeSubmit?.({ threadId: exact.threadId, requestId: id, method, messageId });
     let postResult, postError;
-    const variant = selected.variant ? { variant: selected.variant } : {};
     const parts = command || compact ? [] : [{ type: 'text', text: args.message }];
     const model = { providerID: actual.providerID, modelID: actual.id };
     const submission = context.taskId && method === 'prompt_async' ? { messageId, startedAt: Date.now() } : null;
     if (submission) state.taskPromptSubmissions.set(exact.threadId, submission);
     else state.taskPromptSubmissions.delete(exact.threadId);
     try {
-      postResult = await state.client.request(sessionRoute(exact.threadId) + '/' + method, { ...opts(exact, 30000), method: 'POST',
-        body: compact ? { ...model, auto: false } : command ? {
-          messageID: messageId, command: command.name, arguments: commandMatch[2] || '', model: selected.key, ...variant, parts,
-        } : { messageID: messageId, model, ...variant, parts } });
+      ({ nativeResult: postResult } = await driver.submission.send(exact, {
+        mode: 'start', method, messageId, requestId: id, model, variant: selected.variant, parts,
+        command: command?.name, commandArgs: commandMatch?.[2] || '',
+      }, opts(exact, 30000)));
     } catch (error) { postError = error; }
 
     if (compact) {
@@ -302,9 +303,9 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       mismatch('native_request_changed');
     authority(context, true);
     const { kind, request_id: id, decision } = options;
-    const endpoint = '/' + kind + '/' + encodeURIComponent(id) + '/' + (kind === 'question' && decision === 'reject' ? 'reject' : 'reply');
+    const respond = kind === 'question' ? driver.control.answerQuestion : driver.control.approve;
     let ack;
-    try { ack = await state.client.request(endpoint, { ...opts(exact), method: 'POST', body: latest.body }); }
+    try { ({ nativeResult: ack } = await respond(exact, { id, decision, answers: latest.body?.answers }, opts(exact))); }
     catch (error) {
       if (error.status >= 400 && error.status < 500 && error.status !== 408)
         throw new TaskAdapterError('definitely_not_applied', 'native_http_' + error.status);
@@ -430,8 +431,9 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       authority(context, true);
       let ack;
       try {
-        const response = await state.client.request(sessionRoute(binding.threadId) + '/abort', { ...opts(binding), method: 'POST', response: true });
-        ack = response.status === 204 || await response.json() === true;
+        ({ nativeResult: ack } = await driver.control.cancel(checked.binding, {
+          nativeMessageId: checked.native.nativeMessageId,
+        }, opts(binding)));
       } catch { /* Only exact native readback can settle this cancel. */ }
       return action('cancel', checked.binding, context, checked.native.nativeMessageId, ack ? 'acknowledged' : 'unknown',
         input.task.native_request_id, 'native_cancel_receipt_unconfirmed');
