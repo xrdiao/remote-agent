@@ -17,6 +17,7 @@ import { createMessageID } from './client.mjs';
 import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../../lib/uploads.mjs';
 import { watchChatUpdates } from '../../agent/updates.mjs';
 import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
+import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { SourceRef, projectWritablePath } from '../../session/source-ref.mjs';
 import { normalizeOpenCodeQuestions, validateOpenCodeAnswers } from '../../integrations/ra-mcp/questions.mjs';
 
@@ -68,16 +69,23 @@ function publish(s, sent) {
 function confirmSend(s, requestID, pending) {
   if (!s.openCodeSends.has(pending.messageID)) return;
   const message = openCode.messages.get(pending.threadID)?.get(pending.messageID);
-  if (message?.info.role !== 'user') return;
+  const record = reason => diagnosticEvent('receipt', {
+    reason, thread_id: pending.threadID, expected_message_id: pending.messageID, observed_message_id: message?.info.id,
+  }, pending.diagnostic || null);
+  if (message?.info.role !== 'user') {
+    record(message ? 'native_message_role_mismatch' : 'native_receipt_missing');
+    return;
+  }
   const parts = [...message.parts.values()];
   const files = parts.filter(part => part.type === 'file');
   for (const expected of pending.attachments) {
     const index = files.findIndex(part => part.filename === expected.filename && part.mime === expected.mime);
-    if (index < 0) return;
+    if (index < 0) { record('native_candidate_attachment_mismatch'); return; }
     files.splice(index, 1);
   }
   const text = parts.filter(part => part.type === 'text' && !part.synthetic).map(part => part.text).join('\n');
-  if (!pending.command && text !== pending.text) return;
+  if (!pending.command && text !== pending.text) { record('native_candidate_text_mismatch'); return; }
+  record('readback_matched');
   rememberSessionMessage('opencode', pending.threadID, message.info.time?.created);
   finishSend(s, requestID, pending, { messageId: message.info.id });
 }
@@ -230,13 +238,20 @@ const routes = {
     const { threadId: threadID, key: selectedScope } = binding;
     const messageID = createMessageID();
     const compact = command === COMPACT;
+    if (!compact) diagnosticEvent('baseline', {
+      reason: 'native_reservation_id', thread_id: threadID, expected_message_id: messageID,
+    });
+    diagnosticEvent('submit', {
+      reason: 'native_write_started', thread_id: threadID, method: compact ? 'summarize' : command ? 'command' : 'prompt_async',
+      expected_message_id: compact ? undefined : messageID,
+    });
     this.beforeOpenCodeTaskSubmit?.({ threadId:threadID, requestId:m.requestId,
       method:compact ? 'summarize' : command ? 'command' : 'prompt_async', messageId:compact ? undefined : messageID });
     this.openCodeSends ||= new Map();
     const pending = { binding, messageID, threadID, materializedFrom: origin.key !== binding.key ? origin.key : undefined, text: m.text?.trim() ? m.text : '', draft: m.draft,
       attachments: parts.filter(part => part.type === 'file').map(({ filename, mime }) => ({ filename, mime })),
       command: !!command, sel: selectedScope, files, inputSelection: selectedScope,
-      inputDraft: this.openCodeDrafts?.get(selectedScope), operation: currentOperation() };
+      inputDraft: this.openCodeDrafts?.get(selectedScope), operation: currentOperation(), diagnostic: currentTaskDiagnostic() };
     pending.operation?.expectReceipt();
     if (!compact)
       pending.unsubscribe = openCodeDriver.events.subscribe(bindConnectionDelivery(id => {
@@ -258,6 +273,8 @@ const routes = {
       else if (command) confirmSend(this, m.requestId, pending);
     } catch (error) {
       if (!this.openCodeSends.has(messageID)) return;
+      diagnosticEvent('receipt', { reason: Number.isInteger(error.status) ? 'native_http_' + error.status : 'readback_unconfirmed',
+        native_reason: error, thread_id: id, expected_message_id: messageID });
       if (error.status >= 400 && error.status < 500) return rejectSend(this, m.requestId, pending, error.message);
       unconfirmed = error;
     }
@@ -268,6 +285,8 @@ const routes = {
     if (this.openCodeSends.has(messageID)) {
       this.emit({ t: 'sent', requestId: m.requestId, sel: pending.sel, materializedFrom: pending.materializedFrom, pending: true, message: unconfirmed?.message });
       pending.deadline = setTimeout(() => {
+        diagnosticEvent('receipt', { reason: 'native_receipt_deadline_elapsed', thread_id: id,
+          expected_message_id: compact ? undefined : messageID }, pending.diagnostic || null);
         releasePending(this, pending);
         pending.operation?.finish();
       }, SEND_RECONCILE_MS);

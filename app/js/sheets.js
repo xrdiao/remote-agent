@@ -1477,6 +1477,55 @@ function showHubSettings() {
   void poll();
 }
 
+function showTaskDiagnostics() {
+  if (store.get('developer-mode') !== '1') return;
+  const computer = currentComputer();
+  const last = computer && store.get('task-diagnostics-last:' + computer.id + ':' + computer.device);
+  openSheet('task-diagnostics', `<h3>${I18N.tr('任务诊断')}</h3>
+    <form id="taskDiagnosticsForm" class="terminalSizeForm">
+      <label class="lbl">${I18N.tr('查询方式')}
+        <select name="kind"><option value="task_id">task_id</option><option value="operation_id"${last ? ' selected' : ''}>operation_id</option></select>
+      </label>
+      <label class="lbl">${I18N.tr('诊断编号')}
+        <input name="id" type="text" value="${esc(last || '')}" required maxlength="36" spellcheck="false" autocomplete="off">
+      </label>
+      <button class="opt" type="submit">${I18N.tr('读取轨迹')}</button>
+      <p class="hint" id="taskDiagnosticsStatus" role="status"></p>
+      <pre id="taskDiagnosticsResult" class="ovRaw" style="white-space:pre-wrap;overflow-wrap:anywhere" hidden></pre>
+    </form>
+    <button class="opt" id="taskDiagnosticsBack">${I18N.tr('返回菜单')}</button>`);
+  const form = $('taskDiagnosticsForm'), status = $('taskDiagnosticsStatus'), output = $('taskDiagnosticsResult');
+  $('taskDiagnosticsBack').onclick = showMainMenu;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!computer?.relay) { status.textContent = I18N.tr('请先连接电脑'); return; }
+    const id = form.elements.id.value.trim();
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
+      status.textContent = I18N.tr('请输入有效的 UUID');
+      return;
+    }
+    form.querySelector('[type=submit]').disabled = true;
+    status.textContent = I18N.tr('正在读取轨迹…');
+    output.hidden = true;
+    output.textContent = '';
+    try {
+      const query = new URLSearchParams({ [form.elements.kind.value]: id });
+      const response = await api('/api/task-diagnostics?' + query, { computer });
+      if (!response.ok) throw new Error('无法读取任务诊断');
+      const value = await response.json();
+      if (!form.isConnected || currentComputer()?.id !== computer.id || currentComputer()?.device !== computer.device) return;
+      if (!value.traces?.length) { status.textContent = I18N.tr('没有可用的诊断记录'); return; }
+      output.textContent = JSON.stringify(value, null, 2);
+      output.hidden = false;
+      status.textContent = '';
+    } catch {
+      if (form.isConnected) status.textContent = I18N.tr('无法读取任务诊断');
+    } finally {
+      if (form.isConnected) form.querySelector('[type=submit]').disabled = false;
+    }
+  };
+}
+
 let usageTimer = null;
 function showMainMenu() {
   const home = !document.body.classList.contains('conv');
@@ -1518,6 +1567,7 @@ function showMainMenu() {
     <button class="opt" data-act="devices"><span class="lbl">已配对设备</span></button>
     <button class="opt" data-act="hubSettings"><span class="lbl">自建 Hub</span></button>
     <button class="opt" data-act="logout"><span class="lbl">删除这台电脑</span></button>`;
+  const developerMode = store.get('developer-mode') === '1';
   const settingsItems = `
     ${iosApp && !window.AgentRemoteApp?.pushRegister ? '' : notifyItem}
     ${inApp && appVersion ? update : ''}
@@ -1525,11 +1575,18 @@ function showMainMenu() {
     ${inApp && window.AgentRemoteApp?.listenStatus ? '<button class="opt" data-act="bg"><span class="lbl">后台连接<span class="sub">状态、电池优化、立即重连</span></span></button>' : ''}
     <button class="opt" data-act="cache"><span class="lbl">会话缓存<span class="sub">手机上保存的对话记录，可折叠、可清除</span></span></button>
     <button class="opt" data-act="lang"><span class="lbl">语言 / Language<span class="sub">中文 · English（${I18N.lang === 'en' ? 'English' : '中文'}）</span></span></button>
+    <button class="opt" id="developerModeSwitch" role="switch" aria-checked="${developerMode}"><span class="lbl">${I18N.tr('开发者模式')}</span><span class="switch${developerMode ? ' on' : ''}" aria-hidden="true"></span></button>
+    ${developerMode ? `<button class="opt" id="taskDiagnosticsEntry"><span class="lbl">${I18N.tr('任务诊断')}</span></button>` : ''}
     <button class="opt" id="viewportTraceEntry"><span class="lbl">页面布局记录</span></button>`;
   openSheet('main', `<div class="mainMenuHeader"><h3>菜单</h3><div class="mainMenuActions"><button class="menuHeaderAction" data-act="transfer" aria-label="${esc(I18N.tr('文件传输'))}" title="${esc(I18N.tr('文件传输'))}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 16V4m0 0L3 8m4-4 4 4M17 8v12m0 0 4-4m-4 4-4-4"/></svg></button><button class="menuHeaderAction" data-act="localVoiceMenu" aria-label="${esc(I18N.tr('语音输入'))}" title="${esc(I18N.tr('语音输入'))}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button class="menuHeaderAction menuComputer" data-act="computers" aria-label="${esc(I18N.tr('电脑'))}" title="${esc(I18N.tr('电脑'))}">${CONN_HOST_SVG}</button></div></div>${entryItem}${manageItem}${fusionItem}${phoneItem}${document.body.classList.contains('conv') ? menuGroup('model', '模型', (appName ? `<div class="pSec">${esc(appName)}</div>` : '') + modelItems) : ''}
     ${menuGroup('general', '通用', menuGroup('connection', 'Agent 与连接', connectionItems, false)
       + menuGroup('settings', '应用设置与帮助', settingsItems, false))}<p class="hint">网页版本 ${esc(APP_VERSION)}</p>`);
   $('viewportTraceEntry').onclick = showViewportTrace;
+  $('developerModeSwitch').onclick = () => {
+    store.set('developer-mode', developerMode ? null : '1');
+    showMainMenu();
+  };
+  if (developerMode) $('taskDiagnosticsEntry').onclick = showTaskDiagnostics;
   if (phone) bindPhoneChatMenu($('sheet').querySelector('[data-phone-chat-panel]'), phone);
   if (home) bindAutostartSwitch($('menuAutostartRow'), computer);
 }

@@ -1,5 +1,6 @@
 import { cdpRead } from '../cdp.mjs';
 import { withOperation } from '../operations.mjs';
+import { diagnosticEvent, withTaskDiagnostic } from '../agent/task-diagnostics.mjs';
 import { ConversationRef } from '../session/binding.mjs';
 import { isWindowlessUi } from '../agents/definitions.mjs';
 
@@ -9,10 +10,11 @@ class SendRequest {
   #controller = new AbortController();
   #submitted = false;
 
-  constructor(message, selection, operation, binding) {
+  constructor(message, selection, operation, binding, diagnostic) {
     this.message = message;
     this.selection = selection;
     this.operation = operation;
+    this.diagnostic = diagnostic;
     this.binding = binding;
     requestsBySignal.set(this.signal, this);
   }
@@ -36,7 +38,12 @@ class SendRequest {
 export function markSendSubmitted() {
   const signal = cdpRead.getStore();
   signal?.throwIfAborted();
-  requestsBySignal.get(signal)?.submit();
+  const request = requestsBySignal.get(signal);
+  request?.submit();
+  if (request?.diagnostic) {
+    diagnosticEvent('submit', { from: request.diagnostic.state, to: 'SUBMITTING', reason: 'native_write_started' }, request.diagnostic);
+    request.diagnostic.state = 'SUBMITTING';
+  }
 }
 
 export class SendLifecycle {
@@ -51,7 +58,7 @@ export class SendLifecycle {
     this.#withOperation = runOperation;
   }
 
-  receive(message, operation) {
+  receive(message, operation, diagnostic) {
     if (this.#session.app === 'fusion') return;
     if (message.t === 'stop') {
       const selection = message.sel || this.#session.selectionKey();
@@ -61,7 +68,7 @@ export class SendLifecycle {
     const current = ConversationRef.capture(this.#session);
     const selection = message.sel || current.key;
     const request = new SendRequest(message.sel ? message : { ...message, sel: selection }, selection, operation,
-      selection === current.key ? current : null);
+      selection === current.key ? current : null, diagnostic);
     this.#requests.add(request);
     return request;
   }
@@ -92,7 +99,12 @@ export class SendLifecycle {
     for (const request of this.#requests) {
       if (!matches(request)) continue;
       const error = request.cancel(message);
-      if (error) cdpRead.run(null, () => this.#withOperation(request.operation, () => this.#fail(this.#session, request.message, error)));
+      if (!error) continue;
+      const fail = () => this.#withOperation(request.operation, () => {
+        diagnosticEvent('cancel', { reason: 'pwa_send_cancelled_before_submit', to: 'CANCELLED' }, request.diagnostic);
+        return this.#fail(this.#session, request.message, error);
+      });
+      cdpRead.run(null, () => withTaskDiagnostic(request.diagnostic, fail));
     }
   }
 }

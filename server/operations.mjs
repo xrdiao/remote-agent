@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { currentTaskDiagnostic, diagnosticEvent, withTaskDiagnostic } from './agent/task-diagnostics.mjs';
 import { desktopAction as isDesktopAction } from '../lib/shared-rules.mjs';
 import { bindConnectionDelivery } from './session/connection-view.mjs';
 import { controlLogEntry, controlLogOutcome } from './control-log.mjs';
@@ -26,6 +27,43 @@ export function desktopAction(session, message) {
   return isDesktopAction(message, session.app, session.mode);
 }
 
+const approvalActions = new Set(['question', 'codexRequest', 'opencodeQuestion']);
+export function pwaDiagnostic(session, message) {
+  const action = message.t;
+  if (!(action === 'send' && message.submit !== false) && action !== 'stop' && !approvalActions.has(action)) return;
+  const trace = { source: 'pwa', device: session.deviceId, app: session.app,
+    windowId: session.windowId, threadId: session.threadId, action,
+    operationId: message.operationId || randomUUID(), requestId: message.requestId, state: action === 'send' ? 'QUEUED' : undefined };
+  const phase = action === 'send' ? 'dispatch' : action === 'stop' ? 'cancel' : 'approval';
+  diagnosticEvent(phase, {
+    action, mode: message.when, request_id: trace.requestId,
+    expected_turn_id: message.expectedCodexTurnId ?? message.devinTurnId,
+    reason: action === 'send' ? 'pwa_send_enqueued' : action === 'stop' ? 'cancel_preflight' : 'approval_preflight',
+  }, trace);
+  return trace;
+}
+
+function pwaReceipt(trace, message) {
+  if (trace?.source !== 'pwa' || trace.requestId && trace.requestId !== message.requestId) return;
+  if (trace.action === 'send' && ['sent', 'sendFailed'].includes(message.t)) {
+    const [app, windowId, threadId] = String(message.sel || '').split('|');
+    const acknowledged = message.t === 'sent' && !message.pending && !!(message.messageId || message.queueId);
+    const to = acknowledged ? 'ACKNOWLEDGED' : message.cancelled ? 'CANCELLED'
+      : message.unknown || message.pending || message.t === 'sent' ? 'UNKNOWN' : 'FAILED';
+    const reason = acknowledged ? 'readback_matched' : to === 'CANCELLED' ? 'pwa_send_cancelled_before_submit'
+      : to === 'FAILED' ? (trace.state === 'QUEUED' ? 'pwa_send_preflight_failed' : 'native_write_rejected') : 'readback_unconfirmed';
+    diagnosticEvent('state', {
+      reason, from: trace.state, to, native_message_id: message.messageId, native_queue_id: message.queueId, request_id: message.requestId,
+      ...message.native_submit_observation,
+      ...(app === trace.app && { window_id: windowId || trace.windowId, thread_id: message.thread || threadId || trace.threadId }),
+    }, trace);
+    trace.state = to;
+  }
+  if (approvalActions.has(trace.action) && ['questionDone', 'opencodeQuestionDone'].includes(message.t))
+    diagnosticEvent('approval', { reason: message.ok ? 'approval_answered'
+      : message.unknown ? 'native_approval_submit_unconfirmed' : 'approval_rejected', request_id: message.requestId }, trace);
+}
+
 class DesktopOperation {
   #events = new Map();
   #revision = 0;
@@ -42,6 +80,7 @@ class DesktopOperation {
     this.app = computerAction ? '' : message.t === 'overviewManage' ? String(message.win).split(':')[0] : session.app;
     this.sel = computerAction ? '' : message.sel || session.selectionKey();
     this.requestId = message.requestId;
+    this.diagnostic = pwaDiagnostic(session, message);
     this.signature = createHash('sha256').update(JSON.stringify(message)).digest('hex');
     this.#publish = publish;
     this.#audit = controlLogEntry({ source: 'pwa', device: this.deviceId, id: this.id,
@@ -71,6 +110,7 @@ class DesktopOperation {
 
   emit(message) {
     if (this.#done) return;
+    pwaReceipt(this.diagnostic, message);
     if (this.#audit && confirmedAuditReceipt(this.kind, message)
         && (!this.requestId || message.requestId === this.requestId)) {
       controlLogOutcome(this.#audit, this.kind, 'ACKNOWLEDGED');
@@ -83,7 +123,11 @@ class DesktopOperation {
   }
 
   finish() {
-    if (!this.#awaitingReceipt) this.#complete();
+    if (!this.#awaitingReceipt) {
+      if (!this.#done && this.kind === 'send' && !this.#events.has('sent') && !this.#events.has('sendFailed'))
+        diagnosticEvent('state', { from: this.diagnostic?.state, to: 'UNKNOWN', reason: 'native_receipt_unconfirmed' }, this.diagnostic);
+      this.#complete();
+    }
     this.publish();
   }
 
@@ -105,11 +149,14 @@ export class OperationRegistry {
 
   current() { return this.#context.getStore(); }
 
-  run(operation, action) { return this.#context.run(operation, action); }
+  run(operation, action) {
+    return this.#context.run(operation, () => operation?.diagnostic
+      ? withTaskDiagnostic(operation.diagnostic, action) : action());
+  }
 
   bind(action) {
-    const operation = this.current();
-    return bindConnectionDelivery((...args) => this.run(operation, () => action(...args)));
+    const operation = this.current(), diagnostic = currentTaskDiagnostic();
+    return bindConnectionDelivery((...args) => this.run(operation, () => withTaskDiagnostic(diagnostic, () => action(...args))));
   }
 
   publishState(deviceId, message) {
@@ -153,7 +200,11 @@ export class OperationRegistry {
 
   capture(session, message) {
     const operation = this.current();
-    if (!operation || operation.deviceId !== session.deviceId || !results.has(message.t)) return false;
+    if (!operation || operation.deviceId !== session.deviceId || !results.has(message.t)) {
+      const trace = currentTaskDiagnostic();
+      if (trace?.device === session.deviceId) pwaReceipt(trace, message);
+      return false;
+    }
     operation.emit(message);
     return true;
   }
@@ -170,8 +221,10 @@ export class OperationRegistry {
     for (const id of ids) {
       if (typeof id !== 'string') continue;
       const request = requests.get(id);
-      if (request && (!kinds || kinds.includes(request.kind))) request.publish(client);
-      else this.#unknown(client, id, kinds?.[0]);
+      if (request && (!kinds || kinds.includes(request.kind))) {
+        if (request.kind === 'send') diagnosticEvent('reconcile', { reason: 'operation_receipt_lookup', to: request.diagnostic?.state }, request.diagnostic);
+        request.publish(client);
+      } else this.#unknown(client, id, kinds?.[0]);
     }
   }
 

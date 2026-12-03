@@ -1,3 +1,4 @@
+import { currentTaskDiagnostic, diagnosticEvent } from './agent/task-diagnostics.mjs';
 import { agentDefinitions, connectionAgentIds } from './agents/definitions.mjs';
 import { ConversationRef } from './session/binding.mjs';
 import { updateDevice } from '../lib/auth.mjs';
@@ -494,9 +495,18 @@ export const ROUTES = {
     fusionFree: true,
     run: (s, m) => s.sendMessage(String(m.text ?? ''), m.submit !== false, m.when, cleanMentions(m.mentions),
       { requestId: m.requestId, draft: m.draft, text: m.text, draftEpoch: m.draftEpoch, expectedCodexTurnId: m.expectedCodexTurnId }),
-    fail: (s, m, error) => s.emit({ t: 'sendFailed', requestId: m.requestId, message: agentErrorMessage(s.app, error),
-      ...(error?.nativeSubmitObservation && { native_submit_observation: error.nativeSubmitObservation }),
-      cancelled: error?.cancelled === true, unknown: error?.outcomeUnknown === true || error?.code === 'CDP_TRANSPORT' }),
+    fail: (s, m, error) => {
+      if (m.submit !== false) {
+        const trace = currentTaskDiagnostic();
+        const reason = error?.cancelled ? 'pwa_send_cancelled_before_submit'
+          : error?.outcomeUnknown || error?.code === 'CDP_TRANSPORT' ? 'readback_unconfirmed'
+            : trace?.source === 'pwa' && trace.state === 'QUEUED' ? 'pwa_send_preflight_failed' : 'native_write_rejected';
+        diagnosticEvent('receipt', { reason, native_reason: error, request_id: m.requestId, ...error?.nativeSubmitObservation });
+      }
+      s.emit({ t: 'sendFailed', requestId: m.requestId, message: agentErrorMessage(s.app, error),
+        ...(error?.nativeSubmitObservation && { native_submit_observation: error.nativeSubmitObservation }),
+        cancelled: error?.cancelled === true, unknown: error?.outcomeUnknown === true || error?.code === 'CDP_TRANSPORT' });
+    },
   },
   mentionQuery: { switchRead: true,  run: (s, m) => s.mentionQuery(String(m.q ?? '').slice(0, 80), m.cat ? String(m.cat).slice(0, 40) : '', Number(m.seq) || 0, m.trigger === '/' ? '/' : '@', { text: String(m.text ?? ''), start: m.start, caret: m.caret }) },
   codexRequest: {

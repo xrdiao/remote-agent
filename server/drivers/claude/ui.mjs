@@ -11,6 +11,7 @@ import { publishSessionChange, rememberSessionMessage, rememberSessionStatuses, 
 import { cdpRead, awaitCdpRead } from '../../cdp.mjs';
 import { currentOperation, withOperation } from '../../operations.mjs';
 import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
+import { diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { watchChatUpdates } from '../../agent/updates.mjs';
 import { beginNativeAppend, claudeAppendNotices,
   nativeAppendReceipt, updateNativeAppend, watchClaudeQueue } from './queue.mjs';
@@ -351,6 +352,7 @@ const routes = {
     const created = !origin.threadId;
     const id = origin.threadId || randomUUID();
     const messageId = randomUUID();
+    diagnosticEvent('baseline', { reason: 'native_reservation_id', thread_id: id, expected_message_id: messageId });
     const view = this.claudeView;
     const draft = this.claudeDrafts?.get(origin.key);
     const choice = claudeSettings.get(origin.threadId || origin.windowId);
@@ -365,6 +367,8 @@ const routes = {
           signal?.throwIfAborted();
           origin.assertCurrent(this);
           markSendSubmitted();
+          diagnosticEvent('submit', { reason: 'native_write_started', thread_id: id, method: 'query',
+            expected_message_id: messageId, native_request_id: m.requestId || messageId });
           if (!created) return;
           SessionBinding.commit(this, { threadId: id, selectedThread: id });
           binding = ConversationRef.capture(this);
@@ -387,6 +391,10 @@ const routes = {
     operation?.expectReceipt();
     const receipt = async () => {
       const { outcome } = await claudeDriver.submission.readReceipt(turn, 20000, { tolerateReadError: true });
+      const observed = turn.snapshot();
+      diagnosticEvent('receipt', { reason: observed.errorCode || (outcome === 'submitted' ? 'readback_matched' : 'readback_unconfirmed'),
+        native_reason: observed.reason, thread_id: id, expected_message_id: messageId,
+        observed_message_id: outcome === 'submitted' ? messageId : undefined, native_result_id: observed.resultId });
       operation?.releaseReceipt();
       const common = { requestId: m.requestId, sel: binding.key, materializedFrom: created ? origin.key : undefined };
       if (outcome === 'submitted') {

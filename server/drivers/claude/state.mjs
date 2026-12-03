@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { setImmediate as nextTick } from 'node:timers/promises';
+import { diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
 import { claudeProfileReason, cliOption, loadClaudeSdk, readClaudeAgents, readClaudeAuthStatus } from './sdk.mjs';
 import { authenticationMessage, CLAUDE_AUTH_FAILURE, contentText, matchesPrompt, matchesUser, questionAnswers, requestSnapshot, terminalState, UUID } from './protocol.mjs';
@@ -923,6 +924,15 @@ export class ClaudeState {
 
   async persistResult(turn) {
     const terminal = turn.snapshot();
+    if (['unknown', 'failed', 'cancelled', 'completed'].includes(terminal.state))
+      diagnosticEvent('receipt', {
+        reason: terminal.errorCode || terminal.reason || (terminal.state === 'cancelled'
+          ? 'native_turn_interruption_confirmed' : terminal.state === 'unknown' ? 'readback_unconfirmed'
+            : terminal.state === 'failed' ? 'native_turn_failed' : 'native_turn_finished'),
+        to: terminal.state.toUpperCase(), thread_id: turn.binding.threadId, native_message_id: turn.messageId,
+        native_turn_id: turn.messageId, native_request_id: turn.requestId, native_result_id: terminal.resultId,
+        terminal: terminal.state !== 'unknown',
+      });
     if (terminal.errorCode !== CLAUDE_AUTH_FAILURE && !terminal.closedByRelay
         && (!turn.accepted || !terminal.resultId || !['completed', 'failed', 'cancelled'].includes(terminal.state))) return;
     await this.receipts.write(turn, terminal).catch(() => {});

@@ -1,6 +1,7 @@
 import { cdpRead } from '../cdp.mjs';
 import { agentErrorMessage } from '../agent/context.mjs';
-import { beginOperation, withOperation } from '../operations.mjs';
+import { beginOperation, pwaDiagnostic, withOperation } from '../operations.mjs';
+import { diagnosticEvent, withTaskDiagnostic } from '../agent/task-diagnostics.mjs';
 import { configureNativeRetry } from '../native-windows.mjs';
 import { ROUTES, resolveRoute, flag } from '../routes.mjs';
 import { SendLifecycle } from './send-lifecycle.mjs';
@@ -47,15 +48,18 @@ export class CommandScheduler {
       this.#fail(route, msg, new Error('操作编号已用于另一种操作，请使用新的编号'));
       return;
     }
-    const operation = request?.operation;
+    const operation = request?.operation, diagnostic = operation?.diagnostic || pwaDiagnostic(session, msg);
     let batch;
     try { batch = route?.accept?.(session, msg); }
     catch (error) {
+      if (diagnostic?.action === 'send') diagnosticEvent('dispatch', {
+        reason: 'pwa_send_preflight_failed', native_reason: error, to: 'FAILED',
+      }, diagnostic);
       this.#fail(route, msg, error);
       operation?.finish();
       return;
     }
-    const send = this.#sends.receive(msg, operation);
+    const send = this.#sends.receive(msg, operation, diagnostic);
     if (msg.t === 'mentionQuery') session.mentionSeq = msg.seq;
     if (msg.t === 'openMenu') session.menuRequest = msg.requestId;
     const image = msg.t === 'image' ? { cancelled: false } : null;
@@ -68,7 +72,7 @@ export class CommandScheduler {
       return;
     }
     if (metadataKey) this.#pendingMetadata.add(metadataKey);
-    const task = { msg, route, operation, send, batch, image, metadata, metadataKey };
+    const task = { msg, route, operation, diagnostic, send, batch, image, metadata, metadataKey };
     if (route && flag(route.fast, session, msg)) return this.#run(task, () => this.#fast(task));
 
     task.switching = ROUTES[msg.t]?.navigation === true;
@@ -120,7 +124,7 @@ export class CommandScheduler {
     task.started = true;
     const session = this.#session, { operation } = task;
     const holdsExecution = operation || task.send;
-    return this.#track(withOperation(operation, async () => {
+    const run = () => withOperation(operation, async () => {
       if (holdsExecution) session.activeOperations = (session.activeOperations || 0) + 1;
       try { return await action(); }
       finally {
@@ -133,7 +137,8 @@ export class CommandScheduler {
         operation?.finish();
         if (holdsExecution && !--session.activeOperations && session.disposed) session.dispose();
       }
-    }));
+    });
+    return this.#track(task.diagnostic && !operation?.diagnostic ? withTaskDiagnostic(task.diagnostic, run) : run());
   }
 
   #fail(route, msg, error) {
@@ -145,9 +150,15 @@ export class CommandScheduler {
     const session = this.#session;
     if (route.switchRead && !sameWindow(session, msg)) return;
     const signal = route.switchRead ? this.#reads.signal : null;
-    try { await cdpRead.run(signal, () => route.fastRun(session, msg)); }
-    catch (error) {
+    try {
+      const result = await cdpRead.run(signal, () => route.fastRun(session, msg));
+      if (msg.t === 'stop') diagnosticEvent('cancel', {
+        reason: result === false ? 'native_cancel_not_dispatched' : 'native_cancel_action_returned',
+        expected_turn_id: msg.expectedCodexTurnId ?? msg.devinTurnId,
+      });
+    } catch (error) {
       if (signal?.aborted) return;
+      if (msg.t === 'stop') diagnosticEvent('cancel', { reason: 'cancel_rejected', native_reason: error });
       route.fail?.(session, msg, error);
       if (route.errorStatus !== false) session.emit({ t: 'status', ok: false, msg: error.message });
     }
@@ -174,7 +185,9 @@ export class CommandScheduler {
     this.#reads = new AbortController();
   }
 
-  #unavailable({ operation, route, msg }) {
+  #unavailable({ operation, route, msg, diagnostic }) {
+    if (diagnostic?.action === 'send')
+      diagnosticEvent('dispatch', { reason: 'pwa_send_disconnected', to: 'FAILED' }, diagnostic);
     if (!operation) return;
     const error = disconnected();
     route?.fail?.(this.#session, msg, error);
@@ -190,6 +203,7 @@ export class CommandScheduler {
     if (!route?.connection && !switching &&
         (generation !== (readOnly ? this.#generation : this.#activeGeneration) || !sameWindow(session, msg))) {
       const error = new Error('会话已切换，操作未执行');
+      if (task.diagnostic?.action === 'send') diagnosticEvent('selection', { reason: 'pwa_send_binding_changed', to: 'FAILED' });
       route?.fail?.(session, msg, error);
       if (operation && !route?.fail) session.emit({ t: 'status', ok: false, msg: error.message });
       return;
@@ -222,6 +236,9 @@ export class CommandScheduler {
       }, 30000);
     }
     try {
+      if (task.diagnostic?.action === 'send') diagnosticEvent('selection', {
+        reason: 'explicit_thread', thread_id: session.threadId, window_id: session.windowId,
+      });
       const result = image?.cancelled ? undefined : await (send
         ? this.#sends.dispatch(send) : cdpRead.run(signal, () => session.handle(msg)));
       if (signal?.aborted) {

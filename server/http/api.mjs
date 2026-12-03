@@ -27,6 +27,7 @@ import { relayAutostart } from '../autostart.mjs';
 import { managePeerTasks, receivePeerTask, receivePeerWorkspace } from '../peer/api.mjs';
 import { phoneTargets, phoneTicket, stopPhoneControl } from '../phone/control.mjs';
 import { handleRaCore } from '../ra-core/api.mjs';
+import { readTaskDiagnostics } from '../agent/task-diagnostics.mjs';
 
 // A device is usable once paired and, when 2FA asks for it, re-verified.
 function deviceFor(req) {
@@ -174,6 +175,17 @@ export async function handleApi(req, res, route, raCore, getPairedHub) {
     return json(req, res, 200, { ok: true });
   }
   if (needsTotp(device)) return json(req, res, 401, { needTotp: true, error: '需要二次验证' });
+  if (route === '/api/task-diagnostics') {
+    if (req.method !== 'GET') return json(req, res, 405, { error: 'method_not_allowed' });
+    const query = new URL(req.url, 'http://local').searchParams;
+    if ([...query.keys()].length !== 1 || !['task_id', 'operation_id'].some(key => query.has(key)))
+      return json(req, res, 400, { error: 'invalid_diagnostic_selector' });
+    try { return json(req, res, 200, readTaskDiagnostics(device.id, Object.fromEntries(query))); }
+    catch (error) {
+      if (error.message === 'invalid_diagnostic_selector') return json(req, res, 400, { error: error.message });
+      return json(req, res, 503, { error: 'task_diagnostics_unavailable' });
+    }
+  }
   if (route === '/api/hub' && getPairedHub) {
     if (!['GET', 'POST'].includes(req.method)) return json(req, res, 405, { error: 'method_not_allowed' });
     try {

@@ -45,18 +45,21 @@ const labels = new Set([
   'approval_rejected', 'cancel_preflight', 'cancel_rejected', 'cancel_waiting_for_tool', 'native_cancel_aborted_request_confirmed',
   'native_cancel_confirmation_timeout', 'native_submission_reconciled', 'relay_startup', 'manual_reconcile',
   'reconcile_observed', 'reconcile_unavailable', 'pwa_send_enqueued', 'pwa_send_cancelled_before_submit',
-  'pwa_send_preflight_failed', 'pwa_send_disconnected', 'pwa_send_binding_changed',
+  'pwa_send_preflight_failed', 'pwa_send_disconnected', 'pwa_send_binding_changed', 'native_cancel_action_returned',
+  'native_reservation_id', 'native_receipt_deadline_elapsed', 'native_message_role_mismatch',
+  'claude_stream_closed_without_exact_result',
+  'claude_relay_shutdown_without_exact_result', 'claude_original_submission_exists', 'operation_receipt_lookup',
 ]);
 const categories = {
   from: new Set(['QUEUED', 'STARTING', 'CREATED', 'SUBMITTING', 'ACKNOWLEDGED', 'RUNNING', 'WAITING', 'COMPLETED', 'FAILED', 'CANCELLED', 'UNKNOWN']),
   to: new Set(['QUEUED', 'STARTING', 'CREATED', 'SUBMITTING', 'ACKNOWLEDGED', 'RUNNING', 'WAITING', 'COMPLETED', 'FAILED', 'CANCELLED', 'UNKNOWN']),
-  action: new Set(['create_task', 'submit_task', 'start_task', 'approve_task', 'cancel_task', 'reconcile_task', 'retry_task', 'send_message', 'send']),
+  action: new Set(['create_task', 'submit_task', 'start_task', 'approve_task', 'cancel_task', 'reconcile_task', 'retry_task', 'send_message', 'send', 'stop', 'question', 'codexRequest', 'opencodeQuestion']),
   mode: new Set(['idle', 'start', 'now', 'steer', 'queue']),
   branch: new Set(['legacy', 'shared_acp', 'cloud']),
   handler: new Set(['onSubmit', 'handleSend', 'onEnqueue', 'redux_enqueue', 'cloud_send_click', 'key', 'executeCommand', 'sendMessage']),
   kind: new Set(['permission', 'question']),
   decision: new Set(['once', 'reject']),
-  method: new Set(['query', 'prompt_async', 'turn/start', 'turn/steer', 'thread/queue/add', 'desktop-submit', 'send']),
+  method: new Set(['query', 'prompt_async', 'turn/start', 'turn/steer', 'thread/queue/add', 'desktop-submit', 'send', 'command', 'summarize']),
 };
 const fields = {
   id: ['window_id', 'thread_id', 'native_request_id', 'native_message_id', 'native_result_id', 'native_queue_id',
