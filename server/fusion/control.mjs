@@ -634,4 +634,3 @@ export function fusionTaskInput(controller, task, attempt) {
       + JSON.stringify(payload),
     context: { version: 1, policy, fields: hashes, mode: !known ? 'full' : sameTask ? 'delta' : 'task', basedOn: known ? previous.id : null } };
 }
-export function fusionTaskPrompt(controller, task, attempt) { return fusionTaskInput(controller, task, attempt).prompt; }

@@ -13,10 +13,8 @@ export const EDITORS = Object.values(agentDefinitions).filter(entry => entry.ui?
 }));
 const editorUrl = app => EDITORS.find(editor => editor.app === app).url;
 export const CDP_URL = editorUrl('cursor');
-export const DEVIN_CDP_URL = editorUrl('devin');
 export const CODEX_CDP_URL = editorUrl('codex');
 export const OPENCODE_URL = (process.env.OPENCODE_URL || 'http://127.0.0.1:4096').replace(/\/$/, '');
-export const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 export const APP_DIR = path.join(__dirname, '..', 'app');
 
 export const loadConfig = readConfig;

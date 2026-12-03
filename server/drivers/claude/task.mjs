@@ -1,4 +1,3 @@
-import { agentDefinitions } from '../../agents/definitions.mjs';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import { claudeCode, claudeDirectory } from './state.mjs';
@@ -13,8 +12,6 @@ import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs'
 const transport = 'claude:agent-sdk';
 const requestUuid = value => typeof value === 'string' && UUID.test(value);
 const answerRejected = () => new TaskAdapterError('definitely_not_applied', 'native_approval_not_current');
-
-export const claudeTaskCapabilities = agentDefinitions.claude.task.capabilities;
 
 export function createClaudeTaskAdapter(definition, {
   state = claudeCode, allowWorkspace = workspaceAllowsSession, ackTimeoutMs = 20000, decisionTimeoutMs = 4500,
