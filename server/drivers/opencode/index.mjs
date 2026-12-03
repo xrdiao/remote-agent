@@ -6,3 +6,4 @@ export { createMessageID } from './client.mjs';
 export { detectOpenCode, launchOpenCode } from './launch.mjs';
 export { manageOpenCodeSession } from './ui.mjs';
 export { openCodeAttachment } from './attachments.mjs';
+export { openCodeOverview } from './overview.mjs';

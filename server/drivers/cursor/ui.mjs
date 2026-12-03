@@ -1,7 +1,8 @@
+import { fusionWindowInUse } from '../../fusion/state.mjs';
 import { cursorComposer } from './composer.mjs';
 import { agentDefinitions } from '../../agents/definitions.mjs';
 import { stopWindowThread, windowQueue } from '../../apps/capabilities/window-actions.mjs';
-import { cdpRead, pollUntil } from '../../cdp.mjs';
+import { Cdp, cdpRead, awaitCdpRead, pollUntil } from '../../cdp.mjs';
 import { changeDesktopFiles, desktopUsageContext, showDesktopSettings, terminalProjectFromRoots, withDesktopFiles } from '../../apps/capabilities/desktop-editor.mjs';
 import { fusionModelMenu } from '../../apps/capabilities/fusion-model-menu.mjs';
 import { ConversationRef, SessionBinding } from '../../session/binding.mjs';
@@ -11,7 +12,7 @@ import { editorRoots } from '../../../lib/files.mjs';
 import { helpersCall, PAGE_SRC } from '../../page/build.mjs';
 import { cursorUsage } from '../../agent/primitives.mjs';
 import { activateQueuedAction } from '../../agent/queued-action.mjs';
-import { rememberCursorSessionProject, storedProjectSession } from '../../project-windows.mjs';
+import { ownedProjectWindow, rememberCursorSessionProject, storedProjectSession } from '../../project-windows.mjs';
 
 // Phone viewers of the same window share its native menu/thought UI.
 const cursorUiReads = new Map();
@@ -52,6 +53,87 @@ const projectPanelHidden = `(() => {
 export const capabilities = agentDefinitions.cursor.ui.capabilities;
 
 export const navigation = {
+  async projectSession(thread, stored) {
+    const row = await this.cdp.evaluate(helpersCall(`nativeSessionInfo('cursor', ${JSON.stringify(thread)}, 'context')`));
+    const root = row.cwd || (!row.projectless && stored?.workspaceConfirmed && stored.workspace);
+    return { row, root, context: row };
+  },
+
+  readProjectWindow(probe) { return probe.evaluate(`(() => {
+            const h = ${PAGE_SRC};
+            const surface = h.devinSurface();
+            const state = surface === 'editor' ? h.agentState() : null;
+            const list = surface === 'editor' ? (h.devinSession()?.tabs || []).map(t => ({ id: 'tab:' + t.id, title: t.title, current: t.active, running: t.active && !!state?.busy })) : h.agentList();
+            return { list, surface };
+          })()`); },
+
+  async prepareProjectPanel(pending) {
+    await this.adapter.ensureProjectPanel.call(this);
+    if (this.fusionBinding && !await this.waitFor('control("model")', 250))
+      throw new Error('主会话的原生模型控件尚未就绪');
+      if (!pending.threadId && !pending.newSession) {
+        const thread = await this.waitFor(`nativeSessionInfo('cursor', '', 'projectThread', ${JSON.stringify(pending.root)})`, 250);
+        if (!thread) throw new Error('Cursor 项目会话尚未就绪，请重试');
+        if (this.threadId !== thread) this.clearViewState();
+        SessionBinding.commit(this, { threadId: thread, selectedThread: thread });
+      } else if (!pending.newSession && !await this.waitFor('agentStartupState("cursor")', 250))
+        throw new Error('Cursor 项目已切换，会话面板尚未就绪');
+    if (pending.threadId && pending.reopening) {
+      let ready = false;
+      for (let i = 0; i < 100 && !ready; i++) {
+        ready = await this.cdp.evaluate(`(() => { const h = ${PAGE_SRC}; h.nativeSessionInfo('cursor', ${JSON.stringify(pending.threadId)}); return !!window.__remoteAgentCursorServices; })()`);
+        if (!ready) await new Promise(resolve => setTimeout(resolve, 150));
+      }
+      if (!ready) throw new Error('项目已打开，Cursor 原生会话目录尚未就绪');
+    }
+  },
+  projectCreationRoot(root) { return root; },
+  verifyEditorProject() { return this.winTitle !== 'Cursor Agents'; },
+
+  async recycleProjectWindow(projectPages, real, editor, matching, signal) {
+    const app = 'cursor';
+    let target;
+    for (const page of projectPages) {
+      if (page.title === 'Cursor Agents' && !ownedProjectWindow(app, page.id)) continue;
+      const state = await this.projectWindowState(page, '', true);
+      if (state.busy || state.draft || fusionWindowInUse({ app, id: page.id })) continue;
+      const cdp = new Cdp(page.webSocketDebuggerUrl);
+      let nativeWindowId;
+      try {
+        await cdp.connect();
+        const lifecycle = await cdp.evaluate(helpersCall('projectWindowProbe()'));
+        if (!lifecycle.ready || lifecycle.dirty || lifecycle.dialog || lifecycle.agentBusy || lifecycle.terminalBusy) continue;
+        // The default unowned Cursor Agents window must not be repurposed.
+        nativeWindowId = lifecycle.windowId;
+        this.stopChatUpdates();
+        this.bindingReady = false;
+        if (this.editorCdp?.wsUrl === page.webSocketDebuggerUrl) this.detach();
+        if (!await cdp.evaluate(helpersCall(`nativeSessionAction('cursor', '', 'project', ${JSON.stringify(real)})`))) continue;
+      } finally { cdp.close(); }
+      const deadline = Date.now() + 25000;
+      while (!target && Date.now() < deadline) {
+        const pages = await (await fetch(`${editor.url}/json/list`, { signal })).json();
+        const candidates = await matching(pages.filter(p => p.type === 'page' && /workbench/.test(p.url)
+          && (p.id === page.id || !projectPages.some(previous => previous.id === p.id))));
+        for (const candidate of candidates) {
+          if (candidate.id === page.id) { target = candidate; break; }
+          if (nativeWindowId == null) continue;
+          const rebound = new Cdp(candidate.webSocketDebuggerUrl);
+          try {
+            await rebound.connect();
+            if (await rebound.evaluate('window.vscode?.context?.configuration?.()?.windowId') === nativeWindowId) {
+              target = candidate;
+              break;
+            }
+          } finally { rebound.close(); }
+        }
+        if (!target) await awaitCdpRead(new Promise(resolve => setTimeout(resolve, 150)));
+      }
+      if (!target) throw new Error('Cursor 绑定窗口尚未完成项目切换');
+      return target;
+    }
+  },
+
   threadCarrier(req) {
     return cursorSource(req.threadId, req.project);
   },
@@ -87,7 +169,23 @@ export const navigation = {
   },
 };
 
+const readMenu = function (kind, requestId) { return this.readCursorMenu(kind, requestId); };
+const pickMenu = function (kind, label) { return this.withCursorUiRead(() => this.pickCursorMenu(kind, label)); };
+
 export const adapter = {
+  async readPlan(windows, probe, current) {
+    for (const win of windows) {
+      if (current()) return;
+      const plan = await probe(win.ws, win.app, win.id, async cdp => {
+        return (await cdp.evaluate(helpersCall('readUsage()')))?.plan || '';
+      }).catch(() => {});
+      if (plan) return plan;
+    }
+  },
+  nativeMenus: {
+    read: { model: readMenu, effort: readMenu, mode: readMenu, fast: readMenu },
+    pick: { model: pickMenu, effort: pickMenu, mode: pickMenu, fast: pickMenu },
+  },
   async ensureProjectPanel(checkStartup = false) {
     const { hidden, ready } = await this.cdp.evaluate(`(() => {
       const hidden = ${projectPanelHidden};

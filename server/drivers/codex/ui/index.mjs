@@ -1,3 +1,4 @@
+import { openCodexSidebar as openCodexSidebarWindows } from '../../../platform/windows/codex.mjs';
 import { agentDefinitions } from '../../../agents/definitions.mjs';
 import { answerComposerQuestion, stopWindowThread, windowQueue } from '../../../apps/capabilities/window-actions.mjs';
 import { withDesktopFiles } from '../../../apps/capabilities/desktop-editor.mjs';
@@ -8,7 +9,7 @@ import { parseAgentRef, parseSessionRef } from '../../../../lib/shared-rules.mjs
 import { Cdp, cdpRead, awaitCdpRead } from '../../../cdp.mjs';
 import { windowRoots, editorRoots, workspaceLabel } from '../../../../lib/files.mjs';
 import { agentMarks } from '../../../../lib/marks.mjs';
-import { IS_WIN, normPath, pathKey, localFilePath, samePath } from '../../../../lib/platform.mjs';
+import { IS_WIN, mod, normPath, pathKey, localFilePath, samePath } from '../../../../lib/platform.mjs';
 import { codexWindows, codexContext } from '../window/discovery.mjs';
 import { CODEX_CDP_URL } from '../../../config.mjs';
 import { PAGE_SRC, helpersCall } from '../../../page/build.mjs';
@@ -690,6 +691,96 @@ async function readCodexMenu(context, button, select = items => items.length ? i
 }
 
 export const navigation = {
+  windowBinding: selection => ({ codexPageId: selection.windowId }),
+  resetWindowAccount(selection) {
+    this.codexAccountWindowId = selection.windowId;
+    this.codexAccount = null;
+  },
+  threadRef(id) { return `thread:${this.codexPageId}:${id}`; },
+  async restoreNativeOwner(id) {
+    if (!await this.selectCodexThread(id)) throw new Error('没有找到所选会话');
+    await this.adoptCodexThread(id);
+  },
+
+  async openResolvedWindow(req, { codexPages, windowId }, wins, threadId) {
+    const pages = orderedProjectWindows('codex', codexPages);
+    if (!pages.length) {
+      throw new Error('这个 Codex 窗口已经关闭，请重新选择');
+    }
+    if (windowId && !pages.some(p => p.pageId === windowId)) throw new Error('这个 Codex 窗口已经关闭，请重新选择');
+    const picked = windowId && pages.some(p => p.pageId === windowId)
+      ? pages.find(p => p.pageId === windowId)
+      : (pages.find(p => !/^Welcome\b/.test(p.rawTitle || '') && p.chatWs) || pages.find(p => p.chatWs) || pages[0]);
+    if (!picked) throw new Error('没有找到 Codex 窗口。请用 ./scripts/start-codex.sh 启动，并打开 Codex 侧边栏');
+    const entry = wins.find(w => w.id === 'codex');
+    if (!entry) throw new Error('没有找到 Codex 窗口。请用 ./scripts/start-codex.sh 启动，并打开 Codex 侧边栏');
+    await this.openBound({ ...entry, title: picked.rawTitle }, picked.ws, picked.chatWs, { windowId: picked.pageId, threadId, nativeOwner: req.nativeOwner, deferred: req.projectSwitch === true, initial: req.initial === true });
+    if (this.cdp === this.editorCdp && !req.projectSwitch) this.emit({ t: 'status', ok: false, msg: 'Codex 侧边栏还没打开' });
+    return;
+  },
+
+  async resolveWindow(windowId, threadId) {
+    let codexPages;
+      try {
+        codexPages = await codexWindows(CODEX_CDP_URL, true);
+        if (windowId && !codexPages.some(p => p.pageId === windowId) && threadId) {
+          const recovered = await this.codexPageForThread(codexPages, threadId);
+          if (recovered) windowId = recovered.pageId;
+        }
+      } catch (error) {
+        throw new Error(`读取 Codex 调试接口失败，请重试：${error.message}`);
+      }
+    const windows = codexPages.length
+      ? [{ id: 'codex', app: 'codex', title: 'Codex', ws: codexPages[0].ws, port: CODEX_CDP_URL, kind: 'local' }] : [];
+    return { windows, codexPages, windowId };
+  },
+
+  async reuseVisibleOwner(req, origin) {
+      if (req.nativeOwner?.visible && !req.initial && !req.resume
+          && req.windowId === this.windowId && req.threadId === this.threadId
+          && this.cdp.nativeWindow?.cachedCodexOwner(req.threadId, req.windowId)?.visible
+          && req.nativeOwner.cwd === this.codexOwnerRoot && this.sessionProject?.selection === origin.key
+          && !(await this.editorCdp.evaluate(helpersCall('workspaceTrustState()'))).required) {
+        origin.assertCurrent(this);
+        this.prioritizeNavigationRead(this.cdp, this.editorCdp);
+        await this.currentRoots(this.sessionProject.roots);
+        this.publishThread();
+        await this.pollChat(true, true);
+        if (this.visible && !this.chatUpdatesStop) await this.setMode('chat', false, true);
+        return true;
+      }
+  },
+
+  openWindowAgent(id) { return this.openCodexAgent(id, true); },
+
+  async projectChatPage(page) {
+    return page.chatWs ? page : (await codexWindows(CODEX_CDP_URL, false, page.id || page.pageId))[0];
+  },
+  async prepareProject(target, newSession) { return !!await this.ensureCodexReady(target, newSession); },
+  async afterProjectTrust(pending) {
+    const page = (await codexWindows(CODEX_CDP_URL, false, pending.windowId))[0];
+    return !page || !!await this.ensureCodexReady({ id: page.pageId, ws: page.ws }, pending.newSession);
+  },
+  async openProjectThread(thread) {
+    if (!await this.selectCodexThread(thread)) throw new Error('没有找到所选会话');
+    await this.adoptCodexThread(thread, '已切换会话');
+  },
+  async openRemoteProjectThread(thread) {
+    await this.ensureCodexReady({ id: this.windowId, ws: this.editorCdp.wsUrl }, false);
+    if (thread && !await this.selectCodexThread(thread)) throw new Error('没有找到所选会话');
+    await this.adoptCodexThread(thread || await this.cdp.evaluate(helpersCall('codexThread()')) || '');
+  },
+  async finishExistingProject(pending) {
+    const current = await this.cdp.evaluate(helpersCall('codexThread()')) || '';
+    if (pending.threadId) {
+      if (current !== pending.threadId && !await this.selectCodexThread(pending.threadId)) throw new Error('项目已打开，但没有找到所选会话');
+      await this.adoptCodexThread(pending.threadId);
+    } else {
+      if (this.threadId !== current) this.clearViewState();
+      SessionBinding.commit(this, { threadId: current, selectedThread: current });
+    }
+  },
+
   backendAttach(req) {
     if (!this.fusionBinding && !req.nativeOwner && (req.windowId === CODEX_BACKEND || codexBackend.owns(req.threadId)
         || !req.projectSwitch && (req.threadId && adapter.backendThread(req.threadId, req.project?.host)
@@ -728,7 +819,116 @@ export const navigation = {
   },
 };
 
+async function openPermissionControl() {
+    const binding = await this.codexPermissionBinding();
+    const thread = binding.threadId || '';
+    const target = `codexButtonPoint('permission', ${JSON.stringify(thread)})`;
+    const pos = await this.cdp.evaluate(helpersCall(target)) || await this.waitFor(target, 50);
+    binding.assertCurrent(this);
+    if (!pos) throw new Error('Codex 原生权限菜单尚未就绪，请重试');
+    if (!pos.open) await this.tapCss(pos.x, pos.y);
+    return;
+}
+async function confirmPermissionMenu(permission, label) {
+    const check = `codexThread() === ${JSON.stringify(permission.threadId || '')} && (
+      ${label === 'Full access' ? `nativeSessionInfo('codex', ${JSON.stringify(permission.threadId || '')}, 'permissionConfirmation') ? "confirm" :` : ''}
+      extract()?.permission === ${JSON.stringify(label)} ? "saved" : null)`;
+    const result = await this.cdp.evaluate(helpersCall(check)) || await this.waitFor(check);
+    permission.assertCurrent(this);
+    if (result === 'confirm') {
+      this.emit({ t: 'status', ok: true, msg: '请确认 Codex 原生 Full access 提示' });
+      this.refreshSoon(500);
+      return { pending: true };
+    }
+    if (result !== 'saved')
+      throw new Error('Codex 尚未确认权限设置，请重新读取');
+}
+const readSettingMenu = function (kind, requestId) { return this.adapter.readModelMenu.call(this, kind, requestId); };
+const pickSettingMenu = function (kind, label, name) { return this.adapter.pickModelSetting.call(this, kind, label, name); };
+
+async function historyPage(beforeOrder, known, details) {
+    const cdp = this.cdp, sel = this.sel, thread = this.threadId;
+    const page = await cdp.evaluate(helpersCall(`codexHistoryPage(${JSON.stringify(beforeOrder)}, ${JSON.stringify(known)}, ${details === true})`));
+    if (!this.liveRead(cdp, sel) || page.thread !== thread) return;
+    const snapshot = { ...page, historyBefore: page.before, _historyEarlier: page.earlier, busy: this.lastBusy };
+    this.mergeCodexItems(snapshot);
+    page.items = snapshot.items;
+    return page;
+}
+async function scrollHistory(dy) {
+    if (this.historyLoading) return { pending: true };
+    const cdp = this.cdp, sel = this.sel, thread = this.threadId;
+    this.historyLoading = true;
+    let before;
+    try {
+      before = await cdp.evaluate(helpersCall('scrollCodexHistory(false)'));
+      if (!this.codexHistoryTop) this.codexHistoryTop = new Map();
+      const top = this.codexHistoryTop.get(thread);
+      if (before && top != null) {
+        const rows = await cdp.evaluate(helpersCall('historyRows()'));
+        await cdp.evaluate(helpersCall(`scrollCodexHistory(${top})`));
+        await cdp.evaluate(helpersCall(`waitHistoryRows(${JSON.stringify(rows)}, 150)`));
+      }
+      if (!this.liveRead(cdp, sel)) return;
+      const point = before && await cdp.evaluate(helpersCall('scrollCodexHistory()'));
+      if (point) {
+        const rows = await cdp.evaluate(helpersCall('historyRows()'));
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: point.x, y: point.y, deltaX: 0, deltaY: dy });
+        await cdp.evaluate(helpersCall(`waitHistoryRows(${JSON.stringify(rows)})`));
+        const chat = await cdp.evaluate(helpersCall('extract(true)'));
+        if (!this.liveRead(cdp, sel) || chat?.thread !== thread) return;
+        const live = new Map((this.itemCache?.get(thread) || []).map(it => [it.i, it]));
+        chat.items = chat.items.map(it => live.get(it.i) || it);
+        this.mergeCodexItems({ ...chat, busy: true, capacityPresent: undefined });
+        chat.items = this.itemCache.get(thread);
+        const after = await cdp.evaluate(helpersCall('scrollCodexHistory(false)'));
+        if (after) this.codexHistoryTop.set(thread, after.scrollTop);
+        await cdp.evaluate(helpersCall(`scrollCodexHistory(${before.scrollTop})`));
+        before = null;
+        if (!this.liveRead(cdp, sel)) return;
+        this.lastChat = JSON.stringify(chat);
+        this.emit({ t: 'chat', sel: this.selectionKey(), chat });
+        return { earlier: chat.earlier };
+      }
+    } finally {
+      try {
+        if (before && this.liveRead(cdp, sel) && await cdp.evaluate(helpersCall('codexThread()')) === thread) await cdp.evaluate(helpersCall(`scrollCodexHistory(${before.scrollTop})`));
+      } finally {
+        this.historyLoading = false;
+        this.lastChatAt = 0;
+      }
+    }
+  return false;
+}
+async function writeDraft(text, binding) {
+  const { cdp, threadId } = binding;
+    const value = await nativeWindow(cdp).composerCall(`nativeSessionInfo('codex', ${JSON.stringify(threadId)}, 'draft', ${JSON.stringify({ text, format: 'plain' })})`, { app: 'codex', threadId });
+    if (!binding.isCurrent(this)) return false;
+    if (value === text) this.lastDraft = value;
+    return value === text;
+}
+function readDraft() {
+  return nativeWindow(this.cdp).composerCall(`nativeSessionInfo('codex', ${JSON.stringify(this.threadId)}, 'draft', { format: 'plain' })`,
+    { app: 'codex', threadId: this.threadId });
+}
+async function readPlan(windows, probe) {
+  if (!windows.length) return;
+  const page = (await codexWindows(CODEX_CDP_URL)).find(row => row.chatWs);
+  if (!page) return;
+  return probe(page.chatWs, 'codex', page.pageId, async cdp => {
+    const usage = await cdp.evaluate(helpersCall('refreshCodexUsage(false)'), { timeout: 30000 });
+    return usage ? usage.account?.planType || '' : undefined;
+  });
+}
 export const adapter = {
+  releaseBackendThread: id => codexBackend.releaseIdle(id),
+
+  openPermissionControl, confirmPermissionMenu, historyPage, scrollHistory, readDraft, writeDraft, readPlan,
+  nativeMenus: {
+    read: { model: readSettingMenu, effort: readSettingMenu, fast: readSettingMenu },
+    pick: { model: pickSettingMenu, effort: pickSettingMenu, fast: pickSettingMenu },
+  },
+  closeNativeMenus() { return this.cdp.evaluate(helpersCall('closeCodexMenu()')); },
   backendQuestionState,
   backendRoutes,
   readModelMenu: readCodexModelMenu,
@@ -1244,6 +1444,83 @@ export const adapter = {
 };
 
 export const methods = {
+  async followCodexOwner(msg, origin = ConversationRef.capture(this)) {
+    if (!origin.codexBackend) return msg;
+    const owner = await this.adapter.backendOwner(origin.threadId);
+    origin.assertCurrent(this);
+    cdpRead.getStore()?.throwIfAborted();
+    if (!owner) return msg;
+    if (msg.t === 'stop' && msg.codexTurnId !== undefined) throw new Error('当前会话不再由 Codex 后台控制');
+    const files = pendingUploads(origin.key, this.deviceId);
+    await this.attach({ id: 'codex', windowId: owner.pageId, threadId: origin.threadId, nativeOwner: { cwd: owner.cwd } });
+    const binding = ConversationRef.capture(this);
+    if (binding.app !== 'codex' || binding.threadId !== origin.threadId || binding.windowId !== owner.pageId
+        || !binding.bindingReady) throw new Error('会话已切换，操作未执行');
+    for (const [id, file] of files) {
+      if (uploads.get(id) === file && file.sel === origin.key) updateUpload(file, { sel: binding.key });
+    }
+    return msg.sel === origin.key ? { ...msg, sel: binding.key } : msg;
+  },
+
+
+  async ensureCodexReady(target, needThread) {
+    const operationDeadline = cdpRead.getStore()?.deadline || Infinity;
+    let deadline = Math.min(operationDeadline, Date.now() + 25000);
+    const pageOf = pages => pages.find(p => p.pageId === target.id);
+    const openSidebar = async () => {
+      const editorCdp = new Cdp(target.ws || target.webSocketDebuggerUrl);
+      await editorCdp.connect();
+      try {
+        await this.key(mod('Shift+p'), { cdp: editorCdp });
+        await editorCdp.send('Input.insertText', { text: 'Codex: Open Codex Sidebar' });
+        await this.key('Enter', { cdp: editorCdp });
+      } finally { editorCdp.close(); }
+    };
+    let pages = this.cdp !== this.editorCdp && this.windowId === target.id
+      ? [{ ...target, pageId: target.id, chatWs: this.cdp.wsUrl }]
+      : await codexWindows(CODEX_CDP_URL, false, target.id);
+    const ready = async nextStageDeadline => {
+    if (!pageOf(pages)?.chatWs) {
+      // A window that just opened (or just left Restricted Mode) can take a while
+      // to activate the Codex extension: re-issue the command every 5 s.
+      if (!IS_WIN) await openSidebar();
+      this.emit({ t: 'status', ok: true, msg: '正在等待 Codex 就绪…' });
+      let nextCmd = Date.now() + 5000;
+      while (!pageOf(pages)?.chatWs && Date.now() < deadline) {
+        if (this.pendingProject?.trust) return;
+        await new Promise(r => setTimeout(r, 150));
+        pages = await codexWindows(CODEX_CDP_URL, false, target.id);
+        if (!IS_WIN && !pageOf(pages)?.chatWs && Date.now() >= nextCmd) {
+          nextCmd = Date.now() + 5000;
+          await openSidebar().catch(() => {});
+        }
+      }
+      if (!pageOf(pages)?.chatWs) throw new Error('项目已打开，但 Codex 侧边栏尚未就绪');
+    }
+    if (IS_WIN) deadline = Math.min(operationDeadline, nextStageDeadline());
+    if (this.cdp === this.editorCdp) {
+      const page = pageOf(pages);
+      await this.openBound({ id: 'codex', app: 'codex', title: page.rawTitle || target.title, ws: page.ws, port: CODEX_CDP_URL },
+        page.ws, page.chatWs, { windowId: target.id, threadId: this.pendingProject?.threadId || '', deferred: true });
+    }
+    if (needThread) return this.waitCodexNewChatReady();
+    const state = await this.cdp.evaluate(helpersCall('agentStartupState("codex", true)'), { timeout: Math.max(1, deadline - Date.now()) })
+      || await this.waitFor('agentStartupState("codex", true)', Math.max(0, Math.ceil((deadline - Date.now()) / 120)));
+    if (!state) throw new Error('项目已打开，但 Codex 会话数据尚未就绪');
+    if (this.fusionBinding && !await this.waitFor('modelItemsFast(true)?.length > 0', Math.max(0, Math.ceil((deadline - Date.now()) / 120))))
+      throw new Error('Codex 侧边栏已打开，但主工作台的原生模型目录尚未就绪');
+    return true;
+    };
+    if (IS_WIN && !pageOf(pages)?.chatWs) {
+      const editorCdp = new NativeCdp(target.ws || target.webSocketDebuggerUrl, 'codex');
+      try {
+        await editorCdp.connect();
+        return await openCodexSidebarWindows(editorCdp, deadline, ready);
+      } finally { editorCdp.close(); }
+    }
+    return ready(() => deadline);
+  },
+
 withMentionLock,
 async codexPermissionBinding() {
   const binding = ConversationRef.capture(this);

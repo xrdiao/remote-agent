@@ -1,0 +1,142 @@
+import path from 'node:path';
+import { samePath, localFilePath } from '../../../lib/platform.mjs';
+import { readLibrary, sessionId, rememberSessionStatuses } from '../../../lib/session-library.mjs';
+import { nativeTargets, nativeWindowAt, nativeSessionCatalog } from '../../native-windows.mjs';
+import { codexBackend, CODEX_BACKEND } from './app-server/index.mjs';
+import { adapter as codexAdapter } from './ui/index.mjs';
+import { Cdp } from '../../cdp.mjs';
+import { helpersCall } from '../../page/build.mjs';
+
+function codexCardState(native, backend, hasWriter) {
+  if (!native || native.statusKnown === false) return backend || native;
+  if (!backend || backend.statusKnown === false) return native;
+  if (hasWriter) return backend;
+  if (native.nativeOwner) return native;
+  const a = native.run, b = backend.run;
+  if (a?.startedAt && b?.startedAt && a.startedAt !== b.startedAt) return a.startedAt > b.startedAt ? native : backend;
+  if (a?.id && a.id === b?.id && a.status !== b.status) {
+    if (a.completedAt && !b.completedAt) return native;
+    if (b.completedAt && !a.completedAt) return backend;
+  }
+  if (native.busy || native.waiting) return native;
+  if (!!a !== !!b) return a ? native : backend;
+  return (native.observedAt || 0) >= (backend.observedAt || 0) ? native : backend;
+}
+
+export async function refreshCodexOverview(threadId) {
+  try {
+    if (threadId) await codexBackend.discoverThread(threadId);
+    else await codexBackend.refreshDirectory();
+  } catch { /* The independent desktop directory remains available. */ }
+}
+
+function liveCodexCatalog(now) {
+  const catalog = nativeSessionCatalog('codex');
+  return catalog?.observedAt >= now - 15_000 && nativeTargets().some(win =>
+    win.app === 'codex' && nativeWindowAt(win.ws)?.cdp?.ws?.readyState === 1)
+    ? { observedAt: catalog.observedAt, rows: new Map(catalog.rows.map(row => [sessionId('codex', row.id), row])) } : null;
+}
+
+async function relocateMcp(snapshot, { threadId, allowSession, ownerProbes, exactBackend }) {
+  if (exactBackend || !nativeTargets().some(win => win.app === 'codex')) return snapshot;
+  // Use the current desktop connection in MCP while keeping phone directory keys stable.
+  const backendRows = snapshot.sessions.filter(row => row.app === 'codex' && row.windowId === CODEX_BACKEND
+    && (!threadId || row.threadId === threadId) && !codexBackend.phoneControl(row.threadId)
+    && (!allowSession || allowSession(row)));
+  const owners = new Map();
+  await Promise.all(backendRows.map(async row => {
+    const probe = codexAdapter.backendOwner(row.threadId, false);
+    ownerProbes?.set(row.threadId, probe);
+    const owner = await probe.catch(() => null);
+    if (owner?.role === 'owner' && owner.cwd && samePath(owner.cwd, row.workspace) && nativeTargets().some(target => target.app === 'codex'
+        && target.pageId === owner.pageId && target.ws === owner.chatWs)) owners.set(row.threadId, owner);
+  }));
+  if (!owners.size) return snapshot;
+  snapshot.sessions = snapshot.sessions.flatMap(row => {
+    const owner = row.app === 'codex' && !row.host && owners.get(row.threadId);
+    if (!owner) return [row];
+    return row.windowId === CODEX_BACKEND ? [{ ...row, windowId: owner.pageId, readOnly: false, codexOwner: owner }] : [];
+  });
+  return snapshot;
+}
+
+function collect({ selection, selectedThread, now, excluded, projectId, collected, api }) {
+  const records = !selection ? codexBackend.records.values() : [codexBackend.records.get(selectedThread)].filter(Boolean);
+  const backendStates = new Map(codexBackend.states(selectedThread).map(row => [row.thread, row]));
+  const codexDirectory = liveCodexCatalog(now);
+  for (const row of records) {
+    const record = readLibrary().codex?.[row.id];
+    if (record?.archived || record?.deleted || excluded.sessions.has('codex:' + row.id)) continue;
+    const workspace = localFilePath(row.cwd), key = projectId('codex', workspace, '', CODEX_BACKEND);
+    const desktop = collected.get(JSON.stringify([key, row.id]))?.value;
+    collected.delete(JSON.stringify([key, row.id]));
+    const backend = backendStates.get(row.id), writer = codexBackend.hasWriter(row.id);
+    let state = codexCardState(desktop, backend, writer);
+    const native = codexDirectory?.rows.get(row.id);
+    if (!writer && !state?.statusKnown && row.status?.type === 'active') {
+      const flags = row.status.activeFlags || [];
+      state = { busy: true, waiting: flags.includes('waitingOnUserInput') ? 'q:' : flags.includes('waitingOnApproval') ? 'approval' : '',
+        statusKnown: true, observedAt: codexBackend.directoryAt };
+    }
+    if (!writer && !state?.statusKnown && !state?.busy && !state?.waiting && !state?.run
+        && ['active', 'idle'].includes(native?.nativeStatus) && !native.archived && !native.host && samePath(native.workspace, workspace))
+      state = { busy: native.running, waiting: native.waiting, statusKnown: true, observedAt: codexDirectory.observedAt };
+    const question = writer ? {} : codexAdapter.backendQuestionState(row.id);
+    const win = { projectId: key, win: 'codex', windowId: CODEX_BACKEND, app: 'codex', workspace, host: '', project: path.basename(workspace) };
+    api.windows.push(win);
+    const waiting = state?.waitingKind === 'question' ? 'q:' : state?.waiting || question.waiting;
+    api.sessions.push({ ...win, threadId: row.id, title: row.title, busy: !!state?.busy, waiting, waitingText: state?.waitingText || question.waitingText,
+      nativeSource: row.source, nativeThreadSource: row.threadSource, nativeProjectId: row.projectId, readOnly: !codexBackend.canWrite(row.id),
+      last: state?.last || '', run: state?.run || null, observedAt: state?.observedAt || 0, statusKnown: !!state?.statusKnown || !!waiting,
+      statusUnloaded: !state?.statusKnown && !state?.busy && !waiting && !state?.run
+        && native?.nativeStatus !== 'systemError' && (!backend || backend.statusUnloaded === true),
+      startedAt: state?.busy ? state.run?.startedAt || state.startedAt || state.generation?.start || 0 : 0,
+      tasks: state?.tasks || null, actions: [], changed: 0, lastUsed: row.updatedAt * 1000 });
+  }
+}
+
+async function preview(_deviceId, session, { win, windowId, threadId }) {
+  if (session.host || (windowId !== CODEX_BACKEND && !codexAdapter.backendThread(threadId, session.host))) return;
+    let chat;
+    try {
+      const thread = await codexBackend.read(threadId);
+      if (!samePath(localFilePath(thread.cwd), session.workspace)) throw new Error('Codex 原生会话项目已变化');
+      chat = codexBackend.chat(threadId, 60, thread);
+    } catch (error) {
+      const owner = await codexAdapter.backendOwner(threadId, false);
+      if (!owner || codexBackend.phoneControl(threadId)) throw error;
+      const cdp = new Cdp(owner.chatWs);
+      try {
+        await cdp.connect();
+        const value = await cdp.evaluate(helpersCall(`nativeSessionInfo('codex', ${JSON.stringify(threadId)}, 'preview')`));
+        if (value.status) rememberSessionStatuses([{ ...value.status, app: 'codex', threadId }]);
+        return { ...value, win, windowId, threadId };
+      } finally { cdp.close(); }
+    }
+    const start = chat.items.findLastIndex(row => row.k === 'human');
+    const question = codexAdapter.backendQuestionState(threadId);
+    rememberSessionStatuses([{ app: 'codex', threadId, busy: chat.busy, waiting: chat.waiting || question.waiting, run: chat.run }]);
+    const turn = chat.items.slice(Math.max(0, start));
+    const text = turn.filter(row => ['human', 'assistant'].includes(row.k)).map(row => row.t).join('\n\n').slice(-600);
+    return { win, windowId, threadId, available: true, last: (chat.items.findLast(row => row.k === 'assistant')?.t || '').slice(-600), text,
+      model: chat.model, effort: chat.effort, tasks: chat.tasks,
+      tools: turn.filter(row => row.k === 'tool').slice(-3).map(row => ({ id: row.i, label: row.t.slice(0, 240), state: row.status === 'completed' ? 'done' : row.status === 'failed' ? 'error' : 'run' })) };
+}
+
+export const codexOverview = {
+  collect, preview, relocateMcp, refresh: refreshCodexOverview, settle: refreshCodexOverview,
+  prepareMcp: ({ exactBackend, threadId }) => exactBackend && threadId
+    ? codexBackend.discoverThread(threadId) : refreshCodexOverview(threadId),
+  relatedState: (key, state) => {
+    const backend = !state.host && codexBackend.records.get(key);
+    return backend && state.workspace && samePath(backend.cwd, state.workspace);
+  },
+  reconcileRow(value, _known, state) {
+    if (state.run && state.run.status !== 'unknown') value.statusKnown = true;
+  },
+  excludeRow: (key, row) => codexBackend.phoneControl(key) || !row.host && codexBackend.archivedThreads.has(key),
+  project: ({ row }) => ({ owner: Number(!!row.nativeOwner), fields: { nativeOwner: !!row.nativeOwner } }),
+  archived: id => codexBackend.archivedThreads.has(id),
+  liveFavorite: (id, row) => !!row.workspace && !!codexAdapter.backendThread(id, row.host || ''),
+  useCachedStatus: previous => !previous.busy && !previous.waiting && previous.run?.status !== 'running',
+};

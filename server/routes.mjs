@@ -1,10 +1,8 @@
-import { connectionAgentIds } from './agents/definitions.mjs';
+import { agentDefinitions, connectionAgentIds } from './agents/definitions.mjs';
 import { ConversationRef } from './session/binding.mjs';
 import { updateDevice } from '../lib/auth.mjs';
 import { cdpRead } from './cdp.mjs';
 import { listWindows, phoneWindows } from './windows.mjs';
-import { codexWindows } from './drivers/codex/window/index.mjs';
-import { CODEX_CDP_URL } from './config.mjs';
 import { PAGE_SRC, helpersCall } from './page/build.mjs';
 import { appPlans, agentErrorMessage } from './agent/context.mjs';
 import { probeLatency } from './latency.mjs';
@@ -95,10 +93,6 @@ const cleanMentions = list => (Array.isArray(list) ? list : []).slice(0, 12)
 // Fills appPlans right after the phone's connAgents probe so plan badges don't wait for a usage read.
 let plansRead = null;
 
-async function cursorPlanFor(cdp) {
-  return (await cdp.evaluate(helpersCall('readUsage()')))?.plan || '';
-}
-
 function readAllPlans(session, windows) {
   const view = session.connectionView, connection = view.generation;
   const probe = (url, app, id, read) => {
@@ -108,26 +102,10 @@ function readAllPlans(session, windows) {
   };
   plansRead ||= cdpRead.run(null, async () => {
     const wins = windows || await listWindows();
-    const readCodex = async () => {
-      if (!wins.some(w => w.app === 'codex')) return;
-      const page = (await codexWindows(CODEX_CDP_URL)).find(p => p.chatWs);
-      if (page) await probe(page.chatWs, 'codex', page.pageId, async cdp => {
-        const usage = await cdp.evaluate(helpersCall('refreshCodexUsage(false)'), { timeout: 30000 });
-        if (usage) appPlans.codex = usage.account?.planType || '';
-      });
-    };
-    const readEditor = async app => {
-      for (const w of wins.filter(win => win.app === app)) {
-        if (appPlans[app]) break;
-        await probe(w.ws, app, w.id, async cdp => {
-          const plan = app === 'devin'
-            ? (await cdp.evaluate(helpersCall('readDevinUsage()'), { timeout: 30000 }))?.plan
-            : await cursorPlanFor(cdp);
-          if (plan) appPlans[app] = plan;
-        }).catch(() => {});
-      }
-    };
-    await Promise.allSettled([readCodex(), readEditor('cursor'), readEditor('devin')]);
+    await Promise.allSettled(Object.values(AGENT_REGISTRY).map(async ({ app, adapter }) => {
+      const plan = await adapter.readPlan?.(wins.filter(win => win.app === app), probe, () => appPlans[app]);
+      if (plan !== undefined) appPlans[app] = plan;
+    }));
   }).finally(() => { plansRead = null; });
   return plansRead.then(() => {
     if (view.current(connection)) view.run(() => session.emit({ t: 'plans', plans: appPlans }), connection);
@@ -281,8 +259,8 @@ export const ROUTES = {
       let ok = false, reason = 'native-readback';
       try {
         if (read) {
-          text = s.app === 'codex'
-            ? await nativeWindow(s.cdp).composerCall(`nativeSessionInfo('codex', ${JSON.stringify(s.threadId)}, 'draft', { format: 'plain' })`, { app: 'codex', threadId: s.threadId })
+          text = s.adapter?.readDraft
+            ? await s.adapter?.readDraft.call(s)
             : await s.cdp.evaluate(helpersCall('composerDraft()'));
           ok = typeof text === 'string';
         }
@@ -298,7 +276,7 @@ export const ROUTES = {
 
   agents: { switchRead: true,
     background: (s, m) => m.automatic === true && m.silent === true,
-    pre: (s, m) => (s.app === 'codex' && s.cdp ? listSelectedAgents(s, m) : SKIP),
+    pre: (s, m) => (agentDefinitions[s.app]?.ui.routes?.earlyCatalog && s.cdp ? listSelectedAgents(s, m) : SKIP),
     readOnly: (s, m) => m.silent === true,
     run: (s, m) => listSelectedAgents(s, m, String(m.projectWindow || '')),
     fail: (s, m, error) => s.emit({ t: 'agents', app: s.app, sel: s.selectionKey(), silent: m.silent === true, error: error?.message || '会话已切换，请重试列表' }),
@@ -320,8 +298,8 @@ export const ROUTES = {
       try { return await s.pickMenu(m.kind, m.label, m.name, m.confirmFullAccess === true); }
       catch (error) { if (m.kind === 'model' || m.kind === 'effort') await s.closeMenus(); throw error; }
     },
-    after: (s, m, result) => { if (['model', 'effort', 'fast'].includes(m.kind) || m.kind === 'permission' && ['codex', 'opencode', 'claude'].includes(s.app)) s.emit({ t: 'menuPicked', sel: s.selectionKey(), requestId: m.requestId, kind: m.kind, label: m.label, ok: !result?.pending, ...(result?.pending && { pending: true }) }); },
-    fail: (s, m) => { if (['model', 'effort', 'fast'].includes(m.kind) || m.kind === 'permission' && ['codex', 'opencode', 'claude'].includes(s.app)) s.emit({ t: 'menuPicked', sel: s.selectionKey(), requestId: m.requestId, kind: m.kind, label: m.label, ok: false }); },
+    after: (s, m, result) => { if (['model', 'effort', 'fast'].includes(m.kind) || m.kind === 'permission' && agentDefinitions[s.app]?.ui.capabilities.permissionReceipt) s.emit({ t: 'menuPicked', sel: s.selectionKey(), requestId: m.requestId, kind: m.kind, label: m.label, ok: !result?.pending, ...(result?.pending && { pending: true }) }); },
+    fail: (s, m) => { if (['model', 'effort', 'fast'].includes(m.kind) || m.kind === 'permission' && agentDefinitions[s.app]?.ui.capabilities.permissionReceipt) s.emit({ t: 'menuPicked', sel: s.selectionKey(), requestId: m.requestId, kind: m.kind, label: m.label, ok: false }); },
   },
   fusionOptions: { run: (s, m) => runAppMethod(s, 'fusionOptions', String(m.part ?? '')) },
   fusionPick: { run: (s, m) => runAppMethod(s, 'fusionPick', String(m.part ?? ''), m.value) },
@@ -375,11 +353,11 @@ export const ROUTES = {
   projectTrust: { run: (s, m) => s.confirmProjectTrust(m.approve === true, m.returnTo) },
   codexSetting: {
     run: (s, m) => {
-      if (s.app !== 'codex') return;
+      if (!AGENT_REGISTRY[s.app]?.methods.showCodexSettings) return;
       return s.showCodexSettings(String(m.id || ''), m.requestId, typeof m.value === 'string' ? m.value : undefined);
     },
   },
-  codexInstructions: { run: (s, m) => s.app === 'codex' && s.saveCodexInstructions(String(m.text ?? ''), m.requestId) },
+  codexInstructions: { run: (s, m) => AGENT_REGISTRY[s.app]?.methods.saveCodexInstructions && s.saveCodexInstructions(String(m.text ?? ''), m.requestId) },
   closeCodexSettings: { run: s => runAppMethod(s, 'closeCodexSettings') },
   settings: { switchRead: true,  run: (s, m) => s.showSettings(m.requestId, String(m.section || '')) },
   closeDesktopSettings: { run: s => s.closeDesktopSettings() },
@@ -387,8 +365,8 @@ export const ROUTES = {
   usage: { switchRead: true,
     // Devin account reads can occupy its renderer for over a second. Run
     // automatic reads after navigation, and serialize manual refreshes.
-    background: (s, m) => s.app === 'codex' || m.automatic === true || m.sel?.startsWith('codex|'),
-    readOnly: (s, m) => s.app === 'codex' || m.automatic === true,
+    background: (s, m) => agentDefinitions[s.app]?.ui.routes?.backgroundUsage || m.automatic === true || agentDefinitions[m.sel?.split('|')[0]]?.ui.routes?.backgroundUsage,
+    readOnly: (s, m) => agentDefinitions[s.app]?.ui.routes?.backgroundUsage || m.automatic === true,
     fusionFree: true,
     run: showSelectedUsage,
   },
@@ -420,8 +398,8 @@ export const ROUTES = {
     run: runNativeQueue,
     after: (s, m, result) => {
       s.emit({ t: 'queueDone', sel: m.sel || s.selectionKey(), requestId: m.requestId, id: m.id, action: m.action, text: m.action === 'read' ? result : m.text, echoes: m.echoes,
-        ...((['edit', 'steer'].includes(m.action) || s.app === 'devin' && m.action === 'send') && result), ok: true });
-      if (m.action === 'edit') s.emit({ t: 'status', ok: true, msg: s.app === 'devin' ? '已取回输入框，编辑后需重新发送' : s.app === 'codex' && result.queued === false ? '已修改并已发送' : '已修改，仍在排队' });
+        ...((['edit', 'steer'].includes(m.action) || agentDefinitions[s.app]?.ui.chat?.queueDeliveryReceipt && m.action === 'send') && result), ok: true });
+      if (m.action === 'edit') s.emit({ t: 'status', ok: true, msg: agentDefinitions[s.app]?.ui.chat?.editReturnsDraft ? '已取回输入框，编辑后需重新发送' : agentDefinitions[s.app]?.ui.chat?.editUpdatesQueue && result.queued === false ? '已修改并已发送' : '已修改，仍在排队' });
     },
     fail: (s, m, error) => s.emit({ t: 'queueDone', sel: m.sel || s.selectionKey(), requestId: m.requestId, id: m.id, action: m.action,
       ok: false, ...((error?.outcomeUnknown === true || error?.code === 'CDP_TRANSPORT') && { unknown: true }), error: error?.message }),
@@ -450,7 +428,7 @@ export const ROUTES = {
   attachments: { switchRead: true,  readOnly: true, fusionFree: true, run: s => s.syncAttachments() },
   removeAttachment: { run: (s, m) => s.removeAttachment(String(m.id)) },
   question: {
-    run: (s, m) => s.answerQuestion(m.qi, m.oi, m.part === 'text' && s.app === 'devin' ? 'text' : ['option', 'submit', 'skip', 'prev', 'next'].includes(m.part) ? m.part : 'option', m.text, m),
+    run: (s, m) => s.answerQuestion(m.qi, m.oi, m.part === 'text' && agentDefinitions[s.app]?.ui.chat?.nativeTextQuestion ? 'text' : ['option', 'submit', 'skip', 'prev', 'next'].includes(m.part) ? m.part : 'option', m.text, m),
     after: questionDone, fail: questionFailed,
   },
   workdir: { switchRead: true,  run: s => runAppMethod(s, 'workdirList') },
@@ -464,8 +442,8 @@ export const ROUTES = {
   revertCancel: { run: (s, m) => runAppMethod(s, 'revertAnswer', false) },
   change: { run: (s, m) => s.changeAction(m.i, m.name, m.act) },
   scrollChat: { switchRead: true,
-    background: (s, m) => s.app === 'codex' && m.history === true,
-    readOnly: (s, m) => s.app === 'codex' && m.history === true,
+    background: (s, m) => agentDefinitions[s.app]?.ui.routes?.backgroundHistory && m.history === true,
+    readOnly: (s, m) => agentDefinitions[s.app]?.ui.routes?.backgroundHistory && m.history === true,
     run: async (s, m) => {
       if (!m.history) return s.scrollChat(Number(m.dy) || 0, m.automatic === true);
       const sel = s.selectionKey();
@@ -505,7 +483,7 @@ export const ROUTES = {
       unknown: error?.outcomeUnknown === true, error: error.message }),
   },
   codexPick: { run: (s, m) => runAppMethod(s, 'codexPick', m) },
-  codexGoal: { readOnly: (s, m) => m.action === 'read', run: (s, m) => s.app === 'codex' && runAppMethod(s, 'codexGoal', m) },
+  codexGoal: { readOnly: (s, m) => m.action === 'read', run: (s, m) => AGENT_REGISTRY[s.app]?.methods.codexGoal && runAppMethod(s, 'codexGoal', m) },
   codexSkills: { switchRead: true,  run: s => runAppMethod(s, 'codexSkillList') },
   codexPlan: { run: s => runAppMethod(s, 'codexTogglePlan') },
   codexIde: { run: s => runAppMethod(s, 'codexToggleIde') },

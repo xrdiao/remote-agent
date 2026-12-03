@@ -1,3 +1,4 @@
+import { fusionProject } from '../../fusion/state.mjs';
 import { devinComposer } from './composer.mjs';
 import { agentDefinitions } from '../../agents/definitions.mjs';
 import { answerComposerQuestion, stopWindowThread, windowQueue } from '../../apps/capabilities/window-actions.mjs';
@@ -58,6 +59,73 @@ async function devinProjectFileRows(binding, rows) {
 export const capabilities = agentDefinitions.devin.ui.capabilities;
 
 export const navigation = {
+  activateSession(selection) {
+    return this.ensureDevinIde(selection.threadId?.replace(/^tab:/, '') || this.threadId);
+  },
+
+  projectThreadId: id => id.replace(/^tab:/, ''),
+  projectCatalogRow(thread, window) { return this.devinProjectRow(thread, window); },
+  async projectSession(thread) {
+    const row = await this.devinProjectRow(thread);
+    return { row, root: row?.workspace || (await this.currentRoots())[0]?.root };
+  },
+
+  prepareAgentList() { return this.ensureDevinIde(); },
+  editorProjectRoots(cdp) { return this.devinWindowRoots(cdp); },
+  projectWindows(windows, readOnly) { return this.devinProjectWindows(windows, readOnly); },
+  readProjectWindow(probe) { return probe.evaluate(`(async () => {
+            const h = ${PAGE_SRC};
+            return { list: await h.sessionPickerRows(true), surface: h.devinSurface() };
+          })()`); },
+
+  async prepareProjectPanel(pending) {
+    if (!pending.threadId && !pending.newSession) {
+      const state = await this.adapter.openDefaultSession.call(this);
+      if (!await this.confirmDevinThread(state.thread || '', '已打开项目')) throw new Error('Devin 项目会话尚未就绪，请重试');
+    }
+  },
+  async prepareProject(_target, _newSession, threadId, root) { await this.ensureDevinIde(threadId.replace(/^tab:/, ''), root); },
+  projectCreationRoot(root) { return IS_WIN && !this.fusionBinding ? root : undefined; },
+  validateProjectCreation(chat, pending) {
+    if (chat.session?.cwd && fusionProject(chat.session.cwd)?.id !== fusionProject(pending.root)?.id)
+      throw new Error('Devin 新会话的工作目录与所选项目不一致，尚未发送消息；请检查电脑端的工作目录');
+    this.syncSession(chat);
+  },
+
+  async useAttachedProject(real, newSession, threadId) {
+      let selected = threadId.replace(/^tab:/, '');
+      if (!newSession && !selected) {
+        const catalog = nativeSessionCatalog('devin') || await this.cdp.evaluate(helpersCall("nativeSessionInfo('devin', [], true)"));
+        if (!catalog.ready) throw new Error('Devin 原生会话目录尚未就绪');
+        selected = catalog.rows.filter(row => !row.archived && this.projectMatches([{ root: row.workspace, host: row.host || '' }], real))
+          .sort((a, b) => b.lastUsed - a.lastUsed || a.id.localeCompare(b.id))[0]?.id || '';
+      }
+      const switching = this.switchingThread, previousCdp = this.cdp;
+      this.switchingThread = true;
+      this.bindingReady = false;
+      try {
+        if (!newSession && selected) {
+          const source = await devinSource(selected, this.windowId, { root: real });
+          if (source && source.win.id !== this.windowId) {
+            await this.openBound(source.win, source.win.editorWs || source.win.ws, null, {
+              windowId: source.win.id, threadId: selected, deferred: true,
+            });
+            if (this.pendingProject?.trust) return;
+          }
+        }
+        const native = await this.resolveDevinProjectSession(real, newSession ? '' : selected);
+        this.prioritizeNavigationRead?.(this.cdp, this.editorCdp);
+        await this.openDevinProjectSession(native.threadId, newSession || !selected ? native.cwd : '', real);
+        this.pendingProject = null;
+        this.bindingReady = true;
+        this.projectReady({ root: real, newSession, threadId: selected });
+      } finally {
+        if (switching) this.switchingThread = switching;
+        else await this.resumeProjectSwitch(previousCdp);
+      }
+      return;
+  },
+
   canReuseWindow(req) {
     return req.project?.root && !req.project.host;
   },
@@ -88,6 +156,20 @@ export const navigation = {
 };
 
 export const adapter = {
+  async readPlan(windows, probe, current) {
+    for (const win of windows) {
+      if (current()) return;
+      const plan = await probe(win.ws, win.app, win.id, async cdp => {
+        return (await cdp.evaluate(helpersCall('readDevinUsage()'), { timeout: 30000 }))?.plan;
+      }).catch(() => {});
+      if (plan) return plan;
+    }
+  },
+  nativeMenus: {
+    read: { mode(_kind, requestId) { return this.readWindowsDevinMode(requestId); } },
+    pick: { mode(_kind, label) { return this.pickWindowsDevinMode(label); } },
+  },
+  effortPricing() { return this.cdp.evaluate(helpersCall('devinPricing()')); },
   async answerRequest(message) {
     const binding = ConversationRef.capture(this);
     await this.assertSelectedThread();

@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import crypto from 'node:crypto';
 import { FUSION_TOOLS, fusionControllerPrompt, readFusionSnapshot } from './control.mjs';
 import { fusionEvent, newFusionAttempt } from './state.mjs';
@@ -131,7 +132,7 @@ export class FusionController {
     if (turn.threadId !== context.native.threadId) throw new Error('主控原生结果身份与 Binding 不一致');
     await this.reconcileToolReplies(context);
     if (this.context !== context) return;
-    if (turn.id && turn.turnId && turn.accepted && (context.app !== 'cursor' || turn.current)) {
+    if (turn.id && turn.turnId && turn.accepted && (!agentDefinitions[context.app]?.task?.generationBound || turn.current)) {
       let attempt = run.attempts.find(row => row.kind === 'main' && row.bindingId === run.main.bindingId && row.native?.threadId === turn.threadId
         && row.native.turnId === turn.turnId);
       attempt ||= run.attempts.find(row => row.kind === 'main' && row.origin === 'events' && !row.endedAt
@@ -149,7 +150,7 @@ export class FusionController {
           const row = newAttempt ? newFusionAttempt(next, null, null, 'main') : next.attempts.find(row => row.id === attempt.id);
           if (newAttempt) Object.assign(row, { origin: 'user', bindingId: next.main.bindingId });
           if (!row.acceptedAt || row.status === 'unknown') {
-            Object.assign(row, { status: row.stopRequested || context.app !== 'cursor' && next.stopRequested ? 'stopping' : 'running',
+            Object.assign(row, { status: row.stopRequested || !agentDefinitions[context.app]?.task?.generationBound && next.stopRequested ? 'stopping' : 'running',
               submission: 'accepted', acceptedAt: row.acceptedAt || Date.now(), native: { threadId: turn.threadId,
                 turnId: turn.turnId, messageId: turn.id, ...(turn.generationId ? { generationId: turn.generationId } : {}) } });
             if (turn.settings) {
@@ -171,15 +172,15 @@ export class FusionController {
           return row.id;
         });
         attempt = run.attempts.find(row => row.id === id);
-        if (newAttempt && context.app !== 'cursor') this.readSettings(context, id).catch(error => this.runner.report('settings', error));
+        if (newAttempt && !agentDefinitions[context.app]?.task?.generationBound) this.readSettings(context, id).catch(error => this.runner.report('settings', error));
       }
       if (userInput) this.runner.acceptedInput(turn.turnId);
       if (attempt?.origin === 'user' && turn.ended && !attempt.endedAt
-          && (context.app !== 'cursor' || this.matchesAttempt(context, attempt, turn))) await this.terminal(attempt, turn);
+          && (!agentDefinitions[context.app]?.task?.generationBound || this.matchesAttempt(context, attempt, turn))) await this.terminal(attempt, turn);
     }
     for (const attempt of run.attempts.filter(row => row.kind === 'main' && row.origin !== 'events'
       && row.bindingId === run.main.bindingId && !row.endedAt && row.native?.messageId
-      && (row.status === 'stopping' || (context.app === 'cursor' && turn.current && turn.accepted && row.native.turnId !== turn.turnId)))) {
+      && (row.status === 'stopping' || (agentDefinitions[context.app]?.task?.generationBound && turn.current && turn.accepted && row.native.turnId !== turn.turnId)))) {
       const execution = await this.readAttempt(context, attempt);
       if (this.context !== context) return;
       if (execution.ended && this.matchesAttempt(context, attempt, execution)) await this.terminal(attempt, execution);
@@ -220,7 +221,7 @@ export class FusionController {
   }
   async toolReplyReceipt(context, data) {
     const expected = data.codexReceipt, native = data.native;
-    const source = context.app === 'codex' ? 'thread/read' : this.provider(context).toolReceiptSource;
+    const source = this.provider(context).toolReceiptSource;
     if (!expected || !source || expected.bindingId !== this.run.main.bindingId
         || expected.host !== (context.native.host || '') || native.threadId !== context.native.threadId) return null;
     let receipt;
@@ -235,7 +236,7 @@ export class FusionController {
       turnId: receipt.turnId, callId: receipt.callId, confirmedAt: Date.now() };
   }
   async reconcileToolReplies(context) {
-    if (context.app !== 'codex' && !this.provider(context).toolReceiptSource) return;
+    if (!this.provider(context).toolReceiptSource) return;
     const pending = this.run.effects.filter(row => row.kind === 'tool-reply' && row.status === 'outcomeUnknown'
       && row.data.codexReceipt?.bindingId === this.run.main.bindingId
       && row.data.native.threadId === context.native.threadId);
@@ -266,12 +267,12 @@ export class FusionController {
     const id = 'tool-reply:' + JSON.stringify([this.run.main.bindingId, native.turnId, String(native.requestId)]);
     try {
       if (this.run.effects.some(row => row.id === id)) return;
-      const cursor = context.app === 'cursor';
-      const requiresNativeReceipt = context.app === 'codex' || !!this.provider(context).toolReceiptSource;
+      const generationBound = agentDefinitions[context.app]?.task?.generationBound;
+      const requiresNativeReceipt = !!this.provider(context).toolReceiptSource;
       const tool = request.params.tool, action = request.params.arguments?.action;
       if (tool === FUSION_READ_TOOL.name && requiresNativeReceipt && context.fusionMcp)
         return await this.replySnapshot(context, request, native);
-      if (cursor) console.info('[Fusion] Cursor MCP request', this.run.id, native.threadId, native.turnId, native.generationId, native.requestId);
+      if (generationBound) console.info('[Fusion] Cursor MCP request', this.run.id, native.threadId, native.turnId, native.generationId, native.requestId);
       let result, value, errorEvent;
       try {
         if (request.params.tool !== 'ra_fusion') throw new Error('未注册这个主控工具');
@@ -293,7 +294,7 @@ export class FusionController {
       }
       for (const eventId of delivery) this.delivering.add(eventId);
       if (this.context !== context) return;
-      const data = { native, eventIds: delivery, ...(cursor ? { tool, action, success: result.success } : {}),
+      const data = { native, eventIds: delivery, ...(generationBound ? { tool, action, success: result.success } : {}),
         ...(requiresNativeReceipt ? { codexReceipt: { bindingId: this.run.main.bindingId, host: context.native.host || '',
           tool, transport: context.fusionMcp ? 'mcp' : 'dynamic', argumentsHash: toolFingerprint(request.params.arguments), resultHash: toolFingerprint(result),
           value: errorEvent ? null : { agents: value.agents, pendingReviews: value.pendingReviews } } } : {}) };
@@ -306,7 +307,7 @@ export class FusionController {
             if (!requiresNativeReceipt || error.fusionStoreError) throw error;
             sendError = error;
           }
-          if (cursor && receipt !== true) throw new Error('Cursor MCP 回复未收到原生工具桥回执');
+          if (generationBound && receipt !== true) throw new Error('Cursor MCP 回复未收到原生工具桥回执');
           if (requiresNativeReceipt) {
             confirmed = await this.toolReplyReceipt(context, data);
             if (!confirmed) throw Object.assign(new Error('管理工具回复结果待原生记录核对，不会自动重发',
@@ -345,7 +346,7 @@ export class FusionController {
     return attempt.bindingId === this.run.main.bindingId && attempt.app === context.app && !!native?.messageId
       && turn.threadId === context.native.threadId && turn.threadId === native.threadId
       && turn.turnId === native.turnId && turn.id === native.messageId
-      && (context.app !== 'cursor' || !native.generationId || !turn.generationId || turn.generationId === native.generationId);
+      && (!agentDefinitions[context.app]?.task?.generationBound || !native.generationId || !turn.generationId || turn.generationId === native.generationId);
   }
   terminal(attempt, turn) {
     const current = this.run.attempts.find(row => row.id === attempt.id);
@@ -353,7 +354,7 @@ export class FusionController {
     const terminal = current.nativeTerminal || this.runner.commit(next => {
       const row = next.attempts.find(row => row.id === attempt.id);
       const terminal = { text: turn.text || '', completed: !turn.supersededBy && !!turn.completed, error: turn.error || '',
-        endedAt: Date.now(), stopped: !!turn.supersededBy || row.stopRequested === true || row.app !== 'cursor' && next.stopRequested,
+        endedAt: Date.now(), stopped: !!turn.supersededBy || row.stopRequested === true || !agentDefinitions[row.app]?.task?.generationBound && next.stopRequested,
         ...(turn.supersededBy ? { supersededBy: turn.supersededBy } : {}) };
       recordNativeTerminal(next, row, terminal);
       return terminal;
@@ -367,7 +368,7 @@ export class FusionController {
   // earlier generation is no longer executing. Its result remains unknown.
   async supersededFromJournal(context, attempt) {
     const old = attempt.native;
-    if (context.app !== 'cursor' || !attempt.stopRequested || !attempt.acceptedAt
+    if (!agentDefinitions[context.app]?.task?.generationBound || !attempt.stopRequested || !attempt.acceptedAt
         || !attempt.bindingId || !old?.generationId || !old.messageId || !old.turnId) return null;
     const successors = this.run.attempts.filter(row => row.id !== attempt.id && row.kind === 'main'
       && row.bindingId === attempt.bindingId && row.native?.threadId === old.threadId
@@ -398,7 +399,7 @@ export class FusionController {
       throw new Error('无法确认主会话原生轮次，不能自动重发');
     }
     if (turn.ended) return this.terminal(attempt, turn);
-    if (attempt.stopRequested || context.app !== 'cursor' && this.run.stopRequested) return this.stop(attempt);
+    if (attempt.stopRequested || !agentDefinitions[context.app]?.task?.generationBound && this.run.stopRequested) return this.stop(attempt);
     if (turn.current && attempt.status === 'unknown') this.runner.commit(next => {
       const row = next.attempts.find(row => row.id === attempt.id);
       row.status = 'running'; delete row.error; delete row.outcomeUnknown;

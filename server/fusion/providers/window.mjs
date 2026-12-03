@@ -1,3 +1,4 @@
+import { helpersCall } from '../../page/build.mjs';
 import { fusionMcp } from '../mcp.mjs';
 
 // One adapter per native application. Models and reasoning settings are data.
@@ -33,7 +34,11 @@ export class NativeAgentProvider {
   interaction(agent, context, action) {
     throw new Error('该原生交互尚无不切换普通会话的后台接口');
   }
-  models(agent, context) { return agent.call(context, 'modelItemsFast(true)', context.native.threadId || this.app === 'devin' ? context.native : null); }
+  initialContext(cdp, project, threadId) {
+    return threadId ? cdp.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(this.app)}, ${JSON.stringify(threadId)}, 'context')`))
+      : { app: this.app, threadId: '', host: project.host || '', cwd: '', roots: [] };
+  }
+  models(agent, context) { return agent.call(context, 'modelItemsFast(true)', context.native.threadId ? context.native : null); }
   readTurn(agent, context, { id = '', attemptId = '', previous = [], generationId = '' } = {}) {
     return agent.call(context, `codexFusionTurn(${JSON.stringify(id)}, ${JSON.stringify(attemptId)}, ${JSON.stringify(previous)}, ${JSON.stringify(generationId)})`);
   }

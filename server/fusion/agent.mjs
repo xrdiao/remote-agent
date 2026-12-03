@@ -5,9 +5,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { Cdp, cdpRead } from '../cdp.mjs';
 import { NativeCdp, nativeWindow } from '../native-windows.mjs';
-import { EDITORS, CODEX_CDP_URL } from '../config.mjs';
+import { EDITORS } from '../config.mjs';
 import { editorWorkbenches } from '../windows.mjs';
-import { codexWindows } from '../drivers/codex/window/index.mjs';
 import { editorRoots } from '../../lib/files.mjs';
 import { findBin, localFilePath } from '../../lib/platform.mjs';
 import { helpersCall } from '../page/build.mjs';
@@ -21,7 +20,7 @@ import { nativeCostSnapshot } from './cost.mjs';
 import { fusionModelCatalog } from './model-catalog.mjs';
 import { FUSION_TOOLS, fusionControllerPrompt, fusionTaskInput } from './control.mjs';
 import { fusionProviders } from '../agents/registry.mjs';
-import { taskSessionKey } from '../agents/definitions.mjs';
+import { agentDefinitions, taskSessionKey } from '../agents/definitions.mjs';
 import { fusionProviderFor } from './providers.mjs';
 import { chatForWire } from '../chat-images.mjs';
 import { publishSessionCleanup, publishSessionChange } from '../../lib/session-library.mjs';
@@ -75,8 +74,8 @@ export class FusionAgent {
   async carriers(app) {
     const editor = EDITORS.find(row => row.app === app);
     if (!editor) throw new Error('未知执行软件');
-    if (app === 'codex') return (await codexWindows(CODEX_CDP_URL, false)).filter(row => row.chatWs)
-      .map(row => ({ id: row.pageId, app, editorWs: row.ws, ws: row.chatWs, title: row.rawTitle }));
+    const provider = this.providers.get(app, 'window');
+    if (provider?.carriers) return provider.carriers();
     const pages = await editorWorkbenches(editor.url, 2500);
     return pages
       .map(row => ({ id: row.id, app, editorWs: row.webSocketDebuggerUrl, ws: row.webSocketDebuggerUrl, title: row.title }));
@@ -93,26 +92,8 @@ export class FusionAgent {
   }
   async carrierFor(controller, app, project = controller.project, preferred = '', { prepare = false } = {}) {
     let pages = await this.carriers(app);
-    if (prepare && app === 'codex' && !project.host) {
-      const ready = await Promise.allSettled(pages.map(async page => {
-        const cdp = new Cdp(page.ws);
-        try {
-          await cdp.connect();
-          return await cdp.evaluate(helpersCall("nativeSessionInfo('codex', '', 'creationReady')")) ? page : null;
-        } finally { cdp.close(); }
-      }));
-      pages = ready.flatMap(row => row.status === 'fulfilled' && row.value ? [row.value] : []);
-      if (!pages.length) throw new Error('已打开的 Codex 面板未提供 Fusion 所需的原生会话管理接口');
-    }
-    if (prepare && app === 'devin' && !project.host) {
-      const editorPages = await Promise.all(pages.map(async page => {
-        const editor = new Cdp(page.editorWs);
-        try { await editor.connect(); return await editor.evaluate(helpersCall('devinSurface()')) === 'editor' ? page : null; }
-        finally { editor.close(); }
-      }));
-      pages = editorPages.filter(Boolean);
-      if (!pages.length) throw new Error('请先打开 Devin 的 Editor 窗口，再创建工作台');
-    }
+    const provider = this.providers.get(app, 'window');
+    if (prepare && !project.host && provider?.prepareCarriers) pages = await provider.prepareCarriers(pages);
     if (!pages.length) throw new Error(`${app} 没有已打开且就绪的原生窗口`);
     let page = preferred && pages.find(row => row.id === preferred.replace(/^(cursor|devin|codex):/, ''));
     if (preferred && !page) throw new Error('绑定的原生窗口已关闭，实际执行结果需要核对');
@@ -123,20 +104,9 @@ export class FusionAgent {
         if ((await editorRoots(editor, app)).some(root => fusionProject(root.root, root.host || '')?.id === project.id)) { page = candidate; break; }
       } finally { editor.close(); }
     }
-    if (!page && app === 'cursor' && !project.host) {
-      for (const candidate of pages.filter(row => row.title === 'Cursor Agents')) {
-        const cdp = new Cdp(candidate.ws);
-        try {
-          await cdp.connect();
-          if (await cdp.evaluate(helpersCall(`nativeSessionInfo('cursor', '', 'projectPlacement', ${JSON.stringify(project.root)})`))) {
-            page = candidate;
-            break;
-          }
-        } finally { cdp.close(); }
-      }
-    }
+    if (!page && !project.host) page = await provider?.projectCarrier?.(pages, project);
     // Codex and Devin accept a working directory independently of the editor's folder.
-    if (!page && app !== 'cursor') page = pages[0];
+    if (!page && !agentDefinitions[app]?.fusion?.projectBoundCarrier) page = pages[0];
     if (!page && prepare) return null;
     if (!page) {
       const { Session } = await import('../session.mjs');
@@ -162,20 +132,21 @@ export class FusionAgent {
       await cdp.connect();
       source.win ||= { app, id: page.id, pageId: page.id, ws: page.ws, editorWs: page.editorWs };
       const threadId = active ? await cdp.evaluate(helpersCall('activeThread()')) || '' : '';
-      const native = threadId && app !== 'devin' ? await cdp.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(app)}, ${JSON.stringify(threadId)}, 'context')`))
+      const provider = this.providers.get(app, 'window');
+      const native = provider?.initialContext
+        ? await provider.initialContext(cdp, project, threadId)
         : { app, threadId: '', host: project.host || '', cwd: '', roots: [] };
-      if (app === 'devin') native.threadId = threadId;
       return { app, page, cdp, source, native, leaseId: crypto.randomUUID() };
     } catch (error) { await this.close({ cdp, source }); throw error; }
   }
   call(context, code, native = context.native) {
-    return context.app === 'codex' ? context.source.composerCall(code, native) : context.cdp.evaluate(helpersCall(code, native));
+    return this.providers.get(context.app, 'window')?.callCarrier?.(context, code, native)
+      ?? context.cdp.evaluate(helpersCall(code, native));
   }
   async close(context) {
     if (!context || context.backend) return;
     try {
-      if (context.pinned && context.app === 'cursor')
-        await this.call(context, `nativeSessionAction('cursor', ${JSON.stringify(context.native.threadId)}, 'release', ${JSON.stringify(context.leaseId)})`);
+      if (context.pinned) await this.providers.get(context.app, 'window')?.releaseCarrier?.(this, context);
     } finally {
       context.cdp.close();
       const source = context.source;
@@ -221,7 +192,7 @@ export class FusionAgent {
           throw new Error('这个窗口未找到同一主会话及项目');
       }
       const actual = await provider.info(this, context, 'bind', context.leaseId);
-      context.pinned = binding.app === 'cursor';
+      context.pinned = !!this.providers.get(binding.app, 'window')?.releaseCarrier;
       if (actual.app !== binding.app || actual.threadId !== binding.threadId
           || fusionProject(actual.cwd, actual.host || '')?.id !== binding.project.id)
         throw new Error('原生会话目录与该任务项目不一致，未切换任何普通窗口');
@@ -252,19 +223,11 @@ export class FusionAgent {
           if (carrier) {
             const { required } = await carrier.cdp.evaluate(helpersCall('workspaceTrustState()'));
             if (!required) {
-              if (controller.main.app === 'devin' && !await carrier.cdp.evaluate(helpersCall('hasComposer()'))) {
-                const session = new Session({ readyState: 1, send() {} }, controller.deviceId, { fusionBinding: true });
-                try {
-                  const page = carrier.page, id = `devin:${page.id}`;
-                  await session.openBound({ ...page, id }, page.editorWs, null, { windowId: id, deferred: true });
-                  session.switchingThread = true;
-                  await session.openEditorChat();
-                } finally { session.dispose(); }
-              }
+              await provider.prepareTrustedProject?.(Session, controller, carrier);
               this.commit(controller, next => { next.main.windowId = carrier.page.id; });
               return { windowId: controller.main.windowId };
             }
-            if (controller.main.app !== 'cursor') throw new Error('请先在原生应用中确认工作区信任');
+            if (!agentDefinitions[controller.main.app]?.fusion?.projectBoundCarrier) throw new Error('请先在原生应用中确认工作区信任');
           }
         } finally { await this.close(carrier); }
       }
@@ -329,23 +292,14 @@ export class FusionAgent {
       app === controller.main.app ? main?.windowId || controller.main.windowId || '' : '');
     try {
       const provider = this.providerFor(context);
-      if (context.native.threadId && app === 'cursor') {
+      if (context.native.threadId && provider.releaseCarrier) {
         await provider.info(this, context, 'bind', context.leaseId);
         context.pinned = true;
       }
       let models = await provider.models(this, context), sourceWindow = context.page.id;
       let catalogError;
-      if (app === 'devin' && !context.native.threadId && !models?.length) {
-        for (const page of (await this.carriers('devin')).filter(row => row.id !== context.page.id)) {
-          const cdp = new NativeCdp(page.ws, 'devin');
-          try {
-            await cdp.connect();
-            models = await cdp.evaluate(helpersCall('modelItemsFast(true)', context.native), { timeout: 5000 });
-            if (models?.length) { sourceWindow = page.id; break; }
-          } catch (error) { catalogError = error; }
-          finally { cdp.close(); }
-        }
-      }
+      if (!context.native.threadId && !models?.length && provider.alternateModels)
+        ({ models, sourceWindow, catalogError } = await provider.alternateModels(this, context, models, sourceWindow));
       if (!models?.length) throw catalogError || new Error('未读取到当前窗口实际原生模型候选');
       return this.catalog.enrich(nativeCostSnapshot(app, models, { available: false, reason: '未读取账号账单；不能推算子任务费用' },
         { windowId: sourceWindow, host: context.native.host, read: 'native-model-catalog' }));
@@ -375,7 +329,7 @@ export class FusionAgent {
           throw new Error(record.error);
         }
         actual = record?.context;
-        const threadId = creation.nativeThreadId || record?.nativeThreadId || (app === 'cursor' ? creation.requestedThreadId : '');
+        const threadId = creation.nativeThreadId || record?.nativeThreadId || (agentDefinitions[app]?.fusion?.clientAssignedThread ? creation.requestedThreadId : '');
         if (!actual && threadId) {
           try {
             actual = await provider.info(this,
@@ -385,8 +339,7 @@ export class FusionAgent {
         }
         if (!actual) throw Object.assign(new Error('后台创建结果无法确认，不能重新创建会话'), { creationUnknown: true });
       } else {
-        const workspacePlacement = app === 'cursor' && !project.host ? await provider.info(this, context, 'projectPlacement', project.root) : null;
-        if (app === 'cursor' && !project.host && !workspacePlacement) throw new Error('Cursor 原生窗口尚未确认所选项目');
+        const workspacePlacement = await provider.workspacePlacement?.(this, context, project) ?? null;
         if (!creation) {
           creation = { id: crypto.randomUUID(), requestedThreadId: crypto.randomUUID(), app, projectId: project.id,
             windowId: context.page.id, status: 'creating', startedAt: Date.now(),
@@ -490,10 +443,10 @@ export class FusionAgent {
       const current = candidates.find(row => row.id === agent.bindingId);
       if (current) return { binding: current };
       verifyRemotePeerProject(work.project);
-      if (assignment.app !== 'opencode') throw new Error('远端 RA Peer 目前只允许 OpenCode Worker');
+      if (!agentDefinitions[assignment.app]?.fusion?.peerWorker) throw new Error('远端 RA Peer 目前只允许 OpenCode Worker');
       const id = crypto.randomUUID();
       this.commit(controller, next => {
-        next.bindings.push({ id, role: 'worker', app: 'opencode', windowId: 'ra-peer:' + peer.target,
+        next.bindings.push({ id, role: 'worker', app: assignment.app, windowId: 'ra-peer:' + peer.target,
           threadId: 'peer-pending:' + id, host: work.project.host, project: work.project,
           remote: { target: peer.target, workspace: peer.workspace, jobs: [] }, created: Date.now() });
         next.agents.find(row => row.id === agent.id).bindingId = id;
@@ -532,7 +485,7 @@ export class FusionAgent {
     const main = controller.bindings.find(row => row.id === controller.main.bindingId);
     return { binding: await this.createBinding(controller, agent, assignment.app, work.project, 'worker', { title: `Fusion · ${task.goal}`,
       model: assignment.model, effort: assignment.effort },
-      assignment.app === controller.main.app && (assignment.app !== 'cursor' || main?.project.id === work.project.id) ? main?.windowId || '' : '',
+      assignment.app === controller.main.app && (!agentDefinitions[assignment.app]?.fusion?.projectBoundCarrier || main?.project.id === work.project.id) ? main?.windowId || '' : '',
       { attemptId, reason, beforeCreate }) };
   }
   async workerSessionReason(binding, context, assignment) {
@@ -730,7 +683,7 @@ export class FusionAgent {
               });
               runtime.armReceiptDeadline();
             }, runtime.changed);
-            if (context.app === 'cursor' && ack?.settings && !this.disposed) update(attempt => {
+            if (agentDefinitions[context.app]?.fusion?.settingsReceipt && ack?.settings && !this.disposed) update(attempt => {
               const { model, effort } = ack.settings;
               if (model) Object.assign(attempt, { model, effort });
             });
@@ -825,7 +778,7 @@ export class FusionAgent {
           if (turn.threadId !== binding.threadId) throw new Error('原生结果身份与 Binding 不一致');
           if (turn.id && attempt.native?.turnId && attempt.native.turnId !== turn.turnId)
             throw new Error('原生结果与已登记轮次不一致');
-          if (context.app === 'cursor' && turn.id && attempt.native?.messageId
+          if (agentDefinitions[context.app]?.task?.generationBound && turn.id && attempt.native?.messageId
               && (turn.id !== attempt.native.messageId || attempt.native.generationId && turn.generationId
                 && turn.generationId !== attempt.native.generationId)) throw new Error('Cursor 原生消息或 generation 与已登记轮次不一致');
           if (turn.id && turn.accepted !== false || turn.ended && attempt.native?.turnId === turn.turnId) {
@@ -983,7 +936,7 @@ export class FusionAgent {
           || run.attempts.find(row => row.id === attemptId)?.nativeTerminal) throw new Error('该次执行已结束或已离开原生轮次');
       const identity = action.id || action.item || action.actionId;
       const choice = action.kind === 'question' && ['option', 'prev', 'next'].includes(action.part)
-        || binding.app === 'codex' && action.kind === 'codexRequest' && String(action.id).startsWith('async:');
+        || provider.requiresRequestId?.(action);
       if (!identity || choice && !requestId) throw new Error('缺少原生交互身份');
       const id = `native-input:${attemptId}:${native.turnId}:${identity}:${choice ? requestId : ''}`;
       // Native answers may contain secrets. Record the request identity without its values.
@@ -1096,7 +1049,7 @@ export class FusionAgent {
       } catch (error) { await this.close(context); throw error; }
     };
     const selected = this.providers.forWindow(binding.app, binding.windowId, binding.role);
-    const { context, provider, state } = binding.app === 'codex' && binding.role === 'main' && !selected.windowId
+    const { context, provider, state } = selected.callCarrier && binding.role === 'main' && !selected.windowId
       ? await this.#openMainCarrier(binding, inspect)
       : await inspect(selected.windowId ? await this.openProviderBinding(selected, binding, { archived: true })
         : await this.carrierFor(controller, binding.app, binding.project, binding.reuseWindow ? binding.windowId : ''));
@@ -1104,10 +1057,10 @@ export class FusionAgent {
       if (state.running) throw new Error('原生会话仍在运行，请先停止并核对');
       // Cursor throws this guard BEFORE any native delete. Keep it out of the
       // uncertain-effect journal, so a later QA session can make it deletable.
-      if (binding.app === 'cursor' && state.deletionBlocked && state.exists && !state.archived)
+      if (agentDefinitions[binding.app]?.fusion?.guardSingleSession && state.deletionBlocked && state.exists && !state.archived)
         throw new Error('Cursor 当前只有一个原生会话，清空不能代替删除或归档');
       const prior = controller.effects.find(row => row.id === id);
-      if (binding.app === 'cursor' && prior?.status === 'outcomeUnknown'
+      if (agentDefinitions[binding.app]?.fusion?.guardSingleSession && prior?.status === 'outcomeUnknown'
           && /^Error: Cursor 当前只有一个原生会话，清空不能代替删除或归档/.test(prior.error || '')) {
         // Existing v517 records captured this exact pre-native guard as
         // outcomeUnknown. Its throw site precedes delete, proving no write.

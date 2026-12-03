@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { AGENT_REGISTRY, runAdapterMethod } from '../apps/index.mjs';
 import { ConversationRef, SessionBinding } from '../session/binding.mjs';
 // 项目与会话：项目目录、窗口复用、会话切换
@@ -7,14 +8,12 @@ import { spawn } from 'node:child_process';
 import { workspaces, windowRoots, workspaceLabel, editorRoots } from '../../lib/files.mjs';
 import { IS_WIN, IS_MAC, mod, normPath, localFilePath, pathKey, samePath } from '../../lib/platform.mjs';
 import { Cdp, cdpRead, awaitCdpRead } from '../cdp.mjs';
-import { devinSource, NativeCdp, nativeSessionCatalog, nativeWindowAt, withNativeWindowRead } from '../native-windows.mjs';
-import { openCodexSidebar as openCodexSidebarWindows } from '../platform/windows/codex.mjs';
+import { nativeWindowAt, withNativeWindowRead } from '../native-windows.mjs';
 import { listWindows } from '../windows.mjs';
-import { codexWindows } from '../drivers/codex/window/index.mjs';
-import { CODEX_CDP_URL, EDITORS } from '../config.mjs';
+import { EDITORS } from '../config.mjs';
 import { PAGE_SRC, helpersCall } from '../page/build.mjs';
 import { fusionProject, fusionWindowInUse } from '../fusion/state.mjs';
-import { trackProjectWindow, storedProjectSession, fusionTargets, orderedProjectWindows, ownedProjectWindow } from '../project-windows.mjs';
+import { trackProjectWindow, storedProjectSession, fusionTargets, orderedProjectWindows } from '../project-windows.mjs';
 import { parseAgentRef } from '../../lib/shared-rules.mjs';
 import { sessionId } from '../../lib/session-library.mjs';
 import { safeHomePath, projectList, createProjectFolder, openFolder } from './project-paths.mjs';
@@ -88,7 +87,7 @@ export const methods = {
     SessionBinding.commit(this, { sessionProject: Object.freeze({ selection: binding.key, generation: binding.sel,
       imageProject: imageProject ? Object.freeze({ ...imageProject }) : null,
       roots: Object.freeze(roots.map(root => Object.freeze({ ...root }))) }),
-      ...(binding.app === 'devin' ? { sessionCwd: roots[0]?.root || '' } : {}) });
+      ...(agentDefinitions[binding.app]?.ui?.project?.sessionCwd ? { sessionCwd: roots[0]?.root || '' } : {}) });
     return roots;
   },
   projectRows(list) {
@@ -100,7 +99,7 @@ export const methods = {
   },
   async projectWindowState(page, threadId = '', withDraft = false) {
     const id = page.id || page.pageId;
-    const app = this.app;
+    const app = this.app, navigation = AGENT_REGISTRY[app]?.navigation;
     const inspect = async (editor, chat = editor) => {
       if (threadId && await chat.evaluate(helpersCall('activeThread()')) === threadId.replace(/^tab:/, '')) return { thread: threadId.replace(/^tab:/, '') };
       const [state, terminalBusy, draft] = await Promise.all([
@@ -108,7 +107,7 @@ export const methods = {
         editor.evaluate(`(() => {
           const terms = new Set([...document.querySelectorAll('.xterm-wrapper, .terminal-wrapper')].map(el => el.xterm).filter(Boolean));
           return [...terms].some(term => {
-            if (${app === 'devin'} && term.options.disableStdin) return false;
+            if (${!!agentDefinitions[app]?.ui?.project?.sessionCwd} && term.options.disableStdin) return false;
             const detector = (term._addonManager?._addons || []).map(a => a.instance || a).find(a => a.capabilities)?.capabilities.get(2);
             return !detector || !!detector.currentCommand?.commandExecutedMarker;
           });
@@ -118,10 +117,9 @@ export const methods = {
       return { thread: state?.thread || '', busy: !!state?.busy || terminalBusy, agentBusy: !!state?.busy, terminalBusy, ...(withDraft ? { draft: !!draft } : {}) };
     };
     if (id === this.windowId || `${app}:${id}` === this.windowId)
-      return inspect(this.editorCdp, app === 'codex' ? this.cdp : this.editorCdp);
+      return inspect(this.editorCdp, navigation?.projectChatPage ? this.cdp : this.editorCdp);
     return withNativeWindowRead(page.ws || page.webSocketDebuggerUrl, app, id, async editor => {
-      if (app !== 'codex') return inspect(editor);
-      const view = page.chatWs ? page : (await codexWindows(CODEX_CDP_URL, false, id))[0];
+      const view = await navigation?.projectChatPage?.(page);
       return view?.chatWs ? withNativeWindowRead(view.chatWs, app, id, chat => inspect(editor, chat)) : inspect(editor);
     });
   },
@@ -134,42 +132,12 @@ export const methods = {
     const signal = cdpRead.getStore();
     signal?.throwIfAborted();
     const { real } = safeHomePath(folder);
-    const app = this.app;
+    const app = this.app, navigation = AGENT_REGISTRY[app]?.navigation;
+    const sharedEntry = agentDefinitions[app]?.ui?.window?.sharedEntry;
     const backend = AGENT_REGISTRY[app]?.navigation.backendProject?.call(this, real, newSession, threadId);
     if (backend) return this.adapter.attachBackend.call(this, backend);
-    if (app === 'devin' && !this.fusionBinding && this.cdp) {
-      let selected = threadId.replace(/^tab:/, '');
-      if (!newSession && !selected) {
-        const catalog = nativeSessionCatalog('devin') || await this.cdp.evaluate(helpersCall("nativeSessionInfo('devin', [], true)"));
-        if (!catalog.ready) throw new Error('Devin 原生会话目录尚未就绪');
-        selected = catalog.rows.filter(row => !row.archived && this.projectMatches([{ root: row.workspace, host: row.host || '' }], real))
-          .sort((a, b) => b.lastUsed - a.lastUsed || a.id.localeCompare(b.id))[0]?.id || '';
-      }
-      const switching = this.switchingThread, previousCdp = this.cdp;
-      this.switchingThread = true;
-      this.bindingReady = false;
-      try {
-        if (!newSession && selected) {
-          const source = await devinSource(selected, this.windowId, { root: real });
-          if (source && source.win.id !== this.windowId) {
-            await this.openBound(source.win, source.win.editorWs || source.win.ws, null, {
-              windowId: source.win.id, threadId: selected, deferred: true,
-            });
-            if (this.pendingProject?.trust) return;
-          }
-        }
-        const native = await this.resolveDevinProjectSession(real, newSession ? '' : selected);
-        this.prioritizeNavigationRead?.(this.cdp, this.editorCdp);
-        await this.openDevinProjectSession(native.threadId, newSession || !selected ? native.cwd : '', real);
-        this.pendingProject = null;
-        this.bindingReady = true;
-        this.projectReady({ root: real, newSession, threadId: selected });
-      } finally {
-        if (switching) this.switchingThread = switching;
-        else await this.resumeProjectSwitch(previousCdp);
-      }
-      return;
-    }
+    if (!this.fusionBinding && this.cdp && AGENT_REGISTRY[app]?.navigation.useAttachedProject)
+      return AGENT_REGISTRY[app].navigation.useAttachedProject.call(this, real, newSession, threadId);
     const editor = EDITORS.find(e => e.app === app);
     const belongs = roots => roots.some(w => !w.host && fusionProject(w.root)?.id === fusionProject(real)?.id);
     const ownId = this.windowId.replace(/^[^:]+:/, '');
@@ -181,7 +149,7 @@ export const methods = {
       const state = await this.projectWindowState(page, threadId, this.fusionBinding);
       // Reopening the exact native thread only changes the viewer, even when its turn is running.
       if (!this.fusionBinding && threadId && state.thread === threadId.replace(/^tab:/, '')) return true;
-      if ((IS_WIN && app === 'codex' ? state.agentBusy : state.busy) || state.draft) return false;
+      if ((IS_WIN && sharedEntry ? state.agentBusy : state.busy) || state.draft) return false;
       if (this.fusionBinding) {
         const inspect = cdp => cdp.evaluate(helpersCall('projectWindowProbe()'));
         // Every native Fusion carrier must pass the same live dirty/dialog/terminal check.
@@ -195,7 +163,7 @@ export const methods = {
     const matching = async pages => {
       const found = await Promise.allSettled(pages.map(async page => {
         const own = this.editorCdp && page.id === this.windowId.replace(/^[^:]+:/, '');
-        const roots = cdp => IS_WIN && app === 'devin' ? this.devinWindowRoots(cdp) : editorRoots(cdp, app);
+        const roots = cdp => IS_WIN && navigation?.editorProjectRoots ? navigation.editorProjectRoots.call(this, cdp) : editorRoots(cdp, app);
         const current = own ? await roots(this.editorCdp) : await withNativeWindowRead(page.webSocketDebuggerUrl, app, page.id, roots);
         return belongs(current) ? page : null;
       }));
@@ -205,7 +173,7 @@ export const methods = {
     if (this.editorCdp && (!ownerId || ownerId === ownId)) {
       tried.add(ownId);
       const own = { id: ownId, title: this.winTitle, webSocketDebuggerUrl: this.editorCdp.wsUrl,
-        ...(app === 'codex' && this.cdp !== this.editorCdp ? { chatWs: this.cdp.wsUrl } : {}) };
+        ...(sharedEntry && this.cdp !== this.editorCdp ? { chatWs: this.cdp.wsUrl } : {}) };
       if ((await matching([own])).length && await available(own)) target = own;
     }
     if (!target) {
@@ -223,49 +191,8 @@ export const methods = {
         for (const page of candidates) if (await available(page)) { target = page; break; }
       }
     }
-    let reused = false;
-    if (!target && app === 'cursor') {
-      for (const page of projectPages) {
-        if (page.title === 'Cursor Agents' && !ownedProjectWindow(app, page.id)) continue;
-        const state = await this.projectWindowState(page, '', true);
-        if (state.busy || state.draft || fusionWindowInUse({ app, id: page.id })) continue;
-        const cdp = new Cdp(page.webSocketDebuggerUrl);
-        let nativeWindowId;
-        try {
-          await cdp.connect();
-          const lifecycle = await cdp.evaluate(helpersCall('projectWindowProbe()'));
-          if (!lifecycle.ready || lifecycle.dirty || lifecycle.dialog || lifecycle.agentBusy || lifecycle.terminalBusy) continue;
-          // The default unowned Cursor Agents window must not be repurposed.
-          nativeWindowId = lifecycle.windowId;
-          this.stopChatUpdates();
-          this.bindingReady = false;
-          if (this.editorCdp?.wsUrl === page.webSocketDebuggerUrl) this.detach();
-          if (!await cdp.evaluate(helpersCall(`nativeSessionAction('cursor', '', 'project', ${JSON.stringify(real)})`))) continue;
-        } finally { cdp.close(); }
-        const deadline = Date.now() + 25000;
-        while (!target && Date.now() < deadline) {
-          const pages = await (await fetch(`${editor.url}/json/list`, { signal })).json();
-          const candidates = await matching(pages.filter(p => p.type === 'page' && /workbench/.test(p.url)
-            && (p.id === page.id || !projectPages.some(previous => previous.id === p.id))));
-          for (const candidate of candidates) {
-            if (candidate.id === page.id) { target = candidate; break; }
-            if (nativeWindowId == null) continue;
-            const rebound = new Cdp(candidate.webSocketDebuggerUrl);
-            try {
-              await rebound.connect();
-              if (await rebound.evaluate('window.vscode?.context?.configuration?.()?.windowId') === nativeWindowId) {
-                target = candidate;
-                break;
-              }
-            } finally { rebound.close(); }
-          }
-          if (!target) await awaitCdpRead(new Promise(resolve => setTimeout(resolve, 150)));
-        }
-        if (!target) throw new Error('Cursor 绑定窗口尚未完成项目切换');
-        reused = true;
-        break;
-      }
-    }
+    const reused = !target && await AGENT_REGISTRY[app]?.navigation.recycleProjectWindow?.call(this, projectPages, real, editor, matching, signal);
+    target ||= reused;
     const newWindow = !target;
     if (!target) {
       if (reuseOnly) throw new Error('没有可安全切换的项目窗口，请先在桌面打开所选项目');
@@ -292,22 +219,18 @@ export const methods = {
     this.bindingReady = false;
     try {
       let binding;
-      if (this.windowId !== (app === 'codex' ? target.id : `${app}:${target.id}`) || !this.cdp) {
-        if (app === 'codex') {
-          const view = (await codexWindows(CODEX_CDP_URL, false, target.id))[0];
-          target = { ...target, ...view };
-        }
-        const win = { id: app === 'codex' ? 'codex' : `${app}:${target.id}`, app,
+      if (this.windowId !== (sharedEntry ? target.id : `${app}:${target.id}`) || !this.cdp) {
+        if (navigation?.projectChatPage) target = { ...target, ...await navigation.projectChatPage(target) };
+        const win = { id: sharedEntry ? app : `${app}:${target.id}`, app,
           title: target.rawTitle || target.title, ws: target.ws || target.webSocketDebuggerUrl, port: editor.url };
         binding = await this.openBound(win, win.ws, target.chatWs || null, {
-          windowId: app === 'codex' ? target.id : win.id, threadId, deferred: true,
+          windowId: sharedEntry ? target.id : win.id, threadId, deferred: true,
         });
       }
       this.prioritizeNavigationRead?.(this.cdp, this.editorCdp);
       this.pendingProject = { ...this.pendingProject, root: real, app, windowId: this.windowId, newSession, threadId, title, reopening: (newWindow || reused) && !!threadId };
       if (await this.checkProjectTrust({}, binding?.trust)) return;
-      if (app === 'devin') await this.ensureDevinIde(threadId.replace(/^tab:/, ''), real);
-      if (app === 'codex' && !await this.ensureCodexReady(target, newSession)) return;
+      if (await navigation?.prepareProject?.call(this, target, newSession, threadId, real) === false) return;
       if (this.pendingProject?.trust) return;
       await this.finishProject();
     } finally {
@@ -346,63 +269,6 @@ export const methods = {
     this.prefetchMenus().catch(() => {});
   },
   // Waits for the Codex webview of a just-opened window, then binds this.cdp to it.
-  async ensureCodexReady(target, needThread) {
-    const operationDeadline = cdpRead.getStore()?.deadline || Infinity;
-    let deadline = Math.min(operationDeadline, Date.now() + 25000);
-    const pageOf = pages => pages.find(p => p.pageId === target.id);
-    const openSidebar = async () => {
-      const editorCdp = new Cdp(target.ws || target.webSocketDebuggerUrl);
-      await editorCdp.connect();
-      try {
-        await this.key(mod('Shift+p'), { cdp: editorCdp });
-        await editorCdp.send('Input.insertText', { text: 'Codex: Open Codex Sidebar' });
-        await this.key('Enter', { cdp: editorCdp });
-      } finally { editorCdp.close(); }
-    };
-    let pages = this.cdp !== this.editorCdp && this.windowId === target.id
-      ? [{ ...target, pageId: target.id, chatWs: this.cdp.wsUrl }]
-      : await codexWindows(CODEX_CDP_URL, false, target.id);
-    const ready = async nextStageDeadline => {
-    if (!pageOf(pages)?.chatWs) {
-      // A window that just opened (or just left Restricted Mode) can take a while
-      // to activate the Codex extension: re-issue the command every 5 s.
-      if (!IS_WIN) await openSidebar();
-      this.emit({ t: 'status', ok: true, msg: '正在等待 Codex 就绪…' });
-      let nextCmd = Date.now() + 5000;
-      while (!pageOf(pages)?.chatWs && Date.now() < deadline) {
-        if (this.pendingProject?.trust) return;
-        await new Promise(r => setTimeout(r, 150));
-        pages = await codexWindows(CODEX_CDP_URL, false, target.id);
-        if (!IS_WIN && !pageOf(pages)?.chatWs && Date.now() >= nextCmd) {
-          nextCmd = Date.now() + 5000;
-          await openSidebar().catch(() => {});
-        }
-      }
-      if (!pageOf(pages)?.chatWs) throw new Error('项目已打开，但 Codex 侧边栏尚未就绪');
-    }
-    if (IS_WIN) deadline = Math.min(operationDeadline, nextStageDeadline());
-    if (this.cdp === this.editorCdp) {
-      const page = pageOf(pages);
-      await this.openBound({ id: 'codex', app: 'codex', title: page.rawTitle || target.title, ws: page.ws, port: CODEX_CDP_URL },
-        page.ws, page.chatWs, { windowId: target.id, threadId: this.pendingProject?.threadId || '', deferred: true });
-    }
-    if (needThread) return this.waitCodexNewChatReady();
-    const state = await this.cdp.evaluate(helpersCall('agentStartupState("codex", true)'), { timeout: Math.max(1, deadline - Date.now()) })
-      || await this.waitFor('agentStartupState("codex", true)', Math.max(0, Math.ceil((deadline - Date.now()) / 120)));
-    if (!state) throw new Error('项目已打开，但 Codex 会话数据尚未就绪');
-    if (this.fusionBinding && !await this.waitFor('modelItemsFast(true)?.length > 0', Math.max(0, Math.ceil((deadline - Date.now()) / 120))))
-      throw new Error('Codex 侧边栏已打开，但主工作台的原生模型目录尚未就绪');
-    return true;
-    };
-    if (IS_WIN && !pageOf(pages)?.chatWs) {
-      const editorCdp = new NativeCdp(target.ws || target.webSocketDebuggerUrl, 'codex');
-      try {
-        await editorCdp.connect();
-        return await openCodexSidebarWindows(editorCdp, deadline, ready);
-      } finally { editorCdp.close(); }
-    }
-    return ready(() => deadline);
-  },
   async newProject(parent, name, newSession = false) {
     const folder = createProjectFolder(parent, name);
     await this.useProject(folder, newSession);
@@ -450,11 +316,7 @@ export const methods = {
         const previousCdp = this.cdp;
         this.switchingThread = true;
         try {
-          // Trust just activated the Codex extension; bind its webview before reading the target.
-          if (this.app === 'codex') {
-            const page = (await codexWindows(CODEX_CDP_URL, false, pending.windowId))[0];
-            if (page && !await this.ensureCodexReady({ id: page.pageId, ws: page.ws }, pending.newSession)) return;
-          }
+          if (await AGENT_REGISTRY[this.app]?.navigation.afterProjectTrust?.call(this, pending) === false) return;
           await this.finishProject();
         } finally {
           await this.resumeProjectSwitch(previousCdp);
@@ -469,42 +331,11 @@ export const methods = {
     const pending = this.pendingProject;
     if (!pending) return;
     if ((await this.editorCdp.evaluate(helpersCall('workspaceTrustState()'))).required) throw new Error('请先确认项目是否可信');
-    if (this.app === 'cursor') await this.adapter.ensureProjectPanel.call(this);
-    if (this.fusionBinding && this.app === 'cursor' && !await this.waitFor('control("model")', 250))
-      throw new Error('主会话的原生模型控件尚未就绪');
-    if (this.app === 'cursor') {
-      if (!pending.threadId && !pending.newSession) {
-        const thread = await this.waitFor(`nativeSessionInfo('cursor', '', 'projectThread', ${JSON.stringify(pending.root)})`, 250);
-        if (!thread) throw new Error('Cursor 项目会话尚未就绪，请重试');
-        if (this.threadId !== thread) this.clearViewState();
-        SessionBinding.commit(this, { threadId: thread, selectedThread: thread });
-      } else if (!pending.newSession && !await this.waitFor('agentStartupState("cursor")', 250))
-        throw new Error('Cursor 项目已切换，会话面板尚未就绪');
-    }
-    if (this.app === 'devin' && !pending.threadId && !pending.newSession) {
-      const state = await runAdapterMethod(this, 'openDefaultSession');
-      if (!await this.confirmDevinThread(state.thread || '', '已打开项目')) throw new Error('Devin 项目会话尚未就绪，请重试');
-    }
-    if (this.app === 'codex' && !pending.threadId && !pending.newSession) {
-      const thread = await this.cdp.evaluate(helpersCall('codexThread()')) || '';
-      if (this.threadId !== thread) this.clearViewState();
-      SessionBinding.commit(this, { threadId: thread, selectedThread: thread });
-    }
+    const navigation = AGENT_REGISTRY[this.app]?.navigation;
+    await navigation?.prepareProjectPanel?.call(this, pending);
     let chat;
-    if (this.app === 'codex' && pending.threadId) {
-      const current = await this.cdp.evaluate(helpersCall('codexThread()'));
-      if (current !== pending.threadId && !await this.selectCodexThread(pending.threadId)) throw new Error('项目已打开，但没有找到所选会话');
-      await this.adoptCodexThread(pending.threadId);
-    }
-    if (this.app !== 'codex' && pending.threadId) {
-      if (this.app === 'cursor' && pending.reopening) {
-        let ready = false;
-        for (let i = 0; i < 100 && !ready; i++) {
-          ready = await this.cdp.evaluate(`(() => { const h = ${PAGE_SRC}; h.nativeSessionInfo('cursor', ${JSON.stringify(pending.threadId)}); return !!window.__remoteAgentCursorServices; })()`);
-          if (!ready) await new Promise(resolve => setTimeout(resolve, 150));
-        }
-        if (!ready) throw new Error('项目已打开，Cursor 原生会话目录尚未就绪');
-      }
+    if ((pending.threadId || !pending.newSession) && navigation?.finishExistingProject) await navigation.finishExistingProject.call(this, pending);
+    else if (pending.threadId) {
       const current = await this.cdp.evaluate(helpersCall('activeThread()'));
       if (current !== pending.threadId.replace(/^tab:/, '')) await runAdapterMethod(this, 'openAgent', pending.threadId, pending.title || '');
       else if (this.threadId !== current) {
@@ -515,12 +346,11 @@ export const methods = {
       }
     }
     if (pending.newSession) {
-      if (this.app !== 'cursor' || this.winTitle !== 'Cursor Agents') {
-        const roots = await (IS_WIN && this.app === 'devin' ? this.devinWindowRoots() : editorRoots(this.editorCdp, this.app));
+      if (navigation?.verifyEditorProject?.call(this) !== false) {
+        const roots = await (IS_WIN && navigation?.editorProjectRoots ? navigation.editorProjectRoots.call(this) : editorRoots(this.editorCdp, this.app));
         if (!roots.some(w => !w.host && samePath(w.root, pending.root))) throw new Error('当前窗口不属于所选项目，尚未创建会话');
       }
-      const createInProject = this.app === 'cursor' || IS_WIN && this.app === 'devin' && !this.fusionBinding;
-      await runAdapterMethod(this, 'newChat', createInProject ? pending.root : undefined);
+      await runAdapterMethod(this, 'newChat', navigation?.projectCreationRoot?.call(this, pending.root));
       const expected = this.threadId;
       for (let i = 0; i < 20; i++) {
         chat = await this.cdp.evaluate(helpersCall('extract()'));
@@ -531,10 +361,8 @@ export const methods = {
         await new Promise(r => setTimeout(r, 150));
       }
       if (!chat) throw new Error('新会话输入区尚未就绪，请检查电脑上的会话');
-      if (this.app === 'devin' && chat.session?.cwd && fusionProject(chat.session.cwd)?.id !== fusionProject(pending.root)?.id)
-        throw new Error('Devin 新会话的工作目录与所选项目不一致，尚未发送消息；请检查电脑端的工作目录');
       chat.empty = true;
-      if (this.app === 'devin') this.syncSession(chat);
+      navigation?.validateProjectCreation?.call(this, chat, pending);
       this.threadId = chat.thread || chat.session?.key || '';
       await this.currentRoots();
       this.publishThread();
@@ -552,7 +380,7 @@ export const methods = {
   },
   projectName() {
     const roots = this.sessionProject?.generation === this.sel ? this.sessionProject.roots : [];
-    return path.posix.basename(normPath((this.app === 'devin' ? this.sessionCwd : roots[0]?.root) || ''));
+    return path.posix.basename(normPath((agentDefinitions[this.app]?.ui?.project?.sessionCwd ? this.sessionCwd : roots[0]?.root) || ''));
   },
   publishThread(statusMsg) {
     const source = this.cdp?.nativeWindow;
@@ -560,7 +388,7 @@ export const methods = {
     if (this.bindingReady && !this.switchingThread) this.selectionHome = false;
     if (this.selectedThread !== undefined) this.selectedThread = this.threadId || '';
     const msg = {
-      t: 'attached', id: this.targetId, title: this.app === 'codex' ? 'Codex' : this.winTitle, app: this.app, appName: this.appMessage('{app}'),
+      t: 'attached', id: this.targetId, title: agentDefinitions[this.app]?.ui?.window?.sharedEntry ? agentDefinitions[this.app].name : this.winTitle, app: this.app, appName: this.appMessage('{app}'),
       project: this.projectName(), windowId: this.windowId || '', threadId: this.threadId || '', sel: this.selectionKey(), keepQuota: true, ready: this.bindingReady !== false && !this.switchingThread,
     };
     this.emit(msg);
@@ -570,16 +398,16 @@ export const methods = {
   async listAgents(silent = false, readOnly = false, projectWindow = '', checkTrust = false) {
     if (!silent && this.catalogError?.app === this.app)
       this.emit({ t: 'status', ok: false, msg: '会话目录同步失败：' + this.catalogError.error.message });
-    if (this.app === 'devin' && !readOnly && !projectWindow) await this.ensureDevinIde();
+    if (!readOnly && !projectWindow) await AGENT_REGISTRY[this.app]?.navigation.prepareAgentList?.call(this);
     if ((!readOnly || checkTrust) && !projectWindow && await this.checkProjectTrust({ prompt: true })) return;
     const cdp = this.cdp, sel = this.sel, app = this.app, selection = this.selectionKey();
-    const grouped = app === 'cursor' || app === 'devin';
+    const grouped = agentDefinitions[app]?.ui?.project?.grouped, navigation = AGENT_REGISTRY[app]?.navigation;
     if (grouped) {
       this.projectAgentWindows ||= new Map();
       this.projectAgentCache ||= new Map();
       {
         let windows = (await listWindows(null, app)).filter(w => w.app === app);
-        if (app === 'devin') windows = await this.devinProjectWindows(windows, readOnly && !projectWindow && !checkTrust);
+        if (navigation?.projectWindows) windows = await navigation.projectWindows.call(this, windows, readOnly && !projectWindow && !checkTrust);
         else for (const w of windows) w.project = windowRoots(w.title, app)[0];
         if (!this.liveRead(cdp, sel)) return;
         this.projectAgentWindows.set(app, windows);
@@ -593,16 +421,7 @@ export const methods = {
       if (projectWindow) {
         const w = this.projectAgentWindows.get(app).find(w => w.id === projectWindow);
         if (!w || w.id === this.targetId) return;
-        const data = await withNativeWindowRead(w.ws, app, w.id, probe => app === 'devin' ? probe.evaluate(`(async () => {
-            const h = ${PAGE_SRC};
-            return { list: await h.sessionPickerRows(true), surface: h.devinSurface() };
-          })()`) : probe.evaluate(`(() => {
-            const h = ${PAGE_SRC};
-            const surface = h.devinSurface();
-            const state = surface === 'editor' ? h.agentState() : null;
-            const list = surface === 'editor' ? (h.devinSession()?.tabs || []).map(t => ({ id: 'tab:' + t.id, title: t.title, current: t.active, running: t.active && !!state?.busy })) : h.agentList();
-            return { list, surface };
-          })()`));
+        const data = await withNativeWindowRead(w.ws, app, w.id, probe => navigation.readProjectWindow(probe));
         if (!this.liveRead(cdp, sel)) return;
         this.projectAgentCache.set(w.id, data);
         return this.emit({ t: 'agents', app, sel: selection, silent: true, list: this.projectAgentRows() });
@@ -623,6 +442,7 @@ export const methods = {
   },
   projectAgentRows() {
     const list = [], seen = new Set();
+    const policy = agentDefinitions[this.app]?.ui?.project;
     const windows = this.projectAgentWindows.get(this.app) || [];
     const addNew = (w, label, key, root = '') => {
       if (seen.has('new:' + key)) return;
@@ -638,13 +458,13 @@ export const methods = {
       const projectKey = project ? `${project.host || ''}|${pathKey(project.root, !project.host)}` : w.id;
       if (project || !data?.list?.length || data.list.some(row => !row.workspace)) addNew(w, label, projectKey, !project?.host ? project?.root : '');
       for (const row of data?.list || []) {
-        const stored = this.app === 'cursor' && !row.workspace && !row.projectless ? storedProjectSession('cursor', row.id) : null;
-        const workspace = row.workspace || (this.app === 'cursor' ? (stored?.workspaceConfirmed ? stored.workspace : '') : project?.root || '');
-        const host = row.host || (this.app === 'cursor' ? '' : project?.host || '');
+        const stored = policy?.requireConfirmedRoot && !row.workspace && !row.projectless ? storedProjectSession(this.app, row.id) : null;
+        const workspace = row.workspace || (policy?.requireConfirmedRoot ? (stored?.workspaceConfirmed ? stored.workspace : '') : project?.root || '');
+        const host = row.host || (policy?.requireConfirmedRoot ? '' : project?.host || '');
         const rowProject = `${host}|${pathKey(workspace || w.id, !host)}`;
         const rowLabel = workspace ? path.posix.basename(normPath(workspace)) : label;
         if (workspace && (samePath(workspace, project?.root, !host) || (!host && !project?.host))) addNew(w, rowLabel, rowProject, !host && !project?.host ? workspace : '');
-        const key = `${rowProject}|${this.app === 'devin' ? row.id.replace(/^tab:/, '') : row.id}`;
+        const key = `${rowProject}|${AGENT_REGISTRY[this.app]?.navigation.projectThreadId?.(row.id) ?? row.id}`;
         if (seen.has(key)) continue;
         seen.add(key);
         list.push({ ...row, id: current ? row.id : `project:${encodeURIComponent(w.id)}:${encodeURIComponent(row.id)}`,
@@ -675,36 +495,35 @@ export const methods = {
       return;
     }
     const origin = ConversationRef.capture(this);
+    const navigation = AGENT_REGISTRY[this.app]?.navigation, policy = agentDefinitions[this.app]?.ui?.project;
     const openHere = async (root, host, thread, context) => {
-      if (!root || this.app === 'devin' && !this.fusionBinding && !host) return false;
-      const roots = IS_WIN && this.app === 'devin' ? await this.devinWindowRoots() : await editorRoots(this.editorCdp, this.app);
+      if (!root || policy?.standaloneRestore && !this.fusionBinding && !host) return false;
+      const roots = IS_WIN && navigation?.editorProjectRoots ? await navigation.editorProjectRoots.call(this) : await editorRoots(this.editorCdp, this.app);
       origin.assertCurrent(this);
       if (!this.projectMatches(roots, root, host)) return false;
       this.prioritizeNavigationRead?.(this.cdp, this.editorCdp);
-      if (this.app === 'codex') {
-        if (!await this.selectCodexThread(thread)) throw new Error('没有找到所选会话');
-        await this.adoptCodexThread(thread, '已切换会话');
-      } else await runAdapterMethod(this, 'openAgent', thread, title, { context });
+      if (navigation?.openProjectThread) await navigation.openProjectThread.call(this, thread);
+      else await runAdapterMethod(this, 'openAgent', thread, title, { context });
       return true;
     };
     const stored = storedProjectSession(this.app, id);
-    if (this.app !== 'codex' && stored?.dormant && (this.app !== 'cursor' || stored.workspaceConfirmed)) {
+    if (!navigation?.backendAgent && stored?.dormant && (!policy?.requireConfirmedRoot || stored.workspaceConfirmed)) {
       if (await openHere(stored.workspace, stored.host || '', sessionId(this.app, id))) return;
       return this.useProject(stored.workspace, false, sessionId(this.app, id), title);
     }
-    if ((this.app === 'cursor' || this.app === 'devin') && (id.startsWith('project:') || id.startsWith('project-new:'))) {
+    if (policy?.grouped && (id.startsWith('project:') || id.startsWith('project-new:'))) {
       const { kind, windowId: window, id: value } = parseAgentRef(id);
       if (!window.startsWith(this.app + ':')) throw new Error('项目不属于当前 Agent');
       const source = this.projectAgentWindows?.get(this.app)?.find(w => w.id === window)
         || (await listWindows(null, this.app)).find(w => w.id === window);
-      const row = this.app === 'devin' && kind === 'project'
-        ? await this.devinProjectRow(sessionId('devin', id), window)
+      const row = navigation?.projectCatalogRow && kind === 'project'
+        ? await navigation.projectCatalogRow.call(this, sessionId(this.app, id), window)
         : this.projectAgentCache?.get(window)?.list.find(r => r.id === value);
-      const existingCursor = this.app === 'cursor' && kind === 'project';
-      const root = kind === 'project-new' && value ? value : row?.workspace || (existingCursor
+      const needsConfirmedRoot = policy?.requireConfirmedRoot && kind === 'project';
+      const root = kind === 'project-new' && value ? value : row?.workspace || (needsConfirmedRoot
         ? (!row?.projectless && stored?.workspaceConfirmed && stored.workspace)
         : source?.project?.root || windowRoots(source?.title || '', this.app)[0]?.root);
-      const host = row?.host || (!existingCursor && source?.project?.host) || '';
+      const host = row?.host || (!needsConfirmedRoot && source?.project?.host) || '';
       if (kind === 'project' && await openHere(root, host, value)) return;
       if (root && !host) await this.useProject(root, kind === 'project-new', kind === 'project' ? value : '', title, window);
       else {
@@ -733,21 +552,18 @@ export const methods = {
       await this.listAgents(true);
       return;
     }
-    if (this.app === 'cursor' || this.app === 'devin') {
+    if (policy?.grouped) {
       const thread = id.replace(/^tab:/, '');
-      const row = this.app === 'devin' ? await this.devinProjectRow(thread)
-        : await this.cdp.evaluate(helpersCall(`nativeSessionInfo('cursor', ${JSON.stringify(thread)}, 'context')`));
-      const root = this.app === 'cursor' ? row.cwd || (!row.projectless && stored?.workspaceConfirmed && stored.workspace)
-        : row?.workspace || (await this.currentRoots())[0]?.root;
-      if (await openHere(root, row?.host || '', id, this.app === 'cursor' ? row : undefined)) return;
+      const { row, root, context } = await navigation.projectSession.call(this, thread, stored);
+      if (await openHere(root, row?.host || '', id, context)) return;
       if (root && !row?.host) return this.useProject(root, false, id, title, stored?.ownerWindow || '');
       const state = await this.projectWindowState({ id: this.windowId });
       if (state.busy && state.thread !== thread) throw new Error('当前窗口正在运行，尚无法确认目标项目路径；请刷新项目与会话列表');
       origin.assertCurrent(this);
       this.prioritizeNavigationRead?.(this.cdp, this.editorCdp);
-      return runAdapterMethod(this, 'openAgent', id, title, { context: this.app === 'cursor' ? row : undefined });
+      return runAdapterMethod(this, 'openAgent', id, title, { context });
     }
-    return this.app === 'codex' ? this.openCodexAgent(id, true) : runAdapterMethod(this, 'openAgent', id, title);
+    return navigation?.openWindowAgent ? navigation.openWindowAgent.call(this, id) : runAdapterMethod(this, 'openAgent', id, title);
   },
   async newChat() {
     return runAdapterMethod(this, 'newChat');

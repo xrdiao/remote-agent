@@ -60,15 +60,16 @@ export function defineAgentDefinitions(entries) {
 export const agentDefinitions = defineAgentDefinitions([
   {
     id: 'cursor', name: 'Cursor', role: 'executor',
-    ui: { kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CDP_URL', port: 'CDP_PORT', defaultPort: 9222 }, capabilities: { ...desktopUi } },
+    ui: { project: { grouped: true, requireConfirmedRoot: true }, chat: { prefetchThinking: true, reopenComposer: true }, menu: { sharedRead: ['model', 'effort'] }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CDP_URL', port: 'CDP_PORT', defaultPort: 9222 }, capabilities: { ...desktopUi } },
     task: { order: 2, catalogOrder: 1, transports: { window: 'cursor:cdp' }, desktopDispatch: true, legacyDesktopCallback: true,
       exactWindowActions: true, generationBound: true, projectlessContext: true, waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       capabilities: { ...nativeTask, nativeQueue: true, steer: true } },
-    fusion: { kind: 'window', routes: { window: { transport: 'native', ...fusionRoles } } },
+    fusion: { kind: 'window', projectBoundCarrier: true, clientAssignedThread: true, settingsReceipt: true, guardSingleSession: true,
+      routes: { window: { transport: 'native', ...fusionRoles } } },
   },
   {
     id: 'devin', name: 'Devin', role: 'executor',
-    ui: { kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'DEVIN_CDP_URL', port: 'DEVIN_CDP_PORT', defaultPort: 9223 },
+    ui: { window: { verifyInitialSession: true, recoverEmpty: true }, project: { grouped: true, sessionCwd: true, standaloneRestore: true }, chat: { nativeDetails: true, queueDeliveryReceipt: true, editReturnsDraft: true, nativeTextQuestion: true }, menu: { threadBoundFast: true, fusionPicker: true, confirmListedModel: true }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'DEVIN_CDP_URL', port: 'DEVIN_CDP_PORT', defaultPort: 9223 },
       capabilities: { ...desktopUi, fileReferences: true } },
     task: { order: 3, catalogOrder: 2, transports: { window: 'devin:cdp' }, desktopDispatch: true, legacyDesktopCallback: true,
       exactWindowActions: true, cancelBinding: 'turn', waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
@@ -77,8 +78,8 @@ export const agentDefinitions = defineAgentDefinitions([
   },
   {
     id: 'codex', name: 'Codex', role: 'executor',
-    ui: { kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CODEX_CDP_URL', port: 'CODEX_CDP_PORT', defaultPort: 9224 },
-      capabilities: { ...desktopUi, permissionReceipt: true, fileReferences: true, fork: true } },
+    ui: { chat: { boundNativeHistory: true, editUpdatesQueue: true }, menu: { threadBoundPermission: true, confirmListedModel: true }, routes: { earlyCatalog: true, backgroundUsage: true, backgroundHistory: true }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CODEX_CDP_URL', port: 'CODEX_CDP_PORT', defaultPort: 9224 },
+      overviewOrder: 2, window: { sharedEntry: true, threadExpression: 'codexThread()', recoverInitial: true, deferMenuPrefetch: true }, capabilities: { ...desktopUi, permissionReceipt: true, fileReferences: true, fork: true } },
     task: { order: 1, catalogOrder: 0, transports: { window: 'codex:cdp', backend: 'codex:app-server' },
       addressing: { window: { otherWindows: true }, backend: { windowId: 'backend', create: true } },
       exactWindowActions: true, cancelBinding: 'turn', createTransport: 'codex:app-server', submissionModes: ['idle', 'queue', 'now'],
@@ -89,15 +90,15 @@ export const agentDefinitions = defineAgentDefinitions([
   },
   {
     id: 'opencode', name: 'OpenCode', role: 'executor',
-    ui: { kind: 'api', connection: true, sessionLibrary: true,
-      capabilities: { ...noComposerUi, model: true, effort: true, questions: true, approvals: true,
+    ui: { kind: 'api', overviewOrder: 0, connection: true, sessionLibrary: true,
+      capabilities: { ...noComposerUi, model: true, effort: true, questions: true, approvals: true, permissionReceipt: true,
         attachments: true, editor: true, terminal: true, usage: false } },
     task: { order: 0, catalogOrder: 3, transports: { api: 'opencode:api' }, fencedSubmission: true, creationMode: 'new_opencode_session',
       reconcileEmptyCreation: 'native_opencode_submit_never_dispatched', reconcileRetiredRequests: true,
       cancellationIsolationBasis: 'native_opencode_cancel_state', approvalViaApi: true,
       defaultEffortAliases: ['default', '默认（服务端）'],
       capabilities: { ...nativeTask } },
-    fusion: { kind: 'api', routes: { api: { transport: 'api', windowId: 'opencode', controller: false, worker: true } } },
+    fusion: { kind: 'api', peerWorker: true, routes: { api: { transport: 'api', windowId: 'opencode', controller: false, worker: true } } },
   },
   {
     id: 'fusion', name: 'Fusion', role: 'orchestrator',
@@ -105,8 +106,8 @@ export const agentDefinitions = defineAgentDefinitions([
   },
   {
     id: 'claude', name: 'Claude', role: 'executor',
-    ui: { kind: 'headless', connection: true, sessionLibrary: true, capabilities: {
-      ...noComposerUi, model: true, effort: true, fast: true, questions: true, approvals: true, attachments: true, editor: true, fileReferences: true,
+    ui: { kind: 'headless', overviewOrder: 1, connection: true, sessionLibrary: true, capabilities: {
+      ...noComposerUi, model: true, effort: true, fast: true, questions: true, approvals: true, permissionReceipt: true, attachments: true, editor: true, fileReferences: true,
       terminal: true, usage: true, queue: true, queueEdit: true, goalPause: false, goalResume: false,
     } },
     task: { order: 4, catalogOrder: 4, windowless: true, fencedSubmission: true, transports: { sdk: 'claude:agent-sdk' },
@@ -125,6 +126,7 @@ export function executionAgentIds(definitions = agentDefinitions, order = 'order
 
 export const taskAgentIds = Object.freeze(executionAgentIds());
 export const taskCatalogAgentIds = Object.freeze(executionAgentIds(agentDefinitions, 'catalogOrder'));
+export const desktopAgentIds = Object.freeze(Object.values(agentDefinitions).filter(entry => entry.ui?.kind === 'window').map(entry => entry.id));
 export const connectionAgentIds = Object.freeze(Object.values(agentDefinitions).filter(entry => entry.ui?.connection).map(entry => entry.id));
 export const isDesktopDispatchAgent = app => agentDefinitions[app]?.task?.desktopDispatch === true;
 export const waitsForIdleQueue = row => row.when === 'queue' && agentDefinitions[row.app]?.task?.waitForIdleQueue === true;
@@ -173,6 +175,7 @@ export function taskAddressCapability(app, windowId, key) {
   const task = agentDefinitions[app]?.task;
   return (taskTransport(task, windowId, windowId ? undefined : 'session')?.[key] ?? task?.[key]) === true;
 }
+export const isWindowlessUi = app => ['headless', 'api'].includes(agentDefinitions[app]?.ui?.kind);
 export const isHeadlessAgent = app => agentDefinitions[app]?.ui?.kind === 'headless';
 export function sharesFusionMainCapacity(app, windowId) {
   return Object.values(agentDefinitions[app]?.fusion?.routes || {})

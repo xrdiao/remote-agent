@@ -1,4 +1,5 @@
-import { runAdapterMethod } from '../apps/index.mjs';
+import { agentDefinitions } from '../agents/definitions.mjs';
+import { ADAPTERS, runAdapterMethod } from '../apps/index.mjs';
 // 菜单：模型/参数/设置/额度
 import { PAGE_SRC, helpersCall } from '../page/build.mjs';
 import { appPlans } from './primitives.mjs';
@@ -105,16 +106,7 @@ export const methods = {
     }
   },
   async pressControl(name) {
-    if (this.app === 'codex' && name === 'permission') {
-      const binding = await this.codexPermissionBinding();
-      const thread = binding.threadId || '';
-      const target = `codexButtonPoint('permission', ${JSON.stringify(thread)})`;
-      const pos = await this.cdp.evaluate(helpersCall(target)) || await this.waitFor(target, 50);
-      binding.assertCurrent(this);
-      if (!pos) throw new Error('Codex 原生权限菜单尚未就绪，请重试');
-      if (!pos.open) await this.tapCss(pos.x, pos.y);
-      return;
-    }
+    if (name === 'permission' && ADAPTERS[this.app]?.openPermissionControl) return ADAPTERS[this.app]?.openPermissionControl.call(this);
     const clicked = await this.cdp.evaluate(helpersCall(`clickControl(${JSON.stringify(name)})`));
     if (clicked) return;
     const pos = await this.cdp.evaluate(helpersCall(`control(${JSON.stringify(name)})`));
@@ -133,18 +125,16 @@ export const methods = {
   },
   async openMenu(kind, requestId) {
     const read = () => this.readMenu(kind, requestId);
-    return this.app === 'cursor' && (kind === 'model' || kind === 'effort')
+    return agentDefinitions[this.app]?.ui.menu?.sharedRead?.includes(kind)
       ? this.withCursorUiRead(read) : read();
   },
   async readMenu(kind, requestId) {
-    if (this.app === 'devin' && kind === 'mode') return this.readWindowsDevinMode(requestId);
-    if (this.app === 'cursor' && (kind === 'model' || kind === 'effort' || kind === 'mode' || kind === 'fast'))
-      return this.readCursorMenu(kind, requestId);
-    if (this.app === 'codex' && (kind === 'model' || kind === 'effort' || kind === 'fast'))
-      return runAdapterMethod(this, 'readModelMenu', kind, requestId);
-    if (this.app === 'codex' && kind === 'permission' && await runAdapterMethod(this, 'readPermissionMenu', requestId)) return;
+    const reads = ADAPTERS[this.app]?.nativeMenus?.read;
+    const native = reads && Object.hasOwn(reads, kind) ? reads[kind] : undefined;
+    if (native) return native.call(this, kind, requestId);
+    if (kind === 'permission' && await ADAPTERS[this.app]?.readPermissionMenu?.call(this, requestId)) return;
     const sel = this.sel;
-    const fastCall = helpersCall(`fastInfo(${JSON.stringify(this.app === 'devin' ? this.threadId || '' : '')})`);
+    const fastCall = helpersCall(`fastInfo(${JSON.stringify(agentDefinitions[this.app]?.ui.menu?.threadBoundFast ? this.threadId || '' : '')})`);
     if (kind === 'effort') {
       let items = await this.cdp.evaluate(helpersCall('effortItems(true)'));
       let fast = await this.cdp.evaluate(fastCall);
@@ -161,7 +151,7 @@ export const methods = {
         await this.closeMenus();
       }
       const chat = await this.cdp.evaluate(helpersCall('extract()'));
-      const pricing = this.app === 'devin' ? await this.cdp.evaluate(helpersCall('devinPricing()')) : null;
+      const pricing = await ADAPTERS[this.app]?.effortPricing?.call(this) ?? null;
       if (this.sel === sel) this.emit({ t: 'menu', kind, items, fast, pricing, model: chat?.model, requestId, sel: this.selectionKey() });
       return;
     }
@@ -174,7 +164,7 @@ export const methods = {
       ]);
       if (items?.length) {
         if (fusion) this.fusion = fusion;
-        const model = this.app === 'devin' && fusion ? 'Fusion' : (await this.cdp.evaluate(helpersCall('extract()')))?.model;
+        const model = agentDefinitions[this.app]?.ui.menu?.fusionPicker && fusion ? 'Fusion' : (await this.cdp.evaluate(helpersCall('extract()')))?.model;
         if (this.sel === sel) this.emit({ t: 'menu', kind, items, fast, fusion, model, requestId, sel: this.selectionKey() });
         return;
       }
@@ -202,10 +192,7 @@ export const methods = {
   },
   async closeMenus() {
     if (await this.cdp.evaluate(helpersCall('closeModelMenu()'))) await new Promise(r => setTimeout(r, 150));
-    if (this.app === 'codex') {
-      await this.cdp.evaluate(helpersCall('closeCodexMenu()'));
-      return;
-    }
+    if (ADAPTERS[this.app]?.closeNativeMenus) return void await ADAPTERS[this.app]?.closeNativeMenus.call(this);
     for (let i = 0; i < 3 && await this.cdp.evaluate(helpersCall('menuOpen()')); i++) {
       await this.key('Escape');
       await new Promise(r => setTimeout(r, 120));
@@ -214,7 +201,7 @@ export const methods = {
 
   async waitModel(label) {
     const name = JSON.stringify(String(label));
-    const selected = await this.waitFor(this.app === 'devin' || this.app === 'codex'
+    const selected = await this.waitFor(agentDefinitions[this.app]?.ui.menu?.confirmListedModel
       ? `modelItemsFast()?.some(item => item.checked && item.label === ${name})`
       : `agentModelName() === ${name}`);
     if (!selected) throw new Error(`尚未确认切换到 ${label}，请重新读取模型列表`);
@@ -264,7 +251,7 @@ export const methods = {
         const fast = h.fastInfo(${JSON.stringify(binding?.threadId || '')});
         if (fast?.on === ${on}) {
           const fusion = h.fusionConfig(true);
-          return { fast, fusion, ...(${this.app === 'devin'} && !fusion ? { effort: { items: h.effortItems(true), pricing: h.devinPricing() } } : {}) };
+          return { fast, fusion, ...(${!!agentDefinitions[this.app]?.ui.menu?.threadBoundFast} && !fusion ? { effort: { items: h.effortItems(true), pricing: h.devinPricing() } } : {}) };
         }
         await new Promise(resolve => setTimeout(resolve, 30));
       } while (performance.now() < deadline);
@@ -278,18 +265,16 @@ export const methods = {
     if (effort) this.emit({ t: 'menu', kind: 'effort', ...effort, sel: this.selectionKey() });
   },
   async pickMenu(kind, label, name, confirmedFullAccess = false) {
-    if (this.app === 'devin' && kind === 'mode') return this.pickWindowsDevinMode(label);
-    if (this.app === 'cursor' && (kind === 'model' || kind === 'effort' || kind === 'mode' || kind === 'fast'))
-      return this.withCursorUiRead(() => this.pickCursorMenu(kind, label));
-    if (this.app === 'codex' && (kind === 'model' || kind === 'effort' || kind === 'fast'))
-      return runAdapterMethod(this, 'pickModelSetting', kind, label, name);
-    if (this.app === 'codex' && kind === 'permission') {
-      const result = await runAdapterMethod(this, 'pickPermissionSetting', label, confirmedFullAccess);
+    const picks = ADAPTERS[this.app]?.nativeMenus?.pick;
+    const native = picks && Object.hasOwn(picks, kind) ? picks[kind] : undefined;
+    if (native) return native.call(this, kind, label, name);
+    if (kind === 'permission' && ADAPTERS[this.app]?.pickPermissionSetting) {
+      const result = await ADAPTERS[this.app]?.pickPermissionSetting.call(this, label, confirmedFullAccess);
       if (result) return result?.pending ? result : undefined;
     }
     if (kind === 'fast') {
       const on = label === 'on';
-      const binding = this.app === 'devin' ? ConversationRef.capture(this) : null;
+      const binding = agentDefinitions[this.app]?.ui.menu?.threadBoundFast ? ConversationRef.capture(this) : null;
       const picked = await this.cdp.evaluate(helpersCall(`pickFast(${on}, ${JSON.stringify(binding?.threadId || '')})`));
       binding?.assertCurrent(this);
       if (!picked) {
@@ -324,7 +309,7 @@ export const methods = {
     if (kind === 'codex-chat') return this.codexChatPick(String(label || ''), name ? String(name).slice(0, 80) : '');
     if (kind === 'model' && await runAdapterMethod(this, 'pickModelMenu', label)) return;
     await this.pressControl(kind);
-    const permission = this.app === 'codex' && kind === 'permission' ? ConversationRef.capture(this) : null;
+    const permission = agentDefinitions[this.app]?.ui.menu?.threadBoundPermission && kind === 'permission' ? ConversationRef.capture(this) : null;
     if (kind === 'model') {
       for (let i = 0; i < 8; i++) {
         if (await this.cdp.evaluate(helpersCall('menuItems("model").length'))) break;
@@ -332,7 +317,7 @@ export const methods = {
         await new Promise(r => setTimeout(r, 120));
       }
     }
-    const target = `menuItem(${JSON.stringify(kind)}, ${JSON.stringify(String(label))}${this.app === 'codex' && kind === 'permission' ? ', ' + JSON.stringify(this.threadId || '') : ''})`;
+    const target = `menuItem(${JSON.stringify(kind)}, ${JSON.stringify(String(label))}${agentDefinitions[this.app]?.ui.menu?.threadBoundPermission && kind === 'permission' ? ', ' + JSON.stringify(this.threadId || '') : ''})`;
     let pos = await this.cdp.evaluate(helpersCall(target));
     for (let i = 0; i < 10 && !pos; i++) {
       await new Promise(r => setTimeout(r, 100));
@@ -347,23 +332,13 @@ export const methods = {
     if (kind === 'model') {
       await this.waitModel(label);
       await this.closeMenus();
-      if (this.app === 'devin') this.fusion = await this.cdp.evaluate(helpersCall('fusionConfig(true)'));
+      if (agentDefinitions[this.app]?.ui.menu?.fusionPicker) this.fusion = await this.cdp.evaluate(helpersCall('fusionConfig(true)'));
       this.refreshModelChat().catch(() => {});
       return;
     }
-    if (this.app === 'codex' && kind === 'permission') {
-      const check = `codexThread() === ${JSON.stringify(permission.threadId || '')} && (
-        ${label === 'Full access' ? `nativeSessionInfo('codex', ${JSON.stringify(permission.threadId || '')}, 'permissionConfirmation') ? "confirm" :` : ''}
-        extract()?.permission === ${JSON.stringify(label)} ? "saved" : null)`;
-      const result = await this.cdp.evaluate(helpersCall(check)) || await this.waitFor(check);
-      permission.assertCurrent(this);
-      if (result === 'confirm') {
-        this.emit({ t: 'status', ok: true, msg: '请确认 Codex 原生 Full access 提示' });
-        this.refreshSoon(500);
-        return { pending: true };
-      }
-      if (result !== 'saved')
-        throw new Error('Codex 尚未确认权限设置，请重新读取');
+    if (permission) {
+      const result = await ADAPTERS[this.app]?.confirmPermissionMenu.call(this, permission, label);
+      if (result) return result;
     }
     this.emit({ t: 'status', ok: true, msg: `已切换到 ${label}` });
     this.refreshSoon(500);

@@ -1,3 +1,4 @@
+import { rememberSessionStatuses } from '../../../lib/session-library.mjs';
 import path from 'node:path';
 import { localFilePath, pathKey, projectPathAllowed } from '../../../lib/platform.mjs';
 import { observeSessionTitle, syncLibrarySessions } from '../../../lib/session-library.mjs';
@@ -136,3 +137,19 @@ export async function claudePreview(deviceId, threadId, projectPath) {
     tools: chat.items.filter(item => item.k === 'tool' && !item.actions).slice(-3).map(item => ({ id: item.i, label: item.t.slice(0, 240),
       state: item.status === 'error' ? 'error' : item.status === 'completed' ? 'done' : 'run' })) } };
 }
+
+export const claudeOverviewHooks = {
+  collect({ deviceId, selectedThread, headless, selection, api }) {
+    if (!selection && !headless) return;
+    const { windows, sessions } = claudeOverview(deviceId, selectedThread);
+    api.windows.push(...windows);
+    api.sessions.push(...sessions);
+  },
+  refresh: refreshClaudeOverview,
+  settle: settleClaudeOverview,
+  async preview(deviceId, session, { win, windowId, threadId }) {
+    const { status, preview } = await claudePreview(deviceId, threadId, session.workspace);
+    rememberSessionStatuses([status]);
+    return { win, windowId, threadId, ...preview };
+  },
+};

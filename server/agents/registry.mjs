@@ -1,10 +1,10 @@
-import { createOpenCodeTaskAdapter, fusionOpenCode, openCodeDriver, openCodeUi } from '../drivers/opencode/index.mjs';
-import { cursorDriver, cursorTask, cursorUi, CursorWindowProvider } from '../drivers/cursor/index.mjs';
-import { devinDriver, devinTask, devinUi, DevinWindowProvider } from '../drivers/devin/index.mjs';
+import { createOpenCodeTaskAdapter, fusionOpenCode, openCodeOverview, openCodeDriver, openCodeUi } from '../drivers/opencode/index.mjs';
+import { cursorDriver, cursorOverview, cursorTask, cursorUi, CursorWindowProvider } from '../drivers/cursor/index.mjs';
+import { devinDriver, devinOverview, devinTask, devinUi, DevinWindowProvider } from '../drivers/devin/index.mjs';
 import { defineTaskAdapter } from '../integrations/ra-mcp/task-adapter.mjs';
-import { backgroundCodex, codexDriver, codexTask, codexUi as codex, CodexWindowProvider } from '../drivers/codex/index.mjs';
+import { backgroundCodex, codexDriver, codexOverview, codexTask, codexUi as codex, CodexWindowProvider } from '../drivers/codex/index.mjs';
 import { createFusionProviderRegistry, defineFusionProvider } from '../fusion/provider-contract.mjs';
-import { claudeUi as claude, createClaudeTaskAdapter, fusionClaude } from '../drivers/claude/index.mjs';
+import { claudeUi as claude, createClaudeTaskAdapter, claudeOverviewHooks, fusionClaude } from '../drivers/claude/index.mjs';
 import { agentDefinitions } from './definitions.mjs';
 import { EDITORS } from '../config.mjs';
 import { defineAgentAdapter } from '../apps/adapter.mjs';
@@ -12,16 +12,16 @@ import * as fusion from '../apps/fusion.mjs';
 
 const editor = app => EDITORS.find(item => item.app === app);
 const bindings = {
-  cursor: { implementation: cursorUi, task: cursorTask, discover: cursorDriver.runtime.discover,
+  cursor: { overview: cursorOverview, implementation: cursorUi, task: cursorTask, discover: cursorDriver.runtime.discover,
     fusion: { window: new CursorWindowProvider(agentDefinitions.cursor) } },
-  devin: { implementation: devinUi, task: devinTask, discover: devinDriver.runtime.discover,
+  devin: { overview: devinOverview, implementation: devinUi, task: devinTask, discover: devinDriver.runtime.discover,
     fusion: { window: new DevinWindowProvider(agentDefinitions.devin) } },
-  codex: { implementation: codex, task: codexTask, discover: codexDriver.runtime.discover,
+  codex: { overview: codexOverview, implementation: codex, task: codexTask, discover: codexDriver.runtime.discover,
     fusion: { window: new CodexWindowProvider(agentDefinitions.codex), backend: backgroundCodex } },
-  opencode: { implementation: openCodeUi, discover: () => openCodeDriver.runtime.discover(),
+  opencode: { overview: openCodeOverview, implementation: openCodeUi, discover: () => openCodeDriver.runtime.discover(),
     task: createOpenCodeTaskAdapter(agentDefinitions.opencode), fusion: { api: fusionOpenCode } },
   fusion: { implementation: fusion },
-  claude: { implementation: claude, discover: claude.discoverClaude, task: createClaudeTaskAdapter(agentDefinitions.claude),
+  claude: { overview: claudeOverviewHooks, implementation: claude, discover: claude.discoverClaude, task: createClaudeTaskAdapter(agentDefinitions.claude),
     fusion: { sdk: fusionClaude } },
 };
 
@@ -43,7 +43,7 @@ export function createAgentRegistry(definitions, bindings = {}) {
     const providers = binding?.fusion && Object.freeze(Object.fromEntries(
       Object.entries(binding.fusion).map(([kind, provider]) => [kind, defineFusionProvider(definition, kind, provider)])));
     registry[id] = Object.freeze({ id, name, role, definition, ui: uiAdapter,
-      task: taskAdapter, fusion: providers || null });
+      task: taskAdapter, overview: binding?.overview, fusion: providers || null });
   }
   return Object.freeze(registry);
 }

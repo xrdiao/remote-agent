@@ -6,11 +6,16 @@ import { editorRoots } from '../lib/files.mjs';
 import { bindOperation, publishDesktopState, withOperation } from './operations.mjs';
 import { tapCss } from './agent/primitives.mjs';
 import { projectSessionIds, reconcileSessionCatalog, updateProjectWindowTargets } from './project-windows.mjs';
-import { codexSessionStates } from './drivers/codex/window/index.mjs';
+import { agentDefinitions, desktopAgentIds } from './agents/definitions.mjs';
+import { codexWindow, composerCall } from './drivers/codex/window/source.mjs';
+import { cursorWindow, cursorSource as findCursorSource } from './drivers/cursor/window.mjs';
+import { devinWindow, devinSource as findDevinSource } from './drivers/devin/window.mjs';
+
 import { rememberSessionStatuses, sessionId } from '../lib/session-library.mjs';
 import { signalDispatchTerminal } from './agent/dispatch-capacity.mjs';
 import { isDesktopTaskApp, signalNativeTaskChange } from './agent/task-events.mjs';
 
+const desktopWindows = { __proto__: null, cursor: cursorWindow, devin: devinWindow, codex: codexWindow };
 // The page extract keeps the native turn on _nativeState for session status.
 // Desktop send receipts only carry the user message id, so the published chat
 // must keep that same turn. Fusion media reads it as lastChat.run.
@@ -40,48 +45,10 @@ const publishCatalog = (app, error) => withOperation(null, () => {
   }
   for (const changed of catalogListeners.get(app) || []) changed(error);
 });
-async function readCodexCatalog(source, ids) {
-  const catalog = { ready: true, complete: false, rows: [], removed: [], unknown: [] };
-  const page = async request => {
-    try {
-      return await source.cdp.evaluate(helpersCall(`nativeSessionInfo('codex', ${JSON.stringify(request)}, true)`));
-    } catch (error) {
-      throw new Error(`${source.win.id} ${request.threads ? '核验会话 ' + request.ids.join(',') : '目录分页 ' + (request.cursor || '首页')}：${error.message}`, { cause: error });
-    }
-  };
-  let cursor = null;
-  do {
-    const result = await page({ cursor });
-    if (!result.ready) return result;
-    catalog.rows.push(...result.rows);
-    cursor = result.nextCursor;
-  } while (cursor);
-  const active = new Set(catalog.rows.map(row => row.id)), missing = ids.filter(id => !active.has(id));
-  for (let i = 0; i < missing.length; i += 6) {
-    const result = await page({ threads: true, ids: missing.slice(i, i + 6) });
-    if (!result.ready) return result;
-    for (const key of ['rows', 'removed', 'unknown']) catalog[key].push(...result[key]);
-  }
-  return catalog;
-}
-function mergeDevinCatalogs(catalogs) {
-  const ready = catalogs.filter(catalog => catalog.ready), rows = new Map(), removedAt = {};
-  for (const catalog of ready) {
-    for (const row of catalog.rows) {
-      const previous = rows.get(row.id);
-      if (!previous || row.at > previous.at || row.at === previous.at && row.archived) rows.set(row.id, row);
-    }
-    for (const [id, at] of Object.entries(catalog.removedAt || {})) removedAt[id] = Math.max(removedAt[id] || 0, at);
-  }
-  if (catalogs.length === ready.length && ready.every(catalog => catalog.cliReady)) {
-    const at = Math.min(...ready.map(catalog => catalog.at));
-    for (const id of ready[0].missing) if (ready.every(catalog => catalog.missing.includes(id))) removedAt[id] = Math.max(removedAt[id] || 0, at);
-  }
-  return { ready: ready.length > 0, complete: false, rows: [...rows.values()], removed: Object.keys(removedAt), removedAt };
-}
 async function refreshSessionCatalog(source, changed, background = false) {
   const app = source.win?.app;
-  if (!['cursor', 'devin', 'codex'].includes(app)) return;
+  const policy = desktopWindows[app];
+  if (!policy) return;
   if (!catalogReads.has(app)) catalogReads.set(app, { at: 0 });
   const read = catalogReads.get(app);
   if (read.promise) {
@@ -93,7 +60,7 @@ async function refreshSessionCatalog(source, changed, background = false) {
     return read.promise;
   }
   if (!changed && read.catalog && Date.now() - read.at < 15000) return;
-  const candidates = app === 'devin' ? [...new Set([source, ...[...windows.values()].filter(window => window.win?.app === app)])] : [source];
+  const candidates = policy.mergeCatalogs ? [...new Set([source, ...[...windows.values()].filter(window => window.win?.app === app)])] : [source];
   const deferred = background ? candidates.filter(window => window.foregroundReads) : [];
   for (const window of deferred) window.deferBackgroundRead('session-catalog', () => refreshSessionCatalog(window, true, true), null)
     .catch(error => { if (windows.get(window.cdp.wsUrl) === window) publishCatalog(app, error); });
@@ -103,25 +70,21 @@ async function refreshSessionCatalog(source, changed, background = false) {
   read.at = Date.now();
   read.promise = (async () => {
     const ids = projectSessionIds(app);
-    if (app === 'devin') for (const window of sources) {
+    if (policy.mergeCatalogs) for (const window of sources) {
       const id = sessionId(app, window.thread);
       if (id && !ids.includes(id)) ids.push(id);
     }
+    const readWindow = (window, ids) => window.cdp.evaluate(
+      helpersCall(`nativeSessionInfo(${JSON.stringify(app)}, ${JSON.stringify(ids)}, true)`), { timeout: 30000 });
     const results = await Promise.allSettled(sources.map(async window => {
       await window.connect();
-      if (app === 'codex') return readCodexCatalog(window, ids);
-      const result = await window.cdp.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(app)}, ${JSON.stringify(ids)}, true)`), { timeout: 30000 });
-      if (app === 'devin' && result.ready) {
-        const observedAt = result.at;
-        window.devinCatalog = new Map(result.rows.map(row => [row.id, { ...row, observedAt }]));
-      }
-      return result;
+      return (policy.readCatalog || readWindow)(window, ids, readWindow);
     }));
     if (results.every(result => result.status === 'rejected')) throw results[0].reason;
     const catalogs = results.map(result => result.status === 'fulfilled' ? result.value : { ready: false });
     // A deferred renderer is unavailable for this scan, so partial reads cannot
     // establish that a Devin session is absent from every native directory.
-    const catalog = app === 'devin' ? mergeDevinCatalogs([...catalogs, ...deferred.map(() => ({ ready: false }))]) : catalogs[0];
+    const catalog = policy.mergeCatalogs?.(catalogs, deferred) ?? catalogs[0];
     if (!catalog.ready) return;
     if (deferred.length && read.catalog) {
       const seen = new Set([...catalog.rows.map(row => row.id), ...catalog.removed]);
@@ -130,13 +93,7 @@ async function refreshSessionCatalog(source, changed, background = false) {
     }
     catalog.observedAt = Date.now();
     catalog.rows = catalog.rows.map(row => row.host || !row.workspace ? row : { ...row, workspace: localFilePath(row.workspace) });
-    if (app === 'codex' && catalog.unknown?.length) {
-      const states = await codexSessionStates(catalog.unknown, catalog.rows.map(row => row.path).filter(Boolean));
-      for (const [id, state] of states) {
-        if (state === 'deleted') catalog.removed.push(id);
-        else catalog.rows.push({ id, archived: state === 'archived' });
-      }
-    }
+    await policy.reconcileCatalog?.(catalog);
     const first = !read.catalog, recovered = !!read.error, reconciled = reconcileSessionCatalog(app, catalog);
     for (const id of [...(catalog.removed || []), ...catalog.rows.filter(row => row.archived).map(row => row.id)])
       for (const window of windows.values()) if (window.win?.app === app) window.forgetSession(id);
@@ -189,44 +146,9 @@ export class NativeCdp extends Cdp {
 }
 
 export function nativeWindow(cdp) { return cdp?.nativeWindow; }
-export function cursorSource(thread, project = null) {
-  let selected, updatedAt = 0;
-  for (const source of windows.values()) {
-    if (source.win?.app !== 'cursor') continue;
-    if (!source.roots?.length && source.snapshot?.chat?.thread !== thread) continue;
-    if (project && !source.roots?.some(root => (root.host || '') === (project.host || '') && samePath(root.root, project.root, !project.host))) continue;
-    const state = source.snapshot?.states.find(row => row.thread === thread);
-    if (state?.nativeUpdatedAt > updatedAt) { selected = source; updatedAt = state.nativeUpdatedAt; }
-  }
-  return selected;
-}
-export async function devinSource(thread, preferred = '', project = null, { legacyOwnerOnly = false } = {}) {
-  const id = sessionId('devin', thread);
-  const sources = [...windows.values()].filter(source => source.win?.app === 'devin' && source.cdp.ws?.readyState === 1);
-  const choose = candidates => candidates.find(source => source.snapshot?.chat?.thread === id)
-    || candidates.find(source => source.thread === id)
-    || candidates.find(source => source.win.id === preferred) || candidates[0];
-  const candidates = () => sources.filter(source => {
-    const row = source.devinCatalog?.get(id);
-    return row?.workspace && !row.archived && (!project || samePath(row.workspace, project.root));
-  });
-  if (!sources.length) return;
-  let registered = candidates();
-  if (id.startsWith('acp/devin-cli/')) {
-    if (!registered.length) {
-      await awaitCdpRead(refreshSessionCatalog(choose(sources), true));
-      registered = candidates();
-    }
-    const expression = helpersCall(`nativeSessionInfo('devin', ${JSON.stringify(id)}, 'connection')`);
-    const connections = await Promise.all(registered.map(async source =>
-      ({ source, state: await source.cdp.evaluate(expression) })));
-    const owner = choose(connections.filter(row => row.state === 'success').map(row => row.source));
-    if (owner || legacyOwnerOnly) return owner;
-    return choose(connections.filter(row => row.state !== 'failed').map(row => row.source)) || choose(registered);
-  }
-  if (!legacyOwnerOnly) return choose(registered)
-    || choose(sources.filter(source => source.thread === id || source.catalog?.some(row => row.id === id)));
-}
+export const cursorSource = (thread, project) => findCursorSource(windows.values(), thread, project);
+export const devinSource = (thread, preferred, project, options) =>
+  findDevinSource(windows.values(), refreshSessionCatalog, thread, preferred, project, options);
 export const nativeWindowAt = url => windows.get(url);
 function liveReadWindow(url, app, pageId) {
   const source = nativeWindowAt(url);
@@ -304,81 +226,10 @@ export class NativeWindow {
       this.close();
       throw error;
     });
-    return connecting.then(() => {
-      if ((this.app || this.win?.app) !== 'devin') return;
-      if (!this.nativeApi) {
-        const loading = cdpRead.run(null, async () => {
-          await this.cdp.send('Runtime.enable');
-          await this.cdp.evaluate(`(async () => {
-            const map = () => [...document.querySelectorAll('script[type="importmap"]')].some(script => script.textContent.includes('@exa/chat-client'));
-            const deadline = Date.now() + 8000;
-            while (!map() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100));
-            if (!map()) throw new Error('Devin 原生会话模块尚未就绪');
-            const native = await import('@exa/chat-client');
-            const sessionMethods = ['listedSessions', 'isKnownSession', 'getSessionRow', 'sessionProviderId', 'sessionTitle',
-              'sessionCwdOf', 'sessionConfigOptions', 'deriveAgentStatus', 'subscribeSessionFeed'];
-            const engineMethods = ['peekSession', 'hostFor'];
-            const shared = sessionMethods.every(name => typeof native[name] === 'function')
-              && engineMethods.every(name => typeof native.sharedAcpEngine?.[name] === 'function');
-            const store = native.acpStore;
-            const legacy = ['getState', 'subscribe', 'dispatch'].every(name => typeof store?.[name] === 'function')
-              && Array.isArray(store.getState().acp?.sessions)
-              && ['getAllMessages', 'loadSessionThunk', 'sendAgentRequestThunk', 'tryGetAcpSingleton']
-                .every(name => typeof native[name] === 'function');
-            if (!shared && !legacy) {
-              throw new Error('当前 Devin 原生会话模块不支持 RA 所需的读取接口');
-            }
-            window.__remoteAgentDevinNative = native;
-            window.__remoteAgentDevinLegacy = !shared;
-          })()`);
-        }).catch(error => {
-          if (this.nativeApi === loading) this.nativeApi = null;
-          throw error;
-        });
-        this.nativeApi = loading;
-      }
-      return this.nativeApi;
-    });
+    return connecting.then(() => desktopWindows[this.app || this.win?.app]?.connect?.call(this));
   }
-  async composerCall(call, context) {
-    await this.connect();
-    // A living old execution context does not prove that it still owns the
-    // native webview. Resolve this exact window's current frame for every call.
-    await this.cdp.send('Runtime.enable', {}, 3000);
-    // DOM.getDocument invalidates frontend node IDs used by concurrent calls.
-    const { result, exceptionDetails } = await this.cdp.send('Runtime.evaluate', {
-      expression: "document.querySelector('#active-frame')",
-    }, 3000);
-    if (exceptionDetails || !result.objectId) throw new Error('当前 Codex 原生窗口没有就绪的会话 frame');
-    let node;
-    try {
-      ({ node } = await this.cdp.send('DOM.describeNode', { objectId: result.objectId }, 3000));
-    } finally {
-      await cdpRead.run(null, () => this.cdp.send('Runtime.releaseObject', { objectId: result.objectId }, 3000)).catch(() => {});
-    }
-    const realms = [...this.contexts.values()].filter(value => value.auxData?.isDefault && value.auxData.frameId === node.frameId);
-    if (realms.length !== 1) throw new Error('Codex 原生会话 frame 身份尚未唯一确认');
-    const realm = this.composerRealm = realms[0].id;
-    const check = context?.threadId ? `
-      const expected = ${JSON.stringify(context)};
-      let timer;
-      const actual = await Promise.race([
-        ${helpersCall("nativeSessionInfo('codex', " + JSON.stringify(context.threadId) + ", 'context')", context.host === undefined ? null : context)},
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Codex 会话身份核对超时')), 3000); }),
-      ]).finally(() => clearTimeout(timer));
-      if (actual?.app !== 'codex' || actual.threadId !== expected.threadId
-          || expected.host !== undefined && (actual.host || '') !== (expected.host || '')
-          || expected.cwd !== undefined && actual.cwd !== expected.cwd
-          || expected.roots !== undefined && JSON.stringify(actual.roots) !== JSON.stringify(expected.roots))
-        throw new Error('Codex 原生 frame 中的会话或项目与请求 Binding 不一致');` : '';
-    return this.cdp.evaluate(`(async () => {
-      const exactDocument = document, exactFrame = window.frameElement;
-      ${check}
-      if (document !== exactDocument || window.closed
-          || exactFrame && (!exactFrame.isConnected || exactFrame.contentDocument !== exactDocument || exactFrame.contentWindow !== window))
-        throw new Error('Codex 原生会话 frame 已更换，操作未提交');
-      return ${helpersCall(call, context)};
-    })()`, { contextId: realm, timeout: 15000 });
+  composerCall(call, context) {
+    return composerCall.call(this, call, context);
   }
   async start(win) {
     this.win = win;
@@ -398,7 +249,7 @@ export class NativeWindow {
     this.watching = cdpRead.run(null, async () => {
       await this.connect();
       this.deferBackgroundRead('startup-catalog', async () => {
-        if (win.app === 'codex') await this.cdp.evaluate(helpersCall("nativeSessionInfo('codex', '', 'refreshCatalog')"));
+        await desktopWindows[win.app]?.beforeCatalog?.(this);
         await refreshSessionCatalog(this, false, true);
       }, null).catch(error => { if (windows.get(this.cdp.wsUrl) === this) publishCatalog(win.app, error); });
       const observer = this.observer = new NativeCdp(this.cdp.wsUrl);
@@ -406,7 +257,7 @@ export class NativeWindow {
         this.revision++;
         this.readReceipts().catch(() => {});
         this.readInBackground().catch(() => {});
-      }, win.app === 'codex');
+      }, agentDefinitions[win.app]?.ui?.window?.sharedEntry === true);
       this.readInBackground().catch(() => {});
     }).catch(error => { this.watching = null; this.observer?.close(); throw error; });
     return this.watching;
@@ -560,7 +411,7 @@ export class NativeWindow {
   overviewStates(threadId) {
     const rows = this.snapshot?.states || [];
     const states = new Map((threadId ? rows.filter(row => row.thread === threadId) : rows).map(row => [row.thread, row]));
-    if (this.win?.app === 'codex') for (const view of this.conversations.values()) {
+    if (this.win && desktopWindows[this.win.app]?.enrichConversation) for (const view of this.conversations.values()) {
       const state = view.snapshot?.state;
       if (!state?.thread || threadId && threadId !== state.thread || view.at < this.updatedAt && states.has(state.thread)) continue;
       states.set(state.thread, { ...states.get(state.thread), ...state, observedAt: view.at });
@@ -597,13 +448,9 @@ export class NativeWindow {
     const revision = view.revision;
     view.reading = cdpRead.run(null, async () => {
       await this.connect();
-      const chat = await this.cdp.evaluate(helpersCall(`extract(false, [], ${context.app === 'codex' ? 120 : 0})`, context));
-      const composer = chat && context.app === 'codex'
-        ? await this.composerCall(`nativeSessionInfo('codex', ${JSON.stringify(context.threadId)}, 'composer')`, context) : null;
-      if (chat && composer) chat.codex = { ...chat.codex,
-        run: composer.composerMode[0].toUpperCase() + composer.composerMode.slice(1),
-        ide: { on: composer.isAutoContextOn, file: composer.ideContext?.activeFile || null } };
-      if (chat && composer) chat.draft = composer.prompt;
+      const policy = desktopWindows[context.app];
+      const chat = await this.cdp.evaluate(helpersCall(`extract(false, [], ${policy?.ownerExpression ? 120 : 0})`, context));
+      await policy?.enrichConversation?.(this, context, chat);
       const { chat: published, state } = conversationChatSnapshot(chat);
       const result = { chat: published, state }, key = JSON.stringify(result), changed = view.key !== key;
       if (state) rememberSessionStatuses([{ ...state, app: context.app, threadId: state.thread }]);
@@ -642,26 +489,18 @@ export class NativeWindow {
   startSnapshotRead(fresh) {
     const revision = this.revision, controller = new AbortController();
     const read = { controller, revision };
-    const app = this.win?.app;
+    const app = this.win?.app, policy = desktopWindows[app];
     read.promise = cdpRead.run(controller.signal, async () => {
       await this.connect();
       const result = await this.cdp.evaluate(`(async () => {
         const h = ${PAGE_SRC};
-        const chat = await h.extract(false, [], ${app === 'codex' ? 120 : 0}, ${app === 'cursor'});
+        const chat = await h.extract(false, [], ${policy?.ownerExpression ? 120 : 0}, ${policy?.readProjectless === true});
         const activeTab = h.activeChatTab(), states = h.agentStates(${JSON.stringify(app)});
-        ${app === 'cursor' ? "for (const state of states) state.nativeUpdatedAt = h.nativeSessionInfo('cursor', state.thread, 'connection')?.updatedAt || 0;" : ''}
-        return { chat, activeTab, states,
-          surface: h.devinSurface(),
-          ${app === 'codex' ? "owner: chat?.thread && h.codexThread() === chat.thread && h.nativeSessionInfo('codex', chat.thread, 'owner')," : ''}
-        };
+        ${policy?.enrichStates || ''}
+        return { chat, activeTab, states, surface: h.devinSurface(), ${policy?.ownerExpression || ''} };
       })()`);
       controller.signal.throwIfAborted();
-      if (app === 'codex') {
-        const { owner, chat } = result;
-        if (chat?.thread) this.rememberCodexOwner(chat.thread, owner && { ...owner, role: 'owner', visible: true },
-          this.win.pageId, revision);
-        delete result.owner;
-      }
+      policy?.observe?.(this, result, revision);
       rememberSessionStatuses((result.states || []).map(state => ({ ...state, app, threadId: state.thread })));
       for (const state of result.states || []) if (state.run && state.run.status !== 'unknown') this.runStates.set(state.thread, state.run);
       if (fresh && !this.catalogDeferred) {
@@ -700,15 +539,7 @@ export class NativeWindow {
         }
       }
       if (changed) withOperation(null, () => { for (const notify of this.listeners) notify(); });
-      if (changed && app === 'cursor') withOperation(null, () => {
-        for (const source of windows.values()) {
-          if (source === this || source.win?.app !== 'cursor') continue;
-          const thread = source.snapshot?.chat?.thread;
-          const previous = source.snapshot?.states.find(row => row.thread === thread)?.nativeUpdatedAt || 0;
-          if (result.states.some(row => row.thread === thread && row.nativeUpdatedAt > previous))
-            for (const notify of source.listeners) notify();
-        }
-      });
+      if (changed && policy?.notifyRelated) withOperation(null, () => policy.notifyRelated(this, windows.values(), result));
       return result;
     }).catch(error => {
       if (!controller.signal.aborted && this.readError !== error.message) {
@@ -733,7 +564,7 @@ export class NativeWindow {
     // Native catalog reads can take hundreds of milliseconds on a busy renderer.
     // Chat snapshots do not imply a changed catalog: coalesce the frequent
     // observer-triggered reads while direct user catalog requests stay fresh.
-    if (['cursor', 'devin', 'codex'].includes(this.win?.app) && this.catalogAt && this.catalog) {
+    if (desktopWindows[this.win?.app] && this.catalogAt && this.catalog) {
       const age = Date.now() - this.catalogAt;
       if (age < 900) {
         // A native event received during this window still needs a refresh
@@ -753,15 +584,14 @@ export class NativeWindow {
     const app = this.win.app;
     this.catalogReading = cdpRead.run(null, async () => {
       await this.connect();
-      const catalog = await this.cdp.evaluate(helpersCall(app === 'codex' ? 'codexChatRows(true)'
-        : app === 'devin' ? 'sessionPickerRows(true)' : "nativeSessionInfo('cursor', '', 'list')")).catch(error => {
+      const catalog = await this.cdp.evaluate(helpersCall(desktopWindows[app].catalogExpression)).catch(error => {
           throw new Error(`${this.win.id} 窗口会话列表：${error.message}`, { cause: error });
         });
       if (catalog === null) return;
       // A workbench can reuse the same CDP target after opening a project.
       // Its initial roots are no longer evidence of window ownership.
       let changedRoots = false, rootsError;
-      if (app === 'cursor') {
+      if (desktopWindows[app].liveRoots) {
         try {
           const roots = await editorRoots(this.cdp, app);
           changedRoots = JSON.stringify(roots) !== JSON.stringify(this.roots);
@@ -972,7 +802,7 @@ export function startNativeWindows(listWindows) {
         if (!source) windows.set(win.ws, source = new NativeWindow(win.ws));
         source.start(win).catch(() => {});
       }
-      for (const app of ['cursor', 'devin', 'codex']) {
+      for (const app of desktopAgentIds) {
         const signature = rows => JSON.stringify(rows.filter(window => window.app === app).map(window => window.ws).sort());
         if (signature(previous) !== signature(targets)) publishCatalog(app);
       }

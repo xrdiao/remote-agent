@@ -1,11 +1,9 @@
-import { isHeadlessAgent } from '../agents/definitions.mjs';
+import { agentDefinitions, isDesktopDispatchAgent, isWindowlessUi } from '../agents/definitions.mjs';
 import { localFilePath } from '../../lib/platform.mjs';
 import { editorRoots } from '../../lib/files.mjs';
 import { recoverEntrySelection } from './selection-recovery.mjs';
-import { pendingUploads, updateUpload, uploads } from '../../lib/uploads.mjs';
 import { Cdp, cdpRead } from '../cdp.mjs';
 import { listWindows } from '../windows.mjs';
-import { CODEX_CDP_URL } from '../config.mjs';
 import { helpersCall, PAGE_SRC } from '../page/build.mjs';
 import { appPlans } from '../agent/context.mjs';
 import { hasLaunched, takeLaunched } from '../launch.mjs';
@@ -13,7 +11,6 @@ import { allFusionRuns, assertFusionReady } from '../fusion/state.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
 import { orderedProjectWindows } from '../project-windows.mjs';
 import { NativeCdp, nativeWindow, nativeSessionCatalog } from '../native-windows.mjs';
-import { codexBackend } from '../drivers/codex/app-server/index.mjs';
 import { ConversationRef, SessionBinding } from './binding.mjs';
 
 export const bindingMethods = {
@@ -21,6 +18,7 @@ export const bindingMethods = {
     const origin = ConversationRef.capture(this);
     let req = target && typeof target === 'object' ? target : { id: target || '' };
     const app = String(req.id || '').replace(/:.*$/, '');
+    const windowPolicy = agentDefinitions[app]?.ui?.window;
     const verifyRecovery = !this.fusionBinding && !req.projectSwitch && !req.nativeOwner && !hasLaunched(app);
     if (req.restore || verifyRecovery && req.initial)
       req = await recoverEntrySelection(this.deviceId, app, req, () => origin.assertCurrent(this), verifyRecovery);
@@ -29,11 +27,11 @@ export const bindingMethods = {
     if (fusionMain) {
       if (req.project && !this.projectMatches([{ root: fusionMain.project.root, host: fusionMain.host }], req.project.root, req.project.host))
         throw new Error('Fusion 主会话不属于所选项目');
-      const window = app === 'codex' || fusionMain.windowId.startsWith(app + ':') ? fusionMain.windowId : `${app}:${fusionMain.windowId}`;
-      req = { ...req, id: app === 'codex' ? app : window, windowId: window, project: null,
-        ...(app === 'codex' ? { nativeOwner: { cwd: fusionMain.project.root } } : {}) };
+      const window = windowPolicy?.sharedEntry || fusionMain.windowId.startsWith(app + ':') ? fusionMain.windowId : `${app}:${fusionMain.windowId}`;
+      req = { ...req, id: windowPolicy?.sharedEntry ? app : window, windowId: window, project: null,
+        ...(windowPolicy?.sharedEntry ? { nativeOwner: { cwd: fusionMain.project.root } } : {}) };
     }
-    if (!fusionMain && ['cursor', 'devin'].includes(app) && req.threadId && !req.project && !req.projectSwitch && !this.fusionBinding) {
+    if (!fusionMain && isDesktopDispatchAgent(app) && req.threadId && !req.project && !req.projectSwitch && !this.fusionBinding) {
       const row = nativeSessionCatalog(app)?.rows.find(row => row.id === req.threadId);
       if (row?.workspace) req = { ...req, project: { root: row.workspace, host: row.host || '' } };
     }
@@ -60,25 +58,13 @@ export const bindingMethods = {
     }
     if (carrier) req = await navigation.bindThreadCarrier.call(this, req, carrier);
     if (req.project && !req.project.host) req = { ...req, project: { ...req.project, root: localFilePath(req.project.root) } };
-    if (app === 'opencode' || isHeadlessAgent(app)) return agent.adapter.attach.call(this, req);
+    if (isWindowlessUi(app)) return agent.adapter.attach.call(this, req);
     const backend = navigation?.backendAttach?.call(this, req);
     if (backend) return agent.adapter.attachBackend.call(this, backend);
-    if (sameWindow && app === 'codex' && req.nativeOwner?.visible && !req.initial && !req.resume
-        && req.windowId === this.windowId && req.threadId === this.threadId
-        && this.cdp.nativeWindow?.cachedCodexOwner(req.threadId, req.windowId)?.visible
-        && req.nativeOwner.cwd === this.codexOwnerRoot && this.sessionProject?.selection === origin.key
-        && !(await this.editorCdp.evaluate(helpersCall('workspaceTrustState()'))).required) {
-      origin.assertCurrent(this);
-      this.prioritizeNavigationRead(this.cdp, this.editorCdp);
-      await this.currentRoots(this.sessionProject.roots);
-      this.publishThread();
-      await this.pollChat(true, true);
-      if (this.visible && !this.chatUpdatesStop) await this.setMode('chat', false, true);
-      return;
-    }
+    if (sameWindow && await navigation?.reuseVisibleOwner?.call(this, req, origin)) return;
     if (req.resume && this.bindingReady && this.cdp?.ws?.readyState === 1 && this.app === app
         && this.windowId === req.windowId && this.threadId === (req.threadId || '')) {
-      const actual = await this.cdp.evaluate(helpersCall(this.app === 'codex' ? 'codexThread()' : 'activeThread()'));
+      const actual = await this.cdp.evaluate(helpersCall(windowPolicy?.threadExpression || 'activeThread()'));
       origin.assertCurrent(this);
       cdpRead.getStore()?.throwIfAborted();
       if (actual === origin.threadId) {
@@ -100,7 +86,7 @@ export const bindingMethods = {
       if (!this.cdp || this.app !== app) throw new Error('所选 Agent 尚未连接，请重试');
       if (!req.project.host) return this.useProject(req.project.root, false, req.threadId || '', '', source?.win?.id || req.windowId || '');
       if (!this.projectMatches(await this.currentRoots(), req.project.root, req.project.host)) {
-        const pages = app === 'codex' ? await AGENT_REGISTRY.codex.discover(true) : await AGENT_REGISTRY[app].discover();
+        const pages = await agent.discover(windowPolicy?.sharedEntry ? true : undefined);
         let match;
         for (const page of pages) {
           const cdp = new Cdp(page.ws);
@@ -112,11 +98,8 @@ export const bindingMethods = {
         if (!match) throw new Error('远程项目窗口未打开，请在电脑端打开后重新选择');
         await this.attach({ id: match.id || app, windowId: match.pageId || match.id, projectSwitch: true });
       }
-      if (app === 'codex') {
-        await this.ensureCodexReady({ id: this.windowId, ws: this.editorCdp.wsUrl }, false);
-        if (req.threadId && !await this.selectCodexThread(req.threadId)) throw new Error('没有找到所选会话');
-        await this.adoptCodexThread(req.threadId || await this.cdp.evaluate(helpersCall('codexThread()')) || '');
-      } else if (req.threadId) await this.withFocus(() => this.adapter.openAgent.call(this, req.threadId));
+      if (navigation?.openRemoteProjectThread) await navigation.openRemoteProjectThread.call(this, req.threadId);
+      else if (req.threadId) await this.withFocus(() => this.adapter.openAgent.call(this, req.threadId));
       this.bindingReady = true;
       await this.currentRoots();
       this.publishThread();
@@ -125,47 +108,21 @@ export const bindingMethods = {
     let appId = String(req.id || '');
     let windowId = String(req.windowId || '');
     const threadId = String(req.threadId || '');
-    if (appId.startsWith('codex:')) {
-      windowId = windowId || appId.slice('codex:'.length);
-      appId = 'codex';
+    if (windowPolicy?.sharedEntry && appId.startsWith(app + ':')) {
+      windowId ||= appId.slice(app.length + 1);
+      appId = app;
     }
-    let codexPages;
-    if (appId === 'codex') {
-      try {
-        codexPages = await AGENT_REGISTRY.codex.discover(true);
-        if (windowId && !codexPages.some(p => p.pageId === windowId) && threadId) {
-          const recovered = await AGENT_REGISTRY.codex.methods.codexPageForThread.call(this, codexPages, threadId);
-          if (recovered) windowId = recovered.pageId;
-        }
-      } catch (error) {
-        throw new Error(`读取 Codex 调试接口失败，请重试：${error.message}`);
-      }
-    }
+    const resolved = await navigation?.resolveWindow?.call(this, windowId, threadId);
     if (AGENT_REGISTRY[appId]?.kind === 'orchestrator') {
       assertFusionReady();
       return AGENT_REGISTRY[appId].adapter.attach.call(this, req);
     }
     const targetApp = Object.keys(AGENT_REGISTRY).find(app => appId === app || appId.startsWith(app + ':'));
-    const wins = windows || (codexPages ? codexPages.length ? [{id: 'codex', app: 'codex', title: 'Codex', ws: codexPages[0].ws, port: CODEX_CDP_URL, kind: 'local'}] : [] : targetApp ? await AGENT_REGISTRY[targetApp].discover() : await listWindows());
+    const wins = windows || resolved?.windows || (targetApp ? await AGENT_REGISTRY[targetApp].discover() : await listWindows());
     cdpRead.getStore()?.throwIfAborted();
     origin.assertCurrent(this);
-    if (!appId && (['codex', 'opencode'].includes(wins[0]?.app) || isHeadlessAgent(wins[0]?.app))) return this.attach({ ...req, id: wins[0].app }, wins);
-    if (appId === 'codex') {
-      const pages = orderedProjectWindows('codex', codexPages);
-      if (!pages.length) {
-        throw new Error('这个 Codex 窗口已经关闭，请重新选择');
-      }
-      if (windowId && !pages.some(p => p.pageId === windowId)) throw new Error('这个 Codex 窗口已经关闭，请重新选择');
-      const picked = windowId && pages.some(p => p.pageId === windowId)
-        ? pages.find(p => p.pageId === windowId)
-        : (pages.find(p => !/^Welcome\b/.test(p.rawTitle || '') && p.chatWs) || pages.find(p => p.chatWs) || pages[0]);
-      if (!picked) throw new Error('没有找到 Codex 窗口。请用 ./scripts/start-codex.sh 启动，并打开 Codex 侧边栏');
-      const entry = wins.find(w => w.id === 'codex');
-      if (!entry) throw new Error('没有找到 Codex 窗口。请用 ./scripts/start-codex.sh 启动，并打开 Codex 侧边栏');
-      await this.openBound({ ...entry, title: picked.rawTitle }, picked.ws, picked.chatWs, { windowId: picked.pageId, threadId, nativeOwner: req.nativeOwner, deferred: req.projectSwitch === true, initial: req.initial === true });
-      if (this.cdp === this.editorCdp && !req.projectSwitch) this.emit({ t: 'status', ok: false, msg: 'Codex 侧边栏还没打开' });
-      return;
-    }
+    if (!appId && (agentDefinitions[wins[0]?.app]?.ui?.window?.sharedEntry || isWindowlessUi(wins[0]?.app))) return this.attach({ ...req, id: wins[0].app }, wins);
+    if (resolved) return navigation.openResolvedWindow.call(this, req, resolved, wins, threadId);
     const win = wins.find(w => w.id === appId) || wins.find(w => appId && w.id.endsWith(':' + appId))
       || (appId && !appId.includes(':') ? orderedProjectWindows(appId, wins.filter(w => w.app === appId))[0] : null);
     if (appId && !win) {
@@ -181,6 +138,9 @@ export const bindingMethods = {
     const origin = ConversationRef.capture(this);
     const editorCdp = new NativeCdp(editorWs, win.app);
     const cdp = chatWs ? new NativeCdp(chatWs, win.app) : editorCdp;
+    const definition = agentDefinitions[win.app], policy = definition?.ui?.window;
+    const navigation = AGENT_REGISTRY[win.app]?.navigation;
+    const expression = policy?.threadExpression || 'activeThread()';
     this.prioritizeNavigationRead(cdp, editorCdp);
     // A phone-launched app keeps its native home/new-chat view, not a remembered thread.
     // Keep the marker until startup and the first chat read complete successfully.
@@ -189,14 +149,14 @@ export const bindingMethods = {
     try {
       await editorCdp.connect();
       if (cdp !== editorCdp) await cdp.connect();
-      const checkMissing = win.app === 'devin' && !selection.deferred && !selection.threadId;
+      const checkMissing = policy?.verifyInitialSession && !selection.deferred && !selection.threadId;
       const [state, chatThread] = await Promise.all([editorCdp.evaluate(`(async () => {
         const h = ${PAGE_SRC};
         const trust = h.workspaceTrustState(), viewport = { w: innerWidth, h: innerHeight };
-        const thread = ${cdp !== editorCdp ? "''" : win.app === 'codex' ? "h.codexThread()" : "h.activeThread()"} || '';
-        const home = ${checkMissing} && !!thread && await h.nativeSessionInfo('devin', thread, 'missing');
+        const thread = ${cdp !== editorCdp ? "''" : 'h.' + expression} || '';
+        const home = ${checkMissing} && !!thread && await h.nativeSessionInfo(${JSON.stringify(win.app)}, thread, 'missing');
         return { trust, viewport, thread: home ? '' : thread, home };
-      })()`), cdp !== editorCdp && cdp.evaluate(helpersCall('codexThread()'))]);
+      })()`), cdp !== editorCdp && cdp.evaluate(helpersCall(expression))]);
       ({ trust, viewport, thread, home } = state);
       if (cdp !== editorCdp) thread = chatThread || '';
       cdpRead.getStore()?.throwIfAborted();
@@ -211,14 +171,11 @@ export const bindingMethods = {
     if (selection.deferred && selection.threadId) thread = selection.threadId;
     this.replaceBinding({
       editorCdp, cdp, bindingReady: false, selectionHome: home, windowId: selection.windowId,
-      ...(win.app === 'codex' ? { codexPageId: selection.windowId } : {}),
+      ...navigation?.windowBinding?.(selection),
       codexOwnerRoot: localFilePath(selection.nativeOwner?.cwd || ''), threadId: thread, selectedThread: thread,
       targetId: win.id, winTitle: win.title, app: win.app || 'cursor',
     });
-    if (win.app === 'codex') {
-      this.codexAccountWindowId = selection.windowId;
-      this.codexAccount = null;
-    }
+    navigation?.resetWindowAccount?.call(this, selection);
     this.launchDefault = launchDefault;
     if (viewport) this.viewport = viewport;
     const source = nativeWindow(cdp);
@@ -243,7 +200,7 @@ export const bindingMethods = {
       binding.assertCurrent(this);
       cdpRead.getStore()?.throwIfAborted();
       this.emit({
-        t: 'attached', id: win.id, title: this.app === 'codex' ? 'Codex' : win.title, app: win.app,
+        t: 'attached', id: win.id, title: policy?.sharedEntry ? definition.name : win.title, app: win.app,
         appName: this.appMessage('{app}'), project: this.projectName(), windowId: this.windowId || '', threadId: this.threadId || '', sel: this.selectionKey(), plans: appPlans, initial: selection.initial === true, ready: this.bindingReady === true,
       });
     };
@@ -253,28 +210,26 @@ export const bindingMethods = {
       if (!selection.deferred) this.setMode(this.mode).catch(e => this.emit({ t: 'status', ok: false, msg: e.message }));
       return;
     }
-    if (win.app === 'devin' && !selection.deferred && !this.selectionHome
-        && await this.withFocus(() => this.ensureDevinIde(selection.threadId?.replace(/^tab:/, '') || this.threadId))) {
-      if (launchDefault) takeLaunched('devin');
+    if (navigation?.activateSession && !selection.deferred && !this.selectionHome
+        && await this.withFocus(() => navigation.activateSession.call(this, selection))) {
+      if (launchDefault) takeLaunched(win.app);
       return;
     }
     const restore = !selection.deferred && selection.threadId && selection.threadId !== this.threadId && !launchDefault;
-    const recoverInitial = win.app === 'codex' && selection.initial === true && !startupThread;
-    const startup = !selection.deferred && !this.selectionHome && (launchDefault || recoverInitial || win.app === 'devin' && !this.threadId);
+    const recoverInitial = policy?.recoverInitial && selection.initial === true && !startupThread;
+    const startup = !selection.deferred && !this.selectionHome && (launchDefault || recoverInitial || policy?.recoverEmpty && !this.threadId);
     if (restore) SessionBinding.commit(this, { threadId: selection.threadId, selectedThread: selection.threadId });
     if (startup || (restore && selection.initial)) await attached();
     if (restore) {
-      const id = win.app === 'codex' ? `thread:${this.codexPageId}:${selection.threadId}` : selection.threadId;
+      const id = navigation?.threadRef?.call(this, selection.threadId) ?? selection.threadId;
       await this.withFocus(async () => {
-        if (selection.nativeOwner) {
-          if (!await this.selectCodexThread(selection.threadId)) throw new Error('没有找到所选会话');
-          await this.adoptCodexThread(selection.threadId);
-        } else if (selection.fusionMain) await this.adapter.openAgent.call(this, id, '', { reuseWindow: true });
+        if (selection.nativeOwner) await navigation.restoreNativeOwner.call(this, selection.threadId);
+        else if (selection.fusionMain) await this.adapter.openAgent.call(this, id, '', { reuseWindow: true });
         else await this.openAgent(id);
       });
       if (this.cdp !== cdp) return;
       if (this.bindingReady && this.chatUpdatesStop && this.lastChat) {
-        if (win.app !== 'codex') this.prefetchMenus().catch(() => {});
+        if (!policy?.deferMenuPrefetch) this.prefetchMenus().catch(() => {});
         return;
       }
     } else if (startup) {
@@ -301,7 +256,7 @@ export const bindingMethods = {
         }
         if (this.mode === 'chat' && !this.lastChat) throw new Error('当前会话尚未就绪，请重试');
         if (launchDefault) takeLaunched(win.app);
-        if (win.app !== 'codex') this.prefetchMenus().catch(() => {});
+        if (!policy?.deferMenuPrefetch) this.prefetchMenus().catch(() => {});
       }
       catch (error) {
         if (this.startupPending === pending || !this.startupPending) {
@@ -310,7 +265,7 @@ export const bindingMethods = {
         throw error;
       }
       return;
-    } else if (!selection.deferred && win.app === 'cursor' && this.threadId && !await this.cdp.evaluate(helpersCall('hasComposer()'))) {
+    } else if (!selection.deferred && definition?.ui?.chat?.reopenComposer && this.threadId && !await this.cdp.evaluate(helpersCall('hasComposer()'))) {
       await this.withFocus(() => this.adapter.openAgent.call(this, this.threadId));
     }
     this.bindingReady = !selection.deferred && !this.startupPending;
@@ -318,10 +273,10 @@ export const bindingMethods = {
     if (this.startupPending || selection.deferred) return { trust };
     // A restored Cursor thread can still be enriching the first read. That
     // work waits for focus to be released before another first read can finish.
-    if (this.mode === 'chat' && (restore && win.app === 'cursor' || selection.nativeOwner && win.app === 'codex'))
+    if (this.mode === 'chat' && (restore && definition?.ui?.chat?.reopenComposer || selection.nativeOwner && policy?.sharedEntry))
       await this.setMode(this.mode, true);
     else await this.withFocus(() => this.setMode(this.mode, true));
-    if (this.cdp === cdp && win.app !== 'codex') this.prefetchMenus().catch(() => {});
+    if (this.cdp === cdp && !policy?.deferMenuPrefetch) this.prefetchMenus().catch(() => {});
   },
 
   navigationFailed(message, error) {
@@ -364,9 +319,9 @@ export const bindingMethods = {
     this.cancelWindowReads();
     this.navigationFirstScreen = null;
     this.releaseBackendSettings();
-    if (this.codexBackend) cdpRead.run(null, () => codexBackend.releaseIdle(this.threadId))
+    if (this.codexBackend) cdpRead.run(null, () => this.adapter.releaseBackendThread.call(this, this.threadId))
       .catch(error => this.emit({ t: 'status', ok: false, msg: error.message }));
-    if (this.app === 'opencode' || isHeadlessAgent(this.app)) this.adapter.detach.call(this);
+    if (isWindowlessUi(this.app)) this.adapter.detach.call(this);
     this.stopCatalogUpdates();
     this.rememberedSelection = '';
     const read = this.chatRead;
@@ -403,24 +358,6 @@ export const bindingMethods = {
   async refreshViewport() {
     const v = await this.editorCdp.evaluate('({ w: innerWidth, h: innerHeight })');
     if (v) this.viewport = v;
-  },
-
-  async followCodexOwner(msg, origin = ConversationRef.capture(this)) {
-    if (!origin.codexBackend) return msg;
-    const owner = await this.adapter.backendOwner(origin.threadId);
-    origin.assertCurrent(this);
-    cdpRead.getStore()?.throwIfAborted();
-    if (!owner) return msg;
-    if (msg.t === 'stop' && msg.codexTurnId !== undefined) throw new Error('当前会话不再由 Codex 后台控制');
-    const files = pendingUploads(origin.key, this.deviceId);
-    await this.attach({ id: 'codex', windowId: owner.pageId, threadId: origin.threadId, nativeOwner: { cwd: owner.cwd } });
-    const binding = ConversationRef.capture(this);
-    if (binding.app !== 'codex' || binding.threadId !== origin.threadId || binding.windowId !== owner.pageId
-        || !binding.bindingReady) throw new Error('会话已切换，操作未执行');
-    for (const [id, file] of files) {
-      if (uploads.get(id) === file && file.sel === origin.key) updateUpload(file, { sel: binding.key });
-    }
-    return msg.sel === origin.key ? { ...msg, sel: binding.key } : msg;
   },
 
   beginNavigation(message, signal, collect) {

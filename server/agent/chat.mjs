@@ -1,3 +1,4 @@
+import { agentDefinitions, isDesktopDispatchAgent } from '../agents/definitions.mjs';
 import { ConversationRef } from '../session/binding.mjs';
 // 对话：聊天轮询、历史加载、发送与附件
 import fs from 'node:fs';
@@ -228,13 +229,13 @@ export const methods = {
     const draftGeneration = this.draftGeneration, draftRevision = this.draftRevision;
     const readDraft = !this.mentionBusy && !this.draftWriting && !this.queueEditing;
     const source = nativeWindow(cdp);
-    const fusion = this.app === 'codex' && this.fusionRun;
+    const fusion = agentDefinitions[this.app]?.ui.chat?.boundNativeHistory && this.fusionRun;
     const main = fusion && fusion.bindings.find(row => row.id === fusion.main.bindingId && row.app === detailBinding.app
       && row.threadId === detailBinding.threadId && row.windowId === detailBinding.windowId
       && detailBinding.codexOwnerRoot && samePath(row.project.root, detailBinding.codexOwnerRoot, !row.host));
     let freshSnapshot = null, toolDetailsRead;
     const enrichTools = async chat => {
-      if (this.app !== 'codex') return;
+      if (!agentDefinitions[this.app]?.ui.chat?.boundNativeHistory) return;
       for (const item of chat.items) if (item.src === 'codex' && item.lazy) {
         delete item.cmd; delete item.output; delete item.diff; delete item.add; delete item.del;
         item.details = false;
@@ -273,7 +274,7 @@ export const methods = {
         if (fresh) freshSnapshot = { snapshot, revision: source.readRevision };
       }
       const chat = source?.win ? structuredClone(snapshot.chat)
-        : await cdp.evaluate(`(() => { const h = ${PAGE_SRC}, chat = h.extract(false, ${JSON.stringify(known)}, ${this.app === 'codex' && !this.fusionBinding ? 120 : 0}); if (chat) chat.subagent = !!(${JSON.stringify(child)} && h.activeChatTab() === ${JSON.stringify(child)} && chat.readonly); return chat; })()`);
+        : await cdp.evaluate(`(() => { const h = ${PAGE_SRC}, chat = h.extract(false, ${JSON.stringify(known)}, ${agentDefinitions[this.app]?.ui.chat?.boundNativeHistory && !this.fusionBinding ? 120 : 0}); if (chat) chat.subagent = !!(${JSON.stringify(child)} && h.activeChatTab() === ${JSON.stringify(child)} && chat.readonly); return chat; })()`);
       if (chat && source?.win) chat.subagent = !!(child && source.snapshot.activeTab === child && chat.readonly);
       if (chat) delete chat._revision;
       return chat;
@@ -284,21 +285,21 @@ export const methods = {
       if (!chat && this.liveRead(cdp, sel) && await this.checkProjectTrust()) return;
       if (!this.liveRead(cdp, sel) || this.historyLoading) return;
       if (!this.acceptsChat(chat)) return;
-      if (this.app === 'devin') this.syncSession(chat);
+      if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) this.syncSession(chat);
       for (const [, file] of pendingUploads(this.selectionKey(), this.deviceId)) if (file.awaitingReceipt
         && chat?.items.some(item => item.k === 'human' && item.t?.split('\n').some(line => pathKey(line) === uploadPathKey(file)))) updateUpload(file, { pending: false });
       const extracted = chat && JSON.stringify({ ...chat, draft: undefined });
-      if ((this.app !== 'codex' || state.requested && !state.sent) && chat && chat.thread === (this.threadId || '') && (!this.lastChat || extracted !== this.lastExtractedChat || state.requested && !state.sent)) {
+      if ((!agentDefinitions[this.app]?.ui.chat?.boundNativeHistory || state.requested && !state.sent) && chat && chat.thread === (this.threadId || '') && (!this.lastChat || extracted !== this.lastExtractedChat || state.requested && !state.sent)) {
         const initial = { ...chat, items: chat.items.map(it => ({ ...it })) };
         delete initial.draft;
-        if (this.app === 'codex') this.mergeCodexItems(initial);
+        if (agentDefinitions[this.app]?.ui.chat?.boundNativeHistory) this.mergeCodexItems(initial);
         await enrichTools(initial);
         if (!this.liveRead(cdp, sel)) return;
         this.lastExtractedChat = extracted;
         this.fillThinking(initial);
         this.retainThinking(initial);
         this.fillDevinCommands(initial);
-        if (this.app === 'devin') this.mergeDevinHistory(initial);
+        if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) this.mergeDevinHistory(initial);
         if (initial?.model === 'Fusion' && this.fusion) initial.fusion = this.fusion;
         this.lastChat = JSON.stringify(initial);
         publish(initial);
@@ -310,14 +311,14 @@ export const methods = {
       }
       if (chat?.thread && chat.thread === this.threadId) rememberSessionMessage(this.app, chat.thread,
         Math.max(0, ...chat.items.filter(it => it.k === 'human').map(it => Number(it.sentAt) || 0)));
-      if (this.app === 'codex' && chat) {
+      if (agentDefinitions[this.app]?.ui.chat?.boundNativeHistory && chat) {
         if (chat.context) this.codexPageContext = { cdp, thread: chat.thread,
           value: { pct: chat.context.basis === 'remaining' ? 100 - chat.context.pct : chat.context.pct, basis: 'used' } };
         const page = this.codexPageContext;
         chat.context = page?.cdp === cdp && page.thread === chat.thread ? page.value : await awaitCdpRead(codexContext(chat.thread));
         if (!this.liveRead(cdp, sel) || !this.acceptsChat(chat)) return;
       }
-      const emptyCodex = this.app === 'codex' && !this.threadId && !this.selectedThread && !chat?.thread && chat?.items?.length === 0 && (!chat.readonly || chat.empty === true);
+      const emptyCodex = agentDefinitions[this.app]?.ui.chat?.boundNativeHistory && !this.threadId && !this.selectedThread && !chat?.thread && chat?.items?.length === 0 && (!chat.readonly || chat.empty === true);
       const thinkingAction = async (thread, action, restore = false) => {
         const result = await this.chatDetailAction(detailBinding, thread, action, restore);
         if (result != null) source?.invalidate();
@@ -327,7 +328,7 @@ export const methods = {
         ? this.withChatUiDetails(() => this.liveRead(cdp, sel) ? fn() : undefined) : fn();
       const readThinking = async () => {
         const thread = chat?.thread;
-        const liveClosed = this.app !== 'devin' && (chat?.items || []).some(it => it.k === 'thinking' && it.live && !(it.t || '').includes('\n'));
+        const liveClosed = !agentDefinitions[this.app]?.ui.chat?.nativeDetails && (chat?.items || []).some(it => it.k === 'thinking' && it.live && !(it.t || '').includes('\n'));
         if (liveClosed) {
           const idxs = await this.chatDetailAction(detailBinding, thread, "closedThinkingIndexes('live')");
           if (!this.liveRead(cdp, sel)) return;
@@ -339,7 +340,7 @@ export const methods = {
           }
         }
         if (!this.liveRead(cdp, sel)) return;
-        const needFinal = this.app !== 'devin' && (chat?.items || []).some(it => it.k === 'thinking' && !it.live && !(it.t || '').includes('\n') && !this.thinkingTried.has(it.i));
+        const needFinal = !agentDefinitions[this.app]?.ui.chat?.nativeDetails && (chat?.items || []).some(it => it.k === 'thinking' && !it.live && !(it.t || '').includes('\n') && !this.thinkingTried.has(it.i));
         if (needFinal) {
           const idxs = await this.chatDetailAction(detailBinding, thread, "closedThinkingIndexes('done')");
           if (!this.liveRead(cdp, sel)) return;
@@ -355,23 +356,23 @@ export const methods = {
         }
       };
       // Only the native expand/read/fold transaction competes with Cursor's model menu.
-      if (this.app !== 'codex') await details(async () => {
-      if (this.app === 'cursor' && chat?.items?.some(it => it.k === 'thinking' && !this.thinkingBody(it) && (it.live || !this.thinkingTried.has(it.i))))
+      if (!agentDefinitions[this.app]?.ui.chat?.boundNativeHistory) await details(async () => {
+      if (agentDefinitions[this.app]?.ui.chat?.prefetchThinking && chat?.items?.some(it => it.k === 'thinking' && !this.thinkingBody(it) && (it.live || !this.thinkingTried.has(it.i))))
         await this.withCursorUiRead(readThinking);
       else await readThinking();
       });
       if (!this.liveRead(cdp, sel) || this.historyLoading || !chat) return;
       if (!this.acceptsChat(chat)) return;
       const prevThread = this.threadId || '';
-      if (this.app === 'codex' && !chat.thread && !emptyCodex) { this.pendingThread = ''; return; }
+      if (agentDefinitions[this.app]?.ui.chat?.boundNativeHistory && !chat.thread && !emptyCodex) { this.pendingThread = ''; return; }
       if (chat.thread !== prevThread) {
-        if (this.app === 'codex' && !prevThread && this.codexFirstSend?.binding.isCurrent(this)) return;
-        if (this.app === 'codex' && this.pendingThread !== chat.thread) {
+        if (agentDefinitions[this.app]?.ui.chat?.boundNativeHistory && !prevThread && this.codexFirstSend?.binding.isCurrent(this)) return;
+        if (agentDefinitions[this.app]?.ui.chat?.boundNativeHistory && this.pendingThread !== chat.thread) {
           this.pendingThread = chat.thread;
           this.lastChatAt = 0;
           return;
         }
-        if (this.app === 'devin') { this.sel++; this.lastChat = ''; this.lastAttachments = null; }
+        if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) { this.sel++; this.lastChat = ''; this.lastAttachments = null; }
         else this.clearViewState();
         this.threadId = chat.thread || '';
         await this.currentRoots();
@@ -382,18 +383,18 @@ export const methods = {
       this.pendingThread = '';
       this.lastBusy = !!chat.busy;
       if (!this.liveRead(cdp, sel)) return;
-      if (this.app === 'codex') this.mergeCodexItems(chat);
+      if (agentDefinitions[this.app]?.ui.chat?.boundNativeHistory) this.mergeCodexItems(chat);
       await enrichTools(chat);
       if (!this.liveRead(cdp, sel)) return;
       const draft = chat.draft;
       delete chat.draft;
-      if (immediate && this.app !== 'codex') {
+      if (immediate && !agentDefinitions[this.app]?.ui.chat?.boundNativeHistory) {
         if (chat?.model === 'Fusion' && this.fusion) chat.fusion = this.fusion;
         this.fillThinking(chat);
         this.retainThinking(chat);
         this.fillDevinCommands(chat);
-        if (this.app === 'devin') this.mergeDevinHistory(chat);
-        if (this.app === 'devin') this.devinGeneration(chat);
+        if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) this.mergeDevinHistory(chat);
+        if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) this.devinGeneration(chat);
         const json = JSON.stringify(chat);
         if ((json !== this.lastChat || state.requested && !state.sent) && this.liveRead(cdp, sel)) {
           this.lastChat = json;
@@ -447,14 +448,14 @@ export const methods = {
           if (!wasOpen) await this.chatDetailAction(detailBinding, thread, `setCommandOpen(${JSON.stringify(item.i)}, false)`, true);
         }
       }
-      if (this.app === 'devin') await this.captureThoughts(chat);
+      if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) await this.captureThoughts(chat);
       });
       if (!this.liveRead(cdp, sel) || !this.acceptsChat(chat)) return;
       this.fillThinking(chat);
       this.rememberThinking(chat);
       this.retainThinking(chat);
-      if (this.app === 'devin') this.mergeDevinHistory(chat);
-      const finished = this.app === 'devin' || (this.app === 'codex' && chat.busy) ? [] : (chat?.items || []).filter(it => it.k === 'thinking' && !it.live);
+      if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) this.mergeDevinHistory(chat);
+      const finished = agentDefinitions[this.app]?.ui.chat?.nativeDetails || (agentDefinitions[this.app]?.ui.chat?.boundNativeHistory && chat.busy) ? [] : (chat?.items || []).filter(it => it.k === 'thinking' && !it.live);
       finished.forEach((it, i) => {
         const has = this.thinkingBody(it).length > 0;
         const newest = i === finished.length - 1;
@@ -470,7 +471,7 @@ export const methods = {
         if (this.fusion) chat.fusion = this.fusion;
         else this.queueFusionRead?.();
       } else this.fusion = null;
-      if (this.app === 'devin') this.devinGeneration(chat);
+      if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) this.devinGeneration(chat);
       const json = JSON.stringify(chat);
       if (!this.liveRead(cdp, sel) || this.historyLoading || !this.acceptsChat(chat)) return;
       if (json !== this.lastChat || state.requested && !state.sent) {
@@ -514,7 +515,7 @@ export const methods = {
   // Devin shows a command's text only while its card is expanded. Once read (by briefly expanding the
   // card) it is kept here, so every emitted item carries it and later polls never toggle the card again.
   fillDevinCommands(chat) {
-    if (this.app !== 'devin') return;
+    if (!agentDefinitions[this.app]?.ui.chat?.nativeDetails) return;
     this.syncSession(chat);   // acp ids repeat across sessions: switch to this session's cache first
     if (!this.devinCmds?.size) return;
     for (const it of chat?.items || []) if (it.src === 'devin' && it.kind === 'command' && !it.cmd && this.devinCmds.has(it.i)) it.cmd = this.devinCmds.get(it.i);
@@ -522,7 +523,7 @@ export const methods = {
   async editQueued(id, text) {
     if (!text.trim()) throw new Error('内容不能为空；不想要这条就点「删除」');
     await this.assertSelectedThread();
-    if (this.app === 'codex') return runAdapterMethod(this, 'editQueued', id, text);
+    if (agentDefinitions[this.app]?.ui.chat?.editUpdatesQueue) return runAdapterMethod(this, 'editQueued', id, text);
     const editing = { cdp: this.cdp, sel: this.selectionKey(), draft: await this.cdp.evaluate(helpersCall('composerDraft()')) };
     this.queueEditing = editing;
     this.draftGeneration++;
@@ -568,7 +569,7 @@ export const methods = {
     return runNativeAction(this, 'stop', message);
   },
   async stopAgent() {
-    if (['cursor', 'devin'].includes(this.app) && this.threadId)
+    if (isDesktopDispatchAgent(this.app) && this.threadId)
       return this.cdp.evaluate(helpersCall(`nativeSessionAction(${JSON.stringify(this.app)}, ${JSON.stringify(this.threadId)}, 'stop')`));
     await this.assertSelectedThread();
     const pos = await this.cdp.evaluate(helpersCall('stopTarget()'));
@@ -586,64 +587,16 @@ export const methods = {
     this.emit({ t: 'status', ok: true, msg: '已停止 Agent' });
   },
   async scrollChat(dy, automatic = false, history = false, beforeOrder = null, known = [], details = false) {
-    if (history && (this.app === 'cursor' || this.app === 'devin')) {
+    if (history && isDesktopDispatchAgent(this.app)) {
       const cdp = this.cdp, sel = this.sel, thread = this.threadId;
       const page = await cdp.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(this.app)}, ${JSON.stringify(thread)}, 'history', ${JSON.stringify(beforeOrder)})`));
       if (!this.liveRead(cdp, sel) || page.thread !== thread) return;
       return page;
     }
-    if (this.app === 'codex' && history) {
-      const cdp = this.cdp, sel = this.sel, thread = this.threadId;
-      const page = await cdp.evaluate(helpersCall(`codexHistoryPage(${JSON.stringify(beforeOrder)}, ${JSON.stringify(known)}, ${details === true})`));
-      if (!this.liveRead(cdp, sel) || page.thread !== thread) return;
-      const snapshot = { ...page, historyBefore: page.before, _historyEarlier: page.earlier, busy: this.lastBusy };
-      this.mergeCodexItems(snapshot);
-      page.items = snapshot.items;
-      return page;
-    }
-    if (this.app === 'codex') {
-      if (this.historyLoading) return { pending: true };
-      const cdp = this.cdp, sel = this.sel, thread = this.threadId;
-      this.historyLoading = true;
-      let before;
-      try {
-        before = await cdp.evaluate(helpersCall('scrollCodexHistory(false)'));
-        if (!this.codexHistoryTop) this.codexHistoryTop = new Map();
-        const top = this.codexHistoryTop.get(thread);
-        if (before && top != null) {
-          const rows = await cdp.evaluate(helpersCall('historyRows()'));
-          await cdp.evaluate(helpersCall(`scrollCodexHistory(${top})`));
-          await cdp.evaluate(helpersCall(`waitHistoryRows(${JSON.stringify(rows)}, 150)`));
-        }
-        if (!this.liveRead(cdp, sel)) return;
-        const point = before && await cdp.evaluate(helpersCall('scrollCodexHistory()'));
-        if (point) {
-          const rows = await cdp.evaluate(helpersCall('historyRows()'));
-          await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: point.x, y: point.y, deltaX: 0, deltaY: dy });
-          await cdp.evaluate(helpersCall(`waitHistoryRows(${JSON.stringify(rows)})`));
-          const chat = await cdp.evaluate(helpersCall('extract(true)'));
-          if (!this.liveRead(cdp, sel) || chat?.thread !== thread) return;
-          const live = new Map((this.itemCache?.get(thread) || []).map(it => [it.i, it]));
-          chat.items = chat.items.map(it => live.get(it.i) || it);
-          this.mergeCodexItems({ ...chat, busy: true, capacityPresent: undefined });
-          chat.items = this.itemCache.get(thread);
-          const after = await cdp.evaluate(helpersCall('scrollCodexHistory(false)'));
-          if (after) this.codexHistoryTop.set(thread, after.scrollTop);
-          await cdp.evaluate(helpersCall(`scrollCodexHistory(${before.scrollTop})`));
-          before = null;
-          if (!this.liveRead(cdp, sel)) return;
-          this.lastChat = JSON.stringify(chat);
-          this.emit({ t: 'chat', sel: this.selectionKey(), chat });
-          return { earlier: chat.earlier };
-        }
-      } finally {
-        try {
-          if (before && this.liveRead(cdp, sel) && await cdp.evaluate(helpersCall('codexThread()')) === thread) await cdp.evaluate(helpersCall(`scrollCodexHistory(${before.scrollTop})`));
-        } finally {
-          this.historyLoading = false;
-          this.lastChatAt = 0;
-        }
-      }
+    if (history && this.adapter?.historyPage) return this.adapter?.historyPage.call(this, beforeOrder, known, details);
+    if (this.adapter?.scrollHistory) {
+      const result = await this.adapter?.scrollHistory.call(this, dy);
+      if (result !== false) return result;
     }
     const rect = await this.cdp.evaluate(helpersCall('panelRect()'));
     if (!rect) return history ? { error: '没有找到桌面聊天面板' } : undefined;
@@ -772,7 +725,7 @@ export const methods = {
     }
     this.syncAttachments().catch(() => {});
     if (now && !queued && !receiptToken?.pending)
-      this.emit({ t: 'status', ok: true, msg: receiptApp === 'devin' ? 'Devin 已接收这条消息' : '已打断当前任务并发送' });
+      this.emit({ t: 'status', ok: true, msg: agentDefinitions[receiptApp]?.ui.chat?.queueDeliveryReceipt ? 'Devin 已接收这条消息' : '已打断当前任务并发送' });
     return queued;
   },
   async answerQuestion(qi, oi, part, text, message) {
@@ -829,14 +782,9 @@ export const methods = {
   },
   async setDraft(text) {
     if (this.app === 'fusion' || text.length > 20000) return false;
-    const binding = ConversationRef.capture(this), { cdp, threadId } = binding;
+    const binding = ConversationRef.capture(this), { cdp } = binding;
     if (!cdp) return false;
-    if (binding.app === 'codex') {
-      const value = await nativeWindow(cdp).composerCall(`nativeSessionInfo('codex', ${JSON.stringify(threadId)}, 'draft', ${JSON.stringify({ text, format: 'plain' })})`, { app: 'codex', threadId });
-      if (!binding.isCurrent(this)) return false;
-      if (value === text) this.lastDraft = value;
-      return value === text;
-    }
+    if (this.adapter?.writeDraft) return this.adapter?.writeDraft.call(this, text, binding);
     const native = await cdp.evaluate(`(() => { const h = ${PAGE_SRC}; return (!${JSON.stringify(this.selectedThread || '')} || h.activeThread() === ${JSON.stringify(this.selectedThread || '')}) && (h.composerDraft() === ${JSON.stringify(text)} || h.setComposerDraft(${JSON.stringify(text)})) ? { draft: h.composerDraft() } : null; })()`);
     if (!binding.isCurrent(this)) return false;
     if (native?.draft === text.replace(/\n+$/g, '')) { this.lastDraft = native.draft; return true; }
