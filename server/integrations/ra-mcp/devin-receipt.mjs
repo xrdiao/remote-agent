@@ -2,11 +2,13 @@
 // does not track an ordinary MCP task. Only the latest, exactly echoed prompt
 // can be reconciled against its own completed native request.
 const str = v => v == null ? '' : String(v);
-// The native Devin transcript inserts two additional LF characters for each
-// LF in a submitted prompt. Accept only these two byte-exact representations.
+// ACP can preserve the prompt verbatim, expand its line breaks, or escape
+// Markdown backticks. Transform the submitted text so literal backslashes in
+// native history do not become interchangeable with arbitrary input.
 export function matchesDevinNativePrompt(nativeText, submitted) {
-  return typeof nativeText === 'string' && typeof submitted === 'string'
-    && (nativeText === submitted || submitted.includes('\n') && nativeText === submitted.replace(/\n/g, '\n\n\n'));
+  if (typeof nativeText !== 'string' || typeof submitted !== 'string') return false;
+  const multiline = submitted.replace(/\n/g, '\n\n\n');
+  return [submitted, multiline].some(text => nativeText === text || nativeText === text.replace(/`/g, '\\`'));
 }
 export function correlateDevinCurrentReply({ items, state, receipt, expectedPrompt }) {
   if (!Array.isArray(items) || !state || typeof receipt !== 'string' || !/^acp\d+$/.test(receipt)

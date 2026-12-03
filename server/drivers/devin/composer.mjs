@@ -1,4 +1,6 @@
 import { helpersCall } from '../../page/build.mjs';
+import { normalizeReceiptText } from '../../../lib/shared-rules.mjs';
+import { matchesDevinNativePrompt } from '../../integrations/ra-mcp/devin-receipt.mjs';
 
 export const devinComposer = {
   async typeDraft(text, mentions) {
@@ -17,6 +19,10 @@ export const devinComposer = {
       ), { timeout }),
       allowRepeatedQueueText: !this.devinTaskSend,
       requireUniqueEvidence: !!this.devinTaskSend,
+      matchesText: (native, expected) => matchesDevinNativePrompt(normalizeReceiptText(native), normalizeReceiptText(expected)),
+      isNewUser: (item, before, dispatchedAt) => before.confirmedCount === undefined
+        || /^acp\d+$/.test(item.i) && Number(item.i.slice(3)) >= before.confirmedCount
+          && (!item.sentAt || item.sentAt >= dispatchedAt),
       observeDuringSubmit: !!this.devinTaskSend && when === 'idle' && action === 'submitPrompt',
     });
   },

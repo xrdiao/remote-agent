@@ -294,6 +294,13 @@ async function readOperationReceipt(device,id) {
   if(!row||row.device!==device.id)throw Error('operation_not_found');
   archiveReceipt(row);
   const taskReceipt = recoverTaskReceipt(device, row);
+  if (row.state === 'UNKNOWN' && taskReceipt !== row && taskReceipt.state === 'UNKNOWN'
+      && ['submit_task', 'start_task'].includes(row.name) && taskReceipt.result
+      && taskService.canReconcileSubmissionManually(taskReceipt.result)) {
+    try { await runTool(device, 'ra:read', 'get_task', { task_id: row.task_id }); }
+    catch { return taskReceipt; }
+    return recoverTaskReceipt(device, row);
+  }
   const recoveringFencedSend = row.name === 'send_message' && row.state === 'STARTED'
     && taskAddressCapability(row.result?.app, row.result?.window_id, 'directSubmissionFence');
   if (taskReceipt !== row && !recoveringFencedSend) return taskReceipt;
@@ -499,6 +506,7 @@ async function exec(device,name,args,options) {
   if(name==='get_task')
     return taskService.refreshTask(device,args.task_id,row=>readTaskNativeProgress(device,row,{
       reconcileSubmission:taskService.canReconcileNativeSubmission(row),
+      manualSubmission:taskService.canReconcileSubmissionManually(row),
     }));
   if(name==='list_tasks')return taskService.listTasks(device,args);
   if(name==='list_dispatch_capacity')return listDispatchCapacity(device,args.app);

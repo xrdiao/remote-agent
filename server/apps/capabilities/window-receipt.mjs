@@ -15,6 +15,8 @@ function readWindowTranscript(cdp, target, timeout) {
 // Each adapter supplies the evidence source and matching rules it supports.
 export async function submitPromptKey(key, queued, submit, target, {
   readEvidence = readWindowTranscript, allowRepeatedQueueText = false, requireUniqueEvidence = false, observeDuringSubmit = false,
+  matchesText = (native, expected) => normalizeReceiptText(native) === normalizeReceiptText(expected),
+  isNewUser = () => true,
 } = {}) {
   const binding = ConversationRef.capture(this), cdp = binding.cdp, receipt = this.sendNativeReceipt;
   const stillSelected = () => binding.isCurrent(this);
@@ -40,6 +42,7 @@ export async function submitPromptKey(key, queued, submit, target, {
       else submitError = error;
     }
   };
+  const dispatchedAt = Date.now();
   const dispatching = dispatch();
   // Some native composer promises settle at the end of the turn, including
   // any intervening permission or question. Read the native echo meanwhile.
@@ -56,12 +59,19 @@ export async function submitPromptKey(key, queued, submit, target, {
   while (Date.now() < deadline) {
     if (!stillSelected()) break;
     let after;
-    try { after = await read(Math.max(1, deadline - Date.now())); } catch { break; }
+    try { after = await read(Math.max(1, deadline - Date.now())); }
+    catch {
+      if (submitError) throw submitError;
+      if (!observeDuringSubmit) break;
+      await new Promise(resolve => setTimeout(resolve, 125));
+      continue;
+    }
     if (!stillSelected() || before.thread && after.thread && after.thread !== before.thread) break;
     if (queuedResult()) return true;
     const newUser = it => !human.has(`${it.i}:${it.sentAt || ''}`)
       && (it.images?.length || 0) >= imageCount
-      && (!expected || norm(withoutAttachmentLabels(it.t)) === expected);
+      && isNewUser(it, before, dispatchedAt)
+      && (!expected || matchesText(withoutAttachmentLabels(it.t), text));
     const item = after.human.find(newUser);
     if (item && !requireUniqueEvidence) { receipt.messageId = item.i; return false; }
     const newQueue = it => norm(it.t) === queueText

@@ -172,19 +172,90 @@ async function readDevinTaskProgress(cdp, row, args, receipt) {
   }
 }
 
-export async function readDevinProgress(source, row, args) {
-  const receipt = str(args.after_message_id), { cdp } = source;
-  const project = args.project_path || row.workspace;
-  const context = await readNativeContext(cdp, 'devin', row.threadId);
-  assertNativeProject(context, project, row.threadId);
-  if (!receipt || context.app !== row.app || context.roots?.length !== 1 || !samePath(context.roots[0].root, project)
-      || context.provider !== 'devin-cli') fail('native_task_scope_unverifiable');
-  const observed = await readDevinTaskProgress(source.cdp, row, args, receipt);
-  const current = await readNativeContext(source.cdp, row.app, row.threadId);
-  assertNativeProject(current, project, row.threadId);
-  if (current.app !== context.app || current.provider !== context.provider || current.roots?.length !== 1
-      || !samePath(current.roots[0].root, project)) fail('native_task_scope_unverifiable');
+// Older ledgers have a send fence but no native message ID. Only an
+// explicit read can recover these, using the original dispatch interval.
+export function devinRecoveryWindow(task) {
+  const boundary = task?.dispatch_boundary;
+  if (task?.state !== 'UNKNOWN' || task.mode !== 'existing_session' || task.native_creation || task.submitted
+      || task.native_message_id || task.native_queued || task.cancel_operation_id
+      || !task.task_id || task.native_request_id !== task.task_id || !task.thread_id || !task.window_id
+      || boundary?.phase !== 'submitting' || boundary.method !== 'send' || boundary.message_id
+      || boundary.request_id !== task.task_id || boundary.thread_id !== task.thread_id
+      || !Number.isSafeInteger(boundary.at) || !Number.isSafeInteger(task.updated) || task.updated < boundary.at) return null;
+  return { dispatchedAt: boundary.at, deadline: Math.min(task.updated, boundary.at + 30000) };
+}
+
+function readDevinHistoricalReply(thread, { prompt, dispatchedAt, deadline }) {
+  const data = devinSessionData(thread), session = devinSessionRecord(thread), legacy = devinLegacy();
+  const messages = devinConfirmedTranscript(thread, data, session);
+  if (session?.providerId !== 'devin-cli' || !messages
+      || legacy && !devinLegacyBinding(legacy, thread, session.providerId)) return null;
+
+  const candidates = [];
+  for (const [index, row] of messages.entries()) {
+    if (row.kind !== 'user_message') continue;
+    const human = devinMessageItems([row], 'acp', index)[0];
+    if (human?.sentAt >= dispatchedAt && human.sentAt <= deadline && devinNativePromptMatches(human.t, prompt))
+      candidates.push({ index, row, human });
+  }
+  if (candidates.length !== 1) return null;
+
+  const [{ index, row, human }] = candidates;
+  const turnIds = new Set(row.content.map(block => block._meta?.['cognition.ai/clientMessageId']).filter(Boolean));
+  if (!turnIds.size) for (const block of row.content) if (block.messageId != null) turnIds.add(block.messageId);
+  const [turnId] = turnIds;
+  if (turnIds.size !== 1 || !(typeof turnId === 'string' && turnId || Number.isSafeInteger(turnId))) return null;
+  const sameTurn = Object.values(devinAgentRequests(thread)).filter(request => request.method === 'session/prompt'
+    && (request.turnId === turnId || request.id === turnId || request.params?._meta?.['cognition.ai/clientMessageId'] === turnId));
+  if (sameTurn.some(request => ['started', 'failed'].includes(request.status) || request.result?.stopReason === 'cancelled')) return null;
+  if (data.turnStats?.[turnId]?.cause !== 'complete' && !sameTurn.some(request => request.status === 'completed')) return null;
+
+  const next = messages.findIndex((message, n) => n > index && message.kind === 'user_message');
+  if (next < 0 && (session.status !== 'idle' || data.promptInFlight || data.pendingPrompts > 0
+      || data.optimisticMessages?.length || data.lastPromptStopReason === 'cancelled'
+      || Object.keys(devinClientRequests(thread)).length)) return null;
+  const replies = messages.slice(index + 1, next < 0 ? undefined : next).flatMap((message, offset) => {
+    if (message.kind !== 'agent_message' || message.content?.some(block => block._meta?.['cognition.ai/isOptimistic'])) return [];
+    const text = devinMessageText(message.content);
+    return text.trim() ? [{ id: 'acp' + (index + 1 + offset), text: text.slice(0, 16000) }] : [];
+  });
+  if (replies.length !== 1) return null;
+  return { thread, providerId: session.providerId, messageId: human.i, messageAt: human.sentAt, userText: human.t,
+    turnId, replyId: replies[0].id, reply: replies[0].text };
+}
+
+async function checkedDevinTaskRead(source, row, project, read) {
+  const { cdp } = source;
+  const check = async () => {
+    const context = await readNativeContext(cdp, row.app, row.threadId);
+    assertNativeProject(context, project, row.threadId);
+    if (context.app !== row.app || context.provider !== 'devin-cli'
+        || context.roots?.length !== 1 || !samePath(context.roots[0].root, project)) fail('native_task_scope_unverifiable');
+  };
+  await check();
+  const observed = await read(cdp);
+  await check();
   return observed;
+}
+
+export async function recoverDevinSubmission(source, row, task) {
+  const window = devinRecoveryWindow(task);
+  if (!window) return null;
+  const native = await checkedDevinTaskRead(source, row, row.workspace, cdp => readDesktopPage(cdp, row,
+    `(${readDevinHistoricalReply.toString()})(${JSON.stringify(row.threadId)}, ${JSON.stringify({ ...window, prompt: task.prompt })})`));
+  if (native?.thread !== row.threadId || native.providerId !== 'devin-cli'
+      || !isDevinAcpReceipt(native.messageId) || !isDevinAcpReceipt(native.replyId)
+      || Number(native.replyId.slice(3)) <= Number(native.messageId.slice(3))
+      || !Number.isSafeInteger(native.messageAt) || native.messageAt < window.dispatchedAt || native.messageAt > window.deadline
+      || !matchesDevinNativePrompt(native.userText, task.prompt) || !str(native.reply).trim()
+      || !(typeof native.turnId === 'string' && native.turnId || Number.isSafeInteger(native.turnId))) return null;
+  return { ...native, dispatchedAt: window.dispatchedAt };
+}
+
+export async function readDevinProgress(source, row, args) {
+  const receipt = str(args.after_message_id);
+  if (!receipt) fail('native_task_scope_unverifiable');
+  return checkedDevinTaskRead(source, row, args.project_path || row.workspace, cdp => readDevinTaskProgress(cdp, row, args, receipt));
 }
 
 export async function readDevinQueuedSubmission({ cdp }, row, queueId, prompt) {

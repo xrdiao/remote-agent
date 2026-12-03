@@ -85,6 +85,12 @@ function progressResult(result, binding, task) {
     } : {}),
   } : undefined;
   const ids = result.proof?.exactIds;
+  const recovered = result.recoveredSubmission;
+  const manualSubmission = exact && task && result.state === 'completed' && recovered
+    && ids.nativeRequestId === task.task_id && ids.nativeRequestId === task.native_request_id
+    && ids.dispatchedAt === task.dispatch_boundary?.at && ids.dispatchedAt === recovered.dispatchedAt
+    && Number.isSafeInteger(recovered.messageAt) && ids.messageAt === recovered.messageAt
+    && result.nativeTurnId != null && typeof recovered.userText === 'string' && !!ids.resultId;
   const separateRequestIdentity = ids?.requestMessageId !== undefined;
   const boundRequest = separateRequestIdentity && !!pending?.native && !!ids.requestMessageId
     && ids.requestMessageId === result.nativeMessageId && ids.requestTurnId === result.nativeTurnId
@@ -101,6 +107,7 @@ function progressResult(result, binding, task) {
     && !!approvalToolId && approval.toolUseId === approvalToolId && approval.decision === response.decision;
   return {
     ...(exactDecision ? { adapterApprovalReceipt: approval } : {}),
+    ...(manualSubmission ? { recoveredSubmission: recovered } : {}),
     ...(exact && result.accepted && result.proof.exactIds.nativeRequestId === task?.native_request_id
       ? { adapterSubmissionAccepted: true } : {}),
     ...(result.state === 'failed' && result.submissionFailed && task?.dispatch_boundary?.message_id
@@ -302,7 +309,7 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
       return progressResult(await adapter.readProgress(binding, { args }, context), binding);
     },
     async readTaskNativeProgress(device, task, options = {}, deps) {
-      const operation = options.reconcileSubmission ? 'reconcile'
+      const operation = options.reconcileSubmission || options.manualSubmission ? 'reconcile'
         : task.note === 'native_cancel_requested_unconfirmed' ? 'verifyCancel' : 'readProgress';
       const { adapter, binding, context } = selected(task.app, operation, device, task, undefined, deps);
       return progressResult(await adapter[operation](binding, { task, options }, context), binding, task);

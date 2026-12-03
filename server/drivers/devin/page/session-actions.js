@@ -221,10 +221,9 @@
     if (catalog === 'taskObservation') {
       if (remoteContext?.app !== app || remoteContext.threadId !== id) throw new Error('请求不属于这个任务 Binding');
       const data = devinSessionData(id), session = devinSessionRecord(id), legacy = devinLegacy();
-      if (session?.providerId !== 'devin-cli' || !data?.messages || data.lastKnownTranscriptSummary
-          || ['loading','failed'].includes(data.loadStatus) || data.optimisticMessages?.length
+      const messages = devinConfirmedTranscript(id, data, session);
+      if (session?.providerId !== 'devin-cli' || !messages || data.optimisticMessages?.length
           || legacy && !devinLegacyBinding(legacy, id, session.providerId)) return null;
-      const messages = devinMessages(id, data);
       const lastUser = messages.findLastIndex(row => row.kind === 'user_message');
       if (lastUser < 0 || 'acp' + lastUser !== previous) return null;
       const native = devinNativeCancelState(id, legacy);
@@ -278,13 +277,12 @@
     if (catalog === 'receipt') {
       // Send receipts read the already selected native store. Resuming here
       // reloads an active prompt and can wait for generation or approval.
-      const data = devinSessionData(id);
-      if (!Array.isArray(data?.messages) || data.loadStatus === 'failed' || data.lastKnownTranscriptSummary)
-        throw new Error('Devin 原生会话尚未就绪');
-      const messages = data.messages;
+      const messages = devinConfirmedTranscript(id);
+      if (!messages) throw new Error('Devin 原生会话尚未就绪');
       const first = Math.max(0, messages.length - 120);
-      return { thread: id, draft: composerDraft(), queued: devinQueued(id),
-        human: devinMessageItems(messages.slice(first), 'acp', first).filter(item => item.k === 'human') };
+      const human = messages.slice(first).flatMap((row, index) => row.kind === 'user_message'
+        ? devinMessageItems([row], 'acp', first + index) : []);
+      return { thread: id, draft: composerDraft(), queued: devinQueued(id), human, confirmedCount: messages.length };
     }
     if (catalog === 'connection') {
       if (!devinLegacy()) return null;
@@ -351,8 +349,7 @@
             || !samePath(context.cwd, name.project) || context.roots.some(root => root.host || !samePath(root.root, name.project))
             || !state?.active || state.thread !== id || state.turnId == null || state.turnId === '' || state.turnId !== name.turnId
             || state.pendingCount !== 1 || state.entries.length !== 1
-            || state.human?.i !== name.messageId || (state.human.t !== name.prompt
-              && (!name.prompt.includes('\n') || state.human.t !== name.prompt.replace(/\n/g, '\n\n\n')))
+            || state.human?.i !== name.messageId || !devinNativePromptMatches(state.human.t, name.prompt)
             || JSON.stringify(state) !== name.permissionKey)
           throw new Error('Devin 原生权限不属于该任务的当前轮次');
       }

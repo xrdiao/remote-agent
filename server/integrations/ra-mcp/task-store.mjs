@@ -24,7 +24,8 @@ export function createTaskStore(directory, { attentionFor, resolveScope }) {
   function insert(row, projected) {
     const { task_id: id, device, app, project, project_scope, state, created } = row;
     if (!byDevice.has(device)) byDevice.set(device, new Map());
-    byDevice.get(device).set(id, { id, app, project, project_scope, state, created: created || 0 });
+    byDevice.get(device).set(id, { id, app, project, project_scope, state, created: created || 0,
+      ...(row.native_message_id && { threadId: row.thread_id, nativeMessageId: row.native_message_id }) });
     if (settled.has(state)) active.get(app).delete(id);
     else active.get(app).set(id, row);
     if (projected) attention.set(id, projected);
@@ -78,6 +79,14 @@ export function createTaskStore(directory, { attentionFor, resolveScope }) {
   function activeRows(app) {
     initialize();
     return app ? [...(active.get(app)?.values() || [])] : [...active.values()].flatMap(rows => [...rows.values()]);
+  }
+
+  function nativeMessageClaimed(row, messageId) {
+    initialize();
+    for (const rows of byDevice.values()) for (const other of rows.values())
+      if (other.id !== row.task_id && other.app === row.app && other.project === row.project
+          && other.threadId === row.thread_id && other.nativeMessageId === messageId) return true;
+    return false;
   }
 
   function pendingRows() {
@@ -137,5 +146,5 @@ export function createTaskStore(directory, { attentionFor, resolveScope }) {
       observed_at: Date.now(), index_loaded_at: loadedAt, state_source: 'task_ledger', fresh: false };
   }
 
-  return { read, write, activeRows, pendingRows, list, diagnostics };
+  return { read, write, activeRows, pendingRows, list, diagnostics, nativeMessageClaimed };
 }

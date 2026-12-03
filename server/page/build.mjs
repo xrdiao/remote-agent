@@ -7,6 +7,7 @@ import { codexFileDiff } from '../../lib/codex-diff.mjs';
 import { codexInputKey } from '../../lib/codex-input.mjs';
 import { IS_WIN, normPath, windowsFilePath, posixFilePath, localFilePath, pathKey, samePath, localFileUri, uriFilePath } from '../../lib/platform.mjs';
 import { chatImageReaders, cursorGeneratedImagePath } from './chat-image-sources.mjs';
+import { matchesDevinNativePrompt } from '../integrations/ra-mcp/devin-receipt.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 // The transcript fragments share one closure and retain their declaration order.
@@ -26,6 +27,7 @@ const { imageSource, markdownImageSources, nativeImageSources, generatedImageSou
 const cursorGeneratedImagePath = ${cursorGeneratedImagePath.toString()};
 const codexFileDiff = ${codexFileDiff.toString()};
 const codexInputKey = ${codexInputKey.toString()};
+const devinNativePromptMatches = ${matchesDevinNativePrompt.toString()};
 const normPath = ${normPath.toString()};
 const fileURLToPath = value => {
   const uri = new URL(value);

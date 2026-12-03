@@ -118,6 +118,7 @@ export interface TaskObservation {
   detached?: boolean;
   cancelToolReturned?: boolean;
   submissionFailed?: boolean;
+  recoveredSubmission?: { dispatchedAt: number; messageAt: number; userText: string };
   approvalReceipt?: { requestId: string; toolUseId: string; decision: 'once' | 'reject' }
     & { nativeResultId?: string; nativeProgressId?: string; nativeAssistantId?: string };
   output?: string;
@@ -172,7 +173,7 @@ export interface SendInput extends SessionInput {
   message: string;
   when?: 'idle' | 'now' | 'queue';
 }
-export type ProgressInput = { task: TaskRef; options?: { reconcileSubmission?: boolean; terminalOnly?: boolean } }
+export type ProgressInput = { task: TaskRef; options?: { reconcileSubmission?: boolean; manualSubmission?: boolean; terminalOnly?: boolean } }
   | { args: SessionInput };
 export interface CancelInput { task: TaskRef; options: { checkOnly?: boolean; binding?: unknown } }
 export interface InteractionInput {
@@ -230,6 +231,8 @@ export interface TaskLedgerEvidence {
   } | undefined;
   promotedReceipt?(row: LedgerRow, proof: LedgerObservation): string;
   canReconcile?(row: LedgerRow): boolean;
+  canReconcileManually?(row: LedgerRow): boolean;
+  competesForRecoveredMessage?(row: LedgerRow, receipt: { messageAt: number; userText: string }): boolean;
   canInspectInterruptedRouting?(row: LedgerRow): boolean;
   preflightUncommitted?(row: LedgerRow): boolean;
   durableCommit?(row: LedgerRow): boolean;

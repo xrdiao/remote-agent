@@ -4,7 +4,8 @@ import { fusionProject } from '../../fusion/state.mjs';
 import { leaseWindow } from '../../window-use.mjs';
 import { devinActionProfileKey, isDevinAcpReceipt, prepareDevinAcpCancel, prepareDevinLegacyCancel, prepareDevinNativePermission,
   prepareDevinNativeQuestion, readDevinActionProfile, readDevinActionProfiles, readDevinProgress,
-  readDevinQueuedSubmission } from './task-native.mjs';
+  devinRecoveryWindow, readDevinQueuedSubmission, recoverDevinSubmission } from './task-native.mjs';
+import { matchesDevinNativePrompt } from '../../integrations/ra-mcp/devin-receipt.mjs';
 import { readNativeContext, assertNativeProject } from '../shared/desktop-task-context.mjs';
 import { readDesktopSession } from '../shared/read-desktop-session.mjs';
 import { retryNativeWindowRead } from '../shared/desktop-task-context.mjs';
@@ -246,6 +247,27 @@ export function createDevinTaskAdapter(definition) {
     return result(binding, context, { outcome: 'submitted', ...ids, proof: evidence('submission', binding, ids) });
   }
 
+  async function reconcileTask(binding, input, context) {
+    const { task, options } = input;
+    if (!options?.manualSubmission || !devinRecoveryWindow(task)) return observe(binding, input, context);
+    if (task.device !== deviceId(context)) return result(binding, context, { state: 'unknown', reason: 'task_not_found' });
+    try {
+      return await retryNativeWindowRead(() => select(binding, addressed(task), context),
+        async (selected, reselect) => {
+          const found = await recoverDevinSubmission(nativeSource(selected), selected.row, task);
+          await reselect();
+          if (!found) return result(selected.binding, context, { state: 'unknown', reason: 'native_receipt_unconfirmed' });
+          const { messageId, messageAt, userText, turnId, reply, replyId, dispatchedAt } = found;
+          const ids = { nativeRequestId: task.task_id, nativeMessageId: messageId, nativeTurnId: turnId,
+            resultId: replyId, dispatchedAt, messageAt };
+          return result(selected.binding, context, { state: 'completed', ...ids, output: reply,
+            recoveredSubmission: { dispatchedAt, messageAt, userText }, proof: evidence('observation', selected.binding, ids) });
+        });
+    } catch (error) {
+      return result(binding, context, { state: 'unknown', reason: error.code || 'native_info_unavailable' });
+    }
+  }
+
   async function observe(binding, { task, args }, context) {
     if (task && task.device !== deviceId(context)) return result(binding, context, { state: 'unknown', reason: 'task_not_found' });
     const query = task ? addressed(task) : args;
@@ -391,7 +413,15 @@ export function createDevinTaskAdapter(definition) {
     send,
     steer: (binding, args, context) => send(binding, { ...args, when: 'now' }, context),
     readProgress: observe,
-    reconcile: (binding, input, context) => input.task ? observe(binding, input, context) : reconcileQueuedSend(binding, input.args, context),
+    ledger: {
+      canReconcileManually: task => !!devinRecoveryWindow(task),
+      competesForRecoveredMessage: (task, { messageAt, userText }) => {
+        const window = devinRecoveryWindow(task);
+        return !!window && messageAt >= window.dispatchedAt && messageAt <= window.deadline
+          && matchesDevinNativePrompt(userText, task.prompt);
+      },
+    },
+    reconcile: (binding, input, context) => input.task ? reconcileTask(binding, input, context) : reconcileQueuedSend(binding, input.args, context),
     async prepareCancel(binding, { task }, context) {
       const release = leaseWindow(app, binding.windowId, {}, true);
       try {

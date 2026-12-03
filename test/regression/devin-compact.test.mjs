@@ -46,7 +46,17 @@ function user(row, prompt, receipt = 'acp' + (row.human.length + row.assistant.l
 function terminal(row, state, text) {
   row.busy = row.active = false;
   row.terminal = { status: state, ...(state === 'failed' ? { error: 'fixture native failure' } : {}) };
-  if (text) row.assistant.push({ k: 'assistant', i: 'acp' + (row.human.length + row.assistant.length), t: text });
+  if (row.transcript) {
+    row.transcript.promptInFlight = false;
+    if (state === 'completed') {
+      row.transcript.turnStats[row.turnId] = { cause: 'complete' };
+      row.transcript.lastPromptStopReason = 'end_turn';
+    }
+    if (text) {
+      row.assistant.push({ k: 'assistant', i: 'acp' + row.transcript.messages.length, t: text });
+      row.transcript.messages.push(nativeTranscriptMessage('agent_message', text));
+    }
+  } else if (text) row.assistant.push({ k: 'assistant', i: 'acp' + (row.human.length + row.assistant.length), t: text });
 }
 const viewContext = row => row && ({ app, threadId: row.threadId, provider: row.provider, cwd: stages?.nativeProject || root, host: '',
   roots: [{ root, host: '' }] });
@@ -82,6 +92,40 @@ const settingReceipt = row => ({ context: viewContext(row),
   menu: { model: row.model, items: ['fixture-model', 'replacement'].map(id => ({ id, label: id, checked: id === row.model })) },
 });
 
+function nativeTranscriptMessage(kind, text, { timestamp, clientMessageId } = {}) {
+  return { kind, content: [{ content: { type: 'text', text }, _meta: {
+    ...(timestamp && { 'cognition.ai/timestamp': new Date(timestamp).toISOString() }),
+    ...(clientMessageId && { 'cognition.ai/clientMessageId': clientMessageId }),
+  } }] };
+}
+
+function loadedTranscript(row, messages) {
+  row.transcript = { messages, sessionInfo: { cwd: row.workspace }, loadStatus: 'replayed',
+    lastKnownTranscriptSummary: { count: messages.length }, optimisticMessages: [],
+    pendingPrompts: 0, promptInFlight: false, turnStats: {} };
+}
+
+function evaluateTranscript(row, expression) {
+  const native = {
+    sharedAcpEngine: { peekSession(id) {
+      assert.equal(id, 'devin-' + row.threadId);
+      return { store: { getState: () => row.transcript }, pendingRequests: new Map() };
+    } },
+    isKnownSession: () => true,
+    getSessionRow: () => null,
+    sessionProviderId: () => 'devin-cli',
+    sessionTitle: () => 'fixture',
+    sessionCwdOf: () => row.workspace,
+    sessionConfigOptions: () => [],
+  };
+  return vm.runInNewContext(expression, {
+    document: { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] },
+    window: { __remoteAgentDevinNative: native },
+  });
+}
+
+const escapedPrompt = value => value.replace(/`/g, String.fromCharCode(92, 96));
+
 function nativeSource(row) {
   return { cdp: { wsUrl: stages.socket || ws, async evaluate(expression) {
     const tail = expression.slice(expression.lastIndexOf('\n})'));
@@ -91,7 +135,11 @@ function nativeSource(row) {
       const kind = info[3];
       if (kind === 'context') return viewContext(row);
       if (kind === 'devinActions') return profile(row);
-      if (kind === 'receipt') return { thread: row.threadId, draft: '', human: row.human.map(value => ({ ...value })), queued: row.queue.slice() };
+      if (kind === 'receipt') {
+        if (row.transcript) return row.withholdReceipt ||
+          (row.lastReceipt = evaluateTranscript(row, expression));
+        return { thread: row.threadId, draft: '', human: row.human.map(value => ({ ...value })), queued: row.queue.slice() };
+      }
       if (kind === 'fusionState') return requestState(row);
       if (kind === 'cancelState') return observation(row);
     }
@@ -105,10 +153,14 @@ function nativeSource(row) {
     }
     const matrix = expression.match(/\n\s+return (\[[^\n]+\])\.map\(id => \[id, h\.nativeSessionInfo\('devin', id, 'devinActions'\)\]\);/);
     if (matrix) return JSON.parse(matrix[1]).map(id => [id, profile(rows.get(id))]);
+    if (expression.includes('function readDevinHistoricalReply(')) {
+      stages.historicalReads = (stages.historicalReads || 0) + 1;
+      return row.transcript ? evaluateTranscript(row, expression) : null;
+    }
     if (expression.includes('function readDevinObservation(thread, receipt)')) {
       stages.progressReads?.push(this.wsUrl);
       if (stages.replaceDuringRead) stages.socket = 'ws://fixture/devin-replaced';
-      return observation(row);
+      return row.transcript && !stages.waitOnSubmit ? evaluateTranscript(row, expression) : observation(row);
     }
     const delivery = expression.match(/\n  return devinQueueDelivery\("([^"]+)", "([^"]+)", true\)/);
     if (delivery) {
@@ -147,7 +199,17 @@ function nativeSource(row) {
         row.queue.push(item);
         return { queueId: item.id, imageCount: 0 };
       }
-      user(row, row.draft);
+      if (row.transcript) {
+        if (stages.withholdReceipt) row.withholdReceipt = row.lastReceipt;
+        const at = Date.now(), index = row.transcript.messages.length;
+        const message = nativeTranscriptMessage('user_message', escapedPrompt(row.draft),
+          { timestamp: at, clientMessageId: 'native-turn-' + index });
+        row.transcript.messages.push(message);
+        user(row, escapedPrompt(row.draft), 'acp' + index);
+        row.turnId = row.transcript.currentTurnId = 'native-turn-' + index;
+        row.transcript.promptInFlight = true;
+        row.human.at(-1).sentAt = at;
+      } else user(row, row.draft);
       if (stages.ambiguous) user(row, row.draft);
       if (stages.replaceAfterWrite) stages.socket = 'ws://fixture/devin-replaced-after-write';
       if (stages.waitOnSubmit) {
@@ -759,3 +821,98 @@ for (const kind of ['permission', 'question']) {
     }
   });
 }
+
+async function priorTranscript(id, prompt) {
+  const { result: initial } = await submit('seed-' + id, 'original task');
+  const row = rows.get(initial.thread_id);
+  terminal(row, 'completed', 'initial answer');
+  assert.equal((await get(initial.task_id)).state, 'COMPLETED');
+  const at = Date.now() - 60000;
+  loadedTranscript(row, [
+    nativeTranscriptMessage('user_message', 'original task', { timestamp: at, clientMessageId: 'first-turn' }),
+    nativeTranscriptMessage('agent_message', 'initial answer'),
+    nativeTranscriptMessage('user_message', escapedPrompt(prompt), { timestamp: at + 1, clientMessageId: 'older-identical-turn' }),
+    ...Array.from({ length: 127 }, (_, i) => nativeTranscriptMessage('agent_thought', 'history ' + i)),
+  ]);
+  return { initial, row };
+}
+
+for (const kind of ['reply', 'permission', 'question']) {
+  run('Devin continues a long replayed ACP transcript with escaped backticks and ' + kind, async () => {
+    const prompt = 'Reply with ' + String.fromCharCode(96) + 'RA_DEVIN_LONG_HISTORY' + String.fromCharCode(96);
+    const { initial, row } = await priorTranscript(kind, prompt);
+    if (kind !== 'reply') stages.waitOnSubmit = row => kind === 'permission' ? permission(row, [allowOnce]) : question(row);
+    const count = touches('submitPrompt').length;
+    try {
+      const { result } = await good('control', 'submit_task', { app, project_path: root, prompt,
+        continue_task_id: initial.task_id, client_request_id: 'long-history-' + kind });
+      assert.equal(result.thread_id, row.threadId);
+      assert.equal(result.native_message_id, 'acp130');
+      assert.equal(result.native_turn_id, 'native-turn-130');
+      assert.equal(touches('submitPrompt').length, count + 1);
+      if (kind === 'reply') {
+        assert.equal(result.state, 'ACKNOWLEDGED');
+        assert.equal((await get(result.task_id)).state, 'RUNNING');
+      } else {
+        assert.equal(result.state, 'WAITING');
+        assert.equal(result.pending.kind, kind);
+        assert.equal(result.pending.native.messageId, 'acp130');
+        assert.match(result.pending.id, /^devin[pq]-[a-f0-9]{64}$/);
+        await good('control', 'approve_task', { ...decision(result.task_id, result, 'once'),
+          ...(kind === 'question' && { answers_json: '[["Blue"],["One"]]' }) });
+        row.finishSubmit.resolve(true);
+        stages.waitOnSubmit = null;
+      }
+      terminal(row, 'completed', 'unique Devin continuation reply');
+      const done = await get(result.task_id);
+      assert.equal(done.state, 'COMPLETED');
+      assert.equal(done.native_result_id, 'acp131');
+      assert.equal(done.output, 'unique Devin continuation reply');
+    } finally {
+      row.finishSubmit?.resolve(true);
+    }
+  });
+}
+
+run('Devin recovers an UNKNOWN past continuation from its original operation without resending', async () => {
+  const prompt = 'Echo ' + String.fromCharCode(96) + 'RA_DEVIN_LATE' + String.fromCharCode(96);
+  const { initial, row } = await priorTranscript('late', prompt);
+  const before = touches('submitPrompt').length;
+  const args = { app, project_path: root, continue_task_id: initial.task_id, prompt, client_request_id: 'reconcile-existing-deferred' };
+  stages.withholdReceipt = true;
+  const { bad, value: operation } = await rpc('control', 'submit_task', args);
+  assert(bad);
+  assert.equal(operation.state, 'UNKNOWN');
+  assert.equal(operation.result.note, 'native_submit_unconfirmed');
+  assert.equal(operation.result.native_message_id, '');
+  assert.equal(touches('submitPrompt').length, before + 1);
+
+  terminal(row, 'completed', 'original historical reply');
+  const copy = structuredClone(row.transcript.messages[130]);
+  copy.content[0]._meta['cognition.ai/clientMessageId'] = 'ambiguous-turn';
+  row.transcript.messages.push(copy);
+  assert.equal((await get(operation.task_id)).state, 'UNKNOWN');
+  row.transcript.messages.pop();
+
+  const future = operation.result.updated + 1;
+  row.transcript.messages.push(
+    nativeTranscriptMessage('user_message', prompt, { timestamp: future, clientMessageId: 'later-turn' }),
+    nativeTranscriptMessage('agent_message', 'different historical reply'),
+    ...Array.from({ length: 121 }, (_, i) => nativeTranscriptMessage('agent_thought', 'later ' + i)),
+  );
+  row.transcript.currentTurnId = 'later-turn';
+  const { dispatch_boundary: fence } = operation.result;
+  assert(row.human.at(-1).sentAt >= fence.at);
+  assert.equal((await getStoredTask(device, operation.task_id)).state, 'UNKNOWN');
+
+  const receipt = await good('read', 'operation_status', { operation_id: operation.operation_id });
+  assert.equal(receipt.state, 'COMPLETED');
+  assert.equal(receipt.task_id, operation.task_id);
+  assert.equal(receipt.result.native_message_id, 'acp130');
+  assert.equal(receipt.result.native_turn_id, 'native-turn-130');
+  assert.equal(receipt.result.native_result_id, 'acp131');
+  assert.equal(receipt.result.output, 'original historical reply');
+  assert.equal((await get(operation.task_id)).native_message_id, 'acp130');
+  assert.equal((await good('control', 'submit_task', args)).task_id, operation.task_id);
+  assert.equal(touches('submitPrompt').length, before + 1);
+});

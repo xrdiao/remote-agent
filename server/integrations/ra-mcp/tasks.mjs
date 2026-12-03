@@ -315,6 +315,8 @@ function canReconcileFencedSubmission(row) {
     && !!row.thread_id && row.native_request_id === row.task_id && boundary?.phase === 'submitting'
     && boundary.request_id === row.task_id && boundary.thread_id === row.thread_id && !!boundary.message_id;
 }
+export const canReconcileSubmissionManually = row => nativeTaskLedger(row.app)?.canReconcileManually?.(row) === true;
+
 export function canReconcileNativeSubmission(row) {
   return canReconcileAdapterSubmission(row) || canReconcileFencedSubmission(row);
 }
@@ -948,7 +950,10 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
     const approving = unconfirmedApproval(row);
     const fencedSubmission = !terminalOnly && !eventRead && canReconcileFencedSubmission(row);
     const submitting = fencedSubmission || row.state === 'UNKNOWN' && desktopSubmitUnconfirmed(row);
-    if (row.state === 'UNKNOWN' && !cancelOperationId && !cancelling && !approving && !submitting && !isolatedNativeInterruption(row))
+    const manualSubmission = !automatic && !terminalOnly && !eventRead && !cancelOperationId
+      && canReconcileSubmissionManually(row) && !storedTaskProjectChanged(row);
+    if (row.state === 'UNKNOWN' && !cancelOperationId && !cancelling && !approving && !submitting
+        && !manualSubmission && !isolatedNativeInterruption(row))
       return publicTask(row);
     if(!row.thread_id)return publicTask({...row,state:'UNKNOWN',note:'native_session_not_confirmed'});
     {
@@ -959,6 +964,23 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       const observedAt = Date.now();
       const confirmedCompletion = status?.confirmedCompletion === true && !status.error
         && (status.exactCompletion === true || status.currentTurn === true && !!String(status.text || '').trim());
+      if (manualSubmission) {
+        if (!confirmedCompletion || !status.recoveredSubmission || store.nativeMessageClaimed(row, status.lastUserMessageId)
+            || heldTasks(row.app).some(other => other.task_id !== row.task_id && other.project === row.project
+              && taskSessionKey(row.app, other) === taskSessionKey(row.app, row)
+              && ledger.competesForRecoveredMessage?.(other, status.recoveredSubmission))) return publicTask(row);
+        row.state = 'COMPLETED';
+        row.native_message_id = row.native_last_user_message_id = status.lastUserMessageId;
+        row.native_turn_id = status.nativeTurnId;
+        row.native_result_id = status.adapterResultId;
+        row.submitted = status.recoveredSubmission.messageAt;
+        row.completed = observedAt;
+        row.output = limit(status.text, 16000);
+        row.error = '';
+        row.note = 'native_submission_reconciled';
+        save(row);
+        return publicTask(row, { nativeObservedAt: observedAt });
+      }
       const expectedMessage = row.native_message_id || (submitting ? row.dispatch_boundary.message_id : '');
       if (fencedSubmission && status?.adapterSubmissionFailed) {
         const failure = status.errorCode || 'native_opencode_submission_failed';

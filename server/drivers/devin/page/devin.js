@@ -25,6 +25,12 @@
   };
   const devinSessionHandle = id => devinLegacy() ? null : devinUiSession(id) || devinEngineHandle(id, 'peekSession');
   const devinSessionData = id => devinLegacy() ? devinLegacyState().perSession[devinNativeId(id)] : devinSessionHandle(id)?.store.getState();
+  const devinConfirmedTranscript = (id, data = devinSessionData(id), session = devinSessionRecord(id)) => {
+    if (!session || !Array.isArray(data?.messages) || ['loading', 'failed'].includes(data.loadStatus)
+        || data.connectorStates?.[session.providerId] === 'failed'
+        || data.lastKnownTranscriptSummary && !['replayed', 'success'].includes(data.loadStatus)) return null;
+    return data.messages;
+  };
   const devinMessages = (id, data = devinSessionData(id)) => {
     if (!data) return [];
     if (devinLegacy()) return devinLegacy().getAllMessages(data);
@@ -138,8 +144,6 @@
     }
     return Object.fromEntries(rows);
   };
-  const devinNativePromptMatches = (nativeText, submitted) => typeof nativeText === 'string' && typeof submitted === 'string'
-    && (nativeText === submitted || submitted.includes('\n') && nativeText === submitted.replace(/\n/g, '\n\n\n'));
   const devinTaskTerminal = (request, reason, ended, failed) => {
     if (!ended) return null;
     if (reason === 'cancelled') return { status: 'cancelled' };
