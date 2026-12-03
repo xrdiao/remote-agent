@@ -1,46 +1,45 @@
 # Remote Agent 当前交接
 
-## 版本与分支（2026-12-03）
+## 版本与位置（2026-12-03）
 
 | 位置 | 内容 | 产品指纹 |
 | --- | --- | --- |
-| 正式 3939（lihe/rong/NUC） | v566（22:39 由 v565 切换；23:35 更新到 repair/v566 `60f1576`，增量补丁与回滚见 `~/atest/ra-v566-delivery/`），lihe 运行目录 `~/adxr_ws/src/remote-agent`（未提交），PID 277528 | `87193345…` |
-| 分支 `repair/v566`，工作树 `~/atest/ra-repair` | 已上线的 v566 源码（含 v566-review A/B/C 及实机修复） | `87193345…` |
+| 正式 3939（lihe，`remote-agent.service`） | v566，运行目录 `~/adxr_ws/src/remote-agent`（基于 `8a6cd8f` 的未提交工作树，只通过补丁修改），PID 277528 | `87193345…` |
+| 分支 `repair/v566`，工作树 `~/atest/ra-repair` | 已上线源码 = `60f1576`，之后只有文档提交 | `87193345…` |
+| 功能基准 `baseline/v538`，工作树 `~/atest/ra-v538` | lihe 正式 v538 | `b8f30d26…` |
+| rong、NUC | 是否各自运行 3939 及其版本未核实（不在本机 MCP 设备列表中） | — |
 
-`repair/v566` 的提交历史就是现状：`f59f531` v563 基线 → `82e5353` 正式 v565 → `ee3a534` step3-final 候选 → 测试与 v566。以后每个修复一个提交，补丁和指纹从 Git 生成，不再在 `_shots/` 里叠候选副本。部署补丁与回滚补丁在 `~/atest/ra-v566-delivery/`。
+上线记录：2026-12-02 22:39 由 v565（`8d0e9203…`）切到 v566（`4b40e34f…`）；23:35 增量更新到 `60f1576`（`87193345…`）。补丁、回滚补丁和切换前备份在 `~/atest/ra-v566-delivery/`，切换脚本与日志在 `~/tmp/cl/switch-v566*.{sh,log}`。逐项记录见 `docs/repair/v566-review.md`。
 
 ## 验证现状
 
-- `npm run test:regression`：149 通过，0 失败，3 TODO。来自 `_shots/` 各轮的最新夹具，统一在隔离 HOME 下跑，见 `test/regression/README.md`。
-- `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell` 全过。
-- 实机端到端（配对浏览器、官方客户端、Fusion 闭环）在 v566 上**均未执行**。v563 C01–C17 的逐项定级仍是下一步。
+- 离线：`npm run test:regression` 203 通过、0 失败；`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell` 全过。
+- 正式环境实机已通过：HTTP/MCP 基本读写；Codex 后台新建→发送→完成，默认 approve_for_me 与显式 ask 均原生确认；VS Code 侧栏会话可发现；Cursor 显式 ask 回退 native_default；Cursor 运行中 `when=queue` 追加只发送一次并沿原 ID 完成；Devin 显式 ask、不传模型可新建并完成；OpenCode 原生明确失败时记 FAILED 并保留原生错误；UNKNOWN 台账跨重启不变。
+- 实机未覆盖：PWA 端（停止、重新打开恢复、Devin 能力回退、Claude @ 文件）；Claude 在正式环境的任务收发；Codex 桌面端与后台同时持有同一会话时的发送；C2 回合进行中断线重连；Cursor `when=now` 插话（入队再提升路径）；Fusion 主控 + Worker 闭环；Devin/Cursor 读不到模型时的 `model_unconfirmed` 路径（仅离线覆盖）。
 
-## 功能修复原则与进度（2026-12-03）
+## 当前任务：软件接入整理
 
-参考基线 `baseline/v538`（lihe 正式 v538，指纹 `b8f30d26…`，工作树 `~/atest/ra-v538`）。保留现在的统一架构和现有功能（含 Claude、MCP），只修坏掉的行为；新校验与 v538 冲突时以 v538 行为为准。不要私有会话。Claude 保留并与其他软件功能对齐。
+v566 的统一骨架（definitions/registry/任务适配器契约）已在，但原生交互仍散落各处：驱动外软件专属分支 698 处/74 个文件（v538 为 703/61），同一动作按入口重复实现（OpenCode 发送 4 份；Cursor/Devin 的 PWA 与 MCP 两条注入路径），修复只落在单一入口。方案见 [`docs/refactor/native-driver-plan.md`](docs/refactor/native-driver-plan.md)：每个软件一个驱动，入口只调用驱动，分 0–5 阶段迁移，每阶段离线回归 + 上线 + 实机验收。进度记在 `docs/refactor/native-driver-progress.md`（阶段 0 创建）。
 
-已修：Codex 续写恢复 v538 语义（只核对会话 ID 与项目，并行写入由 App Server 拒绝）、多窗口持有时优先所选窗口、后台发送不再因桌面连接拒绝、改名/归档/Goal/模型去掉所有者二次拒绝、未列出的会话可按 ID 打开；概览显示上次状态并可经任何桌面窗口预览；Devin 停止/排队在缺能力表时回退 v538、队列操作不再因回执慢报错；PWA 重新打开恢复上次视图；OpenCode 目录未加载时不再拒绝打开；Fusion 模型族匹配；Claude 增加 @ 文件引用。每项一个提交，`git log baseline/v538..repair/v566`。
+## 已知问题与限制
 
-未审完：前端概览/Fusion 工作台界面、Cursor/Devin 注入脚本的非任务路径、Claude 剩余对齐项。
-
-## 已知缺口（按优先级）
-
-1. **Cursor Steer**：适配器用“入队再提升为 steer”（Cursor `promoting_to_steer`），这条路径没有夹具也没有实机通过；旧的直接 steer 夹具记为 TODO。rong Cursor 3.22.12 公开 Steer 实机仍是 BLOCKED。
-2. **Codex VS Code 窗口**：CDP 找不到 Codex 侧栏 WebView，窗口内发送、追加、控制没有实机证据。`server/windows.mjs` 与 v563 一致，需按扩展当前版本实机诊断。
-3. **Codex 断线后在途回合重新附着**：只有冷对账证据。
-4. **NUC Claude PWA**：图片附件、模型/审批菜单、历史图片与工具、概览、重命名/斜杠/文件已在源码恢复（离线 12+5 通过），需 NUC 实机。Claude undo/rewind 未接；Goal 暂停/恢复、Fast 开启未证。
-5. **Fusion** 主控 + Worker 真实闭环待验。
+1. **OpenCode 本机环境**：数据库结构与已装 1.15.5 不匹配（`session_message.seq NOT NULL`），所有发送被原生拒绝；需升级 OpenCode 或修复其数据库。`opencode serve` 目前以 setsid 临时运行，应改为独立服务。
+2. **新开的隔离 Devin 窗口不被识别为可创建窗口**（`native_creation_window_missing_or_ambiguous`），疑为工作区信任确认未处理。
+3. **Cursor Steer**：入队再提升为插话的路径没有夹具，也没有实机通过。
+4. **Codex VS Code 侧栏 WebView**：窗口内发送和控制没有实机证据（会话发现已通过）。
+5. **已知不支持**：Claude Goal 暂停/恢复、undo/rewind（原生无接口）；OpenCode 压缩完成没有可关联的原生回执。
+6. **小问题**：MCP 速度档只接受原生取值 `default`，不认界面名称 "Standard"。
 
 ## 需要用户决定
 
+- rong、NUC 是否也运行正式 3939，是否需要升级到 v566。
+- 代码主线：以 `repair/v566` 为主线并推送，还是另行合并到 `xrdiao/remote-agent` 的 `feature/ra-peer-tasks`；正式目录何时改为直接检出该分支。
 - 收藏/会话库投影已回到 v563 语义（不按设备过滤），其他已配对设备能看到私有会话的收藏标记（无标题和内容）。是否接受。
-- AGENTS 写“默认在 rong 开发、lihe 未经授权不改”，实际主仓与本轮修复都在 lihe。以哪台为主。
-- v566 上线方式：先 NUC Claude 冒烟再三机切换，或等上面 1–3 有实机结果。
 
 ## 下一步
 
-1. 在 v566 上用配对浏览器跑 `npm run qa:browser`，按 C01–C17 记录源码/夹具/原生直连/端到端四级。
-2. 实机诊断 Cursor 提升式 Steer 与 Codex 侧栏 WebView，各补一份离线夹具后修复。
-3. 上线按 AGENTS“正式中继操作归属”执行，回滚用 `v566-to-v565-rollback.patch`。
+1. 按方案执行阶段 0（调用清单、`arch` 指标、驱动契约、各入口回归补齐）。prompt 见方案第 6 节。
+2. 阶段 0 期间可并行补上面"实机未覆盖"中与整理无关的项（PWA、Claude、Fusion），作为迁移前的行为基线。
+3. 处理 OpenCode 本机环境，之后补测 OpenCode 发送。
 
-历史：[本轮修复前交接](docs/history/HANDOFF-repair-rounds-20261202.md) · [Native Backend 之前](docs/history/HANDOFF-before-native-backend-20261202.md) · [长期规则](AGENTS.md) · [v563 验收基准](docs/baselines/codex-v563-operation-reference.md)
+历史：[v566 修复与上线记录](docs/repair/v566-review.md) · [本轮修复前交接](docs/history/HANDOFF-repair-rounds-20261202.md) · [Native Backend 之前](docs/history/HANDOFF-before-native-backend-20261202.md) · [长期规则](AGENTS.md) · [v563 验收基准](docs/baselines/codex-v563-operation-reference.md)
