@@ -1,0 +1,55 @@
+import { ConversationRef } from '../../session/binding.mjs';
+import { readNativeContext } from '../../integrations/ra-mcp/desktop-task-context.mjs';
+import { readCursorSteerTarget } from './task-native.mjs';
+import { finishCursorSteer } from './steer.mjs';
+import { helpersCall } from '../../page/build.mjs';
+import { randomUUID } from 'node:crypto';
+
+export const cursorComposer = {
+  async typeDraft(text, mentions) {
+    await this.typeText(text);
+  },
+
+  async submitPrompt(now, busy, when, queued, mentions, _receipt, files, text, target) {
+    const { cdp, thread } = target;
+    const task = this.cursorTaskSend;
+    const { requestId = randomUUID(), settings } = task || {};
+    const view = ConversationRef.capture(this);
+    const checkBinding = async () => {
+      view.assertCurrent(this);
+      await this.assertSelectedThread();
+      view.assertCurrent(this);
+    };
+    let steerTarget, row;
+    if (!task && when === 'now' && busy) {
+      await checkBinding();
+      const context = await readNativeContext(cdp, 'cursor', thread);
+      row = { app: 'cursor', windowId: view.windowId, threadId: thread, workspace: context?.cwd };
+      steerTarget = await readCursorSteerTarget(cdp, row);
+      if (!steerTarget?.turnId)
+        throw Object.assign(Error('当前轮次无法确认，消息未提交'), { outcomeUnknown: false });
+    }
+    const steerGenerationId = steerTarget?.generationId || task?.steerGenerationId;
+    const payload = { text, requestId, when: steerTarget ? 'queue' : when || '', requireActive: true, steerGenerationId, settings };
+    const queuedResult = await this.submitPromptKey('', queued, async () => {
+      const result = await cdp.evaluate(helpersCall(
+        `nativeSessionAction('cursor', ${JSON.stringify(thread)}, 'send', ${JSON.stringify(payload)})`,
+      ));
+      if (result?.dispatchRejected) throw Object.assign(Error(result.dispatchRejected), { outcomeUnknown: false });
+      return result;
+    }, { cdp, text, thread }, { requireUniqueEvidence: !!task || !!steerTarget });
+    if (!steerTarget) return queuedResult;
+    const sent = this.sendNativeReceipt;
+    const { outcome, facts } = await finishCursorSteer({ cdp, row, steerTarget, requestId, text, sent,
+      checkBinding, authorize: checkBinding,
+    });
+    if (outcome === 'submitted') {
+      delete sent.queueId;
+      Object.assign(sent, { messageId: facts.nativeMessageId, pending: false });
+      return false;
+    }
+    sent.pending = true;
+    sent.message = 'Cursor 原生追加待确认，请核对原轮次和队列';
+    return facts.queued === true;
+  },
+};

@@ -461,6 +461,34 @@
     return { title: session.title || '', archived: session._meta?.['cognition.ai/isArchived'] === true, running: ['active', 'pending', 'canceling'].includes(session.status),
       actions: ['rename', 'archive', 'delete'].filter(name => actions.some(a => a.label.toLowerCase() === name && !a.disabled)) };
   };
+  const recordDesktopSubmission = async (id, name, submit, steerQueue) => {
+    const submissions = window.__remoteAgentNativeSubmissions ||= new Map();
+    if (submissions.has(name.requestId)) return true;
+    const record = { threadId: id, status: 'submitting', at: Date.now() };
+    submissions.set(name.requestId, record);
+    const queueBefore = steerQueue && new Set(steerQueue.getQueueItems().map(item => item.id));
+    const submitted = submit(record);
+    const finished = Promise.resolve(submitted).then(() => {
+      record.status = 'handler_finished';
+      if (!steerQueue || activeThread() !== id) return;
+      const items = steerQueue.getQueueItems();
+      const matches = items.filter(item => !queueBefore.has(item.id) && !item.delivery
+        && steerQueue.toComposerQueueItem(item)?.query === name.text);
+      if (matches.length === 1 && matches[0].id && items.filter(item => item.id === matches[0].id).length === 1) {
+        record.queueId = matches[0].id;
+        record.steerGenerationId = name.steerGenerationId;
+        return { queueId: record.queueId };
+      }
+    }, error => {
+      Object.assign(record, { status: 'error', message: String(error.message || error),
+        outcome: error.delivery?.stage === 'outcome-unknown' ? 'unknown' : error.jsonRpcCode != null ? 'rejected' : 'unknown' });
+      (window.__remoteAgentSubmitErrors ||= []).push({ requestId: name.requestId, message: String(error.message || error) });
+      doc.defaultView.dispatchEvent(new doc.defaultView.Event('remote-agent-submit-error'));
+    });
+    if (steerQueue) return await finished || true;
+    return record.settings ? { settings: record.settings } : true;
+  };
+
   const nativeSessionAction = async (app, id, action, name) => {
     if (app === 'cursor' || app === 'devin') {
       const dispatch = app === 'cursor' ? cursorSessionAction : devinSessionAction;
@@ -520,71 +548,9 @@
       return confirmed ? created : { ...created, modelUnconfirmed: true };
     }
     if (action === 'send') {
-      let steerQueue;
-      if (app === 'cursor' && name.requireActive) {
-        if (name.steerGenerationId && activeThread() !== id) return { dispatchRejected: 'native_window_context_changed' };
-        if (activeThread() !== id) throw new Error('会话已切换，消息未发送');
-        const loaded = cursorSessionServices().data.getComposerDataIfLoaded(id);
-        if (name.steerGenerationId && (loaded?.composerId !== id || loaded.status !== 'generating'
-            || loaded.chatGenerationUUID !== name.steerGenerationId))
-          return { dispatchRejected: 'native_turn_changed' };
-        if (name.steerGenerationId) {
-          steerQueue = cursorQueue(loaded);
-          if (name.when !== 'queue' || loaded.editingQueueItemId || typeof steerQueue?.getQueueItems !== 'function'
-              || typeof steerQueue.toComposerQueueItem !== 'function'
-              || typeof steerQueue.isSteeringAvailable !== 'function')
-            return { dispatchRejected: 'native_steer_queue_unavailable' };
-        }
-        if (name.when === 'idle' && (cursorSessionRunning(id, loaded) || cursorPendingTool(id).decisions.length))
-          return { dispatchRejected:'session_busy_or_waiting' };
-        if (name.settings) {
-          const models = loaded?.composerId === id && loaded.modelConfig?.selectedModels;
-          const selected = models?.length === 1 ? models[0] : null;
-          const effort = selected?.parameters?.find(row => row.id === 'reasoning_effort')?.value || '';
-          const model = selected?.modelId === name.settings.model ? selected?.modelId : cursorTaskPicker(id)?.model.name;
-          if (!selected || name.settings.model && model !== name.settings.model
-              || name.settings.effort != null && effort !== name.settings.effort)
-            return { dispatchRejected: 'native_settings_receipt_unconfirmed' };
-        }
-      }
-      const submissions = window.__remoteAgentNativeSubmissions ||= new Map();
-      if (submissions.has(name.requestId)) return true;
-      const record = { threadId: id, status: 'submitting', at: Date.now() };
-      submissions.set(name.requestId, record);
-      const queueBefore = steerQueue && new Set(steerQueue.getQueueItems().map(item => item.id));
-      let submitted;
-      if (app === 'codex') {
-        submitted = submitCodexWindowFollowUp(id, name);
-      } else if (app === 'cursor') {
-        if (remoteContext && !name.requireActive) Object.assign(record, { settings: cursorFusionSettings(id) });
-        submitted = cursorSessionServices().composer.composerChatService.submitChatMaybeAbortCurrent(id, name.text,
-          { ...(remoteContext ? { skipClearInput: true, skipFocusAfterSubmission: true, _internalPreserveDraft: true } : {}), ignoreQueuing: name.when === 'now' });
-      } else {
-        const session = devinSessionRecord(id);
-        fusionDevinState(id);
-        submitted = devinSend(session.providerId,
-          { method: 'session/prompt', params: { sessionId: id, prompt: [{ type: 'text', text: name.text }],
-            _meta: { 'cognition.ai/clientMessageId': name.requestId } } }, name.requestId);
-      }
-      const finished = Promise.resolve(submitted).then(() => {
-        record.status = 'handler_finished';
-        if (!steerQueue || activeThread() !== id) return;
-        const items = steerQueue.getQueueItems();
-        const matches = items.filter(item => !queueBefore.has(item.id) && !item.delivery
-          && steerQueue.toComposerQueueItem(item)?.query === name.text);
-        if (matches.length === 1 && matches[0].id && items.filter(item => item.id === matches[0].id).length === 1) {
-          record.queueId = matches[0].id;
-          record.steerGenerationId = name.steerGenerationId;
-          return { queueId: record.queueId };
-        }
-      }, error => {
-        Object.assign(record, { status: 'error', message: String(error.message || error),
-          outcome: error.delivery?.stage === 'outcome-unknown' ? 'unknown' : error.jsonRpcCode != null ? 'rejected' : 'unknown' });
-        (window.__remoteAgentSubmitErrors ||= []).push({ requestId: name.requestId, message: String(error.message || error) });
-        doc.defaultView.dispatchEvent(new doc.defaultView.Event('remote-agent-submit-error'));
-      });
-      if (steerQueue) return await finished || true;
-      return record.settings ? { settings: record.settings } : true;
+      if (app === 'cursor') return submitCursorWindow(id, name);
+      if (app === 'devin') return submitDevinWindow(id, name);
+      return recordDesktopSubmission(id, name, () => submitCodexWindowFollowUp(id, name));
     }
     if (action === 'stop') {
       if (!remoteContext && activeThread() !== id) throw new Error('原生会话已切换，未请求停止');

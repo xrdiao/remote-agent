@@ -477,3 +477,38 @@
     })();
     return desktopActionUnhandled;
   };
+
+  const submitCursorWindow = async (id, name) => {
+    let steerQueue;
+    if (name.requireActive) {
+      if (name.steerGenerationId && activeThread() !== id) return { dispatchRejected: 'native_window_context_changed' };
+      if (activeThread() !== id) throw new Error('会话已切换，消息未发送');
+      const loaded = cursorSessionServices().data.getComposerDataIfLoaded(id);
+      if (name.steerGenerationId && (loaded?.composerId !== id || loaded.status !== 'generating'
+          || loaded.chatGenerationUUID !== name.steerGenerationId))
+        return { dispatchRejected: 'native_turn_changed' };
+      if (name.steerGenerationId) {
+        steerQueue = cursorQueue(loaded);
+        if (name.when !== 'queue' || loaded.editingQueueItemId || typeof steerQueue?.getQueueItems !== 'function'
+            || typeof steerQueue.toComposerQueueItem !== 'function'
+            || typeof steerQueue.isSteeringAvailable !== 'function')
+          return { dispatchRejected: 'native_steer_queue_unavailable' };
+      }
+      if (name.when === 'idle' && (cursorSessionRunning(id, loaded) || cursorPendingTool(id).decisions.length))
+        return { dispatchRejected:'session_busy_or_waiting' };
+      if (name.settings) {
+        const models = loaded?.composerId === id && loaded.modelConfig?.selectedModels;
+        const selected = models?.length === 1 ? models[0] : null;
+        const effort = selected?.parameters?.find(row => row.id === 'reasoning_effort')?.value || '';
+        const model = selected?.modelId === name.settings.model ? selected?.modelId : cursorTaskPicker(id)?.model.name;
+        if (!selected || name.settings.model && model !== name.settings.model
+            || name.settings.effort != null && effort !== name.settings.effort)
+          return { dispatchRejected: 'native_settings_receipt_unconfirmed' };
+      }
+    }
+    return recordDesktopSubmission(id, name, record => {
+      if (remoteContext && !name.requireActive) Object.assign(record, { settings: cursorFusionSettings(id) });
+      return cursorSessionServices().composer.composerChatService.submitChatMaybeAbortCurrent(id, name.text,
+        { ...(remoteContext ? { skipClearInput: true, skipFocusAfterSubmission: true, _internalPreserveDraft: true } : {}), ignoreQueuing: name.when === 'now' });
+    }, steerQueue);
+  };
