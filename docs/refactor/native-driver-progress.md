@@ -416,3 +416,17 @@ NUC 任务 `b0ada503-3369-4a3a-9bd7-39b6e34413f7` 的 Python 子进程在取消�
 - `ra_control reconcile_task` 使用原 `task_id` 和稳定的 `client_request_id`。原生仍运行或等待时保留占用，核对不出时写 `occupancy_release` 并释放。任务和原操作记录继续可查，迟到终态可用原任务 ID 核对，整个流程不再次发送。
 
 新增 10 项离线回归，覆盖进程退出、认证错误与 SDK 清理延迟、空闲无结果、窗口关闭、会话删除、陈旧内存 holder、短暂读取失败的保留期，以及手工对账的归属、去重和迟到终态。完整回归结果 `298 通过，0 失败`。syntax、imports、page-exports、protocol、app-shell、arch 全部通过。架构基线仍为 5 处已审查分支、42 条入口直接导入、20 个各为 1 的动作计数。源码指纹 `ba21321d6020dd0372be490230ee3ed958b3005ce903567fca712457b799caad`。两台正式 3939 均未操作，本轮未实机复验。
+
+
+### Devin 续写的草稿就绪与原生提交证据
+
+只读探测 lihe 的 Devin QA 窗口 `2F5255ABBFEDC89375226CB42E2F1FAA`。当前 `acp/devin-cli/bevel-reptile` 走 shared ACP，Slate 编辑器、React Send 控件和 ACP 会话属于同一个 store。当前空草稿下，按钮 `disabled=true`，React `isInputEmpty=true`、`submitDisabled=true`，`aria-disabled` 未设置。原生按钮通过 `checkAndSubmit` 处理发送，驱动原来在 CDP 写入后直接调用 `onSubmit`，缺少等待 React 提交及核对按钮就绪的步骤。提交前的 transcript 或控件读取报错也曾被统一折叠成未知。
+
+| 原任务 | 只读核对 |
+| --- | --- |
+| `4a8b1853-54ef-4622-bace-0ccb83bd8bcf` | 原提交栅栏为 05:49:27.804 PST，70 ms 后已记 `UNKNOWN/native_submit_unconfirmed`，原读回无用户消息和原生 ID。当前原生同文 `acp43` 出现在 05:59:23.359 PST，后有 `acp46` 回复，相距近 10 分钟，不能用来确认原提交。原回执缺少当时的 React props、基线异常及 handler 证据，无法追溯具体命中的门禁。 |
+| `c362865b-058a-423a-8a42-908ee4084383` | 同一个窗口中的另一个会话 `acp/devin-cli/marmalade-halibut`。原实机回执及当时历史已经确认该次用户消息 `acp13`，随后因无可核对结果落 `UNKNOWN/native_occupancy_unverified`。当前重放历史没有该原提示，且位置 13 为 thought，不能把当前同编号条目归到原任务。已有当时的接受证据，不能将它归为发送未触发。 |
+
+现在在同一 renderer 按短时限观察已提交的 React fiber、正确的输入框及原生 Send 控件，通过后只调用一次原生 handler。观察只重读，原会话或控件归属变化时停止。PWA 和 MCP 回执记录 `native_submit_observation`，以 `draft_ready_at`、`handler_called_at`（含分支和函数）及 `accepted_at`（含原生消息或队列 ID）区分三段。同一请求保留拒绝原因。明确未触发记 `FAILED/native_devin_submission_not_triggered`。已调用而缺少原生接受证据保持 `UNKNOWN`，沿原 ID 核对。对 handler promise 尚未返回的发送，确认精确原生回显后可立即继续读取审批或提问。原生提交路径没有增加 Enter 或自动重投。
+
+新增 4 项离线回归，覆盖 React 未提交后就绪、门禁或基线拒绝且没有 handler（含同文消息不能提前认领）、未结束的 handler promise 已产生原生消息和待审批请求，以及 handler 抛错无回显。PWA 夹具继续断言原生消息 ID，并核对证据字段。完整回归 **303 通过，0 失败**，syntax、imports、page-exports、protocol、app-shell、arch 全部通过。驱动内指标 Devin 从 1 降至 0，总额外调用点从 45 降至 44。源码指纹 `c9d1d388e6c0009ede0e19befd321402e41f83b21538f6f2b4278098492308bc`。本轮实机仅做只读探测，候选尚未上线或发送，待授权后重跑第 0 步。

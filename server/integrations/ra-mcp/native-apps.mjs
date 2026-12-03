@@ -16,6 +16,7 @@ const creationResult = ({ binding, modelUnconfirmed }) => ({
   ...(modelUnconfirmed ? { model_unconfirmed: true } : {}),
 });
 const submissionResult = (result, pending, failure) => ({
+  ...(result.nativeSubmitObservation && { native_submit_observation: result.nativeSubmitObservation }),
   app: result.binding.app, window_id: result.binding.windowId, thread_id: result.binding.threadId,
   ...(!result.binding.windowId && result.binding.projectPath ? { project_path: result.binding.projectPath } : {}),
   request_id: result.nativeRequestId, state: failure ? 'FAILED' : result.outcome === 'submitted' ? 'ACKNOWLEDGED' : 'UNKNOWN',

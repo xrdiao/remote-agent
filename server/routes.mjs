@@ -495,6 +495,7 @@ export const ROUTES = {
     run: (s, m) => s.sendMessage(String(m.text ?? ''), m.submit !== false, m.when, cleanMentions(m.mentions),
       { requestId: m.requestId, draft: m.draft, text: m.text, draftEpoch: m.draftEpoch, expectedCodexTurnId: m.expectedCodexTurnId }),
     fail: (s, m, error) => s.emit({ t: 'sendFailed', requestId: m.requestId, message: agentErrorMessage(s.app, error),
+      ...(error?.nativeSubmitObservation && { native_submit_observation: error.nativeSubmitObservation }),
       cancelled: error?.cancelled === true, unknown: error?.outcomeUnknown === true || error?.code === 'CDP_TRANSPORT' }),
   },
   mentionQuery: { switchRead: true,  run: (s, m) => s.mentionQuery(String(m.q ?? '').slice(0, 80), m.cat ? String(m.cat).slice(0, 40) : '', Number(m.seq) || 0, m.trigger === '/' ? '/' : '@', { text: String(m.text ?? ''), start: m.start, caret: m.caret }) },

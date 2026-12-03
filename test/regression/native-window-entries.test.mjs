@@ -68,7 +68,9 @@ function pwaFixture(app) {
       }
       human.push({ k: 'human', i: 'native-message', t: text });
       busy = true;
-      return true;
+      return app === 'devin' ? { submission: {
+        branch: 'shared_acp', handler: 'onSubmit', draft_ready_at: Date.now(), handler_called_at: Date.now(),
+      } } : true;
     },
     modelItemsFast: () => [initialModel, switchModel].map(label => ({ label, checked: label === model })),
     agentModelName: () => model,
@@ -112,6 +114,11 @@ for (const app of ['cursor', 'devin']) {
     assert.deepEqual(calls.map(row => row[0]), [app === 'cursor' ? 'send' : 'submitPrompt']);
     assert.deepEqual(events.filter(row => row.t === 'sent').map(row => [row.requestId, row.messageId, row.queued]),
       [['send', 'native-message', false]]);
+    if (app === 'devin') {
+      const trace = events.find(row => row.t === 'sent').native_submit_observation;
+      assert.equal(trace.handler, 'onSubmit');
+      assert.equal(trace.native_message_id, 'native-message');
+    }
   });
   test('PWA ' + app + ' stop is bound to the selected thread and ignores stale selection', async () => {
     const { message, events, calls, setBusy } = pwaFixture(app);

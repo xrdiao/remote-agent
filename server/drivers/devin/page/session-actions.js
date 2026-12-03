@@ -283,7 +283,8 @@
       const first = Math.max(0, messages.length - 120);
       const human = messages.slice(first).flatMap((row, index) => row.kind === 'user_message'
         ? devinMessageItems([row], 'acp', first + index) : []);
-      return { thread: id, draft: composerDraft(), queued: devinQueued(id), human, confirmedCount: messages.length };
+      return { thread: id, draft: composerDraft(), queued: devinQueued(id), human, confirmedCount: messages.length,
+        ...(previous && { submission: devinComposerObservation(id, previous) }) };
     }
     if (catalog === 'connection') {
       if (!devinLegacy()) return null;

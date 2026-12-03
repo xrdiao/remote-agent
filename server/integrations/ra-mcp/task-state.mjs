@@ -28,6 +28,9 @@ export function assertTaskTransition(previous, row) {
 
 export function taskStartFailure(row, error, isWindows, preflightUncommitted) {
   const phase = row.dispatch_boundary.phase;
+  if (phase === 'submitting' && error.outcomeUnknown === false && error.code === 'native_devin_submission_not_triggered'
+      && error.nativeSubmitObservation?.failure_reason && !error.nativeSubmitObservation.handler_called_at)
+    return { state: 'FAILED', note: error.code };
   if (agentDefinitions[row.app]?.task?.preflightFailureDuringSubmit && phase === 'submitting' && error.outcomeUnknown === false
       && error.code === 'native_opencode_submission_failed') return { state: 'FAILED', note: error.code };
   const approvalBlocked = error.message === 'native_task_approval_initialization_blocked' && row.approval_initialization?.state === 'blocked';

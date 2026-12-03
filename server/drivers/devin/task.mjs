@@ -167,11 +167,11 @@ export function createDevinTaskAdapter(definition) {
       const { view, row, env, verdict, events, requestId, native } = control;
       const exact = { ...binding, projectPath: binding.projectPath ?? row.workspace };
       const address = verdict.target.ws;
-      let approvalInitialization;
+      let approvalInitialization, nativeSubmitObservation;
       const receipt = (outcome, facts = {}) => {
         const ids = { nativeRequestId: requestId, nativeMessageId: facts.nativeMessageId, nativeTurnId: facts.nativeTurnId,
           nativeQueueId: facts.nativeQueueId };
-        return result(exact, context, { outcome, ...facts, ...ids, approvalInitialization,
+        return result(exact, context, { outcome, ...facts, ...ids, approvalInitialization, nativeSubmitObservation,
           proof: evidence('submission', exact, { ...ids, requestId: facts.pendingRequest?.requestId }) });
       };
       const source = nativeSource({ row, env, native, address });
@@ -190,12 +190,18 @@ export function createDevinTaskAdapter(definition) {
         await executeAgentControl(view, { action: 'send', text: args.message, requestId, when });
         await env.waitForAck?.(events, requestId);
       } catch (cause) {
+        if (cause.code === 'native_devin_submission_not_triggered')
+          throw Object.assign(new TaskAdapterError('definitely_not_applied', cause.code, { cause }), {
+            nativeSubmitObservation: cause.nativeSubmitObservation,
+          });
         if (cause.outcomeUnknown === false) throw cause;
         throw new TaskAdapterError('outcome_unknown', 'native_send_outcome_unknown', { cause });
       } finally { delete view.devinTaskSend; }
 
-      const sent = events.findLast(event => event.t === 'sent' && event.requestId === requestId
-        && event.sel === view.selectionKey() && !event.pending);
+      const lastSent = events.findLast(event => event.t === 'sent' && event.requestId === requestId
+        && event.sel === view.selectionKey());
+      const sent = lastSent?.pending ? undefined : lastSent;
+      nativeSubmitObservation = lastSent?.native_submit_observation;
       if (sent?.queued || sent?.queueId) {
         const queue = idValue(sent.queueId) ? { queued: true, nativeQueueId: sent.queueId } : {};
         if (when === 'now') return receipt('unknown', { ...queue, lateSend: queue.queued, reason: 'native_immediate_send_unconfirmed_still_queued' });
@@ -204,7 +210,8 @@ export function createDevinTaskAdapter(definition) {
       if (!idValue(sent?.messageId)) {
         const failed = events.some(event => ['sendFailed','send_failed'].includes(event.t) && event.requestId === requestId);
         const pending = events.some(event => event.t === 'sent' && event.requestId === requestId && event.pending);
-        return receipt('unknown', { reason: failed ? 'native_send_failed' : pending ? 'native_receipt_pending' : 'native_receipt_unconfirmed' });
+        return receipt('unknown', { reason: nativeSubmitObservation?.handler_called_at ? 'native_devin_submission_unconfirmed'
+          : failed ? 'native_send_failed' : pending ? 'native_receipt_pending' : 'native_receipt_unconfirmed' });
       }
       const nativeMessageId = sent.messageId;
       let turn;

@@ -1252,7 +1252,8 @@
         return typeof owner === 'string' && devinNativeId(owner) === key;
       });
       if (!session) continue;
-      const props = codexFiberProps(el, Infinity).find(p => p['data-devin-input-box'] && p.channelId
+      const propsList = exactStoreOwner ? devinCommittedFibers(el).map(fiber => fiber.memoizedProps) : codexFiberProps(el, Infinity);
+      const props = propsList.find(p => p?.['data-devin-input-box'] && p.channelId
         && (!exactStoreOwner || !p.isSecondaryComposer) && typeof p.onSubmit === 'function');
       if (props) return { el, props, session, question: values.find(devinQuestionContext) || null };
     }
@@ -1300,48 +1301,126 @@
     input.setSelectedImages([]);
     return { queueId: row.id, imageCount: row.imageCount };
   };
-  const devinSubmitComposer = async (id, spec = {}) => {
-    devinCheckSession(id);
-    const session = devinSessionRecord(id);
-    if (!session) throw new Error('Devin 原生目录中没有这个会话');
-    if (devinLegacyCli(session) && (spec.now || spec.when === 'now'))
-      throw new Error('当前 Devin CLI 不支持追加到同一轮。请排队，或对已排队的消息选择立即发送。');
-    const control = devinLegacy() && session.providerId !== 'devin-cloud' && devinLegacySubmitControl(id);
-    if (control) {
-      const { props, input, el } = control;
-      const images = input ? input.getSelectedImages().length : attachmentRows().length;
-      if (spec.imageCount && images < spec.imageCount) throw new Error('Devin 输入框里的图片已变化，请重新附加后发送');
+  const devinSharedSendControl = found => {
+    const matches = [...doc.querySelectorAll('button[aria-label]')].flatMap(el => {
+      if (!vis(el) || inItem(el) || !['Send', 'Search'].some(label => nativeLabel(el.getAttribute('aria-label'), label))) return [];
+      const fibers = devinCommittedFibers(el);
+      const props = fibers.map(fiber => fiber.memoizedProps).find(value => typeof value?.checkAndSubmit === 'function'
+        && typeof value.isInputEmpty === 'boolean' && typeof value.submitDisabled === 'boolean');
+      if (!props || !devinContextValues(fibers[0]).some(value => value.store === found.session.store)) return [];
+      return [{ el, props }];
+    });
+    return matches.length === 1 ? matches[0] : null;
+  };
+
+  const devinComposerObservation = (id, requestId) => {
+    const record = window.__remoteAgentDevinComposerSubmissions?.get(requestId);
+    return record?.threadId === id ? { ...record.evidence } : null;
+  };
+
+  const devinSubmitComposer = async (id, spec) => {
+    const submissions = window.__remoteAgentDevinComposerSubmissions ||= new Map();
+    const previous = submissions.get(spec.requestId);
+    if (previous) return { submission: devinComposerObservation(id, spec.requestId) };
+    if (submissions.size >= 256) submissions.delete(submissions.keys().next().value);
+    const observation = {};
+    submissions.set(spec.requestId, { threadId: id, evidence: observation });
+    const reject = (reason, detail) => {
+      observation.failure_reason = reason;
+      if (detail) observation.failure_detail = detail;
+      return { submission: { ...observation } };
+    };
+    const invoke = async (handler, action) => {
+      observation.draft_ready_at ||= Date.now();
+      observation.handler = handler;
+      observation.handler_called_at = Date.now();
+      try {
+        const result = await action();
+        if (result === false) return reject('handler_rejected');
+        return { ...result, submission: { ...observation } };
+      } catch (error) {
+        return reject('handler_rejected', String(error?.message || error).split('\n')[0].slice(0, 300));
+      }
+    };
+    // Readiness can lag behind CDP typing by a React commit. Only the read
+    // gates are polled. The selected native callback below is entered once.
+    try {
+      return await waitForDevinComposer(id, spec, observation, invoke, reject);
+    } catch (error) {
+      return reject('composer_preflight_failed', String(error?.message || error).split('\n')[0].slice(0, 300));
+    }
+  };
+
+  const waitForDevinComposer = async (id, spec, observation, invoke, reject) => {
+    const deadline = performance.now() + 1000;
+    let reason;
+    while (!reason || performance.now() < deadline) {
+      if (activeThread() !== id) return reject('session_changed');
+      const session = devinSessionRecord(id);
+      if (!session) return reject('session_unavailable');
+      const legacy = devinLegacy(), cloud = legacy && session.providerId === 'devin-cloud';
+      observation.branch = cloud ? 'cloud' : legacy ? 'legacy' : 'shared_acp';
+      const control = legacy && devinLegacySubmitControl(id);
+      if (devinLegacyCli(session) && (spec.now || spec.when === 'now')) return reject('steer_unsupported');
+      const found = !control || cloud ? devinNativeSubmission(id, true) : null;
+      const draft = composerDraft();
+      const images = control?.input ? control.input.getSelectedImages().length : attachmentRows().length;
+      const draftMatches = spec.draftText === undefined || draft.trimEnd() === spec.draftText.trimEnd();
+      reason = '';
+      if (!(control || found) || found && composerTarget(doc) !== found.el) reason = 'composer_not_ready';
+      else if (!draftMatches) reason = 'draft_not_committed';
+      else if (images < spec.imageCount) return reject('attachments_changed');
+      else if (control && !found && control.props.isInputEmpty && !images) reason = 'input_empty';
+      else if (found && spec.submit && !cloud) {
+        const send = devinSharedSendControl(found);
+        if (!send) reason = 'send_control_not_bound';
+        else if (send.props.isInputEmpty && !images) reason = 'input_empty';
+        else {
+          observation.draft_ready_at ||= Date.now();
+          if (send.props.submitDisabled || send.el.disabled || send.el.getAttribute('aria-disabled') === 'true')
+            reason = 'send_control_disabled';
+        }
+      }
+      if (!reason) {
+        observation.draft_ready_at ||= Date.now();
+        return runDevinComposer(id, spec, session, control, found, invoke, reject);
+      }
+      if (performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return reject(reason);
+  };
+
+  const runDevinComposer = async (id, spec, session, control, found, invoke, reject) => {
+    if (control && session.providerId !== 'devin-cloud') {
+      const { props, el } = control;
       if (props.isEditingPastMessage || props.isSubmitting || props.isCanceling || props.isSendDisabledMessage
-          || props.isInputEmpty && !images || el.getAttribute('aria-disabled') === 'true')
-        throw new Error('当前 Devin 会话的原生发送操作不可用');
+          || spec.submit && el.disabled || el.getAttribute('aria-disabled') === 'true') return reject('send_control_disabled');
       const { queue, steer } = devinFlowActions(id, session, control);
-      if (spec.submit ? props.isRunning : !props.isRunning) throw new Error('Devin 原生轮次状态已变化，请重试');
-      if (!spec.submit && !spec.now && queue && props.isQueueDisabled) return devinLegacyEnqueue(id, control);
-      if (Object.keys(devinClientRequests(id)).length) throw new Error('请先处理 Devin 当前原生请求');
-      if (!spec.submit && !(spec.now ? steer || queue : queue))
-        throw new Error(spec.now ? '当前 Devin 会话没有可用的原生立即发送操作' : '当前 Devin 会话没有可用的原生排队操作');
-      return props.handleSend({ shouldInterrupt: spec.now === true && !steer });
+      if (spec.submit ? props.isRunning : !props.isRunning) return reject('turn_changed');
+      if (!spec.submit && !spec.now && queue && props.isQueueDisabled)
+        return invoke('redux_enqueue', () => devinLegacyEnqueue(id, control));
+      if (Object.keys(devinClientRequests(id)).length) return reject('native_request_pending');
+      if (!spec.submit && !(spec.now ? steer || queue : queue)) return reject('queue_control_unavailable');
+      return invoke('handleSend', () => props.handleSend({ shouldInterrupt: spec.now === true && !steer }));
     }
-    const found = devinNativeSubmission(id, true);
     if (!found) {
-      const cloud = devinLegacy() && session.providerId === 'devin-cloud' && devinLegacySubmitControl(id);
-      if (spec.submit && cloud && !cloud.el.disabled && !cloud.props.isInputEmpty) return cloud.el.click();
-      throw new Error('Devin 原生输入框尚未就绪');
+      if (spec.submit && !control.el.disabled && control.el.getAttribute('aria-disabled') !== 'true')
+        return invoke('cloud_send_click', () => control.el.click());
+      return reject('send_control_disabled');
     }
-    if (spec.imageCount && attachmentRows().length < spec.imageCount) throw new Error('Devin 输入框里的图片已变化，请重新附加后发送');
-    if (spec.submit || spec.now && devinFlowActions(id, session, control, found).steer) return found.props.onSubmit();
-    if (typeof found.props.onEnqueue !== 'function') {
-      if (spec.now) return found.props.onSubmit();
-      throw new Error('当前 Devin 会话没有可用的原生排队操作');
-    }
-    const before = new Set(devinQueued(id).map(row => row.id));
-    await found.props.onEnqueue();
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    const row = devinQueued(id).find(row => !before.has(row.id));
-    if (!row) return;
-    if (spec.now === true && activeThread() === id && devinQueueTarget(row.id, 'send')) return;
-    return { queueId: row.id, imageCount: row.imageCount,
-      ...(spec.now === true ? { message: '未能立即发送，消息仍在排队' } : {}) };
+    const canEnqueue = typeof found.props.onEnqueue === 'function';
+    if (spec.submit || spec.now && (!canEnqueue || devinFlowActions(id, session, control, found).steer))
+      return invoke('onSubmit', () => found.props.onSubmit());
+    if (!canEnqueue) return reject('queue_control_unavailable');
+    return invoke('onEnqueue', async () => {
+      const before = new Set(devinQueued(id).map(row => row.id));
+      await found.props.onEnqueue();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const row = devinQueued(id).find(row => !before.has(row.id));
+      if (!row || spec.now === true && activeThread() === id && devinQueueTarget(row.id, 'send')) return;
+      return { queueId: row.id, imageCount: row.imageCount,
+        ...(spec.now === true ? { message: '未能立即发送，消息仍在排队' } : {}) };
+    });
   };
   const devinNativeQuestionText = async (id, spec = {}) => {
     const text = String(spec.text ?? '');

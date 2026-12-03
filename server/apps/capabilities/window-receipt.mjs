@@ -16,7 +16,7 @@ function readWindowTranscript(cdp, target, timeout) {
 export async function submitPromptKey(key, queued, submit, target, {
   readEvidence = readWindowTranscript, allowRepeatedQueueText = false, requireUniqueEvidence = false, observeDuringSubmit = false,
   matchesText = (native, expected) => normalizeReceiptText(native) === normalizeReceiptText(expected),
-  isNewUser = () => true,
+  isNewUser = () => true, observeSubmission = () => {}, canAcceptReceipt = () => true,
 } = {}) {
   const binding = ConversationRef.capture(this), cdp = binding.cdp, receipt = this.sendNativeReceipt;
   const stillSelected = () => binding.isCurrent(this);
@@ -54,6 +54,7 @@ export async function submitPromptKey(key, queued, submit, target, {
     return true;
   };
   if (submitError) throw submitError;
+  observeSubmission(result?.submission);
   if (queuedResult()) return true;
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
@@ -67,7 +68,13 @@ export async function submitPromptKey(key, queued, submit, target, {
       continue;
     }
     if (!stillSelected() || before.thread && after.thread && after.thread !== before.thread) break;
+    observeSubmission(result?.submission ?? after.submission);
     if (queuedResult()) return true;
+    if (!canAcceptReceipt()) {
+      if (submitError) throw submitError;
+      await new Promise(resolve => setTimeout(resolve, 125));
+      continue;
+    }
     const newUser = it => !human.has(`${it.i}:${it.sentAt || ''}`)
       && (it.images?.length || 0) >= imageCount
       && isNewUser(it, before, dispatchedAt)
@@ -85,6 +92,7 @@ export async function submitPromptKey(key, queued, submit, target, {
     await new Promise(resolve => setTimeout(resolve, 125));
   }
   if (submitError) throw submitError;
+  observeSubmission(result?.submission);
   receipt.pending = true;
   if (transportError) receipt.message = transportError;
   return queued;

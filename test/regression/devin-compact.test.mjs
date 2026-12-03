@@ -124,21 +124,52 @@ function evaluateTranscript(row, expression) {
   });
 }
 
+const devinPageSource = fs.readFileSync(path.join(process.env.CANDIDATE, 'server/drivers/devin/page/devin.js'), 'utf8');
+const rendererSource = devinPageSource.slice(devinPageSource.indexOf('  const devinSharedSendControl ='),
+  devinPageSource.indexOf('  const devinNativeQuestionText ='));
+
+function runRendererSubmit(row, doc, submit) {
+  const store = {};
+  const editor = {};
+  const button = {
+    get disabled() { return !!stages.submitDisabled; },
+    getAttribute(name) { return name === 'aria-label' ? 'Send' : null; },
+  };
+  const start = Date.now();
+  const view = vm.runInNewContext('(() => {' + rendererSource + '\nreturn { devinSubmitComposer, devinComposerObservation }; })()', {
+    window: {}, setTimeout, performance: { now: () => (Date.now() - start) * 10 },
+    document: {}, doc: { querySelectorAll: () => [button] },
+    activeThread: () => row.threadId, devinSessionRecord: () => row,
+    devinLegacy: () => null, devinLegacyCli: () => false,
+    devinNativeSubmission: () => ({ el: editor, session: { store }, props: { onSubmit: submit } }),
+    composerTarget: () => editor, composerDraft: () => row.draft, attachmentRows: () => [],
+    vis: () => true, inItem: () => false, nativeLabel: (actual, label) => actual === label,
+    devinContextValues: () => [{ store }],
+    devinCommittedFibers: () => [{ memoizedProps: {
+      checkAndSubmit: () => {}, isInputEmpty: !!stages.inputCommitPending, submitDisabled: !!stages.submitDisabled,
+    } }],
+  });
+  row.readComposerObservation = requestId => view.devinComposerObservation(row.threadId, requestId);
+  return view.devinSubmitComposer(row.threadId, { ...doc, submit: true });
+}
+
 const escapedPrompt = value => value.replace(/`/g, String.fromCharCode(92, 96));
 
 function nativeSource(row) {
   return { cdp: { wsUrl: stages.socket || ws, async evaluate(expression) {
     const tail = expression.slice(expression.lastIndexOf('\n})'));
-    const info = tail.match(/\.nativeSessionInfo\((["'])devin\1, "([^"]+)", '([^']+)'\)/);
+    const info = tail.match(/\.nativeSessionInfo\((["'])devin\1, "([^"]+)", '([^']+)'(?:, ("[^"]+"))?\)/);
     if (info) {
       assert.equal(info[2], row.threadId);
       const kind = info[3];
       if (kind === 'context') return viewContext(row);
       if (kind === 'devinActions') return profile(row);
       if (kind === 'receipt') {
-        if (row.transcript) return row.withholdReceipt ||
-          (row.lastReceipt = evaluateTranscript(row, expression));
-        return { thread: row.threadId, draft: '', human: row.human.map(value => ({ ...value })), queued: row.queue.slice() };
+        if (stages.baselineUnavailable) throw Error('Devin 原生会话尚未就绪');
+        const submission = info[4] ? row.readComposerObservation?.(JSON.parse(info[4])) : null;
+        if (row.transcript) return { ...(row.withholdReceipt ||
+          (row.lastReceipt = evaluateTranscript(row, expression))), submission };
+        return { thread: row.threadId, draft: row.draft, human: row.human.map(value => ({ ...value })), queued: row.queue.slice(), submission };
       }
       if (kind === 'fusionState') return requestState(row);
       if (kind === 'cancelState') return observation(row);
@@ -194,29 +225,41 @@ function nativeSource(row) {
     if (kind === 'submitPrompt' || kind === 'queue') {
       if (stages.tracked) assert(taskFiles().some(task => task.thread_id === id
         && task.dispatch_boundary?.phase === 'submitting' && task.dispatch_boundary.request_id === task.task_id));
-      if (doc.when === 'queue' || stages.queueInstead) {
-        const item = { id: 'queue-' + randomUUID(), t: row.draft };
-        row.queue.push(item);
-        return { queueId: item.id, imageCount: 0 };
-      }
-      if (row.transcript) {
-        if (stages.withholdReceipt) row.withholdReceipt = row.lastReceipt;
-        const at = Date.now(), index = row.transcript.messages.length;
-        const message = nativeTranscriptMessage('user_message', escapedPrompt(row.draft),
-          { timestamp: at, clientMessageId: 'native-turn-' + index });
-        row.transcript.messages.push(message);
-        user(row, escapedPrompt(row.draft), 'acp' + index);
-        row.turnId = row.transcript.currentTurnId = 'native-turn-' + index;
-        row.transcript.promptInFlight = true;
-        row.human.at(-1).sentAt = at;
-      } else user(row, row.draft);
-      if (stages.ambiguous) user(row, row.draft);
-      if (stages.replaceAfterWrite) stages.socket = 'ws://fixture/devin-replaced-after-write';
-      if (stages.waitOnSubmit) {
-        row.pending = stages.waitOnSubmit(row);
-        return (row.finishSubmit = Promise.withResolvers()).promise;
-      }
-      return true;
+      const trigger = () => {
+        row.composerTriggers = (row.composerTriggers || 0) + 1;
+        if (stages.handlerError) throw Error(stages.handlerError);
+        return submitToFixture();
+      };
+      const submitToFixture = () => {
+        if (doc.when === 'queue' || stages.queueInstead) {
+          const item = { id: 'queue-' + randomUUID(), t: row.draft };
+          row.queue.push(item);
+          return { queueId: item.id, imageCount: 0 };
+        }
+        if (row.transcript) {
+          if (stages.withholdReceipt) row.withholdReceipt = row.lastReceipt;
+          const at = Date.now(), index = row.transcript.messages.length;
+          const message = nativeTranscriptMessage('user_message', escapedPrompt(row.draft),
+            { timestamp: at, clientMessageId: 'native-turn-' + index });
+          row.transcript.messages.push(message);
+          user(row, escapedPrompt(row.draft), 'acp' + index);
+          row.turnId = row.transcript.currentTurnId = 'native-turn-' + index;
+          row.transcript.promptInFlight = true;
+          row.human.at(-1).sentAt = at;
+        } else user(row, row.draft);
+        if (stages.ambiguous) user(row, row.draft);
+        if (stages.replaceAfterWrite) stages.socket = 'ws://fixture/devin-replaced-after-write';
+        if (stages.waitOnSubmit) {
+          row.pending = stages.waitOnSubmit(row);
+          return (row.finishSubmit = Promise.withResolvers()).promise;
+        }
+        return true;
+      };
+      if (stages.realComposer) return runRendererSubmit(row, doc, trigger);
+      const submission = { branch: row.runtime === 'legacy-acp' ? 'legacy' : 'shared_acp',
+        draft_ready_at: Date.now(), handler_called_at: Date.now() };
+      row.readComposerObservation = requestId => requestId === doc.requestId ? submission : null;
+      return { ...await trigger(), submission };
     }
     if (kind === 'stop') {
       assert.equal(doc.turnId, row.turnId);
@@ -285,6 +328,9 @@ const deps = {
       assert.equal(packet.sel, this.selectionKey());
       if (packet.t === 'send') {
         row.draft = packet.text;
+        if (stages.externalEcho) setTimeout(() => row.human.push({ k: 'human', i: 'external-0', t: packet.text }), 15);
+        if (stages.inputCommitPending && stages.commitAfterMs)
+          setTimeout(() => { stages.inputCommitPending = false; }, stages.commitAfterMs);
         this.sendNativeReceipt = {};
         const now = row.busy && packet.when === 'now';
         const queued = await ui.submitPrompt.call(this, now, row.busy, packet.when, row.busy && !now, [],
@@ -950,4 +996,102 @@ run('Devin closed window releases the seat for the original native binding', asy
     assert(!dispatchCapacity(app, { details: true }).holders.flat().some(row => row.taskId === task.task_id));
     assert.equal(touches('submitPrompt').length, before);
   } finally { delete stages.targetWindow; }
+});
+
+
+async function seedContinuation(id) {
+  const { result: initial } = await submit('seed-' + id, 'first fixture prompt');
+  const row = rows.get(initial.thread_id);
+  terminal(row, 'completed', 'original fixture result');
+  assert.equal((await get(initial.task_id)).state, 'COMPLETED');
+  return Object.assign(row, { parent: initial.task_id });
+}
+
+run('Devin waits for the owning Send control to commit after typing and submits once', async () => {
+  const row = await seedContinuation('devin-committed-composer');
+  stages.realComposer = stages.inputCommitPending = true;
+  stages.commitAfterMs = 45;
+  const req = { app, project_path: root, prompt: 'fixture ready after React commit',
+    client_request_id: 'devin-committed-composer-cont', continue_task_id: row.parent };
+  const previous = row.composerTriggers;
+  const { result } = await good('control', 'submit_task', req);
+  assert.equal(result.state, 'ACKNOWLEDGED');
+  assert.equal(row.composerTriggers, previous + 1);
+  const proof = result.native_submit_observation;
+  assert.equal(proof.branch, 'shared_acp');
+  assert.equal(proof.handler, 'onSubmit');
+  assert.ok(proof.draft_ready_at <= proof.handler_called_at && proof.handler_called_at <= proof.accepted_at);
+  assert.equal(proof.native_message_id, result.native_message_id);
+  assert.equal((await good('control', 'submit_task', req)).task_id, result.task_id);
+  assert.equal(row.composerTriggers, previous + 1);
+  assert.deepEqual((await get(result.task_id)).native_submit_observation, proof);
+  terminal(row, 'completed', 'fixture result');
+});
+
+run('Devin known not-triggered outcomes report the failing gate and never invoke a handler', async () => {
+  const row = await seedContinuation('devin-refused-composer');
+  const previous = row.composerTriggers;
+  for (const [reason, flags] of Object.entries({
+    input_empty: { realComposer: true, inputCommitPending: true },
+    send_control_disabled: { realComposer: true, submitDisabled: true, externalEcho: true },
+    receipt_baseline_unavailable: { realComposer: true, baselineUnavailable: true },
+  })) {
+    Object.assign(stages, flags);
+    const req = { app, project_path: root, prompt: 'fixture ' + reason,
+      client_request_id: 'devin-refused-' + reason, continue_task_id: row.parent };
+    const { value, bad } = await rpc('control', 'submit_task', req);
+    assert(bad);
+    const task = await get(value.task_id);
+    assert.equal(task.state, 'FAILED');
+    assert.equal(task.error, 'native_devin_submission_not_triggered');
+    assert.equal(task.note, 'native_devin_submission_not_triggered');
+    const proof = task.native_submit_observation;
+    assert.equal(proof.failure_reason, reason);
+    assert.equal(proof.handler_called_at, undefined);
+    assert.equal(proof.accepted_at, undefined);
+    assert.equal(!!proof.draft_ready_at, reason === 'send_control_disabled');
+    assert.equal(row.composerTriggers, previous);
+    assert.equal((await rpc('control', 'submit_task', req)).value.task_id, task.task_id);
+    assert.equal(row.composerTriggers, previous);
+    for (const flag of Object.keys(flags)) delete stages[flag];
+  }
+});
+
+run('Devin reads native acceptance while the actual composer handler promise is still pending', async () => {
+  const row = await seedContinuation('devin-pending-handler');
+  stages.realComposer = true;
+  stages.waitOnSubmit = selected => permission(selected, [allowOnce]);
+  const previous = row.composerTriggers;
+  const { result } = await good('control', 'submit_task', {
+    app, project_path: root, prompt: 'accepted before browser callback settles',
+    client_request_id: 'devin-pending-handler-cont', continue_task_id: row.parent,
+  });
+  try {
+    assert.equal(result.state, 'WAITING');
+    assert.equal(result.pending.kind, 'permission');
+    assert.equal(result.native_submit_observation.handler, 'onSubmit');
+    assert.equal(result.native_submit_observation.native_message_id, result.native_message_id);
+    assert.ok(result.native_submit_observation.accepted_at);
+    assert.equal(row.composerTriggers, previous + 1);
+  } finally { row.finishSubmit?.resolve(true); }
+});
+
+run('Devin handler rejection without an original native echo retains UNKNOWN without replay', async () => {
+  const row = await seedContinuation('devin-rejected-handler');
+  stages.realComposer = true;
+  stages.handlerError = 'fixture native callback rejected';
+  const req = { app, project_path: root, prompt: 'native result ambiguous after the call',
+    client_request_id: 'devin-rejected-handler-cont', continue_task_id: row.parent };
+  const previous = row.composerTriggers;
+  const { value } = await rpc('control', 'submit_task', req);
+  const task = await get(value.task_id);
+  assert.equal(task.state, 'UNKNOWN');
+  assert.equal(task.error, 'native_devin_submission_unconfirmed');
+  assert.equal(task.native_submit_observation.failure_reason, 'handler_rejected');
+  assert.equal(task.native_submit_observation.failure_detail, stages.handlerError);
+  assert.ok(task.native_submit_observation.handler_called_at);
+  assert.equal(task.native_submit_observation.accepted_at, undefined);
+  assert.equal(row.composerTriggers, previous + 1);
+  assert.equal((await rpc('control', 'submit_task', req)).value.task_id, task.task_id);
+  assert.equal(row.composerTriggers, previous + 1);
 });

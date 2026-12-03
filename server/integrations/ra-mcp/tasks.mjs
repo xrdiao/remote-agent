@@ -817,6 +817,7 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
           || (outcome?.thread_id && outcome.thread_id !== row.thread_id) || (outcome?.request_id && outcome.request_id !== id)
           || (row.dispatch_boundary.message_id && outcome?.native_message_id && outcome.native_message_id !== row.dispatch_boundary.message_id))
         throw Error('native_submit_identity_mismatch');
+      if (outcome?.native_submit_observation) row.native_submit_observation = outcome.native_submit_observation;
       if(outcome?.native_message_id)row.native_message_id=outcome.native_message_id;
       row.native_request_id=String(outcome?.request_id||row.native_request_id||'').slice(0,160);
       row.native_queued=outcome?.queued===true;
@@ -859,6 +860,7 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       Object.assign(row, taskStartFailure(row, error, IS_WIN, nativeTaskLedger(row.app)?.preflightUncommitted?.(row)));
       diagnostic?.step('result', diagnosticError(error), row.thread_id, { state: row.state });
       row.error=limit(error.message,400);
+      if (error.nativeSubmitObservation) row.native_submit_observation = error.nativeSubmitObservation;
       if (row.error === 'native_opencode_submission_failed' && error.nativeError)
         row.native_error=limit(error.nativeError,2000);
       save(row);
