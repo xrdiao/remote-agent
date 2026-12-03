@@ -620,6 +620,27 @@ run('compact exact follow-up sends only after the native writer is acquired and 
   finish(id);
 });
 
+run('an exact Codex backend send leaves desktop writer contention to the App Server',async()=>{
+  const id=add();
+  scenario.external=id;
+  scenario.acquisitions=0;
+  scenario.desktopOwner=true;
+  backend.writers.delete(id);
+  const send=()=>rpc('control','send_message',{app,window_id,thread_id:id,message:'backend binding',operation_id:randomUUID()});
+  const before=commands.length;
+  scenario.ownerLive=true;
+  assert.equal((await send()).value.state,'FAILED');
+  assert.equal(scenario.acquisitions,1);
+  assert.equal(commands.length,before);
+  scenario.ownerLive=false;
+  const result=await send();
+  assert.equal(result.value.state,'ACKNOWLEDGED',JSON.stringify(result.value));
+  assert.equal(result.value.result.thread_id,id);
+  assert.equal(scenario.acquisitions,2);
+  assert.equal(commands.length,before+1);
+  finish(id);
+});
+
 run('legacy cold dispatch boundary settles exactly once from the original native item', async () => {
   scenario.uncertainSend = true;
   const { value } = await submit('step2-legacy-unknown', 'original legacy payload');

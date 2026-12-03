@@ -78,13 +78,13 @@ function isBackendRow(row, app, env) {
     || (typeof env.isBackendThread === 'function' && env.isBackendThread(row)));
 }
 
-async function evaluate(row, app, native, env, deviceId, ownerProbe) {
+async function evaluate(row, app, native, env, deviceId, ownerProbe, exactBackend = false) {
   if (row.host) return { ok: false, reason: 'remote_session' };
   if (isBackendRow(row, app, env)) {
     if (typeof env.backendInfo !== 'function') return { ok: false, reason: 'codex_backend_unavailable' };
-    const info = await env.backendInfo(str(row.threadId), deviceId, row, ownerProbe);
+    const info = await env.backendInfo(str(row.threadId), deviceId, row, ownerProbe, exactBackend);
     if (!info?.exists || !info.allowed) return { ok: false, reason: 'codex_backend_unavailable' };
-    if (info.nativeOwner) return { ok: false, reason: 'codex_backend_native_owner' };
+    if (info.nativeOwner && !exactBackend) return { ok: false, reason: 'codex_backend_native_owner' };
     if (!info.ready) return { ok: false, reason: 'codex_backend_unavailable' };
     return { ok: true, backend: true, writer: !!info.writer, writable: info.writable, resumable: info.resumable };
   }
@@ -96,9 +96,9 @@ async function evaluate(row, app, native, env, deviceId, ownerProbe) {
   return target ? { ok: true, target } : { ok: false, reason: 'native_cdp_unavailable' };
 }
 
-async function selectSession(deviceId, sel, env, reviewer, project = '', createdContext = null, requireCatalog = false, desktopDispatch = false) {
+async function selectSession(deviceId, sel, env, reviewer, project = '', createdContext = null, requireCatalog = false, desktopDispatch = false, exactBackend = false) {
   if (!await env.validDevice(deviceId)) fail('device_pairing_revoked');
-  const { sessions = [] } = await env.snapshot(deviceId, sel.app, sel.threadId);
+  const { sessions = [] } = await env.snapshot(deviceId, sel.app, sel.threadId, undefined, exactBackend);
   const rows = sessions.filter(row => row && row.app === sel.app
     && str(row.windowId) === sel.windowId && str(row.threadId) === sel.threadId);
   const native = await env.nativeInfo(deviceId, sel.app);
@@ -123,19 +123,19 @@ async function selectSession(deviceId, sel, env, reviewer, project = '', created
   }
   if (project && !await (env.projectMatches || sameProject)(row.workspace, project)) fail('task_project_mismatch');
   if (typeof reviewer === 'function' && !reviewer(row)) fail('session_not_allowed');
-  const verdict = await evaluate(row, sel.app, native, env, deviceId);
+  const verdict = await evaluate(row, sel.app, native, env, deviceId, undefined, exactBackend);
   if (!verdict.ok) fail(verdict.reason);
   return { row, native, verdict };
 }
 
-async function selectCreatedSession(id, sel, env, reviewer, args) {
+async function selectCreatedSession(id, sel, env, reviewer, args, exactBackend) {
   const proof = args.created_session;
   if (!proof || proof.task_id !== args.operation_id || proof.app !== sel.app || proof.project !== args.project_path
       || proof.window_id !== sel.windowId || proof.thread_id !== sel.threadId || !proof.transport
       || typeof env.readContext !== 'function') fail('native_creation_identity_mismatch');
   if (sel.app === 'codex' && sel.windowId === CODEX_BACKEND) {
     if (proof.transport !== CODEX_CREATION_TRANSPORT) fail('native_creation_identity_mismatch');
-    const selected = await selectSession(id, sel, env, reviewer, args.project_path, null, true);
+    const selected = await selectSession(id, sel, env, reviewer, args.project_path, null, true, false, exactBackend);
     const context = await env.readContext(sel, selected.native);
     assertNativeProject(context, args.project_path, sel.threadId);
     return selected;
@@ -250,8 +250,8 @@ async function createRealDeps() {
       const row = authModule.listDevices().find(device => device.id === id);
       return !!row && !authModule.needsTotp(row);
     },
-    snapshot: (id, app, threadId, ownerProbes) => overview.mcpOverviewSnapshot(id, app,
-      { threadId, allowSession: workspaceAllowsSession, ownerProbes }),
+    snapshot: (id, app, threadId, ownerProbes, exactBackend) => overview.mcpOverviewSnapshot(id, app,
+      { threadId, allowSession: workspaceAllowsSession, ownerProbes, exactBackend }),
     nativeInfo: async () => ({
       targets: native.nativeTargets(),
       catalogReady: app => !!native.nativeSessionCatalog(app)?.ready,
@@ -386,18 +386,18 @@ async function createRealDeps() {
     prepareBackendInteraction: (row, receipt, pending, options) =>
       prepareCodexBackendInteraction(codexState.codexBackend, row, receipt, pending, options),
     isBackendThread: row => row.app === 'codex' && str(row.windowId) === CODEX_BACKEND,
-    backendInfo: async (id, _deviceId, row, ownerProbe) => {
+    backendInfo: async (id, _deviceId, row, ownerProbe, exactBackend) => {
       const backend = codexState.codexBackend;
       if (!backend.records.has(id)) return { exists: false };
       let nativeOwner = false;
-      try { nativeOwner = (await (ownerProbe || registry.getUiAdapter('codex').adapter.backendOwner(id, false, '')))?.role === 'owner'; }
+      if (!exactBackend) try { nativeOwner = (await (ownerProbe || registry.getUiAdapter('codex').adapter.backendOwner(id, false, '')))?.role === 'owner'; }
       catch { nativeOwner = true; }
       // Like the phone path, the matching authorized background thread may
       // be the first consumer of the app-server after a relay restart.
       if (!nativeOwner) try { await backend.client.connect(); } catch { /* readiness remains false */ }
       return { exists: true, allowed: true, ready: !!backend.client.ready,
         writer: backend.hasWriter(id), writable: backend.canWrite(id),
-        resumable: backend.canResume(id, row.workspace), nativeOwner };
+        resumable: exactBackend ? !!row.workspace : backend.canResume(id, row.workspace), nativeOwner };
     },
     newRequestId: async () => crypto.randomUUID(),
     withSession: (id, client, action) => sessionModule.withTemporarySession(client, id, action),
@@ -775,14 +775,15 @@ async function withNativeControl(device, args, auth, options, action, deps) {
   requireScope(auth, options.readOnly ? ['ra:read', 'ra:control'] : ['ra:control']);
   const sel = selectArgs(args), requestId = str(args.operation_id) || await env.newRequestId();
   const reviewer = typeof auth?.allowSession === 'function' ? auth.allowSession : env.allowSession;
-  const select = () => selectSession(id, sel, env, reviewer, args.project_path, null, false, options.desktopDispatch);
-  const run = (selected, recheckRead) => runNativeControl({ env, id, sel, requestId, reviewer, args, auth, options, action },
+  const exactBackend = !!options.resumeCodex && sel.app === 'codex' && sel.windowId === CODEX_BACKEND;
+  const select = () => selectSession(id, sel, env, reviewer, args.project_path, null, false, options.desktopDispatch, exactBackend);
+  const run = (selected, recheckRead) => runNativeControl({ env, id, sel, requestId, reviewer, args, auth, options, action, select, exactBackend },
     selected, recheckRead);
   if (options.readOnly || options.retryRead) return retryNativeWindowRead(select, run);
-  return run(args.created_session ? await selectCreatedSession(id, sel, env, reviewer, args) : await select());
+  return run(args.created_session ? await selectCreatedSession(id, sel, env, reviewer, args, exactBackend) : await select());
 }
 
-async function runNativeControl({ env, id, sel, requestId, reviewer, args, auth, options, action },
+async function runNativeControl({ env, id, sel, requestId, reviewer, args, auth, options, action, select, exactBackend },
   { row, native, verdict }, recheckRead) {
   const canAcquire = verdict => options.resumeCodex && verdict.resumable && typeof env.withCodexSendWriter === 'function';
   if (!options.readOnly && verdict.writable === false && !canAcquire(verdict)) fail('codex_runtime_owner_unverified');
@@ -798,6 +799,7 @@ async function runNativeControl({ env, id, sel, requestId, reviewer, args, auth,
   let started = false;
   const control = () => env.withSession(id, client, async view => {
     view.visible = view.notifyVisible = false;
+    if (exactBackend) view.codexExactBackend = true;
     view.controlAuthorization = async () => {
       if (!await env.validDevice(id)) fail('device_pairing_revoked');
       if (reviewer && !reviewer(row)) fail('session_not_allowed');
@@ -817,8 +819,7 @@ async function runNativeControl({ env, id, sel, requestId, reviewer, args, auth,
       }
       // Recheck authorization and the transport after attaching/selecting.
       const reselect = async () => {
-        const current = recheckRead ? await recheckRead()
-          : await selectSession(id, sel, env, reviewer, args.project_path, null, false, options.desktopDispatch);
+        const current = await (recheckRead || select)();
         if (current.verdict.backend !== verdict.backend || current.verdict.target?.ws !== verdict.target?.ws)
           fail('native_window_context_changed');
         if (!options.readOnly && current.verdict.writable === false && !canAcquire(current.verdict)) fail('codex_runtime_owner_unverified');

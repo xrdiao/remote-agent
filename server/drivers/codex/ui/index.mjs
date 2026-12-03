@@ -229,7 +229,7 @@ async function bindBackend(s, req) {
     return !saved?.archived && !saved?.deleted && !row.phoneControl && samePath(path.resolve(localFilePath(row.cwd)), directory);
   })
     .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))[0]?.id);
-  if (id && !codexBackend.hasWriter(id)) {
+  if (id && !s.codexExactBackend && !codexBackend.hasWriter(id)) {
     const candidate = nativeTargets().find(win => win.app === 'codex' && win.pageId === preferred);
     const preferredRoots = candidate && nativeWindowAt(candidate.ws)?.roots;
     const hintPreferred = preferOwnerHint(req.windowId, directory || codexBackend.records.get(id)?.cwd, preferredRoots);
