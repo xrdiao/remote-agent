@@ -371,3 +371,9 @@ NUC 任务 `998728c9-1860-45fc-bd18-8635fbf8cc7a` 的 40 秒 Bash 已应答 `can
 - 对仍有已批准工具待返回的回合，取消沿用精确绑定的 SDK `interrupt()`。等待原生结果时，回执可返回 `cancel_waiting.detail=等待工具结束`。原生工具结果返回后清除该提示，只有匹配的原生中断结果才确认这条取消路径的终态。
 - 在隔离 HOME 中以本地假模型服务驱动实际 Claude SDK 0.3.334 / CLI 2.1.334。第二次探针保留默认原生后台设置，前台 Bash 已运行约 1.6 秒后发出中断。SDK 约 3 ms 返回中断回执，约 8 ms 返回 `aborted_tools`，21 ms 时 Bash 和子进程均已退出，未写入预定的自然结束标记。该探针没有复现 NUC 的延迟。两台正式 3939 均未操作。
 - 新增 4 项回归，覆盖无 `tool_progress` 的应答、工具结果和助手续帧补记、SDK 回调中止，以及延迟中断回执。完整回归 281 项通过，六项静态检查（含 arch）全部通过。源码指纹 `a00d03c89d247a14386de3395085c12ff31d7e470cd4d1025cf2ac7ce1a4917d`。
+
+### Claude 应答修复上线与复测 · 2026-12-03 04:34–04:37
+
+- 上线 `9078d24`：lihe 补丁 `p6-to-p7.patch`，指纹 4783d6e4… → a00d03c8…，PID 922350 → 976754；NUC 工作树 6fe836b → 9078d24，PID 438127 → 452958。两台均确认保留，分支已推送。
+- NUC Claude 任务 `b0ada503-3369-4a3a-9bd7-39b6e34413f7`：批准 60 秒 Bash 后 approve_task 立即返回 RUNNING、approval CONFIRMED（sdkAnsweredRequestId）PASS。运行中 cancel_task 返回 cancel_waiting=等待工具结束；10 秒内 Python 进程已退出，自然结束标记文件未写出，约 62 秒后任务记为 CANCELLED/native_turn_interruption_confirmed。中断 PASS，但此间任务显示 UNKNOWN，确认滞后约一分钟。
+- lihe 回归：Codex `061871ef-…`、Cursor `274551c7-…` PASS。Devin 仍因旧会话停在审批提示未能复测。

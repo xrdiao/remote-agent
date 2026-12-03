@@ -4,13 +4,13 @@
 
 | 位置 | 内容 | 产品指纹 |
 | --- | --- | --- |
-| 正式 3939（lihe，`remote-agent.service`） | v566 + 驱动整理及实机修复（= `6fe836b`），运行目录 `~/adxr_ws/src/remote-agent`（基于 `8a6cd8f` 的未提交工作树，只通过补丁修改），PID 922350 | `4783d6e4…` |
-| 分支 `repair/v566`，工作树 `~/atest/ra-repair` | 已上线源码 = `6fe836b`（已推送到 origin） | `4783d6e4…` |
+| 正式 3939（lihe，`remote-agent.service`） | v566 + 驱动整理及实机修复（= `9078d24`），运行目录 `~/adxr_ws/src/remote-agent`（基于 `8a6cd8f` 的未提交工作树，只通过补丁修改），PID 976754 | `a00d03c8…` |
+| 分支 `repair/v566`，工作树 `~/atest/ra-repair` | 已上线源码 = `9078d24`（已推送到 origin） | `a00d03c8…` |
 | 功能基准 `baseline/v538`，工作树 `~/atest/ra-v538` | lihe 正式 v538 | `b8f30d26…` |
-| NUC 3939（仅 Claude 验收） | 工作树 `~/atest/ra-v566-nuc` @ `6fe836b`，systemd 临时单元 `ra-nuc-relay-v566`（重启电脑后不自动拉起），PID 438127；切换与回滚脚本在 `~/atest/ra-nuc-switch/` | `4783d6e4…` |
+| NUC 3939（仅 Claude 验收） | 工作树 `~/atest/ra-v566-nuc` @ `9078d24`，systemd 临时单元 `ra-nuc-relay-v566`（重启电脑后不自动拉起），PID 452958；切换与回滚脚本在 `~/atest/ra-nuc-switch/` | `a00d03c8…` |
 | rong | 是否运行 3939 未核实 | — |
 
-上线记录：2026-12-02 22:39 v565（`8d0e9203…`）→ v566（`4b40e34f…`）；23:35 → `60f1576`（`87193345…`）；2026-12-03 03:05 → `fb66942`（`34058926…`）；04:07 → `6fe836b`（`4783d6e4…`），04:13 确认保留。前端未改，APP_VERSION 仍为 v566。补丁与回滚补丁在 `~/atest/ra-v566-delivery/`（最新为 `v566b-to-p5.patch` / `p5-to-v566b-rollback.patch`），切换脚本与日志在 `~/tmp/cl/switch-*.{sh,log}`。
+上线记录：2026-12-02 22:39 v565（`8d0e9203…`）→ v566（`4b40e34f…`）；23:35 → `60f1576`（`87193345…`）；2026-12-03 03:05 → `fb66942`（`34058926…`）；04:07 → `6fe836b`（`4783d6e4…`）；04:34 → `9078d24`（`a00d03c8…`），确认保留。前端未改，APP_VERSION 仍为 v566。补丁与回滚补丁在 `~/atest/ra-v566-delivery/`（最新为 `v566b-to-p5.patch` / `p5-to-v566b-rollback.patch`），切换脚本与日志在 `~/tmp/cl/switch-*.{sh,log}`。
 
 ## 验证现状
 
