@@ -80,6 +80,8 @@ export interface NativeSubmissionReceipt extends NativeCreationReceipt {
   generationId?: string;
   queued?: boolean;
   nativeQueueId?: string;
+  pendingRequest?: PendingRequest;
+  failure?: { code: string; message: string };
   nativeSubmission?: Readonly<Record<string, unknown>>;
 }
 export interface PendingRequest {
@@ -119,6 +121,7 @@ export interface TaskObservation {
   output?: string;
   waiting?: string;
   error?: string;
+  errorCode?: string;
   retiredRequestId?: string;
   nativeSubmission?: Readonly<Record<string, unknown>>;
   reconciledRequestId?: string;

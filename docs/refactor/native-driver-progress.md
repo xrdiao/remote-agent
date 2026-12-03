@@ -328,3 +328,15 @@ Cursor 与 Devin 的页面操作、任务回执和窗口发现由各自驱动提
 | 长工具审批后取消 | `990b3600-e5e0-46bd-9347-f78586dae3e5` | FAIL：批准 60s Bash 后审批回执 UNCONFIRMED，任务转 UNKNOWN；运行中 cancel_task 返回 UNKNOWN 且未中断，命令跑完后审批补为 CONFIRMED、任务 COMPLETED |
 
 备注：Claude Code 会拦截超过约 20 秒的前台 sleep 或转后台，取消测试需用真实长命令。
+
+### v566 实机验收缺陷修复 · 2026-12-03
+
+| 问题与实机证据 | 修复与回归 |
+| --- | --- |
+| Devin 续写任务 `041c5b90-1959-442c-9392-7752b7a43c73` 已收到原生用户消息 `acp3`，等待请求 `["acp/devin-cli/marmalade-halibut","4"]`，RA 仍返回 `UNKNOWN/native_submit_unconfirmed` | `ef4434d` 在原生提交尚未返回时核对新增用户消息及同一轮的待处理请求。确认后原任务直接进入 `WAITING`，`pending.id` 可作为 `approve_task.request_id`。新增 2 项回归，覆盖新建立即等待审批与续写立即等待提问，均核对原任务 ID、交互结果和单次发送。 |
+| Claude 在 NUC 的任务 `8a182f72-5826-4838-a29a-7556e12f54fa` 认证过期时回执为 `FAILED/operation_failed` 且 `note=success`。lihe 的任务 `250e3737-9772-43a9-a2b4-6221aea4337a` 收到 `Not logged in · Please run /login` 后停在 `RUNNING`，按原任务取消失败。 | 识别 SDK 原生认证诊断，任务记为 `FAILED/claude_authentication_failed`，错误原文写入 `native_error`。迟到错误沿原任务 ID 核对。缺少原生 interrupt 回执的旧版 SDK，可关闭仍由当前进程持有、与原任务精确绑定的查询，确认查询退出后记为 `CANCELLED`。CLI 明确报告未登录时，能力发现提供不可用原因，已有历史仍可读取。新增 6 项回归，包含错误归属与正常回复误判保护。 |
+
+- `npm run test:regression` 通过 271 项，失败 0。两项修复合计新增 8 项。
+- `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。架构检查仍为 5 处已审查分支、42 条直接导入、20 个各为 1 的动作计数。
+- 源码指纹 `7fbc9daf809a0adb2fed796508034c12609cb574d730ac9acc792e1e4728f84d`。QA 脚本指纹 `0bdcf464768f695133705632801f4a9367662294fd980badec132f148da3e6a9`。
+- 本轮为修复分支的离线验证。正式 3939 未操作，修复未推送。

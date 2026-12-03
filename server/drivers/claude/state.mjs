@@ -132,11 +132,12 @@ class ClaudeTurn {
       && Array.isArray(ids) && ids.length === 2 && ids.includes(this.messageId) && ids.includes(tail.id)
       && (!frame.user_message_uuid || ids.includes(frame.user_message_uuid));
     const exact = joined || matchesPrompt(frame, this.binding.threadId, this.messageId);
+    const failedResult = frame.type === 'result' && (terminalState(frame) === 'failed' || frame.startup_failure_reason);
     const unstamped = frame.user_message_uuid == null && (ids == null || Array.isArray(ids) && !ids.length);
-    if (!frame.parent_tool_use_id && !frame.parent_agent_id && !frame.agent_id &&
-        ((this.yielded || frame.type === 'result' && frame.startup_failure_reason) && (exact || (unstamped && !tail?.yielded)))) {
+    if (!frame.parent_tool_use_id && !frame.parent_agent_id && !frame.agent_id
+        && (this.yielded || failedResult && frame.startup_failure_reason) && (exact || unstamped && !tail?.yielded)) {
       const auth = frame.type === 'assistant' ? authenticationMessage(frame, { assistant: true })
-        : frame.type === 'result' ? authenticationMessage(frame) : '';
+        : failedResult ? authenticationMessage(frame) : '';
       if (auth) {
         if (joined) {
           tail.done = true;
@@ -195,11 +196,11 @@ class ClaudeTurn {
         tail.update({ state: state.toUpperCase(), disposition: 'same_turn', native_turn_id: this.messageId,
           native_message_id: tail.id, native_result_id: frame.uuid, user_message_uuids: [...ids] });
       }
+      const errors = Array.isArray(frame.errors) ? frame.errors.filter(error => typeof error === 'string').join('\n') : '';
       this.finish({ state, output, resultId: frame.uuid, terminalReason: frame.terminal_reason,
         ...(this.fast === true && ['on', 'off', 'cooldown'].includes(frame.fast_mode_state) && { fastMode: frame.fast_mode_state }),
         ...(this.localOutput && { localOutput: this.localOutput }),
-        ...(state === 'failed' && { error: (frame.errors?.filter(error => typeof error === 'string').join('\n')
-          || output || 'Claude native execution failed').slice(0, 2000) }),
+        ...(state === 'failed' && { error: (errors || output || 'Claude native execution failed').slice(0, 2000) }),
         reason: state === 'failed' ? (frame.subtype?.startsWith('error_') ? frame.subtype : 'claude_native_failure')
           : state === 'unknown' ? 'claude_native_result_unclassified' : undefined });
     }
@@ -290,7 +291,7 @@ class ClaudeTurn {
   }
 
   snapshot() {
-    if (this.finished) return this.finished.state === 'cancelled' && !this.cancelReceipt
+    if (this.released) return this.finished.state === 'cancelled' && !this.cancelReceipt
       ? { ...this.finished, state: 'unknown', reason: 'native_cancel_receipt_unconfirmed' } : this.finished;
     if (!this.accepted) return { state: 'unknown', reason: 'native_receipt_pending' };
     const pending = [...this.requests.values()].find(request => !request.settled)?.snapshot;
@@ -845,7 +846,9 @@ export class ClaudeState {
       turn.closeInput();
       if (active.closedByRelay) active.finish({ state: 'cancelled', closedByRelay: true });
       else active.finish({ state: 'unknown', reason: 'claude_stream_closed_without_exact_result' });
-      try { turn.query.close(); } catch {}
+      if (!active.closedByRelay) {
+        try { turn.query.close(); } catch {}
+      }
       if (active !== turn) await this.#release(turn);
       await this.#release(active);
     }

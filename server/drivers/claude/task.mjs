@@ -203,7 +203,7 @@ export function createClaudeTaskAdapter(definition, {
       return { app: definition.id, state: available ? 'ready' : 'unavailable', ready: available,
         observedAt: Date.now(), sessions: catalog.sessions, sdkVersion: catalog.sdkVersion,
         bundledCliVersion: catalog.bundledCliVersion,
-        reason: catalog.auth?.error || unavailableReason || (catalog.auth?.state === 'ready' ? '' : 'claude_cli_auth_not_probed'),
+        reason: authReason,
         operations: {
           create_task: status(available, authReason),
           create_session: status(available, authReason),

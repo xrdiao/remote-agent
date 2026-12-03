@@ -954,8 +954,9 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
         && (status.exactCompletion === true || status.currentTurn === true && !!String(status.text || '').trim());
       const expectedMessage = row.native_message_id || (submitting ? row.dispatch_boundary.message_id : '');
       if (fencedSubmission && status?.adapterSubmissionFailed) {
-        if (cancelOperationId) recordUnknownSettlement(row, cancelOperationId, 'native_opencode_submission_failed', status);
-        row.state='FAILED';row.error=status.errorCode || 'native_opencode_submission_failed';row.note=row.error;
+        const failure = status.errorCode || 'native_opencode_submission_failed';
+        if (cancelOperationId) recordUnknownSettlement(row, cancelOperationId, failure, status);
+        row.state='FAILED';row.error=failure;row.note=failure;
         row.native_error=limit(status.error,2000);row.pending=null;
         save(row);
         return publicTask(row, { nativeObservedAt: observedAt });

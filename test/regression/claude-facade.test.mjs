@@ -122,7 +122,8 @@ const sdk = {
       inputs.push(value);
       query.input = value;
       persistNative(options, value);
-      query.emit({ type: 'system', subtype: 'init', session_id: value.session_id, capabilities: ['interrupt_receipt_v1', 'msg_lifecycle_v1', 'request_marker_lists_v1'] });
+      query.emit({ type: 'system', subtype: 'init', session_id: value.session_id,
+        capabilities: sdk.testCapabilities ?? ['interrupt_receipt_v1', 'msg_lifecycle_v1', 'request_marker_lists_v1'] });
       return query.execute(query, value);
     }).catch(error => { query.error = error; query.close(); });
     return query;
@@ -645,4 +646,124 @@ run('Fusion Claude passes chosen settings to the SDK, consumes the permission re
   await withModels.interaction(null, context, action, sent);
   await withModels.stop(null, context, sent);
   assert.equal(query.stops, 1);
+});
+
+const loginNotice = 'Not logged in · Please run /login';
+const expiredNotice = 'OAuth token has expired. Please obtain a new token or refresh your existing token.';
+function assertAuthFailure(task, detail) {
+  assert.equal(task.state, 'FAILED');
+  assert.equal(task.error, 'claude_authentication_failed');
+  assert.equal(task.note, 'claude_authentication_failed');
+  assert.equal(task.native_error, detail);
+}
+
+run('Claude login notice finishes the original task without a native result frame', async () => {
+  drive = (query, input) => {
+    history.get(input.session_id).pop();
+    query.emit({ type: 'assistant', uuid: randomUUID(), session_id: input.session_id,
+      message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: loginNotice }] } });
+  };
+  const { receipt } = await submit('native-login-notice', 'SDK login failure without result');
+  const query = queries.at(-1);
+  assert.equal(query.input.uuid, receipt.task_id);
+  assertAuthFailure(receipt.result, loginNotice);
+  assertAuthFailure(await readTask(receipt.task_id), loginNotice);
+  assert.equal(stored(receipt.task_id).native_message_id, '');
+  assert.equal((await submit('native-login-notice', 'SDK login failure without result')).receipt.task_id, receipt.task_id);
+  assert.equal(queries.at(-1), query);
+});
+
+run('Claude expired OAuth survives accepted result subtype success with is_error', async () => {
+  drive = (query, input) => query.emit(replay(input));
+  const { receipt } = await submit('native-expired-oauth', 'SDK OAuth result fails after acknowledgment');
+  const query = queries.at(-1);
+  await wait(() => readTask(receipt.task_id), row => row.state === 'RUNNING');
+  const result = linked(query.input, 'result', { subtype: 'success', is_error: true, result: expiredNotice });
+  query.emit(result);
+  const task = await wait(() => readTask(receipt.task_id), row => row.state === 'FAILED');
+  assertAuthFailure(task, expiredNotice);
+  assert.equal(task.native_result_id, result.uuid);
+  const event = pendingOutboundEvents().find(event => event.taskId === task.task_id && event.name === 'task.failed');
+  assert.equal(event?.nativeTurnId, task.task_id);
+});
+
+run('Claude unknown auth failure is reconciled by original task without a resend', async () => {
+  drive = (_query, input) => { history.get(input.session_id).pop(); };
+  const { receipt } = await submit('native-late-auth', 'Do not acknowledge this submission yet');
+  assert.equal(receipt.state, 'UNKNOWN');
+  const query = queries.at(-1);
+  query.emit(linked(query.input, 'result', { subtype: 'error_during_execution', is_error: true, errors: [expiredNotice] }));
+  const task = await wait(() => readTask(receipt.task_id), row => row.state === 'FAILED');
+  assertAuthFailure(task, expiredNotice);
+  assert.equal(queries.at(-1), query);
+  assert.equal(stored(receipt.task_id).native_message_id, '');
+});
+
+run('Claude does not classify a quoted or unrelated login notice as native failure', async () => {
+  drive = (query, input) => {
+    query.emit(replay(input));
+    query.emit(linked(input, 'assistant', { user_message_uuid: randomUUID(), user_message_uuids: [],
+      error: 'authentication_failed', message: { role: 'assistant', model: '<synthetic>', content: loginNotice } }));
+    query.emit(linked(input, 'assistant', { message: { role: 'assistant', model: 'claude-test', content: loginNotice } }));
+    query.emit(completed(input, loginNotice));
+  };
+  const { receipt } = await submit('native-login-quote', 'Quote the login notice');
+  const task = await wait(() => readTask(receipt.task_id), row => row.state === 'COMPLETED');
+  assert.equal(task.output, loginNotice);
+});
+
+run('Claude cancels a legacy SDK query by exact original task when no interrupt receipt exists', async () => {
+  let closed = 0;
+  sdk.testCapabilities = [];
+  try {
+    drive = (query, input) => {
+      const close = query.close;
+      query.close = () => { closed++; close(); };
+      query.emit(replay(input));
+    };
+    const { receipt } = await submit('legacy-owned-query', 'Hold the SDK query');
+    await wait(() => readTask(receipt.task_id), row => row.state === 'RUNNING');
+    const request = { task_id: receipt.task_id, client_request_id: 'cancel-legacy-owned-query' };
+    assert((await call('control', 'cancel_task', request, { ...access, device: stranger })).error);
+    assert.equal(closed, 0);
+    const { receipt: cancel } = await call('control', 'cancel_task', request);
+    assert.equal(cancel.result.state, 'UNKNOWN');
+    assert.equal(cancel.result.cancel_acknowledged, true);
+    const task = await wait(() => readTask(receipt.task_id), row => row.state === 'CANCELLED');
+    assert.equal(task.note, 'native_turn_interruption_confirmed');
+    assert.equal(task.cancel_native_turn_id, receipt.task_id);
+    assert.equal(closed, 1);
+    assert.equal((await call('control', 'cancel_task', request)).receipt.operation_id, cancel.operation_id);
+    assert.equal(closed, 1);
+  } finally {
+    delete sdk.testCapabilities;
+  }
+});
+
+run('Claude capability discovery reports the native CLI logged-out status and keeps history readable', async () => {
+  drive = (query, input) => { query.emit(replay(input)); asResult(query, input, 'retained history'); };
+  const { receipt } = await submit('auth-capability-history', 'Keep this history');
+  const task = await wait(() => readTask(receipt.task_id), row => row.state === 'COMPLETED');
+  const launcher = path.join(home, 'claude-logged-out');
+  fs.writeFileSync(launcher, '#!/bin/sh\n[ "$*" = "auth status" ] || exit 126\nprintf \'%s\\n\' \'{"loggedIn":false}\'\nprintf \'%s\\n\' \''
+    + loginNotice + '\' >&2\nexit 1\n', { mode: 0o700 });
+  const previous = process.env.RA_CLAUDE_BIN;
+  process.env.RA_CLAUDE_BIN = launcher;
+  try {
+    const catalog = await discoverNativeApps(device, row => row.workspace === project, {}, [app]);
+    const claude = catalog.apps.claude;
+    assert.equal(claude.runtime_availability.state, 'unavailable');
+    assert.equal(claude.runtime_availability.reason, loginNotice);
+    assert.equal(claude.service_available, false);
+    for (const action of ['create_task', 'create_session', 'send']) {
+      assert.equal(claude.actions[action].available, false);
+      assert.equal(claude.actions[action].reason, loginNotice);
+    }
+    assert(claude.sessions.some(session => session.thread_id === task.thread_id));
+    const history = await good('read', 'read_session', address(task.thread_id));
+    assert(history.messages.some(message => message.role === 'assistant'));
+    assert.equal(await getFusionProvider(app).connected(), false);
+  } finally {
+    process.env.RA_CLAUDE_BIN = previous;
+  }
 });

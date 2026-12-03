@@ -42,8 +42,9 @@ function identify(context, { tool, arguments: input }) {
 const receipt = (ref, id, result, history, current) => ({
   threadId: ref.threadId, id, ids: history.filter(row => row.type === 'user').map(row => row.uuid),
   turnId: id, generationId: id, current, accepted: true,
-  ended: !!result.resultId, completed: result.state === 'completed' && !!result.resultId,
-  text: result.output || '', error: result.state === 'failed' ? result.reason || 'Claude failed' : '',
+  ended: !!result.resultId || result.state === 'failed' && !!result.error,
+  completed: result.state === 'completed' && !!result.resultId,
+  text: result.output || '', error: result.state === 'failed' ? result.error || result.reason || 'Claude failed' : '',
 });
 
 export const fusionClaude = {
@@ -51,7 +52,7 @@ export const fusionClaude = {
   modelSource: 'Claude Code SDK',
   async connected() {
     const result = await claudeDriver.runtime.probe();
-    return !!result.sdk && !result.executable?.reason;
+    return !!result.sdk && !result.executable?.reason && result.auth?.state !== 'unavailable';
   },
   async models(directory) {
     const { models } = await claudeDriver.runtime.metadata(directory);
