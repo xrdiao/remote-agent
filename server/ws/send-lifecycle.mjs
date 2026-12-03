@@ -1,7 +1,7 @@
 import { cdpRead } from '../cdp.mjs';
 import { withOperation } from '../operations.mjs';
 import { ConversationRef } from '../session/binding.mjs';
-import { isHeadlessAgent } from '../agents/definitions.mjs';
+import { isWindowlessUi } from '../agents/definitions.mjs';
 
 const requestsBySignal = new WeakMap();
 
@@ -67,7 +67,7 @@ export class SendLifecycle {
   }
 
   navigating() {
-    if (this.#session.app === 'opencode' || isHeadlessAgent(this.#session.app)) this.#cancel(() => true, '会话已切换，消息未提交，草稿已保留');
+    if (isWindowlessUi(this.#session.app)) this.#cancel(() => true, '会话已切换，消息未提交，草稿已保留');
   }
 
   disconnected() {

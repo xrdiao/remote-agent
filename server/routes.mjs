@@ -1,13 +1,13 @@
 import { agentDefinitions, connectionAgentIds } from './agents/definitions.mjs';
 import { ConversationRef } from './session/binding.mjs';
 import { updateDevice } from '../lib/auth.mjs';
-import { cdpRead } from './cdp.mjs';
+import { Cdp, cdpRead } from './cdp.mjs';
 import { listWindows, phoneWindows } from './windows.mjs';
 import { PAGE_SRC, helpersCall } from './page/build.mjs';
 import { appPlans, agentErrorMessage } from './agent/context.mjs';
 import { probeLatency } from './latency.mjs';
 import { launchAgents, detectAgents } from './launch.mjs';
-import { inspectCompatibility } from './apps/compatibility.mjs';
+import { EDITORS } from './config.mjs';
 import { AGENT_REGISTRY, nativeRoute, runAdapterMethod, runNativeAction, runNativeQueue } from './apps/index.mjs';
 import { unsupportedCapability } from './apps/adapter.mjs';
 import { importLibrary, favoriteSession, sessionLibrarySnapshot } from '../lib/session-library.mjs';
@@ -110,6 +110,32 @@ function readAllPlans(session, windows) {
   return plansRead.then(() => {
     if (view.current(connection)) view.run(() => session.emit({ t: 'plans', plans: appPlans }), connection);
   });
+}
+
+// An independent diagnostic connection never attaches, focuses or changes a session.
+async function inspectCompatibility(app, windowId = '') {
+  const editor = EDITORS.find(entry => entry.app === app);
+  if (!editor) return { state: 'unknown', reason: 'unsupported-app' };
+  let host, chat;
+  try {
+    const windows = (await AGENT_REGISTRY[app]?.discover() || []).filter(win => !win.app || win.app === app);
+    const target = windowId ? windows.find(win => (win.pageId || win.id) === windowId) : windows[0];
+    if (!target) return { state: 'pending', reason: 'window-unavailable' };
+    host = new Cdp(target.ws);
+    await host.connect(3000);
+    const expression = helpersCall(`agentCompatibility(${JSON.stringify(app)})`);
+    const data = await host.evaluate(expression, { timeout: 5000 });
+    if (target.chatWs) {
+      chat = new Cdp(target.chatWs);
+      await chat.connect(3000);
+      const view = await chat.evaluate(expression, { timeout: 5000 });
+      data.features = view.features;
+      data.versions.extension = view.versions.extension;
+    }
+    return { ...data, windowId: target.pageId || target.id };
+  } catch {
+    return { state: 'unknown', reason: 'read-failed' };
+  } finally { chat?.close(); host?.close(); }
 }
 
 const questionDone = (s, m, result) => s.emit({ t: 'questionDone', requestId: m.requestId, sel: s.selectionKey(), ok: true,
@@ -389,7 +415,7 @@ export const ROUTES = {
   file: { switchRead: true,  run: (s, m) => s.openFile(String(m.path ?? ''), String(m.diff ?? ''), m.changes === true, m.requestId) },
   click: { run: (s, m) => s.clickButton(m.item, m.n, m.actionId, m.label, m.sel, m.requestId) },
   codexRetry: { fast: true, fastRun: (s, m) => {
-    if (s.app !== 'codex' || m.sel !== s.selectionKey()) return;
+    if (!agentDefinitions[s.app]?.ui?.chat?.retryCapacity || m.sel !== s.selectionKey()) return;
     configureNativeRetry(s.deviceId, nativeWindow(s.cdp), { enabled: m.enabled === true,
       count: Math.max(1, Math.min(5, Math.round(Number(m.count) || 1))), thread: s.threadId || '', sel: m.sel });
   } },

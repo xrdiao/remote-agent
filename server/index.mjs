@@ -1,14 +1,15 @@
+import { agentDefinitions, isWindowAgent } from './agents/definitions.mjs';
+import { openCodeDriver } from './drivers/opencode/index.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CONFIG, PORT, HOST, CDP_URL, CODEX_CDP_URL, EDITORS, TUNNEL, PUBLISH_REPO, ALLOWED_ORIGINS, loadConfig } from './config.mjs';
+import { CONFIG, PORT, HOST, CDP_URL, EDITORS, TUNNEL, PUBLISH_REPO, ALLOWED_ORIGINS, loadConfig } from './config.mjs';
 import { DATA_DIR, computerId, listDevices, saveState, saveConfig, normalizeAppUrl } from '../lib/auth.mjs';
 import { startWatcher } from '../lib/notify.mjs';
 import { themeFor } from '../lib/theme.mjs';
 import { warmHighlighter } from '../lib/highlight.mjs';
 import { listWindows } from './windows.mjs';
-import { codexWindows } from './drivers/codex/window/index.mjs';
 import { handleApi } from './http/api.mjs';
 import { SECURITY_HEADERS, serveApp, json, corsHeaders, originAllowed } from './http/static.mjs';
 import { attachWss } from './ws.mjs';
@@ -23,7 +24,6 @@ import { AGENT_REGISTRY } from './apps/index.mjs';
 import { fusionRuntime } from './fusion/runner.mjs';
 import { attachFusionPresenter } from './fusion/presenter.mjs';
 import { terminalService } from './terminal-service.mjs';
-import { openCodeDriver } from './drivers/opencode/index.mjs';
 import { codexBackend } from './drivers/codex/app-server/index.mjs';
 import { authorizeClaudeQueueMcp, claudeDriver, startClaudeQueue } from './drivers/claude/index.mjs';
 import { initializeUploads } from '../lib/uploads.mjs';
@@ -144,11 +144,9 @@ async function watchTargets() {
       console.log('[ra-native-qa] ' + diagnostic);
     }
   }
-  const out = wins.filter(w => w.app !== 'codex' && w.app !== 'opencode');
-  for (const p of await codexWindows(CODEX_CDP_URL)) {
-    if (!p.chatWs) continue;
-    out.push({ id: `codex:${p.pageId}`, title: p.title, ws: p.chatWs, editorWs: p.ws, app: 'codex', pageId: p.pageId, kind: 'local' });
-  }
+  const out = wins.filter(win => isWindowAgent(win.app) && !agentDefinitions[win.app]?.ui?.window?.sharedEntry);
+  for (const { adapter } of Object.values(AGENT_REGISTRY)) if (adapter.watchTargets)
+    out.push(...await adapter.watchTargets());
   return out;
 }
 
@@ -196,7 +194,7 @@ server.listen(PORT, HOST, async () => {
   });
   try {
     const wins = await listWindows();
-    if (wins.some(win => win.app === 'opencode')) await openCodeDriver.runtime.connect();
+    for (const app of new Set(wins.map(win => win.app))) await AGENT_REGISTRY[app]?.adapter.connectRuntime?.();
     console.log(`已连上 ${wins.length} 个窗口：${wins.map(w => `${w.app}:${w.title}`).join(' | ')}`);
   } catch (e) {
     console.log(`!! ${e.message}`);

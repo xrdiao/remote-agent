@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../../agents/definitions.mjs';
 // This is the public MCP contract; the private bridge independently validates it.
 const string = (description, maxLength = 256) => ({ type: 'string', description, minLength: 1, maxLength });
 const scope = { workspace_id: string('Authorized workspace ID returned by list_workspaces.') };
@@ -38,7 +39,7 @@ export function validateTool(name, args) {
 }
 export const exposedTools = policy => definitions.filter(t => {
   if (['create_file', 'save_file'].includes(t.name)) return policy.workspaces.some(w => w.kind === 'local' && w.permissions.includes('write'));
-  if (t.name === 'send_message') return policy.sessions.some(s => s.app === 'opencode' && s.permissions.includes('send'));
+  if (t.name === 'send_message') return policy.sessions.some(s => agentDefinitions[s.app]?.ui?.chatgpt?.send && s.permissions.includes('send'));
   if (t.name === 'operation_status') return policy.workspaces.some(w => w.permissions.includes('write')) || policy.sessions.some(s => s.permissions.includes('send'));
   return true;
 });

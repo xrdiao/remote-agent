@@ -641,7 +641,7 @@ export class NativeWindow {
     return unregister;
   }
   async readReceipts() {
-    if (this.win?.app !== 'codex' || !this.sends.size) return;
+    if (!agentDefinitions[this.win?.app]?.ui?.chat?.nativeSendReceipts || !this.sends.size) return;
     if (this.receiptRead) {
       this.receiptAgain = true;
       return this.receiptRead.promise;
@@ -716,7 +716,7 @@ export class NativeWindow {
     }
   }
   retryCapacity(result) {
-    if (this.win?.app !== 'codex' || this.retrying) return;
+    if (!agentDefinitions[this.win?.app]?.ui?.chat?.retryCapacity || this.retrying) return;
     const chat = result?.chat;
     const retryLabel = /^(Retry|Try(?: again)?|重试|再试一次)$/i;
     const item = chat?.items?.find(row => (row.capacity || row.kind === 'capacity') && row.b?.some(label => retryLabel.test(label)));

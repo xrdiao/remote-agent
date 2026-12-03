@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -117,13 +118,14 @@ export class FusionModelCatalog {
     return { ...this.sourceView(source), ...source.value };
   }
   profile(app, id) {
-    if (app === 'cursor' && ['default', 'auto', 'Auto', 'auto-smart'].includes(id)) return {
-      kind: 'native-router', description: 'Cursor 原生 Auto；内部型号未知，按当前软件计费口径比较。', sources: [],
+    const policy = agentDefinitions[app]?.fusion?.modelCatalog;
+    if (policy?.adaptiveIds?.includes(id)) return {
+      kind: 'native-router', description: policy.adaptiveDescription, sources: [],
     };
     const records = this.data.sources.filter(source => source.kind === 'model-catalog')
       .flatMap(source => (source.value || []).filter(model => model.ids.includes(id) || suffix(model.canonical) === id)
         .map(model => ({ ...model, source: this.sourceView(source) })));
-    const candidates = records.filter(model => app !== 'codex' || model.canonical.startsWith('openai/'));
+    const candidates = records.filter(model => !policy?.providerPrefix || model.canonical.startsWith(policy.providerPrefix));
     const identities = [...new Set(candidates.map(model => model.canonical))];
     if (identities.length !== 1) return { kind: identities.length ? 'ambiguous' : 'unknown', sources: [], canonical: null };
     const canonical = identities[0];

@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import crypto from 'node:crypto';
 import { fusionSummary, NATIVE_UNSETTLED, stateOfFusionRun } from './state.mjs';
 import { fusionPendingReviews } from './control.mjs';
@@ -26,10 +27,10 @@ function nativeInteractions(run, runner) {
     if (!live) return [];
     const requests = live.chat?.questions?.codex ? live.chat.questions.requests || [] : [];
     const questions = live.chat?.questions?.codex ? null : live.chat?.questions;
-    const openCodeQuestions = attempt.app === 'opencode' ? (live.chat?.items || []).filter(row => row.k === 'opencodeQuestion') : [];
+    const openCodeQuestions = agentDefinitions[attempt.app]?.task?.approvalViaApi ? (live.chat?.items || []).filter(row => row.k === 'opencodeQuestion') : [];
     const items = (live.chat?.items || []).flatMap(item => {
       const key = item.btnItem || item.i, waiting = live.state?.waiting;
-      if (attempt.app === 'cursor') {
+      if (agentDefinitions[attempt.app]?.task?.generationBound) {
         if (!item.approvalId || !live.state?.waitingToolIds?.includes(item.approvalId)) return [];
         const buttons = (item.b || []).flatMap((label, n) => {
           const actionId = item.actions?.[n];
@@ -144,9 +145,9 @@ function controllerView(run, tasks, index, runner) {
     run.works.map(work => [work.id, work.status, work.deliveries.map(row => [row.mainAttemptId, row.nativeTurnId, row.endedAt])]),
   ])).digest('hex') : '';
   const binding = run.bindings.find(row => row.id === bindingId);
-  const nativeWindowId = binding && (binding.app === 'codex' || binding.windowId.startsWith(binding.app + ':')
+  const nativeWindowId = binding && (agentDefinitions[binding.app]?.ui?.window?.sharedEntry || binding.windowId.startsWith(binding.app + ':')
     ? binding.windowId : `${binding.app}:${binding.windowId}`);
-  const target = binding ? { computer: run.computer, win: binding.app === 'codex' ? 'codex' : nativeWindowId,
+  const target = binding ? { computer: run.computer, win: agentDefinitions[binding.app]?.ui?.window?.sharedEntry ? binding.app : nativeWindowId,
     windowId: nativeWindowId, threadId: binding.threadId, project: { root: binding.project.root, host: binding.host || '' } } : null;
   return { ...fusionSummary(run), ...(failure || runner?.writeBlocked ? { blockedReason: 'Fusion 状态写入失败，请检查 Relay 日志并继续核对' } : {}), main: { app, model, effort, bindingId, windowId, preparing, error, projectTrust, target },
     internalInputs: run.attempts.filter(row => row.kind === 'main' && row.origin === 'events' && row.native?.messageId)
@@ -199,7 +200,7 @@ export function attachFusionPresenter(runtime = fusionRuntime, viewers = fusionV
     // The native controller can settle while the displayed transcript's
     // observer has no new DOM mutation. Read the same main binding on its terminal event.
     const latestMain = run.attempts.findLast(row => row.kind === 'main' && row.bindingId === run.main.bindingId && row.acceptedAt);
-    const terminal = latestMain?.app === 'codex' && latestMain.endedAt && latestMain.nativeTerminal && latestMain.native;
+    const terminal = agentDefinitions[latestMain?.app]?.ui?.window?.sharedEntry && latestMain.endedAt && latestMain.nativeTerminal && latestMain.native;
     const refresh = terminal?.turnId && publishedMainTurns.get(run) !== terminal.turnId;
     if (refresh) publishedMainTurns.set(run, terminal.turnId);
     for (const viewer of viewers) {
@@ -210,7 +211,7 @@ export function attachFusionPresenter(runtime = fusionRuntime, viewers = fusionV
           if (viewer.fusionRun?.id === run.id) viewer.fusionRun = null;
           continue;
         }
-        if (refresh && viewer.fusionRun === run && viewer.app === 'codex' && viewer.visible && viewer.mode === 'chat'
+        if (refresh && viewer.fusionRun === run && agentDefinitions[viewer.app]?.ui?.window?.sharedEntry && viewer.visible && viewer.mode === 'chat'
             && viewer.bindingReady && viewer.threadId === terminal.threadId) {
           viewer.connectionView.run(() => cdpRead.run(null, () => viewer.pollChat(true))
             .catch(error => runtime.state.report('main transcript', error, run)));

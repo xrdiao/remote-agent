@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { dispatchQueueChanged, registerDispatchActivity } from '../agent/dispatch-capacity.mjs';
 import { assertNativeSessionUnclaimedByTask } from '../session/task-ownership.mjs';
 import fs from 'node:fs';
@@ -8,7 +9,6 @@ import { workspaces } from '../../lib/files.mjs';
 import { computerId } from '../../lib/auth.mjs';
 import { normPath, pathKey, findBin, localFilePath } from '../../lib/platform.mjs';
 import { FusionStore } from './store.mjs';
-import { CODEX_BACKEND } from '../drivers/codex/app-server/index.mjs';
 import { sharesFusionMainCapacity, taskSessionKey } from '../agents/definitions.mjs';
 
 export const FUSION_ACTIVE = ['running', 'waiting', 'recovering', 'stopping'];
@@ -226,7 +226,7 @@ export function newFusionRun(deviceId, project, main, tier = 'balanced') {
 }
 export function rememberFusionMainWindow(controller, selection, roots) {
   const binding = controller.bindings.find(row => row.id === controller.main.bindingId);
-  if (!binding || binding.app === 'codex' && binding.windowId === CODEX_BACKEND
+  if (!binding || binding.windowId && agentDefinitions[binding.app]?.fusion?.routes?.backend?.windowId === binding.windowId
       || binding.app !== selection.app || binding.threadId !== selection.threadId
       || !roots.some(root => fusionProject(root.root, root.host || '')?.id === binding.project.id)) return;
   if (binding.windowId === selection.windowId && controller.main.windowId === selection.windowId) return;

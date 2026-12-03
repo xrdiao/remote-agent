@@ -19,9 +19,8 @@ import { assertNativeSessionUnclaimedByTask, reconcileNativeSessionTaskClaim } f
 import { nativeCostSnapshot } from './cost.mjs';
 import { fusionModelCatalog } from './model-catalog.mjs';
 import { FUSION_TOOLS, fusionControllerPrompt, fusionTaskInput } from './control.mjs';
-import { fusionProviders } from '../agents/registry.mjs';
+import { fusionProviders, UI_AGENT_REGISTRY } from '../agents/registry.mjs';
 import { agentDefinitions, taskSessionKey } from '../agents/definitions.mjs';
-import { fusionProviderFor } from './providers.mjs';
 import { chatForWire } from '../chat-images.mjs';
 import { publishSessionCleanup, publishSessionChange } from '../../lib/session-library.mjs';
 import { runNativeEffect, recordNativeTerminal } from './effects.mjs';
@@ -53,6 +52,14 @@ export async function fusionWorkspaceSnapshot(project, scope = []) {
       sha256: crypto.createHash('sha256').update(await fs.readFile(path.join(root, name))).digest('hex') })));
     return { available: true, at: Date.now(), source: '执行边界的 Git 工作区与指定文件快照', status: status.stdout, diff: diff.stdout, untracked: files, files: scopedFiles };
   } catch (error) { return { available: false, at: Date.now(), reason: error.message, files: scopedFiles }; }
+}
+
+export function fusionProviderFor(context, adapterRegistry, providers = fusionProviders) {
+  const provider = providers.forContext(context);
+  if (adapterRegistry && adapterRegistry !== UI_AGENT_REGISTRY
+      && !adapterRegistry[provider.app]?.native?.[provider.kind])
+    throw new Error('未登记 Fusion 原生传输');
+  return provider;
 }
 
 export class FusionAgent {

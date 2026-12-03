@@ -60,16 +60,17 @@ export function defineAgentDefinitions(entries) {
 export const agentDefinitions = defineAgentDefinitions([
   {
     id: 'cursor', name: 'Cursor', role: 'executor',
-    ui: { project: { grouped: true, requireConfirmedRoot: true }, chat: { prefetchThinking: true, reopenComposer: true }, menu: { sharedRead: ['model', 'effort'] }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CDP_URL', port: 'CDP_PORT', defaultPort: 9222 }, capabilities: { ...desktopUi } },
+    ui: { editorBin: 'cursor', chatgpt: { read: true, requiresWindow: true }, project: { grouped: true, exactWindowsCatalog: true, requireConfirmedRoot: true, recoveryCatalog: 'complete' }, chat: { prefetchThinking: true, reopenComposer: true }, menu: { sharedRead: ['model', 'effort'] }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CDP_URL', port: 'CDP_PORT', defaultPort: 9222 }, capabilities: { ...desktopUi } },
     task: { order: 2, catalogOrder: 1, transports: { window: 'cursor:cdp' }, desktopDispatch: true, legacyDesktopCallback: true,
       exactWindowActions: true, generationBound: true, projectlessContext: true, waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       capabilities: { ...nativeTask, nativeQueue: true, steer: true } },
-    fusion: { kind: 'window', projectBoundCarrier: true, clientAssignedThread: true, settingsReceipt: true, guardSingleSession: true,
+    fusion: { kind: 'window', modelCatalog: { adaptiveIds: ['default', 'auto', 'Auto', 'auto-smart'],
+      adaptiveDescription: 'Cursor 原生 Auto；内部型号未知，按当前软件计费口径比较。' }, projectBoundCarrier: true, clientAssignedThread: true, settingsReceipt: true, guardSingleSession: true,
       routes: { window: { transport: 'native', ...fusionRoles } } },
   },
   {
     id: 'devin', name: 'Devin', role: 'executor',
-    ui: { window: { verifyInitialSession: true, recoverEmpty: true }, project: { grouped: true, sessionCwd: true, standaloneRestore: true }, chat: { nativeDetails: true, queueDeliveryReceipt: true, editReturnsDraft: true, nativeTextQuestion: true }, menu: { threadBoundFast: true, fusionPicker: true, confirmListedModel: true }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'DEVIN_CDP_URL', port: 'DEVIN_CDP_PORT', defaultPort: 9223 },
+    ui: { editorBin: 'devin', terminalLaunchWithoutProxy: true, resolveTextFileLocally: true, chatgpt: { read: true, requiresWindow: true }, window: { verifyInitialSession: true, recoverEmpty: true }, project: { grouped: true, sessionCwd: true, standaloneRestore: true, recoveryCatalog: 'confirmed-missing', recoveryPrefix: 'acp/devin-cli/', removeByArchive: true }, chat: { nativeDetails: true, queueDeliveryReceipt: true, editReturnsDraft: true, nativeTextQuestion: true }, menu: { threadBoundFast: true, fusionPicker: true, confirmListedModel: true }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'DEVIN_CDP_URL', port: 'DEVIN_CDP_PORT', defaultPort: 9223 },
       capabilities: { ...desktopUi, fileReferences: true } },
     task: { order: 3, catalogOrder: 2, transports: { window: 'devin:cdp' }, desktopDispatch: true, legacyDesktopCallback: true,
       exactWindowActions: true, cancelBinding: 'turn', waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
@@ -78,23 +79,23 @@ export const agentDefinitions = defineAgentDefinitions([
   },
   {
     id: 'codex', name: 'Codex', role: 'executor',
-    ui: { chat: { boundNativeHistory: true, editUpdatesQueue: true }, menu: { threadBoundPermission: true, confirmListedModel: true }, routes: { earlyCatalog: true, backgroundUsage: true, backgroundHistory: true }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CODEX_CDP_URL', port: 'CODEX_CDP_PORT', defaultPort: 9224 },
-      overviewOrder: 2, window: { sharedEntry: true, threadExpression: 'codexThread()', recoverInitial: true, deferMenuPrefetch: true }, capabilities: { ...desktopUi, permissionReceipt: true, fileReferences: true, fork: true } },
+    ui: { editorBin: 'code', chatgpt: { read: true, requiresWindow: true }, extension: { prefix: 'openai.chatgpt-', missing: '已找到 VS Code，Codex 扩展待确认' }, chat: { boundNativeHistory: true, nativeSendReceipts: true, retryCapacity: true, editUpdatesQueue: true }, menu: { threadBoundPermission: true, standaloneFastMenu: true, confirmListedModel: true }, routes: { earlyCatalog: true, backgroundUsage: true, backgroundHistory: true }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CODEX_CDP_URL', port: 'CODEX_CDP_PORT', defaultPort: 9224 },
+      overviewOrder: 2, window: { sharedEntry: true, serialNativeCommands: true, threadExpression: 'codexThread()', recoverInitial: true, deferMenuPrefetch: true }, capabilities: { ...desktopUi, permissionReceipt: true, fileReferences: true, fork: true } },
     task: { order: 1, catalogOrder: 0, transports: { window: 'codex:cdp', backend: 'codex:app-server' },
       addressing: { window: { otherWindows: true }, backend: { windowId: 'backend', create: true } },
-      exactWindowActions: true, cancelBinding: 'turn', createTransport: 'codex:app-server', submissionModes: ['idle', 'queue', 'now'],
+      exactWindowActions: true, cancelBinding: 'turn', defaultNewApproval: 'approve_for_me', createTransport: 'codex:app-server', submissionModes: ['idle', 'queue', 'now'],
       exclusiveNewApproval: true, ownerRelocation: true, capabilities: { ...nativeTask, nativeQueue: true, taskQueue: true, steer: true } },
-    fusion: { kind: 'window', localController: 'backend', localWorker: 'backend',
+    fusion: { kind: 'window', modelCatalog: { providerPrefix: 'openai/' }, localController: 'backend', localWorker: 'backend',
       routes: { window: { transport: 'native', ...fusionRoles },
         backend: { transport: 'backend', windowId: 'backend', sharedMainCapacity: true, ...fusionRoles } } },
   },
   {
     id: 'opencode', name: 'OpenCode', role: 'executor',
-    ui: { kind: 'api', overviewOrder: 0, connection: true, sessionLibrary: true,
+    ui: { chatgpt: { read: true, send: true }, nativeLauncher: true, kind: 'api', discoverAtStartup: true, applyNativeRouteLeases: true, overviewOrder: 0, connection: true, sessionLibrary: true,
       capabilities: { ...noComposerUi, model: true, effort: true, questions: true, approvals: true, permissionReceipt: true,
         attachments: true, editor: true, terminal: true, usage: false } },
     task: { order: 0, catalogOrder: 3, transports: { api: 'opencode:api' }, fencedSubmission: true, creationMode: 'new_opencode_session',
-      reconcileEmptyCreation: 'native_opencode_submit_never_dispatched', reconcileRetiredRequests: true,
+      reconcileEmptyCreation: 'native_opencode_submit_never_dispatched', reconcileRetiredRequests: true, preflightFailureDuringSubmit: true,
       cancellationIsolationBasis: 'native_opencode_cancel_state', approvalViaApi: true,
       defaultEffortAliases: ['default', '默认（服务端）'],
       capabilities: { ...nativeTask } },
@@ -111,7 +112,7 @@ export const agentDefinitions = defineAgentDefinitions([
       terminal: true, usage: true, queue: true, queueEdit: true, goalPause: false, goalResume: false,
     } },
     task: { order: 4, catalogOrder: 4, windowless: true, fencedSubmission: true, transports: { sdk: 'claude:agent-sdk' },
-      directSubmissionFence: true, nativeDefaultApproval: true, retainCancelTurn: true,
+      directSubmissionFence: true, imageOnlyInput: true, nativeDefaultApproval: true, retainCancelTurn: true,
       capabilities: { ...nativeTask, raQueue: true, steer: true } },
     fusion: { kind: 'sdk', localController: 'sdk', localWorker: 'sdk', routes: { sdk: { transport: 'claude:agent-sdk',
       windowId: 'claude', controller: true, worker: true, sharedMainCapacity: true } } },
@@ -176,6 +177,7 @@ export function taskAddressCapability(app, windowId, key) {
   return (taskTransport(task, windowId, windowId ? undefined : 'session')?.[key] ?? task?.[key]) === true;
 }
 export const isWindowlessUi = app => ['headless', 'api'].includes(agentDefinitions[app]?.ui?.kind);
+export const isWindowAgent = app => agentDefinitions[app]?.ui?.kind === 'window';
 export const isHeadlessAgent = app => agentDefinitions[app]?.ui?.kind === 'headless';
 export function sharesFusionMainCapacity(app, windowId) {
   return Object.values(agentDefinitions[app]?.fusion?.routes || {})

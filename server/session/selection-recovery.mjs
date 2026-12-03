@@ -1,13 +1,15 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
+import { getUiAdapter } from '../agents/registry.mjs';
 import { invalidateSelection, recoveryScope, recoverySnapshot } from '../../lib/auth.mjs';
 import { cdpRead } from '../cdp.mjs';
 import { withNativeWindowRead } from '../native-windows.mjs';
 import { helpersCall } from '../page/build.mjs';
 import { listWindows } from '../windows.mjs';
-import { openCodeBinding, openCodeDriver } from '../drivers/opencode/index.mjs';
 
 async function desktopSelectionMissing(selection, signal) {
   const { app, threadId } = selection;
-  if (app === 'devin' && !threadId.startsWith('acp/devin-cli/')) return false;
+  const prefix = agentDefinitions[app]?.ui?.project?.recoveryPrefix;
+  if (prefix && !threadId.startsWith(prefix)) return false;
   const localWindows = async () => (await listWindows(null, app)).filter(win => win.kind !== 'ssh');
   const windows = await localWindows();
   if (!windows.length) return false;
@@ -23,15 +25,16 @@ async function desktopSelectionMissing(selection, signal) {
 
 export function catalogProvesAbsence(app, threadId, catalog) {
   return catalog?.ready === true && Array.isArray(catalog.rows) && !catalog.rows.some(row => row.id === threadId)
-    && (app === 'devin' ? catalog.cliReady === true && catalog.missing?.includes(threadId) === true
-      : app === 'cursor' && catalog.complete === true);
+    && (agentDefinitions[app]?.ui?.project?.recoveryCatalog === 'confirmed-missing'
+      ? catalog.cliReady === true && catalog.missing?.includes(threadId) === true
+      : agentDefinitions[app]?.ui?.project?.recoveryCatalog === 'complete' && catalog.complete === true);
 }
 
 async function provesAbsence(selection, signal) {
   if (selection.project.host) return false;
-  if (selection.app === 'opencode')
-    return openCodeDriver.session.isMissing(openCodeBinding(selection.threadId, selection.project.root), { signal });
-  if (['devin', 'cursor'].includes(selection.app)) return desktopSelectionMissing(selection, signal);
+  const native = getUiAdapter(selection.app)?.adapter.sessionMissing;
+  if (native) return native(selection, signal);
+  if (agentDefinitions[selection.app]?.ui?.project?.recoveryCatalog) return desktopSelectionMissing(selection, signal);
   return false;
 }
 
@@ -44,7 +47,7 @@ export async function recoverEntrySelection(deviceId, app, request, assertCurren
     : [snapshot.last, snapshot.app].find(item => item?.app === app && item.windowId === request.windowId
       && item.id === request.id && recoveryScope(item) === recoveryScope({ ...request, app }));
   const selected = request.restore && source ? { ...request, ...source } : request;
-  if (!verify || !recoveryScope(source) || !['opencode', 'devin', 'cursor'].includes(app)) return selected;
+  if (!verify || !recoveryScope(source) || !(getUiAdapter(app)?.adapter.sessionMissing || agentDefinitions[app]?.ui?.project?.recoveryCatalog)) return selected;
   const parent = cdpRead.getStore(), timeout = AbortSignal.timeout(7000);
   const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
   const missing = await cdpRead.run(signal, () => provesAbsence(source, signal)).catch(() => false);

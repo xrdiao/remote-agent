@@ -32,6 +32,7 @@ export class CodexWindowProvider extends NativeAgentProvider {
     super({ app: definition.id, name: definition.name, transport: definition.fusion.routes.window.transport,
       mcpNamespace: 'ra-fusion' });
     this.toolReceiptSource = 'thread/read';
+    this.legacyDispatch = '旧原生工具若没有tasks[].worker，把Worker选择放在input中，格式是按task ID索引的JSON字符串；若cost结构要求selfExecute、delegate、overhead，填简短估计或未知。';
   }
 
   info(agent, context, catalog, value = null) {

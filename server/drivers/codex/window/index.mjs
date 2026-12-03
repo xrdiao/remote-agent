@@ -1,1 +1,1 @@
-export { codexContext, codexContextFiles, codexFolder, codexSessionStates, codexViewIds, codexWindows } from './discovery.mjs';
+export { codexViewIds, codexWindows } from './discovery.mjs';

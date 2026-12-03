@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { runAdapterMethod } from '../apps/index.mjs';
 // 文件：项目元数据、变更列表、打开与保存
 import path from 'node:path';
@@ -25,7 +26,7 @@ export const methods = {
         emit({ projects: this.projectRows(roots) });
         return;
       }
-      const app = this.app === 'codex' ? 'code' : this.app === 'devin' ? 'devin' : 'cursor';
+      const app = agentDefinitions[this.app]?.ui?.editorBin || 'cursor';
       const mine = workspaces().filter(w => !w.host && (w.sources || [w.source]).includes(app));
       emit({ projects: this.projectRows(mine).slice(0, 20) });
     } catch (e) {
@@ -80,9 +81,9 @@ export const methods = {
     const { line } = ref;
     const join = (root, ...parts) => IS_WIN && !root.host ? normPath(path.join(root.root, ...parts)) : path.posix.join(root.root, ...parts);
     // Image references can be bare filenames; reuse the workspace lookup before editor search.
-    if (this.app === 'devin' || /\.(?:png|jpe?g|gif|webp|svg|bmp)$/i.test(p)) {
+    if (agentDefinitions[this.app]?.ui?.resolveTextFileLocally || /\.(?:png|jpe?g|gif|webp|svg|bmp)$/i.test(p)) {
       for (const root of roots.length ? roots : [null]) {
-        try { return await resolveLocal(root, text); } catch (e) { if (this.app === 'devin' && (root === roots.at(-1) || !root)) throw e; }
+        try { return await resolveLocal(root, text); } catch (e) { if (agentDefinitions[this.app]?.ui?.resolveTextFileLocally && (root === roots.at(-1) || !root)) throw e; }
       }
     }
     const isAbs = /^(\/|~\/|[a-zA-Z]:[\\/])/.test(p);
@@ -151,7 +152,7 @@ export const methods = {
       return { marks, markSource: 'agent', diff: reviewDiff };
     }
     if (f.host) return null;
-    const changes = this.app === 'codex' && !this.codexBackend ? await this.cdp.evaluate(helpersCall('codexChanges()')) : null;
+    const changes = !this.codexBackend && await this.adapter?.nativeFileChanges?.call(this);
     const normalized = p => path.posix.normalize(pathKey(p));
     const diff = changes?.files.find(file => normalized(file.name) === normalized(f.path) || normalized(f.path).endsWith('/' + normalized(file.name)))?.diff;
     const git = await gitMarks(f.path).catch(() => null);
@@ -176,8 +177,8 @@ export const methods = {
     const binding = ConversationRef.capture(this);
     const { resolve = ref => this.resolveFile(ref), theme = () => this.fileTheme(), root } = options;
     const emit = data => this.emit({ requestId, ...data });
-    if (this.app === 'codex' && !this.codexBackend) {
-      const run = (await this.cdp.evaluate(helpersCall('codexFacts()')))?.view?.run || '';
+    if (!this.codexBackend && this.adapter?.desktopExecutionLocation) {
+      const run = await this.adapter.desktopExecutionLocation.call(this);
       if (run && !/local|本地/i.test(run)) {
         emit({ t: 'file', error: '当前执行位置不是本机，不能把远程路径当成电脑上的文件打开', name: path.posix.basename(parseRef(text).p) });
         return;

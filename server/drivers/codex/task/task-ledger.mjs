@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { codexRouteError, startCodexRouteDiagnostic } from '../../../integrations/ra-mcp/codex-route-diagnostic.mjs';
+import { codexRouteError, startCodexRouteDiagnostic } from './route-diagnostic.mjs';
 const CODEX_BACKEND = 'backend';
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{4,160}$/;
 

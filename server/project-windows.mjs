@@ -1,3 +1,4 @@
+import { agentDefinitions, isWindowAgent } from './agents/definitions.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from '../lib/auth.mjs';
@@ -84,7 +85,7 @@ export function updateProjectWindowTargets(targets) {
   const present = new Set(targets.map(window => key(window.app, window.pageId || window.id)));
   let changed = false;
   for (const [id, window] of Object.entries(saved.windows)) {
-    if (!['cursor', 'devin', 'codex'].includes(window.app)) continue;
+    if (!isWindowAgent(window.app)) continue;
     const closed = !present.has(id);
     if (!!window.closed === closed) continue;
     window.closed = closed;
@@ -93,6 +94,7 @@ export function updateProjectWindowTargets(targets) {
   if (changed) persist();
 }
 export function reconcileSessionCatalog(app, catalog) {
+  const confirmedRoot = agentDefinitions[app]?.ui?.project?.requireConfirmedRoot;
   const states = new Map(catalog.rows.map(row => [sessionId(app, row.id), row.archived ? 'archived' : 'active']));
   const times = new Map(catalog.rows.filter(row => row.at != null).map(row => [sessionId(app, row.id), row.at]));
   for (const value of catalog.removed || []) {
@@ -107,11 +109,11 @@ export function reconcileSessionCatalog(app, catalog) {
   for (const row of catalog.rows) {
     const id = sessionId(app, row.id), k = app + ':' + id;
     const previous = saved.sessions[k];
-    if (!row.workspace || row.host || app === 'cursor' && !row.workspaceConfirmed) continue;
-    if (!readLibrary()[app]?.[id]?.favorite && !(app === 'cursor' && previous?.workspaceConfirmed)) continue;
-    if (previous && samePath(previous.workspace, row.workspace) && !previous.host && (app !== 'cursor' || previous.workspaceConfirmed)) continue;
+    if (!row.workspace || row.host || confirmedRoot && !row.workspaceConfirmed) continue;
+    if (!readLibrary()[app]?.[id]?.favorite && !(confirmedRoot && previous?.workspaceConfirmed)) continue;
+    if (previous && samePath(previous.workspace, row.workspace) && !previous.host && (!confirmedRoot || previous.workspaceConfirmed)) continue;
     saved.sessions[k] = { ...previous, id: previous?.id || row.id, workspace: localFilePath(row.workspace), host: '',
-      ...(app === 'cursor' ? { workspaceConfirmed: true } : {}) };
+      ...(confirmedRoot ? { workspaceConfirmed: true } : {}) };
     changed = true;
   }
   for (const [id, state] of states) if (state === 'deleted' && readLibrary()[app]?.[id]?.deleted && saved.sessions[app + ':' + id]) {
@@ -122,6 +124,7 @@ export function reconcileSessionCatalog(app, catalog) {
   return synchronized || changed;
 }
 export function catalogSessions(app, rows, currentWindow) {
+  const confirmedRoot = agentDefinitions[app]?.ui?.project?.requireConfirmedRoot;
   rows = rows.filter(row => {
     const state = readLibrary()[app]?.[sessionId(app, row.id)];
     return row.ui || !state?.archived && !state?.deleted;
@@ -132,12 +135,12 @@ export function catalogSessions(app, rows, currentWindow) {
     const id = sessionId(app, row.id);
     const win = /^(?:project|thread):/.test(row.id) ? parseAgentRef(row.id).windowId : currentWindow;
     const previous = saved.sessions[app + ':' + id];
-    const root = app === 'cursor'
+    const root = confirmedRoot
       ? (row.workspaceConfirmed ? row.workspace : (row.projectless ? '' : previous?.workspaceConfirmed && previous.workspace))
       : row.workspace || saved.windows[key(app, win)]?.root;
     if (!id || !root || row.host) continue;
     const value = { ...row, workspace: localFilePath(root), ownerWindow: win, id: row.id,
-      ...(app === 'cursor' ? { workspaceConfirmed: true } : {}) };
+      ...(confirmedRoot ? { workspaceConfirmed: true } : {}) };
     if (JSON.stringify(saved.sessions[app + ':' + id]) !== JSON.stringify(value)) { saved.sessions[app + ':' + id] = value; changed = true; }
   }
   if (changed) persist();
@@ -206,7 +209,7 @@ export async function probeProjectWindow(row, page, scan = null) {
     }
     if (focused || state.dirty || state.dialog || state.terminalBusy) return { reason: '窗口活动、未保存内容或终端任务' };
     let agent = state;
-    if (row.app === 'codex') {
+    if (agentDefinitions[row.app]?.ui?.window?.sharedEntry) {
       const native = (await (scan ? scan.codex ||= codexWindows(CODEX_CDP_URL) : codexWindows(CODEX_CDP_URL))).find(p => p.pageId === page.id);
       if (!native?.chatWs) return { reason: 'Agent 尚未就绪' };
       agent = await withNativeWindowRead(native.chatWs, row.app, page.id, cdp => cdp.evaluate(probe));
@@ -310,7 +313,7 @@ async function scanProjectWindow(ed, page, pages, closeIdle, scan, background) {
         if (!livePages.some(p => p.id === id && p.webSocketDebuggerUrl === url)) pending.delete(id);
       if (pending.has(page.id)) return;
       let survivors = 0;
-      const codex = ed.app === 'codex' ? await codexWindows(CODEX_CDP_URL) : null;
+      const codex = agentDefinitions[ed.app]?.ui?.window?.sharedEntry ? await codexWindows(CODEX_CDP_URL) : null;
       for (const other of livePages.filter(p => p.id !== page.id && !pending.has(p.id) && !saved.windows[key(ed.app, p.id)]?.closed)) {
         const chatWs = codex?.find(p => p.pageId === other.id)?.chatWs;
         if (codex && !chatWs || background && foregroundProjectWindow(ed, other)) continue;

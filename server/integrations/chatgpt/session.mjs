@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../../agents/definitions.mjs';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,7 +19,7 @@ async function openCodeSession(s,w) {
   return live;
 }
 export async function readSession(client,s,w) {
-  if(s.app==='opencode'){
+  if(agentDefinitions[s.app]?.ui?.chatgpt?.send){
     const live=await openCodeSession(s,w);
     const chat=await openCodeDriver.session.recentChat(s.threadId,20,AbortSignal.timeout(10000));
     const messages=chat.items.filter(x=>x.k==='human'||x.k==='assistant'||x.k==='notice')
@@ -34,7 +35,7 @@ export async function readSession(client,s,w) {
     waiting:!!session.waiting,model:preview.model,last:String(preview.last||'').slice(0,600),text:String(preview.text||'').slice(0,600),preview_only:true};
 }
 export async function sendMessage(client,s,w,text,id,recheck) {
-  if(s.app!=='opencode')throw fail('native_send_not_enabled_for_app',403);
+  if(!agentDefinitions[s.app]?.ui?.chatgpt?.send)throw fail('native_send_not_enabled_for_app',403);
   if(!text.trim() || /^\s*\//.test(text))throw fail('plain_nonempty_message_required',400);
   await openCodeSession(s,w);
   const [statuses,permissions,questions]=await Promise.all([

@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { dispatchCapacity, onDispatchQueueChanged, reconcileDispatchCapacity,
   registerDispatchWaiters, nextDispatchWaiter } from '../agent/dispatch-capacity.mjs';
 import { publishFusionTaskEvent } from './task-events.mjs';
@@ -80,7 +81,7 @@ export class FusionRunner {
     if (action?.action === 'list_models' && !previous) {
       if (!query.snapshotIds) {
         const apps = action.app === 'all' ? (await this.agent.softwareCapabilities())
-          .filter(row => row.worker && (row.connected || row.app === 'codex' && !run.project.host)).map(row => row.app) : [action.app];
+          .filter(row => row.worker && (row.connected || agentDefinitions[row.app]?.fusion?.localWorker === 'backend' && !run.project.host)).map(row => row.app) : [action.app];
         const snapshots = await Promise.all(apps.map(async app => {
           try { return await this.agent.capabilities(run, app, { worker: true }); }
           catch (error) { return { ...nativeCostSnapshot(app, [], null, { read: 'native-model-catalog' }), error: error.message }; }
@@ -450,7 +451,7 @@ export class FusionRunner {
     if (this.closed || run.attempts.find(row => row.id === attemptId).endedAt) return;
     this.commit(next => {
       const main = next.attempts.find(row => row.id === attemptId);
-      const stopped = turn.stopped || main.stopRequested || (main.app !== 'cursor' || main.origin === 'events') && next.stopRequested;
+      const stopped = turn.stopped || main.stopRequested || (!agentDefinitions[main.app]?.task?.generationBound || main.origin === 'events') && next.stopRequested;
       recordAttemptResult(main, { ...turn, text: turn.text || '', completed: !!turn.completed }, {
         status: stopped ? 'stopped' : turn.error || !turn.completed ? 'failed' : 'ended',
         endedAt: turn.endedAt || Date.now(), usage: turn.usage || main.usage }, main.acceptedAt);

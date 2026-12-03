@@ -1,7 +1,7 @@
 import { Cdp } from './cdp.mjs';
 import { listWindows } from './windows.mjs';
-import { codexViewIds } from './drivers/codex/window/index.mjs';
-import { CODEX_CDP_URL } from './config.mjs';
+import { isWindowAgent } from './agents/definitions.mjs';
+import { getUiAdapter } from './agents/registry.mjs';
 
 // Each response completes a phone -> relay -> native renderer -> phone round trip.
 export async function probeLatency(session, message) {
@@ -9,22 +9,14 @@ export async function probeLatency(session, message) {
     let owned;
     try {
       const app = String(id).split(':')[0];
-      if (!['cursor', 'devin', 'codex'].includes(app)) return;
-      const windowId = app === 'codex' ? message.codexWindowId : id;
+      if (!isWindowAgent(app)) return;
+      const readWindow = getUiAdapter(app)?.adapter.latencyWindow;
+      const windowId = readWindow ? message.codexWindowId : id;
       let cdp = session.app === app && (!windowId || session.windowId === windowId) ? session.cdp : null;
       try {
         if (!cdp) {
-          let ws = '';
-          if (!ws && app === 'codex') {
-            // Only probe Codex pages whose webview key is already known; discovering it
-            // would open a CDP connection per page just for a latency badge.
-            if (windowId && codexViewIds.has(windowId)) {
-              const targets = await (await fetch(`${CODEX_CDP_URL}/json/list`, { signal: AbortSignal.timeout(1500) })).json();
-              const key = codexViewIds.get(windowId);
-              ws = targets.find(t => t.webSocketDebuggerUrl && /extensionId=openai\.chatgpt/.test(t.url || '') && /purpose=webviewView/.test(t.url || '') && /[?&]id=([^&]+)/.exec(t.url || '')?.[1] === key)?.webSocketDebuggerUrl;
-            }
-            if (!ws) return session.emit({ t: 'latency', id, requestId: message.requestId, state: 'unknown' });
-          } else if (!ws) ws = (await listWindows(null, app)).find(w => w.id === id)?.ws;
+          const ws = readWindow ? await readWindow(windowId) : (await listWindows(null, app)).find(win => win.id === id)?.ws;
+          if (!ws && readWindow) return session.emit({ t: 'latency', id, requestId: message.requestId, state: 'unknown' });
           if (!ws) throw new Error('window closed');
           cdp = owned = new Cdp(ws);
           let timer;

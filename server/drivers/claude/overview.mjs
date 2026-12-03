@@ -90,7 +90,7 @@ export async function settleClaudeOverview(threadId, timeout = 2500) {
   finally { clearTimeout(timer); }
 }
 
-export function claudeOverview(deviceId, threadId) {
+function claudeOverview(deviceId, threadId) {
   const windows = new Map(), rows = [];
   const active = new Map(claudeCode.activeTurns().map(turn => [turn.binding.threadId, turn]));
   const entries = new Map(sessions);
@@ -121,7 +121,7 @@ export function claudeOverview(deviceId, threadId) {
   return { windows: [...windows.values()], sessions: rows };
 }
 
-export async function claudePreview(deviceId, threadId, projectPath) {
+async function claudePreview(deviceId, threadId, projectPath) {
   const ref = claudeRef(deviceId, threadId, projectPath);
   await claudeCode.info(ref, { newSession: !!claudeCode.viewing(ref) });
   const history = await claudeCode.history(ref);
@@ -139,6 +139,11 @@ export async function claudePreview(deviceId, threadId, projectPath) {
 }
 
 export const claudeOverviewHooks = {
+  beforeManage: settleClaudeOverview,
+  manageSession: async (deviceId, { threadId, workspace }, action, name) => {
+    const { manageClaudeSession } = await import('./ui.mjs');
+    return manageClaudeSession(claudeRef(deviceId, threadId, workspace), action, name);
+  },
   collect({ deviceId, selectedThread, headless, selection, api }) {
     if (!selection && !headless) return;
     const { windows, sessions } = claudeOverview(deviceId, selectedThread);

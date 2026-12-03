@@ -22,8 +22,10 @@ const { agentDefinitions, defineAgentDefinitions } = await importRoot('server/ag
 const { AGENT_REGISTRY, UI_AGENT_REGISTRY, fusionProviders, createAgentRegistry, getFusionProvider, getTaskAdapter }
   = await importRoot('server/agents/registry.mjs');
 const { createFusionProviderRegistry } = rollback ? {} : await importRoot('server/fusion/provider-contract.mjs');
-const { backgroundCodex, fusionProviderFor, nativeAgentProviders, registerNativeAgentProvider }
-  = await importRoot('server/fusion/providers.mjs');
+const { fusionProviderFor } = await importRoot('server/fusion/agent.mjs');
+const { backgroundCodex } = await importRoot('server/drivers/codex/index.mjs');
+const { fusionProviders: { list: nativeAgentProviders, register: registerNativeAgentProvider } } =
+  await importRoot('server/agents/registry.mjs');
 const { fusionOpenCode } = await importRoot('server/drivers/opencode/index.mjs');
 const { FusionAgent } = await importRoot('server/fusion/agent.mjs');
 const { FusionRunner, fusionRuntime } = await importRoot('server/fusion/runner.mjs');

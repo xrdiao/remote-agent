@@ -1,14 +1,11 @@
-import { isHeadlessAgent } from '../agents/definitions.mjs';
+import { agentDefinitions, isWindowlessUi } from '../agents/definitions.mjs';
 import { resolveRoute, flag } from '../routes.mjs';
 import { computerId } from '../../lib/auth.mjs';
 import { manageOverviewSession } from '../overview-actions.mjs';
-import { codexBackend } from '../drivers/codex/app-server/index.mjs';
 import { ConversationRef } from '../session/binding.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
 import { helpersCall } from '../page/build.mjs';
-import { openCodeDriver } from '../drivers/opencode/index.mjs';
 import { rememberRoutingSettings } from './task-routing.mjs';
-import { readCodexRoutingSettings } from '../drivers/codex/task/task-settings.mjs';
 
 // Shared by phone Session dispatch and structured clients. Selection, ownership,
 // serialization and window leases remain in Session.handle.
@@ -16,7 +13,7 @@ export function dispatchAgentControl(session, message, route = resolveRoute(sess
   const fusionFree = session.app === 'fusion' && flag(route?.fusionFree, session, message);
   if (fusionFree) {
     if (route.fusion) return route.fusion(session, message);
-  } else if (!session.cdp && session.app !== 'opencode' && !isHeadlessAgent(session.app) && !session.codexBackend)
+  } else if (!session.cdp && !isWindowlessUi(session.app) && !session.codexBackend)
     throw new Error(session.appMessage('尚未连接到 {app} 窗口'));
   if (!route) throw new Error(`未知指令: ${message.t}`);
   if (message.t !== 'pickMenu' || !['model', 'effort'].includes(message.kind) || !session.threadId)
@@ -35,10 +32,9 @@ async function recordManualRoutingSettings(session, binding) {
   const workspace = binding.sessionProject?.root || binding.openCodeDirectory
     || binding.codexOwnerRoot || binding.codexDirectory || binding.sessionCwd;
   if (!workspace) return;
-  const selected = app === 'opencode' ? openCodeDriver.settings.confirmedSelection(threadId) : null;
-  const actual = app === 'opencode' ? selected && { model: selected.key, effort: selected.variant }
-    : backend ? await readCodexRoutingSettings(codexBackend, threadId)
-      : await cdp.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(app)}, ${JSON.stringify(threadId)}, 'settings')`));
+  const read = AGENT_REGISTRY[app]?.adapter.promptRoutingSettings;
+  const actual = read && (backend || isWindowlessUi(app)) ? await read(binding)
+    : await cdp.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(app)}, ${JSON.stringify(threadId)}, 'settings')`));
   if (actual && binding.isCurrent(session))
     rememberRoutingSettings({ ...binding, workspace, host: binding.sessionProject?.host || '' }, actual);
 }
@@ -66,7 +62,7 @@ export async function executeAgentControl(session, operation) {
 export function runAgentControl(session, action) {
   if (!session.codexBackend) return action();
   const binding = ConversationRef.capture(session);
-  return codexBackend.runCommand(binding.threadId, async () => {
+  return AGENT_REGISTRY[binding.app].adapter.runSelectedCommand(binding.threadId, async () => {
     binding.assertCurrent(session);
     session.agentControlCommand = binding.threadId;
     try { return await action(); }
@@ -86,13 +82,13 @@ export function assertSendMode(app, when = '') {
 export async function readAgentSetting(session, kind, events, requestId) {
   if (!['model', 'effort', 'fast'].includes(kind) || !AGENT_REGISTRY[session.app]?.capabilities[kind])
     throw Object.assign(new Error('native_operation_unsupported'), { outcomeUnknown: false });
-  const from = events.length, menuKind = kind === 'fast' && session.app !== 'codex' ? 'model' : kind;
+  const from = events.length, menuKind = kind === 'fast' && !agentDefinitions[session.app]?.ui?.menu?.standaloneFastMenu ? 'model' : kind;
   await executeAgentControl(session, { action: 'read_setting', kind: menuKind, requestId });
   const menu = events.slice(from).findLast(row => row.t === 'menu' && row.kind === menuKind
     && row.requestId === requestId && row.sel === session.selectionKey());
   if (!menu) throw Object.assign(new Error('native_settings_receipt_unconfirmed'), { outcomeUnknown: false });
   let items = menu.items || [];
-  if (kind === 'fast' && session.app !== 'codex') {
+  if (kind === 'fast' && !agentDefinitions[session.app]?.ui?.menu?.standaloneFastMenu) {
     if (!menu.fast || menu.fast.supported === false) throw Object.assign(new Error('native_operation_unsupported'), { outcomeUnknown: false });
     items = ['off', 'on'].map(label => ({ label, checked: menu.fast.on === (label === 'on') }));
   }

@@ -1,26 +1,20 @@
 import { discoverCursorWindows } from './drivers/cursor/discovery.mjs';
 import { discoverDevinWindows } from './drivers/devin/discovery.mjs';
-import { agentDefinitions, connectionAgentIds, isHeadlessAgent } from './agents/definitions.mjs';
+import { agentDefinitions, connectionAgentIds } from './agents/definitions.mjs';
 import { EDITORS } from './config.mjs';
-import { openCodeDriver } from './drivers/opencode/index.mjs';
-import { codexBinary } from './drivers/codex/app-server/index.mjs';
-import { codexWindows } from './drivers/codex/window/index.mjs';
+import { discoverCodexWindows } from './drivers/codex/window/discovery.mjs';
 import { editorWorkbenches } from './window-targets.mjs';
 
 export { editorWorkbenches };
 
-const desktopDiscovery = Object.freeze({ cursor: discoverCursorWindows, devin: discoverDevinWindows });
+const desktopDiscovery = Object.freeze({ cursor: discoverCursorWindows, devin: discoverDevinWindows, codex: discoverCodexWindows });
+
+const discoveryOrder = [...connectionAgentIds].sort((a, b) =>
+  Number(agentDefinitions[b].ui.kind === 'window') - Number(agentDefinitions[a].ui.kind === 'window'));
 
 export async function listWindows(report = null, app = null) {
   const lists = await Promise.all(EDITORS.filter(ed => !app || ed.app === app).map(async ed => {
     try {
-      if (ed.app === 'codex') {
-        const pages = await codexWindows(ed.url, !!report, '', false);
-        report?.push({ app: ed.app, windows: pages.length, address: ed.url });
-        if (!pages.length) return [];
-        // Several VS Code windows are agents inside one Codex entry, not separate phone windows.
-        return [{ id: 'codex', title: 'Codex', ws: pages[0].ws, port: ed.url, app: 'codex', kind: 'local' }];
-      }
       return await desktopDiscovery[ed.app](ed, report);
     } catch (error) {
       report?.push({ app: ed.app, windows: 0, address: ed.url, error: String(error), timeout: error.name === 'TimeoutError' });
@@ -28,20 +22,12 @@ export async function listWindows(report = null, app = null) {
     }
   }));
   const wins = lists.flat();
-  if ((!app || app === 'codex') && !wins.some(win => win.app === 'codex')) {
-    try {
-      await codexBinary();
-      wins.push({ id: 'codex', title: 'Codex', app: 'codex', kind: 'api' });
-    } catch (error) { report?.push({ app: 'codex', windows: 0, error: error.message }); }
-  }
-  if (!app || app === 'opencode') wins.push(...await openCodeDriver.runtime.discover(report));
-  const headless = connectionAgentIds.filter(id => (!app || app === id) && isHeadlessAgent(id));
-  if (headless.length) {
-    const { getUiAdapter } = await import('./agents/registry.mjs');
-    for (const id of headless) {
-      const discover = getUiAdapter(id)?.discover;
-      if (discover) wins.push(...await discover(report));
-    }
+  const { getUiAdapter } = await import('./agents/registry.mjs');
+  for (const id of discoveryOrder.filter(id => !app || app === id)) {
+    const ui = getUiAdapter(id);
+    if (ui?.kind === 'window') {
+      if (!wins.some(win => win.app === id)) wins.push(...await ui.adapter.discoverWithoutWindow?.(report) || []);
+    } else if (ui) wins.push(...await ui.discover(report));
   }
   if (!wins.length) throw new Error('连不上 Cursor、Devin 或 Codex。Cursor 用调试端口 9222，Devin 用 ./scripts/start-devin.sh（端口 9223），Codex 用 ./scripts/start-codex.sh（端口 9224）');
   return wins;

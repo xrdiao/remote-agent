@@ -187,7 +187,7 @@ async function listSessions(device, { app, limit = SESSION_PAGE_LIMIT, cursor })
   // before dormant historical records. No routing from a dormant record.
   for (const key of [...authorized.keys()].sort((a,b) => {
     const x=authorized.get(a),y=authorized.get(b);
-    return (x.app==='cursor' && y.app==='cursor' ? Number(!!x.dormant)-Number(!!y.dormant) : 0)
+    return (x.app === y.app && agentDefinitions[x.app]?.ui?.project?.requireConfirmedRoot ? Number(!!x.dormant)-Number(!!y.dormant) : 0)
       || (a<b ? -1 : a>b ? 1 : 0);
   })) {
     const name = authorized.get(key).app;
@@ -442,11 +442,13 @@ async function exec(device,name,args,options) {
   }
   if(name==='list_devices')return {devices:[{id:computerId(),computer_id:computerId(),device_id:device.id,name:computerName(),kind:'local',root:workspaceRoot()}]};
   if(name==='list_agents'){
-    const s=IS_WIN ? await mcpOverviewSnapshot(device.id,'cursor') : overviewSnapshot(device.id);
+    const verifiedApp = IS_WIN && taskAgentIds.find(app => agentDefinitions[app]?.ui?.project?.exactWindowsCatalog);
+    const s = verifiedApp ? await mcpOverviewSnapshot(device.id, verifiedApp) : overviewSnapshot(device.id);
     const agents=[...new Set(s.sessions.filter(workspaceAllowsSession).map(x=>x.app))].map(app=>({app,ready:s.sessions.some(x=>x.app===app&&!x.dormant&&workspaceAllowsSession(x))}));
-    if(IS_WIN){
-      const cursor=agents.find(agent=>agent.app==='cursor');
-      if(cursor)cursor.ready=await hasReadyCursorSession(device.id,s.sessions.filter(x=>x.app==='cursor'&&workspaceAllowsSession(x)));
+    if (verifiedApp) {
+      const agent = agents.find(item => item.app === verifiedApp);
+      if (agent) agent.ready = await hasReadyCursorSession(device.id,
+        s.sessions.filter(row => row.app === verifiedApp && workspaceAllowsSession(row)));
     }
     const missing = taskAgentIds.filter(app => !agents.some(agent => agent.app === app)
       && (isWindowlessTask(app) || !getUiAdapter(app)));
@@ -529,7 +531,7 @@ async function exec(device,name,args,options) {
     sendNativeMessage(device,args,{ ...controlAuth,
       onUnconfirmedSend,
       ...(beforeDirectSend && { beforeSubmit: beforeDirectSend }),
-      ...(args.app === 'claude' && args.when === 'now' && { authorizeDispatch: () => {
+      ...(agentDefinitions[args.app]?.task?.directSubmissionFence && args.when === 'now' && { authorizeDispatch: () => {
         options?.signal?.throwIfAborted();
         if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
       } }),

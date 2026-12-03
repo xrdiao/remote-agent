@@ -2,12 +2,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { IS_WIN } from '../../../../lib/platform.mjs';
+import { CODEX_CDP_URL } from '../../../config.mjs';
 import { Cdp } from '../../../cdp.mjs';
 import { editorTargets } from '../../../window-targets.mjs';
 
 // Each VS Code window has its own Codex sidebar. The phone shows one Codex window and lists these as agents.
 export const codexViewIds = new Map();
-export const codexContextFiles = new Map();
+const codexContextFiles = new Map();
 const codexContextChecks = new Map();
 const codexContextReads = new Map();
 const codexContextCache = new Map();
@@ -134,7 +135,7 @@ async function readCodexContextTail(handle, size) {
   return fragments.length ? readLine() ?? null : null;
 }
 
-export function codexFolder(title) {
+function codexFolder(title) {
   if (IS_WIN) title = String(title || '').replace(/\s+\[(?:Administrator|Administer)\]$/i, '');
   const parts = String(title || '').replace(/\s+-\s+Visual Studio Code$/, '').split(' - ').map(s => s.trim()).filter(Boolean);
   if (parts[0] === 'Welcome' && parts.length > 1) return parts[parts.length - 1];
@@ -217,4 +218,20 @@ export async function codexWindows(base, reportErrors = false, pageId = '', bind
     });
   }
   return out;
+}
+
+export async function discoverCodexWindows(editor, report) {
+  const pages = await codexWindows(editor.url, !!report, '', false);
+  report?.push({ app: editor.app, windows: pages.length, address: editor.url });
+  if (!pages.length) return [];
+  // Several VS Code windows share the single Codex entry in the phone picker.
+  return [{ id: 'codex', title: 'Codex', ws: pages[0].ws, port: editor.url, app: 'codex', kind: 'local' }];
+}
+
+export async function codexLatencyWindow(windowId) {
+  if (!windowId || !codexViewIds.has(windowId)) return;
+  const targets = await (await fetch(`${CODEX_CDP_URL}/json/list`, { signal: AbortSignal.timeout(1500) })).json();
+  const key = codexViewIds.get(windowId);
+  return targets.find(target => target.webSocketDebuggerUrl && /extensionId=openai\.chatgpt/.test(target.url || '')
+    && /purpose=webviewView/.test(target.url || '') && /[?&]id=([^&]+)/.exec(target.url || '')?.[1] === key)?.webSocketDebuggerUrl;
 }

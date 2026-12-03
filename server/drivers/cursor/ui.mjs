@@ -71,13 +71,13 @@ export const navigation = {
     await this.adapter.ensureProjectPanel.call(this);
     if (this.fusionBinding && !await this.waitFor('control("model")', 250))
       throw new Error('主会话的原生模型控件尚未就绪');
-      if (!pending.threadId && !pending.newSession) {
-        const thread = await this.waitFor(`nativeSessionInfo('cursor', '', 'projectThread', ${JSON.stringify(pending.root)})`, 250);
-        if (!thread) throw new Error('Cursor 项目会话尚未就绪，请重试');
-        if (this.threadId !== thread) this.clearViewState();
-        SessionBinding.commit(this, { threadId: thread, selectedThread: thread });
-      } else if (!pending.newSession && !await this.waitFor('agentStartupState("cursor")', 250))
-        throw new Error('Cursor 项目已切换，会话面板尚未就绪');
+    if (!pending.threadId && !pending.newSession) {
+      const thread = await this.waitFor(`nativeSessionInfo('cursor', '', 'projectThread', ${JSON.stringify(pending.root)})`, 250);
+      if (!thread) throw new Error('Cursor 项目会话尚未就绪，请重试');
+      if (this.threadId !== thread) this.clearViewState();
+      SessionBinding.commit(this, { threadId: thread, selectedThread: thread });
+    } else if (!pending.newSession && !await this.waitFor('agentStartupState("cursor")', 250))
+      throw new Error('Cursor 项目已切换，会话面板尚未就绪');
     if (pending.threadId && pending.reopening) {
       let ready = false;
       for (let i = 0; i < 100 && !ready; i++) {
@@ -173,6 +173,11 @@ const readMenu = function (kind, requestId) { return this.readCursorMenu(kind, r
 const pickMenu = function (kind, label) { return this.withCursorUiRead(() => this.pickCursorMenu(kind, label)); };
 
 export const adapter = {
+  answerTerminalButton(item, actionId, label) {
+    if (!actionId || !['Run', 'Skip'].includes(label)) return;
+    return this.cdp.evaluate(helpersCall(`nativeSessionAction('cursor', ${JSON.stringify(this.threadId)}, 'terminalPermission', ${JSON.stringify({ item, actionId, label })})`));
+  },
+
   async readPlan(windows, probe, current) {
     for (const win of windows) {
       if (current()) return;

@@ -4,7 +4,6 @@ import { ConversationRef } from '../session/binding.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { mod, pathKey, samePath } from '../../lib/platform.mjs';
-import { codexContext } from '../drivers/codex/window/index.mjs';
 import { cdpRead, awaitCdpRead } from '../cdp.mjs';
 import { PAGE_SRC, helpersCall } from '../page/build.mjs';
 import { FOCUS_COMPOSER } from './primitives.mjs';
@@ -236,10 +235,7 @@ export const methods = {
     let freshSnapshot = null, toolDetailsRead;
     const enrichTools = async chat => {
       if (!agentDefinitions[this.app]?.ui.chat?.boundNativeHistory) return;
-      for (const item of chat.items) if (item.src === 'codex' && item.lazy) {
-        delete item.cmd; delete item.output; delete item.diff; delete item.add; delete item.del;
-        item.details = false;
-      }
+      this.adapter.stripLazyTools(chat);
       if (!this.expandedTools?.size) return;
       toolDetailsRead ||= cdp.evaluate(helpersCall(`nativeSessionInfo('codex', ${JSON.stringify(this.threadId)}, 'toolDetails', ${JSON.stringify([...this.expandedTools])})`));
       const details = new Map((await toolDetailsRead).map(item => [item.i, item]));
@@ -298,7 +294,7 @@ export const methods = {
         this.lastExtractedChat = extracted;
         this.fillThinking(initial);
         this.retainThinking(initial);
-        this.fillDevinCommands(initial);
+        this.adapter?.fillDevinCommands?.call(this, initial);
         if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) this.mergeDevinHistory(initial);
         if (initial?.model === 'Fusion' && this.fusion) initial.fusion = this.fusion;
         this.lastChat = JSON.stringify(initial);
@@ -314,8 +310,7 @@ export const methods = {
       if (agentDefinitions[this.app]?.ui.chat?.boundNativeHistory && chat) {
         if (chat.context) this.codexPageContext = { cdp, thread: chat.thread,
           value: { pct: chat.context.basis === 'remaining' ? 100 - chat.context.pct : chat.context.pct, basis: 'used' } };
-        const page = this.codexPageContext;
-        chat.context = page?.cdp === cdp && page.thread === chat.thread ? page.value : await awaitCdpRead(codexContext(chat.thread));
+        chat.context = await this.adapter.refreshChatContext.call(this, chat, cdp);
         if (!this.liveRead(cdp, sel) || !this.acceptsChat(chat)) return;
       }
       const emptyCodex = agentDefinitions[this.app]?.ui.chat?.boundNativeHistory && !this.threadId && !this.selectedThread && !chat?.thread && chat?.items?.length === 0 && (!chat.readonly || chat.empty === true);
@@ -392,7 +387,7 @@ export const methods = {
         if (chat?.model === 'Fusion' && this.fusion) chat.fusion = this.fusion;
         this.fillThinking(chat);
         this.retainThinking(chat);
-        this.fillDevinCommands(chat);
+        this.adapter?.fillDevinCommands?.call(this, chat);
         if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) this.mergeDevinHistory(chat);
         if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) this.devinGeneration(chat);
         const json = JSON.stringify(chat);
@@ -429,25 +424,8 @@ export const methods = {
         }
       }
       if (!this.liveRead(cdp, sel) || !this.acceptsChat(chat)) return;
-      this.fillDevinCommands(chat);
-      for (const item of (chat?.items || []).filter(it => it.src === 'devin' && it.kind === 'command' && !it.cmd)) {
-        const cached = this.devinHist.get(item.i)?.cmd;
-        if (cached) { item.cmd = cached; continue; }
-        // A card whose text could not be read is retried at most every 30 s, not on every poll.
-        if (Date.now() - (this.devinCmdTried.get(item.i) || 0) < 30000) continue;
-        this.devinCmdTried.set(item.i, Date.now());
-        const wasOpen = await this.chatDetailAction(detailBinding, thread, `setCommandOpen(${JSON.stringify(item.i)}, true)`);
-        if (wasOpen == null) continue;
-        try {
-          await awaitCdpRead(new Promise(r => setTimeout(r, 150)));
-          const full = await read();
-          if (!this.liveRead(cdp, sel)) return;
-          const command = full?.thread === thread && full.items?.find(it => it.i === item.i && it.cmd);
-          if (command) { Object.assign(item, command); this.devinCmds.set(item.i, command.cmd); }
-        } finally {
-          if (!wasOpen) await this.chatDetailAction(detailBinding, thread, `setCommandOpen(${JSON.stringify(item.i)}, false)`, true);
-        }
-      }
+      this.adapter?.fillDevinCommands?.call(this, chat);
+      if (this.adapter?.expandCommands && !await this.adapter.expandCommands.call(this, chat, { detailBinding, thread, cdp, sel, read })) return;
       if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) await this.captureThoughts(chat);
       });
       if (!this.liveRead(cdp, sel) || !this.acceptsChat(chat)) return;
@@ -511,14 +489,6 @@ export const methods = {
       this.lastPanel = json;
       this.emit({ t: 'panel', rect });
     }
-  },
-  // Devin shows a command's text only while its card is expanded. Once read (by briefly expanding the
-  // card) it is kept here, so every emitted item carries it and later polls never toggle the card again.
-  fillDevinCommands(chat) {
-    if (!agentDefinitions[this.app]?.ui.chat?.nativeDetails) return;
-    this.syncSession(chat);   // acp ids repeat across sessions: switch to this session's cache first
-    if (!this.devinCmds?.size) return;
-    for (const it of chat?.items || []) if (it.src === 'devin' && it.kind === 'command' && !it.cmd && this.devinCmds.has(it.i)) it.cmd = this.devinCmds.get(it.i);
   },
   async editQueued(id, text) {
     if (!text.trim()) throw new Error('内容不能为空；不想要这条就点「删除」');

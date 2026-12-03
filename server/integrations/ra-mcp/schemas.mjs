@@ -139,7 +139,7 @@ export function checkArgs(def,args) {
     if(value===undefined&&!def.inputSchema.required.includes(name))continue;
     if (phoneNames.has(def.name) && (schema.type === 'array' || schema.type === 'object')) continue;
     if (schema.type === 'array') {
-      if (args.app !== 'claude' || !Array.isArray(value) || value.length > schema.maxItems
+      if (!agentDefinitions[args.app]?.task?.imageOnlyInput || !Array.isArray(value) || value.length > schema.maxItems
           || value.some(item => typeof item !== 'string' || !item.length || item.length > schema.items.maxLength || item.includes('\0')))
         throw Error('invalid_'+name);
       continue;
@@ -156,7 +156,7 @@ export function checkArgs(def,args) {
       ||value.includes('\0')||schema.pattern&&!new RegExp(schema.pattern).test(value)
       ||schema.enum&&!schema.enum.includes(value))throw Error('invalid_'+name);
   }
-  if (def.name === 'send_message' && args.app !== 'claude' && !args.message.trim()) throw Error('invalid_message');
+  if (def.name === 'send_message' && !agentDefinitions[args.app]?.task?.imageOnlyInput && !args.message.trim()) throw Error('invalid_message');
   if (threadActions.has(def.name)) {
     if (isWindowlessTask(args.app, args.window_id)) {
       if (!args.project_path) throw Error('invalid_project_path');

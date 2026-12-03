@@ -6,8 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { IS_WIN, IS_MAC, installDirs } from '../lib/platform.mjs';
 import { listWindows } from './windows.mjs';
 import { EDITORS } from './config.mjs';
-import { connectionAgentIds, isHeadlessAgent } from './agents/definitions.mjs';
-import { detectOpenCode, launchOpenCode } from './drivers/opencode/index.mjs';
+import { agentDefinitions, connectionAgentIds, isHeadlessAgent } from './agents/definitions.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AGENTS = EDITORS.map(editor => editor.app);
@@ -32,7 +31,7 @@ export function takeLaunched(app) {
 // then re-probes so the connection overlay updates. Never awaits the caller's
 // command queue — callers run this detached.
 export function launchAgents(s, apps, probe) {
-  const requested = (Array.isArray(apps) ? apps : []).map(a => String(a).toLowerCase()).filter(a => AGENTS.includes(a) || a === 'opencode');
+  const requested = (Array.isArray(apps) ? apps : []).map(a => String(a).toLowerCase()).filter(a => AGENTS.includes(a) || agentDefinitions[a]?.ui?.nativeLauncher);
   const targets = requested.length ? [...new Set(requested)] : AGENTS;
   const fresh = targets.filter(a => !inFlight.has(a));
   if (fresh.length) {
@@ -73,26 +72,31 @@ async function headlessAgents() {
 let detecting = null;
 // Installation checks reuse the launcher resolvers, without starting applications.
 export function detectAgents() {
-  if (!detecting) detecting = runLaunchers([...AGENTS, 'opencode'], true).then(async results => {
+  if (!detecting) detecting = runLaunchers([...AGENTS, ...connectionAgentIds.filter(app => agentDefinitions[app]?.ui?.nativeLauncher)], true).then(async results => {
     const extensions = await readdir(process.env.VSCODE_EXTENSIONS || path.join(os.homedir(), '.vscode', 'extensions')).catch(() => []);
-    return results.map(r => ({ ...r,
+    return results.map(r => {
+      const { nativeLauncher, extension } = agentDefinitions[r.app].ui;
+      return { ...r,
       installed: r.status === 'missing' ? false : ['installed', 'running', 'reused'].includes(r.status) ? true : null,
       running: ['running', 'reused'].includes(r.status),
-      launchSupported: r.app === 'opencode' || !IS_MAC,
-      ...(r.app === 'codex' && ['installed', 'running', 'reused'].includes(r.status) && !extensions.some(n => /^openai\.chatgpt-/.test(n))
-        ? { installed: null, reason: '已找到 VS Code，Codex 扩展待确认' } : {}),
-    })).concat(await headlessAgents());
+      launchSupported: !!nativeLauncher || !IS_MAC,
+      ...(extension && ['installed', 'running', 'reused'].includes(r.status) && !extensions.some(name => name.startsWith(extension.prefix))
+        ? { installed: null, reason: extension.missing } : {}),
+    }; }).concat(await headlessAgents());
   }).finally(() => { detecting = null; });
   return detecting;
 }
 
 async function runLaunchers(apps, probe = false) {
-  if (apps.includes('opencode')) {
-    const editors = apps.filter(app => app !== 'opencode');
-    const [native, desktop] = await Promise.all([
-      probe ? detectOpenCode() : launchOpenCode(), editors.length ? runLaunchers(editors, probe) : [],
+  const native = apps.filter(app => agentDefinitions[app]?.ui?.nativeLauncher);
+  if (native.length) {
+    const { getUiAdapter } = await import('./agents/registry.mjs');
+    const editors = apps.filter(app => !native.includes(app));
+    const [direct, desktop] = await Promise.all([
+      Promise.all(native.map(app => getUiAdapter(app).adapter.launch(probe))),
+      editors.length ? runLaunchers(editors, probe) : [],
     ]);
-    return apps.map(app => app === 'opencode' ? native : desktop.find(row => row.app === app));
+    return apps.map(app => [...direct, ...desktop].find(row => row.app === app));
   }
   if (IS_MAC) {
     if (!probe) return apps.map(app => ({ app, status: 'unsupported' }));

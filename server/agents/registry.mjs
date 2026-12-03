@@ -18,7 +18,7 @@ const bindings = {
     fusion: { window: new DevinWindowProvider(agentDefinitions.devin) } },
   codex: { overview: codexOverview, implementation: codex, task: codexTask, discover: codexDriver.runtime.discover,
     fusion: { window: new CodexWindowProvider(agentDefinitions.codex), backend: backgroundCodex } },
-  opencode: { overview: openCodeOverview, implementation: openCodeUi, discover: () => openCodeDriver.runtime.discover(),
+  opencode: { overview: openCodeOverview, implementation: openCodeUi, discover: report => openCodeDriver.runtime.discover(report),
     task: createOpenCodeTaskAdapter(agentDefinitions.opencode), fusion: { api: fusionOpenCode } },
   fusion: { implementation: fusion },
   claude: { overview: claudeOverviewHooks, implementation: claude, discover: claude.discoverClaude, task: createClaudeTaskAdapter(agentDefinitions.claude),

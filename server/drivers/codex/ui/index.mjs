@@ -10,7 +10,7 @@ import { Cdp, cdpRead, awaitCdpRead } from '../../../cdp.mjs';
 import { windowRoots, editorRoots, workspaceLabel } from '../../../../lib/files.mjs';
 import { agentMarks } from '../../../../lib/marks.mjs';
 import { IS_WIN, mod, normPath, pathKey, localFilePath, samePath } from '../../../../lib/platform.mjs';
-import { codexWindows, codexContext } from '../window/discovery.mjs';
+import { codexWindows, codexContext, codexLatencyWindow } from '../window/discovery.mjs';
 import { CODEX_CDP_URL } from '../../../config.mjs';
 import { PAGE_SRC, helpersCall } from '../../../page/build.mjs';
 import { FOCUS_COMPOSER } from '../../../agent/primitives.mjs';
@@ -721,34 +721,34 @@ export const navigation = {
 
   async resolveWindow(windowId, threadId) {
     let codexPages;
-      try {
-        codexPages = await codexWindows(CODEX_CDP_URL, true);
-        if (windowId && !codexPages.some(p => p.pageId === windowId) && threadId) {
-          const recovered = await this.codexPageForThread(codexPages, threadId);
-          if (recovered) windowId = recovered.pageId;
-        }
-      } catch (error) {
-        throw new Error(`读取 Codex 调试接口失败，请重试：${error.message}`);
+    try {
+      codexPages = await codexWindows(CODEX_CDP_URL, true);
+      if (windowId && !codexPages.some(p => p.pageId === windowId) && threadId) {
+        const recovered = await this.codexPageForThread(codexPages, threadId);
+        if (recovered) windowId = recovered.pageId;
       }
+    } catch (error) {
+      throw new Error(`读取 Codex 调试接口失败，请重试：${error.message}`);
+    }
     const windows = codexPages.length
       ? [{ id: 'codex', app: 'codex', title: 'Codex', ws: codexPages[0].ws, port: CODEX_CDP_URL, kind: 'local' }] : [];
     return { windows, codexPages, windowId };
   },
 
   async reuseVisibleOwner(req, origin) {
-      if (req.nativeOwner?.visible && !req.initial && !req.resume
-          && req.windowId === this.windowId && req.threadId === this.threadId
-          && this.cdp.nativeWindow?.cachedCodexOwner(req.threadId, req.windowId)?.visible
-          && req.nativeOwner.cwd === this.codexOwnerRoot && this.sessionProject?.selection === origin.key
-          && !(await this.editorCdp.evaluate(helpersCall('workspaceTrustState()'))).required) {
-        origin.assertCurrent(this);
-        this.prioritizeNavigationRead(this.cdp, this.editorCdp);
-        await this.currentRoots(this.sessionProject.roots);
-        this.publishThread();
-        await this.pollChat(true, true);
-        if (this.visible && !this.chatUpdatesStop) await this.setMode('chat', false, true);
-        return true;
-      }
+    if (req.nativeOwner?.visible && !req.initial && !req.resume
+        && req.windowId === this.windowId && req.threadId === this.threadId
+        && this.cdp.nativeWindow?.cachedCodexOwner(req.threadId, req.windowId)?.visible
+        && req.nativeOwner.cwd === this.codexOwnerRoot && this.sessionProject?.selection === origin.key
+        && !(await this.editorCdp.evaluate(helpersCall('workspaceTrustState()'))).required) {
+      origin.assertCurrent(this);
+      this.prioritizeNavigationRead(this.cdp, this.editorCdp);
+      await this.currentRoots(this.sessionProject.roots);
+      this.publishThread();
+      await this.pollChat(true, true);
+      if (this.visible && !this.chatUpdatesStop) await this.setMode('chat', false, true);
+      return true;
+    }
   },
 
   openWindowAgent(id) { return this.openCodexAgent(id, true); },
@@ -921,6 +921,57 @@ async function readPlan(windows, probe) {
   });
 }
 export const adapter = {
+  stripLazyTools(chat) {
+    for (const item of chat.items) if (item.src === 'codex' && item.lazy) {
+      delete item.cmd; delete item.output; delete item.diff; delete item.add; delete item.del;
+      item.details = false;
+    }
+  },
+  nativeFileChanges() { return this.cdp.evaluate(helpersCall('codexChanges()')); },
+  async desktopExecutionLocation() { return (await this.cdp.evaluate(helpersCall('codexFacts()')))?.view?.run || ''; },
+
+  async watchTargets() {
+    const pages = await codexWindows(CODEX_CDP_URL);
+    return pages.filter(page => page.chatWs).map(page => ({ id: `codex:${page.pageId}`, title: page.title,
+      ws: page.chatWs, editorWs: page.ws, app: 'codex', pageId: page.pageId, kind: 'local' }));
+  },
+
+  imageContext(binding, thread) {
+    if (!binding.codexBackend) return;
+    const native = codexBackend.threads.get(thread);
+    return native?.id === thread && samePath(native.cwd, binding.codexDirectory)
+      ? { root: binding.codexDirectory, childRoots: codexBackend.childChats.get(thread) } : {};
+  },
+
+  async archiveBatchSession(row) {
+    const id = sessionId('codex', row.id);
+    const fresh = (await this.codexThreadRows(this.cdp)).find(r => r.id === id);
+    const state = await this.cdp.evaluate(helpersCall('agentState()'));
+    if (!fresh || fresh.running || state?.thread === id && state.busy) throw new Error('会话不存在或正在运行，已跳过');
+    await this.codexArchiveThread(row.id);
+  },
+
+  async discoverWithoutWindow(report) {
+    try {
+      const { codexBinary } = await import('../app-server/index.mjs');
+      await codexBinary();
+      return [{ id: 'codex', title: 'Codex', app: 'codex', kind: 'api' }];
+    } catch (error) {
+      report?.push({ app: 'codex', windows: 0, error: error.message });
+      return [];
+    }
+  },
+  latencyWindow: codexLatencyWindow,
+  refreshChatContext(chat, cdp) {
+    const page = this.codexPageContext;
+    return page?.cdp === cdp && page.thread === chat.thread ? page.value : awaitCdpRead(codexContext(chat.thread));
+  },
+  async promptRoutingSettings(binding) {
+    const { readCodexRoutingSettings } = await import('../task/task-settings.mjs');
+    return readCodexRoutingSettings(codexBackend, binding.threadId);
+  },
+  runSelectedCommand(owner, action) { return codexBackend.runCommand(owner, action); },
+
   releaseBackendThread: id => codexBackend.releaseIdle(id),
 
   openPermissionControl, confirmPermissionMenu, historyPage, scrollHistory, readDraft, writeDraft, readPlan,

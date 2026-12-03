@@ -1,4 +1,4 @@
-import { isHeadlessAgent } from '../agents/definitions.mjs';
+import { agentDefinitions, isWindowAgent, isWindowlessUi } from '../agents/definitions.mjs';
 import { cdpRead } from '../cdp.mjs';
 import { watchChat } from '../agent/updates.mjs';
 import { nativeWindow, subscribeCatalog, cursorSource } from '../native-windows.mjs';
@@ -66,7 +66,7 @@ export const subscriptionMethods = {
       this.navigationFirstScreen = null;
       this.stopChatUpdates();
     }
-    if (!this.editorCdp && this.app !== 'opencode' && !isHeadlessAgent(this.app) && !this.codexBackend && this.mode !== 'screen') return;
+    if (!this.editorCdp && !isWindowlessUi(this.app) && !this.codexBackend && this.mode !== 'screen') return;
     if (!this.visible && this.mode === 'screen') return this.stopVisual();
     if (this.visible) return this.setMode(this.mode, false, true);
   },
@@ -93,7 +93,7 @@ export const subscriptionMethods = {
     this.stopCatalogUpdates();
     if (this.mode === 'screen' && mode !== 'screen') this.stopVisual();
     this.mode = mode === 'screen' || mode === 'terminal' ? mode : 'chat';
-    if (this.visible && !this.fusionBinding && !this.codexBackend && ['cursor', 'devin', 'codex'].includes(this.app)) {
+    if (this.visible && !this.fusionBinding && !this.codexBackend && isWindowAgent(this.app)) {
       const cdp = this.cdp, app = this.app;
       this.catalogUpdatesStop = subscribeCatalog(app, error => {
         if (!watchingView() || !this.visible || this.cdp !== cdp || this.app !== app || this.switchingThread || !this.bindingReady) return;
@@ -126,7 +126,7 @@ export const subscriptionMethods = {
       await visualCapture.restore(windows);
       return;
     }
-    if ((this.app === 'opencode' || isHeadlessAgent(this.app)) && this.mode === 'chat') return this.adapter.setMode.call(this);
+    if (isWindowlessUi(this.app) && this.mode === 'chat') return this.adapter.setMode.call(this);
     if (this.codexBackend && this.mode === 'chat') return this.adapter.setBackendMode.call(this);
     if (!this.editorCdp || this.selectionHome && this.mode === 'chat') return;
     if (this.mode === 'chat') {
@@ -137,7 +137,7 @@ export const subscriptionMethods = {
         const stopWindowWatch = source.subscribe(error => {
           if (!watchingView() || !this.visible || this.mode !== 'chat' || this.cdp !== cdp) return;
           if (error) this.emit({ t: 'status', ok: false, msg: error.message });
-          else if (this.app === 'cursor') {
+          else if (agentDefinitions[this.app]?.ui?.chat?.reopenComposer) {
             const newer = this.bindingReady && !this.switchingThread && cursorSource(this.threadId);
             this.connectionView.run(() => {
               const read = newer && newer.cdp.wsUrl !== cdp.wsUrl
@@ -146,7 +146,7 @@ export const subscriptionMethods = {
             }, connection);
           } else this.connectionView.run(() => this.pollChat(true).catch(() => {}), connection);
         });
-        const owner = this.app === 'codex' && this.codexOwnerRoot && this.threadId && this.threadId === this.selectedThread
+        const owner = this.codexOwnerRoot && this.threadId && this.threadId === this.selectedThread
           ? { app: 'codex', threadId: this.threadId, host: '', cwd: this.codexOwnerRoot } : null;
         // The window observer follows the visible transcript. A desktop-owned
         // thread can also finish through its own native conversation observer.

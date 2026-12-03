@@ -2,6 +2,10 @@ import { rememberSessionStatuses } from '../../../lib/session-library.mjs';
 import { openCodeDriver } from './driver.mjs';
 
 export const openCodeOverview = {
+  manageSession: async (_deviceId, { threadId }, action, name) => {
+    const { manageOpenCodeSession } = await import('./ui.mjs');
+    return manageOpenCodeSession(threadId, action, name);
+  },
   collect({ selectedThread, api }) {
     const { windows, sessions } = openCodeDriver.session.overview(selectedThread);
     api.windows.push(...windows);

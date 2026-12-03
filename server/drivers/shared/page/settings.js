@@ -2,15 +2,6 @@
     const b = e.getBoundingClientRect();
     return b.width > 2 && b.height > 2 && b.bottom > 0 && b.right > 0 && b.top < innerHeight && b.left < innerWidth;
   };
-  const devinShellSettings = () => {
-    const shell = doc.querySelector('.desktop-shell-root');
-    if (!shell || !onScreen(shell) || getComputedStyle(shell).visibility === 'hidden') return null;
-    const mount = shell.querySelector('.windsurf-devin-app-mount');
-    const route = mount?.querySelector('a[aria-current="page"][href$="/settings/local"]');
-    return route && mount.querySelector('section[aria-label="general"] > div > h2') ? mount : null;
-  };
-  const devinShellSections = root => [...root.querySelectorAll('section[aria-label]')]
-    .map(group => ({ group, heading: group.querySelector(':scope > div > h2') })).filter(row => row.heading && vis(row.heading));
   const settingsOpen = (shell = false) => {
     if (shell && devinShellSettings()) return true;
     if ([...doc.querySelectorAll('.cursor-settings-pane-outer-wrapper')].some(vis)) return true;
@@ -48,61 +39,15 @@
   // Cursor 3.22's compact settings rail exposes labels via textContent; innerText comes back empty.
   const fullText = e => (e.innerText || e.textContent || '');
   const cellText = e => (e.innerText || '').trim() || (e.textContent || '').replace(/\s+/g, ' ').trim();
-  const settingsPanel = () => {
-    const native = [...doc.querySelectorAll('.cursor-settings-pane-outer-wrapper')].find(vis);
-    if (native) return native;
-    const close = [...doc.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Close Settings');
-    if (close && vis(close)) {
-      let p = close;
-      for (let i = 0; i < 16 && p; i++) {
-        const box = p.getBoundingClientRect();
-        if (fullText(p).includes('Plan & Usage') && box.width > 300 && box.height > 200) return p;
-        p = p.parentElement;
-      }
-    }
-    const nav = [...doc.querySelectorAll('button, [role=button], .cursor-settings-sidebar-nav-cell')].find(e => vis(e) && cellText(e) === 'Plan & Usage');
-    let p = nav;
-    for (let i = 0; i < 16 && p; i++) {
-      const box = p.getBoundingClientRect();
-      if (p.querySelector('h1, h2, .ui-section') && box.width > 300 && box.height > 200) return p;
-      p = p.parentElement;
-    }
-    return null;
-  };
-  const readSettings = () => {
-    const root = settingsPanel();
-    if (!root) return null;
-    const sections = [];
-    for (const sec of root.querySelectorAll('.ui-section')) {
-      const title = (sec.querySelector('h1, h2, h3')?.innerText || '').trim();
-      const items = [];
-      for (const entry of sec.querySelectorAll('.ui-field-group__entry')) {
-        const sw = entry.querySelector('[role=switch]');
-        if (!sw) continue;
-        const lines = (entry.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
-        if (!lines[0]) continue;
-        items.push({ label: lines[0].slice(0, 80), detail: (lines[1] || '').slice(0, 140), on: sw.getAttribute('aria-checked') === 'true' });
-      }
-      if (title && items.length) sections.push({ title, items });
-    }
-    return sections;
-  };
-  const settingTarget = label => {
-    const control = [...doc.querySelectorAll('[data-remote-setting]')].find(e => e.dataset.remoteSetting === label);
-    if (control) { control.scrollIntoView({block:'center'}); return center(control); }
-    const root = settingsPanel();
-    if (!root) return null;
-    for (const entry of root.querySelectorAll('.ui-field-group__entry')) {
-      const first = (entry.innerText || '').split('\n').map(s => s.trim()).filter(Boolean)[0];
-      if (first !== label) continue;
-      const sw = entry.querySelector('[role=switch]');
-      return sw && vis(sw) ? center(sw) : null;
-    }
-    return null;
+  const desktopSettingsLayouts = {
+    __proto__: null,
+    cursor: { panel: settingsPanel, selector: '.cursor-settings-sidebar-nav-cell' },
+    devin: { panel: devinSettingsRoot, shell: devinShellSettings, selector: 'button', scrollSections: IS_WIN },
   };
   const desktopSettingsData = (section = '', app = '') => {
-    const cursor = app === 'devin' ? null : settingsPanel();
-    const shell = app === 'devin' ? devinShellSettings() : null;
+    const layout = desktopSettingsLayouts[app];
+    const cursor = layout?.shell ? null : settingsPanel();
+    const shell = layout?.shell?.();
     const root = cursor || shell || devinSettingsRoot();
     if (!root) return { sections: [], nav: [], current: '', choices: [] };
     const mark = el => { el.dataset.remoteSetting ||= crypto.randomUUID(); return el.dataset.remoteSetting; };
@@ -144,21 +89,22 @@
     return { sections, nav, current, choices };
   };
   const desktopSettingsNav = (section, app = '') => {
-    const shell = app === 'devin' ? devinShellSettings() : null;
+    const layout = desktopSettingsLayouts[app] || desktopSettingsLayouts.cursor;
+    const shell = layout.shell?.();
     if (shell) {
       const row = devinShellSections(shell).find(({ heading }) => heading.textContent.trim() === section);
       if (!row) return false;
       row.group.scrollIntoView({ block: 'start', behavior: 'instant' });
       return true;
     }
-    const root = app === 'devin' ? devinSettingsRoot() : settingsPanel();
-    if (IS_WIN && app === 'devin') {
+    const root = layout.panel();
+    if (layout.scrollSections) {
       const group = [...(root?.querySelectorAll('section') || [])].find(e => e.querySelector('h2')?.textContent.trim() === section);
       if (!group) return false;
       group.scrollIntoView({ block: 'start' });
       return true;
     }
-    const button = root && [...root.querySelectorAll(app === 'devin' ? 'button' : '.cursor-settings-sidebar-nav-cell')].find(e => e.textContent.trim() === section);
+    const button = root && [...root.querySelectorAll(layout.selector)].find(e => e.textContent.trim() === section);
     if (!button) return false;
     button.scrollIntoView({block:'nearest'}); button.click(); return true;
   };
@@ -169,105 +115,26 @@
     Object.getOwnPropertyDescriptor(proto,'value').set.call(el,value);
     el.dispatchEvent(new doc.defaultView.Event('input',{bubbles:true})); el.dispatchEvent(new doc.defaultView.Event('change',{bubbles:true}));
   };
-  const codexSettingsData = () => {
-    const mark = el => { el.dataset.remoteSetting ||= crypto.randomUUID(); return el.dataset.remoteSetting; };
-    const nav = [...doc.querySelectorAll('[data-appearance] button.sidebar-item')].filter(vis).map(el => ({ id: mark(el), label: el.getAttribute('aria-label') || el.textContent.trim(), current: el.getAttribute('aria-current') === 'page' }));
-    const control = el => ({ id: mark(el), label: el.getAttribute('aria-label') || (el.innerText || el.textContent).trim(), role: el.getAttribute('role') || '', on: el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-pressed') === 'true', disabled: el.disabled || el.getAttribute('aria-disabled') === 'true' });
-    const root = [...doc.querySelectorAll('[role=dialog]')].find(vis) || doc.querySelector('h1')?.closest('[class~="group/settings"]');
-    const rows = [...(root?.querySelectorAll('[class*="/settings-row"]') || [])].filter(vis).map(row => ({
-      label: row.querySelector('[class*="font-medium"]')?.textContent.trim() || row.innerText.split('\n')[0],
-      detail: (row.firstElementChild?.innerText || '').split('\n').slice(1).join('\n').trim(),
-      controls: [...row.querySelectorAll('button')].filter(vis).map(control),
-    }));
-    const choices = [...doc.querySelectorAll('[role="menuitemradio"], [role="menuitem"], [role="option"]')].filter(vis).map(control);
-    const field = [...doc.querySelectorAll('textarea[aria-label="Codex instructions"]')].find(vis);
-    const instructions = field ? { value: field.value, disabled: field.disabled } : null;
-    const fields = [...(root?.querySelectorAll('input:not([type=password]):not([type=checkbox]):not([type=radio]), select, textarea') || [])].filter(el => vis(el) && el !== field).map(el => ({ id: mark(el), label: el.getAttribute('aria-label') || el.placeholder || el.name || '输入', value: el.value, type: el.tagName === 'SELECT' ? 'select' : el.tagName === 'TEXTAREA' ? 'textarea' : el.type, disabled: el.disabled, options: el.tagName === 'SELECT' ? [...el.options].map(o => ({ value: o.value, label: o.text })) : null }));
-    const extra = [...(root?.querySelectorAll('button, a[href], input[type=checkbox], input[type=radio]') || [])].filter(el => vis(el) && !el.closest('[class*="/settings-row"]') && !(field && el.textContent.trim() === 'Save')).map(el => ({ ...control(el), role: el.type === 'checkbox' ? 'switch' : el.getAttribute('role') || '', on: el.checked || el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-pressed') === 'true' || el.getAttribute('data-state') === 'checked' })).filter(c => c.label);
-    const copy = root?.cloneNode(true);
-    copy?.querySelectorAll('[class*="/settings-row"], button, input, textarea, select, a[href]').forEach(el => el.remove());
-    const summary = (copy?.textContent || '').replace(/\s+/g, ' ').trim();
-    const title = root?.querySelector('h1, h2')?.textContent.trim() || '';
-    return { nav, rows, choices, instructions, fields, extra, summary, title, dialog: !!root?.matches('[role=dialog]') };
-  };
-  const codexSettingValue = (id, value) => {
-    const field = [...doc.querySelectorAll('[data-remote-setting]')].find(el => el.dataset.remoteSetting === id);
-    if (!field || field.disabled || !field.matches('input:not([type=password]):not([type=checkbox]):not([type=radio]), textarea, select')) throw new Error('设置输入框已改变，请重新读取');
-    const win = field.ownerDocument.defaultView;
-    const proto = field.tagName === 'SELECT' ? win.HTMLSelectElement.prototype : field.tagName === 'TEXTAREA' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, 'value').set.call(field, value);
-    field.dispatchEvent(new win.Event('input', { bubbles: true }));
-    field.dispatchEvent(new win.Event('change', { bubbles: true }));
+  const settingsReaders = {
+    __proto__: null,
+    open: { read: settingsOpen, ready: data => data },
+    cursor: { read: readSettings, ready: data => data?.length },
+    devin: { read: devinSettingsCards, ready: data => data?.length },
+    codex: { read: codexSettingsData, ready: data => {
+      const current = data.nav.find(n => n.current);
+      return data.nav.length && data.title && (data.dialog || !current || data.title === current.label);
+    } },
   };
   const waitSettings = (kind, before = '', timeout = 1200, shell = false) => new Promise(resolve => {
     const started = Date.now();
     const read = () => {
-      const data = kind === 'open' ? settingsOpen(shell) : kind === 'cursor' ? readSettings() : kind === 'devin' ? devinSettingsCards() : codexSettingsData();
-      const current = kind === 'codex' ? data.nav.find(n => n.current) : null;
-      const ready = kind === 'open' ? data : kind === 'codex' ? data.nav.length && data.title && (data.dialog || !current || data.title === current.label) : data?.length;
+      const reader = settingsReaders[kind] || settingsReaders.codex;
+      const data = reader.read(shell), ready = settingsReaders[kind]?.ready(data) ?? data?.length;
       if ((ready && (!before || JSON.stringify(data) !== before)) || Date.now() - started >= timeout) return resolve(data);
       setTimeout(read, 30);
     };
     read();
   });
-  const codexSaveInstructions = async text => {
-    const field = [...doc.querySelectorAll('textarea[aria-label="Codex instructions"]')].find(vis);
-    if (!field || field.disabled) throw new Error('Codex instructions 当前不可编辑');
-    const saveButton = () => [...doc.querySelectorAll('button')].find(e => vis(e) && e.textContent.trim() === 'Save');
-    if (field.value === text && saveButton()?.disabled) return codexSettingsData();
-    const setValue = Object.getOwnPropertyDescriptor(field.ownerDocument.defaultView.HTMLTextAreaElement.prototype, 'value').set;
-    setValue.call(field, text);
-    field.dispatchEvent(new field.ownerDocument.defaultView.Event('input', { bubbles: true }));
-    const started = Date.now();
-    while (!saveButton() || saveButton().disabled) {
-      if (Date.now() - started > 1200) throw new Error('指令未进入待保存状态');
-      await new Promise(r => setTimeout(r, 30));
-    }
-    saveButton().click();
-    do {
-      await new Promise(r => setTimeout(r, 30));
-      if (Date.now() - started > 6000) throw new Error('指令保存尚未确认，请重新读取设置核对');
-    } while (field.disabled || !saveButton()?.disabled);
-    if (field.value !== text) throw new Error('保存后的指令与输入不一致');
-    return codexSettingsData();
-  };
-  const codexSettingPoint = id => {
-    const el = [...doc.querySelectorAll('[data-remote-setting]')].find(e => e.dataset.remoteSetting === id);
-    if (!el || !vis(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') return null;
-    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    return codexPoint(el);
-  };
-
-  const DEVIN_SETTINGS_NAV = ['General', 'Plan information', 'Extensions', 'Agents', 'Configuration', 'Customizations', 'User interface', 'Devin Tab', 'Shortcuts', 'Advanced'];
-  const devinSettingsRoot = () => [...doc.querySelectorAll('.editor-instance')].find(e => vis(e) && (IS_WIN
-    ? e.querySelector('section[aria-label=general]')
-    : [...e.querySelectorAll('button')].some(b => nativeLabel(b.textContent.trim(), 'Plan information'))));
-  const devinSettingsNav = () => IS_WIN
-    ? [...(devinSettingsRoot()?.querySelectorAll('section > div > h2') || [])].map(e => e.textContent.trim())
-    : [...doc.querySelectorAll('button')].filter(e => onScreen(e) && DEVIN_SETTINGS_NAV.some(label => nativeLabel((e.innerText || '').trim(), label))).map(e => (e.innerText || '').trim());
-  const devinSettingsClick = name => {
-    const b = [...doc.querySelectorAll('button')].find(e => onScreen(e) && (e.innerText || '').trim() === name);
-    if (!b) return false;
-    b.click();
-    return true;
-  };
-  const devinSettingsCards = () => {
-    const root = IS_WIN ? devinSettingsRoot() : [...doc.querySelectorAll('.editor-instance')].find(e => onScreen(e) && [...e.querySelectorAll('button')].some(b => nativeLabel(b.textContent.trim(), 'Plan information')));
-    if (!root) return [];
-    const seen = new Set();
-    const items = [];
-    for (const e of root.querySelectorAll('div')) {
-      const cls = (e.className || '').toString();
-      if (!cls.includes('rounded-[10px]') || !onScreen(e)) continue;
-      if ([...e.querySelectorAll('div')].some(c => (c.className || '').toString().includes('rounded-[10px]') && onScreen(c))) continue;
-      const lines = (e.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
-      const label = (lines[0] || '').slice(0, 80);
-      if (label.length < 3 || seen.has(label)) continue;
-      seen.add(label);
-      items.push({ label, detail: lines.slice(1, 3).join(' · ').slice(0, 140), toggle: false });
-    }
-    return items;
-  };
   const usageNavTarget = () => {
     const root = settingsPanel();
     if (!root) return null;

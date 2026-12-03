@@ -156,6 +156,35 @@ export const navigation = {
 };
 
 export const adapter = {
+  // Devin shows a command's text only while its card is expanded. Once read (by briefly expanding the
+  // card) it is kept here, so every emitted item carries it and later polls never toggle the card again.
+  fillDevinCommands(chat) {
+    this.syncSession(chat);   // acp ids repeat across sessions: switch to this session's cache first
+    if (!this.devinCmds?.size) return;
+    for (const it of chat?.items || []) if (it.src === 'devin' && it.kind === 'command' && !it.cmd && this.devinCmds.has(it.i)) it.cmd = this.devinCmds.get(it.i);
+  },
+  async expandCommands(chat, { detailBinding, thread, cdp, sel, read }) {
+    for (const item of (chat?.items || []).filter(it => it.src === 'devin' && it.kind === 'command' && !it.cmd)) {
+      const cached = this.devinHist.get(item.i)?.cmd;
+      if (cached) { item.cmd = cached; continue; }
+      // A card whose text could not be read is retried at most every 30 s, not on every poll.
+      if (Date.now() - (this.devinCmdTried.get(item.i) || 0) < 30000) continue;
+      this.devinCmdTried.set(item.i, Date.now());
+      const wasOpen = await this.chatDetailAction(detailBinding, thread, `setCommandOpen(${JSON.stringify(item.i)}, true)`);
+      if (wasOpen == null) continue;
+      try {
+        await awaitCdpRead(new Promise(r => setTimeout(r, 150)));
+        const full = await read();
+        if (!this.liveRead(cdp, sel)) return;
+        const command = full?.thread === thread && full.items?.find(it => it.i === item.i && it.cmd);
+        if (command) { Object.assign(item, command); this.devinCmds.set(item.i, command.cmd); }
+      } finally {
+        if (!wasOpen) await this.chatDetailAction(detailBinding, thread, `setCommandOpen(${JSON.stringify(item.i)}, false)`, true);
+      }
+    }
+    return true;
+  },
+
   async readPlan(windows, probe, current) {
     for (const win of windows) {
       if (current()) return;

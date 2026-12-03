@@ -1,10 +1,12 @@
 import path from 'node:path';
 import { samePath, localFilePath } from '../../../lib/platform.mjs';
-import { readLibrary, sessionId, rememberSessionStatuses } from '../../../lib/session-library.mjs';
+import { readLibrary, sessionId, rememberSessionStatuses, publishSessionChange } from '../../../lib/session-library.mjs';
 import { nativeTargets, nativeWindowAt, nativeSessionCatalog } from '../../native-windows.mjs';
 import { codexBackend, CODEX_BACKEND } from './app-server/index.mjs';
 import { adapter as codexAdapter } from './ui/index.mjs';
 import { Cdp } from '../../cdp.mjs';
+import { cdpRead } from '../../cdp.mjs';
+import { assertNativeProject } from '../shared/window-session.mjs';
 import { helpersCall } from '../../page/build.mjs';
 
 function codexCardState(native, backend, hasWriter) {
@@ -23,7 +25,7 @@ function codexCardState(native, backend, hasWriter) {
   return (native.observedAt || 0) >= (backend.observedAt || 0) ? native : backend;
 }
 
-export async function refreshCodexOverview(threadId) {
+async function refreshCodexOverview(threadId) {
   try {
     if (threadId) await codexBackend.discoverThread(threadId);
     else await codexBackend.refreshDirectory();
@@ -124,7 +126,15 @@ async function preview(_deviceId, session, { win, windowId, threadId }) {
 }
 
 export const codexOverview = {
-  collect, preview, relocateMcp, refresh: refreshCodexOverview, settle: refreshCodexOverview,
+  collect, preview, relocateMcp, inspect, manage,
+  readTranscript,
+  transcriptWindowId: CODEX_BACKEND,
+  transcriptExpression: (_id, context, limit) => helpersCall(`extract(false, [], ${limit})`, context),
+  threadRef: ({ windowId, threadId }) => `thread:${windowId}:${threadId}`,
+  copyLink: ({ host, threadId }) => host ? undefined : `codex://threads/${threadId}`,
+  windowActions: ['rename', 'archive'],
+  windowMessage: (action, id, name) => ({ t: action === 'rename' ? 'codexRename' : 'codexArchive', id, name }),
+  refresh: refreshCodexOverview, settle: refreshCodexOverview,
   prepareMcp: ({ exactBackend, threadId }) => exactBackend && threadId
     ? codexBackend.discoverThread(threadId) : refreshCodexOverview(threadId),
   relatedState: (key, state) => {
@@ -140,3 +150,53 @@ export const codexOverview = {
   liveFavorite: (id, row) => !!row.workspace && !!codexAdapter.backendThread(id, row.host || ''),
   useCachedStatus: previous => !previous.busy && !previous.waiting && previous.run?.status !== 'running',
 };
+
+async function inspect(session, target) {
+  const { threadId, host, workspace } = session;
+  if (session.workspaceMissing) return { status: 'workspace-missing', threadId };
+  let state;
+  if (host) {
+    const source = target && nativeWindowAt(target.ws);
+    if (!source) throw new Error('Codex 原生会话目录尚未就绪');
+    state = await source.cdp.evaluate(helpersCall(`nativeSessionInfo('codex', ${JSON.stringify(threadId)}, 'cleanup')`,
+      { app: 'codex', threadId, host }));
+  } else {
+    await codexBackend.client.connect();
+    let thread;
+    try {
+      ({ thread } = await codexBackend.client.request('thread/read', { threadId, includeTurns: false }, { timeout: 8000 }));
+    } catch (error) {
+      if (/thread.*not found|no rollout found|thread.*does not exist/i.test(error.message)) return { status: 'missing', threadId };
+      throw error;
+    }
+    if (thread?.id !== threadId) throw new Error('Codex 原生目录返回了不同的会话');
+    state = { exists: true, archived: /[\\/]archived_sessions[\\/]/.test(thread.path || ''), context: { cwd: thread.cwd } };
+  }
+  if (!state.exists) return { status: 'missing', threadId };
+  if (state.archived) return { status: 'archived', threadId };
+  if (workspace && !samePath(state.context?.cwd || '', workspace, !host)) throw new Error('Codex 原生会话项目已变化');
+  return { status: 'available', threadId };
+}
+
+async function manage(_deviceId, session, action, name) {
+  const { threadId, windowId } = session;
+  if (!(windowId === CODEX_BACKEND || action === 'rename' && !session.host && !session.dormant)) return;
+  if (action === 'actions') {
+    try {
+      const owner = await codexAdapter.backendOwner(threadId, false, windowId);
+      const applicable = owner ? owner.role === 'owner' && samePath(owner.cwd, session.workspace)
+        : codexBackend.canWrite(threadId) || codexBackend.canResume(threadId, session.workspace);
+      return { actions: applicable ? ['rename', 'archive'] : [] };
+    } catch { return { actions: [] }; }
+  }
+  const title = await codexAdapter.manageBackendThread(threadId, action, name, windowId, session.workspace);
+  publishSessionChange('codex', threadId, { action, ...(action === 'rename' ? { title } : {}) });
+  return { ok: true };
+}
+async function readTranscript(row, limit) {
+  const id = row.threadId;
+  await codexBackend.client.connect();
+  const thread = codexBackend.hasWriter(id) ? codexBackend.threads.get(id) : await codexBackend.readNativeThread(id, cdpRead.getStore());
+  assertNativeProject(thread && { threadId: thread.id, cwd: localFilePath(thread.cwd) }, row.workspace, id);
+  return codexBackend.chat(id, limit, thread, new Set());
+}

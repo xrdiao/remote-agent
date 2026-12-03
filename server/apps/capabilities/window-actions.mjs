@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../../agents/definitions.mjs';
 import { helpersCall } from '../../page/build.mjs';
 import { nativeWindow } from '../../native-windows.mjs';
 import { ConversationRef } from '../../session/binding.mjs';
@@ -27,7 +28,7 @@ export async function stopWindowThread(message, stop) {
   if (!thread) return stopFromComposer(this, cdp, scope);
   await this.assertSelectedThread();
   binding.assertCurrent(this);
-  const target = app === 'devin' && message.devinTurnId != null ? { phoneTurnId: message.devinTurnId } : null;
+  const target = agentDefinitions[app]?.ui?.chat?.nativeTextQuestion && message.devinTurnId != null ? { phoneTurnId: message.devinTurnId } : null;
   const action = `nativeSessionAction(${JSON.stringify(app)}, ${JSON.stringify(thread)}, 'stop'${target ? ', ' + JSON.stringify(target) : ''})`;
   const confirmed = stop ? await stop(cdp, source, thread) : await cdp.evaluate(helpersCall(action));
   if (binding.isCurrent(this)) {

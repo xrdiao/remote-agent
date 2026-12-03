@@ -18,8 +18,6 @@ import { parseAgentRef } from '../../lib/shared-rules.mjs';
 import { sessionId } from '../../lib/session-library.mjs';
 import { safeHomePath, projectList, createProjectFolder, openFolder } from './project-paths.mjs';
 
-export { safeHomePath, projectList, createProjectFolder, openFolder };
-
 // PID of the app's main process: the `ps` line carrying this app's CDP port
 // (renderer/helper processes always have --type= in their cmdline).
 function appMainPid(port) {

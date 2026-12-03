@@ -708,7 +708,8 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       const create = async () => {
         if(typeof createNative!=='function')throw Error('native_creation_adapter_unavailable');
         // B2 correction: only new Codex sessions default to Approve for me. Reused sessions keep native settings.
-        if (row.app === 'codex' && row.requested_approval_mode === undefined) row.requested_approval_mode = 'approve_for_me';
+        const defaultApproval = agentDefinitions[row.app]?.task?.defaultNewApproval;
+    if (defaultApproval && row.requested_approval_mode === undefined) row.requested_approval_mode = defaultApproval;
         const created=await createNative(row, () => boundary('creating'), bindCreated);
         if (!hasTaskAddress(row.app, created?.window_id, created?.thread_id)) throw Error('native_independent_session_unconfirmed');
         if (!row.native_creation) bindCreated(created);
@@ -882,7 +883,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
         if (row.state === 'WAITING' && ['permission','question'].includes(proof.pending?.kind)
             && REQUEST_ID.test(proof.pending.id || '')) row.pending=proof.pending;
         row.native_message_id=messageId; row.native_submission=submission;
-        if (row.app === 'codex' && proof.nativeTurnId && row.native_turn_id == null) row.native_turn_id=proof.nativeTurnId;
+        if (agentDefinitions[row.app]?.task?.ownerRelocation && proof.nativeTurnId && row.native_turn_id == null) row.native_turn_id=proof.nativeTurnId;
         if (disposition !== 'interrupted') row.submitted=Date.now();
         row.error=failed?limit(proof.error||'native_turn_failed',2000):'';
         row.note=stopped?'native_turn_interruption_confirmed':note;
@@ -1140,7 +1141,7 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
     const exactCancel=definition?.cancelBinding === 'turn' || generationBound;
     if(exactCancel && taskProjectChanged(row))throw Error('task_project_changed');
     const cancelRecord=()=>({...publicTask(row),prompt:row.prompt,native_submission:row.native_submission,
-      ...(row.app === 'codex' && row.codex_submit ? { codex_submit:row.codex_submit } : {})});
+      ...(row.codex_submit ? { codex_submit:row.codex_submit } : {})});
     let binding;
     {
       // Refuse unsupported/unimplemented adapters before touching task state.

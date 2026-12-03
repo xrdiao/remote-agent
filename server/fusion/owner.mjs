@@ -1,13 +1,13 @@
 import fs from 'node:fs';
 import { computerId } from '../../lib/auth.mjs';
 import { workspaces } from '../../lib/files.mjs';
-import { safeHomePath, projectList, createProjectFolder } from '../agent/projects.mjs';
+import { safeHomePath, projectList, createProjectFolder } from '../agent/project-paths.mjs';
 import { fusionState, savedFusion, findFusionRun, allFusionRuns, newFusionRun, fusionProject,
   commitFusion, fusionEvent, assertFusionReady } from './state.mjs';
 import { fusionBindingView, fusionControllerView, fusionRunView, safeFusionControllerView } from './presenter.mjs';
 import { fusionRunner, fusionRuntime } from './runner.mjs';
 import { FUSION_TIERS, validateExecution } from './cost.mjs';
-import { nativeAgentProvider } from './providers.mjs';
+import { fusionProviders } from '../agents/registry.mjs';
 import { FusionAgent } from './agent.mjs';
 
 function requestedRun(session, message) {
@@ -25,7 +25,7 @@ function projectOf(value) {
   return fusionProject(real);
 }
 function mainOf(value) {
-  if (!value?.app || !nativeAgentProvider(value.app).controller) throw new Error('请选择提供原生主控工具的软件');
+  if (!value?.app || !fusionProviders.requireProvider(value.app).controller) throw new Error('请选择提供原生主控工具的软件');
   return { app: value.app, model: String(value.model || ''), effort: String(value.effort || '') };
 }
 function fusionView(message, kind = 'config') {

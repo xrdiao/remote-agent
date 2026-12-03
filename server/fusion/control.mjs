@@ -206,7 +206,7 @@ export function fusionWorkspaceView(controller, query = {}, providers = fusionPr
       plan: '登记范围和判据，派工用 dispatch。scope 填相对路径。新增需求先登记，更新方案时保留仍有效的判据 ID。主控自行执行无需创建 Task。若需用户确认，等明确批准。',
       taskId: 'Task是工作记录，Worker是负责人；同一Worker可负责多个Task，各自输入、执行和评审独立，不因复用覆盖。id在工作台内唯一；主控自做不创建Task。',
       dispatch: '在每项 tasks[].worker 填 workerId（已有 ID 或 null）、label（32 字符内）、reason。用 agents 索引和所需的 read 比较候选。新建且有同软件同项目候选时填 compared:[{workerId,reason}]。执行按依赖、授权和实际容量自动领取，以 read_task 核对原 attemptId 和新建 Worker 的原生审批。补做用 continue_task。',
-      ...(app === 'codex' ? { legacyDispatch: '旧原生工具若没有tasks[].worker，把Worker选择放在input中，格式是按task ID索引的JSON字符串；若cost结构要求selfExecute、delegate、overhead，填简短估计或未知。' } : {}),
+      ...(providers.get(app)?.legacyDispatch && { legacyDispatch: providers.get(app).legacyDispatch }),
       wait: '先读取工作台全范围，处理可审核结果、待交付项和可补位任务。剩余工作只等待原生事件或用户决定时调用 wait。需要权限或其他前置时记录准确条件，独立项继续。',
       continue_task: '续接原 Task 和 Worker，新增执行记录。input 仅写本次变化，title 可在续接时更新 Worker 的职责短名。主控自行补做直接执行。',
       workers: 'agents列职责、占用与最近已验收memory短预览；全文沿read读取。指定Worker详情给近期任务、结果与用量，原生历史不默认读取。新建／复用依据保存实际读取回执；旧资料没变化无需重复读。用量保留原时间，未知不据任务数推算上下文。主题相似不等于原Task。',

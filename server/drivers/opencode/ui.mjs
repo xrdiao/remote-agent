@@ -1,3 +1,4 @@
+import { detectOpenCode, launchOpenCode } from './launch.mjs';
 import { agentDefinitions } from '../../agents/definitions.mjs';
 import { ConversationRef, SessionBinding } from '../../session/binding.mjs';
 import { bindConnectionDelivery } from '../../session/connection-view.mjs';
@@ -469,6 +470,28 @@ const routes = {
 };
 
 export const adapter = {
+  originRoots(binding, driver = openCodeDriver) {
+    const native = driver.session.cachedSession(binding.threadId);
+    if (driver.runtime.isConnected() && native && samePath(native.directory, binding.openCodeDirectory))
+      return [{ root: binding.openCodeDirectory }];
+  },
+
+  launch: probe => probe ? detectOpenCode() : launchOpenCode(),
+  connectRuntime: () => openCodeDriver.runtime.connect(),
+  imageContext(binding, thread) {
+    const native = openCodeDriver.session.cachedSession(thread);
+    return native?.id === thread && samePath(native.directory, binding.openCodeDirectory)
+      ? { root: binding.openCodeDirectory } : {};
+  },
+
+  sessionMissing(selection, signal) {
+    return openCodeDriver.session.isMissing(openCodeBinding(selection.threadId, selection.project.root), { signal });
+  },
+  promptRoutingSettings({ threadId }) {
+    const selected = openCodeDriver.settings.confirmedSelection(threadId);
+    return selected && { model: selected.key, effort: selected.variant };
+  },
+
   attach(req) { return bind(this, req); },
   routes,
   async mentionQuery(q, _cat, seq, trigger) {

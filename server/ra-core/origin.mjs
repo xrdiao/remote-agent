@@ -1,20 +1,20 @@
 import { pathKey, samePath } from '../../lib/platform.mjs';
 import { helpersCall } from '../page/build.mjs';
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { ConversationRef } from '../session/binding.mjs';
 import { digestId, hash, RaCoreError } from './contract.mjs';
 
 export function createOriginRegistry({ computerId, sessions, agents, openCodeDriver, codex }) {
   function candidate(deviceId, session) {
     const binding = ConversationRef.capture(session);
-    const { app, threadId, codexBackend, codexDirectory, openCodeDirectory, sessionProject } = binding;
+    const { app, threadId, codexBackend, codexDirectory, sessionProject } = binding;
     if (session.deviceId !== deviceId || session.disposed || session.switchingThread || session.offThread
       || !binding.bindingReady || binding.selectionHome || !agents[app]?.discover
       || typeof threadId !== 'string' || !threadId || threadId.length > 512 || /[\x00-\x1f\x7f]/.test(threadId)) return;
     let roots;
-    if (app === 'opencode') {
-      const native = openCodeDriver.session.cachedSession(threadId);
-      if (!openCodeDriver.runtime.isConnected() || !native || !samePath(native.directory, openCodeDirectory)) return;
-      roots = [{ root: openCodeDirectory }];
+    if (agents[app]?.adapter?.originRoots) {
+      roots = agents[app].adapter.originRoots(binding, openCodeDriver);
+      if (!roots) return;
     } else if (codexBackend) {
       const native = codex.threads.get(threadId);
       if (!codex.client.ready || !native || !samePath(native.cwd, codexDirectory)) return;
@@ -44,10 +44,10 @@ export function createOriginRegistry({ computerId, sessions, agents, openCodeDri
     require: (deviceId, id) => find(deviceId, id).origin,
     async verify(deviceId, id) {
       const { origin, session, binding } = find(deviceId, id);
-      if (binding.app !== 'opencode' && !binding.codexBackend) {
+      if (!agents[binding.app]?.adapter?.originRoots && !binding.codexBackend) {
         let thread;
         try {
-          thread = await binding.cdp.evaluate(helpersCall(binding.app === 'codex' ? 'codexThread()' : 'activeThread()'), { timeout: 5000 });
+          thread = await binding.cdp.evaluate(helpersCall(agentDefinitions[binding.app]?.ui?.window?.threadExpression || 'activeThread()'), { timeout: 5000 });
         } catch { throw new RaCoreError(409, 'origin_stale'); }
         if (thread !== origin.threadId) throw new RaCoreError(409, 'origin_stale');
       }
