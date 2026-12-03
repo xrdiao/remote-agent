@@ -16,7 +16,8 @@ const project = path.join(workspace, 'project');
 const searchRoot = pathToFileURL(workspace).href;
 
 function pageHelper(file, name, globals) {
-  const source = fs.readFileSync(new URL(`server/page/${file}.js`, candidate), 'utf8');
+  const parts = file === 'session-actions' ? ['devin', 'shared'] : ['devin'];
+  const source = parts.map(app => fs.readFileSync(new URL(`server/drivers/${app}/page/${file}.js`, candidate), 'utf8')).join('\n');
   return vm.runInNewContext(`${source}\n${name}`, globals);
 }
 

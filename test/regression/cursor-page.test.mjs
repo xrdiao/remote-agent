@@ -4,8 +4,13 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const directory = path.join(process.env.CURSOR_QA_CANDIDATE, 'server/page');
-const source = ['composer.js', 'menus.js', 'chat-cursor-times.js', 'session-actions.js'].map(file => fs.readFileSync(path.join(directory, file), 'utf8')).join('\n');
+const directory = path.join(process.env.CURSOR_QA_CANDIDATE, 'server/drivers');
+const fragments = [
+  'cursor/page/composer.js', 'shared/page/composer.js',
+  'cursor/page/menus.js', 'shared/page/menus.js', 'cursor/page/chat-cursor-times.js',
+  'cursor/page/session-actions.js', 'shared/page/session-actions.js',
+];
+const source = fragments.map(file => fs.readFileSync(path.join(directory, file), 'utf8')).join('\n');
 const plain = value => JSON.parse(JSON.stringify(value));
 const thread = 'qa-thread', project = '/qa/project';
 const efforts = { id: 'reasoning_effort', parameterType: { enumParameter: { values: [

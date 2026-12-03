@@ -113,11 +113,11 @@ const standaloneCodexQueue = /\brequest\(\s*['"]thread\/queue\/add['"]\s*,/g;
 
 function appEffect(app, action, file, source, index) {
   const driver = /^server\/drivers\/([^/]+)\//.exec(file)?.[1];
-  if (driver && driver !== 'shared') return driver === app;
-  if (app === 'opencode') return !/\/(?:claude|codex|cursor|devin)(?:[/.]|$)/.test(file);
   if (app === 'devin' && action === 'approve')
     return source.slice(Math.max(0, index - 320), index).includes('name.permissionKey')
       || source.slice(Math.max(0, index - 550), index).includes('optionId: option.optionId');
+  if (driver && driver !== 'shared') return driver === app;
+  if (app === 'opencode') return !/\/(?:claude|codex|cursor|devin)(?:[/.]|$)/.test(file);
   if (app === 'devin' && action === 'settings' && /\bonModelSelect/.test(source.slice(index, index + 40)))
     return !source.slice(Math.max(0, index - 240), index).includes('codexPickerProps')
       && (file !== 'server/page/menus.js' || source.slice(Math.max(0, index - 200), index).includes('devinPickerProps'));

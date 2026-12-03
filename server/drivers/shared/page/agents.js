@@ -1,14 +1,3 @@
-  const devinScroller = () => {
-    const log = devinLog();
-    if (!log) return null;
-    let p = log;
-    while (p && p !== document.body) {
-      const st = getComputedStyle(p);
-      if ((st.overflowY === 'auto' || st.overflowY === 'scroll') && p.scrollHeight > p.clientHeight) return p;
-      p = p.parentElement;
-    }
-    return log;
-  };
   const panelRect = () => {
     // findPanel's fallback can climb to Devin's whole virtualized log (taller than
     // the screen); the wheel must land inside the visible scroll container instead.
@@ -92,36 +81,6 @@
   // Devin virtualizes its transcript in ~50-row batches with a wide remount threshold: a small
   // mouse wheel near the bottom never exposes older rows. Jump the scroller instead and wait for
   // the mounted acp window to reach a lower index.
-  const devinLoadEarlier = async (timeout = 2500) => {
-    const sc = devinScroller();
-    if (!sc) return { moved: false };
-    const top = sc.scrollTop;
-    const mountedMin = () => devinLog()?.matches('[data-chat-history-variant]')
-      ? Math.min(...devinTranscriptRows(devinLog()).map(devinTranscriptIndex).filter(n => Number.isFinite(n)))
-      : Math.min(...[...doc.querySelectorAll('[data-acp-msg-index]')].map(e => Number(e.getAttribute('data-acp-msg-index'))).filter(n => Number.isFinite(n)));
-    const rowsBefore = historyRows();
-    const deadline = performance.now() + timeout;
-    const initialMin = mountedMin();
-    let min = initialMin;
-    while (performance.now() < deadline && sc.scrollTop > 1) {
-      sc.scrollTop = Math.max(0, sc.scrollTop - sc.clientHeight * 3);
-      const until = performance.now() + 250;
-      while (performance.now() < until) {
-        await new Promise(resolve => setTimeout(resolve, 30));
-        const m = mountedMin();
-        if (m < min) { min = m; break; }
-      }
-      if (min < initialMin) break;
-    }
-    await waitHistoryRows(rowsBefore, 200);
-    return { moved: min < initialMin || sc.scrollTop <= 1, atStart: sc.scrollTop <= 1, min, top };
-  };
-  // While the scroller is up, Devin's virtualization never mounts streamed tail rows, so the phone
-  // would miss new messages until re-attach. Restore the pre-jump position after the merge read.
-  const devinScrollTop = top => { const sc = devinScroller(); if (sc && Number.isFinite(top)) sc.scrollTop = top; };
-
-  // Cheap per-window check for notifications: is the Agent running, and is it waiting on a button?
-  // "Run in background" shows up on any command running longer than ~5 s; it is not a request for approval.
   const WAIT = /^(?!.*(background|后台))(run|allow|accept|approve|continue|yes\b|运行|允许|接受|批准|继续)/i;
   // Per-file totals of the current session's changes (null when none or unreadable). Codex walks turn data, so it is read only when idle.
   const agentChanges = (busy, buttons) => {
@@ -223,46 +182,6 @@
   };
 
   // Cursor Agents window: the left sidebar lists conversations as row:<agent id>.
-  const cursorProjectPicker = () => {
-    let el = [...doc.querySelectorAll('.aislash-editor-input[contenteditable="true"], .ui-prompt-input-editor__input[contenteditable="true"]')].find(vis);
-    while (el && !Object.keys(el).some(k => k.startsWith('__reactFiber'))) el = el.parentElement;
-    return el ? codexFiberProps(el, 40).find(p => p.projectSelectorProps)?.projectSelectorProps : null;
-  };
-  const cursorSelectProject = (root, host = '', newWorkspace = false) => {
-    if (newWorkspace) return cursorSessionServices().nativeHost.openWindow([
-      { workspaceUri: { $mid: 1, ...localFileUri(root), query: '', fragment: '' } },
-    ], { forceNewWindow: true, cursorForceNewWindow: true });
-    const picker = cursorProjectPicker();
-    const row = picker?.recentProjects?.find(p => {
-      const uri = p.workspaceIdentifier?.uri;
-      return samePath(uri?.scheme === 'file' ? uriFilePath(uri) : uri?.path, root, !host) && (uri.scheme === 'file' ? '' : uri.authority.replace(/^ssh-remote\+/, '')) === host;
-    });
-    if (!row) return false;
-    picker.onSelectTarget({ type: 'workspace', id: row.workspaceIdentifier, displayName: row.name, repoUrls: row.repoUrls });
-    return true;
-  };
-  const cursorWorkspace = id => {
-    const el = [...doc.querySelectorAll('[data-glass-agent-id]')].find(e => !id || e.getAttribute('data-glass-agent-id') === id);
-    const props = el && codexFiberProps(el, 24).find(p => p.agentWorkspace);
-    const uri = props?.agentWorkspace.workspaceIdentifier?.uri || (!id && cursorProjectPicker()?.selectedTarget?.id?.uri);
-    return uri ? { root: uri.scheme === 'file' ? uriFilePath(uri) : uri.path, host: uri.scheme === 'file' ? '' : uri.authority.replace(/^ssh-remote\+/, '') } : null;
-  };
-  const cursorSessionRunning = (thread, data = cursorSessionServices()?.data.getComposerDataIfLoaded(thread), fallback = false) => {
-    // The provider's focused state is presentation state, not a stopped generation.
-    if (data?.composerId === thread && ['generating', 'completed', 'aborted'].includes(data.status))
-      return data.status === 'generating';
-    return !!window.__SSG_COMPOSER_PROVIDER__?.getStates?.().some(row => row.id === thread && row.state === 'generating') || fallback;
-  };
-  const cursorEmptyIdle = thread => {
-    if (!thread) return null;
-    const services = cursorSessionServices(), data = services?.data.getComposerDataIfLoaded(thread);
-    if (data?.composerId !== thread || data.status !== 'none' || data.isArchived || data.chatGenerationUUID
-        || !Array.isArray(data.fullConversationHeadersOnly) || data.fullConversationHeadersOnly.length !== 0) return null;
-    const workspace = services.composer.composerChatService._workspaceContextService.getWorkspace();
-    const uri = cursorSessionWorkspaceUris(data, null, workspace)?.[0];
-    return uri ? { workspace: uri.scheme === 'file' ? uriFilePath(uri) : uri.path,
-      host: uri.scheme === 'file' ? '' : uri.authority.replace(/^ssh-remote\+/, '') } : null;
-  };
   const agentList = () => {
     const composers = cursorSessionServices()?.data.allComposersData.allComposers || [];
     const names = new Map(composers.map(c => [c.composerId, c.name]));
@@ -360,12 +279,6 @@
     if (inputReady && activeThread() && (!hasComposer() || !modelButton())) return null;
     if (!rows.length && !hasComposer() && !control('newChat') && !(surface === 'editor' && sessionSearchTarget())) return null;
     return { rows, surface, thread: activeThread(), items: (extract() || {}).items?.length || 0 };
-  };
-  const cursorChatReady = id => {
-    if (activeThread() !== id) return false;
-    const data = cursorSessionServices()?.data.getComposerDataIfLoaded(id);
-    const panel = findPanel();
-    return !!data?.hasLoaded && (!data.fullConversationHeadersOnly?.length || !!panel && topItems(panel).length > 0);
   };
   const agentTarget = (id, click = false) => {
     if (id && activeThread() === id) return true;

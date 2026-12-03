@@ -175,8 +175,8 @@ test('shared MCP window checks use real session context despite a stale display 
 });
 
 test('production page preserves available Codex data and excludes capacity banners from window occupancy', async () => {
-  const code = await readFile(new URL('server/page/agents.js', root), 'utf8');
-  const startup = code.slice(code.indexOf('  const agentStartupState ='), code.indexOf('  const cursorChatReady ='));
+  const code = await readFile(new URL('server/drivers/shared/page/agents.js', root), 'utf8');
+  const startup = code.slice(code.indexOf('  const agentStartupState ='), code.indexOf('  const agentTarget ='));
   const probe = code.slice(code.indexOf('  const projectWindowProbe ='), code.indexOf('  const waitHistoryRows ='));
   const rows = [{ id }], workspace = { roots: [{ root: project }] };
   const sandbox = {
