@@ -1,0 +1,464 @@
+import { agentDefinitions } from '../../agents/definitions.mjs';
+import { randomUUID } from 'node:crypto';
+import { claudeCode, claudeDirectory } from './state.mjs';
+import { claudeSettings } from './settings.mjs';
+import { claudeSetting, changeClaudeSetting } from './session-settings.mjs';
+import { forkClaudeSession } from './fork.mjs';
+import { claudeMcpContent } from './content.mjs';
+import { beginNativeAppend, claudeQueueAction, claudeQueueRows, enqueueClaude, readMcpNativeAppend,
+  updateNativeAppend } from './queue.mjs';
+import { contentText, matchesUser, UUID } from './protocol.mjs';
+import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../integrations/ra-mcp/task-adapter.mjs';
+import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
+
+const transport = 'claude:agent-sdk';
+const requestUuid = value => typeof value === 'string' && UUID.test(value);
+const answerRejected = () => new TaskAdapterError('definitely_not_applied', 'native_approval_not_current');
+
+export const claudeTaskCapabilities = agentDefinitions.claude.task.capabilities;
+
+export function createClaudeTaskAdapter(definition, {
+  state = claudeCode, allowWorkspace = workspaceAllowsSession, ackTimeoutMs = 20000, decisionTimeoutMs = 4500,
+} = {}) {
+  const bind = (context, project, threadId) => taskBinding(definition, context.device, {
+    project, threadId, transportId: transport,
+  });
+  const scope = (context, write) => {
+    const scopes = String(context.auth?.scope || '').split(/\s+/);
+    if (write && !scopes.includes('ra:control')) throw new TaskAdapterError('definitely_not_applied', 'write_scope_required');
+    context.assertDevice?.();
+  };
+  const permitted = (context, project, threadId) => {
+    const row = { app: definition.id, workspace: project, threadId, host: '' };
+    return allowWorkspace(row) && (context.auth?.allowSession?.(row) ?? context.allowSession?.(row) ?? true);
+  };
+  async function checked(binding, context, write = false) {
+    scope(context, write);
+    const project = await claudeDirectory(binding.projectPath);
+    const deviceId = typeof context.device === 'string' ? context.device : context.device?.id;
+    if (binding.app !== definition.id || binding.transportId !== transport || binding.windowId || project !== binding.projectPath
+        || !requestUuid(binding.threadId) || binding.nativeSessionId !== binding.threadId
+        || !binding.deviceId || binding.deviceId !== deviceId || !permitted(context, project, binding.threadId))
+      throw new TaskAdapterError('binding_mismatch', 'native_project_context_mismatch');
+    return { ...binding, projectPath: project };
+  }
+
+  const toSession = (context, project, row) => ({
+    ...bind(context, project, row.sessionId),
+    session: { title: row.customTitle || row.summary || '', busy: state.busy(row.sessionId) || row.nativeBusy === true,
+      waiting: '', dormant: false, updated: row.lastModified },
+  });
+  async function sessions(context, directory) {
+    const report = await state.available();
+    if (!report.sdk) return { sessions: [], reason: report.reason };
+    if (report.executable.protected && report.executable.reason)
+      return { sessions: [], reason: report.executable.reason };
+    let rows;
+    try { rows = await state.list(directory); }
+    catch { return { sessions: [], reason: 'claude_session_catalog_unavailable' }; }
+    const allowed = [];
+    for (const row of rows) {
+      const project = await claudeDirectory(row.cwd).catch(() => null);
+      if (!project || directory && project !== directory || !permitted(context, project, row.sessionId)) continue;
+      allowed.push(toSession(context, project, row));
+    }
+    return { sessions: allowed, sdkVersion: report.version,
+      bundledCliVersion: report.bundledCliVersion, runtimeReason: report.executable.reason };
+  }
+  const taskIds = (request, context) => {
+    const task = request.task;
+    const boundary = task?.dispatch_boundary;
+    const exactBoundary = boundary?.phase === 'submitting' && boundary.method === 'query'
+      && boundary.request_id === task?.task_id && boundary.thread_id === task?.thread_id;
+    const messageId = task?.native_message_id || (exactBoundary ? boundary.message_id : request.args?.native_message_id);
+    if (task && (messageId && messageId !== task.task_id || task.native_request_id && task.native_request_id !== task.task_id
+        || task.native_turn_id != null && task.native_turn_id !== messageId
+        || task.cancel_native_turn_id != null && task.cancel_native_turn_id !== messageId))
+      return { taskId: task.task_id };
+    return { taskId: task?.task_id || context.taskId, messageId,
+      requestId: task?.native_request_id || request.args?.operation_id };
+  };
+  const idsFor = (messageId, nativeRequestId) => ({
+    ...(messageId ? { nativeMessageId: messageId, nativeTurnId: messageId } : {}),
+    ...(nativeRequestId ? { nativeRequestId } : {}),
+  });
+  const submission = (binding, context, requestId, messageId, outcome, reason, source) => ({
+    binding, ...idsFor(outcome === 'submitted' ? messageId : undefined, requestId), outcome, reason, source,
+    operationId: context.operationId, clientRequestId: context.clientRequestId, idempotencyKey: context.idempotencyKey,
+    observedAt: Date.now(), proof: evidence('submission', binding,
+      idsFor(outcome === 'submitted' ? messageId : undefined, requestId)),
+  });
+  const appendTerminal = row => !!row?.native_result_id || row?.state === 'CANCELLED';
+  const appendSubmission = (binding, id, row) => {
+    const { state, original_native_message_id, disposition, native_result_id, user_message_uuids, native_turn_id } = row;
+    const terminal = appendTerminal(row);
+    const ids = { nativeMessageId: id, nativeRequestId: id, nativeTurnId: native_turn_id };
+    return { binding, ...ids, outcome: terminal ? 'submitted' : 'unknown', operationId: id,
+      ...(terminal ? {} : { reason: 'native_receipt_pending' }),
+      nativeAppend: { state, original_native_message_id, ...(terminal && { disposition, native_result_id, user_message_uuids }) },
+      proof: evidence('submission', binding, ids) };
+  };
+  const observation = (binding, messageId, value) => {
+    const active = value.state === 'running' || value.state === 'waiting';
+    const ids = idsFor(messageId, value.requestId);
+    const pending = value.pending;
+    const approval = value.approvalReceipt;
+    return { state: value.state, binding, ...ids, reason: value.reason, output: value.output, observedAt: Date.now(),
+      ...(pending ? { pendingRequest: { kind: pending.kind, requestId: pending.id,
+        nativeToolUseId: pending.native.toolUseId, native: pending } } : {}),
+      ...(active ? { activeTurn: idsFor(messageId) } : {}),
+      proof: evidence('observation', binding, { ...ids, resultId: value.resultId, requestId: pending?.id,
+        approvalRequestId: approval?.requestId, approvalResultId: approval?.nativeResultId }),
+      ...(value.terminalReason ? { terminalReason: value.terminalReason } : {}),
+      ...(approval ? { approvalReceipt: approval } : {}),
+      ...(value.accepted ? { accepted: true } : {}),
+      ...(value.detached ? { detached: true } : {}),
+    };
+  };
+  async function observe(binding, request, context) {
+    const { taskId, messageId, requestId } = taskIds(request, context);
+    if (!requestUuid(messageId)) return observation(binding, undefined, { state: 'unknown', reason: 'native_receipt_missing' });
+    const exact = await checked(binding, context);
+    const turn = state.find(exact, messageId, taskId);
+    if (turn) {
+      const snapshot = turn.snapshot();
+      const approvalReceipt = turn.requests.get(request.task?.approval_response?.request_id)?.receipt;
+      if (turn.accepted || snapshot.state !== 'unknown')
+        return observation(exact, messageId, { ...snapshot, approvalReceipt, requestId,
+          accepted: !!turn.accepted, detached: !!turn.released && !snapshot.resultId });
+    }
+    if (request.task && request.options?.terminalOnly !== true) {
+      const recovered = await state.recover(exact, messageId, taskId);
+      if (recovered) return observation(exact, messageId, recovered);
+    }
+    let accepted = false;
+    try {
+      await state.info(exact, { allowArchived: true });
+      accepted = (await state.history(exact)).some(row => matchesUser(row, exact.threadId, messageId));
+      if (accepted && turn && !turn.finished) {
+        turn.accept('sdk_history');
+        return observation(exact, messageId, { ...turn.snapshot(), requestId, accepted: true });
+      }
+    } catch (error) {
+      if (error.kind === 'binding_mismatch') throw error;
+    }
+    const reason = request.task?.pending ? 'claude_pending_callback_not_live'
+      : accepted ? 'claude_history_has_prompt_without_terminal_proof'
+        : turn?.snapshot().reason || 'claude_exact_receipt_unavailable';
+    const detached = !turn && request.task?.native_message_id === messageId;
+    return observation(exact, accepted || detached ? messageId : undefined, { state: 'unknown', reason, detached, requestId });
+  }
+
+  function validate({ model, when, effort, fast, approval_mode: approvalMode }) {
+    if (when && when !== 'idle' || approvalMode && approvalMode !== 'ask')
+      throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
+    if (model && !/^[A-Za-z\d._:-]{1,180}$/.test(model))
+      throw new TaskAdapterError('definitely_not_applied', 'invalid_task_model');
+    if (effort && !/^[a-z]{1,20}$/.test(effort) || fast && !['on', 'off'].includes(fast))
+      throw new TaskAdapterError('definitely_not_applied', 'native_setting_not_available');
+    return { model, effort, fast };
+  }
+  function action(action, binding, turn, context, outcome, ids, reason) {
+    return { action, binding, outcome, reason, ...idsFor(turn.messageId, turn.requestId), requestId: ids.requestId,
+      operationId: context.operationId, observedAt: Date.now(),
+      proof: evidence(action, binding, { ...idsFor(turn.messageId, turn.requestId), ...ids }) };
+  }
+  async function prepare(binding, { task, options }, context, kind) {
+    const exact = await checked(binding, context, true);
+    const { taskId, messageId } = taskIds({ task }, context);
+    if (!requestUuid(messageId) || !taskId) throw answerRejected();
+    const turn = state.current(exact, messageId, taskId);
+    if (!turn) throw new TaskAdapterError('temporarily_unavailable', 'claude_pending_callback_not_live');
+    const prepared = state.prepareRequest(turn, options.request_id, kind, options.decision, options.answers);
+    const native = prepared.request.snapshot.native;
+    const stored = task.pending?.native;
+    if (task.pending?.id !== options.request_id || task.pending?.kind !== kind
+        || !stored || ['method', 'requestId', 'toolUseId', 'messageId', 'turnId', 'sessionId', 'fingerprint']
+          .some(key => stored[key] !== native[key])) throw answerRejected();
+    return { binding: exact, requestId: native.requestId, turn, prepared };
+  }
+  async function answer(binding, { binding: exact, turn, prepared }, context, actionName) {
+    const current = await checked(binding, context, true);
+    if (current.projectPath !== exact.projectPath || current.threadId !== exact.threadId
+        || current.deviceId !== exact.deviceId || context.taskId && turn.taskId !== context.taskId) throw answerRejected();
+    state.answer(turn, prepared);
+    const receipt = await state.decisionReceipt(prepared, decisionTimeoutMs);
+    const { id, native } = prepared.request.snapshot;
+    return action(actionName, exact, turn, context, receipt ? 'confirmed' : 'acknowledged',
+      { requestId: id, toolUseId: native.toolUseId, nativeResultId: receipt?.nativeResultId },
+      receipt ? undefined : 'claude_native_decision_unconfirmed');
+  }
+
+  return {
+    contractVersion: TASK_ADAPTER_VERSION,
+    async probeRuntime(context) {
+      const catalog = await sessions(context);
+      const unavailableReason = catalog.reason || catalog.runtimeReason;
+      const available = !unavailableReason;
+      const status = (value, reason) => ({ available: value, status: value ? 'supported' : 'temporarily_unavailable', reason });
+      return { app: definition.id, state: available ? 'ready' : 'unavailable', ready: available,
+        observedAt: Date.now(), sessions: catalog.sessions, sdkVersion: catalog.sdkVersion,
+        bundledCliVersion: catalog.bundledCliVersion, reason: unavailableReason || 'claude_cli_auth_not_probed',
+        operations: {
+          create_task: status(available, unavailableReason || 'claude_cli_auth_not_probed'),
+          create_session: status(available, unavailableReason || 'claude_cli_auth_not_probed'),
+          send: status(available && catalog.sessions.length > 0, unavailableReason || 'claude_cli_auth_not_probed'),
+          cancel: status(false, unavailableReason || 'claude_exact_active_turn_required'),
+          approve: status(false, unavailableReason || 'native_approval_not_current'),
+        } };
+    },
+
+    async listSessions(context, query = {}) {
+      scope(context, !!query.routing);
+      const project = query.routing && await claudeDirectory(query.routing.project?.root);
+      const catalog = await sessions(context, project);
+      if (!query.routing) return catalog;
+      if (catalog.reason || catalog.runtimeReason) return { sessions: [], route: { reason: catalog.reason || catalog.runtimeReason } };
+      const { routing, free } = query;
+      if (routing.when && routing.when !== 'idle') return { sessions: [], route: { reason: 'native_operation_unsupported' } };
+      for (const ref of catalog.sessions) {
+        if (ref.session.busy || routing.model
+            || free && !free({ app: definition.id, threadId: ref.threadId, project: routing.project })) continue;
+        // Discovery can trail a completed writer. Validate the precise revision
+        // through the same binding used to resume, then check for concurrent writes.
+        const info = await state.info(ref).catch(() => null);
+        if (!info || await state.foreignWrite(ref, info)) continue;
+        return { sessions: [ref], route: {
+          window_id: ref.windowId, thread_id: ref.threadId, sessionRoute: 'reused', reason: 'claude_sdk_session_reusable',
+        } };
+      }
+      return { sessions: [], route: { reason: 'no_reusable_session' } };
+    },
+
+    async readSession(binding, args, context) {
+      const exact = await checked(binding, context);
+      await state.info(exact);
+      const history = await state.history(exact);
+      const busy = state.busy(exact.threadId) || (await state.nativeOwner(exact)).state === 'busy';
+      scope(context, false);
+      const before = args.before ? history.findIndex(row => row.uuid === args.before) : history.length;
+      if (before < 0) throw new TaskAdapterError('binding_mismatch', 'native_history_cursor_invalid');
+      const attachments = row => Array.isArray(row.message?.content) ? row.message.content.filter(block =>
+        block?.type === 'image' || block?.type === 'document').map(block => ({ type: block.type, media_type: block.source?.media_type })) : [];
+      const messages = history.slice(0, before).filter(row => ['user', 'assistant'].includes(row.type)
+        && (contentText(row.message?.content).trim() || attachments(row).length));
+      const recent = messages.slice(-Math.min(30, args.limit || 30));
+      return { app: exact.app, window_id: exact.windowId, thread_id: exact.threadId, busy,
+        messages: recent.map(row => {
+          const media = attachments(row);
+          return { role: row.type, text: contentText(row.message.content).slice(0, 8000), ...(media.length && { attachments: media }) };
+        }),
+        ...(messages.length > recent.length ? { next_before: recent[0].uuid } : {}) };
+    },
+
+    validateTask: validate,
+    async planCreate(input, context) {
+      scope(context, true);
+      validate(input);
+      const project = await claudeDirectory(input.project || input.project_path);
+      const threadId = randomUUID();
+      if (!permitted(context, project, threadId)) throw new TaskAdapterError('binding_mismatch', 'session_not_allowed');
+      await state.runtime();
+      return { input, binding: { ...bind(context, project, threadId), projectScope: input.project_scope } };
+    },
+
+    async createSession(plan, context) {
+      const binding = await checked(plan.binding, context, true);
+      if (await state.info(binding, { newSession: true }))
+        throw new TaskAdapterError('binding_mismatch', 'native_creation_identity_mismatch');
+      context.auth?.authorizeDispatch?.();
+      await context.auth?.beforeCreate?.();
+      // SDK has no durable empty-session creation. Core stores this native
+      // sessionId reservation; the first exact prompt materializes it.
+      await context.auth?.onCreated?.({ window_id: binding.windowId, thread_id: binding.threadId, transport });
+      return { binding, outcome: 'submitted', persisted: false, observedAt: Date.now(), proof: evidence('creation', binding) };
+    },
+
+    async verifyBinding(binding, { preferred }, context) {
+      const exact = await checked(binding, context, true);
+      if (preferred && (preferred.thread_id !== exact.threadId || (preferred.window_id || undefined) !== exact.windowId))
+        throw new TaskAdapterError('binding_mismatch', 'task_continuation_mismatch');
+      const info = await state.info(exact);
+      return { binding: { ...exact,
+        session: toSession(context, exact.projectPath, info).session },
+        proof: evidence('binding', exact) };
+    },
+
+    async send(binding, args, context) {
+      const exact = await checked(binding, context, true);
+      validate(args);
+      if (typeof args.message !== 'string' || Buffer.byteLength(args.message) > 16000
+          || !args.message.trim() && !args.attachments?.length && !args.file_references?.length)
+        throw new TaskAdapterError('definitely_not_applied', 'invalid_task_prompt');
+      const requestId = args.operation_id || context.idempotencyKey;
+      if (!requestUuid(requestId) || context.taskId && context.taskId !== requestId)
+        throw new TaskAdapterError('binding_mismatch', 'native_submit_identity_mismatch');
+      // The existing Core task id or raw operation UUID is also a valid stable
+      // SDK user UUID. Its reuse is for readback only.
+      const messageId = requestId;
+      const created = args.created_session;
+      if (created && (created.thread_id !== exact.threadId || (created.window_id || undefined) !== exact.windowId ||
+          created.project !== exact.projectPath || created.app !== exact.app || created.transport !== transport ||
+          created.task_id !== context.taskId)) throw new TaskAdapterError('binding_mismatch', 'native_creation_identity_mismatch');
+      const content = await claudeMcpContent(exact, args.message, args);
+      const stored = claudeSettings.get(exact.threadId);
+      const model = args.model || stored.model;
+      const effort = args.effort || (model === stored.model ? stored.effort : undefined);
+      const fast = args.fast ? args.fast === 'on' : model === stored.model ? stored.fast : undefined;
+      if (args.effort || args.fast) await state.checkSettings(exact.projectPath, { model, effort, fast });
+      const turn = await state.start(exact, { requestId, messageId, taskId: context.taskId, prompt: args.message, content, model, effort, fast,
+        created: Boolean(created), beforeSubmit: () => {
+          scope(context, true);
+          context.auth?.authorizeDispatch?.();
+          context.auth?.beforeAction?.();
+          context.auth?.beforeSubmit?.({ threadId: exact.threadId, requestId, method: 'query', messageId });
+        } });
+      const accepted = await state.accepted(turn, ackTimeoutMs).catch(() => false);
+      return submission(exact, context, requestId, messageId, accepted ? 'submitted' : 'unknown',
+        accepted ? undefined : turn.finished?.reason === 'session_busy_or_waiting'
+          ? 'session_busy_or_waiting' : 'native_receipt_pending', turn.accepted);
+    },
+
+    async steer(binding, args, context) {
+      const exact = await checked(binding, context, true);
+      const id = args.operation_id;
+      if (context.taskId || !requestUuid(id) || id !== context.operationId || typeof context.auth?.beforeSubmit !== 'function'
+          || args.attachments?.length || args.file_references?.length)
+        throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
+      if (!args.message?.trim() || Buffer.byteLength(args.message) > 16000)
+        throw new TaskAdapterError('definitely_not_applied', 'invalid_task_prompt');
+      const result = Promise.withResolvers();
+      state.appendNext(exact, { id, text: args.message, beforeSubmit: original => {
+        scope(context, true);
+        context.auth.authorizeDispatch?.();
+        context.auth.beforeSubmit({ threadId: exact.threadId, requestId: id, messageId: id, originalNativeMessageId: original });
+        beginNativeAppend(exact, id, original, args.message, { mcp: true });
+      }, update: change => {
+        const row = updateNativeAppend(exact, id, change);
+        if (appendTerminal(row) || row.state === 'UNKNOWN') result.resolve(row);
+      } });
+      let timer;
+      try {
+        const row = await Promise.race([result.promise, new Promise(resolve => {
+          timer = setTimeout(() => resolve(readMcpNativeAppend(exact, id)), Math.min(2500, ackTimeoutMs));
+        })]);
+        return appendSubmission(exact, id, row);
+      } finally { clearTimeout(timer); }
+    },
+
+    readProgress: observe,
+    async reconcile(binding, request, context) {
+      if (request.task) return observe(binding, request, context);
+      const requestId = request.args?.operation_id;
+      if (!requestUuid(requestId)) return null;
+      if (request.args.when === 'now') {
+        const exact = await checked(binding, context);
+        const row = readMcpNativeAppend(exact, requestId);
+        return appendTerminal(row) ? appendSubmission(exact, requestId, row) : null;
+      }
+      const current = await observe(binding, { args: { ...request.args, native_message_id: requestId } }, context);
+      return current.accepted ? submission(current.binding, context, requestId, requestId, 'submitted', undefined, 'sdk_readback') : null;
+    },
+
+    async prepareCancel(binding, { task }, context) {
+      const exact = await checked(binding, context, true);
+      const { taskId, messageId } = taskIds({ task }, context);
+      const turn = requestUuid(messageId) && taskId && state.current(exact, messageId, taskId);
+      if (!state.canInterrupt(turn))
+        return { binding: exact, supported: false, reason: 'cannot_prove_active_native_turn_for_cancel' };
+      return { binding: exact, supported: true,
+        native: { native: exact.threadId, transport, turnId: messageId, messageId } };
+    },
+
+    async cancel(binding, { task, options }, context) {
+      const exact = await checked(binding, context, true);
+      const { taskId, messageId } = taskIds({ task }, context);
+      const prepared = options.binding;
+      const turn = requestUuid(messageId) && taskId && state.current(exact, messageId, taskId);
+      if (!turn || prepared?.native !== exact.threadId || prepared.transport !== transport ||
+          prepared.turnId !== messageId || prepared.messageId !== messageId)
+        throw new TaskAdapterError('binding_mismatch', 'native_cancel_turn_changed');
+      const receipt = await state.interrupt(turn);
+      return action('cancel', exact, turn, context, receipt ? 'acknowledged' : 'unknown', {},
+        receipt ? undefined : 'native_cancel_receipt_unconfirmed');
+    },
+
+    verifyCancel: observe,
+    prepareApproval: (binding, request, context) => prepare(binding, request, context, 'permission'),
+    prepareQuestion: (binding, request, context) => prepare(binding, request, context, 'question'),
+    approve: (binding, prepared, context) => answer(binding, prepared, context, 'approve'),
+    answerQuestion: (binding, prepared, context) => answer(binding, prepared, context, 'answer'),
+    subscribeSignals: (_context, notify) => state.subscribe((binding, nativeMessageId, terminal) => notify({
+      app: binding.app, binding,
+      nativeMessageId, captureLocal: true, changed: true, terminal,
+    })),
+
+    async enqueue(binding, args, context) {
+      const exact = await checked(binding, context, true);
+      if (!context.auth?.queueClient || args.attachments?.length || args.file_references?.length)
+        throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
+      await state.info(exact);
+      scope(context, true);
+      const row = enqueueClaude(exact, args.operation_id, args.message, context.auth.queueClient);
+      return { ...row, queue_id: row.id, queued: row.state === 'QUEUED', thread_id: exact.threadId };
+    },
+    async readQueue(binding, _args, context) {
+      const exact = await checked(binding, context);
+      return { queue: 'ra_next_turn', items: claudeQueueRows(exact) };
+    },
+    async queueAction(binding, args, context) {
+      const exact = await checked(binding, context, args.queue_action !== 'read');
+      return claudeQueueAction(exact, args.queue_id, args.queue_action, args.text);
+    },
+    async readSettings(binding, args, context) {
+      const exact = await checked(binding, context);
+      await state.info(exact);
+      return claudeSetting(state, exact, args.kind);
+    },
+    async updateSettings(binding, args, context) {
+      const exact = await checked(binding, context, true);
+      await state.info(exact);
+      const result = await changeClaudeSetting(state, exact, args.kind, args.value, () => {
+        scope(context, true);
+        context.auth?.authorizeDispatch?.();
+      }, { applyLive: false });
+      return { ...result, state: 'CONFIRMED', applies_to: 'next_submission' };
+    },
+    async manageSession(binding, args, context) {
+      const exact = await checked(binding, context, args.action !== 'session_actions');
+      const { sdk } = await state.sdk();
+      const methods = { rename: 'renameSession', archive: 'archiveSession', delete: 'deleteSession', fork: 'forkSession' };
+      if (args.action === 'session_actions') {
+        await state.info(exact);
+        return { actions: Object.keys(methods).filter(key => typeof sdk[methods[key]] === 'function'
+          && (key !== 'fork' || typeof sdk.importSessionToStore === 'function')) };
+      }
+      const name = args.session_action;
+      if (args.up_to_message_id && name !== 'fork')
+        throw new TaskAdapterError('definitely_not_applied', 'invalid_claude_fork_boundary');
+      if (name === 'fork') return forkClaudeSession(state, exact,
+        { title: (args.name || '').trim(), upToMessageId: args.up_to_message_id },
+        () => { scope(context, true); context.auth?.authorizeDispatch?.(); },
+        id => permitted(context, exact.projectPath, id));
+      const method = Object.hasOwn(methods, name) && methods[name];
+      if (!method || typeof sdk[method] !== 'function') throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
+      const title = (args.name || '').trim();
+      if (name === 'rename' && !title) throw new TaskAdapterError('definitely_not_applied', 'invalid_session_name');
+      return state.mutateSession(exact, { allowArchived: name === 'delete' }, async () => {
+        await checked(binding, context, true);
+        context.auth?.authorizeDispatch?.();
+        try {
+          const opts = { dir: exact.projectPath };
+          await sdk[method](exact.threadId, ...(name === 'rename' ? [title, opts] : [opts]));
+          const current = await sdk.getSessionInfo(exact.threadId, opts);
+          if (name === 'delete' ? current !== undefined : name === 'archive'
+            ? current?.archived !== true : current?.customTitle !== title)
+            throw new Error('claude_session_mutation_unconfirmed');
+        } catch (cause) {
+          throw new TaskAdapterError('outcome_unknown', 'claude_session_mutation_unconfirmed', { cause });
+        }
+        return { ok: true, action: name, thread_id: exact.threadId };
+      });
+    },
+  };
+}

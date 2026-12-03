@@ -137,7 +137,7 @@ globalThis[Symbol.for('ra.qa.claude.sdk')] = sdk;
 registerHooks({ load(url, context, next) {
   const module = next(url, context);
   let source = String(module.source);
-  if (url.endsWith('/server/claude/sdk.mjs')) {
+  if (url.endsWith('/server/drivers/claude/sdk.mjs')) {
     const original = 'export const loadClaudeSdk = createSdkLoader();';
     assert(source.includes(original));
     source = source.replace(original, `export const loadClaudeSdk = async () => ({
