@@ -21,6 +21,7 @@ import { readLibrary, removeLibrarySession, publishSessionChange, rememberSessio
 import { NativeCdp, nativeWindow, nativeWindowAt, nativeSessionCatalog, nativeTargets } from '../../../native-windows.mjs';
 import { bindOperation, currentOperation } from '../../../operations.mjs';
 import { markSendSubmitted } from '../../../ws/send-lifecycle.mjs';
+import { currentTaskDiagnostic, diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
 import { codexBackend, CODEX_BACKEND, isCompletedFileChange, codexChildThreadIds } from '../app-server/state.mjs';
 import { assertCodexTaskApprovalOwner } from '../../../session/task-ownership.mjs';
 import { safeHomePath, createProjectFolder, projectList } from '../../../agent/project-paths.mjs';
@@ -1163,6 +1164,7 @@ export const adapter = {
     const resumeProject = this.codexDirectory;
     const expectedTurnId = receipt?.expectedCodexTurnId
       ?? codexBackend.threads.get(id)?.turns.findLast(turn => turn.status === 'inProgress')?.id;
+    diagnosticEvent('baseline', { reason: 'baseline_read', thread_id: id, expected_turn_id: expectedTurnId });
     const inputDraft = codexBackend.draft(id), inputDraftTime = codexBackend.draftTimes.get(id);
     const input = text.trim() ? [{ type: 'text', text }] : [];
     for (const [, file] of files) {
@@ -1188,6 +1190,7 @@ export const adapter = {
       if (binding.isCurrent(this)) backendPublish(this);
     };
     const unknown = (error, awaitingReceipt) => {
+      diagnosticEvent('receipt', { reason: 'readback_unconfirmed', native_reason: error, thread_id: id });
       if (awaitingReceipt) operation?.expectReceipt();
       else operation?.releaseReceipt();
       this.emit({ t: 'sent', ...receipt, pending: true, message: error.message, sel });
@@ -1197,6 +1200,7 @@ export const adapter = {
       beforeSubmit: (method, turnId) => {
         if (!binding.isCurrent(this)) throw new Error('会话已切换，消息未发送');
         markSendSubmitted();
+        diagnosticEvent('submit', { reason: 'native_write_started', thread_id: id, method, expected_turn_id: turnId });
         this.mcpCodexBackendSubmit?.({ threadId: id, requestId: taskRequest, method, turnId });
       },
       unknown,
@@ -1381,6 +1385,11 @@ export const adapter = {
     const stillSelected = () => binding.isCurrent(this);
     const hasLocalFiles = mentions?.some(m => m.section === 'local-files');
     const before = await cdp.evaluate(helpersCall('codexSendState(true)'));
+    const trace = currentTaskDiagnostic();
+    if (trace) diagnosticEvent('baseline', {
+      reason: 'baseline_read', thread_id: receiptThread, observed_turn_id: before.lastTurn,
+      baseline_message_ids: before.messages.map(row => row.id), baseline_queue_ids: before.queued.map(row => row.id),
+    }, trace);
     const expectedTurn = when === 'now' ? receipt?.expectedCodexTurnId || before.lastTurn : undefined;
     if (when === 'now' && (!busy || !expectedTurn || before.lastTurn !== expectedTurn))
       throw Object.assign(new Error('Codex 原生轮次已变化，追加未提交'), { outcomeUnknown: false });
@@ -1406,7 +1415,9 @@ export const adapter = {
           action: queued ? 'queue' : busy ? 'steer' : 'send', afterTurn: before.lastTurn,
           beforeTurns: new Set(before.runs.map(row => row.id)),
           hasAttachments: !!hasAttachments,
-          before: new Set(before.messages.map(row => row.id)), beforeQueues: new Set(before.queued.map(row => row.id)) };
+          before: new Set(before.messages.map(row => row.id)), beforeQueues: new Set(before.queued.map(row => row.id)),
+          ...(trace && { observe: details => diagnosticEvent('receipt', { native_request_id: nativeRequestId, ...details }, trace) }),
+        };
         unregister = source.registerSend(request, (accepted, error, outcome) => {
           if (accepted) {
             if (onNativeReceipt && !accepted.queued && accepted.thread === before.thread && accepted.messageId)

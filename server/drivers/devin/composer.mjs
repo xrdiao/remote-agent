@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { helpersCall } from '../../page/build.mjs';
 import { normalizeReceiptText } from '../../../lib/shared-rules.mjs';
 import { matchesDevinNativePrompt } from '../../integrations/ra-mcp/devin-receipt.mjs';
+import { diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 
 export const devinComposer = {
   async typeDraft(text, mentions) {
@@ -14,13 +15,17 @@ export const devinComposer = {
     if (!id && action === 'submitPrompt') return this.submitPromptKey('Enter', queued);
     const requestId = request?.requestId || randomUUID();
     const receipt = this.sendNativeReceipt;
+    const record = (phase, reason, observation) => diagnosticEvent(phase, {
+      ...observation, reason, thread_id: id, native_request_id: requestId,
+    });
     const notTriggered = (observation, cause) => {
       const reason = observation.failure_reason;
+      record('receipt', 'native_devin_submission_not_triggered', observation);
       return Object.assign(new Error('Devin 未触发原生发送（' + reason + '）', { cause }), {
         code: 'native_devin_submission_not_triggered', outcomeUnknown: false, nativeSubmitObservation: observation,
       });
     };
-    let dispatched = false;
+    let dispatched = false, draftObserved = false, handlerObserved = false, rejected;
     try {
       const inQueue = await this.submitPromptKey(null, queued, () => {
         dispatched = true;
@@ -36,6 +41,18 @@ export const devinComposer = {
         observeSubmission: observation => {
           if (!observation) return;
           receipt.native_submit_observation = observation;
+          if (observation.draft_ready_at && !draftObserved) {
+            draftObserved = true;
+            record('submit', 'composer_draft_ready', observation);
+          }
+          if (observation.handler_called_at && !handlerObserved) {
+            handlerObserved = true;
+            record('submit', 'composer_handler_called', observation);
+          }
+          if (observation.failure_reason && observation.failure_reason !== rejected) {
+            rejected = observation.failure_reason;
+            record('receipt', observation.handler_called_at ? 'composer_handler_rejected' : 'composer_handler_not_called', observation);
+          }
           if (observation.failure_reason && !observation.handler_called_at) throw notTriggered(observation);
         },
         canAcceptReceipt: () => !!receipt.native_submit_observation?.handler_called_at,
@@ -47,10 +64,13 @@ export const devinComposer = {
             && (!item.sentAt || item.sentAt >= dispatchedAt),
         observeDuringSubmit: (!when || when === 'idle') && action === 'submitPrompt',
       });
-      if (receipt.messageId || receipt.queueId) Object.assign(receipt.native_submit_observation ||= {}, {
-        accepted_at: Date.now(), ...(receipt.messageId && { native_message_id: receipt.messageId }),
-        ...(receipt.queueId && { native_queue_id: receipt.queueId }),
-      });
+      if (receipt.messageId || receipt.queueId) {
+        Object.assign(receipt.native_submit_observation ||= {}, {
+          accepted_at: Date.now(), ...(receipt.messageId && { native_message_id: receipt.messageId }),
+          ...(receipt.queueId && { native_queue_id: receipt.queueId }),
+        });
+        record('receipt', 'readback_matched', receipt.native_submit_observation);
+      }
       return inQueue;
     } catch (error) {
       if (dispatched || error.cancelled) throw error;

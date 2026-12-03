@@ -246,7 +246,7 @@ function nativeSource(row) {
           row.turnId = row.transcript.currentTurnId = 'native-turn-' + index;
           row.transcript.promptInFlight = true;
           row.human.at(-1).sentAt = at;
-        } else user(row, row.draft);
+        } else user(row, stages.echoOverride ?? row.draft);
         if (stages.ambiguous) user(row, row.draft);
         if (stages.replaceAfterWrite) stages.socket = 'ws://fixture/devin-replaced-after-write';
         if (stages.waitOnSubmit) {
@@ -1050,6 +1050,10 @@ run('Devin known not-triggered outcomes report the failing gate and never invoke
     assert.equal(proof.handler_called_at, undefined);
     assert.equal(proof.accepted_at, undefined);
     assert.equal(!!proof.draft_ready_at, reason === 'send_control_disabled');
+    const { traces } = await good('read', 'read_task_diagnostics', { task_id: task.task_id });
+    const events = traces[0].events;
+    assert(events.some(event => event.reason === 'native_devin_submission_not_triggered' && event.failure_reason === reason));
+    assert(!events.some(event => event.reason === 'composer_handler_called'));
     assert.equal(row.composerTriggers, previous);
     assert.equal((await rpc('control', 'submit_task', req)).value.task_id, task.task_id);
     assert.equal(row.composerTriggers, previous);
@@ -1076,6 +1080,28 @@ run('Devin reads native acceptance while the actual composer handler promise is 
   } finally { row.finishSubmit?.resolve(true); }
 });
 
+run('Devin continuation diagnostic identifies a nonmatching native user message after handler invocation', async () => {
+  const row = await seedContinuation('devin-diagnostic-receipt');
+  stages.realComposer = true;
+  stages.echoOverride = 'private unrelated native text';
+  const previous = row.composerTriggers;
+  const { value } = await rpc('control', 'submit_task', {
+    app, project_path: root, prompt: 'private expected native text',
+    client_request_id: 'devin-diagnostic-receipt-cont', continue_task_id: row.parent,
+  });
+  assert.equal(value.state, 'UNKNOWN');
+  const { traces } = await good('read', 'read_task_diagnostics', { operation_id: value.operation_id });
+  const events = traces[0].events, native = row.human.at(-1).i;
+  assert(events.some(event => event.phase === 'selection' && event.reason === 'explicit_continuation'));
+  assert(events.some(event => event.phase === 'baseline' && !event.baseline_message_ids.includes(native)));
+  assert(events.some(event => event.reason === 'composer_handler_called' && event.branch === 'shared_acp' && event.handler === 'onSubmit'));
+  assert(events.some(event => event.reason === 'native_candidate_text_mismatch' && event.observed_message_ids.includes(native)
+    && event.matched_count === 0 && event.text_mismatch_count === 1));
+  assert(events.some(event => event.phase === 'state' && event.from === 'SUBMITTING' && event.to === 'UNKNOWN'));
+  assert(!JSON.stringify(traces).includes('private'));
+  assert.equal(row.composerTriggers, previous + 1);
+});
+
 run('Devin handler rejection without an original native echo retains UNKNOWN without replay', async () => {
   const row = await seedContinuation('devin-rejected-handler');
   stages.realComposer = true;
@@ -1089,6 +1115,9 @@ run('Devin handler rejection without an original native echo retains UNKNOWN wit
   assert.equal(task.error, 'native_devin_submission_unconfirmed');
   assert.equal(task.native_submit_observation.failure_reason, 'handler_rejected');
   assert.equal(task.native_submit_observation.failure_detail, stages.handlerError);
+  const { traces } = await good('read', 'read_task_diagnostics', { task_id: task.task_id });
+  assert(traces[0].events.some(event => event.reason === 'composer_handler_rejected' && event.failure_reason === 'handler_rejected'));
+  assert(!JSON.stringify(traces).includes(stages.handlerError));
   assert.ok(task.native_submit_observation.handler_called_at);
   assert.equal(task.native_submit_observation.accepted_at, undefined);
   assert.equal(row.composerTriggers, previous + 1);

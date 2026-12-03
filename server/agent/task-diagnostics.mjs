@@ -22,6 +22,10 @@ const labels = new Set([
   'composer_control_unavailable', 'composer_draft_not_ready', 'composer_disabled', 'composer_submitting',
   'composer_target_changed', 'composer_handler_missing', 'composer_handler_rejected', 'composer_handler_threw',
   'receipt_baseline_unavailable', 'native_write_started', 'native_write_rejected', 'native_write_acknowledged',
+  'composer_preflight_failed', 'composer_not_ready', 'draft_not_committed', 'input_empty', 'send_control_not_bound',
+  'send_control_disabled', 'handler_rejected', 'session_changed', 'session_unavailable',
+  'attachments_changed', 'turn_changed', 'native_request_pending', 'queue_control_unavailable', 'steer_unsupported',
+  'no_new_native_message', 'native_candidate_text_mismatch', 'native_candidate_attachment_mismatch',
   'readback_candidate_scan', 'readback_failed', 'readback_unconfirmed', 'readback_matched', 'readback_ambiguous',
   'native_receipt_pending', 'native_receipt_unconfirmed', 'native_submit_unconfirmed', 'native_create_unconfirmed',
   'native_read_binding_changed', 'native_cancel_requested_unconfirmed', 'native_cancel_confirmation_pending',
@@ -49,10 +53,10 @@ const categories = {
   action: new Set(['create_task', 'submit_task', 'start_task', 'approve_task', 'cancel_task', 'reconcile_task', 'retry_task', 'send_message', 'send']),
   mode: new Set(['idle', 'start', 'now', 'steer', 'queue']),
   branch: new Set(['legacy', 'shared_acp', 'cloud']),
-  handler: new Set(['onSubmit', 'handleSend', 'key', 'executeCommand', 'sendMessage']),
+  handler: new Set(['onSubmit', 'handleSend', 'onEnqueue', 'redux_enqueue', 'cloud_send_click', 'key', 'executeCommand', 'sendMessage']),
   kind: new Set(['permission', 'question']),
   decision: new Set(['once', 'reject']),
-  method: new Set(['query', 'prompt_async', 'turn/start', 'turn/steer', 'thread/queue/add', 'desktop-submit']),
+  method: new Set(['query', 'prompt_async', 'turn/start', 'turn/steer', 'thread/queue/add', 'desktop-submit', 'send']),
 };
 const fields = {
   id: ['window_id', 'thread_id', 'native_request_id', 'native_message_id', 'native_result_id', 'native_queue_id',

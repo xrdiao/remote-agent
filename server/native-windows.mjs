@@ -666,6 +666,7 @@ export class NativeWindow {
       if (!read.controller.signal.aborted) for (const request of this.sends.values()) {
         if (request.readError === error.message) continue;
         request.readError = error.message;
+        request.observe?.({ reason: 'readback_failed', native_reason: error });
         request.finish(null, error.message, 'pending');
       }
       throw error;
@@ -683,7 +684,10 @@ export class NativeWindow {
     const claimed = this.claimed;
     for (const [id, request] of this.sends) {
       const state = result.receipts?.find(state => state.requestId === id) || result.receipt;
-      if (!state || request.thread && state.thread !== request.thread) continue;
+      if (!state || request.thread && state.thread !== request.thread) {
+        request.observe?.({ reason: state ? 'session_binding_mismatch' : 'native_receipt_missing' });
+        continue;
+      }
       const receiptId = state.clientId && `${request.thread}:user-message:${state.clientId}`;
       const owns = (id, ids, text, expected) => request.trackClientId
         ? !!receiptId && (id === receiptId || ids?.includes(state.clientId))
@@ -700,8 +704,17 @@ export class NativeWindow {
       // accepted user message confirms Steer; a queue row cannot confirm it.
       const queued = request.action === 'steer' ? [] : state.queued.filter(row => !request.beforeQueues.has(row.id) && !claimed.has(row.id)
         && owns(row.messageId, null, row.t, request.queueExpected));
-      if (messages.size + queued.length === 1 && (request.thread || state.turnCount === 1
-          && state.firstThread && state.firstThread === state.thread)) {
+      const matched = messages.size + queued.length;
+      const exact = matched === 1 && !!(request.thread || state.turnCount === 1
+        && state.firstThread && state.firstThread === state.thread);
+      if (request.observe) request.observe({
+        reason: exact ? 'readback_matched' : matched > 1 ? 'readback_ambiguous'
+          : request.trackClientId && !receiptId ? 'native_request_receipt_unconfirmed' : 'readback_unconfirmed',
+        exact, expected_message_id: receiptId, thread_id: state.thread,
+        observed_message_ids: state.messages.map(row => row.i), observed_queue_ids: state.queued.map(row => row.id),
+        matched_message_ids: [...messages.keys()], matched_queue_ids: queued.map(row => row.id), matched_count: matched,
+      });
+      if (exact) {
         const row = queued[0] || messages.values().next().value;
         claimed.add(row.id);
         for (const nativeId of row.nativeIds || []) claimed.add(nativeId);

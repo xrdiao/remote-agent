@@ -1,6 +1,7 @@
 import { ConversationRef } from '../../session/binding.mjs';
 import { PAGE_SRC } from '../../page/build.mjs';
 import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
+import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { normalizeReceiptText, withoutAttachmentLabels } from '../../../lib/shared-rules.mjs';
 
 function readWindowTranscript(cdp, target, timeout) {
@@ -23,9 +24,22 @@ export async function submitPromptKey(key, queued, submit, target, {
   const imageCount = target?.imageCount || 0;
   const read = timeout => readEvidence(cdp, target, timeout);
   const norm = normalizeReceiptText;
-  const before = await read();
-  if (!stillSelected() || target && (target.cdp !== cdp || before.thread !== target.thread))
+  const trace = currentTaskDiagnostic();
+  const record = (phase, details) => diagnosticEvent(phase, { thread_id: binding.threadId, ...details }, trace);
+  let before;
+  try { before = await read(); }
+  catch (error) {
+    record('baseline', { reason: 'baseline_read_failed', native_reason: error });
+    throw error;
+  }
+  if (trace) record('baseline', {
+    reason: 'baseline_read', baseline_count: before.confirmedCount ?? before.human.length,
+    baseline_message_ids: before.human.map(item => item.i), baseline_queue_ids: before.queued.map(item => item.id),
+  });
+  if (!stillSelected() || target && (target.cdp !== cdp || before.thread !== target.thread)) {
+    record('baseline', { reason: 'composer_binding_changed' });
     throw new Error('会话已切换，消息未发送');
+  }
   const text = target?.text ?? before.draft;
   const expected = norm(text);
   const human = new Set(before.human.map(it => `${it.i}:${it.sentAt || ''}`));
@@ -43,6 +57,7 @@ export async function submitPromptKey(key, queued, submit, target, {
     }
   };
   const dispatchedAt = Date.now();
+  record('submit', { reason: 'native_write_started', method: 'desktop-submit', ...(key && { handler: 'key' }) });
   const dispatching = dispatch();
   // Some native composer promises settle at the end of the turn, including
   // any intervening permission or question. Read the native echo meanwhile.
@@ -51,48 +66,80 @@ export async function submitPromptKey(key, queued, submit, target, {
     if (!result?.queueId || (result.imageCount || 0) < imageCount) return false;
     receipt.queueId = result.queueId;
     if (result.message) receipt.message = result.message;
+    record('receipt', { reason: 'readback_matched', exact: true, native_queue_id: result.queueId });
     return true;
   };
-  if (submitError) throw submitError;
+  const rejectSubmit = () => {
+    if (!submitError) return;
+    record('receipt', { reason: 'native_write_rejected', native_reason: submitError });
+    throw submitError;
+  };
+  rejectSubmit();
   observeSubmission(result?.submission);
   if (queuedResult()) return true;
   const deadline = Date.now() + 5000;
+  let previousRead, reason = 'readback_unconfirmed';
+  const compareReadback = details => {
+    if (!trace) return;
+    const signature = JSON.stringify(details);
+    if (signature === previousRead) return;
+    previousRead = signature;
+    record('receipt', details);
+  };
   while (Date.now() < deadline) {
-    if (!stillSelected()) break;
+    if (!stillSelected()) { reason = 'composer_binding_changed'; break; }
     let after;
     try { after = await read(Math.max(1, deadline - Date.now())); }
-    catch {
-      if (submitError) throw submitError;
+    catch (error) {
+      rejectSubmit();
+      reason = 'readback_failed';
+      compareReadback({ reason, native_reason: error });
       if (!observeDuringSubmit) break;
       await new Promise(resolve => setTimeout(resolve, 125));
       continue;
     }
-    if (!stillSelected() || before.thread && after.thread && after.thread !== before.thread) break;
+    if (!stillSelected() || before.thread && after.thread && after.thread !== before.thread) {
+      reason = 'composer_binding_changed';
+      break;
+    }
     observeSubmission(result?.submission ?? after.submission);
     if (queuedResult()) return true;
+    const observed = trace ? { observed_count: after.human.length,
+      observed_message_ids: after.human.map(item => item.i), observed_queue_ids: after.queued.map(item => item.id) } : {};
     if (!canAcceptReceipt()) {
-      if (submitError) throw submitError;
+      rejectSubmit();
+      reason = 'composer_handler_not_called';
+      compareReadback({ ...observed, reason, handler_pending: true });
       await new Promise(resolve => setTimeout(resolve, 125));
       continue;
     }
-    const newUser = it => !human.has(`${it.i}:${it.sentAt || ''}`)
-      && (it.images?.length || 0) >= imageCount
-      && isNewUser(it, before, dispatchedAt)
-      && (!expected || matchesText(withoutAttachmentLabels(it.t), text));
-    const item = after.human.find(newUser);
-    if (item && !requireUniqueEvidence) { receipt.messageId = item.i; return false; }
-    const newQueue = it => norm(it.t) === queueText
-      && (it.imageCount || 0) >= imageCount
-      && (!queues.has(it.id) || allowRepeatedQueueText && queuedMatches(after.queued) > queuedMatches(before.queued));
-    const pending = after.queued.find(newQueue);
-    if (requireUniqueEvidence && after.human.filter(newUser).length + after.queued.filter(newQueue).length > 1) break;
-    if (item) { receipt.messageId = item.i; return false; }
-    if (pending) { receipt.queueId = pending.id; return true; }
-    if (submitError) throw submitError;
+    let stale = 0, imageMismatch = 0, textMismatch = 0;
+    const users = after.human.filter(item => {
+      if (human.has(`${item.i}:${item.sentAt || ''}`) || !isNewUser(item, before, dispatchedAt)) { stale++; return false; }
+      if ((item.images?.length || 0) < imageCount) { imageMismatch++; return false; }
+      if (expected && !matchesText(withoutAttachmentLabels(item.t), text)) { textMismatch++; return false; }
+      return true;
+    });
+    const newQueues = users.length && !requireUniqueEvidence ? [] : after.queued.filter(item => norm(item.t) === queueText
+      && (item.imageCount || 0) >= imageCount
+      && (!queues.has(item.id) || allowRepeatedQueueText && queuedMatches(after.queued) > queuedMatches(before.queued)));
+    const matched = users.length + newQueues.length;
+    const ambiguous = requireUniqueEvidence && matched > 1;
+    reason = ambiguous ? 'readback_ambiguous' : matched ? 'readback_matched'
+      : textMismatch ? 'native_candidate_text_mismatch'
+        : imageMismatch ? 'native_candidate_attachment_mismatch' : 'no_new_native_message';
+    compareReadback({ ...observed, reason, exact: !!matched && !ambiguous, stale_count: stale,
+      new_count: after.human.length - stale, text_mismatch_count: textMismatch, image_mismatch_count: imageMismatch,
+      matched_count: matched, matched_message_ids: users.map(item => item.i), matched_queue_ids: newQueues.map(item => item.id) });
+    if (ambiguous) break;
+    if (users.length) { receipt.messageId = users[0].i; return false; }
+    if (newQueues.length) { receipt.queueId = newQueues[0].id; return true; }
+    rejectSubmit();
     await new Promise(resolve => setTimeout(resolve, 125));
   }
-  if (submitError) throw submitError;
+  rejectSubmit();
   observeSubmission(result?.submission);
+  record('receipt', { reason: 'readback_unconfirmed', native_reason: reason, available: !transportError });
   receipt.pending = true;
   if (transportError) receipt.message = transportError;
   return queued;
