@@ -1,5 +1,5 @@
 import { dispatchCapacity, dispatchQueueChanged, nextDispatchWaiter, onDispatchQueueChanged,
-  dispatchObservationInterval, reconcileDispatchCapacity, reconcileDispatchClaims, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
+  reconcileDispatchCapacity, reconcileDispatchClaims, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
 import { agentDefinitions, taskSessionKey, waitsForIdleQueue } from '../../agents/definitions.mjs';
 
 export const limitedDispatch = row => row.automatic_route || row.reason === 'explicit_new' || row.session_policy === 'new';
@@ -93,8 +93,10 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       && shouldReconcile(row, threadId)).map(reconcileTask));
   }
 
-  function observe({ app } = {}) {
-    return Promise.allSettled(activeRows(app).filter(row => !locked(row) && occupies(row)).map(observeTask));
+  function observe({ app, threadId, windowId, project } = {}) {
+    return Promise.allSettled(activeRows(app).filter(row => !locked(row) && occupies(row)
+      && (!threadId || row.thread_id === threadId) && (!windowId || row.window_id === windowId)
+      && (!project || row.project === project)).map(observeTask));
   }
 
   function scheduleReconciliation({ app, thread_id: threadId }) {
@@ -142,17 +144,11 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       }
     }, idleQueueRetryMs);
     retry.unref();
-    let scan;
-    const observation = setInterval(() => {
-      scan ??= reconcileDispatchClaims({ occupancy: true }).finally(() => { scan = null; });
-    }, dispatchObservationInterval());
-    observation.unref();
     wake();
     return { close() {
       closed = true;
       clearImmediate(scheduled);
       clearInterval(retry);
-      clearInterval(observation);
       unsubscribe();
       unregister();
     } };

@@ -5,6 +5,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { peerNativeAction } from '../../server/peer/native-agent.mjs';
+import { readPeerFile, writePeerFile } from '../../server/peer/access.mjs';
+import { dispatchCapacity, otherDispatchHolder, reconcileDispatchClaims } from '../../server/agent/dispatch-capacity.mjs';
 
 assert.equal(os.homedir(), process.env.RA_MCP_TEST_ROOT);
 
@@ -19,6 +21,9 @@ function peerFixture(t) {
   const calls = [], messages = [], requests = [];
   const defaultModel = 'fixture/family/model';
   const originalFetch = globalThis.fetch;
+  let phase = 'busy', missing = false;
+  const grantsFile = 'peer-workspace-grants.json';
+  writePeerFile(grantsFile, [...readPeerFile(grantsFile, []), grant]);
   globalThis.fetch = async (target, { method, body }) => {
     const url = new URL(target);
     assert.equal(url.origin, 'http://127.0.0.1:4096');
@@ -29,7 +34,7 @@ function peerFixture(t) {
     if (route === '/config') return Response.json({ model: defaultModel });
     if (route === '/project/current') return Response.json({ worktree: base, sandboxes: [] });
     if (route === '/session' && method === 'POST') return Response.json({ id: threadId, directory: root });
-    if (route === '/session/status') return Response.json({ [threadId]: { type: 'busy' } });
+    if (route === '/session/status') return Response.json({ [threadId]: { type: phase } });
     if (route === '/permission') return Response.json(requests);
     if (route === '/question') return Response.json([]);
     if (route === '/permission/perm-peer-1/reply') {
@@ -48,7 +53,7 @@ function peerFixture(t) {
     }
     if (route.endsWith('/abort')) return new Response(null, { status: 204 });
     if (method === 'PATCH' || method === 'DELETE') return Response.json(true);
-    if (method === 'GET') return Response.json({ id: threadId, directory: root });
+    if (method === 'GET') return missing ? Response.json({}, { status: 404 }) : Response.json({ id: threadId, directory: root });
     assert.fail('unexpected peer API call ' + method + ' ' + route);
   };
   const invoke = (action, args) => peerNativeAction(grant, action, { jobId, ...args });
@@ -57,10 +62,12 @@ function peerFixture(t) {
       if (calls.some(call => call.route === '/session' && call.method === 'POST')) await invoke('agent-close');
     } finally {
       globalThis.fetch = originalFetch;
+      writePeerFile(grantsFile, readPeerFile(grantsFile, []).filter(row => row.id !== grant.id));
       fs.rmSync(base, { recursive: true, force: true });
     }
   });
-  return { invoke, threadId, calls, defaultModel };
+  return { invoke, threadId, calls, defaultModel, setNativeIdle() { phase = 'idle'; requests.length = 0; },
+    deleteNativeSession() { missing = true; } };
 }
 
 test('peer advertises OpenCode only and checks explicit model against native config before send', async t => {
@@ -97,4 +104,33 @@ test('peer sends once, authorizes the exact native request, and aborts the same 
   assert.equal((await invoke('agent-stop')).state, 'stopped');
   assert.equal((await invoke('agent-stop')).state, 'stopped');
   assert.equal(calls.filter(call => call.route.endsWith('/abort')).length, 1);
+});
+
+test('peer occupancy follows the original native job and releases when idle without a result', async t => {
+  const { invoke, threadId, calls, setNativeIdle } = peerFixture(t);
+  await invoke('agent-open');
+  const sent = await invoke('agent-submit', { text: 'peer idle fixture' });
+  const sweep = () => reconcileDispatchClaims({ app: 'opencode', threadId, occupancy: true });
+  await sweep();
+  const active = dispatchCapacity('opencode', { details: true }).holders.flat().find(row => row.threadId === threadId);
+  assert.equal(active.source, 'native-peer');
+  assert.equal(active.nativeMessageId, sent.messageId);
+  assert.ok(active.nativeObservedAt > 0);
+  setNativeIdle();
+  await sweep();
+  assert.equal(otherDispatchHolder({ app: 'opencode', threadId }), false);
+  const job = await invoke('agent-status');
+  assert.equal(job.state, 'unknown');
+  assert.equal(job.reason, 'native_idle_without_terminal_result');
+  assert.equal(calls.filter(row => row.route.endsWith('/prompt_async')).length, 1);
+});
+
+test('peer releases a deleted native session on its first confirmed missing read', async t => {
+  const { invoke, threadId, deleteNativeSession } = peerFixture(t);
+  await invoke('agent-open');
+  await invoke('agent-submit', { text: 'peer deleted session fixture' });
+  deleteNativeSession();
+  await reconcileDispatchClaims({ app: 'opencode', threadId, occupancy: true });
+  const isolated = dispatchCapacity('opencode', { details: true }).isolated.find(row => row.threadId === threadId);
+  assert.equal(isolated.reason, 'native_session_missing');
 });

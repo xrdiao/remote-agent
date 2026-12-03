@@ -14,6 +14,14 @@ import { sharesFusionMainCapacity, taskSessionKey } from '../agents/definitions.
 export const FUSION_ACTIVE = ['running', 'waiting', 'recovering', 'stopping'];
 export const NATIVE_UNSETTLED = ['preparing', 'submitting', 'running', 'unknown', 'stopping'];
 const records = new WeakMap();
+const dispatchObservers = new Map();
+
+export function observeFusionDispatch(attemptId, check) {
+  dispatchObservers.set(attemptId, check);
+  return () => {
+    if (dispatchObservers.get(attemptId) === check) dispatchObservers.delete(attemptId);
+  };
+}
 const emptyOwner = Object.freeze({ current: '', runs: Object.freeze([]) });
 
 function freeze(value) {
@@ -155,7 +163,7 @@ export class FusionState {
       if (selection.current === run.id) selection.current = '';
     this.notify(run);
     if (previousActivity.length) {
-      const active = new Set(localDispatchActivity(value).map(row => row.id));
+      const active = new Set(localDispatchActivity(value).filter(row => row.occupies !== false).map(row => row.id));
       for (const app of new Set(previousActivity.filter(row => !active.has(row.id)).map(row => row.app)))
         dispatchQueueChanged(app);
     }
@@ -180,21 +188,24 @@ export const commitFusion = (run, edit) => stateOfFusionRun(run).commit(run, edi
 function localDispatchActivity(run) {
   if (run.removedAt) return [];
   const pending = run.agents.flatMap(agent => (agent.creations || [])
-    .filter(creation => ['creating', 'unknown'].includes(creation.status))
+    .filter(creation => creation.status === 'creating')
     .map(creation => ({ creation, agent })));
   const identity = { owner: run.deviceId, runId: run.id, updatedAt: run.updated };
   const active = run.attempts.flatMap(attempt => {
     if (attempt.endedAt || !NATIVE_UNSETTLED.includes(attempt.status)) return [];
+    const observation = { boundAt: attempt.startedAt || attempt.submittedAt || attempt.created,
+      nativeObservedAt: attempt.nativeObservedAt, nativeTurnId: attempt.native?.turnId,
+      nativeMessageId: attempt.native?.messageId, occupies: attempt.status !== 'unknown' };
     const binding = run.bindings.find(row => row.id === attempt.bindingId);
     if (attempt.kind === 'main') return binding && sharesFusionMainCapacity(binding.app, binding.windowId)
-      ? [{ ...identity, id: attempt.id, app: binding.app, threadId: binding.threadId, windowId: binding.windowId,
+      ? [{ ...identity, ...observation, id: attempt.id, app: binding.app, threadId: binding.threadId, windowId: binding.windowId,
         project: binding.project.root, status: attempt.status, bindingId: binding.id, reason: attempt.error }]
       : [];
     if (attempt.kind !== 'task') return [];
     const task = run.tasks.find(row => row.id === attempt.taskId);
     const work = run.works.find(row => row.id === attempt.workId);
     if (!task || task.executor === 'main' || !work || binding?.remote || work.project.host?.startsWith('ra-peer:')) return [];
-    return [{ ...identity, id: attempt.id, app: attempt.app, threadId: binding?.threadId, windowId: binding?.windowId,
+    return [{ ...identity, ...observation, id: attempt.id, app: attempt.app, threadId: binding?.threadId, windowId: binding?.windowId,
       project: work.project.root, taskId: task.id, status: attempt.status,
       reason: attempt.error || attempt.reason, bindingId: binding?.id }];
   });
@@ -206,7 +217,7 @@ function localDispatchActivity(run) {
       attempt.creationId = creation.id;
       attempt.creationStatus = creation.status;
     } else byId.set(creation.id, { ...identity, id: creation.id, app: creation.app, threadId: creation.nativeThreadId,
-      windowId: creation.windowId,
+      windowId: creation.windowId, boundAt: creation.created || creation.startedAt,
       project: run.project.id === creation.projectId ? run.project.root
         : run.works.find(work => work.project.id === creation.projectId)?.project.root,
       projectId: creation.projectId, attemptId: creation.attemptId, workerId: agent.id,
@@ -214,7 +225,10 @@ function localDispatchActivity(run) {
   }
   return [...byId.values()];
 }
-registerDispatchActivity('fusion', () => allFusionRuns().flatMap(localDispatchActivity));
+registerDispatchActivity('fusion', () => allFusionRuns().flatMap(localDispatchActivity), hint => {
+  if (!hint?.occupancy) return;
+  return Promise.allSettled([...dispatchObservers.values()].map(check => check()));
+});
 
 export function newFusionRun(deviceId, project, main, tier = 'balanced') {
   const now = Date.now();

@@ -431,18 +431,27 @@ export function initializeDurableTaskDispatch(canDispatch) {
 function listDispatchCapacity(device, app) {
   const scoped = row => row.owner === device.id
     && (!row.project || workspaceAllowsSession({ workspace: row.project }));
-  const holder = row => ({ source: row.source, owner: row.owner, task_id: row.taskId, attempt_id: row.runId ? row.id : undefined,
+  const holder = row => !scoped(row) ? { source: row.source, binding: { redacted: true }, state: row.status,
+    native_observed_at: row.nativeObservedAt ?? null, stale: row.stale, expired: row.expired, occupies: row.occupies,
+  } : { source: row.source, owner: row.owner, task_id: row.taskId,
+    attempt_id: row.attemptId || (row.runId ? row.id : undefined),
     project_path: row.project, thread_id: row.threadId, state: row.status, reason: row.reason,
-    state_source: row.source, state_observed_at: row.updatedAt, fresh: false, invalid_record: row.invalid ? row.record : undefined });
+    binding: { id: row.bindingId, thread_id: row.threadId, window_id: row.windowId,
+      native_message_id: row.nativeMessageId, native_turn_id: row.nativeTurnId, native_queue_id: row.nativeQueueId,
+      connection_generation: row.connectionGeneration },
+    state_source: row.source, state_observed_at: row.nativeObservedAt ?? null,
+    native_observed_at: row.nativeObservedAt ?? null, fresh: !row.stale && !row.invalid,
+    stale: row.stale, expired: row.expired, occupies: row.occupies, invalid_record: row.invalid ? row.record : undefined };
   return { capacity: (app ? [app] : [...TASK_APPS]).map(appId => {
     const result = dispatchCapacity(appId, { details: true });
     return { app: appId, limit: result.limit, in_use: result.inUse, available: result.available,
       complete: result.complete, unknown_in_use: result.unknownInUse, observed_at: result.observedAt,
       sources: result.sources.map(source => ({ source: source.source, observed_at: source.observedAt, fresh: source.fresh,
-        holder_count: source.holderCount, invalid_count: source.invalidCount, error: source.error })),
-      holders: result.holders.map(group => ({ entries: group.filter(scoped).map(holder),
+        holder_count: source.holderCount, invalid_count: source.invalidCount, stale_count: source.staleCount,
+        expired_count: source.expiredCount, error: source.error })),
+      holders: result.holders.map(group => ({ entries: group.map(holder),
         other_owner_count: group.filter(row => !scoped(row)).length })),
-      isolated: result.isolated.filter(scoped).map(holder) };
+      isolated: result.isolated.map(holder) };
   }) };
 }
 

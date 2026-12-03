@@ -5,6 +5,7 @@ const activity = new Map();
 const waiters = new Map();
 const reconciliations = new Map();
 const listeners = new Set();
+const startedAt = Date.now();
 
 export function dispatchObservationInterval() {
   const value = Number(process.env.RA_DISPATCH_OBSERVATION_INTERVAL_MS);
@@ -40,6 +41,16 @@ export function nextDispatchWaiter(app) {
   return first;
 }
 
+function holderState(row, now = Date.now()) {
+  const interval = dispatchObservationInterval();
+  const observed = row.nativeObservedAt || 0;
+  const stale = !observed || observed < (row.boundAt || 0) || now - observed >= interval;
+  const lease = Math.max(startedAt, observed, row.boundAt || row.updatedAt || 0);
+  const expired = now - lease >= 3 * interval;
+  const unknown = String(row.status || row.state || '').toUpperCase() === 'UNKNOWN';
+  return { stale, expired, occupies: row.occupies !== false && !unknown && !expired };
+}
+
 export function dispatchCapacity(app, { details = false } = {}) {
   const config = readConfig();
   const limit = config.dispatchConcurrencyByApp?.[app] ?? config.dispatchConcurrency ?? 3;
@@ -54,27 +65,26 @@ export function dispatchCapacity(app, { details = false } = {}) {
       unknownInUse = true;
       const reason = String(error?.code || error?.message || error || 'source_read_failed').slice(0, 240);
       sources.push({ source, observedAt: sourceObservedAt, fresh: false, error: reason });
-      // Reserve one seat for the unreadable source itself.
-      active.set(Symbol(source), [{ source, id: 'source-read-failed', app, threadId: '', owner: '', project: '',
-        status: 'UNKNOWN', reason: 'source_read_failed', updatedAt: 0, invalid: true }]);
       continue;
     }
-    let holderCount = 0, invalidCount = 0;
+    let holderCount = 0, invalidCount = 0, staleCount = 0, expiredCount = 0;
     for (const row of rows || []) {
       if (row.app !== app) continue;
       if (row.invalid) invalidCount++;
-      // UNKNOWN is retained as audit detail only. It never reserves a worker
-      // seat, regardless of which activity source reported it.
-      if (row.status === 'UNKNOWN' || row.state === 'UNKNOWN' || row.occupies === false) {
-        if (details) isolated.push({ source, ...row, occupies: false });
+      const state = holderState(row, sourceObservedAt);
+      if (!state.occupies) {
+        if (state.expired && row.occupies !== false) expiredCount++;
+        if (details) isolated.push({ source, ...row, ...state });
         continue;
       }
       holderCount++;
+      if (state.stale) staleCount++;
       const key = taskSessionKey(app, row) || JSON.stringify(['activity', source, row.id]);
       if (!active.has(key)) active.set(key, []);
-      active.get(key).push({ source, ...row });
+      active.get(key).push({ source, ...row, ...state });
     }
-    sources.push({ source, observedAt: sourceObservedAt, fresh: !invalidCount, holderCount, invalidCount });
+    sources.push({ source, observedAt: sourceObservedAt, fresh: !invalidCount && !staleCount && !expiredCount,
+      holderCount, invalidCount, staleCount, expiredCount });
   }
   const inUse = active.size;
   return { app, limit, inUse,
@@ -85,8 +95,14 @@ export function dispatchCapacity(app, { details = false } = {}) {
 
 export function otherDispatchHolder(binding) {
   const { app } = binding, key = taskSessionKey(app, binding);
-  return [...activity].some(([source, { read }]) => source !== 'mcp' && source !== 'fusion'
-    && read(app).some(row => row.app === app && taskSessionKey(app, row) === key));
+  if (!key) return false;
+  for (const [source, { read }] of activity) {
+    if (source === 'mcp' || source === 'fusion') continue;
+    let rows;
+    try { rows = read(app); } catch { continue; }
+    if (rows?.some(row => row.app === app && holderState(row).occupies && taskSessionKey(app, row) === key)) return true;
+  }
+  return false;
 }
 
 export function reconcileDispatchClaims(hint) {
@@ -99,6 +115,18 @@ export function reconcileDispatchClaims(hint) {
     reconciliations.set(key, pending);
   }
   return pending;
+}
+
+export function watchDispatchOccupancy() {
+  let pending, closed = false;
+  const timer = setInterval(() => {
+    pending ??= reconcileDispatchClaims({ occupancy: true }).finally(() => {
+      pending = null;
+      if (!closed) dispatchQueueChanged();
+    });
+  }, dispatchObservationInterval());
+  timer.unref();
+  return () => { closed = true; clearInterval(timer); };
 }
 
 export async function reconcileDispatchCapacity(hint) {

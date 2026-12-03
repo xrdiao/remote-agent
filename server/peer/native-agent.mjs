@@ -43,7 +43,7 @@ export function scopedNativePermissions(grant, access, scope, nativeBase) {
   return rules;
 }
 
-import { dispatchCapacity, dispatchQueueChanged, reconcileDispatchCapacity, registerDispatchActivity,
+import { dispatchCapacity, dispatchObservationInterval, dispatchQueueChanged, reconcileDispatchCapacity, registerDispatchActivity,
   nextDispatchWaiter } from '../agent/dispatch-capacity.mjs';
 import { computerId } from '../../lib/auth.mjs';
 import { createMessageID, openCodeBinding, openCodeDriver } from '../drivers/opencode/index.mjs';
@@ -53,11 +53,14 @@ import { peerWorkspaceGrants } from './workspace.mjs';
 const journalName = 'peer-native-requests.json';
 const journal = () => readPeerFile(journalName, {});
 const persist = rows => writePeerFile(journalName, rows);
-const occupiesDispatch = row => ['opening', 'open', 'stopped'].includes(row?.phase) && !row.terminal;
+const holdsDispatch = row => ['opening', 'open', 'stopped'].includes(row?.phase) && !row.terminal;
+const occupiesDispatch = row => holdsDispatch(row) && !row.occupancyRelease;
 const peerApp = 'opencode';
-registerDispatchActivity('native-peer', app => app === peerApp ? Object.values(journal()).filter(occupiesDispatch)
-  .map(row => ({ id: row.id, app: peerApp, threadId: row.threadId, owner: row.grant,
-    project: row.root, status: row.phase, reason: row.submission, updatedAt: row.updatedAt || row.submittedAt || row.createdAt })) : [],
+registerDispatchActivity('native-peer', app => app === peerApp ? Object.values(journal()).filter(holdsDispatch)
+  .map(row => ({ id: row.id, taskId: row.id, app: peerApp, threadId: row.threadId, owner: row.grant,
+    project: row.root, status: row.occupancyRelease ? 'unknown' : row.phase, reason: row.occupancyRelease?.reason || row.submission,
+    boundAt: row.submittedAt || row.createdAt, nativeObservedAt: row.nativeObservedAt,
+    nativeMessageId: row.messageId, occupies: occupiesDispatch(row) })) : [],
   reconcilePeerJobs);
 const locks = new Map();
 function sequential(key, fn) {
@@ -128,7 +131,9 @@ async function nativeJobState(row) {
     detail: JSON.stringify(item.questions || []).slice(0,1800) }))];
   const base = statusSummary(row, turns, busy);
   const status = pending.length ? { ...base, state: 'awaiting_user', waiting: pending[0] } : base;
-  return { current, busy, latest, pending: sessionRequests.some(items => items.length), status };
+  const statusKnown = statuses && typeof statuses === 'object' && !Array.isArray(statuses)
+    && (!Object.hasOwn(statuses, row.threadId) || ['idle', 'busy', 'retry'].includes(nativeStatus));
+  return { current, busy, latest, pending: sessionRequests.some(items => items.length), status, statusKnown };
 }
 
 const canCheckPeerTerminal = row => row?.phase === 'open' && row.submission === 'submitted' && !!row.messageId && !row.terminal;
@@ -136,20 +141,54 @@ const peerTerminal = (row, native) => canCheckPeerTerminal(row) && native.curren
   && ['completed', 'failed'].includes(native.status.state) ? native.status : null;
 
 function reconcilePeerJobs(hint) {
-  if (hint && hint.app !== peerApp) return;
+  if (hint?.app && hint.app !== peerApp) return;
+  const scheduled = hint?.occupancy === true;
+  const check = scheduled ? occupiesDispatch : row => occupiesDispatch(row) && canCheckPeerTerminal(row);
   const authorized = row => peerWorkspaceGrants().some(grant => grant.id === row.grant && grant.root === row.root);
-  return Promise.allSettled(Object.entries(journal()).filter(([, row]) => canCheckPeerTerminal(row)
-    && (!hint?.threadId || row.threadId === hint.threadId) && (!hint?.project || row.root === hint.project)).map(([key, row]) =>
-    sequential(row.grant + ':' + (row.sessionOwnerJobId || row.id), async () => {
+  return Promise.allSettled(Object.entries(journal()).filter(([, row]) => check(row)
+    && (!hint?.threadId || row.threadId === hint.threadId) && (!hint?.project || row.root === hint.project)).map(([key, row]) => {
+    const owner = row.grant + ':' + (row.sessionOwnerJobId || row.id);
+    if (scheduled && locks.has(owner)) return;
+    return sequential(owner, async () => {
       const current = journal()[key];
-      if (!canCheckPeerTerminal(current) || !authorized(current)) return;
-      const [session, native] = await Promise.all([
-        nativeResult(openCodeDriver.session.readSession(bindingOf(current), nativeOptions())), nativeJobState(current),
-      ]);
-      if (session?.id !== current.threadId || session.directory !== current.root) return;
+      if (!check(current)) return;
+      const now = Date.now(), oldest = current.nativeObservedAt || current.updatedAt || current.createdAt;
+      const expired = now - oldest >= 2 * dispatchObservationInterval();
+      const release = reason => save(key, { ...current, occupancyRelease: { reason, at: now } });
+      if (!authorized(current)) {
+        if (scheduled) release('peer_grant_revoked');
+        return;
+      }
+      if (!current.threadId || current.submission === 'none') {
+        if (scheduled && expired) release('peer_submission_holder_expired');
+        return;
+      }
+      let session, native;
+      try {
+        session = await openCodeDriver.session.readSession(bindingOf(current), nativeOptions());
+        if (session?.id === current.threadId && session.directory === current.root)
+          native = await nativeJobState(current);
+      } catch (error) {
+        if (scheduled && (error.status === 404 || expired))
+          release(error.status === 404 ? 'native_session_missing' : 'native_occupancy_unverified');
+        return;
+      }
+      if (!authorized(current)) {
+        if (scheduled) release('peer_grant_revoked');
+        return;
+      }
+      if (!native) {
+        if (scheduled) release('native_session_binding_lost');
+        return;
+      }
       const terminal = peerTerminal(current, native);
-      if (terminal && authorized(current)) save(key, { ...current, terminal });
-    })));
+      if (terminal) save(key, { ...current, terminal, nativeObservedAt: now });
+      else if (native.current && (native.busy || native.pending) && native.statusKnown)
+        save(key, { ...current, nativeObservedAt: now });
+      else if (scheduled && (native.statusKnown && !native.busy && !native.pending || expired))
+        release(native.statusKnown && !native.busy && !native.pending ? 'native_idle_without_terminal_result' : 'native_occupancy_unverified');
+    });
+  }));
 }
 
 function peerDispatchBlocked(jobId) {
@@ -216,6 +255,7 @@ export async function peerNativeAction(grant, action, args = {}) {
     const { row } = rowFor(grant, id);
     if (action === 'agent-submit') {
       if (row.phase === 'closed') return { jobId: id, state: 'closed' };
+      if (row.occupancyRelease && row.submission === 'none') return { jobId: id, state: 'unknown' };
       if (row.replacedBy) throw new PeerError(409, '远程执行已由后续任务接管');
       if (row.submission !== 'none') {
         if (typeof args.text === 'string' && row.promptHash
@@ -343,9 +383,14 @@ export async function peerNativeAction(grant, action, args = {}) {
       if (row.phase !== 'open' || row.submission !== 'submitted')
         return { ...identity, jobId: id, state: 'unknown', phase: row.phase, submission: row.submission };
       if (row.terminal) return { ...identity, ...row.terminal, jobId: id };
-      const native = await nativeJobState(row);
-      const terminal = peerTerminal(row, native);
-      if (terminal) save(key, { ...row, terminal });
+      const native = await nativeJobState(row).catch(error => {
+        if (!row.occupancyRelease) throw error;
+        return null;
+      });
+      const terminal = native && peerTerminal(row, native);
+      if (terminal) save(key, { ...row, terminal, nativeObservedAt: Date.now() });
+      if (!terminal && row.occupancyRelease)
+        return { ...identity, jobId: id, state: 'unknown', reason: row.occupancyRelease.reason, threadId: row.threadId };
       return { ...identity, ...native.status, jobId: id };
     }
     if (action === 'agent-stop') {

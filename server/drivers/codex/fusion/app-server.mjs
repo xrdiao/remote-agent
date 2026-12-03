@@ -159,7 +159,7 @@ export const backgroundCodex = {
       + '\n刷新原生模型目录、读取详情或远端执行资料、处理事件和待审结果、留下 Worker 复用依据或交付证据，继续使用 ra_fusion 对应动作及原生审批。'
       + '\n在 functions.exec 中按工具名查找对应函数。';
     context.releaseFusionProfile = codexBackend.bindFusionProfile(threadId, { developerInstructions,
-      config: { 'mcp_servers.ra-fusion': { url: context.fusionMcp.config.url } } });
+      config: { 'mcp_servers.ra-fusion': { url: context.fusionMcp.config.url } } }, run.deviceId);
     await codexBackend.withWriter(threadId, async () => {
       const { data } = await codexBackend.client.request('mcpServerStatus/list', { threadId, serverName: 'ra-fusion' });
       const server = data.find(row => row.name === 'ra-fusion');

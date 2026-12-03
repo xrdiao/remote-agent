@@ -445,7 +445,8 @@ export async function readCodexBackendTaskProgress(backend, row, args) {
       observed = readCodexBackendProgress(backend, row, args, live, { freshNative: true });
   }
   if (observed.reason === 'codex_runtime_owner_unverified') return observed;
-  if (!observed.nativeTurnId && queue) return current() ? { available:true, ...queue } : {};
+  if (!observed.nativeTurnId && (queue?.reconciledQueueId || queue?.notSubmitted))
+    return current() ? { available:true, ...queue } : {};
   const terminal = observed.exactCompletion || observed.exactFailure || observed.exactCancellation;
   const dispatchOccupancy = args.observe_dispatch || observed.exactCancellation && observed.nativeTurnId !== args.expected_cancel_turn_id
     ? await readCodexBackendOccupancy(backend, row, thread, generation, signal, { live: !args.observe_dispatch }).catch(() => undefined)
@@ -453,7 +454,7 @@ export async function readCodexBackendTaskProgress(backend, row, args) {
   signal.throwIfAborted();
   if (!current()) return {};
   return { available:true, ...observed, dispatchOccupancy,
-    busy:!terminal && (args.observe_dispatch ? dispatchOccupancy === 'occupied'
+    busy:!terminal && (args.observe_dispatch ? dispatchOccupancy === 'occupied' || !!observed.exactActive
       : !!(row.busy || observed.busy || cached.exactActive)) };
 }
 

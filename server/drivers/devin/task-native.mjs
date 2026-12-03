@@ -120,8 +120,8 @@ export async function prepareDevinNativePermission(source, row, receipt, pending
   };
 }
 
-function readDevinObservation(thread, receipt) {
-  const native = nativeSessionInfo('devin', thread, 'taskObservation', receipt);
+function readDevinObservation(thread, receipt, occupancy) {
+  const native = nativeSessionInfo('devin', thread, 'taskObservation', { receipt, occupancy });
   if (native?.terminal?.status !== 'completed' || native.terminal.error || native.reply?.trim()) return native;
   const messages = devinMessages(thread);
   const lastUser = messages.findLastIndex(message => message.kind === 'user_message');
@@ -147,7 +147,7 @@ async function readDevinTaskProgress(cdp, row, args, receipt) {
   const bound = (turnId, extra) => ({ available: true, currentTurn: true,
     lastUserMessageId: receipt, nativeTurnId: turnId, ...extra });
   const native = await readDesktopPage(cdp, row,
-    `(${readDevinObservation.toString()})(${JSON.stringify(row.threadId)}, ${JSON.stringify(receipt)})`);
+    `(${readDevinObservation.toString()})(${JSON.stringify(row.threadId)}, ${JSON.stringify(receipt)}, ${args.occupancy === true})`);
   if (native?.thread !== row.threadId || native.providerId !== 'devin-cli' || !isDevinAcpReceipt(receipt)
       || native.human?.i !== receipt || !matchesDevinNativePrompt(native.human.t, args.expected_prompt)
       || !matchesTurn(native.turnId) || !Array.isArray(native.pending)) fail('devin_native_turn_unverifiable');

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
 assert(os.homedir().startsWith(import.meta.dirname + '/.test-'));
 const app = 'fixture-sixth', transportId = app + ':fixture', windowId = 'fixture-window';
@@ -136,7 +137,7 @@ const { getAgent } = await import('../../server/agents/registry.mjs');
 const { taskEventId } = await import('../../server/integrations/ra-mcp/task-outbox.mjs');
 const { pendingOutboundEvents, recordOutboundDelivery } = await import('../../server/integrations/ra-mcp/tasks.mjs');
 const { signalNativeTaskChange } = await import('../../server/agent/task-events.mjs');
-const { dispatchCapacity, reconcileDispatchClaims, registerDispatchActivity } = await import('../../server/agent/dispatch-capacity.mjs');
+const { dispatchCapacity, otherDispatchHolder, reconcileDispatchClaims, registerDispatchActivity, watchDispatchOccupancy } = await import('../../server/agent/dispatch-capacity.mjs');
 
 const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'der', type: 'spki' });
 const device = addDevice('Isolated fixture', { publicKey: key.toString('base64url') }).device;
@@ -267,7 +268,7 @@ await testcase('question answer and precise cancel use separate preflight and na
   assert.equal(writes.filter(item => item.op === 'cancel').length, 1);
 });
 
-await testcase('MCP dispatch uses remaining seats when an activity source fails', async () => {
+await testcase('MCP dispatch uses verified holders when an activity source fails', async () => {
   const before = writes.filter(w => w.op === 'send').length;
   const first = await start('fixture-capacity-first', 'hold one native seat');
   assert.equal(first.state, 'ACKNOWLEDGED');
@@ -282,28 +283,25 @@ await testcase('MCP dispatch uses remaining seats when an activity source fails'
   const second = await start('fixture-capacity-second', 'use the remaining native seat');
   assert.equal(second.state, 'ACKNOWLEDGED');
   assert.deepEqual({ limit, in_use, available, complete, unknown_in_use },
-    { limit: 3, in_use: 2, available: 1, complete: false, unknown_in_use: true });
+    { limit: 3, in_use: 1, available: 2, complete: false, unknown_in_use: true });
   const failed = sources.find(source => source.source === 'fusion');
   assert.equal(failed.fresh, false);
   assert.equal(failed.error, 'EIO');
   assert.equal((await capacity('codex')).unknown_in_use, false);
 
   assert.equal((await start('fixture-capacity-second', 'use the remaining native seat')).task_id, second.task_id);
+  assert.equal((await capacity()).available, 1);
+  const third = await start('fixture-capacity-third', 'use the last verified seat');
+  assert.equal(third.state, 'ACKNOWLEDGED');
   assert.equal((await capacity()).available, 0);
-  const third = await start('fixture-capacity-third', 'wait for a seat');
-  assert.equal(third.state, 'QUEUED');
-  assert.equal(third.result.waiting_reason, 'dispatch_capacity_full');
-  assert.equal(writes.filter(w => w.op === 'send').length, before + 2);
+  assert.equal(writes.filter(w => w.op === 'send').length, before + 3);
 
   sourceUnavailable = false;
   const recovered = await capacity();
   assert.equal(recovered.complete, true);
   assert.equal(recovered.unknown_in_use, false);
-  assert.equal(recovered.in_use, 2);
-  assert.equal(recovered.available, 1);
-  const resumed = await good('control', 'start_task', { task_id: third.task_id, client_request_id: 'fixture-capacity-resume' });
-  assert.equal(resumed.task_id, third.task_id);
-  assert.equal(resumed.state, 'ACKNOWLEDGED');
+  assert.equal(recovered.in_use, 3);
+  assert.equal(recovered.available, 0);
   assert.equal(writes.filter(w => w.op === 'send').length, before + 3);
 });
 
@@ -333,6 +331,59 @@ await testcase('native occupancy sweep keeps exact active turns and releases idl
   for (const [task, reason] of [[idle, 'native_idle_without_terminal_result'], [gone, 'native_window_closed']]) {
     assert.equal(holders.holders.flat().some(row => row.taskId === task), false);
     assert.equal(holders.isolated.find(row => row.taskId === task)?.reason, reason);
+  }
+});
+
+await testcase('stale memory holders release capacity and session claims with diagnostic timestamps', async () => {
+  const observedAt = Date.now();
+  const row = { app, id: 'fixture-holder', owner: device.id, project, threadId: 'stale-thread', windowId,
+    nativeTurnId: 'old-turn', status: 'running', nativeObservedAt: observedAt };
+  registerDispatchActivity('fixture-memory', () => [row]);
+  const clock = Date.now;
+  Date.now = () => observedAt + 31000;
+  try {
+    assert(otherDispatchHolder(row));
+    const current = (await good('read', 'list_dispatch_capacity', { app })).capacity[0];
+    const holder = current.holders.flatMap(group => group.entries).find(entry => entry.source === 'fixture-memory');
+    assert.equal(holder.stale, true);
+    assert.equal(holder.binding.native_turn_id, 'old-turn');
+    assert.equal(holder.native_observed_at, observedAt);
+    Date.now = () => observedAt + 91000;
+    assert.equal(otherDispatchHolder(row), false);
+    const stale = (await good('read', 'list_dispatch_capacity', { app })).capacity[0];
+    assert.equal(stale.isolated.find(entry => entry.source === 'fixture-memory')?.expired, true);
+    row.status = 'unknown';
+    row.nativeObservedAt = Date.now();
+    assert.equal(otherDispatchHolder(row), false);
+  } finally {
+    Date.now = clock;
+    registerDispatchActivity('fixture-memory', () => []);
+  }
+});
+
+await testcase('the relay occupancy timer bounds read failures after a transient grace period', async () => {
+  await reconcileDispatchClaims({ app, occupancy: true });
+  const started = await start('fixture-timed-occupancy', 'clear the seat after missing reads');
+  const session = sessions.get(started.result.thread_id);
+  session.state = 'unknown';
+  session.reason = 'fixture_native_unreachable';
+  const key = 'RA_DISPATCH_OBSERVATION_INTERVAL_MS', configured = process.env[key];
+  process.env[key] = '25';
+  const stop = watchDispatchOccupancy();
+  try {
+    let task;
+    for (let attempts = 0; attempts < 60; attempts++) {
+      task = (await good('read', 'list_tasks', { app })).tasks.find(row => row.task_id === started.task_id);
+      if (task.state === 'UNKNOWN') break;
+      await delay(15);
+    }
+    assert.equal(task.note, 'native_occupancy_unverified');
+    assert.equal(task.occupancy_release.native_reason, 'fixture_native_unreachable');
+    assert.equal(dispatchCapacity(app).inUse, 0);
+  } finally {
+    stop();
+    if (configured === undefined) delete process.env[key];
+    else process.env[key] = configured;
   }
 });
 

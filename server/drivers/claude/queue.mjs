@@ -15,7 +15,7 @@ import { UUID } from './protocol.mjs';
 
 const source = 'claude-next-turn', app = 'claude';
 const file = path.join(DATA_DIR, 'claude-next-turn.json');
-const pending = new Set(), deferred = new Map(), listeners = new Set();
+const pending = new Map(), deferred = new Map(), listeners = new Set();
 let entries, authorizeMcp, wake;
 const unavailable = code => new TaskAdapterError('definitely_not_applied', code);
 const same = (a, b) => a.deviceId === b.deviceId && sameClaudeConversation(a, b);
@@ -164,24 +164,30 @@ async function promote(initial) {
 export function startClaudeQueue() {
   let scheduled;
   const unregister = registerDispatchWaiters(source, kind => kind === app ? readyRows() : []);
-  registerDispatchActivity(source, kind => kind === app ? [...load().values()].filter(row =>
-    pending.has(row.id) || row.state === 'ACKNOWLEDGED' && claudeCode.current(row.binding, row.id))
-    .map(row => ({ app, id: row.id, threadId: row.binding.threadId, project: row.binding.projectPath,
-      owner: row.binding.deviceId, status: 'RUNNING' })) : []);
+  registerDispatchActivity(source, kind => kind === app ? [...load().values()].flatMap(row => {
+    const startingAt = pending.get(row.id);
+    if (!startingAt && row.state !== 'ACKNOWLEDGED') return [];
+    const known = claudeCode.find(row.binding, row.id);
+    if (known?.finished || !known && !startingAt) return [];
+    return [{ app, id: row.id, taskId: row.id, threadId: row.binding.threadId, project: row.binding.projectPath,
+      owner: row.binding.deviceId, status: known?.accepted ? 'RUNNING' : 'SUBMITTING', boundAt: startingAt,
+      nativeObservedAt: known?.accepted && known.query ? Date.now() : undefined,
+      nativeMessageId: known?.messageId, nativeTurnId: known?.messageId }];
+  }) : []);
   const drain = () => {
     scheduled = undefined;
     try {
       const next = nextDispatchWaiter(app);
       if (next?.source !== source || !dispatchCapacity(app).available) return;
       const row = load().get(next.id);
-      pending.add(row.id);
+      pending.set(row.id, Date.now());
       void promote(row).catch(error => console.error('[claude-queue]', error.code || 'queue_write_failed'));
       dispatchQueueChanged(app);
     } catch (error) { console.error('[claude-queue]', error.code || 'queue_read_failed'); }
   };
   wake = () => { scheduled ??= setImmediate(drain); };
-  const unsubscribe = onDispatchQueueChanged(kind => { if (kind === app) wake(); });
-  const observe = claudeCode.subscribe((_binding, _message, terminal) => { if (terminal) wake(); });
+  const unsubscribe = onDispatchQueueChanged(kind => { if (!kind || kind === app) wake(); });
+  const observe = claudeCode.subscribe((_binding, _message, terminal) => { if (terminal) dispatchQueueChanged(app); });
   const timer = setInterval(wake, 3000);
   timer.unref();
   wake();

@@ -328,7 +328,7 @@ async function readSelectedNativeProgress(id, sel, args, env, selected, reselect
     ...(submission ? { native_submission: submission } : {}),
     ...(reconciledRequestId ? { reconciled_request_id: reconciledRequestId } : {}),
     ...(info.notSubmitted === true ? { native_not_submitted: true } : {}),
-    ...(reconcileBackend && info.reconciledQueueId ? { reconciled_queue_id: info.reconciledQueueId } : {}),
+    ...((reconcileBackend || args.observe_dispatch && args.native_queued) && info.reconciledQueueId ? { reconciled_queue_id: info.reconciledQueueId } : {}),
     ...(info.dispatchOccupancy && await env.validDevice(id)
       ? { dispatch_occupancy:info.dispatchOccupancy } : {}),
     available,

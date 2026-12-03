@@ -129,6 +129,8 @@ export class CodexState extends EventEmitter {
       for (const release of this.releasing.values()) release.reject(error);
       this.releasing.clear();
       for (const thread of this.threads.values()) thread.disconnected = error.message;
+      for (const binding of this.fusionProfiles.values()) binding.starting = false;
+      dispatchQueueChanged('codex');
       this.requests.clear();
       this.goals.clear();
       this.queues.clear();
@@ -390,6 +392,12 @@ export class CodexState extends EventEmitter {
     }
   }
   threadClosed(id) {
+    const fusion = this.fusionProfiles.get(id);
+    if (fusion) {
+      const thread = this.threads.get(id);
+      Object.assign(fusion, { starting: false, active: false, revision: thread?.revision, observedAt: Date.now() });
+      dispatchQueueChanged('codex');
+    }
     this.queueContinuations.delete(id);
     this.submissions.delete(id);
     this.childChats.delete(id);
@@ -558,10 +566,10 @@ export class CodexState extends EventEmitter {
     } finally { await this.releaseIdle(thread.id); }
   }
 
-  bindFusionProfile(id, profile) {
+  bindFusionProfile(id, profile, owner) {
     if (this.phoneControl(id) || this.fusionProfiles.has(id))
       throw new Error('Codex 后台会话已有原生工具控制者');
-    const binding = { profile, starting: false };
+    const binding = { profile, owner, starting: false };
     this.fusionProfiles.set(id, binding);
     return () => {
       if (this.fusionProfiles.get(id) !== binding) return;
@@ -1232,6 +1240,8 @@ export class CodexState extends EventEmitter {
         if (!capacity.available && !capacity.holders.some(rows => rows.some(row => row.source === 'fusion' && row.threadId === id)))
           throw new Error('Codex 共享并发已满，请等待席位释放后再发送');
         fusion.starting = true;
+        fusion.startedAt = Date.now();
+        delete fusion.active;
       }
       return request(turn ? turnRequests.steer : turnRequests.start, {
         threadId: id, input, clientUserMessageId: requestId, ...(turn ? { expectedTurnId: turn.id } : {}),
@@ -1397,6 +1407,11 @@ export class CodexState extends EventEmitter {
   }
 
   forget(id) {
+    const fusion = this.fusionProfiles.get(id);
+    if (fusion) {
+      fusion.starting = false;
+      dispatchQueueChanged('codex');
+    }
     this.queueContinuations.delete(id);
     this.losePhoneTools(id, new Error('Codex 手机会话已归档'));
     this.manualCompactions.delete(id);
@@ -1460,9 +1475,30 @@ const codexSocket = process.platform === 'linux' ? path.join(DATA_DIR, 'codex-na
 export const codexBackend = new CodexState({ client: new CodexClient({ socket: codexSocket }) });
 
 // Before the Fusion observer records an attempt, the backend owns admission.
-registerDispatchActivity('fusion-backend', app => app !== 'codex' ? [] : [...codexBackend.fusionProfiles]
-  .flatMap(([threadId, { starting }]) => {
+registerDispatchActivity('fusion-backend', app => app && app !== 'codex' ? [] : [...codexBackend.fusionProfiles]
+  .flatMap(([threadId, binding]) => {
+    const { starting, startedAt, owner, observedAt, revision, active } = binding;
     const thread = codexBackend.threads.get(threadId);
-    return starting || thread && !thread.disconnected && busyTurn(thread)
-      ? [{ id: threadId, app, threadId, project: thread?.cwd, status: starting ? 'submitting' : 'running' }] : [];
+    const turn = busyTurn(thread);
+    if (!starting && (!turn || thread.disconnected || revision === thread.revision && active === false)) return [];
+    return [{ id: threadId, app: 'codex', owner, threadId, project: thread?.cwd,
+      status: starting ? 'submitting' : 'running', boundAt: startedAt,
+      nativeTurnId: turn?.id, connectionGeneration: codexBackend.client.generation,
+      nativeObservedAt: Math.max(observedAt || 0, thread?.observedAt || 0) || undefined }];
+  }), async hint => {
+  if (!hint?.occupancy) return;
+  const generation = codexBackend.client.generation;
+  await Promise.allSettled([...codexBackend.fusionProfiles].map(async ([id, binding]) => {
+    const thread = codexBackend.threads.get(id), turn = busyTurn(thread);
+    if (!turn || thread.disconnected || !codexBackend.client.ready) return;
+    const revision = thread.revision;
+    const fresh = await codexBackend.readNativeThread(id, AbortSignal.timeout(8000));
+    if (!codexBackend.client.ready || generation !== codexBackend.client.generation
+        || codexBackend.fusionProfiles.get(id) !== binding || thread.revision !== revision
+        || fresh.id !== id || !samePath(fresh.cwd, thread.cwd)) return;
+    const active = fresh.turns.some(value => value.id === turn.id && value.status === 'inProgress');
+    if (!active && !['idle', 'notLoaded', 'active'].includes(fresh.status?.type)) return;
+    Object.assign(binding, { revision, active, observedAt: Date.now() });
+    if (!active) dispatchQueueChanged('codex');
   }));
+});

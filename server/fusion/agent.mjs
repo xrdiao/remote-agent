@@ -11,7 +11,7 @@ import { editorRoots } from '../../lib/files.mjs';
 import { findBin, localFilePath } from '../../lib/platform.mjs';
 import { helpersCall } from '../page/build.mjs';
 import { rememberFusionSession } from '../project-windows.mjs';
-import { fusionProject, commitFusion, fusionEvent, fusionEffect, stateOfFusionRun, NATIVE_UNSETTLED } from './state.mjs';
+import { fusionProject, commitFusion, fusionEvent, fusionEffect, stateOfFusionRun, NATIVE_UNSETTLED, observeFusionDispatch } from './state.mjs';
 import { automaticSessionReason, rememberRoutingSettings, routingEffort, routingKey, routingSettingsIndex } from '../agent/task-routing.mjs';
 import { nativeDefaultApproval, newTaskApprovalMode } from '../agent/new-task-approval.mjs';
 import { fusionStatusEvent, publishFusionTaskEvent } from './task-events.mjs';
@@ -757,12 +757,13 @@ export class FusionAgent {
   observe(runtime, recovering) {
     const { run, context, binding, attemptId, provider, current, update, abort } = runtime;
     return new Promise((resolve, reject) => {
-      let reading = false, again = false, deadline;
+      let reading = false, again = false, deadline, unregister;
       const finish = runtime.finish = (result, error) => {
         if (runtime.done) return;
         runtime.done = true;
         clearTimeout(deadline);
         runtime.unsubscribe?.();
+        unregister?.();
         error ? reject(error) : resolve(result);
       };
       runtime.armReceiptDeadline = () => {
@@ -771,7 +772,7 @@ export class FusionAgent {
         deadline.unref();
       };
       if (!context.backend) context.cdp.onclose = error => finish(null, error || new Error('原生窗口连接已关闭'));
-      const check = async () => {
+      const check = async (polling = false) => {
         if (runtime.done || current().submission === 'not_submitted') return;
         if (reading) { again = true; return; }
         reading = true;
@@ -795,7 +796,10 @@ export class FusionAgent {
             const terminal = turn.ended ? { native, text: turn.text || '', completed: !turn.supersededBy && !!turn.completed,
               stopped: !!turn.supersededBy || runtime.stopping(), error: turn.error || '', endedAt: Date.now(),
               ...(turn.supersededBy ? { supersededBy: turn.supersededBy } : {}) } : null;
-            if (terminal || attempt.submission !== 'accepted' || attempt.status === 'unknown' || !attempt.native?.turnId) update((row, next) => {
+            const now = Date.now();
+            if (terminal || attempt.submission !== 'accepted' || attempt.status === 'unknown' || !attempt.native?.turnId
+                || turn.current && (polling || !attempt.nativeObservedAt)) update((row, next) => {
+              if (turn.current || terminal) row.nativeObservedAt = now;
               Object.assign(row, { native, submission: 'accepted', acceptedAt: row.acceptedAt || Date.now(),
                 status: runtime.stopping() ? 'stopping' : 'running' });
               if (turn.settings?.nativeModel) row.nativeModel = turn.settings.nativeModel;
@@ -830,6 +834,7 @@ export class FusionAgent {
         if (error) runtime.lastError = error;
         void check();
       };
+      unregister = observeFusionDispatch(attemptId, () => check(true));
       runtime.unsubscribe = provider.subscribe(context, error => error ? finish(null, error) : runtime.changed());
       abort.signal.addEventListener('abort', () => finish(null, abort.signal.reason), { once: true });
       if (recovering) { runtime.armReceiptDeadline(); runtime.changed(); }

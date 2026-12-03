@@ -29,6 +29,7 @@ import { authorizeClaudeQueueMcp, claudeDriver, startClaudeQueue } from './drive
 import { initializeUploads } from '../lib/uploads.mjs';
 import { stopPeerJobs } from './peer/jobs.mjs';
 import { connectNativeTaskSignals } from './agent/native-task-signals.mjs';
+import { watchDispatchOccupancy } from './agent/dispatch-capacity.mjs';
 import { initializeDurableTaskDispatch } from './integrations/ra-mcp/tools.mjs';
 import { listenForWorkWakeups } from './integrations/ra-mcp/work-wakeup.mjs';
 import { SessionRecovery } from './ws/recovery.mjs';
@@ -74,8 +75,10 @@ function initializeRaCore() {
 }
 
 const stopClaudeQueue = startClaudeQueue();
+const stopDispatchOccupancy = watchDispatchOccupancy();
 
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => {
+  stopDispatchOccupancy();
   stopDurableTaskDispatch?.();
   workWakeupSocket?.close();
   hubAdapter?.close();

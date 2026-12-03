@@ -219,15 +219,16 @@
     }
     if (catalog === 'queueDelivery') return devinQueueDelivery(id, String(previous));
     if (catalog === 'taskObservation') {
+      const { receipt, occupancy } = typeof previous === 'string' ? { receipt: previous } : previous || {};
       if (remoteContext?.app !== app || remoteContext.threadId !== id) throw new Error('请求不属于这个任务 Binding');
       const data = devinSessionData(id), session = devinSessionRecord(id), legacy = devinLegacy();
       const messages = devinConfirmedTranscript(id, data, session);
       if (session?.providerId !== 'devin-cli' || !messages || data.optimisticMessages?.length
           || legacy && !devinLegacyBinding(legacy, id, session.providerId)) return null;
       const lastUser = messages.findLastIndex(row => row.kind === 'user_message');
-      if (lastUser < 0 || 'acp' + lastUser !== previous) return null;
+      if (lastUser < 0 || 'acp' + lastUser !== receipt) return null;
       const native = devinNativeCancelState(id, legacy);
-      if (native && native.human?.i !== previous) return null;
+      if (native && native.human?.i !== receipt) return null;
       const replies = messages.slice(lastUser + 1).flatMap((row, offset) => {
         if (row.kind !== 'agent_message' || row.content?.some(block => block._meta?.['cognition.ai/isOptimistic'])) return [];
         const text = devinMessageText(row.content);
@@ -240,7 +241,7 @@
       // projection disappears. Window-level waiting belongs to no ACP turn.
       const pending = Object.values(devinClientRequests(id));
       if (session.status !== 'idle' || data.promptInFlight || data.pendingPrompts > 0
-          || pending.length || devinQueueRows(id).length || replies.length !== 1) return null;
+          || pending.length || devinQueueRows(id).length || !occupancy && replies.length !== 1) return null;
       const user = messages[lastUser];
       const clientId = user.content.find(block => block._meta?.['cognition.ai/clientMessageId'] != null)
         ?._meta['cognition.ai/clientMessageId'];
@@ -264,7 +265,7 @@
               || !devinNativePromptMatches(human.t, recordedPrompt.map(block => block.text).join('\n')))) return null;
       }
       return withReply({ thread: id, providerId: session.providerId, turnId, active: false, request: null, pending: [],
-        human: { i: human.i, t: human.t }, terminal: { status: 'completed' } }, replies[0]);
+        human: { i: human.i, t: human.t }, terminal: replies.length === 1 ? { status: 'completed' } : null }, replies[0]);
     }
     if (catalog === 'cancelState') {
       if (remoteContext && (remoteContext.app !== app || remoteContext.threadId !== id)) throw new Error('请求不属于这个任务 Binding');

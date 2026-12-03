@@ -157,7 +157,7 @@ function nativeSource(row) {
       stages.historicalReads = (stages.historicalReads || 0) + 1;
       return row.transcript ? evaluateTranscript(row, expression) : null;
     }
-    if (expression.includes('function readDevinObservation(thread, receipt)')) {
+    if (expression.includes('function readDevinObservation(')) {
       stages.progressReads?.push(this.wsUrl);
       if (stages.replaceDuringRead) stages.socket = 'ws://fixture/devin-replaced';
       return row.transcript && !stages.waitOnSubmit ? evaluateTranscript(row, expression) : observation(row);
@@ -917,4 +917,37 @@ run('Devin recovers an UNKNOWN past continuation from its original operation wit
   assert.equal((await get(operation.task_id)).native_message_id, 'acp130');
   assert.equal((await good('control', 'submit_task', args)).task_id, operation.task_id);
   assert.equal(touches('submitPrompt').length, before + 1);
+});
+
+run('Devin exact idle ACP transcript without a reply releases the original task', async () => {
+  const row = session();
+  loadedTranscript(row, []);
+  const request = { app, project_path: root, prompt: 'idle ACP without a result',
+    thread_id: row.threadId, window_id: row.windowId, client_request_id: 'devin-idle-without-result' };
+  const { result: task } = await good('control', 'submit_task', request);
+  assert.equal(task.state, 'ACKNOWLEDGED');
+  assert.equal(row.transcript.messages.length, 1);
+  Object.assign(row.transcript, { promptInFlight: false, pendingPrompts: 0 });
+  row.active = false;
+  assert.equal((await get(task.task_id)).state, 'ACKNOWLEDGED');
+  const { reconcileDispatchClaims } = await import('../../server/agent/dispatch-capacity.mjs');
+  await reconcileDispatchClaims({ app, threadId: row.threadId, occupancy: true });
+  const result = getStoredTask(device, task.task_id);
+  assert.equal(result.state, 'UNKNOWN');
+  assert.equal(result.note, 'native_idle_without_terminal_result');
+  assert.equal(touches('submitPrompt').filter(call => call.id === row.threadId).length, 1);
+});
+
+run('Devin closed window releases the seat for the original native binding', async () => {
+  const { result: task } = await submit('devin-closed-window', 'Claude or Cursor must not hold this Devin seat');
+  const { reconcileDispatchClaims } = await import('../../server/agent/dispatch-capacity.mjs');
+  const before = touches('submitPrompt').length;
+  stages.targetWindow = 'another-window';
+  try {
+    await reconcileDispatchClaims({ app, threadId: task.thread_id, occupancy: true });
+    assert.equal(getStoredTask(device, task.task_id).state, 'UNKNOWN');
+    assert.equal(getStoredTask(device, task.task_id).note, 'native_window_closed');
+    assert(!dispatchCapacity(app, { details: true }).holders.flat().some(row => row.taskId === task.task_id));
+    assert.equal(touches('submitPrompt').length, before);
+  } finally { delete stages.targetWindow; }
 });

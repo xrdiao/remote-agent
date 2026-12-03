@@ -323,6 +323,7 @@ export class FusionRunner {
       if (!recovering) this.commit(next => {
         const attempt = next.attempts.find(value => value.id === attemptId);
         attempt.status = 'preparing';
+        attempt.startedAt = Date.now();
         if (!main) {
           const task = next.tasks.find(value => value.id === row.taskId);
           task.status = 'preparing';
