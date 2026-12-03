@@ -49,10 +49,9 @@ export function dispatchCapacity(app, { details = false } = {}) {
       unknownInUse = true;
       const reason = String(error?.code || error?.message || error || 'source_read_failed').slice(0, 240);
       sources.push({ source, observedAt: sourceObservedAt, fresh: false, error: reason });
-      const key = JSON.stringify([source, 'source-read-failed']);
-      if (!active.has(key)) active.set(key, []);
-      active.get(key).push({ source, id: 'source-read-failed', app, threadId: '', owner: '', project: '',
-        status: 'UNKNOWN', reason: 'source_read_failed', updatedAt: 0, invalid: true, unbounded: true });
+      // Reserve one seat for the unreadable source itself.
+      active.set(Symbol(source), [{ source, id: 'source-read-failed', app, threadId: '', owner: '', project: '',
+        status: 'UNKNOWN', reason: 'source_read_failed', updatedAt: 0, invalid: true }]);
       continue;
     }
     let holderCount = 0, invalidCount = 0;
@@ -74,7 +73,7 @@ export function dispatchCapacity(app, { details = false } = {}) {
   }
   const inUse = active.size;
   return { app, limit, inUse,
-    available: unknownInUse ? 0 : Math.max(0, limit - inUse),
+    available: Math.max(0, limit - inUse),
     ...(details ? { observedAt: Date.now(), holders: [...active.values()], isolated, sources,
       complete: !unknownInUse && sources.every(source => !source.invalidCount), unknownInUse } : {}) };
 }

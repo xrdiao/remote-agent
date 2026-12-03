@@ -131,7 +131,7 @@ const { getAgent } = await import('../../server/agents/registry.mjs');
 const { taskEventId } = await import('../../server/integrations/ra-mcp/task-outbox.mjs');
 const { pendingOutboundEvents, recordOutboundDelivery } = await import('../../server/integrations/ra-mcp/tasks.mjs');
 const { signalNativeTaskChange } = await import('../../server/agent/task-events.mjs');
-const { dispatchCapacity } = await import('../../server/agent/dispatch-capacity.mjs');
+const { dispatchCapacity, registerDispatchActivity } = await import('../../server/agent/dispatch-capacity.mjs');
 
 const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'der', type: 'spki' });
 const device = addDevice('Isolated fixture', { publicKey: key.toString('base64url') }).device;
@@ -260,6 +260,46 @@ await testcase('question answer and precise cancel use separate preflight and na
   row.badProof = false;
   assert.equal((await read(ack.task_id)).state, 'CANCELLED');
   assert.equal(writes.filter(item => item.op === 'cancel').length, 1);
+});
+
+await testcase('MCP dispatch uses remaining seats when an activity source fails', async () => {
+  const before = writes.filter(w => w.op === 'send').length;
+  const first = await start('fixture-capacity-first', 'hold one native seat');
+  assert.equal(first.state, 'ACKNOWLEDGED');
+  let sourceUnavailable = true;
+  // Fusion has no runs in this fixture. Inject a failure in its capacity reader only.
+  registerDispatchActivity('fusion', kind => {
+    if (sourceUnavailable && kind === app) throw Object.assign(Error('fixture read failure'), { code: 'EIO' });
+    return [];
+  });
+  const capacity = async (kind = app) => (await good('read', 'list_dispatch_capacity', { app: kind })).capacity[0];
+  const { limit, in_use, available, complete, unknown_in_use, sources } = await capacity();
+  const second = await start('fixture-capacity-second', 'use the remaining native seat');
+  assert.equal(second.state, 'ACKNOWLEDGED');
+  assert.deepEqual({ limit, in_use, available, complete, unknown_in_use },
+    { limit: 3, in_use: 2, available: 1, complete: false, unknown_in_use: true });
+  const failed = sources.find(source => source.source === 'fusion');
+  assert.equal(failed.fresh, false);
+  assert.equal(failed.error, 'EIO');
+  assert.equal((await capacity('codex')).unknown_in_use, false);
+
+  assert.equal((await start('fixture-capacity-second', 'use the remaining native seat')).task_id, second.task_id);
+  assert.equal((await capacity()).available, 0);
+  const third = await start('fixture-capacity-third', 'wait for a seat');
+  assert.equal(third.state, 'QUEUED');
+  assert.equal(third.result.waiting_reason, 'dispatch_capacity_full');
+  assert.equal(writes.filter(w => w.op === 'send').length, before + 2);
+
+  sourceUnavailable = false;
+  const recovered = await capacity();
+  assert.equal(recovered.complete, true);
+  assert.equal(recovered.unknown_in_use, false);
+  assert.equal(recovered.in_use, 2);
+  assert.equal(recovered.available, 1);
+  const resumed = await good('control', 'start_task', { task_id: third.task_id, client_request_id: 'fixture-capacity-resume' });
+  assert.equal(resumed.task_id, third.task_id);
+  assert.equal(resumed.state, 'ACKNOWLEDGED');
+  assert.equal(writes.filter(w => w.op === 'send').length, before + 3);
 });
 
 test.after(() => {
