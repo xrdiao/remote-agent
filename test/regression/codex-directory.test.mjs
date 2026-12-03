@@ -83,7 +83,8 @@ test('single-flight catalogue stays cached and a native rename/delete outlives a
   assert.equal(readLibrary().codex[thread.id].deleted, true);
 });
 
-test('v563 favorites and session-library projection restore while actual Codex discovery and read stay device-scoped', async () => {
+// Private per-device sessions were dropped (2026-12-03): every paired device of this computer can open the session.
+test('v563 favorites and session-library projection restore and every paired device can open the session', async () => {
   const id = 'private-fixture';
   codexBackend.metadata.set(id, { phoneControl: { devices: ['allowed'] } });
   codexBackend.records.set(id, { ...thread, id });
@@ -98,8 +99,7 @@ test('v563 favorites and session-library projection restore while actual Codex d
     const other = overviewSnapshot('other', address).sessions.find(row => row.threadId === id);
     assert(other?.favorite);
     assert.equal(other.title, 'favorite metadata');
-    assert.throws(() => overviewSession('other', { ...address, windowId: other.windowId }), /会话已从目录移除/);
-    assert(!(await mcpOverviewSnapshot('other', 'codex', { threadId: id })).sessions.some(row => row.threadId === id));
+    assert(overviewSession('other', { ...address, windowId: 'backend' }).session);
     assert(overviewSession('allowed', { ...address, windowId: 'backend' }).session);
   } finally { unwatch(); }
 });

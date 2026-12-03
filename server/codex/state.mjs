@@ -150,10 +150,8 @@ export class CodexState extends EventEmitter {
   }
   owns(id) { return this.records.has(id); }
   phoneControl(id) { return this.metadata.get(id)?.phoneControl; }
-  canAccess(id, deviceId) {
-    const phone = this.phoneControl(id);
-    return !phone || Array.isArray(phone.devices) && phone.devices.includes(deviceId);
-  }
+  // Paired devices share the computer's Codex sessions (no per-device private sessions).
+  canAccess() { return true; }
   canWrite(id) {
     return this.client.ready && !this.archivedThreads.has(id)
       && (this.hasWriter(id) || this.managedThreads.has(id));
@@ -565,6 +563,27 @@ export class CodexState extends EventEmitter {
           code: 'codex_runtime_owner_unverified', outcomeUnknown: false,
         });
         const internal = this.canWrite(id);
+        if (!recoverWriter) {
+          // v538 continuation: resume the exact thread and let the App Server
+          // refuse a concurrent writer. Only the thread ID and project are checked here.
+          const project = resumeProject || this.metadata.get(id)?.cwd || this.records.get(id)?.cwd;
+          try {
+            thread = await this.acquireWriter('thread/resume', { ...this.fusionProfiles.get(id)?.profile, threadId: id,
+              ...(deferGoalContinuation || !internal ? { deferGoalContinuation: true } : {}),
+              ...(this.phoneControl(id) ? phoneRestrictions : {}) }, thread => {
+              if (thread.id !== id) throw new Error('Codex 返回的会话 ID 与所选会话不一致');
+              if (project && !samePath(path.resolve(localFilePath(thread.cwd)), path.resolve(localFilePath(project))))
+                throw new Error('Codex 原生会话项目已变化，请重新选择项目');
+            });
+          } catch (error) {
+            // A refused resume never reached turn/start, so the message was not sent.
+            throw Object.assign(error, { outcomeUnknown: false });
+          }
+          if (!internal) this.recordNativeThread(thread);
+          this.remember(thread);
+          await this.readQueue(id);
+          return thread;
+        }
         if (!internal && (!resumeProject || this.archivedThreads.has(id))) throw denied();
         const project = resumeProject || this.metadata.get(id)?.cwd;
         const generation = this.client.generation;

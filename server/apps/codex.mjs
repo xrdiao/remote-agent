@@ -53,9 +53,6 @@ const goalVersion = goal => goal ? JSON.stringify([goal.updatedAt, goal.status, 
 
 async function codexGoalRequest(session, id, action, message) {
   const owner = session.codexBackend ? await adapter.backendOwner(id, action !== 'read', session.codexAccountWindowId) : null;
-  if (session.codexBackend && (!codexBackend.canAccess(id, session.deviceId)
-      || owner && (!samePath(owner.cwd, session.codexDirectory) || action !== 'read' && owner.role !== 'owner')))
-    throw new Error('Codex 原生会话写入所有者未确认');
   const attached = session.codexBackend ? null : session.cdp;
   const cdp = attached || (owner && new Cdp(owner.chatWs));
   const context = owner && { app: 'codex', threadId: id, cwd: owner.cwd, host: '' };
@@ -239,7 +236,7 @@ async function bindBackend(s, req) {
     const preferredRoots = candidate && nativeWindowAt(candidate.ws)?.roots;
     const hintPreferred = preferOwnerHint(req.windowId, directory || codexBackend.records.get(id)?.cwd, preferredRoots);
     const owner = await adapter.backendOwner(id, true, preferred, { cached: true, hintPreferred });
-    if (owner?.role === 'owner') {
+    if (owner) {
       if (directory && !samePath(path.resolve(localFilePath(owner.cwd)), directory)) throw new Error('Codex 会话不属于所选项目');
       origin.assertCurrent(s);
       cdpRead.getStore()?.throwIfAborted();
@@ -250,7 +247,7 @@ async function bindBackend(s, req) {
   }
   if (id && codexBackend.hasWriter(id) && !codexBackend.owns(id)) await awaitCdpRead(codexBackend.discoverThread(id));
   const thread = await awaitCdpRead(id ? codexBackend.read(id) : codexBackend.create(directory));
-  if (id && !codexBackend.owns(id)) throw new Error('Codex 原生会话不可用');
+  if (id && !codexBackend.owns(id)) await awaitCdpRead(codexBackend.discoverThread(id)).catch(() => null);
   const account = codexBackend.cachedAccount();
   directory = safeHomePath(directory || thread.cwd).real;
   if (!samePath(path.resolve(localFilePath(thread.cwd)), directory)) throw new Error('Codex 会话不属于所选项目');
@@ -766,7 +763,7 @@ export const adapter = {
         const seen = nativeWindowAt(page.chatWs)?.cachedCodexOwner(id, page.pageId);
         return seen ? [{ ...page, ...seen }] : [];
       });
-      if (owners.length === 1) return owners[0];
+      if (owners.length) return owners.find(owner => owner.pageId === preferred) || owners[0];
     }
     const available = pages.filter(page => page.chatWs);
     const probe = async (page, hint = false) => {
@@ -804,12 +801,7 @@ export const adapter = {
     }
     if (codexBackend.phoneControl(id) || codexBackend.hasWriter(id)) return null;
     const owners = matches.filter(row => row.role === 'owner');
-    if (owners.length > 1) {
-      const selected = owners.filter(row => row.pageId === preferred);
-      if (selected.length === 1) return selected[0];
-      throw new Error('Codex 原生会话有多个写入所有者');
-    }
-    return owners[0] || matches.find(row => row.pageId === preferred && row.visible) || matches.find(row => row.visible)
+    return owners.find(row => row.pageId === preferred) || owners[0] || matches.find(row => row.pageId === preferred && row.visible) || matches.find(row => row.visible)
       || matches.find(row => row.pageId === preferred) || matches[0] || null;
   },
   async manageBackendThread(id, action, name, preferred = '', project) {
@@ -822,7 +814,6 @@ export const adapter = {
         const options = { resumeProject: project, deferGoalContinuation: true };
         return rename ? codexBackend.renameInsideCommand(id, title, options) : codexBackend.manage(id, action, undefined, options);
       }
-      if (owner.role !== 'owner' || project && !samePath(owner.cwd, project)) throw new Error('Codex 原生会话写入所有者未确认');
       // The desktop client truncates at 60 before persisting, making an exact acknowledgement impossible.
       if (rename && title.length > 60) throw new Error('Codex 桌面会话名称不能超过 60 个字符');
       const cdp = new Cdp(owner.chatWs);
@@ -915,14 +906,6 @@ export const adapter = {
     const resumeProject = this.codexDirectory;
     const expectedTurnId = receipt?.expectedCodexTurnId
       ?? codexBackend.threads.get(id)?.turns.findLast(turn => turn.status === 'inProgress')?.id;
-    if (!codexBackend.canAccess(id, this.deviceId))
-      throw Object.assign(new Error('Codex 原生会话写入所有者未确认'), {
-        code: 'codex_runtime_owner_unverified', outcomeUnknown: false,
-      });
-    if (!codexBackend.hasWriter(id) && await adapter.backendOwner(id, true, this.codexAccountWindowId))
-      throw Object.assign(new Error('Codex 会话已有桌面连接，请在原生窗口中发送'), {
-        code: 'codex_backend_native_owner', outcomeUnknown: false,
-      });
     const inputDraft = codexBackend.draft(id), inputDraftTime = codexBackend.draftTimes.get(id);
     const input = text.trim() ? [{ type: 'text', text }] : [];
     for (const [, file] of files) {

@@ -138,7 +138,8 @@ test('only a confirmed native resume of the same ID enables the explicitly reque
   await state.discoverThread(id);
   assert(state.canResume(id, project));
   assert(!state.canWrite(id));
-  await assert.rejects(state.load(id), { code: 'codex_runtime_owner_unverified' });
+  // v538 continuation asks the App Server; the native writer refusal is what stops it.
+  await assert.rejects(state.load(id), error => error === rpcError);
   await assert.rejects(cancelExactCodexBackendTurn(state, { threadId: id, workspace: project },
     id + ':user-message:original'), { code: 'codex_runtime_owner_unverified' });
   const send = () => state.send(id, [{ type: 'text', text: 'next question' }], 'idle', 'explicit-request',

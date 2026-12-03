@@ -318,8 +318,12 @@ export function overviewSnapshot(deviceId, selection, cursorWindows = null, { he
     // prove what an unavailable native connection is doing now.
     row.lastActivityAt = Math.max(...[row.lastMessageAt, row.run?.startedAt, previous?.lastActivityAt ?? previous?.run?.startedAt]
       .filter(at => Number.isFinite(at) && at > 0 && at <= now), 0);
-    if (row.dormant && previous?.run && ['completed', 'stopped', 'error'].includes(previous.run.status))
-      Object.assign(row, { run: previous.run, cachedStatusAt: previous.at });
+    // v538: an unreachable or unknown row shows its last observed status, except a
+    // Codex row that was last seen running or waiting (that cannot be inferred).
+    if (!previous || !(row.dormant || row.statusKnown === false || row.run?.status === 'unknown')) continue;
+    if (row.app === 'codex' && (previous.busy || previous.waiting || previous.run?.status === 'running')) continue;
+    Object.assign(row, { busy: previous.busy, waiting: previous.waiting, run: previous.run,
+      statusKnown: true, cachedStatusAt: previous.at, startedAt: previous.run?.startedAt || 0 });
   }
   const fusion = selection ? [] : allFusionRuns()
     .filter(run => FUSION_ACTIVE.includes(run.status) || ['awaiting_user', 'blocked'].includes(run.status) || now - run.updated < FUSION_RECENT_MS)
@@ -356,7 +360,7 @@ export async function overviewPreview(deviceId, { win, windowId, threadId }) {
       chat = codexBackend.chat(threadId, 60, thread);
     } catch (error) {
       const owner = await codexAdapter.backendOwner(threadId, false);
-      if (owner?.role !== 'owner' || codexBackend.phoneControl(threadId) || !samePath(owner.cwd, session.workspace)) throw error;
+      if (!owner || codexBackend.phoneControl(threadId)) throw error;
       const cdp = new Cdp(owner.chatWs);
       try {
         await cdp.connect();

@@ -1,21 +1,17 @@
 import { Cdp } from '../../cdp.mjs';
 import { codexBackend } from '../../codex/state.mjs';
 import { helpersCall } from '../../page/build.mjs';
-import { samePath } from '../../../lib/platform.mjs';
 
 async function withCodexModelOwner(s, action, readOnly = false) {
   const id = s.threadId;
   if (!id) throw new Error('Codex 会话尚未加载');
   if (!s.codexBackend) return action({ id, cdp: s.cdp });
-  if (!codexBackend.canAccess(id, s.deviceId)) throw new Error('当前设备未获准访问此手机会话');
   const owner = await s.adapter.backendOwner(id, !readOnly);
   if (!owner) {
     return readOnly ? action({ id, thread: await codexBackend.readModelState(id) })
       : codexBackend.withWriter(id, thread => action({ id, thread }),
         { resumeProject: s.codexDirectory, deferGoalContinuation: true });
   }
-  if (!samePath(owner.cwd, s.codexDirectory) || !readOnly && owner.role !== 'owner')
-    throw new Error('Codex 原生会话写入所有者未确认');
   const cdp = new Cdp(owner.chatWs), context = { app: 'codex', threadId: id, host: '', cwd: owner.cwd };
   try {
     await cdp.connect();
