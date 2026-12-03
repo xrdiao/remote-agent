@@ -7,7 +7,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 assert(path.basename(homedir()).startsWith('.test-'));
-const load = name => import(pathToFileURL(path.join(process.env.CANDIDATE, 'server/codex', name)).href);
+const load = name => import(pathToFileURL(path.join(process.env.CANDIDATE, 'server/drivers/codex/app-server', name)).href);
 const { codexBinary, CodexClient } = await load('client.mjs');
 const { CodexState } = await load('state.mjs');
 

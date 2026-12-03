@@ -10,8 +10,8 @@ import { catalogSessions, storedProjectSession } from './project-windows.mjs';
 import { manageFusionWorkbench } from './fusion/owner.mjs';
 import { manageOpenCodeSession } from './drivers/opencode/index.mjs';
 import { claudeRef, manageClaudeSession, settleClaudeOverview } from './drivers/claude/index.mjs';
-import { codexBackend, CODEX_BACKEND } from './codex/state.mjs';
-import { adapter as codexAdapter } from './apps/codex.mjs';
+import { codexBackend, CODEX_BACKEND } from './drivers/codex/app-server/index.mjs';
+import { adapter as codexAdapter } from './drivers/codex/ui/index.mjs';
 import { publishSessionChange } from '../lib/session-library.mjs';
 
 export async function inspectCodexOverviewSession(deviceId, request) {

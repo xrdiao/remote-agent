@@ -491,7 +491,7 @@
   const codexNativeApproval = (manager, request) => {
     if (!manager) return null;
     const p = request.params, thread = p.threadId, id = request.id;
-    const reply = (method, value) => codexRpcCall(manager, method, thread, id, value);
+    const reply = (method, value) => replyCodexWindow(manager, method, thread, id, value);
     const decisions = p.availableDecisions || ['accept', 'acceptForSession', 'decline', 'cancel'];
     switch (request.method) {
       case 'item/commandExecution/requestApproval':
@@ -541,7 +541,7 @@
         if (!skip && !value.trim()) throw new Error('请完成所有问题后再发送');
         return [question.id, { answers: skip ? [] : [value] }];
       }));
-      await codexRpcCall(manager, 'replyWithUserInputResponse', thread, request.id, { answers });
+      await replyCodexWindow(manager, 'replyWithUserInputResponse', thread, request.id, { answers });
     } else {
       const approval = codexNativeApproval(manager, request);
       if (!approval) throw new Error('这个原生请求需要在电脑端处理');

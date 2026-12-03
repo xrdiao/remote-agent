@@ -1,6 +1,6 @@
 import { Cdp, cdpRead, awaitCdpRead } from '../../../cdp.mjs';
 import { CODEX_CDP_URL } from '../../../config.mjs';
-import { codexWindows } from '../../../windows.mjs';
+import { codexWindows } from '../window/discovery.mjs';
 import { mod } from '../../../../lib/platform.mjs';
 import { helpersCall } from '../../../page/build.mjs';
 import { orderedProjectWindows, bindProjectWindow, nativeCloseProjectWindow } from '../../../project-windows.mjs';

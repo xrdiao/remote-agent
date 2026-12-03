@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { findBin, IS_WIN } from '../../lib/platform.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
-import { codexBackend } from '../codex/state.mjs';
+import { codexBackend } from '../drivers/codex/app-server/index.mjs';
 import { filePlatform } from '../http/transfer.mjs';
 import { nativeTargets, nativeWindowAt } from '../native-windows.mjs';
 import { openCodeDriver } from '../drivers/opencode/index.mjs';

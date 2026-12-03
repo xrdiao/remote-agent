@@ -23,7 +23,7 @@ import { bindingMethods } from './session/navigation.mjs';
 import { ConversationRef } from './session/binding.mjs';
 import { subscriptionMethods } from './session/subscriptions.mjs';
 import { isHeadlessAgent } from './agents/definitions.mjs';
-import { codexBackend } from './codex/state.mjs';
+import { codexBackend } from './drivers/codex/app-server/index.mjs';
 import { openCodeDriver } from './drivers/opencode/index.mjs';
 
 export async function withTemporarySession(client, deviceId, action) {

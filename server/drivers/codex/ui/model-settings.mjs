@@ -1,3 +1,4 @@
+import { updateCodexNativeSettings } from '../operations.mjs';
 import { Cdp } from '../../../cdp.mjs';
 import { codexBackend } from '../app-server/state.mjs';
 import { helpersCall } from '../../../page/build.mjs';
@@ -146,12 +147,13 @@ export async function pickCodexModelMenu(kind, label, name) {
     }
     if (this.selectionKey() !== sel || this.threadId !== id || this.sel !== generation) throw new Error('会话已切换，请重新操作');
     if (owner.thread) {
-      await codexBackend.client.request('thread/settings/update', { threadId: id, ...update });
+      await codexBackend.updateThreadSettings(id, { ...update });
       Object.assign(owner.thread.settings, update);
       codexBackend.remember(owner.thread);
       return owner.thread.settings;
     }
-    return owner.cdp.evaluate(helpersCall(`nativeSessionAction('codex', ${JSON.stringify(id)}, 'modelSettings', ${JSON.stringify(update)})`, owner.context));
+    return updateCodexNativeSettings({ call: code => owner.cdp.evaluate(helpersCall(code, owner.context)),
+      id, action: 'modelSettings', value: update });
   });
   if (this.selectionKey() !== sel || this.threadId !== id || this.sel !== generation) return;
   if (kind === 'fast') {

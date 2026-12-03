@@ -1,5 +1,5 @@
 import { codexTaskLedger } from './task-ledger.mjs';
-import { protectDesktopTaskAdapter, readDesktopSession } from '../../../integrations/ra-mcp/task-adapters/legacy.mjs';
+import { readDesktopSession } from '../../../integrations/ra-mcp/read-desktop-session.mjs';
 import { codexSignals } from './task-signals.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../../integrations/ra-mcp/task-adapter.mjs';
 
@@ -71,7 +71,7 @@ export function createCodexTaskAdapter(definition) {
   const control = async (action, input, context) =>
     (await protocol()).controlNativeSession(context.device, { ...input, action }, context.auth, context.deps);
 
-  return protectDesktopTaskAdapter({
+  return {
     contractVersion: TASK_ADAPTER_VERSION,
     ledger: codexTaskLedger,
     async probeRuntime(context) {
@@ -144,5 +144,5 @@ export function createCodexTaskAdapter(definition) {
     readQueue: (_binding, args, ctx) => control('read_queue', args, ctx),
     queueAction: (_binding, args, ctx) => control('queue', args, ctx),
     manageSession: (_binding, args, ctx) => control(args.action, args, ctx),
-  });
+  };
 }

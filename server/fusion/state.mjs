@@ -8,7 +8,7 @@ import { workspaces } from '../../lib/files.mjs';
 import { computerId } from '../../lib/auth.mjs';
 import { normPath, pathKey, findBin, localFilePath } from '../../lib/platform.mjs';
 import { FusionStore } from './store.mjs';
-import { CODEX_BACKEND } from '../codex/state.mjs';
+import { CODEX_BACKEND } from '../drivers/codex/app-server/index.mjs';
 import { sharesFusionMainCapacity, taskSessionKey } from '../agents/definitions.mjs';
 
 export const FUSION_ACTIVE = ['running', 'waiting', 'recovering', 'stopping'];

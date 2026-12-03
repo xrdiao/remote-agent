@@ -3,7 +3,7 @@ import { ConversationRef } from '../session/binding.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { mod, pathKey, samePath } from '../../lib/platform.mjs';
-import { codexContext } from '../windows.mjs';
+import { codexContext } from '../drivers/codex/window/index.mjs';
 import { cdpRead, awaitCdpRead } from '../cdp.mjs';
 import { PAGE_SRC, helpersCall } from '../page/build.mjs';
 import { FOCUS_COMPOSER } from './primitives.mjs';

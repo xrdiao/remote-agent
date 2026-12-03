@@ -31,13 +31,13 @@ registerHooks({ load(url, ctx, next) {
   }
   return { ...loaded, source: nextSource };
 } });
-const { CodexState, codexBackend } = await import(root + 'server/codex/state.mjs');
+const { CodexState, codexBackend } = await import(root + 'server/drivers/codex/app-server/state.mjs');
 const { mcpOverviewSnapshot, overviewSnapshot } = await import(root + 'server/overview.mjs');
-const { adapter: codexAdapter, nativeCapabilities: codexCapabilities } = await import(root + 'server/apps/codex.mjs');
+const { adapter: codexAdapter, nativeCapabilities: codexCapabilities } = await import(root + 'server/drivers/codex/ui/index.mjs');
 const { dispatchCompact } = await import(root + 'server/integrations/ra-mcp/compact.mjs');
 const { addDevice } = await import(root + 'lib/auth.mjs');
 const { favoriteSession, sessionLibrarySnapshot, subscribeLibrary } = await import(root + 'lib/session-library.mjs');
-const { cancelExactCodexBackendTurn } = await import(root + 'server/codex/task-native.mjs');
+const { cancelExactCodexBackendTurn } = await import(root + 'server/drivers/codex/task/task-native.mjs');
 const project = await mkdtemp(path.join(homedir(), 'project-'));
 const other = await mkdtemp(path.join(homedir(), 'other-'));
 const native = (id, status = 'notLoaded', cwd = project, turns = []) => ({

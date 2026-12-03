@@ -15,8 +15,8 @@ const CHAT_FRAGMENTS = [
   'chat-cursor-times.js', '../drivers/codex/window/page/chat-codex-status.js', 'chat-native-items.js', 'chat-extract.js',
 ];
 const FRAGMENTS = [
-  'common.js', 'composer-target.js', 'devin-composer.js', 'devin.js', 'menus.js', CHAT_FRAGMENTS, 'composer.js', 'controls.js',
-  'agents.js', 'terminal.js', 'settings.js', 'terminal-dump.js', '../drivers/codex/window/page/codex.js', 'fusion-tools.js', 'session-actions.js', 'compatibility.js', 'exports.js',
+  'common.js', 'composer-target.js', 'devin-composer.js', 'devin.js', '../drivers/codex/window/page/model-settings.js', 'menus.js', CHAT_FRAGMENTS, 'composer.js', 'controls.js',
+  'agents.js', 'terminal.js', 'settings.js', 'terminal-dump.js', '../drivers/codex/window/page/codex.js', 'fusion-tools.js', '../drivers/codex/window/page/session-actions.js', 'session-actions.js', 'compatibility.js', 'exports.js',
 ];
 const readFragment = file => fs.readFileSync(path.join(DIR, file), 'utf8');
 const sources = FRAGMENTS.map(fragment =>

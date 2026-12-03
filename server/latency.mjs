@@ -1,5 +1,6 @@
 import { Cdp } from './cdp.mjs';
-import { listWindows, codexViewIds } from './windows.mjs';
+import { listWindows } from './windows.mjs';
+import { codexViewIds } from './drivers/codex/window/index.mjs';
 import { CODEX_CDP_URL } from './config.mjs';
 
 // Each response completes a phone -> relay -> native renderer -> phone round trip.

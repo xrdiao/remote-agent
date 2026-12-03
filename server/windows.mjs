@@ -1,13 +1,11 @@
 import { agentDefinitions, connectionAgentIds, isHeadlessAgent } from './agents/definitions.mjs';
 import { EDITORS } from './config.mjs';
 import { openCodeDriver } from './drivers/opencode/index.mjs';
-import { codexBinary } from './drivers/codex/app-server/client.mjs';
-import { codexWindows } from './drivers/codex/window/discovery.mjs';
+import { codexBinary } from './drivers/codex/app-server/index.mjs';
+import { codexWindows } from './drivers/codex/window/index.mjs';
 import { editorWorkbenches } from './window-targets.mjs';
 
 export { editorWorkbenches };
-export { codexContext, codexContextFiles, codexFolder, codexSessionStates, codexViewIds, codexWindows }
-  from './drivers/codex/window/discovery.mjs';
 
 export async function listWindows(report = null, app = null) {
   const lists = await Promise.all(EDITORS.filter(ed => !app || ed.app === app).map(async ed => {

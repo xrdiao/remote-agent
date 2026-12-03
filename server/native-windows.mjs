@@ -6,7 +6,7 @@ import { editorRoots } from '../lib/files.mjs';
 import { bindOperation, publishDesktopState, withOperation } from './operations.mjs';
 import { tapCss } from './agent/primitives.mjs';
 import { projectSessionIds, reconcileSessionCatalog, updateProjectWindowTargets } from './project-windows.mjs';
-import { codexSessionStates } from './windows.mjs';
+import { codexSessionStates } from './drivers/codex/window/index.mjs';
 import { rememberSessionStatuses, sessionId } from '../lib/session-library.mjs';
 import { signalDispatchTerminal } from './agent/dispatch-capacity.mjs';
 import { isDesktopTaskApp, signalNativeTaskChange } from './agent/task-events.mjs';

@@ -132,10 +132,10 @@ registerHooks({load(url,ctx,next){
   return {...result,source:String(result.source).replace(patch[1],patch[1].endsWith(';') ? patch[2] : patch[1]+'\n  '+patch[2])};
 }});
 const { dispatchCompact }=await import('../../server/integrations/ra-mcp/compact.mjs');
-const { CodexState }=await import('../../server/codex/state.mjs');
-const { CodexClient }=await import('../../server/codex/client.mjs');
+const { CodexState }=await import('../../server/drivers/codex/app-server/state.mjs');
+const { CodexClient }=await import('../../server/drivers/codex/app-server/client.mjs');
 const { readCodexBackendTaskProgress, prepareCodexBackendInteraction, cancelExactCodexBackendTurn,
-  prepareCodexNativeInteraction,readCodexNativeRequest }=await import('../../server/codex/task-native.mjs');
+  prepareCodexNativeInteraction,readCodexNativeRequest }=await import('../../server/drivers/codex/task/task-native.mjs');
 const { getStoredTask, pendingOutboundEvents }=await import('../../server/integrations/ra-mcp/tasks.mjs');
 const { connectNativeTaskSignals }=await import('../../server/agent/native-task-signals.mjs');
 const { signalNativeTaskChange }=await import('../../server/agent/task-events.mjs');

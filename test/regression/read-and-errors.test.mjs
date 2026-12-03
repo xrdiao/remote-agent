@@ -61,7 +61,7 @@ const { addDevice } = await load('lib/auth.mjs');
 const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
 const { device } = addDevice('isolated exact read fixture', { publicKey: key });
 const { dispatchCompact } = await load('server/integrations/ra-mcp/compact.mjs');
-const { codexBackend } = await load('server/codex/state.mjs');
+const { codexBackend } = await load('server/drivers/codex/app-server/state.mjs');
 const turn = { id: 'native-turn', status: 'completed', startedAt: 1, completedAt: 2,
   items: [{ id: 'backend-item', type: 'agentMessage', text: 'backend exact' }] };
 const { client } = codexBackend;
@@ -109,7 +109,7 @@ test('Codex history honors authorization and rejects a changed project before re
   assert.deepEqual(reads, []);
 });
 test('B5 Codex progress returns evidence from the replacement renderer for the original thread', async () => {
-  const { readNativeProgress } = await load('server/codex/task-transport.mjs');
+  const { readNativeProgress } = await load('server/drivers/codex/task/task-transport.mjs');
   const messageId = 'original-message', replacement = ws + '-replacement', addresses = [];
   let address = ws;
   const deps = {

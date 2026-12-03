@@ -2,18 +2,16 @@ import { createOpenCodeTaskAdapter, fusionOpenCode, openCodeDriver, openCodeUi }
 import { createCursorTaskAdapter } from '../integrations/ra-mcp/task-adapters/cursor.mjs';
 import { createDevinTaskAdapter } from '../integrations/ra-mcp/task-adapters/devin.mjs';
 import { defineTaskAdapter } from '../integrations/ra-mcp/task-adapter.mjs';
-import { createCodexTaskAdapter } from '../integrations/ra-mcp/task-adapters/codex.mjs';
+import { backgroundCodex, codexDriver, codexTask, codexUi as codex, CodexWindowProvider } from '../drivers/codex/index.mjs';
 import { createFusionProviderRegistry, defineFusionProvider } from '../fusion/provider-contract.mjs';
 import { NativeAgentProvider } from '../fusion/providers/window.mjs';
-import { backgroundCodex } from '../fusion/providers/codex-backend.mjs';
 import { claudeUi as claude, createClaudeTaskAdapter, fusionClaude } from '../drivers/claude/index.mjs';
 import { agentDefinitions } from './definitions.mjs';
 import { EDITORS } from '../config.mjs';
-import { listWindows, codexWindows } from '../windows.mjs';
+import { listWindows } from '../windows.mjs';
 import { defineAgentAdapter } from '../apps/adapter.mjs';
 import * as cursor from '../apps/cursor.mjs';
 import * as devin from '../apps/devin.mjs';
-import * as codex from '../apps/codex.mjs';
 import * as fusion from '../apps/fusion.mjs';
 
 const editor = app => EDITORS.find(item => item.app === app);
@@ -24,8 +22,8 @@ const bindings = {
     fusion: { window: windowProvider(agentDefinitions.cursor) } },
   devin: { implementation: devin, task: createDevinTaskAdapter(agentDefinitions.devin), discover: () => listWindows(null, 'devin'),
     fusion: { window: windowProvider(agentDefinitions.devin) } },
-  codex: { implementation: codex, task: createCodexTaskAdapter(agentDefinitions.codex), discover: reportErrors => codexWindows(editor('codex').url, reportErrors),
-    fusion: { window: windowProvider(agentDefinitions.codex), backend: backgroundCodex } },
+  codex: { implementation: codex, task: codexTask, discover: codexDriver.runtime.discover,
+    fusion: { window: new CodexWindowProvider(agentDefinitions.codex), backend: backgroundCodex } },
   opencode: { implementation: openCodeUi, discover: () => openCodeDriver.runtime.discover(),
     task: createOpenCodeTaskAdapter(agentDefinitions.opencode), fusion: { api: fusionOpenCode } },
   fusion: { implementation: fusion },

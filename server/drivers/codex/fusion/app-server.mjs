@@ -1,3 +1,4 @@
+import { answerCodexNative, cancelCodexNative, submitCodexNative } from '../operations.mjs';
 import { readCodexRoutingSettings } from '../task/task-settings.mjs';
 import { codexApprovalSignal } from '../task/task-signals.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -104,14 +105,14 @@ export const backgroundCodex = {
       ended, completed: turn?.status === 'completed', text, error: turn?.error?.message };
   },
   action(_agent, { native: { threadId } }, action, value) {
-    if (action === 'send') return codexBackend.runCommand(threadId, () => codexBackend.send(threadId,
-      [{ type: 'text', text: value.text, text_elements: [] }], 'idle', value.requestId));
-    if (action === 'stop') return codexBackend.stop(threadId, value);
+    if (action === 'send') return codexBackend.runCommand(threadId, () => submitCodexNative({ state: codexBackend, backend: [threadId,
+      [{ type: 'text', text: value.text, text_elements: [] }], 'idle', value.requestId] }));
+    if (action === 'stop') return cancelCodexNative({ backend: codexBackend, id: threadId, turnId: value });
     if (action === 'rename') return codexBackend.manage(threadId, action, value).then(title => ({ confirmed: true, title }));
     if (!['model', 'effort'].includes(action)) throw new Error('不支持的 Codex 后台会话操作');
     const field = action === 'effort' ? 'effort' : 'model';
     return codexBackend.withWriter(threadId, async thread => {
-      await codexBackend.client.request('thread/settings/update', { threadId, [field]: value });
+      await codexBackend.updateThreadSettings(threadId, { [field]: value });
       thread.settings[field] = value;
       codexBackend.remember(thread);
     });
@@ -119,11 +120,11 @@ export const backgroundCodex = {
   submit(_agent, { native: { threadId } }, value, beforeSubmit, changed) {
     return codexBackend.runCommand(threadId, async () => {
       if (value.initializeApproval) await value.initializeApproval();
-      return codexBackend.send(threadId,
+      return submitCodexNative({ state: codexBackend, backend: [threadId,
         [{ type: 'text', text: value.text, text_elements: [] }], 'idle', value.requestId, {
           beforeSubmit, unknown(_error, awaitingReceipt) { if (!awaitingReceipt) changed(_error); },
           acceptLate: () => changed(), rejectLate: changed,
-        });
+        }] });
     });
   },
   observe(context, action) { return codexBackend.withWriter(context.native.threadId, action); },
@@ -200,7 +201,7 @@ export const backgroundCodex = {
   },
   answer(threadId, expectedTurn, action) {
     if (!expectedTurn) throw new Error('尚未核对该任务的原生轮次');
-    return codexBackend.answer(threadId, String(action.id), Number(action.n), action.fields || [], expectedTurn);
+    return answerCodexNative({ backend: codexBackend, args: [threadId, String(action.id), Number(action.n), action.fields || [], expectedTurn] });
   },
   async cleanupState(_agent, { native: { threadId } }) {
     const thread = await codexThread(threadId);

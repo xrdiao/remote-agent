@@ -81,7 +81,7 @@ registerHooks({ load(url, context, next) {
   return { ...result, source: source.replace(original, "return { id: 'fixture' };") };
 } });
 const { handleApi } = await import(apiUrl);
-const { codexBackend } = await load('server/codex/state.mjs');
+const { codexBackend } = await load('server/drivers/codex/app-server/state.mjs');
 const { catalogSession, noteSessionMutation, refreshClaudeOverview, settleClaudeOverview } = await load('server/drivers/claude/overview.mjs');
 const { readLibrary, publishSessionChange } = await load('lib/session-library.mjs');
 

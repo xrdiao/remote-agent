@@ -7,7 +7,7 @@ import { x11ActiveWindow } from '../lib/x11.mjs';
 import { readLibrary, sessionId, syncLibrarySessions } from '../lib/session-library.mjs';
 import { EDITORS, CODEX_CDP_URL } from './config.mjs';
 import { Cdp } from './cdp.mjs';
-import { codexWindows } from './windows.mjs';
+import { codexWindows } from './drivers/codex/window/index.mjs';
 import { editorRoots } from '../lib/files.mjs';
 import { helpersCall } from './page/build.mjs';
 import { fusionWindowInUse, allFusionRuns } from './fusion/state.mjs';

@@ -54,7 +54,9 @@ export function defineDriver(implementation, capabilities = {}) {
     if (!record(implementation[group])) throw new TypeError('Invalid driver group: ' + group);
   }
   const { ledger } = implementation;
-  if (ledger && (Object.values(ledger).some(value => value !== undefined && typeof value !== 'function')
+  if (ledger && (Object.entries(ledger).some(([key, value]) => value !== undefined && typeof value !== (
+      key === 'requiresSubmission' ? 'boolean' : key === 'interruptedNote' || key === 'submitNote' ? 'string' : 'function'
+    ))
       || ledger.requiresCommit && !ledger.commit))
     throw new TypeError('Invalid task ledger evidence hooks');
   for (const group of ['files', 'ui', 'ledger', ...Object.keys(required)]) {

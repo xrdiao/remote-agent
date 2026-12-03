@@ -2,8 +2,8 @@ import { fusionMcp } from '../mcp.mjs';
 
 // One adapter per native application. Models and reasoning settings are data.
 export class NativeAgentProvider {
-  constructor({ app, name, transport = 'native', controller = true, worker = true }) {
-    Object.assign(this, { app, name, kind: 'window', transport, controller, worker });
+  constructor({ app, name, transport = 'native', controller = true, worker = true, mcpNamespace }) {
+    Object.assign(this, { app, name, kind: 'window', transport, controller, worker, mcpNamespace });
   }
   async connected(agent) { return (await agent.carriers(this.app)).length > 0; }
   info(agent, context, catalog, value = null) {
@@ -13,7 +13,7 @@ export class NativeAgentProvider {
     return agent.call(context, `nativeSessionAction(${JSON.stringify(this.app)}, ${JSON.stringify(context.native.threadId)}, ${JSON.stringify(action)}, ${JSON.stringify(value)})`);
   }
   async create(agent, context, spec, controller, creation) {
-    if ((this.transport !== 'mcp' && this.app !== 'codex') || spec.role !== 'main') return this.action(agent, context, 'create', spec);
+    if ((this.transport !== 'mcp' && !this.mcpNamespace) || spec.role !== 'main') return this.action(agent, context, 'create', spec);
     const channel = await this.mcpChannel(agent, context, creation, spec, mcp => agent.commit(controller, next => {
       next.main.creations.find(row => row.id === creation.id).mcp = mcp;
     }));
@@ -31,8 +31,6 @@ export class NativeAgentProvider {
   }
   subscribe(context, changed) { return context.source.subscribe(changed, context.native, 'fusion-control'); }
   interaction(agent, context, action) {
-    if (this.app === 'codex' && action.kind === 'codexRequest')
-      return agent.call(context, `codexRequestAction(${JSON.stringify(String(action.id))}, ${Number(action.n)}, ${JSON.stringify(action.fields || [])})`);
     if (this.app === 'devin' && action.kind === 'codexRequest' || ['cursor', 'devin'].includes(this.app) && action.kind === 'question')
       return this.action(agent, context, 'question', action);
     if (this.app === 'cursor' && action.kind === 'button') return this.action(agent, context, 'permission', action.actionId);
@@ -49,13 +47,13 @@ export class NativeAgentProvider {
     return fusionMcp.bind(binding, {
       tools: spec.tools, instructions: spec.instructions,
       identify: args => this.info(agent, { ...context, native: { ...context.native,
-        threadId: binding.threadId || binding.nativeThreadId } }, 'fusionCall', { ...args, ...(this.app === 'codex' ? { server: 'ra-fusion' } : {}) }),
+        threadId: binding.threadId || binding.nativeThreadId } }, 'fusionCall', { ...args, ...(this.mcpNamespace ? { server: this.mcpNamespace } : {}) }),
       changed: () => context.fusionChanged?.(), recordConfig,
     });
   }
   async bindController(agent, context, controller, spec) {
     const binding = controller.bindings.find(row => row.id === controller.main.bindingId);
-    if (this.transport === 'mcp' || this.app === 'codex' && binding.mcp) {
+    if (this.transport === 'mcp' || this.mcpNamespace && binding.mcp) {
       context.fusionMcp ||= await this.mcpChannel(agent, context, binding, spec, mcp => agent.commit(controller, next => {
         next.bindings.find(row => row.id === binding.id).mcp = mcp;
       }));
@@ -64,7 +62,7 @@ export class NativeAgentProvider {
     return this.action(agent, context, 'bindTools', spec);
   }
   async unbindController(agent, context) {
-    try { return this.app === 'codex' && context.fusionMcp ? true : await this.action(agent, context, 'unbindTools'); }
+    try { return this.mcpNamespace && context.fusionMcp ? true : await this.action(agent, context, 'unbindTools'); }
     finally { await context.fusionMcp?.close(); context.fusionMcp = null; }
   }
   cleanupState(agent, context) { return this.info(agent, context, 'cleanup'); }

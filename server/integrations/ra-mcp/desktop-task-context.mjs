@@ -1,3 +1,4 @@
+import { failDesktopTask as fail } from './desktop-task-errors.mjs';
 import fs from 'node:fs';
 import { cdpRead } from '../../cdp.mjs';
 import { helpersCall, PAGE_SRC } from '../../page/build.mjs';
@@ -7,7 +8,7 @@ import { IS_WIN } from '../../../lib/platform.mjs';
 import { sameWindowsRealProject } from '../../../lib/platform/windows.mjs';
 
 export const str = value => value == null ? '' : String(value);
-export const fail = code => { throw Object.assign(new Error(code), { code, outcomeUnknown: false }); };
+export { failDesktopTask as fail } from './desktop-task-errors.mjs';
 export const contextFor = row => ({ app: row.app, host: '', threadId: row.threadId });
 export const isNativeWindowChange = error => (error?.code || error?.message) === 'native_window_context_changed';
 

@@ -7,7 +7,8 @@ import { DATA_DIR, computerId, listDevices, saveState, saveConfig, normalizeAppU
 import { startWatcher } from '../lib/notify.mjs';
 import { themeFor } from '../lib/theme.mjs';
 import { warmHighlighter } from '../lib/highlight.mjs';
-import { listWindows, codexWindows } from './windows.mjs';
+import { listWindows } from './windows.mjs';
+import { codexWindows } from './drivers/codex/window/index.mjs';
 import { handleApi } from './http/api.mjs';
 import { SECURITY_HEADERS, serveApp, json, corsHeaders, originAllowed } from './http/static.mjs';
 import { attachWss } from './ws.mjs';
@@ -23,7 +24,7 @@ import { fusionRuntime } from './fusion/runner.mjs';
 import { attachFusionPresenter } from './fusion/presenter.mjs';
 import { terminalService } from './terminal-service.mjs';
 import { openCodeDriver } from './drivers/opencode/index.mjs';
-import { codexBackend } from './codex/state.mjs';
+import { codexBackend } from './drivers/codex/app-server/index.mjs';
 import { authorizeClaudeQueueMcp, claudeDriver, startClaudeQueue } from './drivers/claude/index.mjs';
 import { initializeUploads } from '../lib/uploads.mjs';
 import { stopPeerJobs } from './peer/jobs.mjs';

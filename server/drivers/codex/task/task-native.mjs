@@ -1,3 +1,4 @@
+import { answerCodexNative, cancelCodexNative } from '../operations.mjs';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -298,7 +299,7 @@ export async function cancelExactCodexBackendTurn(backend, row, receipt, { promp
     const current = await read();
     if (current.turn.id !== initial.turn.id) fail('native_cancel_turn_changed');
     // The exact same executor as the phone, with the frozen native turn guard.
-    await backend.cancelTurn(row.threadId, initial.turn.id);
+    await cancelCodexNative({ backend, id: row.threadId, turnId: initial.turn.id, continueQueue: true });
     await backend.refresh(row.threadId, { reconcile: true });
     const final = codexBackendTaskState(backend, row, receipt, prompt, undefined, submission);
     const stopped = final?.turn || backend.threads.get(row.threadId)?.turns.find(turn => turn.id === initial.turn.id);
@@ -534,7 +535,9 @@ export function prepareCodexBackendInteraction(backend, row, receipt, pending, {
       : grant ? (decision === 'once' ? 0 : 1) : decisions.indexOf(choice);
     const fields = question && response ? response.map((value, n) => ({ n, value: value[0] })) : [];
     const { threadId } = row, { turnId, requestId } = current.native;
-    await backend.answer(threadId, (question ? 'async:' : 'approval:') + JSON.stringify([threadId, turnId, requestId]), index, fields, turnId, approvalTaskId);
+    await answerCodexNative({ backend, args: [
+      threadId, (question ? 'async:' : 'approval:') + JSON.stringify([threadId, turnId, requestId]), index, fields, turnId, approvalTaskId,
+    ] });
     return current.permission === 'commandExecution' && decision === 'reject' ? 'UNCONFIRMED' : true;
   };
 }
@@ -549,10 +552,10 @@ export async function prepareCodexNativeInteraction(source, row, receipt, pendin
     const current = await readCodexNativeRequest(source.cdp, row, receipt, prompt, submission);
     if (JSON.stringify(current) !== JSON.stringify(fresh)) fail('native_request_changed');
     await beforeAction?.();
-    return call(source.cdp, `nativeSessionAction('codex', ${JSON.stringify(row.threadId)}, ${JSON.stringify(fresh.kind)}, ${JSON.stringify({
-      ...fresh.native, requestKey: fresh.questionKey || fresh.permissionKey, project: row.workspace,
-      nativeInputKey: codexInputKey(submission.input), receipt, decision, answers: response,
-    })})`, contextFor(row));
+    return answerCodexNative({ call: code => call(source.cdp, code, contextFor(row)), id: row.threadId, kind: fresh.kind,
+      value: { ...fresh.native, requestKey: fresh.questionKey || fresh.permissionKey, project: row.workspace,
+        nativeInputKey: codexInputKey(submission.input), receipt, decision, answers: response },
+    });
   };
 }
 
@@ -703,9 +706,9 @@ export async function cancelExactNativeTurn(source, row, receipt, options = {}) 
     if (binding.length > 64000 || options.binding !== undefined && options.binding !== binding) fail('native_cancel_turn_changed');
     return { turn, binding, stop: async () => {
       await options.beforeStop?.();
-      return call(source.cdp, `nativeSessionAction('codex', ${JSON.stringify(row.threadId)}, 'stop', ${JSON.stringify({
-        messageId: receipt, nativeInputKey, project: row.workspace, turnId: turn.turnId, cancelKey: binding,
-      })})`, contextFor(row));
+      return cancelCodexNative({ call: code => call(source.cdp, code, contextFor(row)), id: row.threadId,
+        value: { messageId: receipt, nativeInputKey, project: row.workspace, turnId: turn.turnId, cancelKey: binding },
+      });
     } };
   }
   fail('native_cancel_adapter_unavailable');

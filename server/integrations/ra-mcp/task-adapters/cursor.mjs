@@ -4,7 +4,8 @@ import { fusionProject } from '../../../fusion/state.mjs';
 import { leaseWindow } from '../../../window-use.mjs';
 import { prepareCursorCancel, prepareCursorNativePermission, prepareCursorNativeQuestion, promoteCursorTaskQueue, readCursorSubmission,
   readCursorSteerSubmission, readCursorSteerTarget, readCursorTaskProgress, setCursorTaskSetting } from '../../../cursor/task-native.mjs';
-import { protectDesktopTaskAdapter, readDesktopSession } from './legacy.mjs';
+import { protectDesktopTaskAdapter } from '../../../drivers/shared/desktop-adapter-errors.mjs';
+import { readDesktopSession } from '../read-desktop-session.mjs';
 import { desktopSignals } from './legacy-signals.mjs';
 import { retryNativeWindowRead } from '../desktop-task-context.mjs';
 import { workspaceAllowsSession } from '../workspace.mjs';

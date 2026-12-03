@@ -2,13 +2,13 @@ import { isHeadlessAgent } from '../agents/definitions.mjs';
 import { resolveRoute, flag } from '../routes.mjs';
 import { computerId } from '../../lib/auth.mjs';
 import { manageOverviewSession } from '../overview-actions.mjs';
-import { codexBackend } from '../codex/state.mjs';
+import { codexBackend } from '../drivers/codex/app-server/index.mjs';
 import { ConversationRef } from '../session/binding.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
 import { helpersCall } from '../page/build.mjs';
 import { openCodeDriver } from '../drivers/opencode/index.mjs';
 import { rememberRoutingSettings } from './task-routing.mjs';
-import { readCodexRoutingSettings } from '../codex/task-settings.mjs';
+import { readCodexRoutingSettings } from '../drivers/codex/task/task-settings.mjs';
 
 // Shared by phone Session dispatch and structured clients. Selection, ownership,
 // serialization and window leases remain in Session.handle.

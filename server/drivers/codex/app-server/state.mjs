@@ -1,3 +1,4 @@
+import { updateCodexNativeSettings } from '../operations.mjs';
 import fs from 'node:fs';
 import { IS_WIN, localFilePath, samePath } from '../../../../lib/platform.mjs';
 import path from 'node:path';
@@ -17,6 +18,7 @@ import { chatImageReaders } from '../../../page/chat-image-sources.mjs';
 import { dispatchCapacity, dispatchQueueChanged, registerDispatchActivity } from '../../../agent/dispatch-capacity.mjs';
 
 export const CODEX_BACKEND = 'backend';
+const turnRequests = Object.freeze({ start: 'turn/start', steer: 'turn/steer', queue: 'thread/queue/add' });
 export const codexAccountKey = value => value ? JSON.stringify([value.account?.type || '', value.userId || '',
   value.workspaceRouting?.chatgptAccountId || '']) : '';
 const phoneRestrictions = {
@@ -450,6 +452,18 @@ export class CodexState extends EventEmitter {
         row.notify({ count: this.retryAttempts.get(id), limit, error: error.message });
     });
   }
+  #submitTurnRequest(method, params, options) {
+    return this.client.request(method, params, options);
+  }
+
+  updateThreadSettings(threadId, settings, options) {
+    return updateCodexNativeSettings({ client: this.client, id: threadId, settings, options });
+  }
+
+  #interruptNativeTurn(threadId, turnId) {
+    return this.client.request('turn/interrupt', { threadId, turnId });
+  }
+
   retry(id, turnId, automatic = false) {
     if (this.retrying.has(id)) return this.retrying.get(id);
     let started = false;
@@ -461,7 +475,7 @@ export class CodexState extends EventEmitter {
         if ((this.retryAttempts.get(id) || 0) >= limit) return false;
         this.retryAttempts.set(id, (this.retryAttempts.get(id) || 0) + 1);
       } else this.retryAttempts.set(id, 0);
-      const result = await this.client.request('turn/start', { threadId: id, input: [],
+      const result = await this.#submitTurnRequest(turnRequests.start, { threadId: id, input: [],
         turnTrigger: automatic ? 'capacity_retry_automatic' : 'capacity_retry_manual' });
       if (!thread.turns.some(row => row.id === result.turn.id)) thread.turns.push(result.turn);
       started = true;
@@ -520,7 +534,7 @@ export class CodexState extends EventEmitter {
       await this.client.request('thread/name/set', { threadId: thread.id, name: title });
       thread.name = title;
       if (effort) {
-        await this.client.request('thread/settings/update', { threadId: thread.id, effort });
+        await this.updateThreadSettings(thread.id, { effort });
         thread.settings.effort = effort;
       }
     }, phone ? this.client.generation : undefined, onLateCreated && (thread => {
@@ -714,7 +728,7 @@ export class CodexState extends EventEmitter {
     let reason;
     try {
       // Omit policy, sandbox and permissions fields so Codex retains them.
-      await this.client.request('thread/settings/update', { threadId: id, approvalsReviewer }, { timeout: 3000 });
+      await this.updateThreadSettings(id, { approvalsReviewer }, { timeout: 3000 });
     } catch (error) {
       reason = error.code === -32601 || error.code === -32602 ? 'native_approval_mode_unsupported'
         : Number.isInteger(error.code) ? 'native_approval_mode_rejected' : 'native_approval_readback_unconfirmed';
@@ -1050,7 +1064,7 @@ export class CodexState extends EventEmitter {
       this.abortPhoneCalls(id, new Error('用户停止了手机操作，请先核对手机状态。'), turn.id);
     }
     try {
-      await this.client.request('turn/interrupt', { threadId: id, turnId: turn.id });
+      await this.#interruptNativeTurn(id, turn.id);
     } catch (error) {
       if (error.message.toLowerCase() !== 'no active turn to interrupt') throw error;
       const current = await this.refresh(id, { reconcile: true });
@@ -1132,7 +1146,7 @@ export class CodexState extends EventEmitter {
     // An explicit queue selection supersedes a pending automatic continuation.
     this.queueContinuations.delete(id);
     if (turn) {
-      await this.interruptAndWait(id, turn, () => this.client.request('turn/interrupt', { threadId: id, turnId: turn.id }));
+      await this.interruptAndWait(id, turn, () => this.#interruptNativeTurn(id, turn.id));
       await this.readQueue(id);
       if (!this.queues.get(id)?.some(row => row.id === queueId)) {
         if (queued.clientUserMessageId && thread.turns.some(turn => turn.items.some(item => item.type === 'userMessage' && item.clientId === queued.clientUserMessageId))) return;
@@ -1146,10 +1160,10 @@ export class CodexState extends EventEmitter {
     const expectedTurnId = writerOptions?.expectedTurnId ?? busyTurn(this.threads.get(id))?.id;
     const rejectSteer = () => Object.assign(new Error('Codex 原生轮次已变化，追加未提交'), { outcomeUnknown: false });
     const request = async (method, params, accept) => {
-      if (!delivery) return accept(await this.client.request(method, params));
+      if (!delivery) return accept(await this.#submitTurnRequest(method, params));
       delivery.beforeSubmit(method, params.expectedTurnId);
       const late = new AbortController();
-      const queued = method === 'thread/queue/add';
+      const queued = method === turnRequests.queue;
       let stopObserving, deadline, releaseWriter;
       const settle = finish => {
         if (late.signal.aborted) return;
@@ -1160,7 +1174,7 @@ export class CodexState extends EventEmitter {
       };
       let result;
       try {
-        result = await this.client.request(method, params, {
+        result = await this.#submitTurnRequest(method, params, {
           lateSignal: late.signal,
           onLateResult: value => settle(() => {
             try { delivery.acceptLate(accept(value)); }
@@ -1206,7 +1220,7 @@ export class CodexState extends EventEmitter {
       const title = Array.from(textInput(input).trim().split('\n')[0]).slice(0, 100).join('').trim();
       if (this.records.get(id)?.untitled && title) await this.renameInsideCommand(id, title);
       if (turn && when !== 'now') {
-        return request('thread/queue/add', { threadId: id, input, clientUserMessageId: requestId }, ({ queuedSubmission: row }) => {
+        return request(turnRequests.queue, { threadId: id, input, clientUserMessageId: requestId }, ({ queuedSubmission: row }) => {
           if (row.clientUserMessageId !== requestId || textInput(row.input) !== textInput(input) || row.input.length !== input.length) throw new Error('Codex 队列回执与发送内容不一致');
           this.refreshQueue(id);
           return { queued: true, queueId: row.id, messageId: `${id}:user-message:${row.clientUserMessageId}`, thread: id };
@@ -1219,7 +1233,7 @@ export class CodexState extends EventEmitter {
           throw new Error('Codex 共享并发已满，请等待席位释放后再发送');
         fusion.starting = true;
       }
-      return request(turn ? 'turn/steer' : 'turn/start', {
+      return request(turn ? turnRequests.steer : turnRequests.start, {
         threadId: id, input, clientUserMessageId: requestId, ...(turn ? { expectedTurnId: turn.id } : {}),
       }, result => {
         if (result.turn) {

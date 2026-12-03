@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { codexViewIds, codexWindows } from '../../server/windows.mjs';
+import { codexViewIds, codexWindows } from '../../server/drivers/codex/window/index.mjs';
 
 const base = 'http://codex-cdp.invalid';
 const socket = id => `ws://codex-cdp.invalid/devtools/page/${id}`;

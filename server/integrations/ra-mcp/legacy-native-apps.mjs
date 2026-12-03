@@ -1,3 +1,4 @@
+import { failDesktopTask as fail } from './desktop-task-errors.mjs';
 import { agentDefinitions, taskCatalogAgentIds as NAMES, isDesktopDispatchAgent as desktopDispatchApp } from '../../agents/definitions.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import fs from 'node:fs';
@@ -15,11 +16,9 @@ import { cdpRead } from '../../cdp.mjs';
 import { assertNativeProject, nativeSettingWriter, readNativeContext, inspectNativeWindow, inspectDesktopDispatchWindow,
   readDesktopDispatchSettings, prepareNativeView, createNativeSessionOnView } from './native-task-adapter.mjs';
 import { isNativeWindowChange, retryNativeWindowRead } from './desktop-task-context.mjs';
-import { readNativeConversationProgress, cancelExactNativeTurn, captureCodexNativeSubmission, prepareCodexNativeInteraction,
-  readCodexBackendTaskProgress, readCodexBackendOccupancy, prepareCodexBackendInteraction, cancelExactCodexBackendTurn,
-  readCodexDispatchReceipt, readCodexDispatchAcknowledgement } from '../../codex/task-native.mjs';
+import { codexDesktopTaskEnvironment, codexRouteReadback, isBackendRow } from '../../drivers/codex/task/environment.mjs';
+import { readNativeConversationProgress, cancelExactNativeTurn, prepareCodexNativeInteraction } from '../../drivers/codex/task/task-native.mjs';
 import { prepareCursorNativeQuestion, prepareCursorNativePermission } from '../../cursor/task-native.mjs';
-import { preflightCodexCreate, readCodexRoutingSettings } from '../../codex/task-settings.mjs';
 
 const desktopWindowDispatches = new Map();
 
@@ -40,7 +39,7 @@ const CODEX_CREATION_TRANSPORT = 'codex:app-server';
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{4,160}$/;
 const str = value => value == null ? '' : String(value);
-const fail = (code, message) => { throw Object.assign(new Error(message || code), { code, outcomeUnknown: false }); };
+
 
 function deviceIdOf(device) {
   const id = device && typeof device === 'object' ? device.id : device;
@@ -71,11 +70,6 @@ function selectArgs(args, withMessage = false) {
     if (args.operation_id !== undefined && !UUID.test(str(args.operation_id))) fail('invalid_operation_id');
   }
   return { app, windowId, threadId };
-}
-
-function isBackendRow(row, app, env) {
-  return app === 'codex' && (str(row.windowId) === CODEX_BACKEND || str(row.win).includes('backend')
-    || (typeof env.isBackendThread === 'function' && env.isBackendThread(row)));
 }
 
 async function evaluate(row, app, native, env, deviceId, ownerProbe, exactBackend = false) {
@@ -228,13 +222,12 @@ async function sameProject(workspace, project) {
 
 let realDeps;
 async function createRealDeps() {
-  const [overview, native, registry, sessionModule, authModule, codexState, files] = await Promise.all([
+  const [overview, native, registry, sessionModule, authModule, files] = await Promise.all([
     import('../../overview.mjs'),
     import('../../native-windows.mjs'),
     import('../../agents/registry.mjs'),
     import('../../session.mjs'),
     import('../../../lib/auth.mjs'),
-    import('../../codex/state.mjs'),
     import('../../../lib/files.mjs'),
   ]);
   const sourceFor = (sel, info) => {
@@ -245,7 +238,9 @@ async function createRealDeps() {
     if (!source) fail('native_cdp_unavailable');
     return source;
   };
+  const codex = codexDesktopTaskEnvironment(sourceFor, id => registry.getUiAdapter('codex').adapter.backendOwner(id, false, ''));
   return {
+    ...codex,
     validDevice: async id => {
       const row = authModule.listDevices().find(device => device.id === id);
       return !!row && !authModule.needsTotp(row);
@@ -257,13 +252,6 @@ async function createRealDeps() {
       catalogReady: app => !!native.nativeSessionCatalog(app)?.ready,
     }),
     sourceFor,
-    async codexWindowWriter(row, nativeInfo) {
-      const source = sourceFor(row, nativeInfo);
-      await source.connect();
-      const owner = await source.cdp.evaluate(helpersCall(
-        `nativeSessionInfo('codex', ${JSON.stringify(row.threadId)}, 'owner')`), { timeout: 3000 });
-      return !!owner?.cwd && await sameProject(localFilePath(owner.cwd), row.workspace);
-    },
     capabilities: async app => registry.getUiAdapter(app)?.capabilities || {},
     async routingTarget(app, project, requested, native) {
       if (desktopDispatchApp(app)) {
@@ -283,20 +271,7 @@ async function createRealDeps() {
       }
       if (requested.model && requested.effort) return requested;
       if (app !== 'codex') return requested;
-      const client = codexState.codexBackend.client;
-      await client.connect();
-      const config = await client.request('config/read', { cwd: project.root, includeLayers: false });
-      const selected = requested.model || config?.config?.model;
-      if (selected && (requested.effort || selected === config?.config?.model && config.config.model_reasoning_effort))
-        return { model: selected, effort: requested.effort || config.config.model_reasoning_effort };
-      let cursor = null;
-      do {
-        const page = await client.request('model/list', { cursor, limit: 100, includeHidden: false });
-        const row = page.data.find(item => selected ? (item.model || item.id) === selected : item.isDefault);
-        if (row) return { model: row.model || row.id, effort: requested.effort || row.defaultReasoningEffort };
-        cursor = page.nextCursor;
-      } while (cursor);
-      return { model: selected, effort: requested.effort };
+      return codex.routingTarget(project, requested);
     },
     async readDesktopSetting(row, native, kind) {
       const source = sourceFor(row, native);
@@ -306,43 +281,19 @@ async function createRealDeps() {
     },
     desktopRoutingSettings: (row, native, fresh) => readDesktopDispatchSettings(row, native.targets, sel => sourceFor(sel, native), fresh),
     async routingSettings(row, native, diagnostic) {
-      if (isBackendRow(row, row.app, {})) return readCodexRoutingSettings(codexState.codexBackend, row.threadId, diagnostic);
+      if (isBackendRow(row, row.app, {})) return codex.routingSettings(row, native, diagnostic);
       const source = sourceFor(row, native);
       return source.cdp.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(row.app)}, ${JSON.stringify(row.threadId)}, 'settings')`),
         { timeout: 4000 });
     },
     projectMatches: sameProject,
     readContext: async (sel, info) => {
-      if (sel.app === 'codex' && sel.windowId === CODEX_BACKEND) {
-        const backend = codexState.codexBackend;
-        const thread = await backend.readNativeMetadata(sel.threadId);
-        return thread && { threadId: thread.id, cwd: thread.cwd };
-      }
+      if (isBackendRow(sel, sel.app, {})) return codex.readBackendContext(sel);
       return readNativeContext(sourceFor(sel, info).cdp, sel.app, sel.threadId);
     },
     // The shared overview manager reads the original directory key and resolves ownership itself.
     manageSession: (id, row, action, name) => manageAgentSession(id,
       row.codexOwner ? { ...row, windowId: CODEX_BACKEND } : row, action, name),
-    async preflightCodexCreate(task) {
-      const client = codexState.codexBackend.client;
-      const { readCodexBackendModels, readCodexBackendSpeedOptions } = await import('../../apps/codex/model-settings.mjs');
-      return preflightCodexCreate(task, {
-        readConfig: async cwd => (await client.request('config/read', { cwd, includeLayers: false })).config,
-        readModels: provider => readCodexBackendModels(client, provider),
-        readSpeed: model => readCodexBackendSpeedOptions(client, model),
-      });
-    },
-    codexCreationReady: async () => {
-      try {
-        await codexState.codexBackend.client.connect();
-        return codexState.codexBackend.client.ready;
-      } catch { return false; }
-    },
-    createCodexSession: (project, title, onCreated, beforeCreate, onLateCreated) => codexState.codexBackend.create(project,
-      { title, onCreated, beforeCreate, onLateCreated }),
-    withNewCodexWriter: (row, action) => codexState.codexBackend.withWriter(row.threadId, action),
-    withCodexSendWriter: (row, action) => codexState.codexBackend.withWriter(row.threadId, action, { resumeProject: row.workspace }),
-    initializeCodexApproval: (row, mode) => codexState.codexBackend.initializeNewTaskApproval(row.threadId, row.workspace, mode, { requireRequested: true }),
     prepareView: prepareNativeView,
     createOnView: createNativeSessionOnView,
     windowState: async (target, desktopDispatch) => {
@@ -362,8 +313,7 @@ async function createRealDeps() {
       } finally { editor.close(); }
     },
     exactCancel: async (row, receipt, checkOnly, options) => {
-      const verified = row.app === 'codex' && row.windowId === CODEX_BACKEND
-        ? await cancelExactCodexBackendTurn(codexState.codexBackend, row, receipt, options)
+      const verified = isBackendRow(row, row.app, {}) ? await codex.exactBackendCancel(row, receipt, options)
         : await cancelExactNativeTurn(sourceFor({ app: row.app, windowId: row.windowId }), row, receipt, options);
       if (checkOnly) return { supported: true, binding: verified.binding, turnId: verified.turn.turnId,
         generationId: verified.turn.generationId };
@@ -371,33 +321,11 @@ async function createRealDeps() {
       return { supported: true, state: ack === true ? 'ACKNOWLEDGED' : 'UNKNOWN',
         reason: ack === true ? '' : 'native_cancel_receipt_unconfirmed', basis: 'native_exact_turn_ack' };
     },
-    readSubmission: (row, receipt, prompt) => captureCodexNativeSubmission(
-      sourceFor({ app: row.app, windowId: row.windowId }), row, receipt, prompt),
-    readDispatchReceipt: (row, requestId) => readCodexDispatchReceipt(
-      sourceFor({ app: row.app, windowId: row.windowId }), row, requestId),
-    readDispatchAcknowledgement: (row, requestId) => readCodexDispatchAcknowledgement(
-      sourceFor({ app: row.app, windowId: row.windowId }), row, requestId),
     prepareQuestion: (row, receipt, pending, options) => ({ codex: prepareCodexNativeInteraction, cursor: prepareCursorNativeQuestion }[row.app])(
       sourceFor({ app: row.app, windowId: row.windowId }), row, receipt, pending, options),
     preparePermission: (row, receipt, pending, options) => {
       const prepare = { codex: prepareCodexNativeInteraction, cursor: prepareCursorNativePermission }[row.app];
       return prepare(sourceFor({ app: row.app, windowId: row.windowId }), row, receipt, pending, options);
-    },
-    prepareBackendInteraction: (row, receipt, pending, options) =>
-      prepareCodexBackendInteraction(codexState.codexBackend, row, receipt, pending, options),
-    isBackendThread: row => row.app === 'codex' && str(row.windowId) === CODEX_BACKEND,
-    backendInfo: async (id, _deviceId, row, ownerProbe, exactBackend) => {
-      const backend = codexState.codexBackend;
-      if (!backend.records.has(id)) return { exists: false };
-      let nativeOwner = false;
-      if (!exactBackend) try { nativeOwner = (await (ownerProbe || registry.getUiAdapter('codex').adapter.backendOwner(id, false, '')))?.role === 'owner'; }
-      catch { nativeOwner = true; }
-      // Like the phone path, the matching authorized background thread may
-      // be the first consumer of the app-server after a relay restart.
-      if (!nativeOwner) try { await backend.client.connect(); } catch { /* readiness remains false */ }
-      return { exists: true, allowed: true, ready: !!backend.client.ready,
-        writer: backend.hasWriter(id), writable: backend.canWrite(id),
-        resumable: exactBackend ? !!row.workspace : backend.canResume(id, row.workspace), nativeOwner };
     },
     newRequestId: async () => crypto.randomUUID(),
     withSession: (id, client, action) => sessionModule.withTemporarySession(client, id, action),
@@ -410,17 +338,8 @@ async function createRealDeps() {
       if (!isBackendRow(row, row.app, {})) {
         return readNativeConversationProgress(sourceFor({ app: row.app, windowId: row.windowId }), row, args);
       }
-      if (row.app === 'codex' && args.check_dispatch_occupancy) {
-        const backend = codexState.codexBackend;
-        await backend.client.connect();
-        const generation = backend.client.generation, signal = cdpRead.getStore() || AbortSignal.timeout(8000);
-        const thread = await backend.readNativeThread(row.threadId, signal);
-        const dispatchOccupancy = await readCodexBackendOccupancy(backend, row, thread, generation, signal);
-        return { available:true, dispatchOccupancy };
-      }
-      if (row.app === 'codex' && (args.after_message_id || args.reconcile_codex_send)) {
-        return readCodexBackendTaskProgress(codexState.codexBackend, row, args);
-      }
+      const readback = await codex.backendProgress(row, args);
+      if (readback) return readback;
       const readPreview = async () => {
         let base;
         try { base = await overview.overviewPreview(id, { win: row.win, windowId: row.windowId, threadId: row.threadId }) || {}; }
@@ -656,22 +575,6 @@ const desktopRoutingState = (row, actual) => ({
   busy: actual?.statusKnown ? !!actual.busy : !!row.busy,
   waiting: actual?.statusKnown ? actual.waiting : row.waiting,
 });
-
-function codexRouteReadback(row, target, actual, readFailed) {
-  const native = actual && Object.hasOwn(actual, 'statusKnown');
-  const state = native ? actual : row;
-  const effort = routingEffort('codex', actual?.effort), requested = routingEffort('codex', target.effort);
-  return {
-    transport: row.windowId === CODEX_BACKEND ? 'app_server' : 'desktop',
-    source: native ? 'app_server' : 'directory',
-    settings_read: readFailed ? 'failed' : actual ? 'read' : 'unconfirmed',
-    model_match: actual?.model && target.model ? actual.model === target.model : null,
-    effort_match: effort !== undefined && requested !== undefined ? effort === requested : null,
-    busy: state.statusKnown ? !!state.busy : null,
-    waiting: state.waiting === 'queue' ? 'queue' : state.waiting ? 'approval_or_input' : 'none',
-    ...(row.windowId === CODEX_BACKEND && actual?.routingEvidence ? { native: actual.routingEvidence } : {}),
-  };
-}
 
 function routingDirectoryRejection(row, desktopDispatch, seen, auth, project) {
   if (row.host) return 'remote_session';

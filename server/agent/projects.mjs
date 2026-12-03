@@ -9,7 +9,8 @@ import { IS_WIN, IS_MAC, mod, normPath, localFilePath, pathKey, samePath } from 
 import { Cdp, cdpRead, awaitCdpRead } from '../cdp.mjs';
 import { devinSource, NativeCdp, nativeSessionCatalog, nativeWindowAt, withNativeWindowRead } from '../native-windows.mjs';
 import { openCodexSidebar as openCodexSidebarWindows } from '../platform/windows/codex.mjs';
-import { listWindows, codexWindows } from '../windows.mjs';
+import { listWindows } from '../windows.mjs';
+import { codexWindows } from '../drivers/codex/window/index.mjs';
 import { CODEX_CDP_URL, EDITORS } from '../config.mjs';
 import { PAGE_SRC, helpersCall } from '../page/build.mjs';
 import { fusionProject, fusionWindowInUse } from '../fusion/state.mjs';

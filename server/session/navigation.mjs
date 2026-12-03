@@ -13,7 +13,7 @@ import { allFusionRuns, assertFusionReady } from '../fusion/state.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
 import { orderedProjectWindows } from '../project-windows.mjs';
 import { NativeCdp, nativeWindow, nativeSessionCatalog } from '../native-windows.mjs';
-import { codexBackend } from '../codex/state.mjs';
+import { codexBackend } from '../drivers/codex/app-server/index.mjs';
 import { ConversationRef, SessionBinding } from './binding.mjs';
 
 export const bindingMethods = {

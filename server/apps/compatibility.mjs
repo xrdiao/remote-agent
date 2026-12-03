@@ -1,6 +1,7 @@
 import { Cdp } from '../cdp.mjs';
 import { EDITORS } from '../config.mjs';
-import { listWindows, codexWindows } from '../windows.mjs';
+import { listWindows } from '../windows.mjs';
+import { codexWindows } from '../drivers/codex/window/index.mjs';
 import { helpersCall } from '../page/build.mjs';
 
 // An independent diagnostic connection never attaches, focuses or changes a session.

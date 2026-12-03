@@ -6,7 +6,8 @@ import { devinActionProfileKey, isDevinAcpReceipt, prepareDevinAcpCancel, prepar
   prepareDevinNativeQuestion, readDevinActionProfile, readDevinActionProfiles, readDevinProgress,
   readDevinQueuedSubmission } from '../../../devin/task-native.mjs';
 import { readNativeContext, assertNativeProject } from '../desktop-task-context.mjs';
-import { protectDesktopTaskAdapter, readDesktopSession } from './legacy.mjs';
+import { protectDesktopTaskAdapter } from '../../../drivers/shared/desktop-adapter-errors.mjs';
+import { readDesktopSession } from '../read-desktop-session.mjs';
 import { retryNativeWindowRead } from '../desktop-task-context.mjs';
 import { desktopSignals } from './legacy-signals.mjs';
 import { workspaceAllowsSession } from '../workspace.mjs';

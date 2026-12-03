@@ -7,8 +7,8 @@ import test from 'node:test';
 
 assert(path.basename(homedir()).startsWith('.test-'));
 const load = name => import(pathToFileURL(path.join(process.env.CANDIDATE, name)));
-const { listCodexDirectory, readCodexHistory } = await load('server/codex/directory.mjs');
-const { CodexState, codexBackend } = await load('server/codex/state.mjs');
+const { listCodexDirectory, readCodexHistory } = await load('server/drivers/codex/app-server/directory.mjs');
+const { CodexState, codexBackend } = await load('server/drivers/codex/app-server/state.mjs');
 const { overviewSession, overviewSnapshot, mcpOverviewSnapshot } = await load('server/overview.mjs');
 const { favoriteSession, publishSessionChange, readLibrary, subscribeLibrary } = await load('lib/session-library.mjs');
 const cwd = homedir(), thread = { id: 'test-thread', cwd, name: 'original', status: { type: 'notLoaded' } };

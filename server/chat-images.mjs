@@ -8,7 +8,7 @@ import { helpersCall } from './page/build.mjs';
 import { localFilePath } from '../lib/platform.mjs';
 import { readFile } from '../lib/files.mjs';
 import { previewImageTypes } from '../lib/shared-rules.mjs';
-import { readCodexImage } from './codex/images.mjs';
+import { readCodexImage } from './drivers/codex/app-server/index.mjs';
 import { chatImageReaders, cursorImageAssetDir } from './page/chat-image-sources.mjs';
 
 const directory = path.join(DATA_DIR, 'chat-images');

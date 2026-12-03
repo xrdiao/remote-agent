@@ -9,7 +9,7 @@ import { Cdp, cdpRead, awaitCdpRead } from '../../../cdp.mjs';
 import { windowRoots, editorRoots, workspaceLabel } from '../../../../lib/files.mjs';
 import { agentMarks } from '../../../../lib/marks.mjs';
 import { IS_WIN, normPath, pathKey, localFilePath, samePath } from '../../../../lib/platform.mjs';
-import { codexWindows, codexContext } from '../../../windows.mjs';
+import { codexWindows, codexContext } from '../window/discovery.mjs';
 import { CODEX_CDP_URL } from '../../../config.mjs';
 import { PAGE_SRC, helpersCall } from '../../../page/build.mjs';
 import { FOCUS_COMPOSER } from '../../../agent/primitives.mjs';
@@ -37,6 +37,7 @@ import {
   backendCodexUsage, chatGptAccountIdentified, codexAccountMetadata, desktopCodexSource,
   publishCodexAccount, readCodexUsage, sameChatGptAccount,
 } from './account-usage.mjs';
+import { answerCodexNative, cancelCodexNative, submitCodexNative, updateCodexNativeSettings } from '../operations.mjs';
 import { defaultCodexModelEffort, readCodexModelMenu, pickCodexModelMenu } from './model-settings.mjs';
 import {
   closeBackendSettings, withBackendSettings, withCodexSettings, showCodexSettings,
@@ -74,7 +75,7 @@ async function codexGoalRequest(session, id, action, message) {
       : { status: action === 'pause' ? 'paused' : 'active' };
     if (update.status === 'active' && thread?.settings.collaborationMode?.mode === 'plan') {
       const collaborationMode = { ...thread.settings.collaborationMode, mode: 'default' };
-      await codexBackend.client.request('thread/settings/update', { threadId: id, collaborationMode });
+      await codexBackend.updateThreadSettings(id, { collaborationMode });
       thread.settings.collaborationMode = collaborationMode;
       codexBackend.remember(thread);
     }
@@ -356,7 +357,8 @@ const backendRoutes = {
       if (expected !== undefined) throw new Error('Codex 原生轮次所有者已变化');
       return this.handle(m);
     }
-    return m.codexTurnId === undefined ? codexBackend.stop(id, expected) : codexBackend.cancelTurn(id, m.codexTurnId);
+    return cancelCodexNative({ backend: codexBackend, id,
+      turnId: m.codexTurnId === undefined ? expected : m.codexTurnId, continueQueue: m.codexTurnId !== undefined });
   },
   async refresh() {
     const binding = ConversationRef.capture(this);
@@ -411,7 +413,7 @@ const backendRoutes = {
     await codexBackend.withWriter(id, async thread => {
       binding.assertCurrent(this);
       assertCodexTaskApprovalOwner(id);
-      await codexBackend.client.request('thread/settings/update', { threadId: id, ...update });
+      await codexBackend.updateThreadSettings(id, { ...update });
       const turn = thread.turns.findLast(turn => turn.status === 'inProgress');
       const result = turn && await codexBackend.client.request('turn/settings/update', {
         threadId: id, turnId: turn.id, approvalsReviewer: update.approvalsReviewer,
@@ -450,7 +452,7 @@ const backendRoutes = {
     if (codexBackend.requestRows(this.threadId).some(row => row.id === m.id)) {
       if (m.field == null) {
         codexBackend.assertPhoneToolAccess(this.threadId, this.deviceId);
-        await codexBackend.answer(this.threadId, m.id, m.n, m.fields);
+        await answerCodexNative({ backend: codexBackend, args: [this.threadId, m.id, m.n, m.fields] });
       }
       return;
     }
@@ -458,9 +460,9 @@ const backendRoutes = {
     if (!published || published.threadId !== this.threadId) throw new Error('这条请求已处理或不属于当前会话');
     const { source, threadId } = published;
     const context = { app: 'codex', threadId, host: '', cwd: this.codexDirectory };
-    const call = m.field != null ? `codexRequestField(${JSON.stringify(m.id)}, ${Number(m.field)}, ${JSON.stringify(m.value || '')})`
-      : `codexRequestAction(${JSON.stringify(m.id)}, ${Number(m.n)}, ${JSON.stringify(m.fields || [])}, ${m.advance === true})`;
-    const result = await source.composerCall(call, context);
+    const call = code => source.composerCall(code, context);
+    const result = m.field != null ? await call(`codexRequestField(${JSON.stringify(m.id)}, ${Number(m.field)}, ${JSON.stringify(m.value || '')})`)
+      : await answerCodexNative({ call, args: [m.id, Number(m.n), m.fields || [], m.advance === true] });
     if (!result) throw new Error('原生问题操作未完成');
     await source.readConversation(context, true);
     backendPublish(this);
@@ -597,7 +599,7 @@ const backendRoutes = {
       const settings = thread.settings;
       const collaborationMode = { mode: settings.collaborationMode?.mode === 'plan' ? 'default' : 'plan',
         settings: { model: settings.model || thread.model, reasoning_effort: settings.effort ?? settings.reasoningEffort ?? null } };
-      await codexBackend.client.request('thread/settings/update', { threadId: this.threadId, collaborationMode });
+      await codexBackend.updateThreadSettings(this.threadId, { collaborationMode });
       settings.collaborationMode = collaborationMode;
       codexBackend.remember(thread);
       codexBackend.changed(this.threadId);
@@ -743,9 +745,10 @@ export const adapter = {
     if (!permissionModes.includes(label)) throw new Error('无效的 Codex 权限模式');
     const binding = await this.codexPermissionBinding(), id = binding.threadId;
     if (!id) return false;
-    const confirmed = await binding.cdp.evaluate(helpersCall(
-      `nativeSessionAction('codex', ${JSON.stringify(id)}, 'permissionSettings', ${JSON.stringify({ label, confirmedByUser: confirmedByUser === true })})`,
-    ));
+    const confirmed = await updateCodexNativeSettings({
+      call: code => binding.cdp.evaluate(helpersCall(code)), id, action: 'permissionSettings',
+      value: { label, confirmedByUser: confirmedByUser === true },
+    });
     binding.assertCurrent(this);
     if (confirmed?.confirmation) return { pending: true };
     if (confirmed == null) return false;
@@ -939,7 +942,7 @@ export const adapter = {
       this.emit({ t: 'sent', ...receipt, pending: true, message: error.message, sel });
     };
     const taskRequest = this.mcpCodexBackendSubmit ? receipt?.requestId : '';
-    const result = await codexBackend.send(id, input, when, taskRequest || randomUUID(), {
+    const result = await submitCodexNative({ state: codexBackend, backend: [id, input, when, taskRequest || randomUUID(), {
       beforeSubmit: (method, turnId) => {
         if (!binding.isCurrent(this)) throw new Error('会话已切换，消息未发送');
         markSendSubmitted();
@@ -955,7 +958,7 @@ export const adapter = {
           operation?.finish();
         }
       }),
-    }, { resumeProject, expectedTurnId });
+    }, { resumeProject, expectedTurnId }] });
     if (!result.pending) accept(result);
     return result.queued;
   },
@@ -1180,9 +1183,9 @@ export const adapter = {
         });
       }
       try {
-        const submitted = await cdpRead.run(null, () => cdp.evaluate(helpersCall(
-          `submitCodexMessage(${JSON.stringify(action)}, true, ${JSON.stringify(nativeRequestId)}, ${JSON.stringify(before.thread)}, ${trackClientId}, ${JSON.stringify(expectedTurn)})`,
-        )));
+        const submitted = await cdpRead.run(null, () => submitCodexNative({
+          composer: { cdp, args: [action, true, nativeRequestId, before.thread, trackClientId, expectedTurn] },
+        }));
         if (!submitted) throw new Error('Codex 提交入口当前不可用');
       } catch (error) {
         if (receipt && error.code === 'CDP_TRANSPORT') {
@@ -1198,7 +1201,9 @@ export const adapter = {
       return queued;
     }
     let submitted, transportError;
-    try { submitted = await cdp.evaluate(helpersCall(`submitCodexMessage(${JSON.stringify(action)}, false, '', ${JSON.stringify(before.thread)}, false, ${JSON.stringify(expectedTurn)})`)); }
+    try {
+      submitted = await submitCodexNative({ composer: { cdp, args: [action, false, '', before.thread, false, expectedTurn] } });
+    }
     catch (error) {
       if (error.code !== 'CDP_TRANSPORT') throw error;
       transportError = error.message;
@@ -1948,7 +1953,7 @@ async function answerWindowRequest(m) {
   if (m.field != null) {
     if (!await call(`codexRequestField(${JSON.stringify(String(m.id))}, ${Number(m.field)}, ${JSON.stringify(String(m.value || ''))})`)) throw new Error('请求输入框已不存在');
   } else {
-    result = await call(`codexRequestAction(${JSON.stringify(String(m.id))}, ${Number(m.n)}, ${JSON.stringify(m.fields || [])}, ${m.advance === true})`);
+    result = await answerCodexNative({ call, args: [String(m.id), Number(m.n), m.fields || [], m.advance === true] });
     if (!result) {
       const pos = await binding.cdp.evaluate(helpersCall(`codexRequestTarget(${JSON.stringify(String(m.id))}, ${Number(m.n)})`));
       if (!pos) throw new Error('请求已经处理或不存在');
@@ -1981,7 +1986,14 @@ export const nativeCapabilities = {
       typeDraft: adapter.typeDraft,
       submitPrompt: adapter.submitPrompt,
     },
-    actions: { stop: stopWindowThread, question: answerComposerQuestion, codexRequest: answerWindowRequest,
+    actions: {
+      stop(m) {
+        return stopWindowThread.call(this, m, (cdp, source, id) => cancelCodexNative({ id,
+          call: source ? code => source.composerCall(code, { app: 'codex', threadId: id })
+            : code => cdp.evaluate(helpersCall(code)),
+        }));
+      },
+      question: answerComposerQuestion, codexRequest: answerWindowRequest,
       toolDetails: backendRoutes.toolDetails },
     queue: windowQueue,
   },
