@@ -1,6 +1,6 @@
 import { agentDefinitions } from '../agents/definitions.mjs';
 import { dispatchCapacity, onDispatchQueueChanged, reconcileDispatchCapacity,
-  registerDispatchWaiters, nextDispatchWaiter } from '../agent/dispatch-capacity.mjs';
+  registerDispatchWaiters, nextDispatchWaiter, dispatchRecovery } from '../agent/dispatch-capacity.mjs';
 import { publishFusionTaskEvent } from './task-events.mjs';
 import { FusionAgent } from './agent.mjs';
 import { sharesFusionMainCapacity } from '../agents/definitions.mjs';
@@ -309,6 +309,7 @@ export class FusionRunner {
     let capacityChecked = false;
     const claim = () => {
       if (dispatch) {
+        if (dispatchRecovery(row.app)) return false;
         if (!dispatchCapacity(row.app).available) {
           if (!capacityChecked) {
             capacityChecked = true;

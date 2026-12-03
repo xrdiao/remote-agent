@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { registerCodexTaskApprovalOwnership, registerNativeTaskOwnership } from '../../session/task-ownership.mjs';
 import { fusionProject, fusionSessionReserved } from '../../fusion/state.mjs';
-import { dispatchObservationInterval, reconcileDispatchClaims, otherDispatchHolder, registerDispatchActivity } from '../../agent/dispatch-capacity.mjs';
+import { dispatchObservationInterval, dispatchRecovery, reconcileDispatchClaims, otherDispatchHolder, registerDispatchActivity } from '../../agent/dispatch-capacity.mjs';
 import { createTaskDispatch, dispatchInProgress, dispatchIsolation, idleQueueWait, limitedDispatch } from './task-dispatch.mjs';
 import { nativeTaskLedger, readTaskNativeProgress, validateNativeTask } from './native-apps.mjs';
 import { checkLateReceipt } from './late-receipts.mjs';
@@ -324,15 +324,20 @@ function manageCancelDeadline(row) {
     void exclusive(device + ':' + id, () => {
       const task = load({ id: device }, id);
       if (!pendingCancel(task) || task.cancel_operation_id !== operationId) return;
-      task.state = 'UNKNOWN';
-      task.note = task.error = cancelTimeoutNote;
-      delete task.cancel_requested;
-      delete task.cancel_waiting;
-      save(task);
+      expireCancel(task);
     }).catch(error => console.warn('[ra-mcp] cancel deadline', error.code || error.message));
   }, Math.max(0, deadline - Date.now()));
   timer.unref();
   cancelTimers.set(id, timer);
+}
+
+function expireCancel(row) {
+  row.state = 'UNKNOWN';
+  row.note = row.error = cancelTimeoutNote;
+  row.pending = null;
+  delete row.cancel_requested;
+  delete row.cancel_waiting;
+  save(row);
 }
 
 const unconfirmedCancel = row => !!row.native_message_id && (pendingCancel(row)
@@ -413,10 +418,7 @@ const taskDispatch = createTaskDispatch({
         terminalOnly: true, reconcileSubmission: canReconcileNativeSubmission(current),
       })))), { terminalOnly: true, automatic: true });
   },
-  observeTask: row => reconcileTaskOccupancy({ id: row.device }, row.task_id),
-  recoverTask: row => {
-    if (!storedTaskProjectChanged(row)) recoverDispatch(load({ id: row.device }, row.task_id));
-  },
+  observeTask: (row, options) => reconcileTaskOccupancy({ id: row.device }, row.task_id, options),
 });
 registerDispatchActivity('mcp', (app, options) => {
   const rows = taskDispatch.activity(app, options);
@@ -467,22 +469,28 @@ function heldTasks(app) {
 }
 
 export function watchQueuedTaskDispatch(start) {
-  for (const row of heldTasks()) if (pendingCancel(row)) manageCancelDeadline(row);
   return taskDispatch.watch((device, id) => cdpRead.run(null, () => withOperation(null, () => start(device, id))));
 }
 
-function recoverDispatch(row) {
+function recoverUnattemptedDispatch(row) {
+  if (!dispatchInProgress.has(row.state)) return false;
   if (waitsForIdleQueue(row) && row.dispatch_intent && !row.native_creation
-      && ['preflight', 'submit_preflight'].includes(row.dispatch_boundary?.phase)) return requeueForIdle(row);
-  const beforeCreation = row.state === 'STARTING' && !row.thread_id && row.dispatch_boundary?.phase === 'preflight';
-  if (beforeCreation) {
-    row.state = row.dispatch_intent ? 'QUEUED' : 'CANCELLED';
-    if (row.state === 'CANCELLED') row.cancelled = Date.now();
-    row.note = 'native_create_never_dispatched';
-  } else {
-    row.state = 'UNKNOWN';
-    if (!row.note) row.note = 'native_' + (row.dispatch_boundary?.phase === 'creating' || !row.thread_id ? 'creation' : 'submit') + '_unconfirmed';
+      && ['preflight', 'submit_preflight'].includes(row.dispatch_boundary?.phase)) {
+    requeueForIdle(row);
+    return true;
   }
+  if (row.state !== 'STARTING' || row.thread_id || row.dispatch_boundary?.phase !== 'preflight') return false;
+  row.state = row.dispatch_intent ? 'QUEUED' : 'CANCELLED';
+  if (row.state === 'CANCELLED') row.cancelled = Date.now();
+  row.note = 'native_create_never_dispatched';
+  save(row);
+  return true;
+}
+
+function recoverDispatch(row) {
+  if (recoverUnattemptedDispatch(row)) return;
+  row.state = 'UNKNOWN';
+  if (!row.note) row.note = 'native_' + (row.dispatch_boundary?.phase === 'creating' || !row.thread_id ? 'creation' : 'submit') + '_unconfirmed';
   save(row);
 }
 function taskOwnsSession(binding, { ignore, queueDevice, tasks = heldTasks() } = {}) {
@@ -879,6 +887,7 @@ function saveNativeInterruption(row, proof) {
   save(row);
 }
 export async function refreshTask(device,id,readExisting, { terminalOnly = false, eventRead = false, automatic = eventRead } = {}) {
+  if (!automatic) await dispatchRecovery(load(device, id).app);
   return exclusive(device.id+':'+id, () => refreshTaskRow(load(device,id), readExisting, { terminalOnly, eventRead, automatic }));
 }
 
@@ -897,7 +906,7 @@ function settleUnsubmittedUnknown(row, operationId, basis, proof) {
 
 // Occupancy is separate from completion: a fresh idle read can release a seat
 // while the original dispatch and its unresolved outcome stay in the ledger.
-export async function reconcileTaskOccupancy(device, id, { manual = false, operationId, authorize } = {}) {
+export async function reconcileTaskOccupancy(device, id, { manual = false, operationId, authorize, startup = false } = {}) {
   return exclusive(device.id + ':' + id, async () => {
     const row = load(device, id);
     authorize?.();
@@ -905,6 +914,7 @@ export async function reconcileTaskOccupancy(device, id, { manual = false, opera
       return publicTask(row);
     let status, failure;
     const projectChanged = storedTaskProjectChanged(row);
+    if (startup && !projectChanged && recoverUnattemptedDispatch(row)) return publicTask(row);
     if (!projectChanged && row.thread_id) {
       const read = task => cdpRead.run(AbortSignal.timeout(10000), () => withOperation(null, () =>
         awaitCdpRead(readTaskNativeProgress(device, task, {
@@ -926,10 +936,16 @@ export async function reconcileTaskOccupancy(device, id, { manual = false, opera
     }
     authorize?.();
     if (settled.has(row.state)) return publicTask(row, { nativeObservedAt: status ? Date.now() : undefined });
-    if (pendingCancel(row) && !manual) return publicTask(row);
     const now = Date.now();
     const clear = status?.dispatchOccupancy === 'clear' || status?.nativeIdle;
-    const detached = status?.adapterDetached || status?.nativeGone || projectChanged;
+    const interruptedDispatch = startup && dispatchInProgress.has(row.state);
+    const missingBinding = startup && !row.thread_id && !interruptedDispatch;
+    const detached = status?.adapterDetached || status?.nativeGone || projectChanged || missingBinding;
+    if (pendingCancel(row) && !manual && !(startup && detached)) {
+      if (startup && row.cancel_deadline_at <= now) expireCancel(row);
+      else manageCancelDeadline(row);
+      return publicTask(row);
+    }
     const receipt = row.native_message_id || row.dispatch_boundary?.message_id;
     const active = status?.available && !status.nativeLivenessUnavailable && (
       row.native_queued && row.native_queue_id && status.queueId === row.native_queue_id
@@ -937,27 +953,30 @@ export async function reconcileTaskOccupancy(device, id, { manual = false, opera
         && (row.native_turn_id == null || row.native_turn_id === status.nativeTurnId)
         && (!row.native_generation_id || row.native_generation_id === status.nativeGenerationId)
         && (status.busy || status.waiting));
-    if (active && !detached && !clear && row.state !== 'UNKNOWN') {
+    if (active && !detached && !clear && !interruptedDispatch && row.state !== 'UNKNOWN') {
       row.dispatch_native_observed_at = now;
       if (row.state === 'ACKNOWLEDGED' && !row.native_queued && status.exactActive) row.state = 'RUNNING';
       delete row.dispatch_unverified_at;
       save(row, false, { preserveUpdated: true });
       return publicTask(row, { nativeObservedAt: now });
     }
-    const basis = projectChanged ? 'task_project_changed' : status?.note || failure;
+    const basis = projectChanged ? 'task_project_changed' : missingBinding ? 'native_session_binding_missing'
+      : status?.note || failure || (interruptedDispatch ? row.dispatch_boundary?.phase : undefined);
     const staleAt = row.dispatch_native_observed_at || row.dispatch_unverified_at || now;
-    if (row.state !== 'UNKNOWN' && (clear || detached || manual || now - staleAt >= 2 * dispatchObservationInterval())) {
+    if (row.state !== 'UNKNOWN' && (clear || detached || manual || interruptedDispatch || now - staleAt >= 2 * dispatchObservationInterval())) {
       const previous = row.state;
       row.state = 'UNKNOWN';
       row.note = detached ? (basis || 'native_query_detached')
-        : clear ? 'native_idle_without_terminal_result' : 'native_occupancy_unverified';
+        : clear ? 'native_idle_without_terminal_result'
+          : interruptedDispatch ? 'native_dispatch_unconfirmed_after_restart' : 'native_occupancy_unverified';
       row.error = row.note;
       row.pending = null;
       delete row.cancel_requested;
       delete row.cancel_waiting;
       row.occupancy_release = { previous_state: previous, reason: row.note, observed_at: now,
-        ...(basis ? { native_reason: basis } : {}), ...(operationId ? { operation_id: operationId } : {}) };
-      if (clear || detached && !projectChanged) row.dispatch_native_observed_at = now;
+        ...(basis ? { native_reason: basis } : {}), ...(startup ? { source: 'relay_startup' } : {}),
+        ...(operationId ? { operation_id: operationId } : {}) };
+      if (clear || status?.adapterDetached || status?.nativeGone) row.dispatch_native_observed_at = now;
       save(row);
     } else if (row.state !== 'UNKNOWN' && !row.dispatch_unverified_at && !row.dispatch_native_observed_at) {
       row.dispatch_unverified_at = now;
@@ -971,7 +990,10 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
     if (automatic && row.state === 'UNKNOWN') return publicTask(row);
     if (terminalOnly && !canCheckDispatchTerminal(row)) return;
     if (storedTaskProjectChanged(row)) return publicTask({ ...row, note: 'task_project_changed' });
-    if (!occupancy && dispatchInProgress.has(row.state) && !canReconcileAdapterSubmission(row)) recoverDispatch(row);
+    if (!occupancy && dispatchInProgress.has(row.state) && !canReconcileAdapterSubmission(row)) {
+      if (dispatchRecovery(row.app)) return publicTask(row);
+      recoverDispatch(row);
+    }
     if (automatic && row.state === 'UNKNOWN') return publicTask(row);
     const desktop = isDesktopTaskApp(row.app);
     const ledger = nativeTaskLedger(row.app);
@@ -1065,7 +1087,8 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
     const cancelling = unconfirmedCancel(row);
     const approving = unconfirmedApproval(row);
     const fencedSubmission = (!terminalOnly || occupancy) && !eventRead && canReconcileFencedSubmission(row);
-    const submitting = fencedSubmission || row.state === 'UNKNOWN' && desktopSubmitUnconfirmed(row);
+    const submitting = fencedSubmission || (row.state === 'UNKNOWN' || occupancy && row.state === 'SUBMITTING')
+      && desktopSubmitUnconfirmed(row);
     const manualSubmission = !automatic && !terminalOnly && !eventRead && !cancelOperationId
       && canReconcileSubmissionManually(row) && !storedTaskProjectChanged(row);
     if (row.state === 'UNKNOWN' && !cancelOperationId && !cancelling && !approving && !submitting
@@ -1179,7 +1202,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       const unboundWaiting = status?.waiting && (candidate || row.pending || status.approvalEvidence) && !newPending && !approval;
       if (row.native_queued && !promotedMessage || exact && !turnMatches && !promotedMessage
           || unboundWaiting || answered && status?.waiting) return publicTask(row);
-      if (row.state === 'UNKNOWN' || fencedSubmission) {
+      if (row.state === 'UNKNOWN' || submitting) {
         if (!terminal && !recoveredApproval && !activeSubmission && !(approving && exact && status.adapterRejection)) {
           if (cancelling && status?.dispatchOccupancy) {
             const isolation = dispatchIsolation(row, status.dispatchOccupancy,

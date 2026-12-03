@@ -29,7 +29,8 @@ import { authorizeClaudeQueueMcp, claudeDriver, startClaudeQueue } from './drive
 import { initializeUploads } from '../lib/uploads.mjs';
 import { stopPeerJobs } from './peer/jobs.mjs';
 import { connectNativeTaskSignals } from './agent/native-task-signals.mjs';
-import { watchDispatchOccupancy } from './agent/dispatch-capacity.mjs';
+import { startDispatchRecovery, watchDispatchOccupancy } from './agent/dispatch-capacity.mjs';
+import { TASK_APPS } from './integrations/ra-mcp/task-store.mjs';
 import { initializeDurableTaskDispatch } from './integrations/ra-mcp/tools.mjs';
 import { listenForWorkWakeups } from './integrations/ra-mcp/work-wakeup.mjs';
 import { SessionRecovery } from './ws/recovery.mjs';
@@ -74,7 +75,7 @@ function initializeRaCore() {
   }
 }
 
-const stopClaudeQueue = startClaudeQueue();
+let stopClaudeQueue;
 const stopDispatchOccupancy = watchDispatchOccupancy();
 
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => {
@@ -88,7 +89,7 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(s
   try { stopPeerJobs(); } catch (error) { console.error('[peer]', error.message); }
   terminalService.dispose();
   openCodeDriver.runtime.close();
-  stopClaudeQueue();
+  stopClaudeQueue?.();
   claudeDriver.runtime.close();
   codexBackend.close();
   process.exit(code);
@@ -163,6 +164,8 @@ server.listen(PORT, HOST, async () => {
   const dispatchReady = remoteMcpUrl ? getRemoteMcp().catch(() => console.error('[ra-mcp] startup unavailable')) : undefined;
   fusionRuntime.initialize({ adapterRegistry: AGENT_REGISTRY, dispatchReady });
   connectNativeTaskSignals(codexBackend);
+  void startDispatchRecovery(TASK_APPS).catch(() => console.error('[dispatch] startup recovery failed'));
+  stopClaudeQueue = startClaudeQueue();
   if (fs.existsSync(path.join(DATA_DIR, 'hub-adapter', 'binding.json'))) {
     getPairedHub().catch(() => console.error('[hub-adapter] startup rejected'));
   } else if (hubUrl.startsWith('ws://')) {

@@ -1,5 +1,5 @@
-import { dispatchCapacity, dispatchQueueChanged, nextDispatchWaiter, onDispatchQueueChanged,
-  reconcileDispatchCapacity, reconcileDispatchClaims, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
+import { dispatchCapacity, dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter, onDispatchQueueChanged,
+  reconcileDispatchCapacity, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
 import { agentDefinitions, taskSessionKey, waitsForIdleQueue } from '../../agents/definitions.mjs';
 
 export const limitedDispatch = row => row.automatic_route || row.reason === 'explicit_new' || row.session_policy === 'new';
@@ -19,7 +19,7 @@ export function dispatchIsolation(row, nativeOccupancy, basis, canRelease = () =
 
 const reportFailure = () => console.error('[ra-mcp] durable task dispatch failed');
 
-export function createTaskDispatch({ apps, activeRows, settled, locked, canReconcile, reconcileTask, recoverTask, observeTask }) {
+export function createTaskDispatch({ apps, activeRows, settled, locked, canReconcile, reconcileTask, observeTask }) {
   const occupies = row => !!row && row.state !== 'QUEUED' && row.state !== 'UNKNOWN' && !settled.has(row.state);
   // UNKNOWN is an audit state, not a live worker claim. Keep it queryable, but
   // never let it reserve capacity or trigger automatic reconciliation/recovery.
@@ -93,10 +93,10 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       && shouldReconcile(row, threadId)).map(reconcileTask));
   }
 
-  function observe({ app, threadId, windowId, project } = {}) {
+  function observe({ app, threadId, windowId, project, startup } = {}) {
     return Promise.allSettled(activeRows(app).filter(row => !locked(row) && occupies(row)
       && (!threadId || row.thread_id === threadId) && (!windowId || row.window_id === windowId)
-      && (!project || row.project === project)).map(observeTask));
+      && (!project || row.project === project)).map(row => observeTask(row, { startup })));
   }
 
   function scheduleReconciliation({ app, thread_id: threadId }) {
@@ -104,7 +104,7 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
   }
 
   function watch(start) {
-    let scheduled, closed = false, recovering = true;
+    let scheduled, closed = false;
     const starting = new Set(), pending = new Set();
     const unregister = registerDispatchWaiters('mcp', firstWaiter);
     const wake = app => {
@@ -117,23 +117,13 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       const appsToDrain = [...pending];
       pending.clear();
       for (const app of appsToDrain) try {
-        if (recovering) {
-          const rows = activeRows(app);
-          for (const row of rows) {
-            if (!locked(row) && dispatchInProgress.has(row.state)) recoverTask(row);
-          }
-          if (rows.some(row => queuedForDispatch(row) || shouldReconcile(row))) {
-            // Native turns may settle while the relay is offline.
-            reconcileDispatchClaims({ app }).then(() => wake(app), reportFailure);
-          }
-        }
+        if (dispatchRecovery(app)) continue;
         const next = nextDispatchWaiter(app);
         if (next?.source !== 'mcp' || starting.has(next.id) || !dispatchCapacity(app).available) continue;
         starting.add(next.id);
         Promise.resolve().then(() => start({ id: next.owner }, next.id))
           .catch(reportFailure).finally(() => starting.delete(next.id));
       } catch { reportFailure(); }
-      recovering = false;
     }
     const unsubscribe = onDispatchQueueChanged(wake);
     const retry = setInterval(() => {

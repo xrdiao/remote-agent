@@ -4,6 +4,7 @@ import { taskSessionKey } from '../agents/definitions.mjs';
 const activity = new Map();
 const waiters = new Map();
 const reconciliations = new Map();
+const startupRecoveries = new Map();
 const listeners = new Set();
 const startedAt = Date.now();
 
@@ -44,7 +45,7 @@ export function nextDispatchWaiter(app) {
 function holderState(row, now = Date.now()) {
   const interval = dispatchObservationInterval();
   const observed = row.nativeObservedAt || 0;
-  const stale = !observed || observed < (row.boundAt || 0) || now - observed >= interval;
+  const stale = observed < Math.max(startedAt, row.boundAt || 0) || now - observed >= interval;
   const lease = Math.max(startedAt, observed, row.boundAt || row.updatedAt || 0);
   const expired = now - lease >= 3 * interval;
   const unknown = String(row.status || row.state || '').toUpperCase() === 'UNKNOWN';
@@ -106,7 +107,7 @@ export function otherDispatchHolder(binding) {
 }
 
 export function reconcileDispatchClaims(hint) {
-  const key = hint ? JSON.stringify([hint.app, hint.threadId, hint.windowId, hint.project, hint.occupancy]) : '';
+  const key = hint ? JSON.stringify([hint.app, hint.threadId, hint.windowId, hint.project, hint.occupancy, hint.startup]) : '';
   let pending = reconciliations.get(key);
   if (!pending) {
     pending = Promise.allSettled([...activity.values()].filter(source => source.reconcile)
@@ -115,6 +116,19 @@ export function reconcileDispatchClaims(hint) {
     reconciliations.set(key, pending);
   }
   return pending;
+}
+
+export const dispatchRecovery = app => startupRecoveries.get(app);
+
+export function startDispatchRecovery(apps) {
+  return Promise.all([...apps].map(app => {
+    const recovery = reconcileDispatchClaims({ app, occupancy: true, startup: true }).finally(() => {
+      startupRecoveries.delete(app);
+      dispatchQueueChanged(app);
+    });
+    startupRecoveries.set(app, recovery);
+    return recovery;
+  }));
 }
 
 export function watchDispatchOccupancy() {

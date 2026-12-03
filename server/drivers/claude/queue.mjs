@@ -7,7 +7,7 @@ import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs'
 import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
 import { assertNativeSessionUnclaimedByTask } from '../../session/task-ownership.mjs';
 import { fusionSessionReserved } from '../../fusion/state.mjs';
-import { dispatchCapacity, dispatchQueueChanged, nextDispatchWaiter, onDispatchQueueChanged,
+import { dispatchCapacity, dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter, onDispatchQueueChanged,
   registerDispatchActivity, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
 import { claudeCode, claudeDirectory, sameClaudeConversation } from './state.mjs';
 import { claudeSettings } from './settings.mjs';
@@ -176,6 +176,7 @@ export function startClaudeQueue() {
   }) : []);
   const drain = () => {
     scheduled = undefined;
+    if (dispatchRecovery(app)) return;
     try {
       const next = nextDispatchWaiter(app);
       if (next?.source !== source || !dispatchCapacity(app).available) return;
