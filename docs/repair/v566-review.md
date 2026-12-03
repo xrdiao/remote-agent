@@ -360,3 +360,70 @@ C5 合流修正完成。原先失败的 3 个 Claude MCP 用例现已通过。�
 - 前序验证发现 OpenCode 新夹具用子串统计 POST /session，误计入 prompt_async；改成精确路由计数后通过，不改变产品逻辑。
 - 最终隔离 HOME 全量验证：`npm run test:regression` 198 pass、0 fail、0 TODO（exit 0）；`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell` 五项全部通过（exit 0）；`git diff --check` 通过。
 - 实机：未验证。本次仅限离线修复；不操作正式 3939、不修改正式源码工作树、不 push。此前 C4 Goal 暂停/恢复及 B7 OpenCode 无可关联压缩完成回执的限制不在本修正范围。
+
+## 阶段一 lihe 隔离实机验收（2026-12-02 PST）
+
+**BLOCKED。** 正式源码声明 v565，产品指纹前缀为 `8d0e9203`。验收前置要求正式 3939 的 PID 为 `1386`，宿主机实际监听 PID 为 `202119`。只读收尾复查仍为 `202119`，工作目录为 `/home/lihe/adxr_ws/src/remote-agent`，且 `/proc/1386` 不存在。按要求在前置检查处停止。
+
+| 工作树 | Git HEAD | diffSha256 | qaSha256 |
+| --- | --- | --- | --- |
+| 正式 v565 | `8a6cd8fa7345e04e19392523065cbb5174f1b0ef`（指纹含正式工作树未提交的源码） | `8d0e92031f78eb7ec1e40565f3ccfeb74d850cd3aad1d7ff17d935385694ddc6` | `04e74f7ae6c4c3abac57882389303dbad6abab7afa8b60803b32e69685b1ab35` |
+| repair/v566 候选 | `2380215ec18f6856e9832e8a0cccc4affe0c0058` | `4b40e34fb8cd6d781ae7d04f312d9008e4319c163e73ea56c6bc7bd7b1513ed1` | `cc497284f01a4095ae9536026802260d35b18f2ab3a01ae0ed9f339c791b7631` |
+
+候选源码 HEAD 同时也是结束时的 Git HEAD。本条记录保留在工作树，尚无独立文档提交。收尾使用 `scripts/source-fingerprint.mjs` 复核两棵工作树的产品和 QA 指纹。正式 3939 全程只读核对，正式目录及共享 Git 元数据没有写入，未 push。
+
+已有交付补丁的只读 SHA-256 如下。两份都是此前的文件，本轮没有重建、试贴或验证回滚。交付目录中的 `README.md` 在检查时不存在。
+
+| 旧补丁 | SHA-256 |
+| --- | --- |
+| `v565-to-v566.patch` | `ad9f7124c4b51e717dae6af7618be7edadee261c39286d70032df164dc90dc82` |
+| `v566-to-v565-rollback.patch` | `95c4841e5337fa7147096a8144659985023fa0f02580b124bf4d620d36835b9e` |
+
+| 实机项 | 结果 |
+| --- | --- |
+| C1 VS Code Codex 侧栏发现、读取、发送 | 未验证 |
+| C2 原会话和回合断线恢复及对账 | 未验证 |
+| C3 Cursor 忙时 Steer、queue 及空闲补发 | 未验证 |
+| Codex 新任务默认审批模式 | 未验证 |
+| Cursor 新任务显式审批模式回退 | 未验证 |
+| Devin 新任务显式审批模式回退 | 未验证 |
+| OpenCode 新任务显式审批模式回退 | 未验证 |
+
+3949 未启动，两次监听核对均无 3949。本次没有产生 QA 配对、客户端连接、会话、任务或发送记录。阶段二和阶段三未执行。
+
+只读命令、输出和收尾复核保存在 [baseline-readback.txt](/home/lihe/atest/ra-repair/_shots/v566-stage1/baseline-readback.txt)。
+
+## 阶段一 lihe 实机验收接续（2026-12-02 PST）
+
+**BLOCKED。** 原任务 `4d162f80-3fc5-4127-b10c-8cbc093b4ddd` 的 PID 前置阻塞已解除。用户授权的 v565 重启解释了旧 PID `1386` 退出。本轮前后只读核对均为 `127.0.0.1:3939`、PID `202119`、`remote-agent.service`，工作目录 `/home/lihe/adxr_ws/src/remote-agent`。HTTP 返回的 `/js/core.js` 声明 v565。该文件与 `/sw.js` 的 HTTP 响应哈希均与正式源码及收尾读回一致。正式服务、工作树、共享 Git 元数据、认证、配对、writer 和原有连接全程未操作。
+
+Worker 1（`275899ec-1e35-44d9-96df-9c78da238885`）独立副本正向应用与回滚均 PASS。主控复算交付 README 和两份补丁的 SHA-256，与 Worker 1 回执一致。README 内的补丁哈希、冻结 HEAD 和完整指纹也一致。Worker 3（`7adadf72-6c58-4ce5-8d5d-f5d4f2dc3771`）只读准备完成，实机前置 BLOCKED。当前未取得可核验的独立 Cursor、Devin、OpenCode 原生实例、专用认证及候选配对。Devin 还缺少登录回跳可定向隔离窗口的证据。两路原任务台账均为 `COMPLETED`，实机业务结果按各自回执。
+
+| 工作树 | Git HEAD | diffSha256 | qaSha256 |
+| --- | --- | --- | --- |
+| 正式 v565 | `8a6cd8fa7345e04e19392523065cbb5174f1b0ef`（正式工作树源码含未提交改动） | `8d0e92031f78eb7ec1e40565f3ccfeb74d850cd3aad1d7ff17d935385694ddc6` | `04e74f7ae6c4c3abac57882389303dbad6abab7afa8b60803b32e69685b1ab35` |
+| 冻结候选 v566 | `2380215ec18f6856e9832e8a0cccc4affe0c0058` | `4b40e34fb8cd6d781ae7d04f312d9008e4319c163e73ea56c6bc7bd7b1513ed1` | `cc497284f01a4095ae9536026802260d35b18f2ab3a01ae0ed9f339c791b7631` |
+
+| 交付文件 | SHA-256 |
+| --- | --- |
+| `v565-to-v566.patch` | `d607c84ed4d8ba6f663a23f78f483943bd58fe7ccf12051d3f0cd57ff67ddcb6` |
+| `v566-to-v565-rollback.patch` | `e134eb81827f42ef16ce09e97699283a4a4b0587c7b4641647c58dc81f765ab9` |
+| `README.md` | `9c41f04d07e721add4c321a2abd2d7dae5d84046f4e182c5e29ba205d6b85af7` |
+
+补丁基于冻结提交的 Git 树。冻结源码 HEAD 与结束时 Git HEAD 相同。本条和上次审查记录均保留为未提交文档，写入后重新核对完整产品和 QA 指纹。无产品源码修复或新提交，未 push。
+
+| 实机项 | 结果 | 原因 |
+| --- | --- | --- |
+| C1 VS Code Codex 侧栏发现、读取、发送 | 未验证 | 实机前置阻塞后停止，未连接 |
+| C2 断线恢复原会话和回合、按原 ID 对账 | 未验证 | 实机前置阻塞后停止，未产生隔离连接或原生回合 |
+| C3 Cursor 忙时 Steer、queue 和空闲补发 | BLOCKED | 未取得可核验的独立 Cursor 和候选配对 |
+| Codex 新会话默认审批模式 | 未验证 | 实机前置阻塞后停止，未创建新会话 |
+| Cursor 显式审批模式回退 | BLOCKED | 未取得可核验的独立 Cursor 和专用认证 |
+| Devin 显式审批模式回退 | BLOCKED | 未取得可核验的独立 Devin、专用认证及独立登录回跳 |
+| OpenCode 显式审批模式回退 | BLOCKED | 未取得可核验的独立 OpenCode 服务或专用 provider 认证 |
+
+主控未启动 3949，前后均无监听。没有本轮 QA 会话、操作 ID、发送、原生回执、配对或连接需清理或对账。阶段二和三未执行。
+
+- [主控证据及结果](/home/lihe/atest/ra-repair/_shots/v566-stage1/parallel-20261203/qa-main/RESULT.md)
+- [Worker 1 补丁回执](/home/lihe/atest/ra-repair/_shots/v566-stage1/parallel-20261203/patch-lane/RESULT.md)
+- [Worker 3 原生客户端安全预检](/home/lihe/atest/ra-repair/_shots/v566-stage1/parallel-20261203/other-clients/RESULT.md)
