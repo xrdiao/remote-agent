@@ -1,0 +1,335 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const directory = path.join(process.env.CURSOR_QA_CANDIDATE, 'server/page');
+const source = ['composer.js', 'menus.js', 'chat-cursor-times.js', 'session-actions.js'].map(file => fs.readFileSync(path.join(directory, file), 'utf8')).join('\n');
+const plain = value => JSON.parse(JSON.stringify(value));
+const thread = 'qa-thread', project = '/qa/project';
+const efforts = { id: 'reasoning_effort', parameterType: { enumParameter: { values: [
+  { value: 'medium', displayName: 'Medium' }, { value: 'high', displayName: 'High' },
+  { value: 'locked', displayName: 'Restricted', disabled: true },
+] } } };
+
+function setup() {
+  const target = { composerId: thread, workspaceIdentifier: { uri: { scheme: 'file', path: project } },
+    modelConfig: { selectedModels: [{ modelId: 'default', parameters: [] }] },
+    status: 'generating', chatGenerationUUID: 'original-generation', latestChatGenerationUUID: 'original-generation',
+    fullConversationHeadersOnly: [{ bubbleId: 'parent-message', type: 1 }],
+    conversationMap: { 'parent-message': { bubbleId: 'parent-message', type: 1, text: 'original starting prompt',
+      requestId: 'original-generation' } } };
+  const handle = { data: target }, selections = () => target.modelConfig.selectedModels;
+  const modelButton = {}, picker = { selections: selections(), onSelectionChange: () => assert.fail('wrong composer setter'),
+    defaultVisibleModelIds: ['default', 'native-grok-id', 'conflict', 'disabled'], models: [
+      { name: 'default', clientDisplayName: 'Auto' },
+      { name: 'grok-4.7', id: 'native-grok-id', clientDisplayName: 'Grok 4.7', inputboxShortModelName: 'Grok',
+        parameterDefinitions: [efforts] },
+      { name: 'conflict', clientDisplayName: 'Grok 4.7' },
+      { name: 'disabled', clientDisplayName: 'Restricted', disabled: true },
+      { name: 'hidden', clientDisplayName: 'Other device model' },
+    ] };
+  const sent = [], writes = [], queued = [], promotions = [], clicks = [], bubbles = new Map();
+  const state = { active: thread, ignoreSelectionWrite: false, canSteer: true, nativeStalls: false };
+  const timers = new Set();
+  const settle = item => {
+    const { messageId } = item.delivery;
+    queued.splice(queued.indexOf(item), 1);
+    const requestId = 'requestId' in state ? state.requestId : '';
+    Object.assign(bubbles.get(messageId), { requestId, isOptimistic: false });
+    target.fullConversationHeadersOnly.push({ bubbleId: messageId, type: 1 });
+    if (state.duplicateMessage) target.fullConversationHeadersOnly.push({ bubbleId: messageId, type: 1 });
+    if (state.changeGeneration) target.chatGenerationUUID = target.latestChatGenerationUUID = 'successor-generation';
+  };
+  const queue = {
+    getQueueItems: () => queued,
+    saveEditedItemBackToQueue: () => assert.fail('should not edit any queued item'),
+    toComposerQueueItem: item => ({ query: item.query }),
+    isSteeringAvailable: () => state.canSteer && queued.length > 0,
+    async promoteQueueItemToSteer(id) {
+      promotions.push(id);
+      const item = queued.find(item => item.id === id);
+      assert(item);
+      const messageId = 'message-from-' + id;
+      item.delivery = { kind: state.kind || 'promoting_to_steer', expectedRunId: state.deliveryRun || target.chatGenerationUUID,
+        injectionId: state.injectionId || id, messageId };
+      const bubble = { bubbleId: messageId, requestId: '', type: 1, text: item.query, isSteer: true, isOptimistic: true };
+      bubbles.set(messageId, bubble);
+      target.conversationMap[messageId] = bubble;
+      if (state.capabilitySettles) await Promise.resolve().then(() => settle(item));
+      return true;
+    },
+  };
+  const queueSelector = '[data-queue-row]';
+  const queueRows = () => queued.map(item => {
+    const row = { dataset: { queueItemId: item.id }, scrollIntoView() {},
+      querySelectorAll: () => state.noSteerControl ? [interrupt] : state.duplicateControl ? [steer, duplicate, interrupt] : [steer, interrupt] };
+    const control = (label, execute, action) => ({
+      isConnected: true, textContent: label,
+      getAttribute: attr => attr === 'data-queue-action' ? action : null,
+      closest: selector => selector === queueSelector ? row : state.disabledControl ? row : null,
+      click: execute,
+    });
+    const steer = control('Steer ⏎', () => {
+      clicks.push(item.id);
+      queue.promoteQueueItemToSteer(item.id).then(() => {
+        if (!state.nativeStalls) settle(item);
+      });
+    });
+    const duplicate = control('Steer', () => assert.fail('duplicated control is ambiguous'));
+    const interrupt = control('Interrupt ⏎', () => assert.fail('should not click Interrupt'), 'steer');
+    return row;
+  });
+  target.capabilities = [queue];
+  const services = { data: {
+    getComposerBubbleUntracked: (_handle, id) => bubbles.get(id),
+    getHandleIfLoaded: id => id === thread ? handle : null,
+    getComposerHandleById: async id => id === thread ? handle : null,
+    getComposerDataIfLoaded: id => id === thread ? target : null,
+    _storageService: { collectionQuery: async () => [] },
+  }, composer: { composerChatService: {
+    _workspaceContextService: { getWorkspace: () => ({ folders: [] }) },
+    _modelConfigService: { getSelectedModelsForComposer: selections,
+      async setModelConfigForComposer(received, config) {
+        assert.equal(received, handle);
+        writes.push(config);
+        if (!state.ignoreSelectionWrite) target.modelConfig = config;
+      } },
+    async submitChatMaybeAbortCurrent(id, text, options) {
+      sent.push({ id, text, options });
+      if (options.ignoreQueuing) return;
+      queued.push({ id: 'native-queue-' + sent.length, query: text });
+      if (state.ambiguous) queued.push({ id: 'concurrent-same-text', query: text });
+    },
+  } } };
+  const api = vm.runInNewContext(source + '\n({ nativeSessionAction, nativeSettingMenu, dispatchNativeTarget, cursorSteeredTurnTerminal: typeof cursorSteeredTurnTerminal === "function" ? cursorSteeredTurnTerminal : () => null });', {
+    doc: { defaultView: { JSON },
+      querySelectorAll: selector => selector.includes('.vscode-model-picker__trigger') ? [modelButton] : [] },
+    window: { __remoteAgentCursorServices: services },
+    remoteContext: { app: 'cursor', threadId: thread }, activeThread: () => state.active,
+    COMPOSER: 'test-composer', chooseComposer: () => null, vis: () => true, codexFiberProps: element => element === modelButton ? [picker] : [],
+    uriFilePath: uri => uri.path, samePath: (a, b) => a === b,
+    QUEUE_ROW: queueSelector, queueRows, center: () => ({ x: 20, y: 10 }),
+    nativeWaiting: () => ({ waitingToolIds: state.waiting ? ['pending-request'] : [] }),
+    setTimeout: callback => queueMicrotask(callback),
+    setInterval: callback => { timers.add(callback); return callback; },
+    clearInterval: callback => timers.delete(callback),
+  });
+  return { api, writes, sent, state, target, queued, promotions, clicks, bubbles, tick: () => [...timers].forEach(fn => fn()) };
+}
+
+test('native picker keeps exact IDs, resolves advertised aliases and rejects hidden/ambiguous/disabled', async () => {
+  const { api, target, writes } = setup();
+  const set = (kind, value) => api.nativeSessionAction('cursor', thread, 'taskSetting', { project, kind, value });
+  const excluded = ['hidden', 'Grok 4.7', 'disabled', 'unknown'];
+  for (const value of excluded) assert.equal((await set('model', value)).rejected, 'native_setting_not_available');
+  assert.equal(writes.length, 0);
+  assert.deepEqual(plain(api.dispatchNativeTarget('cursor', { model: 'native-grok-id', effort: 'high' })),
+    { model: 'grok-4.7', effort: 'high' });
+  for (const value of excluded) assert.equal(api.dispatchNativeTarget('cursor', { model: value, effort: 'high' }), null);
+  for (const model of ['grok-4.7', 'native-grok-id', 'Grok']) {
+    const selected = await set('model', model);
+    assert(selected.menu.items.some(row => row.id === 'grok-4.7' && row.nativeId === 'native-grok-id' && row.checked));
+  }
+  assert.equal(writes.length, 1);
+  target.modelConfig.selectedModels[0].parameters = [{ id: 'fast', value: 'true' }];
+  const selected = await set('effort', 'high');
+  assert(selected.menu.items.some(row => row.id === 'high' && row.label === 'High' && row.checked));
+  assert((await set('effort', 'High')).menu.items.some(row => row.id === 'high' && row.checked));
+  assert.equal((await set('effort', 'locked')).rejected, 'native_setting_not_available');
+  assert.deepEqual(plain(target.modelConfig.selectedModels[0].parameters),
+    [{ id: 'fast', value: 'true' }, { id: 'reasoning_effort', value: 'high' }]);
+});
+
+test('native picker refuses switched window, different project and unconfirmed write', async () => {
+  const { api, writes, state } = setup();
+  const set = root => api.nativeSessionAction('cursor', thread, 'taskSetting', { project: root, kind: 'model', value: 'grok-4.7' });
+  assert.equal((await set('/different/project')).rejected, 'native_window_context_changed');
+  state.active = 'foreign-thread';
+  assert.equal((await set(project)).rejected, 'native_window_context_changed');
+  assert.equal(writes.length, 0);
+  state.active = thread;
+  state.ignoreSelectionWrite = true;
+  assert.equal(await set(project), null);
+  assert.equal(writes.length, 1);
+});
+
+test('native send checks active generation again immediately before the submitter', async () => {
+  const { api, sent, state, target } = setup();
+  const send = () => api.nativeSessionAction('cursor', thread, 'send', { when: 'queue', requireActive: true,
+    requestId: 'request-exact', steerGenerationId: 'original-generation', text: 'fixture prompt' });
+  state.active = 'foreign-thread';
+  assert.equal((await send()).dispatchRejected, 'native_window_context_changed');
+  state.active = thread;
+  target.chatGenerationUUID = 'successor';
+  assert.equal((await send()).dispatchRejected, 'native_turn_changed');
+  target.chatGenerationUUID = 'original-generation';
+  target.status = 'completed';
+  assert.equal((await send()).dispatchRejected, 'native_turn_changed');
+  assert.equal(sent.length, 0);
+  target.status = 'generating';
+  target.editingQueueItemId = 'already-editing';
+  assert.equal((await send()).dispatchRejected, 'native_steer_queue_unavailable');
+  delete target.editingQueueItemId;
+  assert.deepEqual(plain(await send()), { queueId: 'native-queue-1' });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].id, thread);
+  assert.equal(sent[0].options.ignoreQueuing, false);
+});
+
+test('native send refuses settings that changed after the confirmed selection', async () => {
+  const { api, sent, target } = setup();
+  const send = settings => api.nativeSessionAction('cursor', thread, 'send', { when: 'now', requireActive: true,
+    requestId: 'send-selected-tuple', settings, text: 'fixture prompt' });
+  const settings = { model: 'grok-4.7', effort: 'high' };
+  assert.equal((await send(settings)).dispatchRejected, 'native_settings_receipt_unconfirmed');
+  target.modelConfig.selectedModels = [{ modelId: 'native-grok-id', parameters: [{ id: 'reasoning_effort', value: 'medium' }] }];
+  assert.equal((await send(settings)).dispatchRejected, 'native_settings_receipt_unconfirmed');
+  assert.equal(sent.length, 0);
+  target.modelConfig.selectedModels[0].parameters[0].value = 'high';
+  assert.equal(await send(settings), true);
+  assert.equal(sent.length, 1);
+});
+
+
+const steerPrompt = 'steer request text';
+const runId = 'original-generation';
+const requestId = 'queue-steer-request';
+const enqueue = (api, fields = {}) => api.nativeSessionAction('cursor', thread, 'send',
+  { when: 'queue', requireActive: true, requestId, steerGenerationId: runId, text: steerPrompt, ...fields });
+const steer = (api, fields = {}) => api.nativeSessionAction('cursor', thread, 'queueSteer',
+  { id: 'native-queue-1', runId, turnId: 'parent-message', requestId, text: steerPrompt, ...fields });
+
+test('shared page queueSteer consumes only the queue item introduced by the same request', async () => {
+  const { api, queued, promotions, clicks, bubbles } = setup();
+  queued.push({ id: 'older-item-same-text', query: steerPrompt });
+  assert.deepEqual(plain(await enqueue(api)), { queueId: 'native-queue-1' });
+  assert.equal((await steer(api, { id: 'older-item-same-text' })).reason, 'native_steer_queue_binding_unconfirmed');
+  assert.equal((await steer(api, { requestId: 'unrelated-operation' })).reason, 'native_steer_queue_binding_unconfirmed');
+  assert.equal((await steer(api, { text: 'changed text' })).reason, 'native_steer_queue_binding_unconfirmed');
+  assert.equal(promotions.length, 0);
+  const expected = { threadId: thread, queueId: 'native-queue-1', generationId: runId,
+    messageId: 'message-from-native-queue-1', messageRequestId: '',
+    delivery: { kind: 'promoting_to_steer', injectionId: 'native-queue-1', expectedRunId: runId, messageId: 'message-from-native-queue-1' } };
+  const outcome = await steer(api);
+  assert.deepEqual(plain(outcome), expected, JSON.stringify({ queue: queued, bubble: bubbles.get(expected.messageId) }));
+  assert.deepEqual(clicks, [expected.queueId]);
+  assert.deepEqual(promotions, [expected.queueId]);
+  assert.equal(bubbles.get(expected.messageId).isOptimistic, false);
+  assert.equal(await enqueue(api), true);
+  assert.equal((await steer(api)).reason, 'native_steer_queue_item_unavailable');
+  assert.deepEqual(queued, [{ id: 'older-item-same-text', query: steerPrompt }]);
+  assert.deepEqual(promotions, [expected.queueId]);
+});
+
+test('page refuses Interrupt and ambiguous enqueue evidence; ordinary queueSteer entrypoint remains usable', async () => {
+  const { api, sent, state, promotions, queued } = setup();
+  assert.equal((await enqueue(api, { when: 'now' })).dispatchRejected, 'native_steer_queue_unavailable');
+  assert.equal(sent.length, 0);
+  state.ambiguous = state.capabilitySettles = true;
+  assert.equal(await enqueue(api), true);
+  assert.equal((await steer(api)).reason, 'native_steer_queue_binding_unconfirmed');
+  assert.equal(promotions.length, 0);
+  const legacy = await api.nativeSessionAction('cursor', thread, 'queueSteer', { id: 'concurrent-same-text', runId });
+  assert.deepEqual(plain(legacy), { generationId: runId, messageId: 'message-from-concurrent-same-text' });
+  assert.deepEqual(queued.map(item => item.id), ['native-queue-1']);
+});
+
+test('the bare promotion reproduces rong hang and public Steer cannot ACK an optimistic bubble', async () => {
+  const { api, target, state, promotions, clicks, queued, bubbles } = setup();
+  assert.deepEqual(plain(await enqueue(api)), { queueId: 'native-queue-1' });
+  target.chatGenerationUUID = 'different-generation';
+  assert.deepEqual(plain(await steer(api)), { reason: 'native_turn_changed', stillQueued: true });
+  assert.equal(promotions.length, 0);
+  assert.equal(queued[0].id, 'native-queue-1');
+  target.chatGenerationUUID = runId;
+  state.nativeStalls = true;
+  assert.deepEqual(plain(await steer(api)), { reason: 'native_steer_receipt_unconfirmed',
+    stillQueued: true, messageId: 'message-from-native-queue-1' });
+  assert.deepEqual(clicks, ['native-queue-1']);
+  assert.deepEqual(promotions, ['native-queue-1']);
+  assert.equal(queued[0].id, 'native-queue-1');
+  assert.deepEqual(bubbles.get('message-from-native-queue-1'), { bubbleId: 'message-from-native-queue-1',
+    requestId: '', type: 1, text: steerPrompt, isSteer: true, isOptimistic: true });
+  assert.equal((await steer(api)).reason, 'native_steer_queue_item_unavailable');
+  assert.equal(promotions.length, 1);
+});
+
+test('only one mounted enabled Steer is eligible and the row/generation are checked again after hover', async () => {
+  const { api, target, state, clicks } = setup();
+  assert.deepEqual(plain(await enqueue(api)), { queueId: 'native-queue-1' });
+  assert.deepEqual(plain(await steer(api, { phase: 'hover' })), { hover: { x: 20, y: 10 } });
+  state.noSteerControl = true;
+  assert.equal((await steer(api)).reason, 'native_steer_control_unavailable');
+  state.noSteerControl = false;
+  state.duplicateControl = true;
+  assert.equal((await steer(api)).reason, 'native_steer_control_unavailable');
+  state.duplicateControl = false;
+  state.disabledControl = true;
+  assert.equal((await steer(api)).reason, 'native_steer_control_unavailable');
+  state.disabledControl = false;
+  assert.deepEqual(plain(await steer(api, { phase: 'ready' })), { ready: true });
+  state.active = 'other-thread';
+  assert.equal((await steer(api)).reason, 'native_window_context_changed');
+  state.active = thread;
+  target.chatGenerationUUID = 'after-hover';
+  assert.equal((await steer(api)).reason, 'native_turn_changed');
+  assert.equal(clicks.length, 0);
+});
+
+test('native queue delivery never promotes an ambiguous, wrong-queue or wrong-generation proof into ACK', async () => {
+  for (const fields of [{ injectionId: 'other-queue-id' }, { deliveryRun: 'other-generation' },
+    { kind: 'dispatching' }, { duplicateMessage: true }, { requestId: 'other-generation' }, { requestId: undefined },
+    { changeGeneration: true }]) {
+    const { api, state } = setup();
+    Object.assign(state, fields);
+    assert.deepEqual(plain(await enqueue(api)), { queueId: 'native-queue-1' });
+    const result = await steer(api);
+    assert.equal(result.reason, 'native_steer_receipt_unconfirmed', JSON.stringify(fields));
+  }
+});
+
+function reply(target) {
+  target.fullConversationHeadersOnly.push({ bubbleId: 'original-reply', type: 2 });
+  target.conversationMap['original-reply'] = { bubbleId: 'original-reply', type: 2, text: 'reported marker', requestId: runId };
+}
+
+function successor(target) {
+  target.status = 'generating';
+  target.chatGenerationUUID = target.latestChatGenerationUUID = 'successor-generation';
+  target.fullConversationHeadersOnly.push({ bubbleId: 'successor-user', type: 1 }, { bubbleId: 'successor-reply', type: 2 });
+  target.conversationMap['successor-reply'] = { bubbleId: 'successor-reply', type: 2, text: 'different result', requestId: 'successor-generation' };
+}
+
+test('only a witnessed native terminal state survives successor generation for the exact parent message', async () => {
+  const { api, target, state, tick } = setup();
+  await enqueue(api);
+  assert.equal((await steer(api)).generationId, runId);
+  reply(target);
+  const result = () => api.cursorSteeredTurnTerminal(thread, 'parent-message', runId);
+  tick();
+  assert(!result(), 'assistant reply while active does not prove terminal');
+  target.chatGenerationUUID = '';
+  target.status = 'completed';
+  state.waiting = true;
+  tick();
+  assert(!result(), 'native waiting blocks completion');
+  state.waiting = false;
+  tick();
+  successor(target);
+  assert.deepEqual(plain(result()), { threadId: thread, messageId: 'parent-message', generationId: runId,
+    status: 'completed', user: 'original starting prompt', text: 'reported marker' });
+  assert(!api.cursorSteeredTurnTerminal(thread, 'successor-user', runId));
+});
+
+test('a successor after an unconfirmed terminal leaves the original without a witness', async () => {
+  const { api, target, tick } = setup();
+  await enqueue(api);
+  assert.equal((await steer(api)).generationId, runId);
+  reply(target);
+  tick();
+  successor(target);
+  tick();
+  assert(!api.cursorSteeredTurnTerminal(thread, 'parent-message', runId));
+});

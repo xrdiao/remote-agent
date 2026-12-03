@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import test from 'node:test';
+
+assert(path.basename(homedir()).startsWith('.test-'));
+const load = name => import(pathToFileURL(path.join(process.env.CANDIDATE, name)));
+const { listCodexDirectory, readCodexHistory } = await load('server/codex/directory.mjs');
+const { CodexState, codexBackend } = await load('server/codex/state.mjs');
+const { overviewSession, overviewSnapshot, mcpOverviewSnapshot } = await load('server/overview.mjs');
+const { favoriteSession, publishSessionChange, readLibrary, subscribeLibrary } = await load('lib/session-library.mjs');
+const cwd = homedir(), thread = { id: 'test-thread', cwd, name: 'original', status: { type: 'notLoaded' } };
+
+class Client extends EventEmitter {
+  ready = true;
+  generation = 1;
+  async connect() {}
+}
+
+test('native rollout listing stays paginated, deduplicates overlap and excludes subagents', async () => {
+  const client = new Client(), calls = [];
+  client.request = async (method, args) => {
+    assert.equal(method, 'thread/list');
+    assert.equal(args.useStateDbOnly, false);
+    assert.equal(args.cwd, cwd);
+    calls.push(args.cursor);
+    return args.cursor ? { data: [thread, { ...thread, id: 'other' }] }
+      : { nextCursor: 'native-cursor', data: [thread, { ...thread, id: 'child', parentThreadId: thread.id }] };
+  };
+  assert.deepEqual((await listCodexDirectory(client, { cwd })).map(row => row.id), ['test-thread', 'other']);
+  assert.deepEqual(calls, [undefined, 'native-cursor']);
+});
+
+test('failed later history page discards partial results and retrieves exact full history', async () => {
+  const client = new Client(), calls = [];
+  const t = id => ({ id, items: [] });
+  client.request = async (method, args) => {
+    assert.equal(args.threadId, thread.id);
+    calls.push(method);
+    if (method === 'thread/read') return { thread: { ...thread, turns: args.includeTurns ? [t('one'), t('two')] : [] } };
+    if (!args.cursor) return { data: [t('incomplete')], nextCursor: 'cursor' };
+    throw Error('native pagination temporarily unavailable');
+  };
+  assert.deepEqual((await readCodexHistory(client, thread.id)).turns.map(row => row.id), ['one','two']);
+  assert.deepEqual(calls, ['thread/read', 'thread/turns/list', 'thread/turns/list', 'thread/read']);
+  const request = client.request;
+  client.request = async (method, args) => {
+    if (method === 'thread/turns/list') client.generation++;
+    return request(method, args);
+  };
+  await assert.rejects(readCodexHistory(client, thread.id), /分页连接已变化/);
+  client.request = async (method, args) => method === 'thread/read' && args.includeTurns
+    ? { thread: { ...thread, id: 'another-id', turns: [t('forged')] } } : request(method, args);
+  await assert.rejects(readCodexHistory(client, thread.id), /原生历史绑定已变化/);
+});
+
+test('single-flight catalogue stays cached and a native rename/delete outlives a stale scan', async () => {
+  const client = new Client();
+  const state = new CodexState({ client, file: null });
+  let stalled, calls = 0;
+  client.request = async (_method, args) => {
+    calls++;
+    if (stalled && !args.archived) await stalled.promise;
+    return { data: args.archived ? [] : [thread] };
+  };
+  await Promise.all([state.refreshDirectory(), state.refreshDirectory()]);
+  await state.refreshDirectory();
+  assert.equal(calls, 2);
+  publishSessionChange('codex', thread.id, { action: 'rename', title: 'saved legacy title' });
+  state.directoryAt = 0;
+  stalled = Promise.withResolvers();
+  const pending = state.refreshDirectory();
+  await Promise.resolve();
+  client.emit('notification', { method:'thread/name/updated', params:{ threadId:thread.id, threadName:'native renamed' } });
+  stalled.resolve();
+  await assert.rejects(pending, /目录连接已变化/);
+  assert.equal(state.records.get(thread.id).title, 'native renamed');
+  assert.equal(readLibrary().codex[thread.id].title, 'native renamed');
+  client.emit('notification', { method:'thread/deleted', params:{ threadId:thread.id } });
+  assert(!state.records.has(thread.id));
+  assert.equal(readLibrary().codex[thread.id].deleted, true);
+});
+
+test('v563 favorites and session-library projection restore while actual Codex discovery and read stay device-scoped', async () => {
+  const id = 'private-fixture';
+  codexBackend.metadata.set(id, { phoneControl: { devices: ['allowed'] } });
+  codexBackend.records.set(id, { ...thread, id });
+  const recipient = Object.assign(new EventEmitter(), { readyState: 1, seen: [], send(raw) { this.seen.push(JSON.parse(raw)); } });
+  const unwatch = subscribeLibrary(recipient);
+  try {
+    publishSessionChange('codex', id, { action: 'rename', title: 'favorite metadata' });
+    favoriteSession('codex', id, true);
+    const projection = recipient.seen.findLast(row => row.t === 'sessionLibrary');
+    assert.equal(projection.records.codex[id].favorite, true);
+    const address = { win: 'codex', threadId: id };
+    const other = overviewSnapshot('other', address).sessions.find(row => row.threadId === id);
+    assert(other?.favorite);
+    assert.equal(other.title, 'favorite metadata');
+    assert.throws(() => overviewSession('other', { ...address, windowId: other.windowId }), /会话已从目录移除/);
+    assert(!(await mcpOverviewSnapshot('other', 'codex', { threadId: id })).sessions.some(row => row.threadId === id));
+    assert(overviewSession('allowed', { ...address, windowId: 'backend' }).session);
+  } finally { unwatch(); }
+});

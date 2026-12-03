@@ -1,0 +1,594 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { registerHooks } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import test from 'node:test';
+
+const home = os.homedir();
+assert.equal(fs.realpathSync(home), fs.realpathSync(process.env.RA_MCP_TEST_ROOT));
+assert(home.startsWith(import.meta.dirname + '/.test-'));
+const app = 'claude';
+const project = path.join(home, 'project');
+const other = path.join(home, 'other');
+assert.equal(process.env.CLAUDE_CONFIG_DIR, path.join(home, 'claude-config'));
+for (const dir of [project, other]) fs.mkdirSync(dir);
+globalThis.fetch = () => { throw Error('Unexpected network request from fake SDK candidate'); };
+globalThis.WebSocket = class { constructor() { throw Error('Unexpected CDP connection'); } };
+const rows = new Map(), history = new Map(), owned = new Set(), cleaned = [];
+const transcriptDir = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', project.replace(/[^a-zA-Z0-9-]/g, '-'));
+fs.mkdirSync(transcriptDir, { recursive: true });
+const transcript = id => path.join(transcriptDir, id + '.jsonl');
+const readerEntry = process.env.RA_CLAUDE_SDK_ENTRY;
+const nativeReader = readerEntry && await import(pathToFileURL(path.resolve(readerEntry)));
+if (nativeReader) {
+  const metadata = JSON.parse(fs.readFileSync(path.join(path.dirname(readerEntry), 'package.json'), 'utf8'));
+  assert.equal(metadata.name, '@anthropic-ai/claude-agent-sdk');
+  assert.equal(metadata.version, '0.3.334');
+}
+const transcriptTip = new Map();
+const writeNative = (id, ...messages) => {
+  for (const { session_id, user_message_uuid, user_message_uuids, isReplay, ...frame } of messages) {
+    assert.equal(session_id, id);
+    const row = { sessionId: id, cwd: project, version: '2.1.334', timestamp: new Date().toISOString(),
+      isSidechain: false, parentUuid: transcriptTip.get(id) || null, ...frame };
+    fs.appendFileSync(transcript(id), JSON.stringify(row) + '\n');
+    transcriptTip.set(id, row.uuid);
+  }
+  const stat = fs.statSync(transcript(id));
+  Object.assign(rows.get(id), { lastModified: Math.trunc(stat.mtimeMs), fileSize: stat.size });
+};
+const inputs = [], queries = [];
+let drive;
+const replay = value => ({ ...value, isReplay: true });
+const linked = (input, type, rest = {}) => ({ type, session_id: input.session_id, uuid: randomUUID(),
+  user_message_uuid: input.uuid, user_message_uuids: [input.uuid], ...rest });
+const completed = (input, text = 'CLAUDE_FIXTURE_OK') => linked(input, 'result', { subtype: 'success',
+  terminal_reason: 'completed', is_error: false, result: text });
+const persistNative = (options, input) => {
+  if (options.sessionId) {
+    assert.equal(options.sessionId, input.session_id);
+    owned.add(input.session_id);
+    rows.set(input.session_id, { sessionId: input.session_id, cwd: options.cwd, summary: 'Claude fixture', lastModified: 1 });
+    history.set(input.session_id, []);
+  } else {
+    assert.equal(options.resume, input.session_id);
+    assert.equal(rows.get(input.session_id)?.cwd, options.cwd);
+  }
+  history.get(input.session_id).push(input);
+};
+
+function controlledQueue() {
+  const frames = [];
+  let wake, closed = false;
+  return {
+    emit(frame) { frames.push(frame); wake?.(); },
+    close() { closed = true; wake?.(); },
+    async *[Symbol.asyncIterator]() {
+      while (!closed || frames.length) {
+        if (frames.length) yield frames.shift();
+        else await new Promise(resolve => { wake = resolve; });
+      }
+    },
+  };
+}
+
+const sdk = {
+  async listSessions({ dir } = {}) { return [...rows.values()].filter(row => !dir || row.cwd === dir); },
+  async getSessionInfo(id, { dir } = {}) {
+    const row = rows.get(id);
+    if (dir && row?.cwd !== dir) return;
+    if (nativeReader && row?.fileSize) return nativeReader.getSessionInfo(id, { dir });
+    return row && { ...row };
+  },
+  async getSessionMessages(id, { dir } = {}) { return (await this.getSessionInfo(id, { dir })) ? history.get(id) : []; },
+  async importSessionToStore(id, store, { dir, includeSubagents }) {
+    assert.equal(dir, project);
+    assert.equal(includeSubagents, false);
+    if (nativeReader) {
+      await nativeReader.importSessionToStore(id, store, { dir, includeSubagents });
+    } else {
+      const lines = fs.readFileSync(transcript(id), 'utf8').trimEnd().split('\n');
+      await store.append({ sessionId: id }, lines.map(JSON.parse));
+    }
+    sdk.afterTranscriptRead?.();
+  },
+  async deleteSession(id, { dir } = {}) {
+    assert(owned.has(id) && rows.get(id)?.cwd === dir);
+    rows.delete(id);
+    history.delete(id);
+    transcriptTip.delete(id);
+    if (fs.existsSync(transcript(id))) fs.unlinkSync(transcript(id));
+  },
+  async archiveSession(id, { dir } = {}) { assert(rows.get(id)?.cwd === dir); rows.get(id).archived = true; },
+  async renameSession(id, title, { dir } = {}) { assert(rows.get(id)?.cwd === dir); rows.get(id).customTitle = title; },
+  query({ prompt, options }) {
+    const stream = controlledQueue();
+    assert.equal(options.permissionMode, 'default');
+    assert([project, other].includes(options.cwd));
+    const query = { ...stream, options, stops: 0, execute: drive, pullInput: () => prompt.next(),
+      async *[Symbol.asyncIterator]() {
+        try { yield* stream; }
+        finally { await query.finishNative?.(); }
+      },
+    };
+    queries.push(query);
+    void prompt.next().then(({ value }) => {
+      assert(value?.uuid);
+      inputs.push(value);
+      query.input = value;
+      persistNative(options, value);
+      query.emit({ type: 'system', subtype: 'init', session_id: value.session_id, capabilities: ['interrupt_receipt_v1', 'msg_lifecycle_v1', 'request_marker_lists_v1'] });
+      return query.execute(query, value);
+    }).catch(error => { query.error = error; query.close(); });
+    return query;
+  },
+};
+function asResult(query, input, output) {
+  history.get(input.session_id).push(linked(input, 'assistant', { message: { role: 'assistant', content: output } }));
+  query.emit(completed(input, output));
+}
+
+globalThis[Symbol.for('ra.qa.claude.sdk')] = sdk;
+registerHooks({ load(url, context, next) {
+  const module = next(url, context);
+  let source = String(module.source);
+  if (url.endsWith('/server/claude/sdk.mjs')) {
+    const original = 'export const loadClaudeSdk = createSdkLoader();';
+    assert(source.includes(original));
+    source = source.replace(original, `export const loadClaudeSdk = async () => ({
+      sdk: globalThis[Symbol.for('ra.qa.claude.sdk')], version: '0.3.334', bundledCliVersion: '2.1.334', entry: import.meta.url,
+    });`);
+  }
+  if (url.endsWith('/server/agents/registry.mjs')) {
+    const original = 'task: createClaudeTaskAdapter(agentDefinitions.claude)';
+    assert(source.includes(original));
+    source = source.replace(original, 'task: createClaudeTaskAdapter(agentDefinitions.claude, { ackTimeoutMs: 75, decisionTimeoutMs: 80 })');
+  }
+  return { ...module, source };
+}});
+
+const { addDevice } = await import('../../lib/auth.mjs');
+const { fusionState } = await import('../../server/fusion/state.mjs');
+const { compactDefinitions, dispatchCompact } = await import('../../server/integrations/ra-mcp/compact.mjs');
+const { AGENT_REGISTRY, getFusionProvider } = await import('../../server/agents/registry.mjs');
+const { discoverNativeApps } = await import('../../server/integrations/ra-mcp/native-apps.mjs');
+const { listWindows } = await import('../../server/windows.mjs');
+const { Session } = await import('../../server/session.mjs');
+const { connectNativeTaskSignals } = await import('../../server/agent/native-task-signals.mjs');
+const { codexBackend } = await import('../../server/codex/state.mjs');
+const { openCode } = await import('../../server/opencode/state.mjs');
+const { pendingOutboundEvents, getStoredTask } = await import('../../server/integrations/ra-mcp/tasks.mjs');
+const { dispatchCapacity } = await import('../../server/agent/dispatch-capacity.mjs');
+fusionState.initialize();
+const stopSignals = connectNativeTaskSignals(codexBackend, openCode);
+test.after(() => stopSignals());
+const identity = () => addDevice('Claude fixture', { publicKey: generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  .publicKey.export({ format: 'der', type: 'spki' }).toString('base64url') }).device;
+const device = identity(), stranger = identity();
+const access = { device, scope: 'ra:read ra:control', client: 'offline-claude-candidate' };
+
+async function call(side, action, params, principal = access) {
+  const packet = await dispatchCompact(principal, 'ra_' + side, { action, params });
+  return { error: packet.isError === true, receipt: JSON.parse(packet.content[0].text) };
+}
+async function good(...args) {
+  const { error, receipt } = await call(...args);
+  assert(!error, `${args[1]}: ${JSON.stringify(receipt)}`);
+  return receipt;
+}
+const submit = (request, prompt, extra = {}) => call('control', 'submit_task', {
+  app, project_path: project, prompt, client_request_id: request, session_policy: 'new', ...extra,
+});
+const readTask = task_id => good('read', 'get_task', { task_id });
+const stored = task_id => getStoredTask(device, task_id);
+const address = thread_id => ({ app, project_path: project, thread_id });
+const continueTask = (task, request) => call('control', 'submit_task', { app, project_path: project,
+  prompt: 'continue the same native session', continue_task_id: task.task_id, client_request_id: request });
+async function wait(read, verify) {
+  const deadline = Date.now() + 2000;
+  do {
+    const result = await read();
+    if (verify(result)) return result;
+    await delay(7);
+  } while (Date.now() < deadline);
+  assert.fail('Expected exact candidate evidence did not reach task state');
+}
+function run(name, fn) {
+  test(name, async () => {
+    try { await fn(); }
+    finally {
+      for (const query of queries) query.close();
+      for (const id of owned) {
+        const row = rows.get(id);
+        if (row) await sdk.deleteSession(id, { dir: row.cwd });
+        assert(!rows.has(id));
+        cleaned.push(id);
+        owned.delete(id);
+      }
+    }
+    assert(!owned.size);
+    for (const query of queries) assert.ifError(query.error);
+  });
+}
+
+run('windowless describe, cold/list/read, create-only/start, continuation, direct UUID and UI projection', async () => {
+  assert.deepEqual(compactDefinitions.map(tool => tool.name), ['ra_read','ra_control']);
+  assert.equal(AGENT_REGISTRY.claude.ui.kind, 'headless');
+  assert.equal(getFusionProvider(app)?.worker, true); assert.equal(getFusionProvider(app)?.controller, true);
+  const windows = await listWindows([], app);
+  assert.deepEqual(windows.map(row => row.id), [app]);
+  const declared = await good('read', 'describe', { action: 'read_session' });
+  assert.deepEqual(declared.inputSchema.properties.app.enum, ['opencode', 'codex', 'cursor', 'devin', app]);
+  assert.deepEqual(declared.inputSchema.oneOf.map(branch => branch.required), [['window_id'], ['project_path']]);
+  assert((await call('read', 'read_session', { app, thread_id: randomUUID(), window_id: project })).error);
+  assert((await call('read', 'read_session', { app: 'codex', thread_id: 'old-thread' })).error);
+  assert((await call('control', 'submit_task', { app, project_path: project, prompt: 'reject', when: 'queue' })).error);
+  assert((await call('control', 'submit_task', { app, project_path: project, prompt: 'reject', window_id: project })).error);
+  drive = (query, input) => { query.emit(replay(input)); asResult(query, input, 'native assistant output'); };
+  const created = await good('control', 'create_task', { app, project_path: project, prompt: 'hello',
+    client_request_id: 'create-only', session_policy: 'new', approval_mode: 'ask' });
+  assert.equal(created.result.state, 'QUEUED');
+  assert.equal(inputs.length, 0);
+  const started = await good('control', 'start_task', { task_id: created.task_id, client_request_id: 'start-once' });
+  assert.equal(started.state, 'ACKNOWLEDGED');
+  assert.equal(started.result.window_id, '');
+  const thread = started.result.thread_id;
+  assert.equal(inputs[0].session_id, thread);
+  assert.equal(inputs[0].uuid, started.task_id);
+  assert.equal(started.result.dispatch_boundary.message_id, inputs[0].uuid);
+  assert.equal((await wait(() => stored(started.task_id), row => row.state === 'COMPLETED')).output, 'native assistant output');
+  const history = await good('read', 'read_session', address(thread));
+  assert.deepEqual(history.messages.map(x => x.role), ['user','assistant']);
+  assert(!history.window_id);
+  assert.equal((await good('read', 'list_sessions', { app })).sessions[0].thread_id, thread);
+  const catalog = await discoverNativeApps(device, row => row.workspace === project, { validDevice: async () => true,
+    snapshot: async () => ({ sessions: [] }), nativeInfo: async () => ({ targets: [], connected: false }),
+    capabilities: app => AGENT_REGISTRY[app].ui.capabilities });
+  assert.equal(catalog.apps.claude.sessions[0].thread_id, thread);
+  assert.equal(catalog.apps.claude.runtime_availability.sdk_version, '0.3.334');
+  assert.equal(catalog.apps.claude.static_capabilities.nativeQueue, undefined);
+  assert((await call('read', 'read_session', { ...address(thread), project_path: other })).error);
+  assert((await call('read', 'get_task', { task_id: started.task_id }, { ...access, device: stranger })).error);
+
+  const resumed = await good('control', 'submit_task', { app, project_path: project, prompt: 'continue',
+    continue_task_id: started.task_id, client_request_id: 'resume-exact' });
+  assert.equal(resumed.result.thread_id, thread);
+  assert.equal(queries.at(-1).options.resume, thread);
+  assert.notEqual(inputs.at(-1).uuid, inputs[0].uuid);
+  await wait(() => readTask(resumed.task_id), row => row.state === 'COMPLETED');
+  const directArgs = { ...address(thread), message: 'direct', client_request_id: 'raw-once' };
+  const direct = await good('control', 'send_message', directArgs);
+  assert.equal(direct.operation_id, inputs.at(-1).uuid);
+  assert.equal(direct.result.native_message_id, direct.operation_id);
+  const count = inputs.length;
+  assert.equal((await good('control', 'send_message', directArgs)).operation_id, direct.operation_id);
+  assert.equal(inputs.length, count);
+  assert.deepEqual((await good('read', 'list_session_actions', address(thread))).actions, ['rename','archive','delete']);
+  assert((await call('control', 'send_message', { ...directArgs, client_request_id: 'raw-now', when: 'now' })).error);
+
+  const emissions = [];
+  const client = Object.assign(new EventEmitter(), { readyState: 1, send: data => emissions.push(JSON.parse(data)) });
+  const session = new Session(client, device.id);
+  try {
+    await session.attach({ id: app, windowId: project, threadId: thread, project: { root: project, host: '' } });
+    assert.equal(session.cdp, null);
+    assert.equal(session.threadId, thread);
+    assert(emissions.some(frame => frame.t === 'attached' && frame.app === app));
+  } finally { session.dispose(); }
+});
+
+async function startWithLateNativeFlush(request) {
+  const draining = Promise.withResolvers(), flush = Promise.withResolvers();
+  let result;
+  drive = (query, input) => {
+    const id = input.session_id;
+    const thinking = linked(input, 'assistant', { message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'fixture' }] } });
+    // On the pinned SDK only the first assistant block carries the user UUID.
+    const assistant = { type: 'assistant', uuid: randomUUID(), session_id: id,
+      message: { role: 'assistant', content: [{ type: 'text', text: 'persisted result' }] } };
+    query.finishNative = async () => {
+      draining.resolve(Date.now());
+      await flush.promise;
+      writeNative(id, thinking, assistant);
+      history.get(id).push(thinking, assistant);
+    };
+    writeNative(id, input);
+    query.emit(replay(input));
+    query.emit(thinking);
+    query.emit(assistant);
+    result = completed(input, 'persisted result');
+    query.emit(result);
+  };
+  const { error, receipt } = await submit(request, 'native prompt');
+  assert.equal(error, false, JSON.stringify(receipt));
+  const resultReceivedAt = await draining.promise;
+  return { receipt, result, resultReceivedAt, flush };
+}
+
+async function finishLateFlush(turn) {
+  // Advance the real filesystem mtime beyond the in-memory result time.
+  // The deferred above fixes the order independently of the wall clock.
+  try { await delay(20); }
+  finally { turn.flush.resolve(); }
+  const done = await wait(() => readTask(turn.receipt.task_id), row => row.state === 'COMPLETED');
+  const id = done.thread_id;
+  assert.equal(done.native_result_id, turn.result.uuid);
+  await wait(() => rows.get(id).lastModified, at => at > turn.resultReceivedAt);
+  return done;
+}
+
+run('terminal result is hidden while the native iterator still owns the turn', async () => {
+  const turn = await startWithLateNativeFlush('native-release-order');
+  try {
+    assert.equal((await readTask(turn.receipt.task_id)).state, 'RUNNING');
+    assert.equal((await good('read', 'read_session', address(turn.receipt.result.thread_id))).busy, true);
+  } finally {
+    const done = await finishLateFlush(turn);
+    assert.equal((await good('read', 'read_session', address(done.thread_id))).busy, false);
+  }
+});
+
+run('continue_task_id resumes immediately after an exact late native flush', async () => {
+  const turn = await startWithLateNativeFlush('native-late-flush');
+  const done = await finishLateFlush(turn);
+  const id = done.thread_id;
+  const first = await good('read', 'read_session', address(id));
+  assert(first.messages.some(row => row.role === 'assistant' && row.text === 'persisted result'));
+  assert((await good('read', 'list_sessions', { app })).sessions.some(row => row.thread_id === id));
+  drive = (query, input) => {
+    const assistant = linked(input, 'assistant', { message: { role: 'assistant', content: 'continued' } });
+    writeNative(input.session_id, input, assistant);
+    history.get(input.session_id).push(assistant);
+    query.emit(replay(input));
+    query.emit(assistant);
+    query.emit(completed(input, 'continued'));
+  };
+  const count = queries.length;
+  const resumed = await continueTask(done, 'native-late-resume');
+  assert.equal(resumed.error, false, JSON.stringify(resumed.receipt));
+  assert.equal(resumed.receipt.result.thread_id, id);
+  assert.equal(queries.length, count + 1);
+  assert.equal(queries.at(-1).options.resume, id);
+  assert.notEqual(resumed.receipt.task_id, done.task_id);
+  assert.equal(queries.at(-1).input.uuid, resumed.receipt.task_id);
+  await wait(() => readTask(resumed.receipt.task_id), row => row.state === 'COMPLETED');
+  const direct = await good('control', 'send_message', { ...address(id), message: 'direct after resume',
+    client_request_id: 'direct-after-native-resume' });
+  assert.equal(queries.at(-1).input.uuid, direct.operation_id);
+  assert.equal(queries.at(-1).options.resume, id);
+  const auto = await good('control', 'submit_task', { app, project_path: project, prompt: 'reuse',
+    client_request_id: 'reuse-native-session' });
+  assert.equal(auto.result.thread_id, id);
+  await wait(() => readTask(auto.task_id), row => row.state === 'COMPLETED');
+});
+
+run('a live native writer, a changed revision and a foreign transcript branch each block resume', async () => {
+  const done = await finishLateFlush(await startWithLateNativeFlush('native-foreign-guard'));
+  const id = done.thread_id;
+  const count = queries.length;
+  const blocked = async request => {
+    const { error, receipt } = await continueTask(done, request);
+    assert.equal(error, true, JSON.stringify(receipt));
+    assert.equal(receipt.result.error, 'session_busy_or_waiting', JSON.stringify(receipt));
+    assert.equal(queries.length, count);
+  };
+  const directory = path.join(process.env.CLAUDE_CONFIG_DIR, 'sessions');
+  fs.mkdirSync(directory, { recursive: true });
+  // Exact native registry record backed by a live PID. The PID is checked
+  // with signal 0, and the fixture never starts or signals a Claude process.
+  const marker = path.join(directory, process.pid + '.json');
+  fs.writeFileSync(marker, JSON.stringify({ pid: process.pid, sessionId: id, cwd: project }));
+  try { await blocked('native-live-writer'); }
+  finally { fs.unlinkSync(marker); }
+
+  const external = { type: 'user', uuid: randomUUID(), session_id: id,
+    parentUuid: done.native_message_id, message: { role: 'user', content: 'External branch prompt' } };
+  sdk.afterTranscriptRead = () => writeNative(id, external);
+  try { await blocked('native-revision-changed'); }
+  finally { delete sdk.afterTranscriptRead; }
+  // The SDK's projected history can still show the owned branch as its tip.
+  assert(!history.get(id).some(row => row.uuid === external.uuid));
+  await blocked('native-foreign-branch');
+});
+
+run('native pending identity, permission once, multi-question, durable outbox and no repeat approval', async () => {
+  const permission = 'req-permission-001', question = 'req-question-001';
+  const tool = async (query, input, toolName, nativeInput, requestId, toolUseID) => {
+    const response = await query.options.canUseTool(toolName, nativeInput, { requestId, toolUseID, signal: new AbortController().signal });
+    query.emit({ type: 'user', uuid: randomUUID(), session_id: input.session_id, message: { content: [
+      { type: 'tool_result', tool_use_id: toolUseID, is_error: response.behavior === 'deny' },
+    ] } });
+    return response;
+  };
+  drive = async (query, input) => {
+    query.emit(replay(input));
+    assert.equal((await tool(query, input, 'Write', { file_path: path.join(project, 'fixture.txt') }, permission, 'tool-write-001')).behavior, 'allow');
+    const responses = await tool(query, input, 'AskUserQuestion', { questions: [
+      { question: 'Color?', header: 'Color', options: [{ label: 'Blue' }, { label: 'Red' }], multiSelect: false },
+      { question: 'Pick numbers?', header: 'Set', options: [{ label: 'One' }, { label: 'Two' }], multiSelect: true },
+    ] }, question, 'tool-question-001');
+    assert.deepEqual(responses.updatedInput.answers, { 'Color?': 'Blue', 'Pick numbers?': 'One, Two' });
+    asResult(query, input, 'answered once');
+  };
+  const { receipt } = await submit('approval-question', 'ask tool');
+  const id = receipt.task_id;
+  const permissionWaiting = await wait(() => stored(id), row => row.pending?.id === permission);
+  assert.equal(permissionWaiting.state, 'WAITING');
+  assert.equal(permissionWaiting.pending.native.toolUseId, 'tool-write-001');
+  const allowed = await good('control', 'approve_task', { task_id: id, kind: 'permission', decision: 'once', request_id: permission,
+    client_request_id: 'approve-write' });
+  assert.equal(allowed.result.approval_response.evidence.toolUseId, 'tool-write-001');
+  assert(allowed.result.approval_response.evidence.nativeResultId);
+  const questionWaiting = await wait(() => stored(id), row => row.pending?.id === question);
+  assert.equal(questionWaiting.pending.native.toolUseId, 'tool-question-001');
+  const answer = { task_id: id, kind: 'question', decision: 'once', request_id: question,
+    answers_json: JSON.stringify([['Blue'], ['One','Two']]), client_request_id: 'answer-native-question' };
+  await good('control', 'approve_task', answer);
+  assert((await call('control', 'approve_task', answer)).error);
+  const settled = await wait(() => readTask(id), row => row.state === 'COMPLETED');
+  assert(settled.native_result_id);
+  const events = pendingOutboundEvents().filter(event => event.taskId === id);
+  assert.equal(events.filter(event => event.name === 'task.approval_required').length, 1);
+  assert.equal(events.filter(event => event.name === 'task.question_required').length, 1);
+  assert.equal(events.find(event => event.name === 'task.completed').nativeTurnId, id);
+});
+
+run('late ACK recovers on original task UUID without automatic UNKNOWN reconciliation', async () => {
+  drive = (_query, input) => { history.get(input.session_id).pop(); };
+  const { error, receipt } = await submit('late-ack', 'delayed');
+  assert.equal(error, true);
+  assert.equal(receipt.state, 'UNKNOWN');
+  const query = queries.at(-1);
+  const { task_id: id } = receipt;
+  assert.equal(query.input.uuid, id);
+  assert.equal(receipt.result.dispatch_boundary.message_id, id);
+  assert(!dispatchCapacity(app, { details: true }).holders.flat().some(row => row.taskId === id));
+  const count = inputs.length;
+  query.emit(completed(query.input, 'late exact'));
+  await delay(15);
+  assert.equal(stored(id).state, 'UNKNOWN');
+  assert.equal((await readTask(id)).state, 'COMPLETED');
+  assert.equal(stored(id).native_message_id, id);
+  assert.equal((await submit('late-ack', 'delayed')).receipt.operation_id, receipt.operation_id);
+  assert.equal(inputs.length, count);
+});
+
+run('native interruption must match the active SDK UUID and terminal proof', async () => {
+  drive = (query, input) => {
+    query.emit(replay(input));
+    query.interrupt = async () => {
+      query.stops++;
+      query.emit(linked(input, 'result', { subtype: 'error_during_execution',
+        terminal_reason: 'aborted_streaming', is_error: true }));
+      return { still_queued: [] };
+    };
+  };
+  const { receipt } = await submit('cancel-original', 'wait to cancel');
+  const q = queries.at(-1);
+  await wait(() => readTask(receipt.task_id), row => row.state === 'RUNNING');
+  const cancel = await call('control', 'cancel_task', { task_id: receipt.task_id, client_request_id: 'cancel-once' });
+  assert.equal(cancel.receipt.result.state, 'UNKNOWN');
+  assert.equal((await readTask(receipt.task_id)).state, 'CANCELLED');
+  assert.equal(stored(receipt.task_id).cancel_native_turn_id, receipt.task_id);
+  assert.equal(q.stops, 1);
+});
+
+run('a detached native callback keeps its original binding and stays UNKNOWN', async () => {
+  drive = (query, input) => query.emit(replay(input));
+  const { receipt } = await submit('detached-stream', 'no terminal frame');
+  const q = queries.at(-1);
+  await wait(() => readTask(receipt.task_id), row => row.state === 'RUNNING');
+  q.close();
+  const detached = await wait(() => readTask(receipt.task_id), row => row.state === 'UNKNOWN');
+  assert.equal(detached.native_request_id, receipt.task_id);
+  assert.equal(detached.thread_id, q.input.session_id);
+  assert.equal(detached.native_message_id, q.input.uuid);
+});
+
+run('raw send uses a durable exact fence and reconciles late ACK by the original operation UUID', async () => {
+  drive = (query, input) => { query.emit(replay(input)); asResult(query, input, 'initial'); };
+  const { receipt } = await submit('raw-late-session', 'initialize');
+  const thread = receipt.result.thread_id;
+  await wait(() => readTask(receipt.task_id), row => row.state === 'COMPLETED');
+  drive = (_query, input) => { history.get(input.session_id).pop(); };
+  const args = { ...address(thread), message: 'raw late', client_request_id: 'raw-late-original' };
+  const { receipt: pending } = await call('control', 'send_message', args);
+  assert.equal(pending.state, 'UNKNOWN');
+  const query = queries.at(-1), count = inputs.length;
+  assert.equal(query.input.uuid, pending.operation_id);
+  assert.equal(pending.result.thread_id, thread);
+  query.emit(completed(query.input, 'exact raw result'));
+  const ack = await wait(() => good('read', 'operation_status', { operation_id: pending.operation_id }),
+    row => row.state === 'ACKNOWLEDGED');
+  assert.equal(ack.result.native_message_id, pending.operation_id);
+  assert.equal((await good('control', 'send_message', args)).operation_id, pending.operation_id);
+  assert.equal(inputs.length, count);
+});
+
+test.after(() => console.log('Cleaned fake Claude session IDs per case:', cleaned.join(', ')));
+
+test.after(() => {
+  assert.equal(owned.size, 0);
+  console.log('Exact simulated session cleanup:', JSON.stringify(cleaned));
+});
+
+for (const disposition of ['same_turn', 'next_turn', 'cancelled']) {
+  run('Compact public native next ' + disposition + ' is read back at the original operation', async () => {
+    const settled = await finishLateFlush(await startWithLateNativeFlush('append-seed-' + disposition));
+    const id = settled.thread_id;
+    const ready = Promise.withResolvers();
+    drive = (query, input) => {
+      const tool = linked(input, 'assistant', { message: { role: 'assistant', content: [
+        { type: 'tool_use', name: 'Bash', id: 'test-native-next', input: { command: 'printf fixture' } },
+      ] } });
+      writeNative(id, input, tool);
+      query.emit(replay(input));
+      query.emit(tool);
+      ready.resolve({ query, input });
+    };
+    const first = await good('control', 'send_message', { ...address(id), message: 'first', client_request_id: 'first-' + disposition });
+    const { query, input } = await ready.promise;
+    const addressWithNow = { ...address(id), when: 'now', message: 'follow up' };
+    assert.equal((await call('control', 'send_message', addressWithNow, { ...access, device: stranger }))
+      .receipt.error, 'claude_native_append_not_current');
+    assert.equal((await call('control', 'send_message', { ...addressWithNow, project_path: other }))
+      .receipt.error, 'claude_native_append_not_current');
+    assert.equal((await call('control', 'send_message', { ...addressWithNow, attachments: ['data:text/plain;base64,WA=='] }))
+      .receipt.error, 'native_operation_unsupported');
+    const count = queries.length;
+    const options = { ...addressWithNow, client_request_id: 'append-' + disposition };
+    const pending = call('control', 'send_message', options);
+    const { value: next } = await query.pullInput();
+    assert.equal(next.priority, 'next');
+    assert.deepEqual(next.origin, { kind: 'human' });
+    assert.notEqual(next.uuid, input.uuid);
+    assert.equal(next.session_id, id);
+    const lifecycle = state => ({ type: 'command_lifecycle', uuid: randomUUID(), command_uuid: next.uuid, session_id: id, state });
+    query.emit(lifecycle('queued'));
+    const { error, receipt } = await pending;
+    assert.equal(error, true);
+    assert.equal(receipt.state, 'UNKNOWN');
+    assert.equal(receipt.operation_id, next.uuid);
+    assert.equal(receipt.result.native_append.state, 'NATIVE_QUEUED');
+    assert.equal(receipt.result.native_append.original_native_message_id, first.operation_id);
+    assert.equal((await call('control', 'send_message', options)).receipt.operation_id, next.uuid);
+    assert((await call('read', 'operation_status', { operation_id: next.uuid }, { ...access, device: stranger })).error);
+    if (disposition === 'cancelled') {
+      let cancellations = 0;
+      query.cancelAsyncMessage = async uuid => {
+        assert.equal(uuid, next.uuid);
+        cancellations++;
+        query.emit(lifecycle('cancelled'));
+        return true;
+      };
+      await good('control', 'queue_action', { ...address(id), action: 'remove', queue_id: next.uuid });
+      const observed = await good('read', 'operation_status', { operation_id: next.uuid });
+      assert.equal(observed.state, 'ACKNOWLEDGED');
+      assert.equal(observed.result.native_turn_id, undefined);
+      assert.deepEqual(observed.result.native_append, { state: 'CANCELLED', original_native_message_id: input.uuid });
+      assert.equal(cancellations, 1);
+      assert.equal(queries.length, count);
+      query.emit(completed(input, 'BASE'));
+      return;
+    }
+    if (disposition === 'next_turn') query.emit(completed(input, 'BASE'));
+    query.emit(lifecycle('started'));
+    query.emit(replay(next));
+    const terminal = disposition === 'same_turn'
+      ? completed(input, 'BASE KIWI') : completed(next, 'KIWI');
+    if (disposition === 'same_turn') terminal.user_message_uuids.push(next.uuid);
+    query.emit(terminal);
+    const observed = await wait(() => good('read', 'operation_status', { operation_id: next.uuid }), row => row.state === 'ACKNOWLEDGED');
+    assert.equal(observed.result.native_message_id, next.uuid);
+    assert.equal(observed.result.native_turn_id, disposition === 'same_turn' ? input.uuid : next.uuid);
+    assert.deepEqual(observed.result.native_append, { state: 'COMPLETED', disposition, original_native_message_id: input.uuid,
+      native_result_id: terminal.uuid, user_message_uuids: disposition === 'same_turn' ? [input.uuid, next.uuid] : [next.uuid] });
+    assert.deepEqual((await good('control', 'send_message', options)).result.native_append, observed.result.native_append);
+    assert.equal(queries.length, count);
+  });
+}

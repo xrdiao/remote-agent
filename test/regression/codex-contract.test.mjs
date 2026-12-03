@@ -1,0 +1,541 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash, randomUUID, generateKeyPairSync } from 'node:crypto';
+import { registerHooks } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
+import test from 'node:test';
+
+const home=os.homedir();
+assert(home.startsWith(import.meta.dirname+'/.test-'));
+const project=fs.mkdtempSync(path.join(home,'project-'));
+const commands=[], replies=[], cleaned=[], owned=new Set(), queued=new Map();
+const app='codex', window_id='backend', symbol=Symbol.for('ra.stage7.codex.fixture');
+let device, backend, client, caps, scenario;
+globalThis.fetch=()=>{throw Error('mock forbids network');};
+globalThis.WebSocket=class { constructor(){throw Error('mock forbids live CDP');} };
+const snapshot=async (_device, a, id)=>({ ready:true,sessions:!a||a===app ? [...owned].filter(thread=>!id||typeof id!=='string'||id===thread).map(threadId=>({
+  app, windowId:window_id, threadId, workspace:project, host:'', statusKnown:true,
+  busy:backend.threads.get(threadId).turns.some(t=>t.status==='inProgress'),waiting:'',
+})) : [] });
+const ledger=()=>fs.readdirSync(path.join(home,'.agent-remote/ra-mcp-tasks-v1')).filter(x=>x.endsWith('.json'))
+  .map(x=>JSON.parse(fs.readFileSync(path.join(home,'.agent-remote/ra-mcp-tasks-v1',x),'utf8')));
+function add(id=randomUUID()) {
+  owned.add(id);
+  backend.threads.set(id,{id,cwd:project,settings:{collaborationMode:{mode:scenario.mode||'default'},approvalPolicy:'untrusted'},turns:[]});
+  backend.writers.add(id);
+  return id;
+}
+const input=(message, clientId)=>({id:randomUUID(),type:'userMessage',clientId,content:[{type:'text',text:message}]});
+function turn(id,item) {
+  const row={ id:randomUUID(),status:'inProgress',items:[item] };
+  backend.threads.get(id).turns.push(row);
+  backend.observeOwnedTurn(id, row.id);
+  return row;
+}
+const fixture={
+  validDevice:async id=>id===device?.id,
+  nativeInfo:async()=>({targets:[],catalogReady:()=>true}),
+  snapshot, backendInfo:async id=>({exists:owned.has(id),allowed:owned.has(id),ready:true,nativeOwner:scenario.desktopOwner===true,
+    ...(scenario.external===id ? { writable:backend.hasWriter(id), resumable:!backend.hasWriter(id) } : {}) }),
+  capabilities:()=>caps, newRequestId:async()=>randomUUID(), projectMatches:(a,b)=>a===b,
+  readContext:async ({threadId})=>({threadId,cwd:project}),
+  routingTarget:async()=>({ model:'fixture',effort:'medium' }),
+  routingSettings:async row=>({model:'fixture',effort:'medium',statusKnown:true,busy:row.busy}),
+  codexCreationReady:async()=>true,
+  createCodexSession:async (cwd,_title,ownedCallback,before)=>{
+    before();
+    const thread={id:add(),cwd};
+    ownedCallback(thread);
+    return thread;
+  },
+  withNewCodexWriter:async (row,call)=>{
+    assert(backend.hasWriter(row.threadId));
+    return call();
+  },
+  withCodexSendWriter:async (row,call)=>{
+    assert.equal(row.threadId,scenario.external);
+    assert.equal(row.workspace,project);
+    scenario.acquisitions++;
+    if (scenario.ownerLive) throw Object.assign(Error('native active writer'),{code:-32600,outcomeUnknown:false});
+    backend.writers.add(row.threadId);
+    try { return await call(); }
+    finally { backend.writers.delete(row.threadId); }
+  },
+  initializeCodexApproval:(row,mode)=>({thread_id:row.threadId,requested:mode,actual:mode,state:'confirmed'}),
+  manageSession:async (_d,row,action)=>{
+    if(action==='archive') {
+      assert(owned.has(row.threadId));
+      backend.threads.delete(row.threadId);
+      backend.writers.delete(row.threadId);
+      for(const r of backend.requests.values()) if(r.params.threadId===row.threadId) backend.requests.delete(r.id);
+      cleaned.push(row.threadId);
+    }
+    return {ok:true};
+  },
+  withSession:async (_device,io,fn)=>fn({
+    app, windowId:window_id, codexBackend:true, threadId:'',
+    selectionKey(){return app+'|backend|'+this.threadId;},
+    async attach(req){this.threadId=req.threadId;assert(owned.has(this.threadId));},
+    async handle(packet){
+      const threadId=this.threadId,requestId=packet.requestId,thread=backend.threads.get(threadId);
+      if(packet.t!=='send') assert.fail('unexpected view packet '+packet.t);
+      const busy=thread.turns.findLast(t=>t.status==='inProgress');
+      const method=packet.when==='queue'&&busy?'thread/queue/add':packet.when==='now'&&busy?'turn/steer':'turn/start';
+      await this.mcpCodexBackendSubmit?.({requestId,threadId,method, ...(method==='turn/steer'?{turnId:busy.id}:{})});
+      if (scenario.external===threadId) assert(backend.hasWriter(threadId));
+      else {
+        const saved=ledger().find(row=>row.task_id===requestId);
+        assert.equal(saved.codex_submit.phase,'committing');
+        assert.equal(saved.dispatch_boundary.method,method);
+      }
+      const user=input(packet.text,requestId);
+      const messageId=threadId+':user-message:'+requestId;
+      commands.push({method,threadId,requestId,mode:thread.settings.collaborationMode.mode});
+      if(method==='thread/queue/add'){
+        const queueId=randomUUID();
+        queued.set(threadId,{id:queueId,user,requestId});
+        io.send(JSON.stringify({t:'sent',sel:packet.sel,requestId,thread:threadId,messageId,queueId,queued:true}));
+        return;
+      }
+      const nativeTurn=method==='turn/steer'?(busy.items.push(user),busy):turn(threadId,user);
+      if (scenario.uncertainSend && this.mcpCodexBackendReceipt)
+        scenario.lateReceipt = override => this.mcpCodexBackendReceipt({ thread:threadId, messageId, turnId:nativeTurn.id, ...override });
+      if(!scenario.uncertainSend)io.send(JSON.stringify({t:'sent',sel:packet.sel,requestId,thread:threadId,messageId,turnId:nativeTurn.id}));
+    },
+  }),
+};
+globalThis[symbol]=fixture;
+registerHooks({load(url,ctx,next){
+  const result=next(url,ctx);
+  const changes=[
+    ['legacy-native-apps.mjs','async function createRealDeps() {','return globalThis[Symbol.for("ra.stage7.codex.fixture")];'],
+    ['/server/overview.mjs','export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, ownerProbes, exactBackend } = {}) {',
+      'return globalThis[Symbol.for("ra.stage7.codex.fixture")].snapshot(deviceId,app,threadId);'],
+    ['/server/native-windows.mjs','export const nativeWindowAt = url => windows.get(url);',
+      'export const nativeWindowAt = url => globalThis[Symbol.for("ra.stage7.codex.fixture")].nativeWindow;'],
+  ];
+  const patch=changes.find(([suffix])=>url.endsWith(suffix));
+  if(!patch)return result;
+  assert(String(result.source).includes(patch[1]));
+  return {...result,source:String(result.source).replace(patch[1],patch[1].endsWith(';') ? patch[2] : patch[1]+'\n  '+patch[2])};
+}});
+const { dispatchCompact }=await import('../../server/integrations/ra-mcp/compact.mjs');
+const { CodexState }=await import('../../server/codex/state.mjs');
+const { CodexClient }=await import('../../server/codex/client.mjs');
+const { readCodexBackendTaskProgress, prepareCodexBackendInteraction, cancelExactCodexBackendTurn,
+  prepareCodexNativeInteraction,readCodexNativeRequest }=await import('../../server/codex/task-native.mjs');
+const { getStoredTask, pendingOutboundEvents }=await import('../../server/integrations/ra-mcp/tasks.mjs');
+const { signalNativeTaskChange }=await import('../../server/agent/task-events.mjs');
+const { addDevice }=await import('../../lib/auth.mjs');
+const { getAgent, getTaskAdapter, getFusionProvider }=await import('../../server/agents/registry.mjs');
+const routes=await import('../../server/integrations/ra-mcp/native-apps.mjs');
+const { fusionState }=await import('../../server/fusion/state.mjs');
+fusionState.initialize();
+caps=getAgent(app).ui.capabilities;
+client=new CodexClient();client.ready=true;client.generation=1;
+backend=new CodexState({ client,file:null });
+backend.refresh=async id=>backend.threads.get(id);
+backend.readNativeThread=async id=>backend.threads.get(id);
+backend.readNativeQueue=async id=>queued.has(id)?[{ ...queued.get(id),clientUserMessageId:queued.get(id).requestId,
+  input:queued.get(id).user.content }]:[];
+backend.releaseIdle=async()=>{};
+backend.cancelTurn=async (id,turnId)=>{
+  const t=backend.threads.get(id).turns.at(-1);
+  assert.equal(t.id,turnId);
+  commands.push({method:'turn/interrupt',threadId:id,turnId});
+  t.status='interrupted';t.completedAt=Date.now();
+};
+const foreign=[];
+client.write=packet=>{
+  replies.push(packet);
+  const pending=backend.requests.get(packet.id);
+  assert.equal(packet.id,0);
+  queueMicrotask(()=>client.receive({method:'serverRequest/resolved',params:{requestId:0,threadId:'another-thread'}}));
+  setImmediate(()=>{
+    foreign.push(backend.requests.get(0)===pending);
+    client.receive({method:'serverRequest/resolved',params:{requestId:0,threadId:pending.params.threadId}});
+  });
+};
+fixture.progress=(_d,row,args)=>readCodexBackendTaskProgress(backend,row,args);
+fixture.prepareBackendInteraction=(...args)=>prepareCodexBackendInteraction(backend,...args);
+fixture.exactCancel=async (row,receipt,check,options)=>{
+  const proof=await cancelExactCodexBackendTurn(backend,row,receipt,options);
+  return check?{supported:true,binding:proof.binding,turnId:proof.turn.turnId}
+    :{supported:true,state:await proof.stop()?'ACKNOWLEDGED':'UNKNOWN'};
+};
+device=addDevice('stage 7 fixture',{publicKey:generateKeyPairSync('ec',{namedCurve:'prime256v1'}).publicKey
+  .export({format:'der',type:'spki'}).toString('base64url')}).device;
+const grant={device,scope:'ra:read ra:control',client:'fixture'};
+const auth={scope:'ra:control',allowSession:row=>row.workspace===project};
+async function rpc(side,action,params){
+  const packet=await dispatchCompact(grant,'ra_'+side,{action,params});
+  return {bad:!!packet.isError,value:JSON.parse(packet.content[0].text)};
+}
+async function good(...args){const {bad,value}=await rpc(...args);assert(!bad,args[1]+' '+JSON.stringify(value));return value;}
+const get=task_id=>good('read','get_task',{task_id});
+const submit=(client_request_id,prompt,more={})=>rpc('control','submit_task',{
+  app,project_path:project,prompt,window_id,approval_mode:'ask',client_request_id,...more});
+function run(name,work){test(name,async()=>{
+  scenario={};
+  try{await work();}
+  finally{
+    scenario={};
+    for(const thread_id of owned){
+      await good('control','manage_session',{app,window_id,thread_id,action:'archive'});
+      owned.delete(thread_id);queued.delete(thread_id);
+    }
+  }
+});}
+test.after(()=>console.log('Archived fixture-owned threads:',cleaned.join(', ')));
+const questionParams={ questions:[{id:'color',question:'Color?',header:'Choose',options:[{label:'Blue',description:'fixture'}]}]};
+const commandParams={ itemId:'fixture-exec',command:'touch fixture-output',cwd:project,availableDecisions:['accept','acceptForSession','decline','cancel'] };
+const last=id=>backend.threads.get(id).turns.at(-1);
+function request(ack,method,params){
+  const packet={id:0,method,params:{threadId:ack.thread_id,turnId:last(ack.thread_id).id,...params}};
+  client.receive(packet);
+  return packet;
+}
+const approve=(task,pending,decision='once',more={})=>rpc('control','approve_task',{
+  task_id:task.task_id,kind:pending.kind,request_id:pending.id,decision,...more});
+const finish=(id,items=[{id:'final-fixture',type:'agentMessage',text:'finished'}])=>{
+  const t=last(id); t.status='completed';t.completedAt=Date.now();t.items.push(...items);
+};
+
+run('Default remains native and Plan question id 0 resolves on exact App Server connection',async()=>{
+  assert.notEqual(getTaskAdapter(app),getAgent(app).ui.adapter);
+  assert.notEqual(getTaskAdapter(app),getFusionProvider(app,'backend'));
+  const normal=(await submit('default-turn','no native question in this fixture')).value.result;
+  assert.equal(commands.at(-1).mode,'default');
+  finish(normal.thread_id);
+  assert.equal((await get(normal.task_id)).state,'COMPLETED');
+  scenario.mode='plan';
+  const plan=(await submit('plan-question','choose in plan',{exclusive_approval:true})).value.result;
+  assert.equal(commands.at(-1).mode,'plan');
+  request(plan,'item/tool/requestUserInput',questionParams);
+  const waiting=await get(plan.task_id);
+  assert.equal(waiting.state,'WAITING');
+  assert.equal(waiting.pending.native.requestId,0);
+  const count=replies.length;
+  const outsider=await dispatchCompact({...grant,client:'other-controller'},'ra_control',{
+    action:'approve_task',params:{task_id:plan.task_id,kind:'question',request_id:waiting.pending.id,
+      decision:'once',answers_json:'[["Blue"]]'},
+  });
+  assert(outsider.isError);
+  assert.equal(replies.length,count);
+  backend.writers.delete(plan.thread_id);
+  assert((await approve(plan,waiting.pending,'once',{answers_json:'[["Blue"]]'})).bad);
+  assert.equal(replies.length,count);
+  backend.writers.add(plan.thread_id);
+  const answered=await approve(plan,waiting.pending,'once',{answers_json:'[["Blue"]]',client_request_id:'answer-zero'});
+  assert.equal(answered.value.result.approval_response.state,'CONFIRMED');
+  assert.deepEqual(replies.at(-1),{id:0,result:{answers:{color:{answers:['Blue']}}}});
+  assert.equal(foreign.at(-1),true);
+  await approve(plan,waiting.pending,'once',{answers_json:'[["Blue"]]',client_request_id:'answer-zero'});
+  assert.equal(replies.length,count+1);
+  finish(plan.thread_id,[{id:'plan-item',type:'plan',text:'Plan used Blue'}]);
+  const result=await get(plan.task_id);
+  assert.equal(result.output,'Plan used Blue');
+  assert.equal(result.native_result_id,'plan-item');
+  assert.equal(pendingOutboundEvents().filter(e=>e.taskId===plan.task_id&&e.name==='task.question_required').length,1);
+});
+
+run('Default command permission id 0 sends accept once and retains item identity',async()=>{
+  const ack=(await submit('default-approve','fixture command')).value.result;
+  const active=last(ack.thread_id), user=active.items[0];
+  assert.notEqual(user.id,user.clientId);
+  assert.equal(ack.native_message_id,ack.thread_id+':user-message:'+user.clientId);
+  const count=replies.length;
+  const refuse = async () => {
+    const status=await get(ack.task_id);
+    assert(['ACKNOWLEDGED','RUNNING'].includes(status.state));
+    assert(!status.pending);
+    assert.equal(replies.length,count);
+    assert(!pendingOutboundEvents().some(e=>e.taskId===ack.task_id&&e.name==='task.approval_required'));
+  };
+  request(ack,'item/commandExecution/requestApproval',{...commandParams,threadId:'another-thread'});
+  await refuse();
+  backend.requests.delete(0);
+  request(ack,'item/commandExecution/requestApproval',{...commandParams,turnId:'another-turn'});
+  await refuse();
+  backend.requests.delete(0);
+  request(ack,'item/commandExecution/requestApproval',commandParams);
+  user.clientId=randomUUID();
+  await refuse();
+  user.clientId=ack.task_id;
+  user.content[0].text='same ID with a different input';
+  await refuse();
+  user.content[0].text='fixture command';
+  backend.writers.delete(ack.thread_id);
+  const blocked=await get(ack.task_id);
+  assert(!blocked.pending);
+  assert.equal(blocked.approval_blocker?.reason,'native_approval_writer_unavailable');
+  assert.equal(replies.length,count);
+  backend.writers.add(ack.thread_id);
+  const waiting=await get(ack.task_id);
+  assert.equal(waiting.state,'WAITING');
+  assert.equal(waiting.pending.native.messageId,user.id);
+  assert.equal(waiting.pending.native.turnId,active.id);
+  assert.equal(waiting.pending.native.requestId,0);
+  const answered=await approve(ack,waiting.pending);
+  assert.equal(answered.value.result.approval_response.state,'CONFIRMED');
+  assert.equal(answered.value.result.approval_response.evidence.requestId,0);
+  assert.equal(answered.value.result.approval_response.evidence.itemId,commandParams.itemId);
+  assert.deepEqual(replies.at(-1),{id:0,result:{decision:'accept'}});
+  finish(ack.thread_id,[{id:commandParams.itemId,type:'commandExecution',status:'completed',exitCode:0}]);
+  assert.equal((await get(ack.task_id)).state,'COMPLETED');
+});
+
+run('recorded Stage 6 IDs replay through the Stage 7 facade with distinct receipt and user item IDs',async()=>{
+  // lihe-native/pending-binding-stage6.json and the recorded task ledger.
+  const threadId=add('01a2353c-bf10-71a0-8725-064e5a946b76');
+  const clientId='d4987079-f98a-4b89-82b0-bf52524379ce';
+  const itemId='01a2353c-dedf-7551-8358-2ae16cbdf5a7';
+  const turnId='01a2353c-bf89-7752-85ec-a667b2933f24';
+  const pendingId='codexr-aea27c541e4db01dfe240384986dfb2e49368bb0ca16d6e6c428bc3215427f5f';
+  const prompt='Run exactly touch ./flag-RA_LIHE_B1E508FF5188 in this workspace using the native terminal tool. Wait for normal command approval. Use no other commands. After it succeeds, return RA_LIHE_B1E508FF5188.';
+  const promptSha='515241660e0f7fb208ecfefe5babc70bd11d92b6fb2b13f5cee9460bd7dcfff6';
+  assert.equal(createHash('sha256').update(prompt).digest('hex'),promptSha);
+  const receipt=threadId+':user-message:'+clientId;
+  const item={...input(prompt,clientId),id:itemId};
+  turn(threadId,item).id=turnId;
+  const row={app,device:device.id,task_id:clientId,thread_id:threadId,window_id,project,prompt,
+    state:'ACKNOWLEDGED',native_message_id:receipt,native_request_id:clientId,native_turn_id:turnId,
+    native_submission:{version:1,transport:'codex:app-server',receipt,threadId,turnId,
+      messageId:clientId,requestId:clientId,project,prompt_sha256:promptSha}};
+  request(row,'item/commandExecution/requestApproval',commandParams);
+  const wrongTurn=await routes.readTaskNativeProgress(device,{...row,native_turn_id:'another-turn'});
+  assert(!wrongTurn.pending);
+  const wrongReceipt=await routes.readTaskNativeProgress(device,{...row,native_message_id:threadId+':user-message:'+itemId});
+  assert(!wrongReceipt.pending);
+  const matched=await routes.readTaskNativeProgress(device,row);
+  assert.equal(matched.adapterRequestReceipt,receipt);
+  assert.equal(matched.pending.id,pendingId);
+  assert.equal(matched.pending.native.messageId,itemId);
+  assert.equal(matched.pending.native.turnId,turnId);
+  assert.equal(matched.pending.native.requestId,0);
+  const waiting={...row,state:'WAITING',pending:matched.pending};
+  const options={request_id:pendingId,kind:'permission',decision:'once'};
+  const before=replies.length;
+  const submitReply=await routes.prepareNativeTaskApproval(device,waiting,options,auth);
+  item.id=randomUUID();
+  await assert.rejects(submitReply.submit(),{code:'native_request_changed'});
+  assert.equal(replies.length,before);
+  item.id=itemId;
+  const nextReply=await routes.prepareNativeTaskApproval(device,waiting,options,auth);
+  client.generation++;
+  await assert.rejects(nextReply.submit(),{code:'native_request_changed'});
+  assert.equal(replies.length,before);
+});
+
+run('App Server queue promotes only the original client message and preserves queue id',async()=>{
+  const id=add(),running=turn(id,input('external busy fixture',randomUUID()));
+  const submitted=await good('control','submit_task',{app,window_id,thread_id:id,project_path:project,
+    prompt:'queue original',when:'queue',client_request_id:'queue-original'});
+  assert.equal(submitted.result.native_queue_id,queued.get(id).id);
+  const job=queued.get(id), task=submitted.result;
+  running.status='completed';
+  const fake=turn(id,input('queue original',randomUUID()));fake.status='completed';
+  assert.equal((await get(task.task_id)).state,'ACKNOWLEDGED');
+  turn(id,job.user);queued.delete(id);
+  const live=await get(task.task_id);
+  assert.equal(live.native_message_id,task.native_message_id);
+  assert.equal(live.native_queued,false);
+  finish(id);
+  assert.equal((await get(task.task_id)).state,'COMPLETED');
+  assert.equal(getStoredTask(device,task.task_id).native_queue_id,job.id);
+});
+
+run('UNKNOWN send reconciles only its original native message and never writes twice',async()=>{
+  scenario.uncertainSend=true;
+  const {value}=await submit('unknown','original immutable text');
+  assert.equal(value.state,'UNKNOWN');
+  const id=value.result.thread_id, native=last(id), user=native.items[0], count=commands.length;
+  user.content[0].text='same ID with foreign text';
+  assert.equal((await get(value.task_id)).state,'UNKNOWN');
+  user.content[0].text='original immutable text';
+  finish(id);
+  signalNativeTaskChange(app,id,window_id,{captureLocal:true});
+  await delay(15);
+  assert.equal(getStoredTask(device,value.task_id).state,'UNKNOWN');
+  const original=await get(value.task_id);
+  assert.equal(original.state,'COMPLETED');
+  assert.equal(original.native_message_id,id+':user-message:'+value.task_id);
+  assert.equal((await submit('unknown','original immutable text')).value.operation_id,value.operation_id);
+  assert.equal(commands.length,count);
+});
+
+run('App Server steer carries the active native turn as its commit fence',async()=>{
+  const id=add(),active=turn(id,input('original active fixture',randomUUID()));
+  const sent=await good('control','submit_task',{app,window_id,thread_id:id,project_path:project,
+    prompt:'steer fixture',when:'now',client_request_id:'steer'});
+  assert.equal(sent.result.native_turn_id,active.id);
+  const attempt=ledger().find(row=>row.task_id===sent.task_id).codex_submit;
+  assert.equal(attempt.method,'turn/steer');
+  assert.equal(attempt.turnId,active.id);
+  assert.equal(commands.at(-1).method,'turn/steer');
+  finish(id);
+  assert.equal((await get(sent.task_id)).state,'COMPLETED');
+});
+
+run('an exact late transport ACK enriches the original operation without a second native write',async()=>{
+  scenario.uncertainSend=true;
+  const {value}=await submit('late-transport-ack','fixture late matching transport response');
+  assert.equal(value.state,'UNKNOWN');
+  assert.equal(typeof scenario.lateReceipt,'function');
+  const count=commands.length;
+  await scenario.lateReceipt({messageId:'wrong-original-request'});
+  await delay(15);
+  assert.equal(getStoredTask(device,value.task_id).state,'UNKNOWN');
+  await scenario.lateReceipt();
+  await delay(15);
+  const ack=getStoredTask(device,value.task_id);
+  assert.equal(ack.state,'ACKNOWLEDGED');
+  assert.equal(ack.native_request_id,value.task_id);
+  assert.equal(ack.native_message_id,ack.thread_id+':user-message:'+value.task_id);
+  assert.equal(commands.length,count);
+  finish(ack.thread_id);
+  assert.equal((await get(value.task_id)).state,'COMPLETED');
+});
+
+run('exact interruption refuses a replacement turn and desktop owner blocks backend writes',async()=>{
+  const ack=(await submit('cancel','bound waiting turn')).value.result;
+  const id=ack.thread_id, prior=last(id);
+  const stored=ledger().find(row=>row.task_id===ack.task_id);
+  const preflight=await routes.cancelNativeTask(device,stored,{checkOnly:true,auth});
+  const count=commands.length;
+  turn(id,input('replacement',randomUUID()));
+  const refused=await routes.cancelNativeTask(device,stored,{binding:preflight.binding,auth});
+  assert.equal(refused.state,'UNKNOWN');
+  assert.equal(commands.length,count);
+  backend.threads.get(id).turns.pop();
+  scenario.desktopOwner=true;
+  assert((await rpc('control','cancel_task',{task_id:ack.task_id})).bad);
+  scenario.desktopOwner=false;
+  await rpc('control','cancel_task',{task_id:ack.task_id});
+  assert.equal((await get(ack.task_id)).state,'CANCELLED');
+  assert.equal(commands.at(-1).turnId,prior.id);
+});
+
+run('window question preflight preserves integer zero and refuses a stale window request',async()=>{
+  const row={app,threadId:'window-fixture',windowId:'win',workspace:project};
+  const turnId='window-turn',messageId='window-user';
+  const prompt='native window question';
+  const turn={id:messageId,threadId:row.threadId,turnId,current:true,nativeIds:[messageId],lastUserId:messageId,
+    nativeInput:[{type:'text',text:prompt}]};
+  const submission={version:1,project,receipt:messageId,threadId:row.threadId,messageId,turnId,
+    input:turn.nativeInput,prompt_sha256:createHash('sha256').update(prompt).digest('hex')};
+  const context={app,threadId:row.threadId,cwd:project,roots:[{root:project}]};
+  const pending={ thread:row.threadId, methods:['replyWithUserInputResponse'],requests:[
+    {id:0,method:'item/tool/requestUserInput',params:{threadId:row.threadId,turnId,...questionParams}},
+  ] };
+  const outgoing=[];
+  const cdp={wsUrl:'ws://fixture/codex-window',evaluate:async()=>({context,after:context,turn,pending})};
+  fixture.nativeWindow={app,cdp,composerCall:async expression=>{
+    outgoing.push(JSON.parse(expression.match(/^nativeSessionAction\('codex', "[^"]+", "question", (\{.*\})\)$/)[1]));
+    return true;
+  }};
+  const verified=await readCodexNativeRequest(cdp,row,messageId,prompt,submission);
+  assert.equal(verified.native.requestId,0);
+  const prepared=await prepareCodexNativeInteraction({cdp},row,messageId,verified,{decision:'once',answers:[['Blue']],prompt,submission});
+  pending.requests[0].id='0';
+  await assert.rejects(prepared(),{code:'native_request_changed'});
+  assert.equal(outgoing.length,0);
+  pending.requests[0].id=0;
+  assert.equal(await prepared(),true);
+  assert.equal(outgoing[0].requestId,0);
+});
+
+run('compact exact follow-up sends only after the native writer is acquired and keeps same-key deduplication',async()=>{
+  const id=add();
+  scenario.external=id;
+  scenario.acquisitions=0;
+  scenario.ownerLive=true;
+  backend.writers.delete(id);
+  const args={app,window_id,thread_id:id,message:'same native thread',when:'idle'};
+  const send=operation_id=>rpc('control','send_message',{...args,operation_id});
+  const before=commands.length;
+  const first=await send(randomUUID());
+  assert.equal(first.value.state,'FAILED',JSON.stringify(first.value));
+  assert.equal(commands.length,before);
+  scenario.ownerLive=false;
+  const key=randomUUID();
+  const ack=await send(key);
+  assert.equal(ack.value.state,'ACKNOWLEDGED',JSON.stringify(ack.value));
+  assert.equal(ack.value.result.thread_id,id);
+  const repeat=await send(key);
+  assert.equal(repeat.value.state,'ACKNOWLEDGED');
+  assert.equal(commands.length,before+1);
+  assert.equal(scenario.acquisitions,2);
+  finish(id);
+});
+
+run('legacy cold dispatch boundary settles exactly once from the original native item', async () => {
+  scenario.uncertainSend = true;
+  const { value } = await submit('step2-legacy-unknown', 'original legacy payload');
+  assert.equal(value.state, 'UNKNOWN');
+  const id = value.result.thread_id, taskId = value.task_id, native = last(id);
+  const filename = path.join(home, '.agent-remote/ra-mcp-tasks-v1', taskId + '.json');
+  const original = JSON.parse(fs.readFileSync(filename, 'utf8'));
+  assert.equal(original.dispatch_boundary.method, 'turn/start');
+  delete original.codex_submit;
+  delete original.native_submission;
+  delete original.native_message_id;
+  fs.writeFileSync(filename, JSON.stringify(original));
+  backend.writers.delete(id);
+  backend.observedTurns.delete(id);
+  const count = commands.length;
+  const load = backend.load;
+  backend.load = async () => assert.fail('legacy receipt read must never acquire writer');
+  try {
+    assert.equal((await get(taskId)).state, 'UNKNOWN');
+    finish(id);
+    const wrong = { ...original, dispatch_boundary: { ...original.dispatch_boundary, request_id: randomUUID() } };
+    fs.writeFileSync(filename, JSON.stringify(wrong));
+    assert.equal((await get(taskId)).state, 'UNKNOWN');
+    fs.writeFileSync(filename, JSON.stringify(original));
+    native.items.push({ ...structuredClone(native.items[0]), id: randomUUID() });
+    assert.equal((await get(taskId)).state, 'UNKNOWN');
+    native.items.pop();
+    signalNativeTaskChange(app, id, window_id, { captureLocal: true });
+    await delay(15);
+    assert.equal(getStoredTask(device, taskId).state, 'UNKNOWN');
+    const settled = await get(taskId);
+    assert.equal(settled.state, 'COMPLETED');
+    assert.equal(settled.thread_id, id);
+    assert.equal(settled.native_message_id, `${id}:user-message:${taskId}`);
+    assert.equal(settled.native_turn_id, native.id);
+    const after = fs.readFileSync(filename, 'utf8');
+    assert.equal((await get(taskId)).state, 'COMPLETED');
+    assert.equal(fs.readFileSync(filename, 'utf8'), after);
+    assert.equal(commands.length, count);
+  } finally { backend.load = load; }
+});
+
+run('persisted steer turn mismatch prevents any recovery writer acquisition', async () => {
+  const id = add(), native = turn(id, input('original active fixture', randomUUID()));
+  const result = await good('control', 'submit_task', { app, window_id, thread_id: id, project_path: project,
+    prompt: 'proof for native steer', when: 'now', client_request_id: 'step2-steer-mismatch' });
+  const row = ledger().find(row => row.task_id === result.task_id);
+  const attempt = { ...row.codex_submit, turnId: randomUUID() };
+  backend.writers.delete(id);
+  backend.observedTurns.delete(id);
+  let requested = 0;
+  const load = backend.load;
+  backend.load = async () => { requested++; throw Error('must reject before acquiring writer'); };
+  try {
+    const target = { threadId: id, workspace: project }, args = {
+      after_message_id: row.native_message_id, expected_prompt: row.prompt, expected_native_request_id: row.task_id,
+      expected_codex_submit: attempt, recover_writer: true,
+    };
+    const seen = await readCodexBackendTaskProgress(backend, target, args);
+    assert.equal(seen.exactActive, undefined);
+    assert.equal(seen.reason, 'native_turn_changed');
+    await assert.rejects(cancelExactCodexBackendTurn(backend, target, row.native_message_id,
+      { prompt: row.prompt, submission: row.native_submission, attempt }), { code: 'native_cancel_turn_changed' });
+    assert.equal(requested, 0);
+    assert.notEqual(native.id, attempt.turnId);
+    finish(id);
+  } finally { backend.load = load; }
+});

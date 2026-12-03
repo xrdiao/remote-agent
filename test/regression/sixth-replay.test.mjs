@@ -1,0 +1,268 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { registerHooks } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+assert(os.homedir().startsWith(import.meta.dirname + '/.test-'));
+const app = 'fixture-sixth', transportId = app + ':fixture', windowId = 'fixture-window';
+const sessions = new Map(), writes = [], removed = [], owned = new Set();
+const root = os.homedir();
+let sequence = 0, project;
+globalThis.fetch = () => { throw Error('unexpected native fetch in fixture'); };
+
+const assertSame = (binding, context) => {
+  const row = sessions.get(binding.threadId);
+  if (!row || row.binding.deviceId !== context.device.id || row.binding.projectPath !== binding.projectPath && binding.projectPath)
+    throw new TaskAdapterError('binding_mismatch', 'binding_mismatch');
+  return row;
+};
+const getProof = (row, kind = 'fixture') => evidence(kind, row.binding, {
+  nativeRequestId: row.nativeRequestId, nativeMessageId: row.nativeMessageId, nativeTurnId: row.nativeTurnId,
+  requestId: row.state === 'waiting' ? 'fixture-question' : undefined,
+});
+const observe = (binding, _input, context) => {
+  const row = assertSame(binding, context);
+  const state = row.state;
+  const proof = row.badProof ? evidence('wrong_turn', row.binding, { nativeMessageId: 'other-message', nativeTurnId: row.nativeTurnId }) : getProof(row);
+  return { state, binding: row.binding, proof, observedAt: Date.now(), nativeMessageId: row.nativeMessageId,
+    nativeTurnId: row.nativeTurnId, output: state === 'completed' ? 'fixture output' : undefined,
+    activeTurn: ['running', 'waiting'].includes(state) ? { nativeTurnId: row.nativeTurnId } : undefined,
+    pendingRequest: state === 'waiting' ? { kind: 'question', requestId: 'fixture-question' } : undefined };
+};
+const prepare = (binding, { options }, context) => {
+  const row = assertSame(binding, context);
+  assert.equal(row.state, 'waiting');
+  return { binding: row.binding, requestId: options.request_id };
+};
+const reply = (action, binding, request, context) => {
+  const row = assertSame(binding, context);
+  writes.push({ op: action, context });
+  row.state = 'running';
+  return { action, binding: row.binding, outcome: 'confirmed', requestId: request.requestId,
+    proof: getProof(row, action), observedAt: Date.now() };
+};
+
+globalThis[Symbol.for('ra.registry.fixture')] = {
+  contractVersion: 1,
+  async probeRuntime() { return { app, state: 'ready', sessions: [...sessions.values()].map(row => row.binding), operations: {}, observedAt: Date.now() }; },
+  async listSessions(context) { return { sessions: [...sessions.values()].filter(row => row.binding.deviceId === context.device.id).map(row => row.binding) }; },
+  async readSession(binding, _query, context) {
+    const row = assertSame(binding, context);
+    return { app, thread_id: row.binding.threadId, messages: [] };
+  },
+  validateTask: ({ model }) => ({ model }),
+  planCreate(input, context) { return { input, binding: { app, transportId, deviceId: context.device.id,
+    projectScope: input.project_scope, projectPath: input.project, bindingVersion: 1 } }; },
+  async createSession(plan, context) {
+    context.auth.beforeCreate();
+    const threadId = 'fixture-created-' + ++sequence;
+    owned.add(threadId);
+    const binding = { ...plan.binding, threadId, nativeSessionId: threadId, windowId };
+    sessions.set(threadId, { binding, state: 'idle' });
+    writes.push({ op: 'create', context });
+    return { outcome: 'submitted', binding, observedAt: Date.now(), proof: evidence('creation', binding) };
+  },
+  async verifyBinding(binding, _input, context) {
+    const row = assertSame(binding, context);
+    return { binding: row.binding, proof: getProof(row) };
+  },
+  async send(binding, input, context) {
+    const row = assertSame(binding, context);
+    row.nativeRequestId = context.taskId || input.operation_id;
+    row.nativeMessageId = binding.threadId + ':user:' + row.nativeRequestId;
+    row.nativeTurnId = 'turn-' + row.nativeRequestId;
+    context.auth?.beforeSubmit?.({ threadId: binding.threadId, requestId: row.nativeRequestId, method: 'fixture.send', messageId: row.nativeMessageId });
+    writes.push({ op: 'send', context, requestId: row.nativeRequestId });
+    row.state = 'running';
+    if (input.message === 'uncertain') throw new TaskAdapterError('outcome_unknown', 'native_send_outcome_unknown');
+    return { outcome: 'submitted', binding: row.binding, observedAt: Date.now(), operationId: context.operationId,
+      nativeRequestId: row.nativeRequestId, nativeMessageId: row.nativeMessageId, nativeTurnId: row.nativeTurnId,
+  requestId: row.state === 'waiting' ? 'fixture-question' : undefined, proof: getProof(row) };
+  },
+  readProgress: observe,
+  reconcile: observe,
+  async prepareCancel(binding, _input, context) {
+    const row = assertSame(binding, context);
+    return { binding: row.binding, supported: true, native: { turnId: row.nativeTurnId } };
+  },
+  async cancel(binding, { options }, context) {
+    const row = assertSame(binding, context);
+    assert.equal(options.binding.turnId, row.nativeTurnId);
+    writes.push({ op: 'cancel', context });
+    return { action: 'cancel', binding: row.binding, outcome: 'acknowledged', requestId: row.nativeRequestId,
+      observedAt: Date.now(), proof: getProof(row) };
+  },
+  verifyCancel: observe,
+  prepareApproval: prepare,
+  approve: (...args) => reply('approve', ...args),
+  prepareQuestion: prepare,
+  answerQuestion: (...args) => reply('answer', ...args),
+  subscribeSignals() { return () => {}; },
+  async manageSession(binding, input, context) {
+    const row = assertSame(binding, context);
+    return { thread_id: row.binding.threadId, action: input.action };
+  },
+};
+
+function insert(source, anchor, addition) {
+  assert.equal(source.split(anchor).length, 2);
+  return source.replace(anchor, addition + anchor);
+}
+registerHooks({ load(url, context, next) {
+  const module = next(url, context);
+  if (url.endsWith('/server/agents/definitions.mjs')) return { ...module, source: insert(String(module.source),
+    ']);\n\nexport function executionAgentIds', `  { id: '${app}', name: 'Fixture Sixth', role: 'executor',
+    task: { order: 5, catalogOrder: 5, transports: { fixture: '${transportId}' }, capabilities: { manageSession: true } } },\n`) };
+  if (url.endsWith('/server/agents/registry.mjs')) return { ...module, source: insert(String(module.source),
+    '  fusion: { implementation: fusion },', `  '${app}': { task: globalThis[Symbol.for('ra.registry.fixture')] },\n`) };
+  return module;
+}});
+
+const { evidence, TaskAdapterError } = await import('../../server/integrations/ra-mcp/task-adapter.mjs');
+const { fusionState } = await import('../../server/fusion/state.mjs');
+fusionState.initialize();
+const { addDevice } = await import('../../lib/auth.mjs');
+const { handleHubRequest } = await import('../../server/integrations/ra-mcp/hub-adapter.mjs');
+const { dispatchCompact } = await import('../../server/integrations/ra-mcp/compact.mjs');
+const { getAgent } = await import('../../server/agents/registry.mjs');
+const { taskEventId } = await import('../../server/integrations/ra-mcp/task-outbox.mjs');
+const { pendingOutboundEvents, recordOutboundDelivery } = await import('../../server/integrations/ra-mcp/tasks.mjs');
+const { signalNativeTaskChange } = await import('../../server/agent/task-events.mjs');
+const { dispatchCapacity } = await import('../../server/agent/dispatch-capacity.mjs');
+
+const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'der', type: 'spki' });
+const device = addDevice('Isolated fixture', { publicKey: key.toString('base64url') }).device;
+assert(device.id);
+const access = { device, scope: 'ra:read ra:control', client: 'registry-fixture' };
+const otherDevice = addDevice('Isolated second device', { publicKey: key.toString('base64url') }).device;
+const tool = async (side, action, params, options, principal = access) => {
+  const packet = await dispatchCompact(principal, 'ra_' + side, { action, params }, options);
+  return { error: packet.isError, value: JSON.parse(packet.content[0].text) };
+};
+const good = async (...args) => {
+  const packet = await tool(...args);
+  assert(!packet.error, `unexpected error for ${args[1]}: ${JSON.stringify(packet.value)}`);
+  return packet.value;
+};
+const start = async (client_request_id, prompt) => {
+  const receipt = await tool('control', 'submit_task', { app, project_path: project, prompt, client_request_id, session_policy: 'new' });
+  if (prompt !== 'uncertain') assert(!receipt.error, JSON.stringify(receipt.value));
+  return receipt.value;
+};
+const read = task_id => good('read', 'get_task', { task_id });
+const cleanup = () => {
+  for (const id of owned) {
+    assert(sessions.delete(id));
+    owned.delete(id);
+    removed.push(id);
+  }
+};
+async function testcase(name, fn) {
+  test(name, async () => {
+    project = fs.mkdtempSync(path.join(root, 'fixture-project-'));
+    try { await fn(); } finally { cleanup(); }
+    assert(!owned.size);
+  });
+}
+
+await testcase('compact MCP/Hub source, sixth definition and adapter, durable idempotency/outbox', async () => {
+  const entry = getAgent(app);
+  assert(entry.task);
+  assert.equal(entry.ui, null);
+  assert.equal(entry.fusion, null);
+  const describe = await good('read', 'describe', { action: 'submit_task' });
+  assert.deepEqual(describe.inputSchema.properties.app.enum, ['opencode','codex','cursor','devin','claude',app]);
+  const ack = await start('fixture-submit-complete', 'complete normally');
+  assert.equal(ack.state, 'ACKNOWLEDGED');
+  assert.equal(ack.result.state, 'ACKNOWLEDGED');
+  assert.equal(ack.result.native_turn_id, 'turn-' + ack.task_id);
+  assert.equal(writes.filter(w => w.op === 'send').length, 1);
+  const write = writes.find(w => w.op === 'send');
+  assert.equal(write.context.operationId, ack.operation_id);
+  assert.equal(write.context.clientRequestId, 'fixture-submit-complete');
+  assert.equal(write.requestId, ack.task_id);
+  assert.equal((await start('fixture-submit-complete', 'complete normally')).operation_id, ack.operation_id);
+  assert.equal(writes.filter(w => w.op === 'send').length, 1);
+  const params = { app, window_id: windowId, thread_id: ack.result.thread_id };
+  const hub = { id: 'fixture-computer', getAuthorization: () => ({
+    token: req => req.headers.authorization === 'Bearer fixture-token' ? access : null,
+  }) };
+  const frame = { protocol_version: 1, computer_id: hub.id, access_token: 'fixture-token',
+    type: 'call', request_id: 'fixture-hub-read', tool: 'ra_read', arguments: { action: 'list_sessions', params: { app } } };
+  const list = await handleHubRequest(frame, hub);
+  assert.deepEqual(JSON.parse(list.result.content[0].text).sessions.map(row => row.thread_id), [params.thread_id]);
+  const lookup = await handleHubRequest({ ...frame, type: 'receipt', request_id: 'fixture-hub-receipt',
+    action: 'submit_task', client_request_id: 'fixture-submit-complete' }, hub);
+  assert.equal(JSON.parse(lookup.result.content[0].text).id, ack.operation_id);
+  assert.equal((await handleHubRequest({ ...frame, computer_id: 'wrong' }, hub)).error, 'computer_id_mismatch');
+  assert.equal((await good('read', 'read_session', params)).thread_id, params.thread_id);
+  assert((await tool('read', 'read_session', params, undefined, { ...access, device: otherDevice })).error);
+  assert.equal((await good('read', 'list_session_actions', params)).thread_id, params.thread_id);
+  const row = sessions.get(params.thread_id);
+  row.state = 'completed';
+  row.badProof = true;
+  assert.notEqual((await read(ack.task_id)).state, 'COMPLETED');
+  assert(!pendingOutboundEvents().some(event => event.taskId === ack.task_id));
+  row.badProof = false;
+  assert.equal((await read(ack.task_id)).state, 'COMPLETED');
+  assert.equal((await read(ack.task_id)).output, 'fixture output');
+  const events = pendingOutboundEvents().filter(event => event.taskId === ack.task_id);
+  assert.equal(events.length, 1);
+  const [event] = events;
+  assert.equal(event.name, 'task.completed');
+  assert.equal(event.project, project);
+  assert.equal(event.nativeMessageId, row.nativeMessageId);
+  assert.equal(event.nativeTurnId, row.nativeTurnId);
+  const packet = { name: event.name, eventId: taskEventId(event), timestamp: new Date(event.at).toISOString(),
+    data: { app, thread_id: params.thread_id } };
+  await assert.rejects(recordOutboundDelivery(device.id, ack.task_id, { ...packet, data: { ...packet.data, thread_id: 'wrong' } },
+    'fixture-subscription', { state: 'accepted' }), /identity_changed/);
+  await recordOutboundDelivery(device.id, ack.task_id, packet, 'fixture-subscription', { state: 'accepted' });
+  assert(!pendingOutboundEvents().some(event => event.taskId === ack.task_id));
+});
+
+await testcase('uncertain SDK-style receipt is isolated and never sent twice', async () => {
+  const before = writes.filter(w => w.op === 'send').length;
+  const pending = await start('fixture-submit-unknown', 'uncertain');
+  assert.equal(pending.state, 'UNKNOWN');
+  assert.equal(pending.result.native_request_id, pending.task_id);
+  const capacity = dispatchCapacity(app, { details: true });
+  assert(!capacity.holders.flat().some(holder => holder.taskId === pending.task_id));
+  assert(capacity.isolated.some(holder => holder.taskId === pending.task_id && holder.occupies === false));
+  signalNativeTaskChange(app, pending.result.thread_id, windowId, { captureLocal: true });
+  assert.equal((await read(pending.task_id)).state, 'UNKNOWN');
+  assert.equal((await start('fixture-submit-unknown', 'uncertain')).task_id, pending.task_id);
+  assert.equal((await tool('control', 'start_task', { task_id: pending.task_id, client_request_id: 'fixture-start-replay' })).value.state, 'UNKNOWN');
+  assert.equal(writes.filter(w => w.op === 'send').length, before + 1);
+});
+
+await testcase('question answer and precise cancel use separate preflight and native proof', async () => {
+  const ack = await start('fixture-submit-cancel', 'cancel normally');
+  const row = sessions.get(ack.result.thread_id);
+  row.state = 'waiting';
+  assert.equal((await read(ack.task_id)).state, 'WAITING');
+  const answer = await good('control', 'approve_task', { task_id: ack.task_id, kind: 'question',
+    request_id: 'fixture-question', decision: 'once', answers_json: '[["first"]]', client_request_id: 'fixture-answer' });
+  assert.equal(answer.state, 'ACKNOWLEDGED');
+  assert.equal(writes.filter(item => item.op === 'answer').length, 1);
+  const duplicate = await tool('control', 'approve_task', { task_id: ack.task_id, kind: 'question',
+    request_id: 'fixture-question', decision: 'once', answers_json: '[["first"]]', client_request_id: 'fixture-answer' });
+  assert(duplicate.error);
+  assert.equal(writes.filter(item => item.op === 'answer').length, 1);
+  const { value: cancelled } = await tool('control', 'cancel_task', { task_id: ack.task_id, client_request_id: 'fixture-cancel' });
+  assert.equal(cancelled.state, 'UNKNOWN');
+  row.state = 'cancelled';
+  row.badProof = true;
+  assert.equal((await read(ack.task_id)).state, 'UNKNOWN');
+  row.badProof = false;
+  assert.equal((await read(ack.task_id)).state, 'CANCELLED');
+  assert.equal(writes.filter(item => item.op === 'cancel').length, 1);
+});
+
+test.after(() => {
+  assert.equal(removed.length, sequence);
+  console.log('Mock session IDs removed per case:', removed.join(', '));
+});

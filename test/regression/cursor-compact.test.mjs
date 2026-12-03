@@ -1,0 +1,624 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID, generateKeyPairSync } from 'node:crypto';
+import { registerHooks } from 'node:module';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+const load = relative => import(pathToFileURL(path.join(process.env.CANDIDATE, relative)).href);
+import { setTimeout as delay } from 'node:timers/promises';
+
+const home = os.homedir();
+assert(home.startsWith(import.meta.dirname + '/.test-'));
+assert.equal(home, process.env.RA_MCP_TEST_ROOT);
+const project = fs.mkdtempSync(path.join(home, 'project-'));
+const app = 'cursor', windowId = 'cursor-window-fixture', ws = 'ws://fixture/cursor-page';
+const rows = new Map(), calls = [], cleaned = [], owned = new Set();
+const symbol = Symbol.for('ra.stage5.cursor.fixture');
+let next = 0, scenario, paired, generation = 0, ackSdk = false;
+const taskDirectory = path.join(home, '.agent-remote', 'ra-mcp-tasks-v1');
+const ref = thread_id => ({ app, window_id: windowId, thread_id });
+const taskFiles = () => fs.readdirSync(taskDirectory).filter(name => name.endsWith('.json'))
+  .map(name => JSON.parse(fs.readFileSync(path.join(taskDirectory, name), 'utf8')));
+const count = action => calls.filter(call => call.action === action).length;
+function createSession() {
+  const threadId = 'fixture-cursor-' + ++next;
+  const row = { app, windowId, threadId, workspace: project, host: '', statusKnown: true, busy: false,
+    waiting: '', title: 'fixture only', queue: [], history: [], turns: new Map(), state: 'idle' };
+  rows.set(threadId, row);
+  owned.add(threadId);
+  return row;
+}
+
+function runFor(row, text, accepted = true) {
+  const id = 'message-' + randomUUID(), generationId = 'generation-' + ++generation;
+  const turn = { id, threadId: row.threadId, turnId: id, generationId, accepted, user: text,
+    current: true, active: true, ended: false };
+  row.turns.set(id, turn);
+  row.current = turn;
+  row.history.push({ k: 'human', i: id, t: text });
+  row.state = 'running';
+  return turn;
+}
+
+function finish(row, how, text = '') {
+  const turn = row.current;
+  Object.assign(turn, { active: false, ended: true, completed: how === 'completed',
+    interrupted: how === 'interrupted', failed: how === 'failed', text,
+    ...(how === 'failed' ? { error: 'native generation failed' } : {}) });
+  row.request = null;
+  row.state = 'idle';
+  if (text) row.history.push({ k: 'assistant', i: 'assistant-' + turn.id, t: text });
+}
+
+const currentContext = row => row && ({ app, threadId: row.threadId, cwd: scenario?.nativeProject || project, host: '', roots: [{ root: project, host: '' }] });
+function pendingFusion(row) {
+  const request = row.request;
+  return { state: { thread: row.threadId, nativeOwner: true, waitingToolIds: request ? [request.id] : [] },
+    ...(request ? { requestBinding: { messageId: request.turn.id, generationId: request.turn.generationId, bubbleId: request.bubbleId },
+      ...(request.kind === 'question' ? { questions: request.questions } : { items: [request.permission] }) } : {}) };
+}
+
+function fixtureSettingMenu(row, kind) {
+  const choices = kind === 'model' ? [
+    { id: 'cursor-test', label: 'Cursor Test' },
+    { id: 'grok-4.7', nativeId: 'native-grok-id', label: 'Grok 4.7' },
+  ] : [{ id: 'medium', label: 'Medium' }, { id: 'high', label: 'High' }];
+  return { model: row.model || 'cursor-test', modelId: row.model || 'cursor-test', items: choices.map(item => ({
+    ...item, checked: item.id === (row[kind] || (kind === 'model' ? 'cursor-test' : 'medium')),
+  })) };
+}
+
+const cdpFor = row => ({
+  wsUrl: scenario?.socket || ws,
+  async evaluate(source) {
+    const action = source.match(/\.nativeSessionAction\('cursor', "([^"]+)", '([^']+)', (\{.*\})\)$/s);
+    if (action) {
+      const [, id, name, raw] = action, payload = JSON.parse(raw);
+      assert.equal(id, row.threadId);
+      assert(owned.has(id));
+      calls.push({ action: name, id, payload });
+      if (name === 'send') {
+        assert.equal(payload.requireActive, true);
+        if (payload.steerGenerationId) {
+          if (scenario.changedBeforeWrite || payload.steerGenerationId !== row.current?.generationId)
+            return { dispatchRejected: 'native_turn_changed' };
+        }
+        if (scenario.tracked) assert(taskFiles().some(task => task.task_id === payload.requestId && task.thread_id === id
+          && task.dispatch_boundary.request_id === payload.requestId && task.dispatch_boundary.phase === 'submitting'));
+        if (scenario.queue) row.queue.push({ id: 'queue-' + randomUUID(), t: payload.text });
+        else {
+          const original = row.current;
+          const turn = runFor(row, payload.text, !scenario.late);
+          if (scenario.sameGeneration || scenario.nativeSteer) turn.generationId = original.generationId;
+          turn.isSteer = scenario.nativeSteer === true;
+          if (scenario.late) turn.generationId = '';
+          if (scenario.ambiguous) runFor(row, payload.text);
+          if (scenario.end) finish(row, 'completed', 'native completion');
+        }
+        return true;
+      }
+      if (name === 'taskSetting') {
+        assert.equal(payload.project, project);
+        const menu = fixtureSettingMenu(row, payload.kind);
+        const choice = menu.items.find(item => [item.id, item.nativeId, item.label].includes(payload.value));
+        if (!choice) return { rejected: 'native_setting_not_available' };
+        row[payload.kind] = choice.id;
+        return { menu: fixtureSettingMenu(row, payload.kind) };
+      }
+      if (name === 'stop') {
+        if (payload.generationId !== row.current.generationId || payload.messageId !== row.current.id
+            || payload.expectedPrompt !== row.current.user) return false;
+        return ackSdk;
+      }
+      if (name === 'question' || name === 'permission') {
+        const request = row.request;
+        assert.equal(payload.generationId, request.turn.generationId);
+        assert.equal(payload.messageId, request.turn.id);
+        assert.equal(payload.id, request.id);
+        assert.equal(payload.bubbleId, request.bubbleId);
+        row.request = null;
+        return true;
+      }
+      assert.fail('unknown native action ' + name);
+    }
+    if (source.endsWith(".nativeSessionInfo(\"cursor\", " + JSON.stringify(row.threadId) + ", 'context')")) return currentContext(row);
+    if (source.endsWith(".nativeSessionInfo('cursor', " + JSON.stringify(row.threadId) + ", 'context')")) return currentContext(row);
+    if (source.includes('human: (chat?.items || []).filter(it =>')) return { thread: row.threadId, draft: '',
+      human: row.history.filter(item => item.k === 'human'), queued: row.queue };
+    const nativeRead = source.slice(source.lastIndexOf('  return (async () => {'));
+    if (nativeRead.includes('const generationId = data?.chatGenerationUUID')) {
+      const { generationId, id: turnId } = row.current || {};
+      return row.state === 'running' && { generationId, turnId };
+    }
+    const steer = nativeRead.match(/const thread = "[^"]+", id = ("[^"]+");/);
+    if (steer) {
+      const turn = row.turns.get(JSON.parse(steer[1]));
+      return turn?.accepted && { messageId: turn.id, generationId: turn.generationId,
+        isSteer: turn.isSteer, user: turn.user };
+    }
+    const wanted = nativeRead.match(/const turn = await codexFusionTurn\(("[^"]*")/);
+    if (wanted) {
+      const id = JSON.parse(wanted[1]), turn = row.turns.get(id);
+      if (nativeRead.includes('const fusion = await nativeSessionInfo')) {
+        if (scenario.replaceSocketOnRead) scenario.socket = 'ws://fixture/replaced-cursor-page';
+        return { turn: turn && { ...turn }, fusion: pendingFusion(row), ownsOutput: false };
+      }
+      return turn && { ...turn };
+    }
+    assert.fail('unknown native read ' + source.slice(-240));
+  },
+});
+const snapshot = async (id, wanted, request) => ({
+  ready: !scenario?.unavailable, sessions: wanted && wanted !== app ? [] : [...rows.values()].filter(row =>
+    (typeof request !== 'string' || request === row.threadId) && (!request?.threadId || request.threadId === row.threadId))
+    .map(row => ({ ...row, busy: row.state === 'running', waiting: row.request?.kind || '' })),
+});
+let cursor, submitPromptKey;
+const deps = {
+  validDevice: async id => !!paired && id === paired.id,
+  newRequestId: async () => randomUUID(),
+  snapshot,
+  nativeInfo: async () => ({ targets: scenario?.unavailable ? [] : [{ id: windowId, pageId: scenario?.targetWindow || windowId, app, ws: scenario?.socket || ws }],
+    catalogReady: () => !scenario?.unavailable, connected: false }),
+  projectMatches: (left, right) => left === right,
+  readContext: async sel => currentContext(rows.get(sel.threadId)),
+  sourceFor: row => ({ cdp: cdpFor(rows.get(row.threadId)) }),
+  capabilities: () => ({ ...cursorCaps }),
+  windowState: async () => ({ threadId: '', workspace: project, creationReady: !scenario?.creationUnavailable, host: '' }),
+  routingTarget: async (_app, _project, requested) => requested.model
+    ? { model: 'grok-4.7', effort: 'high' } : { model: 'cursor-test', effort: 'medium' },
+  readDesktopSetting: async (row, _native, kind) => ({ context: currentContext(row), menu: fixtureSettingMenu(row, kind) }),
+  desktopRoutingSettings: async row => ({ model: row.model || 'cursor-test', effort: row.effort || 'medium', statusKnown: true,
+    busy: row.state === 'running', waiting: row.request ? 'approval' : '' }),
+  prepareView: async (view, row) => { assert.equal(view.threadId, row.threadId); assert(owned.has(row.threadId)); },
+  createOnView: async (_view, task, beforeCreate) => {
+    beforeCreate();
+    assert(taskFiles().some(record => record.task_id === task.task_id && record.dispatch_boundary.phase === 'creating'));
+    const row = createSession();
+    if (task.routing_settings) Object.assign(row, task.routing_settings);
+    calls.push({ action: 'create', id: row.threadId });
+    return { window_id: row.windowId, thread_id: row.threadId };
+  },
+  manageSession: async (_id, row, action) => {
+    assert(owned.has(row.threadId));
+    if (action === 'delete') {
+      assert(rows.delete(row.threadId));
+      cleaned.push(row.threadId);
+    }
+    return { actions: ['rename', 'archive', 'delete'], ok: true };
+  },
+  withSession: async (_id, client, fn) => fn({
+    app, windowId, threadId: '', submitPromptKey,
+    selectionKey() { return [app, windowId, this.threadId].join('|'); },
+    async attach(req) {
+      this.threadId = req.threadId;
+      if (this.threadId) this.cdp = cdpFor(rows.get(this.threadId));
+    },
+    async pollChat() {
+      client.send(JSON.stringify({ t: 'chat', sel: this.selectionKey(), chat: { queued: rows.get(this.threadId).queue } }));
+    },
+    async handle(packet) {
+      assert.equal(packet.sel, this.selectionKey());
+      const row = rows.get(this.threadId);
+      if (packet.t === 'send') {
+        this.sendNativeReceipt = {};
+        const queued = await cursor.submitPrompt.call(this, false, false, packet.when, false,
+          [], packet, [], packet.text, { cdp: this.cdp, thread: this.threadId });
+        client.send(JSON.stringify({ t: 'sent', requestId: packet.requestId, sel: packet.sel, ...this.sendNativeReceipt, queued }));
+        return;
+      }
+      if (packet.t === 'queue') {
+        const index = row.queue.findIndex(entry => entry.id === packet.id);
+        assert(index >= 0);
+        calls.push({ action: 'queue:' + packet.action, id: packet.id, threadId: row.threadId });
+        if (packet.action === 'edit') row.queue[index].t = packet.text;
+        if (packet.action === 'send' || packet.action === 'remove') row.queue.splice(index, 1);
+        return { queueId: packet.id };
+      }
+      assert.fail('unexpected UI transport packet ' + packet.t);
+    },
+  }),
+};
+const fixture = { deps, snapshot, readHistory: async row => ({ history_status: 'available',
+  messages: row.history.map(item => ({ id: item.i, role: item.k === 'human' ? 'user' : 'assistant', text: item.t })) }) };
+globalThis[symbol] = fixture;
+const target = '[Symbol.for("ra.stage5.cursor.fixture")]';
+registerHooks({ load(url, context, nextLoad) {
+  const result = nextLoad(url, context);
+  if (!url.endsWith('.mjs')) return result;
+  const replace = [
+    ['/ra-mcp/legacy-native-apps.mjs', 'async function createRealDeps() {', 'return globalThis' + target + '.deps;'],
+    ['/server/overview.mjs', 'export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, ownerProbes, exactBackend } = {}) {',
+      'return globalThis' + target + '.snapshot(deviceId, app, { threadId });'],
+    ['/ra-mcp/session-history.mjs', 'export async function readSessionHistory(row, { limit = 30, before }) {',
+      'return globalThis' + target + '.readHistory(row);'],
+  ].find(([suffix]) => url.endsWith(suffix));
+  if (!replace) return result;
+  const [, marker, body] = replace;
+  assert(String(result.source).includes(marker));
+  return { ...result, source: String(result.source).replace(marker, marker + '\n  ' + body) };
+}});
+globalThis.fetch = () => { throw Error('fixture forbids live fetch'); };
+globalThis.WebSocket = class { constructor() { throw Error('fixture forbids live CDP'); } };
+
+const { dispatchCompact } = await load('server/integrations/ra-mcp/compact.mjs');
+const { getAgent, getTaskAdapter, getFusionProvider } = await load('server/agents/registry.mjs');
+const { pendingOutboundEvents, getStoredTask } = await load('server/integrations/ra-mcp/tasks.mjs');
+const { dispatchCapacity } = await load('server/agent/dispatch-capacity.mjs');
+const { signalNativeTaskChange } = await load('server/agent/task-events.mjs');
+const { sendNativeMessage, prepareNativeTaskQuestion } = await load('server/integrations/ra-mcp/native-apps.mjs');
+const { fusionState } = await load('server/fusion/state.mjs');
+({ adapter: cursor } = await load('server/apps/cursor.mjs'));
+({ submitPromptKey } = await load('server/apps/capabilities/window-receipt.mjs'));
+const cursorCaps = getAgent(app).ui.capabilities;
+fusionState.initialize();
+const { addDevice } = await load('lib/auth.mjs');
+const addFixtureDevice = label => addDevice(label, { publicKey: generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey
+  .export({ format: 'der', type: 'spki' }).toString('base64url') }).device;
+paired = addFixtureDevice('Step 3 Cursor owner');
+const otherDevice = addFixtureDevice('Step 3 Cursor other device');
+const access = { device: paired, scope: 'ra:read ra:control', client: 'cursor-fixture' };
+
+async function rpc(side, action, params, caller = access) {
+  const result = await dispatchCompact(caller, 'ra_' + side, { action, params });
+  return { bad: !!result.isError, value: JSON.parse(result.content[0].text) };
+}
+async function good(...args) {
+  const { bad, value } = await rpc(...args);
+  assert(!bad, args[1] + ' ' + JSON.stringify(value));
+  return value;
+}
+const get = task_id => good('read', 'get_task', { task_id });
+const submit = (client_request_id, prompt, extra = {}) => rpc('control', 'submit_task',
+  { app, project_path: project, prompt, client_request_id, session_policy: 'new', ...extra });
+
+function run(name, callback) {
+  test(name, async () => {
+    scenario = { tracked: true };
+    ackSdk = false;
+    try { await callback(); }
+    finally {
+      scenario = {};
+      for (const id of owned) {
+        await good('control', 'manage_session', { ...ref(id), action: 'delete' });
+        owned.delete(id);
+      }
+    }
+  });
+}
+test.after(() => console.log('Deleted only created fixture sessions:', cleaned.join(', ')));
+
+run('production Cursor Task registry routes create/read/send/progress with exact message and generation', async () => {
+  const taskAdapter = getTaskAdapter(app);
+  assert.notEqual(taskAdapter, getAgent(app).ui.adapter);
+  assert.notEqual(taskAdapter, getFusionProvider(app, 'window'));
+  const writes = count('send');
+  const create = await good('control', 'create_task', { app, project_path: project, prompt: 'first', session_policy: 'new' });
+  assert.equal(count('send'), writes);
+  assert.equal(count('create'), 0);
+  const operation = await good('control', 'start_task', { task_id: create.task_id });
+  const ack = operation.result;
+  assert.equal(ack.state, 'ACKNOWLEDGED');
+  assert.equal(ack.native_creation.transport, ws);
+  assert.equal(ack.native_generation_id, rows.get(ack.thread_id).current.generationId);
+  assert.equal(ack.native_message_id, rows.get(ack.thread_id).current.id);
+  assert.equal(calls.findLast(item => item.action === 'send').payload.requestId, ack.task_id);
+  assert.equal((await get(ack.task_id)).state, 'RUNNING');
+  finish(rows.get(ack.thread_id), 'completed', 'cursor fixture output');
+  assert.equal((await get(ack.task_id)).output, 'cursor fixture output');
+  const external = createSession();
+  external.host = 'fixture-remote';
+  try {
+    const listed = await good('read', 'list_sessions', { app });
+    assert.deepEqual(listed.sessions.map(session => session.thread_id), [ack.thread_id]);
+  } finally { external.host = ''; }
+  assert.deepEqual((await good('read', 'read_session', ref(ack.thread_id))).messages.map(row => row.role), ['user', 'assistant']);
+  const continued = await good('control', 'submit_task', { app, project_path: project, prompt: 'follow', continue_task_id: ack.task_id });
+  assert.equal(continued.result.thread_id, ack.thread_id);
+  assert.notEqual(continued.result.native_generation_id, ack.native_generation_id);
+  finish(rows.get(ack.thread_id), 'completed', 'continued native output');
+  assert.equal((await get(continued.task_id)).state, 'COMPLETED');
+});
+
+run('direct queue and steer preserve the native queue and message IDs', async () => {
+  const row = createSession();
+  scenario.tracked = false;
+  scenario.queue = true;
+  const queued = await good('control', 'send_message', { ...ref(row.threadId), message: 'append later', when: 'queue', client_request_id: 'queue' });
+  assert.equal(queued.state, 'ACKNOWLEDGED');
+  const queueId = queued.result.native_queue_id;
+  assert.equal(queueId, row.queue[0].id);
+  const items = await good('read', 'read_session_queue', ref(row.threadId));
+  assert.equal(items.queued[0].id, queueId);
+  await good('control', 'queue_action', { ...ref(row.threadId), action: 'edit', queue_id: queueId, text: 'edited queue' });
+  assert.equal(row.queue[0].t, 'edited queue');
+  await good('control', 'queue_action', { ...ref(row.threadId), action: 'send', queue_id: queueId });
+  assert.equal(row.queue.length, 0);
+  scenario.queue = false;
+  const original = runFor(row, 'original running prompt');
+  scenario.nativeSteer = true;
+  const immediate = await good('control', 'send_message', { ...ref(row.threadId), message: 'steer now', when: 'now', client_request_id: 'now' });
+  assert.equal(immediate.state, 'ACKNOWLEDGED');
+  assert.equal(immediate.result.native_message_id, row.current.id);
+  assert.equal(immediate.result.native_generation_id, original.generationId);
+  assert.equal(immediate.result.native_turn_id, original.id);
+  assert.notEqual(immediate.result.native_message_id, original.id);
+  scenario.nativeSteer = false;
+  assert.equal(calls.findLast(item => item.action === 'send').payload.when, 'now');
+  scenario.queue = true;
+  const stillQueued = await rpc('control', 'send_message', { ...ref(row.threadId), message: 'unexpected queue', when: 'now' });
+  assert.equal(stillQueued.value.state, 'UNKNOWN');
+  assert.equal(stillQueued.value.result.native_queue_id, row.queue[0].id);
+  await good('control', 'queue_action', { ...ref(row.threadId), action: 'remove', queue_id: row.queue[0].id });
+  assert.equal(row.queue.length, 0);
+});
+
+run('public steer reports successor generation as UNKNOWN and never re-sends', async () => {
+  scenario.tracked = false;
+  const row = createSession(), prior = runFor(row, 'long task');
+  const args = { ...ref(row.threadId), message: 'try steer', when: 'now', operation_id: randomUUID() };
+  const writes = count('send');
+  const { value } = await rpc('control', 'send_message', args);
+  assert.equal(value.state, 'UNKNOWN');
+  assert.equal(value.result.reason, 'native_steer_generation_changed');
+  assert.equal(value.result.native_message_id, row.current.id);
+  assert.equal(value.result.native_turn_id, row.current.id);
+  assert.equal(value.result.native_generation_id, row.current.generationId);
+  assert.notEqual(value.result.native_generation_id, prior.generationId);
+  assert.equal(calls.findLast(item => item.action === 'send').payload.steerGenerationId, prior.generationId);
+  const status = await good('read', 'operation_status', { operation_id: args.operation_id });
+  assert.equal(status.state, 'UNKNOWN');
+  assert.equal((await rpc('control', 'send_message', args)).value.state, 'UNKNOWN');
+  assert.equal(count('send'), writes + 1);
+  console.log('Mock successor evidence:', JSON.stringify({ operationId: args.operation_id, threadId: row.threadId,
+    before: prior.generationId, observed: value.result.native_generation_id, nativeMessageId: value.result.native_message_id }));
+});
+
+run('public steer rejects idle and stale generation; same UUID alone is insufficient', async () => {
+  scenario.tracked = false;
+  const row = createSession(), writes = count('send');
+  const attempt = message => rpc('control', 'send_message', { ...ref(row.threadId), message, when: 'now' });
+  const idle = await attempt('idle');
+  assert.equal(idle.value.error, 'native_turn_inactive');
+  assert.equal(count('send'), writes);
+  const prior = runFor(row, 'long task');
+  scenario.changedBeforeWrite = true;
+  const stale = await attempt('stale generation');
+  assert.equal(stale.value.error, 'native_turn_changed');
+  assert.equal(row.current.id, prior.id);
+  scenario.changedBeforeWrite = false;
+  scenario.sameGeneration = true;
+  const withoutSteer = await attempt('same generation lacks native steer marker');
+  assert.equal(withoutSteer.value.state, 'UNKNOWN');
+  assert.equal(withoutSteer.value.result.reason, 'native_steer_receipt_unconfirmed');
+  assert.equal(withoutSteer.value.result.native_generation_id, prior.generationId);
+});
+
+run('public settings use model ID and effort enum on the exact bound session', async () => {
+  const first = createSession(), second = createSession();
+  const setting = (kind, value, thread = first.threadId, window = windowId) =>
+    rpc('control', 'set_session_setting', { ...ref(thread), window_id: window, kind, value });
+  assert.equal((await setting('model', 'native-grok-id')).value.state, 'CONFIRMED');
+  assert.equal((await setting('effort', 'high')).value.state, 'CONFIRMED');
+  const effort = await good('read', 'read_session_setting', { ...ref(first.threadId), kind: 'effort' });
+  assert(effort.items.some(item => item.value === 'high' && item.label === 'High' && item.checked));
+  assert.equal(first.model, 'grok-4.7');
+  assert.equal(first.effort, 'high');
+  assert.equal(second.model, undefined);
+  assert.equal(second.effort, undefined);
+  const writes = count('taskSetting');
+  const foreign = await setting('model', 'Grok 4.7', first.threadId, 'foreign-window');
+  assert.equal(foreign.bad, true);
+  assert.equal(count('taskSetting'), writes);
+  const rejected = await setting('model', 'not-advertised');
+  assert.equal(rejected.value.error, 'native_setting_not_available');
+  assert.equal(first.model, 'grok-4.7');
+});
+
+run('explicit existing-session task sets advertised tuple before send; invalid effort never sends', async () => {
+  const row = createSession(), invalid = createSession(), writes = count('send');
+  const fields = thread_id => ({ ...ref(thread_id), project_path: project, model: 'native-grok-id' });
+  const sent = await good('control', 'submit_task', { ...fields(row.threadId), effort: 'high', prompt: 'explicit tuple' });
+  assert.equal(sent.state, 'ACKNOWLEDGED');
+  assert.equal(row.model, 'grok-4.7');
+  assert.equal(row.effort, 'high');
+  assert.deepEqual(calls.findLast(call => call.action === 'send').payload.settings, { model: 'grok-4.7', effort: 'high' });
+  const rejected = await rpc('control', 'submit_task', { ...fields(invalid.threadId), effort: 'absent', prompt: 'should never send' });
+  assert.equal(rejected.value.state, 'FAILED');
+  assert.equal((await get(rejected.value.task_id)).error, 'native_setting_not_available');
+  assert.equal(count('send'), writes + 1);
+  assert.equal(invalid.history.length, 0);
+});
+
+run('explicit new-session task sends the confirmed canonical tuple', async () => {
+  const value = await good('control', 'submit_task', { app, project_path: project, session_policy: 'new',
+    prompt: 'explicit new tuple', model: 'native-grok-id', effort: 'high' });
+  assert.equal(value.state, 'ACKNOWLEDGED');
+  const row = rows.get(value.result.thread_id);
+  assert.equal(row.model, 'grok-4.7');
+  assert.equal(row.effort, 'high');
+  assert.deepEqual(calls.findLast(call => call.action === 'send').payload.settings, { model: 'grok-4.7', effort: 'high' });
+  finish(row, 'completed', 'fixture completion');
+  assert.equal((await get(value.task_id)).state, 'COMPLETED');
+});
+
+function permission(row) {
+  const id = 'permission/' + randomUUID(), params = { root: project };
+  return { kind: 'permission', id, turn: row.current, bubbleId: 'permission-bubble',
+    permission: { approvalId: id, permission: 'safe-preview', scope: JSON.stringify(params),
+      permissionKey: JSON.stringify({ name: 'safe-preview', params }) } };
+}
+function question(row) {
+  const id = 'tool_question\n' + randomUUID();
+  return { kind: 'question', id, turn: row.current, bubbleId: 'question-bubble',
+    questions: { id, list: [
+      { id: 'color', text: 'Color?', options: [{ id: 'blue', label: 'Blue' }] },
+      { id: 'numbers', text: 'Numbers?', multi: true, options: [{ id: 'one', label: 'One' }, { id: 'two', label: 'Two' }] },
+    ] } };
+}
+
+run('approval and question with creation unavailable retain the exact Cursor binding', async () => {
+  const { value } = await submit('gated', 'fixture decision');
+  assert.equal(value.state, 'ACKNOWLEDGED');
+  const id = value.task_id, row = rows.get(value.result.thread_id);
+  scenario.creationUnavailable = true;
+  const nativeApproval = row.request = permission(row);
+  const waiting = await get(id);
+  assert.equal(waiting.state, 'WAITING');
+  const status = (await good('read', 'list_app_capabilities', {})).apps.cursor;
+  assert.equal(status.actions.create_session.available, false);
+  assert.equal(status.actions.approve.available, true);
+  assert.equal(status.capabilities.questions, true);
+  assert.equal(status.sessions.find(session => session.thread_id === row.threadId).sendable, false);
+  const approval = { task_id: id, kind: 'permission', request_id: waiting.pending.id, decision: 'once' };
+  const before = count('permission');
+  for (const caller of [{ ...access, scope: 'ra:read' }, { ...access, device: otherDevice }])
+    assert((await rpc('control', 'approve_task', approval, caller)).bad);
+  assert((await rpc('control', 'approve_task', { ...approval, request_id: 'wrong-request' })).bad);
+  scenario.targetWindow = 'different-window';
+  assert((await rpc('control', 'approve_task', approval)).bad);
+  delete scenario.targetWindow;
+  scenario.nativeProject = home;
+  assert((await rpc('control', 'approve_task', approval)).bad);
+  delete scenario.nativeProject;
+  const generationId = row.current.generationId;
+  row.current.generationId = 'successor-generation';
+  assert((await rpc('control', 'approve_task', approval)).bad);
+  row.current.generationId = generationId;
+  row.request = null;
+  assert((await rpc('control', 'approve_task', approval)).bad);
+  assert.equal(count('permission'), before);
+  row.request = nativeApproval;
+  await good('control', 'approve_task', approval);
+  assert((await rpc('control', 'approve_task', approval)).bad);
+  assert.equal(count('permission'), before + 1);
+  assert.equal(calls.findLast(item => item.action === 'permission').payload.id, nativeApproval.id);
+  const rejected = row.request = permission(row);
+  const rejectPending = await get(id);
+  await good('control', 'approve_task', { ...approval, request_id: rejectPending.pending.id, decision: 'reject' });
+  const rejectCall = calls.findLast(item => item.action === 'permission').payload;
+  assert.equal(rejectCall.id, rejected.id);
+  assert.equal(rejectCall.decision, 'reject');
+  const nativeQuestion = row.request = question(row);
+  const asked = await get(id);
+  assert.equal(asked.state, 'WAITING');
+  assert.match(asked.pending.id, /^cursorq-/);
+  const response = { task_id: id, kind: 'question', request_id: asked.pending.id, decision: 'once', client_request_id: 'answer',
+    answers_json: '[["Blue"],["One","Two"]]' };
+  const incoming = { kind: 'question', request_id: asked.pending.id, decision: 'once', answers: [['Blue'],['One','Two']] };
+  const prepared = await prepareNativeTaskQuestion(paired, taskFiles().find(item => item.task_id === id), incoming,
+    { scope: 'ra:control', allowSession: () => true });
+  try {
+    row.request = { ...nativeQuestion, bubbleId: 'unrelated-bubble' };
+    await assert.rejects(prepared.submit(), { code: 'native_request_changed' });
+    assert.equal(count('question'), 0);
+  } finally {
+    prepared.release();
+    row.request = nativeQuestion;
+  }
+  assert((await rpc('control', 'approve_task', { ...response, answers_json: '[["invalid"],["One"]]', client_request_id: 'bad-option' })).bad);
+  await good('control', 'approve_task', response);
+  assert.deepEqual(calls.findLast(item => item.action === 'question').payload.answers, [['Blue'],['One','Two']]);
+  assert.equal(calls.findLast(item => item.action === 'question').payload.id, nativeQuestion.id);
+  assert((await rpc('control', 'approve_task', response)).bad);
+  assert.equal(count('question'), 1);
+  const events = pendingOutboundEvents().filter(event => event.taskId === id);
+  assert.equal(events.filter(event => event.name === 'task.question_required').length, 1);
+  assert.equal(events.filter(event => event.name === 'task.approval_required').length, 2);
+  finish(row, 'completed', 'approved output');
+  assert.equal((await get(id)).state, 'COMPLETED');
+});
+
+run('cancel refuses a successor generation, then separates native abort ACK from exact terminal proof', async () => {
+  const first = await submit('cannot-cancel', 'earlier generation');
+  const row = rows.get(first.value.result.thread_id);
+  runFor(row, 'unrelated work');
+  row.turns.get(first.value.result.native_message_id).current = false;
+  const aborts = count('stop');
+  assert((await rpc('control', 'cancel_task', { task_id: first.value.task_id })).bad);
+  assert.equal(count('stop'), aborts);
+  const { value } = await submit('can-cancel', 'exact cancelling');
+  const active = rows.get(value.result.thread_id);
+  ackSdk = true;
+  const cancel = await rpc('control', 'cancel_task', { task_id: value.task_id, client_request_id: 'cancel-exact' });
+  assert.equal(cancel.value.result.state, 'UNKNOWN');
+  assert.equal(cancel.value.result.cancel_acknowledged, true);
+  assert.equal((await get(value.task_id)).state, 'UNKNOWN');
+  finish(active, 'interrupted');
+  // The broad window observer must leave accepted but uncertain cancellation
+  // to an original-ID read, even when the exact original terminal is available.
+  signalNativeTaskChange(app, active.threadId, active.windowId);
+  await delay(40);
+  assert.equal(getStoredTask(paired, value.task_id).state, 'UNKNOWN', 'passive window signal settled UNKNOWN');
+  const reconciled = await get(value.task_id);
+  assert.equal(reconciled.state, 'CANCELLED');
+  assert.equal(reconciled.native_message_id, value.result.native_message_id);
+  assert.equal(reconciled.native_turn_id, value.result.native_turn_id);
+  const stop = calls.findLast(item => item.action === 'stop');
+  assert.equal(stop.payload.generationId, active.current.generationId);
+  assert.equal(stop.payload.messageId, active.current.id);
+  assert.equal(count('stop'), aborts + 1);
+});
+
+run('missing generation stays UNKNOWN until manual exact readback and never resends', async () => {
+  scenario.late = true;
+  const { value } = await submit('late', 'late exact native generation');
+  assert.equal(value.state, 'UNKNOWN');
+  const id = value.task_id, before = count('send');
+  const task = getStoredTask(paired, id);
+  assert.equal(task.native_message_id, rows.get(task.thread_id).current.id);
+  assert(!dispatchCapacity(app, { details: true }).holders.flat().some(holder => holder.taskId === id));
+  const row = rows.get(task.thread_id);
+  row.current.generationId = 'generation-late-exact';
+  row.current.accepted = true;
+  finish(row, 'completed', 'late native proof');
+  signalNativeTaskChange(app, row.threadId, row.windowId);
+  await delay(15);
+  assert.equal(getStoredTask(paired, id).state, 'UNKNOWN');
+  const recovered = await get(id);
+  assert.equal(recovered.state, 'COMPLETED');
+  assert.equal(recovered.native_generation_id, 'generation-late-exact');
+  assert.equal((await submit('late', 'late exact native generation')).value.operation_id, value.operation_id);
+  assert.equal(count('send'), before);
+});
+
+run('readback refuses a replaced renderer and preserves exact native failure evidence', async () => {
+  const { value } = await submit('replace-renderer', 'same generation on read');
+  assert.equal(value.state, 'ACKNOWLEDGED');
+  const id = value.task_id, row = rows.get(value.result.thread_id);
+  finish(row, 'failed');
+  scenario.replaceSocketOnRead = true;
+  assert.equal((await get(id)).state, 'ACKNOWLEDGED');
+  assert.equal(getStoredTask(paired, id).state, 'ACKNOWLEDGED');
+  scenario.replaceSocketOnRead = false;
+  const failure = await get(id);
+  assert.equal(failure.state, 'FAILED');
+  assert.equal(failure.native_generation_id, value.result.native_generation_id);
+  assert.equal(getStoredTask(paired, id).error, 'native generation failed');
+});
+
+run('ambiguous composer evidence and unavailable native target do not acknowledge', async () => {
+  scenario.ambiguous = true;
+  const writes = count('send');
+  const { value } = await submit('ambiguous', 'same text twice');
+  assert.equal(value.state, 'UNKNOWN');
+  assert.equal(count('send'), writes + 1);
+  assert(!getStoredTask(paired, value.task_id).native_message_id);
+  scenario.unavailable = true;
+  const caps = await good('read', 'list_app_capabilities', {});
+  assert.equal(caps.apps.cursor.actions.send.status, 'UNKNOWN');
+  await assert.rejects(sendNativeMessage(paired, { ...ref(value.result.thread_id), message: 'unavailable', operation_id: randomUUID() },
+    { scope: 'ra:control' }), { kind: 'temporarily_unavailable', code: 'native_cdp_unavailable' });
+  assert.equal(count('send'), writes + 1);
+});
+
+run('creation-only Cursor window advertises creation independently of pending-request control', async () => {
+  assert.equal(rows.size, 0);
+  const unexpectedLegacyApproval = () => assert.fail('Cursor Task Adapter must not route through the Codex legacy callbacks');
+  deps.preparePermission = deps.prepareQuestion = unexpectedLegacyApproval;
+  const status = (await good('read', 'list_app_capabilities', {})).apps.cursor;
+  assert.equal(status.actions.create_session.available, true);
+  assert.equal(status.actions.approve.available, false);
+});

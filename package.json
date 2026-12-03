@@ -16,7 +16,8 @@
     "test": "npm run qa:browser",
     "reset": "node -e \"const d=require('os').homedir()+'/.agent-remote/';for(const f of ['url-key','devices.json','pairing.json','totp.json','config.json','state.json'])require('fs').rmSync(d+f,{force:true});console.log('已重置：所有设备需要重新配对，二次验证已关闭')\"",
     "voice:setup": "node cli/voice-setup.mjs",
-    "qa:browser": "node scripts/browser-tests/run.mjs"
+    "qa:browser": "node scripts/browser-tests/run.mjs",
+    "test:regression": "bash test/regression/run.sh"
   },
   "engines": {
     "node": ">=22"
