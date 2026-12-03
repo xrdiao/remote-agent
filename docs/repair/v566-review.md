@@ -434,3 +434,31 @@ Worker 1（`275899ec-1e35-44d9-96df-9c78da238885`）独立副本正向应用与�
 - PASS：HTTP 版本 v566；MCP describe/list_agents/list_dispatch_capacity 正常；Codex 新建后台会话任务 604e8e0d 完整闭环，approval_initialization requested=actual=approve_for_me、state=confirmed；VS Code 侧栏会话可发现；9 条 UNKNOWN 台账字节不变；Claude 就绪。
 - 未验证：Cursor、Devin、OpenCode 当时未运行（native_catalog_not_ready），C3 及三者显式 approval_mode 回退未测；C2 断线对账仅观察到重启后台账不变。
 - AGENTS：删除“正式中继操作一律由 rong 本机 Codex 执行”的规定，保留操作前后核对要求。
+
+## 正式环境审批回退与 Cursor 追加实机验收
+
+2026-12-02 PST，lihe 正式 RA `127.0.0.1:3939`。验收前后 `remote-agent.service` 均为 active、PID `213644`，HTTP 读回 `v566`。验收前复算产品指纹 `4b40e34fb8cd6d781ae7d04f312d9008e4319c163e73ea56c6bc7bd7b1513ed1`。新任务使用 `_shots/v566-accept-20261202/<app>`，每次提交绑定稳定的 `client_request_id`。原始 RA 回执、诊断和会话历史见 [lihe 实机验收证据](/home/lihe/adxr_ws/src/remote-agent/_shots/v566-accept-20261202/receipts.json)。
+
+| 步骤 | task_id | `approval_initialization` 原文 | 实际结果 | 结论 |
+| --- | --- | --- | --- | --- |
+| 1. Cursor 新会话显式 `ask` | `00c87fd8-0e87-4016-afec-0b05926556d3` | `{"thread_id":"cbeb51a8-b722-448f-8d16-3e6e983bd624","requested":"ask","actual":null,"state":"native_default","reason":"native_approval_mode_unsupported"}` | 新建并完成，原生回复 `RA566_CURSOR_ASK_OK`。首次无匹配项目窗口，任务 `d5c5a792-4a77-4754-9b37-9eec505eaa89` 在预检失败，未创建会话，字段未返回。打开隔离目录的新窗口后提交成功。 | PASS |
+| 1. Devin 新会话显式 `ask` | `71ece9fc-5ec0-4f3f-877c-817364512bfb`、`df51e370-0a29-4010-8f15-17d692c8e8bd` | 字段未返回 | 首次及打开隔离项目窗口后均在 `preflight` 以 `native_task_model_unavailable` 结束，未创建会话。隔离窗口受信任，原生读取显示 `hasThread:false`、`picker:false`、`target:null`。 | FAIL |
+| 1. OpenCode 新会话显式 `ask` | `9f589f7a-7996-4bbd-87c9-12f9c75fec5e` | `{"thread_id":"ses_dc554a8ccffetHGAnllUThtSge","requested":"ask","actual":null,"state":"native_default","reason":"native_approval_mode_unsupported"}` | 文档脚本启动成功，MCP 发现就绪。会话创建且审批回退符合预期。`prompt_async` 提交后为 `UNKNOWN`，`error=operation_failed`、`note=native_submit_unconfirmed`。按原任务和操作 ID 读回均为 `UNKNOWN`，原生消息列表返回 HTTP 200、`[]`，没有最终标记。 | FAIL |
+| 2. Codex backend 新会话显式 `ask` | `14f05a93-c2ed-42fe-9a8d-ee646fed2715` | `{"thread_id":"01a23aab-3c53-7933-9976-46dfbb928050","requested":"ask","actual":"ask","state":"confirmed"}` | 原生确认 `ask`，任务完成并返回 `RA566_CODEX_ASK_OK`。 | PASS |
+| 3a. Cursor 原会话长任务，`sleep 30` 后输出 | `a2bcd51c-359f-434f-870a-0e81cf91c755` | 字段未返回 | 取得精确的原生 `RUNNING` 观察，提交至完成约 37 秒，最终回复 `RA566_CURSOR_LONG_OK`。 | PASS |
+| 3b. Cursor 运行中追加，`when=queue` | `f1b0b918-9dc8-4b12-b356-28af4278f045` | 字段未返回 | 初次 `QUEUED/session_busy_or_waiting`。长任务结束后约 1.4 秒在原会话发送，沿原任务和操作 ID 取得 `COMPLETED` 与 `RA566_CURSOR_APPEND_OK`。原生历史只有一条对应用户消息，消息 ID `fa7ad065-87c6-4006-8ef4-e568c25e0ded`。 | PASS |
+
+**产品问题与复现**
+
+- Devin 干净项目的 MCP 新任务被模型预检拦截。在 lihe 打开仅指向隔离目录的 Devin 新窗口，用 `submit_task(new_session=true, approval_mode=ask)`，省略可选 `model`。实机操作 `43966dc3-3ad6-49d5-a72f-6a8435edec3c` 返回 `FAILED/native_task_model_unavailable`，未进入审批初始化。Cursor 初次没有匹配项目窗口时返回同一错误，操作 `ae4e60c5-655e-42c2-80e9-05e23ff1a5f4`。Cursor 打开匹配项目窗口后通过。各回执均未出现 `native_task_approval_initialization_blocked`。
+- OpenCode 审批回退后未取得提交回执。文档脚本启动服务后，对隔离项目提交仅回复标记的新任务。操作 `0455360a-eebe-4c7f-ba9e-c1ee22f5a0fe` 的边界记录原生消息 ID `msg_23aab573f001752ef69d4f6ad1`，随后为 `UNKNOWN`。原生消息列表为空，提交失败根因尚未确定。保留原 ID，未重发。
+- C3 覆盖 `submit_task` 的 `when=queue`。追加操作 `9cf932c9-307a-4973-9bb7-dfb0eecb5643` 与长任务操作 `5a400cdc-ba8c-4268-9895-2d877e7f8934` 均关联步骤 1 的会话 `cbeb51a8-b722-448f-8d16-3e6e983bd624`。`when=now` 未在本轮执行。
+
+**清理。** 本轮 Codex、OpenCode 会话归档成功，操作分别为 `e93076b0-7a09-4a12-8664-1f389660d743`、`7d2279ec-9008-4e3b-b754-298d69375cf2`。Cursor MCP 未提供归档动作，已关闭本轮 Cursor 与 Devin 隔离窗口并读回原窗口仍在。QA 终端已关闭。按文档启动的 OpenCode 服务仍运行。本轮未修改产品源码、停止或重启 3939、提交或推送。
+
+## v566 实机问题修复（2026-12-03 UTC）
+
+- **Cursor / Devin 新建任务。** `67c1792` 恢复 v538 的原生默认回退。调用方省略 `model`、`effort` 且选择器无法确认时，仍用原生默认创建并提交，创建回执带 `native_creation.model_unconfirmed: true`。显式指定的设置仍经原生校验。保留项目、窗口、忙碌及草稿检查。回归覆盖两个软件的新窗口、审批回退、原生完成及显式模型或 effort 无法核对时的拒绝。
+- **OpenCode 原生失败。** v566 与 v538 的普通消息请求都发送 `model: { providerID, modelID }`。上一轮省略的是 MCP 的模型参数，RA 仍解析模型并组装原生请求。正式 OpenCode 1.15.5 数据库的 `session_message` 现有 `seq INTEGER NOT NULL`，而同版本的干净临时库没有该列。在隔离实例里，显式模型和服务端默认都能保存原生用户消息。仅为临时库添加该列后，两种 `prompt_async` 请求均返回 HTTP 204，随后原生日志报 `SQLITE_CONSTRAINT_NOTNULL`，原生历史均无用户消息，与正式验收中的表现一致。具体请求格式沿用 v538。正式 OpenCode 数据库和服务保持原状。证据见 [正式原生日志](/home/lihe/.local/share/opencode/log/2026-12-03T065013.log:395) 和 [隔离实例对照输出](/home/lihe/atest/ra-repair/_shots/v566-post-acceptance/opencode-1.15.5-sqlite.txt)。
+- **OpenCode 回执。** 同一原生会话的 `session.error` 能关联到当前已记录的 `prompt_async` 尝试，且成功读取原生历史确认无对应用户消息时，沿原任务和操作 ID 记为 `FAILED`。错误码为 `native_opencode_submission_failed`，`native_error` 保留原生错误详情。迟到的证据可通过原任务 ID 读回。错误归属或消息历史未确认时保持 `UNKNOWN`，原生用户消息已出现时沿消息 ID 正常核对。回归覆盖即时失败、迟到失败、错会话、错消息、历史不可用和真实用户消息已出现的情况。
+- **验证。** `npm run test:regression` 203 通过、0 失败。`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell` 全部通过。`git diff --check` 通过。修复只落在 `repair/v566`，正式 RA 3939 未操作。本轮做了隔离 OpenCode 1.15.5 实测和离线回归，修复后的正式 MCP/桌面链路待实机验收。

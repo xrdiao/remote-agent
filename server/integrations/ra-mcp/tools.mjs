@@ -501,6 +501,7 @@ async function exec(device,name,args,options) {
   if(name==='read_task_output'){
     const t=taskService.getStoredTask(device,args.task_id);
     return {task_id:t.task_id,app:t.app,state:t.state,progress:t.progress||'',output:t.output||'',error:t.error||'',
+      ...(t.native_error ? { native_error:t.native_error } : {}),
       updated:t.updated,state_source:t.state_source,fresh:t.fresh,waiting_reason:t.waiting_reason,next_action:t.next_action};
   }
   if(name==='cancel_task')

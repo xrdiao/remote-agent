@@ -114,6 +114,7 @@ export interface TaskObservation {
   };
   accepted?: boolean;
   detached?: boolean;
+  submissionFailed?: boolean;
   approvalReceipt?: { requestId: string; toolUseId: string; nativeResultId: string; decision: 'once' | 'reject' };
   output?: string;
   waiting?: string;

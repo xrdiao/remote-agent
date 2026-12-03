@@ -111,7 +111,7 @@ globalThis.fetch = async (url, options = {}) => {
     event('session.deleted', { info: row.info });
     return json(true);
   }
-  if (endpoint === 'message') return json(row.messages);
+  if (endpoint === 'message') return scenario?.historyUnavailable ? json({}, 503) : json(row.messages);
   if (endpoint === 'todo') return json([]);
   if (endpoint === 'summarize' && method === 'POST') {
     assert(owned.has(id));
@@ -424,6 +424,72 @@ run('late HTTP submission readback is manual and stays on original IDs', async (
   assert.equal(result.native_message_id, value.result.dispatch_boundary.message_id);
   assert.equal((await submit('late-native', 'exact native message arrives late')).value.operation_id, value.operation_id);
   assert.equal(count('POST', '/prompt_async'), messages);
+});
+
+run('a native OpenCode submission error without a user message finishes FAILED', async () => {
+  const nativeError = 'SQLITE_CONSTRAINT_NOTNULL: native prompt persistence';
+  scenario.send = (row, body) => {
+    assert.deepEqual(body.model, { providerID: 'mock', modelID: 'model' });
+    event('session.error', { sessionID: row.info.id, error: { data: { message: nativeError } } });
+    setBusy(row, 'idle');
+  };
+  const messages = count('POST', '/prompt_async');
+  const key = 'native-prompt-rejected';
+  const { value } = await submit(key, 'this native post will fail');
+  assert.equal(value.state, 'FAILED');
+  assert.equal(value.result.error, 'native_opencode_submission_failed');
+  assert.equal(value.result.native_error, nativeError);
+  assert.equal(value.result.native_message_id, '');
+  assert.ok(value.result.dispatch_boundary.message_id);
+  assert.equal(value.result.approval_initialization.state, 'native_default');
+  assert.equal((await get(value.task_id)).native_error, nativeError);
+  assert.equal((await good('read', 'read_task_output', { task_id: value.task_id })).native_error, nativeError);
+  assert.equal((await submit(key, 'this native post will fail')).value.operation_id, value.operation_id);
+  assert.equal(count('POST', '/prompt_async'), messages + 1);
+});
+
+run('a late OpenCode session.error settles only its original unacknowledged prompt', async () => {
+  const { value } = await submit('late-native-prompt-error', 'hold for native error');
+  assert.equal(value.state, 'UNKNOWN');
+  const task = value.result, messages = count('POST', '/prompt_async');
+  event('session.error', { sessionID: 'unrelated-session', error: { name: 'UnrelatedError' } });
+  assert.equal((await get(value.task_id)).state, 'UNKNOWN');
+
+  event('session.error', { sessionID: task.thread_id, messageID: 'msg_other', error: { name: 'UnrelatedError' } });
+  assert.equal((await get(value.task_id)).state, 'UNKNOWN');
+
+  event('session.error', { sessionID: task.thread_id, error: { name: 'NativePromptError' } });
+  setBusy(rows.get(task.thread_id), 'idle');
+  await delay(15);
+  assert.equal(stored(task.task_id).state, 'UNKNOWN');
+  scenario.historyUnavailable = true;
+  assert.equal((await get(value.task_id)).state, 'UNKNOWN');
+  scenario.historyUnavailable = false;
+  const result = await get(task.task_id);
+  assert.equal(result.state, 'FAILED');
+  assert.equal(result.error, 'native_opencode_submission_failed');
+  assert.equal(result.native_error, 'NativePromptError');
+  assert.equal(result.dispatch_boundary.message_id, task.dispatch_boundary.message_id);
+  assert.equal(result.native_message_id, '');
+  assert.equal((await good('read', 'operation_status', { operation_id: value.operation_id })).state, 'FAILED');
+  assert.equal(count('POST', '/prompt_async'), messages);
+});
+
+run('an OpenCode session error cannot replace an exact user-message receipt', async () => {
+  let deliver;
+  scenario.send = (row, body) => {
+    deliver = () => {
+      event('session.error', { sessionID: row.info.id, error: { name: 'UncorrelatedError' } });
+      recordUser(row, body);
+      complete(row, body.messageID);
+    };
+  };
+  const { value } = await submit('native-prompt-with-user', 'hold for exact message');
+  assert.equal(value.state, 'UNKNOWN');
+  deliver();
+  const result = await get(value.task_id);
+  assert.equal(result.state, 'COMPLETED');
+  assert.equal(result.native_message_id, value.result.dispatch_boundary.message_id);
 });
 
 run('cancel refuses a newer user, then a separate exact turn needs abort ACK and terminal proof', async () => {

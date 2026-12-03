@@ -28,6 +28,8 @@ export function assertTaskTransition(previous, row) {
 
 export function taskStartFailure(row, error, isWindows, preflightUncommitted) {
   const phase = row.dispatch_boundary.phase;
+  if (row.app === 'opencode' && phase === 'submitting' && error.outcomeUnknown === false
+      && error.code === 'native_opencode_submission_failed') return { state: 'FAILED', note: error.code };
   const approvalBlocked = error.message === 'native_task_approval_initialization_blocked' && row.approval_initialization?.state === 'blocked';
   if (phase === 'submit_preflight' && error.outcomeUnknown === false && (preflightUncommitted || approvalBlocked)) {
     return { state: 'FAILED', note: '' };

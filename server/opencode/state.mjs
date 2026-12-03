@@ -20,6 +20,7 @@ export class OpenCodeState {
     this.messages = new Map();
     this.historyPages = new Map();
     this.statuses = new Map();
+    this.taskPromptSubmissions = new Map();
     this.permissions = new Map();
     this.automaticSessions = new Set(automaticSessions);
     this.autoReplies = new Map();
@@ -46,6 +47,7 @@ export class OpenCodeState {
 
   async initialize() {
     this.controller?.abort();
+    this.taskPromptSubmissions.clear();
     const controller = this.controller = new AbortController();
     // Bound the whole initial snapshot, including SSE headers and paged bodies.
     // Clear this timer after initialization: the established SSE stream is long-lived.
@@ -148,7 +150,8 @@ export class OpenCodeState {
   }
 
   forgetSession(id) {
-    for (const values of [this.sessions, this.childSessions, this.messages, this.historyPages, this.selections, this.todos, this.statuses]) values.delete(id);
+    for (const values of [this.sessions, this.childSessions, this.messages, this.historyPages, this.selections,
+      this.todos, this.statuses, this.taskPromptSubmissions]) values.delete(id);
     for (const values of [this.permissions, this.questions]) for (const [key, request] of values)
       if (request.sessionID === id) { values.delete(key); this.approvalErrors.delete(key); }
     this.forgetAutomatic(id);
@@ -215,8 +218,13 @@ export class OpenCodeState {
       case 'message.updated': {
         const message = this.message(p.info.sessionID, p.info.id);
         Object.assign(message, { info: p.info, revision: this.revision });
-        if (p.info.role === 'user' && !p.info.synthetic && this.sessions.has(p.info.sessionID))
-          rememberSessionMessage('opencode', p.info.sessionID, p.info.time?.created);
+        if (p.info.role === 'user' && !p.info.synthetic) {
+          const submission = this.taskPromptSubmissions.get(p.info.sessionID);
+          if (submission && (p.info.id === submission.messageId || p.info.time?.created >= submission.startedAt))
+            this.taskPromptSubmissions.delete(p.info.sessionID);
+          if (this.sessions.has(p.info.sessionID))
+            rememberSessionMessage('opencode', p.info.sessionID, p.info.time?.created);
+        }
         break;
       }
       case 'message.part.updated': {
@@ -242,9 +250,14 @@ export class OpenCodeState {
       case 'permission.replied': this.permissions.delete(p.requestID); this.approvalErrors.delete(p.requestID); break;
       case 'question.asked': this.questions.set(p.id, p); break;
       case 'question.replied': case 'question.rejected': this.questions.delete(p.requestID); break;
-      case 'session.error':
-        this.statuses.set(p.sessionID, { type: 'idle', error: p.error?.data?.message || p.error?.name || 'OpenCode 执行失败' });
+      case 'session.error': {
+        const error = p.error?.data?.message || p.error?.name || 'OpenCode 执行失败';
+        this.statuses.set(p.sessionID, { type: 'idle', error });
+        const submission = this.taskPromptSubmissions.get(p.sessionID);
+        if (submission && (!p.messageID || p.messageID === submission.messageId) && typeof error === 'string')
+          submission.error = error;
         break;
+      }
       default: return;
     }
     this.changed(id, event);

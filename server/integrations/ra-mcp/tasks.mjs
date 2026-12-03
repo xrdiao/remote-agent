@@ -791,6 +791,8 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       Object.assign(row, taskStartFailure(row, error, IS_WIN, nativeTaskLedger(row.app)?.preflightUncommitted?.(row)));
       diagnostic?.step('result', diagnosticError(error), row.thread_id, { state: row.state });
       row.error=limit(error.message,400);
+      if (row.error === 'native_opencode_submission_failed' && error.nativeError)
+        row.native_error=limit(error.nativeError,2000);
       save(row);
       if (error.outcomeUnknown !== false && row.state === 'UNKNOWN') checkLateTaskSubmission(row);
       else if (canCheckDispatchTerminal(row)) scheduleTaskReconciliation(row);
@@ -933,6 +935,13 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       const confirmedCompletion = status?.confirmedCompletion === true && !status.error
         && (status.exactCompletion === true || status.currentTurn === true && !!String(status.text || '').trim());
       const expectedMessage = row.native_message_id || (submitting ? row.dispatch_boundary.message_id : '');
+      if (fencedSubmission && status?.adapterSubmissionFailed) {
+        if (cancelOperationId) recordUnknownSettlement(row, cancelOperationId, 'native_opencode_submission_failed', status);
+        row.state='FAILED';row.error='native_opencode_submission_failed';row.note=row.error;
+        row.native_error=limit(status.error,2000);row.pending=null;
+        save(row);
+        return publicTask(row, { nativeObservedAt: observedAt });
+      }
       if (fencedSubmission && !status?.adapterSubmissionAccepted) return publicTask(row);
       if (row.state !== 'UNKNOWN' && status?.adapterDetached && status.lastUserMessageId === expectedMessage) {
         row.state = 'UNKNOWN';

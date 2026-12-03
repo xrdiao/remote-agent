@@ -96,8 +96,24 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       && row.info.sessionID === binding.threadId && !row.info.synthetic && (command || userText(row) === prompt);
   }
   async function readAck(binding, timeout) {
-    try { await state.loadMessages(binding.threadId, undefined, AbortSignal.timeout(timeout)); }
-    catch { /* A later SSE update or explicit reconciliation may still recover the receipt. */ }
+    try {
+      await state.loadMessages(binding.threadId, undefined, AbortSignal.timeout(timeout));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function promptSubmissionError(binding, messageId) {
+    const submission = state.taskPromptSubmissions.get(binding.threadId);
+    if (submission?.messageId !== messageId || !submission?.error) return;
+    const status = state.statuses.get(binding.threadId);
+    if (status && status.type !== 'idle') return;
+    const users = state.messageRows(binding.threadId).filter(({ info }) =>
+      info.sessionID === binding.threadId && info.role === 'user' && !info.synthetic);
+    if (!users.some(({ info }) => info.id === messageId
+        || !Number.isFinite(info.time?.created) || info.time.created >= submission.startedAt))
+      return submission.error;
   }
   function receipt(binding, context, nativeRequestId, nativeMessageId, outcome, reason) {
     return { binding, outcome, reason, observedAt: Date.now(), operationId: context.operationId, nativeRequestId,
@@ -152,6 +168,9 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     const variant = selected.variant ? { variant: selected.variant } : {};
     const parts = command || compact ? [] : [{ type: 'text', text: args.message }];
     const model = { providerID: actual.providerID, modelID: actual.id };
+    const submission = context.taskId && method === 'prompt_async' ? { messageId, startedAt: Date.now() } : null;
+    if (submission) state.taskPromptSubmissions.set(exact.threadId, submission);
+    else state.taskPromptSubmissions.delete(exact.threadId);
     try {
       postResult = await state.client.request(sessionRoute(exact.threadId) + '/' + method, { ...opts(exact, 30000), method: 'POST',
         body: compact ? { ...model, auto: false } : command ? {
@@ -169,12 +188,18 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       return receipt(exact, context, id, undefined, 'unknown', 'native_send_failed');
     if (!exactUser(exact, messageId, args.message, command)) {
       const checkAt = Date.now() + Math.min(3000, ackTimeoutMs);
-      while (Date.now() < checkAt && !exactUser(exact, messageId, args.message, command))
+      while (Date.now() < checkAt && !submission?.error && !exactUser(exact, messageId, args.message, command))
         await wait(Math.max(0, Math.min(100, checkAt - Date.now())));
-      if (!exactUser(exact, messageId, args.message, command))
-        await readAck(exact, Math.max(250, ackTimeoutMs - 3000));
+      if (!exactUser(exact, messageId, args.message, command)
+          && await readAck(exact, Math.max(250, ackTimeoutMs - 3000))) {
+        const nativeError = submission && promptSubmissionError(exact, messageId);
+        if (nativeError) throw Object.assign(
+          new TaskAdapterError('definitely_not_applied', 'native_opencode_submission_failed'), { nativeError });
+      }
     }
     if (exactUser(exact, messageId, args.message, command)) {
+      if (submission && state.taskPromptSubmissions.get(exact.threadId) === submission)
+        state.taskPromptSubmissions.delete(exact.threadId);
       const value = receipt(exact, context, id, messageId, 'submitted');
       if (approvalInitialization) value.approvalInitialization = approvalInitialization;
       return value;
@@ -212,14 +237,21 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       opencode_cancel_acknowledged: task?.cancel_acknowledged === true,
       expected_opencode_creation: task?.state === 'UNKNOWN' && task.native_creation && !messageId
         && ['created','submit_preflight'].includes(boundary?.phase) };
-    let native;
+    let native, historyRead = false;
     try {
       native = await readOpenCodeTaskProgress(state, row, args, async () => {
         await state.loadMessages(exact.threadId, undefined, opts(exact).signal);
+        historyRead = true;
         const chat = state.chat(exact.threadId, { rows: [], tools: new Set(), children: false });
         return { available: state.connected, busy: chat.busy, waiting: chat.waiting, statusKnown: state.connected };
       }, sameProject);
     } catch (error) { return unknown(error.code || 'native_info_unavailable'); }
+    const nativeError = native.available && historyRead && exactBoundary && boundary.method === 'prompt_async'
+      && !task.native_message_id && !task.submitted && !native.busy && !native.waiting
+      && promptSubmissionError(exact, messageId);
+    if (nativeError) return { binding: exact, state: 'failed', observedAt: Date.now(), error: nativeError,
+      submissionFailed: true, proof: evidence('observation', exact, { nativeRequestId: task.task_id,
+        submissionMessageId: messageId }) };
     const precise = !!messageId && native.lastUserMessageId === messageId;
     const finished = precise && native.statusKnown && !native.busy && !native.waiting && !native.waitingRequest;
     const cancellation = finished && native.cancelled === true && native.exactCancellation === true && args.expected_opencode_cancel;

@@ -98,6 +98,9 @@ function progressResult(result, binding, task) {
     ...(exactDecision ? { adapterApprovalReceipt: approval } : {}),
     ...(exact && result.accepted && result.proof.exactIds.nativeRequestId === task?.native_request_id
       ? { adapterSubmissionAccepted: true } : {}),
+    ...(result.state === 'failed' && result.submissionFailed && task?.dispatch_boundary?.message_id
+      && ids.nativeRequestId === task.native_request_id && ids.submissionMessageId === task.dispatch_boundary.message_id
+      ? { adapterSubmissionFailed: true } : {}),
     ...(exact && result.detached ? { adapterDetached: true } : {}),
     ...(exact && result.proof.exactIds.resultId ? { adapterResultId: result.proof.exactIds.resultId } : {}),
     ...(exact && result.rejection ? { adapterRejection: result.rejection } : {}),
