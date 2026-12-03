@@ -3,7 +3,7 @@
 import { AGENT_REGISTRY } from '../../agents/registry.mjs';
 import { executionAgentIds } from '../../agents/definitions.mjs';
 import { TaskAdapterError, taskBinding, taskContext } from './task-adapter.mjs';
-import { readLegacyNativeCatalog } from './legacy-native-apps.mjs';
+import { readDesktopCatalog } from '../../drivers/shared/desktop-task-runtime.mjs';
 
 export const nativeTaskLedger = app => AGENT_REGISTRY[app]?.task?.ledger;
 
@@ -183,7 +183,7 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
     async discoverNativeApps(device, allowSession, deps, only) {
       const catalogIds = executionAgentIds(definitions(), 'catalogOrder').filter(app => !only || only.includes(app));
       let snapshot;
-      const legacyCatalog = () => snapshot ??= readLegacyNativeCatalog(device, allowSession, deps);
+      const legacyCatalog = () => snapshot ??= readDesktopCatalog(device, allowSession, deps);
       const reports = await Promise.all(catalogIds.map(app => {
         const { task } = adapterFor(app, 'probeRuntime');
         return task.probeRuntime({ ...taskContext(device, undefined, deps), allowSession, legacyCatalog });

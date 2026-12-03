@@ -1,4 +1,4 @@
-import { TaskAdapterError } from './task-adapter.mjs';
+import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
 
 const bindingMismatch = new Set([
   'binding_mismatch', 'native_window_context_changed', 'native_project_context_mismatch',

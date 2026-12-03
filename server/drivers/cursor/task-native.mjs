@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { pollUntil } from '../../cdp.mjs';
 import { assertNativeProject, call, contextFor, fail, nativeQuestionAnswers, readDesktopPage, readNativeContext,
-  samePath, str } from '../../integrations/ra-mcp/desktop-task-context.mjs';
+  samePath, str } from '../shared/desktop-task-context.mjs';
 
 const messageIdOf = (threadId, receipt) => {
   const prefix = threadId + ':user-message:';

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { PAGE_SRC } from '../../page/build.mjs';
 import { matchesDevinNativePrompt } from '../../integrations/ra-mcp/devin-receipt.mjs';
 import { assertNativeProject, call, contextFor, fail, nativeQuestionAnswers, readDesktopPage, readNativeContext,
-  samePath, str } from '../../integrations/ra-mcp/desktop-task-context.mjs';
+  samePath, str } from '../shared/desktop-task-context.mjs';
 
 export const isDevinAcpReceipt = receipt => typeof receipt === 'string' && /^acp\d+$/.test(receipt);
 

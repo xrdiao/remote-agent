@@ -1,10 +1,10 @@
 import { codexTaskLedger } from './task-ledger.mjs';
-import { readDesktopSession } from '../../../integrations/ra-mcp/read-desktop-session.mjs';
+import { readDesktopSession } from '../../shared/read-desktop-session.mjs';
 import { codexSignals } from './task-signals.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../../integrations/ra-mcp/task-adapter.mjs';
 
 const protocol = () => import('./task-transport.mjs');
-const directory = () => import('../../../integrations/ra-mcp/legacy-native-apps.mjs');
+const directory = () => import('../../shared/desktop-task-runtime.mjs');
 const unknown = code => new TaskAdapterError('outcome_unknown', code);
 const known = value => value == null || value === '' ? undefined : value;
 
@@ -75,9 +75,9 @@ export function createCodexTaskAdapter(definition) {
     contractVersion: TASK_ADAPTER_VERSION,
     ledger: codexTaskLedger,
     async probeRuntime(context) {
-      const { readLegacyNativeCatalog, probeLegacyNativeApp } = await directory();
-      const snapshot = await (context.legacyCatalog?.() || readLegacyNativeCatalog(context.device, context.allowSession, context.deps));
-      const report = await probeLegacyNativeApp(app, snapshot);
+      const { readDesktopCatalog, probeDesktopAgent } = await directory();
+      const snapshot = await (context.legacyCatalog?.() || readDesktopCatalog(context.device, context.allowSession, context.deps));
+      const report = await probeDesktopAgent(app, snapshot);
       return { app, state: report.service_available ? 'ready' : 'unavailable', observedAt: Date.now(),
         operations: report.actions, sessions: report.sessions.map(row => bind(context, row)),
         ready: !!snapshot.snapshot.ready, pendingWindows: Number(snapshot.snapshot.pendingWindows) || 0, legacy: report };

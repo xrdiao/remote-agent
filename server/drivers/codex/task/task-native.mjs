@@ -7,7 +7,7 @@ import { helpersCall, PAGE_SRC } from '../../../page/build.mjs';
 import { codexInputKey } from '../../../../lib/codex-input.mjs';
 import { codexApprovalSignal, codexQuestionSignal } from './task-signals.mjs';
 import { assertNativeProject, call, contextFor, fail, nativeQuestionAnswers, readNativeContext, samePath, str }
-  from '../../../integrations/ra-mcp/desktop-task-context.mjs';
+  from '../../shared/desktop-task-context.mjs';
 
 import { codexBackendSubmission } from './task-ledger.mjs';
 export { codexBackendSubmission } from './task-ledger.mjs';

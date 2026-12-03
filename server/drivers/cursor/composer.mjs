@@ -1,5 +1,5 @@
 import { ConversationRef } from '../../session/binding.mjs';
-import { readNativeContext } from '../../integrations/ra-mcp/desktop-task-context.mjs';
+import { readNativeContext } from '../shared/desktop-task-context.mjs';
 import { readCursorSteerTarget } from './task-native.mjs';
 import { finishCursorSteer } from './steer.mjs';
 import { helpersCall } from '../../page/build.mjs';

@@ -1,3 +1,11 @@
+  const writeCursorWindowSetting = (service, handle, kind, value) => kind === 'mode'
+    ? service.setComposerUnifiedMode(handle, value)
+    : service.setModelConfigForComposer(handle, nativeValue({ selectedModels: value }));
+  const replyCursorWindow = (capability, id, accept, ...args) => {
+    if (!capability) return args[0].click();
+    return accept ? capability.acceptToolCall(id, ...args) : capability.rejectToolCall(id, ...args);
+  };
+
   const cursorSessionInstantiation = () => {
     const props = [...doc.querySelectorAll('.ui-agent-status-dot, .vscode-model-picker__trigger')].flatMap(el => codexFiberProps(el, Infinity))
       .find(p => p.services?.workspace?.instantiationService);
@@ -261,7 +269,7 @@
       const modes = cursorSessionServices(true), option = modes.getAllModes().find(mode => mode.name === name);
       if (!option) throw new Error('模式不属于该 Cursor 会话的原生候选');
       const handle = await cursorSessionServices().data.getComposerHandleById(id);
-      modes.setComposerUnifiedMode(handle, option.id);
+      writeCursorWindowSetting(modes, handle, 'mode', option.id);
       return modes.getComposerUnifiedMode(id) === option.id;
     })();
     if (action === 'taskSetting') return (async () => {
@@ -282,7 +290,7 @@
         const next = model ? { modelId: choice.id, parameters: [] } : { ...selected,
           parameters: [...(selected.parameters || []).filter(row => row.id !== 'reasoning_effort'),
             { id: 'reasoning_effort', value: choice.id }] };
-        await picker.service.setModelConfigForComposer(picker.handle, nativeValue({ selectedModels: [next] }));
+        await writeCursorWindowSetting(picker.service, picker.handle, 'model', [next]);
       }
       if (activeThread() !== id) return null;
       const menu = nativeSettingMenu(app, id, name.kind);
@@ -294,7 +302,7 @@
       const button = name.label === 'Run' ? terminal.accept : name.label === 'Skip' ? terminal.reject : null;
       const suffix = name.label === 'Run' ? ':accept' : ':reject';
       if (!button || name.actionId !== button.dataset.remoteAction && name.actionId !== terminal.toolCallId + suffix) return false;
-      button.click();
+      replyCursorWindow(null, null, false, button);
       return true;
     })();
     if (['question', 'permission'].includes(action) && remoteContext) return (async () => {
@@ -360,7 +368,7 @@
         return false;
       };
       if (name.part === 'skip') {
-        const ack = await capability.rejectToolCall(questions.id, nativeValue({ skipReason: 'user' }));
+        const ack = await replyCursorWindow(capability, questions.id, false, nativeValue({ skipReason: 'user' }));
         return await confirmed(ack, questions.id);
       }
       if (name.part === 'answer' && name.messageId) {
@@ -396,13 +404,13 @@
           || item.options.some(option => option.free && option.sel && option.value !== freeformTexts[item.id])))
           throw new Error('原生问题回答未确认');
         capability.setBubbleDataOrThrow(bubbleId, nativeValue({ status: 'completed', additionalData: { status: 'submitted' } }));
-        return await confirmed(await capability.acceptToolCall(questions.id), questions.id, { currentSelections, freeformTexts });
+        return await confirmed(await replyCursorWindow(capability, questions.id, true), questions.id, { currentSelections, freeformTexts });
       }
       if (name.part === 'submit') {
         if (!questions.canSubmit) throw new Error('请完成所有问题后再提交');
         const { currentSelections = {}, freeformTexts = {} } = bubble.additionalData || {};
         capability.setBubbleDataOrThrow(bubbleId, nativeValue({ status: 'completed', additionalData: { status: 'submitted' } }));
-        const ack = await capability.acceptToolCall(questions.id);
+        const ack = await replyCursorWindow(capability, questions.id, true);
         return await confirmed(ack, questions.id, { currentSelections, freeformTexts });
       }
       if (name.part !== 'option') throw new Error('这个问题没有对应的操作');
@@ -447,7 +455,7 @@
           }
           return false;
         }
-        const ack = await (name.decision === 'once' ? capability.acceptToolCall(name.id) : capability.rejectToolCall(name.id));
+        const ack = await replyCursorWindow(capability, name.id, name.decision === 'once');
         if (ack === false || ack?.error || ack?.ok === false || ack?.accepted === false) return false;
         for (let i = 0; i < 9; i++) {
           const now = cursorPendingTool(id), headers = now?.data?.fullConversationHeadersOnly || [];
@@ -471,8 +479,7 @@
       }
       const pending = decisions.find(decision => decision.toolCallId === toolCallId);
       if (!pending || capability.getBubbleDataByToolCallId(toolCallId)?.name === 'ask_question') throw new Error('这个原生权限请求已更新');
-      if (accept) await capability.acceptToolCall(toolCallId);
-      else await capability.rejectToolCall(toolCallId);
+      await replyCursorWindow(capability, toolCallId, accept);
       return true;
     })();
     return desktopActionUnhandled;
@@ -511,4 +518,23 @@
       return cursorSessionServices().composer.composerChatService.submitChatMaybeAbortCurrent(id, name.text,
         { ...(remoteContext ? { skipClearInput: true, skipFocusAfterSubmission: true, _internalPreserveDraft: true } : {}), ignoreQueuing: name.when === 'now' });
     }, steerQueue);
+  };
+
+  const cancelCursorWindow = async (id, name) => {
+    if (name?.turnId) {
+      const turn = await desktopExpectedStopTurn(name);
+      const live = cursorSessionServices().data.getComposerDataIfLoaded(id);
+      if (turn.threadId !== id || turn.id !== name.messageId || !turn.generationId || live?.chatGenerationUUID !== turn.generationId
+          || live.fullConversationHeadersOnly?.findLast(header => header.type === 1)?.bubbleId !== name.messageId)
+        throw new Error('Cursor 原生已不在该任务轮次');
+    }
+    const api = cursorSessionServices(), live = api.data.getComposerDataIfLoaded(id);
+    const signal = live?.conversationActionManager?.signal;
+    if (live?.composerId !== id || signal?.aborted
+        || (live.status !== 'generating' && !live.conversationActionManager)
+        || name?.generationId && name.generationId !== live.chatGenerationUUID) return false;
+    await api.composer.cancelChat(id);
+    const stopped = api.data.getComposerDataIfLoaded(id);
+    return signal?.aborted === true || (stopped?.composerId === id
+      && stopped.status === 'aborted' && stopped.abortReason === 'user' && !stopped.chatGenerationUUID);
   };

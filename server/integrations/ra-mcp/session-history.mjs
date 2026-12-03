@@ -4,7 +4,7 @@ import { awaitCdpRead, cdpRead } from '../../cdp.mjs';
 import { codexBackend, CODEX_BACKEND } from '../../drivers/codex/app-server/index.mjs';
 import { nativeTargets, nativeWindowAt } from '../../native-windows.mjs';
 import { helpersCall } from '../../page/build.mjs';
-import { assertNativeProject, readNativeContext } from './native-task-adapter.mjs';
+import { assertNativeProject, readNativeContext } from '../../drivers/shared/window-session.mjs';
 
 const NATIVE_LIMIT = 120;
 

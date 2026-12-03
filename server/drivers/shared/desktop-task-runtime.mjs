@@ -11,14 +11,14 @@ import { ConversationRef } from '../../session/binding.mjs';
 import { PAGE_SRC, helpersCall } from '../../page/build.mjs';
 import { IS_WIN, devinEditorApp, localFilePath, samePath } from '../../../lib/platform.mjs';
 import { sameWindowsRealProject } from '../../../lib/platform/windows.mjs';
-import { workspaceAllowsSession } from './workspace.mjs';
+import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
 import { cdpRead } from '../../cdp.mjs';
 import { assertNativeProject, nativeSettingWriter, readNativeContext, inspectNativeWindow, inspectDesktopDispatchWindow,
-  readDesktopDispatchSettings, prepareNativeView, createNativeSessionOnView } from './native-task-adapter.mjs';
+  readDesktopDispatchSettings, prepareNativeView, createNativeSessionOnView } from './window-session.mjs';
 import { isNativeWindowChange, retryNativeWindowRead } from './desktop-task-context.mjs';
-import { codexDesktopTaskEnvironment, codexRouteReadback, evaluateCodexBackend, isBackendRow } from '../../drivers/codex/task/environment.mjs';
-import { readNativeConversationProgress, cancelExactNativeTurn, prepareCodexNativeInteraction } from '../../drivers/codex/task/task-native.mjs';
-import { prepareCursorNativeQuestion, prepareCursorNativePermission } from '../../cursor/task-native.mjs';
+import { codexDesktopTaskEnvironment, codexRouteReadback, evaluateCodexBackend, isBackendRow } from '../codex/task/environment.mjs';
+import { readNativeConversationProgress, cancelExactNativeTurn, prepareCodexNativeInteraction } from '../codex/task/task-native.mjs';
+import { prepareCursorNativeQuestion, prepareCursorNativePermission } from '../cursor/task-native.mjs';
 
 const desktopWindowDispatches = new Map();
 
@@ -434,7 +434,7 @@ export async function hasReadyCursorSession(deviceId, sessions, deps) {
   return false;
 }
 
-export async function readLegacyNativeCatalog(device, reviewer, deps) {
+export async function readDesktopCatalog(device, reviewer, deps) {
   const env = await resolveDeps(deps), id = deviceIdOf(device);
   if (!await env.validDevice(id)) fail('device_pairing_revoked');
   reviewer = typeof reviewer === 'function' ? reviewer : env.allowSession;
@@ -444,7 +444,7 @@ export async function readLegacyNativeCatalog(device, reviewer, deps) {
   return { env, id, rows, reviewer, ownerProbes, snapshot, native };
 }
 
-export async function probeLegacyNativeApp(app, { env, id, rows, reviewer, ownerProbes, native }, { existingSessionInteractions = false } = {}) {
+export async function probeDesktopAgent(app, { env, id, rows, reviewer, ownerProbes, native }, { existingSessionInteractions = false } = {}) {
   const list = rows.filter(row => row.app === app);
   const { name, task } = agentDefinitions[app];
   const impl = { create_session: !!task.capabilities.createSession, send: !!task.capabilities.send,

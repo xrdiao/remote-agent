@@ -1,4 +1,4 @@
-import { desktopSignals } from '../../../integrations/ra-mcp/task-adapters/legacy-signals.mjs';
+import { desktopSignals } from '../../shared/desktop-signals.mjs';
 
 const CODEX_BACKEND = 'backend';
 

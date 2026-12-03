@@ -489,6 +489,17 @@
     return record.settings ? { settings: record.settings } : true;
   };
 
+  const desktopExpectedStopTurn = async name => {
+    if (name?.turnId) {
+      const turn = await codexFusionTurn(name.messageId, '', [], name.generationId || '');
+      if (turn.ended || !turn.current || turn.turnId !== name.turnId
+          || name.generationId && turn.generationId !== name.generationId
+          || name.expectedPrompt !== undefined && turn.user !== name.expectedPrompt) throw new Error('原生已不在该任务轮次');
+      return turn;
+    }
+    return null;
+  };
+
   const nativeSessionAction = async (app, id, action, name) => {
     if (app === 'cursor' || app === 'devin') {
       const dispatch = app === 'cursor' ? cursorSessionAction : devinSessionAction;
@@ -555,59 +566,7 @@
     if (action === 'stop') {
       if (!remoteContext && activeThread() !== id) throw new Error('原生会话已切换，未请求停止');
       if (app === 'codex') return cancelCodexWindow(id, name);
-      const legacy = app === 'devin' && devinLegacy();
-      if (app === 'devin' && (!name || name.cancelKey || name.phoneTurnId != null)) {
-        if ((!remoteContext && name?.cancelKey) || (remoteContext && (name?.phoneTurnId != null || remoteContext.app !== app || remoteContext.threadId !== id)))
-          throw new Error('请求不属于这个任务 Binding');
-        const context = name?.cancelKey && await nativeSessionContext(app, id);
-        const handle = devinSessionHandle(id), state = legacy ? devinNativeCancelState(id, legacy) : devinCancelState(id, handle);
-        if (name?.phoneTurnId != null && state?.turnId !== name.phoneTurnId)
-          throw new Error('Devin 原生轮次已变化，请核对后再停止');
-        if (name?.cancelKey && (context.host || context.provider !== name.providerId || context.roots.length !== 1
-            || !samePath(context.cwd, name.project) || context.roots.some(root => root.host || !samePath(root.root, name.project))
-            || !state?.active || state.thread !== id || state.providerId !== name.providerId
-            || state.turnId !== name.turnId || state.human?.i !== name.messageId
-            || !devinNativePromptMatches(state.human.t, name.prompt)
-            || JSON.stringify(state) !== name.cancelKey))
-          throw new Error('Devin 原生已不在该任务的精确在途轮次');
-        if (!state?.active) return false;
-        if (legacy) return devinLegacyStop(legacy, id, state);
-        if (typeof handle?.connection?.send !== 'function') throw new Error('Devin 原生停止接口尚未就绪');
-        // No await or second handle lookup between this final native snapshot
-        // and dispatch to this exact session connection. Never answer a tool permission.
-        const ack = await handle.connection.send({ method: 'session/cancel', params: { sessionId: devinNativeId(id) } });
-        return ack === true || !!ack && !ack.error && (ack.accepted === true || ack.ok === true || ack.cancelled === true);
-      }
-      if (app === 'devin' && /^acp\d+$/.test(name?.messageId || '')) throw new Error('Devin ACP 取消缺少任务轮次证明');
-      if (name?.turnId) {
-        const turn = await codexFusionTurn(name.messageId, '', [], name.generationId || '');
-        if (turn.ended || !turn.current || turn.turnId !== name.turnId
-            || name.generationId && turn.generationId !== name.generationId
-            || name.expectedPrompt !== undefined && turn.user !== name.expectedPrompt) throw new Error('原生已不在该任务轮次');
-        if (app === 'cursor') {
-          const live = cursorSessionServices().data.getComposerDataIfLoaded(id);
-          if (turn.threadId !== id || turn.id !== name.messageId || !turn.generationId || live?.chatGenerationUUID !== turn.generationId
-              || live.fullConversationHeadersOnly?.findLast(header => header.type === 1)?.bubbleId !== name.messageId)
-            throw new Error('Cursor 原生已不在该任务轮次');
-        }
-      }
-      if (app === 'cursor') {
-        const api = cursorSessionServices(), live = api.data.getComposerDataIfLoaded(id);
-        const signal = live?.conversationActionManager?.signal;
-        if (live?.composerId !== id || signal?.aborted
-            || (live.status !== 'generating' && !live.conversationActionManager)
-            || name?.generationId && name.generationId !== live.chatGenerationUUID) return false;
-        await api.composer.cancelChat(id);
-        const stopped = api.data.getComposerDataIfLoaded(id);
-        return signal?.aborted === true || (stopped?.composerId === id
-          && stopped.status === 'aborted' && stopped.abortReason === 'user' && !stopped.chatGenerationUUID);
-      } else {
-        const session = devinSessionRecord(id);
-        if (!session) throw new Error('Devin 原生会话不可用');
-        const ack = await devinSend(session.providerId,
-          { method: 'session/cancel', params: { sessionId: id } });
-        return ack === true || !!ack && !ack.error && (ack.accepted === true || ack.ok === true || ack.cancelled === true);
-      }
+      return app === 'cursor' ? cancelCursorWindow(id, name) : cancelDevinWindow(id, name);
     }
     if (action === 'effort') return pickEffort(name);
     if (app === 'cursor') {

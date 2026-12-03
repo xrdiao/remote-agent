@@ -31,9 +31,6 @@ export class NativeAgentProvider {
   }
   subscribe(context, changed) { return context.source.subscribe(changed, context.native, 'fusion-control'); }
   interaction(agent, context, action) {
-    if (this.app === 'devin' && action.kind === 'codexRequest' || ['cursor', 'devin'].includes(this.app) && action.kind === 'question')
-      return this.action(agent, context, 'question', action);
-    if (this.app === 'cursor' && action.kind === 'button') return this.action(agent, context, 'permission', action.actionId);
     throw new Error('该原生交互尚无不切换普通会话的后台接口');
   }
   models(agent, context) { return agent.call(context, 'modelItemsFast(true)', context.native.threadId || this.app === 'devin' ? context.native : null); }

@@ -7,7 +7,7 @@
     const services = cursorSessionServices(), handle = services?.data.getHandleIfLoaded(remoteContext.threadId), service = services?.composer.composerChatService._modelConfigService;
     if (!handle || !service) return null;
     return { ...props, selections: service.getSelectedModelsForComposer(handle),
-      onSelectionChange: selectedModels => service.setModelConfigForComposer(handle, nativeValue({ selectedModels })) };
+      onSelectionChange: selectedModels => writeCursorWindowSetting(service, handle, 'model', selectedModels) };
   };
 
   const cursorModelRows = picker => {

@@ -40,14 +40,14 @@
     if (cloud) {
       const row = devinCloudModels(cloud).find(row => row.label === label);
       if (!row) return false;
-      await cloud.onCapabilityChange(row.id);
+      await setDevinWindowSetting({ cloud }, row.id);
       return true;
     }
     const p = devinPickerProps();
     if (!p) return false;
     const c = devinModelChoices(p).get(label);
     if (!c) return false;
-    await p.onModelSelect(c);
+    await setDevinWindowSetting({ picker: p }, c);
     return true;
   };
 
@@ -58,8 +58,7 @@
     const session = devinSessionRecord(remoteContext.threadId), model = session?.configOptions?.find(option => option.category === 'model');
     if (!model) return null;
     return { ...props, selectedModels: [model.currentValue], onModelSelect: async config => {
-      return devinSend(session.providerId,
-        { method: 'session/set_config_option', params: { sessionId: session.sessionId, configId: model.id, value: config.modelUid } });
+      return changeDevinModelOption(session.providerId, session.sessionId, model.id, config.modelUid);
     } };
   };
 

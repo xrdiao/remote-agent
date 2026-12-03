@@ -56,7 +56,7 @@ globalThis.fetch = () => { throw Error('QA fixture forbids network'); };
 globalThis.WebSocket = class { constructor() { throw Error('QA fixture forbids live CDP'); } };
 `;
 if (path.basename(input) === 'transport-replay.test.mjs') {
-  source = source.replace(/\/server\/integrations\/ra-mcp\/native-task-adapter\.mjs(?=";)/, '/server/codex/task-native.mjs');
+  source = source.replace(/\/server\/integrations\/ra-mcp\/native-task-adapter\.mjs(?=";)/, '/server/drivers/codex/task/task-native.mjs');
   // The frozen transport replay supplies its own fake device through deps.
 }
 const fixture = path.join(home, 'frozen-replay.mjs');

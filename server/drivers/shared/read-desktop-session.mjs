@@ -1,7 +1,7 @@
-import { TaskAdapterError } from './task-adapter.mjs';
+import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
 
 export async function readDesktopSession(binding, args, context, row) {
-  const read = context.deps?.readSessionHistory || (await import('./session-history.mjs')).readSessionHistory;
+  const read = context.deps?.readSessionHistory || (await import('../../integrations/ra-mcp/session-history.mjs')).readSessionHistory;
   const history = await read(row, args);
   context.assertDevice();
   const current = await context.selectSession(args);

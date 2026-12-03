@@ -234,7 +234,7 @@
     }
     const row = devinVariants('effort').find(x => x.label === label);
     if (!row) return false;
-    const selected = devinPickerProps().onModelSelect(row.config);
+    const selected = setDevinWindowSetting({ picker: devinPickerProps() }, row.config);
     return remoteContext?.app === 'devin' ? Promise.resolve(selected).then(() => true) : true;
   };
   const effortTrigger = () => {
@@ -329,7 +329,7 @@
     }
     const row = devinVariants('fast').find(x => (x.order === 1) === on);
     if (!row) return false;
-    const selected = devinPickerProps().onModelSelect(row.config);
+    const selected = setDevinWindowSetting({ picker: devinPickerProps() }, row.config);
     return remoteContext?.app === 'devin' ? Promise.resolve(selected).then(() => true) : true;
   };
   const normLabel = s => (s || '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim();

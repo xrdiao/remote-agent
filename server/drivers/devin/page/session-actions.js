@@ -30,9 +30,16 @@
       options: menu.items.map(item => [item.id, item.label, !!item.disabled]) } };
   };
 
-  const changeDevinModelOption = (provider, id, configId, value) => devinSend(provider, {
-    method: 'session/set_config_option', params: { sessionId: id, configId, value },
-  });
+  const setDevinWindowSetting = ({ provider, id, configId, picker, cloud }, value) => {
+    if (cloud) return cloud.onCapabilityChange(value);
+    if (picker) return picker.onModelSelect(value);
+    return devinSend(provider, { method: 'session/set_config_option', params: { sessionId: id, configId, value } });
+  };
+  const changeDevinModelOption = (provider, id, configId, value) => setDevinWindowSetting({ provider, id, configId }, value);
+  const replyDevinWindow = (responder, requestId, response) => responder.respond(requestId, response);
+  const sendDevinCancellation = (send, sessionId) => send({ method: 'session/cancel', params: { sessionId } });
+  const devinCancellationConfirmed = ack =>
+    ack === true || !!ack && !ack.error && (ack.accepted === true || ack.ok === true || ack.cancelled === true);
 
   const devinLegacyAnswer = (legacy, id, entry, response) => {
     const { providerId, request } = entry.row;
@@ -52,7 +59,7 @@
       return found;
     };
     if (!pending()) return false;
-    transport.respond(entry.key, response);
+    replyDevinWindow(transport, entry.key, response);
     return !pending() && !devinLegacyState().clientRequests[entry.key];
   };
 
@@ -145,7 +152,7 @@
       const deadline = new Promise(done => { timer = setTimeout(() => done(false), 5000); });
       // The legacy cancel thunk also replies to pending questions. Use the
       // wire notification and require the original prompt's native terminal state.
-      const dispatched = send(state.providerId, { method: 'session/cancel', params: { sessionId: binding.sessionId } });
+      const dispatched = sendDevinCancellation(packet => send(state.providerId, packet), binding.sessionId);
       read();
       return await Promise.race([Promise.resolve(dispatched).then(() => receipt), deadline]);
     } finally { clearTimeout(timer); unsubscribe?.(); }
@@ -332,7 +339,7 @@
       if (legacy) return devinLegacyAnswer(legacy, id, entry, response);
       const handle = devinSessionHandle(id);
       if (!handle) throw new Error('此 Devin 版本未提供已核对的原生问题回执');
-      return handle.respond(entry.key, response);
+      return replyDevinWindow(handle, entry.key, response);
     })();
     if (action === 'permission') return (async () => {
       if (remoteContext && (remoteContext.app !== app || remoteContext.threadId !== id)) throw new Error('请求不属于这个任务 Binding');
@@ -361,7 +368,7 @@
       if (name.permissionKey && legacy) return devinLegacyAnswer(legacy, id, entry, response);
       const handle = devinSessionHandle(id);
       if (!handle) throw new Error('此 Devin 版本未提供已核对的原生权限回执');
-      return handle.respond(entry.key, response);
+      return replyDevinWindow(handle, entry.key, response);
     })();
     if (['rename', 'archive', 'delete'].includes(action)) return (async () => {
       if (remoteContext && (remoteContext.app !== app || remoteContext.threadId !== id)) throw new Error('请求不属于这个任务 Binding');
@@ -418,8 +425,7 @@
           if (name.desktopDispatch) {
             if (!config?.options.flatMap(group => group.options || [group]).some(row => row.value === name.model))
               throw Error('native_task_model_unavailable');
-            if (config.currentValue !== name.model) await devinSend(provider, { method: 'session/set_config_option',
-              params: { sessionId: created.sessionId, configId: config.id, value: name.model } });
+            if (config.currentValue !== name.model) await changeDevinModelOption(provider, created.sessionId, config.id, name.model);
           } else await nativeSessionAction(app, created.sessionId, 'model', name.model);
         }
         return nativeSessionContext(app, created.sessionId);
@@ -432,8 +438,7 @@
       const session = devinSessionRecord(id), config = session.configOptions.find(option => option.category === 'mode');
       const option = config?.options.flatMap(group => group.options || [group]).find(option => option.name === name);
       if (!option) throw new Error('模式不属于该 Devin 会话的原生候选');
-      await devinSend(session.providerId,
-        { method: 'session/set_config_option', params: { sessionId: id, configId: config.id, value: option.value } });
+      await changeDevinModelOption(session.providerId, id, config.id, option.value);
       return true;
     })();
     if (action === 'modelSetting') return (async () => {
@@ -465,7 +470,7 @@
       }
       const picker = devinPickerProps(true), model = devinConfigs(picker).find(row => row.modelUid === name);
       if (!model) throw new Error('模型不属于当前 Devin 原生候选');
-      await picker.onModelSelect(model); return true;
+      await setDevinWindowSetting({ picker }, model); return true;
     })();
     return desktopActionUnhandled;
   };
@@ -479,4 +484,36 @@
         { method: 'session/prompt', params: { sessionId: id, prompt: [{ type: 'text', text: name.text }],
           _meta: { 'cognition.ai/clientMessageId': name.requestId } } }, name.requestId);
     });
+  };
+
+  const cancelDevinWindow = async (id, name) => {
+    const legacy = devinLegacy();
+    if ((!name || name.cancelKey || name.phoneTurnId != null)) {
+      if ((!remoteContext && name?.cancelKey) || (remoteContext && (name?.phoneTurnId != null || remoteContext.app !== 'devin' || remoteContext.threadId !== id)))
+        throw new Error('请求不属于这个任务 Binding');
+      const context = name?.cancelKey && await nativeSessionContext('devin', id);
+      const handle = devinSessionHandle(id), state = legacy ? devinNativeCancelState(id, legacy) : devinCancelState(id, handle);
+      if (name?.phoneTurnId != null && state?.turnId !== name.phoneTurnId)
+        throw new Error('Devin 原生轮次已变化，请核对后再停止');
+      if (name?.cancelKey && (context.host || context.provider !== name.providerId || context.roots.length !== 1
+          || !samePath(context.cwd, name.project) || context.roots.some(root => root.host || !samePath(root.root, name.project))
+          || !state?.active || state.thread !== id || state.providerId !== name.providerId
+          || state.turnId !== name.turnId || state.human?.i !== name.messageId
+          || !devinNativePromptMatches(state.human.t, name.prompt)
+          || JSON.stringify(state) !== name.cancelKey))
+        throw new Error('Devin 原生已不在该任务的精确在途轮次');
+      if (!state?.active) return false;
+      if (legacy) return devinLegacyStop(legacy, id, state);
+      if (typeof handle?.connection?.send !== 'function') throw new Error('Devin 原生停止接口尚未就绪');
+      // No await or second handle lookup between this final native snapshot
+      // and dispatch to this exact session connection. Never answer a tool permission.
+      const ack = await sendDevinCancellation(packet => handle.connection.send(packet), devinNativeId(id));
+      return devinCancellationConfirmed(ack);
+    }
+    if (/^acp\d+$/.test(name?.messageId || '')) throw new Error('Devin ACP 取消缺少任务轮次证明');
+    if (name?.turnId) await desktopExpectedStopTurn(name);
+    const session = devinSessionRecord(id);
+    if (!session) throw new Error('Devin 原生会话不可用');
+    const ack = await sendDevinCancellation(packet => devinSend(session.providerId, packet), id);
+    return devinCancellationConfirmed(ack);
   };

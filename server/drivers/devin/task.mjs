@@ -5,15 +5,14 @@ import { leaseWindow } from '../../window-use.mjs';
 import { devinActionProfileKey, isDevinAcpReceipt, prepareDevinAcpCancel, prepareDevinLegacyCancel, prepareDevinNativePermission,
   prepareDevinNativeQuestion, readDevinActionProfile, readDevinActionProfiles, readDevinProgress,
   readDevinQueuedSubmission } from './task-native.mjs';
-import { readNativeContext, assertNativeProject } from '../../integrations/ra-mcp/desktop-task-context.mjs';
-import { protectDesktopTaskAdapter } from '../shared/desktop-adapter-errors.mjs';
-import { readDesktopSession } from '../../integrations/ra-mcp/read-desktop-session.mjs';
-import { retryNativeWindowRead } from '../../integrations/ra-mcp/desktop-task-context.mjs';
-import { desktopSignals } from '../../integrations/ra-mcp/task-adapters/legacy-signals.mjs';
+import { readNativeContext, assertNativeProject } from '../shared/desktop-task-context.mjs';
+import { readDesktopSession } from '../shared/read-desktop-session.mjs';
+import { retryNativeWindowRead } from '../shared/desktop-task-context.mjs';
+import { desktopSignals } from '../shared/desktop-signals.mjs';
 import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../integrations/ra-mcp/task-adapter.mjs';
 
-const desktopRuntime = () => import('../../integrations/ra-mcp/legacy-native-apps.mjs');
+const desktopRuntime = () => import('../shared/desktop-task-runtime.mjs');
 const transportFor = async () => (await desktopRuntime()).desktopTaskTransport;
 const fail = (kind, code) => { throw new TaskAdapterError(kind, code); };
 const mismatch = code => fail('binding_mismatch', code);
@@ -63,9 +62,9 @@ export function createDevinTaskAdapter(definition) {
   }
 
   async function probeRuntime(context) {
-    const { desktopTaskTransport: transport, readLegacyNativeCatalog } = await desktopRuntime();
+    const { desktopTaskTransport: transport, readDesktopCatalog } = await desktopRuntime();
     const { env, id, rows, reviewer: allowed, native, snapshot } = await
-      (context.legacyCatalog?.() || readLegacyNativeCatalog(context.device, context.allowSession, context.deps));
+      (context.legacyCatalog?.() || readDesktopCatalog(context.device, context.allowSession, context.deps));
     const directory = rows.filter(row => row.app === app);
     const [selections, windows, ui] = await Promise.all([
       Promise.all(directory.map(async row => ({ row, verdict: await transport.evaluate(row, app, native, env, id) }))),
@@ -344,7 +343,7 @@ export function createDevinTaskAdapter(definition) {
       }, context.deps);
   }
 
-  return protectDesktopTaskAdapter({
+  return {
     contractVersion: TASK_ADAPTER_VERSION,
     probeRuntime,
     async listSessions(context, query) {
@@ -427,5 +426,5 @@ export function createDevinTaskAdapter(definition) {
       return controlSession(args, context, 'queue-write');
     },
     manageSession: async (_binding, args, context) => (await transportFor()).manageNativeSession(context.device, args, context.auth, context.deps),
-  });
+  };
 }

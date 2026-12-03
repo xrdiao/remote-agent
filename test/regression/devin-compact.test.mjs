@@ -250,7 +250,7 @@ const fx = '[Symbol.for("ra.stage6.devin.fixture")]';
 registerHooks({ load(url, context, next) {
   const mod = next(url, context);
   const targets = [
-    ['legacy-native-apps.mjs', 'async function createRealDeps() {', 'return globalThis' + fx + '.deps;'],
+    ['desktop-task-runtime.mjs', 'async function createRealDeps() {', 'return globalThis' + fx + '.deps;'],
     ['/server/overview.mjs', 'export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, ownerProbes, exactBackend } = {}) {',
       'return globalThis' + fx + '.snapshots(deviceId, app, { threadId });'],
     ['session-history.mjs', 'export async function readSessionHistory(row, { limit = 30, before }) {', 'return globalThis' + fx + '.history(row);'],
@@ -269,7 +269,7 @@ const { dispatchCapacity } = await load('server/agent/dispatch-capacity.mjs');
 const { signalNativeTaskChange } = await load('server/agent/task-events.mjs');
 const native = await load('server/integrations/ra-mcp/native-apps.mjs');
 const { fusionState } = await load('server/fusion/state.mjs');
-({ adapter: ui } = await load('server/apps/devin.mjs'));
+({ adapter: ui } = await load('server/drivers/devin/ui.mjs'));
 ({ submitPromptKey } = await load('server/apps/capabilities/window-receipt.mjs'));
 caps = getAgent(app).ui.capabilities;
 fusionState.initialize();

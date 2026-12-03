@@ -2,7 +2,7 @@ import { cdpRead } from '../../../cdp.mjs';
 import { helpersCall } from '../../../page/build.mjs';
 import { routingEffort } from '../../../agent/task-routing.mjs';
 import { localFilePath } from '../../../../lib/platform.mjs';
-import { samePath as sameProject, str } from '../../../integrations/ra-mcp/desktop-task-context.mjs';
+import { samePath as sameProject, str } from '../../shared/desktop-task-context.mjs';
 import { CODEX_BACKEND, codexBackend } from '../app-server/state.mjs';
 import { readCodexBackendModels, readCodexBackendSpeedOptions } from '../ui/model-settings.mjs';
 import { preflightCodexCreate, readCodexRoutingSettings } from './task-settings.mjs';
@@ -26,7 +26,7 @@ export async function evaluateCodexBackend(row, env, deviceId, ownerProbe, exact
 
 export async function verifyExistingCodexSession(device, args, auth, deps, preferred) {
   const { desktopTaskTransport: { requireScope, resolveDeps, deviceIdOf, selectArgs, selectSession, fail } } =
-    await import('../../../integrations/ra-mcp/legacy-native-apps.mjs');
+    await import('../../shared/desktop-task-runtime.mjs');
   requireScope(auth, ['ra:control']);
   const env = await resolveDeps(deps), id = deviceIdOf(device);
   let selection = selectArgs(args);

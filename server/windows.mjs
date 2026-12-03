@@ -1,3 +1,5 @@
+import { discoverCursorWindows } from './drivers/cursor/discovery.mjs';
+import { discoverDevinWindows } from './drivers/devin/discovery.mjs';
 import { agentDefinitions, connectionAgentIds, isHeadlessAgent } from './agents/definitions.mjs';
 import { EDITORS } from './config.mjs';
 import { openCodeDriver } from './drivers/opencode/index.mjs';
@@ -6,6 +8,8 @@ import { codexWindows } from './drivers/codex/window/index.mjs';
 import { editorWorkbenches } from './window-targets.mjs';
 
 export { editorWorkbenches };
+
+const desktopDiscovery = Object.freeze({ cursor: discoverCursorWindows, devin: discoverDevinWindows });
 
 export async function listWindows(report = null, app = null) {
   const lists = await Promise.all(EDITORS.filter(ed => !app || ed.app === app).map(async ed => {
@@ -17,18 +21,7 @@ export async function listWindows(report = null, app = null) {
         // Several VS Code windows are agents inside one Codex entry, not separate phone windows.
         return [{ id: 'codex', title: 'Codex', ws: pages[0].ws, port: ed.url, app: 'codex', kind: 'local' }];
       }
-      const targets = await editorWorkbenches(ed.url);
-      const found = targets
-        .map(t => ({
-          id: `${ed.app}:${t.id}`,
-          title: t.title,
-          ws: t.webSocketDebuggerUrl,
-          port: ed.url,
-          app: ed.app,
-          kind: t.title === 'Cursor Agents' ? 'agents' : /\[SSH: /.test(t.title) ? 'ssh' : 'local',
-        }));
-      report?.push({ app: ed.app, windows: found.length, address: ed.url });
-      return found;
+      return await desktopDiscovery[ed.app](ed, report);
     } catch (error) {
       report?.push({ app: ed.app, windows: 0, address: ed.url, error: String(error), timeout: error.name === 'TimeoutError' });
       return [];

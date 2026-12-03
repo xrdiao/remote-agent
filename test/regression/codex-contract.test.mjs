@@ -120,7 +120,7 @@ globalThis[symbol]=fixture;
 registerHooks({load(url,ctx,next){
   const result=next(url,ctx);
   const changes=[
-    ['legacy-native-apps.mjs','async function createRealDeps() {','return globalThis[Symbol.for("ra.stage7.codex.fixture")];'],
+    ['desktop-task-runtime.mjs','async function createRealDeps() {','return globalThis[Symbol.for("ra.stage7.codex.fixture")];'],
     ['/server/overview.mjs','export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, ownerProbes, exactBackend } = {}) {',
       'return globalThis[Symbol.for("ra.stage7.codex.fixture")].snapshot(deviceId,app,threadId);'],
     ['/server/native-windows.mjs','export const nativeWindowAt = url => windows.get(url);',

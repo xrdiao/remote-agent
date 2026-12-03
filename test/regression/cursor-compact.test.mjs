@@ -282,7 +282,7 @@ registerHooks({ load(url, context, nextLoad) {
   const result = nextLoad(url, context);
   if (!url.endsWith('.mjs')) return result;
   const replace = [
-    ['/ra-mcp/legacy-native-apps.mjs', 'async function createRealDeps() {', 'return globalThis' + target + '.deps;'],
+    ['/drivers/shared/desktop-task-runtime.mjs', 'async function createRealDeps() {', 'return globalThis' + target + '.deps;'],
     ['/server/overview.mjs', 'export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, ownerProbes, exactBackend } = {}) {',
       'return globalThis' + target + '.snapshot(deviceId, app, { threadId });'],
     ['/ra-mcp/session-history.mjs', 'export async function readSessionHistory(row, { limit = 30, before }) {',
@@ -304,7 +304,7 @@ const { dispatchCapacity } = await load('server/agent/dispatch-capacity.mjs');
 const { signalNativeTaskChange } = await load('server/agent/task-events.mjs');
 const { sendNativeMessage, prepareNativeTaskQuestion } = await load('server/integrations/ra-mcp/native-apps.mjs');
 const { fusionState } = await load('server/fusion/state.mjs');
-({ adapter: cursor } = await load('server/apps/cursor.mjs'));
+({ adapter: cursor } = await load('server/drivers/cursor/ui.mjs'));
 ({ submitPromptKey } = await load('server/apps/capabilities/window-receipt.mjs'));
 const cursorCaps = getAgent(app).ui.capabilities;
 fusionState.initialize();

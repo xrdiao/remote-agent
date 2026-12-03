@@ -5,14 +5,13 @@ import { fusionProject } from '../../fusion/state.mjs';
 import { leaseWindow } from '../../window-use.mjs';
 import { prepareCursorCancel, prepareCursorNativePermission, prepareCursorNativeQuestion, readCursorSubmission,
   readCursorSteerSubmission, readCursorSteerTarget, readCursorTaskProgress, setCursorTaskSetting } from './task-native.mjs';
-import { protectDesktopTaskAdapter } from '../shared/desktop-adapter-errors.mjs';
-import { readDesktopSession } from '../../integrations/ra-mcp/read-desktop-session.mjs';
-import { desktopSignals } from '../../integrations/ra-mcp/task-adapters/legacy-signals.mjs';
-import { retryNativeWindowRead } from '../../integrations/ra-mcp/desktop-task-context.mjs';
+import { readDesktopSession } from '../shared/read-desktop-session.mjs';
+import { desktopSignals } from '../shared/desktop-signals.mjs';
+import { retryNativeWindowRead } from '../shared/desktop-task-context.mjs';
 import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../integrations/ra-mcp/task-adapter.mjs';
 
-const desktopRuntime = () => import('../../integrations/ra-mcp/legacy-native-apps.mjs');
+const desktopRuntime = () => import('../shared/desktop-task-runtime.mjs');
 const taskTransport = async () => (await desktopRuntime()).desktopTaskTransport;
 const agentControl = () => import('../../agent/control.mjs');
 
@@ -308,18 +307,18 @@ export function createCursorTaskAdapter(definition) {
       }, context.deps);
   }
 
-  return protectDesktopTaskAdapter({
+  return {
     contractVersion: TASK_ADAPTER_VERSION,
     async probeRuntime(context) {
-      const { desktopTaskTransport: transport, readLegacyNativeCatalog, probeLegacyNativeApp } = await desktopRuntime();
+      const { desktopTaskTransport: transport, readDesktopCatalog, probeDesktopAgent } = await desktopRuntime();
       if (context.legacyCursorSessions) {
         const env = await transport.resolveDeps(context.deps), id = deviceId(context), native = await env.nativeInfo(id, app);
         for (const row of context.legacyCursorSessions) if ((await transport.evaluate(row, app, native, env, id)).ok)
           return { app, ready: true };
         return { app, ready: false };
       }
-      const snapshot = await (context.legacyCatalog?.() || readLegacyNativeCatalog(context.device, context.allowSession, context.deps));
-      const report = await probeLegacyNativeApp(app, snapshot, { existingSessionInteractions: true });
+      const snapshot = await (context.legacyCatalog?.() || readDesktopCatalog(context.device, context.allowSession, context.deps));
+      const report = await probeDesktopAgent(app, snapshot, { existingSessionInteractions: true });
       return { app, state: report.service_available ? 'ready' : 'unavailable', observedAt: Date.now(),
         sessions: report.sessions.map(row => bind(context, row)), operations: report.actions,
         ready: !!snapshot.snapshot.ready, pendingWindows: snapshot.snapshot.pendingWindows || 0, legacy: report };
@@ -429,5 +428,5 @@ export function createCursorTaskAdapter(definition) {
         }, context.deps);
     },
     manageSession: async (_binding, args, context) => (await taskTransport()).manageNativeSession(context.device, args, context.auth, context.deps),
-  });
+  };
 }
