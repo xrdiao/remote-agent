@@ -405,3 +405,14 @@ NUC 任务 `b0ada503-3369-4a3a-9bd7-39b6e34413f7` 的 Python 子进程在取消�
 - Claude 使用匹配的原生中断结果或明确归属到已批准工具的原生中断错误确认取消。SDK 应答和通用工具错误分别保留为观察证据。已确认终态无需等待 SDK 流释放。
 - 在 `RA_NATIVE_CANCEL_CONFIRM_TIMEOUT_MS`（默认 10000 ms）内缺少终态证据时，记录 `UNKNOWN/native_cancel_confirmation_timeout`。迟到结果沿原任务或取消操作 ID 对账。
 - 新增 3 项回归，覆盖子进程提前退出与延迟 SDK 终态、超时与迟到证据，以及 Codex App Server 原生取消事件。Cursor、Devin 既有回归改为验证窗口事件直接落盘。完整回归 288 项通过，失败 0，六项静态检查（含 arch）全部通过。源码指纹 `ad3167af0506c6d02df916a7ec7de8ae8d9a663d9498bc4112c096d9fd28f970`。两台正式 3939 均未操作。
+
+### 调度占用存活核对与人工释放
+
+[调度占用审计](dispatch-occupancy-audit.md)记录了 MCP、Fusion、Fusion 后台、peer 和 Claude next-turn 各自的占用入口、释放条件与已知漏点。任务 `250e3737-9772-43a9-a2b4-6221aea4337a` 的正式记录显示 Claude 返回未登录后仍占用名额。源码审计还确认了 Fusion 小写 `unknown` 被计数、peer 只对已有提交凭据的正常回合做终态核对，以及来源读失败会额外占位。
+
+- 中继每 30 秒读取各来源的原生状态，可用 `RA_DISPATCH_OBSERVATION_INTERVAL_MS` 调整。精确终态直接补记。原生明确空闲却找不到结果、会话消失或查询脱离时，任务落 `UNKNOWN` 并立即释放。临时读失败有两个周期的证据窗口。无有效启动保留或原生观察的 holder 最迟三个周期后停止计数。
+- Fusion 按 attempt 和原生回合核对，Codex 后台按线程、轮次和 App Server 连接核对，peer 保留 grant、原任务和消息绑定，Claude next-turn 按队列请求和所属 SDK 查询释放。来源异常仅显示诊断。`list_dispatch_capacity` 显示绑定、`native_observed_at`、`stale`、`expired` 和隔离记录，按原访问边界隐藏其他所有者的绑定。
+- Claude 在收到可归属的认证错误时直接落 `FAILED`，保留原生错误文字，即使 SDK 还在清理迭代器。SDK 流退出后缺少终态的任务按原绑定判为 `UNKNOWN`。
+- `ra_control reconcile_task` 使用原 `task_id` 和稳定的 `client_request_id`。原生仍运行或等待时保留占用，核对不出时写 `occupancy_release` 并释放。任务和原操作记录继续可查，迟到终态可用原任务 ID 核对，整个流程不再次发送。
+
+新增 10 项离线回归，覆盖进程退出、认证错误与 SDK 清理延迟、空闲无结果、窗口关闭、会话删除、陈旧内存 holder、短暂读取失败的保留期，以及手工对账的归属、去重和迟到终态。完整回归结果 `298 通过，0 失败`。syntax、imports、page-exports、protocol、app-shell、arch 全部通过。架构基线仍为 5 处已审查分支、42 条入口直接导入、20 个各为 1 的动作计数。源码指纹 `ba21321d6020dd0372be490230ee3ed958b3005ce903567fca712457b799caad`。两台正式 3939 均未操作，本轮未实机复验。
