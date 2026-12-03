@@ -290,6 +290,16 @@ async function checkGlobals() {
   if (!errors.length) console.log(`ok   app-globals: ${files} loaded scripts`);
 }
 
+async function checkArch() {
+  const { collectArchMetrics, archRegressions } = await import('./arch-metrics.mjs');
+  const baseline = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/refactor/arch-baseline.json'), 'utf8'));
+  const current = collectArchMetrics(ROOT);
+  const regressions = archRegressions(current, baseline);
+  for (const message of regressions) fail('arch: ' + message);
+  if (!regressions.length) console.log(
+    `ok   arch: ${current.outsideDriverBranches.total} branches, ${current.directNativeImports.total} direct native imports, 20 action counts within baseline`);
+}
+
 const checks = new Map([
   ['syntax', checkSyntax],
   ['protocol', checkProtocol],
@@ -297,6 +307,7 @@ const checks = new Map([
   ['imports', checkImports],
   ['app-shell', checkAppShell],
   ['app-globals', checkGlobals],
+  ['arch', checkArch],
 ]);
 
 function options(args) {

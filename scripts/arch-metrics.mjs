@@ -1,0 +1,209 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { stripCode } from './js-code-mask.mjs';
+
+const rootDir = fileURLToPath(new URL('..', import.meta.url));
+const apps = ['codex', 'claude', 'opencode', 'cursor', 'devin'];
+const actions = ['send', 'cancel', 'approve', 'settings'];
+const entryPoints = {
+  pwa: /^server\/(?:agent\/|apps\/|session\/|routes\.mjs$|session\.mjs$|overview(?:-actions)?\.mjs$|ws(?:\/|\.mjs$))/,
+  mcp: /^server\/integrations\/ra-mcp\//,
+  fusion: /^server\/fusion\//,
+  peer: /^server\/peer\//,
+};
+const legacyNative = /^server\/(?:(?:codex|claude|opencode|cursor|devin)\/|page\/|(?:native-windows|windows)\.mjs$)/;
+const driverInternal = /^server\/drivers\/(?:codex|claude|opencode|cursor|devin)\/(?!index\.mjs$)/;
+const nativePackages = /^@anthropic-ai\/claude-agent-sdk(?:\/|$)/;
+
+// A fingerprint names a native effect, or the actual composer callback that
+// produces it. Count physical implementations once even if several entries
+// use them. Alternate branches of one decision use one fingerprint.
+const fingerprints = {
+  codex: {
+    send: [
+      /\brequest\(\s*(?:['"]thread\/queue\/add['"]\s*,[\s\S]{0,1450}?\brequest\(\s*)?(?:turn\s*\?\s*['"]turn\/steer['"]\s*:\s*)?['"]turn\/start['"]\s*,\s*\{[^\n]*\binput(?!\s*:)/g,
+      /\bPromise\.resolve\(\)\.then\(\(\) => submit\(options\)\)/g,
+      /\bcodexRpcCall\([^,]+,\s*['"]sendFollowUpMessage['"]/g,
+      /\brequest\(\s*['"]turn\/steer['"]\s*,/g,
+    ],
+    cancel: [/\brequest\(\s*['"]turn\/interrupt['"]\s*,/g,
+      /\bcodexRpcCall\([^,]+,\s*['"]interruptConversationWithOutcome['"]/g, /\bmanager\.interruptConversation\(/g],
+    approve: [/\bclient\.replyToRequest\(/g,
+      /\bcodexRequestAction\s*=\s*async\b/g, /\bcodexRpcCall\(client, method, id, request\.id, response\)/g],
+    settings: [/\brequest\(\s*['"]thread\/settings\/update['"]\s*,/g,
+      /\bcodexRpcCall\([^,]+,\s*['"](?:updateThreadSettingsForNextTurn|sendRequest['"]\s*,\s*['"]thread\/settings\/update)['"]/g],
+  },
+  claude: {
+    send: [/\bquery\(\{\s*prompt:\s*turn\.input\(/g],
+    cancel: [/\bquery\.interrupt\(/g],
+    approve: [/\brequest\.settle\(result\)/g],
+    settings: [/\basync applySettings\(turn,\s*change\)/g],
+  },
+  opencode: {
+    send: [/\b(?:request|nativeRequest|api|fetch)\(\s*(?:context,\s*|sessionApi\(row,\s*)?['"`][^'"`\n]*\/prompt_async\b/g,
+      /\brequest\(sessionRoute\([^)]*\)\s*\+\s*['"]\/['"]\s*\+\s*method\s*,/g],
+    cancel: [/\b(?:request|nativeRequest|api|fetch)\(\s*(?:context,\s*|sessionApi\(row,\s*|sessionRoute\([^)]*\)\s*\+\s*)?['"`][^'"`\n]*\/abort\b/g],
+    approve: [/\brequest\(\s*`\/permission\/[^`]+\/reply`/g,
+      /\b(?:client\.request\(endpoint,|api\(endpoint\s*\+)/g],
+    settings: [
+      /\bopenCode\.selections\.set\(key,\s*\{\s*key:\s*entry\[0\][\s\S]{0,520}?openCode\.selections\.set\(key,\s*\{\s*\.\.\.selected|\b(?:openCode|state)\.selections\.set\(/g,
+    ],
+  },
+  cursor: {
+    send: [/\bsubmitChatMaybeAbortCurrent\(/g],
+    cancel: [/\bcomposer\.cancelChat\(/g],
+    approve: [/\bbutton\.click\(\);\s*return true;\s*\}\s*if \(\['question', 'permission'\]/g,
+      /\bcapability\.acceptToolCall\((?:name\.id|toolCallId)\)/g],
+    settings: [/\bsetModelConfigForComposer\(/g, /\bsetComposerUnifiedMode\(/g],
+  },
+  devin: {
+    send: [/\bdevinSubmitComposer\s*=\s*async\b/g, /\bdevinSend\([^,\n]+,\s*\{\s*method:\s*['"]session\/prompt['"]/g],
+    cancel: [/\b(?:handle\.connection\.send\(|devinSend\([^,]+,\s*|send\([^,]+,\s*)\{\s*method:\s*['"]session\/cancel['"]/g,
+      /\breturn devinLegacyStop\(/g],
+    approve: [/\bif \(name\.permissionKey && legacy\) return devinLegacyAnswer\(/g,
+      /\breturn handle\.respond\(entry\.key, response\)/g],
+    settings: [/\bmethod:\s*['"]session\/set_config_option['"]/g,
+      /\b(?:picker|p)\.onModelSelect\(/g, /\bcloud\.onCapabilityChange\(/g],
+  },
+};
+
+const standaloneCodexQueue = /\brequest\(\s*['"]thread\/queue\/add['"]\s*,/g;
+
+function appEffect(app, action, file, source, index) {
+  const driver = /^server\/drivers\/([^/]+)\//.exec(file)?.[1];
+  if (driver && driver !== 'shared') return driver === app;
+  if (app === 'opencode') return !/\/(?:claude|codex|cursor|devin)(?:[/.]|$)/.test(file);
+  if (app === 'devin' && action === 'approve')
+    return source.slice(Math.max(0, index - 320), index).includes('name.permissionKey')
+      || source.slice(Math.max(0, index - 550), index).includes('optionId: option.optionId');
+  if (app === 'devin' && action === 'settings' && /\bonModelSelect/.test(source.slice(index, index + 40)))
+    return !source.slice(Math.max(0, index - 240), index).includes('codexPickerProps')
+      && (file !== 'server/page/menus.js' || source.slice(Math.max(0, index - 200), index).includes('devinPickerProps'));
+  return true;
+}
+
+function* sourceFiles(directory) {
+  const entries = fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, 'en'));
+  for (const entry of entries) {
+    const file = path.join(directory, entry.name);
+    if (entry.isDirectory()) yield* sourceFiles(file);
+    else if (/\.(?:mjs|js)$/.test(entry.name)) yield file;
+  }
+}
+
+// stripCode keeps one marker at the start of each literal. A candidate anchor
+// must start in code (or at a literal boundary for comparisons).
+function* codeMatches(source, mask, pattern) {
+  for (const match of source.matchAll(pattern))
+    if (!/\s/.test(mask[match.index])) yield match;
+}
+
+const appId = "['\"](" + apps.join('|') + ")['\"]";
+const compareRight = new RegExp("(?:===?|!==?)\\s*" + appId, 'g');
+const compareLeft = new RegExp(appId + "\\s*(?:===?|!==?)", 'g');
+const caseLabel = new RegExp("\\bcase\\s+" + appId + "\\s*:", 'g');
+const appList = new RegExp("\\[\\s*" + appId.replace('(', '(?:') + "(?:\\s*,\\s*" +
+  appId.replace('(', '(?:') + ")*\\s*,?\\s*\\]\\.includes\\(", 'g');
+const moduleSpec = /\b(?:import\s*(?:\(\s*|(?=['"])|[\w$*\s{},]*?\bfrom\s+)|export\s+(?:\*[\w$\s]*?|\{[^}]*\})\s*from\s+)(['"])([^'"\n]+)\1/g;
+
+function nativeImports(file, source, mask) {
+  const group = Object.keys(entryPoints).find(entry => entryPoints[entry].test(file));
+  if (!group) return [];
+  return [...codeMatches(source, mask, moduleSpec)].flatMap(match => {
+    const specifier = match[2];
+    const target = specifier.startsWith('.') ? path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier)) : specifier;
+    return legacyNative.test(target) || driverInternal.test(target) || nativePackages.test(target)
+      ? [{ entry: group, line: lineAt(source, match.index), target }] : [];
+  });
+}
+
+const lineAt = (source, index) => source.slice(0, index).split('\n').length;
+const cells = () => Object.fromEntries(apps.map(app => [app, Object.fromEntries(actions.map(action => [action, []]))]));
+const counts = keys => Object.fromEntries(keys.map(key => [key, 0]));
+
+export function collectArchMetrics(root = rootDir) {
+  const implementations = cells();
+  const outsideDriverBranches = { total: 0, byApp: counts(apps), byFile: {} };
+  const directNativeImports = { total: 0, byEntry: counts(Object.keys(entryPoints)), byFile: {} };
+  for (const full of sourceFiles(path.join(root, 'server'))) {
+    const file = path.relative(root, full).split(path.sep).join('/');
+    const source = fs.readFileSync(full, 'utf8');
+    const mask = stripCode(source, true);
+    for (const app of apps) for (const action of actions) {
+      const hits = new Set();
+      for (const pattern of fingerprints[app][action]) {
+        for (const match of codeMatches(source, mask, pattern)) {
+          if (appEffect(app, action, file, source, match.index)) hits.add(lineAt(source, match.index));
+        }
+      }
+      if (app === 'codex' && action === 'send') {
+        for (const match of codeMatches(source, mask, standaloneCodexQueue))
+          if (appEffect(app, action, file, source, match.index)) hits.add(lineAt(source, match.index));
+      }
+      for (const line of [...hits].sort((a, b) => a - b)) implementations[app][action].push(file + ':' + line);
+    }
+    if (file.startsWith('server/drivers/')) continue;
+    const byApp = counts(apps);
+    for (const pattern of [compareRight, compareLeft, caseLabel, appList]) {
+      for (const match of codeMatches(source, mask, pattern)) {
+        const matchedApps = match[1] ? [match[1]] : [...new Set([...match[0].matchAll(new RegExp(appId, 'g'))].map(row => row[1]))];
+        for (const app of matchedApps) byApp[app]++;
+      }
+    }
+    const branchCount = Object.values(byApp).reduce((total, value) => total + value, 0);
+    if (branchCount) {
+      outsideDriverBranches.total += branchCount;
+      outsideDriverBranches.byFile[file] = { total: branchCount, byApp };
+      for (const app of apps) outsideDriverBranches.byApp[app] += byApp[app];
+    }
+    const imports = nativeImports(file, source, mask);
+    if (imports.length) directNativeImports.byFile[file] = imports;
+    for (const { entry } of imports) {
+      directNativeImports.total++;
+      directNativeImports.byEntry[entry]++;
+    }
+  }
+  return { version: 1,
+    implementations: Object.fromEntries(apps.map(app => [app,
+      Object.fromEntries(actions.map(action => [action, implementations[app][action].length]))])),
+    outsideDriverBranches, directNativeImports, implementationSites: implementations };
+}
+
+export function archRegressions(current, baseline) {
+  if (baseline?.version !== current.version) throw Error('Invalid architecture baseline version');
+  const metrics = (value) => ({
+    ...Object.fromEntries(apps.flatMap(app => actions.map(action => [
+      'implementations.' + app + '.' + action, value.implementations?.[app]?.[action]]))),
+    'outsideDriverBranches.total': value.outsideDriverBranches?.total,
+    ...Object.fromEntries(apps.map(app => ['outsideDriverBranches.' + app, value.outsideDriverBranches?.byApp?.[app]])),
+    'directNativeImports.total': value.directNativeImports?.total,
+    ...Object.fromEntries(Object.keys(entryPoints).map(entry => ['directNativeImports.' + entry, value.directNativeImports?.byEntry?.[entry]])),
+  });
+  const limits = metrics(baseline);
+  return Object.entries(metrics(current)).flatMap(([key, value]) => {
+    const limit = limits[key];
+    if (!Number.isSafeInteger(limit) || limit < 0) throw Error('Invalid architecture baseline metric ' + key);
+    return value > limit ? [key + ' increased from ' + limit + ' to ' + value] : [];
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  if (args.length > 1 || args.length === 1 && args[0] !== '--json') {
+    console.error('usage: node scripts/arch-metrics.mjs [--json]');
+    process.exitCode = 1;
+  } else {
+    const metrics = collectArchMetrics();
+    if (args.length) console.log(JSON.stringify(metrics, null, 2));
+    else {
+      console.table(metrics.implementations);
+      const { outsideDriverBranches: branches, directNativeImports: imports } = metrics;
+      console.log('Branches outside drivers:', branches.total, 'in', Object.keys(branches.byFile).length, 'files');
+      console.table(Object.entries(branches.byFile).sort((a, b) => b[1].total - a[1].total)
+        .map(([file, data]) => ({ file, count: data.total, ...data.byApp })));
+      console.log('Direct native imports:', imports.total);
+      console.table(imports.byEntry);
+    }
+  }
+}
