@@ -80,6 +80,8 @@ test('Codex gate accounts for its transport primitives and detects duplicate nat
   write('server/apps/duplicate.mjs', "const stop = id => client.request('turn/interrupt', id);");
   assert.deepEqual(archRegressions(collectArchMetrics(root), baseline), [
     'implementations.codex.cancel increased from 1 to 3',
+    'driverInternalDuplicates.total increased from 0 to 1',
+    'driverInternalDuplicates.codex increased from 0 to 1',
   ]);
 });
 
@@ -103,6 +105,8 @@ test('Cursor and Devin gates count once and retain duplicate native effects in t
   assert.deepEqual(archRegressions(collectArchMetrics(root), baseline), [
     'implementations.cursor.send increased from 1 to 2',
     'implementations.devin.settings increased from 1 to 2',
+    'driverInternalDuplicates.total increased from 0 to 1',
+    'driverInternalDuplicates.cursor increased from 0 to 1',
   ]);
 });
 
@@ -139,4 +143,35 @@ test('one exception cannot authorize a second branch or a reason-free entry', t 
   ]);
   assert.throws(() => archBranchExceptions(current, { ...whitelist, branches: [row, row] }), /Duplicate/);
   assert.throws(() => archBranchExceptions(current, { ...whitelist, branches: [{ ...row, reason: '' }] }), /Invalid/);
+});
+
+test('internal native call sites distinguish transports and include repeated branches in one function', t => {
+  const { root, write } = workspace(t);
+  const backend = 'server/drivers/codex/app-server/state.mjs';
+  const window = 'server/drivers/codex/window/page/session-actions.js';
+  write(backend, "const read = id => client.request('thread/read', id);");
+  write(window, "const read = id => codexRpcCall(client, 'sendRequest', 'thread/read', id);");
+  const baseline = collectArchMetrics(root);
+  assert.equal(baseline.driverInternalDuplicates.total, 0);
+  write(backend, [
+    "const read = id => client.request('thread/read', id);",
+    "// client.request('thread/read', id);",
+    'const example = "client.request(\'thread/read\', id)";',
+    "const refresh = id => client.request('thread/read', id);",
+  ].join('\n'));
+  write('server/drivers/devin/page/devin.js',
+    'function send(found, now) { if (now) return found.props.onSubmit(); return found.props.onSubmit(); }');
+  const current = collectArchMetrics(root);
+  assert.equal(current.driverInternalDuplicates.total, 2);
+  assert.deepEqual(current.driverInternalDuplicates.groups, [
+    { app: 'codex', transport: 'app-server', primitive: 'thread/read',
+      sites: [backend + ':1', backend + ':4'], extraSites: 1 },
+    { app: 'devin', transport: 'composer', primitive: 'onSubmit',
+      sites: ['server/drivers/devin/page/devin.js:1', 'server/drivers/devin/page/devin.js:1'], extraSites: 1 },
+  ]);
+  assert.deepEqual(archRegressions(current, baseline), [
+    'driverInternalDuplicates.total increased from 0 to 2',
+    'driverInternalDuplicates.codex increased from 0 to 1',
+    'driverInternalDuplicates.devin increased from 0 to 1',
+  ]);
 });

@@ -50,5 +50,15 @@
       "fusion": 4,
       "peer": 1
     }
+  },
+  "driverInternalDuplicates": {
+    "total": 45,
+    "byApp": {
+      "codex": 27,
+      "claude": 5,
+      "opencode": 11,
+      "cursor": 1,
+      "devin": 1
+    }
   }
 }

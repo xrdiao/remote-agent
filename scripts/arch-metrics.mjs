@@ -204,8 +204,60 @@ const lineAt = (source, index) => source.slice(0, index).split('\n').length;
 const cells = () => Object.fromEntries(apps.map(app => [app, Object.fromEntries(actions.map(action => [action, []]))]));
 const counts = keys => Object.fromEntries(keys.map(key => [key, 0]));
 
+// Report direct native call sites before collapsing public operation gates.
+// Within each driver a primitive is keyed by transport and native name.
+// This intentionally also reports repeated branches in one function. The
+// call-site list is for review, including intentional fallbacks.
+const internalPrimitives = {
+  codex: [
+    ['app-server', /\bclient\.request\(\s*['"]((?:thread|turn|model|account|config|configRequirements)\/[\w/]+)['"]/g],
+    ['app-server', /\bclient\.(replyToRequest)\(/g],
+    ['window', /\bcodexRpcCall\([^,\n]+,\s*(?:['"]sendRequest['"]\s*,\s*)?['"]([\w/]+)['"]/g],
+  ],
+  claude: [
+    ['sdk', /\bsdk\.(query|listSessions|getSessionInfo|getSessionMessages|importSessionToStore|forkSession|renameSession|archiveSession|deleteSession)\(/g],
+    ['sdk-query', /\bquery\.(interrupt|close|setModel|setPermissionMode|getSettings|applyFlagSettings|cancelAsyncMessage)\(/g],
+  ],
+  cursor: [
+    ['composer', /\.(submitChatMaybeAbortCurrent|cancelChat|acceptToolCall|rejectToolCall|setModelConfigForComposer|setComposerUnifiedMode|createComposer)\(/g],
+  ],
+  devin: [
+    ['composer', /\b(?:found\.)?props\.(handleSend|onSubmit|onEnqueue)\(/g],
+    ['composer', /\b(?:picker|p)\.(onModelSelect)\(/g],
+    ['acp', /\b(?:devinSend\([^,\n]+,\s*|send\()\{\s*method:\s*['"](session\/[\w_]+)['"]/g],
+    ['acp', /\b(?:responder|handle)\.(respond)\(/g],
+  ],
+  opencode: [
+    ['http', /\bclient\.request\(\s*['"](\/(?:session\/status|permission|question|config(?:\/providers)?|global\/event))['"]\s*,/g],
+    ['http /session/{id}', /\bclient\.request\(\s*(?:sessionRoute\([^)]*\)|sessionPath)\s*\+\s*['"](\/(?:message|abort))['"]\s*,/g],
+  ],
+};
+
+function collectInternalSites(groups, file, source, mask) {
+  const app = /^server\/drivers\/([a-z]+)\//.exec(file)?.[1];
+  for (const [transport, pattern] of internalPrimitives[app] || []) {
+    for (const match of codeMatches(source, mask, pattern)) {
+      const primitive = match[1], key = JSON.stringify([app, transport, primitive]);
+      if (!groups.has(key)) groups.set(key, { app, transport, primitive, sites: [] });
+      groups.get(key).sites.push(file + ':' + lineAt(source, match.index));
+    }
+  }
+}
+
+function internalDuplicateMetrics(groups) {
+  const byApp = counts(apps), duplicates = [];
+  for (const group of groups.values()) {
+    const extraSites = group.sites.length - 1;
+    if (!extraSites) continue;
+    duplicates.push({ ...group, extraSites });
+    byApp[group.app] += extraSites;
+  }
+  return { total: Object.values(byApp).reduce((sum, count) => sum + count, 0), byApp, groups: duplicates };
+}
+
 export function collectArchMetrics(root = rootDir) {
   const implementations = cells();
+  const internalSites = new Map();
   const transportSites = cells(), gateSites = cells();
   const outsideDriverBranches = { total: 0, byApp: counts(apps), byFile: {}, sites: [] };
   const directNativeImports = { total: 0, byEntry: counts(Object.keys(entryPoints)), byFile: {} };
@@ -213,6 +265,7 @@ export function collectArchMetrics(root = rootDir) {
     const file = path.relative(root, full).split(path.sep).join('/');
     const source = fs.readFileSync(full, 'utf8');
     const mask = stripCode(source, true);
+    collectInternalSites(internalSites, file, source, mask);
     for (const [app, [owner, signatures]] of Object.entries(operationGates)) {
       if (file !== owner) continue;
       for (const [action, signature] of Object.entries(signatures)) {
@@ -274,6 +327,7 @@ export function collectArchMetrics(root = rootDir) {
   return { version: 1,
     implementations: Object.fromEntries(apps.map(app => [app,
       Object.fromEntries(actions.map(action => [action, implementations[app][action].length]))])),
+    driverInternalDuplicates: internalDuplicateMetrics(internalSites),
     outsideDriverBranches, directNativeImports, implementationSites: implementations, codexTransportSites: transportSites.codex,
     desktopTransportSites: { cursor: transportSites.cursor, devin: transportSites.devin } };
 }
@@ -283,6 +337,8 @@ export function archRegressions(current, baseline) {
   const metrics = (value) => ({
     ...Object.fromEntries(apps.flatMap(app => actions.map(action => [
       'implementations.' + app + '.' + action, value.implementations?.[app]?.[action]]))),
+    'driverInternalDuplicates.total': value.driverInternalDuplicates?.total,
+    ...Object.fromEntries(apps.map(app => ['driverInternalDuplicates.' + app, value.driverInternalDuplicates?.byApp?.[app]])),
     'outsideDriverBranches.total': value.outsideDriverBranches?.total,
     ...Object.fromEntries(apps.map(app => ['outsideDriverBranches.' + app, value.outsideDriverBranches?.byApp?.[app]])),
     'directNativeImports.total': value.directNativeImports?.total,
@@ -338,6 +394,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         .map(([file, data]) => ({ file, count: data.total, ...data.byApp })));
       console.log('Direct native imports:', imports.total);
       console.table(imports.byEntry);
+      const duplicates = metrics.driverInternalDuplicates;
+      console.log('Extra native call sites inside drivers:', duplicates.total);
+      console.table(duplicates.byApp);
+      for (const { app, transport, primitive, sites } of duplicates.groups)
+        console.log(app, transport, primitive, '→', sites.join(', '));
     }
   }
 }
