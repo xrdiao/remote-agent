@@ -86,10 +86,15 @@ test('installed SDK forks through two independent actions and verifies the selec
 test('RA queue edits exact owned row, skips a restart fence, and promotes only the original UUID', async () => {
   await fs.mkdir(DATA_DIR, { recursive: true });
   await fs.writeFile(path.join(DATA_DIR, 'devices.json'), JSON.stringify([{ id: deviceId, publicKey: true }]));
-  const unknown = randomUUID();
-  await fs.writeFile(path.join(DATA_DIR, 'claude-next-turn.json'), JSON.stringify([{
-    id: unknown, binding: ref, state: 'SUBMITTING', text: 'uncertain', original: 'uncertain', order: 1,
-  }]));
+  const unknown = randomUUID(), detached = randomUUID(), historical = randomUUID(), native = randomUUID();
+  const queueFile = path.join(DATA_DIR, 'claude-next-turn.json');
+  const saved = (id, state, extra = {}) => ({ id, binding: ref, state, text: 'saved', original: 'saved', order: 1, ...extra });
+  await fs.writeFile(queueFile, JSON.stringify([
+    saved(unknown, 'SUBMITTING'),
+    saved(detached, 'ACKNOWLEDGED', { query_active: true, native_message_id: detached }),
+    saved(historical, 'ACKNOWLEDGED', { native_result_id: 'exact-result', terminal_state: 'COMPLETED' }),
+    saved(native, 'NATIVE_QUEUED', { native: detached, receipt: { native_message_id: native } }),
+  ]));
   const runtimeRows = new Map(), prompts = [];
   claudeCode.executable = async () => ({ pathToClaudeCodeExecutable: '/fixture/protected' });
   claudeCode.readAgents = async () => ({ state: 'ready', rows: [] });
@@ -113,6 +118,16 @@ test('RA queue edits exact owned row, skips a restart fence, and promotes only t
   const id = randomUUID(), discarded = randomUUID();
   assert.equal(claudeQueueAction(ref, unknown, 'read').state, 'UNKNOWN');
   assert.throws(() => claudeQueueAction(ref, unknown, 'send'));
+  for (const interrupted of [unknown, detached, native]) {
+    const disk = JSON.parse(await fs.readFile(queueFile, 'utf8')).find(row => row.id === interrupted);
+    assert.equal(disk.state, 'UNKNOWN');
+    assert.equal(disk.reason, 'claude_queue_query_detached_after_restart');
+    assert.equal(disk.query_active, undefined);
+  }
+  assert.equal(claudeQueueAction(ref, detached, 'read').native_message_id, detached);
+  assert.equal(claudeQueueAction(ref, native, 'read').native_message_id, native);
+  assert.equal(claudeQueueAction(ref, historical, 'read').state, 'ACKNOWLEDGED');
+  assert.equal(claudeQueueAction(ref, historical, 'read').native_result_id, 'exact-result');
   enqueueClaude(ref, id, 'original');
   const otherDevice = { ...ref, deviceId: 'other' };
   assert(claudeQueueRows(otherDevice).some(row => row.id === id));
@@ -127,7 +142,11 @@ test('RA queue edits exact owned row, skips a restart fence, and promotes only t
   try {
     claudeQueueAction(otherDevice, id, 'send');
     for (let i = 0; i < 50 && claudeQueueAction(ref, id, 'read').state !== 'ACKNOWLEDGED'; i++) await delay(20);
-    assert.equal(claudeQueueAction(ref, id, 'read').native_message_id, id);
+    for (let i = 0; i < 50 && !claudeQueueAction(ref, id, 'read').native_result_id; i++) await delay(20);
+    const receipt = claudeQueueAction(ref, id, 'read');
+    assert.equal(receipt.native_message_id, id);
+    assert.equal(receipt.terminal_state, 'COMPLETED');
+    assert(receipt.native_result_id);
     assert.deepEqual(prompts.map(row => [row.uuid, row.message.content]), [[id, 'edited']]);
   } finally { close(); }
 });

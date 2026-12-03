@@ -29,19 +29,30 @@ function load() {
   try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; raw = []; }
   if (!Array.isArray(raw)) throw Error('invalid_claude_queue');
-  entries = new Map(raw.map(row => [row.id, ['SUBMITTING', 'NATIVE_SUBMITTING', 'NATIVE_QUEUED', 'NATIVE_RUNNING'].includes(row.state)
-    ? { ...row, state: 'UNKNOWN' } : row]));
-  return entries;
+  let changed = false;
+  const next = new Map(raw.map(row => {
+    if (!['SUBMITTING', 'NATIVE_SUBMITTING', 'NATIVE_QUEUED', 'NATIVE_RUNNING'].includes(row.state)
+        && !(row.state === 'ACKNOWLEDGED' && row.query_active)) return [row.id, row];
+    changed = true;
+    // Claude SDK queries and their callbacks are owned by the old process.
+    const { query_active, ...saved } = row;
+    return [row.id, { ...saved, state: 'UNKNOWN', reason: 'claude_queue_query_detached_after_restart' }];
+  }));
+  if (changed) writeEntries(next);
+  return entries = next;
 }
-function store(row) {
-  const next = new Map(load()).set(row.id, row);
+function writeEntries(next) {
   fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
   const temp = file + '.' + randomUUID();
   try {
     fs.writeFileSync(temp, JSON.stringify([...next.values()]), { mode: 0o600, flag: 'wx' });
     fs.renameSync(temp, file);
-    entries = next;
   } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
+}
+function store(row) {
+  const next = new Map(load()).set(row.id, row);
+  writeEntries(next);
+  entries = next;
   for (const notify of listeners) queueMicrotask(() => notify(row.binding));
   dispatchQueueChanged(app);
   return row;
@@ -60,7 +71,11 @@ function assertOwner(row) {
 }
 const rowView = row => ({ id: row.id, t: row.text, state: row.state, queue: row.native ? 'native_next' : 'ra_next_turn',
   ...(row.native && { original_native_message_id: row.native, ...row.receipt }),
-  ...(row.state === 'ACKNOWLEDGED' && { native_message_id: row.id }) });
+  ...(row.state === 'ACKNOWLEDGED' && { native_message_id: row.id }),
+  ...(row.native_message_id && { native_message_id: row.native_message_id }),
+  ...(row.native_result_id && { native_result_id: row.native_result_id }),
+  ...(row.terminal_state && { terminal_state: row.terminal_state }),
+  ...(row.reason && { reason: row.reason }) });
 export const watchClaudeQueue = notify => { listeners.add(notify); return () => listeners.delete(notify); };
 export const claudeQueueRows = binding => [...load().values()].filter(row => sameClaudeConversation(row.binding, binding)
   && ['QUEUED', 'SUBMITTING', 'UNKNOWN', 'NATIVE_SUBMITTING', 'NATIVE_QUEUED', 'NATIVE_RUNNING'].includes(row.state)).map(rowView);
@@ -133,6 +148,13 @@ function readyRows() {
   return [...load().values()].filter(({ id, binding, state, client }) => state === 'QUEUED' && !pending.has(id)
     && (!client || authorizeMcp) && !claudeCode.busy(binding.threadId) && !(deferred.get(id) > at));
 }
+function promotedOutcome(turn) {
+  if (!turn.released) return { query_active: true };
+  const result = turn.snapshot();
+  if (result.state === 'unknown') return { state: 'UNKNOWN', reason: result.reason || 'claude_queue_result_unconfirmed' };
+  return { terminal_state: result.state.toUpperCase(), native_result_id: result.resultId };
+}
+
 async function promote(initial) {
   const { id, binding } = initial;
   try {
@@ -148,9 +170,11 @@ async function promote(initial) {
       store({ ...initial, state: 'SUBMITTING' });
     } });
     const ack = await claudeCode.accepted(turn, 20000).catch(() => false);
-    store({ ...initial, state: ack ? 'ACKNOWLEDGED' : 'UNKNOWN' });
+    store(ack ? { ...initial, state: 'ACKNOWLEDGED', native_message_id: id, ...promotedOutcome(turn) }
+      : { ...initial, state: 'UNKNOWN', reason: 'claude_queue_submit_unconfirmed' });
   } catch (error) {
-    if (load().get(id)?.state === 'SUBMITTING') store({ ...initial, state: 'UNKNOWN' });
+    if (load().get(id)?.state === 'SUBMITTING')
+      store({ ...initial, state: 'UNKNOWN', reason: 'claude_queue_submit_unconfirmed' });
     else if (['device_pairing_revoked', 'durable_dispatch_not_authorized', 'workspace_authorization_changed', 'native_session_missing'].includes(error.code))
       store({ ...initial, state: 'BLOCKED', reason: error.code });
     else deferred.set(id, Date.now() + 3000);
@@ -188,7 +212,14 @@ export function startClaudeQueue() {
   };
   wake = () => { scheduled ??= setImmediate(drain); };
   const unsubscribe = onDispatchQueueChanged(kind => { if (!kind || kind === app) wake(); });
-  const observe = claudeCode.subscribe((_binding, _message, terminal) => { if (terminal) dispatchQueueChanged(app); });
+  const observe = claudeCode.subscribe((binding, message, terminal) => {
+    const row = entries?.get(message);
+    if (row?.query_active && same(row.binding, binding)) {
+      const turn = claudeCode.find(binding, message);
+      if (turn?.released) store({ ...row, query_active: undefined, ...promotedOutcome(turn) });
+    }
+    if (terminal) dispatchQueueChanged(app);
+  });
   const timer = setInterval(wake, 3000);
   timer.unref();
   wake();
