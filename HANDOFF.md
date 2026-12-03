@@ -15,6 +15,14 @@
 - `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell` 全过。
 - 实机端到端（配对浏览器、官方客户端、Fusion 闭环）在 v566 上**均未执行**。v563 C01–C17 的逐项定级仍是下一步。
 
+## 功能修复原则与进度（2026-12-03）
+
+参考基线 `baseline/v538`（lihe 正式 v538，指纹 `b8f30d26…`，工作树 `~/atest/ra-v538`）。保留现在的统一架构和现有功能（含 Claude、MCP），只修坏掉的行为；新校验与 v538 冲突时以 v538 行为为准。不要私有会话。Claude 保留并与其他软件功能对齐。
+
+已修：Codex 续写恢复 v538 语义（只核对会话 ID 与项目，并行写入由 App Server 拒绝）、多窗口持有时优先所选窗口、后台发送不再因桌面连接拒绝、改名/归档/Goal/模型去掉所有者二次拒绝、未列出的会话可按 ID 打开；概览显示上次状态并可经任何桌面窗口预览；Devin 停止/排队在缺能力表时回退 v538、队列操作不再因回执慢报错；PWA 重新打开恢复上次视图；OpenCode 目录未加载时不再拒绝打开；Fusion 模型族匹配；Claude 增加 @ 文件引用。每项一个提交，`git log baseline/v538..repair/v566`。
+
+未审完：前端概览/Fusion 工作台界面、Cursor/Devin 注入脚本的非任务路径、Claude 剩余对齐项。
+
 ## 已知缺口（按优先级）
 
 1. **Cursor Steer**：适配器用“入队再提升为 steer”（Cursor `promoting_to_steer`），这条路径没有夹具也没有实机通过；旧的直接 steer 夹具记为 TODO。rong Cursor 3.22.12 公开 Steer 实机仍是 BLOCKED。

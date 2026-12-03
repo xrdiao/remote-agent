@@ -478,10 +478,10 @@ async devinQueueAction(id, action) {
     const delivered = !!after.messageId || after.delivered;
     if (action === 'remove') return delivered ? null : {};
     return delivered && { messageId: after.messageId, turnId: after.turnId, delivered: true };
-  }, { timeout: 5000 }).catch(error => { throw Object.assign(error, { outcomeUnknown: true }); });
+  }, { timeout: 5000 }).catch(() => null);
   this.pollChat(true).catch(() => {});
-  if (!confirmed) throw Object.assign(new Error('Devin 原生队列操作结果未确认，请核对原消息'), { outcomeUnknown: true });
-  return confirmed;
+  // v538: the native queue action was triggered; a slow delivery receipt is not a failure.
+  return confirmed || {};
 },
 
 

@@ -140,7 +140,9 @@ async function bind(s, req) {
     .filter(row => samePath(row.directory, directory)).sort((a, b) => b.time.updated - a.time.updated)[0]);
   if (thread) await awaitCdpRead(Promise.all([openCode.loadMessages(thread.id), openCode.loadTasks(thread.id)]));
   origin.assertCurrent(s);
-  if (thread && !samePath(openCode.sessions.get(thread.id)?.directory || '', directory))
+  const knownDirectory = thread && openCode.sessions.get(thread.id)?.directory;
+  // Refuse only a confirmed different project; an unloaded catalog is not a change (v538).
+  if (knownDirectory && !samePath(knownDirectory, directory))
     throw new Error('OpenCode 会话状态已变化，请重新选择');
   const threadId = thread?.id || '';
   s.replaceBinding({ app: 'opencode', targetId: 'opencode', windowId: directory, openCodeDirectory: directory,
