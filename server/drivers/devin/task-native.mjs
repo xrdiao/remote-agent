@@ -158,7 +158,9 @@ async function readDevinTaskProgress(cdp, row, args, receipt) {
     return bound(native.turnId, { busy: true, waiting: permission.pending.id, waitingRequest: permission.pending });
   }
   if (native.active === true) return bound(native.turnId, { busy: true, exactActive: true });
-  if (native.active !== false || native.request !== null || !native.terminal) fail('devin_native_terminal_unverifiable');
+  if (native.active !== false || native.request !== null) fail('devin_native_terminal_unverifiable');
+  if (!native.terminal && args.occupancy) return bound(native.turnId, { busy: false, dispatchIdle: true });
+  if (!native.terminal) fail('devin_native_terminal_unverifiable');
   return desktopTerminal(native.turnId, native.terminal.status, native.terminal.error, native.reply, native.ownsOutput);
 
   function desktopTerminal(turnId, status, error, text, ownsOutput) {
@@ -168,6 +170,7 @@ async function readDevinTaskProgress(cdp, row, args, receipt) {
     if (status === 'cancelled' || status === 'failed')
       return bound(turnId, { busy: false, statusKnown: true, cancelled: status === 'cancelled', exactFailure: status === 'failed',
         error, run: { id: turnId, status: status === 'cancelled' ? 'stopped' : 'error' } });
+    if (args.occupancy) return bound(turnId, { busy: false, dispatchIdle: true });
     fail('native_task_terminal_unverifiable');
   }
 }

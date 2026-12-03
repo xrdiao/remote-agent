@@ -46,7 +46,7 @@ export function createCodexTaskAdapter(definition) {
       pendingRequest: pending && { kind: pending.kind, requestId: pending.id, native: pending },
       nativeQueue: value.nativeQueued, output: value.text, error: value.error, reason: value.note,
       nativeSubmission: value.nativeSubmission, reconciledRequestId: value.reconciledRequestId, queueId: value.queueId,
-      notSubmitted: value.notSubmitted, dispatchOccupancy: value.dispatchOccupancy,
+      notSubmitted: value.notSubmitted, dispatchOccupancy: value.dispatchOccupancy, dispatchLiveness: value.dispatchLiveness,
       approvalEvidence: value.approvalEvidence, approvalBlocker: value.approvalBlocker, commandApproval: value.commandApproval,
       proof: evidence('observation', binding, { ...ids, requestId: pending?.id, resultId: value.resultId,
         ...value.waitingBinding,

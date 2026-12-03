@@ -230,6 +230,7 @@ export async function readCursorTaskProgress(source, row, args) {
   if ((turn.completed || ownsOutput) && !turn.error)
     return bound(turn.turnId, { nativeGenerationId, busy: false, statusKnown: true, exactCompletion: true,
       completed: true, assistantAfter: !!str(turn.text).trim(), last: str(turn.text) });
+  if (args.occupancy) return bound(turn.turnId, { nativeGenerationId, busy: false, dispatchIdle: true });
   fail('native_task_terminal_unverifiable');
 }
 

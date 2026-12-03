@@ -114,6 +114,9 @@ function progressResult(result, binding, task) {
       && ids.nativeRequestId === task.native_request_id && ids.submissionMessageId === task.dispatch_boundary.message_id
       ? { adapterSubmissionFailed: true } : {}),
     ...(exact && result.detached ? { adapterDetached: true } : {}),
+    ...(result.dispatchLiveness === 'idle' ? { nativeIdle: true } : {}),
+    ...(result.dispatchLiveness === 'gone' ? { nativeGone: true } : {}),
+    ...(result.dispatchLiveness === 'unavailable' ? { nativeLivenessUnavailable: true } : {}),
     ...(exact && result.proof.exactIds.resultId ? { adapterResultId: result.proof.exactIds.resultId } : {}),
     ...(exact && result.rejection ? { adapterRejection: result.rejection } : {}),
     ...(exact && promotedQueue ? { promotedReceipt: promoted } : {}),

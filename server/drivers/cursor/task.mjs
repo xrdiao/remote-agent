@@ -208,7 +208,7 @@ export function createCursorTaskAdapter(definition) {
     return useful(binding, context, { outcome: 'submitted', ...ids, proof: evidence('submission', binding, ids) });
   }
 
-  async function observe(binding, { task, args }, context) {
+  async function observe(binding, { task, args, options }, context) {
     const query = task ? taskInput(task) : args;
     const messageId = task ? task.native_message_id || task.dispatch_boundary?.message_id : args.after_message_id;
     const done = (fields, exact = binding) => useful(exact, context, fields);
@@ -219,7 +219,7 @@ export function createCursorTaskAdapter(definition) {
           const { row, address, env, native } = selected;
           const source = env.sourceFor(row, native);
           if (source.cdp.wsUrl !== address) mismatch('native_window_context_changed');
-          const value = await readCursorTaskProgress(source, row, { after_message_id: messageId,
+          const value = await readCursorTaskProgress(source, row, { after_message_id: messageId, occupancy: options?.occupancy,
             expected_prompt: task?.prompt ?? args?.expected_prompt, expected_turn_id: task?.native_turn_id ?? task?.approval_native_turn_id ?? args?.expected_turn_id,
             expected_cancel_turn_id: task?.note === 'native_cancel_requested_unconfirmed' ? task.cancel_native_turn_id : args?.expected_cancel_turn_id,
             expected_native_generation_id: task?.cancel_native_generation_id || task?.native_generation_id || args?.expected_native_generation_id });
@@ -235,8 +235,16 @@ export function createCursorTaskAdapter(definition) {
         state: value.cancelled ? 'cancelled' : value.exactFailure ? 'failed' : value.completed ? 'completed'
           : pending ? 'waiting' : value.busy ? 'running' : 'idle',
         pendingRequest: pending && { requestId: pending.id, kind: pending.kind, native: pending },
+        ...(value.dispatchIdle ? { dispatchLiveness: 'idle' } : {}),
         output: value.last, error: value.error, proof: evidence('observation', selected.binding, ids) }, selected.binding);
     } catch (error) {
+      if (options?.occupancy) {
+        const { desktopTaskWindowGone, desktopTaskTransport } = await desktopRuntime();
+        const env = await desktopTaskTransport.resolveDeps(context.deps);
+        if (await desktopTaskWindowGone(binding, env).catch(() => false))
+          return done({ state: 'unknown', reason: 'native_window_closed', dispatchLiveness: 'gone',
+            proof: evidence('observation', binding) });
+      }
       return done({ state: 'unknown', reason: error.code || 'native_info_unavailable' });
     }
   }

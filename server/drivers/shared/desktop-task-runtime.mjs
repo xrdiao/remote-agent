@@ -83,6 +83,13 @@ async function evaluate(row, app, native, env, deviceId, ownerProbe, exactBacken
   return target ? { ok: true, target } : { ok: false, reason: 'native_cdp_unavailable' };
 }
 
+export async function desktopTaskWindowGone(binding, env) {
+  const native = await env.nativeInfo(binding.deviceId, binding.app);
+  return native.catalogReady?.(binding.app) === true && Array.isArray(native.targets)
+    && !native.targets.some(target => target.app === binding.app
+      && str(target.pageId || target.id) === binding.windowId);
+}
+
 async function selectSession(deviceId, sel, env, reviewer, project = '', createdContext = null, requireCatalog = false, desktopDispatch = false, exactBackend = false) {
   if (!await env.validDevice(deviceId)) fail('device_pairing_revoked');
   const { sessions = [] } = await env.snapshot(deviceId, sel.app, sel.threadId, undefined, exactBackend);

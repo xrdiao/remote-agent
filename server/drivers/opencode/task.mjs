@@ -6,7 +6,7 @@ import { sameWindowsRealProject } from '../../../lib/platform/windows.mjs';
 import { openCode } from './state.mjs';
 import { createOpenCodeDriver } from './driver.mjs';
 import { createMessageID, openCodeSessionMissing } from './client.mjs';
-import { readOpenCodeTaskProgress } from './task-progress.mjs';
+import { readOpenCodeDispatchStatus, readOpenCodeTaskProgress } from './task-progress.mjs';
 import { readCurrentTaskTurn, readTaskRequest, ownsRequest, userText, sessionRoute, verifyRequestRejection } from './task-requests.mjs';
 import { isAbortedOpenCodeRequest } from './requests.mjs';
 import { isOpenCodeTaskCancellation } from './task-cancellation.mjs';
@@ -214,7 +214,8 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     const query = request.args || {};
     const messageId = task?.native_message_id || (exactBoundary ? boundary.message_id : query.after_message_id);
     const unknown = (reason, detached = false) => ({ binding, state: 'unknown', reason, observedAt: Date.now(),
-      nativeMessageId: detached ? messageId : undefined, detached, proof: evidence('observation', binding,
+      nativeMessageId: detached ? messageId : undefined, detached,
+      ...(detached && request.options?.occupancy ? { dispatchLiveness: 'gone' } : {}), proof: evidence('observation', binding,
         detached ? { nativeMessageId: messageId } : {}) });
     let selected;
     try { selected = await verified(binding, context); }
@@ -246,6 +247,16 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
         return { available: state.connected, busy: chat.busy, waiting: chat.waiting, statusKnown: state.connected };
       }, sameProject);
     } catch (error) { return unknown(error.code || 'native_info_unavailable'); }
+    let dispatchLiveness;
+    if (request.options?.occupancy && !args.expected_opencode_cancel) {
+      const phase = await readOpenCodeDispatchStatus(driver, exact, opts(exact)).catch(() => undefined);
+      if (!phase) dispatchLiveness = 'unavailable';
+      if (phase === 'idle' && !native.waitingRequest) {
+        dispatchLiveness = 'idle';
+        native = { ...native, available: true, busy: false, waiting: '', statusKnown: true };
+      }
+      if (phase === 'active' && !native.exactCompletion && !native.exactFailure) native.busy = true;
+    }
     const nativeError = native.available && historyRead && exactBoundary && boundary.method === 'prompt_async'
       && !task.native_message_id && !task.submitted && !native.busy && !native.waiting
       && promptSubmissionError(exact, messageId);
@@ -276,7 +287,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       ...(safePending ? { pendingRequest: { kind: safePending.kind, requestId: safePending.id, native: safePending,
         nativeToolUseId: native.approvalEvidence.toolUseId } } : {}),
       ...(rejection ? { rejection } : {}), waiting: native.waiting, output: native.last, error: native.error, accepted: precise && native.available === true,
-      notSubmitted: native.notSubmitted === true, dispatchOccupancy: native.dispatchOccupancy,
+      notSubmitted: native.notSubmitted === true, dispatchOccupancy: native.dispatchOccupancy, dispatchLiveness,
       reason: native.reason || (!native.available ? 'native_info_unavailable' : ''),
       proof: evidence('observation', exact, { nativeMessageId: precise ? messageId : undefined,
         nativeRequestId, requestId: safePending?.id, toolUseId: safePending && native.approvalEvidence.toolUseId,

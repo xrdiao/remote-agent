@@ -1,5 +1,5 @@
 import { dispatchCapacity, dispatchQueueChanged, nextDispatchWaiter, onDispatchQueueChanged,
-  reconcileDispatchCapacity, reconcileDispatchClaims, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
+  dispatchObservationInterval, reconcileDispatchCapacity, reconcileDispatchClaims, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
 import { agentDefinitions, taskSessionKey, waitsForIdleQueue } from '../../agents/definitions.mjs';
 
 export const limitedDispatch = row => row.automatic_route || row.reason === 'explicit_new' || row.session_policy === 'new';
@@ -19,7 +19,7 @@ export function dispatchIsolation(row, nativeOccupancy, basis, canRelease = () =
 
 const reportFailure = () => console.error('[ra-mcp] durable task dispatch failed');
 
-export function createTaskDispatch({ apps, activeRows, settled, locked, canReconcile, reconcileTask, recoverTask }) {
+export function createTaskDispatch({ apps, activeRows, settled, locked, canReconcile, reconcileTask, recoverTask, observeTask }) {
   const occupies = row => !!row && row.state !== 'QUEUED' && row.state !== 'UNKNOWN' && !settled.has(row.state);
   // UNKNOWN is an audit state, not a live worker claim. Keep it queryable, but
   // never let it reserve capacity or trigger automatic reconciliation/recovery.
@@ -33,7 +33,9 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       if (!holdsSeat && !(details && row.state === 'UNKNOWN')) return [];
       return [{ id: row.task_id, taskId: row.task_id, app: row.app, threadId: row.thread_id, owner: row.device,
         windowId: row.window_id, project: row.project, projectScope: row.project_scope, status: row.state, reason: row.note || row.error || row.reason,
-        updatedAt: row.updated, occupies: holdsSeat }];
+        nativeMessageId: row.native_message_id, nativeTurnId: row.native_turn_id ?? row.native_submission?.turnId,
+        nativeQueueId: row.native_queue_id, nativeObservedAt: row.dispatch_native_observed_at,
+        boundAt: row.submitted || row.created, updatedAt: row.updated, occupies: holdsSeat }];
     });
   }
 
@@ -91,6 +93,10 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       && shouldReconcile(row, threadId)).map(reconcileTask));
   }
 
+  function observe({ app } = {}) {
+    return Promise.allSettled(activeRows(app).filter(row => !locked(row) && occupies(row)).map(observeTask));
+  }
+
   function scheduleReconciliation({ app, thread_id: threadId }) {
     setImmediate(() => reconcile({ app, threadId }).catch(reportFailure));
   }
@@ -136,10 +142,22 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       }
     }, idleQueueRetryMs);
     retry.unref();
+    let scan;
+    const observation = setInterval(() => {
+      scan ??= reconcileDispatchClaims({ occupancy: true }).finally(() => { scan = null; });
+    }, dispatchObservationInterval());
+    observation.unref();
     wake();
-    return { close() { closed = true; clearImmediate(scheduled); clearInterval(retry); unsubscribe(); unregister(); } };
+    return { close() {
+      closed = true;
+      clearImmediate(scheduled);
+      clearInterval(retry);
+      clearInterval(observation);
+      unsubscribe();
+      unregister();
+    } };
   }
 
   return { activity, taskSaved, intentFor, admission, idleQueuePredecessor, reconcileCapacity: reconcileDispatchCapacity,
-    reconcile, scheduleReconciliation, watch };
+    reconcile, observe, scheduleReconciliation, watch };
 }

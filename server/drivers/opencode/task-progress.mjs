@@ -4,6 +4,21 @@ import { openCodeQuestionRejection, openCodePermissionRejection } from '../../in
 
 const str = value => value == null ? '' : String(value);
 
+export async function readOpenCodeDispatchStatus(driver, binding, options) {
+  const root = binding.projectPath;
+  const [statuses, permissions, questions] = await Promise.all([
+    driver.session.readStatus(root, options),
+    driver.control.readRequests(root, 'permission', options),
+    driver.control.readRequests(root, 'question', options),
+  ]);
+  if (!statuses || typeof statuses !== 'object' || Array.isArray(statuses)
+      || !Array.isArray(permissions) || !Array.isArray(questions)) return;
+  const thread = binding.threadId, status = statuses[thread]?.type;
+  if ([...permissions, ...questions].some(request => (request.sessionID || request.sessionId) === thread)
+      || status === 'busy' || status === 'retry') return 'active';
+  if (!Object.hasOwn(statuses, thread) || status === 'idle') return 'idle';
+}
+
 export async function readOpenCodeTaskProgress(openCode, row, args, readPreview, sameProject, signal = AbortSignal.timeout(8000)) {
   if (args.expected_opencode_cancel) {
     return readOpenCodeTaskCancellation(openCode.client, row, args, signal, sameProject);

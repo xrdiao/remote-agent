@@ -132,6 +132,7 @@ export interface TaskObservation {
   queueId?: string;
   notSubmitted?: boolean;
   dispatchOccupancy?: 'clear' | 'occupied';
+  dispatchLiveness?: 'idle' | 'gone' | 'unavailable';
   rejection?: { confirmed: boolean; completedAt: number; error: string; reason: string };
   observedAt: number;
   proof?: NativeProof;

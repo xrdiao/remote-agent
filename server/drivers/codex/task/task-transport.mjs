@@ -6,7 +6,7 @@ import { fusionProject } from '../../../fusion/state.mjs';
 import { leaseWindow } from '../../../window-use.mjs';
 import { PAGE_SRC } from '../../../page/build.mjs';
 import { workspaceAllowsSession } from '../../../integrations/ra-mcp/workspace.mjs';
-import { desktopTaskTransport as transport } from '../../shared/desktop-task-runtime.mjs';
+import { desktopTaskTransport as transport, desktopTaskWindowGone } from '../../shared/desktop-task-runtime.mjs';
 import { isNativeWindowChange, retryNativeWindowRead } from '../../shared/desktop-task-context.mjs';
 import { normalizeLegacyProgress } from './task-progress-wire.mjs';
 import { codexBackendSubmission } from './task-native.mjs';
@@ -212,7 +212,7 @@ export async function readNativeSendAcknowledgement(device, args, auth, deps) {
     request_id: args.operation_id, ...proof };
 }
 
-export async function readTaskNativeProgress(device, row, { reconcileSubmission = false, terminalOnly = false } = {}, deps) {
+export async function readTaskNativeProgress(device, row, { reconcileSubmission = false, terminalOnly = false, occupancy = false } = {}, deps) {
   const legacy = codexLegacySubmitBoundary(row);
   const state=await readNativeProgress(device,{
     app:row.app,window_id:row.window_id,thread_id:row.thread_id,
@@ -224,7 +224,8 @@ export async function readTaskNativeProgress(device, row, { reconcileSubmission 
     reconcile_codex_send:reconcileSubmission,terminal_only:terminalOnly,
     expected_legacy_boundary:legacy,
     // Terminal-only reconciliation can also reattach the original in-flight turn.
-    recover_writer:!legacy && ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state),
+    recover_writer:!occupancy && !legacy && ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state),
+    observe_dispatch:occupancy,
     check_dispatch_occupancy:canInspectInterruptedRouting(row),
     expected_native_request_id:row.native_request_id,
     expected_command_approval:row.approval_response?.state==='UNCONFIRMED'
@@ -249,10 +250,13 @@ export async function readNativeProgress(device, args, deps, { taskProof = false
       (selected, reselect) => readSelectedNativeProgress(id, sel, args, env, selected, reselect, taskProof));
   }
   catch (error) {
+    const gone = args.observe_dispatch && sel.windowId !== 'backend'
+      && await desktopTaskWindowGone({ deviceId: id, app: sel.app, windowId: sel.windowId }, env).catch(() => false);
     return { app: sel.app, window_id: sel.windowId, thread_id: sel.threadId, available: false,
+      ...(gone ? { dispatch_liveness: 'gone' } : {}),
       busy: false, waiting: '', last_reply: '', status_known: false, assistant_after: false,
       can_confirm_completion: false, waiting_request: null, approval_available: false,
-      last_user_message_id: '', reason: isNativeWindowChange(error) ? 'native_read_binding_changed' : error.code || 'session_unavailable' };
+      last_user_message_id: '', reason: gone ? 'native_window_closed' : isNativeWindowChange(error) ? 'native_read_binding_changed' : error.code || 'session_unavailable' };
   }
 }
 

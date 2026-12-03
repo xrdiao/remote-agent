@@ -268,14 +268,14 @@ export function createDevinTaskAdapter(definition) {
     }
   }
 
-  async function observe(binding, { task, args }, context) {
+  async function observe(binding, { task, args, options }, context) {
     if (task && task.device !== deviceId(context)) return result(binding, context, { state: 'unknown', reason: 'task_not_found' });
     const query = task ? addressed(task) : args;
     const nativeMessageId = task ? task.native_message_id || task.dispatch_boundary?.message_id : args.after_message_id;
     try {
       const { selected, value } = await retryNativeWindowRead(() => select(binding, query, context, task ? undefined : scopeRead),
         async (selected, reselect) => {
-          const value = await readDevinProgress(nativeSource(selected), selected.row, { after_message_id: nativeMessageId,
+          const value = await readDevinProgress(nativeSource(selected), selected.row, { after_message_id: nativeMessageId, occupancy: options?.occupancy,
             expected_prompt: task?.prompt ?? args?.expected_prompt,
             expected_turn_id: task?.native_turn_id ?? task?.approval_native_turn_id ?? args?.expected_turn_id,
             expected_cancel_turn_id: task?.cancel_native_turn_id ?? args?.expected_cancel_turn_id });
@@ -285,11 +285,19 @@ export function createDevinTaskAdapter(definition) {
       const identity = { nativeMessageId, nativeTurnId: value.nativeTurnId };
       const pending = value.waitingRequest;
       return result(selected.binding, context, { ...identity, activeTurn: identity,
-        state: value.cancelled ? 'cancelled' : value.exactFailure ? 'failed' : value.completed ? 'completed' : pending ? 'waiting' : 'running',
+        state: value.cancelled ? 'cancelled' : value.exactFailure ? 'failed' : value.completed ? 'completed' : pending ? 'waiting' : value.dispatchIdle ? 'idle' : 'running',
+        ...(value.dispatchIdle ? { dispatchLiveness: 'idle' } : {}),
         pendingRequest: pending && { kind: pending.kind, requestId: pending.id, native: pending },
         output: value.last, error: value.error,
         proof: evidence('observation', selected.binding, { ...identity, requestId: pending?.id, resultId: value.resultId }) });
     } catch (error) {
+      if (options?.occupancy) {
+        const { desktopTaskWindowGone, desktopTaskTransport } = await desktopRuntime();
+        const env = await desktopTaskTransport.resolveDeps(context.deps);
+        if (await desktopTaskWindowGone(binding, env).catch(() => false))
+          return result(binding, context, { state: 'unknown', reason: 'native_window_closed', dispatchLiveness: 'gone',
+            proof: evidence('observation', binding) });
+      }
       return result(binding, context, { state: 'unknown', reason: error.code || 'native_info_unavailable' });
     }
   }

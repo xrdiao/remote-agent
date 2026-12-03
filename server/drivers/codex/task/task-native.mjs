@@ -409,7 +409,7 @@ export function readCodexBackendProgress(backend, row, args, thread, { freshNati
 
 export async function readCodexBackendTaskProgress(backend, row, args) {
   const cached = args.after_message_id ? readCodexBackendProgress(backend, row, args) : {};
-  if (cached.waiting || cached.exactCompletion || cached.exactFailure || !args.terminal_only && cached.exactActive)
+  if (!args.observe_dispatch && (cached.waiting || cached.exactCompletion || cached.exactFailure || !args.terminal_only && cached.exactActive))
     return { available:true, ...cached };
   await backend.client.connect?.();
   const generation = backend.client.generation;
@@ -447,16 +447,17 @@ export async function readCodexBackendTaskProgress(backend, row, args) {
   if (observed.reason === 'codex_runtime_owner_unverified') return observed;
   if (!observed.nativeTurnId && queue) return current() ? { available:true, ...queue } : {};
   const terminal = observed.exactCompletion || observed.exactFailure || observed.exactCancellation;
-  const dispatchOccupancy = observed.exactCancellation && observed.nativeTurnId !== args.expected_cancel_turn_id
-    ? await readCodexBackendOccupancy(backend, row, thread, generation, signal).catch(() => undefined)
+  const dispatchOccupancy = args.observe_dispatch || observed.exactCancellation && observed.nativeTurnId !== args.expected_cancel_turn_id
+    ? await readCodexBackendOccupancy(backend, row, thread, generation, signal, { live: !args.observe_dispatch }).catch(() => undefined)
     : undefined;
   signal.throwIfAborted();
   if (!current()) return {};
   return { available:true, ...observed, dispatchOccupancy,
-    busy:!terminal && !!(row.busy || observed.busy || cached.exactActive) };
+    busy:!terminal && (args.observe_dispatch ? dispatchOccupancy === 'occupied'
+      : !!(row.busy || observed.busy || cached.exactActive)) };
 }
 
-export async function readCodexBackendOccupancy(backend, row, thread, generation, signal) {
+export async function readCodexBackendOccupancy(backend, row, thread, generation, signal, { live: includeCache = true } = {}) {
   if (thread?.id !== row.threadId || thread.disconnected || !samePath(thread.cwd, row.workspace)
       || !Array.isArray(thread.turns) || !backend.client.ready || backend.client.generation !== generation) return;
   const live = backend.threads.get(row.threadId), revision = live?.revision;
@@ -466,11 +467,11 @@ export async function readCodexBackendOccupancy(backend, row, thread, generation
       || live?.revision !== revision) return;
   const requests = [...backend.requests.values()].some(request => request.params?.threadId === row.threadId);
   const active = history => history?.some(turn => turn.status === 'inProgress');
-  if (requests || queue.length || active(thread.turns) || active(live?.turns)
-      || [thread,live].some(record => record?.status?.type === 'active')) return 'occupied';
+  if (requests || queue.length || active(thread.turns) || thread.status?.type === 'active'
+      || includeCache && (active(live?.turns) || live?.status?.type === 'active')) return 'occupied';
   const terminal = turns => turns.every(turn => ['completed','failed'].includes(turn.status) || codexBackendInterrupted(turn));
-  if (backend.hasWriter(row.threadId) && ['idle','notLoaded'].includes(thread.status?.type)
-      && terminal(thread.turns) && (!live || terminal(live.turns)))
+  if ((!includeCache || backend.hasWriter(row.threadId)) && ['idle','notLoaded'].includes(thread.status?.type)
+      && terminal(thread.turns) && (!includeCache || !live || terminal(live.turns)))
     return 'clear';
 }
 

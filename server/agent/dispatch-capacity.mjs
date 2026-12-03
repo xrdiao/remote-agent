@@ -6,6 +6,11 @@ const waiters = new Map();
 const reconciliations = new Map();
 const listeners = new Set();
 
+export function dispatchObservationInterval() {
+  const value = Number(process.env.RA_DISPATCH_OBSERVATION_INTERVAL_MS);
+  return Number.isSafeInteger(value) && value > 0 && value <= 1073741823 ? value : 30000;
+}
+
 export function registerDispatchActivity(source, read, reconcile) {
   activity.set(source, { read, reconcile });
 }
@@ -85,7 +90,7 @@ export function otherDispatchHolder(binding) {
 }
 
 export function reconcileDispatchClaims(hint) {
-  const key = hint ? JSON.stringify([hint.app, hint.threadId, hint.windowId, hint.project]) : '';
+  const key = hint ? JSON.stringify([hint.app, hint.threadId, hint.windowId, hint.project, hint.occupancy]) : '';
   let pending = reconciliations.get(key);
   if (!pending) {
     pending = Promise.allSettled([...activity.values()].filter(source => source.reconcile)

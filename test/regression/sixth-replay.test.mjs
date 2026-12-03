@@ -23,11 +23,16 @@ const getProof = (row, kind = 'fixture') => evidence(kind, row.binding, {
   nativeRequestId: row.nativeRequestId, nativeMessageId: row.nativeMessageId, nativeTurnId: row.nativeTurnId,
   requestId: row.state === 'waiting' ? 'fixture-question' : undefined,
 });
-const observe = (binding, _input, context) => {
+const observe = (binding, input, context) => {
+  if (input.options?.occupancy && !sessions.has(binding.threadId)) return {
+    state: 'unknown', binding, dispatchLiveness: 'gone', reason: 'fixture_session_closed',
+    proof: evidence('observation', binding), observedAt: Date.now(),
+  };
   const row = assertSame(binding, context);
   const state = row.state;
   const proof = row.badProof ? evidence('wrong_turn', row.binding, { nativeMessageId: 'other-message', nativeTurnId: row.nativeTurnId }) : getProof(row);
   return { state, binding: row.binding, proof, observedAt: Date.now(), nativeMessageId: row.nativeMessageId,
+    dispatchLiveness: row.dispatchLiveness, reason: row.reason,
     nativeTurnId: row.nativeTurnId, output: state === 'completed' ? 'fixture output' : undefined,
     activeTurn: ['running', 'waiting'].includes(state) ? { nativeTurnId: row.nativeTurnId } : undefined,
     pendingRequest: state === 'waiting' ? { kind: 'question', requestId: 'fixture-question' } : undefined };
@@ -131,7 +136,7 @@ const { getAgent } = await import('../../server/agents/registry.mjs');
 const { taskEventId } = await import('../../server/integrations/ra-mcp/task-outbox.mjs');
 const { pendingOutboundEvents, recordOutboundDelivery } = await import('../../server/integrations/ra-mcp/tasks.mjs');
 const { signalNativeTaskChange } = await import('../../server/agent/task-events.mjs');
-const { dispatchCapacity, registerDispatchActivity } = await import('../../server/agent/dispatch-capacity.mjs');
+const { dispatchCapacity, reconcileDispatchClaims, registerDispatchActivity } = await import('../../server/agent/dispatch-capacity.mjs');
 
 const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'der', type: 'spki' });
 const device = addDevice('Isolated fixture', { publicKey: key.toString('base64url') }).device;
@@ -300,6 +305,35 @@ await testcase('MCP dispatch uses remaining seats when an activity source fails'
   assert.equal(resumed.task_id, third.task_id);
   assert.equal(resumed.state, 'ACKNOWLEDGED');
   assert.equal(writes.filter(w => w.op === 'send').length, before + 3);
+});
+
+await testcase('native occupancy sweep keeps exact active turns and releases idle or missing bindings', async () => {
+  const nativeState = async (id, kind, reason) => {
+    const started = await start('fixture-occupancy-' + id, 'exercise ' + id);
+    const session = sessions.get(started.result.thread_id);
+    session.dispatchLiveness = kind;
+    session.reason = reason;
+    if (kind) session.state = kind === 'idle' ? 'idle' : 'unknown';
+    return started.task_id;
+  };
+  const sweep = () => reconcileDispatchClaims({ app, occupancy: true });
+  await sweep();
+  const running = await nativeState('running');
+  await sweep();
+  const active = dispatchCapacity(app, { details: true }).holders.flat().find(row => row.taskId === running);
+  assert.ok(active?.nativeObservedAt > 0);
+  sessions.get(active.threadId).state = 'completed';
+  await sweep();
+  assert.equal((await good('read', 'get_task', { task_id: running })).state, 'COMPLETED');
+  const idle = await nativeState('idle', 'idle');
+  await sweep();
+  const gone = await nativeState('gone', 'gone', 'native_window_closed');
+  await sweep();
+  const holders = dispatchCapacity(app, { details: true });
+  for (const [task, reason] of [[idle, 'native_idle_without_terminal_result'], [gone, 'native_window_closed']]) {
+    assert.equal(holders.holders.flat().some(row => row.taskId === task), false);
+    assert.equal(holders.isolated.find(row => row.taskId === task)?.reason, reason);
+  }
 });
 
 test.after(() => {
