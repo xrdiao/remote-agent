@@ -69,6 +69,7 @@ function performance(ref, turn, context) {
 }
 
 const finishedStatus = { completed: 'completed', cancelled: 'stopped', failed: 'error' };
+const fastReceipt = { on: 'Claude 确认本轮 Fast 已开启', off: 'Claude 回执显示本轮 Fast 未开启', cooldown: 'Claude 回执显示 Fast 冷却中' };
 // A result recorded by this relay wins while its prompt is still the latest one.
 export function runOf(ref, native) {
   const active = claudeCode.viewing(ref);
@@ -95,6 +96,8 @@ export function claudeChat(ref, rows, { start = 0, tools, turn = null } = {}) {
       items.push({ i: turn.messageId + ':cancelled', k: 'notice', t: '已停止' });
     if (snapshot.state === 'unknown' || snapshot.state === 'failed')
       items.push({ i: turn.messageId + ':status', k: 'notice', t: snapshot.state === 'unknown' ? '原生结果待确认' : 'Claude Code 本轮失败' });
+    if (turn.released && turn.fast === true && !snapshot.localOutput)
+      items.push({ i: turn.messageId + ':fast', k: 'notice', t: fastReceipt[snapshot.fastMode] || '本轮 Fast 原生状态待确认' });
   }
   if (todos) items.push(taskItem(id, todos));
   if (pending) items.push(pending.kind === 'question' ? questionCard(pending) : approvalCard(own, pending));

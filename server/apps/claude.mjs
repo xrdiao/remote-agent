@@ -54,6 +54,11 @@ const assertView = (s, m) => {
   if (m.sel && m.sel !== s.selectionKey()) throw Error('会话已切换，操作未执行');
 };
 const localDirectory = value => claudeDirectory(safeHomePath(value).real);
+const fastMenuState = ({ value, items }) => {
+  const unavailable = items.find(item => item.disabled);
+  return { on: value === 'on', disabled: Boolean(unavailable),
+    description: unavailable?.sub || '下一轮请求，实际状态以原生回执为准' };
+};
 const explained = action => async function (m) {
   try { return await action.call(this, m); }
   catch (error) {
@@ -492,14 +497,16 @@ const routes = {
     binding.assertCurrent(this);
     this.emit({ t: 'menu', kind: m.kind, requestId: m.requestId, sel: binding.key, items: menu.items,
       model: modelLabel(ref.projectPath, claudeSettings.get(settingsKey(ref)).model),
-      ...(speed?.items.length && { fast: { on: speed.value === 'on', description: speed.reason || '下一轮生效', disabled: speed.items.some(item => item.disabled) } }) });
+      ...(speed?.items.length && { fast: fastMenuState(speed) }) });
   }),
   pickMenu: explained(async function (m) {
     assertView(this, m);
     const binding = ConversationRef.capture(this), ref = fromView(this);
-    await awaitCdpRead(changeClaudeSetting(claudeCode, ref, m.kind, m.kind === 'fast' ? m.label : m.name || m.label,
+    const menu = await awaitCdpRead(changeClaudeSetting(claudeCode, ref, m.kind, m.kind === 'fast' ? m.label : m.name || m.label,
       () => binding.assertCurrent(this)));
-    if (binding.isCurrent(this)) publish(this);
+    if (!binding.isCurrent(this)) return;
+    if (m.kind === 'fast') this.emit({ t: 'fastState', sel: binding.key, fast: fastMenuState(menu) });
+    publish(this);
   }),
   async sessionActions(m) {
     await sessionRef(this, m.id);

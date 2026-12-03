@@ -60,8 +60,8 @@ export async function claudeDirectory(value) {
 }
 
 class ClaudeTurn {
-  constructor(binding, { requestId, messageId, taskId, prompt, content, model, mode, changed, viewed }) {
-    Object.assign(this, { binding, requestId, messageId, taskId, prompt, changed, viewed });
+  constructor(binding, { requestId, messageId, taskId, prompt, content, model, mode, fast, changed, viewed }) {
+    Object.assign(this, { binding, requestId, messageId, taskId, prompt, fast, changed, viewed });
     this.content = content || prompt;
     this.model = model || '';
     this.mode = mode;
@@ -180,6 +180,7 @@ class ClaudeTurn {
           native_message_id: tail.id, native_result_id: frame.uuid, user_message_uuids: [...ids] });
       }
       this.finish({ state, output, resultId: frame.uuid, terminalReason: frame.terminal_reason,
+        ...(this.fast === true && ['on', 'off', 'cooldown'].includes(frame.fast_mode_state) && { fastMode: frame.fast_mode_state }),
         ...(this.localOutput && { localOutput: this.localOutput }),
         reason: state === 'failed' ? frame.subtype : state === 'unknown' ? 'claude_native_result_unclassified' : undefined });
     }
@@ -631,7 +632,7 @@ export class ClaudeState {
     if (await this.foreignWrite(binding, info, { runtime: report }) || this.busy(binding.threadId) ||
         this.#lastTurn(binding.threadId) !== previous)
       throw new TaskAdapterError('definitely_not_applied', 'session_busy_or_waiting');
-    const turn = new ClaudeTurn(binding, { requestId, messageId, taskId, prompt, content, model,
+    const turn = new ClaudeTurn(binding, { requestId, messageId, taskId, prompt, content, model, fast,
       mode: mode === NATIVE_MODE ? '' : mode || 'default', changed: value => this.#emit(value), viewed: value => this.#view(value) });
     turn.fusion = Boolean(controller || worker);
     this.#active.set(binding.threadId, turn);
@@ -729,7 +730,7 @@ export class ClaudeState {
 
   #nextTurn(turn, followup) {
     const next = new ClaudeTurn(turn.binding, { requestId: followup.id, messageId: followup.id, prompt: followup.text,
-      model: turn.model, mode: turn.mode, changed: value => this.#emit(value), viewed: value => this.#view(value) });
+      model: turn.model, mode: turn.mode, fast: turn.fast, changed: value => this.#emit(value), viewed: value => this.#view(value) });
     Object.assign(next, { query: turn.query, yielded: true, sharedInput: true, capabilities: turn.capabilities });
     this.#active.set(turn.binding.threadId, next);
     return next;
