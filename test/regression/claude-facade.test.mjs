@@ -671,6 +671,12 @@ run('Claude login notice finishes the original task without a native result fram
   assert.equal(query.input.uuid, receipt.task_id);
   assertAuthFailure(receipt.result, loginNotice);
   assertAuthFailure(await readTask(receipt.task_id), loginNotice);
+  const trace = await good('read', 'read_task_diagnostics', { task_id: receipt.task_id });
+  assert(trace.traces[0].events.some(event => event.phase === 'state' && event.from === 'SUBMITTING'
+    && event.to === 'FAILED' && event.reason === 'claude_authentication_failed'));
+  assert(trace.traces[0].events.some(event => event.phase === 'submit' && event.native_message_id === receipt.task_id));
+  assert(!JSON.stringify(trace).includes(loginNotice));
+  assert(!JSON.stringify(trace).includes('SDK login failure without result'));
   assert.equal(stored(receipt.task_id).native_message_id, '');
   assert.equal((await submit('native-login-notice', 'SDK login failure without result')).receipt.task_id, receipt.task_id);
   assert.equal(queries.at(-1), query);
@@ -1201,6 +1207,15 @@ run('Claude cancel confirmation timeout keeps the original operation available f
     assert.equal(unknown.note, 'native_cancel_confirmation_timeout');
     assert.equal(unknown.waiting_reason, 'native_cancel_confirmation_timeout');
     assert.equal(unknown.cancel_requested, undefined);
+    const trace = await good('read', 'read_task_diagnostics', { operation_id: cancel.operation_id });
+    const events = trace.traces[0].events;
+    const accepted = events.findIndex(row => row.phase === 'cancel' && row.reason === 'native_cancel_interrupt_acknowledged');
+    const expired = events.findIndex(row => row.phase === 'cancel' && row.reason === 'native_cancel_confirmation_timeout');
+    assert(accepted >= 0 && expired > accepted);
+    assert.equal(events[expired].operation_id, cancel.operation_id);
+    assert.equal(events[expired].native_message_id, id);
+    assert.equal(events[expired].sdk_acknowledged, true);
+    assert(events.some(event => event.phase === 'state' && event.from === 'RUNNING' && event.to === 'UNKNOWN'));
     assert.equal((await call('control', 'cancel_task', request)).receipt.operation_id, cancel.operation_id);
     assert.equal(query.stops, 1);
     const stopped = { type: 'result', session_id: query.input.session_id, uuid: randomUUID(), subtype: 'error_during_execution',
@@ -1211,6 +1226,9 @@ run('Claude cancel confirmation timeout keeps the original operation available f
     const operation = await good('read', 'operation_status', { operation_id: cancel.operation_id });
     assert.equal(operation.state, 'CANCELLED');
     assert.equal(operation.result.native_result_id, stopped.uuid);
+    const recovered = await good('read', 'read_task_diagnostics', { task_id: id });
+    assert(recovered.traces[0].events.some(event => event.phase === 'state' && event.from === 'UNKNOWN'
+      && event.to === 'CANCELLED' && event.native_result_id === stopped.uuid));
   } finally {
     if (previous === undefined) delete process.env.RA_NATIVE_CANCEL_CONFIRM_TIMEOUT_MS;
     else process.env.RA_NATIVE_CANCEL_CONFIRM_TIMEOUT_MS = previous;

@@ -1,5 +1,6 @@
 // Compatibility entry points for RA MCP/Hub. The resolver owns dispatch;
 // legacy transport code stays behind the Task Adapter binding.
+import { diagnosticEvent, taskDiagnostic, withTaskDiagnostic } from '../../agent/task-diagnostics.mjs';
 import { AGENT_REGISTRY } from '../../agents/registry.mjs';
 import { executionAgentIds } from '../../agents/definitions.mjs';
 import { TaskAdapterError, taskBinding, taskContext } from './task-adapter.mjs';
@@ -65,6 +66,38 @@ function terminalEvidence(binding, result, task) {
     && (!result.generationId || ids.generationId === result.generationId)
     && (!binding.generationId || result.generationId === binding.generationId);
 }
+function traceNativeReceipt(phase, reason, binding, result, task, details = {}) {
+  const { exactIds } = result?.proof || {};
+  diagnosticEvent(phase, {
+    reason, native_reason: result?.errorCode || result?.reason,
+    window_id: binding.windowId, thread_id: binding.threadId,
+    native_request_id: result?.nativeRequestId, native_queue_id: result?.nativeQueueId || result?.queueId,
+    observed_message_id: result?.nativeMessageId, native_result_id: exactIds?.resultId,
+    observed_turn_id: result?.nativeTurnId, observed_generation_id: result?.generationId,
+    expected_message_id: task?.native_message_id || task?.dispatch_boundary?.message_id,
+    expected_turn_id: task?.native_turn_id, expected_generation_id: task?.native_generation_id,
+    request_id: result?.pendingRequest?.requestId, kind: result?.pendingRequest?.kind,
+    ...details,
+  });
+}
+
+function nativeObservationReason(binding, result, progress, task) {
+  if (!result) return 'native_receipt_missing';
+  if (!sameBinding(binding, result.binding)) return 'session_binding_mismatch';
+  if (!hasExactEvidence(binding, result)) return result.reason || 'native_submission_receipt_unavailable';
+  const expected = task?.native_message_id || task?.dispatch_boundary?.message_id;
+  if (expected && !progress.promotedReceipt && result.nativeMessageId && result.nativeMessageId !== expected)
+    return 'native_message_receipt_mismatch';
+  if (task?.native_turn_id != null && result.nativeTurnId != null && task.native_turn_id !== result.nativeTurnId)
+    return 'native_turn_receipt_mismatch';
+  if (task?.native_generation_id && result.generationId !== task.native_generation_id)
+    return 'native_generation_receipt_mismatch';
+  if (progress.confirmedFailure || progress.adapterSubmissionFailed) return progress.errorCode || result.reason || 'native_turn_failed';
+  if (progress.confirmedCompletion || progress.confirmedCancellation || progress.exactActive || progress.pending || progress.adapterSubmissionAccepted)
+    return 'readback_matched';
+  return result.reason || (progress.nativeIdle ? 'native_idle_without_terminal_result' : 'readback_unconfirmed');
+}
+
 function progressResult(result, binding, task) {
   if (!hasExactEvidence(binding, result)) return { available: false, note: result?.reason || 'binding_mismatch' };
   const promotion = result.queuePromotion, proofIds = result.proof?.exactIds;
@@ -287,10 +320,21 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
       if (args.when === 'queue' && adapter.enqueue)
         return adapter.enqueue(binding, args, context);
       const send = args.when === 'now' && adapter.steer ? adapter.steer : adapter.send;
-      const result = await send.call(adapter, binding, args, context);
+      let result;
+      try { result = await send.call(adapter, binding, args, context); }
+      catch (error) {
+        traceNativeReceipt('receipt', error, binding, result, null, error?.nativeSubmitObservation);
+        throw error;
+      }
+      const exactSubmission = result?.outcome === 'submitted'
+        && hasSubmissionEvidence(binding, result, context.taskId || args.operation_id);
+      traceNativeReceipt('receipt', exactSubmission ? result.failure?.code || 'readback_matched'
+        : result?.outcome === 'submitted' ? 'native_submission_receipt_mismatch'
+          : result?.reason || 'readback_unconfirmed', binding, result, null, {
+        exact: !!exactSubmission, ...result?.nativeSubmitObservation,
+      });
       if (result?.outcome === 'not_submitted') throw new TaskAdapterError('definitely_not_applied', result.reason || 'native_send_failed');
-      if (!result || result.outcome === 'submitted' && !hasSubmissionEvidence(binding, result, context.taskId || args.operation_id)
-          || !sameBinding(binding, result.binding))
+      if (!result || result.outcome === 'submitted' && !exactSubmission || !sameBinding(binding, result.binding))
         throw new TaskAdapterError('outcome_unknown', 'native_submit_identity_mismatch');
       if (result.outcome === 'unknown' && result.lateSend && result.nativeQueueId
           && hasSubmissionEvidence(binding, result, args.operation_id) && result.proof.exactIds.nativeQueueId === result.nativeQueueId)
@@ -318,7 +362,22 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
         : task.cancel_requested || ['native_cancel_requested_unconfirmed', 'native_cancel_confirmation_timeout'].includes(task.note)
           ? 'verifyCancel' : 'readProgress';
       const { adapter, binding, context } = selected(task.app, operation, device, task, undefined, deps);
-      return progressResult(await adapter[operation](binding, { task, options }, context), binding, task);
+      return withTaskDiagnostic(taskDiagnostic(task), async () => {
+        try {
+          const observed = await adapter[operation](binding, { task, options }, context);
+          const progress = progressResult(observed, binding, task);
+          traceNativeReceipt('receipt', nativeObservationReason(binding, observed, progress, task), binding, observed, task, {
+            available: progress.available, busy: progress.busy, waiting: !!progress.waiting,
+            native_idle: !!progress.nativeIdle, native_gone: !!progress.nativeGone,
+            terminal: !!(progress.confirmedCompletion || progress.confirmedCancellation || progress.confirmedFailure),
+            exact: !!(observed && terminalEvidence(binding, observed, task)),
+          });
+          return progress;
+        } catch (error) {
+          traceNativeReceipt('receipt', error, binding, undefined, task, { available: false });
+          throw error;
+        }
+      });
     },
     async cancelNativeTask(device, task, options = {}, deps) {
       if (!task || typeof task !== 'object' || Array.isArray(task)) throw new TaskAdapterError('definitely_not_applied', 'invalid_task');

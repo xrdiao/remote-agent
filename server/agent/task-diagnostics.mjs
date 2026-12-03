@@ -29,7 +29,14 @@ const labels = new Set([
   'native_turn_interruption_confirmed', 'native_cancel_not_dispatched', 'cannot_prove_active_native_turn_for_cancel',
   'native_idle_without_terminal_result', 'native_dispatch_unconfirmed_after_restart', 'native_occupancy_unverified',
   'native_query_detached', 'native_window_closed', 'native_session_binding_missing', 'native_creation_unconfirmed',
+  'native_approval_acknowledged', 'native_queue_acknowledged', 'native_create_never_dispatched',
+  'native_turn_failed', 'native_pending_request_mismatch', 'native_request_receipt_unconfirmed',
+  'native_message_receipt_mismatch', 'native_turn_receipt_mismatch', 'native_generation_receipt_mismatch',
+  'native_submission_receipt_unavailable', 'native_submission_receipt_mismatch',
   'native_send_not_triggered', 'state_updated', 'native_turn_waiting', 'native_turn_active', 'native_turn_finished',
+  'target_busy', 'target_missing', 'no_reusable_session', 'automatic_reuse', 'automatic_new',
+  'native_status_unavailable', 'claude_exact_receipt_unavailable', 'claude_history_has_prompt_without_terminal_proof',
+  'claude_pending_callback_not_live', 'native_submit_preflight',
   'native_approval_submit_unconfirmed', 'native_approval_confirmed', 'approval_preflight', 'approval_answered',
   'approval_rejected', 'cancel_preflight', 'cancel_rejected', 'cancel_waiting_for_tool', 'native_cancel_aborted_request_confirmed',
   'native_cancel_confirmation_timeout', 'native_submission_reconciled', 'relay_startup', 'manual_reconcile',
@@ -245,6 +252,17 @@ export function createTaskDiagnosticStore(directory, { capacity = 96, retentionD
 
 const store = createTaskDiagnosticStore(path.join(DATA_DIR, 'task-diagnostics'));
 export const readTaskDiagnostics = store.read;
+export function taskDiagnostic(row, operationId) {
+  const active = context.getStore();
+  const matching = active?.taskId === row.task_id && active.device === row.device ? active : undefined;
+  const cancel = row.cancel_requested || ['native_cancel_requested_unconfirmed', 'native_cancel_confirmation_timeout',
+    'native_turn_interruption_confirmed'].includes(row.note);
+  return {
+    source: matching?.source || 'mcp', device: row.device, taskId: row.task_id, app: row.app,
+    windowId: row.window_id, threadId: row.thread_id,
+    operationId: operationId || matching?.operationId || (cancel && row.cancel_operation_id) || row.start_operation_id || row.operation_id,
+  };
+}
 export const currentTaskDiagnostic = () => context.getStore();
 export const withTaskDiagnostic = (trace, run) => context.run(trace, run);
 export const diagnosticEvent = (phase, details = {}, trace = context.getStore()) => store.write(trace, phase, details);

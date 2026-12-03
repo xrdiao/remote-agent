@@ -1,5 +1,6 @@
 // Public MCP errors are fixed protocol codes, never arbitrary native/OS messages.
 const codes = new Set([
+  'invalid_diagnostic_selector', 'task_diagnostics_unavailable',
   'invalid_phone_id', 'invalid_since', 'invalid_steps', 'invalid_target', 'invalid_pages',
   'phone_not_available', 'phone_not_armed', 'phone_paused_or_locked', 'phone_busy_by_other_controller',
   'phone_operation_in_progress', 'phone_action_outcome_unknown', 'phone_secure_window_unverified',

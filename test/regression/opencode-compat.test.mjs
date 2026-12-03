@@ -461,11 +461,13 @@ run('a late OpenCode session.error settles only its original unacknowledged prom
   event('session.error', { sessionID: task.thread_id, messageID: 'msg_other', error: { name: 'UnrelatedError' } });
   assert.equal((await get(value.task_id)).state, 'UNKNOWN');
 
+  // Hold transcript reads before publishing the error so the live late-receipt
+  // probe cannot settle this task between these assertions.
+  scenario.historyUnavailable = true;
   event('session.error', { sessionID: task.thread_id, error: { name: 'NativePromptError' } });
   setBusy(rows.get(task.thread_id), 'idle');
   await delay(15);
   assert.equal(stored(task.task_id).state, 'UNKNOWN');
-  scenario.historyUnavailable = true;
   assert.equal((await get(value.task_id)).state, 'UNKNOWN');
   scenario.historyUnavailable = false;
   const result = await get(task.task_id);

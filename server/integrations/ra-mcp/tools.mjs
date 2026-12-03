@@ -23,6 +23,7 @@ import { awaitCdpRead } from '../../cdp.mjs';
 import { checkLateReceipt } from './late-receipts.mjs';
 import * as taskService from './tasks.mjs';
 import { dispatchCapacity } from '../../agent/dispatch-capacity.mjs';
+import { diagnosticEvent, readTaskDiagnostics, withTaskDiagnostic } from '../../agent/task-diagnostics.mjs';
 import { TASK_APPS } from './task-store.mjs';
 import { settled } from './task-state.mjs';
 import { readOperationRecord as record, writeOperationRecord as persist,
@@ -93,6 +94,9 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
   try {
     persist(id,row,true);
     const audit = controlLogEntry({ source, client, device: device.id, id, action: name, at: row.at, phoneId: args.phone_id });
+    const trace = taskId || name === 'send_message'
+      ? { source, device: device.id, operationId: id, taskId, app: args.app } : undefined;
+    if (trace) diagnosticEvent('dispatch', { action: name, reason: 'operation_started' }, trace);
     let done, nativeSend, lateSend;
     const beforeDirectSend = name === 'send_message' && taskAddressCapability(args.app, args.window_id, 'directSubmissionFence') ? proof => {
       if (proof.requestId !== id || proof.threadId !== args.thread_id || !proof.messageId)
@@ -106,8 +110,9 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
       persist(id, { ...row, result: nativeSend });
     } : undefined;
     try {
-      const value=await action({ taskId, operationId:id, inputSha256:key, beforeDirectSend,
+      const invoke = () => action({ taskId, operationId:id, inputSha256:key, beforeDirectSend,
         onUnconfirmedSend: receipt => { lateSend = receipt; } });
+      const value = await (trace ? withTaskDiagnostic(trace, invoke) : invoke());
       const state = name === 'approve_task' && value?.approval_response?.state === 'UNCONFIRMED' ? 'UNKNOWN' : value?.state || 'SUCCEEDED';
       done={...row,state,result:value,completedAt:Date.now()};
     }catch(e){
@@ -129,6 +134,14 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
     }
     archiveReceipt(done);
     const result = done.result;
+    if (trace && ['FAILED', 'UNKNOWN', 'BLOCKED'].includes(done.state)) {
+      const phase = name === 'cancel_task' ? 'cancel' : name === 'approve_task' ? 'approval'
+        : name === 'reconcile_task' ? 'reconcile' : 'dispatch';
+      diagnosticEvent(phase, { action: name, to: done.state,
+        reason: done.error || result?.error || result?.reason || result?.note || 'readback_unconfirmed' }, {
+        ...trace, app: result?.app || trace.app, windowId: result?.window_id, threadId: result?.thread_id,
+      });
+    }
     controlLogOutcome(audit, name, done.state, done.error || result?.reason || result?.error);
     if (lateSend && done.state === 'UNKNOWN' && result?.request_id === id)
       checkLateSend(device, done, lateSend, args.message);
@@ -482,6 +495,10 @@ async function exec(device,name,args,options) {
   }
   if(name==='list_sessions')return listSessions(device,args);
   if(name==='read_session')return readSession(device,args);
+  if (name === 'read_task_diagnostics') {
+    try { return readTaskDiagnostics(device.id, args); }
+    catch { throw Error('task_diagnostics_unavailable'); }
+  }
   if(name==='operation_status')return readOperationReceipt(device,args.operation_id);
   if(name==='list_app_capabilities')
     return discoverNativeApps(device.id,workspaceAllowsSession);
@@ -499,6 +516,8 @@ async function exec(device,name,args,options) {
       const queuedSubmit = name === 'submit_task' && waitsForIdleQueue(args);
       if (queuedSubmit && !(durableTaskDispatch && options?.compact && options.controllerClient)) throw deniedDispatch();
       const route=await resolveTaskInput(device,taskRoute,options,controlAuth);
+      diagnosticEvent('selection', { reason: route.reason || 'dispatch_preflight',
+        window_id: route.input.window_id, thread_id: route.input.thread_id });
       const dispatch = name === 'submit_task' && options?.compact && options.controllerClient
         && (queuedSubmit || (route.automatic || route.reason === 'explicit_new') && (!args.when || args.when === 'idle'))
         ? durableTaskDispatch : null;
@@ -597,7 +616,7 @@ export async function runTool(device,scope,name,args,options) {
   if(!d)throw Error('tool_not_found');
   checkArgs(d,args);
   if(!String(scope||'').split(/\s+/).includes('ra:control')&&!d.annotations.readOnlyHint)throw Error('write_scope_required');
-  if ((name === 'read_session' || phoneNames.has(name)) && !String(scope || '').split(/\s+/).some(value => value === 'ra:read' || value === 'ra:control'))
+  if ((name === 'read_session' || name === 'read_task_diagnostics' || phoneNames.has(name)) && !String(scope || '').split(/\s+/).some(value => value === 'ra:read' || value === 'ra:control'))
     throw Error('scope_required');
   getValidDevice(device.id);
   const result = await exec(device,name,args,options);

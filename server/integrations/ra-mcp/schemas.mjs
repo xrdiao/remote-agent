@@ -64,6 +64,11 @@ export const phoneDefinitions=[
 ];
 export const phoneNames=new Set(phoneDefinitions.map(def=>def.name));
 
+const diagnosticsRead = taskTool('read_task_diagnostics',
+  'Read bounded diagnostic events owned by this paired device. Pass exactly one of task_id or operation_id. No native actions or transcript content.',
+  { ...taskId, ...operation });
+diagnosticsRead.inputSchema.oneOf = [{ required: ['task_id'] }, { required: ['operation_id'] }];
+
 export const definitions=[
   ...phoneDefinitions,
   tool('list_devices','List the paired RA computer represented by this server.'),
@@ -80,6 +85,7 @@ export const definitions=[
   taskTool('manage_session','Use the phone session manager for rename/archive/delete. Only advertised native actions are supported.',{...sess,action:{type:'string',enum:['rename','archive','delete','fork']},name:taskOptional(80),up_to_message_id:{type:'string',pattern:mcpOperationUuid.source},...operation},[...Object.keys(sess),'action','operation_id'],mutation),
   tool('read_session_queue','Read the exact session queue. Claude reports the RA next-turn queue.',windowSession),
   taskTool('queue_action','Operate an exact queue item. Claude sends in the next available turn through the RA queue.',{...windowSession,action:{type:'string',enum:['read','edit','send','remove']},queue_id:text(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','queue_id','operation_id'],mutation),
+  diagnosticsRead,
   tool('operation_status','Read the original operation receipt by operation_id. Use get_task on its task_id for current task state. For UNKNOWN read only the original IDs and use newly verified native evidence to resolve it.',operation),
   tool('list_files','List directory entries, relative to the paired computer root.',file),
   tool('read_file','Read bounded UTF-8 file and SHA-256 in the paired computer root.',file),
@@ -157,6 +163,8 @@ export function checkArgs(def,args) {
       ||value.includes('\0')||schema.pattern&&!new RegExp(schema.pattern).test(value)
       ||schema.enum&&!schema.enum.includes(value))throw Error('invalid_'+name);
   }
+  if (def.name === 'read_task_diagnostics' && Boolean(args.task_id) === Boolean(args.operation_id))
+    throw Error('invalid_diagnostic_selector');
   if (def.name === 'send_message' && !agentDefinitions[args.app]?.task?.imageOnlyInput && !args.message.trim()) throw Error('invalid_message');
   if (threadActions.has(def.name)) {
     if (isWindowlessTask(args.app, args.window_id)) {

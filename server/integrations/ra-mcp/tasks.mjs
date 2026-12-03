@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { registerCodexTaskApprovalOwnership, registerNativeTaskOwnership } from '../../session/task-ownership.mjs';
 import { fusionProject, fusionSessionReserved } from '../../fusion/state.mjs';
 import { dispatchObservationInterval, dispatchRecovery, reconcileDispatchClaims, otherDispatchHolder, registerDispatchActivity } from '../../agent/dispatch-capacity.mjs';
+import { diagnosticEvent, taskDiagnostic, withTaskDiagnostic } from '../../agent/task-diagnostics.mjs';
 import { createTaskDispatch, dispatchInProgress, dispatchIsolation, idleQueueWait, limitedDispatch } from './task-dispatch.mjs';
 import { nativeTaskLedger, readTaskNativeProgress, validateNativeTask } from './native-apps.mjs';
 import { checkLateReceipt } from './late-receipts.mjs';
@@ -246,6 +247,18 @@ export function recordOutboundDelivery(owner, id, event, subscriptionId, outcome
   });
 }
 
+function taskEventDiagnostic(row, phase, details, operationId) {
+  diagnosticEvent(phase, {
+    native_request_id: row.native_request_id,
+    native_message_id: row.native_message_id || row.dispatch_boundary?.message_id,
+    native_turn_id: row.native_turn_id ?? row.cancel_native_turn_id,
+    native_result_id: row.native_result_id,
+    native_queue_id: row.native_queue_id,
+    native_generation_id: row.native_generation_id,
+    ...details,
+  }, taskDiagnostic(row, operationId));
+}
+
 function save(row,create=false, { preserveUpdated = false } = {}) {
   let previous;
   if (!create) {
@@ -266,6 +279,13 @@ function save(row,create=false, { preserveUpdated = false } = {}) {
     if (IS_WIN && !create) throw Object.assign(Error('write_outcome_unknown', {cause:error}), {outcomeUnknown:true});
     throw error;
   }
+  if (previous?.state !== row.state) taskEventDiagnostic(row, 'state', {
+    from: previous?.state, to: row.state,
+    reason: row.error || row.note || ({ WAITING: 'native_turn_waiting', RUNNING: 'native_turn_active',
+      COMPLETED: 'native_turn_finished', QUEUED: 'queued_for_dispatch' })[row.state] || 'state_updated',
+    request_id: row.pending?.id, kind: row.pending?.kind,
+    native_reason: row.occupancy_release?.native_reason,
+  });
   manageCancelDeadline(row);
   taskDispatch.taskSaved(previous, row);
   for (const event of newEvents) publishTaskEvent(event);
@@ -332,6 +352,8 @@ function manageCancelDeadline(row) {
 }
 
 function expireCancel(row) {
+  taskEventDiagnostic(row, 'cancel', { reason: cancelTimeoutNote, sdk_acknowledged: !!row.cancel_acknowledged,
+    cancel_deadline_at: row.cancel_deadline_at }, row.cancel_operation_id);
   row.state = 'UNKNOWN';
   row.note = row.error = cancelTimeoutNote;
   row.pending = null;
@@ -701,6 +723,9 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       if (reason) return { ...publicTask(row, { waitingReason: reason }), reason };
     }
     if (!idleQueue && (compact || row.session_policy || row.reason)) assertTaskSessionAvailable(row);
+    taskEventDiagnostic(row, 'dispatch', { reason: 'dispatch_started', mode: row.when });
+    if (row.thread_id && !row.automatic_route)
+      taskEventDiagnostic(row, 'selection', { reason: row.reason || 'explicit_thread' });
     row.state='STARTING';
     row.dispatch_boundary={phase:'preflight', at:Date.now()};
     markNativePreflight(row);save(row);
@@ -722,6 +747,7 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       diagnostic?.step('creation', 'native_creation_ack', row.thread_id);
       row.state='CREATED';
       boundary('created');
+      taskEventDiagnostic(row, 'selection', { reason: 'session_created' });
     };
     try{
       if (row.dispatch_intent) authorizeDispatch(row.dispatch_intent);
@@ -733,8 +759,12 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       if (row.automatic_route && !(idleQueue && row.thread_id)) {
         await reconcileDispatchClaims({ app: row.app, project: row.project });
         diagnostic = ledger?.startDiagnostic?.(row);
-        const route = await routeNative(row, diagnostic);
+        const route = await withTaskDiagnostic(taskDiagnostic(row), () => routeNative(row, diagnostic));
         diagnostic?.step('selection', route.reason, route.thread_id, { reused: route.sessionRoute === 'reused' });
+        taskEventDiagnostic(row, 'selection', {
+          reason: route.sessionRoute === 'reused' ? 'session_reused' : route.reason || 'automatic_new',
+          native_reason: route.reason, thread_id: route.thread_id, window_id: route.window_id,
+        });
         row.reason = route.reason;
         row.routing_settings = route.settings;
         if (route.sessionRoute === 'reused') {
@@ -768,7 +798,8 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
         // B2 correction: only new Codex sessions default to Approve for me. Reused sessions keep native settings.
         const defaultApproval = agentDefinitions[row.app]?.task?.defaultNewApproval;
     if (defaultApproval && row.requested_approval_mode === undefined) row.requested_approval_mode = defaultApproval;
-        const created=await createNative(row, () => boundary('creating'), bindCreated);
+        const created = await withTaskDiagnostic(taskDiagnostic(row), () =>
+          createNative(row, () => boundary('creating'), bindCreated));
         if (!hasTaskAddress(row.app, created?.window_id, created?.thread_id)) throw Error('native_independent_session_unconfirmed');
         if (!row.native_creation) bindCreated(created);
         if (compact || row.session_policy || row.automatic_route || row.reason)
@@ -782,12 +813,14 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
         if (ledger?.submitNote) row.note=ledger.submitNote;
         if (ledger?.requiresCommit?.(row)) markNativePreflight(row);
         boundary('submit_preflight');
+        taskEventDiagnostic(row, 'submit', { reason: 'native_submit_preflight', mode: row.when });
         if(typeof sendExisting!=='function')throw Error('native_adapter_not_connected');
         const beforeSubmit = ({ threadId, requestId, method, messageId }) => {
           if (threadId !== row.thread_id || requestId !== row.task_id) throw Error('native_submit_identity_mismatch');
           diagnostic?.step('native_commit', method, row.thread_id);
           boundary('submitting', { request_id:requestId, thread_id:threadId, method,
             ...(messageId ? { message_id:messageId } : {}) });
+          taskEventDiagnostic(row, 'submit', { reason: 'native_write_started', method });
         };
         const beforeNativeCommit = ledger?.requiresCommit?.(row) ? proof => {
           const patch = ledger.commit(row, proof);
@@ -795,10 +828,10 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
           Object.assign(row, patch);
           beforeSubmit(proof);
         } : undefined;
-        return sendExisting(row, approval => {
+        return withTaskDiagnostic(taskDiagnostic(row), () => sendExisting(row, approval => {
           row.approval_initialization = approval;
           save(row);
-        }, beforeNativeCommit, beforeSubmit, diagnostic);
+        }, beforeNativeCommit, beforeSubmit, diagnostic));
       };
       if (row.mode !== 'existing_session') await create();
       let outcome;
@@ -826,6 +859,11 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
           || (row.dispatch_boundary.message_id && outcome?.native_message_id && outcome.native_message_id !== row.dispatch_boundary.message_id))
         throw Error('native_submit_identity_mismatch');
       if (outcome?.native_submit_observation) row.native_submit_observation = outcome.native_submit_observation;
+      taskEventDiagnostic(row, 'receipt', {
+        reason: outcome?.error || outcome?.reason || (outcome?.state === 'ACKNOWLEDGED' ? 'readback_matched' : 'readback_unconfirmed'),
+        to: outcome?.state, native_message_id: outcome?.native_message_id, native_queue_id: outcome?.native_queue_id,
+        native_turn_id: outcome?.native_turn_id, ...row.native_submit_observation,
+      });
       if(outcome?.native_message_id)row.native_message_id=outcome.native_message_id;
       row.native_request_id=String(outcome?.request_id||row.native_request_id||'').slice(0,160);
       row.native_queued=outcome?.queued===true;
@@ -869,6 +907,9 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       diagnostic?.step('result', diagnosticError(error), row.thread_id, { state: row.state });
       row.error=limit(error.message,400);
       if (error.nativeSubmitObservation) row.native_submit_observation = error.nativeSubmitObservation;
+      taskEventDiagnostic(row, row.dispatch_boundary?.phase === 'preflight' ? 'selection' : 'receipt', {
+        reason: error, to: row.state, ...row.native_submit_observation,
+      });
       if (row.error === 'native_opencode_submission_failed' && error.nativeError)
         row.native_error=limit(error.nativeError,2000);
       save(row);
@@ -935,6 +976,12 @@ export async function reconcileTaskOccupancy(device, id, { manual = false, opera
       }
     }
     authorize?.();
+    taskEventDiagnostic(row, 'reconcile', {
+      reason: startup ? 'relay_startup' : manual ? 'manual_reconcile' : status ? 'reconcile_observed' : 'reconcile_unavailable',
+      native_reason: status?.note || failure, available: status?.available, busy: status?.busy,
+      waiting: !!status?.waiting, terminal: settled.has(row.state), to: row.state,
+      observed_message_id: status?.lastUserMessageId,
+    }, operationId);
     if (settled.has(row.state)) return publicTask(row, { nativeObservedAt: status ? Date.now() : undefined });
     const now = Date.now();
     const clear = status?.dispatchOccupancy === 'clear' || status?.nativeIdle;
@@ -1187,6 +1234,12 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
         key !== 'requestId' && key !== 'decision' && row.approval_response?.evidence?.[key] !== value);
       const toolReturned = cancelling && row.cancel_waiting && turnMatches && status.cancelToolReturned;
       const cancelAcknowledged = cancelling && !row.cancel_acknowledged && turnMatches && status.cancelAcknowledged;
+      if (cancelling && (terminal || toolReturned || cancelAcknowledged)) taskEventDiagnostic(row, 'cancel', {
+        reason: terminal ? (confirmedCancellation ? 'native_turn_interruption_confirmed' : 'native_turn_finished')
+          : toolReturned ? 'native_cancel_tool_returned' : 'native_cancel_interrupt_acknowledged',
+        native_result_id: status.adapterResultId, terminal: !!terminal, tool_returned: !!toolReturned,
+        sdk_acknowledged: !!(cancelAcknowledged || row.cancel_acknowledged),
+      }, row.cancel_operation_id);
       if (cancelling && !terminal && (newApprovalEvidence || toolReturned || cancelAcknowledged)) {
         if (newApprovalEvidence) saveApprovalEvidence(row, adapterDecision, status.nativeTurnId);
         if (toolReturned) delete row.cancel_waiting;
@@ -1343,6 +1396,7 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
     const definition = agentDefinitions[row.app]?.task;
     const generationBound = definition?.generationBound;
     const exactCancel=definition?.cancelBinding === 'turn' || generationBound;
+    taskEventDiagnostic(row, 'cancel', { reason: 'cancel_preflight' }, operationId);
     if(exactCancel && taskProjectChanged(row))throw Error('task_project_changed');
     const cancelRecord=()=>({...publicTask(row),prompt:row.prompt,native_submission:row.native_submission,
       ...(row.codex_submit ? { codex_submit:row.codex_submit } : {})});
@@ -1380,9 +1434,11 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
       row.pending = null;
     } else row.state = 'UNKNOWN';
     save(row);
+    taskEventDiagnostic(row, 'cancel', { reason: cancelRequestedNote, cancel_deadline_at: row.cancel_deadline_at }, operationId);
     let timer;
     try {
-      const cancel = cancelExisting(cancelRecord(), { ...(binding && { binding }) });
+      const cancel = withTaskDiagnostic(taskDiagnostic(row, operationId),
+        () => cancelExisting(cancelRecord(), { ...(binding && { binding }) }));
       const ack = trackCancellation ? await Promise.race([cancel, new Promise(resolve => {
         timer = setTimeout(resolve, Math.max(0, row.cancel_deadline_at - Date.now())).unref();
       })]) : await cancel;
@@ -1390,9 +1446,13 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
       if (ack?.supported && ack.cancel_waiting) row.cancel_waiting = ack.cancel_waiting;
       if (confirmed) row.cancel_acknowledged = true;
       else if (!trackCancellation && !row.cancel_waiting) throw Error(limit(ack?.reason, 200) || 'native_cancel_receipt_unconfirmed');
+      taskEventDiagnostic(row, 'cancel', { reason: row.cancel_waiting ? 'cancel_waiting_for_tool'
+        : confirmed ? 'native_cancel_interrupt_acknowledged' : 'native_cancel_confirmation_pending',
+        sdk_acknowledged: confirmed, cancel_deadline_at: row.cancel_deadline_at }, operationId);
       save(row);
     } catch (error) {
       row.error = limit(error.message, 300);
+      taskEventDiagnostic(row, 'cancel', { reason: 'cancel_rejected', native_reason: error }, operationId);
       save(row);
     } finally { clearTimeout(timer); }
     scheduleTaskReconciliation(row);
@@ -1422,6 +1482,7 @@ export async function approveTask(device,id,{kind,request_id,decision,answers=[]
     {
       if(!['once','reject'].includes(decision))throw Error(kind+'_must_be_once_or_reject');
       if(taskProjectChanged(row))throw Error('task_project_changed');
+      taskEventDiagnostic(row, 'approval', { reason: 'approval_preflight', request_id, kind, decision }, operationId);
       const prepared=await prepareExisting({...row},{kind,request_id,decision,answers});
       try{
         if(typeof prepared?.submit!=='function')throw Error('native_approval_adapter_unavailable');
@@ -1447,7 +1508,7 @@ export async function approveTask(device,id,{kind,request_id,decision,answers=[]
           row.approval_native_turn_id=decisionPlan?.turnId ?? row.pending.native.turnId;
         save(row);
         try{
-          const submitted = await prepared.submit();
+          const submitted = await withTaskDiagnostic(taskDiagnostic(row, operationId), () => prepared.submit());
           if (submitted !== (decisionPlan?.deferred ? 'UNCONFIRMED' : true))
             throw Error('native_approval_receipt_unconfirmed');
           if (submitted === true) {
@@ -1465,6 +1526,10 @@ export async function approveTask(device,id,{kind,request_id,decision,answers=[]
           if (decisionPlan?.retainError) row.approval_response.error = limit(error.message, 300);
           else row.error = limit(error.message, 300);
         }
+        taskEventDiagnostic(row, 'approval', { request_id, kind, decision,
+          reason: row.approval_response?.state === 'CONFIRMED' ? 'approval_answered' : 'native_approval_submit_unconfirmed',
+          native_reason: row.approval_response?.error || row.error,
+        }, operationId);
         save(row);
         scheduleTaskReconciliation(row);
         return publicTask(row);
