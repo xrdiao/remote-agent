@@ -22,31 +22,31 @@
     "cursor": {
       "send": 1,
       "cancel": 1,
-      "approve": 3,
-      "settings": 3
+      "approve": 1,
+      "settings": 1
     },
     "devin": {
-      "send": 2,
-      "cancel": 4,
-      "approve": 2,
-      "settings": 7
+      "send": 1,
+      "cancel": 1,
+      "approve": 1,
+      "settings": 1
     }
   },
   "outsideDriverBranches": {
-    "total": 663,
+    "total": 452,
     "byApp": {
-      "codex": 235,
+      "codex": 186,
       "claude": 10,
       "opencode": 42,
-      "cursor": 178,
-      "devin": 198
+      "cursor": 108,
+      "devin": 106
     }
   },
   "directNativeImports": {
-    "total": 76,
+    "total": 61,
     "byEntry": {
-      "pwa": 56,
-      "mcp": 13,
+      "pwa": 51,
+      "mcp": 3,
       "fusion": 6,
       "peer": 1
     }

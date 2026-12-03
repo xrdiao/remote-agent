@@ -57,15 +57,16 @@ const fingerprints = {
     send: [/\bsubmitChatMaybeAbortCurrent\(/g],
     cancel: [/\bcomposer\.cancelChat\(/g],
     approve: [/\bbutton\.click\(\);\s*return true;\s*\}\s*if \(\['question', 'permission'\]/g,
-      /\bcapability\.acceptToolCall\((?:name\.id|toolCallId)\)/g],
+      /\bcapability\.(?:accept|reject)ToolCall\(/g,
+      /\bargs\[0\]\.click\(\)/g],
     settings: [/\bsetModelConfigForComposer\(/g, /\bsetComposerUnifiedMode\(/g],
   },
   devin: {
     send: [/\bdevinSubmitComposer\s*=\s*async\b/g, /\bdevinSend\([^,\n]+,\s*\{\s*method:\s*['"]session\/prompt['"]/g],
     cancel: [/\b(?:handle\.connection\.send\(|devinSend\([^,]+,\s*|send\([^,]+,\s*)\{\s*method:\s*['"]session\/cancel['"]/g,
-      /\breturn devinLegacyStop\(/g],
+      /\breturn devinLegacyStop\(/g, /\bsend\(\{ method: ['"]session\/cancel['"]/g],
     approve: [/\bif \(name\.permissionKey && legacy\) return devinLegacyAnswer\(/g,
-      /\breturn handle\.respond\(entry\.key, response\)/g],
+      /\breturn handle\.respond\(entry\.key, response\)/g, /\bresponder\.respond\(requestId, response\)/g],
     settings: [/\bmethod:\s*['"]session\/set_config_option['"]/g,
       /\b(?:picker|p)\.onModelSelect\(/g, /\bcloud\.onCapabilityChange\(/g],
   },
@@ -109,11 +110,51 @@ const codexTransportPrimitives = {
   ],
 };
 
+const cursorOperations = 'server/drivers/cursor/page/session-actions.js';
+const devinOperations = 'server/drivers/devin/page/session-actions.js';
+const operationGates = {
+  codex: [codexOperations, codexGates],
+  cursor: [cursorOperations, {
+    send: /\bconst submitCursorWindow =/g,
+    cancel: /\bconst cancelCursorWindow =/g,
+    approve: /\bconst replyCursorWindow =/g,
+    settings: /\bconst writeCursorWindowSetting =/g,
+  }],
+  devin: [devinOperations, {
+    send: /\bconst submitDevinWindow =/g,
+    cancel: /\bconst cancelDevinWindow =/g,
+    approve: /\bconst replyDevinWindow =/g,
+    settings: /\bconst setDevinWindowSetting =/g,
+  }],
+};
+const transportPrimitives = {
+  codex: codexTransportPrimitives,
+  cursor: {
+    send: [[cursorOperations, /\bsubmitChatMaybeAbortCurrent\(/g]],
+    cancel: [[cursorOperations, /\bcomposer\.cancelChat\(/g]],
+    approve: [[cursorOperations, /\bcapability\.acceptToolCall\(/g],
+      [cursorOperations, /\bargs\[0\]\.click\(\)/g]],
+    settings: [[cursorOperations, /\bsetModelConfigForComposer\(/g],
+      [cursorOperations, /\bsetComposerUnifiedMode\(/g]],
+  },
+  devin: {
+    send: [['server/drivers/devin/page/devin.js', /\bdevinSubmitComposer\s*=\s*async\b/g],
+      [devinOperations, /\bdevinSend\([^,\n]+,\s*\{\s*method:\s*['"]session\/prompt['"]/g]],
+    cancel: [[devinOperations, /\breturn devinLegacyStop\(/g],
+      [devinOperations, /\bsend\(\{ method: ['"]session\/cancel['"]/g]],
+    approve: [[devinOperations, /\bresponder\.respond\(requestId, response\)/g],
+      [devinOperations, /\bif \(name\.permissionKey && legacy\) return devinLegacyAnswer\(/g]],
+    settings: [[devinOperations, /\bmethod:\s*['"]session\/set_config_option['"]/g],
+      [devinOperations, /\bpicker\.onModelSelect\(/g],
+      [devinOperations, /\bcloud\.onCapabilityChange\(/g]],
+  },
+};
+
 const standaloneCodexQueue = /\brequest\(\s*['"]thread\/queue\/add['"]\s*,/g;
 
 function appEffect(app, action, file, source, index) {
   const driver = /^server\/drivers\/([^/]+)\//.exec(file)?.[1];
-  if (app === 'devin' && action === 'approve')
+  if (app === 'devin' && action === 'approve' && !source.startsWith('responder.respond', index))
     return source.slice(Math.max(0, index - 320), index).includes('name.permissionKey')
       || source.slice(Math.max(0, index - 550), index).includes('optionId: option.optionId');
   if (driver && driver !== 'shared') return driver === app;
@@ -165,27 +206,27 @@ const counts = keys => Object.fromEntries(keys.map(key => [key, 0]));
 
 export function collectArchMetrics(root = rootDir) {
   const implementations = cells();
-  const codexTransportSites = Object.fromEntries(actions.map(action => [action, []]));
-  const codexGateActions = new Set();
+  const transportSites = cells(), gateSites = cells();
   const outsideDriverBranches = { total: 0, byApp: counts(apps), byFile: {} };
   const directNativeImports = { total: 0, byEntry: counts(Object.keys(entryPoints)), byFile: {} };
   for (const full of sourceFiles(path.join(root, 'server'))) {
     const file = path.relative(root, full).split(path.sep).join('/');
     const source = fs.readFileSync(full, 'utf8');
     const mask = stripCode(source, true);
-    if (file === codexOperations) {
-      for (const [action, signature] of Object.entries(codexGates)) {
-        for (const match of codeMatches(source, mask, signature)) {
-          implementations.codex[action].push(file + ':' + lineAt(source, match.index));
-          codexGateActions.add(action);
-        }
+    for (const [app, [owner, signatures]] of Object.entries(operationGates)) {
+      if (file !== owner) continue;
+      for (const [action, signature] of Object.entries(signatures)) {
+        for (const match of codeMatches(source, mask, signature))
+          gateSites[app][action].push(file + ':' + lineAt(source, match.index));
       }
     }
-    for (const [action, sites] of Object.entries(codexTransportPrimitives)) {
-      for (const [owner, signature] of sites) {
-        if (file !== owner) continue;
-        const match = codeMatches(source, mask, signature).next().value;
-        if (match) codexTransportSites[action].push(file + ':' + lineAt(source, match.index));
+    for (const [app, primitives] of Object.entries(transportPrimitives)) {
+      for (const [action, sites] of Object.entries(primitives)) {
+        for (const [owner, signature] of sites) {
+          if (file !== owner) continue;
+          const match = codeMatches(source, mask, signature).next().value;
+          if (match) transportSites[app][action].push(file + ':' + lineAt(source, match.index));
+        }
       }
     }
     for (const app of apps) for (const action of actions) {
@@ -222,14 +263,17 @@ export function collectArchMetrics(root = rootDir) {
       directNativeImports.byEntry[entry]++;
     }
   }
-  for (const action of codexGateActions) {
-    const leaves = new Set(codexTransportSites[action]);
-    implementations.codex[action] = implementations.codex[action].filter(site => !leaves.has(site));
+  for (const app of Object.keys(operationGates)) for (const action of actions) {
+    const gates = gateSites[app][action];
+    if (!gates.length) continue;
+    const leaves = new Set(transportSites[app][action]);
+    implementations[app][action] = [...gates, ...implementations[app][action].filter(site => !leaves.has(site))];
   }
   return { version: 1,
     implementations: Object.fromEntries(apps.map(app => [app,
       Object.fromEntries(actions.map(action => [action, implementations[app][action].length]))])),
-    outsideDriverBranches, directNativeImports, implementationSites: implementations, codexTransportSites };
+    outsideDriverBranches, directNativeImports, implementationSites: implementations, codexTransportSites: transportSites.codex,
+    desktopTransportSites: { cursor: transportSites.cursor, devin: transportSites.devin } };
 }
 
 export function archRegressions(current, baseline) {

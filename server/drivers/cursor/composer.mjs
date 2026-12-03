@@ -13,7 +13,8 @@ export const cursorComposer = {
   async submitPrompt(now, busy, when, queued, mentions, _receipt, files, text, target) {
     const { cdp, thread } = target;
     const task = this.cursorTaskSend;
-    const { requestId = randomUUID(), settings } = task || {};
+    const requestId = task?.requestId || _receipt?.requestId || randomUUID();
+    const settings = task?.settings;
     const view = ConversationRef.capture(this);
     const checkBinding = async () => {
       view.assertCurrent(this);
@@ -30,7 +31,8 @@ export const cursorComposer = {
         throw Object.assign(Error('当前轮次无法确认，消息未提交'), { outcomeUnknown: false });
     }
     const steerGenerationId = steerTarget?.generationId || task?.steerGenerationId;
-    const payload = { text, requestId, when: steerTarget ? 'queue' : when || '', requireActive: true, steerGenerationId, settings };
+    const mode = steerTarget ? 'queue' : !task && when === 'now' ? 'idle' : when || '';
+    const payload = { text, requestId, when: mode, requireActive: true, steerGenerationId, settings };
     const queuedResult = await this.submitPromptKey('', queued, async () => {
       const result = await cdp.evaluate(helpersCall(
         `nativeSessionAction('cursor', ${JSON.stringify(thread)}, 'send', ${JSON.stringify(payload)})`,

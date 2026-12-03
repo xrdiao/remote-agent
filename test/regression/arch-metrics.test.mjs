@@ -82,3 +82,26 @@ test('Codex gate accounts for its transport primitives and detects duplicate nat
     'implementations.codex.cancel increased from 1 to 3',
   ]);
 });
+
+test('Cursor and Devin gates count once and retain duplicate native effects in the metric', t => {
+  const { root, write } = workspace(t);
+  const cursor = 'server/drivers/cursor/page/session-actions.js';
+  const devin = 'server/drivers/devin/page/session-actions.js';
+  const cursorCode = `const submitCursorWindow = id => composer.submitChatMaybeAbortCurrent(id);`;
+  const devinCode = `const setDevinWindowSetting = (provider, value) => {
+    return devinSend(provider, { method: 'session/set_config_option', params: { value } });
+  };`;
+  write(cursor, cursorCode);
+  write(devin, devinCode);
+  const baseline = collectArchMetrics(root);
+  assert.equal(baseline.implementations.cursor.send, 1);
+  assert.equal(baseline.implementations.devin.settings, 1);
+  assert.equal(baseline.desktopTransportSites.cursor.send.length, 1);
+  assert.equal(baseline.desktopTransportSites.devin.settings.length, 1);
+  write(cursor, cursorCode + '\nconst bypass = id => composer.submitChatMaybeAbortCurrent(id);');
+  write('server/apps/extra.mjs', "const bypass = () => devinSend('fixture', { method: 'session/set_config_option' });");
+  assert.deepEqual(archRegressions(collectArchMetrics(root), baseline), [
+    'implementations.cursor.send increased from 1 to 2',
+    'implementations.devin.settings increased from 1 to 2',
+  ]);
+});

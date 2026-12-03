@@ -193,3 +193,50 @@ Codex 的每个动作由 `operations.mjs` 的共享入口计数。`arch-metrics 
 - 侧栏 WebView 定位待实机核对。在多个 VS Code 窗口、侧栏收起或重载时，核对 workbench、`openai.chatgpt` 的 `webviewView`、目标 ID 和 WebSocket 是否仍一一对应，验证 `/json/list` 漏报时 `Target.getTargets` 的回退。核对多窗口同时持有同一会话时的所选窗口排名。
 - 窗口写入待实机核对。PWA/MCP 的已挂载 composer 发送，Fusion 的会话 RPC，取消、审批、设置应各自读回同一项目、会话和请求或轮次。还需实测桌面已连接时 App Server 对同会话并发写入的真实返回。
 - 源码指纹 `52875f0f432042c368268d56ac1ed5334afef4afe717ab5f61dea253eb4e55c9`。QA 脚本指纹 `84329eecea241b62ba2849644c555775ce99005c06af1655109bd4ada3246e67`。本阶段为离线验证，上线和实机验收由主控另行执行。
+
+## 阶段 4 · Cursor 与 Devin 驱动 · 2026-12-03
+
+Cursor 与 Devin 的页面操作、任务回执和窗口发现由各自驱动提供。PWA、MCP、Fusion 共享原生动作入口，peer 通过驱动发现桌面窗口。签名工作区的原生任务端点继续沿用 OpenCode 的现有范围。
+
+### 拆分与删减
+
+| 提交 | 内容 |
+| --- | --- |
+| `db03a02` | 单独拆分注入片段，保留 196 个页面导出和消息协议 |
+| `3b4b2ce` | 接入两套驱动，统一 composer 提交与回执，复用 Cursor 原生队列提升 |
+| `570e1cd` | 切换 MCP、Fusion、peer 发现，移除旧适配路径，收敛取消、审批和设置写入 |
+| 本次提交 | 驱动与架构回归、基线上限、PWA 请求 ID 对账、进度记录 |
+
+- Cursor 的会话/队列操作、文件与历史投影、模型菜单及项目选择进入 `server/drivers/cursor/page/`。Devin 的 legacy 与 shared ACP、composer、菜单、历史和请求回调进入 `server/drivers/devin/page/`。原 `server/page/session-actions.js` 的共享调度部分迁入 `server/drivers/shared/page/`，从 1,614 行减至 637 行。公共页面片段继续组合在同一个注入闭包中。
+- 删除 `server/integrations/ra-mcp/legacy-native-apps.mjs`、`native-task-adapter.mjs`、旧 Cursor/Devin 适配器与 UI 路径、`legacy-signals.mjs` 和桌面旧错误包装。通用目录、工作区授权、执行前复核和 Codex 仍使用的桌面控制保留在 `drivers/shared/desktop-task-runtime.mjs`、`window-session.mjs` 和同目录的公共模块。Devin 的 ACP 模型写入与读回迁入自身驱动。
+- 按 Git 重命名匹配统计，`server/` 与 `lib/` 新增 2,562 行、删除 2,287 行，净增 275 行。
+
+### 行为对照
+
+- MCP 继续通过已绑定的 PWA composer 提交，保留任务 ID、原生队列或消息回执及对账。Fusion 保留无需切换普通会话的窗口提交方式。Devin 的已挂载 composer 和 Fusion 的 ACP 提交共享驱动入口，各自沿用原生参数和证据。
+- Cursor PWA 在明确选择运行中插话时，复用 MCP 的入队与提升路径，只提交原消息一次。已提交必须证明队列项与原请求、原轮次和原生消息一致。证据不足时保留原请求与待确认回执。普通排队沿用原生队列。
+- Cursor/Devin 新建任务的显式审批模式无法在原生确认时，继续创建，回执保留 `native_default` 和原因。未指定模型或思考强度且无法读取当前模型时继续创建，回执标记 `model_unconfirmed`。显式模型无法核对、项目/窗口歧义、忙碌、提问和草稿保护保持生效。
+- Devin 旧版 CLI 沿用原生能力。当前轮次没有原生插话能力时，普通排队和队列立即交付仍可用。取消与审批继续核对 provider、会话、活动轮次或原生请求。
+
+### 指标
+
+| 指标 | 阶段 3 | 阶段 4 |
+| --- | ---: | ---: |
+| Cursor 发送 / 取消 / 审批 / 设置实现数 | 1 / 1 / 3 / 3 | 1 / 1 / 1 / 1 |
+| Devin 发送 / 取消 / 审批 / 设置实现数 | 2 / 4 / 2 / 7 | 1 / 1 / 1 / 1 |
+| Cursor 驱动外专属分支 | 178 | 108 |
+| Devin 驱动外专属分支 | 198 | 106 |
+| 全部驱动外软件专属分支 | 663 | 452 |
+| 驱动外专属分支涉及文件 | 64 | 49 |
+| 全部入口直接导入原生模块 | 76 | 61 |
+| PWA / MCP / Fusion / peer 直接导入 | 56 / 13 / 6 / 1 | 51 / 3 / 6 / 1 |
+
+`arch-metrics --json` 同时记录已归入驱动入口的原生传输调用。绕过共享入口新增 Cursor 发送或 Devin 设置写入的夹具仍会使 `arch` 超出上限。
+
+### 验证及实机待确认
+
+- 新增 5 项回归，覆盖两套驱动注册和发送模式、Cursor PWA 精确插话、插话按钮未确认时的队列保留，以及旁路写入的架构检查。既有断言保留。
+- `npm run test:regression` 通过 **261** 项，失败 **0**。`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。
+- Cursor 需在 Editor 和 Agents 窗口核对项目定位、已挂载 composer 的真实发送回执，以及队列行的 Steer 控件在滚动和 hover 后的渲染状态。核对真实 bubble 和 `chatGenerationUUID` 属于原轮次，且原队列项已消费。
+- Devin 需在实际安装的 legacy/shared ACP 窗口分别核对工作区信任、当前 React composer 回调与 `providerId`、模型目录与原生默认回执、排队与取消回执。按原生能力验证 shared ACP 同轮追加及 legacy CLI 队列立即交付。
+- 源码指纹 `3196496bfc137dfd07ceb256d349f4de20fccb00be2e0f53f6b39aa1a11b7f33`。QA 脚本指纹 `34e4e5012954edd972c73db74289bf3e95c22478610583455d9c4eddf0457345`。本阶段为离线验证，正式环境实机验收由主控执行。
