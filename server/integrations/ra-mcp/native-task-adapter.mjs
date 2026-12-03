@@ -170,17 +170,19 @@ export async function createNativeSessionOnView(view, task, beforeCreate) {
   const creationContext = task.app === 'codex' ? {
     ...(before.context || { host: '', cwd: task.project, roots }), app: 'codex', threadId: before.threadId,
   } : undefined;
-  let threadId;
+  let threadId, modelUnconfirmed;
   beforeCreate?.();
   // Once creation is attempted, an exception is an unknown outcome, never a retry.
   try {
     if (desktopDispatch) {
       const created = await call(cdp, `nativeSessionAction(${JSON.stringify(task.app)}, ${JSON.stringify(before.threadId)}, 'createDispatch', ${JSON.stringify({
-        ...task.routing_settings, desktopDispatch: true, root: task.project, requestId: task.task_id, role: 'main',
+        ...task.routing_settings, requireModel: !!(task.model || task.effort),
+        desktopDispatch: true, root: task.project, requestId: task.task_id, role: 'main',
         title: 'RA MCP Task ' + task.task_id.slice(0, 8),
       })})`);
       if (created?.dispatchRejected) fail(created.dispatchRejected);
       threadId = created?.threadId;
+      modelUnconfirmed = created?.modelUnconfirmed === true;
     } else if (task.app === 'cursor') {
       threadId = await call(cdp, `nativeSessionAction('cursor', '', 'createProjectChat', ${JSON.stringify(task.project)})`);
     } else {
@@ -194,7 +196,7 @@ export async function createNativeSessionOnView(view, task, beforeCreate) {
     if (view.cdp !== cdp || view.windowId !== windowId) throw Error('native_window_context_changed');
     // Return the irreversible creation identity before waiting on the new
     // session's projections. First submission performs fresh preparation.
-    return { window_id: windowId, thread_id: threadId };
+    return { window_id: windowId, thread_id: threadId, ...(modelUnconfirmed ? { model_unconfirmed: true } : {}) };
   } catch (error) {
     if (desktopDispatch && error.outcomeUnknown === false && !threadId) throw error;
     if ((task.app === 'codex' || desktopDispatch) && !threadId) {

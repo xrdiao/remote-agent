@@ -394,7 +394,8 @@ export function createCursorTaskAdapter(definition) {
       });
       const created = { ...binding, windowId: result.window_id, threadId: result.thread_id,
         nativeSessionId: result.thread_id, transportAddress: result.transport };
-      return useful(created, context, { outcome: 'submitted', proof: evidence('creation', created) });
+      return useful(created, context, { outcome: 'submitted', modelUnconfirmed: result.model_unconfirmed,
+        proof: evidence('creation', created) });
     },
     async verifyBinding(binding, { args }, context) {
       const result = await select(binding, args, context, controlScope, true);

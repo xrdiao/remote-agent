@@ -473,9 +473,10 @@ async function canCreateCodexSession(env) {
 async function createDesktopTaskSession(env, id, task, auth, reviewer, beforeCreate) {
   const native = await env.nativeInfo(id);
   const desktopDispatch = desktopDispatchApp(task.app);
-  const settings = desktopDispatch && (task.routing_settings ||
-    await env.routingTarget(task.app, fusionProject(task.project), { model:task.model, effort:task.effort }, native));
-  if (desktopDispatch && (!settings?.model || settings.effort === undefined)) fail('native_task_model_unavailable');
+  const resolvedSettings = desktopDispatch && (task.routing_settings?.model ? task.routing_settings
+    : await env.routingTarget(task.app, fusionProject(task.project), { model:task.model, effort:task.effort }, native));
+  const settings = resolvedSettings?.model && resolvedSettings.effort !== undefined ? resolvedSettings : undefined;
+  if (desktopDispatch && (task.model || task.effort) && !settings) fail('native_task_model_unavailable');
   const candidates = await creationWindows(task.app, task.project, native, env, reviewer, desktopDispatch);
   if (!candidates.length || !desktopDispatch && candidates.length !== 1) fail('native_creation_window_missing_or_ambiguous');
   const { row, target } = candidates[0], transport = target.ws;
@@ -492,14 +493,15 @@ async function createDesktopTaskSession(env, id, task, auth, reviewer, beforeCre
         assertBinding(view, row, task.app, false);
         auth.authorizeDispatch?.();
         let result;
-        try { result = await env.createOnView(view, desktopDispatch ? { ...task, routing_settings:settings } : task, beforeCreate); }
+        try { result = await env.createOnView(view, desktopDispatch ? { ...task, routing_settings:settings || {} } : task, beforeCreate); }
         catch (error) {
           if (error.created_session?.window_id === row.windowId)
             error.created_session.transport = transport;
           throw error;
         }
         if (str(result?.window_id) !== row.windowId || !result?.thread_id) throw Error('binding_mismatch');
-        created = { ...result, transport };
+        created = { ...result, transport,
+          ...(desktopDispatch && !settings ? { model_unconfirmed: true } : {}) };
         auth.onCreated?.(created);
         return created;
       } finally { release(); }

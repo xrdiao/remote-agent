@@ -11,8 +11,9 @@ const wire = (value, project) => value && (Object.hasOwn(value, 'legacy') ? valu
 const sessionRow = ref => ({
   ...ref.session, app: ref.app, windowId: ref.windowId, threadId: ref.threadId, workspace: ref.projectPath, host: '',
 });
-const creationResult = ({ binding }) => ({
+const creationResult = ({ binding, modelUnconfirmed }) => ({
   window_id: binding.windowId, thread_id: binding.threadId, transport: binding.transportAddress || binding.transportId,
+  ...(modelUnconfirmed ? { model_unconfirmed: true } : {}),
 });
 const submissionResult = result => ({
   app: result.binding.app, window_id: result.binding.windowId, thread_id: result.binding.threadId,

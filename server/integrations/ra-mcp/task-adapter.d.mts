@@ -45,7 +45,7 @@ export interface TaskAuthority extends OperationIdentity {
   beforeSubmit?(proof: { requestId: string; threadId: string; method: string; messageId?: string }): void;
   beforeNativeCommit?(receipt: Readonly<Record<string, unknown>>): void;
   onLateReceipt?(receipt: Readonly<Record<string, unknown>>, source: string): void;
-  onCreated?(receipt: { window_id?: string; thread_id: string; transport: string }): void;
+  onCreated?(receipt: { window_id?: string; thread_id: string; transport: string; model_unconfirmed?: boolean }): void;
 }
 export interface TaskContext extends OperationIdentity {
   device: string | { id: string };
@@ -68,6 +68,7 @@ export interface RuntimeAvailability {
 export interface NativeCreationReceipt extends OperationIdentity {
   outcome: 'submitted' | 'not_submitted' | 'unknown';
   binding: NativeSessionRef;
+  modelUnconfirmed?: boolean;
   observedAt: number;
   proof?: NativeProof;
   reason?: string;

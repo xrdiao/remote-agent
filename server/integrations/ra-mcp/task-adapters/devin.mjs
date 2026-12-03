@@ -378,7 +378,8 @@ export function createDevinTaskAdapter(definition) {
       });
       const created = { ...binding, windowId: value.window_id, threadId: value.thread_id,
         nativeSessionId: value.thread_id, transportAddress: value.transport };
-      return result(created, context, { outcome: 'submitted', proof: evidence('creation', created) });
+      return result(created, context, { outcome: 'submitted', modelUnconfirmed: value.model_unconfirmed,
+        proof: evidence('creation', created) });
     },
     async verifyBinding(binding, { args }, context) {
       const { binding: exact } = await select(binding, args, context, scopeWrite, { catalog: true });

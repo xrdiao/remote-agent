@@ -172,7 +172,7 @@ const deps = {
   readContext: async input => viewContext(rows.get(input.threadId)),
   sourceFor: nativeSource,
   windowState: async () => ({ threadId: '', workspace: root, creationReady: !stages?.creationUnavailable, host: '' }),
-  routingTarget: async () => ({ model: 'fixture-model', effort: 'medium' }),
+  routingTarget: async () => stages.noModelPicker ? {} : { model: 'fixture-model', effort: 'medium' },
   desktopRoutingSettings: async row => ({ model: row.model, effort: 'medium', statusKnown: true, busy: row.busy, waiting: row.waiting }),
   prepareView: async (view, row) => assert.equal(view.threadId, row.threadId),
   createOnView: async (_view, task, beforeCreate) => {
@@ -337,6 +337,26 @@ run('an explicit unsupported Devin approval mode keeps native defaults and sends
     terminal(rows.get(task.thread_id), 'completed', 'native default output');
     assert.equal((await get(task.task_id)).state, 'COMPLETED');
   }
+});
+
+run('Devin creates with the native default when a fresh window has no active model', async () => {
+  stages.noModelPicker = true;
+  const before = touches('submitPrompt').length;
+  const { result: task } = await submit('devin-native-model-default', 'use the native model', { approval_mode: 'ask' });
+  assert.equal(task.state, 'ACKNOWLEDGED');
+  assert.equal(task.native_creation.model_unconfirmed, true);
+  assert.equal(task.approval_initialization.state, 'native_default');
+  terminal(rows.get(task.thread_id), 'completed', 'native default output');
+  assert.equal((await get(task.task_id)).state, 'COMPLETED');
+
+  const { bad, value } = await rpc('control', 'submit_task', { app, project_path: root, new_session: true,
+    client_request_id: 'devin-explicit-model', prompt: 'verify requested model', model: 'fixture-model' });
+  assert(bad);
+  const rejected = value.result;
+  assert.equal(rejected.state, 'FAILED');
+  assert.equal(rejected.error, 'native_task_model_unavailable');
+  assert.equal(rejected.native_creation, undefined);
+  assert.equal(touches('submitPrompt').length, before + 1);
 });
 
 run('legacy ACP queue and queue-now remain distinct from shared ACP steer', async () => {

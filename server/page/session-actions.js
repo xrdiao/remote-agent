@@ -1489,10 +1489,13 @@
       }
       if (app === 'devin' && id && !samePath(devinSessionRecord(id)?.cwd, name.root))
         return { dispatchRejected: 'native_window_project_ambiguous' };
-      const settings = dispatchNativeTarget(app, name);
-      if (!settings || settings.model !== name.model || settings.effort !== name.effort)
+      const settings = name.model && dispatchNativeTarget(app, name);
+      const confirmed = settings && settings.model === name.model && settings.effort === name.effort;
+      if (!confirmed && name.requireModel)
         return { dispatchRejected: 'native_task_model_unavailable' };
-      return nativeSessionAction(app, id, 'create', { ...name, workspacePlacement, model: settings.model, effort: settings.effort });
+      const created = await nativeSessionAction(app, id, 'create', { ...name, workspacePlacement,
+        model: confirmed ? settings.model : undefined, effort: confirmed ? settings.effort : undefined });
+      return confirmed ? created : { ...created, modelUnconfirmed: true };
     }
     if (action === 'createProjectChat' && app === 'cursor') {
       const services = cursorSessionServices();

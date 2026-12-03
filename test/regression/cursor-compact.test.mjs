@@ -208,8 +208,10 @@ const deps = {
   sourceFor: row => ({ cdp: cdpFor(rows.get(row.threadId)) }),
   capabilities: () => ({ ...cursorCaps }),
   windowState: async () => ({ threadId: '', workspace: project, creationReady: !scenario?.creationUnavailable, host: '' }),
-  routingTarget: async (_app, _project, requested) => requested.model
-    ? { model: 'grok-4.7', effort: 'high' } : { model: 'cursor-test', effort: 'medium' },
+  routingTarget: async (_app, _project, requested) => {
+    if (scenario.noModelPicker) return {};
+    return requested.model ? { model: 'grok-4.7', effort: 'high' } : { model: 'cursor-test', effort: 'medium' };
+  },
   readDesktopSetting: async (row, native, kind) => {
     const receipt = { context: currentContext(row), menu: fixtureSettingMenu(row, kind) };
     scenario.onSettingRead?.(row, native.targets[0].ws);
@@ -437,6 +439,26 @@ run('an explicit unsupported Cursor approval mode keeps native defaults and send
     finish(rows.get(task.thread_id), 'completed', 'native default output');
     assert.equal((await get(task.task_id)).state, 'COMPLETED');
   }
+});
+
+run('Cursor creates with the native default when a fresh window has no model picker', async () => {
+  scenario.noModelPicker = true;
+  const creates = count('create'), sends = count('send');
+  const { value } = await submit('cursor-native-model-default', 'use the native model', { approval_mode: 'ask' });
+  const task = value.result;
+  assert.equal(task.state, 'ACKNOWLEDGED');
+  assert.equal(task.native_creation.model_unconfirmed, true);
+  assert.equal(task.approval_initialization.state, 'native_default');
+  assert.equal(count('create'), creates + 1);
+  assert.equal(count('send'), sends + 1);
+  finish(rows.get(task.thread_id), 'completed', 'native default output');
+  assert.equal((await get(task.task_id)).state, 'COMPLETED');
+
+  const explicit = await submit('cursor-explicit-effort', 'verify requested effort', { effort: 'high' });
+  assert.equal(explicit.value.result.state, 'FAILED');
+  assert.equal(explicit.value.result.error, 'native_task_model_unavailable');
+  assert.equal(count('create'), creates + 1);
+  assert.equal(count('send'), sends + 1);
 });
 
 run('queue and steer promotion preserve the native queue and message IDs', async () => {

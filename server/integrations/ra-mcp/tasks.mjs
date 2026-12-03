@@ -552,7 +552,8 @@ function markNativePreflight(row) {
 function setNativeCreation(row, created) {
   row.window_id=created.window_id || '';row.thread_id=created.thread_id;
   row.native_creation={task_id:row.task_id,app:row.app,project:row.project,
-    window_id:row.window_id,thread_id:created.thread_id,transport:created.transport,at:Date.now()};
+    window_id:row.window_id,thread_id:created.thread_id,transport:created.transport,at:Date.now(),
+    ...(created.model_unconfirmed ? { model_unconfirmed: true } : {})};
   row.sessionRoute='created';
   markNativePreflight(row);
 }

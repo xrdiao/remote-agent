@@ -371,7 +371,7 @@ function startOwnedTask(device, id, { compact, dispatchIntent, durableOnly, star
     ...(row.dispatch_intent ? { authorizeDispatch: () => checkDispatch(row) } : {}),
   });
   const submitExisting=async (row, onApprovalInitialization, beforeNativeCommit, beforeSubmit, routeDiagnostic)=>{
-    const target = row.sessionRoute === 'created' ? row.routing_settings : undefined;
+    const target = row.sessionRoute === 'created' && !row.native_creation?.model_unconfirmed ? row.routing_settings : undefined;
     const effort = target?.effort === '' && agentDefinitions[row.app]?.task?.defaultEffortAliases ? 'default' : target?.effort ?? row.effort;
     const native={app:row.app,window_id:row.window_id,thread_id:row.thread_id,
       project_path:row.project,message:row.prompt,operation_id:row.task_id,when:waitsForIdleQueue(row) ? 'idle' : row.when,
