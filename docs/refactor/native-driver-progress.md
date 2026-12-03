@@ -284,3 +284,23 @@ Cursor 与 Devin 的页面操作、任务回执和窗口发现由各自驱动提
 - 签名 peer 原生任务范围为 OpenCode。Claude Goal 暂停和恢复依能力声明为不支持。
 - 实机待查项目沿用各阶段记录。重点包括 Codex 多窗口与侧栏 WebView 所有权、Cursor 队列提升后的原生 generation 和回执、Devin legacy/shared ACP 窗口的信任和模型读回。本轮为离线验证。
 - 源码指纹 `34058926ca97dabe534c1509d3f8c4699aa6e6822a6583f855a53c5c338a948f`。QA 脚本指纹 `0bdcf464768f695133705632801f4a9367662294fd980badec132f148da3e6a9`。
+
+### lihe 正式环境试切换 · 2026-12-03
+
+阶段 5 fb66942 已获上线授权。**BLOCKED，试切换未启动。** 02:48 PST 复核正式 3939 为 active、v566、PID 277528，源码指纹 87193345afe6cb8923321dc5149cba62e96a42ffee584cd3a1d1eb37ea5898db，对应上次上线提交 60f1576。
+
+- 对候选生成正向、回滚补丁，排除 `docs/` 和 Markdown 文档。正向补丁在正式目录通过 `git apply --check`。回滚补丁和正向补丁的反向检查均在应用后的临时副本通过。副本的 624 个产品文件与 `fb66942` 逐文件比对一致。
+- 临时副本的 syntax、imports、page-exports、protocol 和 app-shell 通过。以交付目录内的基线和白名单核对副本的 arch，通过 5 处分支与 42 条导入检查。
+- 文件与 SHA-256 清单保存在 `/home/lihe/atest/ra-v566-delivery/phase5-preflight.xow2dN`。
+- switch-phase5.sh 已通过独立 systemd 单元的只读预检。独立控制端收到 controller-go 后只中断指定 Codex 轮次 01a23b7d-7ccb-7980-b6e8-57fdbd82f0e3。原生事件于 02:45:08 PST 确认 turn_aborted / interrupted，旧会话未恢复。
+- 停轮后宿主机完整读回 177 条任务、276 条操作及 5 个 Fusion 分片。RUNNING、WAITING、ACKNOWLEDGED、STARTING、SUBMITTING 和操作 STARTED 均为 0。Fusion 无未结束 attempt 或待执行 effect。Codex App Server 无已加载线程，OpenCode /session/status HTTP 200 且无状态条目。
+- PWA 正式入口缺少 cutover.json 和可核验的独立配对登记，Fusion 浏览器入口依赖同一登记。lihe MCP 曾返回配对设备，后续任务和会话调用出现传输错误，Claude、Cursor、Devin 的实况以及 PWA 内存写入读回未完成。五个软件的三入口阶段 5 核心项均为 **BLOCKED**。OpenCode 既往 SQLITE_CONSTRAINT_NOTNULL 仍待真实发送复验。
+
+[独立控制端结果](/home/lihe/atest/ra-v566-delivery/phase5-preflight.xow2dN/controller-result.md) · [状态记录](/home/lihe/atest/ra-v566-delivery/phase5-preflight.xow2dN/controller-status.md)
+
+### lihe 正式上线与实机验收 · 2026-12-03 03:05
+
+- 上线：补丁 `v566b-to-p5.patch`（60f1576→fb66942，排除 Markdown，sha256 1873b230…），回滚 `p5-to-v566b-rollback.patch`（8a253966…）。由独立 systemd 单元执行 `~/tmp/cl/switch-p5.sh`：指纹 87193345… → 34058926…，PID 277528 → 801694，03:08:43 确认保留。切换前无 RUNNING/WAITING/ACKNOWLEDGED 任务。
+- MCP 入口 PASS：Codex 后台新建 `8b5b4308-ab3e-45f2-b89a-9897e60aa7cb`（approve_for_me confirmed，输出 P5_CODEX_OK）；Cursor 新建 `c7144938-8f1c-423f-8237-52b8388489f3`（ask→native_default，P5_CURSOR_OK）、同会话长任务 `a2e9bf8a-e170-4a1c-b53f-514e72e84051` + `when=queue` 追加 `55cfac11-a85d-4227-8c9a-a89a31f64f68`（QUEUED→空闲后发送→P5_CURSOR_APPEND_OK）；Devin 新建 `7a5707ae-55ab-4ac7-885c-73d23ef4b857`（ask→native_default，P5_DEVIN_OK）。
+- FAIL（既有问题，非本次整理引入：`drivers/claude/protocol.mjs` 与 60f1576 的 `claude/protocol.mjs` 判定逻辑相同）：Claude 新建 `250e3737-9772-43a9-a2b4-6221aea4337a`，lihe 未登录，原生回复 "Not logged in · Please run /login" 后任务持续 RUNNING，cancel_task 返回 cannot_prove_active_native_turn_for_cancel。
+- BLOCKED：OpenCode（`opencode serve` 未运行，数据库问题未修）；PWA 与 Fusion 入口未测。
