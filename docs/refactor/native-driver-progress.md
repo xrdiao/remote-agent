@@ -304,3 +304,12 @@ Cursor 与 Devin 的页面操作、任务回执和窗口发现由各自驱动提
 - MCP 入口 PASS：Codex 后台新建 `8b5b4308-ab3e-45f2-b89a-9897e60aa7cb`（approve_for_me confirmed，输出 P5_CODEX_OK）；Cursor 新建 `c7144938-8f1c-423f-8237-52b8388489f3`（ask→native_default，P5_CURSOR_OK）、同会话长任务 `a2e9bf8a-e170-4a1c-b53f-514e72e84051` + `when=queue` 追加 `55cfac11-a85d-4227-8c9a-a89a31f64f68`（QUEUED→空闲后发送→P5_CURSOR_APPEND_OK）；Devin 新建 `7a5707ae-55ab-4ac7-885c-73d23ef4b857`（ask→native_default，P5_DEVIN_OK）。
 - FAIL（既有问题，非本次整理引入：`drivers/claude/protocol.mjs` 与 60f1576 的 `claude/protocol.mjs` 判定逻辑相同）：Claude 新建 `250e3737-9772-43a9-a2b4-6221aea4337a`，lihe 未登录，原生回复 "Not logged in · Please run /login" 后任务持续 RUNNING，cancel_task 返回 cannot_prove_active_native_turn_for_cancel。
 - BLOCKED：OpenCode（`opencode serve` 未运行，数据库问题未修）；PWA 与 Fusion 入口未测。
+
+### 补充实机验收 · 2026-12-03 03:25–03:35
+
+- lihe 停止 Claude 验收（用户决定：lihe 不登录 Claude，Claude 只在 NUC 验收）。卡住的任务 `250e3737-…` 终止其 Claude 子进程后转为 UNKNOWN（`claude_stream_closed_without_exact_result`）。
+- `repair/v566` 经用户授权推送到 origin（`2a949b9`）。
+- NUC：原 3939 为 v565 release 目录（`ebb748f`，指纹 4f53cda1…，VS Code 终端手动启动）。新工作树 `~/atest/ra-v566-nuc`（`2a949b9`，指纹 34058926…，复用旧 node_modules）。`~/atest/ra-nuc-switch/switch.sh` 以独立单元切换，新中继运行于 systemd 用户单元 `ra-nuc-relay-v566`（临时单元，重启电脑后不会自动拉起），PID 420754，03:31:50 确认保留。环境变量只保留代理/显示/PATH/RA_*。
+- NUC Claude BLOCKED：本机 Claude 登录过期（`.credentials.json` expiresAt=0，直接运行 `claude -p` 同样报 OAuth expired）。RA 侧任务 `8a182f72-…` 立即 FAILED，但 error=operation_failed、note=success，未带出原生错误文字。会话列表读取正常。
+- lihe MCP 补测：Codex 同会话续写长任务 `c006945c-…` PASS，紧接着的后续消息 `aafb5bcb-…` PASS（传不是最新任务的 continue_task_id 会得到 task_continuation_mismatch）；Cursor 取消 `d3b6112d-…` PASS（native_turn_interruption_confirmed）。
+- FAIL：Devin 同会话续写 `041c5b90-1959-442c-9392-7752b7a43c73`，消息已到达原生（acp3），会话进入等待权限 `["acp/devin-cli/marmalade-halibut","4"]`，但任务记为 UNKNOWN/native_submit_unconfirmed、pending=null，approve_task 返回 invalid_native_request_id。
