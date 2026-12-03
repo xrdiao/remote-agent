@@ -117,6 +117,7 @@ export interface TaskObservation {
   accepted?: boolean;
   detached?: boolean;
   cancelToolReturned?: boolean;
+  cancelAcknowledged?: boolean;
   submissionFailed?: boolean;
   recoveredSubmission?: { dispatchedAt: number; messageAt: number; userText: string };
   approvalReceipt?: { requestId: string; toolUseId: string; decision: 'once' | 'reject' }

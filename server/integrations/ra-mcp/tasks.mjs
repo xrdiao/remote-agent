@@ -27,6 +27,14 @@ import { desktopTerminalType } from './task-app-adapters.mjs';
 
 const DIR = process.env.RA_MCP_TASKS_DIR || path.join(DATA_DIR, 'ra-mcp-tasks-v1');
 const LOCKS = new Map();
+const cancelTimers = new Map();
+const cancelTimeoutNote = 'native_cancel_confirmation_timeout';
+const cancelRequestedNote = 'native_cancel_requested_unconfirmed';
+const pendingCancel = row => row?.state === 'RUNNING' && row.cancel_requested === true;
+const cancelConfirmationTimeout = () => {
+  const value = Number(process.env.RA_NATIVE_CANCEL_CONFIRM_TIMEOUT_MS);
+  return Number.isSafeInteger(value) && value > 0 && value <= 2147483647 ? value : 10000;
+};
 const store = createTaskStore(DIR, { attentionFor: indexedAttention, resolveScope: projectScope });
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{4,160}$/;
 const uid = () => crypto.randomUUID();
@@ -257,11 +265,15 @@ function save(row,create=false, { preserveUpdated = false } = {}) {
     if (IS_WIN && !create) throw Object.assign(Error('write_outcome_unknown', {cause:error}), {outcomeUnknown:true});
     throw error;
   }
+  manageCancelDeadline(row);
   taskDispatch.taskSaved(previous, row);
   for (const event of newEvents) publishTaskEvent(event);
   return row;
 }
 function taskNextAction(row, waitingReason, nativeObservedAt) {
+  if (pendingCancel(row)) return { waiting_reason: row.cancel_waiting?.reason || 'native_cancel_confirmation_pending', next_action: 'get_task' };
+  if (row.state === 'UNKNOWN' && row.note === cancelTimeoutNote)
+    return { waiting_reason: cancelTimeoutNote, next_action: 'get_task' };
   if (row.state === 'UNKNOWN') return { waiting_reason: row.cancel_waiting?.reason || (row.dispatch_isolation
     ? 'native_session_isolated' : 'native_outcome_unconfirmed'), next_action: 'get_task' };
   if (row.state === 'QUEUED') {
@@ -298,7 +310,32 @@ async function exclusive(key,fn) {
   next.finally(()=>{if(LOCKS.get(key)===next)LOCKS.delete(key);}).catch(()=>{});
   return next;
 }
-const unconfirmedCancel = row => row.state === 'UNKNOWN' && row.note === 'native_cancel_requested_unconfirmed' && !!row.native_message_id;
+function manageCancelDeadline(row) {
+  const current = cancelTimers.get(row.task_id);
+  if (pendingCancel(row) && current) return;
+  if (!pendingCancel(row)) {
+    if (current) clearTimeout(current);
+    cancelTimers.delete(row.task_id);
+    return;
+  }
+  const { task_id: id, device, cancel_operation_id: operationId, cancel_deadline_at: deadline } = row;
+  const timer = setTimeout(() => {
+    void exclusive(device + ':' + id, () => {
+      const task = load({ id: device }, id);
+      if (!pendingCancel(task) || task.cancel_operation_id !== operationId) return;
+      task.state = 'UNKNOWN';
+      task.note = task.error = cancelTimeoutNote;
+      delete task.cancel_requested;
+      delete task.cancel_waiting;
+      save(task);
+    }).catch(error => console.warn('[ra-mcp] cancel deadline', error.code || error.message));
+  }, Math.max(0, deadline - Date.now()));
+  timer.unref();
+  cancelTimers.set(id, timer);
+}
+
+const unconfirmedCancel = row => !!row.native_message_id && (pendingCancel(row)
+  || row.state === 'UNKNOWN' && [cancelRequestedNote, cancelTimeoutNote].includes(row.note));
 const unconfirmedApproval = row => (row.state === 'UNKNOWN'
     || row.state === 'WAITING' && row.approval_response?.state === 'UNCONFIRMED')
   && row.note === 'native_approval_submit_unconfirmed' && !!row.native_message_id;
@@ -394,8 +431,8 @@ function matchesNativeSignal(row, { binding, nativeRequestId, nativeMessageId, n
   const pairs = [
     [nativeRequestId, row.native_request_id],
     [nativeMessageId, row.native_message_id || row.dispatch_boundary?.message_id],
-    [nativeTurnId, row.native_turn_id ?? row.native_submission?.turnId],
-    [generationId, row.native_generation_id],
+    [nativeTurnId, row.cancel_native_turn_id ?? row.native_turn_id ?? row.native_submission?.turnId],
+    [generationId, row.cancel_native_generation_id ?? row.native_generation_id],
     [nativeQueueId, row.native_queue_id],
   ].filter(([signal]) => signal != null && signal !== '');
   return pairs.length > 0 && pairs.every(([signal, stored]) => signal === stored);
@@ -404,11 +441,12 @@ function matchesNativeSignal(row, { binding, nativeRequestId, nativeMessageId, n
 observeNativeTaskChanges((app, threadId, windowId, signal) => Promise.allSettled(heldTasks(app).filter(row => {
   const { binding, captureLocal, poll, transportId, nativeMessageId } = signal;
   if (threadId && row.thread_id !== threadId || windowId && row.window_id !== windowId) return false;
-  if (row.state === 'UNKNOWN' || LOCKS.has(row.device+':'+row.task_id)) return false;
+  if (row.state === 'UNKNOWN' || LOCKS.has(row.device+':'+row.task_id) && !pendingCancel(row)) return false;
   if (binding) return matchesNativeSignal(row, signal) && canCheckDispatchTerminal(row);
   if (transportId && taskTransport(agentDefinitions[app].task, row.window_id, row.thread_id)?.transportId !== transportId) return false;
   if (nativeMessageId != null) return row.native_message_id === nativeMessageId && canCheckDispatchTerminal(row)
-    && (captureLocal || wantsTaskEvent(eventScope(row)));
+    && (pendingCancel(row) || captureLocal || wantsTaskEvent(eventScope(row)));
+  if (pendingCancel(row) && (threadId || poll || isDesktopTaskApp(app))) return true;
   if (poll) return canCheckDispatchTerminal(row);
   if (isDesktopTaskApp(app)) return observedDesktopTask(row) || desktopSubmitUnconfirmed(row);
   return captureLocal && nativeTaskLedger(app)?.capturePending?.(row) && canCheckDispatchTerminal(row)
@@ -427,6 +465,7 @@ function heldTasks(app) {
 }
 
 export function watchQueuedTaskDispatch(start) {
+  for (const row of heldTasks()) if (pendingCancel(row)) manageCancelDeadline(row);
   return taskDispatch.watch((device, id) => cdpRead.run(null, () => withOperation(null, () => start(device, id))));
 }
 
@@ -991,7 +1030,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
         return publicTask(row, { nativeObservedAt: observedAt });
       }
       if (fencedSubmission && !status?.adapterSubmissionAccepted) return publicTask(row);
-      if (row.state !== 'UNKNOWN' && status?.adapterDetached && status.lastUserMessageId === expectedMessage) {
+      if (row.state !== 'UNKNOWN' && !pendingCancel(row) && status?.adapterDetached && status.lastUserMessageId === expectedMessage) {
         row.state = 'UNKNOWN';
         if (status.note === 'native_session_missing') {
           row.note = 'native_session_no_longer_exists';
@@ -1002,8 +1041,8 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
         return publicTask(row);
       }
       const exact = status?.available === true && !!expectedMessage && status.lastUserMessageId === expectedMessage;
-      const expectedTurn = row.native_turn_id ?? row.native_submission?.turnId ?? (row.note === 'native_cancel_requested_unconfirmed' ? row.cancel_native_turn_id
-        : row.note === 'native_approval_submit_unconfirmed' ? row.approval_native_turn_id : undefined);
+      const expectedTurn = (cancelling ? row.cancel_native_turn_id : undefined) ?? row.native_turn_id ?? row.native_submission?.turnId
+        ?? (row.note === 'native_approval_submit_unconfirmed' ? row.approval_native_turn_id : undefined);
       const expectedGeneration = row.cancel_native_generation_id || row.native_generation_id;
       const turnMatches = exact && (expectedTurn === undefined || expectedTurn === status.nativeTurnId)
         && (!expectedGeneration || expectedGeneration === status.nativeGenerationId);
@@ -1047,11 +1086,14 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       const newApprovalEvidence = adapterDecision && Object.entries(adapterDecision).some(([key, value]) =>
         key !== 'requestId' && key !== 'decision' && row.approval_response?.evidence?.[key] !== value);
       const toolReturned = cancelling && row.cancel_waiting && turnMatches && status.cancelToolReturned;
-      if (cancelling && !terminal && (newApprovalEvidence || toolReturned)) {
+      const cancelAcknowledged = cancelling && !row.cancel_acknowledged && turnMatches && status.cancelAcknowledged;
+      if (cancelling && !terminal && (newApprovalEvidence || toolReturned || cancelAcknowledged)) {
         if (newApprovalEvidence) saveApprovalEvidence(row, adapterDecision, status.nativeTurnId);
         if (toolReturned) delete row.cancel_waiting;
+        if (cancelAcknowledged) row.cancel_acknowledged = true;
         save(row);
       }
+      if (pendingCancel(row) && !terminal) return publicTask(row);
       // A submitted decision with no acknowledgement must keep its binding.
       if (approving && row.state === 'WAITING' && exactActive && !adapterDecision) return publicTask(row);
       const recoveredApproval = approving && (exactActive || newPending || adapterDecision);
@@ -1106,6 +1148,8 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       if (terminal) {
         if (status.adapterResultId) row.native_result_id=status.adapterResultId;
         delete row.cancel_waiting;
+        delete row.cancel_requested;
+        if (cancelAcknowledged) row.cancel_acknowledged = true;
       }
       ledger?.reconcileApproval?.(row,status?.commandApproval);
       const pending=candidate&&typeof candidate==='object'&&!Array.isArray(candidate)
@@ -1182,7 +1226,7 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
   return exclusive(device.id+':'+id,async()=>{
     const row=load(device,id);
     if (row.state === 'QUEUED' && waitsForIdleQueue(row)) return cancelQueued(row);
-    if(['CANCELLED','COMPLETED','FAILED'].includes(row.state))return publicTask(row);
+    if (settled.has(row.state) || pendingCancel(row)) return publicTask(row);
     if (row.state==='UNKNOWN') {
       const isolation = row.dispatch_isolation;
       if (isolation?.status === 'released' && isolation.basis && Number.isFinite(isolation.observed_at)
@@ -1193,7 +1237,7 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
         return settleUnsubmittedUnknown(row, operationId, isolation.basis, {});
       return refreshTaskRow(row, current => readTaskNativeProgress(device, current, {
         reconcileSubmission: canReconcileNativeSubmission(current), terminalOnly: true,
-      }), { cancelOperationId: operationId });
+      }), row.cancel_deadline_at && unconfirmedCancel(row) ? {} : { cancelOperationId: operationId });
     }
     if (!hasTaskAddress(row.app, row.window_id, row.thread_id)) throw Error('native_session_not_confirmed');
     const definition = agentDefinitions[row.app]?.task;
@@ -1226,17 +1270,31 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
     }
     if (exactCancel || taskAddressCapability(row.app, row.window_id, 'retainCancelTurn') && binding?.turnId != null)
       row.cancel_native_turn_id=binding.turnId;
-    row.cancel_operation_id=operationId;
-    row.state='UNKNOWN';row.note='native_cancel_requested_unconfirmed';save(row);
-    try{
-      let ack;
-      ack=await cancelExisting(cancelRecord(),{...(binding?{binding}:{})});
-      const confirmed=ack?.supported===true&&ack?.state==='ACKNOWLEDGED';
+    row.cancel_operation_id = operationId;
+    const trackCancellation = exactCancel || taskAddressCapability(row.app, row.window_id, 'retainCancelTurn');
+    row.note = cancelRequestedNote;
+    if (trackCancellation) {
+      row.state = 'RUNNING';
+      row.cancel_requested = true;
+      row.cancel_deadline_at = Date.now() + cancelConfirmationTimeout();
+      row.pending = null;
+    } else row.state = 'UNKNOWN';
+    save(row);
+    let timer;
+    try {
+      const cancel = cancelExisting(cancelRecord(), { ...(binding && { binding }) });
+      const ack = trackCancellation ? await Promise.race([cancel, new Promise(resolve => {
+        timer = setTimeout(resolve, Math.max(0, row.cancel_deadline_at - Date.now())).unref();
+      })]) : await cancel;
+      const confirmed = ack?.supported === true && ack.state === 'ACKNOWLEDGED';
       if (ack?.supported && ack.cancel_waiting) row.cancel_waiting = ack.cancel_waiting;
-      if (!confirmed && !row.cancel_waiting) throw Error(limit(ack?.reason,200)||'native_cancel_receipt_unconfirmed');
       if (confirmed) row.cancel_acknowledged = true;
+      else if (!trackCancellation && !row.cancel_waiting) throw Error(limit(ack?.reason, 200) || 'native_cancel_receipt_unconfirmed');
       save(row);
-    }catch(e){row.error=limit(e.message,300);save(row);}
+    } catch (error) {
+      row.error = limit(error.message, 300);
+      save(row);
+    } finally { clearTimeout(timer); }
     scheduleTaskReconciliation(row);
     return publicTask(row);
   });

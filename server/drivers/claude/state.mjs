@@ -19,6 +19,11 @@ export const sameClaudeConversation = (a, b) => a.app === b.app && a.transportId
 const sameBinding = (a, b) => a.deviceId === b.deviceId && sameClaudeConversation(a, b);
 const turnKey = (id, messageId) => JSON.stringify([id, messageId]);
 const validId = id => typeof id === 'string' && UUID.test(id);
+// Native Claude CLI marks an in-flight tool interrupt with this correction.
+// A generic tool error or refusal before execution carries no such proof.
+const interruptedTool = block => block.type === 'tool_result' && block.is_error === true
+  && typeof block.content === 'string' && block.content.startsWith("The user doesn't want to proceed with this tool use. ")
+  && block.content.includes('Correction to the text above: this call was stopped while running, not refused before it ran.');
 const recentWrite = (info, now) => info && now - info.lastModified < FOREIGN_WRITE_MS;
 
 async function legacySessionOwner(sessionId) {
@@ -157,10 +162,17 @@ class ClaudeTurn {
       this.accept('sdk_stream');
     if (!this.yielded || frame.parent_tool_use_id || frame.parent_agent_id || frame.agent_id) return;
     if (frame.type === 'user' && !frame.isReplay && validId(frame.uuid) && Array.isArray(frame.message?.content)
-        && (exact || unstamped && !tail?.yielded))
-      for (const block of frame.message.content)
+        && (exact || unstamped && !tail?.yielded)) {
+      const blocks = frame.message.content;
+      const tools = this.cancelRequested && this.accepted && !tail?.yielded ? this.unfinishedApprovedTools() : [];
+      for (const block of blocks)
         if (block.type === 'tool_result') this.confirmRequest(block.tool_use_id, { nativeResultId: frame.uuid },
           { rejected: block.is_error === true });
+      if (tools.length && tools.every(request => blocks.some(block => interruptedTool(block)
+          && block.tool_use_id === request.snapshot.native.toolUseId))) {
+        this.recordCancellation({ state: 'cancelled', resultId: frame.uuid, terminalReason: 'native_tool_interrupted' });
+      }
+    }
     if (frame.type === 'tool_progress' && validId(frame.uuid) &&
         Number.isFinite(frame.elapsed_time_seconds) && frame.elapsed_time_seconds >= 0 &&
         (exact || unstamped && !tail?.yielded)) {
@@ -204,7 +216,8 @@ class ClaudeTurn {
           this.changed(this);
         }
       }
-    } else if (frame.type === 'result' && exact && validId(frame.uuid)) {
+    } else if (frame.type === 'result' && validId(frame.uuid) && (exact
+        || this.cancelRequested && this.accepted && unstamped && !tail?.yielded && terminalState(frame) === 'cancelled')) {
       for (const item of frame.permission_denials || [])
         this.confirmRequest(item.tool_use_id, { nativeResultId: frame.uuid }, { rejected: true, denialOnly: true });
       const state = terminalState(frame);
@@ -215,6 +228,8 @@ class ClaudeTurn {
           native_message_id: tail.id, native_result_id: frame.uuid, user_message_uuids: [...ids] });
       }
       const errors = Array.isArray(frame.errors) ? frame.errors.filter(error => typeof error === 'string').join('\n') : '';
+      if (this.cancelRequested && state === 'cancelled')
+        this.recordCancellation({ state, resultId: frame.uuid, terminalReason: frame.terminal_reason });
       this.finish({ state, output, resultId: frame.uuid, terminalReason: frame.terminal_reason,
         ...(this.fast === true && ['on', 'off', 'cooldown'].includes(frame.fast_mode_state) && { fastMode: frame.fast_mode_state }),
         ...(this.localOutput && { localOutput: this.localOutput }),
@@ -324,7 +339,15 @@ class ClaudeTurn {
       && !request.receipt?.nativeResultId && !request.receipt?.nativeAssistantId);
   }
 
+  recordCancellation(evidence) {
+    if (this.cancellationEvidence) return;
+    this.cancellationEvidence = evidence;
+    // Publish exact native evidence while the iterator still owns the query.
+    this.changed(this);
+  }
+
   snapshot() {
+    if (this.cancellationEvidence) return this.cancellationEvidence;
     if (this.released) return this.finished.state === 'cancelled' && !this.cancelReceipt
       ? { ...this.finished, state: 'unknown', reason: 'native_cancel_receipt_unconfirmed' } : this.finished;
     if (!this.accepted) return { state: 'unknown', reason: 'native_receipt_pending' };
@@ -381,7 +404,7 @@ export class ClaudeState {
     }
   }
 
-  #emit(turn, terminal = false) {
+  #emit(turn, terminal = !!turn.cancellationEvidence) {
     for (const listener of this.#listeners) {
       try { listener(turn.binding, turn.messageId, terminal); }
       catch { /* A listener cannot change the outcome of an SDK action. */ }

@@ -394,3 +394,14 @@ NUC 任务 `998728c9-1860-45fc-bd18-8635fbf8cc7a` 的 40 秒 Bash 已应答 `can
 | `1ea96ecb-963a-49de-a16e-d8060fa91ca8`，原操作 `9497a650-54ef-4ab3-987d-824f707f5a2b` | `acp8` → `acp12`，`P7_DEVIN_OK` | 提交后 86 ms |
 
 只读探针使用正式任务台账和原生窗口现有数据，未写回正式任务状态，未操作 lihe 或 NUC 的 3939。新增 4 项回归，覆盖 130 条历史、转义反引号、加载后保留摘要、普通续写与即时审批/提问，以及旧消息移出 120 条可见范围后的原操作对账和重复候选拒绝。`npm run test:regression` 通过 285 项，失败 0。syntax、imports、page-exports、protocol、app-shell、arch 全部通过。源码指纹 `9210c850430eea1e92467fb89a9667077c39ba9cd45aa09992900082c2922ffc`。
+
+### Claude 取消确认与任务账本时序
+
+NUC 任务 `b0ada503-3369-4a3a-9bd7-39b6e34413f7` 的 Python 子进程在取消后 10 秒内退出，任务约 62 秒后才确认取消。代码确认了两处可能积累延迟的环节。原账本在发送取消前就将任务记成 `UNKNOWN`，原生事件和自动对账均跳过该状态。Claude 驱动也曾等 SDK 迭代器释放并看到 interrupt 回执后才公开中断终态。NUC 的原验收缺少逐帧时间戳，无法拆分该次延迟来自原生帧还是账本读回。
+
+本机用隔离 HOME 和本地假模型服务运行实际 Claude SDK 0.3.334 / CLI 2.1.334。前台 Bash 已执行约 1.6 秒后发送 interrupt，约 2 ms 后收到 SDK 应答，6 ms 时收到带原 tool-use ID 的明确中断错误，7 ms 时收到用户中断提示，9 ms 时收到 `aborted_tools`。21 ms 时 Bash 与子进程均已退出，自然结束标记未写入。本机探针未复现 NUC 的分钟级延迟。
+
+- Claude、Codex、Cursor、Devin 的取消处理中保留 `RUNNING` 并带 `cancel_requested`。原生工具尚未返回时，Claude 保留 `cancel_waiting`。事件携带的会话和轮次触发精确读回，即使事件发生在取消写入锁持有期间，也会排队更新原任务。
+- Claude 使用匹配的原生中断结果或明确归属到已批准工具的原生中断错误确认取消。SDK 应答和通用工具错误分别保留为观察证据。已确认终态无需等待 SDK 流释放。
+- 在 `RA_NATIVE_CANCEL_CONFIRM_TIMEOUT_MS`（默认 10000 ms）内缺少终态证据时，记录 `UNKNOWN/native_cancel_confirmation_timeout`。迟到结果沿原任务或取消操作 ID 对账。
+- 新增 3 项回归，覆盖子进程提前退出与延迟 SDK 终态、超时与迟到证据，以及 Codex App Server 原生取消事件。Cursor、Devin 既有回归改为验证窗口事件直接落盘。完整回归 288 项通过，失败 0，六项静态检查（含 arch）全部通过。源码指纹 `ad3167af0506c6d02df916a7ec7de8ae8d9a663d9498bc4112c096d9fd28f970`。两台正式 3939 均未操作。

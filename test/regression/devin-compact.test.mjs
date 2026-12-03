@@ -631,11 +631,13 @@ run('modern and legacy exact cancel use the original ACP request, session and tu
   assert.equal(touches('stop').length, 0);
   row.requestKey = original;
   const cancelled = await rpc('control','cancel_task',{ task_id: modern.task_id });
-  assert.equal(cancelled.value.result.state, 'UNKNOWN');
+  assert.equal(cancelled.value.result.state, 'RUNNING');
+  assert.equal(cancelled.value.result.cancel_requested, true);
   assert.equal(cancelled.value.result.cancel_acknowledged, true);
-  assert.equal((await get(modern.task_id)).state, 'UNKNOWN');
   terminal(row,'cancelled');
-  assert.equal((await get(modern.task_id)).state,'CANCELLED');
+  signalNativeTaskChange(app, row.threadId, row.windowId);
+  for (let i = 0; i < 30 && getStoredTask(device, modern.task_id).cancel_requested; i++) await delay(10);
+  assert.equal(getStoredTask(device, modern.task_id).state,'CANCELLED');
   stages.runtime = 'legacy-acp';
   const legacy = await submit('legacy-cancel','legacy exact stop');
   const legacyResult = await rpc('control','cancel_task',{ task_id: legacy.task_id });

@@ -156,7 +156,7 @@ backend.cancelTurn=async (id,turnId)=>{
   const t=backend.threads.get(id).turns.at(-1);
   assert.equal(t.id,turnId);
   commands.push({method:'turn/interrupt',threadId:id,turnId});
-  t.status='interrupted';t.completedAt=Date.now();
+  if (!scenario.deferCancellation) { t.status='interrupted';t.completedAt=Date.now(); }
 };
 const foreign=[];
 client.write=packet=>{
@@ -832,4 +832,33 @@ run('MCP Codex model settings only write an advertised choice and read it back f
   assert.equal(updated.result.applies_to, 'next_submission');
   assert.deepEqual(commands.slice(start), [{ method: 'thread/settings/update', threadId: thread_id, model: 'replacement' }]);
   assert.equal((await good('read', 'read_session_setting', target)).items.find(row => row.checked).value, 'replacement');
+});
+
+run('Codex turn/completed settles requested interruption without readback or an event subscriber', async () => {
+  const thread_id = add();
+  const { value: started } = await submit('cancel-event', 'wait for native interruption event', { thread_id });
+  assert.equal(started.state, 'ACKNOWLEDGED');
+  const task = started.result;
+  scenario.deferCancellation = true;
+  const stop = connectNativeTaskSignals(backend, { subscribe: () => () => {} });
+  const commandsBefore = commands.length;
+  try {
+    const cancel = await good('control', 'cancel_task', { task_id: started.task_id, client_request_id: 'stop-by-native-event' });
+    assert.equal(cancel.result.state, 'RUNNING');
+    assert.equal(cancel.result.cancel_requested, true);
+    assert.equal(last(task.thread_id).status, 'inProgress');
+    const native = structuredClone(last(task.thread_id));
+    native.status = 'interrupted';
+    native.completedAt = Date.now();
+    client.receive({ method: 'turn/completed', params: { threadId: task.thread_id, turn: native } });
+    for (let i = 0; i < 30 && getStoredTask(device, started.task_id).cancel_requested; i++) await delay(10);
+    const done = getStoredTask(device, started.task_id);
+    assert.equal(done.state, 'CANCELLED');
+    assert.equal(done.native_turn_id, task.native_turn_id);
+    assert.deepEqual(commands.slice(commandsBefore), [
+      { method: 'turn/interrupt', threadId: task.thread_id, turnId: task.native_turn_id },
+    ]);
+  } finally {
+    stop();
+  }
 });

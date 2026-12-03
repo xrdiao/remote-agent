@@ -118,6 +118,7 @@ export function createClaudeTaskAdapter(definition, {
       ...(approval ? { approvalReceipt: approval } : {}),
       ...(value.accepted ? { accepted: true } : {}),
       ...(value.cancelToolReturned ? { cancelToolReturned: true } : {}),
+      ...(value.cancelAcknowledged ? { cancelAcknowledged: true } : {}),
       ...(value.detached ? { detached: true } : {}),
     };
   };
@@ -132,6 +133,7 @@ export function createClaudeTaskAdapter(definition, {
       if (turn.accepted || snapshot.state !== 'unknown')
         return observation(exact, messageId, { ...snapshot, approvalReceipt, requestId,
           accepted: !!turn.accepted, cancelToolReturned: turn.cancelRequested && !turn.unfinishedApprovedTools().length,
+          cancelAcknowledged: !!turn.cancelReceipt,
           detached: snapshot.state === 'unknown' && !!turn.released && !snapshot.resultId });
     }
     if (request.task && request.options?.terminalOnly !== true) {
@@ -423,7 +425,7 @@ export function createClaudeTaskAdapter(definition, {
         throw new TaskAdapterError('binding_mismatch', 'native_cancel_turn_changed');
       const interruption = driver.control.cancel(exact, { turn });
       const waiting = () => !turn.finished && !turn.closedByRelay && turn.unfinishedApprovedTools().length > 0;
-      const receipt = waiting() ? await Promise.race([interruption, nextTick()]) : await interruption;
+      const receipt = await Promise.race([interruption, nextTick()]);
       const outcome = receipt?.outcome === 'submitted' ? 'acknowledged' : 'unknown';
       return { ...action('cancel', exact, turn, context, outcome, {},
         outcome === 'unknown' ? 'native_cancel_receipt_unconfirmed' : undefined),

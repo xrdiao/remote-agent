@@ -28,7 +28,7 @@ export function observeNativeTaskChanges(reader) {
 export const isDesktopTaskApp = isDesktopDispatchAgent;
 
 export function signalNativeTaskChange(app, threadId, windowId, signal = {}) {
-  if (!signal.binding && !isDesktopTaskApp(app) && !signal.poll && (!threadId || !signal.captureLocal && ![...consumers].some(consumer => {
+  if (!signal.binding && !isDesktopTaskApp(app) && !signal.poll && (!threadId || !signal.terminal && !signal.captureLocal && ![...consumers].some(consumer => {
     try { return consumer.observes(app); } catch { return false; }
   }))) return;
   for (const reader of nativeReaders)

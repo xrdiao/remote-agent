@@ -805,16 +805,13 @@ run('cancel refuses a successor generation, then separates native abort ACK from
   const active = rows.get(value.result.thread_id);
   ackSdk = true;
   const cancel = await rpc('control', 'cancel_task', { task_id: value.task_id, client_request_id: 'cancel-exact' });
-  assert.equal(cancel.value.result.state, 'UNKNOWN');
+  assert.equal(cancel.value.result.state, 'RUNNING');
+  assert.equal(cancel.value.result.cancel_requested, true);
   assert.equal(cancel.value.result.cancel_acknowledged, true);
-  assert.equal((await get(value.task_id)).state, 'UNKNOWN');
   finish(active, 'interrupted');
-  // The broad window observer must leave accepted but uncertain cancellation
-  // to an original-ID read, even when the exact original terminal is available.
   signalNativeTaskChange(app, active.threadId, active.windowId);
-  await delay(40);
-  assert.equal(getStoredTask(paired, value.task_id).state, 'UNKNOWN', 'passive window signal settled UNKNOWN');
-  const reconciled = await get(value.task_id);
+  for (let i = 0; i < 30 && getStoredTask(paired, value.task_id).cancel_requested; i++) await delay(10);
+  const reconciled = getStoredTask(paired, value.task_id);
   assert.equal(reconciled.state, 'CANCELLED');
   assert.equal(reconciled.native_message_id, value.result.native_message_id);
   assert.equal(reconciled.native_turn_id, value.result.native_turn_id);

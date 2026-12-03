@@ -145,6 +145,7 @@ function progressResult(result, binding, task) {
     confirmedCancellation: result.state === 'cancelled' && exact,
     adapterCancellationConfirmed: result.state === 'cancelled' && exact,
     cancelToolReturned: exact && result.cancelToolReturned === true,
+    cancelAcknowledged: exact && result.cancelAcknowledged === true,
   };
 }
 
@@ -310,7 +311,8 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
     },
     async readTaskNativeProgress(device, task, options = {}, deps) {
       const operation = options.reconcileSubmission || options.manualSubmission ? 'reconcile'
-        : task.note === 'native_cancel_requested_unconfirmed' ? 'verifyCancel' : 'readProgress';
+        : task.cancel_requested || ['native_cancel_requested_unconfirmed', 'native_cancel_confirmation_timeout'].includes(task.note)
+          ? 'verifyCancel' : 'readProgress';
       const { adapter, binding, context } = selected(task.app, operation, device, task, undefined, deps);
       return progressResult(await adapter[operation](binding, { task, options }, context), binding, task);
     },

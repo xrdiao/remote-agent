@@ -268,7 +268,8 @@ async function resolveTaskInput(device, { args, forced, explicit }, options, aut
 function recoverTaskReceipt(device, row) {
   const receipt = row.state === 'STARTED' ? { ...row, state:'UNKNOWN', error:'unconfirmed_outcome' } : row;
   const followsApproval = row.name === 'approve_task' && !!row.result?.approval_response?.evidence?.sdkAnsweredRequestId;
-  if (!row.task_id || !followsApproval && !['STARTED','UNKNOWN','QUEUED'].includes(row.state)
+  const followsCancel = row.name === 'cancel_task' && row.result?.cancel_requested && row.result.cancel_operation_id === row.id;
+  if (!row.task_id || !followsApproval && !followsCancel && !['STARTED','UNKNOWN','QUEUED'].includes(row.state)
       || row.state === 'QUEUED' && !['submit_task','start_task'].includes(row.name)) return receipt;
   if (!createsTask.has(row.name) && !['start_task','cancel_task','approve_task'].includes(row.name)) return receipt;
   if (row.name === 'cancel_task' && row.state === 'UNKNOWN' && row.result?.cancel_operation_id === row.id) return receipt;
@@ -281,7 +282,7 @@ function recoverTaskReceipt(device, row) {
     state = row.name === 'submit_task' ? task.state : 'QUEUED';
   } else if (row.name === 'start_task' && task.start_operation_id === row.id) state = task.state;
   else if (row.name === 'cancel_task' && task.cancel_operation_id === row.id)
-    state = settled.has(task.state) ? task.state : 'UNKNOWN';
+    state = settled.has(task.state) || task.cancel_requested ? task.state : 'UNKNOWN';
   else if (row.name === 'approve_task' && task.approval_operation_id === row.id)
     state = task.approval_response?.state === 'CONFIRMED' ? 'ACKNOWLEDGED' : 'UNKNOWN';
   else return receipt;
@@ -303,25 +304,28 @@ async function readOperationReceipt(device,id) {
   }
   const recoveringFencedSend = row.name === 'send_message' && row.state === 'STARTED'
     && taskAddressCapability(row.result?.app, row.result?.window_id, 'directSubmissionFence');
-  if (taskReceipt !== row && !recoveringFencedSend) return taskReceipt;
-  if (row.name === 'cancel_task' && row.state === 'UNKNOWN' && row.result?.cancel_operation_id === id && !locks.has(id)) {
+  const trackedCancel = row.name === 'cancel_task' && row.result?.cancel_requested;
+  if (row.name === 'cancel_task' && (trackedCancel || row.state === 'UNKNOWN')
+      && row.result?.cancel_operation_id === id && !locks.has(id)) {
     locks.add(id);
     try {
       let task;
       try { task = await runTool(device, 'ra:read', 'get_task', { task_id: row.result.task_id }); }
-      catch { return row; }
-      if (task.cancel_operation_id !== id) return row;
-      if (task.state !== 'CANCELLED') return row.result?.cancel_waiting ? { ...row, result: task } : row;
+      catch { return taskReceipt; }
+      if (task.cancel_operation_id !== id) return taskReceipt;
+      if (task.state !== 'CANCELLED') return trackedCancel ? recoverTaskReceipt(device, row)
+        : row.result?.cancel_waiting ? { ...row, result: task } : row;
       getValidDevice(device.id);
       const current = record(id);
-      if (!current || current.hash !== row.hash || current.device !== device.id || current.state !== 'UNKNOWN') return row;
-      const reconciled = { ...current, state: 'CANCELLED', result: task, reconciledAt: Date.now(), original_receipt: { state: 'UNKNOWN' } };
+      if (!current || current.hash !== row.hash || current.device !== device.id || current.state !== row.state) return taskReceipt;
+      const reconciled = { ...current, state: 'CANCELLED', result: task, reconciledAt: Date.now(), original_receipt: { state: row.state } };
       try { persist(id, reconciled); } catch { return current; }
       archiveReceipt(reconciled);
       confirmMcpControl(id, current.at, current.source, 'cancel_task');
       return reconciled;
     } finally { locks.delete(id); }
   }
+  if (taskReceipt !== row && !recoveringFencedSend) return taskReceipt;
   const sent=row.result;
   const append = sent?.native_append;
   const fenced = taskAddressCapability(sent?.app, sent?.window_id, 'directSubmissionFence');
