@@ -767,3 +767,81 @@ run('Claude capability discovery reports the native CLI logged-out status and ke
     process.env.RA_CLAUDE_BIN = previous;
   }
 });
+
+for (const late of [false, true]) {
+  run('Claude confirms long tool approval from ' + (late ? 'late' : 'immediate') + ' tool progress and cancels the original turn', async () => {
+    const approvalId = late ? 'long-bash-late-progress' : 'long-bash-progress';
+    const toolId = 'tool-' + approvalId;
+    const answered = Promise.withResolvers();
+    drive = async (query, input) => {
+      query.emit(replay(input));
+      query.interrupt = async () => {
+        query.stops++;
+        return { still_queued: [] };
+      };
+      const result = await query.options.canUseTool('Bash', { command: 'fixture long-running command' }, {
+        requestId: approvalId, toolUseID: toolId, signal: new AbortController().signal,
+      });
+      assert.equal(result.behavior, 'allow');
+      answered.resolve();
+    };
+
+    const { receipt: submitted } = await submit(approvalId, 'Start the fixture Bash');
+    const taskId = submitted.task_id;
+    const query = queries.at(-1);
+    await wait(() => readTask(taskId), task => task.state === 'WAITING');
+    const args = { task_id: taskId, kind: 'permission', request_id: approvalId, decision: 'once',
+      client_request_id: 'approve-' + approvalId };
+    const approval = call('control', 'approve_task', args);
+    await answered.promise;
+    const progress = changes => ({ type: 'tool_progress', uuid: randomUUID(), session_id: query.input.session_id,
+      parent_tool_use_id: null, tool_use_id: toolId, tool_name: 'Bash', elapsed_time_seconds: 1, ...changes });
+
+    if (late) {
+      const { receipt } = await approval;
+      assert.equal(receipt.state, 'UNKNOWN');
+      assert.equal(receipt.result.state, 'WAITING');
+      assert.equal(receipt.result.approval_response.state, 'UNCONFIRMED');
+      query.emit(progress({ tool_use_id: 'another-invocation' }));
+      query.emit(progress({ tool_name: 'Edit' }));
+      query.emit(progress({ session_id: randomUUID() }));
+      query.emit(progress({ parent_tool_use_id: 'subagent' }));
+      query.emit(progress({ user_message_uuid: randomUUID() }));
+      await delay(12);
+      const stillWaiting = await readTask(taskId);
+      assert.equal(stillWaiting.state, 'WAITING');
+      assert.equal(stillWaiting.approval_response.state, 'UNCONFIRMED');
+      assert((await call('control', 'approve_task', { ...args, client_request_id: args.client_request_id + '-retry' })).error);
+    }
+
+    const toolProgress = progress();
+    query.emit(toolProgress);
+    const { receipt: approvalReceipt } = await approval;
+    const running = late ? await wait(() => stored(taskId), task => task.state === 'RUNNING') : approvalReceipt.result;
+    assert.equal(running.state, 'RUNNING');
+    assert.equal(running.pending, null);
+    assert.equal(running.approval_response.state, 'CONFIRMED');
+    assert.equal(running.approval_response.evidence.toolUseId, toolId);
+    assert.equal(running.approval_response.evidence.nativeProgressId, toolProgress.uuid);
+    assert.equal(running.approval_response.evidence.nativeResultId, undefined);
+    const approvalOperation = await good('read', 'operation_status', { operation_id: approvalReceipt.operation_id });
+    assert.equal(approvalOperation.result.approval_response.state, 'CONFIRMED');
+
+    const cancelArgs = { task_id: taskId, client_request_id: 'cancel-' + approvalId };
+    assert((await call('control', 'cancel_task', cancelArgs, { ...access, device: stranger })).error);
+    assert.equal(query.stops, 0);
+    const { receipt: cancelled } = await call('control', 'cancel_task', cancelArgs);
+    assert.equal(cancelled.result.cancel_acknowledged, true);
+    assert.equal(cancelled.result.cancel_native_turn_id, query.input.uuid);
+    assert.equal(query.stops, 1);
+    assert.equal((await readTask(taskId)).state, 'UNKNOWN');
+    const stopped = linked(query.input, 'result', { subtype: 'error_during_execution',
+      terminal_reason: 'aborted_tools', is_error: true });
+    query.emit(stopped);
+    const result = await wait(() => readTask(taskId), task => task.state === 'CANCELLED');
+    assert.equal(result.native_result_id, stopped.uuid);
+    assert.equal(result.note, 'native_turn_interruption_confirmed');
+    assert.equal((await good('read', 'operation_status', { operation_id: cancelled.operation_id })).state, 'CANCELLED');
+    assert.equal(query.stops, 1);
+  });
+}

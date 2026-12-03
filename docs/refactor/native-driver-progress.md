@@ -340,3 +340,9 @@ Cursor 与 Devin 的页面操作、任务回执和窗口发现由各自驱动提
 - `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。架构检查仍为 5 处已审查分支、42 条直接导入、20 个各为 1 的动作计数。
 - 源码指纹 `7fbc9daf809a0adb2fed796508034c12609cb574d730ac9acc792e1e4728f84d`。QA 脚本指纹 `0bdcf464768f695133705632801f4a9367662294fd980badec132f148da3e6a9`。
 - 本轮为修复分支的离线验证。正式 3939 未操作，修复未推送。
+
+### Claude 长工具审批与原生中断
+
+NUC 任务 `990b3600-e5e0-46bd-9347-f78586dae3e5` 批准长时间 Bash 后停在 `UNKNOWN`。原实现需等待工具结果才能确认 `canUseTool` 答复。驱动现在用同一查询的 `tool_progress` 确认对应的已批准工具调用，记下事件 UUID 并将任务置为 `RUNNING`。未收到执行证据时，任务保留绑定和待核对的审批，迟到的进度可在原任务 ID 上确认。
+
+新增 2 项离线回归，验证立即及迟到的原生执行进度、同会话错误请求排除、批准去重、按原任务 ID 调用 SDK interrupt，以及收到匹配的 `aborted_tools` 结果后进入 `CANCELLED`。完整回归 273 项通过，六项静态检查（含 arch）全部通过。源码指纹 `07db05f1232a101b1d4fdadb9ccca69f4ba4c77465fec87966c054746befa49e`。未实机复验。

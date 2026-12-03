@@ -294,7 +294,9 @@ async function exclusive(key,fn) {
   return next;
 }
 const unconfirmedCancel = row => row.state === 'UNKNOWN' && row.note === 'native_cancel_requested_unconfirmed' && !!row.native_message_id;
-const unconfirmedApproval = row => row.state === 'UNKNOWN' && row.note === 'native_approval_submit_unconfirmed' && !!row.native_message_id;
+const unconfirmedApproval = row => (row.state === 'UNKNOWN'
+    || row.state === 'WAITING' && row.approval_response?.state === 'UNCONFIRMED')
+  && row.note === 'native_approval_submit_unconfirmed' && !!row.native_message_id;
 const isolatedNativeInterruption = row => row.state === 'UNKNOWN' && row.note === nativeTaskLedger(row.app)?.interruptedNote;
 const canInspectInterruptedRouting = row => nativeTaskLedger(row.app)?.canInspectInterruptedRouting?.(row);
 const emptyCreationNote = row => agentDefinitions[row.app]?.task?.reconcileEmptyCreation
@@ -1015,6 +1017,9 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
           && (!binding.generationId || binding.generationId === status.nativeGenerationId)) ? waitingSignal : null;
       const exactActive = currentExact && status.exactActive === true && status.busy === true && !status.waiting && !candidate;
       const adapterDecision = approving && exact && status.adapterApprovalReceipt;
+      // A callback reply alone is not native execution evidence. Keep the
+      // waiting request bound until the adapter confirms it or the turn ends.
+      if (approving && row.state === 'WAITING' && exactActive && !adapterDecision) return publicTask(row);
       const recoveredApproval = approving && (exactActive || newPending || adapterDecision);
       const activeSubmission = submitting && exact && (desktop ? desktopExact : true)
         && status.currentTurn === true && status.busy === true;
@@ -1080,9 +1085,11 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       }
       row.note=limit(status?.note,300);
       if (recoveredApproval) row.error='';
-      if (adapterDecision) row.approval_response = { request_id: adapterDecision.requestId, decision: adapterDecision.decision,
-        state: 'CONFIRMED', evidence: { turnId: status.nativeTurnId, toolUseId: adapterDecision.toolUseId,
-          nativeResultId: adapterDecision.nativeResultId, outcome: 'answered' } };
+      if (adapterDecision) {
+        const { requestId, decision, ...evidence } = adapterDecision;
+        row.approval_response = { request_id: requestId, decision, state: 'CONFIRMED',
+          evidence: { turnId: status.nativeTurnId, ...evidence, outcome: 'answered' } };
+      }
       row.pending=!ownsTurn || answered ? null : pending;
       row.native_last_user_message_id=limit(status?.lastUserMessageId,200);
       // Only the adapter's exact current turn may publish ordinary assistant text.
@@ -1240,7 +1247,7 @@ export async function approveTask(device,id,{kind,request_id,decision,answers=[]
         if (decisionPlan?.command) row.approval_native_command = decisionPlan.command;
         else {
           delete row.approval_native_command;
-          row.state = 'UNKNOWN';
+          if (!decisionPlan?.awaitNativeProgress) row.state = 'UNKNOWN';
         }
         row.note='native_approval_submit_unconfirmed';
         if (decisionPlan?.turnId != null || isDesktopTaskApp(row.app))
@@ -1253,10 +1260,12 @@ export async function approveTask(device,id,{kind,request_id,decision,answers=[]
           if (submitted === true) {
             if (rejectionField) row[rejectionField].acknowledged = true;
             row.pending = null;
-            row.state = 'ACKNOWLEDGED'; row.error = ''; row.note = 'native_approval_acknowledged';
+            const { running, ...receipt } = prepared.receipt?.() || {};
+            row.state = running ? 'RUNNING' : 'ACKNOWLEDGED';
+            row.error = ''; row.note = 'native_approval_acknowledged';
             row.approval_response = { request_id, decision, state: 'CONFIRMED',
               evidence: { method: nativeMethod, turnId: row.approval_native_turn_id, outcome: 'answered',
-                ...prepared.receipt?.(),
+                ...receipt,
                 ...decisionPlan?.receipt } };
           }
         } catch (error) {

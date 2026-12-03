@@ -111,7 +111,8 @@ export function createClaudeTaskAdapter(definition, {
       ...(active ? { activeTurn: idsFor(messageId) } : {}),
       proof: evidence('observation', binding, { ...ids, resultId: value.resultId, requestId: pending?.id,
         ...(value.errorCode === CLAUDE_AUTH_FAILURE && !value.accepted && { submissionMessageId: messageId }),
-        approvalRequestId: approval?.requestId, approvalResultId: approval?.nativeResultId }),
+        approvalRequestId: approval?.requestId, approvalResultId: approval?.nativeResultId,
+        approvalProgressId: approval?.nativeProgressId }),
       ...(value.terminalReason ? { terminalReason: value.terminalReason } : {}),
       ...(approval ? { approvalReceipt: approval } : {}),
       ...(value.accepted ? { accepted: true } : {}),
@@ -178,7 +179,10 @@ export function createClaudeTaskAdapter(definition, {
     if (task.pending?.id !== options.request_id || task.pending?.kind !== kind
         || !stored || ['method', 'requestId', 'toolUseId', 'messageId', 'turnId', 'sessionId', 'fingerprint']
           .some(key => stored[key] !== native[key])) throw answerRejected();
-    return { binding: exact, requestId: native.requestId, turn, prepared };
+    return { binding: exact, requestId: native.requestId, turn, prepared,
+      ...(kind === 'permission' && options.decision === 'once' && {
+        approvalPlan: { awaitNativeProgress: true, turnId: messageId },
+      }) };
   }
   async function answer(binding, { binding: exact, turn, prepared }, context, actionName) {
     const current = await checked(binding, context, true);
@@ -188,7 +192,9 @@ export function createClaudeTaskAdapter(definition, {
     const { nativeResult: receipt } = await respond(exact, { turn, prepared, timeout: decisionTimeoutMs });
     const { id, native } = prepared.request.snapshot;
     return action(actionName, exact, turn, context, receipt ? 'confirmed' : 'acknowledged',
-      { requestId: id, toolUseId: native.toolUseId, nativeResultId: receipt?.nativeResultId },
+      { requestId: id, toolUseId: native.toolUseId, nativeResultId: receipt?.nativeResultId,
+        nativeProgressId: receipt?.nativeProgressId,
+        runningTurnId: receipt?.nativeProgressId && turn.snapshot().state === 'running' ? turn.messageId : undefined },
       receipt ? undefined : 'claude_native_decision_unconfirmed');
   }
 

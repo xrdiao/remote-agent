@@ -156,8 +156,13 @@ class ClaudeTurn {
       this.accept('sdk_stream');
     if (frame.type === 'user' && !frame.isReplay && validId(frame.uuid) && Array.isArray(frame.message?.content))
       for (const block of frame.message.content)
-        if (block.type === 'tool_result') this.confirmRequest(block.tool_use_id, frame.uuid, block.is_error === true);
+        if (block.type === 'tool_result') this.confirmRequest(block.tool_use_id, { nativeResultId: frame.uuid }, block.is_error === true);
     if (!this.yielded || frame.parent_tool_use_id || frame.parent_agent_id || frame.agent_id) return;
+    if (frame.type === 'tool_progress' && validId(frame.uuid) &&
+        Number.isFinite(frame.elapsed_time_seconds) && frame.elapsed_time_seconds >= 0 &&
+        (exact || unstamped && !tail?.yielded)) {
+      this.confirmRequest(frame.tool_use_id, { nativeProgressId: frame.uuid }, false, frame.tool_name);
+    }
     if (frame.type === 'assistant' && validId(frame.uuid)) {
       // The SDK only stamps the first assistant frame. Later blocks are on
       // this query's stream and must still match their own persisted UUIDs.
@@ -188,7 +193,7 @@ class ClaudeTurn {
         }
       }
     } else if (frame.type === 'result' && exact && validId(frame.uuid)) {
-      for (const item of frame.permission_denials || []) this.confirmRequest(item.tool_use_id, frame.uuid, true, true);
+      for (const item of frame.permission_denials || []) this.confirmRequest(item.tool_use_id, { nativeResultId: frame.uuid }, true);
       const state = terminalState(frame);
       const output = String(typeof frame.result === 'string' ? frame.result : this.output).slice(0, 16000);
       if (joined) {
@@ -281,11 +286,13 @@ class ClaudeTurn {
     return promise;
   }
 
-  confirmRequest(toolUseId, nativeResultId, rejected, denialOnly = false) {
+  confirmRequest(toolUseId, evidence, rejected, toolName) {
     if (!toolUseId) return;
     const request = [...this.requests.values()].find(item => item.decision && item.snapshot.native.toolUseId === toolUseId);
-    if (!request || request.receipt || rejected !== (request.decision === 'reject') || denialOnly && !rejected) return;
-    request.receipt = { requestId: request.snapshot.id, toolUseId, nativeResultId, decision: request.decision };
+    if (!request?.settled || request.receipt || rejected !== (request.decision === 'reject')) return;
+    // Only native progress for the allowed invocation proves the tool has started.
+    if (evidence.nativeProgressId && (request.snapshot.kind !== 'permission' || toolName !== request.snapshot.permission)) return;
+    request.receipt = { requestId: request.snapshot.id, toolUseId, ...evidence, decision: request.decision };
     request.confirmation.resolve(request.receipt);
     this.changed(this);
   }

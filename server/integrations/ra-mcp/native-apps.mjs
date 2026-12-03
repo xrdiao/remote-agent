@@ -92,10 +92,10 @@ function progressResult(result, binding, task) {
     && ids.requestNativeMessageId === pending.native.messageId && ids.requestNativeId !== undefined
     && ids.requestNativeId === pending.native.requestId;
   const approval = result.approvalReceipt;
-  const exactDecision = exact && approval?.nativeResultId && approval.requestId === task?.approval_response?.request_id
-    && approval.toolUseId === task?.pending?.native?.toolUseId && approval.decision === task.approval_response.decision
-    && result.proof.exactIds.approvalResultId === approval.nativeResultId
-    && result.proof.exactIds.approvalRequestId === approval.requestId;
+  const exactDecision = exact && (approval?.nativeResultId && ids.approvalResultId === approval.nativeResultId
+      || approval?.nativeProgressId && ids.approvalProgressId === approval.nativeProgressId)
+    && approval.requestId === task?.approval_response?.request_id && ids.approvalRequestId === approval.requestId
+    && approval.toolUseId === task?.pending?.native?.toolUseId && approval.decision === task.approval_response.decision;
   return {
     ...(exactDecision ? { adapterApprovalReceipt: approval } : {}),
     ...(exact && result.accepted && result.proof.exactIds.nativeRequestId === task?.native_request_id
@@ -168,8 +168,14 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
         if (result.outcome === 'confirmed' && result.action === (question ? 'answer' : 'approve')
             && result.requestId === options.request_id && hasExactEvidence(binding, result)) {
           const ids = result.proof.exactIds;
-          if (ids.nativeResultId && ids.toolUseId === task.pending?.native?.toolUseId)
-            receipt = { toolUseId: ids.toolUseId, nativeResultId: ids.nativeResultId };
+          if (ids.toolUseId === task.pending?.native?.toolUseId) {
+            if (ids.nativeResultId) receipt = { toolUseId: ids.toolUseId, nativeResultId: ids.nativeResultId };
+            if (ids.nativeProgressId && ids.requestId === result.requestId &&
+                ids.nativeTurnId === task.native_turn_id && ids.nativeMessageId === task.native_message_id) {
+              receipt = { toolUseId: ids.toolUseId, nativeProgressId: ids.nativeProgressId,
+                ...(ids.runningTurnId === task.native_turn_id && { running: true }) };
+            }
+          }
           return true;
         }
         return result.outcome === 'acknowledged' && hasExactEvidence(binding, result) ? 'UNCONFIRMED' : false;

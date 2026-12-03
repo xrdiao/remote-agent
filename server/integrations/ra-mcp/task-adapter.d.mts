@@ -117,7 +117,8 @@ export interface TaskObservation {
   accepted?: boolean;
   detached?: boolean;
   submissionFailed?: boolean;
-  approvalReceipt?: { requestId: string; toolUseId: string; nativeResultId: string; decision: 'once' | 'reject' };
+  approvalReceipt?: { requestId: string; toolUseId: string; decision: 'once' | 'reject' }
+    & ({ nativeResultId: string } | { nativeProgressId: string });
   output?: string;
   waiting?: string;
   error?: string;
@@ -183,6 +184,7 @@ export interface PreparedInteraction {
   previousMessageId?: string;
   rejection?: InteractionRejection;
   approvalPlan?: {
+    awaitNativeProgress?: boolean;
     command?: { requestId: NativeId; turnId: NativeId; itemId: string };
     deferred?: boolean;
     retainError?: boolean;
