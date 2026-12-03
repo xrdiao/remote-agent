@@ -4,7 +4,7 @@ const ovLevel = level => ({ work: 'fusion', 'peer-tasks': 'devices', 'device-con
   || (['sessions', 'projects', 'favorites', 'fusion', 'devices'].includes(level) ? level : OV_ROOT.level);
 const ovS = { ...OV_ROOT, level: ovLevel(store.get('ov-level')) };
 const ovIsOverview = () => ['sessions', 'projects', 'favorites'].includes(ovS.level);
-const OV_RANK = { done: 0, wait: 1, err: 1, run: 2, idle: 3, unknown: 4, unloaded: 5 };
+const OV_RANK = { done: 0, wait: 1, err: 1, run: 2, idle: 3, unknown: 4 };
 const OV_AGENT = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', opencode: 'OpenCode', claude: 'Claude Code' };
 const OV_EN = {
   '返回概览': 'Back to overview', '上一级': 'Up one level', '菜单': 'Menu', '全部': 'All', '在线': 'Online', '项目': 'Projects', '会话': 'Sessions',
@@ -25,7 +25,7 @@ const OV_EN = {
   '全选当前范围': 'Select this scope', '批量收藏': 'Add favorites', '删除／归档': 'Delete / archive', '退出管理': 'Done', '停止剩余操作': 'Stop remaining',
   '模型未提供': 'Model unavailable', '未提供任务进度': 'No task progress provided', '正在读取运行状态…': 'Loading run status…', '任务进度': 'Task progress',
   '更多操作': 'More actions', '本次发送': 'Send this message', '输入工具': 'Input tools',
-  '状态待确认': 'Status unavailable', '运行状态未加载': 'Run status not loaded', '执行失败': 'Failed', '其余项目仍在读取…': 'Loading remaining projects…',
+  '状态待确认': 'Status unavailable', '执行失败': 'Failed', '其余项目仍在读取…': 'Loading remaining projects…',
   '项目读取失败': 'Could not load projects',
 };
 const ovT = s => I18N.lang === 'en' && OV_EN[s] || s;
@@ -73,11 +73,11 @@ const ovTarget = x => ({ computer: x.comp, win: x.win, windowId: x.windowId, thr
 const ovNativeKey = (comp, s) => `${comp}|${s.projectId}|${s.threadId || s.win}`;
 const ovRank = r => OV_RANK[r.state];
 const ovRecency = r => Math.max(r.start || 0, r.ended || 0, r.used || 0);
-const ovCount = recs => recs.reduce((k, r) => (k[r.state]++, k), { wait: 0, run: 0, err: 0, done: 0, idle: 0, unknown: 0, unloaded: 0 });
+const ovCount = recs => recs.reduce((k, r) => (k[r.state]++, k), { wait: 0, run: 0, err: 0, done: 0, idle: 0, unknown: 0 });
 const ovCompare = (a, b) => ovRank(a) - ovRank(b) || ovRecency(b) - ovRecency(a);
 const ovAggregate = (recs, loading = false) => {
   const counts = ovCount(recs), state = loading ? 'unknown' : counts.wait ? 'wait' : counts.err ? 'err' : counts.run ? 'run'
-    : counts.unknown ? 'unknown' : counts.done ? 'done' : counts.unloaded ? 'unloaded' : 'idle';
+    : counts.unknown ? 'unknown' : counts.done ? 'done' : 'idle';
   return { counts, state, used: Math.max(0, ...recs.map(ovRecency)) };
 };
 const ovCompName = id => ovList.find(e => e.id === id)?.name || '';
@@ -285,10 +285,11 @@ function ovRecsOf(e, st) {
   for (const s of st.data.sessions) {
     const key = ovNativeKey(e.id, s), done = s.run?.status === 'completed' && ovDone[key] && ovDone[key].runId === s.run.id ? ovDone[key].at : 0;
     const since = s.startedAt || st.first.get(key);
-    const known = st.fetched && !off && s.statusKnown !== false;
+    const idleWithoutStatus = (s.dormant && !s.cachedStatusAt) || (!off && st.fetched && s.statusUnloaded === true);
+    const known = !idleWithoutStatus && st.fetched && !off && s.statusKnown !== false;
     const busy = known && !!s.busy, wait = known ? s.waiting || '' : '';
     const stopped = s.run?.status === 'stopped' && ovStoppedSeen[key] !== s.run.id;
-    const state = !known ? (!off && st.fetched && s.statusUnloaded === true ? 'unloaded' : 'unknown')
+    const state = idleWithoutStatus ? 'idle' : !known ? 'unknown'
       : wait ? 'wait' : busy ? 'run' : s.run?.status === 'unknown' ? 'unknown'
       : s.run?.status === 'error' || stopped ? 'err' : done ? 'done' : 'idle';
     const activity = s.lastActivityAt ?? s.lastMessageAt, used = Math.max(s.lastUsed || 0, activity || 0);
@@ -331,7 +332,7 @@ function ovBadge(r) {
   if (r.state === 'wait') return r.fusion ? ovT('等你确认') : r.wait.startsWith('q:') ? ovT('问题') : ovT('待确认');
   if (r.state === 'run') return r.fusion ? fusionStatus(r.status) : ovT(ovS.proj ? '正在工作' : '运行中');
   return { done: ovT('已完成'), err: ovT(r.run?.status === 'error' ? '执行失败' : '已停止'), idle: ovT(!r.common ? '不常用' : '空闲'),
-    unknown: ovT('状态待确认'), unloaded: ovT('运行状态未加载') }[r.state];
+    unknown: ovT('状态待确认') }[r.state];
 }
 function ovNowHtml(r) {
   if (r.state === 'wait') return r.fusion ? ovText(r.waitText, '等你确认') : ovText(r.waitText, '等你确认');
@@ -358,7 +359,7 @@ function ovSeg(k) {
 function ovAgg({ attrs, logo, title, sub, recs, badge, off, vt, loading }) {
   const aggregate = ovAggregate(recs, loading), k = aggregate.counts, st = off ? 'idle' : aggregate.state;
   const label = badge || (k.wait ? `${k.wait} 个等你` : k.err ? `${k.err} 个已停止` : k.run ? `${k.run} 个运行中`
-    : k.unknown ? ovT('状态待确认') : k.done ? ovT('已完成') : k.unloaded ? ovT('运行状态未加载') : ovT('空闲'));
+    : k.unknown ? ovT('状态待确认') : k.done ? ovT('已完成') : ovT('空闲'));
   ovSig.push(`${vt}:${st}:${off}`);
   return `<div class="ov-tile ov-agg ov-st-${st}${off ? ' ov-off' : ''}" style="view-transition-name:${ovTname(vt)}" ${attrs}>${logo}<span class="ov-badge">${label}</span>
     <div class="ov-title ovRaw">${esc(title)}</div><div class="ov-now">${sub}</div>
@@ -568,15 +569,14 @@ function ovSessionGroup(label, recs, id) {
 const ovBucket = r => r.state === 'idle' ? r.common ? 'idle' : 'inactive' : r.state === 'err' ? 'wait' : r.state;
 function ovSessions(recs, scope) {
   const list = recs.slice().sort(ovCompare);
-  const groups = { done: [], wait: [], run: [], idle: [], inactive: [], unknown: [], unloaded: [] };
+  const groups = { done: [], wait: [], run: [], idle: [], inactive: [], unknown: [] };
   // Keep the editing card in its current group while its live badge and content continue updating.
   for (const r of list) groups[ovEditing?.key === r.key ? ovEditing.bucket : ovBucket(r)].push(r);
-  const { done, wait, run, idle, inactive, unknown, unloaded } = groups;
+  const { done, wait, run, idle, inactive, unknown } = groups;
   const sections = [['已完成', done], ['需要你', wait], ['进行中', run], ['状态待确认', unknown]];
   return sections.map(([label, rows]) => rows.length ? `<div class="ov-div">${ovT(label)} · ${rows.length}</div>${rows.map(ovSessTile).join('')}` : '').join('')
     + ovSessionGroup('空闲', idle, scope + '|idle')
-    + ovSessionGroup('不常用', inactive, scope + '|inactive')
-    + ovSessionGroup('运行状态未加载', unloaded, scope + '|unloaded');
+    + ovSessionGroup('不常用', inactive, scope + '|inactive');
 }
 function ovEmpty(text) { return `<div class="ov-empty">${text}</div>`; }
 function ovScopedTile(row) {

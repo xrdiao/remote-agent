@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const source = fs.readFileSync(new URL('../../app/js/overview.js', import.meta.url), 'utf8');
+const startup = source.indexOf('\novLayout();');
+assert.ok(startup > 0);
+const element = { addEventListener() {}, setAttribute() {}, querySelector: () => element };
+const overview = vm.runInNewContext(source.slice(0, startup) + '\n({ ovRecsOf, ovAggregate, ovSessions })', {
+  $: () => element,
+  store: { get: () => null },
+  document: element,
+  addEventListener() {},
+  I18N: { lang: 'zh' },
+  agentSessionCommon: session => session.favorite,
+  esc: String,
+});
+
+test('dormant and not-loaded sessions contribute to the same idle group', () => {
+  const recs = overview.ovRecsOf({ id: 'computer', foreign: true }, {
+    fetched: true, dataStatus: 'online', first: new Map(),
+    data: { sessions: [
+      { threadId: 'dormant', dormant: true, statusKnown: false, favorite: true },
+      { threadId: 'unloaded', app: 'codex', statusKnown: false, statusUnloaded: true, favorite: true },
+    ] },
+  });
+  assert.deepEqual(Array.from(recs, row => [row.threadId, row.state]), [
+    ['dormant', 'idle'], ['unloaded', 'idle'],
+  ]);
+  assert.equal(overview.ovAggregate(recs).state, 'idle');
+  assert.equal(overview.ovAggregate(recs).counts.idle, 2);
+  assert.match(overview.ovSessions(recs, 'all'), /空闲 · 2/);
+  assert.doesNotMatch(overview.ovSessions(recs, 'all'), /运行状态未加载/);
+});
+
+test('a live status read failure is still unknown and does not advertise stale activity', () => {
+  const [row] = overview.ovRecsOf({ id: 'computer', foreign: true }, {
+    fetched: true, dataStatus: 'online', first: new Map(),
+    data: { sessions: [{ threadId: 'read-failed', statusKnown: false, busy: true, waiting: 'approval' }] },
+  });
+  assert.equal(row.state, 'unknown');
+  assert.equal(row.busy, false);
+  assert.equal(row.wait, '');
+});
