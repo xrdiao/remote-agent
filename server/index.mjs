@@ -30,6 +30,7 @@ import { initializeUploads } from '../lib/uploads.mjs';
 import { stopPeerJobs } from './peer/jobs.mjs';
 import { connectNativeTaskSignals } from './agent/native-task-signals.mjs';
 import { startDispatchRecovery, watchDispatchOccupancy } from './agent/dispatch-capacity.mjs';
+import { startTaskDiagnosticRetention } from './agent/task-diagnostics.mjs';
 import { TASK_APPS } from './integrations/ra-mcp/task-store.mjs';
 import { initializeDurableTaskDispatch } from './integrations/ra-mcp/tools.mjs';
 import { listenForWorkWakeups } from './integrations/ra-mcp/work-wakeup.mjs';
@@ -77,9 +78,11 @@ function initializeRaCore() {
 
 let stopClaudeQueue;
 const stopDispatchOccupancy = watchDispatchOccupancy();
+const stopTaskDiagnostics = startTaskDiagnosticRetention();
 
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => {
   stopDispatchOccupancy();
+  stopTaskDiagnostics();
   stopDurableTaskDispatch?.();
   workWakeupSocket?.close();
   hubAdapter?.close();
