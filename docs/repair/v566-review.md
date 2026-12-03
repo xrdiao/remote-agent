@@ -427,3 +427,10 @@ Worker 1（`275899ec-1e35-44d9-96df-9c78da238885`）独立副本正向应用与�
 - [主控证据及结果](/home/lihe/atest/ra-repair/_shots/v566-stage1/parallel-20261203/qa-main/RESULT.md)
 - [Worker 1 补丁回执](/home/lihe/atest/ra-repair/_shots/v566-stage1/parallel-20261203/patch-lane/RESULT.md)
 - [Worker 3 原生客户端安全预检](/home/lihe/atest/ra-repair/_shots/v566-stage1/parallel-20261203/other-clients/RESULT.md)
+
+## 正式切换与实机验收（2026-12-02 22:39 PST）
+
+- 切换：用户授权后，由 `~/tmp/cl/switch-v566.sh`（systemd-run 独立单元，带自动回滚和 15 分钟确认期限）执行。v565 `8d0e9203…` PID 202119 → v566 `4b40e34f…` PID 213644，22:41:14 确认保留。备份在 `~/atest/ra-v566-delivery/backup-20261202-223324/`。
+- PASS：HTTP 版本 v566；MCP describe/list_agents/list_dispatch_capacity 正常；Codex 新建后台会话任务 604e8e0d 完整闭环，approval_initialization requested=actual=approve_for_me、state=confirmed；VS Code 侧栏会话可发现；9 条 UNKNOWN 台账字节不变；Claude 就绪。
+- 未验证：Cursor、Devin、OpenCode 当时未运行（native_catalog_not_ready），C3 及三者显式 approval_mode 回退未测；C2 断线对账仅观察到重启后台账不变。
+- AGENTS：删除“正式中继操作一律由 rong 本机 Codex 执行”的规定，保留操作前后核对要求。
