@@ -417,15 +417,26 @@ run('production Cursor Task registry routes create/read/send/progress with exact
   assert.equal((await get(continued.task_id)).state, 'COMPLETED');
 });
 
-run('an explicit unsupported Cursor approval mode blocks before sending', async () => {
-  const writes = count('send');
-  const { bad, value } = await submit('approval-explicit', 'do not send', { approval_mode: 'ask' });
-  assert(bad, JSON.stringify(value));
-  const task = value.result;
-  assert.equal(task.state, 'FAILED');
-  assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: 'ask', actual: null,
-    state: 'blocked', reason: 'native_approval_mode_unsupported' });
-  assert.equal(count('send'), writes);
+run('an explicit unsupported Cursor approval mode keeps native defaults and sends once', async () => {
+  for (const mode of ['ask', 'approve_for_me']) {
+    const writes = count('send');
+    const id = 'approval-explicit-' + mode, prompt = 'use native defaults';
+    const { bad, value } = await submit(id, prompt, { approval_mode: mode });
+    assert(!bad, JSON.stringify(value));
+    const task = value.result;
+    // B2 correction: unsupported explicit modes are advisory for Cursor, not a dispatch gate.
+    assert.equal(task.state, 'ACKNOWLEDGED');
+    assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: mode, actual: null,
+      state: 'native_default', reason: 'native_approval_mode_unsupported' });
+    assert.equal(count('send'), writes + 1);
+    assert.equal(calls.findLast(item => item.action === 'send').payload.requestId, task.task_id);
+    const duplicate = await submit(id, prompt, { approval_mode: mode });
+    assert(!duplicate.bad, JSON.stringify(duplicate.value));
+    assert.equal(duplicate.value.task_id, task.task_id);
+    assert.equal(count('send'), writes + 1);
+    finish(rows.get(task.thread_id), 'completed', 'native default output');
+    assert.equal((await get(task.task_id)).state, 'COMPLETED');
+  }
 });
 
 run('queue and steer promotion preserve the native queue and message IDs', async () => {

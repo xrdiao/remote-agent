@@ -254,15 +254,50 @@ run('production registry uses the native API for create/send/read/settings/manag
   assert.equal(calls.findLast(call => call.route.endsWith('/command')).body.arguments, 'hello');
 });
 
-run('an explicit unsupported OpenCode approval mode blocks before sending', async () => {
-  const sends = count('POST', '/prompt_async');
-  const { error, value } = await submit('approval-explicit', 'do not send', { approval_mode: 'ask' });
-  assert(error, JSON.stringify(value));
-  const task = value.result;
-  assert.equal(task.state, 'FAILED');
-  assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: 'ask', actual: null,
-    state: 'blocked', reason: 'native_approval_mode_unsupported' });
+run('an explicit unsupported OpenCode approval mode keeps native defaults and sends once', async () => {
+  scenario.send = (row, body) => { recordUser(row, body); complete(row, body.messageID); };
+  for (const mode of ['ask', 'approve_for_me']) {
+    const sends = count('POST', '/prompt_async');
+    const id = 'approval-explicit-' + mode, prompt = 'use native defaults';
+    const { error, value } = await submit(id, prompt, { approval_mode: mode });
+    assert(!error, JSON.stringify(value));
+    const task = value.result;
+    // B2 correction: report unsupported modes honestly while retaining native permissions.
+    assert.equal(task.state, 'ACKNOWLEDGED');
+    assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: mode, actual: null,
+      state: 'native_default', reason: 'native_approval_mode_unsupported' });
+    assert.equal(count('POST', '/prompt_async'), sends + 1);
+    const duplicate = await submit(id, prompt, { approval_mode: mode });
+    assert(!duplicate.error, JSON.stringify(duplicate.value));
+    assert.equal(duplicate.value.task_id, task.task_id);
+    assert.equal(count('POST', '/prompt_async'), sends + 1);
+    await expect(() => get(task.task_id), row => row.state === 'COMPLETED');
+  }
+});
+
+run('B2 correction: staged OpenCode task with explicit unconfirmed mode starts once', async () => {
+  const sessionCreates = () => calls.filter(call => call.method === 'POST' && call.route === '/session').length;
+  const creates = sessionCreates(), sends = count('POST', '/prompt_async');
+  const staged = await good('control', 'create_task', { app, project_path: project, prompt: 'start under native defaults',
+    session_policy: 'new', approval_mode: 'approve_for_me' });
+  const taskId = staged.task_id || staged.result.task_id;
+  assert.equal(sessionCreates(), creates);
   assert.equal(count('POST', '/prompt_async'), sends);
+  scenario.send = (row, body) => { recordUser(row, body); complete(row, body.messageID); };
+  const args = { task_id: taskId, client_request_id: 'b2-explicit-staged-start' };
+  const started = await good('control', 'start_task', args);
+  const task = started.result;
+  assert.equal(task.state, 'ACKNOWLEDGED');
+  assert.equal(task.task_id, taskId);
+  assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: 'approve_for_me', actual: null,
+    state: 'native_default', reason: 'native_approval_mode_unsupported' });
+  assert.equal(sessionCreates(), creates + 1);
+  assert.equal(count('POST', '/prompt_async'), sends + 1);
+  const duplicate = await good('control', 'start_task', args);
+  assert.equal(duplicate.task_id || duplicate.result.task_id, taskId);
+  assert.equal(sessionCreates(), creates + 1);
+  assert.equal(count('POST', '/prompt_async'), sends + 1);
+  await expect(() => get(taskId), row => row.state === 'COMPLETED');
 });
 
 run('create-only waits for start and an unrelated assistant reply cannot settle a task', async () => {

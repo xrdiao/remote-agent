@@ -162,7 +162,7 @@ export async function sendNativeMessage(device, args, auth, deps) {
           const requestedApproval = args.new_task_approval_mode;
           approval = verdict.backend
             ? await env.initializeCodexApproval(row, requestedApproval)
-            : nativeDefaultApproval(row.threadId, requestedApproval, { requireRequested: true });
+            : nativeDefaultApproval(row.threadId, requestedApproval);
           auth.onApprovalInitialization?.(approval);
           if (approval.state === 'blocked') fail('native_task_approval_initialization_blocked');
         }

@@ -217,34 +217,78 @@ const finish=(id,items=[{id:'final-fixture',type:'agentMessage',text:'finished'}
   const t=last(id); t.status='completed';t.completedAt=Date.now();t.items.push(...items);
 };
 
-run('new MCP tasks keep and report the native Codex approval default without writing settings',async()=>{
+run('new MCP Codex tasks default to confirmed approve_for_me and preserve native policies',async()=>{
   const cases = [
-    ['full', { approvalPolicy:'never', sandboxPolicy:{type:'dangerFullAccess'} }, 'full_access'],
-    ['never', { approvalPolicy:'never', sandboxPolicy:{type:'workspaceWrite'} }, 'approvals_disabled'],
-    ['unreadable', {}, null],
-    ['ask', { approvalPolicy:'on-request', sandboxPolicy:{type:'workspaceWrite'}, approvalsReviewer:'user' }, 'ask'],
+    ['full', { approvalPolicy:'never', sandboxPolicy:{type:'dangerFullAccess'} }, 'full_access', 'native_new_task_full_access'],
+    ['never', { approvalPolicy:'never', sandboxPolicy:{type:'workspaceWrite'} }, 'approvals_disabled', 'native_new_task_approvals_disabled'],
+    ['unreadable', {}, null, 'native_new_task_approval_baseline_unverified'],
+    ['ask', { approvalPolicy:'on-request', sandboxPolicy:{type:'workspaceWrite'}, approvalsReviewer:'user' }, 'approve_for_me'],
     ['reviewer', { approvalPolicy:'on-request', sandboxPolicy:{type:'workspaceWrite'}, approvalsReviewer:'auto_review' }, 'approve_for_me'],
   ];
   const writes = commands.length, updates = approvalUpdates.length;
-  for (const [name, settings, actual] of cases) {
+  scenario.approvalUpdate='apply';
+  for (const [name, settings, actual, reason] of cases) {
     scenario.approvalSettings=settings;
-    const { bad, value }=await submit('approval-default-'+name,'preserve native defaults',{approval_mode:undefined});
-    assert(!bad,JSON.stringify(value));
+    const id='approval-default-'+name;
+    const { bad, value }=await submit(id,'use default reviewer',{approval_mode:undefined});
     const task=value.result;
-    assert.equal(task.state,'ACKNOWLEDGED');
-    assert.equal(task.requested_approval_mode,undefined);
+    // B2 correction: omitted Codex mode now resolves to approve_for_me and is subject to native confirmation.
+    assert.equal(task.requested_approval_mode,'approve_for_me');
     const approval=task.approval_initialization;
     assert.equal(approval.thread_id,task.thread_id);
-    assert.equal(approval.requested,null);
-    assert.equal(approval.state,'native_default');
+    assert.equal(approval.requested,'approve_for_me');
     assert.equal(approval.actual,actual);
-    assert.equal(commands.at(-1).requestId,task.task_id);
-    assert.equal((await submit('approval-default-'+name,'preserve native defaults',{approval_mode:undefined})).value.task_id,task.task_id);
-    finish(task.thread_id);
-    assert.equal((await get(task.task_id)).state,'COMPLETED');
+    if (reason) {
+      assert(bad,JSON.stringify(value));
+      assert.equal(task.state,'FAILED');
+      assert.equal(approval.state,'blocked');
+      assert.equal(approval.reason,reason);
+      assert.equal(commands.length,writes);
+      assert.equal(approvalUpdates.length,updates);
+    } else {
+      assert(!bad,JSON.stringify(value));
+      assert.equal(task.state,'ACKNOWLEDGED');
+      assert.equal(approval.state,'confirmed');
+      assert.equal(commands.at(-1).requestId,task.task_id);
+      const local=backend.threads.get(task.thread_id).settings;
+      assert.equal(local.approvalPolicy,settings.approvalPolicy);
+      assert.deepEqual(local.sandboxPolicy,settings.sandboxPolicy);
+      assert.equal((await submit(id,'use default reviewer',{approval_mode:undefined})).value.task_id,task.task_id);
+      finish(task.thread_id);
+      assert.equal((await get(task.task_id)).state,'COMPLETED');
+    }
   }
-  assert.equal(commands.length,writes+cases.length);
-  assert.equal(approvalUpdates.length,updates);
+  assert.equal(commands.length,writes+2);
+  assert.equal(approvalUpdates.length,updates+1);
+});
+
+run('B2 correction: Codex create and start without a mode confirms approve_for_me',async()=>{
+  const nativeSettings={approvalPolicy:'on-request',sandboxPolicy:{type:'workspaceWrite'},approvalsReviewer:'user'};
+  scenario.approvalSettings=nativeSettings;
+  scenario.approvalUpdate='apply';
+  const sends=commands.length, updates=approvalUpdates.length;
+  const staged=await good('control','create_task',{app,project_path:project,prompt:'use default reviewer',window_id,session_policy:'new'});
+  const taskId=staged.task_id || staged.result.task_id;
+  assert.equal(commands.length,sends);
+  const started=await good('control','start_task',{task_id:taskId,client_request_id:'b2-default-staged-start'});
+  const task=started.result;
+  assert.equal(task.state,'ACKNOWLEDGED');
+  assert.equal(task.task_id,taskId);
+  assert.equal(task.requested_approval_mode,'approve_for_me');
+  assert.deepEqual(task.approval_initialization,{thread_id:task.thread_id,requested:'approve_for_me',actual:'approve_for_me',state:'confirmed'});
+  const local=backend.threads.get(task.thread_id).settings;
+  assert.equal(approvalUpdates.length,updates+1);
+  assert.deepEqual(approvalUpdates.at(-1),{threadId:task.thread_id,approvalsReviewer:local.approvalsReviewer});
+  assert.notEqual(local.approvalsReviewer,'user');
+  assert.equal(local.approvalPolicy,nativeSettings.approvalPolicy);
+  assert.deepEqual(local.sandboxPolicy,nativeSettings.sandboxPolicy);
+  assert.equal(commands.length,sends+1);
+  const duplicate=await good('control','start_task',{task_id:taskId,client_request_id:'b2-default-staged-start'});
+  assert.equal(duplicate.task_id || duplicate.result.task_id,taskId);
+  assert.equal(commands.length,sends+1);
+  assert.equal(approvalUpdates.length,updates+1);
+  finish(task.thread_id);
+  assert.equal((await get(task.task_id)).state,'COMPLETED');
 });
 
 run('explicit Codex approval must be supported before a new task can send',async()=>{

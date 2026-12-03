@@ -349,3 +349,14 @@ C5 合流修正完成。原先失败的 3 个 Claude MCP 用例现已通过。�
 定向运行了 `claude-facade`、`claude-nuc-offline`、`claude-parity`、`native-context` 和 `codex-directory`。改动留在指定工作树，完整回归、项目静态检查和独立提交由主控执行。本轮 C1–C5 均未做实机验收。
 
 最终回归：196 通过、0 失败、0 TODO；静态检查退出码 0。
+
+## B2 修正（2026-12-03）
+
+- 本提交补正 B2（原提交 `4f5e406`），基于 `32bb393`；不回退此前 A/B/C 提交。
+- Cursor、Devin、OpenCode 新建任务在显式请求的审批模式无法确认时，保持原生默认并继续原生提交，不改权限；`approval_initialization` 保留 `requested`、`thread_id`，返回 `state: native_default`、`actual: null`、`reason: native_approval_mode_unsupported`。Codex 无模式确认能力的桌面传输也保持此回退。
+- 根据用户最新选择，MCP 新建 Codex 会话未传 `approval_mode` 时恢复默认 `approve_for_me`，显式 `ask` 优先。默认只在实际创建新会话时补齐，复用会话不改变审批设置。Codex backend 使用原生确认，不能确认有效模式时拒绝发送；不修改原生 sandbox、approvalPolicy，不绕过审批。会话、项目与原操作去重校验保留。
+- 修改文件：`server/integrations/ra-mcp/tasks.mjs`、`schemas.mjs`（同目录）、`task-adapters/{cursor,devin,opencode}.mjs`（同目录）、`server/codex/task-transport.mjs`、`AGENTS.md`。
+- 回归夹具：`test/regression/{cursor-compact,devin-compact,opencode-compat,codex-contract}.test.mjs`。更新三个软件显式模式回退用例，分别覆盖 ask/approve_for_me、原生回执及同一操作仅发送一次；新增 OpenCode 显式模式 create/start 和 Codex 默认模式 create/start 两个用例；更新 Codex 默认模式测试，覆盖确认成功、拒绝不兼容原生基线和保持 sandbox/approvalPolicy，保留显式 ask 与失败拒绝的原有用例。旧断言的行为变化在断言旁注释。
+- 前序验证发现 OpenCode 新夹具用子串统计 POST /session，误计入 prompt_async；改成精确路由计数后通过，不改变产品逻辑。
+- 最终隔离 HOME 全量验证：`npm run test:regression` 198 pass、0 fail、0 TODO（exit 0）；`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell` 五项全部通过（exit 0）；`git diff --check` 通过。
+- 实机：未验证。本次仅限离线修复；不操作正式 3939、不修改正式源码工作树、不 push。此前 C4 Goal 暂停/恢复及 B7 OpenCode 无可关联压缩完成回执的限制不在本修正范围。

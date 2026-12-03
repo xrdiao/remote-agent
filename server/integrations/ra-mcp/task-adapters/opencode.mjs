@@ -132,11 +132,9 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     const selected = state.selection(exact.threadId), actual = state.models.get(selected.key);
     if (!actual) throw new TaskAdapterError('temporarily_unavailable', 'native_setting_not_available');
     const approvalInitialization = args.created_session
-      ? nativeDefaultApproval(exact.threadId, args.new_task_approval_mode, { requireRequested: true }) : undefined;
+      ? nativeDefaultApproval(exact.threadId, args.new_task_approval_mode) : undefined;
     if (approvalInitialization) {
       context.auth?.onApprovalInitialization?.(approvalInitialization);
-      if (approvalInitialization.state === 'blocked')
-        throw new TaskAdapterError('definitely_not_applied', 'native_task_approval_initialization_blocked');
     }
 
     const commandMatch = /^\s*\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(args.message);

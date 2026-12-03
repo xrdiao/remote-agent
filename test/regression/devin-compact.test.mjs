@@ -321,16 +321,22 @@ run('production compact create/start/read/resume preserve ACP receipt, native tu
   assert.equal((await get(continued.task_id)).state, 'FAILED');
 });
 
-run('an explicit unsupported Devin approval mode blocks before sending', async () => {
-  const before = touches('submitPrompt').length;
-  const { bad, value } = await rpc('control', 'submit_task', { app, project_path: root, prompt: 'do not send',
-    client_request_id: 'approval-explicit', session_policy: 'new', approval_mode: 'approve_for_me' });
-  assert(bad, JSON.stringify(value));
-  const task = value.result;
-  assert.equal(task.state, 'FAILED');
-  assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: 'approve_for_me', actual: null,
-    state: 'blocked', reason: 'native_approval_mode_unsupported' });
-  assert.equal(touches('submitPrompt').length, before);
+run('an explicit unsupported Devin approval mode keeps native defaults and sends once', async () => {
+  for (const mode of ['ask', 'approve_for_me']) {
+    const before = touches('submitPrompt').length;
+    const id = 'approval-explicit-' + mode, prompt = 'use native defaults';
+    const value = await submit(id, prompt, { approval_mode: mode });
+    const task = value.result;
+    // B2 correction: an unconfirmed requested mode must not prevent Devin native submission.
+    assert.equal(task.state, 'ACKNOWLEDGED');
+    assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: mode, actual: null,
+      state: 'native_default', reason: 'native_approval_mode_unsupported' });
+    assert.equal(touches('submitPrompt').length, before + 1);
+    assert.equal((await submit(id, prompt, { approval_mode: mode })).task_id, task.task_id);
+    assert.equal(touches('submitPrompt').length, before + 1);
+    terminal(rows.get(task.thread_id), 'completed', 'native default output');
+    assert.equal((await get(task.task_id)).state, 'COMPLETED');
+  }
 });
 
 run('legacy ACP queue and queue-now remain distinct from shared ACP steer', async () => {

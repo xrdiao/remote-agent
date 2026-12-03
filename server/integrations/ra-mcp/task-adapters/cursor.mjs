@@ -125,9 +125,8 @@ export function createCursorTaskAdapter(definition) {
         let approvalInitialization;
         if (args.created_session) {
           await view.controlAuthorization();
-          approvalInitialization = nativeDefaultApproval(row.threadId, args.new_task_approval_mode, { requireRequested: true });
+          approvalInitialization = nativeDefaultApproval(row.threadId, args.new_task_approval_mode);
           context.auth?.onApprovalInitialization?.(approvalInitialization);
-          if (approvalInitialization.state === 'blocked') reject('definitely_not_applied', 'native_task_approval_initialization_blocked');
         }
         await view.controlAuthorization();
         context.auth?.beforeAction?.();

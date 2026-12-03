@@ -706,6 +706,8 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       if (idleQueue && (taskDispatch.idleQueuePredecessor(row) || !taskSessionAvailable(row))) return requeueForIdle(row);
       const create = async () => {
         if(typeof createNative!=='function')throw Error('native_creation_adapter_unavailable');
+        // B2 correction: only new Codex sessions default to Approve for me. Reused sessions keep native settings.
+        if (row.app === 'codex' && row.requested_approval_mode === undefined) row.requested_approval_mode = 'approve_for_me';
         const created=await createNative(row, () => boundary('creating'), bindCreated);
         if (!hasTaskAddress(row.app, created?.window_id, created?.thread_id)) throw Error('native_independent_session_unconfirmed');
         if (!row.native_creation) bindCreated(created);

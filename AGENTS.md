@@ -11,7 +11,7 @@
 - 约束仅作用于实际冲突的对象、操作和时间段，不将局部约束扩大为全局规则，不将临时方案固化为长期限制。独立工作按实际资源并行，空闲即补可执行项；保留真实功能依赖、归属、沙箱和原生审批。
 - 目标自动开发容量按设备+app 各自计数，Codex/Cursor/Devin 默认各 3（用户可调整）；同 app MCP/Fusion 与跨项目共享且公平，不设整机共享上限。以实际加载版本和配置为准，不用显式派发绕过旧限额。浏览器 worker 独立于开发容量。
 - 已授权的待派任务保留执行意图和原 task ID，容量释放自动补位。区分 create-only、submit/start、原生 queue 与 RA 等待。ACK、原生终态、业务验收分开；UNKNOWN 沿原 ID 保留审计，不重发、不伪造终态。UNKNOWN 是最低调度优先级的历史/未决状态：无论是否带旧 dispatch_isolation 标记，均不占自动开发容量、不阻塞排队/补位、不参与自动 reconciliation 或启动恢复；仅保留查询与人工按原 ID 对账入口。真实在途占用由 RUNNING/WAITING/ACKNOWLEDGED 等明确原生状态表示，不以 UNKNOWN 代替运行占用。
-- Codex 新建按原生 Approve for me 默认或明确 ask；复用保留原生设置，其他软件沿原生策略。核对 approval_initialization，不绕过权限。开发配置见 HANDOFF；同配置优先复用。
+- MCP 新建 Codex 会话未传 approval_mode 时默认 approve_for_me，显式 ask 优先；复用会话保留原生设置。Codex backend 必须原生确认有效模式（显式或默认），确认失败才阻止发送，不修改原生 sandbox 或 approvalPolicy；Cursor、Devin、OpenCode 及无模式确认能力的传输沿用原生默认继续创建，approval_initialization 报 native_default、actual=null 及原因，不声称已应用所请求模式。核对原生权限与回执，不绕过审批。开发配置见 HANDOFF；同配置优先复用。
 
 ## 主控调度与交付
 - 主控每次事件或人工接续同时扫描整个授权范围：处理事件和停止意图、核对真实占用、合流有效成果、安全加载冻结版本、安排正式增量验收、补位独立可执行任务。优先实际交付，不以 worker 忙碌或候选数量为进度；退出前确认没有可立即推进的交付或空闲席位对应的可执行项。局部阻塞只影响直接依赖该故障的软件、功能或资源，记录恢复条件；其他独立修复、合流、正式加载和验收继续推进。单个 Agent 不健康不得作为全局加载门禁；只有中继自身、确切共享依赖或在途资源安全确实受影响时才阻塞相应操作。不要制造任务、不无限等待。
