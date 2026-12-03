@@ -561,7 +561,6 @@ export async function probeLegacyNativeApp(app, { env, id, rows, reviewer, owner
     else limited.push({ ...item, reason: verdict.reason });
   }
   const limitations = [];
-  if (['cursor', 'devin'].includes(app)) limitations.push('task_busy_submission_receipt_unavailable_use_send_message');
   if (native.catalogReady && !native.catalogReady(app)) limitations.push('native_catalog_not_ready');
   if (limited.some(row => row.reason === 'codex_backend_native_owner')) limitations.push('codex_backend_native_owner');
   if (limited.some(row => row.reason === 'codex_backend_unavailable')) limitations.push('codex_backend_unavailable');

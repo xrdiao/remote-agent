@@ -1,3 +1,5 @@
+import { waitsForIdleQueue } from '../../agents/definitions.mjs';
+
 const active = ['ACKNOWLEDGED', 'RUNNING', 'WAITING'];
 const terminal = ['COMPLETED', 'FAILED', 'CANCELLED'];
 export const settled = new Set(terminal);
@@ -20,6 +22,7 @@ export const taskStates = new Set(transitions.keys());
 export function assertTaskTransition(previous, row) {
   if (!taskStates.has(row.state)) throw Error('invalid_task_state');
   if (!previous || previous.state === row.state) return;
+  if (previous.state === 'SUBMITTING' && row.state === 'QUEUED' && row.dispatch_intent && waitsForIdleQueue(row)) return;
   if (!transitions.get(previous.state)?.includes(row.state)) throw Error('invalid_task_state_transition');
 }
 

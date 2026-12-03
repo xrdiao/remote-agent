@@ -93,7 +93,7 @@ export function createDevinTaskAdapter(definition) {
       approve: reportAction(implementation.permissionApproval, supports('questions'), 'native_approval_adapter_unavailable', actionUnknown),
       pause: reportAction(false, false, 'native_pause_unsupported'),
     };
-    const limitations = ['task_busy_submission_receipt_unavailable_use_send_message'];
+    const limitations = [];
     if (catalogUnknown) limitations.push('native_catalog_not_ready');
     for (const reason of ['native_cdp_unavailable', 'native_window_not_ready'])
       if (limited.some(session => session.reason === reason)) limitations.push(reason);

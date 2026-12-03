@@ -62,7 +62,7 @@ export const agentDefinitions = defineAgentDefinitions([
     id: 'cursor', name: 'Cursor', role: 'executor',
     ui: { kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CDP_URL', port: 'CDP_PORT', defaultPort: 9222 }, capabilities: { ...desktopUi } },
     task: { order: 2, catalogOrder: 1, transports: { window: 'cursor:cdp' }, desktopDispatch: true, legacyDesktopCallback: true,
-      exactWindowActions: true, generationBound: true, projectlessContext: true,
+      exactWindowActions: true, generationBound: true, projectlessContext: true, waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       capabilities: { ...nativeTask, nativeQueue: true, steer: true } },
     fusion: { kind: 'window', routes: { window: { transport: 'native', ...fusionRoles } } },
   },
@@ -71,7 +71,8 @@ export const agentDefinitions = defineAgentDefinitions([
     ui: { kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'DEVIN_CDP_URL', port: 'DEVIN_CDP_PORT', defaultPort: 9223 },
       capabilities: { ...desktopUi, fileReferences: true } },
     task: { order: 3, catalogOrder: 2, transports: { window: 'devin:cdp' }, desktopDispatch: true, legacyDesktopCallback: true,
-      exactWindowActions: true, cancelBinding: 'turn', capabilities: { ...nativeTask, nativeQueue: true, steer: true } },
+      exactWindowActions: true, cancelBinding: 'turn', waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
+      capabilities: { ...nativeTask, nativeQueue: true, steer: true } },
     fusion: { kind: 'window', routes: { window: { transport: 'mcp', ...fusionRoles } } },
   },
   {
@@ -126,6 +127,7 @@ export const taskAgentIds = Object.freeze(executionAgentIds());
 export const taskCatalogAgentIds = Object.freeze(executionAgentIds(agentDefinitions, 'catalogOrder'));
 export const connectionAgentIds = Object.freeze(Object.values(agentDefinitions).filter(entry => entry.ui?.connection).map(entry => entry.id));
 export const isDesktopDispatchAgent = app => agentDefinitions[app]?.task?.desktopDispatch === true;
+export const waitsForIdleQueue = row => row.when === 'queue' && agentDefinitions[row.app]?.task?.waitForIdleQueue === true;
 
 export function taskTransports(task) {
   return Object.entries(task?.transports || {}).map(([kind, transportId]) => ({

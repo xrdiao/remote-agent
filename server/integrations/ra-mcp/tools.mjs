@@ -1,5 +1,5 @@
 import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, isWindowlessTask, taskAddressCapability,
-  taskAgentIds, taskSessionKey, taskTransport, validTaskAddress } from '../../agents/definitions.mjs';
+  taskAgentIds, taskSessionKey, taskTransport, validTaskAddress, waitsForIdleQueue } from '../../agents/definitions.mjs';
 import { getUiAdapter } from '../../agents/registry.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import { publicErrorCode } from './errors.mjs';
@@ -228,6 +228,7 @@ export function prepareTaskInput(args, options) {
   if (!namedCreation && !validTaskAddress(args.app, args.window_id, args.thread_id)) throw Error('task_native_session_must_be_complete');
   if (forced && explicit) throw Error('invalid_session_policy');
   if (forced && options?.continuation) throw Error('task_continuation_mismatch');
+  if (forced && waitsForIdleQueue(args)) throw Error('invalid_when');
   if (args.exclusive_approval && (!definition?.exclusiveNewApproval || !forced || args.approval_mode !== 'ask'
       || args.when && args.when !== 'idle' || !options?.compact || options.source !== 'mcp' || !options.controllerClient))
     throw Error('invalid_exclusive_approval');
@@ -373,7 +374,8 @@ function startOwnedTask(device, id, { compact, dispatchIntent, durableOnly, star
     const target = row.sessionRoute === 'created' ? row.routing_settings : undefined;
     const effort = target?.effort === '' && agentDefinitions[row.app]?.task?.defaultEffortAliases ? 'default' : target?.effort ?? row.effort;
     const native={app:row.app,window_id:row.window_id,thread_id:row.thread_id,
-      project_path:row.project,message:row.prompt,operation_id:row.task_id,when:row.when,model:target?.model || row.model,effort,fast:row.fast,
+      project_path:row.project,message:row.prompt,operation_id:row.task_id,when:waitsForIdleQueue(row) ? 'idle' : row.when,
+      model:target?.model || row.model,effort,fast:row.fast,
       task_dispatch:true,
       ...(row.native_creation ? {created_session:row.native_creation, confirmed_target:target,
         new_task_approval_mode:row.requested_approval_mode} : {}),
@@ -469,9 +471,12 @@ async function exec(device,name,args,options) {
   if(name==='create_task'||name==='submit_task') {
     const taskRoute = options?.taskRoute ?? prepareTaskInput(args, options);
     return mutate(async operation=>{
+      const queuedSubmit = name === 'submit_task' && waitsForIdleQueue(args);
+      if (queuedSubmit && !(durableTaskDispatch && options?.compact && options.controllerClient)) throw deniedDispatch();
       const route=await resolveTaskInput(device,taskRoute,options,controlAuth);
       const dispatch = name === 'submit_task' && options?.compact && options.controllerClient
-        && (route.automatic || route.reason === 'explicit_new') && (!args.when || args.when === 'idle') ? durableTaskDispatch : null;
+        && (queuedSubmit || (route.automatic || route.reason === 'explicit_new') && (!args.when || args.when === 'idle'))
+        ? durableTaskDispatch : null;
       const dispatchIntent = dispatch && { client: options.controllerClient, operation_id: args.operation_id };
       if (dispatch && (!options.authorized() || !dispatch.canDispatch({ device: device.id, client: dispatchIntent.client })))
         throw deniedDispatch();

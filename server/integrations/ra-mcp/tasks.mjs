@@ -1,5 +1,5 @@
 import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, isWindowlessTask, taskAddressCapability,
-  taskSendModes, taskSessionKey, taskTransport, validTaskAddress } from '../../agents/definitions.mjs';
+  taskSendModes, taskSessionKey, taskTransport, validTaskAddress, waitsForIdleQueue } from '../../agents/definitions.mjs';
 // RA MCP durable task lifecycle, independent of the OAuth transport.
 // Native app adapters are injected by the MCP tool dispatcher.
 import fs from 'node:fs';
@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { registerCodexTaskApprovalOwnership, registerNativeTaskOwnership } from '../../session/task-ownership.mjs';
 import { fusionProject, fusionSessionReserved } from '../../fusion/state.mjs';
 import { reconcileDispatchClaims, otherDispatchHolder, registerDispatchActivity } from '../../agent/dispatch-capacity.mjs';
-import { createTaskDispatch, dispatchInProgress, dispatchIsolation, limitedDispatch } from './task-dispatch.mjs';
+import { createTaskDispatch, dispatchInProgress, dispatchIsolation, idleQueueWait, limitedDispatch } from './task-dispatch.mjs';
 import { nativeTaskLedger, readTaskNativeProgress, validateNativeTask } from './native-apps.mjs';
 import { checkLateReceipt } from './late-receipts.mjs';
 import { isDesktopTaskApp, observeNativeTaskChanges, publishTaskEvent, signalNativeTaskChange, wantsTaskEvent } from '../../agent/task-events.mjs';
@@ -260,7 +260,8 @@ function taskNextAction(row, waitingReason, nativeObservedAt) {
   if (row.state === 'UNKNOWN') return { waiting_reason: row.dispatch_isolation
     ? 'native_session_isolated' : 'native_outcome_unconfirmed', next_action: 'get_task' };
   if (row.state === 'QUEUED') {
-    if (row.dispatch_intent) return { waiting_reason: waitingReason || 'automatic_dispatch_pending', next_action: 'await_automatic_dispatch' };
+    if (row.dispatch_intent) return { waiting_reason: waitingReason || (waitsForIdleQueue(row) && row.note === idleQueueWait
+      ? idleQueueWait : 'automatic_dispatch_pending'), next_action: 'await_automatic_dispatch' };
     if (waitingReason) return { waiting_reason: waitingReason, next_action: 'review_dispatch_capacity' };
     return { waiting_reason: 'start_required', next_action: 'start_task' };
   }
@@ -421,6 +422,8 @@ export function watchQueuedTaskDispatch(start) {
 }
 
 function recoverDispatch(row) {
+  if (waitsForIdleQueue(row) && row.dispatch_intent && !row.native_creation
+      && ['preflight', 'submit_preflight'].includes(row.dispatch_boundary?.phase)) return requeueForIdle(row);
   const beforeCreation = row.state === 'STARTING' && !row.thread_id && row.dispatch_boundary?.phase === 'preflight';
   if (beforeCreation) {
     row.state = row.dispatch_intent ? 'QUEUED' : 'CANCELLED';
@@ -435,6 +438,7 @@ function recoverDispatch(row) {
 function taskOwnsSession(binding, { ignore, queueDevice, tasks = heldTasks() } = {}) {
   const { app } = binding, key = taskSessionKey(app, binding);
   return !!key && tasks.some(row => row.state !== 'UNKNOWN' && row.task_id !== ignore && row.app === app
+    && !(row.state === 'QUEUED' && waitsForIdleQueue(row))
     && taskSessionKey(app, row) === key
     && !(queueDevice && row.device === queueDevice
       && ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state) && (row.native_message_id || row.native_queue_id)));
@@ -448,13 +452,14 @@ registerCodexTaskApprovalOwnership(threadId => heldTasks('codex').find(row =>
 
 const canTrackTaskQueue = app => agentDefinitions[app]?.task?.capabilities?.taskQueue === true;
 export function assertTaskQueue(app) {
+  if (waitsForIdleQueue({ app, when: 'queue' })) return;
   if (!agentDefinitions[app]?.task?.capabilities?.nativeQueue)
     throw Object.assign(Error('native_operation_unsupported'), { outcomeUnknown: false });
   // The task action needs the native queue-to-turn receipt, not just the queue button.
   if (!canTrackTaskQueue(app)) throw Object.assign(Error('native_task_control_receipt_unavailable'), { outcomeUnknown: false });
 }
 
-const queueDeviceOf = row => row.automatic_route && row.when === 'queue' ? row.device : undefined;
+const queueDeviceOf = row => row.automatic_route && row.when === 'queue' && !waitsForIdleQueue(row) ? row.device : undefined;
 
 function sessionHolder(binding, ownership) {
   if (fusionSessionReserved(binding)) return 'fusion';
@@ -463,6 +468,7 @@ function sessionHolder(binding, ownership) {
 }
 
 export function reusableSessionFilter(row) {
+  if (waitsForIdleQueue(row)) return () => true; // Selection precedes the claim, which is checked at dispatch.
   const tasks = heldTasks(), queueDevice = queueDeviceOf(row);
   return (binding, onHeld) => {
     const holder = sessionHolder(binding, { tasks, queueDevice });
@@ -528,7 +534,7 @@ export function createTask(device,args, { automatic, reason, policy, dispatchInt
   if (reason) row.reason = reason;
   if (dispatchIntent) row.dispatch_intent = taskDispatch.intentFor(row.app, dispatchIntent);
   if (threadId && reason) row.sessionRoute = 'reused';
-  if (threadId && (policy || reason)) assertTaskSessionAvailable(row);
+  if (threadId && (policy || reason) && !waitsForIdleQueue(row)) assertTaskSessionAvailable(row);
   save(row,true);
   return publicTask(row);
 }
@@ -587,12 +593,23 @@ export function recordNativeReceipt(device, id, receipt, source) {
   });
 }
 
+function requeueForIdle(row) {
+  row.state = 'QUEUED';
+  row.note = idleQueueWait;
+  row.native_request_id = '';
+  delete row.dispatch_boundary;
+  save(row);
+  return publicTask(row);
+}
+
 export async function startTask(device,id,sendExisting,createNative, { compact, routeNative, dispatchIntent, durableOnly, authorizeDispatch, startOperationId } = {}) {
   return exclusive(device.id+':'+id,async()=>{
     let row=load(device,id);
     if(row.state!=='QUEUED'||durableOnly&&!row.dispatch_intent)return publicTask(row);
     const firstStart = startOperationId && !row.start_operation_id;
-    const enroll = dispatchIntent && limitedDispatch(row) && row.when === 'idle' && !row.dispatch_intent;
+    const idleQueue = waitsForIdleQueue(row);
+    if (idleQueue && !(row.dispatch_intent || dispatchIntent)) throw Error('durable_dispatch_not_authorized');
+    const enroll = dispatchIntent && (idleQueue || limitedDispatch(row) && row.when === 'idle') && !row.dispatch_intent;
     if (enroll) {
       authorizeDispatch(dispatchIntent);
       row.dispatch_intent = taskDispatch.intentFor(row.app, dispatchIntent);
@@ -603,7 +620,7 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
     if (row.thread_id && (compact || row.session_policy || row.reason)) await reconcileTaskSession(row);
     row=load(device,id);
     if (row.state !== 'QUEUED') return publicTask(row);
-    if (limitedDispatch(row)) {
+    if (limitedDispatch(row) || idleQueue) {
       let admission = taskDispatch.admission(row);
       if (admission.reason === 'dispatch_capacity_full') {
         await taskDispatch.reconcileCapacity({ app: row.app });
@@ -624,7 +641,7 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       }
       if (reason) return { ...publicTask(row, { waitingReason: reason }), reason };
     }
-    if (compact || row.session_policy || row.reason) assertTaskSessionAvailable(row);
+    if (!idleQueue && (compact || row.session_policy || row.reason)) assertTaskSessionAvailable(row);
     row.state='STARTING';
     row.dispatch_boundary={phase:'preflight', at:Date.now()};
     markNativePreflight(row);save(row);
@@ -654,7 +671,7 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       else if (!taskSendModes(row.app, row.window_id, true).includes(row.when || 'idle'))
         throw Error('native_task_control_receipt_unavailable');
       if(taskProjectChanged(row))throw Error('task_project_changed');
-      if (row.automatic_route) {
+      if (row.automatic_route && !(idleQueue && row.thread_id)) {
         await reconcileDispatchClaims({ app: row.app, project: row.project });
         diagnostic = ledger?.startDiagnostic?.(row);
         const route = await routeNative(row, diagnostic);
@@ -664,24 +681,29 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
         if (route.sessionRoute === 'reused') {
           row.window_id = route.window_id || '';
           row.thread_id = route.thread_id;
-          try { assertTaskSessionAvailable(row, diagnostic, 'claim'); }
-          catch (error) {
-            if (error.message !== 'native_session_claimed') throw error;
-            row.window_id = row.thread_id = '';
-            row.reason = 'target_busy';
+          if (!idleQueue) {
+            try { assertTaskSessionAvailable(row, diagnostic, 'claim'); }
+            catch (error) {
+              if (error.message !== 'native_session_claimed') throw error;
+              row.window_id = row.thread_id = '';
+              row.reason = 'target_busy';
+            }
           }
           if (row.thread_id) {
-            diagnostic?.step('claim', 'accepted', row.thread_id);
+            if (!idleQueue) diagnostic?.step('claim', 'accepted', row.thread_id);
             row.mode = 'existing_session';
             row.sessionRoute = 'reused';
             markNativePreflight(row);
             save(row);
           }
         }
+        if (idleQueue && !row.thread_id && route.reason === 'target_busy') return requeueForIdle(row);
         if (row.when === 'queue' && !row.thread_id) throw Error('no_reusable_session');
         if (!row.thread_id) diagnostic?.step('fallback', row.reason, route.thread_id,
           { from: route.sessionRoute === 'reused' ? 'claim' : 'selection' });
       }
+      if (idleQueue && (!row.thread_id || row.mode !== 'existing_session')) throw Error('no_reusable_session');
+      if (idleQueue && (taskDispatch.idleQueuePredecessor(row) || !taskSessionAvailable(row))) return requeueForIdle(row);
       const create = async () => {
         if(typeof createNative!=='function')throw Error('native_creation_adapter_unavailable');
         const created=await createNative(row, () => boundary('creating'), bindCreated);
@@ -723,6 +745,7 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
         diagnostic?.step('submit_rejected', diagnosticError(error), row.thread_id, { before_write: error.outcomeUnknown === false });
         const reason = error.routingReason || (['native_session_claimed', 'session_busy_or_waiting',
           'native_window_busy_waiting_or_draft'].includes(error.code || error.message) ? 'target_busy' : '');
+        if (idleQueue && error.outcomeUnknown === false && reason === 'target_busy') return requeueForIdle(row);
         if (!row.automatic_route || row.sessionRoute !== 'reused' || error.outcomeUnknown !== false || !reason) throw error;
         if (row.when === 'queue') { row.reason = reason; throw error; }
         diagnostic?.step('fallback', diagnosticError(error), row.thread_id, { from: 'submit' });
@@ -744,7 +767,8 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       row.native_request_id=String(outcome?.request_id||row.native_request_id||'').slice(0,160);
       row.native_queued=outcome?.queued===true;
       row.native_queue_id=outcome?.native_queue_id||'';
-      if(outcome?.state!=='ACKNOWLEDGED'||!(outcome.native_message_id || row.native_queued && row.native_queue_id))
+      if (outcome?.state !== 'ACKNOWLEDGED' || idleQueue && row.native_queued
+          || !(outcome.native_message_id || row.native_queued && row.native_queue_id))
         throw Error(outcome?.reason||'native_submit_not_confirmed');
       if (!row.native_queued) {
         if (nativeTaskLedger(row.app)?.requiresSubmission && !outcome.native_submission)
@@ -1075,14 +1099,16 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
 }
 
 export async function cancelTask(device,id,cancelExisting,operationId) {
+  const cancelQueued = row => {
+    row.state='CANCELLED';row.cancelled=Date.now();row.cancel_operation_id=operationId;
+    save(row);
+    return publicTask(row);
+  };
   const queued=load(device,id);
-  if (queued.state === 'QUEUED') {
-    queued.state='CANCELLED';queued.cancelled=Date.now();queued.cancel_operation_id=operationId;
-    save(queued);
-    return publicTask(queued);
-  }
+  if (queued.state === 'QUEUED') return cancelQueued(queued);
   return exclusive(device.id+':'+id,async()=>{
     const row=load(device,id);
+    if (row.state === 'QUEUED' && waitsForIdleQueue(row)) return cancelQueued(row);
     if(['CANCELLED','COMPLETED','FAILED'].includes(row.state))return publicTask(row);
     if (row.state==='UNKNOWN') {
       const isolation = row.dispatch_isolation;

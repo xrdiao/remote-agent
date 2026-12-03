@@ -1,10 +1,14 @@
 import { dispatchCapacity, dispatchQueueChanged, nextDispatchWaiter, onDispatchQueueChanged,
   reconcileDispatchCapacity, reconcileDispatchClaims, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
-import { taskSessionKey } from '../../agents/definitions.mjs';
+import { agentDefinitions, taskSessionKey, waitsForIdleQueue } from '../../agents/definitions.mjs';
 
 export const limitedDispatch = row => row.automatic_route || row.reason === 'explicit_new' || row.session_policy === 'new';
 export const dispatchInProgress = new Set(['STARTING', 'CREATED', 'SUBMITTING']);
+export const idleQueueWait = 'session_busy_or_waiting';
+const idleQueueRetryMs = 2000;
 const queuedForDispatch = row => !!(row?.state === 'QUEUED' && row.dispatch_intent);
+const deferredIdleQueue = row => queuedForDispatch(row) && waitsForIdleQueue(row) && row.note === idleQueueWait;
+const dispatchOrder = (a, b) => a.dispatch_intent.order - b.dispatch_intent.order || a.task_id.localeCompare(b.task_id);
 
 export function dispatchIsolation(row, nativeOccupancy, basis, canRelease = () => true) {
   const previous = row.dispatch_isolation;
@@ -48,17 +52,30 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
   }
 
   function firstWaiter(app) {
+    const now = Date.now(), heads = new Map();
     let first;
+    const consider = row => {
+      if (deferredIdleQueue(row) && row.updated + idleQueueRetryMs > now) return;
+      if (!first || dispatchOrder(row, first) < 0) first = row;
+    };
     for (const row of activeRows(app)) {
       if (!queuedForDispatch(row)) continue;
-      const order = row.dispatch_intent.order;
-      if (!first || order < first.order || order === first.order && row.task_id < first.id)
-        first = { id: row.task_id, owner: row.device, order };
+      const key = waitsForIdleQueue(row) && taskSessionKey(app, row);
+      if (!key) consider(row);
+      else if (!heads.has(key) || dispatchOrder(row, heads.get(key)) < 0) heads.set(key, row);
     }
-    return first ? [first] : [];
+    for (const row of heads.values()) consider(row);
+    return first ? [{ id: first.task_id, owner: first.device, order: first.dispatch_intent.order }] : [];
+  }
+
+  function idleQueuePredecessor(row) {
+    const key = taskSessionKey(row.app, row);
+    return key && activeRows(row.app).some(other => queuedForDispatch(other) && waitsForIdleQueue(other)
+      && taskSessionKey(row.app, other) === key && dispatchOrder(other, row) < 0);
   }
 
   function admission(row) {
+    if (deferredIdleQueue(row) && row.updated + idleQueueRetryMs > Date.now()) return { reason: idleQueueWait };
     const capacity = dispatchCapacity(row.app);
     if (!capacity.available) return { capacity, reason: 'dispatch_capacity_full' };
     const next = nextDispatchWaiter(row.app);
@@ -111,10 +128,18 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       recovering = false;
     }
     const unsubscribe = onDispatchQueueChanged(wake);
+    const retry = setInterval(() => {
+      for (const app of apps) {
+        if (!agentDefinitions[app]?.task?.waitForIdleQueue) continue;
+        try { if (activeRows(app).some(deferredIdleQueue)) wake(app); }
+        catch { reportFailure(); }
+      }
+    }, idleQueueRetryMs);
+    retry.unref();
     wake();
-    return { close() { closed = true; clearImmediate(scheduled); unsubscribe(); unregister(); } };
+    return { close() { closed = true; clearImmediate(scheduled); clearInterval(retry); unsubscribe(); unregister(); } };
   }
 
-  return { activity, taskSaved, intentFor, admission, reconcileCapacity: reconcileDispatchCapacity,
+  return { activity, taskSaved, intentFor, admission, idleQueuePredecessor, reconcileCapacity: reconcileDispatchCapacity,
     reconcile, scheduleReconciliation, watch };
 }

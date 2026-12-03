@@ -224,6 +224,8 @@ const deps = {
       assert.equal(packet.sel, this.selectionKey());
       const row = rows.get(this.threadId);
       if (packet.t === 'send') {
+        if (scenario.rejectBusySend && packet.when === 'idle' && row.state === 'running')
+          throw Object.assign(Error('session_busy_or_waiting'), { outcomeUnknown: false });
         this.sendNativeReceipt = {};
         const queued = await cursor.submitPrompt.call(this, false, false, packet.when, false,
           [], packet, [], packet.text, { cdp: this.cdp, thread: this.threadId });
@@ -265,6 +267,7 @@ globalThis.fetch = () => { throw Error('fixture forbids live fetch'); };
 globalThis.WebSocket = class { constructor() { throw Error('fixture forbids live CDP'); } };
 
 const { dispatchCompact } = await load('server/integrations/ra-mcp/compact.mjs');
+const { initializeDurableTaskDispatch } = await load('server/integrations/ra-mcp/tools.mjs');
 const { getAgent, getTaskAdapter, getFusionProvider } = await load('server/agents/registry.mjs');
 const { pendingOutboundEvents, getStoredTask } = await load('server/integrations/ra-mcp/tasks.mjs');
 const { dispatchCapacity } = await load('server/agent/dispatch-capacity.mjs');
@@ -317,6 +320,47 @@ function run(name, callback) {
   });
 }
 test.after(() => console.log('Deleted only created fixture sessions:', cleaned.join(', ')));
+
+run('Cursor submit_task queue waits for the exact session and submits the original task once', async () => {
+  const stop = initializeDurableTaskDispatch(({ device, client }) => device === paired.id && client === access.client);
+  try {
+    scenario.rejectBusySend = true;
+    const row = createSession();
+    runFor(row, 'previous desktop turn');
+    const status = (await good('read', 'list_app_capabilities', {})).apps.cursor;
+    assert.deepEqual(status.task_submission_modes, ['idle', 'queue']);
+    assert.equal(status.sessions.find(session => session.thread_id === row.threadId).sendable, false);
+    const before = count('send'), creates = count('create');
+    const input = { ...ref(row.threadId), project_path: project, prompt: 'queued Cursor task', when: 'queue',
+      client_request_id: 'cursor-wait-for-idle' };
+    const queued = await good('control', 'submit_task', input);
+    assert.equal(queued.state, 'QUEUED');
+    assert.equal(queued.result.waiting_reason, 'session_busy_or_waiting');
+    assert.equal(queued.result.next_action, 'await_automatic_dispatch');
+    assert.equal(queued.result.thread_id, row.threadId);
+    assert.equal(queued.result.native_queue_id, undefined);
+    const duplicate = await good('control', 'submit_task', input);
+    assert.equal(duplicate.operation_id, queued.operation_id);
+    assert.equal(duplicate.task_id, queued.task_id);
+    assert.equal(count('send'), before);
+    assert(!dispatchCapacity(app, { details: true }).holders.flat().some(holder => holder.taskId === queued.task_id));
+
+    finish(row, 'completed', 'previous result');
+    for (let i = 0; i < 120 && !getStoredTask(paired, queued.task_id).native_message_id; i++) await delay(50);
+    const receipt = await good('read', 'operation_status', { operation_id: queued.operation_id });
+    assert(['ACKNOWLEDGED', 'RUNNING'].includes(receipt.state));
+    assert.equal(receipt.result.thread_id, row.threadId);
+    assert.equal(receipt.result.native_message_id, row.current.id);
+    assert.equal(receipt.result.native_generation_id, row.current.generationId);
+    assert.equal(row.current.user, input.prompt);
+    assert.equal(calls.filter(call => call.action === 'send').at(-1).payload.requestId, queued.task_id);
+    finish(row, 'completed', 'queued Cursor result');
+    assert.equal((await get(queued.task_id)).output, 'queued Cursor result');
+    assert.equal((await good('control', 'submit_task', input)).task_id, queued.task_id);
+    assert.equal(count('send'), before + 1);
+    assert.equal(count('create'), creates);
+  } finally { stop(); }
+});
 
 run('production Cursor Task registry routes create/read/send/progress with exact message and generation', async () => {
   const taskAdapter = getTaskAdapter(app);

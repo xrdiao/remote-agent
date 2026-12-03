@@ -247,6 +247,7 @@ registerHooks({ load(url, context, next) {
 }});
 const { addDevice } = await load('lib/auth.mjs');
 const { dispatchCompact } = await load('server/integrations/ra-mcp/compact.mjs');
+const { initializeDurableTaskDispatch } = await load('server/integrations/ra-mcp/tools.mjs');
 const { getAgent, getTaskAdapter, getFusionProvider } = await load('server/agents/registry.mjs');
 const { pendingOutboundEvents, getStoredTask } = await load('server/integrations/ra-mcp/tasks.mjs');
 const { dispatchCapacity } = await load('server/agent/dispatch-capacity.mjs');
@@ -612,4 +613,42 @@ run('dynamic matrix reports missing evidence and rejects unavailable modes witho
   assert.equal(apps.devin.capabilities.queue,false);
   await assert.rejects(native.sendNativeMessage(device, args, auth), { kind: 'temporarily_unavailable' });
   assert.equal(touches('queue').length, before);
+});
+
+run('Devin start_task can queue behind an owned turn and retains the original binding', async () => {
+  const original = await submit('devin-queue-predecessor', 'previous Devin task');
+  const row = rows.get(original.result.thread_id);
+  const stop = initializeDurableTaskDispatch(({ device: owner, client }) => owner === device.id && client === grant.client);
+  try {
+    const before = touches('submitPrompt').length, creates = touches('create').length;
+    const nativeQueues = touches('queue').length;
+    const inputs = { app, project_path: root, when: 'queue' };
+    const staged = await good('control', 'create_task', { ...inputs, prompt: 'queued Devin task' });
+    assert.equal(staged.result.next_action, 'start_task');
+    const start = { task_id: staged.task_id, client_request_id: 'devin-start-queue' };
+    const queued = await good('control', 'start_task', start);
+    assert.equal(queued.state, 'QUEUED');
+    assert.equal(queued.result.waiting_reason, 'session_busy_or_waiting');
+    assert.equal(queued.result.thread_id, row.threadId);
+    const cancelled = await good('control', 'submit_task', { ...inputs, continue_task_id: original.task_id,
+      prompt: 'cancelled queued task', client_request_id: 'devin-cancel-queue' });
+    assert.equal(cancelled.state, 'QUEUED');
+    assert.equal((await good('control', 'cancel_task', { task_id: cancelled.task_id })).result.state, 'CANCELLED');
+    assert.equal(touches('submitPrompt').length, before);
+    assert.equal(touches('queue').length, nativeQueues);
+
+    terminal(row, 'completed', 'previous Devin result');
+    for (let i = 0; i < 120 && !getStoredTask(device, staged.task_id).native_message_id; i++) await delay(50);
+    const receipt = await good('read', 'operation_status', { operation_id: queued.operation_id });
+    assert(['ACKNOWLEDGED', 'RUNNING'].includes(receipt.state));
+    assert.equal(receipt.result.thread_id, row.threadId);
+    assert.equal(receipt.result.native_message_id, row.human.at(-1).i);
+    assert.equal(receipt.result.native_turn_id, row.turnId);
+    assert.equal(row.human.at(-1).t, 'queued Devin task');
+    terminal(row, 'completed', 'queued Devin result');
+    assert.equal((await get(staged.task_id)).output, 'queued Devin result');
+    assert.equal((await good('control', 'start_task', start)).operation_id, queued.operation_id);
+    assert.equal(touches('submitPrompt').length, before + 1);
+    assert.equal(touches('create').length, creates);
+  } finally { stop(); }
 });
