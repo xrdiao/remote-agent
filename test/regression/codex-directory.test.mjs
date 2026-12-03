@@ -56,6 +56,34 @@ test('failed later history page discards partial results and retrieves exact ful
   await assert.rejects(readCodexHistory(client, thread.id), /原生历史绑定已变化/);
 });
 
+test('reading a desktop Codex session without a writer persists its title and latest user message time', async () => {
+  const client = new Client(), calls = [];
+  const file = path.join(cwd, 'codex-read-catalog.json');
+  const state = new CodexState({ client, file });
+  const native = { ...thread, id: 'desktop-thread', name: 'Desktop session', status: { type: 'active' } };
+  const startedAt = Math.floor(Date.now() / 1000) - 60;
+  const turns = [
+    { id: 'previous', startedAt: startedAt - 30, items: [{ type: 'userMessage' }] },
+    { id: 'latest', startedAt, items: [{ type: 'userMessage' }] },
+    { id: 'automatic', startedAt: startedAt + 30, items: [{ type: 'agentMessage' }] },
+  ];
+  client.request = async (method, args) => {
+    calls.push(method);
+    assert.equal(args.threadId, native.id);
+    if (method === 'thread/read') return { thread: native };
+    if (method === 'thread/turns/list') return { data: turns };
+    assert.fail(`Unexpected native request: ${method}`);
+  };
+
+  await state.read(native.id);
+
+  assert.deepEqual(calls, ['thread/read', 'thread/turns/list']);
+  assert.equal(state.canWrite(native.id), false);
+  assert.equal(readLibrary().codex?.[native.id]?.lastMessageAt, startedAt * 1000);
+  const restored = new CodexState({ client: new Client(), file });
+  assert.equal(restored.metadata.get(native.id)?.title, native.name);
+});
+
 test('single-flight catalogue stays cached and a native rename/delete outlives a stale scan', async () => {
   const client = new Client();
   const state = new CodexState({ client, file: null });

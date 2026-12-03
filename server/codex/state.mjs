@@ -484,7 +484,8 @@ export class CodexState extends EventEmitter {
   remember(thread) {
     if (this.childParents.has(thread.id)) return;
     thread.cwd = localFilePath(thread.cwd);
-    if (!this.canWrite(thread.id)) return;
+    // Native directory entries can be observed without resuming the thread.
+    if (!this.owns(thread.id) && !this.canWrite(thread.id)) return;
     this.observeUserMessage(thread, thread.turns?.findLast(turn => turn.startedAt > 0 && turn.items?.some(item => item.type === 'userMessage')));
     const previous = this.metadata.get(thread.id);
     const phoneControl = thread.phoneControl || previous?.phoneControl;
