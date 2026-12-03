@@ -669,3 +669,24 @@ NUC 自动化场景汇总 18 PASS、5 FAIL、2 BLOCKED。曾因测试工具前�
 - Devin 续写夹具覆盖输入未提交、发送控件禁用、handler 拒绝、已调用 handler 却读到文本不符的消息。轨迹分别指出实际 renderer 分支、门禁、已调用的 handler、读到的消息 ID 和排除原因；断言仍只尝试一次提交。Claude 夹具覆盖认证失败和取消延迟，能从原操作 ID 看出 SDK 中断应答、期限到达、转 UNKNOWN 与后续补记原生 CANCELLED 的顺序。
 - 新增诊断存储、Devin 回执、PWA 配对查询及停止关联共 4 个离线用例，并扩展现有 Claude 用例。回归 **308 通过，0 失败**。syntax、imports、page-exports、protocol、app-shell、arch 全部通过。前端本地候选版本为 v567，正式 3939 未参与验证。
 - 本地实现提交为 `c050b6f`、`150bfa7`、`b94e1b0`、`77d88a9`、`809de04`、`a918928`。运行时源指纹为 `d919f24075766d9e71aed66ad8516bfb27b7e2b15f3b96bb8912395e5f0af433`。
+
+## MCP 实机验收脚本与双机试跑 · 2026-12-03
+
+仓库入口为 [scripts/acceptance/run.mjs](../../scripts/acceptance/run.mjs)，用法与部署接口见 [README](../../scripts/acceptance/README.md)。脚本调用配对中继的 `ra_read` 与 `ra_control`，每次写入前保存稳定 client request ID 和 operation ID，未知回执按原 ID 读取。各软件各用单独的隔离 Git 项目。队列核对原生运行和真实入队，审批只批准可逐字匹配的本轮命令，历史按唯一标记和可见原生消息 ID 核对。退出码 0 为核心项通过，1 为核心项失败，2 为核心项阻塞，3 为连接、身份或 runner 故障。部署脚本可用 `--core` 选择确认门禁，用同一 run-id 的 `--phase before-restart` 与 `--phase after-restart` 核对外部重启前后。
+
+| 目标 / 软件 | 新建 / 续写 | 排队 | 审批 | 运行中取消 | 设置读写 | 历史 / 归档 / 容量 |
+| --- | --- | --- | --- | --- | --- | --- |
+| lihe Codex | PASS / PASS | **FAIL** | PASS | PASS | PASS | PASS / PASS / PASS |
+| lihe Cursor | **BLOCKED** `native_window_not_ready` | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED / 无 QA 会话 / PASS |
+| lihe Devin | **BLOCKED** `native_creation_window_missing_or_ambiguous` | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED / 无 QA 会话 / PASS |
+| NUC Claude | PASS / PASS | PASS | PASS | PASS | PASS | PASS / PASS / PASS |
+
+OpenCode 纳入脚本用例矩阵。两台能力表都返回 `native_api_unavailable`，本轮实机指定的软件范围未包含 OpenCode。当前 runner 对该前置条件记 BLOCKED。正式中继未切换版本或重启。
+
+- **Codex 排队失败**。在隔离项目新建后台线程 `01a23e2b-38db-7690-b63a-6768310fe901`。任务 `21317f1c-c9ad-4b06-a656-8df3f51d56f2` 原生进入 RUNNING。按项目调用 `submit_task when=queue`，带读回的模型 `gpt-6.2-sol` 与 effort `low`。任务 `9d5182cf-c6aa-450c-8b5e-2a9be0efe91a`、操作 `ebadc65a-4db5-5776-8eab-ddb6eda0616e` 返回 `{"state":"FAILED","error":"no_reusable_session","reason":"tuple_unconfirmed","thread_id":"","native_message_id":""}`。既有会话的显式续写队列方式此前也返回 `native_session_claimed`，对应操作 `8f0b5eb5-e53b-53e3-8ea6-89fad361ea9a`。第三轮核心门禁实际返回 1。
+- **Codex 审批和取消**。任务 `89f03868-f615-4c37-b6e6-c272d0f2f407` 读到 native WAITING 请求 `codexr-a12b7bf698a3771540d664d546dfaf299d39da4cded3d77d30fd1628711e661c`，批准操作 `851fb347-1010-51f3-8054-66bb44f48347`，最终 `approval_response.state=CONFIRMED`、`outcome=answered`、任务 COMPLETED。运行任务 `85f66ac4-f7d4-4713-8255-140d5c3cecb2` 的取消操作 `7fd7edf9-ea88-5aab-8650-2b43da52fbba` 从 RUNNING 收敛到 `CANCELLED/native_turn_interruption_confirmed`。effort 从 `low` 切到 `medium` 并恢复 `low`，两次原生读回均一致。
+- **NUC Claude**。同一会话 `2c654094-1f4a-4c3e-85db-016d54735e3a` 中，任务 `7687426c-8cce-4545-b9d5-4c3af0a29ba3` 首次回执 QUEUED，随后发送一次并完成。任务 `4f97e237-d2ae-46ce-84c4-ab56c7bcd5e4` 观察到审批请求 `5cb15806-aa15-429f-91a1-6273793bf63d`，批准后确认并完成。60 秒命令任务 `7bdeb5ec-9eca-458c-9381-cb357ee4a9be` 的取消操作 `fa57e48a-cba5-52b0-8ea9-60f486e7542d` 回执为 `RUNNING`、`cancel_requested=true`、`cancel_waiting.reason=native_tool_exit`，原 ID 随后达到 `CANCELLED/native_turn_interruption_confirmed`，结果 ID `11f1e007-0431-46a6-a749-10b69c44cdab`。定向设置任务 `d9948c53-1d77-4f86-953d-c4488adcc2f2` 的会话权限从 `default` 切换至 `plan` 并恢复，门禁退出 0。
+- **历史与收尾**。已部署的 Claude 历史响应只有 role/text。将原始实机响应按修正后的规则复核，5 个标记均可唯一定位用户消息和回复，见 `nuc-b562/history-readback.json`。首轮 JSON 保留严格要求历史携带 ID 时的旧脚本 FAIL。两台本轮建成的 3 条 Codex 与 2 条 Claude 会话均归档。四个指定软件最后均 `{"in_use":0,"available":3,"complete":true}`。
+- **重启门禁**。lihe 能对原 5 个 Codex 任务执行 `before-restart`，读取原终态并核对所有软件容量为空，退出 0。运行代际为 `192bd6d076244a7ba6abed9d6dfe908a`，PID 1259652，`NRestarts=0`。两台正式中继的 `after-restart` 实机结果为 BLOCKED。离线夹具通过独立启动代际验证了前后核对，并断言没有新增派发。
+- **证据与验证**。五轮的 JSON、Markdown 和原键账本，以及 lihe 的重启前检查点均在 [实机证据](../../_shots/mcp-acceptance/evidence/) 下。首轮和定向复测单独保留，覆盖脚本对 native queue 路由、旧版设置菜单和 Codex 命令批准引号的调整。全量回归 310 通过、0 失败。syntax、imports、page-exports、protocol、app-shell、arch 全过。
+- 本地实现提交为 `d8a20a9`，验收工具指纹为 `3e8682ef15e358632faf89979f60d85569b8df558445ab0eeacd05ad47cde191`。
