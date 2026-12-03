@@ -6,7 +6,9 @@ ChatGPT / Codex / 其他 Remote MCP Harness → HTTPS 入口 → RA Relay 的 `/
 
 RA MCP 不要求单独的 RA 账号。OAuth 用于兼容远程 MCP 客户端，支持 DCR、Authorization Code、PKCE S256、令牌刷新和撤销。授权绑定现有 RA 设备；使用令牌时仍复核设备配对与二次验证状态。MCP 接入不会替代手机端原有配对、PWA 或 WebSocket 工作流。
 
-默认不启用 MCP 入口。MCP 复用原生应用和 RA 的控制能力，任务状态、操作回执和客户端协议由接入层维护。发现问题时分别核对原生应用、RA 共享功能、应用适配器和 MCP，避免用接入层补丁掩盖原生状态或共享功能错误。
+默认不启用 MCP 入口。MCP 通过 `server/agents/registry.mjs` 选择驱动和传输，按 `server/agents/definitions.mjs` 的能力声明解析软件、项目和会话地址。PWA、MCP、Fusion 和受支持的 peer 动作复用 `server/drivers/<app>/` 的原生操作。OAuth、配对、项目授权、客户端协议、幂等操作和持久任务状态由接入层维护。审批初始化、调度容量和回执分类使用共享策略。
+
+新提交携带稳定请求 ID，回执关联原生会话、请求、消息、轮次或队列项。原生证据不足时，客户端沿原 ID 查询任务和操作账本。明确的原生失败记录为 FAILED，未决写入保留 UNKNOWN。软件和传输的差异落在驱动或声明中。[新增软件接入指南](../refactor/adding-an-app.md)
 
 ## 每台电脑单独启用
 

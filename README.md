@@ -243,7 +243,13 @@ RA 能操作当前电脑用户的真实文件与终端。只配对可信入口�
 
 详细文档与设计记录可能包含旧流程，当前入口和功能边界以本 README、源码及实际界面为准。
 
-源码目录：`server/` 中继、应用适配与 Fusion；`app/` 手机网页；`lib/` 认证、文件、通知等公共能力；`cli/` 设置与配对工具；`ubuntu_start/`、`window_start/` 平台快捷入口；`android/`、`ios/` 原生壳；`push-service/` iOS 推送转发服务。
+### 原生 Agent 架构
+
+PWA、RA MCP、Fusion 与已授权的 peer 工作区入口共用原生驱动。软件、能力和传输地址在 `server/agents/definitions.mjs` 声明，由 `server/agents/registry.mjs` 绑定到 `server/drivers/<app>/`。同一软件的发送、取消、审批和设置汇入各自驱动。Codex 的 App Server 与桌面窗口有各自的传输和回执，共用动作入口。peer 原生任务目前支持 OpenCode。
+
+原生策略、回执与检查规则见[新增软件接入指南](docs/refactor/adding-an-app.md)和[驱动迁移进度](docs/refactor/native-driver-progress.md)。
+
+`server/` 提供中继与 Agent 入口，`app/` 是手机网页，`lib/` 提供认证、文件与通知等公共能力。`cli/` 提供设置与配对工具，`ubuntu_start/` 和 `window_start/` 提供平台快捷入口。`android/` 和 `ios/` 提供原生壳，`push-service/` 提供 iOS 推送转发。
 
 日常静态检查和配对浏览器验收使用各自入口。
 
