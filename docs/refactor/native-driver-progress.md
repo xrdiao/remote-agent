@@ -354,3 +354,11 @@ NUC 的 Claude 任务 `when=queue` 此前返回 `native_operation_unsupported`�
 `send_message when=now` 可在原任务所属设备的兼容 SDK 回合里提交文本 priority next。原生回执区分同轮插话和下一轮执行。能力发现报告该设备当前能否排队或插话，`task_submission_modes` 为 `idle`、`queue`。
 
 新增 4 项离线回归，覆盖自动选中已有会话后等待空闲、续写队列取消、队列派发后迟到回执去重，以及插话能力和归属校验。完整回归 277 项通过，六项静态检查（含 arch）全部通过，架构基线仍为 5 处已审查分支、42 条直接导入、20 个各为 1 的动作计数。源码指纹 `4783d6e411de8ec8a67e307dbe7d69a43d3c94ef2b6fe75105ae8863a4b70b33`。未实机复验。
+
+### 修复上线与复测 · 2026-12-03 04:07–04:13
+
+- 上线 `6fe836b`（含 ef4434d、089c70a、6d7b5f2、6fe836b）：lihe 补丁 `p5-to-p6.patch`，指纹 34058926… → 4783d6e4…，PID 801694 → 922350，04:13:37 确认；NUC 工作树 2a949b9 → 6fe836b（`~/atest/ra-nuc-switch/update.sh`），PID 420754 → 438127，04:13:10 确认。分支已推送到 origin `6fe836b`。
+- NUC Claude PASS：`when=queue` → QUEUED → 空闲后在原会话发送并完成（`a6d1111b-9c4b-4eb9-9bf7-91b73f91ae6a`，P6_CLAUDE_QUEUE_OK）；长工具审批后取消 `998728c9-1860-45fc-bd18-8635fbf8cc7a` 最终 CANCELLED/native_turn_interruption_confirmed，会话显示 "[Request interrupted by user for tool use]"。
+- NUC Claude 遗留：批准长时间 Bash 后 approval_response 仍为 UNCONFIRMED，任务停在 WAITING（未转 RUNNING），说明本机 SDK 0.3.334 在该场景未发出 tool_progress；取消确认比请求晚约 45 秒，是否在命令运行中真正中断待核实。
+- lihe 回归：Codex `63be543e-…`、Cursor `cd5f0a02-…` 续写 PASS。
+- Devin 修复未实机复测：旧会话 `acp/devin-cli/marmalade-halibut` 仍停在审批提示并占住 Devin 窗口，新建报 native_creation_window_missing_or_ambiguous；需在 lihe 的 Devin 窗口里处理该提示后复测。
