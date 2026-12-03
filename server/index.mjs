@@ -24,8 +24,7 @@ import { attachFusionPresenter } from './fusion/presenter.mjs';
 import { terminalService } from './terminal-service.mjs';
 import { openCodeDriver } from './drivers/opencode/index.mjs';
 import { codexBackend } from './codex/state.mjs';
-import { claudeCode } from './claude/state.mjs';
-import { authorizeClaudeQueueMcp, startClaudeQueue } from './claude/queue.mjs';
+import { authorizeClaudeQueueMcp, claudeDriver, startClaudeQueue } from './drivers/claude/index.mjs';
 import { initializeUploads } from '../lib/uploads.mjs';
 import { stopPeerJobs } from './peer/jobs.mjs';
 import { connectNativeTaskSignals } from './agent/native-task-signals.mjs';
@@ -86,7 +85,7 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(s
   terminalService.dispose();
   openCodeDriver.runtime.close();
   stopClaudeQueue();
-  claudeCode.close();
+  claudeDriver.runtime.close();
   codexBackend.close();
   process.exit(code);
 });

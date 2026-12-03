@@ -107,7 +107,7 @@ export const agentDefinitions = defineAgentDefinitions([
     id: 'claude', name: 'Claude', role: 'executor',
     ui: { kind: 'headless', connection: true, sessionLibrary: true, capabilities: {
       ...noComposerUi, model: true, effort: true, fast: true, questions: true, approvals: true, attachments: true, editor: true, fileReferences: true,
-      terminal: true, usage: true, queue: true, queueEdit: true,
+      terminal: true, usage: true, queue: true, queueEdit: true, goalPause: false, goalResume: false,
     } },
     task: { order: 4, catalogOrder: 4, windowless: true, fencedSubmission: true, transports: { sdk: 'claude:agent-sdk' },
       directSubmissionFence: true, nativeDefaultApproval: true, retainCancelTurn: true,

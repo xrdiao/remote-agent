@@ -2,10 +2,8 @@ import { agentDefinitions } from '../../agents/definitions.mjs';
 import { randomUUID } from 'node:crypto';
 import { claudeCode, claudeDirectory } from './state.mjs';
 import { claudeSettings } from './settings.mjs';
-import { claudeSetting, changeClaudeSetting } from './session-settings.mjs';
-import { forkClaudeSession } from './fork.mjs';
-import { claudeMcpContent } from './content.mjs';
-import { beginNativeAppend, claudeQueueAction, claudeQueueRows, enqueueClaude, readMcpNativeAppend,
+import { claudeDriver, createClaudeDriver } from './driver.mjs';
+import { beginNativeAppend, readMcpNativeAppend,
   updateNativeAppend } from './queue.mjs';
 import { contentText, matchesUser, UUID } from './protocol.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../integrations/ra-mcp/task-adapter.mjs';
@@ -20,6 +18,7 @@ export const claudeTaskCapabilities = agentDefinitions.claude.task.capabilities;
 export function createClaudeTaskAdapter(definition, {
   state = claudeCode, allowWorkspace = workspaceAllowsSession, ackTimeoutMs = 20000, decisionTimeoutMs = 4500,
 } = {}) {
+  const driver = state === claudeCode ? claudeDriver : createClaudeDriver(state);
   const bind = (context, project, threadId) => taskBinding(definition, context.device, {
     project, threadId, transportId: transport,
   });
@@ -49,12 +48,12 @@ export function createClaudeTaskAdapter(definition, {
       waiting: '', dormant: false, updated: row.lastModified },
   });
   async function sessions(context, directory) {
-    const report = await state.available();
+    const report = await driver.runtime.probe();
     if (!report.sdk) return { sessions: [], reason: report.reason };
     if (report.executable.protected && report.executable.reason)
       return { sessions: [], reason: report.executable.reason };
     let rows;
-    try { rows = await state.list(directory); }
+    try { rows = await driver.session.listSessions(directory); }
     catch { return { sessions: [], reason: 'claude_session_catalog_unavailable' }; }
     const allowed = [];
     for (const row of rows) {
@@ -133,8 +132,8 @@ export function createClaudeTaskAdapter(definition, {
     }
     let accepted = false;
     try {
-      await state.info(exact, { allowArchived: true });
-      accepted = (await state.history(exact)).some(row => matchesUser(row, exact.threadId, messageId));
+      await driver.session.readSession(exact, { allowArchived: true });
+      accepted = (await driver.session.readHistory(exact)).some(row => matchesUser(row, exact.threadId, messageId));
       if (accepted && turn && !turn.finished) {
         turn.accept('sdk_history');
         return observation(exact, messageId, { ...turn.snapshot(), requestId, accepted: true });
@@ -181,8 +180,8 @@ export function createClaudeTaskAdapter(definition, {
     const current = await checked(binding, context, true);
     if (current.projectPath !== exact.projectPath || current.threadId !== exact.threadId
         || current.deviceId !== exact.deviceId || context.taskId && turn.taskId !== context.taskId) throw answerRejected();
-    state.answer(turn, prepared);
-    const receipt = await state.decisionReceipt(prepared, decisionTimeoutMs);
+    const respond = actionName === 'approve' ? driver.control.approve : driver.control.answerQuestion;
+    const { nativeResult: receipt } = await respond(exact, { turn, prepared, timeout: decisionTimeoutMs });
     const { id, native } = prepared.request.snapshot;
     return action(actionName, exact, turn, context, receipt ? 'confirmed' : 'acknowledged',
       { requestId: id, toolUseId: native.toolUseId, nativeResultId: receipt?.nativeResultId },
@@ -221,7 +220,7 @@ export function createClaudeTaskAdapter(definition, {
             || free && !free({ app: definition.id, threadId: ref.threadId, project: routing.project })) continue;
         // Discovery can trail a completed writer. Validate the precise revision
         // through the same binding used to resume, then check for concurrent writes.
-        const info = await state.info(ref).catch(() => null);
+        const info = await driver.session.readSession(ref).catch(() => null);
         if (!info || await state.foreignWrite(ref, info)) continue;
         return { sessions: [ref], route: {
           window_id: ref.windowId, thread_id: ref.threadId, sessionRoute: 'reused', reason: 'claude_sdk_session_reusable',
@@ -232,8 +231,8 @@ export function createClaudeTaskAdapter(definition, {
 
     async readSession(binding, args, context) {
       const exact = await checked(binding, context);
-      await state.info(exact);
-      const history = await state.history(exact);
+      await driver.session.readSession(exact);
+      const history = await driver.session.readHistory(exact);
       const busy = state.busy(exact.threadId) || (await state.nativeOwner(exact)).state === 'busy';
       scope(context, false);
       const before = args.before ? history.findIndex(row => row.uuid === args.before) : history.length;
@@ -258,27 +257,28 @@ export function createClaudeTaskAdapter(definition, {
       const project = await claudeDirectory(input.project || input.project_path);
       const threadId = randomUUID();
       if (!permitted(context, project, threadId)) throw new TaskAdapterError('binding_mismatch', 'session_not_allowed');
-      await state.runtime();
+      await driver.runtime.requireRuntime();
       return { input, binding: { ...bind(context, project, threadId), projectScope: input.project_scope } };
     },
 
     async createSession(plan, context) {
       const binding = await checked(plan.binding, context, true);
-      if (await state.info(binding, { newSession: true }))
-        throw new TaskAdapterError('binding_mismatch', 'native_creation_identity_mismatch');
-      context.auth?.authorizeDispatch?.();
-      await context.auth?.beforeCreate?.();
-      // SDK has no durable empty-session creation. Core stores this native
-      // sessionId reservation; the first exact prompt materializes it.
-      await context.auth?.onCreated?.({ window_id: binding.windowId, thread_id: binding.threadId, transport });
-      return { binding, outcome: 'submitted', persisted: false, observedAt: Date.now(), proof: evidence('creation', binding) };
+      const result = await driver.session.createSession(binding, {
+        beforeCreate: async () => {
+          context.auth?.authorizeDispatch?.();
+          await context.auth?.beforeCreate?.();
+        },
+        onCreated: () => context.auth?.onCreated?.({ window_id: binding.windowId, thread_id: binding.threadId, transport }),
+      });
+      return { binding, outcome: result.outcome, persisted: result.nativeResult.persisted,
+        observedAt: Date.now(), proof: result.proof };
     },
 
     async verifyBinding(binding, { preferred }, context) {
       const exact = await checked(binding, context, true);
       if (preferred && (preferred.thread_id !== exact.threadId || (preferred.window_id || undefined) !== exact.windowId))
         throw new TaskAdapterError('binding_mismatch', 'task_continuation_mismatch');
-      const info = await state.info(exact);
+      const info = await driver.session.readSession(exact);
       return { binding: { ...exact,
         session: toSession(context, exact.projectPath, info).session },
         proof: evidence('binding', exact) };
@@ -300,20 +300,26 @@ export function createClaudeTaskAdapter(definition, {
       if (created && (created.thread_id !== exact.threadId || (created.window_id || undefined) !== exact.windowId ||
           created.project !== exact.projectPath || created.app !== exact.app || created.transport !== transport ||
           created.task_id !== context.taskId)) throw new TaskAdapterError('binding_mismatch', 'native_creation_identity_mismatch');
-      const content = await claudeMcpContent(exact, args.message, args);
+      const content = await driver.files.prepareContent(exact, args.message, args);
       const stored = claudeSettings.get(exact.threadId);
       const model = args.model || stored.model;
       const effort = args.effort || (model === stored.model ? stored.effort : undefined);
       const fast = args.fast ? args.fast === 'on' : model === stored.model ? stored.fast : undefined;
       if (args.effort || args.fast) await state.checkSettings(exact.projectPath, { model, effort, fast });
-      const turn = await state.start(exact, { requestId, messageId, taskId: context.taskId, prompt: args.message, content, model, effort, fast,
-        created: Boolean(created), beforeSubmit: () => {
-          scope(context, true);
-          context.auth?.authorizeDispatch?.();
-          context.auth?.beforeAction?.();
-          context.auth?.beforeSubmit?.({ threadId: exact.threadId, requestId, method: 'query', messageId });
-        } });
-      const accepted = await state.accepted(turn, ackTimeoutMs).catch(() => false);
+      const { nativeResult: turn } = await driver.submission.send(exact, {
+        mode: 'start',
+        native: {
+          requestId, messageId, taskId: context.taskId, prompt: args.message, content, model, effort, fast,
+          created: Boolean(created), beforeSubmit: () => {
+            scope(context, true);
+            context.auth?.authorizeDispatch?.();
+            context.auth?.beforeAction?.();
+            context.auth?.beforeSubmit?.({ threadId: exact.threadId, requestId, method: 'query', messageId });
+          }
+        },
+      });
+      const { outcome } = await driver.submission.readReceipt(turn, ackTimeoutMs, { tolerateReadError: true });
+      const accepted = outcome === 'submitted';
       return submission(exact, context, requestId, messageId, accepted ? 'submitted' : 'unknown',
         accepted ? undefined : turn.finished?.reason === 'session_busy_or_waiting'
           ? 'session_busy_or_waiting' : 'native_receipt_pending', turn.accepted);
@@ -328,15 +334,22 @@ export function createClaudeTaskAdapter(definition, {
       if (!args.message?.trim() || Buffer.byteLength(args.message) > 16000)
         throw new TaskAdapterError('definitely_not_applied', 'invalid_task_prompt');
       const result = Promise.withResolvers();
-      state.appendNext(exact, { id, text: args.message, beforeSubmit: original => {
-        scope(context, true);
-        context.auth.authorizeDispatch?.();
-        context.auth.beforeSubmit({ threadId: exact.threadId, requestId: id, messageId: id, originalNativeMessageId: original });
-        beginNativeAppend(exact, id, original, args.message, { mcp: true });
-      }, update: change => {
-        const row = updateNativeAppend(exact, id, change);
-        if (appendTerminal(row) || row.state === 'UNKNOWN') result.resolve(row);
-      } });
+      await driver.submission.send(exact, {
+        mode: 'steer',
+        native: {
+          id, text: args.message,
+          beforeSubmit: original => {
+            scope(context, true);
+            context.auth.authorizeDispatch?.();
+            context.auth.beforeSubmit({ threadId: exact.threadId, requestId: id, messageId: id, originalNativeMessageId: original });
+            beginNativeAppend(exact, id, original, args.message, { mcp: true });
+          },
+          update: change => {
+            const row = updateNativeAppend(exact, id, change);
+            if (appendTerminal(row) || row.state === 'UNKNOWN') result.resolve(row);
+          }
+        },
+      });
       let timer;
       try {
         const row = await Promise.race([result.promise, new Promise(resolve => {
@@ -378,7 +391,7 @@ export function createClaudeTaskAdapter(definition, {
       if (!turn || prepared?.native !== exact.threadId || prepared.transport !== transport ||
           prepared.turnId !== messageId || prepared.messageId !== messageId)
         throw new TaskAdapterError('binding_mismatch', 'native_cancel_turn_changed');
-      const receipt = await state.interrupt(turn);
+      const { nativeResult: receipt } = await driver.control.cancel(exact, { turn });
       return action('cancel', exact, turn, context, receipt ? 'acknowledged' : 'unknown', {},
         receipt ? undefined : 'native_cancel_receipt_unconfirmed');
     },
@@ -388,7 +401,7 @@ export function createClaudeTaskAdapter(definition, {
     prepareQuestion: (binding, request, context) => prepare(binding, request, context, 'question'),
     approve: (binding, prepared, context) => answer(binding, prepared, context, 'approve'),
     answerQuestion: (binding, prepared, context) => answer(binding, prepared, context, 'answer'),
-    subscribeSignals: (_context, notify) => state.subscribe((binding, nativeMessageId, terminal) => notify({
+    subscribeSignals: (_context, notify) => driver.events.subscribe((binding, nativeMessageId, terminal) => notify({
       app: binding.app, binding,
       nativeMessageId, captureLocal: true, changed: true, terminal,
     })),
@@ -397,28 +410,30 @@ export function createClaudeTaskAdapter(definition, {
       const exact = await checked(binding, context, true);
       if (!context.auth?.queueClient || args.attachments?.length || args.file_references?.length)
         throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
-      await state.info(exact);
+      await driver.session.readSession(exact);
       scope(context, true);
-      const row = enqueueClaude(exact, args.operation_id, args.message, context.auth.queueClient);
+      const { nativeResult: row } = await driver.submission.send(exact, {
+        mode: 'queue', native: { id: args.operation_id, text: args.message, client: context.auth.queueClient },
+      });
       return { ...row, queue_id: row.id, queued: row.state === 'QUEUED', thread_id: exact.threadId };
     },
     async readQueue(binding, _args, context) {
       const exact = await checked(binding, context);
-      return { queue: 'ra_next_turn', items: claudeQueueRows(exact) };
+      return { queue: 'ra_next_turn', items: driver.submission.readQueue(exact) };
     },
     async queueAction(binding, args, context) {
       const exact = await checked(binding, context, args.queue_action !== 'read');
-      return claudeQueueAction(exact, args.queue_id, args.queue_action, args.text);
+      return driver.submission.queueAction(exact, args.queue_id, args.queue_action, args.text);
     },
     async readSettings(binding, args, context) {
       const exact = await checked(binding, context);
-      await state.info(exact);
-      return claudeSetting(state, exact, args.kind);
+      await driver.session.readSession(exact);
+      return driver.settings.readSettings(exact, args.kind);
     },
     async updateSettings(binding, args, context) {
       const exact = await checked(binding, context, true);
-      await state.info(exact);
-      const result = await changeClaudeSetting(state, exact, args.kind, args.value, () => {
+      await driver.session.readSession(exact);
+      const { nativeResult: result } = await driver.settings.updateSettings(exact, args.kind, args.value, () => {
         scope(context, true);
         context.auth?.authorizeDispatch?.();
       }, { applyLive: false });
@@ -426,39 +441,27 @@ export function createClaudeTaskAdapter(definition, {
     },
     async manageSession(binding, args, context) {
       const exact = await checked(binding, context, args.action !== 'session_actions');
-      const { sdk } = await state.sdk();
-      const methods = { rename: 'renameSession', archive: 'archiveSession', delete: 'deleteSession', fork: 'forkSession' };
       if (args.action === 'session_actions') {
-        await state.info(exact);
-        return { actions: Object.keys(methods).filter(key => typeof sdk[methods[key]] === 'function'
-          && (key !== 'fork' || typeof sdk.importSessionToStore === 'function')) };
+        await driver.session.readSession(exact);
+        return driver.session.manageSession(exact, { action: 'actions' });
       }
       const name = args.session_action;
       if (args.up_to_message_id && name !== 'fork')
         throw new TaskAdapterError('definitely_not_applied', 'invalid_claude_fork_boundary');
-      if (name === 'fork') return forkClaudeSession(state, exact,
-        { title: (args.name || '').trim(), upToMessageId: args.up_to_message_id },
-        () => { scope(context, true); context.auth?.authorizeDispatch?.(); },
-        id => permitted(context, exact.projectPath, id));
-      const method = Object.hasOwn(methods, name) && methods[name];
-      if (!method || typeof sdk[method] !== 'function') throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
-      const title = (args.name || '').trim();
-      if (name === 'rename' && !title) throw new TaskAdapterError('definitely_not_applied', 'invalid_session_name');
-      return state.mutateSession(exact, { allowArchived: name === 'delete' }, async () => {
+      function authorizeFork() {
+        scope(context, true);
+        context.auth?.authorizeDispatch?.();
+      }
+      async function authorizeMutation() {
         await checked(binding, context, true);
         context.auth?.authorizeDispatch?.();
-        try {
-          const opts = { dir: exact.projectPath };
-          await sdk[method](exact.threadId, ...(name === 'rename' ? [title, opts] : [opts]));
-          const current = await sdk.getSessionInfo(exact.threadId, opts);
-          if (name === 'delete' ? current !== undefined : name === 'archive'
-            ? current?.archived !== true : current?.customTitle !== title)
-            throw new Error('claude_session_mutation_unconfirmed');
-        } catch (cause) {
-          throw new TaskAdapterError('outcome_unknown', 'claude_session_mutation_unconfirmed', { cause });
-        }
-        return { ok: true, action: name, thread_id: exact.threadId };
+      }
+      const { nativeResult } = await driver.session.manageSession(exact, {
+        action: name, title: (args.name || '').trim(), upToMessageId: args.up_to_message_id,
+        authorize: name === 'fork' ? authorizeFork : authorizeMutation,
+        allowChild: id => permitted(context, exact.projectPath, id),
       });
+      return nativeResult;
     },
   };
 }

@@ -6,7 +6,7 @@ import { createCodexTaskAdapter } from '../integrations/ra-mcp/task-adapters/cod
 import { createFusionProviderRegistry, defineFusionProvider } from '../fusion/provider-contract.mjs';
 import { NativeAgentProvider } from '../fusion/providers/window.mjs';
 import { backgroundCodex } from '../fusion/providers/codex-backend.mjs';
-import { fusionClaude } from '../fusion/providers/claude.mjs';
+import { claudeUi as claude, createClaudeTaskAdapter, fusionClaude } from '../drivers/claude/index.mjs';
 import { agentDefinitions } from './definitions.mjs';
 import { EDITORS } from '../config.mjs';
 import { listWindows, codexWindows } from '../windows.mjs';
@@ -15,8 +15,6 @@ import * as cursor from '../apps/cursor.mjs';
 import * as devin from '../apps/devin.mjs';
 import * as codex from '../apps/codex.mjs';
 import * as fusion from '../apps/fusion.mjs';
-import * as claude from '../apps/claude.mjs';
-import { createClaudeTaskAdapter } from '../integrations/ra-mcp/task-adapters/claude.mjs';
 
 const editor = app => EDITORS.find(item => item.app === app);
 const windowProvider = ({ id: app, name, fusion }) =>

@@ -12,7 +12,7 @@ import { codexBackend, CODEX_BACKEND } from './codex/state.mjs';
 import { adapter as codexAdapter } from './apps/codex.mjs';
 import { Cdp } from './cdp.mjs';
 import { helpersCall } from './page/build.mjs';
-import { claudeOverview, claudePreview, refreshClaudeOverview, settleClaudeOverview } from './claude/overview.mjs';
+import { claudeOverview, claudePreview, refreshClaudeOverview, settleClaudeOverview } from './drivers/claude/index.mjs';
 
 const APP = { cursor: 'Cursor', codex: 'Codex', devin: 'Devin' };
 const FUSION_RECENT_MS = 24 * 3600 * 1000;

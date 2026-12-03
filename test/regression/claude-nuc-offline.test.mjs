@@ -18,14 +18,14 @@ fs.writeFileSync(outside, 'secret'); fs.writeFileSync(path.join(project, 'a.txt'
 try { fs.symlinkSync(outside, path.join(project, 'link.txt')); } catch {}
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
-const { claudeCode } = await load('server/claude/state.mjs');
+const { claudeCode } = await load('server/drivers/claude/state.mjs');
 const { Session } = await load('server/session.mjs');
 const { registerUpload, uploads } = await load('lib/uploads.mjs');
 const { overviewSnapshot, overviewPreview, refreshHeadlessOverview } = await load('server/overview.mjs');
 const { manageOverviewSession } = await load('server/overview-actions.mjs');
-const { claudeSettings } = await load('server/claude/settings.mjs');
+const { claudeSettings } = await load('server/drivers/claude/settings.mjs');
 const { computerId, saveState } = await load('lib/auth.mjs');
-const T = await load('server/claude/transcript.mjs');
+const T = await load('server/drivers/claude/transcript.mjs');
 const { getTaskAdapter, getUiAdapter } = await load('server/agents/registry.mjs');
 const { readLibrary } = await load('lib/session-library.mjs');
 

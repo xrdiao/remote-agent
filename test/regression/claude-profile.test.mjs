@@ -13,7 +13,7 @@ assert(path.basename(home).startsWith('.test-'));
 assert.equal(process.platform, 'linux');
 assert.notEqual(process.getuid(), 0);
 
-const load = name => import(pathToFileURL(path.join(candidate, 'server/claude', name)));
+const load = name => import(pathToFileURL(path.join(candidate, 'server/drivers/claude', name)));
 const { claudeProfileReason, createSdkLoader } = await load('sdk.mjs');
 const { ClaudeState } = await load('state.mjs');
 const loadSdk = createSdkLoader(() => pathToFileURL(readerEntry).href);

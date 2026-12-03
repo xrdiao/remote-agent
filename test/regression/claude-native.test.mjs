@@ -9,10 +9,10 @@ import test from 'node:test';
 assert.equal(homedir(), process.env.RA_MCP_TEST_ROOT);
 const candidate = process.env.RA_QA_CANDIDATE;
 const load = relative => import(pathToFileURL(path.join(candidate, relative)));
-const { createSdkLoader, cliOption, readClaudeAgents } = await load('server/claude/sdk.mjs');
-const { ClaudeState } = await load('server/claude/state.mjs');
-const { createClaudeReceiptStore } = await load('server/claude/receipts.mjs');
-const { createClaudeTaskAdapter } = await load('server/integrations/ra-mcp/task-adapters/claude.mjs');
+const { createSdkLoader, cliOption, readClaudeAgents } = await load('server/drivers/claude/sdk.mjs');
+const { ClaudeState } = await load('server/drivers/claude/state.mjs');
+const { createClaudeReceiptStore } = await load('server/drivers/claude/receipts.mjs');
+const { createClaudeTaskAdapter } = await load('server/drivers/claude/task.mjs');
 const { agentDefinitions } = await load('server/agents/definitions.mjs');
 const { createNativeTaskRoutes } = await load('server/integrations/ra-mcp/native-apps.mjs');
 
@@ -29,7 +29,7 @@ await fs.writeFile(launcher, [
   'printf "%s\\n" "error: unknown option \'--json\'" >&2',
   'exit 1',
 ].join('\n') + '\n', { mode: 0o700 });
-const entry = pathToFileURL(path.join(candidate, 'server/claude/sdk.mjs')).href;
+const entry = pathToFileURL(path.join(candidate, 'server/drivers/claude/sdk.mjs')).href;
 const checked = (state, timeout = 150) => createClaudeTaskAdapter(agentDefinitions.claude, {
   state, allowWorkspace: row => row.workspace === project, ackTimeoutMs: timeout,
 });

@@ -18,7 +18,8 @@ export async function manageNativeClaudeSession(state, binding, { action, title,
     const options = { dir: projectPath };
     try {
       await sdk[method](threadId, ...(action === 'rename' ? [title, options] : [options]));
-      const current = await sdk.getSessionInfo(threadId, options);
+      const current = action === 'delete' ? await sdk.getSessionInfo(threadId, options)
+        : await state.info(binding, { allowArchived: action === 'archive' });
       if (action === 'delete' ? current !== undefined : current?.sessionId !== threadId ||
           (action === 'archive' ? current.archived !== true : current.customTitle !== title))
         throw new Error('claude_session_mutation_unconfirmed');

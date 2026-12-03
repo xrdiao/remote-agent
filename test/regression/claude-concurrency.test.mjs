@@ -21,7 +21,7 @@ const ref = (projectPath, threadId) => ({ app: 'claude', transportId: 'claude:ag
 const a = ref(projectA, threadA), b = ref(projectB, threadB);
 const row = (ref, customTitle) => ({ sessionId: ref.threadId, cwd: ref.projectPath, customTitle, fileSize: 20,
   lastModified: 10 });
-const { ClaudeState, claudeCode } = await load('server/claude/state.mjs');
+const { ClaudeState, claudeCode } = await load('server/drivers/claude/state.mjs');
 
 test('a hanging model probe in A does not block B; A still checks its writer after closing the probe', { timeout: 3000 }, async () => {
   const metadata = Promise.withResolvers(), started = Promise.withResolvers();
@@ -82,7 +82,7 @@ registerHooks({ load(url, context, next) {
 } });
 const { handleApi } = await import(apiUrl);
 const { codexBackend } = await load('server/codex/state.mjs');
-const { catalogSession, noteSessionMutation, refreshClaudeOverview, settleClaudeOverview } = await load('server/claude/overview.mjs');
+const { catalogSession, noteSessionMutation, refreshClaudeOverview, settleClaudeOverview } = await load('server/drivers/claude/overview.mjs');
 const { readLibrary, publishSessionChange } = await load('lib/session-library.mjs');
 
 test('shared overview returns while Claude catalog is held; exact lookup skips held history scans', { timeout: 3000 }, async () => {
@@ -164,7 +164,7 @@ test('the original PWA toolbar exposes Claude permission selection and keeps oth
 
 test('persisted v562 empty mode follows native settings while new and model-only choices stay manual', async () => {
   const { readState, saveState } = await load('lib/auth.mjs');
-  const { createClaudeSettings, NATIVE_MODE } = await load('server/claude/settings.mjs');
+  const { createClaudeSettings, NATIVE_MODE } = await load('server/drivers/claude/settings.mjs');
   const native = randomUUID(), manual = randomUUID(), modelOnly = randomUUID(), fresh = randomUUID(), inherited = randomUUID();
   saveState({ claudeSelections: {
     [native]: { model: 'opus', mode: '' },

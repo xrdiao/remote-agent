@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 
-const { claudeFileMentions } = await import(pathToFileURL(path.join(process.env.CANDIDATE, 'server/claude/file-mentions.mjs')).href);
+const { claudeFileMentions } = await import(pathToFileURL(path.join(process.env.CANDIDATE, 'server/drivers/claude/file-mentions.mjs')).href);
 const root = fs.mkdtempSync(path.join(homedir(), 'project-'));
 for (const file of ['src/app.js', 'src/lib/apple.ts', 'README.md', 'node_modules/x/app.js', 'docs/my notes.md'])
   fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }), fs.writeFileSync(path.join(root, file), '');

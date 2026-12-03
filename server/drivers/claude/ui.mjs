@@ -5,7 +5,6 @@ import { SourceRef, projectWritablePath } from '../../session/source-ref.mjs';
 import { safeHomePath, projectList, createProjectFolder } from '../../agent/project-paths.mjs';
 import { invalidateSelection, rememberSelection } from '../../../lib/auth.mjs';
 import { projectPathAllowed, samePath } from '../../../lib/platform.mjs';
-import { claudeFileMentions } from './file-mentions.mjs';
 import { resolveLocal, writeTextFile } from '../../../lib/files.mjs';
 import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../../lib/uploads.mjs';
 import { publishSessionChange, rememberSessionMessage, rememberSessionStatuses, removeLibrarySession } from '../../../lib/session-library.mjs';
@@ -13,14 +12,12 @@ import { cdpRead, awaitCdpRead } from '../../cdp.mjs';
 import { currentOperation, withOperation } from '../../operations.mjs';
 import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
 import { watchChatUpdates } from '../../agent/updates.mjs';
-import { claudeUploadBlock } from './content.mjs';
-import { beginNativeAppend, claudeAppendNotices, claudeQueueAction, claudeQueueRows, enqueueClaude,
+import { beginNativeAppend, claudeAppendNotices,
   nativeAppendReceipt, updateNativeAppend, watchClaudeQueue } from './queue.mjs';
 import { claudeCode, claudeDirectory, sameClaudeConversation } from './state.mjs';
 import { UUID } from './protocol.mjs';
 import { claudeSettings } from './settings.mjs';
-import { changeClaudeSetting, claudeSetting } from './session-settings.mjs';
-import { forkClaudeSession } from './fork.mjs';
+import { claudeDriver } from './driver.mjs';
 import { claudeChat, conversationRows, modelLabel, runOf, settingsKey } from './chat.mjs';
 import { chatItems, contextUsage, fileChanges, lastRun, transcriptRows } from './transcript.mjs';
 import { catalogSession, claudeRef, noteSessionMutation, sessionTitle, settleClaudeOverview } from './overview.mjs';
@@ -31,7 +28,6 @@ const PDF_REQUEST_LIMIT = 30_000_000;
 const FOREIGN_POLL_MS = 4000;
 const NEW = 'new:';
 const name = 'Claude Code';
-const MANAGED = { rename: 'renameSession', archive: 'archiveSession', delete: 'deleteSession', fork: 'forkSession' };
 const REASONS = {
   session_busy_or_waiting: '该会话正在运行，或正被其他 Claude Code 窗口使用，请稍后再试',
   native_session_missing: 'Claude Code 会话已不存在，请刷新列表',
@@ -93,7 +89,7 @@ function publish(s, sent) {
   }
   const appendNotices = claudeAppendNotices(ref);
   const active = claudeCode.interactive(ref);
-  s.emit({ t: 'chat', sel: s.selectionKey(), chat: { ...chat, queued: claudeQueueRows(ref), appendNotices,
+  s.emit({ t: 'chat', sel: s.selectionKey(), chat: { ...chat, queued: claudeDriver.submission.readQueue(ref), appendNotices,
     claudeCanAppend: claudeCode.canAppendNext(active), windowed: true, earlier: view.start > 0, empty: !s.threadId } }, sent);
 }
 
@@ -111,7 +107,7 @@ async function reload(s) {
     do {
       view.reloadAgain = false;
       const turn = view.lastTurn;
-      const history = await cdpRead.run(null, () => claudeCode.history(native(s, binding.threadId, binding.windowId))).catch(() => null);
+      const history = await cdpRead.run(null, () => claudeDriver.session.readHistory(native(s, binding.threadId, binding.windowId))).catch(() => null);
       if (!history || s.claudeView !== view || !binding.isCurrent(s)) return false;
       setHistory(view, history);
       // A finished turn's frames are in the transcript now, or never will be.
@@ -128,7 +124,7 @@ async function foreignChange(s) {
   if (!view || !ref.threadId || claudeCode.viewing(ref) || view.reloading || view.checking) return false;
   view.checking = true;
   try {
-    const info = await cdpRead.run(null, () => claudeCode.info(ref, { newSession: true })).catch(() => null);
+    const info = await cdpRead.run(null, () => claudeDriver.session.readSession(ref, { newSession: true })).catch(() => null);
     const stamp = info && info.lastModified + ':' + info.fileSize;
     const previous = view.stamp;
     if (stamp) view.stamp = stamp;
@@ -138,7 +134,7 @@ async function foreignChange(s) {
 
 function watch(s) {
   return watchChatUpdates(s, refresh => {
-    const stop = claudeCode.watchView(binding => {
+    const stop = claudeDriver.events.watchView(binding => {
       if (binding.threadId !== s.threadId || binding.projectPath !== s.windowId) return;
       const turn = s.claudeView?.lastTurn;
       if (turn?.released && s.claudeView.reloadedTurn !== turn) void reload(s).then(refresh, () => {});
@@ -164,15 +160,15 @@ async function bind(s, req) {
   const directory = await localDirectory(req.project?.root || (path.isAbsolute(req.windowId || '') ? req.windowId : undefined));
   let id = req.threadId || '';
   if (!id && !req.newSession) {
-    const sessions = await awaitCdpRead(claudeCode.list(directory));
+    const sessions = await awaitCdpRead(claudeDriver.session.listSessions(directory));
     for (const row of sessions) {
       if (await claudeDirectory(row.cwd).catch(() => null) === directory) { id = row.sessionId; break; }
     }
   }
   const ref = native(s, id, directory);
   const currentTurn = id ? claudeCode.viewing(ref) : null;
-  if (id) await awaitCdpRead(claudeCode.info(ref, { newSession: !!currentTurn }));
-  const history = id ? await awaitCdpRead(claudeCode.history(ref)) : [];
+  if (id) await awaitCdpRead(claudeDriver.session.readSession(ref, { newSession: !!currentTurn }));
+  const history = id ? await awaitCdpRead(claudeDriver.session.readHistory(ref)) : [];
   origin.assertCurrent(s);
   cdpRead.getStore()?.throwIfAborted();
   s.replaceBinding({ app: 'claude', targetId: 'claude', windowId: directory, threadId: id, selectedThread: id,
@@ -186,7 +182,7 @@ async function bind(s, req) {
 
 async function list(s, m) {
   const origin = ConversationRef.capture(s);
-  const rows = await awaitCdpRead(claudeCode.list());
+  const rows = await awaitCdpRead(claudeDriver.session.listSessions());
   origin.assertCurrent(s);
   const { home } = safeHomePath();
   s.emit({ t: 'agents', app: 'claude', sel: origin.key, silent: m.silent === true,
@@ -208,30 +204,27 @@ async function sessionRef(s, id) {
   return native(s, id, row.directory);
 }
 
-// Native management for the session list and the overview. The ownership checks
-// and the read-back match the task owner's session management.
+// Add UI/library effects only after the driver observes the native mutation.
 export async function manageClaudeSession(ref, action, title, upToMessageId) {
-  const { sdk } = await claudeCode.sdk();
-  if (action === 'actions') return { actions: Object.keys(MANAGED).filter(key => typeof sdk[MANAGED[key]] === 'function'
-    && (key !== 'fork' || typeof sdk.importSessionToStore === 'function')) };
+  if (action === 'actions') return claudeDriver.session.manageSession(ref, { action });
   if (action === 'fork') {
-    const result = await forkClaudeSession(claudeCode, ref, { title: String(title || '').trim().slice(0, 80), upToMessageId });
-    noteSessionMutation(result.thread_id);
-    return result;
-  }
-  const act = action === 'remove' ? 'delete' : action, method = Object.hasOwn(MANAGED, act) && MANAGED[act];
-  if (!method || typeof sdk[method] !== 'function') throw Error('不支持的 Claude Code 会话操作');
-  const next = String(title || '').trim().slice(0, 200), id = ref.threadId, options = { dir: ref.projectPath };
-  if (act === 'rename' && !next) throw Error('会话名称不能为空');
-  try {
-    await claudeCode.mutateSession(ref, { allowArchived: act === 'delete' }, async () => {
-      await sdk[method](id, ...(act === 'rename' ? [next, options] : [options]));
-      const current = await sdk.getSessionInfo(id, options);
-      if (act === 'delete' ? current !== undefined : act === 'archive' ? current?.archived !== true : current?.customTitle !== next)
-        throw Object.assign(Error(REASONS.claude_session_mutation_unconfirmed), { outcomeUnknown: true });
+    const { nativeResult } = await claudeDriver.session.manageSession(ref, {
+      action, title: String(title || '').trim().slice(0, 80), upToMessageId,
     });
-  } catch (error) { throw REASONS[error?.code] ? Error(REASONS[error.code], { cause: error }) : error; }
-  finally { noteSessionMutation(id); }
+    noteSessionMutation(nativeResult.thread_id);
+    return nativeResult;
+  }
+  const act = action === 'remove' ? 'delete' : action;
+  const next = String(title || '').trim().slice(0, 200), id = ref.threadId;
+  try {
+    await claudeDriver.session.manageSession(ref, { action: act, title: next });
+  } catch (error) {
+    if (error.code === 'native_operation_unsupported') throw Error('不支持的 Claude Code 会话操作');
+    if (error.code === 'invalid_session_name') throw Error('会话名称不能为空');
+    if (REASONS[error.code]) throw Object.assign(Error(REASONS[error.code], { cause: error }),
+      error.outcomeUnknown ? { outcomeUnknown: true } : {});
+    throw error;
+  } finally { noteSessionMutation(id); }
   if (act === 'rename') publishSessionChange('claude', id, { action: 'rename', title: next });
   else if (act === 'archive') publishSessionChange('claude', id, { action: 'archive' });
   else {
@@ -286,20 +279,17 @@ const routes = {
     const origin = ConversationRef.capture(this), signal = cdpRead.getStore(), operation = currentOperation();
     const prompt = typeof m.text === 'string' ? m.text : '';
     const files = pendingUploads(origin.key, this.deviceId);
-    if (m.goal === true) {
-      if (!origin.threadId || files.length || !/^\/goal(?:\s|$)/.test(prompt.trim()))
-        throw Error('请在已绑定的 Claude 会话操作 Goal');
-      const { commands } = await awaitCdpRead(claudeCode.metadata(origin.windowId));
-      origin.assertCurrent(this);
-      if (!commands.some(row => row.name === 'goal')) throw Error('当前 Claude Code 未提供 /goal');
-    }
+    if (m.goal === true) await awaitCdpRead(claudeDriver.goal.verifyCommand(fromView(this), prompt, files.length,
+      () => origin.assertCurrent(this)));
     if (m.when === 'queue') {
       if (!origin.threadId || files.length) throw Error('RA 排队只接受已有 Claude 会话的文本消息');
       const ref = fromView(this);
-      await claudeCode.info(ref);
+      await claudeDriver.session.readSession(ref);
       signal?.throwIfAborted();
       origin.assertCurrent(this);
-      const row = enqueueClaude(ref, m.requestId, prompt);
+      const { nativeResult: row } = await claudeDriver.submission.send(ref, {
+        mode: 'queue', native: { id: m.requestId, text: prompt },
+      });
       markSendSubmitted();
       this.emit({ t: 'sent', requestId: m.requestId, sel: origin.key, draft: m.draft, queueId: row.id,
         queued: row.state === 'QUEUED', pending: row.state === 'UNKNOWN' || row.state === 'SUBMITTING',
@@ -320,19 +310,26 @@ const routes = {
       if (previous) return emit(previous);
       const receipt = Promise.withResolvers();
       let sent = false;
-      claudeCode.appendNext(ref, { id, text: prompt, beforeSubmit: original => {
-        signal?.throwIfAborted();
-        origin.assertCurrent(this);
-        beginNativeAppend(ref, id, original, prompt);
-        markSendSubmitted();
-      }, update: result => {
-        const row = updateNativeAppend(ref, id, result);
-        if (row.state !== 'UNKNOWN' || !sent) {
-          emit(row);
-          sent = row.state !== 'UNKNOWN';
-        }
-        receipt.resolve();
-      } });
+      await claudeDriver.submission.send(ref, {
+        mode: 'steer',
+        native: {
+          id, text: prompt,
+          beforeSubmit: original => {
+            signal?.throwIfAborted();
+            origin.assertCurrent(this);
+            beginNativeAppend(ref, id, original, prompt);
+            markSendSubmitted();
+          },
+          update: result => {
+            const row = updateNativeAppend(ref, id, result);
+            if (row.state !== 'UNKNOWN' || !sent) {
+              emit(row);
+              sent = row.state !== 'UNKNOWN';
+            }
+            receipt.resolve();
+          }
+        },
+      });
       // Release the request even if native acceptance is still pending; the operation keeps its original UUID.
       let timer;
       try {
@@ -347,7 +344,7 @@ const routes = {
     const tooLarge = 'PDF 和其他附件合计超过 Claude 原生请求限制，请分批发送';
     if (hasPdf && files.reduce((size, [, file]) => size + file.size, 0) > PDF_REQUEST_LIMIT * 3 / 4)
       throw Error(tooLarge);
-    const blocks = await Promise.all(files.map(([, file]) => claudeUploadBlock(file)));
+    const blocks = await Promise.all(files.map(([, file]) => claudeDriver.files.uploadAttachment(file)));
     if (hasPdf && Buffer.byteLength(JSON.stringify(blocks)) > PDF_REQUEST_LIMIT) throw Error(tooLarge);
     signal?.throwIfAborted();
     origin.assertCurrent(this);
@@ -358,38 +355,41 @@ const routes = {
     const draft = this.claudeDrafts?.get(origin.key);
     const choice = claudeSettings.get(origin.threadId || origin.windowId);
     let binding = origin;
-    const turn = await claudeCode.start(native(this, id, origin.windowId), { requestId: m.requestId || messageId,
-      messageId, prompt, ...choice, created,
-      ...(blocks.length && { content: [...(prompt.trim() ? [{ type: 'text', text: prompt }] : []), ...blocks] }),
-      beforeSubmit: () => {
-        signal?.throwIfAborted();
-        origin.assertCurrent(this);
-        markSendSubmitted();
-        if (!created) return;
-        SessionBinding.commit(this, { threadId: id, selectedThread: id });
-        binding = ConversationRef.capture(this);
-        claudeSettings.inherit(origin.windowId, id);
-        for (const [, file] of pendingUploads(origin.key, this.deviceId)) updateUpload(file, { sel: binding.key });
-        if (draft) {
-          this.claudeDrafts.delete(origin.key);
-          this.claudeDrafts.set(binding.key, draft);
+    const { nativeResult: turn } = await claudeDriver.submission.send(native(this, id, origin.windowId), {
+      mode: 'start',
+      native: {
+        requestId: m.requestId || messageId,
+        messageId, prompt, ...choice, created,
+        ...(blocks.length && { content: [...(prompt.trim() ? [{ type: 'text', text: prompt }] : []), ...blocks] }),
+        beforeSubmit: () => {
+          signal?.throwIfAborted();
+          origin.assertCurrent(this);
+          markSendSubmitted();
+          if (!created) return;
+          SessionBinding.commit(this, { threadId: id, selectedThread: id });
+          binding = ConversationRef.capture(this);
+          claudeSettings.inherit(origin.windowId, id);
+          for (const [, file] of pendingUploads(origin.key, this.deviceId)) updateUpload(file, { sel: binding.key });
+          if (draft) {
+            this.claudeDrafts.delete(origin.key);
+            this.claudeDrafts.set(binding.key, draft);
+          }
+          rememberSelection(this.deviceId, selected(this));
+          attached(this, false, origin.key);
+          this.stopChatUpdates();
+          this.chatUpdatesStop = watch(this);
         }
-        rememberSelection(this.deviceId, selected(this));
-        attached(this, false, origin.key);
-        this.stopChatUpdates();
-        this.chatUpdatesStop = watch(this);
-      } });
+      },
+    });
     Object.assign(view, { lastTurn: turn, live: turn.live });
     if (view.rows.length - view.start > PAGE * 2) view.start = view.rows.length - PAGE;
     this.draftEpoch = m.draftEpoch || this.draftEpoch;
     operation?.expectReceipt();
     const receipt = async () => {
-      let accepted;
-      try { accepted = await claudeCode.accepted(turn, 20000); }
-      catch { accepted = false; }
+      const { outcome } = await claudeDriver.submission.readReceipt(turn, 20000, { tolerateReadError: true });
       operation?.releaseReceipt();
       const common = { requestId: m.requestId, sel: binding.key, materializedFrom: created ? origin.key : undefined };
-      if (accepted) {
+      if (outcome === 'submitted') {
         rememberSessionMessage('claude', id, Date.now());
         if (this.claudeDrafts?.get(binding.key) === draft) this.claudeDrafts?.delete(binding.key);
         const consumedUploadIds = consumePendingUploads(files, binding.key);
@@ -405,7 +405,7 @@ const routes = {
     assertView(this, m);
     const turn = claudeCode.interactive(fromView(this));
     if (!turn) return false;
-    if (!await claudeCode.interrupt(turn)) throw Error('Claude Code 停止请求的原生回执待确认');
+    if ((await claudeDriver.control.cancel(fromView(this), { turn })).outcome !== 'submitted') throw Error('Claude Code 停止请求的原生回执待确认');
     return true;
   },
   async refresh() {
@@ -441,9 +441,8 @@ const routes = {
       assertView(this, m);
       if (typeof m.item !== 'string' || !m.item.startsWith('permission:')) return false;
       const turn = claudeCode.interactive(fromView(this));
-      const prepared = claudeCode.prepareRequest(turn, m.item.slice(11), 'permission', m.actionId);
-      claudeCode.answer(turn, prepared);
-      clicked = !!await claudeCode.decisionReceipt(prepared, 4500);
+      const receipt = await claudeDriver.control.approve(fromView(this), { turn, requestId: m.item.slice(11), decision: m.actionId });
+      clicked = receipt.outcome === 'submitted';
       unknown = !clicked;
       return clicked;
     } finally {
@@ -453,9 +452,10 @@ const routes = {
   async opencodeQuestion(m) {
     assertView(this, m);
     const turn = claudeCode.interactive(fromView(this));
-    const prepared = claudeCode.prepareRequest(turn, m.id, 'question', m.reject === true ? 'reject' : 'once', m.answers);
-    claudeCode.answer(turn, prepared);
-    if (!await claudeCode.decisionReceipt(prepared, 4500)) throw Error('Claude Code 提问回复的原生回执待确认');
+    const receipt = await claudeDriver.control.answerQuestion(fromView(this), {
+      turn, requestId: m.id, decision: m.reject === true ? 'reject' : 'once', answers: m.answers,
+    });
+    if (receipt.outcome !== 'submitted') throw Error('Claude Code 提问回复的原生回执待确认');
     return true;
   },
   attachments(m) {
@@ -492,8 +492,8 @@ const routes = {
   },
   openMenu: explained(async function (m) {
     const binding = ConversationRef.capture(this), ref = fromView(this);
-    const menu = await awaitCdpRead(claudeSetting(claudeCode, ref, m.kind));
-    const speed = m.kind === 'model' ? await awaitCdpRead(claudeSetting(claudeCode, ref, 'fast')) : null;
+    const menu = await awaitCdpRead(claudeDriver.settings.readSettings(ref, m.kind));
+    const speed = m.kind === 'model' ? await awaitCdpRead(claudeDriver.settings.readSettings(ref, 'fast')) : null;
     binding.assertCurrent(this);
     this.emit({ t: 'menu', kind: m.kind, requestId: m.requestId, sel: binding.key, items: menu.items,
       model: modelLabel(ref.projectPath, claudeSettings.get(settingsKey(ref)).model),
@@ -502,15 +502,15 @@ const routes = {
   pickMenu: explained(async function (m) {
     assertView(this, m);
     const binding = ConversationRef.capture(this), ref = fromView(this);
-    const menu = await awaitCdpRead(changeClaudeSetting(claudeCode, ref, m.kind, m.kind === 'fast' ? m.label : m.name || m.label,
+    const { nativeResult: menu } = await awaitCdpRead(claudeDriver.settings.updateSettings(ref, m.kind, m.kind === 'fast' ? m.label : m.name || m.label,
       () => binding.assertCurrent(this)));
     if (!binding.isCurrent(this)) return;
     if (m.kind === 'fast') this.emit({ t: 'fastState', sel: binding.key, fast: fastMenuState(menu) });
     publish(this);
   }),
   async sessionActions(m) {
-    await sessionRef(this, m.id);
-    const { actions } = await manageClaudeSession(null, 'actions');
+    const ref = await sessionRef(this, m.id);
+    const { actions } = await manageClaudeSession(ref, 'actions');
     this.emit({ t: 'sessionActions', app: 'claude', id: m.id, requestId: m.requestId, actions });
   },
   async sessionManage(m) {
@@ -545,13 +545,7 @@ const routes = {
   },
 };
 
-export async function discoverClaude(report) {
-  const result = await claudeCode.available();
-  const reason = result.reason || (result.executable?.protected && result.executable.reason);
-  const available = result.sdk && !reason;
-  report?.push({ app: 'claude', windows: available ? 1 : 0, ...(reason && { error: reason }) });
-  return available ? [{ id: 'claude', app: 'claude', name, title: name, kind: 'local' }] : [];
-}
+export const discoverClaude = claudeDriver.runtime.discover;
 
 export const adapter = {
   attach: explained(function (req) { return bind(this, req); }),
@@ -562,11 +556,11 @@ export const adapter = {
   async mentionQuery(q, _category, seq, trigger) {
     const binding = ConversationRef.capture(this), query = q.toLowerCase();
     if (trigger === '@') {
-      const rows = await claudeFileMentions(binding.windowId, q).catch(() => []);
+      const rows = await claudeDriver.files.fileMentions(binding.windowId, q).catch(() => []);
       if (binding.isCurrent(this)) this.emit({ t: 'mentions', sel: binding.key, seq, q, rows });
       return;
     }
-    const { commands } = trigger === '/' ? await awaitCdpRead(claudeCode.metadata(binding.windowId)).catch(() => ({ commands: [] })) : { commands: [] };
+    const { commands } = trigger === '/' ? await awaitCdpRead(claudeDriver.runtime.metadata(binding.windowId)).catch(() => ({ commands: [] })) : { commands: [] };
     if (!binding.isCurrent(this)) return;
     this.emit({ t: 'mentions', sel: binding.key, seq, q, rows: commands
       .filter(row => [row.name, ...(row.aliases || [])].some(value => String(value).toLowerCase().includes(query)))
@@ -588,7 +582,7 @@ export const adapter = {
 export const nativeCapabilities = { headless: { routes, queue: Object.fromEntries(
   ['read', 'edit', 'remove', 'send'].map(action => [action, async function (m) {
     assertView(this, m);
-    const row = await claudeQueueAction(fromView(this), m.id, action, m.text);
+    const row = await claudeDriver.submission.queueAction(fromView(this), m.id, action, m.text);
     return action === 'read' ? row.t : { queueId: row.id, queued: row.state === 'QUEUED' };
   }]),
 ) } };

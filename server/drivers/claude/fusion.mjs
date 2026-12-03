@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { fusionMcp } from '../../fusion/mcp.mjs';
 import { FUSION_READ_TOOL } from '../../fusion/contract.mjs';
 import { claudeCode, claudeDirectory } from './state.mjs';
+import { claudeDriver } from './driver.mjs';
 import { claudeChat, conversationRows } from './chat.mjs';
 import { matchesUser, UUID } from './protocol.mjs';
 import { transcriptRows } from './transcript.mjs';
@@ -31,7 +32,7 @@ function identify(context, { tool, arguments: input }) {
         threadId: context.ref.threadId, turnId: turn.messageId, callId: matching[0].id, tool, arguments: input,
       } });
     };
-    const stop = claudeCode.watchView(binding => {
+    const stop = claudeDriver.events.watchView(binding => {
       if (binding.deviceId === context.ref.deviceId && binding.threadId === context.ref.threadId) queueMicrotask(read);
     });
     const timer = setTimeout(() => finish(Error('Claude 主控原生工具调用未确认')), 3000);
@@ -49,20 +50,21 @@ export const fusionClaude = {
   app, name: 'Claude', kind: 'sdk', transport, windowId: app, worker: true, controller: true, toolReceiptSource: 'claude-sdk-history',
   modelSource: 'Claude Code SDK',
   async connected() {
-    const result = await claudeCode.available();
+    const result = await claudeDriver.runtime.probe();
     return !!result.sdk && !result.executable?.reason;
   },
   async models(directory) {
-    const { models } = await claudeCode.metadata(directory);
+    const { models } = await claudeDriver.runtime.metadata(directory);
     return models.map(row => ({ id: row.value, label: row.displayName || row.value, efforts: row.supportedEffortLevels || [] }));
   },
   async create(_agent, _context, spec) {
     const root = await claudeDirectory(spec.root);
-    await claudeCode.runtime();
+    await claudeDriver.runtime.requireRuntime();
     if (!UUID.test(spec.threadId)) throw new Error('缺少 Claude Fusion 原生会话 UUID');
-    spec.beforeCreate?.();
     const native = identity(spec.threadId, root, true);
-    spec.onCreated?.(native.threadId, root);
+    await claudeDriver.session.createSession({ app, transportId: transport, threadId: native.threadId, projectPath: root }, {
+      requireVacant: false, beforeCreate: spec.beforeCreate, onCreated: () => spec.onCreated?.(native.threadId, root),
+    });
     return native;
   },
   async open(binding, { archived = false, routingOnly = false } = {}) {
@@ -70,7 +72,7 @@ export const fusionClaude = {
     if (binding.project.host || !binding.id || !UUID.test(binding.threadId)) throw new Error('Claude Fusion 项目或会话归属不符');
     const ref = { app, transportId: transport, threadId: binding.threadId, projectPath: cwd, deviceId: 'fusion:' + binding.id };
     const reserved = binding.nativeProject?.reserved === true;
-    const info = await claudeCode.info(ref, { newSession: reserved, allowArchived: archived });
+    const info = await claudeDriver.session.readSession(ref, { newSession: reserved, allowArchived: archived });
     return { app, backend: app, page: { id: app }, native: identity(ref.threadId, cwd, !info && reserved),
       ref, archived: !!info?.archived, routingOnly };
   },
@@ -96,10 +98,15 @@ export const fusionClaude = {
     const { ref, model, effort, created, readOnly, controller } = context;
     const id = value.requestId;
     if (value.messageId && value.messageId !== id || !UUID.test(id)) throw new Error('Claude Fusion 提交 UUID 不匹配');
-    const turn = await claudeCode.start(ref, { requestId: id, messageId: id, taskId: id, prompt: value.text,
-      model: model === 'default' ? '' : model, effort, created: created || !!controller && context.native.reserved,
-      beforeSubmit, ...(controller ? { controller } : { worker: { readOnly } }) });
-    if (await claudeCode.accepted(turn, 20000)) {
+    const { nativeResult: turn } = await claudeDriver.submission.send(ref, {
+      mode: 'start',
+      native: {
+        requestId: id, messageId: id, taskId: id, prompt: value.text,
+        model: model === 'default' ? '' : model, effort, created: created || !!controller && context.native.reserved,
+        beforeSubmit, ...(controller ? { controller } : { worker: { readOnly } }),
+      },
+    });
+    if ((await claudeDriver.submission.readReceipt(turn, 20000)).outcome === 'submitted') {
       context.native.reserved = false;
       return { thread: ref.threadId, turnId: id, messageId: id };
     }
@@ -108,7 +115,7 @@ export const fusionClaude = {
     id ||= attemptId;
     const live = current(ref), latest = owns(ref, claudeCode.latest(ref));
     const turn = id && id === attemptId ? claudeCode.find(ref, id, attemptId) : !id && (live || latest);
-    const history = native.reserved && !live && !latest && !id ? [] : await claudeCode.history(ref).catch(error => {
+    const history = native.reserved && !live && !latest && !id ? [] : await claudeDriver.session.readHistory(ref).catch(error => {
       if (error.code === 'native_session_missing') return [];
       throw error;
     });
@@ -144,7 +151,7 @@ export const fusionClaude = {
   replyTool(_agent, context, request, result) { return context.fusionMcp.reply(request.id, result); },
   async toolReplyReceipt(_agent, { ref }, { native, codexReceipt }) {
     if (codexReceipt.transport !== 'mcp' || native.threadId !== ref.threadId) return null;
-    const rows = await claudeCode.history(ref);
+    const rows = await claudeDriver.session.readHistory(ref);
     const anchor = rows.findIndex(row => matchesUser(row, ref.threadId, native.turnId));
     if (anchor < 0) return null;
     let call;
@@ -180,25 +187,24 @@ export const fusionClaude = {
       return;
     }
     if (action === 'rename') {
-      const { sdk } = await claudeCode.sdk();
-      return claudeCode.mutateSession(context.ref, {}, async () => {
-        await sdk.renameSession(context.ref.threadId, value, { dir: context.ref.projectPath });
-        const info = await claudeCode.info(context.ref);
-        if (info.customTitle !== value) throw Error('Claude 重命名未确认');
-        return { confirmed: true, title: info.customTitle };
-      });
+      try { await claudeDriver.session.manageSession(context.ref, { action, title: value }); }
+      catch (error) {
+        if (error.outcomeUnknown) throw Error('Claude 重命名未确认', { cause: error });
+        throw error;
+      }
+      return { confirmed: true, title: value };
     }
     throw Error('Claude Fusion 操作未提供');
   },
   subscribe({ ref }, changed) {
-    return claudeCode.subscribe(binding => {
+    return claudeDriver.events.subscribe(binding => {
       if (binding.deviceId === ref.deviceId && binding.threadId === ref.threadId && binding.projectPath === ref.projectPath) changed();
     });
   },
   async info(_agent, context, field) {
     if (field === 'sendError' || field === 'routingSettings') return null;
     if (field === 'name') {
-      const info = await claudeCode.info(context.ref, { newSession: context.native.reserved });
+      const info = await claudeDriver.session.readSession(context.ref, { newSession: context.native.reserved });
       return { exists: !!info, title: info?.customTitle, context: context.native };
     }
     const chat = await this.content(null, context);
@@ -207,7 +213,7 @@ export const fusionClaude = {
   },
   async content(_agent, { ref, native }, history, before) {
     const turn = current(ref);
-    const rows = conversationRows(transcriptRows(native.reserved && !turn && !owns(ref, claudeCode.latest(ref)) ? [] : await claudeCode.history(ref)), turn);
+    const rows = conversationRows(transcriptRows(native.reserved && !turn && !owns(ref, claudeCode.latest(ref)) ? [] : await claudeDriver.session.readHistory(ref)), turn);
     const end = before == null ? rows.length : rows.findIndex(row => row.id === before);
     if (end < 0) throw new Error('没有找到 Claude 历史位置');
     const start = Math.max(0, end - 80);
@@ -220,7 +226,7 @@ export const fusionClaude = {
   },
   async stop(_agent, { ref }, native) {
     const turn = claudeCode.current(ref, native.messageId, native.messageId);
-    if (!turn || native.turnId !== turn.messageId || !await claudeCode.interrupt(turn))
+    if (!turn || native.turnId !== turn.messageId || (await claudeDriver.control.cancel(ref, { turn })).outcome !== 'submitted')
       throw new Error('Claude 未确认停止该原生轮次');
   },
   async interaction(_agent, { ref }, action, native) {
@@ -230,22 +236,22 @@ export const fusionClaude = {
     if (!question && (action.kind !== 'button' || !['once', 'reject'].includes(action.actionId)))
       throw new Error('未知的 Claude 原生交互');
     const id = question ? action.id : String(action.item).replace(/^permission:/, '');
-    const prepared = claudeCode.prepareRequest(turn, id, question ? 'question' : 'permission',
-      question ? action.reject ? 'reject' : 'once' : action.actionId, action.answers);
-    claudeCode.answer(turn, prepared);
-    if (!await claudeCode.decisionReceipt(prepared, 4500)) throw new Error('Claude 原生交互回执待确认');
+    const respond = question ? claudeDriver.control.answerQuestion : claudeDriver.control.approve;
+    const decision = question ? action.reject ? 'reject' : 'once' : action.actionId;
+    const result = await respond(ref, { turn, requestId: id, decision, answers: action.answers });
+    if (result.outcome !== 'submitted') throw new Error('Claude 原生交互回执待确认');
   },
   async cleanupState(_agent, { ref, native }) {
-    const info = await claudeCode.info(ref, { newSession: true, allowArchived: true });
+    const info = await claudeDriver.session.readSession(ref, { newSession: true, allowArchived: true });
     return { exists: !!info, archived: info?.archived === true, context: native,
       running: !!info && !info.archived && (await this.routingStatus({ ref })).busy };
   },
   async cleanup(_agent, { ref }) {
-    const { sdk } = await claudeCode.sdk();
-    await claudeCode.mutateSession(ref, {}, async () => {
-      await sdk.archiveSession(ref.threadId, { dir: ref.projectPath });
-      if (!(await claudeCode.info(ref, { allowArchived: true })).archived) throw new Error('Claude 归档未确认');
-    });
+    try { await claudeDriver.session.manageSession(ref, { action: 'archive' }); }
+    catch (error) {
+      if (error.outcomeUnknown) throw Error('Claude 归档未确认', { cause: error });
+      throw error;
+    }
     return { confirmed: true, action: 'archive' };
   },
 };

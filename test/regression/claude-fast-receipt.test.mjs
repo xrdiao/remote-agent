@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import test from 'node:test';
-import { claudeChat } from '../../server/claude/chat.mjs';
-import { ClaudeState } from '../../server/claude/state.mjs';
-import { changeClaudeSetting } from '../../server/claude/session-settings.mjs';
-import { claudeSettings } from '../../server/claude/settings.mjs';
+import { claudeChat } from '../../server/drivers/claude/chat.mjs';
+import { ClaudeState } from '../../server/drivers/claude/state.mjs';
+import { changeClaudeSetting } from '../../server/drivers/claude/session-settings.mjs';
+import { claudeSettings } from '../../server/drivers/claude/settings.mjs';
 
 const projectPath = homedir();
 assert(projectPath.startsWith(import.meta.dirname + '/.test-'));
