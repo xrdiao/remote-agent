@@ -175,7 +175,7 @@ export interface SendInput extends SessionInput {
   message: string;
   when?: 'idle' | 'now' | 'queue';
 }
-export type ProgressInput = { task: TaskRef; options?: { reconcileSubmission?: boolean; manualSubmission?: boolean; terminalOnly?: boolean } }
+export type ProgressInput = { task: TaskRef; options?: { reconcileSubmission?: boolean; manualSubmission?: boolean; terminalOnly?: boolean; occupancy?: boolean } }
   | { args: SessionInput };
 export interface CancelInput { task: TaskRef; options: { checkOnly?: boolean; binding?: unknown } }
 export interface InteractionInput {

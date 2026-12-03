@@ -105,6 +105,7 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 | 创建并立即执行任务 | `submit_task` |
 | 分阶段准备和启动 | `create_task`、`start_task` |
 | 查询任务与读取结果 | `get_task`、`list_tasks`、`read_task_output` |
+| 对账并释放陈旧名额 | `ra_control` 的 `reconcile_task` |
 | 原生交互与任务控制 | `approve_task`、`cancel_task` |
 | 明确失败或取消后的新尝试 | `retry_task` |
 | 查询操作回执 | `operation_status` |
@@ -157,6 +158,12 @@ Model/Effort/Fast 从手机同一菜单读取真实候选，选择后再次读�
 
 默认为 idle 的自动路由或强制新会话，在 `submit_task` 或首次 `start_task` 时把授权执行意图与原任务一起落盘。容量满时返回 `QUEUED`，同软件容量释放后自动补位，重启恢复原队列。各项目当前可执行的等待任务公平领取，Fusion 保留项目内优先级。每次实际执行前重新核验原设备、OAuth 客户端、项目和原生目标。已授权任务可以跨连接等待。原生审批仍由原生软件处理。
 `create_task`、`retry_task` 创建的任务需要用同一 `task_id` 调用 `start_task`。`next_action: "await_automatic_dispatch"` 表示在回执对应的状态下已有持久执行授权，等待自动启动并沿原 ID 查询。`review_dispatch_capacity` 表示本次准入未能启动且没有持久执行意图，应等有新的容量证据再处理该任务。准入检查实际看到容量满时，`waiting_reason` 为 `dispatch_capacity_full`。显式原生 `when: "queue"` 沿用原生语义。已确认未启动的等待任务可用原 `task_id` 取消。用稳定 `client_request_id` 取回原提交回执，用 `get_task` 查当前状态。若进程中断导致操作回执保持 `UNKNOWN`，可在本人任务列表用 `dispatch_operation_id` 关联已落盘任务。已进入原生提交的记录继续按原 ID 对账。
+
+中继默认每 30 秒用原绑定核对占用中的任务和 holder，可用 `RA_DISPATCH_OBSERVATION_INTERVAL_MS` 调整。能匹配原生终态时实时写到账本。确认原生已空闲但缺少结果、会话消失或查询脱离时，记 `UNKNOWN` 并释放名额。暂时无法读取时，连续缺少原生证据超过两个核对周期的任务也会释放。内存占位超过三个周期没有原生观察或有效的启动保留时不再计入容量。来源读取出错会显示在诊断中。该错误本身不占名额。
+
+`list_dispatch_capacity` 的 holder 含来源、绑定、`native_observed_at` 和 `stale`。过期 holder 和未决任务在 `isolated` 中可查。其他所有者的绑定详情按设备与工作区权限隐藏。
+
+遇到陈旧任务时，可调用 `ra_control` 的 `reconcile_task`，传原 `task_id` 和稳定的 `client_request_id`。如能证明该回合仍在运行或等待，保留占用。若无法重新核实则转为 `UNKNOWN`，并在 `occupancy_release` 保留原因、此前状态、核对时间和操作 ID。这个动作不会发消息、重试或取消。可继续用原任务 ID 读取后来到达的原生结果。
 
 任务的 `updated` 是台账写入时间。`state_source: "native_observation"`、`fresh: true` 和 `state_observed_at` 表示这次读取中取得了可关联的原生观察。台账、输出和操作回执的快照用 `fresh: false` 表示。对审批或提问，先用 `get_task` 核对当前请求及授权，再按原请求 ID 处理。
 

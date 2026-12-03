@@ -24,6 +24,7 @@ import { workspaceRoot } from './workspace.mjs';
 import { assertTaskTransition, settled, taskStartFailure } from './task-state.mjs';
 import { eventScope, migrateDesktopEvent, taskEventId, taskOutbox } from './task-outbox.mjs';
 import { desktopTerminalType } from './task-app-adapters.mjs';
+import { publicErrorCode } from './errors.mjs';
 
 const DIR = process.env.RA_MCP_TASKS_DIR || path.join(DATA_DIR, 'ra-mcp-tasks-v1');
 const LOCKS = new Map();
@@ -894,9 +895,10 @@ function settleUnsubmittedUnknown(row, operationId, basis, proof) {
 
 // Occupancy is separate from completion: a fresh idle read can release a seat
 // while the original dispatch and its unresolved outcome stay in the ledger.
-export async function reconcileTaskOccupancy(device, id, { manual = false, operationId } = {}) {
+export async function reconcileTaskOccupancy(device, id, { manual = false, operationId, authorize } = {}) {
   return exclusive(device.id + ':' + id, async () => {
     const row = load(device, id);
+    authorize?.();
     if (settled.has(row.state) || row.state === 'QUEUED' || row.state === 'UNKNOWN' && !manual)
       return publicTask(row);
     let status, failure;
@@ -909,13 +911,18 @@ export async function reconcileTaskOccupancy(device, id, { manual = false, opera
         }))));
       try {
         // The regular ledger reducer owns all terminal and approval transitions.
-        await refreshTaskRow(row, async task => { status = await read(task); return status; },
-          { occupancy: true, terminalOnly: !manual, automatic: !manual });
+        await refreshTaskRow(row, async task => {
+          const observation = await read(task);
+          authorize?.();
+          status = observation;
+          return status;
+        }, { occupancy: true, terminalOnly: !manual, automatic: !manual });
         if (!status && !settled.has(row.state)) status = await read(row);
       } catch (error) {
-        failure = limit(error.code || error.message || 'native_status_unavailable', 300);
+        failure = publicErrorCode(error);
       }
     }
+    authorize?.();
     if (settled.has(row.state)) return publicTask(row, { nativeObservedAt: status ? Date.now() : undefined });
     if (pendingCancel(row) && !manual) return publicTask(row);
     const now = Date.now();
@@ -930,6 +937,7 @@ export async function reconcileTaskOccupancy(device, id, { manual = false, opera
         && (status.busy || status.waiting));
     if (active && !detached && !clear && row.state !== 'UNKNOWN') {
       row.dispatch_native_observed_at = now;
+      if (row.state === 'ACKNOWLEDGED' && !row.native_queued && status.exactActive) row.state = 'RUNNING';
       delete row.dispatch_unverified_at;
       save(row, false, { preserveUpdated: true });
       return publicTask(row, { nativeObservedAt: now });
@@ -985,7 +993,8 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       return publicTask(row);
     }
     if (isDesktopTaskApp(row.app) && row.native_queued) {
-      return publicTask({...row,state:'ACKNOWLEDGED',note:'native_queue_promotion_receipt_unavailable'});
+      return row.state === 'UNKNOWN' ? publicTask(row)
+        : publicTask({...row,state:'ACKNOWLEDGED',note:'native_queue_promotion_receipt_unavailable'});
     }
     if (canReconcileAdapterSubmission(row) && typeof readExisting==='function') {
       let proof;
@@ -1058,7 +1067,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
     const manualSubmission = !automatic && !terminalOnly && !eventRead && !cancelOperationId
       && canReconcileSubmissionManually(row) && !storedTaskProjectChanged(row);
     if (row.state === 'UNKNOWN' && !cancelOperationId && !cancelling && !approving && !submitting
-        && !manualSubmission && !isolatedNativeInterruption(row))
+        && !manualSubmission && !isolatedNativeInterruption(row) && !row.occupancy_release)
       return publicTask(row);
     if(!row.thread_id)return publicTask({...row,state:'UNKNOWN',note:'native_session_not_confirmed'});
     {

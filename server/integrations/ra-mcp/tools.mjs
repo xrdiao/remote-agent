@@ -271,7 +271,7 @@ function recoverTaskReceipt(device, row) {
   const followsCancel = row.name === 'cancel_task' && row.result?.cancel_requested && row.result.cancel_operation_id === row.id;
   if (!row.task_id || !followsApproval && !followsCancel && !['STARTED','UNKNOWN','QUEUED'].includes(row.state)
       || row.state === 'QUEUED' && !['submit_task','start_task'].includes(row.name)) return receipt;
-  if (!createsTask.has(row.name) && !['start_task','cancel_task','approve_task'].includes(row.name)) return receipt;
+  if (!createsTask.has(row.name) && !['start_task','cancel_task','approve_task','reconcile_task'].includes(row.name)) return receipt;
   if (row.name === 'cancel_task' && row.state === 'UNKNOWN' && row.result?.cancel_operation_id === row.id) return receipt;
   let task;
   try { task = taskService.getStoredTask(device, row.task_id); }
@@ -285,6 +285,7 @@ function recoverTaskReceipt(device, row) {
     state = settled.has(task.state) || task.cancel_requested ? task.state : 'UNKNOWN';
   else if (row.name === 'approve_task' && task.approval_operation_id === row.id)
     state = task.approval_response?.state === 'CONFIRMED' ? 'ACKNOWLEDGED' : 'UNKNOWN';
+  else if (row.name === 'reconcile_task' && task.occupancy_release?.operation_id === row.id) state = task.state;
   else return receipt;
   return { ...receipt, state, error:state === 'UNKNOWN' ? receipt.error : undefined, result:task,
     ...(row.state === state ? {} : { original_receipt:{ state:row.state, error:row.error } }) };
@@ -521,6 +522,11 @@ async function exec(device,name,args,options) {
       reconcileSubmission:taskService.canReconcileNativeSubmission(row),
       manualSubmission:taskService.canReconcileSubmissionManually(row),
     }));
+  if(name==='reconcile_task')return mutate(({ operationId }) =>
+    taskService.reconcileTaskOccupancy(device, args.task_id, { manual: true, operationId, authorize: () => {
+      getValidDevice(device.id);
+      if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
+    } }));
   if(name==='list_tasks')return taskService.listTasks(device,args);
   if(name==='list_dispatch_capacity')return listDispatchCapacity(device,args.app);
   if(name==='read_task_output'){

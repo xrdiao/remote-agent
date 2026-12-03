@@ -387,6 +387,34 @@ await testcase('the relay occupancy timer bounds read failures after a transient
   }
 });
 
+await testcase('MCP reconcile_task releases an unverifiable task once and preserves the original receipt', async () => {
+  await reconcileDispatchClaims({ app, occupancy: true });
+  const original = await start('fixture-manual-stale', 'one original send only');
+  assert.equal(original.state, 'ACKNOWLEDGED');
+  const requests = { task_id: original.task_id, client_request_id: 'fixture-manual-release' };
+  const session = sessions.get(original.result.thread_id);
+  const before = writes.length;
+  const wrongOwner = await tool('control', 'reconcile_task', requests, undefined, { ...access, device: otherDevice });
+  assert.equal(wrongOwner.value.error, 'task_not_found');
+  assert((await tool('read', 'reconcile_task', requests)).error);
+  const proven = await good('control', 'reconcile_task', { ...requests, client_request_id: 'fixture-manual-live' });
+  assert.equal(proven.result.state, 'RUNNING');
+  session.state = 'unknown';
+  const released = await tool('control', 'reconcile_task', requests);
+  const receipt = released.value;
+  assert.equal(receipt.state, 'UNKNOWN');
+  assert.equal(receipt.result.occupancy_release.previous_state, 'RUNNING');
+  assert.equal(receipt.result.occupancy_release.operation_id, receipt.operation_id);
+  assert.equal(receipt.result.note, 'native_occupancy_unverified');
+  assert.equal((await tool('control', 'reconcile_task', requests)).value.operation_id, receipt.operation_id);
+  assert.equal(writes.length, before);
+  assert.equal(dispatchCapacity(app).inUse, 0);
+  session.state = 'completed';
+  await reconcileDispatchClaims({ app, occupancy: true });
+  assert.equal((await good('read', 'list_tasks', { app })).tasks.find(row => row.task_id === original.task_id).state, 'UNKNOWN');
+  assert.equal((await read(original.task_id)).state, 'COMPLETED');
+});
+
 test.after(() => {
   assert.equal(removed.length, sequence);
   console.log('Mock session IDs removed per case:', removed.join(', '));
