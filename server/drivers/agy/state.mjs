@@ -57,6 +57,13 @@ function recordChunk(rows, update) {
   if (!row) rows.push(row = { id: update.toolCallId, nativeId: update.toolCallId, role: 'tool', blocks: [], tool: {} });
   Object.assign(row.tool, update);
 }
+export function agyToolCommand(tool) {
+  if (tool?.kind !== 'execute') return;
+  const { CommandLine, command } = tool.rawInput || {};
+  if (typeof CommandLine === 'string' && typeof command === 'string' && CommandLine !== command) return;
+  const value = CommandLine ?? command;
+  return typeof value === 'string' && value.length <= 2000 ? value : undefined;
+}
 const textOf = blocks => blocks.filter(block => block?.type === 'text').map(block => block.text || '').join('');
 
 export class AgyRuntime extends EventEmitter {
@@ -357,7 +364,7 @@ export class AgyRuntime extends EventEmitter {
     if (turn.pending.has(id)) return;
     turn.pending.set(id, { id, kind: 'permission', requestId: row.id, toolUseId: tool.toolCallId,
       title: String(tool.title || '').slice(0, 240),
-      command: tool.kind === 'execute' && typeof tool.rawInput?.command === 'string' ? tool.rawInput.command.slice(0, 2000) : undefined,
+      command: agyToolCommand(tool),
       options: options.map(option => ({
         optionId: option.optionId, name: String(option.name || option.kind || '').slice(0, 120), kind: option.kind,
       })) });

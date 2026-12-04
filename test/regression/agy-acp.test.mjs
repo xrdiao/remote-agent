@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID, generateKeyPairSync } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AGENT_REGISTRY, getFusionProvider } from '../../server/agents/registry.mjs';
-import { AgyRuntime } from '../../server/drivers/agy/state.mjs';
+import { AgyRuntime, agyToolCommand } from '../../server/drivers/agy/state.mjs';
 import { AgyClient } from '../../server/drivers/agy/client.mjs';
 import { agyExecutable } from '../../server/drivers/agy/launcher.mjs';
 import { agyBinding, createAgyDriver } from '../../server/drivers/agy/driver.mjs';
@@ -151,6 +151,20 @@ test('agy MCP returns WAITING and only answers the once option of the bound nati
     const review = await routes.prepareNativeTaskApproval(device, task, { request_id:sent.pending.id, decision:'once' }, auth);
     assert.equal(await review.submit(),true);
     assert.equal((await runtime.find(binding,id).completion.promise).state,'completed');
+  } finally { runtime.close(); }
+});
+
+test('agy ACP verifies the actual CommandLine and discards ambiguous or truncated approval evidence', async () => {
+  const { runtime, driver, routes } = make();
+  try {
+    const binding = await nativeSession(driver);
+    const sent = await routes.sendNativeMessage(device, { app:'agy', thread_id:binding.threadId, project_path:root,
+      message:'permission fixture', operation_id:randomUUID() }, auth);
+    assert.equal(sent.pending.command,"printf 'RA_AGY_PERMISSION_FIXTURE'");
+    assert.equal(agyToolCommand({ kind:'execute', rawInput:{ CommandLine:'printf safe',command:'printf different' } }),undefined);
+    assert.equal(agyToolCommand({ kind:'execute', rawInput:{ CommandLine:'x'.repeat(2001) } }),undefined);
+    assert.equal(agyToolCommand({ kind:'read', rawInput:{ CommandLine:'printf ignored' } }),undefined);
+    assert.equal(agyToolCommand({ kind:'execute', rawInput:{ command:'printf legacy' } }),'printf legacy');
   } finally { runtime.close(); }
 });
 

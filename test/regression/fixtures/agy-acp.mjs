@@ -70,10 +70,11 @@ for await (const line of readline.createInterface({ input: process.stdin, crlfDe
       if (first === 'permission fixture') {
         cursors.set(42, params.sessionId);
         emit({ id:42, method:'session/request_permission', params:{ sessionId:params.sessionId,
-          toolCall:{ toolCallId:'fixture-tool', title:'synthetic permission' }, options:[
-            { optionId:'native-once',name:'Allow once',kind:'allow_once' },
+          toolCall:{ toolCallId:'fixture-tool', title:'synthetic permission', kind:'execute', status:'pending',
+            rawInput:{ CommandLine:"printf 'RA_AGY_PERMISSION_FIXTURE'", WaitMsBeforeAsync:1000, toolSummary:'fixture' } }, options:[
+            { optionId:'allow',name:'Allow once',kind:'allow_once' },
             { optionId:'native-always',name:'Allow always',kind:'allow_always' },
-            { optionId:'native-no',name:'Reject once',kind:'reject_once' },
+            { optionId:'deny',name:'Reject once',kind:'reject_once' },
           ] } });
       } else if (first === 'hold fixture') update(params.sessionId, 'agent_message_chunk', { content: { type:'text',text:'busy' } });
       else if (first === 'late fixture') setTimeout(() => complete(params.sessionId, request), 150);
@@ -85,7 +86,7 @@ for await (const line of readline.createInterface({ input: process.stdin, crlfDe
       complete(params.sessionId, ongoing.get(params.sessionId), 'cancelled'); break;
     case undefined: {
       const sessionId = cursors.get(id);
-      if (!sessionId || result?.outcome?.optionId !== 'native-once') process.exit(25);
+      if (!sessionId || result?.outcome?.optionId !== 'allow') process.exit(25);
       complete(sessionId, ongoing.get(sessionId)); break;
     }
     default: emit({ id, error: { code: -32601, message: 'Unsupported fixture method' } });
