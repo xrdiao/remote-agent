@@ -2,11 +2,13 @@ import { timing } from '../../../task-timing.mjs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { EventEmitter } from 'node:events';
-import { readdir, access, mkdir } from 'node:fs/promises';
+import { readdir, access, mkdir, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
+import { configuredExecutable } from '../../../../lib/native-executable.mjs';
 import { codexProtocolCompatibility } from './compatibility.mjs';
 
 const REQUEST_TIMEOUT_MS = timing('codex_rpc');
@@ -19,16 +21,34 @@ function appServerEnvironment() {
     http_proxy: proxy, https_proxy: proxy, all_proxy: proxy, NO_PROXY: local, no_proxy: local };
 }
 
-export async function codexBinary() {
-  if (process.env.CODEX_BIN) { await access(process.env.CODEX_BIN); return process.env.CODEX_BIN; }
-  const directory = process.env.VSCODE_EXTENSIONS || path.join(os.homedir(), '.vscode', 'extensions');
+async function canExecute(file) {
+  await access(file, constants.X_OK);
+  return (await stat(file)).isFile();
+}
+
+export async function codexBinary({ env = process.env, home = os.homedir() } = {}) {
+  if (env.CODEX_BIN !== undefined) return configuredExecutable('CODEX_BIN', env.CODEX_BIN);
+  const name = process.platform === 'win32' ? 'codex.exe' : 'codex';
+  const directories = new Set([...(env.PATH || '').split(path.delimiter).filter(dir => path.isAbsolute(dir)),
+    path.join(home, '.local', 'bin')]);
+  for (const folder of directories) {
+    const file = path.join(folder, name);
+    if (await canExecute(file).catch(() => false)) return file;
+  }
+
+  const directory = env.VSCODE_EXTENSIONS || path.join(home, '.vscode', 'extensions');
   const platform = { linux: 'linux', darwin: 'darwin', win32: 'windows' }[process.platform];
   const arch = { x64: 'x86_64', arm64: 'aarch64' }[process.arch];
-  const versions = (await readdir(directory)).filter(name => name.startsWith('openai.chatgpt-'))
+  const installed = await readdir(directory).catch(error => {
+    if (error.code !== 'ENOENT' || env.VSCODE_EXTENSIONS) throw error;
+    return [];
+  });
+  const versions = installed.filter(item => item.startsWith('openai.chatgpt-'))
     .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-  for (const name of versions) {
-    const file = path.join(directory, name, 'bin', `${platform}-${arch}`, process.platform === 'win32' ? 'codex.exe' : 'codex');
-    try { await access(file); return file; } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  for (const version of versions) {
+    const file = path.join(directory, version, 'bin', `${platform}-${arch}`, name);
+    try { if (await canExecute(file)) return file; }
+    catch (error) { if (!['ENOENT', 'EACCES'].includes(error.code)) throw error; }
   }
   throw new Error('未找到 Codex 后台程序，请安装 Codex 扩展或配置 CODEX_BIN');
 }
@@ -65,11 +85,11 @@ export class CodexClient extends EventEmitter {
     this.compatibilityProbe = codexProtocolCompatibility();
   }
 
-  async openSocket() {
+  async openSocket(override) {
     const existing = await existingSocket(this.socket);
     if (existing) return existing;
     await mkdir(path.dirname(this.socket), { recursive: true, mode: 0o700 });
-    const binary = await this.binary();
+    const binary = override ?? await this.binary();
     const child = this.spawnProcess(binary, ['-c', 'thread_unload_delay_secs=0', 'app-server', '--listen', 'unix://' + this.socket], {
       detached: true, stdio: 'ignore', env: appServerEnvironment(),
     });
@@ -80,7 +100,10 @@ export class CodexClient extends EventEmitter {
     const deadline = Date.now() + timing('codex_start');
     do {
       const connected = await existingSocket(this.socket);
-      if (connected) return connected;
+      if (connected) {
+        this.protected = this.binary === codexBinary ? override !== undefined : undefined;
+        return connected;
+      }
       if (failure) throw failure;
       await delay(40);
     } while (Date.now() < deadline);
@@ -92,10 +115,13 @@ export class CodexClient extends EventEmitter {
     if (this.ready) return Promise.resolve();
     if (this.connecting) return this.connecting;
     this.connecting = (async () => {
-      const websocket = this.socket ? this.websocket = await this.openSocket() : null;
-      const child = websocket ? null : this.child = this.spawnProcess(await this.binary(), ['-c', 'thread_unload_delay_secs=0', 'app-server', '--stdio'], {
+      this.protected = undefined;
+      const override = this.binary === codexBinary && process.env.CODEX_BIN !== undefined ? await this.binary() : undefined;
+      const websocket = this.socket ? this.websocket = await this.openSocket(override) : null;
+      const child = websocket ? null : this.child = this.spawnProcess(override ?? await this.binary(), ['-c', 'thread_unload_delay_secs=0', 'app-server', '--stdio'], {
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: appServerEnvironment(),
       });
+      if (child && this.binary === codexBinary) this.protected = override !== undefined;
       this.generation++;
       this.compatibilityProbe = codexProtocolCompatibility();
       this.stderr = '';

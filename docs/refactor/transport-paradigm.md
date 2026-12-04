@@ -41,7 +41,7 @@ RA 以 Claude 的会话互通为参照。接入前分别核对厂商声明的接
 
 路径、用户、主机和地址由运行时发现、原生项目归属与配置提供。驱动、夹具及部署模板不应绑定开发机。新 CLI 传输允许可选的 `*_BIN` 覆盖。指定时要求绝对可执行路径，标记 `protected`，并保留包装器运行所需的网络和代理环境。覆盖无效、不可执行或握手失败时返回明确原因。未指定时只按 PATH 和 `~/.local/bin` 发现，普通可执行文件可作为未配置防护的启动方式，能力表应标明实际选择。夹具覆盖显式覆盖、未配置覆盖和覆盖失败三种情形。
 
-agy 显式覆盖时验证包装器，自动发现时允许使用普通 CLI。Claude 可以使用 SDK 自带 CLI，Codex 可以使用扩展随附的 App Server。详见 [agy 启动选择](../../server/drivers/agy/launcher.mjs)、[Claude SDK 启动](../../server/drivers/claude/sdk.mjs) 和 [Codex 后台客户端](../../server/drivers/codex/app-server/client.mjs)。
+agy 显式覆盖时验证包装器，自动发现时允许使用普通 CLI。Claude 可以使用 SDK 自带 CLI，Codex 从 PATH、用户 bin 或扩展目录发现 App Server。显式 `CODEX_BIN` 必须为绝对可执行文件。已存在的 Linux App Server socket 可继续复用，能力表中的 `protected=null` 表示当前中继未能确认该进程的启动来源。详见 [agy 启动选择](../../server/drivers/agy/launcher.mjs)、[Claude SDK 启动](../../server/drivers/claude/sdk.mjs) 和 [Codex 后台客户端](../../server/drivers/codex/app-server/client.mjs)。
 
 ## 会话数据、回执与交付
 

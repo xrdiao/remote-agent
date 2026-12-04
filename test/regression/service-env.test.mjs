@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { findBin as posixBin } from '../../lib/platform/posix.mjs';
+import { findBin as windowsBin } from '../../lib/platform/windows.mjs';
 import { serviceLaunch } from '../../scripts/deploy/service-env.mjs';
 
 test('service environment contains only explicitly allowed values and local desktop session metadata', () => {
@@ -23,4 +30,36 @@ test('OpenCode serve is bound to loopback using an absolute native binary', () =
 test('the relay allowlist preserves an explicit Grok ACP launcher', () => {
   const launch = serviceLaunch('relay', { environment: { RA_CURSOR_BIN: '/fixture/wrapped-grok' } }, [], {});
   assert.equal(launch.env.RA_CURSOR_BIN, '/fixture/wrapped-grok');
+});
+
+test('service environment forwards supported desktop and native tool executable overrides', () => {
+  const values = Object.fromEntries(['CODE_BIN','CODEX_BIN','CURSOR_BIN','DEVIN_BIN','RA_DEVIN_BIN','RA_CURSOR_BIN',
+    'RA_AGY_BIN','RA_CLAUDE_BIN','CLAUDE_BIN'].map(name => [name, '/fixture/' + name]));
+  const launch = serviceLaunch('relay', { environment: values }, [], {});
+  for (const [name, file] of Object.entries(values)) assert.equal(launch.env[name], file);
+  assert.throws(() => serviceLaunch('relay', { environment: { UNKNOWN_BIN: '/fixture/no' } }, [], {}),
+    /disallowed service environment name or value: UNKNOWN_BIN/);
+});
+
+test('desktop launchers refuse an invalid CODE_BIN before contacting a window', t => {
+  const home = os.homedir();
+  assert(path.basename(home).startsWith('.test-'));
+  const plain = path.join(home, 'non-executable');
+  writeFileSync(plain, 'fixture', { mode: 0o600 });
+  const previous = process.env.CODE_BIN;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CODE_BIN;
+    else process.env.CODE_BIN = previous;
+  });
+  process.env.CODE_BIN = 'relative-editor';
+  assert.throws(() => posixBin('codex'), { code: 'EINVAL', message: /CODE_BIN/ });
+  assert.throws(() => windowsBin('codex'), { code: 'EINVAL', message: /CODE_BIN/ });
+  process.env.CODE_BIN = plain;
+  assert.throws(() => posixBin('codex'), { code: 'EACCES', message: /CODE_BIN/ });
+  const script = fileURLToPath(new URL('../../scripts/start-codex.sh', import.meta.url));
+  const result = spawnSync('bash', [script], { env: { ...process.env, CODE_BIN: plain }, encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /CODE_BIN/);
+  process.env.CODE_BIN = process.execPath;
+  assert.equal(posixBin('codex'), process.execPath);
 });

@@ -9,7 +9,7 @@ import { Cdp } from '../../../server/cdp.mjs';
 import { codexWindows } from '../../../server/drivers/codex/window/index.mjs';
 import { CODEX_CDP_URL } from '../../../server/config.mjs';
 import { helpersCall } from '../../../server/page/build.mjs';
-import { CodexClient } from '../../../server/drivers/codex/app-server/client.mjs';
+import { CodexClient, codexBinary } from '../../../server/drivers/codex/app-server/client.mjs';
 import { OpenCodeClient } from '../../../server/drivers/opencode/client.mjs';
 
 const photos = [
@@ -295,7 +295,7 @@ async function checkAttachmentsAndErrors(c, app) {
   const reference = path.join(target.root, 'qa-compose-' + digest(draft).slice(0, 12) + '.txt');
   const samples = projectPhotos(target.root);
   const probe = new CodexClient({
-    ...(env.CODEX_BIN && { binary: () => env.CODEX_BIN }),
+    ...(env.CODEX_BIN !== undefined && { binary: () => codexBinary({ env }) }),
     spawnProcess: (bin, args, options) => spawn(bin, args, { ...options,
       env: { ...options.env, HOME: env.HOME, CODEX_HOME: env.CODEX_HOME } }),
   });

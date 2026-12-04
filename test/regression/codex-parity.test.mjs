@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,7 +11,7 @@ const load = name => import(pathToFileURL(path.join(process.env.CANDIDATE, 'serv
 const { codexBinary, CodexClient } = await load('client.mjs');
 const { CodexState } = await load('state.mjs');
 
-test('explicit CODEX_BIN keeps precedence, access mode and original spawn errors', async () => {
+test('explicit CODEX_BIN validates launch safety and never starts an invalid or missing file', async () => {
   const executable = path.join(homedir(), 'explicit-executable');
   const plain = path.join(homedir(), 'explicit-plain');
   const directory = path.join(homedir(), 'explicit-directory');
@@ -19,54 +19,90 @@ test('explicit CODEX_BIN keeps precedence, access mode and original spawn errors
   await writeFile(plain, '', { mode: 0o600 });
   await mkdir(directory);
   process.env.VSCODE_EXTENSIONS = path.join(homedir(), 'unavailable');
+  const miss = path.join(homedir(), 'explicit-missing');
   try {
-    for (const file of [executable, plain, directory]) {
+    process.env.CODEX_BIN = executable;
+    assert.equal(await codexBinary(), executable);
+    const cases = [['relative-codex', 'EINVAL'], ['', 'EINVAL'], [plain, 'EACCES'], [directory, 'EACCES'], [miss, 'ENOENT']];
+    for (const [file, code] of cases) {
       process.env.CODEX_BIN = file;
-      assert.equal(await codexBinary(), file);
+      await assert.rejects(codexBinary(), { code, path: file, message: /CODEX_BIN/ });
+      const spawnProcess = () => assert.fail('invalid override must not start any binary');
+      await assert.rejects(new CodexClient({ spawnProcess }).connect(), { code });
+      const socket = path.join(homedir(), 'should-not-create', 'codex.sock');
+      await assert.rejects(new CodexClient({ socket, spawnProcess }).connect(), { code });
     }
-    for (const file of [plain, directory]) {
-      process.env.CODEX_BIN = file;
-      await assert.rejects(new CodexClient().connect(), error =>
-        error.code === 'CODEX_RPC_DISCONNECTED' && error.cause?.code === 'EACCES' && error.cause?.path === file);
-    }
-    const missing = path.join(homedir(), 'explicit-missing');
-    process.env.CODEX_BIN = missing;
-    await assert.rejects(codexBinary(), { code: 'ENOENT', path: missing, syscall: 'access' });
   } finally {
     delete process.env.CODEX_BIN;
     delete process.env.VSCODE_EXTENSIONS;
   }
 });
 
-test('official extension discovery sorts versions numerically and retains original access errors', async () => {
+test('official extension discovery still sorts versions and skips unusable programs', async () => {
   const root = path.join(homedir(), '.vscode', 'extensions');
   const platform = { linux: 'linux', darwin: 'darwin', win32: 'windows' }[process.platform];
   const arch = { x64: 'x86_64', arm64: 'aarch64' }[process.arch];
   const relative = path.join('bin', platform + '-' + arch, process.platform === 'win32' ? 'codex.exe' : 'codex');
   const candidate = version => path.join(root, 'openai.chatgpt-' + version, relative);
-  const v2 = candidate('2'), v10 = candidate('10');
+  const v2 = candidate('2'), v10 = candidate('10'), v9 = candidate('9');
   await mkdir(path.dirname(v2), { recursive: true });
   await mkdir(path.dirname(v10), { recursive: true });
+  await mkdir(path.dirname(v9), { recursive: true });
   await mkdir(path.join(root, 'openai.chatgpt-11'));
   await writeFile(v2, '', { mode: 0o700 });
+  await writeFile(v9, '', { mode: 0o700 });
   await writeFile(v10, '', { mode: 0o600 });
-  assert.equal(await codexBinary(), v10);
-  await mkdir(path.dirname(candidate('12')), { recursive: true });
-  await mkdir(candidate('12'));
-  assert.equal(await codexBinary(), candidate('12'));
+  const options = { env: {}, home: homedir() };
+  assert.equal(await codexBinary(options), v9);
+  await chmod(v10, 0o700);
+  assert.equal(await codexBinary(options), v10);
+  await mkdir(candidate('12'), { recursive: true });
+  assert.equal(await codexBinary(options), v10);
   await writeFile(path.join(root, 'openai.chatgpt-13'), '');
-  await assert.rejects(codexBinary(), { code: 'ENOTDIR', syscall: 'access', path: candidate('13') });
+  await assert.rejects(codexBinary(options), { code: 'ENOTDIR', syscall: 'access', path: candidate('13') });
 
   const other = path.join(homedir(), 'other-extensions');
-  process.env.VSCODE_EXTENSIONS = other;
+  options.env.VSCODE_EXTENSIONS = other;
+  await assert.rejects(codexBinary(options), { code: 'ENOENT', syscall: 'scandir', path: other });
+  await mkdir(path.join(other, 'different-vendor.codex', path.dirname(relative)), { recursive: true });
+  await writeFile(path.join(other, 'different-vendor.codex', relative), '', { mode: 0o700 });
+  await assert.rejects(codexBinary(options), /未找到 Codex 后台程序/);
+});
+
+test('an unconfigured Codex resolves an executable from PATH or the current user bin', async () => {
+  const root = await mkdtemp(path.join(homedir(), 'codex-discovery-'));
+  const bin = path.join(root, 'custom-bin'), user = path.join(root, '.local', 'bin');
+  await mkdir(bin);
+  await mkdir(user, { recursive: true });
+  const command = process.platform === 'win32' ? 'codex.exe' : 'codex';
+  const discovered = path.join(bin, command), perUser = path.join(user, command);
+  await writeFile(perUser, '', { mode: 0o700 });
+  await writeFile(discovered, '', { mode: 0o700 });
+  const env = { PATH: bin, VSCODE_EXTENSIONS: path.join(root, 'unused') };
+  assert.equal(await codexBinary({ env, home: root }), discovered);
+  assert.equal(await codexBinary({ env: { ...env, PATH: '' }, home: root }), perUser);
+});
+
+test('Codex reports protection only for an App Server it launches from a validated override', async t => {
+  const { PassThrough } = await import('node:stream');
+  const choice = path.join(homedir(), 'known-codex-launcher');
+  await writeFile(choice, '', { mode: 0o700 });
+  const spawnProcess = t.mock.fn(() => {
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      kill() { child.emit('exit', 0); } });
+    child.stdin.on('data', line => {
+      const { id, method } = JSON.parse(String(line));
+      if (method === 'initialize') queueMicrotask(() => child.stdout.write(JSON.stringify({ id, result: {} }) + '\n'));
+    });
+    return child;
+  });
+  process.env.CODEX_BIN = choice;
+  const client = new CodexClient({ spawnProcess });
   try {
-    await assert.rejects(codexBinary(), { code: 'ENOENT', syscall: 'scandir', path: other });
-    await mkdir(path.join(other, 'different-vendor.codex', path.dirname(relative)), { recursive: true });
-    await writeFile(path.join(other, 'different-vendor.codex', relative), '', { mode: 0o700 });
-    await assert.rejects(codexBinary(), { message: '未找到 Codex 后台程序，请安装 Codex 扩展或配置 CODEX_BIN' });
-  } finally {
-    delete process.env.VSCODE_EXTENSIONS;
-  }
+    await client.connect();
+    assert.equal(client.protected, true);
+    assert.equal(spawnProcess.mock.calls[0].arguments[0], choice);
+  } finally { client.close(); delete process.env.CODEX_BIN; }
 });
 
 test('catalogue refresh reuses the 5s cache, 3s pages and 8s scan, with immediate retry', async t => {

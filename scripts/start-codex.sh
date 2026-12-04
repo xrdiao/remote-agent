@@ -4,7 +4,11 @@
 set -euo pipefail
 
 PORT="${CODEX_CDP_PORT:-9224}"
-BIN="${CODE_BIN:-code}"
+BIN="${CODE_BIN-code}"
+if [[ "${CODE_BIN+x}" && ( "$BIN" != /* || ! -f "$BIN" || ! -x "$BIN" ) ]]; then
+  echo "CODE_BIN 必须是绝对可执行路径" >&2
+  exit 1
+fi
 
 if curl -sf --max-time 1 "http://127.0.0.1:${PORT}/json/version" >/dev/null; then
   echo "Codex 调试端口 ${PORT} 已经开着。"
