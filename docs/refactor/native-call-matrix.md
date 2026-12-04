@@ -108,7 +108,7 @@
 
 本节路径相对 `server/drivers/agy/`。v538 没有 agy 接入。
 
-| 动作 | PWA | MCP | Fusion Worker | peer |
+| 动作 | PWA | MCP | Fusion | peer |
 | --- | --- | --- | --- | --- |
 | 发现 | `driver.mjs:23` | `task.mjs` 的 `probeRuntime` | `fusion.mjs` 的 `connected` | 无 |
 | 会话目录 | `overview.mjs` 与 `ui.mjs` 的 `agents` → `state.mjs:107` `session/list`，按 cwd 过滤 | `task.mjs` 的 `listSessions` → 同一方法，叠加工作区授权 | 只用工作台绑定，按 ID 和 cwd 校验 | 无 |
@@ -118,7 +118,7 @@
 | 设置与附件 | `ui.mjs` 设置菜单 → `session/set_config_option`。图片上传和项目内 @ 引用 → `content.mjs` | `task.mjs` 设置及直接发送 → 同一调用、内容编码 | 创建时设置，提示词由 attempt 提供 | 无 |
 | 管理与事件 | ACP 的关闭保留历史。PWA 没有原生改名或归档动作。聊天更新由 `state.mjs` 发布 | `manage_session close` → `session/close`；账本通过 `subscribeSignals` 观察 | 按 attempt 订阅同一事件；不提供归档/删除 | 无 |
 
-ACP 无同轮插话和独立提问。本轮 agy 未宣布 Fusion Main，依据见 [接入调研](agy-integration.md)。
+ACP 无同轮插话和独立提问。主控借由 `fusion.mjs` → `fusion-mcp.mjs` → `mcp-stdio.mjs` 注入每会话的 MCP 工具，并从原生 ACP `tool_call` 读回调用和结果。依据见 [接入调研](agy-integration.md)。
 
 ## 重复实现与分路径差异
 

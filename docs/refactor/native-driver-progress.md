@@ -961,3 +961,13 @@ arch 增加 agy 的发送、取消、审批、设置四项，实测各为 1。�
 事件管理原先只允许登记 HTTPS webhook。已有保留队列能通过 MCP 拉取，但溢出条目只保存摘要，ACK 后也保留原拉取视图。新增通用 `delivery.mode=pull`，按原授权和过滤条件登记，匹配事件直接持久化为 `pull_pending`，溢出仍保留完整 ACK 证据。续期保留订阅 ID，ACK 释放占用并保留确认回执。pull 订阅的历史恢复限定在当前订阅。保留 webhook 的登记键、签名挑战、重试、回放和 Work 唤醒语义。
 
 运行时指纹 `7149f940c9e4ded2e443955fb075436428bbe4e6e98b96bb841503c39eeba48a`。全量离线回归 404 通过、0 失败，含 7 条新增事件回归。syntax、imports、page-exports、protocol、app-shell、arch 全通过。修复工作树的 `_shots/ra-mcp-event-pull/receipts.json` 保存合成 JSON-RPC 原回执，`fixture.tap` 保存用例结果。合成链路为发现七种事件、登记六类任务事件、每类按 cursor 1、2 拉取并 ACK、旧 cursor 回拉为零、续期同 ID、退订后拒绝访问。纯 pull 场景出站请求数为零。另核对 `work.wakeup` 两种投递方式。客户端流程见 [通用 MCP 事件订阅](../integrations/ra-mcp.md#通用-mcp-事件订阅)。
+
+#### NUC 补测与主控接入
+
+NUC 包装器上的 agy 1.5.23 通过隔离实测。RA 侧在修复工作树运行隔离账本，仅把 ACP 帧转给 NUC。审批从 WAITING 到一次许可 CONFIRMED，再到 COMPLETED。取消按原任务从 RUNNING 到 CANCELLED，期间无 UNKNOWN。QUEUE 按原 ID 在同一会话晋升，完成后容量为 0。原生 history 回放了工具 ID、结果块和项目文件链接。图片模型输入有效，原生历史未回放图片或普通消息 ID。
+
+- `038e3287` 适配原生 `rawInput.CommandLine` 并保留精确命令核对。
+- `dc389a1d` 保留历史工具结果与 `resource_link`，报告原生图片回放边界。
+- `42c983d0` 根据 NUC 验证过的 MCP 2026-07-28 目录和工具回执，接入 Fusion Main 的私有 stdio 通道。首轮须先确认工具目录。Fusion Main 在 NUC 的原生注入探针和离线 Provider 均通过，正式 PWA 与主控、Worker 闭环等待 Prompt 3。
+
+全量回归 407 通过、0 失败，本轮新增 3 条 agy 回归。syntax、imports、page-exports、protocol、app-shell、arch 全通过。候选运行时指纹 `e32fe23209295112950fb71b98c25a8d7d585e96183ffd9a57bac46966cd6f7b`，QA 指纹 `8e41f3942eb98e4d0358072230d6041b23d543bd9ce329064a189409e4229a27`。原始回执在修复树 `_shots/agy-followup/`。八个本轮新建 NUC 会话及两个测试终端均已关闭，见 [会话清单与证据](agy-integration.md#nuc-补测与接入结果)。

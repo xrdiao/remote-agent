@@ -19,6 +19,8 @@ node scripts/acceptance/run.mjs \
 
 审批夹具只申请脚本生成的只读 `printf` 或 Python `sleep/print`。脚本只批准原任务当前 pending 中可逐字核对的夹具命令，并且只选 `once`。原生自动放行时，审批用例会明确显示没有真实 WAITING。队列要求确认原回合仍在运行、第二个任务实际排队、同一会话内分别得到原生消息 ID。设置选择一项可切换且可恢复的候选，读回验证并恢复。历史按唯一标记核对，有原生消息 ID 时须同时一致，容量保留其它已绑定且有新鲜证据的用户任务。需要定向复测时可用 `--cases new,settings` 指定在新隔离会话执行的用例。清理和容量核对总会执行。
 
+agy 的脚本验收按 `native_submit_observation.receipt_id_kind=acp_request` 识别回执 ID 类型。历史没有可直接比较的原生用户消息 ID 时，核对唯一 QA 标记。模型回复与资源回放的能力边界见 [agy 接入调研](../../docs/refactor/agy-integration.md)。实际运行这套脚本需要目标 Relay 已加载 agy 驱动。
+
 ### 通过已配对连接器运行
 
 如授权由另一个 MCP 客户端管理，用 `--bridge /tmp/new-private-bridge-dir` 替代 token。把 `--target` 设为目标连接器名称。该目录由 runner 创建，权限为 0700。每次读取新出现的 `00001.request.json`，核对其中的 `target`，严格调用一次指定连接器的 `ra_read` 或 `ra_control`。把 MCP 响应对象以 `{"id":"00001","packet":{…}}` 写入临时文件后原子改名为 `00001.response.json`。失败可写 `{"id":"00001","error":true}`。经纪人不向另一个目标转发，也不代替 runner 重发请求。每次启动使用新 bridge 目录。
