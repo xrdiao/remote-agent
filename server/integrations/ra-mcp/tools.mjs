@@ -429,7 +429,8 @@ function startOwnedTask(device, id, { compact, dispatchIntent, durableOnly, star
     onLateCreated: receipt => taskService.recordLateNativeCreation(device,row.task_id,receipt),
   });
   const routeNative = (row, routeDiagnostic) => reusableNativeSessions(device, { ...row, project: fusionProject(row.project) },
-    { ...controlAuth, routeDiagnostic }, taskService.reusableSessionFilter(row));
+    { ...controlAuth, routeDiagnostic, ...(waitsForIdleQueue(row) && { inFlight: taskService.activeQueueSessions(row) }) },
+    taskService.reusableSessionFilter(row));
   return taskService.startTask(device,id,submitExisting,createNative,{ compact, routeNative, dispatchIntent, durableOnly, authorizeDispatch, startOperationId });
 }
 

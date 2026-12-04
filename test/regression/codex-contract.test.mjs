@@ -16,8 +16,8 @@ let device, backend, client, caps, scenario;
 globalThis.fetch=()=>{throw Error('mock forbids network');};
 globalThis.WebSocket=class { constructor(){throw Error('mock forbids live CDP');} };
 const snapshot=async (_device, a, id)=>({ ready:true,sessions:!a||a===app ? [...owned].filter(thread=>!id||typeof id!=='string'||id===thread).map(threadId=>({
-  app, windowId:window_id, threadId, workspace:project, host:'', statusKnown:true,
-  busy:backend.threads.get(threadId).turns.some(t=>t.status==='inProgress'),waiting:'',
+  app, windowId:window_id, threadId, workspace:project, host:'', statusKnown:!scenario.directoryBusyUnknown,
+  busy:scenario.directoryBusyUnknown ? undefined : backend.threads.get(threadId).turns.some(t=>t.status==='inProgress'),waiting:'',
 })) : [] });
 const ledger=()=>fs.readdirSync(path.join(home,'.agent-remote/ra-mcp-tasks-v1')).filter(x=>x.endsWith('.json'))
   .map(x=>JSON.parse(fs.readFileSync(path.join(home,'.agent-remote/ra-mcp-tasks-v1',x),'utf8')));
@@ -43,8 +43,8 @@ const fixture={
   capabilities:()=>caps, newRequestId:async()=>randomUUID(), projectMatches:(a,b)=>a===b,
   readContext:async ({threadId})=>({threadId,cwd:project}),
   routingTarget:async()=>({ model:'fixture',effort:'medium' }),
-  routingSettings:async row=>({ ...(scenario.unconfirmedBusy && row.busy ? {} : { model:'fixture',effort:'medium' }),
-    authoritativeStatus:true,statusKnown:true,busy:row.busy }),
+  routingSettings:async row=>({ ...(scenario.directoryBusyUnknown || scenario.unconfirmedBusy && row.busy
+    ? {} : { model:'fixture',effort:'medium' }), authoritativeStatus:true,statusKnown:row.statusKnown,busy:row.busy }),
   codexCreationReady:async()=>true,
   createCodexSession:async (cwd,_title,ownedCallback,before)=>{
     before();
@@ -234,6 +234,58 @@ const approve=(task,pending,decision='once',more={})=>rpc('control','approve_tas
 const finish=(id,items=[{id:'final-fixture',type:'agentMessage',text:'finished'}])=>{
   const t=last(id); t.status='completed';t.completedAt=Date.now();t.items.push(...items);
 };
+
+run('Codex project queue uses the unique tracked in-flight thread when native routing readback is partial',async()=>{
+  const { initializeDurableTaskDispatch }=await import('../../server/integrations/ra-mcp/tools.mjs');
+  const stop=initializeDurableTaskDispatch(({device:owner,client})=>owner===device.id&&client===grant.client);
+  const receipts=[], anchors=[];
+  try {
+    const {value:active}=await submit('partial-route-anchor','running fixture');
+    const {value:other}=await submit('partial-route-other','second running fixture');
+    anchors.push(active,other);
+    assert.equal((await get(active.task_id)).state,'RUNNING');
+    assert.equal((await get(other.task_id)).state,'RUNNING');
+    scenario.directoryBusyUnknown=true;
+    const args={app,project_path:project,prompt:'run after the original turn',when:'queue',
+      model:'fixture',effort:'medium'};
+    const count=commands.length;
+    const {value:ambiguous}=await rpc('control','submit_task',{...args,client_request_id:'partial-route-ambiguous'});
+    receipts.push(ambiguous);
+    assert.equal(ambiguous.state,'FAILED');
+    assert.equal(ambiguous.result.error,'ambiguous_reusable_session');
+    finish(other.result.thread_id);
+    assert.equal((await get(other.task_id)).state,'COMPLETED');
+    const receipt=await good('control','submit_task',{...args,client_request_id:'partial-route-unique'});
+    receipts.push(receipt);
+    assert.equal(receipt.result.state,'QUEUED',JSON.stringify(receipt));
+    assert.equal(receipt.result.thread_id,active.result.thread_id);
+    assert.equal(commands.length,count);
+    delete scenario.directoryBusyUnknown;
+    finish(active.result.thread_id);
+    assert.equal((await get(active.task_id)).state,'COMPLETED');
+    let row;
+    for(let i=0;i<120;i++) {
+      row=await get(receipt.task_id);
+      if(row.state==='RUNNING')break;
+      assert.equal(row.state,'QUEUED',JSON.stringify(row));
+      await delay(40);
+    }
+    assert.equal(row.state,'RUNNING');
+    assert.deepEqual(commands.slice(count).map(({method,threadId,requestId})=>[method,threadId,requestId]),
+      [['turn/start',active.result.thread_id,receipt.task_id]]);
+    finish(active.result.thread_id);
+    assert.equal((await get(receipt.task_id)).state,'COMPLETED');
+  } finally {
+    delete scenario.directoryBusyUnknown;
+    stop();
+    for(const task of anchors)if(getStoredTask(device,task.task_id).state==='RUNNING'){
+      finish(task.result.thread_id);
+      await get(task.task_id);
+    }
+    for(const receipt of receipts)if(getStoredTask(device,receipt.task_id).state==='QUEUED')
+      await good('control','cancel_task',{task_id:receipt.task_id});
+  }
+});
 
 run('Codex defers project and explicit continuation queues in the original thread',async()=>{
   const { initializeDurableTaskDispatch } = await import('../../server/integrations/ra-mcp/tools.mjs');

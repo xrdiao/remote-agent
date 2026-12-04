@@ -581,6 +581,14 @@ function sessionHolder(binding, ownership) {
   if (taskOwnsSession(binding, ownership)) return 'mcp';
 }
 
+export function activeQueueSessions(row) {
+  const bindings = new Set(heldTasks(row.app).filter(task => task.project === row.project
+    && task.thread_id && task.window_id && task.native_message_id
+    && ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(task.state))
+    .map(task => JSON.stringify([task.window_id, task.thread_id])));
+  return ({ windowId, threadId }) => bindings.has(JSON.stringify([windowId, threadId]));
+}
+
 export function reusableSessionFilter(row) {
   if (waitsForIdleQueue(row)) return () => true; // Selection precedes the claim, which is checked at dispatch.
   const tasks = heldTasks(), queueDevice = queueDeviceOf(row);
@@ -841,7 +849,8 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
           }
         }
         if (idleQueue && !row.thread_id && route.reason === 'target_busy') return requeueForIdle(row);
-        if (row.when === 'queue' && !row.thread_id) throw Error('no_reusable_session');
+        if (row.when === 'queue' && !row.thread_id)
+          throw Error(route.reason === 'ambiguous_reusable_session' ? route.reason : 'no_reusable_session');
         if (!row.thread_id) diagnostic?.step('fallback', row.reason, route.thread_id,
           { from: route.sessionRoute === 'reused' ? 'claim' : 'selection' });
       }

@@ -602,10 +602,12 @@ export async function reusableNativeSessions(device, { app, project, model, effo
     return (queue || idle && when !== 'queue' ? 0 : 2) + (hint ? 0 : 1);
   };
   let idleQueueTarget;
-  const unresolvedBusy = [];
+  const queueCandidates = [];
   for (const row of sessions.slice().sort((a, b) => order(a) - order(b))) {
     if (row.app !== app) continue;
-    if (row.app === 'codex' && row.windowId === CODEX_BACKEND && row.readOnly) continue;
+    const backendQueue = app === 'codex' && when === 'queue' && row.windowId === CODEX_BACKEND;
+    const inFlight = backendQueue && auth.inFlight?.(row) === true;
+    if (row.app === 'codex' && row.windowId === CODEX_BACKEND && row.readOnly && !inFlight) continue;
     const filtered = routingDirectoryRejection(row, desktopDispatch, seen, auth, project);
     if (filtered) {
       diagnostic?.candidate(filtered, !row.host && row.workspace === project.root && filtered !== 'access_denied' ? row.threadId : null);
@@ -637,14 +639,13 @@ export async function reusableNativeSessions(device, { app, project, model, effo
     if (!reusableSessionReason(reason)) {
       diagnostic?.candidate(reason, row.threadId, readback);
       reasons.add(reason);
-      if (app === 'codex' && when === 'queue' && reason === 'tuple_unconfirmed'
-          && row.windowId === CODEX_BACKEND && (actual?.busy === true || row.statusKnown && row.busy)
+      if (backendQueue && reason === 'tuple_unconfirmed' && (inFlight || actual?.busy === true || row.statusKnown && row.busy)
           && (!actual?.model || !target.model || actual.model === target.model)
           && (actual?.effort === undefined || target.effort === undefined
             || routingEffort(app, actual.effort) === routingEffort(app, target.effort))
-          && (await evaluate(row, app, native, env, id, () => ownerProbes.get(row.threadId))).ok) {
-        unresolvedBusy.push({ window_id: row.windowId, thread_id: row.threadId, sessionRoute: 'reused',
-          reason: 'tuple_unconfirmed', settings: defaults });
+          && (await evaluate(row, app, native, env, id, () => ownerProbes.get(row.threadId), inFlight)).ok) {
+        queueCandidates.push({ window_id: row.windowId, thread_id: row.threadId, sessionRoute: 'reused',
+          reason, settings: defaults });
       }
       continue;
     }
@@ -660,10 +661,12 @@ export async function reusableNativeSessions(device, { app, project, model, effo
     }
     diagnostic?.candidate(reason, row.threadId, readback);
     const selected = { window_id: row.windowId, thread_id: row.threadId, sessionRoute: 'reused', reason, settings: defaults };
-    if (app !== 'codex' || when !== 'queue' || reason === 'exact_tuple_queue') return selected;
-    idleQueueTarget ??= selected;
+    if (app !== 'codex' || when !== 'queue') return selected;
+    if (reason === 'exact_tuple_queue' || inFlight) queueCandidates.push(selected);
+    else idleQueueTarget ??= selected;
   }
-  return idleQueueTarget || (unresolvedBusy.length === 1 ? unresolvedBusy[0] : null)
+  if (queueCandidates.length > 1) return { reason: 'ambiguous_reusable_session', settings: defaults };
+  return queueCandidates[0] || idleQueueTarget
     || { reason: reasons.has('target_busy') ? 'target_busy'
     : reasons.has('tuple_unconfirmed') || !target.model || target.effort === undefined ? 'tuple_unconfirmed' : 'tuple_mismatch', settings: defaults };
 }
