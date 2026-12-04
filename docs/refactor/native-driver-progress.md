@@ -1043,3 +1043,25 @@ NUC 用校验过 SHA-256 的 Git bundle 加载同一提交，`release-ni67SG/swi
 | 第六轮回退 | PASS | 回退操作 `7bdf41e0-5d19-4ec6-a369-46a5417fd8c9`。11:11:55 UTC 日志确认回退至 v569 指纹 `3d1e9151cbe88f95636c528f71b61fdfd05c74a6510f1d67feb450034a804568`，PID 789308，`NRestarts=0`。未写确认文件。 |
 
 原始回执归于 `attempts.sixth`。另一路离线重现证实原生用户消息可以在 SDK replay ACK 前进入历史，旧观察误报 `accepted=true, current=false, ended=false`。持有同设备、项目、原生线程、消息和 attempt 的 SDK query 时应继续观察，并拒绝把其他工作台的 query 算作当前。
+
+## 后台统一
+
+基线 `6cbe1bd4` 保存已有 v570 第六轮记录后工作树干净，回归 422 通过、0 失败，六项 check 全过。探查独立提交 `5b79a0c9`。按 [后台统一实机探查](backend-unification-probe.md) 的结论，只修改 Codex。
+
+| 软件 | 可达性与决定 | 证据 |
+| --- | --- | --- |
+| Codex | 部分可达。本地目录与持久历史可共用，窗口持有的活回合继续按 CDP 管理 | 扩展写入，App Server 按原 ID 读回；反向从扩展重新打开并续写，持久消息一致。独立 App Server 返回 `-32600` 和 active writer，只有持有连接收到原生审批和提问。 |
+| Devin | Local ACP 部分可达。CDP 保留，本轮 ACP 接入停止在登录门槛 | Desktop 注册 `devin-cli`；ACP v1 创建、cwd 过滤、改模式和退出后重载均通过。原生 prompt 返回 `-32000 Please log in to use Devin. Use /login to authenticate again.`。Desktop 互见和活回合待完成。 |
+| Cursor | 本轮环境不可达，长期原生隔离边界待测，CDP 保留 | ACP v1 握手通过，`session/list` 与 `session/new` 均返回 `-32000 Authentication required`。没有创建测试会话。 |
+
+- `2d9640fd`。本地 App Server 是目录与预览历史来源。按同一项目和原生 ID 合并窗口实时状态，保留远端编辑器视图。新增两条回归，覆盖目录去重、预览失败保持统一来源。
+- `44c0574a`。窗口 writer 的活状态不受 App Server 冷读影响；MCP 的两种目录地址统一读取持久历史，前后保留窗口项目核对，旧概览地址可按原线程打开。新增两条回归，覆盖生命周期观察和两种 MCP 地址的消息 ID 一致性。
+- `9ea99ffa`。原生拒绝恢复已被持有的线程时返回 `codex_backend_native_owner`，明确没有提交。失去同一代连接的 writer 后，应答原审批或提问返回 `native_approval_writer_unavailable`。声明 `sharedSessionDirectory=true` 与 `crossTransportActiveInteraction=false`，诊断记录实际写入路径。新增两条回归，覆盖拒绝取得 writer 和原审批失去 writer，保持重连后的旧请求失效语义。
+- `b72b1cf1`。验收脚本记录两种传输的归属字段，新增一条回归确认保留路由证据且不复制历史正文。
+- `c53e3ac1`。PWA 概览副标题显示 App Server 或 VS Code，原生会话身份保持稳定。新增一条 UI 回归，本地 PWA 缓存版本升至 v571。浏览器显示由离线夹具验证，候选运行时没有加载到正式服务。
+
+修复后的驱动用两个独立 App Server 复测，会话 `01a24101-652e-7692-8d44-64af89548c51`、轮次 `01a24101-6541-7ff2-830e-af454a1f92d8`。按项目和 ID 列到同一线程，两种 MCP 地址读回两条相同原生消息，第二连接的 `thread/resume` 收到 `codex_backend_native_owner`、`outcomeUnknown=false`。窗口状态合并使用合成的 owner 观察；真实 VS Code 的活回合、审批和提问证据来自探查。回执为 `_shots/backend-probe/codex-candidate-native.json`，归档读回和关闭两个进程均通过。
+
+探查另归档 Codex 线程 `01a240de-f4e9-7690-a77a-1dcb9423c36f`、`01a240e1-0138-7df2-b67b-4ba9fd67fa1e`、`01a240ec-8c01-72a1-b8d5-b98150ba8d7f`、`01a240ee-70e9-7550-bc61-1d5045240416`。Devin `busy-roast` 已原生关闭，本轮隔离 GUI 窗口全部退出。未改动正式中继。
+
+最终全量回归 430 通过、0 失败。syntax、imports、page-exports、protocol、app-shell、arch 全过。arch 维持 5 处已审分支、42 处直接原生导入、24 项动作统计，未上调基线。

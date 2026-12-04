@@ -24,13 +24,13 @@
 
 ## Codex
 
-后台 App Server 和桌面/VS Code WebView 都有实际调用点。桌面内有 owner manager 与连接 RPC 两种取址。
+后台 App Server 和桌面/VS Code WebView 各有原生连接。Codex 本地持久目录与历史共享，窗口有已确认的 writer 时由窗口持有实时状态和写入。目录中的 `transport` 和 `route_reason` 记录归属，回执可明确返回 `codex_backend_native_owner` 或 `native_approval_writer_unavailable`。见 [后台统一实机探查](backend-unification-probe.md#codex)。
 
 | 动作 | PWA | MCP | Fusion | peer |
 | --- | --- | --- | --- | --- |
 | 发现 | `server/agents/registry.mjs:32` → `server/windows.mjs:259` 的 Codex CDP 窗口探测，后台经 UI:975/979 与 CS 目录 | TA:71–84 → Old:525/535 与 CS 的后台/窗口可用性 | FA:74/83 → FC:44 App Server 连接探测，或 FW:8 → carriers/CDP | 无原生端点（PN:58/168） |
-| 列会话 | UI:301/979 → `server/codex/directory.mjs:34` `thread/list` 与 WebView 会话列表 | TA:85 → native catalog/后台目录 | FA:296/353/466 → 候选目录与已有绑定，FC:48 或 FW 绑定 | 同上 |
-| 读会话/历史 | UI:221/384 → CS 线程记录/历史；UI:975/979、`server/page/chat-codex-history.js` 读 WebView | TA:95 → `session-history.mjs:31/39`，后台读 writer 记录或 `server/codex/directory.mjs:61` 的 `thread/turns/list`，窗口 CDP `extract` | FA:1000 → FC:135 读后台，或 FW:45 → `extract` | 同上 |
+| 列会话 | `server/overview.mjs:37` → `server/drivers/codex/overview.mjs:72` → `app-server/directory.mjs:35` 的 `thread/list` 记录。已验证窗口只补实时状态，远端编辑器保留自己的目录 | `server/integrations/ra-mcp/tools.mjs:195` → TA 的快照 → 同一目录，已确认的持有窗口作为控制地址 | FA:296/353/466 → 候选目录与已有绑定，FC:48 或 FW 绑定 | 同上 |
+| 读会话/历史 | `server/drivers/codex/overview.mjs:114` 本地预览取 App Server；活窗口聊天从已绑定原生窗口读实时视图 | TA:98 → `session-history.mjs:52` → `server/drivers/codex/overview.mjs:197` → `app-server/directory.mjs:50` 的 `thread/read`、`thread/turns/list`；前后核对现有窗口与项目绑定 | FA:1000 → FC:135 读后台，或 FW:45 → `extract` | 同上 |
 | 新建 | UI:317 → UI:221 → CS:514 `thread/start`；窗口 UI:962/1436 → CDP `codexNewPoint` 并点击 | TA:100/103 → CT:84/104 → CS:514 `thread/start`；任务创建使用后台传输 | FA:353 → FC:57 → CS:514，或 FW:15 → Page:1450/1470/1035 的窗口创建 | 同上 |
 | start / steer / queue | UI:326/904 → CS:1209/1222 `thread/queue/add`、`turn/start`、`turn/steer`；窗口 UI:1124/1183 → `server/page/chat-codex-dispatch.js:38/108` 的原生 composer callback | TA:23/117/118 → CT:122/179 → UI:904 → CS:1209/1222；窗口 CT:170/179 → UI:1124/1183 的 composer callback | FC:119 → CS:1222；窗口 FW:23 → Page:1609–1617。attempt 主动发送，无公开 steer/queue | 同上 |
 | 取消 | UI:350 → CS:1053 `turn/interrupt`；窗口 `server/apps/capabilities/window-actions.mjs:21` → Page:1649/1674/1677 → 两种窗口 interrupt RPC | TA:129 → CN:257 → CS:1053，或 Page:1674/1677 精确 turn stop | FA:927 → FC:130 → CS:1053 或 FW:27 → Page:1674/1677 | 同上 |

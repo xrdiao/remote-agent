@@ -39,6 +39,8 @@
 | item/commandExecution/requestApproval、item/fileChange/requestApproval、item/permissions/requestApproval、item/tool/requestUserInput、mcpServer/elicitation、serverRequest/resolved | 精确待办、原生应答和已解决回执。server/drivers/codex/app-server/{client,state}.mjs |
 | CODEX_BIN 或扩展 bin 目录，app-server 与 -c thread_unload_delay_secs=0、--listen unix://…，侧栏命令 Codex: Open Codex Sidebar | CLI 启动和侧栏发现。server/drivers/codex/app-server/client.mjs、server/drivers/codex/ui/index.mjs |
 
+独立客户端可以按相同 cwd 和原生 ID 读 `thread/list`、`thread/read`、`thread/turns/list`。已加载在另一个连接的线程可能在本连接报 `notLoaded`；没有结束时间的持久历史 `interrupted` 不能确认取消。VS Code 持有 writer 时，独立 App Server 对同一线程的 `thread/resume` 返回 `-32600` 和 `thread <id> already has an active writer`，只有窗口连接收到该回合的原生审批与提问。证据版本为 VS Code 扩展 26.1123.101703、App Server 0.173.0-alpha.4.1。见 [后台统一实机探查](backend-unification-probe.md#codex)。
+
 ## Claude Code
 
 | 外部依赖 | 用途和源码 |

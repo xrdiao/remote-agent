@@ -13,6 +13,7 @@
 ## 软件接入结构
 - 每个软件的原生交互只放在该软件的驱动中（`server/drivers/<app>/`，迁移进度见 `docs/refactor/native-driver-progress.md`）。PWA、MCP、Fusion、peer 等入口只调用驱动和 `server/agents/definitions.mjs` 的能力声明，不直接调用注入脚本、App Server、SDK 或 HTTP，不新增软件专属分支。
 - 一个动作一份实现：同一软件的发送、取消、审批、设置等在各入口共用；修复落在驱动或共享策略层，不只修一个入口。
+- 有多个传输的会话以原生 ID 和项目范围统一呈现。Codex 本地目录和持久历史由 App Server 提供，活回合和原生待办由持有 writer 的连接处理。只读历史里的 `notLoaded` 或没有结束时间的 `interrupted` 不证明原生终态。
 - `node scripts/check.mjs` 的 `arch` 项守住驱动外专属分支数、重复实现数和入口直接导入数，数字只能下降；确需例外时加入白名单并写明理由。
 
 ## 派发与任务编排
