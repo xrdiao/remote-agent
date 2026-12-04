@@ -219,7 +219,7 @@
     }
     if (catalog === 'queueDelivery') return devinQueueDelivery(id, String(previous));
     if (catalog === 'taskObservation') {
-      const { receipt, occupancy } = typeof previous === 'string' ? { receipt: previous } : previous || {};
+      const { receipt, occupancy, cancelTurnId } = typeof previous === 'string' ? { receipt: previous } : previous || {};
       if (remoteContext?.app !== app || remoteContext.threadId !== id) throw new Error('请求不属于这个任务 Binding');
       const data = devinSessionData(id), session = devinSessionRecord(id), legacy = devinLegacy();
       const messages = devinConfirmedTranscript(id, data, session);
@@ -237,6 +237,11 @@
       const withReply = (bound, reply) => ({ ...bound, replyId: reply?.id, reply: reply?.text.slice(0, 16000) || '' });
       if (native?.terminal) return withReply(native, native.terminal.status === 'completed' ? replies.at(-1) : null);
       if (native?.active || native?.pending?.length) return native;
+      if (!legacy && cancelTurnId != null && native?.turnId === cancelTurnId && native.active === false
+          && native.request === null && native.pending?.length === 0 && native.stopReason === 'cancelled'
+          && (native.human.clientMessageId === cancelTurnId
+            || messages[lastUser].content.some(block => block.messageId === cancelTurnId)))
+        return withReply({ ...native, terminal: { status: 'cancelled' } }, null);
       // Native ACP can retain its idle transcript after the prompt RPC/stop
       // projection disappears. Window-level waiting belongs to no ACP turn.
       const pending = Object.values(devinClientRequests(id));

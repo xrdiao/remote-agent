@@ -784,6 +784,25 @@ run('modern and legacy exact cancel use the original ACP request, session and tu
   assert.equal(touches('stop').length, 2);
 });
 
+run('Devin exact cancel settles from the matching idle native cancelState without a terminal frame', async () => {
+  const sent = await submit('native-stop-reason', 'RA_V568_DEVIN_STOP');
+  const row = rows.get(sent.result.thread_id);
+  const operation = await rpc('control', 'cancel_task', { task_id: sent.task_id });
+  assert.equal(operation.value.result.cancel_acknowledged, true);
+  const turnId = row.turnId;
+  loadedTranscript(row, [nativeTranscriptMessage('user_message', 'RA_V568_DEVIN_STOP')]);
+  const block = row.transcript.messages[0].content[0];
+  block.messageId = turnId;
+  row.transcript.currentTurnId = turnId + 1;
+  row.transcript.lastPromptStopReason = 'cancelled';
+  assert.equal((await get(sent.task_id)).state, 'RUNNING', 'a different turn cannot settle the cancel');
+  row.transcript.currentTurnId = turnId;
+  signalNativeTaskChange(app, row.threadId, row.windowId);
+  for (let i = 0; i < 30 && getStoredTask(device, sent.task_id).cancel_requested; i++) await delay(10);
+  assert.equal(getStoredTask(device, sent.task_id).state, 'CANCELLED');
+  assert.equal(touches('stop').filter(write => write.id === row.threadId).length, 1);
+});
+
 run('B5 keeps unknown receipts fenced and retries progress only in the same window', async () => {
   stages.ambiguous = true;
   const before = touches('submitPrompt').length;
