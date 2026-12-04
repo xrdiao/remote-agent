@@ -216,15 +216,16 @@ function textReport(report) {
 async function main() {
   const { values } = parseArgs({ options: {
     'dry-run': { type: 'boolean' }, data: { type: 'string', default: path.join(os.homedir(), '.agent-remote') },
-    shots: { type: 'string', default: path.join(os.homedir(), 'adxr_ws/src/remote-agent/_shots') },
+    shots: { type: 'string' },
     'docs-root': { type: 'string', default: source }, output: { type: 'string' }, 'verify-assets': { type: 'boolean' },
     'archive-unknown': { type: 'string' }, confirm: { type: 'string' }, 'relay-unit': { type: 'string' },
     'relay-source': { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) {
-    console.log('Usage: node scripts/data-retention.mjs --dry-run [--output NEW_PRIVATE_DIR] [--verify-assets]');
+    console.log('Usage: node scripts/data-retention.mjs --dry-run --shots DIR [--output NEW_PRIVATE_DIR] [--verify-assets]');
     return;
   }
+  if (!values.shots?.trim()) throw Error('explicit --shots is required');
   const data = path.resolve(values.data), shots = path.resolve(values.shots), docsRoot = path.resolve(values['docs-root']);
   if (values['archive-unknown'] && !values['dry-run']) {
     const bytes = fs.readFileSync(values['archive-unknown']);

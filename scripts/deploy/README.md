@@ -4,12 +4,12 @@
 
 ## 准备部署单
 
-使用 Node 22、Git、GNU tar、curl、systemctl 和 systemd-run。临时服务重建另外用 ss。部署单使用 JSON，路径均填写绝对路径。下面是 lihe 的补丁模式模板。占位符需要替换。
+使用 Node 22、Git、GNU tar、curl、systemctl 和 systemd-run。临时服务重建另外用 ss。部署单使用 JSON，路径均填写绝对路径。下面是补丁模式示例。占位符需要替换。
 
 ```json
 {
   "mode": "patch",
-  "worktree": "/home/lihe/adxr_ws/src/remote-agent",
+  "worktree": "/absolute/path/relay-worktree",
   "service": "remote-agent.service",
   "port": 3939,
   "fromVersion": "v566",
@@ -36,7 +36,7 @@ sha256sum /absolute/path/forward.patch /absolute/path/rollback.patch
 node --input-type=module -e 'import { sourceFingerprint } from "./scripts/source-fingerprint.mjs"; console.log(await sourceFingerprint(process.argv[1]))' /absolute/path/worktree
 ```
 
-NUC 检出模式将 `mode` 改为 `checkout`，去掉 `forward` 和 `rollback`，添加完整的 `fromCommit` 和 `toCommit`。把 `worktree` 设为 `/home/oem/atest/ra-v566-nuc`，`service` 设为对应的用户单元。提前在该仓库准备候选提交和依赖。工作树的受跟踪文件和索引必须干净。切换使用 detached HEAD，回滚恢复原提交及原分支。保留现有状态目录、原生软件数据和 node_modules。
+NUC 检出模式将 `mode` 改为 `checkout`，去掉 `forward` 和 `rollback`，添加完整的 `fromCommit` 和 `toCommit`。把 `worktree` 设为本机检出路径，`service` 设为对应的用户单元。提前在该仓库准备候选提交和依赖。工作树的受跟踪文件和索引必须干净。切换使用 detached HEAD，回滚恢复原提交及原分支。保留现有状态目录、原生软件数据和 node_modules。
 
 若 NUC 仍使用临时单元，在部署单加 `transient`，填写 `node`、`launcher`、`environment` 的绝对路径和布尔值 `tunnel`。`launcher` 指向本仓库 `service-env.mjs`，`environment` 指向只含白名单变量的 JSON。指定单元停止、释放端口且被 systemd 回收后再重建。已有常驻模板时，省略 `transient`，使用指定服务的 `restart`。
 
@@ -82,13 +82,14 @@ node scripts/deploy/deploy.mjs start /absolute/path/deployment.json
 
 ## 常驻用户服务模板
 
-| 主机／软件 | 模板 | 默认工作目录 |
-| --- | --- | --- |
-| lihe | `systemd/lihe/remote-agent.service` | `~/adxr_ws/src/remote-agent` |
-| NUC | `systemd/nuc/ra-nuc-relay-v566.service` | `~/atest/ra-v566-nuc` |
-| OpenCode | `systemd/opencode.service` | 家目录 |
+补丁模式和检出模式共用 `systemd/remote-agent.service` 模板。OpenCode 使用 `systemd/opencode.service`。两者均需要 Node 22.15 或以上，由当前 Node 和仓库位置发现启动器，实例可显式覆盖绝对路径。渲染输入是本机私有 JSON。relay 输入示例为 `{"worktree":"/absolute/path/worktree","config":"/absolute/path/relay.json","tunnel":true}`，OpenCode 只需 `config`。本机已有服务名由输出文件名保留。
 
-需要 Node 22.15 或以上。按实际路径核对模板中的 Node 和仓库路径。将 `service-env.mjs` 安装到 `~/.local/lib/remote-agent/`，模板安装到 `~/.config/systemd/user/`。为模板填写对应的 `~/.config/remote-agent/{lihe,nuc,opencode}.json`，配置文件权限为 0600。中继可以从 `{"environment": {}}` 起步，按原服务设置选择性填入 CDP、OAuth 公开地址和隧道参数。OpenCode 配置示例为 `{"executable":"/absolute/path/opencode","port":4096,"environment":{}}`，默认只监听 loopback。
+```bash
+node scripts/deploy/render-service.mjs relay /absolute/path/relay-unit-input.json > /absolute/path/remote-agent.service
+systemd-analyze verify --man=no /absolute/path/remote-agent.service
+```
+
+渲染和验证不安装或启动服务。将生成的单元安装到 `~/.config/systemd/user/`，并让渲染输入中的路径指向本机实际 Node、启动器与服务 JSON。服务 JSON 权限为 0600。中继内容可以从 `{"environment":{}}` 起步，按原服务设置选择性填入 CDP、OAuth 和隧道参数。OpenCode 服务配置示例为 `{"executable":"/absolute/path/opencode","port":4096,"environment":{}}`，默认只监听 loopback。
 
 模板先清空继承环境，只传递用户运行目录和用户总线，launcher 从选定 JSON 读取每个软件的白名单变量。可显式配置 `PATH`、代理和所需的桌面会话变量。Grok ACP 可选的 `RA_CURSOR_BIN` 也从 relay 的 `environment` 读取，指定时使用绝对可执行路径，未指定时由运行时发现。未知项直接报告变量名。Node 以目标原生程序替换自身，systemd 的 MainPID 就是实际服务。机密配置仅保存在私有文件或原有登录状态中。
 

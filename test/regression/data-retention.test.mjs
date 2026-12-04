@@ -61,3 +61,9 @@ test('dry-run leaves sources untouched and excludes cited old tasks from the arc
   assert.deepEqual(fs.readdirSync(tasks).sort(), before);
   assert(!fs.existsSync(path.join(tasks, 'archive-unknown-v1')));
 });
+
+test('retention refuses to infer a machine-specific shot directory', () => {
+  const f = fixture();
+  assert.throws(() => execFileSync(process.execPath, [cli, '--dry-run', '--data', f.data, '--docs-root', f.docsRoot],
+    { stdio: 'pipe' }), error => error.status === 1 && String(error.stderr).includes('explicit --shots is required'));
+});

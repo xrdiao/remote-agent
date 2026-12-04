@@ -273,7 +273,7 @@ UNKNOWN 归档落在任务目录自己的 archive-unknown-v1 子目录。read-on
 ## 重复执行
 
 ```bash
-node scripts/data-retention.mjs --dry-run --verify-assets --output /absolute/path/new-private-report
+node scripts/data-retention.mjs --dry-run --shots /absolute/path/to/_shots --verify-assets --output /absolute/path/new-private-report
 ```
 
 不带 --verify-assets 时，下载候选保持保留。输出为空时将 JSON 输出到标准输出。输出目录必须位于被清点目录之外。工具只报告 ASR、图片和实验目录的复核建议，没有自动删除这些材料的入口。
