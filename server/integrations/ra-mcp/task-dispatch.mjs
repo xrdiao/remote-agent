@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { dispatchCapacity, dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter, onDispatchQueueChanged,
   reconcileDispatchCapacity, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
 import { agentDefinitions, taskSessionKey, waitsForIdleQueue } from '../../agents/definitions.mjs';
@@ -5,7 +6,7 @@ import { agentDefinitions, taskSessionKey, waitsForIdleQueue } from '../../agent
 export const limitedDispatch = row => row.automatic_route || row.reason === 'explicit_new' || row.session_policy === 'new';
 export const dispatchInProgress = new Set(['STARTING', 'CREATED', 'SUBMITTING']);
 export const idleQueueWait = 'session_busy_or_waiting';
-const idleQueueRetryMs = 2000;
+const idleQueueRetryMs = timing('idle_queue_poll');
 const queuedForDispatch = row => !!(row?.state === 'QUEUED' && row.dispatch_intent);
 const deferredIdleQueue = row => queuedForDispatch(row) && waitsForIdleQueue(row) && row.note === idleQueueWait;
 const dispatchOrder = (a, b) => a.dispatch_intent.order - b.dispatch_intent.order || a.task_id.localeCompare(b.task_id);

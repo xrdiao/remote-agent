@@ -1,3 +1,4 @@
+import { timing } from '../task-timing.mjs';
 import { cdpRead } from '../cdp.mjs';
 import { agentErrorMessage } from '../agent/context.mjs';
 import { beginOperation, pwaDiagnostic, withOperation } from '../operations.mjs';
@@ -229,11 +230,11 @@ export class CommandScheduler {
     const start = Date.now();
     let timedOut = false, timer;
     if (switching && msg.t === 'attach' && msg.initial === true) {
-      signal.deadline = start + 30000;
+      signal.deadline = start + timing('initial_attach');
       timer = setTimeout(() => {
         timedOut = true;
         controller.abort(new Error('当前会话读取超时，请重试或切换 Agent'));
-      }, 30000);
+      }, timing('initial_attach'));
     }
     try {
       if (task.diagnostic?.action === 'send') diagnosticEvent('selection', {

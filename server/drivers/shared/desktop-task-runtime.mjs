@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { failDesktopTask as fail } from './desktop-task-errors.mjs';
 import { agentDefinitions, taskCatalogAgentIds as NAMES, isDesktopDispatchAgent as desktopDispatchApp } from '../../agents/definitions.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
@@ -136,8 +137,8 @@ async function selectCreatedSession(id, sel, env, reviewer, args, exactBackend) 
   }
   // Only read-only probes are retried. No attach, selection, creation or send
   // can run until this function has returned verified readiness.
-  const timeout = Math.max(1, Math.min(3000, env.creationReadyTimeoutMs ?? 3000));
-  const poll = Math.max(1, Math.min(100, env.creationReadyPollMs ?? 100));
+  const timeout = Math.max(1, Math.min(timing('desktop_create_ready'), env.creationReadyTimeoutMs ?? timing('desktop_create_ready')));
+  const poll = Math.max(1, Math.min(timing('desktop_create_poll'), env.creationReadyPollMs ?? timing('desktop_create_poll')));
   const deadline = performance.now() + timeout;
   const probe = async () => {
     if (!await env.validDevice(id)) fail('device_pairing_revoked');
@@ -263,7 +264,7 @@ async function createRealDeps() {
             if (!await sameProject(state.workspace, project.root)) return null;
           }
           return source.cdp.evaluate(helpersCall(
-            `nativeSessionInfo(${JSON.stringify(app)}, '', 'dispatchTarget', ${JSON.stringify(requested)})`), { timeout: 4000 });
+            `nativeSessionInfo(${JSON.stringify(app)}, '', 'dispatchTarget', ${JSON.stringify(requested)})`), { timeout: timing('desktop_target_read') });
         }));
         const resolved = new Map(results.filter(item => item.status === 'fulfilled' && item.value)
           .map(item => [JSON.stringify([item.value.model, item.value.effort]), item.value]));
@@ -277,14 +278,14 @@ async function createRealDeps() {
       const source = sourceFor(row, native);
       return source.cdp.evaluate(helpersCall(
         `nativeSessionInfo(${JSON.stringify(row.app)}, ${JSON.stringify(row.threadId)}, 'settingsMenu', ${JSON.stringify(kind)})`),
-      { timeout: 4000 });
+      { timeout: timing('desktop_target_read') });
     },
     desktopRoutingSettings: (row, native, fresh) => readDesktopDispatchSettings(row, native.targets, sel => sourceFor(sel, native), fresh),
     async routingSettings(row, native, diagnostic) {
       if (isBackendRow(row, row.app, {})) return codex.routingSettings(row, native, diagnostic);
       const source = sourceFor(row, native);
       return source.cdp.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(row.app)}, ${JSON.stringify(row.threadId)}, 'settings')`),
-        { timeout: 4000 });
+        { timeout: timing('desktop_target_read') });
     },
     projectMatches: sameProject,
     readContext: async (sel, info) => {
@@ -332,7 +333,7 @@ async function createRealDeps() {
     waitForAck: async (emitted, requestId) => {
       const ready = () => emitted.some(item => item.requestId === requestId
         && ((item.t === 'sent' && !item.pending && (item.messageId || item.queueId)) || item.t === 'sendFailed'));
-      for (let i = 0; i < 45 && !ready(); i++) await new Promise(resolve => setTimeout(resolve, 100));
+      for (let i = 0; i < timing('desktop_create_mount_attempts') && !ready(); i++) await new Promise(resolve => setTimeout(resolve, timing('desktop_create_mount_poll')));
     },
     progress: async (id, row, args) => {
       if (!isBackendRow(row, row.app, {})) {

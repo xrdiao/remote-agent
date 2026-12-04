@@ -148,7 +148,7 @@
               await new Promise(resolve => setTimeout(resolve, 75));
             }
           })(),
-          new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Codex MCP 原生调用身份核对超时')), 3000); }),
+          new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Codex MCP 原生调用身份核对超时')), taskTiming.fusion_tool_receipt); }),
         ]);
       } finally { stopped = true; clearTimeout(timeout); }
     },
@@ -169,7 +169,7 @@
               : codexRpcCall(client, 'sendRequest', 'thread/read', { threadId: id, includeTurns: true }),
             nativeSessionContext(app, id),
           ]),
-          new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Codex 管理工具回执核对超时')), 3000); }),
+          new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Codex 管理工具回执核对超时')), taskTiming.fusion_tool_receipt); }),
         ]);
         const current = manager ? codexConversationManager(id, codexHistoryScopes(), host || 'local')?.requestClient
           : codexConnectedRpc(host || 'local');

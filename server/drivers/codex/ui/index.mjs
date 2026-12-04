@@ -1,3 +1,4 @@
+import { timing } from '../../../task-timing.mjs';
 import { openCodexSidebar as openCodexSidebarWindows } from '../../../platform/windows/codex.mjs';
 import { agentDefinitions } from '../../../agents/definitions.mjs';
 import { answerComposerQuestion, stopWindowThread, windowQueue } from '../../../apps/capabilities/window-actions.mjs';
@@ -1472,7 +1473,7 @@ export const adapter = {
     }
     if (!submitted && !transportError) throw new Error('Codex 提交入口当前不可用');
     const baseline = { thread: before.thread, messages: before.messages.map(({ id }) => ({ id })), queued: before.queued.map(({ id }) => ({ id })) };
-    const accepted = await cdp.evaluate(helpersCall(`waitCodexReceipt(${JSON.stringify(baseline)}, ${JSON.stringify(expected)}, ${JSON.stringify(before.payload.trim())}, ${!!hasAttachments})`), { timeout: 6000 }).catch(error => {
+    const accepted = await cdp.evaluate(helpersCall(`waitCodexReceipt(${JSON.stringify(baseline)}, ${JSON.stringify(expected)}, ${JSON.stringify(before.payload.trim())}, ${!!hasAttachments})`), { timeout: timing('codex_window_receipt_transport') }).catch(error => {
       cdpRead.getStore()?.throwIfAborted();
       return null;
     });

@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, isWindowlessTask, taskAddressCapability,
   taskSendModes, taskSessionKey, taskTransport, validTaskAddress, waitsForIdleQueue } from '../../agents/definitions.mjs';
 // RA MCP durable task lifecycle, independent of the OAuth transport.
@@ -33,10 +34,7 @@ const cancelTimers = new Map();
 const cancelTimeoutNote = 'native_cancel_confirmation_timeout';
 const cancelRequestedNote = 'native_cancel_requested_unconfirmed';
 const pendingCancel = row => row?.state === 'RUNNING' && row.cancel_requested === true;
-const cancelConfirmationTimeout = () => {
-  const value = Number(process.env.RA_NATIVE_CANCEL_CONFIRM_TIMEOUT_MS);
-  return Number.isSafeInteger(value) && value > 0 && value <= 2147483647 ? value : 10000;
-};
+const cancelConfirmationTimeout = () => timing('cancel_confirmation');
 const store = createTaskStore(DIR, { attentionFor: indexedAttention, resolveScope: projectScope });
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{4,160}$/;
 const uid = () => crypto.randomUUID();
@@ -435,7 +433,7 @@ const taskDispatch = createTaskDispatch({
   canReconcile: canCheckDispatchTerminal,
   reconcileTask: row => {
     const owner = { id: row.device };
-    return refreshTask(owner, row.task_id, current => cdpRead.run(AbortSignal.timeout(10000), () =>
+    return refreshTask(owner, row.task_id, current => cdpRead.run(AbortSignal.timeout(timing('task_progress_read')), () =>
       withOperation(null, () => awaitCdpRead(readTaskNativeProgress(owner, current, {
         terminalOnly: true, reconcileSubmission: canReconcileNativeSubmission(current),
       })))), { terminalOnly: true, automatic: true });
@@ -480,7 +478,7 @@ observeNativeTaskChanges((app, threadId, windowId, signal) => Promise.allSettled
       && wantsTaskEvent(eventScope(row));
 }).map(row => {
   const owner = { id: row.device };
-  return refreshTask(owner, row.task_id, current => cdpRead.run(AbortSignal.timeout(10000), () =>
+  return refreshTask(owner, row.task_id, current => cdpRead.run(AbortSignal.timeout(timing('task_progress_read')), () =>
     withOperation(null, () => awaitCdpRead(readTaskNativeProgress(owner, current, {
       terminalOnly: true, reconcileSubmission: canReconcileNativeSubmission(current),
     })))), { eventRead: true });
@@ -957,7 +955,7 @@ export async function reconcileTaskOccupancy(device, id, { manual = false, opera
     const projectChanged = storedTaskProjectChanged(row);
     if (startup && !projectChanged && recoverUnattemptedDispatch(row)) return publicTask(row);
     if (!projectChanged && row.thread_id) {
-      const read = task => cdpRead.run(AbortSignal.timeout(10000), () => withOperation(null, () =>
+      const read = task => cdpRead.run(AbortSignal.timeout(timing('task_progress_read')), () => withOperation(null, () =>
         awaitCdpRead(readTaskNativeProgress(device, task, {
           occupancy: true, terminalOnly: false, reconcileSubmission: canReconcileNativeSubmission(task),
           manualSubmission: manual && canReconcileSubmissionManually(task),

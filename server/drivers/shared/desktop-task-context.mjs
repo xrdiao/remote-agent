@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { failDesktopTask as fail } from './desktop-task-errors.mjs';
 import fs from 'node:fs';
 import { cdpRead } from '../../cdp.mjs';
@@ -45,7 +46,7 @@ export async function retryNativeWindowRead(select, read) {
 }
 
 export const call = (cdp, expression, context) => {
-  if (context?.app !== 'codex') return cdp.evaluate(helpersCall(expression, context), { timeout: 10000 });
+  if (context?.app !== 'codex') return cdp.evaluate(helpersCall(expression, context), { timeout: timing('desktop_context_read') });
   const attached = nativeWindow(cdp), source = nativeWindowAt(cdp.wsUrl);
   if (!source || attached && attached !== source || !attached && source.cdp !== cdp
       || source.cdp.wsUrl !== cdp.wsUrl || (source.app || source.win?.app) !== 'codex')
@@ -73,11 +74,11 @@ export async function readNativeContext(cdp, app, threadId) {
   if (!IS_WIN || app !== 'devin') return call(cdp, expression);
 
   // Cdp.evaluate can join a helper installation started with a longer deadline.
-  const deadline = AbortSignal.timeout(4000), parent = cdpRead.getStore();
+  const deadline = AbortSignal.timeout(timing('desktop_context_budget')), parent = cdpRead.getStore();
   const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
   let context;
   try {
-    context = await cdpRead.run(signal, () => cdp.evaluate(helpersCall(expression), { timeout: 3900 }));
+    context = await cdpRead.run(signal, () => cdp.evaluate(helpersCall(expression), { timeout: timing('desktop_context_eval') }));
   } catch (error) {
     const firstLine = typeof error?.message === 'string' ? error.message.split(/\r?\n/, 1)[0] : '';
     if ((deadline.aborted && error === deadline.reason)
@@ -98,7 +99,7 @@ const desktopPage = PAGE_SRC.slice(0, PAGE_SRC.lastIndexOf('\n  return {'));
 export const readDesktopPage = (cdp, row, expression) => cdp.evaluate(
   `${desktopPage}
   return ${expression};
-})(${JSON.stringify(contextFor(row))})`, { timeout: 10000 });
+})(${JSON.stringify(contextFor(row))})`, { timeout: timing('desktop_context_read') });
 
 export function nativeQuestionAnswers(answers, questions) {
   if (!Array.isArray(answers) || answers.length !== questions.length) fail('invalid_question_answers');

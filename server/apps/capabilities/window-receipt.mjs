@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { ConversationRef } from '../../session/binding.mjs';
 import { PAGE_SRC } from '../../page/build.mjs';
 import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
@@ -77,7 +78,7 @@ export async function submitPromptKey(key, queued, submit, target, {
   rejectSubmit();
   observeSubmission(result?.submission);
   if (queuedResult()) return true;
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + timing('desktop_prompt_ack');
   let previousRead, reason = 'readback_unconfirmed';
   const compareReadback = details => {
     if (!trace) return;
@@ -95,7 +96,7 @@ export async function submitPromptKey(key, queued, submit, target, {
       reason = 'readback_failed';
       compareReadback({ reason, native_reason: error });
       if (!observeDuringSubmit) break;
-      await new Promise(resolve => setTimeout(resolve, 125));
+      await new Promise(resolve => setTimeout(resolve, timing('desktop_prompt_poll')));
       continue;
     }
     if (!stillSelected() || before.thread && after.thread && after.thread !== before.thread) {
@@ -110,7 +111,7 @@ export async function submitPromptKey(key, queued, submit, target, {
       rejectSubmit();
       reason = 'composer_handler_not_called';
       compareReadback({ ...observed, reason, handler_pending: true });
-      await new Promise(resolve => setTimeout(resolve, 125));
+      await new Promise(resolve => setTimeout(resolve, timing('desktop_prompt_poll')));
       continue;
     }
     let stale = 0, imageMismatch = 0, textMismatch = 0;
@@ -135,7 +136,7 @@ export async function submitPromptKey(key, queued, submit, target, {
     if (users.length) { receipt.messageId = users[0].i; return false; }
     if (newQueues.length) { receipt.queueId = newQueues[0].id; return true; }
     rejectSubmit();
-    await new Promise(resolve => setTimeout(resolve, 125));
+    await new Promise(resolve => setTimeout(resolve, timing('desktop_prompt_poll')));
   }
   rejectSubmit();
   observeSubmission(result?.submission);

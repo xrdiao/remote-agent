@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { fusionMcp } from '../../fusion/mcp.mjs';
 import { FUSION_READ_TOOL } from '../../fusion/contract.mjs';
@@ -35,7 +36,7 @@ function identify(context, { tool, arguments: input }) {
     const stop = claudeDriver.events.watchView(binding => {
       if (binding.deviceId === context.ref.deviceId && binding.threadId === context.ref.threadId) queueMicrotask(read);
     });
-    const timer = setTimeout(() => finish(Error('Claude 主控原生工具调用未确认')), 3000);
+    const timer = setTimeout(() => finish(Error('Claude 主控原生工具调用未确认')), timing('fusion_tool_receipt'));
     read();
   });
 }
@@ -107,7 +108,7 @@ export const fusionClaude = {
         beforeSubmit, ...(controller ? { controller } : { worker: { readOnly } }),
       },
     });
-    if ((await claudeDriver.submission.readReceipt(turn, 20000)).outcome === 'submitted') {
+    if ((await claudeDriver.submission.readReceipt(turn, timing('claude_ack'))).outcome === 'submitted') {
       context.native.reserved = false;
       return { thread: ref.threadId, turnId: id, messageId: id };
     }

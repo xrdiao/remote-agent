@@ -1,3 +1,4 @@
+import { rendererTiming } from '../../server/task-timing.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -137,6 +138,7 @@ function runRendererSubmit(row, doc, submit) {
   };
   const start = Date.now();
   const view = vm.runInNewContext('(() => {' + rendererSource + '\nreturn { devinSubmitComposer, devinComposerObservation }; })()', {
+    taskTiming: rendererTiming(),
     window: {}, setTimeout, performance: { now: () => (Date.now() - start) * 10 },
     document: {}, doc: { querySelectorAll: () => [button] },
     activeThread: () => row.threadId, devinSessionRecord: () => row,

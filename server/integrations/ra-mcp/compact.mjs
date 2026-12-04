@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,7 +19,7 @@ if (read.length + control.length !== byAction.size || byAction.size !== definiti
 const taskActions = new Set(['create_task', 'submit_task']);
 const requestId = { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,160}$' };
 const policy = { type: 'string', enum: ['reuse', 'new'], default: 'reuse' };
-const wait = { type: 'integer', minimum: 0, maximum: 25000, default: 0 };
+const wait = { type: 'integer', minimum: 0, maximum: timing('task_long_poll'), default: 0 };
 const descriptionParams = {
   type: 'object', additionalProperties: false, required: [],
   properties: { action: { type: 'string', enum: [...read, ...control] } },
@@ -108,7 +109,7 @@ async function pollTask(access, args, ms, signal, authorized) {
       }
       // Periodic auth checks are independent of the native read duration.
       while (!snapshot || active(snapshot)) {
-        const budget = Math.max(0, Math.min(250, deadline - performance.now()));
+        const budget = Math.max(0, Math.min(timing('task_long_poll_auth'), deadline - performance.now()));
         const reply = await Promise.race([pending.then(task => ({ task })),
           delay(budget, null, { signal: stop })]);
         recheck();
@@ -117,7 +118,7 @@ async function pollTask(access, args, ms, signal, authorized) {
       }
       if (snapshot && !active(snapshot)) return snapshot;
       if (deadline <= performance.now()) break;
-      await delay(Math.max(0, Math.min(400, deadline - performance.now())), null, { signal: stop });
+      await delay(Math.max(0, Math.min(timing('task_long_poll_read'), deadline - performance.now())), null, { signal: stop });
     }
     recheck();
     const { getStoredTask } = await import('./tasks.mjs');

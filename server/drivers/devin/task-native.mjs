@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import crypto from 'node:crypto';
 import { PAGE_SRC } from '../../page/build.mjs';
 import { matchesDevinNativePrompt } from '../../integrations/ra-mcp/devin-receipt.mjs';
@@ -185,7 +186,7 @@ export function devinRecoveryWindow(task) {
       || boundary?.phase !== 'submitting' || boundary.method !== 'send' || boundary.message_id
       || boundary.request_id !== task.task_id || boundary.thread_id !== task.thread_id
       || !Number.isSafeInteger(boundary.at) || !Number.isSafeInteger(task.updated) || task.updated < boundary.at) return null;
-  return { dispatchedAt: boundary.at, deadline: Math.min(task.updated, boundary.at + 30000) };
+  return { dispatchedAt: boundary.at, deadline: Math.min(task.updated, boundary.at + timing('devin_history_match')) };
 }
 
 function readDevinHistoricalReply(thread, { prompt, dispatchedAt, deadline }) {
@@ -324,7 +325,7 @@ export async function readDevinActionProfiles(selections, sourceFor) {
     const rows = await source.cdp.evaluate(`(() => {
       const h = ${PAGE_SRC};
       return ${JSON.stringify(ids)}.map(id => [id, h.nativeSessionInfo('devin', id, 'devinActions')]);
-    })()`, { timeout: 3000 });
+    })()`, { timeout: timing('devin_cancel_transport') });
     if (!Array.isArray(rows)) return [];
     const profiles = new Map(rows);
     return items.map(({ row }) => [devinActionProfileKey(row.windowId, row.threadId), profiles.get(row.threadId)]);

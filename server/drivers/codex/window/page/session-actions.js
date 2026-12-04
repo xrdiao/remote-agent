@@ -365,7 +365,7 @@
         if (error.code === -32601) return null;
         throw error;
       }
-      const deadline = performance.now() + 1500;
+      const deadline = performance.now() + taskTiming.codex_window_setting;
       do {
         const conversation = await owner.read(), settings = conversation.latestThreadSettings;
         if (settings?.approvalPolicy === approvalPolicy && settings.approvalsReviewer === approvalsReviewer

@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -169,7 +170,7 @@ async function promote(initial) {
       assertNativeSessionUnclaimedByTask(binding);
       store({ ...initial, state: 'SUBMITTING' });
     } });
-    const ack = await claudeCode.accepted(turn, 20000).catch(() => false);
+    const ack = await claudeCode.accepted(turn, timing('claude_ack')).catch(() => false);
     store(ack ? { ...initial, state: 'ACKNOWLEDGED', native_message_id: id, ...promotedOutcome(turn) }
       : { ...initial, state: 'UNKNOWN', reason: 'claude_queue_submit_unconfirmed' });
   } catch (error) {
@@ -177,7 +178,7 @@ async function promote(initial) {
       store({ ...initial, state: 'UNKNOWN', reason: 'claude_queue_submit_unconfirmed' });
     else if (['device_pairing_revoked', 'durable_dispatch_not_authorized', 'workspace_authorization_changed', 'native_session_missing'].includes(error.code))
       store({ ...initial, state: 'BLOCKED', reason: error.code });
-    else deferred.set(id, Date.now() + 3000);
+    else deferred.set(id, Date.now() + timing('claude_queue_poll'));
   } finally {
     pending.delete(id);
     if (load().get(id)?.state !== 'QUEUED') deferred.delete(id);
@@ -220,7 +221,7 @@ export function startClaudeQueue() {
     }
     if (terminal) dispatchQueueChanged(app);
   });
-  const timer = setInterval(wake, 3000);
+  const timer = setInterval(wake, timing('claude_queue_poll'));
   timer.unref();
   wake();
   return () => {

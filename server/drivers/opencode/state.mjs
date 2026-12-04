@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import path from 'node:path';
 import { localFilePath, pathKey } from '../../../lib/platform.mjs';
 import { OpenCodeClient, readEvents } from './client.mjs';
@@ -52,7 +53,7 @@ export class OpenCodeState {
     const controller = this.controller = new AbortController();
     // Bound the whole initial snapshot, including SSE headers and paged bodies.
     // Clear this timer after initialization: the established SSE stream is long-lived.
-    const deadline = setTimeout(() => controller.abort(new DOMException('OpenCode 初始化超时', 'TimeoutError')), 10000);
+    const deadline = setTimeout(() => controller.abort(new DOMException('OpenCode 初始化超时', 'TimeoutError')), timing('opencode_initialize'));
     deadline.unref?.();
     try {
       await this.client.health(controller.signal);
@@ -164,7 +165,7 @@ export class OpenCodeState {
   approveAutomatically(id) {
     const request = this.permissions.get(id);
     if (!request || !this.automaticSessions.has(request.sessionID) || this.autoReplies.has(id)) return;
-    const signal = AbortSignal.timeout(10000);
+    const signal = AbortSignal.timeout(timing('opencode_state_read'));
     let unconfirmed = false;
     const reply = replyOpenCodeRequest(this.client, { kind: 'permission', id, decision: 'once' }, {
       directory: this.sessions.get(request.sessionID).directory, signal,
@@ -186,7 +187,7 @@ export class OpenCodeState {
 
   async discover(report) {
     try {
-      await this.client.health(AbortSignal.timeout(1200));
+      await this.client.health(AbortSignal.timeout(timing('opencode_health')));
       if (!this.connected && !this.connecting) {
         this.connect().catch(error => {
           this.error = error.message;
@@ -298,7 +299,7 @@ export class OpenCodeState {
       && typeof request.tool?.callID === 'string' && request.tool.callID.length > 0 && request.tool.callID.length <= 300
       && !isAbortedOpenCodeRequest(request, this.messageRows(request.sessionID), request.sessionID));
     if (!requests.length) return;
-    const deadline = AbortSignal.timeout(1500);
+    const deadline = AbortSignal.timeout(timing('opencode_probe'));
     const bounded = signal ? AbortSignal.any([signal, deadline]) : deadline;
     let next = 0;
     await Promise.allSettled(Array.from({ length: Math.min(4, requests.length) }, async () => {

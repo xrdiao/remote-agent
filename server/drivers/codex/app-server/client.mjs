@@ -1,3 +1,4 @@
+import { timing } from '../../../task-timing.mjs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { EventEmitter } from 'node:events';
@@ -7,7 +8,7 @@ import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 
-const REQUEST_TIMEOUT_MS = 30000;
+const REQUEST_TIMEOUT_MS = timing('codex_rpc');
 
 function appServerEnvironment() {
   const proxy = process.env.CODEX_APP_SERVER_PROXY;
@@ -74,7 +75,7 @@ export class CodexClient extends EventEmitter {
     child.once('error', error => { failure = error; });
     child.once('exit', (code, signal) => { failure = Error(`Codex 后台启动退出（${signal || code}）`); });
     child.unref();
-    const deadline = Date.now() + 8000;
+    const deadline = Date.now() + timing('codex_start');
     do {
       const connected = await existingSocket(this.socket);
       if (connected) return connected;
@@ -187,7 +188,7 @@ export class CodexClient extends EventEmitter {
     };
     this.on('notification', notify);
     this.once('disconnected', failed);
-    const timer = setTimeout(() => failed(new Error('Codex 尚未确认收到回答，请核对卡片后重试')), 15000);
+    const timer = setTimeout(() => failed(new Error('Codex 尚未确认收到回答，请核对卡片后重试')), timing('codex_decision'));
     try {
       this.reply(request.id, result);
       await confirmation;

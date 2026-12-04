@@ -19,7 +19,7 @@
     if (devinCliSession(id) && (IS_WIN ? !session?.cwd : !devinDirectoryRow(id))) {
       if (!IS_WIN) await nativeSessionCatalog('devin', [id]);
       else {
-        const budget = 3500, deadline = performance.now() + budget;
+        const budget = taskTiming.desktop_catalog_read, deadline = performance.now() + budget;
         const timeout = new Error('native_devin_context_catalog_timeout');
         let timer, expired = false;
         const checkDeadline = () => { if (expired || performance.now() >= deadline) throw timeout; };

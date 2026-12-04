@@ -1,3 +1,4 @@
+import { timing } from '../../../task-timing.mjs';
 import { answerCodexNative, cancelCodexNative, submitCodexNative } from '../operations.mjs';
 import { readCodexRoutingSettings } from '../task/task-settings.mjs';
 import { codexApprovalSignal } from '../task/task-signals.mjs';
@@ -35,7 +36,7 @@ function identifyBackendCall(context, { tool, arguments: args }) {
       } });
     };
     const unsubscribe = codexBackend.subscribe(threadId, read);
-    const timer = setTimeout(() => done(new Error('尚未核对到 Codex 主控的原生工具调用')), 3000);
+    const timer = setTimeout(() => done(new Error('尚未核对到 Codex 主控的原生工具调用')), timing('fusion_tool_receipt'));
     read();
   });
 }

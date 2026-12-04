@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { detectOpenCode, launchOpenCode } from './launch.mjs';
 import { agentDefinitions } from '../../agents/definitions.mjs';
 import { ConversationRef, SessionBinding } from '../../session/binding.mjs';
@@ -34,7 +35,7 @@ function attached(s, initial = false, materializedFrom) {
 }
 
 const PAGE_SIZE = 30;
-const SEND_RECONCILE_MS = 15000;
+const SEND_RECONCILE_MS = timing('opencode_pwa_readback');
 const COMPACT = { name: 'compact', description: '压缩当前会话的上下文' };
 async function commands(directory, signal) {
   const rows = await openCodeDriver.runtime.listCommands(directory, { signal });
@@ -260,7 +261,7 @@ const routes = {
     this.openCodeSends.set(messageID, pending);
     const id = pending.threadID;
     const selected = { providerID: native.providerID, modelID: native.id };
-    const timeout = AbortSignal.timeout(30000);
+    const timeout = AbortSignal.timeout(timing('opencode_submit_rpc'));
     const postSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let summaryAccepted, unconfirmed;
     try {
@@ -302,7 +303,7 @@ const routes = {
             if (this.openCodeSends.has(messageID))
               withOperation(pending.operation, () => this.emit({ t: 'sent', requestId: m.requestId, sel: pending.sel, materializedFrom: pending.materializedFrom, pending: true, message: error.message }));
           }
-        }, 3000);
+        }, timing('opencode_pwa_retry'));
         pending.reconcile.unref();
       }
     }

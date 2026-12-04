@@ -1,3 +1,4 @@
+import { rendererTiming } from '../task-timing.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +24,7 @@ const readFragment = file => fs.readFileSync(path.join(DIR, file), 'utf8');
 const sources = FRAGMENTS.map(fragment =>
   (Array.isArray(fragment) ? fragment.map(readFragment).join('') : readFragment(fragment)).replace(/\s+$/, ''));
 const SHARED_SRC = `const IS_WIN = ${IS_WIN};
+const taskTiming = ${JSON.stringify(rendererTiming())};
 const { imageSource, markdownImageSources, nativeImageSources, generatedImageSources, mergeImageSources, isImageTool } = (${chatImageReaders.toString()})();
 const cursorGeneratedImagePath = ${cursorGeneratedImagePath.toString()};
 const codexFileDiff = ${codexFileDiff.toString()};

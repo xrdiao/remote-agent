@@ -1,3 +1,4 @@
+import { timing } from '../task-timing.mjs';
 import { readConfig } from '../../lib/auth.mjs';
 import { taskSessionKey } from '../agents/definitions.mjs';
 
@@ -9,8 +10,7 @@ const listeners = new Set();
 const startedAt = Date.now();
 
 export function dispatchObservationInterval() {
-  const value = Number(process.env.RA_DISPATCH_OBSERVATION_INTERVAL_MS);
-  return Number.isSafeInteger(value) && value > 0 && value <= 1073741823 ? value : 30000;
+  return timing('dispatch_observation');
 }
 
 export function registerDispatchActivity(source, read, reconcile) {

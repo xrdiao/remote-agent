@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { isAbortedOpenCodeRequest } from './requests.mjs';
 import { readOpenCodeTaskCancellation } from './task-cancellation.mjs';
 import { openCodeQuestionRejection, openCodePermissionRejection } from '../../integrations/ra-mcp/questions.mjs';
@@ -19,7 +20,7 @@ export async function readOpenCodeDispatchStatus(driver, binding, options) {
   if (!Object.hasOwn(statuses, thread) || status === 'idle') return 'idle';
 }
 
-export async function readOpenCodeTaskProgress(openCode, row, args, readPreview, sameProject, signal = AbortSignal.timeout(8000)) {
+export async function readOpenCodeTaskProgress(openCode, row, args, readPreview, sameProject, signal = AbortSignal.timeout(timing('opencode_progress'))) {
   if (args.expected_opencode_cancel) {
     return readOpenCodeTaskCancellation(openCode.client, row, args, signal, sameProject);
   }

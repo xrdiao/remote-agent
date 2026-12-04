@@ -75,7 +75,7 @@
     }
     return result;
   };
-  const waitCodexReceipt = (before, expected, queueExpected, hasAttachments, timeout = 5000) => new Promise(resolve => {
+  const waitCodexReceipt = (before, expected, queueExpected, hasAttachments, timeout = taskTiming.codex_window_receipt) => new Promise(resolve => {
     const messages = new Set(before.messages.map(item => item.id)), queues = new Set(before.queued.map(item => item.id));
     const win = doc.defaultView;
     let finished = false, pending = false;

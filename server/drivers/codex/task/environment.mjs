@@ -1,3 +1,4 @@
+import { timing } from '../../../task-timing.mjs';
 import { cdpRead } from '../../../cdp.mjs';
 import { helpersCall } from '../../../page/build.mjs';
 import { routingEffort } from '../../../agent/task-routing.mjs';
@@ -67,7 +68,7 @@ export function codexDesktopTaskEnvironment(sourceFor, ownerFor) {
       const source = sourceFor(row, nativeInfo);
       await source.connect();
       const owner = await source.cdp.evaluate(helpersCall(
-        `nativeSessionInfo('codex', ${JSON.stringify(row.threadId)}, 'owner')`), { timeout: 3000 });
+        `nativeSessionInfo('codex', ${JSON.stringify(row.threadId)}, 'owner')`), { timeout: timing('codex_owner_read') });
       return !!owner?.cwd && await sameProject(localFilePath(owner.cwd), row.workspace);
     },
     async routingTarget(project, requested) {
@@ -139,7 +140,7 @@ export function codexDesktopTaskEnvironment(sourceFor, ownerFor) {
       if (row.app === 'codex' && args.check_dispatch_occupancy) {
         const backend = codexBackend;
         await backend.client.connect();
-        const generation = backend.client.generation, signal = cdpRead.getStore() || AbortSignal.timeout(8000);
+        const generation = backend.client.generation, signal = cdpRead.getStore() || AbortSignal.timeout(timing('codex_progress_read'));
         const thread = await backend.readNativeThread(row.threadId, signal);
         const dispatchOccupancy = await readCodexBackendOccupancy(backend, row, thread, generation, signal);
         return { available:true, dispatchOccupancy };

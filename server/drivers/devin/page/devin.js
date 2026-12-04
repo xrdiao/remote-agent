@@ -310,7 +310,7 @@
       let data = store.getState();
       if (data.loadStatus === 'loading') {
         let stop, timer;
-        const timeout = 15000;
+        const timeout = taskTiming.devin_load;
         try {
           data = await new Promise((resolve, reject) => {
             const changed = state => { if (state.loadStatus !== 'loading') resolve(state); };
@@ -1352,7 +1352,7 @@
   };
 
   const waitForDevinComposer = async (id, spec, observation, invoke, reject) => {
-    const deadline = performance.now() + 1000;
+    const deadline = performance.now() + taskTiming.devin_composer_ready;
     let reason;
     while (!reason || performance.now() < deadline) {
       if (activeThread() !== id) return reject('session_changed');
@@ -1385,7 +1385,7 @@
         observation.draft_ready_at ||= Date.now();
         return runDevinComposer(id, spec, session, control, found, invoke, reject);
       }
-      if (performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+      if (performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, taskTiming.devin_composer_poll));
     }
     return reject(reason);
   };

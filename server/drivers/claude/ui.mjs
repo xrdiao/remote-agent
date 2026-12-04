@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { ConversationRef, SessionBinding } from '../../session/binding.mjs';
@@ -334,7 +335,7 @@ const routes = {
       // Release the request even if native acceptance is still pending; the operation keeps its original UUID.
       let timer;
       try {
-        await Promise.race([receipt.promise, new Promise(resolve => { timer = setTimeout(resolve, 2500); })]);
+        await Promise.race([receipt.promise, new Promise(resolve => { timer = setTimeout(resolve, timing('claude_append_wait')); })]);
         if (!sent) emit(nativeAppendReceipt(ref, id, prompt));
       } finally { clearTimeout(timer); }
       return;
@@ -390,7 +391,7 @@ const routes = {
     this.draftEpoch = m.draftEpoch || this.draftEpoch;
     operation?.expectReceipt();
     const receipt = async () => {
-      const { outcome } = await claudeDriver.submission.readReceipt(turn, 20000, { tolerateReadError: true });
+      const { outcome } = await claudeDriver.submission.readReceipt(turn, timing('claude_ack'), { tolerateReadError: true });
       const observed = turn.snapshot();
       diagnosticEvent('receipt', { reason: observed.errorCode || (outcome === 'submitted' ? 'readback_matched' : 'readback_unconfirmed'),
         native_reason: observed.reason, thread_id: id, expected_message_id: messageId,

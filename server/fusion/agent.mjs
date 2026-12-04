@@ -1,3 +1,4 @@
+import { timing } from '../task-timing.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -64,7 +65,7 @@ export function fusionProviderFor(context, adapterRegistry, providers = fusionPr
 
 export class FusionAgent {
   constructor({ adapterRegistry, providers = fusionProviders, providerFor = context => fusionProviderFor(context, adapterRegistry, providers),
-    onEvent = () => {}, catalog = fusionModelCatalog, receiptTimeout = 30000, evidenceTimeout = 5000 } = {}) {
+    onEvent = () => {}, catalog = fusionModelCatalog, receiptTimeout = timing('fusion_receipt'), evidenceTimeout = timing('fusion_usage') } = {}) {
     this.providers = providers;
     this.contextProviders = new WeakMap();
     this.providerFor = context => this.contextProviders.get(context) || providerFor(context);
@@ -276,7 +277,7 @@ export class FusionAgent {
     if (worker && !controller.project.host) {
       const pages = await this.carriers(app);
       let error = new Error(`${app} 未提供已打开窗口的原生模型`);
-      const deadline = AbortSignal.timeout(5000);
+      const deadline = AbortSignal.timeout(timing('fusion_routing'));
       for (const page of pages) {
         let context;
         try {
@@ -525,7 +526,7 @@ export class FusionAgent {
       project: binding.project, jobId: attemptId, model: current().model, prompt: current().prompt || '',
       previousJobId: binding.remote.jobs?.at(-1), expectedThreadId: binding.threadId,
       access: task.access, scope: task.scope,
-      recovering, signal: runtime.abort.signal, timeoutMs: 600000,
+      recovering, signal: runtime.abort.signal, timeoutMs: timing('fusion_peer_deadline'),
       onWaiting: waiting => {
         const previous = this.live.get(attemptId)?.remoteWaiting;
         if (waiting && previous?.id === waiting.id && previous.kind === waiting.kind) return;

@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import crypto from 'node:crypto';
 import { pollUntil } from '../../cdp.mjs';
 import { assertNativeProject, call, contextFor, fail, nativeQuestionAnswers, readDesktopPage, readNativeContext,
@@ -282,7 +283,7 @@ export async function promoteCursorTaskQueue(cdp, row, request, authorize) {
   const ready = await pollUntil(async () => {
     const result = await steer({ ...request, phase: 'ready' });
     return result?.reason === 'native_steer_control_unavailable' ? null : result;
-  }, { timeout: 600 });
+  }, { timeout: timing('cursor_steer_ready') });
   if (!ready?.ready) return ready || { reason: 'native_steer_control_unavailable', stillQueued: true };
   await authorize();
   return steer(request);

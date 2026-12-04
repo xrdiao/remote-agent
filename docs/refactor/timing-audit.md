@@ -6,6 +6,7 @@
 
 | 位置 | 基线 | 用途与到期结果 |
 | --- | --- | --- |
+| server/apps/capabilities/window-receipt.mjs:80,98,113,138 | 5,000，每 125 重读 | Cursor 与 Devin 对照基线读取用户消息和队列 ID。已触发而缺读回时保持待确认。 |
 | server/cdp.mjs:23,63,103,129 | 轮询 25/40/60/100/150，连接 10,000，RPC 15,000，evaluate 30,000 | 就绪到期返回空读。连接超时关闭 socket。RPC 超时抛 CDP_TRANSPORT；已经触发的写保留原 ID，结果待核对。 |
 | server/agent/dispatch-capacity.mjs:12,42,46,136 | 30,000，3 个周期后 holder 过期 | 探测占用、标记 holder 鲜度。过期 holder 释放容量。 |
 | server/integrations/ra-mcp/tasks.mjs:438,483,960,1013 | 单次读取 10,000，2 个占用周期无证据 | 核对精确终态或原生等待。超期、确认已空闲且无结果、原生消失或重启后提交无法证明时记 UNKNOWN，释放容量。 |
@@ -23,7 +24,7 @@
 | 软件与位置 | 基线 | 用途与到期结果 |
 | --- | --- | --- |
 | Codex app-server/client.mjs:10,77,157,190 | 启动 8,000、RPC 30,000、审批 15,000 | RPC 到期返回 CODEX_RPC_TIMEOUT，有晚回执订阅时按原 RPC ID 保留回调。审批等待原请求 resolved 或回合结束。 |
-| Codex app-server/state.mjs:346,739,745,1144,1210 | 写入权 15,000，审批初始化 RPC/读回 3,000/1,500，等原轮次中断 15,000，迟到 ACK 30,000 | 获取写入权或有效模式不到期则拒绝下一步。取消与迟到写入沿原回合或请求 ID 对账。 |
+| Codex app-server/state.mjs:346,739,745,1144,1210 | 写入权 15,000，审批初始化 RPC/读回 3,000/1,500，等原轮次中断 15,000，迟到 ACK 30,000 | 获取写入权或有效模式读回到期则拒绝下一步。取消与迟到写入沿原回合或请求 ID 对账。 |
 | Codex task/task-native.mjs:110–119,156,416,593,640 | 原生台账读回 3,000，读取 8,000/10,000 | 缺精确消息、代际或轮次证据时停止积极判定。若已写入，沿原 ID 对账。 |
 | Codex window/page/chat-codex-status.js:78、window/page/session-actions.js:368 | 窗口发送回执 5,000、设置读回 1,500 | 缺原生提交 ID 仍属待证。设置读回到期未确认有效值。 |
 | Cursor page/session-actions.js:141,184,218,353,448,460、task-native.mjs:285 | 提交 yield 50，提交回执 120 × 50，插话核对 8 × 35/50，控件就绪 600 | 缺原生 ID 继续待证。已入队但无 steer 控件保持队列，原 generation 仍需精确匹配。 |
@@ -43,3 +44,13 @@
 - MCP 使用任务 ID 账本锁和操作 ID 幂等。不同 task ID、PWA 与 Fusion 的同一会话写入不共用账本锁。桌面驱动另有排他 window lease。
 - Fusion 在复用选择和绑定时检查 MCP claim，派发前再读模型、原生状态和任务归属。代码的所有权单元是 attempt、controller 和 provider。
 - 同一原生会话采用相同写入键。已授权者先核对身份及原生代际，再提交一次实际写入。即时冲突拒绝，明确请求的既有队列可以继续等待。停止和审批以上次精确原生回合或待办证明为准。完成确认与写入序列化分别处理。
+
+## 配置入口
+
+任务时限和轮询值定义在 [server/task-timing.mjs](../../server/task-timing.mjs)。中继进程可通过 RA_TASK_TIMING 传入 JSON 对象。
+
+```sh
+RA_TASK_TIMING='{"desktop_prompt_ack":10000,"late_receipt_deadline":60000}'
+```
+
+等待值填正整数毫秒，重试次数填正整数，退避序列填正整数数组。未指定或无效的值使用原默认值。RA_DISPATCH_OBSERVATION_INTERVAL_MS 和 RA_NATIVE_CANCEL_CONFIRM_TIMEOUT_MS 的有效值优先于 JSON 中的对应键，兼容既有部署。中继初始化 CDP 注入工厂时把同一配置的 renderer 子集注入页面，部署时在启动进程前设置环境。

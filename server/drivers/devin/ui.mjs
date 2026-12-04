@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import { devinComposer } from './composer.mjs';
 import { agentDefinitions } from '../../agents/definitions.mjs';
@@ -602,7 +603,7 @@ async devinQueueAction(id, action) {
     const delivered = !!after.messageId || after.delivered;
     if (action === 'remove') return delivered ? null : {};
     return delivered && { messageId: after.messageId, turnId: after.turnId, delivered: true };
-  }, { timeout: 5000 }).catch(() => null);
+  }, { timeout: timing('devin_queue_receipt') }).catch(() => null);
   this.pollChat(true).catch(() => {});
   // v538: the native queue action was triggered; a slow delivery receipt is not a failure.
   return confirmed || {};

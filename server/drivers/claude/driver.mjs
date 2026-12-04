@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { assertDriverReceipt, assertDriverSendRequest, defineDriver, DRIVER_CONTRACT_VERSION, evidence, TaskAdapterError } from '../contract.mjs';
 import { claudeCode, sameClaudeConversation } from './state.mjs';
 import { manageNativeClaudeSession } from './session-management.mjs';
@@ -29,7 +30,7 @@ export function createClaudeDriver(state = claudeCode) {
       throw new TaskAdapterError('binding_mismatch', 'native_project_context_mismatch');
   }
 
-  async function decide(binding, kind, { turn, prepared, requestId, decision, answers, timeout = 4500 }) {
+  async function decide(binding, kind, { turn, prepared, requestId, decision, answers, timeout = timing('claude_decision') }) {
     assertTurn(binding, turn);
     const response = prepared || state.prepareRequest(turn, requestId, kind, decision, answers);
     state.answer(turn, response);

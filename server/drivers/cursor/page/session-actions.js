@@ -137,8 +137,8 @@
       if (action === 'queueSend') {
         let failed;
         const submitted = queue.submitQueueItem(queue.toComposerQueueItem(item)).catch(error => { failed = error; });
-        for (let i = 0; i < 80 && findItem()?.delivery?.kind === 'dispatching' && !failed; i++)
-          await Promise.race([submitted, new Promise(resolve => setTimeout(resolve, 50))]);
+        for (let i = 0; i < taskTiming.cursor_queue_send_attempts && findItem()?.delivery?.kind === 'dispatching' && !failed; i++)
+          await Promise.race([submitted, new Promise(resolve => setTimeout(resolve, taskTiming.cursor_submit_yield))]);
         if (failed) throw failed;
         if (findItem()) throw new Error('Cursor 尚未确认立即发送，请核对队列');
         return true;
@@ -181,7 +181,7 @@
         if (!await promotion || pending?.expectedRunId !== name.runId || !pending.messageId)
           return unconfirmed('native_steer_receipt_unconfirmed', 'Cursor 未接受追加，请核对队列');
       }
-      for (let i = 0; i < 120; i++) {
+      for (let i = 0; i < taskTiming.cursor_submit_attempts; i++) {
         const queued = queue.getQueueItems();
         const matches = queued.filter(value => value.id === item.id);
         if (tracking && matches.length > 1)
@@ -215,7 +215,7 @@
         }
         if (pending && row && !row.delivery) return unconfirmedDelivery();
         if (!pending && !row) break;
-        await new Promise(resolve => setTimeout(resolve, 50));
+        await new Promise(resolve => setTimeout(resolve, taskTiming.cursor_submit_poll));
       }
       return unconfirmedDelivery(pending);
     })();
@@ -350,7 +350,7 @@
         // These native methods synchronously consume the exact pending decision.
         // There is no await between the final native check and invoking them.
         // Absence alone is not an ACK: retain the exact bubble's recorded choice.
-        for (let i = 0; i < 9; i++) {
+        for (let i = 0; i <= taskTiming.cursor_control_retries; i++) {
           const now = cursorPendingTool(id), headers = now?.data?.fullConversationHeadersOnly || [];
           if (!userId || headers.findLast(header => header.type === 1)?.bubbleId !== userId) return false;
           if (!now.decisions?.some(decision => decision.toolCallId === requestId)) {
@@ -363,7 +363,7 @@
                 && consumed.additionalData?.freeformTexts?.[key] !== expected.freeformTexts[key])) return false;
             return true;
           }
-          if (i < 8) await new Promise(resolve => setTimeout(resolve, 35));
+          if (i < taskTiming.cursor_control_retries) await new Promise(resolve => setTimeout(resolve, taskTiming.cursor_control_poll));
         }
         return false;
       };
@@ -445,19 +445,19 @@
         if (terminal) {
           if (terminal.bubbleId !== name.bubbleId) throw new Error('这个原生权限请求已更新');
           (name.decision === 'once' ? terminal.accept : terminal.reject).click();
-          for (let i = 0; i < 9; i++) {
+          for (let i = 0; i <= taskTiming.cursor_control_retries; i++) {
             const { data } = cursorPendingTool(id);
             if (data?.fullConversationHeadersOnly.findLast(header => header.type === 1)?.bubbleId !== name.messageId) return false;
             const consumed = data.conversationMap[name.bubbleId]?.toolFormerData;
             if (consumed?.toolCallId === name.id && consumed.result?.rejected === (name.decision === 'reject')
                 && JSON.stringify({ name: consumed.name, params: consumed.params || {} }) === name.permissionKey) return true;
-            if (i < 8) await new Promise(resolve => setTimeout(resolve, 50));
+            if (i < taskTiming.cursor_control_retries) await new Promise(resolve => setTimeout(resolve, taskTiming.cursor_queue_poll));
           }
           return false;
         }
         const ack = await replyCursorWindow(capability, name.id, name.decision === 'once');
         if (ack === false || ack?.error || ack?.ok === false || ack?.accepted === false) return false;
-        for (let i = 0; i < 9; i++) {
+        for (let i = 0; i <= taskTiming.cursor_control_retries; i++) {
           const now = cursorPendingTool(id), headers = now?.data?.fullConversationHeadersOnly || [];
           if (headers.findLast(header => header.type === 1)?.bubbleId !== name.messageId) return false;
           if (!now.decisions.some(decision => decision.toolCallId === name.id)) {
@@ -465,7 +465,7 @@
             return !!consumed && consumed.userDecision === (name.decision === 'once' ? 'accepted' : 'rejected')
               && JSON.stringify({ name: consumed.name, params: consumed.params || {} }) === name.permissionKey;
           }
-          if (i < 8) await new Promise(resolve => setTimeout(resolve, 35));
+          if (i < taskTiming.cursor_control_retries) await new Promise(resolve => setTimeout(resolve, taskTiming.cursor_control_poll));
         }
         return false;
       }

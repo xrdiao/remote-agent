@@ -1,3 +1,4 @@
+import { timing } from './task-timing.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { PAGE_FACTORY, PAGE_VERSION } from './page/build.mjs';
@@ -21,7 +22,7 @@ export function awaitCdpRead(pending) {
   });
 }
 
-export async function pollUntil(check, { timeout, delays = [25, 40, 60, 100, 150], signal = cdpRead.getStore() }) {
+export async function pollUntil(check, { timeout, delays = timing('read_poll'), signal = cdpRead.getStore() }) {
   signal?.throwIfAborted();
   if (timeout <= 0) return null;
   const deadline = performance.now() + timeout;
@@ -60,7 +61,7 @@ export class Cdp {
   // Zombie targets can accept the TCP connection yet never answer the WebSocket handshake
   // (an app mid-restart leaves stale entries in /json/list); without a bound the caller
   // would wait forever and stall the session's whole command queue.
-  connect(timeoutMs = 10000) {
+  connect(timeoutMs = timing('cdp_connect')) {
     return new Promise((resolve, reject) => {
       const signal = cdpRead.getStore();
       signal?.throwIfAborted();
@@ -100,7 +101,7 @@ export class Cdp {
     });
   }
 
-  send(method, params = {}, timeoutMs = 15000) {
+  send(method, params = {}, timeoutMs = timing('cdp_rpc')) {
     return new Promise((resolve, reject) => {
       const signal = cdpRead.getStore();
       signal?.throwIfAborted();
@@ -126,7 +127,7 @@ export class Cdp {
   async evaluate(expression, opts = {}) {
     const params = { returnByValue: true, awaitPromise: true,
       ...(opts.contextId != null ? { contextId: opts.contextId } : {}) };
-    const timeout = opts.timeout ?? 30000;
+    const timeout = opts.timeout ?? timing('cdp_evaluate');
     const evaluate = (source, remaining = timeout) =>
       this.send('Runtime.evaluate', { ...params, expression: source }, remaining);
     let r;

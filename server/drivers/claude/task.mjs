@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import { claudeCode, claudeDirectory } from './state.mjs';
@@ -14,7 +15,7 @@ const requestUuid = value => typeof value === 'string' && UUID.test(value);
 const answerRejected = () => new TaskAdapterError('definitely_not_applied', 'native_approval_not_current');
 
 export function createClaudeTaskAdapter(definition, {
-  state = claudeCode, allowWorkspace = workspaceAllowsSession, ackTimeoutMs = 20000, decisionTimeoutMs = 4500,
+  state = claudeCode, allowWorkspace = workspaceAllowsSession, ackTimeoutMs = timing('claude_ack'), decisionTimeoutMs = timing('claude_decision'),
 } = {}) {
   const driver = state === claudeCode ? claudeDriver : createClaudeDriver(state);
   const bind = (context, project, threadId) => taskBinding(definition, context.device, {
@@ -382,7 +383,7 @@ export function createClaudeTaskAdapter(definition, {
       let timer;
       try {
         const row = await Promise.race([result.promise, new Promise(resolve => {
-          timer = setTimeout(() => resolve(readMcpNativeAppend(exact, id)), Math.min(2500, ackTimeoutMs));
+          timer = setTimeout(() => resolve(readMcpNativeAppend(exact, id)), Math.min(timing('claude_append_wait'), ackTimeoutMs));
         })]);
         return appendSubmission(exact, id, row);
       } finally { clearTimeout(timer); }

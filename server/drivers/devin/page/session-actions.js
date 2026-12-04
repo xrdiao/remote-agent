@@ -149,7 +149,7 @@
     };
     try {
       unsubscribe = legacy.acpStore.subscribe(read);
-      const deadline = new Promise(done => { timer = setTimeout(() => done(false), 5000); });
+      const deadline = new Promise(done => { timer = setTimeout(() => done(false), taskTiming.devin_cancel_receipt); });
       // The legacy cancel thunk also replies to pending questions. Use the
       // wire notification and require the original prompt's native terminal state.
       const dispatched = sendDevinCancellation(packet => send(state.providerId, packet), binding.sessionId);

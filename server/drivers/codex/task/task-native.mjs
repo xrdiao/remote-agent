@@ -1,3 +1,4 @@
+import { timing } from '../../../task-timing.mjs';
 import { answerCodexNative, cancelCodexNative } from '../operations.mjs';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -107,8 +108,8 @@ function matchesCodexReceipt(row, receipt, turn) {
 }
 
 async function readCodexReceiptTurn(cdp, row, receipt, active = false) {
-  const deadline = performance.now() + 3000;
-  const delays = [25, 40, 60, 100, 150];
+  const deadline = performance.now() + timing('codex_read_receipt');
+  const delays = timing('read_poll');
   let turn;
   for (let i = 0; ; i++) {
     turn = await readNativeTurn(cdp, row, receipt, true);
@@ -153,7 +154,7 @@ export async function readCodexNativeRequest(cdp, row, receipt, prompt, submissi
     return { context, after, pending, turn: turn && { id: turn.id, threadId: turn.threadId, turnId: turn.turnId,
       current: turn.current, ended: turn.ended, nativeInput: codexInputKey(turn.nativeInput) === null ? null : turn.nativeInput,
       nativeIds: Array.isArray(turn.nativeIds) && turn.nativeIds.length <= 100 ? turn.nativeIds : null, lastUserId: turn.lastUserId } };
-  })()`, { timeout: 10000 });
+  })()`, { timeout: timing('codex_window_request') });
   for (const context of [snapshot?.context, snapshot?.after]) {
     assertNativeProject(context, row.workspace, row.threadId);
     if (context.roots?.length !== 1 || !samePath(context.roots[0].root, row.workspace)) fail('native_window_project_ambiguous');
@@ -413,7 +414,7 @@ export async function readCodexBackendTaskProgress(backend, row, args) {
     return { available:true, ...cached };
   await backend.client.connect?.();
   const generation = backend.client.generation;
-  const signal = cdpRead.getStore() || AbortSignal.timeout(8000);
+  const signal = cdpRead.getStore() || AbortSignal.timeout(timing('codex_progress_read'));
   const thread = await backend.readNativeThread(row.threadId, signal);
   const current = () => backend.client.generation === generation && backend.client.ready;
   signal.throwIfAborted();
@@ -590,7 +591,7 @@ export async function readNativeTurn(cdp, row, receipt, includeUser = false, gen
       interrupted: turn.interrupted === true, failed: turn.failed === true,
       lastUserMessageId: turn.ids?.at(-1) || '',
       text: String(turn.text || '').slice(0, 16000), error: String(turn.error || '').slice(0, 400) };
-  })()`, { timeout: 10000 });
+  })()`, { timeout: timing('codex_window_request') });
 }
 
 export async function readNativeConversationProgress(source, row, args) {
@@ -637,7 +638,7 @@ export async function readNativeConversationProgress(source, row, args) {
       if (!chat) return null;
       return { chat: { thread: chat.thread, items: (chat.items || []).filter(item => item.k === 'human')
         .slice(-120).map(item => ({ k: item.k, i: item.i, nativeIds: item.nativeIds })) }, state: chat._nativeState };
-    })()`, { timeout: 10000 });
+    })()`, { timeout: timing('codex_window_request') });
   }
   const { chat, state } = conversation || {};
   if (chat?.thread !== row.threadId || state?.thread !== row.threadId)

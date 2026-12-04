@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import fs from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -32,11 +33,11 @@ const sameProject = (left, right) => {
   try { return fs.realpathSync(left) === fs.realpathSync(right); }
   catch { return false; }
 };
-const opts = (binding, timeout = 10000) => ({ directory: bindingDirectory(binding), signal: AbortSignal.timeout(timeout) });
+const opts = (binding, timeout = timing('opencode_control')) => ({ directory: bindingDirectory(binding), signal: AbortSignal.timeout(timeout) });
 const reportAction = (available, reason) => ({ available, reason: available ? '' : reason,
   status: available ? 'supported' : 'temporarily_unavailable' });
 
-export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTimeoutMs = 4500,
+export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTimeoutMs = timing('opencode_ack'),
   allowWorkspace = workspaceAllowsSession, } = {}) {
   const driver = createOpenCodeDriver(state);
   const app = definition.id;
@@ -175,7 +176,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       ({ nativeResult: postResult } = await driver.submission.send(exact, {
         mode: 'start', method, messageId, requestId: id, model, variant: selected.variant, parts,
         command: command?.name, commandArgs: commandMatch?.[2] || '',
-      }, opts(exact, 30000)));
+      }, opts(exact, timing('opencode_submit_rpc'))));
     } catch (error) { postError = error; }
 
     if (compact) {
@@ -187,11 +188,11 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
         && postError?.status >= 400 && postError.status < 500 && postError.status !== 408)
       return receipt(exact, context, id, undefined, 'unknown', 'native_send_failed');
     if (!exactUser(exact, messageId, args.message, command)) {
-      const checkAt = Date.now() + Math.min(3000, ackTimeoutMs);
+      const checkAt = Date.now() + Math.min(timing('opencode_event_wait'), ackTimeoutMs);
       while (Date.now() < checkAt && !submission?.error && !exactUser(exact, messageId, args.message, command))
-        await wait(Math.max(0, Math.min(100, checkAt - Date.now())));
+        await wait(Math.max(0, Math.min(timing('opencode_event_poll'), checkAt - Date.now())));
       if (!exactUser(exact, messageId, args.message, command)
-          && await readAck(exact, Math.max(250, ackTimeoutMs - 3000))) {
+          && await readAck(exact, Math.max(timing('opencode_history_min'), ackTimeoutMs - timing('opencode_event_wait')))) {
         const nativeError = submission && promptSubmissionError(exact, messageId);
         if (nativeError) throw Object.assign(
           new TaskAdapterError('definitely_not_applied', 'native_opencode_submission_failed'), { nativeError });

@@ -1,3 +1,4 @@
+import { timing } from '../../../task-timing.mjs';
 import { updateCodexNativeSettings } from '../operations.mjs';
 import fs from 'node:fs';
 import { IS_WIN, localFilePath, samePath } from '../../../../lib/platform.mjs';
@@ -343,7 +344,7 @@ export class CodexState extends EventEmitter {
     const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
     const release = { promise, resolve, reject };
     this.releasing.set(id, release);
-    const timer = setTimeout(() => reject(new Error('Codex 尚未确认释放会话写入权')), 15000);
+    const timer = setTimeout(() => reject(new Error('Codex 尚未确认释放会话写入权')), timing('codex_writer'));
     this.client.request('thread/unsubscribe', { threadId: id }).then(async ({ status }) => {
       if (this.releasing.get(id) !== release || status === 'unsubscribed') return;
       if (status === 'notSubscribed') {
@@ -736,13 +737,13 @@ export class CodexState extends EventEmitter {
     let reason;
     try {
       // Omit policy, sandbox and permissions fields so Codex retains them.
-      await this.updateThreadSettings(id, { approvalsReviewer }, { timeout: 3000 });
+      await this.updateThreadSettings(id, { approvalsReviewer }, { timeout: timing('codex_initialize_mode_rpc') });
     } catch (error) {
       reason = error.code === -32601 || error.code === -32602 ? 'native_approval_mode_unsupported'
         : Number.isInteger(error.code) ? 'native_approval_mode_rejected' : 'native_approval_readback_unconfirmed';
     }
     if (!reason && actualMode() !== requested)
-      await pollUntil(() => !live() || actualMode() === requested, { timeout: 1500 });
+      await pollUntil(() => !live() || actualMode() === requested, { timeout: timing('codex_initialize_mode_read') });
     if (!fresh()) return receipt('blocked', null, 'native_new_task_thread_unverified');
     if (!isDeepStrictEqual(permissionBaseline(thread.settings), baseline))
       return receipt('blocked', null, 'native_new_task_approval_baseline_changed');
@@ -1141,7 +1142,7 @@ export class CodexState extends EventEmitter {
         if (error) reject(error);
         else if (this.threads.get(id)?.turns.some(row => row.id === turn.id && row.status !== 'inProgress')) resolve();
       });
-      timer = setTimeout(() => reject(new Error('Codex 尚未确认原轮次停止，请先核对队列')), 15000);
+      timer = setTimeout(() => reject(new Error('Codex 尚未确认原轮次停止，请先核对队列')), timing('codex_interrupt'));
     });
     try { await Promise.all([interrupt(), ended]); }
     finally { clearTimeout(timer); stop(); }
@@ -1207,7 +1208,7 @@ export class CodexState extends EventEmitter {
               : { queued: true, thread: id, queueId: row.id, messageId }));
           };
           stopObserving = this.subscribe(id, reconcile);
-          deadline = setTimeout(() => settle(() => delivery.rejectLate(new Error('尚未读到本次发送的 Codex 原生记录'))), 30000);
+          deadline = setTimeout(() => settle(() => delivery.rejectLate(new Error('尚未读到本次发送的 Codex 原生记录'))), timing('codex_late_submission'));
           deadline.unref();
           reconcile();
           if (!late.signal.aborted && this.client.ready && this.hasWriter(id)) {

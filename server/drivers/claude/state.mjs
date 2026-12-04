@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import fs from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -10,10 +11,10 @@ import { claudeReceipts } from './receipts.mjs';
 import { transcriptRow } from './transcript.mjs';
 import { NATIVE_MODE } from './settings.mjs';
 
-const FOREIGN_WRITE_MS = 10000;
+const FOREIGN_WRITE_MS = timing('claude_foreign_write');
 const MAX_FINISHED = 128;
 const METADATA_MS = 10 * 60 * 1000;
-const METADATA_TIMEOUT_MS = 20000;
+const METADATA_TIMEOUT_MS = timing('claude_metadata');
 const denial = message => ({ behavior: 'deny', message });
 export const sameClaudeConversation = (a, b) => a.app === b.app && a.transportId === b.transportId
   && a.projectPath === b.projectPath && a.threadId === b.threadId;
@@ -430,7 +431,7 @@ export class ClaudeState {
     const launcher = report.executable?.pathToClaudeCodeExecutable;
     if (!launcher || report.executable.reason) return report;
     const profile = process.env.CLAUDE_CONFIG_DIR;
-    if (this.#auth?.launcher !== launcher || this.#auth.profile !== profile || this.now() - this.#auth.at >= 5000) {
+    if (this.#auth?.launcher !== launcher || this.#auth.profile !== profile || this.now() - this.#auth.at >= timing('claude_auth_age')) {
       this.#auth = { launcher, profile, at: this.now(), pending: Promise.resolve().then(() => this.readAuth(launcher))
         .catch(() => ({ state: 'unknown' })) };
     }

@@ -1,3 +1,4 @@
+import { rendererTiming } from '../../server/task-timing.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -109,6 +110,7 @@ function setup() {
     },
   } } };
   const api = vm.runInNewContext(source + '\n({ nativeSessionAction, nativeSettingMenu, dispatchNativeTarget, cursorSteeredTurnTerminal: typeof cursorSteeredTurnTerminal === "function" ? cursorSteeredTurnTerminal : () => null });', {
+    taskTiming: rendererTiming(),
     doc: { defaultView: { JSON },
       querySelectorAll: selector => selector.includes('.vscode-model-picker__trigger') ? [modelButton] : [] },
     window: { __remoteAgentCursorServices: services },
