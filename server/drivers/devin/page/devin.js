@@ -771,18 +771,43 @@
   });
   const devinQueueSendEnabled = (props, entry) => !props.controlsDisabled && !entry.sendDisabled
     && !entry.sending && typeof props.onSendNow === 'function';
-  const devinQueueDelivery = (thread, queueId, withMessage = false) => {
+  const devinQueueDelivery = (thread, queueId, withMessage = false, baseline) => {
     const data = devinSessionData(thread), messages = devinMessages(thread, data);
-    const matches = row => row.kind === 'user_message'
-      && row.content?.some(block => block._meta?.['cognition.ai/clientMessageId'] === queueId)
-      && (!withMessage || !data?.optimisticMessages?.includes(row))
+    const confirmed = row => row?.kind === 'user_message' && !data?.optimisticMessages?.includes(row)
       && !row.content.some(block => block._meta?.['cognition.ai/isOptimistic']);
-    const index = messages.findLastIndex(matches);
+    const clientId = row => row?.content.find(block => block._meta?.['cognition.ai/clientMessageId'] != null)
+      ?._meta['cognition.ai/clientMessageId'];
+    const matches = row => (withMessage ? confirmed(row) : row.kind === 'user_message'
+      && !row.content.some(block => block._meta?.['cognition.ai/isOptimistic'])) && row.content.some(block => block._meta?.['cognition.ai/clientMessageId'] === queueId);
+    let index = messages.findLastIndex(matches), turnId = messages[index]?.turnId ?? null;
+    const queued = devinQueueRows(thread);
+    const stillQueued = queued.some(row => String(row.id) === queueId);
+    if (withMessage && index < 0 && baseline && !queued.length && !devinLegacy()) {
+      // Shared ACP can replace the queue's client ID when delivering it. The
+      // queue was witnessed after the one enqueue call on this same thread.
+      // Bind the successor only if it is the sole new confirmed user row.
+      const session = devinSessionRecord(thread);
+      const transcript = devinConfirmedTranscript(thread, data, session);
+      if (session?.providerId !== 'devin-cli' || !transcript || data.optimisticMessages?.length) return null;
+      const anchor = transcript.slice(0, baseline.count).findLastIndex(row => row.kind === 'user_message');
+      const prior = transcript[anchor];
+      if ('acp' + anchor !== baseline.anchor || !confirmed(prior)
+          || (prior.turnId ?? clientId(prior) ?? prior.content.find(block => block.messageId != null)?.messageId) !== baseline.turnId) return null;
+      const newer = transcript.slice(baseline.count).flatMap((row, n) => confirmed(row) ? [baseline.count + n] : []);
+      if (newer.length !== 1) return null;
+      [index] = newer;
+      const message = transcript[index], nativeClient = clientId(message);
+      const human = devinMessageItems([message], 'acp', index).find(item => item.k === 'human');
+      turnId = message.turnId ?? nativeClient ?? message.content.find(block => block.messageId != null)?.messageId;
+      if (!human || human.sentAt && human.sentAt < baseline.sentAt || turnId == null || turnId === baseline.turnId
+          || data.currentTurnId !== turnId || typeof nativeClient === 'string' && nativeClient.startsWith('queued-')) return null;
+      return { thread, queueId, queued: false, messageId: human.i, prompt: human.t, turnId };
+    }
     if (withMessage && (index < 0 || messages.findIndex(matches) !== index)) return null;
     const cloud = devinCloudQueueState(thread);
     const delivered = cloud?.queuedMessagesDeliveredIds ?? data?.queuedMessagesDeliveredIds ?? data?.cloudQueueSnapshotDeliveredIds;
-    return { thread, queueId, queued: devinQueueRows(thread).some(row => String(row.id) === queueId),
-      messageId: index < 0 ? null : 'acp' + index, turnId: messages[index]?.turnId ?? null,
+    return { thread, queueId, queued: stillQueued,
+      messageId: index < 0 ? null : 'acp' + index, turnId,
       ...(withMessage && { prompt: devinMessageText(messages[index].content) }),
       delivered: !!delivered?.includes(queueId) };
   };

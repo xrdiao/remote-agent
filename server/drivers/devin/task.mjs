@@ -4,7 +4,7 @@ import { fusionProject } from '../../fusion/state.mjs';
 import { leaseWindow } from '../../window-use.mjs';
 import { devinActionProfileKey, isDevinAcpReceipt, prepareDevinAcpCancel, prepareDevinLegacyCancel, prepareDevinNativePermission,
   prepareDevinNativeQuestion, readDevinActionProfile, readDevinActionProfiles, readDevinProgress,
-  devinRecoveryWindow, readDevinQueuedSubmission, recoverDevinSubmission } from './task-native.mjs';
+  devinQueueTextProof, devinRecoveryWindow, readDevinQueuedSubmission, recoverDevinSubmission } from './task-native.mjs';
 import { matchesDevinNativePrompt } from '../../integrations/ra-mcp/devin-receipt.mjs';
 import { readNativeContext, assertNativeProject } from '../shared/desktop-task-context.mjs';
 import { readDesktopSession } from '../shared/read-desktop-session.mjs';
@@ -204,7 +204,10 @@ export function createDevinTaskAdapter(definition) {
       nativeSubmitObservation = lastSent?.native_submit_observation;
       if (sent?.queued || sent?.queueId) {
         const queue = idValue(sent.queueId) ? { queued: true, nativeQueueId: sent.queueId } : {};
-        if (when === 'now') return receipt('unknown', { ...queue, lateSend: queue.queued, reason: 'native_immediate_send_unconfirmed_still_queued' });
+        if (when === 'now') return receipt('unknown', { ...queue,
+          ...(queue.queued && { durableLateSend: true,
+            lateSend: { baseline: sent.queueBaseline, textProof: devinQueueTextProof(requestId, args.message) } }),
+          reason: 'native_immediate_send_unconfirmed_still_queued' });
         if (queue.queued) return receipt('submitted', queue);
       }
       if (!idValue(sent?.messageId)) {
@@ -243,15 +246,31 @@ export function createDevinTaskAdapter(definition) {
   async function reconcileQueuedSend(binding, args, context) {
     const { lateSend, nativeQueueId, operation_id: nativeRequestId } = args;
     if (!lateSend) return null;
-    const delivered = await retryNativeWindowRead(() => select(binding, args, context, scopeRead),
+    const observed = await retryNativeWindowRead(() => select(binding, args, context, scopeRead),
       async (selected, reselect) => {
-        const value = await readDevinQueuedSubmission(nativeSource(selected), selected.row, nativeQueueId, args.message);
+        const source = nativeSource(selected);
+        const delivered = await readDevinQueuedSubmission(source, selected.row, nativeQueueId, {
+          ...lateSend, operationId: nativeRequestId,
+        });
+        if (!delivered) return null;
+        const baseline = lateSend.baseline;
+        let append;
+        if (baseline && delivered.turnId != null) {
+          const disposition = delivered.turnId === baseline.turnId ? 'same_turn' : 'next_turn';
+          const completed = disposition === 'next_turn' && await readDevinProgress(source, selected.row, {
+            after_message_id: delivered.messageId, expected_prompt: delivered.prompt, expected_turn_id: delivered.turnId,
+          }).catch(() => null);
+          append = { original_native_message_id: baseline.anchor, disposition,
+            state: completed?.exactCompletion && completed.resultId ? 'COMPLETED' : 'ACKNOWLEDGED',
+            ...(completed?.exactCompletion && completed.resultId && { native_result_id: completed.resultId, output: completed.last }) };
+        }
         await reselect();
-        return value;
+        return { delivered, append };
       });
-    if (!delivered) return null;
+    if (!observed) return null;
+    const { delivered, append } = observed;
     const ids = { nativeRequestId, nativeQueueId, nativeMessageId: delivered.messageId, nativeTurnId: delivered.turnId };
-    return result(binding, context, { outcome: 'submitted', ...ids, proof: evidence('submission', binding, ids) });
+    return result(binding, context, { outcome: 'submitted', ...ids, nativeAppend: append, proof: evidence('submission', binding, ids) });
   }
 
   async function reconcileTask(binding, input, context) {

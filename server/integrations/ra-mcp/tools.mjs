@@ -83,7 +83,7 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
   if(previous){
     if((previous.hash!==key&&previous.hash!==legacyKey)||previous.device!==device.id)throw Error('operation_id_conflict');
     if(name==='approve_task')throw Error('approval_operation_already_processed');
-    if (name === 'send_message' && previous.result?.native_append) return readOperationReceipt(device, id);
+    if (name === 'send_message' && (previous.result?.native_append || previous.late_send)) return readOperationReceipt(device, id);
     archiveReceipt(previous);
     return recoverTaskReceipt(device, previous);
   }
@@ -123,6 +123,9 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
         ...(e?.code==='ambiguous_reusable_session' ? { candidates:e.candidates } : {}),
         ...(error==='phone_busy_by_other_controller' && e.controller ? { controller:e.controller } : {})};
     }
+    const late = lateSend && done.state === 'UNKNOWN' && done.result?.request_id === id
+      ? { projectPath: lateSend.binding.projectPath, proof: lateSend.lateSend } : null;
+    if (late && lateSend.durableLateSend) done.late_send = late;
     try { persist(id,done); }
     catch {
       // The action may already have happened. A receipt storage failure must never
@@ -144,40 +147,45 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
       });
     }
     controlLogOutcome(audit, name, done.state, done.error || result?.reason || result?.error);
-    if (lateSend && done.state === 'UNKNOWN' && result?.request_id === id)
-      checkLateSend(device, done, lateSend, args.message);
+    if (late)
+      checkLateReceipt(async () => {
+        const current = record(id);
+        if (current?.hash !== row.hash || !current.late_send && current.state !== 'UNKNOWN') return true;
+        const refreshed = await reconcileLateSend(device, current, late, args.message);
+        return !refreshed.late_send && refreshed.state !== 'UNKNOWN';
+      });
     return done;
   }finally{locks.delete(id);}
 }
 
-function checkLateSend(device, row, receipt, message) {
-  const { id } = row;
-  const { app, windowId, threadId, projectPath } = receipt.binding;
-  const { lateSend, nativeQueueId, nativeMessageId } = receipt;
-  checkLateReceipt(async () => {
-    if (locks.has(id)) return false;
-    locks.add(id);
-    try {
-      const current = record(id), sent = current?.result;
-      if (current?.state !== 'UNKNOWN' || current.hash !== row.hash || current.device !== device.id
-          || sent?.request_id !== id || sent.app !== app || sent.window_id !== windowId || sent.thread_id !== threadId
-          || sent.native_queue_id !== nativeQueueId || sent.native_message_id !== nativeMessageId) return true;
-      getValidDevice(device.id);
-      const proof = await awaitCdpRead(readNativeSendAcknowledgement(device, {
-        app, window_id: windowId, thread_id: threadId, project_path: projectPath, operation_id: id, message,
-        lateSend, nativeQueueId, nativeMessageId,
-      }, { scope: 'ra:read', allowSession: workspaceAllowsSession, assertDevice: () => getValidDevice(device.id) }));
-      if (!proof?.native_message_id || proof.native_queue_id !== nativeQueueId
-          || nativeMessageId && proof.native_message_id !== nativeMessageId) return false;
-      getValidDevice(device.id);
-      const { reason, ...previousResult } = sent;
-      persist(id, { ...current, state: 'ACKNOWLEDGED', error: undefined, result: { ...previousResult, ...proof },
-        reconciledAt: Date.now(), original_receipt: { state: 'UNKNOWN', reason } });
-      confirmMcpControl(id, current.at, current.source);
-      return true;
-    } finally { locks.delete(id); }
-  });
+async function reconcileLateSend(device, row, late = row.late_send, message) {
+  const { id, result: sent } = row;
+  if (!late || row.device !== device.id || sent?.request_id !== id || locks.has(id)) return row;
+  locks.add(id);
+  try {
+    const proof = await awaitCdpRead(readNativeSendAcknowledgement(device, {
+      app: sent.app, window_id: sent.window_id, thread_id: sent.thread_id, project_path: late.projectPath, operation_id: id,
+      lateSend: late.proof, nativeQueueId: sent.native_queue_id, nativeMessageId: sent.native_message_id, message,
+    }, { scope: 'ra:read', allowSession: workspaceAllowsSession, assertDevice: () => getValidDevice(device.id) }));
+    if (!proof?.native_message_id || proof.request_id !== id || proof.app !== sent.app
+        || proof.window_id !== sent.window_id || proof.thread_id !== sent.thread_id || proof.native_queue_id !== sent.native_queue_id
+        || sent.native_message_id && proof.native_message_id !== sent.native_message_id
+        || sent.native_turn_id != null && proof.native_turn_id !== sent.native_turn_id) return row;
+    const state = proof.native_append?.state === 'COMPLETED' ? 'COMPLETED' : 'ACKNOWLEDGED';
+    if (state === row.state) return row;
+    getValidDevice(device.id);
+    const { reason, ...previousResult } = sent;
+    const keepReading = proof.native_append?.disposition === 'next_turn' && state !== 'COMPLETED';
+    const reconciled = { ...row, state, error: undefined, ...(keepReading ? {} : { late_send: undefined }),
+      result: { ...previousResult, ...proof, state }, reconciledAt: Date.now(),
+      original_receipt: row.original_receipt || { state: 'UNKNOWN', reason } };
+    persist(id, reconciled);
+    archiveReceipt(reconciled);
+    confirmMcpControl(id, row.at, row.source);
+    return reconciled;
+  } catch { return row; } finally { locks.delete(id); }
 }
+
 function readSession(device, args) {
   return readNativeSession(device, args, { auth: { scope: 'ra:read', allowSession: workspaceAllowsSession },
     selectSession: (ref, snapshotOptions) => selected(device, ref, snapshotOptions),
@@ -309,6 +317,7 @@ async function readOperationReceipt(device,id) {
   const row=record(id);
   if(!row||row.device!==device.id)throw Error('operation_not_found');
   archiveReceipt(row);
+  if (row.late_send) return reconcileLateSend(device, row);
   const taskReceipt = recoverTaskReceipt(device, row);
   if (row.state === 'UNKNOWN' && taskReceipt !== row && taskReceipt.state === 'UNKNOWN'
       && ['submit_task', 'start_task'].includes(row.name) && taskReceipt.result
@@ -627,6 +636,10 @@ export async function runTool(device,scope,name,args,options) {
     throw Error('scope_required');
   getValidDevice(device.id);
   const result = await exec(device,name,args,options);
-  return name === 'list_app_capabilities' || name === 'list_dispatch_capacity' || name === 'operation_status' || !d.annotations.readOnlyHint
+  if (name === 'operation_status' || name === 'send_message') {
+    const { late_send, ...receipt } = result;
+    return { ...receipt, computer_id: computerId(), device_id: device.id };
+  }
+  return name === 'list_app_capabilities' || name === 'list_dispatch_capacity' || !d.annotations.readOnlyHint
     ? { ...result, computer_id: computerId(), device_id: device.id } : result;
 }

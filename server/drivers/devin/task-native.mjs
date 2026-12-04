@@ -262,7 +262,15 @@ export async function readDevinProgress(source, row, args) {
   return checkedDevinTaskRead(source, row, args.project_path || row.workspace, cdp => readDevinTaskProgress(cdp, row, args, receipt));
 }
 
-export async function readDevinQueuedSubmission({ cdp }, row, queueId, prompt) {
+const queuedTextHash = (operationId, text) => crypto.createHash('sha256').update(operationId + '\0' + text).digest('hex');
+
+export function devinQueueTextProof(operationId, prompt) {
+  const expanded = prompt.replace(/\n/g, '\n\n\n');
+  return [...new Set([prompt, expanded].flatMap(text => [text, text.replace(/`/g, '\\`')]))]
+    .map(text => queuedTextHash(operationId, text));
+}
+
+export async function readDevinQueuedSubmission({ cdp }, row, queueId, { baseline, textProof, operationId }) {
   const checkScope = async () => {
     const context = await readNativeContext(cdp, 'devin', row.threadId);
     assertNativeProject(context, row.workspace, row.threadId);
@@ -271,9 +279,11 @@ export async function readDevinQueuedSubmission({ cdp }, row, queueId, prompt) {
     return context.provider;
   };
   const provider = await checkScope();
-  const value = await readDesktopPage(cdp, row, `devinQueueDelivery(${JSON.stringify(row.threadId)}, ${JSON.stringify(queueId)}, true)`);
+  const boundary = baseline ? ', ' + JSON.stringify(baseline) : '';
+  const value = await readDesktopPage(cdp, row, `devinQueueDelivery(${JSON.stringify(row.threadId)}, ${JSON.stringify(queueId)}, true${boundary})`);
   if (await checkScope() !== provider || value?.thread !== row.threadId || value.queueId !== queueId || value.queued !== false
-      || !isDevinAcpReceipt(value.messageId) || !matchesDevinNativePrompt(value.prompt, prompt)) return null;
+      || !isDevinAcpReceipt(value.messageId) || typeof value.prompt !== 'string'
+      || !textProof.includes(queuedTextHash(operationId, value.prompt))) return null;
   return value;
 }
 

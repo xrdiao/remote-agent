@@ -25,10 +25,14 @@ export const devinComposer = {
         code: 'native_devin_submission_not_triggered', outcomeUnknown: false, nativeSubmitObservation: observation,
       });
     };
-    let dispatched = false, draftObserved = false, handlerObserved = false, rejected;
+    let dispatched = false, draftObserved = false, handlerObserved = false, rejected, queueBaseline;
     try {
       const inQueue = await this.submitPromptKey(null, queued, before => {
         dispatched = true;
+        if (now && before.turnId != null && Number.isSafeInteger(before.confirmedCount) && !before.queued.length) {
+          const anchor = before.human.at(-1)?.i;
+          if (anchor) queueBaseline = { anchor, turnId: before.turnId, count: before.confirmedCount };
+        }
         return target.cdp.evaluate(helpersCall(
           `nativeSessionAction('devin', ${JSON.stringify(id)}, ${JSON.stringify(action)}, ${JSON.stringify({
             now: !!now, when, imageCount: target.imageCount, requestId,
@@ -71,6 +75,8 @@ export const devinComposer = {
           accepted_at: Date.now(), ...(receipt.messageId && { native_message_id: receipt.messageId }),
           ...(receipt.queueId && { native_queue_id: receipt.queueId }),
         });
+        if (receipt.queueId && queueBaseline && receipt.native_submit_observation.handler === 'onEnqueue')
+          receipt.queueBaseline = { ...queueBaseline, sentAt: receipt.native_submit_observation.handler_called_at };
         if (now && receipt.messageId) {
           const { previousTurnId, turnId } = receipt;
           const disposition = previousTurnId == null || turnId == null ? 'turn_unconfirmed'

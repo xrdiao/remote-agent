@@ -230,11 +230,12 @@ function nativeSource(row) {
       if (stages.replaceDuringRead) stages.socket = 'ws://fixture/devin-replaced';
       return row.transcript && !stages.waitOnSubmit ? evaluateTranscript(row, expression) : observation(row);
     }
-    const delivery = expression.match(/\n  return devinQueueDelivery\("([^"]+)", "([^"]+)", true\)/);
+    const delivery = expression.match(/\n  return devinQueueDelivery\("([^"]+)", "([^"]+)", true(?:, (\{.*\}))?\)/);
     if (delivery) {
       assert.equal(delivery[1], row.threadId);
       assert.equal(delivery[2], row.deliveryQueueId);
       row.deliveryReads = (row.deliveryReads || 0) + 1;
+      if (delivery[3]) return evaluateTranscript(row, expression);
       return vm.runInNewContext(expression, {
         document: { getElementById: () => null, querySelectorAll: () => [] },
         window: { __remoteAgentDevinNative: { sharedAcpEngine: {
@@ -269,7 +270,7 @@ function nativeSource(row) {
       };
       const submitToFixture = () => {
         if (doc.when === 'queue' || stages.queueInstead) {
-          const item = { id: 'queue-' + randomUUID(), t: row.draft };
+          const item = { id: stages.nativeQueueId || 'queue-' + randomUUID(), t: row.draft };
           row.queue.push(item);
           return { queueId: item.id, imageCount: 0 };
         }
@@ -298,7 +299,8 @@ function nativeSource(row) {
       };
       if (stages.realComposer) return runRendererSubmit(row, doc, trigger);
       const submission = { branch: row.runtime === 'legacy-acp' ? 'legacy' : 'shared_acp',
-        draft_ready_at: Date.now(), handler_called_at: Date.now() };
+        draft_ready_at: Date.now(), handler_called_at: Date.now(),
+        ...(stages.nativeQueueId && { handler: 'onEnqueue' }) };
       row.readComposerObservation = requestId => requestId === doc.requestId ? submission : null;
       return { ...await trigger(), submission };
     }
@@ -599,6 +601,55 @@ run('late Devin queue delivery reconciles only the original operation and queue 
   assert.equal(receipt.original_receipt.state, 'UNKNOWN');
   assert.equal((await rpc('control', 'send_message', args)).value.state, 'ACKNOWLEDGED');
   assert.equal(touches('queue').length, before + 1);
+});
+
+run('Devin when=now settles the original queue ID after a shared ACP next turn drops the queue client ID', async () => {
+  stages.tracked = false;
+  stages.queueInstead = true;
+  const row = session();
+  const prior = '01a23f81-1de6-70de-b214-5e1f20dce34a';
+  const next = '4b8a087d-2597-4d6d-a886-03e07dda1644';
+  const earlier = Array.from({ length: 5 }, (_, i) => nativeTranscriptMessage('agent_thought', 'fixture ' + i));
+  loadedTranscript(row, [...earlier, nativeTranscriptMessage('user_message', 'first message', { clientMessageId: prior })]);
+  user(row, 'first message', 'acp5');
+  row.turnId = row.transcript.currentTurnId = prior;
+  row.transcript.promptInFlight = true;
+  const queueId = 'queued-01a23f8131da732a9cc69d883cda08fd';
+  stages.nativeQueueId = queueId;
+  const args = { ...address(row.threadId), message: 'Continue with `RA_V568_DEVIN_NATIVE_STEER_OK`.',
+    when: 'now', operation_id: randomUUID() };
+  const original = (await rpc('control', 'send_message', args)).value;
+  const status = () => good('read', 'operation_status', { operation_id: args.operation_id });
+  assert.equal(original.state, 'UNKNOWN');
+  assert.equal(original.result.native_queue_id, queueId);
+  assert.equal(original.late_send, undefined);
+  row.deliveryQueueId = queueId;
+  row.transcript.localQueuedMessages = row.queue.slice();
+  assert.equal((await status()).state, 'UNKNOWN');
+  row.queue.length = row.transcript.localQueuedMessages.length = 0;
+  row.transcript.currentTurnId = next;
+  const candidate = nativeTranscriptMessage('user_message', escapedPrompt(args.message), {
+    clientMessageId: next, timestamp: Date.now(),
+  });
+  row.transcript.messages.push(nativeTranscriptMessage('agent_thought', 'holder thought'),
+    nativeTranscriptMessage('agent_message', 'holder output'), candidate);
+  row.transcript.messages.push(candidate);
+  assert.equal((await status()).state, 'UNKNOWN', 'two native copies are ambiguous');
+  row.transcript.messages.pop();
+  const delivered = await status();
+  assert.equal(delivered.state, 'ACKNOWLEDGED');
+  assert.equal(delivered.result.native_message_id, 'acp8');
+  assert.equal(delivered.result.native_append.disposition, 'next_turn');
+  row.turnId = next;
+  row.transcript.messages.push(nativeTranscriptMessage('agent_thought', 'follow-up thought'));
+  terminal(row, 'completed', 'RA_V568_DEVIN_NATIVE_STEER_OK');
+  const completed = await status();
+  assert.equal(completed.state, 'COMPLETED');
+  assert.equal(completed.result.native_queue_id, queueId);
+  assert.equal(completed.result.native_append.native_result_id, 'acp10');
+  assert.equal(completed.result.native_append.output, 'RA_V568_DEVIN_NATIVE_STEER_OK');
+  assert.equal((await rpc('control', 'send_message', args)).value.state, 'COMPLETED');
+  assert.equal(touches('queue').filter(write => write.id === row.threadId).length, 1);
 });
 
 function permission(row, options) {
