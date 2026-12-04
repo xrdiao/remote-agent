@@ -112,12 +112,17 @@ export class DevinAcpRuntime extends EventEmitter {
   close() { this.client?.close(); }
 
   async probe() {
+    let client;
     try {
-      const client = await this.connect();
+      client = await this.connect();
       if (client.authenticationRequired) throw unavailable('devin_acp_authentication_required');
       return { available: true, protected: client.protected, version: client.info.agentInfo.version,
         protocolVersion: client.info.protocolVersion, capabilities: client.info.agentCapabilities };
-    } catch (error) { return { available: false, reason: error.code || 'devin_acp_handshake_failed' }; }
+    } catch (error) {
+      const protectedPath = client?.protected ?? error.protected, version = client?.info?.agentInfo?.version;
+      return { available: false, reason: error.code || 'devin_acp_handshake_failed',
+        ...(protectedPath !== undefined && { protected: protectedPath }), ...(version && { version }) };
+    }
   }
 
   async list(project) {

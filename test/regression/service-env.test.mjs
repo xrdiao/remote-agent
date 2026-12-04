@@ -63,3 +63,19 @@ test('desktop launchers refuse an invalid CODE_BIN before contacting a window', 
   process.env.CODE_BIN = process.execPath;
   assert.equal(posixBin('codex'), process.execPath);
 });
+
+test('POSIX desktop discovery honors its own explicit Cursor and Devin executables', t => {
+  for (const [app, name] of [['cursor', 'CURSOR_BIN'], ['devin', 'DEVIN_BIN']]) {
+    const previous = process.env[name];
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+    process.env[name] = 'relative-desktop';
+    assert.throws(() => posixBin(app), { code: 'EINVAL', message: new RegExp(name) });
+    process.env[name] = process.execPath;
+    assert.equal(posixBin(app), process.execPath);
+    delete process.env[name];
+    assert.notEqual(posixBin(app), process.execPath);
+  }
+});

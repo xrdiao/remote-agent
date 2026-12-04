@@ -80,6 +80,16 @@ lines.on('line', line => {
   assert.deepEqual(await devinExecutable({ env: { PATH: '/no-devin' } }), { file: executable, protected: false });
   await assert.rejects(devinExecutable({ env: { RA_DEVIN_BIN: 'devin', PATH: dir } }), { code: 'devin_acp_executable_path_invalid' });
   await assert.rejects(devinExecutable({ env: { RA_DEVIN_BIN: '/missing/devin', PATH: dir } }), { code: 'devin_acp_executable_unavailable' });
+  await assert.rejects(devinExecutable({ env: { RA_DEVIN_BIN: executable + '\0', PATH: dir } }),
+    { code: 'devin_acp_executable_path_invalid', protected: true });
+  const plain = path.join(dir, 'not-executable');
+  await writeFile(plain, 'fixture', { mode: 0o600 });
+  await assert.rejects(devinExecutable({ env: { RA_DEVIN_BIN: plain, PATH: dir } }),
+    { code: 'devin_acp_executable_unavailable', protected: true });
+  const launchFailed = new DevinAcpRuntime({ connect: options => DevinAcpClient.connect({ ...options,
+    env: { RA_DEVIN_BIN: executable, PATH: dir }, requestMs: 1000 }) });
+  assert.deepEqual(await launchFailed.probe(), { available: false, reason: 'devin_acp_handshake_failed',
+    protected: true });
   const client = await DevinAcpClient.connect({ env: { RA_DEVIN_BIN: executable, DEVIN_FIXTURE_PROXY: 'keep' }, requestMs: 1000 });
   assert.equal(client.protected, true);
   assert.equal(client.info.agentInfo.version, '3000.16.16');

@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { configuredExecutable } from '../../../../lib/native-executable.mjs';
 import { acpError, AcpStdioClient } from '../../shared/acp-stdio-client.mjs';
 import { timing } from '../../../task-timing.mjs';
 
@@ -14,19 +15,23 @@ export const nativeId = value => typeof value === 'string' && /^[\w.#:-]{1,256}$
 
 export async function devinExecutable({ env = process.env, home = os.homedir() } = {}) {
   const configured = env.RA_DEVIN_BIN;
-  const protectedPath = configured != null;
-  if (protectedPath && !path.isAbsolute(configured))
-    throw acpError('temporarily_unavailable', 'devin_acp_executable_path_invalid');
-  const candidates = protectedPath ? [configured]
-    : [...new Set([...(env.PATH || '').split(path.delimiter).filter(entry => path.isAbsolute(entry)),
-      path.join(home, '.local', 'bin')])].map(entry => path.join(entry, process.platform === 'win32' ? 'devin.exe' : 'devin'));
+  const protectedPath = configured !== undefined;
+  const unavailable = code => Object.assign(acpError('temporarily_unavailable', code), { protected: protectedPath });
+  if (protectedPath) {
+    try { return { file: configuredExecutable('RA_DEVIN_BIN', configured), protected: true }; }
+    catch (error) {
+      throw unavailable(error.code === 'EINVAL' ? 'devin_acp_executable_path_invalid' : 'devin_acp_executable_unavailable');
+    }
+  }
+  const candidates = [...new Set([...(env.PATH || '').split(path.delimiter).filter(entry => path.isAbsolute(entry)),
+    path.join(home, '.local', 'bin')])].map(entry => path.join(entry, process.platform === 'win32' ? 'devin.exe' : 'devin'));
   for (const file of candidates) {
     try {
       await access(file, constants.X_OK);
       if ((await stat(file)).isFile()) return { file, protected: protectedPath };
     } catch {}
   }
-  throw acpError('temporarily_unavailable', 'devin_acp_executable_unavailable');
+  throw unavailable('devin_acp_executable_unavailable');
 }
 
 const errorFor = value => {
@@ -59,8 +64,9 @@ export class DevinAcpClient extends AcpStdioClient {
       return client;
     } catch (cause) {
       client?.close();
-      if (['devin_acp_authentication_required', 'devin_acp_protocol_unsupported'].includes(cause.code)) throw cause;
-      throw acpError('temporarily_unavailable', 'devin_acp_handshake_failed', cause);
+      const error = ['devin_acp_authentication_required', 'devin_acp_protocol_unsupported'].includes(cause.code)
+        ? cause : acpError('temporarily_unavailable', 'devin_acp_handshake_failed', cause);
+      throw Object.assign(error, { protected: target.protected });
     }
   }
 }

@@ -4,6 +4,7 @@ import { access, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { configuredExecutable } from '../../../../lib/native-executable.mjs';
 import { AcpStdioClient, acpError } from '../../shared/acp-stdio-client.mjs';
 import { timing } from '../../../task-timing.mjs';
 
@@ -25,10 +26,17 @@ export async function grokExecutable({ env = process.env, home = os.homedir(), c
   const configured = env.RA_CURSOR_BIN;
   const protectedPath = configured !== undefined;
   const unavailable = code => Object.assign(acpError('temporarily_unavailable', code), { protected: protectedPath });
-  if (protectedPath && !path.isAbsolute(configured)) throw unavailable('grok_acp_executable_path_invalid');
+  if (protectedPath) {
+    let file;
+    try { file = configuredExecutable('RA_CURSOR_BIN', configured); }
+    catch (error) {
+      throw unavailable(error.code === 'EINVAL' ? 'grok_acp_executable_path_invalid' : 'grok_acp_executable_unavailable');
+    }
+    return { file, protected: true, version: await readVersion(file, env, cwd) };
+  }
   const directories = [...new Set([...(env.PATH || '').split(path.delimiter).filter(dir => path.isAbsolute(dir)),
     path.join(home, '.local', 'bin')])];
-  const candidates = protectedPath ? [{ file: configured }] : ['grok', 'agent'].flatMap(name =>
+  const candidates = ['grok', 'agent'].flatMap(name =>
     directories.map(dir => ({ file: path.join(dir, name + (process.platform === 'win32' ? '.exe' : '')), name })));
   for (const { file, name } of candidates) {
     const executable = await access(file, constants.X_OK).then(() => stat(file)).catch(() => null);

@@ -43,6 +43,8 @@ test('Grok protected override validates executability and never falls back after
   assert.deepEqual(await grokExecutable({ env, home }), { file: launcher, protected: true, version: '2.0.9' });
   await assert.rejects(grokExecutable({ env: { ...env, RA_CURSOR_BIN: 'grok' }, home }),
     { code: 'grok_acp_executable_path_invalid', protected: true });
+  await assert.rejects(grokExecutable({ env: { ...env, RA_CURSOR_BIN: launcher + '\0' }, home }),
+    { code: 'grok_acp_executable_path_invalid', protected: true });
   await assert.rejects(grokExecutable({ env: { ...env, RA_CURSOR_BIN: path.join(root, 'missing') }, home }),
     { code: 'grok_acp_executable_unavailable', protected: true });
   const nonExecutable = path.join(root, 'not-executable');
