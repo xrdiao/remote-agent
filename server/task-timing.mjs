@@ -94,7 +94,7 @@ const defaults = Object.freeze({
   cursor_queue_poll: 50,
   devin_load: 15000,
   devin_composer_ready: 1000,
-  devin_send_control_ready: 2000,
+  devin_send_control_ready: 4000,
   devin_composer_poll: 25,
   devin_cancel_receipt: 5000,
   desktop_catalog_read: 3500,

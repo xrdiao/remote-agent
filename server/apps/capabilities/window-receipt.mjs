@@ -17,7 +17,7 @@ function readWindowTranscript(cdp, target, timeout) {
 // Each adapter supplies the evidence source and matching rules it supports.
 export async function submitPromptKey(key, queued, submit, target, {
   readEvidence = readWindowTranscript, allowRepeatedQueueText = false, requireUniqueEvidence = false, observeDuringSubmit = false,
-  matchesText = (native, expected) => normalizeReceiptText(native) === normalizeReceiptText(expected),
+  preHandlerWindow = 0, matchesText = (native, expected) => normalizeReceiptText(native) === normalizeReceiptText(expected),
   isNewUser = () => true, observeSubmission = () => {}, canAcceptReceipt = () => true,
 } = {}) {
   const binding = ConversationRef.capture(this), cdp = binding.cdp, receipt = this.sendNativeReceipt;
@@ -79,7 +79,7 @@ export async function submitPromptKey(key, queued, submit, target, {
   observeSubmission(result?.submission);
   if (queuedResult()) return true;
   const receiptWindow = timing('desktop_prompt_ack');
-  let deadline = Date.now() + receiptWindow, handlerObserved = false;
+  let deadline = Date.now() + Math.max(receiptWindow, preHandlerWindow), handlerObserved = false;
   let previousRead, reason = 'readback_unconfirmed';
   const compareReadback = details => {
     if (!trace) return;

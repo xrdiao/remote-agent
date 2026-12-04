@@ -3,6 +3,7 @@ import { helpersCall } from '../../page/build.mjs';
 import { normalizeReceiptText } from '../../../lib/shared-rules.mjs';
 import { matchesDevinNativePrompt } from '../../integrations/ra-mcp/devin-receipt.mjs';
 import { diagnosticEvent } from '../../agent/task-diagnostics.mjs';
+import { timing } from '../../task-timing.mjs';
 
 export const devinComposer = {
   async typeDraft(text, mentions) {
@@ -41,6 +42,8 @@ export const devinComposer = {
           })})`,
         ));
       }, { ...target, text }, {
+        preHandlerWindow: action === 'submitPrompt'
+          ? timing('devin_composer_ready') + timing('devin_send_control_ready') + timing('desktop_prompt_poll') : 0,
         readEvidence: (cdp, target, timeout) => cdp.evaluate(helpersCall(
           `nativeSessionInfo('devin', ${JSON.stringify(target.thread)}, 'receipt', ${JSON.stringify(requestId)})`,
         ), { timeout }),

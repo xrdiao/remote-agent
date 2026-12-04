@@ -56,6 +56,7 @@ const categories = {
   action: new Set(['create_task', 'submit_task', 'start_task', 'approve_task', 'cancel_task', 'reconcile_task', 'retry_task', 'send_message', 'send', 'stop', 'question', 'codexRequest', 'opencodeQuestion']),
   mode: new Set(['idle', 'start', 'now', 'steer', 'queue']),
   branch: new Set(['legacy', 'shared_acp', 'cloud']),
+  disabled_by: new Set(['react_submit_disabled', 'aria_disabled', 'dom_disabled']),
   handler: new Set(['onSubmit', 'handleSend', 'onEnqueue', 'redux_enqueue', 'cloud_send_click', 'key', 'executeCommand', 'sendMessage']),
   kind: new Set(['permission', 'question']),
   decision: new Set(['once', 'reject']),

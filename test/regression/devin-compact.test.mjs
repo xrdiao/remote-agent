@@ -153,7 +153,11 @@ function runRendererSubmit(row, doc, submit) {
   const editor = {};
   const button = {
     get disabled() { return !!stages.submitDisabled || elapsed < (stages.enableControlAt || 0); },
-    getAttribute(name) { return name === 'aria-label' ? 'Send' : null; },
+    getAttribute(name) {
+      if (name === 'aria-label') return 'Send';
+      if (name === 'aria-disabled' && elapsed < (stages.enableAriaAt || 0)) return 'true';
+      return null;
+    },
   };
   const start = Date.now();
   let elapsed = 0;
@@ -187,6 +191,18 @@ test('Devin waits briefly for a disabled Send on the exact committed draft and i
   assert.equal(result.submission.handler, 'onSubmit');
   assert.equal(result.submission.failure_reason, undefined);
   assert.equal(row.draft, 'RA_V568_DEVIN_DISABLED_CONTROL');
+});
+
+test('Devin shared ACP waits for aria-disabled after the original two-second window without double submission', async () => {
+  stages = { deterministicComposer: true, committedSlate: true, enableAriaAt: 2750 };
+  const row = { threadId: 'acp/devin-cli/obtainable-agenda', draft: 'Fixture approval prompt' };
+  let calls = 0;
+  const result = await runRendererSubmit(row, { requestId: 'v569-disabled-send', draftText: row.draft, imageCount: 0 },
+    () => { calls++; });
+  assert.equal(result.submission.disabled_by, 'aria_disabled');
+  assert.equal(result.submission.handler, 'onSubmit');
+  assert.equal(result.submission.failure_reason, undefined);
+  assert.equal(calls, 1);
 });
 
 const escapedPrompt = value => value.replace(/`/g, String.fromCharCode(92, 96));

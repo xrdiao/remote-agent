@@ -1411,9 +1411,14 @@
         else {
           observation.draft_ready_at ||= Date.now();
           const staleEmpty = exactDraft && send.props.isInputEmpty && !images;
-          if (send.props.submitDisabled || send.el.disabled && !staleEmpty || send.el.getAttribute('aria-disabled') === 'true') {
+          const disabledBy = send.props.submitDisabled ? 'react_submit_disabled'
+            : send.el.getAttribute('aria-disabled') === 'true' ? 'aria_disabled'
+              : send.el.disabled && !staleEmpty ? 'dom_disabled' : '';
+          if (disabledBy) {
+            observation.disabled_by = disabledBy;
             reason = 'send_control_disabled';
-            if (exactDraft && !controlDeadline) controlDeadline = performance.now() + taskTiming.devin_send_control_ready;
+            if ((exactDraft || images > 0) && !controlDeadline)
+              controlDeadline = performance.now() + taskTiming.devin_send_control_ready;
           }
         }
       }
