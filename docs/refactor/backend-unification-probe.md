@@ -88,6 +88,28 @@ PATH 中原 CLI 为 `2025.10.22-f894c20`，其帮助没有 ACP。按 [官方发�
 
 本轮只新建上述一个 CLI 会话，已关闭，保留原生记录用于隔离项目目视核对。两个测试窗口单元均已退出，未启动正式环境切换。机器回执位于 `_shots/backend-probe/grok-209-native.json`、`grok-209-boundaries.json`、`grok-33225-cdp-refusal.log` 和 `grok-33225-desktop.log`。历史仅保存结构、原生 ID、类型和合成内容的哈希。
 
+### Grok Build 编辑器传输复核
+
+基线 `232d981b`，仅在 lihe 使用 `probe-985IBP`。Gro﻿k Build 仍为 3.32.25，CLI 为 2.0.9。旧的 CDP 失败在相同安装版本复用原始启动回执。普通启动分别核对了新 profile 和原有登录环境中的新窗口。新 profile 的欢迎页要求登录，普通窗口的项目选择器可切到隔离项目。未启动正式服务操作。
+
+| 候选 | 判定 | 依据 |
+| --- | --- | --- |
+| 现有 `cursor:cdp` | 不通 | 旧探查在隔离实例用 `--remote-debugging-port=0` 收到退出 1。厂商确认从 3.32 起阻止打包版的调试启动参数，以防本地进程附加调试器。普通窗口可以完成真正的 Agent 会话。现有调用链为 `server/windows.mjs` → `cursor/discovery.mjs` → `shared/window-discovery.mjs` → `editorWorkbenches`，要求 `/json/list` 提供可附加的 workbench。窗口项目和控件逻辑都位于这一连接之后，修改标题匹配或延长等待无法使连接出现。[厂商说明](https://forum.cursor.com/t/cursor-fails-to-launch-silently-without-showing-any-gui-error-message-or-crash-dialog/179312/19) |
+| 内部调试菜单或扩展接入 | 没有已验证的传输 | 现有驱动通过 workbench 服务和 React 读写原生会话。厂商公告说明新版 Agents Window 不再建立在原 VS Code 内部接口上。未找到公开的扩展 API 可按本地编辑器原 ID 列历史、续写及响应审批。[新版 Agents Window](https://forum.cursor.com/t/cursor-is-now-grok-build/179623/1) |
+| Remote Control、My Machines、Cloud Agents API | 另一个使用范围 | 厂商的远程入口面向其应用或注册到后端的 worker。公开 HTTP API 按云端 Agent 管理。没有找到这些入口可以让 RA 按原 ID 接管普通本地编辑器对话的契约。本轮未注册设备或开新云会话。[Self-hosted Machines](https://docs.grok.com/build/agents-window/cloud-agent/self-hosted) · [API 概览](https://docs.grok.com/build/agents-window/api) |
+| TypeScript SDK、Python SDK、SDK Bridge | 可作为独立 Agent 后台，不能据此接入现有编辑器会话 | 本地列表和恢复使用 SDK 的 store，文档示例创建 `agent-<uuid>`，云端使用 `bc-<uuid>`。SDK 独立鉴权。已有公开契约没有说明能够按本轮编辑器 UUID 读取原对话和实时待办。SDK 本地 headless 工具权限也需要单独适配。本轮未启动 SDK 会话。[TypeScript SDK](https://docs.grok.com/build/agents-window/sdk/typescript) · [SDK Bridge](https://docs.grok.com/build/agents-window/sdk/bridge) |
+| 原生 GUI / ACP | GUI 用于本轮验收，ACP 可作为独立后台 | GUI 操作验证了编辑器会话可读写，但 UI 点击缺少可供 RA 使用的会话、回合和审批绑定。可交付的替代方案是另行接入 `grok agent stdio` 单路，能力表声明普通编辑器会话不受管、两路目录不可互见、只允许在原 ACP 会话续写。后台启动沿用可选 `RA_CURSOR_BIN`、PATH 和用户 bin 规则，复用契约、持久队列与单写者。当前代码未接入该替代方案。 |
+
+| 目视和 ACP 对照 | 结果 | 证据 |
+| --- | --- | --- |
+| 在普通编辑器找 CLI 会话 | 未出现，历史无法打开 | 在已选择 `probe-985IBP` 的窗口里，`Chats` 分别按 `2545e85a-671f-427b-8764-b9ead637ac41` 和合成回复标记的唯一后缀搜索，均为 `No Results`。同一搜索可找到本轮编辑器会话，点击后回读其回复。CLI 独立 `session/load` 能按原 ID 读回合成标记并关闭原会话。 |
+| 在同一项目新建普通编辑器会话 | PASS | 选择 `This Computer` 和 `probe-985IBP`，提交一条无工具合成提示，返回预期标记，再经 `Chats` 正对照打开历史。项目专属 `agent-transcripts` 下本轮唯一目录及同名文件标识为 `984da2b7-5669-48d2-9623-e6fed8eeebf3`，只查看文件名，不读取文件正文。 |
+| ACP 找编辑器会话 | 未出现 | 新建后按精确 cwd 和无过滤各调用 `session/list`。两次均 1 条、无下一页，均命中 CLI 测试 ID，均没有编辑器 ID。 |
+
+**结论**。同一隔离项目验证了这两个本地入口的双向目录隔离。已安装版本缺少可以交付给 RA 的编辑器传输，双路并管条件仍未满足。旧 `cursor:cdp` 保留给能公开提供 CDP 的兼容版本。当前不调整能力、桌面启动器或产品源码。
+
+编辑器会话 `984da2b7-5669-48d2-9623-e6fed8eeebf3` 使用新 Agents Window 自带的 Archive，界面离开该会话。CLI 会话 `2545e85a-671f-427b-8764-b9ead637ac41` 重新加载后执行 `session/close`，仍保留原生记录。两个 QA 窗口已关闭。原始材料在 `_shots/backend-probe/grok-gate-visual/`，其中 `acp-visibility.json` 只含本轮 ID、计数和哈希，检索截图只保留 QA 结果。默认登录窗口在归档后自动切到另一个会话，立即关闭窗口并丢弃该过渡截图。未展开或查询其它会话历史。
+
 ## Antigravity App / agy
 
 NUC 的 Antigravity App 启动日志报告 `2.38.0`，CLI 包装器报告 `1.5.23`。只用 `~/atest/agy-accept/desktop-probe-3rbJze/project` 的隔离 Git 项目。CLI 沿用本机包装器。桌面创建专用 profile，并用隔离目录覆盖 `~/.gemini` 和 `.config`，保持原网络防护启动入口。探针只记录目标类型、控件计数、原生 ID 和哈希。
