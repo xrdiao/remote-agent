@@ -16,7 +16,7 @@ const { adapter, methods } = await load('server/drivers/codex/ui/index.mjs');
 const { listCodexDirectory } = await load('server/drivers/codex/app-server/directory.mjs');
 const { readCodexModelMenu, pickCodexModelMenu } = await load('server/drivers/codex/ui/model-settings.mjs');
 const { publishCodexAccount } = await load('server/drivers/codex/ui/account-usage.mjs');
-const { inspectNativeWindow, inspectDesktopDispatchWindow } = await load('server/drivers/shared/window-session.mjs');
+const { inspectNativeWindow, inspectDesktopDispatchWindow, prepareNativeView } = await load('server/drivers/shared/window-session.mjs');
 const { ROUTES, resolveRoute } = await load('server/routes.mjs');
 const { backgroundCodex } = await load('server/drivers/codex/fusion/app-server.mjs');
 const project = await mkdtemp(path.join(homedir(), 'project-'));
@@ -172,6 +172,30 @@ test('shared MCP window checks use real session context despite a stale display 
   } };
   assert.equal((await inspectNativeWindow(cdp, 'cursor')).context, context);
   assert.equal((await inspectDesktopDispatchWindow(cdp, null, 'cursor')).workspace, project);
+});
+
+test('Devin continued sends use session cwd even when the editor is open in another project', async () => {
+  const thread = 'acp/devin-cli/fixture';
+  const context = { app: 'devin', threadId: thread, cwd: project, roots: [{ root: project }], host: '' };
+  const row = { app: 'devin', threadId: thread };
+  const state = { ready: true, threadId: thread, surface: 'editor' };
+  const cdp = { async evaluate(source) {
+    const exp = source.slice(-230);
+    if (exp.includes(').agentStartupState(')) return { thread };
+    if (exp.includes("'dispatchWindow'")) return state;
+    if (exp.includes("'context'")) return context;
+    if (exp.includes(').activeThread(')) return thread;
+    assert.fail(exp);
+  } };
+  const view = { cdp, windowId: 'fixture', editorCdp: {
+    async evaluate() { assert.fail('Existing Devin sessions must not read editor roots'); },
+  }, projectWindowState: async () => ({}), async assertSelectedThread() { assert.equal(this.threadId, thread); } };
+  await prepareNativeView(view, row, project, { desktopDispatch: true });
+  await assert.rejects(prepareNativeView(view, row, project + '/wrong', { desktopDispatch: true }),
+    { code: 'native_project_context_mismatch' });
+  state.draft = true;
+  await assert.rejects(prepareNativeView(view, row, project, { desktopDispatch: true }),
+    { code: 'native_window_busy_waiting_or_draft' });
 });
 
 test('production page preserves available Codex data and excludes capacity banners from window occupancy', async () => {

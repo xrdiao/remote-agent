@@ -255,13 +255,13 @@ async function createRealDeps() {
     }),
     sourceFor,
     capabilities: async app => registry.getUiAdapter(app)?.capabilities || {},
-    async routingTarget(app, project, requested, native) {
+    async routingTarget(app, project, requested, native, _snapshot, sessionProject = false) {
       if (desktopDispatchApp(app)) {
         const targets = native.targets.filter(target => target.app === app && target.ws);
         const results = await Promise.allSettled(targets.map(async target => {
           const source = sourceFor({ app, windowId: target.pageId || target.id }, native);
           if (app === 'cursor' || !requested.model) {
-            const state = await inspectDesktopDispatchWindow(source.cdp, source.cdp, app);
+            const state = await inspectDesktopDispatchWindow(source.cdp, source.cdp, app, sessionProject);
             if (!await sameProject(state.workspace, project.root)) return null;
           }
           return source.cdp.evaluate(helpersCall(
@@ -298,9 +298,9 @@ async function createRealDeps() {
       row.codexOwner ? { ...row, windowId: CODEX_BACKEND } : row, action, name),
     prepareView: prepareNativeView,
     createOnView: createNativeSessionOnView,
-    windowState: async (target, desktopDispatch) => {
+    windowState: async (target, desktopDispatch, sessionProject = false) => {
       const source = sourceFor({ app: target.app, windowId: target.pageId || target.id });
-      if (desktopDispatch) return inspectDesktopDispatchWindow(source.cdp, source.cdp, target.app);
+      if (desktopDispatch) return inspectDesktopDispatchWindow(source.cdp, source.cdp, target.app, sessionProject);
       const state = await inspectNativeWindow(source.cdp, target.app);
       if (IS_WIN && target.app === 'devin' && await source.cdp.evaluate(helpersCall('devinSurface()')) !== 'editor')
         return { ...state, creationReady: false };
@@ -368,16 +368,16 @@ async function resolveDeps(deps) {
   return realDeps;
 }
 
-async function creationWindows(app, project, native, env, reviewer, desktopDispatch = false) {
+async function creationWindows(app, project, native, env, reviewer, desktopDispatch = false, sessionProject = false) {
   if (typeof env.windowState !== 'function' || typeof env.createOnView !== 'function') return [];
   const targets = (native.targets || []).filter(target => target.app === app && target.ws);
   const checked = await Promise.all(targets.map(async target => {
     const windowId = str(target.pageId || target.id);
     if (targets.filter(item => str(item.pageId || item.id) === windowId).length !== 1) return null;
     try {
-      const state = await env.windowState(target, desktopDispatch);
+      const state = await env.windowState(target, desktopDispatch, sessionProject);
       const row = { app, windowId, threadId: str(state.threadId), workspace: str(state.workspace), host: state.host };
-      if (!state.workspace || state.creationReady === false || state.host || !desktopDispatch && state.busy || state.waiting || state.draft || state.ambiguous
+      if (!sessionProject && !state.workspace || state.creationReady === false || state.host || !desktopDispatch && state.busy || state.waiting || state.draft || state.ambiguous
           || project && !await (env.projectMatches || sameProject)(state.workspace, project)
           || reviewer && !reviewer(row)) return null;
       return { row, target, surface: state.surface };
@@ -582,12 +582,13 @@ export async function reusableNativeSessions(device, { app, project, model, effo
   const native = await env.nativeInfo(id, app);
   let defaults;
   const desktopDispatch = desktopDispatchApp(app) && typeof env.desktopRoutingSettings === 'function';
-  try { defaults = await env.routingTarget(app, project, requested, native, snapshot); }
+  const sessionProject = desktopDispatch && agentDefinitions[app]?.ui?.project?.sessionCwd === true;
+  try { defaults = await env.routingTarget(app, project, requested, native, snapshot, sessionProject); }
   catch { defaults = desktopDispatch ? {} : requested; }
   const target = { app, project, ...defaults, when };
   const reviewer = typeof auth.allowSession === 'function' ? auth.allowSession : env.allowSession;
   const windows = desktopDispatch && target.model && target.effort !== undefined
-    ? await creationWindows(app, project.root, native, env, reviewer, true) : [];
+    ? await creationWindows(app, sessionProject ? '' : project.root, native, env, reviewer, true, sessionProject) : [];
   if (desktopDispatch && !windows.length)
     return { reason: target.model && target.effort !== undefined ? 'target_busy' : 'tuple_unconfirmed', settings: defaults };
   const seen = new Map(), reasons = new Set();

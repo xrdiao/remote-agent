@@ -1,4 +1,5 @@
 import { timing } from '../../task-timing.mjs';
+import { agentDefinitions } from '../../agents/definitions.mjs';
 import { setDevinAcpModel } from '../devin/model-settings.mjs';
 // MCP task operations reuse the application's native, thread-addressed adapters.
 import { helpersCall } from '../../page/build.mjs';
@@ -42,7 +43,7 @@ export async function readDesktopDispatchSettings(row, targets, sourceFor, fresh
       || completedOwner && view.reason?.code === 'CDP_TRANSPORT') };
 }
 
-export async function inspectDesktopDispatchWindow(cdp, editorCdp, app) {
+export async function inspectDesktopDispatchWindow(cdp, editorCdp, app, sessionProject = false) {
   const startup = await call(cdp, `agentStartupState(${JSON.stringify(app)}, true)`);
   if (!startup) fail('native_window_not_ready');
   const id = str(startup.thread);
@@ -52,23 +53,26 @@ export async function inspectDesktopDispatchWindow(cdp, editorCdp, app) {
     id && !draft ? readNativeContext(cdp, app, id) : null,
   ]);
   if (!state?.ready || state.threadId !== id) fail('native_window_not_ready');
-  const roots = state.surface === 'agent'
+  const roots = sessionProject ? context?.roots || [] : state.surface === 'agent'
     ? app === 'cursor' ? [state.agentRoot].filter(Boolean) : context?.roots || []
     : await editorRoots(editorCdp, app === 'devin' ? devinEditorApp : app);
-  if (roots.length !== 1 || roots[0].host || !roots[0].root) fail('native_window_project_ambiguous');
-  if (context) assertNativeProject(context, roots[0].root, id);
+  if ((!sessionProject || id) && (roots.length !== 1 || roots[0].host || !roots[0].root))
+    fail('native_window_project_ambiguous');
+  if (context) assertNativeProject(context, roots[0]?.root, id);
   if (await call(cdp, 'activeThread()') !== id) fail('native_window_context_changed');
-  return { ...state, context, workspace: roots[0].root, host: '', creationReady: true };
+  return { ...state, context, workspace: roots[0]?.root, host: '', creationReady: true };
 }
 
 export async function prepareNativeView(view, row, project, { allowBusy = false, preserveDraft = false, desktopDispatch = false } = {}) {
   const cdp = view.cdp, windowId = view.windowId;
   if (typeof view.projectWindowState !== 'function') fail('native_window_safety_unavailable');
   const safety = await view.projectWindowState({ id: windowId }, desktopDispatch ? '' : row.threadId, true);
-  const before = desktopDispatch ? await inspectDesktopDispatchWindow(cdp, view.editorCdp, row.app)
+  const sessionProject = desktopDispatch && agentDefinitions[row.app]?.ui?.project?.sessionCwd === true;
+  const before = desktopDispatch ? await inspectDesktopDispatchWindow(cdp, view.editorCdp, row.app, sessionProject)
     : await inspectNativeWindow(cdp, row.app, true);
-  if (desktopDispatch && !samePath(before.workspace, project)) fail('native_project_context_mismatch');
   const sameThread = before.threadId === row.threadId;
+  if (desktopDispatch && (!sessionProject || sameThread) && !samePath(before.workspace, project))
+    fail('native_project_context_mismatch');
   const busy = desktopDispatch ? safety.terminalBusy || sameThread && before.busy : safety.busy || before.busy;
   if ((busy || before.waiting) && !(allowBusy && sameThread)
       || (safety.draft || before.draft) && !(preserveDraft && sameThread)) fail('native_window_busy_waiting_or_draft');
@@ -79,9 +83,11 @@ export async function prepareNativeView(view, row, project, { allowBusy = false,
     // In an empty renderer, a confirmed projectless target is legal. A
     // project-bearing target still requires the existing exact single root.
     if (project && (cursorRoots.length !== 1 || cursorRoots[0].host || !samePath(cursorRoots[0].root, project))) fail('native_project_context_mismatch');
-  } else if (before.context) assertNativeProject(before.context, project, before.threadId);
+  } else if (before.context && (!sessionProject || sameThread)) assertNativeProject(before.context, project, before.threadId);
   const target = await readNativeContext(cdp, row.app, row.threadId);
   assertNativeProject(target, project, row.threadId);
+  if (sessionProject && (target.roots?.length !== 1 || !samePath(target.roots[0].root, project)))
+    fail('native_project_context_mismatch');
   if (before.threadId !== row.threadId) {
     if (desktopDispatch) {
       const latest = await call(cdp, `nativeSessionInfo(${JSON.stringify(row.app)}, ${JSON.stringify(before.threadId)}, 'dispatchWindow')`);
@@ -99,7 +105,7 @@ export async function prepareNativeView(view, row, project, { allowBusy = false,
     }
   }
   if (view.cdp !== cdp || view.windowId !== windowId) fail('native_window_context_changed');
-  const after = desktopDispatch ? await inspectDesktopDispatchWindow(cdp, view.editorCdp, row.app)
+  const after = desktopDispatch ? await inspectDesktopDispatchWindow(cdp, view.editorCdp, row.app, sessionProject)
     : await inspectNativeWindow(cdp, row.app);
   if (desktopDispatch && !samePath(after.workspace, project)) fail('native_project_context_mismatch');
   if (after.threadId !== row.threadId) fail('native_thread_selection_failed');
