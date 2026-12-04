@@ -209,6 +209,7 @@ function safeReceipt(row) {
   const { candidates, ...receipt } = row;
   const code = row.error && publicErrorCode(Error(row.error));
   return { ...receipt, ...(code ? { error: code } : {}), ...candidateReferences(code, candidates),
+    ...(code === 'native_workspace_untrusted' && { hint: '请在 Devin 编辑器中信任此工作区目录后重试。' }),
     ...(obj(row.result) && row.result.error ? { result: safeReceipt(row.result) } : {}) };
 }
 

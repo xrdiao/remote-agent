@@ -53,7 +53,7 @@ const codes = new Set([
   'native_session_archive_unsupported', 'native_session_not_confirmed', 'native_submit_not_confirmed', 'native_submit_identity_mismatch', 'native_task_model_unavailable', 'native_thread_selection_failed',
   'native_codex_turn_interrupted',
   'native_turn_changed', 'native_turn_inactive', 'native_turn_unavailable', 'native_window_busy_waiting_or_draft',
-  'native_window_context_changed', 'native_window_not_ready', 'native_window_project_ambiguous', 'native_window_safety_unavailable',
+  'native_window_context_changed', 'native_window_not_ready', 'native_window_project_ambiguous', 'native_window_safety_unavailable', 'native_workspace_untrusted',
   'one_request_per_connection', 'operation_failed', 'operation_id_conflict',
   'operation_in_progress', 'operation_journal_capacity', 'operation_log_full', 'operation_not_found',
   'operation_receipt_unconfirmed', 'path_not_found', 'peer_binding_changed_reauthorization_required', 'peer_request_rejected',

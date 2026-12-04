@@ -163,7 +163,9 @@ export function createDevinTaskAdapter(definition) {
     assertSendMode(app, when);
     if (tracked && when !== 'idle') unsupported('native_task_control_receipt_unavailable');
     const desktopDispatch = tracked || !!(args.routing_settings || args.created_session && args.confirmed_target);
-    return transport.withNativeControl(context.device, args, context.auth, { allowBusy: when !== 'idle', desktopDispatch }, async control => {
+    return transport.withNativeControl(context.device, args, context.auth, {
+      allowBusy: when !== 'idle', desktopDispatch, requireWorkspaceTrust: true,
+    }, async control => {
       const { view, row, env, verdict, events, requestId, native } = control;
       const exact = { ...binding, projectPath: binding.projectPath ?? row.workspace };
       const address = verdict.target.ws;

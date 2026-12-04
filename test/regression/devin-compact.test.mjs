@@ -336,6 +336,7 @@ const deps = {
   projectMatches: (left, right) => left === right,
   readContext: async input => viewContext(rows.get(input.threadId)),
   sourceFor: nativeSource,
+  workspaceTrust: async () => stages.untrusted ? { roots: [{ root: stages.untrusted }] } : null,
   windowState: async () => ({ threadId: '', workspace: root, creationReady: !stages?.creationUnavailable, host: '' }),
   routingTarget: async () => stages.noModelPicker ? {} : { model: 'fixture-model', effort: 'medium' },
   desktopRoutingSettings: async row => ({ model: row.model, effort: 'medium', statusKnown: true, busy: row.busy, waiting: row.waiting }),
@@ -447,6 +448,26 @@ async function good(...args) {
 const get = task_id => good('read', 'get_task', { task_id });
 const submit = (client_request_id, prompt, extra = {}) => good('control', 'submit_task',
   { app, project_path: root, prompt, client_request_id, session_policy: 'new', ...extra });
+
+run('Devin Restricted Mode gives a trust error for creation and send without a native write', async () => {
+  stages.untrusted = root;
+  stages.creationUnavailable = true;
+  const writesBefore = writes.length;
+  const { value: creation } = await rpc('control', 'submit_task', {
+    app, project_path: root, prompt: 'should not create', client_request_id: 'v569-untrusted-workspace', session_policy: 'new',
+  });
+  assert.equal(creation.state, 'FAILED');
+  assert.equal(creation.result.error, 'native_workspace_untrusted');
+  assert.match(creation.result.hint, /信任此工作区/);
+  const row = session();
+  const { value: send } = await rpc('control', 'send_message', {
+    ...address(row.threadId), message: 'should not send', client_request_id: 'v569-untrusted-send',
+  });
+  assert.equal(send.state, 'FAILED');
+  assert.equal(send.error, 'native_workspace_untrusted');
+  assert.match(send.hint, /信任此工作区/);
+  assert.equal(writes.length, writesBefore);
+});
 function run(name, work) {
   test(name, async () => {
     stages = { tracked: true };

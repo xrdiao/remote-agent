@@ -72,7 +72,7 @@ export const agentDefinitions = defineAgentDefinitions([
     id: 'devin', name: 'Devin', role: 'executor',
     ui: { editorBin: 'devin', terminalLaunchWithoutProxy: true, resolveTextFileLocally: true, chatgpt: { read: true, requiresWindow: true }, window: { verifyInitialSession: true, recoverEmpty: true }, project: { grouped: true, sessionCwd: true, standaloneRestore: true, recoveryCatalog: 'confirmed-missing', recoveryPrefix: 'acp/devin-cli/', removeByArchive: true }, chat: { nativeDetails: true, queueDeliveryReceipt: true, editReturnsDraft: true, nativeTextQuestion: true }, menu: { threadBoundFast: true, fusionPicker: true, confirmListedModel: true }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'DEVIN_CDP_URL', port: 'DEVIN_CDP_PORT', defaultPort: 9223 },
       capabilities: { ...desktopUi, fileReferences: true } },
-    task: { order: 3, catalogOrder: 2, transports: { window: 'devin:cdp' }, desktopDispatch: true, legacyDesktopCallback: true,
+    task: { order: 3, catalogOrder: 2, transports: { window: 'devin:cdp' }, desktopDispatch: true, legacyDesktopCallback: true, workspaceTrustRequired: true,
       exactWindowActions: true, cancelBinding: 'turn', waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       capabilities: { ...nativeTask, nativeQueue: true, steer: true } },
     fusion: { kind: 'window', routes: { window: { transport: 'mcp', ...fusionRoles } } },

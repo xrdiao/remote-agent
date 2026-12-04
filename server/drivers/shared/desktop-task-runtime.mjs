@@ -298,6 +298,13 @@ async function createRealDeps() {
       row.codexOwner ? { ...row, windowId: CODEX_BACKEND } : row, action, name),
     prepareView: prepareNativeView,
     createOnView: createNativeSessionOnView,
+    async workspaceTrust(target) {
+      const source = sourceFor({ app: target.app, windowId: target.pageId || target.id });
+      const trust = await source.cdp.evaluate(helpersCall('workspaceTrustState()'));
+      if (!trust?.required) return null;
+      const roots = await files.editorRoots(source.cdp, devinEditorApp).catch(() => []);
+      return { roots };
+    },
     windowState: async (target, desktopDispatch, sessionProject = false) => {
       const source = sourceFor({ app: target.app, windowId: target.pageId || target.id });
       if (desktopDispatch) return inspectDesktopDispatchWindow(source.cdp, source.cdp, target.app, sessionProject);
@@ -368,13 +375,23 @@ async function resolveDeps(deps) {
   return realDeps;
 }
 
-async function creationWindows(app, project, native, env, reviewer, desktopDispatch = false, sessionProject = false) {
+async function creationWindows(app, project, native, env, reviewer, desktopDispatch = false, sessionProject = false, onUntrusted) {
   if (typeof env.windowState !== 'function' || typeof env.createOnView !== 'function') return [];
   const targets = (native.targets || []).filter(target => target.app === app && target.ws);
   const checked = await Promise.all(targets.map(async target => {
     const windowId = str(target.pageId || target.id);
     if (targets.filter(item => str(item.pageId || item.id) === windowId).length !== 1) return null;
     try {
+      if (onUntrusted && agentDefinitions[app]?.task?.workspaceTrustRequired) {
+        const trust = await env.workspaceTrust?.(target);
+        if (trust) {
+          const [root] = trust.roots;
+          const row = { app, windowId, threadId: '', workspace: root?.root, host: root?.host };
+          if (trust.roots.length === 1 && !row.host && row.workspace
+              && await (env.projectMatches || sameProject)(row.workspace, project) && (!reviewer || reviewer(row))) onUntrusted();
+          return null;
+        }
+      }
       const state = await env.windowState(target, desktopDispatch, sessionProject);
       const row = { app, windowId, threadId: str(state.threadId), workspace: str(state.workspace), host: state.host };
       if (!sessionProject && !state.workspace || state.creationReady === false || state.host || !desktopDispatch && state.busy || state.waiting || state.draft || state.ambiguous
@@ -397,8 +414,11 @@ async function createDesktopTaskSession(env, id, task, auth, reviewer, beforeCre
   const resolvedSettings = desktopDispatch && (task.routing_settings?.model ? task.routing_settings
     : await env.routingTarget(task.app, fusionProject(task.project), { model:task.model, effort:task.effort }, native));
   const settings = resolvedSettings?.model && resolvedSettings.effort !== undefined ? resolvedSettings : undefined;
+  let untrusted = false;
+  const candidates = await creationWindows(task.app, task.project, native, env, reviewer, desktopDispatch, false,
+    () => { untrusted = true; });
+  if (!candidates.length && untrusted) fail('native_workspace_untrusted');
   if (desktopDispatch && (task.model || task.effort) && !settings) fail('native_task_model_unavailable');
-  const candidates = await creationWindows(task.app, task.project, native, env, reviewer, desktopDispatch);
   if (!candidates.length || !desktopDispatch && candidates.length !== 1) fail('native_creation_window_missing_or_ambiguous');
   const { row, target } = candidates[0], transport = target.ws;
   const client = Object.assign(new EventEmitter(), { readyState: 1, send() {}, ping(payload) { this.emit('pong', payload); } });
@@ -410,6 +430,7 @@ async function createDesktopTaskSession(env, id, task, auth, reviewer, beforeCre
         auth.authorizeDispatch?.();
         const { req, windows } = attachRequest(row, task.app, native, false);
         const attached = await view.attach(req, windows);
+        if (attached?.trust?.required && agentDefinitions[task.app]?.task?.workspaceTrustRequired) fail('native_workspace_untrusted');
         if (attached?.trust?.required || view.pendingProject) fail('native_project_context_pending');
         assertBinding(view, row, task.app, false);
         auth.authorizeDispatch?.();
@@ -676,6 +697,13 @@ async function withNativeControl(device, args, auth, options, action, deps) {
   const env = await resolveDeps(deps), id = deviceIdOf(device);
   requireScope(auth, options.readOnly ? ['ra:read', 'ra:control'] : ['ra:control']);
   const sel = selectArgs(args), requestId = str(args.operation_id) || await env.newRequestId();
+  if (options.requireWorkspaceTrust && agentDefinitions[sel.app]?.task?.workspaceTrustRequired && env.workspaceTrust) {
+    if (!await env.validDevice(id)) fail('device_pairing_revoked');
+    const native = await env.nativeInfo(id, sel.app);
+    const windows = native.targets.filter(target => target.app === sel.app && target.ws
+      && str(target.pageId || target.id) === sel.windowId);
+    if (windows.length === 1 && await env.workspaceTrust(windows[0]).catch(() => null)) fail('native_workspace_untrusted');
+  }
   const reviewer = typeof auth?.allowSession === 'function' ? auth.allowSession : env.allowSession;
   const exactBackend = !!options.resumeCodex && sel.app === 'codex' && sel.windowId === CODEX_BACKEND;
   const select = () => selectSession(id, sel, env, reviewer, args.project_path, null, false, options.desktopDispatch, exactBackend);
@@ -712,6 +740,7 @@ async function runNativeControl({ env, id, sel, requestId, reviewer, args, auth,
     try {
       auth.authorizeDispatch?.();
       const attached = await view.attach(req, windows);
+      if (attached?.trust?.required && options.requireWorkspaceTrust) fail('native_workspace_untrusted');
       if (attached?.trust?.required || view.pendingProject) fail('native_project_context_pending');
       assertBinding(view, row, sel.app, verdict.backend);
       if (!verdict.backend) {
