@@ -4,7 +4,6 @@ import { readLibrary, sessionId, rememberSessionStatuses, publishSessionChange }
 import { nativeTargets, nativeWindowAt, nativeSessionCatalog } from '../../native-windows.mjs';
 import { codexBackend, CODEX_BACKEND } from './app-server/index.mjs';
 import { adapter as codexAdapter } from './ui/index.mjs';
-import { Cdp } from '../../cdp.mjs';
 import { cdpRead } from '../../cdp.mjs';
 import { assertNativeProject } from '../shared/window-session.mjs';
 import { helpersCall } from '../../page/build.mjs';
@@ -95,34 +94,25 @@ function collect({ selection, selectedThread, now, excluded, projectId, collecte
       startedAt: state?.busy ? state.run?.startedAt || state.startedAt || state.generation?.start || 0 : 0,
       tasks: state?.tasks || null, actions: [], changed: 0, lastUsed: row.updatedAt * 1000 });
   }
+  // Local window rows supply live observations for directory records. The
+  // local App Server has no directory for remote editor hosts.
+  for (const [key, { value }] of collected)
+    if (value.app === 'codex' && !value.host) collected.delete(key);
 }
 
 async function preview(_deviceId, session, { win, windowId, threadId }) {
   if (session.host || (windowId !== CODEX_BACKEND && !codexAdapter.backendThread(threadId, session.host))) return;
-    let chat;
-    try {
-      const thread = await codexBackend.read(threadId);
-      if (!samePath(localFilePath(thread.cwd), session.workspace)) throw new Error('Codex 原生会话项目已变化');
-      chat = codexBackend.chat(threadId, 60, thread);
-    } catch (error) {
-      const owner = await codexAdapter.backendOwner(threadId, false);
-      if (!owner || codexBackend.phoneControl(threadId)) throw error;
-      const cdp = new Cdp(owner.chatWs);
-      try {
-        await cdp.connect();
-        const value = await cdp.evaluate(helpersCall(`nativeSessionInfo('codex', ${JSON.stringify(threadId)}, 'preview')`));
-        if (value.status) rememberSessionStatuses([{ ...value.status, app: 'codex', threadId }]);
-        return { ...value, win, windowId, threadId };
-      } finally { cdp.close(); }
-    }
-    const start = chat.items.findLastIndex(row => row.k === 'human');
-    const question = codexAdapter.backendQuestionState(threadId);
-    rememberSessionStatuses([{ app: 'codex', threadId, busy: chat.busy, waiting: chat.waiting || question.waiting, run: chat.run }]);
-    const turn = chat.items.slice(Math.max(0, start));
-    const text = turn.filter(row => ['human', 'assistant'].includes(row.k)).map(row => row.t).join('\n\n').slice(-600);
-    return { win, windowId, threadId, available: true, last: (chat.items.findLast(row => row.k === 'assistant')?.t || '').slice(-600), text,
-      model: chat.model, effort: chat.effort, tasks: chat.tasks,
-      tools: turn.filter(row => row.k === 'tool').slice(-3).map(row => ({ id: row.i, label: row.t.slice(0, 240), state: row.status === 'completed' ? 'done' : row.status === 'failed' ? 'error' : 'run' })) };
+  const thread = await codexBackend.read(threadId);
+  assertNativeProject(thread && { threadId: thread.id, cwd: localFilePath(thread.cwd) }, session.workspace, threadId);
+  const chat = codexBackend.chat(threadId, 60, thread);
+  const start = chat.items.findLastIndex(row => row.k === 'human');
+  const question = codexAdapter.backendQuestionState(threadId);
+  rememberSessionStatuses([{ app: 'codex', threadId, busy: chat.busy, waiting: chat.waiting || question.waiting, run: chat.run }]);
+  const turn = chat.items.slice(Math.max(0, start));
+  const text = turn.filter(row => ['human', 'assistant'].includes(row.k)).map(row => row.t).join('\n\n').slice(-600);
+  return { win, windowId, threadId, available: true, last: (chat.items.findLast(row => row.k === 'assistant')?.t || '').slice(-600), text,
+    model: chat.model, effort: chat.effort, tasks: chat.tasks,
+    tools: turn.filter(row => row.k === 'tool').slice(-3).map(row => ({ id: row.i, label: row.t.slice(0, 240), state: row.status === 'completed' ? 'done' : row.status === 'failed' ? 'error' : 'run' })) };
 }
 
 export const codexOverview = {

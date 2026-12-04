@@ -10,6 +10,8 @@ const load = name => import(pathToFileURL(path.join(process.env.CANDIDATE, name)
 const { listCodexDirectory, readCodexHistory } = await load('server/drivers/codex/app-server/directory.mjs');
 const { CodexState, codexBackend } = await load('server/drivers/codex/app-server/state.mjs');
 const { overviewSession, overviewSnapshot, mcpOverviewSnapshot } = await load('server/overview.mjs');
+const { codexOverview } = await load('server/drivers/codex/overview.mjs');
+const { adapter: codexAdapter } = await load('server/drivers/codex/ui/index.mjs');
 const { favoriteSession, publishSessionChange, readLibrary, subscribeLibrary } = await load('lib/session-library.mjs');
 const cwd = homedir(), thread = { id: 'test-thread', cwd, name: 'original', status: { type: 'notLoaded' } };
 
@@ -130,4 +132,49 @@ test('v563 favorites and session-library projection restore and every paired dev
     assert(overviewSession('other', { ...address, windowId: 'backend' }).session);
     assert(overviewSession('allowed', { ...address, windowId: 'backend' }).session);
   } finally { unwatch(); }
+});
+
+
+test('Codex window metadata only enriches the local App Server directory', () => {
+  const remoteHost = 'test-remote';
+  const projectId = (app, root, host) => JSON.stringify([app, host, root]);
+  const key = (id, host = '') => JSON.stringify([projectId('codex', cwd, host), id]);
+  const native = { ...thread, id: 'native-listed', title: 'App Server label' };
+  const windowMeta = { app: 'codex', workspace: cwd, host: '', windowId: 'visible-window', nativeOwner: true,
+    busy: true, waiting: 'approval', statusKnown: true };
+  const collected = new Map([
+    [key(native.id), { value: { ...windowMeta, threadId: native.id, title: 'window label' } }],
+    [key('window-only'), { value: { ...windowMeta, threadId: 'window-only' } }],
+    [key('remote', remoteHost), { value: { ...windowMeta, host: remoteHost, threadId: 'remote' } }],
+    [key('foreign-app'), { value: { ...windowMeta, app: 'cursor', threadId: 'foreign-app' } }],
+  ]);
+  const api = { windows: [], sessions: [] };
+  codexBackend.records.set(native.id, native);
+  try {
+    codexOverview.collect({ now: Date.now(), excluded: { sessions: new Set() }, projectId, collected, api });
+    const row = api.sessions.find(candidate => candidate.threadId === native.id);
+    assert.equal(row.threadId, native.id);
+    assert.equal(row.title, 'App Server label');
+    assert.equal(row.waiting, 'approval');
+    assert.equal(row.windowId, 'backend');
+    assert(!collected.has(key('window-only')));
+    assert(collected.has(key('remote', remoteHost)));
+    assert(collected.has(key('foreign-app')));
+  } finally { codexBackend.records.delete(native.id); }
+});
+
+test('local Codex history preview uses App Server even when an editor owns the thread', async () => {
+  const originalRead = codexBackend.read, originalOwner = codexAdapter.backendOwner;
+  let called = 0;
+  codexBackend.read = async () => { throw Error('native history unavailable'); };
+  codexAdapter.backendOwner = async () => { called++; return null; };
+  try {
+    await assert.rejects(codexOverview.preview('qa', { app: 'codex', workspace: cwd }, {
+      win: 'codex', windowId: 'backend', threadId: thread.id,
+    }), /native history unavailable/);
+    assert.equal(called, 0);
+  } finally {
+    codexBackend.read = originalRead;
+    codexAdapter.backendOwner = originalOwner;
+  }
 });
