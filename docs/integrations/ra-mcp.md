@@ -240,6 +240,12 @@ Model/Effort/Fast 从手机同一菜单读取真实候选，选择后再次读�
 
 能力缺失、未适配、登录失效、模型配额耗尽、网络错误和产品缺陷分别记录。原生模型没有生成问题或权限请求时，不能将普通回复当作交互闭环通过；原生确认取消后，也不能把该轮记为自然完成。
 
+### Grok CLI 后台
+
+Grok CLI 保留软件 ID `cursor`。查 `list_app_capabilities.apps.cursor.acp` 确认是否可用，兼容性中的 `cursor:acp` 条目包含版本、协议与 `protected`。用 `submit_task` 新建后台会话时显式传 `window_id=backend`，省略 `thread_id`。续写可用 `continue_task_id`，也可以使用同一 `window_id` 和 `acp/grok/<UUID>` 线程 ID。读取历史及设置用同一窗口和线程地址。模型与 effort 使用原生值，模式用 setting kind `permission`。
+
+后台支持 `idle`、`queue`、取消和一次性审批。提交仍沿原任务 ID 核对。审批使用任务给出的 `pending.id`，例如 `grok:n:0`，驱动会回复原生请求。普通 Grok Build 3.32+ 编辑器会话不在后台目录内。旧版 Cursor 的 CDP 路由和原新建默认保持。见 [原生边界与验证](../refactor/backend-unification-probe.md#grok-acp-接入与候选复测)。
+
 ## 验收状态与发布前置条件
 
 ChatGPT 的真实配对与 MCP 调用已有验收记录，四种应用的基本任务也已有真实结果；Cursor 原生问题回答、Devin 权限单次批准／拒绝及精确取消已有独立原生证据。本轮还取得 Codex 真实 Plan 问答与精确取消、Cursor 多题多选及自定义回答、OpenCode 问题和权限交互的独立原生证据。Cursor 权限分支沿用已有真实原生审批证据，未修改的分支不重复触发。这些记录不代表当前最终候选已经完成全功能验收。

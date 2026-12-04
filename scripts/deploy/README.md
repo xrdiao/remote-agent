@@ -90,6 +90,6 @@ node scripts/deploy/deploy.mjs start /absolute/path/deployment.json
 
 需要 Node 22.15 或以上。按实际路径核对模板中的 Node 和仓库路径。将 `service-env.mjs` 安装到 `~/.local/lib/remote-agent/`，模板安装到 `~/.config/systemd/user/`。为模板填写对应的 `~/.config/remote-agent/{lihe,nuc,opencode}.json`，配置文件权限为 0600。中继可以从 `{"environment": {}}` 起步，按原服务设置选择性填入 CDP、OAuth 公开地址和隧道参数。OpenCode 配置示例为 `{"executable":"/absolute/path/opencode","port":4096,"environment":{}}`，默认只监听 loopback。
 
-模板先清空继承环境，只传递用户运行目录和用户总线，launcher 从选定 JSON 读取每个软件的白名单变量。可显式配置 `PATH`、代理和所需的桌面会话变量。未知项直接报告变量名。Node 以目标原生程序替换自身，systemd 的 MainPID 就是实际服务。机密配置仅保存在私有文件或原有登录状态中。
+模板先清空继承环境，只传递用户运行目录和用户总线，launcher 从选定 JSON 读取每个软件的白名单变量。可显式配置 `PATH`、代理和所需的桌面会话变量。Grok ACP 可选的 `RA_CURSOR_BIN` 也从 relay 的 `environment` 读取，指定时使用绝对可执行路径，未指定时由运行时发现。未知项直接报告变量名。Node 以目标原生程序替换自身，systemd 的 MainPID 就是实际服务。机密配置仅保存在私有文件或原有登录状态中。
 
 在另行授权的维护窗口，核对备份、旧进程身份、配置和监听地址，再执行 `systemctl --user daemon-reload` 和 `systemctl --user enable --now <service>`。NUC 临时单元与同名系统文件要在同一维护窗口交接，先确认旧单元已停止并被回收，再启动常驻单元。若要求机器重启后在用户登录前就启动，按系统权限启用该账号的 linger。

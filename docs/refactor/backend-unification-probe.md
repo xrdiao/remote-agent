@@ -135,6 +135,18 @@ PATH 中原 CLI 为 `2025.10.22-f894c20`，其帮助没有 ACP。按 [官方发�
 
 编辑器会话 `984da2b7-5669-48d2-9623-e6fed8eeebf3` 使用新 Agents Window 自带的 Archive，界面离开该会话。CLI 会话 `2545e85a-671f-427b-8764-b9ead637ac41` 重新加载后执行 `session/close`，仍保留原生记录。两个 QA 窗口已关闭。原始材料在 `_shots/backend-probe/grok-gate-visual/`，其中 `acp-visibility.json` 只含本轮 ID、计数和哈希，检索截图只保留 QA 结果。默认登录窗口在归档后自动切到另一个会话，立即关闭窗口并丢弃该过渡截图。未展开或查询其它会话历史。
 
+### Grok ACP 接入与候选复测
+
+本地候选在现有软件 ID `cursor` 下注册 `cursor:acp`。CLI 使用 `grok agent stdio`，可以用 Grok 自带的 `agent` 别名启动。PWA 和 MCP 将后台会话标为 Grok ACP，和兼容旧版的 CDP 会话按项目统一展示。会话路由与存储仍各自独立。Grok Build 3.32 起的普通编辑器会话不受 RA 管理，依据是本节之前的打包限制和两个隔离会话的双向目录核对。
+
+| 验证 | 结果 | 原始回执 |
+| --- | --- | --- |
+| 原生空会话和模式 | PASS | 隔离会话 `19945521-6cd7-4ce1-b912-2d22ee5d96cd` 在首发前的目录计数为 0。原生 `session/set_mode(plan)` 返回 `{}`，`current_mode_update` 确认，关闭重载后仍是 `plan`。恢复原模式后收到 `closeOutcome=closed`。见 `grok-ra-contract.json`。 |
+| 候选运行时首发、续写与回放 | PASS | Grok CLI 2.0.9、ACP v1、`protected=false`。隔离会话 `0018090d-d922-4a8f-997f-980d47a53262` 先以本地新建绑定列出。两轮原生结果 `1889420f-465f-49ea-96f2-e11d385c5e45`、`22fddb2e-8fa8-43e4-aefc-9145d94cb79f` 均为 `end_turn`，与用户回放 ID 一致。恢复模式后，最后的原生关闭回执为 `notResident`，会话已释放，持久历史保留。见 `grok-ra-driver-native.json`。 |
+| RA PWA 与 MCP 入口 | 离线 PASS | 协议夹具覆盖真实入口注册、PWA 后台发送后 MCP 读回、原生数字审批 ID、取消、持久排队和迟到回执。实机复测直接调用候选运行时，使用隔离 Git 项目。 |
+
+能共享的是 RA 中的项目目录。活回合、权限及设置按拥有会话的传输路由。Grok 历史里没有助手消息 ID，显示键由 RA 生成并标注。普通编辑器没有可交付的按原 ID 管理接口，Grok CLI 作为范式 B 的后台侧接入。旧版 Cursor 在可用 CDP 上继续沿用旧路由。
+
 ## Antigravity App / agy
 
 NUC 的 Antigravity App 启动日志报告 `2.38.0`，CLI 包装器报告 `1.5.23`。只用 `~/atest/agy-accept/desktop-probe-3rbJze/project` 的隔离 Git 项目。CLI 沿用本机包装器。桌面创建专用 profile，并用隔离目录覆盖 `~/.gemini` 和 `.config`，保持原网络防护启动入口。探针只记录目标类型、控件计数、原生 ID 和哈希。

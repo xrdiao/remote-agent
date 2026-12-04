@@ -35,6 +35,8 @@ RA 以 Claude 的会话互通为参照。接入前分别核对厂商声明的接
 - 发送、取消、审批、提问和排队都核对会话、项目及当前持有者。后台不能安全写入时保留窗口路由或返回明确的所有者冲突。记录路由选择、冲突和回执依据，同一会话同一时刻由一条已确认的传输写入。
 - 分库会话留在其原生存储。若另行设计跨库迁移，应使用显式分叉并保留来源，明确新 ID 与附件和工具回放限制。
 
+某一侧缺少可交付的原生接口时，可以先注册有证据的一侧。能力表注明另一侧的覆盖缺口，目录与续写沿原传输。Grok CLI 已接入，普通 Grok Build 编辑器仍由原生应用管理。
+
 ## 通用性与受保护启动
 
 路径、用户、主机和地址由运行时发现、原生项目归属与配置提供。驱动、夹具及部署模板不应绑定开发机。新 CLI 传输允许可选的 `*_BIN` 覆盖。指定时要求绝对可执行路径，标记 `protected`，并保留包装器运行所需的网络和代理环境。覆盖无效、不可执行或握手失败时返回明确原因。未指定时只按 PATH 和 `~/.local/bin` 发现，普通可执行文件可作为未配置防护的启动方式，能力表应标明实际选择。夹具覆盖显式覆盖、未配置覆盖和覆盖失败三种情形。
@@ -56,5 +58,5 @@ agy 显式覆盖时验证包装器，自动发现时允许使用普通 CLI。Cla
 | OpenCode | A。`opencode:api` 单路 HTTP/SSE。 | 驱动走服务原生会话接口。最近一次正式验收因原生服务环境 BLOCKED。见 [外部契约](external-contracts.md) 和 [当前交接](../../HANDOFF.md)。 |
 | Codex | B，共享持久目录。候选由 App Server 提供目录与持久历史，窗口托管其活回合。 | 同 ID 双向续写已实测。另一个连接读历史成功，活回合申请 writer 被拒，审批和提问只由持有者收到。本地候选尚未部署。见 [后台统一探查](backend-unification-probe.md#codex)。 |
 | Devin Local | B，共享持久目录。候选 `devin:acp` 与 `devin:cdp` 双路并管，默认新建仍走 Desktop。 | CLI 3000.16.16 的 `session/list` 和本轮 ID 证实持久化，原生 `-32015` 与 daemon `held` 证实活回合所有权。Desktop 列表已验证显示同一会话。直接打开该会话时原生历史加载失败，反向续写仍待验证。现有候选尚未部署。见 [Devin 目视复验](backend-unification-probe.md#devin-desktop-会话列表与历史复验)。 |
-| Grok Build（RA ID `cursor`） | 分库条件对应 B。当前 RA 仍只有 `cursor:cdp`，Grok ACP 未注册。 | Grok CLI 2.0.9 的 `grok agent stdio` 已实测首发、续写、图片回放、权限与取消。Grok Build 3.32.25 拒绝现有驱动依赖的调试参数。同一项目的编辑器与 ACP 目录已按两个测试 ID 验证隔离。当前可行方案为另行接入 ACP 单路，普通编辑器会话仍留在原生界面。见 [编辑器传输复核](backend-unification-probe.md#grok-build-编辑器传输复核)。 |
+| Grok Build（RA ID `cursor`） | B 的后台侧已接入。候选 `cursor:acp` 管理 CLI 会话，`cursor:cdp` 留给支持调试端口的旧版 Cursor。 | Grok CLI 2.0.9 的 ACP 原生首发、续写、图片回放、权限及取消有实测，本地候选运行时已复验首发、续写、模式和历史。Grok Build 3.32 起禁用打包版调试参数，普通编辑器会话不受管，双向目录隔离有实测。见 [传输复核](backend-unification-probe.md#grok-build-编辑器传输复核)及[候选复测](backend-unification-probe.md#grok-acp-接入与候选复测)。 |
 | Antigravity CLI（`agy`） | RA 范围内是 CLI 的一条 ACP 路由。桌面端不在接入范围。分库属于范式 B 的应用条件。 | NUC 验证了受保护的 CLI 入口、会话与回执。桌面会话未接入统一目录。终端文本消息 ID 与图片历史存在原生限制。桌面 2.38.0 的 CDP pipe 可发现隔离页面，桌面会话操作尚未验证。见 [ACP 调研](agy-integration.md) 和 [桌面探查](backend-unification-probe.md#antigravity-app--agy)。 |

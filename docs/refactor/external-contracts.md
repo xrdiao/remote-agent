@@ -4,7 +4,7 @@
 
 ## Cursor
 
-下表是现有 `cursor:cdp` 对兼容旧版 Cursor 的依赖。Grok Build 3.32 起的正式安装包拒绝驱动需要的调试参数。新版 Agents Window 自带归档，RA 当前的 `manage_session` 不具备该传输，仍报告归档不支持。`grok agent stdio` 已探查，尚未注册为 RA 传输。见 [编辑器传输复核](backend-unification-probe.md#grok-build-编辑器传输复核)。
+下表是现有 `cursor:cdp` 对兼容旧版 Cursor 的依赖。Grok Build 3.32 起的正式安装包拒绝驱动需要的调试参数。新版 Agents Window 自带归档，RA 当前的 `manage_session` 不具备该传输，仍报告归档不支持。Grok CLI 已接入单独的 `cursor:acp` 后台传输。见 [编辑器传输复核](backend-unification-probe.md#grok-build-编辑器传输复核)。
 
 | 外部依赖 | 用途和源码 |
 | --- | --- |
@@ -15,6 +15,19 @@
 | getQueueItems、submitQueueItem、promoteQueueItemToSteer、isSteeringAvailable、delivery.kind/expectedRunId/injectionId/messageId、isOptimistic/isSteer | 入队与插话证据。server/drivers/cursor/page/session-actions.js、server/drivers/cursor/page/chat-cursor-times.js |
 | _modelConfigService、getSelectedModelsForComposer、setModelConfigForComposer、selectedModels、reasoning_effort、原生问题和终端权限卡片、composer 终止操作 | 模型、effort、审批、提问、取消。server/drivers/cursor/page/{session-actions,menus,chat-native-items}.js |
 | nativeHost.openWindow、Cursor CLI 的项目路径 | 项目窗口协作。server/drivers/cursor/page/session-actions.js、server/launch.mjs |
+
+### Grok CLI 后台
+
+`server/drivers/cursor/acp/` 使用 `grok agent stdio` 和 ACP v1。可选 `RA_CURSOR_BIN` 指定绝对可执行启动入口，启动失败返回具体原因，无自动改用其他程序。未设置时从 PATH 或用户 bin 找 `grok`，也接受经 `--version` 证实为 Grok 的 `agent`。能力表报告 `protected`、CLI 版本、ACP 协议和动作边界。新建后台任务用 `app=cursor`、`window_id=backend`，已有后台会话用 `acp/grok/<UUID>`。未指定传输的新建维持已有 CDP 默认，PWA 在没有可用旧窗口时可进入 Grok 后台。
+
+| 外部依赖 | 用途 |
+| --- | --- |
+| `initialize`、`authMethods.grok.com`、`loadSession`、`sessionCapabilities.list/close` | 握手后以只读 `session/list` 确认登录。 |
+| `session/new/list/load/close`、`sessionId`、`cwd`、`nextCursor` | 按规范化项目过滤。空会话首发前不进原生列表，在原进程内保留新建绑定。关闭释放连接，保留持久历史。 |
+| `session/prompt`、`session/update`、`session/cancel`、`stopReason`、`_meta.sessionId/promptId` | 原 JSON-RPC 客户端 ID 贯穿账本和中断，原生终态 `promptId` 写入结果 ID。恢复时缺少原终态证据保持 UNKNOWN。 |
+| `session/request_permission`、`optionId`、`toolCallId` | 原生请求 ID 可为整数 0，账本以 `grok:n:0` 绑定，响应仍发送数字 0。仅接受已公布的单次选项。 |
+| `configOptions.model`、`reasoning_effort`、`modes`、`session/set_config_option`、`session/set_mode`、`current_mode_update` | 分别确认模型、effort 和模式设置。模式以 MCP 的 `permission` 读写。 |
+| 回放 `_meta.messageId`、文本、工具、图片块 | 保留用户消息和工具的原生 ID。助手缺原生 ID 时标记 `ra_display`。PWA 展示历史图片，本次后台发送为文本。 |
 
 ## Devin
 
@@ -97,6 +110,7 @@ Desktop 历史列表可以识别同一个原生 Local ID。独立 Desktop 窗口
 | Codex App Server | b202ee3 验收未记录具体 CLI 版本 | 新建、发送、续写、审批和取消已有实机通过项。当前证据不足以把这些结果绑定到某个 Codex CLI 版本。 |
 | Codex VS Code | openai.chatgpt 26.1021.22027，Linux x64 | 历史受控 CDP 提交和原生回复通过。该次草稿残留缺陷仍存在，且记录来自 v374。只作为当次窗口发送证据。见 docs/problem.md 第 13.5 节。 |
 | Cursor | 原始验收未记录软件版本 | b202ee3 新建与续写通过。若之后读到主版本，也不能倒填先前任务。 |
+| Grok CLI | 2.0.9 / ACP v1 | 原生首发、续写、目录、历史、模式、审批和取消有实测。候选运行时的首发、续写、模式与文本回放已复验。编辑器和 CLI 分库。 |
 | Devin | 原始验收未记录软件版本，确认 shared ACP renderer | b202ee3 免审批与需审批续写通过。legacy 和 Cloud 需要各自版本证据。 |
 | Claude | SDK 0.3.334 / CLI 2.1.334 | 实际 SDK 的隔离测试确认精确取消，b202ee3 NUC 的审批、收发和取消已有实机证据。只写证据明确关联的动作，实际 launcher 版本需独立确认。 |
 | OpenCode | 1.15.5 | 已证实 RA 原生失败判定与保留 SQLite 错误。服务未完成成功发送验收，版本仍为未验证。 |

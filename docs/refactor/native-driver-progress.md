@@ -1149,3 +1149,13 @@ NUC 上包装器启动的 CLI 1.5.23 完成隔离提示，ACP v1 返回 `stopRea
 | 结构 | `overview.mjs` 有两处写者路由处理。目录聚合维持 PWA 的稳定会话键，MCP 重定位按目标会话核对实际窗口连接。合并会触及授权范围和会话身份，本轮保留。 |
 
 新增回归 0 条。本轮全量 444 通过、0 失败，六项 check 全过，arch 基线未上调。候选指纹 `c42dbc1dd322364b55e4fa5f3fa86296d681e3ecf2b8736ac5ba3b26a96d0eb5`。正式服务未切换，目视测试使用本地候选的后台实现和原生 VS Code 扩展。
+
+## Grok ACP 后台接入
+
+`daa5c753` 实现受管的 `grok agent stdio`，复用 ACP 帧客户端。候选保持首发前的空会话绑定，按原项目与会话加载持久历史。原生 `stopReason` 和 `promptId` 证明完成或取消，历史仅用来读回。数值审批 ID 与字符串 ID 分开编码，原生应答一直沿原 JSON-RPC ID。
+
+`2f7db4fa` 在 `cursor` 下注册 `cursor:acp`，PWA、MCP 共用 Grok 驱动和持久空闲队列。跟踪任务按原 ID 晋升并对账。显式 `window_id=backend` 新建 Grok，旧调用继续按原 CDP 新建。PWA 会话目录标明传输，Grok Build 3.32 起的普通编辑器会话不受管，旧版兼容 CDP 保留现有路径。模型、effort、模式、一次性审批、精确取消、文本发送和文本、工具、图片历史已接入。后台的同轮插话、提问、归档、附件发送和 Fusion 执行未声明为可用。
+
+隔离运行时实测会话 `0018090d-d922-4a8f-997f-980d47a53262` 完成两轮、模式确认和历史回放。最终 `session/close` 返回 `notResident`，前序读取后已释放。本轮未打开测试窗口。另见前序原生补探会话 `19945521-6cd7-4ce1-b912-2d22ee5d96cd` 的 `closed` 回执。见 [原生证据与接入](backend-unification-probe.md#grok-acp-接入与候选复测)。
+
+新增 Grok 回归 14 条和服务启动配置回归 1 条。全量 459 通过、0 失败，六项 check 全过，arch 基线未上调。候选指纹 `e76715e4f1484f44c56187da8492cccb35a0adf101f630233968b62a3074831e`。正式环境未切换。

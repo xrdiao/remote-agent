@@ -74,6 +74,19 @@
 
 ## Cursor
 
+### Grok ACP 后台
+
+后台绑定为 `cursor:acp`，统一目录按原生 UUID 和项目保留独立归属。PWA 走 `server/drivers/cursor/acp/ui.mjs` 和 `server/drivers/shared/acp-window-ui.mjs`，MCP 走 `server/drivers/cursor/acp/task.mjs`，两者共用 `acp/driver.mjs` 和 `acp/state.mjs`。
+
+| 动作 | 后台最终原生调用 |
+| --- | --- |
+| 发现与目录 | `initialize` 和带项目范围的 `session/list`，MCP 与 PWA 结果标记传输归属。 |
+| 新建、打开、历史 | `session/new`、`session/load`、`session/update` 回放。后台会话使用 `window_id=backend`。 |
+| 发送和排队 | `session/prompt`。PWA 与直接 MCP 发送共用持久空闲队列。跟踪任务走共享任务调度。后台不支持同轮插话。 |
+| 取消和审批 | `session/cancel`；回复原生 `session/request_permission` 和一次性 `optionId`。 |
+| 设置和关闭 | `session/set_config_option`、`session/set_mode` 与原生更新确认；`session/close` 释放连接。 |
+| 其他边界 | 后台不支持提问作答、归档、附件发送及 Fusion 或 peer 执行。本表之后的旧路径继续用于支持 CDP 的 Cursor。 |
+
 | 动作 | PWA | MCP | Fusion | peer |
 | --- | --- | --- | --- | --- |
 | 发现 | `server/agents/registry.mjs:28` → `server/windows.mjs:20` Cursor CDP | TA:350–363 → Old:525/535 目录+窗口可用性 | FA:74/83 → FW:8 → carriers/CDP | 无原生端点（PN:58/168） |
