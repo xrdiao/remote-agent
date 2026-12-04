@@ -142,7 +142,9 @@ export const fusionClaude = {
     const { url } = context.fusionMcp.config;
     context.controller = { servers: { 'ra-fusion': { type: 'http', url } }, names: tools.map(row => row.name),
       instructions: spec.instructions };
-    await claudeCode.probeController(context.ref.projectPath, context.controller);
+    // The reserved UUID has no native query yet. The first real query
+    // initializes this same MCP channel along with the user prompt.
+    if (!context.native.reserved) await claudeCode.probeController(context.ref.projectPath, context.controller);
     return { profileReady: true };
   },
   async unbindController(_agent, context) {

@@ -413,11 +413,18 @@ test('Fusion Claude opens a reserved main and submits the first PWA turn with th
   const model = { app: 'claude', model: 'opus', effort: '', windowId: 'claude', bindingId: main.id };
   const run = fusionState.create({ ...newFusionRun(DEVICE, projectRef, model), main: model, bindings: [main] });
   const v = makeSession();
-  const native = { reserved: true, cwd: project, threadId: id };
-  const controller = { servers: { 'ra-fusion': { type: 'http', url: 'http://127.0.0.1:1/fixture' } },
-    names: ['ra_fusion'], instructions: 'isolated Fusion fixture' };
-  const ref = { app: 'claude', transportId: 'claude:agent-sdk', projectPath: project, threadId: id, deviceId: 'fusion:' + main.id };
-  v.s.fusionWorker = () => ({ ensureMain: async () => {}, controller: { context: { app: 'claude', ref, native, controller } } });
+  const { FusionRunner }=await load('server/fusion/runner.mjs');
+  const { fusionMcp }=await load('server/fusion/mcp.mjs');
+  const runner=new FusionRunner(run);
+  const originalBind=fusionMcp.bind;
+  const url='http://127.0.0.1:1/fixture';
+  fusionMcp.bind=async(binding,{ tools })=>{
+    assert.equal(binding.id,main.id);
+    assert(tools.some(tool=>tool.name==='ra_fusion'));
+    return {config:{url},requests:()=>[],close:async()=>{}};
+  };
+  v.s.fusionWorker=()=>runner;
+  const from=queries.length;
   const previous = script;
   script = async function* (q, threadId, message) {
     store.set(threadId, { cwd: q.options.cwd, rows: [], mtime: Date.now() });
@@ -433,17 +440,22 @@ test('Fusion Claude opens a reserved main and submits the first PWA turn with th
     assert.equal(store.has(id), false);
     assert.equal(v.s.fusionRun?.id, run.id);
     await v.s.handle({ t: 'send', text: 'isolated Fusion first turn', requestId: randomUUID(), sel: v.s.selectionKey() });
+    assert.equal(v.last('sendFailed'),undefined);
     assert((await until(() => v.last('sent'))).messageId);
+    const context=runner.controller.context;
     const q = queries.findLast(query => query.options.sessionId === id);
     assert.equal(q.options.strictMcpConfig, true);
-    assert.deepEqual(q.options.mcpServers, controller.servers);
-    assert.equal(q.options.systemPrompt.append, controller.instructions);
+    assert.deepEqual(q.options.mcpServers, { 'ra-fusion': { type:'http', url } });
+    assert.equal(q.options.systemPrompt.append, context.controller.instructions);
+    assert(!queries.slice(from).some(query=>query.options.persistSession===false&&query.options.mcpServers));
     assert.equal(q.options.model, 'opus');
-    assert.equal(native.reserved, false);
+    assert.equal(context.native.reserved, false);
     await until(() => !claudeCode.busy(id));
   } finally {
     script = previous;
     v.s.dispose();
+    await runner.dispose();
+    fusionMcp.bind=originalBind;
     fusionState.commit(run, next => { next.removedAt = Date.now(); });
   }
 });
