@@ -111,7 +111,7 @@ test('MCP archives the exact finished Fusion child hidden from the normal sessio
 
 test('production registrations preserve controller, worker, transport, Task Adapter and UI identities', { skip: rollback }, async () => {
   assert.deepEqual(nativeAgentProviders().map(provider => [provider.app, provider.controller, provider.worker]),
-    [['cursor',true,true],['devin',true,true],['codex',true,true],['opencode',false,true],['claude',true,true],['agy',false,true]]);
+    [['cursor',true,true],['devin',true,true],['codex',true,true],['opencode',false,true],['claude',true,true],['agy',true,true]]);
   const backend = getFusionProvider('codex', 'backend'), window = getFusionProvider('codex', 'window');
   assert.equal(backend, backgroundCodex);
   assert.equal(window, AGENT_REGISTRY.codex.fusion.window);

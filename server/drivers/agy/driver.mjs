@@ -27,9 +27,10 @@ export function createAgyDriver(runtime = agy, queue) {
       listSessions: project => runtime.list(project),
       readSession: binding => runtime.readSession(binding),
       readHistory: async binding => (await runtime.load(binding)).rows,
-      async createSession(binding, { beforeCreate, onCreated } = {}) {
+      loadWithTools: (binding, tools) => runtime.load(binding, tools),
+      async createSession(binding, { beforeCreate, onCreated, tools } = {}) {
         const project = await agyDirectory(binding.projectPath);
-        const native = await runtime.createSession(project, beforeCreate);
+        const native = await runtime.createSession(project, beforeCreate, tools);
         const exact = { ...binding, threadId: native.sessionId, nativeSessionId: native.sessionId };
         await onCreated?.(exact);
         return receipt('creation', exact, {}, native);

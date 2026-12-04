@@ -327,6 +327,65 @@ test('agy registered PWA and Fusion reuse ACP for a send, permissions and a work
   } finally { agy.close(); }
 });
 
+test('agy Fusion Main injects a modern stdio MCP server before prompt and confirms the exact consumed result', async () => {
+  Object.assign(process.env, env);
+  const provider = getFusionProvider('agy');
+  const id = randomUUID(), bindingId = 'isolated-fusion-main';
+  const run = { main:{ bindingId } };
+  const spec = { role:'main',root,tools:[{ name:'ra_fusion',description:'synthetic workbench tool',inputSchema:{type:'object'} }],
+    instructions:'synthetic workbench',beforeCreate:() => {} };
+  const oldTiming = process.env.RA_TASK_TIMING;
+  process.env.RA_TASK_TIMING = JSON.stringify({ fusion_tool_receipt:150 });
+  let context;
+  try {
+    const native = await provider.create(null,null,spec);
+    const binding = { role:'main',id:bindingId,threadId:native.threadId,project:{root} };
+    context = await provider.open(binding);
+    await assert.rejects(provider.submit(null,context,{ requestId:id,text:'premature prompt' }),{code:'agy_fusion_mcp_not_ready'});
+    assert.deepEqual(await provider.bindController(null,context,run,spec),{profileReady:true});
+    assert.equal((await provider.submit(null,context,{ requestId:id,text:'fusion round-trip fixture' })).turnId,id);
+    const [request] = await until(() => {
+      const requests = provider.toolRequests(null,context);
+      return requests.length && requests;
+    });
+    assert.deepEqual(request.params, { threadId:native.threadId,turnId:id,callId:'call_13383432806311205799',
+      tool:'ra_fusion',arguments:{action:'create_work',input:'{}'} });
+    assert.equal(await provider.toolReplyReceipt(null,context,{
+      native:request.params,codexReceipt:{transport:'mcp',tool:'ra_fusion'},
+    }),null);
+    const result = { success:true,contentItems:[{type:'inputText',text:'isolated workbench tool result'}] };
+    provider.replyTool(null,context,request,result);
+    const receipt = await until(() => provider.toolReplyReceipt(null,context,{
+      native:request.params,codexReceipt:{transport:'mcp',tool:'ra_fusion'},
+    }));
+    assert.deepEqual(receipt.result,result);
+    assert.deepEqual(receipt.arguments,request.params.arguments);
+    const first = agy.find(context.ref,id);
+    await first.completion.promise;
+    assert.equal(first.state,'completed');
+    const ordinary = { ...context.ref, origin:'mcp' };
+    await assert.rejects(agy.start(ordinary,{requestId:randomUUID(),content:[{type:'text',text:'mismatched owner'}]}),{code:'native_session_claimed'});
+    await assert.rejects(agy.updateSetting(ordinary,'effort','low'),{code:'native_session_claimed'});
+    await assert.rejects(agy.closeSession(ordinary),{code:'native_session_claimed'});
+    const rejected = randomUUID();
+    assert(await provider.submit(null,context,{requestId:rejected,text:'unbound tool fixture'}));
+    await agy.find(context.ref,rejected).completion.promise;
+    assert.deepEqual(provider.toolRequests(null,context),[]);
+    await provider.unbindController(null,context);
+    await agy.closeSession(context.ref);
+    await provider.bindController(null,context,run,spec);
+    assert(agy.sessions.get(native.threadId)?.tools);
+  } finally {
+    if (context) {
+      await provider.unbindController(null,context);
+      await agy.closeSession(context.ref).catch(() => {});
+    }
+    await agy.close();
+    if (oldTiming === undefined) delete process.env.RA_TASK_TIMING;
+    else process.env.RA_TASK_TIMING = oldTiming;
+  }
+});
+
 test('agy registered MCP persists a busy-session queue and settles on the original task ID', async () => {
   Object.assign(process.env, env);
   fusionState.initialize();

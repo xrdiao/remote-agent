@@ -1,7 +1,7 @@
 // Public MCP errors are fixed protocol codes, never arbitrary native/OS messages.
 const codes = new Set([
   'agy_wrapper_unavailable', 'agy_wrapper_path_invalid', 'agy_wrapper_bypass_refused', 'agy_wrapper_required',
-  'agy_protocol_unsupported', 'agy_handshake_failed', 'agy_authentication_failed', 'agy_connection_closed',
+  'agy_fusion_mcp_not_ready', 'agy_protocol_unsupported', 'agy_handshake_failed', 'agy_authentication_failed', 'agy_connection_closed',
   'agy_native_request_failed', 'agy_native_response_invalid', 'agy_native_receipt_timeout', 'agy_original_receipt_unavailable',
   'agy_invalid_attachment', 'agy_model_catalog_unavailable', 'agy_queue_interrupted',
   'invalid_diagnostic_selector', 'task_diagnostics_unavailable',

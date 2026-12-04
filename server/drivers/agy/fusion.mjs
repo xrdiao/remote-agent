@@ -2,23 +2,38 @@ import { agyDriver, agyChat } from './ui.mjs';
 import { AGY, AGY_TRANSPORT, agy, agyDirectory, unsupported } from './state.mjs';
 import { agyBinding, turnIds } from './driver.mjs';
 import { agyModels } from './models.mjs';
+import { FUSION_READ_TOOL } from '../../fusion/contract.mjs';
+import { agyFusionToolArgs, agyFusionToolName, agyMcpAvailable, createAgyFusionChannel, toolNotReady } from './fusion-mcp.mjs';
 
 const identity = (threadId, cwd) => ({ app: AGY, threadId, cwd, host: '', roots: [{ root: cwd, host: '' }] });
 const asContext = (binding, cwd) => ({
-  app: AGY, backend: AGY, page: { id: AGY },
+  app: AGY, backend: AGY, page: { id: AGY }, role: binding.role,
   native: identity(binding.threadId, cwd), ref: agyBinding('fusion:' + binding.id, cwd, binding.threadId, 'fusion'),
 });
 export const fusionAgy = {
-  app: AGY, name: 'Antigravity', kind: 'acp', transport: AGY_TRANSPORT, windowId: AGY, worker: true, controller: false,
+  app: AGY, name: 'Antigravity', kind: 'acp', transport: AGY_TRANSPORT, windowId: AGY, worker: true, controller: true, toolReceiptSource: 'agy-acp-tool-call',
   modelSource: 'Antigravity CLI models',
   async connected() { return (await agyDriver.runtime.probe()).available; },
   models: agyModels,
+  async prepareProject() {
+    if (!agyMcpAvailable(await agyDriver.runtime.probe())) throw toolNotReady();
+  },
   async create(_agent, _context, spec) {
     const project = await agyDirectory(spec.root);
-    const { binding } = await agyDriver.session.createSession(agyBinding('', project), {
-      beforeCreate: spec.beforeCreate, onCreated: binding => spec.onCreated?.(binding.threadId, project),
-    });
-    return identity(binding.threadId, project);
+    let tools;
+    if (spec.role === 'main') {
+      await this.prepareProject();
+      tools = await createAgyFusionChannel([...spec.tools, FUSION_READ_TOOL], spec.instructions);
+    }
+    try {
+      const { binding } = await agyDriver.session.createSession(agyBinding('', project), {
+        beforeCreate: spec.beforeCreate, onCreated: binding => spec.onCreated?.(binding.threadId, project), tools,
+      });
+      return identity(binding.threadId, project);
+    } catch (error) {
+      await tools?.close();
+      throw error;
+    }
   },
   async open(binding) {
     if (binding.project?.host) throw Error('Antigravity Fusion 仅支持本机项目');
@@ -37,16 +52,23 @@ export const fusionAgy = {
     if (attempt.effort && attempt.effort !== 'default') await agyDriver.settings.updateSettings(context.ref, 'effort', attempt.effort);
     return attempt.id;
   },
-  async submit(_agent, { ref }, input, beforeSubmit) {
+  async submit(_agent, context, input, beforeSubmit) {
+    const { ref, fusionMcp: tools } = context;
+    if (context.role === 'main') {
+      if (!tools || agy.sessions.get(ref.threadId)?.tools !== tools) throw toolNotReady();
+      await tools.requireReady();
+    }
     const { nativeResult: turn } = await agyDriver.submission.send(ref, {
-      mode: 'start', native: { requestId: input.requestId, content: [{ type: 'text', text: input.text }], beforeSubmit },
+      mode: 'start', native: { requestId: input.requestId, content: [{ type: 'text', text: input.text }], tools,
+        beforeSubmit: () => { tools?.assertReady(); return beforeSubmit?.(); } },
     });
     const result = await agyDriver.submission.readReceipt(turn);
     if (result.outcome === 'submitted') return { thread: ref.threadId, turnId: result.ids.nativeTurnId, messageId: result.ids.nativeMessageId };
   },
   async readTurn(_agent, { ref }, { id, attemptId, generationId } = {}) {
     const active = agy.active.get(ref.threadId);
-    const turn = id || attemptId ? agy.find(ref, attemptId || id) : active?.binding.deviceId === ref.deviceId && active;
+    const turn = id || attemptId ? agy.find(ref, attemptId || id) : [...agy.turns.values()].findLast(row =>
+      row.binding.threadId === ref.threadId && row.binding.projectPath === ref.projectPath && row.binding.deviceId === ref.deviceId);
     const ids = (agy.sessions.get(ref.threadId)?.rows || []).filter(row => row.role === 'user').map(row => row.nativeId || row.id);
     if (!turn?.accepted) return { threadId: ref.threadId, ids };
     const proof = turnIds(turn);
@@ -54,7 +76,50 @@ export const fusionAgy = {
     return { threadId: ref.threadId, id: proof.nativeMessageId, ids, turnId: proof.nativeTurnId,
       generationId: proof.nativeTurnId, current: turn === active, accepted: true,
       ended: Boolean(turn.finishedAt && turn.state !== 'unknown'), completed: turn.state === 'completed',
-      stopped: turn.state === 'cancelled', text: turn.output, error: turn.state === 'failed' ? turn.reason : '' };
+      stopped: turn.state === 'cancelled', user: turn.user, text: turn.output, error: turn.state === 'failed' ? turn.reason : '' };
+  },
+  async bindController(_agent, context, run, spec) {
+    const { ref } = context;
+    if (context.role !== 'main' || run.main.bindingId !== ref.deviceId.slice('fusion:'.length)) throw toolNotReady();
+    await this.prepareProject();
+    let tools = agy.sessions.get(ref.threadId)?.tools;
+    if (!tools) {
+      const previous = agy.sessions.get(ref.threadId);
+      if (previous) await agyDriver.session.manageSession(ref, { action: 'close' });
+      tools = await createAgyFusionChannel([...spec.tools, FUSION_READ_TOOL], spec.instructions);
+      try { await agyDriver.session.loadWithTools(ref, tools); }
+      catch (error) { await tools.close(); throw error; }
+    }
+    await tools.requireReady();
+    tools.attach(context);
+    context.fusionMcp = tools;
+    for (const kind of ['model', 'effort']) if (run.main[kind] && run.main[kind] !== 'default')
+      await agyDriver.settings.updateSettings(ref, kind, run.main[kind]);
+    return { profileReady: true };
+  },
+  async unbindController(_agent, context) {
+    context.fusionMcp?.detach(context);
+    context.fusionMcp = null;
+  },
+  toolRequests(_agent, { fusionMcp }) { return fusionMcp?.requests() || []; },
+  replyTool(_agent, { fusionMcp }, request, result) { return fusionMcp.reply(request.id, result); },
+  async toolReplyReceipt(_agent, { ref }, { native, codexReceipt }) {
+    if (codexReceipt.transport !== 'mcp' || native.threadId !== ref.threadId) return null;
+    const turn = agy.find(ref, native.turnId);
+    const tool = turn?.nativeTools.get(native.callId);
+    if (!tool || tool.name !== agyFusionToolName(codexReceipt.tool)
+        || !['completed', 'failed'].includes(tool.status) || !Array.isArray(tool.content)) return null;
+    const arguments_ = agyFusionToolArgs(tool);
+    const items = tool.content.map(block => block.type === 'content' && block.content?.type === 'text' ? block.content.text : undefined);
+    if (!items.length || items.some(text => typeof text !== 'string')) return null;
+    return { source: this.toolReceiptSource, status: 'consumed', host: '', threadId: ref.threadId,
+      turnId: native.turnId, callId: native.callId, tool: codexReceipt.tool, arguments: arguments_,
+      result: { success: tool.status === 'completed', contentItems: items.map(text => ({ type: 'inputText', text })) } };
+  },
+  async action(_agent, { ref }, action, value) {
+    if (['model', 'effort'].includes(action) && value !== 'default')
+      return agyDriver.settings.updateSettings(ref, action, value);
+    if (!['model', 'effort'].includes(action)) throw unsupported();
   },
   async stop(_agent, { ref }, native) {
     const turn = agy.active.get(ref.threadId);
@@ -73,7 +138,7 @@ export const fusionAgy = {
   async info(_agent, { ref, native }, field) {
     if (field === 'name') return { exists: true, context: native, title: (await agyDriver.session.readSession(ref)).title };
     if (field === 'sendError') return null;
-    if (field === 'routingSettings') return {
+    if (field === 'routingSettings' || field === 'settings') return {
       model: (await agyDriver.settings.readSettings(ref, 'model')).value,
       effort: (await agyDriver.settings.readSettings(ref, 'effort')).value,
     };

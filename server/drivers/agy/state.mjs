@@ -89,7 +89,10 @@ export class AgyRuntime extends EventEmitter {
       client.once('disconnect', () => {
         if (this.client !== client) return;
         this.client = null;
-        for (const [id, row] of this.sessions) if (row.client === client) this.sessions.delete(id);
+        for (const [id, row] of this.sessions) if (row.client === client) {
+          this.sessions.delete(id);
+          void row.tools?.close().catch(() => {});
+        }
         for (const turn of this.active.values()) {
           if (turn.client !== client) continue;
           this.finish(turn, 'unknown', 'agy_connection_closed');
@@ -163,46 +166,46 @@ export class AgyRuntime extends EventEmitter {
     return row;
   }
 
-  makeSession(client, info, result, rows = []) {
-    const row = { ...info, client, rows, config: settings(result.configOptions) };
+  makeSession(client, info, result, rows = [], tools) {
+    const row = { ...info, client, rows, tools, config: settings(result.configOptions) };
     this.sessions.set(row.sessionId, row);
     return row;
   }
 
-  async createSession(project, beforeCreate) {
+  async createSession(project, beforeCreate, tools) {
     if (await agyDirectory(project) !== project) throw mismatch();
     const client = await this.connect();
     await beforeCreate?.();
-    const result = await client.request('session/new', { cwd: project, mcpServers: [] });
+    const result = await client.request('session/new', { cwd: project, mcpServers: tools ? [tools.config] : [] });
     if (!idValue(result?.sessionId) || this.sessions.has(result.sessionId))
       throw agyError('outcome_unknown', 'native_creation_identity_mismatch');
-    const row = this.makeSession(client, { sessionId: result.sessionId, cwd: project, title: '', updatedAt: Date.now() }, result);
+    const row = this.makeSession(client, { sessionId: result.sessionId, cwd: project, title: '', updatedAt: Date.now() }, result, [], tools);
     this.emit('catalog');
     return row;
   }
 
-  async load(ref) {
+  async load(ref, tools) {
     this.validateRef(ref);
     if (await agyDirectory(ref.projectPath) !== ref.projectPath) throw mismatch();
     const client = await this.connect(), current = this.sessions.get(ref.threadId);
     if (current?.client === client) {
-      if (current.cwd !== ref.projectPath) throw mismatch();
+      if (current.cwd !== ref.projectPath || tools && current.tools !== tools) throw mismatch();
       return current;
     }
     const previous = this.loading.get(ref.threadId);
     if (previous) {
-      if (previous.cwd !== ref.projectPath) throw mismatch();
+      if (previous.cwd !== ref.projectPath || tools && previous.tools !== tools) throw mismatch();
       return previous.promise;
     }
-    const entry = { cwd: ref.projectPath, rows: [] };
+    const entry = { cwd: ref.projectPath, rows: [], tools };
     entry.promise = (async () => {
       if (!client.info.agentCapabilities?.loadSession) throw unsupported();
       const info = await this.readSession(ref);
       if (this.client !== client) throw agyError('temporarily_unavailable', 'agy_connection_closed');
       entry.client = client;
-      const result = await client.request('session/load', { sessionId: ref.threadId, cwd: ref.projectPath, mcpServers: [] });
+      const result = await client.request('session/load', { sessionId: ref.threadId, cwd: ref.projectPath, mcpServers: tools ? [tools.config] : [] });
       if (result?.sessionId && result.sessionId !== ref.threadId) throw mismatch();
-      return this.makeSession(client, info, result || {}, entry.rows);
+      return this.makeSession(client, info, result || {}, entry.rows, tools);
     })().finally(() => { this.loading.delete(ref.threadId); });
     this.loading.set(ref.threadId, entry);
     return entry.promise;
@@ -211,6 +214,7 @@ export class AgyRuntime extends EventEmitter {
   async closeSession(ref) {
     if (this.active.has(ref.threadId)) throw busy();
     const row = await this.load(ref);
+    if (row.tools && ref.origin !== 'fusion') throw agyError('definitely_not_applied', 'native_session_claimed');
     if (this.active.has(ref.threadId) || this.settingWrites.has(ref.threadId)) throw busy();
     if (!row.client.info.agentCapabilities?.sessionCapabilities?.close) throw unsupported();
     // Keep the record mapped while a native close is pending so another caller
@@ -219,6 +223,7 @@ export class AgyRuntime extends EventEmitter {
     try {
       await row.client.request('session/close', { sessionId: row.sessionId });
       this.sessions.delete(row.sessionId);
+      await row.tools?.close();
     } finally { this.settingWrites.delete(ref.threadId); }
     return { ok: true, action: 'close', thread_id: ref.threadId };
   }
@@ -231,6 +236,7 @@ export class AgyRuntime extends EventEmitter {
 
   async updateSetting(ref, kind, value, authorize) {
     const row = await this.load(ref), current = row.config[kind];
+    if (row.tools && ref.origin !== 'fusion') throw agyError('definitely_not_applied', 'native_session_claimed');
     if (!current?.items.some(item => item.value === value)) throw agyError('definitely_not_applied', 'native_setting_not_available');
     if (this.active.has(ref.threadId) || this.settingWrites.has(ref.threadId)) throw busy();
     if (current.value === value) return current;
@@ -274,10 +280,12 @@ export class AgyRuntime extends EventEmitter {
     this.emit('catalog');
   }
 
-  async start(ref, { requestId, content, beforeSubmit, diagnostic }) {
+  async start(ref, { requestId, content, beforeSubmit, diagnostic, tools }) {
     if (!idValue(requestId) || !Array.isArray(content) || !content.length)
       throw agyError('definitely_not_applied', 'invalid_task_prompt');
     const row = await this.load(ref), client = row.client;
+    if (row.tools && (ref.origin !== 'fusion' || row.tools !== tools))
+      throw agyError('definitely_not_applied', 'native_session_claimed');
     if (client.authRequired) throw agyError('definitely_not_applied', 'agy_authentication_failed');
     if (content.some(block => block.type === 'image') && !client.info.agentCapabilities?.promptCapabilities?.image
         || content.some(block => block.type === 'resource') && !client.info.agentCapabilities?.promptCapabilities?.embeddedContext)
@@ -285,7 +293,7 @@ export class AgyRuntime extends EventEmitter {
     if (this.active.has(ref.threadId) || this.settingWrites.has(ref.threadId)) throw busy();
     if (this.turns.has(requestId)) throw agyError('definitely_not_applied', 'operation_id_conflict');
     const turn = { binding: ref, client, requestId, startedAt: Date.now(), state: 'running', output: '',
-      acceptance: Promise.withResolvers(), completion: Promise.withResolvers(), pending: new Map(), diagnostic };
+      acceptance: Promise.withResolvers(), completion: Promise.withResolvers(), pending: new Map(), nativeTools: new Map(), diagnostic };
     this.active.set(ref.threadId, turn);
     this.turns.set(requestId, turn);
     try { await beforeSubmit?.(); }
@@ -295,6 +303,7 @@ export class AgyRuntime extends EventEmitter {
       if (oldest) this.turns.delete(oldest[0]);
     }
     const user = { id: requestId, nativeId: null, role: 'user', blocks: content, requestId };
+    turn.user = textOf(content);
     row.rows.push(user);
     row.updatedAt = turn.startedAt;
     void client.request('session/prompt', { sessionId: ref.threadId, prompt: content }, { id: requestId, timeout: 0 })
@@ -343,6 +352,10 @@ export class AgyRuntime extends EventEmitter {
       this.accept(turn);
     } else {
       recordChunk(session.rows, update);
+      if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate) && idValue(update.toolCallId)) {
+        const previous = turn.nativeTools.get(update.toolCallId);
+        turn.nativeTools.set(update.toolCallId, { ...previous, ...update });
+      }
       if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
         turn.output = (turn.output + textOf([update.content])).slice(-32000);
         turn.resultId = idValue(transcriptIdentity(update)) ? transcriptIdentity(update) : turn.resultId;

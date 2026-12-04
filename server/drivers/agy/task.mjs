@@ -4,6 +4,7 @@ import { nativeDefaultApproval } from '../../agent/new-task-approval.mjs';
 import { AGY, AGY_TRANSPORT, agy, agyDirectory, idValue, unsupported } from './state.mjs';
 import { createAgyDriver, turnIds } from './driver.mjs';
 import { historyAttachments } from './content.mjs';
+import { agyMcpAvailable } from './fusion-mcp.mjs';
 import { agyQueue } from './queue.mjs';
 import { compatibilitySnapshot, warnCompatibility } from '../compatibility.mjs';
 
@@ -107,9 +108,10 @@ export function createAgyTaskAdapter(definition, { runtime = agy, driver = creat
       const actions = Object.fromEntries(['create_task', 'create_session', 'send', 'queue', 'cancel', 'approve', 'settings']
         .map(name => [name, availability()]));
       for (const [name, reason] of Object.entries({
-        steer: 'native_operation_unsupported', archive: 'native_session_archive_unsupported', main: 'agy_mcp_injection_unverified',
+        steer: 'native_operation_unsupported', archive: 'native_session_archive_unsupported',
         history_ids: 'agy_native_history_ids_unavailable', image_history: 'agy_native_image_history_unavailable',
       })) actions[name] = { available: false, status: 'unsupported', reason };
+      actions.main = availability(agyMcpAvailable(native), 'agy_fusion_mcp_not_ready');
       actions.list_sessions = availability(Boolean(caps.sessionCapabilities?.list));
       actions.close = availability(Boolean(caps.sessionCapabilities?.close));
       actions.attach_image = availability(Boolean(caps.promptCapabilities?.image));

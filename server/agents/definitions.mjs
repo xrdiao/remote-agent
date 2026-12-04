@@ -128,8 +128,8 @@ export const agentDefinitions = defineAgentDefinitions([
       transports: { acp: 'agy:acp' }, waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       imageOnlyInput: true, nativeDefaultApproval: true, retainCancelTurn: true, cancelBinding: 'turn',
       capabilities: { ...nativeTask, question: false, archiveSession: false, closeSession: true, raQueue: true } },
-    fusion: { kind: 'acp', localWorker: 'acp', routes: { acp: {
-      transport: 'agy:acp', windowId: 'agy', controller: false, worker: true,
+    fusion: { kind: 'acp', localController: 'acp', localWorker: 'acp', routes: { acp: {
+      transport: 'agy:acp', windowId: 'agy', controller: true, worker: true,
     } } },
   },
 ]);
