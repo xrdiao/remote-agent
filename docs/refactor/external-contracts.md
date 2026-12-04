@@ -4,6 +4,8 @@
 
 ## Cursor
 
+下表是现有 `cursor:cdp` 对兼容旧版 Cursor 的依赖。Grok Build 3.32 起的正式安装包拒绝驱动需要的调试参数。新版 Agents Window 自带归档，RA 当前的 `manage_session` 不具备该传输，仍报告归档不支持。`grok agent stdio` 已探查，尚未注册为 RA 传输。见 [编辑器传输复核](backend-unification-probe.md#grok-build-编辑器传输复核)。
+
 | 外部依赖 | 用途和源码 |
 | --- | --- |
 | CDP /json/list 的 id、type、title、webSocketDebuggerUrl，Cursor Agents 窗口标题，workbench product.cursorVersion / version | 发现、版本和 renderer 选择。server/drivers/cursor/discovery.mjs、server/drivers/shared/window-discovery.mjs、server/drivers/shared/page/compatibility.js |

@@ -16,14 +16,14 @@ v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d
 
 - Codex 的扩展和 App Server 可以互读同一持久目录和历史；写者独占，活动审批与提问只由持有连接处理。本地候选统一目录、保留 CDP，并提供路由依据。五条隔离 Codex 线程已归档。本轮离线回归 430 通过、0 失败，六项 check 全过。见 [后台统一实机探查](docs/refactor/backend-unification-probe.md) 和 [驱动整理进度](docs/refactor/native-driver-progress.md#后台统一)。
 - Devin Local 已在 CLI 3000.16.16 验证首发、续写、项目目录、文本和工具回放、一次允许/拒绝、取消、设置以及互斥持有。本地候选新增 `window_id=backend` 的 ACP 路由，保留编辑器 CDP。四条隔离测试会话已关闭。Desktop 侧仍待目视确认。本轮全量回归 442 通过、0 失败，六项 check 全过。见 [Devin Local ACP 续测](docs/refactor/native-driver-progress.md#devin-local-acp-续测与后台接入)。
-- Grok CLI 2.0.9 已通过 ACP 首发、续写、权限、取消、设置及历史回放。Grok Build 3.32.25 的打包版拒绝现有驱动依赖的 CDP 启动参数。双路并管停在探查，本地候选仍只有 `cursor:cdp`。见 [Grok Build 续测](docs/refactor/backend-unification-probe.md#grok-build-33225-与-cli-209) 和 [传输范式](docs/refactor/transport-paradigm.md)。
+- Grok CLI 2.0.9 的 ACP 已完成原生回执验证，未注册到 RA。Grok Build 3.32.25 的打包版阻止现有 CDP。已在同一隔离项目通过两条原生测试会话验证双向目录隔离。建议的交付范围是另行接入 ACP 单路，旧 `cursor:cdp` 留给兼容安装。见 [编辑器传输复核](docs/refactor/backend-unification-probe.md#grok-build-编辑器传输复核)。
 - Fusion 沿本轮前决策延期。曾观测到 SDK 精确完成回执到达时，Fusion 先把 Claude 子任务标为 UNKNOWN；agy 主控工具注入及实际派发已有分项证据。详见 [第五、六轮](docs/refactor/native-driver-progress.md)。
 - OpenCode 上次验收因服务环境 BLOCKED，本轮未复测。
 - agy 本地候选支持普通 CLI 与可选的 `RA_AGY_BIN` 包装器。NUC 隔离探查确认桌面 2.38.0 的 CDP pipe 能发现页面，尚无桌面会话控制回执，RA 当前只注册 ACP。CLI 原生文本历史缺少消息 ID，实测图片未回放，项目文件回放为链接。见 [agy 调研](docs/refactor/agy-integration.md)。
 
 ## 待确认
 
-- 在 Devin Desktop 的隔离项目目视核对 `bristle-relish`。在 Grok Build 的普通窗口目视核对隔离项目 `probe-985IBP` 能否看到 CLI 会话 `2545e85a-671f-427b-8764-b9ead637ac41`。新版编辑器传输仍缺可用的原生接口。
+- 在 Devin Desktop 的隔离项目目视核对 `bristle-relish`。Grok 双路并管仍缺支持原编辑器会话和当轮审批的可交付传输。
 - 在 NUC 的 Antigravity App 隔离工作区目视核对是否显示 CLI 会话 `911636dd-8039-4811-8186-57e07b565d59`，并用新建的桌面测试 ID 做反向验证。
 - rong 正式 3939 的运行状态与升级需求、`repair/v566` 与 `feature/ra-peer-tasks` 的主线关系、正式目录迁到直接 Git 检出的计划待另行核对。
 
