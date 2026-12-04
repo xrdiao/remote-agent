@@ -102,7 +102,8 @@ async function openComputerSocket(computer, relay) {
   const link = computerConnection({ ...computer, id: expectedId });
   if (link.authed && link.socket?.readyState === 1) return link;
   if (link.relay === relay && link.socket?.readyState < 2) return link;
-  const saved = computerResumes.get(expectedId);
+  const resume = computerResumes.get(expectedId);
+  const saved = resume?.device && resume.device === computer.device ? resume : null;
   const old = link.socket;
   link.socket = null;
   link.finishFirstScreen?.();
@@ -115,7 +116,8 @@ async function openComputerSocket(computer, relay) {
   recordComputerConnection(link, 'socket');
   link.firstScreen = new Promise(resolve => { link.finishFirstScreen = resolve; });
   link.send = message => { if (link.authed) socket.sendCommand?.(message); };
-  const current = () => computerSockets.get(computer.key) === link && link.socket === socket;
+  let retired = false;
+  const current = () => !retired && computerSockets.get(computer.key) === link && link.socket === socket;
   let timer = setTimeout(() => {
     if (!current()) return;
     link.error = '实时连接建立超时（30 秒）'; closeSocket(socket, 'handshake');
@@ -143,6 +145,8 @@ async function openComputerSocket(computer, relay) {
   socket.onclose = event => {
     clearTimeout(timer);
     if (!current()) return;
+    const wasReady = link.authed;
+    retired = true;
     recordComputerConnection(link, 'closed', { code: event.code, source: link.closeSource || 'transport' });
     clearTimeout(link.closeTimer);
     stopComputerProbe(link);
@@ -159,7 +163,7 @@ async function openComputerSocket(computer, relay) {
     else disconnectPendingSends(expectedId);
     waitFileSave(expectedId);
     if (link.replaced || link.rejected || !loadComputers().some(row => row.key === computer.key && row.token === computer.token)) return;
-    autoRetry({ ...computer, id: expectedId }, !link.auth?.ok, !!link.auth?.ok);
+    autoRetry({ ...computer, id: expectedId }, !wasReady, wasReady);
   };
   return link;
 }
@@ -167,9 +171,6 @@ async function openComputerSocket(computer, relay) {
 function authenticateComputerSocket(link, m, { computer, relay, socket, expectedId, saved, current, authenticated }) {
   authenticated();
   link.auth = m;
-  if (m.ok && m.id === expectedId) {
-    link.retryFailures = 0; link.retryProbe = false;
-  }
   if (m.ok && m.id === expectedId && m.restoring) {
     link.phase = 'restoring';
     ovRender();
@@ -182,6 +183,7 @@ function authenticateComputerSocket(link, m, { computer, relay, socket, expected
   }
   link.phase = m.id !== expectedId ? 'identity' : m.ok ? 'ready' : 'auth';
   if (link.authed) {
+    link.retryFailures = 0; link.retryProbe = false;
     socket.sendCommand = signedCommands(socket, '/ws', m.commandSession, error => {
       if (current()) { link.error = error.message; closeSocket(socket, 'proof'); }
     });

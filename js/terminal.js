@@ -260,6 +260,21 @@ function receiveTerminalReceipt(message, computer) {
   confirmSent(message, false, computer);
   terminalInputHistory.delete([computer, message.id].join('|'));
 }
+function releaseClosedTerminal() {
+  const computer = terminalSource.computerId, closed = currentTerminalId;
+  saveDraft();
+  terminalReady = terminalPrompt = terminalExited = false;
+  terminalSource = null;
+  terminalSubscription = '';
+  terminalSequence = 0;
+  terminalCompletion = terminalHistoryRequest = null;
+  currentTerminalId = currentTerminal = terminalCwd = '';
+  if (store.get('terminal-' + computer) === closed) store.set('terminal-' + computer, null);
+  disposeTerminalView();
+  termState = 'empty'; updateTermEmpty(); updateTitle(); updateTerminalControls();
+  restoreDraft();
+  terminalMessage('已关闭终端');
+}
 function receiveTerminal(m) {
   if (m.t === 'termInput' || m.t === 'termHistory') { receiveTerminalInput(m); return true; }
   if (m.t === 'termSent') { receiveTerminalReceipt(m, currentComputer()?.id); return true; }
@@ -285,6 +300,7 @@ function receiveTerminal(m) {
     return true;
   }
   if (m.t === 'termRemoved') {
+    if (mode === 'terminal' && terminalSource?.isCurrent() && currentTerminalId === m.id) releaseClosedTerminal();
     if (sheetKind === 'terminals') requestTerminals();
     return true;
   }
@@ -307,6 +323,11 @@ function receiveTerminal(m) {
   if (mode !== 'terminal' || !terminalSource?.isCurrent() || m.id !== currentTerminalId || m.subscription !== terminalSubscription) return true;
   if (m.t === 'termSnapshot') { renderTerminalSnapshot(m); return true; }
   if (m.seq <= terminalSequence) return true;
+  // A matching close ends the resource even if preceding output was missed.
+  if (m.t === 'termClosed') {
+    if (Number.isSafeInteger(m.seq)) releaseClosedTerminal();
+    return true;
+  }
   if (m.seq !== terminalSequence + 1) {
     terminalReady = false; updateTerminalControls();
     terminalMessage('终端输出顺序不连续，请刷新终端', true);
@@ -318,11 +339,6 @@ function receiveTerminal(m) {
   else if (m.t === 'termSize') { raTerminal.resize(m.cols, m.rows); updateTitle(); }
   else if (m.t === 'termExit') {
     terminalExited = true; updateTerminalControls(); terminalMessage(ct('终端已退出（{code}）', { code: m.exitCode }));
-  } else if (m.t === 'termClosed') {
-    terminalReady = false; currentTerminalId = ''; currentTerminal = ''; terminalCwd = '';
-    store.set('terminal-' + terminalSource.computerId, null);
-    disposeTerminalView(); termState = 'empty'; updateTermEmpty(); updateTitle(); updateTerminalControls();
-    terminalMessage('已关闭终端');
   }
   return true;
 }

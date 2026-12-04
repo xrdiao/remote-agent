@@ -4,6 +4,7 @@ let transferUploadPath = '', transferSelection = new Map(), transferRequest = 0;
 const transferUploadQueues = new Map(), transferUploadRuns = new Map();
 let transferUploads = [], transferUploading = false;
 const transferDirectories = JSON.parse(store.get('transfer-directories') || '{}');
+const transferPeerRuns = new Set();
 let transferClipboard = null, transferFileOperation = null;
 let transferDownloadRequest = null;
 const transferPanel = document.createElement('section');
@@ -24,10 +25,10 @@ transferPanel.innerHTML = `<div class="transferHeader"><button id="transferClose
       <div id="transferQueueLabel" class="transferLabel">待上传</div><div id="transferProgress" role="status"></div>
       <div class="transferAdd"><button id="transferFiles">＋ 添加文件</button><button id="transferFolder" class="transferText">选择文件夹</button></div>
     </div><details id="transferOptions"><summary><span>同名处理</span><span id="transferCollisionLabel" class="hint">同名文件：另存 ›</span></summary><label>同名文件 <select id="transferCollision"><option value="rename">另存为新文件</option><option value="skip">跳过</option><option value="replace">覆盖</option></select></label><p id="transferUploadHint" class="hint">文件夹上传保留子目录；选择文件夹取决于手机浏览器支持。</p></details><div id="transferStatus" role="status"></div></div>
-  <div class="transferFooter"><div id="transferDownloadFooter"><div class="transferSummary"><span id="transferSelected"></span><button id="transferClearFooter" class="transferText">清空</button></div><button id="transferDownload" class="transferPrimary">下载到手机</button><div class="hint">保存位置由浏览器决定</div></div>
+  <div class="transferFooter"><div id="transferDownloadFooter"><div class="transferSummary"><span id="transferSelected"></span><button id="transferPeer" class="transferText" hidden>传到电脑</button><button id="transferClearFooter" class="transferText">清空</button></div><p id="transferPeerProgress" class="hint" role="status" hidden></p><button id="transferDownload" class="transferPrimary">下载到手机</button><div class="hint">保存位置由浏览器决定</div></div>
     <div id="transferUploadFooter" hidden><div class="transferSummary"><span id="transferUploadSummary"></span><button id="transferRetry" class="transferText" hidden>重试失败项</button></div><button id="transferStart" class="transferPrimary">上传到电脑</button><button id="transferCancel" hidden>取消上传</button><div class="hint">上传目标独立保存，不随下载目录变化</div></div>
     <div id="transferPickerFooter" hidden><button id="transferUseDirectory" class="transferPrimary">使用此文件夹</button><div class="hint">仅更改电脑接收目录</div></div></div>
-  <input id="transferFileInput" type="file" multiple hidden><input id="transferFolderInput" type="file" multiple webkitdirectory hidden>`;
+  <input id="transferFileInput" type="file" multiple hidden><input id="transferFolderInput" type="file" multiple webkitdirectory hidden><input id="transferResumeInput" type="file" hidden>`;
 document.body.append(transferPanel);
 function transferStatus(text, error = false) { $('transferStatus').textContent = text; $('transferStatus').className = error ? 'err' : 'hint'; }
 function saveTransferDirectories() {
@@ -39,6 +40,7 @@ function transferCount() {
   $('transferSelected').textContent = `已选 ${transferSelection.size} 项`;
   $('transferDownload').disabled = !transferSelection.size || transferDownloadRequest?.selection === transferSelection;
   $('transferClearFooter').hidden = !transferSelection.size;
+  renderTransferPeer();
 }
 function updateTransferActions(directory) {
   const selected = transferSelection.size > 0;
@@ -93,7 +95,7 @@ async function openTransfer(id = currentComputer().id) {
   if (id !== transferComputer?.id) {
     transferRequest++; transferDirectory = null; transferPicker = null; transferSelection = new Map();
     transferUploadPath = transferDirectories[id]?.upload || '';
-    if (!transferUploadQueues.has(id)) transferUploadQueues.set(id, []);
+    if (!transferUploadQueues.has(id)) transferUploadQueues.set(id, restoreTransferUploadQueue(computer));
     transferUploads = transferUploadQueues.get(id);
     $('transferProgress').replaceChildren(...transferUploads.map(item => item.row).filter(Boolean));
   }
@@ -104,6 +106,8 @@ async function openTransfer(id = currentComputer().id) {
   }
   transferPanel.hidden = false;
   renderTransferPage();
+  const peer = currentTransferPeer();
+  if (peer && peer.status !== 'done') void runTransferPeer(peer);
   if (!transferDirectory) await transferBrowse(transferDirectories[id]?.download || '');
 }
 async function transferBrowse(directory, roots = false) {
@@ -191,10 +195,140 @@ $('transferAll').onclick = () => {
 function clearTransferSelection() { transferSelection = new Map(); renderTransferPage(); $('transferSelectMenu').open = false; }
 $('transferClear').onclick = clearTransferSelection;
 $('transferClearFooter').onclick = clearTransferSelection;
+function transferPeerComputers() {
+  return loadComputers().filter(row => row.id && (!row.discovery || new URL(row.discovery).origin === location.origin));
+}
+function transferPeerRecords() { return JSON.parse(store.get('transfer-peer-records') || '{}'); }
+function currentTransferPeer() {
+  const record = transferPeerRecords()[transferComputer?.id];
+  if (record?.sourceDevice === transferComputer?.device) return record;
+}
+function saveTransferPeer(record) {
+  const records = transferPeerRecords();
+  records[record.source] = record;
+  store.set('transfer-peer-records', JSON.stringify(records));
+  if (transferComputer?.id === record.source) renderTransferPeer();
+}
+function renderTransferPeer() {
+  const button = $('transferPeer'), progress = $('transferPeerProgress'), record = currentTransferPeer();
+  const computers = transferPeerComputers(), active = record && record.status !== 'done';
+  button.hidden = !active && (!transferSelection.size || computers.length < 2 || !computers.some(row => row.id === transferComputer.id));
+  button.disabled = !!(record && transferPeerRuns.has(record.id));
+  button.textContent = active ? '继续传输' : '传到电脑';
+  progress.hidden = !record;
+  if (!record) return;
+  const target = computers.find(row => row.id === record.target)?.name || record.target;
+  const size = record.total != null ? `${fmtSize(record.offset)} / ${fmtSize(record.total)}` : fmtSize(record.offset);
+  const status = record.status === 'done' ? (record.result?.skipped ? '已跳过' : '传输完成')
+    : record.error || (record.status === 'running' || button.disabled ? '正在传输' : '等待继续传输');
+  progress.textContent = `${target} · ${record.name || record.directory} · ${status} · ${size}`;
+  progress.className = record.error ? 'err' : 'hint';
+}
+async function checkTransferPeerHub(source, target) {
+  await Promise.all([[source, target], [target, source]].map(async ([local, remote]) => {
+    const response = await api('/api/hub', { computer: local });
+    const hub = await response.json();
+    if (!response.ok) throw Error(hub.error || '无法读取 Hub 连接');
+    if (hub.state === 'managed_elsewhere') throw Error('请通过原 Hub 授权入口连接两台电脑');
+    if (hub.state !== 'online' || !hub.control || !hub.devices?.some(row => row.computer_id === remote.id && row.online && row.file_transfer))
+      throw Error('两台电脑需要在同一 Hub 在线并允许文件传输');
+  }));
+}
+async function runTransferPeer(record, submit = false) {
+  if (transferPeerRuns.has(record.id)) return;
+  transferPeerRuns.add(record.id);
+  renderTransferPeer();
+  try {
+    const computers = transferPeerComputers();
+    const target = peerRelay(computers.find(row => row.id === record.target && row.device === record.targetDevice));
+    const status = async () => {
+      const response = await api('/api/transfer/peer?' + new URLSearchParams({ id: record.id }), { computer: target });
+      if (response.status === 404) return null;
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error || '无法读取传输状态');
+      return data;
+    };
+    let state = record.ticket ? await status() : null;
+    if (record.offset > 0 && (!state || state.offset < record.offset)) throw Error('电脑未返回原传输进度');
+    if (submit && (!state || state.status === 'paused')) {
+      const source = peerRelay(computers.find(row => row.id === record.source && row.device === record.sourceDevice));
+      await checkTransferPeerHub(source, target);
+      if (!record.ticket) {
+        const response = await post('/api/transfer/peer-source', { target: target.id, paths: record.paths }, { computer: source });
+        const data = await response.json();
+        if (!response.ok) throw Error(data.error || '无法准备发送文件');
+        record.ticket = data.ticket;
+        record.name = data.name;
+        saveTransferPeer(record);
+      }
+      const { id, ticket, directory, name, mode } = record;
+      const response = await post('/api/transfer/peer', { id, source: source.id, ticket, directory, name, mode }, { computer: target });
+      state = await response.json();
+      if (!response.ok) throw Error(state.error || '传输未开始');
+    }
+    while (state) {
+      if (state.id !== record.id) throw Error('传输回执与原传输不一致');
+      const { status, offset, total, result, error } = state;
+      Object.assign(record, { status, offset, total, result, error });
+      saveTransferPeer(record);
+      if (state.status !== 'running' || transferPanel.hidden || transferComputer?.id !== record.source) break;
+      await sleep(1000);
+      state = await status();
+      if (!state) throw Error('电脑未返回原传输进度');
+    }
+  } catch (error) {
+    record.error = error.message;
+    saveTransferPeer(record);
+  } finally {
+    transferPeerRuns.delete(record.id);
+    renderTransferPeer();
+  }
+}
+$('transferPeer').onclick = () => {
+  const record = currentTransferPeer();
+  if (record && record.status !== 'done') return runTransferPeer(record, true);
+  const source = transferComputer, selection = transferSelection;
+  const computers = transferPeerComputers().filter(row => row.id !== source.id);
+  if (!selection.size || !computers.length) return;
+  openSheet('transfer-peer', `<h3>传到电脑</h3><form id="transferPeerForm">
+    <p class="hint">${esc(source.name || source.id)} · ${selection.size} 项</p>
+    <label class="opt"><span class="lbl">目标电脑</span><select name="target">${peerOptions(computers)}</select></label>
+    <button type="button" id="transferPeerDirectory" class="opt">选择目标目录</button>
+    <button type="submit" class="opt" disabled>开始传输</button></form>`);
+  const form = $('transferPeerForm'), target = form.elements.target, browse = $('transferPeerDirectory');
+  const submit = form.querySelector('[type="submit"]');
+  let directory = '';
+  target.onchange = () => { directory = ''; browse.textContent = '选择目标目录'; submit.disabled = true; };
+  browse.onclick = () => {
+    const content = [...$('sheet').childNodes];
+    return openComputerFiles(target.value, { path: directory, project: { choose(path) {
+      if (path) { directory = path; browse.textContent = directory; submit.disabled = false; }
+      openSheet('transfer-peer', content);
+    } } });
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!directory || transferComputer !== source || transferSelection !== selection) return;
+    const destination = computers.find(row => row.id === target.value);
+    const record = { id: crypto.randomUUID(), source: source.id, sourceDevice: source.device,
+      target: destination.id, targetDevice: destination.device, paths: [...selection.keys()], directory,
+      mode: $('transferCollision').value, offset: 0 };
+    saveTransferPeer(record);
+    closeSheet();
+    return runTransferPeer(record, true);
+  };
+};
 async function downloadComputerFiles(computer, paths) {
   const response = await api('/api/transfer/download', { computer, method: 'POST', body: JSON.stringify({ paths }) });
   const data = await response.json();
   if (!response.ok) throw Error(data.error);
+  for (let pending = data.preparing; pending;) {
+    await sleep(1000);
+    const progress = await api('/api/transfer/download?' + new URLSearchParams({ ticket: data.ticket }), { computer });
+    const state = await progress.json();
+    if (!progress.ok) throw Error(state.error);
+    pending = state.preparing;
+  }
   const link = document.createElement('a');
   link.href = computer.relay + data.url; link.download = data.name; link.textContent = '点此下载 ' + data.name;
   document.body.append(link); link.click(); link.remove();
@@ -217,20 +351,64 @@ $('transferDownload').onclick = async () => {
     if (transferComputer.id === computer.id) transferCount();
   }
 };
+function transferUploadCheckpoints() { return JSON.parse(store.get('transfer-upload-checkpoints') || '{}'); }
+function restoreTransferUploadQueue(computer) {
+  return Object.values(transferUploadCheckpoints()).filter(item => item.computerId === computer.id && item.device === computer.device)
+    .map(item => ({ ...item, base: computer.relay, computer, status: '重选原文件后继续', pending: false, failed: false }));
+}
+function saveTransferUploadCheckpoint(item, offset) {
+  const records = transferUploadCheckpoints();
+  if (offset === undefined) delete records[item.uploadId];
+  else {
+    item.committedOffset = offset;
+    records[item.uploadId] = { uploadId: item.uploadId, computerId: item.computer.id, device: item.computer.device,
+      directory: item.directory, mode: item.mode, name: item.name, fileName: item.file.name, lastModified: item.file.lastModified,
+      size: item.file.size, digest: item.digest, committedOffset: offset };
+  }
+  store.set('transfer-upload-checkpoints', JSON.stringify(records));
+}
+function chooseTransferResumeFile(item, queue) {
+  const input = $('transferResumeInput');
+  input.onchange = async () => {
+    const [file] = input.files;
+    input.value = '';
+    if (!file || transferUploads !== queue || !queue.includes(item)) return;
+    item.status = '正在核对原文件…';
+    renderTransferUploads();
+    try {
+      if (file.name !== item.fileName || file.size !== item.size || file.lastModified !== item.lastModified
+        || await entryBodyDigest('/api/transfer/upload?', file) !== item.digest) throw Error('所选文件与原文件不一致');
+      if (!queue.includes(item)) return;
+      item.file = file;
+      item.failed = true;
+      item.status = '待继续上传';
+    } catch (error) { item.status = error.message; }
+    if (transferUploads === queue) renderTransferUploads();
+  };
+  input.click();
+}
 function renderTransferUploads() {
   const queue = transferUploads;
   transferUploading = transferUploadRuns.has(queue);
   for (const item of transferUploads) {
     if (!item.row) {
       item.row = document.createElement('div'); item.row.className = 'transferUploadItem';
-      item.row.innerHTML = `<span class="transferFileIcon" aria-hidden="true">${fileEntryIcon(item.kind === 'directory')}</span><span class="transferFileInfo"><span class="transferName">${esc(item.name)}</span><span class="hint transferItemStatus"></span></span><button class="transferRemove transferIcon" aria-label="移除 ${esc(item.name)}">×</button>`;
-      item.row.querySelector('button').onclick = () => { if (transferUploadRuns.has(queue)) return; item.row.remove(); queue.splice(queue.indexOf(item), 1); renderTransferUploads(); };
+      item.row.innerHTML = `<span class="transferFileIcon" aria-hidden="true">${fileEntryIcon(item.kind === 'directory')}</span><span class="transferFileInfo"><span class="transferName">${esc(item.name)}</span><span class="hint transferItemStatus"></span></span>${item.file ? '' : '<button class="transferText" data-transfer-resume>重选原文件</button>'}<button class="transferRemove transferIcon" aria-label="移除 ${esc(item.name)}">×</button>`;
+      const resume = item.row.querySelector('[data-transfer-resume]');
+      if (resume) resume.onclick = () => chooseTransferResumeFile(item, queue);
+      item.row.querySelector('.transferRemove').onclick = () => {
+        if (transferUploadRuns.has(queue)) return;
+        if (item.uploadId) saveTransferUploadCheckpoint(item);
+        item.row.remove(); queue.splice(queue.indexOf(item), 1); renderTransferUploads();
+      };
       $('transferProgress').append(item.row);
     }
-    const text = `${item.kind === 'directory' ? '目录' : fmtSize(item.file.size)} · ${item.status}`;
+    const text = `${item.kind === 'directory' ? '目录' : fmtSize(item.file?.size ?? item.size)} · ${item.status}`;
     const label = item.row.querySelector('.transferItemStatus');
     if (label.textContent !== text) label.textContent = text;
-    item.row.querySelector('button').disabled = transferUploading;
+    for (const button of item.row.querySelectorAll('button')) button.disabled = transferUploading;
+    const resume = item.row.querySelector('[data-transfer-resume]');
+    if (resume) resume.hidden = !!item.file;
   }
   const pending = transferUploads.filter(item => item.pending);
   $('transferQueueLabel').textContent = transferUploading ? `上传进度 · ${transferUploads.length} 个文件` : pending.length ? `待上传 · ${pending.length} 个文件` : '待上传';
@@ -244,15 +422,43 @@ function renderTransferUploads() {
 async function transferSendFile(item, batch, render) {
   const query = new URLSearchParams({ directory: item.directory, name: item.name, mode: item.mode });
   if (item.kind === 'directory') query.set('kind', item.kind);
-  const path = '/api/transfer/upload?' + query;
-  return uploadBinary({ target: item.base, computer: item.computer, path, file: item.file,
+  const upload = (query, file, offset = 0) => uploadBinary({ target: item.base, computer: item.computer,
+    path: '/api/transfer/upload?' + query, file,
     cancelled: () => batch.cancelled,
     onRequest: request => batch.requests.add(request), onEnd: request => batch.requests.delete(request),
     onProgress: event => {
-      item.status = event.lengthComputable ? `上传中 ${Math.round(event.loaded / event.total * 100)}%` : '上传中';
+      item.status = event.lengthComputable && item.file.size ? `上传中 ${Math.round((offset + event.loaded) / item.file.size * 100)}%` : '上传中';
       render();
     },
   });
+  if (item.file.size <= 32 * 1024 * 1024) return upload(query, item.file);
+  const previous = item.uploadId;
+  const uploadId = previous || crypto.randomUUID();
+  const response = await api('/api/transfer/upload?uploadId=' + uploadId, { computer: item.computer });
+  if (response.status === 404 && !previous) return upload(query, item.file);
+  const state = await response.json();
+  if (!response.ok || state.resumable !== true) throw Error(state.error || '无法读取续传进度');
+  if (state.result) return state.result;
+  if (previous && state.offset < (item.committedOffset || 0)) throw Error('电脑端续传记录已失效，请重新选择文件');
+  const size = item.file.size, chunk = state.chunkSize;
+  let offset = state.offset;
+  if (!Number.isSafeInteger(chunk) || chunk <= 0 || chunk > 32 * 1024 * 1024
+      || !Number.isSafeInteger(offset) || offset < 0 || offset > size) throw Error('电脑返回的续传进度无效');
+  if (!item.digest) item.digest = await entryBodyDigest('/api/transfer/upload?', item.file, () => batch.cancelled);
+  item.uploadId = uploadId;
+  saveTransferUploadCheckpoint(item, offset);
+  query.set('uploadId', uploadId);
+  query.set('total', size);
+  while (!batch.cancelled) {
+    const end = Math.min(size, offset + chunk);
+    query.set('offset', offset);
+    const result = await upload(query, item.file.slice(offset, end), offset);
+    if (result.result) return result.result;
+    if (result.offset !== end || end === offset) throw Error('上传进度未确认，请重试读取原传输');
+    offset = end;
+    saveTransferUploadCheckpoint(item, offset);
+  }
+  throw Error('已取消上传');
 }
 async function runTransferUploads(items) {
   const queue = transferUploads;
@@ -260,7 +466,7 @@ async function runTransferUploads(items) {
   const batch = { cancelled: false, requests: new Set() };
   transferUploadRuns.set(queue, batch);
   const render = () => { if (transferUploads === queue) renderTransferUploads(); };
-  for (const item of items) { item.mode = $('transferCollision').value; item.pending = false; }
+  for (const item of items) { if (!item.uploadId) item.mode = $('transferCollision').value; item.pending = false; }
   renderTransferUploads();
   let next = 0;
   const paths = new Map();
@@ -270,9 +476,10 @@ async function runTransferUploads(items) {
     try {
       const result = await transferSendFile(item, batch, render);
       item.status = result.skipped ? '已跳过' : '已上传';
+      if (item.uploadId) saveTransferUploadCheckpoint(item);
       item.row.remove();
       queue.splice(queue.indexOf(item), 1);
-    } catch (error) { item.status = error.message; item.failed = !batch.cancelled; }
+    } catch (error) { item.status = error.message; item.failed = !batch.cancelled || !!item.uploadId; }
     render();
   }
   async function worker() {

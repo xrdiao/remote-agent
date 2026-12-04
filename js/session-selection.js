@@ -176,11 +176,6 @@ function applyCodexAccount(value) {
   if (previous !== value.account) {
     codexAccounts.set(key, value.account);
     quotaCache.delete(key);
-    if (previous !== undefined) {
-      for (const name of [...menuCache.keys()]) if (name.startsWith(menuCachePrefix())) menuCache.delete(name);
-      menuRequest++;
-      if (menuPending) showMenuError(menuPending.kind, 'Codex 账号已更新，请重新读取菜单');
-    }
     renderQuota({ missing: true, quota: [], limits: [] });
   }
   appPlans = { ...appPlans, codex: value.plan || '' };
@@ -271,7 +266,7 @@ function receiveAttached(m, resumed) {
   scheduleLatency();
   $('dot').className = 'ok';
   status(mode === 'chat' ? selectedConversation.navigation?.message || '正在加载对话…' : '已连接');
-  $('titleText').textContent = m.app === 'fusion' ? 'Fusion' : m.app === 'devin' ? 'Devin agent' : m.app === 'codex' ? 'Codex' : m.app === 'opencode' ? 'OpenCode' : winLabel(m.title).name;
+  $('titleText').textContent = m.app === 'fusion' ? 'Fusion' : m.app === 'devin' ? 'Devin agent' : m.app === 'codex' ? 'Codex' : m.app === 'opencode' ? 'OpenCode' : m.app === 'claude' ? 'Claude Code' : winLabel(m.title).name;
   currentProject = m.app === 'fusion' ? '' : (m.project ?? winLabel(m.title).name);
   updateAppText(); updateTitle();
   if (selectedConversation.ready) confirmNavigation();

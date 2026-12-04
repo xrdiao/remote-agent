@@ -8,6 +8,9 @@ function receiveRelayEvent(link, event, handshake) {
   if (m.t === 'operation') return receiveDesktopOperation(link, m);
   if (m.t === 'auth' && !authenticateComputerSocket(link, m, handshake)) return;
   if (receiveFusion(m, link)) return;
+  const navigation = link.receive && currentComputer()?.key === computer.key && selectedConversation.navigation;
+  const thread = navigation?.id === link.navigationId && navigation?.target?.threadId;
+  if (thread && ['attached', 'chat', 'projectReady'].includes(m.t) && m.chat?.thread && m.chat.thread !== thread) return;
   if (mode === 'terminal' && currentComputer()?.key === computer.key && ['terminals', 'termSnapshot'].includes(m.t)) link.finishFirstScreen();
   const currentNavigation = m.navigationId == null || m.navigationId === link.navigationId;
   if (currentNavigation && m.t === 'attached') {
@@ -16,8 +19,8 @@ function receiveRelayEvent(link, event, handshake) {
     else {
       link.binding = { ...(link.binding?.sel === m.sel ? link.binding : {}), ...m };
       if (m.chat) link.binding.cached = !!m.cached;
-      if (m.app === 'opencode' && winBinding?.target.computer === expectedId
-          && winBinding.target.win === 'opencode' && !winBinding.target.windowId) winBinding.target.windowId = m.windowId;
+      if (isApiApp(m.app) && winBinding?.target.computer === expectedId
+          && winBinding.target.win === m.app && !winBinding.target.windowId) winBinding.target.windowId = m.windowId;
     }
   }
   if (currentNavigation && m.t === 'chat' && link.binding?.sel === m.sel) link.binding = { ...link.binding, chat: m.chat, cached: !!m.cached };
@@ -37,8 +40,8 @@ function receiveRelayEvent(link, event, handshake) {
   if (currentNavigation && (computerBindingReady(link) || ['attachFailed', 'projectTrust'].includes(m.t) || m.t === 'attached' && m.closed)) link.finishFirstScreen();
   if (['windows', 'connAgents', 'agentCatalog', 'plans', 'sessionLibrary'].includes(m.t)) link.metadata.set(m.t, m);
   if (sheetKind === 'computer-actions' && ['windows', 'agentCatalog'].includes(m.t)) {
-    const tab = $('sheet').querySelector('[data-computer-app="opencode"][aria-pressed="true"]');
-    if (tab?.dataset.computerId === expectedId) showComputerActions(expectedId, 'opencode');
+    const tab = $('sheet').querySelector('[data-computer-app="opencode"][aria-pressed="true"], [data-computer-app="claude"][aria-pressed="true"]');
+    if (tab?.dataset.computerId === expectedId) showComputerActions(expectedId, tab.dataset.computerApp);
   }
   if (link.receive) link.receive(m);
   else if (m.t === 'sent') confirmSent(m, true, link.expectedId);
@@ -48,7 +51,7 @@ function receiveRelayEvent(link, event, handshake) {
   if (m.t === 'attached' || m.t === 'chat') deliverDeferredOperations(link);
   if (link.authed && ['auth', 'agentCatalog', 'agents', 'sessionLibrary'].includes(m.t)) {
     const entry = ovList.find(row => row.id === expectedId);
-    if (entry) ovFetch(entry);
+    if (entry) ovFetch(entry, true);
   }
   if (['auth', 'attached', 'attachFailed'].includes(m.t) || wasReady !== computerBindingReady(link)) ovRender();
   if (link.rejected) socket.close();
@@ -68,7 +71,8 @@ function receiveForegroundEvent(link, m, resumed = false) {
   else if (m.t === 'clickDone') {
     if (m.sel !== viewSel) return;
     const button = [...$('items').querySelectorAll('button[data-item]')].find(b => b.dataset.item === String(m.item) && b.dataset.actionId === (m.actionId || ''));
-    button?.closest('.btns')?.querySelectorAll('button').forEach(b => { b.disabled = false; });
+    if (!m.unknown) button?.closest('.btns')?.querySelectorAll('button').forEach(b => { b.disabled = false; });
+    if (isApiApp(currentApp) && typeof m.item === 'string' && m.item.startsWith('permission:') && m.clicked) status('已提交审批');
   }
   else if (m.t === 'codexRetryState') {
     if (m.sel === viewSel) status(m.error ? '自动重试结果未确认：' + m.error : `正在自动重试…（${m.count}/${m.limit}）`, !m.error);

@@ -145,9 +145,11 @@ function mentionToken(input = composerInput()) {
   const caret = input.selectionStart ?? input.value.length;
   const value = input.value, head = value.slice(0, caret);
   const end = (() => { let i = caret; while (i < value.length && !/[\s@]/.test(value[i])) i++; return i; })();
-  if (currentApp === 'opencode') {
+  if (isApiApp(currentApp)) {
     const m = /^\s*\/([^\s/@]*)$/.exec(head);
-    return m ? { start: caret - m[1].length - 1, caret, end, q: m[1], trigger: '/' } : null;
+    if (m) return { start: caret - m[1].length - 1, caret, end, q: m[1], trigger: '/' };
+    const file = currentApp === 'claude' && /(^|\s)@([^\s@]*)$/.exec(head);
+    return file ? { start: caret - file[2].length - 1, caret, end, q: file[2], trigger: '@' } : null;
   }
   if (!supportsCapability('fileReferences', currentApp === 'devin' || currentApp === 'codex')) return null;
   if (currentApp === 'codex') {
@@ -234,6 +236,27 @@ function mentionRequestMatches(request, input) {
   return request?.sel === viewSel && request.revision === inputRevision
     && request.value === input.value && request.caret === input.selectionStart;
 }
+function openClaudeGoal() {
+  const selection = viewSel;
+  openSheet('claude-goal', '<h3>Goal</h3>' + (lastChat?.nativeGoal?.condition
+    ? `<p>${esc(lastChat.nativeGoal.condition)}</p>` : '')
+    + '<textarea id="claudeGoalText" placeholder="目标"></textarea>'
+    + '<button class="opt" id="claudeGoalRead">读取原生状态</button>'
+    + '<button class="opt" id="claudeGoalSet">设置并执行</button>'
+    + '<button class="opt" id="claudeGoalClear">清除</button>');
+  function request(command) {
+    if (selection !== viewSel || currentApp !== 'claude' || chatBusy || pendingComposerSend()
+        || desktopAttachments.length || !composerUploadsReady()) return status('请等待当前 Claude 会话空闲并清空附件', false);
+    closeSheet();
+    submitComposerReceipt(command, 'idle', { goal: true });
+  }
+  $('claudeGoalRead').onclick = () => request('/goal');
+  $('claudeGoalSet').onclick = () => {
+    const objective = $('claudeGoalText').value.trim();
+    if (objective) request('/goal ' + objective);
+  };
+  $('claudeGoalClear').onclick = () => request('/goal clear');
+}
 function submitGoalCommand(input) {
   if (mode !== 'chat' || currentApp !== 'codex' || MN.mentions.length) return false;
   const goal = /^\s*\/goal(?:\s+([\s\S]+))?\s*$/i.exec(input.value);
@@ -268,7 +291,7 @@ function pickMention(e, input = composerInput()) {
 }
 function selectComposerMention(r, input, t = mentionToken(input)) {
   if (!r || (!t && !MN.parent)) return;
-  if (currentApp === 'opencode' && t?.trigger === '/') {
+  if (isApiApp(currentApp) && (t?.trigger === '/' || currentApp === 'claude' && t?.trigger === '@')) {
     insertComposerText(r.label + (input.value[t.end] === ' ' ? '' : ' '), input, t.start, t.end);
     mentionHide(input);
     return;
@@ -355,34 +378,73 @@ document.addEventListener('selectionchange', () => {
   const input = composerInput();
   if (document.activeElement === input) { mirrorComposerSelection(input); mentionUpdate(input); }
 });
-// Devin while its turn runs: Queue (default, Enter) or Send now (interrupts the turn, after confirmation).
 let chatBusy = false;
-function devinBusySplit() { return mode === 'chat' && currentApp === 'devin' && supportsCapability('queue') && supportsCapability('steer') && chatBusy; }
+function devinBusyComposer() { return mode === 'chat' && currentApp === 'devin' && chatBusy; }
+function devinActionState(name) {
+  return !chatStale && lastChat?.thread === viewSel.split('|').at(-1) ? lastChat.devinActions?.[name] : null;
+}
+function devinComposerAction() {
+  if (!devinBusyComposer()) return '';
+  // v538: without a native action profile a busy Devin composer queues by default.
+  if (!lastChat?.devinActions) return supportsCapability('queue') ? 'queue' : '';
+  if (devinActionState('queue')?.available) return 'queue';
+  if (devinActionState('steer')?.available) return 'steer';
+  return '';
+}
+function devinSecondaryAction() {
+  if (devinComposerAction() !== 'queue') return '';
+  if (!lastChat?.devinActions) return supportsCapability('steer') ? 'now' : '';
+  if (devinActionState('steer')?.available) return 'steer';
+  const { runtime, provider } = lastChat.devinActions;
+  if (runtime === 'legacy-acp' && provider === 'devin-cli') return '';
+  if (devinActionState('queueNow')?.available) return 'now';
+  return '';
+}
 function cursorBusyQueue() { return mode === 'chat' && currentApp === 'cursor' && supportsCapability('queue') && chatBusy; }
 function codexFollow() {
   const follow = lastChat?.codex?.follow;
   return mode === 'chat' && currentApp === 'codex' && chatBusy && (follow === 'queue' || follow === 'steer') ? follow : '';
 }
+const codexComposerTurn = () => currentApp === 'codex' && !chatStale && lastChat?.busy
+  && lastChat.thread === viewSel.split('|').at(-1) ? lastChat.run?.id : undefined;
 $('stop').onclick = async () => {
+  const devinCancel = currentApp === 'devin' && devinActionState('cancel');
+  // Stop stays available as in v538 unless the native profile explicitly reports it unavailable.
+  if (devinCancel && !devinCancel.available) return status(devinCancel.reason || '当前 Devin 会话暂不能停止', false);
   const source = SourceRef.current('stop'), originalMode = mode;
-  if (!await ask('停止 Agent？\n它这一轮正在做的事会中断。', '停止', true)) return;
-  if (mode !== originalMode || !source.isCurrent() || send({ t: 'stop', sel: source.selection }) === false) return;
+  const devinTurnId = currentApp === 'devin' ? lastChat?.devinActions?.turnId : null;
+  const expectedCodexTurnId = viewSel.split('|')[1] === 'backend' ? codexComposerTurn() : undefined;
+  const codexTurnId = lastChat?.queued?.length ? expectedCodexTurnId : undefined;
+  const question = codexTurnId ? '停止 Codex？\n仅停止本轮后，下一条排队消息将继续运行。'
+    : '停止 Agent？\n它这一轮正在做的事会中断。';
+  const choice = await ask(question,
+    codexTurnId ? '停止并暂停队列' : '停止', true, codexTurnId ? '仅停止本轮' : '');
+  if (!choice || mode !== originalMode || !source.isCurrent()) return;
+  if (devinTurnId != null && lastChat?.devinActions?.turnId !== devinTurnId)
+    return status('Devin 原生轮次已变化，请核对后再停止', false);
+  const exact = choice === 'alternate';
+  if (expectedCodexTurnId && codexComposerTurn() !== expectedCodexTurnId)
+    return status('Codex 原生轮次已变化，请核对后再停止', false);
+  if (send({ t: 'stop', sel: source.selection, ...(devinTurnId != null && { devinTurnId }),
+    ...(expectedCodexTurnId && { expectedCodexTurnId }), ...(exact && { codexTurnId }) }) === false) return;
   status('正在停止…');
 };
 function updateSendMode() {
   for (const id of ['add', 'img', 'uploadDoc']) $(id).hidden = false;
   if (typeof updateVoiceButton === 'function') updateVoiceButton();
   const answering = mode === 'chat' && questionCompose?.sel === viewSel;
-  const split = !answering && devinBusySplit();
-  const follow = answering ? '' : codexFollow();
-  const queue = !answering && (cursorBusyQueue() || follow === 'queue');
-  const label = answering ? '提交回答' : mode === 'terminal' ? '发送' : split || queue ? '排队' : follow === 'steer' ? '立即追加' : '发送';
+  const split = !answering && devinSecondaryAction();
+  const codex = !answering && codexFollow();
+  const follow = answering ? '' : devinComposerAction() || codex;
+  const queue = !answering && (cursorBusyQueue() || currentApp === 'claude' && chatBusy || follow === 'queue');
+  const label = answering ? '提交回答' : mode === 'terminal' ? '发送' : queue ? '排队' : follow === 'steer' ? '立即追加' : '发送';
   if ($('send').textContent !== label) $('send').textContent = label;
   $('send').setAttribute('aria-label', I18N.tr(mode === 'terminal' ? '发送到终端' : label));
-  $('sendNow').hidden = !split && !follow;
+  $('sendNow').hidden = !split && !codex && !(!answering && currentApp === 'claude' && lastChat?.claudeCanAppend && !chatStale);
   $('sendNow').textContent = follow === 'steer' ? '改为排队' : '立即追加';
-  if (split) $('sendNow').textContent = '立即发送';
-  document.body.classList.toggle('sendSplit', split || !!follow);
+  if (split === 'now') $('sendNow').textContent = '立即发送';
+  $('stop').title = (currentApp === 'devin' && devinActionState('cancel')?.reason) || '停止生成';
+  document.body.classList.toggle('sendSplit', !$('sendNow').hidden);
   updateComposeCompact();
   document.dispatchEvent(new Event('composer-state'));
 }
@@ -545,11 +607,16 @@ document.addEventListener('click', e => {
   if (mode === 'chat' && e.target.closest('[data-question-compose]')) return;
   endComposerEditing();
 });
-function submitComposerReceipt(v, when) {
+function submitComposerReceipt(v, when, extra = {}) {
+  const activeCodexTurnId = codexComposerTurn();
+  const expectedCodexTurnId = extra.expectedCodexTurnId ?? activeCodexTurnId;
+  if (currentApp === 'codex' && when === 'now' && activeCodexTurnId && expectedCodexTurnId !== activeCodexTurnId)
+    return status('Codex 原生轮次已变化，草稿已保留', false);
   const receipt = sendReceipt(v);
   if (!receipt) return;
   if (mode === 'chat') { status('正在发送…'); pushEcho(receipt.requestId, v, when === 'queue' || (!when && chatBusy) ? 'queue' : 'chat'); }
-  if (send({ t: 'send', text: v, submit: true, ...receipt, ...(when ? { when } : {}), ...mentionsFor(v) }) === false) failPendingSend(receipt.requestId);
+  if (send({ t: 'send', text: v, submit: true, ...receipt, ...(when ? { when } : {}), ...mentionsFor(v), ...extra,
+    ...(when === 'now' && expectedCodexTurnId && { expectedCodexTurnId }) }) === false) failPendingSend(receipt.requestId);
   if (mode === 'chat') jumpToLatest();
 }
 function composerUploadsReady() {
@@ -567,8 +634,11 @@ function sendComposer() {
   if (!v.trim() && !$('attachments').children.length) return;
   if (submitComposerCommand()) return;
   saveDraft();
-  const follow = codexFollow();
-  const when = devinBusySplit() || cursorBusyQueue() || follow === 'queue' ? 'queue' : follow === 'steer' ? 'now' : '';
+  const devin = devinComposerAction();
+  if (devinBusyComposer() && !devin)
+    return status(devinActionState('queue')?.reason || '正在核对当前 Devin 会话的排队和追加能力，草稿已保留', false);
+  const follow = devin || codexFollow();
+  const when = cursorBusyQueue() || currentApp === 'claude' && chatBusy || follow === 'queue' ? 'queue' : follow === 'steer' ? 'now' : '';
   submitComposerReceipt(v, when);
 }
 async function sendComposerNow() {
@@ -581,11 +651,16 @@ async function sendComposerNow() {
   saveDraft();
   const source = SourceRef.current('send'), originalMode = mode;
   const revision = inputRevision;
+  const devin = devinSecondaryAction();
+  if (currentApp === 'devin' && !devin) return;
   const follow = codexFollow();
   const steer = !follow || follow === 'queue';
-  if (!await ask(steer ? '立即追加到当前任务？' : '改为排队，等当前任务结束后再发送？', steer ? '立即追加' : '排队', true)) return;
+  const expectedCodexTurnId = codexComposerTurn();
+  if (!await ask(devin === 'now' ? '现在发送这条消息？' : steer ? currentApp === 'claude' ? '请求原生追加？Claude 可能在下一轮处理。' : '立即追加到当前任务？' : '改为排队，等当前任务结束后再发送？',
+    devin === 'now' ? '立即发送' : steer ? '立即追加' : '排队', true)) return;
   if (mode !== originalMode || !source.isCurrent() || revision !== inputRevision || text.value !== v || !windowReady || !composerUploadsReady()) return;
-  submitComposerReceipt(v, steer ? 'now' : 'queue');
+  if (devin && devinSecondaryAction() !== devin) return status('原生会话状态已变化，草稿已保留', false);
+  submitComposerReceipt(v, steer ? 'now' : 'queue', steer && expectedCodexTurnId ? { expectedCodexTurnId } : {});
 }
 $('send').onclick = sendComposer;
 $('sendNow').onclick = sendComposerNow;

@@ -1,5 +1,7 @@
 const $ = id => document.getElementById(id);
 const PRIMARY = /^(run|allow|accept|approve|keep|continue|build|yes|retry|运行|允许|接受|继续|重试)/i;
+// Apps driven through a local API or runtime instead of an editor window.
+const isApiApp = app => app === 'opencode' || app === 'claude';
 const store = {
   get: k => localStorage.getItem('cr-' + k),
   set: (k, v) => v == null ? localStorage.removeItem('cr-' + k) : localStorage.setItem('cr-' + k, v),
@@ -7,7 +9,7 @@ const store = {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const themeName = () => ({ dark: '深色', light: '浅色', auto: '跟随系统' })[store.get('theme') || 'dark'];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const APP_VERSION = 'v530'; // keep in sync with the CACHE name in sw.js
+const APP_VERSION = 'v567'; // keep in sync with the CACHE name in sw.js
 
 let base = null, info = null, ws = null, authed = false;
 let windowReady = false;
@@ -77,7 +79,7 @@ function receiveAgents(m) {
   if (sheetKind === 'agents' && changed) showAgents(list);
 }
 function requestAgentCatalog() {
-  if (mode !== 'terminal' && authed && windowReady && !selectedConversation.navigation && ['cursor', 'devin', 'codex', 'opencode'].includes(currentApp))
+  if (mode !== 'terminal' && authed && windowReady && !selectedConversation.navigation && ['cursor', 'devin', 'codex', 'opencode', 'claude'].includes(currentApp))
     return send({ t: 'agents', automatic: true, silent: true });
 }
 function openAgentList(refresh = false, entry = null) {
@@ -93,10 +95,17 @@ let viewSel = '';
 // Only migrated agents declare capabilities; others retain their existing entry rules.
 let capabilityOwner = '', agentCapabilities = null, capabilityBlock = '';
 function supportsCapability(name, existing = true) {
+  if (currentApp === 'devin' && ['queue', 'queueEdit', 'queueNow', 'steer', 'cancel', 'questions'].includes(name)) {
+    // The native action profile decides when present; without it keep the v538 static capabilities.
+    const devin = devinActionState(name === 'queueEdit' ? 'queue' : name);
+    if (devin) return devin.available === true;
+  }
   return capabilityOwner === currentApp && agentCapabilities ? agentCapabilities[name] === true : existing;
 }
 function capabilityState(name) {
   const supported = supportsCapability(name);
+  const devin = currentApp === 'devin' && devinActionState(name === 'queueEdit' ? 'queue' : name);
+  if (devin && !supported) return { supported: devin.supported, available: false, reason: devin.reason };
   if (capabilityOwner !== currentApp || !agentCapabilities) return { supported, available: supported, reason: '' };
   let reason = !supported ? '此 Agent 不支持此功能' : !authed || !windowReady ? '尚未连接 Agent' : capabilityBlock;
   if (!reason && ['model', 'effort', 'fileReferences'].includes(name) && !chatStale && lastChat?.readonly) reason = '当前对话尚不可操作';

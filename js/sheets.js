@@ -11,7 +11,7 @@ function finishModelPick(m) {
     $('sheet').querySelectorAll('[data-fast], [data-speed-id]').forEach(button => { button.disabled = false; button.removeAttribute('aria-busy'); button.querySelector('[data-fast-pending]')?.remove(); });
     return;
   }
-  if (m.kind === 'permission' && ['codex', 'opencode'].includes(currentApp)) {
+  if (m.kind === 'permission' && ['codex', 'opencode', 'claude'].includes(currentApp)) {
     menuCache.delete(menuCacheKey('permission'));
     if (m.ok && currentApp === 'codex' && lastChat?.thread === viewSel.split('|').at(-1))
       queueChatRender({ ...lastChat, permission: m.label }, false, viewSel);
@@ -80,7 +80,7 @@ function legacyAgentLibrary() {
     const [appName, ...parts] = key.slice(prefix.length).split('|');
     const app = appName.toLowerCase();
     const id = RemoteAgentRules.parseSessionRef(app, parts.join('|'));
-    if (!['cursor', 'devin', 'codex', 'opencode'].includes(app) || !id || /^(?:pick|new|win|window|project-new):/.test(id)) continue;
+    if (!['cursor', 'devin', 'codex', 'opencode', 'claude'].includes(app) || !id || /^(?:pick|new|win|window|project-new):/.test(id)) continue;
     const entry = entries.get(app + '|' + id) || { app, id };
     if (agentFavorites[key]) entry.favorite = true;
     entry.lastMessageAt = Math.max(entry.lastMessageAt || 0, Number(agentUsage[key]?.lastMessageAt) || 0);
@@ -98,8 +98,8 @@ function agentSessionAvailable(row, app = currentApp) {
 }
 function receiveSessionLibrary(message) {
   if (message.computer !== currentComputer()?.id) return;
-  sharedAgentLibrary = message;
-  for (const app of ['cursor', 'devin', 'codex', 'opencode']) {
+  sharedAgentLibrary = { ...message, receivedAt: performance.now() };
+  for (const app of ['cursor', 'devin', 'codex', 'opencode', 'claude']) {
     const prefix = currentComputer().key + ':' + app;
     for (const [key, list] of [...agentLists]) {
       if (key !== prefix && !key.startsWith(prefix + ':')) continue;
@@ -129,10 +129,9 @@ function receiveSessionChange(message) {
   if (message.action !== 'rename' && currentApp === message.app && here.threadId === message.id)
     send({ t: 'attach', id: here.win, windowId: here.windowId, threadId: '' });
 }
-function agentSessionCommon(record) {
-  const lastMessageAt = Number(record.lastMessageAt) || 0;
-  const ageDays = lastMessageAt > 0 && lastMessageAt <= Date.now() ? (Date.now() - lastMessageAt) / 86400000 : Infinity;
-  return record.favorite === true || (lastMessageAt > 0 && ageDays <= 7);
+function agentSessionCommon(record, now) {
+  const at = record.lastMessageAt;
+  return record.favorite === true || Number.isFinite(at) && at > 0 && at <= now && now - at <= 7 * 86400000;
 }
 function agentUsageInfo(a) {
   const thread = agentThreadKey(a);
@@ -141,7 +140,11 @@ function agentUsageInfo(a) {
   const lastUsed = Math.max(Number(a.lastUsed) || 0, Number(saved.last) || 0, opened);
   const shared = sharedAgentRecord(a.id);
   const favorite = shared.favorite === true;
-  return { ...a, ...(shared.title && !a.ui ? { title: shared.title } : {}), lastUsed, favorite, common: agentSessionCommon(shared) };
+  const lastMessageAt = Math.max(shared.lastMessageAt || 0, shared.statuses?.[a.host || '']?.lastActivityAt || 0);
+  const now = Number.isFinite(sharedAgentLibrary.now) ? sharedAgentLibrary.now + performance.now() - sharedAgentLibrary.receivedAt
+    : ovSt.get(currentComputer()?.id)?.data?.now ?? Date.now();
+  return { ...a, ...(shared.title && !a.ui ? { title: shared.title } : {}), lastUsed, favorite,
+    common: a.running === true || !!a.waiting || agentSessionCommon({ favorite, lastMessageAt }, now) };
 }
 function agentFavoriteState(id) {
   return sharedAgentRecord(id).favorite === true;
@@ -269,7 +272,7 @@ $('shade').onclick = () => { closeSheet(); };
 // Confirmation for anything that interrupts the Agent or throws work away; resolves false if dismissed.
 let askDone = null;
 const confirmationScope = () => [currentComputer()?.id || '', viewSel, mode].join('|');
-function ask(question, ok = '确定', scoped = false) {
+function ask(question, ok = '确定', scoped = false, alternate = '') {
   askDone?.(false);
   const owner = scoped ? confirmationScope() : '';
   return new Promise(resolve => {
@@ -277,11 +280,14 @@ function ask(question, ok = '确定', scoped = false) {
     askDone = v => {
       if (scoped) document.removeEventListener('composer-state', changed);
       askDone = null;
-      resolve(v && (!scoped || owner === confirmationScope()));
+      resolve(!scoped || owner === confirmationScope() ? v : false);
     };
     if (scoped) document.addEventListener('composer-state', changed);
     openSheet('ask', `<h3 class="askQ">${esc(question)}</h3><div class="askBtns">`
-      + `<button id="askNo">取消</button><button id="askOk" class="danger">${esc(ok)}</button></div>`);
+      + '<button id="askNo">取消</button>'
+      + (alternate ? `<button id="askAlternate">${esc(alternate)}</button>` : '')
+      + `<button id="askOk" class="danger">${esc(ok)}</button></div>`);
+    if (alternate) $('askAlternate').onclick = () => { askDone?.('alternate'); closeSheet(); };
     $('askOk').onclick = () => { askDone?.(true); closeSheet(); };
     $('askNo').onclick = () => { closeSheet(); };
   });
@@ -303,7 +309,7 @@ function winLabel(title) {
 function windowEntries() {
   const saved = currentComputer()?.selections || {};
   const available = new Set(windows.flatMap(w => w.windowIds || [w.id]));
-  const entries = windows.filter(w => ['cursor', 'devin', 'codex', 'opencode'].includes(w.app)).map(w => {
+  const entries = windows.filter(w => ['cursor', 'devin', 'codex', 'opencode', 'claude'].includes(w.app)).map(w => {
     const selected = saved[w.app]?.id;
     return { ...w, id: selected && available.has(selected) ? selected : w.id };
   });
@@ -330,7 +336,7 @@ function showWindows() {
   if (sheetKind === 'windows' && $('sheet')._winSig === sig) return measureLatency(entries.map(w => w.id));
   $('sheet')._winSig = sig;
   const rows = entries.map(w => {
-    const software = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode' }[w.app] || w.app;
+    const software = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode', claude: 'Claude Code' }[w.app] || w.app;
     const plan = appPlans[w.app] ? `<span class="winPlan">${esc(appPlans[w.app])}</span>` : '';
     return `<button class="opt ${w.app === currentApp ? 'cur' : ''}" data-win="${esc(w.id)}"><span class="optLogo" data-logo="${esc(w.app)}"></span><span class="lbl">${esc(software)}${plan}</span><span data-latency="${esc(w.id)}">${latencyMarkup(w.id)}</span></button>`;
   }).join('');
@@ -358,7 +364,7 @@ function paintRail() {
   const railOn = document.body.matches('.split');
   if (rail._sig === sig) { if (railOn) measureLatency(entries.map(w => w.id)); return; }
   rail._sig = sig;
-  const names = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode' };
+  const names = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode', claude: 'Claude Code' };
   const agentRows = entries.map(w => {
     const plan = appPlans[w.app] ? `<span class="tag">${esc(appPlans[w.app])}</span>` : '';
     const label = names[w.app] || w.app;
@@ -469,14 +475,14 @@ function showComputerActions(id, app = '') {
   const link = linkForComputerKey(entry.c.key);
   const catalog = link.metadata.get('agentCatalog')?.agents || [];
   app ||= list.find(w => w.windowId === entry.c.windowId)?.app || list[0]?.app || 'cursor';
-  const names = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', opencode: 'OpenCode' };
+  const names = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', opencode: 'OpenCode', claude: 'Claude Code' };
   const attr = `data-computer-id="${esc(id)}"`;
   const tabs = Object.entries(names).map(([key, name]) => `<button type="button" class="paramBtn${key === app ? ' cur' : ''}" data-computer-app="${key}" ${attr} aria-pressed="${key === app}">${name}</button>`).join('');
   const projects = list.filter(w => w.app === app);
   const targetAttr = w => `data-computer-target="${esc(JSON.stringify({ computer: id, win: w.win, windowId: w.windowId }))}"`;
   const selected = projects.find(w => w.windowId === entry.c.windowId) || projects[0];
-  const service = app === 'opencode' && link.metadata.get('windows')?.list.find(w => w.app === 'opencode');
-  const target = app === 'opencode' ? (service ? { win: service.id, windowId: selected?.windowId || '' } : null) : selected;
+  const service = isApiApp(app) && link.metadata.get('windows')?.list.find(w => w.app === app);
+  const target = isApiApp(app) ? (service ? { win: service.id, windowId: selected?.windowId || '' } : null) : selected;
   const agent = catalog.find(a => a.app === app);
   const missing = `<p class="hint">${esc(I18N.tr(agent?.reason || '请先打开此 Agent'))}</p>${agent?.installed === true && !agent.running && agent.launchSupported ? `<button class="opt" data-computer-launch="${app}" ${attr}>${I18N.tr('启动')} ${names[app]}</button>` : ''}`;
   openSheet('computer-actions', `<h3>${I18N.tr('项目与会话')}</h3><p class="hint">${esc(entry.name)}</p><div class="pSec">${I18N.tr('选择 Agent')}</div><div class="computerAgentTabs">${tabs}</div>${target ? `<button class="opt" data-computer-action ${targetAttr(target)}>${I18N.tr('项目与会话')}</button>` : missing}`);
@@ -554,7 +560,7 @@ function showAgentActions(id, title, actions = null, target = null) {
     (fusion ? target.resultKey && ['done', 'err'].includes(target.state) : target?.state === 'done') ? '<button class="opt" data-agent-action="read"><span class="lbl">已读</span></button>' : '',
     `<button class="opt" data-agent-action="favorite" data-agent-action-id="${esc(id)}"${disabled}><span class="lbl">${target ? favorite ? '取消收藏' : '收藏' : favorite ? '取消常用' : '设置为常用'}</span></button>`,
     codexThread ? `<button class="opt" data-agent-action="copyLink" disabled aria-busy="${!target?.off}"><span class="lbl">复制会话链接</span></button>` : '',
-    ...(actions || (codexThread ? ['rename', 'archive'] : [])).map(action => `<button class="opt" data-agent-action="${action}" data-agent-action-id="${esc(id)}" data-agent-action-title="${esc(title)}"${nativeDisabled}><span class="lbl">${fusion ? I18N.tr(({ tasks: '查看任务', config: '工作台设置', rename: '重命名', stop: '停止工作台', remove: '删除工作台' })[action]) : action === 'rename' ? '重命名' : action === 'delete' ? '删除' : codexThread ? '删除／归档' : '归档'}</span></button>`),
+    ...(actions || (codexThread ? ['rename', 'archive'] : [])).map(action => `<button class="opt" data-agent-action="${action}" data-agent-action-id="${esc(id)}" data-agent-action-title="${esc(title)}"${nativeDisabled}><span class="lbl">${fusion ? I18N.tr(({ tasks: '查看任务', config: '工作台设置', rename: '重命名', stop: '停止工作台', remove: '删除工作台' })[action]) : action === 'rename' ? '重命名' : action === 'delete' ? '删除' : action === 'fork' ? '分叉会话' : codexThread ? '删除／归档' : '归档'}</span></button>`),
     target?.off ? '<div class="hint">电脑离线，连接后可管理会话</div>' : target?.dormant ? '<div class="hint">项目窗口已关闭，打开对话后可重命名或归档／删除</div>' : actions === null && !codexThread ? '<div class="hint">正在读取会话操作…</div>' : '',
   ].filter(Boolean).join('');
   const owner = (target ? `<div class="hint">${esc(ovCompName(target.comp))} · ${esc(target.projName)} · ${esc(ovAgName(target))}</div>` : '')
@@ -806,7 +812,7 @@ function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing) {
     const shown = perm ? `${esc(perm[0])}<span class="sub">${esc(perm[1])}</span>` : effort ? `${esc(effort)} · ${esc(it.label)}` : esc(it.label);
     const pick = picking
       ? `<button class="opt ${it.checked ? 'cur' : ''}" data-fusion-pick="${esc(part)}" data-label="${esc(it.label)}"><span class="lbl">${esc(it.label)}${modelPricingHtml(it.pricing, it.checked)}</span></button>`
-      : `<button class="opt ${it.checked ? 'cur' : ''}" data-kind="${kind}" data-label="${esc(it.label)}"${it.disabled ? ' disabled' : ''}${speedOption ? ` data-speed-id="${esc(it.id ?? '')}"` : ''}${currentApp === 'codex' && kind === 'model' ? ` data-model-id="${esc(it.id)}"` : ''}><span class="lbl">${shown}${detail ? `<span class="sub">${esc(detail)}</span>` : ''}${modelPricingHtml(it.pricing, it.checked)}</span>${it.label === 'Bypass Permissions' ? '<span class="tag" style="color:var(--warn)">⚠</span>' : ''}</button>`;
+      : `<button class="opt ${it.checked ? 'cur' : ''}" data-kind="${kind}" data-label="${esc(it.label)}"${it.disabled ? ' disabled' : ''}${speedOption ? ` data-speed-id="${esc(it.id ?? '')}"` : ''}${['codex', 'claude'].includes(currentApp) && kind === 'model' ? ` data-model-id="${esc(it.id)}"` : ''}><span class="lbl">${shown}${detail ? `<span class="sub">${esc(detail)}</span>` : ''}${modelPricingHtml(it.pricing, it.checked)}</span>${it.label === 'Bypass Permissions' ? '<span class="tag" style="color:var(--warn)">⚠</span>' : ''}</button>`;
     return it.params ? `<div class="optRow">${pick}<button class="paramBtn" data-params="${esc(it.id)}" data-plabel="${esc(it.label)}">参数</button></div>` : pick;
   }).join('');
   const agentRow = '';
@@ -814,7 +820,7 @@ function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing) {
   const selectedSpeed = speed?.find(row => row.checked)?.label;
   const fastRow = supportsCapability('fast') && fast && !fusion && kind !== 'fast'
     ? speed ? `<button class="opt" data-speed-open><span class="lbl">速度${selectedSpeed ? `<span class="sub">${esc(selectedSpeed)}</span>` : ''}</span></button>`
-      : `<button class="opt" data-fast="${fast.on ? 'off' : 'on'}" data-fast-menu="${kind}"><span class="lbl">Fast 模式${fast.description ? `<span class="sub">${esc(fast.description)}</span>` : ''}</span><span class="switch ${fast.on ? 'on' : ''}"></span></button>`
+      : `<button class="opt" ${fast.disabled && !fast.on ? 'disabled' : ''} data-fast="${fast.on ? 'off' : 'on'}" data-fast-menu="${kind}"><span class="lbl">Fast 模式${fast.description ? `<span class="sub">${esc(fast.description)}</span>` : ''}</span><span class="switch ${fast.on ? 'on' : ''}"></span></button>`
     : '';
   const effortState = capabilityState('effort');
   const effortEntry = kind === 'model' && !fusion && supportsCapability('effort') ? `<button class="opt" data-effort-open ${effortState.available ? '' : 'disabled'}><span class="lbl">思考强度<span class="sub">${esc(effortState.reason || lastChat?.effort || '')}</span></span></button>` : '';
@@ -1086,9 +1092,9 @@ function renderContext(info) {
   const basis = info && typeof info === 'object' ? (info.basis || 'used') : 'used';
   const pct = info == null ? null : typeof info === 'object' ? info.pct : info;
   const n = meterPercent(pct === '' ? null : pct);
-  contextInfo = info?.source === 'opencode' ? { ...info, pct: n, basis } : { pct: n, basis };
+  contextInfo = isApiApp(info?.source) ? { ...info, pct: n, basis } : { pct: n, basis };
   contextMeterOwner = contextMeterScope();
-  const local = info?.source === 'opencode';
+  const local = isApiApp(info?.source);
   const capacity = local && info.limit ? (info.limit % 1024 === 0 ? info.limit / 1024 + 'K' : info.limit) : '';
   $('meterCtxPct').textContent = n == null ? (local ? '尚未统计' + (capacity ? ' / ' + capacity : '') : '未获取') : (basis === 'remaining' ? '剩余' : '已用') + n + '%';
   const fill = $('meterCtxFill');
@@ -1166,7 +1172,7 @@ function renderPerfChip(info) {
   const interval = info.unit === 'tokens' && (info.source === 'codex' || info.rate == null);
   const rate = interval ? perfSample.rate : info.rate;
   const label = info.unit === 'characters' ? '实时字符速度' : codexInterval ? '更新区间平均速度' : interval ? '3 秒估算速度'
-    : info.source === 'opencode' ? '本次平均' : '轮次平均';
+    : isApiApp(info.source) ? '本次平均' : '轮次平均';
   const speed = rate == null ? info.busy ? codexInterval ? '待更新' : '统计中' : '—' : info.unit === 'characters' ? Math.round(rate) + ' 字符/秒' : fmtTokPerSec(rate);
   const startedAt = info.startedAt || lastChat?.generation?.start;
   const durationMs = info.busy && startedAt ? Math.max(0, Date.now() - startedAt) : info.durationMs;
@@ -1203,7 +1209,7 @@ document.addEventListener('composer-state', () => {
 });
 function renderQuota(m) {
   if ('context' in m) renderContext(m.context);
-  if (m.context?.source === 'opencode' && !m.automatic) finishPending(['正在读取上下文…']);
+  if (isApiApp(m.context?.source) && !m.automatic) finishPending(['正在读取上下文…']);
   if (m.error) { renderQuota({ missing: true, quota: [], limits: [] }); $('quotaStatus').textContent = m.error; $('quotaStatus').title = $('quotaMeters').title = m.detail || m.error; if (!m.automatic) status('额度刷新失败：' + m.error, false); return; }
   if (!m.cached || m.updated > (quotaCache.get(quotaKey())?.updated || 0)) $('quotaStatus').textContent = '';
   if (m.refreshError) { $('quotaStatus').textContent = '刷新失败，显示桌面缓存'; $('quotaStatus').title = m.refreshError; }
@@ -1239,11 +1245,13 @@ function renderQuota(m) {
 }
 function showUsageDetails(kind) {
   const context = kind === 'context';
-  const local = context && contextInfo?.source === 'opencode';
+  const local = context && isApiApp(contextInfo?.source);
   const m = quotaInfo || {};
   const bars = fusionUsageBars(m);
   const value = b => b?.pct == null ? String(b?.value || '未获取') : `${b.basis === 'remaining' ? '剩余' : '已用'} ${b.pct}%`;
   const rows = local ? `<p>${contextInfo.used == null ? '尚未统计' : esc(String(contextInfo.used))} / ${contextInfo.limit == null ? '未获取' : esc(String(contextInfo.limit))} tokens</p><p>模型 · ${esc(contextInfo.model)}</p>${contextInfo.updated ? `<p>上次调用 · ${esc(new Date(contextInfo.updated).toLocaleString())}</p>` : ''}<p class="hint">显示最近一次有效模型调用的 token 用量；生成期间保留上次调用数据。</p>`
+    + (contextInfo.nativeCostUsd == null ? '' : `<p>SDK 累计用量估算 · USD ${esc(String(contextInfo.nativeCostUsd))}</p>`)
+    + (!contextInfo.nativeRateLimit ? '' : `<p>Claude 原生额度状态 · ${esc(contextInfo.nativeRateLimit.status || '')}</p>`)
     : context ? `<p>${esc(value(contextInfo))}</p><p class="hint">上下文表示当前会话的上下文容量使用情况，与账号额度分别统计。</p>`
     : `<p class="hint">额度表示账号在对应周期内的使用限制，百分比统一显示剩余额度。</p>` + (m.plan ? `<p>方案 · ${esc(m.plan)}</p>` : '') + (m.missing || !bars.length ? '<p>未获取额度数据</p>' : bars.map(b => `<p>${esc(b.label)} · ${esc(value(b))}${b.detail ? `<br><span class="hint">${esc(b.detail)}</span>` : ''}${b.reset ? `<br><span class="hint">${esc(b.reset)}</span>` : ''}</p>`).join(''))
       + (m.extra ? `<p>额外用量余额 · ${esc(m.extra)}</p>` : '');
@@ -1335,6 +1343,10 @@ function showAgentManager(refresh = false) {
       const note = connLaunchNote(a) || (ready || a.running ? '已连接' : a.reason || '未启动 · 点击启动后在后台运行');
       return `<label class="opt agentManageRow"><span class="optLogo" data-logo="opencode"></span><span class="lbl">OpenCode<span class="sub">${esc(I18N.tr(note))}</span></span>${a.installed === true ? `<input type="checkbox" data-agent-start="opencode" aria-label="OpenCode" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label>`;
     }
+    if (a.app === 'claude') {
+      const note = a.installed ? '按需运行，无需启动' : a.reason || '未安装';
+      return `<label class="opt agentManageRow"><span class="optLogo" data-logo="claude"></span><span class="lbl">Claude Code<span class="sub">${esc(I18N.tr(note))}</span></span></label>`;
+    }
     const note = connLaunchNote(a) || (ready ? '已连接' : a.running ? '已运行，请开启调试端口' : a.reason || (a.installed === null ? '安装状态待确认' : '未启动'));
     return `<label class="opt agentManageRow"><span class="cTile cBrand agentManageLogo"><img class="on-dark" src="logo-${a.app}-dark.svg" alt=""><img class="on-light" src="logo-${a.app}-light.svg" alt=""></span><span class="lbl">${esc(a.name)}<span class="sub">${esc(I18N.tr(note))}</span></span>${a.installed === true ? `<input type="checkbox" data-agent-start="${a.app}" aria-label="${esc(a.name)}" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label><details data-compatibility-app="${a.app}" ${compatibilityOpen.has(compatibilityKey(a.app)) ? 'open' : ''}><summary>${esc(I18N.tr('版本与适配'))}</summary><pre class="hint">${esc(compatibilityText(a.app))}</pre><button class="opt" data-compatibility-refresh="${a.app}">${esc(I18N.tr('重新检查适配'))}</button></details>`;
   };
@@ -1401,6 +1413,119 @@ function bindAutostartSwitch(row, computer) {
   readOrSet();
 }
 
+function showHubSettings() {
+  const computer = currentComputer();
+  if (!computer) return;
+  openSheet('hub-settings', `<h3>自建 Hub</h3><p class="hint" id="hubConnectionState" role="status">正在读取…</p>
+    <form id="hubPairForm" class="terminalSizeForm" hidden>
+      <label>Hub URL<input name="url" type="url" placeholder="https://hub.example.com" required></label>
+      <label>一次性配对码<input name="code" type="password" autocomplete="off" required></label>
+      <label><input name="control" type="checkbox">允许控制 Agent、文件和终端</label>
+      <button type="submit">连接并申请配对</button>
+    </form>
+    <div id="hubPairedActions" class="askBtns" hidden><button id="hubDisconnect" type="button">断开本机</button></div>
+    <div id="hubDeviceList"></div>`);
+  const connection = $('hubConnectionState');
+  const form = $('hubPairForm');
+  const submit = form.querySelector('[type=submit]');
+  const disconnect = $('hubDisconnect');
+  const states = { disabled: '未连接', connecting: '连接中', approval_pending: '等待 Hub 机主批准',
+    online: '在线', offline: '离线，正在重新连接', managed_elsewhere: '由另一已配对入口管理',
+    local_authorization_revoked: '本机授权已失效', device_not_paired: 'Hub 配对已失效',
+    hub_identity_changed: 'Hub 身份已变更', unsupported_protocol_version: 'Hub 协议版本不兼容',
+    connection_replaced: '同一设备已通过另一实例连接 Hub' };
+  const errors = { hub_wss_required: '请输入有效的 HTTPS 或 WSS 地址', invalid_hub_pairing: '请检查一次性配对码',
+    hub_disconnect_before_pairing: '请先断开现有 Hub', hub_local_authorization_required: '此入口没有管理权限' };
+  const current = () => connection.isConnected && sheetKind === 'hub-settings' && currentComputer()?.key === computer.key;
+  let busy = false;
+  const update = async action => {
+    if (busy || !current()) return;
+    busy = true;
+    submit.disabled = disconnect.disabled = true;
+    try {
+      const res = action ? await post('/api/hub', action, { computer }) : await api('/api/hub', { computer });
+      const data = await res.json();
+      if (!current()) return;
+      if (!res.ok) throw Error(errors[data.error] || '无法连接电脑上的 Hub 设置');
+      const managing = data.state !== 'managed_elsewhere';
+      const active = managing && data.state !== 'disabled';
+      connection.textContent = (states[data.state] || '无法读取状态') + (active && data.url ? ' · ' + data.url : '')
+        + (data.state === 'approval_pending' && data.binding_fingerprint ? ' · ' + data.binding_fingerprint : '');
+      form.hidden = !managing || active;
+      $('hubPairedActions').hidden = !active;
+      if (form.hidden) form.elements.code.value = '';
+      if (!active && data.url && !form.elements.url.value) form.elements.url.value = data.url;
+      $('hubDeviceList').innerHTML = (data.devices || []).map(row =>
+        `<div class="opt"><span class="lbl">${esc(row.name)}</span><span class="tag">${row.online ? '在线' : '离线'}</span></div>`).join('');
+    } catch (error) {
+      if (current()) connection.textContent = error instanceof TypeError ? '无法读取电脑上的 Hub 设置' : error.message;
+    } finally {
+      busy = false;
+      submit.disabled = disconnect.disabled = false;
+    }
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    const { url, code, control } = form.elements;
+    void update({ action: 'pair', url: url.value.trim(), code: code.value.trim(), control: control.checked });
+  };
+  disconnect.onclick = () => void update({ action: 'disconnect' });
+  const poll = async () => {
+    await update();
+    if (current()) setTimeout(poll, 3000);
+  };
+  void poll();
+}
+
+function showTaskDiagnostics() {
+  if (store.get('developer-mode') !== '1') return;
+  const computer = currentComputer();
+  const last = computer && store.get('task-diagnostics-last:' + computer.id + ':' + computer.device);
+  openSheet('task-diagnostics', `<h3>${I18N.tr('任务诊断')}</h3>
+    <form id="taskDiagnosticsForm" class="terminalSizeForm">
+      <label class="lbl">${I18N.tr('查询方式')}
+        <select name="kind"><option value="task_id">task_id</option><option value="operation_id"${last ? ' selected' : ''}>operation_id</option></select>
+      </label>
+      <label class="lbl">${I18N.tr('诊断编号')}
+        <input name="id" type="text" value="${esc(last || '')}" required maxlength="36" spellcheck="false" autocomplete="off">
+      </label>
+      <button class="opt" type="submit">${I18N.tr('读取轨迹')}</button>
+      <p class="hint" id="taskDiagnosticsStatus" role="status"></p>
+      <pre id="taskDiagnosticsResult" class="ovRaw" style="white-space:pre-wrap;overflow-wrap:anywhere" hidden></pre>
+    </form>
+    <button class="opt" id="taskDiagnosticsBack">${I18N.tr('返回菜单')}</button>`);
+  const form = $('taskDiagnosticsForm'), status = $('taskDiagnosticsStatus'), output = $('taskDiagnosticsResult');
+  $('taskDiagnosticsBack').onclick = showMainMenu;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!computer?.relay) { status.textContent = I18N.tr('请先连接电脑'); return; }
+    const id = form.elements.id.value.trim();
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
+      status.textContent = I18N.tr('请输入有效的 UUID');
+      return;
+    }
+    form.querySelector('[type=submit]').disabled = true;
+    status.textContent = I18N.tr('正在读取轨迹…');
+    output.hidden = true;
+    output.textContent = '';
+    try {
+      const query = new URLSearchParams({ [form.elements.kind.value]: id });
+      const response = await api('/api/task-diagnostics?' + query, { computer });
+      if (!response.ok) throw new Error('无法读取任务诊断');
+      const value = await response.json();
+      if (!form.isConnected || currentComputer()?.id !== computer.id || currentComputer()?.device !== computer.device) return;
+      if (!value.traces?.length) { status.textContent = I18N.tr('没有可用的诊断记录'); return; }
+      output.textContent = JSON.stringify(value, null, 2);
+      output.hidden = false;
+      status.textContent = '';
+    } catch {
+      if (form.isConnected) status.textContent = I18N.tr('无法读取任务诊断');
+    } finally {
+      if (form.isConnected) form.querySelector('[type=submit]').disabled = false;
+    }
+  };
+}
+
 let usageTimer = null;
 function showMainMenu() {
   const home = !document.body.classList.contains('conv');
@@ -1426,11 +1551,12 @@ function showMainMenu() {
   const permission = lastChat?.permission || (currentApp === 'devin' ? lastChat?.mode : null);
   const modelItems = `
     ${currentApp === 'cursor' && lastChat?.mode ? `<button class="opt" data-act="mode"><span class="lbl">${I18N.tr('模式')}<span class="sub">${esc(lastChat.mode === 'Bypass Permissions' ? '⚠ 绕过权限' : lastChat.mode)}</span></span></button>` : ''}
+    ${currentApp === 'claude' && viewSel.split('|').at(-1) ? '<button class="opt" data-act="claude-goal"><span class="lbl">Goal</span></button>' : ''}
     ${permission || currentApp === 'codex' && windowReady ? `<button class="opt" data-act="permission"><span class="lbl">权限模式${permission ? `<span class="sub">${esc(permission)}</span>` : ''}</span></button>` : ''}
     <button class="opt" data-act="screen"><span class="lbl">画面<span class="sub">查看绘图与仿真窗口</span></span></button>
     ${currentApp === 'codex' ? '<button class="opt" data-act="codexRetryMenu"><span class="lbl">Codex 自动重试<span class="sub">' + (codexAutoRetryEnabled() ? `已开启 · 最多 ${codexAutoRetryCount()} 次` : '已关闭') + '</span></span><span class="tag">›</span></button>' : ''}
     ${supportsCapability('settings') ? '<button class="opt" data-act="settings"><span class="lbl">设置</span></button>' : ''}
-    ${['cursor', 'devin', 'codex', 'fusion', 'opencode'].includes(currentApp) ? `<button class="opt" data-act="executionToggle" role="switch" aria-checked="${executionRecordsShown()}"><span class="lbl">显示执行指令<span class="sub">包含工具读取和搜索记录；关闭后在本轮结束时隐藏</span></span><span class="switch${executionRecordsShown() ? ' on' : ''}" aria-hidden="true"></span></button>` : ''}
+    ${['cursor', 'devin', 'codex', 'fusion', 'opencode', 'claude'].includes(currentApp) ? `<button class="opt" data-act="executionToggle" role="switch" aria-checked="${executionRecordsShown()}"><span class="lbl">显示执行指令<span class="sub">包含工具读取和搜索记录；关闭后在本轮结束时隐藏</span></span><span class="switch${executionRecordsShown() ? ' on' : ''}" aria-hidden="true"></span></button>` : ''}
     ${lastChat?.changed && !lastChat?.readonly ? `<button class="opt" data-act="toggleChanges"><span class="lbl">${hiddenChangeNotices.has(changeNoticeKey()) ? '显示改动' : '隐藏改动提示'}</span></button>` : ''}`;
   const connectionItems = `
     <button class="opt" data-act="agentManager"><span class="lbl">Agent 管理<span class="sub">检测安装状态、选择并启动 Agent</span></span></button>
@@ -1439,7 +1565,9 @@ function showMainMenu() {
     ${inApp ? '<button class="opt" data-act="changeUrl"><span class="lbl">更换 App 地址</span></button>' : ''}
     <button class="opt" data-act="reconnect"><span class="lbl">重新连接</span></button>
     <button class="opt" data-act="devices"><span class="lbl">已配对设备</span></button>
+    <button class="opt" data-act="hubSettings"><span class="lbl">自建 Hub</span></button>
     <button class="opt" data-act="logout"><span class="lbl">删除这台电脑</span></button>`;
+  const developerMode = store.get('developer-mode') === '1';
   const settingsItems = `
     ${iosApp && !window.AgentRemoteApp?.pushRegister ? '' : notifyItem}
     ${inApp && appVersion ? update : ''}
@@ -1447,11 +1575,18 @@ function showMainMenu() {
     ${inApp && window.AgentRemoteApp?.listenStatus ? '<button class="opt" data-act="bg"><span class="lbl">后台连接<span class="sub">状态、电池优化、立即重连</span></span></button>' : ''}
     <button class="opt" data-act="cache"><span class="lbl">会话缓存<span class="sub">手机上保存的对话记录，可折叠、可清除</span></span></button>
     <button class="opt" data-act="lang"><span class="lbl">语言 / Language<span class="sub">中文 · English（${I18N.lang === 'en' ? 'English' : '中文'}）</span></span></button>
+    <button class="opt" id="developerModeSwitch" role="switch" aria-checked="${developerMode}"><span class="lbl">${I18N.tr('开发者模式')}</span><span class="switch${developerMode ? ' on' : ''}" aria-hidden="true"></span></button>
+    ${developerMode ? `<button class="opt" id="taskDiagnosticsEntry"><span class="lbl">${I18N.tr('任务诊断')}</span></button>` : ''}
     <button class="opt" id="viewportTraceEntry"><span class="lbl">页面布局记录</span></button>`;
   openSheet('main', `<div class="mainMenuHeader"><h3>菜单</h3><div class="mainMenuActions"><button class="menuHeaderAction" data-act="transfer" aria-label="${esc(I18N.tr('文件传输'))}" title="${esc(I18N.tr('文件传输'))}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 16V4m0 0L3 8m4-4 4 4M17 8v12m0 0 4-4m-4 4-4-4"/></svg></button><button class="menuHeaderAction" data-act="localVoiceMenu" aria-label="${esc(I18N.tr('语音输入'))}" title="${esc(I18N.tr('语音输入'))}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button class="menuHeaderAction menuComputer" data-act="computers" aria-label="${esc(I18N.tr('电脑'))}" title="${esc(I18N.tr('电脑'))}">${CONN_HOST_SVG}</button></div></div>${entryItem}${manageItem}${fusionItem}${phoneItem}${document.body.classList.contains('conv') ? menuGroup('model', '模型', (appName ? `<div class="pSec">${esc(appName)}</div>` : '') + modelItems) : ''}
     ${menuGroup('general', '通用', menuGroup('connection', 'Agent 与连接', connectionItems, false)
       + menuGroup('settings', '应用设置与帮助', settingsItems, false))}<p class="hint">网页版本 ${esc(APP_VERSION)}</p>`);
   $('viewportTraceEntry').onclick = showViewportTrace;
+  $('developerModeSwitch').onclick = () => {
+    store.set('developer-mode', developerMode ? null : '1');
+    showMainMenu();
+  };
+  if (developerMode) $('taskDiagnosticsEntry').onclick = showTaskDiagnostics;
   if (phone) bindPhoneChatMenu($('sheet').querySelector('[data-phone-chat-panel]'), phone);
   if (home) bindAutostartSwitch($('menuAutostartRow'), computer);
 }
