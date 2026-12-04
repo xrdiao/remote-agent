@@ -47,7 +47,7 @@
 | query 的 AsyncIterator 输入，query.close / interrupt 与设置、metadata 方法，options.cwd / resume / sessionId / permissionMode、canUseTool、逐回合 message UUID | 提交、实际权限、长工具取消和回复绑定。server/drivers/claude/state.mjs、server/drivers/claude/driver.mjs |
 | system/init、user、assistant、stream_event、result、tool_progress、command_lifecycle、active_goal、rate_limit_event；session_id、uuid、user_message_uuid / user_message_uuids、parent_tool_use_id、tool_use_id、terminal_reason、is_error | 原生用户消息、进度、审批、取消与终态。tool_progress 为补充证据。server/drivers/claude/{state,protocol,transcript}.mjs |
 | canUseTool 允许或拒绝的响应对象、AskUserQuestion 工具输入、原生权限回调 on tool result / aborted_tools / aborted_streaming | 精确审批和中断。server/drivers/claude/{protocol,state,task}.mjs |
-| 选择的 CLI（含 RA_CLAUDE_BIN）、agents --json、auth status，以及 SDK CLI 的环境和入口保护 | CLI 运行、当前会话归属与登录状态。实际选中的 CLI 与 SDK 的 bundled CLI 版本分开。server/drivers/claude/sdk.mjs |
+| 选择的 CLI（含 RA_CLAUDE_BIN）、--version、agents --json、auth status，以及 SDK CLI 的环境和入口保护 | CLI 运行、当前会话归属与登录状态。实际选中的 CLI 与 SDK 的 bundled CLI 版本分开。server/drivers/claude/sdk.mjs |
 | /goal 与本地会话项、@ 文件引用与附件 content blocks | 支持读取、设置、清除目标。没有原生可核对的目标暂停和恢复契约。server/drivers/claude/{state,file-mentions,session-management}.mjs |
 
 ## OpenCode
@@ -73,3 +73,15 @@
 | OpenCode | 1.15.5 | 已证实 RA 原生失败判定与保留 SQLite 错误。服务未完成成功发送验收，版本仍为未验证。 |
 
 实机任务 ID、回执与限制见 [native-driver-progress.md](native-driver-progress.md) 和 [v566-review.md](../repair/v566-review.md)。
+
+## 运行时探测和回执
+
+在 `ra_read` 调用 `list_app_capabilities` 后，查看 `apps.<app>.compatibility`。其中 `actions` 汇总动作状态，`transports` 保留各个 CDP 窗口、App Server、SDK 或 HTTP API 的观察。每项包含版本及版本证据、观察时间和动作原因。有多个传输或窗口且结论不一致时，汇总报告 `degraded/native_transport_capabilities_differ`，以需要使用的传输明细为准。
+
+- `supported` 表示已看见关键方法或符合预期的现有原生回执。
+- `degraded` 表示还未观察到足够证据、响应形状变化或存在能力有限的兼容路径。关闭的侧栏、未挂载的 composer、还未发生的审批回调或还未执行的写动作都可能处于此状态。
+- `unsupported` 表示已有明确证据表明接口缺失，或该驱动没有声明这个动作。
+
+桌面驱动在 CDP 窗口首次连接和 renderer 重建时进行只读检查。Codex App Server 从现有握手、RPC 回执和服务端请求读取事实。OpenCode 复用健康检查、HTTP 读取和 SSE 响应。Claude 检查已加载的 SDK 导出，通过已选定的 CLI 执行一次 `--version`，并从已有 Query 和初始化帧补齐动态接口。探测不会创建原生会话、填写草稿或发送试探消息。
+
+`version_status` 分为 `verified`、`unverified`、`unavailable`。只有表中有明确版本与实机证据的动作会出现在 `verified_actions`。未验证版本继续使用原有操作路径。确认接口缺失或变形、读到未验证版本时，在中继日志寻找 `[native-compatibility:` 前缀。日志包含版本、动作和接口名，不包含原生响应正文、提示词或认证内容。派发仍以同次回执中的 `actions`、原生归属和原生审批为准。

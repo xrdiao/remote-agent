@@ -716,3 +716,14 @@ Fusion 观察另覆盖 2×、5×、10× 的原回执。在首个窗口到期后�
 最终离线回归 331 通过，0 失败。syntax、imports、page-exports、protocol、app-shell、arch 全部通过。驱动外专属分支仍为 5 处白名单，入口直接导入 42，20 个动作统计均在基线内。本轮验证使用隔离 HOME 和夹具。
 
 最后一个产品提交为 d3c72ea，运行时源指纹为 37f2c432bd2e39b0f8f52eb7ba711ba803845e0c64db95521adb640a99ffc4aa。
+
+## 外部软件兼容性探测
+
+- [外部接口清单及版本证据](external-contracts.md) 收录五个软件的 DOM、React、SDK、CLI 和传输协议。历史验收缺少原生版本号的项目没有补填精确版本。运行时版本表只将确切证据覆盖的动作列为已验证。
+- Cursor、Devin、Codex 窗口首次连接和 renderer 重建时检查已存在的控件、模型入口和方法。未挂载的控件显示 `degraded`，明确缺失的接口显示 `unsupported`。探测不会聚焦窗口、打开菜单或提交内容。
+- Codex App Server 和 OpenCode 复用已有 RPC／HTTP／SSE 观察，Claude 从当前 SDK 导出、选定 launcher 的 `--version` 以及正常 Query 初始化和回调取得证据。未使用的写动作保留待观察原因。未验证版本和兼容性告警不会成为新的派发门槛。
+- `list_app_capabilities` 新增 `compatibility.actions` 和 `compatibility.transports`。现有派发能力字段保留，明确的兼容性异常和未验证版本按观察记录告警。
+- 新增 9 个离线用例，覆盖 Cursor 与 Devin 的提交接口缺失、未挂载的 Devin、Codex 版本与传输聚合、Codex RPC 变形、OpenCode 读取端点变化、Claude SDK 和 CLI 的互相独立以及新旧中断能力。夹具检查告警、回执和探测期间零原生提交。
+- 离线回归 340 通过，0 失败。syntax、imports、page-exports、protocol、app-shell、arch 全部通过。page-exports 仍为 196，arch 仍为 5 处已审分支、42 处直接导入，20 个动作统计都在基线内。本轮未进行实机验收，正式 3939 未操作。
+
+最后一个产品提交为 `2162b691488b7aef7f105607a66370096ff0adee`，运行时源指纹为 `49667cc93131440abc5e0e32b9b28b4ae7fe9dcb010a2dbe79d55371522686ae`。
