@@ -1,4 +1,5 @@
 import { timing } from '../../task-timing.mjs';
+import { describeUnknown } from './task-unknown.mjs';
 import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, isWindowlessTask, taskAddressCapability,
   taskSendModes, taskSessionKey, taskTransport, validTaskAddress, waitsForIdleQueue } from '../../agents/definitions.mjs';
 // RA MCP durable task lifecycle, independent of the OAuth transport.
@@ -268,6 +269,8 @@ function save(row,create=false, { preserveUpdated = false } = {}) {
     row.prompt_sha256=digest;
   }
   assertTaskTransition(previous, row);
+  if (row.state === 'UNKNOWN' && (previous?.state !== 'UNKNOWN' || !row.unknown_origin))
+    row.unknown_origin = describeUnknown(row, true);
   if (!preserveUpdated) row.updated=Date.now();
   migrateDesktopEvent(row);
   const newEvents = applyDurableAttention(previous, row);
@@ -317,6 +320,7 @@ function publicTask(row, { waitingReason, nativeObservedAt } = {}) {
   const {prompt,native_submission,codex_submit,approval_native_command,automatic_route,routing_settings,event_approval_keys,dispatch_intent,desktop_callback,outbound_events,pending_continuation,route_diagnostic,unknown_settlement,exclusive_approval_client, ...rest}=row;
   return {...rest,...(dispatch_intent ? {dispatch_operation_id:dispatch_intent.operation_id} : {}),
     ...(exclusive_approval_client ? {exclusive_approval:true} : {}),
+    ...(row.state === 'UNKNOWN' && { unknown_origin: describeUnknown(row) }),
     prompt_preview:limit(prompt,700),prompt_sha256:crypto.createHash('sha256').update(prompt).digest('hex'),
     state_source: nativeObservedAt ? 'native_observation' : 'task_ledger', fresh: !!nativeObservedAt,
     ...(nativeObservedAt ? { state_observed_at: nativeObservedAt } : {}),
@@ -640,6 +644,7 @@ export function listTasks(device, options) {
   return { ...page, tasks: rows.map(row => publicTask(row)) };
 }
 export function getStoredTask(device,id) {return publicTask(load(device,id));}
+export const listTaskUnknownSources = (device, options) => store.unknownSources(device.id, options);
 
 const canReconcileAdapterSubmission = row => nativeTaskLedger(row.app)?.canReconcile?.(row) === true;
 function markNativePreflight(row) {

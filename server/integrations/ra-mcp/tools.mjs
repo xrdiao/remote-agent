@@ -547,6 +547,7 @@ async function exec(device,name,args,options) {
       if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
     } }));
   if(name==='list_tasks')return taskService.listTasks(device,args);
+  if(name==='list_task_unknown_sources')return taskService.listTaskUnknownSources(device,args);
   if(name==='list_dispatch_capacity')return listDispatchCapacity(device,args.app);
   if(name==='read_task_output'){
     const t=taskService.getStoredTask(device,args.task_id);

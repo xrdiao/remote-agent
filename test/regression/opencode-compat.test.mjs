@@ -635,6 +635,11 @@ run('OpenCode late evidence settles the stored task through its original fence',
   const before = count('POST', '/prompt_async');
   const { value } = await submit('late-state-no-reader', 'recover an exact native completion');
   assert.equal(value.result.state, 'UNKNOWN');
+  assert.equal(value.result.unknown_origin.phase, 'submit');
+  assert.equal(value.result.unknown_origin.window, 'opencode_ack');
+  const report = await good('read', 'list_task_unknown_sources', { app });
+  assert.equal(report.state_source, 'task_ledger');
+  assert(report.sources.some(row => row.app === app && row.phase === 'submit' && row.window === 'opencode_ack'));
   const state = await expect(() => stored(value.task_id), row => row.state === 'COMPLETED');
   assert.equal(state.native_message_id, value.result.dispatch_boundary.message_id);
   assert.equal(count('POST', '/prompt_async'), before + 1);
