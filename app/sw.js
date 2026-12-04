@@ -22,7 +22,7 @@ const SHELL = ['push-sw.js?v=566', 'js/shared-rules.js?v=501', 'js/ui-helpers.js
   'katex/fonts/KaTeX_Size4-Regular.woff2', 'katex/fonts/KaTeX_Typewriter-Regular.woff2',
   'logo-fusion.svg', 'logo-opencode.svg', 'logo-opencode-dark.svg', 'logo-opencode-light.svg', 'logo-cursor-dark.svg', 'logo-cursor-light.svg',
   'logo-devin-dark.svg', 'logo-devin-light.svg',
-  'logo-agy.svg', 'logo-claude-dark.svg', 'logo-claude-light.svg',
+  'logo-agy.svg?v=570', 'logo-claude-dark.svg', 'logo-claude-light.svg',
   'logo-codex-dark.svg', 'logo-codex-light.svg'];
 const SHELL_ASSETS = new Set(SHELL.filter(path => path !== './' && path !== 'index.html').map(path => new URL(path, self.registration.scope).href));
 const SHELL_ENTRIES = new Set(['./', 'index.html'].map(path => new URL(path, self.registration.scope).pathname));

@@ -3,7 +3,7 @@ const PRIMARY = /^(run|allow|accept|approve|keep|continue|build|yes|retry|运行
 // Apps driven through a local API or runtime instead of an editor window.
 const localRuntimeApps = { opencode: 'OpenCode', claude: 'Claude Code', agy: 'Antigravity' };
 const agentNames = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', ...localRuntimeApps };
-const agentBrandFiles = { agy: 'logo-agy.svg' };
+const agentBrandFiles = { agy: 'logo-agy.svg?v=570' };
 const agentBrand = (app, theme) => agentBrandFiles[app] || `logo-${app}-${theme}.svg`;
 const executionAppIds = Object.keys(agentNames).filter(app => app !== 'fusion');
 const isApiApp = app => Object.hasOwn(localRuntimeApps, app);
