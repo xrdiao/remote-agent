@@ -8,7 +8,7 @@ const OV_RANK = { done: 0, wait: 1, err: 1, run: 2, idle: 3, unknown: 4 };
 const OV_AGENT = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', opencode: 'OpenCode', claude: 'Claude Code' };
 const OV_EN = {
   '返回概览': 'Back to overview', '上一级': 'Up one level', '菜单': 'Menu', '全部': 'All', '在线': 'Online', '项目': 'Projects', '会话': 'Sessions',
-  '工作台': 'Workbench', '文件': 'Files', 'RA 终端': 'Terminal', '待确认': 'Needs approval', '同步': 'Sync', '新建': 'New',
+  '工作台': 'Workbench', '文件': 'Files', 'RA 终端': 'Terminal', '待确认': 'Needs approval', '传输': 'Transfer', '新建': 'New',
   '未读取到有改动的会话': 'No sessions with reported changes', '查看改动的会话': 'Sessions with changes',
   '概览': 'Overview', '全部电脑': 'All computers', '电脑范围': 'Computer scope', '不常用': 'Infrequent', '打开对话': 'Open conversation', '进行中': 'In progress',
   '查找地址…': 'Finding address…', '连接电脑…': 'Connecting…', '正在读取项目与会话…': 'Loading projects and sessions…',
@@ -400,7 +400,7 @@ function ovComputerGroup(e, all, projs, single) {
   const online = status === 'online' && !e.foreign;
   const tools = link?.authed && !e.foreign ? [
     ['computer-editor', '文件', OV_ICON.folder, online], ['computer-diff', 'Diff', OV_ICON.diff, online],
-    ['computer-terminal', 'RA 终端', OV_ICON.terminal, true], ['computer-transfer', '同步', OV_ICON.sync, true],
+    ['computer-terminal', 'RA 终端', OV_ICON.terminal, true], ['computer-transfer', '传输', OV_ICON.sync, true],
   ].filter(([, , , available]) => available).map(([event, label, icon]) => `<button type="button" class="ov-computer-tool" data-ov="${event}" data-id="${id}">${icon}<span>${ovT(label)}</span></button>`).join('') : '';
   const catalog = online ? link?.metadata.get('agentCatalog')?.agents || [] : [];
   const apps = [...new Set([...(st?.data?.windows || []).map(row => row.app), ...catalog.filter(a => a.installed || a.running).map(a => a.app)])].filter(app => OV_AGENT[app]);
