@@ -747,3 +747,40 @@ Fusion 观察另覆盖 2×、5×、10× 的原回执。在首个窗口到期后�
 - 新增 6 个离线用例，覆盖文档引用固定、只读扫描、下载校验、UNKNOWN 策略、内容完整性、所有权与只读查询和语音 worker 观察。离线回归 359 项通过，六项 check 全部通过，arch 指标保持在基线内。
 
 最后一个实现提交为 115f34dddb8d6525f48117e8e64843293bc63424，运行时源指纹为 0c2bdbd240e0072e504f9b13d2a9a1bc990999ef7b2c46554cbee53cb1712642。
+
+## v567 双机上线与在线复测 · 2026-12-03 PST
+
+仅将 origin/repair/v566 从 b202ee3 推送到 90563c66。两台切换前的旧运行时指纹均为 c9d1d388e6c0009ede0e19befd321402e41f83b21538f6f2b4278098492308bc，完整任务账本无在途，容量记录五个软件均为零。两台由独立 systemd 用户单元执行，六项 check 全部通过。NUC 先以检出模式切换，Claude 核心项通过后，lihe 才用补丁模式切换。lihe 补丁排除 Markdown，正反向 apply --check 均通过。
+
+两台最终 HTTP 版本为 v567，运行时指纹均为 `0c2bdbd240e0072e504f9b13d2a9a1bc990999ef7b2c46554cbee53cb1712642`。下列时间为日志原文 UTC。
+
+| 主机 | 稳定记录与最终状态 | 确认日志 |
+| --- | --- | --- |
+| lihe 正式 3939 | `2026-12-04T02:02:32.468Z STABLE pid=2563558 boot=e9a0727ca85b4cc1a1d875e383d07390 restarts=0`，最终 `ActiveState=active`、`NRestarts=0`。 | `2026-12-04T02:19:49.260Z CONFIRMED 0c2bdbd240e0072e504f9b13d2a9a1bc990999ef7b2c46554cbee53cb1712642` |
+| NUC 3939 | `2026-12-04T01:59:54.065Z STABLE pid=593541 boot=3b3191ba65ad46aca0741ed3b67dab63 restarts=0`，最终 `ActiveState=active`、`NRestarts=0`，工作树 HEAD 为 `90563c6686c33c80ed8f39f2d1e07d0da5336685`。 | `2026-12-04T02:20:15.981Z CONFIRMED 0c2bdbd240e0072e504f9b13d2a9a1bc990999ef7b2c46554cbee53cb1712642` |
+
+lihe 确认文件和日志位于 `/home/lihe/.agent-remote/deploy/release-o1kfxC/{confirm,switch.log}`。NUC 位于 `/home/oem/.agent-remote/deploy/release-2JSaNl/{confirm,switch.log}`。lihe 正向补丁 SHA-256 为 `1c033e43f4139cf59b1b0884d7ae14527b13848541d782ccdb81e8034ea59589`，反向为 `f79c7ab75b376ae995772f6c693c6a48edca3b35046341d5d9a00884891db499`。两台在各自确认期限内核对了确认文件、指纹、服务和 HTTP 状态，没有发生自动回滚。
+
+### 在线复测回执
+
+| 项目 | 原任务和操作 ID | 实际结果 |
+| --- | --- | --- |
+| NUC Claude 前台 Bash 审批后取消 **PASS** | 任务 `ec171500-0090-454d-852d-26abdf8077c1`，发起 `851ce36b-23b7-4406-8ec1-b4bccbc79f16`，审批请求 `c1dfc8ca-ae72-40df-a1f5-242ca36085b9`，审批操作 `a519d374-a0e2-42ce-b7a8-9106312a9e63`，取消 `d89f8a9a-ad3d-4891-8ea8-32175ececad3` | 60 秒前台 Bash 的原生权限等待后，`approval_response.state="CONFIRMED"`、`evidence.method="canUseTool"`、`evidence.outcome="answered"`。批准后读到 `RUNNING`。取消回执的核心字段为 `{"state":"RUNNING","cancel_requested":true,"note":"native_cancel_requested_unconfirmed","cancel_waiting":{"reason":"native_tool_exit","detail":"等待工具结束"}}`。结果 `{"state":"CANCELLED","note":"native_turn_interruption_confirmed","native_result_id":"e031dec9-388e-45c2-9aca-a0bde3b88553"}`，距取消操作开始 352 ms。采样无 UNKNOWN。 |
+| lihe Codex 后台新建、续写与对账 **PASS** | 锚点 `a289661d-af38-42c3-bde3-47d144a53d0d`，操作 `db3d5ef9-5561-418c-a8dc-5f78ab199960`。续写 `bb62bb9d-9a82-41a3-b9e0-06da6f978d4a`，操作 `608e6035-5f5a-4b39-824a-49bf4ce11f01`。对账操作 `a554b1ad-b9a8-4370-8d3f-058a069e30d2`。 | 原线程 `01a23ecd-ccb6-7450-8de7-049d8c01145b`。锚点和续写均由 ACKNOWLEDGED 转 COMPLETED，输出为 `RA_90563C66_CODEX_ANCHOR_OK` 和 `RA_90563C66_CODEX_CONTINUE_OK`。续写 `reason="explicit_continuation"`，原锚点对账 `state="COMPLETED"`。 |
+| lihe Devin 免审批续写 **PASS** | `eaff9cba-ec54-4581-8da9-b37b9fde89ef`，操作 `37cea176-7296-45b2-a6a7-517300cf68f3` | 在 native-final-devin 的 `acp/devin-cli/bevel-reptile`，`reason="explicit_continuation"`，`{"state":"COMPLETED","output":"RA_90563C66_DEVIN_NOAPPROVAL_OK","native_message_id":"acp57","native_result_id":"acp59"}`。原生提交证据 `{"branch":"shared_acp","draft_ready_at":1796350595362,"handler":"onSubmit","handler_called_at":1796350595362,"accepted_at":1796350595644,"native_message_id":"acp57"}`。 |
+| lihe Devin 需审批续写 **FAIL** | `ba66c223-2b81-41e9-9b93-a7cc8f17019d`，操作 `da71962e-3c40-4049-863c-3e5a2aa51176`。第二次 `6e5ce12c-3efa-41ff-89bb-a601911bab38`，操作 `cadcf4a3-c87e-4e8c-a031-77e19550586e`。 | 首次 `{"state":"FAILED","error":"native_devin_submission_not_triggered","native_submit_observation":{"branch":"shared_acp","failure_reason":"input_empty"}}`。输入框残留 QA 草稿，第二次 `{"state":"FAILED","error":"native_window_busy_waiting_or_draft"}`。两条均未产生原生消息 ID 或 UNKNOWN。这一轮未走到 WAITING 和 approve_task。 |
+| lihe Devin 切回原会话前的定向尝试 | `bfb2a5f0-1a71-4d57-a370-f703245b6a0b`，操作 `d86363c5-be9f-4a41-a306-e6994ec23712`。 | 窗口原先显示 three-gondola，针对 bevel-reptile 的续写回执为 `{"state":"FAILED","error":"native_project_context_mismatch"}`。切回 bevel-reptile 后取得上面的免审批 PASS。 |
+| lihe Cursor 续写 **BLOCKED** | 未取得可核对的任务 ID。 | Gemini 回报 `native_window_not_ready`。窗口仍在浏览器验收目录 native-permission-reading。本轮没有送达或完成证据。 |
+
+### 能力与容量
+
+lihe 由 Gemini 已配对设备 `22b59edc` 提供在线结果。进一步从两台独立配对入口复核容量，五个软件均为 `{"in_use":0,"available":3,"complete":true,"unknown_in_use":false}`。Gemini 核对本轮无新增 UNKNOWN。
+
+- `list_app_capabilities.compatibility` 返回 Codex CDP 扩展 `26.1120.50957` 和 App Server，Cursor CDP `3.24.9`，Devin CDP `3.12.59/1.141.2`，Claude SDK `0.3.334`、实际 CLI `2.1.146`、捆绑 CLI `2.1.334`。OpenCode 为 unavailable。
+- `list_task_unknown_sources` 回执为 `{"total":0,"sources":[],"complete":true,"invalid_record_count":0}`。该结果属于 Gemini 当前配对设备。
+- `get_data_retention_stats.tasks` 回执为 `{"hot_records":9,"hot_unknown":0,"archived_unknown":0}`。
+- `read_task_diagnostics` 返回完整轨迹。Codex 锚点 `a289661d-af38-42c3-bde3-47d144a53d0d` 有 19 条事件，Devin 任务 `ba66c223-2b81-41e9-9b93-a7cc8f17019d` 有 18 条事件。
+
+用户明确要求在记录 Devin 审批未完成和 Cursor BLOCKED 的情况下保留两台部署。两台均已确认。Codex 临时线程 `01a23ecd-ccb6-7450-8de7-049d8c01145b` 的归档操作 `475723f1-b5ed-48c9-8aa0-d1b6110070f6` 返回 `{"state":"SUCCEEDED","result":{"ok":true}}`。NUC Claude 临时线程 `c6db6223-9fb9-44a9-ab89-157a52ee4a01` 的归档操作 `04c840bf-1e89-441c-aa9c-14c37dcfac78` 返回 SUCCEEDED，部署核对终端已关闭。
+
+原始记录位于 lihe `~/atest/ra-v566-delivery/` 的 `90563c66-nuc-receipts.json`、`90563c66-lihe-gemini-ledger.json`、`90563c66-final-receipts.json` 与两台的 `90563c66-{lihe,nuc}-switch.log`。只读接口和 Cursor 的现场摘要来自 Gemini。未重发失败任务。
