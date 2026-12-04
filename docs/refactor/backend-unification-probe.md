@@ -197,6 +197,23 @@ NUC 在 `~/atest/agy-accept/desktop-bind-RSP1uw/project` 新建隔离 Git 项目
 
 本轮会话 ID 清单为空。已按原进程关闭隔离 App，回查 CDP 控制 socket 和探查进程均已退出。NUC 测试终端关闭操作 `52f1e05e-b817-4bd6-a9cf-de64d401e686` 返回 `closed=true`。筛选回执与原始文件 SHA-256在 `_shots/backend-probe/agy-desktop-binding-nuc.json`，隔离主机的回执位于 `~/atest/agy-accept/desktop-bind-RSP1uw/`。
 
+### Antigravity App 已登录防护主 profile 复探
+
+NUC 新建隔离 Git 目录 `~/atest/agy-accept/desktop-signed-in-57Hylu/project`。使用当前防护主 profile 的运行实例做只读探查。桌面启动项与 PATH 解析到同一防护入口，桌面 Electron 主进程 `923777` 与包装器子进程在同一网络命名空间。主 profile 的 `SingletonLock` 指向该进程在命名空间内的 PID `2`。依据用户确认使用已登录的 profile，本轮未读取登录状态文件。
+
+| 项目 | 可达性 | 实测依据 |
+| --- | --- | --- |
+| 受保护的现有桌面进程 | 可达 | 启动项、防护子进程、Electron 所在命名空间和 profile 单实例锁互相吻合。只读预检操作 `35b108e4-6aef-4601-a0d4-6df6e432a1e3`。 |
+| 为现有主 profile 建立 CDP 连接 | BLOCKED | 现有进程及正常桌面启动项都没有 `--remote-debugging-pipe` 或 `--remote-debugging-port`。检查到的 profile 未发现 `DevToolsActivePort`。命名空间内两个 loopback 监听未取得 CDP 身份回执。其端口用途未确认。操作 `21884051-2c93-4267-a3ce-8413ad00d538`。 |
+| Add Folder、Local 与项目路径读回 | BLOCKED | 同一保护进程在系统无障碍总线可见，能定位一个顶层 frame。按角色探查时，其子节点未返回可访问对象，无法定位 Add Folder。操作 `762368f4-b337-43ec-a716-90e81f5fb7da`。未向界面发输入。 |
+| 新建发送和原生会话 ID | BLOCKED | 缺少项目路径读回与可操作的 renderer。未创建桌面会话。 |
+| 桌面列表、历史、续写、取消、审批、设置 | BLOCKED | 当前已登录运行实例未提供已确认的 CDP 连接，也没有本轮隔离会话可供操作。 |
+| Desktop → ACP、ACP → Desktop 双向互见 | BLOCKED | 没有新建且已绑定的桌面会话，无法取得同项目的双向对照。沿用前两轮分库存储的文件名与目录证据。 |
+
+**驱动可行性仍为部分可达。** 上轮从受保护启动时持有的 pipe 能做 CDP 探查。本轮的主 profile 正由原进程持有，原进程没有可用的 CDP 连接证据。继续保留 `agy:acp`。若下一轮允许单独操作桌面应用，可在确认空闲后正常退出，再经同一防护入口启动已登录 profile，并在启动时由探针持有本地 pipe。登录和项目边界就绪后，再用界面 Add Folder 和 Local 绑定并读回路径、验证原生 ID 及会话动作。通过后按范式 B 接入桌面传输。[Electron 启动参数](https://www.electronjs.org/docs/latest/api/command-line-switches) · [Chromium CDP pipe](https://issues.chromium.org/issues/40684524) · [Antigravity 项目入口](https://antigravity.google/docs/getting-started)
+
+本轮桌面与 CLI 会话 ID 清单均为空。复核原桌面进程仍在原命名空间，NUC 中继 `active` 且 `NRestarts=0`。RA 探查终端已关闭，操作 `215533af-305b-460f-b098-e815699ee8ee`。回执保存在 `_shots/backend-probe/agy-desktop-signed-in-nuc.json`，NUC 原始筛选证据在 `~/atest/agy-accept/desktop-signed-in-57Hylu/`。
+
 ### Antigravity CLI 的 RA 目录与续写复验
 
 本轮按 CLI 单路验收。只用 NUC `~/atest/agy-accept/ra-visual-289nOF`，先由包装器 `agy acp` 新建并发送一轮，再使用原生 `session/close`。已配对的专用浏览器核对 NUC v570 的页面资源和 Service Worker。未加载本地候选到正式服务。
