@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 正式 3939（lihe，`remote-agent.service`） | v571 `e72e4450`，补丁模式，2026-12-04T18:34:33.316Z 已确认 | `e1812b71…` |
 | NUC 3939 | v571 `e72e4450`，检出模式，2026-12-04T18:24:38.013Z 已确认 | `e1812b71…` |
-| `repair/v566`，`~/atest/ra-repair` | Codex 后台统一、Devin ACP、Grok ACP 和 agy 可选防护本地候选，PWA v571，双机已保留，最终发布门禁等待修复 | `e1812b71a7fbdbd13bf92ccc4e09e30e73423b75dcd4537c985efc4ceef213be` |
+| `repair/v566`，`~/atest/ra-repair` | Devin ACP 统一目录修复候选，PWA v571，实机复验待部署 | `cd6069ff68ab9fd7ce41d80dd6973aab7ba445668f2d637b77899b1619e6235a` |
 | `baseline/v538`，`~/atest/ra-v538` | lihe 正式 v538 功能基准 | `b8f30d26…` |
 | rong | 是否运行 3939 未核实 | — |
 
@@ -25,7 +25,7 @@ v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d
 
 ## 待确认
 
-- lihe 三个后台基本回合及 events pull 已通过。统一目录遗漏 Devin ACP 会话，最终验收未通过，`origin/repair/v566` 仍为 `770d4ebf3a971ccc2ef574519788a4340ac0cc1f`。修复并通过目录和容量回归后再推送。普通 Grok Build 编辑器会话仍由原生应用管理。见 [lihe 上线与最终验收](docs/refactor/native-driver-progress.md#lihe-上线与最终验收)。
+- lihe 三个后台基本回合及 events pull 已通过。统一目录遗漏 Devin ACP 会话，最终验收未通过，`origin/repair/v566` 仍为 `770d4ebf3a971ccc2ef574519788a4340ac0cc1f`。本地已补齐 Devin 的统一目录收集声明，部署后复验目录和容量。普通 Grok Build 编辑器会话仍由原生应用管理。见 [lihe 上线与最终验收](docs/refactor/native-driver-progress.md#lihe-上线与最终验收)。
 - agy 桌面接入仍需隔离工作区的原生会话和控制回执。CLI 验收通过，桌面互见未纳入本轮验证。
 - rong 正式 3939 的运行状态与升级需求、`repair/v566` 与 `feature/ra-peer-tasks` 的主线关系、正式目录迁到直接 Git 检出的计划待另行核对。
 

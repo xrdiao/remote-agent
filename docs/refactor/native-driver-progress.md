@@ -1239,3 +1239,13 @@ lihe 由 Muse 通过补丁模式切到 `e72e4450`（v571）。`~/.agent-remote/d
 | 发布门禁 | BLOCKED | 统一目录验收失败，推送未执行。只读查询 `origin/repair/v566` 返回 `770d4ebf3a971ccc2ef574519788a4340ac0cc1f`。 |
 
 离线全量回归 478 通过、0 失败，六项 check 全过。原始回执及补查追加到 `~/atest/ra-v566-delivery/v571-accept-receipts.json`。两台正式服务的 v571 确认记录保留。
+
+### Devin ACP 统一目录遗漏修复
+
+Devin 增加 `ui.overviewOrder: 5`，复用统一概览的现有收集机制，保留其他软件的目录顺序。Codex、Cursor、Claude、OpenCode、agy 已有对应声明。Fusion 工作台从独立分支生成，且没有对应的原生会话收集器。
+
+新增一条离线回归，使用隔离 HOME 中的 Devin ACP 模拟客户端。测试创建并原生关闭模拟会话，验证持久会话仍经 MCP `list_sessions` 和共享概览呈现，项目和原 ID 正确，归属为 `window_id=backend`、`transport=devin:acp`。修复前 MCP 返回空列表，新增断言复现了 lihe 的遗漏。测试结束时关闭模拟连接。实机复验留待部署阶段。
+
+候选运行时指纹 `cd6069ff68ab9fd7ce41d80dd6973aab7ba445668f2d637b77899b1619e6235a`。
+
+全量回归 479 通过、0 失败。syntax、imports、page-exports、protocol、app-shell、arch 六项全过。

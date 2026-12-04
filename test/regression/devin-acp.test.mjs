@@ -7,9 +7,9 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 assert(path.basename(homedir()).startsWith('.test-'));
-const load = name => import(pathToFileURL(path.join(process.env.CANDIDATE, 'server/drivers/devin/acp', name)).href);
-const { devinExecutable, DevinAcpClient } = await load('client.mjs');
-const { DevinAcpRuntime, devinAcpBinding, devinThread, devinReplayResult } = await load('state.mjs');
+const load = file => import(pathToFileURL(path.join(process.env.CANDIDATE, file)).href);
+const { devinExecutable, DevinAcpClient } = await load('server/drivers/devin/acp/client.mjs');
+const { DevinAcpRuntime, devinAcp, devinAcpBinding, devinThread, devinReplayResult } = await load('server/drivers/devin/acp/state.mjs');
 const init = { protocolVersion: 1, agentInfo: { name: 'affogato', version: '3000.16.16' },
   agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, close: {} } } };
 const configOptions = [{ id: 'mode', category: 'mode', currentValue: 'accept-edits',
@@ -190,4 +190,28 @@ test('wrong terminal message identity and disconnection release without inventin
   await turn.completion.promise;
   assert.equal(turn.state, 'unknown');
   assert.equal(runtime.active.has(ref.threadId), false);
+});
+
+test('the unified directory lists a closed Devin ACP session under its backend transport', async t => {
+  const { addDevice } = await load('lib/auth.mjs');
+  const { dispatchCompact } = await load('server/integrations/ra-mcp/compact.mjs');
+  const { overviewSnapshot } = await load('server/overview.mjs');
+  const { device } = addDevice('Devin directory fixture');
+  const client = new Client();
+  t.mock.method(devinAcp, 'connectNative', async () => client);
+  t.after(() => devinAcp.close());
+  const created = await devinAcp.create(devinAcpBinding(device.id, project));
+
+  const response = await dispatchCompact({ device, client: 'fixture', scope: 'ra:read' },
+    'ra_read', { action: 'list_sessions', params: { app: 'devin' } });
+  assert(!response.isError, response.content[0].text);
+  const { sessions } = JSON.parse(response.content[0].text);
+  assert.deepEqual(sessions.filter(row => row.thread_id === created.threadId)
+    .map(row => [row.app, row.window_id, row.transport, row.workspace]),
+  [['devin', 'backend', 'devin:acp', project]]);
+  assert.deepEqual(overviewSnapshot(device.id).sessions.filter(row => row.threadId === created.threadId)
+    .map(row => [row.app, row.windowId, row.transport, row.workspace]),
+  [['devin', 'backend', 'devin:acp', project]]);
+  assert.deepEqual(client.calls.filter(([method]) => method === 'session/close').map(([, params]) => params),
+    [{ sessionId }]);
 });
