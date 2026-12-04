@@ -1,6 +1,7 @@
 import { localFilePath, samePath } from '../lib/platform.mjs';
 import { Cdp, cdpRead, awaitCdpRead } from './cdp.mjs';
 import { watchChat } from './agent/updates.mjs';
+import { observeDesktopCompatibility } from './drivers/shared/desktop-compatibility.mjs';
 import { PAGE_SRC, helpersCall } from './page/build.mjs';
 import { editorRoots } from '../lib/files.mjs';
 import { bindOperation, publishDesktopState, withOperation } from './operations.mjs';
@@ -31,6 +32,10 @@ export function conversationChatSnapshot(chat) {
 const windows = new Map();
 const catalogListeners = new Map(), catalogReads = new Map();
 export const nativeSessionCatalog = app => catalogReads.get(app)?.catalog;
+export function nativeCompatibilityReports(app) {
+  return [...windows.values()].filter(source => source.win?.app === app && source.compatibilitySnapshot)
+    .map(source => source.compatibilitySnapshot);
+}
 export function subscribeCatalog(app, changed) {
   if (!catalogListeners.has(app)) catalogListeners.set(app, new Set());
   const listeners = catalogListeners.get(app);
@@ -210,6 +215,7 @@ export class NativeWindow {
     this.cdp.on('Runtime.executionContextsCleared', () => {
       this.contexts.clear();
       this.nativeApi = null;
+      this.compatibilityRead = this.compatibilitySnapshot = null;
       this.devinCatalog = null;
       for (const view of this.conversations.values())
         for (const listener of [...view.listeners, ...view.management]) listener(new Error('原生页面已重载，需要核对后台会话与轮次'));
@@ -226,7 +232,21 @@ export class NativeWindow {
       this.close();
       throw error;
     });
-    return connecting.then(() => desktopWindows[this.app || this.win?.app]?.connect?.call(this));
+    return connecting.then(() => {
+      const app = this.app || this.win?.app;
+      const policy = desktopWindows[app];
+      const ready = Promise.resolve().then(() => policy?.connect?.call(this));
+      if (this.win && policy && !this.compatibilityRead) {
+        const probe = this.compatibilityRead = cdpRead.run(null, () => ready.then(
+          () => observeDesktopCompatibility(this, app),
+          error => observeDesktopCompatibility(this, app, error),
+        ));
+        void probe.then(snapshot => {
+          if (this.compatibilityRead === probe) this.compatibilitySnapshot = snapshot;
+        }).catch(() => {});
+      }
+      return ready;
+    });
   }
   composerCall(call, context) {
     return composerCall.call(this, call, context);

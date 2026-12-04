@@ -327,7 +327,8 @@ export function createCursorTaskAdapter(definition) {
       }
       const snapshot = await (context.legacyCatalog?.() || readDesktopCatalog(context.device, context.allowSession, context.deps));
       const report = await probeDesktopAgent(app, snapshot, { existingSessionInteractions: true });
-      return { app, state: report.service_available ? 'ready' : 'unavailable', observedAt: Date.now(),
+      return { app, state: report.service_available ? 'ready' : 'unavailable',
+        compatibility: await snapshot.native.compatibility?.(app), observedAt: Date.now(),
         sessions: report.sessions.map(row => bind(context, row)), operations: report.actions,
         ready: !!snapshot.snapshot.ready, pendingWindows: snapshot.snapshot.pendingWindows || 0, legacy: report };
     },

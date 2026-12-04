@@ -102,7 +102,7 @@ export function createDevinTaskAdapter(definition) {
     const unavailable = ['create_session','send','cancel','approve'].filter(action => !actions[action].available)
       .map(action => action + '_unavailable');
     if (!ready) unavailable.push('native_service_unavailable');
-    return { app, state: ready ? 'ready' : 'unavailable', operations: actions, sessions: valid.map(({ row }) => bind(context, row)),
+    return { app, state: ready ? 'ready' : 'unavailable', compatibility: await native.compatibility?.(app), operations: actions, sessions: valid.map(({ row }) => bind(context, row)),
       observedAt: Date.now(), ready: !!snapshot.ready, pendingWindows: Number(snapshot.pendingWindows) || 0,
       legacy: { app, name: definition.name, available: ready, native: hasSessions, service_available: ready, can_create_session: create,
         can_create_task: ready, sessions, limited, limitations, unavailable, actions, task_submission_modes: definition.task.submissionModes || ['idle'],

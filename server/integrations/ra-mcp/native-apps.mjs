@@ -1,6 +1,7 @@
 // Compatibility entry points for RA MCP/Hub. The resolver owns dispatch;
 // legacy transport code stays behind the Task Adapter binding.
 import { withSessionMutation } from '../../session/mutation.mjs';
+import { compatibilityReport } from '../../drivers/compatibility.mjs';
 import { diagnosticEvent, taskDiagnostic, withTaskDiagnostic } from '../../agent/task-diagnostics.mjs';
 import { AGENT_REGISTRY } from '../../agents/registry.mjs';
 import { executionAgentIds } from '../../agents/definitions.mjs';
@@ -252,7 +253,7 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
         const { task } = adapterFor(app, 'probeRuntime');
         return task.probeRuntime({ ...taskContext(device, undefined, deps), allowSession, legacyCatalog });
       }));
-      const apps = Object.fromEntries(reports.map((report, index) => [catalogIds[index], wire(report, state => {
+      const apps = Object.fromEntries(reports.map((report, index) => [catalogIds[index], { ...wire(report, state => {
         const { name, definition } = resolveRegistry()[state.app];
         const ready = state.state === 'ready', actions = state.operations;
         return {
@@ -266,7 +267,7 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
             workspace: ref.projectPath, title: ref.session?.title, busy: !!ref.session?.busy,
             sendable: !!actions.send?.available && !ref.session?.busy && !ref.session?.waiting })),
         };
-      })]));
+      }), compatibility: compatibilityReport(catalogIds[index], report.compatibility || []) }]));
       return { device: typeof device === 'string' ? device : device.id, ready: reports.some(report => report.ready ?? report.state === 'ready'),
         pending_windows: Math.max(0, ...reports.map(report => report.pendingWindows || 0)),
         apps, sessions: Object.values(apps).flatMap(app => app.sessions.filter(item => item.sendable)) };

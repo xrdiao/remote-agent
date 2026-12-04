@@ -50,7 +50,7 @@ function loadNativeApi() {
   if (!this.nativeApi) {
     const loading = cdpRead.run(null, async () => {
       await this.cdp.send('Runtime.enable');
-      await this.cdp.evaluate(`(async () => {
+      if (await this.cdp.evaluate(`(async () => {
         const map = () => [...document.querySelectorAll('script[type="importmap"]')].some(script => script.textContent.includes('@exa/chat-client'));
         const deadline = Date.now() + 8000;
         while (!map() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100));
@@ -67,11 +67,13 @@ function loadNativeApi() {
           && ['getAllMessages', 'loadSessionThunk', 'sendAgentRequestThunk', 'tryGetAcpSingleton']
             .every(name => typeof native[name] === 'function');
         if (!shared && !legacy) {
-          throw new Error('当前 Devin 原生会话模块不支持 RA 所需的读取接口');
+          return false;
         }
         window.__remoteAgentDevinNative = native;
         window.__remoteAgentDevinLegacy = !shared;
-      })()`);
+        return true;
+      })()`) === false) throw Object.assign(new Error('当前 Devin 原生会话模块不支持 RA 所需的读取接口'),
+        { code: 'native_compatibility_api_missing' });
     }).catch(error => {
       if (this.nativeApi === loading) this.nativeApi = null;
       throw error;

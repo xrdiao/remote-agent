@@ -251,6 +251,7 @@ async function createRealDeps() {
     nativeInfo: async () => ({
       targets: native.nativeTargets(),
       catalogReady: app => !!native.nativeSessionCatalog(app)?.ready,
+      compatibility: app => native.nativeCompatibilityReports(app),
     }),
     sourceFor,
     capabilities: async app => registry.getUiAdapter(app)?.capabilities || {},
