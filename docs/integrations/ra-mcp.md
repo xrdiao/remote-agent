@@ -190,6 +190,8 @@ Codex、Cursor、Devin 的 `read_session` 返回所选会话的结构化 `messag
 
 Cursor、Devin、Claude 的任务提交支持 `when: "queue"`。RA 绑定已有会话，等它空闲后用原任务 ID 发送，通过 `get_task` 或原操作 ID 查询。可用 `thread_id` 或 `continue_task_id` 指定会话，`session_policy: "new"` 不适用于空闲队列。Codex 任务使用可通过原生 ID 核对的 Queue 和 Steer。
 
+Devin Local 的 ACP 后台地址为 `window_id: "backend"`。新建时把该地址与 `project_path` 一起传给 `submit_task`；续写使用原地址和 `thread_id`，或使用原 `continue_task_id`。未指定后台地址的新建沿用 Desktop。用 `list_sessions` 的 `transport` 与 `route_reason` 识别当前归属。ACP 后台支持 `idle` 和持久 `queue`，活回合留在原持有连接。独立原生客户端持有会话时返回 `native_session_claimed`，保留请求 ID 等待释放。模型和模式经 `read_session_setting` / `set_session_setting` 读回，模式选项以该会话的原生列表为准。
+
 Claude 原生插话从 `send_message` 的 `when: "now"` 发起，仅支持文本，要求当前 SDK 回合支持原生 priority next 和消息归属标记。已有任务占用会话时，插话须由原任务所属设备发起。回执用原 `operation_id` 读取，`native_append.disposition` 区分 `same_turn` 和 `next_turn`。运行时查看 `actions.steer`，任务可用模式查看 `task_submission_modes`。
 
 Codex 桌面提交回执未确认时，`get_task` 可以用同一任务已取得的原生消息 ID 对账。只在原生记录明确确认同一线程与轮次后更新任务状态。原任务仍在运行时保留占用，原生终态得到确认后释放占用。缺少原生消息 ID 时保持 `UNKNOWN`；原操作回执保留，查询不会再次发送。

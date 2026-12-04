@@ -1065,3 +1065,16 @@ NUC 用校验过 SHA-256 的 Git bundle 加载同一提交，`release-ni67SG/swi
 探查另归档 Codex 线程 `01a240de-f4e9-7690-a77a-1dcb9423c36f`、`01a240e1-0138-7df2-b67b-4ba9fd67fa1e`、`01a240ec-8c01-72a1-b8d5-b98150ba8d7f`、`01a240ee-70e9-7550-bc61-1d5045240416`。Devin `busy-roast` 已原生关闭，本轮隔离 GUI 窗口全部退出。未改动正式中继。
 
 最终全量回归 430 通过、0 失败。syntax、imports、page-exports、protocol、app-shell、arch 全过。arch 维持 5 处已审分支、42 处直接原生导入、24 项动作统计，未上调基线。
+
+
+## Devin Local ACP 续测与后台接入
+
+已登录的 CLI 3000.16.16 和 Desktop 3.16.16 的续测记录见 [探查文档](backend-unification-probe.md#devin-desktop-31616-与已登录-cli-30001616)，提交 `3966f6ae`。结论为部分可达。共享目录、历史与原生消息身份已核验，活回合仅由持有连接交互。Desktop 的界面可见性仍待在隔离项目目视核对。
+
+- `609f1a15` 新增受保护的 `RA_DEVIN_BIN` 启动、进程和原生锁管理、会话历史与工具 ID、迟到回执、取消及原生设置。新增六项原生协议回归。
+- `fbe0884f` 复用持久空闲队列。Devin 使用独立存储，重启后仍按原请求 ID 查询；跨写入边界而失去确证时保留 UNKNOWN。既有 agy 行为由原有回归覆盖。
+- `097512c7` 登记 `devin:acp`（`window_id=backend`），保留 CDP 编辑器路由。目录按原生 ID 和项目统一且显示当前归属。模型和模式读回原生。只在收到同一工具的原生更新后确认审批。扩展六项回归，包括两个入口、队列晋升与单写者。未指定后台的新建继续使用既有 Desktop 默认。后台暂未开放插话、结构化提问、附件、归档和独立 effort/fast。
+
+候选中直接运行实际驱动和 MCP 适配器，使用独立 HOME。原生线程 `deserted-jump`、`copy-birch` 均验证新建、两轮回放和模式写回，原生模型切换证据来自第一阶段；第二次复测 `copy-birch` 的取消任务 ID 为 `10ac066d-f7d9-48e0-9276-c299e1affacd`，权限请求 `dc6bac15-9436-45b5-b1ef-e5061baf826e` 转为 confirmed，`session/cancel` 后原请求终态为 `cancelled`。回执 `_shots/backend-probe/devin-acp-316-candidate.json`。浏览器入口和队列晋升由离线夹具验证。
+
+本轮原生测试会话 `bristle-relish`、`cherry-haircut`、`deserted-jump`、`copy-birch` 均已关闭。隔离 Desktop 窗口关闭，持久记录保留便于核对。两台正式环境保持 v570，未部署、重启或推送。最终全量回归 442 通过、0 失败，六项 check 全过，arch 基线未上调。

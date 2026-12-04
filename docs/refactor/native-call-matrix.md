@@ -90,6 +90,8 @@
 
 ## Devin
 
+Devin 的本地会话目录由 `server/drivers/devin/overview.mjs` 合并。后台地址经 `server/drivers/devin/acp/task.mjs`（MCP）或 `acp/ui.mjs`（PWA）进入同一 `acp/driver.mjs` 和 `acp/state.mjs`。后台目录、读回、新建、发送、取消、审批和设置分别落到 `session/list`、`session/load`、`session/new`、`session/prompt`、`session/cancel`、`session/request_permission` 的原生应答和 `session/set_config_option`。PWA 与直接 MCP 队列复用持久空闲队列，跟踪任务的 `when=queue` 沿共享任务调度；CDP 的编辑器活回合路径继续使用下表。Fusion 的 Devin 路由仍为原窗口提供方。
+
 | 动作 | PWA | MCP | Fusion | peer |
 | --- | --- | --- | --- | --- |
 | 发现 | `server/agents/registry.mjs:30` → `server/windows.mjs:20` Devin CDP | TA:75–109 → Old:525/535 → CDP 目录、ACP/legacy 能力 | FA:74/83 → FW:8 carriers/CDP | 无原生端点（PN:58/168） |

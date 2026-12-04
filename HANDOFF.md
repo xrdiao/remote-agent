@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 正式 3939（lihe，`remote-agent.service`） | v570 `473fba89`，补丁模式，按本轮用户交接 | `bda7ca63…` |
 | NUC 3939 | v570 `473fba89`，检出模式，按本轮用户交接 | `bda7ca63…` |
-| `repair/v566`，`~/atest/ra-repair` | Codex 后台统一本地候选，PWA v571，未部署 | `7cb2838ebdca869c0485f05414e77e785c1af7c3bb758d78d5f2ef145c58806f` |
+| `repair/v566`，`~/atest/ra-repair` | Codex 后台统一与 Devin ACP 本地候选，PWA v571，未部署 | `8f4547317cc95d56f3a6080800c628f3c3f79637cbcc61367757bf00b626256f` |
 | `baseline/v538`，`~/atest/ra-v538` | lihe 正式 v538 功能基准 | `b8f30d26…` |
 | rong | 是否运行 3939 未核实 | — |
 
@@ -15,13 +15,14 @@ v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d
 ## 当前验证和限制
 
 - Codex 的扩展和 App Server 可以互读同一持久目录和历史；写者独占，活动审批与提问只由持有连接处理。本地候选统一目录、保留 CDP，并提供路由依据。五条隔离 Codex 线程已归档。本轮离线回归 430 通过、0 失败，六项 check 全过。见 [后台统一实机探查](docs/refactor/backend-unification-probe.md) 和 [驱动整理进度](docs/refactor/native-driver-progress.md#后台统一)。
-- Devin Local ACP 已验证握手、按 cwd 过滤、新建和退出后重载。独立测试的登录门槛挡住了实际发送、工具和 Desktop 互见。测试会话已关闭。Cursor ACP 已握手，`session/new` 与 `session/list` 均要求登录。两款产品的 CDP 路由继续使用原实现。
+- Devin Local 已在 CLI 3000.16.16 验证首发、续写、项目目录、文本和工具回放、一次允许/拒绝、取消、设置以及互斥持有。本地候选新增 `window_id=backend` 的 ACP 路由，保留编辑器 CDP。四条隔离测试会话已关闭。Desktop 侧仍待目视确认。本轮全量回归 442 通过、0 失败，六项 check 全过。见 [Devin Local ACP 续测](docs/refactor/native-driver-progress.md#devin-local-acp-续测与后台接入)。
+- Cursor ACP 已握手，`session/new` 和 `session/list` 要求登录，保留现有 CDP。
 - Fusion 沿本轮前决策延期。曾观测到 SDK 精确完成回执到达时，Fusion 先把 Claude 子任务标为 UNKNOWN；agy 主控工具注入及实际派发已有分项证据。详见 [第五、六轮](docs/refactor/native-driver-progress.md)。
 - OpenCode 上次验收因服务环境 BLOCKED，本轮未复测。agy 原生文本历史缺少消息 ID，实测图片未回放，项目文件回放为链接。见 [agy 调研](docs/refactor/agy-integration.md)。
 
 ## 待确认
 
-- 若继续 Devin 或 Cursor 后台接入，需要已登录的隔离原生会话来核对活回合、工具和跨入口目录。
+- 在 Devin Desktop 的隔离项目目视核对 `bristle-relish`。Cursor 后台接入仍需要在已登录的隔离 CLI 核对存储边界。
 - rong 正式 3939 的运行状态与升级需求、`repair/v566` 与 `feature/ra-peer-tasks` 的主线关系、正式目录迁到直接 Git 检出的计划待另行核对。
 
 历史：[v566 修复与上线记录](docs/repair/v566-review.md) · [驱动整理进度](docs/refactor/native-driver-progress.md) · [本轮修复前交接](docs/history/HANDOFF-repair-rounds-20261202.md) · [Native Backend 之前](docs/history/HANDOFF-before-native-backend-20261202.md) · [长期规则](AGENTS.md) · [v563 验收基准](docs/baselines/codex-v563-operation-reference.md)

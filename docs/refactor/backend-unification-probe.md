@@ -49,6 +49,8 @@ Desktop 3.12.59 随附 CLI 为 `devin 3000.12.59 (0122b42e158c)`。运行 `devin
 
 **最终判断为部分可达。** 共用持久目录、历史及 daemon，原生持有连接独占写入和活回合交互。可以接入 ACP 作为后台传输，保留 CDP 处理编辑器持有的回合；后台观察使用原生列表的持有状态，外部持有期间不加载抢占。已对测试会话执行原生 `session/close`，持久记录保留用于目视核对。
 
+补查原生 `session/new` 的 `_meta["cognition.ai/persistOnCreate"]=true`。隔离空会话 `cherry-haircut` 在关闭前后都能用精确 cwd 列到。关闭回复为 `{}`。测试会话已关闭，回执为 `devin-acp-316-persist-new.json`。
+
 ## Cursor
 
 PATH 中原 CLI 为 `2025.10.22-f894c20`，其帮助没有 ACP。按 [官方发行脚本](https://cursor.com/install) 的版本与下载地址，在 `_shots/backend-probe/` 解包独立的 `2026.12.02-8b70b6c` CLI，包哈希保存在 `cursor-2026.12.02.sha256`。没有运行安装脚本，也没有替换系统 CLI。

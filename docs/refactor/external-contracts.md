@@ -26,6 +26,19 @@
 | visibleModelConfigs、模型选择器和模型 setter、session configOptions、connector 的 cognition.ai/midTurnPrompts | 原生设置和能力判断，缺失时记录待核对。server/drivers/devin/page/{menus,devin}.js |
 | Devin CLI 的窗口启动参数与项目路径 | 编辑器进程创建。server/launch.mjs、server/drivers/devin/ui.mjs |
 
+Devin 后台使用受保护的 `RA_DEVIN_BIN` 绝对路径，或通过 PATH 与 `~/.local/bin` 查找 `devin`，执行 `devin acp --process-model daemon`。CLI 3000.16.16 已验证原生 ACP v1。喂给驱动的会话地址为 `window_id=backend` 与 `acp/devin-cli/<sessionId>`；窗口和后台共享后者。
+
+| ACP 接口或字段 | 行为 |
+| --- | --- |
+| `initialize`、`session/list({cwd})`、`cognition.ai/isLocked`、`cognition.ai/daemon/sessionStatus` | 验证 Local ACP 能力、项目过滤和另一个连接的持有状态。 |
+| `session/new`、`cognition.ai/persistOnCreate`、`session/load`、`session/close` | 新建即持久，读回或设置后释放持有。竞争时原生 `-32015`，禁止重投或抢占。 |
+| `session/prompt`、`cognition.ai/clientMessageId`、`cognition.ai/userMessageId`、`stopReason` | 以同一原生用户消息 ID 核对提交和终态。迟到的回执沿原 ID 对账。新连接的历史不含旧请求的 `stopReason`，部分回复不作为成功证据。 |
+| `session/update`、`cognition.ai/eventId`、`toolCallId` | 回放文本和工具身份。实时助手片段可没有事件 ID。 |
+| `session/request_permission`、`cognition.ai/editableCommand`、`optionId`、`session/cancel` | 权限请求匹配同一工具，只允许一次或拒绝一次；同工具更新确认应答。取消等待原 prompt 的 `cancelled` 回执。 |
+| `session/set_config_option`、`configOptions` | 独立读取和写回原生模型、模式。单独 effort、fast、提问、附件、归档和插话未在后台开放。 |
+
+[Devin 原生续测](backend-unification-probe.md#devin-desktop-31616-与已登录-cli-30001616)
+
 ## Codex
 
 | 外部依赖 | 用途和源码 |

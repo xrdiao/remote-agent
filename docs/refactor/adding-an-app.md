@@ -51,3 +51,6 @@ Antigravity CLI 通过 `server/drivers/agy/` 的单一 stdio 连接工作。用�
 ACP 字符串请求 ID 可核对发送与取消，但原生历史消息 ID 需要独立证据。使用兼容回执字段时保留 ID 类型，UI 的本地历史显示键也要标明来源。没有原生插话时，可复用 RA 持久空闲队列。恢复时只晋升尚未提交的队列意图，已跨写入边界且缺回执的条目沿原 ID 核对。
 
 通过会话级 MCP 注入工具时，先实测该软件的 MCP 协议版本与目录请求。agy 1.5.23 在首轮前执行现代 `server/discover` 和 `tools/list`。主控收到目录就绪证据后才可以提交，并用同一轮的原生工具 ID 核对调用及结果。
+
+
+Devin Local 提供同库多连接的实例。ACP 的 `session/list` 可以观察外部持有状态，`session/load` 会取得原生写权限，并可能返回 `-32015`。按原生 ID 和精确 cwd 合并目录，显式后台地址与编辑器地址共用会话锁。短时历史或设置操作后调用 `session/close` 释放占用。实时消息和回放使用厂商提供的 client message ID 与 event ID，终态以原请求的 `stopReason` 为证据。见 [Devin 续测](backend-unification-probe.md#devin-desktop-31616-与已登录-cli-30001616)。
