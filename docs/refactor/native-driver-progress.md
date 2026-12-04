@@ -784,3 +784,19 @@ lihe 由 Gemini 已配对设备 `22b59edc` 提供在线结果。进一步从两�
 用户明确要求在记录 Devin 审批未完成和 Cursor BLOCKED 的情况下保留两台部署。两台均已确认。Codex 临时线程 `01a23ecd-ccb6-7450-8de7-049d8c01145b` 的归档操作 `475723f1-b5ed-48c9-8aa0-d1b6110070f6` 返回 `{"state":"SUCCEEDED","result":{"ok":true}}`。NUC Claude 临时线程 `c6db6223-9fb9-44a9-ab89-157a52ee4a01` 的归档操作 `04c840bf-1e89-441c-aa9c-14c37dcfac78` 返回 SUCCEEDED，部署核对终端已关闭。
 
 原始记录位于 lihe `~/atest/ra-v566-delivery/` 的 `90563c66-nuc-receipts.json`、`90563c66-lihe-gemini-ledger.json`、`90563c66-final-receipts.json` 与两台的 `90563c66-{lihe,nuc}-switch.log`。只读接口和 Cursor 的现场摘要来自 Gemini。未重发失败任务。
+
+### v567 验收缺陷本地修复
+
+本轮以 `17861718` 为起点，参考 v538 `a488b50e`。正式验收回执仍对应已部署的旧版本。产品候选为 v568，未进行正式环境切换。
+
+| 项目 | 原始回执与定位 | 本地修复和回归 |
+| --- | --- | --- |
+| Codex MCP 排队 | `9d5182cf-c6aa-450c-8b5e-2a9be0efe91a` 自动路由返回 `no_reusable_session/tuple_unconfirmed`，显式续写操作 `8f0b5eb5-e53b-53e3-8ea6-89fad361ea9a` 返回 `native_session_claimed`。两条可在 `_shots/mcp-acceptance/evidence/lihe-rev3*` 和原操作归档核对。Git 历史显示 `52c5ba1c` 引入自动选路的完整原生模型和 effort 核对，也把同设备的排队占用豁免限定在自动路由。`4c4c1afb` 为部分驱动引入空闲派发，Codex 未接入。两处条件在 `9078d24` 已存在。旧的 PWA 原生排队 PASS 覆盖另一入口。 | `421fdaa9` 接入持久化空闲队列，容量满前绑定候选线程。唯一的同项目在途候选可延后核对模型和 effort，开始前重新确认。原任务 ID、线程、顺序和单次写入通过回归。 |
+| Fusion 新工作台 | lihe 工作台 `7455a9ac-2975-43cc-87f6-5037e0f428a6` 的 Codex 主线程 `01a23c7b-7024-77b1-867b-7c78d16007ae` 原生档案显示，`ra_fusion_read` 和 `ra_fusion` 已被发现，三次只读调用原生完成，其中包括模型目录。首个写动作 `create_work` 所在的执行批次在 199.8 秒后中止，没有已完成的写工具项，Fusion 命令和任务均为零。因此没有到达子任务派发或回调。NUC 工作台 `b972684f-18d9-4952-9585-058d14a23b72` 的浏览器原报告 `/home/oem/atest/ra-v566-nuc/_shots/browser-tests/2026-12-03T15-28-03-630Z-linux-496471/worker-1/2026-12-03T15-28-03-630Z-496471-w1-task-1/results.json` 显示「Claude Code 会话已不存在，请刷新列表」。Claude SDK 预留 UUID 要到首轮才写入，普通 PWA 发送也缺少该工作台的 MCP 参数。 | `c01feecb` Claude 首屏接受同项目同 UUID 的 Fusion 预留绑定，首次 PWA 发送沿用已登记的 controller 配置与身份。Codex 对已到达的 MCP 请求补充对原生轮次及 exact tool call 的有界回读，并验证替换轮次不会认领。Codex 旧现场写请求卡住的具体原生原因，仍需上线后用原生写请求及审批日志核实。 |
+| PWA 冷重开 | 四款软件的 `qa.reopen` 原始记录显示签名、应用选择及线程已恢复，正文视图仍为 `conversation=false`。现有首屏逻辑只在通知或用户选定默认进入聊天时触发正文。 | `0b52aaad` 记住上次实际展现的视图，经原有选会话和 ready 门禁打开已配对电脑的原线程。用户显式选择的默认入口及通知优先。回归覆盖冷启动、回概览、显式入口和通知。 |
+| Devin 续写、停止和插话 | `ba66c223-2b81-41e9-9b93-a7cc8f17019d` 回执 `shared_acp/input_empty`，`6e5ce12c-3efa-41ff-89bb-a601911bab38` 回执 `native_window_busy_waiting_or_draft`。前者只有在所选编辑器与预期草稿核对通过后，才会到 Send 控件的空输入标记检查。停止操作 `bc3cbe48-dae1-453a-9df2-7a86832bf0d3` 未确认。插话操作 `edc3319c-fb6a-482d-a456-79713ada86db` 取得新消息 `acp1`，原生轮次却发生变化。 | `22bcebaf` 仅让经同一 Slate 编辑器确认的原草稿越过过时的空标记，真实禁用与请求归属检查仍有效。草稿保留，发送只调用一次。共享 ACP 停止通知等待同轮原生终态。立即追加取原生消息所属轮次，区分同轮和下一轮。三个新增用例覆盖审批等待、次轮回执、停止通知无返回值。 |
+| Codex 跨入口取消 | `487c9351-ffa9-43fb-8008-827752289821` 与原取消操作 `6f8e87fc-0ca4-46a0-abcf-4d2c35234ae7` 返回 `task_project_changed`。账本中会话目录和上层 Git 作用域分开保存。旧 QA 目录已清理，现场 Git 标记在发送后有无变化无法追溯。 | `e6ea989b` 取消与原生终态观察核对原任务的精确目录，会话和轮次仍由驱动验证。上层 Git 根只用于派发作用域。回归覆盖无独立 Git 根启动、祖先作用域变化后按原 ID 中断。 |
+| Cursor 问题卡与纯图片 | 提问操作 `da5a44d7-d09a-4328-858a-add78632d429` 切回原线程后仍未显示待答卡。纯图片操作 `1ae8d3d2-4ec1-4d9a-834c-300883e78e60` 取得原生用户消息 `f6b6d499-30d9-4f91-a8c8-8ec9655e3b37`，120 秒无终态。原会话在本机只读数据中未找到，无法核实当时模型是否已返回。同线程问题投影依赖瞬时 action manager，纯图发送回执原先没有要求验证图片数量。 | `009a0976` 问题卡由当前线程的原生待办与对应 bubble 决定。纯图片提交绑定实际附件，新原生消息须含对应图片数量。原生同轮最终输出及完成时间已确证时可结束陈旧的 generating 投影。回归拒绝未终止、待审批、异轮或无原生完成时间的结果。 |
+| 交接 | v567 已部署记录中原有的「lihe 登录 Claude 后补测」待办已过时。 | 更新 HANDOFF，Claude 只在 NUC 验收。 |
+
+全量 `npm run test:regression` 为 368 通过、0 失败。syntax、imports、page-exports、protocol、app-shell、arch 全过。产品指纹为 `c12431011141acb62d6505207bebf7b2b30957dbf0ffcf9cffb6e8042e858376`。Fusion 写调用与 Cursor 原始纯图终态须在获批上线后复测。
