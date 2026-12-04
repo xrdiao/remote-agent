@@ -181,6 +181,22 @@ Google 文档描述了 CLI `/resume` 的桌面导入流程。导入会把上下�
 
 本轮仅创建一个 CLI 会话，已原生关闭，持久记录保留供目视核对。隔离桌面探针退出时终止本轮进程。NUC 测试终端关闭回执为 `9b2e7fdd-d607-4f1c-b159-df01caad9aef`，`closed=true`。原始证据见 `_shots/backend-probe/agy-desktop-nuc.json`。
 
+### Antigravity App 隔离项目绑定复探
+
+NUC 在 `~/atest/agy-accept/desktop-bind-RSP1uw/project` 新建隔离 Git 项目。桌面入口从已安装的桌面项和 PATH 核对，经同一防护包装器启动。专用 `--user-data-dir`、独立 XDG 目录以及隔离挂载的 `~/.gemini` 和 `~/.config` 防止复用原桌面 profile。CLI 的 `RA_AGY_BIN` 原样保留。本轮只核验包装器配置下的行为。
+
+| 项目 | 可达性 | 原始证据 |
+| --- | --- | --- |
+| 桌面版本、受保护启动、窗口发现与控件操作 | 可达 | App 日志为 2.38.0，`Browser.getVersion` 为 `Chrome/152.0.7977.167`。隔离进程的 `--remote-debugging-pipe` 可列出目标并触发引导控件，`--user-data-dir` 使用独立 profile。第一轮外层隔离遗漏设备挂载，包装器在打开 `/dev/null` 时退出 1；加入外层 `--dev-bind /dev /dev` 后复现成功，仍经原入口。TCP 沿用上轮的监听与跨命名空间连接边界。已有窗口接管和无防护机器未验证。 |
+| 项目绑定与新建发送 | 部分可达，登录门槛 | 将隔离项目绝对路径作为启动位置参数传入后，两个 CDP 快照均未显示该项目或目录控件。用不传位置参数的独立启动走界面路径，通过 CDP 点击 `Explore the new Antigravity`。后续可访问性树在目标 `DCA4A4D40D51FFD53E326857121E77D4` 读到 `Welcome to Antigravity!` 与 `Continue with Google`，仍在登录前引导。操作 `1d85d497-d97b-489d-b699-f94ebe25e158`。该 ID 是 CDP 目标。隔离 profile 未登录，未选择项目，未提交桌面提示。 |
+| 桌面列表、历史、续写 | BLOCKED | 登录后才能尝试将测试目录添加到桌面项目，并核对返回的项目路径与原生会话 ID。本轮没有桌面会话 ID，无法核对列表、历史身份或同一会话续写。 |
+| 桌面取消、审批、设置 | BLOCKED | 需要已绑定项目的活回合、待审批请求或设置读回。本轮只验证了 CDP 引导控件。 |
+| 存储与互见 | 分库元数据可核对，双向互见待实测 | `~/.gemini/antigravity` 与 `~/.gemini/antigravity-cli` 顶层子目录计数分别为 13、12。上轮已关闭的隔离 CLI ID `911636dd-8039-4811-8186-57e07b565d59` 按名称匹配，在所查桌面路径层级为 0、CLI 为 3。文件计数受范围和原生附属文件影响。只检查目录和文件名，未读取会话存储正文。无当前桌面 ID，无法执行桌面与 ACP 的同 ID 双向对照。 |
+
+**判断为部分可达。** 受保护的 CDP pipe 可以连接隔离桌面并操作引导控件，桌面会话驱动目前缺项目绑定及原生回执。继续保留 `agy:acp`。下一轮使用已登录的独立桌面测试 profile，经官方项目入口的 Add Folder 和 Local 模式关联隔离目录，读回规范化项目路径和原生会话 ID 后再提交测试消息。若原生动作和归属验证通过，按范式 B 增加独立桌面传输，按归属路由及维持单写者。跨存储的同步或迁移能力需继续按原生 ID 验证。[Google Antigravity 项目说明](https://antigravity.google/docs/projects)
+
+本轮会话 ID 清单为空。已按原进程关闭隔离 App，回查 CDP 控制 socket 和探查进程均已退出。NUC 测试终端关闭操作 `52f1e05e-b817-4bd6-a9cf-de64d401e686` 返回 `closed=true`。筛选回执与原始文件 SHA-256在 `_shots/backend-probe/agy-desktop-binding-nuc.json`，隔离主机的回执位于 `~/atest/agy-accept/desktop-bind-RSP1uw/`。
+
 ### Antigravity CLI 的 RA 目录与续写复验
 
 本轮按 CLI 单路验收。只用 NUC `~/atest/agy-accept/ra-visual-289nOF`，先由包装器 `agy acp` 新建并发送一轮，再使用原生 `session/close`。已配对的专用浏览器核对 NUC v570 的页面资源和 Service Worker。未加载本地候选到正式服务。
