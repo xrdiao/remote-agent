@@ -27,6 +27,7 @@ export function videoGrant(ticket) {
 function serveRange(req, res, grant, type, inline = false) {
   let stat;
   try { stat = fs.statSync(grant.file); } catch { res.writeHead(404).end(); return; }
+  if (!stat.isFile()) { res.writeHead(404).end(); return; }
   const size = stat.size;
   const headers = { ...SECURITY_HEADERS, ...corsHeaders(req), 'content-type': type, 'accept-ranges': 'bytes' };
   if (inline) { headers['content-disposition'] = 'inline'; headers['x-frame-options'] = 'SAMEORIGIN'; }
@@ -43,7 +44,7 @@ function serveRange(req, res, grant, type, inline = false) {
     headers['content-range'] = `bytes ${start}-${end}/${size}`;
   }
   res.writeHead(range ? 206 : 200, { ...headers, 'content-length': end - start + 1 });
-  if (req.method === 'HEAD') { res.end(); return; }
+  if (req.method === 'HEAD' || size === 0) { res.end(); return; }
   const stream = fs.createReadStream(grant.file, { start, end });
   res.on('close', () => stream.destroy());
   stream.on('error', () => res.destroy());

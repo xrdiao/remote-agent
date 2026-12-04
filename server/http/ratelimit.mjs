@@ -6,12 +6,12 @@ export function clientIp(req) {
 }
 
 const failures = new Map();
-let globalFailures = [];
+let totpFailures = [];
 const PER_IP_LIMIT = 5, GLOBAL_LIMIT = 20, LOCK_MS = 15 * 60 * 1000;
 let nextCleanup = 0;
 
 function recentFailures(ip, now) {
-  globalFailures = globalFailures.filter(t => now - t < LOCK_MS);
+  totpFailures = totpFailures.filter(t => now - t < LOCK_MS);
   if (now >= nextCleanup) {
     for (const [key, times] of failures) {
       const active = times.filter(t => now - t < LOCK_MS);
@@ -26,14 +26,14 @@ function recentFailures(ip, now) {
   return mine;
 }
 
-export function lockedOut(ip) {
+export function lockedOut(ip, { totp = false } = {}) {
   const mine = recentFailures(ip, Date.now());
-  return mine.length >= PER_IP_LIMIT || globalFailures.length >= GLOBAL_LIMIT;
+  return mine.length >= PER_IP_LIMIT || totp && totpFailures.length >= GLOBAL_LIMIT;
 }
 
-export function recordFailure(ip) {
+export function recordFailure(ip, { totp = false } = {}) {
   const now = Date.now();
   failures.set(ip, [...recentFailures(ip, now), now]);
-  globalFailures.push(now);
-  console.log(`!! 验证失败 ip=${ip}（15 分钟内：本 IP ${failures.get(ip).length} 次，总计 ${globalFailures.length} 次）`);
+  if (totp) totpFailures.push(now);
+  console.log(`!! 验证失败 ip=${ip}（15 分钟内：本 IP ${failures.get(ip).length} 次，TOTP 总计 ${totpFailures.length} 次）`);
 }

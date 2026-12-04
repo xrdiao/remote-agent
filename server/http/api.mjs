@@ -3,6 +3,7 @@ import QRCode from 'qrcode-terminal/vendor/QRCode/index.js';
 import { authenticateRequest, verifyBodyDigest } from '../../lib/device-proof.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { DATA_DIR, findDevice, needsTotp, totpConfig, verifyTotp, pairingSession, pairingDetails, consumePairing, listDevices, removeDevice, updateDevice, computerId, computerName, urlKey, appBase, groupDevices, deviceGrouping } from '../../lib/auth.mjs';
 import { inviteEntry, joinEntry, entryRequests, decideEntry, entryStatus, cancelEntry, requestPairing, decideEntries } from './entries.mjs';
 import { pushPublicKey, openEventStream, closeEventStreams, deliver } from '../../lib/notify.mjs';
@@ -140,8 +141,10 @@ export async function handleApi(req, res, route, raCore, getPairedHub) {
       return json(req, res, 401, { error: '配对链接无效或已过期（3 分钟内有效）。请在电脑上重新运行 npm run pair' });
     }
     const needsVerification = totpConfig() && (!device || needsTotp(device));
+    if (needsVerification && lockedOut(ip, { totp: true }))
+      return json(req, res, 429, { error: '尝试次数过多，请 15 分钟后再试' });
     if (needsVerification && !verifyTotp(totp)) {
-      if (totp) recordFailure(ip);
+      if (totp) recordFailure(ip, { totp: true });
       return json(req, res, 401, { needTotp: true, error: totp ? '验证码不对' : '' });
     }
     if (device && !batch) {
@@ -165,10 +168,10 @@ export async function handleApi(req, res, route, raCore, getPairedHub) {
   }
 
   if (route === '/api/totp' && req.method === 'POST') {
-    if (lockedOut(ip)) return json(req, res, 429, { error: '尝试次数过多，请 15 分钟后再试' });
+    if (lockedOut(ip, { totp: true })) return json(req, res, 429, { error: '尝试次数过多，请 15 分钟后再试' });
     const { code } = await readJson(req);
     if (!verifyTotp(code)) {
-      recordFailure(ip);
+      recordFailure(ip, { totp: true });
       return json(req, res, 401, { error: '验证码不对' });
     }
     updateDevice(device.id, { verifiedAt: Date.now() });
@@ -281,7 +284,7 @@ export async function handleApi(req, res, route, raCore, getPairedHub) {
     catch (error) { return json(req, res, 502, { error: error.message }); }
     if (!image) return json(req, res, 404, { error: '图片不存在' });
     res.writeHead(200, { ...SECURITY_HEADERS, ...corsHeaders(req), 'content-type': image.type });
-    return fs.createReadStream(image.file).pipe(res);
+    return pipeline(fs.createReadStream(image.file), res, () => {});
   }
 
   if (route === '/api/upload/cancel' && req.method === 'POST') {

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { pipeline } from 'node:stream';
 import { APP_DIR, ALLOWED_ORIGINS } from '../config.mjs';
 import { verifyBodyDigest } from '../../lib/device-proof.mjs';
 
@@ -87,9 +88,9 @@ export function serveApp(res, name) {
   if (!/^(?:vendor\/(?:jsQR\.js|xterm\.(?:js|css|LICENSE\.txt))|pdfjs\/(?:(?:cmaps|standard_fonts|wasm)\/)?[A-Za-z0-9._-]+|katex\/fonts\/[A-Za-z0-9._-]+|katex\/[A-Za-z0-9._-]+|(?:js|markdown-it)\/[A-Za-z0-9._-]+|[A-Za-z0-9._-]+)$/.test(rel)) return false;
   const file = path.join(APP_DIR, rel);
   const type = MIME[path.extname(file)];
-  if (!type || !file.startsWith(APP_DIR + path.sep) || !fs.existsSync(file)) return false;
+  if (!type || !file.startsWith(APP_DIR + path.sep) || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return false;
   res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': type });
-  fs.createReadStream(file).pipe(res);
+  pipeline(fs.createReadStream(file), res, () => {});
   return true;
 }
 

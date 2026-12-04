@@ -11,6 +11,7 @@ import { themeFor } from '../lib/theme.mjs';
 import { warmHighlighter } from '../lib/highlight.mjs';
 import { listWindows } from './windows.mjs';
 import { handleApi } from './http/api.mjs';
+import { relayHttp } from './http/relay.mjs';
 import { SECURITY_HEADERS, serveApp, json, corsHeaders, originAllowed } from './http/static.mjs';
 import { attachWss } from './ws.mjs';
 import { preloadVoice } from './voice/service.mjs';
@@ -98,8 +99,7 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(s
   process.exit(code);
 });
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
+const server = http.createServer(relayHttp(async (req, res, url) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(originAllowed(req) ? 204 : 403, corsHeaders(req));
     return res.end();
@@ -117,7 +117,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname.startsWith('/api/')) return handleApi(req, res, url.pathname, raCore, getPairedHub);
   if (req.method === 'GET' && serveApp(res, url.pathname === '/' ? 'index.html' : url.pathname)) return;
   res.writeHead(404, SECURITY_HEADERS).end('not found');
-});
+}));
 attachWss(server, recovery);
 
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });

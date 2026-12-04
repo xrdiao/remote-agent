@@ -4,6 +4,7 @@ import { needsTotp, findDevice, updateDevice, computerId, computerName, bindDevi
 import { addViewer, removeViewer } from '../lib/notify.mjs';
 import { clientIp } from './http/ratelimit.mjs';
 import { originAllowed } from './http/static.mjs';
+import { requestUrl } from './http/relay.mjs';
 import { subscribeLibrary } from '../lib/session-library.mjs';
 import { subscribeOperations } from './operations.mjs';
 import { voiceWss } from './voice/service.mjs';
@@ -24,7 +25,8 @@ export function attachWss(server, recovery = new SessionRecovery()) {
   });
 
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url, 'http://x');
+    const url = requestUrl(req);
+    if (!url) return socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
     if (!['/ws', '/voice', '/phone'].includes(url.pathname) || !originAllowed(req)) {
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       return socket.destroy();
@@ -50,6 +52,7 @@ export function attachWss(server, recovery = new SessionRecovery()) {
     recovery.close();
   });
   wss.on('connection', (ws, req) => connect(ws, req, recovery));
+  return wss;
 }
 
 function connect(ws, req, recovery) {
@@ -57,6 +60,11 @@ function connect(ws, req, recovery) {
   let authorization, context, restoring, scheduler, commands, unsubscribeOperations, unsubscribeLibrary;
   const authorized = () => !retired && authorization?.valid === true && ws.readyState === 1;
   const authTimer = setTimeout(() => ws.close(4000, 'auth timeout'), 5000);
+  const transportFailed = () => {
+    ws.closeSource = 'transport-error';
+    ws.terminate();
+  };
+  ws.on('error', transportFailed);
   ws.alive = true;
   ws.backgroundTimer = null;
   ws.on('pong', () => { ws.alive = true; });
@@ -137,7 +145,9 @@ function connect(ws, req, recovery) {
   }
 
   // The entry token is sent in the first message so it does not appear in proxy URLs.
-  ws.on('message', async (raw, binary) => {
+  ws.on('message', (raw, binary) => { void handleMessage(raw, binary).catch(transportFailed); });
+
+  async function handleMessage(raw, binary) {
     if (retired || context && !authorized()) return;
     let msg;
     try { msg = !binary && (commands ? commands.read(raw) : JSON.parse(raw)); } catch {}
@@ -163,7 +173,7 @@ function connect(ws, req, recovery) {
       }, BACKGROUND_MS);
     }
     return context.session.connectionView.run(() => scheduler.accept(msg));
-  });
+  }
 
   ws.on('close', code => {
     clearTimeout(authTimer);
