@@ -19,6 +19,15 @@ export function voiceStatus(engineId) {
   const selected = engines.find(engine => engine.id === engineId) || (!engineId && engines[0]);
   return { installed: !!selected, ready: !!selected?.ready, engine: selected ? selected.label + ' · ' + selected.detail : '', engineId: selected?.id || '', engines };
 }
+export function voiceRetentionStats() {
+  const installed = new Set(voiceEngines().map(engine => engine.id));
+  return [...new Set([...installed, ...runtimes.keys()])].sort().map(engine => {
+    const runtime = runtimes.get(engine);
+    return { engine, configured: installed.has(engine), worker_present: !!runtime?.worker,
+      loading: !!runtime?.loading, stopping: !!runtime?.stopping,
+      client_count: runtime?.clients.size ?? 0, session_count: runtime?.sessions.size ?? 0 };
+  });
+}
 function waitWorkerExit(stopping) {
   let timer;
   return Promise.race([stopping, new Promise((_resolve, reject) => {

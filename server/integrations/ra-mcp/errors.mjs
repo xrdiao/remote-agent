@@ -64,6 +64,7 @@ const codes = new Set([
   'root_unavailable', 'scope_required', 'session_authorization_changed', 'session_busy_or_waiting',
   'session_not_allowed', 'session_not_authorized', 'session_not_found_or_ambiguous', 'session_not_found_or_remote',
   'session_not_ready_for_send', 'symlink_or_invalid_path', 'task_native_session_incomplete', 'task_native_session_must_be_complete',
+  'task_archived_read_only',
   'task_not_found', 'task_project_changed', 'task_project_mismatch', 'task_project_missing',
   'task_project_outside_paired_root', 'task_prompt_immutable', 'task_retry_not_safe', 'task_root_unavailable',
   'terminal_not_owned', 'tool_not_authorized', 'tool_not_found',

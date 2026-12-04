@@ -91,9 +91,14 @@ function storedTaskProjectChanged(row) {
   try { return taskProjectChanged(row); } catch { return true; }
 }
 
+function lookup(device, id) {
+  const entry = store.lookup(id);
+  if (entry.row.device !== device.id) throw Error('task_not_found');
+  return entry;
+}
 function load(device, id) {
-  const row = store.read(id);
-  if (row.device !== device.id) throw Error('task_not_found');
+  const { row, archived } = lookup(device, id);
+  if (archived) throw Error('task_archived_read_only');
   return row;
 }
 export function taskEventScope(device, taskId) {
@@ -644,7 +649,13 @@ export function listTasks(device, options) {
   const { rows, ...page } = store.list(device.id, options);
   return { ...page, tasks: rows.map(row => publicTask(row)) };
 }
-export function getStoredTask(device,id) {return publicTask(load(device,id));}
+const archivedTask = row => ({ ...publicTask(row), archived: true, state_source: 'task_archive',
+  fresh: false, next_action: 'review_archived_task' });
+export function getStoredTask(device,id) {
+  const { row, archived } = lookup(device, id);
+  return archived ? archivedTask(row) : publicTask(row);
+}
+export const taskRetentionStats = device => store.retentionStats(device.id);
 export const listTaskUnknownSources = (device, options) => store.unknownSources(device.id, options);
 
 const canReconcileAdapterSubmission = row => nativeTaskLedger(row.app)?.canReconcile?.(row) === true;
@@ -951,7 +962,9 @@ function saveNativeInterruption(row, proof) {
   save(row);
 }
 export async function refreshTask(device,id,readExisting, { terminalOnly = false, eventRead = false, automatic = eventRead } = {}) {
-  if (!automatic) await dispatchRecovery(load(device, id).app);
+  const { row, archived } = lookup(device, id);
+  if (archived) return archivedTask(row);
+  if (!automatic) await dispatchRecovery(row.app);
   return exclusive(device.id+':'+id, () => refreshTaskRow(load(device,id), readExisting, { terminalOnly, eventRead, automatic }));
 }
 

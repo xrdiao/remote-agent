@@ -17,6 +17,7 @@ import { windowsFileOperation, windowsFileRoot } from './platform/windows-secure
 import { workspaceAllowsSession, workspaceRestricted, workspaceRoot } from './workspace.mjs';
 import { checkArgs, definitions, mcpOperationUuid, phoneDefinitions, phoneNames, SESSION_PAGE_LIMIT } from './schemas.mjs';
 import { phoneCapabilities } from '../../phone/control.mjs';
+import { voiceRetentionStats } from '../../voice/service.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
 import { controlLogEntry, controlLogOutcome, confirmMcpControl } from '../../control-log.mjs';
 import { awaitCdpRead } from '../../cdp.mjs';
@@ -548,11 +549,14 @@ async function exec(device,name,args,options) {
     } }));
   if(name==='list_tasks')return taskService.listTasks(device,args);
   if(name==='list_task_unknown_sources')return taskService.listTaskUnknownSources(device,args);
+  if(name==='get_data_retention_stats')return { observed_at: Date.now(),
+    tasks: taskService.taskRetentionStats(device), voice: voiceRetentionStats() };
   if(name==='list_dispatch_capacity')return listDispatchCapacity(device,args.app);
   if(name==='read_task_output'){
     const t=taskService.getStoredTask(device,args.task_id);
     return {task_id:t.task_id,app:t.app,state:t.state,progress:t.progress||'',output:t.output||'',error:t.error||'',
       ...(t.native_error ? { native_error:t.native_error } : {}),
+      ...(t.archived && { archived: true }),
       updated:t.updated,state_source:t.state_source,fresh:t.fresh,waiting_reason:t.waiting_reason,next_action:t.next_action};
   }
   if(name==='cancel_task')
@@ -617,7 +621,7 @@ export async function runTool(device,scope,name,args,options) {
   if(!d)throw Error('tool_not_found');
   checkArgs(d,args);
   if(!String(scope||'').split(/\s+/).includes('ra:control')&&!d.annotations.readOnlyHint)throw Error('write_scope_required');
-  if ((name === 'read_session' || name === 'read_task_diagnostics' || phoneNames.has(name)) && !String(scope || '').split(/\s+/).some(value => value === 'ra:read' || value === 'ra:control'))
+  if ((name === 'read_session' || name === 'read_task_diagnostics' || name === 'get_data_retention_stats' || phoneNames.has(name)) && !String(scope || '').split(/\s+/).some(value => value === 'ra:read' || value === 'ra:control'))
     throw Error('scope_required');
   getValidDevice(device.id);
   const result = await exec(device,name,args,options);
