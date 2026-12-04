@@ -867,3 +867,22 @@ lihe 分别用 `~/atest/v568-accept/{codex,cursor,devin}` 的新 Git 项目，NU
 | 原生驱动停止 **PASS**，任务终态投影缺证 | 独立原生样本 `acp11`，轮次 `01a23f82-9a09-73f9-9a71-094745f89c18`。使用生产驱动 `prepareDevinAcpCancel` 核对原消息、项目、活跃原生请求后停止一次。原生停止回执 `true`，约 143 ms；同回合 `cancelState` 读回 `{"active":false,"stopReason":"cancelled","request":null,"pending":[]}`。通用任务观察随后 `taskObservation=null`，`readDevinProgress` 返回 `devin_native_turn_unverifiable`。此路径没有 MCP 任务 ID，未验证 `cancel_task` 台账终态。 |
 
 原生测试线程最终为空闲、无待处理请求，无本轮剩余运行。该会话原生只公开 rename/delete，保留历史。没有关闭用户窗口。lihe 五款软件均 `in_use=0, available=3, complete=true`，旧任务 UNKNOWN 为 10 条且来源无新增。此次 `when=now` 的 UNKNOWN 属于操作回执。lihe 服务 PID 2847256，NRestarts=0。原始回执追加到 `~/atest/ra-v566-delivery/54a2cf4f-accept-receipts.json` 的 `devin_authorized_followup`。离线回归 368 通过、0 失败，六项 check 全过。
+
+### v568 复测缺陷修复（本地）
+
+从原始回执和 v538 实现核对行为后分十个提交修复。双机线上仍运行 `54a2cf4f`（v568）。修复分支未上线。
+
+| 项目 | 根因、处理与回归 | 本地提交 |
+| --- | --- | --- |
+| Codex 自动排队 | `e6330eed-c6de-47ab-a96e-f42051fa913b` 在项目已有活动回合时读不全模型，预检报 `no_reusable_session/tuple_unconfirmed`。从账本与原生观察确定同项目唯一在途线程，沿原任务 ID 入持久队列，空闲发送前重新核对模型和 effort；多个候选报 `ambiguous_reusable_session`。 | `08cd91e0` |
+| Cursor 纯图片 | 操作 `7d5ace18-95ee-4e60-a025-2564e46ae2f0` 的候选 `d2d7811d-48dd-4579-b3b0-59db55381803` 报 `native_candidate_attachment_mismatch`，回执记录一次图片数量不匹配。改读确认用户消息的 `context.selectedImages[].path`。失败 bubble 实体已清理，夹具用同版本原生存储样本，顶层 `images: []`、`context.selectedImages` 有一张图。 | `e3521f95` |
+| Cursor 提问恢复 | Plan 会话 `eae610be-596c-4dd6-bd0d-9cd1750630e0` 切到 B 再返回后丢卡。Cursor 3.24.9 会从当前 composer 的最新问答记录重建原生待办，实时待办表的 bubble 查找未覆盖此路径。恢复时沿原生后备查找，答复从同一 capability 发出。原 A/B 待办实体已清理，以同版本的原生 AskQuestion 结构和已安装实现构造夹具。 | `104ba4fc` |
+| Codex Fusion | 工作台 `78a14a77-b1c1-4d73-93ab-27ef32908231` 两次派发原生工具回执分别是范围越界和 `task.scope 需要非空文字列表`，没有生成子任务 attempt。确认计划后返回允许的实际路径，帮助主控发出显式有效派发，并回归到子任务登记。v538 会话级配置只绑定 ra-fusion URL，未给写工具预授权。保留原生审批。 | `0483d805` |
+| Claude Fusion | NUC 工作台 `f99870f0-dc2b-44ae-ac5a-1f524caf8136` 的预留线程在首个 SDK 查询前被要求验证工具目录。首轮真实查询携带该工作台 MCP 配置启动，已存在的线程继续验证原生工具。 | `f6538496` |
+| Devin 空记录 | 补测新建在 `native_creation_window_missing_or_ambiguous` 前遇到空 transcript 和未初始化的会话列表。读取按空处理，测试覆盖两种原生记录。 | `321397bc` |
+| Devin 项目作用域 | `05155fc9-779c-4c0b-8e00-3bf202f40c48` 的 editor 根与线程 cwd 不同。续写以线程原生 cwd 核对项目，保留项目、忙碌与草稿检查。 | `9aca9d47` |
+| Devin 发送门禁 | `c7f62267-6bbd-4797-a541-0ae560876352` 已观测草稿，按钮短暂禁用，随后原生读回可用。只等待已确认草稿的发送控件就绪，只调用一次 handler，并保留原有草稿。 | `89a28066` |
+| Devin 下一轮回执 | `65022433-52fc-4422-9e18-57b9d7bd4521` 的原生队列 `queued-01a23f8131da732a9cc69d883cda08fd` 实际投递到 `acp8`，回复 `acp10`。原队列 ID 与 ACP clientMessageId 并非同一个值。对账核对原队列、前一轮与唯一的新消息，读到同一新轮回复才记 `COMPLETED`。沿原操作 ID 只读对账，保留歧义场景的 UNKNOWN。 | `4cdefc3a` |
+| Devin 取消终态 | `acp11` 的原生停止 ACK 后同轮 `active=false`、`stopReason=cancelled`，旧观察缺少 terminal。MCP 账本按同轮、原消息、取消原因与空 pending 即时确认 `CANCELLED`，夹具同时验证错轮不会使任务结束。 | `2cefa51f` |
+
+产品提交 `2cefa51f`，运行时指纹 `ee57737c76dda7d1d583ce38f7eb0331cc61d7414d8830caa845e141cfcee34d`。每个产品提交前均跑全量回归与六项检查。最终离线回归 377 通过、0 失败，syntax、imports、page-exports、protocol、app-shell、arch 全过。下一轮实机复测沿用 v568 原始失败场景，Claude 只在 NUC 验收。
