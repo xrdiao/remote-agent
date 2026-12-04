@@ -20,18 +20,19 @@
 
 ## 当前任务
 
-v568 两台已确认保留。实机通过 Codex 显式排队、Codex/Cursor 普通续写、NUC Claude 审批后按原任务取消及双机容量核对。Codex 无独立 Git 根的 MCP 取消和 Cursor 纯图片原生终态通过，PWA 场景仍待测。Codex 自动排队和 Devin 新窗口预检失败。lihe 冒烟 Codex 线程已归档。四个软件的 PWA 冷重开、两台 Fusion 及 Cursor 提问卡恢复未取得闭环回执。复测未更改两台运行版本。
+v568 双机保持运行。Chrome 恢复后，四款软件的 PWA 冷重开和 Codex 跨入口取消已补测通过。Codex MCP 自动排队、两台 Fusion 最小闭环、Cursor 提问卡切回及 PWA 纯图片仍失败。Devin 自动审查不允许在原有窗口发锚点，新隔离窗口尚无就绪的本地连接。两台容量归零，任务账本没有新增 UNKNOWN。原始回执已补入同一个证据文件。
 
 ## 已知问题与限制
 
-1. **Claude 只在 NUC 验收**。v568 的前台 Bash 审批与原生取消通过。PWA 冷重开、@ 文件和 Fusion 主控闭环待补测。
+1. **Claude 只在 NUC 验收**。v568 的前台 Bash 审批与原生取消、PWA 冷重开通过。Fusion 主控首屏打开成功，首次发送被明确拒绝，提示「Fusion 主会话的原生工具尚未就绪」。@ 文件待测。
 2. **OpenCode 本机环境**：数据库结构与已装 1.15.5 不匹配（`session_message.seq NOT NULL`），发送被原生拒绝；需升级 OpenCode 或修复数据库，并把 `opencode serve` 改为独立服务（当前未运行）。
-3. **Devin 新隔离窗口预检失败**（`native_creation_window_missing_or_ambiguous`）。项目归属已验证，驱动从 `agentStartupState` 读取空转录触发 `length` TypeError。需审批续写、停止、插话和草稿保留尚未实测。
-4. **Cursor**。原生 AskQuestion 样本未留待答状态，切回卡片待测。两条 QA 线程只公开 rename/delete，未归档，隔离窗口已关闭。Steer 入队再提升已有离线回归。
+3. **Devin 新隔离窗口的本地连接未就绪**。旧复测已记录空转录 `length` TypeError。Chrome 恢复后，PWA 在独立项目、原有窗口建了新 QA 线程，锚点发送被自动审查拦截。新专窗的 Local 选项未取得本地线程。需审批续写、停止、插话和草稿保留仍 BLOCKED。
+4. **Cursor PWA**。真实问题卡在切到 B 再回 A 后仍不恢复。纯图片上传后已有候选原生消息，图片数量核对失败，原发送回执待确认。保留未能归档的 QA 线程。Steer 入队再提升已有离线回归。
 5. **Codex VS Code 侧栏 WebView**：窗口内发送和控制没有实机证据。
 6. **已知不支持**：Claude Goal 暂停/恢复、undo/rewind；OpenCode 压缩完成没有可关联的原生回执。
 7. **Codex MCP 自动排队**。同项目运行中提交 `when=queue` 仍报 `no_reusable_session/tuple_unconfirmed`。显式指定原任务可排队完成。
-8. MCP 速度档只接受原生取值 `default`，不认界面名称 "Standard"。
+8. **lihe Codex 后台 Fusion**。原生写工具停在 MCP 批准，单次批准可登记工作项。后续计划和派发处理后仍无子任务登记或回调，QA 工作台已停止。
+9. MCP 速度档只接受原生取值 `default`，不认界面名称 "Standard"。
 
 ## 需要用户决定
 
@@ -41,8 +42,8 @@ v568 两台已确认保留。实机通过 Codex 显式排队、Codex/Cursor 普�
 
 ## 下一步
 
-1. 按 v568 复测原 ID 定位 Codex 自动排队和 Devin 空窗口预检，再用隔离项目复测 Devin 需审批续写、停止、插话与草稿保留。
-2. 有独立签名测试浏览器后补测 PWA 冷重开、Codex 跨入口取消、Cursor 提问卡与纯图片，并重跑 lihe Codex 后台和 NUC Claude 的 Fusion 闭环。
+1. 沿 v568 原操作定位 Codex 自动排队、两台 Fusion 闭环和 Cursor 提问卡、纯图片回执，证据见进度文档。
+2. Devin 有独立就绪的本地连接后，复测需审批续写、停止、插话和草稿保护。
 3. 处理 OpenCode 本机环境后补测。Claude 验收只在 NUC。
 
 历史：[v566 修复与上线记录](docs/repair/v566-review.md) · [驱动整理进度](docs/refactor/native-driver-progress.md) · [本轮修复前交接](docs/history/HANDOFF-repair-rounds-20261202.md) · [Native Backend 之前](docs/history/HANDOFF-before-native-backend-20261202.md) · [长期规则](AGENTS.md) · [v563 验收基准](docs/baselines/codex-v563-operation-reference.md)
