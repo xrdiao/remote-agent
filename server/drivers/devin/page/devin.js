@@ -1353,8 +1353,10 @@
 
   const waitForDevinComposer = async (id, spec, observation, invoke, reject) => {
     const deadline = performance.now() + taskTiming.devin_composer_ready;
+    let controlDeadline = 0;
+    const remaining = () => Math.max(deadline, controlDeadline) - performance.now();
     let reason;
-    while (!reason || performance.now() < deadline) {
+    while (!reason || remaining() >= 0) {
       if (activeThread() !== id) return reject('session_changed');
       const session = devinSessionRecord(id);
       if (!session) return reject('session_unavailable');
@@ -1383,15 +1385,18 @@
         else {
           observation.draft_ready_at ||= Date.now();
           const staleEmpty = exactDraft && send.props.isInputEmpty && !images;
-          if (send.props.submitDisabled || send.el.disabled && !staleEmpty || send.el.getAttribute('aria-disabled') === 'true')
+          if (send.props.submitDisabled || send.el.disabled && !staleEmpty || send.el.getAttribute('aria-disabled') === 'true') {
             reason = 'send_control_disabled';
+            if (exactDraft && !controlDeadline) controlDeadline = performance.now() + taskTiming.devin_send_control_ready;
+          }
         }
       }
       if (!reason) {
         observation.draft_ready_at ||= Date.now();
         return runDevinComposer(id, spec, session, control, found, invoke, reject);
       }
-      if (performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, taskTiming.devin_composer_poll));
+      if (remaining() <= 0) break;
+      await new Promise(resolve => setTimeout(resolve, taskTiming.devin_composer_poll));
     }
     return reject(reason);
   };

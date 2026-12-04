@@ -152,13 +152,15 @@ function runRendererSubmit(row, doc, submit) {
   const store = {};
   const editor = {};
   const button = {
-    get disabled() { return !!stages.submitDisabled; },
+    get disabled() { return !!stages.submitDisabled || elapsed < (stages.enableControlAt || 0); },
     getAttribute(name) { return name === 'aria-label' ? 'Send' : null; },
   };
   const start = Date.now();
+  let elapsed = 0;
+  const timers = stages.deterministicComposer ? callback => { elapsed += 25; queueMicrotask(callback); } : setTimeout;
   const view = vm.runInNewContext('(() => {' + rendererSource + '\nreturn { devinSubmitComposer, devinComposerObservation }; })()', {
     taskTiming: rendererTiming(),
-    window: {}, setTimeout, performance: { now: () => (Date.now() - start) * 10 },
+    window: {}, setTimeout: timers, performance: { now: () => stages.deterministicComposer ? elapsed : (Date.now() - start) * 10 },
     document: {}, doc: { querySelectorAll: () => [button] },
     activeThread: () => row.threadId, devinSessionRecord: () => row,
     devinLegacy: () => null, devinLegacyCli: () => false,
@@ -168,12 +170,24 @@ function runRendererSubmit(row, doc, submit) {
     vis: () => true, inItem: () => false, nativeLabel: (actual, label) => actual === label,
     devinContextValues: () => [{ store }],
     devinCommittedFibers: () => [{ memoizedProps: {
-      checkAndSubmit: () => {}, isInputEmpty: !!stages.inputCommitPending, submitDisabled: !!stages.submitDisabled,
+      checkAndSubmit: () => {}, isInputEmpty: !!stages.inputCommitPending, submitDisabled: !!stages.submitDisabled || elapsed < (stages.enableControlAt || 0),
     } }],
   });
   row.readComposerObservation = requestId => view.devinComposerObservation(row.threadId, requestId);
   return view.devinSubmitComposer(row.threadId, { ...doc, submit: true });
 }
+
+test('Devin waits briefly for a disabled Send on the exact committed draft and invokes it once', async () => {
+  stages = { deterministicComposer: true, committedSlate: true, enableControlAt: 1500 };
+  const row = { threadId: 'acp/devin-cli/delayed-control', draft: 'RA_V568_DEVIN_DISABLED_CONTROL' };
+  let calls = 0;
+  const result = await runRendererSubmit(row, { requestId: 'delayed-native-control', draftText: row.draft, imageCount: 0 },
+    () => { calls++; });
+  assert.equal(calls, 1);
+  assert.equal(result.submission.handler, 'onSubmit');
+  assert.equal(result.submission.failure_reason, undefined);
+  assert.equal(row.draft, 'RA_V568_DEVIN_DISABLED_CONTROL');
+});
 
 const escapedPrompt = value => value.replace(/`/g, String.fromCharCode(92, 96));
 
