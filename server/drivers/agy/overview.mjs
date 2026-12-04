@@ -5,7 +5,7 @@ import { AGY, agy } from './state.mjs';
 import { agyDriver } from './ui.mjs';
 
 let catalog = [], read, last = 0;
-export function refreshAgyOverview() {
+function refreshAgyOverview() {
   if (read) return read;
   if (Date.now() - last < 5000) return Promise.resolve();
   read = agyDriver.session.listSessions().then(rows => {
