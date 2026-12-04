@@ -242,10 +242,14 @@ export class DevinAcpRuntime extends EventEmitter {
     return this.access(binding, async (loaded, client) => {
       if (this.turns.has(requestId)) throw refused('operation_id_conflict');
       authorize?.();
-      if (model && model !== loaded.config.model?.value) await this.setConfig(client, threadId, loaded, 'model', model);
+      if (model && model !== loaded.config.model?.value) {
+        try { await this.setConfig(client, threadId, loaded, 'model', model); }
+        catch (error) { throw refused(error.code || 'native_settings_receipt_unconfirmed'); }
+      }
       await beforeSubmit?.();
       const turn = { binding, client, requestId, ...loaded, accepted: false, state: 'running', output: '',
-        pending: new Map(), tools: new Map(), acceptance: Promise.withResolvers(), completion: Promise.withResolvers(),
+        pending: new Map(), tools: new Map(), approvals: new Map(),
+        acceptance: Promise.withResolvers(), completion: Promise.withResolvers(),
         observedAt: Date.now(), startedAt: Date.now(),
       };
       this.active.set(threadId, turn);
@@ -282,7 +286,14 @@ export class DevinAcpRuntime extends EventEmitter {
     if (update.sessionUpdate === 'config_option_update') turn.config = configuration(update.configOptions);
     if (update.sessionUpdate === 'agent_message_chunk' && turn.accepted)
       turn.output = (turn.output + textOf([update.content])).slice(-32000);
-    if (nativeId(update.toolCallId)) turn.tools.set(update.toolCallId, { ...turn.tools.get(update.toolCallId), ...update });
+    if (nativeId(update.toolCallId)) {
+      turn.tools.set(update.toolCallId, { ...turn.tools.get(update.toolCallId), ...update });
+      const approval = turn.approvals.get(update.toolCallId);
+      if (approval && update.sessionUpdate === 'tool_call_update' && ['in_progress','completed','failed'].includes(update.status)) {
+        approval.resolve(update.toolCallId);
+        turn.approvals.delete(update.toolCallId);
+      }
+    }
     record(turn.rows, update);
     turn.observedAt = Date.now();
     this.changed(turn);
@@ -312,10 +323,21 @@ export class DevinAcpRuntime extends EventEmitter {
     const kind = { once: 'allow_once', reject: 'reject_once' }[decision];
     const choices = request?.options.filter(option => option.kind === kind);
     if (!turn.accepted || !this.owns(turn) || choices?.length !== 1 || !kind) throw refused('native_approval_not_current');
-    turn.client.respond(id, { outcome: { outcome: 'selected', optionId: choices[0].optionId } });
+    const proof = Promise.withResolvers();
+    turn.approvals.set(request.toolId, proof);
+    try { turn.client.respond(id, { outcome: { outcome: 'selected', optionId: choices[0].optionId } }); }
+    catch (error) { turn.approvals.delete(request.toolId); throw error; }
+    request.proof = proof.promise;
     turn.pending.delete(id);
     this.changed(turn);
     return request;
+  }
+
+  async approvalEvidence(request) {
+    let timer;
+    try {
+      return await Promise.race([request.proof, new Promise(resolve => { timer = setTimeout(resolve, this.ackMs); })]);
+    } finally { clearTimeout(timer); }
   }
 
   owns(turn) { return this.active.get(turn.binding.threadId) === turn && !turn.terminal && !turn.client.closed; }
@@ -357,6 +379,8 @@ export class DevinAcpRuntime extends EventEmitter {
     turn.state = state;
     turn.reason = reason;
     turn.pending.clear();
+    for (const approval of turn.approvals.values()) approval.resolve(undefined);
+    turn.approvals.clear();
     turn.acceptance.resolve(turn.accepted);
     const id = turn.binding.threadId;
     this.changed(turn);
@@ -364,6 +388,8 @@ export class DevinAcpRuntime extends EventEmitter {
       if (this.active.get(id) === turn) this.active.delete(id);
       turn.completion.resolve(turn);
       this.changed(turn);
+      turn.rows = null;
+      turn.tools.clear();
     });
   }
 
@@ -379,7 +405,7 @@ export class DevinAcpRuntime extends EventEmitter {
       const rows = await projects.get(projectPath);
       if (!this.owns(turn) || !rows) return;
       const row = rows.find(entry => entry.id === threadId);
-      if (row?.held && row.busy) turn.observedAt = Date.now();
+      if (row?.held && (row.busy || turn.pending.size)) turn.observedAt = Date.now();
       else this.finish(turn, 'unknown', 'native_idle_without_terminal_result');
     }));
   }
@@ -397,7 +423,7 @@ export class DevinAcpRuntime extends EventEmitter {
 
 export const devinAcp = new DevinAcpRuntime();
 registerDispatchActivity('devin-acp', app => app === 'devin' ? [...devinAcp.active.values()]
-  .filter(turn => !turn.terminal && turn.binding.origin === 'pwa').map(turn => ({
+  .filter(turn => !turn.terminal && ['pwa', 'devin-acp-queue'].includes(turn.binding.origin)).map(turn => ({
     app, threadId: turn.binding.threadId, windowId: DEVIN_ACP_WINDOW, project: turn.binding.projectPath,
     id: turn.requestId, nativeObservedAt: turn.observedAt, boundAt: turn.startedAt,
   })) : [], hint => devinAcp.reconcileActive(hint));

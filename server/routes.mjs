@@ -49,7 +49,7 @@ export function resolveRoute(session, type) {
   if (!native) return route;
   const run = (s, m) => native.call(s, m);
   return { ...route, native: true, run,
-    ...(session.codexBackend && route?.fastRun ? { fastRun: run } : {}) };
+    ...((session.codexBackend || session.nativeTransport) && route?.fastRun ? { fastRun: run } : {}) };
 }
 function runAppMethod(session, method, ...args) {
   if (!AGENT_REGISTRY[session.app]?.methods[method]) throw unsupportedCapability(session.app, method);

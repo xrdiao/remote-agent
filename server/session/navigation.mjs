@@ -345,7 +345,7 @@ export const bindingMethods = {
     this.stopChatTimer();
     const connections = new Set([this.cdp, this.editorCdp]);
     if (changes) this.clearViewState();
-    SessionBinding.commit(this, { cdp: null, editorCdp: null, bindingReady: false, codexBackend: false,
+    SessionBinding.commit(this, { cdp: null, editorCdp: null, bindingReady: false, codexBackend: false, nativeTransport: '', nativeProject: '',
       codexOwnerRoot: '', sessionProject: null, sessionCwd: '', ...changes }, true);
     cdpRead.run(null, () => {
       for (const cdp of connections) {

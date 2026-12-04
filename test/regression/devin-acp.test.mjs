@@ -151,8 +151,13 @@ test('Devin exact permission options and original native cancellation settle the
   assert.equal(turn.pending.get('request-tool').command, 'fixture');
   assert.throws(() => runtime.answer(turn, 'another-request', 'once'), { code: 'native_approval_not_current' });
   assert.throws(() => runtime.answer(turn, 'request-tool', 'always'), { code: 'native_approval_not_current' });
-  assert.equal(runtime.answer(turn, 'request-tool', 'once').toolId, 'exec:1#same');
+  const answered = runtime.answer(turn, 'request-tool', 'once');
+  assert.equal(answered.toolId, 'exec:1#same');
   assert.deepEqual(client.calls.at(-1), ['reply','request-tool',{ outcome:{ outcome:'selected', optionId:'native-once' } }]);
+  client.update({ sessionUpdate: 'tool_call_update', toolCallId: 'exec:other', status: 'in_progress' });
+  assert.equal(await runtime.approvalEvidence(answered), undefined);
+  client.update({ sessionUpdate: 'tool_call_update', toolCallId: 'exec:1#same', status: 'in_progress' });
+  assert.equal(await runtime.approvalEvidence(answered), 'exec:1#same');
   runtime.cancel(turn);
   runtime.cancel(turn);
   assert.equal(client.calls.filter(([method]) => method === 'session/cancel').length, 1);

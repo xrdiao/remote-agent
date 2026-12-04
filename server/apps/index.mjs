@@ -5,7 +5,7 @@ export { UI_AGENT_REGISTRY as AGENT_REGISTRY, ADAPTERS };
 
 function selectedNative(context) {
   const entry = UI_AGENT_REGISTRY[context.app];
-  return entry?.native[context.codexBackend ? 'backend' : entry.kind];
+  return entry?.native[context.nativeTransport || (context.codexBackend ? 'backend' : entry.kind)];
 }
 
 export function runAdapterMethod(context, name, ...args) {

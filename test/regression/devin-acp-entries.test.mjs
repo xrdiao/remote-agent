@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+
+assert(path.basename(homedir()).startsWith('.test-'));
+const load = file => import(pathToFileURL(path.join(process.env.CANDIDATE, file)).href);
+await load('server/overview.mjs');
+const { agentDefinitions, taskTransport, taskSendModes, taskSessionKey } = await load('server/agents/definitions.mjs');
+const { withDevinAcpTask, createDevinAcpTask } = await load('server/drivers/devin/acp/task.mjs');
+const { createDevinAcpQueue } = await load('server/drivers/devin/acp/queue.mjs');
+const { devinAcpChat } = await load('server/drivers/devin/acp/ui.mjs');
+const { nativeRoute } = await load('server/apps/index.mjs');
+const { devinAcpBinding } = await load('server/drivers/devin/acp/state.mjs');
+const { createNativeTaskRoutes } = await load('server/integrations/ra-mcp/native-apps.mjs');
+const home = homedir(), device = { id: 'paired-test' }, thread = 'acp/devin-cli/isolated';
+const definition = agentDefinitions.devin, projectPath = await fs.mkdtemp(path.join(home, 'devin-acp-project-'));
+const exact = devinAcpBinding(device.id, projectPath, thread);
+
+test('Devin ACP explicit creation and CDP legacy creation use their original transports', async () => {
+  const app = 'devin';
+  const wrap = withDevinAcpTask(definition, {
+    planCreate(input) { return { input, binding: { transportId:'devin:cdp' } }; },
+    async createSession(plan) { assert.equal(plan.binding.transportId, 'devin:cdp'); return plan.binding; },
+    send(binding) { return 'window:' + binding.threadId; },
+  }, {
+    async planCreate(input, binding) { return { input, binding }; },
+    async createSession(plan) { assert.equal(plan.binding.transportId, 'devin:acp'); return plan.binding; },
+    send(binding) { return 'backend:' + binding.threadId; },
+  });
+  assert.equal((await wrap.createSession(await wrap.planCreate({ app }, { device }))).transportId, 'devin:cdp');
+  assert.equal((await wrap.createSession(await wrap.planCreate({ app, window_id: 'backend' }, { device }))).transportId, 'devin:acp');
+  assert.equal(wrap.send(exact), 'backend:' + thread);
+  assert.equal(wrap.send({ ...exact, transportId: 'devin:cdp' }), 'window:' + thread);
+  assert.equal(taskTransport(definition.task, 'backend', thread).transportId, 'devin:acp');
+  assert.deepEqual(taskSendModes(app, 'backend', true), ['idle','queue']);
+  assert.equal(taskSessionKey(app, exact), taskSessionKey(app, { ...exact, windowId: 'editor-window' }));
+});
+
+test('the Devin MCP facade proves a terminal result only from the original ACP callback', async () => {
+  const id = 'synthetic-acp-operation';
+  const turn = { binding: exact, requestId: id, state: 'running', accepted: true, pending: new Map() };
+  const runtime = { active: new Map([[thread,turn]]), find: (_ref, request) => request === id ? turn : null };
+  const driver = {
+    session: { async readSession() { return { id: thread, held: false }; } },
+    submission: { async send(binding, input) {
+      assert.equal(binding.threadId, thread);
+      assert.equal(input.native.requestId, id);
+      input.native.beforeSubmit();
+      return { nativeResult: turn, outcome: 'submitted' };
+    } },
+  };
+  const backend = createDevinAcpTask({ runtime, driver, allows: () => true });
+  const task = withDevinAcpTask(definition, {}, backend);
+  const routes = createNativeTaskRoutes(() => ({ devin: { definition, task } }));
+  const { native_message_id } = await routes.sendNativeMessage(device, {
+    app: 'devin', window_id: 'backend', thread_id: thread, project_path: projectPath, operation_id: id, message: 'synthetic fixture',
+  }, { scope: 'ra:control', taskId: id });
+  assert.equal(native_message_id, id);
+  const ledger = { app: 'devin', window_id: 'backend', thread_id: thread, project: projectPath, task_id: id, native_request_id: id,
+    native_message_id: id, native_turn_id: id };
+  assert.equal((await routes.readTaskNativeProgress(device, ledger)).exactActive, true);
+  turn.state = 'cancelled';
+  turn.terminal = true;
+  assert.equal((await routes.readTaskNativeProgress(device, ledger)).confirmedCancellation, true);
+  runtime.find = () => null;
+  assert.equal((await routes.readTaskNativeProgress(device, ledger)).confirmedCompletion, false);
+});
+
+test('the PWA exposes only the selected Devin transport and native once choices', () => {
+  assert.equal(typeof nativeRoute({ app: 'devin', nativeTransport: 'backend' }, 'send'), 'function');
+  assert.equal(nativeRoute({ app: 'devin', nativeTransport: '' }, 'send'), undefined);
+  const row = { id: 'permission-id', title: 'terminal', options: [{ kind: 'allow_once', optionId: 'once-native' },
+    { kind: 'reject_once', optionId: 'reject-native' }, { kind: 'allow_always', optionId: 'global-native' }] };
+  const turn = { binding: exact, pending: new Map([[row.id, row]]) };
+  const chat = devinAcpChat(exact, { rows: [], config: {} }, turn, [], 80);
+  assert.equal(chat.thread, thread);
+  assert.equal(chat.waiting, 'approval');
+  assert.deepEqual(chat.items[0].actions, ['once','reject']);
+  assert.equal(devinAcpChat({ ...exact, deviceId: 'other' }, { rows: [], config: {} }, turn, [], 80).items.length, 0);
+});
+
+test('Devin ACP queue survives restart under its original request ID and never requeues a committed attempt', async () => {
+  const file = path.join(home, 'fixture-devin-queue.json');
+  const runtime = { emit() {} };
+  const initialized = () => createDevinAcpQueue({ runtime, file, paired: id => id === device.id });
+  const queue = initialized();
+  const first = queue.enqueue(exact, { text: 'fixture', requestId:'stable' });
+  assert.deepEqual(initialized().list(exact), [first]);
+  assert.throws(() => queue.enqueue({ ...exact, threadId:'different' }, { text:'fixture', requestId:'stable' }), { code:'operation_id_conflict' });
+  const rows = JSON.parse(await fs.readFile(file, 'utf8'));
+  rows[0].state = 'SUBMITTING';
+  await fs.writeFile(file, JSON.stringify(rows));
+  const recovered = initialized();
+  assert.equal(recovered.list(exact)[0].state, 'UNKNOWN');
+  assert.throws(() => recovered.action(exact, 'stable', 'send'), { code:'session_busy_or_waiting' });
+});
+
+test('the Devin directory keeps a single row and routes a live Desktop holder to CDP', async () => {
+  const { devinOverview } = await load('server/drivers/devin/overview.mjs');
+  const { devinAcp } = await load('server/drivers/devin/acp/state.mjs');
+  const old = devinAcp.list;
+  const other = thread + '-idle';
+  devinAcp.list = async () => [
+    { id: thread, cwd: projectPath, title: 'native owner', held: true, busy: true, state: 'working' },
+    { id: other, cwd: projectPath, title: 'native idle', held: false, busy: false },
+  ];
+  try {
+    await devinOverview.refresh();
+    const projectId = (app, root, host) => JSON.stringify([app, root, host]);
+    const key = id => JSON.stringify([projectId('devin', projectPath, ''), id]);
+    const window = id => ({ value: { app: 'devin', threadId: id, currentRenderer: id === thread,
+      workspace: projectPath, windowId: 'desktop', statusKnown: true } });
+    const collected = new Map([[key(thread), window(thread)], [key(other), window(other)]]);
+    const api = { windows: [], sessions: [] };
+    devinOverview.collect({ excluded: { sessions: new Set() }, projectId, collected, api });
+    assert.equal(collected.get(key(thread)).value.transport, 'devin:cdp');
+    assert.equal(collected.has(key(other)), false);
+    assert.deepEqual(api.sessions.map(row => [row.threadId, row.transport, row.windowId]), [[other,'devin:acp','backend']]);
+  } finally { devinAcp.list = old; }
+});
+
+test('a Devin queued prompt promotes exactly once after its original session becomes idle', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { fusionState } = await load('server/fusion/state.mjs');
+  fusionState.initialize();
+  const runtime = Object.assign(new EventEmitter(), { active: new Map([[thread, {}]]) });
+  const calls = [], observed = Promise.withResolvers();
+  runtime.start = async (binding, input) => {
+    input.beforeSubmit();
+    calls.push({ id: input.requestId, threadId: binding.threadId });
+    observed.resolve();
+    return { state: 'completed', completion: { promise: Promise.resolve() } };
+  };
+  const file = path.join(home, 'devin-promote.json');
+  const queue = createDevinAcpQueue({ runtime, file, paired: () => true });
+  const stop = queue.start();
+  let deadline;
+  try {
+    queue.enqueue(exact, { requestId: 'promoted-original', text: 'synthetic queue prompt' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, []);
+    runtime.active.delete(thread);
+    queue.action(exact, 'promoted-original', 'send');
+    await Promise.race([observed.promise, new Promise((_, reject) => {
+      deadline = setTimeout(() => reject(Error('Devin queue did not promote: ' + JSON.stringify(queue.list(exact)))), 1200);
+    })]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [{ id: 'promoted-original', threadId: thread }]);
+    assert.deepEqual(queue.list(exact), []);
+    assert.equal(JSON.parse(await fs.readFile(file, 'utf8'))[0].state, 'COMPLETED');
+  } finally { clearTimeout(deadline); stop(); }
+});

@@ -1,6 +1,8 @@
 import { timing } from '../../task-timing.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import { devinComposer } from './composer.mjs';
+import { DEVIN_ACP_WINDOW } from './acp/client.mjs';
+import { attachDevinAcp, devinAcpUi, setDevinAcpMode } from './acp/ui.mjs';
 import { agentDefinitions } from '../../agents/definitions.mjs';
 import { answerComposerQuestion, stopWindowThread, windowQueue } from '../../apps/capabilities/window-actions.mjs';
 import { changeDesktopFiles, desktopUsageContext, showDesktopSettings, terminalProjectFromRoots } from '../../apps/capabilities/desktop-editor.mjs';
@@ -60,6 +62,12 @@ async function devinProjectFileRows(binding, rows) {
 export const capabilities = agentDefinitions.devin.ui.capabilities;
 
 export const navigation = {
+  backendAttach(request) {
+    if (!this.fusionBinding && request.windowId === DEVIN_ACP_WINDOW) return request;
+  },
+  backendProject(root, newSession, threadId) {
+    if (this.nativeTransport === 'backend') return { project: { root }, newSession, threadId };
+  },
   activateSession(selection) {
     return this.ensureDevinIde(selection.threadId?.replace(/^tab:/, '') || this.threadId);
   },
@@ -157,6 +165,8 @@ export const navigation = {
 };
 
 export const adapter = {
+  attachBackend: attachDevinAcp,
+  setBackendMode: setDevinAcpMode,
   // Devin shows a command's text only while its card is expanded. Once read (by briefly expanding the
   // card) it is kept here, so every emitted item carries it and later polls never toggle the card again.
   fillDevinCommands(chat) {
@@ -304,6 +314,7 @@ export const adapter = {
   },
 
   async currentRoots() {
+    if (this.nativeTransport === 'backend') return [{ root: this.nativeProject, host: '' }];
     if (this.threadId) {
       const context = await this.cdp.evaluate(helpersCall(`nativeSessionInfo('devin', ${JSON.stringify(this.threadId.replace(/^tab:/, ''))}, 'context')`));
       return context.roots.map(root => root.host ? root : { ...root, root: localFilePath(root.root) });
@@ -1276,6 +1287,7 @@ async typeWithMentions(text, mentions) {
 };
 
 export const nativeCapabilities = {
+  backend: devinAcpUi,
   window: {
     composer: {
       interruptWhileBusy: true,

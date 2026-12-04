@@ -16,6 +16,9 @@ const verifiedVersions = {
     evidence: 'docs/problem.md#135-c1' }],
   'claude:agent-sdk': [{ versions: { sdk: '0.3.334', cli: '2.1.334' }, actions: ['cancel'],
     evidence: 'docs/refactor/native-driver-progress.md#claude-sdk-应答与执行证据分离' }],
+  'devin:acp': [{ versions: { cli: '3000.16.16' },
+    actions: ['list_sessions', 'read_history', 'create_session', 'send', 'cancel', 'approve', 'read_settings', 'write_settings'],
+    evidence: 'docs/refactor/backend-unification-probe.md#devin-desktop-31616-与已登录-cli-30001616' }],
   'agy:acp': [{ versions: { cli: '1.5.23' }, actions: ['list_sessions', 'create_session', 'send', 'read_settings', 'write_settings'],
     evidence: 'docs/refactor/agy-integration.md#acp-v1-观察' }],
 };
