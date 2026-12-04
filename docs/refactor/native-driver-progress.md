@@ -1272,3 +1272,22 @@ lihe 正式服务仍为 v571，PID `458637`，`NRestarts=0`。部署单 `/home/l
 | `v572-to-v571-rollback.patch` | `86a2487bca1cc9fdcbd19b57620da5f42f6efdc01651c7170b838889d3fb8596` |
 
 lihe 预检账本有 1 条 RUNNING。本阶段仅准备部署单。Muse 切换前重查账本，切换后核对 Devin ACP 在统一目录可见且归属为 `devin:acp`。最终验收通过后再推送 `repair/v566`。原始回执为 `/home/lihe/atest/ra-v566-delivery/v572-accept-receipts.json`。
+
+### lihe v572 上线与复验
+
+Muse 使用补丁部署单切换 lihe。日志 `/home/lihe/.agent-remote/deploy/release-zGF0OZ/switch.log` 在 2026-12-04T19:20:43.939Z 记录 `CONFIRMED`，指纹 `b4425f0fd35597eea877b8c8fc2e1bf563d5cd2299a854df83cb4456564f01ae`。复验服务为 `active`，PID `496236`，`NRestarts=0`。正式 HTTP 的 HTML、`js/core.js?v=572`、`js/overview.js?v=571` 和 Service Worker 与冻结候选逐字节一致，`APP_VERSION` 与缓存名均为 v572。
+
+隔离项目为 `/home/lihe/atest/ra-repair/_shots/v572-lihe-final/project`。
+
+| 项目 | 结果 | 原始回执 |
+| --- | --- | --- |
+| Devin ACP 基本回合和统一目录 | PASS | 任务 `aefa82c7-6978-4bb7-bad2-5eddd7308696`，操作 `d7ce618a-728b-40ff-a3e9-9e2a327bf349`，`COMPLETED` 和输出 `RA_V572_LIHE_DEVIN_OK`。`list_sessions(app=devin)` 和未过滤的统一目录均列出 `acp/devin-cli/four-party`，项目一致，归属 `window_id=backend`、`transport=devin:acp`。Devin CLI 3000.16.16 的 ACP `session/list` 按项目返回原生 ID `four-party`。对同一原生 ID 执行 `session/close` 返回 `{}`，回读 `held=false,state=idle`。 |
+| Codex App Server 基本回合 | PASS | 任务 `b9bb870a-d458-4552-a994-3809574c4e76`，操作 `d7f935da-12ee-43c5-9614-f8b9a48705d6`，`COMPLETED` 和输出 `RA_V572_LIHE_CODEX_OK`。归属 `codex:app-server`。线程 `01a24283-5835-7a73-83a3-2a5c6d07631d` 已归档，操作 `f3a2a07c-174f-4215-b34c-0a124e22604c`。 |
+| Grok ACP 基本回合 | PASS | 任务 `ae74001c-0644-4f31-9b1a-40c6a77884e3`，操作 `033c6f8f-f601-49cc-88a7-a6e691195f3f`，`COMPLETED` 和输出 `RA_V572_LIHE_GROK_OK`。归属 `cursor:acp`。线程 `acp/grok/a0ef46ff-2840-4f29-9e5d-bddf6bf63bcf` 的关闭操作 `5b948171-1e29-4d37-b24c-3aca13b66437` 返回 `SUCCEEDED`、`{closed:true,persisted:true}`。由原回执修正验收脚本对 `result.ok` 的误判。 |
+| Events pull 闭环 | PASS | Codex 同一冒烟任务及操作。发现、订阅、长轮询、ACK、退订均通过。长轮询耗时 4451 ms，事件 `evt_1aa398b9013bd08959947025475ae8e1d8a43a5c2bc7af0444e52eef2a397b0c` 的 cursor 为 `1`。核验原生消息及回合后 ACK 为 handled，确认后拉取为空，退订后状态返回 `-32024`。 |
+| UNKNOWN 与测试清理 | PASS | 账本前后均为原有 20 条 UNKNOWN，无新增 ID。三条测试会话均原生关闭或归档。已退订隔离订阅，冒烟配对身份已撤销。 |
+| 六软件零占用与推送 | 待发布门禁 | 最近一次六软件读回均为 `complete=true`。仅本轮验收协调任务 `537ccbce-e87c-47df-9686-e34d988a761b` 占用 1 个 Codex 名额。独立用户单元等待原任务结束，重新核对全部占用为 0 且无新增 UNKNOWN 后才尝试推送 `refs/heads/repair/v566`，并读回远端 HEAD。门禁启动前远端 HEAD 为 `770d4ebf3a971ccc2ef574519788a4340ac0cc1f`。 |
+
+原始回执及发布门禁最终结果写入 `/home/lihe/atest/ra-v566-delivery/v572-accept-receipts.json`。
+
+本阶段离线全量回归 479 通过、0 失败，六项 check 全过。
