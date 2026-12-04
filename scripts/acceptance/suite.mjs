@@ -29,7 +29,8 @@ const reason = (row, fallback) => row?.error || row?.reason || row?.note || fall
 const keys = ['operation_id', 'task_id', 'app', 'state', 'reason', 'error', 'note', 'window_id', 'thread_id', 'project',
   'native_message_id', 'native_turn_id', 'native_result_id', 'native_queue_id', 'approval_initialization', 'native_creation',
   'approval_response', 'cancel_requested', 'cancel_acknowledged', 'cancel_waiting', 'occupancy_release', 'history_status',
-  'state_source', 'fresh', 'state_observed_at', 'waiting_reason', 'native_submit_observation', 'value', 'kind', 'archived', 'ok'];
+  'state_source', 'fresh', 'state_observed_at', 'waiting_reason', 'native_submit_observation', 'value', 'kind', 'archived', 'ok',
+  'transport', 'route_reason', 'status_known'];
 
 export function receipt(row) {
   if (!row) return;

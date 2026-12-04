@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 const entry = file => pathToFileURL(path.join(process.env.CANDIDATE, 'scripts/acceptance', file)).href;
-const { approvedCommand, assessCapacity, gate, identity, matchHistory, runSuite } = await import(entry('suite.mjs'));
+const { approvedCommand, assessCapacity, gate, identity, matchHistory, receipt, runSuite } = await import(entry('suite.mjs'));
 const { unpack } = await import(entry('transport.mjs'));
 
 test('stable operation identity, exact fixture approval, and capacity ownership', () => {
@@ -36,6 +36,13 @@ test('stable operation identity, exact fixture approval, and capacity ownership'
   cap.holders[0].entries[0].stale = true;
   assert.equal(assessCapacity(cap, new Set()), 'unowned_or_stale_capacity_holder');
   assert.deepEqual(unpack({ content: [{ type: 'text', text: '{"state":"UNKNOWN"}' }], isError: true }), { state: 'UNKNOWN', mcp_error: true });
+});
+
+test('acceptance evidence retains native transport and ownership without copying history content', () => {
+  const backend = { transport: 'codex:app-server', route_reason: 'app_server_writer', status_known: true };
+  const editor = { transport: 'codex:cdp', route_reason: 'native_window_writer', status_known: false };
+  for (const binding of [backend, editor])
+    assert.deepEqual(receipt({ ...binding, messages: [{ text: 'synthetic history' }] }), binding);
 });
 
 test('lost reply follows only the original ID; suite exercises approval, queue, cancel and external restart evidence', async () => {

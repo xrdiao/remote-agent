@@ -21,6 +21,10 @@ node scripts/acceptance/run.mjs \
 
 agy 的脚本验收按 `native_submit_observation.receipt_id_kind=acp_request` 识别回执 ID 类型。历史没有可直接比较的原生用户消息 ID 时，核对唯一 QA 标记。模型回复与资源回放的能力边界见 [agy 接入调研](../../docs/refactor/agy-integration.md)。实际运行这套脚本需要目标 Relay 已加载 agy 驱动。
 
+### Codex 双传输取证
+
+现有新建用例走 `codex:app-server`。验收编辑器持有的线程时，先在隔离窗口创建，再按原生线程 ID 和项目核对 `list_sessions`。其中 `transport=codex:cdp`、`route_reason=native_window_writer` 说明当前由编辑器持有，后续发送、停止或应答沿已核验的窗口地址。用 `read_session` 核对持久消息 ID。后台地址收到明确的 writer 冲突时，保留原操作回执，禁止自动换地址重投。runner 将原生回执的 `transport`、`route_reason` 和 `status_known` 写入验收证据。未验证的实时状态以 `status_known=false` 记录。
+
 ### 通过已配对连接器运行
 
 如授权由另一个 MCP 客户端管理，用 `--bridge /tmp/new-private-bridge-dir` 替代 token。把 `--target` 设为目标连接器名称。该目录由 runner 创建，权限为 0700。每次读取新出现的 `00001.request.json`，核对其中的 `target`，严格调用一次指定连接器的 `ra_read` 或 `ra_control`。把 MCP 响应对象以 `{"id":"00001","packet":{…}}` 写入临时文件后原子改名为 `00001.response.json`。失败可写 `{"id":"00001","error":true}`。经纪人不向另一个目标转发，也不代替 runner 重发请求。每次启动使用新 bridge 目录。
