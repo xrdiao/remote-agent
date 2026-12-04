@@ -1,0 +1,79 @@
+# Linux 用户中继切换
+
+`deploy.mjs` 在目标机把一次切换交给独立的 systemd 用户单元。运行前暂停新的任务派发，保留预先加载的目标 Git 对象和依赖。本工具在本机操作指定中继。整个流程需要该服务当前正在运行。
+
+## 准备部署单
+
+使用 Node 22、Git、GNU tar、curl、systemctl 和 systemd-run。临时服务重建另外用 ss。部署单使用 JSON，路径均填写绝对路径。下面是 lihe 的补丁模式模板。占位符需要替换。
+
+```json
+{
+  "mode": "patch",
+  "worktree": "/home/lihe/adxr_ws/src/remote-agent",
+  "service": "remote-agent.service",
+  "port": 3939,
+  "fromVersion": "v566",
+  "toVersion": "v566",
+  "fromFingerprint": "<旧运行时 SHA-256>",
+  "toFingerprint": "<新运行时 SHA-256>",
+  "forward": { "file": "/absolute/path/forward.patch", "sha256": "<正向补丁 SHA-256>" },
+  "rollback": { "file": "/absolute/path/rollback.patch", "sha256": "<回滚补丁 SHA-256>" },
+  "confirmSeconds": 1800
+}
+```
+
+在修复仓库用真实旧产品提交和已冻结目标生成两份补丁。旧产品提交可和正式 Git HEAD 不同。保留完整路径，按当次交付范围排除文档。确认排除项不影响运行时内容。
+
+```bash
+git diff --binary OLD_PRODUCT NEW_PRODUCT -- . ':(exclude,glob)**/*.md' > /absolute/path/forward.patch
+git diff --binary NEW_PRODUCT OLD_PRODUCT -- . ':(exclude,glob)**/*.md' > /absolute/path/rollback.patch
+sha256sum /absolute/path/forward.patch /absolute/path/rollback.patch
+```
+
+用修复仓库的 `scripts/source-fingerprint.mjs` 对目标机当前工作树和候选检出分别计算 `diffSha256`。例如在修复仓库运行以下命令，把路径替换为对应工作树。
+
+```bash
+node --input-type=module -e 'import { sourceFingerprint } from "./scripts/source-fingerprint.mjs"; console.log(await sourceFingerprint(process.argv[1]))' /absolute/path/worktree
+```
+
+NUC 检出模式将 `mode` 改为 `checkout`，去掉 `forward` 和 `rollback`，添加完整的 `fromCommit` 和 `toCommit`。把 `worktree` 设为 `/home/oem/atest/ra-v566-nuc`，`service` 设为对应的用户单元。提前在该仓库准备候选提交和依赖。工作树的受跟踪文件和索引必须干净。切换使用 detached HEAD，回滚恢复原提交及原分支。保留现有状态目录、原生软件数据和 node_modules。
+
+若 NUC 仍使用临时单元，在部署单加 `transient`，填写 `node`、`launcher`、`environment` 的绝对路径和布尔值 `tunnel`。`launcher` 指向本仓库 `service-env.mjs`，`environment` 指向只含白名单变量的 JSON。指定单元停止、释放端口且被 systemd 回收后再重建。已有常驻模板时，省略 `transient`，使用指定服务的 `restart`。
+
+## 发起、观察和确认
+
+```bash
+node scripts/deploy/deploy.mjs start /absolute/path/deployment.json
+```
+
+上面的命令完成排程后打印单元、证据目录与日志位置。查看 `~/.agent-remote/deploy/release-*/switch.log` 或用 `journalctl --user -u <unit>`。单元在后台工作，调用者断开不会结束切换。
+
+切换核对旧指纹、服务身份、实际 PID 和 InvocationID，并检查当前中继的任务账本。补丁模式先核对两份 SHA-256，以及正向补丁和逆向回滚补丁在当前源树的适用性。(账本包含旧版的 STARTING、CREATED 和 SUBMITTING，以及 ACKNOWLEDGED、RUNNING 和 WAITING。) 保存源树补丁、索引、未跟踪文件和数据目录备份后，再核对在途、写入源码、验证新指纹和回滚补丁、执行六项 check。重启前再查一次在途。账本只覆盖中继登记的任务。在跳过 MCP 验收时，仍须人工核对 PWA、Fusion 或原生客户端中未登记的会话。
+
+重启后检查新 InvocationID、HTTP 应用版本、MainPID 与 NRestarts 稳定性。日志出现 `WAITING_CONFIRM` 后，核对隧道和项目订阅，再将目标完整指纹写至同目录的 `confirm`，用临时文件再重命名。创建 `rollback` 表示明确回退。默认等待 1800 秒，可调整 `confirmSeconds`。部署失败、运行验收失败、显式回退和确认超时均触发回滚，日志会给出 `ROLLED_BACK` 或 `ROLLBACK_FAILED`。回滚恢复源码和服务，保留已产生的任务与状态审计，数据备份用于有证据的人工恢复。硬杀切换单元或机器断电后，先查日志和备份，再决定回退，避免在未知源树上重跑。
+
+## 启用 MCP 核心验收
+
+向部署单加入以下可选字段。使用私有 token 文件，预先为 `pre-<证据目录名>` 和 `ra-<证据目录名>` 准备验收应用所需的隔离项目和窗口。证据目录名由启动器生成并返回。无桌面前置时可只选可用的软件。
+
+```json
+{
+  "acceptance": {
+    "runner": "/absolute/path/to/scripts/acceptance/run.mjs",
+    "target": "https://relay.example/mcp",
+    "computerId": "<原配对电脑 ID>",
+    "apps": "codex",
+    "project": "/absolute/path/_shots/deploy-acceptance",
+    "tokenFile": "/private/path/access-token",
+    "cases": "new,continue,cancel,history",
+    "core": "codex.new,codex.continue,codex.cancel,capacity",
+    "beforeCore": "codex.new,capacity",
+    "timeout": 150,
+    "phaseSeconds": 1800
+  }
+}
+```
+
+切换前执行基线用例，再用 `before-restart` 和旧 InvocationID 保存账本检查点。重启后先用 `after-restart` 和新 InvocationID 回读原任务和容量，再用另一组 run-id 执行候选核心验收。两次验收的原始报告在 `acceptance-baseline/` 和 `acceptance-candidate/`。退出码 0 才允许进入下一阶段。核心 FAIL、核心 BLOCKED 或运行器错误都终止切换流程。旧版基线门禁失败时源码尚未切换。
+
+重启核对须沿用同一个可访问的 MCP 端点、电脑与已配对身份。若临时隧道在重启时换域名，应使用稳定入口或省略自动验收，改用既有手工确认流程。详见 [MCP 原生实机验收](../acceptance/README.md)。
