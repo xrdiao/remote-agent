@@ -979,3 +979,67 @@ NUC 包装器上的 agy 1.5.23 通过隔离实测。RA 侧在修复工作树运�
 新增 10 条合成回归。JSON-RPC 验证覆盖登记、即时空回执、提前唤醒、ACK、超时、非法参数及退订释放。合成任务 `synthetic-long-poll-match` 使用 25 秒等待，约 51 毫秒返回，并收到 `delivery=handled`。后续 40 毫秒等待返回空列表、cursor 为 `1`。出站 webhook 请求为零。原始回执与日志位于修复工作树 `_shots/ra-mcp-event-pull-wait/`，客户端用法见 [通用 MCP 事件订阅](../integrations/ra-mcp.md#通用-mcp-事件订阅)。
 
 全量离线回归 417 通过、0 失败，syntax、imports、page-exports、protocol、app-shell、arch 全通过。运行时指纹 `57c39ce80707e1662201849921f79b8b20db943d5c69a582ca702479afb16968`，QA 指纹 `927b67018bc145f58eabbdafe71c44490d63b6f08fe1cee9c1cb1eeba02260e0`。
+
+### v570 上线与全量验收
+
+本轮先检查 NUC，再准备 lihe 补丁。候选 v570 的脚本、样式和 Service Worker 已核对版本，新增 Antigravity 图标在 CSS、JS 和预缓存均使用 `?v=570`（`821204b0`）。OpenCode 按范围记 **BLOCKED**。只在 NUC 验收 Claude、agy，测试用各自主机的 `~/atest/v570-accept/<app>`。原始回执保存在 lihe `~/atest/ra-v566-delivery/v570-accept-receipts.json`。
+
+| NUC 候选 | 结果 | 证据 |
+| --- | --- | --- |
+| `821204b0`，运行时指纹 `51d5826411a67a92d003bf65cc1e522df20f1b9542c3b2898b27ae4f9823ee9e` | 冒烟 PASS，Fusion 未完成，已回滚 | `release-K3EaXN/switch.log`。Claude 冒烟 `6ead4a64-d28f-49c4-a317-8fc5a5bc23d1` / `0ca5dacc-2334-4bb8-b9f8-e4d9d4afc656` 和 agy 冒烟 `ca7cbdff-afe4-4b5b-bc06-63a14987eaee` / `df6c4093-f6ac-46e4-b82f-c91db6a0d43a` 均 COMPLETED。Claude Fusion 工作台 `528df0e0-3e32-4673-90dc-ed3fc3b0c3cc`，操作 `16a5daac-4784-468d-869d-97baccbabb1b` 已 ACK。CLI 发现 SDK 内的 `ra-fusion` 工具，首个 `create_work` 等待一次性批准。验收脚本未答该请求。执行停止时，Claude 驱动要求额外传入与原生消息 ID 相同的 attemptId，拒绝了主控按已登记消息 ID 核对的请求。回滚于 09:29:12Z 确认，恢复 v569 与原服务环境。 |
+| `71d0de3b`，运行时指纹 `74838a3997ef8466f86ff25862c78fd33761d977e8d643bc67f3900b6aba4f88` | 冒烟与停止 PASS，agy Fusion 派工前置 FAIL，已回滚 | `release-v4M4FL/switch.log`。Claude Fusion 工作台 `72cffa6c-e5ac-4e9f-8dd1-abfaa4b9dcfe`，操作 `87c931c9-b45c-41b9-9133-9818111fcc50`。批准精确的 `list_models` 和 `create_work` 后成功创建工作 `9feebf4a-1548-4e1f-90f6-5faaf76f59f9`，但 `list_models(app=agy)` 返回 `available:false`，未派子任务。实际服务环境中的包装器 `agy models` 退出 0，每行以一个 Tab 分隔 ID 和名称，旧驱动的两个空白要求将四行都丢弃。回滚于 09:44:16Z 确认。 |
+| `5918ca89`，运行时指纹 `b57fcb69c1c6ae5943f108965284ff452458278e1d0fdbb5ec81dd47662af7f7` | 回归 419 通过、0 失败，六项 check 全过 | Claude 原消息 ID 回读和 agy 单 Tab 模型目录各新增一条能复现原缺陷的回归。两条先失败、修复后通过，日志在修复树 `_shots/v570-release/`。 |
+
+前两轮 NUC 实机记录如下。正式服务由独立 systemd 用户单元启动，候选进程实测 `RA_AGY_BIN=/home/oem/.local/bin/agy`。候选回滚时恢复旧启动环境。
+
+| 用例 | 结果 | 原始标识和关键回执 |
+| --- | --- | --- |
+| Claude 前台 60 秒工具与取消 | PASS | 任务 `f780a2c6-9a87-4679-a3c9-70ec2739b1ea` / `fa404785-6b9a-4906-8080-135b80eeefff`。批准 `830215d7-4c9c-4c7b-ab22-d3272a6221d2` 为 CONFIRMED。取消操作 `cc30711c-2555-462e-8069-5be3a1d2531f` 先保留 RUNNING，原生中断后任务为 `CANCELLED/native_turn_interruption_confirmed`。 |
+| agy MCP 新建、续写、审批、排队、取消、历史 | PASS | 新建冒烟如上。续写 `2bea7045-c11a-4605-8374-fa69dab2eaa6` / `76ee05f2-ecd6-44cc-a03b-daec4772b537` 在同一原生会话完成。审批 `3477476e-ab41-4169-b816-d39fb232401a` 由 WAITING 经 `b2b927eb-82bb-46d0-b01f-2c1cb0701434` 一次确认后完成。持有任务 `70c2ff20-5692-48ce-93e2-e5ec541fd1f7` 的取消 `5dcb6682-4dff-40b4-9c0a-cc06e13454f0` 获原生确认。队列任务 `67bd65e8-fb8b-467e-b64b-21a1ca98fcdd` / `1e775bf2-87ea-4cf3-9535-9bdfc6748654` 在原会话完成。忙碌时 `when=now` 明确返回 `native_operation_unsupported`。历史读回原生 toolCallId。 |
+| agy MCP 设置、终端会话、重启终态 | PASS | 模型写入并回读了唯一原生模型 `gemini-4-hydrogen`。effort 从 high 切到 low 并恢复，permission 从 default 切到 plan 并恢复。包装器终端会话 `7fa94e1c-70c5-4255-aff0-74f294a955b7` 在隔离项目内完成并原生关闭，RA 同项目列出并按 ID 回读历史。临时传入不存在的包装器返回 `agy_wrapper_unavailable`。二轮重启后按原 ID 读回首轮 agy 冒烟、排队、取消及审批的相同终态。 |
+| 正式 MCP pull、长轮询和 ACK | PASS | 独立 QA 授权调用发现、登记、拉取、ACK、空拉取和退订。隔离任务 `62df74d1-cb3e-4df0-8309-3fde67a1c447` / `3cb48f14-0c1b-4a95-9874-d655977742eb` 的 `wait_ms=25000` 在约 4.45 秒返回 cursor 1，ACK 返回 `handled`，旧 cursor 重拉为空，退订后拒绝访问。该会话原生关闭，验收授权已撤销。该授权还在正式 MCP 端点直接调用了 `list_task_unknown_sources` 与 `read_task_diagnostics`，现有连接器的外层枚举仍旧。 |
+
+第三轮 NUC 运行 `5918ca89`，确认窗口日志为 `~/.agent-remote/deploy/release-jySIhD/switch.log`。Claude `f18f0df7-bc67-403d-b4c3-ecdfd64901c8` / `0e414ae8-568d-4360-b369-f589ef8d95ab` 与 agy `066c9eb7-c184-46e7-81e4-b56b11f2d8e0` / `0a7c4f51-b123-4926-8c34-1fa007e4023c` 冒烟均 COMPLETED。签名浏览器核验 v570 页面及 Service Worker。本轮主要结果如下。
+
+| 用例 | 结果 | 原始标识和关键回执 |
+| --- | --- | --- |
+| NUC Claude 主控与 agy 子任务 | PASS | 工作台 `fbd00614-2a56-4c8c-ae9c-c91fce87862c`，主线程 `46543387-6b0b-41bc-a07e-32e5da4a1cf1`，PWA 发送操作 `32a3c074-0290-44e1-9bb7-3748cad66793`。子任务 `child-marker` 的 attempt `90b6a09c-545e-4bb8-a4a4-619ed6a5aaff` 以 agy 执行并被接受，回调 `result:90b6a09c-545e-4bb8-a4a4-619ed6a5aaff` 到达原主控消息 `3bfa5dbc-193a-4588-b372-aff531f1b541`。工作交付 1/1，41.1 秒。工作台已停止，Claude 主线程归档，agy 子线程原生关闭。 |
+| agy MCP 图片与项目文件 | PASS，图片历史为已知原生限制 | 图片操作 `8f3f7e30-d690-459f-93a2-53eec7133fe7` 已 ACK，原生输出 `red`，`native_image_history=unavailable`。文件操作 `e8096540-6bfb-49e5-9ef7-69370031a633` 已 ACK，输出 `RA_V570_AGY_FILE_62F3_OK`，历史带隔离项目资源 URI。该原生会话已关闭。 |
+| agy PWA 新建、续写、历史、设置与一次审批 | PASS | 线程 `9981cccb-a0d6-4da4-9c23-9fbe1cd6f98b`，完整证据在 NUC `~/atest/v570-accept/evidence/agy-pwa-r3b/results.json`。PWA 原生历史回读模型标记；模型、effort、permission 按菜单读写并恢复。 |
+| agy PWA 停止与排队晋升 | 停止 PASS，晋升 FAIL | 同线程原工具已停，原生回放工具 `call_3238406667984365163` 为 failed。PWA 已 ACK 队列 ID `a039f398d5718021b6519f15f5e69533`，原回合空闲后一直保留 QUEUED，原生历史无排队提示。中继启动入口取自仅含 UI 的注册表投影，漏掉了 agy 队列启动及授权生命周期，正式容量来源中也没有 `agy-acp-queue`。按原 ID 在配对 PWA 撤回该队列项，未重新发送。第三轮请求回滚。 |
+
+第四轮 NUC 运行 `770d4ebf`，运行时指纹 `cf76d0fb96e232481b708e2238937fadd05f97a6abdbd5ae2a0ce7a32c046d3b`，确认窗口日志为 `~/.agent-remote/deploy/release-YwDT2M/switch.log`。中继改用完整驱动注册表生命周期，目标版本的容量预检出现 `agy-acp-queue`。全量回归 420 通过、0 失败，六项 check 全过。
+
+| 用例 | 结果 | 原始标识和关键回执 |
+| --- | --- | --- |
+| agy PWA 队列、审批、停止、图片 | PASS | 在隔离线程 `9981cccb-a0d6-4da4-9c23-9fbe1cd6f98b` 真正批准原工具，原发送操作 `13be953f-2d88-4500-b2aa-4d73aa95cb5d`。PWA 明确按 queue 发起 `b5809c96-10af-45e4-ae0e-f1d5f01844b3`，队列 ID `6bb03f16c654792b634aeb6b672a4a46`。停止原回合后，在同一会话只出现一次排队用户消息和对应完成输出。PWA 红图发送及模型颜色确认通过，证据在 `~/atest/v570-accept/evidence/agy-pwa-r4/results.json`。 |
+| agy PWA 项目文件与冷重开 | PASS | 选择原生菜单里的相对路径 `qaRef570.txt` 后，操作 `44a9c3d8-44b5-4518-a45f-27dcb948776c` 原生 ACK，回复文件标记。退出并重新打开仍回到原线程的聊天视图，证据在 `~/atest/v570-accept/evidence/agy-pwa-r4-file/results.json`。 |
+| agy Fusion 主控 | FAIL，已请求回滚 | 工作台 `bb49823c-9cf3-4947-86ca-9aaf0df851b0`，线程 `f346c9db-1635-4aab-879c-b66a725b8897` 已创建。PWA 发送 `ad1b45c7-ce27-43b8-a007-2b0053ae9ff0` 返回 `sendFailed: native_session_claimed, unknown:false`。PWA 以普通会话身份进入驱动，缺少已绑定的 Fusion 原生工具通道，保护检查在提交前拒绝了首轮。工作台停止通过。 |
+
+第四轮按明确回退请求于 10:39:24 UTC 返回 v569，服务活动且 `NRestarts=0`。回滚保留本轮任务审计，旧版容量将九条 agy 记录标为隔离项，`in_use=0`。第四轮三组浏览器回执已汇入交付 JSON。
+
+第五轮候选 `22fbb5b9`，运行时指纹 `4a1f330a9025fb8be52301def7de383372479da29aa33c225b130d2023614a15`。agy PWA 使用工作台登记的同一原生会话及工具通道，重用主控工具就绪检查，并在实际写入前重新核对工作台绑定和可见会话。新增一条 ACP 协议回归覆盖原生权限请求与工具调用、通道未就绪及绑定不符。定向回归 17 项通过，全量重跑 421 项通过、0 失败，六项 check 全过。首次全量的两条 Codex 对账断言失败，保留原始 TAP，Codex 组单独复跑和随后全量各 25 项通过。
+
+NUC 用校验过 SHA-256 的 Git bundle 加载同一提交，`release-ni67SG/switch.log` 记录账本三次 `IN_FLIGHT_COUNT 0`，10:55:22 UTC 进入确认窗口。进程 PID 779971，`NRestarts=0`，实测包装器环境 `RA_AGY_BIN=/home/oem/.local/bin/agy`。两软件冒烟通过，Claude PWA 页面和 Service Worker 均为 v570，冷重开返回原会话。
+
+| 用例 | 结果 | 原始标识和关键回执 |
+| --- | --- | --- |
+| Claude 冒烟、PWA 冷重开 | PASS | 任务 `2d04f338-ca1f-4e6f-acb0-f9b77ddd0c11` / `ae9ff45f-49be-43e2-9393-ada6512f202b` 返回 `RA_V570_CLAUDE_REV5_SMOKE_OK`。浏览器重新打开签名页面后回到 `b7fd1735-e38b-4ff4-912d-cfc86ced0971` 聊天视图，归档操作 `236c2a22-af12-462d-a103-85f6ac3012b4` 已成功。 |
+| agy 冒烟 | PASS | 任务 `6a5c58e1-7d4e-406c-a8b7-8c279c08bb37` / `7387007b-2a96-4ef2-9b60-ec9b688098b2` 返回 `RA_V570_AGY_REV5_SMOKE_OK`。原生线程 `56c1a14f-ca66-4fa0-b9d8-0bd342ee611f` 已关闭。 |
+| agy 主控工具与 Claude 派发 | 首轮与派发 PASS，闭环 FAIL | 工作台 `8e9fd8d0-7e2d-43a8-aa44-417da386758a`，主线程 `9d548ce5-b5f7-4c37-8abd-0560b8ad97b7`。原生审批逐个放行该工作台的 `ra-fusion` 工具，创建、计划和派发均产生真实工具回执。Claude 子任务 `child-echo` 的 attempt `b1cf8bc2-ca56-41e4-9645-e9d710fd5550`，线程 `f5c3b60f-65a7-423f-b240-761e36616436`。原生历史为 `RA_V570_AGY_FUSION-CHILD`，按原绑定读取的 SDK 终态回执为 `completed`、`resultId=0d35a8b3-f45b-4254-86c9-7440cd343ee7`；Fusion 报 `原生已离开该轮次，结果待核对`，未生成结果回调。按原 ID 核对，未重发。工作台停止通过。 |
+| 第五轮回退 | PASS | 回退操作 `e79c4985-9eb1-43be-945f-9c6b0ee8d571`。本轮确认窗口未写确认文件。日志 11:00:57 UTC 输出 `ROLLED_BACK 3d1e9151cbe88f95636c528f71b61fdfd05c74a6510f1d67feb450034a804568`，PID 782074，`NRestarts=0`。 |
+
+原始证据在交付 JSON 的 `attempts.fifth`。GitHub HTTPS 的现有凭据在 lihe 默认钥匙环锁定时不可用，SSH 返回 `Permission denied (publickey)`。本轮先从已配对 NUC 通道递送同一 Git 对象，未绕过原生审批或更改账号设置。
+
+第六轮候选 `473fba89`，运行时指纹 `bda7ca631deb82732ec50d39ebfd924adb8a0d0fe69c2cea6cce57491f4374bf`。Claude 驱动的 Fusion 观察同时看见 `current=false` 和仍报 RUNNING 的任务快照。精确结果帧已到，迭代器、历史和持久化仍在收尾时，快照延后公开终态。Fusion 只消费已由同一原生消息、attempt 和 generation 关联的成功或失败 SDK 帧，保持取消证据要求。新增测试明确阻住迭代器释放，旧版报 `ended=false`，修复后直接返回 `ended=true, completed=true` 和原生输出，并拒绝其他 generation。Claude 定向 39 项通过，全量 422 项通过、0 失败，六项 check 全过。
+
+第六轮 NUC `release-QCOFvs/switch.log` 于 11:05:46 UTC 进入确认窗口，候选 PID 786589，`NRestarts=0`。本轮冒烟与 60 秒前台 Bash 取消通过，agy 主控的 Claude 子任务仍被提前判 UNKNOWN。按原 attempt 补查终态回执，没有重发。
+
+| 用例 | 结果 | 原始标识和关键回执 |
+| --- | --- | --- |
+| Claude 与 agy 冒烟 | PASS | Claude `d3eb29bb-91f9-4fe0-929e-d0730354f035` / `329e9d66-81a5-425f-893c-22b848e25be8` 与 agy `186d1864-48ce-4ccb-9b2e-9b78daa0a3b2` / `b83fb556-e71a-412e-856f-3c8242a0bed7` 都返回指定标记，QA 线程已归档或关闭。 |
+| Claude 审批及取消、重启后终态 | PASS | 任务 `11f4e255-1378-4955-854d-7de5f0479259` / `4616ae92-19e3-41b1-b5f2-b397f740904f` 进入 WAITING，一次审批 `bc274e2d-da37-4cad-887b-689163de1006` 确认，取消操作 `cba0b915-4a2d-4b3b-9438-3066df5f311e` 先返回 RUNNING，按原任务得到 `CANCELLED/native_turn_interruption_confirmed`。首轮 agy 排队、agy 取消和 Claude 取消按原 ID 回读为 COMPLETED、CANCELLED 和 CANCELLED。 |
+| agy 主控至 Claude 子任务 | FAIL | 工作台 `9a17be4f-5c61-4700-ad12-562e0382338c`，原生主线程 `e3d77ccd-6c81-488d-bb6b-3b9377785517`，子任务 `child-reply` attempt `33c68f2c-79a3-4921-a4e3-71e95750785f`，线程 `13650565-4daf-49e1-94c5-828f0e2e0a5a`。Fusion 误判事件记录于 `1796382492170`，同一 attempt 的 SDK 精确回执 `completed`、`resultId=919264b0-6112-48ae-8ca0-e79df3c6cd2e` 的落盘时间为 `1796382493310`，晚约 1.14 秒。工作台停止通过。 |
+| 第六轮回退 | PASS | 回退操作 `7bdf41e0-5d19-4ec6-a369-46a5417fd8c9`。11:11:55 UTC 日志确认回退至 v569 指纹 `3d1e9151cbe88f95636c528f71b61fdfd05c74a6510f1d67feb450034a804568`，PID 789308，`NRestarts=0`。未写确认文件。 |
+
+原始回执归于 `attempts.sixth`。另一路离线重现证实原生用户消息可以在 SDK replay ACK 前进入历史，旧观察误报 `accepted=true, current=false, ended=false`。持有同设备、项目、原生线程、消息和 attempt 的 SDK query 时应继续观察，并拒绝把其他工作台的 query 算作当前。
