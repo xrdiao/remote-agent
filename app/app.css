@@ -1901,9 +1901,13 @@ body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-levels { displ
 #overview .ov-computer-arrow { display: grid; place-items: center; width: 20px; height: 20px; flex: none; color: var(--fg-3); }
 #overview .ov-computer-arrow svg { width: 16px; height: 16px; }
 #overview .ov-computer-toggle[aria-expanded="true"] .ov-computer-arrow { transform: rotate(180deg); }
-.computerAgentTabs { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; margin-bottom: 14px; max-height: 220px; overflow-y: auto; }
+.computerAgentTabs { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px; margin-bottom: 14px; max-height: 220px; overflow-y: auto; }
 .computerAgentTabs .paramBtn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; padding: 8px 10px; min-width: 0; white-space: nowrap; }
+.computerAgentTabs .ov-ag { display: inline-flex; align-items: center; flex: none; }
 .computerAgentTabs .paramBtn img { width: 16px; height: 16px; flex: none; }
+.computerAgentTabs .on-light { display: none; }
+:root[data-theme="light"] .computerAgentTabs .on-dark { display: none; }
+:root[data-theme="light"] .computerAgentTabs .on-light { display: block; }
 .computerAgentTabs .paramBtn .agentTabLabel { overflow: hidden; text-overflow: ellipsis; }
 .computerAgentTabs .paramBtn .agentTabDot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--fg-3); opacity: 0.4; }
 .computerAgentTabs .paramBtn.isReady .agentTabDot { background: var(--ok); opacity: 1; }
