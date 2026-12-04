@@ -246,10 +246,15 @@ export function withDevinAcpTask(definition, window, backend = createDevinAcpTas
       const actions = Object.fromEntries(['list_sessions','create_session','create_task','send','read_history','cancel','approve','read_settings','write_settings','queue']
         .map(name => [name, available()]));
       for (const name of ['steer','question','archive','effort','fast','attachments']) actions[name] = available(false);
-      actions.cross_transport_active_interaction = available(false);
+      actions.cross_transport_active_interaction = actionState(false, 'unsupported', 'native_session_claimed');
+      const supportBoundaries = {
+        shared_session_directory: true,
+        acp_to_desktop_history: actionState(false, 'degraded', 'native_session_claimed'),
+        desktop_to_acp_history: { status: 'supported', requires: 'native_owner_release' },
+      };
       const compatibility = [...(desktop.compatibility || []), {
         ...compatibilitySnapshot('devin', DEVIN_ACP, { versions: { cli: native.version }, actions, reason: native.reason }),
-        protocol_version: native.protocolVersion, protected: native.protected,
+        protocol_version: native.protocolVersion, protected: native.protected, support_boundaries: supportBoundaries,
       }];
       const ready = native.available || desktop.ready;
       return { ...desktop, ready, state: ready ? 'ready' : desktop.state, compatibility,

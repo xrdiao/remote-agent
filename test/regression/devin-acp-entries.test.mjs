@@ -39,6 +39,25 @@ test('Devin ACP explicit creation and CDP legacy creation use their original tra
   assert.equal(taskSessionKey(app, exact), taskSessionKey(app, { ...exact, windowId: 'editor-window' }));
 });
 
+test('the Devin capability report distinguishes shared discovery from native history handoff', async () => {
+  const app = 'devin';
+  const task = withDevinAcpTask(definition, {
+    async probeRuntime() { return { app, state: 'unavailable',
+      legacy: { available: false, sessions: [], actions: {} }, compatibility: [] }; },
+  }, { async probeRuntime() {
+    return { available: true, protected: false, version: '3000.16.16', protocolVersion: 1 };
+  } });
+  const routes = createNativeTaskRoutes(() => ({ devin: { definition, task } }));
+  const report = (await routes.discoverNativeApps(device, () => true)).apps.devin;
+  assert.deepEqual(report.acp.actions.cross_transport_active_interaction,
+    { available: false, status: 'unsupported', reason: 'native_session_claimed' });
+  const boundaries = report.compatibility.transports.find(row => row.transport === 'devin:acp').support_boundaries;
+  assert.equal(boundaries.shared_session_directory, true);
+  assert.deepEqual(boundaries.acp_to_desktop_history,
+    { available: false, status: 'degraded', reason: 'native_session_claimed' });
+  assert.deepEqual(boundaries.desktop_to_acp_history, { status: 'supported', requires: 'native_owner_release' });
+});
+
 test('the Devin MCP facade proves a terminal result only from the original ACP callback', async () => {
   const id = 'synthetic-acp-operation';
   const turn = { binding: exact, requestId: id, state: 'running', accepted: true, pending: new Map() };
