@@ -410,6 +410,11 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
         queue: 'queueAction', session_actions: 'manageSession', manage_session: 'manageSession',
       }[args.action];
       const { adapter, binding, context } = selected(args.app, operation, device, args, auth, deps);
+      if (args.action === 'manage_session' && args.session_action === 'archive') {
+        const { archiveFusionAttemptSession } = await import('../../fusion/attempt-archive.mjs');
+        const archived = await archiveFusionAttemptSession(args, auth);
+        if (archived) return archived;
+      }
       const run = () => adapter[operation](binding, args, context);
       return operation === 'queueAction' && args.queue_action !== 'read'
         ? withSessionMutation(binding, 'mcp', run) : run();

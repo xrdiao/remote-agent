@@ -39,6 +39,7 @@ const { dispatchCapacity } = await importRoot('server/agent/dispatch-capacity.mj
 const { subscribeTaskEvents } = await importRoot('server/agent/task-events.mjs');
 const { addDevice, saveConfig } = await importRoot('lib/auth.mjs');
 const { dispatchCompact } = await importRoot('server/integrations/ra-mcp/compact.mjs');
+const { controlNativeSession } = await importRoot('server/integrations/ra-mcp/native-apps.mjs');
 const { getStoredTask } = await importRoot('server/integrations/ra-mcp/tasks.mjs');
 
 const project = fusionProject(root);
@@ -67,6 +68,46 @@ function fixtureRun(deviceId) {
   const actor = { threadId: main.threadId, turnId: 'fixture-controller-turn' };
   return { run, actor };
 }
+
+test('MCP archives the exact finished Fusion child hidden from the normal session catalogue', async () => {
+  fusionState.initialize();
+  const { run } = fixtureRun('paired-browser');
+  const child = { id: randomUUID(), app: 'codex', role: 'worker', windowId: 'backend',
+    threadId: randomUUID(), project };
+  const attempt = { id: randomUUID(), kind: 'task', app: child.app, bindingId: child.id,
+    native: { threadId: child.threadId, turnId: randomUUID() }, endedAt: Date.now(), status: 'accepted' };
+  fusionState.commit(run, next => { next.bindings.push(child); next.attempts.push(attempt); });
+  let archived = false, writes = 0;
+  const restore = registerNativeAgentProvider({
+    ...backgroundCodex,
+    async open(binding, options) {
+      assert.equal(binding.id, child.id);
+      assert.equal(options.archived, true);
+      return { app: child.app, backend: 'backend', page: { id: 'backend' }, native: identity(child.app, child.threadId) };
+    },
+    async cleanupState() { return { exists: true, archived, context: identity(child.app, child.threadId) }; },
+    async cleanup(_agent, { native }) {
+      assert.equal(native.threadId, child.threadId);
+      archived = true;
+      writes++;
+      return { action: 'archive', confirmed: true };
+    },
+  }, 'backend');
+  try {
+    const args = { app: child.app, window_id: child.windowId, thread_id: child.threadId,
+      action: 'manage_session', session_action: 'archive' };
+    const archive = allowSession => controlNativeSession({ id: 'paired-mcp' }, args,
+      { scope: 'ra:control', allowSession }, { snapshot: async () => ({ sessions: [] }), validDevice: async () => true });
+    await assert.rejects(archive(() => false), /session_not_allowed/);
+    await assert.rejects(controlNativeSession({ id: 'paired-mcp' }, { ...args, window_id: 'wrong-window' }, { scope: 'ra:control' },
+      { snapshot: async () => ({ sessions: [] }), nativeInfo: () => ({ targets: [] }), validDevice: async () => true }),
+    /session_not_found_or_ambiguous/);
+    for (let n = 0; n < 2; n++) assert.deepEqual(await archive(row => row.workspace === root), {
+      ok: true, action: 'archive', thread_id: child.threadId, attempt_id: attempt.id,
+    });
+    assert.equal(writes, 1);
+  } finally { restore(); }
+});
 
 test('production registrations preserve controller, worker, transport, Task Adapter and UI identities', { skip: rollback }, async () => {
   assert.deepEqual(nativeAgentProviders().map(provider => [provider.app, provider.controller, provider.worker]),

@@ -1044,7 +1044,7 @@ export class FusionAgent {
       return { confirmed: true, title: state.title, app: binding.app, threadId: binding.threadId };
     } finally { await this.close(context); }
   }
-  async cleanupBinding(controller, binding) {
+  async cleanupBinding(controller, binding, { archiveOnly = false } = {}) {
     if (binding.remote) {
       const id = 'native-cleanup:' + binding.id;
       const saved = controller.effects.find(row => row.id === id && row.status === 'done');
@@ -1062,7 +1062,8 @@ export class FusionAgent {
     const id = `native-cleanup:${binding.id}`;
     const saved = controller.effects.find(row => row.id === id && row.kind === 'native-cleanup' && row.status === 'done'
       && row.data.threadId === binding.threadId);
-    const result = saved?.receipt || await this.#cleanupNativeBinding(controller, binding, id);
+    const result = saved?.receipt || await this.#cleanupNativeBinding(controller, binding, id, archiveOnly);
+    if (archiveOnly && result.action !== 'archive') throw new Error('native_session_archive_unsupported');
     try {
       if (this.providers.projectsToSessionLibrary(binding.app)) publishSessionCleanup(binding.app, binding.threadId, result.action);
     }
@@ -1072,11 +1073,14 @@ export class FusionAgent {
     }
     return { ...result, app: binding.app, threadId: binding.threadId, at: Date.now() };
   }
-  async #cleanupNativeBinding(controller, binding, id) {
+  async #cleanupNativeBinding(controller, binding, id, archiveOnly) {
     const inspect = async context => {
       context.native = { app: binding.app, threadId: binding.threadId, host: binding.project.host || '', cwd: binding.project.root };
       try {
-        const provider = this.providerFor(context), state = await provider.cleanupState(this, context);
+        const provider = this.providerFor(context);
+        if (archiveOnly && provider.cleanupAction !== 'archive') throw new Error('native_session_archive_unsupported');
+        const state = await provider.cleanupState(this, context);
+        if (archiveOnly && !state.exists && !state.archived) throw new Error('native_session_missing');
         if (state.exists && fusionProject(state.context.cwd, state.context.host || '')?.id !== binding.project.id)
           throw new Error('原生会话目录与该 Binding 项目不一致，未执行清理');
         return { context, provider, state };
@@ -1088,7 +1092,7 @@ export class FusionAgent {
       : await inspect(selected.windowId ? await this.openProviderBinding(selected, binding, { archived: true })
         : await this.carrierFor(controller, binding.app, binding.project, binding.reuseWindow ? binding.windowId : ''));
     try {
-      if (state.running) throw new Error('原生会话仍在运行，请先停止并核对');
+      if (state.running) throw new Error(archiveOnly ? 'session_busy_or_waiting' : '原生会话仍在运行，请先停止并核对');
       // Cursor throws this guard BEFORE any native delete. Keep it out of the
       // uncertain-effect journal, so a later QA session can make it deletable.
       if (agentDefinitions[binding.app]?.fusion?.guardSingleSession && state.deletionBlocked && state.exists && !state.archived)

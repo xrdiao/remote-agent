@@ -95,7 +95,7 @@ const receipt = (ref, id, result, history, current) => ({
 
 export const fusionClaude = {
   app, name: 'Claude', kind: 'sdk', transport, windowId: app, worker: true, controller: true, toolReceiptSource: 'claude-sdk-history',
-  modelSource: 'Claude Code SDK',
+  modelSource: 'Claude Code SDK', cleanupAction: 'archive',
   async connected() {
     const result = await claudeDriver.runtime.probe();
     return !!result.sdk && !result.executable?.reason && result.auth?.state !== 'unavailable';

@@ -73,7 +73,7 @@ function identifyBackendCall(context, { tool, arguments: args }) {
 }
 export const backgroundCodex = {
   app: 'codex', name: 'Codex', kind: 'backend', transport: 'backend', windowId: CODEX_BACKEND, controller: true, worker: true,
-  toolReceiptSource: 'thread/read', modelSource: 'Codex 后台模型目录', lateCreationReceipt: true,
+  toolReceiptSource: 'thread/read', modelSource: 'Codex 后台模型目录', lateCreationReceipt: true, cleanupAction: 'archive',
   async connected() {
     await codexBackend.client.connect();
     return codexBackend.client.ready;
