@@ -1358,6 +1358,8 @@
       if (activeThread() !== id) return reject('session_changed');
       const session = devinSessionRecord(id);
       if (!session) return reject('session_unavailable');
+      if (spec.expectedTurnId != null && devinNativeCancelState(id)?.turnId !== spec.expectedTurnId)
+        return reject('turn_changed');
       const legacy = devinLegacy(), cloud = legacy && session.providerId === 'devin-cloud';
       observation.branch = cloud ? 'cloud' : legacy ? 'legacy' : 'shared_acp';
       const control = legacy && devinLegacySubmitControl(id);
@@ -1366,6 +1368,9 @@
       const draft = composerDraft();
       const images = control?.input ? control.input.getSelectedImages().length : attachmentRows().length;
       const draftMatches = spec.draftText === undefined || draft.trimEnd() === spec.draftText.trimEnd();
+      // The mounted Send button caches isInputEmpty. The Slate document read
+      // above is authoritative for a known RA draft on this exact composer.
+      const exactDraft = found && spec.draftText !== undefined && draftMatches && !!draft.trim() && !!composerSlate(found.el);
       reason = '';
       if (!(control || found) || found && composerTarget(doc) !== found.el) reason = 'composer_not_ready';
       else if (!draftMatches) reason = 'draft_not_committed';
@@ -1374,10 +1379,11 @@
       else if (found && spec.submit && !cloud) {
         const send = devinSharedSendControl(found);
         if (!send) reason = 'send_control_not_bound';
-        else if (send.props.isInputEmpty && !images) reason = 'input_empty';
+        else if (send.props.isInputEmpty && !images && !exactDraft) reason = 'input_empty';
         else {
           observation.draft_ready_at ||= Date.now();
-          if (send.props.submitDisabled || send.el.disabled || send.el.getAttribute('aria-disabled') === 'true')
+          const staleEmpty = exactDraft && send.props.isInputEmpty && !images;
+          if (send.props.submitDisabled || send.el.disabled && !staleEmpty || send.el.getAttribute('aria-disabled') === 'true')
             reason = 'send_control_disabled';
         }
       }
@@ -1409,7 +1415,7 @@
       return reject('send_control_disabled');
     }
     const canEnqueue = typeof found.props.onEnqueue === 'function';
-    if (spec.submit || spec.now && (!canEnqueue || devinFlowActions(id, session, control, found).steer))
+    if (spec.submit || spec.now && !canEnqueue && devinFlowActions(id, session, control, found).steer)
       return invoke('onSubmit', () => found.props.onSubmit());
     if (!canEnqueue) return reject('queue_control_unavailable');
     return invoke('onEnqueue', async () => {

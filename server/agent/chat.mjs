@@ -695,7 +695,8 @@ export const methods = {
     }
     this.syncAttachments().catch(() => {});
     if (now && !queued && !receiptToken?.pending)
-      this.emit({ t: 'status', ok: true, msg: agentDefinitions[receiptApp]?.ui.chat?.queueDeliveryReceipt ? 'Devin 已接收这条消息' : '已打断当前任务并发送' });
+      this.emit({ t: 'status', ok: true, msg: receiptToken.message
+        || (agentDefinitions[receiptApp]?.ui.chat?.queueDeliveryReceipt ? 'Devin 已接收这条消息' : '已打断当前任务并发送') });
     return queued;
   },
   async answerQuestion(qi, oi, part, text, message) {

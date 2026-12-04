@@ -281,9 +281,14 @@
       const messages = devinConfirmedTranscript(id);
       if (!messages) throw new Error('Devin 原生会话尚未就绪');
       const first = Math.max(0, messages.length - 120);
-      const human = messages.slice(first).flatMap((row, index) => row.kind === 'user_message'
-        ? devinMessageItems([row], 'acp', first + index) : []);
-      return { thread: id, draft: composerDraft(), queued: devinQueued(id), human, confirmedCount: messages.length,
+      const turnId = devinNativeCancelState(id)?.turnId;
+      const latestUser = messages.findLastIndex(row => row.kind === 'user_message');
+      const human = messages.slice(first).flatMap((row, index) => {
+        if (row.kind !== 'user_message') return [];
+        const observedTurn = row.turnId ?? (first + index === latestUser ? turnId : null);
+        return devinMessageItems([row], 'acp', first + index).map(item => ({ ...item, turnId: observedTurn }));
+      });
+      return { thread: id, draft: composerDraft(), queued: devinQueued(id), human, turnId, confirmedCount: messages.length,
         ...(previous && { submission: devinComposerObservation(id, previous) }) };
     }
     if (catalog === 'connection') {
@@ -486,6 +491,27 @@
     });
   };
 
+  const confirmSharedDevinStop = async (id, handle, before, dispatched) => {
+    let rejected = false, failure;
+    Promise.resolve(dispatched).then(ack => { rejected = ack === false || !!ack?.error; }, error => { failure = error; });
+    const deadline = performance.now() + taskTiming.devin_cancel_receipt;
+    do {
+      if (failure) throw failure;
+      if (rejected) return false;
+      const live = devinSessionHandle(id);
+      if (live?.store !== handle.store || live?.connection !== handle.connection) return false;
+      const current = devinCancelState(id, live);
+      if (current?.turnId !== before.turnId || current?.providerId !== before.providerId
+          || current.human?.i !== before.human?.i) return false;
+      if (!current.active && !current.pending.length) {
+        if (current.terminal) return current.terminal.status === 'cancelled';
+        if (current.stopReason === 'cancelled' && before.stopReason !== 'cancelled') return true;
+      }
+      await new Promise(resolve => setTimeout(resolve, taskTiming.devin_composer_poll));
+    } while (performance.now() < deadline);
+    return false;
+  };
+
   const cancelDevinWindow = async (id, name) => {
     const legacy = devinLegacy();
     if ((!name || name.cancelKey || name.phoneTurnId != null)) {
@@ -507,8 +533,8 @@
       if (typeof handle?.connection?.send !== 'function') throw new Error('Devin 原生停止接口尚未就绪');
       // No await or second handle lookup between this final native snapshot
       // and dispatch to this exact session connection. Never answer a tool permission.
-      const ack = await sendDevinCancellation(packet => handle.connection.send(packet), devinNativeId(id));
-      return devinCancellationConfirmed(ack);
+      const dispatched = sendDevinCancellation(packet => handle.connection.send(packet), devinNativeId(id));
+      return confirmSharedDevinStop(id, handle, state, dispatched);
     }
     if (/^acp\d+$/.test(name?.messageId || '')) throw new Error('Devin ACP 取消缺少任务轮次证明');
     if (name?.turnId) await desktopExpectedStopTurn(name);

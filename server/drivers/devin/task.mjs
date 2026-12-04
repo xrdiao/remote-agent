@@ -235,7 +235,7 @@ export function createDevinTaskAdapter(definition) {
       // The existing composer receipt proves acceptance even when the ACP
       // broker has not published its turn yet. Terminal/control proof is separate.
       const pending = turn?.waitingRequest;
-      return receipt('submitted', { nativeMessageId, nativeTurnId: turn?.nativeTurnId,
+      return receipt('submitted', { nativeMessageId, nativeTurnId: turn?.nativeTurnId ?? (idValue(sent.turnId) ? sent.turnId : undefined),
         ...(pending && { pendingRequest: { kind: pending.kind, requestId: pending.id, native: pending } }) });
     }, context.deps);
   }

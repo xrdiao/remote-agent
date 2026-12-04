@@ -27,11 +27,13 @@ export const devinComposer = {
     };
     let dispatched = false, draftObserved = false, handlerObserved = false, rejected;
     try {
-      const inQueue = await this.submitPromptKey(null, queued, () => {
+      const inQueue = await this.submitPromptKey(null, queued, before => {
         dispatched = true;
         return target.cdp.evaluate(helpersCall(
           `nativeSessionAction('devin', ${JSON.stringify(id)}, ${JSON.stringify(action)}, ${JSON.stringify({
-            now: !!now, when, imageCount: target.imageCount, requestId, ...(action === 'submitPrompt' && !mentions?.length && { draftText: text }),
+            now: !!now, when, imageCount: target.imageCount, requestId,
+            ...(now && before.turnId != null && { expectedTurnId: before.turnId }),
+            ...(!mentions?.length && { draftText: text }),
           })})`,
         ));
       }, { ...target, text }, {
@@ -62,13 +64,21 @@ export const devinComposer = {
         isNewUser: (item, before, dispatchedAt) => before.confirmedCount === undefined
           || /^acp\d+$/.test(item.i) && Number(item.i.slice(3)) >= before.confirmedCount
             && (!item.sentAt || item.sentAt >= dispatchedAt),
-        observeDuringSubmit: (!when || when === 'idle') && action === 'submitPrompt',
+        observeDuringSubmit: now || (!when || when === 'idle') && action === 'submitPrompt',
       });
       if (receipt.messageId || receipt.queueId) {
         Object.assign(receipt.native_submit_observation ||= {}, {
           accepted_at: Date.now(), ...(receipt.messageId && { native_message_id: receipt.messageId }),
           ...(receipt.queueId && { native_queue_id: receipt.queueId }),
         });
+        if (now && receipt.messageId) {
+          const { previousTurnId, turnId } = receipt;
+          const disposition = previousTurnId == null || turnId == null ? 'turn_unconfirmed'
+            : previousTurnId === turnId ? 'same_turn' : 'next_turn';
+          Object.assign(receipt.native_submit_observation, { disposition, expected_turn_id: previousTurnId, observed_turn_id: turnId });
+          receipt.message = disposition === 'same_turn' ? 'Devin 已确认同轮追加'
+            : disposition === 'next_turn' ? 'Devin 已接收，并开启了下一轮' : 'Devin 已接收，所属轮次待核对';
+        }
         record('receipt', 'readback_matched', receipt.native_submit_observation);
       }
       return inQueue;

@@ -51,7 +51,7 @@ export async function submitPromptKey(key, queued, submit, target, {
   this.lastDraft = text;
   let result, submitError, transportError;
   const dispatch = async () => {
-    try { result = submit ? await submit() : await this.key(key, { cdp }); }
+    try { result = submit ? await submit(before) : await this.key(key, { cdp }); }
     catch (error) {
       if (error.code === 'CDP_TRANSPORT') transportError = error.message;
       else submitError = error;
@@ -142,7 +142,12 @@ export async function submitPromptKey(key, queued, submit, target, {
       new_count: after.human.length - stale, text_mismatch_count: textMismatch, image_mismatch_count: imageMismatch,
       matched_count: matched, matched_message_ids: users.map(item => item.i), matched_queue_ids: newQueues.map(item => item.id) });
     if (ambiguous) break;
-    if (users.length) { receipt.messageId = users[0].i; return false; }
+    if (users.length) {
+      receipt.messageId = users[0].i;
+      if (users[0].turnId != null) receipt.turnId = users[0].turnId;
+      if (before.turnId != null) receipt.previousTurnId = before.turnId;
+      return false;
+    }
     if (newQueues.length) { receipt.queueId = newQueues[0].id; return true; }
     rejectSubmit();
     await new Promise(resolve => setTimeout(resolve, timing('desktop_prompt_poll')));

@@ -144,7 +144,8 @@ function runRendererSubmit(row, doc, submit) {
     activeThread: () => row.threadId, devinSessionRecord: () => row,
     devinLegacy: () => null, devinLegacyCli: () => false,
     devinNativeSubmission: () => ({ el: editor, session: { store }, props: { onSubmit: submit } }),
-    composerTarget: () => editor, composerDraft: () => row.draft, attachmentRows: () => [],
+    composerTarget: () => editor, composerDraft: () => row.draft, composerSlate: el => stages.committedSlate && el === editor,
+    attachmentRows: () => [],
     vis: () => true, inItem: () => false, nativeLabel: (actual, label) => actual === label,
     devinContextValues: () => [{ store }],
     devinCommittedFibers: () => [{ memoizedProps: {
@@ -171,7 +172,8 @@ function nativeSource(row) {
         const submission = info[4] ? row.readComposerObservation?.(JSON.parse(info[4])) : null;
         if (row.transcript) return { ...(row.withholdReceipt ||
           (row.lastReceipt = evaluateTranscript(row, expression))), submission };
-        return { thread: row.threadId, draft: row.draft, human: row.human.map(value => ({ ...value })), queued: row.queue.slice(), submission };
+        return { thread: row.threadId, draft: row.draft, turnId: row.turnId,
+          human: row.human.map(value => ({ ...value })), queued: row.queue.slice(), submission };
       }
       if (kind === 'fusionState') return requestState(row);
       if (kind === 'cancelState') return observation(row);
@@ -248,7 +250,11 @@ function nativeSource(row) {
           row.turnId = row.transcript.currentTurnId = 'native-turn-' + index;
           row.transcript.promptInFlight = true;
           row.human.at(-1).sentAt = at;
-        } else user(row, stages.echoOverride ?? row.draft);
+        } else {
+          user(row, stages.echoOverride ?? row.draft);
+          if (stages.nextTurn) row.turnId = stages.nextTurn;
+          row.human.at(-1).turnId = row.turnId;
+        }
         if (stages.ambiguous) user(row, row.draft);
         if (stages.replaceAfterWrite) stages.socket = 'ws://fixture/devin-replaced-after-write';
         if (stages.waitOnSubmit) {
@@ -1032,6 +1038,71 @@ for (const factor of [2, 5, 10]) {
     assert.equal((await get(result.task_id)).state, 'COMPLETED');
   });
 }
+
+run('Devin accepts a committed Slate draft when only the Send empty indicator is stale', async () => {
+  const row = await seedContinuation('devin-stale-empty');
+  stages.realComposer = stages.inputCommitPending = stages.committedSlate = true;
+  stages.waitOnSubmit = selected => permission(selected, [allowOnce]);
+  const previous = row.composerTriggers;
+  const { result } = await good('control', 'submit_task', {
+    app, project_path: root, prompt: 'fixture tool requires approval',
+    client_request_id: 'devin-stale-empty-continue', continue_task_id: row.parent,
+  });
+  try {
+    assert.equal(result.state, 'WAITING');
+    assert.equal(result.pending.kind, 'permission');
+    assert.equal(result.native_submit_observation.handler, 'onSubmit');
+    assert.equal(result.native_submit_observation.native_message_id, result.native_message_id);
+    assert.equal(row.composerTriggers, previous + 1);
+  } finally { row.finishSubmit?.resolve(); }
+});
+
+run('Devin immediate send reports a native next turn without claiming same-turn steer or writing again', async () => {
+  stages.tracked = false;
+  const row = session();
+  user(row, 'active native turn');
+  const original = row.turnId, next = stages.nextTurn = 'actual-next-turn';
+  const writes = touches('queue').length;
+  const { result } = await good('control','send_message',{ ...address(row.threadId), when: 'now', message: 'steer fixture' });
+  assert.equal(result.native_message_id, row.human.at(-1).i);
+  assert.equal(result.native_submit_observation.disposition, 'next_turn');
+  assert.equal(result.native_submit_observation.expected_turn_id, original);
+  assert.equal(result.native_submit_observation.observed_turn_id, next);
+  assert.equal(touches('queue').length, writes + 1);
+});
+
+test('shared ACP stop waits for cancellation proof from the same turn after a notification with no return value', async () => {
+  const page = fs.readFileSync(path.join(process.env.CANDIDATE, 'server/drivers/devin/page/session-actions.js'), 'utf8');
+  const start = page.indexOf('  const confirmSharedDevinStop =');
+  const end = page.indexOf('\n  };', page.indexOf('  const cancelDevinWindow =', start));
+  assert(start >= 0 && end > start);
+  const source = page.slice(start, end + 5);
+  const before = { active: true, providerId: 'devin-cli', turnId: 'original', human: { i: 'acp7' }, pending: [] };
+  let state = before, count = 0, fill, clock = 0;
+  const handle = { store: {}, connection: { send(packet) {
+    assert.equal(packet.method, 'session/cancel');
+    assert.equal(packet.params.sessionId, 'fixture-thread');
+    count++;
+    setImmediate(() => { state = fill; });
+  } } };
+  const stop = vm.runInNewContext(source + '\ncancelDevinWindow', {
+    performance: { now: () => ++clock }, taskTiming: { devin_cancel_receipt: 200, devin_composer_poll: 1 },
+    setTimeout, remoteContext: null, devinLegacy: () => null, devinSessionHandle: () => handle,
+    devinCancelState: () => state, devinNativeId: id => id,
+    sendDevinCancellation: (send, sessionId) => send({ method: 'session/cancel', params: { sessionId } }),
+  });
+  const cases = [
+    [{ ...before, active: false, terminal: { status: 'cancelled' } }, true],
+    [{ ...before, active: false, terminal: { status: 'completed' } }, false],
+    [{ ...before, turnId: 'replacement' }, false],
+  ];
+  for (const [result, expected] of cases) {
+    state = before;
+    fill = result;
+    assert.equal(await stop('fixture-thread', { phoneTurnId: before.turnId }), expected);
+  }
+  assert.equal(count, cases.length);
+});
 
 run('Devin known not-triggered outcomes report the failing gate and never invoke a handler', async () => {
   const row = await seedContinuation('devin-refused-composer');
