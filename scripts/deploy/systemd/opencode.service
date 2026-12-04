@@ -1,0 +1,13 @@
+[Unit]
+Description=OpenCode native server (loopback)
+
+[Service]
+Type=exec
+WorkingDirectory=%h
+ExecStart=/usr/bin/env -i XDG_RUNTIME_DIR=%t DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus %h/.local/nodejs/bin/node %h/.local/lib/remote-agent/service-env.mjs opencode %h/.config/remote-agent/opencode.json
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

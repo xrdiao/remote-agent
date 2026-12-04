@@ -54,10 +54,11 @@ node scripts/deploy/deploy.mjs start /absolute/path/deployment.json
 
 ## 启用 MCP 核心验收
 
-向部署单加入以下可选字段。使用私有 token 文件，预先为 `pre-<证据目录名>` 和 `ra-<证据目录名>` 准备验收应用所需的隔离项目和窗口。证据目录名由启动器生成并返回。无桌面前置时可只选可用的软件。
+向部署单加入以下可选字段。使用私有 token 文件，在部署单选择固定的 `releaseId`，预先为 `pre-<releaseId>` 和 `ra-<releaseId>` 准备验收应用所需的隔离项目和窗口。无桌面前置时可只选可用的软件。
 
 ```json
 {
+  "releaseId": "relay-v567-20261203",
   "acceptance": {
     "runner": "/absolute/path/to/scripts/acceptance/run.mjs",
     "target": "https://relay.example/mcp",
@@ -77,3 +78,18 @@ node scripts/deploy/deploy.mjs start /absolute/path/deployment.json
 切换前执行基线用例，再用 `before-restart` 和旧 InvocationID 保存账本检查点。重启后先用 `after-restart` 和新 InvocationID 回读原任务和容量，再用另一组 run-id 执行候选核心验收。两次验收的原始报告在 `acceptance-baseline/` 和 `acceptance-candidate/`。退出码 0 才允许进入下一阶段。核心 FAIL、核心 BLOCKED 或运行器错误都终止切换流程。旧版基线门禁失败时源码尚未切换。
 
 重启核对须沿用同一个可访问的 MCP 端点、电脑与已配对身份。若临时隧道在重启时换域名，应使用稳定入口或省略自动验收，改用既有手工确认流程。详见 [MCP 原生实机验收](../acceptance/README.md)。
+
+
+## 常驻用户服务模板
+
+| 主机／软件 | 模板 | 默认工作目录 |
+| --- | --- | --- |
+| lihe | `systemd/lihe/remote-agent.service` | `~/adxr_ws/src/remote-agent` |
+| NUC | `systemd/nuc/ra-nuc-relay-v566.service` | `~/atest/ra-v566-nuc` |
+| OpenCode | `systemd/opencode.service` | 家目录 |
+
+需要 Node 22.15 或以上。按实际路径核对模板中的 Node 和仓库路径。将 `service-env.mjs` 安装到 `~/.local/lib/remote-agent/`，模板安装到 `~/.config/systemd/user/`。为模板填写对应的 `~/.config/remote-agent/{lihe,nuc,opencode}.json`，配置文件权限为 0600。中继可以从 `{"environment": {}}` 起步，按原服务设置选择性填入 CDP、OAuth 公开地址和隧道参数。OpenCode 配置示例为 `{"executable":"/absolute/path/opencode","port":4096,"environment":{}}`，默认只监听 loopback。
+
+模板先清空继承环境，只传递用户运行目录和用户总线，launcher 从选定 JSON 读取每个软件的白名单变量。可显式配置 `PATH`、代理和所需的桌面会话变量。未知项直接报告变量名。Node 以目标原生程序替换自身，systemd 的 MainPID 就是实际服务。机密配置仅保存在私有文件或原有登录状态中。
+
+在另行授权的维护窗口，核对备份、旧进程身份、配置和监听地址，再执行 `systemctl --user daemon-reload` 和 `systemctl --user enable --now <service>`。NUC 临时单元与同名系统文件要在同一维护窗口交接，先确认旧单元已停止并被回收，再启动常驻单元。若要求机器重启后在用户登录前就启动，按系统权限启用该账号的 linger。

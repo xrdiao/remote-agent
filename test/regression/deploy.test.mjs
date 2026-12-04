@@ -105,3 +105,31 @@ test('invalid patch checksum and live ledger each block before mutation', async 
   assert.deepEqual(f.calls, []);
   assert.equal((await sourceFingerprint(f.worktree)).diffSha256, f.config.fromFingerprint);
 });
+
+test('optional acceptance invokes existing runner with stable project IDs and the original checkpoint', async () => {
+  const f = await fixture();
+  const runner = path.join(f.root, 'runner.mjs');
+  const transcript = path.join(f.dir, 'runner.jsonl');
+  fs.writeFileSync(runner, `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { parseArgs } from 'node:util';
+    const opts = parseArgs({options:Object.fromEntries(['target','computer-id','apps','project','timeout','token-file',
+      'run-id','output','cases','core','phase','boot-id'].map(k=>[k,{type:'string'}]))}).values;
+    fs.appendFileSync(${JSON.stringify(transcript)}, JSON.stringify(opts) + '\\n');
+    if (opts['run-id'] === 'ra-fixture-release')
+      fs.writeFileSync(path.join(path.dirname(opts.output), 'confirm'), ${JSON.stringify(f.config.toFingerprint)});
+  `);
+  Object.assign(f.config, { releaseId: 'fixture-release', acceptance: { runner, target: 'https://fixture.invalid/mcp',
+    computerId: 'test-id', apps: 'codex', project: path.join(f.worktree, '_shots/fixture'),
+    tokenFile: path.join(f.root, 'unused-token'), cases: 'new', core: 'codex.new', beforeCore: 'capacity' } });
+  delete f.platform.acceptance;
+  assert.equal(await switchRelease(f.config, f.dir, f.platform), 0);
+  const args = fs.readFileSync(transcript, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(args.map(item => item['run-id']), ['pre-fixture-release', 'pre-fixture-release', 'pre-fixture-release', 'ra-fixture-release']);
+  assert.deepEqual(args.map(item => [item.phase, item.core]), [
+    [undefined, 'capacity'], ['before-restart', 'restart'], ['after-restart', 'restart'], [undefined, 'codex.new'],
+  ]);
+  assert.equal(args[1].output, args[2].output);
+  assert.notEqual(args[1]['boot-id'], args[2]['boot-id']);
+});

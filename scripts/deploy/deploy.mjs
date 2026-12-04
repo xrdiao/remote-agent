@@ -45,7 +45,8 @@ export function readConfig(file) {
     const { target, computerId, apps, project, core, beforeCore, cases, tokenFile, runner,
       phaseSeconds = 1800, timeout = 150 } = config.acceptance;
     const url = URL.parse(target);
-    insist(url && url.pathname === '/mcp' && !url.username && !url.password && !url.search && !url.hash
+    insist(/^[a-z0-9][a-z0-9-]{2,40}$/.test(config.releaseId || '')
+      && url && url.pathname === '/mcp' && !url.username && !url.password && !url.search && !url.hash
       && (url.protocol === 'https:' || url.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname))
       && /^[\w.-]+$/.test(computerId || '') && /^[a-z,]+$/.test(apps || '')
       && absolute(project) && absolute(tokenFile) && absolute(runner)
@@ -99,6 +100,8 @@ async function restart(config) {
       const { node, environment, launcher, tunnel } = config.transient;
       return command('systemd-run', ['--user', '--collect', '--unit=' + config.service,
         '--working-directory=' + config.worktree, '--property=UMask=0077',
+        '/usr/bin/env', '-i',
+        'XDG_RUNTIME_DIR=' + (process.env.XDG_RUNTIME_DIR || '/run/user/' + process.getuid()),
         node, launcher, 'relay', environment, ...(tunnel ? ['--tunnel'] : [])]);
     }
     await delay(500);
@@ -119,7 +122,7 @@ async function verifyAcceptance(config, runDir, phase, boot, signal) {
   if (!options) return;
   const candidate = phase === 'candidate';
   const before = phase === 'baseline';
-  const tag = candidate ? 'ra-' + path.basename(runDir) : 'pre-' + path.basename(runDir);
+  const tag = (candidate ? 'ra-' : 'pre-') + config.releaseId;
   const args = [options.runner,
     '--target', options.target, '--computer-id', options.computerId, '--apps', options.apps,
     '--project', options.project, '--timeout', String(options.timeout ?? 150), '--token-file', options.tokenFile,

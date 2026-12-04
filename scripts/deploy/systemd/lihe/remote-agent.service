@@ -1,0 +1,14 @@
+[Unit]
+Description=Remote Agent relay (lihe)
+After=network-online.target
+
+[Service]
+Type=exec
+WorkingDirectory=%h/adxr_ws/src/remote-agent
+ExecStart=/usr/bin/env -i XDG_RUNTIME_DIR=%t DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus %h/.local/nodejs/bin/node %h/.local/lib/remote-agent/service-env.mjs relay %h/.config/remote-agent/lihe.json --tunnel
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target
