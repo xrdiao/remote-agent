@@ -497,3 +497,49 @@ test('production OpenCode Fusion worker uses shared MCP capacity and isolates co
     }
   }
 });
+
+
+test('Codex Fusion matches a delayed write call by the original native thread and turn', { skip: rollback }, async () => {
+  const { fusionMcp } = await importRoot('server/fusion/mcp.mjs');
+  const { FUSION_TOOLS } = await importRoot('server/fusion/contract.mjs');
+  const { run } = fixtureRun('delayed-native-codex-fusion');
+  const threadId = run.bindings[0].threadId;
+  const context = { app: 'codex', native: identity('codex', threadId) };
+  const active = { id: 'main-turn', status: 'inProgress', items: [] };
+  const args = { action: 'create_work', title: 'fixture', goal: 'fixture goal' };
+  const item = { id: 'write-call', type: 'mcpToolCall', status: 'inProgress',
+    server: 'ra-fusion', tool: 'ra_fusion', arguments: args };
+  const thread = { id: threadId, cwd: root, turns: [active] };
+  const originals = [fusionMcp.bind, codexBackend.withWriter, codexBackend.client.request, codexBackend.readNativeThread];
+  let identify, reads = 0;
+  fusionMcp.bind = async (_binding, options) => {
+    identify = options.identify;
+    return { config: { url: 'http://127.0.0.1:1/fixture' }, close: async () => {} };
+  };
+  codexBackend.withWriter = (_id, action) => action(thread);
+  codexBackend.client.request = async method => {
+    assert.equal(method, 'mcpServerStatus/list');
+    return { data: [{ name: 'ra-fusion', tools: { ra_fusion: {}, ra_fusion_read: {} } }] };
+  };
+  codexBackend.readNativeThread = async id => {
+    assert.equal(id, threadId);
+    reads++;
+    return { ...thread, turns: [{ ...active, items: [item] }] };
+  };
+  codexBackend.threads.set(threadId, thread);
+  codexBackend.writers.add(threadId);
+  try {
+    await backgroundCodex.bindController({}, context, run, { tools: FUSION_TOOLS, instructions: 'fixture' });
+    const request = await identify({ tool: item.tool, arguments: args });
+    assert.equal(reads, 1);
+    assert.deepEqual(request, { id: 'write-call', params: { threadId, turnId: 'main-turn',
+      callId: 'write-call', tool: 'ra_fusion', arguments: args } });
+    codexBackend.readNativeThread = async () => ({ ...thread, turns: [{ ...active, id: 'replacement', items: [item] }] });
+    await assert.rejects(identify({ tool: item.tool, arguments: args }), /原生轮次已切换/);
+  } finally {
+    await backgroundCodex.unbindController({}, context);
+    [fusionMcp.bind, codexBackend.withWriter, codexBackend.client.request, codexBackend.readNativeThread] = originals;
+    codexBackend.writers.delete(threadId);
+    codexBackend.threads.delete(threadId);
+  }
+});

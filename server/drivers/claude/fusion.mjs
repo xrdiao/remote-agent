@@ -11,7 +11,8 @@ import { transcriptRows } from './transcript.mjs';
 const app = 'claude';
 const transport = 'claude:agent-sdk';
 const identity = (threadId, cwd, reserved = false) => ({ app, threadId, cwd, host: '', roots: [{ root: cwd, host: '' }], reserved });
-const owns = (ref, turn) => turn?.binding.deviceId === ref.deviceId && turn.taskId === turn.messageId ? turn : null;
+const owns = (ref, turn) => turn?.binding.deviceId === ref.deviceId
+  && (turn.taskId === turn.messageId || turn.fusion && !turn.taskId) ? turn : null;
 const current = ref => owns(ref, claudeCode.viewing(ref));
 const toolName = name => 'mcp__ra-fusion__' + name;
 function identify(context, { tool, arguments: input }) {
@@ -207,7 +208,7 @@ export const fusionClaude = {
     if (field === 'sendError' || field === 'routingSettings') return null;
     if (field === 'name') {
       const info = await claudeDriver.session.readSession(context.ref, { newSession: context.native.reserved });
-      return { exists: !!info, title: info?.customTitle, context: context.native };
+      return { exists: !!info, reserved: !info && context.native.reserved, title: info?.customTitle, context: context.native };
     }
     const chat = await this.content(null, context);
     return { model: context.model || chat.model, effort: context.effort || chat.effort, usage: chat.context,

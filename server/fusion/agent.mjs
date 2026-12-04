@@ -1020,9 +1020,10 @@ export class FusionAgent {
     try {
       const provider = this.providerFor(context);
       let state = await provider.info(this, context, 'name');
-      if (!state.exists) throw new Error('没有找到这个会话');
+      if (!state.exists && !state.reserved) throw new Error('没有找到这个会话');
       if (fusionProject(state.context.cwd, state.context.host || '')?.id !== binding.project.id)
         throw new Error('原生会话目录与该任务项目不一致，未切换任何普通窗口');
+      if (state.reserved) return { title, pendingNativeCreation: true };
       let expected = title;
       if (state.title !== title) {
         const unsettled = controller.effects.findLast(row => row.kind === 'native-rename' && row.data.bindingId === binding.id

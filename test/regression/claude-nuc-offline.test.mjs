@@ -402,3 +402,48 @@ test('PWA Claude stop forwards one interrupt for the current SDK turn', async ()
     v.s.dispose();
   }
 });
+
+
+test('Fusion Claude opens a reserved main and submits the first PWA turn with the scoped MCP channel', async () => {
+  const { fusionState, fusionProject, newFusionRun } = await load('server/fusion/state.mjs');
+  fusionState.initialize();
+  const id = randomUUID(), projectRef = fusionProject(project);
+  const main = { id: randomUUID(), role: 'main', app: 'claude', windowId: 'claude', threadId: id,
+    project: projectRef, nativeProject: { reserved: true } };
+  const model = { app: 'claude', model: 'opus', effort: '', windowId: 'claude', bindingId: main.id };
+  const run = fusionState.create({ ...newFusionRun(DEVICE, projectRef, model), main: model, bindings: [main] });
+  const v = makeSession();
+  const native = { reserved: true, cwd: project, threadId: id };
+  const controller = { servers: { 'ra-fusion': { type: 'http', url: 'http://127.0.0.1:1/fixture' } },
+    names: ['ra_fusion'], instructions: 'isolated Fusion fixture' };
+  const ref = { app: 'claude', transportId: 'claude:agent-sdk', projectPath: project, threadId: id, deviceId: 'fusion:' + main.id };
+  v.s.fusionWorker = () => ({ ensureMain: async () => {}, controller: { context: { app: 'claude', ref, native, controller } } });
+  const previous = script;
+  script = async function* (q, threadId, message) {
+    store.set(threadId, { cwd: q.options.cwd, rows: [], mtime: Date.now() });
+    save(threadId, { ...stampRow('user', threadId, message.message), uuid: message.uuid });
+    yield { type: 'user', session_id: threadId, isReplay: true, uuid: message.uuid, message: message.message };
+    yield { type: 'result', subtype: 'success', session_id: threadId, user_message_uuid: message.uuid,
+      is_error: false, terminal_reason: 'completed', uuid: randomUUID(), result: 'Fusion answer' };
+  };
+  try {
+    await attach(v, project, id);
+    assert.equal(v.last('attached').threadId, id);
+    assert.equal(v.last('attached').ready, true);
+    assert.equal(store.has(id), false);
+    assert.equal(v.s.fusionRun?.id, run.id);
+    await v.s.handle({ t: 'send', text: 'isolated Fusion first turn', requestId: randomUUID(), sel: v.s.selectionKey() });
+    assert((await until(() => v.last('sent'))).messageId);
+    const q = queries.findLast(query => query.options.sessionId === id);
+    assert.equal(q.options.strictMcpConfig, true);
+    assert.deepEqual(q.options.mcpServers, controller.servers);
+    assert.equal(q.options.systemPrompt.append, controller.instructions);
+    assert.equal(q.options.model, 'opus');
+    assert.equal(native.reserved, false);
+    await until(() => !claudeCode.busy(id));
+  } finally {
+    script = previous;
+    v.s.dispose();
+    fusionState.commit(run, next => { next.removedAt = Date.now(); });
+  }
+});

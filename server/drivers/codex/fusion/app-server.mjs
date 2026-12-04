@@ -17,27 +17,58 @@ function identifyBackendCall(context, { tool, arguments: args }) {
   const { threadId, cwd } = context.native;
   const channel = context.fusionMcp, generation = codexBackend.client.generation;
   return new Promise((resolve, reject) => {
+    const deadline = performance.now() + timing('fusion_tool_receipt');
+    let finished = false, reading = false, turnId, poll;
     const done = (error, request) => {
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
+      clearInterval(poll);
       unsubscribe();
       if (error) reject(error); else resolve(request);
     };
-    const read = error => {
-      const thread = codexBackend.threads.get(threadId), turn = thread?.turns.at(-1);
-      if (error || context.fusionMcp !== channel || generation !== codexBackend.client.generation
-          || !codexBackend.hasWriter(threadId) || !thread || !samePath(thread.cwd, cwd))
-        return done(error || new Error('Codex 后台主控的原生会话归属已变化'));
-      if (turn && turn.status !== 'inProgress') return done(new Error('Codex 主控原生轮次已结束'));
-      const items = turn?.items.filter(row => row.type === 'mcpToolCall' && row.status === 'inProgress'
-        && row.server === 'ra-fusion' && row.tool === tool && isDeepStrictEqual(row.arguments, args)) || [];
+    const bound = () => context.fusionMcp === channel && generation === codexBackend.client.generation
+      && codexBackend.hasWriter(threadId);
+    const read = thread => {
+      if (finished) return;
+      if (!bound() || thread?.id !== threadId || !samePath(thread.cwd, cwd))
+        return done(new Error('Codex 后台主控的原生会话归属已变化'));
+      const turn = thread.turns.at(-1);
+      if (!turn) return;
+      if (turn.status !== 'inProgress') {
+        if (turn.id === turnId) done(new Error('Codex 主控原生轮次已结束'));
+        return;
+      }
+      if (turnId && turn.id !== turnId) return done(new Error('Codex 主控原生轮次已切换'));
+      turnId = turn.id;
+      const items = turn.items.filter(row => row.type === 'mcpToolCall' && row.status === 'inProgress'
+        && row.server === 'ra-fusion' && row.tool === tool && isDeepStrictEqual(row.arguments, args));
       if (items.length > 1) return done(new Error('Codex 主控当前有多个同参数原生调用'));
       if (items.length === 1 && items[0].id) done(null, { id: items[0].id, params: {
-        threadId, turnId: turn.id, callId: items[0].id, tool, arguments: args,
+        threadId, turnId, callId: items[0].id, tool, arguments: args,
       } });
     };
-    const unsubscribe = codexBackend.subscribe(threadId, read);
+    const unsubscribe = codexBackend.subscribe(threadId, error => {
+      if (error) done(error);
+      else read(codexBackend.threads.get(threadId));
+    });
     const timer = setTimeout(() => done(new Error('尚未核对到 Codex 主控的原生工具调用')), timing('fusion_tool_receipt'));
-    read();
+    read(codexBackend.threads.get(threadId));
+    if (finished) return;
+    // MCP can arrive before a corresponding App Server item notification.
+    // A read of the same native turn is sufficient even if the event is delayed.
+    poll = setInterval(async () => {
+      if (reading || finished) return;
+      if (!bound()) return done(new Error('Codex 后台主控的原生会话归属已变化'));
+      reading = true;
+      const requestedTurn = turnId;
+      try {
+        const thread = await codexBackend.readNativeThread(threadId,
+          AbortSignal.timeout(Math.max(1, Math.ceil(deadline - performance.now()))));
+        if (requestedTurn === turnId) read(thread);
+      } catch { /* The native record can be retried until the same deadline. */ }
+      finally { reading = false; }
+    }, timing('fusion_reply_poll'));
   });
 }
 export const backgroundCodex = {
@@ -158,7 +189,7 @@ export const backgroundCodex = {
     const developerInstructions = spec.instructions
       + '\n先用 ra_fusion_read 的 read_workspace 查看快照；read_task 查看已有结果，list_models 查看已登记的模型索引。'
       + '\n刷新原生模型目录、读取详情或远端执行资料、处理事件和待审结果、留下 Worker 复用依据或交付证据，继续使用 ra_fusion 对应动作及原生审批。'
-      + '\n在 functions.exec 中按工具名查找对应函数。';
+      + '\n依次发起写入调用，使用上一条返回的真实 ID 后再执行下一步。遇到原生审批时等待处理。';
     context.releaseFusionProfile = codexBackend.bindFusionProfile(threadId, { developerInstructions,
       config: { 'mcp_servers.ra-fusion': { url: context.fusionMcp.config.url } } }, run.deviceId);
     await codexBackend.withWriter(threadId, async () => {

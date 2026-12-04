@@ -20,6 +20,15 @@ import { claudeCode, claudeDirectory, sameClaudeConversation } from './state.mjs
 import { UUID } from './protocol.mjs';
 import { claudeSettings } from './settings.mjs';
 import { claudeDriver } from './driver.mjs';
+import { allFusionRuns } from '../../fusion/state.mjs';
+
+function fusionMainContext(view, thread = view.threadId, directory = view.windowId) {
+  const run = view.fusionRun;
+  if (!thread || !run || run.removedAt) return null;
+  const context = view.fusionWorker().controller.context;
+  return context?.app === 'claude' && context.controller && context.ref.threadId === thread
+    && context.ref.projectPath === directory ? context : null;
+}
 import { claudeChat, conversationRows, modelLabel, runOf, settingsKey } from './chat.mjs';
 import { chatItems, contextUsage, fileChanges, lastRun, transcriptRows } from './transcript.mjs';
 import { catalogSession, claudeRef, noteSessionMutation, sessionTitle, settleClaudeOverview } from './overview.mjs';
@@ -41,7 +50,7 @@ const REASONS = {
 };
 
 const native = (s, threadId, root) => claudeRef(s.deviceId, threadId, root);
-const fromView = s => native(s, s.threadId, s.windowId);
+const fromView = s => fusionMainContext(s)?.ref || native(s, s.threadId, s.windowId);
 const selected = s => ({ app: 'claude', id: 'claude', windowId: s.windowId, threadId: s.threadId,
   project: { root: s.windowId, host: '' } });
 const attached = (s, initial = false, materializedFrom) => s.emit({
@@ -169,8 +178,11 @@ async function bind(s, req) {
   }
   const ref = native(s, id, directory);
   const currentTurn = id ? claudeCode.viewing(ref) : null;
-  if (id) await awaitCdpRead(claudeDriver.session.readSession(ref, { newSession: !!currentTurn }));
-  const history = id ? await awaitCdpRead(claudeDriver.session.readHistory(ref)) : [];
+  const reserved = id && allFusionRuns().some(run => run.bindings.some(binding =>
+    binding.id === run.main.bindingId && binding.app === 'claude' && binding.threadId === id
+    && !binding.project.host && binding.project.root === directory && binding.nativeProject?.reserved === true));
+  const info = id ? await awaitCdpRead(claudeDriver.session.readSession(ref, { newSession: !!currentTurn || !!reserved })) : null;
+  const history = info ? await awaitCdpRead(claudeDriver.session.readHistory(ref)) : [];
   origin.assertCurrent(s);
   cdpRead.getStore()?.throwIfAborted();
   s.replaceBinding({ app: 'claude', targetId: 'claude', windowId: directory, threadId: id, selectedThread: id,
@@ -356,13 +368,19 @@ const routes = {
     diagnosticEvent('baseline', { reason: 'native_reservation_id', thread_id: id, expected_message_id: messageId });
     const view = this.claudeView;
     const draft = this.claudeDrafts?.get(origin.key);
+    const main = fusionMainContext(this, id, origin.windowId);
     const choice = claudeSettings.get(origin.threadId || origin.windowId);
+    const ref = main?.ref || native(this, id, origin.windowId);
+    const model = choice.model || this.fusionRun?.main.model;
+    const effort = choice.effort || this.fusionRun?.main.effort;
     let binding = origin;
-    const { nativeResult: turn } = await claudeDriver.submission.send(native(this, id, origin.windowId), {
+    const { nativeResult: turn } = await claudeDriver.submission.send(ref, {
       mode: 'start',
       native: {
         requestId: m.requestId || messageId,
-        messageId, prompt, ...choice, created,
+        messageId, prompt, ...choice, created: created || main?.native.reserved === true,
+        ...(main && { controller: main.controller,
+          model: model === 'default' ? '' : model, effort: effort === 'default' ? '' : effort }),
         ...(blocks.length && { content: [...(prompt.trim() ? [{ type: 'text', text: prompt }] : []), ...blocks] }),
         beforeSubmit: () => {
           signal?.throwIfAborted();
@@ -399,6 +417,7 @@ const routes = {
       operation?.releaseReceipt();
       const common = { requestId: m.requestId, sel: binding.key, materializedFrom: created ? origin.key : undefined };
       if (outcome === 'submitted') {
+        if (main) main.native.reserved = false;
         rememberSessionMessage('claude', id, Date.now());
         if (this.claudeDrafts?.get(binding.key) === draft) this.claudeDrafts?.delete(binding.key);
         const consumedUploadIds = consumePendingUploads(files, binding.key);
