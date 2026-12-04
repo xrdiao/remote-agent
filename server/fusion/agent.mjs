@@ -66,12 +66,14 @@ export function fusionProviderFor(context, adapterRegistry, providers = fusionPr
 
 export class FusionAgent {
   constructor({ adapterRegistry, providers = fusionProviders, providerFor = context => fusionProviderFor(context, adapterRegistry, providers),
-    onEvent = () => {}, catalog = fusionModelCatalog, receiptTimeout = timing('fusion_receipt'), evidenceTimeout = timing('fusion_usage') } = {}) {
+    onEvent = () => {}, catalog = fusionModelCatalog, receiptTimeout = timing('fusion_receipt'),
+    receiptGrace = timing('fusion_receipt_grace'), evidenceTimeout = timing('fusion_usage') } = {}) {
     this.providers = providers;
     this.contextProviders = new WeakMap();
     this.providerFor = context => this.contextProviders.get(context) || providerFor(context);
     this.adapterRegistry = adapterRegistry;
     this.receiptTimeout = receiptTimeout;
+    this.receiptGrace = receiptGrace;
     this.evidenceTimeout = evidenceTimeout;
     this.catalog = catalog;
     this.live = new Map();
@@ -774,9 +776,14 @@ export class FusionAgent {
         error ? reject(error) : resolve(result);
       };
       runtime.armReceiptDeadline = () => {
-        if (deadline) return;
-        deadline = setTimeout(() => finish(null, runtime.lastError || new Error('尚未核对原生接受结果，不能自动重发')), this.receiptTimeout);
-        deadline.unref();
+        if (deadline || runtime.done) return;
+        deadline = setTimeout(() => {
+          // A slow transport may already be reading the exact receipt. Keep
+          // this observer and its identity for one bounded final read window.
+          deadline = setTimeout(() => finish(null, runtime.lastError
+            || new Error('尚未核对原生接受结果，不能自动重发')), this.receiptGrace).unref();
+          void check(true);
+        }, this.receiptTimeout).unref();
       };
       if (!context.backend) context.cdp.onclose = error => finish(null, error || new Error('原生窗口连接已关闭'));
       const check = async (polling = false) => {
@@ -822,7 +829,7 @@ export class FusionAgent {
             clearTimeout(deadline); deadline = undefined;
             if (terminal) { finish(terminal); return; }
             if (!turn.current) throw new Error('原生已离开该轮次，结果待核对');
-            if (runtime.stopping()) this.stop(attemptId, turn).catch(error => {
+            if (runtime.stopping()) this.stop(attemptId).catch(error => {
               stateOfFusionRun(run).report('stop', error, run);
             });
             this.observeInteractions(runtime, native, turn.current);
@@ -834,7 +841,12 @@ export class FusionAgent {
             if (rejection?.message) runtime.lastError = new Error(rejection.message);
             runtime.armReceiptDeadline();
           }
-        } catch (error) { finish(null, error); }
+        } catch (error) {
+          if (['CDP_TRANSPORT', 'CODEX_RPC_TIMEOUT'].includes(error?.code) || error?.name === 'TimeoutError') {
+            runtime.lastError = error;
+            runtime.armReceiptDeadline();
+          } else finish(null, error);
+        }
         finally { reading = false; if (again && !runtime.done) { again = false; void check(); } }
       };
       runtime.changed = error => {
@@ -897,7 +909,7 @@ export class FusionAgent {
       }
     });
   }
-  async stop(attemptId, observedTurn) {
+  async stop(attemptId) {
     const runtime = this.active.get(attemptId);
     if (runtime?.remoteBinding) return stopRemotePeer(runtime.remoteBinding.project, attemptId);
     if (!runtime?.current || runtime.stoppingJob) return runtime?.stoppingJob;
@@ -907,7 +919,7 @@ export class FusionAgent {
     const id = `native-stop:${attemptId}:${native.turnId}`;
     if (run.effects.some(row => row.id === id)) return;
     runtime.stoppingJob = withSessionMutation(binding, 'fusion', async () => {
-      const turn = observedTurn || await provider.readTurn(this, context, {
+      const turn = await provider.readTurn(this, context, {
         id: native.messageId, attemptId, generationId: native.generationId,
       });
       if (turn.ended) { runtime.changed(); return; }

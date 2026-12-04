@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { taskAgentIds } from '../../server/agents/definitions.mjs';
+import { agentDefinitions, taskAgentIds } from '../../server/agents/definitions.mjs';
 import { checkLateReceipt } from '../../server/integrations/ra-mcp/late-receipts.mjs';
 import { rendererTiming, timing } from '../../server/task-timing.mjs';
 
@@ -31,31 +31,39 @@ test('slow receipt policy measures all app and action lanes without redispatch',
   process.env.RA_TASK_TIMING = '{"late_receipt_delays":[5,10],"late_receipt_deadline":1000}';
   const observations = [];
   const base = 15;
+  const modes = app => {
+    const { capabilities } = agentDefinitions[app].task;
+    return ['create', 'send', 'cancel', 'approve', 'question',
+      ...(capabilities.steer ? ['steer'] : []),
+      ...(capabilities.nativeQueue || capabilities.raQueue ? ['queue'] : [])];
+  };
+  const finalStates = { create: 'CREATED', send: 'COMPLETED', queue: 'ACKNOWLEDGED',
+    steer: 'ACKNOWLEDGED', cancel: 'CANCELLED', approve: 'RUNNING', question: 'RUNNING' };
   try {
     await Promise.all(taskAgentIds.flatMap(app =>
-      ['send', 'cancel', 'approve'].flatMap(action => [2, 5, 10].map(async factor => {
+      modes(app).flatMap(action => [2, 5, 10].map(async factor => {
         const id = [app, action, factor].join('/');
-        const writes = [id];
-        const initial = { id, state: 'UNKNOWN' };
-        const native = { receipt: null };
         const result = Promise.withResolvers();
+        const native = { receipt: { id: 'unrelated', state: finalStates[action] } };
+        let observed;
         checkLateReceipt(() => {
           if (native.receipt?.id !== id) return false;
-          result.resolve(native.receipt);
+          observed = native.receipt;
+          result.resolve(observed);
           return true;
         });
-        await delay(base * factor);
-        const settledState = action === 'send' ? 'COMPLETED' : action === 'cancel' ? 'CANCELLED' : 'RUNNING';
-        native.receipt = { id, state: settledState };
+        await delay(base);
+        assert.equal(observed, undefined);
+        await delay(base * (factor - 1));
+        native.receipt = { id, state: finalStates[action] };
         const abort = new AbortController();
         try {
-          const observed = await Promise.race([result.promise, delay(1100, null, { signal: abort.signal })]);
-          assert.deepEqual(observed, { id, state: settledState });
-          assert.deepEqual(writes, [id]);
-          observations.push({ app, action, factor, initial: initial.state, final: observed.state });
+          const receipt = await Promise.race([result.promise, delay(1100, null, { signal: abort.signal })]);
+          assert.deepEqual(receipt, { id, state: finalStates[action] });
+          observations.push({ app, action, factor, initial: 'UNKNOWN', final: receipt.state });
         } finally { abort.abort(); }
       }))));
-    assert.equal(observations.length, taskAgentIds.length * 3 * 3);
+    assert.equal(observations.length, taskAgentIds.reduce((sum, app) => sum + modes(app).length * 3, 0));
     assert.deepEqual(observations.filter(row => ['UNKNOWN', 'FAILED'].includes(row.final)), []);
     console.log('Slow synthetic policy matrix:', JSON.stringify(observations));
   } finally { delete process.env.RA_TASK_TIMING; }
@@ -83,4 +91,34 @@ test('UNKNOWN source counts are per paired device and legacy rows have a bounded
   assert(!JSON.stringify(report).includes(row.prompt));
   store.write({ ...row, state: 'CANCELLED' }, false);
   assert.equal(store.unknownSources('paired-one').total, 1);
+});
+
+test('Fusion retains the original observer through a bounded late native receipt window', async () => {
+  const { FusionAgent } = await import('../../server/fusion/agent.mjs');
+  for (const factor of [2, 5, 10]) {
+    const threadId = 'fixture-fusion-' + factor, attemptId = 'fixture-attempt-' + factor;
+    const attempt = { id: attemptId, submission: 'submitting', messageId: 'native-user' };
+    const abort = new AbortController(), native = Promise.withResolvers();
+    let reads = 0, subscribed = 0;
+    const runtime = { run: { effects: [] }, binding: { threadId }, context: { backend: true, app: 'codex' },
+      attemptId, current: () => attempt, update: apply => apply(attempt, { tasks: [], agents: [], effects: [] }),
+      abort, stopping: () => false, provider: {
+        readTurn(_agent, _context, ids) {
+          assert.equal(ids.attemptId, attemptId);
+          assert.equal(ids.id, 'native-user');
+          reads++;
+          return native.promise;
+        },
+        subscribe() { subscribed++; return () => { subscribed--; }; },
+      } };
+    const agent = new FusionAgent({ receiptTimeout: 20, receiptGrace: 400 });
+    const result = agent.observe(runtime, true);
+    await delay(factor * 20);
+    native.resolve({ threadId, turnId: 'native-turn', id: 'native-user', completed: true, ended: true, text: 'fixture' });
+    assert.equal((await result).native.messageId, 'native-user');
+    assert.equal(attempt.submission, 'accepted');
+    assert.equal(attempt.nativeTerminal.completed, true);
+    assert.equal(reads, 1);
+    assert.equal(subscribed, 0);
+  }
 });

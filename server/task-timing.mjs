@@ -77,6 +77,7 @@ const defaults = Object.freeze({
   opencode_probe: 1500,
   opencode_pwa_readback: 15000,
   opencode_pwa_retry: 3000,
+  fusion_receipt_grace: 5000,
   fusion_receipt: 30000,
   fusion_usage: 5000,
   fusion_routing: 5000,
