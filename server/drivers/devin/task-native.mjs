@@ -7,7 +7,7 @@ import { assertNativeProject, call, contextFor, fail, nativeQuestionAnswers, rea
 
 export const isDevinAcpReceipt = receipt => typeof receipt === 'string' && /^acp\d+$/.test(receipt);
 
-export async function readDevinNativePermission(cdp, row, receipt, prompt) {
+async function readDevinNativePermission(cdp, row, receipt, prompt) {
   const context = await readNativeContext(cdp, 'devin', row.threadId);
   assertNativeProject(context, row.workspace, row.threadId);
   if (context.roots?.length !== 1 || !samePath(context.roots[0].root, row.workspace)) fail('native_window_project_ambiguous');
