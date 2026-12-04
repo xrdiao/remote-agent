@@ -94,6 +94,29 @@ test('agy shipped launch targets contain no literal installation bypass', async 
   }
 });
 
+test('Fusion reads the single-tab model rows emitted by the native agy wrapper', async () => {
+  const executable = path.join(bin, 'agy-model-directory');
+  await fs.writeFile(executable, [
+    '#!/bin/sh',
+    '[ "$#" -eq 1 ] && [ "$1" = models ] || exit 126',
+    "printf '%s\\n' 'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)' " +
+      "'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)' " +
+      "'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)' " +
+      "'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)'",
+    '',
+  ].join('\n'), { mode: 0o700 });
+  const previous = process.env.RA_AGY_BIN;
+  process.env.RA_AGY_BIN = executable;
+  try {
+    assert.deepEqual(await getFusionProvider('agy').models(root), [
+      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', efforts: ['high', 'xhigh', 'medium', 'low'] },
+    ]);
+  } finally {
+    if (previous === undefined) delete process.env.RA_AGY_BIN;
+    else process.env.RA_AGY_BIN = previous;
+  }
+});
+
 test('agy discovery filters by canonical cwd and loads only the requested transcript', async () => {
   const { runtime, driver, routes } = make();
   try {

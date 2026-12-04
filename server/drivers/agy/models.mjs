@@ -10,7 +10,7 @@ export async function agyModels(directory) {
     .catch(cause => { throw agyError('temporarily_unavailable', 'agy_model_catalog_unavailable', cause); });
   const groups = new Map();
   for (const line of stdout.split(/\r?\n/)) {
-    const [, id, effort, label] = /^([\w.-]+?)(?:-(low|medium|high|xhigh|max))?\s{2,}(.+)$/.exec(line.trim()) || [];
+    const [, id, effort, label] = /^([\w.-]+?)(?:-(low|medium|high|xhigh|max))?(?:\s{2,}|\t)(.+)$/.exec(line.trim()) || [];
     if (!id) continue;
     const row = groups.get(id) || { id, label: label.replace(/ \((?:Low|Medium|High|XHigh|Max)\)$/i, ''), efforts: [] };
     if (effort) row.efforts.push(effort);
