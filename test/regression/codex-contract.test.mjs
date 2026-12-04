@@ -528,25 +528,28 @@ run('App Server steer carries the active native turn as its commit fence',async(
   assert.equal((await get(sent.task_id)).state,'COMPLETED');
 });
 
-run('an exact late transport ACK enriches the original operation without a second native write',async()=>{
-  scenario.uncertainSend=true;
-  const {value}=await submit('late-transport-ack','fixture late matching transport response');
-  assert.equal(value.state,'UNKNOWN');
-  assert.equal(typeof scenario.lateReceipt,'function');
-  const count=commands.length;
-  await scenario.lateReceipt({messageId:'wrong-original-request'});
-  await delay(15);
-  assert.equal(getStoredTask(device,value.task_id).state,'UNKNOWN');
-  await scenario.lateReceipt();
-  await delay(15);
-  const ack=getStoredTask(device,value.task_id);
-  assert.equal(ack.state,'ACKNOWLEDGED');
-  assert.equal(ack.native_request_id,value.task_id);
-  assert.equal(ack.native_message_id,ack.thread_id+':user-message:'+value.task_id);
-  assert.equal(commands.length,count);
-  finish(ack.thread_id);
-  assert.equal((await get(value.task_id)).state,'COMPLETED');
-});
+for (const factor of [2, 5, 10]) {
+  run(`an exact late transport ACK at ${factor}x enriches the original operation without a second native write`,async()=>{
+    scenario.uncertainSend=true;
+    const {value}=await submit('late-transport-ack-'+factor,'fixture late matching transport response');
+    assert.equal(value.state,'UNKNOWN');
+    assert.equal(typeof scenario.lateReceipt,'function');
+    const count=commands.length;
+    await scenario.lateReceipt({messageId:'wrong-original-request'});
+    await delay(15);
+    assert.equal(getStoredTask(device,value.task_id).state,'UNKNOWN');
+    await delay(15 * factor);
+    await scenario.lateReceipt();
+    await delay(15);
+    const ack=getStoredTask(device,value.task_id);
+    assert.equal(ack.state,'ACKNOWLEDGED');
+    assert.equal(ack.native_request_id,value.task_id);
+    assert.equal(ack.native_message_id,ack.thread_id+':user-message:'+value.task_id);
+    assert.equal(commands.length,count);
+    finish(ack.thread_id);
+    assert.equal((await get(value.task_id)).state,'COMPLETED');
+  });
+}
 
 run('exact interruption refuses a replacement turn and desktop owner blocks backend writes',async()=>{
   const ack=(await submit('cancel','bound waiting turn')).value.result;

@@ -80,7 +80,8 @@ function setup() {
     const steer = control('Steer ⏎', () => {
       clicks.push(item.id);
       queue.promoteQueueItemToSteer(item.id).then(() => {
-        if (!state.nativeStalls) settle(item);
+        if (state.deliveryTicks) state.pendingDelivery = item;
+        else if (!state.nativeStalls) settle(item);
       });
     });
     const duplicate = control('Steer', () => assert.fail('duplicated control is ambiguous'));
@@ -120,6 +121,7 @@ function setup() {
     QUEUE_ROW: queueSelector, queueRows, center: () => ({ x: 20, y: 10 }),
     nativeWaiting: () => ({ waitingToolIds: state.waiting ? ['pending-request'] : [] }),
     setTimeout: callback => queueMicrotask(() => {
+      if (state.pendingDelivery && --state.deliveryTicks === 0) settle(state.pendingDelivery);
       if (state.resetDelivery) {
         delete queued[0].delivery;
         state.resetDelivery = false;
@@ -235,6 +237,19 @@ test('shared page queueSteer consumes only the queue item introduced by the same
   assert.deepEqual(queued, [{ id: 'older-item-same-text', query: steerPrompt }]);
   assert.deepEqual(promotions, [expected.queueId]);
 });
+
+for (const factor of [2, 5, 10]) {
+  test(`Cursor steers once when its native queue delivery takes ${factor}x as many renderer ticks`, async () => {
+    const { api, state, clicks, promotions } = setup();
+    state.deliveryTicks = factor * 3;
+    assert.deepEqual(plain(await enqueue(api)), { queueId: 'native-queue-1' });
+    const receipt = await steer(api);
+    assert.equal(receipt.generationId, runId);
+    assert.equal(receipt.messageId, 'message-from-native-queue-1');
+    assert.deepEqual(clicks, ['native-queue-1']);
+    assert.deepEqual(promotions, ['native-queue-1']);
+  });
+}
 
 test('page refuses Interrupt and ambiguous enqueue evidence; ordinary queueSteer entrypoint remains usable', async () => {
   const { api, sent, state, promotions, queued } = setup();

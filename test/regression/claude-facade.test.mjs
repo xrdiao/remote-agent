@@ -1234,3 +1234,35 @@ run('Claude cancel confirmation timeout keeps the original operation available f
     else process.env.RA_NATIVE_CANCEL_CONFIRM_TIMEOUT_MS = previous;
   }
 });
+
+for (const factor of [2, 5, 10]) {
+  run(`Claude settles a ${factor}x delayed SDK interruption without a second cancel or external reader`, async () => {
+    drive = (query, input) => {
+      query.emit(replay(input));
+      query.interrupt = async () => { query.stops++; return { still_queued: [] }; };
+    };
+    const requestId = 'cancel-delayed-' + factor;
+    const { receipt: submitted } = await submit(requestId, 'Wait for the exact native abort');
+    const id = submitted.task_id, query = queries.at(-1);
+    await wait(() => readTask(id), task => task.state === 'RUNNING');
+    const previous = process.env.RA_NATIVE_CANCEL_CONFIRM_TIMEOUT_MS;
+    process.env.RA_NATIVE_CANCEL_CONFIRM_TIMEOUT_MS = '100';
+    try {
+      const cancel = await good('control', 'cancel_task', { task_id: id, client_request_id: requestId });
+      assert.equal(cancel.result.state, 'RUNNING');
+      const unknown = await wait(() => stored(id), task => task.state === 'UNKNOWN');
+      assert.equal(unknown.unknown_origin.window, 'cancel_confirmation');
+      await delay((factor - 1) * 100);
+      const stopped = { type: 'result', session_id: query.input.session_id, uuid: randomUUID(), subtype: 'error_during_execution',
+        terminal_reason: 'aborted_tools', is_error: true };
+      query.emit(stopped);
+      const settled = await wait(() => stored(id), task => task.state === 'CANCELLED', 3500);
+      assert.equal(settled.native_result_id, stopped.uuid);
+      assert.equal(settled.cancel_operation_id, cancel.operation_id);
+      assert.equal(query.stops, 1);
+    } finally {
+      if (previous === undefined) delete process.env.RA_NATIVE_CANCEL_CONFIRM_TIMEOUT_MS;
+      else process.env.RA_NATIVE_CANCEL_CONFIRM_TIMEOUT_MS = previous;
+    }
+  });
+}

@@ -1009,26 +1009,29 @@ async function seedContinuation(id) {
   return Object.assign(row, { parent: initial.task_id });
 }
 
-run('Devin waits for the owning Send control to commit after typing and submits once', async () => {
-  const row = await seedContinuation('devin-committed-composer');
-  stages.realComposer = stages.inputCommitPending = true;
-  stages.commitAfterMs = 45;
-  const req = { app, project_path: root, prompt: 'fixture ready after React commit',
-    client_request_id: 'devin-committed-composer-cont', continue_task_id: row.parent };
-  const previous = row.composerTriggers;
-  const { result } = await good('control', 'submit_task', req);
-  assert.equal(result.state, 'ACKNOWLEDGED');
-  assert.equal(row.composerTriggers, previous + 1);
-  const proof = result.native_submit_observation;
-  assert.equal(proof.branch, 'shared_acp');
-  assert.equal(proof.handler, 'onSubmit');
-  assert.ok(proof.draft_ready_at <= proof.handler_called_at && proof.handler_called_at <= proof.accepted_at);
-  assert.equal(proof.native_message_id, result.native_message_id);
-  assert.equal((await good('control', 'submit_task', req)).task_id, result.task_id);
-  assert.equal(row.composerTriggers, previous + 1);
-  assert.deepEqual((await get(result.task_id)).native_submit_observation, proof);
-  terminal(row, 'completed', 'fixture result');
-});
+for (const factor of [2, 5, 10]) {
+  run(`Devin waits for a ${factor}x delayed owning Send control and submits once`, async () => {
+    const row = await seedContinuation('devin-committed-composer-' + factor);
+    stages.realComposer = stages.inputCommitPending = true;
+    stages.commitAfterMs = 6 * factor;
+    const req = { app, project_path: root, prompt: 'fixture ready after React commit',
+      client_request_id: 'devin-committed-composer-cont-' + factor, continue_task_id: row.parent };
+    const previous = row.composerTriggers;
+    const { result } = await good('control', 'submit_task', req);
+    assert.equal(result.state, 'ACKNOWLEDGED');
+    assert.equal(row.composerTriggers, previous + 1);
+    const proof = result.native_submit_observation;
+    assert.equal(proof.branch, 'shared_acp');
+    assert.equal(proof.handler, 'onSubmit');
+    assert.ok(proof.draft_ready_at <= proof.handler_called_at && proof.handler_called_at <= proof.accepted_at);
+    assert.equal(proof.native_message_id, result.native_message_id);
+    assert.equal((await good('control', 'submit_task', req)).task_id, result.task_id);
+    assert.equal(row.composerTriggers, previous + 1);
+    assert.deepEqual((await get(result.task_id)).native_submit_observation, proof);
+    terminal(row, 'completed', 'fixture result');
+    assert.equal((await get(result.task_id)).state, 'COMPLETED');
+  });
+}
 
 run('Devin known not-triggered outcomes report the failing gate and never invoke a handler', async () => {
   const row = await seedContinuation('devin-refused-composer');
