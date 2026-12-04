@@ -1,5 +1,7 @@
 const defaults = Object.freeze({
   agy_rpc: 12000,
+  devin_acp_rpc: 15000,
+  devin_acp_acceptance: 15000,
   agy_acceptance: 15000,
   agy_reconnect: 5000,
   desktop_routing_read: 4000,

@@ -1,0 +1,403 @@
+import { EventEmitter } from 'node:events';
+import { realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { timing } from '../../../task-timing.mjs';
+import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
+import { dispatchQueueChanged, registerDispatchActivity } from '../../../agent/dispatch-capacity.mjs';
+import { DEVIN_ACP, DEVIN_ACP_WINDOW, DevinAcpClient, acpError, nativeId } from './client.mjs';
+
+const prefix = 'acp/devin-cli/';
+const clientMessage = 'cognition.ai/clientMessageId';
+const eventId = 'cognition.ai/eventId';
+const daemonStatus = 'cognition.ai/daemon/sessionStatus';
+const mismatch = () => acpError('binding_mismatch', 'native_project_context_mismatch');
+const unavailable = code => acpError('temporarily_unavailable', code);
+const refused = code => acpError('definitely_not_applied', code);
+const busy = () => refused('session_busy_or_waiting');
+
+export const devinThread = id => prefix + id;
+export const devinNativeId = id => typeof id === 'string' && id.startsWith(prefix) && nativeId(id.slice(prefix.length))
+  ? id.slice(prefix.length) : undefined;
+export const devinAcpBinding = (deviceId, projectPath, threadId) => ({
+  bindingVersion: 1, app: 'devin', transportId: DEVIN_ACP, windowId: DEVIN_ACP_WINDOW,
+  deviceId, projectPath, threadId, nativeSessionId: threadId,
+});
+
+export async function devinProject(value) {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) throw mismatch();
+  const canonical = await realpath(value).catch(() => null);
+  if (!canonical || !(await stat(canonical).catch(() => null))?.isDirectory()) throw mismatch();
+  return canonical;
+}
+
+const types = { user_message_chunk: 'user', agent_message_chunk: 'assistant', agent_thought_chunk: 'thinking' };
+const textOf = blocks => blocks.filter(block => block?.type === 'text').map(block => block.text || '').join('');
+
+function record(rows, update) {
+  const { sessionUpdate, content, toolCallId, _meta } = update;
+  const role = types[sessionUpdate];
+  if (role && content?.type) {
+    const message = role === 'user' && _meta?.[clientMessage] || _meta?.[eventId];
+    const id = nativeId(message) ? message : null;
+    const last = rows.at(-1);
+    if (last?.role === role && last.nativeId === id) last.blocks.push(content);
+    else rows.push({ id: id || 'devin-stream-' + rows.length, nativeId: id, role, blocks: [content] });
+  } else if (['tool_call','tool_call_update'].includes(sessionUpdate) && nativeId(toolCallId)) {
+    let row = rows.findLast(item => item.tool?.toolCallId === toolCallId);
+    if (!row) rows.push(row = { id: toolCallId, nativeId: toolCallId, role: 'tool', blocks: [], tool: {} });
+    Object.assign(row.tool, update);
+  }
+}
+
+function configuration(options) {
+  const kinds = { model: 'model', mode: 'permission', thought_level: 'effort' };
+  return Object.fromEntries((options || []).flatMap(option => {
+    const kind = kinds[option.category];
+    if (!kind || !nativeId(option.id) || !nativeId(option.currentValue)) return [];
+    const choices = (option.options || []).flatMap(row => row.options || [row])
+      .filter(row => nativeId(row.value) && !row.disabled)
+      .map(row => ({ id: row.value, value: row.value, label: String(row.name || row.value), checked: row.value === option.currentValue }));
+    return [[kind, { id: option.id, kind, value: option.currentValue, items: choices }]];
+  }));
+}
+
+// The replay event stream has authoritative user and assistant IDs. A new
+// user boundary, a matching client ID and confirmed terminal reply are separate facts.
+export function devinReplayResult(rows, requestId, expected) {
+  const users = rows.map((row, index) => ({ row, index })).filter(({ row }) => row.role === 'user' && row.nativeId === requestId);
+  if (users.length !== 1 || expected !== undefined && textOf(users[0].row.blocks) !== expected) return;
+  const tail = rows.slice(users[0].index + 1);
+  const next = tail.findIndex(row => row.role === 'user');
+  const result = (next < 0 ? tail : tail.slice(0, next)).findLast(row => row.role === 'assistant' && row.nativeId);
+  return { nativeMessageId: requestId, resultId: result?.nativeId, output: result && textOf(result.blocks) };
+}
+
+export class DevinAcpRuntime extends EventEmitter {
+  constructor({ connect = DevinAcpClient.connect, home = os.homedir(), ackMs = timing('devin_acp_acceptance') } = {}) {
+    super();
+    this.connectNative = connect;
+    this.home = home;
+    this.ackMs = ackMs;
+    this.active = new Map();
+    this.turns = new Map();
+    this.loading = new Map();
+    this.locks = new Set();
+  }
+
+  connect() {
+    if (this.client && !this.client.closed) return Promise.resolve(this.client);
+    if (this.unavailableUntil > Date.now()) return Promise.reject(this.lastError);
+    this.connecting ||= this.connectNative({ cwd: this.home }).then(client => {
+      this.client = client;
+      client.on('notification', frame => this.update(client, frame));
+      client.on('request', frame => this.permission(client, frame));
+      client.once('disconnect', () => {
+        if (this.client !== client) return;
+        this.client = null;
+        for (const turn of this.active.values()) {
+          if (turn.client !== client || turn.terminal) continue;
+          this.finish(turn, 'unknown', 'devin_acp_connection_closed');
+        }
+      });
+      return client;
+    }).catch(error => {
+      this.lastError = error;
+      this.unavailableUntil = Date.now() + 5000;
+      throw error;
+    }).finally(() => { this.connecting = null; });
+    return this.connecting;
+  }
+
+  close() { this.client?.close(); }
+
+  async probe() {
+    try {
+      const client = await this.connect();
+      if (client.authenticationRequired) throw unavailable('devin_acp_authentication_required');
+      return { available: true, protected: client.protected, version: client.info.agentInfo.version,
+        protocolVersion: client.info.protocolVersion, capabilities: client.info.agentCapabilities };
+    } catch (error) { return { available: false, reason: error.code || 'devin_acp_handshake_failed' }; }
+  }
+
+  async list(project) {
+    if (project) project = await devinProject(project);
+    const client = await this.connect(), rows = new Map(), seen = new Set();
+    let cursor;
+    do {
+      const page = await client.call('session/list', { ...(project && { cwd: project }), ...(cursor && { cursor }) });
+      if (!Array.isArray(page?.sessions)) throw unavailable('devin_acp_receipt_invalid');
+      for (const item of page.sessions) {
+        if (!nativeId(item?.sessionId) || !item.cwd) continue;
+        const cwd = await devinProject(item.cwd).catch(() => null);
+        if (!cwd || project && cwd !== project) continue;
+        const id = devinThread(item.sessionId), prior = rows.get(id);
+        if (prior && prior.cwd !== cwd) throw mismatch();
+        const state = item._meta?.[daemonStatus];
+        rows.set(id, { id, cwd, title: String(item.title || '').slice(0, 200),
+          updatedAt: Date.parse(item.updatedAt || '') || 0,
+          held: state?.held === true || item._meta?.['cognition.ai/isLocked'] === true,
+          busy: ['working','pending','canceling','waiting'].includes(state?.state), state: state?.state,
+        });
+      }
+      cursor = page.nextCursor;
+      if (cursor && (typeof cursor !== 'string' || seen.has(cursor) || seen.size >= 100))
+        throw unavailable('devin_acp_receipt_invalid');
+      seen.add(cursor);
+    } while (cursor);
+    return [...rows.values()];
+  }
+
+  assertBinding(binding) {
+    if (binding?.app !== 'devin' || binding.transportId !== DEVIN_ACP || binding.windowId !== DEVIN_ACP_WINDOW
+        || !devinNativeId(binding.threadId)) throw mismatch();
+  }
+
+  async exact(binding) {
+    this.assertBinding(binding);
+    if (await devinProject(binding.projectPath) !== binding.projectPath) throw mismatch();
+    const row = (await this.list(binding.projectPath)).find(item => item.id === binding.threadId);
+    if (!row) throw acpError('binding_mismatch', 'native_session_missing');
+    return row;
+  }
+
+  async release(client, id) {
+    if (client.closed) return;
+    try { await client.call('session/close', { sessionId: devinNativeId(id) }); }
+    catch (error) {
+      // If release is uncertain the original process must stop holding the writer.
+      client.close();
+      throw error;
+    }
+  }
+
+  async create(binding, authorize) {
+    const cwd = await devinProject(binding.projectPath), client = await this.connect();
+    authorize?.();
+    const result = await client.call('session/new', { cwd, mcpServers: [],
+      _meta: { 'cognition.ai/persistOnCreate': true } });
+    if (!nativeId(result?.sessionId)) throw acpError('outcome_unknown', 'native_creation_identity_mismatch');
+    const exact = { ...binding, threadId: devinThread(result.sessionId), nativeSessionId: devinThread(result.sessionId) };
+    await this.release(client, exact.threadId);
+    await this.exact(exact);
+    return exact;
+  }
+
+  async load(binding, client) {
+    const rows = [], id = binding.threadId;
+    const pending = { client, rows };
+    this.loading.set(id, pending);
+    try {
+      const result = await client.call('session/load', { cwd: binding.projectPath, sessionId: devinNativeId(id), mcpServers: [] });
+      return { rows, config: configuration(result.configOptions) };
+    } catch (error) {
+      if (error.outcomeUnknown) client.close();
+      throw refused(error.code || 'devin_acp_request_failed');
+    } finally { this.loading.delete(id); }
+  }
+
+  async access(binding, mutate) {
+    const id = binding.threadId;
+    if (this.locks.has(id) || this.active.has(id)) throw busy();
+    this.locks.add(id);
+    let loaded, client;
+    try {
+      const meta = await this.exact(binding);
+      if (meta.held) throw refused('native_session_claimed');
+      client = await this.connect();
+      loaded = await this.load(binding, client);
+      return await mutate(loaded, client);
+    } finally {
+      try { if (loaded && !this.active.has(id)) await this.release(client, id); }
+      finally { this.locks.delete(id); }
+    }
+  }
+
+  async history(binding) {
+    this.assertBinding(binding);
+    const turn = this.active.get(binding.threadId);
+    if (turn && turn.binding.projectPath === binding.projectPath) return { rows: turn.rows, config: turn.config };
+    return this.access(binding, data => data);
+  }
+
+  async setConfig(client, id, state, kind, value) {
+    const setting = state.config[kind];
+    if (!setting?.items.some(choice => choice.value === value)) throw refused('native_setting_not_available');
+    const reply = await client.call('session/set_config_option', { sessionId: devinNativeId(id), configId: setting.id, value });
+    state.config = configuration(reply.configOptions);
+    if (state.config[kind]?.value !== value) throw acpError('outcome_unknown', 'native_settings_receipt_unconfirmed');
+    return state.config[kind];
+  }
+
+  async setSetting(binding, kind, value, authorize) {
+    return this.access(binding, (state, client) => {
+      authorize?.();
+      return this.setConfig(client, binding.threadId, state, kind, value);
+    });
+  }
+
+  async start(binding, { requestId, content, model, authorize, beforeSubmit }) {
+    if (!nativeId(requestId) || !Array.isArray(content) || !content.length) throw refused('invalid_task_prompt');
+    const { threadId } = binding;
+    return this.access(binding, async (loaded, client) => {
+      if (this.turns.has(requestId)) throw refused('operation_id_conflict');
+      authorize?.();
+      if (model && model !== loaded.config.model?.value) await this.setConfig(client, threadId, loaded, 'model', model);
+      await beforeSubmit?.();
+      const turn = { binding, client, requestId, ...loaded, accepted: false, state: 'running', output: '',
+        pending: new Map(), tools: new Map(), acceptance: Promise.withResolvers(), completion: Promise.withResolvers(),
+        observedAt: Date.now(), startedAt: Date.now(),
+      };
+      this.active.set(threadId, turn);
+      this.turns.set(requestId, turn);
+      if (this.turns.size > 256) {
+        const old = [...this.turns.values()].find(value => value.terminal);
+        if (old) this.turns.delete(old.requestId);
+      }
+      const wire = client.call('session/prompt', { sessionId: devinNativeId(threadId), prompt: content,
+        _meta: { [clientMessage]: requestId } }, { id: requestId, timeout: 0 });
+      void wire.then(result => this.finalize(turn, result), error => {
+        this.finish(turn, error.outcomeUnknown ? 'unknown' : 'failed', error.code || 'devin_acp_request_failed');
+      });
+      this.changed(turn);
+      return turn;
+    });
+  }
+
+  find(binding, requestId) {
+    const turn = this.turns.get(requestId);
+    return turn?.binding.threadId === binding.threadId && turn.binding.projectPath === binding.projectPath ? turn : null;
+  }
+
+  update(client, { method, params }) {
+    if (this.client !== client || method !== 'session/update' || !nativeId(params?.sessionId) || !params.update) return;
+    const id = devinThread(params.sessionId), update = params.update, loading = this.loading.get(id);
+    if (loading?.client === client) { record(loading.rows, update); return; }
+    const turn = this.active.get(id);
+    if (!turn || turn.client !== client || turn.terminal) return;
+    if (update.sessionUpdate === 'user_message_chunk') {
+      if (update._meta?.[clientMessage] !== turn.requestId) return;
+      this.accept(turn);
+    }
+    if (update.sessionUpdate === 'config_option_update') turn.config = configuration(update.configOptions);
+    if (update.sessionUpdate === 'agent_message_chunk' && turn.accepted)
+      turn.output = (turn.output + textOf([update.content])).slice(-32000);
+    if (nativeId(update.toolCallId)) turn.tools.set(update.toolCallId, { ...turn.tools.get(update.toolCallId), ...update });
+    record(turn.rows, update);
+    turn.observedAt = Date.now();
+    this.changed(turn);
+  }
+
+  permission(client, frame) {
+    if (frame.method !== 'session/request_permission' || !nativeId(frame.params?.sessionId)) return client.reject(frame.id);
+    const turn = this.active.get(devinThread(frame.params.sessionId));
+    const toolId = frame.params.toolCall?.toolCallId, options = frame.params.options;
+    if (!turn || turn.client !== client || turn.terminal || !nativeId(frame.id) || !nativeId(toolId)
+        || !Array.isArray(options) || options.length > 20 || options.some(row => !nativeId(row?.optionId))
+        || new Set(options.map(row => row.optionId)).size !== options.length || turn.pending.has(frame.id)) {
+      client.respond(frame.id, { outcome: { outcome: 'cancelled' } });
+      return;
+    }
+    const tool = turn.tools.get(toolId), editable = frame.params.toolCall._meta?.['cognition.ai/editableCommand'];
+    const observed = tool?.rawInput?.command;
+    const command = tool?.kind === 'execute' && typeof observed === 'string' && (editable === undefined || editable === observed)
+      ? observed : undefined;
+    turn.pending.set(frame.id, { id: frame.id, toolId, title: tool?.title || 'Devin', command,
+      options: options.filter(row => ['allow_once','reject_once'].includes(row.kind)) });
+    this.changed(turn);
+  }
+
+  answer(turn, id, decision) {
+    const request = turn.pending.get(id);
+    const kind = { once: 'allow_once', reject: 'reject_once' }[decision];
+    const choices = request?.options.filter(option => option.kind === kind);
+    if (!turn.accepted || !this.owns(turn) || choices?.length !== 1 || !kind) throw refused('native_approval_not_current');
+    turn.client.respond(id, { outcome: { outcome: 'selected', optionId: choices[0].optionId } });
+    turn.pending.delete(id);
+    this.changed(turn);
+    return request;
+  }
+
+  owns(turn) { return this.active.get(turn.binding.threadId) === turn && !turn.terminal && !turn.client.closed; }
+  cancel(turn) {
+    if (!turn.accepted || !this.owns(turn)) throw refused('cannot_prove_active_native_acp_turn_for_cancel');
+    if (turn.cancelSent) return;
+    turn.client.notify('session/cancel', { sessionId: devinNativeId(turn.binding.threadId) });
+    turn.cancelSent = true;
+  }
+
+  accept(turn) {
+    if (turn.accepted) return;
+    turn.accepted = true;
+    turn.acceptance.resolve(true);
+  }
+
+  async accepted(turn) {
+    let timer;
+    try {
+      return turn.accepted || await Promise.race([turn.acceptance.promise, new Promise(resolve => {
+        timer = setTimeout(() => resolve(false), this.ackMs);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+
+  finalize(turn, result) {
+    if (turn.terminal) return;
+    if (result?._meta?.['cognition.ai/userMessageId'] !== turn.requestId
+        || !['end_turn','cancelled','refusal','max_tokens','max_turn_requests'].includes(result.stopReason))
+      return this.finish(turn, 'unknown', 'devin_acp_receipt_invalid');
+    this.accept(turn);
+    const state = { end_turn: 'completed', cancelled: 'cancelled', refusal: 'failed', max_tokens: 'failed', max_turn_requests: 'failed' };
+    this.finish(turn, state[result.stopReason], result.stopReason);
+  }
+
+  finish(turn, state, reason) {
+    if (turn.terminal) return;
+    turn.terminal = true;
+    turn.state = state;
+    turn.reason = reason;
+    turn.pending.clear();
+    turn.acceptance.resolve(turn.accepted);
+    const id = turn.binding.threadId;
+    this.changed(turn);
+    void this.release(turn.client, id).catch(() => {}).finally(() => {
+      if (this.active.get(id) === turn) this.active.delete(id);
+      turn.completion.resolve(turn);
+      this.changed(turn);
+    });
+  }
+
+  async reconcileActive(hint) {
+    if (hint?.app && hint.app !== 'devin') return;
+    const active = [...this.active.values()].filter(turn => !turn.terminal
+      && (!hint?.threadId || hint.threadId === turn.binding.threadId)
+      && Date.now() - turn.observedAt >= timing('dispatch_observation'));
+    const projects = new Map();
+    await Promise.all(active.map(async turn => {
+      const { projectPath, threadId } = turn.binding;
+      if (!projects.has(projectPath)) projects.set(projectPath, this.list(projectPath).catch(() => null));
+      const rows = await projects.get(projectPath);
+      if (!this.owns(turn) || !rows) return;
+      const row = rows.find(entry => entry.id === threadId);
+      if (row?.held && row.busy) turn.observedAt = Date.now();
+      else this.finish(turn, 'unknown', 'native_idle_without_terminal_result');
+    }));
+  }
+
+  changed(turn) {
+    if (turn.terminal || !turn.diagnosed && turn.accepted) {
+      turn.diagnosed = true;
+      diagnosticEvent('receipt', { reason: turn.reason || 'readback_matched',
+        thread_id: turn.binding.threadId, native_request_id: turn.requestId, ...(turn.accepted && { native_message_id: turn.requestId }) });
+    }
+    this.emit('change', turn.binding, turn);
+    dispatchQueueChanged('devin');
+  }
+}
+
+export const devinAcp = new DevinAcpRuntime();
+registerDispatchActivity('devin-acp', app => app === 'devin' ? [...devinAcp.active.values()]
+  .filter(turn => !turn.terminal && turn.binding.origin === 'pwa').map(turn => ({
+    app, threadId: turn.binding.threadId, windowId: DEVIN_ACP_WINDOW, project: turn.binding.projectPath,
+    id: turn.requestId, nativeObservedAt: turn.observedAt, boundAt: turn.startedAt,
+  })) : [], hint => devinAcp.reconcileActive(hint));
