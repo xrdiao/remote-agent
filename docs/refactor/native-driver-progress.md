@@ -917,3 +917,21 @@ lihe 分别用 `~/atest/v568-accept/{codex,cursor,devin}` 的新 Git 项目，NU
 两台测试浏览器标签关闭，lihe 两个专用 Devin 窗口和一个专用 Cursor 窗口关闭。Cursor 原生归档支持缺失，保留本轮隔离历史。NUC 三个 Claude QA 线程均归档，结束 QA 终端。lihe 的 Codex 队列、跨入口及 Fusion 主线程已归档。Fusion 工作台已停止且子 attempt 已结束，独立归档 Fusion 子线程返回 `session_not_found_or_ambiguous`，操作 `cdba35d0-8234-4754-9fa4-544a151390fe`。保留其原生证据。没有使用用户原 Devin 窗口。
 
 文档提交前离线回归 377 通过、0 失败，syntax、imports、page-exports、protocol、app-shell、arch 全通过。
+
+### v569 复测缺陷修复
+
+修复在 `~/atest/ra-repair` 的 `repair/v566` 完成。原始证据为 `~/atest/ra-v566-delivery/v569-accept-receipts.json`。产品提交 `55aed419` 的工作树运行时指纹为 `e82ae6b83860ca8f41801e8dbbb009927caa67465433887dc7b896fd259bcf3e`，QA 指纹为 `504d2468593481c1eda79d1b5aa26195bfb1ebce13e47f7f479e6abbd2c41c5f`。v538 的原生工具和会话动作是行为基准。Claude 接入以 v566 以来已验证的 SDK 行为为基准。
+
+| 项目 | 原始证据与根因 | 修复及新增回归 | 提交 |
+| --- | --- | --- | --- |
+| NUC Claude Fusion | 工作台 `d4e9a8d0-b813-41f5-a8de-ccd6fa39ba4f` 的首轮已有 ACK，SDK 对 `127.0.0.1:37685` 报 `failedMcpServers / ECONNREFUSED`。v569 由中继进程的 `FusionMcpServer.listen` 在绑定主控时启动回环监听，等 `server.listen` 成功才把 URL 交给 SDK，最后一个 lease 退出时关闭。原始采样只证明 CLI 所见回环不可达，缺少同一时刻的中继监听表和 CLI 网络命名空间记录。预留会话首轮在发现工具之前就放行用户消息，连接失败后仍会生成普通回复。 | 工作台工具改走 SDK 控制流。首轮与续轮都先校验同一查询的 SDK 工具目录，失败时在收到用户提示词前返回原因。回归覆盖隔离回环下的工具枚举和注入 `ECONNREFUSED` 后不提交提示词。修复工作树里的真实 SDK 0.3.334 与随包 CLI 也读到 `ra-fusion` 为 `connected`、来源为 `sdk`，并列出 `ra_fusion`、`ra_fusion_read`。该探针只初始化目录。 | `535c8ce3` |
+| Devin 受限模式 | 原窗口探针报无就绪连接，新建任务 `d89f60de-cef9-4d5b-a860-ac9682a19dca` 返回 `native_creation_window_missing_or_ambiguous`。通用候选扫描丢弃了受限窗口，附着时的信任状态也被归到项目待定。 | 独立读取原生信任状态，创建和发送均可返回 `native_workspace_untrusted` 和信任目录提示。夹具证明创建及发送没有执行原生写入。 | `74be564f` |
+| Devin 新建首发及不同 Editor 根的续写 | `d700cc2f-1ef8-479c-9035-61f9986c654f` 的 `submit_preflight` 已有原生会话 ID，历史无新用户消息。`1573444b-8813-4c91-bce6-17e63ec5caa1` 的独立窗口报告原生 cwd 正确。旧路径对当前视图要求模型控件，选择后只检查一次发送就绪。 | 对精确会话的原生 composer 做有界读回，继续以会话 cwd 校验项目。发送栅栏前的已知拒绝可记失败。夹具模拟选择后 composer 延迟挂载、无模型选择器，验证只打开一次，且未读取 Editor 根。 | `454f78f6` |
+| Devin 需审批续写的发送控件 | `8bb89853-9295-4d19-b740-6884626df7d6` 的 shared ACP 草稿已确认，约两秒后报 `send_control_disabled`，无 handler 调用。历史回执合并了 React `submitDisabled`、DOM `disabled` 和 `aria-disabled`，无法区分现场具体标志。 | 记录 `disabled_by`，草稿确认后等待同一控件就绪，默认最多四秒，回执观察覆盖该等待。夹具让 `aria-disabled` 在 2.75 秒解除，并确认只调用一次原生 handler。 | `6c4e0284` |
+| Devin 运行中取消 | `0f427e68-0807-482e-9a07-5cbf71fb6a17` 失败发生在 `cancel_preflight`，原生回读随后仍显示精确回合运行。能复现的源码冲突是窗口独占租约会被 PWA 普通读租约拒绝，历史回执未保留具体占用者。 | 取消沿账本持有同一会话写锁，用兼容的窗口租约保护精确原生停止。夹具持有 PWA 读租约，核对一次原生 stop 及原任务 `CANCELLED`。 | `1f1df3c7` |
+| Devin 下一轮追加后的原任务 | `8061354b-285f-4b56-865e-7ada061170ae` 的原生用户消息 `acp3` 在下一轮晋升后退出最新用户投影。原追加操作已完成，原任务因缺少观察进入 `UNKNOWN/native_occupancy_unverified`。 | 用原消息和原 ACP 回合核对其自身完成证据，结果限制在独立后继轮之前。夹具在无原生完成证据时保留原任务状态，补齐证据后只接受原回复。 | `55aed419` |
+| Cursor 归档能力 | v538 和 v569 原生菜单均只提供 rename/delete。MCP 过去会先查会话再尝试归档。 | 能力表声明 `archiveSession=false`，MCP 直接返回 `FAILED/native_session_archive_unsupported`。PWA 沿用原生动作列表。夹具验证窗口已关闭时也不会查询或执行归档。 | `cfc91288` |
+| Cursor 纯图验收 | `e85420c7-bfdc-4fc2-99c3-7caa2932672c` 已 ACK 同一条无文字、单图片的原生消息。模型自行调用工具，165 秒后的验收停止发生在正常终态检查完成之前。现有回执不能确定 PWA 曾在正常完成后仍显示运行。 | 专用会话先固定模型只回复标记且不调用工具，第二次发送仍是纯图。夹具要求原消息包含一张图、对应回复出现在下一用户消息之前、PWA 空闲。同步修正浏览器验收入口的旧 Codex 模块路径，`--list` 可加载纯图用例。 | `90beaf51` |
+| Fusion 子线程归档 | `cdba35d0-8234-4754-9fa4-544a151390fe` 走通用会话目录，目录主动排除 Fusion worker，原生线程仍由 attempt `b5acb89b-2059-4d27-a2fe-3634eabfc757` 绑定。 | 从已结束的 attempt 和唯一原生绑定定位子线程，校验窗口、项目和权限，再调用原生归档。夹具用空目录复现原入口，验证错误窗口和未授权调用被拒绝，重复查询同一归档结果无第二次原生写入。 | `2ea6ac22` |
+
+全量离线回归 386 通过、0 失败，新增 9 条回归。syntax、imports、page-exports、protocol、app-shell、arch 六项全部通过。本文记录的是本地修复和验证，lihe 与 NUC 的正式中继仍按上节记录运行 v569。后续实机核验需覆盖 NUC Claude 首轮工具调用、Devin 真实控件与停止、Cursor 纯图正常完成。
