@@ -1202,3 +1202,25 @@ NUC 上包装器启动的 CLI 1.5.23 完成隔离提示，ACP v1 返回 `stopRea
 从正式 v570（`473fba89`）到 v571 候选（`e72e4450493d9a9d9860a3401d74d4338420012a`）。前端版本字段已经随 `c53e3ac1` 推进至 v571。本次核对 `APP_VERSION`、Service Worker 缓存名、`js/core.js?v=571` 和 `js/overview.js?v=571` 在 HTML 和预缓存清单中的版本，沿用该冻结版本。全量回归 478 通过、0 失败，六项 check 全过。
 
 产品指纹 `e1812b71a7fbdbd13bf92ccc4e09e30e73423b75dcd4537c985efc4ceef213be`。NUC 用 SHA-256 校验过的增量 Git bundle 收到该对象。部署顺序为 NUC 先验收，lihe 交由 Muse 切换。
+
+### NUC 检出与 lihe 切换检查点
+
+NUC 的独立部署单元三次预检均读到在途任务为 0。前两次候选通过六项 check 和进程稳定检查，冒烟工具分别在 OAuth 请求的 Host 校验（HTTP 421）和 token 表单编码（HTTP 401）阶段失败。两轮均未派发任务，分别在 `release-67ksDs` 和 `release-yzkCvu` 记录自动回滚至原指纹。修正验收工具后，在 v570 先验证 OAuth 配对、表单换取 token 和认证后的 `events/list`，随后用同一候选再次切换。
+
+NUC 在 `2026-12-04T18:24:38.013Z` 写入并核对 `CONFIRMED`。切换日志为 `/home/oem/.agent-remote/deploy/release-XCehiS/switch.log`。当前 PID `877647`、`active`、`NRestarts=0`，检出 `e72e4450`。v571 的 core、overview 和 Service Worker 由正式 HTTP 逐字节对照通过。现有 `RA_AGY_BIN=/home/oem/.local/bin/agy` 原样生效，能力报告 `protected=true`、CLI 1.5.23、ACP v1。未设置覆盖的普通启动由 478 项离线回归中的合成可执行文件夹具确认。
+
+| NUC 用例 | 结果 | 回执 |
+| --- | --- | --- |
+| Claude 基本回合 | PASS | 任务 `7a1017f5-074a-460e-853c-eed832b1301c`、操作 `cb938fc1-901c-4096-86ce-67da7caf0ea6`。原任务 `ACKNOWLEDGED → COMPLETED`，输出 `RA_V571_NUC_CLAUDE_OK`。原生线程 `17782c11-2d3f-433c-9497-b84b56546b09` 已归档，操作 `481911bd-e651-4480-ad80-59a66d1ad93f`。 |
+| agy 基本回合 | PASS | 任务 `6ba0299f-9ddd-45e5-bb80-6a99b88ea471`、操作 `3d659614-40bd-4267-8e9f-91f4712659a6`。原任务 `ACKNOWLEDGED → COMPLETED`，输出 `RA_V571_NUC_AGY_PULL_OK`。原生线程 `65b8fe28-7b6e-4463-957e-f7994a8bfa7f` 已关闭，操作 `ad8ff63d-7a51-483b-b4f1-e75c93f02f6c`。 |
+| MCP events pull 闭环 | PASS | `events/list` 声明 pull。以同一 agy 任务订阅结束事件，`wait_ms=25000` 在 3195 ms 返回，cursor 为 `1`。校验原任务、线程和消息后 ACK 为 `handled=true`。ACK 后 cursor 不变且队列为空，退订后状态查询返回 `-32024`。 |
+| 收尾 | PASS | 六软件容量 `in_use=0`、`complete=true`，测试身份的 UNKNOWN 来源为 0。临时事件订阅及配对测试身份已清理。 |
+
+lihe 正式 3939 当前仍为 v570，PID `51157`、`active`、`NRestarts=0`。Muse 的补丁部署单为 `/home/lihe/atest/ra-v566-delivery/v571-lihe-deploy.json`，确认窗为 1800 秒。切换从指纹 `bda7ca631deb82732ec50d39ebfd924adb8a0d0fe69c2cea6cce57491f4374bf` 到 `e1812b71a7fbdbd13bf92ccc4e09e30e73423b75dcd4537c985efc4ceef213be`。部署者需重查在途账本，本轮取样仍有 1 条 RUNNING。此时尚未安排 lihe 的切换或重启。
+
+| 补丁文件 | SHA-256 |
+| --- | --- |
+| `v570-to-v571.patch` | `2faae252c0399bce23d5c63998b048b54dd41a2532d31838c0f8c7c9f4d89ba7` |
+| `v571-to-v570-rollback.patch` | `e40c1dd9a758d2d68928da888979bc8cddd0dfaf0cd156c621f2efaaf349488b` |
+
+补丁排除 Markdown。正式源树的正向应用与回滚反向应用预检均通过，候选源树通过反向对照。原始回执为 `/home/lihe/atest/ra-v566-delivery/v571-accept-receipts.json`。最终分支推送留给 lihe 冒烟和最终验证后的续做任务。
