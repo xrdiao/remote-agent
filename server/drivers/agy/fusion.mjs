@@ -3,7 +3,8 @@ import { AGY, AGY_TRANSPORT, agy, agyDirectory, unsupported } from './state.mjs'
 import { agyBinding, turnIds } from './driver.mjs';
 import { agyModels } from './models.mjs';
 import { FUSION_READ_TOOL } from '../../fusion/contract.mjs';
-import { agyFusionToolArgs, agyFusionToolName, agyMcpAvailable, createAgyFusionChannel, toolNotReady } from './fusion-mcp.mjs';
+import { agyFusionToolArgs, agyFusionToolName, agyMcpAvailable, createAgyFusionChannel,
+  requireAgyFusionTools, toolNotReady } from './fusion-mcp.mjs';
 
 const identity = (threadId, cwd) => ({ app: AGY, threadId, cwd, host: '', roots: [{ root: cwd, host: '' }] });
 const asContext = (binding, cwd) => ({
@@ -53,11 +54,8 @@ export const fusionAgy = {
     return attempt.id;
   },
   async submit(_agent, context, input, beforeSubmit) {
-    const { ref, fusionMcp: tools } = context;
-    if (context.role === 'main') {
-      if (!tools || agy.sessions.get(ref.threadId)?.tools !== tools) throw toolNotReady();
-      await tools.requireReady();
-    }
+    const { ref } = context;
+    const tools = context.role === 'main' ? await requireAgyFusionTools(context) : undefined;
     const { nativeResult: turn } = await agyDriver.submission.send(ref, {
       mode: 'start', native: { requestId: input.requestId, content: [{ type: 'text', text: input.text }], tools,
         beforeSubmit: () => { tools?.assertReady(); return beforeSubmit?.(); } },

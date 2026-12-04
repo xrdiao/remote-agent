@@ -422,6 +422,58 @@ test('agy Fusion Main injects a modern stdio MCP server before prompt and confir
   }
 });
 
+test('agy PWA uses the exact bound Fusion Main tools for send and native approval', async () => {
+  Object.assign(process.env, env);
+  const provider = getFusionProvider('agy');
+  const { routes } = AGENT_REGISTRY.agy.ui.adapter;
+  const bindingId = 'pwa-fusion-main';
+  const spec = { role:'main', root, instructions:'synthetic workbench', tools:[
+    { name:'ra_fusion', description:'synthetic workbench tool', inputSchema:{ type:'object' } },
+  ] };
+  let context;
+  try {
+    const { threadId } = await provider.create(null,null,spec);
+    const binding = { id:bindingId, app:'agy', role:'main', threadId, project:{ root } };
+    const run = { main:{ bindingId }, bindings:[binding] };
+    context = await provider.open(binding);
+    const events = [];
+    const view = { app:'agy', deviceId:'paired-pwa-fusion', windowId:root, threadId, sel:0,
+      fusionRun:run, fusionWorker:() => ({ controller:{ context } }), agyView:{ count:80 },
+      selectionKey() { return ['agy',this.windowId,this.threadId].join('|'); },
+      emit(message) { events.push(message); },
+    };
+    const requestId = randomUUID();
+    await assert.rejects(routes.send.call(view,{ sel:view.selectionKey(), requestId, text:'premature prompt' }),
+      { code:'agy_fusion_mcp_not_ready' });
+    assert(!agy.active.has(threadId));
+    await provider.bindController(null,context,run,spec);
+    const otherView = { ...view, fusionRun:null };
+    await assert.rejects(routes.send.call(otherView,{ sel:view.selectionKey(), requestId, text:'wrong workbench' }),
+      { code:'native_session_claimed' });
+    await routes.send.call(view,{ sel:view.selectionKey(), requestId, text:'fusion round-trip fixture' });
+    const [call] = await until(() => provider.toolRequests(null,context).length && provider.toolRequests(null,context));
+    assert.equal(call.params.threadId,threadId);
+    assert.equal(call.params.turnId,requestId);
+    provider.replyTool(null,context,call,{ success:true, contentItems:[{ type:'inputText',text:'isolated workbench tool result' }] });
+    const turn = agy.find(context.ref,requestId);
+    await turn.completion.promise;
+    assert.equal(turn.state,'completed');
+    assert(await until(() => events.find(row => row.t === 'sent' && row.requestId === requestId)));
+    await routes.send.call(view,{ sel:view.selectionKey(), requestId:randomUUID(), text:'permission fixture' });
+    const active = agy.active.get(threadId);
+    const pending = await until(() => [...active.pending.values()][0]);
+    assert.equal(await routes.click.call(view,{ sel:view.selectionKey(), item:'permission:' + pending.id, actionId:'once' }),true);
+    await active.completion.promise;
+    assert.equal(active.state,'completed');
+  } finally {
+    if (context) {
+      await provider.unbindController(null,context);
+      await agy.closeSession(context.ref).catch(() => {});
+    }
+    await agy.close();
+  }
+});
+
 test('agy registered MCP persists a busy-session queue and settles on the original task ID', async () => {
   Object.assign(process.env, env);
   fusionState.initialize();

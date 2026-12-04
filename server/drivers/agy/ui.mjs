@@ -12,6 +12,7 @@ import { AGY, agy, agyDirectory, agyToolCommand, unsupported } from './state.mjs
 import { agyBinding, createAgyDriver, turnIds } from './driver.mjs';
 import { historyAttachments } from './content.mjs';
 import { agyQueue } from './queue.mjs';
+import { requireAgyFusionTools, toolNotReady } from './fusion-mcp.mjs';
 
 export const agyDriver = createAgyDriver(agy, agyQueue);
 const name = 'Antigravity';
@@ -24,11 +25,24 @@ const reasons = {
   agy_protocol_unsupported: '当前 Antigravity CLI 的 ACP 版本不受支持',
   agy_authentication_failed: 'Antigravity CLI 尚未登录，请在本机通过包装器登录',
   agy_connection_closed: 'Antigravity CLI 的 ACP 连接已退出',
+  agy_fusion_mcp_not_ready: 'Antigravity Fusion 主会话的原生工具尚未就绪',
   native_session_missing: '该 Antigravity 会话不存在或项目已变更',
   native_operation_unsupported: 'Antigravity CLI 当前不支持该操作',
   agy_invalid_attachment: '图片或项目文件无法作为 Antigravity 附件读取',
 };
-const ref = view => agyBinding(view.deviceId, view.windowId, view.threadId, 'pwa');
+function fusionMainBinding(view) {
+  const run = view.fusionRun;
+  if (!run || run.removedAt || !view.threadId) return null;
+  return run.bindings.find(row => row.id === run.main.bindingId && row.app === AGY
+    && row.threadId === view.threadId && row.project.root === view.windowId && !row.project.host) || null;
+}
+function fusionMainContext(view, binding = fusionMainBinding(view)) {
+  if (!binding) return null;
+  const context = view.fusionWorker().controller.context;
+  return context?.app === AGY && context.role === 'main' && context.ref.deviceId === 'fusion:' + binding.id
+    && context.ref.threadId === binding.threadId && context.ref.projectPath === binding.project.root ? context : null;
+}
+const ref = view => fusionMainContext(view)?.ref || agyBinding(view.deviceId, view.windowId, view.threadId, 'pwa');
 const selection = view => ({ id: AGY, app: AGY, windowId: view.windowId, threadId: view.threadId,
   project: { root: view.windowId, host: '' } });
 const explained = run => async function (...args) {
@@ -71,7 +85,7 @@ export function agyChat(binding, rows, turn, config = {}, queued = [], count = 8
   return { thread: binding.threadId || '', items, busy: !!turn, waiting: turn?.pending.size ? 'approval' : '',
     model: config.model?.items.find(row => row.checked)?.label || '', effort: config.effort?.value || '',
     permissionMenu: true, permission: config.permission?.items.find(row => row.checked)?.label, queued,
-    windowed: true, earlier: rows.length > count, global: [], raQueue: true, fileReferences: true };
+    windowed: true, earlier: rows.length > count, global: [], raQueue: binding.origin !== 'fusion', fileReferences: true };
 }
 function publish(view, sent) {
   if (!view.agyView) return false;
@@ -134,12 +148,15 @@ const routes = {
     assertView(this, message);
     const origin = ConversationRef.capture(this), operation = currentOperation(), diagnostic = currentTaskDiagnostic();
     const inputSel = this.selectionKey();
-    let binding = ref(this);
+    const mainBinding = fusionMainBinding(this);
+    const main = fusionMainContext(this, mainBinding);
+    if (mainBinding && !main) throw toolNotReady();
+    let binding = main?.ref || agyBinding(this.deviceId, this.windowId, this.threadId, 'pwa');
     const text = String(message.text || '');
     const files = pendingUploads(inputSel, this.deviceId);
     if (message.when === 'now') throw unsupported();
     if (message.when === 'queue') {
-      if (!binding.threadId || files.length || message.mentions?.length) throw unsupported();
+      if (main || !binding.threadId || files.length || message.mentions?.length) throw unsupported();
       const queued = await agyDriver.submission.send(binding, { mode: 'queue', native: { requestId: message.requestId || randomUUID(), text } });
       markSendSubmitted();
       const row = queued.nativeResult;
@@ -147,6 +164,8 @@ const routes = {
         queued: row.state === 'QUEUED', pending: ['SUBMITTING','UNKNOWN'].includes(row.state), queueId: row.id });
       publish(this); return;
     }
+    const tools = main ? await requireAgyFusionTools(main) : undefined;
+    origin.assertCurrent(this);
     const content = await agyDriver.files.prepareContent(binding, text, {
       file_references: [...new Set((message.mentions || []).map(item => item?.path).filter(Boolean))],
     });
@@ -164,8 +183,13 @@ const routes = {
     }
     const current = ConversationRef.capture(this);
     const { nativeResult: turn } = await agyDriver.submission.send(binding, { mode: 'start', native: {
-      requestId: message.requestId || randomUUID(), content, diagnostic,
-      beforeSubmit: () => { current.assertCurrent(this); markSendSubmitted(); },
+      requestId: message.requestId || randomUUID(), content, diagnostic, tools,
+      beforeSubmit: () => {
+        current.assertCurrent(this);
+        if (main && fusionMainContext(this) !== main) throw toolNotReady();
+        tools?.assertReady();
+        markSendSubmitted();
+      },
     } });
     operation?.expectReceipt();
     void withOperation(operation, async () => {

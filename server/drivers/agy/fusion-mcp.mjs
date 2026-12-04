@@ -18,6 +18,12 @@ const entry = fileURLToPath(new URL('./mcp-stdio.mjs', import.meta.url));
 export const agyMcpAvailable = native => native.available && native.protocolVersion === 1 && process.platform !== 'win32';
 export const toolNotReady = () => agyError('temporarily_unavailable', 'agy_fusion_mcp_not_ready');
 
+export async function requireAgyFusionTools({ ref, fusionMcp: tools }) {
+  if (!tools || agy.sessions.get(ref.threadId)?.tools !== tools) throw toolNotReady();
+  await tools.requireReady();
+  return tools;
+}
+
 function ownTurn(ref) {
   const turn = agy.active.get(ref.threadId);
   return turn?.binding.deviceId === ref.deviceId && turn.binding.projectPath === ref.projectPath ? turn : null;
