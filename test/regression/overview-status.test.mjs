@@ -9,7 +9,7 @@ const source = fs.readFileSync(new URL('../../app/js/overview.js', import.meta.u
 const startup = source.indexOf('\novLayout();');
 assert.ok(startup > 0);
 const element = { addEventListener() {}, setAttribute() {}, querySelector: () => element };
-const overview = vm.runInNewContext(source.slice(0, startup) + '\n({ ovRecsOf, ovAggregate, ovSessions })', {
+const overview = vm.runInNewContext(source.slice(0, startup) + '\n({ ovRecsOf, ovAggregate, ovContext, ovSessions })', {
   $: () => element,
   store: { get: () => null },
   document: element,
@@ -36,6 +36,17 @@ test('dormant and not-loaded sessions contribute to the same idle group', () => 
   assert.equal(overview.ovAggregate(recs).counts.idle, 2);
   assert.match(overview.ovSessions(recs, 'all'), /空闲 · 2/);
   assert.doesNotMatch(overview.ovSessions(recs, 'all'), /运行状态未加载/);
+});
+
+test('the PWA session subtitle displays the current native transport', () => {
+  const projection = { projectId: 'isolated', project: 'QA', threadId: 'same-thread', app: 'codex', statusKnown: true };
+  const records = transportLabel => overview.ovRecsOf({ id: 'computer', foreign: true }, {
+    fetched: true, dataStatus: 'online', first: new Map(), data: { sessions: [{ ...projection, transportLabel }] },
+  });
+  assert.equal(overview.ovContext(records('VS Code')[0]), 'QA · Codex · VS Code');
+  assert.equal(overview.ovContext(records('App Server')[0]), 'QA · Codex · App Server');
+  assert.equal(overview.ovContext(records()[0]), 'QA · Codex');
+  assert.equal(records('VS Code')[0].key, records('App Server')[0].key);
 });
 
 test('a live status read failure is still unknown and does not advertise stale activity', () => {

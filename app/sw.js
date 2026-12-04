@@ -1,12 +1,12 @@
 // Caches the app shell so the installed app opens instantly; live data (url.json, relay) always goes to the network.
 importScripts('push-sw.js?v=566');
 const CACHE_PREFIX = 'remote-agent:' + self.registration.scope + ':';
-const CACHE = CACHE_PREFIX + 'v570'; // keep in sync with APP_VERSION in js/core.js
+const CACHE = CACHE_PREFIX + 'v571'; // keep in sync with APP_VERSION in js/core.js
 const SHELL = ['push-sw.js?v=566', 'js/shared-rules.js?v=501', 'js/ui-helpers.js?v=501', './', 'index.html',   'app.css?v=570', 'i18n.js?v=570', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'logo.png',
-  'js/core.js?v=570', 'js/fusion.js?v=543', 'js/gate.js?v=570', 'js/auth.js?v=525', 'js/net.js?v=525', 'js/computer-connection.js?v=565', 'js/command-transport.js?v=570', 'js/desktop-operations.js?v=532', 'js/connection-resume.js?v=530', 'js/session-selection.js?v=570', 'js/relay-events.js?v=566', 'js/source-ref.js?v=525', 'js/peers.js?v=525', 'js/phone-control.js?v=525', 'js/sheets.js?v=570', 'js/notify.js?v=566', 'js/mode.js?v=386', 'js/chat.js?v=570',
+  'js/core.js?v=571', 'js/fusion.js?v=543', 'js/gate.js?v=570', 'js/auth.js?v=525', 'js/net.js?v=525', 'js/computer-connection.js?v=565', 'js/command-transport.js?v=570', 'js/desktop-operations.js?v=532', 'js/connection-resume.js?v=530', 'js/session-selection.js?v=570', 'js/relay-events.js?v=566', 'js/source-ref.js?v=525', 'js/peers.js?v=525', 'js/phone-control.js?v=525', 'js/sheets.js?v=570', 'js/notify.js?v=566', 'js/mode.js?v=386', 'js/chat.js?v=570',
   'js/history.js?v=570', 'js/files.js?v=543', 'js/screen.js?v=382',   'js/terminal.js?v=545', 'js/composer-operations.js?v=566', 'js/composer.js?v=570', 'js/voice.js?v=501', 'js/local-voice.js?v=501', 'js/voice-worklet.js?v=133',
   'js/transfer.js?v=536', 'js/scanner.js',
-  'js/latency.js?v=367', 'js/image-editor.js?v=447', 'js/ra-core-ui.js?v=540', 'js/overview.js?v=570',
+  'js/latency.js?v=367', 'js/image-editor.js?v=447', 'js/ra-core-ui.js?v=540', 'js/overview.js?v=571',
   'markdown-it/markdown-it-15.0.3.min.js', 'js/markdown.js?v=539',
   'vendor/xterm.js?v=6.0.0', 'vendor/xterm.css?v=6.0.0',
   'katex/katex.min.js', 'katex/katex.min.css',

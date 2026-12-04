@@ -83,7 +83,7 @@ const ovAggregate = (recs, loading = false) => {
 const ovCompName = id => ovList.find(e => e.id === id)?.name || '';
 const ovSessionIdentity = r => r.key;
 const ovCanManage = r => !!r && !r.fusion && !r.off && !!r.threadId;
-const ovContext = r => `${r.projName} · ${ovAgName(r)}`;
+const ovContext = r => [r.projName, ovAgName(r), r.transportLabel].filter(Boolean).join(' · ');
 const ovOn = e => ovComputerStatus(e) === 'online';
 
 function ovComputerStatus(e, st = ovSt.get(e.id)) {
@@ -298,7 +298,7 @@ function ovRecsOf(e, st) {
       waitText: s.waitingText || '', last: s.last || '', tasks: s.tasks, actions: s.actions || [], devin: !!s.devin, changed: s.changed || 0, acceptAll: !!s.acceptAll,
       win: s.win, windowId: s.windowId, threadId: s.threadId || '', app: s.app, title: s.title || '', project: `${e.id}|${s.projectId}`, projName: s.project,
       start: since ? since - st.offset : 0, ended: done || 0, used: used ? used - st.offset : 0,
-      changes: s.changes || null, favorite: s.favorite === true, common,
+      changes: s.changes || null, favorite: s.favorite === true, common, transportLabel: s.transportLabel,
       dormant: !!s.dormant, workspace: s.workspace || '', host: s.host || '', workspaceMissing: s.workspaceMissing === true });
   }
   return out;

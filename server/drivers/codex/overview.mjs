@@ -10,6 +10,8 @@ import { assertNativeProject } from '../shared/window-session.mjs';
 import { helpersCall } from '../../page/build.mjs';
 
 const codexTransports = agentDefinitions.codex.task.transports;
+const backendTransport = { transport: codexTransports.backend, transportLabel: 'App Server' };
+const windowTransport = { transport: codexTransports.window, transportLabel: 'VS Code' };
 
 function codexCardState(native, backend, hasWriter) {
   if (hasWriter) return backend;
@@ -64,7 +66,7 @@ async function relocateMcp(snapshot, { threadId, allowSession, ownerProbes, exac
       busy: false, waiting: '', waitingText: '', run: null, tasks: null, startedAt: 0, statusKnown: false, statusUnloaded: false,
     };
     return [{ ...row, ...live, windowId: owner.pageId, readOnly: false, codexOwner: owner,
-      transport: codexTransports.window, routeReason: 'native_window_writer' }];
+      ...windowTransport, routeReason: 'native_window_writer' }];
   });
   return snapshot;
 }
@@ -96,7 +98,7 @@ function collect({ selection, selectedThread, now, excluded, projectId, collecte
     api.windows.push(win);
     const waiting = state?.waitingKind === 'question' ? 'q:' : state?.waiting || question.waiting;
     api.sessions.push({ ...win, threadId: row.id, title: row.title, busy: !!state?.busy, waiting, waitingText: state?.waitingText || question.waitingText,
-      transport: windowWriter ? codexTransports.window : codexTransports.backend,
+      ...(windowWriter ? windowTransport : backendTransport),
       routeReason: windowWriter ? 'native_window_writer' : writer ? 'app_server_writer' : 'app_server_directory',
       nativeSource: row.source, nativeThreadSource: row.threadSource, nativeProjectId: row.projectId, readOnly: !codexBackend.canWrite(row.id),
       last: state?.last || '', run: state?.run || null, observedAt: state?.observedAt || 0, statusKnown: !!state?.statusKnown || !!waiting,
@@ -145,7 +147,7 @@ export const codexOverview = {
   },
   excludeRow: (key, row) => codexBackend.phoneControl(key) || !row.host && codexBackend.archivedThreads.has(key),
   project: ({ row }) => ({ owner: Number(!!row.nativeOwner), fields: { nativeOwner: !!row.nativeOwner,
-    transport: codexTransports.window, routeReason: row.nativeOwner ? 'native_window_writer' : 'native_window_catalog' } }),
+    ...windowTransport, routeReason: row.nativeOwner ? 'native_window_writer' : 'native_window_catalog' } }),
   archived: id => codexBackend.archivedThreads.has(id),
   liveFavorite: (id, row) => !!row.workspace && !!codexAdapter.backendThread(id, row.host || ''),
   useCachedStatus: (previous, row) => row.routeReason !== 'native_window_writer' && row.routeReason !== 'app_server_writer'
