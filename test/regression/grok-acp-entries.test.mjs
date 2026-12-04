@@ -39,8 +39,14 @@ const auth = { scope: 'ra:read ra:control', allowSession: row => row.workspace =
 
 function desktop() {
   return {
-    async probeRuntime() { return { app, state: 'unavailable', ready: false, compatibility: [],
-      sessions: [], legacy: { available: false, service_available: false, sessions: [], actions: {} } }; },
+    async probeRuntime() {
+      const actions = Object.fromEntries(['create_session', 'create_task', 'send', 'cancel', 'approve']
+        .map(action => [action, { available: false, reason: 'native_window_not_ready' }]));
+      return { app, state: 'unavailable', ready: false, compatibility: [],
+        sessions: [], legacy: { available: false, service_available: false, sessions: [], actions,
+          unavailable: ['send_unavailable', 'native_service_unavailable'],
+          capabilities: { send: false, read: false, cancel: false, queue: false, approvals: false } } };
+    },
     async listSessions() { return { sessions: [{ app, transportId: 'cursor:cdp', threadId: 'legacy-fixture',
       windowId: 'legacy-window', projectPath: root, session: { title: 'legacy' } }] }; },
     planCreate(input) { return { input, binding: { transportId: 'cursor:cdp' } }; },
@@ -133,6 +139,21 @@ test('MCP Grok create, exact continuation and history use the same native sessio
   assert.equal(capabilities.compatibility.transports[0].protected, true);
   assert.equal(capabilities.compatibility.transports[0].version_status, 'verified');
   assert.equal(capabilities.sessions[0].transport, 'cursor:acp');
+});
+
+test('an unopened legacy editor degrades only CDP when Grok ACP is available', async t => {
+  const { routes } = harness(t);
+  const report = (await routes.discoverNativeApps(device, auth.allowSession)).apps.cursor;
+  assert.equal(report.service_available, true);
+  assert.equal(report.acp.available, true);
+  assert.equal(report.actions.send.available, true);
+  assert.equal(report.capabilities.send, true);
+  assert.equal(report.capabilities.cancel, true);
+  assert.equal(report.capabilities.queue, true);
+  assert.deepEqual(report.unavailable, []);
+  const editor = report.compatibility.transports.find(row => row.transport === 'cursor:cdp');
+  assert.deepEqual(editor.actions.send, { status: 'degraded', reason: 'native_window_not_ready' });
+  assert.equal(report.acp.actions.editor_sessions.reason, 'grok_build_remote_debugging_disabled');
 });
 
 test('Grok MCP writes settings with native readback and answers only the bound approval', async t => {

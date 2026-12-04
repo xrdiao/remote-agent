@@ -307,13 +307,25 @@ export function withGrokTask(definition, window, backend = createGrokTask()) {
       const [legacy, native] = await Promise.all([window.probeRuntime(context), backend.probeRuntime(context)]);
       const report = legacy.legacy;
       const ready = native.available || legacy.ready;
+      const desktopCompatibility = legacy.compatibility || [];
+      const supported = Object.fromEntries(Object.entries(native.actions).filter(([, action]) => action.available));
       return { ...legacy, ready, state: native.available ? 'ready' : legacy.state,
         sessions: [...native.sessions, ...(legacy.sessions || []).filter(row => row.transportId !== GROK_TRANSPORT)],
-        compatibility: [...(legacy.compatibility || []), native.compatibility],
+        compatibility: [...desktopCompatibility, native.compatibility,
+          ...(!desktopCompatibility.length && report && !report.service_available ? [
+            compatibilitySnapshot(app, definition.task.transports.window, { reason: 'native_window_not_ready' }),
+          ] : [])],
         legacy: report && {
           ...report, available: native.available || report.available, service_available: native.available || report.service_available,
-          actions: native.available ? { ...report.actions, ...Object.fromEntries(Object.entries(native.actions)
-            .filter(([, value]) => value.available)) } : report.actions,
+          actions: native.available ? { ...report.actions, ...supported } : report.actions,
+          ...(native.available && {
+            unavailable: report.unavailable?.filter(reason => reason !== 'native_service_unavailable'
+              && !supported[reason.replace(/_unavailable$/, '')]),
+            capabilities: { ...report.capabilities, create_session: !!supported.create_session, create_task: !!supported.create_task,
+              send: !!supported.send, read: !!supported.read_history, progress: !!supported.send, cancel: !!supported.cancel,
+              approve: !!supported.approve, approvals: !!supported.approve, queue: !!supported.queue,
+              model: !!supported.read_settings, effort: !!supported.read_settings },
+          }),
           can_create_session: native.available || report.can_create_session, can_create_task: native.available || report.can_create_task,
           sessions: [...report.sessions, ...native.sessions.map(row => ({ app, thread_id: row.threadId, window_id: GROK_WINDOW,
             transport: GROK_TRANSPORT, workspace: row.projectPath, title: row.session.title, busy: row.session.busy,
