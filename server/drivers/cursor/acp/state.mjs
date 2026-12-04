@@ -112,6 +112,13 @@ export class GrokAcpRuntime extends EventEmitter {
 
   close() { this.client?.close(); }
 
+  releaseUnauthenticated(client, error) {
+    if (client !== this.client || !client.authenticationRequired || this.active.size) return;
+    this.unavailable = Object.assign(error, { protected: client.protected, version: client.version });
+    this.retryAt = Date.now() + timing('cursor_acp_probe');
+    client.close();
+  }
+
   async probe() {
     let client;
     try {
@@ -128,13 +135,9 @@ export class GrokAcpRuntime extends EventEmitter {
       if (client.authenticationRequired) throw unavailable('grok_acp_authentication_required');
       return { available: true, protected: client.protected, version: client.version, protocolVersion: client.info.protocolVersion };
     } catch (error) {
-      if (client?.authenticationRequired && this.active.size === 0) {
-        this.unavailable = Object.assign(error, { protected: client.protected });
-        this.retryAt = Date.now() + timing('cursor_acp_probe');
-        client.close();
-      }
+      if (client) this.releaseUnauthenticated(client, error);
       return { available: false, reason: error.code || 'grok_acp_handshake_failed',
-        protected: client?.protected ?? error.protected, version: client?.version };
+        protected: client?.protected ?? error.protected, version: client?.version ?? error.version };
     }
   }
 
@@ -143,7 +146,10 @@ export class GrokAcpRuntime extends EventEmitter {
     const client = await this.connect(), rows = new Map(), cursors = new Set();
     let cursor;
     do {
-      const page = await client.call('session/list', { ...(project && { cwd: project }), ...(cursor && { cursor }) });
+      const page = await client.call('session/list', { ...(project && { cwd: project }), ...(cursor && { cursor }) }).catch(error => {
+        if (error.code === 'grok_acp_authentication_required') this.releaseUnauthenticated(client, error);
+        throw error;
+      });
       if (!Array.isArray(page?.sessions)) throw unavailable('grok_acp_receipt_invalid');
       for (const row of page.sessions) {
         if (!nativeGrokId(row?.sessionId) || !path.isAbsolute(typeof row.cwd === 'string' ? row.cwd : '')) continue;

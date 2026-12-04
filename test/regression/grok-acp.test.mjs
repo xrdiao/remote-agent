@@ -77,6 +77,30 @@ test('Grok authentication is checked when initialize advertises capability befor
   assert.deepEqual(await cli.probe(), { available: false, protected: true, version: '2.0.9', reason: 'grok_acp_authentication_required' });
 });
 
+test('uninstalled and logged-out Grok stay quiet and back off across directory and capability reads', async t => {
+  const loggers = ['log', 'warn', 'error'].map(method => t.mock.method(console, method, () => {}));
+  const missing = new GrokAcpRuntime({ home: other, connect: async args =>
+    GrokAcpClient.connect({ ...args, env: { PATH: other },
+      executable: options => grokExecutable({ ...options, home: other }) }) });
+  const denied = runtime(t, { overrides: { GROK_FIXTURE_AUTH: 'missing' } });
+  const missingConnect = t.mock.method(missing, 'connectNative');
+  const deniedConnect = t.mock.method(denied, 'connectNative');
+
+  // The PWA overview can read the directory before MCP probes capabilities.
+  await assert.rejects(denied.list(root), { code: 'grok_acp_authentication_required' });
+  assert.equal(denied.client, null);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    assert.deepEqual(await missing.probe(), { available: false, protected: false, version: undefined,
+      reason: 'grok_acp_executable_unavailable' });
+    assert.deepEqual(await denied.probe(), { available: false, protected: true, version: '2.0.9',
+      reason: 'grok_acp_authentication_required' });
+    await assert.rejects(denied.list(root), { code: 'grok_acp_authentication_required' });
+  }
+  assert.equal(missingConnect.mock.callCount(), 1);
+  assert.equal(deniedConnect.mock.callCount(), 1);
+  assert(loggers.every(logger => logger.mock.callCount() === 0));
+});
+
 test('Grok creates before native persistence, scopes the directory and replays the same text, image and original native IDs', async t => {
   const cli = runtime(t);
   const fresh = await cli.create(binding());
