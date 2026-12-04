@@ -1180,3 +1180,17 @@ NUC 上包装器启动的 CLI 1.5.23 完成隔离提示，ACP v1 返回 `stopRea
 离线夹具对下列不可用状态分别重复探测四次。Codex 无可执行程序时为 0 条日志，账号读取连续超时时每次故障 1 条。Claude SDK 缺失或 CLI 未登录、旧 Cursor 和 Devin 窗口无目录、Devin ACP 不可执行或已收到原生认证拒绝、OpenCode 健康检查失败、agy 缺失或未登录均为 0 条。Grok 的降级复测保留给对应接入验收，在本轮日志判断范围之外。
 
 新增回归 15 条，全量 474 通过、0 失败，六项 check 全过，arch 基线未上调。候选指纹 `7c1fca992072a24043ab8a1d0559f4c5e20540c708e0e98c6653082dab3b9426`。正式服务未操作。
+
+## Grok ACP 与通用性增量审计
+
+起点 `d3ce38ec`。核对 Grok 接入 `daa5c753..deb9bdcc`、最终审计修正和 Devin 原生加载跟进。以下验证均为离线，Grok 与 Devin 的原生限制沿用此前隔离实测。
+
+| 项目 | 结论 |
+| --- | --- |
+| 写死路径、部署与留存 | PASS。驱动及默认配置未发现开发机专属路径、用户或地址。relay、OpenCode 生成单元通过离线 `systemd-analyze verify`。留存入口要求显式 `--shots`，夹具检查缺值拒绝。 |
+| 启动方式及白名单 | 已修正 `cf91aeac`。Grok、Devin 显式 ACP 路径复用可执行校验。Devin 启动拒绝仍报告保护标记。服务环境的九个 `*_BIN` 键与读取处一致，POSIX 窗口启动器也读取 `CURSOR_BIN` 和 `DEVIN_BIN`。原有 agy 普通发现、指定包装器、拒绝真实程序及失败不绕过夹具通过。 |
+| 发现和降级 | 已修正 `8650ad3f`、`b90230f0`。Grok 缺 CLI、登录失效分别报告原因，四次重复探测和目录读取只连接一次，零日志。旧 CDP 无可用窗口时可单独显示 `native_window_not_ready`，可用 Grok ACP 仍报告自身动作。 |
+| 目录、死代码和重复实现 | PASS。Grok 在统一目录保留 `cursor:acp` 与项目归属。PWA 和 MCP 共用 ACP 帧、窗口视图、持久队列与同一原生发送。Grok 的 `promptId`、模式通知及数值审批 ID 和 Devin 不同，因此保留各自的收据解析。旧 CDP 仍有兼容窗口调用方。共享 composer 保留 MCP 先记录 ID、PWA 刷新后打开与各自的授权边界。 |
+| 能力和文档 | 已修正 `149419b3`。Grok 新版编辑器会话不受管。Devin 能力区分共享目录和两个历史交接方向，保留原生 `-32015` 持有证据。范式、接入、外部接口和 MCP 文档与回执对齐。 |
+
+新增四条回归。全量 **478 通过、0 失败**。syntax、imports、page-exports、protocol、app-shell、arch 全过，arch 基线未调整。候选指纹 `e1812b71a7fbdbd13bf92ccc4e09e30e73423b75dcd4537c985efc4ceef213be`。本轮离线审计通过，候选可以进入另行授权的部署验收。

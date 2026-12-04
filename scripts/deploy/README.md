@@ -91,6 +91,6 @@ systemd-analyze verify --man=no /absolute/path/remote-agent.service
 
 渲染和验证不安装或启动服务。将生成的单元安装到 `~/.config/systemd/user/`，并让渲染输入中的路径指向本机实际 Node、启动器与服务 JSON。服务 JSON 权限为 0600。中继内容可以从 `{"environment":{}}` 起步，按原服务设置选择性填入 CDP、OAuth 和隧道参数。OpenCode 服务配置示例为 `{"executable":"/absolute/path/opencode","port":4096,"environment":{}}`，默认只监听 loopback。
 
-模板先清空继承环境，只传递用户运行目录和用户总线，launcher 从选定 JSON 读取每个软件的白名单变量。可显式配置 `PATH`、代理和所需的桌面会话变量。relay 的 `environment` 允许后台的 `CODEX_BIN`、`RA_CLAUDE_BIN`、`CLAUDE_BIN`、`RA_DEVIN_BIN`、`RA_CURSOR_BIN`、`RA_AGY_BIN`，以及编辑器的 `CODE_BIN`、`CURSOR_BIN`、`DEVIN_BIN`。编辑器多数覆盖键适用于相应平台的窗口启动器。显式指定值由驱动校验，未指定时由运行时发现。未知项直接报告变量名。Node 以目标原生程序替换自身，systemd 的 MainPID 就是实际服务。机密配置仅保存在私有文件或原有登录状态中。
+模板先清空继承环境，只传递用户运行目录和用户总线，launcher 从选定 JSON 读取每个软件的白名单变量。可显式配置 `PATH`、代理和所需的桌面会话变量。relay 的 `environment` 允许后台的 `CODEX_BIN`、`RA_CLAUDE_BIN`、`CLAUDE_BIN`、`RA_DEVIN_BIN`、`RA_CURSOR_BIN`、`RA_AGY_BIN`，以及编辑器的 `CODE_BIN`、`CURSOR_BIN`、`DEVIN_BIN`。编辑器覆盖用于对应的 Windows 或 POSIX 窗口启动器。显式指定值须为该平台的绝对可执行路径。未指定时由运行时发现。未知项直接报告变量名。Node 以目标原生程序替换自身，systemd 的 MainPID 就是实际服务。机密配置仅保存在私有文件或原有登录状态中。
 
 在另行授权的维护窗口，核对备份、旧进程身份、配置和监听地址，再执行 `systemctl --user daemon-reload` 和 `systemctl --user enable --now <service>`。NUC 临时单元与同名系统文件要在同一维护窗口交接，先确认旧单元已停止并被回收，再启动常驻单元。若要求机器重启后在用户登录前就启动，按系统权限启用该账号的 linger。

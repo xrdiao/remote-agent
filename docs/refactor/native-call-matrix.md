@@ -80,7 +80,7 @@
 
 | 动作 | 后台最终原生调用 |
 | --- | --- |
-| 发现与目录 | `initialize` 和带项目范围的 `session/list`，MCP 与 PWA 结果标记传输归属。 |
+| 发现与目录 | `initialize` 和带项目范围的 `session/list`，MCP 与 PWA 结果标记传输归属。兼容旧版的 CDP 窗口关闭时报告 `native_window_not_ready`，可用的后台传输仍独立报告能力。 |
 | 新建、打开、历史 | `session/new`、`session/load`、`session/update` 回放。后台会话使用 `window_id=backend`。 |
 | 发送和排队 | `session/prompt`。PWA 与直接 MCP 发送共用持久空闲队列。跟踪任务走共享任务调度。后台不支持同轮插话。 |
 | 取消和审批 | `session/cancel`；回复原生 `session/request_permission` 和一次性 `optionId`。 |

@@ -244,7 +244,9 @@ Model/Effort/Fast 从手机同一菜单读取真实候选，选择后再次读�
 
 Grok CLI 保留软件 ID `cursor`。查 `list_app_capabilities.apps.cursor.acp` 确认是否可用，兼容性中的 `cursor:acp` 条目包含版本、协议与 `protected`。用 `submit_task` 新建后台会话时显式传 `window_id=backend`，省略 `thread_id`。续写可用 `continue_task_id`，也可以使用同一 `window_id` 和 `acp/grok/<UUID>` 线程 ID。读取历史及设置用同一窗口和线程地址。模型与 effort 使用原生值，模式用 setting kind `permission`。
 
-后台支持 `idle`、`queue`、取消和一次性审批。提交仍沿原任务 ID 核对。审批使用任务给出的 `pending.id`，例如 `grok:n:0`，驱动会回复原生请求。普通 Grok Build 3.32+ 编辑器会话不在后台目录内。旧版 Cursor 的 CDP 路由和原新建默认保持。见 [原生边界与验证](../refactor/backend-unification-probe.md#grok-acp-接入与候选复测)。
+后台支持 `idle`、`queue`、取消和一次性审批。提交仍沿原任务 ID 核对。审批使用任务给出的 `pending.id`，例如 `grok:n:0`，驱动会回复原生请求。普通 Grok Build 3.32+ 编辑器会话不在后台目录内。旧版 Cursor 的 CDP 路由和原新建默认保持。没有兼容窗口时查看 `cursor:acp` 的动作可用性，`cursor:cdp` 可独立报告 `native_window_not_ready`。见 [原生边界与验证](../refactor/backend-unification-probe.md#grok-acp-接入与候选复测)。
+
+Devin 的 `devin:acp` 兼容性条目用 `support_boundaries` 分别报告共享目录、ACP → Desktop 历史交接和 Desktop → ACP 历史交接。原生 `-32015` 表示目标会话仍被其他连接持有。关闭回执成功后，目标端仍须通过原生加载确认交接。见 [Devin 关闭前后对照](../refactor/backend-unification-probe.md#devin-desktop-加载失败的关闭前后对照)。
 
 ## 验收状态与发布前置条件
 

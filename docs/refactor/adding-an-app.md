@@ -55,4 +55,4 @@ ACP 字符串请求 ID 可核对发送与取消，但原生历史消息 ID 需�
 
 Devin Local 提供同库多连接的实例。ACP 的 `session/list` 可以观察外部持有状态，`session/load` 会取得原生写权限，并可能返回 `-32015`。按原生 ID 和精确 cwd 合并目录，显式后台地址与编辑器地址共用会话锁。短时历史或设置操作后调用 `session/close` 释放占用。实时消息和回放使用厂商提供的 client message ID 与 event ID，终态以原请求的 `stopReason` 为证据。见 [Devin 续测](backend-unification-probe.md#devin-desktop-31616-与已登录-cli-30001616)。
 
-Grok CLI 是范式 B 只有后台可接入的实例。新版编辑器缺少现有 CDP 传输，后台保留独立原生 ID，在 RA 项目目录中标明 `cursor:acp`。先以原生握手和项目过滤确认传输，再按回执处理原生差异。空会话首发前可能未出现在列表，运行时需要维持原连接的会话绑定。审批用经过账本格式校验的稳定显示 ID，实际回答继续使用原生 JSON-RPC ID 和选项。见 [Grok 接入与候选复测](backend-unification-probe.md#grok-acp-接入与候选复测)。
+Grok CLI 是范式 B 只有后台可接入的实例。新版编辑器缺少现有 CDP 传输，后台保留独立原生 ID，在 RA 项目目录中标明 `cursor:acp`。先以原生握手和项目过滤确认传输，再按回执处理原生差异。空会话首发前可能未出现在列表，运行时需要维持原连接的会话绑定。审批用经过账本格式校验的稳定显示 ID，实际回答继续使用原生 JSON-RPC ID 和选项。可复用 `AcpStdioClient`、`createAcpWindowUi` 和 `createPersistentPromptQueue`。对原生会话互见分别核对目录、历史和活回合。Devin 的原生关闭回执和目录 `held=false` 不能证明 Desktop 可以接手，应以目标传输的原生结果确认。见 [Grok 接入与候选复测](backend-unification-probe.md#grok-acp-接入与候选复测)和 [Devin 关闭前后对照](backend-unification-probe.md#devin-desktop-加载失败的关闭前后对照)。
