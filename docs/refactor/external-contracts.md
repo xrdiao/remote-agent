@@ -1,0 +1,75 @@
+# 驱动依赖的外部契约
+
+基线为本地 repair/v566 的 00f2cba。以下是驱动实际读取或调用的外部接口。RA 自己注入的缓存和路由名称只用于定位实现。
+
+## Cursor
+
+| 外部依赖 | 用途和源码 |
+| --- | --- |
+| CDP /json/list 的 id、type、title、webSocketDebuggerUrl，Cursor Agents 窗口标题，workbench product.cursorVersion / version | 发现、版本和 renderer 选择。server/drivers/cursor/discovery.mjs、server/drivers/shared/window-discovery.mjs、server/drivers/shared/page/compatibility.js |
+| .aislash-editor-input、.ui-prompt-input-editor__input、.ProseMirror、[contenteditable="true"]、[data-message-id]、[data-queue-row]、[data-queue-action="steer"]、.vscode-model-picker__trigger、aria-label / aria-disabled | 归属明确的输入框、聊天项、队列和模型页。server/drivers/shared/page/common.js、server/drivers/cursor/page/{composer,menus,session-actions,chat-extract}.js |
+| React __reactFiber 前缀、memoizedProps、return、provider 上的 _instantiationService 与 _parent / _services._entries、invokeFunction、accessor.get | 定位真实 composerService、composerDataService、backgroundComposerService、nativeHostService、composerModesService。server/drivers/cursor/page/session-actions.js |
+| composerChatService.submitChatMaybeAbortCurrent、getHandleIfLoaded、getComposerDataIfLoaded、getComposerBubbleUntracked、_composerMessageStorageService.retrieveMessagesBatch、fullConversationHeadersOnly、conversationMap、bubbleId、composerId、requestId、chatGenerationUUID | 新建、发送、原生历史和代际回执。server/drivers/cursor/page/session-actions.js、server/drivers/cursor/task-native.mjs |
+| getQueueItems、submitQueueItem、promoteQueueItemToSteer、isSteeringAvailable、delivery.kind/expectedRunId/injectionId/messageId、isOptimistic/isSteer | 入队与插话证据。server/drivers/cursor/page/session-actions.js、server/drivers/cursor/page/chat-cursor-times.js |
+| _modelConfigService、getSelectedModelsForComposer、setModelConfigForComposer、selectedModels、reasoning_effort、原生问题和终端权限卡片、composer 终止操作 | 模型、effort、审批、提问、取消。server/drivers/cursor/page/{session-actions,menus,chat-native-items}.js |
+| nativeHost.openWindow、Cursor CLI 的项目路径 | 项目窗口协作。server/drivers/cursor/page/session-actions.js、server/launch.mjs |
+
+## Devin
+
+| 外部依赖 | 用途和源码 |
+| --- | --- |
+| CDP 窗口、版本 product.windsurfVersion / version、[data-slate-editor]、[data-devin-input-box]、可见 Send/Queue/Cancel 按钮、[data-queue-row]、[data-queue-item-id]、[data-transcript-row-key] | 窗口、草稿、队列、原生聊天渲染。server/drivers/devin/{discovery,window}.mjs、server/drivers/shared/page/common.js、server/drivers/devin/page/{devin,chat-devin-transcript}.js |
+| React fiber 的 alternate / return / memoizedProps、context store、sessionId、channelId、isSecondaryComposer、onSubmit / onEnqueue、checkAndSubmit、isInputEmpty、submitDisabled | shared ACP 只在同一 session store 和可用 Send 控件确认后调用真实 handler。server/drivers/devin/page/devin.js |
+| legacy Redux 的 acpStore.getState / subscribe / dispatch，focusedSessionId、perSession、sessions、clientRequests、agentRequests.byId、tryGetAcpSingleton、handleSend、isQueueDisabled | legacy ACP 与 Cloud 分支，目录、提交和权限。server/drivers/devin/page/{devin,session-actions}.js |
+| shared ACP 的 listedSessions / isKnownSession / getSessionRow / sessionProviderId、session handle 的 store.getState / subscribe、connection.send / request、respondToClientRequest | 获取和对账原会话、原请求与回合。server/drivers/devin/page/{devin,session-actions}.js |
+| ACP session/list、session/new、session/prompt、session/cancel、session/request_permission；messages、optimisticMessages、loadStatus、lastKnownTranscriptSummary、currentTurnId、turnStats、cognition.ai/clientMessageId | 区分原生提问、权限、终态和迟到回执。server/drivers/devin/page/{devin,session-actions,chat-devin-transcript}.js、server/drivers/devin/task-native.mjs |
+| visibleModelConfigs、模型选择器和模型 setter、session configOptions、connector 的 cognition.ai/midTurnPrompts | 原生设置和能力判断，缺失时记录待核对。server/drivers/devin/page/{menus,devin}.js |
+| Devin CLI 的窗口启动参数与项目路径 | 编辑器进程创建。server/launch.mjs、server/drivers/devin/ui.mjs |
+
+## Codex
+
+| 外部依赖 | 用途和源码 |
+| --- | --- |
+| VS Code 外层 workbench、active-frame 的同源文档、openai.chatgpt 扩展 WebView URL / script / link 资源、Browser CDP 的 Runtime 与 DOM | 识别正确的侧栏、renderer realm 与扩展版本。server/drivers/codex/window/{discovery,source}.mjs、server/drivers/shared/page/common.js |
+| __reactFiber 前缀、memoizedProps、context、原生 composer 和 request client、getConversation / readThread / sendRequest、sendFollowUpMessage、interruptConversationWithOutcome、handleSendNowMessage、handleEditMessage、handleDeleteMessage、onDraftChange / onSubmit | VS Code 侧栏的历史、发送、取消、模型、队列、审批及问答。server/drivers/codex/window/page/{codex,session-actions,chat-codex-dispatch,chat-codex-history}.js |
+| 扩展 JS 模块导出形状，retainedScopeEntries、discardRetainedDraft、readCreationInputs、ProseMirror 文档接口 | 固定文档中的原生草稿保留、轮次和会话创建；模块图按实际资源定位。server/drivers/shared/page/composer.js、server/drivers/codex/window/page/chat-codex-dispatch.js |
+| CLI / App Server 的 initialize → initialized，JSON-RPC id / result / error / method / params，serverInfo / userAgent（如提供） | stdio 或 Unix socket 的连接代际。server/drivers/codex/app-server/client.mjs |
+| thread/list、thread/read、thread/loaded/list、thread/start、thread/resume、thread/settings/update、thread/name/set、thread/archive、thread/queue/list / add / update / start / delete、turn/start / steer / interrupt / settings/update、model/list、account/read、config/read | 会话、发送、排队、停止、模型、账号和选项。server/drivers/codex/app-server/{state,directory}.mjs、server/drivers/codex/task/ |
+| threadId、turn.id / status / items、input、clientUserMessageId、expectedTurnId、cwd、approvalsReviewer、approvalPolicy、sandbox、queuedSubmission、turn/started / completed、thread/status/changed | 身份、占用、回执、模型与权限读回。server/drivers/codex/app-server/state.mjs |
+| item/commandExecution/requestApproval、item/fileChange/requestApproval、item/permissions/requestApproval、item/tool/requestUserInput、mcpServer/elicitation、serverRequest/resolved | 精确待办、原生应答和已解决回执。server/drivers/codex/app-server/{client,state}.mjs |
+| CODEX_BIN 或扩展 bin 目录，app-server 与 -c thread_unload_delay_secs=0、--listen unix://…，侧栏命令 Codex: Open Codex Sidebar | CLI 启动和侧栏发现。server/drivers/codex/app-server/client.mjs、server/drivers/codex/ui/index.mjs |
+
+## Claude Code
+
+| 外部依赖 | 用途和源码 |
+| --- | --- |
+| @anthropic-ai/claude-agent-sdk 的 package.json version / claudeCodeVersion、query / listSessions / getSessionInfo / getSessionMessages | SDK 与会话目录契约。server/drivers/claude/sdk.mjs、server/drivers/claude/state.mjs |
+| query 的 AsyncIterator 输入，query.close / interrupt 与设置、metadata 方法，options.cwd / resume / sessionId / permissionMode、canUseTool、逐回合 message UUID | 提交、实际权限、长工具取消和回复绑定。server/drivers/claude/state.mjs、server/drivers/claude/driver.mjs |
+| system/init、user、assistant、stream_event、result、tool_progress、command_lifecycle、active_goal、rate_limit_event；session_id、uuid、user_message_uuid / user_message_uuids、parent_tool_use_id、tool_use_id、terminal_reason、is_error | 原生用户消息、进度、审批、取消与终态。tool_progress 为补充证据。server/drivers/claude/{state,protocol,transcript}.mjs |
+| canUseTool 允许或拒绝的响应对象、AskUserQuestion 工具输入、原生权限回调 on tool result / aborted_tools / aborted_streaming | 精确审批和中断。server/drivers/claude/{protocol,state,task}.mjs |
+| 选择的 CLI（含 RA_CLAUDE_BIN）、agents --json、auth status，以及 SDK CLI 的环境和入口保护 | CLI 运行、当前会话归属与登录状态。实际选中的 CLI 与 SDK 的 bundled CLI 版本分开。server/drivers/claude/sdk.mjs |
+| /goal 与本地会话项、@ 文件引用与附件 content blocks | 支持读取、设置、清除目标。没有原生可核对的目标暂停和恢复契约。server/drivers/claude/{state,file-mentions,session-management}.mjs |
+
+## OpenCode
+
+| 外部依赖 | 用途和源码 |
+| --- | --- |
+| GET /global/health 的 healthy 与可选 version、GET /global/event SSE 的 data JSON / payload / type / properties | 可用性、版本、信号。server/drivers/opencode/{client,state}.mjs |
+| /experimental/session、/session/:id、/session/:id/message、/session/status、/config、/config/providers、/command，分页 x-next-cursor | 目录、绑定、历史、状态、模型和命令目录。server/drivers/opencode/{client,driver,task-progress,task}.mjs |
+| POST /session、/session/:id/prompt_async、/command、/summarize、/abort，PATCH /session/:id，GET /permission /question 与各自 reply / reject | 会话管理、发送、停止、权限和问答。server/drivers/opencode/{driver,native-operations,task}.mjs |
+| directory、messageID、sessionID、parentID、model.providerID / modelID、parts、permission / question 请求的 tool.messageID / callID、finish、time.completed | 精确项目、用户消息、请求及工具终态。server/drivers/opencode/{task,task-progress,task-requests}.mjs |
+| message.updated / part.updated / part.delta、session.status / session.error、permission.asked / replied、question.asked / replied / rejected | 异步提交接受、原生失败和待办。server/drivers/opencode/state.mjs |
+| opencode --version、opencode serve 的本机绑定配置 | 服务引导。server/drivers/opencode/launch.mjs |
+
+## 已有版本证据
+
+| 软件／传输 | 能核对的版本 | 实机证据和限制 |
+| --- | --- | --- |
+| Codex App Server | b202ee3 验收未记录具体 CLI 版本 | 新建、发送、续写、审批和取消已有实机通过项。当前证据不足以把这些结果绑定到某个 Codex CLI 版本。 |
+| Codex VS Code | openai.chatgpt 26.1021.22027，Linux x64 | 历史受控 CDP 提交和原生回复通过。该次草稿残留缺陷仍存在，且记录来自 v374。只作为当次窗口发送证据。见 docs/problem.md 第 13.5 节。 |
+| Cursor | 原始验收未记录软件版本 | b202ee3 新建与续写通过。若之后读到主版本，也不能倒填先前任务。 |
+| Devin | 原始验收未记录软件版本，确认 shared ACP renderer | b202ee3 免审批与需审批续写通过。legacy 和 Cloud 需要各自版本证据。 |
+| Claude | SDK 0.3.334 / CLI 2.1.334 | 实际 SDK 的隔离测试确认精确取消，b202ee3 NUC 的审批、收发和取消已有实机证据。只写证据明确关联的动作，实际 launcher 版本需独立确认。 |
+| OpenCode | 1.15.5 | 已证实 RA 原生失败判定与保留 SQLite 错误。服务未完成成功发送验收，版本仍为未验证。 |
+
+实机任务 ID、回执与限制见 [native-driver-progress.md](native-driver-progress.md) 和 [v566-review.md](../repair/v566-review.md)。
