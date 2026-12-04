@@ -1,4 +1,5 @@
 import { timing } from '../../task-timing.mjs';
+import { pollUntil } from '../../cdp.mjs';
 import { agentDefinitions } from '../../agents/definitions.mjs';
 import { setDevinAcpModel } from '../devin/model-settings.mjs';
 // MCP task operations reuse the application's native, thread-addressed adapters.
@@ -44,7 +45,9 @@ export async function readDesktopDispatchSettings(row, targets, sourceFor, fresh
 }
 
 export async function inspectDesktopDispatchWindow(cdp, editorCdp, app, sessionProject = false) {
-  const startup = await call(cdp, `agentStartupState(${JSON.stringify(app)}, true)`);
+  // Devin dispatch checks the bound native composer below. It can send with
+  // the native defaults even while the model picker is absent.
+  const startup = await call(cdp, `agentStartupState(${JSON.stringify(app)}, ${!agentDefinitions[app]?.ui?.project?.sessionCwd})`);
   if (!startup) fail('native_window_not_ready');
   const id = str(startup.thread);
   const draft = app === 'cursor' && cursorDraftThread(id);
@@ -63,13 +66,32 @@ export async function inspectDesktopDispatchWindow(cdp, editorCdp, app, sessionP
   return { ...state, context, workspace: roots[0]?.root, host: '', creationReady: true };
 }
 
+async function waitForBoundDispatchWindow(view, app, cdp, windowId, expectedThread) {
+  const ready = await pollUntil(async () => {
+    if (view.cdp !== cdp || view.windowId !== windowId) fail('native_window_context_changed');
+    if (expectedThread !== undefined && await call(cdp, 'activeThread()') !== expectedThread)
+      fail('native_thread_selection_failed');
+    let state;
+    try { state = await inspectDesktopDispatchWindow(cdp, view.editorCdp, app, true); }
+    catch (error) {
+      if (error.code === 'native_window_not_ready') return null;
+      throw error;
+    }
+    if (expectedThread !== undefined && state.threadId !== expectedThread) fail('native_thread_selection_failed');
+    return state;
+  }, { timeout: timing('desktop_create_ready'), delays: [timing('desktop_create_poll')] });
+  if (!ready) fail('native_created_session_readiness_timeout');
+  return ready;
+}
+
 export async function prepareNativeView(view, row, project, { allowBusy = false, preserveDraft = false, desktopDispatch = false } = {}) {
   const cdp = view.cdp, windowId = view.windowId;
   if (typeof view.projectWindowState !== 'function') fail('native_window_safety_unavailable');
   const safety = await view.projectWindowState({ id: windowId }, desktopDispatch ? '' : row.threadId, true);
   const sessionProject = desktopDispatch && agentDefinitions[row.app]?.ui?.project?.sessionCwd === true;
-  const before = desktopDispatch ? await inspectDesktopDispatchWindow(cdp, view.editorCdp, row.app, sessionProject)
-    : await inspectNativeWindow(cdp, row.app, true);
+  const before = sessionProject ? await waitForBoundDispatchWindow(view, row.app, cdp, windowId)
+    : desktopDispatch ? await inspectDesktopDispatchWindow(cdp, view.editorCdp, row.app)
+      : await inspectNativeWindow(cdp, row.app, true);
   const sameThread = before.threadId === row.threadId;
   if (desktopDispatch && (!sessionProject || sameThread) && !samePath(before.workspace, project))
     fail('native_project_context_mismatch');
@@ -105,8 +127,9 @@ export async function prepareNativeView(view, row, project, { allowBusy = false,
     }
   }
   if (view.cdp !== cdp || view.windowId !== windowId) fail('native_window_context_changed');
-  const after = desktopDispatch ? await inspectDesktopDispatchWindow(cdp, view.editorCdp, row.app, sessionProject)
-    : await inspectNativeWindow(cdp, row.app);
+  const after = sessionProject ? await waitForBoundDispatchWindow(view, row.app, cdp, windowId, row.threadId)
+    : desktopDispatch ? await inspectDesktopDispatchWindow(cdp, view.editorCdp, row.app)
+      : await inspectNativeWindow(cdp, row.app);
   if (desktopDispatch && !samePath(after.workspace, project)) fail('native_project_context_mismatch');
   if (after.threadId !== row.threadId) fail('native_thread_selection_failed');
   if ((after.busy || after.waiting) && !allowBusy || after.draft && !preserveDraft) fail('native_window_busy_waiting_or_draft');

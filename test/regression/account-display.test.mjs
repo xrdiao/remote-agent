@@ -198,6 +198,32 @@ test('Devin continued sends use session cwd even when the editor is open in anot
     { code: 'native_window_busy_waiting_or_draft' });
 });
 
+test('Devin waits for the newly selected session composer even without a model picker', async () => {
+  const thread = 'acp/devin-cli/obtainable-agenda';
+  let selected = '', reads = 0, opens = 0;
+  const native = { app: 'devin', threadId: thread, cwd: project, roots: [{ root: project }], host: '' };
+  const cdp = { async evaluate(source) {
+    const exp = source.slice(-280);
+    if (exp.includes(').agentStartupState(')) {
+      assert.match(exp, /"devin", false/);
+      return { thread: selected };
+    }
+    if (exp.includes("'dispatchWindow'"))
+      return { ready: !selected || ++reads >= 2, threadId: selected, surface: 'editor' };
+    if (exp.includes("'context'")) return native;
+    if (exp.includes("'dispatchSettings'")) return { statusKnown: true, busy: false };
+    if (exp.includes(').activeThread(')) return selected;
+    assert.fail(exp);
+  } };
+  const view = { cdp, windowId: 'fixture', editorCdp: { evaluate: () => assert.fail('course of send must use the native session project') },
+    adapter: { async openAgent(id) { opens++; selected = id; } },
+    projectWindowState: async () => ({}), async assertSelectedThread() { assert.equal(this.threadId, thread); } };
+  await prepareNativeView(view, { app: 'devin', threadId: thread }, project, { desktopDispatch: true });
+  assert.equal(opens, 1);
+  assert.equal(reads, 2);
+  assert.equal(view.bindingReady, true);
+});
+
 test('production page preserves available Codex data and excludes capacity banners from window occupancy', async () => {
   const code = await readFile(new URL('server/drivers/shared/page/agents.js', root), 'utf8');
   const startup = code.slice(code.indexOf('  const agentStartupState ='), code.indexOf('  const agentTarget ='));

@@ -1274,7 +1274,8 @@
         if (!exactStoreOwner) return value.sessionId === key;
         if (devinNativeId(value.sessionId) !== key) return false;
         const owner = value.store.getState().sessionId;
-        return typeof owner === 'string' && devinNativeId(owner) === key;
+        if (typeof owner === 'string') return devinNativeId(owner) === key;
+        return owner == null && devinEngineHandle(id, 'peekSession')?.store === value.store;
       });
       if (!session) continue;
       const propsList = exactStoreOwner ? devinCommittedFibers(el).map(fiber => fiber.memoizedProps) : codexFiberProps(el, Infinity);

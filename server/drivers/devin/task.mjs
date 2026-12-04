@@ -450,6 +450,7 @@ export function createDevinTaskAdapter(definition) {
     steer: (binding, args, context) => send(binding, { ...args, when: 'now' }, context),
     readProgress: observe,
     ledger: {
+      preflightUncommitted: task => task.dispatch_boundary?.phase === 'submit_preflight',
       canReconcileManually: task => !!devinRecoveryWindow(task),
       competesForRecoveredMessage: (task, { messageAt, userText }) => {
         const window = devinRecoveryWindow(task);
