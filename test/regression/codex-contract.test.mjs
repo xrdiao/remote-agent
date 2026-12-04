@@ -583,6 +583,32 @@ for (const factor of [2, 5, 10]) {
   });
 }
 
+run('exact Codex cancel uses the submitted directory when the enclosing Git scope changes',async()=>{
+  const parentGit = path.join(home,'.git');
+  const ownGit = path.join(project,'.git');
+  fs.mkdirSync(parentGit);
+  try {
+    const { value: anchor } = await submit('scope-anchor','scope anchor');
+    assert.equal(anchor.state,'ACKNOWLEDGED');
+    finish(anchor.result.thread_id);
+    assert.equal((await get(anchor.task_id)).state,'COMPLETED');
+    const active = await good('control','submit_task',{ app,project_path:project,continue_task_id:anchor.task_id,
+      prompt:'scope fixture active turn',client_request_id:'scope-continue' });
+    assert.equal(active.result.project_scope,home);
+    assert.equal((await get(active.task_id)).state,'RUNNING');
+    fs.mkdirSync(ownGit);
+    const cancel = await good('control','cancel_task',{ task_id:active.task_id,client_request_id:'scope-cancel' });
+    assert.equal(cancel.result.thread_id,anchor.result.thread_id);
+    const result = await get(active.task_id);
+    assert.equal(result.state,'CANCELLED');
+    assert.equal(commands.at(-1).threadId,anchor.result.thread_id);
+    assert.equal(commands.at(-1).method,'turn/interrupt');
+  } finally {
+    if (fs.existsSync(ownGit)) fs.rmdirSync(ownGit);
+    fs.rmdirSync(parentGit);
+  }
+});
+
 run('exact interruption refuses a replacement turn and desktop owner blocks backend writes',async()=>{
   const ack=(await submit('cancel','bound waiting turn')).value.result;
   const id=ack.thread_id, prior=last(id);

@@ -80,15 +80,22 @@ export function projectScope(value) {
   return directory;
 }
 
-function taskProjectChanged(row) {
+function taskDirectoryChanged(row) {
   const real = projectRoot(row.project);
-  return (IS_WIN ? !matchesStoredWindowsProject(row.project, real) : real !== row.project)
-    || row.project_scope && projectScope(real) !== row.project_scope;
+  return IS_WIN ? !matchesStoredWindowsProject(row.project, real) : real !== row.project;
+}
+
+function taskProjectChanged(row) {
+  return taskDirectoryChanged(row) || row.project_scope && projectScope(row.project) !== row.project_scope;
 }
 
 function storedTaskProjectChanged(row) {
   if (!row.project_scope || settled.has(row.state)) return false;
-  try { return taskProjectChanged(row); } catch { return true; }
+  try {
+    // The Git root is a routing scope. Once bound, the exact native task still
+    // belongs to its original directory even if an ancestor Git marker changes.
+    return row.thread_id ? taskDirectoryChanged(row) : taskProjectChanged(row);
+  } catch { return true; }
 }
 
 function lookup(device, id) {
@@ -1447,7 +1454,7 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
       const generationBound = definition?.generationBound;
       const exactCancel=definition?.cancelBinding === 'turn' || generationBound;
       taskEventDiagnostic(row, 'cancel', { reason: 'cancel_preflight' }, operationId);
-      if(exactCancel && taskProjectChanged(row))throw Error('task_project_changed');
+      if(exactCancel && taskDirectoryChanged(row))throw Error('task_project_changed');
       const cancelRecord=()=>({...publicTask(row),prompt:row.prompt,native_submission:row.native_submission,
         ...(row.codex_submit ? { codex_submit:row.codex_submit } : {})});
       let binding;
