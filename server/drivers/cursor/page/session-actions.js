@@ -89,6 +89,7 @@
       const context = await nativeSessionContext(app, thread);
       return context.roots.some(root => !root.host && samePath(root.root, previous)) ? thread : null;
     })();
+    if (catalog === 'imageReceipt') return cursorImageReceipt(id);
     if (catalog === 'connection') {
       const data = cursorSessionServices()?.data.getComposerDataIfLoaded(id);
       return data ? { updatedAt: Math.max(Number(data.lastUpdatedAt) || 0, Number(data.conversationCheckpointLastUpdatedAt) || 0) } : null;

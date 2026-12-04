@@ -46,7 +46,16 @@ export const cursorComposer = {
       ));
       if (result?.dispatchRejected) throw Object.assign(Error(result.dispatchRejected), { outcomeUnknown: false });
       return result;
-    }, { cdp, text, thread, imageCount }, { requireUniqueEvidence: !!task || !!steerTarget || imageCount > 0 });
+    }, { cdp, text, thread, imageCount }, {
+      requireUniqueEvidence: !!task || !!steerTarget || imageCount > 0,
+      ...(imageCount > 0 && { readEvidence: async (source, binding, timeout) => {
+        const facts = await source.evaluate(helpersCall(
+          `nativeSessionInfo('cursor', ${JSON.stringify(binding.thread)}, 'imageReceipt')`,
+        ), { timeout });
+        if (!facts) throw new Error('Cursor 原生图片回执尚未就绪');
+        return facts;
+      } }),
+    });
     if (!steerTarget) return queuedResult;
     const sent = this.sendNativeReceipt;
     const { outcome, facts } = await finishCursorSteer({ cdp, row, steerTarget, requestId, text, sent,

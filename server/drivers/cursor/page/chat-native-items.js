@@ -71,6 +71,20 @@
       ...(tool.error || tool.status === 'error' || images.length ? { keep: true } : {}) };
   };
 
+  const cursorImageReceipt = async thread => {
+    if (activeThread() !== thread) return null;
+    const { data: service } = cursorSessionServices() || {};
+    const data = service?.getComposerDataIfLoaded(thread);
+    if (data?.composerId !== thread) return null;
+    const headers = data.fullConversationHeadersOnly.slice(-120).filter(header => header.type === 1);
+    const messages = await cursorMessages(thread, data, headers);
+    const human = await Promise.all(messages.filter(message => message.type === 1 && !message.isPlaceholder
+      && !message.isOptimistic && !message.isDisplayOnly && !message.isSimulatedMsg).map(cursorNativeBubble));
+    const live = service.getComposerDataIfLoaded(thread);
+    if (activeThread() !== thread || live?.composerId !== thread) return null;
+    return { thread, human: human.filter(Boolean), draft: composerDraft(), queued: queued() };
+  };
+
   const cursorStructuredItems = async (thread, data) => {
     const rows = [], todos = data.todos || [];
     if (todos.length) rows.push({ i: thread + ':tasks', k: 'tasks', total: todos.length,

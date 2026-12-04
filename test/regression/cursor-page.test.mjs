@@ -9,7 +9,7 @@ const directory = path.join(process.env.CURSOR_QA_CANDIDATE, 'server/drivers');
 const fragments = [
   'cursor/page/composer.js', 'shared/page/composer.js',
   'cursor/page/menus.js', 'shared/page/menus.js', 'cursor/page/chat-cursor-times.js', 'cursor/page/chat-extract.js',
-  'cursor/page/session-actions.js', 'shared/page/session-actions.js',
+  'cursor/page/chat-native-items.js', 'cursor/page/session-actions.js', 'shared/page/session-actions.js',
 ];
 const source = fragments.map(file => fs.readFileSync(path.join(directory, file), 'utf8')).join('\n');
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -110,7 +110,7 @@ function setup() {
       if (state.ambiguous) queued.push({ id: 'concurrent-same-text', query: text });
     },
   } } };
-  const api = vm.runInNewContext(source + '\n({ nativeSessionAction, nativeSettingMenu, dispatchNativeTarget, cursorImageCompletionAt, cursorNativeQuestions, cursorSteeredTurnTerminal: typeof cursorSteeredTurnTerminal === "function" ? cursorSteeredTurnTerminal : () => null });', {
+  const api = vm.runInNewContext(source + '\n({ nativeSessionInfo, nativeSessionAction, nativeSettingMenu, dispatchNativeTarget, cursorImageCompletionAt, cursorNativeQuestions, cursorSteeredTurnTerminal: typeof cursorSteeredTurnTerminal === "function" ? cursorSteeredTurnTerminal : () => null });', {
     taskTiming: rendererTiming(),
     doc: { defaultView: { JSON },
       querySelectorAll: selector => selector.includes('.vscode-model-picker__trigger') ? [modelButton] : [] },
@@ -120,6 +120,10 @@ function setup() {
     uriFilePath: uri => uri.path, samePath: (a, b) => a === b,
     QUEUE_ROW: queueSelector, queueRows, center: () => ({ x: 20, y: 10 }),
     nativeWaiting: () => ({ waitingToolIds: state.waiting ? ['pending-request'] : [] }),
+    document: { getElementById: () => null }, composerTarget: () => null, queued: () => [],
+    RemoteAgentRules: { isLocalFileReference: () => false },
+    mergeImageSources: (...sources) => [...new Set(sources.flat().filter(Boolean))],
+    nativeMarkdownItem: (i, k, t, sentAt, images) => ({ i, k, t, sentAt, images }),
     setTimeout: callback => queueMicrotask(() => {
       if (state.pendingDelivery && --state.deliveryTicks === 0) settle(state.pendingDelivery);
       if (state.resetDelivery) {
@@ -395,6 +399,26 @@ test('returning to the owning Cursor session restores its pending question befor
   assert.equal(api.cursorNativeQuestions(thread, true).id, 'question-id');
   target.fullConversationHeadersOnly.push({ type: 1, bubbleId: 'new-user' });
   assert.equal(api.cursorNativeQuestions(thread, true), null);
+});
+
+test('Cursor image receipt reads selectedImages from a confirmed bubble before any mounted picture', async () => {
+  const { api, target, state } = setup();
+  const bubbleId = 'd2d7811d-48dd-4579-b3b0-59db55381803';
+  // Successful v568 native sample b7d2ee63: top-level images is [], the
+  // attachment is persisted in context.selectedImages, not in the DOM echo.
+  const bubble = { bubbleId, type: 1, text: '', images: [], isOptimistic: true,
+    context: { selectedImages: [{ uuid: 'qa-image', path: '/qa/pixel.png',
+      dimension: { width: 16, height: 16 }, loadedAt: 1001, addedWithoutMention: true }] } };
+  target.fullConversationHeadersOnly = [{ type: 1, bubbleId }];
+  target.conversationMap = { [bubbleId]: bubble };
+  const receipt = () => api.nativeSessionInfo('cursor', thread, 'imageReceipt');
+  assert.deepEqual(plain((await receipt()).human), []);
+  bubble.isOptimistic = false;
+  const [accepted] = (await receipt()).human;
+  assert.equal(accepted.i, bubbleId);
+  assert.deepEqual(plain(accepted.images), ['/qa/pixel.png']);
+  state.active = 'other-thread';
+  assert.equal(await receipt(), null);
 });
 
 test('image-only Cursor completion requires the original native generation and final timing', () => {
