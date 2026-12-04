@@ -83,7 +83,7 @@ export const agentDefinitions = defineAgentDefinitions([
       overviewOrder: 2, window: { sharedEntry: true, serialNativeCommands: true, threadExpression: 'codexThread()', recoverInitial: true, deferMenuPrefetch: true }, capabilities: { ...desktopUi, permissionReceipt: true, fileReferences: true, fork: true } },
     task: { order: 1, catalogOrder: 0, transports: { window: 'codex:cdp', backend: 'codex:app-server' },
       addressing: { window: { otherWindows: true }, backend: { windowId: 'backend', create: true } },
-      exactWindowActions: true, cancelBinding: 'turn', defaultNewApproval: 'approve_for_me', createTransport: 'codex:app-server', submissionModes: ['idle', 'queue', 'now'],
+      exactWindowActions: true, cancelBinding: 'turn', waitForIdleQueue: true, defaultNewApproval: 'approve_for_me', createTransport: 'codex:app-server', submissionModes: ['idle', 'queue', 'now'],
       exclusiveNewApproval: true, ownerRelocation: true, capabilities: { ...nativeTask, nativeQueue: true, taskQueue: true, steer: true } },
     fusion: { kind: 'window', modelCatalog: { providerPrefix: 'openai/' }, localController: 'backend', localWorker: 'backend',
       routes: { window: { transport: 'native', ...fusionRoles },

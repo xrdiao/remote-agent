@@ -43,7 +43,8 @@ const fixture={
   capabilities:()=>caps, newRequestId:async()=>randomUUID(), projectMatches:(a,b)=>a===b,
   readContext:async ({threadId})=>({threadId,cwd:project}),
   routingTarget:async()=>({ model:'fixture',effort:'medium' }),
-  routingSettings:async row=>({model:'fixture',effort:'medium',statusKnown:true,busy:row.busy}),
+  routingSettings:async row=>({ ...(scenario.unconfirmedBusy && row.busy ? {} : { model:'fixture',effort:'medium' }),
+    authoritativeStatus:true,statusKnown:true,busy:row.busy }),
   codexCreationReady:async()=>true,
   createCodexSession:async (cwd,_title,ownedCallback,before)=>{
     before();
@@ -233,6 +234,54 @@ const approve=(task,pending,decision='once',more={})=>rpc('control','approve_tas
 const finish=(id,items=[{id:'final-fixture',type:'agentMessage',text:'finished'}])=>{
   const t=last(id); t.status='completed';t.completedAt=Date.now();t.items.push(...items);
 };
+
+run('Codex defers project and explicit continuation queues in the original thread',async()=>{
+  const { initializeDurableTaskDispatch } = await import('../../server/integrations/ra-mcp/tools.mjs');
+  const stop = initializeDurableTaskDispatch(({ device: owner, client }) => owner === device.id && client === grant.client);
+  async function until(getValue, expected) {
+    for (let count = 0; count < 120; count++) {
+      const current = await getValue();
+      if (current.state === expected) return current;
+      assert(!['FAILED','UNKNOWN','CANCELLED'].includes(current.state), JSON.stringify(current));
+      await delay(40);
+    }
+    assert.fail('queue did not progress to ' + expected);
+  }
+  const receipts = [];
+  try {
+    const { value: active } = await submit('queue-anchor','active fixture');
+    assert.equal(active.state,'ACKNOWLEDGED');
+    const id = active.result.thread_id;
+    scenario.unconfirmedBusy = true;
+    const count = commands.length;
+    const firstArgs = { app,project_path:project,prompt:'automatic queue',when:'queue',model:'fixture',
+      effort:'medium',client_request_id:'queue-by-project' };
+    const first = await good('control','submit_task',firstArgs); receipts.push(first);
+    const second = await good('control','submit_task',{ app,project_path:project,prompt:'explicit queue',when:'queue',
+      continue_task_id:active.task_id,client_request_id:'queue-by-continuation' }); receipts.push(second);
+    for (const receipt of [first,second]) {
+      assert.equal(receipt.state,'QUEUED');
+      assert.equal(receipt.result.thread_id,id,JSON.stringify(receipt));
+    }
+    assert.equal((await good('control','submit_task',firstArgs)).task_id,first.task_id);
+    assert.equal(commands.length,count);
+    finish(id);
+    assert.equal((await get(active.task_id)).state,'COMPLETED');
+    for (const receipt of [first,second]) {
+      const result = await until(() => get(receipt.task_id),'RUNNING');
+      assert.equal(result.thread_id,id);
+      assert.equal(result.native_message_id,id + ':user-message:' + receipt.task_id);
+      finish(id);
+      assert.equal((await get(receipt.task_id)).state,'COMPLETED');
+    }
+    assert.deepEqual(commands.slice(count).map(({ method,threadId,requestId }) => [method,threadId,requestId]),
+      [['turn/start',id,first.task_id],['turn/start',id,second.task_id]]);
+  } finally {
+    stop();
+    for (const receipt of receipts) if (getStoredTask(device,receipt.task_id).state === 'QUEUED')
+      await good('control','cancel_task',{ task_id:receipt.task_id });
+  }
+});
 
 run('new MCP Codex tasks default to confirmed approve_for_me and preserve native policies',async()=>{
   const cases = [
@@ -478,23 +527,6 @@ run('recorded Stage 6 IDs replay through the Stage 7 facade with distinct receip
   assert.equal(replies.length,before);
 });
 
-run('App Server queue promotes only the original client message and preserves queue id',async()=>{
-  const id=add(),running=turn(id,input('external busy fixture',randomUUID()));
-  const submitted=await good('control','submit_task',{app,window_id,thread_id:id,project_path:project,
-    prompt:'queue original',when:'queue',client_request_id:'queue-original'});
-  assert.equal(submitted.result.native_queue_id,queued.get(id).id);
-  const job=queued.get(id), task=submitted.result;
-  running.status='completed';
-  const fake=turn(id,input('queue original',randomUUID()));fake.status='completed';
-  assert.equal((await get(task.task_id)).state,'ACKNOWLEDGED');
-  turn(id,job.user);queued.delete(id);
-  const live=await get(task.task_id);
-  assert.equal(live.native_message_id,task.native_message_id);
-  assert.equal(live.native_queued,false);
-  finish(id);
-  assert.equal((await get(task.task_id)).state,'COMPLETED');
-  assert.equal(getStoredTask(device,task.task_id).native_queue_id,job.id);
-});
 
 run('UNKNOWN send reconciles only its original native message and never writes twice',async()=>{
   scenario.uncertainSend=true;

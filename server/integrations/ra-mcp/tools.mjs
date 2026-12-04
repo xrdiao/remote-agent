@@ -409,6 +409,7 @@ function startOwnedTask(device, id, { compact, dispatchIntent, durableOnly, star
         new_task_approval_mode:row.requested_approval_mode} : {}),
       ...(row.automatic_route && row.sessionRoute === 'reused' ? { routing_settings:row.routing_settings } : {})};
     return sendNativeMessage(device,native,{...nativeAuth(row),onApprovalInitialization,routeDiagnostic,
+      deferredQueue: waitsForIdleQueue(row),
       beforeSubmit: evidence => {
         checkDispatch(row);
         beforeSubmit(evidence);

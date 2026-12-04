@@ -735,6 +735,19 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
     if (row.thread_id && (compact || row.session_policy || row.reason)) await reconcileTaskSession(row);
     row=load(device,id);
     if (row.state !== 'QUEUED') return publicTask(row);
+    let selectedIdleRoute;
+    if (idleQueue && row.automatic_route && !row.thread_id && routeNative) {
+      selectedIdleRoute = await withTaskDiagnostic(taskDiagnostic(row), () => routeNative(row));
+      if (selectedIdleRoute.sessionRoute === 'reused') {
+        row.window_id = selectedIdleRoute.window_id || '';
+        row.thread_id = selectedIdleRoute.thread_id;
+        row.reason = selectedIdleRoute.reason;
+        row.routing_settings = selectedIdleRoute.settings;
+        row.mode = 'existing_session';
+        row.sessionRoute = 'reused';
+        save(row);
+      }
+    }
     if (limitedDispatch(row) || idleQueue) {
       let admission = taskDispatch.admission(row);
       if (admission.reason === 'dispatch_capacity_full') {
@@ -793,7 +806,7 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       if (row.automatic_route && !(idleQueue && row.thread_id)) {
         await reconcileDispatchClaims({ app: row.app, project: row.project });
         diagnostic = ledger?.startDiagnostic?.(row);
-        const route = await withTaskDiagnostic(taskDiagnostic(row), () => routeNative(row, diagnostic));
+        const route = selectedIdleRoute || await withTaskDiagnostic(taskDiagnostic(row), () => routeNative(row, diagnostic));
         diagnostic?.step('selection', route.reason, route.thread_id, { reused: route.sessionRoute === 'reused' });
         taskEventDiagnostic(row, 'selection', {
           reason: route.sessionRoute === 'reused' ? 'session_reused' : route.reason || 'automatic_new',

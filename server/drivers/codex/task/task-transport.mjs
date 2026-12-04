@@ -125,13 +125,20 @@ export async function sendNativeMessage(device, args, auth, deps) {
   assertSendMode(args.app, when);
   return withNativeControl(device, args, auth, { allowBusy: ['now', 'queue'].includes(when), resumeCodex: true },
     async ({ view, row, verdict, env, events, requestId, sel, native, setSetting }) => {
-      if (args.routing_settings) {
-        const target = { app: row.app, project: fusionProject(args.project_path), ...args.routing_settings, when };
-        const diagnostic = auth.routeDiagnostic;
-        let actual, readFailed = false;
+      let actual, readFailed = false;
+      const diagnostic = auth.routeDiagnostic;
+      if (auth.deferredQueue || args.routing_settings) {
         try { actual = await env.routingSettings(row, native, !!diagnostic); }
         catch { readFailed = true; }
         if (actual) rememberRoutingSettings(row, actual);
+      }
+      if (auth.deferredQueue) {
+        const state = actual?.authoritativeStatus ? actual : row;
+        if (state.busy || state.waiting || state.queuePredecessor)
+          throw Object.assign(Error('session_busy_or_waiting'), { outcomeUnknown: false });
+      }
+      if (args.routing_settings) {
+        const target = { app: row.app, project: fusionProject(args.project_path), ...args.routing_settings, when };
         const reason = automaticSessionReason(target, row, actual);
         diagnostic?.step('submit_recheck', reason, row.threadId, codexRouteReadback(row, target, actual, readFailed));
         if (!reusableSessionReason(reason)) throw Object.assign(Error(reason), { outcomeUnknown: false, routingReason: reason });

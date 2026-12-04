@@ -1224,7 +1224,8 @@ export class CodexState extends EventEmitter {
       const turn = busyTurn(thread);
       // Without a prior turn ID, use the active turn returned by resume.
       if (when === 'now' && (!turn?.id || (expectedTurnId != null && turn.id !== expectedTurnId))) throw rejectSteer();
-      if (turn && when === 'idle') throw new Error('Codex 后台会话仍有未结束的轮次');
+      if (turn && when === 'idle') throw Object.assign(new Error('Codex 后台会话仍有未结束的轮次'),
+        { code: 'session_busy_or_waiting', outcomeUnknown: false });
       this.retryAttempts.delete(id);
       const title = Array.from(textInput(input).trim().split('\n')[0]).slice(0, 100).join('').trim();
       if (this.records.get(id)?.untitled && title) await this.renameInsideCommand(id, title);
