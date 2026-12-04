@@ -360,7 +360,7 @@
     if (human < 0) return null;
     const start = headers[human], running = cursorSessionRunning(thread, data);
     const status = running ? 'running' : data.status === 'aborted' ? (data.abortReason === 'error' ? 'error' : 'stopped')
-      : data.status === 'completed' ? 'completed' : 'unknown';
+      : data.status === 'completed' || cursorImageCompletionAt(thread, data) ? 'completed' : 'unknown';
     const startedAt = Number(start.startedAtMs) || Date.parse(start.createdAt || '') || 0;
     return { id: data.latestChatGenerationUUID || start.bubbleId, status, startedAt,
       completedAt: status === 'completed' ? cursorRunCompletedAt(data, start, headers.at(-1), startedAt) : 0 };

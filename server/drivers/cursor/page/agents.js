@@ -28,7 +28,7 @@
   const cursorSessionRunning = (thread, data = cursorSessionServices()?.data.getComposerDataIfLoaded(thread), fallback = false) => {
     // The provider's focused state is presentation state, not a stopped generation.
     if (data?.composerId === thread && ['generating', 'completed', 'aborted'].includes(data.status))
-      return data.status === 'generating';
+      return data.status === 'generating' && !cursorImageCompletionAt(thread, data);
     return !!window.__SSG_COMPOSER_PROVIDER__?.getStates?.().some(row => row.id === thread && row.state === 'generating') || fallback;
   };
 

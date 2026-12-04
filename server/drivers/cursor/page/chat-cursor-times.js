@@ -48,6 +48,19 @@
     return 0;
   };
 
+  const cursorImageCompletionAt = (thread, data) => {
+    if (data?.composerId !== thread || data.isArchived || data.chatGenerationUUID || data.status !== 'generating') return 0;
+    const headers = data.fullConversationHeadersOnly || [];
+    const user = headers.findLast(header => header.type === 1);
+    const message = user && data.conversationMap?.[user.bubbleId];
+    const final = headers.at(-1);
+    const reply = final && data.conversationMap?.[final.bubbleId];
+    if (!message?.context?.selectedImages?.length || message.text?.trim() || final?.type !== 2
+        || reply?.toolFormerData || reply?.thinking || nativeWaiting('cursor', thread)?.waitingToolIds?.length !== 0) return 0;
+    const startedAt = Number(user.startedAtMs) || Date.parse(user.createdAt || '') || 0;
+    return cursorRunCompletedAt(data, user, final, startedAt);
+  };
+
   const cursorSteeredTurnKey = (thread, message, generation) => JSON.stringify([thread, message, generation]);
   const cursorSteeredTurnTerminal = (thread, message, generation) => {
     const data = cursorSessionServices()?.data.getComposerDataIfLoaded(thread);

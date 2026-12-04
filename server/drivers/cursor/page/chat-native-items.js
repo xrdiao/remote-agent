@@ -134,7 +134,9 @@
     const steerRun = live?.chatGenerationUUID && cursorQueue(live)?.isSteeringAvailable?.() ? live.chatGenerationUUID : null;
     return { ...chat, items, questions: cursorNativeQuestions(chat.thread, true), historyBefore, earlier: !!historyBefore && first > 0,
       ...(live?.composerId === chat.thread && {
-        ...(['generating', 'completed', 'aborted'].includes(live.status) && { busy: live.status === 'generating' }),
+        ...(run && run.status !== 'unknown' && { run, busy: run.status === 'running' }),
+        ...(run?.startedAt > 0 && run.completedAt >= run.startedAt
+          && { generation: { start: run.startedAt, end: run.completedAt } }),
         ...(Array.isArray(live.queueItems) && { queued: live.queueItems.map(item => ({ id: item.id, t: item.query, src: 'cursor',
           ...(steerRun && !item.delivery && live.editingQueueItemId !== item.id && { steerRun }) })) }),
       }),

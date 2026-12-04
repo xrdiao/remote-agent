@@ -8,7 +8,7 @@ import vm from 'node:vm';
 const directory = path.join(process.env.CURSOR_QA_CANDIDATE, 'server/drivers');
 const fragments = [
   'cursor/page/composer.js', 'shared/page/composer.js',
-  'cursor/page/menus.js', 'shared/page/menus.js', 'cursor/page/chat-cursor-times.js',
+  'cursor/page/menus.js', 'shared/page/menus.js', 'cursor/page/chat-cursor-times.js', 'cursor/page/chat-extract.js',
   'cursor/page/session-actions.js', 'shared/page/session-actions.js',
 ];
 const source = fragments.map(file => fs.readFileSync(path.join(directory, file), 'utf8')).join('\n');
@@ -110,7 +110,7 @@ function setup() {
       if (state.ambiguous) queued.push({ id: 'concurrent-same-text', query: text });
     },
   } } };
-  const api = vm.runInNewContext(source + '\n({ nativeSessionAction, nativeSettingMenu, dispatchNativeTarget, cursorSteeredTurnTerminal: typeof cursorSteeredTurnTerminal === "function" ? cursorSteeredTurnTerminal : () => null });', {
+  const api = vm.runInNewContext(source + '\n({ nativeSessionAction, nativeSettingMenu, dispatchNativeTarget, cursorImageCompletionAt, cursorNativeQuestions, cursorSteeredTurnTerminal: typeof cursorSteeredTurnTerminal === "function" ? cursorSteeredTurnTerminal : () => null });', {
     taskTiming: rendererTiming(),
     doc: { defaultView: { JSON },
       querySelectorAll: selector => selector.includes('.vscode-model-picker__trigger') ? [modelButton] : [] },
@@ -374,4 +374,48 @@ test('a successor after an unconfirmed terminal leaves the original without a wi
   successor(target);
   tick();
   assert(!api.cursorSteeredTurnTerminal(thread, 'parent-message', runId));
+});
+
+
+test('returning to the owning Cursor session restores its pending question before the action manager reattaches', () => {
+  const { api, target, state } = setup();
+  const question = { name: 'ask_question', params: { questions: [{ id: 'color', prompt: 'Which color?',
+    options: [{ id: 'blue', label: 'Blue' }] }] } };
+  target.capabilities.push({
+    getPendingUserDecisionGroup: () => () => [{ toolCallId: 'question-id' }],
+    getBubbleDataByToolCallId: id => id === 'question-id' ? question : null,
+    getPendingDecisionBubbleIdForToolCall: () => 'bubble-id',
+  });
+  target.fullConversationHeadersOnly.push({ bubbleId: 'bubble-id', type: 2 });
+  target.chatGenerationUUID = '';
+  target.conversationActionManager = null;
+  state.active = 'other-thread';
+  assert.equal(api.cursorNativeQuestions(thread, true), null);
+  state.active = thread;
+  assert.equal(api.cursorNativeQuestions(thread, true).id, 'question-id');
+  target.fullConversationHeadersOnly.push({ type: 1, bubbleId: 'new-user' });
+  assert.equal(api.cursorNativeQuestions(thread, true), null);
+});
+
+test('image-only Cursor completion requires the original native generation and final timing', () => {
+  const { api, target, state } = setup();
+  const user = target.conversationMap['parent-message'];
+  Object.assign(user, { text: '', context: { selectedImages: [{ path: '/qa/image.png' }] } });
+  target.fullConversationHeadersOnly[0].startedAtMs = 1000;
+  target.fullConversationHeadersOnly.push({ bubbleId: 'image-answer', type: 2 });
+  const final = target.conversationMap['image-answer'] = {
+    bubbleId: 'image-answer', type: 2, text: '', requestId: runId, completedAtMs: 2000,
+  };
+  const timestamp = () => api.cursorImageCompletionAt(thread, target);
+  assert.equal(timestamp(), 0, 'the original generation is still active');
+  target.chatGenerationUUID = '';
+  state.waiting = true;
+  assert.equal(timestamp(), 0, 'an unresolved native request is still pending');
+  state.waiting = false;
+  final.requestId = 'next-generation';
+  assert.equal(timestamp(), 0, 'a different reply cannot settle the image');
+  final.requestId = runId;
+  assert.equal(timestamp(), 2000);
+  delete final.completedAtMs;
+  assert.equal(timestamp(), 0, 'absence of a native completion timestamp is not a terminal receipt');
 });

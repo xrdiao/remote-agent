@@ -34,8 +34,9 @@
   const cursorNativeQuestions = (thread = remoteContext?.threadId || activeThread(), mounted = false) => {
     const { data, capability, decisions, terminal } = cursorPendingTool(thread);
     if (terminal || !thread || data?.composerId !== thread) return null;
-    if (mounted && (activeThread() !== thread || !data.chatGenerationUUID
-        || !data.conversationActionManager || data.conversationActionManager.signal.aborted)) return null;
+    // The composer action manager can be rebuilt when switching tabs. The
+    // selected session's pending decision and exact bubble still own the card.
+    if (mounted && (activeThread() !== thread || data.isArchived || data.status === 'aborted')) return null;
     const matches = decisions.filter(decision => capability.getBubbleDataByToolCallId(decision.toolCallId)?.name === 'ask_question');
     if (matches.length !== 1) return null;
     const decision = matches[0];
