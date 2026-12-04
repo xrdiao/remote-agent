@@ -685,6 +685,37 @@ run('Claude Fusion controller finds the exact waiting turn by its native message
   assert.equal(queries.at(-1).stops, 1);
 });
 
+run('Claude Fusion child reports the exact SDK result while the native iterator drains', async () => {
+  const provider = Object.create(getFusionProvider(app), { models: { value: async () => [
+    { id: 'sonnet', efforts: [] },
+  ] } });
+  const threadId = randomUUID(), attemptId = randomUUID();
+  const context = await provider.open({ id: randomUUID(), threadId, project: { root: project, host: '' },
+    nativeProject: { reserved: true } });
+  const draining = Promise.withResolvers(), release = Promise.withResolvers();
+  const marker = 'RA_V570_FUSION_CHILD_OK';
+  drive = (query, input) => {
+    query.finishNative = async () => {
+      draining.resolve();
+      await release.promise;
+    };
+    query.emit(replay(input));
+  };
+  await provider.prepareTask(context, { id: attemptId, model: 'sonnet', effort: '', sessionRoute: 'created' }, { access: 'read' });
+  const sent = await provider.submit(null, context, { requestId: attemptId, text: 'isolated child fixture' }, () => {});
+  const native = { id: sent.messageId, attemptId, generationId: sent.turnId };
+  assert.equal((await provider.readTurn(null, context, native)).current, true);
+  const query = queries.at(-1);
+  asResult(query, query.input, marker);
+  try {
+    await draining.promise;
+    const result = await provider.readTurn(null, context, native);
+    assert.deepEqual([result.id, result.current, result.ended, result.completed, result.text],
+      [attemptId, false, true, true, marker]);
+    assert.equal((await provider.readTurn(null, context, { ...native, generationId: randomUUID() })).accepted, undefined);
+  } finally { release.resolve(); }
+});
+
 const loginNotice = 'Not logged in · Please run /login';
 const expiredNotice = 'OAuth token has expired. Please obtain a new token or refresh your existing token.';
 function assertAuthFailure(task, detail) {

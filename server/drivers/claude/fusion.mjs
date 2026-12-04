@@ -169,8 +169,13 @@ export const fusionClaude = {
       if (error.code === 'native_session_missing') return [];
       throw error;
     });
-    if (turn?.accepted && (!generationId || generationId === turn.messageId))
-      return receipt(ref, turn.messageId, turn.snapshot(), history, !turn.finished && live === turn);
+    if (turn?.accepted && (!generationId || generationId === turn.messageId)) {
+      // The exact SDK result can arrive before the iterator and transcript finish draining.
+      // A Fusion observer must see that result as soon as the turn is no longer current.
+      const final = turn.finished;
+      const result = final?.resultId && ['completed', 'failed'].includes(final.state) ? final : turn.snapshot();
+      return receipt(ref, turn.messageId, result, history, !final && live === turn);
+    }
     if (exact) {
       const recovered = await claudeCode.recover(ref, id, id);
       if (recovered) return receipt(ref, id, recovered, history, false);
