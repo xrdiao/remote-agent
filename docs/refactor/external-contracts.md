@@ -80,8 +80,8 @@ Devin 后台使用受保护的 `RA_DEVIN_BIN` 绝对路径，或通过 PATH 与 
 
 | 接口 | 使用字段及退化行为 |
 | --- | --- |
-| CLI 启动 | 受保护包装器 `agy acp`（stdio）、`agy models`（文本模型行）。使用绝对路径 `RA_AGY_BIN` 时不再查找其他启动目标。 |
-| ACP 握手 | `initialize` 读 `protocolVersion=1`、`agentInfo.version`、`agentCapabilities`。未登录、无包装器或握手失败返回各自原因。 |
+| CLI 启动 | `agy acp`（stdio）、`agy models`（文本模型行）共用启动选择。指定绝对路径 `RA_AGY_BIN` 时只启动该包装脚本并报告 `protected: true`。未设置时从 PATH 和 `~/.local/bin` 选取可执行文件并报告 `protected: false`。 |
+| ACP 握手 | `initialize` 读 `protocolVersion=1`、`agentInfo.version`、`agentCapabilities`。未登录、CLI 不存在、包装器不可用或握手失败分别返回原因。 |
 | 会话 | `session/list` 的 `sessionId,cwd,title,updatedAt,nextCursor`；`session/new/load` 与 `session/close` 用同一原生 UUID 和项目。 |
 | 消息与控制 | `session/prompt` 的字符串请求 ID、`session/update` 的消息与工具 chunk、`stopReason`；`session/cancel`；`session/request_permission` 的 JSON-RPC ID、`toolCallId`、`optionId`、执行命令的 `rawInput.CommandLine`。 |
 | 设置与附件 | `session/set_config_option` 读回 `model,thought_level,mode`；按握手能力传 ACP `image`、`resource` blocks。 |

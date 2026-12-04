@@ -17,6 +17,7 @@ import { requireAgyFusionTools, toolNotReady } from './fusion-mcp.mjs';
 export const agyDriver = createAgyDriver(agy, agyQueue);
 const name = 'Antigravity';
 const reasons = {
+  agy_cli_unavailable: '未在 PATH 或 ~/.local/bin 找到可执行的 Antigravity CLI',
   agy_wrapper_unavailable: '找不到可执行的 Antigravity CLI 包装器',
   agy_wrapper_path_invalid: 'RA_AGY_BIN 需要填写包装器的绝对路径',
   agy_wrapper_bypass_refused: '请选择受保护的 Antigravity CLI 包装器',

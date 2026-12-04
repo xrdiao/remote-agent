@@ -64,9 +64,8 @@ async function until(check, timeout = 2500) {
   assert.fail('fixture did not reach expected state');
 }
 
-test('agy launches only a validated wrapper and does not fall through on explicit failure', async () => {
-  assert.equal((await agyExecutable({ env, home })).file, wrapper);
-  assert.equal((await agyExecutable({ env: { PATH: bin }, home })).file, wrapper);
+test('agy validates the explicit wrapper and does not fall through on failure', async () => {
+  assert.deepEqual(await agyExecutable({ env, home }), { file: wrapper, protected: true });
   await assert.rejects(agyExecutable({ env: { ...env, RA_AGY_BIN: 'agy' }, home }), { code: 'agy_wrapper_path_invalid' });
   await assert.rejects(agyExecutable({ env: { ...env, RA_AGY_BIN: path.join(home,'missing') }, home }), { code: 'agy_wrapper_unavailable' });
   const install = path.join(home, '.local', 'opt', 'agy');
@@ -75,11 +74,52 @@ test('agy launches only a validated wrapper and does not fall through on explici
   await fs.writeFile(leaf, '#!/bin/sh\nexit 75\n', { mode: 0o700 });
   const alias = path.join(bin, 'alias');
   await fs.symlink(leaf, alias);
-  await assert.rejects(agyExecutable({ env: { ...env, RA_AGY_BIN: alias }, home }), { code: 'agy_wrapper_bypass_refused' });
+  for (const target of [leaf, alias, process.execPath]) {
+    await assert.rejects(agyExecutable({ env: { ...env, RA_AGY_BIN: target }, home }), {
+      code: target === process.execPath ? 'agy_wrapper_required' : 'agy_wrapper_bypass_refused',
+    });
+  }
   const failed = path.join(bin, 'bad-wrapper');
   await fs.writeFile(failed, '#!/bin/sh\nexit 70\n', { mode: 0o700 });
   await assert.rejects(AgyClient.connect({ env: { ...env, RA_AGY_BIN: failed }, cwd: root, requestMs: 500 }),
-    { code: 'agy_handshake_failed' });
+    { code: 'agy_handshake_failed', protected: true });
+});
+
+test('agy can start a plain native executable without a configured wrapper', async () => {
+  const plain = path.join(home, '.local', 'bin', 'agy');
+  const cwd = await fs.mkdtemp(path.join(home, 'agy-plain-'));
+  const blockedBin = await fs.mkdtemp(path.join(home, 'agy-not-executable-'));
+  await fs.mkdir(path.dirname(plain), { recursive: true });
+  await fs.symlink(process.execPath, plain);
+  await fs.writeFile(path.join(blockedBin, 'agy'), '#!/bin/sh\nexit 71\n');
+  // The native Node executable treats the ACP argument as this isolated fixture's entry file.
+  await fs.writeFile(path.join(cwd, 'acp'), 'process.argv.push("acp"); import(process.env.RA_AGY_FIXTURE_FILE);\n');
+  const plainEnv = { ...env, PATH: blockedBin };
+  delete plainEnv.RA_AGY_BIN;
+  assert.deepEqual(await agyExecutable({ env: plainEnv, home }), { file: plain, protected: false });
+  assert.deepEqual(await agyExecutable({ env: { PATH: path.dirname(plain) }, home: cwd }),
+    { file: plain, protected: false });
+  const runtime = new AgyRuntime({ home: cwd,
+    connect: settings => AgyClient.connect({ ...settings, env: plainEnv, requestMs: 1000 }) });
+  try {
+    const adapter = createAgyTaskAdapter(definition, { runtime, driver: createAgyDriver(runtime) });
+    const routes = createNativeTaskRoutes(() => ({ agy: { definition, task: adapter } }));
+    const info = await routes.discoverNativeApps(device, auth.allowSession);
+    assert.equal(info.apps.agy.available, true);
+    assert.equal(info.apps.agy.compatibility.transports[0].protected, false);
+  } finally { runtime.close(); }
+});
+
+test('agy distinguishes an absent CLI from a configured wrapper that failed to start', async () => {
+  const missing = await fs.mkdtemp(path.join(home, 'agy-missing-cli-'));
+  await assert.rejects(agyExecutable({ env: { PATH: missing }, home: missing }),
+    { code: 'agy_cli_unavailable', protected: false });
+  const runtime = new AgyRuntime({ home: root, connect: settings => AgyClient.connect({
+    ...settings, env: { ...env, PATH: bin, RA_AGY_BIN: path.join(missing, 'agy') }, requestMs: 1000,
+  }) });
+  try {
+    assert.deepEqual(await runtime.probe(), { available: false, reason: 'agy_wrapper_unavailable', protected: true });
+  } finally { runtime.close(); }
 });
 
 test('agy shipped launch targets contain no literal installation bypass', async () => {
@@ -136,6 +176,7 @@ test('agy discovery filters by canonical cwd and loads only the requested transc
     const binding = await nativeSession(driver);
     const info = await routes.discoverNativeApps(device, auth.allowSession);
     assert.equal(info.apps.agy.compatibility.transports[0].protocol_version, 1);
+    assert.equal(info.apps.agy.compatibility.transports[0].protected, true);
     assert.equal(info.apps.agy.compatibility.transports[0].versions.cli, '1.5.23');
     const rows = await driver.session.listSessions(root);
     assert.deepEqual(rows.map(row => row.sessionId), [binding.threadId]);

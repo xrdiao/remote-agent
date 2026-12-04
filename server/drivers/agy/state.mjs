@@ -118,9 +118,9 @@ export class AgyRuntime extends EventEmitter {
         this.recheckAt = Date.now() + timing('agy_reconnect');
         client.close();
       }
-      return { available: !reason, reason, protected: true, version: client.info.agentInfo?.version,
+      return { available: !reason, reason, protected: client.protected, version: client.info.agentInfo?.version,
         protocolVersion: client.info.protocolVersion, capabilities };
-    } catch (error) { return { available: false, reason: error.code || 'agy_handshake_failed', protected: true }; }
+    } catch (error) { return { available: false, reason: error.code || 'agy_handshake_failed', protected: error.protected }; }
   }
 
   async list(project) {

@@ -9,7 +9,7 @@ const unavailable = new Set(['native_catalog_not_ready', 'native_window_not_read
   'native_creation_window_missing_or_ambiguous', 'native_project_context_pending', 'native_creation_adapter_unavailable',
   'native_operation_unsupported', 'native_task_control_receipt_unavailable', 'claude_authentication_failed',
   'native_setting_not_available', 'native_menu_unavailable', 'native_settings_receipt_unconfirmed',
-  'agy_wrapper_unavailable', 'agy_wrapper_path_invalid', 'agy_wrapper_bypass_refused', 'agy_wrapper_required',
+  'agy_cli_unavailable', 'agy_wrapper_unavailable', 'agy_wrapper_path_invalid', 'agy_wrapper_bypass_refused', 'agy_wrapper_required',
   'agy_handshake_failed', 'agy_protocol_unsupported', 'agy_authentication_failed']);
 const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 

@@ -28,10 +28,12 @@ export class AgyClient extends EventEmitter {
   }
 
   static async connect({ executable = agyExecutable, spawnProcess = spawn, env = process.env, cwd, requestMs } = {}) {
-    const { file } = await executable({ env });
-    const child = spawnProcess(file, ['acp'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-    const client = new AgyClient(child, { requestMs });
+    const { file, protected: protectedPath } = await executable({ env });
+    let client;
     try {
+      const child = spawnProcess(file, ['acp'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      client = new AgyClient(child, { requestMs });
+      client.protected = protectedPath;
       const init = await client.request('initialize', {
         protocolVersion: 1, clientInfo: { name: 'Remote Agent', version: '1' }, clientCapabilities: {},
       });
@@ -39,9 +41,10 @@ export class AgyClient extends EventEmitter {
       client.info = init;
       return client;
     } catch (cause) {
-      client.close();
-      if (cause.code === 'agy_authentication_failed' || cause.code === 'agy_protocol_unsupported') throw cause;
-      throw agyError('temporarily_unavailable', 'agy_handshake_failed', cause);
+      client?.close();
+      const error = ['agy_authentication_failed', 'agy_protocol_unsupported'].includes(cause.code)
+        ? cause : agyError('temporarily_unavailable', 'agy_handshake_failed', cause);
+      throw Object.assign(error, { protected: protectedPath });
     }
   }
 
