@@ -161,15 +161,18 @@ export const fusionClaude = {
   async readTurn(_agent, { ref, native }, { id = '', attemptId = '', generationId = '' } = {}) {
     id ||= attemptId;
     const live = current(ref), latest = owns(ref, claudeCode.latest(ref));
-    const turn = id && id === attemptId ? claudeCode.find(ref, id, attemptId) : !id && (live || latest);
+    // Claude Fusion submits the same UUID as task ID and native message ID.
+    // Main-controller stop and recovery supply the recorded native message ID.
+    const exact = id && (!attemptId || id === attemptId) && (!generationId || id === generationId);
+    const turn = id ? exact && claudeCode.find(ref, id, id) : live || latest;
     const history = native.reserved && !live && !latest && !id ? [] : await claudeDriver.session.readHistory(ref).catch(error => {
       if (error.code === 'native_session_missing') return [];
       throw error;
     });
     if (turn?.accepted && (!generationId || generationId === turn.messageId))
       return receipt(ref, turn.messageId, turn.snapshot(), history, !turn.finished && live === turn);
-    if (id && id === attemptId && (!generationId || generationId === id)) {
-      const recovered = await claudeCode.recover(ref, id, attemptId);
+    if (exact) {
+      const recovered = await claudeCode.recover(ref, id, id);
       if (recovered) return receipt(ref, id, recovered, history, false);
       if (history.some(row => matchesUser(row, ref.threadId, id)))
         return receipt(ref, id, {}, history, false);

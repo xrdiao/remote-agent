@@ -651,6 +651,40 @@ run('Fusion Claude passes chosen settings to the SDK, consumes the permission re
   assert.equal(query.stops, 1);
 });
 
+run('Claude Fusion controller finds the exact waiting turn by its native message ID alone', async () => {
+  const provider = Object.create(getFusionProvider(app), { models: { value: async () => [
+    { id: 'sonnet', efforts: [] },
+  ] } });
+  const threadId = randomUUID(), messageId = randomUUID();
+  const context = await provider.open({ id: randomUUID(), threadId, project: { root: project, host: '' },
+    nativeProject: { reserved: true } });
+  const requestId = 'fusion-controller-create-work-permission';
+  drive = async (query, input) => {
+    query.emit(replay(input));
+    query.interrupt = async () => {
+      query.stops++;
+      query.emit(linked(input, 'result', { subtype: 'error_during_execution', terminal_reason: 'aborted_streaming', is_error: true }));
+      return { still_queued: [] };
+    };
+    await query.options.canUseTool('mcp__ra-fusion__ra_fusion', { action: 'create_work' },
+      { requestId, toolUseID: 'fusion-controller-create-work', signal: new AbortController().signal });
+  };
+  await provider.prepareTask(context, { id: messageId, model: 'sonnet', effort: '', sessionRoute: 'created' }, { access: 'write' });
+  const sent = await provider.submit(null, context, { requestId: messageId, text: 'isolated Fusion fixture' }, () => {});
+  await wait(() => provider.status(null, context), row => row.state.waiting === requestId);
+  try {
+    const turn = await provider.readTurn(null, context, { id: sent.messageId, generationId: sent.turnId });
+    assert.deepEqual([turn.threadId, turn.id, turn.turnId, turn.current], [threadId, messageId, messageId, true]);
+    const mismatch = await provider.readTurn(null, context, { id: messageId, attemptId: randomUUID() });
+    assert.equal(mismatch.current, undefined);
+  } finally {
+    await provider.stop(null, context, sent);
+  }
+  const stopped = await wait(() => provider.readTurn(null, context, { id: messageId }), turn => turn.ended);
+  assert.equal(stopped.current, false);
+  assert.equal(queries.at(-1).stops, 1);
+});
+
 const loginNotice = 'Not logged in · Please run /login';
 const expiredNotice = 'OAuth token has expired. Please obtain a new token or refresh your existing token.';
 function assertAuthFailure(task, detail) {
