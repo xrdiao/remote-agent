@@ -123,13 +123,13 @@ test('Grok answers only the exact native request including integer zero and pres
   const turn = await send(cli, ref, 'permission-yes', 'permission');
   assert(await cli.accepted(turn));
   const request = await pendingPermission(cli, turn);
-  assert.equal(request.id, '0');
+  assert.equal(request.id, 'grok:n:0');
   assert.equal(request.wireId, 0);
   assert.equal(request.toolId, 'command\nfixture-tool');
   await assert.rejects(send(cli, ref, 'overwrite', 'must not submit'), { code: 'session_busy_or_waiting' });
   assert.throws(() => cli.answer(turn, '1', 'once'), { code: 'native_approval_not_current' });
-  assert.throws(() => cli.answer(turn, '0', 'always'), { code: 'native_approval_not_current' });
-  assert.equal(await cli.approvalEvidence(cli.answer(turn, '0', 'once')), request.toolId);
+  assert.throws(() => cli.answer(turn, 'grok:n:0', 'always'), { code: 'native_approval_not_current' });
+  assert.equal(await cli.approvalEvidence(cli.answer(turn, 'grok:n:0', 'once')), request.toolId);
   await turn.completion.promise;
   assert.equal(turn.state, 'completed');
   const tool = (await cli.history(ref)).rows.find(row => row.role === 'tool');
@@ -137,8 +137,8 @@ test('Grok answers only the exact native request including integer zero and pres
   assert.equal(tool.tool.status, 'completed');
   const rejected = await send(cli, ref, 'permission-no', 'deny');
   assert(await cli.accepted(rejected));
-  assert.equal((await pendingPermission(cli, rejected)).id, '0');
-  cli.answer(rejected, '0', 'reject');
+  assert.equal((await pendingPermission(cli, rejected)).id, 'grok:n:0');
+  cli.answer(rejected, 'grok:n:0', 'reject');
   await rejected.completion.promise;
   assert.equal(rejected.state, 'cancelled');
 });

@@ -33,7 +33,10 @@ export function catalogProvesAbsence(app, threadId, catalog) {
 async function provesAbsence(selection, signal) {
   if (selection.project.host) return false;
   const native = getUiAdapter(selection.app)?.adapter.sessionMissing;
-  if (native) return native(selection, signal);
+  if (native) {
+    const result = await native(selection, signal);
+    if (result !== undefined) return result;
+  }
   if (agentDefinitions[selection.app]?.ui?.project?.recoveryCatalog) return desktopSelectionMissing(selection, signal);
   return false;
 }

@@ -1,6 +1,9 @@
 import { timing } from '../../task-timing.mjs';
 import { fusionWindowInUse } from '../../fusion/state.mjs';
 import { cursorComposer } from './composer.mjs';
+import { grokUi } from './acp/ui.mjs';
+import { GROK_WINDOW } from './acp/client.mjs';
+import { grokAcp, isGrokThread } from './acp/state.mjs';
 import { agentDefinitions } from '../../agents/definitions.mjs';
 import { stopWindowThread, windowQueue } from '../../apps/capabilities/window-actions.mjs';
 import { Cdp, cdpRead, awaitCdpRead, pollUntil } from '../../cdp.mjs';
@@ -8,7 +11,7 @@ import { changeDesktopFiles, desktopUsageContext, showDesktopSettings, terminalP
 import { fusionModelMenu } from '../../apps/capabilities/fusion-model-menu.mjs';
 import { ConversationRef, SessionBinding } from '../../session/binding.mjs';
 import { localFilePath, mod, samePath } from '../../../lib/platform.mjs';
-import { cursorSource } from '../../native-windows.mjs';
+import { cursorSource, nativeTargets } from '../../native-windows.mjs';
 import { editorRoots } from '../../../lib/files.mjs';
 import { helpersCall, PAGE_SRC } from '../../page/build.mjs';
 import { cursorUsage } from '../../agent/primitives.mjs';
@@ -54,6 +57,16 @@ const projectPanelHidden = `(() => {
 export const capabilities = agentDefinitions.cursor.ui.capabilities;
 
 export const navigation = {
+  async backendAttach(request) {
+    if (this.fusionBinding) return;
+    if (request.windowId === GROK_WINDOW || isGrokThread(request.threadId) && !request.windowId) return request;
+    if (!request.windowId && !request.threadId && !request.project?.host
+        && !nativeTargets().some(row => row.app === 'cursor') && (await grokAcp.probe()).available) return request;
+  },
+  backendProject(root, newSession, threadId) {
+    if (!this.fusionBinding && (isGrokThread(threadId) || !threadId && this.nativeTransport === 'backend'))
+      return { project: { root }, newSession, threadId };
+  },
   async projectSession(thread, stored) {
     const row = await this.cdp.evaluate(helpersCall(`nativeSessionInfo('cursor', ${JSON.stringify(thread)}, 'context')`));
     const root = row.cwd || (!row.projectless && stored?.workspaceConfirmed && stored.workspace);
@@ -136,11 +149,11 @@ export const navigation = {
   },
 
   threadCarrier(req) {
-    return cursorSource(req.threadId, req.project);
+    if (!isGrokThread(req.threadId)) return cursorSource(req.threadId, req.project);
   },
 
-  canReuseWindow(_req, source) {
-    return !source || source.cdp.wsUrl === this.cdp.wsUrl;
+  canReuseWindow(req, source) {
+    return !isGrokThread(req.threadId) && (!source || source.cdp.wsUrl === this.cdp.wsUrl);
   },
 
   async sameWindowOptions(req, origin) {
@@ -174,6 +187,21 @@ const readMenu = function (kind, requestId) { return this.readCursorMenu(kind, r
 const pickMenu = function (kind, label) { return this.withCursorUiRead(() => this.pickCursorMenu(kind, label)); };
 
 export const adapter = {
+  attachBackend: grokUi.attach,
+  setBackendMode: grokUi.setMode,
+  async discoverWithoutWindow(report) {
+    const state = await grokAcp.probe();
+    if (!state.available) {
+      report?.push({ app: 'cursor', windows: 0, error: state.reason });
+      return [];
+    }
+    return [{ id: 'cursor', app: 'cursor', title: 'Grok', kind: 'local', windowId: GROK_WINDOW }];
+  },
+  async sessionMissing(selection) {
+    if (selection.windowId !== GROK_WINDOW || !isGrokThread(selection.threadId)) return;
+    const rows = await grokAcp.list(selection.project.root);
+    return !rows.some(row => row.id === selection.threadId);
+  },
   answerTerminalButton(item, actionId, label) {
     if (!actionId || !['Run', 'Skip'].includes(label)) return;
     return this.cdp.evaluate(helpersCall(`nativeSessionAction('cursor', ${JSON.stringify(this.threadId)}, 'terminalPermission', ${JSON.stringify({ item, actionId, label })})`));
@@ -519,6 +547,7 @@ async toggleMax() {
 };
 
 export const nativeCapabilities = {
+  backend: grokUi,
   window: {
     composer: { directSubmit: true, typeDraft: adapter.typeDraft, submitPrompt: adapter.submitPrompt },
     actions: { stop: stopWindowThread, question: answerCursorQuestion },

@@ -1,5 +1,5 @@
 import { createOpenCodeTaskAdapter, fusionOpenCode, openCodeOverview, openCodeDriver, openCodeUi } from '../drivers/opencode/index.mjs';
-import { cursorDriver, cursorOverview, cursorTask, cursorUi, CursorWindowProvider } from '../drivers/cursor/index.mjs';
+import { cursorDriver, cursorLifecycle, cursorOverview, cursorTask, cursorUi, CursorWindowProvider } from '../drivers/cursor/index.mjs';
 import { devinDriver, devinLifecycle, devinOverview, devinTask, devinUi, DevinWindowProvider } from '../drivers/devin/index.mjs';
 import { defineTaskAdapter } from '../integrations/ra-mcp/task-adapter.mjs';
 import { backgroundCodex, codexDriver, codexOverview, codexTask, codexUi as codex, CodexWindowProvider } from '../drivers/codex/index.mjs';
@@ -14,7 +14,7 @@ import { agyDriver, agyUi, agyOverview, agyQueue, createAgyTaskAdapter, fusionAg
 const editor = app => EDITORS.find(item => item.app === app);
 const bindings = {
   cursor: { overview: cursorOverview, implementation: cursorUi, task: cursorTask, discover: cursorDriver.runtime.discover,
-    fusion: { window: new CursorWindowProvider(agentDefinitions.cursor) } },
+    fusion: { window: new CursorWindowProvider(agentDefinitions.cursor) }, lifecycle: cursorLifecycle },
   devin: { overview: devinOverview, implementation: devinUi, task: devinTask, discover: devinDriver.runtime.discover,
     fusion: { window: new DevinWindowProvider(agentDefinitions.devin) }, lifecycle: devinLifecycle },
   codex: { overview: codexOverview, implementation: codex, task: codexTask, discover: codexDriver.runtime.discover,

@@ -59,7 +59,7 @@ export const bindingMethods = {
     if (carrier) req = await navigation.bindThreadCarrier.call(this, req, carrier);
     if (req.project && !req.project.host) req = { ...req, project: { ...req.project, root: localFilePath(req.project.root) } };
     if (isWindowlessUi(app)) return agent.adapter.attach.call(this, req);
-    const backend = navigation?.backendAttach?.call(this, req);
+    const backend = await navigation?.backendAttach?.call(this, req);
     if (backend) return agent.adapter.attachBackend.call(this, backend);
     if (sameWindow && await navigation?.reuseVisibleOwner?.call(this, req, origin)) return;
     if (req.resume && this.bindingReady && this.cdp?.ws?.readyState === 1 && this.app === app

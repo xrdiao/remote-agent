@@ -60,10 +60,14 @@ export function defineAgentDefinitions(entries) {
 export const agentDefinitions = defineAgentDefinitions([
   {
     id: 'cursor', name: 'Cursor', role: 'executor',
-    ui: { editorBin: 'cursor', chatgpt: { read: true, requiresWindow: true }, project: { grouped: true, exactWindowsCatalog: true, requireConfirmedRoot: true, recoveryCatalog: 'complete' }, chat: { prefetchThinking: true, reopenComposer: true }, menu: { sharedRead: ['model', 'effort'] }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CDP_URL', port: 'CDP_PORT', defaultPort: 9222 }, capabilities: { ...desktopUi } },
-    task: { order: 2, catalogOrder: 1, transports: { window: 'cursor:cdp' }, desktopDispatch: true, legacyDesktopCallback: true,
+    ui: { overviewOrder: 4, editorBin: 'cursor', chatgpt: { read: true, requiresWindow: true }, project: { grouped: true, exactWindowsCatalog: true, requireConfirmedRoot: true, recoveryCatalog: 'complete' }, chat: { prefetchThinking: true, reopenComposer: true }, menu: { sharedRead: ['model', 'effort'] }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CDP_URL', port: 'CDP_PORT', defaultPort: 9222 }, capabilities: { ...desktopUi } },
+    task: { order: 2, catalogOrder: 1, transports: { window: 'cursor:cdp', backend: 'cursor:acp' },
+      addressing: { window: { otherWindows: true }, backend: { windowId: 'backend', create: true,
+        sendModes: ['idle', 'queue'], fencedSubmission: true, directSubmissionFence: true } },
+      createTransport: 'cursor:cdp', desktopDispatch: true, legacyDesktopCallback: true,
       exactWindowActions: true, generationBound: true, projectlessContext: true, waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
-      capabilities: { ...nativeTask, archiveSession: false, nativeQueue: true, steer: true } },
+      capabilities: { ...nativeTask, archiveSession: false, nativeQueue: true, steer: true, raQueue: true,
+        closeSession: true, sharedSessionDirectory: false, crossTransportActiveInteraction: false } },
     fusion: { kind: 'window', modelCatalog: { adaptiveIds: ['default', 'auto', 'Auto', 'auto-smart'],
       adaptiveDescription: 'Cursor 原生 Auto；内部型号未知，按当前软件计费口径比较。' }, projectBoundCarrier: true, clientAssignedThread: true, settingsReceipt: true, guardSingleSession: true,
       routes: { window: { transport: 'native', ...fusionRoles } } },

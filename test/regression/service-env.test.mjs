@@ -19,3 +19,8 @@ test('OpenCode serve is bound to loopback using an absolute native binary', () =
   assert.deepEqual(launch.argv, ['/fixture/opencode', 'serve', '--hostname', '127.0.0.1', '--port', '4017']);
   assert.throws(() => serviceLaunch('opencode', { executable: 'opencode' }), /absolute executable/);
 });
+
+test('the relay allowlist preserves an explicit Grok ACP launcher', () => {
+  const launch = serviceLaunch('relay', { environment: { RA_CURSOR_BIN: '/fixture/wrapped-grok' } }, [], {});
+  assert.equal(launch.env.RA_CURSOR_BIN, '/fixture/wrapped-grok');
+});

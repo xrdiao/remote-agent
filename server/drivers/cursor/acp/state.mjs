@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -194,7 +195,9 @@ export class GrokAcpRuntime extends EventEmitter {
 
   async release(client, id) {
     if (client.closed) return;
-    await client.call('session/close', { sessionId: rawId(id) });
+    const result = await client.call('session/close', { sessionId: rawId(id) });
+    const state = result?._meta?.['x.ai/closeOutcome'];
+    if (state !== 'closed' && state !== 'notResident') throw unknown('grok_acp_receipt_invalid');
   }
 
   async access(binding, action) {
@@ -343,9 +346,13 @@ export class GrokAcpRuntime extends EventEmitter {
   permission(client, frame) {
     if (frame.method !== 'session/request_permission') return client.reject(frame.id);
     const raw = frame.params?.sessionId, turn = nativeGrokId(raw) && this.active.get(prefix + raw);
-    const wireId = frame.id, id = String(wireId), tool = frame.params?.toolCall, list = frame.params?.options;
+    const wireId = frame.id, tool = frame.params?.toolCall, list = frame.params?.options;
     const numeric = Number.isSafeInteger(wireId) && wireId >= 0;
-    if (!turn || turn.client !== client || !this.owns(turn) || !(numeric || requestIdValue(wireId))
+    // The ledger requires a nontrivial string ID. Keep distinct JSON-RPC
+    // number and string identities, and answer the original wire ID.
+    const id = numeric ? 'grok:n:' + wireId : requestIdValue(wireId)
+      ? 'grok:s:' + createHash('sha256').update(wireId).digest('hex') : null;
+    if (!turn || turn.client !== client || !this.owns(turn) || !id
         || !toolIdValue(tool?.toolCallId) || !Array.isArray(list) || list.length > 20
         || list.some(row => !requestIdValue(row?.optionId)) || new Set(list.map(row => row.optionId)).size !== list.length
         || turn.pending.has(id)) {
@@ -384,7 +391,7 @@ export class GrokAcpRuntime extends EventEmitter {
     if (!this.owns(turn) || !turn.accepted || choices?.length !== 1 || !kind)
       throw refused('native_approval_not_current');
     const progress = Promise.withResolvers();
-    turn.approvals.set(request.toolId, progress);
+    turn.approvals.set(request.toolId, { ...progress, decision });
     try { turn.client.respond(request.wireId, { outcome: { outcome: 'selected', optionId: choices[0].optionId } }); }
     catch (error) { turn.approvals.delete(request.toolId); throw error; }
     turn.pending.delete(id);
@@ -415,7 +422,8 @@ export class GrokAcpRuntime extends EventEmitter {
     turn.observedAt = Date.now();
     if (state === 'failed' && !turn.accepted) turn.rows.pop();
     turn.pending.clear();
-    for (const approval of turn.approvals.values()) approval.resolve();
+    for (const [toolId, approval] of turn.approvals)
+      approval.resolve(state === 'cancelled' && !turn.cancelSent && approval.decision === 'reject' ? toolId : undefined);
     turn.approvals.clear();
     turn.acceptance.resolve(turn.accepted);
     this.changed(turn);
@@ -436,6 +444,7 @@ export class GrokAcpRuntime extends EventEmitter {
       diagnosticEvent('receipt', { reason: turn.reason || 'readback_matched',
         thread_id: turn.binding.threadId, native_request_id: turn.requestId, native_result_id: turn.resultId });
     }
+    turn.nativeObservedAt = turn.observedAt;
     this.emit('change', turn.binding, turn, turn.terminal);
     dispatchQueueChanged('cursor');
   }

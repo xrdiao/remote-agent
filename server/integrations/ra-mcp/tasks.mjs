@@ -409,7 +409,7 @@ const emptyCreationNote = row => agentDefinitions[row.app]?.task?.reconcileEmpty
   ? agentDefinitions[row.app].task.reconcileEmptyCreation : '';
 function canReconcileFencedSubmission(row) {
   const boundary = row.dispatch_boundary;
-  return agentDefinitions[row.app]?.task?.fencedSubmission === true
+  return taskAddressCapability(row.app, row.window_id, 'fencedSubmission')
     && ['UNKNOWN', 'SUBMITTING'].includes(row.state) && !row.submitted
     && !!row.thread_id && row.native_request_id === row.task_id && boundary?.phase === 'submitting'
     && boundary.request_id === row.task_id && boundary.thread_id === row.thread_id && !!boundary.message_id;

@@ -326,7 +326,9 @@ export function createCursorTaskAdapter(definition) {
         return { app, ready: false };
       }
       const snapshot = await (context.legacyCatalog?.() || readDesktopCatalog(context.device, context.allowSession, context.deps));
-      const report = await probeDesktopAgent(app, snapshot, { existingSessionInteractions: true });
+      const report = await probeDesktopAgent(app, { ...snapshot,
+        rows: snapshot.rows.filter(row => row.transport !== definition.task.transports.backend && row.windowId !== definition.task.addressing.backend.windowId),
+      }, { existingSessionInteractions: true });
       report.capabilities = { ...report.capabilities, archiveSession: definition.task.capabilities.archiveSession };
       return { app, state: report.service_available ? 'ready' : 'unavailable',
         compatibility: await snapshot.native.compatibility?.(app), observedAt: Date.now(),

@@ -3,6 +3,7 @@ import { editorRoots } from '../../../lib/files.mjs';
 import { storedProjectSession } from '../../project-windows.mjs';
 import { nativeTargets, nativeWindowAt } from '../../native-windows.mjs';
 import { helpersCall } from '../../page/build.mjs';
+import { grokOverview } from './acp/overview.mjs';
 
 // Cursor's native header list is global to the application, not a list of
 // threads owned by the renderer that returned it. Empty URI can also mean an
@@ -37,7 +38,11 @@ async function prepareMcp() {
 }
 
 export const cursorOverview = {
-  prepareMcp,
+  ...grokOverview,
+  async prepareMcp() {
+    const [windows] = await Promise.all([prepareMcp(), grokOverview.refresh()]);
+    return windows;
+  },
   windowRows(row) { return !!row.workspace; },
   includeLocalRows: true,
   reconcileRow(value, known) {
