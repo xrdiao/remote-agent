@@ -19,6 +19,7 @@ import { nativeWindow } from './native-windows.mjs';
 import { captureOperation } from './operations.mjs';
 import { ConnectionView } from './session/connection-view.mjs';
 import { bindingMethods } from './session/navigation.mjs';
+import { isCurrentMcpMutation, isSessionMutationMessage, withSessionMutation } from './session/mutation.mjs';
 import { ConversationRef } from './session/binding.mjs';
 import { subscriptionMethods } from './session/subscriptions.mjs';
 import { agentDefinitions, isHeadlessAgent, isWindowAgent } from './agents/definitions.mjs';
@@ -228,7 +229,7 @@ export class Session extends AgentContext {
       await cdpRead.run(null, () => this.fusionWorker().ensureMain());
     binding.assertCurrent(this);
     const route = resolveRoute(this, msg.t);
-    const execute = async () => {
+    const dispatchCurrent = async () => {
       binding.assertCurrent(this);
       if (msg.t === 'draft') {
         if (msg.sel !== this.selectionKey()) throw new Error('会话已切换，草稿未同步');
@@ -245,6 +246,8 @@ export class Session extends AgentContext {
       const readOnly = flag(route?.readOnly, this, msg);
       return await (readOnly || this.codexBackend ? this.dispatch(msg) : this.withFocus(() => { binding.assertCurrent(this); return this.dispatch(msg); }));
     };
+    const execute = isSessionMutationMessage(msg) && !(this.controlAuthorization && isCurrentMcpMutation(binding))
+      ? () => withSessionMutation(binding, 'pwa', dispatchCurrent) : dispatchCurrent;
     if (route?.native && !agentDefinitions[this.app]?.ui?.applyNativeRouteLeases) return execute();
     const target = /^(?:project|thread):/.test(msg.id || '') ? parseAgentRef(msg.id).windowId : binding.windowId;
     if (windowOperationLocked(binding.app, target, this)) throw new Error('窗口正在批量处理会话，请稍后操作');

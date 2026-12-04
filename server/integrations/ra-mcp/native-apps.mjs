@@ -1,5 +1,6 @@
 // Compatibility entry points for RA MCP/Hub. The resolver owns dispatch;
 // legacy transport code stays behind the Task Adapter binding.
+import { withSessionMutation } from '../../session/mutation.mjs';
 import { diagnosticEvent, taskDiagnostic, withTaskDiagnostic } from '../../agent/task-diagnostics.mjs';
 import { AGENT_REGISTRY } from '../../agents/registry.mjs';
 import { executionAgentIds } from '../../agents/definitions.mjs';
@@ -321,7 +322,7 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
         return adapter.enqueue(binding, args, context);
       const send = args.when === 'now' && adapter.steer ? adapter.steer : adapter.send;
       let result;
-      try { result = await send.call(adapter, binding, args, context); }
+      try { result = await withSessionMutation(binding, 'mcp', () => send.call(adapter, binding, args, context)); }
       catch (error) {
         traceNativeReceipt('receipt', error, binding, result, null, error?.nativeSubmitObservation);
         throw error;
@@ -408,7 +409,9 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
         queue: 'queueAction', session_actions: 'manageSession', manage_session: 'manageSession',
       }[args.action];
       const { adapter, binding, context } = selected(args.app, operation, device, args, auth, deps);
-      return adapter[operation](binding, args, context);
+      const run = () => adapter[operation](binding, args, context);
+      return operation === 'queueAction' && args.queue_action !== 'read'
+        ? withSessionMutation(binding, 'mcp', run) : run();
     },
   };
 }

@@ -1,3 +1,4 @@
+import { withSessionMutation } from '../session/mutation.mjs';
 import { timing } from '../task-timing.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -658,39 +659,44 @@ export class FusionAgent {
           // A receipt can arrive before the transport returns. The observer owns the settlement.
           Promise.resolve().then(async () => {
             if (!context.backend) await context.source.conversationView(context.native).watching;
-            checkCancelled();
-            if (task && current().sessionRoute === 'reused') {
-              const reason = await this.workerSessionReason(binding, context, assignment);
-              if (reason !== 'exact_tuple_idle') throw routingChanged(reason);
-            }
-            const input = { text: prompt, requestId: attemptId, messageId: current().messageId };
-            if (task && current().sessionRoute === 'created') {
-              const requested = newTaskApprovalMode();
-              const record = approval => update((attempt, next) => {
-                attempt.approval_initialization = approval;
-                next.bindings.find(row => row.id === binding.id).approval_initialization = approval;
-              });
-              if (provider.initializeApproval) input.initializeApproval = async () => {
-                checkCancelled();
-                validateSubmit();
-                const approval = await provider.initializeApproval(binding, requested);
-                record(approval);
-                if (approval.state === 'blocked') throw Error('native_task_approval_initialization_blocked');
-              };
-              else record(nativeDefaultApproval(binding.threadId, requested));
-            }
-            const ack = await provider.submit(this, context, input, () => {
+            const ack = await withSessionMutation(binding, 'fusion', async () => {
               checkCancelled();
-              if (runtime.done) throw new Error('原生观察已关闭，提交尚未发生');
-              validateSubmit();
-              update(attempt => {
-                if (attempt.submission !== 'not_submitted') throw new Error('Fusion 提交已登记，结果待核对');
-                Object.assign(attempt, { status: 'submitting', submission: 'submitting', submittedAt: Date.now(),
-                  submitIntent: { requestId: attemptId, threadId: binding.threadId, bindingId: binding.id,
-                    messageId: attempt.messageId || '', beforeTurnId: attempt.beforeTurnId } });
-              });
-              runtime.armReceiptDeadline();
-            }, runtime.changed);
+              if (task && current().sessionRoute === 'reused') {
+                const reason = await this.workerSessionReason(binding, context, assignment);
+                if (reason !== 'exact_tuple_idle') throw routingChanged(reason);
+              }
+              const input = { text: prompt, requestId: attemptId, messageId: current().messageId };
+              if (task && current().sessionRoute === 'created') {
+                const requested = newTaskApprovalMode();
+                const record = approval => update((attempt, next) => {
+                  attempt.approval_initialization = approval;
+                  next.bindings.find(row => row.id === binding.id).approval_initialization = approval;
+                });
+                if (provider.initializeApproval) input.initializeApproval = async () => {
+                  checkCancelled();
+                  validateSubmit();
+                  const approval = await provider.initializeApproval(binding, requested);
+                  record(approval);
+                  if (approval.state === 'blocked') throw Error('native_task_approval_initialization_blocked');
+                };
+                else record(nativeDefaultApproval(binding.threadId, requested));
+              }
+              const beforeWrite = await provider.readTurn(this, context);
+              if (beforeWrite.threadId !== binding.threadId || beforeWrite.turnId && !beforeWrite.ended
+                  || (beforeWrite.turnId || '') !== current().beforeTurnId) throw routingChanged('target_busy');
+              return provider.submit(this, context, input, () => {
+                checkCancelled();
+                if (runtime.done) throw new Error('原生观察已关闭，提交尚未发生');
+                validateSubmit();
+                update(attempt => {
+                  if (attempt.submission !== 'not_submitted') throw new Error('Fusion 提交已登记，结果待核对');
+                  Object.assign(attempt, { status: 'submitting', submission: 'submitting', submittedAt: Date.now(),
+                    submitIntent: { requestId: attemptId, threadId: binding.threadId, bindingId: binding.id,
+                      messageId: attempt.messageId || '', beforeTurnId: attempt.beforeTurnId } });
+                });
+                runtime.armReceiptDeadline();
+              }, runtime.changed);
+            });
             if (agentDefinitions[context.app]?.fusion?.settingsReceipt && ack?.settings && !this.disposed) update(attempt => {
               const { model, effort } = ack.settings;
               if (model) Object.assign(attempt, { model, effort });
@@ -895,12 +901,12 @@ export class FusionAgent {
     const runtime = this.active.get(attemptId);
     if (runtime?.remoteBinding) return stopRemotePeer(runtime.remoteBinding.project, attemptId);
     if (!runtime?.current || runtime.stoppingJob) return runtime?.stoppingJob;
-    const { provider, context, run } = runtime;
+    const { provider, context, run, binding } = runtime;
     const { native } = runtime.current();
     if (!native || runtime.current().nativeTerminal || runtime.current().stopOutcomeUnknown) return;
     const id = `native-stop:${attemptId}:${native.turnId}`;
     if (run.effects.some(row => row.id === id)) return;
-    runtime.stoppingJob = (async () => {
+    runtime.stoppingJob = withSessionMutation(binding, 'fusion', async () => {
       const turn = observedTurn || await provider.readTurn(this, context, {
         id: native.messageId, attemptId, generationId: native.generationId,
       });
@@ -909,7 +915,7 @@ export class FusionAgent {
         throw new Error('原生已不在该任务轮次，不能停止其他执行');
       await runNativeEffect(run, { id, kind: 'native-stop', data: { attemptId, native }, canSettle: () => !this.disposed }, () => provider.stop(this, context, native));
       runtime.changed();
-    })().finally(() => { runtime.stoppingJob = null; });
+    }).finally(() => { runtime.stoppingJob = null; });
     return runtime.stoppingJob;
   }
   async nativeAction(run, attemptId, action, requestId) {
@@ -941,21 +947,23 @@ export class FusionAgent {
       stateOfFusionRun(run).notify(run);
       return;
     }
-    const context = await this.openBinding(run, binding);
-    try {
-      const provider = this.providerFor(context), native = attempt.native;
-      const turn = await provider.readTurn(this, context, { id: native.messageId, generationId: native.generationId, attemptId });
-      if (!turn.current || turn.ended || turn.threadId !== native.threadId || turn.turnId !== native.turnId
-          || run.attempts.find(row => row.id === attemptId)?.nativeTerminal) throw new Error('该次执行已结束或已离开原生轮次');
-      const identity = action.id || action.item || action.actionId;
-      const choice = action.kind === 'question' && ['option', 'prev', 'next'].includes(action.part)
-        || provider.requiresRequestId?.(action);
-      if (!identity || choice && !requestId) throw new Error('缺少原生交互身份');
-      const id = `native-input:${attemptId}:${native.turnId}:${identity}:${choice ? requestId : ''}`;
-      // Native answers may contain secrets. Record the request identity without its values.
-      await runNativeEffect(run, { id, kind: 'native-input', data: { attemptId, native, requestId, identity }, canSettle: () => !this.disposed },
-        () => provider.interaction(this, context, action, native));
-    } finally { await this.close(context); }
+    return withSessionMutation(binding, 'fusion', async () => {
+      const context = await this.openBinding(run, binding);
+      try {
+        const provider = this.providerFor(context), native = attempt.native;
+        const turn = await provider.readTurn(this, context, { id: native.messageId, generationId: native.generationId, attemptId });
+        if (!turn.current || turn.ended || turn.threadId !== native.threadId || turn.turnId !== native.turnId
+            || run.attempts.find(row => row.id === attemptId)?.nativeTerminal) throw new Error('该次执行已结束或已离开原生轮次');
+        const identity = action.id || action.item || action.actionId;
+        const choice = action.kind === 'question' && ['option', 'prev', 'next'].includes(action.part)
+          || provider.requiresRequestId?.(action);
+        if (!identity || choice && !requestId) throw new Error('缺少原生交互身份');
+        const id = `native-input:${attemptId}:${native.turnId}:${identity}:${choice ? requestId : ''}`;
+        // Native answers may contain secrets. Record the request identity without its values.
+        await runNativeEffect(run, { id, kind: 'native-input', data: { attemptId, native, requestId, identity }, canSettle: () => !this.disposed },
+          () => provider.interaction(this, context, action, native));
+      } finally { await this.close(context); }
+    });
   }
   dispose() {
     this.disposed = true;

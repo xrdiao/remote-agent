@@ -7,6 +7,7 @@ import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, isWindowlessTa
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { withSessionMutation } from '../../session/mutation.mjs';
 import { registerCodexTaskApprovalOwnership, registerNativeTaskOwnership } from '../../session/task-ownership.mjs';
 import { fusionProject, fusionSessionReserved } from '../../fusion/state.mjs';
 import { dispatchObservationInterval, dispatchRecovery, reconcileDispatchClaims, otherDispatchHolder, registerDispatchActivity } from '../../agent/dispatch-capacity.mjs';
@@ -1415,70 +1416,72 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
       }), row.cancel_deadline_at && unconfirmedCancel(row) ? {} : { cancelOperationId: operationId });
     }
     if (!hasTaskAddress(row.app, row.window_id, row.thread_id)) throw Error('native_session_not_confirmed');
-    const definition = agentDefinitions[row.app]?.task;
-    const generationBound = definition?.generationBound;
-    const exactCancel=definition?.cancelBinding === 'turn' || generationBound;
-    taskEventDiagnostic(row, 'cancel', { reason: 'cancel_preflight' }, operationId);
-    if(exactCancel && taskProjectChanged(row))throw Error('task_project_changed');
-    const cancelRecord=()=>({...publicTask(row),prompt:row.prompt,native_submission:row.native_submission,
-      ...(row.codex_submit ? { codex_submit:row.codex_submit } : {})});
-    let binding;
-    {
-      // Refuse unsupported/unimplemented adapters before touching task state.
-      if(typeof cancelExisting!=='function')throw Error('native_cancel_adapter_unavailable');
-      let preflight;
-      try { preflight=await cancelExisting(cancelRecord(),{checkOnly:true}); }
-      catch (error) { scheduleTaskReconciliation(row); throw error; }
-      if(!preflight?.supported)throw Error(limit(preflight?.reason,200)||'native_cancel_adapter_unavailable');
-      if(!row.native_message_id)throw Error('native_receipt_missing');
-      binding=preflight.binding;
-      adoptReviewedMessage(row, binding);
-      if(exactCancel && (typeof binding?.native!=='string' || !binding.native || !binding.transport
-          || !(typeof binding.turnId==='string' && binding.turnId.length>0 || Number.isSafeInteger(binding.turnId))))
-        throw Error('native_cancel_binding_missing');
-    }
-    if(isDesktopTaskApp(row.app) && row.native_turn_id !== undefined && binding?.turnId !== row.native_turn_id)
-      throw Error('native_cancel_turn_changed');
-    if(generationBound) {
-      if (!binding.generationId) throw Error('native_cancel_binding_missing');
-      if (row.native_generation_id && row.native_generation_id !== binding.generationId) throw Error('native_cancel_turn_changed');
-      row.cancel_native_generation_id=binding.generationId;
-    }
-    if (exactCancel || taskAddressCapability(row.app, row.window_id, 'retainCancelTurn') && binding?.turnId != null)
-      row.cancel_native_turn_id=binding.turnId;
-    row.cancel_operation_id = operationId;
-    const trackCancellation = exactCancel || taskAddressCapability(row.app, row.window_id, 'retainCancelTurn');
-    row.note = cancelRequestedNote;
-    if (trackCancellation) {
-      row.state = 'RUNNING';
-      row.cancel_requested = true;
-      row.cancel_deadline_at = Date.now() + cancelConfirmationTimeout();
-      row.pending = null;
-    } else row.state = 'UNKNOWN';
-    save(row);
-    taskEventDiagnostic(row, 'cancel', { reason: cancelRequestedNote, cancel_deadline_at: row.cancel_deadline_at }, operationId);
-    let timer;
-    try {
-      const cancel = withTaskDiagnostic(taskDiagnostic(row, operationId),
-        () => cancelExisting(cancelRecord(), { ...(binding && { binding }) }));
-      const ack = trackCancellation ? await Promise.race([cancel, new Promise(resolve => {
-        timer = setTimeout(resolve, Math.max(0, row.cancel_deadline_at - Date.now())).unref();
-      })]) : await cancel;
-      const confirmed = ack?.supported === true && ack.state === 'ACKNOWLEDGED';
-      if (ack?.supported && ack.cancel_waiting) row.cancel_waiting = ack.cancel_waiting;
-      if (confirmed) row.cancel_acknowledged = true;
-      else if (!trackCancellation && !row.cancel_waiting) throw Error(limit(ack?.reason, 200) || 'native_cancel_receipt_unconfirmed');
-      taskEventDiagnostic(row, 'cancel', { reason: row.cancel_waiting ? 'cancel_waiting_for_tool'
-        : confirmed ? 'native_cancel_interrupt_acknowledged' : 'native_cancel_confirmation_pending',
-        sdk_acknowledged: confirmed, cancel_deadline_at: row.cancel_deadline_at }, operationId);
+    return withSessionMutation(row, 'mcp', async () => {
+      const definition = agentDefinitions[row.app]?.task;
+      const generationBound = definition?.generationBound;
+      const exactCancel=definition?.cancelBinding === 'turn' || generationBound;
+      taskEventDiagnostic(row, 'cancel', { reason: 'cancel_preflight' }, operationId);
+      if(exactCancel && taskProjectChanged(row))throw Error('task_project_changed');
+      const cancelRecord=()=>({...publicTask(row),prompt:row.prompt,native_submission:row.native_submission,
+        ...(row.codex_submit ? { codex_submit:row.codex_submit } : {})});
+      let binding;
+      {
+        // Refuse unsupported/unimplemented adapters before touching task state.
+        if(typeof cancelExisting!=='function')throw Error('native_cancel_adapter_unavailable');
+        let preflight;
+        try { preflight=await cancelExisting(cancelRecord(),{checkOnly:true}); }
+        catch (error) { scheduleTaskReconciliation(row); throw error; }
+        if(!preflight?.supported)throw Error(limit(preflight?.reason,200)||'native_cancel_adapter_unavailable');
+        if(!row.native_message_id)throw Error('native_receipt_missing');
+        binding=preflight.binding;
+        adoptReviewedMessage(row, binding);
+        if(exactCancel && (typeof binding?.native!=='string' || !binding.native || !binding.transport
+            || !(typeof binding.turnId==='string' && binding.turnId.length>0 || Number.isSafeInteger(binding.turnId))))
+          throw Error('native_cancel_binding_missing');
+      }
+      if(isDesktopTaskApp(row.app) && row.native_turn_id !== undefined && binding?.turnId !== row.native_turn_id)
+        throw Error('native_cancel_turn_changed');
+      if(generationBound) {
+        if (!binding.generationId) throw Error('native_cancel_binding_missing');
+        if (row.native_generation_id && row.native_generation_id !== binding.generationId) throw Error('native_cancel_turn_changed');
+        row.cancel_native_generation_id=binding.generationId;
+      }
+      if (exactCancel || taskAddressCapability(row.app, row.window_id, 'retainCancelTurn') && binding?.turnId != null)
+        row.cancel_native_turn_id=binding.turnId;
+      row.cancel_operation_id = operationId;
+      const trackCancellation = exactCancel || taskAddressCapability(row.app, row.window_id, 'retainCancelTurn');
+      row.note = cancelRequestedNote;
+      if (trackCancellation) {
+        row.state = 'RUNNING';
+        row.cancel_requested = true;
+        row.cancel_deadline_at = Date.now() + cancelConfirmationTimeout();
+        row.pending = null;
+      } else row.state = 'UNKNOWN';
       save(row);
-    } catch (error) {
-      row.error = limit(error.message, 300);
-      taskEventDiagnostic(row, 'cancel', { reason: 'cancel_rejected', native_reason: error }, operationId);
-      save(row);
-    } finally { clearTimeout(timer); }
-    scheduleTaskReconciliation(row);
-    return publicTask(row);
+      taskEventDiagnostic(row, 'cancel', { reason: cancelRequestedNote, cancel_deadline_at: row.cancel_deadline_at }, operationId);
+      let timer;
+      try {
+        const cancel = withTaskDiagnostic(taskDiagnostic(row, operationId),
+          () => cancelExisting(cancelRecord(), { ...(binding && { binding }) }));
+        const ack = trackCancellation ? await Promise.race([cancel, new Promise(resolve => {
+          timer = setTimeout(resolve, Math.max(0, row.cancel_deadline_at - Date.now())).unref();
+        })]) : await cancel;
+        const confirmed = ack?.supported === true && ack.state === 'ACKNOWLEDGED';
+        if (ack?.supported && ack.cancel_waiting) row.cancel_waiting = ack.cancel_waiting;
+        if (confirmed) row.cancel_acknowledged = true;
+        else if (!trackCancellation && !row.cancel_waiting) throw Error(limit(ack?.reason, 200) || 'native_cancel_receipt_unconfirmed');
+        taskEventDiagnostic(row, 'cancel', { reason: row.cancel_waiting ? 'cancel_waiting_for_tool'
+          : confirmed ? 'native_cancel_interrupt_acknowledged' : 'native_cancel_confirmation_pending',
+          sdk_acknowledged: confirmed, cancel_deadline_at: row.cancel_deadline_at }, operationId);
+        save(row);
+      } catch (error) {
+        row.error = limit(error.message, 300);
+        taskEventDiagnostic(row, 'cancel', { reason: 'cancel_rejected', native_reason: error }, operationId);
+        save(row);
+      } finally { clearTimeout(timer); }
+      scheduleTaskReconciliation(row);
+      return publicTask(row);
+    });
   });
 }
 function adoptReviewedMessage(row, proof) {
@@ -1499,66 +1502,68 @@ export async function approveTask(device,id,{kind,request_id,decision,answers=[]
     if (row.exclusive_approval_client && row.exclusive_approval_client !== controllerClient)
       throw Error('native_approval_owned_by_submitter');
     if (approvalAttempted(row, request_id)) throw Error('native_approval_already_answered');
-    const nativeMethod = row.pending.native?.method;
-    if(typeof prepareExisting!=='function')throw Error('native_approval_adapter_unavailable');
-    {
-      if(!['once','reject'].includes(decision))throw Error(kind+'_must_be_once_or_reject');
-      if(taskProjectChanged(row))throw Error('task_project_changed');
-      taskEventDiagnostic(row, 'approval', { reason: 'approval_preflight', request_id, kind, decision }, operationId);
-      const prepared=await prepareExisting({...row},{kind,request_id,decision,answers});
-      try{
-        if(typeof prepared?.submit!=='function')throw Error('native_approval_adapter_unavailable');
-        adoptReviewedMessage(row, prepared);
-        const rejectionField = prepared.rejection?.kind === kind && decision === 'reject'
-          ? 'native_' + kind + '_rejection' : '';
-        if (rejectionField) {
-          const { kind: _kind, ...proof } = prepared.rejection;
-          if (proof.requestId !== request_id || proof.sessionID !== row.thread_id || proof.receipt !== row.native_message_id)
-            throw Error('native_receipt_task_mismatch');
-          row[rejectionField] = { ...proof, acknowledged: false };
-        }
-        // Persist before the first native mutation, including option selection.
-        recordApprovalAttempt(row, request_id, decision, operationId);
-        const decisionPlan = prepared.approvalPlan;
-        if (decisionPlan?.command) row.approval_native_command = decisionPlan.command;
-        else {
-          delete row.approval_native_command;
-          if (!decisionPlan?.keepWaitingUntilConfirmed) row.state = 'UNKNOWN';
-        }
-        row.note='native_approval_submit_unconfirmed';
-        if (decisionPlan?.turnId != null || isDesktopTaskApp(row.app))
-          row.approval_native_turn_id=decisionPlan?.turnId ?? row.pending.native.turnId;
-        save(row);
+    return withSessionMutation(row, 'mcp', async () => {
+      const nativeMethod = row.pending.native?.method;
+      if(typeof prepareExisting!=='function')throw Error('native_approval_adapter_unavailable');
+      {
+        if(!['once','reject'].includes(decision))throw Error(kind+'_must_be_once_or_reject');
+        if(taskProjectChanged(row))throw Error('task_project_changed');
+        taskEventDiagnostic(row, 'approval', { reason: 'approval_preflight', request_id, kind, decision }, operationId);
+        const prepared=await prepareExisting({...row},{kind,request_id,decision,answers});
         try{
-          const submitted = await withTaskDiagnostic(taskDiagnostic(row, operationId), () => prepared.submit());
-          if (submitted !== (decisionPlan?.deferred ? 'UNCONFIRMED' : true))
-            throw Error('native_approval_receipt_unconfirmed');
-          if (submitted === true) {
-            if (rejectionField) row[rejectionField].acknowledged = true;
-            row.pending = null;
-            const { running, ...receipt } = prepared.receipt?.() || {};
-            row.state = running ? 'RUNNING' : 'ACKNOWLEDGED';
-            row.error = ''; row.note = 'native_approval_acknowledged';
-            row.approval_response = { request_id, decision, state: 'CONFIRMED',
-              evidence: { method: nativeMethod, turnId: row.approval_native_turn_id, outcome: 'answered',
-                ...receipt,
-                ...decisionPlan?.receipt } };
+          if(typeof prepared?.submit!=='function')throw Error('native_approval_adapter_unavailable');
+          adoptReviewedMessage(row, prepared);
+          const rejectionField = prepared.rejection?.kind === kind && decision === 'reject'
+            ? 'native_' + kind + '_rejection' : '';
+          if (rejectionField) {
+            const { kind: _kind, ...proof } = prepared.rejection;
+            if (proof.requestId !== request_id || proof.sessionID !== row.thread_id || proof.receipt !== row.native_message_id)
+              throw Error('native_receipt_task_mismatch');
+            row[rejectionField] = { ...proof, acknowledged: false };
           }
-        } catch (error) {
-          if (decisionPlan?.retainError) row.approval_response.error = limit(error.message, 300);
-          else row.error = limit(error.message, 300);
-        }
-        taskEventDiagnostic(row, 'approval', { request_id, kind, decision,
-          reason: row.approval_response?.state === 'CONFIRMED' ? 'approval_answered' : 'native_approval_submit_unconfirmed',
-          native_reason: row.approval_response?.error || row.error,
-        }, operationId);
-        save(row);
-        checkLateTaskControl(row, operationId, (current, id) =>
-          current.approval_operation_id === id && unconfirmedApproval(current));
-        scheduleTaskReconciliation(row);
-        return publicTask(row);
-      }finally{prepared?.release?.();}
-    }
+          // Persist before the first native mutation, including option selection.
+          recordApprovalAttempt(row, request_id, decision, operationId);
+          const decisionPlan = prepared.approvalPlan;
+          if (decisionPlan?.command) row.approval_native_command = decisionPlan.command;
+          else {
+            delete row.approval_native_command;
+            if (!decisionPlan?.keepWaitingUntilConfirmed) row.state = 'UNKNOWN';
+          }
+          row.note='native_approval_submit_unconfirmed';
+          if (decisionPlan?.turnId != null || isDesktopTaskApp(row.app))
+            row.approval_native_turn_id=decisionPlan?.turnId ?? row.pending.native.turnId;
+          save(row);
+          try{
+            const submitted = await withTaskDiagnostic(taskDiagnostic(row, operationId), () => prepared.submit());
+            if (submitted !== (decisionPlan?.deferred ? 'UNCONFIRMED' : true))
+              throw Error('native_approval_receipt_unconfirmed');
+            if (submitted === true) {
+              if (rejectionField) row[rejectionField].acknowledged = true;
+              row.pending = null;
+              const { running, ...receipt } = prepared.receipt?.() || {};
+              row.state = running ? 'RUNNING' : 'ACKNOWLEDGED';
+              row.error = ''; row.note = 'native_approval_acknowledged';
+              row.approval_response = { request_id, decision, state: 'CONFIRMED',
+                evidence: { method: nativeMethod, turnId: row.approval_native_turn_id, outcome: 'answered',
+                  ...receipt,
+                  ...decisionPlan?.receipt } };
+            }
+          } catch (error) {
+            if (decisionPlan?.retainError) row.approval_response.error = limit(error.message, 300);
+            else row.error = limit(error.message, 300);
+          }
+          taskEventDiagnostic(row, 'approval', { request_id, kind, decision,
+            reason: row.approval_response?.state === 'CONFIRMED' ? 'approval_answered' : 'native_approval_submit_unconfirmed',
+            native_reason: row.approval_response?.error || row.error,
+          }, operationId);
+          save(row);
+          checkLateTaskControl(row, operationId, (current, id) =>
+            current.approval_operation_id === id && unconfirmedApproval(current));
+          scheduleTaskReconciliation(row);
+          return publicTask(row);
+        }finally{prepared?.release?.();}
+      }
+    });
   });
 }
 export function retryTask(device,id, { compact, operation } = {}) {

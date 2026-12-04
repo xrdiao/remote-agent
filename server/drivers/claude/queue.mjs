@@ -1,3 +1,4 @@
+import { withSessionMutation } from '../../session/mutation.mjs';
 import { timing } from '../../task-timing.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -164,12 +165,12 @@ async function promote(initial) {
     if (fusionSessionReserved(binding)) throw unavailable('native_session_claimed');
     assertNativeSessionUnclaimedByTask(binding);
     const choice = claudeSettings.get(binding.threadId);
-    const turn = await claudeCode.start(binding, { requestId: id, messageId: id, prompt: initial.text, ...choice, beforeSubmit() {
+    const turn = await withSessionMutation(binding, 'queue', () => claudeCode.start(binding, { requestId: id, messageId: id, prompt: initial.text, ...choice, beforeSubmit() {
       assertOwner(initial);
       if (fusionSessionReserved(binding)) throw unavailable('native_session_claimed');
       assertNativeSessionUnclaimedByTask(binding);
       store({ ...initial, state: 'SUBMITTING' });
-    } });
+    } }));
     const ack = await claudeCode.accepted(turn, timing('claude_ack')).catch(() => false);
     store(ack ? { ...initial, state: 'ACKNOWLEDGED', native_message_id: id, ...promotedOutcome(turn) }
       : { ...initial, state: 'UNKNOWN', reason: 'claude_queue_submit_unconfirmed' });
