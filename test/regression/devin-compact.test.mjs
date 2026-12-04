@@ -126,6 +126,25 @@ function evaluateTranscript(row, expression) {
 }
 
 const devinPageSource = fs.readFileSync(path.join(process.env.CANDIDATE, 'server/drivers/devin/page/devin.js'), 'utf8');
+test('a Devin renderer with an empty transcript and an uninitialised directory remains readable', () => {
+  const chatSource = fs.readFileSync(path.join(process.env.CANDIDATE, 'server/drivers/shared/page/chat-extract.js'), 'utf8');
+  const historyProbe = chatSource.slice(0, chatSource.indexOf('    const panel =')) + '    return devinPage;\n  };';
+  const window = {};
+  const native = vm.runInNewContext(devinPageSource + historyProbe
+    + '\n({ extract, devinMessages, devinSessions })', {
+    window, ITEM_SEL: '[data-fixture]', doc: { querySelectorAll: () => [] }, remoteContext: null, devinLog: () => ({}),
+    codexImagePreview: () => null, codexFiberProps: () => [{ sessionId: 'acp/devin-cli/empty' }],
+  });
+  assert.equal(native.devinSessions().length, 0);
+  window.__remoteAgentDevinNative = {
+    listedSessions: () => [null, {}],
+    sharedAcpEngine: { peekSession: () => ({ store: { getState: () => ({}) } }) },
+  };
+  assert.equal(native.devinSessions().length, 0);
+  assert.equal(native.devinMessages('acp/devin-cli/empty').length, 0);
+  assert.equal(native.extract(), null);
+});
+
 const rendererSource = devinPageSource.slice(devinPageSource.indexOf('  const devinSharedSendControl ='),
   devinPageSource.indexOf('  const devinNativeQuestionText ='));
 

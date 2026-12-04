@@ -32,10 +32,10 @@
     return data.messages;
   };
   const devinMessages = (id, data = devinSessionData(id)) => {
-    if (!data) return [];
+    if (!Array.isArray(data?.messages)) return [];
     if (devinLegacy()) return devinLegacy().getAllMessages(data);
     const rows = [...data.messages];
-    rows.splice(data.optimisticInsertIndex ?? rows.length, 0, ...data.optimisticMessages);
+    rows.splice(data.optimisticInsertIndex ?? rows.length, 0, ...(data.optimisticMessages || []));
     return rows;
   };
   const devinSessionRecord = id => {
@@ -124,8 +124,8 @@
     }
     return items.map(item => ({ ...item, src: 'devin' }));
   });
-  const devinSessions = () => (devinLegacy() ? devinLegacyState().sessions : devinClient().listedSessions())
-    .map(row => devinSessionRecord(row.sessionId));
+  const devinSessions = () => (devinLegacy() ? devinLegacyState()?.sessions || [] : devinClient()?.listedSessions?.() || [])
+    .filter(row => row?.sessionId).map(row => devinSessionRecord(row.sessionId)).filter(Boolean);
   const devinRequestRecords = () => window.__remoteAgentDevinRequests ||= new Map();
   const devinAgentRequests = id => {
     if (devinLegacy()) return Object.fromEntries(Object.entries(devinLegacyState().agentRequests.byId)

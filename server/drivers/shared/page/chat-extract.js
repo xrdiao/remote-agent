@@ -6,7 +6,7 @@
     const log = devinLog();
     const devinThread = log && (devinNodeSessionId(log) || activeThread());
     const devinData = devinThread && devinSessionData(devinThread);
-    const devinPage = devinData?.messages.length ? devinHistoryPage(devinMessages(devinThread, devinData), 120) : null;
+    const devinPage = devinData?.messages?.length ? devinHistoryPage(devinMessages(devinThread, devinData), 120) : null;
     const panel = log || (devinSurface() ? null : findPanel());
     const scopes = pageSize && !log && !devinSurface() ? codexHistoryScopes() : null;
     const manager = scopes ? codexConversationManager(codexThread(), scopes) : null;
