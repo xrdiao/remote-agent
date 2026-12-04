@@ -73,6 +73,54 @@ Quick Tunnel 地址可能随隧道重建改变。长期使用需要稳定的 HTT
 
 经现有配对授权的 Codex 后台会话可在首个 MCP 请求时连接本机 app-server。若桌面正在持有该线程，后台入口返回 `codex_backend_native_owner`，应通过授权目录中的桌面绑定访问。手机专属会话仍由原设备授权名单约束。
 
+## 通用 MCP 事件订阅
+
+已配对的 MCP 客户端可用 `ra:read` 或 `ra:control` 授权，在同一 `/mcp` 连接发送 `events/*` JSON-RPC。先调用 `events/list` 查看事件、过滤条件和投递方式。每条订阅对应一个事件名。工作区、任务归属与续期检查适用于两种投递方式。
+
+**登记 pull 订阅。** 使用 `list_devices` 返回的电脑 ID，并指定授权工作区或原任务 ID。可选 `app` 进一步缩小范围。`work.wakeup` 要求 `project_path`。下面以完成事件为例。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "events/subscribe",
+  "params": {
+    "name": "task.completed",
+    "arguments": { "target": "COMPUTER_ID", "project_path": "/absolute/path/to/checkout" },
+    "delivery": { "mode": "pull" }
+  }
+}
+```
+
+保存响应中的订阅 `id` 和 `refreshBefore`。pull 无需回调 URL 或密钥。首次用 `events/pull` 和 `{ "id": "sub_…", "cursor": "0" }` 拉取，之后按各订阅的 cursor 顺序处理。当前调用即时返回，无新事件时 `events` 为空。先核对原任务和项目，再逐条 ACK。把上一次连续处理并确认到的 cursor 保存在客户端。两个订阅的 cursor 相互独立。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "events/ack",
+  "params": {
+    "id": "sub_…",
+    "event_id": "evt_…",
+    "verification": {
+      "name": "task.completed",
+      "timestamp": "2026-12-04T08:00:00.000Z",
+      "computer_id": "COMPUTER_ID",
+      "project": "/absolute/path/to/checkout",
+      "task_id": "ORIGINAL_TASK_ID",
+      "thread_id": "ORIGINAL_THREAD_ID",
+      "native_message_id": "ORIGINAL_NATIVE_MESSAGE_ID",
+      "native_turn_id": "ORIGINAL_NATIVE_TURN_ID",
+      "evidence": "Verified original task, native result and acceptance"
+    }
+  }
+}
+```
+
+`verification` 中的身份字段来自原事件。按 `data` 读取 `task_id` 和 `thread_id`，原事件缺少字段时省略对应字段。待拉取事件的 `reason` 是 `pull_pending`。成功 ACK 返回 `handled: true` 和 `delivery: "handled"`，从待拉取队列移除该条事件。相同证据的 ACK 可在回执保留期间重试。重新拉取旧 cursor 用于补查未确认的条目。若 `truncated: true` 或 `events/status.retentionExhausted` 有记录，按原任务台账补查保留容量用尽期间的事件。
+
+默认有效期一天，`ttlMs` 上限七天。到 `refreshBefore` 前，用相同事件、过滤条件和模式重新调用 `events/subscribe`，续期沿用订阅 ID 和客户端的消费 cursor。`events/unsubscribe` 使用原登记参数中的 `name`、`arguments` 和 `delivery`。webhook 是另一种投递方式，需要 HTTPS URL、签名密钥和挑战验证。ChatGPT Work 使用下节流程。
+
 ## Work 事件回调与终端主动唤醒
 
 任务事件和人工接续分别登记。`task.completed`、`task.failed`、`task.approval_required`、`task.cancelled`、`task.question_required` 等任务事件由真实原生观察与原任务台账产生，按原 task、project、thread、native turn 对账。`work.wakeup` 表示本机操作者请求 Work 审阅已有授权工作，其 payload 仅含 `computer_id`、`source=manual`、`project_path`、`request_id`，不携带任务状态、不占原生任务席位，也不赋予新的执行授权。

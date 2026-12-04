@@ -955,3 +955,9 @@ NUC 原始试验会话为 `889f0585-e133-4029-b8d1-df9f5da48b2a` 和 `c6eb2dcb-3
 arch 增加 agy 的发送、取消、审批、设置四项，实测各为 1。驱动外软件专属分支和入口直接原生导入仍分别为 5 和 42，agy 驱动内重复为 0。现有软件的 arch 上限沿用原基线。
 
 全量离线回归 397 通过、0 失败，其中新增 11 条 agy 回归。syntax、imports、page-exports、protocol、app-shell、arch 全通过。另验 app-globals，通过。离线日志见修复工作树的 `_shots/agy-phase1-offline/`。
+
+### RA MCP 事件 pull 投递
+
+事件管理原先只允许登记 HTTPS webhook。已有保留队列能通过 MCP 拉取，但溢出条目只保存摘要，ACK 后也保留原拉取视图。新增通用 `delivery.mode=pull`，按原授权和过滤条件登记，匹配事件直接持久化为 `pull_pending`，溢出仍保留完整 ACK 证据。续期保留订阅 ID，ACK 释放占用并保留确认回执。pull 订阅的历史恢复限定在当前订阅。保留 webhook 的登记键、签名挑战、重试、回放和 Work 唤醒语义。
+
+运行时指纹 `7149f940c9e4ded2e443955fb075436428bbe4e6e98b96bb841503c39eeba48a`。全量离线回归 404 通过、0 失败，含 7 条新增事件回归。syntax、imports、page-exports、protocol、app-shell、arch 全通过。修复工作树的 `_shots/ra-mcp-event-pull/receipts.json` 保存合成 JSON-RPC 原回执，`fixture.tap` 保存用例结果。合成链路为发现七种事件、登记六类任务事件、每类按 cursor 1、2 拉取并 ACK、旧 cursor 回拉为零、续期同 ID、退订后拒绝访问。纯 pull 场景出站请求数为零。另核对 `work.wakeup` 两种投递方式。客户端流程见 [通用 MCP 事件订阅](../integrations/ra-mcp.md#通用-mcp-事件订阅)。
