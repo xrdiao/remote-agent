@@ -1168,6 +1168,8 @@ export const adapter = {
     const resumeProject = this.codexDirectory;
     const expectedTurnId = receipt?.expectedCodexTurnId
       ?? codexBackend.threads.get(id)?.turns.findLast(turn => turn.status === 'inProgress')?.id;
+    diagnosticEvent('selection', { reason: codexBackend.hasWriter(id) ? 'app_server_writer' : 'app_server_directory',
+      thread_id: id, window_id: CODEX_BACKEND });
     diagnosticEvent('baseline', { reason: 'baseline_read', thread_id: id, expected_turn_id: expectedTurnId });
     const inputDraft = codexBackend.draft(id), inputDraftTime = codexBackend.draftTimes.get(id);
     const input = text.trim() ? [{ type: 'text', text }] : [];
@@ -1390,10 +1392,13 @@ export const adapter = {
     const hasLocalFiles = mentions?.some(m => m.section === 'local-files');
     const before = await cdp.evaluate(helpersCall('codexSendState(true)'));
     const trace = currentTaskDiagnostic();
-    if (trace) diagnosticEvent('baseline', {
-      reason: 'baseline_read', thread_id: receiptThread, observed_turn_id: before.lastTurn,
-      baseline_message_ids: before.messages.map(row => row.id), baseline_queue_ids: before.queued.map(row => row.id),
-    }, trace);
+    if (trace) {
+      diagnosticEvent('selection', { reason: 'native_window_writer', thread_id: receiptThread, window_id: this.windowId }, trace);
+      diagnosticEvent('baseline', {
+        reason: 'baseline_read', thread_id: receiptThread, observed_turn_id: before.lastTurn,
+        baseline_message_ids: before.messages.map(row => row.id), baseline_queue_ids: before.queued.map(row => row.id),
+      }, trace);
+    }
     const expectedTurn = when === 'now' ? receipt?.expectedCodexTurnId || before.lastTurn : undefined;
     if (when === 'now' && (!busy || !expectedTurn || before.lastTurn !== expectedTurn))
       throw Object.assign(new Error('Codex 原生轮次已变化，追加未提交'), { outcomeUnknown: false });

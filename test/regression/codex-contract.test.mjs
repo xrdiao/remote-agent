@@ -491,6 +491,32 @@ run('Default remains native and Plan question id 0 resolves on exact App Server 
   assert.equal(pendingOutboundEvents().filter(e=>e.taskId===plan.task_id&&e.name==='task.question_required').length,1);
 });
 
+run('Codex with a lost writer reports that the original approval cannot be answered',async()=>{
+  const ack=(await submit('lost-writer','fixture command')).value.result;
+  request(ack,'item/commandExecution/requestApproval',commandParams);
+  const waiting=await get(ack.task_id);
+  assert.equal(waiting.state,'WAITING');
+  const row={app:'codex',threadId:ack.thread_id,windowId:'backend',workspace:project};
+  const args={decision:'once',prompt:'fixture command',submission:waiting.native_submission,expectedTurnId:last(ack.thread_id).id};
+  const prepare=()=>prepareCodexBackendInteraction(backend,row,ack.native_message_id,waiting.pending,args);
+  const submitAnswer=prepare();
+  const count=replies.length;
+  backend.writers.delete(ack.thread_id);
+  try {
+    assert.throws(prepare,{code:'native_approval_writer_unavailable'});
+    await assert.rejects(submitAnswer(),{code:'native_approval_writer_unavailable'});
+    const rejected=await approve(ack,waiting.pending);
+    assert(rejected.bad);
+    assert.equal(rejected.value.error,'native_approval_writer_unavailable');
+    assert.equal(replies.length,count);
+  } finally {
+    backend.writers.add(ack.thread_id);
+    backend.requests.delete(0);
+    finish(ack.thread_id,[{id:'finished-after-lost-writer',type:'agentMessage',text:'done'}]);
+    await get(ack.task_id);
+  }
+});
+
 run('Default command permission id 0 sends accept once and retains item identity',async()=>{
   const ack=(await submit('default-approve','fixture command')).value.result;
   const active=last(ack.thread_id), user=active.items[0];

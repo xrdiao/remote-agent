@@ -59,6 +59,22 @@ test('failed later history page discards partial results and retrieves exact ful
   await assert.rejects(readCodexHistory(client, thread.id), /原生历史绑定已变化/);
 });
 
+test('native Codex writer conflict is a confirmed refusal before any turn submission', async () => {
+  const client = new Client(), calls = [];
+  const state = new CodexState({ file: null, client });
+  client.request = async (method, params) => {
+    calls.push(method);
+    throw Object.assign(Error(`thread ${params.threadId} already has an active writer`), { code: -32600 });
+  };
+  const prepare = () => assert.fail('a refused resume cannot prepare a writer');
+  await assert.rejects(state.acquireWriter('thread/resume', { threadId: thread.id }, prepare), error =>
+    error.code === 'codex_backend_native_owner' && error.outcomeUnknown === false && error.cause.code === -32600);
+  assert.deepEqual(calls, ['thread/resume']);
+  assert.equal(state.hasWriter(thread.id), false);
+  client.request = async () => { throw Object.assign(Error('thread not found'), { code: -32600 }); };
+  await assert.rejects(state.acquireWriter('thread/resume', { threadId: thread.id }, prepare), { code: -32600 });
+});
+
 test('reading a desktop Codex session without a writer persists its title and latest user message time', async () => {
   const client = new Client(), calls = [];
   const file = path.join(cwd, 'codex-read-catalog.json');

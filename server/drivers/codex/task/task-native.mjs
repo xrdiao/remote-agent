@@ -517,6 +517,7 @@ export function prepareCodexBackendInteraction(backend, row, receipt, pending, {
   const generation = backend.client.generation;
   const read = () => {
     if (backend.client.generation !== generation) return null;
+    if (!backend.hasWriter(row.threadId) || backend.releasing.has(row.threadId)) fail('native_approval_writer_unavailable');
     const state = codexBackendTaskState(backend, row, receipt, prompt, undefined, submission);
     if (expectedTurnId != null && state?.turn.id !== expectedTurnId) return null;
     return codexBackendRequestBlocker(backend, row, state) ? null : codexBackendRequest(row, state);

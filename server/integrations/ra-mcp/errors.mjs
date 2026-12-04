@@ -43,7 +43,7 @@ const codes = new Set([
   'invalid_terminal_id', 'invalid_thread_id', 'invalid_tool_request', 'invalid_window_id',
   'invalid_workspace_policy', 'linux_bridge_only', 'missing_required_argument', 'native_adapter_not_connected',
   'native_api_unavailable', 'native_approval_adapter_unavailable', 'native_approval_already_answered', 'native_approval_not_current',
-  'native_approval_receipt_unconfirmed', 'native_cancel_adapter_unavailable', 'native_cancel_binding_missing',
+  'native_approval_receipt_unconfirmed', 'native_approval_writer_unavailable', 'native_cancel_adapter_unavailable', 'native_cancel_binding_missing',
   'native_cancel_confirmation_timeout', 'native_cancel_project_or_provider_mismatch',
   'native_cancel_prompt_missing', 'native_cancel_turn_changed', 'native_cdp_timeout', 'native_cdp_unavailable', 'native_created_session_readiness_timeout',
   'native_creation_adapter_unavailable', 'native_creation_identity_mismatch', 'native_creation_window_ambiguous', 'native_creation_window_missing_or_ambiguous',

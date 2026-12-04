@@ -13,6 +13,7 @@ import { DATA_DIR } from '../../../../lib/auth.mjs';
 import { observeSessionTitle, rememberSessionMessage, syncLibrarySessions } from '../../../../lib/session-library.mjs';
 import { cdpRead, pollUntil } from '../../../cdp.mjs';
 import { withOperation } from '../../../operations.mjs';
+import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
 import { elicitationFields } from '../../../../lib/shared-rules.mjs';
 import { codexFileDiff } from '../../../../lib/codex-diff.mjs';
 import { chatImageReaders } from '../../../page/chat-image-sources.mjs';
@@ -375,6 +376,13 @@ export class CodexState extends EventEmitter {
           this.releaseWriter(id).catch(error => this.changed(id, error));
         }
       },
+    }).catch(error => {
+      if (method !== 'thread/resume' || error.code !== -32600
+          || error.message !== `thread ${params.threadId} already has an active writer`) throw error;
+      const code = 'codex_backend_native_owner';
+      diagnosticEvent('selection', { reason: code, thread_id: params.threadId });
+      throw Object.assign(new Error('Codex 原生会话由另一连接持有，请从当前持有会话的窗口继续。', { cause: error }),
+        { code, outcomeUnknown: false });
     });
     const thread = { ...result.thread, settings: threadSettings(result), generation: this.client.generation };
     if (!expected(thread.id)) throw new Error('Codex 返回的会话 ID 与所选会话不一致');
