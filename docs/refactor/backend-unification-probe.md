@@ -32,6 +32,23 @@ Desktop 3.12.59 随附 CLI 为 `devin 3000.12.59 (0122b42e158c)`。运行 `devin
 
 **Claude 模式部分可达，当前证实 Local ACP 的创建、保存及重新加载。** Native Local 已有可用 ACP 表面。缺少已登录的 Desktop 与 ACP 互见、活回合控制、附件及工具执行证据。推荐先保留现有 CDP 路由，本轮停在探查，登录后再决定双路或单一路。未把当前认证阻塞推断成产品或原生协议能力缺失。
 
+### Devin Desktop 3.16.16 与已登录 CLI 3000.16.16
+
+续测基线 `2f8bcb1a`，全量回归 430 通过、0 失败，六项 check 通过。仅在 `~/atest/backend-accept/devin-acp/probe-L74RvN` 建立原生会话 `bristle-relish`。会话数据库使用 SQLite 只读模式查询总数和本轮精确 ID。回执在 `_shots/backend-probe/devin-acp-316-*.json`，消息只保存原生 ID 与哈希。
+
+| 项目 | 结果 | 证据 |
+| --- | --- | --- |
+| 已登录后新建、首发和续写 | PASS | `affogato 3000.16.16 (37875ab7ce1e)`，ACP v1。请求 3、11 均为 `stopReason=end_turn`，精确标记命中。后续请求显式发送 `_meta["cognition.ai/clientMessageId"]`，原生响应 `_meta["cognition.ai/userMessageId"]` 与之相同。 |
+| 持久化、按项目发现 | PASS | 首轮结束后全量会话计数 27，与 SQLite 只读总数一致，精确目录只返回 `bristle-relish`，父目录返回 0。 |
+| 文本、工具和 ID 回放 | PASS | 从新进程 `session/load` 回放两轮文本、工具块及同一 `toolCallId`。用户事件带 `cognition.ai/clientMessageId` 和 `cognition.ai/eventId`，助手回放带 `cognition.ai/eventId`，新回合的流式助手片段没有 ID。例子为用户事件 `385` 携带 `132c29e8-85a4-47d0-aa4f-e708cd9146ab`，下游助手事件 `390`。 |
+| 一次允许和拒绝 | PASS | `accept-edits` 模式下实际触发终端权限。请求 `c3a6f3e6-f84c-4888-9539-151812db97cd` 以 `reject_once` 回答，工具失败且未写拒绝目标文件。请求 `2c6d73c2-b000-41af-a508-e5f2c46c17b5` 仅答 `allow_once`，同一工具读回合成标记。请求里的命令来自 `toolCall._meta["cognition.ai/editableCommand"]`，可与同一 `toolCallId` 在早先 `tool_call.rawInput` 的精确命令核对。 |
+| 长工具取消和另一个连接 | PASS，跨连接交互为原生限制 | 请求 6 原生工具进入 `in_progress`；第二连接对同一 ID 的 `session/load` 返回 `-32015`，原文为 `Session 'bristle-relish' is already open in another process (PID 179874). Close the other instance before opening it here.`。原连接 `session/cancel` 后原请求约 1 ms 回到 `stopReason=cancelled`。 |
+| 设置 | PASS | `session/set_config_option` 由 `configOptions` 读回 `accept-edits → smart → accept-edits` 和 `swe-2-high → adaptive → swe-2-high`；探查中也验证了 `ask` 模式，但该模式不执行这批终端夹具。 |
+| 关闭和所有权 | PASS | `session/close` 返回 `{}`，持久会话 ID 和计数不变。独立 `--process-model daemon` 连接的列表在另一个连接加载后报 `daemon/sessionStatus={state:"idle",held:true}`，关闭后 `held:false`。列表只读，不抢占 holder。 |
+| Desktop 侧可见性 | 共享库有证据，GUI 待目视 | Desktop 注册 `devin-cli` 的证据保存在上轮。本轮已登录的 CLI/ACP 和 Muse 确认的 Desktop 会话库共享记录。独立 Desktop 窗口在信任隔离工作区后没有暴露可读的聊天 renderer，本机默认 Desktop CDP 端点也不可达。需要在 Desktop 的该隔离项目会话列表目视核对 `bristle-relish`。未导航用户窗口。 |
+
+**最终判断为部分可达。** 共用持久目录、历史及 daemon，原生持有连接独占写入和活回合交互。可以接入 ACP 作为后台传输，保留 CDP 处理编辑器持有的回合；后台观察使用原生列表的持有状态，外部持有期间不加载抢占。已对测试会话执行原生 `session/close`，持久记录保留用于目视核对。
+
 ## Cursor
 
 PATH 中原 CLI 为 `2025.10.22-f894c20`，其帮助没有 ACP。按 [官方发行脚本](https://cursor.com/install) 的版本与下载地址，在 `_shots/backend-probe/` 解包独立的 `2026.12.02-8b70b6c` CLI，包哈希保存在 `cursor-2026.12.02.sha256`。没有运行安装脚本，也没有替换系统 CLI。
