@@ -333,7 +333,7 @@ async function createRealDeps() {
     waitForAck: async (emitted, requestId) => {
       const ready = () => emitted.some(item => item.requestId === requestId
         && ((item.t === 'sent' && !item.pending && (item.messageId || item.queueId)) || item.t === 'sendFailed'));
-      for (let i = 0; i < timing('desktop_create_mount_attempts') && !ready(); i++) await new Promise(resolve => setTimeout(resolve, timing('desktop_create_mount_poll')));
+      for (let i = 0; i < timing('desktop_event_ack_attempts') && !ready(); i++) await new Promise(resolve => setTimeout(resolve, timing('desktop_event_ack_poll')));
     },
     progress: async (id, row, args) => {
       if (!isBackendRow(row, row.app, {})) {

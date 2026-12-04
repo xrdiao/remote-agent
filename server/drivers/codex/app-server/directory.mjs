@@ -1,3 +1,4 @@
+import { timing } from '../../../task-timing.mjs';
 import path from 'node:path';
 import { localFilePath } from '../../../../lib/platform.mjs';
 
@@ -7,7 +8,7 @@ export async function codexPages(client, method, params, signal) {
   do {
     signal?.throwIfAborted();
     const page = await client.request(method, { ...params, ...(cursor ? { cursor } : {}) },
-      signal ? { timeout: 3000 } : undefined);
+      signal ? { timeout: timing('codex_native_directory_rpc') } : undefined);
     signal?.throwIfAborted();
     if (!client.ready || client.generation !== generation || !Array.isArray(page?.data))
       throw new Error('Codex 原生分页连接已变化或返回无效');
@@ -47,7 +48,7 @@ export async function listCodexDirectory(client, { cwd, archived = false, signal
 // Full thread/read can recover the exact history when paginated history
 // fails. Never return a partial page sequence.
 export async function readCodexHistory(client, id, signal) {
-  const generation = client.generation, options = signal ? { timeout: 3000 } : undefined;
+  const generation = client.generation, options = signal ? { timeout: timing('codex_native_directory_rpc') } : undefined;
   const read = async includeTurns => {
     signal?.throwIfAborted();
     const { thread } = await client.request('thread/read', { threadId: id, includeTurns }, options);

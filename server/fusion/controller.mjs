@@ -1,3 +1,4 @@
+import { timing } from '../task-timing.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
 import crypto from 'node:crypto';
 import { FUSION_TOOLS, fusionControllerPrompt, readFusionSnapshot } from './control.mjs';
@@ -325,7 +326,7 @@ export class FusionController {
       if (this.context === context && !this.replyRecheck) this.replyRecheck = setTimeout(() => {
         this.replyRecheck = null;
         if (this.context === context) this.check();
-      }, 250);
+      }, timing('fusion_reply_poll'));
     } finally {
       for (const eventId of delivery) this.delivering.delete(eventId);
       if (this.pending.get(key) === context) { this.pending.delete(key); this.waiting.delete(key); }

@@ -218,7 +218,7 @@ export class CodexState extends EventEmitter {
   }
   async discoverThread(id) {
     const revision = this.directoryRevision;
-    const thread = await this.readNativeMetadata(id, { timeout: 3000 });
+    const thread = await this.readNativeMetadata(id, { timeout: timing('codex_native_directory_rpc') });
     if (this.directoryRevision !== revision) throw new Error('Codex 原生目录范围已变化');
     return this.recordNativeThread(thread);
   }
@@ -810,7 +810,7 @@ export class CodexState extends EventEmitter {
     do {
       signal?.throwIfAborted();
       const result = await this.client.request('thread/queue/list', { threadId: id, cursor },
-        signal ? { timeout: 3000 } : undefined);
+        signal ? { timeout: timing('codex_native_directory_rpc') } : undefined);
       if (!Array.isArray(result.data)) throw new Error('Codex 返回了无效的队列列表');
       rows.push(...result.data);
       cursor = result.nextCursor;

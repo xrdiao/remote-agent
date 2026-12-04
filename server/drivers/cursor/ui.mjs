@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { fusionWindowInUse } from '../../fusion/state.mjs';
 import { cursorComposer } from './composer.mjs';
 import { agentDefinitions } from '../../agents/definitions.mjs';
@@ -298,7 +299,7 @@ export const adapter = {
       }
       const ready = await pollUntil(i => i === 0 && opened.ready
         || origin.cdp.evaluate(helpersCall(`cursorChatReady(${JSON.stringify(id)})`)),
-      { timeout: 1800, delays: [25, 35, 50, 75, 100, 150] });
+      { timeout: timing('cursor_composer_ready'), delays: timing('cursor_composer_poll') });
       if (!ready) throw new Error('会话切换没有生效');
       origin.assertCurrent(this);
       cdpRead.getStore()?.throwIfAborted();

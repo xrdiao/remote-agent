@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { setDevinAcpModel } from '../devin/model-settings.mjs';
 // MCP task operations reuse the application's native, thread-addressed adapters.
 import { helpersCall } from '../../page/build.mjs';
@@ -31,7 +32,7 @@ export async function readDesktopDispatchSettings(row, targets, sourceFor, fresh
   const peers = new Set(fresh ? [] : targets.filter(target => target.app === row.app && target.ws).map(target => target.pageId || target.id));
   peers.delete(row.windowId);
   const read = windowId => sourceFor({ app: row.app, windowId }).cdp.evaluate(helpersCall(
-    `nativeSessionInfo(${JSON.stringify(row.app)}, ${JSON.stringify(row.threadId)}, 'dispatchSettings')`), { timeout: 4000 });
+    `nativeSessionInfo(${JSON.stringify(row.app)}, ${JSON.stringify(row.threadId)}, 'dispatchSettings')`), { timeout: timing('desktop_routing_read') });
   const [selected, ...others] = await Promise.allSettled([row.windowId, ...peers].map(async id => read(id)));
   if (selected.status !== 'fulfilled' || !selected.value) return null;
   const views = [selected, ...others].filter(view => view.status === 'fulfilled' && view.value).map(view => view.value);

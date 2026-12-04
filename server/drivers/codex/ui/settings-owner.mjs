@@ -1,3 +1,4 @@
+import { timing } from '../../../task-timing.mjs';
 import { Cdp, cdpRead, awaitCdpRead } from '../../../cdp.mjs';
 import { CODEX_CDP_URL } from '../../../config.mjs';
 import { codexWindows } from '../window/discovery.mjs';
@@ -18,10 +19,10 @@ async function backendSettingsOwner(s) {
       let page = orderedProjectWindows('codex', await codexWindows(CODEX_CDP_URL))[0];
       if (!page) {
         await openFolder(s.codexDirectory, 'codex', true, true);
-        const deadline = Date.now() + 30000;
+        const deadline = Date.now() + timing('codex_settings_open');
         while (!page && Date.now() < deadline) {
           page = orderedProjectWindows('codex', await codexWindows(CODEX_CDP_URL))[0];
-          if (!page) await awaitCdpRead(new Promise(resolve => setTimeout(resolve, 120)));
+          if (!page) await awaitCdpRead(new Promise(resolve => setTimeout(resolve, timing('codex_settings_open_poll'))));
         }
         if (!page) throw new Error('Codex 设置窗口尚未就绪');
         owner.created = true;
@@ -38,10 +39,10 @@ async function backendSettingsOwner(s) {
           await context.editorCdp.send('Input.insertText', { text: 'Codex: Open Codex Sidebar' });
           await context.key('Enter', { cdp: context.editorCdp });
         });
-        const deadline = Date.now() + 30000;
+        const deadline = Date.now() + timing('codex_settings_open');
         while (!page?.chatWs && Date.now() < deadline) {
           page = (await codexWindows(CODEX_CDP_URL, false, pageId))[0];
-          if (!page?.chatWs) await awaitCdpRead(new Promise(resolve => setTimeout(resolve, 120)));
+          if (!page?.chatWs) await awaitCdpRead(new Promise(resolve => setTimeout(resolve, timing('codex_settings_open_poll'))));
         }
         if (!page?.chatWs) throw new Error('Codex 设置需要已就绪的桌面插件侧边栏');
       }
@@ -88,13 +89,13 @@ export async function withBackendSettings(s, action) {
 
 export async function withCodexSettings(fn) {
   const editor = this.editorCdp, sidebar = this.cdp;
-  const deadline = cdpRead.getStore()?.deadline || Date.now() + 30000;
+  const deadline = cdpRead.getStore()?.deadline || Date.now() + timing('codex_settings_open');
   const read = (cdp, source) => cdp.evaluate(source, { timeout: Math.max(1, deadline - Date.now()) });
   const until = async (read, message) => {
     while (Date.now() < deadline) {
       const value = await read();
       if (value) return value;
-      await awaitCdpRead(new Promise(resolve => setTimeout(resolve, Math.min(30, Math.max(0, deadline - Date.now())))));
+      await awaitCdpRead(new Promise(resolve => setTimeout(resolve, Math.min(timing('codex_settings_move_poll'), Math.max(0, deadline - Date.now())))));
     }
     throw new Error(message);
   };

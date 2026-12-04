@@ -1,3 +1,4 @@
+import { timing } from '../task-timing.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
 import { ADAPTERS, runAdapterMethod } from '../apps/index.mjs';
 // 菜单：模型/参数/设置/额度
@@ -65,7 +66,7 @@ export const methods = {
       if (!pos) throw new Error('找不到这项设置');
       await this.tapCss(pos.x, pos.y, 'left', this.editorCdp);
     }
-    const data = await this.editorCdp.evaluate(`(async()=>{const read=()=>${helpersCall(`desktopSettingsData(${args})`)};const start=Date.now();let data;do{data=read();if(JSON.stringify(data)!==${JSON.stringify(before)})return data;await new Promise(r=>setTimeout(r,30))}while(Date.now()-start<1200);return data})()`);
+    const data = await this.editorCdp.evaluate(`(async()=>{const read=()=>${helpersCall(`desktopSettingsData(${args})`)};const start=Date.now();let data;do{data=read();if(JSON.stringify(data)!==${JSON.stringify(before)})return data;await new Promise(r=>setTimeout(r,${timing('settings_readback_poll')}))}while(Date.now()-start<${timing('settings_readback')});return data})()`);
     this.emit({ t:'settings', ...data });
     if (JSON.stringify(data) === before) throw new Error('设置未生效，请重新读取后重试');
     this.emit({ t:'status', ok:true, msg:'已更新设置' });
@@ -246,14 +247,14 @@ export const methods = {
     const cdp = binding?.cdp || this.cdp;
     const result = await cdp.evaluate(`(async () => {
       const h = ${PAGE_SRC};
-      const deadline = performance.now() + 1200;
+      const deadline = performance.now() + ${timing('settings_readback')};
       do {
         const fast = h.fastInfo(${JSON.stringify(binding?.threadId || '')});
         if (fast?.on === ${on}) {
           const fusion = h.fusionConfig(true);
           return { fast, fusion, ...(${!!agentDefinitions[this.app]?.ui.menu?.threadBoundFast} && !fusion ? { effort: { items: h.effortItems(true), pricing: h.devinPricing() } } : {}) };
         }
-        await new Promise(resolve => setTimeout(resolve, 30));
+        await new Promise(resolve => setTimeout(resolve, ${timing('settings_readback_poll')}));
       } while (performance.now() < deadline);
       return null;
     })()`);

@@ -1,3 +1,4 @@
+import { timing } from '../../task-timing.mjs';
 import { access, lstat, readFile, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -94,7 +95,7 @@ export function readClaudeAgents(executable, cwd) {
   if (!executable) return Promise.resolve({ state: 'unknown' });
   return new Promise(resolve => {
     const child = execFile(executable, ['agents', '--json'], {
-      cwd, timeout: 3500, maxBuffer: 1024 * 1024, windowsHide: true,
+      cwd, timeout: timing('claude_cli_probe'), maxBuffer: 1024 * 1024, windowsHide: true,
     }, (error, stdout, stderr) => {
       if (error) {
         // A launcher or policy failure does not authorize a different route.
@@ -121,7 +122,7 @@ export function readClaudeAuthStatus(executable) {
   if (!executable) return Promise.resolve({ state: 'unknown' });
   return new Promise(resolve => {
     const child = execFile(executable, ['auth', 'status'], {
-      timeout: 3500, maxBuffer: 256 * 1024, windowsHide: true,
+      timeout: timing('claude_cli_probe'), maxBuffer: 256 * 1024, windowsHide: true,
     }, (error, stdout, stderr) => {
       try {
         const status = JSON.parse(stdout);

@@ -1528,7 +1528,7 @@ export const methods = {
 
   async ensureCodexReady(target, needThread) {
     const operationDeadline = cdpRead.getStore()?.deadline || Infinity;
-    let deadline = Math.min(operationDeadline, Date.now() + 25000);
+    let deadline = Math.min(operationDeadline, Date.now() + timing('codex_sidebar_ready'));
     const pageOf = pages => pages.find(p => p.pageId === target.id);
     const openSidebar = async () => {
       const editorCdp = new Cdp(target.ws || target.webSocketDebuggerUrl);
@@ -1548,13 +1548,13 @@ export const methods = {
       // to activate the Codex extension: re-issue the command every 5 s.
       if (!IS_WIN) await openSidebar();
       this.emit({ t: 'status', ok: true, msg: '正在等待 Codex 就绪…' });
-      let nextCmd = Date.now() + 5000;
+      let nextCmd = Date.now() + timing('codex_sidebar_retry');
       while (!pageOf(pages)?.chatWs && Date.now() < deadline) {
         if (this.pendingProject?.trust) return;
-        await new Promise(r => setTimeout(r, 150));
+        await new Promise(r => setTimeout(r, timing('codex_sidebar_poll')));
         pages = await codexWindows(CODEX_CDP_URL, false, target.id);
         if (!IS_WIN && !pageOf(pages)?.chatWs && Date.now() >= nextCmd) {
-          nextCmd = Date.now() + 5000;
+          nextCmd = Date.now() + timing('codex_sidebar_retry');
           await openSidebar().catch(() => {});
         }
       }
