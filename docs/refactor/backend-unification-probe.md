@@ -16,6 +16,19 @@
 
 **Claude 模式部分可达。** 两个入口能共享持久目录和历史。已装载的会话持有原生 writer，另一连接的目录状态和历史快照无法证明该轮的实时状态，也无法接收持有连接的审批请求。推荐以 App Server 作为本地目录和持久历史来源，保留窗口作为所持会话的续写、实时状态和交互路由，按原生身份保持单写者。
 
+### Codex 双向目视与单写者复验
+
+本轮从 `0a3d1127` 开始，在隔离 Git 项目 `~/atest/backend-accept/codex/visual-gate-fbVWPl` 使用独立的 VS Code profile 和 App Server stdio 进程。扩展为 26.1123.101703，App Server CLI 为 0.173.0-alpha.4.1。目视使用原生侧栏，后台调用直接使用本地候选的 App Server 客户端、目录和历史实现。原始证据位于 `_shots/backend-probe/codex-visual-gate/`。
+
+| 项目 | 结果 | 证据 |
+| --- | --- | --- |
+| App Server 新建，VS Code 列出并打开 | PASS | 线程 `01a241e5-2791-7ae3-b3f8-9c215a1ce9e0`，回合 `01a241e5-27a4-78a3-9823-6d10264bf40c`。重开隔离窗口后可在侧栏按专用标题找到并打开，用户提示及回复与后台一致。完整历史的消息 ID 和哈希见 `seed.json`、`inspect.json`，侧栏截图见 `seed-top-row.png`、`seed-history.png`。 |
+| VS Code 新建，App Server 列出并读回历史 | PASS | 线程 `01a241e9-bb85-74f1-8f03-49f99eb424bb`，首轮 `01a241ea-8fea-7e53-bbc3-810bbf12331f`。候选目录以精确 cwd 查到原 ID，完整 `thread/read` 与候选历史返回相同轮次、消息 ID 和哈希。见 `window-history.png`、`inspect.json`。 |
+| 窗口活回合与后台争用 | PASS | 原回合 `01a241eb-9f80-7333-bcfa-0dd78b0ff92a` 显示停止按钮时，候选加载返回 `codex_backend_native_owner`，`outcomeUnknown=false`，原生 `-32600` 和 `already has an active writer`。直接复核一次原生 `turn/start`，返回 `-32600`、`thread not found`。没有额外回合或排队。原回合按原 ID 完成。见 `writer-active.png`、`writer.json`、`writer-terminal.png`、`inspect.json`。 |
+| 隔离资源收尾 | PASS | 关闭隔离窗口和探针进程。对以上两个线程分别调用原生 `thread/archive`，归档目录按原 ID 核对均为 `listedArchived:true`。见 `archive.json`。 |
+
+编辑器重开后显示了后台更新的标题，本轮未量化即时刷新。窗口执行期间，独立 App Server 仍可能给出 `notLoaded` 和临时的历史回合 `interrupted`。最终按同一回合 ID 读回 `completed`。这印证了窗口应继续负责实时状态和原生交互。本轮保留现有 CDP，正式服务未切换。
+
 ## Devin
 
 Desktop 3.12.59 随附 CLI 为 `devin 3000.12.59 (0122b42e158c)`。运行 `devin acp` 使用 Local，`--cloud` 是单独的云端传输。新建窗口的 ACP 启动日志记录 `Registering agent "devin-cli"`，隔离 UI 提示 `Devin: Login, Click to log in to Devin`。驱动对已经绑定的会话沿其 provider 路由。新建没有父会话时优先取已连接的 `devin-cli`。目录也单独调用该连接器的 `session/list`。证据见 [窗口创建与 provider](../../server/drivers/devin/page/session-actions.js#L419) 和 [目录调用](../../server/drivers/devin/page/session-actions.js#L160)。这证明代码和新窗口都存在 Local 路径。未登录时界面不能进一步证明某条活会话的 provider，不能把出现注册项当作 Local 与 Cascade 的运行效果相同。

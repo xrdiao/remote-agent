@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 正式 3939（lihe，`remote-agent.service`） | v570 `473fba89`，补丁模式，按本轮用户交接 | `bda7ca63…` |
 | NUC 3939 | v570 `473fba89`，检出模式，按本轮用户交接 | `bda7ca63…` |
-| `repair/v566`，`~/atest/ra-repair` | Codex 后台统一、Devin ACP 和 agy 可选防护本地候选，PWA v571，未部署 | `5e5f40eb7bd3722475abc1d8d124cc2019ec639e5dd20205f27b5cf1a4f5ed5e` |
+| `repair/v566`，`~/atest/ra-repair` | Codex 后台统一、Devin ACP 和 agy 可选防护本地候选，PWA v571，未部署 | `c42dbc1dd322364b55e4fa5f3fa86296d681e3ecf2b8736ac5ba3b26a96d0eb5` |
 | `baseline/v538`，`~/atest/ra-v538` | lihe 正式 v538 功能基准 | `b8f30d26…` |
 | rong | 是否运行 3939 未核实 | — |
 
@@ -14,7 +14,7 @@ v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d
 
 ## 当前验证和限制
 
-- Codex 的扩展和 App Server 可以互读同一持久目录和历史；写者独占，活动审批与提问只由持有连接处理。本地候选统一目录、保留 CDP，并提供路由依据。五条隔离 Codex 线程已归档。本轮离线回归 430 通过、0 失败，六项 check 全过。见 [后台统一实机探查](docs/refactor/backend-unification-probe.md) 和 [驱动整理进度](docs/refactor/native-driver-progress.md#后台统一)。
+- Codex 已通过本地候选的双向目视复验。后台线程在隔离 VS Code 窗口重开后可见，编辑器线程在 App Server 目录和历史中按原 ID 可读。编辑器持有的活回合拒绝后台第二写者，原回合正常完成。本地候选保留 CDP 处理编辑器实时交互。两条本轮 QA 线程已按原 ID 归档。全量回归 444 通过、0 失败，六项 check 全过。见 [目视复验与回执](docs/refactor/backend-unification-probe.md#codex-双向目视与单写者复验)。
 - Devin Local 已在 CLI 3000.16.16 验证首发、续写、项目目录、文本和工具回放、一次允许/拒绝、取消、设置以及互斥持有。本地候选新增 `window_id=backend` 的 ACP 路由，保留编辑器 CDP。隔离会话 `bristle-relish` 已在 Desktop 列表目视确认，原生历史加载两次失败，未从不确定绑定发送。原会话已再次用 ACP 关闭。见 [Devin 目视复验](docs/refactor/backend-unification-probe.md#devin-desktop-会话列表与历史复验)。
 - Grok CLI 2.0.9 的 ACP 已完成原生回执验证，未注册到 RA。Grok Build 3.32.25 的打包版阻止现有 CDP。已在同一隔离项目通过两条原生测试会话验证双向目录隔离。建议的交付范围是另行接入 ACP 单路，旧 `cursor:cdp` 留给兼容安装。见 [编辑器传输复核](docs/refactor/backend-unification-probe.md#grok-build-编辑器传输复核)。
 - Fusion 沿本轮前决策延期。曾观测到 SDK 精确完成回执到达时，Fusion 先把 Claude 子任务标为 UNKNOWN；agy 主控工具注入及实际派发已有分项证据。详见 [第五、六轮](docs/refactor/native-driver-progress.md)。
