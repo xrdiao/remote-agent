@@ -1078,3 +1078,13 @@ NUC 用校验过 SHA-256 的 Git bundle 加载同一提交，`release-ni67SG/swi
 候选中直接运行实际驱动和 MCP 适配器，使用独立 HOME。原生线程 `deserted-jump`、`copy-birch` 均验证新建、两轮回放和模式写回，原生模型切换证据来自第一阶段；第二次复测 `copy-birch` 的取消任务 ID 为 `10ac066d-f7d9-48e0-9276-c299e1affacd`，权限请求 `dc6bac15-9436-45b5-b1ef-e5061baf826e` 转为 confirmed，`session/cancel` 后原请求终态为 `cancelled`。回执 `_shots/backend-probe/devin-acp-316-candidate.json`。浏览器入口和队列晋升由离线夹具验证。
 
 本轮原生测试会话 `bristle-relish`、`cherry-haircut`、`deserted-jump`、`copy-birch` 均已关闭。隔离 Desktop 窗口关闭，持久记录保留便于核对。两台正式环境保持 v570，未部署、重启或推送。最终全量回归 442 通过、0 失败，六项 check 全过，arch 基线未上调。
+
+## Grok Build 原生探查与传输范式
+
+从干净的 `a8ebf358` 开始。Grok CLI 2.0.9 通过 `grok agent stdio` 实测新建、续写、一次允许和拒绝、活回合取消、模型和模式切换。新连接重载读回文本、工具和图片。助手历史缺通用原生消息 ID，取消已确认原回合终态，工具进程退出未单独证实。
+
+Grok CLI 与编辑器有两份存储。新版 Grok Build 3.32.25 的打包版拒绝现有 RA 窗口驱动依赖的 `--remote-debugging-port`，同一版本的普通启动已打开隔离窗口。双路并管在编辑器侧缺少可用接口，停在探查阶段。CLI 会话是否出现在普通编辑器界面仍待隔离项目目视核对。探查提交 `e0b83735`，见 [原生回执与结论](backend-unification-probe.md#grok-build-33225-与-cli-209)。
+
+隔离会话 `2545e85a-671f-427b-8764-b9ead637ac41` 的全部 ACP 客户端均已原生关闭，持久记录保留用于目视核对。两个 QA 窗口单元均已退出。原始证据在 `_shots/backend-probe/`。本轮没有产品源码、接口、夹具、arch 基线或正式服务变更。
+
+新增 [传输范式](transport-paradigm.md)，从接入指南链接。分别说明同库单路、同库独占活回合的双路和分库双路，区分六个软件的厂商声明、实测范围和 RA 当前接入状态。全量回归 442 通过、0 失败，六项 check 通过。
