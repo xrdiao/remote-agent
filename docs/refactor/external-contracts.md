@@ -39,7 +39,7 @@ Devin 后台使用受保护的 `RA_DEVIN_BIN` 绝对路径，或通过 PATH 与 
 | `session/request_permission`、`cognition.ai/editableCommand`、`optionId`、`session/cancel` | 权限请求匹配同一工具，只允许一次或拒绝一次；同工具更新确认应答。取消等待原 prompt 的 `cancelled` 回执。 |
 | `session/set_config_option`、`configOptions` | 独立读取和写回原生模型、模式。单独 effort、fast、提问、附件、归档和插话未在后台开放。 |
 
-[Devin 原生续测](backend-unification-probe.md#devin-desktop-31616-与已登录-cli-30001616)
+Desktop 历史列表可以识别同一个原生 Local ID。独立 Desktop 窗口按该 ID 打开时两次 `session_load_local` 失败，ACP 仍可按相同 ID 回放。此边界属于编辑器原生加载。见 [Devin 目视复验](backend-unification-probe.md#devin-desktop-会话列表与历史复验)。
 
 ## Codex
 

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 正式 3939（lihe，`remote-agent.service`） | v570 `473fba89`，补丁模式，按本轮用户交接 | `bda7ca63…` |
 | NUC 3939 | v570 `473fba89`，检出模式，按本轮用户交接 | `bda7ca63…` |
-| `repair/v566`，`~/atest/ra-repair` | Codex 后台统一、Devin ACP 和 agy 可选防护本地候选，PWA v571，未部署 | `6f0f3ecfe1d84aadd905c631d792c06bcb7379903bf5a706426fe05c19fcc9d8` |
+| `repair/v566`，`~/atest/ra-repair` | Codex 后台统一、Devin ACP 和 agy 可选防护本地候选，PWA v571，未部署 | `5e5f40eb7bd3722475abc1d8d124cc2019ec639e5dd20205f27b5cf1a4f5ed5e` |
 | `baseline/v538`，`~/atest/ra-v538` | lihe 正式 v538 功能基准 | `b8f30d26…` |
 | rong | 是否运行 3939 未核实 | — |
 
@@ -15,7 +15,7 @@ v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d
 ## 当前验证和限制
 
 - Codex 的扩展和 App Server 可以互读同一持久目录和历史；写者独占，活动审批与提问只由持有连接处理。本地候选统一目录、保留 CDP，并提供路由依据。五条隔离 Codex 线程已归档。本轮离线回归 430 通过、0 失败，六项 check 全过。见 [后台统一实机探查](docs/refactor/backend-unification-probe.md) 和 [驱动整理进度](docs/refactor/native-driver-progress.md#后台统一)。
-- Devin Local 已在 CLI 3000.16.16 验证首发、续写、项目目录、文本和工具回放、一次允许/拒绝、取消、设置以及互斥持有。本地候选新增 `window_id=backend` 的 ACP 路由，保留编辑器 CDP。四条隔离测试会话已关闭。Desktop 侧仍待目视确认。本轮全量回归 442 通过、0 失败，六项 check 全过。见 [Devin Local ACP 续测](docs/refactor/native-driver-progress.md#devin-local-acp-续测与后台接入)。
+- Devin Local 已在 CLI 3000.16.16 验证首发、续写、项目目录、文本和工具回放、一次允许/拒绝、取消、设置以及互斥持有。本地候选新增 `window_id=backend` 的 ACP 路由，保留编辑器 CDP。隔离会话 `bristle-relish` 已在 Desktop 列表目视确认，原生历史加载两次失败，未从不确定绑定发送。原会话已再次用 ACP 关闭。见 [Devin 目视复验](docs/refactor/backend-unification-probe.md#devin-desktop-会话列表与历史复验)。
 - Grok CLI 2.0.9 的 ACP 已完成原生回执验证，未注册到 RA。Grok Build 3.32.25 的打包版阻止现有 CDP。已在同一隔离项目通过两条原生测试会话验证双向目录隔离。建议的交付范围是另行接入 ACP 单路，旧 `cursor:cdp` 留给兼容安装。见 [编辑器传输复核](docs/refactor/backend-unification-probe.md#grok-build-编辑器传输复核)。
 - Fusion 沿本轮前决策延期。曾观测到 SDK 精确完成回执到达时，Fusion 先把 Claude 子任务标为 UNKNOWN；agy 主控工具注入及实际派发已有分项证据。详见 [第五、六轮](docs/refactor/native-driver-progress.md)。
 - OpenCode 上次验收因服务环境 BLOCKED，本轮未复测。
@@ -23,7 +23,7 @@ v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d
 
 ## 待确认
 
-- 在 Devin Desktop 的隔离项目目视核对 `bristle-relish`。Grok 双路并管仍缺支持原编辑器会话和当轮审批的可交付传输。
+- Devin Desktop 能列出 `bristle-relish`，后续互通需要原生加载成功和同一会话的反向续写证据。Grok 双路并管仍缺支持原编辑器会话和当轮审批的可交付传输。
 - agy 桌面接入仍需隔离工作区的原生会话和控制回执。CLI 验收通过，桌面互见未纳入本轮验证。
 - rong 正式 3939 的运行状态与升级需求、`repair/v566` 与 `feature/ra-peer-tasks` 的主线关系、正式目录迁到直接 Git 检出的计划待另行核对。
 

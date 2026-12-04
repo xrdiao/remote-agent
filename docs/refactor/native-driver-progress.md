@@ -1123,3 +1123,16 @@ NUC 上包装器启动的 CLI 1.5.23 完成隔离提示，ACP v1 返回 `stopRea
 | 防护 | `2786f222` 的回归覆盖 PATH 命中和用户 bin 回退、普通可执行文件实际完成握手并报告 `protected=false`，以及显式包装器的相对路径、安装目标和别名、缺失、握手失败及不回退。测试使用合成程序与环境。NUC 正式回执为 `protected=true`，沿用原包装器。 |
 
 本轮新增回归 0 条，定向 agy 19 通过，全量 444 通过、0 失败，六项 check 全过。候选指纹 `6f0f3ecfe1d84aadd905c631d792c06bcb7379903bf5a706426fe05c19fcc9d8`。没有部署、重启或推送。
+
+## Devin Desktop 目视复验与最优性审查
+
+目视复验只使用 `probe-L74RvN` 的 `bristle-relish`。ACP v1 以精确 cwd 查到该 ID。普通 Desktop 窗口按会话标题找到条目，两次打开分别由原生日志 `session_load_local` 操作 `15`、`25` 绑定至 `devin-acp_devin-cli_bristle-relish`，结果均为 `failed`，正文未显示。再次尝试前后没有别的 ACP 持有者证据。未在无法核对原会话绑定的输入框中发送。验证前后 ACP 仍列到同一 ID，回放 21 条文本事件及其 ID、哈希完全一致。原会话已重新关闭，两个隔离窗口已关闭，测试目录恢复原有受限模式。见 [Devin 目视复验](backend-unification-probe.md#devin-desktop-会话列表与历史复验)。
+
+| 审查项 | 结论 |
+| --- | --- |
+| 死代码 | `readDevinNativePermission` 没有外部导入方。`bad56ceb` 收回导出，保留本文件对窗口提问及审批的实时重新核对。ACP 尚未替代窗口持有的实时操作，`task.mjs`、`task-native.mjs`、`ui.mjs` 和 `page/` 仍由 `devin:cdp` 使用。未发现因 ACP 接入而可整段移除的 CDP 功能。 |
+| 重复实现 | ACP 的 PWA 与 MCP 都调用 `acp/driver.mjs` 和同一 `DevinAcpRuntime`，原生 `session/prompt`、取消、权限及设置写入各只有一个 ACP 调用点。CDP 下的 UI 与后台 daemon 有各自的窗口状态和 writer，目录可按 cwd 和原生 ID 合并。涉及跨传输交互的实现继续保留。 |
+| 过时声明 | 更新交接、范式和外部契约，将 Desktop 列表互见标为已证实，历史和续写保留各自的实际结果。原生窗口加载失败不改变候选驱动的能力枚举。 |
+| 结构 | PWA 接收会话视图，MCP 适配器保留任务和授权归属，两者用同一 ACP 运行时。发现和绑定层已有传输选择，Fusion 使用自己的窗口绑定。单独合并这些入口的状态会改变写者和待办归属，因此只记录审查结果。 |
+
+范围为 Devin 驱动及 `3966f6ae..a8ebf358` 接入差异。新增回归 0 条，原有两组 Devin ACP 夹具保留。全量 444 通过、0 失败，六项 check 全过，arch 基线未上调。候选指纹 `5e5f40eb7bd3722475abc1d8d124cc2019ec639e5dd20205f27b5cf1a4f5ed5e`。正式环境未切换。

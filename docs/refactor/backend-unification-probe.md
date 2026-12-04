@@ -51,6 +51,18 @@ Desktop 3.12.59 随附 CLI 为 `devin 3000.12.59 (0122b42e158c)`。运行 `devin
 
 补查原生 `session/new` 的 `_meta["cognition.ai/persistOnCreate"]=true`。隔离空会话 `cherry-haircut` 在关闭前后都能用精确 cwd 列到。关闭回复为 `{}`。测试会话已关闭，回执为 `devin-acp-316-persist-new.json`。
 
+### Devin Desktop 会话列表与历史复验
+
+基线 `e20d058a`。本轮只用 `~/atest/backend-accept/devin-acp/probe-L74RvN` 的已知测试会话 `bristle-relish`。新 profile 停在 `Welcome to Devin` 的登录页。随后用本机已登录的 Desktop 原生新窗口打开同一隔离目录。工作区是空 Git 项目，使用界面仅信任该目录以启用 Devin 面板，结束时恢复受限模式。
+
+| 项目 | 结果 | 原生证据 |
+| --- | --- | --- |
+| ACP 创建的会话出现在 Desktop 列表 | PASS | ACP 3000.16.16 以精确 cwd 查到唯一原 ID `bristle-relish`，标题为 `Return the specified backend seed identifier`。用该标题在 Desktop 历史列表找到条目，点击后的原生日志使用 `session=devin-acp_devin-cli_bristle-relish`。按短 ID 直接搜不到条目，因此使用标题定位、原生日志定 ID。 |
+| 打开并显示原历史 | FAIL | 出现同名标签和正确项目的输入栏，其正文为空。Desktop 的 `desktop-operations.log` 两次报告 `operation=session_load_local phase=failed`，原生操作 ID 分别为 `15` 和 `25`。第二次在关闭测试标签后重新打开。独立 ACP 在首次失败后以精确 cwd 观察到 `held=false, state=idle`。日志未提供失败的 RPC 原因。 |
+| Desktop 原会话续写，ACP 反向读回 | BLOCKED | 原生打开失败，未获得可发送的原会话绑定，因此未从空面板提交。关闭测试窗口后，ACP `session/list` 仍有同一 ID，`session/load` 的 21 条文本事件（包含 ID 和哈希）与验证前完全一致。两次 ACP 加载均按原 ID 调用 `session/close`，返回 `{}`；未新建原生会话。 |
+
+**结论**。ACP 到 Desktop 的会话列表互见已在实机验证。Desktop 的原生历史加载与反向续写在本次环境中仍未通过。原有单写者证据和保留窗口路由的决定仍成立。该失败发生在直接操作 Desktop 时，本轮未加载 RA 候选。隔离窗口均关闭，既有 Desktop 进程未重启。截图及精确原生证据见 `_shots/backend-probe/devin-visual-gate/receipts.json`、`desktop-loads.json`、`history-title-filter.png`、`retry-content.png`、`before.json` 与 `after.json`。
+
 ## Cursor / Grok Build
 
 ### 旧 Cursor CLI 的认证门槛
