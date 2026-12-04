@@ -477,7 +477,20 @@ function showComputerActions(id, app = '') {
   app ||= list.find(w => w.windowId === entry.c.windowId)?.app || list[0]?.app || 'cursor';
   const names = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', opencode: 'OpenCode', claude: 'Claude Code' };
   const attr = `data-computer-id="${esc(id)}"`;
-  const tabs = Object.entries(names).map(([key, name]) => `<button type="button" class="paramBtn${key === app ? ' cur' : ''}" data-computer-app="${key}" ${attr} aria-pressed="${key === app}">${name}</button>`).join('');
+  const serviceApps = new Set((link.metadata.get('windows')?.list || []).map(w => w.app));
+  const agentRank = key => {
+    const info = catalog.find(a => a.app === key);
+    const ready = isApiApp(key) ? serviceApps.has(key) : list.some(w => w.app === key);
+    if (ready || info?.running) return 0;
+    if (info?.installed === true) return 1;
+    return 2;
+  };
+  const tabs = Object.entries(names).sort(([a], [b]) => agentRank(a) - agentRank(b)).map(([key, name]) => {
+    const rank = agentRank(key);
+    const icon = typeof ovAg === 'function' ? ovAg(key) : '';
+    const stateCls = rank === 0 ? ' isReady' : rank === 2 ? ' isUnavailable' : '';
+    return `<button type="button" class="paramBtn${stateCls}${key === app ? ' cur' : ''}" data-computer-app="${key}" ${attr} aria-pressed="${key === app}">${icon}<span class="agentTabLabel">${name}</span><span class="agentTabDot" aria-hidden="true"></span></button>`;
+  }).join('');
   const projects = list.filter(w => w.app === app);
   const targetAttr = w => `data-computer-target="${esc(JSON.stringify({ computer: id, win: w.win, windowId: w.windowId }))}"`;
   const selected = projects.find(w => w.windowId === entry.c.windowId) || projects[0];
