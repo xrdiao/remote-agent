@@ -886,3 +886,34 @@ lihe 分别用 `~/atest/v568-accept/{codex,cursor,devin}` 的新 Git 项目，NU
 | Devin 取消终态 | `acp11` 的原生停止 ACK 后同轮 `active=false`、`stopReason=cancelled`，旧观察缺少 terminal。MCP 账本按同轮、原消息、取消原因与空 pending 即时确认 `CANCELLED`，夹具同时验证错轮不会使任务结束。 | `2cefa51f` |
 
 产品提交 `2cefa51f`，运行时指纹 `ee57737c76dda7d1d583ce38f7eb0331cc61d7414d8830caa845e141cfcee34d`。每个产品提交前均跑全量回归与六项检查。最终离线回归 377 通过、0 失败，syntax、imports、page-exports、protocol、app-shell、arch 全过。下一轮实机复测沿用 v568 原始失败场景，Claude 只在 NUC 验收。
+
+### v569 双机上线与复测
+
+正式部署为 `43f43229`（v569），运行时指纹 `3d1e9151cbe88f95636c528f71b61fdfd05c74a6510f1d67feb450034a804568`。lihe `release-Msa2Ig/switch.log` 在 2026-12-04T06:26:46.547Z 确认保留，当前 PID 3214526。NUC `release-ZLqkrX/switch.log` 在 06:25:27.364Z 确认保留，当前 PID 681136。两台均读到 active、NRestarts=0。本轮只验收。测试项目为各自主机的 `~/atest/v569-accept/<app>`，PWA 使用已配对的独立 Chrome profile。两台均核对了运行中的 v569 页面、v569 Service Worker、缓存哈希和签名 HTTP 200。UNKNOWN 沿原 ID 对账。
+
+原始回执保存到 lihe `~/atest/ra-v566-delivery/v569-accept-receipts.json`。截图与逐步浏览器回执在 lihe `/tmp/ra-v569-qaevidence/` 和 NUC `/tmp/ra-v569-nuc-evidence/`。只读本机实现、连接器、PWA 与原生存储证据分别标记。
+
+| 用例 | 结果 | 任务、操作与证据 |
+| --- | --- | --- |
+| RA MCP 新只读动作直接调用 | BLOCKED | 两台 `describe` 返回新动作契约，直接动作仍被外层连接器拒绝，原文 `Value 'list_task_unknown_sources' not in allowed enum` / `Value 'read_task_diagnostics' not in allowed enum`。当前会话无连接器刷新入口。通过两台已部署的只读实现、以各自已配对设备核对任务和诊断。 |
+| Codex MCP 自动路由排队 | PASS | 持有者 `dcecb9a8-cdba-424e-aec7-dfd61addf660` / `1a86e505-fa0f-4d78-8354-43c3046f53a1` 读到 RUNNING。不带续写 ID，以 `gpt-6.2-sol / low / when=queue` 提交 `da99fa7b-de32-48a1-a002-14b7ee86b7fe` / `5c9e498f-a597-44ca-9ef1-ecad28926715`，原文 `{"state":"QUEUED","note":"session_busy_or_waiting"}`。随后沿原 ID 到 `COMPLETED`。同线程 `01a23fc3-99d9-7482-a3f5-a33d96afb4e3` 的原生历史只有一条带队列标记的用户消息，出现在持有者完成回复之后。 |
+| Cursor PWA 单图片 | FAIL | 操作 `e85420c7-bfdc-4fc2-99c3-7caa2932672c`，请求 `fa149656e5f6bc785fd05298952b62cd`，线程 `7cc1b807-1bfa-43bc-8bc0-4c122c407dbb`。原生 ACK 消息 `70b49b6b-eed7-4fb5-8668-6fdaca35fd8a`，原回执 `queued:false,text:""`，原生存储 `images.length=0,context.selectedImages.length=1`。PWA 完成检查原文「原生生成完成超时（165000ms）」，当时模型对纯图自行调用了搜索等工具，夹具发出停止。事后原生盘面为 completed，无法据此给本次正常终态判 PASS。 |
+| Cursor Plan AskQuestion A→B→A | PASS | A `42ae42f4-c830-48c6-bfbe-8c85c92733d4`，B `245a993b-d501-4ab3-a217-7e3c99d4c544`。PWA 发送操作 `18846524-0798-4981-a3dc-a4a47e1bbfaf`，原生消息 `6137e918-7f58-4a40-9b29-54cf3e823b2d`。确认是同一个原生问题 ID，PWA 选择 `QA_ONE` 并提交成功，问题卡移除。 |
+| lihe Codex 后台 Fusion | PASS | 工作台 `6a530819-375f-4c2e-8540-b729cea80208`，主线程 `01a23fcd-d61f-7c91-9f30-b51312e2626b`，发送操作 `cf002d15-7bc1-4fc1-bbeb-90550bcf628c`。按 6 条精确原生 MCP 请求逐个批准。工作项 `775824b7-5ab9-4d63-8f71-80e1e3623636`，子任务 `ra-v569-codex-fusion-child`，attempt `b5acb89b-2059-4d27-a2fe-3634eabfc757`。账本记录 `task_result` 已送达原主控轮，任务 `accepted`，结果 `RA_V569_CODEX_FUSION-CHILD`，工作交付 1/1，主控回 `RA_V569_CODEX_FUSION-CHILD-DONE`。 |
+| NUC Claude Fusion | FAIL | 工作台 `d4e9a8d0-b813-41f5-a8de-ccd6fa39ba4f`，主线程 `c7983a49-eb99-463d-9041-43dab4dcf7e4`，操作 `7348bc0b-82f3-4c17-a5a8-2c585ff2b57b`，原生 ACK 消息 `ddaadedd-bdb2-49f2-9ee8-61f6ac6fe55d`。原生 SDK `failedMcpServers:[{"name":"ra-fusion","errorCode":"ECONNREFUSED"}]`，回环端口 37685。首次发送已过原门禁。任务和工作均为 0，没有派发、完成回调或主控验收。 |
+| Devin 新建并发送 | FAIL | Restricted Mode 下 `d89f60de-cef9-4d5b-a860-ac9682a19dca` / `c5d741d4-e5f9-4f02-8ada-89d0b562db42` 返回 `FAILED/native_creation_window_missing_or_ambiguous`。只信任独立 QA 路径后，`d700cc2f-1ef8-479c-9035-61f9986c654f` / `47198ac2-4939-47c8-8f54-3446914df813` 已创建 `acp/devin-cli/obtainable-agenda`，但首次发送 `UNKNOWN/native_window_not_ready`，原 ID 对账无用户消息。独立现有会话锚点 `55da2b14-baaf-4ca3-9ce0-0f9820c1d88a` / `aad48a11-9cb9-407d-867a-52fa61933d86` 随后正常完成，证明同一线程就绪后可收发。 |
+| Devin 不同 Editor 根续写 | FAIL | 新 Editor 根 `~/atest/v569-accept/devin/editor-carrier`，选中的 QA 线程原生 cwd 为 `~/atest/v569-accept/devin`。在该窗口按明确线程和原生 cwd 提交 `1573444b-8813-4c91-bce6-17e63ec5caa1` / `3998d4ef-f33b-4687-b360-1cfb5e145af0`，返回 `FAILED/native_window_not_ready`。 |
+| Devin 需审批的续写 | FAIL | `8bb89853-9295-4d19-b740-6884626df7d6` / `fbc15262-68ab-424b-a799-27dce9bdea20` 返回 `FAILED/native_devin_submission_not_triggered`，`branch=shared_acp`、`draft_ready_at` 已记录、`failure_reason=send_control_disabled`。本次未到 WAITING。 |
+| Devin 草稿保护 | PASS | 独立测试草稿存在时，续写 `1030bbcd-6109-4852-9962-f03703e42b8f` / `04d95e93-5540-4f7b-8334-66b86787731d` 明确拒绝 `native_window_busy_waiting_or_draft`。同窗口同线程的草稿逐字一致。之后仅清除本轮测试写入的这条草稿。 |
+| Devin when=now 下一轮 | PASS，原持有任务另有失败 | 持有任务 `8061354b-285f-4b56-865e-7ada061170ae` / `55e4e6c9-26f2-4300-aad5-f51e64f11ecf` 正在运行时，操作 `57fce23f-f8d9-436d-9bb4-5596e4ea8dfa` 接受队列 `queued-01a23fcf06e4769cafe4824635670b06`。不重发，原操作变为 COMPLETED，`native_append.disposition="next_turn"`，结果 `acp8`，输出 `RA_V569_DEVIN_NEXT_TURN_OK`。前一持有任务后来为 UNKNOWN，原因 `native_occupancy_unverified`。 |
+| Devin MCP 运行中取消 | FAIL | 独立 QA 线程 `acp/devin-cli/probable-lunch`，任务 `81e3afe6-1948-4612-a841-2a4c485410bd` / `283fba4e-83d9-4874-b5d6-6c52562c0ce7` 已读到 RUNNING。取消 `0f427e68-0807-482e-9a07-5cbf71fb6a17` 返回 `FAILED/operation_failed`。原任务继续 RUNNING 后自然 COMPLETED，没有 CANCELLED。 |
+| NUC Claude 批准 60 秒前台 Bash 后取消 | PASS | 任务 `51bedda3-30a3-4ac1-9323-83640a328424` / `2a5a2bab-7de3-40ab-b1e9-faa8e7948876`。批准 `f1a0415f-dcea-4d66-807c-7c998677fd28` 返回 CONFIRMED、`canUseTool/outcome=answered`。取消 `d277ef73-f065-4106-964f-a7d168bc95a3` 返回 RUNNING、`cancel_requested=true`，随后原任务 CANCELLED，`native_turn_interruption_confirmed`，轨迹无 UNKNOWN。 |
+| lihe Codex、Cursor 续写 | PASS | Codex `0253bcf7-eeb8-4327-8a12-a9908905da5c` / `f85cc570-e35a-4824-8d14-8b5e228d7a4e` 返回 `RA_V569_CODEX_CONTINUE_OK`。Cursor `687cad97-4faa-4a2c-8125-660f7c75e338` / `6cf0b998-3a13-4c0b-8ee9-109b1d266ee5` 在问答 A 线程返回 `RA_V569_CURSOR_CONTINUE_OK`。两项 COMPLETED。 |
+| PWA 冷重开 | PASS | lihe Codex、Cursor、Devin 和 NUC Claude 均实际退出到 `about:blank` 后重新进入，回到相同线程的聊天正文。比较同一配对身份及原线程。 |
+| Codex 无独立 Git 根跨入口取消 | PASS | PWA 打开 `01a23fc9-9913-76a1-9329-5dc2f68a1a78`，MCP 任务 `48ca3013-b489-4fe8-8f39-53e44ec4c1df` / `81ee7b4e-51c8-469f-9347-d5c5b8750d13` 发到 `codex/no-git-root`，Git 根在上一级。取消 `fb966f8b-e995-446f-b075-b73dc254bc72` 沿原任务到 CANCELLED。PWA 同线程观察到空闲→运行→空闲。 |
+| OpenCode | BLOCKED | 按本轮范围保留原环境问题，不启动服务。 |
+| 收尾容量及 UNKNOWN | 容量 PASS，UNKNOWN FAIL | 两台五个软件 `in_use=0,complete=true`，无 holder。NUC UNKNOWN 仍为 0。lihe 从 10 到 12，新增的两条均为 Devin，本轮新建发送未确认及插话前一持有任务失去终态证据。原 ID 保留。 |
+
+两台测试浏览器标签关闭，lihe 两个专用 Devin 窗口和一个专用 Cursor 窗口关闭。Cursor 原生归档支持缺失，保留本轮隔离历史。NUC 三个 Claude QA 线程均归档，结束 QA 终端。lihe 的 Codex 队列、跨入口及 Fusion 主线程已归档。Fusion 工作台已停止且子 attempt 已结束，独立归档 Fusion 子线程返回 `session_not_found_or_ambiguous`，操作 `cdba35d0-8234-4754-9fa4-544a151390fe`。保留其原生证据。没有使用用户原 Devin 窗口。
+
+文档提交前离线回归 377 通过、0 失败，syntax、imports、page-exports、protocol、app-shell、arch 全通过。
