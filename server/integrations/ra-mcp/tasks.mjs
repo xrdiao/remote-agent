@@ -343,6 +343,7 @@ function manageCancelDeadline(row) {
       const task = load({ id: device }, id);
       if (!pendingCancel(task) || task.cancel_operation_id !== operationId) return;
       expireCancel(task);
+      checkLateTaskControl(task, operationId, (row, id) => row.cancel_operation_id === id && unconfirmedCancel(row));
     }).catch(error => console.warn('[ra-mcp] cancel deadline', error.code || error.message));
   }, Math.max(0, deadline - Date.now()));
   timer.unref();
@@ -362,6 +363,24 @@ function expireCancel(row) {
 
 const unconfirmedCancel = row => !!row.native_message_id && (pendingCancel(row)
   || row.state === 'UNKNOWN' && [cancelRequestedNote, cancelTimeoutNote].includes(row.note));
+// Only the action that wrote the original request enrolls these bounded
+// reads. Startup recovery and the capacity sweep leave old UNKNOWN rows alone.
+function checkLateTaskControl(row, operationId, stillPending) {
+  if (!operationId || !stillPending(row, operationId)) return;
+  const { task_id: id, device } = row;
+  const owner = { id: device }, key = device + ':' + id;
+  checkLateReceipt(() => {
+    if (LOCKS.has(key)) return false;
+    return exclusive(key, async () => {
+      const current = load(owner, id);
+      if (!stillPending(current, operationId) || storedTaskProjectChanged(current)) return true;
+      await refreshTaskRow(current, task => awaitCdpRead(readTaskNativeProgress(owner, task, { terminalOnly: true })),
+        { terminalOnly: true });
+      return !stillPending(current, operationId);
+    });
+  });
+}
+
 const unconfirmedApproval = row => (row.state === 'UNKNOWN'
     || row.state === 'WAITING' && row.approval_response?.state === 'UNCONFIRMED')
   && row.note === 'native_approval_submit_unconfirmed' && !!row.native_message_id;
@@ -406,7 +425,7 @@ function checkLateTaskSubmission(row) {
           || current.thread_id !== boundary.thread_id || storedTaskProjectChanged(current)) return true;
       const result = await refreshTaskRow(current, task => awaitCdpRead(readTaskNativeProgress(owner, task, {
         terminalOnly: true, reconcileSubmission: canReconcileNativeSubmission(task),
-      })));
+      })), { terminalOnly: true, lateSubmission: true });
       return result.state !== 'UNKNOWN' || !!current.submitted;
     });
   });
@@ -1031,7 +1050,7 @@ export async function reconcileTaskOccupancy(device, id, { manual = false, opera
   });
 }
 
-async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, automatic, cancelOperationId, occupancy } = {}) {
+async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, automatic, cancelOperationId, occupancy, lateSubmission } = {}) {
     if (automatic && row.state === 'UNKNOWN') return publicTask(row);
     if (terminalOnly && !canCheckDispatchTerminal(row)) return;
     if (storedTaskProjectChanged(row)) return publicTask({ ...row, note: 'task_project_changed' });
@@ -1131,7 +1150,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
     }
     const cancelling = unconfirmedCancel(row);
     const approving = unconfirmedApproval(row);
-    const fencedSubmission = (!terminalOnly || occupancy) && !eventRead && canReconcileFencedSubmission(row);
+    const fencedSubmission = (!terminalOnly || occupancy || lateSubmission) && !eventRead && canReconcileFencedSubmission(row);
     const submitting = fencedSubmission || (row.state === 'UNKNOWN' || occupancy && row.state === 'SUBMITTING')
       && desktopSubmitUnconfirmed(row);
     const manualSubmission = !automatic && !terminalOnly && !eventRead && !cancelOperationId
@@ -1529,6 +1548,8 @@ export async function approveTask(device,id,{kind,request_id,decision,answers=[]
           native_reason: row.approval_response?.error || row.error,
         }, operationId);
         save(row);
+        checkLateTaskControl(row, operationId, (current, id) =>
+          current.approval_operation_id === id && unconfirmedApproval(current));
         scheduleTaskReconciliation(row);
         return publicTask(row);
       }finally{prepared?.release?.();}

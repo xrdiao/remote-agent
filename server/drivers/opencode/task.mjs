@@ -172,12 +172,19 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     const submission = context.taskId && method === 'prompt_async' ? { messageId, startedAt: Date.now() } : null;
     if (submission) state.taskPromptSubmissions.set(exact.threadId, submission);
     else state.taskPromptSubmissions.delete(exact.threadId);
+    const accepted = Promise.withResolvers();
+    const unsubscribe = method === 'prompt_async' ? state.subscribe(thread => {
+      if (thread === exact.threadId && exactUser(exact, messageId, args.message, command)) accepted.resolve();
+    }) : undefined;
     try {
-      ({ nativeResult: postResult } = await driver.submission.send(exact, {
+      const posted = driver.submission.send(exact, {
         mode: 'start', method, messageId, requestId: id, model, variant: selected.variant, parts,
         command: command?.name, commandArgs: commandMatch?.[2] || '',
-      }, opts(exact, timing('opencode_submit_rpc'))));
-    } catch (error) { postError = error; }
+      }, opts(exact, timing('opencode_submit_rpc'))).then(({ nativeResult }) => {
+        postResult = nativeResult;
+      }, error => { postError = error; });
+      await (unsubscribe ? Promise.race([posted, accepted.promise]) : posted);
+    } finally { unsubscribe?.(); }
 
     if (compact) {
       // A successful summarize response supplies no ID to correlate the result.

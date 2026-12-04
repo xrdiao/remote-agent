@@ -78,7 +78,8 @@ export async function submitPromptKey(key, queued, submit, target, {
   rejectSubmit();
   observeSubmission(result?.submission);
   if (queuedResult()) return true;
-  const deadline = Date.now() + timing('desktop_prompt_ack');
+  const receiptWindow = timing('desktop_prompt_ack');
+  let deadline = Date.now() + receiptWindow, handlerObserved = false;
   let previousRead, reason = 'readback_unconfirmed';
   const compareReadback = details => {
     if (!trace) return;
@@ -103,7 +104,15 @@ export async function submitPromptKey(key, queued, submit, target, {
       reason = 'composer_binding_changed';
       break;
     }
-    observeSubmission(result?.submission ?? after.submission);
+    const observation = result?.submission ?? after.submission;
+    observeSubmission(observation);
+    const handlerAt = observation?.handler_called_at;
+    if (!handlerObserved && Number.isSafeInteger(handlerAt) && handlerAt >= dispatchedAt && handlerAt <= Date.now()) {
+      // Devin can spend part of the original window committing the React draft.
+      // Start the acceptance budget at the verified native handler, once.
+      deadline = Math.max(deadline, handlerAt + receiptWindow);
+      handlerObserved = true;
+    }
     if (queuedResult()) return true;
     const observed = trace ? { observed_count: after.human.length,
       observed_message_ids: after.human.map(item => item.i), observed_queue_ids: after.queued.map(item => item.id) } : {};

@@ -134,6 +134,7 @@ globalThis.fetch = async (url, options = {}) => {
     if (scenario?.tracked !== false) assert(saved?.dispatch_boundary.phase === 'submitting', 'durable native ID fence precedes POST');
     setBusy(row, 'busy');
     scenario?.send?.(row, body);
+    await scenario?.postGate;
     return new Response(null, { status: 204 });
   }
   if (endpoint === 'abort') {
@@ -594,4 +595,47 @@ run('Fusion OpenCode uses attempt settings and responds to native permission and
   assert.equal(count('POST', '/permission/' + request.id + '/reply'), 1);
   await fusionOpenCode.stop(null, context);
   assert.equal(calls.at(-1).route, '/session/' + threadId + '/abort');
+});
+
+run('OpenCode confirms an exact delayed native echo while the original POST is pending', async () => {
+  for (const factor of [2, 5, 10]) {
+    const gate = Promise.withResolvers();
+    scenario.postGate = gate.promise;
+    scenario.send = (row, body) => {
+      setTimeout(() => {
+        recordUser(row, body);
+        complete(row, body.messageID);
+      }, factor * 50);
+    };
+    const before = count('POST', '/prompt_async');
+    const timeout = AbortSignal.timeout(3500);
+    let reject;
+    const overdue = new Promise((_, fail) => { reject = () => fail(timeout.reason); });
+    timeout.addEventListener('abort', reject, { once: true });
+    try {
+      const { error, value } = await Promise.race([submit('echo-during-post-' + factor, 'exact echo ' + factor), overdue]);
+      assert(!error, JSON.stringify(value));
+      assert.equal(value.result.state, 'ACKNOWLEDGED');
+      assert.equal(value.result.native_message_id, value.result.dispatch_boundary.message_id);
+      assert.equal(count('POST', '/prompt_async'), before + 1);
+    } finally {
+      timeout.removeEventListener('abort', reject);
+      gate.resolve();
+    }
+  }
+});
+
+run('OpenCode late evidence settles the stored task through its original fence', async () => {
+  scenario.send = (row, body) => {
+    setTimeout(() => {
+      recordUser(row, body);
+      complete(row, body.messageID);
+    }, 160);
+  };
+  const before = count('POST', '/prompt_async');
+  const { value } = await submit('late-state-no-reader', 'recover an exact native completion');
+  assert.equal(value.result.state, 'UNKNOWN');
+  const state = await expect(() => stored(value.task_id), row => row.state === 'COMPLETED');
+  assert.equal(state.native_message_id, value.result.dispatch_boundary.message_id);
+  assert.equal(count('POST', '/prompt_async'), before + 1);
 });
