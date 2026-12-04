@@ -76,6 +76,22 @@ Desktop 3.12.59 随附 CLI 为 `devin 3000.12.59 (0122b42e158c)`。运行 `devin
 
 **结论**。ACP 到 Desktop 的会话列表互见已在实机验证。Desktop 的原生历史加载与反向续写在本次环境中仍未通过。原有单写者证据和保留窗口路由的决定仍成立。该失败发生在直接操作 Desktop 时，本轮未加载 RA 候选。隔离窗口均关闭，既有 Desktop 进程未重启。截图及精确原生证据见 `_shots/backend-probe/devin-visual-gate/receipts.json`、`desktop-loads.json`、`history-title-filter.png`、`retry-content.png`、`before.json` 与 `after.json`。
 
+### Devin Desktop 加载失败的关闭前后对照
+
+基线 `eab0c133`。Desktop `3.16.16-1796313491`，CLI `3000.16.16`，ACP 以 `--process-model daemon` 启动。在空 Git 项目 `~/atest/backend-accept/devin-acp/history-check-h9ufun63` 新建两个测试会话。目录按精确 cwd 过滤，原生回放只请求这两个 ID。
+
+| 项目 | 结果 | 原生证据 |
+| --- | --- | --- |
+| ACP 首发和 Desktop 列表 | PASS | `sulfuric-silkworm` 首轮返回 `stopReason=end_turn`。原生用户消息 ID 为 `4b39093e-db35-4fa3-b1b3-c595b103d0f3`。ACP 列表报告 `held=true, state=idle` 时，Desktop 历史仍能查到该会话。 |
+| ACP 仍持有时由 Desktop 加载和续写 | 加载 FAIL，续写 BLOCKED | Desktop 打开同一 ID，原生操作 `window6/id=10` 返回 `session_load_local phase=failed`，提供方的 `session/load` 回 `-32015`。正文未加载，未从空输入框发送。 |
+| ACP 原生关闭后由 Desktop 加载 | FAIL | 原连接 `session/close` 返回 `{}`，独立 ACP 列表报告 `held=false, state=idle`。重开隔离窗口后 IDE 视图的 `window7/id=8` 和 Agents 视图的 `window7/id=50` 均返回 `session_load_local phase=failed`，提供方均回 `-32015`。Agents 视图明示 `This session is open in another window or terminal (PID 399799)`。该 PID 属于本轮 ACP 启动的原生 daemon，在 QA ACP 客户端退出后仍存活。 |
+| ACP 原 ID 回放 | PASS | `session/load` 回放首轮用户和助手文本事件 `2`、`43`，两个合成标记均匹配。回放后关闭返回 `{}`。 |
+| Desktop Local 新建 → ACP 目录与回放 | PASS，需先释放 Desktop 持有 | Agents 视图用 Local 为同一项目新建 `seasoned-afternoon` 并收到预期回复。ACP 精确 cwd 列表确认同一 ID。窗口打开时 ACP `session/load` 回 `-32015`，点名该 QA 窗口的提供方进程 PID `407248`。关闭隔离窗口后，ACP 读取同一 ID，用户和助手的事件 `2`、`43` 与合成标记一致，`session/close` 返回 `{}`。 |
+
+**能力声明建议仍为部分可达。** 已验证共享目录，Desktop 写入的历史可在关闭其持有窗口后由 ACP 回放。ACP 创建的会话在 Desktop 上仍受原生锁限制，且 `session/close` 返回成功和列表的 `held=false` 都不足以确认 Desktop 能接手。沿用单写者规则，以目标传输的原生加载结果确认交接。遇到 `-32015` 时向用户说明原生会话仍被持有，保留按归属传输路由，避免自动抢占或从空面板重发。本次直接操作原生 Desktop 和 CLI，未验证 RA 入口会如何展示这条拒绝。
+
+两条会话均按原 ID 原生关闭，保留持久记录。测试窗口已关闭，原有窗口仍在，隔离目录的信任设置恢复为受限模式。回执在 `_shots/backend-probe/devin-history-followup/receipts.json` 与 `acp-receipts.json`，原生锁提示和反向回放对照截图为 `agents-seed-open.png`、`reverse-local-result.png`。
+
 ## Cursor / Grok Build
 
 ### 旧 Cursor CLI 的认证门槛
