@@ -1224,3 +1224,18 @@ lihe 正式 3939 当前仍为 v570，PID `51157`、`active`、`NRestarts=0`。Mu
 | `v571-to-v570-rollback.patch` | `e40c1dd9a758d2d68928da888979bc8cddd0dfaf0cd156c621f2efaaf349488b` |
 
 补丁排除 Markdown。正式源树的正向应用与回滚反向应用预检均通过，候选源树通过反向对照。原始回执为 `/home/lihe/atest/ra-v566-delivery/v571-accept-receipts.json`。最终分支推送留给 lihe 冒烟和最终验证后的续做任务。
+### lihe 上线与最终验收
+
+lihe 由 Muse 通过补丁模式切到 `e72e4450`（v571）。`~/.agent-remote/deploy/release-4OSzbk/switch.log` 在 2026-12-04T18:34:33.316Z 记录 `CONFIRMED` 和产品指纹 `e1812b71a7fbdbd13bf92ccc4e09e30e73423b75dcd4537c985efc4ceef213be`。复核服务 active、PID `458637`、`NRestarts=0`。正式 HTTP 核对 HTML 中的 `js/core.js?v=571`、`js/overview.js?v=571`，并逐字节核对两项脚本和 Service Worker。测试使用 `~/atest/ra-repair/_shots/v571-lihe-final/project`。
+
+| 项目 | 结论 | 回执 |
+| --- | --- | --- |
+| Codex App Server 基本回合 | PASS | 任务 `bdc036f6-c960-4316-a206-a4a84cc78426`，操作 `09123af0-44cf-4307-b372-41e26399b89f`，线程 `01a2425f-1f94-7ad2-9c71-02d5d2a766f4`。输出 `RA_V571_LIHE_CODEX_OK`，目录归属 `codex:app-server`。归档操作 `bd9a71f7-acba-4af1-9c9b-d3b2160e2b8d` 成功。 |
+| Devin ACP 基本回合 | PASS | 任务 `a0422147-e401-49ef-a446-4c4a5f6f02eb`，操作 `6c21e53e-22ed-455c-871f-07de80f86291`，线程 `acp/devin-cli/shaded-humor`。原任务完成，输出 `RA_V571_LIHE_DEVIN_OK`。MCP 的关闭操作 `67d268dd-30c0-4b09-a6aa-86f96dabfba1` 返回 `native_operation_unsupported`。随后按原生短 ID 调用 `session/close` 返回 `{}`，回读为 `held=false, state=idle`。 |
+| Grok ACP 基本回合 | PASS | 任务 `6bc187a5-607c-4821-b5ff-211f99998b86`，操作 `7c0a90f1-02e3-452f-b4ee-ecd9ac6e2a6e`，线程 `acp/grok/b8e26462-5580-4126-9f71-ee1f931b727c`。输出 `RA_V571_LIHE_GROK_OK`，目录归属 `cursor:acp`。关闭操作 `8676da2a-f9ca-4b63-b598-12938b6182c4` 返回 `SUCCEEDED` 和 `{closed:true,persisted:true}`，据原始回执更正夹具对关闭字段的判定。 |
+| 统一会话目录 | FAIL | 隔离项目用 `app=devin,window_id=backend` 新建和发送后，原生 ACP v1 的有范围及全局列表均列到 `shaded-humor` 并给出正确 cwd。RA 全局列表与 `list_sessions(app=devin)` 均遗漏该会话。源码中 `server/overview.mjs` 只对声明 `ui.overviewOrder` 的软件调用目录收集器，Devin 定义缺少该字段，导致 `devinOverview.collect` 未参与统一目录。 |
+| Events pull | PASS | 用同一个 Codex 任务建立隔离订阅。长轮询在 5266 ms 取得事件 `evt_7bffbf966100a1659d1162ac956faf97406877246abfb39ffbeda7dc84619612`，cursor 为 `1`。校验原生消息和回合后 ACK 为 handled，ACK 后拉取为空，退订后状态查询返回 `-32024`。测试订阅与临时身份已清理。 |
+| 容量与 UNKNOWN | 容量 BLOCKED，UNKNOWN PASS | 三项冒烟均已完成，测试会话均已归档或关闭。六软件容量读回均为 complete，除执行本轮验收的 Codex 任务 `89e9b16a-656b-47fa-b6df-0281e476b888` 仍占 1 个名额以外，其余均为 0。全局 UNKNOWN 原有 20 条，验收后仍为同一组 20 条。 |
+| 发布门禁 | BLOCKED | 统一目录验收失败，推送未执行。只读查询 `origin/repair/v566` 返回 `770d4ebf3a971ccc2ef574519788a4340ac0cc1f`。 |
+
+离线全量回归 478 通过、0 失败，六项 check 全过。原始回执及补查追加到 `~/atest/ra-v566-delivery/v571-accept-receipts.json`。两台正式服务的 v571 确认记录保留。
