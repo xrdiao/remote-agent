@@ -306,7 +306,7 @@
       replyCursorWindow(null, null, false, button);
       return true;
     })();
-    if (['question', 'permission'].includes(action) && remoteContext) return (async () => {
+    const recheckPendingBinding = async () => {
       if (remoteContext.app !== app || remoteContext.threadId !== id) throw new Error('请求不属于这个任务 Binding');
       // MCP supplies an exact task turn. Recheck inside the native action after
       // asynchronous context/turn reads, before touching selections or submitting.
@@ -315,7 +315,9 @@
         const turn = await codexFusionTurn(name.messageId, '', [], name.generationId);
         const { data: live, capability, decisions, terminal } = cursorPendingTool(id);
         const headers = live?.fullConversationHeadersOnly || [];
-        const bubbleId = terminal?.toolCallId === name.id ? terminal.bubbleId : capability?.getPendingDecisionBubbleIdForToolCall(name.id);
+        const bubbleId = terminal?.toolCallId === name.id ? terminal.bubbleId
+          : action === 'question' && capability ? cursorQuestionBubbleId(capability, name.id)
+          : capability?.getPendingDecisionBubbleIdForToolCall(name.id);
         const at = headers.findIndex(header => header.bubbleId === bubbleId);
         if (context.host || context.roots.length !== 1 || !samePath(context.cwd, name.project)
             || context.roots.some(root => root.host || !samePath(root.root, name.project))
@@ -333,14 +335,14 @@
           throw new Error('Cursor 原生请求不属于该任务的当前轮次');
         if (decisions.length !== 1 || decisions[0].toolCallId !== name.id) throw new Error('Cursor 原生请求不唯一');
       }
-    })();
+    };
     if (action === 'question' && remoteContext) return (async () => {
-      if (remoteContext.app !== app || remoteContext.threadId !== id) throw new Error('请求不属于这个任务 Binding');
+      await recheckPendingBinding();
       const { data, capability, decisions } = cursorPendingTool(id);
       const questions = cursorNativeQuestions(id, !name.messageId);
       if (!questions || name.id !== questions.id || (name.messageId || name.questionKey) && name.questionKey !== JSON.stringify(questions))
         throw new Error('这个问题已更新，请重新查看');
-      const bubbleId = capability.getPendingDecisionBubbleIdForToolCall(questions.id);
+      const bubbleId = cursorQuestionBubbleId(capability, questions.id);
       const pending = decisions.find(row => row.toolCallId === questions.id);
       if (!pending || !bubbleId) throw new Error('这个问题已不再等待回答');
       const bubble = capability.getBubbleDataByToolCallId(questions.id);
@@ -436,6 +438,7 @@
         && (value !== '__freeform_other__' || after?.freeformTexts?.[question.id] === freeformTexts[question.id]);
     })();
     if (action === 'permission' && remoteContext) return (async () => {
+      await recheckPendingBinding();
       if (name && typeof name === 'object' && name.messageId) {
         if (!['once', 'reject'].includes(name.decision)) throw new Error('仅支持单次原生权限决定');
         const { capability, decisions, terminal } = cursorPendingTool(id);

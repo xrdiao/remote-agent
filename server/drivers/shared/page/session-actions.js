@@ -372,7 +372,9 @@
       if (app === 'cursor' && waiting.waitingToolIds?.length === 1) {
         const { data, capability, decisions, terminal } = cursorPendingTool(id);
         const requestId = waiting.waitingToolIds[0];
-        const bubbleId = terminal?.toolCallId === requestId ? terminal.bubbleId : capability.getPendingDecisionBubbleIdForToolCall(requestId);
+        const bubbleId = terminal?.toolCallId === requestId ? terminal.bubbleId
+          : questions?.id === requestId ? cursorQuestionBubbleId(capability, requestId)
+          : capability.getPendingDecisionBubbleIdForToolCall(requestId);
         const headers = data.fullConversationHeadersOnly || [], at = headers.findIndex(header => header.bubbleId === bubbleId);
         const activeOwner = !!data.conversationActionManager && !data.conversationActionManager.signal.aborted;
         // The current Cursor may remove a pending ask_question tool bubble

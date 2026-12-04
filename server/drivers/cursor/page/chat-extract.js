@@ -31,6 +31,11 @@
     return { data, capability, decisions: terminal ? [terminal] : decisions, terminal };
   };
 
+  // The native handler also resolves reconstructed AskQuestion decisions
+  // from the conversation headers when its in-memory pending map is empty.
+  const cursorQuestionBubbleId = (capability, id) => capability.getPendingDecisionBubbleIdForToolCall(id)
+    ?? capability.decisionBubbleIdForToolCall?.(id);
+
   const cursorNativeQuestions = (thread = remoteContext?.threadId || activeThread(), mounted = false) => {
     const { data, capability, decisions, terminal } = cursorPendingTool(thread);
     if (terminal || !thread || data?.composerId !== thread) return null;
@@ -41,14 +46,16 @@
     if (matches.length !== 1) return null;
     const decision = matches[0];
     const bubble = capability.getBubbleDataByToolCallId(decision.toolCallId);
-    if (!bubble?.params?.questions?.length) return null;
+    const status = bubble?.additionalData?.status;
+    if (!bubble?.params?.questions?.length || ['submitted', 'cancelled', 'skipped'].includes(status)) return null;
     if (mounted) {
-      const bubbleId = capability.getPendingDecisionBubbleIdForToolCall(decision.toolCallId);
+      const pendingId = capability.getPendingDecisionBubbleIdForToolCall(decision.toolCallId);
+      const bubbleId = pendingId ?? cursorQuestionBubbleId(capability, decision.toolCallId);
       const headers = data.fullConversationHeadersOnly || [];
       const currentUser = headers.findLastIndex(header => header.type === 1);
       const at = headers.findIndex(header => header.bubbleId === bubbleId);
       // Some Cursor versions drop the header while the sole native decision remains live.
-      if (!bubbleId || currentUser < 0 || (at < 0 ? decisions.length !== 1 : at <= currentUser)) return null;
+      if (!bubbleId || currentUser < 0 || (at < 0 ? !pendingId || decisions.length !== 1 : at <= currentUser)) return null;
     }
     const { currentSelections = {}, freeformTexts = {} } = bubble.additionalData || {};
     return { id: decision.toolCallId, list: bubble.params.questions.map(question => ({ id: question.id, text: question.prompt, multi: !!question.allowMultiple,

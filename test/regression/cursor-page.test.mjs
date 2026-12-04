@@ -381,6 +381,32 @@ test('a successor after an unconfirmed terminal leaves the original without a wi
 });
 
 
+test('Cursor Plan rebuilds the original AskQuestion from headers when its pending map is empty', async () => {
+  const { api, target, state }=setup();
+  const toolCallId='question-call',bubbleId='plan-question-bubble';
+  const bubble={name:'ask_question',toolCallId,status:'completed',additionalData:{status:'pending'},
+    params:{questions:[{id:'choice',prompt:'Choose an option',options:[{id:'one',label:'QA_ONE'}]}]}};
+  let decided=false;
+  target.capabilities.push({
+    getPendingUserDecisionGroup:()=>()=>decided?[]:[{toolCallId,blocking:true,startedAt:0}],
+    getPendingDecisionBubbleIdForToolCall:()=>undefined,
+    decisionBubbleIdForToolCall:id=>id===toolCallId?bubbleId:undefined,
+    getBubbleDataByToolCallId:id=>id===toolCallId?bubble:null,
+    getBubbleData:id=>id===bubbleId?bubble:null,
+    rejectToolCall(id){assert.equal(id,toolCallId);decided=true;bubble.userDecision='rejected';},
+  });
+  target.fullConversationHeadersOnly.push({bubbleId,type:2,grouping:{toolCallId}});
+  target.status='completed';
+  target.chatGenerationUUID='';
+  target.conversationActionManager=null;
+  state.active='other-thread';
+  assert.equal(api.cursorNativeQuestions(thread,true),null);
+  state.active=thread;
+  assert.equal(api.cursorNativeQuestions(thread,true)?.id,toolCallId);
+  assert.equal(await api.nativeSessionAction('cursor',thread,'question',{id:toolCallId,part:'skip'}),true);
+  assert.equal(api.cursorNativeQuestions(thread,true),null);
+});
+
 test('returning to the owning Cursor session restores its pending question before the action manager reattaches', () => {
   const { api, target, state } = setup();
   const question = { name: 'ask_question', params: { questions: [{ id: 'color', prompt: 'Which color?',
