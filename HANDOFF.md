@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 正式 3939（lihe，`remote-agent.service`） | v570 `473fba89`，补丁模式，按本轮用户交接 | `bda7ca63…` |
 | NUC 3939 | v570 `473fba89`，检出模式，按本轮用户交接 | `bda7ca63…` |
-| `repair/v566`，`~/atest/ra-repair` | Codex 后台统一、Devin ACP、Grok ACP 和 agy 可选防护本地候选，PWA v571，未部署 | `e76715e4f1484f44c56187da8492cccb35a0adf101f630233968b62a3074831e` |
+| `repair/v566`，`~/atest/ra-repair` | Codex 后台统一、Devin ACP、Grok ACP 和 agy 可选防护本地候选，PWA v571，未部署 | `7c1fca992072a24043ab8a1d0559f4c5e20540c708e0e98c6653082dab3b9426` |
 | `baseline/v538`，`~/atest/ra-v538` | lihe 正式 v538 功能基准 | `b8f30d26…` |
 | rong | 是否运行 3939 未核实 | — |
 
@@ -21,9 +21,11 @@ v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d
 - OpenCode 上次验收因服务环境 BLOCKED，本轮未复测。
 - agy 本地候选支持普通 CLI 与可选的 `RA_AGY_BIN` 包装器。NUC 隔离探查确认桌面 2.38.0 的 CDP pipe 能发现页面，尚无桌面会话控制回执，RA 当前只注册 ACP。CLI 原生文本历史缺少消息 ID，实测图片未回放，项目文件回放为链接。NUC v570 的 PWA 已验证 CLI 新建会话可从 RA 目录打开并在原 ID 续写。见 [目录与续写复验](docs/refactor/backend-unification-probe.md#antigravity-cli-的-ra-目录与续写复验)。
 
+- 本地候选已完成本轮模板目录、可执行文件校验、Cursor 创建共享和既有驱动降级日志审计。全量 474 通过、0 失败，六项 check 全过。见 [通用性审计](docs/refactor/native-driver-progress.md#通用性审计收尾)。
+
 ## 待确认
 
-- Devin Desktop 能列出 `bristle-relish`，后续互通需要原生加载成功和同一会话的反向续写证据。Grok ACP 已接入本地候选，待最终审计。普通 Grok Build 编辑器的原会话归属仍留在原生应用。
+- Devin Desktop 能列出 `bristle-relish`，后续互通需要原生加载成功和同一会话的反向续写证据。Grok ACP 已接入本地候选。普通 Grok Build 编辑器的原会话仍留在原生应用，Grok 三类降级留给独立验收。
 - agy 桌面接入仍需隔离工作区的原生会话和控制回执。CLI 验收通过，桌面互见未纳入本轮验证。
 - rong 正式 3939 的运行状态与升级需求、`repair/v566` 与 `feature/ra-peer-tasks` 的主线关系、正式目录迁到直接 Git 检出的计划待另行核对。
 

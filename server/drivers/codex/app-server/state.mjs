@@ -272,13 +272,18 @@ export class CodexState extends EventEmitter {
     read.result = this.client.request('account/read', { refreshToken: false }).then(value => {
       if (!this.client.ready || this.client.generation !== generation || this.accountRevision !== revision)
         throw new Error('Codex 后台账号连接已变化');
+      this.accountTimeoutGeneration = undefined;
       this.accountCache = { generation, value };
       return value;
     }, error => {
-      if (error.code === 'CODEX_RPC_TIMEOUT') console.warn('[Codex app-server] account/read timeout', {
-        generation, revision, elapsedMs: Date.now() - started, ready: this.client.ready,
-        pending: this.client.pending.size,
-      });
+      if (error.code === 'CODEX_RPC_TIMEOUT' && this.client.generation === generation
+          && this.accountTimeoutGeneration !== generation) {
+        this.accountTimeoutGeneration = generation;
+        console.warn('[Codex app-server] account/read timeout', {
+          generation, revision, elapsedMs: Date.now() - started, ready: this.client.ready,
+          pending: this.client.pending.size,
+        });
+      }
       throw error;
     }).finally(() => { if (this.accountRead === read) this.accountRead = null; });
     this.accountRead = read;

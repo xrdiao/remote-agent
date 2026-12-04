@@ -114,7 +114,7 @@ export class AgyRuntime extends EventEmitter {
       const capabilities = client.info.agentCapabilities || {};
       const reason = client.authRequired ? 'agy_authentication_failed' : '';
       if (reason && !this.active.size) {
-        this.unavailable = agyError('temporarily_unavailable', reason);
+        this.unavailable = Object.assign(agyError('temporarily_unavailable', reason), { protected: client.protected });
         this.recheckAt = Date.now() + timing('agy_reconnect');
         client.close();
       }

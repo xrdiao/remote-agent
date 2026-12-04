@@ -139,7 +139,8 @@ export function createAgyTaskAdapter(definition, { runtime = agy, driver = creat
       authorize(context, !!query.routing);
       const project = query.routing?.project?.root || query.project_path;
       const rows = await driver.session.listSessions(project).catch(error => {
-        if (query.routing || !['agy_cli_unavailable', 'agy_wrapper_unavailable','agy_handshake_failed','agy_wrapper_path_invalid','agy_wrapper_bypass_refused','agy_wrapper_required','agy_protocol_unsupported']
+        if (query.routing || !['agy_cli_unavailable', 'agy_wrapper_unavailable','agy_handshake_failed','agy_wrapper_path_invalid','agy_wrapper_bypass_refused','agy_wrapper_required','agy_protocol_unsupported',
+          'agy_authentication_failed','agy_connection_closed']
           .includes(error.code)) throw error;
         return [];
       });
