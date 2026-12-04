@@ -143,8 +143,16 @@ function backup(config, runDir, home) {
   fs.writeFileSync(path.join(out, 'index.diff'), gitBytes('diff', '--binary', '--cached', 'HEAD'));
   const names = gitBytes('ls-files', '--others', '--exclude-standard', '-z');
   command('tar', ['-C', config.worktree, '-czf', path.join(out, 'untracked.tar.gz'), '--null', '--verbatim-files-from', '-T', '-'], { input: names });
-  command('tar', ['-C', home, '-czf', path.join(out, 'state.tar.gz'),
-    '--exclude=asr', '--exclude=chat-images', '--exclude=archives', '--exclude=*-archive*', '--exclude=*.sock', '.agent-remote']);
+  // The relay keeps running while state is archived. Skip the deploy evidence tree (it contains this
+  // archive) and accept GNU tar's exit 1, which only reports files that changed while being read.
+  try {
+    command('tar', ['-C', home, '-czf', path.join(out, 'state.tar.gz'), '--warning=no-file-changed',
+      '--exclude=.agent-remote/deploy', '--exclude=asr', '--exclude=chat-images', '--exclude=archives',
+      '--exclude=*-archive*', '--exclude=*.sock', '.agent-remote']);
+  } catch (error) {
+    if (error.status !== 1) throw error;
+    say('BACKUP_STATE_CHANGED_DURING_READ');
+  }
   say('BACKUP', out);
 }
 
