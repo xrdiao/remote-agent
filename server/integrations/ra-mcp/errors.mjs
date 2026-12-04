@@ -50,7 +50,7 @@ const codes = new Set([
   'native_request_changed', 'native_request_expired', 'native_request_identity_mismatch', 'native_request_turn_mismatch',
   'native_request_unverifiable', 'native_selection_adapter_unavailable', 'native_send_failed', 'native_send_not_enabled_for_app',
   'native_devin_submission_not_triggered', 'native_devin_submission_unconfirmed', 'native_send_outcome_unknown', 'native_session_directory_mismatch', 'native_session_identity_changed', 'native_session_missing',
-  'native_session_not_confirmed', 'native_submit_not_confirmed', 'native_submit_identity_mismatch', 'native_task_model_unavailable', 'native_thread_selection_failed',
+  'native_session_archive_unsupported', 'native_session_not_confirmed', 'native_submit_not_confirmed', 'native_submit_identity_mismatch', 'native_task_model_unavailable', 'native_thread_selection_failed',
   'native_codex_turn_interrupted',
   'native_turn_changed', 'native_turn_inactive', 'native_turn_unavailable', 'native_window_busy_waiting_or_draft',
   'native_window_context_changed', 'native_window_not_ready', 'native_window_project_ambiguous', 'native_window_safety_unavailable',

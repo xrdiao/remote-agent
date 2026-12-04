@@ -11,6 +11,21 @@ const { devinDriver, devinTask, DevinWindowProvider } = await import('../../serv
 const { cursorComposer } = await import('../../server/drivers/cursor/composer.mjs');
 const { createDesktopDriver } = await import('../../server/drivers/shared/desktop-driver.mjs');
 const { assertDriverReceipt } = await import('../../server/drivers/contract.mjs');
+const { createNativeTaskRoutes } = await import('../../server/integrations/ra-mcp/native-apps.mjs');
+const { publicErrorCode } = await import('../../server/integrations/ra-mcp/errors.mjs');
+
+test('Cursor archive fails explicitly before looking up a native window', async () => {
+  const definition = agentDefinitions.cursor;
+  const { controlNativeSession } = createNativeTaskRoutes(() => ({
+    cursor: { definition, task: cursorTask },
+  }));
+  assert.equal(definition.task.capabilities.archiveSession, false);
+  await assert.rejects(controlNativeSession({ id: 'paired' }, {
+    app: 'cursor', action: 'manage_session', session_action: 'archive',
+    thread_id: 'isolated-thread', window_id: 'cursor:closed-test-window',
+  }, { scope: 'ra:control' }, { snapshot: () => assert.fail('unsupported action queried the desktop') }),
+  error => error.outcomeUnknown === false && publicErrorCode(error) === 'native_session_archive_unsupported');
+});
 
 for (const [app, driver, task, Provider] of [
   ['cursor', cursorDriver, cursorTask, CursorWindowProvider],

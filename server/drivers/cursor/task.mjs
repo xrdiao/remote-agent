@@ -327,6 +327,7 @@ export function createCursorTaskAdapter(definition) {
       }
       const snapshot = await (context.legacyCatalog?.() || readDesktopCatalog(context.device, context.allowSession, context.deps));
       const report = await probeDesktopAgent(app, snapshot, { existingSessionInteractions: true });
+      report.capabilities = { ...report.capabilities, archiveSession: definition.task.capabilities.archiveSession };
       return { app, state: report.service_available ? 'ready' : 'unavailable',
         compatibility: await snapshot.native.compatibility?.(app), observedAt: Date.now(),
         sessions: report.sessions.map(row => bind(context, row)), operations: report.actions,
@@ -436,6 +437,13 @@ export function createCursorTaskAdapter(definition) {
           }
         }, context.deps);
     },
-    manageSession: async (_binding, args, context) => (await taskTransport()).manageNativeSession(context.device, args, context.auth, context.deps),
+    async manageSession(_binding, args, context) {
+      const transport = await taskTransport();
+      if (args.action === 'manage_session' && args.session_action === 'archive') {
+        transport.requireScope(context.auth, controlScope);
+        reject('unsupported', 'native_session_archive_unsupported');
+      }
+      return transport.manageNativeSession(context.device, args, context.auth, context.deps);
+    },
   };
 }
