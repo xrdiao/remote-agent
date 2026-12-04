@@ -1,6 +1,7 @@
 import { timing } from '../../task-timing.mjs';
 import { isDeepStrictEqual } from 'node:util';
-import { fusionMcp } from '../../fusion/mcp.mjs';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { FUSION_READ_TOOL } from '../../fusion/contract.mjs';
 import { claudeCode, claudeDirectory } from './state.mjs';
 import { claudeDriver } from './driver.mjs';
@@ -15,6 +16,49 @@ const owns = (ref, turn) => turn?.binding.deviceId === ref.deviceId
   && (turn.taskId === turn.messageId || turn.fusion && !turn.taskId) ? turn : null;
 const current = ref => owns(ref, claudeCode.viewing(ref));
 const toolName = name => 'mcp__ra-fusion__' + name;
+
+function controllerChannel(context, tools, instructions) {
+  const pending = new Map(), claimed = new Set();
+  let closed = false;
+  const instance = new McpServer({ name: 'ra-fusion', version: '1' }, { capabilities: { tools: {} }, instructions });
+  instance.server.setRequestHandler(ListToolsRequestSchema, () => ({
+    tools: tools.map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations })),
+  }));
+  instance.server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+    if (closed || !tools.some(tool => tool.name === params.name)) throw new Error('Fusion 原生工具通道不可用');
+    const native = await identify(context, { tool: params.name, arguments: params.arguments });
+    signal.throwIfAborted();
+    if (closed || claimed.has(native.id)) throw new Error('该 Fusion 工具调用已结束或已认领');
+    claimed.add(native.id);
+    const reply = Promise.withResolvers();
+    pending.set(native.id, { native, reply });
+    const abort = () => reply.reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      context.fusionChanged?.();
+      return await reply.promise;
+    } finally {
+      signal.removeEventListener('abort', abort);
+      pending.delete(native.id);
+    }
+  });
+  return {
+    config: { type: 'sdk', name: 'ra-fusion', instance },
+    requests: () => [...pending.values()].map(row => row.native),
+    reply(id, result) {
+      const request = pending.get(id);
+      if (!request) throw new Error('原生 MCP 请求已结束，未回复其他请求');
+      pending.delete(id);
+      request.reply.resolve({ content: result.contentItems.map(item => ({ type: 'text', text: item.text })), isError: !result.success });
+    },
+    async close() {
+      closed = true;
+      for (const { reply } of pending.values()) reply.reject(new Error('Fusion 原生工具通道已关闭'));
+      await instance.close();
+    },
+  };
+}
+
 function identify(context, { tool, arguments: input }) {
   const turn = current(context.ref);
   if (!turn?.accepted) throw Error('未核对到 Claude 主控的原生轮次');
@@ -132,19 +176,13 @@ export const fusionClaude = {
     }
     return { threadId: ref.threadId, ids: history.filter(row => row.type === 'user').map(row => row.uuid) };
   },
-  async bindController(agent, context, run, spec) {
-    const binding = run.bindings.find(row => row.id === run.main.bindingId);
+  async bindController(_agent, context, _run, spec) {
     const tools = [...spec.tools, FUSION_READ_TOOL];
-    context.fusionMcp = await fusionMcp.bind(binding, { ...spec, tools, identify: input => identify(context, input),
-      changed: () => context.fusionChanged?.(),
-      recordConfig: mcp => agent.commit(run, next => { next.bindings.find(row => row.id === binding.id).mcp = mcp; }),
-    });
-    const { url } = context.fusionMcp.config;
-    context.controller = { servers: { 'ra-fusion': { type: 'http', url } }, names: tools.map(row => row.name),
+    // The protected CLI can have a different loopback from the relay. Use
+    // the Agent SDK control stream for the workbench's scoped MCP channel.
+    context.fusionMcp = controllerChannel(context, tools, spec.instructions);
+    context.controller = { servers: { 'ra-fusion': context.fusionMcp.config }, names: tools.map(row => row.name),
       instructions: spec.instructions };
-    // The reserved UUID has no native query yet. The first real query
-    // initializes this same MCP channel along with the user prompt.
-    if (!context.native.reserved) await claudeCode.probeController(context.ref.projectPath, context.controller);
     return { profileReady: true };
   },
   async unbindController(_agent, context) {

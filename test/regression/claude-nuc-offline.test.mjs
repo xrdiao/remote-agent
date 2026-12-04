@@ -32,6 +32,7 @@ const { readLibrary } = await load('lib/session-library.mjs');
 
 const store = new Map(); // id -> {cwd, rows, customTitle, archived, mtime}
 const queries = [];
+let controllerStatus;
 let script = null, clock = Date.now() - 60000;
 const stampRow = (type, id, message, extra = {}) => ({ type, uuid: randomUUID(), session_id: id, message, parent_tool_use_id: null, parent_agent_id: null, timestamp: new Date(clock += 100).toISOString(), ...extra });
 const infoOf = (id, s) => ({ sessionId: id, cwd: s.cwd, summary: s.summary || 'sum', customTitle: s.customTitle, lastModified: s.mtime, fileSize: s.rows.length * 100, ...(s.archived && { archived: true }) });
@@ -53,6 +54,14 @@ const sdk = {
       }
     })();
     return Object.assign(gen, { close() { q.closed = true; }, interrupt: async () => { q.calls.push(['interrupt']); return { still_queued: [] }; },
+      mcpServerStatus: async () => {
+        const server = options.mcpServers?.['ra-fusion'];
+        if (!server) return [];
+        if (controllerStatus) return controllerStatus;
+        return server.type === 'sdk' ? [{ name: 'ra-fusion', status: 'connected', source: 'sdk',
+          tools: [{ name: 'ra_fusion' }, { name: 'ra_fusion_read' }] }]
+          : [{ name: 'ra-fusion', status: 'failed', error: 'TypeError dialing http://127.0.0.1:37685/fixture (ECONNREFUSED)' }];
+      },
       setModel: async value => { q.calls.push(['model', value]); }, setPermissionMode: async mode => { q.calls.push(['mode', mode]); return { mode }; },
       initializationResult: async () => ({ models: [{ value: 'default', displayName: 'Default' }, { value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5', description: 'd' },
         { value: 'sonnet', displayName: 'Sonnet' }], commands: [{ name: 'compact', description: 'Compact', argumentHint: '' }, { name: 'review', description: 'Review', argumentHint: '<pr>' }], account: { email: 'x@y' } }) });
@@ -404,7 +413,9 @@ test('PWA Claude stop forwards one interrupt for the current SDK turn', async ()
 });
 
 
-test('Fusion Claude opens a reserved main and submits the first PWA turn with the scoped MCP channel', async () => {
+for (const connected of [true, false]) test(connected
+  ? 'Fusion Claude first PWA turn uses the SDK channel across isolated loopback'
+  : 'Fusion Claude reports raw connection refusal before consuming the first user prompt', async () => {
   const { fusionState, fusionProject, newFusionRun } = await load('server/fusion/state.mjs');
   fusionState.initialize();
   const id = randomUUID(), projectRef = fusionProject(project);
@@ -414,15 +425,9 @@ test('Fusion Claude opens a reserved main and submits the first PWA turn with th
   const run = fusionState.create({ ...newFusionRun(DEVICE, projectRef, model), main: model, bindings: [main] });
   const v = makeSession();
   const { FusionRunner }=await load('server/fusion/runner.mjs');
-  const { fusionMcp }=await load('server/fusion/mcp.mjs');
   const runner=new FusionRunner(run);
-  const originalBind=fusionMcp.bind;
-  const url='http://127.0.0.1:1/fixture';
-  fusionMcp.bind=async(binding,{ tools })=>{
-    assert.equal(binding.id,main.id);
-    assert(tools.some(tool=>tool.name==='ra_fusion'));
-    return {config:{url},requests:()=>[],close:async()=>{}};
-  };
+  if (!connected) controllerStatus = [{ name: 'ra-fusion', status: 'failed',
+    error: 'TypeError dialing http://127.0.0.1:37685/fixture (ECONNREFUSED)' }];
   v.s.fusionWorker=()=>runner;
   const from=queries.length;
   const previous = script;
@@ -439,13 +444,32 @@ test('Fusion Claude opens a reserved main and submits the first PWA turn with th
     assert.equal(v.last('attached').ready, true);
     assert.equal(store.has(id), false);
     assert.equal(v.s.fusionRun?.id, run.id);
-    await v.s.handle({ t: 'send', text: 'isolated Fusion first turn', requestId: randomUUID(), sel: v.s.selectionKey() });
+    const send = v.s.handle({ t: 'send', text: 'isolated Fusion first turn', requestId: randomUUID(), sel: v.s.selectionKey() });
+    if (!connected) {
+      await assert.rejects(send, /ra-fusion.*ECONNREFUSED/);
+      assert.equal(v.last('sent'), undefined);
+      assert(!store.has(id));
+      assert.equal(claudeCode.busy(id), false);
+      assert.deepEqual(queries.findLast(query => query.options.sessionId === id).sent, []);
+      return;
+    }
+    await send;
     assert.equal(v.last('sendFailed'),undefined);
     assert((await until(() => v.last('sent'))).messageId);
     const context=runner.controller.context;
     const q = queries.findLast(query => query.options.sessionId === id);
     assert.equal(q.options.strictMcpConfig, true);
-    assert.deepEqual(q.options.mcpServers, { 'ra-fusion': { type:'http', url } });
+    const server = q.options.mcpServers['ra-fusion'];
+    assert.equal(server.type, 'sdk');
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'protected-cli-fixture', version: '1' });
+    await server.instance.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ['ra_fusion', 'ra_fusion_read']);
+    } finally { await client.close(); }
     assert.equal(q.options.systemPrompt.append, context.controller.instructions);
     assert(!queries.slice(from).some(query=>query.options.persistSession===false&&query.options.mcpServers));
     assert.equal(q.options.model, 'opus');
@@ -455,7 +479,7 @@ test('Fusion Claude opens a reserved main and submits the first PWA turn with th
     script = previous;
     v.s.dispose();
     await runner.dispose();
-    fusionMcp.bind=originalBind;
+    controllerStatus = undefined;
     fusionState.commit(run, next => { next.removedAt = Date.now(); });
   }
 });

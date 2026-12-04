@@ -17,6 +17,26 @@ const MAX_FINISHED = 128;
 const METADATA_MS = 10 * 60 * 1000;
 const METADATA_TIMEOUT_MS = timing('claude_metadata');
 const denial = message => ({ behavior: 'deny', message });
+function closeQuery(query) {
+  try { query.close(); } catch {}
+}
+async function requireControllerTools(query, controller) {
+  let timer;
+  try {
+    await Promise.race([(async () => {
+      await query.initializationResult();
+      const servers = typeof query.mcpServerStatus === 'function' ? await query.mcpServerStatus() : [];
+      const server = servers.find(row => row.name === 'ra-fusion');
+      if (server?.status === 'connected' && (!server.source || server.source === 'sdk')
+          && controller.names.every(name => server.tools?.some(tool => tool.name === name
+            || tool.name === 'mcp__ra-fusion__' + name))) return;
+      const reason = typeof server?.error === 'string' && server.error.match(/\b(?:ECONNREFUSED|ETIMEDOUT|EACCES|ENOENT)\b/)?.[0];
+      throw new Error('Claude Fusion ra-fusion 工具未就绪（' + (reason || server?.status || '原生工具目录缺失') + '）');
+    })(), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Claude Fusion ra-fusion 工具初始化超时')), METADATA_TIMEOUT_MS);
+    })]);
+  } finally { clearTimeout(timer); }
+}
 export const sameClaudeConversation = (a, b) => a.app === b.app && a.transportId === b.transportId
   && a.projectPath === b.projectPath && a.threadId === b.threadId;
 const sameBinding = (a, b) => a.deviceId === b.deviceId && sameClaudeConversation(a, b);
@@ -547,8 +567,6 @@ export class ClaudeState {
 
   cachedMetadata(directory) { return this.#metadata.get(directory)?.value || { models: [], commands: [] }; }
 
-  probeController(directory, controller) { return this.#readMetadata(directory, undefined, controller); }
-
   checkSettings(directory, profile) {
     const checks = this.#settingsProbes.get(directory) || new Set();
     this.#settingsProbes.set(directory, checks);
@@ -560,14 +578,13 @@ export class ClaudeState {
     return pending;
   }
 
-  async #readMetadata(directory, profile, controller) {
+  async #readMetadata(directory, profile) {
     const { sdk, executable } = await this.runtime();
     const cwd = await claudeDirectory(directory);
     const idle = Promise.withResolvers();
     const query = sdk.query({ prompt: (async function* () { await idle.promise; })(), options: {
       cwd, pathToClaudeCodeExecutable: executable.pathToClaudeCodeExecutable, settingSources: ['user', 'project', 'local'],
       ...(profile?.model && { model: profile.model }),
-      ...(controller && { mcpServers: controller.servers }),
       persistSession: false, strictMcpConfig: true, settings: { disableAllHooks: true }, permissionMode: 'default',
       canUseTool: async () => denial('Metadata only'),
     } });
@@ -576,13 +593,6 @@ export class ClaudeState {
     try {
       const native = await Promise.race([(async () => {
         const init = await query.initializationResult();
-        if (controller) {
-          const servers = typeof query.mcpServerStatus === 'function' ? await query.mcpServerStatus() : [];
-          const server = servers.find(row => row.name === 'ra-fusion' && row.status === 'connected');
-          if (!server || !controller.names.every(name => server.tools?.some(tool => tool.name === name
-              || tool.name === 'mcp__ra-fusion__' + name)))
-            throw new TaskAdapterError('unsupported', 'native_fusion_tool_catalog_unconfirmed');
-        }
         if (!profile) return init;
         if (typeof query.applyFlagSettings !== 'function' || typeof query.getSettings !== 'function')
           throw new TaskAdapterError('unsupported', 'native_setting_not_available');
@@ -757,6 +767,10 @@ export class ClaudeState {
       mode: mode === NATIVE_MODE ? '' : mode || 'default', changed: value => this.#emit(value), viewed: value => this.#view(value) });
     turn.fusion = Boolean(controller || worker);
     this.#active.set(binding.threadId, turn);
+    const ready = controller && Promise.withResolvers();
+    const input = ready ? (async function* () {
+      if (await ready.promise) yield* turn.input();
+    })() : turn.input();
     try {
       // Core persists the exact native UUID before query() can consume the prompt.
       beforeSubmit?.();
@@ -765,7 +779,7 @@ export class ClaudeState {
       throw error;
     }
     try {
-      turn.query = report.sdk.query({ prompt: turn.input(), options: {
+      turn.query = report.sdk.query({ prompt: input, options: {
         cwd: binding.projectPath, pathToClaudeCodeExecutable: report.executable.pathToClaudeCodeExecutable,
         includePartialMessages: true,
         settingSources: ['user', 'project', 'local'],
@@ -787,6 +801,7 @@ export class ClaudeState {
       } });
       this.#compatibility.query(turn.query);
     } catch (cause) {
+      ready?.resolve(false);
       const auth = authenticationMessage(cause);
       if (auth) {
         turn.failAuthentication(auth);
@@ -797,6 +812,19 @@ export class ClaudeState {
       turn.finish({ state: 'unknown', reason: 'claude_query_start_unconfirmed' });
       this.#remember(turn);
       throw new TaskAdapterError('outcome_unknown', 'claude_query_start_unconfirmed', { cause });
+    }
+    if (ready) {
+      try { await requireControllerTools(turn.query, controller); }
+      catch (cause) {
+        ready.resolve(false);
+        turn.closeInput();
+        closeQuery(turn.query);
+        this.#active.delete(binding.threadId);
+        const error = new TaskAdapterError('definitely_not_applied', 'native_fusion_tool_catalog_unconfirmed', { cause });
+        error.message = cause.message;
+        throw error;
+      }
+      ready.resolve(true);
     }
     void this.#consume(turn);
     return turn;
@@ -935,9 +963,7 @@ export class ClaudeState {
       turn.closeInput();
       if (active.closedByRelay) active.finish({ state: 'cancelled', closedByRelay: true });
       else active.finish({ state: 'unknown', reason: 'claude_stream_closed_without_exact_result' });
-      if (!active.closedByRelay) {
-        try { turn.query.close(); } catch {}
-      }
+      if (!active.closedByRelay) closeQuery(turn.query);
       if (active !== turn) await this.#release(turn);
       await this.#release(active);
     }
