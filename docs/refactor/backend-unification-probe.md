@@ -88,6 +88,24 @@ PATH 中原 CLI 为 `2025.10.22-f894c20`，其帮助没有 ACP。按 [官方发�
 
 本轮只新建上述一个 CLI 会话，已关闭，保留原生记录用于隔离项目目视核对。两个测试窗口单元均已退出，未启动正式环境切换。机器回执位于 `_shots/backend-probe/grok-209-native.json`、`grok-209-boundaries.json`、`grok-33225-cdp-refusal.log` 和 `grok-33225-desktop.log`。历史仅保存结构、原生 ID、类型和合成内容的哈希。
 
+## Antigravity App / agy
+
+NUC 的 Antigravity App 启动日志报告 `2.38.0`，CLI 包装器报告 `1.5.23`。只用 `~/atest/agy-accept/desktop-probe-3rbJze/project` 的隔离 Git 项目。CLI 沿用本机包装器。桌面创建专用 profile，并用隔离目录覆盖 `~/.gemini` 和 `.config`，保持原网络防护启动入口。探针只记录目标类型、控件计数、原生 ID 和哈希。
+
+| 项目 | 结果 | 证据与边界 |
+| --- | --- | --- |
+| 桌面启动与 TCP CDP | 监听证实，连接 BLOCKED | 包装器保留实际启动参数。隔离 App 日志显示 `DevTools listening on ws://127.0.0.1:29473/…`，同一外层探查 shell 没有得到 `/json/version`。记录为当前防护环境下的连接边界。应用日志报告的内部 host bridge 是另一条连接。 |
+| CDP pipe 窗口发现 | PASS | 同一桌面入口使用 `--remote-debugging-pipe`。`Browser.getVersion` 返回 `Chrome/152.0.7977.167`，应用启动后 `Target.getTargets` 发现三个页面目标（两个 `data:`、一个 `https:`）。探针在专用启动进程持有 pipe，已有桌面窗口的接管能力未验证。初次使用 `--version` 和 `--help` 实际拉起了应用，都由超时终止。应用版本以启动日志为准。 |
+| 桌面会话列表、历史、续写、取消、审批、设置 | BLOCKED | 在隔离 renderer 可看到一个编辑器输入框及会话入口，但页面控件检查未找到打开或添加项目的入口，也未读到该隔离路径的归属证据。没有提交桌面提示。缺少新建的隔离桌面会话，因此无法核对这些动作或桌面 ID 格式。 |
+| CLI 首发、存储及关闭 | PASS | 经包装器 `initialize` 返回 ACP v1。原生会话 `911636dd-8039-4811-8186-57e07b565d59` 的 `session/prompt` 返回 `stopReason=end_turn`，合成回复匹配。`session/list({cwd})` 共 25 条，只保留该项目的本轮 ID。该 ID 在 CLI 存储下按文件名命中 1 次，在所查桌面目录层级命中 0 次。`session/close` 成功，包装器退出 0，关闭后原 ID 仍可列到。 |
+| 原生库与双向互见 | 分库元数据已核对，双向 GUI/ACP 实测 BLOCKED | 桌面 `~/.gemini/antigravity` 和 CLI `~/.gemini/antigravity-cli` 分别存在，顶层目录计数分别为 13 和 12。文件名证据的检索范围为存储根的下一层目录，未读取数据库或历史正文。未新建桌面会话，无法拿桌面原生 ID 对 ACP 反查。普通桌面界面是否展示本轮 CLI ID 也待隔离项目目视确认。 |
+
+Google 文档描述了 CLI `/resume` 的桌面导入流程。导入会把上下文复制到终端会话，适合显式分叉。本轮没有操作导入。文档中支持桌面和 CLI 的 Remote Control 与云端 Remote Agents 也有独立范围。两类官方功能均无法替代对本地 ACP 目录和桌面原 ID 的核对。[桌面导入说明](https://antigravity.google/docs/cli/commands/resume/#importing-from-the-antigravity-app) · [Remote Agents](https://antigravity.google/docs/remote-agents/)
+
+**Claude 模式部分可达。** 已证实 CLI 单路可用、桌面存在可连接的 CDP pipe，存储边界对应范式 B。当前证据不足以通过桌面接入门槛，本地候选仍由 `agy:acp` 提供会话目录与执行。将来若原生探查通过，桌面可配置独立的可选绝对路径覆盖，例如 `RA_AGY_DESKTOP_BIN`，并为显式启动报告保护状态。优先复用机器的正常桌面启动入口，CLI 的 `RA_AGY_BIN` 继续只负责 CLI。两条传输以项目、原生 ID 与传输归属绑定会话，分别持有实时写入和待办。当前未添加桌面配置项或路由。
+
+本轮仅创建一个 CLI 会话，已原生关闭，持久记录保留供目视核对。隔离桌面探针退出时终止本轮进程。NUC 测试终端关闭回执为 `9b2e7fdd-d607-4f1c-b159-df01caad9aef`，`closed=true`。原始证据见 `_shots/backend-probe/agy-desktop-nuc.json`。
+
 ## 测试资源与后续门槛
 
 - 一次性探针和机器回执均在 `_shots/backend-probe/`，没有修改产品源文件。测试产物仅包含合成数据。

@@ -2,7 +2,7 @@
 
 ## 验证范围
 
-NUC 的 agy 探查只通过 `~/.local/bin/agy`，项目位于 `~/atest/agy-accept/` 下的本轮隔离目录。对 `session/list` 的响应在探针进程内按本轮 ID 和项目筛选，其他条目只计数。没有读取会话存储文件。CLI 的存储根为 `~/.gemini/antigravity-cli`，桌面版 `~/.gemini/antigravity` 不属于本接入。安装树下的真实程序 `~/.local/opt/agy/agy` 禁止直接启动。
+NUC 的 agy 探查只通过 `~/.local/bin/agy`，项目位于 `~/atest/agy-accept/` 下的本轮隔离目录。对 `session/list` 的响应在探针进程内按本轮 ID 和项目筛选，其他条目只计数。没有读取会话存储文件。CLI 的存储根为 `~/.gemini/antigravity-cli`，桌面版 `~/.gemini/antigravity` 当前不在 RA 会话目录。安装树下的真实程序 `~/.local/opt/agy/agy` 禁止直接启动。
 
 ## 包装器
 
@@ -67,3 +67,7 @@ NUC 的 `~/.local/bin/agy` 是指向包装脚本的符号链接，脚本使用 `
 | `wire` | `dfe9d716-9655-458e-912b-647cc90bca1f` | RA 真实审批、取消、续写与排队，已关闭 |
 
 接口依据见 [ACP 会话设置](https://agentclientprotocol.com/protocol/v1/session-setup) 和 [MCP 2026-07-28 Discovery](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2026-07-28/server/discover.mdx)。
+
+## 桌面传输探查
+
+NUC 的 Antigravity App 2.38.0 经正常防护入口启动，隔离进程的 CDP pipe 可返回浏览器版本及页面类型。现有 CLI 工作区会话可以按原 ID 从 ACP 回读。桌面会话的可操作界面、原生列表和回合控制尚未通过隔离实测，双路接入停在探查。`agy:acp` 仍是 RA 的实际传输。详见 [NUC 桌面与 CLI 探查](backend-unification-probe.md#antigravity-app--agy)。
