@@ -89,13 +89,28 @@ function setup() {
     return row;
   });
   target.capabilities = [queue];
+  const workbench = { id: 'qa-workspace', uri: { scheme: 'file', path: project } };
+  const creation = [], createdComposers = new Map();
   const services = { data: {
     getComposerBubbleUntracked: (_handle, id) => bubbles.get(id),
     getHandleIfLoaded: id => id === thread ? handle : null,
-    getComposerHandleById: async id => id === thread ? handle : null,
+    getComposerHandleById: async id => id === thread ? handle : createdComposers.get(id) ?? null,
+    async persistComposerWorkspacePlacement(id, placement) {
+      creation.push(['persist', id, placement]);
+      if (state.failCreationPersistence) throw Error('placement write failed');
+    },
+    async syncComposerHeadersFromCanonicalStorage() { creation.push(['sync']); },
     getComposerDataIfLoaded: id => id === thread ? target : null,
     _storageService: { collectionQuery: async () => [] },
-  }, composer: { composerChatService: {
+  }, composer: {
+    async createComposer(options) {
+      const id = options.partialState.composerId || 'native-generated-id';
+      creation.push(['create', id, options]);
+      createdComposers.set(id, { data: { ...options.partialState, composerId: id } });
+      return { composerId: id };
+    },
+    async openComposer(id) { creation.push(['open', id]); },
+    composerChatService: {
     _workspaceContextService: { getWorkspace: () => ({ folders: [] }) },
     _modelConfigService: { getSelectedModelsForComposer: selections,
       async setModelConfigForComposer(received, config) {
@@ -112,12 +127,12 @@ function setup() {
   } } };
   const api = vm.runInNewContext(source + '\n({ nativeSessionInfo, nativeSessionAction, nativeSettingMenu, dispatchNativeTarget, cursorImageCompletionAt, cursorNativeQuestions, cursorSteeredTurnTerminal: typeof cursorSteeredTurnTerminal === "function" ? cursorSteeredTurnTerminal : () => null });', {
     taskTiming: rendererTiming(),
-    doc: { defaultView: { JSON },
+    doc: { defaultView: { JSON, vscode: { context: { configuration: () => ({ workspace: workbench }) } } },
       querySelectorAll: selector => selector.includes('.vscode-model-picker__trigger') ? [modelButton] : [] },
     window: { __remoteAgentCursorServices: services },
     remoteContext: { app: 'cursor', threadId: thread }, activeThread: () => state.active,
     COMPOSER: 'test-composer', chooseComposer: () => null, vis: () => true, codexFiberProps: element => element === modelButton ? [picker] : [],
-    uriFilePath: uri => uri.path, samePath: (a, b) => a === b,
+    uriFilePath: uri => uri.path, samePath: (a, b) => a === b, cursorProjectPicker: () => null,
     QUEUE_ROW: queueSelector, queueRows, center: () => ({ x: 20, y: 10 }),
     nativeWaiting: () => ({ waitingToolIds: state.waiting ? ['pending-request'] : [] }),
     document: { getElementById: () => null }, composerTarget: () => null, queued: () => [],
@@ -135,7 +150,7 @@ function setup() {
     setInterval: callback => { timers.add(callback); return callback; },
     clearInterval: callback => timers.delete(callback),
   });
-  return { api, writes, sent, state, target, queued, promotions, clicks, bubbles, tick: () => [...timers].forEach(fn => fn()) };
+  return { api, creation, writes, sent, state, target, queued, promotions, clicks, bubbles, tick: () => [...timers].forEach(fn => fn()) };
 }
 
 test('native picker keeps exact IDs, resolves advertised aliases and rejects hidden/ambiguous/disabled', async () => {
@@ -468,4 +483,37 @@ test('image-only Cursor completion requires the original native generation and f
   assert.equal(timestamp(), 2000);
   delete final.completedAtMs;
   assert.equal(timestamp(), 0, 'absence of a native completion timestamp is not a terminal receipt');
+});
+
+test('Cursor project creation writes and refreshes workspace placement before opening the PWA composer', async () => {
+  const { api, creation } = setup();
+  await assert.rejects(api.nativeSessionAction('cursor', thread, 'createProjectChat', '/qa/different'), /尚未确认所选项目/);
+  assert.deepEqual(creation, []);
+  assert.equal(await api.nativeSessionAction('cursor', thread, 'createProjectChat', project), 'native-generated-id');
+  assert.deepEqual(creation.map(([action]) => action), ['create','persist','sync','open']);
+  assert.equal(creation[1][2].workspaceIdentifier.uri.path, project);
+  assert.equal(creation[3][1], creation[0][1]);
+});
+
+test('Cursor native creation records its ID before persistence and reuses the failed receipt without creating again', async () => {
+  const { api, state, creation } = setup();
+  const request = { requestId: 'cursor-creation-fixture', threadId: 'requested-native',
+    title: 'isolated fixture', root: project, role: 'main',
+    workspacePlacement: { id: 'qa-workspace', uri: { scheme: 'file', path: project } } };
+  state.failCreationPersistence = true;
+  const attempt = () => api.nativeSessionAction('cursor', thread, 'create', request);
+  await assert.rejects(attempt(), /placement write failed/);
+  const observed = await api.nativeSessionInfo('cursor', thread, 'creation', request.requestId);
+  assert.equal(observed.status, 'created_context_pending');
+  assert.equal(observed.nativeThreadId, request.threadId);
+  state.failCreationPersistence = false;
+  await assert.rejects(attempt(), /placement write failed/);
+  assert.deepEqual(creation.map(([action]) => action), ['create','persist']);
+
+  const bound = await api.nativeSessionAction('cursor', thread, 'create', {
+    ...request, requestId: 'cursor-another-creation-fixture', threadId: 'another-native',
+  });
+  assert.equal(bound.cwd, project);
+  assert.equal(bound.threadId, 'another-native');
+  assert.deepEqual(creation.map(([action]) => action), ['create','persist','create','persist','sync']);
 });

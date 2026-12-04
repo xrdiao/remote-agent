@@ -55,6 +55,17 @@
       ? workbench : includeRecent ? cursorProjectPicker()?.recentProjects?.find(row => matches(row.workspaceIdentifier?.uri))?.workspaceIdentifier || null : null;
   };
 
+  const createCursorComposer = async (services, partialState, placement = partialState, onCreated) => {
+    const { composerId } = await services.composer.createComposer(nativeValue({
+      skipSelect: true, skipShowAndFocus: true, partialState,
+    }));
+    onCreated?.(composerId);
+    // Some Cursor versions persist the placement in createComposer itself.
+    await services.data.persistComposerWorkspacePlacement?.(composerId, placement);
+    await services.data.syncComposerHeadersFromCanonicalStorage();
+    return composerId;
+  };
+
   const cursorFusionSettings = id => {
     const services = cursorSessionServices();
     const handle = services?.data.getHandleIfLoaded(id);
@@ -232,12 +243,9 @@
       const workspace = cursorProjectPlacement(name);
       if (!workspace) throw new Error('Cursor 原生窗口尚未确认所选项目');
       const placement = nativeValue({ workspaceIdentifier: workspace });
-      const created = await services.composer.createComposer(nativeValue({ skipSelect: true, skipShowAndFocus: true, partialState: placement }));
-      // Some Cursor versions persist the placement in createComposer itself.
-      await services.data.persistComposerWorkspacePlacement?.(created.composerId, placement);
-      await services.data.syncComposerHeadersFromCanonicalStorage();
-      await services.composer.openComposer(created.composerId);
-      return created.composerId;
+      const composerId = await createCursorComposer(services, placement);
+      await services.composer.openComposer(composerId);
+      return composerId;
     })();
     if (action === 'release') return (async () => {
       const handles = window.__remoteAgentNativeHandles;
@@ -253,18 +261,15 @@
       const parent = owner && owner.host === host && samePath(owner.cwd, name.root, !host) ? loaded : null;
       if (!parent && !name.workspacePlacement) throw new Error('主会话尚未在这个 Cursor 窗口就绪');
       const placement = { name: name.title, ...(name.workspacePlacement ? { workspaceIdentifier: name.workspacePlacement } : {}) };
-      const created = await services.composer.createComposer(nativeValue({
-        skipSelect: true, skipShowAndFocus: true,
-        partialState: { composerId: name.threadId, ...placement, unifiedMode: 'agent',
-          modelConfig: (name.role === 'main' || !parent) && name.model ? { ...parent?.modelConfig,
-            selectedModels: [{ modelId: name.model,
-              parameters: name.effort ? [{ id: 'reasoning_effort', value: name.effort }] : [] }] } : parent?.modelConfig,
-          ...(name.role === 'main' || !parent ? {} : { subagentInfo: { parentComposerId: id, subagentTypeName: 'side-chat' } }) },
-      }));
-      window.__remoteAgentNativeCreations.get(name.requestId).nativeThreadId = created.composerId;
-      await services.data.persistComposerWorkspacePlacement?.(created.composerId, placement);
-      await services.data.syncComposerHeadersFromCanonicalStorage();
-      return nativeSessionContext(app, created.composerId);
+      const partialState = { composerId: name.threadId, ...placement, unifiedMode: 'agent',
+        modelConfig: (name.role === 'main' || !parent) && name.model ? { ...parent?.modelConfig,
+          selectedModels: [{ modelId: name.model,
+            parameters: name.effort ? [{ id: 'reasoning_effort', value: name.effort }] : [] }] } : parent?.modelConfig,
+        ...(name.role === 'main' || !parent ? {} : { subagentInfo: { parentComposerId: id, subagentTypeName: 'side-chat' } }) };
+      const composerId = await createCursorComposer(services, partialState, placement, nativeId => {
+        window.__remoteAgentNativeCreations.get(name.requestId).nativeThreadId = nativeId;
+      });
+      return nativeSessionContext(app, composerId);
     })();
     if (action === 'mode') return (async () => {
       const modes = cursorSessionServices(true), option = modes.getAllModes().find(mode => mode.name === name);
