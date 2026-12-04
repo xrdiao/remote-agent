@@ -259,8 +259,10 @@ export async function switchRelease(config, runDir, platform = {}, signal = new 
     say('ROLLBACK', error.message);
     try {
       if (config.mode === 'patch') {
-        git('apply', '--check', reverse);
-        git('apply', reverse);
+        // Undo the exact artifact that was applied. An independently supplied
+        // rollback can pass on the old tree yet fail after applying the forward patch.
+        git('apply', '--check', '--reverse', forward);
+        git('apply', '--reverse', forward);
       } else {
         if (fromBranch) {
           insist(git('rev-parse', 'refs/heads/' + fromBranch).trim() === config.fromCommit, 'original branch moved');

@@ -50,7 +50,7 @@ node scripts/deploy/deploy.mjs start /absolute/path/deployment.json
 
 切换核对旧指纹、服务身份、实际 PID 和 InvocationID，并检查当前中继的任务账本。补丁模式先核对两份 SHA-256，以及正向补丁和逆向回滚补丁在当前源树的适用性。(账本包含旧版的 STARTING、CREATED 和 SUBMITTING，以及 ACKNOWLEDGED、RUNNING 和 WAITING。) 保存源树补丁、索引、未跟踪文件和数据目录备份后，再核对在途、写入源码、验证新指纹和回滚补丁、执行六项 check。重启前再查一次在途。账本只覆盖中继登记的任务。在跳过 MCP 验收时，仍须人工核对 PWA、Fusion 或原生客户端中未登记的会话。
 
-重启后检查新 InvocationID、HTTP 应用版本、MainPID 与 NRestarts 稳定性。日志出现 `WAITING_CONFIRM` 后，核对隧道和项目订阅，再将目标完整指纹写至同目录的 `confirm`，用临时文件再重命名。创建 `rollback` 表示明确回退。默认等待 1800 秒，可调整 `confirmSeconds`。部署失败、运行验收失败、显式回退和确认超时均触发回滚，日志会给出 `ROLLED_BACK` 或 `ROLLBACK_FAILED`。回滚恢复源码和服务，保留已产生的任务与状态审计，数据备份用于有证据的人工恢复。硬杀切换单元或机器断电后，先查日志和备份，再决定回退，避免在未知源树上重跑。
+重启后检查新 InvocationID、HTTP 应用版本、MainPID 与 NRestarts 稳定性。日志出现 `WAITING_CONFIRM` 后，核对隧道和项目订阅，再将目标完整指纹写至同目录的 `confirm`，用临时文件再重命名。创建 `rollback` 表示明确回退。默认等待 1800 秒，可调整 `confirmSeconds`。部署失败、运行验收失败、显式回退和确认超时均触发回滚，日志会给出 `ROLLED_BACK` 或 `ROLLBACK_FAILED`。自动补丁回滚用已应用正向补丁的精确逆操作。另备的回滚补丁在切换前后核对适用性，可供人工恢复。回滚恢复源码和服务，保留已产生的任务与状态审计，数据备份用于有证据的人工恢复。硬杀切换单元或机器断电后，先查日志和备份，再决定回退，避免在未知源树上重跑。
 
 ## 启用 MCP 核心验收
 

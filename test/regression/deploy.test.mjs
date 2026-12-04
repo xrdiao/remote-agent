@@ -133,3 +133,16 @@ test('optional acceptance invokes existing runner with stable project IDs and th
   assert.equal(args[1].output, args[2].output);
   assert.notEqual(args[1]['boot-id'], args[2]['boot-id']);
 });
+
+test('a valid but mismatched rollback artifact aborts before restart and restores old bytes', async () => {
+  const f = await fixture();
+  const file = path.join(f.worktree, 'app/fixture.txt');
+  fs.writeFileSync(file, 'independent snapshot\n');
+  const alternate = f.git('diff', '--binary', '-R', 'HEAD');
+  f.git('restore', '--', 'app/fixture.txt');
+  fs.writeFileSync(f.config.rollback.file, alternate);
+  f.config.rollback.sha256 = createHash('sha256').update(alternate).digest('hex');
+  assert.equal(await switchRelease(f.config, f.dir, f.platform), 1);
+  assert.equal((await sourceFingerprint(f.worktree)).diffSha256, f.config.fromFingerprint);
+  assert(!f.calls.includes('restart'));
+});
