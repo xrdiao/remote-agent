@@ -49,6 +49,17 @@ export async function prepareContent(ref, text, { attachments = [], file_referen
   return content;
 }
 
+export function historyAttachments(blocks) {
+  return blocks.flatMap(block => {
+    if (block.type === 'image') return [{ type: 'image', mime_type: block.mimeType }];
+    const resource = block.type === 'resource' ? block.resource : block.type === 'resource_link' ? block : undefined;
+    if (typeof resource?.uri !== 'string') return [];
+    return [{ type: block.type, uri: resource.uri,
+      ...(resource.mimeType && { mime_type: resource.mimeType }),
+      ...(resource.name && { name: resource.name }) }];
+  });
+}
+
 export async function fileMentions(root, query) {
   if (typeof query !== 'string' || path.isAbsolute(query) || query.split(/[\\/]/).includes('..')) return [];
   const parent = path.dirname(query), prefix = path.basename(query).toLowerCase();

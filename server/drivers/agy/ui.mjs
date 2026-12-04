@@ -8,8 +8,9 @@ import { uploads, updateUpload, pendingUploads, uploadAttachments, removeUpload,
 import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
 import { currentOperation, withOperation } from '../../operations.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
-import { AGY, agy, agyDirectory, unsupported } from './state.mjs';
+import { AGY, agy, agyDirectory, agyToolCommand, unsupported } from './state.mjs';
 import { agyBinding, createAgyDriver, turnIds } from './driver.mjs';
+import { historyAttachments } from './content.mjs';
 import { agyQueue } from './queue.mjs';
 
 export const agyDriver = createAgyDriver(agy, agyQueue);
@@ -46,9 +47,21 @@ export function agyChat(binding, rows, turn, config = {}, queued = [], count = 8
     const k = {user:'human',assistant:'assistant',thinking:'thinking',tool:'tool'}[row.role];
     const images = row.blocks.filter(block => block.type === 'image' && /^image\/(?:png|jpeg|webp|gif)$/.test(block.mimeType)
       && typeof block.data === 'string').map(block => 'data:' + block.mimeType + ';base64,' + block.data);
-    return { i: row.nativeId || row.id, k, t: row.tool?.title || row.blocks.filter(block => block.type === 'text').map(block => block.text).join(''),
-      ...(images.length && { images }), ...(row.tool && { src: AGY, kind: row.tool.kind || 'other',
-        done: ['completed', 'failed'].includes(row.tool.status), status: row.tool.status }) };
+    let t = row.tool?.title || row.blocks.filter(block => block.type === 'text').map(block => block.text).join('');
+    if (row.role === 'user') {
+      const names = historyAttachments(row.blocks).filter(item => item.uri)
+        .map(item => '@' + (item.name || path.posix.basename(item.uri))).filter(name => !t.includes(name));
+      if (names.length) t = [t, ...names].filter(Boolean).join('\n');
+    }
+    const tool = row.tool;
+    const command = agyToolCommand(tool);
+    const output = tool?.kind === 'execute' && (Array.isArray(tool.content) ? tool.content : [])
+      .filter(block => block.type === 'content' && block.content?.type === 'text')
+      .map(block => block.content.text).join('\n').slice(0, 32000);
+    return { i: row.nativeId || row.id, k, t,
+      ...(images.length && { images }), ...(tool && { src: AGY, kind: tool.kind === 'execute' ? 'command' : tool.kind || 'other',
+        ...(command && { cmd: command }), ...(output && { output }),
+        done: ['completed', 'failed'].includes(tool.status), status: tool.status }) };
   });
   for (const pending of turn?.pending.values() || []) {
     const actions = pending.options.filter(option => ['allow_once','reject_once'].includes(option.kind));

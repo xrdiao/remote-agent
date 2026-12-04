@@ -54,7 +54,10 @@ for await (const line of readline.createInterface({ input: process.stdin, crlfDe
       break;
     case 'session/load':
       if (!row || row.cwd !== params.cwd) process.exit(23);
-      for (const [type, content] of row.rows) update(params.sessionId, type, { content });
+      for (const [type, content] of row.rows) {
+        if (type === 'tool_call') update(params.sessionId, type, content);
+        else update(params.sessionId, type, { content });
+      }
       answer(id, { sessionId: params.sessionId, configOptions: row.configOptions }); break;
     case 'session/close':
       answer(id, {}); break;
@@ -76,6 +79,13 @@ for await (const line of readline.createInterface({ input: process.stdin, crlfDe
             { optionId:'native-always',name:'Allow always',kind:'allow_always' },
             { optionId:'deny',name:'Reject once',kind:'reject_once' },
           ] } });
+      } else if (first === 'native replay fixture') {
+        const uri = 'file://' + row.cwd + '/synthetic-source.txt';
+        row.rows.push(['user_message_chunk', { type:'resource_link', uri, name:'synthetic-source.txt', mimeType:'text/plain' }],
+          ['tool_call', { toolCallId:'call_13812095973153810846', kind:'execute', status:'completed', title:'Ran synthetic fixture',
+            rawInput:{ CommandLine:"printf 'fixture'" }, rawOutput:{ output:'fixture' },
+            content:[{ type:'content',content:{ type:'text',text:'fixture' } }] }]);
+        complete(params.sessionId,request);
       } else if (first === 'hold fixture') update(params.sessionId, 'agent_message_chunk', { content: { type:'text',text:'busy' } });
       else if (first === 'late fixture') setTimeout(() => complete(params.sessionId, request), 150);
       else complete(params.sessionId, request);

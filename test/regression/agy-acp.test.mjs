@@ -19,6 +19,7 @@ import { dispatchCapacity } from '../../server/agent/dispatch-capacity.mjs';
 import { connectNativeTaskSignals } from '../../server/agent/native-task-signals.mjs';
 import { SessionBinding } from '../../server/session/binding.mjs';
 import { agy } from '../../server/drivers/agy/state.mjs';
+import { agyChat } from '../../server/drivers/agy/ui.mjs';
 import { addDevice } from '../../lib/auth.mjs';
 import { fusionState } from '../../server/fusion/state.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
@@ -185,6 +186,27 @@ test('agy settings read back native values and attachments stay within the exact
     const { nativeResult: turn } = await driver.submission.send(binding, { mode:'start', native:{ requestId:randomUUID(), content:input } });
     await turn.completion.promise;
     assert.equal((await driver.session.readHistory(binding))[0].blocks[1].type,'image');
+  } finally { runtime.close(); }
+});
+
+test('agy preserves native tool IDs and projects replayed resource links without inventing image history', async () => {
+  const { runtime, driver, routes } = make();
+  try {
+    const binding = await nativeSession(driver);
+    await (await send(driver,binding,'native replay fixture')).completion.promise;
+    await driver.session.manageSession(binding,{action:'close'});
+    const history = await routes.readNativeSession(device,{ app:'agy',thread_id:binding.threadId,project_path:root },{ auth });
+    const tool = history.messages.find(row => row.role === 'tool');
+    assert.equal(tool.id,'call_13812095973153810846');
+    assert.equal(tool.tool.content[0].content.text,'fixture');
+    assert.equal(history.native_image_history,'unavailable');
+    const attachment = history.messages.flatMap(row => row.attachments)[0];
+    assert.deepEqual(attachment,{ type:'resource_link', name:'synthetic-source.txt',mime_type:'text/plain',
+      uri:'file://' + root + '/synthetic-source.txt' });
+    const chat = agyChat(binding,await driver.session.readHistory(binding));
+    assert(chat.items.some(row => row.t.includes('@synthetic-source.txt')));
+    assert.deepEqual(chat.items.filter(row => row.k === 'tool').map(({i,kind,cmd,output}) => [i,kind,cmd,output]),
+      [['call_13812095973153810846','command',"printf 'fixture'",'fixture']]);
   } finally { runtime.close(); }
 });
 

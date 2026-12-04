@@ -3,6 +3,7 @@ import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs'
 import { nativeDefaultApproval } from '../../agent/new-task-approval.mjs';
 import { AGY, AGY_TRANSPORT, agy, agyDirectory, idValue, unsupported } from './state.mjs';
 import { createAgyDriver, turnIds } from './driver.mjs';
+import { historyAttachments } from './content.mjs';
 import { agyQueue } from './queue.mjs';
 import { compatibilitySnapshot, warnCompatibility } from '../compatibility.mjs';
 
@@ -163,13 +164,13 @@ export function createAgyTaskAdapter(definition, { runtime = agy, driver = creat
       if (before < 0) reject('binding_mismatch', 'native_history_cursor_invalid');
       const recent = rows.slice(0, before).slice(-Math.min(60, args.limit || 30));
       return { app: AGY, thread_id: exact.threadId, busy: runtime.active.has(exact.threadId),
-        history_status: 'available', native_image_history: 'unverified',
+        history_status: 'available',
+        native_image_history: runtime.client?.info.agentInfo?.version === '1.5.23' ? 'unavailable' : 'unverified',
         messages: recent.map(row => ({
           id: row.nativeId || row.id, ...(row.nativeId ? {} : { id_kind: 'ra_display' }), role: row.role,
           text: row.blocks.filter(block => block.type === 'text').map(block => block.text).join('').slice(0, 16000),
           ...(row.tool && { tool: { id: row.tool.toolCallId, title: row.tool.title, status: row.tool.status, content: row.tool.content } }),
-          attachments: row.blocks.filter(block => ['image','resource'].includes(block.type)).map(({ type,mimeType,resource }) =>
-            ({ type, mime_type: mimeType || resource?.mimeType, ...(resource?.uri && { uri: resource.uri }) })),
+          attachments: historyAttachments(row.blocks),
         })), ...(before > recent.length && { next_before: recent[0].id }) };
     },
     validateTask: validate,
