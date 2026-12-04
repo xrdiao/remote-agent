@@ -17,6 +17,7 @@ const phases = new Set(['dispatch', 'selection', 'baseline', 'submit', 'receipt'
 const labels = new Set([
   'operation_started', 'queued_for_dispatch', 'dispatch_started', 'dispatch_preflight', 'dispatch_capacity_full',
   'explicit_continuation', 'explicit_thread', 'explicit_new', 'session_reused', 'session_created', 'session_select_failed',
+  'native_window_writer', 'app_server_writer', 'app_server_directory',
   'session_binding_mismatch', 'baseline_read', 'baseline_read_failed', 'composer_binding_changed',
   'composer_draft_ready', 'composer_handler_called', 'composer_handler_not_called', 'composer_not_accepted',
   'composer_control_unavailable', 'composer_draft_not_ready', 'composer_disabled', 'composer_submitting',

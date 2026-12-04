@@ -188,7 +188,7 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
     // v538: an unreachable or unknown row shows its last observed status, except a
     // Codex row that was last seen running or waiting (that cannot be inferred).
     if (!previous || !(row.dormant || row.statusKnown === false || row.run?.status === 'unknown')) continue;
-    if (AGENT_REGISTRY[row.app]?.overview?.useCachedStatus?.(previous) === false) continue;
+    if (AGENT_REGISTRY[row.app]?.overview?.useCachedStatus?.(previous, row) === false) continue;
     Object.assign(row, { busy: previous.busy, waiting: previous.waiting, run: previous.run,
       statusKnown: true, cachedStatusAt: previous.at, startedAt: previous.run?.startedAt || 0 });
   }

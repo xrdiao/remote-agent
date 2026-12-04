@@ -27,9 +27,13 @@ function projectHistory(chat, threadId, readStatus = false) {
     ...(known ? { nativeStatus: { busy: !!state.busy, waiting: state.waiting || '', status_known: true } } : {}) };
 }
 
-async function readDesktop(row) {
+function desktopSource(row) {
   const targets = nativeTargets().filter(target => target.app === row.app && (target.pageId || target.id) === row.windowId);
-  const source = targets.length === 1 && nativeWindowAt(targets[0].ws);
+  return targets.length === 1 && nativeWindowAt(targets[0].ws);
+}
+
+async function readDesktop(row) {
+  const source = desktopSource(row);
   if (!source) return null;
   const { app, threadId, workspace } = row;
   const cdp = source.cdp;
@@ -60,15 +64,15 @@ export async function readSessionHistory(row, { limit = 30, before }) {
     transcript = await cdpRead.run(AbortSignal.timeout(20000), async () => {
       const overview = getAgent(row.app)?.overview;
       if (!overview?.readTranscript || row.host) return awaitCdpRead(readDesktop(row));
-      const readBackend = async () => projectHistory(await overview.readTranscript(row, NATIVE_LIMIT), row.threadId);
-      if (row.windowId === overview.transcriptWindowId) return awaitCdpRead(readBackend());
-      try {
-        const value = await awaitCdpRead(readDesktop(row));
-        if (value) return value;
-      } catch (error) {
-        if (error.code === 'native_project_context_mismatch') throw error;
-      }
-      return awaitCdpRead(readBackend());
+      const source = desktopSource(row);
+      const verifyWindow = async () => {
+        if (source) assertNativeProject(await readNativeContext(source.cdp, row.app, row.threadId), row.workspace, row.threadId);
+      };
+      await source?.connect?.();
+      await verifyWindow();
+      const chat = await awaitCdpRead(overview.readTranscript(row, NATIVE_LIMIT));
+      await verifyWindow();
+      return projectHistory(chat, row.threadId);
     });
   } catch (error) {
     if (error.code === 'native_project_context_mismatch') throw error;

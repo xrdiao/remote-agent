@@ -88,9 +88,10 @@ test('Codex backend and window reads each use one selector for the initial and f
     const result = await read(exactBackend ? 'backend' : windowId);
     assert.equal(result.error, false, JSON.stringify(result));
     assert.equal(result.value.thread_id, threadId);
-    assert.deepEqual(result.value.messages.map(message => message.text), [exactBackend ? 'backend exact' : 'desktop exact']);
+    // Local Codex uses App Server history for both addresses. Window context is still checked.
+    assert.deepEqual(result.value.messages.map(message => [message.id, message.text]), [['backend-item', 'backend exact']]);
     assert.deepEqual(selections, [{ deviceId: device.id, exactBackend }, { deviceId: device.id, exactBackend }]);
-    assert.deepEqual(reads, exactBackend ? ['thread/read', 'thread/turns/list'] : ['desktop-history']);
+    assert.deepEqual(reads, ['thread/read', 'thread/turns/list']);
   }
   assert.equal(codexBackend.hasWriter(threadId), false);
 });

@@ -10,6 +10,7 @@ const load = name => import(pathToFileURL(path.join(process.env.CANDIDATE, name)
 const { listCodexDirectory, readCodexHistory } = await load('server/drivers/codex/app-server/directory.mjs');
 const { CodexState, codexBackend } = await load('server/drivers/codex/app-server/state.mjs');
 const { overviewSession, overviewSnapshot, mcpOverviewSnapshot } = await load('server/overview.mjs');
+const { readSessionHistory } = await load('server/integrations/ra-mcp/session-history.mjs');
 const { codexOverview } = await load('server/drivers/codex/overview.mjs');
 const { adapter: codexAdapter } = await load('server/drivers/codex/ui/index.mjs');
 const { favoriteSession, publishSessionChange, readLibrary, subscribeLibrary } = await load('lib/session-library.mjs');
@@ -131,6 +132,7 @@ test('v563 favorites and session-library projection restore and every paired dev
     assert.equal(other.title, 'favorite metadata');
     assert(overviewSession('other', { ...address, windowId: 'backend' }).session);
     assert(overviewSession('allowed', { ...address, windowId: 'backend' }).session);
+    assert.equal(overviewSession('allowed', { ...address, windowId: 'previous-editor' }).session.windowId, 'backend');
   } finally { unwatch(); }
 });
 
@@ -161,6 +163,66 @@ test('Codex window metadata only enriches the local App Server directory', () =>
     assert(collected.has(key('remote', remoteHost)));
     assert(collected.has(key('foreign-app')));
   } finally { codexBackend.records.delete(native.id); }
+});
+
+test('local Codex status follows the native writer when cold history reports interruption', () => {
+  const id = 'window-writer', native = { ...thread, id };
+  const projectId = (app, root, host) => JSON.stringify([app, host, root]);
+  const key = JSON.stringify([projectId('codex', cwd, ''), id]);
+  const observedWindow = { app: 'codex', workspace: cwd, host: '', windowId: 'editor', nativeOwner: true, statusKnown: false };
+  const backendStates = codexBackend.states;
+  let backend = { thread: id, statusKnown: true, run: { id: 'cold-turn', status: 'stopped' } };
+  codexBackend.states = () => [backend];
+  codexBackend.records.set(id, native);
+  const read = () => {
+    const api = { windows: [], sessions: [] }, collected = new Map([[key, { value: observedWindow }]]);
+    codexOverview.collect({ now: Date.now(), excluded: { sessions: new Set() }, projectId, collected, api });
+    return api.sessions.find(row => row.threadId === id);
+  };
+  try {
+    const uncertain = read();
+    assert.equal(uncertain.transport, 'codex:cdp');
+    assert.equal(uncertain.routeReason, 'native_window_writer');
+    assert.equal(uncertain.statusKnown, false);
+    assert.equal(uncertain.run, null);
+    assert.equal(uncertain.statusUnloaded, false);
+    assert.equal(codexOverview.useCachedStatus({ run: { status: 'stopped' } }, uncertain), false);
+
+    Object.assign(observedWindow, { statusKnown: true, busy: true, waiting: 'approval' });
+    assert.equal(read().waiting, 'approval');
+
+    codexBackend.writers.add(id);
+    backend = { thread: id, statusKnown: true, busy: true, run: { id: 'owned-turn', status: 'running' } };
+    const background = read();
+    assert.equal(background.transport, 'codex:app-server');
+    assert.equal(background.routeReason, 'app_server_writer');
+    assert.equal(background.run.id, 'owned-turn');
+    assert.equal(background.waiting, undefined);
+  } finally {
+    codexBackend.records.delete(id);
+    codexBackend.writers.delete(id);
+    codexBackend.states = backendStates;
+  }
+});
+
+test('MCP Codex history keeps the original App Server IDs across editor and backend addresses', async () => {
+  const originalRead = codexOverview.readTranscript, reads = [];
+  codexOverview.readTranscript = async (row, limit) => {
+    reads.push({ id: row.threadId, limit });
+    return { thread: row.threadId, items: [
+      { k: 'human', i: 'native-user', t: 'synthetic user item' },
+      { k: 'assistant', i: 'native-reply', t: 'synthetic assistant item' },
+    ] };
+  };
+  try {
+    const address = { app: 'codex', workspace: cwd, threadId: thread.id };
+    const window = await readSessionHistory({ ...address, windowId: 'editor' }, { limit: 2 });
+    const backend = await readSessionHistory({ ...address, windowId: 'backend' }, { limit: 2 });
+    assert.equal(window.history_status, 'available');
+    assert.deepEqual(window.messages, backend.messages);
+    assert.deepEqual(window.messages.map(row => row.id), ['native-user', 'native-reply']);
+    assert.deepEqual(reads, [{ id: thread.id, limit: 120 }, { id: thread.id, limit: 120 }]);
+  } finally { codexOverview.readTranscript = originalRead; }
 });
 
 test('local Codex history preview uses App Server even when an editor owns the thread', async () => {

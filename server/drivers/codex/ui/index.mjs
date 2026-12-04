@@ -243,6 +243,7 @@ async function bindBackend(s, req) {
       origin.assertCurrent(s);
       cdpRead.getStore()?.throwIfAborted();
       await s.attach({ id: 'codex', windowId: owner.pageId, threadId: id, nativeOwner: owner, initial: req.initial });
+      diagnosticEvent('selection', { reason: 'native_window_writer', thread_id: id, window_id: owner.pageId });
       if (req.project) s.projectReady({ root: owner.cwd, newSession: false, threadId: id });
       return;
     }
@@ -257,6 +258,8 @@ async function bindBackend(s, req) {
   s.replaceBinding({ app: 'codex', targetId: 'codex', codexBackend: true, codexPageId: '', windowId: CODEX_BACKEND,
     codexDirectory: localFilePath(thread.cwd), threadId: thread.id, selectedThread: thread.id,
     bindingReady: true, selectionHome: false });
+  diagnosticEvent('selection', { reason: codexBackend.hasWriter(thread.id) ? 'app_server_writer' : 'app_server_directory',
+    thread_id: thread.id, window_id: CODEX_BACKEND });
   s.codexHistoryLimit = 60;
   s.codexAccountWindowId = preferred;
   s.codexAccount = codexAccountMetadata(account);

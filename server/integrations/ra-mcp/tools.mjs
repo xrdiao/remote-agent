@@ -232,7 +232,8 @@ async function listSessions(device, { app, limit = SESSION_PAGE_LIMIT, cursor })
   const sessions = keys.slice(offset, offset + limit).map(key => {
     const x = authorized.get(key);
     return { app: x.app, window_id: x.windowId, thread_id: x.threadId, title: x.title, workspace: x.workspace,
-      busy: x.busy, waiting: x.waiting, dormant: !!x.dormant };
+      busy: x.busy, waiting: x.waiting, dormant: !!x.dormant,
+      ...(x.transport && { transport: x.transport, route_reason: x.routeReason, status_known: x.statusKnown }) };
   });
   const next = offset + sessions.length;
   return { sessions, next_cursor: next < keys.length ? `${next}.${digest}` : null };
