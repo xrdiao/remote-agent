@@ -11,7 +11,7 @@ import { AgyRuntime, agyToolCommand } from '../../server/drivers/agy/state.mjs';
 import { AgyClient } from '../../server/drivers/agy/client.mjs';
 import { agyExecutable } from '../../server/drivers/agy/launcher.mjs';
 import { agyBinding, createAgyDriver } from '../../server/drivers/agy/driver.mjs';
-import { createAgyQueue } from '../../server/drivers/agy/queue.mjs';
+import { agyQueue, createAgyQueue } from '../../server/drivers/agy/queue.mjs';
 import { createAgyTaskAdapter } from '../../server/drivers/agy/task.mjs';
 import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-apps.mjs';
 import { assertDriverReceipt } from '../../server/drivers/contract.mjs';
@@ -91,6 +91,19 @@ test('agy shipped launch targets contain no literal installation bypass', async 
       const source = await fs.readFile(path.join(candidate, dir, filename), 'utf8');
       assert(!source.includes(banned), filename);
     }
+  }
+});
+
+test('relay startup includes the Antigravity queue lifecycle and registers its capacity source', async () => {
+  const { AGENT_LIFECYCLES } = await import('../../server/agents/registry.mjs');
+  const lifecycle = AGENT_LIFECYCLES?.find(entry => entry.start === agyQueue.start);
+  assert(lifecycle, 'relay startup must use lifecycles from the full agent registry');
+  assert.equal(lifecycle.authorizeQueue, agyQueue.authorize);
+  const stop = lifecycle.start();
+  try {
+    assert(dispatchCapacity('agy', { details: true }).sources.some(row => row.source === 'agy-acp-queue'));
+  } finally {
+    stop();
   }
 });
 

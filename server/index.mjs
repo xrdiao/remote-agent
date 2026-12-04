@@ -22,6 +22,7 @@ import { startProjectWindowCleanup } from './project-windows.mjs';
 import { NativeCdp, nativeWindow, nativeTargets, startNativeWindows } from './native-windows.mjs';
 
 import { AGENT_REGISTRY } from './apps/index.mjs';
+import { AGENT_LIFECYCLES } from './agents/registry.mjs';
 import { fusionRuntime } from './fusion/runner.mjs';
 import { attachFusionPresenter } from './fusion/presenter.mjs';
 import { terminalService } from './terminal-service.mjs';
@@ -42,7 +43,6 @@ import { createNodeRegistry } from './ra-core/registry.mjs';
 import { createRaCoreService } from './ra-core/service.mjs';
 
 const recovery = new SessionRecovery();
-const lifecycles = Object.values(AGENT_REGISTRY).flatMap(agent => agent.lifecycle ? [agent.lifecycle] : []);
 const stopDriverLifecycles = [];
 let raCore, raCoreJournal, chatgptBridge, hubAdapter, pairedHub, pairedHubInstance;
 const remoteMcpUrl = process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
@@ -57,7 +57,7 @@ const getRemoteMcp = () => remoteMcp ??= import('./integrations/ra-mcp/server.mj
     const mcp = createRemoteMcpServer(remoteMcpUrl);
     stopDurableTaskDispatch = initializeDurableTaskDispatch(mcp.auth.canDispatch);
     authorizeClaudeQueueMcp(mcp.auth.canDispatch);
-    for (const lifecycle of lifecycles) lifecycle.authorizeQueue?.(mcp.auth.canDispatch);
+    for (const lifecycle of AGENT_LIFECYCLES) lifecycle.authorizeQueue?.(mcp.auth.canDispatch);
     if (mcp.manualWakeup) void listenForWorkWakeups(DATA_DIR, mcp.manualWakeup)
       .then(socket => { workWakeupSocket = socket; })
       .catch(() => console.error('[ra-mcp] local Work wakeup socket unavailable'));
@@ -100,7 +100,7 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(s
   claudeDriver.runtime.close();
   codexBackend.close();
   for (const stop of stopDriverLifecycles) stop?.();
-  for (const lifecycle of lifecycles) lifecycle.close?.();
+  for (const lifecycle of AGENT_LIFECYCLES) lifecycle.close?.();
   process.exit(code);
 });
 
@@ -174,7 +174,7 @@ server.listen(PORT, HOST, async () => {
   connectNativeTaskSignals(codexBackend);
   void startDispatchRecovery(TASK_APPS).catch(() => console.error('[dispatch] startup recovery failed'));
   stopClaudeQueue = startClaudeQueue();
-  for (const lifecycle of lifecycles) stopDriverLifecycles.push(lifecycle.start?.());
+  for (const lifecycle of AGENT_LIFECYCLES) stopDriverLifecycles.push(lifecycle.start?.());
   if (fs.existsSync(path.join(DATA_DIR, 'hub-adapter', 'binding.json'))) {
     getPairedHub().catch(() => console.error('[hub-adapter] startup rejected'));
   } else if (hubUrl.startsWith('ws://')) {

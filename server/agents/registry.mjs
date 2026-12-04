@@ -53,6 +53,7 @@ export function createAgentRegistry(definitions, bindings = {}) {
 }
 
 export const AGENT_REGISTRY = createAgentRegistry(agentDefinitions, bindings);
+export const AGENT_LIFECYCLES = Object.freeze(Object.values(AGENT_REGISTRY).flatMap(agent => agent.lifecycle ? [agent.lifecycle] : []));
 export const getAgent = app => AGENT_REGISTRY[app];
 export const allAgentIds = () => Object.keys(AGENT_REGISTRY);
 export const getUiAdapter = app => getAgent(app)?.ui ?? null;
