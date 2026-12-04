@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
+const core = fs.readFileSync(new URL('../../app/js/core.js', import.meta.url), 'utf8');
+const { agentNames, agentBrand } = vm.runInNewContext(core.slice(0, core.indexOf('const store =')) + '\n({ agentNames, agentBrand })');
 const source = fs.readFileSync(new URL('../../app/js/overview.js', import.meta.url), 'utf8');
 const startup = source.indexOf('\novLayout();');
 assert.ok(startup > 0);
@@ -12,7 +14,9 @@ const overview = vm.runInNewContext(source.slice(0, startup) + '\n({ ovRecsOf, o
   store: { get: () => null },
   document: element,
   addEventListener() {},
+  agentNames: { cursor:'Cursor', devin:'Devin', codex:'Codex', fusion:'Fusion', opencode:'OpenCode', claude:'Claude Code', agy:'Antigravity' },
   I18N: { lang: 'zh' },
+  agentBrand: (app, theme) => `logo-${app}-${theme}.svg`,
   agentSessionCommon: session => session.favorite,
   esc: String,
 });
@@ -49,7 +53,7 @@ test('cold entry reopens the last conversation for the selected computer', () =>
   const current = { id: 'paired', win: 'cursor', windowId: 'window-a', threadId: 'thread-a' };
   const storage = new Map(), opened = [];
   const context = vm.createContext({
-    $: () => element, document: element, addEventListener() {}, I18N: { lang: 'zh' },
+    $: () => element, document: element, agentNames, agentBrand, addEventListener() {}, I18N: { lang: 'zh' },
     store: { get: key => storage.get(key) }, currentComputer: () => current,
     openWin: raw => opened.push(JSON.parse(raw)), pendingNotice: '',
   });

@@ -9,6 +9,7 @@ import { agentDefinitions } from './definitions.mjs';
 import { EDITORS } from '../config.mjs';
 import { defineAgentAdapter } from '../apps/adapter.mjs';
 import * as fusion from '../apps/fusion.mjs';
+import { agyDriver, agyUi, agyOverview, agyQueue, createAgyTaskAdapter, fusionAgy } from '../drivers/agy/index.mjs';
 
 const editor = app => EDITORS.find(item => item.app === app);
 const bindings = {
@@ -23,6 +24,9 @@ const bindings = {
   fusion: { implementation: fusion },
   claude: { overview: claudeOverviewHooks, implementation: claude, discover: claude.discoverClaude, task: createClaudeTaskAdapter(agentDefinitions.claude),
     fusion: { sdk: fusionClaude } },
+  agy: { overview: agyOverview, implementation: agyUi, discover: agyDriver.runtime.discover,
+    task: createAgyTaskAdapter(agentDefinitions.agy, { driver: agyDriver }), fusion: { acp: fusionAgy },
+    lifecycle: { start: agyQueue.start, authorizeQueue: agyQueue.authorize, close: agyDriver.runtime.close } },
 };
 
 export function createAgentRegistry(definitions, bindings = {}) {
@@ -43,7 +47,7 @@ export function createAgentRegistry(definitions, bindings = {}) {
     const providers = binding?.fusion && Object.freeze(Object.fromEntries(
       Object.entries(binding.fusion).map(([kind, provider]) => [kind, defineFusionProvider(definition, kind, provider)])));
     registry[id] = Object.freeze({ id, name, role, definition, ui: uiAdapter,
-      task: taskAdapter, overview: binding?.overview, fusion: providers || null });
+      task: taskAdapter, overview: binding?.overview, fusion: providers || null, lifecycle: binding?.lifecycle });
   }
   return Object.freeze(registry);
 }

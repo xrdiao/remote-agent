@@ -148,7 +148,7 @@ function mentionToken(input = composerInput()) {
   if (isApiApp(currentApp)) {
     const m = /^\s*\/([^\s/@]*)$/.exec(head);
     if (m) return { start: caret - m[1].length - 1, caret, end, q: m[1], trigger: '/' };
-    const file = currentApp === 'claude' && /(^|\s)@([^\s@]*)$/.exec(head);
+    const file = supportsCapability('fileReferences', currentApp === 'claude') && /(^|\s)@([^\s@]*)$/.exec(head);
     return file ? { start: caret - file[2].length - 1, caret, end, q: file[2], trigger: '@' } : null;
   }
   if (!supportsCapability('fileReferences', currentApp === 'devin' || currentApp === 'codex')) return null;
@@ -291,8 +291,12 @@ function pickMention(e, input = composerInput()) {
 }
 function selectComposerMention(r, input, t = mentionToken(input)) {
   if (!r || (!t && !MN.parent)) return;
-  if (isApiApp(currentApp) && (t?.trigger === '/' || currentApp === 'claude' && t?.trigger === '@')) {
+  if (isApiApp(currentApp) && (t?.trigger === '/' || supportsCapability('fileReferences', currentApp === 'claude') && t?.trigger === '@')) {
     insertComposerText(r.label + (input.value[t.end] === ' ' ? '' : ' '), input, t.start, t.end);
+    if (r.path) {
+      MN.mentions.push({ token: r.label, label: r.label, path: r.path, at: t.start });
+      MN.value = input.value;
+    }
     mentionHide(input);
     return;
   }
@@ -436,7 +440,7 @@ function updateSendMode() {
   const split = !answering && devinSecondaryAction();
   const codex = !answering && codexFollow();
   const follow = answering ? '' : devinComposerAction() || codex;
-  const queue = !answering && (cursorBusyQueue() || currentApp === 'claude' && chatBusy || follow === 'queue');
+  const queue = !answering && (cursorBusyQueue() || (lastChat?.raQueue || currentApp === 'claude') && chatBusy || follow === 'queue');
   const label = answering ? '提交回答' : mode === 'terminal' ? '发送' : queue ? '排队' : follow === 'steer' ? '立即追加' : '发送';
   if ($('send').textContent !== label) $('send').textContent = label;
   $('send').setAttribute('aria-label', I18N.tr(mode === 'terminal' ? '发送到终端' : label));
@@ -638,7 +642,7 @@ function sendComposer() {
   if (devinBusyComposer() && !devin)
     return status(devinActionState('queue')?.reason || '正在核对当前 Devin 会话的排队和追加能力，草稿已保留', false);
   const follow = devin || codexFollow();
-  const when = cursorBusyQueue() || currentApp === 'claude' && chatBusy || follow === 'queue' ? 'queue' : follow === 'steer' ? 'now' : '';
+  const when = cursorBusyQueue() || (lastChat?.raQueue || currentApp === 'claude') && chatBusy || follow === 'queue' ? 'queue' : follow === 'steer' ? 'now' : '';
   submitComposerReceipt(v, when);
 }
 async function sendComposerNow() {

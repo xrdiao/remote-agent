@@ -11,7 +11,7 @@ function finishModelPick(m) {
     $('sheet').querySelectorAll('[data-fast], [data-speed-id]').forEach(button => { button.disabled = false; button.removeAttribute('aria-busy'); button.querySelector('[data-fast-pending]')?.remove(); });
     return;
   }
-  if (m.kind === 'permission' && ['codex', 'opencode', 'claude'].includes(currentApp)) {
+  if (m.kind === 'permission' && (currentApp === 'codex' || isApiApp(currentApp))) {
     menuCache.delete(menuCacheKey('permission'));
     if (m.ok && currentApp === 'codex' && lastChat?.thread === viewSel.split('|').at(-1))
       queueChatRender({ ...lastChat, permission: m.label }, false, viewSel);
@@ -80,7 +80,7 @@ function legacyAgentLibrary() {
     const [appName, ...parts] = key.slice(prefix.length).split('|');
     const app = appName.toLowerCase();
     const id = RemoteAgentRules.parseSessionRef(app, parts.join('|'));
-    if (!['cursor', 'devin', 'codex', 'opencode', 'claude'].includes(app) || !id || /^(?:pick|new|win|window|project-new):/.test(id)) continue;
+    if (!executionAppIds.includes(app) || !id || /^(?:pick|new|win|window|project-new):/.test(id)) continue;
     const entry = entries.get(app + '|' + id) || { app, id };
     if (agentFavorites[key]) entry.favorite = true;
     entry.lastMessageAt = Math.max(entry.lastMessageAt || 0, Number(agentUsage[key]?.lastMessageAt) || 0);
@@ -99,7 +99,7 @@ function agentSessionAvailable(row, app = currentApp) {
 function receiveSessionLibrary(message) {
   if (message.computer !== currentComputer()?.id) return;
   sharedAgentLibrary = { ...message, receivedAt: performance.now() };
-  for (const app of ['cursor', 'devin', 'codex', 'opencode', 'claude']) {
+  for (const app of executionAppIds) {
     const prefix = currentComputer().key + ':' + app;
     for (const [key, list] of [...agentLists]) {
       if (key !== prefix && !key.startsWith(prefix + ':')) continue;
@@ -309,7 +309,7 @@ function winLabel(title) {
 function windowEntries() {
   const saved = currentComputer()?.selections || {};
   const available = new Set(windows.flatMap(w => w.windowIds || [w.id]));
-  const entries = windows.filter(w => ['cursor', 'devin', 'codex', 'opencode', 'claude'].includes(w.app)).map(w => {
+  const entries = windows.filter(w => executionAppIds.includes(w.app)).map(w => {
     const selected = saved[w.app]?.id;
     return { ...w, id: selected && available.has(selected) ? selected : w.id };
   });
@@ -336,7 +336,7 @@ function showWindows() {
   if (sheetKind === 'windows' && $('sheet')._winSig === sig) return measureLatency(entries.map(w => w.id));
   $('sheet')._winSig = sig;
   const rows = entries.map(w => {
-    const software = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode', claude: 'Claude Code' }[w.app] || w.app;
+    const software = agentNames[w.app] || w.app;
     const plan = appPlans[w.app] ? `<span class="winPlan">${esc(appPlans[w.app])}</span>` : '';
     return `<button class="opt ${w.app === currentApp ? 'cur' : ''}" data-win="${esc(w.id)}"><span class="optLogo" data-logo="${esc(w.app)}"></span><span class="lbl">${esc(software)}${plan}</span><span data-latency="${esc(w.id)}">${latencyMarkup(w.id)}</span></button>`;
   }).join('');
@@ -364,7 +364,7 @@ function paintRail() {
   const railOn = document.body.matches('.split');
   if (rail._sig === sig) { if (railOn) measureLatency(entries.map(w => w.id)); return; }
   rail._sig = sig;
-  const names = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode', claude: 'Claude Code' };
+  const names = agentNames;
   const agentRows = entries.map(w => {
     const plan = appPlans[w.app] ? `<span class="tag">${esc(appPlans[w.app])}</span>` : '';
     const label = names[w.app] || w.app;
@@ -475,7 +475,7 @@ function showComputerActions(id, app = '') {
   const link = linkForComputerKey(entry.c.key);
   const catalog = link.metadata.get('agentCatalog')?.agents || [];
   app ||= list.find(w => w.windowId === entry.c.windowId)?.app || list[0]?.app || 'cursor';
-  const names = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', opencode: 'OpenCode', claude: 'Claude Code' };
+  const names = agentNames;
   const attr = `data-computer-id="${esc(id)}"`;
   const serviceApps = new Set((link.metadata.get('windows')?.list || []).map(w => w.app));
   const agentRank = key => {
@@ -1356,9 +1356,9 @@ function showAgentManager(refresh = false) {
       const note = connLaunchNote(a) || (ready || a.running ? '已连接' : a.reason || '未启动 · 点击启动后在后台运行');
       return `<label class="opt agentManageRow"><span class="optLogo" data-logo="opencode"></span><span class="lbl">OpenCode<span class="sub">${esc(I18N.tr(note))}</span></span>${a.installed === true ? `<input type="checkbox" data-agent-start="opencode" aria-label="OpenCode" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label>`;
     }
-    if (a.app === 'claude') {
+    if (a.onDemand) {
       const note = a.installed ? '按需运行，无需启动' : a.reason || '未安装';
-      return `<label class="opt agentManageRow"><span class="optLogo" data-logo="claude"></span><span class="lbl">Claude Code<span class="sub">${esc(I18N.tr(note))}</span></span></label>`;
+      return `<label class="opt agentManageRow"><span class="optLogo" data-logo="${esc(a.app)}"></span><span class="lbl">${esc(a.name)}<span class="sub">${esc(I18N.tr(note))}</span></span></label>`;
     }
     const note = connLaunchNote(a) || (ready ? '已连接' : a.running ? '已运行，请开启调试端口' : a.reason || (a.installed === null ? '安装状态待确认' : '未启动'));
     return `<label class="opt agentManageRow"><span class="cTile cBrand agentManageLogo"><img class="on-dark" src="logo-${a.app}-dark.svg" alt=""><img class="on-light" src="logo-${a.app}-light.svg" alt=""></span><span class="lbl">${esc(a.name)}<span class="sub">${esc(I18N.tr(note))}</span></span>${a.installed === true ? `<input type="checkbox" data-agent-start="${a.app}" aria-label="${esc(a.name)}" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label><details data-compatibility-app="${a.app}" ${compatibilityOpen.has(compatibilityKey(a.app)) ? 'open' : ''}><summary>${esc(I18N.tr('版本与适配'))}</summary><pre class="hint">${esc(compatibilityText(a.app))}</pre><button class="opt" data-compatibility-refresh="${a.app}">${esc(I18N.tr('重新检查适配'))}</button></details>`;
@@ -1569,7 +1569,7 @@ function showMainMenu() {
     <button class="opt" data-act="screen"><span class="lbl">画面<span class="sub">查看绘图与仿真窗口</span></span></button>
     ${currentApp === 'codex' ? '<button class="opt" data-act="codexRetryMenu"><span class="lbl">Codex 自动重试<span class="sub">' + (codexAutoRetryEnabled() ? `已开启 · 最多 ${codexAutoRetryCount()} 次` : '已关闭') + '</span></span><span class="tag">›</span></button>' : ''}
     ${supportsCapability('settings') ? '<button class="opt" data-act="settings"><span class="lbl">设置</span></button>' : ''}
-    ${['cursor', 'devin', 'codex', 'fusion', 'opencode', 'claude'].includes(currentApp) ? `<button class="opt" data-act="executionToggle" role="switch" aria-checked="${executionRecordsShown()}"><span class="lbl">显示执行指令<span class="sub">包含工具读取和搜索记录；关闭后在本轮结束时隐藏</span></span><span class="switch${executionRecordsShown() ? ' on' : ''}" aria-hidden="true"></span></button>` : ''}
+    ${Object.hasOwn(agentNames, currentApp) ? `<button class="opt" data-act="executionToggle" role="switch" aria-checked="${executionRecordsShown()}"><span class="lbl">显示执行指令<span class="sub">包含工具读取和搜索记录；关闭后在本轮结束时隐藏</span></span><span class="switch${executionRecordsShown() ? ' on' : ''}" aria-hidden="true"></span></button>` : ''}
     ${lastChat?.changed && !lastChat?.readonly ? `<button class="opt" data-act="toggleChanges"><span class="lbl">${hiddenChangeNotices.has(changeNoticeKey()) ? '显示改动' : '隐藏改动提示'}</span></button>` : ''}`;
   const connectionItems = `
     <button class="opt" data-act="agentManager"><span class="lbl">Agent 管理<span class="sub">检测安装状态、选择并启动 Agent</span></span></button>

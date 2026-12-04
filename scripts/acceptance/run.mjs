@@ -6,11 +6,11 @@ import { openTransport, writeJson } from './transport.mjs';
 import { apps, cases, gate, runSuite } from './suite.mjs';
 
 const help = `Usage: node scripts/acceptance/run.mjs --target URL --computer-id ID
-  --apps codex,cursor,devin,claude,opencode --project /host/path/_shots/mcp-acceptance
+  --apps codex,cursor,devin,claude,opencode,agy --project /host/path/_shots/mcp-acceptance
   --run-id RUN --output DIR [--timeout 150] [--cases new,settings] [--core new,continue,queue,approval,cancel,settings,history,capacity]
   [--token-file PATH | --bridge PRIVATE-NEW-DIR] [--resume]
   [--phase run|before-restart|after-restart --boot-id ID]
-The project parent must already contain <run-id>/<app> on the target.
+The project parent must already contain <run-id>/<app> on the target. For agy use ~/atest/agy-accept/<directory> as an absolute path.
 Exit 0: core PASS. 1: core FAIL. 2: core BLOCKED. 3: runner/configuration failure.
 See scripts/acceptance/README.md for the deployment contract.
 `;
@@ -43,6 +43,10 @@ async function main() {
   if (options.help) { process.stdout.write(help); return 0; }
   const selected = csv(options.apps || '');
   const phase = options.phase || 'run';
+  const project = options.project || '';
+  const isolationRoot = selected.includes('agy')
+    ? /^\/(?:[^/\0\r\n]+\/)*atest\/agy-accept\/[^\0\r\n]+$/
+    : /^\/(?:[^/\0\r\n]+\/)*_shots\/[^\0\r\n]+$/;
   const bootId = options['boot-id'];
   const timeout = Number(options.timeout || 150);
   if (!options.target || !/^[a-z0-9.-]{1,64}$/i.test(options['computer-id'] || '')
@@ -51,7 +55,7 @@ async function main() {
       || !['run', 'before-restart', 'after-restart'].includes(phase)
       || phase !== 'run' && !/^[a-z0-9:._-]{1,100}$/i.test(bootId || '')
       || !Number.isSafeInteger(timeout) || timeout < 10 || timeout > 1200
-      || !/^\/(?:[^/\0\r\n]+\/)*_shots\/[^\0\r\n]+$/.test(options.project || '')
+      || !isolationRoot.test(project)
       || options.project.split('/').some(part => part === '.' || part === '..'))
     throw Error('invalid_acceptance_arguments');
   const selectedCases = options.cases ? csv(options.cases) : [...cases];

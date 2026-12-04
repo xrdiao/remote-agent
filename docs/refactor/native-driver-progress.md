@@ -935,3 +935,23 @@ lihe 分别用 `~/atest/v568-accept/{codex,cursor,devin}` 的新 Git 项目，NU
 | Fusion 子线程归档 | `cdba35d0-8234-4754-9fa4-544a151390fe` 走通用会话目录，目录主动排除 Fusion worker，原生线程仍由 attempt `b5acb89b-2059-4d27-a2fe-3634eabfc757` 绑定。 | 从已结束的 attempt 和唯一原生绑定定位子线程，校验窗口、项目和权限，再调用原生归档。夹具用空目录复现原入口，验证错误窗口和未授权调用被拒绝，重复查询同一归档结果无第二次原生写入。 | `2ea6ac22` |
 
 全量离线回归 386 通过、0 失败，新增 9 条回归。syntax、imports、page-exports、protocol、app-shell、arch 六项全部通过。本文记录的是本地修复和验证，lihe 与 NUC 的正式中继仍按上节记录运行 v569。后续实机核验需覆盖 NUC Claude 首轮工具调用、Devin 真实控件与停止、Cursor 纯图正常完成。
+
+
+### agy 接入
+
+第一阶段从 `d900ac22` 开始，在 `repair/v566` 接入 Antigravity CLI。前端候选为 v570，运行时指纹 `3c875cdbf0a92007494b22bee33f9c59c047de906ca5f3f32c9c03f4afd2af93`，QA 指纹 `8e41f3942eb98e4d0358072230d6041b23d543bd9ce329064a189409e4229a27`。NUC 和 lihe 的正式版本沿用 v569。
+
+| 能力 | 第一阶段结果 |
+| --- | --- |
+| 启动、握手和退出 | NUC 通过用户包装器实际读取 agy 1.5.23、ACP v1。stdin/stdout NDJSON、EOF 退出 0、SIGTERM 返回 −15。在部署环境白名单登记 `RA_AGY_BIN`。夹具验证继承环境和拒绝真实安装目标。 |
+| 发现、新建、回读和关闭 | NUC 实测目录返回会话和项目，创建、文本回放、关闭通过。服务忽略目录过滤，驱动再次按规范化 cwd 过滤；打开时只加载精确会话 ID 的历史。两个测试会话已通过原生关闭。 |
+| 发送、回执、队列和取消 | NUC 探针发送文本和图片。PWA、MCP、Fusion Worker 在夹具中共用 `session/prompt`，取消使用同一轮 `session/cancel` 加原请求返回的 `stopReason=cancelled`。RA 空闲队列保留原任务 ID，已到原生写入边界的条目断线后可按原 ID 核对。ACP 未提供同轮插话。 |
+| 审批、设置与附件 | 夹具覆盖 PWA 审批卡、MCP WAITING/approve_task、只答原生 once 选项、模型/effort/模式读回、图片和项目 @ 文件编码。effort 在 NUC 读回 high→low→high。快速档、独立提问、改名或归档没有接入。 |
+| 历史和 ID | NUC 的原生文本回放缺少消息 ID，已发送图片没有回放。兼容回执标记 `receipt_id_kind=acp_request`，历史显示键标记 `id_kind=ra_display`，原生结果 ID 缺失时保留空值。实际工具历史回放待验证。 |
+| 账本、诊断、版本与 Fusion | 纳入容量、UNKNOWN 来源、任务诊断和启动核对。合成用例覆盖异常退出、重启队列恢复、迟到回执与 Fusion Worker；无法证明原生只读沙箱时拒绝只读 Worker。Fusion Main 的 MCP 注入未验证，能力关闭。 |
+
+NUC 原始试验会话为 `889f0585-e133-4029-b8d1-df9f5da48b2a` 和 `c6eb2dcb-3c7d-4256-ac63-423df365c4ca`。探查和回读只涉及这两个隔离会话。握手、文本哈希和限制见 [agy 接入调研](agy-integration.md)。
+
+arch 增加 agy 的发送、取消、审批、设置四项，实测各为 1。驱动外软件专属分支和入口直接原生导入仍分别为 5 和 42，agy 驱动内重复为 0。现有软件的 arch 上限沿用原基线。
+
+全量离线回归 397 通过、0 失败，其中新增 11 条 agy 回归。syntax、imports、page-exports、protocol、app-shell、arch 全通过。另验 app-globals，通过。离线日志见修复工作树的 `_shots/agy-phase1-offline/`。

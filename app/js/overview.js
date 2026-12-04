@@ -5,7 +5,7 @@ const ovLevel = level => ({ work: 'fusion', 'peer-tasks': 'devices', 'device-con
 const ovS = { ...OV_ROOT, level: ovLevel(store.get('ov-level')) };
 const ovIsOverview = () => ['sessions', 'projects', 'favorites'].includes(ovS.level);
 const OV_RANK = { done: 0, wait: 1, err: 1, run: 2, idle: 3, unknown: 4 };
-const OV_AGENT = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', opencode: 'OpenCode', claude: 'Claude Code' };
+const OV_AGENT = agentNames;
 const OV_EN = {
   '返回概览': 'Back to overview', '上一级': 'Up one level', '菜单': 'Menu', '全部': 'All', '在线': 'Online', '项目': 'Projects', '会话': 'Sessions',
   '工作台': 'Workbench', '文件': 'Files', 'RA 终端': 'Terminal', '待确认': 'Needs approval', '传输': 'Transfer', '新建': 'New',
@@ -63,7 +63,7 @@ const ovTn = new Map();
 const ovTname = k => { let n = ovTn.get(k); if (!n) ovTn.set(k, n = 'ov-t' + (ovTn.size + 1)); return n; };
 
 const ovFmt = ms => { const m = Math.max(1, Math.round(ms / 60000)); return m < 60 ? m + 'm' : Math.floor(m / 60) + 'h ' + (m % 60) + 'm'; };
-const ovAg = app => `<span class="ov-ag"><img class="on-dark" src="logo-${app}-dark.svg" alt=""><img class="on-light" src="logo-${app}-light.svg" alt=""></span>`;
+const ovAg = app => `<span class="ov-ag"><img class="on-dark" src="${agentBrand(app, 'dark')}" alt=""><img class="on-light" src="${agentBrand(app, 'light')}" alt=""></span>`;
 const ovLogo = (inner, cls = '') => `<span class="ov-logo${cls}">${inner}</span>`;
 const ovText = (raw, ui) => raw ? `<span class="ovRaw">${esc(raw)}</span>` : ui ? `<span>${ovT(ui)}</span>` : '';
 const ovRecLogo = (r, extra = '') => r.fusion ? ovLogo(ovAg(r.main.app) + extra) : ovLogo(ovAg(r.app) + extra);

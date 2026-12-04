@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export const apps = ['codex', 'cursor', 'devin', 'claude', 'opencode'];
+export const apps = ['codex', 'cursor', 'devin', 'claude', 'opencode', 'agy'];
 export const cases = ['new', 'continue', 'queue', 'approval', 'cancel', 'settings', 'history', 'cleanup', 'capacity', 'restart'];
 export const terminal = new Set(['COMPLETED', 'FAILED', 'CANCELLED']);
 const active = new Set(['RUNNING', 'WAITING', 'ACKNOWLEDGED', 'STARTING', 'CREATED', 'SUBMITTING']);
 const unavailable = new Set(['native_catalog_not_ready', 'native_window_not_ready', 'native_api_unavailable',
   'native_creation_window_missing_or_ambiguous', 'native_project_context_pending', 'native_creation_adapter_unavailable',
   'native_operation_unsupported', 'native_task_control_receipt_unavailable', 'claude_authentication_failed',
-  'native_setting_not_available', 'native_menu_unavailable', 'native_settings_receipt_unconfirmed']);
+  'native_setting_not_available', 'native_menu_unavailable', 'native_settings_receipt_unconfirmed',
+  'agy_wrapper_unavailable', 'agy_wrapper_path_invalid', 'agy_wrapper_bypass_refused', 'agy_wrapper_required',
+  'agy_handshake_failed', 'agy_protocol_unsupported', 'agy_authentication_failed']);
 const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 export function identity(run, app, label) {
@@ -68,14 +70,15 @@ const checkedSetting = row => row.value ?? settingId(row.items?.find(item => ite
 const outputMatches = (output, marker) => String(output || '').trim().replace(/^[`"']|[`"'。.]$/g, '') === marker;
 
 export function matchHistory(rows, expected) {
-  return expected.map(({ marker, native_message_id: id }) => {
+  return expected.map(({ marker, native_message_id: id, receipt_id_kind: receiptKind }) => {
     const users = rows.filter(row => row.role === 'user' && String(row.text || '').includes(marker));
     const replies = rows.filter(row => row.role === 'assistant' && outputMatches(row.text, marker));
-    need(users.length === 1 && replies.length >= 1 && (!users[0].id || users[0].id === id),
+    const nativeId = users[0]?.id_kind === 'ra_display' || receiptKind === 'acp_request' ? null : users[0]?.id;
+    need(users.length === 1 && replies.length >= 1 && (!nativeId || nativeId === id),
       'native_history_marker_or_identity_mismatch');
-    return { marker, native_message_id: id, history_user_id: users[0].id || null,
-      history_reply_ids: replies.map(row => row.id).filter(Boolean),
-      identity_evidence: users[0].id ? 'native_message_id_and_marker' : 'unique_marker_history_omits_ids' };
+    return { marker, native_message_id: id, history_user_id: nativeId || null,
+      history_reply_ids: replies.filter(row => row.id_kind !== 'ra_display').map(row => row.id).filter(Boolean),
+      identity_evidence: nativeId ? 'native_message_id_and_marker' : 'unique_marker_history_omits_ids' };
   });
 }
 
@@ -217,7 +220,8 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
     need(row.thread_id && row.native_message_id, 'native_acceptance_receipt_missing');
     if (anchor) need(sameSession(row, anchor), 'continuation_switched_session');
     need(outputMatches(row.output, marker), 'completion_marker_mismatch');
-    notes.markers.push({ marker, task_id: row.task_id, native_message_id: row.native_message_id });
+    notes.markers.push({ marker, task_id: row.task_id, native_message_id: row.native_message_id,
+      receipt_id_kind: row.native_submit_observation?.receipt_id_kind });
   }
 
   const base = report.project;
@@ -467,17 +471,19 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
         if (row.native_creation && row.thread_id) threads.set(row.thread_id, row);
       }
       block(!unresolved, 'qa_turn_outcome_unresolved_archive_skipped');
-      const archived = [];
+      const archived = [], closed = [];
       for (const task of threads.values()) {
         const address = sessionArgs(task);
         const choices = value(await read('list_session_actions', address), 'session_actions_unavailable').actions;
-        block(choices?.some(choice => (typeof choice === 'string' ? choice : choice.id ?? choice.action) === 'archive'), 'native_archive_not_supported');
-        const row = await control(app, 'cleanup.archive.' + sha(task.thread_id).slice(0, 16), 'manage_session', { ...address, action: 'archive' });
-        if (row.mcp_error) value(row, 'archive_failed');
-        need(row.state === 'SUCCEEDED' && row.result?.ok !== false, 'native_archive_unconfirmed');
-        archived.push(task.thread_id);
+        const action = choices?.some(choice => (typeof choice === 'string' ? choice : choice.id ?? choice.action) === 'archive')
+          ? 'archive' : capability?.static_capabilities?.closeSession ? 'close' : '';
+        block(action, 'native_archive_not_supported');
+        const row = await control(app, 'cleanup.' + action + '.' + sha(task.thread_id).slice(0, 16), 'manage_session', { ...address, action });
+        if (row.mcp_error) value(row, 'session_cleanup_failed');
+        need(row.state === 'SUCCEEDED' && row.result?.ok !== false, 'native_session_cleanup_unconfirmed');
+        (action === 'close' ? closed : archived).push(task.thread_id);
       }
-      return { archived };
+      return { archived, ...(closed.length && { closed }) };
     });
     await step(app, 'capacity', () => seats(app));
     await step(app, 'restart', () => { throw new Blocked('external_relay_restart_and_distinct_boot_ids_required'); });

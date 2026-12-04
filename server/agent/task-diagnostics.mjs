@@ -60,7 +60,7 @@ const categories = {
   handler: new Set(['onSubmit', 'handleSend', 'onEnqueue', 'redux_enqueue', 'cloud_send_click', 'key', 'executeCommand', 'sendMessage']),
   kind: new Set(['permission', 'question']),
   decision: new Set(['once', 'reject']),
-  method: new Set(['query', 'prompt_async', 'turn/start', 'turn/steer', 'thread/queue/add', 'desktop-submit', 'send', 'command', 'summarize']),
+  method: new Set(['query', 'prompt_async', 'session/prompt', 'turn/start', 'turn/steer', 'thread/queue/add', 'desktop-submit', 'send', 'command', 'summarize']),
 };
 const fields = {
   id: ['window_id', 'thread_id', 'native_request_id', 'native_message_id', 'native_result_id', 'native_queue_id', 'queue_id',

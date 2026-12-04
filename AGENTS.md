@@ -1,7 +1,7 @@
 # Remote Agent 开发与验收规范
 
 ## 协作与范围
-- RA 统一控制已配对设备上的 Codex、Claude、Cursor、Devin、OpenCode，支持 PWA/原生壳、文件、终端、Fusion、MCP。单机独立运行，自建 Hub 可选。动作通过 `ra_read` / `ra_control` 暴露，按 describe 获取契约；事件通过 `events/list` 和宿主原生订阅入口发现。
+- RA 统一控制已配对设备上的 Codex、Claude、Cursor、Devin、OpenCode、Antigravity CLI（agy），支持 PWA/原生壳、文件、终端、Fusion、MCP。单机独立运行，自建 Hub 可选。动作通过 `ra_read` / `ra_control` 暴露，按 describe 获取契约；事件通过 `events/list` 和宿主原生订阅入口发现。
 - 接手先读本文件、HANDOFF、实际 Git/运行状态和相关证据；小批仅查依赖。AGENTS 是长期规则，HANDOFF 是唯一当前状态，专项方案放 `docs/`（当前为 `docs/refactor/native-driver-plan.md`），原始结果在 `_shots`。
 - 开发在 lihe 的修复分支工作树进行（当前 `~/atest/ra-repair`，分支 `repair/v566`），每个修复一个提交，补丁与指纹从 Git 生成。正式运行目录 `~/adxr_ws/src/remote-agent` 只通过补丁上线和回滚修改，不在其中直接开发。rong、NUC 等其他电脑仅用于必要的跨机验收，未经授权不改。RA 修改、加载与验收使用 RA，不用 DC。Windows/Linux 特有逻辑隔离，未实测平台不记 PASS。
 - 获批范围内连续执行，不重复请示；保护 page-exports、原生权限、项目/会话归属、身份、OAuth、隧道和配对。未经明确授权不 push、发布、重配对或修改其他电脑。优先根因修复，不靠加限制、吞事件、重复等待或无关重构掩盖问题。
@@ -20,7 +20,7 @@
 - 约束仅作用于实际冲突的对象、操作和时间段，不将局部约束扩大为全局规则，不将临时方案固化为长期限制。独立工作按实际资源并行；保留真实功能依赖、归属、沙箱和原生审批。
 - 自动开发容量按设备 + app 各自计数，默认各 3（用户可调整）；同 app 的 MCP/Fusion 跨项目共享且公平，不设整机共享上限。浏览器 worker 独立于开发容量。
 - 已授权的待派任务保留执行意图和原 task ID，容量释放自动补位。区分 create-only、submit/start、原生 queue 与 RA 等待。ACK、原生终态、业务验收分开；UNKNOWN 沿原 ID 保留审计，不重发、不伪造终态。UNKNOWN 是最低调度优先级的未决状态：不占自动开发容量、不阻塞排队/补位、不参与自动 reconciliation 或启动恢复，只保留查询与人工按原 ID 对账。真实在途占用只由 RUNNING/WAITING/ACKNOWLEDGED 等明确原生状态表示。原生给出明确失败证据时直接记 FAILED 并保留原生错误。
-- MCP 新建 Codex 会话未传 approval_mode 时默认 approve_for_me，显式 ask 优先；复用会话保留原生设置。Codex 后台必须原生确认有效模式，确认失败才阻止发送，不修改原生 sandbox 或 approvalPolicy。Cursor、Devin、OpenCode 及无模式确认能力的传输沿用原生默认继续创建，approval_initialization 报 native_default、actual=null 及原因。
+- MCP 新建 Codex 会话未传 approval_mode 时默认 approve_for_me，显式 ask 优先；复用会话保留原生设置。Codex 后台必须原生确认有效模式，确认失败才阻止发送，不修改原生 sandbox 或 approvalPolicy。Cursor、Devin、OpenCode、agy 及无模式确认能力的传输沿用原生默认继续创建，approval_initialization 报 native_default、actual=null 及原因。
 - 设置参数用原生取值（例如 Codex 速度档的 Standard 对应 `default`），以 `read_session_setting` 读到的 value 为准。
 
 ## 主控调度与交付

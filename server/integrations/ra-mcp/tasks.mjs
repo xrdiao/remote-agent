@@ -430,7 +430,7 @@ function awaitingLateSubmission(row) {
 }
 
 function checkLateTaskSubmission(row) {
-  if (!awaitingLateSubmission(row)) return;
+  if (!awaitingLateSubmission(row) || nativeTaskLedger(row.app)?.manualLateSubmission) return;
   const { task_id: id, device, dispatch_boundary: boundary } = row;
   const owner = { id: device };
   const key = device + ':' + id;

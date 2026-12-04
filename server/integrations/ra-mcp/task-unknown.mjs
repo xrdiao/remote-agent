@@ -21,6 +21,7 @@ const approvalWindow = {
 const submitWindow = {
   query: 'claude_ack',
   prompt_async: 'opencode_ack',
+  'session/prompt': 'agy_acceptance',
   command: 'opencode_ack',
   'turn/start': 'codex_rpc',
   'turn/steer': 'codex_rpc',
@@ -28,7 +29,7 @@ const submitWindow = {
   send: 'desktop_prompt_ack',
 };
 const boundedReceipts = new Set(['native_receipt_pending', 'native_submit_not_confirmed',
-  'native_receipt_unconfirmed', 'native_devin_submission_unconfirmed', 'native_submit_unconfirmed']);
+  'native_receipt_unconfirmed', 'native_devin_submission_unconfirmed', 'native_submit_unconfirmed', 'agy_native_receipt_timeout']);
 const explicitReasons = new Set([...Object.keys(byNote), ...boundedReceipts, 'native_creation_unconfirmed',
   'native_status_unavailable', 'native_session_not_confirmed', 'native_creation_readiness_timeout',
   'native_created_session_readiness_timeout', 'native_send_outcome_unknown', 'native_dispatch_unconfirmed_after_restart']);

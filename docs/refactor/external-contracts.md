@@ -61,6 +61,18 @@
 | message.updated / part.updated / part.delta、session.status / session.error、permission.asked / replied、question.asked / replied / rejected | 异步提交接受、原生失败和待办。server/drivers/opencode/state.mjs |
 | opencode --version、opencode serve 的本机绑定配置 | 服务引导。server/drivers/opencode/launch.mjs |
 
+## Antigravity CLI
+
+| 接口 | 使用字段及退化行为 |
+| --- | --- |
+| CLI 启动 | 受保护包装器 `agy acp`（stdio）、`agy models`（文本模型行）。使用绝对路径 `RA_AGY_BIN` 时不再查找其他启动目标。 |
+| ACP 握手 | `initialize` 读 `protocolVersion=1`、`agentInfo.version`、`agentCapabilities`。未登录、无包装器或握手失败返回各自原因。 |
+| 会话 | `session/list` 的 `sessionId,cwd,title,updatedAt,nextCursor`；`session/new/load` 与 `session/close` 用同一原生 UUID 和项目。 |
+| 消息与控制 | `session/prompt` 的字符串请求 ID、`session/update` 的消息与工具 chunk、`stopReason`；`session/cancel`；`session/request_permission` 的 JSON-RPC ID、`toolCallId`、`optionId`。 |
+| 设置与附件 | `session/set_config_option` 读回 `model,thought_level,mode`；按握手能力传 ACP `image`、`resource` blocks。 |
+
+真实样本的文本历史无原生消息 ID，已发送图片未在回放里出现。接入依据与测试会话 ID 见 [接入调研](agy-integration.md)。
+
 ## 已有版本证据
 
 | 软件／传输 | 能核对的版本 | 实机证据和限制 |
@@ -71,6 +83,7 @@
 | Devin | 原始验收未记录软件版本，确认 shared ACP renderer | b202ee3 免审批与需审批续写通过。legacy 和 Cloud 需要各自版本证据。 |
 | Claude | SDK 0.3.334 / CLI 2.1.334 | 实际 SDK 的隔离测试确认精确取消，b202ee3 NUC 的审批、收发和取消已有实机证据。只写证据明确关联的动作，实际 launcher 版本需独立确认。 |
 | OpenCode | 1.15.5 | 已证实 RA 原生失败判定与保留 SQLite 错误。服务未完成成功发送验收，版本仍为未验证。 |
+| Antigravity CLI | agy 1.5.23 / ACP v1 | NUC 经包装器核对握手、新建、列目录、文本及图片发送、effort 读回、文本加载、关闭。PWA/MCP/Fusion 的其他动作由离线夹具覆盖。 |
 
 实机任务 ID、回执与限制见 [native-driver-progress.md](native-driver-progress.md) 和 [v566-review.md](../repair/v566-review.md)。
 

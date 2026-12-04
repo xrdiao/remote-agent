@@ -297,8 +297,9 @@ async function checkArch() {
   const current = collectArchMetrics(ROOT);
   const regressions = [...archRegressions(current, baseline), ...archBranchExceptions(current, whitelist)];
   for (const message of regressions) fail('arch: ' + message);
+  const actionCount = Object.values(current.implementations).reduce((count, actions) => count + Object.keys(actions).length, 0);
   if (!regressions.length) console.log(
-    `ok   arch: ${current.outsideDriverBranches.total} reviewed branches, ${current.directNativeImports.total} direct native imports, 20 action counts within baseline`);
+    `ok   arch: ${current.outsideDriverBranches.total} reviewed branches, ${current.directNativeImports.total} direct native imports, ${actionCount} action counts within baseline`);
 }
 
 const checks = new Map([

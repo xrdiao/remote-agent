@@ -1,0 +1,361 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { randomUUID, generateKeyPairSync } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { AGENT_REGISTRY, getFusionProvider } from '../../server/agents/registry.mjs';
+import { AgyRuntime } from '../../server/drivers/agy/state.mjs';
+import { AgyClient } from '../../server/drivers/agy/client.mjs';
+import { agyExecutable } from '../../server/drivers/agy/launcher.mjs';
+import { agyBinding, createAgyDriver } from '../../server/drivers/agy/driver.mjs';
+import { createAgyQueue } from '../../server/drivers/agy/queue.mjs';
+import { createAgyTaskAdapter } from '../../server/drivers/agy/task.mjs';
+import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-apps.mjs';
+import { assertDriverReceipt } from '../../server/drivers/contract.mjs';
+import { dispatchCapacity } from '../../server/agent/dispatch-capacity.mjs';
+import { connectNativeTaskSignals } from '../../server/agent/native-task-signals.mjs';
+import { SessionBinding } from '../../server/session/binding.mjs';
+import { agy } from '../../server/drivers/agy/state.mjs';
+import { addDevice } from '../../lib/auth.mjs';
+import { fusionState } from '../../server/fusion/state.mjs';
+import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
+import { initializeDurableTaskDispatch } from '../../server/integrations/ra-mcp/tools.mjs';
+
+const home = os.homedir();
+assert.equal(home, process.env.RA_MCP_TEST_ROOT);
+const root = await fs.mkdtemp(path.join(home, 'agy-project-'));
+const other = await fs.mkdtemp(path.join(home, 'agy-other-'));
+const bin = await fs.mkdtemp(path.join(home, 'agy-bin-'));
+const wrapper = path.join(bin, 'agy');
+await fs.writeFile(wrapper, '#!/bin/sh\nexec "$RA_AGY_FIXTURE_NODE" "$RA_AGY_FIXTURE_FILE" "$@"\n', { mode: 0o700 });
+const env = { ...process.env, PROXY_FIXTURE: 'wrapper-kept-original-env', RA_AGY_BIN: wrapper, RA_AGY_FIXTURE_NODE: process.execPath,
+  RA_AGY_FIXTURE_FILE: fileURLToPath(new URL('./fixtures/agy-acp.mjs', import.meta.url)), AGY_FIXTURE_OTHER: other };
+const device = { id: 'fixture-paired' };
+const auth = { scope: 'ra:control', allowSession: row => row.workspace === root };
+const definition = AGENT_REGISTRY.agy.definition;
+const make = ({ ackMs = 1000 } = {}) => {
+  const runtime = new AgyRuntime({ home, ackMs,
+    connect: settings => AgyClient.connect({ ...settings, env, requestMs: 1000 }) });
+  const queue = createAgyQueue({ runtime, file: path.join(root, randomUUID() + '.json'), paired: () => true });
+  const driver = createAgyDriver(runtime, queue);
+  const task = createAgyTaskAdapter(definition, { runtime, driver });
+  const routes = createNativeTaskRoutes(() => ({ agy: { definition, task } }));
+  return { runtime, queue, driver, task, routes };
+};
+async function nativeSession(driver) {
+  const { binding, ...receipt } = await driver.session.createSession(agyBinding(device.id, root));
+  assertDriverReceipt({ ...receipt, binding });
+  return binding;
+}
+const send = (driver, binding, text, requestId = randomUUID()) => driver.submission.send(binding, { mode: 'start',
+  native: { requestId, content: [{ type: 'text', text }] },
+}).then(result => result.nativeResult);
+async function until(check, timeout = 2500) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const value = await check();
+    if (value) return value;
+    await delay(15);
+  }
+  assert.fail('fixture did not reach expected state');
+}
+
+test('agy launches only a validated wrapper and does not fall through on explicit failure', async () => {
+  assert.equal((await agyExecutable({ env, home })).file, wrapper);
+  assert.equal((await agyExecutable({ env: { PATH: bin }, home })).file, wrapper);
+  await assert.rejects(agyExecutable({ env: { ...env, RA_AGY_BIN: 'agy' }, home }), { code: 'agy_wrapper_path_invalid' });
+  await assert.rejects(agyExecutable({ env: { ...env, RA_AGY_BIN: path.join(home,'missing') }, home }), { code: 'agy_wrapper_unavailable' });
+  const install = path.join(home, '.local', 'opt', 'agy');
+  await fs.mkdir(install, { recursive: true });
+  const leaf = path.join(install, 'agy');
+  await fs.writeFile(leaf, '#!/bin/sh\nexit 75\n', { mode: 0o700 });
+  const alias = path.join(bin, 'alias');
+  await fs.symlink(leaf, alias);
+  await assert.rejects(agyExecutable({ env: { ...env, RA_AGY_BIN: alias }, home }), { code: 'agy_wrapper_bypass_refused' });
+  const failed = path.join(bin, 'bad-wrapper');
+  await fs.writeFile(failed, '#!/bin/sh\nexit 70\n', { mode: 0o700 });
+  await assert.rejects(AgyClient.connect({ env: { ...env, RA_AGY_BIN: failed }, cwd: root, requestMs: 500 }),
+    { code: 'agy_handshake_failed' });
+});
+
+test('agy shipped launch targets contain no literal installation bypass', async () => {
+  const candidate = fileURLToPath(new URL('../..', import.meta.url));
+  const banned = ['.local','opt','agy','agy'].join('/');
+  for (const dir of ['server/drivers/agy','scripts/acceptance','scripts/deploy']) {
+    for (const filename of await fs.readdir(path.join(candidate,dir), { recursive: true })) {
+      if (!/\.(?:mjs|sh|js)$/.test(filename)) continue;
+      const source = await fs.readFile(path.join(candidate, dir, filename), 'utf8');
+      assert(!source.includes(banned), filename);
+    }
+  }
+});
+
+test('agy discovery filters by canonical cwd and loads only the requested transcript', async () => {
+  const { runtime, driver, routes } = make();
+  try {
+    const binding = await nativeSession(driver);
+    const info = await routes.discoverNativeApps(device, auth.allowSession);
+    assert.equal(info.apps.agy.compatibility.transports[0].protocol_version, 1);
+    assert.equal(info.apps.agy.compatibility.transports[0].versions.cli, '1.5.23');
+    const rows = await driver.session.listSessions(root);
+    assert.deepEqual(rows.map(row => row.sessionId), [binding.threadId]);
+    await assert.rejects(driver.session.readHistory({ ...binding, projectPath: other }), { code: 'native_project_context_mismatch' });
+    const result = await send(driver, binding, 'normal fixture');
+    assert.equal((await result.completion.promise).state, 'completed');
+    await driver.session.manageSession(binding, { action: 'close' });
+    const history = await driver.session.readHistory(binding);
+    assert.deepEqual(history.map(row => row.role), ['user','assistant']);
+    assert(history.every(row => row.nativeId === null));
+    assert(!JSON.stringify(info).includes('synthetic excluded'));
+  } finally { runtime.close(); }
+});
+
+test('agy MCP binds its original ACP reply and stops the exact running session', async () => {
+  const { runtime, driver, routes } = make();
+  try {
+    const binding = await nativeSession(driver);
+    const id = randomUUID();
+    const address = { app:'agy', thread_id:binding.threadId, project_path:root };
+    const capture = [];
+    const sent = await routes.sendNativeMessage(device, { ...address, message:'hold fixture', operation_id:id }, { ...auth, beforeSubmit: proof => capture.push(proof) });
+    assert.equal(sent.state, 'ACKNOWLEDGED');
+    assert.equal(sent.native_submit_observation.receipt_id_kind, 'acp_request');
+    assert.deepEqual(capture.map(row => row.requestId), [id]);
+    const task = { ...address, project:root, task_id:id, device:device.id, native_request_id:id, native_message_id:id, native_turn_id:id };
+    const ready = await routes.cancelNativeTask(device, task, { auth, checkOnly:true });
+    assert.equal(ready.binding.turnId,id);
+    const ack = await routes.cancelNativeTask(device, task, { auth, binding:ready.binding });
+    assert.equal(ack.state,'ACKNOWLEDGED');
+    const cancelled = await until(async () => {
+      const progress = await routes.readTaskNativeProgress(device, task);
+      return progress.confirmedCancellation && progress;
+    });
+    assert.equal(cancelled.nativeTurnId,id);
+  } finally { runtime.close(); }
+});
+
+test('agy MCP returns WAITING and only answers the once option of the bound native request', async () => {
+  const { runtime, driver, routes } = make();
+  try {
+    const binding = await nativeSession(driver), id = randomUUID();
+    const address = { app:'agy', thread_id:binding.threadId, project_path:root };
+    const sent = await routes.sendNativeMessage(device, { ...address, message:'permission fixture', operation_id:id }, auth);
+    assert.equal(sent.pending?.kind,'permission');
+    const task = { ...address, project:root, task_id:id, device:device.id, native_request_id:id,
+      native_message_id:id, native_turn_id:id, pending:sent.pending };
+    await assert.rejects(routes.prepareNativeTaskApproval(device, task, { request_id:'another-request', decision:'once' }, auth),
+      { code:'native_approval_not_current' });
+    const review = await routes.prepareNativeTaskApproval(device, task, { request_id:sent.pending.id, decision:'once' }, auth);
+    assert.equal(await review.submit(),true);
+    assert.equal((await runtime.find(binding,id).completion.promise).state,'completed');
+  } finally { runtime.close(); }
+});
+
+test('agy settings read back native values and attachments stay within the exact project', async () => {
+  const { runtime, driver } = make();
+  try {
+    const binding = await nativeSession(driver);
+    assert.equal((await driver.settings.readSettings(binding,'model')).value,'gemini-fixture');
+    assert.equal((await driver.settings.updateSettings(binding,'effort','low')).value,'low');
+    assert.equal((await driver.settings.updateSettings(binding,'permission','plan')).value,'plan');
+    await assert.rejects(driver.settings.updateSettings(binding,'effort','invented'), { code:'native_setting_not_available' });
+    const file = path.join(root,'fixture.txt');
+    await fs.writeFile(file,'synthetic attachment');
+    const input = await driver.files.prepareContent(binding, 'fixture', { file_references:['fixture.txt'],
+      attachments:['data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='] });
+    assert.deepEqual(input.map(row => row.type),['text','image','resource']);
+    await assert.rejects(driver.files.prepareContent(binding, '', { file_references:['../outside'] }), { code:'agy_invalid_attachment' });
+    const { nativeResult: turn } = await driver.submission.send(binding, { mode:'start', native:{ requestId:randomUUID(), content:input } });
+    await turn.completion.promise;
+    assert.equal((await driver.session.readHistory(binding))[0].blocks[1].type,'image');
+  } finally { runtime.close(); }
+});
+
+test('agy queue is persistent, withdrawable and starts one original request after the holder', async () => {
+  const { runtime, driver, queue } = make();
+  fusionState.initialize();
+  const stop = queue.start();
+  try {
+    const original = await nativeSession(driver);
+    const binding = { ...original, origin:'pwa' };
+    const holder = await send(driver,binding,'hold fixture');
+    await driver.submission.readReceipt(holder);
+    const id = randomUUID(), removed = randomUUID();
+    queue.enqueue(binding,{ requestId:id,text:'queue fixture' });
+    queue.enqueue(binding,{ requestId:removed,text:'withdraw fixture' });
+    queue.action(binding,removed,'remove');
+    assert.deepEqual(queue.list(binding).map(row => row.id),[id]);
+    assert.equal(runtime.find(binding,id),null);
+    assert.equal(dispatchCapacity('agy').inUse,1);
+    await driver.control.cancel(binding,{ turn:holder });
+    await holder.completion.promise;
+    const queued = await until(() => runtime.find(binding,id));
+    assert.equal((await queued.completion.promise).state,'completed');
+    assert.equal(runtime.find(binding,removed),null);
+    assert.equal(runtime.find(binding,id),queued);
+  } finally { stop(); runtime.close(); }
+});
+
+test('agy restores queued intents without resending a dispatch interrupted at the native boundary', async () => {
+  const { runtime, driver } = make();
+  const binding = await nativeSession(driver);
+  const file = path.join(root, randomUUID() + '.json');
+  const options = { runtime, file, paired: () => true };
+  const original = createAgyQueue(options);
+  const ready = randomUUID(), interrupted = randomUUID();
+  original.enqueue(binding,{ requestId:ready,text:'queued before restart' });
+  original.enqueue(binding,{ requestId:interrupted,text:'write boundary already crossed' });
+  const rows = JSON.parse(await fs.readFile(file,'utf8'));
+  rows.find(row => row.id === interrupted).state = 'SUBMITTING';
+  await fs.writeFile(file,JSON.stringify(rows));
+  const restored = createAgyQueue(options);
+  const stop = restored.start();
+  try {
+    assert.equal(restored.action(binding,interrupted,'read').state,'UNKNOWN');
+    const turn = await until(() => runtime.find(binding,ready));
+    await turn.completion.promise;
+    assert.equal(turn.state,'completed');
+    assert.equal(runtime.find(binding,interrupted),null);
+  } finally { stop(); runtime.close(); }
+});
+
+test('agy keeps a late ACK on the same ACP request and recovers a fresh connection after exit', async () => {
+  const { runtime, driver } = make({ ackMs: 30 });
+  try {
+    const binding = await nativeSession(driver), id = randomUUID();
+    const late = await send(driver,binding,'late fixture',id);
+    assert.equal((await driver.submission.readReceipt(late)).outcome,'unknown');
+    assert.equal((await late.completion.promise).state,'completed');
+    assert.equal((await driver.submission.readReceipt(late)).ids.nativeRequestId,id);
+    const exited = await send(driver,binding,'exit fixture');
+    assert.equal((await exited.completion.promise).state,'unknown');
+    assert.equal(exited.reason,'agy_connection_closed');
+    const next = await nativeSession(driver);
+    assert.notEqual(next.threadId,binding.threadId);
+    assert.equal(runtime.find(binding,id),late);
+    const authTurn = await send(driver,next,'auth fixture');
+    assert.equal((await authTurn.completion.promise).reason,'agy_authentication_failed');
+    assert.equal((await driver.runtime.probe()).available,false);
+  } finally { runtime.close(); }
+});
+
+
+test('agy registered PWA and Fusion reuse ACP for a send, permissions and a worker turn', async () => {
+  Object.assign(process.env, env);
+  const peer = addDevice('agy browser fixture', { publicKey: generateKeyPairSync('ec', { namedCurve:'prime256v1' })
+    .publicKey.export({ format:'der',type:'spki' }).toString('base64url') }).device;
+  const { adapter } = AGENT_REGISTRY.agy.ui;
+  const events = [];
+  const view = { app:'', deviceId:peer.id, sel:0,
+    selectionKey() { return [this.app || '',this.windowId || '',this.threadId || ''].join('|'); },
+    replaceBinding(changes) { SessionBinding.commit(this,changes,true); },
+    emit(message) { events.push(message); },
+    setMode() {}, stopChatUpdates() {},
+  };
+  const provider = getFusionProvider('agy');
+  try {
+    assert.deepEqual(await provider.models(root), [{ id:'gemini-fixture',label:'Gemini Fixture',efforts:['high','low'] }]);
+    await adapter.attach.call(view,{ project:{ root },newSession:true });
+    const req = randomUUID();
+    await fs.writeFile(path.join(root,'reference sample.txt'),'synthetic browser attachment');
+    await adapter.mentionQuery.call(view,'reference','',1,'@');
+    const [mention] = events.at(-1).rows;
+    assert.equal(mention.path,'reference sample.txt');
+    await adapter.routes.send.call(view,{ sel:view.selectionKey(),requestId:req,text:'permission fixture',mentions:[mention] });
+    await until(() => events.find(row => row.t === 'sent' && row.requestId === req));
+    const turn = agy.active.get(view.threadId);
+    assert.equal(agy.sessions.get(view.threadId).rows[0].blocks[1].type,'resource');
+    const pending = [...turn.pending.values()][0];
+    assert(pending);
+    assert.equal(await adapter.routes.click.call(view,{
+      sel:view.selectionKey(),item:'permission:' + pending.id,actionId:'once',
+    }),true);
+    await turn.completion.promise;
+    assert.equal(turn.state,'completed');
+    await adapter.routes.refresh.call(view);
+    assert(events.at(-1).chat.items.some(row => row.k === 'assistant' && row.t === 'synthetic reply'));
+    const native = await provider.create(null,null,{ root });
+    const context = await provider.open({ id:'fixture-fusion', threadId:native.threadId, project:{ root } });
+    const id = randomUUID();
+    await assert.rejects(provider.prepareTask(context,{ id },{ access:'read' }),/只读沙箱/);
+    await provider.prepareTask(context,{ id },{ access:'write' });
+    assert((await provider.submit(null,context,{ requestId:id,text:'fixture worker' })).turnId);
+    const settled = await until(async () => {
+      const snapshot = await provider.readTurn(null,context,{ attemptId:id });
+      return snapshot.completed && snapshot;
+    });
+    assert.equal(settled.text,'synthetic reply');
+  } finally { agy.close(); }
+});
+
+test('agy registered MCP persists a busy-session queue and settles on the original task ID', async () => {
+  Object.assign(process.env, env);
+  fusionState.initialize();
+  const stop = initializeDurableTaskDispatch(() => true);
+  const stopSignals = connectNativeTaskSignals();
+  const peer = addDevice('agy MCP fixture', { publicKey: generateKeyPairSync('ec', { namedCurve:'prime256v1' })
+    .publicKey.export({ format:'der',type:'spki' }).toString('base64url') }).device;
+  const access = { device:peer,scope:'ra:read ra:control',client:'fixture' };
+  async function call(side, action, params) {
+    const packet = await dispatchCompact(access,'ra_' + side,{ action,params });
+    const result = JSON.parse(packet.content[0].text);
+    assert(!packet.isError || params.client_request_id === 'agy-fixture-late' && result.state === 'UNKNOWN',
+      action + ': ' + JSON.stringify(result));
+    return result;
+  }
+  const read = task_id => call('read','get_task',{ task_id });
+  try {
+    const first = await call('control','submit_task',{ app:'agy',project_path:root,prompt:'hold fixture',
+      new_session:true,client_request_id:'agy-fixture-first' });
+    const running = await until(async () => {
+      const result = await read(first.task_id);
+      return ['RUNNING','ACKNOWLEDGED'].includes(result.state) && result;
+    });
+    const args = { app:'agy',project_path:root,prompt:'queue fixture',when:'queue',
+      continue_task_id:first.task_id,client_request_id:'agy-fixture-queued' };
+    const queued = await call('control','submit_task',args);
+    assert.equal(queued.result.state,'QUEUED');
+    assert.equal((await call('control','submit_task',args)).task_id,queued.task_id);
+    await call('control','cancel_task',{ task_id:first.task_id,client_request_id:'agy-fixture-cancel' });
+    await until(async () => (await read(first.task_id)).state === 'CANCELLED');
+    let last;
+    const settled = await until(async () => {
+      const result = last = await read(queued.task_id);
+      assert(!['FAILED','UNKNOWN'].includes(result.state), JSON.stringify(result));
+      return result.state === 'COMPLETED' && result;
+    }, 6500).catch(error => { throw Error(error.message + ': ' + JSON.stringify(last)); });
+    assert.equal(settled.thread_id,running.thread_id);
+    assert.equal((await read(first.task_id)).state,'CANCELLED');
+    assert.equal(settled.output,'synthetic reply');
+    assert.equal(agy.sessions.get(running.thread_id).rows.filter(row => row.requestId === queued.task_id).length,1);
+    assert.equal((await call('read','operation_status',{ operation_id:queued.operation_id })).state,'COMPLETED');
+    const follow = await call('control','submit_task',{ ...args,when:'idle',client_request_id:'agy-fixture-approval',prompt:'permission fixture' });
+    const waiting = await until(async () => {
+      const result = await read(follow.task_id);
+      return result.state === 'WAITING' && result;
+    });
+    assert.equal(waiting.pending.kind,'permission');
+    const approval = await call('control','approve_task',{ task_id:follow.task_id,kind:'permission',
+      request_id:waiting.pending.id,decision:'once',client_request_id:'agy-fixture-permission-once' });
+    assert.equal(approval.result.approval_response.state,'CONFIRMED');
+    await until(async () => (await read(follow.task_id)).state === 'COMPLETED');
+    assert.equal(dispatchCapacity('agy').inUse,0);
+    const originalTimeout = agy.ackMs;
+    agy.ackMs = 30;
+    try {
+      const late = await call('control','submit_task',{ ...args, when:'idle',
+        client_request_id:'agy-fixture-late', prompt:'late fixture' });
+      assert.equal(late.result.state,'UNKNOWN');
+      assert.equal(late.result.unknown_origin.window,'agy_acceptance');
+      const turn = agy.find(agyBinding(peer.id,root,running.thread_id),late.task_id);
+      await turn.completion.promise;
+      const result = await read(late.task_id);
+      assert.equal(result.state,'COMPLETED');
+      assert.equal(result.native_message_id,late.task_id);
+      assert.equal(agy.sessions.get(running.thread_id).rows.filter(row => row.requestId === late.task_id).length,1);
+    } finally { agy.ackMs = originalTimeout; }
+  } finally { stopSignals(); stop?.(); agy.close(); }
+});

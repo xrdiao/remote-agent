@@ -1,8 +1,8 @@
 # MCP 原生实机验收
 
-用已配对且有 `ra:read` 和 `ra:control` 的授权调用实际中继。适用于 Codex、Cursor、Devin、Claude、OpenCode。OpenCode 不声明任务排队时，该项为 BLOCKED。原生不可用、无可匹配的隔离窗口或会话不支持归档也单独记录。
+用已配对且有 `ra:read` 和 `ra:control` 的授权调用实际中继。适用于 Codex、Cursor、Devin、Claude、OpenCode、Antigravity CLI（`agy`）。OpenCode 不声明任务排队时，该项为 BLOCKED。原生不可用、无可匹配的隔离窗口或会话不支持归档也单独记录。
 
-在目标机的配对文件根下创建 `<project>/<run-id>/<app>`，并在各隔离目录初始化独立 Git 根。runner 用只读文件接口核对目录路径。桌面软件需把本轮项目打开在可供原生创建的独立窗口。保留原窗口和用户会话。脚本操作时绑定指定电脑 ID，以及由本轮新建的会话。
+在目标机的配对文件根下创建 `<project>/<run-id>/<app>`，并在各隔离目录初始化独立 Git 根。agy 要求目标机的项目父目录为 `~/atest/agy-accept/` 下的新目录（用绝对路径传参），完成后通过 ACP 关闭会话。runner 用只读文件接口核对目录路径。桌面软件需把本轮项目打开在可供原生创建的独立窗口。保留原窗口和用户会话。脚本操作时绑定指定电脑 ID，以及由本轮新建的会话。
 
 ```bash
 node scripts/acceptance/run.mjs \

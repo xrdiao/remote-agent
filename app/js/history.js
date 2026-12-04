@@ -836,7 +836,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   $('pickModelLabel').textContent = mdl + effSuffix;
   $('pickModel').title = chat?.fusion ? `${chat.fusion.lead} · ${chat.fusion.effort} · ${chat.fusion.sidekick}${chat.fusion.fast ? ' · Fast' : ''}` : (chat?.model || '更换模型');
   const permName = PERM_LABEL[chat?.permission]?.[0];
-  $('pickPerm').hidden = currentApp !== 'claude' || !chat?.permission;
+  $('pickPerm').hidden = !(chat?.permissionMenu || currentApp === 'claude') || !chat?.permission;
   if (chat?.permission) { $('pickPerm').textContent = ({ 'Ask for approval': '询问', 'Approve for me': '替我审核', 'Full access': '完全批准' }[chat.permission] || permName || chat.permission); $('pickPerm').title = permName || chat.permission; }
   const codexBar = currentApp === 'codex' ? chat?.codex : null;
   $('add').hidden = false;
@@ -1308,7 +1308,7 @@ function queuedMessages(queued = chatStale ? [] : lastChat?.queued || [], qCount
   const pending = pendingEchoes.filter(p => p.kind === 'queue' && echoInSelection(p) && !p.represented);
   const nativeCount = Math.max(queued.length, devin ? qCount || 0 : 0);
   const count = queued.length ? nativeCount + pending.length : Math.max(nativeCount, pending.length);
-  return { count, pending, queued, devin, raQueue: currentApp === 'claude' };
+  return { count, pending, queued, devin, raQueue: lastChat?.raQueue || currentApp === 'claude' };
 }
 function queuedMessagesHtml({ count, pending, queued, devin, raQueue }) {
   return pending.map(p => `<div class="q pending"><span class="qt">${esc(p.text)}</span><span class="sub">${I18N.tr(p.syncing ? '正在同步…' : p.confirmed ? '已排队' : p.unknown ? '发送结果待确认' : '发送中…')}</span></div>`).join('')

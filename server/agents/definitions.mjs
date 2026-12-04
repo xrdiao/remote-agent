@@ -118,6 +118,20 @@ export const agentDefinitions = defineAgentDefinitions([
     fusion: { kind: 'sdk', localController: 'sdk', localWorker: 'sdk', routes: { sdk: { transport: 'claude:agent-sdk',
       windowId: 'claude', controller: true, worker: true, sharedMainCapacity: true } } },
   },
+  {
+    id: 'agy', name: 'Antigravity', role: 'executor',
+    ui: { kind: 'headless', overviewOrder: 3, connection: true, sessionLibrary: true, capabilities: {
+      ...noComposerUi, model: true, effort: true, approvals: true, permissionReceipt: true,
+      queue: true, queueEdit: true, attachments: true, fileReferences: true, terminal: true,
+    } },
+    task: { order: 5, catalogOrder: 5, windowless: true, fencedSubmission: true, directSubmissionFence: true,
+      transports: { acp: 'agy:acp' }, waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
+      imageOnlyInput: true, nativeDefaultApproval: true, retainCancelTurn: true, cancelBinding: 'turn',
+      capabilities: { ...nativeTask, question: false, archiveSession: false, closeSession: true, raQueue: true } },
+    fusion: { kind: 'acp', localWorker: 'acp', routes: { acp: {
+      transport: 'agy:acp', windowId: 'agy', controller: false, worker: true,
+    } } },
+  },
 ]);
 
 export function executionAgentIds(definitions = agentDefinitions, order = 'order') {

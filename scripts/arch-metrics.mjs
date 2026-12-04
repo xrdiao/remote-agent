@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { stripCode } from './js-code-mask.mjs';
 
 const rootDir = fileURLToPath(new URL('..', import.meta.url));
-const apps = ['codex', 'claude', 'opencode', 'cursor', 'devin'];
+const apps = ['codex', 'claude', 'opencode', 'cursor', 'devin', 'agy'];
 const actions = ['send', 'cancel', 'approve', 'settings'];
 const entryPoints = {
   pwa: /^server\/(?:agent\/|apps\/|session\/|routes\.mjs$|session\.mjs$|overview(?:-actions)?\.mjs$|ws(?:\/|\.mjs$))/,
@@ -13,13 +13,19 @@ const entryPoints = {
   peer: /^server\/peer\//,
 };
 const legacyNative = /^server\/(?:(?:codex|claude|opencode|cursor|devin)\/|page\/|(?:native-windows|windows)\.mjs$)/;
-const driverInternal = /^server\/drivers\/(?:codex|claude|opencode|cursor|devin)\/(?!index\.mjs$)/;
+const driverInternal = /^server\/drivers\/(?:codex|claude|opencode|cursor|devin|agy)\/(?!index\.mjs$)/;
 const nativePackages = /^@anthropic-ai\/claude-agent-sdk(?:\/|$)/;
 
 // A fingerprint names a native effect, or the actual composer callback that
 // produces it. Count physical implementations once even if several entries
 // use them. Alternate branches of one decision use one fingerprint.
 const fingerprints = {
+  agy: {
+    send: [/\brequest\(\s*['"]session\/prompt['"]\s*,/g],
+    cancel: [/\bnotify\(\s*['"]session\/cancel['"]\s*,/g],
+    approve: [/\brespond\(\s*request\.requestId\s*,/g],
+    settings: [/\brequest\(\s*['"]session\/set_config_option['"]\s*,/g],
+  },
   codex: {
     send: [
       /\brequest\(\s*(?:['"]thread\/queue\/add['"]\s*,[\s\S]{0,1450}?\brequest\(\s*)?(?:turn\s*\?\s*['"]turn\/steer['"]\s*:\s*)?['"]turn\/start['"]\s*,\s*\{[^\n]*\binput(?!\s*:)/g,
@@ -209,6 +215,10 @@ const counts = keys => Object.fromEntries(keys.map(key => [key, 0]));
 // This intentionally also reports repeated branches in one function. The
 // call-site list is for review, including intentional fallbacks.
 const internalPrimitives = {
+  agy: [
+    ['acp', /\b(?:request|notify)\(\s*['"](session\/(?:prompt|cancel|set_config_option|new|load|list|close))['"]\s*,/g],
+    ['acp', /\bturn\.client\.(respond)\(\s*request\.requestId\s*,/g],
+  ],
   codex: [
     ['app-server', /\bclient\.request\(\s*['"]((?:thread|turn|model|account|config|configRequirements)\/[\w/]+)['"]/g],
     ['app-server', /\bclient\.(replyToRequest)\(/g],

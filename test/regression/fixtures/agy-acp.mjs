@@ -1,0 +1,93 @@
+import readline from 'node:readline';
+import { randomUUID } from 'node:crypto';
+
+if (process.env.PROXY_FIXTURE !== 'wrapper-kept-original-env') process.exit(21);
+if (process.argv[2] === 'models') {
+  console.log('gemini-fixture-high      Gemini Fixture (High)');
+  console.log('gemini-fixture-low       Gemini Fixture (Low)');
+  process.exit(0);
+}
+if (process.argv[2] !== 'acp') process.exit(22);
+const maps = new Map(), ongoing = new Map();
+const cursors = new Map();
+function emit(row) { console.log(JSON.stringify({ jsonrpc: '2.0', ...row })); }
+const update = (sessionId, sessionUpdate, fields) => emit({ method: 'session/update', params: { sessionId, update: { sessionUpdate, ...fields } } });
+const answer = (id, result) => emit({ id, result });
+const options = (id, category, currentValue, choices) => ({
+  id, category, currentValue, options: choices.map(value => ({ value, name: value })),
+});
+function newRows(directory) {
+  return { cwd: directory, rows: [], configOptions: [
+    options('model','model','gemini-fixture',['gemini-fixture','other-model']),
+    options('thought_level','thought_level','high',['low','high']),
+    options('mode','mode','default',['default','plan']),
+  ] };
+}
+function complete(sessionId, request, reason = 'end_turn') {
+  const { id, prompt } = request;
+  const row = maps.get(sessionId);
+  const content = { type:'text', text:'synthetic reply' };
+  row.rows.push(...prompt.map(block => ['user_message_chunk', block]), ['agent_message_chunk', content]);
+  update(sessionId, 'agent_message_chunk', { content });
+  answer(id, { stopReason: reason });
+  ongoing.delete(sessionId);
+}
+for await (const line of readline.createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  const { id, method, params = {}, result } = JSON.parse(line);
+  const row = maps.get(params.sessionId);
+  switch (method) {
+    case 'initialize':
+      answer(id, { protocolVersion: 1, agentInfo: { version: '1.5.23' }, agentCapabilities: {
+        loadSession: true, sessionCapabilities: { list: {}, close: {} },
+        promptCapabilities: { image: true, embeddedContext: true },
+      } }); break;
+    case 'session/new': {
+      const sessionId = randomUUID();
+      const session = newRows(params.cwd);
+      maps.set(sessionId, session);
+      answer(id, { sessionId, configOptions: session.configOptions });
+      break;
+    }
+    case 'session/list':
+      answer(id, { sessions: [{ sessionId: 'unrelated-fixture', cwd: process.env.AGY_FIXTURE_OTHER, title:'synthetic excluded' },
+        ...[...maps].map(([sessionId, entry]) => ({ sessionId, cwd: entry.cwd, title: 'synthetic title' }))] });
+      break;
+    case 'session/load':
+      if (!row || row.cwd !== params.cwd) process.exit(23);
+      for (const [type, content] of row.rows) update(params.sessionId, type, { content });
+      answer(id, { sessionId: params.sessionId, configOptions: row.configOptions }); break;
+    case 'session/close':
+      answer(id, {}); break;
+    case 'session/set_config_option':
+      row.configOptions.find(option => option.id === params.configId).currentValue = params.value;
+      answer(id, { configOptions: row.configOptions }); break;
+    case 'session/prompt': {
+      const first = params.prompt[0]?.text;
+      const request = { id, prompt: params.prompt };
+      if (first === 'auth fixture') { emit({ id, error: { code: -32000, message: 'Authentication required' } }); break; }
+      if (first === 'exit fixture') { process.exit(11); }
+      ongoing.set(params.sessionId, request);
+      if (first === 'permission fixture') {
+        cursors.set(42, params.sessionId);
+        emit({ id:42, method:'session/request_permission', params:{ sessionId:params.sessionId,
+          toolCall:{ toolCallId:'fixture-tool', title:'synthetic permission' }, options:[
+            { optionId:'native-once',name:'Allow once',kind:'allow_once' },
+            { optionId:'native-always',name:'Allow always',kind:'allow_always' },
+            { optionId:'native-no',name:'Reject once',kind:'reject_once' },
+          ] } });
+      } else if (first === 'hold fixture') update(params.sessionId, 'agent_message_chunk', { content: { type:'text',text:'busy' } });
+      else if (first === 'late fixture') setTimeout(() => complete(params.sessionId, request), 150);
+      else complete(params.sessionId, request);
+      break;
+    }
+    case 'session/cancel':
+      if (!ongoing.has(params.sessionId) || id !== undefined) process.exit(24);
+      complete(params.sessionId, ongoing.get(params.sessionId), 'cancelled'); break;
+    case undefined: {
+      const sessionId = cursors.get(id);
+      if (!sessionId || result?.outcome?.optionId !== 'native-once') process.exit(25);
+      complete(sessionId, ongoing.get(sessionId)); break;
+    }
+    default: emit({ id, error: { code: -32601, message: 'Unsupported fixture method' } });
+  }
+}

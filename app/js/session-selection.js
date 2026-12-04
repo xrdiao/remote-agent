@@ -266,7 +266,7 @@ function receiveAttached(m, resumed) {
   scheduleLatency();
   $('dot').className = 'ok';
   status(mode === 'chat' ? selectedConversation.navigation?.message || '正在加载对话…' : '已连接');
-  $('titleText').textContent = m.app === 'fusion' ? 'Fusion' : m.app === 'devin' ? 'Devin agent' : m.app === 'codex' ? 'Codex' : m.app === 'opencode' ? 'OpenCode' : m.app === 'claude' ? 'Claude Code' : winLabel(m.title).name;
+  $('titleText').textContent = m.app === 'devin' ? 'Devin agent' : agentNames[m.app] || winLabel(m.title).name;
   currentProject = m.app === 'fusion' ? '' : (m.project ?? winLabel(m.title).name);
   updateAppText(); updateTitle();
   if (selectedConversation.ready) confirmNavigation();

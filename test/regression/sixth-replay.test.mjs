@@ -180,7 +180,7 @@ await testcase('compact MCP/Hub source, sixth definition and adapter, durable id
   assert.equal(entry.ui, null);
   assert.equal(entry.fusion, null);
   const describe = await good('read', 'describe', { action: 'submit_task' });
-  assert.deepEqual(describe.inputSchema.properties.app.enum, ['opencode','codex','cursor','devin','claude',app]);
+  assert.deepEqual(describe.inputSchema.properties.app.enum, ['opencode','codex','cursor','devin','claude','agy',app]);
   const ack = await start('fixture-submit-complete', 'complete normally');
   assert.equal(ack.state, 'ACKNOWLEDGED');
   assert.equal(ack.result.state, 'ACKNOWLEDGED');

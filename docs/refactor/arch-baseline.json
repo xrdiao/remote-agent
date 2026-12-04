@@ -30,6 +30,12 @@
       "cancel": 1,
       "approve": 1,
       "settings": 1
+    },
+    "agy": {
+      "send": 1,
+      "cancel": 1,
+      "approve": 1,
+      "settings": 1
     }
   },
   "outsideDriverBranches": {
@@ -39,7 +45,8 @@
       "claude": 0,
       "opencode": 2,
       "cursor": 1,
-      "devin": 1
+      "devin": 1,
+      "agy": 0
     }
   },
   "directNativeImports": {
@@ -58,7 +65,8 @@
       "claude": 5,
       "opencode": 11,
       "cursor": 1,
-      "devin": 1
+      "devin": 1,
+      "agy": 0
     }
   }
 }

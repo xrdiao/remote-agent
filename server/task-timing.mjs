@@ -1,4 +1,7 @@
 const defaults = Object.freeze({
+  agy_rpc: 12000,
+  agy_acceptance: 15000,
+  agy_reconnect: 5000,
   desktop_routing_read: 4000,
   claude_cli_probe: 3500,
   codex_native_directory_rpc: 3000,

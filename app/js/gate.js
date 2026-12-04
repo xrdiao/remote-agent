@@ -74,7 +74,8 @@ $('gateRepair').onclick = () => repairPairing();
 // Connection state is shared by preloading and Agent management; presentation lives in the overview.
 const CONN_AGENTS = [
   { app: 'cursor', name: 'Cursor' }, { app: 'devin', name: 'Devin' }, { app: 'codex', name: 'Codex' },
-  { app: 'opencode', name: 'OpenCode', service: true }, { app: 'claude', name: 'Claude Code', service: true },
+  { app: 'opencode', name: 'OpenCode', service: true }, { app: 'claude', name: 'Claude Code', service: true, onDemand: true },
+  { app: 'agy', name: 'Antigravity', service: true, onDemand: true },
 ];
 function newComputerConnection() {
   return { initialSelection: true, host: false, agents: null, catalogReady: false, autoLaunched: false, attachFailed: false, probeComplete: false, failedTargets: new Map() };

@@ -38,3 +38,10 @@
 - 在 `test/regression/` 覆盖驱动契约、各入口的发送、取消、审批及设置，并验证请求重放、切换会话和回执对账。
 - 在隔离项目验证受支持的入口和传输，核对原生会话、项目、请求、轮次与最终状态。
 - 运行 `npm run test:regression` 和 `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch`。用 `node scripts/arch-metrics.mjs --json` 查看分支和导入坐标。入口软件分支若属于现有协议的固定身份边界，按具体源码位置登记理由并审查。
+
+
+## ACP 软件示例
+
+Antigravity CLI 通过 `server/drivers/agy/` 的单一 stdio 连接工作。用绝对路径环境变量指定受保护包装器，经版本握手后由驱动管理会话与进程。PWA、MCP、Fusion Worker 共用发送及停止。授权不跨设备和项目，自动路由只读目录元数据，显式打开线程才加载历史。软件声明的能力、实测证据与协议缺口分别记入 [接入调研](agy-integration.md)。
+
+ACP 字符串请求 ID 可核对发送与取消，但原生历史消息 ID 需要独立证据。使用兼容回执字段时保留 ID 类型，UI 的本地历史显示键也要标明来源。没有原生插话时，可复用 RA 持久空闲队列。恢复时只晋升尚未提交的队列意图，已跨写入边界且缺回执的条目沿原 ID 核对。

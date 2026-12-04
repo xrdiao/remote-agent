@@ -16,6 +16,8 @@ const verifiedVersions = {
     evidence: 'docs/problem.md#135-c1' }],
   'claude:agent-sdk': [{ versions: { sdk: '0.3.334', cli: '2.1.334' }, actions: ['cancel'],
     evidence: 'docs/refactor/native-driver-progress.md#claude-sdk-应答与执行证据分离' }],
+  'agy:acp': [{ versions: { cli: '1.5.23' }, actions: ['list_sessions', 'create_session', 'send', 'read_settings', 'write_settings'],
+    evidence: 'docs/refactor/agy-integration.md#acp-v1-观察' }],
 };
 const versionPattern = /^\d+\.\d+\.\d+(?:[-+.][\da-zA-Z.-]+)?$/;
 export const nativeVersion = value => typeof value === 'string' && value.length <= 64 && versionPattern.test(value) ? value : null;

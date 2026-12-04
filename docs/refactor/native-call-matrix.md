@@ -104,6 +104,22 @@
 | 文件引用 | UI:264/318 → Devin 项目文件（包含受绑定约束的文本/路径） | 无引用搜索 | FA:32/623 上下文，无原生引用搜索 | 同上 |
 | 事件 | Watch:48 → CDP 页面更新钩子，Devin provider/Redux 投影 | TA:417 → `task-adapters/legacy-signals.mjs` → 窗口/目录信号 | FW:32 → Windows:414 | 同上 |
 
+## Antigravity CLI（agy，v570 候选）
+
+本节路径相对 `server/drivers/agy/`。v538 没有 agy 接入。
+
+| 动作 | PWA | MCP | Fusion Worker | peer |
+| --- | --- | --- | --- | --- |
+| 发现 | `driver.mjs:23` | `task.mjs` 的 `probeRuntime` | `fusion.mjs` 的 `connected` | 无 |
+| 会话目录 | `overview.mjs` 与 `ui.mjs` 的 `agents` → `state.mjs:107` `session/list`，按 cwd 过滤 | `task.mjs` 的 `listSessions` → 同一方法，叠加工作区授权 | 只用工作台绑定，按 ID 和 cwd 校验 | 无 |
+| 新建、历史 | `ui.mjs` 的 `bind/send` → `state.mjs:156/168` `session/new/load` | `task.mjs` 的 `createSession/readSession` → 同一方法 | `fusion.mjs` 的 `create/open/content` → 同一方法 | 无 |
+| start / steer / queue | `ui.mjs` 的 `send` → `state.mjs:261` `session/prompt`，queue 走 `queue.mjs` | `task.mjs` 的 `send/enqueue` → 同一发送。任务级 queue 复用 RA 账本，直接 queue 复用 `queue.mjs` | `fusion.mjs` 的 `submit` → 同一发送，无额外队列 | 无 |
+| 停止、权限 | `ui.mjs` 的 `stop/click` → `state.mjs:360/373` 回送精确 optionId、发 `session/cancel` | `task.mjs` 的 `cancel/approve` → 同一调用 | `fusion.mjs` 的 `stop/interaction` → 同一调用 | 无 |
+| 设置与附件 | `ui.mjs` 设置菜单 → `session/set_config_option`。图片上传和项目内 @ 引用 → `content.mjs` | `task.mjs` 设置及直接发送 → 同一调用、内容编码 | 创建时设置，提示词由 attempt 提供 | 无 |
+| 管理与事件 | ACP 的关闭保留历史。PWA 没有原生改名或归档动作。聊天更新由 `state.mjs` 发布 | `manage_session close` → `session/close`；账本通过 `subscribeSignals` 观察 | 按 attempt 订阅同一事件；不提供归档/删除 | 无 |
+
+ACP 无同轮插话和独立提问。本轮 agy 未宣布 Fusion Main，依据见 [接入调研](agy-integration.md)。
+
 ## 重复实现与分路径差异
 
 - OpenCode 的普通发送、取消和审批各有四处构造原生调用。同 URL 的共享 HTTP 客户端或 SSE 状态本身不构成第五个实现。PWA 与 MCP 还各自实现模型/effort 选择写入，Fusion 用 attempt settings，peer 仅核对原生默认。会话管理是 PWA/MCP 已经共享的例子。

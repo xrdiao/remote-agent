@@ -24,6 +24,10 @@ test('stable operation identity, exact fixture approval, and capacity ownership'
   assert.equal(matchHistory(history, expected)[0].identity_evidence, 'unique_marker_history_omits_ids');
   history[0].id = 'other';
   assert.throws(() => matchHistory(history, expected), /native_history_marker_or_identity_mismatch/);
+  history[0].id_kind = 'ra_display';
+  assert.equal(matchHistory(history, expected)[0].history_user_id, null);
+  delete history[0].id_kind;
+  assert.equal(matchHistory(history, [{ ...expected[0], receipt_id_kind:'acp_request' }])[0].history_user_id, null);
   const cap = { complete: true, limit: 3, in_use: 1, available: 2, holders: [{ entries: [
     { source: 'mcp', task_id: 'qa', binding: { thread_id: 'thread' }, native_observed_at: 1 },
   ] }] };
