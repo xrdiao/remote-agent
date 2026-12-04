@@ -282,6 +282,41 @@ test('a running Codex controller keeps its registered backend provider through r
   }
 });
 
+test('confirmed Fusion plan guides the original scope-rejected dispatch to an actual worker attempt', async () => {
+  const { run, actor }=fixtureRun('fixture-scope');
+  const provider={...backgroundCodex,models:async()=>[model]};
+  const remove=registerNativeAgentProvider(provider,'backend');
+  const runner=new FusionRunner(run,{ agent:new FusionAgent({ catalog }) });
+  // Exercise native dispatch registration. A worker host is not needed.
+  runner.wake=()=>{};
+  const invoke=action=>runner.control(action,{...actor,requestId:randomUUID()});
+  try {
+    await invoke({action:'list_models',app:'codex'});
+    const {workId}=await invoke({action:'create_work',title:'scope QA',goal:'Worker replies without using tools'});
+    const plan=await invoke({action:'plan',workId,summary:'Only reply with the marker. Do not use tools.',
+      scope:['scope-fixture'],criteria:[{id:'delivery',text:'Return the exact text'}],requiresConfirmation:false});
+    assert.equal(run.tasks.length,0);
+    const action={action:'dispatch',workId,tasks:[{
+      id:'scope-fixture-task',goal:'Return the text. No tools.',access:'read',dependsOn:[],
+      acceptance:['Return the exact text'],scope:['纯文本回复，禁止使用工具或读写文件'],
+      execution:{app:'codex',model:model.id,effort:'',input:'Return marker'},
+      cost:{reason:'A short fixture',sources:[run.capabilities.find(row=>row.app==='codex').id]},
+      worker:{workerId:null,label:'Scope fixture',reason:'Only return marker'},
+    }]};
+    await assert.rejects(invoke(action),error=>error.feedback?.field==='task.scope'&&error.feedback.expected.allowed[0]==='scope-fixture');
+    action.tasks[0].scope=[];
+    await assert.rejects(invoke(action),error=>error.feedback?.field==='task.scope');
+    assert.equal(run.tasks.length,0);
+    assert.equal(plan.dispatchScope.action,'dispatch');
+    assert.deepEqual(plan.dispatchScope.allowed,['scope-fixture']);
+    action.tasks[0].scope=plan.dispatchScope.allowed;
+    const receipt=await invoke(action);
+    assert.equal(run.tasks.length,1);
+    assert.equal(run.attempts[0].status,'queued');
+    assert.equal(receipt.tasks[0].attemptId,run.attempts[0].id);
+  } finally { await runner.dispose();remove(); }
+});
+
 async function prepareWork(invoke) {
   const { workId } = await invoke({ action: 'create_work', title: 'fixture work', goal: 'Complete each test child' });
   const plan = await invoke({ action: 'plan', workId, summary: 'Return a short fixture result', scope: ['.'],

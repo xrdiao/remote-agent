@@ -203,9 +203,9 @@ export function fusionWorkspaceView(controller, query = {}, providers = fusionPr
       views: `默认agents是子代理索引；工作详情用顶层workId，input只填section及分页；其他view=${WORKSPACE_VIEWS.join('/')}，worker需id。复制read，原文沿nextOffset继续。` } : { required: ACTION_FIELDS, evidence: EVIDENCE_FIELDS,
       read_workspace: '工作详情用顶层workId，不填input.view/id；input只承载section/offset/length。其他读取复制返回read。',
       create_work: '只为新的独立需求创建工作项；远端工作项仅可选 peerWorkspaces 列出的已授权 RA Peer host，并须填目标电脑实际绝对目录 project.root；远端 OpenCode 成本未知时不得设置数字预算。远端工作项必须读取 create_work 或 read_workspace(workId) 的 remoteExecution，使用其目标默认模型与空 effort；本机 list_models 不适用于远端。同一需求的分工、方案确认和补做沿用原workId。',
-      plan: '登记范围和判据，派工用 dispatch。scope 填相对路径。新增需求先登记，更新方案时保留仍有效的判据 ID。主控自行执行无需创建 Task。若需用户确认，等明确批准。',
+      plan: '登记范围和判据，派工用 dispatch。scope 填非空项目相对路径列表。文字说明写 summary。新增需求先登记，更新方案时保留仍有效的判据 ID。主控自行执行无需创建 Task。若需用户确认，等明确批准。',
       taskId: 'Task是工作记录，Worker是负责人；同一Worker可负责多个Task，各自输入、执行和评审独立，不因复用覆盖。id在工作台内唯一；主控自做不创建Task。',
-      dispatch: '在每项 tasks[].worker 填 workerId（已有 ID 或 null）、label（32 字符内）、reason。用 agents 索引和所需的 read 比较候选。新建且有同软件同项目候选时填 compared:[{workerId,reason}]。执行按依赖、授权和实际容量自动领取，以 read_task 核对原 attemptId 和新建 Worker 的原生审批。补做用 continue_task。',
+      dispatch: '每个 tasks[].scope 必须选方案内实际需要的非空相对路径，派工意图写 goal 或 execution.input。以 plan.dispatchScope.allowed 为上界。在每项 tasks[].worker 填 workerId（已有 ID 或 null）、label（32 字符内）、reason。用 agents 索引和所需的 read 比较候选。新建且有同软件同项目候选时填 compared:[{workerId,reason}]。执行按依赖、授权和实际容量自动领取，以 read_task 核对原 attemptId 和新建 Worker 的原生审批。补做用 continue_task。',
       ...(providers.get(app)?.legacyDispatch && { legacyDispatch: providers.get(app).legacyDispatch }),
       wait: '先读取工作台全范围，处理可审核结果、待交付项和可补位任务。剩余工作只等待原生事件或用户决定时调用 wait。需要权限或其他前置时记录准确条件，独立项继续。',
       continue_task: '续接原 Task 和 Worker，新增执行记录。input 仅写本次变化，title 可在续接时更新 Worker 的职责短名。主控自行补做直接执行。',
@@ -320,7 +320,9 @@ export function authorizeFusionTask(work, task) {
   const plan = currentPlan(work);
   if (!plan?.confirmed) throw new Error('方案尚未确认，不能派工');
   for (const file of task.scope) if (!plan.scope.some(root => within(root, file, work.project)))
-    throw new Error(`任务范围未获授权：${file}。已登记的方案路径为 ${JSON.stringify(plan.scope)}；路径中不能附加说明，请主控核对 plan.scope。`);
+    throw new FusionControlError(`任务范围未获授权：${file}。请选择已登记范围内实际需要的路径`,
+      'task.scope', { type: '非空项目相对路径列表', allowed: plan.scope, instructions: '执行限制写 goal 或 execution.input' },
+      workspaceRead('work', work.id));
   if (['stopping', 'stopped'].includes(work.status)) throw new Error('该工作项已停止派工');
 }
 function evidenceFor(controller, criteria, evidence, workId, closingTurn = '', read = workspaceRead('work', workId)) {
@@ -506,7 +508,9 @@ export function applyFusionControl(controller, action, native, { catalog, provid
         requiresConfirmation: required, confirmed: !required, policyEvidence: action.policyEvidence || '', created: Date.now() };
       work.plans.push(plan); work.planId = plan.id; work.candidate = null;
       work.status = required ? 'awaiting_user' : 'running';
-      result = { workId: work.id, planId: plan.id, status: work.status, confirmed: plan.confirmed, read: workspaceRead('work', work.id) };
+      result = { workId: work.id, planId: plan.id, status: work.status, confirmed: plan.confirmed, read: workspaceRead('work', work.id),
+        ...(plan.confirmed && { dispatchScope: { action: 'dispatch', workId: work.id, field: 'tasks[].scope', allowed: plan.scope,
+          instructions: '选实际需要的非空相对路径。限制写 goal 或 execution.input。' } }) };
     } else if (action.action === 'dispatch') {
       const work = findWork(next, action.workId);
       if (!Array.isArray(action.tasks) || !action.tasks.length) throw new Error('派工需要 tasks');
@@ -604,6 +608,7 @@ export function applyFusionControl(controller, action, native, { catalog, provid
 export function fusionControllerPrompt(controller) {
   return `你是 Fusion 主 Agent，负责整合、验收和交付。简单或紧耦合的工作直接执行。当前档位 ${controller.tier}。\n`
     + RA_WORK_GUIDANCE + '\n'
+    + '需要子 Agent 时，先 plan 确认方案，再显式调用 dispatch，RA 才会启动子任务。plan.scope 与 tasks[].scope 都填非空项目相对路径列表，任务范围沿用 plan 返回的 dispatchScope，执行限制写 summary、goal 或 execution.input。' + '\n'
     + '需要独立执行或复核时用 ra_fusion。用 read_workspace 默认视图核对全范围，沿 pendingReviews.read 查看完整待审队列。dispatch 视图提供工作及 Worker 索引，protocol 提供动作细节。本机用 list_models 选择原生候选，远端按工作详情的 remoteExecution，未就绪只阻塞该项。按 read_task 模板 review，按工作详情模板 finish。';
 }
 
