@@ -338,7 +338,7 @@ function codexBackendRequest(row, state) {
     options, native, permissionKey: key, ...(permissions ? { grantScope: 'turn' } : {}) };
 }
 
-export function readCodexBackendProgress(backend, row, args, thread, { freshNative = false } = {}) {
+function readCodexBackendProgress(backend, row, args, thread, { freshNative = false } = {}) {
   const receipt = args.after_message_id;
   const expected = args.expected_native_submission;
   if (expected && expected.requestId !== args.expected_native_request_id) return {};
@@ -477,7 +477,7 @@ export async function readCodexBackendOccupancy(backend, row, thread, generation
     return 'clear';
 }
 
-export async function readCodexBackendSubmitQueue(backend, row, args, thread, generation, signal) {
+async function readCodexBackendSubmitQueue(backend, row, args, thread, generation, signal) {
   const attempt = args.expected_codex_submit, requestId = args.expected_native_request_id;
   if (attempt?.version !== 1 || attempt.requestId !== requestId || !REQUEST_ID.test(requestId)
       || attempt.threadId !== row.threadId || thread?.id !== row.threadId || thread.disconnected || !samePath(thread.cwd, row.workspace)
@@ -563,7 +563,7 @@ export async function prepareCodexNativeInteraction(source, row, receipt, pendin
   };
 }
 
-export async function readNativeTurn(cdp, row, receipt, includeUser = false, generationId = '') {
+async function readNativeTurn(cdp, row, receipt, includeUser = false, generationId = '') {
   // Do not transfer the unbounded history/items returned by the native helper.
   return cdp.evaluate(`(async () => {
     const helpers = ${PAGE_SRC.slice(0, -2)};

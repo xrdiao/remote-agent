@@ -12,7 +12,7 @@ export function codexBackendSubmission(row, requestId, receipt, turnId, prompt) 
     threadId: row.threadId, turnId, messageId, prompt_sha256: crypto.createHash('sha256').update(prompt).digest('hex') };
 }
 
-export function codexBackendAttempt(row, phase) {
+function codexBackendAttempt(row, phase) {
   const attempt = row.codex_submit;
   return row.app === 'codex' && row.window_id === 'backend' && !!row.thread_id
     && attempt?.version === 1 && attempt.phase === phase
@@ -33,7 +33,7 @@ export function codexLegacySubmitBoundary(row) {
   return { receipt, turnId };
 }
 
-export function canReconcileCodexSubmission(row) {
+function canReconcileCodexSubmission(row) {
   if (row.state === 'UNKNOWN' && codexLegacySubmitBoundary(row)) return true;
   if (row.app !== 'codex' || !row.window_id || !row.thread_id || row.native_queued || row.submitted
       || row.native_request_id !== row.task_id || row.note && row.note !== 'native_codex_submit_unconfirmed') return false;
@@ -52,7 +52,7 @@ export function canInspectInterruptedRouting(row) {
     && !row.approval_response && !row.pending;
 }
 
-export function reconcileCodexCommandApproval(row, evidence) {
+function reconcileCodexCommandApproval(row, evidence) {
   const expected = row.approval_native_command, response = row.approval_response;
   if (row.app !== 'codex' || response?.state !== 'UNCONFIRMED' || !evidence || !expected
       || evidence.itemId !== expected.itemId || evidence.turnId !== expected.turnId
@@ -61,12 +61,12 @@ export function reconcileCodexCommandApproval(row, evidence) {
     state: 'CONFIRMED', evidence };
   return true;
 }
-export function hasConfirmedCodexReject(row, status) {
+function hasConfirmedCodexReject(row, status) {
   return row.app==='codex' && row.approval_response?.decision==='reject' && status?.confirmedCancellation===true
     && status.lastUserMessageId===row.native_message_id
     && status.nativeTurnId===(row.native_submission?.turnId ?? row.approval_native_command?.turnId ?? row.approval_native_turn_id);
 }
-export function hasConfirmedCodexBackendInterruption(row, status) {
+function hasConfirmedCodexBackendInterruption(row, status) {
   const proof = status?.nativeSubmission;
   return row.app === 'codex' && row.window_id === 'backend' && status?.confirmedCancellation === true
     && proof?.transport === 'codex:app-server' && proof.requestId === row.native_request_id

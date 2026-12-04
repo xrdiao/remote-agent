@@ -5,11 +5,11 @@ import { codexAccountKey, codexBackend } from '../app-server/state.mjs';
 import { nativeTargets, nativeWindowAt } from '../../../native-windows.mjs';
 import { helpersCall } from '../../../page/build.mjs';
 
-export const accountPlan = value => {
+const accountPlan = value => {
   const plan = value?.account?.planType || '';
   return plan.charAt(0).toUpperCase() + plan.slice(1);
 };
-export const accountStamp = value => value?.account ? createHash('sha256').update(codexAccountKey(value)).digest('hex') : '';
+const accountStamp = value => value?.account ? createHash('sha256').update(codexAccountKey(value)).digest('hex') : '';
 
 export function desktopCodexSource(preferred) {
   const targets = nativeTargets().filter(win => win.app === 'codex');
