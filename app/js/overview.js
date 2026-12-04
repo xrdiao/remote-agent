@@ -749,6 +749,17 @@ function ovSaveHistory() {
   history.replaceState({ ...history.state, ...ovHistory() }, '');
   saveComputerResumes();
 }
+function ovEntryConversation() {
+  return (store.get('start-view') || store.get('last-entry-view')) === 'conversation';
+}
+function ovRestoreEntry() {
+  if (pendingNotice) ovConversationOpened();
+  else if (ovEntryConversation()) {
+    const c = currentComputer();
+    if (c?.win) openWin(JSON.stringify({ computer: c.id, win: c.win, windowId: c.windowId || '', threadId: c.threadId || '' }));
+    else ovConversationOpened();
+  }
+}
 function ovRestoreComputers(saved) {
   for (const [id, value] of saved.entries) {
     const st = ovStOf(id);
@@ -759,7 +770,7 @@ function ovRestoreComputers(saved) {
     st.prev = new Map(value.overview.sessions.filter(row => row.statusKnown !== false && row.run?.status !== 'unknown')
       .map(row => [ovNativeKey(id, row), { busy: !!row.busy, wait: !!row.waiting, run: row.run }]));
   }
-  if (!pendingNotice && store.get('start-view') !== 'conversation') {
+  if (!pendingNotice && !ovEntryConversation()) {
     const sameLevel = ovLevel(saved.view.ov.level) === ovS.level;
     if (sameLevel) Object.assign(ovS, OV_ROOT, saved.view.ov);
     ovS.level = ovLevel(ovS.level);
@@ -1128,6 +1139,7 @@ function ovShowConversation() {
   history.pushState({ ...ovHistory(), ovConv: true, ovDepth: (history.state?.ovDepth || 0) + 1 }, '');
   ovReleaseComposer();
   document.body.classList.add('conv');
+  store.set('last-entry-view', 'conversation');
   autosize(); ovVisible();
   if (diff) requestSessionChanges();
 }
@@ -1142,6 +1154,7 @@ function ovEnterReady() {
 function ovLeave(st = history.state) {
   ovCancelOpening();
   document.body.classList.remove('conv');
+  store.set('last-entry-view', 'overview');
   ovVisible();
   ovRestore(st);
 }
@@ -1304,6 +1317,7 @@ addEventListener('popstate', () => {
   const st = history.state;
   if (st?.viewer || st?.transfer) return;
   if (st?.ovConv) {
+    store.set('last-entry-view', 'conversation');
     if (!document.body.classList.contains('conv')) { document.body.classList.add('conv'); ovMountComposerControls(); ovVisible(); }
     return;
   }
@@ -1323,12 +1337,7 @@ window.visualViewport?.addEventListener('resize', ovLocateReply);
 window.visualViewport?.addEventListener('scroll', ovLocateReply);
 ovPrune();
 history.replaceState({ ...ovHistory(0), ovDepth: 0 }, '');
-if (pendingNotice) ovConversationOpened();
-else if (store.get('start-view') === 'conversation') {
-  const c = currentComputer();
-  if (c?.win) openWin(JSON.stringify({ computer: c.id, win: c.win, windowId: c.windowId || '', threadId: c.threadId || '' }));
-  else ovConversationOpened();
-}
+ovRestoreEntry();
 ovRender();
 ovPoll();
 setInterval(ovPoll, 4000);

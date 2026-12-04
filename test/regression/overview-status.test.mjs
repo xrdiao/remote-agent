@@ -43,3 +43,31 @@ test('a live status read failure is still unknown and does not advertise stale a
   assert.equal(row.busy, false);
   assert.equal(row.wait, '');
 });
+
+
+test('cold entry reopens the last conversation for the selected computer', () => {
+  const current = { id: 'paired', win: 'cursor', windowId: 'window-a', threadId: 'thread-a' };
+  const storage = new Map(), opened = [];
+  const context = vm.createContext({
+    $: () => element, document: element, addEventListener() {}, I18N: { lang: 'zh' },
+    store: { get: key => storage.get(key) }, currentComputer: () => current,
+    openWin: raw => opened.push(JSON.parse(raw)), pendingNotice: '',
+  });
+  const restore = vm.runInContext(source.slice(0, startup) + '\novRestoreEntry', context);
+  restore();
+  assert.deepEqual(opened, []);
+  storage.set('last-entry-view','conversation');
+  restore();
+  assert.deepEqual(opened, [{ computer: 'paired', win: 'cursor', windowId: 'window-a', threadId: 'thread-a' }]);
+  storage.set('start-view','overview');
+  restore();
+  assert.equal(opened.length, 1);
+  storage.delete('start-view');
+  storage.set('last-entry-view','overview');
+  restore();
+  assert.equal(opened.length, 1);
+  context.pendingNotice = 'notification';
+  restore();
+  assert.equal(opened.length, 1);
+  assert.equal(vm.runInContext('ovEnterRequested', context), true);
+});
