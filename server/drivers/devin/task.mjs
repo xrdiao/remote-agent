@@ -1,7 +1,7 @@
 import { automaticSessionReason, rememberRoutingSettings, reusableSessionReason, routingEffort } from '../../agent/task-routing.mjs';
 import { nativeDefaultApproval } from '../../agent/new-task-approval.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
-import { leaseWindow } from '../../window-use.mjs';
+import { leaseWindow, windowOperationLocked } from '../../window-use.mjs';
 import { devinActionProfileKey, isDevinAcpReceipt, prepareDevinAcpCancel, prepareDevinLegacyCancel, prepareDevinNativePermission,
   prepareDevinNativeQuestion, readDevinActionProfile, readDevinActionProfiles, readDevinProgress,
   devinQueueTextProof, devinRecoveryWindow, readDevinQueuedSubmission, recoverDevinSubmission } from './task-native.mjs';
@@ -368,6 +368,14 @@ export function createDevinTaskAdapter(definition) {
     return { binding: selected.binding, checked, native: { native: checked.binding, transport: selected.address, turnId: checked.turn.turnId } };
   }
 
+  function leaseCancelWindow(windowId) {
+    const owner = {};
+    if (windowOperationLocked(app, windowId, owner)) mismatch('native_session_claimed');
+    // The ledger already owns the conversation mutation. Keep the window
+    // alive and block bulk operations, but coexist with PWA read leases.
+    return leaseWindow(app, windowId, owner);
+  }
+
   async function controlSession(args, context, operation) {
     const transport = await transportFor();
     const { readAgentSetting, executeAgentControl } = await import('../../agent/control.mjs');
@@ -460,7 +468,7 @@ export function createDevinTaskAdapter(definition) {
     },
     reconcile: (binding, input, context) => input.task ? reconcileTask(binding, input, context) : reconcileQueuedSend(binding, input.args, context),
     async prepareCancel(binding, { task }, context) {
-      const release = leaseWindow(app, binding.windowId, {}, true);
+      const release = leaseCancelWindow(binding.windowId);
       try {
         const proof = await checkCancel(binding, task, context);
         return { binding: proof.binding, supported: true, native: proof.native };
@@ -468,7 +476,7 @@ export function createDevinTaskAdapter(definition) {
     },
     async cancel(binding, { task, options }, context) {
       if (!options.binding?.native || !options.binding.transport) mismatch('native_cancel_binding_missing');
-      const release = leaseWindow(app, binding.windowId, {}, true);
+      const release = leaseCancelWindow(binding.windowId);
       try {
         const proof = await checkCancel(binding, task, context, options.binding);
         const ids = { requestId: task.native_request_id, nativeMessageId: task.native_message_id, nativeTurnId: proof.native.turnId };

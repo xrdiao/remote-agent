@@ -439,6 +439,7 @@ const { getAgent, getTaskAdapter, getFusionProvider } = await load('server/agent
 const { pendingOutboundEvents, getStoredTask } = await load('server/integrations/ra-mcp/tasks.mjs');
 const { dispatchCapacity } = await load('server/agent/dispatch-capacity.mjs');
 const { signalNativeTaskChange } = await load('server/agent/task-events.mjs');
+const { leaseWindow } = await load('server/window-use.mjs');
 const native = await load('server/integrations/ra-mcp/native-apps.mjs');
 const { fusionState } = await load('server/fusion/state.mjs');
 ({ adapter: ui } = await load('server/drivers/devin/ui.mjs'));
@@ -838,6 +839,20 @@ run('Devin exact cancel settles from the matching idle native cancelState withou
   for (let i = 0; i < 30 && getStoredTask(device, sent.task_id).cancel_requested; i++) await delay(10);
   assert.equal(getStoredTask(device, sent.task_id).state, 'CANCELLED');
   assert.equal(touches('stop').filter(write => write.id === row.threadId).length, 1);
+});
+
+run('Devin MCP cancel reaches the exact in-flight turn during a PWA window read', async () => {
+  const sent = await submit('v569-stop-during-pwa-read', 'original long-running Devin turn');
+  const row = rows.get(sent.result.thread_id);
+  assert.equal((await get(sent.task_id)).state, 'RUNNING');
+  const release = leaseWindow(app, row.windowId, { view: 'paired-browser' });
+  try {
+    const { value } = await rpc('control', 'cancel_task', { task_id: sent.task_id, client_request_id: 'v569-stop-operation' });
+    assert.equal(value.result.cancel_acknowledged, true);
+    assert.equal(touches('stop').filter(write => write.id === row.threadId).length, 1);
+    terminal(row, 'cancelled');
+    assert.equal((await get(sent.task_id)).state, 'CANCELLED');
+  } finally { release(); }
 });
 
 run('B5 keeps unknown receipts fenced and retries progress only in the same window', async () => {
