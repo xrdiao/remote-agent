@@ -73,7 +73,8 @@ async function nativeSourceSend(c, target, prompt) {
   const windowId = c.options.targets?.overview?.desktopWindows?.[target.app];
   if (!windowId) throw new Unavailable('需要 --targets 登记本轮可用的独立原生桌面窗口 overview.desktopWindows');
   const { Cdp } = await import('../../../server/cdp.mjs');
-  const { listWindows, codexWindows } = await import('../../../server/windows.mjs');
+  const { listWindows } = await import('../../../server/windows.mjs');
+  const { codexWindows } = await import('../../../server/drivers/codex/window/index.mjs');
   const { CODEX_CDP_URL } = await import('../../../server/config.mjs');
   const { PAGE_SRC } = await import('../../../server/page/build.mjs');
   const windows = target.app === 'codex'

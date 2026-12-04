@@ -1,11 +1,12 @@
 import { attr, by } from '../context.mjs';
 import { Unavailable } from '../browser.mjs';
 import { Cdp } from '../../../server/cdp.mjs';
-import { listWindows, codexWindows } from '../../../server/windows.mjs';
+import { listWindows } from '../../../server/windows.mjs';
+import { codexWindows } from '../../../server/drivers/codex/window/index.mjs';
 import { CODEX_CDP_URL } from '../../../server/config.mjs';
 import { helpersCall } from '../../../server/page/build.mjs';
 import { OpenCodeClient } from '../../../server/drivers/opencode/client.mjs';
-import { CodexClient } from '../../../server/codex/client.mjs';
+import { CodexClient } from '../../../server/drivers/codex/app-server/client.mjs';
 import { samePath } from '../../../lib/platform.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';

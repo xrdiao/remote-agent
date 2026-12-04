@@ -6,10 +6,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { attr, by } from '../context.mjs';
 import { Unavailable } from '../browser.mjs';
 import { Cdp } from '../../../server/cdp.mjs';
-import { codexWindows } from '../../../server/windows.mjs';
+import { codexWindows } from '../../../server/drivers/codex/window/index.mjs';
 import { CODEX_CDP_URL } from '../../../server/config.mjs';
 import { helpersCall } from '../../../server/page/build.mjs';
-import { CodexClient } from '../../../server/codex/client.mjs';
+import { CodexClient } from '../../../server/drivers/codex/app-server/client.mjs';
 import { OpenCodeClient } from '../../../server/drivers/opencode/client.mjs';
 
 const photos = [
@@ -634,15 +634,31 @@ export default [
     await c.draft(''); return { characters: value.length };
   } },
   { id: 'composer.image-only', title: '纯图片发送有缩略图和确定回执', refs: ['F06', 'F11', 'R10'], mode: 'generate', apps: true, async run(c, app) {
-    const target = await c.target(app, 'A', true); await c.open(target); await c.draft('');
+    const target = await c.target(app, 'image-only', true);
+    await c.open(target);
+    const ready = c.marker + '-IMAGE-READY', done = c.marker + '-IMAGE-DONE';
+    // Keep the attachment under test a genuinely text-free native message.
+    // Condition the dedicated thread so the next image does not start tools.
+    await c.send(target, `Image transport test. Do not use any tools or access files or the web. Reply only ${ready} now. For the next message, if you receive one image with no text, reply only ${done} and do nothing else.`);
+    await c.b.wait(`lastChat?.thread===${attr(target.thread)}&&lastChat.items.some(i=>i.k==='assistant'&&i.t?.trim()===${attr(ready)})`,
+      '模型已确认纯图片验收指令');
+    await c.draft('');
     const image = path.resolve(c.directory, 'pixel.png');
     await fs.writeFile(image, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFElEQVR4nGPYQiJgGNUwqmH4agAAE4UcH7xKE4UAAAAASUVORK5CYII=', 'base64'));
     await c.b.files('#imgFile', [image]);
     await c.b.wait('!pendingImageUploads()&&desktopAttachments.length>0&&desktopAttachments.every(f=>!f.pending)', '原生图片附加及上传回执');
     c.check(await c.b.read("document.querySelectorAll('#attachments img').length>0"), '发送前显示真实图片缩略图');
-    const result = await c.send(target, '', { complete: true });
+    const result = await c.send(target, '', { complete: false });
     c.equal(result.draftLength, 0, '纯图完成后无草稿残留');
-    c.check(await c.b.read("lastChat.items.some(i=>i.k==='human'&&i.images?.length)"), '原生用户消息保留图片'); return result;
+    const id = result.ids[0];
+    await c.b.wait(`(()=>{
+      if(lastChat?.thread!==${attr(target.thread)})return null;
+      const rows=lastChat.items, at=rows.findIndex(i=>i.i===${attr(id)}&&i.k==='human'&&!i.t?.trim()&&i.images?.length===1);
+      if(at<0||lastChat.busy)return null;
+      const end=rows.findIndex((i,n)=>n>at&&i.k==='human');
+      return rows.slice(at+1,end<0?rows.length:end).some(i=>i.k==='assistant'&&i.t?.trim()===${attr(done)});
+    })()`, '同一条原生纯图消息收到指定回复且页面空闲', c.options.generationTimeout);
+    return result;
   } },
   { id: 'composer.attachments-and-errors', title: '多图排队与单图取消、项目文件补全、发送失败保留草稿',
     refs: ['F06', 'F11', 'R10'], mode: 'write', apps: ['codex'], run: checkAttachmentsAndErrors },
