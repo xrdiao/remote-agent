@@ -51,7 +51,9 @@ Desktop 3.12.59 随附 CLI 为 `devin 3000.12.59 (0122b42e158c)`。运行 `devin
 
 补查原生 `session/new` 的 `_meta["cognition.ai/persistOnCreate"]=true`。隔离空会话 `cherry-haircut` 在关闭前后都能用精确 cwd 列到。关闭回复为 `{}`。测试会话已关闭，回执为 `devin-acp-316-persist-new.json`。
 
-## Cursor
+## Cursor / Grok Build
+
+### 旧 Cursor CLI 的认证门槛
 
 PATH 中原 CLI 为 `2025.10.22-f894c20`，其帮助没有 ACP。按 [官方发行脚本](https://cursor.com/install) 的版本与下载地址，在 `_shots/backend-probe/` 解包独立的 `2026.12.02-8b70b6c` CLI，包哈希保存在 `cursor-2026.12.02.sha256`。没有运行安装脚本，也没有替换系统 CLI。
 
@@ -63,7 +65,28 @@ PATH 中原 CLI 为 `2025.10.22-f894c20`，其帮助没有 ACP。按 [官方发�
 | 图片、项目文件、MCP 注入 | BLOCKED | 握手的图片与 MCP 能力和实际执行分开记。非空 MCP 的新建在登录处被拒，未出现 `server/discover`、`tools/list` 或 `tools/call`。 |
 | ACP、编辑器、终端 CLI 三向目录边界 | BLOCKED | 隔离项目没有成功的 ACP 会话可用来对照，`session/list` 也未能返回真实列表。不能判定三者隔离或互见。 |
 
-**本轮环境无法达到 Claude 模式。** 证据是已实现的 ACP 入口拒绝未经认证的会话创建和目录读取，缺少测试凭据。推荐保持 CDP，暂不新增默认 ACP、目录合并或隔离能力声明。需要已登录的隔离 CLI 核验存储边界后才能判断长期可达性。
+该轮无法判断 Claude 模式的可达性。已实现的 ACP 入口拒绝未经认证的会话创建和目录读取。以下为已登录的 Grok 续测。
+
+### Grok Build 3.32.25 与 CLI 2.0.9
+
+续测从干净的 `repair/v566` 提交 `a8ebf358` 开始。系统安装包仍名为 `cursor`，版本为 `3.32.25-1796160219`。Grok CLI 为 `2.0.9 (a43f92cc35ed, public 1.0.100) [unified]`。用已有登录状态运行 `grok agent stdio`，只操作隔离 Git 项目 `~/atest/backend-accept/grok-acp/probe-985IBP`。本轮唯一的原生会话 ID 为 `2545e85a-671f-427b-8764-b9ead637ac41`。
+
+| 项目 | 结果 | 关键原生回执和边界 |
+| --- | --- | --- |
+| 握手与认证 | PASS | ACP v1，认证方式 `cached_token`、`grok.com`。`initialize` 声明 `loadSession`、`sessionCapabilities.list/resume/close`、`promptCapabilities.image/embeddedContext` 和 HTTP/SSE MCP。响应未给出 `agentInfo`，CLI 版本来自 `grok --version`。 |
+| 首发和多轮续写 | PASS | 原生请求 `4` 和 `10` 在同一 ID 返回 `stopReason=end_turn`，均命中各自的合成输出哈希。原生终态含 `_meta.sessionId/requestId/promptId`，没有验证任意客户端消息 ID 会被原样回显。 |
+| 目录与持久化 | PASS | 新建前无过滤列表总数为 0。新建后精确 `cwd` 列到该 ID，父目录过滤返回 0，无过滤列表总数为 1。`~/.grok/agent-host/sessions/` 计数从 3 到 4，本轮 ID 的 `session.sqlite` 和 `meta.json` 存在。编辑器 `~/.cursor/projects/` 计到 290 个项目目录。只检查目录计数和本轮 ID 的文件存在性。 |
+| 新进程回放文本、工具、图片 | 内容 PASS，ID 有原生限制 | `session/load` 回放 6 个用户文本块、7 个助手文本块、2 个工具调用和 1 个用户图片块。核对了首发、续写和图片回复哈希。首条用户消息的 `_meta.messageId` 为 `33216104-6bb7-4520-b10d-1482e73115b3`，图片与同轮文本共享 `da189108-7203-49de-a6fe-910e14e8f753`。两个工具块与在线 `toolCallId` 完全一致，其中分隔符是换行。回放的助手块未提供通用消息 ID。握手虽然声明厂商回合索引，两种尝试调用的 `x.ai/session/turns/list` 和 `session/turns/list` 均返回 `-32601 Method not found`。 |
+| 一次拒绝和允许 | PASS | `session/request_permission` 的请求 `0` 选择原生 `reject-once`，原轮返回 `cancelled`，拒绝目标文件不存在。请求 `1` 选择 `allow-once`，同一合成工具回报对应哈希并以 `end_turn` 结束。数字 `0` 是有效的原生请求 ID。 |
+| 活回合取消 | PASS，工具进程退出未证实 | 在原生请求仍在等待期间调用 `session/cancel`，原请求分别约 36 ms、39 ms 后返回 `stopReason=cancelled`。第二次原生 `promptId` 为 `73aa05cc-2ce5-4721-8246-855c4d8461f4`，`cancellationCategory=MidTurnAbort`。未观察到预期的独立长工具 PID，不能据此确认杀掉了工具进程或验证第二写者。 |
+| 模型、模式 | PASS | 模型通过 `session/set_config_option` 读回 `grok-4.7 → default → grok-4.7`。模式来自独立的 `modes` 字段，`session/set_mode` 配合原生 `current_mode_update` 确认 `default → plan → default`。不要把模式当作模型配置项。 |
+| 关闭 | PASS | 原连接、重新加载连接与补探连接均取得 `_meta["x.ai/closeOutcome"]="closed"`。关闭后按相同 cwd 仍可列到该 ID，持久化目录保留。 |
+| RA 窗口发现、目录和控件 | 该安装版本的原生限制 | [现有发现入口](../../server/drivers/cursor/discovery.mjs) 和 [启动脚本](../../scripts/start-cursor.sh) 依赖 CDP。使用独立 profile 和 `--remote-debugging-port=0` 启动，程序退出 1，原文为 `--remote-debugging-port is not supported in this build. Debugger switches work only in development builds.`。普通启动的同版本对照出现隔离窗口 `probe-985IBP - Grok Build`。本轮没有可用的编辑器 CDP 连接，无法走 RA 核对窗口列表、控件和历史。厂商确认打包版 3.32+ 关闭了这些调试入口。[Grok Build 团队说明](https://forum.cursor.com/t/cursor-fails-to-launch-silently-without-showing-any-gui-error-message-or-crash-dialog/179312/22) |
+| 两路目录与反向互见 | 部分实测，GUI 待目视 | 登录后的 ACP 无过滤列表在测试前为空，编辑器项目目录非空。测试后 ACP 仅列到新建的 CLI ID，支持两份目录的判断。独立窗口没有创建编辑器测试会话。Grok Build 普通界面是否显示本轮 CLI ID 仍待在该隔离项目目视，编辑器新建会话能否通过 ACP 原生发现也尚未用新建隔离 ID 验证。 |
+
+**Claude 模式部分可达。** 已登录的 CLI 后台可以执行并读回历史。已观察到两份存储和各自的目录范围，架构归属为范式 B。当前安装的 Grok Build 无法通过 RA 现有 CDP 传输管理，双路并管未达到第二阶段的执行条件。本轮停在探查，未接入 ACP 路由，也未修改旧 Cursor 驱动。
+
+本轮只新建上述一个 CLI 会话，已关闭，保留原生记录用于隔离项目目视核对。两个测试窗口单元均已退出，未启动正式环境切换。机器回执位于 `_shots/backend-probe/grok-209-native.json`、`grok-209-boundaries.json`、`grok-33225-cdp-refusal.log` 和 `grok-33225-desktop.log`。历史仅保存结构、原生 ID、类型和合成内容的哈希。
 
 ## 测试资源与后续门槛
 
@@ -71,4 +94,4 @@ PATH 中原 CLI 为 `2025.10.22-f894c20`，其帮助没有 ACP。按 [官方发�
 - Cascade 名称出现在 Desktop 旧导航动作中，Local 结论以 `devin-cli` 连接器、实际 CLI 握手和精确 session ID 为证据。新建账号或改登录状态不属于本轮现有凭据验证。
 
 - Codex 测试线程 `01a240de-f4e9-7690-a77a-1dcb9423c36f`、`01a240e1-0138-7df2-b67b-4ba9fd67fa1e`、`01a240ec-8c01-72a1-b8d5-b98150ba8d7f`、`01a240ee-70e9-7550-bc61-1d5045240416` 已通过 `thread/archive` 归档，并按原 ID 在 `thread/list(archived=true)` 读回。见 `codex-archive-verification.json`、`codex-editor-archive.json`。
-- Devin 测试会话 `busy-roast` 已原生关闭。Cursor 没有创建成功的测试会话。所有本轮创建的 GUI 测试单元均已关闭。
+- 初轮 Devin 测试会话 `busy-roast` 已原生关闭。旧 Cursor CLI 的认证探查未创建会话。后续隔离会话和窗口的关闭证据见各软件的续测记录。
