@@ -48,19 +48,20 @@ export function createClaudeTaskAdapter(definition, {
   });
   async function sessions(context, directory) {
     const report = await driver.runtime.probe();
-    if (!report.sdk) return { sessions: [], reason: report.reason };
+    const compatibility = report.compatibility;
+    if (!report.sdk) return { sessions: [], reason: report.reason, compatibility };
     if (report.executable.protected && report.executable.reason)
-      return { sessions: [], reason: report.executable.reason };
+      return { sessions: [], reason: report.executable.reason, compatibility };
     let rows;
     try { rows = await driver.session.listSessions(directory); }
-    catch { return { sessions: [], reason: 'claude_session_catalog_unavailable' }; }
+    catch { return { sessions: [], reason: 'claude_session_catalog_unavailable', compatibility }; }
     const allowed = [];
     for (const row of rows) {
       const project = await claudeDirectory(row.cwd).catch(() => null);
       if (!project || directory && project !== directory || !permitted(context, project, row.sessionId)) continue;
       allowed.push(toSession(context, project, row));
     }
-    return { sessions: allowed, sdkVersion: report.version,
+    return { sessions: allowed, compatibility, sdkVersion: report.version,
       bundledCliVersion: report.bundledCliVersion, runtimeReason: report.auth?.state === 'unavailable'
         ? CLAUDE_AUTH_FAILURE : report.executable.reason, auth: report.auth };
   }
@@ -215,7 +216,7 @@ export function createClaudeTaskAdapter(definition, {
       const authReason = catalog.auth?.error || unavailableReason || (catalog.auth?.state === 'ready' ? '' : 'claude_cli_auth_not_probed');
       return { app: definition.id, state: available ? 'ready' : 'unavailable', ready: available,
         observedAt: Date.now(), sessions: catalog.sessions, sdkVersion: catalog.sdkVersion,
-        bundledCliVersion: catalog.bundledCliVersion,
+        bundledCliVersion: catalog.bundledCliVersion, compatibility: [catalog.compatibility],
         reason: authReason,
         operations: {
           create_task: status(available, authReason),

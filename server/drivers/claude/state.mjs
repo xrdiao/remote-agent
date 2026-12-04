@@ -5,7 +5,8 @@ import path from 'node:path';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import { diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
-import { claudeProfileReason, cliOption, loadClaudeSdk, readClaudeAgents, readClaudeAuthStatus } from './sdk.mjs';
+import { claudeProfileReason, cliOption, loadClaudeSdk, readClaudeAgents, readClaudeAuthStatus, readClaudeCliVersion } from './sdk.mjs';
+import { claudeSdkCompatibility } from './compatibility.mjs';
 import { authenticationMessage, CLAUDE_AUTH_FAILURE, contentText, matchesPrompt, matchesUser, questionAnswers, requestSnapshot, terminalState, UUID } from './protocol.mjs';
 import { claudeReceipts } from './receipts.mjs';
 import { transcriptRow } from './transcript.mjs';
@@ -370,16 +371,19 @@ export class ClaudeState {
   #viewers = new Set();
   #metadata = new Map();
   #auth = null;
+  #cliVersion = null;
+  #compatibility = claudeSdkCompatibility();
   #settingsProbes = new Map();
   #contextLimits = new Map();
 
   constructor({ loadSdk = loadClaudeSdk, executable = cliOption, readAgents = readClaudeAgents,
-    readAuth = readClaudeAuthStatus, receipts = claudeReceipts,
+    readAuth = readClaudeAuthStatus, readVersion = readClaudeCliVersion, receipts = claudeReceipts,
     now = Date.now } = {}) {
     this.loadSdk = loadSdk;
     this.executable = executable;
     this.readAgents = readAgents;
     this.readAuth = readAuth;
+    this.readVersion = readVersion;
     this.receipts = receipts;
     this.now = now;
   }
@@ -429,13 +433,23 @@ export class ClaudeState {
   async probe() {
     const report = await this.available();
     const launcher = report.executable?.pathToClaudeCodeExecutable;
-    if (!launcher || report.executable.reason) return report;
+    if (!launcher || report.executable.reason) {
+      this.#compatibility.runtime(report, null);
+      return { ...report, compatibility: this.#compatibility.snapshot() };
+    }
+    if (this.#cliVersion?.launcher !== launcher) {
+      if (this.#cliVersion) this.#compatibility = claudeSdkCompatibility();
+      this.#cliVersion = { launcher, pending: Promise.resolve().then(() => this.readVersion(launcher)).catch(() => null) };
+    }
     const profile = process.env.CLAUDE_CONFIG_DIR;
     if (this.#auth?.launcher !== launcher || this.#auth.profile !== profile || this.now() - this.#auth.at >= timing('claude_auth_age')) {
       this.#auth = { launcher, profile, at: this.now(), pending: Promise.resolve().then(() => this.readAuth(launcher))
         .catch(() => ({ state: 'unknown' })) };
     }
-    return { ...report, auth: await this.#auth.pending };
+    const probe = this.#compatibility;
+    const [auth, cli] = await Promise.all([this.#auth.pending, this.#cliVersion.pending]);
+    probe.runtime(report, cli);
+    return { ...report, auth, compatibility: probe.snapshot() };
   }
 
   async sdk() {
@@ -557,6 +571,7 @@ export class ClaudeState {
       persistSession: false, strictMcpConfig: true, settings: { disableAllHooks: true }, permissionMode: 'default',
       canUseTool: async () => denial('Metadata only'),
     } });
+    this.#compatibility.query(query);
     let timer;
     try {
       const native = await Promise.race([(async () => {
@@ -763,10 +778,14 @@ export class ClaudeState {
         canUseTool: (name, input, options) => {
           if (worker?.readOnly && !['Read', 'Grep', 'Glob'].includes(name)) return denial('Fusion worker is read-only');
           const current = this.#active.get(binding.threadId);
-          return current && (current === turn || current.query === turn.query)
-            ? current.request(name, input, options) : denial('Claude request is stale');
+          if (current && (current === turn || current.query === turn.query)) {
+            this.#compatibility.request(name);
+            return current.request(name, input, options);
+          }
+          return denial('Claude request is stale');
         },
       } });
+      this.#compatibility.query(turn.query);
     } catch (cause) {
       const auth = authenticationMessage(cause);
       if (auth) {
@@ -868,6 +887,7 @@ export class ClaudeState {
     try {
       for await (const frame of turn.query) {
         if (frame.session_id !== turn.binding.threadId) continue;
+        if (frame.type === 'system' && frame.subtype === 'init') this.#compatibility.init(frame, turn.query);
         const followup = turn.followup;
         const lifecycle = followup?.yielded && frame.type === 'command_lifecycle'
           && frame.command_uuid === followup.id ? frame.state : '';

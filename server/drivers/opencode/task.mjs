@@ -356,6 +356,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       const list = entries.map(row => ({ app, window_id: row.windowId, thread_id: row.threadId, title: row.title,
         workspace: row.workspace, native: true, backend: false, sendable: !row.busy && !row.waiting, busy: !!row.busy, waiting: row.waiting || '' }));
       return { app, state: ready ? 'ready' : 'unavailable', sessions: entries.map(row => asBinding(context, row)), operations: actions, observedAt: Date.now(),
+        compatibility: [state.client.compatibilityProbe?.snapshot()],
         legacy: { app, name: definition.name, available: ready, native: entries.length > 0, service_available: ready,
           can_create_session: ready, can_create_task: ready, sessions: list, limited: [], actions,
           task_submission_modes: ['idle'], limitations: ready ? [] : ['native_api_unavailable'],

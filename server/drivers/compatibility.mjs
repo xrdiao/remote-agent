@@ -44,7 +44,7 @@ export function compatibilitySnapshot(app, transport, {
       const safeReason = /^[a-z0-9_]{1,64}$/.test(value.reason) ? value.reason : reason;
       const name = value.interface;
       return [action, { status: value.status, reason: safeReason,
-        ...(typeof name === 'string' && /^[@\w. /-]{1,90}$/.test(name) && { interface: name }) }];
+        ...(typeof name === 'string' && /^[@\w.: /-]{1,90}$/.test(name) && { interface: name }) }];
     }
     return [action, { status: 'degraded', reason }];
   }));
@@ -78,4 +78,38 @@ export function warnCompatibility(app, snapshot, previous = '', logger = console
   const message = `[native-compatibility:${app}:${snapshot.transport}] ${JSON.stringify(snapshot.versions)} ${issues.join(', ')}`;
   if (previous !== message) logger(message);
   return message;
+}
+
+export function createCompatibilityTracker(app, transport) {
+  const data = { versions: {}, actions: {} };
+  const observations = new Map();
+  let snapshot, warning;
+  function update({ versions, actions } = {}) {
+    const next = { versions: { ...data.versions, ...versions }, actions: { ...data.actions, ...actions } };
+    if (snapshot && JSON.stringify(data) === JSON.stringify(next)) return;
+    Object.assign(data, next);
+    snapshot = compatibilitySnapshot(app, transport, data);
+    warning = warnCompatibility(app, snapshot, warning);
+  }
+  const publish = action => {
+    const values = [...observations.get(action).values()];
+    const result = values.find(value => value.status === 'unsupported')
+      || values.find(value => value.status === 'degraded') || values[0];
+    update({ actions: { [action]: result } });
+  };
+  return {
+    update,
+    clear(action, name) {
+      if (observations.get(action)?.delete(name)) publish(action);
+    },
+    observe(action, name, status) {
+      const reason = status === 'supported' ? 'native_interface_present'
+        : status === 'unsupported' ? 'native_interface_missing' : 'native_interface_changed';
+      if (!observations.has(action)) observations.set(action, new Map());
+      const interfaces = observations.get(action);
+      interfaces.set(name, { status, reason, interface: name });
+      publish(action);
+    },
+    snapshot: () => snapshot,
+  };
 }

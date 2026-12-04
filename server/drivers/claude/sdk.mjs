@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { nativeVersion } from '../compatibility.mjs';
 import { authenticationMessage } from './protocol.mjs';
 import { fileURLToPath } from 'node:url';
 
@@ -34,8 +35,10 @@ export function createSdkLoader(resolve = () => import.meta.resolve(packageName)
     }
     if (metadata?.name !== packageName) return { reason: 'claude_sdk_version_unverified' };
     const sdk = await import(entry);
-    if (!sessionApis.every(name => typeof sdk[name] === 'function'))
-      return { version: metadata.version, reason: 'claude_sdk_api_unavailable' };
+    const missingApis = sessionApis.filter(name => typeof sdk[name] !== 'function');
+    if (missingApis.length)
+      return { version: metadata.version, bundledCliVersion: metadata.claudeCodeVersion,
+        missingApis, reason: 'claude_sdk_api_unavailable' };
     return { sdk, entry, version: metadata.version, bundledCliVersion: metadata.claudeCodeVersion };
   })().catch(() => ({ reason: 'claude_sdk_load_failed' }));
 }
@@ -114,6 +117,15 @@ export function readClaudeAgents(executable, cwd) {
       } catch { /* An incomplete native response is not an empty runtime. */ }
       resolve({ state: 'unknown' });
     });
+    child.stdin?.end();
+  });
+}
+
+export function readClaudeCliVersion(executable) {
+  return new Promise(resolve => {
+    const child = execFile(executable, ['--version'], {
+      timeout: timing('claude_cli_probe'), maxBuffer: 64 * 1024, windowsHide: true,
+    }, (error, stdout) => resolve(error ? null : nativeVersion(stdout.trim().split(/\s+/, 1)[0])));
     child.stdin?.end();
   });
 }

@@ -49,6 +49,7 @@ export class OpenCodeState {
 
   async initialize() {
     this.controller?.abort();
+    this.client.resetCompatibility?.();
     this.taskPromptSubmissions.clear();
     const controller = this.controller = new AbortController();
     // Bound the whole initial snapshot, including SSE headers and paged bodies.

@@ -1239,7 +1239,7 @@
     });
     return controls.length === 1 ? controls[0] : null;
   };
-  const devinNativeSubmission = (id, exactStoreOwner = false) => {
+  const devinNativeSubmission = (id, exactStoreOwner = false, inspect = false) => {
     if (!id) return null;
     const key = devinNativeId(id);
     for (const { el, values } of devinEditorContexts()) {
@@ -1254,7 +1254,7 @@
       if (!session) continue;
       const propsList = exactStoreOwner ? devinCommittedFibers(el).map(fiber => fiber.memoizedProps) : codexFiberProps(el, Infinity);
       const props = propsList.find(p => p?.['data-devin-input-box'] && p.channelId
-        && (!exactStoreOwner || !p.isSecondaryComposer) && typeof p.onSubmit === 'function');
+        && (!exactStoreOwner || !p.isSecondaryComposer) && (inspect || typeof p.onSubmit === 'function'));
       if (props) return { el, props, session, question: values.find(devinQuestionContext) || null };
     }
     return null;

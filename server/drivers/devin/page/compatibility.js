@@ -4,7 +4,7 @@
     const thread = native && activeThread();
     const session = thread && devinSessionRecord(thread);
     const legacyComposer = session && legacy && devinLegacySubmitControl(thread);
-    const sharedComposer = session && !legacyComposer && devinNativeSubmission(thread, true);
+    const sharedComposer = session && !legacyComposer && devinNativeSubmission(thread, true, true);
     const control = thread && !legacy && devinSessionHandle(thread);
     const legacyTransport = legacy?.tryGetAcpSingleton?.('acpTransport');
     const requestMethod = typeof control?.respondToClientRequest === 'function'

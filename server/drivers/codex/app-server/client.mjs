@@ -7,6 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
+import { codexProtocolCompatibility } from './compatibility.mjs';
 
 const REQUEST_TIMEOUT_MS = timing('codex_rpc');
 
@@ -61,6 +62,7 @@ export class CodexClient extends EventEmitter {
     this.pending = new Map();
     this.nextId = 0;
     this.generation = 0;
+    this.compatibilityProbe = codexProtocolCompatibility();
   }
 
   async openSocket() {
@@ -95,6 +97,7 @@ export class CodexClient extends EventEmitter {
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: appServerEnvironment(),
       });
       this.generation++;
+      this.compatibilityProbe = codexProtocolCompatibility();
       this.stderr = '';
       const transport = websocket || child;
       this.transport = transport;
@@ -137,11 +140,14 @@ export class CodexClient extends EventEmitter {
   }
 
   receive(packet) {
-    if (packet.method) this.emit(packet.id == null ? 'notification' : 'request', packet);
-    else {
+    if (packet.method) {
+      this.compatibilityProbe.request(packet);
+      this.emit(packet.id == null ? 'notification' : 'request', packet);
+    } else {
       const pending = this.pending.get(packet.id);
       if (!pending) return;
       this.pending.delete(packet.id);
+      this.compatibilityProbe.response(pending.method, packet.result, packet.error);
       if (packet.error) pending.reject(Object.assign(new Error(packet.error.message), { code: packet.error.code }));
       else pending.resolve(packet.result);
     }
@@ -163,13 +169,13 @@ export class CodexClient extends EventEmitter {
             callback(value);
           };
           lateSignal?.addEventListener('abort', cancel, { once: true });
-          this.pending.set(id, { resolve: finishLate(onLateResult), reject: finishLate(onLateError) });
+          this.pending.set(id, { method, resolve: finishLate(onLateResult), reject: finishLate(onLateError) });
         } else this.pending.delete(id);
         reject(Object.assign(new Error(`Codex 后台尚未确认 ${method} 的结果，请先核对原生状态`), { code: 'CODEX_RPC_TIMEOUT' }));
       }, timeout);
       timer.unref();
       const finish = callback => value => { clearTimeout(timer); callback(value); };
-      this.pending.set(id, { resolve: finish(resolve), reject: finish(reject) });
+      this.pending.set(id, { method, resolve: finish(resolve), reject: finish(reject) });
       try { this.write({ id, method, params }); }
       catch (error) { this.pending.delete(id); finish(reject)(error); }
     });

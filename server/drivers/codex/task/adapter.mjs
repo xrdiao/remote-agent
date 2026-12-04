@@ -78,8 +78,10 @@ export function createCodexTaskAdapter(definition) {
       const { readDesktopCatalog, probeDesktopAgent } = await directory();
       const snapshot = await (context.legacyCatalog?.() || readDesktopCatalog(context.device, context.allowSession, context.deps));
       const report = await probeDesktopAgent(app, snapshot);
+      const { codexBackend } = await import('../app-server/state.mjs');
       return { app, state: report.service_available ? 'ready' : 'unavailable',
-        compatibility: await snapshot.native.compatibility?.(app), observedAt: Date.now(),
+        compatibility: [...(await snapshot.native.compatibility?.(app) || []),
+          codexBackend.client.ready && codexBackend.client.compatibilityProbe.snapshot()], observedAt: Date.now(),
         operations: report.actions, sessions: report.sessions.map(row => bind(context, row)),
         ready: !!snapshot.snapshot.ready, pendingWindows: Number(snapshot.snapshot.pendingWindows) || 0, legacy: report };
     },
