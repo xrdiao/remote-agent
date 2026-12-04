@@ -1194,3 +1194,11 @@ NUC 上包装器启动的 CLI 1.5.23 完成隔离提示，ACP v1 返回 `stopRea
 | 能力和文档 | 已修正 `149419b3`。Grok 新版编辑器会话不受管。Devin 能力区分共享目录和两个历史交接方向，保留原生 `-32015` 持有证据。范式、接入、外部接口和 MCP 文档与回执对齐。 |
 
 新增四条回归。全量 **478 通过、0 失败**。syntax、imports、page-exports、protocol、app-shell、arch 全过，arch 基线未调整。候选指纹 `e1812b71a7fbdbd13bf92ccc4e09e30e73423b75dcd4537c985efc4ceef213be`。本轮离线审计通过，候选可以进入另行授权的部署验收。
+
+## v571 发布第一阶段
+
+### 版本冻结
+
+从正式 v570（`473fba89`）到 v571 候选（`e72e4450493d9a9d9860a3401d74d4338420012a`）。前端版本字段已经随 `c53e3ac1` 推进至 v571。本次核对 `APP_VERSION`、Service Worker 缓存名、`js/core.js?v=571` 和 `js/overview.js?v=571` 在 HTML 和预缓存清单中的版本，沿用该冻结版本。全量回归 478 通过、0 失败，六项 check 全过。
+
+产品指纹 `e1812b71a7fbdbd13bf92ccc4e09e30e73423b75dcd4537c985efc4ceef213be`。NUC 用 SHA-256 校验过的增量 Git bundle 收到该对象。部署顺序为 NUC 先验收，lihe 交由 Muse 切换。
