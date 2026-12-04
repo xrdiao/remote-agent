@@ -57,7 +57,8 @@ function fixture(t, post) {
     }),
   };
   const restart = () => { events?.close(); events = createMcpEvents(options); };
-  const call = (action, params, access = reader) => events.handle('events/' + action, params, access, () => true);
+  const call = (action, params, access = reader, signal) =>
+    events.handle('events/' + action, params, access, () => true, undefined, signal);
   const spec = (kind = 'completed', filters = {}, delivery = pull) =>
     ({ name: kind === 'work.wakeup' ? kind : 'task.' + kind, arguments: { target, project_path: root, ...filters }, delivery });
   const emit = (kind, suffix, extra = {}, publish = true) => {
@@ -167,6 +168,150 @@ test('JSON-RPC pull subscriptions deliver all task events in cursor order and AC
   assert.equal(f.posts.length, 0);
   console.log(JSON.stringify({ discovery: discovered.events.map(({ name, delivery }) => ({ name, delivery })),
     synthetic_pull_receipts: evidence, outbound_requests: f.posts.length }));
+});
+
+test('pull without wait_ms or with zero returns the same immediate result', { timeout: 2000 }, async t => {
+  const f = fixture(t);
+  const { id } = await f.call('subscribe', f.spec());
+  const empty = await f.call('pull', { id });
+  assert.deepEqual(empty, { id, cursor: '0', events: [], continuations: [], truncated: false });
+  assert.deepEqual(await f.call('pull', { id, wait_ms: 0 }), empty);
+  f.emit('completed', 'immediate');
+  const ready = await f.call('pull', { id, cursor: '0' });
+  assert.equal(ready.events[0].task_id, 'synthetic-immediate');
+  assert.deepEqual(await f.call('pull', { id, cursor: '0', wait_ms: 0 }), ready);
+  assert.deepEqual(await f.call('pull', { id, cursor: '0', wait_ms: 25000 }), ready);
+});
+
+test('JSON-RPC long pull wakes early for a matching event, preserves ACK and returns the current cursor on timeout', { timeout: 3000 }, async t => {
+  const f = fixture(t);
+  const rpc = await rpcFixture(t, f);
+  const spec = f.spec('completed', { app: 'codex' });
+  const subscribe = await rpc('subscribe', spec);
+  const { id } = subscribe.result;
+  const immediate = await rpc('pull', { id, cursor: '0' });
+  assert.deepEqual(immediate.result.events, []);
+  const start = performance.now();
+  let returned = false;
+  const waiting = rpc('pull', { id, cursor: '0', wait_ms: 25000 }).finally(() => { returned = true; });
+  await delay(25);
+  f.emit('completed', 'long-poll-wrong-app', { app: 'claude' });
+  f.emit('failed', 'long-poll-wrong-kind');
+  await delay(25);
+  assert.equal(returned, false);
+  f.emit('completed', 'long-poll-match');
+  const early = await waiting;
+  const earlyMs = Math.round(performance.now() - start);
+  assert.equal(early.result.cursor, '1');
+  assert.deepEqual(early.result.events.map(event => [event.cursor, event.task_id]), [['1', 'synthetic-long-poll-match']]);
+  const ack = await rpc('ack', ackParams(id, early.result.events[0]));
+  assert.equal(ack.result.delivery, 'handled');
+  const timeoutStart = performance.now();
+  const timeout = await rpc('pull', { id, cursor: '0', wait_ms: 40 });
+  const timeoutMs = Math.round(performance.now() - timeoutStart);
+  assert(timeoutMs >= 40);
+  assert.deepEqual(timeout.result, { ...immediate.result, cursor: '1' });
+  const invalidWait = await rpc('pull', { id, wait_ms: 25001 });
+  assert.equal(invalidWait.error.data.reason, 'invalid_wait_ms');
+  const removed = rpc('pull', { id, cursor: '1', wait_ms: 25000 });
+  await delay(25);
+  const unsubscribe = await rpc('unsubscribe', spec);
+  assert.deepEqual(unsubscribe.result, {});
+  const afterUnsubscribe = await removed;
+  assert.equal(afterUnsubscribe.error.code, -32024);
+  assert.equal(f.posts.length, 0);
+  console.log(JSON.stringify({ synthetic_long_poll_receipts: { subscribe, immediate, early, earlyMs, ack, timeout,
+    timeoutMs, invalidWait, unsubscribe, afterUnsubscribe }, outbound_requests: f.posts.length }));
+});
+
+test('pull rejects invalid wait_ms and other event methods reject the new field', async t => {
+  const f = fixture(t);
+  const { id } = await f.call('subscribe', f.spec());
+  for (const wait_ms of [null, -1, 1.5, 25001, '100', true]) {
+    await assert.rejects(f.call('pull', { id, wait_ms }), { code: -32602, data: { reason: 'invalid_wait_ms' } });
+  }
+  await assert.rejects(f.call('status', { id, wait_ms: 0 }), { code: -32602 });
+  await assert.rejects(f.call('pull', { id, wait_ms: 25000 }, controller), { code: -32024 });
+});
+
+test('unsubscribe promptly ends all outstanding pulls for that subscription', { timeout: 2000 }, async t => {
+  const f = fixture(t);
+  const spec = f.spec();
+  const { id } = await f.call('subscribe', spec);
+  const checks = [1, 2].map(() => assert.rejects(f.call('pull', { id, wait_ms: 25000 }), { code: -32024 }));
+  await f.call('unsubscribe', spec);
+  await Promise.all(checks);
+});
+
+test('concurrent pulls all wake for a matching cursor without consuming retention', { timeout: 2000 }, async t => {
+  const f = fixture(t);
+  const { id } = await f.call('subscribe', f.spec());
+  const pulls = Array.from({ length: 3 }, () => f.call('pull', { id, wait_ms: 25000 }));
+  let laterReturned = false;
+  const later = f.call('pull', { id, cursor: '1', wait_ms: 25000 }).finally(() => { laterReturned = true; });
+  const before = await f.call('status', { id });
+  assert.deepEqual([before.queue, before.held, before.overflow], [0, 0, 0]);
+  f.emit('completed', 'concurrent-first');
+  const results = await Promise.all(pulls);
+  assert.deepEqual(results, Array(3).fill(results[0]));
+  assert.deepEqual(results[0].events.map(event => event.cursor), ['1']);
+  assert.equal(laterReturned, false);
+  f.emit('completed', 'concurrent-second');
+  assert.deepEqual((await later).events.map(event => event.cursor), ['2']);
+  assert.equal((await f.call('status', { id })).held, 2);
+});
+
+test('long pull ends when its subscription expires', { timeout: 2000 }, async t => {
+  const f = fixture(t);
+  const { id } = await f.call('subscribe', { ...f.spec(), ttlMs: 50 });
+  await assert.rejects(f.call('pull', { id, wait_ms: 25000 }), { code: -32024 });
+});
+
+test('long pull observes a shortened expiry after subscription renewal', { timeout: 2000 }, async t => {
+  const f = fixture(t);
+  const spec = f.spec();
+  const { id } = await f.call('subscribe', spec);
+  const waiting = assert.rejects(f.call('pull', { id, wait_ms: 25000 }), { code: -32024 });
+  assert.equal((await f.call('subscribe', { ...spec, ttlMs: 50 })).id, id);
+  await waiting;
+});
+
+test('long pulls end on request cancellation and service shutdown', { timeout: 2000 }, async t => {
+  const f = fixture(t);
+  const { id } = await f.call('subscribe', f.spec());
+  const { id: otherId } = await f.call('subscribe', f.spec('failed'));
+  const abort = new AbortController();
+  const cancelled = assert.rejects(f.call('pull', { id, wait_ms: 25000 }, reader, abort.signal), { code: -32024 });
+  const closing = [id, otherId].map(subscriptionId =>
+    assert.rejects(f.call('pull', { id: subscriptionId, wait_ms: 25000 }), { code: -32024 }));
+  abort.abort();
+  await cancelled;
+  f.events.close();
+  await Promise.all(closing);
+});
+
+test('manual work wakeups are visible to an outstanding pull', { timeout: 2000 }, async t => {
+  const f = fixture(t);
+  const { id } = await f.call('subscribe', f.spec('work.wakeup'));
+  const waiting = f.call('pull', { id, wait_ms: 25000 });
+  const receipt = f.events.manualWakeup({ action: 'wake', request_id: 'synthetic-long-work-wakeup',
+    subscription_id: id, project_path: f.root }, 1000);
+  assert.equal(receipt.state, 'queued');
+  assert.deepEqual((await waiting).events.map(event => [event.event_id, event.data.request_id]),
+    [[receipt.event_id, receipt.request_id]]);
+  assert.equal(f.posts.length, 0);
+});
+
+test('opt-in long pull reads the existing webhook fallback without changing webhook delivery', { timeout: 2000 }, async t => {
+  const f = fixture(t, input => input.verify ? undefined : { status: 400 });
+  const { id } = await f.call('subscribe', f.spec('completed', {}, webhook));
+  const waiting = f.call('pull', { id, wait_ms: 25000 });
+  f.emit('completed', 'long-poll-webhook-fallback');
+  const fallback = await waiting;
+  assert.deepEqual(fallback.events.map(event => [event.reason, event.task_id]),
+    [['delivery_failed', 'synthetic-long-poll-webhook-fallback']]);
+  assert.deepEqual(await f.call('pull', { id }), fallback);
+  assert.deepEqual(f.posts.map(post => Boolean(post.verify)), [true, false]);
 });
 
 test('pull subscription backfill only retains matching events for the new pull subscription', async t => {

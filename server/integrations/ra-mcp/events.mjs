@@ -55,6 +55,7 @@ const forbidden = () => { throw new McpError(-32024, 'Event access denied'); };
 const quota = () => { throw new McpError(-32025, 'Event subscription limit reached'); };
 const backoff = [1000, 5000, 30000, 120000];
 const ttlMax = 7 * 86400000;
+const pullWaitMax = 25000;
 const proofWindow = 5 * 60000;
 
 function filtersFor(args, name) {
@@ -129,6 +130,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     if (!subscriptions.has(record.subscription_id)) endRemovedWakeup(record);
   const verifications = new Map(), verifyRates = new Map(), requests = new Map(), active = new Map();
   const pendingOutbound = new Map();
+  const pullWaiters = new Map();
   let timer, closed = false, restorePending = restoreDesktopTaskId;
   const outboundKey = task => JSON.stringify([task.owner, task.taskId, task.name, task.occurrence]);
   function assignCursor(row) {
@@ -199,6 +201,26 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       && (!task.threadId || row.threadId === task.threadId));
   const live = row => !closed && subscriptions.get(row.id) === row && row.expiresAt > Date.now()
     && allowed(row.owner) && row.filters.target === targetId();
+  function wakePulls(row) {
+    for (const finish of pullWaiters.get(row) || []) finish();
+  }
+  function waitForPullChange(row, timeout, signal) {
+    return new Promise(resolve => {
+      if (signal?.aborted) return resolve();
+      const waiters = pullWaiters.get(row) ?? new Set();
+      const finish = () => {
+        clearTimeout(timeoutId);
+        signal?.removeEventListener('abort', finish);
+        waiters.delete(finish);
+        if (!waiters.size) pullWaiters.delete(row);
+        resolve();
+      };
+      const timeoutId = setTimeout(finish, timeout);
+      waiters.add(finish);
+      pullWaiters.set(row, waiters);
+      signal?.addEventListener('abort', finish, { once: true });
+    });
+  }
   function endRemovedWakeup(record) {
     if (record?.state === 'queued' || record?.state === 'sending') {
       record.state = record.state === 'queued' ? 'cancelled' : 'unconfirmed';
@@ -213,7 +235,9 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       const pending = isPull(row) ? [...(row.held || []), ...(row.overflow || [])] : row.queue;
       for (const item of pending) endRemovedWakeup(wakeups.get(item.event.data.request_id));
     }
-    return subscriptions.delete(id);
+    const removed = subscriptions.delete(id);
+    if (removed) wakePulls(row);
+    return removed;
   }
   function manualWakeup(params, uid) {
     if (!params || !['wake', 'status'].includes(params.action)
@@ -262,6 +286,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       else row.queue.pop();
       throw error;
     }
+    if (retained) wakePulls(row);
     schedule();
     return { ...record };
   }
@@ -351,6 +376,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       }
     }
     if (closed || subscriptions.get(row.id) !== row) return;
+    let retained;
     if (status === 410 || item.settlement?.httpStatus === 410 || !live(row)) remove(row.id);
     else if (!item.settlement && transient && item.attempt < retry.length) item.nextAt = Date.now() + retry[item.attempt++];
     else if (accepted || item.settlement?.state === 'accepted') {
@@ -365,14 +391,15 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     } else {
       const reason = item.settlement?.state === 'unconfirmed' ? 'unconfirmed'
         : transient ? 'retry_exhausted' : failure ? 'disconnected' : 'delivery_failed';
-      const held = retain(row, item.event, { project: item.project, continuation: item.continuation, nativeRefs: item.nativeRefs,
+      retained = retain(row, item.event, { project: item.project, continuation: item.continuation, nativeRefs: item.nativeRefs,
         verification: item.verification, handledAt: item.handledAt }, reason, {
         attempt: item.attempt, httpStatus: status ?? item.settlement?.httpStatus, errorReason: failure?.reason,
         settlement: item.settlement });
-      if (held) row.queue.shift();
+      if (retained) row.queue.shift();
       else item.nextAt = Date.now() + backoff.at(-1);
     }
     persist();
+    if (retained) wakePulls(row);
     flushOutbound();
   }
 
@@ -477,6 +504,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
           for (const [row, previous] of exhausted) row.retentionExhausted = previous;
           throw error;
         }
+        for (const change of added) if (change.stored !== 'queue') wakePulls(change.row);
       }
       if (pendingKey) pendingOutbound.delete(pendingKey);
       if (added.some(change => !isPull(change.row))) schedule();
@@ -554,15 +582,17 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     const remaining = Math.max(0, row.expiresAt - Date.now());
     return row.expiresAt - Math.min(3600000, Math.max(1000, Math.floor(remaining / 5) || 1000));
   }
-  function ownedSubscription(params, owner) {
-    if (!validFields(params, methodFields(params)) || !ref(params.id, 80)) invalid();
+  function ownedSubscription(method, params, owner) {
+    if (!validFields(params, methodFields(method, params)) || !ref(params.id, 80)) invalid();
     const row = subscriptions.get(params.id);
     if (!row || row.owner.device !== owner.device || row.owner.client !== owner.client || !live(row)) forbidden();
     return row;
   }
-  function methodFields(params) {
-    return params.event_id !== undefined ? ['id', 'event_id', 'verification', '_meta']
+  function methodFields(method, params) {
+    const fields = params.event_id !== undefined ? ['id', 'event_id', 'verification', '_meta']
       : params.cursor !== undefined ? ['id', 'cursor', '_meta'] : ['id', '_meta'];
+    if (method === 'events/pull') fields.push('wait_ms');
+    return fields;
   }
   function heldView(item, pull) {
     return { event_id: item.event?.eventId || item.eventId, name: item.event?.name || item.name,
@@ -587,8 +617,25 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       thread_id: item.thread_id || '', waiting_reason: item.waiting_reason || '', next_action: item.next_action,
       at: Number.isFinite(item.at) ? new Date(item.at).toISOString() : null }));
   }
-  function retention(method, params, owner) {
-    const row = ownedSubscription(params, owner);
+  function pullSnapshot(row, after) {
+    const pull = isPull(row);
+    const entries = [...(row.held || []), ...(row.overflow || [])].filter(item => Number(item.cursor) > after);
+    if (pull) entries.sort((a, b) => Number(a.cursor) - Number(b.cursor));
+    return { id: row.id, cursor: String(row.cursorAt || 0), events: entries.map(item => heldView(item, pull)),
+      continuations: continuationView(row), truncated: Boolean(row.retentionExhausted) };
+  }
+  async function waitForPull(row, after, wait, authorized, signal) {
+    const deadline = performance.now() + wait;
+    while (true) {
+      if (signal?.aborted || !authorized() || !live(row)) forbidden();
+      const snapshot = pullSnapshot(row, after);
+      const remaining = deadline - performance.now();
+      if (snapshot.events.length || remaining <= 0) return snapshot;
+      await waitForPullChange(row, Math.min(Math.ceil(remaining), row.expiresAt - Date.now()), signal);
+    }
+  }
+  function retention(method, params, owner, authorized, signal) {
+    const row = ownedSubscription(method, params, owner);
     const pull = isPull(row);
     if (method === 'events/status') {
       const last = !pull && (row.held?.at(-1) || row.overflow?.at(-1));
@@ -605,10 +652,10 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     if (method === 'events/pull') {
       if (params.cursor != null && (typeof params.cursor !== 'string' || !/^[0-9]{1,15}$/.test(params.cursor))) invalid();
       const after = params.cursor == null ? 0 : Number(params.cursor);
-      const entries = [...(row.held || []), ...(row.overflow || [])].filter(item => Number(item.cursor) > after);
-      if (pull) entries.sort((a, b) => Number(a.cursor) - Number(b.cursor));
-      return { id: row.id, cursor: String(row.cursorAt || 0), events: entries.map(item => heldView(item, pull)), continuations: continuationView(row),
-        truncated: Boolean(row.retentionExhausted) };
+      const wait = Object.hasOwn(params, 'wait_ms') ? params.wait_ms : 0;
+      if (!Number.isInteger(wait) || wait < 0 || wait > pullWaitMax)
+        throw new McpError(-32602, 'wait_ms must be an integer from 0 to 25000', { reason: 'invalid_wait_ms' });
+      return wait ? waitForPull(row, after, wait, authorized, signal) : pullSnapshot(row, after);
     }
     if (!ref(params.event_id, 80)) invalid();
     const item = (pull ? [...(row.held || []), ...(row.overflow || []), ...(row.pullHandled || [])]
@@ -657,14 +704,14 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       run_now: false };
   }
 
-  async function handle(method, params = {}, access, authorized, note) {
+  async function handle(method, params = {}, access, authorized, note, signal) {
     if (!access || !hasRead(access.scope) || !authorized()) forbidden();
     if (method === 'events/list') {
       if (!validFields(params, ['cursor', '_meta']) || params.cursor != null) invalid();
       return { events: definitions };
     }
     if (method === 'events/status' || method === 'events/pull' || method === 'events/ack')
-      return retention(method, params, { device: access.device.id, client: access.client });
+      return retention(method, params, { device: access.device.id, client: access.client }, authorized, signal);
     const subscribing = method === 'events/subscribe';
     if (!validFields(params, subscribing ? ['name', 'arguments', 'delivery', 'cursor', 'ttlMs', '_meta']
       : ['name', 'arguments', 'delivery', '_meta'])) invalid();
@@ -759,6 +806,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
         }
         throw new McpError(-32603, 'Event subscription storage unavailable');
       }
+      if (previous) wakePulls(row);
       note?.('persisted');
       void recoverDurableEvents(pull ? row : undefined);
       if (!pull) schedule();
@@ -772,6 +820,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     closed = true;
     clearTimeout(timer);
     unsubscribeSource();
+    for (const row of pullWaiters.keys()) wakePulls(row);
     for (const controller of active.values()) controller.abort();
   } };
 }

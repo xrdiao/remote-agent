@@ -971,3 +971,11 @@ NUC 包装器上的 agy 1.5.23 通过隔离实测。RA 侧在修复工作树运�
 - `42c983d0` 根据 NUC 验证过的 MCP 2026-07-28 目录和工具回执，接入 Fusion Main 的私有 stdio 通道。首轮须先确认工具目录。Fusion Main 在 NUC 的原生注入探针和离线 Provider 均通过，正式 PWA 与主控、Worker 闭环等待 Prompt 3。
 
 全量回归 407 通过、0 失败，本轮新增 3 条 agy 回归。syntax、imports、page-exports、protocol、app-shell、arch 全通过。候选运行时指纹 `e32fe23209295112950fb71b98c25a8d7d585e96183ffd9a57bac46966cd6f7b`，QA 指纹 `8e41f3942eb98e4d0358072230d6041b23d543bd9ce329064a189409e4229a27`。原始回执在修复树 `_shots/agy-followup/`。八个本轮新建 NUC 会话及两个测试终端均已关闭，见 [会话清单与证据](agy-integration.md#nuc-补测与接入结果)。
+
+### RA MCP 事件拉取长轮询
+
+原来的 `events/pull` 每次只读取当前保留队列，空闲客户端需反复发起请求。新增可选整数 `wait_ms`，范围 0–25000 毫秒，省略或传 0 时立即返回。匹配事件持久化后唤醒同一订阅的所有等待请求，各自按原 cursor 读回。请求超时则返回空列表和当前 cursor。退订、订阅到期、请求取消和事件服务关闭会清理等待。等待独立于保留配额，ACK 证据、webhook 签名挑战、投递及重试沿用现有协议。
+
+新增 10 条合成回归。JSON-RPC 验证覆盖登记、即时空回执、提前唤醒、ACK、超时、非法参数及退订释放。合成任务 `synthetic-long-poll-match` 使用 25 秒等待，约 51 毫秒返回，并收到 `delivery=handled`。后续 40 毫秒等待返回空列表、cursor 为 `1`。出站 webhook 请求为零。原始回执与日志位于修复工作树 `_shots/ra-mcp-event-pull-wait/`，客户端用法见 [通用 MCP 事件订阅](../integrations/ra-mcp.md#通用-mcp-事件订阅)。
+
+全量离线回归 417 通过、0 失败，syntax、imports、page-exports、protocol、app-shell、arch 全通过。运行时指纹 `57c39ce80707e1662201849921f79b8b20db943d5c69a582ca702479afb16968`，QA 指纹 `927b67018bc145f58eabbdafe71c44490d63b6f08fe1cee9c1cb1eeba02260e0`。
