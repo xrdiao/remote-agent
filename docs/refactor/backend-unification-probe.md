@@ -128,6 +128,18 @@ Google 文档描述了 CLI `/resume` 的桌面导入流程。导入会把上下�
 
 本轮仅创建一个 CLI 会话，已原生关闭，持久记录保留供目视核对。隔离桌面探针退出时终止本轮进程。NUC 测试终端关闭回执为 `9b2e7fdd-d607-4f1c-b159-df01caad9aef`，`closed=true`。原始证据见 `_shots/backend-probe/agy-desktop-nuc.json`。
 
+### Antigravity CLI 的 RA 目录与续写复验
+
+本轮按 CLI 单路验收。只用 NUC `~/atest/agy-accept/ra-visual-289nOF`，先由包装器 `agy acp` 新建并发送一轮，再使用原生 `session/close`。已配对的专用浏览器核对 NUC v570 的页面资源和 Service Worker。未加载本地候选到正式服务。
+
+| 项目 | 结果 | 证据 |
+| --- | --- | --- |
+| CLI 会话出现在 RA 统一目录 | PASS | CLI 1.5.23 / ACP v1 的原生会话 `e24874b6-5a4c-4384-8891-d2d130a74876` 首轮为 `stopReason=end_turn`。RA MCP 按 agy 列出同一 ID 和精确项目，PWA Antigravity 项目下出现同一会话卡片。点击卡片打开并读回 CLI 首轮原生回复。 |
+| PWA 在原会话续写 | PASS | 操作 `7ed672d9-9f3a-4517-a0d9-9dd155d8c557`，原请求标识 `1e3b4dc393e64d19af5f38b92a38f6cc`，回执绑定同一项目和会话。PWA 和 `read_session` 都读回两条用户消息和两条助手回复，续写只出现一次。普通历史片段使用 `agy-replay-*` 显示键，不能作为原生消息 ID。 |
+| RA 桌面覆盖 | 未接入 | 正式能力回执对 agy 只列 `agy:acp`，`protocol_version=1`、`protected=true`。前次桌面隔离探查能通过 CDP pipe 枚举页面，未拿到项目归属或会话控制证据。同一个前次 QA ID 在 CLI 路径命中 1 次，在所查桌面路径命中 0 次。此证据支持存储与 RA 目录边界，桌面 GUI 的双向互见仍未验证。本轮按范围未打开桌面窗口，也未新建桌面会话。 |
+
+本轮唯一的会话 `e24874b6-5a4c-4384-8891-d2d130a74876` 由 `manage_session(action=close)` 操作 `58769eea-2f0c-43c2-8452-7078a02eeea3` 确认关闭，原生历史保留。专用 PWA 标签和本轮启动的浏览器进程已退出，测试终端关闭操作 `1c379d3f-7a80-4604-a857-4ed093f04684` 返回 `closed=true`。回执和截图见修复树 `_shots/backend-probe/agy-visual-gate/`，原始 PNG 在 NUC 隔离项目的 `evidence/`。
+
 ## 测试资源与后续门槛
 
 - 一次性探针和机器回执均在 `_shots/backend-probe/`，没有修改产品源文件。测试产物仅包含合成数据。

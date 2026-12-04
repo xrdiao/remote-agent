@@ -100,7 +100,7 @@ Devin 后台使用受保护的 `RA_DEVIN_BIN` 绝对路径，或通过 PATH 与 
 | Devin | 原始验收未记录软件版本，确认 shared ACP renderer | b202ee3 免审批与需审批续写通过。legacy 和 Cloud 需要各自版本证据。 |
 | Claude | SDK 0.3.334 / CLI 2.1.334 | 实际 SDK 的隔离测试确认精确取消，b202ee3 NUC 的审批、收发和取消已有实机证据。只写证据明确关联的动作，实际 launcher 版本需独立确认。 |
 | OpenCode | 1.15.5 | 已证实 RA 原生失败判定与保留 SQLite 错误。服务未完成成功发送验收，版本仍为未验证。 |
-| Antigravity CLI | agy 1.5.23 / ACP v1 | NUC 经包装器核对握手、新建、列目录、文本及图片发送、effort 读回、文本加载、关闭。经原生 ACP 和隔离账本复测权限、取消、队列、项目文件和现代 stdio 工具。正式 PWA 与 Fusion 闭环待验。 |
+| Antigravity CLI | agy 1.5.23 / ACP v1 | NUC 经包装器核对握手、新建、列目录、文本及图片发送、effort 读回、文本加载、关闭。经原生 ACP 和隔离账本复测权限、取消、队列、项目文件和现代 stdio 工具。NUC v570 专用配对 PWA 已核对 CLI 会话目录、首轮历史和 PWA 续写。Fusion 闭环仍有延期项。见 [目录与续写复验](backend-unification-probe.md#antigravity-cli-的-ra-目录与续写复验)。 |
 
 实机任务 ID、回执与限制见 [native-driver-progress.md](native-driver-progress.md) 和 [v566-review.md](../repair/v566-review.md)。
 

@@ -6,7 +6,7 @@ NUC 的 agy 探查只通过 `~/.local/bin/agy`，项目位于 `~/atest/agy-accep
 
 ## 包装器
 
-NUC 的 `~/.local/bin/agy` 是指向包装脚本的符号链接，脚本使用 `exec`。包装脚本 SHA-256 为 `627e55ca00e87a67b3bf7b6180fb200f02d2e652ef0ada092ea16ffd064b044a`。通过用户正常终端的继承环境，`--version` 和 `models` 返回 0。ACP 进程通过 stdin 读 NDJSON，通过 stdout 返回 JSON-RPC，请求可用字符串 ID。关闭 stdin 后进程返回 0。对另一个已握手但未建会话的包装器进程发送 SIGTERM，等待结果为 −15。探查未移除网络环境变量，无法将包装器具体依赖缩小到某一变量。驱动保留完整的中继继承环境，包括 PATH、HOME 和大小写代理变量。使用仓库服务启动器的实例在其 JSON `environment` 中配置需要的代理变量，启动器已允许这些变量及 `RA_AGY_BIN`。NUC 服务配置由后续上线轮处理。
+NUC 的 `~/.local/bin/agy` 是指向包装脚本的符号链接，脚本使用 `exec`。包装脚本 SHA-256 为 `627e55ca00e87a67b3bf7b6180fb200f02d2e652ef0ada092ea16ffd064b044a`。通过用户正常终端的继承环境，`--version` 和 `models` 返回 0。ACP 进程通过 stdin 读 NDJSON，通过 stdout 返回 JSON-RPC，请求可用字符串 ID。关闭 stdin 后进程返回 0。对另一个已握手但未建会话的包装器进程发送 SIGTERM，等待结果为 −15。探查未移除网络环境变量，无法将包装器具体依赖缩小到某一变量。驱动保留完整的中继继承环境，包括 PATH、HOME 和大小写代理变量。使用仓库服务启动器的实例在其 JSON `environment` 中配置需要的代理变量，启动器已允许这些变量及 `RA_AGY_BIN`。本轮 NUC 正式能力读回 `protected: true`，服务配置未改。
 
 在使用网络防护的机器上，由该机服务配置将 `RA_AGY_BIN` 指向包装器的绝对路径。配置后只使用该入口，`list_app_capabilities` 报 `protected: true`。直接指向已知包装器的私有安装目标、不可执行包装器和握手失败分别返回明确错误。未设置时从 PATH 和 `~/.local/bin` 查找 `agy`，支持普通可执行文件，能力报 `protected: false`。找不到时返回 `agy_cli_unavailable`。模型目录和 ACP 共用这一启动选择。
 
@@ -71,3 +71,5 @@ NUC 的 `~/.local/bin/agy` 是指向包装脚本的符号链接，脚本使用 `
 ## 桌面传输探查
 
 NUC 的 Antigravity App 2.38.0 经正常防护入口启动，隔离进程的 CDP pipe 可返回浏览器版本及页面类型。现有 CLI 工作区会话可以按原 ID 从 ACP 回读。桌面会话的可操作界面、原生列表和回合控制尚未通过隔离实测，双路接入停在探查。`agy:acp` 仍是 RA 的实际传输。详见 [NUC 桌面与 CLI 探查](backend-unification-probe.md#antigravity-app--agy)。
+
+已用 NUC v570 的专用配对 PWA 验证 CLI 创建的会话可在 RA 目录打开，续写和回读保持同一原生会话。正式能力仅列 `agy:acp`。测试不加载本地候选。见 [目录与续写复验](backend-unification-probe.md#antigravity-cli-的-ra-目录与续写复验)。

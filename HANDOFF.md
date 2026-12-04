@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 正式 3939（lihe，`remote-agent.service`） | v570 `473fba89`，补丁模式，按本轮用户交接 | `bda7ca63…` |
 | NUC 3939 | v570 `473fba89`，检出模式，按本轮用户交接 | `bda7ca63…` |
-| `repair/v566`，`~/atest/ra-repair` | Codex 后台统一、Devin ACP 和 agy 可选防护本地候选，PWA v571，未部署 | `c578bb92cc0fd72212857b0e9d95c918ba9912b5b2499decebd4215cd9c87484` |
+| `repair/v566`，`~/atest/ra-repair` | Codex 后台统一、Devin ACP 和 agy 可选防护本地候选，PWA v571，未部署 | `6f0f3ecfe1d84aadd905c631d792c06bcb7379903bf5a706426fe05c19fcc9d8` |
 | `baseline/v538`，`~/atest/ra-v538` | lihe 正式 v538 功能基准 | `b8f30d26…` |
 | rong | 是否运行 3939 未核实 | — |
 
@@ -19,12 +19,12 @@ v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d
 - Grok CLI 2.0.9 的 ACP 已完成原生回执验证，未注册到 RA。Grok Build 3.32.25 的打包版阻止现有 CDP。已在同一隔离项目通过两条原生测试会话验证双向目录隔离。建议的交付范围是另行接入 ACP 单路，旧 `cursor:cdp` 留给兼容安装。见 [编辑器传输复核](docs/refactor/backend-unification-probe.md#grok-build-编辑器传输复核)。
 - Fusion 沿本轮前决策延期。曾观测到 SDK 精确完成回执到达时，Fusion 先把 Claude 子任务标为 UNKNOWN；agy 主控工具注入及实际派发已有分项证据。详见 [第五、六轮](docs/refactor/native-driver-progress.md)。
 - OpenCode 上次验收因服务环境 BLOCKED，本轮未复测。
-- agy 本地候选支持普通 CLI 与可选的 `RA_AGY_BIN` 包装器。NUC 隔离探查确认桌面 2.38.0 的 CDP pipe 能发现页面，尚无桌面会话控制回执，RA 当前只注册 ACP。CLI 原生文本历史缺少消息 ID，实测图片未回放，项目文件回放为链接。见 [agy 调研](docs/refactor/agy-integration.md)。
+- agy 本地候选支持普通 CLI 与可选的 `RA_AGY_BIN` 包装器。NUC 隔离探查确认桌面 2.38.0 的 CDP pipe 能发现页面，尚无桌面会话控制回执，RA 当前只注册 ACP。CLI 原生文本历史缺少消息 ID，实测图片未回放，项目文件回放为链接。NUC v570 的 PWA 已验证 CLI 新建会话可从 RA 目录打开并在原 ID 续写。见 [目录与续写复验](docs/refactor/backend-unification-probe.md#antigravity-cli-的-ra-目录与续写复验)。
 
 ## 待确认
 
 - 在 Devin Desktop 的隔离项目目视核对 `bristle-relish`。Grok 双路并管仍缺支持原编辑器会话和当轮审批的可交付传输。
-- 在 NUC 的 Antigravity App 隔离工作区目视核对是否显示 CLI 会话 `911636dd-8039-4811-8186-57e07b565d59`，并用新建的桌面测试 ID 做反向验证。
+- agy 桌面接入仍需隔离工作区的原生会话和控制回执。CLI 验收通过，桌面互见未纳入本轮验证。
 - rong 正式 3939 的运行状态与升级需求、`repair/v566` 与 `feature/ra-peer-tasks` 的主线关系、正式目录迁到直接 Git 检出的计划待另行核对。
 
 历史：[v566 修复与上线记录](docs/repair/v566-review.md) · [驱动整理进度](docs/refactor/native-driver-progress.md) · [本轮修复前交接](docs/history/HANDOFF-repair-rounds-20261202.md) · [Native Backend 之前](docs/history/HANDOFF-before-native-backend-20261202.md) · [长期规则](AGENTS.md) · [v563 验收基准](docs/baselines/codex-v563-operation-reference.md)
