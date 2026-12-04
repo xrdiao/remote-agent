@@ -20,13 +20,13 @@
 
 ## 当前任务
 
-v568 双机保持运行。Chrome 恢复后，四款软件的 PWA 冷重开和 Codex 跨入口取消已补测通过。Codex MCP 自动排队、两台 Fusion 最小闭环、Cursor 提问卡切回及 PWA 纯图片仍失败。Devin 自动审查不允许在原有窗口发锚点，新隔离窗口尚无就绪的本地连接。两台容量归零，任务账本没有新增 UNKNOWN。原始回执已补入同一个证据文件。
+v568 双机保持运行。Chrome 恢复后，四款软件的 PWA 冷重开和 Codex 跨入口取消已补测通过。Codex MCP 自动排队、两台 Fusion 最小闭环、Cursor 提问卡切回及 PWA 纯图片仍失败。Devin 获准在现有窗口操作隔离线程后，MCP 锚点仍因 Editor 根与线程 cwd 不一致而失败。原生单次审批、草稿保护和停原轮次通过。MCP 插话实际只投递一次至下一轮，原操作回执仍 UNKNOWN。两台容量归零，任务账本没有新增 UNKNOWN。原始回执已补入同一个证据文件。
 
 ## 已知问题与限制
 
 1. **Claude 只在 NUC 验收**。v568 的前台 Bash 审批与原生取消、PWA 冷重开通过。Fusion 主控首屏打开成功，首次发送被明确拒绝，提示「Fusion 主会话的原生工具尚未就绪」。@ 文件待测。
 2. **OpenCode 本机环境**：数据库结构与已装 1.15.5 不匹配（`session_message.seq NOT NULL`），发送被原生拒绝；需升级 OpenCode 或修复数据库，并把 `opencode serve` 改为独立服务（当前未运行）。
-3. **Devin 新隔离窗口的本地连接未就绪**。旧复测已记录空转录 `length` TypeError。Chrome 恢复后，PWA 在独立项目、原有窗口建了新 QA 线程，锚点发送被自动审查拦截。新专窗的 Local 选项未取得本地线程。需审批续写、停止、插话和草稿保留仍 BLOCKED。
+3. **Devin MCP 派发与回执**。获准补测后，锚点在派发预检报 `native_project_context_mismatch`，任务级审批续写仍缺有效锚点。原生单次批准和原轮次停止已验证。直发曾在 `send_control_disabled` 时拒绝。插话在下一轮完成，但回执仍 `UNKNOWN/native_immediate_send_unconfirmed_still_queued`。旧的新隔离窗口问题仍见进度文档。
 4. **Cursor PWA**。真实问题卡在切到 B 再回 A 后仍不恢复。纯图片上传后已有候选原生消息，图片数量核对失败，原发送回执待确认。保留未能归档的 QA 线程。Steer 入队再提升已有离线回归。
 5. **Codex VS Code 侧栏 WebView**：窗口内发送和控制没有实机证据。
 6. **已知不支持**：Claude Goal 暂停/恢复、undo/rewind；OpenCode 压缩完成没有可关联的原生回执。
@@ -43,7 +43,7 @@ v568 双机保持运行。Chrome 恢复后，四款软件的 PWA 冷重开和 Co
 ## 下一步
 
 1. 沿 v568 原操作定位 Codex 自动排队、两台 Fusion 闭环和 Cursor 提问卡、纯图片回执，证据见进度文档。
-2. Devin 有独立就绪的本地连接后，复测需审批续写、停止、插话和草稿保护。
+2. 沿原操作核对 Devin 派发的 Editor 根约束、发送门禁和插话队列投递回执，并补测任务级审批续写及取消终态。
 3. 处理 OpenCode 本机环境后补测。Claude 验收只在 NUC。
 
 历史：[v566 修复与上线记录](docs/repair/v566-review.md) · [驱动整理进度](docs/refactor/native-driver-progress.md) · [本轮修复前交接](docs/history/HANDOFF-repair-rounds-20261202.md) · [Native Backend 之前](docs/history/HANDOFF-before-native-backend-20261202.md) · [长期规则](AGENTS.md) · [v563 验收基准](docs/baselines/codex-v563-operation-reference.md)
