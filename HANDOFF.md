@@ -5,12 +5,12 @@
 | 位置 | 内容 | 产品指纹 |
 | --- | --- | --- |
 | 正式 3939（lihe，`remote-agent.service`） | v571 `e72e4450`，补丁模式，2026-12-04T18:34:33.316Z 已确认 | `e1812b71…` |
-| NUC 3939 | v571 `e72e4450`，检出模式，2026-12-04T18:24:38.013Z 已确认 | `e1812b71…` |
-| `repair/v566`，`~/atest/ra-repair` | Devin ACP 统一目录修复候选，PWA v571，实机复验待部署 | `cd6069ff68ab9fd7ce41d80dd6973aab7ba445668f2d637b77899b1619e6235a` |
+| NUC 3939 | v572 `4b36c9e8`，检出模式，2026-12-04T19:10:06.140Z 已确认 | `b4425f0f…` |
+| `repair/v566`，`~/atest/ra-repair` | v572 `4b36c9e8` 已冻结，lihe 部署单已就绪 | `b4425f0fd35597eea877b8c8fc2e1bf563d5cd2299a854df83cb4456564f01ae` |
 | `baseline/v538`，`~/atest/ra-v538` | lihe 正式 v538 功能基准 | `b8f30d26…` |
 | rong | 是否运行 3939 未核实 | — |
 
-v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d0fe69c2cea6cce57491f4374bf`。v571 产品指纹为 `e1812b71a7fbdbd13bf92ccc4e09e30e73423b75dcd4537c985efc4ceef213be`。NUC 复核 PID `877647`、`NRestarts=0`。lihe 由 Muse 切换并确认，复核 PID `458637`、`NRestarts=0`。六个原生软件为 Codex、Cursor（新版安装包为 Grok Build）、Devin、Claude、OpenCode 和 Antigravity CLI。Claude 与 agy 的正式验收在 NUC。
+v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d0fe69c2cea6cce57491f4374bf`。v571 产品指纹为 `e1812b71a7fbdbd13bf92ccc4e09e30e73423b75dcd4537c985efc4ceef213be`。v572 的 NUC 冒烟已通过，复核 PID `888353`、`NRestarts=0`。lihe 当前仍为 v571，复核 PID `458637`、`NRestarts=0`。六个原生软件为 Codex、Cursor（新版安装包为 Grok Build）、Devin、Claude、OpenCode 和 Antigravity CLI。Claude 与 agy 的正式验收在 NUC。
 
 ## 当前验证和限制
 
@@ -21,11 +21,11 @@ v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d
 - OpenCode 上次验收因服务环境 BLOCKED，本轮未复测。
 - agy 本地候选支持普通 CLI 与可选的 `RA_AGY_BIN` 包装器。NUC 隔离探查确认桌面 2.38.0 的 CDP pipe 能发现页面，尚无桌面会话控制回执，RA 当前只注册 ACP。CLI 原生文本历史缺少消息 ID，实测图片未回放，项目文件回放为链接。NUC v570 的 PWA 已验证 CLI 新建会话可从 RA 目录打开并在原 ID 续写。见 [目录与续写复验](docs/refactor/backend-unification-probe.md#antigravity-cli-的-ra-目录与续写复验)。
 
-- 本地候选已通过通用性和 Grok 增量审计，具备进入授权部署验收的离线条件。全量 478 通过、0 失败，六项 check 全过。见 [增量审计](docs/refactor/native-driver-progress.md#grok-acp-与通用性增量审计)。
+- 本地候选已通过通用性和 Grok 增量审计，具备进入授权部署验收的离线条件。v572 全量 479 通过、0 失败，六项 check 全过。见 [v572 上线第一阶段](docs/refactor/native-driver-progress.md#v572-上线第一阶段)。
 
 ## 待确认
 
-- lihe 三个后台基本回合及 events pull 已通过。统一目录遗漏 Devin ACP 会话，最终验收未通过，`origin/repair/v566` 仍为 `770d4ebf3a971ccc2ef574519788a4340ac0cc1f`。本地已补齐 Devin 的统一目录收集声明，部署后复验目录和容量。普通 Grok Build 编辑器会话仍由原生应用管理。见 [lihe 上线与最终验收](docs/refactor/native-driver-progress.md#lihe-上线与最终验收)。
+- Muse 持 `~/atest/ra-v566-delivery/v572-lihe-deploy.json` 切换 lihe。准备时账本仍有 1 条 RUNNING，切换前须重查。切换后复验 Devin ACP 统一目录、后台冒烟和容量，最终验证通过后只推送 `repair/v566`。见 [v572 上线第一阶段](docs/refactor/native-driver-progress.md#v572-上线第一阶段)。
 - agy 桌面接入仍需隔离工作区的原生会话和控制回执。CLI 验收通过，桌面互见未纳入本轮验证。
 - rong 正式 3939 的运行状态与升级需求、`repair/v566` 与 `feature/ra-peer-tasks` 的主线关系、正式目录迁到直接 Git 检出的计划待另行核对。
 

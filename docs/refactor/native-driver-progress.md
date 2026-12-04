@@ -1249,3 +1249,26 @@ Devin 增加 `ui.overviewOrder: 5`，复用统一概览的现有收集机制，�
 候选运行时指纹 `cd6069ff68ab9fd7ce41d80dd6973aab7ba445668f2d637b77899b1619e6235a`。
 
 全量回归 479 通过、0 失败。syntax、imports、page-exports、protocol、app-shell、arch 六项全过。
+
+## v572 上线第一阶段
+
+版本提交 `4b36c9e8`。同步 `APP_VERSION`、Service Worker 缓存名和 HTML/预缓存的 `js/core.js?v=572`。本轮沿用未改动的 `js/overview.js?v=571`。全量回归 479 通过、0 失败，syntax、imports、page-exports、protocol、app-shell、arch 六项全过。
+
+NUC 以检出模式从 v571 更新至 v572。候选 Git bundle 已校验 SHA-256，切换前及重启前的账本检查均为 `IN_FLIGHT_COUNT 0`。正式 HTTP 提供的 HTML、core、overview 和 Service Worker 与候选逐字节一致。原有 agy 包装器生效，CLI 1.5.23、ACP v1、`protected=true`。
+
+| NUC 冒烟 | 结果 | 回执 |
+| --- | --- | --- |
+| Claude 基本回合 | PASS | 任务 `cea5e14e-e8ed-4c3c-a51b-1bfb58c32ecf`，操作 `b54ab0af-cdbd-486b-9c6b-999becefcf5d`，原回合 `COMPLETED`，输出 `RA_V572_NUC_CLAUDE_OK`。线程 `6566a365-71a2-4748-b345-97fcefa3ad1d` 已归档，操作 `f3fc5766-b549-48bb-88eb-06dccc625467`。 |
+| agy 基本回合 | PASS | 任务 `42bc53b5-bcee-4e63-b799-831a63bbbebc`，操作 `15a7d482-5753-415c-9f68-7beebb32041a`，原回合 `COMPLETED`，输出 `RA_V572_NUC_AGY_PULL_OK`。线程 `45727f39-d389-43bf-8513-9d1a11e63bd3` 已关闭，操作 `832a77c0-df73-4777-9980-23ee50f51948`。 |
+| events pull | PASS | 复用上行 agy 任务及操作。订阅后 `wait_ms=25000` 在 3489 ms 返回事件 `evt_3452e0c3b8678baa83d27adbe8ad2cb4ba70b481d171665a5f51048467e06301`。核对任务、线程和原生回合后 ACK 为 `handled=true`，cursor `1` 后拉取为空，退订后状态返回 `-32024`。 |
+
+NUC 六软件容量均为 0，隔离身份的 UNKNOWN 来源为 0，临时订阅和配对身份已清理。2026-12-04T19:10:06.140Z 切换日志记录 `CONFIRMED`，指纹 `b4425f0fd35597eea877b8c8fc2e1bf563d5cd2299a854df83cb4456564f01ae`。复核服务 `active`，PID `888353`，`NRestarts=0`。远端切换日志为 `/home/oem/.agent-remote/deploy/release-1FvOUB/switch.log`。
+
+lihe 正式服务仍为 v571，PID `458637`，`NRestarts=0`。部署单 `/home/lihe/atest/ra-v566-delivery/v572-lihe-deploy.json`，确认窗 1800 秒，起始指纹 `e1812b71a7fbdbd13bf92ccc4e09e30e73423b75dcd4537c985efc4ceef213be`，目标指纹同 NUC。补丁排除 Markdown。正式源树的正向补丁和回滚补丁反向检查均通过，候选源树验证对应逆操作通过。两份补丁的 SHA-256 已复核。
+
+| 补丁 | SHA-256 |
+| --- | --- |
+| `v571-to-v572.patch` | `dd913cb1bae5e76555c4114afb2b62ab07391dc11e9640b60f8e2ad6a66ef0d5` |
+| `v572-to-v571-rollback.patch` | `86a2487bca1cc9fdcbd19b57620da5f42f6efdc01651c7170b838889d3fb8596` |
+
+lihe 预检账本有 1 条 RUNNING。本阶段仅准备部署单。Muse 切换前重查账本，切换后核对 Devin ACP 在统一目录可见且归属为 `devin:acp`。最终验收通过后再推送 `repair/v566`。原始回执为 `/home/lihe/atest/ra-v566-delivery/v572-accept-receipts.json`。
