@@ -67,11 +67,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\window_start\start-age
 
 | Agent | 默认端口 | 启动方式 |
 |---|---|---|
-| Cursor | 9222 | Linux：`cursor --remote-debugging-port=9222`；macOS：`./scripts/start-cursor.sh`；Windows 使用上述启动器 |
+| 支持 CDP 的旧版 Cursor | 9222 | Linux：`cursor --remote-debugging-port=9222`；macOS：`./scripts/start-cursor.sh`；Windows 使用上述启动器 |
 | Devin Desktop | 9223 | Linux：`./scripts/start-devin.sh`；其他平台为实际桌面可执行文件添加 `--remote-debugging-port=9223` |
 | Codex（VS Code 插件） | 9224 | Linux / macOS：`./scripts/start-codex.sh`；Windows：`code --remote-debugging-port=9224`；启动后打开 Codex 侧边栏 |
 
-已运行但没开启端口的应用，需要先保存工作并退出。**macOS 的 `start-cursor.sh` 会退出并重启 Cursor**。端口、可执行文件路径等配置见[安装教程](docs/getting-started.md)。
+Grok Build 3.32 起的正式安装包禁用了此处使用的调试参数，普通窗口仍可在电脑上使用。RA 当前无法通过窗口驱动操作该版本的会话。见[新版编辑器探查](docs/refactor/backend-unification-probe.md#grok-build-编辑器传输复核)。
+
+对支持调试端口的应用，已打开且未开启端口时需要先保存工作并退出。**macOS 的 `start-cursor.sh` 会退出并重启 Cursor**。端口、可执行文件路径等配置见[安装教程](docs/getting-started.md)。
 
 macOS 也可直接使用统一配对启动器，让它在后台准备中继和隧道：
 

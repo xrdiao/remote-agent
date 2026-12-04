@@ -75,7 +75,9 @@ Windows：双击 `window_start/pair.exe` 或运行 `window_start/pair.cmd`，同
 
 中继只能看到以调试端口启动的应用。如果应用已经开着，先退出再启动。只需启动你要使用的 Agent，无需全部启动。
 
-**Cursor（端口 9222）**
+**支持 CDP 的旧版 Cursor（端口 9222）**
+
+Grok Build 3.32 起的正式安装包禁用了调试启动参数。该版本的普通编辑器窗口可在电脑上使用，通过 RA 窗口驱动的目录与控制当前不可用。以下命令只适用于已支持 CDP 的旧版安装。见[新版编辑器探查](refactor/backend-unification-probe.md#grok-build-编辑器传输复核)。
 
 - macOS：`./scripts/start-cursor.sh`（会先退出 Cursor，再带端口重新打开）
 - Windows（PowerShell）：`& "$env:LOCALAPPDATA\Programs\cursor\Cursor.exe" --remote-debugging-port=9222`
@@ -157,7 +159,7 @@ npm run pair
 | `npm run devices -- remove <id>` | 移除设备（立即断开） |
 | `npm run 2fa` | 可选的 Authenticator 二次验证 |
 | `npm run reset` | 清除所有配对并关闭两步验证 |
-| `./scripts/start-cursor.sh` | macOS：以端口 9222 重启 Cursor |
+| `./scripts/start-cursor.sh` | macOS：为支持 CDP 的旧版 Cursor 开启 9222 |
 | `./scripts/start-codex.sh` | Linux/macOS：以端口 9224 启动 VS Code（Codex） |
 | `./scripts/start-devin.sh` | Linux：以端口 9223 启动 Devin |
 | `./scripts/service.sh install` | macOS：登录时运行中继，崩溃自动重启 |

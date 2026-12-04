@@ -65,11 +65,13 @@ Enable the debug port for each application you need:
 
 | Agent | Default port | Startup |
 |---|---|---|
-| Cursor | 9222 | Linux: `cursor --remote-debugging-port=9222`; macOS: `./scripts/start-cursor.sh`; Windows: use the launchers above |
+| Older Cursor builds with CDP support | 9222 | Linux: `cursor --remote-debugging-port=9222`; macOS: `./scripts/start-cursor.sh`; Windows: use the launchers above |
 | Devin Desktop | 9223 | Linux: `./scripts/start-devin.sh`; other platforms: add `--remote-debugging-port=9223` to the actual desktop executable |
 | Codex (VS Code extension) | 9224 | Linux / macOS: `./scripts/start-codex.sh`; Windows: `code --remote-debugging-port=9224`; open the Codex sidebar after startup |
 
-If an application is running without its port enabled, save your work and quit it first. **On macOS, `start-cursor.sh` quits and restarts Cursor.** See the [installation guide](docs/getting-started.en.md) for port and executable-path configuration.
+Packaged Grok Build releases from 3.32 onward reject the debug flags used here. You can still use the editor locally. RA currently cannot manage those editor sessions through its window driver. See the [editor transport probe](docs/refactor/backend-unification-probe.md#grok-build-编辑器传输复核).
+
+For applications that support the debug port, save your work and quit first if the application is running with the port disabled. **On macOS, `start-cursor.sh` quits and restarts Cursor.** See the [installation guide](docs/getting-started.en.md) for port and executable-path configuration.
 
 On macOS, you can also run the unified pairing launcher directly to prepare the relay and tunnel in the background:
 

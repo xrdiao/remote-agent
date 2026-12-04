@@ -75,7 +75,9 @@ Windows: double-click `window_start/pair.exe` or run `window_start/pair.cmd`. It
 
 The relay can only see an app that was started with a debug port. Quit the app first if it is already open. Start only the Agent(s) you want to use.
 
-**Cursor (port 9222)**
+**Older Cursor builds with CDP support (port 9222)**
+
+Packaged Grok Build releases from 3.32 onward reject these debug flags. The editor remains usable on the computer. The RA window driver cannot list or control sessions in that build. The commands below apply to older installations with CDP support. See the [editor transport probe](refactor/backend-unification-probe.md#grok-build-编辑器传输复核).
 
 - macOS: `./scripts/start-cursor.sh` (quits Cursor, then reopens it with the port)
 - Windows (PowerShell): `& "$env:LOCALAPPDATA\Programs\cursor\Cursor.exe" --remote-debugging-port=9222`
@@ -155,7 +157,7 @@ To fully turn off public access, run `kill <tunnel pid>`. The relay prints the P
 | `npm run devices -- remove <id>` | Remove a device (it disconnects immediately) |
 | `npm run 2fa` | Optional Authenticator two-step verification |
 | `npm run reset` | Forget all pairings and turn 2FA off |
-| `./scripts/start-cursor.sh` | macOS: restart Cursor with port 9222 |
+| `./scripts/start-cursor.sh` | macOS: open port 9222 for older Cursor builds with CDP support |
 | `./scripts/start-codex.sh` | Linux/macOS: start VS Code with port 9224 (Codex) |
 | `./scripts/start-devin.sh` | Linux: start Devin with port 9223 |
 | `./scripts/service.sh install` | macOS: run the relay at login and restart if it crashes |
