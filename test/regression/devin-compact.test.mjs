@@ -1128,6 +1128,26 @@ run('Devin recovers an UNKNOWN past continuation from its original operation wit
   assert.equal(touches('submitPrompt').length, before + 1);
 });
 
+run('Devin observes the original holder result after the queued successor becomes the current turn', async () => {
+  const prompt = 'Fixture original holder';
+  const { initial, row } = await priorTranscript('holder', prompt);
+  const { result: holder } = await submit('v569-original-holder', prompt, { session_policy: 'reuse', continue_task_id: initial.task_id });
+  const original = await get(holder.task_id);
+  assert.equal(original.state, 'RUNNING');
+  assert.equal(original.native_message_id, 'acp130');
+  const successor = nativeTranscriptMessage('user_message', 'fixture next queued turn', { clientMessageId: 'next-turn' });
+  row.transcript.messages.push(nativeTranscriptMessage('agent_message', 'exact holder reply'), successor,
+    nativeTranscriptMessage('agent_message', 'different next-turn reply'));
+  row.transcript.currentTurnId = 'next-turn';
+  assert.equal((await get(holder.task_id)).state, 'RUNNING', 'the next turn alone is not terminal proof');
+  row.transcript.turnStats[original.native_turn_id] = { cause: 'complete' };
+  const done = await get(holder.task_id);
+  assert.equal(done.state, 'COMPLETED');
+  assert.equal(done.native_turn_id, original.native_turn_id);
+  assert.equal(done.native_result_id, 'acp131');
+  assert.equal(done.output, 'exact holder reply');
+});
+
 run('Devin exact idle ACP transcript without a reply releases the original task', async () => {
   const row = session();
   loadedTranscript(row, []);

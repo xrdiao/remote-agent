@@ -147,8 +147,23 @@ async function readDevinTaskProgress(cdp, row, args, receipt) {
     && (args.expected_cancel_turn_id === undefined || args.expected_cancel_turn_id === id);
   const bound = (turnId, extra) => ({ available: true, currentTurn: true,
     lastUserMessageId: receipt, nativeTurnId: turnId, ...extra });
-  const native = await readDesktopPage(cdp, row,
+  let native = await readDesktopPage(cdp, row,
     `(${readDevinObservation.toString()})(${JSON.stringify(row.threadId)}, ${JSON.stringify(receipt)}, ${args.occupancy === true}, ${JSON.stringify(args.expected_cancel_turn_id)})`);
+  // The current-turn projection stops reporting the holder as soon as ACP
+  // advances an enqueued message. Read the original receipt's transcript
+  // span and require its own native completion evidence.
+  if (!native && isDevinAcpReceipt(receipt) && args.expected_turn_id != null && args.expected_cancel_turn_id == null) {
+    const historical = await readDesktopPage(cdp, row,
+      `(${readDevinHistoricalReply.toString()})(${JSON.stringify(row.threadId)}, ${JSON.stringify({
+        prompt: args.expected_prompt, receipt, expectedTurn: args.expected_turn_id,
+      })})`);
+    if (historical?.thread === row.threadId && historical.providerId === 'devin-cli'
+        && historical.messageId === receipt && historical.turnId === args.expected_turn_id
+        && isDevinAcpReceipt(historical.replyId) && Number(historical.replyId.slice(3)) > Number(receipt.slice(3))) {
+      native = { ...historical, active: false, request: null, pending: [], terminal: { status: 'completed' },
+        human: { i: historical.messageId, t: historical.userText } };
+    }
+  }
   if (native?.thread !== row.threadId || native.providerId !== 'devin-cli' || !isDevinAcpReceipt(receipt)
       || native.human?.i !== receipt || !matchesDevinNativePrompt(native.human.t, args.expected_prompt)
       || !matchesTurn(native.turnId) || !Array.isArray(native.pending)) fail('devin_native_turn_unverifiable');
@@ -189,17 +204,18 @@ export function devinRecoveryWindow(task) {
   return { dispatchedAt: boundary.at, deadline: Math.min(task.updated, boundary.at + timing('devin_history_match')) };
 }
 
-function readDevinHistoricalReply(thread, { prompt, dispatchedAt, deadline }) {
+function readDevinHistoricalReply(thread, { prompt, dispatchedAt, deadline, receipt, expectedTurn }) {
   const data = devinSessionData(thread), session = devinSessionRecord(thread), legacy = devinLegacy();
   const messages = devinConfirmedTranscript(thread, data, session);
-  if (session?.providerId !== 'devin-cli' || !messages
+  if (session?.providerId !== 'devin-cli' || !messages || data.optimisticMessages?.length
       || legacy && !devinLegacyBinding(legacy, thread, session.providerId)) return null;
 
   const candidates = [];
   for (const [index, row] of messages.entries()) {
     if (row.kind !== 'user_message') continue;
     const human = devinMessageItems([row], 'acp', index)[0];
-    if (human?.sentAt >= dispatchedAt && human.sentAt <= deadline && devinNativePromptMatches(human.t, prompt))
+    if (human && (receipt ? human.i === receipt : human.sentAt >= dispatchedAt && human.sentAt <= deadline)
+        && devinNativePromptMatches(human.t, prompt))
       candidates.push({ index, row, human });
   }
   if (candidates.length !== 1) return null;
@@ -208,13 +224,22 @@ function readDevinHistoricalReply(thread, { prompt, dispatchedAt, deadline }) {
   const turnIds = new Set(row.content.map(block => block._meta?.['cognition.ai/clientMessageId']).filter(Boolean));
   if (!turnIds.size) for (const block of row.content) if (block.messageId != null) turnIds.add(block.messageId);
   const [turnId] = turnIds;
-  if (turnIds.size !== 1 || !(typeof turnId === 'string' && turnId || Number.isSafeInteger(turnId))) return null;
+  if (turnIds.size !== 1 || !(typeof turnId === 'string' && turnId || Number.isSafeInteger(turnId))
+      || receipt && expectedTurn !== turnId) return null;
   const sameTurn = Object.values(devinAgentRequests(thread)).filter(request => request.method === 'session/prompt'
     && (request.turnId === turnId || request.id === turnId || request.params?._meta?.['cognition.ai/clientMessageId'] === turnId));
   if (sameTurn.some(request => ['started', 'failed'].includes(request.status) || request.result?.stopReason === 'cancelled')) return null;
   if (data.turnStats?.[turnId]?.cause !== 'complete' && !sameTurn.some(request => request.status === 'completed')) return null;
 
   const next = messages.findIndex((message, n) => n > index && message.kind === 'user_message');
+  if (receipt) {
+    // A mid-turn addition can put a second user row in the same turn. Only
+    // a successor with an independently identified turn closes this span.
+    if (next < 0) return null;
+    const successor = new Set(messages[next].content.flatMap(block =>
+      block._meta?.['cognition.ai/clientMessageId'] ?? block.messageId ?? []));
+    if (successor.size !== 1 || successor.has(turnId)) return null;
+  }
   if (next < 0 && (session.status !== 'idle' || data.promptInFlight || data.pendingPrompts > 0
       || data.optimisticMessages?.length || data.lastPromptStopReason === 'cancelled'
       || Object.keys(devinClientRequests(thread)).length)) return null;
@@ -223,9 +248,10 @@ function readDevinHistoricalReply(thread, { prompt, dispatchedAt, deadline }) {
     const text = devinMessageText(message.content);
     return text.trim() ? [{ id: 'acp' + (index + 1 + offset), text: text.slice(0, 16000) }] : [];
   });
-  if (replies.length !== 1) return null;
+  if (receipt ? !replies.length : replies.length !== 1) return null;
+  const reply = replies.at(-1);
   return { thread, providerId: session.providerId, messageId: human.i, messageAt: human.sentAt, userText: human.t,
-    turnId, replyId: replies[0].id, reply: replies[0].text };
+    turnId, replyId: reply.id, reply: reply.text };
 }
 
 async function checkedDevinTaskRead(source, row, project, read) {
