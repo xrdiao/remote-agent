@@ -54,3 +54,30 @@ RA_TASK_TIMING='{"desktop_prompt_ack":10000,"late_receipt_deadline":60000}'
 ```
 
 等待值填正整数毫秒，重试次数填正整数，退避序列填正整数数组。未指定或无效的值使用原默认值。RA_DISPATCH_OBSERVATION_INTERVAL_MS 和 RA_NATIVE_CANCEL_CONFIRM_TIMEOUT_MS 的有效值优先于 JSON 中的对应键，兼容既有部署。中继初始化 CDP 注入工厂时把同一配置的 renderer 子集注入页面，部署时在启动进程前设置环境。
+
+## 补充窗口
+
+| 位置 | 默认值 | 到期结果及配置键 |
+| --- | --- | --- |
+| server/drivers/shared/desktop-task-runtime.mjs 的 waitForAck | 45 次 × 100 | 没读到精确桌面事件则保留原操作审计，desktop_event_ack_attempts / desktop_event_ack_poll。 |
+| server/drivers/shared/window-session.mjs 的 readDesktopDispatchSettings | 4,000 | 当前窗口或同会话持有方的设置无法核实，路由不将缓存当成已确认的 idle，desktop_routing_read。 |
+| server/drivers/claude/sdk.mjs 的 CLI agents 与 auth 探测 | 3,500 | 探测未完成返回 unknown，只有明确未登录才能给认证失败，claude_cli_probe。 |
+| server/drivers/codex/app-server/directory.mjs 与 state.mjs 的原生目录和线程读取 | 3,000 | 读取超时不能确认原生线程归属，codex_native_directory_rpc。 |
+| server/drivers/codex/ui/settings-owner.mjs | 30,000，120 或 30 轮询 | 找不到所选设置 owner 时退出，codex_settings_open / codex_settings_open_poll / codex_settings_move_poll。 |
+| server/drivers/codex/ui/index.mjs 的 ensureCodexReady | 25,000，150 轮询，侧栏打开命令重试间隔 5,000 | 到期停止等待 WebView。重试的是打开侧栏命令，提示词没有发送，codex_sidebar_ready / codex_sidebar_poll / codex_sidebar_retry。 |
+| server/agent/menus.mjs 的设置读回 | 1,200，30 轮询 | Fast 或桌面设置仍未核实，settings_readback / settings_readback_poll。 |
+| server/drivers/cursor/ui.mjs 的输入框就绪 | 1,800，25/35/50/75/100/150 退避 | 无法核实所选输入框时阻止后续发送，cursor_composer_ready / cursor_composer_poll。 |
+| server/fusion/controller.mjs 的工具回执复查 | 250 | 只沿既有 tool effect 复读回执，fusion_reply_poll。 |
+| server/fusion/agent.mjs 的发送补证据 | 软期限保留 30,000，之后一次最多 5,000 的观察窗口 | 复用同一 attempt、binding、message 和 generation 的 observer。到期仍无证据才结束，fusion_receipt / fusion_receipt_grace。 |
+
+## UNKNOWN 来源
+
+get_task 与原 operation_status 的任务快照携带 unknown_origin，包括 phase、window、basis、reason 和 observed_at。命中已知配置窗口时附 configured_ms。证据不支持精确窗口的原生故障、断连和身份变化可返回 window=null。旧账本保持原记录，读取时标为 legacy。原任务后来恢复终态时，账本仍保留该来源用于审计。
+
+MCP 的 ra_read action list_task_unknown_sources 接受可选 app。聚合当前配对设备仍为 UNKNOWN 的任务，按 app、phase、window、basis、reason 返回计数。汇总使用本机任务索引，含完整性标记。无需原生连接，且不会重新派发。
+
+## 最终写入顺序
+
+PWA 的发送、队列变更、停止及原生请求应答，MCP 的会话发送、任务停止及审批，Fusion 的派发、停止及交互共享会话写入占用。同一 Codex thread 的桌面与后台绑定落入同一个本机写入域。远端身份按宿主区分。
+
+先进入原生预检和提交区段的操作持有占用直到初次调用结束。后来者在原生写入或记录取消、审批意图之前得到 native_session_claimed。已有持久队列继续按原 ID 等待并在真正写入时竞争，Claude next-turn 提升也遵循该规则。Fusion 在提交或停止的占用范围内重读同一原生回合。取消、批准、排队继续核对原生请求、回合和 generation。读历史、进度复查和其他会话不受该占用影响。

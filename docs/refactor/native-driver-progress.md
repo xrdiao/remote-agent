@@ -690,3 +690,29 @@ OpenCode 纳入脚本用例矩阵。两台能力表都返回 `native_api_unavail
 - **重启门禁**。lihe 能对原 5 个 Codex 任务执行 `before-restart`，读取原终态并核对所有软件容量为空，退出 0。运行代际为 `192bd6d076244a7ba6abed9d6dfe908a`，PID 1259652，`NRestarts=0`。两台正式中继的 `after-restart` 实机结果为 BLOCKED。离线夹具通过独立启动代际验证了前后核对，并断言没有新增派发。
 - **证据与验证**。五轮的 JSON、Markdown 和原键账本，以及 lihe 的重启前检查点均在 [实机证据](../../_shots/mcp-acceptance/evidence/) 下。首轮和定向复测单独保留，覆盖脚本对 native queue 路由、旧版设置菜单和 Codex 命令批准引号的调整。全量回归 310 通过、0 失败。syntax、imports、page-exports、protocol、app-shell、arch 全过。
 - 本地实现提交为 `d8a20a9`，验收工具指纹为 `3e8682ef15e358632faf89979f60d85569b8df558445ab0eeacd05ad47cde191`。
+
+## 状态判定时间窗与多入口并发
+
+审计基线为 106e4ce。[时间窗与写入顺序清单](timing-audit.md) 记录状态影响、默认值和可调参数。共享模块集中 98 个预算、轮询或重试参数。RA_TASK_TIMING 接受 JSON，保留原默认值和现有的取消、占用环境变量。Fusion 增加独立的有限补证据窗口。
+
+- 多入口对同一原生会话的写入使用共同占用。PWA、MCP、Fusion 在锁内复查归属，停止时重读准确回合。显式持久队列在冲突时保留原任务 ID，随后只提交一次。并发夹具还验证同一 Codex 线程的桌面和后台归并、其他会话可独立执行、已拒绝的动作不变更审批或取消账本。
+- MCP 任务的 UNKNOWN 记录包含阶段、来源、原因和已知配置窗口。ra_read 的 list_task_unknown_sources 按当前配对设备和可选 app 读取聚合。当前不再 UNKNOWN 的任务不计入汇总，原有诊断在账本中保留。旧记录显示 legacy。
+- OpenCode 在精确原生用户消息已出现时可早于 HTTP 返回确认。迟到回执沿提交 fence 结算。取消与审批的迟到读回只对原操作登记的观察生效。Devin 的发送预算在观察到原生 handler 后按既定窗口计算。无法精确归属的旧历史保持原有保守读回。
+
+### 2×、5×、10× 慢响应
+
+共享读回策略夹具覆盖 99 个组合，包括五个软件的创建、发送、停止、审批和提问，以及已声明的插话、排队。首次截止处只有无关联或无匹配证据，精确回执到达后每个组合都结算，最终误判 UNKNOWN 或 FAILED 均为 0。该矩阵使用合成证据。下表右侧另列实际驱动代码接入的原生形态夹具。
+
+| 软件 | 共享组合 | 驱动定向路径 | 首次结果与后续证据 | 最终误判 UNKNOWN / FAILED |
+| --- | ---: | --- | --- | ---: |
+| codex | 21 | App Server 提交 | UNKNOWN，迟到原 RPC 回执后 ACKNOWLEDGED → COMPLETED | 0 / 0 |
+| cursor | 21 | 同 generation 的排队提升 | 保留原队列 ID，原生回合读回后确认插话 | 0 / 0 |
+| devin | 21 | 已有会话草稿就绪和提交 | 只调用一次 onSubmit，原生消息确认后完成 | 0 / 0 |
+| claude | 21 | SDK 长回合取消 | RUNNING → 期限耗尽时 UNKNOWN → 原 aborted_tools 证据后 CANCELLED | 0 / 0 |
+| opencode | 15 | HTTP 挂起时的 SSE 回执 | 精确原生用户消息先到即 ACKNOWLEDGED。另有先 UNKNOWN 后无需外部读请求就转 COMPLETED 的用例 | 0 / 0 |
+
+Fusion 观察另覆盖 2×、5×、10× 的原回执。在首个窗口到期后保持原 attempt 观察，精确证据到达即结束。软窗口后仍缺证据时有固定终点。驱动定向用例覆盖表中的路径，每个驱动的其余动作由共享矩阵和既有回归覆盖。
+
+最终离线回归 331 通过，0 失败。syntax、imports、page-exports、protocol、app-shell、arch 全部通过。驱动外专属分支仍为 5 处白名单，入口直接导入 42，20 个动作统计均在基线内。本轮验证使用隔离 HOME 和夹具。
+
+最后一个产品提交为 d3c72ea，运行时源指纹为 37f2c432bd2e39b0f8f52eb7ba711ba803845e0c64db95521adb640a99ffc4aa。
