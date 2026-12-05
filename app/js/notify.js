@@ -382,13 +382,13 @@ $('sheet').addEventListener('click', async e => {
       if (target?.fusion) {
         const run = fusionWorkspaces.get(target.comp)?.runs.find(row => row.id === target.threadId);
         if (run && fusionReadResult(run)) ovRender();
-      } else if (ovMarkRead(target.key)) ovRender();
+      } else if (target && ovMarkRead(target.key, target.run)) ovRender();
       return;
     }
     if (b.dataset.agentAction === 'copyLink') return copyText(b.dataset.copyLink, b.querySelector('.lbl'), false);
     if (b.dataset.agentAction === 'open') {
       if (target?.fusion) return openFusionController(target.comp, target.threadId);
-      if (target) { closeSheet(); return ovOpen(ovTarget(target)); }
+      if (target) { closeSheet(); return ovOpenSession(target.key, ovTarget(target)); }
       return openPickedSession(id, name);
     }
     if (b.dataset.agentAction === 'favorite') {

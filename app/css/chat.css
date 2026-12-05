@@ -287,7 +287,7 @@ main { flex: 1; min-height: 0; position: relative; }
 }
 #cachedMore[hidden] { display: none; }
 #empty { color: var(--fg-3); text-align: center; margin-top: 30vh; padding: 0 20px; font-size: 14px; }
-.msg { margin: 14px 0; min-width: 0; overflow-wrap: anywhere; }
+.msg { margin: 14px 0; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .msg.tool, .msg.toolrow, .msg.thinking, .msg.tasks { margin: 6px 0; }
 .human { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
 .human > .humanContent { width: 85%; }
@@ -418,18 +418,18 @@ div.math { display: block; margin: .35em 0; text-align: center; }
   border: 1px solid color-mix(in srgb, var(--status-wait) 28%, var(--line-2));
   border-left: 3px solid var(--status-wait);
 }
-.thinking .thbtn { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0; padding: 0; min-height: 0; background: none; border: none; color: var(--fg-3); font-size: 13px; text-align: left; }
+.thinking .thbtn { display: flex; align-items: flex-start; gap: 8px; width: 100%; max-width: 100%; margin: 0; padding: 0; min-height: 0; background: none; border: none; color: var(--fg-3); font-size: 13px; text-align: left; white-space: normal; }
 .thbtn .brain { width: 14px; height: 14px; flex: none; }
 .thinking.live .brain { animation: brainpulse 1.4s ease-in-out infinite; }
 @keyframes brainpulse { 50% { opacity: .35; } }
-.thinking .tht { flex: 1; min-width: 0; }
+.thinking .tht { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
 .thinking.live .tht {
   background: linear-gradient(90deg, var(--fg-3) 30%, var(--fg-hi) 50%, var(--fg-3) 70%);
   background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
   animation: thshimmer 1.6s linear infinite;
 }
 @keyframes thshimmer { to { background-position: -200% 0; } }
-.thinking .tha { flex: none; color: var(--accent-text); font-size: 12px; }
+.thinking .tha { flex: none; white-space: nowrap; color: var(--accent-text); font-size: 12px; }
 .thinking .thb { white-space: pre-wrap; max-height: 42vh; overflow: auto; margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--line-2); }
 .thinking .thb.markdown { white-space: normal; }
 .thinking .thb.loading { font-style: italic; color: var(--fg-3); }
@@ -462,11 +462,11 @@ div.math { display: block; margin: .35em 0; text-align: center; }
 
 /* Notices and action buttons. */
 .msg.notice {
-  margin: 10px auto; padding: 4px 12px; max-width: max-content;
+  margin: 10px auto; padding: 4px 12px; width: fit-content; max-width: 100%;
   color: var(--fg-3); background: var(--s1); border-radius: 999px; font-size: 12px; text-align: center;
 }
 .msg.notice.live { color: var(--fg-2); }
-.msg.notice.capacity { display: flex; align-items: center; gap: 10px; max-width: 100%; text-align: left; border-radius: var(--r-md); }
+.msg.notice.capacity { display: flex; align-items: center; gap: 10px; width: auto; text-align: left; border-radius: var(--r-md); }
 .msg.notice.capacity .btns { flex: 0 0 auto; margin: 0; }
 .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .btns button { font-size: 13.5px; min-height: 34px; padding: 0 12px; }

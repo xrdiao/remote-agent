@@ -8,6 +8,7 @@ import { FusionController } from './controller.mjs';
 import { FusionScheduler } from './scheduler.mjs';
 import { nativeCostSnapshot } from './cost.mjs';
 import { FUSION_READ_ACTIONS, RA_MAIN_SWEEP, validateFusionAction } from './contract.mjs';
+import { fusionAttention, fusionWorkClosed, pendingFusionPlan } from './attention.mjs';
 import { applyFusionControl, fusionActor, fusionEventView, fusionPendingReviews, fusionReviewQueue, authorizeFusionTask, fusionDeliveryIssue, fusionDeliveryReady, unconfirmedControlDiagnostic } from './control.mjs';
 import { fusionState, stateOfFusionRun, fusionEvent, commitFusion, fusionAttemptWorkIds, newFusionAttempt,
   fusionReviewBatch, fusionReviewKey, recordFusionReceipt, NATIVE_UNSETTLED } from './state.mjs';
@@ -16,6 +17,13 @@ function recordAttemptResult(attempt, result, fields, startedAt) {
   Object.assign(attempt, fields, { result: { text: result.text, completed: result.completed, error: result.error || '' },
     durationMs: (fields.endedAt || Date.now()) - (startedAt || attempt.created) });
   if (attempt.nativeTerminal) delete attempt.nativeTerminal.text;
+}
+
+function resumeUserWait(run, work) {
+  if (run.status !== 'awaiting_user' && work?.status !== 'awaiting_user') return;
+  const attention = fusionAttention(run);
+  if (work?.status === 'awaiting_user' && !attention.some(row => row.workId === work.id)) work.status = 'running';
+  if (run.status === 'awaiting_user' && !attention.length) run.status = 'running';
 }
 
 export class FusionRunner {
@@ -164,9 +172,8 @@ export class FusionRunner {
   }
   hasPendingWork() {
     return fusionPendingReviews(this.run).length > 0
-      || this.run.tasks.some(task => ['queued', 'preparing', 'submitting', 'running', 'stopping', 'awaiting_user'].includes(task.status))
-      || this.run.questions.some(question => !question.answeredAt)
-      || this.run.works.some(work => work.plans.some(plan => plan.id === work.planId && plan.requiresConfirmation && !plan.confirmed && !plan.decision));
+      || this.run.tasks.some(task => ['queued', 'preparing', 'submitting', 'running', 'stopping'].includes(task.status))
+      || fusionAttention(this.run).length > 0;
   }
   waitKey(native) { return JSON.stringify([native.threadId, native.turnId, String(native.requestId)]); }
   acceptedInput(turnId) {
@@ -504,11 +511,13 @@ export class FusionRunner {
     if (!['confirm', 'revise', 'reject'].includes(decision)) throw new Error('请选择确认、要求修改或拒绝方案');
     if (decision === 'revise' && !feedback.trim()) throw new Error('请输入希望修改的内容');
     commitFusion(this.run, next => {
-      const work = next.works.find(row => row.planId === planId), plan = work?.plans.find(row => row.id === planId);
-      if (!plan || plan.confirmed || plan.decision) throw new Error('待确认方案已改变，请重新读取');
+      const work = next.works.find(row => row.planId === planId), plan = work && pendingFusionPlan(work);
+      if (!plan || next.stopRequested || next.status === 'stopped' || fusionWorkClosed(work))
+        throw new Error('待确认方案已改变，请重新读取');
       Object.assign(plan, { decision, feedback, decidedAt: Date.now(), confirmed: decision === 'confirm' });
       if (plan.confirmed) plan.confirmedAt = plan.decidedAt;
-      work.status = plan.confirmed ? 'running' : 'awaiting_user';
+      work.status = 'awaiting_user';
+      resumeUserWait(next, work);
       fusionEvent(next, decision === 'confirm' ? 'plan_confirmed' : 'plan_feedback', { workId: work.id, planId, decision, text: feedback });
     });
     this.wake();
@@ -524,7 +533,11 @@ export class FusionRunner {
       if ((workId || taskId || questionId) && !work) throw new Error('请选择补充所属工作项');
       if (!next.main.bindingId) throw new Error('请先启用主 Agent');
       if (questionId && !question) throw new Error('这个问题已不存在');
-      if (question) Object.assign(question, { answer: text, answeredAt: Date.now(), inputId: requestId });
+      if (question) {
+        if (next.stopRequested || next.status === 'stopped' || fusionWorkClosed(work)) throw new Error('这个问题已关闭，请重新读取');
+        Object.assign(question, { answer: text, answeredAt: Date.now(), inputId: requestId });
+        resumeUserWait(next, work);
+      }
       const target = task || next.tasks.find(row => row.id === question?.taskId);
       if (target) target.inputs.push({ id: requestId, text, created: Date.now(), deliveredAt: null });
       fusionEvent(next, 'user_input', { workId: work?.id || '', taskId: task?.id || question?.taskId || '', questionId, text }, requestId);
@@ -588,8 +601,14 @@ export class FusionRunner {
     const all = !workId && !taskId;
     const targets = this.commit(next => {
       if (all) { next.stopRequested = true; next.status = 'stopping'; }
-      if (workId) next.works.find(row => row.id === workId).status = 'stopping';
+      if (workId && !taskId) next.works.find(row => row.id === workId).status = 'stopping';
+      next.questions = next.questions.filter(row => row.answeredAt || workId && row.workId !== workId || taskId && row.taskId !== taskId);
+      for (const work of next.works.filter(row => all || workId && !taskId && row.id === workId)) {
+        if (pendingFusionPlan(work)) work.planId = '';
+        if (all && work.status === 'awaiting_user') work.status = 'running';
+      }
       for (const task of next.tasks.filter(row => (!workId || row.workId === workId) && (!taskId || row.id === taskId))) task.stopRequested = true;
+      if (!all) resumeUserWait(next, next.works.find(row => row.id === (workId || next.tasks.find(task => task.id === taskId)?.workId)));
       const targets = next.attempts.filter(row => !row.endedAt && (!workId || fusionAttemptWorkIds(next, row).includes(workId))
         && (!taskId || row.taskId === taskId) && (row.status === 'queued' || NATIVE_UNSETTLED.includes(row.status)));
       for (const row of targets) this.markStopped(next, row);

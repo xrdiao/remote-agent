@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fusionAgy } from '../../server/drivers/agy/fusion.mjs';
+import { agy } from '../../server/drivers/agy/state.mjs';
+import { agyBinding } from '../../server/drivers/agy/driver.mjs';
+import { agyDesktop } from '../../server/drivers/agy/desktop/runtime.mjs';
+import { agyOverview } from '../../server/drivers/agy/overview.mjs';
+import { claudeOverviewHooks } from '../../server/drivers/claude/overview.mjs';
+import { claudeCode } from '../../server/drivers/claude/state.mjs';
+import { fusionState, fusionProject, newFusionRun } from '../../server/fusion/state.mjs';
+import { fusionControllerView } from '../../server/fusion/presenter.mjs';
+import { FusionRunner } from '../../server/fusion/runner.mjs';
+import { fusionTargets } from '../../server/project-windows.mjs';
+
+assert.equal(os.homedir(), process.env.RA_MCP_TEST_ROOT);
+const root = fs.mkdtempSync(path.join(os.homedir(), 'fusion-attention-'));
+const project = fusionProject(root), thread = 'synthetic-agy-controller';
+const noop = () => {};
+fusionState.initialize();
+
+function workspace(fields = {}, app = 'agy', threadId = thread) {
+  const main = { app, windowId: app, model: 'default', effort: '' };
+  const bindingId = randomUUID();
+  const run = fusionState.create({ ...newFusionRun('fixture-owner', project, main),
+    main: { ...main, bindingId }, bindings: [{ id: bindingId, role: 'main', app, threadId, windowId: app, project }],
+    ...fields });
+  const runner = new FusionRunner(run, { agent: { providerFor: () => fusionAgy } });
+  runner.wake = noop;
+  return { run, runner };
+}
+
+const agyRef = agyBinding('fusion:fixture-main', root, thread, 'fusion');
+const context = { app: 'agy', native: { threadId: thread }, ref: agyRef };
+
+test('agy unknown turns from a PWA device settle the exact Fusion attempt with the native error', async t => {
+  const { run, runner } = workspace();
+  runner.controller.context = context;
+  const turn = { requestId: 'fixture-user-message', receiptTurnId: 'fixture-native-turn', accepted: true,
+    binding: agyBinding('phone-fixture', root, thread, 'pwa'), pending: new Map(), state: 'running',
+    user: 'synthetic prompt', output: '', acceptance: { resolve: noop }, completion: { resolve: noop } };
+  agy.turns.set(turn.requestId, turn);
+  agy.active.set(thread, turn);
+  t.after(() => { agy.turns.delete(turn.requestId); agy.active.delete(thread); });
+  await runner.controller.read(context);
+  assert.equal(run.attempts[0].status, 'running');
+  assert.equal(run.attempts[0].native.turnId, turn.receiptTurnId);
+  assert.equal(fusionControllerView(run).overview.state, 'run');
+
+  agy.finish(turn, 'unknown', 'agy_connection_closed');
+  const receipt = await fusionAgy.readTurn(null, context, { id: turn.requestId, turnId: turn.receiptTurnId });
+  assert.equal(receipt.ended, true);
+  assert.equal(receipt.completed, false);
+  assert.equal(receipt.state, 'unknown');
+  assert.equal(receipt.error, 'agy_connection_closed');
+  const wrongProject = { ...context, ref: { ...agyRef, projectPath: root + '/elsewhere' } };
+  assert.equal((await fusionAgy.readTurn(null, wrongProject, { id: turn.requestId, turnId: turn.receiptTurnId })).ended, undefined);
+  await runner.controller.read(context);
+  assert.equal(run.attempts[0].status, 'failed');
+  assert.equal(run.attempts[0].result.error, 'agy_connection_closed');
+  assert.equal(fusionControllerView(run).overview.state, 'err');
+});
+
+test('an idle agy driver can settle only the exact accepted attempt whose turn was lost', async () => {
+  const { run, runner } = workspace({ status: 'running' });
+  runner.controller.context = context;
+  const native = { threadId: thread, turnId: 'lost-turn', messageId: 'lost-message' };
+  runner.commit(next => next.attempts.push({ id: 'lost-attempt', app: 'agy', bindingId: next.main.bindingId, kind: 'main',
+    origin: 'user', status: 'running', native, acceptedAt: Date.now(), submission: 'accepted' }));
+  const unrelated = { binding: agyRef, requestId: 'new-message', receiptTurnId: 'new-turn', state: 'running', accepted: true };
+  agy.active.set(thread, unrelated);
+  try {
+    const result = await fusionAgy.readTurn(null, context, { id: native.messageId, turnId: native.turnId });
+    assert.equal(result.ended, undefined);
+  } finally { agy.active.delete(thread); }
+  await runner.controller.read(context);
+  assert.equal(run.attempts[0].status, 'failed');
+  assert.equal(run.attempts[0].result.error, 'agy_native_turn_not_retained');
+  assert.equal(run.attempts[0].native.messageId, native.messageId);
+});
+
+test('agy and Claude ordinary overview exclude Fusion sessions and keep their main explicitly addressable', async t => {
+  const claudeThread = 'synthetic-claude-controller', agyWorker = 'synthetic-agy-worker';
+  const { runner } = workspace();
+  runner.commit(next => next.bindings.push({ id: randomUUID(), role: 'worker', app: 'agy', project, threadId: agyWorker }));
+  workspace({}, 'claude', claudeThread);
+  t.mock.method(agy, 'list', async () => [thread, agyWorker, 'agy-normal'].map(sessionId => ({ cwd: root, sessionId })));
+  t.mock.method(agyDesktop, 'run', async () => ({ projects: [], rows: [] }));
+  t.mock.method(claudeCode, 'catalog', async () => [claudeThread, 'claude-normal'].map(sessionId => ({ cwd: root, sessionId,
+    lastModified: Date.now(), fileSize: 20 * 1024 * 1024 })));
+  await Promise.all([agyOverview.refresh(), claudeOverviewHooks.refresh()]);
+  const excluded = fusionTargets();
+  for (const [driver, normal, main] of [[agyOverview, 'agy-normal', thread], [claudeOverviewHooks, 'claude-normal', claudeThread]]) {
+    const api = { windows: [], sessions: [] };
+    driver.collect({ headless: true, excluded, api });
+    assert.deepEqual(api.sessions.map(row => row.threadId), [normal]);
+    api.sessions.length = 0;
+    driver.collect({ headless: true, excluded, selectedThread: main, api });
+    assert.deepEqual(api.sessions.map(row => row.threadId), [main]);
+  }
+});
+
+const work = id => ({ id, title: 'Work ' + id, project, status: 'awaiting_user', planId: id + '-plan',
+  plans: [{ id: id + '-plan', confirmed: false, requiresConfirmation: true }], deliveries: [] });
+const question = id => ({ id: id + '-question', workId: id, text: 'Continue?', taskId: '' });
+
+test('stopped and inactive Fusion work ignores legacy pending plans and questions', () => {
+  const { run, runner } = workspace({ status: 'running', works: ['stopping','stopped','done','completed','cancelled','failed']
+    .map(status => ({ ...work(status), status })), questions: ['stopping','stopped','done','completed','cancelled','failed'].map(question) });
+  assert.deepEqual(fusionControllerView(run).overview.attention, []);
+  runner.commit(next => { next.works[0].status = 'awaiting_user'; next.status = 'stopped'; });
+  const view = fusionControllerView(run);
+  assert.equal(view.overview.state, 'err');
+  assert.deepEqual(view.overview.attention, []);
+});
+
+test('Fusion confirmation or rejection resumes only after the last pending plan is resolved', () => {
+  const { run, runner } = workspace({ status: 'awaiting_user', works: [work('one'), work('two')] });
+  assert.equal(fusionControllerView(run).overview.state, 'wait');
+  runner.confirm('one-plan');
+  assert.equal(run.works[0].status, 'running');
+  assert.equal(run.status, 'awaiting_user');
+  runner.confirm('two-plan', 'reject');
+  assert.equal(run.works[1].plans[0].decision, 'reject');
+  assert.equal(run.status, 'running');
+  assert.notEqual(fusionControllerView(run).overview.state, 'wait');
+});
+
+test('stopping one work keeps other prompts, and stopping the whole Fusion workspace closes the remaining prompts', async () => {
+  const { run, runner } = workspace({ status: 'awaiting_user', works: [work('one'), work('two')],
+    questions: [question('one'), question('two'), { ...question('history'), answeredAt: 1 }] });
+  await runner.stop({ workId: 'one' });
+  assert.equal(run.works[0].status, 'stopped');
+  assert.equal(run.works[0].planId, '');
+  assert.deepEqual(fusionControllerView(run).overview.attention.map(row => row.workId), ['two','two']);
+  await runner.stop();
+  assert.equal(run.status, 'stopped');
+  assert.equal(run.works[1].planId, '');
+  assert.deepEqual(run.questions.map(row => row.id), ['history-question']);
+  assert.equal(fusionControllerView(run).overview.state, 'err');
+});

@@ -64,6 +64,11 @@ const ovMain = $('overview').querySelector('.ov-main');
 const OV_RECENT_DONE_MS = 60 * 60 * 1000;
 const ovDone = (() => { try { return JSON.parse(store.get('ov-done') || '{}'); } catch { return {}; } })();
 const ovStoppedSeen = JSON.parse(store.get('ov-stopped-seen') || '{}');
+function ovFailureMarker(run) {
+  if (run?.status !== 'stopped' && run?.status !== 'error') return '';
+  const at = run.failedAt || run.completedAt || run.finishedAt || run.startedAt;
+  return run.id || (at ? 'at:' + at : '');
+}
 let ovEnterRequested = false;
 let ovOpening = null;
 let ovOpenRequest = 0;
@@ -326,11 +331,14 @@ function ovRecsOf(e, st) {
     const idleWithoutStatus = (s.dormant && !s.cachedStatusAt) || (!off && st.fetched && s.statusUnloaded === true);
     const known = !idleWithoutStatus && st.fetched && !off && s.statusKnown !== false;
     const busy = known && !!s.busy, wait = known ? s.waiting || '' : '';
-    const stopped = s.run?.status === 'stopped' && ovStoppedSeen[key] !== s.run.id;
+    const failure = s.run?.status === 'error' || s.run?.status === 'stopped';
+    const marker = ovFailureMarker(s.run);
+    const unreadFailure = failure && (!marker || ovStoppedSeen[key] !== marker);
     const state = idleWithoutStatus ? 'idle' : !known ? 'unknown'
       : wait ? 'wait' : busy ? 'run' : s.run?.status === 'unknown' ? 'unknown'
-      : s.run?.status === 'error' || stopped ? 'err' : done ? 'done' : 'idle';
-    const completedAt = (s.run?.status === 'completed' && s.run.completedAt ? s.run.completedAt - st.offset : 0) || doneEntry?.at || 0;
+      : unreadFailure ? 'err' : done ? 'done' : 'idle';
+    const completedAt = (s.run?.status === 'completed' && s.run.completedAt ? s.run.completedAt - st.offset : 0)
+      || (!failure ? doneEntry?.at : 0) || 0;
     const recentDone = state === 'idle' && completedAt > 0 && Date.now() - completedAt < OV_RECENT_DONE_MS;
     const activity = s.lastActivityAt ?? s.lastMessageAt, used = Math.max(s.lastUsed || 0, activity || 0);
     const common = busy || !!wait || recentDone || agentSessionCommon({ favorite: s.favorite, lastMessageAt: activity }, st.data.now);
@@ -996,12 +1004,7 @@ function ovGraphLocate(key, computer) {
 
 function ovOpenSession(key, target) {
   const r = ovRecs().find(row => row.key === key);
-  const stopped = r?.state === 'err' && r.run?.status === 'stopped', done = ovMarkRead(key);
-  if (stopped) {
-    ovStoppedSeen[key] = r.run.id;
-    store.set('ov-stopped-seen', JSON.stringify(ovStoppedSeen));
-  }
-  if (stopped || done) ovRender();
+  if (ovMarkRead(key, r?.run)) ovRender();
   return ovOpen(target);
 }
 
@@ -1103,8 +1106,14 @@ function ovSessionMenu(key) {
   const id = r.app === 'codex' ? `thread:${r.windowId}:${r.threadId}` : r.threadId;
   showAgentActions(id, r.title, null, r);
 }
-function ovMarkRead(key) {
-  if (!ovDone[key] || ovDone[key].seen) return false;
+function ovMarkRead(key, run) {
+  const marker = ovFailureMarker(run);
+  if (marker && ovStoppedSeen[key] !== marker) {
+    ovStoppedSeen[key] = marker;
+    store.set('ov-stopped-seen', JSON.stringify(ovStoppedSeen));
+    return true;
+  }
+  if (!ovDone[key] || ovDone[key].seen || run?.id && ovDone[key].runId !== run.id) return false;
   ovDone[key] = { ...ovDone[key], seen: true };
   store.set('ov-done', JSON.stringify(ovDone));
   return true;

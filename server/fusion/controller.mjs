@@ -179,7 +179,8 @@ export class FusionController {
     }
     for (const attempt of run.attempts.filter(row => row.kind === 'main' && row.origin !== 'events'
       && row.bindingId === run.main.bindingId && !row.endedAt && row.native?.messageId
-      && (row.status === 'stopping' || (context.app === 'cursor' && turn.current && turn.accepted && row.native.turnId !== turn.turnId)))) {
+      && (row.status === 'stopping' || (row.native.turnId !== turn.turnId && (turn.ended || !turn.turnId
+        || context.app === 'cursor' && turn.current && turn.accepted))))) {
       const execution = await this.readAttempt(context, attempt);
       if (this.context !== context) return;
       if (execution.ended && this.matchesAttempt(context, attempt, execution)) await this.terminal(attempt, execution);
@@ -336,7 +337,7 @@ export class FusionController {
   }
   readAttempt(context, attempt) {
     return this.provider(context).readTurn(this.runner.agent, context,
-      { id: attempt.native?.messageId || '', generationId: attempt.native?.generationId || '' });
+      { id: attempt.native?.messageId || '', turnId: attempt.native?.turnId || '', generationId: attempt.native?.generationId || '' });
   }
   matchesAttempt(context, attempt, turn) {
     const native = attempt.native;

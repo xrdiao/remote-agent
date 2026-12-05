@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { fusionSummary, NATIVE_UNSETTLED, stateOfFusionRun } from './state.mjs';
 import { fusionPendingReviews } from './control.mjs';
+import { fusionAttention } from './attention.mjs';
 import { indexFusionRun } from './run-index.mjs';
 import { fusionRuntime } from './runner.mjs';
 import { cdpRead } from '../cdp.mjs';
@@ -48,14 +49,14 @@ function nativeInteractions(run, runner) {
       ...(openCodeQuestions.length ? { openCodeQuestions } : {}), ...(live.remoteWaiting ? { remoteWaiting: live.remoteWaiting } : {}) }];
   });
 }
-function taskSummaries(run, taskId, index) {
+function taskSummaries(run, taskId, index, attention) {
   const assignments = index('assignments', 'taskId');
   const attempts = index('attempts', 'taskId');
   const works = index('works');
+  const waiting = new Set(attention.map(row => row.taskId));
   return run.tasks.map(task => {
     const assignment = assignments.get(task.id), attempt = attempts.get(task.id), work = works.get(task.workId);
-    const needsUser = task.status === 'awaiting_user' && !attempt?.endedAt
-      || run.questions.some(row => row.taskId === task.id && !row.answeredAt);
+    const needsUser = waiting.has(task.id);
     const state = needsUser ? 'wait' : ['failed', 'unknown', 'stopped'].includes(task.status) ? 'err'
       : task.status === 'accepted' ? 'done' : ['running', 'preparing', 'submitting', 'stopping'].includes(task.status) ? 'run' : 'idle';
     return { id: task.id, workId: task.workId, goal: task.goal, status: task.status, access: task.access,
@@ -103,20 +104,12 @@ function taskBoard(run, tasks, runner) {
         native: mainCommandOrigin(run, 'plan', 'planId', row.id) })),
       deliveries: work.deliveries.map((row, index) => ({ index, summary: row.summary })) })) };
 }
-function controllerView(run, tasks, index, runner) {
+function controllerView(run, tasks, index, runner, attention) {
   const { app, model, effort, bindingId, windowId, error, projectTrust } = run.main;
   const preparing = !!runner?.settingUp;
   const failure = stateOfFusionRun(run).failures.get(JSON.stringify(['write', run.deviceId, run.id, '']));
   const counts = { run: 0, wait: 0, done: 0, err: 0, idle: 0 };
   for (const task of tasks) counts[task.state]++;
-  const attention = run.questions.filter(row => !row.answeredAt).map(row => ({ kind: 'question', workId: row.workId,
-    taskId: row.taskId, questionId: row.id, text: row.text.slice(0, 200) }));
-  for (const work of run.works) {
-    const plan = work.plans.find(row => row.id === work.planId);
-    if (plan && !plan.confirmed && !plan.decision) attention.push({ kind: 'plan', workId: work.id, planId: plan.id, text: work.title });
-  }
-  for (const task of tasks.filter(row => row.needsUser)) if (!attention.some(row => row.taskId === task.id))
-    attention.push({ kind: 'native', workId: task.workId, taskId: task.id, text: task.goal });
   const tasksById = new Map(tasks.map(task => [task.id, task])), worksById = index('works');
   const attemptsById = index('attempts');
   const executing = run.attempts.filter(row => !row.endedAt && (row.status === 'queued' || NATIVE_UNSETTLED.includes(row.status)));
@@ -133,11 +126,12 @@ function controllerView(run, tasks, index, runner) {
     status: currentAttempt?.taskId === currentTask.id ? currentAttempt.status : currentTask.status, needsUser: currentTask.needsUser }
     : currentAttempt ? { text: currentWork?.title || currentInput?.data.text?.slice(0, 200) || run.title,
       status: currentAttempt.status, needsUser: false } : null;
-  const state = failure || runner?.writeBlocked ? 'err' : attention.length || run.status === 'awaiting_user' ? 'wait'
-    : ['blocked', 'stopped'].includes(run.status) ? 'err' : ['recovering', 'stopping'].includes(run.status) ? 'run'
+  const state = failure || runner?.writeBlocked || run.status === 'stopped' ? 'err'
+    : run.stopRequested || run.status === 'stopping' ? 'run' : attention.length ? 'wait'
+      : run.status === 'blocked' ? 'err' : run.status === 'recovering' ? 'run'
       : unknown ? 'err' : executing.length || preparing ? 'run' : failedReview ? 'err'
         : run.works.length && run.works.every(row => row.status === 'completed') ? 'done' : pending.length ? 'run' : 'idle';
-  const settled = !preparing && !['running', 'recovering', 'stopping', 'awaiting_user'].includes(run.status)
+  const settled = !preparing && !attention.length && !['running', 'recovering', 'stopping'].includes(run.status)
     && !run.attempts.some(row => row.status === 'queued' || NATIVE_UNSETTLED.includes(row.status));
   const resultKey = settled && ['done', 'err'].includes(state) ? crypto.createHash('sha256').update(JSON.stringify([
     state, run.status, run.blockedReason, failure?.message, run.attempts.map(row => [row.id, row.status, row.endedAt]),
@@ -156,12 +150,14 @@ function controllerView(run, tasks, index, runner) {
 }
 export function fusionControllerView(run, runner = fusionRuntime.runners.get(run)) {
   const index = indexFusionRun(run);
-  return controllerView(run, taskSummaries(run, undefined, index), index, runner);
+  const attention = fusionAttention(run);
+  return controllerView(run, taskSummaries(run, undefined, index, attention), index, runner, attention);
 }
 export function fusionRunView(run, view, runner = fusionRuntime.runners.get(run)) {
   const index = indexFusionRun(run);
-  const tasks = taskSummaries(run, view.kind === 'task' ? view.taskId : undefined, index);
-  const base = { ...controllerView(run, tasks, index, runner), revision: run.revision };
+  const attention = fusionAttention(run);
+  const tasks = taskSummaries(run, view.kind === 'task' ? view.taskId : undefined, index, attention);
+  const base = { ...controllerView(run, tasks, index, runner, attention), revision: run.revision };
   if (view.kind === 'config') return { ...base, budget: run.budget,
     capabilities: [...new Set(run.capabilities.map(row => row.app))].map(app => {
       const row = run.capabilities.find(row => row.app === app);

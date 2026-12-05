@@ -51,8 +51,13 @@ export function trackProjectWindow(app, page, root, created = false) {
   persist();
 }
 export function fusionTargets() {
-  return { windows: new Set(), sessions: new Set(allFusionRuns({ removed: true }).flatMap(run => run.bindings)
-    .filter(binding => binding.role !== 'main' && binding.threadId).map(binding => binding.app + ':' + sessionId(binding.app, binding.threadId))) };
+  const sessions = new Set(), mainSessions = new Set();
+  for (const run of allFusionRuns({ removed: true })) for (const binding of run.bindings) {
+    if (!binding.threadId || binding.role === 'main' && run.removedAt) continue;
+    const targets = binding.role === 'main' ? mainSessions : sessions;
+    targets.add(binding.app + ':' + sessionId(binding.app, binding.threadId));
+  }
+  return { windows: new Set(), sessions, mainSessions };
 }
 export function rememberFusionSession(app, id, project, windowId) {
   saved.sessions[app + ':' + sessionId(app, id)] = { id, workspace: project.host ? project.root : localFilePath(project.root), host: project.host || '', ownerWindow: windowId };
