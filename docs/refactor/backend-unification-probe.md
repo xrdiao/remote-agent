@@ -214,6 +214,28 @@ NUC 新建隔离 Git 目录 `~/atest/agy-accept/desktop-signed-in-57Hylu/project
 
 本轮桌面与 CLI 会话 ID 清单均为空。复核原桌面进程仍在原命名空间，NUC 中继 `active` 且 `NRestarts=0`。RA 探查终端已关闭，操作 `215533af-305b-460f-b098-e815699ee8ee`。回执保存在 `_shots/backend-probe/agy-desktop-signed-in-nuc.json`，NUC 原始筛选证据在 `~/atest/agy-accept/desktop-signed-in-57Hylu/`。
 
+### Antigravity 防护主 profile 启动与隔离会话实测
+
+NUC 仅使用新建的隔离 Git 项目 `~/atest/agy-accept/desktop-live-Bf6GqC/project`。启动前没有残留桌面进程或 profile 单实例锁。通过桌面项核对的防护包装器启动已登录的主 profile，探针从启动时持有本地 CDP pipe。原生 App 为 2.38.0，`Browser.getVersion` 返回 `Chrome/152.0.7977.167`、协议 1.3，CDP renderer 目标为 `DB0F94C7AC4A247A282884E1F5CC5B28`。启动操作 `3d78231f-c619-4545-a419-c07106171bba`。CLI 对照使用服务配置中的受保护 `RA_AGY_BIN`，版本 1.5.23、ACP v1。
+
+| 项目 | 可达性 | 实测证据 |
+| --- | --- | --- |
+| Add Folder 与 Local 项目绑定 | 部分可达 | CDP 点击 `sidebar-add-project-button` 与 New Project 打开系统文件夹选择器，用户选中本轮目录。随后在该项目设置的 `folders[0].resource.uri` 读回完整 `file://` 路径，操作 `f6dc31e8-ea78-49da-a300-8d6ae9ebd800`。会话选择 `This Computer`。前台命令进程的 cwd 与该隔离目录一致，证实实际执行使用 Local 目录。系统文件夹选择已由用户完成，纯 CDP 选目录未证实。 |
+| 新建并发送 | 可达 | 仅调用一次 `send-button`，读到同一轮的 `user-message-content` 与 `planner-response-text`，合成回复精确匹配。原生会话 ID `91f454e1-55f8-4cf7-a4ee-de696f8d094a`，首次提交操作 `cedbefe4-3753-4267-a072-2e0cdb05b01b`。 |
+| 桌面列表、打开与历史 | 可达 | `conversation-list-sidebar` 中找到该 ID 的原生链接。离开后只按同一链接重开，回读首轮两条内容标记，原生会话 ID 一致。探查操作 `76fc18a4-ca45-4b00-b3ff-b4a40e397b86`。DOM 文本节点未观察到独立的原生消息 ID。 |
+| 续写 | 可达 | 同一原生会话里一次提交续写，再次读回匹配的用户与助手标记。续写探查标识 `agy-local-continue-desktop-live-Bf6GqC`，回读操作 `af11624d-c022-48f8-b559-c692e64d93ae`。 |
+| 原生审批 | 可达 | `interaction-takeover-card` 显示 `sleep 60`。仅提交值 `1` 的 `Yes, allow this time`，随后验证本项目 cwd 下的对应命令进程启动。审批操作 `2f13843e-dd1b-4e78-a237-8ac60e863fdb`。该回执关联原生会话及精确命令，审批卡未读到独立原生请求 ID。 |
+| 停止文本生成与批准后的前台命令 | 可达 | 找到原生 `input-cancel-button`，标签 `Cancel (Ctrl+D)`。文本轮提交、确认后点击该控件，停止控件随后消失。用新的一次许可批准 `sleep 20` 后从同一控件停止，精确匹配隔离 cwd 的进程 `933492` 在点击后约 7 ms 退出，原会话不再忙碌或待审批。复验操作 `6d0d318b-9d4b-4ca3-89cc-9e1756a3cc61`。第一次用旧停止按钮选择条件漏检了 `sleep 60` 的控件，未声称取消了那一轮。 |
+| 设置 | 部分可达 | 同一测试会话的原生权限档由 Default 切到 Request Review，CDP 读回后用于审批，验后恢复 Default。模型读回 `Gemini 4 Hydrogen High`。模型写入与独立 effort 的作用域未验证。操作 `7e9067f9-48ef-46f4-8175-c2b5627a0015`。 |
+
+**双向互见。** 同隔离项目的 CLI 原生会话为 `d946c87b-7993-41f3-9465-de8106083bb9`。其 `session/prompt` 返回 `stopReason=end_turn`，合成回复匹配。ACP `session/list({cwd})` 返回 29 项，按本轮项目路径与两个原生 ID 二次筛选，仅命中 CLI ID。桌面默认 picker 的正对照返回一条 `fastpick-item-91f454e1-55f8-4cf7-a4ee-de696f8d094a`；用该 CLI 会话的实际标题精确搜索，返回 0 条并显示无结果。两个方向都核验了本轮测试 ID，结论为 **常规目录分开且本轮未互见**。未测试显式导入或跨传输接管相同活回合。
+
+**驱动建议。** 范式 B 双路并管已有隔离实机依据。保留 `agy:acp`，桌面侧使用从保护入口启动时持有的 CDP pipe。先接入已绑定项目后的原生动作，项目选择保留系统文件夹选择。按规范化项目路径、原生会话 ID 和传输归属建立绑定，使用一次提交、单写者和原 ID 对账。已有桌面进程的事后接管、DOM 消息 ID、审批请求 ID 及模型写入仍需单独验证。项目选择使用系统对话框，符合官方的 Add Folder 和 Local 流程。[Antigravity 项目说明](https://antigravity.google/docs/projects) · [XDG FileChooser](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html)
+
+**收尾。** 桌面测试会话 `91f454e1-55f8-4cf7-a4ee-de696f8d094a` 已离开视图并归档，活跃目录回查为 0 条同 ID。CLI 会话 `d946c87b-7993-41f3-9465-de8106083bb9` 原生 `session/close` 返回 `{}`，历史保留。探针执行 `Target.detachFromTarget` 成功，并关闭私有控制 socket。Electron 在底层 pipe 断开时会退出，因此独立单元仅保留没有探查入口的 pipe 以维持桌面运行。正式桌面 PID `928796` 仍在防护命名空间，中继 PID `888353`、`NRestarts=0`。探查终端已关闭，操作 `78a58c6d-372e-4963-bf4e-2409af85ab06`。[Electron pipe 生命周期源码](https://github.com/electron/electron/blob/main/shell/browser/electron_browser_main_parts.cc)
+
+筛选后的回执、原生 ID 和校验值见 `_shots/backend-probe/agy-desktop-live-nuc.json`，NUC 原始筛选回执位于 `~/atest/agy-accept/desktop-live-Bf6GqC/`。离线全量回归 479 通过、0 失败，六项 check 全过。
+
 ### Antigravity CLI 的 RA 目录与续写复验
 
 本轮按 CLI 单路验收。只用 NUC `~/atest/agy-accept/ra-visual-289nOF`，先由包装器 `agy acp` 新建并发送一轮，再使用原生 `session/close`。已配对的专用浏览器核对 NUC v570 的页面资源和 Service Worker。未加载本地候选到正式服务。
