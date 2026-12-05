@@ -16,6 +16,7 @@ import { withSessionMutation } from '../../session/mutation.mjs';
 import { DESKTOP, DESKTOP_WINDOW, agyDesktop, agyDesktopDriver, desktopBinding } from './desktop/runtime.mjs';
 import { agyDesktopExecutable } from './desktop/launcher.mjs';
 import { requireAgyFusionTools, toolNotReady } from './fusion-mcp.mjs';
+import { readAgyQuota } from './quota.mjs';
 
 export const agyDriver = createAgyDriver(agy, agyQueue);
 const name = 'Antigravity';
@@ -384,11 +385,12 @@ const routes = {
     const sel = this.selectionKey();
     this.emit({ t: 'attachments', sel, list: uploadAttachments(sel, this.deviceId) });
   },
-  usage(message) {
-    const sel = this.selectionKey();
-    if (message.sel && message.sel !== sel) return;
-    this.emit({ t: 'usage', sel, automatic: message.automatic, context: null, quota: [], limits: [],
-      missing: true, detail: 'Antigravity 当前传输未提供账号额度' });
+  async usage(message) {
+    const binding = ConversationRef.capture(this);
+    if (message.sel && message.sel !== binding.key) return;
+    const account = await readAgyQuota();
+    if (!binding.isCurrent(this)) return;
+    this.emit({ t: 'usage', sel: binding.key, automatic: message.automatic, context: null, ...account });
   },
   image(message) {
     assertView(this, message);

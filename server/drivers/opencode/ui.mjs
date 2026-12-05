@@ -21,6 +21,7 @@ import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { SourceRef, projectWritablePath } from '../../session/source-ref.mjs';
 import { normalizeOpenCodeQuestions, validateOpenCodeAnswers } from '../../integrations/ra-mcp/questions.mjs';
+import { readOpenCodeGoQuota } from './quota.mjs';
 
 export const capabilities = agentDefinitions.opencode.ui.capabilities;
 
@@ -397,11 +398,12 @@ const routes = {
     return { ok: true };
   },
   async usage(m) {
-    const id = this.threadId, sel = this.selectionKey();
-    if (id && !m.automatic) await openCode.loadMessages(id);
-    if (this.selectionKey() !== sel) return;
-    this.emit({ t: 'usage', sel, context: openCode.context(id || this.openCodeDirectory), automatic: m.automatic,
-      quota: [], limits: [], missing: true, detail: 'OpenCode 提供会话用量，未提供模型供应商的账号额度' });
+    const binding = ConversationRef.capture(this), { threadId: id, key: sel } = binding;
+    if (m.sel && m.sel !== sel) return;
+    const [account] = await Promise.all([readOpenCodeGoQuota({ automatic: m.automatic }),
+      id && !m.automatic && openCode.loadMessages(id)]);
+    if (!binding.isCurrent(this)) return;
+    this.emit({ t: 'usage', sel, context: openCode.context(id || this.openCodeDirectory), automatic: m.automatic, ...account });
   },
   async openMenu(m) {
     const binding = openCodeBinding(this.threadId, this.openCodeDirectory, this.deviceId);
