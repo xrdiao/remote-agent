@@ -66,7 +66,6 @@ const RaCoreUI = (() => {
   };
   const stateBadge = state => `<span class="ra-label" data-state="${esc(state)}">${esc(tr(labels[state] || '状态待确认'))}</span>`;
   const message = (text, error = false) => `<p class="ra-status${error ? ' ra-error' : ''}" role="status">${esc(text)}</p>`;
-  const button = (event, label, attrs = '') => `<button type="button" class="ra-control" data-ov="${event}" ${attrs}>${esc(tr(label))}</button>`;
   const nodeName = (id, entries = ovList) => entries.find(row => row.id === id)?.name || id;
   const appName = app => OV_AGENT[app] || app;
   const displayTime = at => at ? new Date(at).toLocaleString() : '';
@@ -258,19 +257,24 @@ const RaCoreUI = (() => {
   }
 
   function rowCard(row) {
+    const { html } = globalThis.RaOverviewViews;
     const state = labels[row.state] ? row.state : 'UNKNOWN';
     const note = row.error ? errorText(row.error) : summary(row);
-    return `<article class="ra-card ra-receipt-row" data-ov-node="ra-operation:${esc(row.id)}">
-      <div class="ra-receipt-main"><strong>${esc(actionLabel(row.action))}</strong>${stateBadge(state)}
-        <p class="ovRaw">${esc(nodeName(row.origin.computerId))} → ${esc(nodeName(row.nodeId))} · ${esc(row.workspaceId)}</p>
-        <p>${esc(displayTime(row.finishedAt ?? row.startedAt ?? row.reservedAt))}</p>
-        ${note ? message(note, !!row.error) : ''}</div>
-      ${button('ra-operation', '查看回执', `data-id="${esc(row.id)}" aria-haspopup="dialog"`)}</article>`;
+    return html`<article key=${row.id} class="ra-card ra-receipt-row" data-ov-node=${'ra-operation:' + row.id}>
+      <div class="ra-receipt-main"><strong>${actionLabel(row.action)}</strong><span class="ra-label" data-state=${state}>${tr(labels[state])}</span>
+        <p class="ovRaw">${nodeName(row.origin.computerId)} → ${nodeName(row.nodeId)} · ${row.workspaceId}</p>
+        <p>${displayTime(row.finishedAt ?? row.startedAt ?? row.reservedAt)}</p>
+        ${note && html`<p class=${'ra-status' + (row.error ? ' ra-error' : '')} role="status">${note}</p>`}
+      </div>
+      <button type="button" class="ra-control" data-ov="ra-operation" data-id=${row.id} aria-haspopup="dialog">${tr('查看回执')}</button>
+    </article>`;
   }
 
   function heading(id, label) {
-    return `<div class="ra-section-head"><h2 id="${id}">${tr(label)}</h2>${button('ra-refresh', '刷新',
-      (view?.loading || !view?.owner ? 'disabled' : '') + ' data-ra-refresh')}</div>`;
+    const { html } = globalThis.RaOverviewViews;
+    return html`<div class="ra-section-head"><h2 id=${id}>${tr(label)}</h2>
+      <button type="button" class="ra-control" data-ov="ra-refresh" data-ra-refresh="" disabled=${view?.loading || !view?.owner}>${tr('刷新')}</button>
+    </div>`;
   }
 
   function viewStatus() {
@@ -283,24 +287,36 @@ const RaCoreUI = (() => {
   const viewState = () => view?.loading ? 'loading' : view?.error ? 'error' : view?.data ? 'ready' : 'unavailable';
 
   function work() {
+    const { html, Markup } = globalThis.RaOverviewViews;
     const origins = view?.origins || [], operations = view?.operations || [];
     const status = viewStatus();
-    const picker = origins.length ? `<label class="ra-origin">${tr('原会话')}<select data-ra-origin>${origins.map(row =>
-      `<option value="${esc(row.id)}"${row.id === view.originId ? ' selected' : ''}>${esc(ref(row))}</option>`).join('')}</select></label>` : '';
+    const picker = origins.length > 0 && html`<label class="ra-origin">${tr('原会话')}<select data-ra-origin="" value=${view.originId || ''}>
+      ${origins.map(row => html`<option key=${row.id} value=${row.id}>${ref(row)}</option>`)}
+    </select></label>`;
     const records = view?.workLoading ? 'loading' : view?.workError ? 'error' : 'ready';
-    return `<section class="ra-section" data-ra-work="${viewState()}" data-ra-records="${records}" data-ra-source="${esc(view?.id || '')}" aria-labelledby="ra-work-title">
-      ${heading('ra-work-title', '关联操作')}${status}${picker}
-      ${view?.workLoading ? message(tr('正在读取操作记录…')) : view?.workError ? message(view.workError, true) : ''}
-      ${operations.length ? `<div class="ra-grid ra-receipts">${operations.map(rowCard).join('')}</div>`
-        : !status && !view?.workLoading && !view?.workError ? message(tr(origins.length ? '这个会话暂无关联操作。' : '暂无可读取的原会话。打开概览中的会话卡片以查看跨设备操作。')) : ''}
-      </section>`;
+    return html`<section key="ra-work" class="ra-section" data-ra-work=${viewState()} data-ra-records=${records} data-ra-source=${view?.id || ''}
+      aria-labelledby="ra-work-title">
+      ${heading('ra-work-title', '关联跨设备操作')}
+      ${status && html`<${Markup} as="div" content=${status}/>`}${picker}
+      ${view?.workLoading && html`<p class="ra-status" role="status">${tr('正在读取操作记录…')}</p>`}
+      ${view?.workError && html`<p class="ra-status ra-error" role="status">${view.workError}</p>`}
+      ${operations.length ? html`<div class="ra-grid ra-receipts">${operations.map(rowCard)}</div>`
+        : !status && !view?.workLoading && !view?.workError && html`<p class="ra-status" role="status">
+          ${tr(origins.length ? '这个会话暂无关联操作。' : '暂无可读取的原会话。打开概览中的会话卡片以查看跨设备操作。')}
+        </p>`}
+    </section>`;
+  }
+
+  function capabilityInfo(row, blocked) {
+    const app = row.id?.startsWith('agent:') ? row.id.slice(6) : '';
+    const name = app ? appName(app) : tr(({ files: '文件', terminal: '终端', phone: '手机' })[row.id] || row.id);
+    const state = blocked ? 'unavailable' : ['ready', 'unavailable', 'unverified'].includes(row.availability) ? row.availability : 'unverified';
+    return { app, name, state };
   }
 
   function capabilities(rows = [], blocked = false) {
     return rows.length ? `<ul class="ra-list">${rows.map(row => {
-      const name = row.id?.startsWith('agent:') ? appName(row.id.slice(6))
-        : tr(({ files: '文件', terminal: '终端', phone: '手机' })[row.id] || row.id);
-      const state = blocked ? 'unavailable' : ['ready', 'unavailable', 'unverified'].includes(row.availability) ? row.availability : 'unverified';
+      const { name, state } = capabilityInfo(row, blocked);
       return `<li data-ra-capability="${esc(row.id)}"><span>${esc(name)}</span>${stateBadge(state)}</li>`;
     }).join('')}</ul>` : '';
   }
@@ -319,9 +335,10 @@ const RaCoreUI = (() => {
     if (entry?.foreign) state = 'foreign';
     else if (state === 'loading' && link?.authed && link.socket?.readyState === 1) state = 'online';
     const availability = state === 'online' ? 'ready' : ['offline', 'auth', 'old'].includes(state) ? 'unavailable' : 'unverified';
-    const os = ovSt.get(id)?.data?.os;
+    const overview = ovSt.get(id)?.data;
+    const os = overview?.os;
     const platform = ({ linux: 'Linux', win32: 'Windows', darwin: 'macOS' })[os] || os;
-    return { id, entry, node, state, availability, platform, name: nodeName(id, entries) };
+    return { id, entry, node, state, availability, platform, overview, name: nodeName(id, entries) };
   }
 
   function deviceWorkspaces({ id, node }) {
@@ -340,40 +357,69 @@ const RaCoreUI = (() => {
     }).join('');
   }
 
+  function deviceChips(device) {
+    const { html } = globalThis.RaOverviewViews;
+    const rows = device.node.capabilities || [];
+    const sessions = device.overview?.sessions || [];
+    return rows.length > 0 && html`<ul class="ra-list ra-device-capabilities">
+      ${rows.map(row => {
+        const { app, name, state } = capabilityInfo(row, device.availability === 'unavailable');
+        const modes = app && device.state === 'online' && [...new Set(sessions
+          .filter(session => session.app === app && !session.dormant)
+          .map(session => ovTransportStatus(session.transport)).filter(Boolean))].join(' · ');
+        return html`<li key=${row.id} data-ra-capability=${row.id}><span>${name}</span>
+          <span class="ra-label" data-state=${state}>${modes || tr(labels[state])}</span></li>`;
+      })}
+    </ul>`;
+  }
+
   function deviceCard(device, sourceCard = false) {
-    const { id, node, name, state, availability, platform } = device;
-    const attrs = `data-id="${esc(id)}"`;
-    const dialog = attrs + ' aria-haspopup="dialog"';
-    const retry = state === 'auth' ? button('auth', '重新授权', attrs) : state === 'offline' ? button('retry', '重新连接', attrs) : '';
+    const { html, Markup } = globalThis.RaOverviewViews;
+    const { id, node, name, state, availability, platform, entry } = device;
     const workspace = deviceWorkspaces(device);
-    return `<article class="ra-card ra-device-card${sourceCard ? ' ra-device-source' : ''}" data-ov-node="ra-node:${esc(id)}"
-      data-ra-node="${esc(id)}" data-ra-connection="${availability}">
-      <div class="ra-device-head"><div><strong class="ovRaw">${esc(name)}</strong>
-        ${platform ? `<p class="ovRaw">${esc(platform)}</p>` : ''}</div>${stateBadge(state)}</div>
-      ${node?.kind === 'local' ? capabilities(node.capabilities, availability === 'unavailable') : ''}
-      ${node?.workspaces?.length ? `<details class="ra-device-workspaces"><summary>${tr('远端工作区')} · ${node.workspaces.length}</summary>${workspace}</details>` : workspace}
+    const retry = state === 'auth' ? ['auth', '重新授权'] : state === 'offline' && entry?.c ? ['retry', '重新连接'] : null;
+    const control = (event, label, dialog = true, cls = 'ra-control') => html`
+      <button type="button" class=${cls} data-ov=${event} data-id=${id} aria-haspopup=${dialog ? 'dialog' : null}>${label}</button>`;
+    return html`<article key=${id} class=${'ra-card ra-device-card' + (sourceCard ? ' ra-device-source' : '')}
+      data-ov-node=${'ra-node:' + id} data-ra-node=${id} data-ra-connection=${availability}>
+      <div class="ra-device-head"><div><strong class="ovRaw">${name}</strong>
+        ${platform && html`<p class="ovRaw">${platform}</p>`}</div>
+        <span class="ra-label" data-state=${state}>${tr(labels[state] || '状态待确认')}</span>
+      </div>
+      ${node?.kind === 'local' && deviceChips(device)}
+      ${node?.workspaces?.length ? html`<details class="ra-device-workspaces">
+        <summary>${tr('远端工作区')} · ${node.workspaces.length}${state === 'online' && node.kind === 'peer' ? ' · ' + ovT('跨机已连') : ''}</summary>
+        <${Markup} as="div" content=${workspace}/>
+      </details>` : workspace && html`<${Markup} as="div" content=${workspace}/>`}
       <div class="ra-controls">
-        ${sourceCard ? button('ra-peer', '电脑互控', dialog) + button('ra-phone', '手机控制', dialog) : ''}
-        ${button('ra-device-detail', '查看详情', dialog)}${retry}
-      </div></article>`;
+        ${sourceCard && control('ra-peer', tr('电脑互控'), true, 'ra-control ra-primary')}
+        ${sourceCard && control('ra-phone', tr('手机控制'), true, 'ra-control ra-primary')}
+        ${retry && control(retry[0], tr(retry[1]), false)}
+        ${control('ra-device-detail', tr('查看详情'))}
+        ${node?.workspaces?.length > 0 && control('ra-device-scope', tr('Scope / Armed'))}
+        ${sourceCard && control('ra-graph', ovT('图形视图 ↗'), false, 'ra-control ra-graph-jump')}
+      </div>
+    </article>`;
   }
 
   function devices(entries) {
+    const { html, Markup } = globalThis.RaOverviewViews;
     const scope = view?.id, sourceDevice = scope && deviceInfo(scope, entries);
     const ids = new Set((view?.data?.nodes || []).map(node => node.id));
     for (const entry of entries) if (!ovS.comp || entry.id === scope) ids.add(entry.id);
     if (scope) ids.add(scope);
     const otherDevices = [...ids].filter(id => id !== scope).map(id => deviceInfo(id, entries));
     const paired = otherDevices.filter(device => device.entry?.c), other = otherDevices.filter(device => !device.entry?.c);
-    return `<section class="ra-section" data-ra-devices="${viewState()}" data-ra-source="${esc(scope || '')}" aria-labelledby="ra-devices-title">
+    const status = viewStatus();
+    const group = (rows, label) => rows.length > 0 && html`
+      <h3 class="ra-device-group">${tr(label)}</h3>
+      <div class="ra-grid ra-device-grid">${rows.map(device => deviceCard(device))}</div>`;
+    return html`<section key="ra-devices" class="ra-section" data-ra-devices=${viewState()} data-ra-source=${scope || ''} aria-labelledby="ra-devices-title">
       ${heading('ra-devices-title', '发起电脑')}
-      ${sourceDevice && (sourceDevice.entry || sourceDevice.node) ? deviceCard(sourceDevice, true) : ''}
-      ${viewStatus()}
-      ${paired.length ? `<h3 class="ra-device-group">${tr('已配对电脑')}</h3>
-        <div class="ra-grid ra-device-grid">${paired.map(device => deviceCard(device)).join('')}</div>` : ''}
-      ${other.length ? `<h3 class="ra-device-group">${tr('其他电脑')}</h3>
-        <div class="ra-grid ra-device-grid">${other.map(device => deviceCard(device)).join('')}</div>` : ''}
-      </section>`;
+      ${sourceDevice && (sourceDevice.entry || sourceDevice.node) && deviceCard(sourceDevice, true)}
+      ${status && html`<${Markup} as="div" content=${status}/>`}
+      ${group(paired, '已配对电脑')}${group(other, '其他电脑')}
+    </section>`;
   }
 
   const detailButton = (action, label) => `<button type="button" class="ra-control" data-ra-device-action="${action}">${esc(tr(label))}</button>`;
@@ -429,6 +475,7 @@ const RaCoreUI = (() => {
 
   function deviceScope(device) {
     const { id, name } = device;
+    if (!device.entry && !device.node) return;
     const sourceId = view?.id;
     const isSource = sourceId === id;
     const canManage = ovList.some(entry => entry.id === sourceId && entry.c && !entry.foreign);
@@ -815,5 +862,11 @@ const RaCoreUI = (() => {
     loadAccess(state);
   }
 
-  return { sync, work, devices, deviceDetail, refresh, selectOrigin, operation, open };
+  function readSnapshot() {
+    if (!view) return null;
+    const { id, level, loading, error, data, originId, operations, workLoading, workError } = view;
+    return JSON.parse(JSON.stringify({ id, level, loading, error, data, originId, operations, workLoading, workError }));
+  }
+
+  return { sync, work, devices, deviceDetail, deviceScope: id => deviceScope(deviceInfo(id)), refresh, selectOrigin, operation, open, readSnapshot };
 })();

@@ -19,7 +19,7 @@ function send(obj, target) {
   if (!['terminals', 'openTerminal', 'closeTerminal', 'newTerminal', 'termWrite', 'termResize', 'termSend', 'termComplete', 'termHistory'].includes(obj.t)) obj.sel ??= viewSel;
   if (['attach', 'openAgent', 'openProject', 'newProject'].includes(obj.t)) beginNavigation(obj, target);
   if (obj.t === 'attach') {
-    const name = {cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode', claude: 'Claude Code'}[String(obj.id || '').split(':')[0]];
+    const name = agentNames[String(obj.id || '').split(':')[0]];
     if (name) $('titleText').textContent = name + '…';
   }
   if (obj.t === 'openMenu') {

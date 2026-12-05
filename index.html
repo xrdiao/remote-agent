@@ -34,7 +34,15 @@
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <title>Remote Agent</title>
-<link rel="stylesheet" href="app.css?v=566">
+<link rel="stylesheet" href="css/tokens.css?v=574">
+<link rel="stylesheet" href="css/base.css?v=574">
+<link rel="stylesheet" href="css/components.css?v=576">
+<link rel="stylesheet" href="css/overview.css?v=579">
+<link rel="stylesheet" href="css/chat.css?v=580">
+<link rel="stylesheet" href="css/graph.css?v=579">
+<link rel="stylesheet" href="css/legacy-compat.css?v=579">
+<link rel="modulepreload" href="vendor/preact.mjs?v=574">
+<link rel="modulepreload" href="vendor/htm.mjs?v=574">
 <link rel="stylesheet" href="vendor/xterm.css?v=6.0.0">
 </head>
 <body>
@@ -42,16 +50,16 @@
 <div id="headerSlot" aria-hidden="true"></div>
 <header>
   <button id="ovBack"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
-  <button id="title"><span class="appAvatar"><span id="dot"></span></span><span class="titleLabels"><span class="titleRow"><span id="titleText">连接中…</span><span id="titlePlan" hidden></span></span><span id="titleProject"></span></span><span id="titleLatency"></span><svg class="arrowIcon titleArrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+  <button id="title"><span class="appAvatar"><span id="dot"></span></span><span class="titleLabels"><span class="titleRow"><span id="titleText">连接中…</span><span id="titlePlan" hidden></span><span id="titleLatency"></span></span><span id="titleProject"></span></span><svg class="arrowIcon titleArrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
     <div id="meters">
-      <button class="meter" id="meterCtx" type="button"><span class="track"><i id="meterCtxFill"></i></span><span class="meterText"><span class="meterLabel">上下文</span><b id="meterCtxPct">未获取</b></span></button>
+      <button class="meter" id="meterCtx" type="button" aria-label="上下文 · 未获取"><span class="track usage-ring" aria-hidden="true"><i id="meterCtxFill"></i><b id="meterCtxPct">—</b></span></button>
       <div id="quotaMeters"></div><span id="quotaStatus"></span>
     </div>
   <div class="seg"><button id="tabChat" class="on"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-6 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h6"/></svg><span class="segLabel">对话</span></button><button id="tabTerm"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg><span class="segLabel">终端</span></button></div>
   <button id="menuBtn" aria-label="菜单"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
   <div id="fusionHeader" hidden><button class="fusion-on-desktop" data-fusion-relations="" aria-label="Agent 关系与分工"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="logo-fusion.svg#fusion"/></svg></button></div>
   <div id="fusionTaskStrip" hidden></div>
-  <div id="sessionQuick" aria-label="会话工具">
+  <div id="sessionQuick" aria-label="会话工具" hidden>
     <button type="button" data-session-tool="model">模型</button>
     <button type="button" data-session-tool="permission">权限</button>
     <button type="button" data-session-tool="files">文件</button>
@@ -64,6 +72,21 @@
   <section id="chatView" class="view active">
     <div id="sessBar" hidden></div>
     <div id="listWrap">
+    <section id="chatSearch" aria-label="会话内搜索" hidden>
+      <div class="chat-search-line">
+        <input type="search" id="chatQuery" aria-label="搜索已加载的消息" placeholder="搜索已加载的消息" autocomplete="off" maxlength="200">
+        <output id="chatMatchCount" aria-live="polite"></output>
+        <button type="button" id="chatMatchPrev" aria-label="上一个命中" title="上一个命中" disabled>↑</button>
+        <button type="button" id="chatMatchNext" aria-label="下一个命中" title="下一个命中" disabled>↓</button>
+        <button type="button" id="chatSearchClose" aria-label="关闭搜索" title="关闭搜索">×</button>
+      </div>
+      <div class="chat-filter-chips" role="group" aria-label="消息过滤">
+        <button type="button" data-chat-filter="all" aria-pressed="true">全部</button>
+        <button type="button" data-chat-filter="mine" aria-pressed="false">我的消息</button>
+        <button type="button" data-chat-filter="changes" aria-pressed="false">改动</button>
+        <button type="button" data-chat-filter="tools" aria-pressed="false">工具</button>
+      </div>
+    </section>
     <div id="list">
       <button id="older">↑ 加载更早的消息</button>
       <div id="historyStatus" class="hint" hidden role="status"></div>
@@ -133,7 +156,7 @@
     <button id="pickModel" class="dd" title="更换模型"><span id="pickModelLabel">模型</span></button>
     <button id="pickMode" class="dd" hidden></button>
     <button id="pickAgents" class="dd" title="选择项目与会话">项目/会话</button>
-    <button id="pickEditor" title="浏览和编辑当前项目文件" aria-label="浏览和编辑当前项目文件" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v2"/><path d="m18 13 3 3-6 6h-3v-3Z"/></svg></button>
+    <button id="pickEditor" title="浏览和编辑当前项目文件" aria-label="浏览和编辑当前项目文件" hidden><span>文件</span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v2"/><path d="m18 13 3 3-6 6h-3v-3Z"/></svg></button>
     <button id="pickPerm" class="dd" title="权限" hidden>权限</button>
     <button id="pickPlan" title="Plan 模式" hidden>Plan</button>
     <button id="pickIde" title="IDE 上下文" hidden>IDE</button>
@@ -142,6 +165,7 @@
     <!-- 旧版输入框旁的对话历史。Agents 和 Devin 改由左侧会话列表切换，见 README。 -->
     <button id="pickHistory" hidden>历史</button>
     <button id="pickDir" hidden></button>
+    <button type="button" id="pickDiff" hidden>Diff</button>
     <button id="newChat">＋ 新建</button>
     <div id="fusionConfig" hidden><button data-fusion-config class="dd">主 Agent 配置</button><button data-fusion-tasks class="dd">任务与证据</button></div>
   </div>
@@ -164,6 +188,9 @@
     <button id="uploadDoc" title="上传文档" aria-label="上传文档"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 3h8l4 4v14H6zM14 3v5h4"/></svg></button>
     <div id="inputHistory"><button id="inputPrev" aria-label="上一条已发送内容" title="上一条已发送内容"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button><button id="inputNext" aria-label="下一条已发送内容或恢复草稿" title="下一条已发送内容或恢复草稿"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></div>
     <div id="termHistory"><button id="termInt" type="button" title="中断 Ctrl+C" aria-label="中断 Ctrl+C">中断</button><button id="termTab" data-termkey="Tab" aria-label="终端补全">Tab</button><button data-termkey="ArrowUp" aria-label="上一条终端命令"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button><button data-termkey="ArrowDown" aria-label="下一条终端命令"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></div>
+    <button type="button" id="chatSearchToggle" aria-controls="chatSearch" aria-expanded="false" aria-label="会话内搜索" title="会话内搜索">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg>
+    </button>
     <button id="insertNewline" aria-label="插入换行" title="插入换行"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 10-5 5 5 5M20 4v7a4 4 0 0 1-4 4H4"/></svg></button>
     </div>
     <button id="sendNow" hidden>立即发送</button><button id="send">发送</button>
@@ -182,6 +209,7 @@
   <div class="ov-top">
     <button class="ov-ibtn ov-hide" id="ovUp" data-ov="up"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
     <div class="ov-crumbs" id="ovCrumbs"></div>
+    <div class="ov-view-switch" id="ovView" role="group" aria-label="概览视图" hidden></div>
     <button class="ov-ibtn" id="ovMenu" data-ov="menu"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
   </div>
   <div class="ov-body" id="ovLevels">
@@ -252,43 +280,47 @@
   <input id="scannerFile" type="file" accept="image/*" hidden>
 </div>
 
-<script src="i18n.js?v=567"></script>
+<script src="i18n.js?v=576"></script>
 <script src="js/shared-rules.js?v=501"></script>
 <script src="js/ui-helpers.js?v=501"></script>
-<script src="js/core.js?v=568"></script>
-<script src="js/gate.js?v=566"></script>
+<script src="js/core.js?v=580"></script>
+<script src="js/gate.js?v=570"></script>
 <script src="js/scanner.js"></script>
 <script src="js/auth.js?v=525"></script>
-<script src="js/fusion.js?v=543"></script>
+<script src="js/fusion.js?v=575"></script>
 <script src="js/net.js?v=525"></script>
 <script src="js/computer-connection.js?v=565"></script>
-<script src="js/command-transport.js?v=567"></script>
+<script src="js/command-transport.js?v=570"></script>
 <script src="js/desktop-operations.js?v=532"></script>
 <script src="js/connection-resume.js?v=530"></script>
-<script src="js/session-selection.js?v=566"></script>
+<script src="js/session-selection.js?v=570"></script>
 <script src="js/relay-events.js?v=566"></script>
 <script src="js/source-ref.js?v=525"></script>
 <script src="js/peers.js?v=525"></script>
 <script src="js/phone-control.js?v=525"></script>
-<script src="js/sheets.js?v=567"></script>
+<script src="js/sheets.js?v=576"></script>
 <script src="js/notify.js?v=566"></script>
-<script src="js/ra-core-ui.js?v=540"></script>
-<script src="js/overview.js?v=568"></script>
+<script src="js/ra-core-ui.js?v=575"></script>
+<script src="js/overview.js?v=579"></script>
 <script src="js/mode.js?v=386"></script>
 <script src="markdown-it/markdown-it-15.0.3.min.js"></script>
 <script src="js/markdown.js?v=539"></script>
-<script src="js/chat.js?v=566"></script>
-<script src="js/history.js?v=566"></script>
+<script src="js/chat.js?v=576"></script>
+<script src="js/chat-transcript.js?v=576"></script>
+<script src="js/history.js?v=578"></script>
 <script src="js/files.js?v=543"></script>
 <script src="js/transfer.js?v=536"></script>
 <script src="js/screen.js?v=382"></script>
 <script src="vendor/xterm.js?v=6.0.0"></script>
 <script src="js/terminal.js?v=545"></script>
 <script src="js/composer-operations.js?v=566"></script>
-<script src="js/composer.js?v=566"></script>
+<script src="js/composer.js?v=570"></script>
 <script src="js/latency.js?v=367"></script>
 <script src="js/image-editor.js?v=447"></script>
 <script src="js/voice.js?v=501"></script>
 <script src="js/local-voice.js?v=501"></script>
+<script type="module" src="js/ui-store.js?v=574"></script>
+<script type="module" src="js/overview-views.js?v=579"></script>
+<script type="module" src="js/overview-graph.js?v=579"></script>
 </body>
 </html>

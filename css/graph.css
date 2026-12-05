@@ -1,0 +1,72 @@
+#overview[data-view="graph"] .ov-main { padding: 0; overflow: hidden; }
+#overview[data-view="graph"] #ovBoard { height: 100%; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+#overview .ui-graph { position: relative; min-width: 0; min-height: 0; background: var(--bg); }
+.ov-graph-controls, .ov-graph-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ov-graph-controls {
+  position: absolute; z-index: 1; inset: 8px 12px auto; justify-content: space-between; pointer-events: none;
+}
+#overview .ov-graph-badge, #overview .ov-graph-controls button, #overview .ov-graph-empty button {
+  display: inline-flex; align-items: center; min-height: 32px; padding-inline: 10px;
+  border-radius: var(--r-pill); color: var(--fg-2); font-size: 12px;
+}
+#overview .ov-graph-badge, #overview .ov-graph-empty button { background: var(--accent-tint); color: var(--accent-text); }
+#overview .ov-graph-controls button { border: 1px solid var(--line-2); background: var(--s1); pointer-events: auto; }
+.ov-graph-canvas {
+  display: block; width: 100%; height: 100%; overflow: hidden; touch-action: none; cursor: grab;
+}
+.ov-graph-canvas[aria-hidden="true"] { visibility: hidden; }
+.ov-graph-empty {
+  position: absolute; inset: 0; display: grid; place-content: center; justify-items: center;
+  padding: 24px; text-align: center; color: var(--fg-2);
+}
+.ov-graph-empty strong { color: var(--fg-hi); font-size: 15px; }
+.ov-graph-empty p { margin: 6px 0 14px; font-size: 13px; }
+.ov-graph-canvas:active, .ov-graph-node:active { cursor: grabbing; }
+.ui-graph [data-state="wait"], .ov-graph-state[data-state="wait"] { --graph-tone: var(--status-wait); }
+.ui-graph [data-state="run"], .ov-graph-state[data-state="run"] { --graph-tone: var(--status-run); }
+.ui-graph [data-state="done"], .ov-graph-state[data-state="done"] { --graph-tone: var(--status-done); }
+.ui-graph [data-state="err"], .ov-graph-state[data-state="err"] { --graph-tone: var(--status-err); }
+.ov-graph-edges path { fill: none; stroke: var(--graph-tone, var(--line-3)); stroke-width: 1.2px; opacity: .75; }
+.ov-graph-edges path, .ov-graph-node circle { vector-effect: non-scaling-stroke; }
+.ov-graph-edges .peer-edge { stroke: var(--status-wait); stroke-dasharray: 4 4; }
+.ov-graph-node { cursor: pointer; outline: none; }
+.ov-graph-node circle {
+  fill: color-mix(in srgb, var(--graph-tone, var(--accent)) 8%, var(--s1));
+  stroke: var(--graph-tone, var(--fg-4));
+  stroke-width: 1.5px;
+}
+.ov-graph-node[data-kind="entry"] circle { stroke: var(--accent); }
+.ov-graph-node[data-kind="computer"] circle { stroke: var(--status-done); }
+.ov-graph-node[data-pinned="true"] circle { stroke-width: 3px; }
+.ov-graph-node:is(:hover, :focus-visible) circle { stroke: var(--graph-tone, var(--accent)); stroke-width: 3px; }
+.ov-graph-node-icon { fill: none; stroke: var(--graph-tone, var(--fg-2)); stroke-width: 1.3px; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.ov-graph-node text, .ov-graph-peer-labels text {
+  text-anchor: middle; pointer-events: none;
+  paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round;
+}
+.ov-graph-node-title { fill: var(--fg-hi); font-size: 12px; font-weight: 650; }
+.ov-graph-node-caption, .ov-graph-peer-labels text { font-size: 10px; }
+.ov-graph-node-caption { fill: var(--graph-tone, var(--fg-3)); }
+.ov-graph-peer-labels text { fill: var(--status-wait-text); }
+.ov-graph-legend {
+  position: absolute; z-index: 1; inset: auto 0 0; justify-content: center; padding: 8px 12px;
+  font-size: 12px; color: var(--fg-3); pointer-events: none; background: var(--bg);
+}
+.ov-graph-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.ov-graph-legend i { width: 7px; height: 7px; border-radius: 50%; background: var(--graph-tone); }
+#sheet[data-kind="ov-graph-detail"] { overscroll-behavior: contain; }
+#sheet[data-kind="ov-graph-detail"] .mainMenuHeader { align-items: flex-start; }
+#sheet[data-kind="ov-graph-detail"] :is(h3, p) { min-width: 0; overflow-wrap: anywhere; }
+.ov-graph-state { flex: none; color: var(--graph-tone); font-size: 12px; font-weight: 650; }
+.ov-graph-detail-text { padding: 10px 12px; border-radius: var(--r-md); background: var(--s2); white-space: pre-wrap; }
+.ov-graph-target { display: grid; gap: 5px; margin-block: 10px; color: var(--fg-2); font-size: 12px; }
+.ov-graph-target select { min-height: var(--touch-target); width: 100%; }
+.ov-graph-detail-actions { display: flex; gap: 8px; }
+#sheet .ov-graph-detail-actions .opt { flex: 1; justify-content: center; min-height: var(--touch-target); }
+#sheet .ov-graph-detail-actions [data-graph-open] { background: var(--accent-tint); color: var(--accent-text); }
+#overview .ov-graph-located { outline: 2px solid var(--accent); outline-offset: -2px; animation: ov-graph-locate 1.8s ease-out; }
+@keyframes ov-graph-locate {
+  0%, 22% { outline-color: var(--accent); }
+  100% { outline-color: transparent; }
+}
+@media (prefers-reduced-motion: reduce) { #overview .ov-graph-located { animation: none; } }

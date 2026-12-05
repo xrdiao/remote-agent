@@ -1,0 +1,50 @@
+/* Document and HTML controls. */
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+html, body {
+  margin: 0; height: 100%; overflow: hidden;
+  background: var(--bg); color: var(--fg);
+  font: var(--text-md)/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI",
+        Roboto, "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+}
+body {
+  position: fixed; inset: 0; height: auto;
+  display: flex; flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+}
+body.kb { padding-bottom: 0; }
+html[data-standalone] { height: 100vh; }
+html[data-standalone] body { position: relative; inset: auto; height: 100%; }
+[hidden] { display: none !important; }
+
+button, select, textarea, input { font: inherit; color: var(--fg-hi); }
+button {
+  min-height: 36px; padding: 0 14px; border: 0; border-radius: var(--r-pill);
+  background: var(--s2); color: var(--fg-hi); font-size: 14px; font-weight: 500;
+  white-space: nowrap; cursor: pointer;
+}
+button:disabled { opacity: .4; }
+button:active { transform: scale(.97); }
+button:active:not(.primary):not(.on):not(.danger) { background: var(--s3); }
+button.primary:active, button.on:active { background: var(--accent-press); }
+button.primary, button.on { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
+button.danger { background: var(--status-err); color: #fff; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input, select, textarea {
+  background: var(--s2); border: 1px solid transparent; border-radius: var(--r-md); padding: 10px 12px;
+}
+input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-tint);
+}
+* { scrollbar-width: thin; scrollbar-color: var(--line-3) transparent; }
+.switch {
+  flex: none; width: 46px; height: 28px; border-radius: 999px; background: var(--s3);
+  position: relative; transition: background .18s var(--ease);
+}
+.switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 24px; height: 24px;
+  border-radius: 50%; background: #fff; transition: left .18s var(--ease);
+}
+
+/* New standalone controls can opt in without changing the existing compact controls. */
+.ui-touch-target { min-width: var(--touch-target); min-height: var(--touch-target); }

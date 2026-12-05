@@ -732,12 +732,12 @@ function executionRecord(it) {
   return it.k === 'tool' && (it.execution || ['command', 'read', 'search', 'explore'].includes(it.kind)
     || String(it.i).includes(':exec:'));
 }
-function visibleChatItems(items, busy, retained = new Set()) {
+function visibleChatItems(items, busy, retained = new Set(), filter = 'all') {
   const shown = executionRecordsShown();
   const latestTurn = busy ? Math.max(0, items.findLastIndex(it => it.k === 'human')) : items.length;
   return items.filter((it, n) => {
     if (it.k === 'tool' && (it.childId || it.children?.length || it.agents?.length || it.images?.length)) return true;
-    if (it.k === 'tool' && retained.has(String(it.i))) return true;
+    if (it.k === 'tool' && (retained.has(String(it.i)) || filter !== 'all' && transcriptMatchesFilter(it, filter))) return true;
     if (it.k === 'tool' && it.kind === 'edit' && (it.src === 'codex' || it.src === 'devin')) return true;
     if (!executionRecord(it)) return !(it.k === 'tool' && it.done);
     const attention = it.keep || it.b?.some(b => /^(?:run(?! in background)|allow|approve|reject|deny|retry|confirm|continue|accept)\b|^(?:运行|允许|批准|拒绝|重试|确认|继续|接受)/i.test(b))
@@ -752,6 +752,10 @@ function toggleExecutionRecords() {
 }
 function setRenderedChat(chat) {
   lastChat = chat;
+  $('pickDiff').hidden = !(chat?.changed > 0 || chat?.items?.some(it =>
+    it.k === 'tool' && it.kind === 'edit' && (it.f || it.diff?.length)
+    || it.k === 'assistant' && it.actions?.includes('view-changes')));
+  document.dispatchEvent(new Event('ra-ui:chat'));
 }
 function renderChat(chat, stale, loading = false, keepReading = true, historyInsertion = false) {
   chat = withMessageTimes(chat);
@@ -768,6 +772,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     menuCache.delete(menuCacheKey('effort'));
   }
   const threadChanged = !chat || previous?.thread !== chat.thread;
+  setTranscriptScope(chat);
   if (threadChanged) {
     openCodeTools.clear();
     historyCursor = null;
@@ -836,7 +841,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   $('pickModelLabel').textContent = mdl + effSuffix;
   $('pickModel').title = chat?.fusion ? `${chat.fusion.lead} · ${chat.fusion.effort} · ${chat.fusion.sidekick}${chat.fusion.fast ? ' · Fast' : ''}` : (chat?.model || '更换模型');
   const permName = PERM_LABEL[chat?.permission]?.[0];
-  $('pickPerm').hidden = currentApp !== 'claude' || !chat?.permission;
+  $('pickPerm').hidden = !(chat?.permissionMenu || currentApp === 'claude') || !chat?.permission;
   if (chat?.permission) { $('pickPerm').textContent = ({ 'Ask for approval': '询问', 'Approve for me': '替我审核', 'Full access': '完全批准' }[chat.permission] || permName || chat.permission); $('pickPerm').title = permName || chat.permission; }
   const codexBar = currentApp === 'codex' ? chat?.codex : null;
   $('add').hidden = false;
@@ -860,7 +865,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     // A new chat has no transcript yet; its first message still shows as "发送中…".
     const echoes = pendingEchoEls();
     if (echoes.length) $('empty').hidden = true;
-    itemsEl.replaceChildren(...echoes); itemsEl.classList.remove('stale'); renderQueue(false, []); renderQuestions(null); paintSessions(null); latestTasks = null; $('taskChip').hidden = true; return; }
+    itemsEl.replaceChildren(...echoes); paintTranscriptMatches(); itemsEl.classList.remove('stale'); renderQueue(false, []); renderQuestions(null); paintSessions(null); latestTasks = null; $('taskChip').hidden = true; return; }
   const sessionChanged = paintSessions(chat);
   if (sessionChanged) restorePosition = null;
   const keepViewport = keepReading && !followBottom && !threadChanged && !sessionChanged && !historyInsertion && scrollMode === 'freeScroll';
@@ -893,7 +898,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   }) : -1;
   const readingRows = new Set(V.items.slice(0, readingEnd + 1).map(it => String(it.i)));
   const displayItems = currentFusionRun() ? fusionVisibleItems(V.items) : V.items;
-  const visibleItems = visibleChatItems(displayItems, chat.busy, readingExecutionRows).filter(it => {
+  const visibleItems = visibleChatItems(displayItems, chat.busy, readingExecutionRows, chatTranscript.filter).filter(it => {
     if (!readingRows.has(String(it.i)) || existing.has(String(it.i))) return true;
     deferredScrollRender = true;
     return false;
@@ -965,8 +970,8 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     });
   }
   if (currentFusionRun()) fusionChatRows(visibleItems, els, keepViewport, edge);
-  els.push(...pendingEchoEls());
-  syncChildren(itemsEl, els);
+  syncChildren(itemsEl, [...decorateTranscript(displayItems, visibleItems, els, chat.busy), ...pendingEchoEls()]);
+  paintTranscriptMatches();
   itemsEl.classList.toggle('stale', chatStale);
   latestTasks = (chat.items || []).filter(it => it.k === 'tasks').pop() || null;
   $('taskChip').hidden = !latestTasks || (latestTasks.done >= latestTasks.total && !chat.busy);
@@ -1308,7 +1313,7 @@ function queuedMessages(queued = chatStale ? [] : lastChat?.queued || [], qCount
   const pending = pendingEchoes.filter(p => p.kind === 'queue' && echoInSelection(p) && !p.represented);
   const nativeCount = Math.max(queued.length, devin ? qCount || 0 : 0);
   const count = queued.length ? nativeCount + pending.length : Math.max(nativeCount, pending.length);
-  return { count, pending, queued, devin, raQueue: currentApp === 'claude' };
+  return { count, pending, queued, devin, raQueue: lastChat?.raQueue || currentApp === 'claude' };
 }
 function queuedMessagesHtml({ count, pending, queued, devin, raQueue }) {
   return pending.map(p => `<div class="q pending"><span class="qt">${esc(p.text)}</span><span class="sub">${I18N.tr(p.syncing ? '正在同步…' : p.confirmed ? '已排队' : p.unknown ? '发送结果待确认' : '发送中…')}</span></div>`).join('')
@@ -1376,7 +1381,7 @@ function editQueued(id) {
   openSheet('queueEdit', `<h3>修改排队消息</h3>
     <textarea id="qEdit" disabled style="width:100%;box-sizing:border-box;min-height:120px;max-height:50dvh;margin-bottom:10px"></textarea>
     <div id="qError" role="status">正在读取完整内容…</div>
-    <button class="opt" id="qSave" disabled style="justify-content:center;background:var(--accent);border-color:var(--accent-b);color:#fff;font-weight:600">保存（仍在排队）</button>`);
+    <button class="opt" id="qSave" disabled style="justify-content:center;background:var(--accent);border-color:var(--accent-press);color:#fff;font-weight:600">保存（仍在排队）</button>`);
   $('qSave').onclick = () => {
     if (edit.computer !== (currentComputer()?.id || '') || edit.sel !== viewSel) return;
     if (edit.action === 'read') {
@@ -1415,6 +1420,7 @@ function requestSessionChanges() {
   status('读取改动的文件…');
   return send({ t: 'changes' });
 }
+$('pickDiff').onclick = requestSessionChanges;
 $('changeNotice').onclick = e => { if (e.target.closest('[data-changes]')) requestSessionChanges(); };
 $('sessionQuick').onclick = e => {
   switch (e.target.closest('[data-session-tool]')?.dataset.sessionTool) {
@@ -1526,7 +1532,9 @@ function conversationTurns() {
 const turnHighlightTimers = new WeakMap();
 function jumpToTurn(id) {
   stopChatMotion(() => {
-    const target = itemsEl.querySelector(`[data-i="${CSS.escape(String(id))}"]`);
+    const selector = `[data-i="${CSS.escape(String(id))}"]`;
+    if (itemsEl.querySelector(selector)?.classList.contains('transcript-filtered')) changeTranscriptFilter('all');
+    const target = itemsEl.querySelector(selector);
     if (target) setChatScrollTop(list.scrollTop + target.getBoundingClientRect().top - list.getBoundingClientRect().top - 8);
     setScrollMode('freeScroll');
     lastScrollTop = list.scrollTop;
@@ -1772,14 +1780,14 @@ function applyPendingHistory() {
 // Preserve the reading offset during synchronous message updates and history insertion.
 function chatReadingPosition() {
   const top = list.scrollTop, edge = list.getBoundingClientRect().top;
-  const before = new Map([...itemsEl.querySelectorAll(':scope > [data-i]')].map(el => {
+  const before = new Map([...itemsEl.querySelectorAll(':scope > [data-i]:not(.transcript-filtered, .tool-group-folded)')].map(el => {
     const r = el.getBoundingClientRect();
     return [el.dataset.i, { top: r.top - edge + top, bottom: r.bottom - edge + top }];
   }));
   return () => {
     const offset = list.scrollTop - list.getBoundingClientRect().top;
     let delta = 0, previous = null;
-    for (const el of itemsEl.querySelectorAll(':scope > [data-i]')) {
+    for (const el of itemsEl.querySelectorAll(':scope > [data-i]:not(.transcript-filtered, .tool-group-folded)')) {
       const old = before.get(el.dataset.i);
       if (!old) continue;
       const r = el.getBoundingClientRect(), now = { top: r.top + offset, bottom: r.bottom + offset };

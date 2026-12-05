@@ -412,7 +412,7 @@ function renderItem(it, readOnly = false) {
   }
   else if (it.k === 'tool') {
     el.copyText = it.t || '';
-    if (it.kind && (it.src === 'devin' || it.src === 'codex' || it.src === 'opencode' || it.src === 'claude'
+    if (it.kind && (it.src === 'devin' || it.src === 'codex' || isApiApp(it.src)
       || it.src === 'cursor' && (it.kind === 'command' || it.kind === 'edit' && it.diff?.length))) {
       renderTool(el, it); el.classList.add('toolrow');
       if (it.lazy ? openCodeTools.has(it.i) : it.kind !== 'command' || it.keep) el.classList.add('open');
@@ -580,12 +580,8 @@ function updateTitle() {
   $('title').title = [cleanWindowTitle(currentProject), conversation].filter(Boolean).join(' · ');
   if (activeFusionController || currentApp === 'fusion') {
     const run = currentFusionRun();
-    const mainChat = lastChat?.thread === currentComputer()?.threadId ? lastChat : null;
-    const model = mainChat?.model || run?.main.model || '';
-    const effort = mainChat?.effort || run?.main.effort || '';
-    const effortLabel = modelEffortLabel(model, effort);
     $('titleText').textContent = run?.title || 'Fusion';
-    $('titleProject').textContent = run ? [OV_AGENT[run.main.app], model, effortLabel,
+    $('titleProject').textContent = run ? [OV_AGENT[run.main.app],
       I18N.tr(({ economy: '省钱', balanced: '均衡', performance: '性能' })[run.tier])].filter(Boolean).join(' · ') : '';
     $('title').title = run ? `${run.project.root} · ${ovCompName(run.computer)} · ${run.title}` : 'Fusion';
   }
