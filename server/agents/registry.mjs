@@ -9,7 +9,7 @@ import { agentDefinitions } from './definitions.mjs';
 import { EDITORS } from '../config.mjs';
 import { defineAgentAdapter } from '../apps/adapter.mjs';
 import * as fusion from '../apps/fusion.mjs';
-import { agyDriver, agyUi, agyOverview, agyQueue, createAgyTaskAdapter, fusionAgy } from '../drivers/agy/index.mjs';
+import { agyDriver, agyDesktopDriver, agyUi, agyOverview, agyQueue, createAgyTaskAdapter, fusionAgy } from '../drivers/agy/index.mjs';
 
 const editor = app => EDITORS.find(item => item.app === app);
 const bindings = {
@@ -26,7 +26,7 @@ const bindings = {
     fusion: { sdk: fusionClaude } },
   agy: { overview: agyOverview, implementation: agyUi, discover: agyDriver.runtime.discover,
     task: createAgyTaskAdapter(agentDefinitions.agy, { driver: agyDriver }), fusion: { acp: fusionAgy },
-    lifecycle: { start: agyQueue.start, authorizeQueue: agyQueue.authorize, close: agyDriver.runtime.close } },
+    lifecycle: { start: agyQueue.start, authorizeQueue: agyQueue.authorize, close() { agyDesktopDriver.runtime.close(); return agyDriver.runtime.close(); } } },
 };
 
 export function createAgentRegistry(definitions, bindings = {}) {

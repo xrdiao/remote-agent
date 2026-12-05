@@ -408,7 +408,7 @@ function startOwnedTask(device, id, { compact, dispatchIntent, durableOnly, star
     operationId: startOperationId || row.start_operation_id || row.operation_id,
     ...(row.dispatch_intent ? { authorizeDispatch: () => checkDispatch(row) } : {}),
   });
-  const submitExisting=async (row, onApprovalInitialization, beforeNativeCommit, beforeSubmit, routeDiagnostic)=>{
+  const submitExisting=async (row, onApprovalInitialization, beforeNativeCommit, beforeSubmit, routeDiagnostic, onMaterialized)=>{
     const target = row.sessionRoute === 'created' && !row.native_creation?.model_unconfirmed ? row.routing_settings : undefined;
     const effort = target?.effort === '' && agentDefinitions[row.app]?.task?.defaultEffortAliases ? 'default' : target?.effort ?? row.effort;
     const native={app:row.app,window_id:row.window_id,thread_id:row.thread_id,
@@ -416,9 +416,9 @@ function startOwnedTask(device, id, { compact, dispatchIntent, durableOnly, star
       model:target?.model || row.model,effort,fast:row.fast,
       task_dispatch:true,
       ...(row.native_creation ? {created_session:row.native_creation, confirmed_target:target,
-        new_task_approval_mode:row.requested_approval_mode} : {}),
+        new_task_approval_mode:row.requested_approval_mode} : onMaterialized ? { new_task_approval_mode: row.requested_approval_mode } : {}),
       ...(row.automatic_route && row.sessionRoute === 'reused' ? { routing_settings:row.routing_settings } : {})};
-    return sendNativeMessage(device,native,{...nativeAuth(row),onApprovalInitialization,routeDiagnostic,
+    return sendNativeMessage(device,native,{...nativeAuth(row),onApprovalInitialization,routeDiagnostic,onMaterialized,
       deferredQueue: waitsForIdleQueue(row),
       beforeSubmit: evidence => {
         checkDispatch(row);

@@ -126,12 +126,15 @@ export const agentDefinitions = defineAgentDefinitions([
   },
   {
     id: 'agy', name: 'Antigravity', role: 'executor',
-    ui: { kind: 'headless', overviewOrder: 3, connection: true, sessionLibrary: true, capabilities: {
+    ui: { kind: 'headless', nativeLauncher: true, overviewOrder: 3, connection: true, sessionLibrary: true, capabilities: {
       ...noComposerUi, model: true, effort: true, approvals: true, permissionReceipt: true,
       queue: true, queueEdit: true, attachments: true, fileReferences: true, terminal: true,
     } },
     task: { order: 5, catalogOrder: 5, windowless: true, fencedSubmission: true, directSubmissionFence: true,
-      transports: { acp: 'agy:acp' }, waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
+      transports: { acp: 'agy:acp', desktop: 'agy:desktop' }, createTransport: 'agy:acp',
+      addressing: { acp: { windowless: true, identityScope: 'transport' },
+        desktop: { windowId: 'desktop', create: true, materializeOnSend: true, sendModes: ['idle'], identityScope: 'transport' } },
+      waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       imageOnlyInput: true, nativeDefaultApproval: true, retainCancelTurn: true, cancelBinding: 'turn',
       capabilities: { ...nativeTask, question: false, archiveSession: false, closeSession: true, raQueue: true } },
     fusion: { kind: 'acp', localController: 'acp', localWorker: 'acp', routes: { acp: {

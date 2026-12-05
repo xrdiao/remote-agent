@@ -22,6 +22,9 @@ const verifiedVersions = {
   'devin:acp': [{ versions: { cli: '3000.16.16' },
     actions: ['list_sessions', 'read_history', 'create_session', 'send', 'cancel', 'approve', 'read_settings', 'write_settings'],
     evidence: 'docs/refactor/backend-unification-probe.md#devin-desktop-31616-与已登录-cli-30001616' }],
+  'agy:desktop': [{ versions: { application: '2.38.0' },
+    actions: ['list_sessions', 'read_history', 'send', 'cancel', 'approve', 'read_settings', 'write_settings', 'manage_session'],
+    evidence: 'docs/refactor/backend-unification-probe.md#antigravity-桌面候选驱动复验' }],
   'agy:acp': [{ versions: { cli: '1.5.23' }, actions: ['list_sessions', 'create_session', 'send', 'read_settings', 'write_settings'],
     evidence: 'docs/refactor/agy-integration.md#acp-v1-观察' }],
 };

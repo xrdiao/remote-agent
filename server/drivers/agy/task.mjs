@@ -6,6 +6,8 @@ import { createAgyDriver, turnIds } from './driver.mjs';
 import { historyAttachments } from './content.mjs';
 import { agyMcpAvailable } from './fusion-mcp.mjs';
 import { agyQueue } from './queue.mjs';
+import { agyDesktopOperations } from './desktop/task.mjs';
+import { DESKTOP } from './desktop/runtime.mjs';
 import { compatibilitySnapshot, warnCompatibility } from '../compatibility.mjs';
 
 const reject = (kind, code) => { throw new TaskAdapterError(kind, code); };
@@ -22,7 +24,7 @@ function currentPending(turn, ids) {
   };
 }
 
-export function createAgyTaskAdapter(definition, { runtime = agy, driver = createAgyDriver(runtime, agyQueue), allowWorkspace = workspaceAllowsSession } = {}) {
+function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgyDriver(runtime, agyQueue), allowWorkspace = workspaceAllowsSession } = {}) {
   const bind = (context, row) => taskBinding(definition, context.device, row);
   const allowed = (context, projectPath, threadId) => {
     const row = { app: AGY, workspace: projectPath, threadId, host: '' };
@@ -42,7 +44,7 @@ export function createAgyTaskAdapter(definition, { runtime = agy, driver = creat
     return binding;
   }
   const info = row => ({ title: row.title || '', busy: runtime.active.has(row.sessionId),
-    waiting: runtime.active.get(row.sessionId)?.pending.size ? 'approval' : '', updated: row.updatedAt });
+    waiting: runtime.active.get(row.sessionId)?.pending.size ? 'approval' : '', updated: row.updatedAt, transport: AGY_TRANSPORT, routeReason: 'native_acp_session' });
   const session = (context, row) => ({ ...bind(context, { project: row.cwd, threadId: row.sessionId }), session: info(row) });
   const response = (binding, turn, outcome) => {
     const ids = turn.accepted ? turnIds(turn) : { nativeRequestId: turn.requestId };
@@ -288,6 +290,68 @@ export function createAgyTaskAdapter(definition, { runtime = agy, driver = creat
     async readQueue(binding, _args, context) { return { queue: 'ra_next_turn', items: driver.submission.readQueue(await checked(binding, context)) }; },
     async queueAction(binding, args, context) {
       return driver.submission.queueAction(await checked(binding, context, true), args.queue_id, args.queue_action, args.text);
+    },
+  };
+}
+
+export function createAgyTaskAdapter(definition, options = {}) {
+  const acp = createAgyAcpTaskAdapter(definition, options);
+  const desktop = options.desktop || agyDesktopOperations(definition, undefined, undefined, options.allowWorkspace);
+  const operations = ['readSession', 'verifyBinding', 'send', 'readProgress', 'reconcile', 'prepareCancel', 'cancel',
+    'verifyCancel', 'prepareApproval', 'approve', 'prepareQuestion', 'answerQuestion', 'readSettings', 'updateSettings',
+    'manageSession', 'enqueue', 'readQueue', 'queueAction'];
+  const routed = Object.fromEntries(operations.map(name => [name,
+    (binding, ...args) => (binding.transportId === DESKTOP ? desktop : acp)[name](binding, ...args)]));
+  return {
+    ...acp, ...routed,
+    validateTask(input) {
+      if (input.window_id === definition.task.addressing.desktop.windowId
+          && (input.model || input.effort || input.fast || input.when && input.when !== 'idle')) throw unsupported();
+      return acp.validateTask(input);
+    },
+    async listSessions(context, query = {}) {
+      const result = await acp.listSessions(context, query);
+      if (query.routing) return result;
+      return { sessions: [...result.sessions, ...await desktop.list(context, query.project_path)] };
+    },
+    planCreate(input, context) {
+      return input.window_id === definition.task.addressing.desktop.windowId
+        ? desktop.planCreate(input, context) : acp.planCreate(input, context);
+    },
+    createSession(plan, context) {
+      return (plan.binding.transportId === DESKTOP ? desktop : acp).createSession(plan, context);
+    },
+    async probeRuntime(context) {
+      const [report, native] = await Promise.all([acp.probeRuntime(context), desktop.probe()]);
+      const status = (supported, reason) => supported ? { status: native.available ? 'supported' : 'temporarily_unavailable',
+        available: native.available, reason: native.reason || reason } : { status: 'unsupported', available: false, reason };
+      const present = status(true, 'native_interface_present');
+      const unsupported = reason => status(false, reason);
+      const actions = {
+        list_sessions: present, read_history: native.available ? { status: 'degraded', reason: 'agy_desktop_history_text_only' } : present,
+        create_task: present, send: present, cancel: present, approve: present, read_settings: present, write_settings: present,
+        archive: present, manage_session: present, write_model: unsupported('agy_desktop_model_write_unverified'),
+        effort: unsupported('agy_desktop_effort_unverified'), bind_project: unsupported('agy_desktop_native_folder_picker_required'),
+        create_session: unsupported('agy_desktop_create_requires_message'), steer: unsupported('native_operation_unsupported'),
+        queue: unsupported('native_operation_unsupported'), attach_image: unsupported('agy_desktop_history_text_only'),
+        attach_file: unsupported('agy_desktop_history_text_only'), main: unsupported('agy_desktop_fusion_unavailable'),
+      };
+      const compatibility = { ...compatibilitySnapshot(AGY, DESKTOP, { versions: { application: native.version }, actions,
+        reason: native.reason || 'native_interface_not_observed' }),
+        protected: native.protected, protocol_version: native.protocolVersion,
+        shared_session_directory: false, editor_storage: 'desktop', window_id: definition.task.addressing.desktop.windowId,
+        limits: Object.fromEntries(['write_model', 'effort', 'bind_project', 'attach_image', 'attach_file', 'main']
+          .map(action => [action, actions[action]])) };
+      const sessions = native.available ? await desktop.list(context) : [];
+      return { ...report, sessions: [...report.sessions, ...sessions],
+        ...(!report.ready && native.available && { ready: true, state: 'ready', reason: undefined,
+          operations: { ...report.operations, ...actions } }),
+        compatibility: [...report.compatibility, compatibility] };
+    },
+    subscribeSignals(context, notify) {
+      const closeAcp = acp.subscribeSignals(context, notify);
+      const closeDesktop = desktop.subscribeSignals(context, notify);
+      return () => { closeAcp(); closeDesktop(); };
     },
   };
 }

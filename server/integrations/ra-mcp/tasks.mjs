@@ -798,7 +798,7 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       row.dispatch_boundary={phase, at:Date.now(), ...details};
       save(row);
     };
-    const bindCreated = created => {
+    const bindCreated = (created, duringSubmit = false) => {
       const expected = taskTransport(agentDefinitions[row.app].task, row.window_id, row.thread_id);
       const actual = taskTransport(agentDefinitions[row.app].task, created?.window_id, created?.thread_id);
       if (!hasTaskAddress(row.app, created?.window_id, created?.thread_id) || expected?.transportId !== actual?.transportId
@@ -807,8 +807,13 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
         throw Error('native_creation_identity_mismatch');
       setNativeCreation(row, created);
       diagnostic?.step('creation', 'native_creation_ack', row.thread_id);
-      row.state='CREATED';
-      boundary('created');
+      if (duringSubmit) {
+        row.dispatch_boundary.thread_id = row.thread_id;
+        save(row);
+      } else {
+        row.state='CREATED';
+        boundary('created');
+      }
       taskEventDiagnostic(row, 'selection', { reason: 'session_created' });
     };
     try{
@@ -868,7 +873,12 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
         if (compact || row.session_policy || row.automatic_route || row.reason)
           assertTaskSessionAvailable(row, diagnostic, 'creation_claim');
       };
+      // Some native composers assign the session ID only on the first send.
+      // Keep the original task and write boundary when the ID is observed.
+      const materializeOnSend = () => row.mode !== 'existing_session' && !row.thread_id
+        && taskTransport(agentDefinitions[row.app].task, row.window_id)?.materializeOnSend;
       const submit = async () => {
+        const materializes = materializeOnSend();
         if (!taskSendModes(row.app, row.window_id, true).includes(row.when || 'idle'))
           throw Object.assign(Error('native_task_control_receipt_unavailable'), { outcomeUnknown: false });
         row.state='SUBMITTING';
@@ -894,9 +904,13 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
         return withTaskDiagnostic(taskDiagnostic(row), () => sendExisting(row, approval => {
           row.approval_initialization = approval;
           save(row);
-        }, beforeNativeCommit, beforeSubmit, diagnostic));
+        }, beforeNativeCommit, beforeSubmit, diagnostic, materializes ? created => {
+          if (row.state !== 'SUBMITTING' || row.thread_id || row.dispatch_boundary.phase !== 'submitting')
+            throw Error('native_creation_identity_mismatch');
+          bindCreated(created, true);
+        } : undefined));
       };
-      if (row.mode !== 'existing_session') await create();
+      if (row.mode !== 'existing_session' && !materializeOnSend()) await create();
       let outcome;
       try { outcome = await submit(); }
       catch (error) {

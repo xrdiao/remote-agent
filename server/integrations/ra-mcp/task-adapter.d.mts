@@ -45,6 +45,7 @@ export interface TaskAuthority extends OperationIdentity {
   beforeSubmit?(proof: { requestId: string; threadId: string; method: string; messageId?: string }): void;
   beforeNativeCommit?(receipt: Readonly<Record<string, unknown>>): void;
   onLateReceipt?(receipt: Readonly<Record<string, unknown>>, source: string): void;
+  onMaterialized?(receipt: { window_id: string; thread_id: string; transport: string }): void;
   onCreated?(receipt: { window_id?: string; thread_id: string; transport: string; model_unconfirmed?: boolean }): void;
 }
 export interface TaskContext extends OperationIdentity {

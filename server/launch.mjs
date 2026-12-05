@@ -61,7 +61,7 @@ export function launchAgents(s, apps, probe) {
 // A headless agent starts per turn through its own runtime; there is nothing to launch.
 async function headlessAgents() {
   const { getUiAdapter } = await import('./agents/registry.mjs');
-  return Promise.all(connectionAgentIds.filter(isHeadlessAgent).map(async app => {
+  return Promise.all(connectionAgentIds.filter(app => isHeadlessAgent(app) && !agentDefinitions[app]?.ui?.nativeLauncher).map(async app => {
     const report = [];
     const found = await getUiAdapter(app).discover(report).catch(() => []);
     return { app, status: found.length ? 'running' : 'missing', installed: found.length > 0, running: found.length > 0,
@@ -79,7 +79,7 @@ export function detectAgents() {
       return { ...r,
       installed: r.status === 'missing' ? false : ['installed', 'running', 'reused'].includes(r.status) ? true : null,
       running: ['running', 'reused'].includes(r.status),
-      launchSupported: !!nativeLauncher || !IS_MAC,
+      launchSupported: r.launchSupported ?? (!!nativeLauncher || !IS_MAC),
       ...(extension && ['installed', 'running', 'reused'].includes(r.status) && !extensions.some(name => name.startsWith(extension.prefix))
         ? { installed: null, reason: extension.missing } : {}),
     }; }).concat(await headlessAgents());
