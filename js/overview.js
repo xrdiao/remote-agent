@@ -32,7 +32,7 @@ const OV_EN = {
   '返回列表': 'Back to list', '空闲留列表': 'Idle sessions in list',
   '仅看活跃': 'Active only', '重置布局': 'Reset layout', '活跃会话图': 'Active session graph',
   '在列表中定位': 'Locate in list', '目标会话': 'Conversation', '活跃会话': 'active sessions', '入口': 'Entry', '电脑': 'Computer',
-  '打开对话处理': 'Open conversation to respond', '后台': 'Background', '桌面同步': 'Desktop sync', '跨机已连': 'Peer connected',
+  '打开对话处理': 'Open conversation to respond', '后台': 'Background', '桌面同步': 'Desktop sync', '跨机已连': 'Peer connected', '最近完成 · 1小时内': 'Completed within 1h',
 };
 const ovT = s => I18N.lang === 'en' && OV_EN[s] || s;
 const OV_ICON = {
@@ -56,6 +56,7 @@ const ovExpanded = new Set();
 const ovPreviews = new Map();
 let ovPreviewOwner = null;
 const ovMain = $('overview').querySelector('.ov-main');
+const OV_RECENT_DONE_MS = 60 * 60 * 1000;
 const ovDone = (() => { try { return JSON.parse(store.get('ov-done') || '{}'); } catch { return {}; } })();
 const ovStoppedSeen = JSON.parse(store.get('ov-stopped-seen') || '{}');
 let ovEnterRequested = false;
@@ -123,8 +124,11 @@ function ovStOf(id) {
   return st;
 }
 function ovPrune() {
-  const midnight = new Date().setHours(0, 0, 0, 0);
-  for (const k in ovDone) if (!(ovDone[k].at >= midnight)) delete ovDone[k];
+  const midnight = new Date().setHours(0, 0, 0, 0), now = Date.now();
+  for (const k in ovDone) {
+    const rec = ovDone[k];
+    if (!rec || !(rec.at >= midnight) || (rec.seen && now - rec.at >= OV_RECENT_DONE_MS)) delete ovDone[k];
+  }
 }
 async function ovSync() {
   const list = [];
@@ -298,7 +302,9 @@ function ovNotify(r, kind) {
 function ovRecsOf(e, st) {
   const off = ovComputerStatus(e, st) !== 'online', out = [];
   for (const s of st.data.sessions) {
-    const key = ovNativeKey(e.id, s), done = s.run?.status === 'completed' && ovDone[key] && ovDone[key].runId === s.run.id ? ovDone[key].at : 0;
+    const key = ovNativeKey(e.id, s);
+    const doneEntry = ovDone[key] && (!s.run?.id || ovDone[key].runId === s.run.id) ? ovDone[key] : null;
+    const done = s.run?.status === 'completed' && doneEntry && !doneEntry.seen ? doneEntry.at : 0;
     const since = s.startedAt || st.first.get(key);
     const idleWithoutStatus = (s.dormant && !s.cachedStatusAt) || (!off && st.fetched && s.statusUnloaded === true);
     const known = !idleWithoutStatus && st.fetched && !off && s.statusKnown !== false;
@@ -307,12 +313,14 @@ function ovRecsOf(e, st) {
     const state = idleWithoutStatus ? 'idle' : !known ? 'unknown'
       : wait ? 'wait' : busy ? 'run' : s.run?.status === 'unknown' ? 'unknown'
       : s.run?.status === 'error' || stopped ? 'err' : done ? 'done' : 'idle';
+    const completedAt = (s.run?.status === 'completed' && s.run.completedAt ? s.run.completedAt - st.offset : 0) || doneEntry?.at || 0;
+    const recentDone = !busy && !wait && !done && state === 'idle' && completedAt > 0 && (Date.now() - completedAt) < OV_RECENT_DONE_MS;
     const activity = s.lastActivityAt ?? s.lastMessageAt, used = Math.max(s.lastUsed || 0, activity || 0);
-    const common = busy || !!wait || agentSessionCommon({ favorite: s.favorite, lastMessageAt: activity }, st.data.now);
-    out.push({ key, comp: e.id, off, state, run: s.run, busy, wait, cachedStatusAt: s.cachedStatusAt || 0,
+    const common = busy || !!wait || recentDone || agentSessionCommon({ favorite: s.favorite, lastMessageAt: activity }, st.data.now);
+    out.push({ key, comp: e.id, off, state, recentDone, run: s.run, busy, wait, cachedStatusAt: s.cachedStatusAt || 0,
       waitText: s.waitingText || '', last: s.last || '', tasks: s.tasks, actions: s.actions || [], devin: !!s.devin, changed: s.changed || 0, acceptAll: !!s.acceptAll,
       win: s.win, windowId: s.windowId, threadId: s.threadId || '', app: s.app, title: s.title || '', project: `${e.id}|${s.projectId}`, projName: s.project,
-      start: since ? since - st.offset : 0, ended: done || 0, used: used ? used - st.offset : 0,
+      start: since ? since - st.offset : 0, ended: done || (recentDone ? completedAt : 0), used: used ? used - st.offset : 0,
       changes: s.changes || null, favorite: s.favorite === true, common, transport: s.transport, transportLabel: s.transportLabel,
       dormant: !!s.dormant, workspace: s.workspace || '', host: s.host || '', workspaceMissing: s.workspaceMissing === true });
   }
@@ -618,17 +626,17 @@ function ovSessionGroup(label, recs, id) {
     ${expanded && html`<div class="ov-inactive-grid">${recs.map(ovSessTile)}</div>`}
   </section>`;
 }
-const ovBucket = r => r.state === 'idle' ? r.common ? 'idle' : 'inactive' : r.state === 'err' ? 'wait' : r.state;
+const ovBucket = r => r.state === 'idle' ? (r.recentDone ? 'recent' : r.common ? 'idle' : 'inactive') : r.state === 'err' ? 'wait' : r.state;
 function ovSessions(recs, scope) {
   const { html } = globalThis.RaOverviewViews;
-  const groups = { done: [], wait: [], run: [], idle: [], inactive: [], unknown: [] };
+  const groups = { done: [], recent: [], wait: [], run: [], idle: [], inactive: [], unknown: [] };
   // Keep the editing card in its current group while its live badge and content continue updating.
   for (const r of recs.slice().sort(ovCompare)) {
     const bucket = ovEditing?.key === r.key ? ovEditing.bucket : ovBucket(r);
     groups[bucket].push(r);
   }
-  const { done, wait, run, idle, inactive, unknown } = groups;
-  const sections = [['wait', '需要你', wait], ['run', '进行中', run], ['done', '已完成', done], ['unknown', '状态待确认', unknown]];
+  const { done, recent, wait, run, idle, inactive, unknown } = groups;
+  const sections = [['wait', '需要你', wait], ['run', '进行中', run], ['done', '已完成', done], ['recent', '最近完成 · 1小时内', recent], ['unknown', '状态待确认', unknown]];
   return sections.flatMap(([tone, label, rows]) => rows.length ? [
     html`<div key=${'heading:' + tone} class="ov-div" data-ov-status-group=${tone}>${ovT(label)} · ${rows.length}</div>`,
     ...rows.map(ovSessTile),
@@ -1026,8 +1034,8 @@ function ovSessionMenu(key) {
   showAgentActions(id, r.title, null, r);
 }
 function ovMarkRead(key) {
-  if (!ovDone[key]) return false;
-  delete ovDone[key];
+  if (!ovDone[key] || ovDone[key].seen) return false;
+  ovDone[key] = { ...ovDone[key], seen: true };
   store.set('ov-done', JSON.stringify(ovDone));
   return true;
 }

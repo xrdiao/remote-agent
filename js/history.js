@@ -1356,7 +1356,7 @@ function renderQueue(busy, queued, subs = [], readonly = false, changed = 0, qCo
   notice.hidden = !changed || readonly || hiddenChangeNotices.has(changeNoticeKey());
   if (!notice.hidden) {
     const label = esc(I18N.tr(`改动了 ${changed} 个文件 ›`));
-    notice.innerHTML = `<button data-changes title="${label}" aria-label="${label}">${fileEntryIcon(false)}<span>${changed}</span></button>`;
+    notice.innerHTML = `<button data-changes title="${label}" aria-label="${label}">${fileEntryIcon(false)}<span class="cn-txt">${esc(I18N.tr('\u6539\u52a8'))} <b>${changed}</b> ${esc(I18N.tr('\u4e2a\u6587\u4ef6'))}</span><span class="cn-go">Diff \u25b8</span></button>`;
   }
   if (append) html += `<div class="q"><span class="qt">${esc(append.t)}</span><span class="sub">${esc(
     append.state === 'CANCELLED' ? '原生追加已取消' : append.disposition === 'same_turn' ? '原生结果确认同轮追加' : '原生结果确认下一轮')}</span></div>`;

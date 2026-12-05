@@ -18,17 +18,43 @@ function transcriptProtected(item, row, busy) {
     || row.querySelector(transcriptContent);
 }
 
-function transcriptGroupKind(item, busy) {
-  if (item.k !== 'tool' || !transcriptReadKinds.has(item.kind) || item.live || item.keep || item.h
-      || item.b?.length || item.actions?.length || item.agents?.length || item.childId || item.children?.length
-      || item.images?.length || item.imageSources?.length || item.attachments?.length || item.diff?.length
-      || item.add || item.del || item.cmd || item.error || item.exitCode != null && item.exitCode !== 0
-      || item.done === false || item.status && !['done', 'completed', 'success', 'succeeded', 'finished'].includes(item.status)
-      || busy && item.done !== true && !item.status) return '';
-  return item.kind;
+function transcriptEsc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-function transcriptGroupButton(group, key, count, kind, open) {
+function transcriptToolCategory(item) {
+  const raw = String(item.t || item.cmd || '').trim();
+  const mcpMatch = raw.match(/^(?:codex_apps|mcp)\s*[\u00b7.:/]\s*[a-z0-9_-]+\.([a-z0-9_-]+)/i);
+  if (mcpMatch) {
+    const fn = mcpMatch[1];
+    if (/read|list|get|status|observe|screenshot|describe/i.test(fn)) return { tone: 'mcp', label: '\u8fdc\u7a0b\u8bfb\u53d6' };
+    if (/control|act|send|save|create|open|close|submit|start|cancel|approve|retry/i.test(fn)) return { tone: 'mcp', label: '\u8fdc\u7a0b\u63a7\u5236' };
+    return { tone: 'mcp', label: 'MCP' };
+  }
+  if (item.kind === 'command' || item.cmd || /^\/(?:usr\/)?bin\/(?:bash|sh|zsh)\b/i.test(raw)) {
+    return { tone: 'cmd', label: '\u547d\u4ee4' };
+  }
+  if (transcriptReadKinds.has(item.kind)) {
+    return { tone: 'read', label: transcriptReadKinds.get(item.kind) };
+  }
+  return { tone: 'read', label: '\u5de5\u5177' };
+}
+
+function transcriptGroupKind(item, busy, keepLiveTail) {
+  if (item.k !== 'tool' || item.kind === 'edit' || item.live || item.keep || item.h
+      || item.b?.length || item.actions?.length || item.agents?.length || item.childId || item.children?.length
+      || item.images?.length || item.imageSources?.length || item.attachments?.length || item.diff?.length
+      || item.add || item.del || item.error || item.exitCode != null && item.exitCode !== 0
+      || item.done === false || item.status && !['done', 'completed', 'success', 'succeeded', 'finished'].includes(item.status)
+      || keepLiveTail) return '';
+  if (transcriptReadKinds.has(item.kind)) {
+    if (item.cmd || busy && item.done !== true && !item.status) return '';
+    return item.kind;
+  }
+  return 'steps';
+}
+
+function transcriptGroupButton(group, key, slice, kind, open) {
   let button = group.get(key);
   if (!button) {
     button = document.createElement('button');
@@ -37,7 +63,21 @@ function transcriptGroupButton(group, key, count, kind, open) {
     button.dataset.toolGroup = key;
   }
   button.setAttribute('aria-expanded', String(open));
-  button.textContent = I18N.tr(transcriptReadKinds.get(kind)) + ' · ' + count;
+  if (transcriptReadKinds.has(kind)) {
+    button.classList.toggle('tg-rich', false);
+    button.textContent = I18N.tr(transcriptReadKinds.get(kind)) + ' \u00b7 ' + slice.length;
+    return button;
+  }
+  button.classList.toggle('tg-rich', true);
+  const counts = new Map();
+  for (const it of slice) {
+    const cat = transcriptToolCategory(it);
+    const prev = counts.get(cat.label) || { tone: cat.tone, label: cat.label, n: 0 };
+    prev.n++;
+    counts.set(cat.label, prev);
+  }
+  const pills = [...counts.values()].map(c => `<span class="tg-pill" data-k="${c.tone}">${transcriptEsc(I18N.tr(c.label))} ${c.n}</span>`).join('');
+  button.innerHTML = `<span class="tg-head"><span class="tg-ok">\u2713</span><span class="tg-title">${transcriptEsc(I18N.tr('\u5df2\u5b8c\u6210'))} ${slice.length} ${transcriptEsc(I18N.tr('\u6b65\u64cd\u4f5c'))}</span></span><span class="tg-pills">${pills}</span>`;
   return button;
 }
 
@@ -45,8 +85,12 @@ function decorateTranscript(source, items, rows, busy) {
   const { filter, query, groups, expanded } = chatTranscript;
   const out = [], used = new Map();
   const positions = new Map(source.map((it, i) => [it, i]));
+  let lastToolIdx = -1;
+  for (let i = items.length - 1; i >= 0; i--) { if (items[i].k === 'tool') { lastToolIdx = i; break; } }
   const eligible = items.map((it, i) => {
-    const row = rows[i], kind = query ? '' : transcriptGroupKind(it, busy);
+    const row = rows[i];
+    const keepLiveTail = busy && i === lastToolIdx;
+    const kind = query ? '' : transcriptGroupKind(it, busy, keepLiveTail);
     const excluded = !transcriptMatchesFilter(it, filter);
     const protectedRow = (excluded || kind) && transcriptProtected(it, row, busy);
     const filtered = excluded && !protectedRow;
@@ -61,9 +105,10 @@ function decorateTranscript(source, items, rows, busy) {
       while (end < rows.length && eligible[end] === kind && items[end].src === first.src
         && positions.get(items[end]) === positions.get(first) + end - start) end++;
     }
-    if (end - start > 1) {
+    const minFold = kind === 'steps' ? 3 : 2;
+    if (kind && end - start >= minFold) {
       const key = JSON.stringify([first.src, kind, first.i]), open = expanded.has(key);
-      const button = transcriptGroupButton(groups, key, end - start, kind, open);
+      const button = transcriptGroupButton(groups, key, items.slice(start, end), kind, open);
       used.set(key, button);
       out.push(button);
       for (let i = start; i < end; i++) rows[i].classList.toggle('tool-group-folded', !open);

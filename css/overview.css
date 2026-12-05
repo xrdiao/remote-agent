@@ -680,3 +680,12 @@ body:has(#sheet.open:is([data-kind="ra-device-detail"], [data-kind="ra-device-sc
 #overview .ra-device-capabilities li > span:first-child { flex: none; }
 #overview .ra-device-workspaces > summary { display: list-item; min-height: var(--touch-target); align-content: center; }
 #overview .ra-graph-jump { margin-inline-start: auto; color: var(--fg-2); }
+
+/* ---------- v582 overview high-contrast status rails & recent-done group ---------- */
+#overview .ov-session.ov-tile, #overview .ov-tile.ov-agg { border-inline-start-width: 3.5px; }
+:root[data-theme="light"] #overview .ov-session.ov-tile:not(.ov-st-idle) {
+  background: color-mix(in srgb, var(--sc) 7%, var(--s1));
+  border-color: color-mix(in srgb, var(--sc) 28%, var(--line-2));
+  border-inline-start-color: var(--sc);
+}
+#overview .ov-div[data-ov-status-group="recent"] { color: var(--status-done); }

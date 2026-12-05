@@ -893,3 +893,72 @@ body.term #termTools { flex-wrap: nowrap; overflow-x: auto; }
 body.term #pickTerms { background: var(--accent-tint); color: var(--accent-text); }
 body.term #termHistory #termInt { color: var(--status-err); }
 body.term #screenView #view { min-height: 0; }
+
+/* ---------- v582 scannable tool cards, rich tool group & floating Diff bar ---------- */
+:root { --tool-mcp: #22D3EE; --tool-mcp-tint: rgba(34, 211, 238, .14); --tool-read: var(--line-3); }
+:root[data-theme="light"] { --tool-mcp: #0891B2; --tool-mcp-tint: rgba(8, 145, 178, .12); --tool-read: #94A3B8; }
+
+.tool, .toolrow {
+  border-left: 3.5px solid var(--tool-read);
+  border-radius: 11px;
+  padding: 8px 11px;
+}
+.toolrow[data-tool-kind="edit"] { border-left-color: var(--status-done); }
+.toolrow[data-tool-kind="cmd"] { border-left-color: var(--accent); }
+.toolrow[data-tool-kind="mcp"] { border-left-color: var(--tool-mcp); }
+.toolrow[data-tool-kind="read"], .toolrow[data-tool-kind="other"] { border-left-color: var(--tool-read); }
+.toolrow.tool-live {
+  border-left-color: var(--status-wait);
+  border-color: color-mix(in srgb, var(--status-wait) 38%, var(--line-2));
+  background: color-mix(in srgb, var(--status-wait) 9%, var(--s1));
+}
+.toolrow .tbadge {
+  flex: none; font-size: 10.5px; font-weight: 700; line-height: 1.3;
+  padding: 2px 7px; border-radius: 6px; white-space: nowrap;
+  background: var(--s2); color: var(--fg-2);
+}
+.toolrow[data-tool-kind="edit"] .tbadge { background: var(--status-done-tint); color: var(--status-done); }
+.toolrow[data-tool-kind="cmd"] .tbadge { background: var(--accent-tint); color: var(--accent-text); }
+.toolrow[data-tool-kind="mcp"] .tbadge { background: var(--tool-mcp-tint); color: var(--tool-mcp); }
+.toolrow.tool-live .tbadge { background: var(--status-wait-tint); color: var(--status-wait-text, var(--status-wait)); }
+
+#items .tool-group-toggle {
+  border-left: 3.5px solid var(--tool-read);
+  border-radius: 11px;
+  gap: 6px 10px;
+}
+#items .tool-group-toggle.tg-rich {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  padding: 8px 11px; gap: 6px 8px;
+}
+#items .tool-group-toggle.tg-rich::after { grid-column: 2; grid-row: 1; justify-self: end; }
+#items .tool-group-toggle .tg-head { grid-column: 1; grid-row: 1; display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 650; color: var(--fg-hi); }
+#items .tool-group-toggle .tg-ok { color: var(--status-done); font-weight: 800; flex: none; }
+#items .tool-group-toggle .tg-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#items .tool-group-toggle .tg-pills { grid-column: 1 / -1; grid-row: 2; display: flex; flex-wrap: wrap; gap: 5px; }
+#items .tool-group-toggle .tg-pill {
+  font-size: 10.5px; font-weight: 650; line-height: 1.3; padding: 2px 8px; border-radius: 999px;
+  background: var(--s2); color: var(--fg-2); white-space: nowrap;
+}
+#items .tool-group-toggle .tg-pill[data-k="mcp"] { background: var(--tool-mcp-tint); color: var(--tool-mcp); }
+#items .tool-group-toggle .tg-pill[data-k="cmd"] { background: var(--accent-tint); color: var(--accent-text); }
+#items .tool-group-toggle .tg-pill[data-k="edit"] { background: var(--status-done-tint); color: var(--status-done); }
+
+/* Floating Diff pill above the composer (old UI position, upgraded contrast); keep #pickDiff off #chatTools. */
+#chatTools #pickDiff { display: none !important; }
+body.chatmode #changeNotice {
+  padding: 0; background: var(--s1); border: 1px solid var(--line-2);
+  border-left: 3.5px solid var(--status-done); border-radius: 999px;
+  box-shadow: var(--shadow-1);
+}
+body.chatmode #changeNotice button {
+  min-height: 24px; padding: 1px 9px 1px 7px; gap: 5px;
+  font-size: 11.5px; font-weight: 600; color: var(--fg-hi);
+}
+body.chatmode #changeNotice svg { color: var(--status-done); }
+body.chatmode #changeNotice .cn-go {
+  color: var(--accent-text); font-weight: 700; margin-left: 2px;
+}
+
+/* Search & filter panel light/dark clarity */
+#chatSearch { background: var(--s1); box-shadow: var(--shadow-1); }

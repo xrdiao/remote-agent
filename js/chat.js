@@ -259,8 +259,45 @@ function paintThinking(el, it) {
 
 // Rich tool rows (Devin transcript): icon + bold label + optional chips / duration /
 // expandable command or diff. Tap the row to expand; file chips open the file viewer.
+function cleanShellCommand(raw) {
+  const s = String(raw || '').trim();
+  const stripped = s.replace(/^\/(?:usr\/)?bin\/(?:bash|sh|zsh)\s+-[a-z]*c\s+/i, '').trim();
+  if ((stripped.startsWith('"') && stripped.endsWith('"')) || (stripped.startsWith("'") && stripped.endsWith("'"))) {
+    return stripped.slice(1, -1).trim();
+  }
+  return stripped || s;
+}
+
+function classifyToolAction(it) {
+  const raw = String(it.t || it.cmd || '').trim();
+  const live = Boolean(it.live || it.done === false || it.status === 'running' || it.status === 'in_progress');
+  if (it.kind === 'edit' || it.diff?.length || it.add != null || it.del != null) {
+    return { kind: 'edit', badge: '改文件', title: it.f || raw || TOOL_LABEL.edit, live };
+  }
+  const mcpMatch = raw.match(/^(?:codex_apps|mcp)\s*[·.:/]\s*([a-z0-9_-]+)\.([a-z0-9_-]+)(.*)$/i);
+  if (mcpMatch) {
+    const [, server, fn, tail] = mcpMatch;
+    const isRead = /read|list|get|status|observe|screenshot|describe/i.test(fn);
+    const isCtrl = /control|act|send|save|create|open|close|submit|start|cancel|approve|retry/i.test(fn);
+    const badge = isRead ? '远程读取' : isCtrl ? '远程控制' : 'MCP';
+    const fnLabel = fn === 'ra_read' ? '读取' : fn === 'ra_control' ? '控制' : fn;
+    return { kind: 'mcp', badge, title: `${server} · ${fnLabel}${tail ? ' ' + tail.trim() : ''}`, live };
+  }
+  if (it.kind === 'command' || it.cmd || /^\/(?:usr\/)?bin\/(?:bash|sh|zsh)\b/i.test(raw)) {
+    return { kind: 'cmd', badge: live ? '运行中' : '命令', title: cleanShellCommand(raw || TOOL_LABEL.command), live };
+  }
+  if (it.kind === 'read' || it.kind === 'search' || it.kind === 'explore') {
+    const label = TOOL_LABEL[it.kind] || '读取';
+    return { kind: 'read', badge: label, title: raw || label, live };
+  }
+  return { kind: 'other', badge: live ? '运行中' : '工具', title: raw || TOOL_LABEL.other || '工具', live };
+}
+
 function renderTool(el, it) {
-  const icon = ICON[it.kind] || ICON.other;
+  const meta = classifyToolAction(it);
+  el.dataset.toolKind = meta.kind;
+  el.classList.toggle('tool-live', meta.live);
+  const badgeHtml = `<span class="tbadge">${esc(I18N.tr(meta.badge))}</span>`;
   const fileRef = (f, r) => f + (r ? ':' + ((String(r).match(/\d+/) || [''])[0]) : '');
   const chips = (it.chips || []).map((c, index) => {
     const isFile = it.f && (c === it.f || c.startsWith(it.f + ' ') || c.startsWith(it.f + '#'));
@@ -268,13 +305,13 @@ function renderTool(el, it) {
     return `<code class="chip"${path ? ` data-file="${esc(path)}"` : ''}>${esc(c)}${isFile && it.r ? ' ' + esc(it.r) : ''}</code>`;
   }).join('');
   if (it.lazy && !it.details) {
-    el.innerHTML = `<div class="trow toggle" data-ttoggle data-lazy="1">${icon}<span class="tl">${esc(it.t)}</span><span class="chev">▸</span></div>`;
+    el.innerHTML = `<div class="trow toggle" data-ttoggle data-lazy="1">${badgeHtml}<span class="tl">${esc(meta.title)}</span><span class="chev">▸</span></div>`;
     return;
   }
   if (it.kind === 'command' || it.lazy && it.kind !== 'edit') {
     const cmd = it.cmd || '';
     const output = it.output || '';
-    el.innerHTML = `<div class="trow toggle" data-ttoggle${it.lazy ? ' data-lazy="1"' : ''}>${icon}<span class="tl">${esc(it.t || TOOL_LABEL.command)}</span>${it.d ? `<span class="dur">${esc(it.d)}</span>` : ''}${it.lazy || cmd || output ? '<span class="chev">▸</span>' : ''}</div>`
+    el.innerHTML = `<div class="trow toggle" data-ttoggle${it.lazy ? ' data-lazy="1"' : ''}>${badgeHtml}<span class="tl">${esc(meta.title)}</span>${it.d ? `<span class="dur">${esc(it.d)}</span>` : ''}${it.lazy || cmd || output ? '<span class="chev">▸</span>' : ''}</div>`
       + (cmd ? `<pre class="tcmd">${esc(cmd)}</pre>` : '')
       + (output ? `<pre class="tcmd">${esc(output)}</pre>` : '');
     return;
@@ -285,7 +322,7 @@ function renderTool(el, it) {
       : it.src === 'codex' && it.add === 0 && it.del === 0 ? '<span class="stat">无文本行变化</span>'
         : `<span class="stat add">+${it.add || 0}</span><span class="stat del">-${it.del || 0}</span>`;
     const diff = (it.diff || []).map(([ty, text]) => `<div class="dl ${ty === '+' ? 'di' : ty === '-' ? 'dd' : ty === '…' ? 'dm' : ''}">${esc(ty === '…' ? text : ty + ' ' + text)}</div>`).join('');
-    el.innerHTML = `<div class="trow toggle" data-ttoggle${it.lazy ? ' data-lazy="1"' : ''}>${icon}<span class="tl">${esc(TOOL_LABEL.edit)}</span><code class="chip" data-file="${esc(it.f || '')}">${esc(it.f || '')}</code>`
+    el.innerHTML = `<div class="trow toggle" data-ttoggle${it.lazy ? ' data-lazy="1"' : ''}>${badgeHtml}<code class="chip" data-file="${esc(it.f || '')}">${esc(it.f || '')}</code>`
       + stats + '<span class="chev">▾</span></div>'
       + (diff || it.src !== 'devin' ? `<div class="tdiff">${diff}</div>` : '')
       + (it.src === 'devin' && it.output ? `<pre class="tcmd">${esc(it.output)}</pre>` : '');
@@ -293,7 +330,7 @@ function renderTool(el, it) {
   }
   const label = TOOL_LABEL[it.kind] || ((it.t || '').match(/^\S+/) || [''])[0];
   const rest = (it.t || '').replace(/^\S+\s*/, '');
-  el.innerHTML = `<div class="trow">${icon}<span class="tl">${esc(label)}</span><span class="tsub">${esc(rest)}</span></div>`
+  el.innerHTML = `<div class="trow">${badgeHtml}<span class="tl">${esc(meta.kind === 'mcp' ? meta.title : label)}</span>${meta.kind === 'mcp' ? '' : `<span class="tsub">${esc(rest)}</span>`}</div>`
     + (chips ? `<div class="chips">${chips}</div>` : '');
 }
 
