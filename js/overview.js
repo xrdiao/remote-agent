@@ -206,16 +206,8 @@ function ovPreviewHtml(r) {
     : !preview?.value ? ovT('正在读取最新消息…')
     : !preview.value.available ? ovT('暂无可读取的摘要')
     : !preview.value.last ? ovT('暂无文本消息') : '';
-  return (hint ? `<div class="ov-hint">${esc(hint)}</div>${fallback}` : `<div class="ov-last ov-now" data-ov-scroll="${scrollKey}">${ovText(preview.value.text)}</div>`)
-    + ovContextMeta(r, preview?.value);
-}
-// Model, latest tool and context usage of the last turn, for agents that report context here.
-function ovContextMeta(r, value) {
-  if (!value?.context || r.state === 'run') return '';
-  const { pct, used, limit } = value.context;
-  const usage = pct == null ? I18N.tr('尚未统计') : `${pct}%` + (used == null || !limit ? '' : ` · ${fmtTok(used)} / ${fmtTok(limit)}`);
-  return '<div class="ov-meta">'
-    + `<span>${I18N.tr('上下文')} ${esc(usage)}</span></div>`;
+  return hint ? `<div class="ov-hint">${esc(hint)}</div>${fallback}`
+    : `<div class="ov-last ov-now" data-ov-scroll="${scrollKey}">${ovText(preview.value.text)}</div>`;
 }
 function ovFetch(e, updated = false) {
   const st = ovStOf(e.id);
@@ -373,7 +365,7 @@ function ovBadge(r) {
     inactive: ovT('不常用'), unknown: ovT('状态待确认') }[r.state];
 }
 function ovNowHtml(r) {
-  if (r.state === 'wait') return r.fusion ? ovText(r.waitText, '等你确认') : ovText(r.waitText, '等你确认');
+  if (r.state === 'wait') return ovText(r.waitText, r.wait?.startsWith('q:') ? '问题' : '等你确认');
   if (r.state === 'run') return ovText(r.tasks?.current || r.last, '正在工作…');
   if (r.state === 'done') return r.last ? ovText(r.last) : r.changes?.count != null ? `<span>${r.changes.count} ${ovT('个文件')}</span>` : ovText('', '已完成');
   if (r.state === 'err') return ovText(r.last, r.run?.status === 'error' ? '执行失败' : '已停止');
@@ -514,7 +506,7 @@ function ovSessTile(r, attention = false) {
     ${!open && !ovBatch && opening && html`<small class=${'ov-opening' + (opening.phase === 'error' ? ' ov-opening-error' : '')} role="status">${opening.message}</small>`}
     ${ovBatch && ovCanManage(r) && html`<span class="ov-check" aria-hidden="true">${selected ? '✓' : ''}</span>`}
     <span class="ov-logo"><${Markup} class="ov-inline-icon" content=${ovAg(r.app)}/></span>
-    ${open && html`<span class="ov-usage" data-ov-preserve=""></span>`}
+    ${open && html`<span class="ov-usage" data-ov-preserve="" data-ov-quota-key=${quotaKey(r.comp, `${r.app}|${r.windowId || ''}`)}></span>`}
     ${!open && html`<span class="ov-card-surface" aria-hidden="true"></span>`}
     <div class="ov-state"><span class="ov-badge">${label}</span><span class="ov-time">${ovTime(r)}</span></div>
     <div class="ov-title ovRaw" title=${r.title}>${needsAttention ? ovAgName(r) : r.title || ovAgName(r)}</div>
@@ -558,25 +550,28 @@ function ovNavigationChanged(navigation, phase, message) {
   if (phase === 'error') ovEnterRequested = false;
   ovRender();
 }
-function ovUsageHtml(key) {
-  const data = ovComposerReady(key) ? currentUsageMeters() : { context: ovPreviews.get(key)?.value?.context, quota: [] };
-  const context = data.context, used = context?.pct == null ? null : context.basis === 'remaining' ? 100 - context.pct : context.pct;
-  const meters = [...(used != null ? [{ label: '上下文', pct: meterPercent(used), basis: 'used' }] : []), ...headlineQuota(data.quota)];
+function ovUsageHtml(key, scope) {
+  const { context, quota } = ovComposerReady(key) ? currentUsageMeters()
+    : { context: ovPreviews.get(key)?.value?.context, quota: cachedQuotaMeters(scope) };
+  const used = context?.pct == null || context.pct === '' ? null
+    : meterPercent(context.basis === 'remaining' ? 100 - context.pct : context.pct);
+  const meters = [...(used != null ? [{ label: '上下文', pct: used, basis: 'used' }] : []),
+    ...headlineQuota(quota.filter(item => item.pct != null))];
   return meters.map(item => {
-    const pct = item.pct ?? 0;
+    const pct = item.pct;
     const label = esc(`${I18N.tr(item.label)} · ${meterValue(item)}`);
     return `<svg viewBox="0 0 32 32" role="img" aria-label="${label}"><title>${label}</title>
       <circle class="ov-meter-track" cx="16" cy="16" r="13" />
       <circle class="ov-meter-${item.label === '上下文' ? 'context' : 'quota'}" cx="16" cy="16" r="13"
         pathLength="100" stroke-dasharray="${pct} ${100 - pct}" transform="rotate(-90 16 16)" />
-      <text x="16" y="16" dy=".35em" text-anchor="middle">${item.pct ?? '—'}</text></svg>`;
+      <text x="16" y="16" dy=".35em" text-anchor="middle">${pct}</text></svg>`;
   }).join('');
 }
 function ovUpdateUsage() {
   if (document.body.classList.contains('conv')) return;
   const holder = $('ovBoard').querySelector('.ov-open > .ov-usage');
   if (!holder) return;
-  const html = ovUsageHtml(holder.closest('[data-ov-session]').dataset.ovSession);
+  const html = ovUsageHtml(holder.closest('[data-ov-session]').dataset.ovSession, holder.dataset.ovQuotaKey);
   if (holder.innerHTML !== html) holder.innerHTML = html;
 }
 document.addEventListener('usage-state', ovUpdateUsage);
@@ -611,9 +606,10 @@ function ovCard(r) {
   const composer = canReply ? `<div class="ov-attachments" data-ov-node="attachments:${key}" data-ov-control="attachments" data-ov-preserve></div><div class="ov-mentions" data-ov-preserve hidden></div><div class="ov-composer" data-ov-node="reply:${key}"><div class="ov-input-history">${['inputPrev', 'inputNext'].map(id => tool(id)).join('')}</div><textarea data-ov-input="${key}" rows="1" enterkeyhint="send" placeholder="${r.state === 'wait' ? '输入回复…' : `告诉 ${OV_AGENT[r.app]} 下一步…`}"${!ready ? ' disabled' : ''}></textarea><button class="ov-send" data-ov="send" data-id="${key}" aria-label="${esc($('send').textContent)}" title="${esc($('send').textContent)}"${replyDis}>${OV_ICON.arrow}</button></div>` : '';
   let body;
   if (r.state === 'wait') {
-    body = `<div class="ov-q ov-now" data-ov-scroll="question:${key}">${ovNowHtml(r)}</div>` + (r.devin
-      ? (r.actions.length ? `<div class="ov-opts">${r.actions.map(a => `<button class="ov-opt" data-ov="opt" data-id="${key}" data-v="${esc(a.id)}"${dis}>${ovText(a.label)}</button>`).join('')}</div>` : '')
-      : '<div class="ov-hint">请在对话中处理</div>') + ovPreviewHtml(r) + ovChangesRow(r);
+    const options = r.devin ? r.actions.filter(action => /^opt:\d+$/.test(action.id)) : [];
+    body = `<div class="ov-q ov-now" data-ov-scroll="question:${key}">${ovNowHtml(r)}</div>` + (options.length
+      ? `<div class="ov-opts">${options.map(a => `<button class="ov-opt" data-ov="opt" data-id="${key}" data-v="${esc(a.id)}"${dis}>${ovText(a.label)}</button>`).join('')}</div>`
+      : `<div class="ov-hint">${ovT('打开对话处理')}</div>`) + ovPreviewHtml(r) + ovChangesRow(r);
   } else {
     const p = r.tasks && ovProgress(r);
     body = (r.state === 'run' && !r.fusion ? ovRunHtml(r) : p ? `<div class="ov-progress"><i style="width:${Math.round(p.done / p.total * 100)}%"></i></div><div class="ov-pmeta"><span><b>${p.done}</b><em>/${p.total} 项任务</em></span></div>${r.tasks.current ? `<div class="ov-cur ov-now" data-ov-scroll="current:${key}">${ovText(r.tasks.current)}</div>` : ''}` : '')

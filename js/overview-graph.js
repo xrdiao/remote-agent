@@ -3,9 +3,10 @@ import htm from '../vendor/htm.mjs?v=574';
 import { drag, forceCollide, forceSimulation, forceX, forceY, select, zoom, zoomIdentity } from '../vendor/d3-overview.mjs?v=577';
 
 const html = htm.bind(h);
-const activeStates = new Set(['wait', 'run', 'done', 'err']);
+const activeStates = new Set(['wait', 'run', 'done', 'recent', 'err']);
 const graphStorageKey = 'overview-graph-pins';
 const radii = { entry: 20, computer: 27, agent: 21, session: 20 };
+const maxCollisionRadius = 60;
 const pinLimit = 500;
 const graphId = (...parts) => JSON.stringify(parts);
 
@@ -40,8 +41,9 @@ function buildOverviewGraph(computers, sessions, scope = '') {
   }
   for (const row of sessions) {
     const host = hosts.get(row.comp);
+    const state = row.recentDone === true && (!row.state || row.state === 'idle') ? 'recent' : row.state;
     if (!host || !row.key || seen.has(row.key) || row.fusion || row.off || row.dormant || row.cachedStatusAt
-        || !activeStates.has(row.state)) continue;
+        || !activeStates.has(state)) continue;
     seen.add(row.key);
     const id = graphId('agent', row.comp, row.app);
     let agent = agents.get(id);
@@ -52,7 +54,7 @@ function buildOverviewGraph(computers, sessions, scope = '') {
       connect(host, agent);
     }
     const node = { id: graphId('session', row.key), kind: 'session', depth: 3, comp: row.comp,
-      title: row.title, state: row.state, targets: [row] };
+      title: row.title, state, targets: [row] };
     nodes.push(node);
     connect(agent, node);
     for (const owner of [...host.roots, host, agent]) owner.targets.push(row);
@@ -77,16 +79,18 @@ function buildOverviewGraph(computers, sessions, scope = '') {
 function clippedGraphEdge(a, b, peer, scale = 1) {
   const dx = b.x - a.x, dy = b.y - a.y;
   const startRadius = radii[a.kind] + 3 / scale, endRadius = radii[b.kind] + 3 / scale;
-  if (Math.hypot(dx, dy) <= startRadius + endRadius) return null;
-  const tip = (n, vx, vy, radius) => {
-    const ratio = radius / Math.hypot(vx, vy);
-    return [n.x + vx * ratio, n.y + vy * ratio];
-  };
-  if (peer || dy < startRadius + endRadius) {
-    return `M${tip(a, dx, dy, startRadius)}L${tip(b, -dx, -dy, endRadius)}`;
-  }
-  const start = a.y + startRadius, end = b.y - endRadius, middle = (start + end) / 2;
-  return `M${a.x},${start}C${a.x},${middle} ${b.x},${middle} ${b.x},${end}`;
+  const distance = Math.hypot(dx, dy), clearance = startRadius + endRadius;
+  if (distance <= clearance) return null;
+  // Rotate the attachment direction gradually from radial to vertical as the lower node moves down.
+  const t = peer ? 0 : Math.max(0, Math.min(1, dy / clearance));
+  const blend = t * t * (3 - 2 * t);
+  const vx = (1 - blend) * dx / distance, vy = (1 - blend) * dy / distance + blend;
+  const length = Math.hypot(vx, vy), ux = vx / length, uy = vy / length;
+  const sx = a.x + ux * startRadius, sy = a.y + uy * startRadius;
+  const ex = b.x - ux * endRadius, ey = b.y - uy * endRadius;
+  if (peer) return `M${sx},${sy}L${ex},${ey}`;
+  const handle = Math.max(0, ((ex - sx) * ux + (ey - sy) * uy) / 2);
+  return `M${sx},${sy}C${sx + ux * handle},${sy + uy * handle} ${ex - ux * handle},${ey - uy * handle} ${ex},${ey}`;
 }
 
 function parseGraphPins(raw) {
@@ -113,7 +117,7 @@ const graphGlyphs = {
   agent: 'M-6 -4h12v9H-6z M0 -4v-3m-3 7h.1m5.9 0h.1m-5.1 7h4',
   session: 'M-6 -5h12v8H0l-4 3V3h-2z M-3 -1h6',
 };
-const graphState = state => ({ wait: '待确认', run: '运行中', done: '已完成', err: '执行失败' })[state];
+const graphState = state => ({ wait: '待确认', run: '运行中', done: '已完成', recent: '最近完成', err: '执行失败' })[state];
 const graphKind = kind => ({ entry: '入口', computer: '电脑', agent: 'Agent', session: '会话' })[kind];
 const graphText = label => ovT(label);
 const clampGraph = (n, size, margin) => Math.max(margin, Math.min(size - margin, n));
@@ -142,7 +146,7 @@ class OverviewGraph extends Component {
     this.dragBehavior = drag().container(() => this.viewport.node()).clickDistance(4)
       .on('start', (event, node) => { node.dragPoint = [event.x, event.y]; })
       .on('drag', (event, node) => this.dragNode(event, node))
-      .on('end', (event, node) => this.finishDrag(event, node));
+      .on('end', (_event, node) => this.finishDrag(node));
     this.observer = new ResizeObserver(() => this.updateGraph());
     this.observer.observe(this.canvas);
     this.updateGraph();
@@ -165,24 +169,35 @@ class OverviewGraph extends Component {
   }
 
   dragNode(event, node) {
-    if (!node.moving && Math.hypot(event.x - node.dragPoint[0], event.y - node.dragPoint[1]) < 4) return;
-    node.moving = true;
+    if (!node.moving) {
+      const moved = Math.hypot(event.x - node.dragPoint[0], event.y - node.dragPoint[1]) * (this.camera?.k ?? 1);
+      if (moved <= 4) return;
+    }
     this.manuallyPositioned = true;
     node.fx = node.x = clampGraph(event.x, this.world.width, node.collisionRadius);
     node.fy = node.y = clampGraph(event.y, this.world.height, 56);
+    if (!node.moving) {
+      node.moving = true;
+      this.simulation.alphaTarget(.28).restart();
+    }
     this.paintPositions();
   }
 
-  finishDrag(event, node) {
+  finishDrag(node) {
     if (!node.moving) return;
     node.moving = false;
     node.draggedAt = performance.now();
+    node.anchorX = node.fx;
+    node.anchorY = node.fy;
     this.pins.delete(node.id);
-    this.pins.set(node.id, { fx: node.fx, fy: node.fy });
+    this.pins.set(node.id, { fx: node.anchorX, fy: node.anchorY });
     if (this.pins.size > pinLimit) this.pins.delete(this.pins.keys().next().value);
+    node.fx = node.fy = null;
     this.savePins();
-    this.nodeSelection.attr('data-pinned', n => n.fx != null ? 'true' : null);
-    if (!event.active) this.simulation.alpha(.35).restart();
+    this.nodeSelection.attr('data-pinned', n => this.pins.has(n.id) ? 'true' : null);
+    const nodes = this.simulation.nodes();
+    // D3 caches the per-node targets until the forces are initialized again.
+    this.simulation.nodes(nodes).alphaTarget(nodes.some(n => n.moving) ? .28 : 0).alpha(.25).restart();
   }
 
   fitGraph() {
@@ -195,6 +210,7 @@ class OverviewGraph extends Component {
   resetGraph = () => {
     this.pins.clear();
     this.savePins();
+    this.nodeSelection?.attr('data-pinned', null);
     this.manuallyPositioned = false;
     this.layout = null;
     this.updateGraph();
@@ -233,7 +249,7 @@ class OverviewGraph extends Component {
   drawGraph({ nodes, links }) {
     const previous = new Map(this.nodeSelection?.data().map(node => [node.id, node]));
     const current = new Map(nodes.map(data => {
-      const node = previous.get(data.id) || { ...this.pins.get(data.id) };
+      const node = previous.get(data.id) || {};
       return [data.id, Object.assign(node, data)];
     }));
     const paths = links.map(link => ({ ...link, source: current.get(link.source), target: current.get(link.target) }));
@@ -269,18 +285,19 @@ class OverviewGraph extends Component {
   layoutGraph(w, h) {
     const nodes = this.nodeSelection.data(), rows = [[], [], [], []];
     this.nodeSelection.select('.ov-graph-node-title').each(function (node) {
-      node.labelWidth = Math.max(64, this.getComputedTextLength());
-      node.collisionRadius = Math.hypot(Math.max(node.labelWidth / 2, radii[node.kind]) + 8, radii[node.kind] + 12);
+      const labelWidth = Math.max(64, this.getComputedTextLength());
+      node.collisionRadius = Math.min(maxCollisionRadius, Math.hypot(labelWidth / 2 + 8, radii[node.kind] + 12));
+      node.layoutWidth = Math.max(labelWidth + 16, 2 * node.collisionRadius);
       rows[node.depth].push(node);
     });
     // Use additional rows at the same depth on a narrow screen so labels
     // remain readable when the whole graph is fitted.
     const bands = [];
-    const rowLimit = Math.max(w - 32, ...nodes.map(node => 2 * node.collisionRadius));
+    const rowLimit = Math.max(w - 32, ...nodes.map(node => node.layoutWidth));
     for (const row of rows) {
       let band;
       for (const node of row) {
-        const span = 2 * node.collisionRadius;
+        const span = node.layoutWidth;
         if (!band || band.width + span > rowLimit) {
           bands.push(band = { nodes: [], width: 0, depth: node.depth });
         }
@@ -293,14 +310,9 @@ class OverviewGraph extends Component {
       if (index > 0) lastY += bands[index - 1].depth === band.depth ? 83 : 94;
       band.offset = lastY;
     });
-    for (const node of nodes) {
-      const pin = this.pins.get(node.id);
-      node.fx = pin?.fx ?? null;
-      node.fy = pin?.fy ?? null;
-    }
-    const pins = nodes.filter(node => node.fx != null);
-    const width = Math.max(w, ...bands.map(band => band.width + 32), ...pins.map(node => node.fx + node.collisionRadius + 8));
-    const height = Math.max(h, 169 + lastY, ...pins.map(node => node.fy + 64));
+    const pinned = nodes.filter(node => this.pins.has(node.id));
+    const width = Math.max(w, ...bands.map(band => band.width + 32), ...pinned.map(node => this.pins.get(node.id).fx + node.layoutWidth / 2 + 8));
+    const height = Math.max(h, 169 + lastY, ...pinned.map(node => this.pins.get(node.id).fy + 64));
     this.world = { width, height };
     const viewport = [[0, 0], [w, h]], world = [[0, 0], [width, height]];
     this.svg.attr('viewBox', `0 0 ${w} ${h}`);
@@ -308,18 +320,23 @@ class OverviewGraph extends Component {
     for (const band of bands) {
       let x = (width - band.width) / 2;
       for (const node of band.nodes) {
-        node.anchorX = x + node.collisionRadius;
-        node.anchorY = 94 + band.offset * (height - 169) / (lastY || 1);
-        node.x = node.fx ?? node.anchorX;
-        node.y = node.fy ?? node.anchorY;
-        node.vx = node.vy = 0;
-        x += 2 * node.collisionRadius;
+        const pin = this.pins.get(node.id);
+        node.anchorX = pin?.fx ?? x + node.layoutWidth / 2;
+        node.anchorY = pin?.fy ?? 94 + band.offset * (height - 169) / (lastY || 1);
+        if (!node.moving) {
+          node.fx = node.fy = null;
+          node.x = node.anchorX;
+          node.y = node.anchorY;
+          node.vx = node.vy = 0;
+        }
+        x += node.layoutWidth;
       }
     }
     // Recompute force targets on the same nodes after sizing their labels.
     this.simulation.nodes(nodes);
-    if (pins.length) this.simulation.alpha(.45).restart();
-    else this.simulation.stop();
+    if (nodes.some(node => node.moving)) this.simulation.alphaTarget(.28).restart();
+    else if (pinned.length) this.simulation.alphaTarget(0).alpha(.25).restart();
+    else this.simulation.alphaTarget(0).stop();
     if (!this.manuallyPositioned) this.fitGraph();
   }
 
@@ -373,4 +390,4 @@ if (typeof document !== 'undefined') {
   if (ovS.view === 'graph') ovRender();
 }
 
-export { buildOverviewGraph, clippedGraphEdge, parseGraphPins };
+export { OverviewGraph, buildOverviewGraph, clippedGraphEdge, parseGraphPins };

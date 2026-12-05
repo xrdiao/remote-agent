@@ -70,7 +70,8 @@ function receiveForegroundEvent(link, m, resumed = false) {
   else if (m.t === 'queueDone') receiveQueueDone(m);
   else if (m.t === 'clickDone') {
     if (m.sel !== viewSel) return;
-    const button = [...$('items').querySelectorAll('button[data-item]')].find(b => b.dataset.item === String(m.item) && b.dataset.actionId === (m.actionId || ''));
+    const button = [...document.querySelectorAll('#items button[data-item], #qnBar button[data-item]')]
+      .find(b => b.dataset.item === String(m.item) && b.dataset.actionId === (m.actionId || ''));
     if (!m.unknown) button?.closest('.btns')?.querySelectorAll('button').forEach(b => { b.disabled = false; });
     if (isApiApp(currentApp) && typeof m.item === 'string' && m.item.startsWith('permission:') && m.clicked) status('已提交审批');
   }

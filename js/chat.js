@@ -97,7 +97,8 @@ function finishOpenCodeQuestion(message) {
   desktopOperations.remove(pending.operationId);
   if (message.ok) clearQuestionDraft(pending.id, pending.scope);
   if (pending.scope !== questionScope() || pending.sel !== viewSel) return;
-  const form = [...list.querySelectorAll('[data-opencode-question]')].find(form => form.dataset.opencodeQuestion === pending.id);
+  const form = [...document.querySelectorAll('#items [data-opencode-question], #qnBar [data-opencode-question]')]
+    .find(form => form.dataset.opencodeQuestion === pending.id);
   if (!message.ok) {
     form?.querySelectorAll('input, button').forEach(node => { node.disabled = false; });
     status(message.error, false);
@@ -117,10 +118,11 @@ function openCodeQuestionAnswers(form) {
     return custom ? field.dataset.multiple === 'true' ? [...new Set([...values, custom])] : [custom] : values;
   });
 }
-list.addEventListener('submit', e => {
+function submitOpenCodeQuestion(e) {
   const form = e.target.closest('[data-opencode-question]');
   if (!form || form.hasAttribute('data-fusion-opencode')) return;
   e.preventDefault();
+  if (chatStale || !authed || !windowReady) return status('当前会话尚未就绪', false);
   if ([...openCodeQuestionSubmissions.values()].some(row => row.id === form.dataset.opencodeQuestion && row.scope === questionScope())) return;
   captureOpenCodeAnswers(form);
   const reject = e.submitter?.name === 'reject';
@@ -135,7 +137,9 @@ list.addEventListener('submit', e => {
   } catch (error) {
     finishOpenCodeQuestion({ requestId, ok: false, error: error.message });
   }
-});
+}
+list.addEventListener('submit', submitOpenCodeQuestion);
+$('qnBar').addEventListener('submit', submitOpenCodeQuestion);
 const thoughtFull = new Map();
 function setThought(id, text) {
   thoughtFull.set(id, text);

@@ -1146,7 +1146,8 @@ function headlineQuota(bars) {
   return [...new Set([short, weekly, ...bars].filter(Boolean))].slice(0, 2);
 }
 function meterValue(b) {
-  return b?.pct == null ? String(b?.value ?? '未获取') : (b.basis === 'remaining' ? '剩余 ' : '已用 ') + b.pct + '%';
+  const pct = meterPercent(b?.pct);
+  return pct == null ? String(b?.value ?? '未获取') : (b.basis === 'remaining' ? '剩余 ' : '已用 ') + pct + '%';
 }
 function usageRing(b) {
   const n = b?.pct ?? null;
@@ -1248,7 +1249,11 @@ function renderPerfChip(info) {
   panel.hidden = !_perfOpen;
 }
 const quotaCache = new Map();
-const quotaKey = () => [currentComputer()?.id || '', ...viewSel.split('|').slice(0, 2)].join('|');
+const quotaKey = (computer = currentComputer()?.id || '', selection = viewSel) => [computer, ...selection.split('|').slice(0, 2)].join('|');
+function cachedQuotaMeters(key) {
+  const cached = quotaCache.get(key);
+  return cached && !cached.missing ? quotaMeterData(cached) : [];
+}
 document.addEventListener('composer-state', () => {
   if (windowReady) return;
   renderContext(null);

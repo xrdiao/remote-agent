@@ -448,9 +448,9 @@ button { transition: background-color .12s var(--ease), color .12s var(--ease), 
 @starting-style { #imageEditor[open], #imageEditor[open]::backdrop { opacity: 0; } }
 
 /* Attention stack above the composer. */
-#qnBar, #queueBar, #actionBar { transition: opacity .2s var(--ease), transform .2s var(--ease), display .2s allow-discrete; }
-#qnBar:not(.show), #queueBar:not(.show), #actionBar:not(.show) { opacity: 0; transform: translateY(8px); pointer-events: none; }
-@starting-style { #qnBar.show, #queueBar.show, #actionBar.show { opacity: 0; transform: translateY(8px); } }
+#queueBar, #actionBar { transition: opacity .2s var(--ease), transform .2s var(--ease), display .2s allow-discrete; }
+#queueBar:not(.show), #actionBar:not(.show) { opacity: 0; transform: translateY(8px); pointer-events: none; }
+@starting-style { #queueBar.show, #actionBar.show { opacity: 0; transform: translateY(8px); } }
 
 /* Small floating reveals. */
 #toBottom, #taskChip { transition: opacity .18s var(--ease), transform .18s var(--ease), display .18s allow-discrete; }
@@ -479,8 +479,8 @@ button { transition: background-color .12s var(--ease), color .12s var(--ease), 
 }
 /* The status row also stays visible when only the changed-file count remains. */
 body:not(.chatmode) #footerStatus { transition: opacity .18s var(--ease), transform .18s var(--ease), display .18s allow-discrete; }
-body:not(.chatmode) #footerStatus:not(:has(#msg:not(:empty):not(.quiet), #termStatus:not([hidden]), #elapsed:not([hidden]), #perfChip:not([hidden]))) { opacity: 0; transform: translateY(4px); pointer-events: none; }
-@starting-style { body:not(.chatmode) #footerStatus:has(#msg:not(:empty):not(.quiet), #termStatus:not([hidden]), #elapsed:not([hidden]), #perfChip:not([hidden])) { opacity: 0; transform: translateY(4px); } }
+body:not(.chatmode) #footerStatus:not(:has(#msg:not(:empty):not(.quiet), #termStatus:not([hidden]), #elapsed:not([hidden]), #perfChip:not([hidden]), #changeNotice:not([hidden]))) { opacity: 0; transform: translateY(4px); pointer-events: none; }
+@starting-style { body:not(.chatmode) #footerStatus:has(#msg:not(:empty):not(.quiet), #termStatus:not([hidden]), #elapsed:not([hidden]), #perfChip:not([hidden]), #changeNotice:not([hidden])) { opacity: 0; transform: translateY(4px); } }
 
 /* Large centered states: fade only. */
 #empty, #fusionWelcome, #visualEmpty, #termEmpty {

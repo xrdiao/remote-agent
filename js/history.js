@@ -762,6 +762,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   updateGenerationTime(chat, stale);
   const previousStale = chatStale;
   chatStale = !!stale;
+  const questions = chatQuestionState(chat, chatStale, currentApp);
   if (chat?.items?.some(it => it.k === 'human')) $('sessionNotice').hidden = true;
   rememberInputHistory(chat);
   const previous = lastChat;
@@ -810,7 +811,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     deferredScrollRender = true;
     chatBusy = !!chat.busy;
     updateSendMode();
-    renderQuestions(chat.readonly && !chat.questions?.codex ? null : chat.questions);
+    renderQuestions(questions);
     return;
   }
   const followBottom = followingChat();
@@ -874,7 +875,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     $('actionBar').innerHTML = buttonsHtml(chat.global, 'g');
     $('actionBar').classList.toggle('show', chat.global.length > 0);
     renderQueue(chat.busy, chat.queued || [], chat.subagents || [], chat.readonly, chat.changed, chat.queuedCount);
-    renderQuestions(chat.readonly && !chat.questions?.codex ? null : chat.questions);
+    renderQuestions(questions);
     noteSwitch(chat);
     return;
   }
@@ -896,7 +897,9 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   }) : -1;
   const readingRows = new Set(V.items.slice(0, readingEnd + 1).map(it => String(it.i)));
   const displayItems = currentFusionRun() ? fusionVisibleItems(V.items) : V.items;
+  const pinnedQuestions = new Set(questions?.nativeItems?.map(item => item.i));
   const visibleItems = visibleChatItems(displayItems, chat.busy, readingExecutionRows, chatTranscript.filter).filter(it => {
+    if (pinnedQuestions.has(it.i)) return false;
     if (!readingRows.has(String(it.i)) || existing.has(String(it.i))) return true;
     deferredScrollRender = true;
     return false;
@@ -983,7 +986,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   $('actionBar').innerHTML = chatStale ? '' : buttonsHtml(chat.global, 'g');
   $('actionBar').classList.toggle('show', !chatStale && chat.global.length > 0);
   renderQueue(chatStale ? false : chat.busy, chatStale ? [] : (chat.queued || []), chat.subagents || [], chat.readonly, chat.changed, chat.queuedCount);
-  renderQuestions(chatStale || (chat.readonly && !chat.questions?.codex) ? null : chat.questions);
+  renderQuestions(questions);
 
   paintHistoryStatus(!!restorePosition);
   restorePosition?.();
@@ -1142,11 +1145,26 @@ function finishQuestion(m) {
   renderQuestions(qnState);
   if (!qnPending) status(m.ok ? m.selectionOnly ? '选项已更新' : m.advanced ? '已进入下一题' : '已提交' : m.error || '回答提交失败', m.ok);
 }
+function chatQuestionState(chat, stale, app) {
+  if (!chat || stale) return null;
+  const questions = chat.questions;
+  if (questions?.codex) return (questions.src || 'codex') === app && questions.requests?.length ? questions : null;
+  if (questions?.list?.length && (!questions.src || questions.src === app)
+      && (!chat.readonly || app === 'cursor' && questions.id)) return questions;
+  if (chat.readonly || !chat.waiting || app === 'fusion') return null;
+  const openCodeIds = questions?.src === 'opencode' ? questions.ids : null;
+  const nativeItems = (chat.items || []).filter(item => app === 'opencode' && item.k === 'opencodeQuestion'
+    && item.requestID && item.questions?.length && (!openCodeIds || openCodeIds.includes(item.requestID))
+    || item.i?.startsWith?.('permission:') && item.src === app
+    && item.b?.length && item.actions?.length === item.b.length);
+  return nativeItems.length ? { nativeItems, src: app } : null;
+}
 function renderQuestions(qs) {
   const bar = $('qnBar');
   if (qs?.codex && currentApp !== (qs.src || 'codex')) qs = null;
   const keys = value => value?.codex ? value.requests.map(r => r.id)
-    : (value?.list || []).map(q => JSON.stringify([!!value.devin, value.pager?.cur, q.text]));
+    : value?.nativeItems ? value.nativeItems.map(item => item.i)
+      : (value?.list || []).map(q => JSON.stringify([value.id, q.id, !!value.devin, value.pager?.cur, q.text]));
   const known = new Set(keys(qnState));
   const open = qnView !== viewSel || keys(qs).some(key => !known.has(key)) || bar.querySelector('.qnCard')?.open !== false;
   if (qnView !== viewSel) { qnView = viewSel; qnSig = ''; }
@@ -1173,15 +1191,25 @@ function renderQuestions(qs) {
   setQuestionCompose(answers.find(r => r.id === questionCompose?.id && questionCompose.sel === viewSel)?.id || null);
   bar.classList.toggle('codex', !!qs?.codex);
   const sig = JSON.stringify(qs);
-  if (sig === qnSig) return;
+  if (sig === qnSig && (!qs || bar.classList.contains('show') && bar.querySelector('.qnCard'))) return;
   qnSig = sig;
+  if (qs?.nativeItems?.length) {
+    bar.innerHTML = questionCard(qs.nativeItems.some(item => item.k === 'opencodeQuestion') ? 'Agent 在问你' : '等待你审批',
+      qs.nativeItems.map(item => item.k === 'opencodeQuestion' ? openCodeQuestionHtml(item)
+        : `<section class="qnRequest"><div class="qnQ">${esc(item.cmd || item.t || '')}</div>${item.output ? `<div class="qnHint">${esc(item.output)}</div>` : ''}<div class="btns qnAct">${buttonsHtml(item.b, item.i, item.actions)}</div></section>`).join(''), open);
+    bar.querySelectorAll('[data-opencode-question]').forEach(restoreOpenCodeAnswers);
+    bar.classList.add('show');
+    questionBusy();
+    if (document.body.classList.contains('kb')) fitViewport();
+    return;
+  }
   if (qs?.codex) {
     const focused = bar.contains(document.activeElement) ? document.activeElement : null;
     const focusField = focused?.closest('[data-field]');
     const focusKey = focusField ? questionFieldKey(focusField) : null;
     const selection = focusKey ? [focused.selectionStart, focused.selectionEnd] : null;
     const expanded = new Set([...bar.querySelectorAll('.qnDetails[open]')].map(el => el.dataset.question));
-    bar.innerHTML = questionCard(`${qs.src === 'devin' ? 'Devin' : 'Codex'} 等待你${qs.requests.some(r => r.id.startsWith('approval:')) ? '审批' : '回答'}<span class="qnCount">${qs.requests.length} 个请求</span>`, qs.requests.map(r => {
+    bar.innerHTML = questionCard(`${qs.src === 'devin' ? 'Devin' : 'Codex'} 等待你${qs.requests.some(r => /^(approval:|devin-permission:)/.test(r.id)) ? '审批' : '回答'}<span class="qnCount">${qs.requests.length} 个请求</span>`, qs.requests.map(r => {
       const lines = r.text.trim().split('\n'), heading = lines.shift();
       const remaining = lines.join('\n').trim();
       return `<section class="qnRequest"><div class="qnQ">${esc(heading)}</div>`
@@ -1243,6 +1271,7 @@ function renderQuestions(qs) {
       }
     }
     questionBusy();
+    if (document.body.classList.contains('kb')) fitViewport();
     return;
   }
   bar.innerHTML = questionCard(`Agent 在问你<span class="qnCount">${qs.list.length} 个问题</span>`,
@@ -1256,6 +1285,7 @@ function renderQuestions(qs) {
     + `<div class="qnAct"><button data-qpart="skip">跳过</button><button class="primary" data-qpart="submit" ${qs.canSubmit ? '' : 'disabled'}>提交</button></div>`, open);
   bar.classList.add('show');
   questionBusy();
+  if (document.body.classList.contains('kb')) fitViewport();
 }
 
 $('qnBar').onclick = e => {
@@ -1278,7 +1308,7 @@ $('qnBar').onclick = e => {
   if (b.dataset.qi) sendQuestion({ t: 'question', qi: Number(b.dataset.qi), oi: Number(b.dataset.oi), part: 'option' });
 };
 $('qnBar').addEventListener('keydown', e => {
-  if (e.key !== 'Enter' || !e.target.matches('input') || e.target.closest('.qnChoices')) return;
+  if (e.key !== 'Enter' || !e.target.matches('input') || e.target.closest('.qnChoices, [data-opencode-question]')) return;
   const answering = e.target.dataset.request?.startsWith('async:');
   if (answering && e.isComposing) return;
   if (e.target.matches('[data-qtext]') && e.isComposing) return;
@@ -1351,16 +1381,13 @@ function renderQueue(busy, queued, subs = [], readonly = false, changed = 0, qCo
     html += `<div class="qhRow"><button class="qh fold" data-qfold aria-expanded="${queueOpen}">${queueOpen ? '▾' : '▸'} <span>排队中 ${queue.count} 条</span></button>${queueClearButton(queue)}</div>`;
     if (queueOpen) html += queuedMessagesHtml(queue);
   }
-  const notice = $('changeNotice'), stats = lastChat?.changes;
+  const notice = $('changeNotice');
   const hidden = !changed || chatStale || readonly || hiddenChangeNotices.has(changeNoticeKey());
   if (notice.hidden !== hidden) noteChatLayoutChange();
   notice.hidden = hidden;
   if (!hidden) {
-    const label = I18N.lang === 'en' ? `${changed} changed files` : `改动 ${changed} 个文件`;
-    const markup = `<button type="button" data-changes><span class="cn-icon" aria-hidden="true">±</span><span class="cn-txt">${esc(label)}</span>`
-      + (Number.isFinite(stats?.add) ? `<span class="cn-stat add">+${stats.add}</span>` : '')
-      + (Number.isFinite(stats?.del) ? `<span class="cn-stat del">−${stats.del}</span>` : '')
-      + `<span class="cn-go">${I18N.tr('查看 Diff')} ▸</span></button>`;
+    const label = esc(I18N.lang === 'en' ? `${changed} changed files` : `改动 ${changed} 个文件`);
+    const markup = `<button type="button" data-changes title="${label}" aria-label="${label}">${fileEntryIcon(false)}<span>${esc(changed)}</span></button>`;
     if (notice.innerHTML !== markup) notice.innerHTML = markup;
   }
   if (append) html += `<div class="q"><span class="qt">${esc(append.t)}</span><span class="sub">${esc(

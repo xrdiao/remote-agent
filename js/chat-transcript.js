@@ -54,9 +54,10 @@ function transcriptAction(item) {
   }
   if (item.kind === 'edit' || item.diff?.length || item.add != null || item.del != null)
     return { kind: 'edit', badge: '改文件', title: item.f || raw };
-  if (item.kind === 'command' || item.cmd || /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh)\s+-[a-z]*c\s/i.test(raw))
-    return { kind: 'cmd', badge: '命令', title: raw };
   if (transcriptReadKinds.has(item.kind)) return { kind: 'read', badge: transcriptReadKinds.get(item.kind), title: raw };
+  if (item.kind === 'command' || item.cmd && !(item.lazy && item.kind === 'other')
+      || /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh)\s+-[a-z]*c\s/i.test(raw))
+    return { kind: 'cmd', badge: '命令', title: raw };
   return { kind: 'other', badge: '工具', title: raw };
 }
 

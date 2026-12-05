@@ -10,7 +10,7 @@
   border-radius: var(--r-pill); color: var(--fg-2); font-size: 12px;
 }
 #overview .ov-graph-badge, #overview .ov-graph-empty button { background: var(--accent-tint); color: var(--accent-text); }
-#overview .ov-graph-controls button { border: 1px solid var(--line-2); background: var(--s1); pointer-events: auto; }
+#overview .ov-graph-controls button { min-height: var(--touch-target); border: 1px solid var(--line-2); background: var(--s1); pointer-events: auto; }
 .ov-graph-canvas {
   display: block; width: 100%; height: 100%; overflow: hidden; touch-action: none; cursor: grab;
 }
@@ -24,7 +24,7 @@
 .ov-graph-canvas:active, .ov-graph-node:active { cursor: grabbing; }
 .ui-graph [data-state="wait"], .ov-graph-state[data-state="wait"] { --graph-tone: var(--status-wait); }
 .ui-graph [data-state="run"], .ov-graph-state[data-state="run"] { --graph-tone: var(--status-run); }
-.ui-graph [data-state="done"], .ov-graph-state[data-state="done"] { --graph-tone: var(--status-done); }
+.ui-graph :is([data-state="done"], [data-state="recent"]), .ov-graph-state:is([data-state="done"], [data-state="recent"]) { --graph-tone: var(--status-done); }
 .ui-graph [data-state="err"], .ov-graph-state[data-state="err"] { --graph-tone: var(--status-err); }
 .ov-graph-edges path { fill: none; stroke: var(--graph-tone, var(--line-3)); stroke-width: 1.2px; opacity: .75; }
 .ov-graph-edges path, .ov-graph-node circle { vector-effect: non-scaling-stroke; }
