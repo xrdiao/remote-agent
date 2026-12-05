@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Offline regression suite: each fixture runs against this checkout in an isolated HOME.
+# usage: test/regression/run.sh [name-filter]
+set -uo pipefail
+umask 077
+here=$(cd -- "$(dirname -- "$0")" && pwd -P)
+repo=${RA_REGRESSION_TREE:-$(cd -- "$here/../.." && pwd -P)}
+node_bin=${NODE_BIN:-$(command -v node)}
+out="$here/.out"; rm -rf "$out"; mkdir -p "$out"
+sdk=$(ls "$repo"/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs 2>/dev/null | head -1)
+total_pass=0; total_fail=0; failed=()
+for f in "$here"/*.test.mjs; do
+  name=$(basename "$f" .test.mjs)
+  case "$name" in fixture-guard|frozen-fixture) continue ;; esac
+  [[ -n "${1:-}" && "$name" != *"$1"* ]] && continue
+  h=$(mktemp -d "$here/.test-XXXXXXXX")
+  mkdir -p "$h/claude-config/sessions"
+  printf '%s\n' '#!/bin/sh' 'test "$#" -eq 2 && test "$1" = agents && test "$2" = --json || exit 126' "echo \"error: unknown option '--json'\" >&2" 'exit 1' > "$h/protected-claude"; chmod 755 "$h/protected-claude"
+  guard=(--import "$here/fixture-guard.mjs"); args=("$repo"); extra=()
+  case "$name" in
+    claude-parity) guard=() ;;  # writes its own devices.json; the guard replaces the device store
+    claude-profile) args=("$repo" "$sdk" /usr/share) ;;
+    fusion-provider) extra=(RA_MCP_TASKS_DIR="$h/tasks") ;;
+  esac
+  env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$h" USERPROFILE="$h" TMPDIR="$h" \
+    CANDIDATE="$repo" RA_QA_CANDIDATE="$repo" CURSOR_QA_CANDIDATE="$repo" RA_QA_FIXTURE_ROOT="$here" RA_MCP_TEST_ROOT="$h" \
+    CLAUDE_CONFIG_DIR="$h/claude-config" RA_CLAUDE_BIN="$h/protected-claude" SDK_ENTRY="$sdk" RA_CLAUDE_SDK_ENTRY="$sdk" \
+    "${extra[@]}" \
+    timeout 300 "$node_bin" "${guard[@]}" "$f" "${args[@]}" > "$out/$name.tap" 2>&1
+  rc=$?
+  p=$(awk '/^# pass /{print $3}' "$out/$name.tap" | tail -1); x=$(awk '/^# fail /{print $3}' "$out/$name.tap" | tail -1)
+  p=${p:-0}; x=${x:-0}; [[ $rc -ne 0 && $x -eq 0 ]] && x=1
+  total_pass=$((total_pass+p)); total_fail=$((total_fail+x))
+  printf '%-22s pass=%-3s fail=%-3s rc=%s\n' "$name" "$p" "$x" "$rc"
+  [[ $x -gt 0 ]] && failed+=("$name")
+  rm -rf -- "$h"
+done
+printf 'TOTAL pass=%s fail=%s\n' "$total_pass" "$total_fail"
+[[ ${#failed[@]} -eq 0 ]] || { printf 'FAILED: %s\n' "${failed[*]}"; exit 1; }

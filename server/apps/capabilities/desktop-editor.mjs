@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../../agents/definitions.mjs';
 import { PAGE_SRC, helpersCall } from '../../page/build.mjs';
 
 export async function withDesktopFiles(fn) {
@@ -24,7 +25,7 @@ export async function withDesktopFiles(fn) {
 export async function changeDesktopFiles(i, name, act) {
   if (!['keep', 'undo', 'bar'].includes(act)) throw new Error('不支持的操作');
   await this.withFiles(async s => {
-    if (this.app === 'devin' && s.count && !s.files.length) throw new Error('这个界面看不到逐个文件的改动，请先切到 Agent 界面');
+    if (agentDefinitions[this.app]?.ui?.project?.sessionCwd && s.count && !s.files.length) throw new Error('这个界面看不到逐个文件的改动，请先切到 Agent 界面');
     const call = a => helpersCall(`fileTarget(${Number(i) || 0}, ${JSON.stringify(String(name))}, ${JSON.stringify(a)})`);
     if (act !== 'bar') {
       const row = await this.cdp.evaluate(call('row'));

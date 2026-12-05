@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
-import { localFilePath } from '../../../lib/platform.mjs';
 import { awaitCdpRead, cdpRead } from '../../cdp.mjs';
-import { codexBackend, CODEX_BACKEND } from '../../codex/state.mjs';
+import { getAgent } from '../../agents/registry.mjs';
 import { nativeTargets, nativeWindowAt } from '../../native-windows.mjs';
 import { helpersCall } from '../../page/build.mjs';
-import { assertNativeProject, readNativeContext } from './native-task-adapter.mjs';
+import { assertNativeProject, readNativeContext } from '../../drivers/shared/window-session.mjs';
 
 const NATIVE_LIMIT = 120;
 
@@ -28,17 +27,13 @@ function projectHistory(chat, threadId, readStatus = false) {
     ...(known ? { nativeStatus: { busy: !!state.busy, waiting: state.waiting || '', status_known: true } } : {}) };
 }
 
-async function readBackend(row) {
-  const id = row.threadId;
-  await codexBackend.client.connect();
-  const thread = codexBackend.hasWriter(id) ? codexBackend.threads.get(id) : await codexBackend.readNativeThread(id);
-  assertNativeProject(thread && { threadId: thread.id, cwd: localFilePath(thread.cwd) }, row.workspace, id);
-  return projectHistory(codexBackend.chat(id, NATIVE_LIMIT, thread, new Set()), id);
+function desktopSource(row) {
+  const targets = nativeTargets().filter(target => target.app === row.app && (target.pageId || target.id) === row.windowId);
+  return targets.length === 1 && nativeWindowAt(targets[0].ws);
 }
 
 async function readDesktop(row) {
-  const targets = nativeTargets().filter(target => target.app === row.app && (target.pageId || target.id) === row.windowId);
-  const source = targets.length === 1 && nativeWindowAt(targets[0].ws);
+  const source = desktopSource(row);
   if (!source) return null;
   const { app, threadId, workspace } = row;
   const cdp = source.cdp;
@@ -46,9 +41,10 @@ async function readDesktop(row) {
   const context = await readNativeContext(cdp, app, threadId);
   assertNativeProject(context, workspace, threadId);
   const id = JSON.stringify(threadId);
-  const read = app === 'codex' ? helpersCall(`extract(false, [], ${NATIVE_LIMIT})`, context)
+  const transcript = getAgent(app)?.overview?.transcriptExpression;
+  const read = transcript ? transcript(threadId, context, NATIVE_LIMIT)
     : helpersCall(`nativeSessionInfo(${JSON.stringify(app)}, ${id}, 'history')`);
-  const result = await cdp.evaluate(`(async () => (${projectHistory.toString()})(await ${read}, ${id}, ${app === 'codex'}))()`);
+  const result = await cdp.evaluate(`(async () => (${projectHistory.toString()})(await ${read}, ${id}, ${!!transcript}))()`);
   assertNativeProject(await readNativeContext(cdp, app, threadId), workspace, threadId);
   return result;
 }
@@ -65,8 +61,19 @@ export async function readSessionHistory(row, { limit = 30, before }) {
   }
   let transcript;
   try {
-    transcript = await cdpRead.run(AbortSignal.timeout(20000), () =>
-      awaitCdpRead(row.app === 'codex' && row.windowId === CODEX_BACKEND ? readBackend(row) : readDesktop(row)));
+    transcript = await cdpRead.run(AbortSignal.timeout(20000), async () => {
+      const overview = getAgent(row.app)?.overview;
+      if (!overview?.readTranscript || row.host) return awaitCdpRead(readDesktop(row));
+      const source = desktopSource(row);
+      const verifyWindow = async () => {
+        if (source) assertNativeProject(await readNativeContext(source.cdp, row.app, row.threadId), row.workspace, row.threadId);
+      };
+      await source?.connect?.();
+      await verifyWindow();
+      const chat = await awaitCdpRead(overview.readTranscript(row, NATIVE_LIMIT));
+      await verifyWindow();
+      return projectHistory(chat, row.threadId);
+    });
   } catch (error) {
     if (error.code === 'native_project_context_mismatch') throw error;
   }

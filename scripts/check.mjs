@@ -253,7 +253,7 @@ function checkAppShell() {
   if (!shellSource) fail('app shell: cannot read the SHELL precache list');
   const shell = [...(shellSource || '').matchAll(/'([^']+)'/g)].map(m => m[1]);
   const coreRefs = [...indexHtml.matchAll(/<(?:script|link)\b[^>]*\b(?:src|href)="([^\"]+)"/g)]
-    .map(m => m[1]).filter(ref => /^(?:js\/|katex\/|vendor\/xterm\.|(?:app\.css|i18n\.js)(?:\?|$))/.test(ref));
+    .map(m => m[1]).filter(ref => /^(?:js\/|css\/|katex\/|vendor\/(?:xterm\.|(?:preact|htm|d3-overview)\.mjs(?:\?|$))|(?:app\.css|i18n\.js)(?:\?|$))/.test(ref));
   const coreRef = coreRefs.find(ref => ref.split('?')[0] === 'js/core.js');
   if (coreRef !== `js/core.js?v=${appVersion?.slice(1)}`) fail(`app shell version: ${coreRef} does not match APP_VERSION=${appVersion}`);
   for (const ref of coreRefs) {
@@ -290,6 +290,18 @@ async function checkGlobals() {
   if (!errors.length) console.log(`ok   app-globals: ${files} loaded scripts`);
 }
 
+async function checkArch() {
+  const { collectArchMetrics, archRegressions, archBranchExceptions } = await import('./arch-metrics.mjs');
+  const baseline = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/refactor/arch-baseline.json'), 'utf8'));
+  const whitelist = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/refactor/arch-whitelist.json'), 'utf8'));
+  const current = collectArchMetrics(ROOT);
+  const regressions = [...archRegressions(current, baseline), ...archBranchExceptions(current, whitelist)];
+  for (const message of regressions) fail('arch: ' + message);
+  const actionCount = Object.values(current.implementations).reduce((count, actions) => count + Object.keys(actions).length, 0);
+  if (!regressions.length) console.log(
+    `ok   arch: ${current.outsideDriverBranches.total} reviewed branches, ${current.directNativeImports.total} direct native imports, ${actionCount} action counts within baseline`);
+}
+
 const checks = new Map([
   ['syntax', checkSyntax],
   ['protocol', checkProtocol],
@@ -297,6 +309,7 @@ const checks = new Map([
   ['imports', checkImports],
   ['app-shell', checkAppShell],
   ['app-globals', checkGlobals],
+  ['arch', checkArch],
 ]);
 
 function options(args) {

@@ -1,6 +1,6 @@
 # Remote Agent
 
-> **隔离重构分支跨会话交接：**[HANDOFF.md](HANDOFF.md)。当前 v525 仅在隔离 QA 中验证，未合并或部署。
+> 开发进度与候选版本见[当前交接](HANDOFF.md)。
 
 **把手机变成 Cursor、Devin 和 Codex 的遥控器。**
 
@@ -181,7 +181,7 @@ PNG、JPEG、GIF、WebP 保留图片输入，需要 OpenCode 所选模型和推�
 
 ## Fusion
 
-Fusion 是 RA 的持续主工作台。你始终与一个原生主 Agent 对话，由它理解需求、规划和验收，并在需要时调用原生子 Agent。**主 Agent 支持 Cursor、Devin 和 Codex；子 Agent 还支持 OpenCode，跨电脑派工须使用已授权的 RA Peer 工作区。实际候选以当前电脑的能力和模型菜单为准。**Codex 可使用 RA 后台会话，Cursor／Devin 使用可用的原生窗口。候选可选不代表所有执行分支均已验收；当前后台问卷与正文读取／终态核对的已知缺口见[合并修复方案](docs/testing/backend-runtime-fixes-v450-20261112.md)。Devin 自己模型菜单中的 Fusion 是另一项原生能力。
+Fusion 是 RA 的持续主工作台。你始终与一个原生主 Agent 对话，由它理解需求、规划和验收，并在需要时调用原生子 Agent。**主 Agent 支持 Cursor、Devin 和 Codex；子 Agent 还支持 OpenCode，跨电脑派工须使用已授权的 RA Peer 工作区。实际候选以当前电脑的能力和模型菜单为准。**Codex 可使用 RA 后台会话，Cursor／Devin 使用可用的原生窗口。各执行分支的验证范围见[当前交接](HANDOFF.md)。Devin 自己模型菜单中的 Fusion 是另一项原生能力。
 
 ### 开始使用
 
@@ -199,7 +199,7 @@ Fusion 是 RA 的持续主工作台。你始终与一个原生主 Agent 对话�
 - **授权与原生审批分别处理。**项目的 `AGENTS.md`、用户确认范围和桌面 Agent 的权限审批继续生效。派工授权不会自动批准原生权限；Fusion 提示要求主、子 Agent 不另行嵌套派工、不创建 worktree、不自行合并、提交、推送或发布。
 - **完成以证据为准。**执行结束后交由主 Agent 按验收标准评审，必要时续接返工；排队、原生接受、执行结束和验收通过分别记录。停止、失联、额度不足或结果未知不算完成，恢复时先核对原生执行状态。
 
-实现和状态细节可参考 [Fusion Super Agent 文档](docs/fusion-super-agent-20261105.md)；当前界面和可用操作以源码及实际运行结果为准。
+实现和状态细节可参考 [Fusion Super Agent 文档](docs/baselines/07-fusion.md)；当前界面和可用操作以源码及实际运行结果为准。
 
 ## 原理与安全
 
@@ -228,6 +228,8 @@ RA 能操作当前电脑用户的真实文件与终端。只配对可信入口�
 
 ## 文档与开发
 
+[文档导航](docs/README.md) · [当前开发交接](HANDOFF.md)
+
 | 文档 | 内容 |
 |---|---|
 | [安装教程](docs/getting-started.md) | 依赖、平台命令、固定入口、配对与故障排查 |
@@ -236,7 +238,7 @@ RA 能操作当前电脑用户的真实文件与终端。只配对可信入口�
 | [安全说明](docs/security.md) | 连接、设备入口、配对和二次验证 |
 | [截图说明](docs/screenshots/README.md) | 真实采集环境、脱敏与历史图片限制 |
 | [功能基准](docs/baselines/README.md) | 功能与检查／修改导航 |
-| [Fusion 实现说明](docs/fusion-super-agent-20261105.md) | 主工作台、原生会话、任务与验收记录 |
+| [Fusion 功能基线](docs/baselines/07-fusion.md) | 主工作台、原生会话、任务与验收记录 |
 | [已知问题与修复记录](docs/problem.md) | 问题背景与处理记录 |
 
 详细文档与设计记录可能包含旧流程，当前入口和功能边界以本 README、源码及实际界面为准。

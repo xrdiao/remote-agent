@@ -1,8 +1,9 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { dispatchCapacity, onDispatchQueueChanged, reconcileDispatchCapacity,
-  registerDispatchWaiters, nextDispatchWaiter } from '../agent/dispatch-capacity.mjs';
+  registerDispatchWaiters, nextDispatchWaiter, dispatchRecovery } from '../agent/dispatch-capacity.mjs';
 import { publishFusionTaskEvent } from './task-events.mjs';
 import { FusionAgent } from './agent.mjs';
-import { CODEX_BACKEND } from '../codex/state.mjs';
+import { sharesFusionMainCapacity } from '../agents/definitions.mjs';
 import { remotePeerProject, remotePeerCatalog } from './remote-peer.mjs';
 import { FusionController } from './controller.mjs';
 import { FusionScheduler } from './scheduler.mjs';
@@ -88,7 +89,7 @@ export class FusionRunner {
     if (action?.action === 'list_models' && !previous) {
       if (!query.snapshotIds) {
         const apps = action.app === 'all' ? (await this.agent.softwareCapabilities())
-          .filter(row => row.worker && (row.connected || row.app === 'codex' && !run.project.host)).map(row => row.app) : [action.app];
+          .filter(row => row.worker && (row.connected || agentDefinitions[row.app]?.fusion?.localWorker === 'backend' && !run.project.host)).map(row => row.app) : [action.app];
         const snapshots = await Promise.all(apps.map(async app => {
           try { return await this.agent.capabilities(run, app, { worker: true }); }
           catch (error) { return { ...nativeCostSnapshot(app, [], null, { read: 'native-model-catalog' }), error: error.message }; }
@@ -111,7 +112,7 @@ export class FusionRunner {
           throw new Error(`远端模型须使用目标原生已确认的 ${target.app}/${target.model}，effort 填空字符串；先读取 workId=${work.id} 的 remoteExecution，再派工。`);
       }
     }
-    let result = applyFusionControl(run, action, native, { catalog: this.agent.catalog });
+    let result = applyFusionControl(run, action, native, { catalog: this.agent.catalog, providers: this.agent.providers });
     const remoteWork = ['create_work', 'read_workspace'].includes(action.action)
       ? run.works.find(row => row.id === (action.workId || result.workId)) : null;
     if (remoteWork && remotePeerProject(remoteWork.project)) {
@@ -309,12 +310,13 @@ export class FusionRunner {
     };
     // A persisted preparing attempt already owns its seat. Continue it under
     // the original attempt and creation IDs even if the app is full.
-    const local = main ? row.app === 'codex' && run.main.windowId === CODEX_BACKEND : !remotePeerProject(work().project);
+    const local = main ? sharesFusionMainCapacity(row.app, run.main.windowId) : !remotePeerProject(work().project);
     const dispatch = !recovering && local && row.status !== 'preparing'
       ? { id: attemptId, app: row.app, project: main ? run.project.id : work().project.id, order: row.created } : undefined;
     let capacityChecked = false;
     const claim = () => {
       if (dispatch) {
+        if (dispatchRecovery(row.app)) return false;
         if (!dispatchCapacity(row.app).available) {
           if (!capacityChecked) {
             capacityChecked = true;
@@ -329,6 +331,7 @@ export class FusionRunner {
       if (!recovering) this.commit(next => {
         const attempt = next.attempts.find(value => value.id === attemptId);
         attempt.status = 'preparing';
+        attempt.startedAt = Date.now();
         if (!main) {
           const task = next.tasks.find(value => value.id === row.taskId);
           task.status = 'preparing';
@@ -457,7 +460,7 @@ export class FusionRunner {
     if (this.closed || run.attempts.find(row => row.id === attemptId).endedAt) return;
     this.commit(next => {
       const main = next.attempts.find(row => row.id === attemptId);
-      const stopped = turn.stopped || main.stopRequested || (main.app !== 'cursor' || main.origin === 'events') && next.stopRequested;
+      const stopped = turn.stopped || main.stopRequested || (!agentDefinitions[main.app]?.task?.generationBound || main.origin === 'events') && next.stopRequested;
       recordAttemptResult(main, { ...turn, text: turn.text || '', completed: !!turn.completed }, {
         status: stopped ? 'stopped' : turn.error || !turn.completed ? 'failed' : 'ended',
         endedAt: turn.endedAt || Date.now(), usage: turn.usage || main.usage }, main.acceptedAt);

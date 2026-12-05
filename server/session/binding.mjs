@@ -1,8 +1,12 @@
+import { isWindowlessUi } from '../agents/definitions.mjs';
+
+export const isBackendBinding = binding => Boolean(binding.nativeTransport) || isWindowlessUi(binding.app);
+
 // The transport can change without moving the conversation. A reference keeps the
 // native owner and generation that an asynchronous action actually started with.
 const identity = {
   app: null, targetId: '', windowId: '', threadId: '', cdp: null, editorCdp: null, nativeTransport: '', nativeProject: '',
-  codexPageId: '', codexBackend: false, codexDirectory: '', codexOwnerRoot: '', openCodeDirectory: '',
+  codexPageId: '', codexDirectory: '', codexOwnerRoot: '', openCodeDirectory: '',
 };
 const metadata = {
   bindingReady: false, selectionHome: false, selectedThread: undefined,
@@ -26,7 +30,7 @@ export class ConversationRef {
   }
 
   isCurrent(context) {
-    return this.sel === context.sel && this.key === context.selectionKey()
+    return this.sel === context.sel && this.key === context.selectionKey() && this.nativeTransport === context.nativeTransport
       && this.cdp === context.cdp && this.editorCdp === context.editorCdp;
   }
 

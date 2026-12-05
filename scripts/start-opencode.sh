@@ -1,2 +1,2 @@
 #!/usr/bin/env bash
-exec node "$(dirname "$0")/../server/opencode/launch.mjs" --start-opencode
+exec node "$(dirname "$0")/../server/drivers/opencode/launch.mjs" --start-opencode

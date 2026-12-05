@@ -1,44 +1,40 @@
+import { AGENT_REGISTRY } from '../agents/registry.mjs';
+import { taskTransport } from '../agents/definitions.mjs';
 import { reconcileDispatchClaims, signalDispatchTerminal } from './dispatch-capacity.mjs';
-import { codexApprovalSignal, codexQuestionSignal, signalNativeTaskChange } from './task-events.mjs';
+import { signalNativeTaskChange } from './task-events.mjs';
 
 export function connectNativeTaskSignals(codex, openCode) {
-  const reconcileCodexConnection = () => { void reconcileDispatchClaims({ app: 'codex' }); };
-  codex.client.on('disconnected', reconcileCodexConnection);
-  codex.client.on('notification', ({ method, params }) => {
-    if (method === 'turn/completed' || method === 'serverRequest/resolved') {
-      signalDispatchTerminal('codex', params?.threadId);
-      signalNativeTaskChange('codex', params?.threadId);
-    } else if (method === 'turn/started' || method === 'thread/queue/changed'
-        || method === 'thread/status/changed' && params?.status?.type === 'idle' || method === 'thread/closed') {
-      signalDispatchTerminal('codex', params?.threadId);
-    }
-  });
-  codex.client.on('request', packet => {
-    if (codexApprovalSignal(packet) || codexQuestionSignal(packet))
-      signalNativeTaskChange('codex', packet.params?.threadId, undefined, { captureLocal: true });
-  });
-  openCode.subscribe((threadId, event) => {
-    if (event?.type === 'session.idle' || event?.type === 'session.error'
-        || event?.type === 'session.status' && event.properties.status?.type === 'idle'
-        || event?.type === 'message.updated' && event.properties.info?.role === 'assistant'
-          && event.properties.info.time?.completed && (!openCode.statuses.has(threadId)
-            || openCode.statuses.get(threadId)?.type === 'idle')) {
-      signalDispatchTerminal('opencode', threadId);
-      signalNativeTaskChange('opencode', threadId, undefined, { captureLocal: true });
-    } else if (['session.status', 'permission.asked', 'permission.replied', 'question.asked',
-      'question.replied', 'question.rejected'].includes(event?.type)) {
-      signalNativeTaskChange('opencode', threadId, undefined, { captureLocal: true });
-    }
-  });
-  // The renderer observer reports transitions for loaded windows. Recheck only
-  // tracked receipts so an early terminal, cold transcript or missed tick can settle.
-  const timer = setInterval(() => {
-    signalNativeTaskChange('cursor');
-    signalNativeTaskChange('devin');
-    signalNativeTaskChange('codex', undefined, undefined, { codexDesktop: true });
-  }, 6000).unref();
+  const stops = [];
+  for (const { definition, task } of Object.values(AGENT_REGISTRY)) {
+    if (!task) continue;
+    try {
+      const stop = task.subscribeSignals({ codex, openCode }, signal => {
+        const { app, binding, threadId, windowId, reconcile, terminal, changed } = signal;
+        if (app !== definition.id) return;
+        if (binding) {
+          const route = taskTransport(definition.task, binding.windowId, binding.threadId);
+          if (binding.app !== app || !binding.threadId || !binding.projectPath || route?.transportId !== binding.transportId) return;
+          signalNativeTaskChange(app, binding.threadId, binding.windowId, signal);
+          return;
+        }
+        // Existing UI and native transports send wakeups. Wakeups cause a
+        // fresh adapter read and carry no evidence of their own.
+        if (reconcile) void reconcileDispatchClaims({ app, threadId, windowId });
+        if (terminal) signalDispatchTerminal(app, threadId, windowId);
+        if (changed) signalNativeTaskChange(app, threadId, windowId, signal);
+      });
+      if (typeof stop === 'function') stops.push(stop);
+      else if (stop) stops.push(Promise.resolve(stop).catch(() => {
+        console.warn('[ra-events] native signal startup failed', definition.id);
+      }));
+    } catch { console.warn('[ra-events] native signal startup failed', definition.id); }
+  }
   return () => {
-    clearInterval(timer);
-    codex.client.off('disconnected', reconcileCodexConnection);
+    for (const stop of stops) {
+      if (typeof stop === 'function') { stop(); continue; }
+      void stop.then(unsubscribe => unsubscribe?.()).catch(error => {
+        console.warn('[ra-events] native signal teardown failed:', error.code || 'unsubscribe_failed');
+      });
+    }
   };
 }

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { nativeAgentProvider } from './providers.mjs';
+import { fusionProviders } from '../agents/registry.mjs';
 import { fusionModelCatalog, modelKnowledgeSummary } from './model-catalog.mjs';
 import { FusionControlError, MODEL_PAGE_LIMIT, validateModelQuery } from './contract.mjs';
 export { modelQuery } from './contract.mjs';
@@ -80,8 +80,8 @@ export function fusionModelView(controller, app, query = {}, catalog = fusionMod
     nextOffset: end < rows.length ? end : null, ...(end < rows.length ? { read: selector({ offset: end, limit }) } : {}),
     basis: '原生候选。详细能力、价格参考和历史按 read 查看。' };
 }
-export function validateExecution(controller, execution) {
-  if (!execution?.app || !nativeAgentProvider(execution.app).worker) throw new Error('请选择实际执行软件');
+export function validateExecution(controller, execution, providers = fusionProviders) {
+  if (!providers.get(execution?.app)?.worker) throw new Error('请选择实际执行软件');
   const snapshot = controller.capabilities.find(row => row.app === execution.app);
   if (!snapshot?.available) throw new Error(`尚无 ${execution.app} 的可用原生候选：${snapshot?.error || '请先 list_models'}`);
   const model = snapshot.models.find(row => row.model === execution.model);

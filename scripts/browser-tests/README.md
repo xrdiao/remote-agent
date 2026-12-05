@@ -25,7 +25,12 @@ npm run qa:browser -- --suite workflow --case composer.drafts,sessions.project -
 
 # 示例：只读检查四应用会话打开与模型数据
 npm run qa:browser -- --case overview.card,conversation.body,models.read --apps codex,cursor,devin,opencode
+
+# Claude 使用独立 QA 配对与 targets.claude.A 专用种子会话
+npm run qa:browser -- --registry <QA注册文件> --targets <目标文件> --suite full --apps claude --case claude.session,claude.native-next --jobs 1 --expect-source <冻结产品指纹>
 ```
+
+`claude.native-next` 在本轮独立项目内发起只读 Bash 命令，等到该命令的单次批准边界后点击追加。成功须有同一个原生 result UUID，同时包含原消息与追加消息 UUID。原生自然落到下一轮时保留其回执并标为未达同轮判据。现有四应用场景维持原覆盖范围。
 
 `npm run check` 默认执行 `syntax,protocol,page-exports,imports,app-shell,app-globals`。`--only` 按名称选择，`--changed` 仅缩小逐文件语法范围，删除文件无需做语法检查，其他所选检查保持全量依赖。语法并发默认由系统可用 CPU 决定，可用正整数 `RA_CHECK_JOBS` 调整。`app-globals` 检查 HTML 实际执行的脚本及跨文件名称引用，能区分初始化和延后调用，属于静态名称解析检查。`--freeze` 要求完整范围，并核对工作树与暂存区差异和场景清单。成功时用标准输出返回单行 JSON，诊断写到标准错误。
 

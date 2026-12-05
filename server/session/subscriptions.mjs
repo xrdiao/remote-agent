@@ -1,3 +1,5 @@
+import { agentDefinitions, isWindowAgent } from '../agents/definitions.mjs';
+import { isBackendBinding } from './binding.mjs';
 import { cdpRead } from '../cdp.mjs';
 import { watchChat } from '../agent/updates.mjs';
 import { nativeWindow, subscribeCatalog, cursorSource } from '../native-windows.mjs';
@@ -65,7 +67,7 @@ export const subscriptionMethods = {
       this.navigationFirstScreen = null;
       this.stopChatUpdates();
     }
-    if (!this.editorCdp && this.app !== 'opencode' && !this.codexBackend && this.mode !== 'screen') return;
+    if (!this.editorCdp && !isBackendBinding(this) && this.mode !== 'screen') return;
     if (!this.visible && this.mode === 'screen') return this.stopVisual();
     if (this.visible) return this.setMode(this.mode, false, true);
   },
@@ -79,7 +81,7 @@ export const subscriptionMethods = {
     // was delivered in this navigation and has not been invalidated.
     const reuseFirst = () => !!(resumeNavigation && !firstScreen && mode === 'chat'
       && first && first.connection === connection && first.binding.isCurrent(this)
-      && this.bindingReady && !this.selectionHome && !this.fusionBinding && !this.codexBackend
+      && this.bindingReady && !this.selectionHome && !this.fusionBinding && !isBackendBinding(this)
       && first.source === sourceAtEntry && sourceAtEntry?.snapshot === first.snapshot
       && sourceAtEntry?.revision === first.revision && sourceAtEntry.readRevision === first.revision
       && sourceAtEntry.cdp.ws?.readyState === 1 && this.lastChat);
@@ -92,7 +94,7 @@ export const subscriptionMethods = {
     this.stopCatalogUpdates();
     if (this.mode === 'screen' && mode !== 'screen') this.stopVisual();
     this.mode = mode === 'screen' || mode === 'terminal' ? mode : 'chat';
-    if (this.visible && !this.fusionBinding && !this.codexBackend && ['cursor', 'devin', 'codex'].includes(this.app)) {
+    if (this.visible && !this.fusionBinding && !isBackendBinding(this) && isWindowAgent(this.app)) {
       const cdp = this.cdp, app = this.app;
       this.catalogUpdatesStop = subscribeCatalog(app, error => {
         if (!watchingView() || !this.visible || this.cdp !== cdp || this.app !== app || this.switchingThread || !this.bindingReady) return;
@@ -125,8 +127,10 @@ export const subscriptionMethods = {
       await visualCapture.restore(windows);
       return;
     }
-    if (this.app === 'opencode' && this.mode === 'chat') return this.adapter.setMode.call(this);
-    if (this.codexBackend && this.mode === 'chat') return this.adapter.setBackendMode.call(this);
+    if (isBackendBinding(this) && this.mode === 'chat') {
+      const setMode = this.adapter.setBackendMode || this.adapter.setMode;
+      return setMode?.call(this);
+    }
     if (!this.editorCdp || this.selectionHome && this.mode === 'chat') return;
     if (this.mode === 'chat') {
       const cdp = this.cdp;
@@ -136,7 +140,7 @@ export const subscriptionMethods = {
         const stopWindowWatch = source.subscribe(error => {
           if (!watchingView() || !this.visible || this.mode !== 'chat' || this.cdp !== cdp) return;
           if (error) this.emit({ t: 'status', ok: false, msg: error.message });
-          else if (this.app === 'cursor') {
+          else if (agentDefinitions[this.app]?.ui?.chat?.reopenComposer) {
             const newer = this.bindingReady && !this.switchingThread && cursorSource(this.threadId);
             this.connectionView.run(() => {
               const read = newer && newer.cdp.wsUrl !== cdp.wsUrl
@@ -145,7 +149,7 @@ export const subscriptionMethods = {
             }, connection);
           } else this.connectionView.run(() => this.pollChat(true).catch(() => {}), connection);
         });
-        const owner = this.app === 'codex' && this.codexOwnerRoot && this.threadId && this.threadId === this.selectedThread
+        const owner = this.codexOwnerRoot && this.threadId && this.threadId === this.selectedThread
           ? { app: 'codex', threadId: this.threadId, host: '', cwd: this.codexOwnerRoot } : null;
         // The window observer follows the visible transcript. A desktop-owned
         // thread can also finish through its own native conversation observer.

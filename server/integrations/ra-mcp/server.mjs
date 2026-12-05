@@ -249,7 +249,8 @@ export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization
     if (events) for (const method of ['events/list','events/subscribe','events/unsubscribe','events/status','events/pull','events/ack']) {
       sdk.setRequestHandler(z.object({ method: z.literal(method), params: z.unknown().optional() }),
         (message, context) => events.handle(method, message.params, access, () => authorized() && !context.signal.aborted,
-          workTrace?.forRequest(context.requestId)));
+          workTrace?.forRequest(context.requestId), method === 'events/pull'
+            ? AbortSignal.any([cancellation.signal, context.signal]) : undefined));
     }
     sdk.setRequestHandler(CallToolRequestSchema,async (message, context)=>{
       const {name,arguments:args={}}=message.params;

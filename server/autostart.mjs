@@ -9,7 +9,9 @@ import { findTunnelPid } from './publish/tunnel.mjs';
 const cwd = fileURLToPath(new URL('..', import.meta.url));
 const configure = process.platform === 'win32' ? windowsAutostart : posixAutostart;
 const relayEnv = ['PATH', 'CDP_URL', 'DEVIN_CDP_URL', 'CODEX_CDP_URL', 'OPENCODE_URL',
-  'CDP_PORT', 'DEVIN_CDP_PORT', 'CODEX_CDP_PORT', 'CODE_BIN', 'CODEX_BIN', 'CODEX_HOME', 'VSCODE_EXTENSIONS',
+  'CDP_PORT', 'DEVIN_CDP_PORT', 'CODEX_CDP_PORT', 'CODE_BIN', 'CODEX_BIN', 'CURSOR_BIN', 'DEVIN_BIN',
+  'CODEX_HOME', 'VSCODE_EXTENSIONS', 'RA_CLAUDE_BIN', 'CLAUDE_BIN', 'CLAUDE_CODE_PROCESS_WRAPPER',
+  'RA_DEVIN_BIN', 'RA_CURSOR_BIN', 'RA_AGY_BIN',
   'CR_ALLOWED_ORIGINS', 'CR_PAGES_BRANCH', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'];
 
 function launchSettings() {

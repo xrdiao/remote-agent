@@ -1,26 +1,21 @@
-import { pathKey, samePath } from '../../lib/platform.mjs';
+import { pathKey } from '../../lib/platform.mjs';
 import { helpersCall } from '../page/build.mjs';
-import { ConversationRef } from '../session/binding.mjs';
+import { agentDefinitions } from '../agents/definitions.mjs';
+import { ConversationRef, isBackendBinding } from '../session/binding.mjs';
 import { digestId, hash, RaCoreError } from './contract.mjs';
 
-export function createOriginRegistry({ computerId, sessions, agents, openCode, codex }) {
+export function createOriginRegistry({ computerId, sessions, agents, openCodeDriver }) {
   function candidate(deviceId, session) {
     const binding = ConversationRef.capture(session);
-    const { app, threadId, codexBackend, codexDirectory, openCodeDirectory, sessionProject } = binding;
+    const { app, threadId, sessionProject } = binding;
     if (session.deviceId !== deviceId || session.disposed || session.switchingThread || session.offThread
       || !binding.bindingReady || binding.selectionHome || !agents[app]?.discover
       || typeof threadId !== 'string' || !threadId || threadId.length > 512 || /[\x00-\x1f\x7f]/.test(threadId)) return;
     let roots;
-    if (app === 'opencode') {
-      const native = openCode.sessions.get(threadId);
-      if (!openCode.connected || !native || !samePath(native.directory, openCodeDirectory)) return;
-      roots = [{ root: openCodeDirectory }];
-    } else if (codexBackend) {
-      const native = codex.threads.get(threadId);
-      if (!codex.canAccess(threadId, deviceId) || !codex.client.ready || !native || !samePath(native.cwd, codexDirectory)) return;
-      roots = [{ root: codexDirectory }];
+    if (isBackendBinding(binding)) {
+      roots = agents[app]?.adapter?.originRoots?.(binding, openCodeDriver);
+      if (!roots) return;
     } else {
-      if (app === 'codex' && !codex.canAccess(threadId, deviceId)) return;
       if (binding.cdp?.ws?.readyState !== 1 || binding.editorCdp?.ws?.readyState !== 1
         || sessionProject?.generation !== binding.sel || sessionProject.selection !== binding.key) return;
       roots = sessionProject.roots;
@@ -45,10 +40,10 @@ export function createOriginRegistry({ computerId, sessions, agents, openCode, c
     require: (deviceId, id) => find(deviceId, id).origin,
     async verify(deviceId, id) {
       const { origin, session, binding } = find(deviceId, id);
-      if (binding.app !== 'opencode' && !binding.codexBackend) {
+      if (!isBackendBinding(binding)) {
         let thread;
         try {
-          thread = await binding.cdp.evaluate(helpersCall(binding.app === 'codex' ? 'codexThread()' : 'activeThread()'), { timeout: 5000 });
+          thread = await binding.cdp.evaluate(helpersCall(agentDefinitions[binding.app]?.ui?.window?.threadExpression || 'activeThread()'), { timeout: 5000 });
         } catch { throw new RaCoreError(409, 'origin_stale'); }
         if (thread !== origin.threadId) throw new RaCoreError(409, 'origin_stale');
       }

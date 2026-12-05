@@ -167,6 +167,7 @@ export const navigation = {
 export const adapter = {
   attachBackend: attachDevinAcp,
   setBackendMode: setDevinAcpMode,
+  detach: devinAcpUi.detach,
   // Devin shows a command's text only while its card is expanded. Once read (by briefly expanding the
   // card) it is kept here, so every emitted item carries it and later polls never toggle the card again.
   fillDevinCommands(chat) {

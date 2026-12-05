@@ -7,7 +7,7 @@ import { workspaces } from '../../lib/files.mjs';
 import { commitFusion, fusionProject, fusionEffect, newFusionAttempt, fusionAttemptWorkIds, NATIVE_UNSETTLED } from './state.mjs';
 import { FUSION_TIERS, validateExecution, validateCost, modelQuery, fusionModelView } from './cost.mjs';
 import { remotePeerProject, peerFusionProjects, verifyRemotePeerProject } from './remote-peer.mjs';
-import { nativeAgentProviders } from './providers.mjs';
+import { fusionProviders } from '../agents/registry.mjs';
 import { indexFusionRun } from './run-index.mjs';
 import { RA_WORK_GUIDANCE, FUSION_ACTIONS, ACTION_FIELDS, FusionControlError, WORKSPACE_VIEWS, EVIDENCE_FIELDS, scopeList, validateFusionAction, validateFusionSnapshot } from './contract.mjs';
 export { FUSION_ACTIONS, FUSION_TOOLS } from './contract.mjs';
@@ -146,7 +146,7 @@ function taskMemory(task) {
     attemptId: review?.attemptId || task.attemptIds.at(-1),
     read: { action: 'read_task', taskId: task.id } };
 }
-export function fusionWorkspaceView(controller, query = {}) {
+export function fusionWorkspaceView(controller, query = {}, providers = fusionProviders) {
   if (query.view === 'dispatch') return {
     project: controller.project, peerWorkspaces: peerFusionProjects(), tier: FUSION_TIERS[controller.tier], budget: controller.budget,
     works: controller.works.filter(work => !['completed', 'stopped'].includes(work.status))
@@ -198,15 +198,15 @@ export function fusionWorkspaceView(controller, query = {}) {
   const sources = selectedWork && currentPlan(selectedWork)?.confirmed ? workSources(controller, selectedWork.id) : null;
   const result = { ...common, peerWorkspaces: peerFusionProjects(), main: { app, model, effort, bindingId },
     project: controller.project, tier: controller.tier, budget: controller.budget, scheduling: FUSION_SCHEDULING,
-    apps: nativeAgentProviders().map(({ app, name, controller, worker }) => ({ app, name, controller, worker })),
+    apps: providers.list().map(({ app, name, controller, worker }) => ({ app, name, controller, worker })),
     protocol: query.view !== 'protocol' ? { required: ACTION_FIELDS, read: workspaceRead('protocol'),
       views: `默认agents是子代理索引；工作详情用顶层workId，input只填section及分页；其他view=${WORKSPACE_VIEWS.join('/')}，worker需id。复制read，原文沿nextOffset继续。` } : { required: ACTION_FIELDS, evidence: EVIDENCE_FIELDS,
       read_workspace: '工作详情用顶层workId，不填input.view/id；input只承载section/offset/length。其他读取复制返回read。',
       create_work: '只为新的独立需求创建工作项；远端工作项仅可选 peerWorkspaces 列出的已授权 RA Peer host，并须填目标电脑实际绝对目录 project.root；远端 OpenCode 成本未知时不得设置数字预算。远端工作项必须读取 create_work 或 read_workspace(workId) 的 remoteExecution，使用其目标默认模型与空 effort；本机 list_models 不适用于远端。同一需求的分工、方案确认和补做沿用原workId。',
-      plan: '登记范围和判据，派工用 dispatch。scope 填相对路径。新增需求先登记，更新方案时保留仍有效的判据 ID。主控自行执行无需创建 Task。若需用户确认，等明确批准。',
+      plan: '登记范围和判据，派工用 dispatch。scope 填非空项目相对路径列表。文字说明写 summary。新增需求先登记，更新方案时保留仍有效的判据 ID。主控自行执行无需创建 Task。若需用户确认，等明确批准。',
       taskId: 'Task是工作记录，Worker是负责人；同一Worker可负责多个Task，各自输入、执行和评审独立，不因复用覆盖。id在工作台内唯一；主控自做不创建Task。',
-      dispatch: '在每项 tasks[].worker 填 workerId（已有 ID 或 null）、label（32 字符内）、reason。用 agents 索引和所需的 read 比较候选。新建且有同软件同项目候选时填 compared:[{workerId,reason}]。执行按依赖、授权和实际容量自动领取，以 read_task 核对原 attemptId 和新建 Worker 的原生审批。补做用 continue_task。',
-      ...(app === 'codex' ? { legacyDispatch: '旧原生工具若没有tasks[].worker，把Worker选择放在input中，格式是按task ID索引的JSON字符串；若cost结构要求selfExecute、delegate、overhead，填简短估计或未知。' } : {}),
+      dispatch: '每个 tasks[].scope 必须选方案内实际需要的非空相对路径，派工意图写 goal 或 execution.input。以 plan.dispatchScope.allowed 为上界。在每项 tasks[].worker 填 workerId（已有 ID 或 null）、label（32 字符内）、reason。用 agents 索引和所需的 read 比较候选。新建且有同软件同项目候选时填 compared:[{workerId,reason}]。执行按依赖、授权和实际容量自动领取，以 read_task 核对原 attemptId 和新建 Worker 的原生审批。补做用 continue_task。',
+      ...(providers.get(app)?.legacyDispatch && { legacyDispatch: providers.get(app).legacyDispatch }),
       wait: '先读取工作台全范围，处理可审核结果、待交付项和可补位任务。剩余工作只等待原生事件或用户决定时调用 wait。需要权限或其他前置时记录准确条件，独立项继续。',
       continue_task: '续接原 Task 和 Worker，新增执行记录。input 仅写本次变化，title 可在续接时更新 Worker 的职责短名。主控自行补做直接执行。',
       workers: 'agents列职责、占用与最近已验收memory短预览；全文沿read读取。指定Worker详情给近期任务、结果与用量，原生历史不默认读取。新建／复用依据保存实际读取回执；旧资料没变化无需重复读。用量保留原时间，未知不据任务数推算上下文。主题相似不等于原Task。',
@@ -320,7 +320,9 @@ export function authorizeFusionTask(work, task) {
   const plan = currentPlan(work);
   if (!plan?.confirmed) throw new Error('方案尚未确认，不能派工');
   for (const file of task.scope) if (!plan.scope.some(root => within(root, file, work.project)))
-    throw new Error(`任务范围未获授权：${file}。已登记的方案路径为 ${JSON.stringify(plan.scope)}；路径中不能附加说明，请主控核对 plan.scope。`);
+    throw new FusionControlError(`任务范围未获授权：${file}。请选择已登记范围内实际需要的路径`,
+      'task.scope', { type: '非空项目相对路径列表', allowed: plan.scope, instructions: '执行限制写 goal 或 execution.input' },
+      workspaceRead('work', work.id));
   if (['stopping', 'stopped'].includes(work.status)) throw new Error('该工作项已停止派工');
 }
 function evidenceFor(controller, criteria, evidence, workId, closingTurn = '', read = workspaceRead('work', workId)) {
@@ -382,7 +384,7 @@ function workerResource(controller, worker) {
   const project = binding?.project || controller.works.find(row => row.id === controller.tasks.find(row => row.id === assignment?.taskId)?.workId)?.project;
   return { assignment, project };
 }
-function assign(controller, work, task, execution, cost, selection) {
+function assign(controller, work, task, execution, cost, selection, providers) {
   authorizeFusionTask(work, task);
   if (typeof execution?.input !== 'string') throw new Error('execution.input 需要字符串；没有补充时填空字符串');
   if (remotePeerProject(work.project)) {
@@ -393,7 +395,8 @@ function assign(controller, work, task, execution, cost, selection) {
     if (!cost || typeof cost.reason !== 'string' || !cost.reason.trim() || !Array.isArray(cost.sources))
       throw new Error('远端执行需要显式成本依据及来源列表；未知成本须如实说明');
   } else {
-    validateExecution(controller, execution); validateCost(controller, cost, execution);
+    if (work.project.host) providers.forProject(execution?.app, work.project, 'worker');
+    validateExecution(controller, execution, providers); validateCost(controller, cost, execution);
   }
   let agent = controller.agents.find(row => row.id === (task.workerId || selection?.workerId));
   if (selection?.workerId !== null && selection && !agent) throw new Error('选择的 Worker 不存在');
@@ -466,13 +469,13 @@ export function readFusionSnapshot(controller, action, native) {
   return fusionModelView(controller, action.app, query);
 }
 
-export function applyFusionControl(controller, action, native, { catalog } = {}) {
+export function applyFusionControl(controller, action, native, { catalog, providers = fusionProviders } = {}) {
   const key = fusionActor(controller, native);
   if (!action || !FUSION_ACTIONS.includes(action.action)) validateFusionAction(action);
   const previous = controller.commands.find(row => row.key === key);
   if (previous) return previous.result;
   const query = validateFusionAction(action);
-  if (action.action === 'read_workspace') return fusionWorkspaceView(controller, query);
+  if (action.action === 'read_workspace') return fusionWorkspaceView(controller, query, providers);
   if (action.action === 'read_task') return readFusionTask(controller, action);
   if (action.action === 'list_projects') return workspaces().map(row => fusionProject(row.root, row.host || '')).filter(Boolean);
   if (action.action === 'list_models') return fusionModelView(controller, action.app, modelQuery(action.input), catalog);
@@ -506,7 +509,9 @@ export function applyFusionControl(controller, action, native, { catalog } = {})
         requiresConfirmation: required, confirmed: !required, policyEvidence: action.policyEvidence || '', created: Date.now() };
       work.plans.push(plan); work.planId = plan.id; work.candidate = null;
       work.status = required ? 'awaiting_user' : 'running';
-      result = { workId: work.id, planId: plan.id, status: work.status, confirmed: plan.confirmed, read: workspaceRead('work', work.id) };
+      result = { workId: work.id, planId: plan.id, status: work.status, confirmed: plan.confirmed, read: workspaceRead('work', work.id),
+        ...(plan.confirmed && { dispatchScope: { action: 'dispatch', workId: work.id, field: 'tasks[].scope', allowed: plan.scope,
+          instructions: '选实际需要的非空相对路径。限制写 goal 或 execution.input。' } }) };
     } else if (action.action === 'dispatch') {
       const work = findWork(next, action.workId);
       if (!Array.isArray(action.tasks) || !action.tasks.length) throw new Error('派工需要 tasks');
@@ -543,7 +548,7 @@ export function applyFusionControl(controller, action, native, { catalog } = {})
         });
       }
       next.tasks.push(...tasks); checkDependencies(next, work);
-      result = { tasks: tasks.map((task, index) => assign(next, work, task, specs[index].execution, specs[index].cost, workers[index])) };
+      result = { tasks: tasks.map((task, index) => assign(next, work, task, specs[index].execution, specs[index].cost, workers[index], providers)) };
     } else if (action.action === 'continue_task') {
       const task = findTask(next, action.taskId), work = findWork(next, task.workId);
       if (next.attempts.some(row => row.taskId === task.id && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued'))) throw new Error('原生执行未结束或结果未知，不能重新提交');
@@ -552,7 +557,7 @@ export function applyFusionControl(controller, action, native, { catalog } = {})
       text(action.input, 'input');
       if (task.executor === 'main') throw new Error('主控直接在原生会话补做，不续派历史主控Task');
       if (action.title !== undefined) next.agents.find(row => row.id === task.workerId).label = workerLabel(action.title);
-      result = assign(next, work, task, { ...action.execution, input: action.input }, action.cost);
+      result = assign(next, work, task, { ...action.execution, input: action.input }, action.cost, undefined, providers);
     } else if (action.action === 'review') {
       const task = findTask(next, action.taskId), attempt = next.attempts.find(row => row.id === action.attemptId && row.taskId === task.id);
       if (!attempt?.endedAt || attempt.status !== 'awaiting_review') throw new Error('该原生执行尚无可验收结果');
@@ -604,6 +609,7 @@ export function applyFusionControl(controller, action, native, { catalog } = {})
 export function fusionControllerPrompt(controller) {
   return `你是 Fusion 主 Agent，负责整合、验收和交付。简单或紧耦合的工作直接执行。当前档位 ${controller.tier}。\n`
     + RA_WORK_GUIDANCE + '\n'
+    + '需要子 Agent 时，先 plan 确认方案，再显式调用 dispatch，RA 才会启动子任务。plan.scope 与 tasks[].scope 都填非空项目相对路径列表，任务范围沿用 plan 返回的 dispatchScope，执行限制写 summary、goal 或 execution.input。' + '\n'
     + '需要独立执行或复核时用 ra_fusion。用 read_workspace 默认视图核对全范围，沿 pendingReviews.read 查看完整待审队列。dispatch 视图提供工作及 Worker 索引，protocol 提供动作细节。本机用 list_models 选择原生候选，远端按工作详情的 remoteExecution，未就绪只阻塞该项。按 read_task 模板 review，按工作详情模板 finish。';
 }
 
@@ -634,4 +640,3 @@ export function fusionTaskInput(controller, task, attempt) {
       + JSON.stringify(payload),
     context: { version: 1, policy, fields: hashes, mode: !known ? 'full' : sameTask ? 'delta' : 'task', basedOn: known ? previous.id : null } };
 }
-export function fusionTaskPrompt(controller, task, attempt) { return fusionTaskInput(controller, task, attempt).prompt; }

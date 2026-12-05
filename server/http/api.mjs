@@ -3,6 +3,7 @@ import QRCode from 'qrcode-terminal/vendor/QRCode/index.js';
 import { authenticateRequest, verifyBodyDigest } from '../../lib/device-proof.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { DATA_DIR, findDevice, needsTotp, totpConfig, verifyTotp, pairingSession, pairingDetails, consumePairing, listDevices, removeDevice, updateDevice, computerId, computerName, urlKey, appBase, groupDevices, deviceGrouping, redeemTrustedEntry } from '../../lib/auth.mjs';
 import { inviteEntry, joinEntry, entryRequests, decideEntry, entryStatus, cancelEntry, requestPairing, decideEntries, closePairingRequests } from './entries.mjs';
 import { pushPublicKey, openEventStream, closeEventStreams, deliver } from '../../lib/notify.mjs';
@@ -19,7 +20,8 @@ import { peerTransferApi } from './transfer/peer.mjs';
 import { voiceStatus, loadWorker } from '../voice/service.mjs';
 import { voiceEngines } from '../voice/config.mjs';
 import { uploads, removeUpload, registerUpload, updateUpload } from '../../lib/uploads.mjs';
-import { overviewSnapshot, overviewPreview } from '../overview.mjs';
+import { workspaceFingerprints } from '../peer/access.mjs';
+import { overviewSnapshot, overviewPreview, refreshOverview } from '../overview.mjs';
 import { inspectCodexOverviewSession, manageOverviewSession } from '../overview-actions.mjs';
 import { uploadDocument, imageTypes } from '../../lib/shared-rules.mjs';
 import { localFilePath } from '../../lib/platform.mjs';
@@ -27,6 +29,7 @@ import { relayAutostart } from '../autostart.mjs';
 import { managePeerTasks, receivePeerTask, receivePeerWorkspace } from '../peer/api.mjs';
 import { phoneTargets, phoneTicket, stopPhoneControl } from '../phone/control.mjs';
 import { handleRaCore } from '../ra-core/api.mjs';
+import { readTaskDiagnostics } from '../agent/task-diagnostics.mjs';
 
 // A device is usable once paired and, when 2FA asks for it, re-verified.
 function deviceFor(req) {
@@ -67,7 +70,7 @@ async function actOnWindow(deviceId, { win, threadId, act, index, text, question
   });
 }
 
-export async function handleApi(req, res, route, raCore, getPairedHub) {
+export async function handleApi(req, res, route, raCore, getPairedHub, overviewConnection) {
   const ip = clientIp(req);
   if (req.method === 'POST' && !originAllowed(req)) return json(req, res, 403, { error: 'bad origin' });
   if (route === '/api/peer-task') return receivePeerTask(req, res);
@@ -161,8 +164,10 @@ export async function handleApi(req, res, route, raCore, getPairedHub) {
       return json(req, res, 401, { error: '配对链接无效或已过期（3 分钟内有效）。请在电脑上重新运行 npm run pair' });
     }
     const needsVerification = totpConfig() && (!device || needsTotp(device));
+    if (needsVerification && lockedOut(ip, { totp: true }))
+      return json(req, res, 429, { error: '尝试次数过多，请 15 分钟后再试' });
     if (needsVerification && !verifyTotp(totp)) {
-      if (totp) recordFailure(ip);
+      if (totp) recordFailure(ip, { totp: true });
       return json(req, res, 401, { needTotp: true, error: totp ? '验证码不对' : '' });
     }
     if (device && !batch) {
@@ -186,16 +191,27 @@ export async function handleApi(req, res, route, raCore, getPairedHub) {
   }
 
   if (route === '/api/totp' && req.method === 'POST') {
-    if (lockedOut(ip)) return json(req, res, 429, { error: '尝试次数过多，请 15 分钟后再试' });
+    if (lockedOut(ip, { totp: true })) return json(req, res, 429, { error: '尝试次数过多，请 15 分钟后再试' });
     const { code } = await readJson(req);
     if (!verifyTotp(code)) {
-      recordFailure(ip);
+      recordFailure(ip, { totp: true });
       return json(req, res, 401, { error: '验证码不对' });
     }
     updateDevice(device.id, { verifiedAt: Date.now() });
     return json(req, res, 200, { ok: true });
   }
   if (needsTotp(device)) return json(req, res, 401, { needTotp: true, error: '需要二次验证' });
+  if (route === '/api/task-diagnostics') {
+    if (req.method !== 'GET') return json(req, res, 405, { error: 'method_not_allowed' });
+    const query = new URL(req.url, 'http://local').searchParams;
+    if ([...query.keys()].length !== 1 || !['task_id', 'operation_id'].some(key => query.has(key)))
+      return json(req, res, 400, { error: 'invalid_diagnostic_selector' });
+    try { return json(req, res, 200, readTaskDiagnostics(device.id, Object.fromEntries(query))); }
+    catch (error) {
+      if (error.message === 'invalid_diagnostic_selector') return json(req, res, 400, { error: error.message });
+      return json(req, res, 503, { error: 'task_diagnostics_unavailable' });
+    }
+  }
   if (route === '/api/hub' && getPairedHub) {
     if (!['GET', 'POST'].includes(req.method)) return json(req, res, 405, { error: 'method_not_allowed' });
     try {
@@ -305,7 +321,7 @@ export async function handleApi(req, res, route, raCore, getPairedHub) {
     catch (error) { return json(req, res, 502, { error: error.message }); }
     if (!image) return json(req, res, 404, { error: '图片不存在' });
     res.writeHead(200, { ...SECURITY_HEADERS, ...corsHeaders(req), 'content-type': image.type });
-    return fs.createReadStream(image.file).pipe(res);
+    return pipeline(fs.createReadStream(image.file), res, () => {});
   }
 
   if (route === '/api/upload/cancel' && req.method === 'POST') {
@@ -372,7 +388,18 @@ export async function handleApi(req, res, route, raCore, getPairedHub) {
       return json(req, res, 409, { error: e.message });
     }
   }
-  if (route === '/api/overview' && req.method === 'GET') return json(req, res, 200, { id: computerId(), name: computerName(), ...overviewSnapshot(device.id) });
+  if (route === '/api/overview' && req.method === 'GET') {
+    refreshOverview();
+    let pairedPeers = [];
+    // The graph needs only the peer IDs, and invalid optional trust metadata
+    // must not prevent ordinary overview reads.
+    try {
+      pairedPeers = Object.entries(workspaceFingerprints())
+        .filter(([, fingerprint]) => /^SHA256:[\w-]{43}$/.test(fingerprint || '')).map(([id]) => id);
+    } catch {}
+    return json(req, res, 200, { id: computerId(), name: computerName(), pairedPeers,
+      ...overviewSnapshot(device.id, undefined, null, { headless: true }), ...overviewConnection?.(device.id) });
+  }
   if (route === '/api/overview/preview' && req.method === 'GET') {
     try {
       const target = Object.fromEntries(new URL(req.url, 'http://relay').searchParams);

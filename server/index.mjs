@@ -1,16 +1,19 @@
+import { agentDefinitions, isWindowAgent } from './agents/definitions.mjs';
+import { openCodeDriver } from './drivers/opencode/index.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CONFIG, PORT, HOST, CDP_URL, CODEX_CDP_URL, EDITORS, TUNNEL, PUBLISH_REPO, ALLOWED_ORIGINS, loadConfig } from './config.mjs';
+import { CONFIG, PORT, HOST, CDP_URL, EDITORS, TUNNEL, PUBLISH_REPO, ALLOWED_ORIGINS, loadConfig } from './config.mjs';
 import { DATA_DIR, computerId, listDevices, saveState, saveConfig, normalizeAppUrl } from '../lib/auth.mjs';
 import { startWatcher } from '../lib/notify.mjs';
 import { themeFor } from '../lib/theme.mjs';
 import { warmHighlighter } from '../lib/highlight.mjs';
-import { listWindows, codexWindows } from './windows.mjs';
+import { listWindows } from './windows.mjs';
 import { handleApi } from './http/api.mjs';
+import { relayHttp } from './http/relay.mjs';
 import { SECURITY_HEADERS, serveApp, json, corsHeaders, originAllowed } from './http/static.mjs';
-import { attachWss } from './ws.mjs';
+import { attachWss, deviceLatencyMs } from './ws.mjs';
 import { preloadVoice } from './voice/service.mjs';
 import { offerFirstPairing } from './util.mjs';
 import { run } from './publish/pages.mjs';
@@ -19,14 +22,18 @@ import { startProjectWindowCleanup } from './project-windows.mjs';
 import { NativeCdp, nativeWindow, nativeTargets, startNativeWindows } from './native-windows.mjs';
 
 import { AGENT_REGISTRY } from './apps/index.mjs';
+import { AGENT_LIFECYCLES } from './agents/registry.mjs';
 import { fusionRuntime } from './fusion/runner.mjs';
 import { attachFusionPresenter } from './fusion/presenter.mjs';
 import { terminalService } from './terminal-service.mjs';
-import { openCode } from './opencode/state.mjs';
-import { codexBackend } from './codex/state.mjs';
+import { codexBackend } from './drivers/codex/app-server/index.mjs';
+import { authorizeClaudeQueueMcp, claudeDriver, startClaudeQueue } from './drivers/claude/index.mjs';
 import { initializeUploads } from '../lib/uploads.mjs';
 import { stopPeerJobs } from './peer/jobs.mjs';
 import { connectNativeTaskSignals } from './agent/native-task-signals.mjs';
+import { startDispatchRecovery, watchDispatchOccupancy } from './agent/dispatch-capacity.mjs';
+import { startTaskDiagnosticRetention } from './agent/task-diagnostics.mjs';
+import { TASK_APPS } from './integrations/ra-mcp/task-store.mjs';
 import { initializeDurableTaskDispatch } from './integrations/ra-mcp/tools.mjs';
 import { listenForWorkWakeups } from './integrations/ra-mcp/work-wakeup.mjs';
 import { SessionRecovery } from './ws/recovery.mjs';
@@ -36,6 +43,7 @@ import { createNodeRegistry } from './ra-core/registry.mjs';
 import { createRaCoreService } from './ra-core/service.mjs';
 
 const recovery = new SessionRecovery();
+const stopDriverLifecycles = [];
 let raCore, raCoreJournal, chatgptBridge, hubAdapter, pairedHub, pairedHubInstance;
 const remoteMcpUrl = process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
 const hubUrl = process.env.RA_HUB_ADAPTER_URL || '';
@@ -50,13 +58,17 @@ const getPairedHub = () => pairedHub ??= import('./hub/adapter.mjs')
     },
   }));
 let remoteMcp, stopDurableTaskDispatch, workWakeupSocket;
+const overviewEntries = [{ id: 'pwa', name: 'PWA' }];
 const getRemoteMcp = () => remoteMcp ??= import('./integrations/ra-mcp/server.mjs')
   .then(({ createRemoteMcpServer }) => {
     const mcp = createRemoteMcpServer(remoteMcpUrl);
     stopDurableTaskDispatch = initializeDurableTaskDispatch(mcp.auth.canDispatch);
+    authorizeClaudeQueueMcp(mcp.auth.canDispatch);
+    for (const lifecycle of AGENT_LIFECYCLES) lifecycle.authorizeQueue?.(mcp.auth.canDispatch);
     if (mcp.manualWakeup) void listenForWorkWakeups(DATA_DIR, mcp.manualWakeup)
       .then(socket => { workWakeupSocket = socket; })
       .catch(() => console.error('[ra-mcp] local Work wakeup socket unavailable'));
+    overviewEntries.push({ id: 'mcp', name: 'MCP' });
     return mcp;
   });
 
@@ -66,7 +78,7 @@ function initializeRaCore() {
     const id = computerId();
     raCore = createRaCoreService({ journal: raCoreJournal, nodes: createNodeRegistry(id),
       origins: createOriginRegistry({ computerId: id, sessions: device => recovery.activeSessions(device),
-        agents: AGENT_REGISTRY, openCode, codex: codexBackend }) });
+        agents: AGENT_REGISTRY, openCodeDriver }) });
   } catch (error) {
     raCoreJournal?.close();
     raCoreJournal = undefined;
@@ -76,7 +88,13 @@ function initializeRaCore() {
   }
 }
 
+let stopClaudeQueue;
+const stopDispatchOccupancy = watchDispatchOccupancy();
+const stopTaskDiagnostics = startTaskDiagnosticRetention();
+
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => {
+  stopDispatchOccupancy();
+  stopTaskDiagnostics();
   stopDurableTaskDispatch?.();
   workWakeupSocket?.close();
   hubAdapter?.close();
@@ -85,13 +103,16 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(s
   raCoreJournal?.close();
   try { stopPeerJobs(); } catch (error) { console.error('[peer]', error.message); }
   terminalService.dispose();
-  openCode.close();
+  openCodeDriver.runtime.close();
+  stopClaudeQueue?.();
+  claudeDriver.runtime.close();
   codexBackend.close();
+  for (const stop of stopDriverLifecycles) stop?.();
+  for (const lifecycle of AGENT_LIFECYCLES) lifecycle.close?.();
   process.exit(code);
 });
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
+const server = http.createServer(relayHttp(async (req, res, url) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(originAllowed(req) ? 204 : 403, corsHeaders(req));
     return res.end();
@@ -106,11 +127,12 @@ const server = http.createServer(async (req, res) => {
       return json(req, res, 503, { error: 'ra_mcp_unavailable' }); }
   }
   if (url.pathname === '/url.json') return json(req, res, 200, { self: true });
-  if (url.pathname.startsWith('/api/')) return handleApi(req, res, url.pathname, raCore, getPairedHub);
+  if (url.pathname.startsWith('/api/')) return handleApi(req, res, url.pathname, raCore, getPairedHub, overviewConnection);
   if (req.method === 'GET' && serveApp(res, url.pathname === '/' ? 'index.html' : url.pathname)) return;
   res.writeHead(404, SECURITY_HEADERS).end('not found');
-});
-attachWss(server, recovery);
+}));
+const sockets = attachWss(server, recovery);
+const overviewConnection = deviceId => ({ entries: overviewEntries, latencyMs: deviceLatencyMs(sockets, deviceId) });
 
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
 const orphanUploads = initializeUploads(path.join(DATA_DIR, 'uploads'), listDevices().map(device => device.id));
@@ -143,11 +165,9 @@ async function watchTargets() {
       console.log('[ra-native-qa] ' + diagnostic);
     }
   }
-  const out = wins.filter(w => w.app !== 'codex' && w.app !== 'opencode');
-  for (const p of await codexWindows(CODEX_CDP_URL)) {
-    if (!p.chatWs) continue;
-    out.push({ id: `codex:${p.pageId}`, title: p.title, ws: p.chatWs, editorWs: p.ws, app: 'codex', pageId: p.pageId, kind: 'local' });
-  }
+  const out = wins.filter(win => isWindowAgent(win.app) && !agentDefinitions[win.app]?.ui?.window?.sharedEntry);
+  for (const { adapter } of Object.values(AGENT_REGISTRY)) if (adapter.watchTargets)
+    out.push(...await adapter.watchTargets());
   return out;
 }
 
@@ -160,7 +180,10 @@ server.listen(PORT, HOST, async () => {
   attachFusionPresenter();
   const dispatchReady = remoteMcpUrl ? getRemoteMcp().catch(() => console.error('[ra-mcp] startup unavailable')) : undefined;
   fusionRuntime.initialize({ adapterRegistry: AGENT_REGISTRY, dispatchReady });
-  connectNativeTaskSignals(codexBackend, openCode);
+  connectNativeTaskSignals(codexBackend);
+  void startDispatchRecovery(TASK_APPS).catch(() => console.error('[dispatch] startup recovery failed'));
+  stopClaudeQueue = startClaudeQueue();
+  for (const lifecycle of AGENT_LIFECYCLES) stopDriverLifecycles.push(lifecycle.start?.());
   if (fs.existsSync(path.join(DATA_DIR, 'hub-adapter', 'binding.json'))) {
     getPairedHub().catch(() => console.error('[hub-adapter] startup rejected'));
   } else if (hubUrl.startsWith('ws://')) {
@@ -195,7 +218,7 @@ server.listen(PORT, HOST, async () => {
   });
   try {
     const wins = await listWindows();
-    if (wins.some(win => win.app === 'opencode')) await openCode.connect();
+    for (const app of new Set(wins.map(win => win.app))) await AGENT_REGISTRY[app]?.adapter.connectRuntime?.();
     console.log(`已连上 ${wins.length} 个窗口：${wins.map(w => `${w.app}:${w.title}`).join(' | ')}`);
   } catch (e) {
     console.log(`!! ${e.message}`);

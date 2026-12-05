@@ -1,9 +1,11 @@
+import { timing } from '../../task-timing.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { REQUEST_BINDING_DIR, readClientRequestBinding, archiveClientRequestBinding } from './operation-archive.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { definitions, checkArgs } from './schemas.mjs';
+import { isWindowlessTask } from '../../agents/definitions.mjs';
 import { publicErrorCode } from './errors.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
 import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
@@ -17,7 +19,7 @@ if (read.length + control.length !== byAction.size || byAction.size !== definiti
 const taskActions = new Set(['create_task', 'submit_task']);
 const requestId = { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,160}$' };
 const policy = { type: 'string', enum: ['reuse', 'new'], default: 'reuse' };
-const wait = { type: 'integer', minimum: 0, maximum: 25000, default: 0 };
+const wait = { type: 'integer', minimum: 0, maximum: timing('task_long_poll'), default: 0 };
 const descriptionParams = {
   type: 'object', additionalProperties: false, required: [],
   properties: { action: { type: 'string', enum: [...read, ...control] } },
@@ -107,7 +109,7 @@ async function pollTask(access, args, ms, signal, authorized) {
       }
       // Periodic auth checks are independent of the native read duration.
       while (!snapshot || active(snapshot)) {
-        const budget = Math.max(0, Math.min(250, deadline - performance.now()));
+        const budget = Math.max(0, Math.min(timing('task_long_poll_auth'), deadline - performance.now()));
         const reply = await Promise.race([pending.then(task => ({ task })),
           delay(budget, null, { signal: stop })]);
         recheck();
@@ -116,7 +118,7 @@ async function pollTask(access, args, ms, signal, authorized) {
       }
       if (snapshot && !active(snapshot)) return snapshot;
       if (deadline <= performance.now()) break;
-      await delay(Math.max(0, Math.min(400, deadline - performance.now())), null, { signal: stop });
+      await delay(Math.max(0, Math.min(timing('task_long_poll_read'), deadline - performance.now())), null, { signal: stop });
     }
     recheck();
     const { getStoredTask } = await import('./tasks.mjs');
@@ -198,7 +200,8 @@ function candidateReferences(code, candidates) {
     && !path.posix.isAbsolute(value) && !path.win32.isAbsolute(value) && !/^file:/i.test(value);
   return { candidates: candidates.slice(0, 20).filter(candidate => obj(candidate)
     && fields.app.enum.includes(candidate.app)
-    && isReference(candidate.window_id, 'window_id') && isReference(candidate.thread_id, 'thread_id'))
+    && (isWindowlessTask(candidate.app, candidate.window_id) || isReference(candidate.window_id, 'window_id'))
+    && isReference(candidate.thread_id, 'thread_id'))
     .map(({ app, window_id, thread_id }) => ({ app, window_id, thread_id })) };
 }
 
@@ -206,6 +209,7 @@ function safeReceipt(row) {
   const { candidates, ...receipt } = row;
   const code = row.error && publicErrorCode(Error(row.error));
   return { ...receipt, ...(code ? { error: code } : {}), ...candidateReferences(code, candidates),
+    ...(code === 'native_workspace_untrusted' && { hint: '请在 Devin 编辑器中信任此工作区目录后重试。' }),
     ...(obj(row.result) && row.result.error ? { result: safeReceipt(row.result) } : {}) };
 }
 
@@ -265,7 +269,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const tools = ms ? null : await import('./tools.mjs');
     if (!authorized()) fail('device_pairing_revoked');
     const options = { compact: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
-      controllerClient: access.client, source, operationOwner };
+      controllerClient: access.client, clientRequestId, source, operationOwner };
     if (taskActions.has(action)) options.taskRoute = tools.prepareTaskInput(args, options);
     if (!reading) args.operation_id = id = reserveRequestId(access, action, clientRequestId, args, explicit, options);
     const result = ms ? await pollTask(access, args, ms, signal, authorized)

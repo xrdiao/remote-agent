@@ -1,3 +1,4 @@
+import { timing } from '../task-timing.mjs';
 import { boundPeerWorkspace, peerWorkspaceBindings, sendPeerWorkspace } from '../peer/workspace.mjs';
 
 const pattern = /^ra-peer:([a-f0-9]{16}):([0-9a-f-]{36})$/;
@@ -31,7 +32,7 @@ export async function remotePeerCatalog(project, signal) {
     sessionReuse: catalog.sessionReuse === true };
 }
 export async function executeRemotePeer({ project, jobId, model, prompt, access = 'read', scope = ['.'], recovering = false,
-  previousJobId, expectedThreadId, signal, onSubmitting = () => {}, onSubmitted = () => {}, onOpen = () => {}, onWaiting = () => {}, timeoutMs = 600000 }) {
+  previousJobId, expectedThreadId, signal, onSubmitting = () => {}, onSubmitted = () => {}, onOpen = () => {}, onWaiting = () => {}, timeoutMs = timing('fusion_peer_deadline') }) {
   const { target, workspace, root } = verifyRemotePeerProject(project);
   const request = (action, fields = {}) => sendPeerWorkspace({ workspace, ...fields }, action, signal);
   if (!recovering) {
@@ -78,7 +79,7 @@ export async function executeRemotePeer({ project, jobId, model, prompt, access 
         remote: { target, workspace, threadId: status.threadId, tools: status.tools } };
     if (status.state === 'unknown') throw new Error('远端 Agent 状态未知：保留原任务 ID 待人工核对，禁止重新派工');
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, 600);
+      const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, timing('fusion_peer_poll'));
       function abort() { clearTimeout(timer); reject(signal.reason || new Error('远端执行已取消')); }
       if (signal?.aborted) abort();
       else signal?.addEventListener('abort', abort, { once: true });

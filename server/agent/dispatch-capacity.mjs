@@ -1,9 +1,17 @@
+import { timing } from '../task-timing.mjs';
 import { readConfig } from '../../lib/auth.mjs';
+import { taskSessionKey } from '../agents/definitions.mjs';
 
 const activity = new Map();
 const waiters = new Map();
 const reconciliations = new Map();
+const startupRecoveries = new Map();
 const listeners = new Set();
+const startedAt = Date.now();
+
+export function dispatchObservationInterval() {
+  return timing('dispatch_observation');
+}
 
 export function registerDispatchActivity(source, read, reconcile) {
   activity.set(source, { read, reconcile });
@@ -34,6 +42,16 @@ export function nextDispatchWaiter(app) {
   return first;
 }
 
+function holderState(row, now = Date.now()) {
+  const interval = dispatchObservationInterval();
+  const observed = row.nativeObservedAt || 0;
+  const stale = observed < Math.max(startedAt, row.boundAt || 0) || now - observed >= interval;
+  const lease = Math.max(startedAt, observed, row.boundAt || row.updatedAt || 0);
+  const expired = now - lease >= 3 * interval;
+  const unknown = String(row.status || row.state || '').toUpperCase() === 'UNKNOWN';
+  return { stale, expired, occupies: row.occupies !== false && !unknown && !expired };
+}
+
 export function dispatchCapacity(app, { details = false } = {}) {
   const config = readConfig();
   const limit = config.dispatchConcurrencyByApp?.[app] ?? config.dispatchConcurrency ?? 3;
@@ -48,43 +66,48 @@ export function dispatchCapacity(app, { details = false } = {}) {
       unknownInUse = true;
       const reason = String(error?.code || error?.message || error || 'source_read_failed').slice(0, 240);
       sources.push({ source, observedAt: sourceObservedAt, fresh: false, error: reason });
-      const key = JSON.stringify([source, 'source-read-failed']);
-      if (!active.has(key)) active.set(key, []);
-      active.get(key).push({ source, id: 'source-read-failed', app, threadId: '', owner: '', project: '',
-        status: 'UNKNOWN', reason: 'source_read_failed', updatedAt: 0, invalid: true, unbounded: true });
       continue;
     }
-    let holderCount = 0, invalidCount = 0;
+    let holderCount = 0, invalidCount = 0, staleCount = 0, expiredCount = 0;
     for (const row of rows || []) {
       if (row.app !== app) continue;
       if (row.invalid) invalidCount++;
-      // UNKNOWN is retained as audit detail only. It never reserves a worker
-      // seat, regardless of which activity source reported it.
-      if (row.status === 'UNKNOWN' || row.state === 'UNKNOWN' || row.occupies === false) {
-        if (details) isolated.push({ source, ...row, occupies: false });
+      const state = holderState(row, sourceObservedAt);
+      if (!state.occupies) {
+        if (state.expired && row.occupies !== false) expiredCount++;
+        if (details) isolated.push({ source, ...row, ...state });
         continue;
       }
       holderCount++;
-      const key = row.threadId ? JSON.stringify(row.threadId) : JSON.stringify([source, row.id]);
+      if (state.stale) staleCount++;
+      const key = taskSessionKey(app, row) || JSON.stringify(['activity', source, row.id]);
       if (!active.has(key)) active.set(key, []);
-      active.get(key).push({ source, ...row });
+      active.get(key).push({ source, ...row, ...state });
     }
-    sources.push({ source, observedAt: sourceObservedAt, fresh: !invalidCount, holderCount, invalidCount });
+    sources.push({ source, observedAt: sourceObservedAt, fresh: !invalidCount && !staleCount && !expiredCount,
+      holderCount, invalidCount, staleCount, expiredCount });
   }
   const inUse = active.size;
   return { app, limit, inUse,
-    available: unknownInUse ? 0 : Math.max(0, limit - inUse),
+    available: Math.max(0, limit - inUse),
     ...(details ? { observedAt: Date.now(), holders: [...active.values()], isolated, sources,
       complete: !unknownInUse && sources.every(source => !source.invalidCount), unknownInUse } : {}) };
 }
 
-export function otherDispatchHolder({ app, threadId }) {
-  return [...activity].some(([source, { read }]) => source !== 'mcp' && source !== 'fusion'
-    && read(app).some(row => row.app === app && row.threadId === threadId));
+export function otherDispatchHolder(binding) {
+  const { app } = binding, key = taskSessionKey(app, binding);
+  if (!key) return false;
+  for (const [source, { read }] of activity) {
+    if (source === 'mcp' || source === 'fusion') continue;
+    let rows;
+    try { rows = read(app); } catch { continue; }
+    if (rows?.some(row => row.app === app && holderState(row).occupies && taskSessionKey(app, row) === key)) return true;
+  }
+  return false;
 }
 
 export function reconcileDispatchClaims(hint) {
-  const key = hint ? JSON.stringify([hint.app, hint.threadId, hint.project]) : '';
+  const key = hint ? JSON.stringify([hint.app, hint.threadId, hint.windowId, hint.project, hint.occupancy, hint.startup]) : '';
   let pending = reconciliations.get(key);
   if (!pending) {
     pending = Promise.allSettled([...activity.values()].filter(source => source.reconcile)
@@ -95,6 +118,31 @@ export function reconcileDispatchClaims(hint) {
   return pending;
 }
 
+export const dispatchRecovery = app => startupRecoveries.get(app);
+
+export function startDispatchRecovery(apps) {
+  return Promise.all([...apps].map(app => {
+    const recovery = reconcileDispatchClaims({ app, occupancy: true, startup: true }).finally(() => {
+      startupRecoveries.delete(app);
+      dispatchQueueChanged(app);
+    });
+    startupRecoveries.set(app, recovery);
+    return recovery;
+  }));
+}
+
+export function watchDispatchOccupancy() {
+  let pending, closed = false;
+  const timer = setInterval(() => {
+    pending ??= reconcileDispatchClaims({ occupancy: true }).finally(() => {
+      pending = null;
+      if (!closed) dispatchQueueChanged();
+    });
+  }, dispatchObservationInterval());
+  timer.unref();
+  return () => { closed = true; clearInterval(timer); };
+}
+
 export async function reconcileDispatchCapacity(hint) {
   const capacity = dispatchCapacity(hint.app);
   if (capacity.available) return capacity;
@@ -102,6 +150,6 @@ export async function reconcileDispatchCapacity(hint) {
   return dispatchCapacity(hint.app);
 }
 
-export function signalDispatchTerminal(app, threadId) {
-  if (threadId) reconcileDispatchClaims({ app, threadId }).catch(() => {});
+export function signalDispatchTerminal(app, threadId, windowId) {
+  if (threadId) reconcileDispatchClaims({ app, threadId, windowId }).catch(() => {});
 }

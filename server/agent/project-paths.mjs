@@ -1,10 +1,11 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { workspaces } from '../../lib/files.mjs';
 import { IS_WIN, findBin, localFilePath, pathKey, validLocalName, projectPathAllowed, projectDrives, projectParent, nativeLauncher, launchCommand } from '../../lib/platform.mjs';
-import { CDP_URL, DEVIN_CDP_URL, CODEX_CDP_URL } from '../config.mjs';
+import { CDP_URL, EDITORS } from '../config.mjs';
 
 export function safeHomePath(input) {
   const home = localFilePath(fs.realpathSync(os.homedir()));
@@ -64,14 +65,14 @@ export function createProjectFolder(parent, name) {
 
 export async function openFolder(folder, app, newWindow = false, withDebugPort = false) {
   const { real } = safeHomePath(folder);
-  const port = new URL(app === 'devin' ? DEVIN_CDP_URL : app === 'codex' ? CODEX_CDP_URL : CDP_URL).port;
+  const port = new URL(EDITORS.find(editor => editor.app === app)?.url || CDP_URL).port;
   const bin = findBin(app, port);
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.VSCODE_IPC_HOOK_CLI;
   const mode = newWindow ? '-n' : '-r';
   const flags = withDebugPort ? ['--remote-debugging-port=' + port] : [];
-  if (app === 'devin') {
+  if (agentDefinitions[app]?.ui?.terminalLaunchWithoutProxy) {
     for (const key of Object.keys(env)) {
       if (/^(?:(?:https?|all|socks|ftp|no)_proxy|NODE_USE_ENV_PROXY|GLOBAL_AGENT_HTTP_PROXY)$/i.test(key)) delete env[key];
     }

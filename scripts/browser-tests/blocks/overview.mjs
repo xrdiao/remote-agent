@@ -40,7 +40,7 @@ function nativeOutcomeUnknown(c, target, requestId, error) {
 
 async function nativeSourceSend(c, target, prompt) {
   if (target.app === 'opencode') {
-    const { OpenCodeClient, createMessageID } = await import('../../../server/opencode/client.mjs');
+    const { OpenCodeClient, createMessageID } = await import('../../../server/drivers/opencode/client.mjs');
     const url = c.options.registryConfig.relay.env.OPENCODE_URL;
     if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url || '')) throw new Unavailable('需要已登记的本机 OpenCode 原生接口');
     const open = new OpenCodeClient(url), endpoint = '/session/' + encodeURIComponent(target.thread);
@@ -73,7 +73,8 @@ async function nativeSourceSend(c, target, prompt) {
   const windowId = c.options.targets?.overview?.desktopWindows?.[target.app];
   if (!windowId) throw new Unavailable('需要 --targets 登记本轮可用的独立原生桌面窗口 overview.desktopWindows');
   const { Cdp } = await import('../../../server/cdp.mjs');
-  const { listWindows, codexWindows } = await import('../../../server/windows.mjs');
+  const { listWindows } = await import('../../../server/windows.mjs');
+  const { codexWindows } = await import('../../../server/drivers/codex/window/index.mjs');
   const { CODEX_CDP_URL } = await import('../../../server/config.mjs');
   const { PAGE_SRC } = await import('../../../server/page/build.mjs');
   const windows = target.app === 'codex'
@@ -424,7 +425,8 @@ export default [
       await b.click(`#ovSummary [data-v="${state}"]`);
       c.check(await b.read(`ovS.status===${attr(state)} &&
         document.querySelector('#ovSummary [aria-pressed=true]')?.dataset.v===${attr(state)} &&
-        [...document.querySelectorAll('#ovBoard [data-ov-session]')].every(el=>el.classList.contains('ov-st-'+${attr(state)}))`),
+        [...document.querySelectorAll('#ovBoard [data-ov-session]')].every(el=>el.classList.contains('ov-st-'+${attr(state)})
+          || (${attr(state)}==='wait' && el.classList.contains('ov-st-err')))`),
       '会话统计筛选对应真实卡片状态 ' + state);
     }
     await b.click('#ovSummary [data-v="total"]');

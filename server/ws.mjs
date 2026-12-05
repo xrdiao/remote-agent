@@ -4,6 +4,7 @@ import { needsTotp, findDevice, updateDevice, computerId, computerName, bindDevi
 import { addViewer, removeViewer } from '../lib/notify.mjs';
 import { clientIp } from './http/ratelimit.mjs';
 import { originAllowed } from './http/static.mjs';
+import { requestUrl } from './http/relay.mjs';
 import { subscribeLibrary } from '../lib/session-library.mjs';
 import { subscribeOperations } from './operations.mjs';
 import { voiceWss } from './voice/service.mjs';
@@ -12,6 +13,23 @@ import { CommandScheduler } from './ws/scheduler.mjs';
 import { SessionRecovery } from './ws/recovery.mjs';
 
 const BACKGROUND_MS = 5 * 60 * 1000;
+const HEARTBEAT_MS = 20_000;
+
+function pingClient(ws) {
+  ws.probeAt = performance.now();
+  try { ws.ping(String(ws.probeAt)); } catch { ws.probeAt = null; }
+}
+
+export function deviceLatencyMs(wss, deviceId) {
+  const now = performance.now();
+  let latest;
+  for (const client of wss.clients) {
+    const sample = client.roundTrip;
+    if (client.pairedDeviceId === deviceId && client.readyState === 1
+        && sample && now - sample.at <= 2 * HEARTBEAT_MS && (!latest || sample.at > latest.at)) latest = sample;
+  }
+  return latest?.ms ?? null;
+}
 
 export function attachWss(server, recovery = new SessionRecovery()) {
   pruneRevokedSelections();
@@ -24,7 +42,8 @@ export function attachWss(server, recovery = new SessionRecovery()) {
   });
 
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url, 'http://x');
+    const url = requestUrl(req);
+    if (!url) return socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
     if (!['/ws', '/voice', '/phone'].includes(url.pathname) || !originAllowed(req)) {
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       return socket.destroy();
@@ -42,14 +61,15 @@ export function attachWss(server, recovery = new SessionRecovery()) {
         continue;
       }
       client.alive = false;
-      try { client.ping(); } catch {}
+      pingClient(client);
     }
-  }, 20000);
+  }, HEARTBEAT_MS);
   wss.on('close', () => {
     clearInterval(heartbeat);
     recovery.close();
   });
   wss.on('connection', (ws, req) => connect(ws, req, recovery));
+  return wss;
 }
 
 function connect(ws, req, recovery) {
@@ -57,9 +77,20 @@ function connect(ws, req, recovery) {
   let authorization, context, restoring, scheduler, commands, unsubscribeOperations, unsubscribeLibrary;
   const authorized = () => !retired && authorization?.valid === true && ws.readyState === 1;
   const authTimer = setTimeout(() => ws.close(4000, 'auth timeout'), 5000);
+  const transportFailed = () => {
+    ws.closeSource = 'transport-error';
+    ws.terminate();
+  };
+  ws.on('error', transportFailed);
   ws.alive = true;
   ws.backgroundTimer = null;
-  ws.on('pong', () => { ws.alive = true; });
+  ws.on('pong', payload => {
+    ws.alive = true;
+    if (!authorized() || !ws.pairedDeviceId || ws.probeAt == null || payload.toString() !== String(ws.probeAt)) return;
+    const at = performance.now();
+    ws.roundTrip = { at, ms: Math.max(1, Math.round(at - ws.probeAt)) };
+    ws.probeAt = null;
+  });
 
   const connection = {
     ws,
@@ -75,6 +106,7 @@ function connect(ws, req, recovery) {
   function retire(keepBinding) {
     if (retired) return;
     retired = true;
+    ws.pairedDeviceId = null;
     authorization?.release();
     unsubscribeOperations?.();
     unsubscribeLibrary?.();
@@ -132,12 +164,18 @@ function connect(ws, req, recovery) {
       selectiveOperations: true, commandSession: commands.connection,
       ...(resumed ? { selection: { id: session.targetId, app: session.app, windowId: session.windowId, threadId: session.threadId },
         metadata: [...session.connectionMessages.values()].filter(message => message.t !== 'attached') } : {}) }));
-    if (authorized()) unsubscribeOperations = subscribeOperations(device.id, recipient, msg.selectiveOperations !== true);
+    if (authorized()) {
+      unsubscribeOperations = subscribeOperations(device.id, recipient, msg.selectiveOperations !== true);
+      ws.pairedDeviceId = device.id;
+      pingClient(ws);
+    }
     console.log(`[+] client ${clientIp(req)}`);
   }
 
   // The entry token is sent in the first message so it does not appear in proxy URLs.
-  ws.on('message', async (raw, binary) => {
+  ws.on('message', (raw, binary) => { void handleMessage(raw, binary).catch(transportFailed); });
+
+  async function handleMessage(raw, binary) {
     if (retired || context && !authorized()) return;
     let msg;
     try { msg = !binary && (commands ? commands.read(raw) : JSON.parse(raw)); } catch {}
@@ -163,7 +201,7 @@ function connect(ws, req, recovery) {
       }, BACKGROUND_MS);
     }
     return context.session.connectionView.run(() => scheduler.accept(msg));
-  });
+  }
 
   ws.on('close', code => {
     clearTimeout(authTimer);

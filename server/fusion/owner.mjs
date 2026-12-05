@@ -1,13 +1,13 @@
 import fs from 'node:fs';
 import { computerId } from '../../lib/auth.mjs';
 import { workspaces } from '../../lib/files.mjs';
-import { safeHomePath, projectList, createProjectFolder } from '../agent/projects.mjs';
+import { safeHomePath, projectList, createProjectFolder } from '../agent/project-paths.mjs';
 import { fusionState, savedFusion, findFusionRun, allFusionRuns, newFusionRun, fusionProject,
   commitFusion, fusionEvent, assertFusionReady } from './state.mjs';
 import { fusionBindingView, fusionControllerView, fusionRunView, safeFusionControllerView } from './presenter.mjs';
 import { fusionRunner, fusionRuntime } from './runner.mjs';
 import { FUSION_TIERS, validateExecution } from './cost.mjs';
-import { nativeAgentProvider } from './providers.mjs';
+import { fusionProviders } from '../agents/registry.mjs';
 import { FusionAgent } from './agent.mjs';
 
 function requestedRun(session, message) {
@@ -24,8 +24,9 @@ function projectOf(value) {
   if (!value?.root || !fs.statSync(real).isDirectory()) throw new Error('请选择实际项目目录');
   return fusionProject(real);
 }
-function mainOf(value) {
-  if (!value?.app || !nativeAgentProvider(value.app).controller) throw new Error('请选择提供原生主控工具的软件');
+function mainOf(value, project) {
+  if (!value?.app || !fusionProviders.requireProvider(value.app).controller) throw new Error('请选择提供原生主控工具的软件');
+  fusionProviders.forProject(value.app, project, 'main');
   return { app: value.app, model: String(value.model || ''), effort: String(value.effort || '') };
 }
 function fusionView(message, kind = 'config') {
@@ -104,7 +105,8 @@ export const FUSION_OWNER = {
     if (previous) return previous;
     const tier = message.tier || 'balanced';
     if (!FUSION_TIERS[tier]) throw new Error('请选择省钱、均衡或性能档位');
-    const run = fusionState.create({ ...newFusionRun(this.deviceId, projectOf(message.project), mainOf(message.main), tier),
+    const project = projectOf(message.project);
+    const run = fusionState.create({ ...newFusionRun(this.deviceId, project, mainOf(message.main, project), tier),
       createRequestId: message.requestId });
     if (emit) emitFusionView(this, run, message, 'fusionCreated');
     return run;
@@ -140,7 +142,7 @@ export const FUSION_OWNER = {
     const run = requestedRun(this, message), runner = fusionRunner(run);
     await runner.setup(async () => {
       const previous = JSON.stringify({ tier: run.tier, budget: run.budget });
-      const main = message.main && mainOf(message.main);
+      const main = message.main && mainOf(message.main, run.project);
       if (main) {
         validateExecution(run, main);
         if (run.main.bindingId && main.app !== run.main.app) throw new Error('更换主软件请新建工作台，已有主会话保留');
@@ -180,7 +182,7 @@ export const FUSION_OWNER = {
     if (runner.settingUp) throw new Error('主 Agent 正在准备，请等待当前操作结果');
     if (message.main) {
       if (run.main.bindingId) throw new Error('已有主会话保留，请使用普通原生模型菜单');
-      const main = mainOf(message.main);
+      const main = mainOf(message.main, run.project);
       if (main.app !== run.main.app) {
         if (run.main.creations?.some(row => ['creating', 'unknown'].includes(row.status)))
           throw new Error('原生创建结果待核对，暂时无法更换主软件');

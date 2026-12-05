@@ -1,16 +1,24 @@
+import { taskAgentIds } from '../../agents/definitions.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileReadReason, writeLedgerFile } from './ledger-file.mjs';
 import { settled, taskStates } from './task-state.mjs';
+import { describeUnknown } from './task-unknown.mjs';
+import { UNKNOWN_ARCHIVE, readTaskRows, unknownArchivePath } from '../../../lib/task-retention.mjs';
 
-export const TASK_APPS = new Set(['opencode', 'codex', 'cursor', 'devin']);
+export const TASK_APPS = new Set(taskAgentIds);
 const taskId = /^[0-9a-f-]{36}$/;
 
 export function createTaskStore(directory, { attentionFor, resolveScope }) {
   const active = new Map([...TASK_APPS].map(app => [app, new Map()]));
   const byDevice = new Map(), attention = new Map(), invalid = new Map();
-  let loadedAt;
+  let loadedAt, coldRows;
+  const loadArchive = () => coldRows ??= readTaskRows(path.join(directory, UNKNOWN_ARCHIVE))
+    .map(({ row }) => row).filter(row => row.state === 'UNKNOWN' && valid(row, row.task_id))
+    .filter(row => !fs.existsSync(filename(row.task_id)))
+    .map(({ task_id, device, app, project, thread_id, native_message_id, updated }) =>
+      ({ task_id, device, app, project, thread_id, native_message_id, updated }));
 
   const filename = id => {
     if (!taskId.test(String(id || ''))) throw Error('invalid_task_id');
@@ -23,7 +31,9 @@ export function createTaskStore(directory, { attentionFor, resolveScope }) {
   function insert(row, projected) {
     const { task_id: id, device, app, project, project_scope, state, created } = row;
     if (!byDevice.has(device)) byDevice.set(device, new Map());
-    byDevice.get(device).set(id, { id, app, project, project_scope, state, created: created || 0 });
+    byDevice.get(device).set(id, { id, app, project, project_scope, state, created: created || 0,
+      ...(state === 'UNKNOWN' && { unknownOrigin: describeUnknown(row) }),
+      ...(row.native_message_id && { threadId: row.thread_id, nativeMessageId: row.native_message_id }) });
     if (settled.has(state)) active.get(app).delete(id);
     else active.get(app).set(id, row);
     if (projected) attention.set(id, projected);
@@ -52,9 +62,9 @@ export function createTaskStore(directory, { attentionFor, resolveScope }) {
     loadedAt = Date.now();
   }
 
-  function read(id) {
+  function readRecord(file, id) {
     let row;
-    try { row = JSON.parse(fs.readFileSync(filename(id), 'utf8')); }
+    try { row = JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch (error) {
       if (error.code === 'ENOENT') throw Error('task_not_found');
       if (error instanceof SyntaxError) throw Error('invalid_task_record');
@@ -64,10 +74,30 @@ export function createTaskStore(directory, { attentionFor, resolveScope }) {
     return row;
   }
 
+  const read = id => readRecord(filename(id), id);
+
+  function lookup(id) {
+    try { return { row: read(id), archived: false }; }
+    catch (error) { if (error.message !== 'task_not_found') throw error; }
+    const row = readRecord(unknownArchivePath(directory, id), id);
+    if (row.state !== 'UNKNOWN') throw Error('invalid_task_record');
+    return { row, archived: true };
+  }
+
+  function retentionStats(device) {
+    initialize();
+    const live = [...(byDevice.get(device)?.values() || [])];
+    const archived = loadArchive().filter(row => row.device === device);
+    return { hot_records: live.length, hot_unknown: live.filter(row => row.state === 'UNKNOWN').length,
+      archived_unknown: archived.length };
+  }
+
   function write(row, create) {
     initialize();
     const target = filename(row.task_id);
     if (!valid(row, row.task_id)) throw Error('invalid_task_record');
+    if (!fs.existsSync(target) && fs.existsSync(unknownArchivePath(directory, row.task_id)))
+      throw Error('task_archived_read_only');
     const snapshot = structuredClone(row);
     const projected = attentionFor(snapshot);
     writeLedgerFile(target, snapshot, create);
@@ -77,6 +107,15 @@ export function createTaskStore(directory, { attentionFor, resolveScope }) {
   function activeRows(app) {
     initialize();
     return app ? [...(active.get(app)?.values() || [])] : [...active.values()].flatMap(rows => [...rows.values()]);
+  }
+
+  function nativeMessageClaimed(row, messageId) {
+    initialize();
+    for (const rows of byDevice.values()) for (const other of rows.values())
+      if (other.id !== row.task_id && other.app === row.app && other.project === row.project
+          && other.threadId === row.thread_id && other.nativeMessageId === messageId) return true;
+    return loadArchive().some(other => other.task_id !== row.task_id && other.app === row.app
+      && other.project === row.project && other.thread_id === row.thread_id && other.native_message_id === messageId);
   }
 
   function pendingRows() {
@@ -136,5 +175,23 @@ export function createTaskStore(directory, { attentionFor, resolveScope }) {
       observed_at: Date.now(), index_loaded_at: loadedAt, state_source: 'task_ledger', fresh: false };
   }
 
-  return { read, write, activeRows, pendingRows, list, diagnostics };
+  function unknownSources(device, { app } = {}) {
+    initialize();
+    const groups = new Map();
+    let total = 0;
+    for (const row of byDevice.get(device)?.values() || []) {
+      if (!row.unknownOrigin || app && row.app !== app) continue;
+      const { phase, window, basis, reason } = row.unknownOrigin;
+      const key = JSON.stringify([row.app, phase, window, basis, reason]);
+      if (!groups.has(key)) groups.set(key, { app: row.app, phase, window, basis, reason, count: 0 });
+      groups.get(key).count++;
+      total++;
+    }
+    const invalidCount = diagnostics(app).invalid.filter(row => !row.device || row.device === device).length;
+    return { total, sources: [...groups.values()].sort((a, b) => b.count - a.count
+      || a.app.localeCompare(b.app) || a.phase.localeCompare(b.phase) || a.reason.localeCompare(b.reason)),
+      complete: !invalidCount, invalid_record_count: invalidCount, state_source: 'task_ledger', fresh: false };
+  }
+
+  return { read, lookup, write, activeRows, pendingRows, list, diagnostics, nativeMessageClaimed, unknownSources, retentionStats };
 }

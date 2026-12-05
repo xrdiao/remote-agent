@@ -193,6 +193,7 @@ const pickMenu = function (kind, label) { return this.withCursorUiRead(() => thi
 export const adapter = {
   attachBackend: grokUi.attach,
   setBackendMode: grokUi.setMode,
+  detach: grokUi.detach,
   async discoverWithoutWindow(report) {
     const state = await grokAcp.probe();
     if (!state.available) {

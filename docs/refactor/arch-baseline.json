@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "implementations": {
+    "codex": {
+      "send": 1,
+      "cancel": 1,
+      "approve": 1,
+      "settings": 1
+    },
+    "claude": {
+      "send": 1,
+      "cancel": 1,
+      "approve": 1,
+      "settings": 1
+    },
+    "opencode": {
+      "send": 1,
+      "cancel": 1,
+      "approve": 1,
+      "settings": 1
+    },
+    "cursor": {
+      "send": 1,
+      "cancel": 1,
+      "approve": 1,
+      "settings": 1
+    },
+    "devin": {
+      "send": 1,
+      "cancel": 1,
+      "approve": 1,
+      "settings": 1
+    },
+    "agy": {
+      "send": 1,
+      "cancel": 1,
+      "approve": 1,
+      "settings": 1
+    }
+  },
+  "outsideDriverBranches": {
+    "total": 5,
+    "byApp": {
+      "codex": 1,
+      "claude": 0,
+      "opencode": 2,
+      "cursor": 1,
+      "devin": 1,
+      "agy": 0
+    }
+  },
+  "directNativeImports": {
+    "total": 42,
+    "byEntry": {
+      "pwa": 35,
+      "mcp": 2,
+      "fusion": 4,
+      "peer": 1
+    }
+  },
+  "driverInternalDuplicates": {
+    "total": 45,
+    "byApp": {
+      "codex": 27,
+      "claude": 5,
+      "opencode": 11,
+      "cursor": 1,
+      "devin": 1,
+      "agy": 0
+    }
+  }
+}

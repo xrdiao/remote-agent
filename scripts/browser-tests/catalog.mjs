@@ -17,10 +17,12 @@ import client from './blocks/client.mjs';
 import stress from './blocks/stress.mjs';
 import execution from './blocks/execution.mjs';
 import executionNativeFifo from './blocks/execution-native-fifo.mjs';
+import claude from './blocks/claude.mjs';
 
-export const apps = ['codex', 'cursor', 'devin', 'opencode'];
+const legacyApps = ['codex', 'cursor', 'devin', 'opencode'];
+export const apps = [...legacyApps, 'claude'];
 export const blocks = { connection, overview: [...overview, ...overviewExternal, ...overviewAttention], sessions, composer, execution: [...execution, ...executionNativeFifo], conversation: [...conversation, generatedImages],
-  models, questions, files, terminal, fusion: [...fusion, ...fusionDetails], client, stress };
+  models, questions, files, terminal, fusion: [...fusion, ...fusionDetails], client, stress, claude };
 const extraCaseIds = new Set();
 for (const [block, cases] of Object.entries(extraBlocks)) {
   blocks[block] = [...blocks[block], ...cases];
@@ -60,7 +62,7 @@ function scheduling(test, app) {
 export function plan(options) {
   return catalog.filter(test => (!options.blocks.length || options.blocks.includes(test.block))
     && (!options.cases.length || options.cases.includes(test.id)))
-    .flatMap(test => (test.apps ? (test.apps === true ? apps : test.apps).filter(app => options.apps.includes(app)) : [null])
+    .flatMap(test => (test.apps ? (test.apps === true ? legacyApps : test.apps).filter(app => options.apps.includes(app)) : [null])
       .map(app => ({ ...test, app, schedule: scheduling(test, app) })));
 }
 export function enabled(test, suite) {

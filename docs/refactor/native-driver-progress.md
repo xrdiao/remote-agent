@@ -1,0 +1,383 @@
+# 原生驱动整理进度
+
+## 阶段 0 · 2026-12-03
+
+已完成静态调用清单、架构检查、驱动契约草案和入口离线回归。工作树为 `repair/v566`，产品行为基于 `8885b4e`。正式环境验收沿用 `docs/repair/v566-review.md` 的既有记录。本阶段未修改生产入口逻辑，未部署或实机验收。
+
+| 提交 | 结果 |
+| --- | --- |
+| `f643c47` | [调用清单](native-call-matrix.md)，覆盖五个软件、四个入口及 v538 源码对照 |
+| `ee91075` | [架构基线](arch-baseline.json)、统计脚本、`check --only arch` 与两项指标测试 |
+| `99095e2` | 驱动契约草案与六项单测 |
+| `3c55348` | 补齐 25 项各入口离线回归 |
+| 本次文档提交 | 阶段结果、覆盖证据与调用清单复核补记 |
+
+### 基线
+
+| 软件 | 发送 | 取消 | 审批 | 设置 | 驱动外分支 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Codex | 3 | 4 | 3 | 10 | 336 |
+| Claude | 1 | 1 | 1 | 1 | 10 |
+| OpenCode | 4 | 4 | 5 | 3 | 43 |
+| Cursor | 1 | 1 | 3 | 3 | 183 |
+| Devin | 2 | 4 | 2 | 7 | 203 |
+
+驱动外专属分支共 **775** 处，分布在 **74** 个文件。主要分布为 `server/page/session-actions.js` 126、`server/agent/projects.mjs` 57、`server/overview.mjs` 51、`server/agent/chat.mjs` 39、`server/native-windows.mjs` 与 `server/session/navigation.mjs` 各 32。入口直连原生模块 **132** 条，PWA 84、MCP 33、Fusion 13、peer 2。同一脚本扫描 v538 得到 789 处分支（60 个文件）和 85 条直接导入。阶段方案初稿中的 703/698 是早期统计值。
+
+运行 `node scripts/arch-metrics.mjs --json` 可查实现坐标、分文件分支及导入明细。`arch` 对 20 个软件/动作计数、分支总数与每软件分支数、直接导入总数与每入口导入数分别应用上限。分文件分布用于定位变化。统计按已知原生调用签名及实际提交控件统计实施点，共用底层操作只计一次。设置包含下一轮生效的写入策略，OpenCode 的第五处审批是独立自动审批。脚本扫描 `server/` 的源码，分支匹配软件 ID 比较、`case` 和纯软件列表的 `includes`，同一列表为每个涉及的软件记一处。原生直接导入覆盖软件底层目录、注入/窗口模块、Claude SDK 与驱动内部模块的静态路径。计算生成的路径和新增的原生 API 签名需要补充统计规则。
+
+### 契约
+
+`server/drivers/contract.mjs` 校验运行时、会话、发送、控制、设置、文件及事件分组。发送接受 `start`、`steer`、`queue`。原生队列读/写成对声明，文件引用和附件上传按声明获得，`ui` 和 `ledger` 可选。契约复用 `TaskAdapterError`、`evidence` 和 `taskBinding`，保留五类错误和账本提交依赖。回执校验覆盖 `submitted`、`not_submitted`、`unknown`、原生 ID、binding 及证明归属。现有注册表仍使用原适配器，草案经单元测试验证，待后续阶段评审及接入。
+
+### 入口回归
+
+下表列出当前发送、取消、审批、设置四项的离线证据。带有桌面窗口的入口使用模拟 CDP 注入端点，后台使用模拟 App Server、SDK 或 OpenCode HTTP。peer 用例从工作区鉴权之后的原生动作分发开始，使用原生 HTTP 夹具。
+
+| 软件 | PWA | MCP | Fusion | peer |
+| --- | --- | --- | --- | --- |
+| Codex | `account-display` 后台发送、设置、精确停止及请求回复；`composer-binding` 的窗口提交 | `codex-contract` 任务发送、插话、取消、审批、模型读写 | `account-display` App Server 四项；`native-window-entries` 窗口四项；`fusion-provider` attempt 归属 | 签名工作区原生任务入口无该软件 |
+| Claude | `claude-nuc-offline` SDK 发送、取消、审批、菜单 | `claude-facade` UUID 发送、取消、审批、下轮设置 | `claude-parity` Worker 发送和精确结果；`claude-facade` 发送设置、审批和停止 | 签名工作区原生任务入口无该软件 |
+| OpenCode | `opencode-compat` 发送 variant、审批、取消及设置读回 | `opencode-compat` 四项，含 UNKNOWN 与明确失败 | `fusion-provider` Worker 回执；`opencode-compat` 发送设置、审批和取消 | `peer-native-entry` 发送、取消、审批去重和默认模型核对；模型写入接口不存在 |
+| Cursor | `native-window-entries` 四项，含会话切换和原生消息 ID | `cursor-compact` 四项，含原生排队和插话 | `native-window-entries` 窗口 provider 四项 | 签名工作区原生任务入口无该软件 |
+| Devin | `native-window-entries` 四项，含原生消息 ID 与菜单读回 | `devin-compact` 四项，含当前 ACP 配置和读回 | `native-window-entries` 窗口 provider 四项 | 签名工作区原生任务入口无该软件 |
+
+### 验证
+
+- `npm run test:regression` 通过 **236** 项，失败 **0**。比阶段前增加 33 项，其中指标 2、契约 6、入口 25。
+- `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。
+- 在临时目录加一条原生发送、一处软件分支和一条直连导入，`check --only arch` 对对应的五个限值报增长并以状态 1 退出。
+- Git 源码指纹为 `b04c9588ea222c0d1b541b145ef4a2a20f6bd63752556f299d093cc4cc0ff665`，QA 脚本指纹为 `cacdc6a703332aef31453d545b6cd2fcd8e9c54e5571e82b50c3dec909f78523`。本地提交，未推送。
+
+## 阶段 1 · OpenCode 驱动 · 2026-12-03
+
+OpenCode 的 HTTP/SSE、会话与设置状态迁入 `server/drivers/opencode/`。注册表从驱动取得 PWA、MCP 与 Fusion 三个面，peer 通过同一驱动执行原生动作。原生 HTTP 已收敛为一套发送、取消和审批/提问写入。工作台、任务账本与 peer job 仍各自核对所属的 session、message 和 request。
+
+### 迁移与删减
+
+| 原路径 | 驱动内路径 | 行数 |
+| --- | --- | --- |
+| `server/apps/opencode.mjs` | `ui.mjs` | 519 → 500 |
+| `server/integrations/ra-mcp/task-adapters/opencode.mjs` | `task.mjs` | 464 → 462 |
+| `server/fusion/opencode.mjs` | `fusion.mjs` | 159 → 162 |
+| `server/opencode/*.mjs` | 客户端、状态、启动、附件、会话管理与任务读回共 11 个模块 | 原 1,162 行随模块迁移，移除旧路径和过渡导出 |
+| `server/peer/native-agent.mjs` | 保留工作区授权和 job 账本，改调驱动入口 | 373 → 368 |
+
+`native-operations.mjs` 集中构造发送、取消、审批和提问的原生请求，`driver.mjs` 提供契约与回执。设置持久选择共用同一写入口。原生目录查询和恢复、概览预览、ChatGPT 绑定会话也走驱动。Office 文档文本提取迁入 `lib/document-text.mjs`，与预览 worker 共用。按 Git 改名前后匹配，`server/` 和 `lib/` 合计新增 498 行、删除 314 行，净增 184 行，包含驱动契约、入口边界及回执适配。
+
+### 行为对照
+
+- 普通消息、原生命令与 `/compact` 沿用 v538 的请求格式。PWA 与 MCP 使用已选模型，Fusion 使用 attempt 设置，peer 仍按目标原生配置核对显式模型。peer 省略模型时原生请求也省略模型。原生 HTTP 成功仅证明请求返回，发送结果仍由各自的原生用户消息或 job 协议判定。
+- MCP 继续沿用 v566 的 `native_default` 审批初始化、发送前持久化原请求 ID、同会话 `session.error` 与无用户消息的失败归因。无法确认的结果继续留在原 ID 对账。PWA 摘要、Fusion attempt 与 peer job 保留原有回执规则。
+- OpenCode 的 PWA 自动审批及手动审批共用原生回复调用。PWA 菜单按现有标签选择，MCP 设置按已公布的候选读回。Fusion 和 peer 都通过驱动写任务权限规则，peer 继续核对已授权目录、范围和请求身份，保留原有防重逻辑。
+- 取消使用同一个原生 `/abort`。MCP 保留精确任务/轮次验证和后续终态读回。PWA 维持 204 或布尔真值回执。Fusion 和 peer 保留原协议的传输确认。
+- PWA、MCP 与 Fusion 的会话归档沿用本地投影和原生更新。peer 仍按 job 关闭原生会话，并保持工作区级状态范围。
+
+### 指标
+
+| 指标 | 阶段 0 | 阶段 1 |
+| --- | ---: | ---: |
+| OpenCode 发送实现 | 4 | 1 |
+| OpenCode 取消实现 | 4 | 1 |
+| OpenCode 审批实现 | 5 | 1 |
+| OpenCode 设置实现 | 3 | 1 |
+| 全部驱动外软件专属分支 | 775 | 774 |
+| OpenCode 驱动外专属分支 | 43 | 42 |
+| 驱动外专属分支涉及文件 | 74 | 73 |
+| 全部入口直接导入原生模块 | 132 | 111 |
+| PWA / MCP / Fusion / peer 直接导入 | 84 / 33 / 13 / 2 | 75 / 24 / 11 / 1 |
+
+驱动外剩余分支按后续阶段清理。架构上限已按实测收紧。临时目录中的第二个 OpenCode 取消调用使 `arch` 以失败退出，报告 `1 → 2`。
+
+### 验证
+
+- 新增 6 项驱动契约测试，覆盖注册、发送三种请求格式、原生 ID 和 UNKNOWN、审批/提问、取消、设置/会话/事件及 peer HTTP 读取。原回归断言保留，移动夹具导入路径。
+- `npm run test:regression` 通过 **242** 项，失败 **0**。`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。
+- 源码指纹 `918a46f7c2926eb260679e4684756d16c76c9212b2e70c52230f8aac6a07ad1a`。QA 脚本指纹 `91cdc0d50e4ce2b0d029f8f2b7a34d3e7ee7448afb6728e3a35591dfdad8a70b`。
+- 本阶段以离线验证交付。正式环境上线和实机验收由主控另行执行。
+
+## 阶段 2 · Claude 驱动 · 2026-12-03
+
+Claude Agent SDK 和原生状态迁入 `server/drivers/claude/`。PWA、MCP、Fusion 由代理注册表接入驱动，概览与服务生命周期使用驱动的公开入口。peer 签名工作区的原生任务入口仍只提供 OpenCode。
+
+### 迁移与删减
+
+`9f44d7e` 迁入核心模块，`9f862c2` 切换入口并移除旧路径。
+
+| 原路径 | 驱动内路径 | 行数 |
+| --- | --- | ---: |
+| `server/claude/*.mjs` | SDK、状态、队列、会话设置、历史、内容、文件引用等 13 个模块 | 2,080 行迁移，旧路径移除 |
+| `server/apps/claude.mjs` | `ui.mjs` | 594 → 588 |
+| `server/integrations/ra-mcp/task-adapters/claude.mjs` | `task.mjs` | 464 → 467 |
+| `server/fusion/providers/claude.mjs` | `fusion.mjs` | 251 → 257 |
+
+删除 16 个旧路径和迁移期间的过渡导出。`driver.mjs` 实现分组契约，`session-management.mjs` 合并三个入口的原生改名和归档，连同删除操作共用写入保护和 SDK 读回。分叉继续使用已有的原生边界校验与导入实现。Git 按重命名匹配统计，`server/`、`lib/` 共新增 464 行、删除 274 行，净增 190 行，主要来自驱动契约、原生回执和入口接线。
+
+### 行为对照
+
+- v538 没有 Claude 接入，本次以 v566 的既有行为和回归为基准。PWA 普通发送、同会话追加和 RA 下一轮队列保留原有回执。MCP 与 Fusion 保留各自的任务、attempt 和原生 UUID，发送待确认时继续沿用原 ID。Claude 只有在 SDK 消费首条消息时才持久化预留的会话。
+- 取消、审批、提问共用驱动操作。MCP 仍核对精确任务、回调和原生轮次，PWA 维持原有会话交互范围，Fusion 仍核对 attempt 所属轮次。审批和提问只有收到原生结果才视为已确认。
+- PWA 模型与审批菜单保留受支持的当前轮调整。MCP 会话设置用于下一次提交，Fusion 的模型和思考强度随 attempt 传入 SDK。历史图片、工具投影、@ 文件引用和斜杠命令沿用已有逻辑。
+- 会话操作发送后统一读取同一原生会话的结果。缺少读回证据时保留“结果待确认”，PWA 仅在确认后更新资料库。Goal 沿用原生快照和 `/goal` 读取、设置和清除；能力声明中 `goalPause`、`goalResume` 为 `false`。
+
+### 指标
+
+| 指标 | 阶段 1 | 阶段 2 |
+| --- | ---: | ---: |
+| Claude 发送 / 取消 / 审批 / 设置实现数 | 1 / 1 / 1 / 1 | 1 / 1 / 1 / 1 |
+| 全部驱动外软件专属分支 | 774 | 774 |
+| Claude 驱动外专属分支 | 10 | 10 |
+| 驱动外专属分支涉及文件 | 73 | 73 |
+| 全部入口直接导入原生模块 | 111 | 87 |
+| PWA / MCP / Fusion / peer 直接导入 | 75 / 24 / 11 / 1 | 62 / 17 / 7 / 1 |
+
+`arch-baseline.json` 将直接导入上限收紧到实测值。Claude 四项实现均位于驱动的 `state.mjs`。
+
+### 验证
+
+- 新增 7 项驱动契约测试，覆盖注册与能力、发送和原 ID 读回、取消/审批/提问、UUID 预留、会话写入与读回、Goal、设置/文件/事件。既有回归断言保留，仅随迁移更新夹具导入路径。
+- `npm run test:regression` 通过 **249** 项，失败 **0**。`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。
+- 源码指纹 `931420fc06b0b3f870b11982ad9c01fbef528991ef55b75b0ce5dfeed3fa7aca`。QA 脚本指纹 `91cdc0d50e4ce2b0d029f8f2b7a34d3e7ee7448afb6728e3a35591dfdad8a70b`。
+- 本阶段为离线验证，正式环境上线和实机验收由主控另行执行。
+
+## 阶段 3 · Codex 驱动 · 2026-12-03
+
+App Server 与桌面/VS Code WebView 两种传输迁入 `server/drivers/codex/`。PWA、MCP、Fusion 使用共用的原生发送、取消、审批和设置入口。签名工作区 peer 的 Codex 发现沿用窗口目录，原生任务端点仍仅提供 OpenCode。
+
+### 迁移与删减
+
+| 提交 | 内容 |
+| --- | --- |
+| `a7d2351` | 建立两种传输目录，迁入 App Server 状态、任务账本、Codex WebView 探测及注入片段 |
+| `90bb935` | 明确选用后台传输时保留绑定，将写入竞争交给 App Server，补齐回归 |
+| `c9aefa3` | 切换 PWA、MCP、Fusion 及目录入口，删除过渡导出，合并重复原生调用 |
+| 本次提交 | 驱动回执测试、架构基线、迁移记录 |
+
+| 原路径或模块 | 驱动内落点与删减 |
+| --- | --- |
+| `server/codex/*.mjs` | 10 个模块迁入 `app-server/` 和 `task/`，包括连接、会话目录、状态、任务传输和账本 |
+| `server/apps/codex.mjs`、`server/apps/codex/*.mjs` | 4 个模块迁入 `ui/`，含型号、权限与账号菜单 |
+| `server/windows.mjs` | Codex 发现、会话目录与读取上下文迁入 `window/discovery.mjs`，共享文件从 290 行减至 65 行 |
+| `server/page/codex.js` 及 3 个 Codex 聊天片段、`server/page/session-actions.js` 和 `menus.js` | 注入逻辑集中于 `window/page/`，共享 `session-actions.js` 从 2,058 行减至 1,614 行 |
+| `legacy-native-apps.mjs` 与 `task-adapters/codex.mjs` | Codex 原生探测、精确后端绑定、任务操作和回执迁入 `task/`，旧共享文件从 905 行减至 783 行 |
+| `task-adapters/legacy.mjs` | 旧文件移除，Codex 原生守卫在失败处直接抛 `TaskAdapterError`。Cursor、Devin 沿用原有兼容处理，等待各自的驱动迁移 |
+| `server/fusion/providers/codex-backend.mjs` 及窗口提供方 | 两种 Codex provider 由 `fusion/` 提供，通用窗口提供方通过能力配置处理主控工具绑定 |
+
+按 Git 重命名匹配统计，`server/` 与 `lib/` 新增 1,410 行、删除 1,108 行，净增 302 行，包含分组契约、回执与两种传输的入口接线。
+
+### 行为对照
+
+- v538 的 `thread/resume` 续写保留原会话 ID 与项目检查，写入冲突由 App Server 拒绝。v566 的精确插话轮次证据仍有效。MCP 明确选择后台传输时保持原绑定，离线用例核对拒绝时发送次数为零、接受时为一次。
+- 窗口发现保留多窗口 owner 排名和所选窗口优先。未出现在目录中的后台会话可按原生 ID 读取，既有授权、项目归属和会话归档检查继续适用。
+- 新建后台任务的 `approve_for_me` 默认值及显式 `ask` 保持原生读回，审批初始化继续保护原生 sandbox 和 approval policy。发送超时继续按原任务、轮次和消息 ID 对账。
+- 普通提交、插话、排队与容量重试都经同一个 App Server 请求方法发送 `turn/start`、`turn/steer` 或 `thread/queue/add`。窗口中已挂载的 composer 与 Fusion 的直接会话 RPC 仍使用各自的原生参数和回执。取消保留精确 task/turn 核对和有意的队列继续行为。
+- Codex 的确定性绑定、接口与权限错误在失败处构造为类型化错误。已有原生 RPC 错误码和未决写入证据继续用于回执和账本。
+
+### 指标
+
+| 指标 | 阶段 2 | 阶段 3 |
+| --- | ---: | ---: |
+| Codex 发送 / 取消 / 审批 / 设置实现数 | 3 / 4 / 3 / 10 | 1 / 1 / 1 / 1 |
+| Codex 驱动外专属分支 | 336 | 235 |
+| 全部驱动外软件专属分支 | 774 | 663 |
+| 驱动外专属分支涉及文件 | 73 | 64 |
+| 全部入口直接导入原生模块 | 87 | 76 |
+| PWA / MCP / Fusion / peer 直接导入 | 62 / 17 / 7 / 1 | 56 / 13 / 6 / 1 |
+
+Codex 的每个动作由 `operations.mjs` 的共享入口计数。`arch-metrics --json` 同时列出 App Server、窗口 composer 和窗口 RPC 的原生调用坐标。基线测试在驱动内和外部分别加入一处重复原生中断，验证检查会报告 `1 → 3`。
+
+### 验证及窗口实机诊断
+
+- 新增 7 项离线回归，包括精确后台发送 1 项、驱动契约 5 项、架构 1 项。既有断言保留，随迁移更新夹具路径。
+- `npm run test:regression` 通过 **256** 项，失败 **0**。`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。
+- 侧栏 WebView 定位待实机核对。在多个 VS Code 窗口、侧栏收起或重载时，核对 workbench、`openai.chatgpt` 的 `webviewView`、目标 ID 和 WebSocket 是否仍一一对应，验证 `/json/list` 漏报时 `Target.getTargets` 的回退。核对多窗口同时持有同一会话时的所选窗口排名。
+- 窗口写入待实机核对。PWA/MCP 的已挂载 composer 发送，Fusion 的会话 RPC，取消、审批、设置应各自读回同一项目、会话和请求或轮次。还需实测桌面已连接时 App Server 对同会话并发写入的真实返回。
+- 源码指纹 `52875f0f432042c368268d56ac1ed5334afef4afe717ab5f61dea253eb4e55c9`。QA 脚本指纹 `84329eecea241b62ba2849644c555775ce99005c06af1655109bd4ada3246e67`。本阶段为离线验证，上线和实机验收由主控另行执行。
+
+## 阶段 4 · Cursor 与 Devin 驱动 · 2026-12-03
+
+Cursor 与 Devin 的页面操作、任务回执和窗口发现由各自驱动提供。PWA、MCP、Fusion 共享原生动作入口，peer 通过驱动发现桌面窗口。签名工作区的原生任务端点继续沿用 OpenCode 的现有范围。
+
+### 拆分与删减
+
+| 提交 | 内容 |
+| --- | --- |
+| `db03a02` | 单独拆分注入片段，保留 196 个页面导出和消息协议 |
+| `3b4b2ce` | 接入两套驱动，统一 composer 提交与回执，复用 Cursor 原生队列提升 |
+| `570e1cd` | 切换 MCP、Fusion、peer 发现，移除旧适配路径，收敛取消、审批和设置写入 |
+| 本次提交 | 驱动与架构回归、基线上限、PWA 请求 ID 对账、进度记录 |
+
+- Cursor 的会话/队列操作、文件与历史投影、模型菜单及项目选择进入 `server/drivers/cursor/page/`。Devin 的 legacy 与 shared ACP、composer、菜单、历史和请求回调进入 `server/drivers/devin/page/`。原 `server/page/session-actions.js` 的共享调度部分迁入 `server/drivers/shared/page/`，从 1,614 行减至 637 行。公共页面片段继续组合在同一个注入闭包中。
+- 删除 `server/integrations/ra-mcp/legacy-native-apps.mjs`、`native-task-adapter.mjs`、旧 Cursor/Devin 适配器与 UI 路径、`legacy-signals.mjs` 和桌面旧错误包装。通用目录、工作区授权、执行前复核和 Codex 仍使用的桌面控制保留在 `drivers/shared/desktop-task-runtime.mjs`、`window-session.mjs` 和同目录的公共模块。Devin 的 ACP 模型写入与读回迁入自身驱动。
+- 按 Git 重命名匹配统计，`server/` 与 `lib/` 新增 2,562 行、删除 2,287 行，净增 275 行。
+
+### 行为对照
+
+- MCP 继续通过已绑定的 PWA composer 提交，保留任务 ID、原生队列或消息回执及对账。Fusion 保留无需切换普通会话的窗口提交方式。Devin 的已挂载 composer 和 Fusion 的 ACP 提交共享驱动入口，各自沿用原生参数和证据。
+- Cursor PWA 在明确选择运行中插话时，复用 MCP 的入队与提升路径，只提交原消息一次。已提交必须证明队列项与原请求、原轮次和原生消息一致。证据不足时保留原请求与待确认回执。普通排队沿用原生队列。
+- Cursor/Devin 新建任务的显式审批模式无法在原生确认时，继续创建，回执保留 `native_default` 和原因。未指定模型或思考强度且无法读取当前模型时继续创建，回执标记 `model_unconfirmed`。显式模型无法核对、项目/窗口歧义、忙碌、提问和草稿保护保持生效。
+- Devin 旧版 CLI 沿用原生能力。当前轮次没有原生插话能力时，普通排队和队列立即交付仍可用。取消与审批继续核对 provider、会话、活动轮次或原生请求。
+
+### 指标
+
+| 指标 | 阶段 3 | 阶段 4 |
+| --- | ---: | ---: |
+| Cursor 发送 / 取消 / 审批 / 设置实现数 | 1 / 1 / 3 / 3 | 1 / 1 / 1 / 1 |
+| Devin 发送 / 取消 / 审批 / 设置实现数 | 2 / 4 / 2 / 7 | 1 / 1 / 1 / 1 |
+| Cursor 驱动外专属分支 | 178 | 108 |
+| Devin 驱动外专属分支 | 198 | 106 |
+| 全部驱动外软件专属分支 | 663 | 452 |
+| 驱动外专属分支涉及文件 | 64 | 49 |
+| 全部入口直接导入原生模块 | 76 | 61 |
+| PWA / MCP / Fusion / peer 直接导入 | 56 / 13 / 6 / 1 | 51 / 3 / 6 / 1 |
+
+`arch-metrics --json` 同时记录已归入驱动入口的原生传输调用。绕过共享入口新增 Cursor 发送或 Devin 设置写入的夹具仍会使 `arch` 超出上限。
+
+### 验证及实机待确认
+
+- 新增 5 项回归，覆盖两套驱动注册和发送模式、Cursor PWA 精确插话、插话按钮未确认时的队列保留，以及旁路写入的架构检查。既有断言保留。
+- `npm run test:regression` 通过 **261** 项，失败 **0**。`node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。
+- Cursor 需在 Editor 和 Agents 窗口核对项目定位、已挂载 composer 的真实发送回执，以及队列行的 Steer 控件在滚动和 hover 后的渲染状态。核对真实 bubble 和 `chatGenerationUUID` 属于原轮次，且原队列项已消费。
+- Devin 需在实际安装的 legacy/shared ACP 窗口分别核对工作区信任、当前 React composer 回调与 `providerId`、模型目录与原生默认回执、排队与取消回执。按原生能力验证 shared ACP 同轮追加及 legacy CLI 队列立即交付。
+- 源码指纹 `3196496bfc137dfd07ceb256d349f4de20fccb00be2e0f53f6b39aa1a11b7f33`。QA 脚本指纹 `34e4e5012954edd972c73db74289bf3e95c22478610583455d9c4eddf0457345`。本阶段为离线验证，正式环境实机验收由主控执行。
+
+## 阶段 5 · 入口层清理 · 2026-12-03
+
+入口按能力声明、已绑定的传输和驱动返回值处理概览、项目会话、菜单、聊天、通知与 Fusion 调度。九个重点文件的 293 处可识别软件专属分支全部清理，文件合计减少 732 行。发送、取消、审批和设置的 20 个软件/动作计数均为 1。四个入口沿用已有项目和会话核对、原生回执、权限及队列规则。
+
+| 提交 | 内容 |
+| --- | --- |
+| `1d7b2ab` | 移交概览、项目、窗口绑定、菜单与 Fusion 原生能力 |
+| `573dddb` | 清理其余入口，拆分设置与 Fusion 注入片段，移除兼容转发层 |
+| `16c8ee3` | 更新 README、RA MCP 架构和 [新增软件接入指南](adding-an-app.md) |
+| 本次提交 | 锁定最终基线、逐行白名单和新回归 |
+
+删除 `server/agent/index.mjs`、`server/fusion/providers.mjs`。`server/apps/compatibility.mjs` 合并到唯一调用方 `server/routes.mjs`。旧 `server/page/fusion-tools.js` 与 `server/page/settings.js` 分拆到 Cursor、Devin、Codex 及共享注入目录。Codex 路由诊断迁入驱动任务目录。删除项目路径和驱动入口中失去调用者的转发导出。
+
+### 各阶段指标
+
+| 阶段 | 动作实现合计 | 驱动外分支 / 文件 | 入口导入 PWA / MCP / Fusion / peer | 回归通过 | 生产代码行数 新增 / 删除 / 净变化 |
+| --- | ---: | ---: | --- | ---: | --- |
+| 0 · 基线和契约 | 63 | 775 / 74 | 132（84 / 33 / 13 / 2） | 236 | +87 / −0 / +87 |
+| 1 · OpenCode | 51 | 774 / 73 | 111（75 / 24 / 11 / 1） | 242 | +498 / −314 / +184 |
+| 2 · Claude | 51 | 774 / 73 | 87（62 / 17 / 7 / 1） | 249 | +464 / −274 / +190 |
+| 3 · Codex | 35 | 663 / 64 | 76（56 / 13 / 6 / 1） | 256 | +1,410 / −1,108 / +302 |
+| 4 · Cursor 与 Devin | 20 | 452 / 49 | 61（51 / 3 / 6 / 1） | 261 | +2,562 / −2,287 / +275 |
+| 5 · 入口层 | 20 | 5 / 5 | 42（35 / 2 / 4 / 1） | 263 | +2,523 / −2,099 / +424 |
+
+代码行数取相邻阶段 Git 差异，统计 `server/` 与 `lib/` 并启用重命名识别。相对最初工作点 `8885b4e`，整个阶段净增 1,462 行。剩余 42 条导入都指向共享注入组装、窗口发现或 CDP 窗口连接，仍计入相同指标。公共页面读取与连接协调留在共享层。
+
+最终基线为 Codex 1、Claude 0、OpenCode 2、Cursor 1、Devin 1 处驱动外分支。白名单按路径及实际源码行匹配，每项只允许一处。新增、重复或已失效的记录均使 `arch` 失败。[架构白名单](arch-whitelist.json)
+
+| 白名单文件 | 保留理由 |
+| --- | --- |
+| `server/chat-images.mjs` | Cursor 工具图片在交付前核对原生生成来源 |
+| `server/fusion/control.mjs` | 签名 peer Worker 的派工协议核对 OpenCode 与远端模型格式 |
+| `server/fusion/remote-peer.mjs` | 签名模型目录校验 OpenCode、电脑及项目 |
+| `server/http/api.mjs` | Devin 固有通知操作校验窗口软件及当前会话 |
+| `server/overview-actions.mjs` | Codex 专用概览核对接口校验电脑和入口 ID |
+
+### 验证与遗留
+
+- `npm run test:regression` 通过 **263** 项，失败 **0**。新增 2 项白名单回归，覆盖等量替换、移除后失效及重复分支。已有功能回归断言均保留。
+- `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。196 个注入导出和既有消息类型检查通过。
+- 签名 peer 原生任务范围为 OpenCode。Claude Goal 暂停和恢复依能力声明为不支持。
+- 实机待查项目沿用各阶段记录。重点包括 Codex 多窗口与侧栏 WebView 所有权、Cursor 队列提升后的原生 generation 和回执、Devin legacy/shared ACP 窗口的信任和模型读回。本轮为离线验证。
+- 源码指纹 `34058926ca97dabe534c1509d3f8c4699aa6e6822a6583f855a53c5c338a948f`。QA 脚本指纹 `0bdcf464768f695133705632801f4a9367662294fd980badec132f148da3e6a9`。
+
+### lihe 正式环境试切换 · 2026-12-03
+
+阶段 5 fb66942 已获上线授权。**BLOCKED，试切换未启动。** 02:48 PST 复核正式 3939 为 active、v566、PID 277528，源码指纹 87193345afe6cb8923321dc5149cba62e96a42ffee584cd3a1d1eb37ea5898db，对应上次上线提交 60f1576。
+
+- 对候选生成正向、回滚补丁，排除 `docs/` 和 Markdown 文档。正向补丁在正式目录通过 `git apply --check`。回滚补丁和正向补丁的反向检查均在应用后的临时副本通过。副本的 624 个产品文件与 `fb66942` 逐文件比对一致。
+- 临时副本的 syntax、imports、page-exports、protocol 和 app-shell 通过。以交付目录内的基线和白名单核对副本的 arch，通过 5 处分支与 42 条导入检查。
+- 文件与 SHA-256 清单保存在 `/home/lihe/atest/ra-v566-delivery/phase5-preflight.xow2dN`。
+- switch-phase5.sh 已通过独立 systemd 单元的只读预检。独立控制端收到 controller-go 后只中断指定 Codex 轮次 01a23b7d-7ccb-7980-b6e8-57fdbd82f0e3。原生事件于 02:45:08 PST 确认 turn_aborted / interrupted，旧会话未恢复。
+- 停轮后宿主机完整读回 177 条任务、276 条操作及 5 个 Fusion 分片。RUNNING、WAITING、ACKNOWLEDGED、STARTING、SUBMITTING 和操作 STARTED 均为 0。Fusion 无未结束 attempt 或待执行 effect。Codex App Server 无已加载线程，OpenCode /session/status HTTP 200 且无状态条目。
+- PWA 正式入口缺少 cutover.json 和可核验的独立配对登记，Fusion 浏览器入口依赖同一登记。lihe MCP 曾返回配对设备，后续任务和会话调用出现传输错误，Claude、Cursor、Devin 的实况以及 PWA 内存写入读回未完成。五个软件的三入口阶段 5 核心项均为 **BLOCKED**。OpenCode 既往 SQLITE_CONSTRAINT_NOTNULL 仍待真实发送复验。
+
+[独立控制端结果](/home/lihe/atest/ra-v566-delivery/phase5-preflight.xow2dN/controller-result.md) · [状态记录](/home/lihe/atest/ra-v566-delivery/phase5-preflight.xow2dN/controller-status.md)
+
+### lihe 正式上线与实机验收 · 2026-12-03 03:05
+
+- 上线：补丁 `v566b-to-p5.patch`（60f1576→fb66942，排除 Markdown，sha256 1873b230…），回滚 `p5-to-v566b-rollback.patch`（8a253966…）。由独立 systemd 单元执行 `~/tmp/cl/switch-p5.sh`：指纹 87193345… → 34058926…，PID 277528 → 801694，03:08:43 确认保留。切换前无 RUNNING/WAITING/ACKNOWLEDGED 任务。
+- MCP 入口 PASS：Codex 后台新建 `8b5b4308-ab3e-45f2-b89a-9897e60aa7cb`（approve_for_me confirmed，输出 P5_CODEX_OK）；Cursor 新建 `c7144938-8f1c-423f-8237-52b8388489f3`（ask→native_default，P5_CURSOR_OK）、同会话长任务 `a2e9bf8a-e170-4a1c-b53f-514e72e84051` + `when=queue` 追加 `55cfac11-a85d-4227-8c9a-a89a31f64f68`（QUEUED→空闲后发送→P5_CURSOR_APPEND_OK）；Devin 新建 `7a5707ae-55ab-4ac7-885c-73d23ef4b857`（ask→native_default，P5_DEVIN_OK）。
+- FAIL（既有问题，非本次整理引入：`drivers/claude/protocol.mjs` 与 60f1576 的 `claude/protocol.mjs` 判定逻辑相同）：Claude 新建 `250e3737-9772-43a9-a2b4-6221aea4337a`，lihe 未登录，原生回复 "Not logged in · Please run /login" 后任务持续 RUNNING，cancel_task 返回 cannot_prove_active_native_turn_for_cancel。
+- BLOCKED：OpenCode（`opencode serve` 未运行，数据库问题未修）；PWA 与 Fusion 入口未测。
+
+### 补充实机验收 · 2026-12-03 03:25–03:35
+
+- lihe 停止 Claude 验收（用户决定：lihe 不登录 Claude，Claude 只在 NUC 验收）。卡住的任务 `250e3737-…` 终止其 Claude 子进程后转为 UNKNOWN（`claude_stream_closed_without_exact_result`）。
+- `repair/v566` 经用户授权推送到 origin（`2a949b9`）。
+- NUC：原 3939 为 v565 release 目录（`ebb748f`，指纹 4f53cda1…，VS Code 终端手动启动）。新工作树 `~/atest/ra-v566-nuc`（`2a949b9`，指纹 34058926…，复用旧 node_modules）。`~/atest/ra-nuc-switch/switch.sh` 以独立单元切换，新中继运行于 systemd 用户单元 `ra-nuc-relay-v566`（临时单元，重启电脑后不会自动拉起），PID 420754，03:31:50 确认保留。环境变量只保留代理/显示/PATH/RA_*。
+- NUC Claude BLOCKED：本机 Claude 登录过期（`.credentials.json` expiresAt=0，直接运行 `claude -p` 同样报 OAuth expired）。RA 侧任务 `8a182f72-…` 立即 FAILED，但 error=operation_failed、note=success，未带出原生错误文字。会话列表读取正常。
+- lihe MCP 补测：Codex 同会话续写长任务 `c006945c-…` PASS，紧接着的后续消息 `aafb5bcb-…` PASS（传不是最新任务的 continue_task_id 会得到 task_continuation_mismatch）；Cursor 取消 `d3b6112d-…` PASS（native_turn_interruption_confirmed）。
+- FAIL：Devin 同会话续写 `041c5b90-1959-442c-9392-7752b7a43c73`，消息已到达原生（acp3），会话进入等待权限 `["acp/devin-cli/marmalade-halibut","4"]`，但任务记为 UNKNOWN/native_submit_unconfirmed、pending=null，approve_task 返回 invalid_native_request_id。
+
+### NUC Claude 实机验收 · 2026-12-03 03:41–03:53
+
+用户在 NUC 重新登录 Claude 后，在 NUC 3939（`2a949b9`，指纹 34058926…）经 MCP 对隔离项目 `~/atest/p5-accept/claude` 验收，会话 `d17fcc87-76a7-40c4-8899-2abd7f2e1ffb`。
+
+| 项目 | task | 结果 |
+| --- | --- | --- |
+| 新建 + 读文件 | `68554152-7f98-41a8-843b-099cb2085d87` | PASS，NUC_P5_FILE_OK |
+| 续写 + 前台 Bash 20s | `95bc3a44-7805-4480-9ad9-1f21d50420d8` | PASS |
+| 写文件审批（WAITING → approve once → CONFIRMED） | `cd92cdd9-7649-4201-884c-ed05b6befacf` | PASS，文件已创建 |
+| 设置读取（模型、权限）与写入（model=sonnet 读回 CONFIRMED） | — | PASS |
+| `when=queue` | — | FAIL：`native_operation_unsupported`。静态能力声明 raQueue/steer=true，但 task_submission_modes 只有 idle，与 Cursor/Devin 不一致 |
+| 长工具审批后取消 | `990b3600-e5e0-46bd-9347-f78586dae3e5` | FAIL：批准 60s Bash 后审批回执 UNCONFIRMED，任务转 UNKNOWN；运行中 cancel_task 返回 UNKNOWN 且未中断，命令跑完后审批补为 CONFIRMED、任务 COMPLETED |
+
+备注：Claude Code 会拦截超过约 20 秒的前台 sleep 或转后台，取消测试需用真实长命令。
+
+### v566 实机验收缺陷修复 · 2026-12-03
+
+| 问题与实机证据 | 修复与回归 |
+| --- | --- |
+| Devin 续写任务 `041c5b90-1959-442c-9392-7752b7a43c73` 已收到原生用户消息 `acp3`，等待请求 `["acp/devin-cli/marmalade-halibut","4"]`，RA 仍返回 `UNKNOWN/native_submit_unconfirmed` | `ef4434d` 在原生提交尚未返回时核对新增用户消息及同一轮的待处理请求。确认后原任务直接进入 `WAITING`，`pending.id` 可作为 `approve_task.request_id`。新增 2 项回归，覆盖新建立即等待审批与续写立即等待提问，均核对原任务 ID、交互结果和单次发送。 |
+| Claude 在 NUC 的任务 `8a182f72-5826-4838-a29a-7556e12f54fa` 认证过期时回执为 `FAILED/operation_failed` 且 `note=success`。lihe 的任务 `250e3737-9772-43a9-a2b4-6221aea4337a` 收到 `Not logged in · Please run /login` 后停在 `RUNNING`，按原任务取消失败。 | 识别 SDK 原生认证诊断，任务记为 `FAILED/claude_authentication_failed`，错误原文写入 `native_error`。迟到错误沿原任务 ID 核对。缺少原生 interrupt 回执的旧版 SDK，可关闭仍由当前进程持有、与原任务精确绑定的查询，确认查询退出后记为 `CANCELLED`。CLI 明确报告未登录时，能力发现提供不可用原因，已有历史仍可读取。新增 6 项回归，包含错误归属与正常回复误判保护。 |
+
+- `npm run test:regression` 通过 271 项，失败 0。两项修复合计新增 8 项。
+- `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch` 全部通过。架构检查仍为 5 处已审查分支、42 条直接导入、20 个各为 1 的动作计数。
+- 源码指纹 `7fbc9daf809a0adb2fed796508034c12609cb574d730ac9acc792e1e4728f84d`。QA 脚本指纹 `0bdcf464768f695133705632801f4a9367662294fd980badec132f148da3e6a9`。
+- 本轮为修复分支的离线验证。正式 3939 未操作，修复未推送。
+
+### Claude 长工具审批与原生中断
+
+NUC 任务 `990b3600-e5e0-46bd-9347-f78586dae3e5` 批准长时间 Bash 后停在 `UNKNOWN`。原实现需等待工具结果才能确认 `canUseTool` 答复。驱动现在用同一查询的 `tool_progress` 确认对应的已批准工具调用，记下事件 UUID 并将任务置为 `RUNNING`。未收到执行证据时，任务保留绑定和待核对的审批，迟到的进度可在原任务 ID 上确认。
+
+新增 2 项离线回归，验证立即及迟到的原生执行进度、同会话错误请求排除、批准去重、按原任务 ID 调用 SDK interrupt，以及收到匹配的 `aborted_tools` 结果后进入 `CANCELLED`。完整回归 273 项通过，六项静态检查（含 arch）全部通过。源码指纹 `07db05f1232a101b1d4fdadb9ccca69f4ba4c77465fec87966c054746befa49e`。未实机复验。
+
+### Claude 同会话队列与原生插话
+
+NUC 的 Claude 任务 `when=queue` 此前返回 `native_operation_unsupported`。现在任务队列复用 Cursor、Devin 的 RA 空闲派发，绑定已有会话并保持原任务与操作 ID。结果未知时沿原 ID 核对，未开始派发的队列任务可按原 ID 取消。
+
+`send_message when=now` 可在原任务所属设备的兼容 SDK 回合里提交文本 priority next。原生回执区分同轮插话和下一轮执行。能力发现报告该设备当前能否排队或插话，`task_submission_modes` 为 `idle`、`queue`。
+
+新增 4 项离线回归，覆盖自动选中已有会话后等待空闲、续写队列取消、队列派发后迟到回执去重，以及插话能力和归属校验。完整回归 277 项通过，六项静态检查（含 arch）全部通过，架构基线仍为 5 处已审查分支、42 条直接导入、20 个各为 1 的动作计数。源码指纹 `4783d6e411de8ec8a67e307dbe7d69a43d3c94ef2b6fe75105ae8863a4b70b33`。未实机复验。
+
+### 修复上线与复测 · 2026-12-03 04:07–04:13
+
+- 上线 `6fe836b`（含 ef4434d、089c70a、6d7b5f2、6fe836b）：lihe 补丁 `p5-to-p6.patch`，指纹 34058926… → 4783d6e4…，PID 801694 → 922350，04:13:37 确认；NUC 工作树 2a949b9 → 6fe836b（`~/atest/ra-nuc-switch/update.sh`），PID 420754 → 438127，04:13:10 确认。分支已推送到 origin `6fe836b`。
+- NUC Claude PASS：`when=queue` → QUEUED → 空闲后在原会话发送并完成（`a6d1111b-9c4b-4eb9-9bf7-91b73f91ae6a`，P6_CLAUDE_QUEUE_OK）；长工具审批后取消 `998728c9-1860-45fc-bd18-8635fbf8cc7a` 最终 CANCELLED/native_turn_interruption_confirmed，会话显示 "[Request interrupted by user for tool use]"。
+- NUC Claude 遗留：批准长时间 Bash 后 approval_response 仍为 UNCONFIRMED，任务停在 WAITING（未转 RUNNING），说明本机 SDK 0.3.334 在该场景未发出 tool_progress；取消确认比请求晚约 45 秒，是否在命令运行中真正中断待核实。
+- lihe 回归：Codex `63be543e-…`、Cursor `cd5f0a02-…` 续写 PASS。
+- Devin 修复未实机复测：旧会话 `acp/devin-cli/marmalade-halibut` 仍停在审批提示并占住 Devin 窗口，新建报 native_creation_window_missing_or_ambiguous；需在 lihe 的 Devin 窗口里处理该提示后复测。
+
+### Claude SDK 应答与执行证据分离
+
+NUC 任务 `998728c9-1860-45fc-bd18-8635fbf8cc7a` 的 40 秒 Bash 已应答 `canUseTool` 请求 `9a4ac831-…`。该轮缺少 `tool_progress`，审批持续 `UNCONFIRMED`，取消约 45 秒后才确认。
+
+- 驱动交付 `allow` 后让 SDK 处理回调，并核对原查询仍活动、回调未中止。审批回执记录 `outcome=answered` 和 `sdkAnsweredRequestId`，清除 pending，任务进入 `RUNNING`。SDK 不单独提供权限应答的原生执行确认。匹配的工具结果、助手续帧或工具进度到达后，用原事件 UUID 补记证据。
+- 对仍有已批准工具待返回的回合，取消沿用精确绑定的 SDK `interrupt()`。等待原生结果时，回执可返回 `cancel_waiting.detail=等待工具结束`。原生工具结果返回后清除该提示，只有匹配的原生中断结果才确认这条取消路径的终态。
+- 在隔离 HOME 中以本地假模型服务驱动实际 Claude SDK 0.3.334 / CLI 2.1.334。第二次探针保留默认原生后台设置，前台 Bash 已运行约 1.6 秒后发出中断。SDK 约 3 ms 返回中断回执，约 8 ms 返回 `aborted_tools`，21 ms 时 Bash 和子进程均已退出，未写入预定的自然结束标记。该探针没有复现 NUC 的延迟。两台正式 3939 均未操作。
+- 新增 4 项回归，覆盖无 `tool_progress` 的应答、工具结果和助手续帧补记、SDK 回调中止，以及延迟中断回执。完整回归 281 项通过，六项静态检查（含 arch）全部通过。源码指纹 `a00d03c89d247a14386de3395085c12ff31d7e470cd4d1025cf2ac7ce1a4917d`。
+
+### Claude 应答修复上线与复测 · 2026-12-03 04:34–04:37
+
+- 上线 `9078d24`：lihe 补丁 `p6-to-p7.patch`，指纹 4783d6e4… → a00d03c8…，PID 922350 → 976754；NUC 工作树 6fe836b → 9078d24，PID 438127 → 452958。两台均确认保留，分支已推送。
+- NUC Claude 任务 `b0ada503-3369-4a3a-9bd7-39b6e34413f7`：批准 60 秒 Bash 后 approve_task 立即返回 RUNNING、approval CONFIRMED（sdkAnsweredRequestId）PASS。运行中 cancel_task 返回 cancel_waiting=等待工具结束；10 秒内 Python 进程已退出，自然结束标记文件未写出，约 62 秒后任务记为 CANCELLED/native_turn_interruption_confirmed。中断 PASS，但此间任务显示 UNKNOWN，确认滞后约一分钟。
+- lihe 回归：Codex `061871ef-…`、Cursor `274551c7-…` PASS。Devin 仍因旧会话停在审批提示未能复测。
+
+### Devin 续写复测 · 2026-12-03 04:41
+
+用户在 Devin 窗口拒绝旧审批后，会话 `acp/devin-cli/marmalade-halibut` 空闲（并补出了 acp7 回复）。续写任务 `1ea96ecb-963a-49de-a16e-d8060fa91ca8`（操作 `9497a650-54ef-4ab3-987d-824f707f5a2b`）：Devin 未弹审批，原生历史已有用户消息 acp8 和回复 acp12（P7_DEVIN_OK），但任务仍为 UNKNOWN/native_submit_unconfirmed、native_message_id 为空，对账未补回。FAIL。结论：Devin 续写已有会话的发送回执本身对不上，与是否审批无关（P5 的 041c5b90 也是续写）；新建会话的发送正常。

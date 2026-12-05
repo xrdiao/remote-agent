@@ -1,3 +1,6 @@
+import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, isWindowlessTask, taskAddressCapability,
+  taskAgentIds, taskSessionKey, taskTransport, validTaskAddress, waitsForIdleQueue } from '../../agents/definitions.mjs';
+import { getUiAdapter } from '../../agents/registry.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import { publicErrorCode } from './errors.mjs';
 import fs from 'node:fs';
@@ -6,8 +9,6 @@ import crypto from 'node:crypto';
 import { computerId, computerName, listDevices, needsTotp } from '../../../lib/auth.mjs';
 import { IS_WIN } from '../../../lib/platform.mjs';
 import { overviewSnapshot, mcpOverviewSnapshot } from '../../overview.mjs';
-import { readSessionHistory } from './session-history.mjs';
-import { openCode } from '../../opencode/state.mjs';
 import { terminalService } from '../../terminal-service.mjs';
 import * as local from '../chatgpt/local-files.mjs';
 import { inside } from '../chatgpt/auth.mjs';
@@ -16,22 +17,26 @@ import { windowsFileOperation, windowsFileRoot } from './platform/windows-secure
 import { workspaceAllowsSession, workspaceRestricted, workspaceRoot } from './workspace.mjs';
 import { checkArgs, definitions, mcpOperationUuid, phoneDefinitions, phoneNames, SESSION_PAGE_LIMIT } from './schemas.mjs';
 import { phoneCapabilities } from '../../phone/control.mjs';
+import { voiceRetentionStats } from '../../voice/service.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
 import { controlLogEntry, controlLogOutcome, confirmMcpControl } from '../../control-log.mjs';
+import { awaitCdpRead } from '../../cdp.mjs';
+import { checkLateReceipt } from './late-receipts.mjs';
 import * as taskService from './tasks.mjs';
 import { dispatchCapacity } from '../../agent/dispatch-capacity.mjs';
+import { diagnosticEvent, readTaskDiagnostics, withTaskDiagnostic } from '../../agent/task-diagnostics.mjs';
 import { TASK_APPS } from './task-store.mjs';
 import { settled } from './task-state.mjs';
 import { readOperationRecord as record, writeOperationRecord as persist,
   archiveOperationReceipt, archiveOperationHistory } from './operation-archive.mjs';
-import { discoverNativeApps, hasReadyCursorSession, sendNativeMessage, readTaskNativeProgress, cancelNativeTask, createNativeTaskSession, reusableNativeSessions, verifyExistingTaskSession,
-  matchesPreferredTaskSession, prepareNativeTaskApproval, controlNativeSession, readNativeSendAcknowledgement } from './native-apps.mjs';
+import { nativeTaskLedger, discoverNativeApps, hasReadyCursorSession, listNativeSessions, readNativeSession, sendNativeMessage, readTaskNativeProgress, cancelNativeTask, createNativeTaskSession, reusableNativeSessions, verifyExistingTaskSession,
+  prepareNativeTaskApproval, controlNativeSession, readNativeSendAcknowledgement } from './native-apps.mjs';
 
 export { checkArgs, definitions } from './schemas.mjs';
 const filePath = process.platform === 'win32' ? windowsMcpPath : input => input;
 const publishFile = process.platform === 'win32' ? publishWindowsMcpFile : undefined;
-const selected = async (device, args) => {
-  const snapshot=await mcpOverviewSnapshot(device.id,args.app,{threadId:args.thread_id,allowSession:workspaceAllowsSession});
+const selected = async (device, args, snapshotOptions) => {
+  const snapshot=await mcpOverviewSnapshot(device.id,args.app,{...snapshotOptions,threadId:args.thread_id,allowSession:workspaceAllowsSession});
   const list=snapshot.sessions.filter(s=>s.app===args.app&&s.windowId===args.window_id&&s.threadId===args.thread_id&&!s.dormant&&workspaceAllowsSession(s));
   if(list.length!==1 || list[0].host)throw Error('session_not_found_or_remote');
   return list[0];
@@ -80,6 +85,7 @@ async function mutating(device,name,args,action,semantics,options) {
     if((previous.hash!==key&&previous.hash!==legacyKey)||previous.device!==device.id||previous.operation_owner!==operationOwner)
       throw Error('operation_id_conflict');
     if(name==='approve_task')throw Error('approval_operation_already_processed');
+    if (name === 'send_message' && (previous.result?.native_append || previous.late_send)) return readOperationReceipt(device, id, operationOwner);
     archiveReceipt(previous);
     return recoverTaskReceipt(device, previous);
   }
@@ -92,17 +98,37 @@ async function mutating(device,name,args,action,semantics,options) {
   try {
     persist(id,row,true);
     const audit = controlLogEntry({ source, client, device: device.id, id, action: name, at: row.at, phoneId: args.phone_id });
-    let done;
+    const trace = taskId || name === 'send_message'
+      ? { source, device: device.id, operationId: id, taskId, app: args.app } : undefined;
+    if (trace) diagnosticEvent('dispatch', { action: name, reason: 'operation_started' }, trace);
+    let done, nativeSend, lateSend;
+    const beforeDirectSend = name === 'send_message' && taskAddressCapability(args.app, args.window_id, 'directSubmissionFence') ? proof => {
+      if (proof.requestId !== id || proof.threadId !== args.thread_id || !proof.messageId)
+        throw Error('native_submit_identity_mismatch');
+      nativeSend = { app: args.app, project_path: args.project_path, window_id: args.window_id, thread_id: args.thread_id,
+        request_id: id, native_message_id: proof.messageId,
+        ...(proof.originalNativeMessageId && { native_append: {
+          original_native_message_id: proof.originalNativeMessageId, state: 'NATIVE_SUBMITTING',
+        } }),
+        state: 'UNKNOWN', reason: 'native_receipt_pending' };
+      persist(id, { ...row, result: nativeSend });
+    } : undefined;
     try {
-      const value=await action({ taskId, operationId:id, inputSha256:key });
+      const invoke = () => action({ taskId, operationId:id, inputSha256:key, beforeDirectSend,
+        onUnconfirmedSend: receipt => { lateSend = receipt; } });
+      const value = await (trace ? withTaskDiagnostic(trace, invoke) : invoke());
       const state = name === 'approve_task' && value?.approval_response?.state === 'UNCONFIRMED' ? 'UNKNOWN' : value?.state || 'SUCCEEDED';
       done={...row,state,result:value,completedAt:Date.now()};
     }catch(e){
       const error = safeErr(e);
       done={...row,state:e?.outcomeUnknown?'UNKNOWN':phoneBlockReasons.has(error)?'BLOCKED':'FAILED',error,completedAt:Date.now(),
+        ...(e?.outcomeUnknown && nativeSend ? { result: nativeSend } : {}),
         ...(e?.code==='ambiguous_reusable_session' ? { candidates:e.candidates } : {}),
         ...(error==='phone_busy_by_other_controller' && e.controller ? { controller:e.controller } : {})};
     }
+    const late = lateSend && done.state === 'UNKNOWN' && done.result?.request_id === id
+      ? { projectPath: lateSend.binding.projectPath, proof: lateSend.lateSend } : null;
+    if (late && lateSend.durableLateSend) done.late_send = late;
     try { persist(id,done); }
     catch {
       // The action may already have happened. A receipt storage failure must never
@@ -115,33 +141,67 @@ async function mutating(device,name,args,action,semantics,options) {
     }
     archiveReceipt(done);
     const result = done.result;
+    if (trace && ['FAILED', 'UNKNOWN', 'BLOCKED'].includes(done.state)) {
+      const phase = name === 'cancel_task' ? 'cancel' : name === 'approve_task' ? 'approval'
+        : name === 'reconcile_task' ? 'reconcile' : 'dispatch';
+      diagnosticEvent(phase, { action: name, to: done.state,
+        reason: done.error || result?.error || result?.reason || result?.note || 'readback_unconfirmed' }, {
+        ...trace, app: result?.app || trace.app, windowId: result?.window_id, threadId: result?.thread_id,
+      });
+    }
     controlLogOutcome(audit, name, done.state, done.error || result?.reason || result?.error);
+    if (late)
+      checkLateReceipt(async () => {
+        const current = record(id);
+        if (current?.hash !== row.hash || !current.late_send && current.state !== 'UNKNOWN') return true;
+        const refreshed = await reconcileLateSend(device, current, late, args.message);
+        return !refreshed.late_send && refreshed.state !== 'UNKNOWN';
+      });
     return done;
   }finally{locks.delete(id);}
 }
-async function readSession(device,args) {
-  const row=await selected(device,args);
-  if(row.app==='opencode') {
-    if (args.limit !== undefined || args.before !== undefined) throw Error('native_operation_unsupported');
-    await openCode.connect();
-    if(!openCode.sessions.has(row.threadId))throw Error('native_session_missing');
-    await openCode.loadMessages(row.threadId,undefined,AbortSignal.timeout(10000));
-    const chat=openCode.chat(row.threadId,{rows:openCode.messageRows(row.threadId).slice(-30),tools:new Set(),children:false});
-    return {app:row.app,thread_id:row.threadId,busy:chat.busy,waiting:chat.waiting,
-      messages:chat.items.filter(x=>['human','assistant','notice'].includes(x.k)).slice(-30)
-        .map(x=>({role:x.k==='human'?'user':x.k==='assistant'?'assistant':'status',text:String(x.t||'').slice(0,8000)}))};
-  }
-  const history = await readSessionHistory(row, args);
-  getValidDevice(device.id);
-  const current = await selected(device, args);
-  if (current.workspace !== row.workspace) throw Error('native_project_context_mismatch');
-  return { app: row.app, window_id: row.windowId, thread_id: row.threadId,
-    busy: current.busy, waiting: current.waiting, status_known: current.statusKnown, ...history };
+
+async function reconcileLateSend(device, row, late = row.late_send, message) {
+  const { id, result: sent } = row;
+  if (!late || row.device !== device.id || sent?.request_id !== id || locks.has(id)) return row;
+  locks.add(id);
+  try {
+    const proof = await awaitCdpRead(readNativeSendAcknowledgement(device, {
+      app: sent.app, window_id: sent.window_id, thread_id: sent.thread_id, project_path: late.projectPath, operation_id: id,
+      lateSend: late.proof, nativeQueueId: sent.native_queue_id, nativeMessageId: sent.native_message_id, message,
+    }, { scope: 'ra:read', allowSession: workspaceAllowsSession, assertDevice: () => getValidDevice(device.id) }));
+    if (!proof?.native_message_id || proof.request_id !== id || proof.app !== sent.app
+        || proof.window_id !== sent.window_id || proof.thread_id !== sent.thread_id || proof.native_queue_id !== sent.native_queue_id
+        || sent.native_message_id && proof.native_message_id !== sent.native_message_id
+        || sent.native_turn_id != null && proof.native_turn_id !== sent.native_turn_id) return row;
+    const state = proof.native_append?.state === 'COMPLETED' ? 'COMPLETED' : 'ACKNOWLEDGED';
+    if (state === row.state) return row;
+    getValidDevice(device.id);
+    const { reason, ...previousResult } = sent;
+    const keepReading = proof.native_append?.disposition === 'next_turn' && state !== 'COMPLETED';
+    const reconciled = { ...row, state, error: undefined, ...(keepReading ? {} : { late_send: undefined }),
+      result: { ...previousResult, ...proof, state }, reconciledAt: Date.now(),
+      original_receipt: row.original_receipt || { state: 'UNKNOWN', reason } };
+    persist(id, reconciled);
+    archiveReceipt(reconciled);
+    confirmMcpControl(id, row.at, row.source);
+    return reconciled;
+  } catch { return row; } finally { locks.delete(id); }
+}
+
+function readSession(device, args) {
+  return readNativeSession(device, args, { auth: { scope: 'ra:read', allowSession: workspaceAllowsSession },
+    selectSession: (ref, snapshotOptions) => selected(device, ref, snapshotOptions),
+    assertDevice: () => getValidDevice(device.id) });
 }
 
 async function listSessions(device, { app, limit = SESSION_PAGE_LIMIT, cursor }) {
   const authorized = new Map();
-  for (const row of (await mcpOverviewSnapshot(device.id,app,{allowSession:workspaceAllowsSession})).sessions) {
+  let snapshot;
+  const sessionSnapshot = () => snapshot ??= mcpOverviewSnapshot(device.id, app, { allowSession: workspaceAllowsSession });
+  for (const row of await listNativeSessions(device, { app, limit, cursor }, {
+    auth: { scope: 'ra:read', allowSession: workspaceAllowsSession }, sessionSnapshot,
+  })) {
     if (row.host || (app && row.app !== app) || !workspaceAllowsSession(row)) continue;
     const key = JSON.stringify([row.app, row.windowId, row.threadId]);
     if (!authorized.has(key)) authorized.set(key, row);
@@ -152,7 +212,7 @@ async function listSessions(device, { app, limit = SESSION_PAGE_LIMIT, cursor })
   // before dormant historical records. No routing from a dormant record.
   for (const key of [...authorized.keys()].sort((a,b) => {
     const x=authorized.get(a),y=authorized.get(b);
-    return (x.app==='cursor' && y.app==='cursor' ? Number(!!x.dormant)-Number(!!y.dormant) : 0)
+    return (x.app === y.app && agentDefinitions[x.app]?.ui?.project?.requireConfirmedRoot ? Number(!!x.dormant)-Number(!!y.dormant) : 0)
       || (a<b ? -1 : a>b ? 1 : 0);
   })) {
     const name = authorized.get(key).app;
@@ -175,24 +235,27 @@ async function listSessions(device, { app, limit = SESSION_PAGE_LIMIT, cursor })
   const sessions = keys.slice(offset, offset + limit).map(key => {
     const x = authorized.get(key);
     return { app: x.app, window_id: x.windowId, thread_id: x.threadId, title: x.title, workspace: x.workspace,
-      busy: x.busy, waiting: x.waiting, dormant: !!x.dormant };
+      busy: x.busy, waiting: x.waiting, dormant: !!x.dormant,
+      ...(x.transport && { transport: x.transport, route_reason: x.routeReason, status_known: x.statusKnown }) };
   });
   const next = offset + sessions.length;
   return { sessions, next_cursor: next < keys.length ? `${next}.${digest}` : null };
 }
 
 export function prepareTaskInput(args, options) {
-  const backendCreation = args.app === 'codex' && args.window_id === 'backend' && !args.thread_id;
-  if (backendCreation) {
+  const namedCreation = isTaskCreationAddress(args.app, args.window_id, args.thread_id);
+  const definition = agentDefinitions[args.app]?.task;
+  if (namedCreation && taskTransport(definition, args.window_id)?.transportId === definition.createTransport) {
     args = { ...args };
     delete args.window_id;
   }
-  const forced = backendCreation || options?.sessionPolicy === 'new' || args.new_session === true;
-  const explicit = !!(args.window_id || args.thread_id);
-  if (!!args.window_id !== !!args.thread_id) throw Error('task_native_session_must_be_complete');
+  const forced = namedCreation || options?.sessionPolicy === 'new' || args.new_session === true;
+  const explicit = !!args.thread_id;
+  if (!namedCreation && !validTaskAddress(args.app, args.window_id, args.thread_id)) throw Error('task_native_session_must_be_complete');
   if (forced && explicit) throw Error('invalid_session_policy');
   if (forced && options?.continuation) throw Error('task_continuation_mismatch');
-  if (args.exclusive_approval && (args.app !== 'codex' || !forced || args.approval_mode !== 'ask'
+  if (forced && waitsForIdleQueue(args)) throw Error('invalid_when');
+  if (args.exclusive_approval && (!definition?.exclusiveNewApproval || !forced || args.approval_mode !== 'ask'
       || args.when && args.when !== 'idle' || !options?.compact || options.source !== 'mcp' || !options.controllerClient))
     throw Error('invalid_exclusive_approval');
   if (!forced && !explicit && !options?.continuation) {
@@ -210,19 +273,19 @@ async function resolveTaskInput(device, { args, forced, explicit }, options, aut
   let preferred;
   if (options?.continuation) {
     preferred = taskService.getStoredTask(device, options.continuation);
-    if (preferred.app !== args.app || !preferred.window_id || !preferred.thread_id
+    if (preferred.app !== args.app || !hasTaskAddress(preferred.app, preferred.window_id, preferred.thread_id)
         || (preferred.project_scope || taskService.projectScope(preferred.project)) !== scope
-        || explicit && args.thread_id !== preferred.thread_id)
+        || explicit && taskSessionKey(args.app, args) !== taskSessionKey(args.app, preferred))
       throw Error('task_continuation_mismatch');
   }
   if (explicit || preferred) {
     const addressed = explicit ? input : { ...input, window_id: preferred.window_id, thread_id: preferred.thread_id };
     const row = await verifyExistingTaskSession(device, addressed, auth, undefined, explicit ? undefined : preferred);
-    if (preferred && !matchesPreferredTaskSession(row, preferred)) throw Error('task_continuation_mismatch');
+    if (preferred && row.threadId !== preferred.thread_id) throw Error('task_continuation_mismatch');
     const directory = taskService.projectRoot(row.workspace);
     if (taskService.projectScope(directory) !== scope
         || preferred && taskService.projectRoot(preferred.project) !== directory) throw Error('task_project_mismatch');
-    await taskService.reconcileTaskSession(addressed);
+    await taskService.reconcileTaskSession({ ...addressed, window_id: row.windowId });
     return { input: { ...addressed, project_path: directory, window_id: row.windowId }, reason: preferred ? 'explicit_continuation' : 'explicit_thread' };
   }
   return { input, ...(forced ? { reason: 'explicit_new' } : { automatic: true }) };
@@ -230,9 +293,11 @@ async function resolveTaskInput(device, { args, forced, explicit }, options, aut
 
 function recoverTaskReceipt(device, row) {
   const receipt = row.state === 'STARTED' ? { ...row, state:'UNKNOWN', error:'unconfirmed_outcome' } : row;
-  if (!row.task_id || !['STARTED','UNKNOWN','QUEUED'].includes(row.state)
+  const followsApproval = row.name === 'approve_task' && !!row.result?.approval_response?.evidence?.sdkAnsweredRequestId;
+  const followsCancel = row.name === 'cancel_task' && row.result?.cancel_requested && row.result.cancel_operation_id === row.id;
+  if (!row.task_id || !followsApproval && !followsCancel && !['STARTED','UNKNOWN','QUEUED'].includes(row.state)
       || row.state === 'QUEUED' && !['submit_task','start_task'].includes(row.name)) return receipt;
-  if (!createsTask.has(row.name) && !['start_task','cancel_task','approve_task'].includes(row.name)) return receipt;
+  if (!createsTask.has(row.name) && !['start_task','cancel_task','approve_task','reconcile_task'].includes(row.name)) return receipt;
   if (row.name === 'cancel_task' && row.state === 'UNKNOWN' && row.result?.cancel_operation_id === row.id) return receipt;
   let task;
   try { task = taskService.getStoredTask(device, row.task_id); }
@@ -243,9 +308,10 @@ function recoverTaskReceipt(device, row) {
     state = row.name === 'submit_task' ? task.state : 'QUEUED';
   } else if (row.name === 'start_task' && task.start_operation_id === row.id) state = task.state;
   else if (row.name === 'cancel_task' && task.cancel_operation_id === row.id)
-    state = settled.has(task.state) ? task.state : 'UNKNOWN';
+    state = settled.has(task.state) || task.cancel_requested ? task.state : 'UNKNOWN';
   else if (row.name === 'approve_task' && task.approval_operation_id === row.id)
     state = task.approval_response?.state === 'CONFIRMED' ? 'ACKNOWLEDGED' : 'UNKNOWN';
+  else if (row.name === 'reconcile_task' && task.occupancy_release?.operation_id === row.id) state = task.state;
   else return receipt;
   return { ...receipt, state, error:state === 'UNKNOWN' ? receipt.error : undefined, result:task,
     ...(row.state === state ? {} : { original_receipt:{ state:row.state, error:row.error } }) };
@@ -255,52 +321,79 @@ async function readOperationReceipt(device,id,operationOwner) {
   const row=record(id);
   if(!row||row.device!==device.id||row.operation_owner!==operationOwner)throw Error('operation_not_found');
   archiveReceipt(row);
+  if (row.late_send) return reconcileLateSend(device, row);
   const taskReceipt = recoverTaskReceipt(device, row);
-  if (taskReceipt !== row) return taskReceipt;
-  if (row.name === 'cancel_task' && row.state === 'UNKNOWN' && row.result?.cancel_operation_id === id && !locks.has(id)) {
+  if (row.state === 'UNKNOWN' && taskReceipt !== row && taskReceipt.state === 'UNKNOWN'
+      && ['submit_task', 'start_task'].includes(row.name) && taskReceipt.result
+      && taskService.canReconcileSubmissionManually(taskReceipt.result)) {
+    try { await runTool(device, 'ra:read', 'get_task', { task_id: row.task_id }); }
+    catch { return taskReceipt; }
+    return recoverTaskReceipt(device, row);
+  }
+  const recoveringFencedSend = row.name === 'send_message' && row.state === 'STARTED'
+    && taskAddressCapability(row.result?.app, row.result?.window_id, 'directSubmissionFence');
+  const trackedCancel = row.name === 'cancel_task' && row.result?.cancel_requested;
+  if (row.name === 'cancel_task' && (trackedCancel || row.state === 'UNKNOWN')
+      && row.result?.cancel_operation_id === id && !locks.has(id)) {
     locks.add(id);
     try {
       let task;
       try { task = await runTool(device, 'ra:read', 'get_task', { task_id: row.result.task_id }); }
-      catch { return row; }
-      if (task.state !== 'CANCELLED' || task.cancel_operation_id !== id) return row;
+      catch { return taskReceipt; }
+      if (task.cancel_operation_id !== id) return taskReceipt;
+      if (task.state !== 'CANCELLED') return trackedCancel ? recoverTaskReceipt(device, row)
+        : row.result?.cancel_waiting ? { ...row, result: task } : row;
       getValidDevice(device.id);
       const current = record(id);
-      if (!current || current.hash !== row.hash || current.device !== device.id || current.state !== 'UNKNOWN') return row;
-      const reconciled = { ...current, state: 'CANCELLED', result: task, reconciledAt: Date.now(), original_receipt: { state: 'UNKNOWN' } };
+      if (!current || current.hash !== row.hash || current.device !== device.id || current.state !== row.state) return taskReceipt;
+      const reconciled = { ...current, state: 'CANCELLED', result: task, reconciledAt: Date.now(), original_receipt: { state: row.state } };
       try { persist(id, reconciled); } catch { return current; }
       archiveReceipt(reconciled);
       confirmMcpControl(id, current.at, current.source, 'cancel_task');
       return reconciled;
     } finally { locks.delete(id); }
   }
+  if (taskReceipt !== row && !recoveringFencedSend) return taskReceipt;
   const sent=row.result;
-  if(row.name!=='send_message'||row.state!=='UNKNOWN'||sent?.state!=='UNKNOWN'
-      ||sent.app!=='codex'||!sent.window_id||sent.window_id==='backend'||!sent.thread_id
-      ||sent.request_id!==id||!['native_receipt_pending','native_receipt_unconfirmed','native_send_failed'].includes(sent.reason)
-      ||locks.has(id))return row;
+  const append = sent?.native_append;
+  const fenced = taskAddressCapability(sent?.app, sent?.window_id, 'directSubmissionFence');
+  const adapterLedger = nativeTaskLedger(sent?.app);
+  if(row.name!=='send_message'||row.state!=='UNKNOWN'&&!recoveringFencedSend||sent?.state!=='UNKNOWN'
+      ||(fenced ? !hasTaskAddress(sent.app, sent.window_id, sent.thread_id) : !adapterLedger?.directAddress?.(sent))
+      ||!sent.thread_id||sent.request_id!==id
+      ||!['native_receipt_pending','native_receipt_unconfirmed','native_send_failed'].includes(sent.reason)
+      ||locks.has(id))return taskReceipt;
   locks.add(id);
   try {
     let proof;
     try {
       proof=await readNativeSendAcknowledgement(device,{app:sent.app,window_id:sent.window_id,
-        thread_id:sent.thread_id,operation_id:id},{scope:'ra:read',allowSession:workspaceAllowsSession});
-    }catch{return row;}
+        thread_id:sent.thread_id,operation_id:id,project_path:sent.project_path,...(append && { when: 'now' })},
+      {scope:'ra:read',allowSession:workspaceAllowsSession,assertDevice:()=>getValidDevice(device.id)});
+    }catch{return taskReceipt;}
+    const observedAppend = proof?.native_append;
+    const withdrawn = append && observedAppend?.state === 'CANCELLED' && !observedAppend.native_result_id;
+    if (append && (!observedAppend || observedAppend.original_native_message_id !== append.original_native_message_id
+        || !withdrawn && !['same_turn','next_turn'].includes(observedAppend.disposition))) return taskReceipt;
     if(!proof||proof.app!==sent.app||proof.window_id!==sent.window_id||proof.thread_id!==sent.thread_id
         ||proof.request_id!==id||typeof proof.native_message_id!=='string'
-        ||!proof.native_message_id.startsWith(sent.thread_id+':user-message:')
-        ||!proof.native_turn_id)return row;
+        ||(fenced ? proof.project_path !== sent.project_path || proof.native_message_id !== (sent.native_message_id || id)
+          || proof.native_turn_id == null && !withdrawn || !sent.native_message_id && proof.native_turn_id !== id
+          : !adapterLedger.directProof?.(sent, proof)))return taskReceipt;
     getValidDevice(device.id);
     const current=record(id);
     if(!current||current.device!==device.id||current.hash!==row.hash||current.name!==row.name
-        ||current.state!=='UNKNOWN'||current.result?.request_id!==id
+        ||current.state!==row.state||current.result?.request_id!==id
+        ||current.result?.project_path!==sent.project_path
         ||current.result?.app!==sent.app||current.result?.window_id!==sent.window_id
-        ||current.result?.thread_id!==sent.thread_id)return row;
+        ||current.result?.thread_id!==sent.thread_id)return taskReceipt;
     const {reason,...previousResult}=sent;
     const reconciled={...row,state:'ACKNOWLEDGED',result:{...previousResult,state:'ACKNOWLEDGED',
-      native_message_id:proof.native_message_id,native_turn_id:proof.native_turn_id,queued:false,native_queue_id:''},
+      native_message_id:proof.native_message_id,native_turn_id:proof.native_turn_id,queued:false,native_queue_id:'',
+      ...(append && { native_append: observedAppend })},
+      ...(recoveringFencedSend ? { completedAt:Date.now() } : {}),
       reconciledAt:Date.now(),original_receipt:{state:'UNKNOWN',reason}};
-    try {persist(id,reconciled);}catch{return row;}
+    try {persist(id,reconciled);}catch{return taskReceipt;}
     confirmMcpControl(id, current.at, current.source);
     return reconciled;
   }finally{locks.delete(id);}
@@ -308,45 +401,49 @@ async function readOperationReceipt(device,id,operationOwner) {
 
 let durableTaskDispatch;
 const deniedDispatch = () => Object.assign(Error('durable_dispatch_not_authorized'), { outcomeUnknown: false });
-function startOwnedTask(device, id, { compact, dispatchIntent, durableOnly, startOperationId } = {}) {
-  const controlAuth = {scope:'ra:control',allowSession:workspaceAllowsSession};
+function startOwnedTask(device, id, { compact, dispatchIntent, durableOnly, startOperationId, clientRequestId } = {}) {
+  const controlAuth = {scope:'ra:control',allowSession:workspaceAllowsSession,assertDevice:()=>getValidDevice(device.id)};
   const authorizeDispatch = durableTaskDispatch && (intent => {
     if (!durableTaskDispatch?.canDispatch({ device: device.id, client: intent.client })) throw deniedDispatch();
   });
   const checkDispatch = row => { if (row.dispatch_intent) authorizeDispatch(row.dispatch_intent); };
-  const nativeAuth = row => row.dispatch_intent ? { ...controlAuth, authorizeDispatch: () => checkDispatch(row) } : controlAuth;
-  const submitExisting=async (row, onApprovalInitialization, beforeBackendSubmit, beforeSubmit, routeDiagnostic)=>{
-    const target = row.sessionRoute === 'created' ? row.routing_settings : undefined;
-    const effort = target?.effort === '' && row.app === 'opencode' ? 'default' : target?.effort ?? row.effort;
+  const nativeAuth = row => ({ ...controlAuth, taskId: row.task_id, clientRequestId,
+    operationId: startOperationId || row.start_operation_id || row.operation_id,
+    ...(row.dispatch_intent ? { authorizeDispatch: () => checkDispatch(row) } : {}),
+  });
+  const submitExisting=async (row, onApprovalInitialization, beforeNativeCommit, beforeSubmit, routeDiagnostic, onMaterialized)=>{
+    const target = row.sessionRoute === 'created' && !row.native_creation?.model_unconfirmed ? row.routing_settings : undefined;
+    const effort = target?.effort === '' && agentDefinitions[row.app]?.task?.defaultEffortAliases ? 'default' : target?.effort ?? row.effort;
     const native={app:row.app,window_id:row.window_id,thread_id:row.thread_id,
-      project_path:row.project,message:row.prompt,operation_id:row.task_id,when:row.when,model:target?.model || row.model,effort,fast:row.fast,capture_native_submission:row.app==='codex',
+      project_path:row.project,project_scope:row.project_scope,message:row.prompt,operation_id:row.task_id,when:waitsForIdleQueue(row) ? 'idle' : row.when,
+      model:target?.model || row.model,effort,fast:row.fast,
       task_dispatch:true,
       ...(row.native_creation ? {created_session:row.native_creation, confirmed_target:target,
-        new_task_approval_mode:row.requested_approval_mode} : {}),
+        new_task_approval_mode:row.requested_approval_mode} : onMaterialized ? { new_task_approval_mode: row.requested_approval_mode } : {}),
       ...(row.automatic_route && row.sessionRoute === 'reused' ? { routing_settings:row.routing_settings } : {})};
-    return sendNativeMessage(device,native,{...nativeAuth(row),onApprovalInitialization,routeDiagnostic,
+    return sendNativeMessage(device,native,{...nativeAuth(row),onApprovalInitialization,routeDiagnostic,onMaterialized,
+      deferredQueue: waitsForIdleQueue(row),
       beforeSubmit: evidence => {
         checkDispatch(row);
         beforeSubmit(evidence);
       },
-      ...(beforeBackendSubmit ? { beforeBackendSubmit: evidence => {
+      ...(beforeNativeCommit ? { beforeNativeCommit: evidence => {
         checkDispatch(row);
-        beforeBackendSubmit(evidence);
-      }, onBackendReceipt: receipt => {
-        taskService.recordCodexBackendReceipt(device,row.task_id,receipt).catch(() => {});
+        beforeNativeCommit(evidence);
+      } } : {}),
+      ...(nativeTaskLedger(row.app)?.lateReceipt ? { onLateReceipt: (receipt, source) => {
+        taskService.recordNativeReceipt(device, row.task_id, receipt, source).catch(() => {});
       } } : {}),
       ...(compact || row.session_policy || row.reason
-        ? { beforeAction: () => taskService.assertTaskSessionAvailable(row, routeDiagnostic, 'submit_claim') } : {}),
-      ...(row.app === 'codex' && row.window_id !== 'backend' ? { onCodexReceipt: receipt => {
-        taskService.recordCodexSendReceipt(device,row.task_id,receipt).catch(() => {});
-      } } : {})});
+        ? { beforeAction: () => taskService.assertTaskSessionAvailable(row, routeDiagnostic, 'submit_claim') } : {})});
   };
   const createNative=(row, beforeCreate, onCreated)=>createNativeTaskSession(device,row,{
     ...nativeAuth(row), beforeCreate, onCreated,
-    onLateCreated: receipt => taskService.recordLateCodexCreation(device,row.task_id,receipt),
+    onLateCreated: receipt => taskService.recordLateNativeCreation(device,row.task_id,receipt),
   });
   const routeNative = (row, routeDiagnostic) => reusableNativeSessions(device, { ...row, project: fusionProject(row.project) },
-    { ...controlAuth, routeDiagnostic }, taskService.reusableSessionFilter(row));
+    { ...controlAuth, routeDiagnostic, ...(waitsForIdleQueue(row) && { inFlight: taskService.activeQueueSessions(row) }) },
+    taskService.reusableSessionFilter(row));
   return taskService.startTask(device,id,submitExisting,createNative,{ compact, routeNative, dispatchIntent, durableOnly, authorizeDispatch, startOperationId });
 }
 
@@ -364,18 +461,27 @@ export function initializeDurableTaskDispatch(canDispatch) {
 function listDispatchCapacity(device, app) {
   const scoped = row => row.owner === device.id
     && (!row.project || workspaceAllowsSession({ workspace: row.project }));
-  const holder = row => ({ source: row.source, owner: row.owner, task_id: row.taskId, attempt_id: row.runId ? row.id : undefined,
+  const holder = row => !scoped(row) ? { source: row.source, binding: { redacted: true }, state: row.status,
+    native_observed_at: row.nativeObservedAt ?? null, stale: row.stale, expired: row.expired, occupies: row.occupies,
+  } : { source: row.source, owner: row.owner, task_id: row.taskId,
+    attempt_id: row.attemptId || (row.runId ? row.id : undefined),
     project_path: row.project, thread_id: row.threadId, state: row.status, reason: row.reason,
-    state_source: row.source, state_observed_at: row.updatedAt, fresh: false, invalid_record: row.invalid ? row.record : undefined });
+    binding: { id: row.bindingId, thread_id: row.threadId, window_id: row.windowId,
+      native_message_id: row.nativeMessageId, native_turn_id: row.nativeTurnId, native_queue_id: row.nativeQueueId,
+      connection_generation: row.connectionGeneration },
+    state_source: row.source, state_observed_at: row.nativeObservedAt ?? null,
+    native_observed_at: row.nativeObservedAt ?? null, fresh: !row.stale && !row.invalid,
+    stale: row.stale, expired: row.expired, occupies: row.occupies, invalid_record: row.invalid ? row.record : undefined };
   return { capacity: (app ? [app] : [...TASK_APPS]).map(appId => {
     const result = dispatchCapacity(appId, { details: true });
     return { app: appId, limit: result.limit, in_use: result.inUse, available: result.available,
       complete: result.complete, unknown_in_use: result.unknownInUse, observed_at: result.observedAt,
       sources: result.sources.map(source => ({ source: source.source, observed_at: source.observedAt, fresh: source.fresh,
-        holder_count: source.holderCount, invalid_count: source.invalidCount, error: source.error })),
-      holders: result.holders.map(group => ({ entries: group.filter(scoped).map(holder),
+        holder_count: source.holderCount, invalid_count: source.invalidCount, stale_count: source.staleCount,
+        expired_count: source.expiredCount, error: source.error })),
+      holders: result.holders.map(group => ({ entries: group.map(holder),
         other_owner_count: group.filter(row => !scoped(row)).length })),
-      isolated: result.isolated.filter(scoped).map(holder) };
+      isolated: result.isolated.map(holder) };
   }) };
 }
 
@@ -388,20 +494,32 @@ async function exec(device,name,args,options) {
   }
   if(name==='list_devices')return {devices:[{id:computerId(),computer_id:computerId(),device_id:device.id,name:computerName(),kind:'local',root:workspaceRoot()}]};
   if(name==='list_agents'){
-    const s=IS_WIN ? await mcpOverviewSnapshot(device.id,'cursor') : overviewSnapshot(device.id);
+    const verifiedApp = IS_WIN && taskAgentIds.find(app => agentDefinitions[app]?.ui?.project?.exactWindowsCatalog);
+    const s = verifiedApp ? await mcpOverviewSnapshot(device.id, verifiedApp) : overviewSnapshot(device.id);
     const agents=[...new Set(s.sessions.filter(workspaceAllowsSession).map(x=>x.app))].map(app=>({app,ready:s.sessions.some(x=>x.app===app&&!x.dormant&&workspaceAllowsSession(x))}));
-    if(IS_WIN){
-      const cursor=agents.find(agent=>agent.app==='cursor');
-      if(cursor)cursor.ready=await hasReadyCursorSession(device.id,s.sessions.filter(x=>x.app==='cursor'&&workspaceAllowsSession(x)));
+    if (verifiedApp) {
+      const agent = agents.find(item => item.app === verifiedApp);
+      if (agent) agent.ready = await hasReadyCursorSession(device.id,
+        s.sessions.filter(row => row.app === verifiedApp && workspaceAllowsSession(row)));
     }
-    return {agents};
+    const missing = taskAgentIds.filter(app => !agents.some(agent => agent.app === app)
+      && (isWindowlessTask(app) || !getUiAdapter(app)));
+    const { apps } = await discoverNativeApps(device, workspaceAllowsSession, undefined, missing);
+    const additional = missing.filter(app => apps[app]?.service_available || apps[app]?.sessions.length)
+      .map(app => ({ app, ready: !!apps[app].service_available }));
+    return {agents: [...agents, ...additional]};
   }
   if(name==='list_sessions')return listSessions(device,args);
   if(name==='read_session')return readSession(device,args);
+  if (name === 'read_task_diagnostics') {
+    try { return readTaskDiagnostics(device.id, args); }
+    catch { throw Error('task_diagnostics_unavailable'); }
+  }
   if(name==='operation_status')return readOperationReceipt(device,args.operation_id,options?.operationOwner);
   if(name==='list_app_capabilities')
     return discoverNativeApps(device.id,workspaceAllowsSession);
-  const controlAuth={scope:'ra:control',allowSession:workspaceAllowsSession};
+  const controlAuth={scope:'ra:control',allowSession:workspaceAllowsSession,clientRequestId:options?.clientRequestId,
+    assertDevice:()=>getValidDevice(device.id)};
   if(name==='read_session_setting')return controlNativeSession(device,{...args,action:'read_setting'}, {scope:'ra:read',allowSession:workspaceAllowsSession});
   if(name==='set_session_setting')return mutate(()=>controlNativeSession(device,{...args,action:'set_setting'},controlAuth));
   if(name==='read_session_queue')return controlNativeSession(device,{...args,action:'read_queue'}, {scope:'ra:read',allowSession:workspaceAllowsSession});
@@ -411,16 +529,22 @@ async function exec(device,name,args,options) {
   if(name==='create_task'||name==='submit_task') {
     const taskRoute = options?.taskRoute ?? prepareTaskInput(args, options);
     return mutate(async operation=>{
-      const route=await resolveTaskInput(device,taskRoute,options,controlAuth);
       // A signed Hub peer call authorizes this invocation, without granting deferred OAuth dispatch.
-      const dispatch = name === 'submit_task' && !options?.operationOwner && options?.compact && options.controllerClient
-        && (route.automatic || route.reason === 'explicit_new') && (!args.when || args.when === 'idle') ? durableTaskDispatch : null;
+      const durable = options?.operationOwner ? undefined : durableTaskDispatch;
+      const queuedSubmit = name === 'submit_task' && waitsForIdleQueue(args);
+      if (queuedSubmit && !(durable && options?.compact && options.controllerClient)) throw deniedDispatch();
+      const route=await resolveTaskInput(device,taskRoute,options,controlAuth);
+      diagnosticEvent('selection', { reason: route.reason || 'dispatch_preflight',
+        window_id: route.input.window_id, thread_id: route.input.thread_id });
+      const dispatch = name === 'submit_task' && options?.compact && options.controllerClient
+        && (queuedSubmit || (route.automatic || route.reason === 'explicit_new') && (!args.when || args.when === 'idle'))
+        ? durable : null;
       const dispatchIntent = dispatch && { client: options.controllerClient, operation_id: args.operation_id };
       if (dispatch && (!options.authorized() || !dispatch.canDispatch({ device: device.id, client: dispatchIntent.client })))
         throw deniedDispatch();
       const created=taskService.createTask(device,route.input,{ automatic:route.automatic, reason:route.reason, dispatchIntent, operation,
         exclusiveApprovalClient:args.exclusive_approval ? options.controllerClient : undefined });
-      return name==='submit_task' ? startOwnedTask(device,created.task_id,{ compact: options?.compact }) : created;
+      return name==='submit_task' ? startOwnedTask(device,created.task_id,{ compact: options?.compact, clientRequestId: options?.clientRequestId }) : created;
     },options?.compact ? { session_policy:options.sessionPolicy, continue_task_id:options.continuation } : undefined);
   }
   if(name==='start_task')
@@ -428,28 +552,39 @@ async function exec(device,name,args,options) {
       const dispatchIntent = !options?.operationOwner && durableTaskDispatch && options?.compact && options.controllerClient
         && { client: options.controllerClient, operation_id: args.operation_id };
       if (dispatchIntent && !options.authorized()) throw deniedDispatch();
-      return startOwnedTask(device,args.task_id,{ compact: options?.compact, dispatchIntent, startOperationId:args.operation_id });
+      return startOwnedTask(device,args.task_id,{ compact: options?.compact, dispatchIntent, startOperationId:args.operation_id, clientRequestId:options?.clientRequestId });
     });
   if(name==='get_task')
     return taskService.refreshTask(device,args.task_id,row=>readTaskNativeProgress(device,row,{
-      reconcileSubmission:taskService.canReconcileCodexSubmission(row),
+      reconcileSubmission:taskService.canReconcileNativeSubmission(row),
+      manualSubmission:taskService.canReconcileSubmissionManually(row),
     }));
+  if(name==='reconcile_task')return mutate(({ operationId }) =>
+    taskService.reconcileTaskOccupancy(device, args.task_id, { manual: true, operationId, authorize: () => {
+      getValidDevice(device.id);
+      if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
+    } }));
   if(name==='list_tasks')return taskService.listTasks(device,args);
+  if(name==='list_task_unknown_sources')return taskService.listTaskUnknownSources(device,args);
+  if(name==='get_data_retention_stats')return { observed_at: Date.now(),
+    tasks: taskService.taskRetentionStats(device), voice: voiceRetentionStats() };
   if(name==='list_dispatch_capacity')return listDispatchCapacity(device,args.app);
   if(name==='read_task_output'){
     const t=taskService.getStoredTask(device,args.task_id);
     return {task_id:t.task_id,app:t.app,state:t.state,progress:t.progress||'',output:t.output||'',error:t.error||'',
+      ...(t.native_error ? { native_error:t.native_error } : {}),
+      ...(t.archived && { archived: true }),
       updated:t.updated,state_source:t.state_source,fresh:t.fresh,waiting_reason:t.waiting_reason,next_action:t.next_action};
   }
   if(name==='cancel_task')
     return mutate(()=>taskService.cancelTask(device,args.task_id,
-      (task,options)=>cancelNativeTask(device,task,{...options,auth:controlAuth}), args.operation_id));
+      (task,options)=>cancelNativeTask(device,task,{...options,auth:{...controlAuth,operationId:args.operation_id}}), args.operation_id));
   if(name==='approve_task')
     return mutate(()=>taskService.approveTask(device,args.task_id,{
       kind:args.kind,request_id:args.request_id,decision:args.decision,operationId:args.operation_id,
       controllerClient:options?.source === 'mcp' ? options.controllerClient : undefined,
       answers:args.answers_json?JSON.parse(args.answers_json):[]},
-      (task,options)=>prepareNativeTaskApproval(device,task,options,controlAuth)));
+      (task,options)=>prepareNativeTaskApproval(device,task,options,{...controlAuth,operationId:args.operation_id})));
   if(name==='retry_task')
     return mutate(operation=>taskService.retryTask(device,args.task_id,{ ...options, operation }));
   if(name==='list_files')return process.platform === 'win32'
@@ -462,8 +597,16 @@ async function exec(device,name,args,options) {
         name==='save_file'?args.expected_sha256:undefined)
       : local.writeFile(workspaceRoot(),filePath(args.path),args.content,
       name==='save_file'?args.expected_sha256:undefined,publishFile));
-  if(name==='send_message')return mutate(()=>
-    sendNativeMessage(device,args,controlAuth));
+  if(name==='send_message')return mutate(({ beforeDirectSend, onUnconfirmedSend })=>
+    sendNativeMessage(device,args,{ ...controlAuth,
+      onUnconfirmedSend,
+      ...(beforeDirectSend && { beforeSubmit: beforeDirectSend }),
+      ...(agentDefinitions[args.app]?.task?.directSubmissionFence && args.when === 'now' && { authorizeDispatch: () => {
+        options?.signal?.throwIfAborted();
+        if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
+      } }),
+      ...(args.when === 'queue' && options?.authorized?.() && { queueClient: options.controllerClient }),
+    }));
   if(name==='list_terminals'){
     const owned=[...terminalOwner].filter(([,id])=>id===device.id);
     return {terminals:terminalService.list().filter(t=>owned.some(([tid])=>t.id===tid))};
@@ -495,7 +638,7 @@ export async function runTool(device,scope,name,args,options) {
   if(!d)throw Error('tool_not_found');
   checkArgs(d,args);
   if(!String(scope||'').split(/\s+/).includes('ra:control')&&!d.annotations.readOnlyHint)throw Error('write_scope_required');
-  if ((name === 'read_session' || phoneNames.has(name)) && !String(scope || '').split(/\s+/).some(value => value === 'ra:read' || value === 'ra:control'))
+  if ((name === 'read_session' || name === 'read_task_diagnostics' || name === 'get_data_retention_stats' || phoneNames.has(name)) && !String(scope || '').split(/\s+/).some(value => value === 'ra:read' || value === 'ra:control'))
     throw Error('scope_required');
   getValidDevice(device.id);
   let result = await exec(device,name,args,options);
@@ -503,6 +646,10 @@ export async function runTool(device,scope,name,args,options) {
     const { operation_owner, ...receipt } = result;
     result = receipt;
   }
-  return name === 'list_app_capabilities' || name === 'list_dispatch_capacity' || name === 'operation_status' || !d.annotations.readOnlyHint
+  if (name === 'operation_status' || name === 'send_message') {
+    const { late_send, ...receipt } = result;
+    return { ...receipt, computer_id: computerId(), device_id: device.id };
+  }
+  return name === 'list_app_capabilities' || name === 'list_dispatch_capacity' || !d.annotations.readOnlyHint
     ? { ...result, computer_id: computerId(), device_id: device.id } : result;
 }

@@ -8,7 +8,8 @@ export function newTaskApprovalMode(requested) {
   return mode;
 }
 
-export function nativeDefaultApproval(threadId, requested) {
-  return { thread_id: threadId, requested, actual: null, state: 'native_default',
-    reason: 'native_approval_mode_unsupported' };
+export function nativeDefaultApproval(threadId, requested, { requireRequested = false } = {}) {
+  return { thread_id: threadId, requested: requested ?? null, actual: null,
+    state: requested && requireRequested ? 'blocked' : 'native_default',
+    reason: requested ? 'native_approval_mode_unsupported' : 'native_approval_readback_unconfirmed' };
 }

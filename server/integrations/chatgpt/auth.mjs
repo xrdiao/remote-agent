@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../../agents/definitions.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -61,11 +62,11 @@ export function loadPolicy(configPath) {
     if (!s || typeof s !== 'object') throw fail('invalid_session_policy');
     const w = workspaces.find(w => w.id === s.workspaceId && w.kind === 'local');
     if (!s || !alias(s.id) || sessionIds.has(s.id) || !label(s.label) || !w
-        || !['opencode','codex','cursor','devin'].includes(s.app) || !permissions(s.permissions,['read','send'])
-        || !s.permissions.includes('read') || (s.permissions.includes('send') && s.app !== 'opencode')
+        || !agentDefinitions[s.app]?.ui?.chatgpt?.read || !permissions(s.permissions,['read','send'])
+        || !s.permissions.includes('read') || (s.permissions.includes('send') && !agentDefinitions[s.app]?.ui?.chatgpt?.send)
         || typeof s.threadId !== 'string' || !s.threadId || s.threadId.length > 256 || /[\x00-\x1f]/.test(s.threadId)
         || typeof s.windowId !== 'string' || !s.windowId || s.windowId.length > 2048
-        || (s.app !== 'opencode' && (typeof s.win !== 'string' || !s.win))) throw fail('invalid_session_policy');
+        || (agentDefinitions[s.app]?.ui?.chatgpt?.requiresWindow && (typeof s.win !== 'string' || !s.win))) throw fail('invalid_session_policy');
     sessionIds.add(s.id);
     sessions.push({id:s.id,label:s.label,workspaceId:s.workspaceId,app:s.app,threadId:s.threadId,windowId:s.windowId,win:s.win||s.app,permissions:[...s.permissions]});
   }

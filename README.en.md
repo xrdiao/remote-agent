@@ -153,7 +153,7 @@ The voice installer asks for confirmation, creates an isolated Python virtual en
 
 ## Fusion
 
-Fusion supports Cursor, Devin, and Codex as native main and child Agent providers; available models come from the selected computer. OpenCode is available as a child Agent on this computer or through an explicitly authorized RA Peer workspace. Codex can use RA background sessions, while Cursor and Devin use native windows. Model availability does not imply every execution branch has passed acceptance; known background questionnaire and transcript/terminal-state gaps are tracked in the [combined repair plan](docs/testing/backend-runtime-fixes-v450-20261112.md).
+Fusion supports Cursor, Devin, and Codex as native main and child Agent providers; available models come from the selected computer. OpenCode is available as a child Agent on this computer or through an explicitly authorized RA Peer workspace. Codex can use RA background sessions, while Cursor and Devin use native windows. See the [development handoff](HANDOFF.md) for the tested versions and coverage.
 
 ### Getting started
 
@@ -171,7 +171,7 @@ The main session uses the regular conversation's model, permission, file and ter
 - **Scope authorization and native approvals are handled separately.** Project `AGENTS.md` rules, the user-approved scope and the desktop Agent's permission approvals remain in effect. Authorizing an assignment does not approve native permissions. Fusion prompts instruct main and subagents not to create nested delegations or worktrees, or independently merge, commit, push or publish.
 - **Completion requires evidence.** After execution ends, the main Agent reviews the result against acceptance criteria and continues the task for rework when needed. Queuing, native acceptance, execution completion and review acceptance are recorded separately. Stopping, disconnection, exhausted quota or an unknown result do not count as completion; recovery first checks the native execution state.
 
-For implementation and state details, see the [Fusion Super Agent document](docs/fusion-super-agent-20261105.md) (Chinese). The source and actual runtime results determine the current UI and available operations.
+For implementation and state details, see the [Fusion Super Agent document](docs/baselines/07-fusion.md) (Chinese). The source and actual runtime results determine the current UI and available operations.
 
 ## How it works and security
 
@@ -200,6 +200,8 @@ RA can operate real files and terminals accessible to the computer's current use
 
 ## Documentation and development
 
+[Documentation index](docs/README.md) (Chinese) · [Development handoff](HANDOFF.md)
+
 | Document | Contents |
 |---|---|
 | [Installation guide](docs/getting-started.en.md) | Dependencies, platform commands, fixed entries, pairing and troubleshooting |
@@ -208,7 +210,7 @@ RA can operate real files and terminals accessible to the computer's current use
 | [Security guide](docs/security.en.md) | Connections, device entries, pairing and two-step verification |
 | [Screenshot notes](docs/screenshots/README.md) | Real capture environment, redaction and historical-image limitations |
 | [Feature baselines](docs/baselines/README.md) (Chinese) | Feature reference and navigation for checks and changes |
-| [Fusion implementation](docs/fusion-super-agent-20261105.md) (Chinese) | Main workspace, native sessions, tasks and review records |
+| [Fusion feature baseline](docs/baselines/07-fusion.md) (Chinese) | Main workspace, native sessions, tasks and review records |
 | [Known issues and fixes](docs/problem.md) (Chinese) | Issue background and resolution records |
 
 Detailed guides and design records may contain older workflows. Use this README, the source and the actual UI for current entry points and feature boundaries.

@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remote Agent UI 改版视觉参考（7 页定稿）</title>
+<style>
+:root {
+  --bg: #0F1012;
+  --s1: #17181C;
+  --s2: #1F2125;
+  --s3: #2A2C31;
+  --line: rgba(255,255,255,.07);
+  --line-2: rgba(255,255,255,.11);
+  --line-3: rgba(255,255,255,.17);
+  --fg: #E8E9EB;
+  --fg-hi: #FAFAFB;
+  --fg-2: #B9BCC2;
+  --fg-3: #8A8E96;
+  --fg-4: #62666E;
+  --accent: #8F87FF;
+  --accent-fg: #0E0C24;
+  --accent-text: #ABA5FF;
+  --accent-tint: rgba(143,135,255,.16);
+  --accent-tint-2: rgba(143,135,255,.26);
+  --ok: #4ADE9B;
+  --ok-tint: rgba(74,222,155,.15);
+  --warn: #FBBF4D;
+  --warn-badge: rgba(251,191,77,.22);
+  --err: #FF6B6B;
+  --err-tint: rgba(255,107,107,.16);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: #08090B;
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  padding: 28px 24px 60px;
+}
+.page-head { max-width: 1680px; margin: 0 auto 24px; }
+.page-head h1 { font-size: 22px; color: var(--fg-hi); margin-bottom: 6px; }
+.page-head p { font-size: 13.5px; color: var(--fg-3); }
+.gallery {
+  max-width: 1680px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(390px, 390px));
+  gap: 28px;
+  justify-content: center;
+}
+.phone {
+  width: 390px;
+  height: 844px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid rgba(255,255,255,.14);
+  border-radius: 26px;
+  overflow: hidden;
+  box-shadow: 0 20px 60px rgba(0,0,0,.55);
+  font-size: 13.5px;
+  line-height: 1.42;
+  position: relative;
+}
+.caption-strip {
+  background: #131419;
+  border-top: 1px solid var(--line-2);
+  padding: 7px 10px;
+  font-size: 11px;
+  color: var(--fg-3);
+  text-align: center;
+  flex-shrink: 0;
+}
+.caption-strip b { color: var(--accent-text); }
+
+/* Shared header & tabs */
+.ov-top { display: flex; align-items: center; padding: 12px 10px 8px 14px; flex-shrink: 0; }
+.ov-scope { display: flex; align-items: center; font-size: 16.5px; font-weight: 700; color: var(--fg-hi); margin-right: auto; }
+.ov-scope .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 7px; }
+.ov-scope .chev { color: var(--fg-3); font-size: 12px; margin-left: 5px; }
+.view-seg { display: flex; background: var(--s1); border: 1px solid var(--line-2); border-radius: 999px; padding: 2px; margin-right: 6px; }
+.view-seg span { font-size: 11.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px; color: var(--fg-3); }
+.view-seg span.on { background: var(--accent-tint-2); color: var(--accent-text); }
+.icon-btn { width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+
+.ov-tabs { display: flex; background: var(--s1); border-top: 1px solid var(--line-2); padding: 7px 10px 9px; flex-shrink: 0; }
+.ov-tab { flex: 1; display: flex; flex-direction: column; align-items: center; font-size: 11px; font-weight: 600; color: var(--fg-3); }
+.ov-tab.on { color: var(--accent-text); }
+.ov-tab .ic { position: relative; width: 58px; height: 28px; border-radius: 999px; display: flex; align-items: center; justify-content: center; margin-bottom: 2px; }
+.ov-tab.on .ic { background: rgba(143,135,255,.24); }
+.tab-badge {
+  position: absolute; top: -4px; right: 7px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--warn); color: #1A1300; font-size: 9.5px; font-weight: 700;
+  text-align: center; line-height: 14px; border: 1.5px solid var(--s1);
+}
+.ag-pill {
+  width: 28px; height: 28px; border-radius: 50%; background: var(--s2); border: 1px solid var(--line-2);
+  display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: var(--fg-hi); flex-shrink: 0;
+}
+
+/* 1. Overview */
+.ov-filters { display: flex; align-items: center; padding: 0 12px 8px; gap: 8px; flex-shrink: 0; }
+.seg-pills { display: flex; padding: 2px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--s1); flex-shrink: 0; }
+.seg-pills span { font-size: 11.5px; font-weight: 600; color: var(--fg-3); padding: 3px 9px; border-radius: 999px; }
+.seg-pills span.on { background: var(--accent-tint-2); color: var(--accent-text); }
+.search-box { flex: 1; height: 30px; border-radius: 999px; background: var(--s1); border: 1px solid var(--line-2); display: flex; align-items: center; padding: 0 10px; color: var(--fg-4); font-size: 12px; }
+.ov-main { flex: 1; padding: 0 12px 8px; display: flex; flex-direction: column; overflow: hidden; }
+.ov-sum { display: flex; gap: 6px; margin-bottom: 8px; }
+.sum-btn { flex: 1; display: flex; align-items: center; justify-content: center; height: 32px; border-radius: 10px; background: var(--s1); border: 1px solid var(--line-2); font-size: 11.5px; color: var(--fg-2); }
+.sum-btn.on { background: var(--accent-tint); border-color: rgba(143,135,255,.32); color: var(--accent-text); }
+.sum-btn b { color: var(--fg-hi); margin: 0 4px 0 5px; }
+.sum-dot { width: 6px; height: 6px; border-radius: 50%; }
+.comp-card { background: var(--s1); border: 1px solid var(--line-2); border-radius: 15px; padding: 8px 10px; margin-bottom: 8px; }
+.comp-head { display: flex; align-items: center; margin-bottom: 6px; }
+.comp-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 7px; }
+.comp-name { font-size: 14.5px; font-weight: 700; color: var(--fg-hi); }
+.comp-sub { font-size: 11px; color: var(--fg-3); margin-left: auto; }
+.comp-row { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 5px; }
+.comp-row:last-child { margin-bottom: 0; }
+.chip-btn { display: inline-flex; align-items: center; height: 26px; padding: 0 8px; border-radius: 8px; background: var(--s2); border: 1px solid var(--line); font-size: 11px; color: var(--fg-2); }
+.chip-btn.new { background: rgba(143,135,255,.18); color: var(--accent-text); border-color: transparent; font-weight: 600; }
+.sec-label { font-size: 11px; font-weight: 700; color: var(--fg-3); display: flex; justify-content: space-between; margin: 2px 2px 5px; }
+.sec-label.warn { color: var(--warn); }
+.card-wide { background: var(--s1); border-radius: 14px; padding: 9px 11px; margin-bottom: 7px; border: 1px solid var(--line-2); }
+.card-wide.wait { background: linear-gradient(90deg, rgba(251,191,77,.12), var(--s1) 48%); border-color: rgba(251,191,77,.35); border-left: 3.5px solid var(--warn); }
+.card-wide.err { background: linear-gradient(90deg, rgba(255,107,107,.12), var(--s1) 48%); border-color: rgba(255,107,107,.34); border-left: 3.5px solid var(--err); }
+.card-top { display: flex; align-items: center; margin-bottom: 5px; }
+.card-title-wrap { flex: 1; min-width: 0; margin: 0 8px; }
+.card-title { font-size: 13px; font-weight: 700; color: var(--fg-hi); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card-ctx { font-size: 10.5px; color: var(--fg-3); }
+.badge { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; flex-shrink: 0; }
+.badge.wait { background: var(--warn-badge); color: var(--warn); }
+.badge.err { background: var(--err-tint); color: var(--err); }
+.badge.run { background: rgba(143,135,255,.20); color: var(--accent-text); }
+.badge.done { background: var(--ok-tint); color: var(--ok); }
+.card-now { font-size: 11.5px; color: var(--fg-2); line-height: 1.4; margin-bottom: 6px; }
+.card-wide.wait .card-now { color: #FDE2A6; }
+.card-actions { display: flex; align-items: center; justify-content: space-between; }
+.card-time { font-size: 10.5px; color: var(--fg-3); }
+.act-btn { font-size: 11.5px; font-weight: 600; padding: 4px 11px; border-radius: 9px; background: rgba(143,135,255,.18); color: var(--accent-text); }
+.act-btn.warn { background: var(--warn-badge); color: var(--warn); }
+.grid-2 { display: flex; gap: 7px; margin-bottom: 7px; }
+.tile { flex: 1; background: var(--s1); border: 1px solid var(--line-2); border-radius: 13px; padding: 8px 9px; border-left: 3px solid var(--accent); }
+.tile.done { border-left-color: var(--ok); }
+.tile-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.tile .ag-pill { width: 22px; height: 22px; font-size: 9.5px; }
+.tile-title { font-size: 12.5px; font-weight: 700; color: var(--fg-hi); margin-bottom: 3px; }
+.tile-now { font-size: 11px; color: var(--fg-3); line-height: 1.35; }
+.prog { height: 3px; border-radius: 99px; background: var(--s3); overflow: hidden; margin-top: 5px; }
+.prog i { display: block; height: 100%; background: var(--accent); width: 65%; }
+.fold-bar { display: flex; align-items: center; justify-content: space-between; padding: 7px 11px; border-radius: 11px; background: var(--s1); border: 1px solid var(--line); color: var(--fg-3); font-size: 11.5px; font-weight: 600; margin-bottom: 6px; }
+
+/* 2. Chat & 5. Terminal */
+.chat-header { display: flex; align-items: center; padding: 10px 6px 8px 4px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
+.back-btn { width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.title-box { flex: 1; min-width: 0; display: flex; align-items: center; margin-right: 4px; }
+.avatar { position: relative; width: 28px; height: 28px; border-radius: 9px; background: var(--s2); border: 1px solid var(--line-2); display: flex; align-items: center; justify-content: center; font-size: 10.5px; font-weight: 700; color: var(--fg-hi); flex-shrink: 0; margin-right: 7px; }
+.avatar .ok-dot { position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); border: 1.5px solid var(--bg); }
+.t-labels { min-width: 0; flex: 1; }
+.t-row { display: flex; align-items: center; }
+.t-name { font-size: 14px; font-weight: 700; color: var(--fg-hi); margin-right: 5px; }
+.t-lat { font-size: 9.5px; color: var(--ok); font-weight: 700; }
+.t-proj { font-size: 11px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rings { display: flex; align-items: center; background: var(--s1); border: 1px solid var(--line); border-radius: 999px; padding: 3px 5px; flex-shrink: 0; margin-right: 5px; gap: 3px; }
+.stack-seg { position: relative; width: 40px; height: 30px; flex-shrink: 0; margin-right: 2px; }
+.stack-seg .b-back { position: absolute; top: 2px; left: 12px; width: 26px; height: 26px; border-radius: 50%; background: var(--s1); border: 1px solid var(--line-2); display: flex; align-items: center; justify-content: center; }
+.stack-seg .b-front { position: absolute; top: 1px; left: 0; width: 28px; height: 28px; border-radius: 50%; background: var(--s3); border: 2px solid var(--bg); display: flex; align-items: center; justify-content: center; }
+.chat-body { flex: 1; padding: 14px 14px 10px; display: flex; flex-direction: column; position: relative; overflow: hidden; }
+.msg-human { align-self: flex-end; max-width: 82%; background: #262449; color: #EEEDFF; padding: 9px 13px; border-radius: 18px 18px 5px 18px; font-size: 13.5px; line-height: 1.48; margin-bottom: 3px; }
+.msg-time { align-self: flex-end; font-size: 10.5px; color: var(--fg-4); margin-bottom: 12px; }
+.think-row { display: flex; align-items: center; font-size: 12px; color: var(--fg-3); margin-bottom: 9px; }
+.tool-group { background: var(--s1); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; margin-bottom: 11px; }
+.tool-line { display: flex; align-items: center; font-size: 12px; color: var(--fg-2); margin-bottom: 6px; }
+.tool-line .ok { color: var(--ok); font-weight: 700; margin-right: 6px; }
+.tool-line .dur { margin-left: auto; font-size: 10.5px; color: var(--fg-4); }
+.diff-box { background: #131417; border: 1px solid var(--line-2); border-radius: 9px; padding: 7px 9px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; line-height: 1.5; }
+.d-del { color: var(--err); background: rgba(255,107,107,.10); padding: 1px 4px; border-radius: 3px; }
+.d-add { color: var(--ok); background: rgba(74,222,155,.10); padding: 1px 4px; border-radius: 3px; margin-top: 2px; }
+.msg-ai { font-size: 14px; line-height: 1.6; color: var(--fg); margin-bottom: 12px; }
+.msg-ai code { background: #202227; color: var(--accent-text); padding: 1px 5px; border-radius: 5px; font-size: 12px; font-family: ui-monospace, monospace; }
+.note-pill { align-self: flex-start; font-size: 11px; color: var(--fg-3); background: var(--s1); border: 1px dashed rgba(255,255,255,.14); border-radius: 999px; padding: 4px 10px; margin-top: auto; }
+.turn-nav { position: absolute; right: 8px; bottom: 14px; background: var(--s1); border: 1px solid var(--line-2); border-radius: 999px; display: flex; flex-direction: column; width: 26px; overflow: hidden; }
+.turn-nav span { height: 26px; display: flex; align-items: center; justify-content: center; font-size: 13px; color: var(--fg-2); }
+.qn-bar { margin: 0 10px 8px; padding: 10px 12px; border-radius: 16px; background: rgba(251,191,77,.09); border: 1px solid rgba(251,191,77,.38); flex-shrink: 0; }
+.qn-head { font-size: 11px; font-weight: 700; color: var(--warn); display: flex; align-items: center; margin-bottom: 4px; }
+.qn-head i { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); margin-right: 6px; }
+.qn-title { font-size: 12.5px; font-weight: 600; color: var(--fg-hi); margin-bottom: 8px; }
+.qn-btns { display: flex; gap: 6px; }
+.qn-btns span { flex: 1; height: 34px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; background: var(--s2); color: var(--fg-hi); }
+.qn-btns span.pri { background: var(--accent); color: var(--accent-fg); }
+.qn-btns span.err { color: var(--err); }
+.composer-wrap { padding: 0 10px 10px; flex-shrink: 0; }
+.composer-meta { display: flex; align-items: center; justify-content: space-between; padding: 0 6px 4px; font-size: 10.5px; color: var(--fg-4); }
+.perf-pill { background: var(--s2); color: var(--fg-2); padding: 1px 7px; border-radius: 999px; }
+.composer { background: var(--s1); border: 1px solid var(--line-2); border-radius: 20px; padding: 7px 9px; }
+.chat-tools { display: flex; align-items: center; gap: 4px; margin-bottom: 7px; }
+.ct-btn { font-size: 11.5px; color: var(--fg-2); padding: 3.5px 8px; border-radius: 999px; background: var(--s2); white-space: nowrap; }
+.ct-btn.model { background: var(--accent-tint); color: var(--accent-text); font-weight: 600; }
+.ct-btn.new { margin-left: auto; color: var(--accent-text); background: transparent; }
+.input-row { display: flex; align-items: center; padding: 2px 4px; margin-bottom: 6px; }
+.input-ph { flex: 1; color: var(--fg-4); font-size: 14px; }
+.mic-btn { width: 30px; height: 30px; border-radius: 50%; background: var(--s2); display: flex; align-items: center; justify-content: center; }
+.send-row { display: flex; align-items: center; gap: 3px; }
+.s-ic { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; color: var(--fg-3); font-size: 13px; }
+.send-btn { margin-left: auto; height: 33px; padding: 0 14px; border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 12.5px; font-weight: 700; display: flex; align-items: center; }
+
+/* 3. Devices */
+.dev-main { flex: 1; padding: 2px 12px 10px; display: flex; flex-direction: column; overflow: hidden; }
+.sec-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.sec-head h2 { font-size: 15px; font-weight: 700; color: var(--fg-hi); }
+.mini-btn { font-size: 11.5px; font-weight: 600; color: var(--fg-2); background: var(--s2); border: 1px solid var(--line-2); border-radius: 9px; padding: 4px 10px; }
+.dev-card { background: var(--s1); border: 1px solid var(--line-2); border-radius: 16px; padding: 12px; margin-bottom: 10px; }
+.dev-card.source { border-color: rgba(143,135,255,.32); }
+.dev-top { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 9px; }
+.dev-name { font-size: 15px; font-weight: 700; color: var(--fg-hi); }
+.dev-meta { font-size: 11.5px; color: var(--fg-3); margin-top: 2px; }
+.st-pill { display: inline-flex; align-items: center; font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; flex-shrink: 0; }
+.st-pill i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 5px; }
+.st-pill.ok { background: var(--ok-tint); color: var(--ok); }
+.st-pill.off { background: var(--s2); color: var(--fg-3); }
+.cap-grid { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 9px; }
+.cap { display: inline-flex; align-items: center; font-size: 11px; color: var(--fg-2); background: var(--s2); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
+.cap i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-right: 5px; }
+.cap small { color: var(--fg-3); font-size: 10px; margin-left: 4px; }
+.ws-box { background: var(--s2); border-radius: 10px; padding: 8px 10px; margin-bottom: 9px; display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
+.ws-box .ws-name { color: var(--fg-hi); font-weight: 600; }
+.ws-box .ws-sub { color: var(--ok); font-size: 11px; margin-top: 1px; }
+.btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.act { height: 33px; padding: 0 11px; border-radius: 10px; background: var(--s2); border: 1px solid var(--line-2); color: var(--fg-hi); font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; }
+.act.pri { background: var(--accent-tint); border-color: rgba(143,135,255,.32); color: var(--accent-text); }
+.grp-title { font-size: 12px; font-weight: 700; color: var(--fg-3); margin: 4px 2px 7px; }
+
+/* 4. Graph */
+.graph-stage { flex: 1; position: relative; background: #0E1013; overflow: hidden; }
+.graph-controls { position: absolute; top: 8px; left: 12px; right: 12px; display: flex; align-items: center; justify-content: space-between; }
+.g-pill { font-size: 11px; color: var(--fg-2); background: var(--s1); border: 1px solid var(--line-2); border-radius: 999px; padding: 4px 10px; }
+.graph-legend { position: absolute; bottom: 8px; left: 12px; right: 12px; display: flex; justify-content: center; gap: 10px; font-size: 10.5px; color: var(--fg-3); }
+.lg { display: inline-flex; align-items: center; }
+.lg i { width: 7px; height: 7px; border-radius: 50%; margin-right: 4px; }
+.bottom-sheet { background: var(--s1); border-top: 1px solid var(--line-2); border-radius: 22px 22px 0 0; padding: 8px 14px 12px; flex-shrink: 0; }
+.handle { width: 34px; height: 4px; border-radius: 99px; background: rgba(255,255,255,.18); margin: 0 auto 8px; }
+.sh-head { display: flex; align-items: center; margin-bottom: 6px; }
+.sh-info { margin-left: 8px; flex: 1; min-width: 0; }
+.sh-title { font-size: 14px; font-weight: 700; color: var(--fg-hi); }
+.sh-sub { font-size: 11px; color: var(--fg-3); }
+.sh-badge { font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--warn-badge); color: var(--warn); flex-shrink: 0; }
+.sh-desc { font-size: 12px; color: var(--fg-2); line-height: 1.45; margin-bottom: 10px; }
+.sh-btns { display: flex; gap: 8px; }
+.sh-btn { flex: 1; height: 36px; border-radius: 999px; display: flex; align-items: center; justify-content: center; font-size: 12.5px; font-weight: 700; background: var(--s2); color: var(--fg-hi); }
+.sh-btn.pri { background: var(--accent); color: var(--accent-fg); }
+
+/* 5. Terminal */
+.term-stage { flex: 1; background: #0B0C0E; padding: 14px 13px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.8px; line-height: 1.62; color: #D9DADD; overflow: hidden; position: relative; }
+.t-p { color: var(--ok); font-weight: 700; }
+.t-path { color: var(--accent-text); }
+.t-ok { color: var(--ok); }
+.t-mut { color: var(--fg-3); }
+.t-warn { color: var(--warn); }
+.cursor { display: inline-block; width: 7px; height: 14px; background: var(--fg); vertical-align: -2px; margin-left: 2px; }
+.term-hint { position: absolute; bottom: 10px; left: 13px; right: 13px; font-family: inherit; font-size: 11px; color: var(--fg-4); background: rgba(23,24,28,.9); border: 1px dashed rgba(255,255,255,.12); border-radius: 10px; padding: 5px 10px; }
+.term-tools { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 7px; }
+.tt-btn { font-size: 11.5px; color: var(--fg); padding: 5px 9px; border-radius: 999px; background: var(--s2); font-weight: 500; }
+.tt-btn.pri { background: var(--accent-tint); color: var(--accent-text); font-weight: 600; }
+.k-btn { height: 32px; padding: 0 9px; border-radius: 9px; background: var(--s2); color: var(--fg-2); font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center; margin-right: 4px; }
+.k-btn.err { color: var(--err); background: rgba(255,107,107,.12); }
+
+/* 6. Workbench */
+.wb-main { flex: 1; padding: 2px 12px 10px; display: flex; flex-direction: column; overflow: hidden; }
+.sum-row { display: flex; gap: 6px; margin-bottom: 10px; }
+.stat-pill { display: inline-flex; align-items: center; font-size: 11.5px; color: var(--fg-2); background: var(--s1); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; }
+.stat-pill i { width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; }
+.stat-pill b { color: var(--fg-hi); margin-left: 4px; }
+.sec-h { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 700; color: var(--fg-3); margin: 2px 2px 6px; }
+.sec-h.warn { color: var(--warn); }
+.attn-card { background: linear-gradient(90deg, rgba(251,191,77,.12), var(--s1) 50%); border: 1px solid rgba(251,191,77,.38); border-left: 3.5px solid var(--warn); border-radius: 15px; padding: 11px 12px; margin-bottom: 10px; }
+.attn-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; }
+.attn-tag { font-size: 10.5px; font-weight: 700; color: var(--warn); }
+.attn-title { font-size: 14px; font-weight: 700; color: var(--fg-hi); margin-bottom: 4px; }
+.attn-desc { font-size: 12px; color: #FDE2A6; line-height: 1.45; margin-bottom: 9px; }
+.wb-card { background: var(--s1); border: 1px solid var(--line-2); border-radius: 15px; padding: 11px 12px; margin-bottom: 10px; border-left: 3px solid var(--accent); }
+.wb-head { display: flex; align-items: center; margin-bottom: 6px; }
+.stack-ico { display: flex; gap: 4px; margin-right: 8px; }
+.stack-ico span { width: 24px; height: 24px; border-radius: 50%; background: var(--s2); border: 1.5px solid var(--s1); font-size: 9.5px; font-weight: 700; display: flex; align-items: center; justify-content: center; color: var(--fg-hi); }
+.wb-title { font-size: 14px; font-weight: 700; color: var(--fg-hi); }
+.wb-sub { font-size: 11px; color: var(--fg-3); }
+.wb-badge { margin-left: auto; font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(143,135,255,.20); color: var(--accent-text); }
+.wb-cur { font-size: 12px; color: var(--fg-2); margin-bottom: 8px; }
+.wb-foot { display: flex; align-items: center; }
+.seg-bar { flex: 1; height: 6px; border-radius: 99px; background: var(--s3); display: flex; overflow: hidden; margin-right: 10px; }
+.wb-num { font-size: 13px; font-weight: 700; color: var(--fg-hi); }
+.wb-num small { color: var(--fg-3); font-weight: 500; }
+.ra-box { background: var(--s1); border: 1px solid var(--line-2); border-radius: 15px; padding: 10px 12px; }
+.ra-row { display: flex; align-items: center; justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--line); }
+.ra-row:first-child { border-top: 0; padding-top: 2px; }
+.ra-name { font-size: 12.5px; font-weight: 600; color: var(--fg-hi); }
+.ra-meta { font-size: 11px; color: var(--fg-3); margin-top: 1px; }
+.ra-ok { font-size: 11px; font-weight: 700; color: var(--ok); }
+
+/* 7. Sheets */
+.split-wrap { flex: 1; padding: 14px 12px; display: flex; flex-direction: column; justify-content: center; gap: 18px; background: #0A0B0D; }
+.sheet-card { background: var(--s1); border: 1px solid var(--line-2); border-radius: 22px; padding: 11px 14px 14px; }
+.sh-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.sh-top h3 { font-size: 16px; font-weight: 700; color: var(--fg-hi); }
+.sh-icons { display: flex; gap: 6px; }
+.sh-ic { width: 30px; height: 30px; border-radius: 50%; background: var(--s2); display: flex; align-items: center; justify-content: center; }
+.opt { display: flex; align-items: center; justify-content: space-between; background: var(--s2); border-radius: 12px; padding: 9px 12px; margin-bottom: 6px; }
+.opt-l { font-size: 13.5px; color: var(--fg-hi); font-weight: 500; }
+.opt-sub { font-size: 11px; color: var(--fg-3); margin-top: 1px; }
+.seg-mini { display: flex; background: var(--s1); border: 1px solid var(--line-2); border-radius: 999px; padding: 2px; }
+.seg-mini span { font-size: 11px; padding: 3px 9px; border-radius: 999px; color: var(--fg-3); }
+.seg-mini span.on { background: rgba(143,135,255,.24); color: var(--accent-text); font-weight: 600; }
+.grp-row { display: flex; align-items: center; justify-content: space-between; padding: 7px 4px; border-top: 1px solid var(--line); font-size: 13px; color: var(--fg-2); font-weight: 600; }
+.ver { text-align: center; font-size: 11px; color: var(--fg-4); margin-top: 6px; }
+.u-row { display: flex; justify-content: space-around; padding: 6px 0 10px; }
+.u-ring { display: flex; flex-direction: column; align-items: center; }
+.u-lbl { font-size: 12px; font-weight: 600; color: var(--fg-hi); margin-top: 4px; }
+.u-sub { font-size: 10.5px; color: var(--fg-3); }
+.u-meta { font-size: 11.5px; color: var(--fg-3); background: var(--s2); border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; line-height: 1.5; }
+.u-btn { height: 36px; border-radius: 12px; background: var(--s2); border: 1px solid var(--line-2); display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; color: var(--accent-text); }
+</style>
+</head>
+<body>
+<div class="page-head">
+  <h1>Remote Agent UI 改版视觉参考（7 页终版）</h1>
+  <p>配套方案：docs/ui-redesign-plan.md · 遵循现有功能零破坏原则、Graphite 深色 Token 与纯圆环用量规范</p>
+</div>
+
+<div class="gallery">
+  <!-- 1. 概览首页 -->
+  <section class="phone">
+    <div class="ov-top">
+      <div class="ov-scope"><span class="dot"></span><span>全部电脑</span><span class="chev">▾</span></div>
+      <div class="view-seg"><span class="on">列表</span><span>图形</span></div>
+      <div class="icon-btn"><svg viewBox="0 0 24 24" width="18" height="18" fill="#B9BCC2"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg></div>
+    </div>
+    <div class="ov-filters">
+      <div class="seg-pills"><span class="on">全部</span><span>项目</span><span>收藏</span></div>
+      <div class="search-box">搜索项目或会话…</div>
+    </div>
+    <div class="ov-main">
+      <div class="ov-sum">
+        <div class="sum-btn on"><span class="sum-dot" style="background:#8A8E96"></span><b>112</b><span>全部</span></div>
+        <div class="sum-btn"><span class="sum-dot" style="background:#FBBF4D"></span><b>2</b><span>需要你</span></div>
+        <div class="sum-btn"><span class="sum-dot" style="background:#8F87FF"></span><b>2</b><span>运行中</span></div>
+      </div>
+      <div class="comp-card">
+        <div class="comp-head"><span class="comp-dot"></span><span class="comp-name">lihe · MS-7D94</span><span class="comp-sub">在线 · 5 活跃 ▾</span></div>
+        <div class="comp-row"><span class="chip-btn">Codex</span><span class="chip-btn">Claude</span><span class="chip-btn">Devin</span><span class="chip-btn new">＋ 新建</span></div>
+        <div class="comp-row"><span class="chip-btn">文件</span><span class="chip-btn">Diff</span><span class="chip-btn">RA 终端</span><span class="chip-btn">传输</span></div>
+      </div>
+      <div class="sec-label warn"><span>需要你 · 2</span><span>按等待时长</span></div>
+      <div class="card-wide wait">
+        <div class="card-top"><div class="ag-pill">Cx</div><div class="card-title-wrap"><div class="card-title">RA MCP Task 09b8be16</div><div class="card-ctx">remote-agent · Codex · 后台</div></div><span class="badge wait">待确认</span></div>
+        <div class="card-now">agy 桌面探查第三轮已完成，等你确认是否接入桌面传输并继续回归。</div>
+        <div class="card-actions"><span class="card-time">已等 12 分钟</span><span class="act-btn warn">打开对话处理</span></div>
+      </div>
+      <div class="card-wide err">
+        <div class="card-top"><div class="ag-pill">Ag</div><div class="card-title-wrap"><div class="card-title">agy 桌面探查第三轮</div><div class="card-ctx">remote-agent · Antigravity · 桌面同步</div></div><span class="badge err">执行失败</span></div>
+        <div class="card-now">绑定发送超时，现场已保留；点开查看日志或重试。</div>
+        <div class="card-actions"><span class="card-time">2 分钟前</span><span class="act-btn">打开对话</span></div>
+      </div>
+      <div class="sec-label"><span>进行中 · 2</span><span>已完成 · 1</span></div>
+      <div class="grid-2">
+        <div class="tile"><div class="tile-head"><div class="ag-pill">Cx</div><span class="badge run">运行中</span></div><div class="tile-title">v573 全量回归</div><div class="tile-now">正在跑回归 312/479，剩余 6 项检查</div><div class="prog"><i></i></div></div>
+        <div class="tile done"><div class="tile-head"><div class="ag-pill">Cl</div><span class="badge done">已完成</span></div><div class="tile-title">transport 文档</div><div class="tile-now">已归档到 docs/，改动 3 个文件 +86 -4</div></div>
+      </div>
+      <div class="fold-bar"><span>空闲 · 18</span><span>▸</span></div>
+      <div class="fold-bar" style="opacity:.68"><span>不常用 · 89</span><span>▸</span></div>
+    </div>
+    <div class="ov-tabs">
+      <div class="ov-tab on"><div class="ic"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#ABA5FF" stroke-width="1.8"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></svg><span class="tab-badge">2</span></div><span>概览</span></div>
+      <div class="ov-tab"><div class="ic"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#8A8E96" stroke-width="1.7"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M3 13h18"/></svg><span class="tab-badge">1</span></div><span>工作台</span></div>
+      <div class="ov-tab"><div class="ic"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#8A8E96" stroke-width="1.8"><rect x="2.5" y="4" width="7" height="6" rx="1.2"/><rect x="14.5" y="14" width="7" height="6" rx="1.2"/><path d="M6 10v2h12v2"/></svg></div><span>设备</span></div>
+    </div>
+    <div class="caption-strip"><b>1 · 概览首页</b>：保留电脑范围/菜单/快捷工具，「需要你」置顶 + 原生折叠条</div>
+  </section>
+
+  <!-- 2. 会话页 -->
+  <section class="phone">
+    <div class="chat-header">
+      <div class="back-btn"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#ABA5FF" stroke-width="2.2"><path d="M15 5l-7 7 7 7"/></svg></div>
+      <div class="title-box">
+        <div class="avatar">Cx<span class="ok-dot"></span></div>
+        <div class="t-labels"><div class="t-row"><span class="t-name">Codex</span><span class="t-lat">128ms</span></div><div class="t-proj">remote-agent · 后台</div></div>
+      </div>
+      <div class="rings">
+        <svg width="26" height="26" viewBox="0 0 26 26"><circle cx="13" cy="13" r="10" fill="none" stroke="rgba(255,255,255,.14)" stroke-width="2.6"/><circle cx="13" cy="13" r="10" fill="none" stroke="#8F87FF" stroke-width="2.6" stroke-dasharray="39 62.8" stroke-linecap="round" transform="rotate(-90 13 13)"/><text x="13" y="16.2" text-anchor="middle" fill="#FAFAFB" font-size="8.5" font-weight="700">62</text></svg>
+        <svg width="26" height="26" viewBox="0 0 26 26"><circle cx="13" cy="13" r="10" fill="none" stroke="rgba(255,255,255,.14)" stroke-width="2.6"/><circle cx="13" cy="13" r="10" fill="none" stroke="#4ADE9B" stroke-width="2.6" stroke-dasharray="49 62.8" stroke-linecap="round" transform="rotate(-90 13 13)"/><text x="13" y="16.2" text-anchor="middle" fill="#FAFAFB" font-size="8.5" font-weight="700">78</text></svg>
+        <svg width="26" height="26" viewBox="0 0 26 26"><circle cx="13" cy="13" r="10" fill="none" stroke="rgba(255,255,255,.14)" stroke-width="2.6"/><circle cx="13" cy="13" r="10" fill="none" stroke="#FBBF4D" stroke-width="2.6" stroke-dasharray="25.8 62.8" stroke-linecap="round" transform="rotate(-90 13 13)"/><text x="13" y="16.2" text-anchor="middle" fill="#FAFAFB" font-size="8.5" font-weight="700">41</text></svg>
+      </div>
+      <div class="stack-seg">
+        <div class="b-back"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="#8A8E96" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg></div>
+        <div class="b-front"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#FAFAFB" stroke-width="1.8"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-6 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/></svg></div>
+      </div>
+      <div class="icon-btn" style="width:26px"><svg viewBox="0 0 24 24" width="18" height="18" fill="#B9BCC2"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg></div>
+    </div>
+    <div class="chat-body">
+      <div class="msg-human">把 overview.js 里 wait 态的展示改成优先问题文本，改完跑一下回归。</div>
+      <div class="msg-time">07:38 · 复制</div>
+      <div class="think-row"><span>思考了 12s</span><span style="color:#ABA5FF;margin-left:8px">展开 ▸</span></div>
+      <div class="tool-group">
+        <div class="tool-line"><span class="ok">✓</span><span>读取 5 个文件 · 搜索 ovNowHtml</span><span class="dur">1.2s ▸</span></div>
+        <div class="tool-line"><span class="ok">✓</span><span>编辑 overview.js</span><span style="color:#4ADE9B;font-size:11px;font-weight:700;margin-left:6px">+12</span><span style="color:#FF6B6B;font-size:11px;font-weight:700;margin-left:4px">-3</span><span class="dur">▾</span></div>
+        <div class="diff-box"><div class="d-del">- const now = ovText(r.last);</div><div class="d-add">+ const now = r.state === 'wait' ? ovNowHtml(r)</div><div class="d-add">+   : ovText(r.tasks?.current || r.last);</div></div>
+      </div>
+      <div class="msg-ai">改动就这一处，已把 <code>wait</code> 态优先展示问题文本。写入前需要你确认，确认后我接着跑回归测试。</div>
+      <div class="note-pill">提示：会话内搜索与过滤条默认收起，点下方搜索图标展开</div>
+      <div class="turn-nav"><span>↑</span><span>↓</span></div>
+    </div>
+    <div class="qn-bar">
+      <div class="qn-head"><i></i><span>待确认 · 文件改动</span></div>
+      <div class="qn-title">修改 app/js/overview.js：wait 态优先展示问题文本</div>
+      <div class="qn-btns"><span class="pri">允许</span><span class="err">拒绝</span><span>查看 Diff</span></div>
+    </div>
+    <div class="composer-wrap">
+      <div class="composer-meta"><span>耗时 01:16</span><span class="perf-pill">42 tok/s</span></div>
+      <div class="composer">
+        <div class="chat-tools"><span class="ct-btn model">gpt-6.2-sol ▾</span><span class="ct-btn">项目/会话</span><span class="ct-btn">文件</span><span class="ct-btn">Diff</span><span class="ct-btn new">＋ 新建</span></div>
+        <div class="input-row"><span class="input-ph">发给 Codex…</span><span class="mic-btn"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#B9BCC2" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span></div>
+        <div class="send-row"><span class="s-ic">＋</span><span class="s-ic">图</span><span class="s-ic">档</span><span class="s-ic"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#B9BCC2" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span><span class="s-ic">↑</span><span class="s-ic">↓</span><span class="send-btn">发送 ↑</span></div>
+      </div>
+    </div>
+    <div class="caption-strip"><b>2 · 会话页</b>：单行顶栏+三圆环用量+保留菜单，去 Plan 补文件/Diff，搜索按需展开</div>
+  </section>
+
+  <!-- 3. 设备页 -->
+  <section class="phone">
+    <div class="ov-top">
+      <div class="ov-scope"><span class="dot"></span><span>全部电脑</span><span class="chev">▾</span></div>
+      <div class="icon-btn"><svg viewBox="0 0 24 24" width="18" height="18" fill="#B9BCC2"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg></div>
+    </div>
+    <div class="dev-main">
+      <div class="sec-head"><h2>发起电脑</h2><span class="mini-btn">刷新</span></div>
+      <div class="dev-card source">
+        <div class="dev-top"><div><div class="dev-name">lihe · MS-7D94</div><div class="dev-meta">Linux · 中继 v572 · 128 ms</div></div><span class="st-pill ok"><i></i>在线</span></div>
+        <div class="cap-grid"><span class="cap"><i></i>Codex <small>后台</small></span><span class="cap"><i></i>Claude <small>后台</small></span><span class="cap"><i></i>Devin <small>桌面同步</small></span><span class="cap"><i></i>文件</span><span class="cap"><i></i>终端</span><span class="cap"><i></i>手机</span></div>
+        <div class="btn-row"><span class="act pri">电脑互控</span><span class="act pri">手机控制</span><span class="act">查看详情</span><span class="act" style="margin-left:auto;color:#B9BCC2">图形视图 ↗</span></div>
+      </div>
+      <div class="grp-title">已配对电脑 · 2</div>
+      <div class="dev-card">
+        <div class="dev-top"><div><div class="dev-name">NUC · oem-NUC10i7FNK</div><div class="dev-meta">Linux · 中继 v572 · 462 ms</div></div><span class="st-pill ok"><i></i>在线</span></div>
+        <div class="ws-box"><div><div class="ws-name">远端工作区 · adxr_ws</div><div class="ws-sub">跨机已连 · 已登记授权</div></div><span style="color:#8A8E96">▾</span></div>
+        <div class="btn-row"><span class="act">查看详情</span><span class="act">Scope / Armed</span></div>
+      </div>
+      <div class="dev-card" style="opacity:.78">
+        <div class="dev-top"><div><div class="dev-name">rong · MS-7E24</div><div class="dev-meta">Linux · 上次在线 2 天前</div></div><span class="st-pill off"><i></i>离线</span></div>
+        <div class="btn-row"><span class="act pri">重新连接</span><span class="act">查看详情</span></div>
+      </div>
+    </div>
+    <div class="ov-tabs">
+      <div class="ov-tab"><div class="ic"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#8A8E96" stroke-width="1.8"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></svg><span class="tab-badge">2</span></div><span>概览</span></div>
+      <div class="ov-tab"><div class="ic"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#8A8E96" stroke-width="1.7"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M3 13h18"/></svg><span class="tab-badge">1</span></div><span>工作台</span></div>
+      <div class="ov-tab on"><div class="ic"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#ABA5FF" stroke-width="1.8"><rect x="2.5" y="4" width="7" height="6" rx="1.2"/><rect x="14.5" y="14" width="7" height="6" rx="1.2"/><path d="M6 10v2h12v2"/></svg></div><span>设备</span></div>
+    </div>
+    <div class="caption-strip"><b>3 · 设备页</b>：保留互控/手机控制/工作区授权，去内部术语，不重复放图形开关</div>
+  </section>
+
+  <!-- 4. 图形视图 -->
+  <section class="phone">
+    <div class="ov-top">
+      <div class="ov-scope"><span class="dot"></span><span>全部电脑</span><span class="chev">▾</span></div>
+      <div class="view-seg"><span>列表</span><span class="on">图形</span></div>
+      <div class="icon-btn"><svg viewBox="0 0 24 24" width="18" height="18" fill="#B9BCC2"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg></div>
+    </div>
+    <div class="graph-stage">
+      <div class="graph-controls"><span class="g-pill">仅看活跃 · 5 个会话</span><span class="g-pill">重置布局</span></div>
+      <svg viewBox="0 0 390 480" width="390" height="480" style="display:block">
+        <g stroke="rgba(255,255,255,0.18)" stroke-width="1.4" fill="none">
+          <path d="M135 104 C135 130, 122 136, 122 157"/><path d="M255 104 C255 130, 268 136, 268 157"/><path d="M135 104 C178 130, 232 136, 268 157" stroke-opacity="0.45"/>
+          <line x1="154" y1="184" x2="236" y2="184" stroke="#FBBF4D" stroke-dasharray="4 4" stroke-opacity="0.8"/>
+          <path d="M122 212 C122 240, 76 248, 76 274"/><path d="M122 212 C122 240, 168 248, 168 274"/><path d="M268 212 C268 240, 294 248, 294 274"/>
+          <path d="M76 318 C76 344, 58 354, 58 378" stroke="#FBBF4D" stroke-opacity="0.75"/><path d="M76 318 C76 344, 130 354, 130 381" stroke="#8F87FF" stroke-opacity="0.75"/>
+          <path d="M168 318 C168 344, 202 354, 202 381" stroke="#4ADE9B" stroke-opacity="0.65"/><path d="M294 318 C294 344, 278 354, 278 381" stroke="#FF6B6B" stroke-opacity="0.7"/>
+          <path d="M294 318 C294 344, 342 354, 342 381" stroke="#8F87FF" stroke-opacity="0.7"/>
+        </g>
+        <text x="195" y="177" text-anchor="middle" fill="#FBBF4D" font-size="9.5">跨机已连</text>
+        <g transform="translate(135,84)"><text y="-26" text-anchor="middle" fill="#8A8E96" font-size="9.5">PWA 入口</text><circle r="20" fill="#1B1D24" stroke="#8F87FF" stroke-width="1.5"/><text y="4" text-anchor="middle" fill="#E8E9EB" font-size="10.5" font-weight="600">手机</text></g>
+        <g transform="translate(255,84)"><text y="-26" text-anchor="middle" fill="#8A8E96" font-size="9.5">已授权模型</text><circle r="20" fill="#1B1D24" stroke="rgba(255,255,255,0.28)" stroke-width="1.5"/><text y="4" text-anchor="middle" fill="#E8E9EB" font-size="10.5" font-weight="600">MCP</text></g>
+        <g transform="translate(122,184)"><circle r="27" fill="#17221E" stroke="#4ADE9B" stroke-width="1.6"/><text y="1" text-anchor="middle" fill="#FAFAFB" font-size="12" font-weight="700">lihe</text><text y="14" text-anchor="middle" fill="#4ADE9B" font-size="9.5">128ms</text></g>
+        <g transform="translate(268,184)"><circle r="27" fill="#17221E" stroke="#4ADE9B" stroke-width="1.6"/><text y="1" text-anchor="middle" fill="#FAFAFB" font-size="12" font-weight="700">NUC</text><text y="14" text-anchor="middle" fill="#4ADE9B" font-size="9.5">462ms</text></g>
+        <g transform="translate(76,296)"><circle r="21" fill="#1A1B22" stroke="rgba(255,255,255,0.24)" stroke-width="1.4"/><text y="4" text-anchor="middle" fill="#FAFAFB" font-size="10.5" font-weight="700">Codex</text></g>
+        <g transform="translate(168,296)"><circle r="21" fill="#1A1B22" stroke="rgba(255,255,255,0.24)" stroke-width="1.4"/><text y="4" text-anchor="middle" fill="#FAFAFB" font-size="10.5" font-weight="700">Claude</text></g>
+        <g transform="translate(294,296)"><circle r="21" fill="#1A1B22" stroke="rgba(255,255,255,0.24)" stroke-width="1.4"/><text y="4" text-anchor="middle" fill="#FAFAFB" font-size="10.5" font-weight="700">agy</text></g>
+        <g transform="translate(58,402)"><circle r="23" fill="#2A2214" stroke="#FBBF4D" stroke-width="2.2"/><text y="3" text-anchor="middle" fill="#FDE2A6" font-size="10" font-weight="700">09b8</text><text y="36" text-anchor="middle" fill="#FBBF4D" font-size="9.5" font-weight="600">待确认</text></g>
+        <g transform="translate(130,402)"><circle r="20" fill="#1D1B2D" stroke="#8F87FF" stroke-width="1.6"/><text y="3" text-anchor="middle" fill="#E8E9EB" font-size="10" font-weight="600">v573</text><text y="34" text-anchor="middle" fill="#ABA5FF" font-size="9.5">回归中</text></g>
+        <g transform="translate(202,402)"><circle r="20" fill="#16241F" stroke="#4ADE9B" stroke-width="1.5"/><text y="3" text-anchor="middle" fill="#E8E9EB" font-size="10" font-weight="600">文档</text><text y="34" text-anchor="middle" fill="#4ADE9B" font-size="9.5">已完成</text></g>
+        <g transform="translate(278,402)"><circle r="20" fill="#2A1819" stroke="#FF6B6B" stroke-width="1.6"/><text y="3" text-anchor="middle" fill="#FFD1D1" font-size="10" font-weight="600">探查</text><text y="34" text-anchor="middle" fill="#FF6B6B" font-size="9.5">失败</text></g>
+        <g transform="translate(342,402)"><circle r="20" fill="#1D1B2D" stroke="#8F87FF" stroke-width="1.6"/><text y="3" text-anchor="middle" fill="#E8E9EB" font-size="10" font-weight="600">传输</text><text y="34" text-anchor="middle" fill="#ABA5FF" font-size="9.5">运行中</text></g>
+      </svg>
+      <div class="graph-legend"><span class="lg"><i style="background:#FBBF4D"></i>待确认</span><span class="lg"><i style="background:#8F87FF"></i>运行中</span><span class="lg"><i style="background:#4ADE9B"></i>已完成</span><span class="lg"><i style="background:#FF6B6B"></i>失败</span><span class="lg" style="color:#62666E">空闲留列表</span></div>
+    </div>
+    <div class="bottom-sheet">
+      <div class="handle"></div>
+      <div class="sh-head"><div class="ag-pill">Cx</div><div class="sh-info"><div class="sh-title">RA MCP Task 09b8be16</div><div class="sh-sub">lihe · remote-agent · Codex · 后台</div></div><span class="sh-badge">待确认 · 12m</span></div>
+      <div class="sh-desc">agy 桌面探查第三轮已完成，等你确认是否接入桌面传输并继续回归。</div>
+      <div class="sh-btns"><span class="sh-btn pri">打开对话</span><span class="sh-btn">在列表中定位</span></div>
+    </div>
+    <div class="ov-tabs">
+      <div class="ov-tab on"><div class="ic"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#ABA5FF" stroke-width="1.8"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></svg><span class="tab-badge">2</span></div><span>概览</span></div>
+      <div class="ov-tab"><div class="ic"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#8A8E96" stroke-width="1.7"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M3 13h18"/></svg><span class="tab-badge">1</span></div><span>工作台</span></div>
+      <div class="ov-tab"><div class="ic"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#8A8E96" stroke-width="1.8"><rect x="2.5" y="4" width="7" height="6" rx="1.2"/><rect x="14.5" y="14" width="7" height="6" rx="1.2"/><path d="M6 10v2h12v2"/></svg></div><span>设备</span></div>
+    </div>
+    <div class="caption-strip"><b>4 · 图形视图</b>：概览单入口 + 扁平 2D 活跃子图 + 底部抽屉双向定位</div>
+  </section>
+
+  <!-- 5. 终端页 -->
+  <section class="phone">
+    <div class="chat-header">
+      <div class="back-btn"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#ABA5FF" stroke-width="2.2"><path d="M15 5l-7 7 7 7"/></svg></div>
+      <div class="title-box"><div class="avatar">&gt;_<span class="ok-dot"></span></div><div class="t-labels"><div class="t-name">RA 终端</div><div class="t-proj">lihe · ~/adxr_ws/src/remote-agent</div></div></div>
+      <div class="stack-seg">
+        <div class="b-back"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="#8A8E96" stroke-width="1.8"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-6 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/></svg></div>
+        <div class="b-front"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#FAFAFB" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg></div>
+      </div>
+      <div class="icon-btn" style="width:28px"><svg viewBox="0 0 24 24" width="18" height="18" fill="#B9BCC2"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg></div>
+    </div>
+    <div class="term-stage">
+      <div><span class="t-p">lihe@MS-7D94</span>:<span class="t-path">~/adxr_ws/src/remote-agent</span>$ npm run check</div>
+      <div class="t-ok">✓ lint · typecheck · unit (479) · ui-smoke</div>
+      <div class="t-mut">check: 6 passed in 14.2s</div><br>
+      <div><span class="t-p">lihe@MS-7D94</span>:<span class="t-path">~/adxr_ws/src/remote-agent</span>$ git status -sb</div>
+      <div class="t-warn">## repair/v566...origin/repair/v566</div>
+      <div> M app/app.css</div><div> M app/js/overview.js</div><br>
+      <div><span class="t-p">lihe@MS-7D94</span>:<span class="t-path">~/adxr_ws/src/remote-agent</span>$ <span class="cursor"></span></div>
+      <div class="term-hint">密码框默认收起（点下方「密码输入」再展开），把高度留给终端输出</div>
+    </div>
+    <div class="composer-wrap" style="padding-top:8px;border-top:1px solid var(--line)">
+      <div class="composer">
+        <div class="term-tools"><span class="tt-btn pri">终端列表 ▾</span><span class="tt-btn">密码输入</span><span class="tt-btn">复制</span><span class="tt-btn">全选</span><span class="tt-btn">更多</span></div>
+        <div class="input-row"><span class="input-ph">输入命令…</span></div>
+        <div class="send-row"><span class="k-btn err">中断</span><span class="k-btn">Tab</span><span class="k-btn">↑</span><span class="k-btn">↓</span><span class="k-btn">↵</span><span class="send-btn">发送 ↑</span></div>
+      </div>
+    </div>
+    <div class="caption-strip"><b>5 · 终端页</b>：顶栏改回 RA 终端 + 保留菜单，密码框按需展开，保留中断/Tab 行</div>
+  </section>
+
+  <!-- 6. 工作台首页 -->
+  <section class="phone">
+    <div class="ov-top">
+      <div class="ov-scope"><span class="dot"></span><span>全部电脑</span><span class="chev">▾</span></div>
+      <div class="icon-btn"><svg viewBox="0 0 24 24" width="18" height="18" fill="#B9BCC2"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg></div>
+    </div>
+    <div class="wb-main">
+      <div class="sum-row"><span class="stat-pill"><i style="background:#FBBF4D"></i>待你决定<b>1</b></span><span class="stat-pill"><i style="background:#8F87FF"></i>运行中<b>1</b></span><span class="stat-pill"><i style="background:#4ADE9B"></i>已完成<b>3</b></span></div>
+      <div class="sec-h warn"><span>工作台待处理 · 1</span><span>不混入概览页</span></div>
+      <div class="attn-card">
+        <div class="attn-top"><span class="attn-tag">主 Agent 提问 · Claude</span><span style="font-size:10.5px;color:#8A8E96">lihe · 3 分钟前</span></div>
+        <div class="attn-title">UI 方案收口与回归编排</div>
+        <div class="attn-desc">agy 桌面传输是否本轮一起接入，还是先只改前端样式与排序？</div>
+        <div class="btn-row"><span class="act pri">打开主对话</span><span class="act">查看任务</span></div>
+      </div>
+      <div class="sec-h"><span>自主编排工作台 · lihe</span><span style="color:#ABA5FF">＋ 新建工作台</span></div>
+      <div class="wb-card">
+        <div class="wb-head"><div class="stack-ico"><span>Cl</span><span>Cx</span></div><div><div class="wb-title">v573 夜间回归编排</div><div class="wb-sub">主 Agent Claude · 均衡 · 2 个子任务</div></div><span class="wb-badge">运行中</span></div>
+        <div class="wb-cur">Codex 正在跑全量回归 312/479，完成后自动汇总证据。</div>
+        <div class="wb-foot"><div class="seg-bar"><i style="width:58%;background:#4ADE9B"></i><i style="width:25%;background:#8F87FF"></i><i style="width:17%;background:#FBBF4D"></i></div><span class="wb-num">7<small>/12 项</small></span></div>
+      </div>
+      <div class="sec-h" style="margin-top:4px"><span>关联跨设备操作</span><span style="font-size:11px">最近回执</span></div>
+      <div class="ra-box">
+        <div class="ra-row"><div><div class="ra-name">列出工作区文件</div><div class="ra-meta">lihe → NUC · adxr_ws · 10:42</div></div><span class="ra-ok">已完成 ▸</span></div>
+        <div class="ra-row"><div><div class="ra-name">读取日志 status.log</div><div class="ra-meta">lihe → NUC · adxr_ws · 10:38</div></div><span class="ra-ok">已完成 ▸</span></div>
+      </div>
+    </div>
+    <div class="ov-tabs">
+      <div class="ov-tab"><div class="ic"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#8A8E96" stroke-width="1.8"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></svg><span class="tab-badge">2</span></div><span>概览</span></div>
+      <div class="ov-tab on"><div class="ic"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#ABA5FF" stroke-width="1.7"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M3 13h18"/></svg><span class="tab-badge">1</span></div><span>工作台</span></div>
+      <div class="ov-tab"><div class="ic"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="#8A8E96" stroke-width="1.8"><rect x="2.5" y="4" width="7" height="6" rx="1.2"/><rect x="14.5" y="14" width="7" height="6" rx="1.2"/><path d="M6 10v2h12v2"/></svg></div><span>设备</span></div>
+    </div>
+    <div class="caption-strip"><b>6 · 工作台首页</b>：对齐底部工作台 Tab（待处理/编排进度/跨设备操作回执）</div>
+  </section>
+
+  <!-- 7. 主菜单与独立用量抽屉 -->
+  <section class="phone">
+    <div class="split-wrap">
+      <div class="sheet-card">
+        <div class="handle"></div>
+        <div class="sh-top"><h3>菜单</h3><div class="sh-icons"><span class="sh-ic"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#B9BCC2" stroke-width="1.8"><path d="M7 16V4m0 0-4 4m4-4 4 4m6 0v12m0 0-4-4m4 4 4-4"/></svg></span><span class="sh-ic"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#B9BCC2" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span><span class="sh-ic"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#B9BCC2" stroke-width="1.8"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4"/></svg></span></div></div>
+        <div class="opt"><div><div class="opt-l">默认进入</div><div class="opt-sub">下次打开或刷新生效</div></div><div class="seg-mini"><span class="on">缩略图</span><span>会话内容</span></div></div>
+        <div class="opt"><div class="opt-l">批量管理会话</div><span style="color:#8A8E96">›</span></div>
+        <div class="grp-row"><span>Agent 与连接（开机启动 / 设备 / Hub）</span><span>›</span></div>
+        <div class="grp-row"><span>应用设置与帮助（通知 / 主题 / 开发者）</span><span>›</span></div>
+        <div class="ver">网页版本 v572（不重复放底部 3 Tab 导航项）</div>
+      </div>
+      <div class="sheet-card">
+        <div class="handle"></div>
+        <div class="sh-top" style="margin-bottom:4px"><h3>上下文与额度说明</h3><span style="font-size:11px;color:#8A8E96">点顶栏圆环弹出</span></div>
+        <div class="u-row">
+          <div class="u-ring"><svg width="56" height="56" viewBox="0 0 56 56"><circle cx="28" cy="28" r="22" fill="none" stroke="rgba(255,255,255,.12)" stroke-width="4.5"/><circle cx="28" cy="28" r="22" fill="none" stroke="#8F87FF" stroke-width="4.5" stroke-dasharray="85.7 138.2" stroke-linecap="round" transform="rotate(-90 28 28)"/><text x="28" y="32" text-anchor="middle" fill="#FAFAFB" font-size="13" font-weight="700">62%</text></svg><div class="u-lbl">上下文</div><div class="u-sub">已用 62%</div></div>
+          <div class="u-ring"><svg width="56" height="56" viewBox="0 0 56 56"><circle cx="28" cy="28" r="22" fill="none" stroke="rgba(255,255,255,.12)" stroke-width="4.5"/><circle cx="28" cy="28" r="22" fill="none" stroke="#4ADE9B" stroke-width="4.5" stroke-dasharray="107.8 138.2" stroke-linecap="round" transform="rotate(-90 28 28)"/><text x="28" y="32" text-anchor="middle" fill="#FAFAFB" font-size="13" font-weight="700">78%</text></svg><div class="u-lbl">5 小时额度</div><div class="u-sub">剩余 78%</div></div>
+          <div class="u-ring"><svg width="56" height="56" viewBox="0 0 56 56"><circle cx="28" cy="28" r="22" fill="none" stroke="rgba(255,255,255,.12)" stroke-width="4.5"/><circle cx="28" cy="28" r="22" fill="none" stroke="#FBBF4D" stroke-width="4.5" stroke-dasharray="56.7 138.2" stroke-linecap="round" transform="rotate(-90 28 28)"/><text x="28" y="32" text-anchor="middle" fill="#FAFAFB" font-size="13" font-weight="700">41%</text></svg><div class="u-lbl">每周额度</div><div class="u-sub">剩余 41%</div></div>
+        </div>
+        <div class="u-meta">模型 · gpt-6.2-sol · 最近更新 16:48<br>两个独立抽屉：主菜单不含用量，用量仅点顶栏圆环弹出。</div>
+        <div class="u-btn">刷新数据</div>
+      </div>
+    </div>
+    <div class="caption-strip"><b>7 · 独立抽屉对照</b>：上为主菜单，下为点顶栏圆环弹出的用量详情</div>
+  </section>
+</div>
+</body>
+</html>

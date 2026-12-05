@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../../agents/definitions.mjs';
 import { helpersCall } from '../../page/build.mjs';
 import { nativeWindow } from '../../native-windows.mjs';
 import { ConversationRef } from '../../session/binding.mjs';
@@ -18,7 +19,7 @@ async function stopFromComposer(context, cdp, scope) {
 }
 
 // Once a thread exists, use its exact native stop operation.
-export async function stopWindowThread(message) {
+export async function stopWindowThread(message, stop) {
   const binding = ConversationRef.capture(this), { cdp, key: scope, app, threadId: thread } = binding;
   if (message.sel && message.sel !== scope) return;
   const source = nativeWindow(cdp);
@@ -27,10 +28,9 @@ export async function stopWindowThread(message) {
   if (!thread) return stopFromComposer(this, cdp, scope);
   await this.assertSelectedThread();
   binding.assertCurrent(this);
-  const target = app === 'devin' && message.devinTurnId != null ? { phoneTurnId: message.devinTurnId } : null;
+  const target = agentDefinitions[app]?.ui?.chat?.nativeTextQuestion && message.devinTurnId != null ? { phoneTurnId: message.devinTurnId } : null;
   const action = `nativeSessionAction(${JSON.stringify(app)}, ${JSON.stringify(thread)}, 'stop'${target ? ', ' + JSON.stringify(target) : ''})`;
-  const confirmed = app === 'codex' && source
-    ? await source.composerCall(action, { app, threadId: thread }) : await cdp.evaluate(helpersCall(action));
+  const confirmed = stop ? await stop(cdp, source, thread) : await cdp.evaluate(helpersCall(action));
   if (binding.isCurrent(this)) {
     this.emit({ t: 'status', ok: confirmed === true, msg: confirmed === true
       ? '已请求停止，正在核对原生状态' : '停止结果未确认，请核对原生运行状态' });

@@ -134,7 +134,7 @@ function observeManagement(c, targets) {
 async function nativeSession(c, target) {
   c.check(c.owned.includes(target) && target.app === 'opencode' && target.comp === c.computer
     && target.thread && target.root && target.owned, '原生直读限于本轮登记的 OpenCode 会话');
-  const { OpenCodeClient } = await import('../../../server/opencode/client.mjs');
+  const { OpenCodeClient } = await import('../../../server/drivers/opencode/client.mjs');
   const client = new OpenCodeClient(c.options.registryConfig?.relay?.env?.OPENCODE_URL);
   try {
     const result = await client.request('/session/' + encodeURIComponent(target.thread),

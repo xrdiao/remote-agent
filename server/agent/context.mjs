@@ -221,8 +221,7 @@ export class AgentContext extends AgentServices {
     try {
     await this.assertSelectedThread();
     if (sel != null && sel !== this.selectionKey()) throw new Error('会话已切换，请使用当前会话的按钮');
-    const terminalDecision = this.app === 'cursor' && actionId && (label === 'Run' || label === 'Skip')
-      && await this.cdp.evaluate(helpersCall(`nativeSessionAction('cursor', ${JSON.stringify(this.threadId)}, 'terminalPermission', ${JSON.stringify({ item, actionId, label })})`));
+    const terminalDecision = await ADAPTERS[this.app]?.answerTerminalButton?.call(this, item, actionId, label);
     if (!terminalDecision) {
       const pos = await this.cdp.evaluate(helpersCall(`locate(${JSON.stringify(String(item))}, ${Number(n) || 0}, ${JSON.stringify(actionId || '')}, ${JSON.stringify(label || '')})`));
       if (!pos) { await this.pollChat(true); throw new Error('请求已更新，请查看最新选项'); }

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, computerId, listDevices, needsTotp, pairingSession } from '../../../lib/auth.mjs';
 import { requestPairing, entryStatus } from '../../http/entries.mjs';
+import { clientIp } from '../../http/ratelimit.mjs';
 
 const AUTHORIZATION_VERSION = 2;
 const random = () => crypto.randomBytes(32).toString('base64url');
@@ -77,10 +78,19 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
     for(const k of ['clients','codes','tokens'])db[k]=db[k].filter(v=>v.exp>now);
     for(const [k,v] of transactions)if(v.exp<now)transactions.delete(k);
   }
+  let cleanupRatesAt = 0;
   function limit(req){
-    const ip=String((!pairing && req.headers['cf-connecting-ip'])||req.socket.remoteAddress||'').slice(0,130);
-    const now=Date.now(),a=(rates.get(ip)||[]).filter(t=>now-t<60000);a.push(now);rates.set(ip,a);
-    return a.length>12;
+    const ip = String(pairing ? req.socket.remoteAddress || '' : clientIp(req)).slice(0, 130);
+    const now = Date.now();
+    if (now >= cleanupRatesAt) {
+      cleanupRatesAt = now + 60000;
+      for (const [address, times] of rates) if (times.at(-1) <= now - 60000) rates.delete(address);
+    }
+    const a = (rates.get(ip) || []).filter(t => now - t < 60000);
+    if (a.length >= 12) return true;
+    a.push(now);
+    rates.set(ip, a);
+    return false;
   }
   const metadata={resource,authorization_servers:[issuer],scopes_supported:['ra:read','ra:control']};
   const server={issuer,authorization_endpoint:issuer+'/oauth/authorize',token_endpoint:issuer+'/oauth/token',
@@ -111,10 +121,19 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
   const challenge=res=>json(res,401,{error:'authentication_required'},
     {'www-authenticate':'Bearer resource_metadata="'+issuer+'/.well-known/oauth-protected-resource"'});
   function register(req,res,value){
-    if(limit(req)||db.clients.length>=100)return error(res,'registration_limit',429);
+    if (limit(req)) return error(res, 'registration_limit', 429);
     if(!Array.isArray(value?.redirect_uris)||!value.redirect_uris.length||value.redirect_uris.length>8||
       !value.redirect_uris.every(validRedirect)||typeof value.client_name!=='string'||value.client_name.length>100||
       value.token_endpoint_auth_method && value.token_endpoint_auth_method!=='none')return error(res,'invalid_client_metadata');
+    if (db.clients.length >= 100) {
+      // Anonymous registrations cannot permanently take all client slots.
+      const protectedClients = new Set([...db.codes, ...db.tokens,
+        ...[...transactions.values()].filter(tx => tx.request)].map(row => row.client));
+      const index = db.clients.findIndex(client => !protectedClients.has(client.id));
+      if (index === -1) return error(res, 'registration_limit', 429);
+      const [expired] = db.clients.splice(index, 1);
+      for (const [id, tx] of transactions) if (tx.client === expired.id) transactions.delete(id);
+    }
     const row={id:random(),name:value.client_name.slice(0,100),redirects:value.redirect_uris,exp:Date.now()+90*86400000};
     db.clients.push(row);persist();
     return json(res,201,{client_id:row.id,client_name:row.name,redirect_uris:row.redirects,
@@ -147,7 +166,12 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
         : 'invalid_authorization_request';
       return error(res, type);
     }
-    if(transactions.size>=24)return error(res,'too_many_pairings',429);
+    if (limit(req)) return error(res, 'rate_limited', 429);
+    if (transactions.size >= 24) {
+      const oldest = [...transactions.values()].find(tx => !tx.request);
+      if (!oldest) return error(res, 'too_many_pairings', 429);
+      transactions.delete(oldest.id);
+    }
     const id=random(),tx={id,client:c.id,clientName:c.name,redirect,state,scope,
       challenge:q.get('code_challenge'),exp:Date.now()+600000,request:null};
     transactions.set(id,tx);

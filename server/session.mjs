@@ -1,9 +1,7 @@
-import { isWindowlessUi } from './agents/definitions.mjs';
 import { parseAgentRef } from '../lib/shared-rules.mjs';
-import { samePath } from '../lib/platform.mjs';
 import { cdpRead } from './cdp.mjs';
 import { PAGE_SRC, helpersCall } from './page/build.mjs';
-import { AgentContext } from './agent/index.mjs';
+import { AgentContext } from './agent/context.mjs';
 import { savedFusion, allFusionRuns, rememberFusionMainWindow, stateOfFusionRun } from './fusion/state.mjs';
 import { FUSION_OWNER } from './fusion/owner.mjs';
 import { fusionViewers, safeFusionControllerView } from './fusion/presenter.mjs';
@@ -21,10 +19,10 @@ import { nativeWindow } from './native-windows.mjs';
 import { captureOperation } from './operations.mjs';
 import { ConnectionView } from './session/connection-view.mjs';
 import { bindingMethods } from './session/navigation.mjs';
-import { ConversationRef } from './session/binding.mjs';
+import { isCurrentMcpMutation, isSessionMutationMessage, withSessionMutation } from './session/mutation.mjs';
+import { ConversationRef, isBackendBinding } from './session/binding.mjs';
 import { subscriptionMethods } from './session/subscriptions.mjs';
-import { codexBackend } from './codex/state.mjs';
-import { openCode } from './opencode/state.mjs';
+import { agentDefinitions, isHeadlessAgent, isWindowAgent } from './agents/definitions.mjs';
 
 export async function withTemporarySession(client, deviceId, action) {
   const session = new Session(client, deviceId);
@@ -35,16 +33,9 @@ export async function withTemporarySession(client, deviceId, action) {
 function chatImageContext(session, selection, thread) {
   const binding = ConversationRef.capture(session);
   if (!thread || thread !== binding.threadId || selection !== binding.key) return {};
-  if (binding.codexBackend) {
-    const native = codexBackend.threads.get(thread);
-    return native?.id === thread && samePath(native.cwd, binding.codexDirectory)
-      ? { root: binding.codexDirectory, childRoots: codexBackend.childChats.get(thread) } : {};
-  }
-  if (binding.app === 'opencode') {
-    const native = openCode.sessions.get(thread);
-    return native?.id === thread && samePath(native.directory, binding.openCodeDirectory)
-      ? { root: binding.openCodeDirectory } : {};
-  }
+  const image = AGENT_REGISTRY[binding.app]?.adapter.imageContext?.(binding, thread);
+  if (image) return image;
+  if (isHeadlessAgent(binding.app)) return { root: binding.windowId };
   const project = binding.sessionProject;
   const owner = project?.selection === binding.key && project.generation === binding.sel ? project.imageProject : null;
   return { root: owner?.root, host: owner?.host, wsUrl: binding.cdp?.wsUrl };
@@ -98,7 +89,7 @@ export class Session extends AgentContext {
       const app = obj.app || this.app;
       obj = { ...obj, list: sessionRows(app, catalogSessions(app, obj.list || [], this.windowId)) };
       this.sessionEntries = new Map(obj.list.filter(row => !row.ui).map(row => [row.id, { ...row, app: obj.app || this.app }]));
-      if (app === 'codex') obj = { ...obj, list: obj.list.map(row => {
+      if (agentDefinitions[app]?.ui?.window?.sharedEntry) obj = { ...obj, list: obj.list.map(row => {
         if (row.dormant) return row;
         const { workspace, host, ...view } = row;
         return view;
@@ -106,13 +97,13 @@ export class Session extends AgentContext {
     }
     if (obj?.t === 'attached' && !obj.closed && AGENT_REGISTRY[obj.app]?.capabilities) {
       obj = { ...obj, capabilities: obj.capabilities || AGENT_REGISTRY[obj.app].capabilities };
-      if (obj.ready && !this.fusionBinding && !this.codexBackend && ['codex', 'devin', 'cursor'].includes(obj.app))
+      if (obj.ready && !this.fusionBinding && !isBackendBinding(this) && isWindowAgent(obj.app))
         bindProjectWindow(obj.app, obj.windowId);
     }
     if ((obj?.t === 'chat' || obj?.t === 'attached') && obj.sel && obj.chat) {
       if (!this.fusionBinding && this.bindingReady && obj.sel === this.selectionKey() && !obj.cached
           && (!obj.chat.readonly || obj.chat.empty) && !obj.chat.subagent
-          && obj.chat.thread === this.threadId && ['cursor', 'devin', 'codex'].includes(this.app)
+          && obj.chat.thread === this.threadId && !isBackendBinding(this) && isWindowAgent(this.app)
           && this.rememberedSelection !== obj.sel && this.rememberingSelection?.generation !== this.sel) {
         const binding = ConversationRef.capture(this);
         const selection = { id: this.targetId, app: this.app, windowId: this.windowId, threadId: this.threadId };
@@ -162,7 +153,7 @@ export class Session extends AgentContext {
   }
 
   async readPrefetchedMenus() {
-    if (this.app === 'codex') {
+    if (agentDefinitions[this.app]?.ui?.window?.deferMenuPrefetch) {
       if (this.bindingReady && this.mode === 'chat' && this.threadId) await this.adapter.readModelMenu.call(this, 'model');
       return;
     }
@@ -206,12 +197,12 @@ export class Session extends AgentContext {
   }
 
   async handle(msg) {
-    const command = this.app === 'codex' && (['send', 'pickMenu', 'queue', 'codexRequest', 'codexPlan', 'codexPick'].includes(msg.t)
+    const command = agentDefinitions[this.app]?.ui?.window?.serialNativeCommands && (['send', 'pickMenu', 'queue', 'codexRequest', 'codexPlan', 'codexPick'].includes(msg.t)
       || msg.t === 'codexGoal' && msg.action !== 'read')
       && !(msg.t === 'send' && msg.submit === false) && !(msg.t === 'queue' && msg.action === 'read');
     if (!command || this.agentControlCommand === this.threadId) return this.handleSelected(msg);
     const binding = ConversationRef.capture(this);
-    return codexBackend.runCommand(binding.threadId || this, () => {
+    return this.adapter.runSelectedCommand(binding.threadId || this, () => {
       cdpRead.getStore()?.throwIfAborted();
       return this.handleSelected(msg, binding);
     });
@@ -222,23 +213,21 @@ export class Session extends AgentContext {
     if (['send', 'pickMenu', 'queue', 'question', 'codexRequest', 'codexPlan', 'codexPick', 'stop', 'opencodeQuestion', 'file', 'saveFile'].includes(msg.t)
         && msg.sel && msg.sel !== origin.key) {
       const first = this.codexFirstSend;
-      if (origin.app !== 'codex' || msg.t !== 'pickMenu' || msg.kind !== 'permission'
+      if (!agentDefinitions[origin.app]?.ui?.menu?.threadBoundPermission || msg.t !== 'pickMenu' || msg.kind !== 'permission'
           || first?.binding.key !== msg.sel || !first.successor?.isCurrent(this)) throw new Error('会话已切换，操作未执行');
       msg = { ...msg, sel: origin.key };
     }
-    if (msg.t === 'stop' && msg.codexTurnId !== undefined && !origin.codexBackend)
-      throw new Error('当前会话不再由 Codex 后台控制');
-    if (origin.codexBackend && ['send', 'pickMenu', 'queue', 'codexRequest', 'codexPlan', 'codexPick', 'stop'].includes(msg.t))
-      msg = await this.followCodexOwner(msg, origin);
-    const binding = ConversationRef.capture(this);
-    if (!origin.codexBackend || binding.codexBackend) origin.assertCurrent(this);
+    let binding = origin;
+    const prepared = this.adapter?.prepareSelectedCommand?.call(this, msg, origin);
+    if (prepared) ({ message: msg, binding } = await prepared);
+    binding.assertCurrent(this);
     if (msg.t === 'send' && msg.submit !== false && this.mode === 'chat' && !this.fusionRun?.removedAt
         && this.fusionRun?.bindings.some(row => row.id === this.fusionRun.main.bindingId
           && row.app === binding.app && row.threadId === binding.threadId))
       await cdpRead.run(null, () => this.fusionWorker().ensureMain());
     binding.assertCurrent(this);
     const route = resolveRoute(this, msg.t);
-    const execute = async () => {
+    const dispatchCurrent = async () => {
       binding.assertCurrent(this);
       if (msg.t === 'draft') {
         if (msg.sel !== this.selectionKey()) throw new Error('会话已切换，草稿未同步');
@@ -253,10 +242,12 @@ export class Session extends AgentContext {
         binding.assertCurrent(this);
       }
       const readOnly = flag(route?.readOnly, this, msg);
-      return await (readOnly || this.codexBackend || this.nativeTransport || isWindowlessUi(this.app) ? this.dispatch(msg)
+      return await (readOnly || isBackendBinding(binding) ? this.dispatch(msg)
         : this.withFocus(() => { binding.assertCurrent(this); return this.dispatch(msg); }));
     };
-    if (route?.native && this.app !== 'opencode') return execute();
+    const execute = isSessionMutationMessage(msg) && !(this.controlAuthorization && isCurrentMcpMutation(binding))
+      ? () => withSessionMutation(binding, 'pwa', dispatchCurrent) : dispatchCurrent;
+    if ((route?.native || isBackendBinding(binding)) && !agentDefinitions[this.app]?.ui?.applyNativeRouteLeases) return execute();
     const target = /^(?:project|thread):/.test(msg.id || '') ? parseAgentRef(msg.id).windowId : binding.windowId;
     if (windowOperationLocked(binding.app, target, this)) throw new Error('窗口正在批量处理会话，请稍后操作');
     const release = leaseWindow(binding.app, binding.windowId, this);
@@ -275,7 +266,7 @@ export class Session extends AgentContext {
 
   suspend() {
     this.cancelWindowReads();
-    this.releaseBackendSettings();
+    this.suspendBackend();
     this.visible = this.notifyVisible = false;
     this.invalidateChatWatchers();
     this.stopChatUpdates();

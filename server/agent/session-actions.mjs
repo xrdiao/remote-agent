@@ -1,3 +1,4 @@
+import { agentDefinitions, isDesktopDispatchAgent } from '../agents/definitions.mjs';
 import { invalidateSelection } from '../../lib/auth.mjs';
 import { parseAgentRef } from '../../lib/shared-rules.mjs';
 import { Cdp } from '../cdp.mjs';
@@ -15,15 +16,15 @@ export const methods = {
   async batchSessions(ids, requestId, remove) {
     const batch = this.sessionBatch || this.beginSessionBatch(requestId);
     if (batch.requestId !== requestId) throw new Error('已有批量操作正在执行');
-    const app = batch.app;
-    const rows = [...new Set(ids)].map(id => app === 'opencode' ? { id, app } : this.sessionEntries?.get(id)).filter(row => row?.app === app);
+    const app = batch.app, api = agentDefinitions[app]?.ui?.kind === 'api';
+    const rows = [...new Set(ids)].map(id => api ? { id, app } : this.sessionEntries?.get(id)).filter(row => row?.app === app);
     if (!rows.length) { this.sessionBatch = null; throw new Error('请刷新会话列表后重新选择'); }
     rows.sort((a, b) => Number(sessionId(app, a.id) === this.threadId) - Number(sessionId(app, b.id) === this.threadId));
     const results = [], releases = [];
     const progress = done => this.emit({ t: 'sessionBatchProgress', app, requestId, total: rows.length, results, done, cancelled: batch.cancelled });
     progress(false);
     try {
-      for (const window of new Set((app === 'opencode' ? [] : rows).map(row => /^(?:project|thread):/.test(row.id) ? parseAgentRef(row.id).windowId : this.targetId))) releases.push(leaseWindow(app, window, this, true));
+      for (const window of new Set((api ? [] : rows).map(row => /^(?:project|thread):/.test(row.id) ? parseAgentRef(row.id).windowId : this.targetId))) releases.push(leaseWindow(app, window, this, true));
       for (const row of rows) {
         if (batch.cancelled || this.app !== app) break;
         try {
@@ -31,7 +32,7 @@ export const methods = {
           const fusion = fusionBindingInUse(app, id);
           if (row.running || fusion) throw new Error('会话正在运行，已跳过');
           if (remove) await remove(row);
-          else if (app === 'codex') await this.archiveBatchSession(row);
+          else if (this.adapter?.archiveBatchSession) await this.adapter.archiveBatchSession.call(this, row);
           else {
             await this.manageSession(row.id, 'remove');
           }
@@ -45,16 +46,9 @@ export const methods = {
       progress(true);
     }
   },
-  async archiveBatchSession(row) {
-    const id = sessionId('codex', row.id);
-    const fresh = (await this.codexThreadRows(this.cdp)).find(r => r.id === id);
-    const state = await this.cdp.evaluate(helpersCall('agentState()'));
-    if (!fresh || fresh.running || state?.thread === id && state.busy) throw new Error('会话不存在或正在运行，已跳过');
-    await this.codexArchiveThread(row.id);
-  },
   async withManagedSession(value, callback) {
     const app = this.app;
-    if (!['cursor', 'devin'].includes(app)) throw new Error('当前 Agent 不支持此操作');
+    if (!isDesktopDispatchAgent(app)) throw new Error('当前 Agent 不支持此操作');
     let windowId = this.targetId;
     if (String(value).startsWith('project:')) windowId = parseAgentRef(value).windowId;
     const id = sessionId(app, value);
@@ -85,7 +79,7 @@ export const methods = {
       const before = await cdp.evaluate(helpersCall(`nativeSessionInfo(${args}, 'actions')`));
       if (action === 'remove') {
         if (before?.running) throw new Error('会话正在运行，已跳过');
-        action = app === 'devin' && before?.actions.includes('archive') ? 'archive' : before?.actions.includes('delete') ? 'delete' : 'archive';
+        action = agentDefinitions[app]?.ui?.project?.removeByArchive && before?.actions.includes('archive') ? 'archive' : before?.actions.includes('delete') ? 'delete' : 'archive';
       }
       if (!before?.actions.includes(action)) throw new Error('此会话没有对应的原生操作入口');
       const context = action === 'delete'

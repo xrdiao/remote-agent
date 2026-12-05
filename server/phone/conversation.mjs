@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DATA_DIR } from '../../lib/auth.mjs';
-import { codexBackend, CODEX_BACKEND } from '../codex/state.mjs';
+import { codexBackend, CODEX_BACKEND } from '../drivers/codex/app-server/index.mjs';
 import { phoneTools, runPhoneTool } from './agent.mjs';
 import { phoneBlockReasons } from './safety.mjs';
 

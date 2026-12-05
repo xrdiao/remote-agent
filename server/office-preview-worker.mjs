@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { parseDocument } from './opencode/attachments.mjs';
+import { parseDocument } from '../lib/document-text.mjs';
 
 // Check the ZIP directory without inflating any entry. Parsing stays outside relay.
 function checkArchive(bytes) {

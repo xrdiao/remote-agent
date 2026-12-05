@@ -221,5 +221,6 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     publish(this);
     return action === 'read' ? row.t : { queueId: row.id, queued: row.state === 'QUEUED' };
   }])) };
-  return { attach, setMode, chat, ...ui };
+  function detach() { this.acpWindowView = null; }
+  return { attach, setMode, detach, chat, ...ui };
 }
