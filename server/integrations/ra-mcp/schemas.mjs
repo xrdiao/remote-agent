@@ -1,4 +1,4 @@
-import { agentDefinitions, hasTaskAddress, isWindowlessTask, taskAgentIds, taskSendModes, taskTransports } from '../../agents/definitions.mjs';
+import { agentDefinitions, hasTaskAddress, isWindowlessTask, taskAddressCapability, taskAgentIds, taskSendModes, taskTransports } from '../../agents/definitions.mjs';
 import { taskStates } from './task-state.mjs';
 import { mcpPhoneSchemas, phoneTools, validateMcpPhoneArgs } from '../../phone/agent.mjs';
 import { NEW_TASK_APPROVAL_MODES } from '../../agent/new-task-approval.mjs';
@@ -14,7 +14,10 @@ const tool=(name,description,properties={},annotations=reading)=>({
 });
 const file={path:text(1024)};
 const sess={app:{type:'string',enum:taskAgentIds},window_id:text(2048),thread_id:text(256)};
-const windowedAppIds = taskAgentIds.filter(app => taskTransports(agentDefinitions[app].task).some(route => !route.windowless));
+const windowRoutes = taskAgentIds.flatMap(app => taskTransports(agentDefinitions[app].task)
+  .filter(route => !route.windowless).map(route => ({ app, ...route })));
+const windowedAppIds = [...new Set(windowRoutes.map(route => route.app))];
+const unscopedWindowedAppIds = [...new Set(windowRoutes.filter(route => !route.requiresProjectPath).map(route => route.app))];
 const headlessAppIds = taskAgentIds.filter(app => isWindowlessTask(app));
 const windowSession = { ...sess, app: { ...sess.app, enum: windowedAppIds } };
 export const SESSION_PAGE_LIMIT = 150;
@@ -131,8 +134,13 @@ for (const { name, inputSchema } of definitions) {
   inputSchema.properties = { ...inputSchema.properties, app: { ...sess.app,
     enum: taskAgentIds.filter(app => windowedAppIds.includes(app) || windowless.includes(app)) }, project_path: text(2048) };
   inputSchema.oneOf = [
-    { properties: { app: { enum: windowedAppIds } }, required: ['window_id'],
+    { properties: { app: { enum: unscopedWindowedAppIds } }, required: ['window_id'],
       not: { required: ['project_path'] } },
+    ...windowRoutes.filter(route => route.requiresProjectPath).map(({ app, windowId }) => ({
+      properties: { app: { enum: [app] }, window_id: { enum: [windowId] },
+        ...(name === 'send_message' ? { when: { enum: taskSendModes(app, windowId) } } : {}) },
+      required: ['window_id', 'project_path'],
+    })),
     ...windowless.map(app => ({
       properties: { app: { enum: [app] }, ...(name === 'send_message' ? { when: { enum: taskSendModes(app) } } : {}) },
       required: ['project_path'], not: { required: ['window_id'] },
@@ -174,7 +182,8 @@ export function checkArgs(def,args) {
       if (args.window_id !== undefined) throw Error('invalid_window_id');
     } else {
       if (!args.window_id) throw Error('invalid_window_id');
-      if (args.project_path !== undefined) throw Error('invalid_project_path');
+      const requiresProject = taskAddressCapability(args.app, args.window_id, 'requiresProjectPath');
+      if (requiresProject ? !args.project_path : args.project_path !== undefined) throw Error('invalid_project_path');
     }
     if (!hasTaskAddress(args.app, args.window_id, args.thread_id)) throw Error('invalid_window_id');
     if (args.when && !taskSendModes(args.app, args.window_id).includes(args.when)) throw Error('native_operation_unsupported');

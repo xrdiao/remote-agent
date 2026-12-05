@@ -4,10 +4,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { AgyDesktopRuntime, agyDesktop, createAgyDesktopDriver, desktopBinding, DESKTOP } from '../../server/drivers/agy/desktop/runtime.mjs';
 import { agyDesktopExecutable } from '../../server/drivers/agy/desktop/launcher.mjs';
 import { addDevice } from '../../lib/auth.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
+import { checkArgs, definitions } from '../../server/integrations/ra-mcp/schemas.mjs';
+import { fusionProject, fusionState, newFusionRun } from '../../server/fusion/state.mjs';
 import { agyDesktopOperations } from '../../server/drivers/agy/desktop/task.mjs';
 import { agentDefinitions, taskSessionKey, taskSendModes } from '../../server/agents/definitions.mjs';
 import { createAgyTaskAdapter } from '../../server/drivers/agy/task.mjs';
@@ -310,4 +313,49 @@ for (const protectedMode of [false, true]) {
     assert.equal(read.result.output, 'candidate reply');
     assert.equal(state.commands.filter(action => action === 'commit').length, 1);
   });
+
+  test(`public MCP archives only the matching desktop window and project through ${mode}`, async t => {
+    const { project, state, call, owner } = await publicDesktopFixture(t, protectedMode);
+    state.current = id;
+    fusionState.initialize();
+    const location = fusionProject(project);
+    const main = { id: randomUUID(), app: 'agy', role: 'main', windowId: 'agy', threadId: randomUUID(), project: location };
+    const child = { id: randomUUID(), app: 'agy', role: 'worker', windowId: 'agy', threadId: id, project: location };
+    const run = fusionState.create({ ...newFusionRun(owner, location, main),
+      main: { ...main, bindingId: main.id }, bindings: [main, child] });
+    t.after(() => fusionState.commit(run, next => { next.removedAt = Date.now(); }));
+    const args = { app: 'agy', window_id: 'desktop', thread_id: id, action: 'archive' };
+    const missing = await call('control', 'manage_session', { ...args, client_request_id: 'desktop-no-project' });
+    assert.equal(missing.result.error, 'invalid_project_path');
+    const mismatch = await call('control', 'manage_session', { ...args, project_path: other, client_request_id: 'desktop-wrong-project' });
+    assert.equal(mismatch.result.state, 'FAILED');
+    assert.equal(mismatch.result.error, 'agy_desktop_project_not_bound');
+    assert.equal(state.archived, undefined);
+
+    const address = { ...args, project_path: project, client_request_id: 'desktop-public-archive' };
+    const archived = await call('control', 'manage_session', address);
+    assert.equal(archived.failed, false, JSON.stringify(archived.result));
+    assert.equal(archived.result.state, 'SUCCEEDED');
+    assert.deepEqual(archived.result.result, { archived: true, thread_id: id });
+    const repeated = await call('control', 'manage_session', address);
+    assert.equal(repeated.result.operation_id, archived.result.operation_id);
+    assert.equal(state.commands.filter(action => action === 'archive').length, 1);
+  });
 }
+
+test('MCP describe advertises the desktop project tuple and preserves existing session addresses', async () => {
+  const access = { device, client: 'desktop-schema-regression', scope: 'ra:read' };
+  const packet = await dispatchCompact(access, 'ra_read', { action: 'describe', params: { action: 'manage_session' } });
+  const { inputSchema } = JSON.parse(packet.content[0].text);
+  assert(inputSchema.oneOf.some(arm => arm.properties.app.enum.includes('agy')
+    && arm.properties.window_id?.enum?.includes('desktop')
+    && arm.required.includes('project_path') && arm.required.includes('window_id')));
+  const manage = definitions.find(def => def.name === 'manage_session');
+  const args = { thread_id: id, action: 'archive', operation_id: randomUUID() };
+  checkArgs(manage, { ...args, app: 'agy', project_path: root });
+  checkArgs(manage, { ...args, app: 'claude', project_path: root });
+  for (const [app, windowId] of [['codex', 'backend'], ['devin', 'backend'], ['cursor', 'backend'], ['opencode', 'opencode']]) {
+    checkArgs(manage, { ...args, app, window_id: windowId });
+    assert.throws(() => checkArgs(manage, { ...args, app, window_id: windowId, project_path: root }), /invalid_project_path/);
+  }
+});

@@ -227,7 +227,8 @@ run('windowless describe, cold/list/read, create-only/start, continuation, direc
   assert.deepEqual(windows.map(row => row.id), [app]);
   const declared = await good('read', 'describe', { action: 'read_session' });
   assert.deepEqual(declared.inputSchema.properties.app.enum, ['opencode', 'codex', 'cursor', 'devin', app, 'agy']);
-  assert.deepEqual(declared.inputSchema.oneOf.map(branch => branch.required), [['window_id'], ['project_path'], ['project_path']]);
+  assert.deepEqual(declared.inputSchema.oneOf.map(branch => branch.required),
+    [['window_id'], ['window_id', 'project_path'], ['project_path'], ['project_path']]);
   assert((await call('read', 'read_session', { app, thread_id: randomUUID(), window_id: project })).error);
   assert((await call('read', 'read_session', { app: 'codex', thread_id: 'old-thread' })).error);
   assert((await call('control', 'submit_task', { app, project_path: project, prompt: 'reject', when: 'queue' })).error);

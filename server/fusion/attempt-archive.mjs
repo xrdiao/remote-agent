@@ -10,7 +10,8 @@ export async function archiveFusionAttemptSession(args, auth) {
   const matches = allFusionRuns().flatMap(run => run.bindings.flatMap(binding =>
     binding.role !== 'main' && !binding.remote && !binding.project.host
     && binding.app === args.app && binding.threadId === args.thread_id
-    && (project ? project.id === binding.project.id : args.window_id === binding.windowId)
+    && (project ? project.id === binding.project.id && (!args.window_id || args.window_id === binding.windowId)
+      : args.window_id === binding.windowId)
       ? [{ run, binding }] : []));
   if (!matches.length) return null;
   if (matches.length !== 1) throw new Error('session_not_found_or_ambiguous');
