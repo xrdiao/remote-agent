@@ -145,7 +145,7 @@ document.addEventListener('composer-state', () => {
 function renderQuota(m) {
   if ('context' in m) renderContext(m.context);
   if (isApiApp(m.context?.source) && !m.automatic) finishPending(['正在读取上下文…']);
-  if (m.error) { renderQuota({ missing: true, quota: [], limits: [] }); $('quotaStatus').textContent = m.error; $('quotaStatus').title = $('quotaMeters').title = m.detail || m.error; if (!m.automatic) status('额度刷新失败：' + m.error, false); return; }
+  if (m.error) { renderQuota({ missing: true, quota: [], limits: [], detail: m.detail || m.error }); $('quotaStatus').textContent = m.error; $('quotaStatus').title = m.detail || m.error; if (!m.automatic) status('额度刷新失败：' + m.error, false); return; }
   if (!m.cached || m.updated > (quotaCache.get(quotaKey())?.updated || 0)) $('quotaStatus').textContent = '';
   if (m.refreshError) { $('quotaStatus').textContent = '刷新失败，显示桌面缓存'; $('quotaStatus').title = m.refreshError; }
 
@@ -163,7 +163,7 @@ function renderQuota(m) {
   const reset = [...new Set(bars.map(b => b.reset).filter(Boolean))].join(' · ') || (m.lines || []).find(l => /reset/i.test(l)) || '';
   host.title = [m.detail || (!meters.length ? '没有额度数据' : reset), when ? `更新于 ${when}` : ''].filter(Boolean).join(' · ');
   host.innerHTML = (meters.length ? meters : [{ label: '额度' }]).map(b => {
-    const label = [b.label, meterValue(b), b.reset].filter(Boolean).join(' · ');
+    const label = [b.label, meters.length ? meterValue(b) : m.detail || meterValue(b), b.reset].filter(Boolean).join(' · ');
     return `<button class="meter" type="button" title="${esc(label)}" aria-label="${esc(label)}">${usageRing(b)}</button>`;
   }).join('');
   host.querySelectorAll('button').forEach(btn => btn.onclick = showUsageDetails);
@@ -192,7 +192,7 @@ function showUsageDetails() {
       ${updated ? `<p>${I18N.tr('最近更新')} · ${esc(updated)}${quota.cached ? ' · 缓存额度' : ''}</p>` : ''}</div>
     <div class="usage-breakdown"><section><h4>上下文</h4>${ctxRows}</section>
       <section><h4>额度</h4>${quota.plan ? `<p>方案 · ${esc(quota.plan)}</p>` : ''}
-      ${quotaRows || '<p>未获取额度数据</p>'}
+      ${quotaRows || `<p>${esc(quota.detail || '未获取额度数据')}</p>`}
       ${quotaUpdatedAt ? `<p class="hint">额度更新 · ${esc(new Date(quotaUpdatedAt).toLocaleString())}</p>` : ''}
       ${quota.extra ? `<p>额外用量余额 · ${esc(quota.extra)}</p>` : ''}
       ${$('quotaStatus').textContent ? `<p class="hint">${esc($('quotaStatus').textContent)}</p>` : ''}</section></div>

@@ -109,7 +109,7 @@ function openCodeQuestionHtml(it, attributes = '') {
     `<fieldset data-opencode-answer data-multiple="${question.multiple === true}"><legend class="ovRaw">${esc(question.header)} · ${esc(question.question)}</legend>${question.options.map(option =>
       `<label class="opencode-option ovRaw"><input type="${question.multiple ? 'checkbox' : 'radio'}" name="answer-${qi}" value="${esc(option.label)}"><span>${esc(option.label)}${option.description ? `<small>${esc(option.description)}</small>` : ''}</span></label>`).join('')}
     ${question.custom !== false ? '<input data-opencode-custom placeholder="其他回答" aria-label="其他回答">' : ''}</fieldset>`).join('')}
-    <div class="btns"><button type="submit">提交回答</button><button type="submit" name="reject" value="1">拒绝</button></div></form>`;
+    <div class="btns"><button type="submit" class="msg-action primary">提交回答</button><button type="submit" class="msg-action" name="reject" value="1">拒绝</button></div></form>`;
 }
 function openCodeQuestionAnswers(form) {
   return [...form.querySelectorAll('[data-opencode-answer]')].map(field => {
@@ -169,12 +169,12 @@ function onThought(m) {
 
 function buttonsHtml(labels, item, actions = []) {
   return labels.map((l, n) =>
-    `<button class="${PRIMARY.test(l) ? 'primary' : ''}" data-item="${esc(item)}" data-n="${n}" data-action-id="${esc(actions[n] || '')}" data-action-label="${esc(l)}">${esc(l)}</button>`).join('');
+    `<button class="msg-action${PRIMARY.test(l) ? ' primary' : ''}" data-item="${esc(item)}" data-n="${n}" data-action-id="${esc(actions[n] || '')}" data-action-label="${esc(l)}">${esc(l)}</button>`).join('');
 }
 
 function paintItemActions(el, it) {
   for (const [name, html] of [
-    ['agentActions', (it.agents || []).map(a => `<button data-codex-agent="${esc(a.id)}">查看 ${esc(a.title)}</button>`).join('')],
+    ['agentActions', (it.agents || []).map(a => `<button class="msg-action" data-codex-agent="${esc(a.id)}">查看 ${esc(a.title)}</button>`).join('')],
     ['itemActions', it.k !== 'human' && it.b?.length ? buttonsHtml(it.b, it.btnItem || it.i, it.actions) : ''],
   ]) {
     let buttons = el.querySelector(':scope > .' + name);
@@ -424,7 +424,7 @@ function renderItem(it, readOnly = false) {
   // it.h comes from the whitelist sanitizer in server/page/common.js (clean): plain tags only, text escaped.
   else if (it.k === 'assistant') { el.copyText = it.t || ''; el.innerHTML = currentApp === 'codex' || it.bodyFormat === 'markdown' ? codexReplyHtml(it, imageRefs) : isApiApp(currentApp) ? codexMarkdown.render(it.t || '', { imageRefs }) : it.h || ''; dressMessage(el);
     if (currentApp === 'claude' && it.forkMessageId && !it.live && !readOnly)
-      el.insertAdjacentHTML('beforeend', `<button data-claude-fork="${esc(it.forkMessageId)}">从此轮分叉</button>`);
+      el.insertAdjacentHTML('beforeend', `<button class="msg-action" data-claude-fork="${esc(it.forkMessageId)}">从此轮分叉</button>`);
   }
   else if (it.k === 'opencodeQuestion') el.innerHTML = openCodeQuestionHtml(it);
   else if (it.k === 'thinking') {

@@ -1,3 +1,4 @@
+import { isWindowlessUi } from '../agents/definitions.mjs';
 import { resolveRoute, flag } from '../routes.mjs';
 import { computerId } from '../../lib/auth.mjs';
 import { manageOverviewSession } from '../overview-actions.mjs';
@@ -5,8 +6,7 @@ import { codexBackend } from '../codex/state.mjs';
 import { ConversationRef } from '../session/binding.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
 import { helpersCall } from '../page/build.mjs';
-import { openCode } from '../opencode/state.mjs';
-import { readCodexRoutingSettings, rememberRoutingSettings } from './task-routing.mjs';
+import { rememberRoutingSettings } from './task-routing.mjs';
 
 // Shared by phone Session dispatch and structured clients. Selection, ownership,
 // serialization and window leases remain in Session.handle.
@@ -14,7 +14,7 @@ export function dispatchAgentControl(session, message, route = resolveRoute(sess
   const fusionFree = session.app === 'fusion' && flag(route?.fusionFree, session, message);
   if (fusionFree) {
     if (route.fusion) return route.fusion(session, message);
-  } else if (!session.cdp && session.app !== 'opencode' && !session.codexBackend)
+  } else if (!session.cdp && !isWindowlessUi(session.app) && !session.codexBackend && !session.nativeTransport)
     throw new Error(session.appMessage('尚未连接到 {app} 窗口'));
   if (!route) throw new Error(`未知指令: ${message.t}`);
   if (message.t !== 'pickMenu' || !['model', 'effort'].includes(message.kind) || !session.threadId)
@@ -29,14 +29,13 @@ export function dispatchAgentControl(session, message, route = resolveRoute(sess
 }
 
 async function recordManualRoutingSettings(session, binding) {
-  const { app, cdp, threadId, codexBackend: backend } = binding;
-  const workspace = binding.sessionProject?.root || binding.openCodeDirectory
+  const { app, cdp, threadId, codexBackend, nativeTransport } = binding;
+  const workspace = binding.nativeProject || binding.sessionProject?.root || binding.openCodeDirectory
     || binding.codexOwnerRoot || binding.codexDirectory || binding.sessionCwd;
   if (!workspace) return;
-  const selected = app === 'opencode' ? openCode.confirmedSelection(threadId) : null;
-  const actual = app === 'opencode' ? selected && { model: selected.key, effort: selected.variant }
-    : backend ? await readCodexRoutingSettings(codexBackend, threadId)
-      : await cdp.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(app)}, ${JSON.stringify(threadId)}, 'settings')`));
+  const read = AGENT_REGISTRY[app]?.adapter.promptRoutingSettings;
+  const actual = codexBackend || nativeTransport || isWindowlessUi(app) ? await read?.(binding)
+    : await cdp?.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(app)}, ${JSON.stringify(threadId)}, 'settings')`));
   if (actual && binding.isCurrent(session))
     rememberRoutingSettings({ ...binding, workspace, host: binding.sessionProject?.host || '' }, actual);
 }

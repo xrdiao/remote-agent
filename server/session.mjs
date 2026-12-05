@@ -1,3 +1,4 @@
+import { isWindowlessUi } from './agents/definitions.mjs';
 import { parseAgentRef } from '../lib/shared-rules.mjs';
 import { samePath } from '../lib/platform.mjs';
 import { cdpRead } from './cdp.mjs';
@@ -252,7 +253,8 @@ export class Session extends AgentContext {
         binding.assertCurrent(this);
       }
       const readOnly = flag(route?.readOnly, this, msg);
-      return await (readOnly || this.codexBackend ? this.dispatch(msg) : this.withFocus(() => { binding.assertCurrent(this); return this.dispatch(msg); }));
+      return await (readOnly || this.codexBackend || this.nativeTransport || isWindowlessUi(this.app) ? this.dispatch(msg)
+        : this.withFocus(() => { binding.assertCurrent(this); return this.dispatch(msg); }));
     };
     if (route?.native && this.app !== 'opencode') return execute();
     const target = /^(?:project|thread):/.test(msg.id || '') ? parseAgentRef(msg.id).windowId : binding.windowId;

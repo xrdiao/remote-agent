@@ -1,3 +1,5 @@
+import { isWindowlessUi } from '../agents/definitions.mjs';
+import { cdpRead } from '../cdp.mjs';
 import { runAdapterMethod } from '../apps/index.mjs';
 // 菜单：模型/参数/设置/额度
 import { PAGE_SRC, helpersCall } from '../page/build.mjs';
@@ -84,23 +86,27 @@ export const methods = {
   },
   async fetchUsage(request) {
     const automatic = !request.manual;
-    const cdp = this.cdp, sel = this.sel, selection = this.selectionKey(), app = this.app;
-    const current = () => this.liveRead(cdp, sel) && this.app === app && this.selectionKey() === selection;
+    const binding = ConversationRef.capture(this), { cdp, sel, key: selection, app } = binding;
+    const native = isWindowlessUi(app) || binding.nativeTransport || binding.codexBackend;
+    const current = () => binding.isCurrent(this) && (native
+      ? this.connectionView.matchesDelivery() && !cdpRead.getStore()?.aborted && !this.switchingThread
+      : this.liveRead(cdp, sel));
+    if (!current()) return;
     let context;
     try { context = await runAdapterMethod(this, 'usageContext'); }
     catch { context = undefined; }
-    if (context !== undefined && cdp === this.cdp && current()) this.emit({ t: 'usage', sel: selection, context });
+    if (context !== undefined && current()) this.emit({ t: 'usage', sel: selection, context, automatic: true });
     if (!current()) return;
     try {
       const account = await runAdapterMethod(this, 'accountUsage', request, automatic);
       if (!current()) return;
       if (typeof account?.plan === 'string' && account.plan) appPlans[app] = account.plan;
-      if (!account && !request.manual) { this.emit({ t: 'usage', sel: selection, ...(context === undefined ? {} : { context }) }); return; }
+      if (!account && !request.manual) return;
       if (!account) throw new Error('没有读到额度');
-      this.emit({ t: 'usage', sel: selection, updated: Date.now(), ...(context === undefined ? {} : { context }), ...account });
+      this.emit({ t: 'usage', sel: selection, automatic: !request.manual, updated: Date.now(), ...(context === undefined ? {} : { context }), ...account });
     } catch (e) {
       if (!current()) return;
-      const error = /timeout|timed out|超时/i.test(e.message) ? '额度查询超时' : !this.cdp ? '电脑连接已断开' : '额度接口请求失败';
+      const error = /timeout|timed out|超时/i.test(e.message) ? '额度查询超时' : '额度接口请求失败';
       this.emit({ t: 'usage', sel: selection, error, detail: e.message, automatic: !request.manual, ...(context === undefined ? {} : { context }) });
     }
   },

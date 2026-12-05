@@ -1,7 +1,7 @@
 // The transport can change without moving the conversation. A reference keeps the
 // native owner and generation that an asynchronous action actually started with.
 const identity = {
-  app: null, targetId: '', windowId: '', threadId: '', cdp: null, editorCdp: null,
+  app: null, targetId: '', windowId: '', threadId: '', cdp: null, editorCdp: null, nativeTransport: '', nativeProject: '',
   codexPageId: '', codexBackend: false, codexDirectory: '', codexOwnerRoot: '', openCodeDirectory: '',
 };
 const metadata = {

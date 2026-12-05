@@ -134,9 +134,8 @@ function receiveForegroundEvent(link, m, resumed = false) {
     if (currentApp === 'fusion' || !windowReady || !viewSel || m.sel !== viewSel) return;
     if (currentApp === 'codex' && m.account != null && m.account !== codexAccounts.get(quotaKey())) return;
     if (m.plan) { appPlans = { ...appPlans, [currentApp]: m.plan }; updateTitle(); }
-    if (m.missing) status('没有额度数据');
     renderQuota(m);
-    if (!m.cached) finishPending(['正在读取额度…']);
+    if (!m.automatic) finishPending(['正在读取额度…', '正在读取上下文…']);
   }
   else if (m.t === 'fastState') {
     if (m.sel && m.sel !== viewSel) return;

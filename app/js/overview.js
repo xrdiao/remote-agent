@@ -781,7 +781,7 @@ function ovPlan() {
   const filters = listing && drilldown && html`<${OverviewFilters} items=${filterItems} active=${ovS.level} query=${ovS.query}
     label=${I18N.tr('概览筛选')} search=${I18N.tr('搜索项目或会话')}/>`;
   const summaryItems = [['total', ovS.level === 'favorites' ? '收藏会话' : '全部', 'var(--fg-3)', k.total],
-    ['wait', '待确认', 'var(--status-wait-text)', k.wait + k.err], ['run', '运行中', 'var(--accent-text)', k.run], ['idle', '空闲', 'var(--fg-2)', k.idle + k.inactive]]
+    ['wait', '待确认', 'var(--status-wait-text)', k.wait + k.err], ['run', '运行中', 'var(--accent-text)', k.run], ['idle', '空闲', 'var(--status-idle)', k.idle + k.inactive]]
     .map(([value, label, color, count]) => ({ value, label: ovT(label), color, count }));
   const summary = listing && drilldown && html`<${StatusPills} items=${summaryItems} selected=${ovS.status}/>`;
   const lane = !listing || ovS.level !== 'projects' || ovS.proj ? '' : scoped.filter(r => r.state === 'wait').sort(ovCompare)

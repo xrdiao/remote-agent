@@ -94,7 +94,14 @@ export const bindingMethods = {
       // Bind only the app first. The saved project, not a fallback window, owns the thread.
       const source = navigation?.projectThreadCarrier && req.threadId && !req.project.host
         ? await navigation.projectThreadCarrier.call(this, req) : null;
-      const carrier = source?.win || navigation?.projectWindowCarrier?.call(this, req);
+      let carrier = source?.win || navigation?.projectWindowCarrier?.call(this, req);
+      if (!carrier && !req.project.host && navigation?.openLocalProjectWithoutWindow && !this.fusionBinding) {
+        windows ||= await agent.discover();
+        carrier = windows.find(win => win.app === app && win.id === req.windowId)
+          || orderedProjectWindows(app, windows.filter(win => win.app === app))[0];
+        origin.assertCurrent(this);
+        if (!carrier) return navigation.openLocalProjectWithoutWindow.call(this, req);
+      }
       origin.assertCurrent(this);
       await this.attach({ ...req, id: carrier?.id || app, windowId: carrier?.id || '', restore: false, project: null, threadId: '', projectSwitch: true }, windows);
       if (!this.cdp || this.app !== app) throw new Error('所选 Agent 尚未连接，请重试');

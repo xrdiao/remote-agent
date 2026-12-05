@@ -97,9 +97,8 @@ export const methods = {
       return { name: label.name, path: w.root, host: w.host || '', detail: label.detail || '' };
     });
   },
-  async projectWindowState(page, threadId = '', withDraft = false) {
+  async projectWindowState(page, threadId = '', withDraft = false, app = this.app) {
     const id = page.id || page.pageId;
-    const app = this.app;
     const inspect = async (editor, chat = editor) => {
       if (threadId && await chat.evaluate(helpersCall('activeThread()')) === threadId.replace(/^tab:/, '')) return { thread: threadId.replace(/^tab:/, '') };
       const [state, terminalBusy, draft] = await Promise.all([
@@ -116,7 +115,7 @@ export const methods = {
       ]);
       return { thread: state?.thread || '', busy: !!state?.busy || terminalBusy, agentBusy: !!state?.busy, terminalBusy, ...(withDraft ? { draft: !!draft } : {}) };
     };
-    if (id === this.windowId || `${app}:${id}` === this.windowId)
+    if (this.app === app && this.editorCdp && (id === this.windowId || `${app}:${id}` === this.windowId))
       return inspect(this.editorCdp, app === 'codex' ? this.cdp : this.editorCdp);
     return withNativeWindowRead(page.ws || page.webSocketDebuggerUrl, app, id, async editor => {
       if (app !== 'codex') return inspect(editor);
@@ -129,12 +128,12 @@ export const methods = {
     const target = identity(root);
     return !!target && roots.some(project => (project.host || '') === host && identity(project.root) === target);
   },
-  async useProject(folder, newSession = false, threadId = '', title = '', ownerWindow = '', { reuseOnly = false } = {}) {
+  async useProject(folder, newSession = false, threadId = '', title = '', ownerWindow = '', { reuseOnly = false, desktopApp } = {}) {
     const signal = cdpRead.getStore();
     signal?.throwIfAborted();
     const { real } = safeHomePath(folder);
-    const app = this.app;
-    const backend = AGENT_REGISTRY[app]?.navigation.backendProject?.call(this, real, newSession, threadId);
+    const app = desktopApp || this.app;
+    const backend = !desktopApp && AGENT_REGISTRY[app]?.navigation.backendProject?.call(this, real, newSession, threadId);
     if (backend) return this.adapter.attachBackend.call(this, backend);
     if (app === 'devin' && !this.fusionBinding && this.cdp) {
       let selected = threadId.replace(/^tab:/, '');
@@ -171,13 +170,13 @@ export const methods = {
     }
     const editor = EDITORS.find(e => e.app === app);
     const belongs = roots => roots.some(w => !w.host && fusionProject(w.root)?.id === fusionProject(real)?.id);
-    const ownId = this.windowId.replace(/^[^:]+:/, '');
+    const ownId = this.app === app ? this.windowId.replace(/^[^:]+:/, '') : '';
     const ownerId = ownerWindow.replace(/^[^:]+:/, '');
     const tried = new Set();
     const available = async page => {
       if (this.fusionBinding && (fusionTargets().windows.has(app + ':' + page.id)
           || fusionWindowInUse({ app, id: page.id }))) return false;
-      const state = await this.projectWindowState(page, threadId, this.fusionBinding);
+      const state = await this.projectWindowState(page, threadId, this.fusionBinding, app);
       // Reopening the exact native thread only changes the viewer, even when its turn is running.
       if (!this.fusionBinding && threadId && state.thread === threadId.replace(/^tab:/, '')) return true;
       if ((IS_WIN && app === 'codex' ? state.agentBusy : state.busy) || state.draft) return false;
@@ -193,7 +192,7 @@ export const methods = {
     let target, projectPages = [];
     const matching = async pages => {
       const found = await Promise.allSettled(pages.map(async page => {
-        const own = this.editorCdp && page.id === this.windowId.replace(/^[^:]+:/, '');
+        const own = this.editorCdp && page.id === ownId;
         const roots = cdp => IS_WIN && app === 'devin' ? this.devinWindowRoots(cdp) : editorRoots(cdp, app);
         const current = own ? await roots(this.editorCdp) : await withNativeWindowRead(page.webSocketDebuggerUrl, app, page.id, roots);
         return belongs(current) ? page : null;
@@ -201,15 +200,27 @@ export const methods = {
       signal?.throwIfAborted();
       return found.flatMap(row => row.status === 'fulfilled' && row.value ? [row.value] : []);
     };
-    if (this.editorCdp && (!ownerId || ownerId === ownId)) {
+    if (this.editorCdp && ownId && (!ownerId || ownerId === ownId)) {
       tried.add(ownId);
       const own = { id: ownId, title: this.winTitle, webSocketDebuggerUrl: this.editorCdp.wsUrl,
         ...(app === 'codex' && this.cdp !== this.editorCdp ? { chatWs: this.cdp.wsUrl } : {}) };
       if ((await matching([own])).length && await available(own)) target = own;
     }
+    let debuggerUnavailable = false;
+    const readProjectPages = async () => {
+      try {
+        const probeSignal = desktopApp ? AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(1500)]) : signal;
+        const response = await fetch(`${editor.url}/json/list`, { signal: probeSignal });
+        return (await response.json()).filter(p => p.type === 'page' && /workbench/.test(p.url));
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!desktopApp) throw error;
+        debuggerUnavailable = true;
+        return [];
+      }
+    };
     if (!target) {
-      const pages = await (await fetch(`${editor.url}/json/list`, { signal })).json();
-      projectPages = orderedProjectWindows(app, pages.filter(p => p.type === 'page' && /workbench/.test(p.url)));
+      projectPages = orderedProjectWindows(app, await readProjectPages());
       const known = (this.projectAgentWindows?.get(app) || []).filter(w => belongs([w.project || {}])).map(w => w.id.replace(/^[^:]+:/, ''));
       for (const id of new Set([ownerId, ownId, ...known])) {
         const page = projectPages.find(p => p.id === id);
@@ -270,19 +281,19 @@ export const methods = {
       if (reuseOnly) throw new Error('没有可安全切换的项目窗口，请先在桌面打开所选项目');
       const previous = new Set(projectPages.map(p => p.id));
       const findTarget = async () => {
-        const pages = await (await fetch(`${editor.url}/json/list`, { signal })).json();
-        return (await matching(pages.filter(p => p.type === 'page' && /workbench/.test(p.url) && !previous.has(p.id))))[0];
+        return (await matching((await readProjectPages()).filter(p => !previous.has(p.id))))[0];
       };
       this.emit({ t: 'status', ok: true, msg: '正在打开项目窗口…' });
       let launchError;
-      openFolder(real, app, true).catch(error => { launchError = error; });
+      openFolder(real, app, true, !!desktopApp && debuggerUnavailable).catch(error => { launchError = error; });
       const deadline = Date.now() + 25000;
+      const launchHint = '请退出编辑器并用支持远程调试的版本启动（端口 ' + new URL(editor.url).port + '），再重试';
       while (!target && Date.now() < deadline) {
-        if (launchError) throw launchError;
+        if (launchError) throw desktopApp ? new Error('项目窗口启动失败：' + launchError.message + '。' + launchHint) : launchError;
         target = await findTarget();
         if (!target) await awaitCdpRead(new Promise(r => setTimeout(r, 150)));
       }
-
+      if (!target && desktopApp) throw new Error('等待项目调试窗口超时。' + launchHint);
     }
     if (!target) throw new Error('应用尚未打开所选项目，请检查电脑上的窗口');
     trackProjectWindow(app, target, real, newWindow);
