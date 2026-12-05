@@ -1338,3 +1338,28 @@ lihe 正式 3939 仍为 v572。待修复 NUC 核心项并复验后重新冻结�
 新增 5 条回归。受保护包装器与普通 PATH 配置各覆盖两条公开入口用例，分别核对原任务终态入账和归档。另有一条验证 `describe` 和既有软件地址。用旧代码复现 5 条失败，修复后均通过。全量 494 条通过、0 失败，syntax、imports、page-exports、protocol、app-shell、arch 全过。
 
 本地发布材料 `_shots/v573-release/mcp-smoke.mjs` 在 ACP 冒烟开始和成功时均更新 `agy_acp`，脚本语法和状态键一致性检查通过。原始冒烟回执仍保留。修复后的运行时指纹为 `8e0c03dbbf66fa65d19678e28f34291a0ded7902b8b3f8e0594de74013ec380f`。NUC 和 lihe 仍为 v572，待重新冻结 v573 并实机复验。既有部署单对应第一次 v573 候选。
+
+### v573 修复后的第二轮上线第一阶段
+
+候选 `be5b9dd75540ebe231a292202863ee0b1c811769` 保持 v573。前端与版本提交 `89eac2f0` 一致，`APP_VERSION`、Service Worker 缓存名及 HTML 和预缓存的 `js/core.js?v=573` 均通过核对。候选离线回归 494 通过、0 失败。NUC 切换单元的六项 check 全过，HTML、core、overview 与 Service Worker 的正式 HTTP 读回和候选文件逐字节一致。
+
+NUC 通过检出模式切换。无在途任务，切换日志三次记录 `IN_FLIGHT_COUNT 0`。切换操作 `7197461e-0c4a-4552-8a4f-97fe49722707`，传输 bundle SHA-256 为 `edfefe11158f1141c18cfe6e4608f205355fa7ec3b492b35fd33f25761601ee9`。原 `RA_AGY_BIN` 继续生效，CLI 1.5.23 / ACP v1 报告 `protected=true`。桌面 2.38.0 通过原来的防护 owner 运行，日志和复核均显示 owner PID `937352`。
+
+| NUC 验收 | 结果 | 证据 |
+| --- | --- | --- |
+| Claude 基本回合 | PASS | 任务 `3426a0e2-e540-4b8b-bbcf-178cbe036fee`、操作 `6c70f17a-111d-59dd-8414-168729e519fe`，`COMPLETED`，输出 `RA_V573_R2_NUC_CLAUDE_OK`。归档操作 `87d2df49-b602-4010-a246-15e0309d0511` 为 `SUCCEEDED`。 |
+| agy ACP 基本回合 | PASS | 任务 `39e5be1e-b7ad-4090-821c-f6ccd1a1227b`、操作 `077d9432-1992-5d3a-a766-a51448874705`，`COMPLETED`，输出 `RA_V573_R2_NUC_AGY_PULL_OK`。关闭操作 `1fa6a336-cb26-4b10-8da1-2aa1b08653b6` 为 `SUCCEEDED`。 |
+| agy 桌面基本回合 | PASS | 任务 `1cb9212c-a8e1-4a5e-8978-e9190a0b137d`、操作 `d2423296-5efb-5e08-94bd-36b59bf5d8fd`，原会话 `9c920685-51f0-4c2f-80f5-cf4a8df5dd05`，由 `ACKNOWLEDGED` 读回 `COMPLETED`。项目和 `project_scope` 均与隔离目录一致，原生消息及轮次观察 ID 一致，结果 `desktop-result-f033382575f7125d275ec99cc91741cf`，输出 `RA_V573_R2_NUC_AGY_DESKTOP_OK`。 |
+| 统一目录及桌面归档 | PASS | `list_sessions(app=agy)` 和全软件 `list_sessions` 均按同一项目和原生会话 ID 命中，返回 `window_id=desktop`、`transport=agy:desktop`。公开 MCP 归档操作 `10fbb819-adcf-4210-9aac-5ea29f7c410b` 返回 `SUCCEEDED`、`archived=true` 与原生会话 ID，归档后目录不再列出该会话。 |
+| events pull | PASS | 使用同一 ACP 任务及操作。长轮询 3262 ms 返回事件 `evt_e2def166ad983d67bf8a08e20fcf44ac662af8c8d1d6fcc024252c08e6564ba8`。ACK 为 `handled=true`，重拉为空，退订后返回 `-32024`。 |
+
+NUC 日志 `/home/oem/.agent-remote/deploy/release-YlaVxd/switch.log` 在 2026-12-05T01:40:11.796Z 记录 `CONFIRMED 8e0c03dbbf66fa65d19678e28f34291a0ded7902b8b3f8e0594de74013ec380f`。确认后服务 active、PID `959002`、`NRestarts=0`、HTTP v573。六软件占用均为 0，隔离身份的 UNKNOWN 为 0。三条测试会话均已归档或关闭，测试订阅已退订，隔离身份已撤销，最终核对终端关闭操作 `1ed7883a-ce49-4a2c-b94f-df590b5444ee` 返回 `closed=true`。桌面继续运行。
+
+lihe 新部署单为 `/home/lihe/atest/ra-v566-delivery/v573-r2-lihe-deploy.json`，确认窗口 1800 秒。基线为 v572 `b4425f0fd35597eea877b8c8fc2e1bf563d5cd2299a854df83cb4456564f01ae`，目标为 v573 `8e0c03dbbf66fa65d19678e28f34291a0ded7902b8b3f8e0594de74013ec380f`。正反补丁排除 Markdown，在正式树及候选树均完成正反方向适用性核对。
+
+| 补丁 | SHA-256 |
+| --- | --- |
+| `v572-to-v573-r2.patch` | `9819e6eb1a9613b4a880f342e12c556f60482ac52a0dc268f44a18fda6552fdc` |
+| `v573-r2-to-v572-rollback.patch` | `d0c7006514362aee0d09cf118505ab7c175e12248273b2672dcc9429ec0c523e` |
+
+lihe 本阶段保持 v572。预检时 lihe 有 1 个 Codex 名额占用。Muse 切换前按新部署单重查指纹与在途账本，lihe 复验后由续做任务推送。回执追加到 `/home/lihe/atest/ra-v566-delivery/v573-accept-receipts.json`，旧结果保留在 `first_attempt`，第二轮原始回执为同目录的 `v573-r2-nuc-smoke-raw.json`。
