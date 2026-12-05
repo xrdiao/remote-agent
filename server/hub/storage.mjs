@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { entryPublicKey } from '../../lib/auth.mjs';
 import { deviceInvitePin, hubDigest, hubKeyPair, hubSecret, validComputerId, validPeerScope } from './protocol.mjs';
 
 function checkPrivateFile(file, directory) {
@@ -32,6 +33,8 @@ export function openHubStore(dir, { initialize = false } = {}) {
       state TEXT, expires INTEGER);
     CREATE TABLE IF NOT EXISTS computers (id TEXT PRIMARY KEY, public TEXT UNIQUE, label TEXT);
     CREATE TABLE IF NOT EXISTS grants (id TEXT PRIMARY KEY, client TEXT, scope TEXT);
+    CREATE TABLE IF NOT EXISTS admins (id TEXT PRIMARY KEY, public TEXT UNIQUE NOT NULL, label TEXT NOT NULL,
+      origin TEXT NOT NULL, created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS peer_grants (
       source TEXT NOT NULL REFERENCES computers(id) ON DELETE CASCADE,
       target TEXT NOT NULL REFERENCES computers(id) ON DELETE CASCADE,
@@ -80,16 +83,41 @@ export function openHubStore(dir, { initialize = false } = {}) {
     key: owner,
     close: () => db.close(),
     createInvite(kind) {
-      if (!['device', 'oauth'].includes(kind)) throw Error('invalid_invite_kind');
+      if (!['device', 'oauth', 'admin'].includes(kind)) throw Error('invalid_invite_kind');
       return atomic(() => {
         prune();
         if (get('SELECT count(*) AS n FROM invitations').n >= 24) throw Error('hub_invites_full');
-        const code = kind === 'device' ? hubDigest(owner().public) + '.' + hubSecret() : hubSecret();
+        const code = kind === 'oauth' ? hubSecret() : hubDigest(owner().public) + '.' + hubSecret();
         run('INSERT INTO invitations VALUES(?,?,?)', hubDigest(code), kind, Date.now() + 180000);
         return code;
       });
     },
     computer,
+    admin: id => get('SELECT * FROM admins WHERE id=?', id),
+    admins: () => all('SELECT id,label,origin,created FROM admins ORDER BY created,id'),
+    adminIds: () => all('SELECT id FROM admins ORDER BY id').map(row => row.id),
+    adminInviteValid: code => Boolean(deviceInvitePin(code) && get(
+      "SELECT 1 FROM invitations WHERE digest=? AND kind='admin' AND expires>?", hubDigest(code), Date.now())),
+    registerAdmin(code, publicKey, origin, label) {
+      if (!deviceInvitePin(code) || typeof label !== 'string' || !label.trim() || label.length > 80
+          || /[\x00-\x1f\x7f]/.test(label)) throw Error('invalid_admin_pairing');
+      try { publicKey = entryPublicKey(publicKey); } catch { throw Error('invalid_admin_key'); }
+      return atomic(() => {
+        prune();
+        if (!run("DELETE FROM invitations WHERE digest=? AND kind='admin'", hubDigest(code)).changes)
+          throw Error('invalid_admin_invitation');
+        const old = get('SELECT id,origin FROM admins WHERE public=?', publicKey);
+        if (old) {
+          if (old.origin !== origin) throw Error('invalid_admin_pairing');
+          run('UPDATE admins SET label=? WHERE id=?', label, old.id);
+          return old.id;
+        }
+        if (get('SELECT count(*) AS n FROM admins').n >= 16) throw Error('hub_admins_full');
+        const id = hubSecret();
+        run('INSERT INTO admins VALUES(?,?,?,?,?)', id, publicKey, label, origin, Date.now());
+        return id;
+      });
+    },
     computers: () => all('SELECT id,label FROM computers ORDER BY label,id'),
     grant: id => get('SELECT * FROM grants WHERE id=?', id),
     grants: () => all('SELECT * FROM grants ORDER BY id'),
@@ -157,12 +185,13 @@ export function openHubStore(dir, { initialize = false } = {}) {
         });
       }
       if (kind === 'oauth') return run('DELETE FROM grants WHERE id=?', id).changes > 0;
+      if (kind === 'admin') return run('DELETE FROM admins WHERE id=?', id).changes > 0;
       throw Error('invalid_revoke_target');
     },
     recover(code) {
       return atomic(() => {
         if (!timingSafeEqual(Buffer.from(hubDigest(code)), Buffer.from(owner().recovery))) throw Error('invalid_recovery_code');
-        db.exec('DELETE FROM invitations; DELETE FROM requests; DELETE FROM grants; DELETE FROM computers; DELETE FROM owner;');
+        db.exec('DELETE FROM invitations; DELETE FROM requests; DELETE FROM grants; DELETE FROM admins; DELETE FROM computers; DELETE FROM owner;');
         return createOwner();
       });
     },

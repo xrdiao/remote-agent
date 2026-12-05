@@ -6,6 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createMcpAuthorization } from '../integrations/ra-mcp/authorization.mjs';
 import { createRemoteMcpServer } from '../integrations/ra-mcp/server.mjs';
 import { createHubRouter, hubToolDefinitions } from './router.mjs';
+import { createMobileGateway } from './mobile-gateway.mjs';
 import { hubPrivateDirectory } from './storage.mjs';
 import { HUB_FRAME_LIFETIME, HUB_PENDING_LIMIT, HUB_REQUEST_TIMEOUT, HUB_VERSION, MAX_HUB_FRAME,
   hubPacket, hubSecret, hubUnknown, isDesktopAction, signHubFrame, validComputerId,
@@ -44,18 +45,22 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
   hubPrivateDirectory(oauthDir);
   const auth = createMcpAuthorization(issuer, { storeDir: oauthDir, pairing });
   const mcp = createRemoteMcpServer(issuer, { auth, definitions: hubToolDefinitions, dispatch: router.dispatch, diagnostics: false });
+  const mobile = createMobileGateway({ issuer: new URL(issuer).origin, store, connection,
+    deviceList: () => router.deviceList('ra:read ra:control'), changed: () => { mobile.sweep(); broadcast(); } });
   const handle = async (req, res) => {
     try {
       const url = new URL(req.url, issuer);
       if (req.method === 'GET' && url.pathname === '/healthz') return json(res, 200, { ok: true, protocol_version: HUB_VERSION });
       if (url.pathname === '/mcp' || url.pathname.startsWith('/oauth/') || url.pathname.startsWith('/.well-known/'))
         return await mcp.handle(req, res, url);
+      if (await mobile.handle(req, res, url)) return;
       return json(res, 404, { error: 'not_found' });
     } catch { if (!res.headersSent) json(res, 503, { error: 'hub_unavailable' }); else res.destroy(); }
   };
   const server = tls ? https.createServer(tls, handle) : http.createServer(handle);
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_HUB_FRAME });
   server.on('upgrade', (req, socket, head) => {
+    if (mobile.upgrade(req, socket, head)) return;
     if (req.url !== '/adapter' || req.headers.host !== new URL(issuer).host
         || req.headers.origin || wss.clients.size >= 128) return socket.destroy();
     wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws));
@@ -72,7 +77,7 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
         return { computer_id, scope, supported: target?.peerInvocation === true,
           control: Boolean(target?.peerInvocation && target.capabilities.ra_control.length) };
       });
-      const payload = { devices, peer_targets };
+      const payload = { devices, peer_targets, ...(peer.mobile === 'enabled' && { mobile_admins: store.adminIds() }) };
       const snapshot = JSON.stringify(payload);
       if (onlyChanged && snapshot === peer.lastDirectory) continue;
       send(peer.ws, { type: 'directory', payload, proof: signHubFrame('directory', peer.nonce, payload, key) });
@@ -92,6 +97,8 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
       if (!peer) return;
       if (open.get(peer.id) === peer) open.delete(peer.id);
       for (const settle of peer.pending.values()) settle(null);
+      for (const settle of peer.mobilePending.values()) settle(null);
+      mobile.sweep();
       try { broadcast(); } catch {}
     });
     send(ws, { type: 'challenge', protocol_version: HUB_VERSION, nonce });
@@ -101,6 +108,8 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
         const frame = JSON.parse(raw.toString());
         if (peer) {
           if (connection(peer.id) !== peer) return ws.terminate();
+          if (frame.type === 'pwa_event') return mobile.receive(peer, frame);
+          if (frame.type === 'pwa_result') return peer.mobilePending.get(frame.request_id)?.(frame);
           if (frame.type === 'peer_invoke') {
             const { type, proof, ...payload } = frame;
             const { request_id, expires, ...invocation } = payload;
@@ -166,23 +175,30 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
         clearTimeout(expires);
         open.get(id)?.ws.close(4409, 'new_connection');
         const pending = new Map();
+        const mobilePending = new Map();
         peer = {
-          id, ws, pending, nonce, key: identity.public_key, capabilities: discoveredCapabilities(identity.capabilities), transferReads: 0,
+          id, ws, pending, mobilePending, nonce, key: identity.public_key, capabilities: discoveredCapabilities(identity.capabilities), transferReads: 0,
           peerInvocation: identity.capabilities?.peer_invocation === true,
+          mobile: !identity.capabilities?.mobile_proxy ? 'unsupported'
+            : identity.capabilities.file_transfer === true ? 'enabled' : 'disabled',
           busy: () => pending.size >= HUB_PENDING_LIMIT,
           request(frame, actor, purpose = 'invoke') {
-            if (ws.readyState !== WebSocket.OPEN || connection(id) !== peer || peer.busy()) return null;
+            const queue = purpose === 'pwa_proxy' ? mobilePending : pending;
+            if (ws.readyState !== WebSocket.OPEN || connection(id) !== peer
+                || (queue === pending ? peer.busy() : queue.size >= 32 && frame.op !== 'close')) return null;
             const request_id = randomUUID();
             const payload = { ...frame, request_id, computer_id: id, ...(actor ? { actor } : {}), expires: Date.now() + HUB_FRAME_LIFETIME };
+            const wire = JSON.stringify({ type: purpose, payload, proof: signHubFrame(purpose, nonce, payload, store.key().private) });
+            if (purpose === 'pwa_proxy' && Buffer.byteLength(wire) > MAX_HUB_FRAME) return null;
             return new Promise(resolve => {
-              const timer = setTimeout(() => pending.get(request_id)?.(null), purpose === 'transfer_read' ? 15000 : requestTimeout);
-              pending.set(request_id, response => {
+              const timer = setTimeout(() => queue.get(request_id)?.(null), purpose === 'transfer_read' ? 15000 : requestTimeout);
+              queue.set(request_id, response => {
                 clearTimeout(timer);
-                pending.delete(request_id);
+                queue.delete(request_id);
                 resolve(response);
               });
-              try { send(ws, { type: purpose, payload, proof: signHubFrame(purpose, nonce, payload, store.key().private) }); }
-              catch { pending.get(request_id)?.(null); }
+              try { ws.send(wire); }
+              catch { queue.get(request_id)?.(null); }
             });
           },
         };
@@ -195,6 +211,7 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
     });
   });
   const heartbeat = setInterval(() => {
+    mobile.sweep();
     for (const peer of open.values()) {
       if (connection(peer.id) !== peer) peer.ws.terminate();
       else if (peer.alive === false) peer.ws.terminate();
@@ -213,6 +230,7 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
     server,
     close() {
       clearInterval(heartbeat);
+      mobile.close();
       for (const socket of wss.clients) socket.terminate();
       wss.close();
       return new Promise(resolve => server.close(resolve));

@@ -40,6 +40,7 @@ try {
         break;
       case 'devices': result = store.computers(); break;
       case 'clients': result = store.grants(); break;
+      case 'admins': result = store.admins(); break;
       case 'peer-grant': result = store.grantPeer(kind, value, scope); break;
       case 'peer-revoke': result = { revoked: store.revokePeer(kind, value) }; break;
       case 'peer-grants': result = store.listPeerGrants(kind); break;

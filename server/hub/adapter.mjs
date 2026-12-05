@@ -2,42 +2,75 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
-import { DATA_DIR, computerId, computerName, listDevices, needsTotp } from '../../lib/auth.mjs';
+import { DATA_DIR, addDevice, computerId, computerName, findDevice as findPairedDevice, listDevices,
+  needsTotp, removeDevice, updateDevice } from '../../lib/auth.mjs';
 import { dispatchHubFrame, hubAdapterCapabilities } from '../integrations/ra-mcp/hub-adapter.mjs';
 import { HUB_FRAME_LIFETIME, HUB_PENDING_LIMIT, HUB_REQUEST_TIMEOUT, HUB_VERSION, MAX_HUB_FRAME,
   allowsPeerTool, deviceInvitePin, hubDigest, hubKeyPair, hubObject, hubPacket, hubUnknown, parseHubUrl, signHubFrame,
   validComputerId, validOperationId, validPeerInvocation, validPeerScope, validTransferRead, verifyHubFrame } from './protocol.mjs';
 import { hubPrivateDirectory } from './storage.mjs';
+import { createMobileRelay } from './mobile-relay.mjs';
 
 export const localHubBindingPath = dir => path.join(dir, 'hub-adapter', 'binding.json');
 const paired = id => listDevices().find(device => device.id === id && !needsTotp(device));
 const allowedScopes = new Set(['ra:read', 'ra:control', 'ra:read ra:control', 'ra:control ra:read']);
 
-function readBinding(file) {
+function readPrivateJson(file) {
   let stat;
   try { stat = fs.lstatSync(file); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
   hubPrivateDirectory(path.dirname(file));
   if (!stat.isFile() || stat.nlink !== 1 || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077))))
     throw Error('hub_private_binding_required');
-  const value = JSON.parse(fs.readFileSync(file, 'utf8'));
-  parseHubUrl(value.url);
-  return value;
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
 export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name = computerName, findDevice = paired,
-  defaultUrl = '', tls, onPaired } = {}) {
+  defaultUrl = '', tls, onPaired, mobileUrl } = {}) {
   const bindingPath = localHubBindingPath(dir);
-  let binding = readBinding(bindingPath);
+  const delegatePath = path.join(path.dirname(bindingPath), 'mobile-delegates.json');
+  let binding = readPrivateJson(bindingPath), delegates;
+  if (binding) parseHubUrl(binding.url);
   let socket, reconnect, code, transferReader, peerInvoker, status = 'disabled', devices = [], peerTargets = new Map(), attempt = 0;
   let disposed = false;
-  const persist = value => {
-    hubPrivateDirectory(path.dirname(bindingPath));
-    const temporary = bindingPath + '.' + randomUUID();
+  const persist = (value, file = bindingPath) => {
+    hubPrivateDirectory(path.dirname(file));
+    const temporary = file + '.' + randomUUID();
     try {
       fs.writeFileSync(temporary, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
-      fs.renameSync(temporary, bindingPath);
+      fs.renameSync(temporary, file);
     } finally { fs.rmSync(temporary, { force: true }); }
   };
+  const loadDelegates = () => delegates ??= readPrivateJson(delegatePath) || {};
+  const delegateKey = (current, admin) => hubDigest(JSON.stringify([current.publicKey, current.hubKey, admin.id]));
+  function mobileDelegate(current, admin) {
+    const owner = findDevice(current.deviceId);
+    if (!owner) throw Error('hub_target_control_disabled');
+    const key = delegateKey(current, admin), saved = loadDelegates()[key];
+    if (saved) {
+      const existing = findPairedDevice(saved.token);
+      if (!existing || existing.id !== saved.deviceId || existing.publicKey !== admin.public) throw Error('hub_local_device_revoked');
+      if (needsTotp(existing)) updateDevice(existing.id, { verifiedAt: owner.verifiedAt });
+      return saved.token;
+    }
+    const { device, token } = addDevice('Hub 管理 · ' + admin.label, { publicKey: admin.public });
+    const row = { token, deviceId: device.id, adminId: admin.id, bindingKey: current.publicKey };
+    try { persist({ ...delegates, [key]: row }, delegatePath); }
+    catch (error) { removeDevice(device.id); throw error; }
+    delegates[key] = row;
+    return token;
+  }
+  function pruneDelegates(current, active) {
+    const rows = loadDelegates();
+    const removed = Object.entries(rows).filter(([, row]) => row.bindingKey === current.publicKey && !active.includes(row.adminId));
+    if (!removed.length) return;
+    const next = { ...rows };
+    for (const [key, row] of removed) {
+      if (findPairedDevice(row.token)?.id === row.deviceId) removeDevice(row.deviceId);
+      delete next[key];
+    }
+    persist(next, delegatePath);
+    delegates = next;
+  }
   const stop = () => {
     clearTimeout(reconnect);
     const current = socket;
@@ -61,7 +94,12 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     let nonce, registered = false;
     let submitted = 0;
     let lastHeard = Date.now();
-    const seen = new Map(), transferPending = new Map(), peerPending = new Map();
+    const seen = new Map(), transferPending = new Map(), peerPending = new Map(), mobileSeen = new Map();
+    const mobile = mobileUrl && createMobileRelay({ localUrl: mobileUrl,
+      authorize: admin => Boolean(current.control && socket === ws && registered && findDevice(current.deviceId)
+        && /^[A-Za-z0-9_-]{32}$/.test(admin?.id) && typeof admin.public === 'string' && typeof admin.label === 'string'),
+      delegate: admin => mobileDelegate(current, admin), emit: event => send({ type: 'pwa_event', ...event }),
+    });
     const initial = setTimeout(() => ws.terminate(), 10000);
     const heartbeat = setInterval(() => {
       if (Date.now() - lastHeard > 30000) ws.terminate();
@@ -77,6 +115,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     });
     ws.on('close', reason => {
       abort.abort();
+      mobile?.close();
       for (const settle of transferPending.values()) settle({ error: 'Hub 已断开，请继续原传输' });
       for (const settle of peerPending.values()) settle();
       clearTimeout(initial);
@@ -111,7 +150,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         if (frame.type === 'challenge' && nonce === undefined) {
           if (frame.protocol_version !== HUB_VERSION || typeof frame.nonce !== 'string') return ws.close(4406);
           nonce = frame.nonce;
-          const capabilities = { ...hubAdapterCapabilities, peer_invocation: true,
+          const capabilities = { ...hubAdapterCapabilities, peer_invocation: true, ...(mobile && { mobile_proxy: true }),
             ...(current.control ? { file_transfer: true } : { ra_control: [] }) };
           const identity = {
             computer_id: id(), label: name(), public_key: current.publicKey, capabilities,
@@ -179,6 +218,8 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
             peerTargets = new Map((Array.isArray(payload.peer_targets) ? payload.peer_targets : [])
               .filter(row => validComputerId(row?.computer_id) && validPeerScope(row.scope))
               .map(row => [row.computer_id, row]));
+            if (mobile && current.control && Array.isArray(payload.mobile_admins) && payload.mobile_admins.length <= 16
+                && payload.mobile_admins.every(id => /^[A-Za-z0-9_-]{32}$/.test(id))) pruneDelegates(current, payload.mobile_admins);
           }
           return;
         }
@@ -187,6 +228,20 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
           if (peerPending.has(request_id) && hubObject(result)
               && verifyHubFrame('peer_result', nonce, { request_id, result }, frame.proof, current.hubKey))
             peerPending.get(request_id)(result);
+          return;
+        }
+        if (frame.type === 'pwa_proxy') {
+          if (!mobile || payload?.computer_id !== id() || !validOperationId(payload.request_id)
+              || !verifyHubFrame('pwa_proxy', nonce, payload, frame.proof, current.hubKey)) return;
+          const now = Date.now(), { request_id } = payload;
+          for (const [request, expires] of mobileSeen) if (expires <= now) mobileSeen.delete(request);
+          if (!Number.isSafeInteger(payload.expires) || payload.expires <= now || payload.expires > now + 30000
+              || mobileSeen.has(request_id)) return;
+          const reply = data => send({ type: 'pwa_result', request_id, ...data });
+          if (mobileSeen.size >= 4096 && payload.op !== 'close') return reply({ error: 'hub_proxy_busy' });
+          mobileSeen.set(request_id, payload.expires);
+          try { reply({ value: await mobile.invoke(payload) }); }
+          catch (error) { reply({ error: /^hub_[a-z_]+$/.test(error.message) ? error.message : 'hub_proxy_unconfirmed' }); }
           return;
         }
         if (frame.type === 'transfer_result') {
@@ -278,6 +333,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     configure(device, input) {
       if (!canManage(device) || !findDevice(device.id)) throw Error('hub_local_authorization_required');
       if (input?.action === 'disconnect') {
+        if (binding && mobileUrl) pruneDelegates(binding, []);
         fs.rmSync(bindingPath, { force: true });
         stop();
         binding = code = undefined;

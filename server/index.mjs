@@ -42,6 +42,12 @@ const hubUrl = process.env.RA_HUB_ADAPTER_URL || '';
 const getPairedHub = () => pairedHub ??= import('./hub/adapter.mjs')
   .then(({ createPairedHubAdapter }) => pairedHubInstance = createPairedHubAdapter({
     defaultUrl: hubUrl, onPaired: () => hubAdapter?.close(),
+    mobileUrl: () => {
+      const address = server.address();
+      if (!address?.port) return '';
+      const host = address.address === '::' ? '::1' : address.address === '0.0.0.0' ? '127.0.0.1' : address.address;
+      return 'http://' + (host.includes(':') ? '[' + host + ']' : host) + ':' + address.port;
+    },
   }));
 let remoteMcp, stopDurableTaskDispatch, workWakeupSocket;
 const getRemoteMcp = () => remoteMcp ??= import('./integrations/ra-mcp/server.mjs')

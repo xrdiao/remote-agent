@@ -51,6 +51,20 @@ node server/hub/main.mjs peer-revoke "$A" "$B"
 
 返回 RA 紧凑工具回执。写操作使用稳定的 `operation_id` 或 `client_request_id`。断线或等待超时后收到 `UNKNOWN`，用同一目标和原 ID 发起 `ra_read` 的 `operation_status`。只持有请求 ID 时同时传原 action。不同源电脑各自查询自己的操作回执。`submit_task` 的 RA 持久排队需要原有 OAuth 续派授权。Hub 电脑授权只覆盖当前调用。
 
+## 手机直连 Hub
+
+Hub 机主可在 Hub 主机上生成三分钟有效的一次性配对码。先把 `RA_HUB_DATA_DIR` 设为现有 Hub 的数据目录。
+
+```sh
+node server/hub/main.mjs code admin
+```
+
+手机打开 RA 网页，在「菜单 → Agent 与连接 → 自建 Hub」填写 Hub 的 HTTPS 根地址和机主配对码。没有配对电脑时，从配对页右上角打开同一菜单。手机用当前网页入口的签名密钥配对。Hub 地址和机主登记独立保存，同一电脑有两种连接时优先使用已有的直连配对。
+
+电脑通过原有「这台电脑的 Hub 接入」流程登记。打开该电脑的操控开关后，手机可经 Hub 打开会话、发送消息、使用终端和传输文件。管理弹窗可生成电脑或 OAuth 邀请码、处理待审批请求、撤销电脑和 OAuth 客户端，以及设置 A → B 的只读或可控授权。图形视图显示 Hub、在线电脑及带箭头的互控授权线。
+
+网页通过已签名的 `/c/<computer_id>/api/*` 请求和 `/c/<computer_id>/ws` 握手访问指定电脑。代理只接受已支持的电脑操作路由，文件块继续通过目标中继核对摘要。设备和机主撤权会使对应通道失效。可以在管理弹窗断开当前手机，或在 Hub 主机用 `node server/hub/main.mjs admins` 查询登记后执行 `node server/hub/main.mjs revoke admin <id>`。
+
 ## 隔离 QA 入口
 
 A 的独立 QA Relay 使用 `127.0.0.1:3961`；正式服务 `3939` 与其分开。当前公网入口读取本次 QA 的记录，不在文档中固定 Quick Tunnel 地址：
