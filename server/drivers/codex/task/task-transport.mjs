@@ -1,10 +1,8 @@
 import { agentDefinitions, taskCatalogAgentIds as NAMES } from '../../../agents/definitions.mjs';
 import { executeAgentControl, assertSendMode, readAgentSetting, setAgentSetting } from '../../../agent/control.mjs';
 import { automaticSessionReason, rememberRoutingSettings, reusableSessionReason, routingEffort } from '../../../agent/task-routing.mjs';
-import { nativeDefaultApproval } from '../../../agent/new-task-approval.mjs';
 import { fusionProject } from '../../../fusion/state.mjs';
 import { leaseWindow } from '../../../window-use.mjs';
-import { PAGE_SRC } from '../../../page/build.mjs';
 import { workspaceAllowsSession } from '../../../integrations/ra-mcp/workspace.mjs';
 import { desktopTaskTransport as transport, desktopTaskWindowGone } from '../../shared/desktop-task-runtime.mjs';
 import { isNativeWindowChange, retryNativeWindowRead } from '../../shared/desktop-task-context.mjs';
@@ -121,6 +119,7 @@ export async function createNativeTaskSession(device, task, auth, deps) {
 
 export async function sendNativeMessage(device, args, auth, deps) {
   selectArgs(args, true);
+  if (args.window_id !== CODEX_BACKEND) fail('native_cdp_unavailable');
   const when = args.when || 'idle';
   assertSendMode(args.app, when);
   return withNativeControl(device, args, auth, { allowBusy: ['now', 'queue'].includes(when), resumeCodex: true },
@@ -167,56 +166,26 @@ export async function sendNativeMessage(device, args, auth, deps) {
           await view.controlAuthorization();
           auth.beforeAction?.();
           const requestedApproval = args.new_task_approval_mode;
-          approval = verdict.backend
-            ? await env.initializeCodexApproval(row, requestedApproval)
-            : nativeDefaultApproval(row.threadId, requestedApproval);
+          approval = await env.initializeCodexApproval(row, requestedApproval);
           auth.onApprovalInitialization?.(approval);
           if (approval.state === 'blocked') fail('native_task_approval_initialization_blocked');
         }
         try {
-          if (!verdict.backend) {
-            view.mcpCodexSend = true;
-            view.onCodexReceipt = auth.onCodexReceipt;
-          }
-          if (verdict.backend && auth.beforeBackendSubmit) {
+          if (auth.beforeBackendSubmit) {
             view.mcpCodexBackendSubmit = auth.beforeBackendSubmit;
             view.mcpCodexBackendReceipt = auth.onBackendReceipt;
           }
-          if (!verdict.backend) auth.beforeSubmit?.({ requestId, threadId:sel.threadId, method:'send' });
           await executeAgentControl(view, { action: 'send', text: args.message, when, requestId });
           if (typeof env.waitForAck === 'function') await env.waitForAck(events, requestId);
         } catch (error) { throw Object.assign(error, { outcomeUnknown: error.outcomeUnknown ?? true }); }
         const backendTask = (args.task_dispatch === true || args.capture_native_submission === true) && verdict.backend
           ? { row, prompt: args.message } : null;
         let outcome = ackResult(events.filter(event => str(event.requestId) === requestId), requestId, sel, backendTask);
-        if ((args.task_dispatch === true || args.capture_native_submission === true) && !verdict.backend && outcome.state === 'ACKNOWLEDGED' && !outcome.queued) {
-          try {
-            if (typeof env.readSubmission !== 'function') fail('native_submission_receipt_unavailable');
-            outcome.native_submission = await env.readSubmission(row, outcome.native_message_id, args.message);
-            if (!outcome.native_submission) fail('native_submission_receipt_unverifiable');
-          } catch (error) {
-            outcome = { ...outcome, state: 'UNKNOWN', reason: error.code || error.message || 'native_submission_receipt_unverifiable' };
-          }
-        }
         if (when === 'now' && outcome.queued) outcome = { ...outcome, state: 'UNKNOWN', reason: 'native_immediate_send_unconfirmed_still_queued' };
         return approval ? { ...outcome, approval_initialization: approval } : outcome;
       };
       return args.created_session && verdict.backend ? env.withNewCodexWriter(row, dispatch) : dispatch();
     }, deps);
-}
-
-export async function readNativeSendAcknowledgement(device, args, auth, deps) {
-  const env = await resolveDeps(deps), id = deviceIdOf(device), sel = selectArgs(args);
-  requireScope(auth, ['ra:read', 'ra:control']);
-  if (sel.app !== 'codex' || sel.windowId === CODEX_BACKEND || !UUID.test(args.operation_id || ''))
-    return null;
-  const reviewer = auth?.allowSession || env.allowSession;
-  const { row, verdict } = await selectSession(id, sel, env, reviewer, '', null, true);
-  if (verdict.backend || typeof env.readDispatchAcknowledgement !== 'function') return null;
-  const proof = await env.readDispatchAcknowledgement(row, args.operation_id);
-  if (!proof || !await env.validDevice(id)) return null;
-  return { app: sel.app, window_id: sel.windowId, thread_id: sel.threadId,
-    request_id: args.operation_id, ...proof };
 }
 
 export async function readTaskNativeProgress(device, row, { reconcileSubmission = false, terminalOnly = false, occupancy = false } = {}, deps) {
@@ -253,6 +222,7 @@ export async function readNativeProgress(device, args, deps, { taskProof = false
   const sel = selectArgs(args);
   const reviewer = typeof args?.auth?.allowSession === 'function' ? args.auth.allowSession : env.allowSession;
   try {
+    if (sel.windowId !== CODEX_BACKEND) fail('native_cdp_unavailable');
     return await retryNativeWindowRead(() => selectSession(id, sel, env, reviewer, args.project_path),
       (selected, reselect) => readSelectedNativeProgress(id, sel, args, env, selected, reselect, taskProof));
   }
@@ -269,26 +239,8 @@ export async function readNativeProgress(device, args, deps, { taskProof = false
 
 async function readSelectedNativeProgress(id, sel, args, env, selected, reselect, taskProof) {
   let submission = args.expected_native_submission;
-  const reconcile = sel.app === 'codex' && !selected.verdict.backend && args.reconcile_codex_send;
-  const reconcileBackend = sel.app === 'codex' && selected.verdict.backend && args.reconcile_codex_send;
+  const reconcileBackend = args.reconcile_codex_send;
   let reconciledRequestId;
-  if (sel.app === 'codex' && !selected.verdict.backend && (args.native_queued || reconcile) && !submission) {
-    try {
-      if (reconcile && !args.after_message_id) {
-        const requestId = args.expected_native_request_id;
-        const receipt = await env.readDispatchReceipt(selected.row, requestId);
-        if (!receipt) fail('native_submission_receipt_unverifiable');
-        args = { ...args, after_message_id: receipt };
-        reconciledRequestId = requestId;
-      }
-      submission = await env.readSubmission(selected.row, args.after_message_id, args.expected_prompt);
-    }
-    catch (error) {
-      if (isNativeWindowChange(error)) throw error;
-      return { available: false, busy: false, waiting: '', last_reply: '', can_confirm_completion: false,
-        current_turn: false, reason: args.reconcile_codex_send ? 'native_submission_receipt_unverifiable' : 'native_queue_promotion_unconfirmed' };
-    }
-  }
   if (reconcileBackend) {
     const attempt = args.expected_codex_submit;
     const requestId = args.expected_native_request_id;
@@ -306,17 +258,6 @@ async function readSelectedNativeProgress(id, sel, args, env, selected, reselect
     info = { reason: error.code || 'native_info_unavailable' };
   }
   if (reconcileBackend && !await env.validDevice(id)) info = {};
-  if (!selected.verdict.backend && info.available === true) {
-    const current = await reselect().catch(error => {
-      if (isNativeWindowChange(error)) throw error;
-      return null;
-    });
-    if (!current)
-      info = { reason: 'native_read_binding_changed' };
-    else if (taskProof && env.codexWindowWriter && !(submission && (info.exactCompletion || info.exactFailure || info.exactCancellation))
-        && !await env.codexWindowWriter(current.row, current.native).catch(() => false))
-      info = { reason: 'codex_runtime_owner_unverified' };
-  }
   if (args.expected_codex_submit?.phase === 'preflight' && !info.nativeSubmission) reconciledRequestId = undefined;
   submission = info.nativeSubmission || submission;
   const available = info.available === true;
@@ -394,32 +335,16 @@ export async function prepareNativeTaskApproval(device, task, options, auth, dep
     fail('native_receipt_task_mismatch');
   const { row, verdict } = await selectSession(id, { app: task.app, windowId: task.window_id, threadId: task.thread_id },
     env, auth?.allowSession || env.allowSession, task.project);
-  if (verdict.backend) {
-    if (typeof env.prepareBackendInteraction !== 'function') fail('native_approval_adapter_unavailable');
-    const beforeAction = async () => {
-      const current = await selectSession(id, { app: task.app, windowId: task.window_id, threadId: task.thread_id },
-        env, auth?.allowSession || env.allowSession, task.project);
-      if (!current.verdict.backend) fail('native_window_context_changed');
-    };
-    const submit = await env.prepareBackendInteraction(row, task.native_message_id, task.pending,
-      { ...options, prompt: task.prompt, submission: task.native_submission, expectedTurnId: task.native_turn_id,
-        beforeAction, approvalTaskId: task.task_id });
-    return { submit };
-  }
-  const prepare = question ? env.prepareQuestion : env.preparePermission;
-  if (typeof prepare !== 'function') fail('native_approval_adapter_unavailable');
-  const release = leaseWindow(task.app, row.windowId, {}, true);
-  try {
-    const windowTransport = verdict.target?.ws;
-    const beforeAction = async () => {
-      // Pairing and the exact window transport can change after preflight.
-      const current = await selectSession(id, { app: task.app, windowId: task.window_id, threadId: task.thread_id },
-        env, auth?.allowSession || env.allowSession, task.project);
-      if (current.verdict.target?.ws !== windowTransport) fail('native_window_context_changed');
-    };
-    const submit = await prepare(row, task.native_message_id, task.pending, { ...options, prompt: task.prompt, submission: task.native_submission, beforeAction });
-    return { submit, release };
-  } catch (error) { release(); throw error; }
+  if (!verdict.backend || typeof env.prepareBackendInteraction !== 'function') fail('native_approval_adapter_unavailable');
+  const beforeAction = async () => {
+    const current = await selectSession(id, { app: task.app, windowId: task.window_id, threadId: task.thread_id },
+      env, auth?.allowSession || env.allowSession, task.project);
+    if (!current.verdict.backend) fail('native_window_context_changed');
+  };
+  const submit = await env.prepareBackendInteraction(row, task.native_message_id, task.pending,
+    { ...options, prompt: task.prompt, submission: task.native_submission, expectedTurnId: task.native_turn_id,
+      beforeAction, approvalTaskId: task.task_id });
+  return { submit };
 }
 
 export async function cancelNativeTask(device, task, options = {}, deps) {
@@ -431,6 +356,7 @@ export async function cancelNativeTask(device, task, options = {}, deps) {
   const app = str(task.app), windowId = str(task.window_id), threadId = str(task.thread_id);
   if (!NAMES.includes(app)) fail('invalid_app');
   if (!windowId || !threadId) fail('task_native_session_incomplete');
+  if (windowId !== CODEX_BACKEND) fail('native_cdp_unavailable');
   const project = str(task.project);
   if (!project) fail('task_project_missing');
   const receipt = str(task.native_message_id);
@@ -449,14 +375,15 @@ export async function cancelNativeTask(device, task, options = {}, deps) {
   if (!await env.projectMatches(row.workspace, project)) fail('task_project_mismatch');
   if (typeof env.exactCancel !== 'function')
     return { ...base, supported: false, reason: 'native_cancel_adapter_unavailable' };
-  const transport = verdict.backend ? CODEX_BACKEND : verdict.target?.ws;
+  if (!verdict.backend) fail('native_cdp_unavailable');
+  const transport = CODEX_BACKEND;
   if (options.binding && options.binding.transport !== transport) fail('native_window_context_changed');
   const release = leaseWindow(app, windowId, {}, true);
   try {
     const beforeStop = async () => {
       const current = await selectSession(id, { app, windowId, threadId }, env,
         options.auth?.allowSession || env.allowSession, project);
-      if ((current.verdict.backend ? CODEX_BACKEND : current.verdict.target?.ws) !== transport) fail('native_window_context_changed');
+      if (!current.verdict.backend) fail('native_window_context_changed');
     };
     const result = await env.exactCancel(row, receipt, !!options.checkOnly, {
       prompt: task.prompt, submission: task.native_submission, attempt: task.codex_submit,
@@ -474,6 +401,7 @@ export async function cancelNativeTask(device, task, options = {}, deps) {
 }
 
 export async function controlNativeSession(device, args, auth, deps) {
+  if (args.window_id !== CODEX_BACKEND) fail('native_cdp_unavailable');
   if (['session_actions', 'manage_session'].includes(args.action)) return manageNativeSession(device, args, auth, deps);
   const readOnly = ['read_setting', 'read_queue'].includes(args.action);
   const retryRead = args.action === 'queue' && args.queue_action === 'read';
@@ -491,20 +419,6 @@ export async function controlNativeSession(device, args, auth, deps) {
       const caps = await env.capabilities(view.app);
       if (!caps.queue) fail('native_operation_unsupported');
       if (args.action === 'read_queue') {
-        if (view.nativeTransport !== CODEX_BACKEND) {
-          const threadId = view.threadId;
-          let result;
-          try {
-            result = await view.cdp.evaluate(`(() => {
-              const helpers = ${PAGE_SRC};
-              return helpers.activeThread() === ${JSON.stringify(threadId)} ? helpers.codexQueued() : null;
-            })()`);
-          } catch {
-            fail('native_queue_unavailable');
-          }
-          if (!Array.isArray(result)) fail('native_thread_selection_failed');
-          return { selection: view.selectionKey(), queued: result };
-        }
         await view.handle({ t: 'refresh' });
         const chat = events.findLast(message => message.t === 'chat' && message.sel === view.selectionKey());
         if (!chat) fail('native_receipt_missing');

@@ -3,8 +3,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DATA_DIR } from '../lib/auth.mjs';
-import { Cdp } from './cdp.mjs';
-import { helpersCall } from './page/build.mjs';
 import { localFilePath } from '../lib/platform.mjs';
 import { readFile } from '../lib/files.mjs';
 import { previewImageTypes } from '../lib/shared-rules.mjs';
@@ -71,16 +69,15 @@ function dataReference(source, localFile = false) {
   return imageToken(validated, data[2], Buffer.from(data[3], 'base64'));
 }
 
-function imageReference(source, { root = '', wsUrl = '', host = '' } = {}, native = false, cursorAsset = false) {
+function imageReference(source, { root = '', host = '' } = {}, native = false, cursorAsset = false) {
   if (/^chat-image:[a-f0-9]{64}\.[a-z0-9.+-]+$/i.test(source)) return { ref: source };
   if (/^data:/i.test(source)) {
     const ref = dataReference(source);
     return ref ? { ref } : null;
   }
   if (/^https?:\/\//i.test(source)) return { ref: source };
-  if (native && (source.startsWith('codex-file:') || (wsUrl && /^(?:blob:|codex-image:)/i.test(source)))) {
-    const renderer = source.startsWith('codex-file:') ? '' : wsUrl;
-    return { ref: imageToken(renderer + '\n' + source, 'source', JSON.stringify({ wsUrl: renderer, source })) };
+  if (native && source.startsWith('codex-file:')) {
+    return { ref: imageToken(source, 'source', JSON.stringify({ source })) };
   }
   if (host) return null;
   const cursorAssets = cursorAsset && root ? cursorImageAssetDir(root, os.homedir()) : '';
@@ -90,7 +87,7 @@ function imageReference(source, { root = '', wsUrl = '', host = '' } = {}, nativ
   return { ref: imageToken((record.root || '') + '\n' + key, 'source', JSON.stringify(record)), openPath };
 }
 
-export function chatForWire(chat, { root = '', wsUrl = '', host = '', childRoots = null } = {}) {
+export function chatForWire(chat, { root = '', host = '', childRoots = null } = {}) {
   const local = host || !path.isAbsolute(root) ? '' : realPath(root);
   const itemsForWire = (items, context) => items.map(({ imageSources, cursorGeneratedImage, cursorMarkdownImages, ...item }) => {
     if (item.children?.length) item.children = item.children.map(child => {
@@ -115,7 +112,7 @@ export function chatForWire(chat, { root = '', wsUrl = '', host = '', childRoots
     if (openedPaths.length) item.imagePaths = Object.fromEntries(openedPaths.map(([source, { openPath }]) => [source, openPath]));
     return item;
   });
-  return { ...chat, items: itemsForWire(chat.items, { root: local, wsUrl, host }) };
+  return { ...chat, items: itemsForWire(chat.items, { root: local, host }) };
 }
 
 export async function readChatImage(id) {
@@ -125,31 +122,24 @@ export async function readChatImage(id) {
     const source = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (source.image) return readChatImage(source.image);
     if (!reading.has(id)) reading.set(id, (async () => {
-      let cdp;
-      try {
-        const filePath = localFilePath(source.source);
-        let data, localFile = false;
-        if (source.source.startsWith('codex-file:')) {
-          data = await readCodexImage(source.source.slice('codex-file:'.length));
-        } else if (filePath && path.isAbsolute(filePath)) {
-          const actual = source.root ? await fs.promises.realpath(filePath) : filePath;
-          if (source.root && !underRoot(source.root, actual)) throw new Error('图片不在原会话项目内');
-          const stat = await fs.promises.stat(actual);
-          if (!stat.isFile()) throw new Error('文件不是图片');
-          data = (await readFile(actual, stat.size)).image;
-          if (!data) throw new Error('文件不是图片');
-          localFile = true;
-        } else {
-          cdp = new Cdp(source.wsUrl);
-          await cdp.connect();
-          data = await cdp.evaluate(helpersCall(`codexImage(${JSON.stringify(source.source)})`), { timeout: 60000 });
-        }
-        const reference = data && dataReference(data, localFile);
-        if (!reference) throw new Error('图片读取失败');
-        const image = reference.slice('chat-image:'.length);
-        fs.writeFileSync(file, JSON.stringify({ image }), { mode: 0o600 });
-        return readChatImage(image);
-      } finally { cdp?.close(); }
+      const filePath = localFilePath(source.source);
+      let data, localFile = false;
+      if (source.source.startsWith('codex-file:')) {
+        data = await readCodexImage(source.source.slice('codex-file:'.length));
+      } else if (filePath && path.isAbsolute(filePath)) {
+        const actual = source.root ? await fs.promises.realpath(filePath) : filePath;
+        if (source.root && !underRoot(source.root, actual)) throw new Error('图片不在原会话项目内');
+        const stat = await fs.promises.stat(actual);
+        if (!stat.isFile()) throw new Error('文件不是图片');
+        data = (await readFile(actual, stat.size)).image;
+        if (!data) throw new Error('文件不是图片');
+        localFile = true;
+      } else throw new Error('旧版窗口图片来源已停用');
+      const reference = data && dataReference(data, localFile);
+      if (!reference) throw new Error('图片读取失败');
+      const image = reference.slice('chat-image:'.length);
+      fs.writeFileSync(file, JSON.stringify({ image }), { mode: 0o600 });
+      return readChatImage(image);
     })().finally(() => reading.delete(id)));
     return reading.get(id);
   }

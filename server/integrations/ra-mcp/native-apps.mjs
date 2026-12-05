@@ -307,10 +307,7 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
     async verifyExistingTaskSession(device, args, auth, deps, preferred) {
       const { adapter, binding, context } = selected(args.app, 'verifyBinding', device, args, auth, deps);
       const result = await adapter.verifyBinding(binding, { args, preferred }, context);
-      const relocated = preferred && resolveRegistry()[args.app].definition.task.ownerRelocation && result.relocatedFrom
-        && sameBinding(binding, result.relocatedFrom) && result.binding.threadId === binding.threadId
-        && hasExactEvidence({ ...binding, transportId: result.binding.transportId, windowId: result.binding.windowId }, result);
-      if (!relocated && !hasExactEvidence(binding, result)) throw new TaskAdapterError('binding_mismatch', 'binding_mismatch');
+      if (!hasExactEvidence(binding, result)) throw new TaskAdapterError('binding_mismatch', 'binding_mismatch');
       return sessionRow(result.binding);
     },
     async reusableNativeSessions(device, query, auth, free, deps) {

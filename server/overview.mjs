@@ -24,16 +24,15 @@ const projectId = (app, root, host, windowId) => {
 const selectionMatches = (selection, app, windowId) => !selection?.windowId
   || transportScope(app, selection.windowId) === transportScope(app, windowId);
 
-export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, ownerProbes, exactBackend } = {}) {
+export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession } = {}) {
   const observations = new Map();
   const agents = Object.values(AGENT_REGISTRY).filter(agent => !app || agent.id === app);
-  const options = { threadId, allowSession, ownerProbes, exactBackend };
+  const options = { threadId, allowSession };
   await Promise.all(agents.map(async agent => {
     const data = await agent.overview?.prepareMcp?.(options);
     if (data instanceof Map) observations.set(agent.id, data);
   }));
   const snapshot = overviewSnapshot(deviceId, undefined, observations);
-  for (const agent of agents) await agent.overview?.relocateMcp?.(snapshot, options);
   return snapshot;
 }
 
@@ -48,7 +47,7 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
   const selectedApp = String(selection?.win || '').split(':')[0], selectedThread = selection?.threadId;
   let pendingWindows = 0;
   for (const win of nativeTargets()) {
-    if (selection && win.app !== selectedApp) continue;
+    if (!desktopAgentIds.includes(win.app) || selection && win.app !== selectedApp) continue;
     const windowId = win.pageId || win.id;
     if (!selectionMatches(selection, win.app, windowId)) continue;
     const source = nativeWindowAt(win.ws), snap = source?.snapshot;
@@ -63,7 +62,7 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
       continue;
     }
     if (!catalog) pendingWindows++;
-    const id = agentDefinitions[win.app]?.ui?.window?.sharedEntry ? win.app : win.id;
+    const id = win.id;
     for (const root of roots.length ? roots : [{ root: '', host: '' }]) {
       const workspace = localFilePath(root.root, !root.host && IS_WIN), host = root.host || '', key = projectId(win.app, workspace, host, windowId);
       if (!projects.has(key)) projects.set(key, { projectId: key, win: id, windowId, app: win.app, workspace, host,
@@ -92,7 +91,7 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
     }
     for (const [key, row] of projectRows) {
       const record = readLibrary()[win.app]?.[key];
-      if (!key || row.archived || record?.archived || record?.deleted || excluded.sessions.has(fusionSessionKey(win.app, key, windowId))
+      if (!key || row.host || row.archived || record?.archived || record?.deleted || excluded.sessions.has(fusionSessionKey(win.app, key, windowId))
           || policy?.excludeRow?.(key, row, rows, catalog)) continue;
       const s = { ...row, busy: row.busy ?? row.running };
       const placement = policy?.project?.({ roots, row: s, key, local, verified, belongs, source, observations: windowObservations });
@@ -165,6 +164,7 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
           || !selectionMatches(selection, app, app)) continue;
       const saved = storedProjectSession(app, id);
       const native = rows.get(id), row = { ...saved, ...native };
+      if (row.host) continue;
       const dormant = !policy?.liveFavorite?.(id, row);
       const statusKnown = !dormant && typeof native?.running === 'boolean';
       sessions.push({ win: app, windowId: saved?.ownerWindow || app, threadId: id, app,

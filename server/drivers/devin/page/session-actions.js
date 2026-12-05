@@ -1,11 +1,11 @@
   const devinSessionMenu = id => {
     for (const row of doc.querySelectorAll('li[data-slot="sidebar-menu-item"]')) {
-      const props = codexFiberProps(row, 16);
+      const props = rendererFiberProps(row, 16);
       if (!props.some(p => devinRowSession(p.session) === id)) continue;
       return { row, actions: props.find(p => p.menuActions)?.menuActions || [] };
     }
     for (const row of doc.querySelectorAll('div[data-kb-navigate="true"][tabindex="0"]')) {
-      const props = codexFiberProps(row, 12);
+      const props = rendererFiberProps(row, 12);
       if (!props.some(p => devinRowSession(p.session) === id)) continue;
       const actions = props.find(p => p.onRename && p.onArchiveToggle);
       return { row, actions: actions ? [
@@ -407,7 +407,7 @@
     })();
     if (action === 'open') return (async () => {
       const native = await import('@exa/chat-client');
-      const api = codexFiberProps(document.querySelector('#chat'), Infinity)
+      const api = rendererFiberProps(document.querySelector('#chat'), Infinity)
         .find(props => props.vscodeAPI?.executeCommand)?.vscodeAPI;
       if (!api) throw new Error('Devin 原生会话导航尚未就绪');
       await api.executeCommand('devin.sendChatActionMessage', {

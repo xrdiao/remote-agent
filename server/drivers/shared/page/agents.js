@@ -1,3 +1,9 @@
+  const activeThread = () => {
+    const glass = [...doc.querySelectorAll('[data-glass-agent-id]')].filter(vis);
+    // Cursor's composer provider keeps a stale 'focused' composer; the sidebar's data-active row is the selected one.
+    const cursorSel = [...doc.querySelectorAll('[data-sidebar-item-key^="row:"]')].find(r => r.querySelector('[data-active="true"]'))?.getAttribute('data-sidebar-item-key').slice(4);
+    return (devinSurface() ? devinSession()?.key : '') || (glass.length === 1 ? glass[0].getAttribute('data-glass-agent-id') : '') || cursorSel || window.__SSG_COMPOSER_PROVIDER__?.getStates?.().find(c => c.state === 'focused')?.id || agentList().find(a => a.current)?.id || '';
+  };
   const panelRect = () => {
     // findPanel's fallback can climb to Devin's whole virtualized log (taller than
     // the screen); the wheel must land inside the visible scroll container instead.
@@ -62,7 +68,7 @@
       dialog: [...document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"], .monaco-dialog-box, .quick-input-widget')].some(vis),
       terminalBusy: terminalBusy || !!document.querySelector('.statusbar-item .codicon-modifier-spin'),
       agentKnown: hasComposer() || !!states?.length,
-      agentBusy: states?.some(s => s.busy || s.waiting || s.progress > 0) || !!composerDraft() || !!(codexThread() && codexRequestData().length)
+      agentBusy: states?.some(s => s.busy || s.waiting || s.progress > 0) || !!composerDraft()
         || !!window.__SSG_COMPOSER_PROVIDER__?.getStates?.().some(s => s.state === 'generating')
         || !!nativeSessions?.some(s => s.sessionId === activeThread() && ['active', 'pending', 'canceling'].includes(s.status)),
       lastInput: window.__remoteWindowInput.at };
@@ -87,11 +93,7 @@
     const num = v => { const m = /^[+\u2212-]\s?(\d+)$/.exec(String(v || '').trim()); return m ? Number(m[1]) : null; };
     const total = values => values.some(v => v != null) ? values.reduce((sum, v) => sum + (v || 0), 0) : null;
     const pack = (count, add, del) => count || add != null || del != null ? { count, add, del } : null;
-    if (codexThread()) {
-      if (busy) return null;
-      const files = codexChanges().files;
-      return pack(files.length, total(files.map(f => num(f.add))), total(files.map(f => num(f.del))));
-    }
+
     if (devinLog()) {
       const rows = changedFiles();
       if (rows.length) return pack(rows.length, total(rows.map(r => num(r.add))), total(rows.map(r => num(r.del))));
@@ -106,14 +108,8 @@
     const back = buttons.findIndex(b => /^(Back|返回)$/.test(b.getAttribute('aria-label') || ''));
     const active = agentList().find(a => a.current);
     const title = active?.title || (back >= 0 ? ((buttons[back + 1]?.innerText || '').split('\n')[0] || '').trim().slice(0, 80) : '');
-    const recent = codexButton('Recent chats');
-    const progress = Number(/(\d+)\s*(?:in progress|个处理中)/.exec(recent?.getAttribute('aria-label') || '')?.[1] || 0);
-    const thread = activeThread();
-    const roots = codexWorkspaceRoots();
-    const codex = !!codexThread();
-    const requests = codex ? codexRequestData() : [];
-    let waiting = requests.length ? 'codex:' + JSON.stringify([thread, ...requests.map(request => request.id)]) : null;
-    let waitingText = requests.map(request => request.text).join(' / ');
+    const progress = 0, thread = activeThread(), roots = [];
+    let waiting = null, waitingText = '';
     const panel = findPanel();
     if (!panel) {
       if (!thread && !hasComposer()) return null;
@@ -123,7 +119,7 @@
     const items = topItems(panel);
     const devin = !!devinLog();
     let actions;
-    if (!codex) {
+    {
       for (const el of items.slice(-3)) {
         const labels = buttonsIn(el, false).map(x => x.label).filter(l => WAIT.test(l));
         if (labels.length) { waiting = `${itemKey(el)}:${labels.join('/')}`; waitingText = summary(el); }
@@ -161,23 +157,7 @@
       const cwd = devinSession()?.cwd;
       if (cwd) roots.push({ root: cwd, host: '' });
     }
-    if (codexThread()) {
-      const thread = codexThread();
-      const latest = items.filter(el => el.hasAttribute('data-turn-key')).at(-1);
-      const latestEntry = latest && codexLatestEntry(latest);
-      const turn = latestEntry?.turn || (latest && latestEntry?.turnKey === latest.getAttribute('data-turn-key') ? codexTurnData(latest) : null);
-      const reply = turn?.items?.filter(it => it.type === 'assistant-message' && it.phase !== 'commentary' && it.completed).at(-1);
-      last = latestEntry?.conversationId === thread
-        ? (reply?.content || '').trim().replace(/\s+/g, ' ').slice(0, 160)
-        : '';
-      if (latestEntry?.conversationId === thread) {
-        const key = latestEntry.turnKey || latestEntry.turnId;
-        runId = key ? `codex:turn:${key}` : '';
-        const at = turn?.items?.find(it => it.type === 'worked-for')?.startedAtMs
-          ?? turn?.items?.find(it => it.type === 'user-message')?.sentAtMs;
-        if (Number.isFinite(at)) runAt = at;
-      }
-    }
+
     return { busy, waiting, waitingText, last, thread, agentId: active?.id || '', title, progress, roots, ...(runId ? { runId } : {}), ...(runAt != null ? { runAt } : {}), ...(runIndex != null ? { runIndex } : {}), ...(actions ? { actions } : {}), ...(devin ? { devin: true, changed: changedCount(), tasks: devinTaskState(), ...(fileBarButtons().some(x => x.label === 'Accept all') ? { acceptAll: true } : {}) } : {}), ...(changes ? { changes } : {}) };
   };
 
@@ -192,10 +172,10 @@
     const cursor = [...doc.querySelectorAll('[data-sidebar-item-key^="row:"]')].map(row => {
       const id = row.getAttribute('data-sidebar-item-key').slice(4);
       const title = (row.querySelector('.ui-sidebar-menu-button-label') || row).textContent.trim().split('\n')[0];
-      const repository = codexFiberProps(row).find(p => p.data?.kind === 'sidebar-agent')?.data?.dropSectionId?.replace(/^repo:/, '') || '';
+      const repository = rendererFiberProps(row).find(p => p.data?.kind === 'sidebar-agent')?.data?.dropSectionId?.replace(/^repo:/, '') || '';
       const projects = recentProjects.filter(p => p.repoUrls?.includes(repository));
       const uri = projects.length === 1 ? projects[0].workspaceIdentifier?.uri : null;
-      const workspace = cursorWorkspace(id) || (uri && { root: uri.scheme === 'file' ? uriFilePath(uri) : uri.path, host: uri.scheme === 'file' ? '' : uri.authority.replace(/^ssh-remote\+/, '') });
+      const workspace = cursorWorkspace(id) || (uri?.scheme === 'file' && { root: uriFilePath(uri) });
       const group = row.closest('[data-sidebar-group]')?.querySelector('[data-sidebar-group-label]')?.textContent.trim() || '';
       return {
         id,
@@ -229,7 +209,7 @@
       const btn = li.querySelector('button[aria-label]');
       const title = (btn?.getAttribute('aria-label') || '').trim();
       if (!title) return null;
-      const session = codexFiberProps(li).find(p => devinRowSession(p.session))?.session;
+      const session = rendererFiberProps(li).find(p => devinRowSession(p.session))?.session;
       if (!session) return null;
       const id = devinRowSession(session);
       const slot = li.querySelector('[data-slot="sidebar-menu-button"]');
@@ -249,7 +229,7 @@
     // A freshly opened Devin window shows "Recent sessions" in the workspace welcome
     // layer instead of the sidebar list; those buttons carry the same session props.
     const welcome = [...doc.querySelectorAll('[class*="windsurf-workspace-welcome"] button')].flatMap(btn => {
-      const session = codexFiberProps(btn).find(p => devinRowSession(p.session))?.session;
+      const session = rendererFiberProps(btn).find(p => devinRowSession(p.session))?.session;
       if (!session) return [];
       const id = devinRowSession(session);
       return [{
@@ -268,13 +248,7 @@
   };
   const agentStartupState = (app, inputReady = false) => {
     if (app === 'cursor' && !cursorSessionServices()) return null;
-    if (app === 'codex') {
-      const client = codexQueryClient();
-      const recent = client?.getQueryData(['recent-conversations-meta', 'updated_at', '[]', 'live']);
-      const workspace = client?.getQueryData(['vscode', 'workspace-root-options', '{"hostId":"local"}']);
-      if (!Array.isArray(recent) || !workspace) return null;
-      return { rows: codexChatRows(true), roots: workspace.roots || [], thread: codexThread() };
-    }
+
     const rows = agentList(), surface = app === 'devin' ? devinSurface() : null;
     if (inputReady && activeThread() && (!hasComposer() || !modelButton())) return null;
     if (!rows.length && !hasComposer() && !control('newChat') && !(surface === 'editor' && sessionSearchTarget())) return null;
@@ -304,10 +278,10 @@
       return center(hit);
     }
     if (click && window.__SSG_COMPOSER_PROVIDER__) {
-      const services = [...doc.querySelectorAll('[data-message-id]')].flatMap(el => codexFiberProps(el, 40)).find(p => p.uiContextMenuServices)?.uiContextMenuServices;
+      const services = [...doc.querySelectorAll('[data-message-id]')].flatMap(el => rendererFiberProps(el, 40)).find(p => p.uiContextMenuServices)?.uiContextMenuServices;
       if (services) return services.commandService.executeCommand('composer.openComposer', id).then(() => true);
     }
-    const li = [...doc.querySelectorAll('li[data-slot="sidebar-menu-item"]')].find(e => codexFiberProps(e).some(p => devinRowSession(p.session) === id));
+    const li = [...doc.querySelectorAll('li[data-slot="sidebar-menu-item"]')].find(e => rendererFiberProps(e).some(p => devinRowSession(p.session) === id));
     const btn = li && ([...li.querySelectorAll('a[href]')].find(el => el.closest('li[data-slot="sidebar-menu-item"]') === li)
       || [...li.querySelectorAll('button[aria-label]')].find(vis));
     if (btn) {
@@ -316,7 +290,7 @@
       return center(btn);
     }
     // Fresh windows list sessions as welcome-layer "Recent sessions" buttons, not sidebar items.
-    const wbtn = [...doc.querySelectorAll('[class*="windsurf-workspace-welcome"] button')].find(b => codexFiberProps(b).some(p => devinRowSession(p.session) === id));
+    const wbtn = [...doc.querySelectorAll('[class*="windsurf-workspace-welcome"] button')].find(b => rendererFiberProps(b).some(p => devinRowSession(p.session) === id));
     if (!wbtn || !vis(wbtn)) return null;
     wbtn.scrollIntoView({ block: 'nearest' });
     if (click) { wbtn.click(); return true; }
@@ -325,23 +299,7 @@
   // Read the native turn, including loaded background conversations, without changing selection.
   const agentRun = (app, thread, scopes, manager) => {
     if (!thread) return null;
-    if (app === 'codex') {
-      const conversation = manager?.getConversation(thread);
-      if (!conversation) return null;
-      const turns = conversation.turnHistory?.kind === 'canonical'
-        ? manager.threadStore.stateReaders.getLoadedConversationHistoryTurns(conversation.turnHistory.history)
-        : conversation.turns;
-      const scopedEntry = remoteContext ? codexHistoryState(conversation, false, scopes, thread).entries.at(-1) : null;
-      const turn = remoteContext ? scopedEntry && codexTurnSource(scopedEntry, scopes, false, { before: Infinity, limit: 1 })?.metadata : turns.findLast(turn => turn?.turnId);
-      if (!turn) return null;
-      const completed = ['complete', 'completed'].includes(turn.status), startedAt = Number(turn.turnStartedAtMs) || 0;
-      const endedAt = startedAt > 0 && Number.isFinite(turn.durationMs) ? startedAt + turn.durationMs : 0;
-      const status = turn.error || ['failed', 'error'].includes(turn.status) ? 'error'
-        : ['interrupted', 'aborted'].includes(turn.status) ? endedAt > 0 ? 'stopped' : 'unknown'
-        : completed ? 'completed' : turn.status === 'inProgress' ? 'running' : 'unknown';
-      return { id: remoteContext ? scopedEntry.turnId : turn.turnId, status, startedAt,
-        completedAt: ['completed', 'stopped', 'error'].includes(status) ? endedAt : 0 };
-    }
+
     if (app === 'devin') {
       const session = devinSessionRecord(thread);
       const [requestId, request] = Object.entries(devinAgentRequests(thread)).findLast(([, row]) => row.method === 'session/prompt' && row.params?.sessionId === thread) || [];
@@ -366,16 +324,7 @@
       completedAt: status === 'completed' ? cursorRunCompletedAt(data, start, headers.at(-1), startedAt) : 0 };
   };
   const nativeWaiting = (app, thread, manager = null) => {
-    if (app === 'codex') {
-      const conversation = manager?.getConversation(thread);
-      if (!conversation) return null;
-      const requests = (conversation.requests || []).filter(request => request.params?.threadId === thread && request.method !== 'item/tool/call');
-      const questions = codexAsyncQuestionState(thread, manager.hostId).questions;
-      return { waiting: requests.length || questions.length ? JSON.stringify([thread, ...requests.map(request => [request.method, request.params.turnId, request.id]), ...questions.map(state => state.question.id)]) : null,
-        waitingKind: questions.length || requests.some(request => request.method === 'item/tool/requestUserInput') ? 'question' : '',
-        waitingText: [...requests.map(request => (request.params.questions || []).map(question => question.question).join('\n') || request.params.command || request.params.reason || ''), ...questions.map(state => state.question.title)].join('\n'),
-        workspace: manager.hostId === 'local' ? localFilePath(conversation.cwd || '') : conversation.cwd || '', nativeOwner: manager.getStreamRole(thread)?.role === 'owner' };
-    }
+
     if (app === 'cursor') {
       const { data, capability, decisions, terminal } = cursorPendingTool(thread);
       if (!data) return null;
@@ -408,15 +357,15 @@
   };
   const agentStates = (app = '') => {
     const state = agentState();
-    app ||= codexPromptEl() ? 'codex' : devinSurface() ? 'devin' : 'cursor';
-    const scopes = app === 'codex' ? codexHistoryScopes() : [];
+    app ||= devinSurface() ? 'devin' : 'cursor';
+    const scopes = [];
     const managers = new Map();
     const cursorThread = app === 'cursor' ? activeThread() : '';
     const cursorIdle = cursorEmptyIdle(cursorThread);
     const withRun = row => {
       const host = row.host || 'local';
       const session = app === 'devin' ? devinSessionRecord(row.thread) : null;
-      if (app === 'codex' && !managers.has(host)) managers.set(host, codexConversationManager(null, scopes, host));
+
       const manager = managers.get(host);
       const run = agentRun(app, row.thread, scopes, manager);
       const native = nativeWaiting(app, row.thread, manager);
@@ -432,7 +381,7 @@
           last: devinMessageText(reply?.content).trim().replace(/\s+/g, ' ').slice(0, 160) };
       }
       const waiting = native?.waiting && !row.waiting?.startsWith('q:') ? native : row;
-      return { ...row, ...(app === 'codex' ? native : session?.cwd ? { workspace: localFilePath(session.cwd) } : {}),
+      return { ...row, ...(session?.cwd ? { workspace: localFilePath(session.cwd) } : {}),
         ...(waiting.waiting ? { waiting: waiting.waiting, waitingKind: waiting.waitingKind, waitingText: waiting.waitingText } : {}),
         ...(cursorIdle && row.thread === cursorThread && !row.busy && !waiting.waiting && !run ? { cursorEmptyIdle: cursorIdle } : {}),
         ...(session?.status === 'idle' && devinLegacy() && !row.busy && !waiting.waiting && !run ? { statusKnown: true } : {}),
@@ -442,13 +391,7 @@
     let generation = null;
     try { generation = state && typeof cursorBubbleTimes === 'function' ? cursorBubbleTimes()?.generation : null; } catch {}
     const current = generation ? { ...state, generation } : state;
-    if (app === 'codex') {
-      const thread = codexThread();
-      const meta = codexQueryClient()?.getQueryData(['recent-conversations-meta', 'updated_at', '[]', 'live'])?.find(t => t.conversationId === thread);
-      const agents = new Map(codexChatRows(true).map(row => [row.id, { thread: row.id, host: row.host, title: row.title, lastUsed: row.lastUsed || 0 }]));
-      if (current && thread) agents.set(current.thread, { ...current, host: meta?.hostId === 'local' ? '' : meta?.hostId || '', lastUsed: meta?.updatedAt || 0 });
-      return [...agents.values()].map(withRun);
-    }
+
     const agents = agentList();
     const rows = agents.length ? agents.map(a => withRun(a.current && current && (app !== 'cursor' || current.thread === a.id)
       ? { ...current, host: a.host || '', lastUsed: a.lastUsed || 0 } : {
@@ -460,3 +403,20 @@
 
   // Integrated terminals: the Agents window puts them in editor tabs (aria-controls contains terminal-).
   // Older editor layouts use .terminal-tab. The xterm canvas itself is only used for the crop rectangle.
+
+  const watchDesktopChat = changed => {
+    if (remoteContext?.app === 'devin' || !remoteContext && devinSurface())
+      return devinWatch(changed, remoteContext?.threadId);
+    const composers = cursorSessionServices()?.data?.loadedComposers;
+    if (!composers) return null;
+    let thread, subscription;
+    const refresh = () => {
+      const selected = remoteContext?.threadId || activeThread();
+      if (selected === thread) return;
+      subscription?.dispose();
+      thread = selected;
+      subscription = thread ? composers.subscribe(thread, changed) : null;
+    };
+    refresh();
+    return { stop: () => subscription?.dispose(), refresh };
+  };

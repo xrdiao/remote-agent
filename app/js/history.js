@@ -846,14 +846,6 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   $('add').hidden = false;
   $('pickPlan').hidden = true;
   if (codexBar) $('pickPlan').textContent = codexBar.plan ? 'Plan：开' : 'Plan：关';
-  $('pickIde').hidden = true;
-  if (codexBar?.ide) {
-    const file = codexBar.ide.file;
-    $('pickIde').textContent = 'IDE：' + (codexBar.ide.on ? '开' : '关');
-    $('pickIde').title = file ? `${file.label}${file.range ? ' ' + file.range : ''}` : 'IDE 上下文';
-  }
-  $('pickRun').hidden = true;
-  if (codexBar?.run) $('pickRun').textContent = codexBar.run;
   $('pickChat').hidden = true;
   paintFusionRun(currentApp === 'fusion' ? chat?.fusionRun : null);
   chatBusy = !!chat?.busy;
@@ -2323,8 +2315,6 @@ function openComposerAdd(input = text) {
     return;
   }
   const rows = [['new', '新建会话'], ['plan', `Plan：${c.plan ? '开' : '关'}`], ['goal', c.goal ? `Goal · ${CODEX_GOAL_STATUS[c.goal] || c.goal}` : 'Goal · 目标'], ['skills', 'Skill · 技能'], ...(supportsCapability('fileReferences') ? [['local-files', '添加电脑端文件'], ['files', '引用文件']] : []), ['commands', '扩展与命令']];
-  if (c.ide) rows.push(['ide', `IDE 上下文：${c.ide.on ? '开' : '关'}`]);
-  if (c.run) rows.push(['run', `执行位置：${c.run}`]);
   if (c.actions) rows.push(['chat', '会话操作']);
   openSheet('add', '<h3>Codex</h3>' + rows.map(([key, label]) => `<button class="opt" data-add="${key}">${esc(label)}</button>`).join(''));
   $('sheet').querySelectorAll('[data-add]').forEach(b => b.onclick = () => {
@@ -2333,8 +2323,6 @@ function openComposerAdd(input = text) {
     if (key === 'new') return $('newChat').click();
     if (key === 'plan') return send({ t: 'codexPlan' });
     if (key === 'goal') return openCodexGoal();
-    if (key === 'ide') return send({ t: 'codexIde' });
-    if (key === 'run') return send({ t: 'codexRun' });
     if (key === 'chat') return send({ t: 'codexChat' });
     if (key === 'skills') return send({ t: 'codexSkills' });
     if (key === 'local-files') return openCodexFilePicker(undefined, input);
@@ -2345,8 +2333,6 @@ function openComposerAdd(input = text) {
 }
 $('add').onclick = () => openComposerAdd(text);
 $('pickPlan').onclick = () => { status('正在切换 Plan…'); send({ t: 'codexPlan' }); };
-$('pickIde').onclick = () => send({ t: 'codexIde' });
-$('pickRun').onclick = () => { status('读取执行位置…'); send({ t: 'codexRun' }); };
 $('pickChat').onclick = () => { status('读取会话操作…'); send({ t: 'codexChat' }); };
 $('pickAgents').onclick = () => openAgentList();
 $('pickHistory').onclick = () => requestMenu('history', '读取历史对话…');

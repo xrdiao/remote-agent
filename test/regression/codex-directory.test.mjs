@@ -148,78 +148,10 @@ test('v563 favorites and session-library projection restore and every paired dev
     assert.equal(other.title, 'favorite metadata');
     assert(overviewSession('other', { ...address, windowId: 'backend' }).session);
     assert(overviewSession('allowed', { ...address, windowId: 'backend' }).session);
-    assert.equal(overviewSession('allowed', { ...address, windowId: 'previous-editor' }).session.windowId, 'backend');
+    assert.throws(() => overviewSession('allowed', { ...address, windowId: 'previous-editor' }), /从目录移除/);
   } finally { unwatch(); }
 });
 
-
-test('Codex window metadata only enriches the local App Server directory', () => {
-  const remoteHost = 'test-remote';
-  const projectId = (app, root, host) => JSON.stringify([app, host, root]);
-  const key = (id, host = '') => JSON.stringify([projectId('codex', cwd, host), id]);
-  const native = { ...thread, id: 'native-listed', title: 'App Server label' };
-  const windowMeta = { app: 'codex', workspace: cwd, host: '', windowId: 'visible-window', nativeOwner: true,
-    busy: true, waiting: 'approval', statusKnown: true };
-  const collected = new Map([
-    [key(native.id), { value: { ...windowMeta, threadId: native.id, title: 'window label' } }],
-    [key('window-only'), { value: { ...windowMeta, threadId: 'window-only' } }],
-    [key('remote', remoteHost), { value: { ...windowMeta, host: remoteHost, threadId: 'remote' } }],
-    [key('foreign-app'), { value: { ...windowMeta, app: 'cursor', threadId: 'foreign-app' } }],
-  ]);
-  const api = { windows: [], sessions: [] };
-  codexBackend.records.set(native.id, native);
-  try {
-    codexOverview.collect({ now: Date.now(), excluded: { sessions: new Set() }, projectId, collected, api });
-    const row = api.sessions.find(candidate => candidate.threadId === native.id);
-    assert.equal(row.threadId, native.id);
-    assert.equal(row.title, 'App Server label');
-    assert.equal(row.waiting, 'approval');
-    assert.equal(row.windowId, 'backend');
-    assert(!collected.has(key('window-only')));
-    assert(collected.has(key('remote', remoteHost)));
-    assert(collected.has(key('foreign-app')));
-  } finally { codexBackend.records.delete(native.id); }
-});
-
-test('local Codex status follows the native writer when cold history reports interruption', () => {
-  const id = 'window-writer', native = { ...thread, id };
-  const projectId = (app, root, host) => JSON.stringify([app, host, root]);
-  const key = JSON.stringify([projectId('codex', cwd, ''), id]);
-  const observedWindow = { app: 'codex', workspace: cwd, host: '', windowId: 'editor', nativeOwner: true, statusKnown: false };
-  const backendStates = codexBackend.states;
-  let backend = { thread: id, statusKnown: true, run: { id: 'cold-turn', status: 'stopped' } };
-  codexBackend.states = () => [backend];
-  codexBackend.records.set(id, native);
-  const read = () => {
-    const api = { windows: [], sessions: [] }, collected = new Map([[key, { value: observedWindow }]]);
-    codexOverview.collect({ now: Date.now(), excluded: { sessions: new Set() }, projectId, collected, api });
-    return api.sessions.find(row => row.threadId === id);
-  };
-  try {
-    const uncertain = read();
-    assert.equal(uncertain.transport, 'codex:cdp');
-    assert.equal(uncertain.routeReason, 'native_window_writer');
-    assert.equal(uncertain.statusKnown, false);
-    assert.equal(uncertain.run, null);
-    assert.equal(uncertain.statusUnloaded, false);
-    assert.equal(codexOverview.useCachedStatus({ run: { status: 'stopped' } }, uncertain), false);
-
-    Object.assign(observedWindow, { statusKnown: true, busy: true, waiting: 'approval' });
-    assert.equal(read().waiting, 'approval');
-
-    codexBackend.writers.add(id);
-    backend = { thread: id, statusKnown: true, busy: true, run: { id: 'owned-turn', status: 'running' } };
-    const background = read();
-    assert.equal(background.transport, 'codex:app-server');
-    assert.equal(background.routeReason, 'app_server_writer');
-    assert.equal(background.run.id, 'owned-turn');
-    assert.equal(background.waiting, undefined);
-  } finally {
-    codexBackend.records.delete(id);
-    codexBackend.writers.delete(id);
-    codexBackend.states = backendStates;
-  }
-});
 
 test('MCP Codex history keeps the original App Server IDs across editor and backend addresses', async () => {
   const originalRead = codexOverview.readTranscript, reads = [];
@@ -255,4 +187,22 @@ test('local Codex history preview uses App Server even when an editor owns the t
     codexBackend.read = originalRead;
     codexAdapter.backendOwner = originalOwner;
   }
+});
+
+test('overview Codex status uses App Server evidence and ignores desktop rows', () => {
+  const id = 'native-stage4', native = { ...thread, id };
+  const projectId = (app, root, host) => JSON.stringify([app, host, root]);
+  const states = codexBackend.states;
+  codexBackend.records.set(id, native);
+  codexBackend.states = () => [{ thread: id, statusKnown: true, busy: true, waiting: 'approval', run: { id: 'original-turn', status: 'running' } }];
+  const collected = new Map([[id, { value: { app: 'codex', threadId: id, windowId: 'editor', busy: false } }]]);
+  const api = { windows: [], sessions: [] };
+  try {
+    codexOverview.collect({ excluded: { sessions: new Set() }, projectId, collected, api });
+    const row = api.sessions.find(candidate => candidate.threadId === id);
+    assert.equal(row.windowId, 'backend');
+    assert.equal(row.transport, 'codex:app-server');
+    assert.equal(row.run.id, 'original-turn');
+    assert.equal(row.waiting, 'approval');
+  } finally { codexBackend.records.delete(id); codexBackend.states = states; }
 });

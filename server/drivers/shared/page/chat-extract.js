@@ -6,45 +6,26 @@
   };
   const extract = (history = false, knownTurns = [], pageSize = 0, nativeCursor = false) => {
     if (nativeCursor) return cursorCurrentChat(extract(history, knownTurns), pageSize || 120);
-    if (remoteContext?.app === 'codex') return codexConversationChat(history, pageSize || 120);
     if (remoteContext) return nativeConversationChat(history, pageSize || 120);
-    const imagePreview = codexImagePreview();
     const log = devinLog();
     const devinThread = log && (devinNodeSessionId(log) || activeThread());
     const devinData = devinThread && devinSessionData(devinThread);
     const devinPage = devinData?.messages?.length ? devinHistoryPage(devinMessages(devinThread, devinData), 120) : null;
     const panel = log || (devinSurface() ? null : findPanel());
-    const scopes = pageSize && !log && !devinSurface() ? codexHistoryScopes() : null;
-    const manager = scopes ? codexConversationManager(codexThread(), scopes) : null;
-    const state = scopes ? codexHistoryState(manager?.getConversation(codexThread()) || null, false, scopes)
-      : !log && !devinSurface() ? codexHistoryState() : null;
-    const page = pageSize && state?.indexed ? codexReadPage(state, Infinity, [], false, pageSize) : null;
-    if (page?.missingTurn && !page.items.length && state.entries.length) return null;
-    const initialCapacity = !panel && !log ? codexCapacityItem() : null;
-    const known = new Set(knownTurns);
-    const nativeTail = (page ? [] : state?.entries.slice(-32) || []).filter(entry => entry.isLatestTurn
-      || entry.turnNumber >= state.entries.at(-1).turnNumber - 1 || !known.has(entry.turnId)).flatMap(entry => {
-      const turn = codexStoredTurn(entry, state.scopes);
-      return turn ? [{ ...entry, turn }] : [];
-    }) || [];
-    // A brand-new Devin session has a composer and model chip, but no message list yet.
-    if (!panel && !log && !initialCapacity && !nativeTail.length && !page?.items.length) {
-      const pendingCodexRequests = !devinSurface() ? codexRequestData() : [];
+    if (!panel && !log) {
       const modelEl = modelButton();
-      const home = !hasComposer() && !activeThread() && (codexQueryClient() ? !!agentStartupState('codex') : agentList().length > 0);
+      const home = !hasComposer() && !activeThread() && agentList().length > 0;
       if (!modelEl && !hasComposer() && !home && !devinSurface() && !doc.querySelector('[data-request-input-dismiss]')) return null;
       return {
         _revision: chatRevision(), rect: [0, 0, 0, 0],
         items: [],
         capacityPresent: false,
-        ...(imagePreview ? { imagePreview: true } : {}),
         ...(devinSurface() || home ? { empty: true } : {}),
         global: [],
         busy: isBusy(),
         queued: queued(),
         subagents: subagents(),
         changed: changedCount(),
-        questions: codexThread() ? { codex: true, requests: codexRequestData() } : pendingCodexRequests.length ? { codex: true, requests: pendingCodexRequests } : null,
         ...(devinSurface() ? { session: devinSession(), workdir: workdirInfo(), devinActions: devinActionProfile(activeThread()) } : {}),
         readonly: !hasComposer(),
         mode: devinSurface() && activeThread() ? nativeSessionInfo('devin', activeThread(), 'mode').items.find(item => item.checked)?.label || null
@@ -56,59 +37,11 @@
         title: agentState()?.title || '',
         context: contextPct(),
         draft: composerDraft(),
-        ...(codexFacts()?.view ? { codex: codexFacts().view } : {}),
-      };
-    }
-    if (!panel && !log && initialCapacity && !nativeTail.length && !page?.items.length) {
-      delete initialCapacity._retry;
-      delete initialCapacity._turnKey;
-      return {
-        _revision: chatRevision(), rect: [0, 0, 0, 0], items: [initialCapacity], global: [], busy: isBusy(), queued: queued(),
-        subagents: subagents(), changed: changedCount(), questions: { codex: true, requests: codexRequestData() },
-        readonly: !hasComposer(), model: agentModelName(), permission: permissionLabel(), effort: effortName(),
-        capacityPresent: true, thread: activeThread(),
-        ...(imagePreview ? { imagePreview: true } : {}), ...(codexFacts()?.view ? { codex: codexFacts().view } : {}),
       };
     }
     const r = (log || panel)?.getBoundingClientRect() || { x: 0, y: 0, width: 0, height: 0 };
-    const partialTurns = new Set(), completeTurns = new Set(), completedIds = new Map();
-    const collect = (el, entry) => {
-      const turn = entry?.turn;
-      const incomplete = turn?.partial;
-      const rows = codexTurnItems(el, entry, history ? 0 : 400);
-      const number = entry?.turnNumber;
-      if (Number.isFinite(number)) (turn?.partial ? partialTurns : completeTurns).add(number);
-      if (entry?.turnId && turn?.status === 'complete' && !incomplete) completedIds.set(entry.turnId, number);
-      return rows;
-    };
-    const codexId = log ? '' : codexThread();
-    const pendingCodexRequests = !log && !devinSurface() && !codexId ? codexRequestData() : null;
-    const bubbleTimes = (!log && !codexId) ? cursorBubbleTimes() : null;
-    const items = page ? page.items : log ? devinItems(log, devinPage) : (panel ? topItems(panel) : []).flatMap(el => {
-      if (el.hasAttribute?.('data-turn-key')) {
-        const key = el.getAttribute('data-turn-key');
-        const entry = state?.entries.find(entry => entry.turnKey === key);
-        const stored = entry && codexStoredTurn(entry, state.scopes);
-        const visible = codexTurnData(el);
-        const keyOf = item => `${item.type}:${item.sourceItemId || item.callId || item.responseAnnotationTargetId || item.clientUserMessageId || item.id || item.messageId || item.chatGptMessageId || ''}`;
-        const declaredImages = item => {
-          if (!item) return [];
-          if (/^(?:generated-image|chatgpt-delayed-image-gen(?:-received)?)$/.test(item.type)) return generatedImageSources(item);
-          if (/^(?:mcp|dynamic)-tool-call$/.test(item.type))
-            return mergeImageSources(item.images, nativeImageSources(item.result ?? item.output ?? item.contentItems ?? item.content, codexImageTool(item)));
-          return item.type === 'assistant-message' ? nativeImageSources(item) : [];
-        };
-        const combined = new Map((visible?.items || []).map(item => [keyOf(item), item]));
-        for (const item of stored?.items || []) {
-          const key = keyOf(item), prior = combined.get(key);
-          const declared = declaredImages(item);
-          const completedImage = declared.length && item.type === 'generated-image' && stored.status === 'complete';
-          const images = completedImage ? declared : mergeImageSources(declared, declaredImages(prior));
-          combined.set(key, { ...prior, ...item, ...(images.length ? { images } : {}) });
-        }
-        const turn = stored ? { ...visible, ...stored, items: [...combined.values()] } : visible;
-        return collect(el, entry ? { ...entry, turn } : null);
-      }
+    const bubbleTimes = log ? null : cursorBubbleTimes();
+    const items = log ? devinItems(log, devinPage) : (panel ? topItems(panel) : []).flatMap(el => {
       const thoughts = thinkingInside(el).map((th, n) => thinkingItem(th, el, n));
       if (isThinking(el)) return thoughts.length ? thoughts : [thinkingItem(el, el, 0)];
       const main = messageItem(el);
@@ -119,66 +52,20 @@
       if (main.k === 'assistant' && !main.h && !main.b && !main.images?.length) return thoughts;
       return [...thoughts, ...(main.k === 'tool' ? cursorToolItems(el) : [main])];
     });
-    const capacity = codexCapacityItem();
-    const global = (panel ? buttonsIn(panel, true) : []).filter(x => !inItem(x.el) && !inQn(x.el) && x.el !== capacity?._retry && !x.el.hasAttribute('data-request-input-dismiss') && !/^stop generation\b/i.test(x.label)
-      && !(panel?.querySelector('[data-turn-key]') && /^(stop|stop generating|停止)$/i.test(x.label))).map(x => x.label);
+    const global = (panel ? buttonsIn(panel, true) : []).filter(x => !inItem(x.el) && !inQn(x.el)
+      && !x.el.hasAttribute('data-request-input-dismiss') && !/^stop generation\b/i.test(x.label)).map(x => x.label);
     const modeEl = [...doc.querySelectorAll('.composer-unified-dropdown[data-mode]')].find(vis);
-    const modelEl = modelButton();
-    const latestTurn = panel && [...panel.querySelectorAll('[data-turn-key]')].filter(vis).at(-1);
-    const latest = page && state.entries.at(-1);
-    const latestEntry = latest ? { ...latest, turn: codexStoredTurn(latest, state.scopes, false, codexTurnSource(latest, state.scopes, true)) }
-      : nativeTail.at(-1) || (codexId && codexLatestEntry(latestTurn));
-    const indexed = new Map(items.map(item => [item.i, item]));
-    for (const entry of nativeTail) {
-      for (const item of collect(null, entry)) {
-        const prior = indexed.get(item.i);
-        if (!prior) { indexed.set(item.i, item); items.push(item); }
-        else if (item.images?.length) {
-          prior.images = mergeImageSources(prior.images, item.images);
-          prior.imageSources = mergeImageSources(prior.imageSources, item.imageSources);
-        }
-      }
-    }
-    mergeCodexCapacity(items, state, capacity, !!page);
-    const codexRun = codexId ? agentRun('codex', codexId, scopes, manager) : null;
-    // The visible composer can lag the native state of the same turn.
-    const currentCodexRun = codexRun?.id && codexRun.id === latestEntry?.turnId && codexRun.status !== 'unknown'
-      && (!latestTurn || latestEntry.turnKey === latestTurn.getAttribute('data-turn-key'));
-    const busy = currentCodexRun ? codexRun.status === 'running' : isBusy();
-    const latestData = latestEntry?.turn || (latestTurn && codexTurnData(latestTurn));
-    const turnTime = latestData?.items?.find(it => it.type === 'worked-for');
-    let generation = turnTime?.startedAtMs ? { start: turnTime.startedAtMs, end: turnTime.completedAtMs || null } : null;
-    if (!generation && latestData) {
-      // Some turns lack the worked-for item entirely and it only appears after the turn ends.
-      const start = latestData.items?.find(it => it.type === 'user-message')?.sentAtMs;
-      if (Number.isFinite(start)) {
-        let end = null;
-        if (latestData.status === 'complete' || !busy) {
-          for (const it of latestData.items || []) {
-            for (const e of [it.sentAtMs, Number.isFinite(it.startedAtMs) ? it.startedAtMs + (it.durationMs || 0) : NaN])
-              if (Number.isFinite(e)) end = end == null ? e : Math.max(end, e);
-          }
-        }
-        generation = { start, end };
-      }
-    }
-    if (!generation && bubbleTimes?.generation) generation = bubbleTimes.generation;
-    const questionData = devinLog() ? devinQuestions() : codexId ? { codex: true, requests: codexRequestData() }
-      : pendingCodexRequests?.length ? { codex: true, requests: pendingCodexRequests } : questions();
+    const generation = bubbleTimes?.generation;
+    const questionData = log ? devinQuestions() : questions();
     return {
       rect: [r.x, r.y, r.width, r.height].map(Math.round),
       _revision: chatRevision(),
-      ...(codexId ? { _partialTurns: [...partialTurns], _completeTurns: [...completeTurns].filter(number => !partialTurns.has(number)), _completeTurnIds: [...completedIds],
-        _historyEarlier: page ? page.earlier || !!page.missingTurn : state?.hasLoadedOldest === false,
-        ...(page ? { historyBefore: page.before } : {}), _historyStart: state?.entries[0]?.turnNumber } : {}),
       ...(devinPage ? { historyBefore: devinPage.before, earlier: devinPage.earlier } : {}),
-      ...(imagePreview ? { imagePreview: true } : {}),
       ...(generation ? { generation } : {}),
-      capacityPresent: !!capacity,
       items,
       global,
-      busy,
-      queued: devinSurface() ? devinQueued() : (codexFacts()?.queued || queued()),
+      busy: isBusy(),
+      queued: devinSurface() ? devinQueued() : queued(),
       ...(devinLog() ? { queuedCount: devinQueueCount() } : {}),
       subagents: subagents(),
       changed: changedCount(),
@@ -196,10 +83,9 @@
       context: contextPct(),
       performance: log || devinSurface()
         ? nativePerformance('devin', activeThread(), agentRun('devin', activeThread()), agentModelName(), devinSessionData(activeThread()))
-        : codexId ? nativePerformance('codex', codexId, codexRun, agentModelName(), manager?.getConversation(codexId)) : null,
+        : null,
       draft: composerDraft(),
       ...(devinSurface() ? { surface: devinSurface(), devinActions: devinActionProfile(activeThread()) } : {}),
-      ...(codexFacts()?.view ? { codex: codexFacts().view } : {}),
     };
   };
   const nativeMarkdownItem = (id, kind, text, at, images = []) => ({ i: id, k: kind, t: text,

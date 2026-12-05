@@ -274,7 +274,7 @@ export interface TaskAdapter {
     Promise<{ input: TaskInput; binding: NativeSessionRef }>;
   createSession(plan: { input: TaskInput; binding: NativeSessionRef }, context: TaskContext): Promise<NativeCreationReceipt>;
   verifyBinding(binding: NativeSessionRef, input: { args: SessionInput; preferred?: TaskRef }, context: TaskContext):
-    Promise<{ binding: NativeSessionRef; proof: NativeProof; relocatedFrom?: NativeSessionRef }>;
+    Promise<{ binding: NativeSessionRef; proof: NativeProof }>;
   send(binding: NativeSessionRef, input: SendInput, context: TaskContext): Promise<NativeSubmissionReceipt>;
   readProgress(binding: NativeSessionRef, input: ProgressInput, context: TaskContext): Promise<TaskObservation>;
   reconcile(binding: NativeSessionRef, input: ProgressInput, context: TaskContext):

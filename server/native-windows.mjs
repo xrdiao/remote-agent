@@ -1,14 +1,12 @@
-import { localFilePath, samePath } from '../lib/platform.mjs';
+import { localFilePath } from '../lib/platform.mjs';
 import { Cdp, cdpRead, awaitCdpRead } from './cdp.mjs';
 import { watchChat } from './agent/updates.mjs';
 import { observeDesktopCompatibility } from './drivers/shared/desktop-compatibility.mjs';
 import { PAGE_SRC, helpersCall } from './page/build.mjs';
 import { editorRoots } from '../lib/files.mjs';
-import { bindOperation, publishDesktopState, withOperation } from './operations.mjs';
-import { tapCss } from './agent/primitives.mjs';
+import { bindOperation, withOperation } from './operations.mjs';
 import { projectSessionIds, reconcileSessionCatalog, updateProjectWindowTargets } from './project-windows.mjs';
-import { agentDefinitions, desktopAgentIds } from './agents/definitions.mjs';
-import { codexWindow, composerCall } from './drivers/codex/window/source.mjs';
+import { desktopAgentIds } from './agents/definitions.mjs';
 import { cursorWindow, cursorSource as findCursorSource } from './drivers/cursor/window.mjs';
 import { devinWindow, devinSource as findDevinSource } from './drivers/devin/window.mjs';
 
@@ -16,7 +14,7 @@ import { rememberSessionStatuses, sessionId } from '../lib/session-library.mjs';
 import { signalDispatchTerminal } from './agent/dispatch-capacity.mjs';
 import { isDesktopTaskApp, signalNativeTaskChange } from './agent/task-events.mjs';
 
-const desktopWindows = { __proto__: null, cursor: cursorWindow, devin: devinWindow, codex: codexWindow };
+const desktopWindows = { __proto__: null, cursor: cursorWindow, devin: devinWindow };
 // The page extract keeps the native turn on _nativeState for session status.
 // Desktop send receipts only carry the user message id, so the published chat
 // must keep that same turn. Fusion media reads it as lastChat.run.
@@ -179,23 +177,11 @@ export async function withNativeWindowRead(url, app, pageId, read) {
   } finally { cdp.close(); }
 }
 
-export function configureNativeRetry(deviceId, source, settings) {
-  for (const window of windows.values()) window.retrySettings.delete(deviceId);
-  if (source && settings?.enabled) {
-    source.retrySettings.set(deviceId, settings);
-    source.read(true).catch(() => {});
-  }
-}
-
 export class NativeWindow {
   constructor(url) {
     this.cdp = new Cdp(url);
     this.clients = new Set();
     this.listeners = new Set();
-    this.sends = new Map();
-    this.retrySettings = new Map();
-    this.retryAttempts = new Map();
-    this.claimed = new Set();
     this.focus = new Set();
     this.revision = 0;
     this.updatedAt = 0;
@@ -205,7 +191,6 @@ export class NativeWindow {
     this.previews = new Map();
     this.runStates = new Map();
     this.conversations = new Map();
-    this.codexOwners = new Map();
     this.contexts = new Map();
     this.foregroundLeases = new Set();
     this.backgroundReads = new Map();
@@ -248,9 +233,6 @@ export class NativeWindow {
       return ready;
     });
   }
-  composerCall(call, context) {
-    return composerCall.call(this, call, context);
-  }
   async start(win) {
     this.win = win;
     if (this.roots === undefined && !this.rootsRead) {
@@ -275,9 +257,8 @@ export class NativeWindow {
       const observer = this.observer = new NativeCdp(this.cdp.wsUrl);
       this.stopWatch = await watchChat(observer, () => {
         this.revision++;
-        this.readReceipts().catch(() => {});
         this.readInBackground().catch(() => {});
-      }, agentDefinitions[win.app]?.ui?.window?.sharedEntry === true);
+      });
       this.readInBackground().catch(() => {});
     }).catch(error => { this.watching = null; this.observer?.close(); throw error; });
     return this.watching;
@@ -294,10 +275,9 @@ export class NativeWindow {
           view.revision++;
           withOperation(null, () => { for (const listener of view.management) listener(); });
           if (view.listeners.size) {
-            this.readReceipts().catch(() => {});
             this.readConversation(context).catch(() => {});
           }
-        }, false, context)).then(stop => { view.stop = stop; }, error => {
+        }, context)).then(stop => { view.stop = stop; }, error => {
           withOperation(null, () => { for (const listener of [...view.listeners, ...view.management]) listener(error); });
         });
       }
@@ -398,7 +378,7 @@ export class NativeWindow {
   readInBackground() {
     // Leave live transcript subscribers, running turns and receipt tracking
     // independent of first-screen priority.
-    if (this.listeners.size || this.sends.size || this.snapshot?.chat?.busy || this.snapshot?.states?.some(state => state.busy))
+    if (this.listeners.size || this.snapshot?.chat?.busy || this.snapshot?.states?.some(state => state.busy))
       return this.read();
     return this.deferBackgroundRead('snapshot', () => this.read(), null);
   }
@@ -410,18 +390,6 @@ export class NativeWindow {
       this.reading.controller.abort(reason);
     }
     this.reading = null;
-  }
-  rememberCodexOwner(id, owner, pageId, revision) {
-    if (revision !== this.revision) return;
-    this.codexOwners.delete(id);
-    if (owner?.role !== 'owner') return;
-    this.codexOwners.set(id, { value: owner, pageId, revision, at: Date.now() });
-    if (this.codexOwners.size > 16) this.codexOwners.delete(this.codexOwners.keys().next().value);
-  }
-  cachedCodexOwner(id, pageId) {
-    const seen = this.codexOwners.get(id);
-    if (seen?.pageId === pageId && this.cdp.ws?.readyState === 1 && seen.revision === this.revision
-        && Date.now() - seen.at < this.interval()) return seen.value;
   }
   setThread(thread) {
     if (this.thread === thread) return;
@@ -570,7 +538,6 @@ export class NativeWindow {
     }).finally(() => {
       if (this.reading === read) {
         this.reading = null;
-        if (!controller.signal.aborted) this.retryCapacity(this.snapshot);
         if (!controller.signal.aborted && revision !== this.revision) {
           this.readInBackground().catch(() => {});
         }
@@ -635,161 +602,11 @@ export class NativeWindow {
     });
     return this.catalogReading;
   }
-  interval() { return this.listeners.size || this.sends.size || this.snapshot?.states?.some(s => s.busy) ? 1800 : 15000; }
+  interval() { return this.listeners.size || this.snapshot?.states?.some(s => s.busy) ? 1800 : 15000; }
   run(action) {
     const result = this.queue.then(() => { cdpRead.getStore()?.throwIfAborted(); this.invalidate(); return action(); });
     this.queue = result.catch(() => {});
     return result;
-  }
-  registerSend(request, finish) {
-    const row = { ...request, finish: bindOperation(finish) };
-    const unregister = () => {
-      if (this.sends.get(request.requestId) !== row) return false;
-      this.sends.delete(request.requestId);
-      clearTimeout(deadline);
-      return true;
-    };
-    row.settle = (accepted, error, outcome) => {
-      if (unregister()) row.finish(accepted, error, outcome);
-    };
-    const deadline = setTimeout(() => row.settle(null, '尚未读到本次发送的 Codex 原生回执', 'unknown'), 60000);
-    deadline.unref();
-    this.sends.set(request.requestId, row);
-    this.revision++;
-    this.updatedAt = 0;
-    this.readReceipts().catch(() => {});
-    return unregister;
-  }
-  async readReceipts() {
-    if (!agentDefinitions[this.win?.app]?.ui?.chat?.nativeSendReceipts || !this.sends.size) return;
-    if (this.receiptRead) {
-      this.receiptAgain = true;
-      return this.receiptRead.promise;
-    }
-    const requests = [...this.sends.values()].map(({ requestId, thread, afterTurn, trackClientId }) => ({ requestId, thread, afterTurn, trackClientId }));
-    const read = { controller: new AbortController() };
-    read.promise = cdpRead.run(read.controller.signal, async () => {
-      await this.connect();
-      const result = await this.cdp.evaluate(`(() => {
-        const h = ${PAGE_SRC};
-        const receipts = ${JSON.stringify(requests)}.map(request => ({
-          ...h.codexSendState(false, request.thread || undefined, request.afterTurn), requestId: request.requestId,
-          clientId: request.trackClientId ? h.nativeSessionInfo('codex', request.thread, 'dispatchClientId', request.requestId) : null,
-          firstThread: request.thread ? null : h.nativeSessionInfo('codex', request.requestId, 'firstSubmission'),
-        }));
-        const errors = window.__remoteAgentSubmitErrors || [];
-        window.__remoteAgentSubmitErrors = [];
-        return { receipts, errors };
-      })()`);
-      this.confirmSends(result);
-    }).catch(error => {
-      if (!read.controller.signal.aborted) for (const request of this.sends.values()) {
-        if (request.readError === error.message) continue;
-        request.readError = error.message;
-        request.observe?.({ reason: 'readback_failed', native_reason: error });
-        request.finish(null, error.message, 'pending');
-      }
-      throw error;
-    }).finally(() => {
-      if (this.receiptRead !== read) return;
-      this.receiptRead = null;
-      const again = this.receiptAgain;
-      this.receiptAgain = false;
-      if (again && !read.controller.signal.aborted) this.readReceipts().catch(() => {});
-    });
-    this.receiptRead = read;
-    return read.promise;
-  }
-  confirmSends(result) {
-    const claimed = this.claimed;
-    for (const [id, request] of this.sends) {
-      const state = result.receipts?.find(state => state.requestId === id) || result.receipt;
-      if (!state || request.thread && state.thread !== request.thread) {
-        request.observe?.({ reason: state ? 'session_binding_mismatch' : 'native_receipt_missing' });
-        continue;
-      }
-      const receiptId = state.clientId && `${request.thread}:user-message:${state.clientId}`;
-      const owns = (id, ids, text, expected) => request.trackClientId
-        ? !!receiptId && (id === receiptId || ids?.includes(state.clientId))
-        : expected ? text.trim() === expected : request.hasAttachments;
-      const matches = row => !request.before.has(row.id) && !claimed.has(row.id)
-        && !row.nativeIds?.some(id => request.beforeQueues.has(id) || claimed.has(id))
-        && owns(row.i, row.nativeIds, row.t, request.expected);
-      const messages = new Map(state.messages.filter(matches).map(row => [row.i, row]));
-      if (request.action === 'send') for (const run of state.runs || []) {
-        if (!request.beforeTurns.has(run.id) && !claimed.has(run.id)
-            && owns(run.i, run.nativeIds, run.t, request.expected)) messages.set(run.i, run);
-      }
-      // Steer can temporarily occupy the native admission queue. Only an
-      // accepted user message confirms Steer; a queue row cannot confirm it.
-      const queued = request.action === 'steer' ? [] : state.queued.filter(row => !request.beforeQueues.has(row.id) && !claimed.has(row.id)
-        && owns(row.messageId, null, row.t, request.queueExpected));
-      const matched = messages.size + queued.length;
-      const exact = matched === 1 && !!(request.thread || state.turnCount === 1
-        && state.firstThread && state.firstThread === state.thread);
-      if (request.observe) request.observe({
-        reason: exact ? 'readback_matched' : matched > 1 ? 'readback_ambiguous'
-          : request.trackClientId && !receiptId ? 'native_request_receipt_unconfirmed' : 'readback_unconfirmed',
-        exact, expected_message_id: receiptId, thread_id: state.thread,
-        observed_message_ids: state.messages.map(row => row.i), observed_queue_ids: state.queued.map(row => row.id),
-        matched_message_ids: [...messages.keys()], matched_queue_ids: queued.map(row => row.id), matched_count: matched,
-      });
-      if (exact) {
-        const row = queued[0] || messages.values().next().value;
-        claimed.add(row.id);
-        for (const nativeId of row.nativeIds || []) claimed.add(nativeId);
-        while (claimed.size > 400) claimed.delete(claimed.values().next().value);
-        request.settle({ queued: !!queued.length, thread: state.thread, ...(queued.length
-          ? { queueId: row.id, ...(row.messageId ? { messageId: row.messageId } : {}) }
-          : { messageId: row.i }) });
-      } else {
-        const error = result.errors?.find(error => error.requestId === id);
-        if (error) request.settle(null, error.message);
-      }
-    }
-  }
-  retryCapacity(result) {
-    if (!agentDefinitions[this.win?.app]?.ui?.chat?.retryCapacity || this.retrying) return;
-    const chat = result?.chat;
-    const retryLabel = /^(Retry|Try(?: again)?|重试|再试一次)$/i;
-    const item = chat?.items?.find(row => (row.capacity || row.kind === 'capacity') && row.b?.some(label => retryLabel.test(label)));
-    if (!item) { for (const attempt of this.retryAttempts.values()) attempt.ready = true; return; }
-    const settings = [...this.retrySettings].filter(([, setting]) => !setting.thread || setting.thread === chat.thread);
-    const limit = Math.max(0, ...settings.map(([, setting]) => setting.count));
-    const key = `${chat.thread}|${item.capacityInstance || item.btnItem || item.i}`;
-    if (!this.retryAttempts.has(key)) {
-      this.retryAttempts.set(key, { count: 0, ready: true });
-      if (this.retryAttempts.size > 100) this.retryAttempts.delete(this.retryAttempts.keys().next().value);
-    }
-    const attempt = this.retryAttempts.get(key);
-    if (!attempt.ready || attempt.count >= limit) return;
-    attempt.ready = false;
-    const n = item.b.findIndex(label => retryLabel.test(label));
-    const controller = this.retryController = new AbortController();
-    this.retrying = cdpRead.run(controller.signal, () => this.run(async () => {
-      const current = [...this.retrySettings.values()].filter(setting => !setting.thread || setting.thread === chat.thread);
-      if (!current.some(setting => attempt.count < setting.count)) { attempt.ready = true; return; }
-      const cdp = new NativeCdp(this.cdp.wsUrl);
-      try {
-        await cdp.connect();
-        await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-        const pos = await cdp.evaluate(`(() => { const h = ${PAGE_SRC};
-          return h.activeThread() === ${JSON.stringify(chat.thread)} && h.locate(${JSON.stringify(String(item.btnItem || item.i))}, ${n}, ${JSON.stringify(item.actions?.[n] || '')}, ${JSON.stringify(item.b[n])}); })()`);
-        if (!pos) return;
-        controller.signal.throwIfAborted();
-        controller.submitted = true;
-        await cdpRead.run(null, () => tapCss(cdp, pos.x, pos.y));
-        attempt.count++;
-        for (const [deviceId, setting] of settings) publishDesktopState(deviceId, { t: 'codexRetryState', sel: setting.sel, count: attempt.count, limit });
-      } finally { cdp.close(); }
-    })).catch(error => {
-      if (!controller.signal.aborted) for (const [deviceId, setting] of settings) publishDesktopState(deviceId, { t: 'codexRetryState', sel: setting.sel, count: attempt.count, limit, error: error.message });
-    }).finally(() => { this.retrying = this.retryController = null; this.read(true).catch(() => {}); });
-  }
-  async stopRetry() {
-    if (this.retryController?.submitted) await this.retrying;
-    else this.retryController?.abort(new Error('自动重试已停止'));
-    for (const attempt of this.retryAttempts.values()) attempt.ready = false;
   }
   close(error = new Error('原生窗口已关闭')) {
     if (windows.get(this.cdp.wsUrl) !== this) return;
@@ -806,15 +623,12 @@ export class NativeWindow {
     this.backgroundFlush = null;
     for (const job of this.backgroundReads.values()) job.cancel(error);
     for (const release of this.foregroundLeases) release();
-    this.receiptRead?.controller.abort(error);
     this.stopWatch?.();
     this.observer?.close();
     const clients = [...this.clients];
     this.clients.clear();
     for (const client of clients) client.onclose?.(error);
     this.listeners.clear();
-    for (const request of this.sends.values()) request.settle(null, error.message, 'unknown');
-    this.retrySettings.clear();
     this.runStates.clear();
     for (const view of this.conversations.values()) { view.stop?.(); view.observer?.close(); }
     this.conversations.clear();
@@ -846,7 +660,6 @@ export function startNativeWindows(listWindows) {
   return setInterval(() => {
     if (Date.now() - discoveryAt >= 5000) scan();
     for (const source of windows.values()) {
-      if (source.sends.size) source.readReceipts().catch(() => {});
       if (source.win && Date.now() - source.updatedAt >= source.interval()) source.readInBackground().catch(() => {});
     }
   }, 1000).unref();

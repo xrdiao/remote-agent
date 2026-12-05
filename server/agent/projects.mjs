@@ -11,7 +11,7 @@ import { Cdp, cdpRead, awaitCdpRead } from '../cdp.mjs';
 import { nativeWindowAt, withNativeWindowRead } from '../native-windows.mjs';
 import { listWindows } from '../windows.mjs';
 import { EDITORS } from '../config.mjs';
-import { PAGE_SRC, helpersCall } from '../page/build.mjs';
+import { helpersCall } from '../page/build.mjs';
 import { fusionProject } from '../fusion/state.mjs';
 import { trackProjectWindow, storedProjectSession, orderedProjectWindows } from '../project-windows.mjs';
 import { parseAgentRef } from '../../lib/shared-rules.mjs';
@@ -64,20 +64,9 @@ export const methods = {
     this.emit({ t: 'projects', ...projectList(dir || '') });
   },
   workspaceByRoot(root, host) {
-    const want = host || null;
-    for (const w of workspaces()) {
-      if ((w.host || null) !== want) continue;
-      if (w.host) {
-        if (w.root === root) return w;
-        continue;
-      }
-      try {
-        if (samePath(fs.realpathSync(localFilePath(w.root)), fs.realpathSync(localFilePath(root)))) return { ...w, root: localFilePath(fs.realpathSync(localFilePath(w.root))) };
-      } catch {}
-    }
-    return null;
+    if (host) throw new Error('请选择目标机器的 Remote Agent 打开该项目');
+    return workspaces().find(row => samePath(row.root, root)) || null;
   },
-
 
   // Only local workspaces: remote (SSH / Cursor cloud agent) files are not read from the phone.
   async currentRoots(knownRoots, knownImageProject) {
@@ -103,13 +92,12 @@ export const methods = {
       return { name: label.name, path: w.root, host: w.host || '', detail: label.detail || '' };
     });
   },
-  async projectWindowState(page, threadId = '', withDraft = false, app = this.app) {
-    const id = page.id || page.pageId;
-    const navigation = AGENT_REGISTRY[app]?.navigation;
-    const inspect = async (editor, chat = editor) => {
-      if (threadId && await chat.evaluate(helpersCall('activeThread()')) === threadId.replace(/^tab:/, '')) return { thread: threadId.replace(/^tab:/, '') };
+  async projectWindowState(page, threadId = '', withDraft = false) {
+    const id = page.id || page.pageId, app = page.app || this.app;
+    const inspect = async editor => {
+      if (threadId && await editor.evaluate(helpersCall('activeThread()')) === threadId.replace(/^tab:/, '')) return { thread: threadId.replace(/^tab:/, '') };
       const [state, terminalBusy, draft] = await Promise.all([
-        chat.evaluate(helpersCall('agentState()')),
+        editor.evaluate(helpersCall('agentState()')),
         editor.evaluate(`(() => {
           const terms = new Set([...document.querySelectorAll('.xterm-wrapper, .terminal-wrapper')].map(el => el.xterm).filter(Boolean));
           return [...terms].some(term => {
@@ -118,28 +106,23 @@ export const methods = {
             return !detector || !!detector.currentCommand?.commandExecutedMarker;
           });
         })()`),
-        withDraft ? chat.evaluate(helpersCall('composerDraft()')) : null,
+        withDraft ? editor.evaluate(helpersCall('composerDraft()')) : null,
       ]);
       return { thread: state?.thread || '', busy: !!state?.busy || terminalBusy, agentBusy: !!state?.busy, terminalBusy, ...(withDraft ? { draft: !!draft } : {}) };
     };
-    if (this.app === app && this.editorCdp && (id === this.windowId || `${app}:${id}` === this.windowId))
-      return inspect(this.editorCdp, navigation?.projectChatPage ? this.cdp : this.editorCdp);
-    return withNativeWindowRead(page.ws || page.webSocketDebuggerUrl, app, id, async editor => {
-      const view = await navigation?.projectChatPage?.(page);
-      return view?.chatWs ? withNativeWindowRead(view.chatWs, app, id, chat => inspect(editor, chat)) : inspect(editor);
-    });
+    if (this.app === app && this.editorCdp && (id === this.windowId || `${app}:${id}` === this.windowId)) return inspect(this.editorCdp);
+    return withNativeWindowRead(page.ws || page.webSocketDebuggerUrl, app, id, inspect);
   },
   projectMatches(roots, root, host = '') {
-    const identity = value => host ? path.posix.join(normPath(value), '.') : fusionProject(value)?.id;
-    const target = identity(root);
-    return !!target && roots.some(project => (project.host || '') === host && identity(project.root) === target);
+    if (host) return false;
+    const target = fusionProject(root)?.id;
+    return !!target && roots.some(project => !project.host && fusionProject(project.root)?.id === target);
   },
   async useProject(folder, newSession = false, threadId = '', title = '', ownerWindow = '', { reuseOnly = false, desktop = false, desktopApp, app = desktopApp || this.app } = {}) {
     const signal = cdpRead.getStore();
     signal?.throwIfAborted();
     const { real } = safeHomePath(folder);
     const navigation = AGENT_REGISTRY[app]?.navigation;
-    const sharedEntry = agentDefinitions[app]?.ui?.window?.sharedEntry;
     const backend = !desktopApp && navigation?.backendProject?.call(this, real, newSession, threadId, { desktop });
     if (backend) return this.adapter.attachBackend.call(this, backend);
     if (!this.fusionBinding && this.app === app && this.cdp && navigation?.useAttachedProject)
@@ -150,10 +133,10 @@ export const methods = {
     const ownerId = ownerWindow.replace(/^[^:]+:/, '');
     const tried = new Set();
     const available = async page => {
-      const state = await this.projectWindowState(page, threadId, this.fusionBinding, app);
+      const state = await this.projectWindowState({ ...page, app }, threadId);
       // Reopening the exact native thread only changes the viewer, even when its turn is running.
-      if (!this.fusionBinding && threadId && state.thread === threadId.replace(/^tab:/, '')) return true;
-      if ((IS_WIN && sharedEntry ? state.agentBusy : state.busy) || state.draft) return false;
+      if (threadId && state.thread === threadId.replace(/^tab:/, '')) return true;
+      if (state.busy) return false;
       return true;
     };
     let target, projectPages = [];
@@ -169,8 +152,7 @@ export const methods = {
     };
     if (this.editorCdp && ownId && (!ownerId || ownerId === ownId)) {
       tried.add(ownId);
-      const own = { id: ownId, title: this.winTitle, webSocketDebuggerUrl: this.editorCdp.wsUrl,
-        ...(sharedEntry && this.cdp !== this.editorCdp ? { chatWs: this.cdp.wsUrl } : {}) };
+      const own = { id: ownId, title: this.winTitle, webSocketDebuggerUrl: this.editorCdp.wsUrl };
       if ((await matching([own])).length && await available(own)) target = own;
     }
     let debuggerUnavailable = false;
@@ -228,12 +210,11 @@ export const methods = {
     this.bindingReady = false;
     try {
       let binding;
-      if (this.app !== app || this.windowId !== (sharedEntry ? target.id : `${app}:${target.id}`) || !this.cdp) {
-        if (navigation?.projectChatPage) target = { ...target, ...await navigation.projectChatPage(target) };
-        const win = { id: sharedEntry ? app : `${app}:${target.id}`, app,
+      if (this.app !== app || this.windowId !== `${app}:${target.id}` || !this.cdp) {
+        const win = { id: `${app}:${target.id}`, app,
           title: target.rawTitle || target.title, ws: target.ws || target.webSocketDebuggerUrl, port: editor.url };
-        binding = await this.openBound(win, win.ws, target.chatWs || null, {
-          windowId: sharedEntry ? target.id : win.id, threadId, deferred: true,
+        binding = await this.openBound(win, win.ws, {
+          windowId: win.id, threadId, deferred: true,
         });
       }
       this.prioritizeNavigationRead?.(this.cdp, this.editorCdp);
@@ -397,7 +378,7 @@ export const methods = {
     if (this.bindingReady && !this.switchingThread) this.selectionHome = false;
     if (this.selectedThread !== undefined) this.selectedThread = this.threadId || '';
     const msg = {
-      t: 'attached', id: this.targetId, title: agentDefinitions[this.app]?.ui?.window?.sharedEntry ? agentDefinitions[this.app].name : this.winTitle, app: this.app, appName: this.appMessage('{app}'),
+      t: 'attached', id: this.targetId, title: this.winTitle, app: this.app, appName: this.appMessage('{app}'),
       project: this.projectName(), windowId: this.windowId || '', threadId: this.threadId || '', sel: this.selectionKey(), keepQuota: true, ready: this.bindingReady !== false && !this.switchingThread,
     };
     this.emit(msg);
@@ -542,7 +523,7 @@ export const methods = {
         this.bindingReady = false;
         try {
           if (window !== this.targetId) {
-            await this.openBound(source, source.ws, null, { windowId: window,
+            await this.openBound(source, source.ws, { windowId: window,
               threadId: kind === 'project' ? value : '', deferred: true });
           }
           if (await this.checkProjectTrust({ newSession: kind === 'project-new', threadId: kind === 'project' ? value : '' })) return;

@@ -133,7 +133,7 @@ test('a Devin renderer with an empty transcript and an uninitialised directory r
   const native = vm.runInNewContext(devinPageSource + historyProbe
     + '\n({ extract, devinMessages, devinSessions })', {
     window, ITEM_SEL: '[data-fixture]', doc: { querySelectorAll: () => [] }, remoteContext: null, devinLog: () => ({}),
-    codexImagePreview: () => null, codexFiberProps: () => [{ sessionId: 'acp/devin-cli/empty' }],
+    rendererFiberProps: () => [{ sessionId: 'acp/devin-cli/empty' }],
   });
   assert.equal(native.devinSessions().length, 0);
   window.__remoteAgentDevinNative = {
@@ -263,7 +263,7 @@ function nativeSource(row) {
       });
     }
     const scopedRead = expression.slice(expression.lastIndexOf('  return (async () => {'));
-    if (scopedRead.includes('const turn = await codexFusionTurn(')) {
+    if (scopedRead.includes('const turn = await desktopTurnReceipt(')) {
       const human = row.human.at(-1);
       return { id: human?.i, threadId: row.threadId, turnId: row.turnId, generationId: row.requestKey,
         user: human?.t, accepted: !!human, current: true, ended: !row.active };
@@ -423,7 +423,7 @@ registerHooks({ load(url, context, next) {
   const mod = next(url, context);
   const targets = [
     ['desktop-task-runtime.mjs', 'async function createRealDeps() {', 'return globalThis' + fx + '.deps;'],
-    ['/server/overview.mjs', 'export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, ownerProbes, exactBackend } = {}) {',
+    ['/server/overview.mjs', 'export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession } = {}) {',
       'return globalThis' + fx + '.snapshots(deviceId, app, { threadId });'],
     ['session-history.mjs', 'export async function readSessionHistory(row, { limit = 30, before }) {', 'return globalThis' + fx + '.history(row);'],
   ];

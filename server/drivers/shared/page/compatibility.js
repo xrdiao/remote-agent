@@ -7,7 +7,7 @@
     'read_settings', 'write_settings', 'queue', 'steer', 'manage_session',
   ].map(action => [action, { status: 'degraded', reason }]));
   const rendererCompatibility = {
-    cursor: inspectCursorCompatibility, devin: inspectDevinCompatibility, codex: inspectCodexCompatibility,
+    cursor: inspectCursorCompatibility, devin: inspectDevinCompatibility,
   };
   // Read-only metadata: no menu opening, composer reveal, focus or native actions.
   const agentCompatibility = app => {
@@ -17,21 +17,13 @@
       base: app === 'devin' || p?.cursorVersion ? p?.version || null : null,
       extension: null,
     };
-    if (app === 'codex') {
-      for (const el of doc.querySelectorAll('script[src], link[href]')) {
-        const address = el.src || el.href || '';
-        let url;
-        try { url = decodeURIComponent(address); } catch { continue; }
-        const folder = /openai\.chatgpt-(\d+\.\d+\.\d+[^/\\]*)/.exec(url)?.[1];
-        if (folder) { versions.extension = folder.replace(/-(?:win32|linux|darwin)-[\w-]+$/, ''); break; }
-      }
-    }
+
     const input = [...doc.querySelectorAll('[contenteditable="true"]')].some(el => vis(el) && !el.closest(`.monaco-editor, ${ITEM_SEL}`));
     let options, rows = [], actions;
     try {
-      const models = app === 'devin' ? devinPickerProps(true) : app === 'codex' ? codexPickerProps() : cursorPickerProps(true);
-      options = app === 'devin' ? models?.visibleModelConfigs : app === 'codex' ? models?.modelOptions : models?.models;
-      rows = app === 'codex' ? codexChatRows(true) : agentList();
+      const models = app === 'devin' ? devinPickerProps(true) : cursorPickerProps(true);
+      options = app === 'devin' ? models?.visibleModelConfigs : models?.models;
+      rows = agentList();
     } catch { /* A missing menu/catalog does not conceal a detected protocol change. */ }
     try { actions = rendererCompatibility[app]?.(); }
     catch { actions = degradedRendererActions('native_interface_changed'); }

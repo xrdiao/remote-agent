@@ -1481,3 +1481,9 @@ NUC 原始回执为 `~/atest/agy-accept/mcp-hub-qa-mOEPCLd4/receipts-r2.log`，�
 | `test/regression/grok-acp-entries.test.mjs` | 覆盖传输地址、目录、选择器和关闭窗口导航。 |
 | `test/regression/grok-acp.test.mjs` | 覆盖原生回合终态和 MCP 工具回调。 |
 | `test/regression/native-window-entries.test.mjs` | 删除已下线的窗口 Fusion 夹具。 |
+
+## 后端架构重构阶段 4 · 本地窗口与 Codex App Server
+
+Codex 的会话目录、历史和回合控制统一走 App Server。已打开的 VS Code 只保留可选的最近会话列表刷新。Remote-SSH 工作区不再作为本机代理项目，显式旧请求会引导到目标机器的 Remote Agent。已移除旧 IDE 终端注入和残留的 Window Fusion 分支。
+
+候选前端同步到 v582。源码指纹、保留边界和逐文件清单见 [阶段 4 记录](../repair/backend-session-stage4.md)。

@@ -29,8 +29,7 @@ export function dispatchAgentControl(session, message, route = resolveRoute(sess
 
 async function recordManualRoutingSettings(session, binding) {
   const { app, cdp, threadId } = binding;
-  const workspace = binding.nativeProject || binding.sessionProject?.root || binding.openCodeDirectory
-    || binding.codexOwnerRoot || binding.codexDirectory || binding.sessionCwd;
+  const workspace = binding.nativeProject || binding.sessionProject?.root || binding.sessionCwd;
   if (!workspace) return;
   const read = AGENT_REGISTRY[app]?.adapter.promptRoutingSettings;
   const actual = isBackendBinding(binding) ? await read?.(binding)

@@ -1,7 +1,7 @@
   const cursorPickerProps = (readOnly = false) => {
     const btn = modelButton(readOnly);
     if (!btn) return null;
-    const props = codexFiberProps(btn, 90).find(p => Array.isArray(p.models) && p.models.some(model => typeof model?.name === 'string')
+    const props = rendererFiberProps(btn, 90).find(p => Array.isArray(p.models) && p.models.some(model => typeof model?.name === 'string')
       && Array.isArray(p.selections || p.initialSelections) && typeof p.onSelectionChange === 'function') || null;
     if (!props || remoteContext?.app !== 'cursor') return props;
     const services = cursorSessionServices(), handle = services?.data.getHandleIfLoaded(remoteContext.threadId), service = services?.composer.composerChatService._modelConfigService;

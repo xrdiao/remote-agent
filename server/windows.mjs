@@ -2,18 +2,17 @@ import { discoverCursorWindows } from './drivers/cursor/discovery.mjs';
 import { discoverDevinWindows } from './drivers/devin/discovery.mjs';
 import { agentDefinitions, connectionAgentIds } from './agents/definitions.mjs';
 import { EDITORS } from './config.mjs';
-import { discoverCodexWindows } from './drivers/codex/window/discovery.mjs';
 import { editorWorkbenches } from './window-targets.mjs';
 
 export { editorWorkbenches };
 
-const desktopDiscovery = Object.freeze({ cursor: discoverCursorWindows, devin: discoverDevinWindows, codex: discoverCodexWindows });
+const desktopDiscovery = Object.freeze({ cursor: discoverCursorWindows, devin: discoverDevinWindows });
 
 const discoveryOrder = [...connectionAgentIds].sort((a, b) =>
   Number(agentDefinitions[b].ui.kind === 'window') - Number(agentDefinitions[a].ui.kind === 'window'));
 
 export async function listWindows(report = null, app = null, { desktopOnly = false } = {}) {
-  const lists = await Promise.all(EDITORS.filter(ed => !app || ed.app === app).map(async ed => {
+  const lists = await Promise.all(EDITORS.filter(ed => desktopDiscovery[ed.app] && (!app || ed.app === app)).map(async ed => {
     try {
       return await desktopDiscovery[ed.app](ed, report);
     } catch (error) {

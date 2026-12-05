@@ -1,8 +1,7 @@
 import { agentDefinitions, isDesktopDispatchAgent } from '../agents/definitions.mjs';
 import { localFilePath } from '../../lib/platform.mjs';
-import { editorRoots } from '../../lib/files.mjs';
 import { recoverEntrySelection } from './selection-recovery.mjs';
-import { Cdp, cdpRead } from '../cdp.mjs';
+import { cdpRead } from '../cdp.mjs';
 import { listWindows } from '../windows.mjs';
 import { helpersCall, PAGE_SRC } from '../page/build.mjs';
 import { appPlans } from '../agent/context.mjs';
@@ -19,10 +18,11 @@ export const bindingMethods = {
     let req = target && typeof target === 'object' ? target : { id: target || '' };
     const app = String(req.id || '').replace(/:.*$/, '');
     const windowPolicy = agentDefinitions[app]?.ui?.window;
+    if (req.project?.host) throw new Error('请选择目标机器的 Remote Agent 打开该项目');
     const agent = AGENT_REGISTRY[app], navigation = agent?.navigation;
     const explicit = navigation?.explicitBackendAttach?.(req);
     if (explicit && !req.restore) return agent.adapter.attachBackend.call(this, explicit);
-    const verifyRecovery = !this.fusionBinding && !req.projectSwitch && !req.nativeOwner && !hasLaunched(app);
+    const verifyRecovery = !this.fusionBinding && !req.projectSwitch && !hasLaunched(app);
     if (req.restore || verifyRecovery && req.initial) {
       req = await recoverEntrySelection(this.deviceId, app, req, () => origin.assertCurrent(this), verifyRecovery);
       const restored = navigation?.explicitBackendAttach?.(req);
@@ -32,6 +32,7 @@ export const bindingMethods = {
       const row = nativeSessionCatalog(app)?.rows.find(row => row.id === req.threadId);
       if (row?.workspace) req = { ...req, project: { root: row.workspace, host: row.host || '' } };
     }
+    if (req.project?.host) throw new Error('请选择目标机器的 Remote Agent 打开该项目');
     const nativeThread = req.threadId && !req.projectSwitch && !this.fusionBinding;
     const carrier = nativeThread && navigation?.threadCarrier?.call(this, req);
     const requestedWindow = req.windowId || (String(req.id || '').startsWith(app + ':') && req.id);
@@ -69,7 +70,7 @@ export const bindingMethods = {
         return this.setMode(this.mode, true);
       }
     }
-    if (req.initial && !req.nativeOwner && hasLaunched(app) && !(req.project && navigation?.openLocalProjectDirectly?.())) req = { ...req, id: app, windowId: '', threadId: '', project: null };
+    if (req.initial && hasLaunched(app) && !(req.project && navigation?.openLocalProjectDirectly?.())) req = { ...req, id: app, windowId: '', threadId: '', project: null };
     if (req.project && !req.projectSwitch && navigation?.projectAttach)
       req = navigation.projectAttach.call(this, req);
     if (req.project && !req.projectSwitch) {
@@ -89,35 +90,11 @@ export const bindingMethods = {
         return this.useProject(req.project.root, req.newSession === true, req.threadId || '', '', carrier?.id || req.windowId || '', { desktop: true, app });
       await this.attach({ ...req, id: carrier?.id || app, windowId: carrier?.id || '', restore: false, project: null, threadId: '', projectSwitch: true }, windows);
       if (!this.cdp || this.app !== app) throw new Error('所选 Agent 尚未连接，请重试');
-      if (!req.project.host) return this.useProject(req.project.root, false, req.threadId || '', '', source?.win?.id || req.windowId || '', { desktop: true });
-      if (!this.projectMatches(await this.currentRoots(), req.project.root, req.project.host)) {
-        const pages = navigation?.explicitBackendAttach ? await listWindows(null, app, { desktopOnly: true })
-          : await agent.discover(windowPolicy?.sharedEntry ? true : undefined);
-        let match;
-        for (const page of pages) {
-          const cdp = new Cdp(page.ws);
-          try {
-            await cdp.connect();
-            if (this.projectMatches(await editorRoots(cdp, app), req.project.root, req.project.host)) { match = page; break; }
-          } finally { cdp.close(); }
-        }
-        if (!match) throw new Error('远程项目窗口未打开，请在电脑端打开后重新选择');
-        await this.attach({ id: match.id || app, windowId: match.pageId || match.id, projectSwitch: true });
-      }
-      if (navigation?.openRemoteProjectThread) await navigation.openRemoteProjectThread.call(this, req.threadId);
-      else if (req.threadId) await this.withFocus(() => this.adapter.openAgent.call(this, req.threadId));
-      this.bindingReady = true;
-      await this.currentRoots();
-      this.publishThread();
-      return this.setMode(this.mode, true);
+      return this.useProject(req.project.root, req.newSession === true, req.threadId || '', '', source?.win?.id || req.windowId || '', { desktop: true });
     }
     let appId = String(req.id || '');
     let windowId = String(req.windowId || '');
     const threadId = String(req.threadId || '');
-    if (windowPolicy?.sharedEntry && appId.startsWith(app + ':')) {
-      windowId ||= appId.slice(app.length + 1);
-      appId = app;
-    }
     const resolved = await navigation?.resolveWindow?.call(this, windowId, threadId);
     if (AGENT_REGISTRY[appId]?.kind === 'orchestrator') {
       assertFusionReady();
@@ -131,7 +108,7 @@ export const bindingMethods = {
     origin.assertCurrent(this);
     if (!appId && wins[0]?.windowId && AGENT_REGISTRY[wins[0].app]?.navigation?.explicitBackendAttach)
       return this.attach({ ...req, id: wins[0].id, windowId: wins[0].windowId }, wins);
-    if (!appId && (agentDefinitions[wins[0]?.app]?.ui?.window?.sharedEntry || isBackendBinding(wins[0] || {})))
+    if (!appId && isBackendBinding(wins[0] || {}))
       return this.attach({ ...req, id: wins[0].app }, wins);
     if (resolved) return navigation.openResolvedWindow.call(this, req, resolved, wins, threadId);
     const available = navigation?.explicitBackendAttach ? wins.filter(row => row.ws) : wins;
@@ -141,53 +118,47 @@ export const bindingMethods = {
       throw new Error(navigation?.windowUnavailable?.() || '这个窗口已经关闭，请重新选择');
     }
     const chosen = win || available[0];
-    if (!chosen) throw new Error('没有找到 Cursor、Devin 或 Codex 窗口。Cursor 用调试端口 9222，Devin 用 ./scripts/start-devin.sh，Codex 用 ./scripts/start-codex.sh');
-    await this.openBound(chosen, chosen.ws, null, { windowId: chosen.id, threadId, deferred: req.projectSwitch === true,
+    if (!chosen) throw new Error('没有找到可用的 Agent。Cursor 桌面需开启调试端口，Devin 桌面可用 scripts/start-devin.sh 启动');
+    await this.openBound(chosen, chosen.ws, { windowId: chosen.id, threadId, deferred: req.projectSwitch === true,
       initial: req.initial === true });
   },
 
-  async openBound(win, editorWs, chatWs, selection) {
+  async openBound(win, editorWs, selection) {
     const origin = ConversationRef.capture(this);
-    const editorCdp = new NativeCdp(editorWs, win.app);
-    const cdp = chatWs ? new NativeCdp(chatWs, win.app) : editorCdp;
+    const cdp = new NativeCdp(editorWs, win.app);
     const definition = agentDefinitions[win.app], policy = definition?.ui?.window;
     const navigation = AGENT_REGISTRY[win.app]?.navigation;
-    const expression = policy?.threadExpression || 'activeThread()';
-    this.prioritizeNavigationRead(cdp, editorCdp);
+    this.prioritizeNavigationRead(cdp, cdp);
     // A phone-launched app keeps its native home/new-chat view, not a remembered thread.
     // Keep the marker until startup and the first chat read complete successfully.
-    const launchDefault = !selection.nativeOwner && selection.initial === true && hasLaunched(win.app);
+    const launchDefault = selection.initial === true && hasLaunched(win.app);
     let thread = '', trust, viewport, home = false;
     try {
-      await editorCdp.connect();
-      if (cdp !== editorCdp) await cdp.connect();
+      await cdp.connect();
       const checkMissing = policy?.verifyInitialSession && !selection.deferred && !selection.threadId;
-      const [state, chatThread] = await Promise.all([editorCdp.evaluate(`(async () => {
+      const state = await cdp.evaluate(`(async () => {
         const h = ${PAGE_SRC};
         const trust = h.workspaceTrustState(), viewport = { w: innerWidth, h: innerHeight };
-        const thread = ${cdp !== editorCdp ? "''" : 'h.' + expression} || '';
+        const thread = h.activeThread() || '';
         const home = ${checkMissing} && !!thread && await h.nativeSessionInfo(${JSON.stringify(win.app)}, thread, 'missing');
         return { trust, viewport, thread: home ? '' : thread, home };
-      })()`), cdp !== editorCdp && cdp.evaluate(helpersCall(expression))]);
+      })()`);
       ({ trust, viewport, thread, home } = state);
-      if (cdp !== editorCdp) thread = chatThread || '';
       cdpRead.getStore()?.throwIfAborted();
       origin.assertCurrent(this);
-      if (cdp.ws?.readyState !== 1 || editorCdp.ws?.readyState !== 1) throw new Error('窗口连接已断开');
+      if (cdp.ws?.readyState !== 1) throw new Error('窗口连接已断开');
     } catch (error) {
-      for (const connection of new Set([cdp, editorCdp])) connection.close();
+      cdp.close();
       this.emit({ t: 'attachFailed', ready: this.app === 'fusion' || !!this.cdp });
       throw error;
     }
     const startupThread = thread;
     if (selection.deferred && selection.threadId) thread = selection.threadId;
     this.replaceBinding({
-      editorCdp, cdp, bindingReady: false, selectionHome: home, windowId: selection.windowId,
-      ...navigation?.windowBinding?.(selection),
-      codexOwnerRoot: localFilePath(selection.nativeOwner?.cwd || ''), threadId: thread, selectedThread: thread,
+      editorCdp: cdp, cdp, bindingReady: false, selectionHome: home, windowId: selection.windowId,
+      threadId: thread, selectedThread: thread,
       targetId: win.id, winTitle: win.title, app: win.app || 'cursor',
     });
-    navigation?.resetWindowAccount?.call(this, selection);
     this.launchDefault = launchDefault;
     if (viewport) this.viewport = viewport;
     const source = nativeWindow(cdp);
@@ -197,21 +168,19 @@ export const bindingMethods = {
     this.resetCaches();
     this.itemCache = source.itemCache;
     const onclose = error => {
-      if (this.cdp !== cdp || this.editorCdp !== editorCdp) return;
+      if (this.cdp !== cdp || this.editorCdp !== cdp) return;
       this.detach();
       this.emit({ t: 'attached', id: win.id, app: win.app, windowId: selection.windowId,
         closed: true, ready: false, message: error?.message || this.appMessage('{app} 窗口连接已断开') });
     };
-    for (const connection of new Set([cdp, editorCdp])) {
-      connection.onclose = onclose;
-    }
+    cdp.onclose = onclose;
     const attached = async () => {
       const binding = ConversationRef.capture(this);
       if (binding.bindingReady && this.sessionProject?.generation !== binding.sel) await this.currentRoots();
       binding.assertCurrent(this);
       cdpRead.getStore()?.throwIfAborted();
       this.emit({
-        t: 'attached', id: win.id, title: policy?.sharedEntry ? definition.name : win.title, app: win.app,
+        t: 'attached', id: win.id, title: win.title, app: win.app,
         appName: this.appMessage('{app}'), project: this.projectName(), windowId: this.windowId || '', threadId: this.threadId || '', sel: this.selectionKey(), plans: appPlans, initial: selection.initial === true, ready: this.bindingReady === true,
       });
     };
@@ -233,10 +202,7 @@ export const bindingMethods = {
     if (startup || (restore && selection.initial)) await attached();
     if (restore) {
       const id = navigation?.threadRef?.call(this, selection.threadId) ?? selection.threadId;
-      await this.withFocus(async () => {
-        if (selection.nativeOwner) await navigation.restoreNativeOwner.call(this, selection.threadId);
-        else await this.openAgent(id);
-      });
+      await this.withFocus(() => this.openAgent(id));
       if (this.cdp !== cdp) return;
       if (this.bindingReady && this.chatUpdatesStop && this.lastChat) {
         if (!policy?.deferMenuPrefetch) this.prefetchMenus().catch(() => {});
@@ -283,7 +249,7 @@ export const bindingMethods = {
     if (this.startupPending || selection.deferred) return { trust };
     // A restored Cursor thread can still be enriching the first read. That
     // work waits for focus to be released before another first read can finish.
-    if (this.mode === 'chat' && (restore && definition?.ui?.chat?.reopenComposer || selection.nativeOwner && policy?.sharedEntry))
+    if (this.mode === 'chat' && restore && definition?.ui?.chat?.reopenComposer)
       await this.setMode(this.mode, true);
     else await this.withFocus(() => this.setMode(this.mode, true));
     if (this.cdp === cdp && !policy?.deferMenuPrefetch) this.prefetchMenus().catch(() => {});
@@ -342,10 +308,6 @@ export const bindingMethods = {
     read?.reject?.(reason);
     this.desktopSettingsOwned = undefined;
     this.desktopSettingsSection = '';
-    this.codexSettingsCdp?.close();
-    this.codexSettingsCdp = null;
-    this.codexSettingsEditor = null;
-    this.codexSettingsReturn = '';
     this.invalidateChatWatchers();
     cdpRead.run(null, () => this.stopChatUpdates());
     this.stopVisual();
@@ -356,7 +318,7 @@ export const bindingMethods = {
     const connections = new Set([this.cdp, this.editorCdp]);
     if (changes) this.clearViewState();
     SessionBinding.commit(this, { cdp: null, editorCdp: null, bindingReady: false, nativeTransport: '', nativeProject: '',
-      codexOwnerRoot: '', sessionProject: null, sessionCwd: '', ...changes }, true);
+      sessionProject: null, sessionCwd: '', ...changes }, true);
     cdpRead.run(null, () => {
       for (const cdp of connections) {
         if (cdp) cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {})

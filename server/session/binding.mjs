@@ -6,7 +6,6 @@ export const isBackendBinding = binding => Boolean(binding.nativeTransport) || i
 // native owner and generation that an asynchronous action actually started with.
 const identity = {
   app: null, targetId: '', windowId: '', threadId: '', cdp: null, editorCdp: null, nativeTransport: '', nativeProject: '',
-  codexPageId: '', codexDirectory: '', codexOwnerRoot: '', openCodeDirectory: '',
 };
 const metadata = {
   bindingReady: false, selectionHome: false, selectedThread: undefined,

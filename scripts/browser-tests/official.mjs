@@ -12,7 +12,7 @@ import { main } from './run.mjs';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const exec = promisify(execFile);
 const readJson = async file => JSON.parse(await fs.readFile(file, 'utf8'));
-const outsideSample = new Set(['overview.ra-actions', 'overview.ra-phone-scope', 'composer.codex-writer', 'composer.codex-release']);
+const outsideSample = new Set(['overview.ra-actions', 'overview.ra-phone-scope', 'composer.codex-release']);
 
 function officialAdapter(directory) {
   const primary = path.join(directory, 'registry.json');

@@ -311,8 +311,6 @@ export const methods = {
       this.refreshModelChat().catch(() => {});
       return;
     }
-    if (kind === 'codex-run') return this.codexRunPick(String(label || ''));
-    if (kind === 'codex-chat') return this.codexChatPick(String(label || ''), name ? String(name).slice(0, 80) : '');
     if (kind === 'model' && await runAdapterMethod(this, 'pickModelMenu', label)) return;
     await this.pressControl(kind);
     const permission = agentDefinitions[this.app]?.ui.menu?.threadBoundPermission && kind === 'permission' ? ConversationRef.capture(this) : null;

@@ -50,6 +50,8 @@ Office 场景使用 `--targets` 运行时文档，缺少文档记为 blocked。�
 
 v483 会话管理定向场景增加：`sessions.native-created`（空会话原生目录）、`sessions.id-read`（Devin 未展开会话按 ID 读取）、`sessions.archive`（Codex/OpenCode 原生归档）、`models.codex-permissions`（三种权限实际回读）。`composer.codex-writer` 覆盖桌面写入者三种权限、完全访问原生确认、重命名和归档收尾。Devin 队列检查使用原生消息 ID，涵盖取回、自然执行、立即发送和停止。执行结果与未验平台见 `VALIDATION.md` 和 `_shots/session-management-20261116/`。
 
+阶段 4 将 Codex 会话统一到 App Server，退役 `composer.codex-writer` 的桌面接管验收。App Server writer 冲突由 `test/regression/codex-directory.test.mjs` 与 `test/regression/codex-contract.test.mjs` 覆盖。
+
 下文为历史审计记录，提到的“保留套件／夹具”已由上述规则取代，不再是可执行检查入口。
 
 ---

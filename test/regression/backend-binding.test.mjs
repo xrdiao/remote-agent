@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import vm from 'node:vm';
 
 await import('../../server/overview.mjs');
 const { Session } = await import('../../server/session.mjs');
@@ -85,30 +84,6 @@ test('a backend binding releases its original owner and transport swaps invalida
   }
 });
 
-test('Codex relocates to the exact desktop owner, while a backend turn cancel stays fenced', async () => {
-  const session = makeView('codex', 'backend', 'backend'), calls = [];
-  const cdp = { ws: { readyState: 1 }, wsUrl: 'fixture' };
-  const owner = { pageId: 'editor-fixture', cwd: scope };
-  Object.defineProperty(session, 'adapter', { value: { ...codexAdapter, async backendOwner(id) {
-    calls.push(['owner', id]); return owner;
-  } } });
-  session.attach = async req => {
-    calls.push(['attach', req.windowId, req.threadId, req.nativeOwner.cwd]);
-    SessionBinding.commit(session, { cdp, editorCdp: cdp, windowId: owner.pageId, nativeTransport: '' });
-  };
-  session.dispatch = msg => { calls.push(['dispatch', msg.sel]); return msg.sel; };
-  const sel = session.selectionKey();
-  const stop = resolveRoute(session, 'stop');
-  assert.equal(stop.fast, true);
-  await assert.rejects(stop.fastRun(session, { t: 'stop', sel, expectedCodexTurnId: 'old-turn' }), /不再由 Codex 后台控制/);
-  assert.deepEqual(calls, [['owner', 'thread-fixture']]);
-  assert.equal(await session.handleSelected({ t: 'queue', action: 'read', sel }), 'codex|editor-fixture|thread-fixture');
-  assert.deepEqual(calls.slice(1), [
-    ['owner', 'thread-fixture'], ['attach', 'editor-fixture', 'thread-fixture', scope], ['dispatch', 'codex|editor-fixture|thread-fixture'],
-  ]);
-  await assert.rejects(session.handleSelected({ t: 'stop', sel: session.selectionKey(), codexTurnId: 'old-turn' }), /不再由 Codex 后台控制/);
-});
-
 test('backend fast refresh preserves the terminal subscription route', async () => {
   const session = makeView('codex', 'backend', 'backend');
   session.mode = 'terminal';
@@ -118,46 +93,6 @@ test('backend fast refresh preserves the terminal subscription route', async () 
   const route = resolveRoute(session, 'refresh');
   assert.equal(route.fast(session), true);
   assert.deepEqual(await route.fastRun(session, { t: 'refresh' }), ['terminal-fixture', 'subscriber-fixture']);
-});
-
-test('Codex merges local App Server rows with live desktop and remote rows without opening the recent menu on a healthy read', async () => {
-  const code = readFileSync(new URL('../../server/drivers/codex/ui/index.mjs', import.meta.url), 'utf8');
-  const start = code.indexOf('  async listAgents(silent'), end = code.indexOf('\n  },', start);
-  const backendRows = code.slice(code.indexOf('function backendAgentRows('), code.indexOf('async function backendSkills('));
-  const local = { id: 'listed-local', workspace: scope, title: 'editor cache copy' };
-  const remote = { id: 'remote-id', workspace: '/remote/project', title: 'remote only', host: 'ssh' };
-  const input = [local, remote];
-  const calls = [], page = { title: 'window', pageId: 'editor-fixture', chatWs: 'fixture' };
-  let directoryReady = true;
-  const rowId = value => value.split(':').at(-1);
-  const methods = vm.runInNewContext(backendRows + '({' + code.slice(start, end + '\n  },'.length) + '})', {
-    ConversationRef, codexWindows: async () => [page], CODEX_CDP_URL: 'fixture', CODEX_BACKEND: 'backend', pathKey: String,
-    codexBackend: { refreshDirectory: async () => { if (!directoryReady) throw Error('offline'); },
-      owns: () => false, hasWriter: () => false, phoneControl: () => false,
-      records: new Map([[local.id, { id: local.id, cwd: scope, title: 'App Server', updatedAt: 1 }]]),
-      threads: new Map(), archivedThreads: new Set() },
-    helpersCall: x => x, nativeWindowAt: () => null,
-    path, readLibrary: () => ({}),
-    parseAgentRef: value => ({ id: rowId(value) }),
-    localFilePath: x => x, workspaceLabel: ({ root }) => ({ name: root }),
-  });
-  const view = { ...makeView('codex', '', page.pageId), app: 'codex', windowId: page.pageId, threadId: local.id,
-    codexPageId: page.pageId, sel: 2, selectionKey: () => 'codex|editor-fixture|listed-local',
-    probeCodex: async () => ({ roots: [scope], thread: local.id, busy: true }),
-    cdp: { async evaluate(expression) { calls.push(expression); return input; } },
-    rememberCodexRoots() {}, async codexThreadRows() { calls.push('open recent menu'); return input; },
-  };
-  let result;
-  const list = () => methods.listAgents.call(view, false, false, ({ list }) => { result = list.filter(row => !row.ui); });
-  await list();
-  assert.deepEqual(calls, ['codexChatRows(true)']);
-  assert.deepEqual(Array.from(result, row => row.id), ['thread:editor-fixture:remote-id', 'thread:backend:listed-local']);
-  assert.equal(result[1].running, true);
-  assert.equal(result[1].current, true);
-  directoryReady = false;
-  await list();
-  assert.equal(calls.at(-1), 'open recent menu');
-  assert.deepEqual(Array.from(result, row => row.id), ['thread:editor-fixture:listed-local', 'thread:editor-fixture:remote-id']);
 });
 
 test('Fusion uses only App Server for Codex, and rejects old window bindings without changing their thread IDs', async () => {
@@ -214,4 +149,39 @@ test('selecting a remote Codex Fusion project is rejected before a workbench is 
     computer: computerId(), requestId: 'remote-fusion-fixture', project: { root, host }, main: { app: 'codex' },
   }), /目标机器的 Remote Agent/);
   assert.equal(savedFusion(device).runs.length, 0);
+});
+
+test('Remote SSH editor history is ignored without hiding local projects', async () => {
+  const { workspaces, editorRoots, windowRoots } = await import('../../lib/files.mjs');
+  const { pathToFileURL } = await import('node:url');
+  const root = path.join(scope, 'local-stage4');
+  const storage = path.join(appUserDir('code'), 'workspaceStorage');
+  mkdirSync(root, { recursive: true });
+  mkdirSync(path.join(storage, 'stage4-local'), { recursive: true });
+  writeFileSync(path.join(storage, 'stage4-local', 'workspace.json'), JSON.stringify({ folder: pathToFileURL(root).href }));
+  assert(workspaces().some(row => row.root === root));
+  assert(workspaces().every(row => !row.host && row.root !== '/remote/project'));
+  assert.deepEqual(windowRoots('local-stage4 [SSH: fixture-ssh] - Visual Studio Code', 'code', root), []);
+  assert.deepEqual(await editorRoots({ evaluate: async () => ({ folders: [{ scheme: 'vscode-remote', authority: 'ssh-remote+fixture', path: root }] }) }, 'code'), []);
+});
+
+test('PWA Codex selects the backend queue without consulting a desktop renderer', async () => {
+  const view = makeView('codex', 'backend', 'backend');
+  Object.defineProperty(view, 'adapter', { value: { ...codexAdapter, backendOwner: () => assert.fail('unexpected window owner probe') } });
+  view.attach = () => assert.fail('unexpected desktop attach');
+  view.withFocus = () => assert.fail('unexpected focus');
+  view.dispatch = message => message.sel;
+  assert.equal(await view.handleSelected({ t: 'queue', action: 'read', sel: view.selectionKey() }), view.selectionKey());
+});
+
+test('the desktop helper bundle still initializes and exposes native watchers and file search', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const { PAGE_SRC } = await import('../../server/page/build.mjs');
+  const document = { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] };
+  const helpers = runInNewContext(PAGE_SRC, { document, window: {} });
+  assert.equal(typeof helpers.watchDesktopChat, 'function');
+  assert.equal(helpers.chatRevision(), 0);
+  assert.equal(helpers.quickOpenRows(), null);
+  for (const old of ['waitCodexReceipt', 'openCodexThread', 'terminalDump', 'newTerminalDirect'])
+    assert.equal(helpers[old], undefined);
 });

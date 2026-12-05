@@ -408,7 +408,7 @@
     const modes = [...document.querySelectorAll('button[id*="devin-editor-mode-menu"]')];
     if (modes.length) {
       const picker = modes.find(vis);
-      return picker && codexFiberProps(picker, 24).find(p => p.mode === 'agent' || p.mode === 'editor')?.mode || null;
+      return picker && rendererFiberProps(picker, 24).find(p => p.mode === 'agent' || p.mode === 'editor')?.mode || null;
     }
     const segments = [...document.querySelectorAll('button.switch-segment')];
     const seg = segments.find(e => vis(e) && e.classList.contains('active'));
@@ -427,7 +427,7 @@
       && session.sessionId === `acp/devin-cloud/${nativeId}`)?.sessionId || '';
   };
   const devinNodeSessionId = el => {
-    const props = codexFiberProps(el, Infinity);
+    const props = rendererFiberProps(el, Infinity);
     const id = props.find(p => typeof p.sessionId === 'string' && p.sessionId)?.sessionId
       || props.map(p => devinRowSession(p.session) || devinRowSession({ devin_id: p.value?.devinId })).find(Boolean) || '';
     return devinRowSession({ sessionId: id });
@@ -452,7 +452,7 @@
     if (!row?.closest('[data-chat-history-variant]')) return null;
     const read = devinTranscriptRead;
     if (read?.rows.has(row)) return read.rows.get(row);
-    const props = codexFiberProps(row, 40);
+    const props = rendererFiberProps(row, 40);
     const data = props.find(p => p.row)?.row;
     const sessionId = devinNodeSessionId(row);
     let index;
@@ -475,7 +475,7 @@
   };
   const surfaceTarget = (to, select = false) => {
     if (IS_WIN && select) {
-      const api = codexFiberProps(document.querySelector('#chat'), Infinity)
+      const api = rendererFiberProps(document.querySelector('#chat'), Infinity)
         .find(props => props.vscodeAPI?.executeCommand)?.vscodeAPI;
       if (!api) throw new Error('Devin 原生视图切换入口尚未就绪');
       return api.executeCommand(to === 'agent' ? 'workbench.action.switchToWindsurfAgentWindowMode'
@@ -486,7 +486,7 @@
     const picker = [...document.querySelectorAll('button[id*="devin-editor-mode-menu"]')].find(vis);
     if (!picker) return null;
     if (!select) return center(picker);
-    const props = codexFiberProps(picker, 24).find(p => (p.mode === 'agent' || p.mode === 'editor') && typeof p.onSelect === 'function');
+    const props = rendererFiberProps(picker, 24).find(p => (p.mode === 'agent' || p.mode === 'editor') && typeof p.onSelect === 'function');
     if (!props) throw new Error('Devin 原生视图切换入口尚未就绪');
     props.onSelect(to);
     return true;
@@ -515,7 +515,7 @@
       return (await devinPickerSessions()).map(session => ({ ...devinCatalogRow(session), current: session.sessionId === selected }));
     }
     const rows = [...doc.querySelectorAll('div[data-kb-navigate="true"][tabindex="0"]')].flatMap(row => {
-      const session = codexFiberProps(row, 12).find(p => devinRowSession(p.session))?.session;
+      const session = rendererFiberProps(row, 12).find(p => devinRowSession(p.session))?.session;
       return session ? [{ id: devinRowSession(session), title: session.title || '', titleNative: !!session.title,
         titleAt: Date.now(), workspace: session.cwd || '', running: ['active', 'pending', 'canceling'].includes(session.status) }] : [];
     });
@@ -535,7 +535,7 @@
   // The tabs live in the chat panel (#chat) even when the open session is empty and has no transcript.
   const devinTabEls = () => [...document.querySelectorAll('#chat [draggable="true"]')].filter(e => vis(e) && /h-\[34px\]/.test(String(e.className)));
   const devinTabs = () => devinTabEls().map(t => {
-    const id = devinRowSession({ sessionId: codexFiberProps(t, 24).find(p => p.sessionId)?.sessionId });
+    const id = devinRowSession({ sessionId: rendererFiberProps(t, 24).find(p => p.sessionId)?.sessionId });
     const session = devinSessionRecord(id);
     return { id, title: session?.title || sessNorm((t.querySelector('span') || t).innerText),
       titleNative: !!session?.title, titleAt: Date.now(), active: /bg-ide-tab-active-background-color/.test(String(t.className)) };
@@ -553,35 +553,35 @@
     return { key, title, surface, tabs, cwd: (surface === 'agent' ? active?.workspace : '') || session?.cwd || active?.workspace || '' };
   };
   const devinTabTarget = id => {
-    const el = devinTabEls().find(t => codexFiberProps(t, 24).some(p => devinRowSession(p) === id));
+    const el = devinTabEls().find(t => rendererFiberProps(t, 24).some(p => devinRowSession(p) === id));
     if (!el) return null;
     const r = (el.querySelector('span') || el).getBoundingClientRect();
     return { x: r.x + Math.min(r.width / 2, 40), y: r.y + r.height / 2 };
   };
   const clickDevinTab = id => {
-    const el = devinTabEls().find(t => codexFiberProps(t, 24).some(p => devinRowSession(p) === id));
+    const el = devinTabEls().find(t => rendererFiberProps(t, 24).some(p => devinRowSession(p) === id));
     if (!el) return false;
     el.click();
     return true;
   };
   // The tab's own close button (an icon at its right edge, hover-revealed); null while it has no size.
   const devinTabCloseTarget = id => {
-    const el = devinTabEls().find(t => codexFiberProps(t, 24).some(p => devinRowSession(p) === id));
+    const el = devinTabEls().find(t => rendererFiberProps(t, 24).some(p => devinRowSession(p) === id));
     const b = el?.querySelector('button');
     if (!b) return null;
     const r = b.getBoundingClientRect();
     return r.width > 2 && r.height > 2 ? { x: r.x + r.width * 0.78, y: r.y + r.height / 2 } : null;
   };
   const clickDevinTabClose = id => {
-    const el = devinTabEls().find(t => codexFiberProps(t, 24).some(p => devinRowSession(p) === id));
+    const el = devinTabEls().find(t => rendererFiberProps(t, 24).some(p => devinRowSession(p) === id));
     el.querySelector('button').click();
   };
   const sessionPickerTarget = async (id, select = false) => {
     const nativeRow = [...doc.querySelectorAll('div[data-kb-navigate="true"][tabindex="0"]')]
-      .find(row => codexFiberProps(row, 12).some(p => devinRowSession(p.session) === id));
+      .find(row => rendererFiberProps(row, 12).some(p => devinRowSession(p.session) === id));
     if (nativeRow) {
       if (select) {
-        const props = codexFiberProps(nativeRow, 12).find(p => devinRowSession(p.session) === id && typeof p.onOpen === 'function');
+        const props = rendererFiberProps(nativeRow, 12).find(p => devinRowSession(p.session) === id && typeof p.onOpen === 'function');
         if (!props) return null;
         props.onOpen();
         return true;
@@ -717,11 +717,6 @@
     return ['active', 'pending', 'canceling'].includes(session?.status);
   };
   const isBusy = () => {
-    const codex = codexPromptEl();
-    if (codex?.closest('[data-composer-body]')) {
-      const state = codexFiberProps(codex, Infinity).find(p => typeof p.isResponseInProgress === 'boolean');
-      return state?.isResponseInProgress === true || !!stopGenerationButton();
-    }
     const cursor = window.__SSG_COMPOSER_PROVIDER__?.getStates?.().find(s => s.id === activeThread());
     return cursor?.state === 'generating' || !!stopGenerationButton() || !!legacyStopIcon() || devinSubmitBusy();
   };
@@ -1081,7 +1076,7 @@
   const devinOpen = () => devinChangedRows().some(vis);
   // Devin's editor surface can drop the chat bar while its "Review N files" button (editor pane) still counts.
   const devinCascadeCount = () => devinLog() ? Number(/Review\s+(\d+)\s+files?/.exec(stripBidi([...document.querySelectorAll('.cascade-bar')].map(b => b.innerText || '').join(' ')))?.[1]) || 0 : 0;
-  const changedCount = () => codexThread() ? codexChanges().count : parseInt(filesToggle()?.innerText || '0', 10) || 0
+  const changedCount = () => parseInt(filesToggle()?.innerText || '0', 10) || 0
     || Number(/(\d+)\s+files?\b/.exec(stripBidi(devinChangesBox()?.innerText))?.[1]) || devinCascadeCount();
   const changedRows = () => [...document.querySelectorAll('.composer-file-list-item')].filter(vis);
   const changedFiles = () => {
@@ -1233,7 +1228,7 @@
   };
   const devinQuestionContext = value => typeof value?.submitAllWithText === 'function' && 'currentQuestion' in value;
   const devinCommittedFibers = el => {
-    const fibers = codexFibers(el);
+    const fibers = rendererFibers(el);
     const root = fibers.at(-1);
     if (!root || root.stateNode?.current === root || !fibers[0].alternate) return fibers;
     const alternate = [];
@@ -1278,7 +1273,7 @@
         return owner == null && devinEngineHandle(id, 'peekSession')?.store === value.store;
       });
       if (!session) continue;
-      const propsList = exactStoreOwner ? devinCommittedFibers(el).map(fiber => fiber.memoizedProps) : codexFiberProps(el, Infinity);
+      const propsList = exactStoreOwner ? devinCommittedFibers(el).map(fiber => fiber.memoizedProps) : rendererFiberProps(el, Infinity);
       const props = propsList.find(p => p?.['data-devin-input-box'] && p.channelId
         && (!exactStoreOwner || !p.isSecondaryComposer) && (inspect || typeof p.onSubmit === 'function'));
       if (props) return { el, props, session, question: values.find(devinQuestionContext) || null };

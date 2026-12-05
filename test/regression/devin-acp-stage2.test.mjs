@@ -69,7 +69,7 @@ function viewFixture(app, { history, availability, onClaimed, submitted } = {}) 
     replaceBinding(fields) { Object.assign(this, fields); this.sel++; },
     async setMode() {}, connectionView: { matchesDelivery: () => true },
     async openFile(_value, _diff, _changes, _request, options) { return options.resolve(_value); },
-    async openBound(window, ws, _, options) { trace.push({ window, ws, options }); },
+    async openBound(window, ws, options) { trace.push({ window, ws, options }); },
   };
   return { ui, view, trace, send: (type, message = {}) => ui.routes[type].call(view, message) };
 }

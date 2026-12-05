@@ -37,8 +37,7 @@ function measureLatency(ids = [currentWindow]) {
     latencyPending.set(id, { requestId, start, timer });
     latencyAt.set(id, Date.now());
   }
-  const computer = currentComputer();
-  send({ t: 'latency', ids: fresh, requestId, codexWindowId: currentApp === 'codex' ? computer?.windowId : computer?.selections?.codex?.windowId });
+  send({ t: 'latency', ids: fresh, requestId });
 }
 // The first probe waits for the attach to settle; cancelled if the window or socket changed meanwhile.
 function scheduleLatency() {

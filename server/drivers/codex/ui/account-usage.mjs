@@ -2,20 +2,12 @@ import { createHash } from 'node:crypto';
 import { awaitCdpRead, cdpRead } from '../../../cdp.mjs';
 import { appPlans } from '../../../agent/primitives.mjs';
 import { codexAccountKey, codexBackend } from '../app-server/state.mjs';
-import { nativeTargets, nativeWindowAt } from '../../../native-windows.mjs';
-import { helpersCall } from '../../../page/build.mjs';
 
 const accountPlan = value => {
   const plan = value?.account?.planType || '';
   return plan.charAt(0).toUpperCase() + plan.slice(1);
 };
 const accountStamp = value => value?.account ? createHash('sha256').update(codexAccountKey(value)).digest('hex') : '';
-
-export function desktopCodexSource(preferred) {
-  const targets = nativeTargets().filter(win => win.app === 'codex');
-  const target = targets.find(win => (win.pageId || win.id) === preferred) || targets[0];
-  return target && nativeWindowAt(target.ws);
-}
 
 export function codexAccountMetadata(value) {
   return { account: accountStamp(value), plan: accountPlan(value) };
@@ -81,23 +73,4 @@ export function publishCodexAccount(session, metadata) {
   session.codexAccount = metadata;
   appPlans.codex = metadata.plan;
   session.emit({ t: 'codexAccount', sel: session.selectionKey(), ...metadata });
-}
-
-export function readCodexUsage(cdp, publish, expectedAccount) {
-  return (async () => {
-    const snapshot = await cdp.evaluate(helpersCall('refreshCodexUsage("snapshot", true)'), { timeout: 30000 });
-    if (!snapshot) throw new Error('Codex 账号尚未加载或已切换');
-    let first = true;
-    return codexUsageData(async () => {
-      const account = first ? snapshot.account
-        : await cdp.evaluate(helpersCall('refreshCodexUsage(false)'), { timeout: 8500 });
-      first = false;
-      if (expectedAccount && !sameChatGptAccount(account, expectedAccount))
-        throw new Error('Codex 桌面与后台账号不一致');
-      return account;
-    }, () => {
-      if (snapshot.failed) throw new Error('Codex 桌面额度 RPC 请求失败');
-      return snapshot.limits;
-    }, publish, () => snapshot.changed);
-  })();
 }

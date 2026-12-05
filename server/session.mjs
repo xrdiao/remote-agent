@@ -1,6 +1,6 @@
 import { parseAgentRef } from '../lib/shared-rules.mjs';
 import { cdpRead } from './cdp.mjs';
-import { PAGE_SRC, helpersCall } from './page/build.mjs';
+import { PAGE_SRC } from './page/build.mjs';
 import { AgentContext } from './agent/context.mjs';
 import { savedFusion, allFusionRuns } from './fusion/state.mjs';
 import { FUSION_OWNER } from './fusion/owner.mjs';
@@ -35,10 +35,10 @@ function chatImageContext(session, selection, thread) {
   if (!thread || thread !== binding.threadId || selection !== binding.key) return {};
   const image = AGENT_REGISTRY[binding.app]?.adapter.imageContext?.(binding, thread);
   if (image) return image;
-  if (isHeadlessAgent(binding.app)) return { root: binding.windowId };
+  if (isHeadlessAgent(binding.app)) return { root: binding.nativeProject || binding.windowId };
   const project = binding.sessionProject;
   const owner = project?.selection === binding.key && project.generation === binding.sel ? project.imageProject : null;
-  return { root: owner?.root, host: owner?.host, wsUrl: binding.cdp?.wsUrl };
+  return { root: owner?.root, host: owner?.host };
 }
 
 export class Session extends AgentContext {
@@ -89,11 +89,6 @@ export class Session extends AgentContext {
       const app = obj.app || this.app;
       obj = { ...obj, list: sessionRows(app, catalogSessions(app, obj.list || [], this.windowId)) };
       this.sessionEntries = new Map(obj.list.filter(row => !row.ui).map(row => [row.id, { ...row, app: obj.app || this.app }]));
-      if (agentDefinitions[app]?.ui?.window?.sharedEntry) obj = { ...obj, list: obj.list.map(row => {
-        if (row.dormant) return row;
-        const { workspace, host, ...view } = row;
-        return view;
-      }) };
     }
     if (obj?.t === 'attached' && !obj.closed && AGENT_REGISTRY[obj.app]?.capabilities) {
       obj = { ...obj, capabilities: obj.capabilities || AGENT_REGISTRY[obj.app].capabilities };

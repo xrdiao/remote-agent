@@ -51,7 +51,7 @@ export async function manageOverviewSession(deviceId, body) {
     s.visible = s.notifyVisible = false;
     s.app = app;
     s.targetId = target.id;
-    s.windowId = s.codexPageId = windowId;
+    s.windowId = windowId;
     s.threadId = nativeWindowAt(target.ws).snapshot.chat?.thread || '';
     s.cdp = s.editorCdp = new NativeCdp(target.ws);
     // Management uses the native menu and library; it does not load a conversation screen.

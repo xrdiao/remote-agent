@@ -1,4 +1,4 @@
-import { agentDefinitions, isWindowAgent } from './agents/definitions.mjs';
+import { isWindowAgent } from './agents/definitions.mjs';
 import { openCodeDriver } from './drivers/opencode/index.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -165,7 +165,7 @@ async function watchTargets() {
       console.log('[ra-native-qa] ' + diagnostic);
     }
   }
-  const out = wins.filter(win => isWindowAgent(win.app) && !agentDefinitions[win.app]?.ui?.window?.sharedEntry);
+  const out = wins.filter(win => isWindowAgent(win.app));
   for (const { adapter } of Object.values(AGENT_REGISTRY)) if (adapter.watchTargets)
     out.push(...await adapter.watchTargets());
   return out;

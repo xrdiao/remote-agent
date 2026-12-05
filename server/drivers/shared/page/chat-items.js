@@ -72,7 +72,7 @@
     if (k === 'tool') {
       const f = toolFile(el); if (f) item.f = f;
       const host = el.closest('[data-message-kind="tool"]') || el;
-      const row = codexFiberProps(host, 6).find(p => p.row)?.row;
+      const row = rendererFiberProps(host, 6).find(p => p.row)?.row;
       const entries = row?.items || (row?.entry ? [row.entry] : []);
       if (entries.length && entries.every(e => /^(?:shell|read|listDir|glob|grep|ripgrepSearch|search|webSearch|webFetch|getMcpTools)ToolCall$/.test(e.step?.toolCallVm?.case || e.summaryToolCase || ''))) item.execution = true;
       if (host.dataset.toolHasError === 'true' || host.dataset.toolStatus === 'error' || entries.some(e => e.step?.error)) item.keep = true;
@@ -102,12 +102,6 @@
     });
   };
 
-  const codexVisibleThread = () => {
-    const editor = [...doc.querySelectorAll('.ProseMirror')].find(vis);
-    return codexComposerThread(codexFiberProps(editor, 40)) || codexAnnotationThread();
-  };
-  const codexAnnotationThread = () => [...doc.querySelectorAll('[data-response-annotation-conversation]')].filter(vis).at(-1)?.getAttribute('data-response-annotation-conversation') || '';
-  const codexThread = () => remoteContext?.app === 'codex' ? remoteContext.threadId : codexVisibleThread();
   const attachmentRows = (ready = false) => {
     const ed = [...doc.querySelectorAll(`${COMPOSER}, [data-slate-editor="true"][contenteditable="true"]`)].filter(vis).at(-1);
     if (!ed) return [];

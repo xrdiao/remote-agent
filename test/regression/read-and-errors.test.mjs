@@ -25,21 +25,21 @@ const live = { async connect() {}, cdp: { async evaluate(expression) {
 } } };
 const fixture = { wrongContext: false, rebind: false, denied: false,
   targets: () => [target], window: url => url === ws ? live : undefined,
-  snapshot(deviceId, wantedApp, { exactBackend, threadId: wanted, allowSession }) {
+  snapshot(deviceId, wantedApp, { threadId: wanted, allowSession }) {
     assert.equal(wantedApp, app);
     assert.equal(wanted, threadId);
     assert.equal(typeof allowSession, 'function');
-    selections.push({ deviceId, exactBackend });
+    selections.push({ deviceId });
     if (fixture.denied) return { sessions: [] };
     const workspace = fixture.rebind && selections.length === 2 ? otherProject : project;
-    return { sessions: [{ app, threadId, workspace, windowId: exactBackend ? 'backend' : windowId, host: '', statusKnown: true }] };
+    return { sessions: [{ app, threadId, workspace, windowId: 'backend', host: '', statusKnown: true }] };
   },
 };
 globalThis[Symbol.for('ra.step3.exact-read')] = fixture;
 const f = `globalThis[Symbol.for('ra.step3.exact-read')]`;
 const substitutions = new Map([
-  ['/server/overview.mjs', [['export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, ownerProbes, exactBackend } = {}) {',
-    `\n  return ${f}.snapshot(deviceId, app, { threadId, allowSession, ownerProbes, exactBackend });`]]],
+  ['/server/overview.mjs', [['export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession } = {}) {',
+    `\n  return ${f}.snapshot(deviceId, app, { threadId, allowSession });`]]],
   ['/server/native-windows.mjs', [['export const nativeTargets = () => targets;', `export const nativeTargets = ${f}.targets;`],
     ['export const nativeWindowAt = url => windows.get(url);', `export const nativeWindowAt = ${f}.window;`]]],
 ]);
@@ -82,19 +82,20 @@ async function read(window_id) {
   return { error: !!result.isError, value: JSON.parse(result.content[0].text) };
 }
 const reset = () => { selections.length = reads.length = 0; Object.assign(fixture, { wrongContext: false, rebind: false, denied: false }); };
-test('Codex backend and window reads each use one selector for the initial and follow-up binding', async () => {
-  for (const exactBackend of [true, false]) {
-    reset();
-    const result = await read(exactBackend ? 'backend' : windowId);
-    assert.equal(result.error, false, JSON.stringify(result));
-    assert.equal(result.value.thread_id, threadId);
-    // Local Codex uses App Server history for both addresses. Window context is still checked.
-    assert.deepEqual(result.value.messages.map(message => [message.id, message.text]), [['backend-item', 'backend exact']]);
-    assert.deepEqual(selections, [{ deviceId: device.id, exactBackend }, { deviceId: device.id, exactBackend }]);
-    assert.deepEqual(reads, ['thread/read', 'thread/turns/list']);
-  }
+test('Codex history uses the App Server selector and rejects a legacy window before reading', async () => {
+  reset();
+  const result = await read('backend');
+  assert.equal(result.error, false, JSON.stringify(result));
+  assert.equal(result.value.thread_id, threadId);
+  assert.deepEqual(result.value.messages.map(message => [message.id, message.text]), [['backend-item', 'backend exact']]);
+  assert.deepEqual(selections, [{ deviceId: device.id }, { deviceId: device.id }]);
+  assert.deepEqual(reads, ['thread/read', 'thread/turns/list']);
   assert.equal(codexBackend.hasWriter(threadId), false);
+  reset();
+  assert.equal((await read(windowId)).error, true);
+  assert.deepEqual(reads, []);
 });
+
 test('Codex history honors authorization and rejects a changed project before returning content', async () => {
   reset();
   fixture.denied = true;
@@ -108,32 +109,6 @@ test('Codex history honors authorization and rejects a changed project before re
   fixture.wrongContext = true;
   assert((await read(windowId)).error);
   assert.deepEqual(reads, []);
-});
-test('B5 Codex progress returns evidence from the replacement renderer for the original thread', async () => {
-  const { readNativeProgress } = await load('server/drivers/codex/task/task-transport.mjs');
-  const messageId = 'original-message', replacement = ws + '-replacement', addresses = [];
-  let address = ws;
-  const deps = {
-    validDevice: async id => id === device.id,
-    snapshot: async () => ({ sessions: [{ app, threadId, windowId, workspace: project, host: '' }] }),
-    nativeInfo: async () => ({ targets: [{ ...target, ws: address }] }),
-    progress: async (id, row, args) => {
-      assert.equal(id, device.id);
-      assert.equal(row.threadId, threadId);
-      assert.equal(row.workspace, project);
-      assert.equal(args.after_message_id, messageId);
-      addresses.push(address);
-      const last = address === ws ? 'stale reply' : 'verified reply';
-      address = replacement;
-      return { available: true, statusKnown: true, currentTurn: true, exactCompletion: true,
-        completed: true, assistantAfter: true, lastUserMessageId: messageId, last };
-    },
-  };
-  const progress = await readNativeProgress(device, { app, window_id: windowId, thread_id: threadId,
-    project_path: project, after_message_id: messageId, auth: { scope: 'ra:read' } }, deps);
-  assert.deepEqual(addresses, [ws, replacement]);
-  assert.equal(progress.can_confirm_completion, true);
-  assert.equal(progress.last_reply, 'verified reply');
 });
 test('v563 quota mapping retains its native app scope and ordinary messages', async () => {
   const { agentErrorMessage } = await load('server/agent/primitives.mjs');

@@ -55,7 +55,7 @@ export async function sendMessage(client,s,w,text,id,recheck) {
   return withTemporarySession(clientView,client,async view=>{
     view.visible=view.notifyVisible=false;
     await view.attach({id:'opencode',windowId:w.root,threadId:s.threadId,project:{root:w.root,host:''}});
-    if(view.app!==s.app || view.threadId!==s.threadId || view.openCodeDirectory!==w.root || !view.bindingReady)
+    if(view.app!==s.app || view.threadId!==s.threadId || view.nativeProject!==w.root || !view.bindingReady)
       throw fail('ra_session_binding_not_verified',409);
     recheck();
     // Existing RA send path and original native-message receipt; no separate agent

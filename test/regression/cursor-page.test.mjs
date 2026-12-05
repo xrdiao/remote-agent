@@ -130,7 +130,7 @@ function setup() {
       querySelectorAll: selector => selector.includes('.vscode-model-picker__trigger') ? [modelButton] : [] },
     window: { __remoteAgentCursorServices: services },
     remoteContext: { app: 'cursor', threadId: thread }, activeThread: () => state.active,
-    COMPOSER: 'test-composer', chooseComposer: () => null, vis: () => true, codexFiberProps: element => element === modelButton ? [picker] : [],
+    COMPOSER: 'test-composer', chooseComposer: () => null, vis: () => true, rendererFiberProps: element => element === modelButton ? [picker] : [],
     uriFilePath: uri => uri.path, samePath: (a, b) => a === b, cursorProjectPicker: () => null,
     QUEUE_ROW: queueSelector, queueRows, center: () => ({ x: 20, y: 10 }),
     nativeWaiting: () => ({ waitingToolIds: state.waiting ? ['pending-request'] : [] }),

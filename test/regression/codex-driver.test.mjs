@@ -5,7 +5,6 @@ import { createCodexDriver } from '../../server/drivers/codex/driver.mjs';
 import { assertDriverReceipt, DRIVER_CONTRACT_VERSION, TaskAdapterError } from '../../server/drivers/contract.mjs';
 import { submitCodexNative, cancelCodexNative, answerCodexNative, updateCodexNativeSettings } from '../../server/drivers/codex/operations.mjs';
 import { failDesktopTask } from '../../server/drivers/shared/desktop-task-errors.mjs';
-import vm from 'node:vm';
 
 assert.equal(homedir(), process.env.RA_MCP_TEST_ROOT);
 // Bootstrap the shared entry facade as the relay does before opening the registry.
@@ -16,12 +15,13 @@ const binding = { app: 'codex', transportId: 'codex:app-server', bindingVersion:
   deviceId: 'fixture', windowId: 'backend', projectPath: homedir() };
 const operationId = 'request-fixture';
 
-test('Codex registry supplies both transports, the grouped driver and the existing ledger', () => {
+test('Codex registry supplies only the App Server transport, the grouped driver and the existing ledger', () => {
   assert.equal(getAgent('codex').task.send, codexTask.send);
   assert.equal(getFusionProvider('codex', 'backend'), backgroundCodex);
   assert.equal(getFusionProvider('codex'), backgroundCodex);
   assert.equal(getFusionProvider('codex', 'window'), null);
-  assert.equal(typeof getAgent('codex').ui.native.window.composer.submitPrompt, 'function');
+  assert.deepEqual(getAgent('codex').definition.task.transports, { backend: 'codex:app-server' });
+  assert.equal(getAgent('codex').ui.native.window, undefined);
   assert.equal(codexDriver.contractVersion, DRIVER_CONTRACT_VERSION);
   for (const section of ['runtime', 'session', 'submission', 'control', 'settings', 'events', 'ledger'])
     assert(Object.isFrozen(codexDriver[section]));
@@ -71,31 +71,6 @@ test('Codex keeps native control outcomes and zero-valued request IDs in driver 
   assert.equal(answer.nativeResult.nativeRequestId, 0);
 });
 
-test('Codex operation gates preserve the bound window payload and call the App Server once', async () => {
-  const writes = [];
-  const state = { send: (...args) => writes.push(args) };
-  const request = { requestId: operationId, text: 'keep "quotes" and \\newlines\n' };
-  const call = source => vm.runInNewContext(source, {
-    nativeSessionAction(app, id, action, data) { writes.push(JSON.stringify([app, id, action, data])); },
-  });
-  await submitCodexNative({ state, backend: [binding.threadId, [{ type: 'text', text: request.text }], 'idle', operationId] });
-  const args = ['idle', true, operationId, binding.threadId];
-  await submitCodexNative({ composer: { args, cdp: { evaluate: expression => {
-    assert(expression.endsWith('.submitCodexMessage(' + args.map(value => JSON.stringify(value)).join(', ') + ')'));
-    writes.push(JSON.stringify(['codex', binding.threadId, 'mounted-composer', request]));
-  } } } });
-  await cancelCodexNative({ call, id: binding.threadId, value: { turnId: 'original-turn' } });
-  await answerCodexNative({ call, id: binding.threadId, kind: 'permission', value: { requestId: 0 } });
-  await updateCodexNativeSettings({ call, id: binding.threadId, action: 'effort', value: 'low' });
-  assert.deepEqual(writes.slice(1).map(value => JSON.parse(value)), [
-    ['codex', binding.threadId, 'mounted-composer', request],
-    ['codex', binding.threadId, 'stop', { turnId: 'original-turn' }],
-    ['codex', binding.threadId, 'permission', { requestId: 0 }],
-    ['codex', binding.threadId, 'effort', 'low'],
-  ]);
-  assert.deepEqual(writes[0], [binding.threadId, [{ type: 'text', text: request.text }], 'idle', operationId]);
-});
-
 test('Codex desktop guards emit typed errors at the failing operation', () => {
   for (const [kind, code] of [
     ['binding_mismatch', 'native_project_context_mismatch'],
@@ -106,4 +81,21 @@ test('Codex desktop guards emit typed errors at the failing operation', () => {
     assert.throws(() => failDesktopTask(code),
       error => error instanceof TaskAdapterError && error.kind === kind && error.code === code && !error.outcomeUnknown);
   }
+});
+
+test('Codex native operations carry the exact thread, turn and request IDs to App Server', async () => {
+  const calls = [], id = binding.threadId, turn = 'original-turn';
+  const backend = {
+    send: (...args) => calls.push(['send', ...args]),
+    stop: (...args) => calls.push(['stop', ...args]),
+    answer: (...args) => calls.push(['answer', ...args]),
+  };
+  await submitCodexNative({ state: backend, backend: [id, [], 'idle', operationId] });
+  await cancelCodexNative({ backend, id, turnId: turn });
+  await answerCodexNative({ backend, args: [id, 0] });
+  await updateCodexNativeSettings({ client: { request: (method, params) => calls.push([method, params]) }, id, settings: { effort: 'low' } });
+  assert.deepEqual(calls, [
+    ['send', id, [], 'idle', operationId], ['stop', id, turn], ['answer', id, 0],
+    ['thread/settings/update', { threadId: id, effort: 'low' }],
+  ]);
 });

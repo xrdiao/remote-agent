@@ -11,7 +11,7 @@
   };
   const clickSettingsButton = (shell = false) => {
     if (shell || IS_WIN && devinSurface()) {
-      const api = codexFiberProps(document.querySelector('#chat'), Infinity).find(props => props.vscodeAPI?.executeCommand)?.vscodeAPI;
+      const api = rendererFiberProps(document.querySelector('#chat'), Infinity).find(props => props.vscodeAPI?.executeCommand)?.vscodeAPI;
       return api ? api.executeCommand('workbench.action.openWindsurfSettings').then(() => true) : false;
     }
     const b = [...doc.querySelectorAll('button, a, [role=button]')].find(e => onScreen(e) && /^(Settings|Open Cursor Settings|Devin Settings)$/.test(e.getAttribute('aria-label') || ''));
@@ -24,7 +24,7 @@
     if (devinThread && devinShellSettings()) {
       if (devinLegacyState().focusedSessionId !== devinNativeId(devinThread))
         throw new Error('Devin 设置已不属于原会话');
-      const api = codexFiberProps(doc.querySelector('#chat'), Infinity).find(props => props.vscodeAPI?.executeCommand)?.vscodeAPI;
+      const api = rendererFiberProps(doc.querySelector('#chat'), Infinity).find(props => props.vscodeAPI?.executeCommand)?.vscodeAPI;
       if (!api) throw new Error('Devin 原生设置无法返回编辑器');
       return api.executeCommand('devin.agentWindow.switchToEditorMode').then(() => 'button');
     }
@@ -120,15 +120,12 @@
     open: { read: settingsOpen, ready: data => data },
     cursor: { read: readSettings, ready: data => data?.length },
     devin: { read: devinSettingsCards, ready: data => data?.length },
-    codex: { read: codexSettingsData, ready: data => {
-      const current = data.nav.find(n => n.current);
-      return data.nav.length && data.title && (data.dialog || !current || data.title === current.label);
-    } },
+
   };
   const waitSettings = (kind, before = '', timeout = 1200, shell = false) => new Promise(resolve => {
     const started = Date.now();
     const read = () => {
-      const reader = settingsReaders[kind] || settingsReaders.codex;
+      const reader = settingsReaders[kind];
       const data = reader.read(shell), ready = settingsReaders[kind]?.ready(data) ?? data?.length;
       if ((ready && (!before || JSON.stringify(data) !== before)) || Date.now() - started >= timeout) return resolve(data);
       setTimeout(read, 30);

@@ -5,10 +5,6 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { attr, by } from '../context.mjs';
 import { Unavailable } from '../browser.mjs';
-import { Cdp } from '../../../server/cdp.mjs';
-import { codexWindows } from '../../../server/drivers/codex/window/index.mjs';
-import { CODEX_CDP_URL } from '../../../server/config.mjs';
-import { helpersCall } from '../../../server/page/build.mjs';
 import { CodexClient, codexBinary } from '../../../server/drivers/codex/app-server/client.mjs';
 import { OpenCodeClient } from '../../../server/drivers/opencode/client.mjs';
 
@@ -446,86 +442,6 @@ async function checkNativePhotoCancellation(c, app) {
 }
 
 export default [
-  { id: 'composer.codex-writer', title: '桌面进程持有会话时手机使用同一写入者发送', refs: ['F06', 'F16', 'F17'], mode: 'generate', apps: ['codex'], async run(c, app) {
-    const { writerWindow, writerThread, writerRoot } = c.options.targets?.codex || {};
-    const qaRoot = path.resolve('_shots/browser-tests') + path.sep;
-    if (!writerWindow || !writerThread || typeof writerRoot !== 'string' || !writerRoot.startsWith(qaRoot)
-        || !writerRoot.endsWith(path.join('projects', 'codex', 'writer'))
-        || await fs.realpath(writerRoot).catch(() => '') !== writerRoot)
-      throw new Unavailable('此场景需要明确指定由 Codex 桌面原生创建的本轮 QA 窗口、线程和测试目录');
-    const page = (await codexWindows(CODEX_CDP_URL)).find(page => page.chatWs && page.pageId === writerWindow);
-    if (!page) throw new Unavailable('指定的 Codex 桌面 QA 窗口未打开侧边栏');
-    const native = new Cdp(page.chatWs);
-    const probe = new CodexClient();
-    try {
-      await native.connect();
-      if (await native.evaluate(helpersCall('codexThread()')) !== writerThread)
-        throw new Unavailable('指定窗口未显示测试线程');
-      const connection = helpersCall(`nativeSessionInfo('codex',${attr(writerThread)},'connection')`);
-      const owner = await native.evaluate(connection);
-      if (!owner?.loaded || !owner.visible || owner.cwd !== writerRoot)
-        throw new Unavailable('未取得测试线程的原生桌面连接回执');
-      await probe.connect();
-      const readThread = async () => (await probe.request('thread/read', { threadId: writerThread, includeTurns: false })).thread;
-      const thread = await readThread();
-      if (thread.id !== writerThread || thread.cwd !== writerRoot || thread.originator !== 'codex_vscode')
-        throw new Unavailable('原生线程记录未确认由桌面在指定 QA 目录创建');
-      let resumed, writerLocked = false;
-      try {
-        resumed = await probe.request('thread/resume', { threadId: writerThread });
-      } catch (error) {
-        if (!/already has an active writer/.test(error.message)) throw error;
-        writerLocked = true;
-      }
-      if (!writerLocked) {
-        if (resumed?.thread?.id === writerThread) await probe.request('thread/unsubscribe', { threadId: writerThread });
-        throw new Unavailable('独立原生进程未收到预期的桌面写入冲突回执');
-      }
-      c.check(writerLocked, '独立原生进程确认桌面测试线程已有写入锁');
-      const target = c.owned.find(row => row.app === app && row.thread === writerThread)
-        || { app, comp: c.computer, thread: writerThread, root: writerRoot, slot: 'writer', owned: true };
-      if (!c.owned.includes(target)) {
-        await fs.mkdir(path.join(c.workspaceDirectory, 'projects'), { recursive: true });
-        c.owned.push(target);
-        await c.persistResources();
-      }
-      await c.b.home();
-      await c.open(target);
-      c.check(await c.b.read(`viewSel.split('|')[1]===${attr(page.pageId)}`), '配对页绑定到实际桌面写入窗口');
-      const marker = c.marker + '-WRITER', receipt = await c.send(target, `只回复 ${marker}，不要读写文件或运行工具。`);
-      c.equal(receipt.pending, 0, '桌面持有时手机收到确定发送回执');
-      c.equal(receipt.draftLength, 0, '发送成功清空手机草稿');
-      c.check(await c.b.read(`lastChat.items.some(item=>item.k==='assistant'&&item.t?.includes(${attr(marker)}))`), '同一原生会话返回真实回复');
-      const permissions = await c.menu('permission'), originalPermission = permissions.find(row => row.checked);
-      c.check(!!originalPermission, '桌面原生权限菜单有当前选项');
-      for (const label of ['Ask for approval', 'Approve for me', 'Full access', originalPermission.label]) {
-        await c.b.click(`#sheet [data-kind="permission"]${by('data-label', label)}`);
-        await c.b.wait('!menuPending', '桌面权限变更回执');
-        if (label === 'Full access') {
-          const request = await c.b.wait("lastChat.questions?.requests?.find(request=>request.id.startsWith('dialog:')&&/Full Access|完全访问/.test(request.text))", '原生完全访问确认卡片');
-          const confirm = request.buttons.findIndex(button => /^(Confirm|确认)$/.test(button.label));
-          c.check(confirm >= 0, '原生完全访问确认操作可见');
-          await c.b.click(`#qnBar [data-request=${attr(request.id)}][data-action="${confirm}"]`);
-          await c.b.wait(`!questionSubmissions.size&&!lastChat.questions?.requests?.some(row=>row.id===${attr(request.id)})`, '完全访问原生确认回执');
-        }
-        const actual = await c.menu('permission');
-        c.check(actual.some(row => row.label === label && row.checked), '桌面写入者权限可切换：' + label);
-      }
-      await c.b.dismiss();
-      const title = (c.marker + '-DESKTOP-WRITER').padEnd(60, '-'), card = await c.reveal(target);
-      await c.b.hold(`${card} .ov-title`);
-      await c.b.dialog(title, () => c.b.click('#sheet [data-agent-action="rename"]'));
-      await c.b.wait(`ovRecs().some(row=>row.app==='codex'&&row.threadId===${attr(target.thread)}&&row.title===${attr(title)})`, '桌面写入者重命名回执');
-      c.check((await c.overview()).sessions.some(row => row.threadId === target.thread && row.title === title), '重命名到达实际桌面写入者');
-      c.equal((await readThread()).name, title, '原生线程持久记录保留完整 60 字符标题');
-      const finalOwner = await native.evaluate(connection);
-      c.check(finalOwner?.loaded && finalOwner.cwd === writerRoot, '原生桌面在发送和重命名后仍持有会话');
-      return { thread: target.thread, window: page.pageId, nativeLoaded: owner.loaded, independentWriteLock: true };
-    } finally {
-      probe.close();
-      native.close();
-    }
-  } },
   { id: 'composer.codex-release', title: '父子会话完成后释放写入权，退出 RA 后可被另一原生进程接管', refs: ['F06', 'F08', 'F17', 'S06'], mode: 'generate', apps: ['codex'], async run(c, app) {
     const target = await c.target(app, 'release', true); await c.open(target);
     await c.send(target, '这是会话释放验收。请用 spawn_agent 创建一个子 Agent，让它只回复 CHILD_DONE，不运行命令或修改文件；用 wait 等待它完成，不调用 close_agent；你最后只回复 PARENT_DONE。');

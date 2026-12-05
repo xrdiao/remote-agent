@@ -265,22 +265,3 @@ test.skip('project mismatch, active native history, read-only connection and wro
   assert(!state.hasWriter(id));
   assert(!methods(client).includes('turn/start'));
 });
-
-test('overview native catalog fallback retains status and uses that snapshot timestamp', () => {
-  const id = randomUUID(), observedAt = Date.now() - 1000, ws = 'fixture';
-  codexBackend.records.set(id, { id, cwd: project, status: { type: 'notLoaded' } });
-  nativeView.targets = [{ app: 'codex', ws, pageId: 'fixture' }];
-  nativeView.window = { cdp: { ws: { readyState: 1 } }, conversations: new Map(), overviewStates: () => [] };
-  nativeView.catalog = { codex: { observedAt, rows: [
-    { id, workspace: project, nativeStatus: 'idle', running: false, waiting: '' },
-  ] } };
-  try {
-    const row = overviewSnapshot('device').sessions.find(row => row.threadId === id);
-    assert.equal(row.statusKnown, true);
-    assert.equal(row.busy, false);
-    assert.equal(row.observedAt, observedAt);
-  } finally {
-    codexBackend.records.delete(id);
-    for (const key of Object.keys(nativeView)) delete nativeView[key];
-  }
-});

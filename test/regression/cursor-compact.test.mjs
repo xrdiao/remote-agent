@@ -174,7 +174,7 @@ const cdpFor = row => ({
       return { threadId: row.threadId, messageId: id, user: bubble.user, requestId: bubble.requestId, isSteer: bubble.isSteer,
         queueConsumed: !row.queue.some(item => item.id === queueId || item.delivery?.messageId === id) };
     }
-    const wanted = nativeRead.match(/const turn = await codexFusionTurn\(("[^"]*")/);
+    const wanted = nativeRead.match(/const turn = await desktopTurnReceipt\(("[^"]*")/);
     if (wanted) {
       const id = JSON.parse(wanted[1]), turn = row.turns.get(id);
       if (nativeRead.includes('const fusion = await nativeSessionInfo')) {
@@ -283,7 +283,7 @@ registerHooks({ load(url, context, nextLoad) {
   if (!url.endsWith('.mjs')) return result;
   const replace = [
     ['/drivers/shared/desktop-task-runtime.mjs', 'async function createRealDeps() {', 'return globalThis' + target + '.deps;'],
-    ['/server/overview.mjs', 'export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, ownerProbes, exactBackend } = {}) {',
+    ['/server/overview.mjs', 'export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession } = {}) {',
       'return globalThis' + target + '.snapshot(deviceId, app, { threadId });'],
     ['/ra-mcp/session-history.mjs', 'export async function readSessionHistory(row, { limit = 30, before }) {',
       'return globalThis' + target + '.readHistory(row);'],

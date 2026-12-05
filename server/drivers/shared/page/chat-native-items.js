@@ -8,11 +8,6 @@
       if (usage) tokens = { input: usage.inputTokens, output: usage.outputTokens,
         cacheRead: usage.cacheReadTokens, cacheWrite: usage.cacheWriteTokens };
       counter = tokens?.output ?? null;
-    } else if (app === 'codex') {
-      const usage = data.latestTokenUsageInfo;
-      if (usage?.last) tokens = { input: usage.last.inputTokens, output: usage.last.outputTokens,
-        reasoning: usage.last.reasoningOutputTokens, cacheRead: usage.last.cachedInputTokens, cacheWrite: usage.last.cacheWriteInputTokens };
-      counter = usage?.total?.outputTokens ?? null;
     } else {
       usageId = data?.currentTurnId || '';
       runId = usageId;
@@ -36,5 +31,5 @@
     const durationMs = completedAt && Number.isFinite(startedAt) ? completedAt - startedAt : null;
     return { source: app, runId, usageId, busy, model, tokens, counter, startedAt, completedAt,
       unit: 'tokens', durationMs,
-      rate: app !== 'codex' && !busy && counter != null && durationMs > 0 ? counter / (durationMs / 1000) : null };
+      rate: !busy && counter != null && durationMs > 0 ? counter / (durationMs / 1000) : null };
   };

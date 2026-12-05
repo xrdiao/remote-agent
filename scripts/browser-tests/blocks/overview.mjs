@@ -74,12 +74,8 @@ async function nativeSourceSend(c, target, prompt) {
   if (!windowId) throw new Unavailable('需要 --targets 登记本轮可用的独立原生桌面窗口 overview.desktopWindows');
   const { Cdp } = await import('../../../server/cdp.mjs');
   const { listWindows } = await import('../../../server/windows.mjs');
-  const { codexWindows } = await import('../../../server/drivers/codex/window/index.mjs');
-  const { CODEX_CDP_URL } = await import('../../../server/config.mjs');
   const { PAGE_SRC } = await import('../../../server/page/build.mjs');
-  const windows = target.app === 'codex'
-    ? (await codexWindows(c.options.registryConfig.relay.env.CODEX_CDP_URL || CODEX_CDP_URL, false, windowId)).map(row => ({ id: row.pageId, ws: row.chatWs }))
-    : await listWindows(null, target.app);
+  const windows = await listWindows(null, target.app);
   const window = windows.find(row => row.id === windowId && row.ws);
   if (!window) throw new Unavailable('登记的独立桌面窗口没有可读原生对话面板');
   const desktop = new Cdp(window.ws), app = attr(target.app), id = attr(target.thread), requestId = randomUUID();
@@ -98,8 +94,8 @@ async function nativeSourceSend(c, target, prompt) {
     const ok = await call(`
       if (!(${selected})||h.composerDraft()) return false;
       if (${app}==='cursor') return h.nativeSessionAction(${app},${id},'send',{text:${attr(prompt)},requestId:${attr(requestId)},when:'idle',requireActive:true});
-      if (!h.setComposerDraft(${attr(prompt)},${target.app === 'codex' ? id : 'undefined'})||!(${selected})) return false;
-      return ${app}==='codex'?h.submitCodexMessage('',true,${attr(requestId)},${id}):true;
+      if (!h.setComposerDraft(${attr(prompt)})||!(${selected})) return false;
+      return true;
     `).catch(error => { throw nativeOutcomeUnknown(c, target, requestId, error); });
     if (ok === false) throw new Error('精确桌面目标的原生发送没有确认提交');
     if (target.app === 'devin') {
@@ -390,7 +386,7 @@ export default [
   { id: 'overview.card-transitions', title: '卡片直接发送后的同一原生状态、分组及未读恢复', refs: ['F03', 'F06', 'R01'],
     mode: 'generate', apps: true, run: (c, app) => liveTransitions(c, app, 'card') },
   { id: 'overview.desktop-transitions', title: '桌面原生输入后的同一状态、归属与分组', refs: ['F03', 'R01'],
-    mode: 'generate', apps: ['codex', 'cursor', 'devin'], run: (c, app) => liveTransitions(c, app, 'desktop') },
+    mode: 'generate', apps: ['cursor', 'devin'], run: (c, app) => liveTransitions(c, app, 'desktop') },
   { id: 'overview.native-api-transitions', title: '本机 OpenCode 原生接口派发后的同一状态与分组', refs: ['F03', 'R01'],
     mode: 'generate', apps: ['opencode'], run: (c, app) => liveTransitions(c, app, 'native-api') },
   { id: 'overview.status-source-recovery', title: '真实重连丢弃迟到目录、筛选搜索和原状态恢复', refs: ['F01', 'F03', 'R01', 'R12'],

@@ -1,24 +1,6 @@
-  const codexModelButton = () => [...doc.querySelectorAll('[data-composer-navigation-target="reasoning"]')].find(vis);
-  const codexModelName = () => {
-    const cp = codexPickerProps();
-    if (cp) {
-      const sel = (cp.modelOptions || []).find(o => o.model?.id === cp.model)?.model;
-      const eff = cp.reasoningEffort;
-      const pretty = eff ? eff[0].toUpperCase() + eff.slice(1) : '';
-      if (sel) {
-        const base = String(sel.displayName || sel.id).replace(/-/g, ' ');
-        return pretty ? `${base} · ${pretty}` : base;
-      }
-    }
-    const name = [...doc.querySelectorAll('[class*="ModelPickerTriggerModelText"]')].find(vis)?.textContent?.trim();
-    if (!name) return null;
-    const effort = [...doc.querySelectorAll('[data-selected-reasoning-effort]')].find(vis)?.getAttribute('data-selected-reasoning-effort') || '';
-    const pretty = effort.split(/[\s-]+/).filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
-    return pretty ? `${name} · ${pretty}` : name;
-  };
   const modelButton = (readOnly = false) => {
-    const codex = codexModelButton();
-    if (codex && vis(codex)) return codex;
+
+
     const composer = pickComposer([...doc.querySelectorAll(COMPOSER)].filter(e => vis(e) && !e.closest(ITEM_SEL)));
     const toolbar = composer?.closest('.ai-input-full-input-box') || composer?.parentElement?.closest('.ui-prompt-input');
     const known = [...(toolbar || doc).querySelectorAll('.ui-model-picker__trigger, .vscode-model-picker__trigger, .composer-unified-dropdown-model')].filter(vis).at(-1);
@@ -36,39 +18,14 @@
     });
     return cand.find(e => e.getAttribute('aria-haspopup') === 'menu') || cand[0] || devinModelButton(!readOnly);
   };
-  const powerProps = () => codexModelButton()
-    ? codexFiberProps(modelButton(), 96).find(p => p.powerSelections && typeof p.onSelectPower === 'function' && typeof p.onCommitPower === 'function')
-    : null;
-  // Current Codex exposes an asynchronous, host-scoped RPC client. Keep model
-  // management on that client and verify the exact native conversation again
-  // after every read or write; UI picker props alone do not own background tabs.
-  const codexPickerProps = () => {
-    const trg = codexModelButton();
-    const props = trg ? codexFiberProps(trg, 70).find(p => p.modelOptions && p.onSelectModelOption) : null;
-    if (remoteContext?.app !== 'codex' || !remoteContext.threadId) return props;
-    const host = remoteContext.host || 'local', thread = remoteContext.threadId;
-    const manager = codexNativeManager(), projection = codexThreadProjection(thread, host);
-    const conversation = manager?.getConversation(thread);
-    if (!conversation && (projection?.summary?.conversationId !== thread || projection.summary.hostId !== host)) return null;
-    const settings = conversation?.latestThreadSettings || projection?.latestThreadSettings || {};
-    const modelId = settings.model || conversation?.latestModel;
-    const visible = codexVisibleThread() === thread ? props : null;
-    const models = codexQueryClient()?.getQueryCache().getAll().find(query => query.queryKey[0] === 'models' && query.queryKey[2] === host)?.state.data?.data || [];
-    const model = models.find(model => (model.model || model.id) === modelId);
-    return { ...visible, modelOptions: models.map(model => ({ model })), model: modelId,
-      reasoningEffort: settings.effort ?? conversation?.latestReasoningEffort ?? model?.defaultReasoningEffort,
-      onSelectModel: (model, effort) => codexSetNativeModel(thread, { model, effort }),
-      onSelectComplete: undefined,
-      selectionMode: visible?.selectionMode || 'custom' };
-  };
   const normKey = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
   // Prop-based model list: no visible menu is opened. Returns null when only the DOM path can answer.
   const agentModelName = () => {
     if (remoteContext?.app === 'devin' || devinSurface() && activeThread()) return devinSessionModel()?.name || null;
     const cloud = devinCloudPickerProps();
     if (cloud) return devinCloudModels(cloud).find(row => row.checked)?.label || null;
-    const codex = codexModelName();
-    if (codex) return codex;
+
+
     const cp = devinSurface() ? null : cursorPickerProps();
     if (cp) {
       const sel = (cp.selections || cp.initialSelections || [])[0];
@@ -82,24 +39,14 @@
   };
   const modelItemsFast = (capabilities = false) => {
     if (capabilities) {
-      if (remoteContext?.app === 'codex' && remoteContext.threadId) return (async () => {
-        const owner = await codexModelOwner(remoteContext.threadId);
-        const models = await codexModelCatalog(owner);
-        return models.filter(model => !model.hidden).map(model => ({
-          id: model.model || model.id, label: (model.displayName || model.model || model.id).replace(/-/g, ' '),
-          efforts: (model.supportedReasoningEfforts || []).map(effort => ({ label: effort.reasoningEffort, description: effort.description || '' })),
-        }));
-      })();
+
       if (remoteContext?.app === 'devin') {
         const models = devinAcpModelItems(remoteContext.threadId);
         if (models?.length) return models;
         if (remoteContext.threadId) throw new Error('该原生 Devin 会话尚未提供模型配置');
       }
-      const codex = codexPickerProps();
-      if (codex) return (codex.modelOptions || []).filter(option => !option.disabled && !option.model?.hidden).map(option => ({
-        id: option.model.id, label: (option.model.displayName || option.model.id).replace(/-/g, ' '),
-        efforts: (option.model.supportedReasoningEfforts || []).map(effort => ({ label: effort.reasoningEffort, description: effort.description || '' })),
-      }));
+
+
       const cursor = !devinSurface() && cursorPickerProps(true);
       if (cursor) return cursorModelRows(cursor).map(item => {
         const model = cursor.models.find(value => value.name === item.id);
@@ -118,10 +65,7 @@
       const picker = cursorPickerProps(true);
       return picker ? cursorModelRows(picker) : null;
     }
-    if (remoteContext?.app === 'codex' || codexModelButton()) {
-      const items = MENU_ITEMS.model();
-      return items.length ? items : null;
-    }
+
     if (devinSurface()) {
       const cloud = devinCloudPickerProps();
       if (cloud) return devinCloudModels(cloud);
@@ -134,30 +78,13 @@
     }
     return null;
   };
-  const pickCodexModel = label => {
-    const p = codexPickerProps();
-    if (!p) return false;
-    const want = normKey(label);
-    const opt = (p.modelOptions || []).find(o => !o.disabled && normKey(o.model?.displayName || o.model?.id) === want);
-    if (!opt) {
-      if (/^default/.test(want)) {
-        if (p.onSelectDefault) { p.onSelectDefault(); p.onSelectComplete?.(); return true; }
-        try { p.onSelectModel?.('default'); return true; } catch { return false; }
-      }
-      return false;
-    }
-    const effort = opt.model.supportedReasoningEfforts.find(x => x.reasoningEffort === p.reasoningEffort)?.reasoningEffort || opt.model.defaultReasoningEffort;
-    const selected = p.onSelectModel(opt.model?.id || opt.model?.model || opt.model?.displayName, effort);
-    p.onSelectComplete?.();
-    return remoteContext?.app === 'codex' ? Promise.resolve(selected).then(() => true) : true;
-  };
   const nativeSettingMenu = (app, id, kind) => {
     if (app === 'cursor') {
       const picker = cursorTaskPicker(id);
       if (!picker) return null;
       const { model, selections } = picker;
       const fast = model.parameterDefinitions?.some(row => row.id === 'fast')
-        ? { on: selections[0].parameters?.some(row => row.id === 'fast' && row.value === 'true') || false } : null;
+        ? { on: selections[0].parameters?.some(row => row.id === 'fast' && row.value === 'true') } : null;
       return { model: model.clientDisplayName || model.inputboxShortModelName || model.name, modelId: model.name, fast,
         items: kind === 'model' ? cursorTaskModelRows(picker) : cursorEffortRows(picker) };
     }
@@ -183,20 +110,9 @@
     if (kind === 'effort' && !items.some(row => row.checked)) return null;
     return { model: selected.label, fast, items };
   };
-  const effortItems = (includePricing = false, includeHidden = false) => {
-    const codex = codexPickerProps();
-    if (codex) {
-      const visible = codex.modelOptions.find(o => o.model.id === codex.model)?.model.supportedReasoningEfforts || [];
-      const host = codexCurrentProject().host || 'local';
-      const models = includeHidden ? codexQueryClient()?.getQueryCache().getAll().find(q => q.queryKey[0] === 'models' && q.queryKey[2] === host)?.state.data?.data || [] : [];
-      const supported = models.find(m => m.id === codex.model)?.supportedReasoningEfforts || [];
-      const choices = [...visible];
-      if (supported.some(x => x.reasoningEffort === 'max') && !choices.some(x => x.reasoningEffort === 'max')) choices.push({ reasoningEffort: 'max' });
-      return choices
-        .map(x => ({ label: x.reasoningEffort, checked: x.reasoningEffort === codex.reasoningEffort }));
-    }
-    const p = powerProps();
-    if (p) return p.powerSelections.filter(x => !x.isLocked).map(x => ({ label: x.reasoningEffort, checked: x.reasoningEffort === p.selectedPowerSelection?.reasoningEffort }));
+  const effortItems = (includePricing = false) => {
+
+
     const cp = devinSurface() ? null : cursorPickerProps();
     const cursorRows = cursorEffortRows(cp);
     if (cursorRows.length) return cursorRows;
@@ -204,15 +120,8 @@
   };
   const effortName = () => remoteContext?.app === 'devin' || devinSurface() && activeThread() ? null : effortItems().find(x => x.checked)?.label || (doc.querySelector('.vscode-model-picker__trigger') ? /\b(Low|Medium|High|Max|Extra High|Ultra)(?: Fast)?$/i.exec(normLabel(modelButton()?.innerText))?.[1] || 'Effort' : null);
   const pickEffort = label => {
-    const codex = codexPickerProps();
-    if (codex) {
-      const model = codex.modelOptions.find(o => o.model.id === codex.model)?.model;
-      if (!model?.supportedReasoningEfforts.some(x => x.reasoningEffort === label)
-        && !(label === 'max' && effortItems(false, true).some(x => x.label === label))) return false;
-      const selected = codex.onSelectModel(codex.model, label);
-      codex.onSelectComplete?.();
-      return remoteContext?.app === 'codex' ? Promise.resolve(selected).then(() => true) : true;
-    }
+
+
     if (remoteContext?.app === 'cursor') {
       const props = cursorPickerProps(true), selections = props.selections, selected = selections[0];
       const model = props.models.find(model => model.name === selected.modelId || model.id === selected.modelId);
@@ -220,16 +129,6 @@
       if (!value) return false;
       const parameters = [...(selected.parameters || []).filter(parameter => parameter.id !== 'reasoning_effort'), { id: 'reasoning_effort', value: value.value }];
       props.onSelectionChange([{ ...selected, parameters }, ...selections.slice(1)]);
-      return true;
-    }
-    const p = powerProps();
-    if (p) {
-      const item = p.powerSelections.find(x => !x.isLocked && x.reasoningEffort === label);
-      if (!item) return false;
-      const previous = p.selectedPowerSelection;
-      p.onSelectPower(item);
-      p.onCommitPower(item, previous);
-      p.onSelectComplete?.();
       return true;
     }
     const row = devinVariants('effort').find(x => x.label === label);
@@ -241,42 +140,11 @@
     const el = [...doc.querySelectorAll('[role=menuitem], .ui-menu__row')].find(e => vis(e) && /^Effort\b/.test(normLabel(e.innerText)));
     return el ? center(el) : null;
   };
-  const closeCodexMenu = () => {
-    if (codexRecentPoint()?.open) { codexRecentPoint(false); return true; }
-    const el = [...doc.querySelectorAll('button[aria-expanded=true][aria-haspopup=menu]')].find(vis);
-    if (el) {
-      el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse', ctrlKey: false }));
-      if (el.getAttribute('aria-expanded') === 'true') el.click();
-    }
-    return !!el;
-  };
   const closeModelMenu = () => {
     const el = modelButton();
     if (el?.getAttribute('aria-expanded') !== 'true') return false;
     el.click();
     return true;
-  };
-  const codexSpeedPicker = () => {
-    const button = codexModelButton();
-    return button ? codexFiberProps(button, 96).find(p => Array.isArray(p.serviceTierOptions) && typeof p.onSelectServiceTier === 'function') : null;
-  };
-  const fastProps = () => {
-    const props = codexSpeedPicker();
-    if (remoteContext?.app !== 'codex') return props;
-    const thread = remoteContext.threadId, host = remoteContext.host || 'local';
-    const manager = codexNativeManager(), projection = codexThreadProjection(thread, host);
-    const conversation = manager?.getConversation(thread);
-    if (!conversation && (projection?.summary?.conversationId !== thread || projection.summary.hostId !== host)) return null;
-    const settings = conversation?.latestThreadSettings || projection?.latestThreadSettings || {};
-    const picker = codexPickerProps(), model = picker?.modelOptions.find(option => option.model.id === picker.model)?.model;
-    return { ...(codexVisibleThread() === thread ? props : null), serviceTierOptions: [{ value: null }, ...(model?.serviceTiers || []).map(tier => ({ value: tier.id, iconKind: tier.id === 'priority' ? 'fast' : '', description: { defaultMessage: tier.description } }))],
-      selectedServiceTier: settings.serviceTier === 'default' ? null : settings.serviceTier ?? null,
-      onSelectServiceTier: async serviceTier => {
-        const result = await nativeSessionAction('codex', thread, 'modelSettings', { serviceTier });
-        if ((result.serviceTier === 'default' ? null : result.serviceTier ?? null) !== serviceTier)
-          throw new Error('Codex 原生速度设置回执未确认');
-        return true;
-      } };
   };
   const fastInfo = (id = '') => {
     const native = devinLegacyFast(id);
@@ -284,11 +152,6 @@
       const current = native.rows.find(row => row.checked);
       return current && native.rows.some(row => (row.order === 1) !== (current.order === 1))
         ? { on: current.order === 1 } : null;
-    }
-    const p = fastProps();
-    if (p) {
-      const fast = p.serviceTierOptions.find(x => x.iconKind === 'fast');
-      return fast ? { on: p.selectedServiceTier === fast.value, description: fast.description?.defaultMessage || '' } : null;
     }
     const cp = devinSurface() ? null : cursorPickerProps();
     if (cp) {
@@ -320,13 +183,6 @@
       return true;
     }
 
-    const p = fastProps();
-    if (p) {
-      const option = p.serviceTierOptions.find(x => on ? x.iconKind === 'fast' : x.value == null);
-      if (!option) return false;
-      const selected = p.onSelectServiceTier(option.value);
-      return remoteContext?.app === 'codex' ? Promise.resolve(selected).then(() => true) : true;
-    }
     const row = devinVariants('fast').find(x => (x.order === 1) === on);
     if (!row) return false;
     const selected = setDevinWindowSetting({ picker: devinPickerProps() }, row.config);

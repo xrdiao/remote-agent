@@ -45,7 +45,7 @@ async function backendFixture(handlers, action) {
   codexBackend.managedThreads.add(id);
   codexBackend.writers.add(id);
   const sent = [];
-  const s = { app: 'codex', nativeTransport: 'backend', windowId: 'backend', threadId: id, codexDirectory: project, sel: 1,
+  const s = { app: 'codex', nativeTransport: 'backend', windowId: 'backend', threadId: id, nativeProject: project, sel: 1,
     deviceId: 'fixture-device', adapter, emit: item => sent.push(item), selectionKey: () => 'codex|backend|' + id };
   try {
     await action({ s, calls, thread, sent });
@@ -146,18 +146,6 @@ test('native catalog and exact writer evidence are independent of missing displa
   assert(!state.hasWriter(id));
 });
 
-test('Codex Desktop existing-thread navigation invokes native open without checking the login prompt', async () => {
-  const evaluated = [];
-  const s = { cdp: { async evaluate(expression) {
-    evaluated.push(expression);
-    assert(!expression.includes(').codexNeedsLogin('));
-    assert(expression.includes(id), expression.slice(-260));
-    return true;
-  } } };
-  assert.equal(await methods.selectCodexThread.call(s, id), true);
-  assert.equal(evaluated.length, 2);
-});
-
 test('shared MCP window checks use real session context despite a stale display hint', async () => {
   const context = { app: 'cursor', threadId: id, cwd: project, roots: [{ root: project }], host: '' };
   const cdp = { async evaluate(source) {
@@ -222,26 +210,6 @@ test('Devin waits for the newly selected session composer even without a model p
   assert.equal(opens, 1);
   assert.equal(reads, 2);
   assert.equal(view.bindingReady, true);
-});
-
-test('production page preserves available Codex data and excludes capacity banners from window occupancy', async () => {
-  const code = await readFile(new URL('server/drivers/shared/page/agents.js', root), 'utf8');
-  const startup = code.slice(code.indexOf('  const agentStartupState ='), code.indexOf('  const agentTarget ='));
-  const probe = code.slice(code.indexOf('  const projectWindowProbe ='), code.indexOf('  const waitHistoryRows ='));
-  const rows = [{ id }], workspace = { roots: [{ root: project }] };
-  const sandbox = {
-    codexQueryClient: () => ({ getQueryData: query => query[0] === 'vscode' ? workspace : rows }),
-    codexNeedsLogin: () => true, codexChatRows: () => rows, codexThread: () => id,
-    codexCapacityItem: () => ({ capacity: true }), codexRequestData: () => [],
-    agentStates: () => [{ thread: id, busy: false }], devinSurface: () => null, hasComposer: () => true, composerDraft: () => '',
-    window: {}, vis: () => false, document: { addEventListener() {}, hasFocus: () => false, querySelector: () => null, querySelectorAll: () => [] },
-  };
-  const result = vm.runInNewContext(startup + '\nagentStartupState("codex", true)', sandbox);
-  assert.equal(result.thread, id);
-  assert.equal(result.rows, rows);
-  assert.equal(vm.runInNewContext('(() => {' + probe + 'return projectWindowProbe()})()', sandbox).agentBusy, false);
-  sandbox.codexRequestData = () => [{ id: 'exact-approval' }];
-  assert.equal(vm.runInNewContext('(() => {' + probe + 'return projectWindowProbe()})()', sandbox).agentBusy, true);
 });
 
 test('PWA account display updates the quota cache without invalidating native operation menus', async () => {
@@ -321,5 +289,29 @@ test('Fusion Codex backend reads and writes settings, then submits, approves and
       assert.equal(calls[2].params.clientUserMessageId, requestId);
       assert.deepEqual(calls.at(-1).params, { threadId: id, turnId: ack.turnId });
     } finally { codexBackend.requests.delete(0); }
+  });
+});
+
+test('Codex instructions read and write through App Server, then confirm the saved value', async () => {
+  let instructions = 'original fixture instructions';
+  await backendFixture({
+    'config/read': params => {
+      assert.equal(params.cwd, project);
+      return { config: { developer_instructions: instructions } };
+    },
+    'config/value/write': params => {
+      assert.deepEqual(params, { keyPath: 'developer_instructions', value: 'updated fixture instructions', mergeStrategy: 'replace' });
+      instructions = params.value;
+    },
+  }, async ({ s, sent, calls }) => {
+    const message = { t: 'settings', requestId: 1, sel: s.selectionKey() };
+    await resolveRoute(s, message.t).run(s, message);
+    assert.equal(sent.at(-1).instructions.value, instructions);
+    const update = { t: 'codexInstructions', requestId: 2, sel: message.sel, text: 'updated fixture instructions' };
+    await resolveRoute(s, update.t).run(s, update);
+    assert.equal(sent.at(-1).requestId, 2);
+    assert.equal(sent.at(-1).sel, message.sel);
+    assert.equal(sent.at(-1).instructions.value, update.text);
+    assert.deepEqual(calls.map(call => call.method), ['config/read', 'config/read', 'config/value/write', 'config/read']);
   });
 });

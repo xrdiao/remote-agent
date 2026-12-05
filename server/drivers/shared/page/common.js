@@ -15,7 +15,19 @@
     return { required: !granted && (!!dialog || !!restricted || !!trust), trust: point(trust), decline: point(decline), manage: point(restricted) };
   };
   // Codex draws inside a same-origin iframe. Cursor and Devin use this page.
-  const doc = document.getElementById('active-frame')?.contentDocument || document;
+  const doc = document;
+  const rendererFibers = (el, depth = Infinity) => {
+    while (el && !Object.keys(el).some(k => k.startsWith('__reactFiber'))) el = el.parentElement;
+    const key = el && Object.keys(el).find(k => k.startsWith('__reactFiber'));
+    let fiber = key ? el[key] : null;
+    const fibers = [];
+    for (let i = 0; i < depth && fiber; i++) {
+      fibers.push(fiber);
+      fiber = fiber.return;
+    }
+    return fibers;
+  };
+  const rendererFiberProps = (el, depth = 16) => rendererFibers(el, depth).map(fiber => fiber.memoizedProps).filter(props => props && typeof props === 'object');
   const vis = e => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
   const NATIVE_LABELS = {
     'Recent chats': ['最近聊天'], 'New chat': ['新聊天'],
@@ -43,7 +55,7 @@
   const devinText = (key, values = {}) => {
     if (devinLocale === undefined) {
       const anchor = [...doc.querySelectorAll('[data-slate-editor], button[id*="devin-editor-mode-menu"]')].find(vis);
-      devinLocale = codexFiberProps(anchor, Infinity).find(p => typeof p.value?.i18n?.t === 'function')?.value.i18n || null;
+      devinLocale = rendererFiberProps(anchor, Infinity).find(p => typeof p.value?.i18n?.t === 'function')?.value.i18n || null;
     }
     return devinLocale?.t(key, { ns: 'translation', ...values });
   };
@@ -246,3 +258,5 @@
 
   // Cursor keeps thinking text mounted inside the collapsible. Devin's "Thought for …"
   // block and the older chat thinking box drop the body until the header is opened.
+
+  const chatRevision = () => doc.defaultView?.__remoteAgentChatRevision || 0;

@@ -102,7 +102,7 @@ test('MCP archives the exact finished Fusion child hidden from the normal sessio
     await assert.rejects(archive(() => false), /session_not_allowed/);
     await assert.rejects(controlNativeSession({ id: 'paired-mcp' }, { ...args, window_id: 'wrong-window' }, { scope: 'ra:control' },
       { snapshot: async () => ({ sessions: [] }), nativeInfo: () => ({ targets: [] }), validDevice: async () => true }),
-    /session_not_found_or_ambiguous/);
+    /binding_mismatch/);
     for (let n = 0; n < 2; n++) assert.deepEqual(await archive(row => row.workspace === root), {
       ok: true, action: 'archive', thread_id: child.threadId, attempt_id: attempt.id,
     });

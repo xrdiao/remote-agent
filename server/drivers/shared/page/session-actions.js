@@ -1,7 +1,7 @@
   const desktopActionUnhandled = Symbol('desktopActionUnhandled');
   const nativeValue = value => doc.defaultView.JSON.parse(JSON.stringify(value));
   const nativeSessionContext = async (app, id) => {
-    if (app === 'codex') return codexWindowSessionContext(id);
+
     if (app === 'cursor') {
       const services = cursorSessionServices();
       if (!services) throw new Error('Cursor 原生会话管理器尚未就绪');
@@ -10,7 +10,8 @@
       const data = handle.data, workspace = services.composer.composerChatService._workspaceContextService.getWorkspace();
       const headers = (await services.data._storageService.collectionQuery('composerHeaders')).map(row => JSON.parse(row));
       const uris = cursorSessionWorkspaceUris(data, headers.find(row => row.composerId === id), workspace);
-      const roots = (uris || []).map(uri => ({ root: uri.scheme === 'file' ? uriFilePath(uri) : uri.path, host: uri.scheme === 'file' ? '' : uri.authority.replace(/^ssh-remote\+/, '') }));
+      if (uris?.some(uri => uri.scheme !== 'file')) throw new Error('请选择目标机器的 Remote Agent 打开该项目');
+      const roots = (uris || []).map(uri => ({ root: uriFilePath(uri), host: '' }));
       const agentWorkspace = !roots.length && cursorWorkspace(id);
       if (agentWorkspace) roots.push(agentWorkspace);
       return { app, threadId: id, host: roots[0]?.host || '', cwd: roots[0]?.root || '', roots, projectless: !roots.length && uris?.length === 0 };
@@ -44,14 +45,15 @@
       const rows = (await service._storageService.collectionQuery('composerHeaders')).map(row => JSON.parse(row));
       const loaded = new Map(service.allComposersData.allComposers.map(row => [row.composerId, row]));
       const workspace = services.composer.composerChatService._workspaceContextService.getWorkspace();
-      return { ready: true, complete: true, rows: rows.map(row => {
+      return { ready: true, complete: true, rows: rows.flatMap(row => {
         const current = loaded.get(row.composerId) || row;
         const uris = cursorSessionWorkspaceUris(current, row, workspace), uri = uris?.[0];
-        return { id: row.composerId, archived: !!row.isArchived, title: current.name || row.name || '',
-          workspace: uri?.scheme === 'file' ? uriFilePath(uri) : uri?.path || '', host: uri && uri.scheme !== 'file' ? uri.authority.replace(/^ssh-remote\+/, '') : '',
+        if (uris?.some(place => place.scheme !== 'file')) return [];
+        return [{ id: row.composerId, archived: !!row.isArchived, title: current.name || row.name || '',
+          workspace: uri ? uriFilePath(uri) : '', host: '',
           workspaceId: (row.workspaceIdentifier || current.workspaceIdentifier)?.id || '', projectless: uris?.length === 0,
           workspaceConfirmed: !!uri,
-          lastUsed: current.lastUpdatedAt || row.createdAt || 0, running: cursorSessionRunning(row.composerId) };
+          lastUsed: current.lastUpdatedAt || row.createdAt || 0, running: cursorSessionRunning(row.composerId) }];
       }) };
     }
     if (app === 'devin') {
@@ -92,37 +94,7 @@
       return { ready: true, complete: false, rows,
         removed, removedAt: Object.fromEntries(removed.map(id => [id, times.get(id)])), missing, cliReady, at };
     }
-    const scopes = codexHistoryScopes();
-    const client = codexConversationManager(null, scopes, 'local')?.requestClient || codexConnectedRpc('local', scopes);
-    if (typeof client?.sendRequest !== 'function') return { ready: false };
-    const requestCatalog = (method, params) => codexRpcCall(client, 'sendRequest', method, params, { priority: 'background', source: 'thread_list' });
-    const rows = [], active = new Set();
-    const catalogRow = (row, archived) => ({ id: row.id, archived, path: row.path, title: row.name || '',
-      workspace: localFilePath(row.cwd || ''), host: '', running: row.status?.type === 'active',
-      nativeStatus: row.status?.type,
-      waiting: row.status?.activeFlags?.includes('waitingOnUserInput') ? 'q:' : row.status?.activeFlags?.includes('waitingOnApproval') ? 'approval' : '',
-      statusKnown: ['active', 'idle', 'systemError'].includes(row.status?.type), lastUsed: (row.updatedAt || 0) * 1000 });
-    const request = Array.isArray(ids) ? { ids } : ids;
-    let nextCursor = null;
-    if (!request.threads) {
-      const page = await requestCatalog('thread/list', { archived: false, cursor: request.cursor || null, limit: 100, modelProviders: null, sourceKinds: null, sortKey: 'updated_at', useStateDbOnly: true });
-      for (const row of page.data) { active.add(row.id); rows.push(catalogRow(row, false)); }
-      nextCursor = page.nextCursor;
-    }
-    const removed = [], unknown = [];
-    await Promise.all((request.ids || []).filter(id => !active.has(id)).map(async id => {
-      try {
-        const { thread } = await requestCatalog('thread/read', { threadId: id, includeTurns: false });
-        rows.push({ ...catalogRow(thread, /[\\/]archived_sessions[\\/]/.test(thread.path || '')), id });
-      } catch (error) {
-        const message = String(error);
-        if (/thread.*not found|no rollout found|thread.*does not exist/i.test(message)) removed.push(id);
-        // A zero-length rollout cannot supply metadata. Verify its archive state from its native path.
-        else if (/(?:AppServerRequestError\(-32600\): |^Error: )thread not loaded:|failed to read session metadata .*: rollout at .* is empty$/i.test(message)) unknown.push(id);
-        else throw error;
-      }
-    }));
-    return { ready: true, complete: false, rows, removed, unknown, nextCursor };
+    return { ready: false };
   };
   const nativePreviewActivity = (tools, model, effort = '', tasks = null) => {
     const states = { completed: 'done', complete: 'done', in_progress: 'run', inProgress: 'run', running: 'run', failed: 'error', error: 'error', declined: 'error' };
@@ -132,7 +104,7 @@
   };
   const nativeSessionPreview = async (app, id, previous) => {
     const status = (scopes = [], manager = null, host = '') => {
-      const run = agentRun(app, id, scopes, manager), waiting = nativeWaiting(app, id, manager);
+      const run = agentRun(app, id, scopes, manager), waiting = nativeWaiting(app, id);
       return { threadId: id, host, run, busy: run?.status === 'running', ...waiting, statusKnown: !!run || !!waiting };
     };
     const summary = value => {
@@ -168,50 +140,7 @@
         return { ...summary(devinMessageText(message?.content)), status: status(), ...nativePreviewActivity(tools, model, '', tasks) };
       });
     }
-    const scopes = codexHistoryScopes();
-    const catalogRow = codexChatRows(true).find(row => row.id === id);
-    const host = catalogRow?.host || 'local';
-    const manager = codexConversationManager(id, scopes, host);
-    const conversation = manager?.getConversation(id), history = conversation?.turnHistory?.history;
-    const sourceOfTurn = turn => ({ metadata: turn, rawItems: turn.items || [], nativeComplete: true, ids: (turn.items || []).map(i => i.id), positions: new Map((turn.items || []).map((item, n) => [item.id, n])) });
-    let sources = history ? history.islands.flatMap(island => island.entries).slice(-2).map(({ key }) => {
-      const turn = history.entitiesByKey[key];
-      return codexTurnSource({ historyEntityKey: key, turnId: turn.turnId, nativeTurn: turn }, scopes);
-    }).filter(Boolean) : (conversation?.turns || []).slice(-2).map(sourceOfTurn);
-    let items = sources.flatMap(source => source.rawItems).filter(Boolean);
-    let historical = false;
-    if (!items.some(item => ['agentMessage', 'userMessage'].includes(item.type))) {
-      if (previous?.historical) return { ...previous, status: status(scopes, manager, host === 'local' ? '' : host) };
-      if (host !== 'local') return { available: false };
-      let thread;
-      if (manager) {
-        if (manager.hostId !== 'local') return { available: false };
-        ({ thread } = await manager.requestClient.sendRequest('thread/read', { threadId: id, includeTurns: true }, { priority: 'background', source: 'thread_list' }));
-      } else {
-        // Modern desktop projections may expose only the connected RPC client.
-        // Read the exact catalogued local thread, never acquire a writer or
-        // switch the visible conversation just to populate a preview.
-        const client = codexConnectedRpc(host, scopes);
-        if (!client || !catalogRow?.workspace) return { available: false };
-        ({ thread } = await codexRpcCall(client, 'readThread', id, { includeTurns: true }));
-        if (thread?.id !== id || !thread.cwd || !samePath(localFilePath(thread.cwd), localFilePath(catalogRow.workspace)))
-          throw new Error('Codex 摘要会话或项目归属不一致');
-      }
-      items = (thread.turns || []).flatMap(turn => turn.items || []);
-      sources = (thread.turns || []).slice(-1).map(sourceOfTurn);
-      historical = true;
-    }
-    const text = item => item.type === 'agentMessage' ? item.text : item.type === 'userMessage' ? codexUserText(item.content || []) : '';
-    const source = sources.at(-1), turn = source && codexStoredTurn({ turnId: source.metadata.turnId || '' }, scopes, false, source);
-    const rows = turn ? codexTurnItems(null, { conversationId: id, turn }) : [];
-    const task = rows.findLast(row => row.k === 'tasks');
-    const tasks = task ? { done: task.done, total: task.total, current: task.items?.find(t => t.status === 'in_progress')?.t || '' } : null;
-    const tools = rows.filter(row => row.k === 'tool').slice(-3).map(row => {
-      const item = source.rawItems.find(item => item && row.i.endsWith(':' + item.id));
-      return { id: item?.id || row.i, label: row.t, status: item?.status };
-    });
-    return { ...summary(text(items.findLast(item => text(item)?.trim()) || {})), historical, status: status(scopes, manager, host === 'local' ? '' : host),
-      ...nativePreviewActivity(tools, conversation?.latestModel, conversation?.latestThreadSettings?.effort, tasks) };
+    throw new Error('此会话不支持原生摘要');
   };
   const nativeSessionCleanup = async (app, id, perform = false) => {
     const releaseDevinTurnCache = () => {
@@ -219,7 +148,7 @@
       owned?.stop?.(); window.__remoteAgentDevinTurns?.delete(id);
     };
     const inspect = async () => {
-      if (app === 'codex') return inspectCodexWindowArchive(id);
+
       const catalog = await nativeSessionCatalog(app, [id]);
       if (!catalog.ready || catalog.unknown?.includes(id) || catalog.missing?.includes(id) && !catalog.removed?.includes(id)) throw new Error('原生会话清理状态尚未确认');
       const row = catalog.rows.find(row => row.id === id);
@@ -236,9 +165,7 @@
       return { confirmed: true, action: before.archived ? 'archive' : 'delete', already: true };
     }
     if (before.running) throw new Error('原生会话仍在运行，请先停止并核对');
-    if (app === 'codex') {
-      await archiveCodexWindow(id);
-    } else if (app === 'cursor') {
+    if (app === 'cursor') {
       if (cursorSessionServices().data.allComposersData.allComposers.length <= 1) throw new Error('Cursor 当前只有一个原生会话，清空不能代替删除或归档');
       await nativeSessionAction(app, id, 'delete');
     } else {
@@ -345,16 +272,10 @@
       const result = dispatch(id, catalog, previous);
       if (result !== desktopActionUnhandled) return result;
     }
-    if (app === 'codex') {
-      const value = codexWindowSessionInfo(id, catalog, previous);
-      if (value !== codexUnhandled) return value;
-    }
+
     if (catalog === 'fusionState') {
-      const scopes = app === 'codex' ? codexHistoryScopes() : [];
-      const manager = app === 'codex' ? codexNativeManager() : null;
-      const questions = app === 'cursor' ? cursorNativeQuestions() : app === 'devin' ? devinQuestions(id)
-        : { codex: true, requests: codexRequestData() };
-      const waiting = nativeWaiting(app, id, manager) || {};
+      const questions = app === 'cursor' ? cursorNativeQuestions() : devinQuestions(id);
+      const waiting = nativeWaiting(app, id) || {};
       if (questions?.requests?.length) Object.assign(waiting, {
         waiting: JSON.stringify([id, ...questions.requests.map(request => request.id)]),
         waitingText: questions.requests.map(request => request.text).join('\n'),
@@ -482,7 +403,7 @@
 
   const desktopExpectedStopTurn = async name => {
     if (name?.turnId) {
-      const turn = await codexFusionTurn(name.messageId, '', [], name.generationId || '');
+      const turn = await desktopTurnReceipt(name.messageId, '', [], name.generationId || '');
       if (turn.ended || !turn.current || turn.turnId !== name.turnId
           || name.generationId && turn.generationId !== name.generationId
           || name.expectedPrompt !== undefined && turn.user !== name.expectedPrompt) throw new Error('原生已不在该任务轮次');
@@ -497,10 +418,7 @@
       const result = dispatch(id, action, name);
       if (result !== desktopActionUnhandled) return result;
     }
-    if (app === 'codex') {
-      const result = codexWindowSessionAction(id, action, name);
-      if (result !== codexUnhandled) return result;
-    }
+
     if (action === 'create') {
       const creations = window.__remoteAgentNativeCreations ||= new Map();
       if (!name.requestId) throw new Error('后台会话创建缺少请求身份');
@@ -526,7 +444,7 @@
         if (windowState.surface === 'agent') {
           const props = [...doc.querySelectorAll('[data-glass-agent-id]')]
             .filter(el => id && el.getAttribute('data-glass-agent-id') === id)
-            .flatMap(el => codexFiberProps(el, 24)).find(p => p.agentWorkspace);
+            .flatMap(el => rendererFiberProps(el, 24)).find(p => p.agentWorkspace);
           workspacePlacement = props?.agentWorkspace?.workspaceIdentifier
             || cursorProjectPicker()?.selectedTarget?.id;
           const uri = workspacePlacement?.uri;
@@ -552,7 +470,7 @@
     }
     if (action === 'stop') {
       if (!remoteContext && activeThread() !== id) throw new Error('原生会话已切换，未请求停止');
-      if (app === 'codex') return cancelCodexWindow(id, name);
+
       return app === 'cursor' ? cancelCursorWindow(id, name) : cancelDevinWindow(id, name);
     }
     if (action === 'effort') return pickEffort(name);
@@ -614,11 +532,9 @@
     }
     if (app === 'devin') {
       const name = devinSessionRecord(id)?.title;
-      const tab = devinTabEls().find(t => codexFiberProps(t, 24).some(p => p.sessionId === id));
+      const tab = devinTabEls().find(t => rendererFiberProps(t, 24).some(p => p.sessionId === id));
       const label = devinSessionMenu(id)?.row.querySelector('button[aria-label]')?.getAttribute('aria-label') || (tab?.querySelector('span') || tab)?.innerText;
       return name && label?.trim() === name ? name : '';
     }
-    const query = codexQueryClient()?.getQueryState(['recent-conversations-meta', 'updated_at', '[]', 'live']);
-    const row = query?.data?.find(t => t.conversationId === id);
-    return row ? { title: row.title, at: query.dataUpdatedAt } : '';
+    return '';
   };

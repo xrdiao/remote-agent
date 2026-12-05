@@ -12,13 +12,11 @@ export async function probeLatency(session, message) {
       if (!isWindowAgent(app)) return;
       const adapter = getUiAdapter(app);
       if (adapter?.navigation?.explicitBackendAttach?.({ id })) return;
-      const readWindow = adapter?.adapter.latencyWindow;
-      const windowId = readWindow ? message.codexWindowId : id;
-      let cdp = session.app === app && (!windowId || session.windowId === windowId) ? session.cdp : null;
+      const windowId = id;
+      let cdp = session.app === app && session.windowId === windowId ? session.cdp : null;
       try {
         if (!cdp) {
-          const ws = readWindow ? await readWindow(windowId) : (await listWindows(null, app, { desktopOnly: true })).find(win => win.id === id)?.ws;
-          if (!ws && readWindow) return session.emit({ t: 'latency', id, requestId: message.requestId, state: 'unknown' });
+          const ws = (await listWindows(null, app, { desktopOnly: true })).find(win => win.id === id)?.ws;
           if (!ws) throw new Error('window closed');
           cdp = owned = new Cdp(ws);
           let timer;

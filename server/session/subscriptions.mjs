@@ -149,17 +149,7 @@ export const subscriptionMethods = {
             }, connection);
           } else this.connectionView.run(() => this.pollChat(true).catch(() => {}), connection);
         });
-        const owner = this.codexOwnerRoot && this.threadId && this.threadId === this.selectedThread
-          ? { app: 'codex', threadId: this.threadId, host: '', cwd: this.codexOwnerRoot } : null;
-        // The window observer follows the visible transcript. A desktop-owned
-        // thread can also finish through its own native conversation observer.
-        const stopOwnerWatch = owner && source.subscribe(error => {
-          if (error || !watchingView() || !this.visible || this.mode !== 'chat' || this.cdp !== cdp
-              || this.threadId !== owner.threadId || !this.lastBusy) return;
-          if (!this.fusionRun) source.invalidate();
-          this.connectionView.run(() => this.pollChat(true).catch(() => {}), connection);
-        }, owner, 'fusion-control');
-        this.chatUpdatesStop = () => { stopWindowWatch(); stopOwnerWatch?.(); };
+        this.chatUpdatesStop = stopWindowWatch;
         if (firstScreen) await this.pollChat(true, true);
         else if (!reuseFirst()) await this.pollChat(true);
         return;

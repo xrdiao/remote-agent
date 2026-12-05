@@ -95,7 +95,7 @@ function readCursorRequestSnapshot(cdp, row, receipt, generationId, progress = f
     const terminal = ${progress} && ${JSON.stringify(generationId)}
       && cursorSteeredTurnTerminal(${thread}, ${message}, ${JSON.stringify(generationId)});
     if (terminal) return { terminal };
-    const turn = await codexFusionTurn(${message}, '', [], ${JSON.stringify(generationId)});
+    const turn = await desktopTurnReceipt(${message}, '', [], ${JSON.stringify(generationId)});
     const fusion = await nativeSessionInfo('cursor', ${thread}, 'fusionState');
     const ownsOutput = ${progress} && !!turn?.ended && !!turn.current && !turn.text?.trim() && !turn.error
       && !turn.failed && !turn.interrupted && fusion?.state?.waitingToolIds?.length === 0
@@ -241,7 +241,7 @@ export async function readCursorSubmission(source, row, receipt, prompt) {
   await assertScope(cdp, row);
   const messageId = messageIdOf(row.threadId, receipt);
   const turn = await readDesktopPage(cdp, row, `(async () => {
-    const turn = await codexFusionTurn(${JSON.stringify(messageId)});
+    const turn = await desktopTurnReceipt(${JSON.stringify(messageId)});
     return turn && { id: turn.id, threadId: turn.threadId, turnId: turn.turnId,
       generationId: turn.generationId, accepted: turn.accepted, user: turn.user };
   })()`);
@@ -316,7 +316,7 @@ export async function prepareCursorCancel(source, row, receipt, { prompt, genera
   await assertScope(cdp, row);
   const messageId = messageIdOf(row.threadId, receipt);
   const turn = await readDesktopPage(cdp, row, `(async () => {
-    const turn = await codexFusionTurn(${JSON.stringify(messageId)}, '', [], ${JSON.stringify(generationId)});
+    const turn = await desktopTurnReceipt(${JSON.stringify(messageId)}, '', [], ${JSON.stringify(generationId)});
     return turn && { id: turn.id, threadId: turn.threadId, turnId: turn.turnId, generationId: turn.generationId,
       current: turn.current, active: turn.active, ended: turn.ended, user: turn.user };
   })()`);

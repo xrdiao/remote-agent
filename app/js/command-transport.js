@@ -37,7 +37,7 @@ function send(obj, target) {
     obj.requestId = ++docsRequest;
     docsPending = { id: obj.requestId, sel: viewSel, computer: currentComputer()?.id || '' };
   }
-  if (currentApp === 'codex' && ['settings', 'codexSetting', 'codexInstructions'].includes(obj.t)) obj.requestId = ++codexSettingsRequest;
+  if (currentApp === 'codex' && ['settings', 'codexInstructions'].includes(obj.t)) obj.requestId = ++codexSettingsRequest;
   if (ws && ws.readyState === 1 && authed) {
     if (obj.t === 'send' && obj.submit !== false) {
       obj.operationId ||= crypto.randomUUID();

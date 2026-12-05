@@ -59,7 +59,7 @@ function closeSheet() {
   if (sheetKind === 'devices') { deviceRemoval = []; deviceInviteGeneration++; }
   menuRequest++;
   menuPending = null;
-  if (sheetKind === 'codex-settings') { codexSettingsRequest++; send({ t: 'closeCodexSettings' }); status(''); }
+  if (sheetKind === 'codex-settings') { codexSettingsRequest++; status(''); }
   sheetKind = null; menuSheetKind = '';
   delete $('sheet')._winSig;
   $('shade').classList.remove('open');

@@ -1,5 +1,3 @@
-import { desktopSignals } from '../../shared/desktop-signals.mjs';
-
 const CODEX_BACKEND = 'backend';
 
 function codexRequestSignal({ id, params }) {
@@ -34,9 +32,7 @@ export function codexSignals(app, { codex }, notify) {
   codex.client.on('disconnected', disconnected);
   codex.client.on('notification', notification);
   codex.client.on('request', request);
-  const stopPoll = desktopSignals(app, {}, notify, { poll: true, transportId: 'codex:cdp' });
   return () => {
-    stopPoll();
     codex.client.off('disconnected', disconnected);
     codex.client.off('notification', notification);
     codex.client.off('request', request);

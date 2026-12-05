@@ -147,7 +147,7 @@ export class TerminalService {
   }
 
   async create({ cwd, host = '', cols = TERMINAL_SIZE.cols, rows = TERMINAL_SIZE.rows } = {}) {
-    if (host) throw new Error('RA 终端暂不直接进入远程 SSH 或容器项目，请选择电脑本地目录');
+    if (host) throw new Error('请在目标机器的 Remote Agent 上打开 RA 终端');
     const { shell, args, options, env } = runtime.command(this.shell, this.env);
     cwd = localFilePath(cwd);
     if (!path.isAbsolute(cwd || '')) throw new Error('新建终端需要明确的本机绝对目录');

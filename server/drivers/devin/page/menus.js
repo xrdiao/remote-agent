@@ -1,6 +1,6 @@
   const DEVIN_MODEL = /^(SWE|GPT|Claude|Gemini|GLM|Kimi|Fusion|Ultra|Normal|Lite|Fast)\b/;
 
-  const devinCloudPickerProps = () => devinSurface() && codexFiberProps(devinModelButton(false), 40)
+  const devinCloudPickerProps = () => devinSurface() && rendererFiberProps(devinModelButton(false), 40)
     .find(p => p.menu?.enabledModes && typeof p.onCapabilityChange === 'function');
 
   const devinCloudModels = p => [...p.menu.enabledModes].filter(id => id !== 'fast' && !p.menu.planLockedModes.has(id))
@@ -10,7 +10,7 @@
   const devinModelButton = (reveal = true) => {
     if (reveal) revealDevinComposer();
     const buttons = [...doc.querySelectorAll('button')].filter(e => vis(e) && !e.closest('.space-y-2'));
-    const model = buttons.find(e => codexFiberProps(e, 40).some(p => p.visibleModelConfigs && typeof p.onModelSelect === 'function'));
+    const model = buttons.find(e => rendererFiberProps(e, 40).some(p => p.visibleModelConfigs && typeof p.onModelSelect === 'function'));
     if (model) return model;
     return buttons.find(e => {
       // The compact picker exposes its model through aria-label instead of text.
@@ -53,7 +53,7 @@
 
   const devinPickerProps = (readOnly = false) => {
     const button = devinSurface() && devinModelButton(!readOnly);
-    const props = button ? codexFiberProps(button, 40).find(p => p.visibleModelConfigs && p.onModelSelect) : null;
+    const props = button ? rendererFiberProps(button, 40).find(p => p.visibleModelConfigs && p.onModelSelect) : null;
     if (!props || remoteContext?.app !== 'devin' || !remoteContext.threadId) return props;
     const session = devinSessionRecord(remoteContext.threadId), model = session?.configOptions?.find(option => option.category === 'model');
     if (!model) return null;

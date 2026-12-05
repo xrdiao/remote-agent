@@ -15,11 +15,7 @@ function requestedRun(session, message) {
   return findFusionRun(message.runId || session.fusionRun?.id || '');
 }
 function projectOf(value) {
-  if (value?.host) {
-    const project = workspaces().map(workspace => fusionProject(workspace.root, workspace.host || '')).find(project => project?.id === fusionProject(value.root, value.host)?.id);
-    if (!project) throw new Error('没有核实这个远程项目');
-    return project;
-  }
+  if (value?.host) throw new Error('请选择目标机器的 Remote Agent 运行 Fusion');
   const { real } = safeHomePath(value?.root || '');
   if (!value?.root || !fs.statSync(real).isDirectory()) throw new Error('请选择实际项目目录');
   return fusionProject(real);

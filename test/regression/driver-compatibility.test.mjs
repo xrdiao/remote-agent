@@ -12,13 +12,13 @@ import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-
 
 const load = name => readFile(new URL('../../server/drivers/' + name, import.meta.url), 'utf8');
 const fragments = await Promise.all(['cursor/page/compatibility.js', 'devin/page/compatibility.js',
-  'codex/window/page/compatibility.js', 'shared/page/compatibility.js'].map(load));
+  'shared/page/compatibility.js'].map(load));
 const readPage = (app, overrides) => vm.runInNewContext(fragments.join('\n') + '\nagentCompatibility(' + JSON.stringify(app) + ')', {
   window: { vscode: { context: { configuration: () => ({ product: { version: '1.2.3', cursorVersion: '3.4.5' } }) } } },
   doc: { querySelectorAll: () => [] },
   vis: () => true, inItem: () => false, activeThread: () => 'fixture', ITEM_SEL: '',
-  cursorPickerProps: () => null, devinPickerProps: () => null, codexPickerProps: () => null,
-  agentList: () => [], codexChatRows: () => [], ...overrides,
+  cursorPickerProps: () => null, devinPickerProps: () => null,
+  agentList: () => [], ...overrides,
 });
 const wouldWrite = () => assert.fail('compatibility probe must never invoke a native mutator');
 
@@ -64,20 +64,6 @@ test('Devin identifies a renamed submit handler on the bound shared ACP composer
   assert.equal(result.actions.send.status, 'unsupported');
   assert.equal(result.actions.send.interface, 'onSubmit');
   assert.equal(result.actions.queue.status, 'supported');
-});
-
-test('Codex version and action evidence are independent', () => {
-  const data = readPage('codex', {
-    doc: { querySelectorAll: selector => selector === 'script[src], link[href]'
-      ? [{ src: 'https://fixture/openai.chatgpt-26.1021.22027-linux-x64/web.js' }] : [] },
-    codexNativeManager: () => ({ getConversation() {}, sendFollowUpMessage: wouldWrite }),
-  });
-  const result = compatibilitySnapshot('codex', 'codex:cdp', data);
-  assert.equal(result.versions.extension, '26.1021.22027');
-  assert.deepEqual(result.verified_actions, ['send']);
-  assert.equal(result.actions.send.status, 'supported');
-  assert.equal(result.actions.approve.status, 'unsupported');
-  assert.equal(nativeVersion('cli failed with credentials'), null);
 });
 
 test('MCP receives compatibility for legacy reports and preserves dispatch availability', async () => {

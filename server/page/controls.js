@@ -38,24 +38,6 @@
       return cursor.length ? cursor : devinModeRows();
     },
     model: () => {
-      const cp = codexPickerProps();
-      if (cp) {
-        const rows = (cp.modelOptions || []).filter(o => !o.disabled && !o.model?.hidden).map(o => ({
-          el: null, id: o.model.id, params: false,
-          label: (o.model.displayName || o.model.id).replace(/-/g, ' '),
-          checked: o.model.id === cp.model,
-        }));
-        if (cp.onSelectDefault) rows.unshift({ el: null, id: 'default', params: false, label: 'Default Recommended set of models', checked: cp.selectionMode === 'default' });
-        if (rows.length) return rows;
-      }
-      const codexRows = [...doc.querySelectorAll('[role=menuitemradio]')].filter(e => {
-        if (!vis(e)) return false;
-        return true;
-      });
-      if (codexRows.length) return codexRows.map(e => {
-        const label = normLabel(e.innerText).split('\n')[0].slice(0, 60);
-        return { el: e, id: label, params: false, label, checked: e.getAttribute('aria-checked') === 'true' };
-      });
       const models = cursorPickerProps()?.models || [];
       const modelLabel = (el, label) => {
         const id = el.getAttribute('data-testid')?.replace(/^model-item-/, '');
@@ -101,7 +83,7 @@
         const text = (e.innerText || '').trim().split('\n')[0].trim();
         const label = ['Ask for approval', 'Approve for me', 'Full access'].find(name => nativeLabel(text, name));
         if (!label) return [];
-        const native = codexFiberProps(e, 16).find(p => 'RightIcon' in p || 'rightIconAsset' in p);
+        const native = rendererFiberProps(e, 16).find(p => 'RightIcon' in p || 'rightIconAsset' in p);
         return [{ el: e, label, checked: !!(native?.RightIcon || native?.rightIconAsset) || e.getAttribute('aria-checked') === 'true',
           disabled: !!e.disabled || e.getAttribute('aria-disabled') === 'true' }];
       });
@@ -166,23 +148,15 @@
   };
 
   const menuItem = (kind, label, thread) => {
-    if (thread !== undefined && codexVisibleThread() !== thread) return null;
+    if (thread !== undefined && activeThread() !== thread) return null;
     const hit = (MENU_ITEMS[kind]?.() || []).find(x => !x.disabled && vis(x.el) && normLabel(x.label) === normLabel(label));
     if (!hit) return null;
-    if (!codexThread()) hit.el.scrollIntoView({ block: 'nearest' });
-    return codexThread() ? codexPoint(hit.el) : center(hit.el);
+    hit.el.scrollIntoView({ block: 'nearest' });
+    return center(hit.el);
   };
 
   // Returns the button's on-screen center so the click goes through real mouse events.
   const locate = (item, n, actionId, label) => {
-    if (item === `${codexThread()}:capacity` && label && RETRY_LABEL.test(label)) {
-      const capacity = codexCapacityItem();
-      if (actionId && capacity?.capacityInstance !== actionId) return null;
-      const retry = capacity?._retry;
-      if (!retry || retry.disabled || retry.getAttribute('aria-disabled') === 'true'
-        || !RETRY_LABEL.test((retry.innerText || retry.getAttribute('aria-label') || '').trim())) return null;
-      return codexPoint(retry);
-    }
     const panel = findPanel();
     if (!panel && !(label && RETRY_LABEL.test(label))) return null;
     let root = item === 'g' ? panel : panel && itemByKey(panel, item);
@@ -193,10 +167,9 @@
       let banner = retry;
       for (let i = 0; retry && banner && i < 8; i++, banner = banner.parentElement) {
         if (CAPACITY_ERROR.test(banner.innerText || '')
-          && (itemKey(banner) === item || item === `${codexThread()}:capacity`)) { root = banner; break; }
+          && (itemKey(banner) === item)) { root = banner; break; }
       }
     }
-    if (label === 'Fork chat from here' && codexForkProps(root, codexHistoryState().entries.find(entry => entry.turnKey === item))) return { fork: true };
     if (!root) return null;
     let list = item === 'g' ? buttonsIn(panel, true).filter(x => !inItem(x.el) && !inQn(x.el)) : buttonsIn(root, false);
     if (root.hasAttribute?.('data-turn-key')) {
@@ -217,3 +190,12 @@
   };
 
   // Devin scrolls a `.cascade-scrollbar` ancestor of the transcript log, not the log itself.
+
+  const quickOpenRows = () => {
+    const w = doc.querySelector('.quick-input-widget');
+    if (!w || !vis(w)) return null;
+    return [...w.querySelectorAll('.monaco-list-row')].filter(vis).map(e => ({
+      name: e.querySelector('.label-name')?.innerText.trim() || '',
+      dir: e.querySelector('.label-description')?.innerText.trim() || '',
+    }));
+  };

@@ -555,7 +555,7 @@ run('PWA sends, approves, aborts and applies the selected OpenCode variant', asy
     recordUser(native, sent);
     pending(native, sent.messageID, 'permission', 'pwa-open-approval', 'pwa-tool');
   };
-  const s = { app, windowId: project, threadId, openCodeDirectory: project, deviceId: device.id, sel: 1,
+  const s = { app, windowId: project, threadId, nativeProject: project, deviceId: device.id, sel: 1,
     openCodePages: new Map([[threadId, { start: null, tools: new Set() }]]),
     selectionKey: () => [app, project, threadId].join('|'), emit: event => events.push(event) };
   const send = (t, values) => resolveRoute(s, t).run(s, { t, requestId: 'pwa-' + t, sel: s.selectionKey(), ...values });

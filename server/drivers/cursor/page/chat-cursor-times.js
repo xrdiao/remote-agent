@@ -3,7 +3,7 @@
   // composerHandle, whose cached data lists headers { bubbleId, type: 1 = human / 2 = AI, createdAt, startedAtMs, completedAtMs }.
   const cursorBubbleTimes = () => {
     const el = doc.querySelector('[data-message-id]');
-    const cd = el && codexFiberProps(el, 40).find(p => p.source?.transcriptSource?.composerHandle)?.source?.transcriptSource?.composerHandle?._cachedData;
+    const cd = el && rendererFiberProps(el, 40).find(p => p.source?.transcriptSource?.composerHandle)?.source?.transcriptSource?.composerHandle?._cachedData;
     const headers = cd?.fullConversationHeadersOnly;
     if (!Array.isArray(headers)) return null;
     const ms = h => Number.isFinite(h.startedAtMs) ? h.startedAtMs : Date.parse(h.createdAt || '');

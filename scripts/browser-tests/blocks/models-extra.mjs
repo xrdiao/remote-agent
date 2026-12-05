@@ -5,7 +5,7 @@ import { Unavailable } from '../browser.mjs';
 export async function withWire(b, action) {
   const names = ['Network.webSocketFrameSent', 'Network.webSocketFrameReceived'];
   const previous = names.map(name => b.cdp.handlers.get(name));
-  const tracked = [new Set(['openMenu', 'pickMenu', 'settings', 'codexSetting', 'closeCodexSettings', 'closeDesktopSettings',
+  const tracked = [new Set(['openMenu', 'pickMenu', 'settings', 'closeDesktopSettings',
     'send', 'stop', 'question', 'codexRequest', 'opencodeQuestion']), new Set(['menu', 'settings', 'operation'])];
   const sent = [], received = [];
   names.forEach((name, index) => b.cdp.on(name, event => {
@@ -137,25 +137,31 @@ export default [
     const target = await c.target(app, 'settings-navigation', true);
     await c.ensureCurrent(target);
     const { sel } = await c.nativeSelection(target);
-    const b = c.b, codex = app === 'codex';
-    const sheet = codex ? 'codex-settings' : 'settings';
+    const b = c.b;
+    const sheet = app === 'codex' ? 'codex-settings' : 'settings';
     const nav = '#sheet .codexSettingsNav';
-    const navAttr = codex ? 'data-codex-setting' : 'data-settings-nav';
+    const navAttr = 'data-settings-nav';
     return withWire(b, async wire => {
+      if (app === 'codex') {
+        const since = wire.mark();
+        await b.menu('settings');
+        const from = await wire.request(since, m => m.sel === sel && m.t === 'settings' && m.requestId != null, 'App Server 设置读取请求');
+        const data = await wire.reply(since, from, m => m.t === 'settings' && m.codex && m.requestId === from.message.requestId, 'App Server 设置回包');
+        await b.wait(`sheetKind===${attr(sheet)}&&document.querySelector('#codexInstructions')?.value===${attr(data.instructions.value)}`, '展示 App Server 指令');
+        await b.dismiss();
+        c.equal((await c.nativeSelection(target)).sel, sel, '关闭设置后仍是同一 QA 会话');
+        return { thread: target.thread, requestIds: [data.requestId] };
+      }
       const read = async row => {
         const since = wire.mark();
         if (row) await b.click(`${nav} ${by(navAttr, row.id)}`);
         else await b.menu('settings');
-        const from = await wire.request(since, m => m.sel === sel && (codex
-          ? m.t === (row ? 'codexSetting' : 'settings') && m.id === row?.id && m.requestId != null
-          : m.t === 'settings' && m.section === row?.label), '原生设置读取请求');
-        // Cursor 和 Devin 的设置协议没有请求 ID。每次只发一个读取，在同一签名连接核对栏目及正文。
-        const data = await wire.reply(since, from, m => m.t === 'settings' && (codex
-          ? m.codex === true && m.requestId === from.message.requestId : !m.codex), '原生设置回包');
-        const sections = codex ? data.nav : data.nav.map(label => ({ id: label, label, current: label === data.current }));
+        const from = await wire.request(since, m => m.sel === sel && m.t === 'settings' && m.section === row?.label, '原生设置读取请求');
+        const data = await wire.reply(since, from, m => m.t === 'settings' && !m.codex, '原生设置回包');
+        const sections = data.nav.map(label => ({ id: label, label, current: label === data.current }));
         const current = sections.find(item => item.current);
         c.check(current && sections.filter(item => item.current).length === 1, '原生设置提供唯一当前栏目');
-        c.check(codex ? data.title === current.label : data.sections.length > 0, '原生回包包含当前设置栏目的正文');
+        c.check(data.sections.length > 0, '原生回包包含当前设置栏目的正文');
         await b.wait(`sheetKind===${attr(sheet)}&&document.querySelector(${attr(`${nav} .cur`)})?.getAttribute(${attr(navAttr)})===${attr(current.id)}`, '展示原生设置的当前栏目');
         return { current, sections, requestId: data.requestId };
       };
@@ -179,7 +185,7 @@ export default [
           if (await b.read(`sheetKind===${attr(sheet)}`)) {
             const since = wire.mark();
             await b.dismiss();
-            await wire.request(since, m => m.t === (codex ? 'closeCodexSettings' : 'closeDesktopSettings') && m.sel === sel, '原生设置关闭请求');
+            await wire.request(since, m => m.t === 'closeDesktopSettings' && m.sel === sel, '原生设置关闭请求');
           }
           c.equal((await c.nativeSelection(target)).sel, sel, '关闭设置后仍是同一 QA 会话');
         }

@@ -122,7 +122,7 @@ registerHooks({load(url,ctx,next){
   const result=next(url,ctx);
   const changes=[
     ['desktop-task-runtime.mjs','async function createRealDeps() {','return globalThis[Symbol.for("ra.stage7.codex.fixture")];'],
-    ['/server/overview.mjs','export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, ownerProbes, exactBackend } = {}) {',
+    ['/server/overview.mjs','export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession } = {}) {',
       'return globalThis[Symbol.for("ra.stage7.codex.fixture")].snapshot(deviceId,app,threadId);'],
     ['/server/native-windows.mjs','export const nativeWindowAt = url => windows.get(url);',
       'export const nativeWindowAt = url => globalThis[Symbol.for("ra.stage7.codex.fixture")].nativeWindow;'],
@@ -135,8 +135,7 @@ registerHooks({load(url,ctx,next){
 const { dispatchCompact }=await import('../../server/integrations/ra-mcp/compact.mjs');
 const { CodexState }=await import('../../server/drivers/codex/app-server/state.mjs');
 const { CodexClient }=await import('../../server/drivers/codex/app-server/client.mjs');
-const { readCodexBackendTaskProgress, prepareCodexBackendInteraction, cancelExactCodexBackendTurn,
-  prepareCodexNativeInteraction,readCodexNativeRequest }=await import('../../server/drivers/codex/task/task-native.mjs');
+const { readCodexBackendTaskProgress, prepareCodexBackendInteraction, cancelExactCodexBackendTurn }=await import('../../server/drivers/codex/task/task-native.mjs');
 const { getStoredTask, pendingOutboundEvents }=await import('../../server/integrations/ra-mcp/tasks.mjs');
 const { connectNativeTaskSignals }=await import('../../server/agent/native-task-signals.mjs');
 const { signalNativeTaskChange }=await import('../../server/agent/task-events.mjs');
@@ -718,7 +717,7 @@ run('exact Codex cancel uses the submitted directory when the enclosing Git scop
   }
 });
 
-run('exact interruption refuses a replacement turn and desktop owner blocks backend writes',async()=>{
+run('exact interruption refuses a replacement turn and keeps App Server as the only writer route',async()=>{
   const ack=(await submit('cancel','bound waiting turn')).value.result;
   const id=ack.thread_id, prior=last(id);
   const stored=ledger().find(row=>row.task_id===ack.task_id);
@@ -730,40 +729,9 @@ run('exact interruption refuses a replacement turn and desktop owner blocks back
   assert.equal(commands.length,count);
   backend.threads.get(id).turns.pop();
   scenario.desktopOwner=true;
-  assert((await rpc('control','cancel_task',{task_id:ack.task_id})).bad);
-  scenario.desktopOwner=false;
   await rpc('control','cancel_task',{task_id:ack.task_id});
   assert.equal((await get(ack.task_id)).state,'CANCELLED');
   assert.equal(commands.at(-1).turnId,prior.id);
-});
-
-run('window question preflight preserves integer zero and refuses a stale window request',async()=>{
-  const row={app,threadId:'window-fixture',windowId:'win',workspace:project};
-  const turnId='window-turn',messageId='window-user';
-  const prompt='native window question';
-  const turn={id:messageId,threadId:row.threadId,turnId,current:true,nativeIds:[messageId],lastUserId:messageId,
-    nativeInput:[{type:'text',text:prompt}]};
-  const submission={version:1,project,receipt:messageId,threadId:row.threadId,messageId,turnId,
-    input:turn.nativeInput,prompt_sha256:createHash('sha256').update(prompt).digest('hex')};
-  const context={app,threadId:row.threadId,cwd:project,roots:[{root:project}]};
-  const pending={ thread:row.threadId, methods:['replyWithUserInputResponse'],requests:[
-    {id:0,method:'item/tool/requestUserInput',params:{threadId:row.threadId,turnId,...questionParams}},
-  ] };
-  const outgoing=[];
-  const cdp={wsUrl:'ws://fixture/codex-window',evaluate:async()=>({context,after:context,turn,pending})};
-  fixture.nativeWindow={app,cdp,composerCall:async expression=>{
-    outgoing.push(JSON.parse(expression.match(/^nativeSessionAction\('codex', "[^"]+", "question", (\{.*\})\)$/)[1]));
-    return true;
-  }};
-  const verified=await readCodexNativeRequest(cdp,row,messageId,prompt,submission);
-  assert.equal(verified.native.requestId,0);
-  const prepared=await prepareCodexNativeInteraction({cdp},row,messageId,verified,{decision:'once',answers:[['Blue']],prompt,submission});
-  pending.requests[0].id='0';
-  await assert.rejects(prepared(),{code:'native_request_changed'});
-  assert.equal(outgoing.length,0);
-  pending.requests[0].id=0;
-  assert.equal(await prepared(),true);
-  assert.equal(outgoing[0].requestId,0);
 });
 
 run('compact exact follow-up sends only after the native writer is acquired and keeps same-key deduplication',async()=>{

@@ -3,7 +3,6 @@ import { cdpRead } from '../cdp.mjs';
 import { agentErrorMessage } from '../agent/context.mjs';
 import { beginOperation, pwaDiagnostic, withOperation } from '../operations.mjs';
 import { diagnosticEvent, withTaskDiagnostic } from '../agent/task-diagnostics.mjs';
-import { configureNativeRetry } from '../native-windows.mjs';
 import { ROUTES, resolveRoute, flag } from '../routes.mjs';
 import { SendLifecycle } from './send-lifecycle.mjs';
 
@@ -174,7 +173,6 @@ export class CommandScheduler {
       task.coalescible = true;
     } else this.#pendingNavigation = null;
     this.#sends.navigating();
-    if (session.app !== 'fusion') configureNativeRetry(session.deviceId, null);
     session.chatRead?.controller.abort(switched());
     if (session.sessionBatch) session.sessionBatch.cancelled = true;
     this.#generation++;

@@ -381,7 +381,7 @@ export async function prepareDevinLegacyCancel(source, row, receipt, options = {
   };
   const provider = await checkProject();
   const turn = await readDesktopPage(cdp, row, `(async () => {
-    const turn = await codexFusionTurn(${JSON.stringify(receipt)});
+    const turn = await desktopTurnReceipt(${JSON.stringify(receipt)});
     return turn && { id: turn.id, threadId: turn.threadId, turnId: turn.turnId, generationId: turn.generationId,
       accepted: turn.accepted, current: turn.current, ended: turn.ended, user: turn.user };
   })()`);

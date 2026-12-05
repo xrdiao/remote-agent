@@ -521,11 +521,6 @@ $('sheet').addEventListener('click', async e => {
     status('正在保存指令…');
     return send({ t: 'codexInstructions', text: $('codexInstructions').value });
   }
-  if (b.dataset.codexSetting) {
-    const label = b.textContent.trim();
-    if (RISKY.test(label) && !await ask(label + '？')) return;
-    status('正在读取设置…'); return send({ t: 'codexSetting', id: b.dataset.codexSetting });
-  }
   if (b.dataset.codexArchive) {
     const id = b.dataset.codexArchive, name = b.dataset.codexName || '';
     if (!await ask(`归档「${name}」？\n它会从当前列表移除，历史记录仍保留。`, '归档')) { if (!sheetKind) renderAgentList(); return; }
@@ -584,7 +579,7 @@ $('sheet').addEventListener('click', async e => {
       menuCache.delete(menuCacheKey('model'));
       menuCache.delete(menuCacheKey('effort'));
     }
-    if (!['codex-run', 'codex-chat', 'model', 'effort'].includes(b.dataset.kind)) beginSwitch(b.dataset.kind);
+    if (!['codex-chat', 'model', 'effort'].includes(b.dataset.kind)) beginSwitch(b.dataset.kind);
     return send({ t: 'pickMenu', kind: b.dataset.kind, label: b.dataset.label,
       ...(confirmFullAccess ? { confirmFullAccess: true } : {}),
       ...(['codex', 'claude'].includes(currentApp) && b.dataset.kind === 'model' ? { name: b.dataset.modelId } : {}) });
@@ -890,11 +885,6 @@ async function removeComputers(keys) {
   showComputers();
 }
 
-
-$('sheet').addEventListener('change', e => {
-  const field = e.target.closest('[data-codex-field]');
-  if (field) { status('正在读取设置…'); send({ t: 'codexSetting', id: field.dataset.codexField, value: field.value }); }
-});
 
 $('sheet').addEventListener('change', e => {
   const field = e.target.closest('[data-setting-field]');

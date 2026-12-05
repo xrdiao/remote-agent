@@ -26,7 +26,6 @@ export function createCodexTaskAdapter(definition) {
       beforeBackendSubmit: auth?.beforeNativeCommit || auth?.beforeBackendSubmit,
       ...(auth?.onLateReceipt ? {
         onBackendReceipt: value => auth.onLateReceipt(value, 'backend'),
-        onCodexReceipt: value => auth.onLateReceipt(value, 'window'),
       } : {}),
     };
     return receipt(binding, context, await (await protocol()).sendNativeMessage(context.device, input, transportAuth, context.deps));
@@ -98,7 +97,7 @@ export function createCodexTaskAdapter(definition) {
         .map(row => ({ ...bind(context, row), session: row })) };
     },
     async readSession(binding, args, context) {
-      const selectSession = ref => context.selectSession(ref, { exactBackend: ref.window_id === settings.addressing.backend.windowId });
+      const selectSession = ref => context.selectSession(ref);
       return readDesktopSession(binding, args, { ...context, selectSession }, await selectSession(args));
     },
     validateTask({ model }) { return { model }; },
@@ -110,22 +109,17 @@ export function createCodexTaskAdapter(definition) {
       const exact = bind(context, { ...input, ...native, transportId: binding.transportId });
       return result(exact, context, { outcome: 'submitted', proof: evidence('creation', exact) });
     },
-    async verifyBinding(binding, { args, preferred }, context) {
+    async verifyBinding(binding, { args }, context) {
       const { verifyExistingCodexSession } = await import('./environment.mjs');
-      const row = await verifyExistingCodexSession(context.device, args, context.auth, context.deps, preferred);
+      const row = await verifyExistingCodexSession(context.device, args, context.auth, context.deps);
       const exact = bind(context, row);
-      return { binding: exact, proof: evidence('binding', exact),
-        // The established backend continuation can resolve to its verified
-        // desktop owner. Preserve that discovery projection for legacy callers.
-        ...(preferred && exact.transportId !== binding.transportId && row.codexOwner ? { relocatedFrom: binding } : {}) };
+      return { binding: exact, proof: evidence('binding', exact) };
     },
     send,
     steer: (binding, input, context) => send(binding, { ...input, when: 'now' }, context),
     readProgress: observe,
-    async reconcile(binding, input, context) {
-      if (input.task) return observe(binding, input, context);
-      const ack = await (await protocol()).readNativeSendAcknowledgement(context.device, input.args, context.auth, context.deps);
-      return ack ? { ...receipt(binding, context, { ...ack, state: 'ACKNOWLEDGED' }), directAcknowledgement: ack } : null;
+    reconcile(binding, input, context) {
+      return input.task ? observe(binding, input, context) : null;
     },
     async prepareCancel(binding, { task, options }, context) {
       const value = await (await protocol()).cancelNativeTask(context.device, task, { ...options, checkOnly: true }, context.deps);

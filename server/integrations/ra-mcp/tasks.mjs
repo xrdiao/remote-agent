@@ -1,6 +1,6 @@
 import { timing } from '../../task-timing.mjs';
 import { describeUnknown } from './task-unknown.mjs';
-import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, isWindowlessTask, taskAddressCapability,
+import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, taskAddressCapability,
   taskSendModes, taskSessionKey, taskTransport, validTaskAddress, waitsForIdleQueue } from '../../agents/definitions.mjs';
 // RA MCP durable task lifecycle, independent of the OAuth transport.
 // Native app adapters are injected by the MCP tool dispatcher.
@@ -1173,7 +1173,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
         if (row.state === 'WAITING' && ['permission','question'].includes(proof.pending?.kind)
             && REQUEST_ID.test(proof.pending.id || '')) row.pending=proof.pending;
         row.native_message_id=messageId; row.native_submission=submission;
-        if (agentDefinitions[row.app]?.task?.ownerRelocation && proof.nativeTurnId && row.native_turn_id == null) row.native_turn_id=proof.nativeTurnId;
+        if (proof.nativeTurnId && row.native_turn_id == null) row.native_turn_id=proof.nativeTurnId;
         if (disposition !== 'interrupted') row.submitted=Date.now();
         row.error=failed?limit(proof.error||'native_turn_failed',2000):'';
         row.note=stopped?'native_turn_interruption_confirmed':note;

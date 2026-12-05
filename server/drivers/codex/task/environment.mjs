@@ -1,49 +1,30 @@
 import { timing } from '../../../task-timing.mjs';
 import { cdpRead } from '../../../cdp.mjs';
-import { helpersCall } from '../../../page/build.mjs';
 import { routingEffort } from '../../../agent/task-routing.mjs';
-import { localFilePath } from '../../../../lib/platform.mjs';
-import { samePath as sameProject, str } from '../../shared/desktop-task-context.mjs';
 import { CODEX_BACKEND, codexBackend } from '../app-server/state.mjs';
 import { readCodexBackendModels, readCodexBackendSpeedOptions } from '../ui/model-settings.mjs';
 import { preflightCodexCreate, readCodexRoutingSettings } from './task-settings.mjs';
-import { cancelExactCodexBackendTurn, captureCodexNativeSubmission, prepareCodexBackendInteraction,
-  readCodexBackendOccupancy, readCodexBackendTaskProgress, readCodexDispatchAcknowledgement,
-  readCodexDispatchReceipt } from './task-native.mjs';
+import { cancelExactCodexBackendTurn, prepareCodexBackendInteraction,
+  readCodexBackendOccupancy, readCodexBackendTaskProgress } from './task-native.mjs';
 
-export function isBackendRow(row, app, env) {
-  return app === 'codex' && (str(row.windowId) === CODEX_BACKEND || str(row.win).includes('backend')
-    || (typeof env.isBackendThread === 'function' && env.isBackendThread(row)));
+export function isBackendRow(row, app) {
+  return app === 'codex' && row.windowId === CODEX_BACKEND;
 }
 
-export async function evaluateCodexBackend(row, env, deviceId, ownerProbe, exactBackend) {
-  if (typeof env.backendInfo !== 'function') return { ok: false, reason: 'codex_backend_unavailable' };
-  const info = await env.backendInfo(str(row.threadId), deviceId, row, ownerProbe, exactBackend);
-  if (!info?.exists || !info.allowed) return { ok: false, reason: 'codex_backend_unavailable' };
-  if (info.nativeOwner && !exactBackend) return { ok: false, reason: 'codex_backend_native_owner' };
-  if (!info.ready) return { ok: false, reason: 'codex_backend_unavailable' };
+export async function evaluateCodexBackend(row, env, deviceId) {
+  const info = await env.backendInfo?.(row.threadId, deviceId, row);
+  if (!info?.exists || !info.allowed || !info.ready) return { ok: false, reason: 'codex_backend_unavailable' };
   return { ok: true, backend: true, writer: !!info.writer, writable: info.writable, resumable: info.resumable };
 }
 
-export async function verifyExistingCodexSession(device, args, auth, deps, preferred) {
+export async function verifyExistingCodexSession(device, args, auth, deps) {
   const { desktopTaskTransport: { requireScope, resolveDeps, deviceIdOf, selectArgs, selectSession, fail } } =
     await import('../../shared/desktop-task-runtime.mjs');
   requireScope(auth, ['ra:control']);
-  const env = await resolveDeps(deps), id = deviceIdOf(device);
-  let selection = selectArgs(args);
-  if (preferred?.app === 'codex' && preferred.window_id === CODEX_BACKEND) {
-    const { sessions = [] } = await env.snapshot(id, selection.app, selection.threadId);
-    const matches = sessions.filter(row => row.app === selection.app && matchesPreferredTaskSession(row, preferred));
-    if (matches.length === 1) selection = { ...selection, windowId: matches[0].windowId };
-  }
-  const { row, verdict } = await selectSession(id, selection, env, auth.allowSession, '', null, true);
-  if (verdict.writable === false && !verdict.resumable) fail('codex_runtime_owner_unverified');
+  const env = await resolveDeps(deps), id = deviceIdOf(device), selection = selectArgs(args);
+  const { row, verdict } = await selectSession(id, selection, env, auth.allowSession, args.project_path, null, true);
+  if (!verdict.backend || verdict.writable === false && !verdict.resumable) fail('codex_runtime_owner_unverified');
   return row;
-}
-
-function matchesPreferredTaskSession(row, preferred) {
-  return preferred.thread_id === row.threadId && (preferred.window_id === row.windowId
-    || preferred.app === 'codex' && preferred.window_id === CODEX_BACKEND && !!row.codexOwner);
 }
 
 export function codexRouteReadback(row, target, actual, readFailed) {
@@ -51,7 +32,7 @@ export function codexRouteReadback(row, target, actual, readFailed) {
   const state = native ? actual : row;
   const effort = routingEffort('codex', actual?.effort), requested = routingEffort('codex', target.effort);
   return {
-    transport: row.windowId === CODEX_BACKEND ? 'app_server' : 'desktop',
+    transport: 'app_server',
     source: native ? 'app_server' : 'directory',
     settings_read: readFailed ? 'failed' : actual ? 'read' : 'unconfirmed',
     model_match: actual?.model && target.model ? actual.model === target.model : null,
@@ -62,15 +43,8 @@ export function codexRouteReadback(row, target, actual, readFailed) {
   };
 }
 
-export function codexDesktopTaskEnvironment(sourceFor, ownerFor) {
+export function codexTaskEnvironment() {
   return {
-    async codexWindowWriter(row, nativeInfo) {
-      const source = sourceFor(row, nativeInfo);
-      await source.connect();
-      const owner = await source.cdp.evaluate(helpersCall(
-        `nativeSessionInfo('codex', ${JSON.stringify(row.threadId)}, 'owner')`), { timeout: timing('codex_owner_read') });
-      return !!owner?.cwd && await sameProject(localFilePath(owner.cwd), row.workspace);
-    },
     async routingTarget(project, requested) {
       const client = codexBackend.client;
       await client.connect();
@@ -114,27 +88,14 @@ export function codexDesktopTaskEnvironment(sourceFor, ownerFor) {
     withCodexSendWriter: (row, action) => codexBackend.withWriter(row.threadId, action, { resumeProject: row.workspace }),
     initializeCodexApproval: (row, mode) => codexBackend.initializeNewTaskApproval(row.threadId, row.workspace, mode, { requireRequested: true }),
     exactBackendCancel: (row, receipt, options) => cancelExactCodexBackendTurn(codexBackend, row, receipt, options),
-    readSubmission: (row, receipt, prompt) => captureCodexNativeSubmission(
-      sourceFor({ app: row.app, windowId: row.windowId }), row, receipt, prompt),
-    readDispatchReceipt: (row, requestId) => readCodexDispatchReceipt(
-      sourceFor({ app: row.app, windowId: row.windowId }), row, requestId),
-    readDispatchAcknowledgement: (row, requestId) => readCodexDispatchAcknowledgement(
-      sourceFor({ app: row.app, windowId: row.windowId }), row, requestId),
     prepareBackendInteraction: (row, receipt, pending, options) =>
       prepareCodexBackendInteraction(codexBackend, row, receipt, pending, options),
-    isBackendThread: row => row.app === 'codex' && str(row.windowId) === CODEX_BACKEND,
-    backendInfo: async (id, _deviceId, row, ownerProbe, exactBackend) => {
-      const backend = codexBackend;
-      if (!backend.records.has(id)) return { exists: false };
-      let nativeOwner = false;
-      if (!exactBackend) try { nativeOwner = (await (ownerProbe || ownerFor(id)))?.role === 'owner'; }
-      catch { nativeOwner = true; }
-      // Like the phone path, the matching authorized background thread may
-      // be the first consumer of the app-server after a relay restart.
-      if (!nativeOwner) try { await backend.client.connect(); } catch { /* readiness remains false */ }
-      return { exists: true, allowed: true, ready: !!backend.client.ready,
-        writer: backend.hasWriter(id), writable: backend.canWrite(id),
-        resumable: exactBackend ? !!row.workspace : backend.canResume(id, row.workspace), nativeOwner };
+    backendInfo: async (id, _deviceId, row) => {
+      if (!codexBackend.records.has(id)) return { exists: false };
+      try { await codexBackend.client.connect(); } catch { /* readiness remains false */ }
+      return { exists: true, allowed: true, ready: codexBackend.client.ready,
+        writer: codexBackend.hasWriter(id), writable: codexBackend.canWrite(id),
+        resumable: codexBackend.canResume(id, row.workspace) };
     },
     async backendProgress(row, args) {
       if (row.app === 'codex' && args.check_dispatch_occupancy) {

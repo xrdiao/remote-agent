@@ -26,12 +26,12 @@ import { readOpenCodeGoQuota } from './quota.mjs';
 export const capabilities = agentDefinitions.opencode.ui.capabilities;
 
 function selection(s) {
-  return { id: 'opencode', app: 'opencode', windowId: s.openCodeDirectory, threadId: s.threadId,
-    project: { root: s.openCodeDirectory, host: '' } };
+  return { id: 'opencode', app: 'opencode', windowId: s.nativeProject, threadId: s.threadId,
+    project: { root: s.nativeProject, host: '' } };
 }
 
 function attached(s, initial = false, materializedFrom) {
-  s.emit({ t: 'attached', ...selection(s), title: 'OpenCode', appName: 'OpenCode', project: path.basename(s.openCodeDirectory),
+  s.emit({ t: 'attached', ...selection(s), title: 'OpenCode', appName: 'OpenCode', project: path.basename(s.nativeProject),
     sel: s.selectionKey(), ready: true, initial, materializedFrom });
 }
 
@@ -57,11 +57,11 @@ function hasEarlier(id, page) {
 }
 
 function publish(s, sent) {
-  const selected = openCode.selection(s.threadId || s.openCodeDirectory);
+  const selected = openCode.selection(s.threadId || s.nativeProject);
   const page = s.openCodePages?.get(s.threadId);
   const chat = s.threadId ? openCode.chat(s.threadId, { rows: viewRows(s.threadId, page), tools: page.tools }) : { thread: '', items: [], busy: false,
     model: openCode.models.get(selected.key)?.name || selected.key,
-    effort: selected.variant || '默认（服务端）', permission: '手动审批', context: openCode.context(s.openCodeDirectory),
+    effort: selected.variant || '默认（服务端）', permission: '手动审批', context: openCode.context(s.nativeProject),
     global: [], questions: null, queued: [], subagents: [] };
   rememberSessionStatuses([{ app: 'opencode', threadId: chat.thread, busy: chat.busy,
     waiting: chat.waiting === 'question' ? 'q:' : chat.waiting, run: openCode.overviewRun(chat.thread), statusKnown: openCode.connected }]);
@@ -155,7 +155,7 @@ async function bind(s, req) {
   if (knownDirectory && !samePath(knownDirectory, directory))
     throw new Error('OpenCode 会话状态已变化，请重新选择');
   const threadId = thread?.id || '';
-  s.replaceBinding({ app: 'opencode', targetId: 'opencode', windowId: directory, openCodeDirectory: directory,
+  s.replaceBinding({ app: 'opencode', targetId: 'opencode', windowId: directory, nativeProject: directory,
     threadId, selectedThread: threadId, bindingReady: true, selectionHome: false, winTitle: 'OpenCode' });
   s.openCodePages ||= new Map();
   if (thread) s.openCodePages.set(thread.id, viewPage(thread.id));
@@ -170,8 +170,8 @@ async function list(s, m = {}) {
     id: row.id, title: row.title, workspace: row.directory, window: path.basename(row.directory), group: '',
     current: s.threadId === row.id, running: openCode.statuses.get(row.id)?.type === 'busy', lastUsed: row.time.updated,
   }));
-  rows.unshift({ id: 'new:' + encodeURIComponent(s.openCodeDirectory), title: '＋ 新建会话',
-    workspace: s.openCodeDirectory, window: path.basename(s.openCodeDirectory), group: '', ui: true });
+  rows.unshift({ id: 'new:' + encodeURIComponent(s.nativeProject), title: '＋ 新建会话',
+    workspace: s.nativeProject, window: path.basename(s.nativeProject), group: '', ui: true });
   s.emit({ t: 'agents', app: 'opencode', sel: s.selectionKey(), silent: m.silent === true, list: rows });
 }
 
@@ -183,7 +183,7 @@ async function createSession(directory) {
 async function ensureSession(s) {
   const origin = ConversationRef.capture(s), previous = origin.key;
   if (origin.threadId) return origin;
-  const native = await createSession(origin.openCodeDirectory);
+  const native = await createSession(origin.nativeProject);
   origin.assertCurrent(s);
   s.clearViewState();
   SessionBinding.commit(s, { threadId: native.id, selectedThread: native.id });
@@ -211,7 +211,7 @@ const routes = {
   openAgent(m) {
     return bind(this, m.id.startsWith('new:') ? { project: { root: decodeURIComponent(m.id.slice(4)) }, newSession: true } : { threadId: m.id });
   },
-  newProjectChat() { return bind(this, { project: { root: this.openCodeDirectory }, newSession: true }); },
+  newProjectChat() { return bind(this, { project: { root: this.nativeProject }, newSession: true }); },
   openProject(m) { return bind(this, { project: { root: m.path }, newSession: m.newSession }); },
   newProject(m) { return bind(this, { project: { root: createProjectFolder(m.parent, m.name) }, newSession: true }); },
   projects(m) {
@@ -222,7 +222,7 @@ const routes = {
   async send(m) {
     if (m.submit === false) return routes.draft.call(this, m);
     cdpRead.getStore()?.throwIfAborted();
-    const origin = ConversationRef.capture(this), directory = origin.openCodeDirectory;
+    const origin = ConversationRef.capture(this), directory = origin.nativeProject;
     const model = openCode.selection(origin.threadId || directory), native = openCode.models.get(model.key);
     if (!native) throw new Error('请先选择可用的 OpenCode 模型');
     const files = pendingUploads(origin.key, this.deviceId);
@@ -314,9 +314,9 @@ const routes = {
     const binding = ConversationRef.capture(this);
     if (m.sel && m.sel !== binding.key) return false;
     const session = openCode.sessions.get(binding.threadId);
-    if (!session || !samePath(session.directory, binding.openCodeDirectory)) throw new Error('OpenCode 停止目标不属于当前会话');
+    if (!session || !samePath(session.directory, binding.nativeProject)) throw new Error('OpenCode 停止目标不属于当前会话');
     const { nativeResult: accepted } = await openCodeDriver.control.cancel(
-      openCodeBinding(binding.threadId, binding.openCodeDirectory, this.deviceId), {}, { signal: cdpRead.getStore() });
+      openCodeBinding(binding.threadId, binding.nativeProject, this.deviceId), {}, { signal: cdpRead.getStore() });
     if (binding.isCurrent(this)) this.emit({ t: 'status', ok: accepted, msg: accepted
       ? '已请求停止，正在核对原生状态' : '停止结果未确认，请核对原生运行状态' });
     return accepted;
@@ -354,7 +354,7 @@ const routes = {
       const part = openCode.messageRows(id).flatMap(row => [...row.parts.values()]).find(part => part.id === m.i);
       const childId = part?.state?.metadata?.sessionId;
       if (childId) {
-        const child = await openCodeDriver.session.readSession(openCodeBinding(childId, binding.openCodeDirectory),
+        const child = await openCodeDriver.session.readSession(openCodeBinding(childId, binding.nativeProject),
           { signal: cdpRead.getStore() });
         if (child.parentID !== id) throw new Error('子 Agent 不属于当前会话');
         openCode.childSessions.set(childId, { ...child, directory: localFilePath(child.directory) });
@@ -403,10 +403,10 @@ const routes = {
     const [account] = await Promise.all([readOpenCodeGoQuota({ automatic: m.automatic }),
       id && !m.automatic && openCode.loadMessages(id)]);
     if (!binding.isCurrent(this)) return;
-    this.emit({ t: 'usage', sel, context: openCode.context(id || this.openCodeDirectory), automatic: m.automatic, ...account });
+    this.emit({ t: 'usage', sel, context: openCode.context(id || binding.nativeProject), automatic: m.automatic, ...account });
   },
   async openMenu(m) {
-    const binding = openCodeBinding(this.threadId, this.openCodeDirectory, this.deviceId);
+    const binding = openCodeBinding(this.threadId, this.nativeProject, this.deviceId);
     const { items, model } = openCodeDriver.settings.readSettings(binding, m.kind, { menu: true });
     this.emit({ t: 'menu', kind: m.kind, requestId: m.requestId, sel: this.selectionKey(),
       items: items.map(({ id, label, checked }) => ({ ...(id === undefined ? {} : { id }), label, checked })), model });
@@ -418,7 +418,7 @@ const routes = {
       const operation = currentOperation();
       if (operation) operation.sel = this.selectionKey();
     }
-    await openCodeDriver.settings.updateSettings(openCodeBinding(this.threadId, this.openCodeDirectory, this.deviceId),
+    await openCodeDriver.settings.updateSettings(openCodeBinding(this.threadId, this.nativeProject, this.deviceId),
       m.kind, m.label, { menu: true });
   },
   async click(m) {
@@ -431,7 +431,7 @@ const routes = {
       let result;
       try {
         ({ nativeResult: result } = await openCodeDriver.control.approve(
-          openCodeBinding(binding.threadId, binding.openCodeDirectory, this.deviceId), { id, decision: m.actionId },
+          openCodeBinding(binding.threadId, binding.nativeProject, this.deviceId), { id, decision: m.actionId },
           { signal: cdpRead.getStore(), consume: true }));
       } catch (error) {
         if (error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
@@ -453,7 +453,7 @@ const routes = {
     let result;
     try {
       ({ nativeResult: result } = await openCodeDriver.control.answerQuestion(
-        openCodeBinding(this.threadId, this.openCodeDirectory, this.deviceId),
+        openCodeBinding(this.threadId, this.nativeProject, this.deviceId),
         { id: m.id, decision: reject ? 'reject' : 'once', answers }, { signal: cdpRead.getStore(), consume: true }));
     } catch (error) {
       if (error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
@@ -470,7 +470,7 @@ const routes = {
     return list(this);
   },
   file(m) {
-    const root = this.openCodeDirectory;
+    const root = this.nativeProject;
     return this.openFile(m.path, m.diff || '', m.changes === true, m.requestId, {
       root, resolve: ref => resolveLocal({ root, host: '' }, ref),
       theme: async () => this.dark === false ? 'light-plus' : 'dark-plus',
@@ -478,7 +478,7 @@ const routes = {
   },
   async saveFile(m) {
     const binding = ConversationRef.capture(this);
-    const source = new SourceRef('chat-file', { binding, root: binding.openCodeDirectory });
+    const source = new SourceRef('chat-file', { binding, root: binding.nativeProject });
     if (m.host || m.root && !samePath(m.root, source.root)) throw new Error('文件来源项目已切换，请重新打开');
     const file = await resolveLocal({ root: source.root, host: '' }, m.path);
     const target = await projectWritablePath(source, file.path);
@@ -486,7 +486,7 @@ const routes = {
     this.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: true, size });
   },
   async changes() {
-    const files = await openCodeDriver.session.readChanges(openCodeBinding(this.threadId, this.openCodeDirectory),
+    const files = await openCodeDriver.session.readChanges(openCodeBinding(this.threadId, this.nativeProject),
       { signal: cdpRead.getStore() });
     this.emit({ t: 'changes', historical: true, actions: [], files: files.map(row => ({ name: row.file, add: row.additions, del: row.deletions })) });
   },
@@ -495,16 +495,16 @@ const routes = {
 export const adapter = {
   originRoots(binding, driver = openCodeDriver) {
     const native = driver.session.cachedSession(binding.threadId);
-    if (driver.runtime.isConnected() && native && samePath(native.directory, binding.openCodeDirectory))
-      return [{ root: binding.openCodeDirectory }];
+    if (driver.runtime.isConnected() && native && samePath(native.directory, binding.nativeProject))
+      return [{ root: binding.nativeProject }];
   },
 
   launch: probe => probe ? detectOpenCode() : launchOpenCode(),
   connectRuntime: () => openCodeDriver.runtime.connect(),
   imageContext(binding, thread) {
     const native = openCodeDriver.session.cachedSession(thread);
-    return native?.id === thread && samePath(native.directory, binding.openCodeDirectory)
-      ? { root: binding.openCodeDirectory } : {};
+    return native?.id === thread && samePath(native.directory, binding.nativeProject)
+      ? { root: binding.nativeProject } : {};
   },
 
   sessionMissing(selection, signal) {
@@ -519,13 +519,13 @@ export const adapter = {
   routes,
   async mentionQuery(q, _cat, seq, trigger) {
     const sel = this.selectionKey();
-    const rows = trigger === '/' ? (await commands(this.openCodeDirectory, cdpRead.getStore()))
+    const rows = trigger === '/' ? (await commands(this.nativeProject, cdpRead.getStore()))
       .filter(row => row.name.toLowerCase().includes(q.toLowerCase()))
       .map(row => ({ label: '/' + row.name, sub: row.description || '', section: 'commands' })) : [];
     this.emit({ t: 'mentions', sel, seq, q, rows });
   },
-  currentRoots() { return [{ root: this.openCodeDirectory, host: '' }]; },
-  terminalProject() { return { root: this.openCodeDirectory, host: '' }; },
+  currentRoots() { return [{ root: this.nativeProject, host: '' }]; },
+  terminalProject() { return { root: this.nativeProject, host: '' }; },
   async setMode() {
     if (this.mode !== 'chat') return;
     const binding = ConversationRef.capture(this), generation = this.chatWatchGeneration;

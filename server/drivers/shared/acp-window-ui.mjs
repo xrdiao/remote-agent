@@ -88,7 +88,7 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       if (error.code === 'native_session_claimed' && onClaimed) {
         const desktop = await onClaimed.call(this, request, binding);
         origin.assertCurrent(this);
-        if (desktop) return this.openBound(desktop, desktop.editorWs || desktop.ws, null, {
+        if (desktop) return this.openBound(desktop, desktop.editorWs || desktop.ws, {
           windowId: desktop.id, threadId: binding.threadId, initial: request.initial === true,
         });
       }

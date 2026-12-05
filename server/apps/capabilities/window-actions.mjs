@@ -23,7 +23,6 @@ export async function stopWindowThread(message, stop) {
   const binding = ConversationRef.capture(this), { cdp, key: scope, app, threadId: thread } = binding;
   if (message.sel && message.sel !== scope) return;
   const source = nativeWindow(cdp);
-  await source?.stopRetry();
   binding.assertCurrent(this);
   if (!thread) return stopFromComposer(this, cdp, scope);
   await this.assertSelectedThread();

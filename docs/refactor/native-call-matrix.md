@@ -24,21 +24,17 @@
 
 ## Codex
 
-后台 App Server 和桌面/VS Code WebView 各有原生连接。Codex 本地持久目录与历史共享，窗口有已确认的 writer 时由窗口持有实时状态和写入。目录中的 `transport` 和 `route_reason` 记录归属，回执可明确返回 `codex_backend_native_owner` 或 `native_approval_writer_unavailable`。见 [后台统一实机探查](backend-unification-probe.md#codex)。
+阶段 4 将 PWA、MCP 与 Fusion 的 Codex 原生会话统一到 `codex:app-server`，MCP 地址为 `window_id="backend"`。后台目录也列出 VS Code 扩展创建的本地线程。扩展持有原生 writer 时，App Server 的拒绝和请求归属按原生证据返回。见 [后台统一实机探查](backend-unification-probe.md#codex)。
 
-| 动作 | PWA | MCP | Fusion | peer |
-| --- | --- | --- | --- | --- |
-| 发现 | `server/agents/registry.mjs:32` → `server/windows.mjs:259` 的 Codex CDP 窗口探测，后台经 UI:975/979 与 CS 目录 | TA:71–84 → Old:525/535 与 CS 的后台/窗口可用性 | FA:74/83 → FC:44 App Server 连接探测 | 无原生端点（PN:58/168） |
-| 列会话 | `server/overview.mjs:37` → `server/drivers/codex/overview.mjs:72` → `app-server/directory.mjs:35` 的 `thread/list` 记录。已验证窗口只补实时状态，远端编辑器保留自己的目录 | `server/integrations/ra-mcp/tools.mjs:195` → TA 的快照 → 同一目录，已确认的持有窗口作为控制地址 | FA 的本机候选与已有后台绑定，FC 核对原生线程和项目 | 同上 |
-| 读会话/历史 | `server/drivers/codex/overview.mjs:114` 本地预览取 App Server；活窗口聊天从已绑定原生窗口读实时视图 | TA:98 → `session-history.mjs:52` → `server/drivers/codex/overview.mjs:197` → `app-server/directory.mjs:50` 的 `thread/read`、`thread/turns/list`；前后核对现有窗口与项目绑定 | FA:1000 → FC:135 读后台 | 同上 |
-| 新建 | UI:317 → UI:221 → CS:514 `thread/start`；窗口 UI:962/1436 → CDP `codexNewPoint` 并点击 | TA:100/103 → CT:84/104 → CS:514 `thread/start`；任务创建使用后台传输 | FA:353 → FC:57 → CS:514 | 同上 |
-| start / steer / queue | UI:326/904 → CS:1209/1222 `thread/queue/add`、`turn/start`、`turn/steer`；窗口 UI:1124/1183 → `server/page/chat-codex-dispatch.js:38/108` 的原生 composer callback | TA:23/117/118 → CT:122/179 → UI:904 → CS:1209/1222；窗口 CT:170/179 → UI:1124/1183 的 composer callback | FC:119 → CS:1222 | 同上 |
-| 取消 | UI:350 → CS:1053 `turn/interrupt`；窗口 `server/apps/capabilities/window-actions.mjs:21` → Page:1649/1674/1677 → 两种窗口 interrupt RPC | TA:129 → CN:257 → CS:1053，或 Page:1674/1677 精确 turn stop | FA:927 → FC:130 → CS:1053 | 同上 |
-| 审批 / 提问 | UI:277/449 → CS:1016；窗口 UI:1944 → WebView RPC | TA:139/140 → CT → CS:1016 或 Page:1212–1283 的精确请求 RPC | FA:948 → FC:201 → CS:1016 | 同上 |
-| 读写设置 | UI:391/397/733/742 → App Server 设置或 WebView 模型/权限菜单；Page:1285/1293 有窗口写入 RPC | TA:142/143 → CT:465 → 原生会话读写；后台 CS:681/717 `thread/settings/update`、窗口 Page:1285/1293 | FA:611 → FC:63/87/106 | 同上 |
-| 改名 / 归档 | UI:653/660/809 → CS:1407/1420 或原生 manager/本地会话目录操作 | TA:146 → CT:465 → 相同后台或窗口操作 | FA:1046/1087 绑定标题/清理 → provider → CS:1407/1420 或窗口动作；无通用归档接口 | 同上 |
-| 文件引用 | 路由 :495 → UI:607/1106，技能/工作区文件；发送附 native 输入块 UI:904/1124 | 无引用搜索 | 项目/任务上下文由 FA:32/623 生成，无原生引用搜索 | 同上 |
-| 事件 | CS:816 起处理 App Server frame，UI 发布；窗口 Watch:48 → CDP 绑定 | TA:141 → `server/codex/task-signals.mjs` → CS/桌面信号 | FC:175 → CS 线程订阅 | 同上 |
+| 动作 | 当前原生链路 |
+| --- | --- |
+| 发现、目录、历史 | `server/drivers/codex/app-server/{client,directory,state}.mjs` → initialize、`thread/list`、`thread/read`、`thread/turns/list`。总览用 App Server 目录及回合证据。 |
+| 新建、发送、插话、排队 | `server/drivers/codex/{ui/index,task/task-transport,fusion/app-server}.mjs` → 共享状态 → `thread/start`、`turn/start`、`turn/steer`、`thread/queue/*`。账本按原 ID 对账。 |
+| 取消、权限审批、提问 | 核对原生线程、回合和请求 → `turn/interrupt`、App Server JSON-RPC 请求应答。 |
+| 设置与管理 | `model/list`、`thread/settings/update`、`thread/name/set`、`thread/archive`、`config/read`、`config/value/write`。指令保存后读回原生值。桌面专属配置从桌面修改。 |
+| 文件、变更、额度 | `ui/index.mjs` 负责本地项目文件、原生回合变更与图片；`ui/account-usage.mjs` 通过 `account/read`、`account/rateLimits/read` 核对同一账号。 |
+| 事件、侧栏刷新 | `task/task-signals.mjs` 订阅 App Server；可选 CDP 由 `window/catalog.mjs` 尝试刷新 VS Code 最近会话列表。 |
+| peer | 无 Codex 原生端点。跨机访问请选目标机器的 Remote Agent。 |
 
 ## Claude
 

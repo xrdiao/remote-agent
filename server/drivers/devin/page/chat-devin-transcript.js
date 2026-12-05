@@ -44,7 +44,7 @@
     const rest = (row.innerText || '').split('\n').slice(1);
     let d = '';
     if (rest.length && /^\d+\s*[smh]\b/i.test(rest[0].trim())) d = rest.shift().trim();
-    const props = codexFiberProps(med, 16);
+    const props = rendererFiberProps(med, 16);
     const command = props.find(p => typeof p.commandLine === 'string');
     const output = props.find(p => Array.isArray(p.outputs));
     return { i, k: 'tool', kind: 'command', t, d,
@@ -107,7 +107,7 @@
     const over = diff.length > 200;
     const nums = [...row.querySelectorAll('span')].map(s => (s.textContent || '').trim());
     const num = re => Number((nums.find(t => re.test(t)) || '').slice(1)) || 0;
-    const props = codexFiberProps(med, 16);
+    const props = rendererFiberProps(med, 16);
     const file = props.find(p => typeof p.fileUri === 'string');
     const tool = props.find(p => p.toolCall?.rawInput?.file_path)?.toolCall;
     const item = { i, k: 'tool', kind: 'edit', f: file?.fileUri || tool?.rawInput.file_path || med.innerText.trim(), add: num(/^\+\d+$/), del: num(/^[-−]\d+$/), diff: over ? diff.slice(0, 200) : diff };
@@ -115,10 +115,10 @@
     return item;
   };
 
-  const devinMessageMeta = msg => codexFiberProps(msg, 12)
+  const devinMessageMeta = msg => rendererFiberProps(msg, 12)
     .find(p => Array.isArray(p.content) && p.content[0]?._meta)?.content[0]._meta || {};
   const devinMessageTime = (msg, meta = devinMessageMeta(msg)) => {
-    const at = Date.parse(meta['cognition.ai/timestamp'] || codexFiberProps(msg, 12).find(p => p.item?.timestamp)?.item.timestamp || '');
+    const at = Date.parse(meta['cognition.ai/timestamp'] || rendererFiberProps(msg, 12).find(p => p.item?.timestamp)?.item.timestamp || '');
     return Number.isFinite(at) ? at : null;
   };
   const devinNativeItems = (item, i) => {
@@ -155,7 +155,7 @@
     const items = [];
     rows.forEach((row, n) => {
       const i = itemKey(row) || `acpx${n}`;
-      const native = row.hasAttribute('data-transcript-row-key') ? codexFiberProps(row, 8).find(p => p.row)?.row?.item : null;
+      const native = row.hasAttribute('data-transcript-row-key') ? rendererFiberProps(row, 8).find(p => p.row)?.row?.item : null;
       const nativeItems = native && devinNativeItems(native, i);
       if (nativeItems) {
         if ((!byId || nativeItems.some(item => byId.has(item.i) || item.kind === 'error')) && visible(row))
@@ -208,7 +208,7 @@
     if (devinSessionRecord(thread)?.status === 'unknown_error') {
       const banner = [...doc.querySelectorAll('[data-slot="banner-icon"]')].map(icon => icon.parentElement)
         .find(el => vis(el) && devinNodeSessionId(el) === thread);
-      const error = banner && codexFiberProps(banner, 12).find(p => p.variant === 'warning' && typeof p.children === 'string');
+      const error = banner && rendererFiberProps(banner, 12).find(p => p.variant === 'warning' && typeof p.children === 'string');
       const lastVisible = error && rows.findLast(visible);
       if (error) items.push({ i: `acp${lastVisible ? devinTranscriptIndex(lastVisible) ?? 0 : 0}:error`, k: 'tool', kind: 'error', t: error.children, keep: true });
     }

@@ -7,7 +7,7 @@
   };
 
   const cursorSessionInstantiation = () => {
-    const props = [...doc.querySelectorAll('.ui-agent-status-dot, .vscode-model-picker__trigger')].flatMap(el => codexFiberProps(el, Infinity))
+    const props = [...doc.querySelectorAll('.ui-agent-status-dot, .vscode-model-picker__trigger')].flatMap(el => rendererFiberProps(el, Infinity))
       .find(p => p.services?.workspace?.instantiationService);
     return props?.services.workspace.instantiationService;
   };
@@ -292,7 +292,7 @@
       // asynchronous context/turn reads, before touching selections or submitting.
       if (name && typeof name === 'object' && name.messageId) {
         const context = await nativeSessionContext(app, id);
-        const turn = await codexFusionTurn(name.messageId, '', [], name.generationId);
+        const turn = await desktopTurnReceipt(name.messageId, '', [], name.generationId);
         const { data: live, capability, decisions, terminal } = cursorPendingTool(id);
         const headers = live?.fullConversationHeadersOnly || [];
         const bubbleId = terminal?.toolCallId === name.id ? terminal.bubbleId

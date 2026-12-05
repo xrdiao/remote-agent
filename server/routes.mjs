@@ -4,7 +4,7 @@ import { ConversationRef, isBackendBinding } from './session/binding.mjs';
 import { updateDevice } from '../lib/auth.mjs';
 import { Cdp, cdpRead } from './cdp.mjs';
 import { listWindows, phoneWindows } from './windows.mjs';
-import { PAGE_SRC, helpersCall } from './page/build.mjs';
+import { helpersCall } from './page/build.mjs';
 import { appPlans, agentErrorMessage } from './agent/context.mjs';
 import { probeLatency } from './latency.mjs';
 import { launchAgents, detectAgents } from './launch.mjs';
@@ -14,7 +14,7 @@ import { unsupportedCapability } from './apps/adapter.mjs';
 import { importLibrary, favoriteSession, sessionLibrarySnapshot } from '../lib/session-library.mjs';
 import { computerId } from '../lib/auth.mjs';
 import { scanProjectWindows, projectWindowSettings } from './project-windows.mjs';
-import { nativeWindow, nativeWindowAt, configureNativeRetry, withNativeWindowRead } from './native-windows.mjs';
+import { nativeWindowAt, withNativeWindowRead } from './native-windows.mjs';
 import { manageOverviewSession } from './overview-actions.mjs';
 import { withOperation, lookupOperations, captureSavePreflightFailure } from './operations.mjs';
 import { controlLogEntry, controlLogOutcome } from './control-log.mjs';
@@ -381,14 +381,7 @@ export const ROUTES = {
   openProject: { navigation: true,  run: (s, m) => s.useProject(String(m.path ?? ''), m.newSession === true) },
   newProject: { navigation: true, run: (s, m) => s.newProject(String(m.parent ?? ''), String(m.name ?? '').trim(), m.newSession === true) },
   projectTrust: { run: (s, m) => s.confirmProjectTrust(m.approve === true, m.returnTo) },
-  codexSetting: {
-    run: (s, m) => {
-      if (!AGENT_REGISTRY[s.app]?.methods.showCodexSettings) return;
-      return s.showCodexSettings(String(m.id || ''), m.requestId, typeof m.value === 'string' ? m.value : undefined);
-    },
-  },
-  codexInstructions: { run: (s, m) => AGENT_REGISTRY[s.app]?.methods.saveCodexInstructions && s.saveCodexInstructions(String(m.text ?? ''), m.requestId) },
-  closeCodexSettings: { run: s => runAppMethod(s, 'closeCodexSettings') },
+  codexInstructions: { run: s => { throw unsupportedCapability(s.app, 'codexInstructions'); } },
   settings: { switchRead: true,  run: (s, m) => s.showSettings(m.requestId, String(m.section || '')) },
   closeDesktopSettings: { run: s => s.closeDesktopSettings() },
   toggleSetting: { run: (s, m) => s.toggleSetting(String(m.label ?? ''), typeof m.value === 'string' ? m.value : undefined) },
@@ -418,11 +411,7 @@ export const ROUTES = {
   closeTab: { run: (s, m) => runAppMethod(s, 'closeTab', String(m.id ?? '')) },
   file: { switchRead: true,  run: (s, m) => s.openFile(String(m.path ?? ''), String(m.diff ?? ''), m.changes === true, m.requestId) },
   click: { run: (s, m) => s.clickButton(m.item, m.n, m.actionId, m.label, m.sel, m.requestId) },
-  codexRetry: { fast: true, nativeFast: true, fastRun: (s, m) => {
-    if (!agentDefinitions[s.app]?.ui?.chat?.retryCapacity || m.sel !== s.selectionKey()) return;
-    configureNativeRetry(s.deviceId, nativeWindow(s.cdp), { enabled: m.enabled === true,
-      count: Math.max(1, Math.min(5, Math.round(Number(m.count) || 1))), thread: s.threadId || '', sel: m.sel });
-  } },
+  codexRetry: { fast: true, nativeFast: true, fastRun: () => {} },
   queue: {
     readOnly: (s, m) => m.action === 'read',
     run: runNativeQueue,
@@ -524,13 +513,11 @@ export const ROUTES = {
   },
   codexPick: { run: (s, m) => runAppMethod(s, 'codexPick', m) },
   codexGoal: { readOnly: (s, m) => m.action === 'read', run: (s, m) => AGENT_REGISTRY[s.app]?.methods.codexGoal && runAppMethod(s, 'codexGoal', m) },
-  codexSkills: { switchRead: true,  run: s => runAppMethod(s, 'codexSkillList') },
-  codexPlan: { run: s => runAppMethod(s, 'codexTogglePlan') },
-  codexIde: { run: s => runAppMethod(s, 'codexToggleIde') },
-  codexRun: { switchRead: true,  run: s => runAppMethod(s, 'codexRunMenu') },
-  codexChat: { switchRead: true,  run: s => runAppMethod(s, 'codexChatMenu') },
-  codexRename: { run: (s, m) => runAppMethod(s, 'codexRenameThread', String(m.id || ''), String(m.name || '')) },
-  codexArchive: { run: (s, m) => runAppMethod(s, 'codexArchiveThread', String(m.id || '')) },
+  codexSkills: { switchRead: true,  run: s => runAppMethod(s, 'codexSkills') },
+  codexPlan: { run: s => runAppMethod(s, 'codexPlan') },
+  codexChat: { switchRead: true,  run: s => runAppMethod(s, 'codexChat') },
+  codexRename: { run: (s, m) => runAppMethod(s, 'codexRename', m) },
+  codexArchive: { run: (s, m) => runAppMethod(s, 'codexArchive', m) },
   visualList: { connection: true, pre: s => s.visualList()},
   visualSelect: { connection: true, pre: (s, m) => s.visualSelect(m.id)},
   refresh: { switchRead: true, readOnly: true, fusionFree: true,

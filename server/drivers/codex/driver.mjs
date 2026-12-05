@@ -1,7 +1,6 @@
 import { agentDefinitions } from '../../agents/definitions.mjs';
-import { CODEX_CDP_URL } from '../../config.mjs';
 import { assertDriverReceipt, assertDriverSendRequest, defineDriver, DRIVER_CONTRACT_VERSION, evidence } from '../contract.mjs';
-import { codexWindows } from './window/discovery.mjs';
+import { CODEX_BACKEND, codexBackend } from './app-server/state.mjs';
 import { createCodexTaskAdapter } from './task/adapter.mjs';
 
 const definition = agentDefinitions.codex;
@@ -25,7 +24,16 @@ export function createCodexDriver(task = createCodexTaskAdapter(definition)) {
     contractVersion: DRIVER_CONTRACT_VERSION,
     runtime: {
       probe: task.probeRuntime,
-      discover: reportErrors => codexWindows(CODEX_CDP_URL, reportErrors),
+      async discover(report) {
+        try {
+          await codexBackend.refreshDirectory();
+          report?.push({ app: 'codex', windows: 1 });
+          return [{ id: 'codex', app: 'codex', windowId: CODEX_BACKEND, kind: 'local', title: 'Codex' }];
+        } catch (error) {
+          report?.push({ app: 'codex', windows: 0, error: error.message });
+          return [];
+        }
+      },
     },
     session: {
       listSessions: task.listSessions,

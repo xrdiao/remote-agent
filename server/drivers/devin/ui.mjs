@@ -127,7 +127,7 @@ export const navigation = {
         if (!newSession && selected) {
           const source = await devinSource(selected, this.windowId, { root: real });
           if (source && source.win.id !== this.windowId) {
-            await this.openBound(source.win, source.win.editorWs || source.win.ws, null, {
+            await this.openBound(source.win, source.win.editorWs || source.win.ws, {
               windowId: source.win.id, threadId: selected, deferred: true,
             });
             if (this.pendingProject?.trust) return;
@@ -740,7 +740,7 @@ async setSurface(to, target) {
       const previousCdp = this.cdp, switching = this.switchingThread;
       this.switchingThread = true;
       try {
-        const binding = await this.openBound(window, window.ws, null, { windowId: window.id, threadId: session?.key || '', deferred: true });
+        const binding = await this.openBound(window, window.ws, { windowId: window.id, threadId: session?.key || '', deferred: true });
         if (await this.checkProjectTrust({ threadId: session?.key || '' }, binding?.trust)) return;
         if (session?.key) await this.adapter.openAgent.call(this, session.key);
         this.bindingReady = true;

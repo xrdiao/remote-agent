@@ -6,9 +6,8 @@ import { IS_WIN, localFilePath, samePath, pathKey } from '../lib/platform.mjs';
 import { parseAgentRef } from '../lib/shared-rules.mjs';
 import { x11ActiveWindow } from '../lib/x11.mjs';
 import { readLibrary, sessionId, syncLibrarySessions } from '../lib/session-library.mjs';
-import { EDITORS, CODEX_CDP_URL } from './config.mjs';
+import { EDITORS } from './config.mjs';
 import { Cdp } from './cdp.mjs';
-import { codexWindows } from './drivers/codex/window/index.mjs';
 import { editorRoots } from '../lib/files.mjs';
 import { helpersCall } from './page/build.mjs';
 import { allFusionRuns } from './fusion/state.mjs';
@@ -212,13 +211,7 @@ export async function probeProjectWindow(row, page, scan = null) {
       focused = await x11ActiveWindow() === Buffer.from(state.windowHandle).readUInt32LE(0);
     }
     if (focused || state.dirty || state.dialog || state.terminalBusy) return { reason: '窗口活动、未保存内容或终端任务' };
-    let agent = state;
-    if (agentDefinitions[row.app]?.ui?.window?.sharedEntry) {
-      const native = (await (scan ? scan.codex ||= codexWindows(CODEX_CDP_URL) : codexWindows(CODEX_CDP_URL))).find(p => p.pageId === page.id);
-      if (!native?.chatWs) return { reason: 'Agent 尚未就绪' };
-      agent = await withNativeWindowRead(native.chatWs, row.app, page.id, cdp => cdp.evaluate(probe));
-    }
-    if (!agent?.agentKnown || agent.agentBusy) return { reason: 'Agent 正在运行或状态无法确认' };
+    if (!state.agentKnown || state.agentBusy) return { reason: 'Agent 正在运行或状态无法确认' };
     const processKey = pathKey(row.root);
     if (scan && !scan.processes.has(processKey)) scan.processes.set(processKey, projectProcesses(row.root));
     const processes = await (scan ? scan.processes.get(processKey) : projectProcesses(row.root));
@@ -317,11 +310,9 @@ async function scanProjectWindow(ed, page, pages, closeIdle, scan, background) {
         if (!livePages.some(p => p.id === id && p.webSocketDebuggerUrl === url)) pending.delete(id);
       if (pending.has(page.id)) return;
       let survivors = 0;
-      const codex = agentDefinitions[ed.app]?.ui?.window?.sharedEntry ? await codexWindows(CODEX_CDP_URL) : null;
       for (const other of livePages.filter(p => p.id !== page.id && !pending.has(p.id) && !saved.windows[key(ed.app, p.id)]?.closed)) {
-        const chatWs = codex?.find(p => p.pageId === other.id)?.chatWs;
-        if (codex && !chatWs || background && foregroundProjectWindow(ed, other)) continue;
-        const state = await withNativeWindowRead(chatWs || other.webSocketDebuggerUrl, ed.app, other.id,
+        if (background && foregroundProjectWindow(ed, other)) continue;
+        const state = await withNativeWindowRead(other.webSocketDebuggerUrl, ed.app, other.id,
           cdp => cdp.evaluate(helpersCall('projectWindowProbe()')));
         if (state?.ready && state.agentKnown) survivors++;
       }

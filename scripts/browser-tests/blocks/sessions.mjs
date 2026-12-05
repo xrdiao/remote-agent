@@ -2,8 +2,6 @@ import { attr, by } from '../context.mjs';
 import { Unavailable } from '../browser.mjs';
 import { Cdp } from '../../../server/cdp.mjs';
 import { listWindows } from '../../../server/windows.mjs';
-import { codexWindows } from '../../../server/drivers/codex/window/index.mjs';
-import { CODEX_CDP_URL } from '../../../server/config.mjs';
 import { helpersCall } from '../../../server/page/build.mjs';
 import { OpenCodeClient } from '../../../server/drivers/opencode/client.mjs';
 import { CodexClient } from '../../../server/drivers/codex/app-server/client.mjs';
@@ -114,22 +112,14 @@ export default [
     if (app === 'opencode') {
       const row = await new OpenCodeClient().request(`/session/${target.thread}`, { directory: target.root });
       c.check(row.time.archived > 0, 'OpenCode 原生归档时间已保存');
-    } else if (target.window === 'backend') {
+    } else {
+      c.equal(target.window, 'backend', 'Codex 归档使用 App Server 地址');
       const client = new CodexClient();
       try {
         await client.connect();
         const catalog = await client.request('thread/list', { archived: true, cwd: target.root, limit: 100 });
         c.check(catalog.data.some(row => row.id === target.thread), 'Codex app-server 看到了同一条原生归档记录');
       } finally { client.close(); }
-    } else {
-      const page = (await codexWindows(CODEX_CDP_URL)).find(page => page.pageId === target.window && page.chatWs);
-      if (!page) throw new Unavailable('归档所在 Codex 原生窗口尚未就绪');
-      const native = new Cdp(page.chatWs);
-      await native.connect();
-      try {
-        const catalog = await native.evaluate(helpersCall(`nativeSessionInfo('codex', {threads:true,ids:[${attr(target.thread)}]}, true)`));
-        c.check(catalog.ready && catalog.rows.some(row => row.id === target.thread && row.archived), 'Codex 原生记录确实已归档');
-      } finally { native.close(); }
     }
     c.cleanup.sessions.push({ thread: target.thread, ok: true, action: 'archive' });
     c.owned.splice(c.owned.indexOf(target), 1); await c.persistResources();
@@ -289,7 +279,8 @@ export default [
       row = await client.request(`/session/${target.thread}`, { directory: target.root });
       c.equal(row.id, target.thread, 'OpenCode 原生服务可按 ID 读取空会话');
       c.check((await client.sessions()).some(row => row.id === target.thread), 'OpenCode 原生界面会话目录含同一 ID');
-    } else if (app === 'codex' && target.window === 'backend') {
+    } else if (app === 'codex') {
+      c.equal(target.window, 'backend', 'Codex 新会话使用 App Server 地址');
       const client = new CodexClient();
       try {
         await client.connect();
@@ -297,13 +288,11 @@ export default [
         c.equal(row.id, target.thread, 'Codex app-server 可直接读取已保存的空会话');
       } finally { client.close(); }
     } else {
-      const page = app === 'codex' ? (await codexWindows(CODEX_CDP_URL)).find(page => page.chatWs)
-        : (await listWindows(null, app)).find(page => page.id === target.window);
+      const page = (await listWindows(null, app)).find(page => page.id === target.window);
       if (!page) throw new Unavailable('原生桌面窗口尚未就绪');
-      const native = new Cdp(page.chatWs || page.ws); await native.connect();
+      const native = new Cdp(page.ws); await native.connect();
       try {
-        const rows = app === 'codex' ? await native.evaluate(helpersCall('codexChatRows(true)'))
-          : (await native.evaluate(helpersCall(`nativeSessionInfo(${attr(app)}, [], true)`))).rows;
+        const { rows } = await native.evaluate(helpersCall(`nativeSessionInfo(${attr(app)}, [], true)`));
         row = rows.find(row => row.id === target.thread);
         c.check(!!row && !row.archived, '电脑端原生会话目录包含同一 ID');
       } finally { native.close(); }

@@ -6,7 +6,7 @@ import { workspaces, fileSize, parseRef, locateWritable, writeTextFile, resolveL
 import { buildFilePreview } from '../file-preview.mjs';
 import { themeFor } from '../../lib/theme.mjs';
 import { gitMarks, agentMarks, parseGitDiff, lastCommitMarks } from '../../lib/marks.mjs';
-import { IS_WIN, mod, pathKey, normPath, localFilePath } from '../../lib/platform.mjs';
+import { IS_WIN, mod, pathKey, localFilePath } from '../../lib/platform.mjs';
 import { CDP_URL, EDITORS } from '../config.mjs';
 import { helpersCall } from '../page/build.mjs';
 import { ConversationRef, isBackendBinding } from '../session/binding.mjs';
@@ -77,9 +77,9 @@ export const methods = {
     if (!ref.p) throw new Error('不是文件路径');
     const roots = await this.currentRoots();
     const ws = roots[0] || null;
-    const p = IS_WIN && !ws?.host ? localFilePath(ref.p) : ref.p;
+    const p = IS_WIN ? localFilePath(ref.p) : ref.p;
     const { line } = ref;
-    const join = (root, ...parts) => IS_WIN && !root.host ? normPath(path.join(root.root, ...parts)) : path.posix.join(root.root, ...parts);
+    const join = (root, ...parts) => localFilePath(path.join(root.root, ...parts));
     // Image references can be bare filenames; reuse the workspace lookup before editor search.
     if (agentDefinitions[this.app]?.ui?.resolveTextFileLocally || /\.(?:png|jpe?g|gif|webp|svg|bmp)$/i.test(p)) {
       for (const root of roots.length ? roots : [null]) {
@@ -118,9 +118,9 @@ export const methods = {
     // Prefer matches inside this workspace (relative dir) whose folder ends with the path the chat showed.
     const ranked = hits
       .map(h => {
-        const dir = IS_WIN && !ws?.host ? localFilePath(h.dir) : h.dir;
-        const absolute = ws?.host ? path.posix.isAbsolute(dir) : path.isAbsolute(dir);
-        return { ...h, absolute, abs: absolute ? join({ root: dir, host: ws?.host }, name) : ws ? join(ws, dir, name) : null };
+        const dir = IS_WIN ? localFilePath(h.dir) : h.dir;
+        const absolute = path.isAbsolute(dir);
+        return { ...h, absolute, abs: absolute ? join({ root: dir }, name) : ws ? join(ws, dir, name) : null };
       })
       .filter(h => h.abs && (isAbs ? h.abs === p : dir === '.' || h.abs.endsWith('/' + p)))
       .sort((a, b) => (dir !== '.' && b.abs.endsWith('/' + p)) - (dir !== '.' && a.abs.endsWith('/' + p)) || Number(a.absolute) - Number(b.absolute));
@@ -192,7 +192,7 @@ export const methods = {
       binding.assertCurrent(this);
       const source = new SourceRef('chat-file', { binding, root: root || (!f.host && body.editable ? locateWritable(f.path)?.root : '') });
 
-      emit({ t: 'file', name: (f.host ? path.posix : path).basename(f.path), path: f.path,
+      emit({ t: 'file', name: path.basename(f.path), path: f.path,
         size: f.size, root: source.root, ...(body.video || body.pdf ? {} : { host: f.host, line: f.line }), ...body });
       // Gutter marks come afterwards — the git calls shouldn't hold the first paint.
       if (body.text) {
@@ -206,7 +206,7 @@ export const methods = {
   },
   async saveFile(filePath, text, host, requestId, root) {
     try {
-      if (host) throw new Error('只支持修改本地文件');
+      if (host) throw new Error('请选择目标机器的 Remote Agent 修改该文件');
       const loc = locateWritable(filePath, root);
       if (!loc) throw new Error('只能修改已打开过的项目里的文件');
       const size = await writeTextFile(loc.path, text);
