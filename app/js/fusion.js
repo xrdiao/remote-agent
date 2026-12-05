@@ -70,7 +70,7 @@ function fusionOpenTarget(run) {
     : { computer: run.computer, win: 'fusion', windowId: 'fusion', threadId: run.id };
 }
 function fusionWorkbenchTile(entry, run) {
-  const { html, Markup } = globalThis.RaOverviewViews;
+  const { html, Markup } = globalThis.RaBridge?.overviewViews;
   const online = ovComputerStatus(entry) === 'online', state = fusionOverviewState(run);
   const target = fusionOpenTarget(run), opening = ovOpenFeedback(target);
   const label = !online ? I18N.tr('未连接') : !run.main.bindingId && !run.main.preparing ? fusionStatus('ready')
@@ -108,7 +108,7 @@ const fusionAttentionCount = () => fusionComputers().reduce((count, entry) =>
   count + (fusionWorkspaces.get(entry.id)?.runs || []).reduce((sum, run) => sum + run.overview.attention.length, 0), 0);
 
 function fusionHomeSummary() {
-  const { html } = globalThis.RaOverviewViews;
+  const { html } = globalThis.RaBridge?.overviewViews;
   const counts = { wait: 0, run: 0, done: 0, err: 0, idle: 0 };
   for (const entry of fusionComputers()) for (const run of fusionWorkspaces.get(entry.id)?.runs || []) {
     const state = run.status === 'completed' ? 'done' : fusionOverviewState(run);
@@ -122,7 +122,7 @@ function fusionHomeSummary() {
 }
 
 function fusionAttention() {
-  const { html, Markup } = globalThis.RaOverviewViews;
+  const { html, Markup } = globalThis.RaBridge?.overviewViews;
   const computers = fusionComputers(), unread = computers.some(entry => !fusionWorkspaces.has(entry.id)
     || fusionWorkspaceErrors.has(entry.id) || ovComputerStatus(entry) !== 'online');
   const cards = computers.flatMap(entry => {
@@ -151,7 +151,7 @@ function fusionAttention() {
 }
 
 function fusionBoard() {
-  const { html } = globalThis.RaOverviewViews;
+  const { html } = globalThis.RaBridge?.overviewViews;
   const computers = fusionComputers();
   return html`<section key="fusion-board" class="fusion-board ra-section" aria-labelledby="ra-orchestration-title">
     <div class="ra-section-head"><h2 id="ra-orchestration-title">${I18N.tr('自主编排')}</h2></div>

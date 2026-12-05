@@ -3,8 +3,8 @@ import htm from '../vendor/htm.mjs?v=574';
 import { drag, forceCollide, forceSimulation, forceX, forceY, select, zoom, zoomIdentity } from '../vendor/d3-overview.mjs?v=577';
 
 const html = htm.bind(h);
+const bridge = globalThis.RaBridge;
 const activeStates = new Set(['wait', 'run', 'done', 'recent', 'err']);
-const graphStorageKey = 'overview-graph-pins';
 const radii = { entry: 20, computer: 27, agent: 21, session: 20 };
 const maxCollisionRadius = 60;
 const pinLimit = 500;
@@ -119,14 +119,14 @@ const graphGlyphs = {
 };
 const graphState = state => ({ wait: '待确认', run: '运行中', done: '已完成', recent: '最近完成', err: '执行失败' })[state];
 const graphKind = kind => ({ entry: '入口', computer: '电脑', agent: 'Agent', session: '会话' })[kind];
-const graphText = label => ovT(label);
+const graphText = label => bridge.translateOverview(label);
 const clampGraph = (n, size, margin) => Math.max(margin, Math.min(size - margin, n));
 
 class OverviewGraph extends Component {
   capture = el => { this.canvas = el; };
 
   componentDidMount() {
-    this.pins = parseGraphPins(store.get(graphStorageKey));
+    this.pins = parseGraphPins(bridge.readGraphPins());
     this.svg = select(this.canvas);
     this.viewport = this.svg.append('g').attr('class', 'ov-graph-space');
     this.edges = this.viewport.append('g').attr('class', 'ov-graph-edges');
@@ -165,7 +165,7 @@ class OverviewGraph extends Component {
   }
 
   savePins() {
-    try { store.set(graphStorageKey, JSON.stringify([...this.pins].slice(-pinLimit))); } catch {}
+    try { bridge.writeGraphPins(JSON.stringify([...this.pins].slice(-pinLimit))); } catch {}
   }
 
   dragNode(event, node) {
@@ -353,21 +353,22 @@ class OverviewGraph extends Component {
   openDetails(node) {
     // Detail text can change without invalidating the drawn nodes.
     const rows = this.props.model.nodes.find(item => item.id === node.id)?.targets || [], row = rows[0];
+    const { escapeText: esc } = bridge;
     const status = node.state ? `<span class="ov-graph-state" data-state="${node.state}">${graphText(graphState(node.state))}</span>` : '';
     const selection = rows.length > 1 ? `<label class="ov-graph-target">${graphText('目标会话')}<select data-graph-target>${rows.map((record, index) =>
       `<option value="${index}">${esc(record.title || record.agentName)} · ${esc(record.computerName)}</option>`).join('')}</select></label>` : '';
     const outline = row?.waitText || row?.tasks?.current || row?.last || '';
     const metadata = row ? [row.computerName, row.projName, row.agentName, row.transportText].filter(Boolean).join(' · ') : '';
-    openSheet('ov-graph-detail', `<div class="mainMenuHeader"><h3 class="ovRaw">${esc(node.title)}</h3>${status}</div>
+    const sheet = bridge.openGraphDetails(`<div class="mainMenuHeader"><h3 class="ovRaw">${esc(node.title)}</h3>${status}</div>
       ${node.kind === 'session' ? `<p class="ovRaw">${esc(metadata)}</p>${outline ? `<p class="ov-graph-detail-text ovRaw">${esc(outline)}</p>` : ''}`
         : `<p>${graphText(graphKind(node.kind))}${node.kind === 'computer' && node.latency != null ? ` · ${this.nodeCaption(node)}` : ''} · ${rows.length} ${graphText('活跃会话')}</p>${selection}${rows.length === 1 ? `<p class="ovRaw">${esc(row.title)}</p>` : ''}`}
       <div class="ov-graph-detail-actions">${rows.length ? `<button type="button" data-graph-open>${graphText('打开对话')}</button>` : ''}
         <button type="button" data-graph-locate>${graphText('在列表中定位')}</button></div>`);
-    const chosen = () => rows[Number($('sheet').querySelector('[data-graph-target]')?.value || 0)];
-    const open = $('sheet').querySelector('[data-graph-open]');
-    if (open) open.onclick = () => { const target = chosen(); closeSheet(); this.props.open(target.key); };
-    $('sheet').querySelector('[data-graph-locate]').onclick = () => {
-      closeSheet();
+    const chosen = () => rows[Number(sheet.querySelector('[data-graph-target]')?.value || 0)];
+    const open = sheet.querySelector('[data-graph-open]');
+    if (open) open.onclick = () => { const target = chosen(); bridge.closeGraphDetails(); this.props.open(target.key); };
+    sheet.querySelector('[data-graph-locate]').onclick = () => {
+      bridge.closeGraphDetails();
       this.props.locate(node.kind === 'session' || node.kind === 'agent' ? chosen()?.key : '', node.comp);
     };
   }
@@ -385,9 +386,6 @@ class OverviewGraph extends Component {
   }
 }
 
-if (typeof document !== 'undefined') {
-  globalThis.RaOverviewGraph = { View: OverviewGraph, build: buildOverviewGraph };
-  if (ovS.view === 'graph') ovRender();
-}
+if (typeof document !== 'undefined') bridge.registerOverviewGraph({ View: OverviewGraph, build: buildOverviewGraph });
 
 export { OverviewGraph, buildOverviewGraph, clippedGraphEdge, parseGraphPins };

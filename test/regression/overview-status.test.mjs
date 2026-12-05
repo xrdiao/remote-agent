@@ -45,7 +45,7 @@ const overview = vm.runInNewContext(source.slice(0, startup)
   agentBrand: (app, theme) => `logo-${app}-${theme}.svg`,
   agentSessionCommon: session => session.favorite,
   esc: String,
-  RaOverviewViews: { html: htm.bind(h) },
+  RaBridge: { overviewViews: { html: htm.bind(h) } },
 });
 
 test('dormant and not-loaded sessions contribute to the same idle group', () => {

@@ -147,7 +147,7 @@ function viewportTraceAsset(raw) {
   const base = new URL('./', document.baseURI), url = new URL(raw, base);
   if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) return null;
   const file = url.pathname.slice(base.pathname.length);
-  if (!/^(?:index\.html|app\.css|i18n\.js|sw\.js|manifest\.webmanifest|js\/[\w-]+\.js|css\/[\w-]+\.css|vendor\/(?:xterm\.css|(?:preact|htm)\.mjs))$/.test(file)) return null;
+  if (!/^(?:index\.html|app\.css|i18n\.js|sw\.js|manifest\.webmanifest|js\/[\w-]+\.js|css\/[\w-]+\.css|vendor\/(?:xterm\.css|(?:preact|htm|d3-overview)\.mjs))$/.test(file)) return null;
   const version = url.searchParams.get('v');
   return file + (version && /^v?\d+(?:\.\d+)*$/.test(version) ? '?v=' + version : '');
 }
@@ -173,7 +173,7 @@ async function viewportTraceResources() {
   if (!registration) return resources;
   const prefix = 'remote-agent:' + registration.scope + ':';
   const names = (await caches.keys()).filter(name => name.startsWith(prefix) && /^v\d+$/.test(name.slice(prefix.length)));
-  const selected = ['index.html', ...assets.filter(file => /^(?:app\.css|i18n\.js|js\/(?:core|sheet-[\w-]+|overview|composer)\.js)(?:\?|$)/.test(file))];
+  const selected = ['index.html', ...assets.filter(file => /^(?:app\.css|css\/[\w-]+\.css|i18n\.js|js\/(?:core|sheet-[\w-]+|overview(?:-views|-graph)?|ui-(?:bridge|store)|composer)\.js)(?:\?|$)/.test(file))];
   for (const name of names) {
     const entries = [];
     for (const file of selected) {

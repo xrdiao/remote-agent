@@ -33,7 +33,7 @@ export async function officialPageSource(root, expected) {
   if (version >= 543) files.push('js/relay-events.js');
   if (version >= 586) {
     const index = await fs.readFile(path.join(root, 'app/index.html'), 'utf8');
-    files.push(...Array.from(index.matchAll(/\b(?:src|href)="((?:js\/sheet-[\w-]+\.js|css\/[\w-]+\.css))\?v=\d+"/g), match => match[1]));
+    files.push(...Array.from(index.matchAll(/\b(?:src|href)="((?:js\/(?:sheet-[\w-]+|ui-(?:bridge|store)|overview-(?:views|graph))\.js|css\/[\w-]+\.css))\?v=\d+"/g), match => match[1]));
   } else if (version >= 543) files.push('js/sheets.js');
   const hashes = Object.fromEntries(await Promise.all(files.map(async file => [file,
     createHash('sha256').update(await fs.readFile(path.join(root, 'app', file === './' ? 'index.html' : file))).digest('hex')])));

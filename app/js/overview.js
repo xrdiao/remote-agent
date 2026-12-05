@@ -389,14 +389,14 @@ function ovTime(r) {
   return r.fusion ? `${elapsed} 前` : elapsed;
 }
 function ovSeg(k) {
-  const { html } = globalThis.RaOverviewViews;
+  const { html } = globalThis.RaBridge?.overviewViews;
   const parts = [['wait', '--status-wait-emphasis'], ['err', '--status-err'], ['run', '--status-run'],
     ['done', '--status-done'], ['recent', '--status-done'], ['idle', '--status-idle'], ['inactive', '--status-idle'], ['unknown', '--status-unknown']];
   return html`<span class="ov-seg">${parts.filter(([key]) => k[key]).map(([key, token]) => html`
     <i key=${key} style=${ { flex: k[key], background: 'var(' + token + ')' } }></i>`)}</span>`;
 }
 function ovAgg({ attrs, logo, title, sub, recs, badge, off, vt, loading }) {
-  const { html, Markup } = globalThis.RaOverviewViews;
+  const { html, Markup } = globalThis.RaBridge?.overviewViews;
   const { counts: k, state } = ovAggregate(recs, loading), st = off || state === 'inactive' ? 'idle' : state;
   const label = badge || (k.wait ? `${k.wait} 个等你` : k.err ? `${k.err} 个已停止` : k.run ? `${k.run} 个运行中`
     : ({ done: ovT('已完成'), recent: ovT('最近完成'), inactive: ovT('不常用'), unknown: ovT('状态待确认') })[state] || ovT('空闲'));
@@ -408,7 +408,7 @@ function ovAgg({ attrs, logo, title, sub, recs, badge, off, vt, loading }) {
   </div>`;
 }
 function ovComputerGroup(e, all, projs, single, { compact = false, toolsOnly = false } = {}) {
-  const { html, Markup } = globalThis.RaOverviewViews;
+  const { html, Markup } = globalThis.RaBridge?.overviewViews;
   const st = ovSt.get(e.id), link = e.c && linkForComputerKey(e.c.key);
   const status = ovComputerStatus(e, st);
   if (status === 'online' && !st.loaded) {
@@ -476,7 +476,7 @@ function ovComputerGroup(e, all, projs, single, { compact = false, toolsOnly = f
 }
 
 function ovProjTile(p, recs, showComputer) {
-  const { html } = globalThis.RaOverviewViews;
+  const { html } = globalThis.RaBridge?.overviewViews;
   const fusion = p.app === 'fusion';
   const apps = fusion ? [...new Set(recs.map(r => r.main.app))].filter(Boolean) : [p.app];
   const attrs = fusion && !recs.length ? { 'data-ov': 'open', 'data-t': JSON.stringify(ovTarget(p)) } : { 'data-ov': 'proj', 'data-id': p.key };
@@ -491,7 +491,7 @@ function ovProjectTiles(projects, all, showComputer = !ovS.comp) {
     .sort(ovCompare).map(p => ovProjTile(p, grouped.get(p.key), showComputer));
 }
 function ovSessTile(r, attention = false) {
-  const { html, CardBody, Markup } = globalThis.RaOverviewViews;
+  const { html, CardBody, Markup } = globalThis.RaBridge?.overviewViews;
   const open = !ovBatch && ovS.open === r.key;
   const selected = !!ovBatch?.selected.has(ovSessionIdentity(r));
   const needsAttention = attention && ovNeedsYou(r.state);
@@ -633,7 +633,7 @@ function ovCard(r) {
 }
 function ovSessionGroup(label, recs, id) {
   if (!recs.length) return null;
-  const { html } = globalThis.RaOverviewViews;
+  const { html } = globalThis.RaBridge?.overviewViews;
   const expanded = ovExpanded.has(id);
   return html`<section key=${id} class="ov-inactive" data-ov-node=${'group:' + id}>
     <button type="button" class="ov-inactive-toggle" data-ov="group" data-id=${id} aria-expanded=${expanded}>
@@ -654,7 +654,7 @@ function ovSessionGroups(recs) {
   return groups;
 }
 function ovSessions(recs, scope) {
-  const { html, SectionHeading } = globalThis.RaOverviewViews;
+  const { html, SectionHeading } = globalThis.RaBridge?.overviewViews;
   const { wait, active, idle, inactive, unknown } = ovSessionGroups(recs);
   const directIdle = ovS.query || ovS.status === 'idle' || ovBatch || ovS.level === 'favorites';
   const live = [...wait, ...active];
@@ -667,7 +667,7 @@ function ovSessions(recs, scope) {
   ].filter(Boolean);
 }
 function ovSituation(scoped, projs) {
-  const { html, SectionHeading } = globalThis.RaOverviewViews;
+  const { html, SectionHeading } = globalThis.RaBridge?.overviewViews;
   const { wait, active, unknown, idle, inactive } = ovSessionGroups(scoped);
   const computers = ovList.filter(entry => !ovS.comp || entry.id === ovS.comp).sort((a, b) => ovOn(b) - ovOn(a));
   return [
@@ -685,7 +685,7 @@ function ovSituation(scoped, projs) {
   ].filter(Boolean);
 }
 function ovEmpty(text, detail = '') {
-  const { html } = globalThis.RaOverviewViews;
+  const { html } = globalThis.RaBridge?.overviewViews;
   return html`<div class="ov-empty">${text}${detail && html`<small>${detail}</small>`}</div>`;
 }
 function ovScopedTile(row) {
@@ -693,11 +693,11 @@ function ovScopedTile(row) {
     fusionWorkspaces.get(row.comp).runs.find(run => run.id === row.threadId)) : ovSessTile(row);
 }
 function ovBoard(all, projs, scoped) {
-  const { html } = globalThis.RaOverviewViews;
+  const { html } = globalThis.RaBridge?.overviewViews;
   if (ovS.level === 'fusion') return [fusionHomeSummary(), fusionAttention(), fusionBoard(), RaCoreUI.work()];
   if (ovS.level === 'devices') return RaCoreUI.devices(ovList);
   if (ovS.view === 'graph') {
-    const graph = globalThis.RaOverviewGraph;
+    const graph = globalThis.RaBridge?.overviewGraph;
     if (!graph) return ovEmpty(ovT('正在加载图形…'));
     const computers = ovList.map(entry => {
       const data = ovSt.get(entry.id)?.data;
@@ -740,7 +740,7 @@ function ovBoard(all, projs, scoped) {
     : ovEmpty(I18N.tr('这里还没有会话'));
 }
 function ovPlan() {
-  const { html, Markup, StatusPills, OverviewTabs, OverviewFilters, ViewSwitch } = globalThis.RaOverviewViews;
+  const { html, Markup, StatusPills, OverviewTabs, OverviewFilters, ViewSwitch } = globalThis.RaBridge?.overviewViews;
   const overview = ovIsOverview(), listing = overview && ovS.view === 'list';
   const all = ovRecs();
   const drilldown = overview && (ovS.allSessions || ovS.level !== 'sessions' || !!ovS.proj);
@@ -815,7 +815,7 @@ function ovPatch(container, html) {
 let ovLanePaint = '';
 function ovCommit(p) {
   if (ovToolState && ovToolState.key !== ovS.open) { ovReleaseComposer(); ovVisible(); }
-  const { render } = globalThis.RaOverviewViews;
+  const { render } = globalThis.RaBridge?.overviewViews;
   $('overview').classList.toggle('ov-project', !!ovS.proj);
   $('overview').dataset.level = ovS.level;
   $('overview').dataset.allSessions = String(p.drilldown);
@@ -860,7 +860,7 @@ function ovRender(vt, scroll, locate = false) {
   ovRefreshPreview();
   RaCoreUI.sync(ovS, ovList);
   document.dispatchEvent(new Event('ra-ui:overview'));
-  if (document.body.classList.contains('conv') || !globalThis.RaOverviewViews) return;
+  if (document.body.classList.contains('conv') || !globalThis.RaBridge?.overviewViews) return;
   const p = ovPlan();
   if (scroll != null) ovScroll = scroll;
   const commit = (next = p) => {
