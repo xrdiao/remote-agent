@@ -1301,3 +1301,30 @@ Muse 使用补丁部署单切换 lihe。日志 `/home/lihe/.agent-remote/deploy/
 NUC Antigravity 2.38.0 / CDP 1.3 的受保护候选驱动在隔离会话 `1154068f-f552-4126-9c95-a15ad3f6274b` 完成新建、续写、目录、文本历史、权限档读写。从原生审批卡答复一次许可后，项目内前台工具 PID `940602` 被原生停止，随后归档该会话。保留桌面运行，探针和 RA 测试终端已关闭。回执、文件哈希和具体证据见 [候选驱动复验](backend-unification-probe.md#antigravity-桌面候选驱动复验)。
 
 新增 10 条回归覆盖双配置与断线重接、明确降级、目录及分库归属、首次发送建账、PWA/MCP 入口、准确控制、防重发与草稿保护。全量回归 489 通过，0 失败。syntax、imports、page-exports、protocol、app-shell、arch 全过，arch 基线未调整。实机用隔离候选的共享驱动验证，PWA/MCP 的入口级回执由离线回归覆盖。纯 CDP 文件夹选择、桌面模型写入、独立 effort、完整工具或附件历史仍未核实。
+
+## v573 上线第一阶段
+
+版本提交 `89eac2f075209a05091ad5174e5a96f200925c08`。`APP_VERSION`、Service Worker 缓存名、HTML 与预缓存中的 `js/core.js?v=573` 已同步。其余前端资源未修改。全量回归 489 通过、0 失败，syntax、imports、page-exports、protocol、app-shell、arch 六项全过。
+
+NUC 经检出模式部署，bundle SHA-256 为 `ea184d4e363c87fcdf2835bcd80e3d7644cc49a6002c9c0eec98c6a9c853d907`。独立切换操作 `0c83bb2c-b76a-4c69-8907-99499a47a2a0`，账本三次检查均为 0。候选 HTTP 的 HTML、core、overview 与 Service Worker 同候选源码逐字节一致。原 `RA_AGY_BIN` 生效，桌面通过新服务的显式包装器和私有 socket 配置关联既有 owner。候选 PID `949510`，`NRestarts=0`。
+
+| NUC 验收 | 结果 | 证据 |
+| --- | --- | --- |
+| Claude 基本回合 | PASS | 任务 `898c24d4-c3e1-48d1-8125-270c0c4d544d`、操作 `4b565c7b-8b31-5fdf-92c5-ec51c4b0cf59`，`COMPLETED`，输出 `RA_V573_NUC_CLAUDE_OK`。原生线程归档操作 `299ed7d6-96a5-4f27-a6d5-50aa643fbd7d` 为 `SUCCEEDED`。 |
+| agy ACP 基本回合 | PASS | 任务 `82a95a84-0bee-4c80-80c4-048e9640082a`、操作 `73710412-e848-5eee-8be7-02c7d2c9371c`，`COMPLETED/end_turn`，输出 `RA_V573_NUC_AGY_PULL_OK`。原生关闭操作 `75e5f3ee-20c9-4f19-8db4-1b10da28a9b7` 为 `SUCCEEDED`。 |
+| events pull | PASS | 使用同一 ACP 任务与操作，隔离订阅发现、拉取、ACK 与退订闭环通过。长轮询 3157 ms 返回事件 `evt_9ab23d80f807507d9214edd65d7f7093f914dd901d36d74bc99052a3d1c6a58b`，ACK 为 `handled=true`，ACK 后重拉为空，退订后状态返回 `-32024`。 |
+| agy Desktop 基本回合 | FAIL | 任务 `65b36f9f-945b-4aa6-84ab-829fd130d399`、操作 `49dbb469-ef0d-511d-9416-aaf487a88d3b`，原生会话 `14112ba3-dcb0-4880-a6c5-ceb809b0f9a8`。提交 `ACKNOWLEDGED`，五次读回仍为 `ACKNOWLEDGED/binding_mismatch`。回滚后从该原生 ID 核对隔离目录和空闲状态，并确认原回复标记匹配。 |
+| RA 统一目录的桌面归属 | BLOCKED | 与桌面发送相同的 task 和 operation。正式验收流程因缺少任务终态而在目录步骤前停止。原生桌面目录按同一 ID 和项目命中，正式 RA 统一目录的归属仍待复验。 |
+
+用同一组绑定字段离线复现，`tools.mjs` 的提交请求未带 `project_scope`，桌面驱动用保存在发送回合里的绑定返回进度。账本读回时要求与已有 `project_scope` 完全一致，`sameBinding` 拒绝观察结果。合成回合只补齐该字段后，原进度接口返回 `confirmedCompletion=true`。另外，桌面 `manage_session` 的地址校验与驱动要求冲突。同传窗口与路径返回 `invalid_project_path`，省略路径会被驱动判为 `native_project_context_mismatch`。
+
+NUC 切换日志在 `/home/oem/.agent-remote/deploy/release-FR2y0W/switch.log`。2026-12-05T01:13:39.057Z 记录 `ROLLED_BACK b4425f0fd35597eea877b8c8fc2e1bf563d5cd2299a854df83cb4456564f01ae`。回滚后 HTTP 为 v572，服务 active，PID `950632`，`NRestarts=0`。桌面 owner 保留原 PID `937352`。桌面归档由独立隔离探针沿原 ID 补做，操作 `a2af95d3-05ad-48a5-ab30-737d9e4a14e5` 确认归档和目录移除。临时订阅、配对身份和探查终端已清理。桌面任务在回滚后为 `UNKNOWN/native_occupancy_unverified`，六软件占用均为 0。原始脚本把 ACP 的 PASS 写进旧的 `agy` 字段，原始回执保留该输出，汇总以原任务终态为准。
+
+lihe 从 v572 到 v573 的补丁以冻结候选生成并排除 Markdown。正式树正向及回滚补丁反向 `git apply --check` 通过，候选树的回滚及正向补丁反向检查也通过。预检时 lihe 仍有 1 个 Codex 名额占用。部署单为 `/home/lihe/atest/ra-v566-delivery/v573-lihe-deploy.json`，确认窗口 1800 秒。起始指纹 `b4425f0fd35597eea877b8c8fc2e1bf563d5cd2299a854df83cb4456564f01ae`，目标指纹 `5333be651d2c40808c8d87bceec465033d5ef0f743671c9290de41aa0f489fc0`。
+
+| 补丁 | SHA-256 |
+| --- | --- |
+| `v572-to-v573.patch` | `eb95a3ad30288b2dfa7107bf084a9862d16c268f5ec924f9b077461e86d51d18` |
+| `v573-to-v572-rollback.patch` | `0b0d3c13b6701811757d7448e4ba13a6de0fb5b0d74c1138bff53f5ccece7c99` |
+
+lihe 正式 3939 仍为 v572。待修复 NUC 核心项并复验后重新冻结部署单。汇总回执为 `/home/lihe/atest/ra-v566-delivery/v573-accept-receipts.json`，原始冒烟回执为同目录 `v573-nuc-smoke-raw.json`。

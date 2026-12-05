@@ -5,12 +5,12 @@
 | 位置 | 内容 | 产品指纹 |
 | --- | --- | --- |
 | 正式 3939（lihe，`remote-agent.service`） | v572 `4b36c9e8`，补丁模式，2026-12-04T19:20:43.939Z 已确认 | `b4425f0f…` |
-| NUC 3939 | v572 `4b36c9e8`，检出模式，2026-12-04T19:10:06.140Z 已确认 | `b4425f0f…` |
-| `repair/v566`，`~/atest/ra-repair` | v572 `4b36c9e8` 双机已确认，lihe 实机复验见进度文档 | `b4425f0fd35597eea877b8c8fc2e1bf563d5cd2299a854df83cb4456564f01ae` |
+| NUC 3939 | v572 `4b36c9e8`，v573 于 2026-12-05T01:13:39.057Z 回滚，服务 active | `b4425f0f…` |
+| `repair/v566`，`~/atest/ra-repair` | v573 冻结提交 `89eac2f0`，NUC 核心项待修复 | `5333be651d2c40808c8d87bceec465033d5ef0f743671c9290de41aa0f489fc0` |
 | `baseline/v538`，`~/atest/ra-v538` | lihe 正式 v538 功能基准 | `b8f30d26…` |
 | rong | 是否运行 3939 未核实 | — |
 
-v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d0fe69c2cea6cce57491f4374bf`。v571 产品指纹为 `e1812b71a7fbdbd13bf92ccc4e09e30e73423b75dcd4537c985efc4ceef213be`。v572 的 NUC 冒烟已通过，复核 PID `888353`、`NRestarts=0`。lihe 已确认 v572，复核 PID `496236`、`NRestarts=0`。六个原生软件为 Codex、Cursor（新版安装包为 Grok Build）、Devin、Claude、OpenCode 和 Antigravity CLI。Claude 与 agy 的正式验收在 NUC。
+v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d0fe69c2cea6cce57491f4374bf`。v571 产品指纹为 `e1812b71a7fbdbd13bf92ccc4e09e30e73423b75dcd4537c985efc4ceef213be`。NUC 回滚到 v572 后复核 PID `950632`、`NRestarts=0`。lihe 已确认 v572，复核 PID `496236`、`NRestarts=0`。六个原生软件为 Codex、Cursor（新版安装包为 Grok Build）、Devin、Claude、OpenCode 和 Antigravity CLI。Claude 与 agy 的正式验收在 NUC。
 
 ## 当前验证和限制
 
@@ -26,7 +26,7 @@ v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d
 ## 待确认
 
 - lihe Devin ACP 统一目录、三项后台基本回合及 events pull 均已通过。独立发布门禁在本轮协调任务结束、六软件占用归零且无新增 UNKNOWN 后，只推送 `repair/v566`。最终状态留在 `~/atest/ra-v566-delivery/v572-accept-receipts.json`。见 [lihe v572 上线与复验](docs/refactor/native-driver-progress.md#lihe-v572-上线与复验)。
-- agy 桌面候选的 PWA 与 MCP 已做隔离回归，正式入口联测随部署单独安排。NUC 实机继续使用桌面防护包装器。
+- v573 的正式桌面任务在 NUC 原生回复后仍为 `ACKNOWLEDGED/binding_mismatch`，MCP 归档地址也需要修复。桌面 QA 已按原生 ID 归档，NUC 已回滚。lihe 部署单已通过预检，等待 NUC 修复并复验。见 [v573 上线第一阶段](docs/refactor/native-driver-progress.md#v573-上线第一阶段)。
 - rong 正式 3939 的运行状态与升级需求、`repair/v566` 与 `feature/ra-peer-tasks` 的主线关系、正式目录迁到直接 Git 检出的计划待另行核对。
 
 历史：[v566 修复与上线记录](docs/repair/v566-review.md) · [驱动整理进度](docs/refactor/native-driver-progress.md) · [本轮修复前交接](docs/history/HANDOFF-repair-rounds-20261202.md) · [Native Backend 之前](docs/history/HANDOFF-before-native-backend-20261202.md) · [长期规则](AGENTS.md) · [v563 验收基准](docs/baselines/codex-v563-operation-reference.md)
