@@ -155,20 +155,21 @@ test('only a unique matching current Devin renderer can take over an ACP lock re
   assert.deepEqual(unmatched.trace, []);
 });
 
-test('Devin Fusion resolves both roles and restores a local saved window binding by thread ID', () => {
+test('Devin Fusion resolves both roles and rejects an old saved window binding without rewriting native identity', () => {
   const backend = getFusionProvider('devin');
   const project = fusionProject(root);
   assert.equal(backend.transport, 'devin:acp');
   assert.equal(getFusionProvider('devin', 'window'), null);
-  for (const role of ['main', 'worker']) assert.equal(fusionProviders.forProject('devin', project, role, 'devin:editor'), backend);
+  for (const role of ['main', 'worker']) assert.equal(fusionProviders.forProject('devin', project, role), backend);
   const binding = { id: 'old', app: 'devin', threadId: thread, windowId: 'devin:editor', project, role: 'main', reuseWindow: true };
   const state = new FusionState({ store: { load: () => ({ [device]: { current: '', runs: [{
     id: 'run', main: { app: 'devin', windowId: binding.windowId }, project, bindings: [binding],
   }] } }) } });
   state.initialize();
   assert.equal(state.find('run').bindings[0].threadId, thread);
-  assert.equal(state.find('run').main.windowId, 'backend');
-  assert.equal(state.find('run').bindings[0].reuseWindow, undefined);
+  assert.equal(state.find('run').main.windowId, binding.windowId);
+  assert.throws(() => fusionProviders.forBinding(state.find('run').bindings[0]), /已停用窗口传输/);
+  assert.equal(state.find('run').bindings[0].reuseWindow, true);
 });
 
 test('Devin Fusion injects scoped stdio MCP and answers only the matching native tool call', async t => {

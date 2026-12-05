@@ -1,3 +1,4 @@
+import { isGrokThread } from './acp/state.mjs';
 import { samePath, IS_WIN, localFilePath } from '../../../lib/platform.mjs';
 import { editorRoots } from '../../../lib/files.mjs';
 import { storedProjectSession } from '../../project-windows.mjs';
@@ -48,6 +49,9 @@ export const cursorOverview = {
   reconcileRow(value, known) {
     if (known?.workspaceConfirmed) value.workspace = known.workspace;
   },
+  excludeRow: isGrokThread,
+  excludeFavorite: isGrokThread,
+  favoriteFields: { transport: 'cursor:cdp', transportLabel: 'Cursor Desktop' },
   project({ roots, row, key, local, verified, belongs, source, observations }) {
     const saved = !row.workspace && !row.projectless && storedProjectSession('cursor', key);
     const native = local.get(key);
@@ -62,7 +66,7 @@ export const cursorOverview = {
       && source.cdp.ws?.readyState === 1 && source.readRevision === source.revision && source.updatedAt > 0;
     return { workspace, host, idle, owner: observations ? ready ? 4 : verified ? rank : -1 : rank,
       identity: 'cursor', current: verified ? native?.current === true : undefined,
-      fields: observations ? { dormant: !ready } : undefined };
+      fields: { transport: 'cursor:cdp', transportLabel: 'Cursor Desktop', ...(observations && { dormant: !ready }) } };
   },
   relocateSelection: true,
 };

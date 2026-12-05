@@ -133,7 +133,7 @@ export class FusionController {
     if (turn.threadId !== context.native.threadId) throw new Error('主控原生结果身份与 Binding 不一致');
     await this.reconcileToolReplies(context);
     if (this.context !== context) return;
-    if (turn.id && turn.turnId && turn.accepted && (!agentDefinitions[context.app]?.task?.generationBound || turn.current)) {
+    if (turn.id && turn.turnId && turn.accepted && (!agentDefinitions[context.app]?.task?.generationBound || turn.current || turn.ended)) {
       let attempt = run.attempts.find(row => row.kind === 'main' && row.bindingId === run.main.bindingId && row.native?.threadId === turn.threadId
         && row.native.turnId === turn.turnId);
       attempt ||= run.attempts.find(row => row.kind === 'main' && row.origin === 'events' && !row.endedAt
@@ -356,7 +356,7 @@ export class FusionController {
     const terminal = current.nativeTerminal || this.runner.commit(next => {
       const row = next.attempts.find(row => row.id === attempt.id);
       const terminal = { text: turn.text || '', completed: !turn.supersededBy && !!turn.completed, error: turn.error || '',
-        endedAt: Date.now(), stopped: !!turn.supersededBy || row.stopRequested === true || !agentDefinitions[row.app]?.task?.generationBound && next.stopRequested,
+        endedAt: Date.now(), stopped: !!turn.supersededBy || !!turn.stopped || row.stopRequested === true || !agentDefinitions[row.app]?.task?.generationBound && next.stopRequested,
         ...(turn.supersededBy ? { supersededBy: turn.supersededBy } : {}) };
       recordNativeTerminal(next, row, terminal);
       return terminal;

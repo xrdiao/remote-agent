@@ -6,14 +6,23 @@ import { IS_WIN, samePath, localFilePath, pathKey } from '../lib/platform.mjs';
 import { workspaceLabel } from '../lib/files.mjs';
 import path from 'node:path';
 import fs from 'node:fs';
-import { storedProjectSession, fusionTargets } from './project-windows.mjs';
+import { storedProjectSession, fusionTargets, fusionSessionKey } from './project-windows.mjs';
 import { AGENT_REGISTRY } from './agents/registry.mjs';
-import { agentDefinitions, desktopAgentIds } from './agents/definitions.mjs';
+import { agentDefinitions, desktopAgentIds, taskTransport } from './agents/definitions.mjs';
 
 const overviewOrder = Object.values(agentDefinitions).filter(entry => entry.ui?.overviewOrder !== undefined)
   .sort((a, b) => a.ui.overviewOrder - b.ui.overviewOrder).map(entry => entry.id);
 const FUSION_RECENT_MS = 24 * 3600 * 1000;
-const projectId = (app, root, host, windowId) => JSON.stringify([app, host || '', root ? pathKey(root, !host) : windowId]);
+const transportScope = (app, windowId) => {
+  const route = taskTransport(agentDefinitions[app]?.task, windowId, 'session');
+  return route?.identityScope === 'transport' ? route.transportId : '';
+};
+const projectId = (app, root, host, windowId) => {
+  const transport = transportScope(app, windowId);
+  return JSON.stringify([app, host || '', root ? pathKey(root, !host) : windowId, ...(transport ? [transport] : [])]);
+};
+const selectionMatches = (selection, app, windowId) => !selection?.windowId
+  || transportScope(app, selection.windowId) === transportScope(app, windowId);
 
 export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, ownerProbes, exactBackend } = {}) {
   const observations = new Map();
@@ -41,7 +50,7 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
   for (const win of nativeTargets()) {
     if (selection && win.app !== selectedApp) continue;
     const windowId = win.pageId || win.id;
-    if (excluded.windows.has(win.app + ':' + windowId.replace(/^(cursor|devin|codex):/, ''))) continue;
+    if (!selectionMatches(selection, win.app, windowId)) continue;
     const source = nativeWindowAt(win.ws), snap = source?.snapshot;
     const policy = AGENT_REGISTRY[win.app]?.overview, windowObservations = observations?.get(win.app);
     const live = windowObservations?.get(windowId);
@@ -83,7 +92,7 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
     }
     for (const [key, row] of projectRows) {
       const record = readLibrary()[win.app]?.[key];
-      if (!key || row.archived || record?.archived || record?.deleted || excluded.sessions.has(win.app + ':' + key)
+      if (!key || row.archived || record?.archived || record?.deleted || excluded.sessions.has(fusionSessionKey(win.app, key, windowId))
           || policy?.excludeRow?.(key, row, rows, catalog)) continue;
       const s = { ...row, busy: row.busy ?? row.running };
       const placement = policy?.project?.({ roots, row: s, key, local, verified, belongs, source, observations: windowObservations });
@@ -121,7 +130,7 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
   const api = { windows: [], sessions: [] };
   for (const id of overviewOrder) {
     if (!selection || id === selectedApp)
-      AGENT_REGISTRY[id].overview.collect({ deviceId, selection, selectedThread, headless, now, excluded, projectId, collected, api });
+      AGENT_REGISTRY[id].overview.collect({ deviceId, selection, selectedThread, headless, now, excluded, projectId, collected, api, selectionMatches });
   }
   for (const row of api.windows) projects.set(row.projectId, row);
   const windows = [...projects.values()];
@@ -152,7 +161,8 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
     for (const [id, record] of selection ? [[selectedThread, library[selectedThread]]] : Object.entries(library)) {
       if (!record?.favorite || record.archived || record.deleted || present.has(app + ':' + id) || rows.get(id)?.archived
           || policy?.archived?.(id)
-          || excluded.sessions.has(app + ':' + id)) continue;
+          || excluded.sessions.has(fusionSessionKey(app, id, app)) || policy?.excludeFavorite?.(id)
+          || !selectionMatches(selection, app, app)) continue;
       const saved = storedProjectSession(app, id);
       const native = rows.get(id), row = { ...saved, ...native };
       const dormant = !policy?.liveFavorite?.(id, row);
@@ -178,9 +188,9 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
       if (observations?.has(row.app)) row.dormant = true;
     }
   }
-  rememberSessionStatuses(sessions);
+  rememberSessionStatuses(sessions.map(row => ({ ...row, statusTransport: transportScope(row.app, row.windowId) })));
   for (const row of sessions) {
-    const previous = storedSessionStatus(row.app, row.threadId, row.host || '');
+    const previous = storedSessionStatus(row.app, row.threadId, row.host || '', transportScope(row.app, row.windowId));
     // A persisted terminal is useful history, but a cached idle or active status does not
     // prove what an unavailable native connection is doing now.
     row.lastActivityAt = Math.max(...[row.lastMessageAt, row.run?.startedAt, previous?.lastActivityAt ?? previous?.run?.startedAt]
@@ -201,11 +211,11 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
 }
 
 export function overviewSession(deviceId, { win, windowId, threadId }) {
-  const sessions = overviewSnapshot(deviceId, { win, threadId }).sessions;
+  const sessions = overviewSnapshot(deviceId, { win, windowId, threadId }).sessions;
   let session = sessions.find(row => row.win === win && row.windowId === windowId && row.threadId === threadId);
   const app = String(win).split(':')[0];
   if (!session && AGENT_REGISTRY[app]?.overview?.relocateSelection) {
-    const matches = sessions.filter(row => row.app === app && row.threadId === threadId && !row.dormant);
+    const matches = sessions.filter(row => row.app === app && row.threadId === threadId && selectionMatches({ windowId }, app, row.windowId) && !row.dormant);
     if (matches.length === 1) [session] = matches;
   }
   if (!session) throw new Error('会话已从目录移除，请刷新概览');

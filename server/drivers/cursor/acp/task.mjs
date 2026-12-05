@@ -6,7 +6,7 @@ import { acpError } from '../../shared/acp-stdio-client.mjs';
 import { GROK_TRANSPORT, GROK_WINDOW, requestIdValue } from './client.mjs';
 import { createGrokDriver, grokTurnIds, unsupportedGrok } from './driver.mjs';
 import { grokQueue } from './queue.mjs';
-import { grokAcp, grokBinding, grokProject, grokText } from './state.mjs';
+import { grokAcp, grokBinding, grokProject, grokText, isGrokThread } from './state.mjs';
 
 const app = 'cursor';
 const fail = (kind, code) => { throw acpError(kind, code); };
@@ -284,7 +284,12 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
 }
 
 export function withGrokTask(definition, window, backend = createGrokTask()) {
-  const route = binding => binding.transportId === GROK_TRANSPORT ? backend : window;
+  const route = binding => {
+    const acp = binding.transportId === GROK_TRANSPORT;
+    if (binding.threadId && acp !== isGrokThread(binding.threadId))
+      fail('binding_mismatch', 'binding_mismatch');
+    return acp ? backend : window;
+  };
   const operations = ['readSession','verifyBinding','send','steer','readProgress','reconcile','prepareCancel','cancel','verifyCancel',
     'prepareApproval','approve','prepareQuestion','answerQuestion','readSettings','updateSettings','manageSession','readQueue','queueAction'];
   const byBinding = Object.fromEntries(operations.map(name => [name, (binding, ...args) => route(binding)[name](binding, ...args)]));

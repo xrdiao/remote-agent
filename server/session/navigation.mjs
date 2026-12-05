@@ -7,7 +7,7 @@ import { listWindows } from '../windows.mjs';
 import { helpersCall, PAGE_SRC } from '../page/build.mjs';
 import { appPlans } from '../agent/context.mjs';
 import { hasLaunched, takeLaunched } from '../launch.mjs';
-import { allFusionRuns, assertFusionReady } from '../fusion/state.mjs';
+import { assertFusionReady } from '../fusion/state.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
 import { orderedProjectWindows } from '../project-windows.mjs';
 import { NativeCdp, nativeWindow, nativeSessionCatalog } from '../native-windows.mjs';
@@ -19,24 +19,20 @@ export const bindingMethods = {
     let req = target && typeof target === 'object' ? target : { id: target || '' };
     const app = String(req.id || '').replace(/:.*$/, '');
     const windowPolicy = agentDefinitions[app]?.ui?.window;
+    const agent = AGENT_REGISTRY[app], navigation = agent?.navigation;
+    const explicit = navigation?.explicitBackendAttach?.(req);
+    if (explicit && !req.restore) return agent.adapter.attachBackend.call(this, explicit);
     const verifyRecovery = !this.fusionBinding && !req.projectSwitch && !req.nativeOwner && !hasLaunched(app);
-    if (req.restore || verifyRecovery && req.initial)
+    if (req.restore || verifyRecovery && req.initial) {
       req = await recoverEntrySelection(this.deviceId, app, req, () => origin.assertCurrent(this), verifyRecovery);
-    const fusionMain = req.threadId && !req.projectSwitch && !this.fusionBinding && allFusionRuns().flatMap(run => run.bindings
-      .filter(binding => binding.id === run.main.bindingId)).find(binding => binding.reuseWindow && binding.app === app && binding.threadId === req.threadId);
-    if (fusionMain) {
-      if (req.project && !this.projectMatches([{ root: fusionMain.project.root, host: fusionMain.host }], req.project.root, req.project.host))
-        throw new Error('Fusion 主会话不属于所选项目');
-      const window = windowPolicy?.sharedEntry || fusionMain.windowId.startsWith(app + ':') ? fusionMain.windowId : `${app}:${fusionMain.windowId}`;
-      req = { ...req, id: windowPolicy?.sharedEntry ? app : window, windowId: window, project: null,
-        ...(windowPolicy?.sharedEntry ? { nativeOwner: { cwd: fusionMain.project.root } } : {}) };
+      const restored = navigation?.explicitBackendAttach?.(req);
+      if (restored) return agent.adapter.attachBackend.call(this, restored);
     }
-    if (!fusionMain && isDesktopDispatchAgent(app) && req.threadId && !req.project && !req.projectSwitch && !this.fusionBinding) {
+    if (isDesktopDispatchAgent(app) && req.threadId && !req.project && !req.projectSwitch && !this.fusionBinding) {
       const row = nativeSessionCatalog(app)?.rows.find(row => row.id === req.threadId);
       if (row?.workspace) req = { ...req, project: { root: row.workspace, host: row.host || '' } };
     }
-    const nativeThread = !fusionMain && req.threadId && !req.projectSwitch && !this.fusionBinding;
-    const agent = AGENT_REGISTRY[app], navigation = agent?.navigation;
+    const nativeThread = req.threadId && !req.projectSwitch && !this.fusionBinding;
     const carrier = nativeThread && navigation?.threadCarrier?.call(this, req);
     const requestedWindow = req.windowId || (String(req.id || '').startsWith(app + ':') && req.id);
     const sameWindow = this.bindingReady && this.app === app && this.mode === 'chat'
@@ -73,7 +69,7 @@ export const bindingMethods = {
         return this.setMode(this.mode, true);
       }
     }
-    if (req.initial && !req.nativeOwner && !fusionMain && hasLaunched(app)) req = { ...req, id: app, windowId: '', threadId: '', project: null };
+    if (req.initial && !req.nativeOwner && hasLaunched(app) && !(req.project && navigation?.openLocalProjectDirectly?.())) req = { ...req, id: app, windowId: '', threadId: '', project: null };
     if (req.project && !req.projectSwitch && navigation?.projectAttach)
       req = navigation.projectAttach.call(this, req);
     if (req.project && !req.projectSwitch) {
@@ -89,11 +85,14 @@ export const bindingMethods = {
         if (!carrier) return navigation.openLocalProjectWithoutWindow.call(this, req);
       }
       origin.assertCurrent(this);
+      if (navigation?.openLocalProjectDirectly?.() && !req.project.host)
+        return this.useProject(req.project.root, req.newSession === true, req.threadId || '', '', carrier?.id || req.windowId || '', { desktop: true, app });
       await this.attach({ ...req, id: carrier?.id || app, windowId: carrier?.id || '', restore: false, project: null, threadId: '', projectSwitch: true }, windows);
       if (!this.cdp || this.app !== app) throw new Error('所选 Agent 尚未连接，请重试');
       if (!req.project.host) return this.useProject(req.project.root, false, req.threadId || '', '', source?.win?.id || req.windowId || '', { desktop: true });
       if (!this.projectMatches(await this.currentRoots(), req.project.root, req.project.host)) {
-        const pages = await agent.discover(windowPolicy?.sharedEntry ? true : undefined);
+        const pages = navigation?.explicitBackendAttach ? await listWindows(null, app, { desktopOnly: true })
+          : await agent.discover(windowPolicy?.sharedEntry ? true : undefined);
         let match;
         for (const page of pages) {
           const cdp = new Cdp(page.ws);
@@ -125,21 +124,26 @@ export const bindingMethods = {
       return AGENT_REGISTRY[appId].adapter.attach.call(this, req);
     }
     const targetApp = Object.keys(AGENT_REGISTRY).find(app => appId === app || appId.startsWith(app + ':'));
-    const wins = windows || resolved?.windows || (targetApp ? await AGENT_REGISTRY[targetApp].discover() : await listWindows());
+    const discover = () => navigation?.explicitBackendAttach ? listWindows(null, targetApp, { desktopOnly: true })
+      : targetApp ? AGENT_REGISTRY[targetApp].discover() : listWindows();
+    const wins = windows || resolved?.windows || await discover();
     cdpRead.getStore()?.throwIfAborted();
     origin.assertCurrent(this);
+    if (!appId && wins[0]?.windowId && AGENT_REGISTRY[wins[0].app]?.navigation?.explicitBackendAttach)
+      return this.attach({ ...req, id: wins[0].id, windowId: wins[0].windowId }, wins);
     if (!appId && (agentDefinitions[wins[0]?.app]?.ui?.window?.sharedEntry || isBackendBinding(wins[0] || {})))
       return this.attach({ ...req, id: wins[0].app }, wins);
     if (resolved) return navigation.openResolvedWindow.call(this, req, resolved, wins, threadId);
-    const win = wins.find(w => w.id === appId) || wins.find(w => appId && w.id.endsWith(':' + appId))
-      || (appId && !appId.includes(':') ? orderedProjectWindows(appId, wins.filter(w => w.app === appId))[0] : null);
+    const available = navigation?.explicitBackendAttach ? wins.filter(row => row.ws) : wins;
+    const win = available.find(w => w.id === appId) || available.find(w => appId && w.id.endsWith(':' + appId))
+      || (appId && !appId.includes(':') ? orderedProjectWindows(appId, available.filter(w => w.app === appId))[0] : null);
     if (appId && !win) {
-      throw new Error('这个窗口已经关闭，请重新选择');
+      throw new Error(navigation?.windowUnavailable?.() || '这个窗口已经关闭，请重新选择');
     }
-    const chosen = win || wins[0];
+    const chosen = win || available[0];
     if (!chosen) throw new Error('没有找到 Cursor、Devin 或 Codex 窗口。Cursor 用调试端口 9222，Devin 用 ./scripts/start-devin.sh，Codex 用 ./scripts/start-codex.sh');
     await this.openBound(chosen, chosen.ws, null, { windowId: chosen.id, threadId, deferred: req.projectSwitch === true,
-      initial: req.initial === true, fusionMain: fusionMain || null });
+      initial: req.initial === true });
   },
 
   async openBound(win, editorWs, chatWs, selection) {
@@ -152,7 +156,7 @@ export const bindingMethods = {
     this.prioritizeNavigationRead(cdp, editorCdp);
     // A phone-launched app keeps its native home/new-chat view, not a remembered thread.
     // Keep the marker until startup and the first chat read complete successfully.
-    const launchDefault = !selection.nativeOwner && !selection.fusionMain && selection.initial === true && hasLaunched(win.app);
+    const launchDefault = !selection.nativeOwner && selection.initial === true && hasLaunched(win.app);
     let thread = '', trust, viewport, home = false;
     try {
       await editorCdp.connect();
@@ -231,7 +235,6 @@ export const bindingMethods = {
       const id = navigation?.threadRef?.call(this, selection.threadId) ?? selection.threadId;
       await this.withFocus(async () => {
         if (selection.nativeOwner) await navigation.restoreNativeOwner.call(this, selection.threadId);
-        else if (selection.fusionMain) await this.adapter.openAgent.call(this, id, '', { reuseWindow: true });
         else await this.openAgent(id);
       });
       if (this.cdp !== cdp) return;

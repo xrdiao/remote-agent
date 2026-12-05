@@ -46,7 +46,8 @@ async function provesAbsence(selection, signal) {
 export async function recoverEntrySelection(deviceId, app, request, assertCurrent, verify = true) {
   if (!request.restore && (!request.initial || request.resume)) return request;
   const snapshot = recoverySnapshot(deviceId, app);
-  const source = request.restore ? snapshot.app
+  const compatible = snapshot.app && getUiAdapter(app)?.navigation?.restoreCompatible?.(request, snapshot.app) !== false;
+  const source = request.restore ? (compatible ? snapshot.app : null)
     : [snapshot.last, snapshot.app].find(item => item?.app === app && item.windowId === request.windowId
       && item.id === request.id && recoveryScope(item) === recoveryScope({ ...request, app }));
   const selected = request.restore && source ? { ...request, ...source } : request;

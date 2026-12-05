@@ -90,10 +90,12 @@ test('Grok is registered on the exact backend address and keeps the legacy CDP e
   assert(AGENT_LIFECYCLES.some(row => row.start === grokQueue.start));
   assert.equal(typeof nativeRoute({ app, nativeTransport: 'backend' }, 'send'), 'function');
   assert.equal(nativeRoute({ app }, 'send'), undefined);
-  assert.deepEqual(await getAgent(app).ui.navigation.backendAttach.call({}, { id: app, windowId: 'backend' }),
+  assert.deepEqual(await getAgent(app).ui.navigation.explicitBackendAttach({ id: app, windowId: 'backend' }),
     { id: app, windowId: 'backend' });
   const wrapper = withGrokTask(definition, desktop(), {});
   assert.equal(wrapper.send({ transportId: 'cursor:cdp', threadId: 'keep' }), 'legacy:keep');
+  assert.throws(() => wrapper.send({ transportId: 'cursor:cdp', threadId: 'acp/grok/' + randomUUID() }), { code: 'binding_mismatch' });
+  assert.throws(() => wrapper.send({ transportId: 'cursor:acp', threadId: 'keep' }), { code: 'binding_mismatch' });
 });
 
 test('MCP Grok create, exact continuation and history use the same native session and preserve catalog boundaries', async t => {
@@ -205,13 +207,22 @@ test('Grok MCP binds cancellation to the original generation and recovers a late
 
 test('Grok contributes a transport-labelled row and PWA permission options without affecting the legacy project', async () => {
   const binding = grokBinding(device.id, root, 'acp/grok/' + randomUUID());
+  const { fusionSessionKey } = await import('../../server/project-windows.mjs');
   const old = grokAcp.list;
-  grokAcp.list = async () => [{ id: binding.threadId, cwd: root, title: 'fixture' }];
+  const child = 'acp/grok/' + randomUUID(), main = 'acp/grok/' + randomUUID();
+  grokAcp.list = async () => [binding.threadId, child, main].map(id => ({ id, cwd: root, title: 'fixture' }));
   try {
     await grokOverview.refresh();
     const api = { sessions: [], windows: [] };
-    grokOverview.collect({ excluded: { sessions: new Set() }, projectId: (app, root) => app + root, api });
+    const excluded = { sessions: new Set([fusionSessionKey(app, child, 'backend'), fusionSessionKey(app, binding.threadId, 'cursor:editor')]),
+      mainSessions: new Set([fusionSessionKey(app, main, 'backend')]) };
+    const input = { excluded, selectionMatches: (selection, _app, window) => !selection || selection.windowId === window,
+      projectId: (app, root) => app + root };
+    grokOverview.collect({ ...input, api });
     assert.deepEqual(api.sessions.map(row => [row.threadId, row.transport, row.windowId]), [[binding.threadId, 'cursor:acp', 'backend']]);
+    const desktop = { sessions: [], windows: [] };
+    grokOverview.collect({ ...input, api: desktop, selection: { windowId: 'cursor:editor' }, selectedThread: binding.threadId });
+    assert.deepEqual(desktop.sessions, []);
   } finally { grokAcp.list = old; }
   const permission = { id: '0', title: 'fixture', options: [{ optionId: 'once', kind: 'allow_once' },
     { optionId: 'reject', kind: 'reject_once' }, { optionId: 'global', kind: 'allow_always' }] };
@@ -319,4 +330,46 @@ test('registered Grok MCP settles approved, cancelled and queued turns in the pe
     assert.equal(settled.native_message_id, late.task_id);
     assert.equal((await grokAcp.history(bound)).rows.filter(row => row.blocks[0]?.text === 'late').length, 1);
   } finally { grokAcp.ackMs = oldLimit; }
+});
+
+test('Cursor desktop selection launches only its scoped project and rejects mixed transport addresses', async () => {
+  const { bindingMethods } = await import('../../server/session/navigation.mjs');
+  const { taskSessionKey } = await import('../../server/agents/definitions.mjs');
+  const desktop = 'cursor:closed', acp = 'acp/grok/' + randomUUID();
+  const route = getAgent(app).ui.navigation;
+  assert.notEqual(taskSessionKey(app, { threadId: acp, windowId: 'backend' }),
+    taskSessionKey(app, { threadId: acp, windowId: desktop }));
+  assert.equal(definition.task.capabilities.sharedSessionDirectory, false);
+  assert.throws(() => route.explicitBackendAttach({ id: desktop, threadId: acp }), /不能跨传输/);
+  assert.throws(() => route.explicitBackendAttach({ id: app, windowId: 'backend', threadId: 'desktop-thread' }), /不能跨传输/);
+  assert.equal(route.explicitBackendAttach({ id: app, threadId: acp }).threadId, acp);
+  const call = [];
+  const view = { app, windowId: 'backend', nativeTransport: 'backend', threadId: acp,
+    selectionKey: () => [app, 'backend', acp].join('|'),
+    useProject(...args) { call.push(args); },
+  };
+  await bindingMethods.attach.call(view, { id: desktop, windowId: desktop, threadId: 'desktop-thread', project: { root } }, []);
+  assert.deepEqual(call, [[root, false, 'desktop-thread', '', desktop, { desktop: true, app }]]);
+  await assert.rejects(bindingMethods.attach.call(view, { id: desktop, windowId: desktop, threadId: acp }, []), /不能跨传输/);
+  await assert.rejects(bindingMethods.attach.call(view, { id: desktop, windowId: desktop, threadId: 'desktop-thread' }, []), /CDP 调试端口/);
+});
+
+test('Cursor discovery keeps separate explicit choices and cold ACP attach skips desktop preflight', async t => {
+  const { phoneWindows } = await import('../../server/windows.mjs');
+  const { bindingMethods } = await import('../../server/session/navigation.mjs');
+  const { resolveRoute } = await import('../../server/routes.mjs');
+  const navigation = getAgent(app).ui.navigation;
+  t.mock.method(grokAcp, 'probe', async () => ({ available: true }));
+  const backend = await getAgent(app).ui.adapter.discoverAdditionalWindows();
+  const id = 'cursor:cdp-fixture';
+  const menu = phoneWindows([{ app, id, ws: 'fixture' }, ...backend], id);
+  assert.deepEqual(menu.map(row => [row.id, row.windowId, row.transportLabel]),
+    [[id, undefined, undefined], ['cursor:backend', 'backend', 'Grok ACP']]);
+  assert.equal(navigation.restoreCompatible(menu[0], menu[1]), false);
+  assert.equal(navigation.restoreCompatible(menu[1], menu[0]), false);
+  assert.equal(navigation.restoreCompatible(menu[0], { id: 'cursor:other-editor' }), true);
+  t.mock.method(grokAcp, 'probe', async () => ({ available: false, reason: 'grok_acp_executable_unavailable' }));
+  const request = { t: 'attach', id: 'cursor:backend', initial: true, windowId: 'backend', project: { root } };
+  const view = { attach: bindingMethods.attach, app, windowId: id, threadId: '', selectionKey: () => app + '|' + id + '|' };
+  await assert.rejects(resolveRoute(view, request.t).pre(view, request), { code: 'grok_acp_executable_unavailable' });
 });

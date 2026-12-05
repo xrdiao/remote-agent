@@ -2,7 +2,7 @@ import { parseAgentRef } from '../lib/shared-rules.mjs';
 import { cdpRead } from './cdp.mjs';
 import { PAGE_SRC, helpersCall } from './page/build.mjs';
 import { AgentContext } from './agent/context.mjs';
-import { savedFusion, allFusionRuns, rememberFusionMainWindow, stateOfFusionRun } from './fusion/state.mjs';
+import { savedFusion, allFusionRuns } from './fusion/state.mjs';
 import { FUSION_OWNER } from './fusion/owner.mjs';
 import { fusionViewers, safeFusionControllerView } from './fusion/presenter.mjs';
 import { fusionRunner } from './fusion/runner.mjs';
@@ -113,12 +113,6 @@ export class Session extends AgentContext {
         projectRoots.then(roots => {
           if (this.bindingReady && binding.isCurrent(this) && this.connectionView.acceptsDelivery() && !cdpRead.getStore()?.aborted) {
             rememberSelection(this.deviceId, { ...selection, project: roots[0] || null });
-            if (this.fusionRun) {
-              const run = this.fusionRun, runner = fusionRunner(run);
-              try { rememberFusionMainWindow(run, selection, roots); }
-              catch (error) { stateOfFusionRun(run).report('window', error, run); }
-              if (!runner.controller.context) cdpRead.run(null, () => runner.ensureMain()).catch(error => runner.report('window', error));
-            }
             this.rememberedSelection = obj.sel;
           }
         }).catch(() => {}).finally(() => {

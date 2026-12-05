@@ -173,10 +173,9 @@ function winLabel(title) {
 
 function windowEntries() {
   const saved = currentComputer()?.selections || {};
-  const available = new Set(windows.flatMap(w => w.windowIds || [w.id]));
   const entries = windows.filter(w => executionAppIds.includes(w.app)).map(w => {
     const selected = saved[w.app]?.id;
-    return { ...w, id: selected && available.has(selected) ? selected : w.id };
+    return { ...w, id: selected && (w.windowIds || [w.id]).includes(selected) ? selected : w.id };
   });
   const missingAgents = (agentCatalog() || []).filter(a => !isApiApp(a.app) && a.launchSupported
     && a.installed === true && !a.running && !entries.some(w => w.app === a.app)).map(a => a.app);
@@ -186,26 +185,31 @@ function windowEntries() {
 function switchToWindow(id) {
   closeSheet();
   const entry = windowEntries().entries.find(w => w.id === id);
-  send({ t: 'attach', id, restore: entry?.app !== 'fusion' });
+  send({ t: 'attach', id, windowId: entry?.windowId, restore: entry?.app !== 'fusion' });
 }
-
+function windowEntryCurrent(entry, entries) {
+  if (entry.app !== currentApp) return false;
+  const currentId = currentComputer()?.windowId;
+  if (entry.windowId) return entry.windowId === currentId;
+  return !entries.some(row => row.app === entry.app && row.windowId && row.windowId === currentId);
+}
 function showWindows() {
   const { entries, missingAgents } = windowEntries();
   entries.sort((a, b) => a.app.localeCompare(b.app));
   // A re-render replaces every row; if a windows/plans emit lands mid-press it swallows the
   // click. Row content only depends on this signature — skip the rebuild when nothing changed
   // (latency values paint in place via paintLatency).
-  const sig = JSON.stringify([currentApp, I18N.lang, entries.map(w => [w.id, w.app, appPlans[w.app] || '']), missingAgents]);
-  if (sheetKind === 'windows' && $('sheet')._winSig === sig) return measureLatency(entries.map(w => w.id));
+  const sig = JSON.stringify([currentApp, I18N.lang, entries.map(w => [w.id, w.app, w.transportLabel, windowEntryCurrent(w, entries), appPlans[w.app] || '']), missingAgents]);
+  if (sheetKind === 'windows' && $('sheet')._winSig === sig) return measureLatency(entries.filter(w => !w.windowId).map(w => w.id));
   $('sheet')._winSig = sig;
   const rows = entries.map(w => {
-    const software = agentNames[w.app] || w.app;
-    const plan = appPlans[w.app] ? `<span class="winPlan">${esc(appPlans[w.app])}</span>` : '';
-    return `<button class="opt ${w.app === currentApp ? 'cur' : ''}" data-win="${esc(w.id)}"><span class="optLogo" data-logo="${esc(w.app)}"></span><span class="lbl">${esc(software)}${plan}</span><span data-latency="${esc(w.id)}">${latencyMarkup(w.id)}</span></button>`;
+    const software = w.transportLabel || agentNames[w.app] || w.app;
+    const plan = !w.transportLabel && appPlans[w.app] ? `<span class="winPlan">${esc(appPlans[w.app])}</span>` : '';
+    return `<button class="opt ${windowEntryCurrent(w, entries) ? 'cur' : ''}" data-win="${esc(w.id)}"><span class="optLogo" data-logo="${esc(w.app)}"></span><span class="lbl">${esc(software)}${plan}</span>${w.windowId ? '' : `<span data-latency="${esc(w.id)}">${latencyMarkup(w.id)}</span>`}</button>`;
   }).join('');
   const launchRow = missingAgents.length ? `<button class="opt" data-launch-missing="${missingAgents.join(',')}"><span class="lbl">${I18N.tr('启动未打开的 Agent')}<span class="sub">${esc(missingAgents.map(a => agentNames[a]).join(I18N.lang === 'en' ? ', ' : '、'))}</span></span><span>›</span></button>` : '';
   openSheet('windows', `<h3>切换 Agent</h3>${rows || `<div class="hint">${I18N.tr('暂无可用 Agent')}</div>`}${launchRow}`);
-  measureLatency(entries.map(w => w.id));
+  measureLatency(entries.filter(w => !w.windowId).map(w => w.id));
 }
 
 /* Split-layout rail (.split = wide screen with a wide-enough viewport, not visual mode):
@@ -222,16 +226,16 @@ function paintRail() {
   const collapsed = railCollapsed();
   const fusion = !!currentFusionRun();
   const sig = JSON.stringify([currentApp, fusion, mode, I18N.lang, currentComputer()?.name || '', $('dot').className, collapsed,
-    entries.map(w => [w.id, w.app, appPlans[w.app] || '']), missingAgents]);
+    entries.map(w => [w.id, w.app, w.transportLabel, windowEntryCurrent(w, entries), appPlans[w.app] || '']), missingAgents]);
   // Latency probes only make sense where the badges render.
   const railOn = document.body.matches('.split');
-  if (rail._sig === sig) { if (railOn) measureLatency(entries.map(w => w.id)); return; }
+  if (rail._sig === sig) { if (railOn) measureLatency(entries.filter(w => !w.windowId).map(w => w.id)); return; }
   rail._sig = sig;
   const names = agentNames;
   const agentRows = entries.map(w => {
-    const plan = appPlans[w.app] ? `<span class="tag">${esc(appPlans[w.app])}</span>` : '';
-    const label = names[w.app] || w.app;
-    return `<button class="railRow ${!fusion && w.app === currentApp ? 'cur' : ''}" data-win="${esc(w.id)}" title="${esc(label)}"><span class="railLogo" data-logo="${esc(w.app)}"></span><span class="lbl">${esc(label)}</span>${plan}<span class="latency muted" data-latency="${esc(w.id)}">${latencyMarkup(w.id)}</span></button>`;
+    const plan = !w.transportLabel && appPlans[w.app] ? `<span class="tag">${esc(appPlans[w.app])}</span>` : '';
+    const label = w.transportLabel || names[w.app] || w.app;
+    return `<button class="railRow ${!fusion && windowEntryCurrent(w, entries) ? 'cur' : ''}" data-win="${esc(w.id)}" title="${esc(label)}"><span class="railLogo" data-logo="${esc(w.app)}"></span><span class="lbl">${esc(label)}</span>${plan}${w.windowId ? '' : `<span class="latency muted" data-latency="${esc(w.id)}">${latencyMarkup(w.id)}</span>`}</button>`;
   }).join('')
     + (missingAgents.length ? `<button class="railRow" data-rail="windows" title="${esc(I18N.tr('启动未打开的 Agent'))}"><span class="railIc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></span><span class="lbl">${I18N.tr('启动未打开的 Agent')}</span></button>` : '');
   const row = (act, label, svg, cur) => `<button class="railRow${cur ? ' cur' : ''}" data-rail="${act}" title="${esc(I18N.tr(label))}"><span class="railIc">${svg}</span><span class="lbl">${I18N.tr(label)}</span></button>`;
@@ -262,7 +266,7 @@ function paintRail() {
     ${row('settings', '设置', icGear)}
     ${row('menu', '更多', icDots).replace('class="railRow', 'class="railRow railMore')}
   `;
-  if (railOn) measureLatency(entries.map(w => w.id));
+  if (railOn) measureLatency(entries.filter(w => !w.windowId).map(w => w.id));
 }
 $('rail')?.addEventListener('click', e => {
   const b = e.target.closest('button');

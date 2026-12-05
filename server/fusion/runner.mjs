@@ -89,7 +89,7 @@ export class FusionRunner {
     if (action?.action === 'list_models' && !previous) {
       if (!query.snapshotIds) {
         const apps = action.app === 'all' ? (await this.agent.softwareCapabilities())
-          .filter(row => row.worker && (row.connected || agentDefinitions[row.app]?.fusion?.localWorker === 'backend' && !run.project.host)).map(row => row.app) : [action.app];
+          .filter(row => row.worker && row.connected).map(row => row.app) : [action.app];
         const snapshots = await Promise.all(apps.map(async app => {
           try { return await this.agent.capabilities(run, app, { worker: true }); }
           catch (error) { return { ...nativeCostSnapshot(app, [], null, { read: 'native-model-catalog' }), error: error.message }; }
@@ -649,7 +649,6 @@ export class FusionRunner {
       throw new Error('工作台仍有未结束或结果待核对的执行，请先停止并核对');
     this.commit(next => { next.stopRequested = true; });
     await this.controller.close();
-    this.agent.releaseMainProject(run);
     const targets = new Map();
     for (const binding of run.bindings.filter(row => row.threadId)) {
       const key = JSON.stringify([binding.app, binding.project.id, binding.threadId]);

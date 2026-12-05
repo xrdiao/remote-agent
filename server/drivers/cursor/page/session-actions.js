@@ -93,7 +93,6 @@
       return agentStartupState(app) ? 'mounted' : control('newChat') ? 'toolbar' : '';
     if (catalog === 'projectCreationDraft')
       return agentStartupState(app) && hasComposer() ? { thread: activeThread() } : null;
-    if (catalog === 'projectPlacement') return cursorProjectPlacement(previous);
     if (catalog === 'projectThread') return (async () => {
       const thread = agentStartupState(app, true)?.thread;
       if (!thread || !cursorChatReady(thread)) return null;
@@ -246,30 +245,6 @@
       const composerId = await createCursorComposer(services, placement);
       await services.composer.openComposer(composerId);
       return composerId;
-    })();
-    if (action === 'release') return (async () => {
-      const handles = window.__remoteAgentNativeHandles;
-      const key = JSON.stringify([id, name]);
-      handles?.delete(key);
-      return true;
-    })();
-    if (action === 'createNative') return (async () => {
-      const services = cursorSessionServices();
-      const loaded = id && services.data.getComposerDataIfLoaded(id);
-      const owner = loaded && await nativeSessionContext(app, id);
-      const host = remoteContext?.host || '';
-      const parent = owner && owner.host === host && samePath(owner.cwd, name.root, !host) ? loaded : null;
-      if (!parent && !name.workspacePlacement) throw new Error('主会话尚未在这个 Cursor 窗口就绪');
-      const placement = { name: name.title, ...(name.workspacePlacement ? { workspaceIdentifier: name.workspacePlacement } : {}) };
-      const partialState = { composerId: name.threadId, ...placement, unifiedMode: 'agent',
-        modelConfig: (name.role === 'main' || !parent) && name.model ? { ...parent?.modelConfig,
-          selectedModels: [{ modelId: name.model,
-            parameters: name.effort ? [{ id: 'reasoning_effort', value: name.effort }] : [] }] } : parent?.modelConfig,
-        ...(name.role === 'main' || !parent ? {} : { subagentInfo: { parentComposerId: id, subagentTypeName: 'side-chat' } }) };
-      const composerId = await createCursorComposer(services, partialState, placement, nativeId => {
-        window.__remoteAgentNativeCreations.get(name.requestId).nativeThreadId = nativeId;
-      });
-      return nativeSessionContext(app, composerId);
     })();
     if (action === 'mode') return (async () => {
       const modes = cursorSessionServices(true), option = modes.getAllModes().find(mode => mode.name === name);

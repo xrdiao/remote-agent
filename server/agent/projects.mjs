@@ -12,8 +12,8 @@ import { nativeWindowAt, withNativeWindowRead } from '../native-windows.mjs';
 import { listWindows } from '../windows.mjs';
 import { EDITORS } from '../config.mjs';
 import { PAGE_SRC, helpersCall } from '../page/build.mjs';
-import { fusionProject, fusionWindowInUse } from '../fusion/state.mjs';
-import { trackProjectWindow, storedProjectSession, fusionTargets, orderedProjectWindows } from '../project-windows.mjs';
+import { fusionProject } from '../fusion/state.mjs';
+import { trackProjectWindow, storedProjectSession, orderedProjectWindows } from '../project-windows.mjs';
 import { parseAgentRef } from '../../lib/shared-rules.mjs';
 import { sessionId } from '../../lib/session-library.mjs';
 import { safeHomePath, projectList, createProjectFolder, openFolder } from './project-paths.mjs';
@@ -33,6 +33,14 @@ function appMainPid(port) {
   });
 }
 
+
+async function projectPagesAt(url, signal) {
+  try { return await (await fetch(`${url}/json/list`, { signal })).json(); }
+  catch (error) {
+    if (error.cause?.code !== 'ECONNREFUSED') throw error;
+    return [];
+  }
+}
 
 export const methods = {
   async checkProjectTrust(options = {}, state) {
@@ -126,11 +134,11 @@ export const methods = {
     const target = identity(root);
     return !!target && roots.some(project => (project.host || '') === host && identity(project.root) === target);
   },
-  async useProject(folder, newSession = false, threadId = '', title = '', ownerWindow = '', { reuseOnly = false, desktop = false, desktopApp } = {}) {
+  async useProject(folder, newSession = false, threadId = '', title = '', ownerWindow = '', { reuseOnly = false, desktop = false, desktopApp, app = desktopApp || this.app } = {}) {
     const signal = cdpRead.getStore();
     signal?.throwIfAborted();
     const { real } = safeHomePath(folder);
-    const app = desktopApp || this.app, navigation = AGENT_REGISTRY[app]?.navigation;
+    const navigation = AGENT_REGISTRY[app]?.navigation;
     const sharedEntry = agentDefinitions[app]?.ui?.window?.sharedEntry;
     const backend = !desktopApp && navigation?.backendProject?.call(this, real, newSession, threadId, { desktop });
     if (backend) return this.adapter.attachBackend.call(this, backend);
@@ -142,19 +150,10 @@ export const methods = {
     const ownerId = ownerWindow.replace(/^[^:]+:/, '');
     const tried = new Set();
     const available = async page => {
-      if (this.fusionBinding && (fusionTargets().windows.has(app + ':' + page.id)
-          || fusionWindowInUse({ app, id: page.id }))) return false;
       const state = await this.projectWindowState(page, threadId, this.fusionBinding, app);
       // Reopening the exact native thread only changes the viewer, even when its turn is running.
       if (!this.fusionBinding && threadId && state.thread === threadId.replace(/^tab:/, '')) return true;
       if ((IS_WIN && sharedEntry ? state.agentBusy : state.busy) || state.draft) return false;
-      if (this.fusionBinding) {
-        const inspect = cdp => cdp.evaluate(helpersCall('projectWindowProbe()'));
-        // Every native Fusion carrier must pass the same live dirty/dialog/terminal check.
-        const safety = this.editorCdp?.wsUrl === page.webSocketDebuggerUrl ? await inspect(this.editorCdp)
-          : await withNativeWindowRead(page.webSocketDebuggerUrl, app, page.id, inspect);
-        if (!safety.ready || safety.dirty || safety.dialog || safety.agentBusy || safety.terminalBusy) return false;
-      }
       return true;
     };
     let target, projectPages = [];
@@ -206,14 +205,13 @@ export const methods = {
     target ||= reused;
     const newWindow = !target;
     if (!target) {
-      if (reuseOnly) throw new Error('没有可安全切换的项目窗口，请先在桌面打开所选项目');
       const previous = new Set(projectPages.map(p => p.id));
       const findTarget = async () => {
         return (await matching((await readProjectPages()).filter(p => !previous.has(p.id))))[0];
       };
       this.emit({ t: 'status', ok: true, msg: '正在打开项目窗口…' });
       let launchError;
-      openFolder(real, app, true, !!desktopApp && debuggerUnavailable).catch(error => { launchError = error; });
+      openFolder(real, app, true, (!!desktopApp && debuggerUnavailable) || (navigation?.openLocalProjectDirectly?.() && !previous.size)).catch(error => { launchError = error; });
       const deadline = Date.now() + 25000;
       const launchHint = '请退出编辑器并用支持远程调试的版本启动（端口 ' + new URL(editor.url).port + '），再重试';
       while (!target && Date.now() < deadline) {
@@ -223,14 +221,14 @@ export const methods = {
       }
       if (!target && desktopApp) throw new Error('等待项目调试窗口超时。' + launchHint);
     }
-    if (!target) throw new Error('应用尚未打开所选项目，请检查电脑上的窗口');
+    if (!target) throw new Error(navigation?.windowUnavailable?.() || '应用尚未打开所选项目，请检查电脑上的窗口');
     trackProjectWindow(app, target, real, newWindow);
     const switching = this.switchingThread, previousCdp = this.cdp;
     this.switchingThread = true;
     this.bindingReady = false;
     try {
       let binding;
-      if (this.windowId !== (sharedEntry ? target.id : `${app}:${target.id}`) || !this.cdp) {
+      if (this.app !== app || this.windowId !== (sharedEntry ? target.id : `${app}:${target.id}`) || !this.cdp) {
         if (navigation?.projectChatPage) target = { ...target, ...await navigation.projectChatPage(target) };
         const win = { id: sharedEntry ? app : `${app}:${target.id}`, app,
           title: target.rawTitle || target.title, ws: target.ws || target.webSocketDebuggerUrl, port: editor.url };

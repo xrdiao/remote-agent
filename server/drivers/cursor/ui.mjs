@@ -1,5 +1,4 @@
 import { timing } from '../../task-timing.mjs';
-import { fusionWindowInUse } from '../../fusion/state.mjs';
 import { cursorComposer } from './composer.mjs';
 import { grokUi } from './acp/ui.mjs';
 import { GROK_WINDOW } from './acp/client.mjs';
@@ -11,7 +10,7 @@ import { changeDesktopFiles, desktopUsageContext, showDesktopSettings, terminalP
 import { fusionModelMenu } from '../../apps/capabilities/fusion-model-menu.mjs';
 import { ConversationRef, SessionBinding } from '../../session/binding.mjs';
 import { localFilePath, mod, samePath } from '../../../lib/platform.mjs';
-import { cursorSource, nativeTargets } from '../../native-windows.mjs';
+import { cursorSource } from '../../native-windows.mjs';
 import { editorRoots } from '../../../lib/files.mjs';
 import { helpersCall, PAGE_SRC } from '../../page/build.mjs';
 import { cursorUsage } from '../../agent/primitives.mjs';
@@ -56,19 +55,30 @@ const projectPanelHidden = `(() => {
 // Implementation support; runtime availability comes from the selected view and native menus.
 export const capabilities = agentDefinitions.cursor.ui.capabilities;
 
+const grokAddress = request => {
+  const window = request.windowId || (request.id?.includes(':') ? request.id : '');
+  return { window, backend: window === GROK_WINDOW || window === 'cursor:' + GROK_WINDOW };
+};
+
 export const navigation = {
   openLocalProjectWithoutWindow(request) {
     return this.useProject(request.project.root, false, request.threadId || '', '', request.windowId || '', { desktopApp: 'cursor' });
   },
-  async backendAttach(request) {
-    if (this.fusionBinding) return;
-    if (request.windowId === GROK_WINDOW || isGrokThread(request.threadId) && !request.windowId) return request;
-    if (request.projectSwitch) return;
-    if (!request.windowId && !request.threadId && !request.project?.host
-        && !nativeTargets().some(row => row.app === 'cursor') && (await grokAcp.probe()).available) return request;
+  explicitBackendAttach(request) {
+    const { window, backend } = grokAddress(request);
+    if (backend && request.threadId && !isGrokThread(request.threadId) || window && !backend && isGrokThread(request.threadId))
+      throw new Error('Cursor 的后台与桌面会话不能跨传输打开');
+    if (backend || isGrokThread(request.threadId)) return request;
   },
-  backendProject(root, newSession, threadId) {
-    if (!this.fusionBinding && (isGrokThread(threadId) || !threadId && this.nativeTransport === 'backend'))
+  restoreCompatible(request, saved) {
+    const track = value => grokAddress(value).backend || isGrokThread(value.threadId);
+    return track(request) === track(saved);
+  },
+  openLocalProjectDirectly: () => true,
+  windowUnavailable: () => '所选 Cursor 桌面窗口未就绪，请检查编辑器是否支持 CDP 调试端口并重新选择',
+  backendProject(root, newSession, threadId, { desktop } = {}) {
+    if (desktop && isGrokThread(threadId)) throw new Error('Cursor 的后台与桌面会话不能跨传输打开');
+    if (!desktop && (isGrokThread(threadId) || !threadId && this.nativeTransport === GROK_WINDOW))
       return { project: { root }, newSession, threadId };
   },
   async projectSession(thread, stored) {
@@ -87,8 +97,6 @@ export const navigation = {
 
   async prepareProjectPanel(pending) {
     await this.adapter.ensureProjectPanel.call(this);
-    if (this.fusionBinding && !await this.waitFor('control("model")', 250))
-      throw new Error('主会话的原生模型控件尚未就绪');
     if (!pending.threadId && !pending.newSession) {
       const thread = await this.waitFor(`nativeSessionInfo('cursor', '', 'projectThread', ${JSON.stringify(pending.root)})`, 250);
       if (!thread) throw new Error('Cursor 项目会话尚未就绪，请重试');
@@ -114,7 +122,7 @@ export const navigation = {
     for (const page of projectPages) {
       if (page.title === 'Cursor Agents' && !ownedProjectWindow(app, page.id)) continue;
       const state = await this.projectWindowState(page, '', true);
-      if (state.busy || state.draft || fusionWindowInUse({ app, id: page.id })) continue;
+      if (state.busy || state.draft) continue;
       const cdp = new Cdp(page.webSocketDebuggerUrl);
       let nativeWindowId;
       try {
@@ -194,13 +202,15 @@ export const adapter = {
   attachBackend: grokUi.attach,
   setBackendMode: grokUi.setMode,
   detach: grokUi.detach,
-  async discoverWithoutWindow(report) {
+  async discoverAdditionalWindows(report) {
     const state = await grokAcp.probe();
     if (!state.available) {
       report?.push({ app: 'cursor', windows: 0, error: state.reason });
       return [];
     }
-    return [{ id: 'cursor', app: 'cursor', title: 'Grok', kind: 'local', windowId: GROK_WINDOW }];
+    report?.push({ app: 'cursor', windows: 1, transport: 'cursor:acp' });
+    return [{ id: 'cursor:' + GROK_WINDOW, app: 'cursor', title: 'Grok', kind: 'local',
+      windowId: GROK_WINDOW, transportLabel: 'Grok ACP' }];
   },
   async sessionMissing(selection) {
     if (selection.windowId !== GROK_WINDOW || !isGrokThread(selection.threadId)) return;
@@ -215,6 +225,7 @@ export const adapter = {
   async readPlan(windows, probe, current) {
     for (const win of windows) {
       if (current()) return;
+      if (!win.ws) continue;
       const plan = await probe(win.ws, win.app, win.id, async cdp => {
         return (await cdp.evaluate(helpersCall('readUsage()')))?.plan || '';
       }).catch(() => {});

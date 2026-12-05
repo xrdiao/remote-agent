@@ -38,8 +38,7 @@ export function defineAgentDefinitions(entries) {
         || !['executor', 'orchestrator'].includes(role) || (role === 'executor') !== Boolean(task))
       throw new Error(`Invalid agent definition: ${id}`);
     if (fusion && (role !== 'executor' || !Object.hasOwn(fusion.routes || {}, fusion.kind)
-        || [fusion.localController, fusion.localWorker].some(kind => kind && !fusion.routes[kind])
-        || fusion.replacesWindow && (fusion.routes.window || !fusion.routes[fusion.replacesWindow]?.windowId)))
+        || fusion.kind === 'window' || Object.keys(fusion.routes).length !== 1 || !fusion.routes[fusion.kind].windowId))
       throw new Error(`Invalid Fusion definition: ${id}`);
     if (task && Object.keys(task.transports || {}).length > 1) {
       const routes = task.addressing || {};
@@ -63,15 +62,15 @@ export const agentDefinitions = defineAgentDefinitions([
     id: 'cursor', name: 'Cursor', role: 'executor',
     ui: { overviewOrder: 4, editorBin: 'cursor', chatgpt: { read: true, requiresWindow: true }, project: { grouped: true, exactWindowsCatalog: true, requireConfirmedRoot: true, recoveryCatalog: 'complete' }, chat: { prefetchThinking: true, reopenComposer: true }, menu: { sharedRead: ['model', 'effort'] }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CDP_URL', port: 'CDP_PORT', defaultPort: 9222 }, capabilities: { ...desktopUi } },
     task: { order: 2, catalogOrder: 1, transports: { window: 'cursor:cdp', backend: 'cursor:acp' },
-      addressing: { window: { otherWindows: true }, backend: { windowId: 'backend', create: true,
-        sendModes: ['idle', 'queue'], fencedSubmission: true, directSubmissionFence: true } },
+      addressing: { window: { otherWindows: true, identityScope: 'transport' }, backend: { windowId: 'backend', create: true,
+        identityScope: 'transport', sendModes: ['idle', 'queue'], fencedSubmission: true, directSubmissionFence: true } },
       createTransport: 'cursor:cdp', desktopDispatch: true, legacyDesktopCallback: true,
       exactWindowActions: true, generationBound: true, projectlessContext: true, waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       capabilities: { ...nativeTask, archiveSession: false, nativeQueue: true, steer: true, raQueue: true,
         closeSession: true, sharedSessionDirectory: false, crossTransportActiveInteraction: false } },
-    fusion: { kind: 'window', modelCatalog: { adaptiveIds: ['default', 'auto', 'Auto', 'auto-smart'],
-      adaptiveDescription: 'Cursor 原生 Auto；内部型号未知，按当前软件计费口径比较。' }, projectBoundCarrier: true, clientAssignedThread: true, settingsReceipt: true, guardSingleSession: true,
-      routes: { window: { transport: 'native', ...fusionRoles } } },
+    fusion: { kind: 'acp', modelCatalog: { adaptiveIds: ['default', 'auto', 'Auto', 'auto-smart'],
+      adaptiveDescription: 'Cursor 原生 Auto；内部型号未知，按当前软件计费口径比较。' },
+      routes: { acp: { transport: 'cursor:acp', windowId: 'backend', sharedMainCapacity: true, ...fusionRoles } } },
   },
   {
     id: 'devin', name: 'Devin', role: 'executor',
@@ -81,7 +80,7 @@ export const agentDefinitions = defineAgentDefinitions([
       addressing: { window: { otherWindows: true, create: true }, backend: { windowId: 'backend', create: true, sendModes: ['idle', 'queue'] } },
       createTransport: 'devin:acp', exactWindowActions: true, cancelBinding: 'turn', waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       capabilities: { ...nativeTask, nativeQueue: true, steer: true, sharedSessionDirectory: true, crossTransportActiveInteraction: false } },
-    fusion: { kind: 'backend', localController: 'backend', localWorker: 'backend', replacesWindow: 'backend',
+    fusion: { kind: 'backend',
       routes: { backend: { transport: 'devin:acp', windowId: 'backend', sharedMainCapacity: true, ...fusionRoles } } },
   },
   {
@@ -94,8 +93,7 @@ export const agentDefinitions = defineAgentDefinitions([
       exclusiveNewApproval: true, ownerRelocation: true, capabilities: { ...nativeTask, nativeQueue: true, taskQueue: true, steer: true,
         sharedSessionDirectory: true, crossTransportActiveInteraction: false } },
     fusion: { kind: 'backend', modelCatalog: { providerPrefix: 'openai/' },
-      localController: 'backend', localWorker: 'backend', replacesWindow: 'backend',
-      routes: { backend: { transport: 'backend', windowId: 'backend', sharedMainCapacity: true, ...fusionRoles } } },
+      routes: { backend: { transport: 'codex:app-server', windowId: 'backend', sharedMainCapacity: true, ...fusionRoles } } },
   },
   {
     id: 'opencode', name: 'OpenCode', role: 'executor',
@@ -107,7 +105,7 @@ export const agentDefinitions = defineAgentDefinitions([
       cancellationIsolationBasis: 'native_opencode_cancel_state', approvalViaApi: true,
       defaultEffortAliases: ['default', '默认（服务端）'],
       capabilities: { ...nativeTask } },
-    fusion: { kind: 'api', peerWorker: true, routes: { api: { transport: 'api', windowId: 'opencode', controller: false, worker: true } } },
+    fusion: { kind: 'api', peerWorker: true, routes: { api: { transport: 'opencode:api', windowId: 'opencode', controller: false, worker: true } } },
   },
   {
     id: 'fusion', name: 'Fusion', role: 'orchestrator',
@@ -123,7 +121,7 @@ export const agentDefinitions = defineAgentDefinitions([
       waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       directSubmissionFence: true, imageOnlyInput: true, nativeDefaultApproval: true, retainCancelTurn: true,
       capabilities: { ...nativeTask, raQueue: true, steer: true } },
-    fusion: { kind: 'sdk', localController: 'sdk', localWorker: 'sdk', routes: { sdk: { transport: 'claude:agent-sdk',
+    fusion: { kind: 'sdk', routes: { sdk: { transport: 'claude:agent-sdk',
       windowId: 'claude', controller: true, worker: true, sharedMainCapacity: true } } },
   },
   {
@@ -140,7 +138,7 @@ export const agentDefinitions = defineAgentDefinitions([
       waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       imageOnlyInput: true, nativeDefaultApproval: true, retainCancelTurn: true, cancelBinding: 'turn',
       capabilities: { ...nativeTask, question: false, archiveSession: false, closeSession: true, raQueue: true } },
-    fusion: { kind: 'acp', localController: 'acp', localWorker: 'acp', routes: { acp: {
+    fusion: { kind: 'acp', routes: { acp: {
       transport: 'agy:acp', windowId: 'agy', controller: true, worker: true,
     } } },
   },
@@ -208,7 +206,6 @@ export function taskAddressCapability(app, windowId, key) {
 export const isWindowlessUi = app => ['headless', 'api'].includes(agentDefinitions[app]?.ui?.kind);
 export const isWindowAgent = app => agentDefinitions[app]?.ui?.kind === 'window';
 export const isHeadlessAgent = app => agentDefinitions[app]?.ui?.kind === 'headless';
-export const fusionWindowReplacement = fusion => fusion?.routes?.[fusion.replacesWindow]?.windowId;
 export function sharesFusionMainCapacity(app, windowId) {
   return Object.values(agentDefinitions[app]?.fusion?.routes || {})
     .some(route => route.sharedMainCapacity && route.windowId === windowId);

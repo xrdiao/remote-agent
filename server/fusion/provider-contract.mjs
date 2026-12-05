@@ -1,16 +1,13 @@
-import { fusionWindowReplacement } from '../agents/definitions.mjs';
-
 // Fusion works with native bindings and attempts. The MCP Task Adapter has its own contract.
 const operations = ['create', 'submit', 'stop', 'status', 'subscribe', 'interaction', 'models',
-  'info', 'readTurn', 'content', 'cleanupState', 'cleanup', 'connected'];
+  'open', 'info', 'readTurn', 'content', 'cleanupState', 'cleanup', 'connected'];
 const controllerOperations = ['bindController', 'unbindController', 'toolRequests', 'replyTool', 'toolReplyReceipt'];
 
 export function defineFusionProvider(definition, kind, provider) {
   const route = definition?.fusion?.routes?.[kind];
-  const required = [...operations, ...(kind === 'window' || provider?.controller ? ['action'] : []),
-    ...(kind !== 'window' ? ['open'] : []),
+  const required = [...operations, ...(provider?.controller ? ['action'] : []),
     ...(provider?.controller ? controllerOperations : [])];
-  if (definition?.role !== 'executor' || !route || !provider || provider.app !== definition.id || provider.kind !== kind
+  if (definition?.role !== 'executor' || !route?.windowId || kind === 'window' || !provider || provider.app !== definition.id || provider.kind !== kind
       || provider.name !== definition.name || provider.windowId !== route.windowId
       || provider.transport !== route.transport
       || typeof route.controller !== 'boolean' || typeof route.worker !== 'boolean'
@@ -40,48 +37,26 @@ export function createFusionProviderRegistry(registry) {
     if (!provider) throw new Error(`没有登记 ${app} 的 Fusion 原生传输 ${kind || ''}`.trim());
     return provider;
   }
-  function kindForWindow(app, windowId) {
-    const fusion = routes(app);
-    return Object.keys(fusion?.routes || {}).find(kind => fusion.routes[kind].windowId === windowId && windowId)
-      || (fusion?.routes.window ? 'window' : fusion?.kind);
-  }
   function forContext({ app, backend }) {
-    if (!backend) return requireProvider(app, 'window');
-    const kind = kindForWindow(app, backend);
-    const provider = requireProvider(app, kind);
+    const provider = requireProvider(app);
     if (provider.windowId !== backend) throw new Error('未登记 Fusion 原生传输');
     return provider;
   }
-  function assertLocalProject(provider, project) {
-    if (provider.windowId && project?.host)
+  function forProject(app, project, role, address = '') {
+    const provider = requireProvider(app);
+    if (project?.host)
       throw new Error(`${provider.name} Fusion 仅支持本机项目，请在目标机器的 Remote Agent 上运行 Fusion`);
-  }
-  function forWindow(app, windowId, role, project) {
-    const replacement = project && !project.host && fusionWindowReplacement(routes(app));
-    const provider = requireProvider(app, kindForWindow(app, replacement || windowId));
-    assertLocalProject(provider, project);
-    if (replacement) windowId = replacement;
-    if (provider.windowId && provider.windowId !== windowId)
-      throw new Error('Fusion Binding 不属于已登记原生传输');
+    if (address && address !== provider.windowId)
+      throw new Error('Fusion 已停用窗口传输，请新建后台工作台');
     if (role && !provider[role === 'main' ? 'controller' : 'worker'])
       throw new Error('Fusion 原生传输不支持该执行角色');
     return provider;
   }
   function forBinding(binding) {
-    return forWindow(binding.app, binding.windowId, binding.role, { host: binding.host || binding.project.host });
-  }
-  function forProject(app, project, role, preferred = '') {
-    const fusion = routes(app);
-    const local = role === 'main' ? fusion?.localController : fusion?.localWorker;
-    const kind = !project.host && local && (role === 'worker' || !preferred || preferred === fusion.routes[local].windowId)
-      ? local : preferred ? kindForWindow(app, preferred) : fusion?.kind;
-    const provider = requireProvider(app, kind);
-    assertLocalProject(provider, project);
-    if (!provider[role === 'main' ? 'controller' : 'worker'])
-      throw new Error('Fusion 原生传输不支持该执行角色');
-    return provider;
+    if (!binding.windowId) throw new Error('Fusion Binding 缺少后台传输标识');
+    return forProject(binding.app, { host: binding.host || binding.project?.host }, binding.role, binding.windowId);
   }
   const list = () => Object.keys(registry).map(app => get(app)).filter(Boolean);
   const projectsToSessionLibrary = app => registry[app]?.definition.ui?.sessionLibrary === true;
-  return Object.freeze({ get, register, requireProvider, forContext, forWindow, forBinding, forProject, list, projectsToSessionLibrary });
+  return Object.freeze({ get, register, requireProvider, forContext, forBinding, forProject, list, projectsToSessionLibrary });
 }

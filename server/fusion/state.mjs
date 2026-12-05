@@ -1,4 +1,4 @@
-import { agentDefinitions, fusionWindowReplacement, sharesFusionMainCapacity, taskSessionKey } from '../agents/definitions.mjs';
+import { sharesFusionMainCapacity, taskSessionKey } from '../agents/definitions.mjs';
 import { dispatchQueueChanged, registerDispatchActivity } from '../agent/dispatch-capacity.mjs';
 import { assertNativeSessionUnclaimedByTask } from '../session/task-ownership.mjs';
 import fs from 'node:fs';
@@ -32,18 +32,6 @@ function freeze(value) {
   return value;
 }
 
-function restoreFusionRoutes(run) {
-  for (const binding of run.bindings) {
-    const windowId = fusionWindowReplacement(agentDefinitions[binding.app]?.fusion);
-    if (!windowId || binding.remote) continue;
-    delete binding.reuseWindow;
-    if (!binding.host && !binding.project.host) binding.windowId = windowId;
-  }
-  const mainWindow = fusionWindowReplacement(agentDefinitions[run.main.app]?.fusion);
-  if (mainWindow && !run.project.host && run.main.windowId) run.main.windowId = mainWindow;
-  return run;
-}
-
 export class FusionState {
   #owners = Object.create(null);
   #listeners = new Set();
@@ -63,7 +51,7 @@ export class FusionState {
         if (previous && previous !== run) { conflicts.add(previous); conflicts.add(run); }
         seen.set(key, run);
       };
-      for (const run of Object.values(owners).flatMap(owner => owner.runs).map(restoreFusionRoutes)) {
+      for (const run of Object.values(owners).flatMap(owner => owner.runs)) {
         claim(JSON.stringify(['run', run.id]), run);
         if (!run.removedAt) for (const binding of run.bindings.filter(row => row.threadId))
           claim(JSON.stringify([binding.app, binding.host || '', taskSessionKey(binding.app, binding)]), run);
@@ -247,17 +235,6 @@ export function newFusionRun(deviceId, project, main, tier = 'balanced') {
     attempts: [], bindings: [], events: [], commands: [], effects: [], questions: [], capabilities: [],
     observedMainMessages: [], observedMainTurns: [] };
 }
-export function rememberFusionMainWindow(controller, selection, roots) {
-  const binding = controller.bindings.find(row => row.id === controller.main.bindingId);
-  if (!binding || !agentDefinitions[binding.app]?.fusion?.routes?.window
-      || binding.windowId && agentDefinitions[binding.app]?.fusion?.routes?.backend?.windowId === binding.windowId
-      || binding.app !== selection.app || binding.threadId !== selection.threadId
-      || !roots.some(root => fusionProject(root.root, root.host || '')?.id === binding.project.id)) return;
-  if (binding.windowId === selection.windowId && controller.main.windowId === selection.windowId) return;
-  commitFusion(controller, next => {
-    next.bindings.find(row => row.id === binding.id).windowId = next.main.windowId = selection.windowId;
-  });
-}
 export function fusionEvent(controller, type, data, id = crypto.randomUUID()) {
   const existing = controller.events.find(event => event.id === id);
   if (existing) return existing;
@@ -324,8 +301,8 @@ export function fusionAttemptWorkIds(controller, attempt) {
 export function fusionSummary(controller) {
   // The overview response is available to paired clients. Never publish the
   // internal main owner (it contains native creations and MCP bearer grants).
-  const { app, model, effort, bindingId, windowId, preparing, error, projectTrust, target } = controller.main;
-  const main = { app, model, effort, bindingId, windowId, preparing, error, projectTrust, target };
+  const { app, model, effort, bindingId, windowId, preparing, error, target } = controller.main;
+  const main = { app, model, effort, bindingId, windowId, preparing, error, target };
   return { id: controller.id, computer: controller.computer, title: controller.title, favorite: controller.favorite === true,
     removedAt: controller.removedAt || 0, status: controller.status,
     ...(controller.removal ? { removal: controller.removal } : {}),
@@ -335,8 +312,10 @@ export function fusionSummary(controller) {
     tasks: { done: controller.tasks.filter(task => task.status === 'accepted').length,
       total: controller.tasks.length, running: controller.tasks.filter(task => task.status === 'running').length } };
 }
-export function fusionBindingInUse(app, thread) {
-  return allFusionRuns().some(controller => controller.bindings.some(binding => binding.role !== 'main' && binding.app === app && binding.threadId === thread
+export function fusionBindingInUse(app, threadId, windowId) {
+  const key = taskSessionKey(app, { threadId, windowId });
+  return allFusionRuns().some(controller => controller.bindings.some(binding => binding.role !== 'main' && binding.app === app
+    && taskSessionKey(app, binding) === key
     && controller.attempts.some(attempt => attempt.bindingId === binding.id && NATIVE_UNSETTLED.includes(attempt.status))));
 }
 export function fusionSessionReserved(value) {
@@ -351,17 +330,6 @@ export function fusionSessionReserved(value) {
       && [creation.nativeThreadId, creation.requestedThreadId]
         .some(threadId => threadId && taskSessionKey(app, { threadId, windowId: creation.windowId }) === key))));
 }
-export function fusionWindowInUse(window) {
-  if (!agentDefinitions[window.app]?.fusion?.routes.window) return false;
-  const target = String(window.id).replace(/^(cursor|devin):/, '');
-  return allFusionRuns().some(controller => [...controller.agents, controller.main].some(owner => owner.creations?.some(creation =>
-    ['creating', 'unknown'].includes(creation.status) && creation.app === window.app && creation.windowId === target))
-    || controller.attempts.some(attempt => NATIVE_UNSETTLED.includes(attempt.status)
-    && controller.bindings.some(binding => binding.id === attempt.bindingId && binding.app === window.app
-      && binding.windowId.replace(/^(cursor|devin):/, '') === target)));
-}
-
-// Shared native project identity, also used by ordinary sessions.
 export function fusionProject(root, host = '') {
   root = host ? root : localFilePath(root);
   if (!root || !(host ? path.posix : path).isAbsolute(root)) return null;

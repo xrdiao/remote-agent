@@ -97,7 +97,6 @@ function setup() {
     getComposerHandleById: async id => id === thread ? handle : createdComposers.get(id) ?? null,
     async persistComposerWorkspacePlacement(id, placement) {
       creation.push(['persist', id, placement]);
-      if (state.failCreationPersistence) throw Error('placement write failed');
     },
     async syncComposerHeadersFromCanonicalStorage() { creation.push(['sync']); },
     getComposerDataIfLoaded: id => id === thread ? target : null,
@@ -495,25 +494,11 @@ test('Cursor project creation writes and refreshes workspace placement before op
   assert.equal(creation[3][1], creation[0][1]);
 });
 
-test('Cursor native creation records its ID before persistence and reuses the failed receipt without creating again', async () => {
-  const { api, state, creation } = setup();
-  const request = { requestId: 'cursor-creation-fixture', threadId: 'requested-native',
-    title: 'isolated fixture', root: project, role: 'main',
-    workspacePlacement: { id: 'qa-workspace', uri: { scheme: 'file', path: project } } };
-  state.failCreationPersistence = true;
-  const attempt = () => api.nativeSessionAction('cursor', thread, 'create', request);
-  await assert.rejects(attempt(), /placement write failed/);
-  const observed = await api.nativeSessionInfo('cursor', thread, 'creation', request.requestId);
-  assert.equal(observed.status, 'created_context_pending');
-  assert.equal(observed.nativeThreadId, request.threadId);
-  state.failCreationPersistence = false;
-  await assert.rejects(attempt(), /placement write failed/);
-  assert.deepEqual(creation.map(([action]) => action), ['create','persist']);
-
-  const bound = await api.nativeSessionAction('cursor', thread, 'create', {
-    ...request, requestId: 'cursor-another-creation-fixture', threadId: 'another-native',
-  });
-  assert.equal(bound.cwd, project);
-  assert.equal(bound.threadId, 'another-native');
-  assert.deepEqual(creation.map(([action]) => action), ['create','persist','create','persist','sync']);
+test('retired Cursor Fusion window creation never calls the desktop composer', async () => {
+  const { api, creation } = setup();
+  await assert.rejects(api.nativeSessionAction('cursor', thread, 'create', {
+    requestId: 'old-fusion-creation', threadId: 'requested-native', title: 'isolated fixture', root: project,
+    role: 'main', workspacePlacement: { id: 'qa-workspace', uri: { scheme: 'file', path: project } },
+  }), /不支持这个操作/);
+  assert.deepEqual(creation, []);
 });

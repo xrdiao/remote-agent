@@ -15,8 +15,8 @@ export function createGrokDriver(runtime = grokAcp) {
       listSessions: project => runtime.list(project),
       readSession: binding => runtime.exact(binding),
       readHistory: binding => runtime.history(binding),
-      async createSession(binding, { beforeCreate, onCreated } = {}) {
-        const exact = await runtime.create(binding, beforeCreate);
+      async createSession(binding, { beforeCreate, onCreated, mcpServers } = {}) {
+        const exact = await runtime.create(binding, beforeCreate, mcpServers);
         await onCreated?.(exact);
         return { binding: exact, outcome: 'submitted', proof: evidence('creation', exact) };
       },

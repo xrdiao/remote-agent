@@ -406,18 +406,6 @@
     return await manager.interruptConversation(id, 'user-stop', turn.turnId) === turn.turnId;
   };
 
-  const bindCodexWindow = async (id, context) => {
-    const host = context.host || 'local', scopes = codexHistoryScopes(), manager = codexConversationManager(id, scopes, host);
-    const client = manager || codexConnectedRpc(host, scopes);
-    if (!client) throw new Error('Codex 原生会话连接尚未就绪');
-    const conversation = await codexRpcCall(client, 'getConversation', id);
-    if (!conversation || (manager ? manager.needsResume(id) : conversation.resumeState !== 'resumed')) {
-      const state = await codexRpcCall(client, 'resumeConversation', { conversationId: id, model: null, reasoningEffort: null,
-        workspaceRoots: context.roots.map(row => row.root), collaborationMode: conversation?.latestCollaborationMode || null });
-      if (state.status === 'not-ready') throw new Error('Codex 原生会话尚未就绪');
-    }
-  };
-
   const inspectCodexWindowArchive = async id => {
     const host = remoteContext?.host || 'local', scopes = codexHistoryScopes();
     const client = codexConversationManager(id, scopes, host) || codexConnectedRpc(host, scopes);

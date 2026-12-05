@@ -10,7 +10,7 @@ const identity = session => ({ app: windowId, threadId: session.id, host: '', cw
 const bindingOf = ({ native }) => openCodeBinding(native.threadId, native.cwd);
 
 export const fusionOpenCode = {
-  app: windowId, name: 'OpenCode', kind: 'api', transport: 'api', controller: false, worker: true, windowId,
+  app: windowId, name: 'OpenCode', kind: 'api', transport: 'opencode:api', controller: false, worker: true, windowId,
   async connected() {
     return openCodeDriver.runtime.probe(AbortSignal.timeout(2500));
   },

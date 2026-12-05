@@ -393,7 +393,7 @@
       const context = await nativeSessionContext(app, id);
       return nativeConversationChat(true, 160, previous, context);
     })();
-    if (catalog === 'cleanup' || catalog === 'name') return nativeSessionCleanup(app, id);
+    if (catalog === 'cleanup') return nativeSessionCleanup(app, id);
     if (catalog === 'dispatchTarget') return dispatchNativeTarget(app, previous);
     if (catalog === 'dispatchSettings') return desktopDispatchSettings(app, id);
     if (catalog === 'dispatchWindow') return desktopDispatchWindow(app, id);
@@ -431,18 +431,7 @@
       return value ? { status: value.status, context: value.context, nativeThreadId: value.nativeThreadId, error: value.error } : null;
     }
     if (catalog === 'actions') return nativeSessionInfo(app, id);
-    if (catalog === 'tools') return fusionNativeTools.requests(app, id);
-    if (catalog === 'sendError') return window.__remoteAgentNativeSubmissions?.get(previous) || null;
-    if (catalog === 'bind') return (async () => {
-      if (app === 'devin') return devinReadSession(id, () => nativeSessionContext(app, id));
-      const context = await nativeSessionContext(app, id);
-      if (app === 'cursor') {
-        const handles = window.__remoteAgentNativeHandles ||= new Map();
-        const key = JSON.stringify([id, previous]);
-        if (!handles.has(key)) handles.set(key, await cursorSessionServices().data.getComposerHandleById(id));
-      } else if (app === 'codex') await bindCodexWindow(id, context);
-      return context;
-    })();
+    if (app === 'devin' && catalog === 'bind') return devinReadSession(id, () => nativeSessionContext(app, id));
     if ((app === 'cursor' || app === 'devin') && catalog === 'settingsMenu') return (async () => {
       const context = await nativeSessionContext(app, id);
       const menu = nativeSettingMenu(app, id, previous);
@@ -527,10 +516,7 @@
       });
       return record.promise;
     }
-    if (action === 'bindTools') return fusionNativeTools.bind(app, id, name);
     if (action === 'cleanup') return nativeSessionCleanup(app, id, true);
-    if (action === 'unbindTools') return fusionNativeTools.unbind(app, id, name);
-    if (action === 'toolReply') return fusionNativeTools.reply(app, id, name);
     if (action === 'createDispatch') {
       const windowState = desktopDispatchWindow(app, id);
       if (!windowState?.ready || windowState.waiting || windowState.draft)

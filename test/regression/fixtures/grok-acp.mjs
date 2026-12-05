@@ -49,10 +49,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   const row = sessions.get(params?.sessionId);
   switch (method) {
     case 'initialize':
-      return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, close: {} } },
+      return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true }, sessionCapabilities: { list: {}, close: {} } },
         authMethods: [{ id: 'grok.com' }] });
     case 'session/new': {
-      const next = { ...initial, cwd: params.cwd, sessionId: randomUUID(), replay: [], open: true };
+      const next = { ...initial, cwd: params.cwd, sessionId: randomUUID(), replay: [], mcpServers: params.mcpServers, open: true };
       sessions.set(next.sessionId, next);
       return reply({ sessionId: next.sessionId, ...state(next) });
     }
@@ -63,6 +63,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     case 'session/load':
       if (!row || row.cwd !== params.cwd) return fail(-32602, 'wrong project');
       row.open = true;
+      row.mcpServers = params.mcpServers;
       for (const event of row.replay) update(row.sessionId, event);
       return reply(state(row));
     case 'session/close':
@@ -98,6 +99,27 @@ createInterface({ input: process.stdin }).on('line', line => {
             { optionId: 'allow-all', kind: 'allow_always' },
           ],
         } });
+      }
+      if (text === 'native refusal') {
+        sendAssistant(turn, 'fixture refusal');
+        return finish(turn, 'refusal');
+      }
+      if (text === 'fusion tools') {
+        const tool = { sessionUpdate: 'tool_call', toolCallId: 'native-mcp-tool', status: 'in_progress',
+          _meta: { 'x.ai/toolName': 'mcp__ra-fusion__ra_fusion' }, rawInput: { action: 'list_work' } };
+        update(row.sessionId, tool);
+        const rpc = (id, method, params) => fetch(row.mcpServers[0].url, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+        }).then(response => response.json()).then(frame => {
+          if (frame.error) throw Error(frame.error.message);
+          return frame.result;
+        });
+        return rpc(1, 'initialize', { protocolVersion: '2025-03-26' })
+          .then(() => rpc(2, 'tools/list', {}))
+          .then(({ tools }) => rpc(3, 'tools/call', { name: tools[0].name, arguments: tool.rawInput }))
+          .then(result => { sendAssistant(turn, result.content[0].text); finish(turn, 'end_turn'); },
+            () => finish(turn, 'refusal'));
       }
       if (text === 'cancel me') return sendAssistant(turn, 'partial');
       if (text === 'late') {

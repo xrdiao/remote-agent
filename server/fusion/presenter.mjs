@@ -1,3 +1,4 @@
+import { getFusionProvider } from '../agents/registry.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
 import crypto from 'node:crypto';
 import { fusionSummary, NATIVE_UNSETTLED, stateOfFusionRun } from './state.mjs';
@@ -106,7 +107,7 @@ function taskBoard(run, tasks, runner) {
       deliveries: work.deliveries.map((row, index) => ({ index, summary: row.summary })) })) };
 }
 function controllerView(run, tasks, index, runner, attention) {
-  const { app, model, effort, bindingId, windowId, error, projectTrust } = run.main;
+  const { app, model, effort, bindingId, windowId, error } = run.main;
   const preparing = !!runner?.settingUp;
   const failure = stateOfFusionRun(run).failures.get(JSON.stringify(['write', run.deviceId, run.id, '']));
   const counts = { run: 0, wait: 0, done: 0, err: 0, idle: 0 };
@@ -139,11 +140,11 @@ function controllerView(run, tasks, index, runner, attention) {
     run.works.map(work => [work.id, work.status, work.deliveries.map(row => [row.mainAttemptId, row.nativeTurnId, row.endedAt])]),
   ])).digest('hex') : '';
   const binding = run.bindings.find(row => row.id === bindingId);
-  const nativeWindowId = binding && (agentDefinitions[binding.app]?.ui?.window?.sharedEntry || binding.windowId.startsWith(binding.app + ':')
-    ? binding.windowId : `${binding.app}:${binding.windowId}`);
-  const target = binding ? { computer: run.computer, win: agentDefinitions[binding.app]?.ui?.window?.sharedEntry ? binding.app : nativeWindowId,
-    windowId: nativeWindowId, threadId: binding.threadId, project: { root: binding.project.root, host: binding.host || '' } } : null;
-  return { ...fusionSummary(run), ...(failure || runner?.writeBlocked ? { blockedReason: 'Fusion 状态写入失败，请检查 Relay 日志并继续核对' } : {}), main: { app, model, effort, bindingId, windowId, preparing, error, projectTrust, target },
+  const target = binding && getFusionProvider(binding.app)?.windowId === binding.windowId ? {
+    computer: run.computer, win: binding.app, windowId: binding.windowId, threadId: binding.threadId,
+    project: { root: binding.project.root, host: binding.host || '' },
+  } : null;
+  return { ...fusionSummary(run), ...(failure || runner?.writeBlocked ? { blockedReason: 'Fusion 状态写入失败，请检查 Relay 日志并继续核对' } : {}), main: { app, model, effort, bindingId, windowId, preparing, error, target },
     internalInputs: run.attempts.filter(row => row.kind === 'main' && row.origin === 'events' && row.native?.messageId)
       .map(row => ({ threadId: row.native.threadId, messageId: row.native.messageId })),
     overview: { state, resultKey, counts, apps: [...new Set([app, ...tasks.map(row => row.app)].filter(Boolean))], attention,

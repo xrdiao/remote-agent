@@ -29,7 +29,8 @@ export const methods = {
         if (batch.cancelled || this.app !== app) break;
         try {
           const id = sessionId(app, row.id);
-          const fusion = fusionBindingInUse(app, id);
+          const windowId = /^(?:project|thread):/.test(row.id) ? parseAgentRef(row.id).windowId : this.windowId;
+          const fusion = fusionBindingInUse(app, id, windowId);
           if (row.running || fusion) throw new Error('会话正在运行，已跳过');
           if (remove) await remove(row);
           else if (this.adapter?.archiveBatchSession) await this.adapter.archiveBatchSession.call(this, row);

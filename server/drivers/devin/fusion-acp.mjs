@@ -1,7 +1,6 @@
 import { fileURLToPath } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
+import { createAcpFusionToolObserver } from '../shared/acp-fusion-tools.mjs';
 import { fusionMcp } from '../../fusion/mcp.mjs';
-import { timing } from '../../task-timing.mjs';
 import { DEVIN_ACP, DEVIN_ACP_WINDOW } from './acp/client.mjs';
 import { createDevinAcpDriver } from './acp/driver.mjs';
 import { devinAcp, devinAcpBinding, devinProject, devinReplayResult } from './acp/state.mjs';
@@ -15,33 +14,12 @@ const userIds = rows => rows.filter(row => row.role === 'user' && row.nativeId).
 const pending = turn => Boolean(turn?.pending.size);
 const nativeSettings = config => ({ model: config?.model?.value || '', effort: config?.effort?.value || '' });
 
-function identifyTool(runtime, context, { tool, arguments: args }) {
-  const { ref } = context, turn = runtime.active.get(ref.threadId);
-  if (!same(turn, ref) || turn.binding.deviceId !== ref.deviceId || !runtime.owns(turn))
-    throw Error('未核对到 Devin 主控的原生轮次');
-  return new Promise((resolve, reject) => {
-    const finish = (error, result) => {
-      clearTimeout(timer);
-      runtime.off('change', observe);
-      if (error) reject(error); else resolve(result);
-    };
-    const observe = () => {
-      if (!runtime.owns(turn)) return finish(Error('Devin 原生轮次已结束'));
-      const matches = [...turn.tools.values()].filter(row => row._meta?.['cognition.ai/toolName'] === toolName(tool)
-        && ['pending', 'in_progress'].includes(row.status) && isDeepStrictEqual(row.rawInput, args));
-      if (matches.length > 1) return finish(Error('Devin 原生工具调用参数相同，无法确认归属'));
-      const id = matches[0]?.toolCallId;
-      if (turn.accepted && id) finish(null, { id, params: {
-        threadId: ref.threadId, turnId: turn.requestId, callId: id, tool, arguments: args,
-      } });
-    };
-    const timer = setTimeout(() => finish(Error('Devin 原生 MCP 调用未确认')), timing('fusion_tool_receipt'));
-    runtime.on('change', observe);
-    observe();
-  });
-}
-
 export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpDriver(runtime), mcp = fusionMcp } = {}) {
+  const observeTool = createAcpFusionToolObserver(runtime, {
+    label: 'Devin', tools: turn => [...turn.tools.values()],
+    matches: (row, tool) => row._meta?.['cognition.ai/toolName'] === toolName(tool),
+  });
+
   function running(ref) {
     const turn = runtime.active.get(ref.threadId);
     return same(turn, ref) && !turn.terminal ? turn : null;
@@ -169,7 +147,7 @@ export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpD
       await this.prepareProject();
       const channel = await mcp.bind(binding, {
         tools: spec.tools, instructions: spec.instructions,
-        identify: args => identifyTool(runtime, context, args), changed: () => context.fusionChanged?.(),
+        identify: args => observeTool(context.ref, args), changed: () => context.fusionChanged?.(),
         recordConfig: config => agent.commit(run, next => { next.bindings.find(row => row.id === binding.id).mcp = config; }),
       });
       channel.stdio = { name: channel.config.name, command: process.execPath, args: [entry],

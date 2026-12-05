@@ -53,7 +53,8 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
 
   function publish(view, sent) {
     if (!view.acpWindowView || !view.connectionView.matchesDelivery()) return false;
-    const binding = ref(view), native = runtime.active.get(binding.threadId);
+    const binding = ref(view), active = runtime.active.get(binding.threadId);
+    const native = active?.binding.projectPath === binding.projectPath ? active : null;
     if (native?.rows) view.acpWindowView.history = { rows: native.rows, config: native.config };
     const { history, count } = view.acpWindowView;
     view.emit({ t: 'chat', sel: view.selectionKey(),
@@ -164,7 +165,7 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
         ...await acpReferencedFiles(current, mentions), ...await Promise.all(files.map(([, file]) => acpImageUpload(file)))];
       const result = await driver.submission.send(binding, { mode: 'start', native: {
         requestId: id, content,
-        ...(main && { mcpServers: [main.fusionMcp.stdio] }),
+        ...(main && { mcpServers: [main.fusionMcp.stdio || main.fusionMcp.config] }),
         beforeSubmit: () => {
           current.assertCurrent(this);
           if (files.some(([id, file]) => uploads.get(id) !== file || !file.pending || file.sel !== draft))

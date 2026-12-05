@@ -99,21 +99,13 @@ async function create(c, wire, slot, budget) {
   await c.persistResources();
   const config = `fusionStates.get(fusionViewKey(${attr(c.computer)},${attr(run.id)},{kind:'config'}))`;
   await b.wait(`!!document.getElementById('fusionConfigForm')&&fusionViewOwner?.runId===${attr(run.id)}`, '本轮工作台设置');
-  const waitModel = () => b.wait(`(()=>{
+  const model = await b.wait(`(()=>{
     const row=${config};
     if(!row || row.main.preparing)return null;
     if(row.main.error)return {error:row.main.error};
-    if(row.main.projectTrust)return {trust:true};
     const model=document.querySelector('#fusionConfigForm [name="model"] option:not([value=""])');
     return model ? {id:model.value} : null;
   })()`, '原生主模型就绪', 55000);
-  let model = await waitModel();
-  if (model.trust) {
-    if (!await b.has('[data-project-trust="yes"]')) await b.click('[data-fusion-trust]');
-    await b.click('[data-project-trust="yes"]');
-    await b.wait(`!(${config})?.main.projectTrust`, '隔离项目的原生信任处理完成', 55000);
-    model = await waitModel();
-  }
   if (model.error) throw new Error('原生主控准备失败：' + model.error);
   await b.select('#fusionConfigForm [name="model"]', model.id);
   const effort = await b.read('document.querySelector(\'#fusionConfigForm [name="effort"]\')?.options[1]?.value');

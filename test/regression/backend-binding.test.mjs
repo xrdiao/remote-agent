@@ -160,12 +160,13 @@ test('Codex merges local App Server rows with live desktop and remote rows witho
   assert.deepEqual(Array.from(result, row => row.id), ['thread:editor-fixture:listed-local', 'thread:editor-fixture:remote-id']);
 });
 
-test('Fusion uses only App Server for Codex, including the original local thread of an old binding', async () => {
+test('Fusion uses only App Server for Codex, and rejects old window bindings without changing their thread IDs', async () => {
   const project = fusionProject(scope), remote = fusionProject('/remote/project', 'fixture-ssh');
   const backend = fusionProviders.get('codex', 'backend');
   assert.equal(fusionProviders.get('codex', 'window'), null);
   for (const role of ['main', 'worker']) {
-    assert.equal(fusionProviders.forProject('codex', project, role, 'prior-window'), backend);
+    assert.equal(fusionProviders.forProject('codex', project, role), backend);
+    assert.throws(() => fusionProviders.forProject('codex', project, role, 'prior-window'), /已停用窗口传输/);
     assert.throws(() => fusionProviders.forProject('codex', remote, role), /目标机器的 Remote Agent/);
   }
   const old = { id: 'old-main', role: 'main', app: 'codex', windowId: 'prior-window', reuseWindow: true,
@@ -177,12 +178,12 @@ test('Fusion uses only App Server for Codex, including the original local thread
   }) } });
   memory.initialize();
   const run = memory.find('old-run');
-  assert.equal(run.main.windowId, 'backend');
-  assert.equal(run.bindings[0].windowId, 'backend');
+  assert.equal(run.main.windowId, 'prior-window');
+  assert.equal(run.bindings[0].windowId, 'prior-window');
   assert.equal(run.bindings[0].threadId, old.threadId);
-  assert.equal(run.bindings[0].reuseWindow, undefined);
+  assert.equal(run.bindings[0].reuseWindow, true);
   assert.equal(run.bindings[1].windowId, 'prior-window');
-  assert.equal(run.bindings[1].reuseWindow, undefined);
+  assert.equal(run.bindings[1].reuseWindow, true);
 
   const reads = [];
   let nativeCwd = scope;
@@ -193,12 +194,13 @@ test('Fusion uses only App Server for Codex, including the original local thread
   } };
   const providers = createFusionProviderRegistry({ codex: { definition: agentDefinitions.codex, fusion: { backend: provider } } });
   const agent = new FusionAgent({ providers });
-  agent.carrierFor = () => assert.fail('Codex Fusion used CDP');
-  assert.equal((await agent.openBinding(run, old)).native.threadId, old.threadId);
+  const canonical = { ...old, windowId: 'backend' };
+  await assert.rejects(agent.openBinding(run, old), /已停用窗口传输/);
+  assert.equal((await agent.openBinding(run, canonical)).native.threadId, old.threadId);
   await assert.rejects(agent.openBinding(run, oldRemote), /目标机器的 Remote Agent/);
   assert.deepEqual(reads, [old.threadId]);
   nativeCwd = path.join(scope, 'different-project');
-  await assert.rejects(agent.openBinding(run, old), /原生会话身份或项目.*不一致/);
+  await assert.rejects(agent.openBinding(run, canonical), /原生会话身份或项目.*不一致/);
 });
 
 test('selecting a remote Codex Fusion project is rejected before a workbench is saved', () => {

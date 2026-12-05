@@ -196,3 +196,82 @@ test('Grok never confirms a terminal receipt bearing a different native session 
   assert.equal(turn.reason, 'grok_acp_receipt_invalid');
   assert.equal(turn.resultId, undefined);
 });
+
+test('Grok Fusion sends only on its project and session and settles complete, rejected, lost and cancelled turns', async t => {
+  const { createGrokFusion } = await import('../../server/drivers/cursor/acp/fusion.mjs');
+  const cli = runtime(t), provider = createGrokFusion({ runtime: cli });
+  const ref = await cli.create(binding());
+  const context = await provider.open({ id: 'worker', threadId: ref.threadId, project: { root }, role: 'worker' });
+  const run = async (id, text) => {
+    const result = await provider.submit(null, context, { requestId: id, text });
+    const turn = cli.find(context.ref, id);
+    assert.equal(result.turnId, id);
+    return turn;
+  };
+  const completed = await run('fusion-complete', 'fixture complete');
+  await completed.completion.promise;
+  const read = async (turn, view = context) => provider.readTurn(null, view, { id: turn.requestId, generationId: turn.requestId });
+  assert.equal((await read(completed)).completed, true);
+  assert.equal((await read(completed)).text, 'fixture response');
+  const wrong = { ...context, ref: { ...context.ref, projectPath: other } };
+  assert.deepEqual(await read(completed, wrong), { threadId: ref.threadId, ids: [] });
+  const failed = await run('fusion-failed', 'native refusal');
+  await failed.completion.promise;
+  const { ended, completed: succeeded, error } = await read(failed);
+  assert.deepEqual([ended, succeeded, error], [true, false, 'refusal']);
+  const pending = await run('fusion-cancel', 'permission');
+  const request = await pendingPermission(cli, pending);
+  assert.equal((await provider.status(null, context)).state.waiting, 'approval');
+  await assert.rejects(async () => provider.stop(null, context, { turnId: 'wrong' }), /已变化/);
+  await provider.stop(null, context, { turnId: pending.requestId });
+  await pending.completion.promise;
+  assert.equal(pending.pending.has(request.id), false);
+  assert.equal((await read(pending)).stopped, true);
+  assert.equal((await provider.status(null, context)).state.waiting, '');
+  cli.turns.delete(completed.requestId);
+  const lost = await read(completed);
+  assert.equal(lost.error, 'grok_acp_native_turn_lost');
+  assert.equal(lost.ended, true);
+  assert.equal(lost.completed, false);
+  const disconnected = await run('fusion-disconnected', 'cancel me');
+  disconnected.client.close();
+  await disconnected.completion.promise;
+  const broken = await read(disconnected);
+  assert.equal(broken.ended, true);
+  assert.equal(broken.completed, false);
+  assert.match(broken.error, /closed/);
+});
+
+test('Grok Fusion injects loopback MCP at creation and reload and correlates a native tool call', async t => {
+  const { createGrokFusion } = await import('../../server/drivers/cursor/acp/fusion.mjs');
+  const { FusionMcpServer } = await import('../../server/fusion/mcp.mjs');
+  const cli = runtime(t), provider = createGrokFusion({ runtime: cli, mcp: new FusionMcpServer() });
+  const creation = { id: 'creation' }, run = { main: { creations: [creation] }, bindings: [] };
+  const agent = { commit(state, edit) { return edit(state); } };
+  const spec = { role: 'main', root, tools: [{ name: 'ra_fusion', inputSchema: { type: 'object' } }], instructions: 'fixture' };
+  const native = await provider.create(agent, null, spec, run, creation);
+  assert(creation.mcp?.port);
+  const row = { id: 'main', project: { root }, role: 'main', threadId: native.threadId, mcp: creation.mcp };
+  run.bindings.push(row);
+  run.main.bindingId = row.id;
+  const ctx = await provider.open(row);
+  await provider.bindController(agent, ctx, run, spec);
+  t.after(() => provider.unbindController(agent, ctx));
+  for (const id of ['fusion-first', 'fusion-reloaded']) {
+    const notice = Promise.withResolvers(), timer = setTimeout(() => notice.reject(Error('No native MCP call observed')), 2500);
+    ctx.fusionChanged = notice.resolve;
+    try {
+      const receipt = await provider.submit(agent, ctx, { requestId: id, text: 'fusion tools' });
+      assert.equal(receipt.turnId, id);
+      await notice.promise;
+      const [request] = provider.toolRequests(agent, ctx);
+      assert.equal(request.params.turnId, id);
+      assert.equal(request.id, 'native-mcp-tool');
+      await provider.replyTool(agent, ctx, request, { success: true, contentItems: [{ type: 'inputText', text: 'verified tool' }] });
+      const turn = cli.find(ctx.ref, id);
+      await turn.completion.promise;
+      assert.equal(turn.state, 'completed');
+      assert.equal(turn.output, 'verified tool');
+    } finally { clearTimeout(timer); }
+  }
+});

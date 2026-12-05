@@ -1,3 +1,4 @@
+import { fusionSessionKey } from '../../project-windows.mjs';
 import path from 'node:path';
 import { samePath, localFilePath } from '../../../lib/platform.mjs';
 import { readLibrary, sessionId, publishSessionChange } from '../../../lib/session-library.mjs';
@@ -77,7 +78,7 @@ function collect({ selection, selectedThread, now, excluded, projectId, collecte
   const codexDirectory = liveCodexCatalog(now);
   for (const row of records) {
     const record = readLibrary().codex?.[row.id];
-    if (record?.archived || record?.deleted || excluded.sessions.has('codex:' + row.id)) continue;
+    if (record?.archived || record?.deleted || excluded.sessions.has(fusionSessionKey('codex', row.id, CODEX_BACKEND))) continue;
     const workspace = localFilePath(row.cwd), key = projectId('codex', workspace, '', CODEX_BACKEND);
     const desktop = collected.get(JSON.stringify([key, row.id]))?.value;
     collected.delete(JSON.stringify([key, row.id]));

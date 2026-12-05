@@ -37,25 +37,15 @@ function fusionView(message, kind = 'config') {
 function emitFusionView(session, run, message, type = 'fusionState') {
   const view = fusionView(message);
   session.emit({ t: type, computer: run.computer, runId: run.id, requestId: message.requestId,
-    view, run: fusionRunView(run, view), ...(run.main.projectTrust ? { projectTrust: run.main.projectTrust } : {}) });
+    view, run: fusionRunView(run, view) });
 }
 async function prepare(session, run, message, project = false) {
   const runner = fusionRunner(run);
   await runner.setup(async () => {
     try {
-      if (project || !run.main.windowId) {
-        const result = await runner.agent.prepareProject(run, message);
-        if (result.trust || result.declined) {
-          runner.commit(next => {
-            next.main.projectTrust = result.trust || null;
-            next.main.error = result.declined ? '项目保持限制模式，尚未启用主 Agent' : '';
-          });
-          return;
-        }
-      }
+      if (project || !run.main.windowId) await runner.agent.prepareProject(run);
       const snapshot = await runner.agent.capabilities(run, run.main.app);
       runner.commit(next => {
-        delete next.main.projectTrust;
         next.capabilities.unshift(snapshot);
         next.main.error = '';
       });
@@ -153,7 +143,7 @@ export const FUSION_OWNER = {
       if (switching && run.main.creations?.some(row => ['creating', 'unknown'].includes(row.status)))
         throw new Error('原生创建结果待核对，暂时无法更换主软件');
       runner.commit(next => {
-        if (switching) Object.assign(next.main, { windowId: '', error: '', projectTrust: null });
+        if (switching) Object.assign(next.main, { windowId: '', error: '' });
         if (main) Object.assign(next.main, main);
         if (message.tier) {
           if (!FUSION_TIERS[message.tier]) throw new Error('未知成本档位');
@@ -166,7 +156,6 @@ export const FUSION_OWNER = {
         if (!message.enable && next.main.bindingId && previous !== JSON.stringify({ tier: next.tier, budget: next.budget }))
           fusionEvent(next, 'configuration', { tier: next.tier, budget: next.budget });
       });
-      if (switching) runner.agent.releaseMainProject(run);
       if (message.enable) {
         if (!run.main.model) throw new Error('请先选择主模型与思考强度');
         await runner.agent.prepareMain(run);
@@ -186,8 +175,7 @@ export const FUSION_OWNER = {
       if (main.app !== run.main.app) {
         if (run.main.creations?.some(row => ['creating', 'unknown'].includes(row.status)))
           throw new Error('原生创建结果待核对，暂时无法更换主软件');
-        runner.commit(next => Object.assign(next.main, main, { windowId: '', error: '', projectTrust: null }));
-        runner.agent.releaseMainProject(run);
+        runner.commit(next => Object.assign(next.main, main, { windowId: '', error: '' }));
       }
     }
     return prepare(this, run, message);

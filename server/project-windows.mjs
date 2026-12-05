@@ -1,4 +1,4 @@
-import { agentDefinitions, isWindowAgent } from './agents/definitions.mjs';
+import { agentDefinitions, isWindowAgent, taskSessionKey } from './agents/definitions.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from '../lib/auth.mjs';
@@ -11,7 +11,7 @@ import { Cdp } from './cdp.mjs';
 import { codexWindows } from './drivers/codex/window/index.mjs';
 import { editorRoots } from '../lib/files.mjs';
 import { helpersCall } from './page/build.mjs';
-import { fusionWindowInUse, allFusionRuns } from './fusion/state.mjs';
+import { allFusionRuns } from './fusion/state.mjs';
 import { fusionViewers } from './fusion/presenter.mjs';
 import { windowLeased, leaseWindow } from './window-use.mjs';
 import { nativeTargets, nativeWindowAt, withNativeWindowRead } from './native-windows.mjs';
@@ -55,14 +55,13 @@ export function fusionTargets() {
   const sessions = new Set(), mainSessions = new Set();
   for (const run of allFusionRuns({ removed: true })) for (const binding of run.bindings) {
     if (!binding.threadId || binding.role === 'main' && run.removedAt) continue;
-    const targets = binding.role === 'main' ? mainSessions : sessions;
-    targets.add(binding.app + ':' + sessionId(binding.app, binding.threadId));
+    const key = fusionSessionKey(binding.app, binding.threadId, binding.windowId);
+    (binding.role === 'main' ? mainSessions : sessions).add(key);
   }
-  return { windows: new Set(), sessions, mainSessions };
+  return { sessions, mainSessions };
 }
-export function rememberFusionSession(app, id, project, windowId) {
-  saved.sessions[app + ':' + sessionId(app, id)] = { id, workspace: project.host ? project.root : localFilePath(project.root), host: project.host || '', ownerWindow: windowId };
-  persist();
+export function fusionSessionKey(app, id, windowId) {
+  return app + ':' + taskSessionKey(app, { threadId: sessionId(app, id), windowId });
 }
 export function touchProjectWindow(app, id) {
   const row = saved.windows[key(app, id)];
@@ -154,7 +153,7 @@ export function catalogSessions(app, rows, currentWindow) {
     .map(([, row]) => row).filter(row => !readLibrary()[app]?.[sessionId(app, row.id)]?.deleted && !readLibrary()[app]?.[sessionId(app, row.id)]?.archived)
     .map(row => ({ ...row, current: false, running: false, dormant: true, window: path.basename(row.workspace) }));
   const workers = fusionTargets().sessions;
-  return [...rows, ...dormant].filter(row => !workers.has(app + ':' + sessionId(app, row.id)));
+  return [...rows, ...dormant].filter(row => !workers.has(fusionSessionKey(app, row.id, currentWindow)));
 }
 
 // Detached commands retain a project cwd even after their terminal is idle.
@@ -199,7 +198,7 @@ function held(row) {
   if (windowLeased(row.app, row.id) || windowLeased(row.app, row.app + ':' + row.id)) return '正在执行窗口操作';
   const same = id => key(row.app, id) === key(row.app, row.id);
   if ([...fusionViewers].some(s => s.app === row.app && same(s.windowId) && (s.visible && Date.now() - s.notifyPresenceAt < 45000 || s.sending || s.imageTransfers?.size || s.focusCount || s.historyLoading))) return '正在查看或执行会话操作';
-  return fusionWindowInUse(row) ? 'Fusion 正在使用窗口' : '';
+  return '';
 }
 export async function probeProjectWindow(row, page, scan = null) {
   const reason = held(row);

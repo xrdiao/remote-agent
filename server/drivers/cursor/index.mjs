@@ -11,5 +11,5 @@ const definition = agentDefinitions.cursor;
 const discover = async () => (await import('../../windows.mjs')).listWindows(null, definition.id);
 export const { driver: cursorDriver, task: cursorTask } = createDesktopDriver(definition, withGrokTask(definition, createCursorTaskAdapter(definition)), discover);
 export const cursorLifecycle = { start: grokQueue.start, authorizeQueue: grokQueue.authorize, close: () => grokAcp.close() };
-export { CursorWindowProvider } from './fusion.mjs';
+export { fusionGrok } from './acp/fusion.mjs';
 export { cursorOverview } from './overview.mjs';

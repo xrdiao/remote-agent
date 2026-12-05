@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
@@ -187,15 +188,15 @@ export class GrokAcpRuntime extends EventEmitter {
     return row;
   }
 
-  async create(binding, authorize) {
+  async create(binding, authorize, mcpServers = []) {
     const cwd = await grokProject(binding.projectPath), client = await this.connect();
     if (cwd !== binding.projectPath) throw mismatch();
     await authorize?.();
-    const result = await client.call('session/new', { cwd, mcpServers: [] });
+    const result = await client.call('session/new', { cwd, mcpServers });
     if (!nativeGrokId(result?.sessionId)) throw unknown('native_creation_identity_mismatch');
     const id = prefix + result.sessionId;
     // Grok's native directory omits an empty session until its first prompt.
-    this.fresh.set(id, { id, cwd, client, rows: [], config: options(result), updatedAt: Date.now(), provisional: true });
+    this.fresh.set(id, { id, cwd, client, rows: [], config: options(result), mcpServers, updatedAt: Date.now(), provisional: true });
     this.emit('directory');
     return { ...binding, threadId: id, nativeSessionId: result.sessionId };
   }
@@ -207,7 +208,7 @@ export class GrokAcpRuntime extends EventEmitter {
     if (state !== 'closed' && state !== 'notResident') throw unknown('grok_acp_receipt_invalid');
   }
 
-  async access(binding, action) {
+  async access(binding, action, mcpServers = []) {
     this.assertBinding(binding);
     const id = binding.threadId;
     if (this.locks.has(id) || this.active.has(id)) throw refused('session_busy_or_waiting');
@@ -216,10 +217,12 @@ export class GrokAcpRuntime extends EventEmitter {
     try {
       const row = await this.exact(binding), client = await this.connect();
       const state = row.provisional ? row : { client, rows: [], config: {} };
+      if (row.provisional && mcpServers.length && !isDeepStrictEqual(row.mcpServers, mcpServers))
+        throw refused('grok_acp_fusion_mcp_configuration_mismatch');
       this.loaded.set(id, state);
       if (!row.provisional) {
         try {
-          const result = await client.call('session/load', { cwd: binding.projectPath, sessionId: rawId(id), mcpServers: [] });
+          const result = await client.call('session/load', { cwd: binding.projectPath, sessionId: rawId(id), mcpServers });
           held = client;
           state.config = options(result, state.config);
         } catch (error) {
@@ -285,11 +288,13 @@ export class GrokAcpRuntime extends EventEmitter {
     } finally { this.locks.delete(id); }
   }
 
-  start(binding, { requestId, content, model, effort, authorize, beforeSubmit }) {
+  start(binding, { requestId, content, model, effort, authorize, beforeSubmit, mcpServers = [] }) {
     if (!requestIdValue(requestId) || !Array.isArray(content) || !content.length) throw refused('invalid_task_prompt');
     const id = binding.threadId;
     return this.access(binding, async (state, client) => {
       if (this.turns.has(requestId)) throw refused('operation_id_conflict');
+      if (state.mcpServers?.length && !isDeepStrictEqual(state.mcpServers, mcpServers))
+        throw refused('grok_acp_fusion_mcp_configuration_mismatch');
       await authorize?.();
       try {
         if (model) await this.setConfig(client, id, state, 'model', model);
@@ -299,7 +304,7 @@ export class GrokAcpRuntime extends EventEmitter {
       // Grok supplies the user message ID in replay and the prompt ID on
       // completion. While running, the original JSON-RPC request is stable.
       const turn = { binding, client, requestId, rows: state.rows, config: state.config, output: '',
-        state: 'running', accepted: false, terminal: false, pending: new Map(), approvals: new Map(),
+        user: grokText(content), state: 'running', accepted: false, terminal: false, pending: new Map(), approvals: new Map(),
         acceptance: Promise.withResolvers(), completion: Promise.withResolvers(), observedAt: Date.now(), startedAt: Date.now() };
       this.active.set(id, turn);
       this.turns.set(requestId, turn);
@@ -313,7 +318,7 @@ export class GrokAcpRuntime extends EventEmitter {
           error.outcomeUnknown ? 'unknown' : 'failed', error.code || 'grok_acp_request_failed'));
       this.changed(turn);
       return turn;
-    });
+    }, mcpServers);
   }
 
   find(binding, requestId) {
@@ -426,7 +431,8 @@ export class GrokAcpRuntime extends EventEmitter {
     turn.terminal = true;
     turn.state = state;
     turn.reason = reason;
-    turn.observedAt = Date.now();
+    turn.finishedAt = turn.observedAt = Date.now();
+    turn.userIds = turn.rows.filter(row => row.role === 'user' && row.nativeId).map(row => row.nativeId);
     if (state === 'failed' && !turn.accepted) turn.rows.pop();
     turn.pending.clear();
     for (const [toolId, approval] of turn.approvals)

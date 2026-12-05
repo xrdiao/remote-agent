@@ -61,7 +61,7 @@ const waitFor = async (condition, label) => {
 
 
 function fixtureRun(deviceId) {
-  const main = { id: randomUUID(), app: 'codex', role: 'main', windowId: 'fixture-codex-window',
+  const main = { id: randomUUID(), app: 'codex', role: 'main', windowId: 'backend',
     threadId: 'fixture-main-' + randomUUID(), project };
   const run = fusionState.create({ ...newFusionRun(deviceId, project, {
     app: main.app, windowId: main.windowId, model: 'fixture-main', effort: '',
@@ -118,13 +118,13 @@ test('production registrations preserve controller, worker, transport, Task Adap
   assert.equal(getFusionProvider('codex'), backend);
   assert.equal(getFusionProvider('codex', 'window'), null);
   assert.equal(fusionProviderFor({ app: 'codex', backend: 'backend' }, UI_AGENT_REGISTRY), backend);
-  assert.throws(() => fusionProviderFor({ app: 'codex' }), /没有登记/);
+  assert.throws(() => fusionProviderFor({ app: 'codex' }), /未登记/);
   assert.equal(fusionProviders.forProject('codex', project, 'worker'), backend);
   assert.throws(() => fusionProviders.forProject('codex', { host: 'remote' }, 'worker'), /目标机器的 Remote Agent/);
-  assert.equal(fusionProviders.forProject('codex', project, 'main', 'existing-window'), backend);
+  assert.throws(() => fusionProviders.forProject('codex', project, 'main', 'existing-window'), /已停用窗口传输/);
   assert.equal(getFusionProvider('opencode'), fusionOpenCode);
-  assert.throws(() => fusionProviders.forWindow('opencode', 'opencode', 'main'), /不支持该执行角色/);
-  assert.throws(() => fusionProviders.forWindow('opencode', 'foreign', 'worker'), /Binding/);
+  assert.throws(() => fusionProviders.forBinding({ app: 'opencode', windowId: 'opencode', role: 'main' }), /不支持该执行角色/);
+  assert.throws(() => fusionProviders.forBinding({ app: 'opencode', windowId: 'foreign', role: 'worker' }), /已停用窗口传输/);
   assert.throws(() => fusionProviderFor({ app: 'codex', backend: 'opencode' }), /未登记/);
   assert.equal(getFusionProvider('fusion'), null);
   assert.equal(getTaskAdapter('fusion'), null);
@@ -143,10 +143,10 @@ test('production registrations preserve controller, worker, transport, Task Adap
   assert.equal(getFusionProvider('codex', 'backend'), backend);
   const restoreApi = registerNativeAgentProvider({ ...fusionOpenCode, connected: async () => { throw Error('fixture unavailable'); } });
   const restoreBackend = registerNativeAgentProvider({ ...backgroundCodex, connected: async () => true }, 'backend');
+  const restoreCursor = registerNativeAgentProvider({ ...getFusionProvider('cursor'), connected: async () => true });
   const restoreDevin = registerNativeAgentProvider({ ...getFusionProvider('devin'), connected: async () => false }, 'backend');
   try {
     const agent = new FusionAgent();
-    agent.carriers = async () => [{}];
     const report = await agent.softwareCapabilities();
     assert.deepEqual(report.map(row => [row.app, row.connected]),
       [['cursor', true], ['devin', false], ['codex', true], ['opencode', false], ['claude', true], ['agy', false]]);
@@ -154,6 +154,7 @@ test('production registrations preserve controller, worker, transport, Task Adap
     assert(restoreApi());
     assert(restoreBackend());
     assert(restoreDevin());
+    assert(restoreCursor());
   }
 });
 

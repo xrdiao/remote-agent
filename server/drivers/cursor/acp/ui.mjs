@@ -18,5 +18,16 @@ export const grokUi = createAcpWindowUi({
   project: grokProject, runtime: grokAcp, driver: grokDriver, queue: grokQueue,
   unsupported: unsupportedGrok, labels, renderImages: true, effort: true,
   startView: () => grokDriver.runtime.probe(),
+  mainContext(view, required) {
+    const run = view.fusionRun;
+    if (!run || run.removedAt || run.deviceId !== view.deviceId) return;
+    const binding = run.bindings.find(row => row.id === run.main.bindingId && row.app === 'cursor'
+      && row.windowId === GROK_WINDOW && row.threadId === view.threadId
+      && row.project.root === view.nativeProject && !row.project.host);
+    if (!binding) return;
+    const context = view.fusionWorker().controller.context;
+    if (context?.ref.deviceId === 'fusion:' + binding.id && context.fusionMcp) return context;
+    if (required) throw Error('Grok Fusion 主会话的 MCP 通道尚未就绪');
+  },
   capabilities: { model: true, effort: true, queue: true, queueEdit: true, approvals: true, permissionReceipt: true },
 });

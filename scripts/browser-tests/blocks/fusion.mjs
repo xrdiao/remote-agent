@@ -64,9 +64,6 @@ async function create(c, project = 'fusion') {
       ? {ready:true,count:models.length} : null;
   })()`, '原生项目准备和主模型目录', 55000);
   if (prepareState.error) throw new Error('原生主控准备失败：' + prepareState.error);
-  if (await b.has('[data-fusion-trust]')) {
-    await b.click('[data-fusion-trust]'); await b.click('[data-project-trust="yes"]');
-  }
   const preparation = await current(c, run.id);
   if (preparation.main.error) throw new Error(preparation.main.error);
   const model = await b.read(backendQa

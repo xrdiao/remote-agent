@@ -2,15 +2,13 @@ import assert from 'node:assert/strict';
 import { homedir } from 'node:os';
 import test from 'node:test';
 import vm from 'node:vm';
-import { randomUUID } from 'node:crypto';
 import { resolveRoute } from '../../server/routes.mjs';
-import { getAgent, getFusionProvider } from '../../server/agents/registry.mjs';
+import { getAgent } from '../../server/agents/registry.mjs';
 import { methods as chat } from '../../server/agent/chat.mjs';
 import { methods as menus } from '../../server/agent/menus.mjs';
 import { AgentContext } from '../../server/agent/context.mjs';
 import { FOCUS_COMPOSER } from '../../server/agent/primitives.mjs';
 import { PAGE_FACTORY } from '../../server/page/build.mjs';
-import { FusionAgent } from '../../server/fusion/agent.mjs';
 
 assert.equal(homedir(), process.env.RA_MCP_TEST_ROOT);
 const text = 'fixture message';
@@ -152,59 +150,5 @@ for (const app of ['cursor', 'devin']) {
     await message('openMenu', { kind: 'model' });
     assert.equal(events.at(-1).items.find(row => row.checked).label, switchModel);
     assert.deepEqual(calls, [['model', switchModel]]);
-  });
-}
-
-function fusionWindow(app) {
-  const provider = getFusionProvider(app, 'window'), threadId = app + '-worker';
-  const context = { app, native: { app, threadId, turnId: 'turn-1' } };
-  const calls = [];
-  let model = initialModel, effort = 'low';
-  const agent = new FusionAgent({ providerFor: actual => {
-    assert.equal(actual, context);
-    return provider;
-  } });
-  agent.call = (actual, expression) => {
-    assert.equal(actual, context);
-    return vm.runInNewContext(expression, {
-      nativeSessionInfo(nativeApp, id, field) {
-        assert.deepEqual([nativeApp, id, field], [app, threadId, 'settings']);
-        return { model, effort };
-      },
-      nativeSessionAction(nativeApp, id, action, value) {
-        assert.deepEqual([nativeApp, id], [app, threadId]);
-        if (action === 'model') model = value;
-        if (action === 'effort') effort = value;
-        calls.push([action, JSON.parse(JSON.stringify(value))]);
-        return true;
-      },
-    });
-  };
-  return { provider, context, agent, calls };
-}
-
-for (const app of ['cursor']) {
-  test('Fusion ' + app + ' window provider passes the attempt, cancellation and approval to the bound renderer', async () => {
-    const { provider, context, agent, calls } = fusionWindow(app);
-    const request = { requestId: randomUUID(), text };
-    const stop = { threadId: context.native.threadId, turnId: 'turn-1', messageId: 'original-message' };
-    const approve = { kind: 'button', actionId: 'tool:accept' };
-    await provider.submit(agent, context, request, () => assert.equal(calls.length, 0));
-    await provider.stop(agent, context, stop);
-    await provider.interaction(agent, context, approve);
-    await assert.throws(() => provider.interaction(agent, context, { kind: 'unsupported' }), /后台接口/);
-    const approvalCall = ['permission', approve.actionId];
-    assert.deepEqual(calls, [['send', request], ['stop', stop], approvalCall]);
-    agent.dispose();
-  });
-  test('Fusion ' + app + ' window settings configure exact selected values and read them back', async () => {
-    const { context, agent, calls } = fusionWindow(app);
-    const assignment = { app, model: switchModel, effort: 'high' };
-    assert.deepEqual(await agent.configure(context, assignment), { model: switchModel, effort: 'high' });
-    const expected = [['model', switchModel], ['effort', 'high']];
-    assert.deepEqual(calls, expected);
-    await agent.configure(context, assignment);
-    assert.deepEqual(calls, expected, 'an already matching model and effort require no write');
-    agent.dispose();
   });
 }
