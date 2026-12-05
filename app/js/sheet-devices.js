@@ -230,9 +230,117 @@ function bindAutostartSwitch(row, computer) {
 }
 
 function showHubSettings() {
+  openSheet('hub-manager', `<div class="mainMenuHeader"><h3>自建 Hub</h3>
+    <button id="hubAdminRefresh" class="menuHeaderAction" type="button" aria-label="刷新">↻</button></div>
+    <p class="hint" id="hubAdminState" role="status"></p><div id="hubAdminContent"></div>`);
+  const output = $('hubAdminState'), content = $('hubAdminContent');
+  const current = () => sheetKind === 'hub-manager' && output.isConnected;
+  let busy = false, issued = '', source = '', target = '';
+  const run = async callback => {
+    if (busy) return;
+    busy = true;
+    try {
+      output.textContent = '正在处理…';
+      await callback();
+      if (current()) render();
+    } catch (error) {
+      if (current()) output.textContent = ({
+        hub_admin_authentication_required: '机主授权已失效，请断开后重新配对',
+        invalid_admin_invitation: '配对码无效、已使用或已过期',
+      })[error.message] || error.message;
+    } finally { busy = false; }
+  };
+  function render() {
+    const hub = mobileHub, state = mobileHubStatus;
+    const direct = currentComputer();
+    const adapter = direct && !direct.hub
+      ? '<button class="opt" type="button" id="hubOpenAdapter"><span class="lbl">这台电脑的 Hub 接入</span><span class="tag">›</span></button>' : '';
+    output.textContent = hub ? mobileHubError || (state ? '已连接 · ' : '正在连接 · ') + hub.url : '';
+    if (!hub) {
+      content.innerHTML = `<form id="hubAdminPair" class="terminalSizeForm">
+        <label>Hub URL<input name="url" type="url" placeholder="https://hub.example.com" required></label>
+        <label>机主配对码<input name="code" type="password" autocomplete="off" required></label>
+        <button class="primary" type="submit">连接 Hub</button></form>` + adapter;
+      $('hubAdminPair').onsubmit = event => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        void run(async () => {
+          await pairMobileHub(form.elements.url.value, form.elements.code.value);
+          if (!direct && loadComputers().length) {
+            saveComputers(loadDirectComputers(), loadComputers()[0].key);
+            void boot();
+          } else ovPoll();
+        });
+      };
+    } else {
+      const devices = state?.devices || [];
+      const optionList = (chosen, skip) => devices.filter(row => row.computer_id !== skip)
+        .map(row => `<option value="${esc(row.computer_id)}" ${row.computer_id === chosen ? 'selected' : ''}>${esc(row.name)}</option>`).join('');
+      source = devices.some(row => row.computer_id === source) ? source : devices[0]?.computer_id || '';
+      target = target !== source && devices.some(row => row.computer_id === target) ? target
+        : devices.find(row => row.computer_id !== source)?.computer_id || '';
+      const scope = state?.peer_grants?.find(row => row.source === source && row.target === target)?.scope;
+      const revoke = (kind, id) => `<button type="button" data-hub-revoke="${kind}" data-hub-id="${esc(id)}">撤销</button>`;
+      const section = (title, rows, empty) => `<h4 class="pSec">${title}</h4>${rows || `<p class="hint">${empty}</p>`}`;
+      content.innerHTML = `${section('电脑', devices.map(row => {
+        const capability = row.pwa === 'enabled' ? '可控制' : row.file_transfer ? '仅传输' : '操控未开启';
+        return `<div class="opt hub-management-row"><span class="lbl">${esc(row.name)}<span class="sub">${esc(row.computer_id)}</span></span>
+          <span class="tag">${row.online ? '在线 · ' + capability : '离线'}</span>${revoke('device', row.computer_id)}</div>`;
+      }).join(''), '暂无登记电脑')}
+      <div class="askBtns hub-management-actions"><button type="button" data-hub-code="device">生成电脑配对码</button>
+        <button type="button" data-hub-code="oauth">生成 OAuth 配对码</button></div>
+      ${issued ? `<label class="hub-admin-code">3 分钟内有效<input readonly value="${esc(issued)}"></label>` : ''}
+      ${section('待审批', (state?.pending || []).map(row => `<div class="opt hub-management-row">
+        <span class="lbl">${esc(row.label)}<span class="sub">${esc(row.kind)} · ${esc(row.confirmation)} ${esc(row.scope)}</span></span>
+        <button type="button" data-hub-decide="yes" data-hub-id="${esc(row.id)}">批准</button>
+        <button type="button" data-hub-decide="no" data-hub-id="${esc(row.id)}">拒绝</button></div>`).join(''), '没有待审批申请')}
+      ${section('OAuth 客户端', (state?.clients || []).map(row => `<div class="opt hub-management-row">
+        <span class="lbl">${esc(row.client || row.id)}<span class="sub">${esc(row.scope)}</span></span>${revoke('oauth', row.id)}</div>`).join(''), '暂无客户端')}
+      ${devices.length > 1 ? `<h4 class="pSec">电脑互控</h4><form id="hubAdminGrant" class="hub-grant-form">
+        <label>来源<select name="source">${optionList(source)}</select></label>
+        <label>目标<select name="target">${optionList(target, source)}</select></label>
+        <label>权限<select name="scope"><option value="">无</option><option value="ra:read" ${scope === 'ra:read' ? 'selected' : ''}>只读</option>
+          <option value="ra:read ra:control" ${scope === 'ra:read ra:control' ? 'selected' : ''}>可控</option></select></label>
+        <button type="submit">保存授权</button></form>` : ''}
+      <button class="opt" type="button" id="hubAdminDisconnect"><span class="lbl">断开手机与 Hub</span></button>${adapter}`;
+      const grant = $('hubAdminGrant');
+      if (grant) {
+        grant.elements.source.onchange = () => { source = grant.elements.source.value; render(); };
+        grant.elements.target.onchange = () => { target = grant.elements.target.value; render(); };
+        grant.onsubmit = event => {
+          event.preventDefault();
+          const scope = grant.elements.scope.value;
+          void mutate(scope ? 'peer-grant' : 'peer-revoke', scope ? { source, target, scope } : { source, target });
+        };
+      }
+      $('hubAdminDisconnect').onclick = () => void run(disconnectMobileHub);
+      for (const button of content.querySelectorAll('[data-hub-code], [data-hub-decide], [data-hub-revoke]')) {
+        button.onclick = () => {
+          const { hubCode, hubDecide, hubRevoke, hubId } = button.dataset;
+          if (hubCode) void run(async () => { issued = (await mobileHubRequest(hub, 'code', { kind: hubCode })).code; });
+          else if (hubDecide) void mutate('decide', { id: hubId, approve: hubDecide === 'yes' });
+          else void mutate('revoke', { id: hubId, kind: hubRevoke });
+        };
+      }
+    }
+    if ($('hubOpenAdapter')) $('hubOpenAdapter').onclick = showComputerHubSettings;
+  }
+  function mutate(action, data) {
+    return run(async () => {
+      await mobileHubRequest(mobileHub, action, data);
+      await refreshMobileHub(true);
+      ovPoll();
+    });
+  }
+  $('hubAdminRefresh').onclick = () => void run(() => refreshMobileHub(true));
+  render();
+  if (mobileHub) void run(() => refreshMobileHub(true));
+}
+
+function showComputerHubSettings() {
   const computer = currentComputer();
-  if (!computer) return;
-  openSheet('hub-settings', `<h3>自建 Hub</h3><p class="hint" id="hubConnectionState" role="status">正在读取…</p>
+  if (!computer || computer.hub) return;
+  openSheet('hub-settings', `<h3>这台电脑的 Hub 接入</h3><p class="hint" id="hubConnectionState" role="status">正在读取…</p>
     <form id="hubPairForm" class="terminalSizeForm" hidden>
       <label>Hub URL<input name="url" type="url" placeholder="https://hub.example.com" required></label>
       <label>一次性配对码<input name="code" type="password" autocomplete="off" required></label>

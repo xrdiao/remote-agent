@@ -31,6 +31,13 @@
 #sheet .mainMenuHeader { position: sticky; top: -6px; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 6px -16px 14px; padding: 6px 20px; background: var(--s1); }
 #sheet .mainMenuHeader h3 { margin: 0; }
 #sheet .mainMenuActions { display: flex; align-items: center; gap: 4px; }
+#sheet .hub-management-row { gap: 8px; }
+#sheet .hub-management-row button, #sheet .hub-grant-form button, #sheet .hub-grant-form select { min-height: var(--touch-target); }
+#sheet .hub-management-row .lbl { min-width: 0; overflow-wrap: anywhere; }
+#sheet .hub-management-actions { flex-wrap: wrap; }
+.hub-grant-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); align-items: end; gap: 8px; }
+.hub-grant-form label, .hub-admin-code { display: grid; gap: 4px; min-width: 0; }
+.hub-grant-form select, .hub-admin-code input { width: 100%; min-width: 0; }
 #sheet .menuHeaderAction { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 36px; height: 36px; padding: 7px; background: transparent; color: var(--fg-2); }
 #sheet .menuHeaderAction svg { display: block; width: 22px; height: 22px; stroke: currentColor; }
 .agentSheetTitle { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }

@@ -35,6 +35,8 @@ globalThis.RaBridge = (() => {
       return $('sheet');
     },
     closeGraphDetails: () => closeSheet(),
+    readHubGraph: () => hubGraphSnapshot(),
+    openHubManagement: () => showHubSettings(),
     registerOverviewViews(views) {
       overviewViews = Object.freeze(views);
       ovRender();

@@ -8,7 +8,7 @@ function clearComputerRetry(computer) {
   if (link) link.retry = null;
 }
 function computerRetryAllowed(computer, probe = false) {
-  if (pending || !computer || navigator.onLine === false || computerBackgroundAt !== null) return false;
+  if (pending || !computer || computer.hub && !computer.hubOnline || navigator.onLine === false || computerBackgroundAt !== null) return false;
   const link = linkForComputerKey(computer.key);
   if (link?.computer.token !== computer.token) return true;
   return (link?.phase !== 'paused' || probe) && !link?.replaced && !link?.rejected;
@@ -91,6 +91,7 @@ async function warmComputerSocket(computer) {
   let link = computer.relay ? await activate(computer.relay) : null;
   if (link?.authed) probeComputerSocket(link);
   const discover = async () => {
+    if (computer.hub) return;
     const data = await fetchDiscovery(computer.discovery || discoveryUrl(), AbortSignal.timeout(10000));
     const relay = await resolveBase(data, computer, current);
     if (!current() || navigator.onLine === false || !computerRetryAllowed(computer)) return;

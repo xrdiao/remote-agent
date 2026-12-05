@@ -77,11 +77,11 @@ function showMainMenu() {
     ${inApp ? '<button class="opt" data-act="changeUrl"><span class="lbl">更换 App 地址</span></button>' : ''}
     <button class="opt" data-act="reconnect"><span class="lbl">重新连接</span></button>
     <button class="opt" data-act="devices"><span class="lbl">已配对设备</span></button>
-    <button class="opt" data-act="hubSettings"><span class="lbl">自建 Hub</span></button>
+    <button class="opt" data-act="hubSettings"><span class="lbl">自建 Hub<span class="sub">Hub 管理</span></span></button>
     <button class="opt" data-act="logout"><span class="lbl">删除这台电脑</span></button>`;
   const developerMode = store.get('developer-mode') === '1';
   const settingsItems = `
-    ${iosApp && !window.AgentRemoteApp?.pushRegister ? '' : notifyItem}
+    ${iosApp && !window.AgentRemoteApp?.pushRegister || currentComputer()?.hub && nativeNotify() ? '' : notifyItem}
     ${inApp && appVersion ? update : ''}
     <button class="opt" data-act="theme"><span class="lbl">主题<span class="sub">深色 / 浅色 / 跟随系统（当前：${themeName()}）</span></span></button>
     ${inApp && window.AgentRemoteApp?.listenStatus ? '<button class="opt" data-act="bg"><span class="lbl">后台连接<span class="sub">状态、电池优化、立即重连</span></span></button>' : ''}

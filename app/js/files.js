@@ -342,7 +342,6 @@ function showFile(m) {
     video.controls = true;
     video.playsInline = true;
     video.preload = 'metadata';
-    video.src = (read?.relay || base) + m.video;
     video.onerror = () => {
       const note = document.createElement('div');
       note.className = 'note err';
@@ -350,6 +349,11 @@ function showFile(m) {
       body.append(note);
     };
     body.append(videoGestures(video));
+    const computer = read?.displayComputer || currentComputer();
+    if (computer?.hub) void hubMediaUrl(computer, m.video).then(url => {
+      if (video.isConnected) video.src = url;
+    }).catch(() => { if (video.isConnected) video.onerror(); });
+    else video.src = (read?.relay || base) + m.video;
     return;
   }
   if (m.pdf) {
@@ -364,7 +368,11 @@ function showFile(m) {
     (async () => {
       const [pdfjs, response] = await Promise.all([
         import('../pdfjs/pdf-6.4.299.min.mjs'),
-        fetch((read?.relay || base) + m.pdf, { signal: state.controller.signal, cache: 'no-store' }),
+        (async () => {
+          const computer = read?.displayComputer || currentComputer();
+          const url = computer?.hub ? await hubMediaUrl(computer, m.pdf) : (read?.relay || base) + m.pdf;
+          return fetch(url, { signal: state.controller.signal, cache: 'no-store' });
+        })(),
       ]);
       if (!response.ok) throw new Error('PDF 读取失败 (' + response.status + ')');
       const data = new Uint8Array(await response.arrayBuffer());

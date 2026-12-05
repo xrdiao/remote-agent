@@ -73,6 +73,10 @@ async function syncNotify() {
   const current = beginNotifyOperation();
   try {
     if (nativeNotify()) {
+      if (currentComputer()?.hub) {
+        notifyOn = notifySubscribed = false;
+        return paintNotifySwitch();
+      }
       notifyOn = window.AgentRemoteApp.notifyEnabled();
       if (notifyOn) window.AgentRemoteApp.setNotify(nativeConfig());
     } else if (iosPush()) {
@@ -702,6 +706,7 @@ $('sheet').addEventListener('click', async e => {
   else if (act === 'logout') {
     const cur = currentComputer();
     if (!cur) return;
+    if (cur.hub) return showHubSettings();
     const i = loadComputers().findIndex(c => c.key === cur.key);
     if (i < 0) return;
     return removeComputer(i);
@@ -717,7 +722,7 @@ function showComputers(note = '') {
     const name = (pub?.name && (c.name === '电脑' || c.name === '这台电脑')) ? pub.name : (c.name || pub?.name || '电脑');
     const here = cur && c.key === cur.key;
     const tag = listManagement.editing ? 'label' : 'button';
-    return `<div class="optRow"><${tag} class="opt ${listManagement.editing ? 'static' : ''} ${here ? 'cur' : ''}" ${listManagement.editing ? '' : `data-computer-i="${i}"`}>${listManagement.editing ? listCheckbox(c.key) : ''}<span class="lbl">${esc(name)}${here ? '<span class="sub">当前</span>' : ''}</span></${tag}>${listManagement.editing ? '' : `<button class="paramBtn" data-computer-del="${i}">删除</button>`}</div>`;
+    return `<div class="optRow"><${tag} class="opt ${listManagement.editing ? 'static' : ''} ${here ? 'cur' : ''}" ${listManagement.editing ? '' : `data-computer-i="${i}"`}>${listManagement.editing && !c.hub ? listCheckbox(c.key) : ''}<span class="lbl">${esc(name)}${here ? '<span class="sub">当前</span>' : ''}</span></${tag}>${listManagement.editing || c.hub ? '' : `<button class="paramBtn" data-computer-del="${i}">删除</button>`}</div>`;
   };
   const groups = computerGroupNames();
   const saved = ['', ...groups].map(group => {
@@ -822,6 +827,7 @@ function queueLogouts(list) {
   store.set('pending-logouts', JSON.stringify([...q, ...list.map(c => ({ id: c.id || '', key: c.key, token: c.token, discovery: c.discovery || new URL('url.json', location.href).href }))]));
 }
 async function relayOf(c) {
+  if (c.hub) return c.relay;
   const reg = await fetchDiscovery(c.discovery, AbortSignal.timeout(8000));
   if (reg.self) return new URL(c.discovery).origin;
   if (reg.v === 2 && reg.data) return decryptEntry(c.key, reg);
@@ -844,7 +850,7 @@ async function flushLogouts() {
   }
 }
 async function removeComputers(keys) {
-  const selected = loadComputers().filter(c => keys.includes(c.key));
+  const selected = loadDirectComputers().filter(c => keys.includes(c.key));
   if (!selected.length) return;
   if (!await ask(`删除电脑「${selected.map(c => c.name || '电脑').join('、')}」？\n这台手机不再连接它们。`, '删除')) return showComputers();
   const cur = currentComputer();

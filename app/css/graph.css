@@ -29,6 +29,8 @@
 .ov-graph-edges path { fill: none; stroke: var(--graph-tone, var(--line-3)); stroke-width: 1.2px; opacity: .75; }
 .ov-graph-edges path, .ov-graph-node circle { vector-effect: non-scaling-stroke; }
 .ov-graph-edges .peer-edge { stroke: var(--status-wait); stroke-dasharray: 4 4; }
+.ov-graph-edges .hub-grant-edge { stroke: var(--accent-text); stroke-dasharray: 5 3; }
+.ov-graph-grant-arrow { fill: var(--accent-text); }
 .ov-graph-node { cursor: pointer; outline: none; }
 .ov-graph-node circle {
   fill: color-mix(in srgb, var(--graph-tone, var(--accent)) 8%, var(--s1));
@@ -36,6 +38,7 @@
   stroke-width: 1.5px;
 }
 .ov-graph-node[data-kind="entry"] circle { stroke: var(--accent); }
+.ov-graph-node[data-kind="hub"] circle { stroke: var(--accent-text); fill: var(--accent-tint); }
 .ov-graph-node[data-kind="computer"] circle { stroke: var(--status-done); }
 .ov-graph-node[data-pinned="true"] circle { stroke-width: 3px; }
 .ov-graph-node:is(:hover, :focus-visible) circle { stroke: var(--graph-tone, var(--accent)); stroke-width: 3px; }
@@ -48,6 +51,7 @@
 .ov-graph-node-caption, .ov-graph-peer-labels text { font-size: 10px; }
 .ov-graph-node-caption { fill: var(--graph-tone, var(--fg-3)); }
 .ov-graph-peer-labels text { fill: var(--status-wait-text); }
+.ov-graph-peer-labels .hub-grant-label { fill: var(--accent-text); }
 .ov-graph-legend {
   position: absolute; z-index: 1; inset: auto 0 0; justify-content: center; padding: 8px 12px;
   font-size: 12px; color: var(--fg-3); pointer-events: none; background: var(--bg);

@@ -32,6 +32,7 @@ const OV_EN = {
   '状态待确认': 'Status unavailable', '执行失败': 'Failed', '其余项目仍在读取…': 'Loading remaining projects…',
   '项目读取失败': 'Could not load projects', '列表': 'List', '图形': 'Graph', '图形视图 ↗': 'Graph view ↗',
   '概览视图': 'Overview view', '正在加载图形…': 'Loading graph…', '图形视图': 'Graph view',
+  '在线电脑': 'Online computers', '打开 Hub 管理': 'Open Hub management', '只读': 'Read only', '可控': 'Can control',
   '当前没有活跃会话': 'No active sessions', '没有正在运行的会话。空闲会话仍可在列表中查看。': 'No sessions are running. Idle conversations are still in the list.',
   '返回列表': 'Back to list', '空闲留列表': 'Idle sessions in list',
   '仅看活跃': 'Active only', '重置布局': 'Reset layout', '活跃会话图': 'Active session graph',
@@ -114,6 +115,7 @@ const ovOn = e => ovComputerStatus(e) === 'online';
 function ovComputerStatus(e, st = ovSt.get(e.id)) {
   const link = e.c && linkForComputerKey(e.c.key), status = st?.dataStatus || 'loading';
   if (e.foreign) return status;
+  if (e.c?.hub && !e.c.hubOnline) return 'offline';
   if (link?.phase === 'identity') return 'offline';
   if (link?.rejected) return 'auth';
   if (status === 'old') return status;
@@ -152,8 +154,16 @@ async function ovSync() {
 }
 function ovPoll() {
   if (document.visibilityState !== 'visible') return;
+  if (mobileHub && Date.now() - mobileHubAt >= 8000) void refreshMobileHub().then(() => {
+    return ovSync().then(() => {
+      const selected = currentComputer();
+      if (selected?.hubOnline && !linkForComputerKey(selected.key)?.socket) void reconnectComputer(selected.id, 'auto');
+      void warmComputerSockets().catch(() => {});
+      ovRender();
+    });
+  }).catch(() => { ovRender(); });
   ovSync().then(() => {
-    for (const e of ovList) if (e.c && !e.foreign) ovFetch(e);
+    for (const e of ovList) if (e.c && !e.foreign && (!e.c.hub || e.c.hubOnline)) ovFetch(e);
     ovRefreshPreview();
     ovRender();
   });
@@ -701,13 +711,13 @@ function ovBoard(all, projs, scoped) {
     if (!graph) return ovEmpty(ovT('正在加载图形…'));
     const computers = ovList.map(entry => {
       const data = ovSt.get(entry.id)?.data;
-      return { id: entry.id, name: entry.name, online: !!entry.c && !entry.foreign && ovOn(entry),
+      return { id: entry.id, name: entry.name, online: !!entry.c && !entry.foreign && ovOn(entry), direct: !!entry.c && !entry.c.hub,
         peers: data?.pairedPeers, latencyMs: data?.latencyMs, entries: data?.entries };
     });
     const sessions = all.filter(row => !ovS.proj || row.project === ovS.proj).sort(ovCompare)
       .map(row => ({ ...row, agentName: ovAgName(row), computerName: ovCompName(row.comp),
         transportText: ovTransportStatus(row.transport) || row.transportLabel }));
-    return html`<${graph.View} model=${graph.build(computers, sessions, ovS.comp)} language=${I18N.lang} open=${ovGraphOpen} locate=${ovGraphLocate}/>`;
+    return html`<${graph.View} model=${graph.build(computers, sessions, ovS.comp, globalThis.RaBridge.readHubGraph())} language=${I18N.lang} open=${ovGraphOpen} locate=${ovGraphLocate}/>`;
   }
   if (!ovS.allSessions && !ovS.proj && ovS.level === 'sessions') return ovSituation(scoped, projs);
   const query = ovS.query.trim().toLocaleLowerCase(), isFavorites = ovS.level === 'favorites', filtered = ovS.status !== 'total';

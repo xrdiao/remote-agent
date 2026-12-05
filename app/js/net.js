@@ -7,16 +7,17 @@ async function computerIdFromKey(keyText) {
   const digest = await crypto.subtle.digest('SHA-256', b64u(keyText));
   return [...new Uint8Array(digest)].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
 }
-function loadComputers() {
+function loadDirectComputers() {
   let list = [];
   try { list = JSON.parse(store.get('computers') || '[]'); } catch {}
   if (!Array.isArray(list)) list = [];
   list = list.filter(c => c && c.key && c.token);
-  if (!list.length && store.get('key') && store.get('token')) {
+  if (!list.length && store.get('key') && store.get('token') && !store.get('key').startsWith('hub:')) {
     list = [{ id: store.get('computer') || '', name: '这台电脑', key: store.get('key'), token: store.get('token'), win: store.get('window') || '' }];
   }
   return list;
 }
+function loadComputers() { return mergeHubComputers(loadDirectComputers(), mobileHubRows); }
 function currentComputer() {
   const list = loadComputers();
   const id = store.get('computer');
@@ -24,16 +25,20 @@ function currentComputer() {
   return list.find(c => id && c.id === id) || list.find(c => key && c.key === key) || (list.length === 1 ? list[0] : null);
 }
 function saveComputers(list, current) {
-  const clean = (Array.isArray(list) ? list : []).filter(c => c && c.key && c.token);
+  const clean = (Array.isArray(list) ? list : []).filter(c => c && c.key && c.token && !c.hub);
   store.set('computers', JSON.stringify(clean));
-  const cur = current ? clean.find(c => c.key === current || c.id === current) || null : null;
+  const cur = current ? mergeHubComputers(clean, mobileHubRows).find(c => c.key === current || c.id === current) || null : null;
   store.set('computer', cur?.id || '');
-  store.set('key', cur?.key || null);
-  store.set('token', cur?.token || null);
+  store.set('key', cur?.hub ? null : cur?.key || null);
+  store.set('token', cur?.hub ? null : cur?.token || null);
   return cur;
 }
 function rememberComputer(comp) {
   if (!comp?.key || !comp?.token) return currentComputer();
+  if (comp.hub) {
+    updateHubComputerRecord(comp, { win: comp.win, name: comp.name });
+    return saveComputers(loadDirectComputers(), comp.key);
+  }
   const list = loadComputers();
   const i = list.findIndex(c => c.key === comp.key);
   if (i >= 0) list[i] = { ...list[i], ...comp, key: list[i].key, token: comp.token || list[i].token };
@@ -71,6 +76,7 @@ async function fetchDiscovery(url, signal) {
 function computerBookmarks(list) {
   const bookmarks = new Map();
   for (const c of list) {
+    if (c.hub) continue;
     try {
       const discovery = new URL(c.discovery || new URL('url.json', location.href).href);
       if (!/^[a-f0-9]{16}$/.test(c.id) || !/^https?:$/.test(discovery.protocol) || discovery.username || discovery.password) continue;
@@ -108,6 +114,7 @@ async function readPublishedEntry(entries, read) {
   return null;
 }
 async function resolveBase(data = info, comp = currentComputer(), current = () => true) {
+  if (comp?.hub) return comp.relay;
   if (data.self) return new URL(comp?.discovery || discoveryUrl()).origin;
   if (!comp?.key) throw Object.assign(new Error(''), { unpaired: true });
   if (data.v === 2 && data.data) {
@@ -378,6 +385,7 @@ function reconnectComputer(id, source = 'manual') {
   const entry = ovList.find(e => e.id === id);
   if (!entry?.c || navigator.onLine === false) return;
   const computer = loadComputers().find(c => c.key === entry.c.key);
+  if (!computer) return;
   const link = computerConnection(computer);
   if (link.attempt) return link.attempt;
   if (source !== 'manual' && !computerRetryAllowed(computer, source === 'resume')) return;
@@ -531,6 +539,11 @@ async function boot() {
     pending.stay = true;
     return;
   }
+  if (!pending && mobileHub && !loadDirectComputers().length) {
+    await refreshMobileHub().catch(() => {});
+    if (generation !== bootGeneration) return;
+    if (!currentComputer() && mobileHubRows.length) saveComputers(loadDirectComputers(), mobileHubRows[0].key);
+  }
   if (pending || !loadComputers().length) gate({ msg: '正在查找电脑…' });
   else { ungate(); resetComputerConnection(); ovRender(); }
   if (pending?.key) {
@@ -540,6 +553,13 @@ async function boot() {
   const chosen = currentComputer();
   if (!pending && chosen && (navigator.onLine === false || linkForComputerKey(chosen.key)?.phase === 'paused')) return ovRender();
   const current = () => generation === bootGeneration && currentComputer()?.key === chosen?.key;
+  if (!pending && chosen?.hub) {
+    base = chosen.relay;
+    if (chosen.win) store.set('window', chosen.win);
+    await chatPreviewReady;
+    if (current() && chosen.hubOnline) return connect();
+    return ovRender();
+  }
   const discovery = fetchDiscovery(discoveryUrl(), AbortSignal.timeout(10000));
   warmComputerSockets().catch(() => {});
   // An existing paired address can authenticate while the published directory refreshes.

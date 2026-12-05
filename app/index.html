@@ -36,10 +36,10 @@
 <title>Remote Agent</title>
 <link rel="stylesheet" href="css/tokens.css?v=574">
 <link rel="stylesheet" href="css/base.css?v=574">
-<link rel="stylesheet" href="css/components.css?v=586">
+<link rel="stylesheet" href="css/components.css?v=587">
 <link rel="stylesheet" href="css/overview.css?v=586">
 <link rel="stylesheet" href="css/chat.css?v=586">
-<link rel="stylesheet" href="css/graph.css?v=585">
+<link rel="stylesheet" href="css/graph.css?v=587">
 <link rel="stylesheet" href="css/screen.css?v=586">
 <link rel="stylesheet" href="css/overlays.css?v=586">
 <link rel="stylesheet" href="css/motion.css?v=586">
@@ -256,7 +256,7 @@
 </div>
 
 <div id="gate">
-  <div id="gateHeader"><span class="gateBrand"><img src="icon-192.png" alt="">Remote Agent</span><div id="gateLang" aria-label="语言 / Language"><button data-lang="zh">中</button><span>|</span><button data-lang="en">EN</button></div></div>
+  <div id="gateHeader"><span class="gateBrand"><img src="icon-192.png" alt="">Remote Agent</span><div id="gateLang" aria-label="语言 / Language"><button data-lang="zh">中</button><span>|</span><button data-lang="en">EN</button><button type="button" id="gateMenu" aria-label="菜单">⋯</button></div></div>
   <div class="pairHero"><h2>连接电脑</h2><p id="gateLead" hidden>确认授权，即可安全连接</p><p id="pairIntro">在电脑端运行 npm run pair，<br>然后扫描二维码或输入配对码进行连接。</p></div>
   <div class="pairControls">
   <div id="gateStatus" hidden><span id="gateStatusIcon" aria-hidden="true"></span><h3 id="gateStatusTitle"></h3><p id="gateStatusDetail" hidden></p><div id="gateCode" hidden></div></div>
@@ -290,15 +290,16 @@
 <script src="js/shared-rules.js?v=501"></script>
 <script src="js/ui-helpers.js?v=501"></script>
 <script src="js/core.js?v=587"></script>
-<script src="js/gate.js?v=583"></script>
+<script src="js/gate.js?v=587"></script>
 <script src="js/scanner.js"></script>
-<script src="js/auth.js?v=525"></script>
+<script src="js/auth.js?v=587"></script>
+<script src="js/hub-mobile.js?v=587"></script>
 <script src="js/fusion.js?v=586"></script>
-<script src="js/net.js?v=525"></script>
-<script src="js/computer-connection.js?v=565"></script>
+<script src="js/net.js?v=587"></script>
+<script src="js/computer-connection.js?v=587"></script>
 <script src="js/command-transport.js?v=570"></script>
 <script src="js/desktop-operations.js?v=532"></script>
-<script src="js/connection-resume.js?v=530"></script>
+<script src="js/connection-resume.js?v=587"></script>
 <script src="js/session-selection.js?v=570"></script>
 <script src="js/relay-events.js?v=585"></script>
 <script src="js/source-ref.js?v=525"></script>
@@ -309,18 +310,18 @@
 <script src="js/sheet-menus.js?v=586"></script>
 <script src="js/sheet-devices.js?v=587"></script>
 <script src="js/sheet-usage.js?v=586"></script>
-<script src="js/sheet-main-menu.js?v=586"></script>
-<script src="js/notify.js?v=583"></script>
+<script src="js/sheet-main-menu.js?v=587"></script>
+<script src="js/notify.js?v=587"></script>
 <script src="js/ra-core-ui.js?v=586"></script>
-<script src="js/overview.js?v=586"></script>
+<script src="js/overview.js?v=587"></script>
 <script src="js/mode.js?v=386"></script>
 <script src="markdown-it/markdown-it-15.0.3.min.js"></script>
 <script src="js/markdown.js?v=539"></script>
 <script src="js/chat.js?v=585"></script>
 <script src="js/chat-transcript.js?v=585"></script>
 <script src="js/history.js?v=585"></script>
-<script src="js/files.js?v=543"></script>
-<script src="js/transfer.js?v=536"></script>
+<script src="js/files.js?v=587"></script>
+<script src="js/transfer.js?v=587"></script>
 <script src="js/screen.js?v=382"></script>
 <script src="vendor/xterm.js?v=6.0.0"></script>
 <script src="js/terminal.js?v=545"></script>
@@ -330,9 +331,9 @@
 <script src="js/image-editor.js?v=447"></script>
 <script src="js/voice.js?v=501"></script>
 <script src="js/local-voice.js?v=501"></script>
-<script src="js/ui-bridge.js?v=586"></script>
+<script src="js/ui-bridge.js?v=587"></script>
 <script type="module" src="js/ui-store.js?v=586"></script>
 <script type="module" src="js/overview-views.js?v=586"></script>
-<script type="module" src="js/overview-graph.js?v=586"></script>
+<script type="module" src="js/overview-graph.js?v=587"></script>
 </body>
 </html>

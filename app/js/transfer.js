@@ -330,7 +330,8 @@ async function downloadComputerFiles(computer, paths) {
     pending = state.preparing;
   }
   const link = document.createElement('a');
-  link.href = computer.relay + data.url; link.download = data.name; link.textContent = '点此下载 ' + data.name;
+  link.href = computer.hub ? await hubMediaUrl(computer, data.url) : computer.relay + data.url;
+  link.download = data.name; link.textContent = '点此下载 ' + data.name;
   document.body.append(link); link.click(); link.remove();
   return link;
 }
