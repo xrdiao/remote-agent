@@ -107,7 +107,7 @@ export const methods = {
       this.emit({ t: 'usage', sel: selection, automatic: !request.manual, updated: Date.now(), ...(context === undefined ? {} : { context }), ...account });
     } catch (e) {
       if (!current()) return;
-      const error = /timeout|timed out|超时/i.test(e.message) ? '额度查询超时' : '额度接口请求失败';
+      const error = /timeout|timed out|超时/i.test(e.message) ? '额度查询超时' : !native && !this.cdp ? '电脑连接已断开' : '额度接口请求失败';
       this.emit({ t: 'usage', sel: selection, error, detail: e.message, automatic: !request.manual, ...(context === undefined ? {} : { context }) });
     }
   },
