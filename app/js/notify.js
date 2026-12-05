@@ -690,7 +690,15 @@ $('sheet').addEventListener('click', async e => {
   else if (act === 'cache') showCacheSheet();
   else if (act === 'copyEntryKey') {
     try { await copyText((await entryKey()).publicKey, b.querySelector('.lbl'), false); }
-    catch (error) { status(error.message, false); }
+    catch (error) {
+      status(error.message, false);
+      if ($('gate').classList.contains('open')) {
+        const message = $('gateMsg');
+        message.textContent = error.message;
+        message.className = 'err';
+        if (sheetKind === 'gate-menu') closeSheet();
+      }
+    }
   }
   else if (act === 'bg') showBgSheet();
   else if (act === 'bgBattery') { window.AgentRemoteApp.askBattery(); closeSheet(); }

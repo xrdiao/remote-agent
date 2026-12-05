@@ -178,6 +178,12 @@ function claim(f, payload, key, { from = origin, totp } = {}) {
   return f.request('/api/entries/import-key', { code: payload.code, signature, totp }, { origin: from });
 }
 
+function signedGet(key, id, token, route) {
+  const ts = Date.now(), nonce = crypto.randomBytes(16).toString('base64url');
+  const signature = sign(key, ['ra-entry-v1', id, token, 'GET ' + route, ts, nonce].join('\n'));
+  return { authorization: 'Bearer ' + token, 'x-ra-proof': Buffer.from(JSON.stringify({ ts, nonce, signature })).toString('base64url') };
+}
+
 test('trust-key rejects invalid keys, binds redemption to the key and origin, and authenticates signed device requests', { timeout: 12000 }, async t => {
   const f = await fixture(t), key = await pairKeys(), wrong = await pairKeys(), otherCurve = await pairKeys('secp384r1');
   for (const invalid of ['bad%key', otherCurve.publicKey]) {
@@ -204,11 +210,7 @@ test('trust-key rejects invalid keys, binds redemption to the key and origin, an
   assert.equal(issued.output.includes(token), false);
   assert.equal(f.registered()[0].keyImport, undefined);
   assert.equal((await claim(f, payload, key)).status, 401);
-  const headers = signingKey => {
-    const ts = Date.now(), nonce = crypto.randomBytes(16).toString('base64url');
-    const signature = sign(signingKey, ['ra-entry-v1', id, token, 'GET /api/me', ts, nonce].join('\n'));
-    return { authorization: 'Bearer ' + token, 'x-ra-proof': Buffer.from(JSON.stringify({ ts, nonce, signature })).toString('base64url') };
-  };
+  const headers = signingKey => signedGet(signingKey, id, token, '/api/me');
   assert.equal((await f.request('/api/me', undefined, { authorization: 'Bearer ' + token })).body.paired, false);
   assert.equal((await f.request('/api/me', undefined, headers(wrong))).body.paired, false);
   const proof = headers(key);
@@ -219,11 +221,55 @@ test('trust-key rejects invalid keys, binds redemption to the key and origin, an
   assert.equal(fs.existsSync(f.guiMarker), false);
 });
 
+test('device lists hide an unredeemed entry, and other devices can be added and updated before it is redeemed', { timeout: 12000 }, async t => {
+  const f = await fixture(t), key = await pairKeys(), owner = await pairKeys();
+  const issued = await f.cli(['--trust-key', key.publicKey, '--name', 'Pending import']).closed;
+  const payload = importPayload(issued.output);
+  const [pending] = f.registered();
+  assert.deepEqual(await f.command({ action: 'list-devices' }), []);
+  assert(pending.keyImport);
+
+  const active = await f.command({ action: 'add-device', name: 'Active entry', publicKey: owner.publicKey });
+  await f.command({ action: 'rename-device', id: active.device.id, name: 'Renamed entry' });
+  assert.deepEqual(f.registered().find(row => row.id === pending.id), pending);
+  const cli = await f.cli([], { command: 'list' }).closed;
+  assert.equal(cli.code, 0);
+  assert.match(cli.output, /Renamed entry/);
+  assert.doesNotMatch(cli.output, /Pending import/);
+  const api = await f.request('/api/devices', undefined, signedGet(owner, payload.id, active.token, '/api/devices'));
+  assert.equal(api.status, 200);
+  assert.deepEqual(api.body.devices.map(row => row.id), [active.device.id]);
+
+  const redeemed = await claim(f, payload, key);
+  assert.equal(redeemed.status, 200);
+  assert.equal(redeemed.body.device, pending.id);
+  assert.deepEqual(await f.command({ action: 'list-devices' }), [
+    { id: pending.id, name: 'Pending import' }, { id: active.device.id, name: 'Renamed entry' },
+  ]);
+});
+
+test('expired imports stay hidden until a later successful device write clears only the expired records', { timeout: 12000 }, async t => {
+  const f = await fixture(t), key = await pairKeys();
+  const owner = await f.command({ action: 'add-device', name: 'Active entry', publicKey: key.publicKey });
+  const expired = importPayload((await f.cli(['--trust-key', key.publicKey, '--name', 'Expired import']).closed).output);
+  await f.cli(['--trust-key', key.publicKey, '--name', 'Ready to import']).closed;
+  const records = f.registered();
+  records.find(row => row.name === 'Expired import').keyImport.expires = Date.now() - 1;
+  fs.writeFileSync(path.join(f.data, 'devices.json'), JSON.stringify(records), { mode: 0o600 });
+
+  assert.deepEqual(await f.command({ action: 'list-devices' }), [{ id: owner.device.id, name: 'Active entry' }]);
+  assert.equal((await claim(f, expired, key)).status, 401);
+  assert.equal(f.registered().length, 3);
+  await f.command({ action: 'rename-device', id: owner.device.id, name: 'Renamed entry' });
+  assert.deepEqual(f.registered().map(row => row.name), ['Renamed entry', 'Ready to import']);
+  assert(f.registered()[1].keyImport);
+});
+
 test('pretrusted entry still needs current TOTP, and a later import can only be consumed once', { timeout: 12000 }, async t => {
   const f = await fixture(t), key = await pairKeys();
+  const issued = await f.cli(['--trust-key', key.publicKey]).closed;
   // Standard Base32 encoding of the fixture secret below.
   await f.command({ action: 'totp', secret: 'JBSWY3DPEHPK3PXP' });
-  const issued = await f.cli(['--trust-key', key.publicKey]).closed;
   const payload = importPayload(issued.output);
   assert.equal((await claim(f, payload, key)).body.needTotp, true);
   const counter = Buffer.alloc(8);
@@ -266,4 +312,35 @@ test('PWA imports in place with the original entry signature and does not send t
   assert.deepEqual(calls[3], ['connect']);
   assert.equal(JSON.parse(values.get('computers'))[0].token, token);
   assert.equal(JSON.parse(values.get('computers'))[0].discovery, entry + 'url.json');
+});
+
+test('copying an entry key reports failures on the open pairing gate, and feedback outside the gate stays in status', async () => {
+  let handleClick, open = true, closed = 0;
+  const notices = [], gateMsg = {};
+  const nodes = {
+    sheet: { addEventListener: (type, callback) => { if (type === 'click') handleClick = callback; } },
+    gate: { classList: { contains: name => name === 'open' && open } },
+    gateMsg,
+  };
+  const noop = () => {};
+  const context = vm.createContext({
+    $: id => nodes[id], navigator: {}, document: { addEventListener: noop }, window: { addEventListener: noop },
+    store: { get: () => null }, resumeComputerConnections: noop, suspendComputerConnections: noop,
+    entryKey: async () => { throw Error('入口密钥读取失败'); }, copyText: noop,
+    status: (...args) => notices.push(args), sheetKind: 'gate-menu', closeSheet: () => { closed++; },
+  });
+  vm.runInContext(fs.readFileSync(appFile('notify'), 'utf8'), context);
+  const click = { target: { closest: () => ({ dataset: { act: 'copyEntryKey' }, querySelector: noop }) } };
+  await handleClick(click);
+  assert.deepEqual(gateMsg, { textContent: '入口密钥读取失败', className: 'err' });
+  assert.equal(closed, 1);
+  assert.deepEqual(notices, [['入口密钥读取失败', false]]);
+
+  open = false;
+  context.entryKey = async () => ({ publicKey: 'fixture-key' });
+  context.copyText = async () => { throw Error('剪贴板不可用'); };
+  await handleClick(click);
+  assert.deepEqual(notices.at(-1), ['剪贴板不可用', false]);
+  assert.equal(gateMsg.textContent, '入口密钥读取失败');
+  assert.equal(closed, 1);
 });
