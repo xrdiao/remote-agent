@@ -30,18 +30,21 @@ test('Devin and Grok ACP PWA ancillary reads stay on the selected backend and re
   for (const app of ['devin', 'cursor']) {
     const s = view(app, 'backend');
     s.dispatch = Session.prototype.dispatch;
+    s.nativeProject = homedir();
     const sel = s.selectionKey();
     for (const t of ['attachments', 'changes', 'usage', 'mentionQuery']) {
       assert.equal(resolveRoute(s, t).native, true, t);
       await Session.prototype.handleSelected.call(s, { t, sel, q: 'file', seq: 8 });
     }
     assert.deepEqual(s.sent[0], { t: 'attachments', sel, list: [] });
+    assert.equal(s.sent[1].sel, sel);
     assert.deepEqual(s.sent[1].files, []);
     assert.deepEqual(s.sent[2].limits, []);
     assert.match(s.sent[2].detail, /ACP/);
     assert.deepEqual(s.sent[3], { t: 'mentions', sel, q: 'file', seq: 8, rows: [] });
     assert.equal(dispatchAgentControl(s, { t: 'fixture' }, { run: () => 'selected' }), 'selected');
     assert.equal(await dispatchAgentControl(s, { t: 'usage', sel: 'stale' }), undefined);
+    assert.equal(await dispatchAgentControl(s, { t: 'mentionQuery', sel: 'stale' }), undefined);
     assert.equal(s.sent.length, 4);
   }
 });
@@ -63,9 +66,11 @@ test('Cursor local thread without a window opens the desktop project and explici
   const local = { id: 'cursor', project: { root }, threadId: 'editor-thread' };
   assert.deepEqual(await bindingMethods.attach.call(s, local, []),
     [root, false, 'editor-thread', '', '', { desktopApp: 'cursor' }]);
-  assert.equal(await navigation.backendAttach.call(s, { id: 'cursor', projectSwitch: true }), undefined);
+  assert.deepEqual(await bindingMethods.attach.call(s, { id: 'cursor', project: { root }, newSession: true }, []),
+    [root, true, '', '', '', { desktopApp: 'cursor' }]);
+  assert.equal(navigation.explicitBackendAttach({ id: 'cursor', projectSwitch: true }), undefined);
   const explicit = { id: 'cursor', windowId: 'backend', projectSwitch: true };
-  assert.equal(await navigation.backendAttach.call(s, explicit), explicit);
+  assert.equal(navigation.explicitBackendAttach(explicit), explicit);
 });
 
 test('a missing desktop debug listener launches the project with the configured port and reports launch failure', async () => {

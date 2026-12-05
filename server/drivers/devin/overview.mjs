@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { projectPathAllowed } from '../../../lib/platform.mjs';
-import { readLibrary } from '../../../lib/session-library.mjs';
+import { fusionSessionKey, readLibrary } from '../../../lib/session-library.mjs';
 import { safeHomePath } from '../../agent/project-paths.mjs';
 import { devinSource } from '../../native-windows.mjs';
 import { DEVIN_ACP, DEVIN_ACP_WINDOW } from './acp/client.mjs';
@@ -19,7 +19,7 @@ const refresh = () => {
 function collect({ selection, selectedThread, excluded, projectId, collected, api }) {
   const { home } = safeHomePath(), library = readLibrary().devin || {};
   for (const row of catalog) {
-    if (selection && row.id !== selectedThread || !projectPathAllowed(row.cwd, home) || excluded?.sessions?.has('devin:' + row.id)) continue;
+    if (selection && row.id !== selectedThread || !projectPathAllowed(row.cwd, home) || excluded?.sessions?.has(fusionSessionKey('devin', row.id, DEVIN_ACP_WINDOW))) continue;
     const key = projectId('devin', row.cwd, '', DEVIN_ACP_WINDOW);
     const identity = JSON.stringify([key, row.id]), window = collected.get(identity);
     const turn = devinAcp.active.get(row.id);

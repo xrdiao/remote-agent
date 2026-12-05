@@ -1,4 +1,4 @@
-import { fusionSessionKey } from '../../project-windows.mjs';
+import { fusionSessionKey } from '../../../lib/session-library.mjs';
 import path from 'node:path';
 import { samePath, localFilePath } from '../../../lib/platform.mjs';
 import { readLibrary, publishSessionChange } from '../../../lib/session-library.mjs';

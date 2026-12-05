@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { fusionSessionKey } from '../../project-windows.mjs';
+import { fusionSessionKey } from '../../../lib/session-library.mjs';
 import { pathKey, projectPathAllowed } from '../../../lib/platform.mjs';
 import { safeHomePath } from '../../agent/project-paths.mjs';
 import { AGY, AGY_TRANSPORT, agy } from './state.mjs';

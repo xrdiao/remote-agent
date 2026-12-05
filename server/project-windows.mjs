@@ -1,11 +1,11 @@
-import { agentDefinitions, isWindowAgent, taskSessionKey } from './agents/definitions.mjs';
+import { agentDefinitions, isWindowAgent } from './agents/definitions.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from '../lib/auth.mjs';
 import { IS_WIN, localFilePath, samePath, pathKey } from '../lib/platform.mjs';
 import { parseAgentRef } from '../lib/shared-rules.mjs';
 import { x11ActiveWindow } from '../lib/x11.mjs';
-import { readLibrary, sessionId, sessionLibraryKey, syncLibrarySessions } from '../lib/session-library.mjs';
+import { readLibrary, sessionId, sessionLibraryKey, syncLibrarySessions, fusionSessionKey } from '../lib/session-library.mjs';
 import { EDITORS } from './config.mjs';
 import { Cdp } from './cdp.mjs';
 import { editorRoots } from '../lib/files.mjs';
@@ -58,9 +58,6 @@ export function fusionTargets() {
     (binding.role === 'main' ? mainSessions : sessions).add(key);
   }
   return { sessions, mainSessions };
-}
-export function fusionSessionKey(app, id, windowId) {
-  return app + ':' + taskSessionKey(app, { threadId: sessionId(app, id), windowId });
 }
 export function touchProjectWindow(app, id) {
   const row = saved.windows[key(app, id)];

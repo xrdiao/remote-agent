@@ -272,18 +272,18 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       assertSelection(this, message);
       const binding = ConversationRef.capture(this);
       const files = await acpProjectChanges(binding.nativeProject);
-      if (binding.isCurrent(this)) this.emit({ t: 'changes', historical: true, actions: [], files: files.map(({ name, add, del }) => ({
+      if (binding.isCurrent(this)) this.emit({ t: 'changes', sel: binding.key, historical: true, actions: [], files: files.map(({ name, add, del }) => ({
         name, add: add == null ? '' : '+' + add, del: del == null ? '' : '-' + del,
       })) });
     },
     async mentionQuery(message) {
-      assertSelection(this, message);
+      if (message.sel && message.sel !== this.selectionKey()) return;
       const binding = ConversationRef.capture(this), q = String(message.q || '').slice(0, 80);
       const rows = message.trigger === '/' ? [] : await projectFileMentions(await acpWorkspaceRoot(binding.nativeProject), q, 40, { references: true });
-      if (binding.isCurrent(this)) this.emit({ t: 'mentions', sel: binding.key, seq: message.seq, q, rows });
+      if (binding.isCurrent(this)) this.emit({ t: 'mentions', sel: binding.key, seq: Number(message.seq) || 0, q, rows });
     },
     usage(message) {
-      assertSelection(this, message);
+      if (message.sel && message.sel !== this.selectionKey()) return;
       this.emit({ t: 'usage', sel: this.selectionKey(), context: this.acpWindowView?.history?.context ?? null, quota: [], limits: [],
         missing: true, detail: name + ' 的 ACP 暂未提供账号额度', automatic: message.automatic ?? message.manual !== true });
     },

@@ -6,7 +6,8 @@ import { IS_WIN, samePath, localFilePath, pathKey } from '../lib/platform.mjs';
 import { workspaceLabel } from '../lib/files.mjs';
 import path from 'node:path';
 import fs from 'node:fs';
-import { storedProjectSession, fusionTargets, fusionSessionKey } from './project-windows.mjs';
+import { storedProjectSession, fusionTargets } from './project-windows.mjs';
+import { fusionSessionKey } from '../lib/session-library.mjs';
 import { AGENT_REGISTRY } from './agents/registry.mjs';
 import { agentDefinitions, desktopAgentIds, sessionTransport } from './agents/definitions.mjs';
 

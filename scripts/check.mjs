@@ -290,9 +290,11 @@ function checkAppShell() {
   for (const [, file] of workerJs.matchAll(/importScripts\('([^']+)'\)/g)) expected.add(file);
 
   // Nested shell assets, including the separately loaded voice worklet.
-  for (const source of [...files].filter(file => /^(?:js\/.*|push-sw)\.js$/.test(file)
-      && fs.existsSync(path.join(ROOT, 'app', file))).map(reads)) {
+  for (const { file, source } of [...files].filter(file => /^(?:js\/.*|push-sw)\.js$/.test(file)
+      && fs.existsSync(path.join(ROOT, 'app', file))).map(file => ({ file, source: reads(file) }))) {
     for (const ref of markupAssets(source)) expected.add(ref);
+    for (const [, ref] of source.matchAll(/\bfrom ['"]((?:\.\.\/|\.\/)[\w./-]+\?v=\d+)['"]/g))
+      expected.add(path.posix.normalize(path.posix.join(path.posix.dirname(file), ref)));
     for (const [, ref] of source.matchAll(/['"]((?:js\/|logo-)[\w./-]+\?v=\d+)['"]/g)) expected.add(ref);
   }
   // The UI computes light/dark logo URLs from registered app names.

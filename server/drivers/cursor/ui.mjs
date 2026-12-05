@@ -62,7 +62,7 @@ const grokAddress = request => {
 
 export const navigation = {
   openLocalProjectWithoutWindow(request) {
-    return this.useProject(request.project.root, false, request.threadId || '', '', request.windowId || '', { desktopApp: 'cursor' });
+    return this.useProject(request.project.root, request.newSession === true, request.threadId || '', '', request.windowId || '', { desktopApp: 'cursor' });
   },
   explicitBackendAttach(request) {
     const { window, backend } = grokAddress(request);

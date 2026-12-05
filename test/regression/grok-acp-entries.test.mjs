@@ -207,7 +207,7 @@ test('Grok MCP binds cancellation to the original generation and recovers a late
 
 test('Grok contributes a transport-labelled row and PWA permission options without affecting the legacy project', async () => {
   const binding = grokBinding(device.id, root, 'acp/grok/' + randomUUID());
-  const { fusionSessionKey } = await import('../../server/project-windows.mjs');
+  const { fusionSessionKey } = await import('../../lib/session-library.mjs');
   const old = grokAcp.list;
   const child = 'acp/grok/' + randomUUID(), main = 'acp/grok/' + randomUUID();
   grokAcp.list = async () => [binding.threadId, child, main].map(id => ({ id, cwd: root, title: 'fixture' }));
@@ -349,7 +349,7 @@ test('Cursor desktop selection launches only its scoped project and rejects mixe
     useProject(...args) { call.push(args); },
   };
   await bindingMethods.attach.call(view, { id: desktop, windowId: desktop, threadId: 'desktop-thread', project: { root } }, []);
-  assert.deepEqual(call, [[root, false, 'desktop-thread', '', desktop, { desktop: true, app }]]);
+  assert.deepEqual(call, [[root, false, 'desktop-thread', '', desktop, { desktopApp: app }]]);
   await assert.rejects(bindingMethods.attach.call(view, { id: desktop, windowId: desktop, threadId: acp }, []), /不能跨传输/);
   await assert.rejects(bindingMethods.attach.call(view, { id: desktop, windowId: desktop, threadId: 'desktop-thread' }, []), /CDP 调试端口/);
 });

@@ -1,0 +1,35 @@
+body:is(.chatmode, .term) .composerBox {
+  background: var(--glass-surface);
+  -webkit-backdrop-filter: var(--glass-effect);
+  backdrop-filter: var(--glass-effect);
+  box-shadow: 0 0 0 1px var(--glass-border), var(--glass-shadow);
+}
+body:is(.chatmode, .term) .composerBox:focus-within {
+  box-shadow: 0 0 0 1px var(--line-3), var(--glass-shadow);
+}
+
+.composerBox #text,
+.composerBox #text:focus-visible {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+#chatTools button, #termTools button, #sendNow {
+  background: var(--glass-bg-subtle);
+  border: 0;
+}
+#chatTools button:active, #termTools button:active, #sendNow:active { background: var(--glass-thumb); }
+
+/* The normal footer space still anchors the status bars and the scroll controls.
+   The list alone extends into that space, with matching padding for the last item. */
+body.conv.chatmode:is(.split, :not(.land, .wide)) > footer {
+  background: transparent;
+  pointer-events: none;
+}
+body.conv.chatmode:is(.split, :not(.land, .wide)) > footer > .composerBox { pointer-events: auto; }
+body.conv.chatmode:is(.split, :not(.land, .wide)):not(:has(:is(#qnBar, #queueBar, #actionBar).show)) #list {
+  margin-bottom: calc(-1 * var(--composer-overlap, 0px));
+  padding-bottom: calc(20px + var(--composer-overlap, 0px));
+  scroll-padding-bottom: var(--composer-overlap, 0px);
+}

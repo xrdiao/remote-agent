@@ -1,4 +1,4 @@
-import { rememberSessionStatuses } from '../../../lib/session-library.mjs';
+import { fusionSessionKey, rememberSessionStatuses } from '../../../lib/session-library.mjs';
 import path from 'node:path';
 import { localFilePath, pathKey, projectPathAllowed } from '../../../lib/platform.mjs';
 import { observeSessionTitle, syncLibrarySessions } from '../../../lib/session-library.mjs';
@@ -107,7 +107,7 @@ function claudeOverview(deviceId, threadId, excluded) {
     const win = windows.get(projectId) || { projectId, win: 'claude', windowId: root, app: 'claude', workspace: root, host: '',
       project: path.basename(root) || root };
     windows.set(projectId, win);
-    const key = 'claude:' + entry.id;
+    const key = fusionSessionKey('claude', entry.id, root);
     if (excluded?.sessions?.has(key) || !threadId && excluded?.mainSessions?.has(key)) continue;
     const ref = claudeRef(deviceId, entry.id, entry.directory);
     const turn = claudeCode.viewing(ref), pending = claudeCode.interactive(ref)?.snapshot().pending;

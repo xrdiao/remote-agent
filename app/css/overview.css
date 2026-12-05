@@ -184,7 +184,6 @@ body.conv #overview { display: none; }
 ::view-transition-old(ra-overview-top), ::view-transition-old(ra-overview-levels) { display: none; }
 ::view-transition-new(ra-overview-top), ::view-transition-new(ra-overview-levels) { animation: none; }
 #overview.ov-landscape .ov-body { grid-template-columns: minmax(0, 1fr); }
-#overview.ov-landscape .ov-main { padding-bottom: 14px; }
 #overview.ov-landscape .ov-lv { flex-direction: row; justify-content: center; gap: 7px; }
 #overview.ov-landscape .ov-lv i { width: 44px; height: 28px; }
 body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-levels { display: none; }
@@ -553,7 +552,6 @@ body.split.fusion #titleProject { font-size: 12px; font-weight: 400; color: var(
 #overview .ov-agg .ov-title { margin-top: 0; font-size: 15px; }
 #overview .ov-agg > .ov-title { grid-column: 1 / -1; }
 #overview .ov-ibtn:focus-visible, #overview .ov-filters input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-#overview .ov-body > #ovTabs { box-shadow: 0 -4px 18px color-mix(in srgb, var(--bg) 65%, transparent); }
 body.wide #sheet:is([data-kind="ov-scope"],[data-kind="ov-diff"],[data-kind="ra-core-receipt"]) {
   inset: auto auto 0 50%; margin: 0; width: min(600px, 100%); border-radius: var(--r-xl) var(--r-xl) 0 0;
   transform: translate(-50%, 105%); max-height: 82dvh;

@@ -18,7 +18,8 @@ import { startTask, approveTask, cancelTask, createTask } from '../../server/int
 import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-apps.mjs';
 import { overviewSnapshot } from '../../server/overview.mjs';
 import { agy, AGY_TRANSPORT } from '../../server/drivers/agy/state.mjs';
-import { catalogSessions, fusionSessionKey } from '../../server/project-windows.mjs';
+import { fusionSessionKey } from '../../lib/session-library.mjs';
+import { catalogSessions } from '../../server/project-windows.mjs';
 import { favoriteSession, rememberSessionStatuses, storedSessionStatus } from '../../lib/session-library.mjs';
 import { AGENT_REGISTRY } from '../../server/agents/registry.mjs';
 import { agyOverview } from '../../server/drivers/agy/overview.mjs';

@@ -1,0 +1,40 @@
+/* Leave native switches, file pickers, sliders and xterm's helper textarea alone. */
+:is(input:where(:not([type="checkbox"], [type="radio"], [type="file"], [type="range"], [type="color"],
+                     [type="hidden"], [type="button"], [type="submit"], [type="reset"])),
+    textarea:where(:not(#text, .xterm-helper-textarea)), select) {
+  background: var(--field-fill, var(--glass-surface));
+  -webkit-backdrop-filter: var(--field-blur, var(--glass-effect));
+  backdrop-filter: var(--field-blur, var(--glass-effect));
+}
+
+:is(input:where(:not([type="checkbox"], [type="radio"], [type="file"], [type="range"], [type="color"],
+                     [type="hidden"], [type="button"], [type="submit"], [type="reset"])),
+    textarea:where(:not(#text, .xterm-helper-textarea)), select):where(:not(:focus-visible)) {
+  border-color: var(--glass-border);
+}
+
+/* Fields inside an existing panel tint that same surface without a second blur. */
+:where(#sheet, #fusionPanel, .transferMenu, .composerBox) {
+  --field-fill: var(--glass-inset);
+  --field-blur: none;
+}
+
+#overview :is(.ov-composer, .ov-filters input),
+.chat-search-field,
+#gate .pairInput {
+  background: var(--glass-surface);
+  border-color: var(--glass-border);
+  -webkit-backdrop-filter: var(--glass-effect);
+  backdrop-filter: var(--glass-effect);
+}
+
+#overview .ov-composer textarea, .chat-search-field #chatQuery, #gate .pairInput #gateInput {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:where(.chat-search-field, .pairInput):focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}

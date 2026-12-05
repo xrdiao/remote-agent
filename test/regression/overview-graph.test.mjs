@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { OverviewGraph, buildOverviewGraph, clippedGraphEdge, parseGraphPins } from '../../app/js/overview-graph.js';
-import { forceCollide, forceSimulation, forceX, forceY } from '../../app/vendor/d3-overview.mjs?v=577';
+import { forceCollide, forceSimulation, forceX, forceY } from '../../app/vendor/d3-overview.mjs?v=592';
 
 const computer = (id, peers = [], online = true) => Object.freeze({ id, name: id, peers, online });
 const session = (id, state, extra = {}) => Object.freeze({ key: id, comp: 'left', app: 'codex', state, title: id, ...extra });

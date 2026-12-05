@@ -1,8 +1,8 @@
 # Remote Agent 当前交接
 
-## 当前候选（后端重构阶段 5）
+## 当前候选（v592）
 
-- `refactor/backend-session-stage1` 的候选前端为 v583，阶段 4 基点为 `82073010`。本轮在隔离工作树验证。正式工作区前端基底为 v591，合入时需对齐资源版本。
+- `refactor/backend-session-v592` 基于 `feature/ra-peer-tasks` 的 `78d7f1f3`。它保留 v591 的 Hub、Graph 和额度功能，重放六阶段改动，并统一前端静态资源版本至 v592。
 - Codex 对话走 `codex:app-server`，VS Code 侧边栏可选同步。Devin 默认 `devin:acp`，已确认的桌面持有仍由 `devin:cdp` 处理。Cursor 和 Antigravity 的后台、桌面两条轨各自管理会话身份。Claude 与 OpenCode 各只使用其后台传输。
 - 六个 Agent 的 Fusion 路由均为后台，OpenCode 是 Worker。项目必须由执行电脑直接访问，其他机器的项目从对应 Remote Agent 接入。
 - 本轮结果和冒烟清单见[驱动进度](docs/refactor/native-driver-progress.md#后端重构阶段-5终审)。
@@ -30,7 +30,7 @@
 
 ## 待确认
 
-- 直接合入与线上重启、跨机实机验收属于下一交付边界。候选与正式工作区的前端版本需在合入时统一。
+- 直接合入与线上重启、跨机实机验收属于下一交付边界。本轮只交付独立工作树。
 - v573 首次回滚及第二轮确认均保留在同一回执。第二轮部署单适用修复后的指纹 `8e0c03db…`。
 - rong 正式 3939 的运行状态与升级需求、`repair/v566` 与 `feature/ra-peer-tasks` 的主线关系、正式目录迁到直接 Git 检出的计划待另行核对。
 
