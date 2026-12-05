@@ -5,6 +5,9 @@ import path from 'node:path';
 import os from 'node:os';
 import { EventEmitter } from 'node:events';
 import { AgyDesktopRuntime, agyDesktop, createAgyDesktopDriver, desktopBinding, DESKTOP } from '../../server/drivers/agy/desktop/runtime.mjs';
+import { agyDesktopExecutable } from '../../server/drivers/agy/desktop/launcher.mjs';
+import { addDevice } from '../../lib/auth.mjs';
+import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
 import { agyDesktopOperations } from '../../server/drivers/agy/desktop/task.mjs';
 import { agentDefinitions, taskSessionKey, taskSendModes } from '../../server/agents/definitions.mjs';
 import { createAgyTaskAdapter } from '../../server/drivers/agy/task.mjs';
@@ -19,14 +22,14 @@ const home = os.homedir();
 assert.equal(home, process.env.RA_MCP_TEST_ROOT);
 const root = await fs.mkdtemp(path.join(home, 'desktop-project-'));
 const other = await fs.mkdtemp(path.join(home, 'other-project-'));
-const uri = pathToFileURL(root).href;
 const id = '3d2ba22b-1234-4432-9649-2545a592a777';
 const device = { id: 'desktop-fixture-device' };
 const auth = { scope: 'ra:control', allowSession: row => row.workspace === root };
 const definition = agentDefinitions.agy;
 const binding = desktopBinding(device.id, root, id);
 
-function fixture() {
+function fixture({ project = root, executable = async () => ({ file: '/synthetic/antigravity', protected: false }) } = {}) {
+  const uri = pathToFileURL(project).href;
   const state = { commands: [], current: '', turns: [], busy: false, waiting: false, opened: true, projects: [uri],
     commitReady: true, permissionMode: 'Default' };
   const client = new EventEmitter();
@@ -69,20 +72,21 @@ function fixture() {
     }
   };
   const runtime = new AgyDesktopRuntime({
-    executable: async () => ({ file: '/synthetic/antigravity', protected: false }),
-    connect: async () => {
+    executable,
+    connect: async (_socket, selected) => {
+      state.executable = selected;
       if (!state.opened) throw Object.assign(Error('closed'), { code: 'agy_desktop_window_not_open' });
       return client;
     },
     evaluate, receiptMs: 400, wait: () => new Promise(resolve => setTimeout(resolve, 5)),
   });
   const driver = createAgyDesktopDriver(runtime);
-  const desktop = agyDesktopOperations(definition, driver, runtime, row => row.workspace === root);
+  const desktop = agyDesktopOperations(definition, driver, runtime, row => row.workspace === project);
   const acp = { runtime: { probe: async () => ({ available: false }) },
-    session: { listSessions: async () => [{ cwd: root, sessionId: id, title: 'ACP fixture' }] },
+    session: { listSessions: async () => [{ cwd: project, sessionId: id, title: 'ACP fixture' }] },
     events: { subscribe: () => () => {} } };
   const task = createAgyTaskAdapter(definition, { driver: acp, desktop, runtime: { active: new Map() },
-    allowWorkspace: row => row.workspace === root });
+    allowWorkspace: row => row.workspace === project });
   return { runtime, driver, state, desktop, task };
 }
 const send = (driver, target = binding, requestId = 'turn-1', options = {}) =>
@@ -247,3 +251,63 @@ test('PWA opens a desktop overview entry by exact ID and submits through the sha
     runtime.close();
   }
 });
+
+async function publicDesktopFixture(t, protectedMode) {
+  const checkout = await fs.mkdtemp(path.join(home, 'desktop-checkout-'));
+  const project = path.join(checkout, 'subproject');
+  await fs.mkdir(path.join(checkout, '.git'));
+  await fs.mkdir(project);
+  const bin = await fs.mkdtemp(path.join(home, 'desktop-public-bin-'));
+  const file = path.join(bin, 'antigravity');
+  const cli = path.join(bin, 'agy');
+  for (const script of [file, cli]) await fs.writeFile(script, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  const env = { PATH: bin, ...(protectedMode && { RA_AGY_BIN: cli, RA_AGY_DESKTOP_BIN: file }) };
+  const { runtime, state } = fixture({ project, executable: () => agyDesktopExecutable({ home, env }) });
+  const dependencies = ['executable', 'connect', 'evaluate', 'receiptMs', 'wait'];
+  const saved = Object.fromEntries(dependencies.map(key => [key, agyDesktop[key]]));
+  for (const key of dependencies) agyDesktop[key] = runtime[key];
+  t.after(() => {
+    agyDesktop.close();
+    Object.assign(agyDesktop, saved);
+  });
+  const access = { device: addDevice('agy desktop MCP fixture').device, client: 'desktop-regression', scope: 'ra:read ra:control' };
+  const call = async (side, action, params) => {
+    const packet = await dispatchCompact(access, 'ra_' + side, { action, params });
+    return { failed: packet.isError, result: JSON.parse(packet.content[0].text) };
+  };
+  await agyDesktop.open();
+  assert.deepEqual(state.executable, { file, protected: protectedMode });
+  return { checkout, project, state, call, owner: access.device.id };
+}
+
+for (const protectedMode of [false, true]) {
+  const mode = protectedMode ? 'protected wrapper' : 'PATH launch';
+  test(`public MCP settles the original desktop task with Git scope through ${mode}`, async t => {
+    const { checkout, project, state, call, owner } = await publicDesktopFixture(t, protectedMode);
+    const submit = await call('control', 'submit_task', { app: 'agy', window_id: 'desktop', project_path: project,
+      new_session: true, prompt: 'synthetic prompt', client_request_id: 'desktop-public-finish' });
+    assert.equal(submit.failed, false, JSON.stringify(submit.result));
+    const task = submit.result.result;
+    assert.equal(task.state, 'ACKNOWLEDGED');
+    assert.equal(task.thread_id, id);
+    assert.equal(task.project_scope, checkout);
+
+    const turn = agyDesktop.find(desktopBinding(owner, project, id), task.task_id);
+    assert(turn);
+    state.turns.push({ role: 'assistant', text: 'candidate reply' });
+    state.busy = false;
+    await agyDesktop.run(() => agyDesktop.observe(turn));
+    assert.equal(turn.state, 'completed');
+
+    const read = await call('read', 'get_task', { task_id: task.task_id });
+    assert.equal(read.failed, false, JSON.stringify(read.result));
+    assert.equal(read.result.state, 'COMPLETED', JSON.stringify(read.result));
+    assert.equal(read.result.task_id, task.task_id);
+    assert.equal(read.result.thread_id, id);
+    assert.equal(read.result.native_message_id, task.native_message_id);
+    assert.equal(read.result.native_turn_id, task.native_turn_id);
+    assert.equal(read.result.native_result_id, turn.resultId);
+    assert.equal(read.result.output, 'candidate reply');
+    assert.equal(state.commands.filter(action => action === 'commit').length, 1);
+  });
+}

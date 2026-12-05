@@ -412,7 +412,7 @@ function startOwnedTask(device, id, { compact, dispatchIntent, durableOnly, star
     const target = row.sessionRoute === 'created' && !row.native_creation?.model_unconfirmed ? row.routing_settings : undefined;
     const effort = target?.effort === '' && agentDefinitions[row.app]?.task?.defaultEffortAliases ? 'default' : target?.effort ?? row.effort;
     const native={app:row.app,window_id:row.window_id,thread_id:row.thread_id,
-      project_path:row.project,message:row.prompt,operation_id:row.task_id,when:waitsForIdleQueue(row) ? 'idle' : row.when,
+      project_path:row.project,project_scope:row.project_scope,message:row.prompt,operation_id:row.task_id,when:waitsForIdleQueue(row) ? 'idle' : row.when,
       model:target?.model || row.model,effort,fast:row.fast,
       task_dispatch:true,
       ...(row.native_creation ? {created_session:row.native_creation, confirmed_target:target,
