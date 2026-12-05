@@ -73,3 +73,18 @@ NUC 的 `~/.local/bin/agy` 是指向包装脚本的符号链接，脚本使用 `
 NUC 的 Antigravity App 2.38.0 经正常防护入口启动，隔离进程的 CDP pipe 可返回浏览器版本及页面类型。现有 CLI 工作区会话可以按原 ID 从 ACP 回读。桌面会话的可操作界面、原生列表和回合控制尚未通过隔离实测，双路接入停在探查。`agy:acp` 仍是 RA 的实际传输。详见 [NUC 桌面与 CLI 探查](backend-unification-probe.md#antigravity-app--agy)。
 
 已用 NUC v570 的专用配对 PWA 验证 CLI 创建的会话可在 RA 目录打开，续写和回读保持同一原生会话。正式能力仅列 `agy:acp`。测试不加载本地候选。见 [目录与续写复验](backend-unification-probe.md#antigravity-cli-的-ra-目录与续写复验)。
+
+## 桌面传输
+
+`agy:desktop` 与默认的 `agy:acp` 按范式 B 并管。PWA 统一目录显示 Desktop 与 ACP，MCP `list_sessions(app=agy)` 返回传输归属。桌面收录已加载本地项目的侧栏会话。新建任务指定 `window_id=desktop` 和已绑定的 `project_path`，首次发送确认原生会话 ID 后才绑定原任务。续写与控制以同一项目、窗口、原生会话 ID 及受管回合为准。
+
+| 配置 | 桌面启动行为 |
+| --- | --- |
+| 两个 `*_BIN` 均未设置 | PATH 或 `~/.local/bin` 发现 `antigravity`，报告 `protected:false`。 |
+| 显式 `RA_AGY_DESKTOP_BIN` | 使用该绝对路径的可执行包装脚本，报告 `protected:true`。同时配置的 `RA_AGY_BIN` 仍需通过 CLI 包装器校验。 |
+| 只设置 `RA_AGY_BIN` | 验证 CLI 包装器。若命名为成对的 `agy-<family>` 和 `antigravity-<family>`，使用同一家族已解析的桌面入口。其他包装布局需显式指定桌面入口。 |
+| 配置目标错误或握手失败 | 能力返回具体原因，禁止回退到普通程序。 |
+
+保留包装器所需的桌面会话环境、PATH 和代理变量。桌面进程由本地 owner 持有 FD 3/4。关闭中继控制连接会释放 renderer 会话及单控制者租约，桌面进程继续运行。需要跨中继服务重启保留同一个桌面进程时，可将 owner 作为独立的用户进程或用户单元运行。默认 socket 位于 `XDG_RUNTIME_DIR`，可用绝对路径 `RA_AGY_DESKTOP_SOCKET` 关联既有 owner，目录和 socket 都要求同用户私有权限。正式服务配置本轮未变更。Windows 的 pipe 未验证，返回明确的不可用原因。
+
+桌面能力覆盖已绑定项目内的文本发送、续写、可见文本历史、停止、仅当前请求的审批、权限档读写、模型读取和归档。纯 CDP 选择项目目录、模型写入、独立 effort、原生消息与回合 ID、工具与附件历史、编辑器 GUI 发起回合的 RA 控制尚无对应证据。现阶段桌面路由也未提供插话、队列、空会话预留、附件发送、提问与 Fusion。CLI 和 Desktop 双向未互见。实测和收尾见 [候选驱动复验](backend-unification-probe.md#antigravity-桌面候选驱动复验)。

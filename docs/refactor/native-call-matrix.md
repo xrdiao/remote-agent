@@ -119,7 +119,7 @@ Devin 的本地会话目录由 `server/drivers/devin/overview.mjs` 合并。后�
 | 文件引用 | UI:264/318 → Devin 项目文件（包含受绑定约束的文本/路径） | 无引用搜索 | FA:32/623 上下文，无原生引用搜索 | 同上 |
 | 事件 | Watch:48 → CDP 页面更新钩子，Devin provider/Redux 投影 | TA:417 → `task-adapters/legacy-signals.mjs` → 窗口/目录信号 | FW:32 → Windows:414 | 同上 |
 
-## Antigravity CLI（agy，v570 候选）
+## Antigravity CLI（agy:acp）
 
 本节路径相对 `server/drivers/agy/`。v538 没有 agy 接入。
 
@@ -134,6 +134,19 @@ Devin 的本地会话目录由 `server/drivers/devin/overview.mjs` 合并。后�
 | 管理与事件 | ACP 的关闭保留历史。PWA 没有原生改名或归档动作。聊天更新由 `state.mjs` 发布 | `manage_session close` → `session/close`；账本通过 `subscribeSignals` 观察 | 按 attempt 订阅同一事件；不提供归档/删除 | 无 |
 
 ACP 无同轮插话和独立提问。主控借由 `fusion.mjs` → `fusion-mcp.mjs` → `mcp-stdio.mjs` 注入每会话的 MCP 工具，并从原生 ACP `tool_call` 读回调用和结果。依据见 [接入调研](agy-integration.md)。
+
+## Antigravity Desktop（agy:desktop）
+
+| 动作 | PWA | MCP | 最终原生操作 |
+| --- | --- | --- | --- |
+| 启动与发现 | `ui.mjs` 的 `launch/attach` | `task.mjs` 的 `probeRuntime` | `desktop/launcher.mjs` → 私有 pipe owner → CDP `Browser.getVersion` 与 renderer 探测 |
+| 目录、打开、历史 | `overview.mjs`、`ui.mjs` | `desktop/task.mjs` 的 `list/readSession` | `desktop/runtime.mjs` → `desktop/renderer.mjs` 的本地项目元数据、会话链接与文本 DOM |
+| 新建、续写 | `ui.mjs` 的 `sendDesktop` | `desktop/task.mjs` 的 `send` | 同一 `runtime.submit`，准备草稿后调用一次 `send-button`，首次发送读回原生会话 ID |
+| 停止与单次权限 | `ui.mjs` 的 `stop/click` | `desktop/task.mjs` 的 `cancel/approve` | 同一精确绑定检查 → `input-cancel-button` 或原生权限选项与提交按钮 |
+| 设置与归档 | `ui.mjs` 设置菜单及 `overview.mjs` 的会话管理 | `desktop/task.mjs` 的设置和会话管理 | 权限档原生选择与读回、模型只读、`conversation-archive-button` |
+| 状态通知 | 同一驱动事件让聊天重新读取绑定 | 同一驱动事件触发账本读取 | 对已绑定的原生会话读取用户消息、回复、待审批及停止控件 |
+
+桌面传输当前无独立新建空会话、队列、插话、提问、附件或 Fusion/peer 入口。原生选目录保留在桌面应用。启动与两份原生存储的边界见 [Antigravity 桌面接入](agy-integration.md#桌面传输)。
 
 ## 重复实现与分路径差异
 

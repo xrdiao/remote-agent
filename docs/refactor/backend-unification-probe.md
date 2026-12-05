@@ -248,6 +248,21 @@ NUC 仅使用新建的隔离 Git 项目 `~/atest/agy-accept/desktop-live-Bf6GqC/
 
 本轮唯一的会话 `e24874b6-5a4c-4384-8891-d2d130a74876` 由 `manage_session(action=close)` 操作 `58769eea-2f0c-43c2-8452-7078a02eeea3` 确认关闭，原生历史保留。专用 PWA 标签和本轮启动的浏览器进程已退出，测试终端关闭操作 `1c379d3f-7a80-4604-a857-4ed093f04684` 返回 `closed=true`。回执和截图见修复树 `_shots/backend-probe/agy-visual-gate/`，原始 PNG 在 NUC 隔离项目的 `evidence/`。
 
+### Antigravity 桌面候选驱动复验
+
+在 NUC 启动了独立候选 pipe owner，启动操作 `5259dd72-83b7-4add-aadb-d112476e3d26`。实际保护入口为已安装的桌面包装器，`protected=true`。Antigravity 2.38.0，CDP 1.3。此前已绑定的隔离项目为 `~/atest/agy-accept/desktop-live-Bf6GqC/project`，原生项目 ID `0627de4d-587c-402a-a213-9067222b58a4`。读取了该项目的原生资源 URI，只打开本轮的测试会话。
+
+| 验证 | 结果 | 证据 |
+| --- | --- | --- |
+| 新建、目录与历史 | PASS（候选原生驱动） | 操作 `1068c7f3-6c0e-4d6d-b26e-4aae4a0759e6`。先记录发送边界，首次发送绑定会话 `1154068f-f552-4126-9c95-a15ad3f6274b`。回执 `submitted`，终态 `completed`。目录包含同一个 UUID，读回的两条文本记录角色、显示键与哈希均已保存。 |
+| 原会话续写和设置 | PASS（候选原生驱动） | 操作 `a71d902b-1236-48de-a880-f2b4fa538543`。续写在原 UUID 完成，合成回复匹配。模型读回 `Gemini 4 Hydrogen High`，权限从 `default` 切换到 `request_review`，验后回到 `default`。 |
+| 审批与运行中停止 | PASS（候选原生驱动） | 首次观测到权限卡却无可用选项 ID。原生控件回执 `be0b72bf-852a-41e2-8f49-aaa0997e42ff` 显示 label 文本包含数字序号和换行，候选补上归一化并核对原生选项值。复验 `6d2938f9-4b1c-4184-90be-0a3193d0ac83`，待办 `desktop-permission-1ccf5c27c9d6b12e647a504fac9ddbe4`，只批准本次。由项目 cwd 核对到工具 PID `940602`；点击停止后读回 `cancelled`，工具已退出。 |
+| 归档与收尾 | PASS | 同一复验操作返回 `archived=true` 和原 UUID。目录复查该项目的会话为 0，探针连接已关闭，桌面 owner 单元保持 active。3939 仍由原中继 PID `888353` 监听。RA 测试终端关闭操作 `adc66b23-c229-47bb-92d1-e3fce8f93031` 返回 `closed=true`。 |
+| 无防护启动 | PASS（隔离夹具） | PATH 发现普通程序后报告 `protected=false`。覆盖握手、第二控制者拒绝、释放后重接与 pipe 保留。NUC 实机沿已配置的防护入口验证。 |
+| PWA、MCP 入口 | PASS（隔离回归） | PWA 从概览按原 ID 打开并由共享驱动发送。MCP 挂接首次出现的会话 ID，回归覆盖 WAITING、批准、取消和双路目录。实机候选探针直接调用共享驱动。 |
+
+现有分库和双向未互见的结论沿用上一轮的两侧原生 ID。已有项目的桌面 CDP 接入可行。纯 CDP 选目录、模型写入、独立 effort、完整工具与附件历史继续单独标明。原生会话以 UUID 标识；回执中的消息、轮次和审批观察键来自本轮 DOM 证据。候选原始回执在 NUC 的 `~/atest/agy-accept/desktop-driver-i9eN5e/`，本地筛选回执在 `_shots/backend-probe/agy-desktop-driver-nuc.json`。
+
 ## 测试资源与后续门槛
 
 - 一次性探针和机器回执均在 `_shots/backend-probe/`，没有修改产品源文件。测试产物仅包含合成数据。

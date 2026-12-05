@@ -103,6 +103,17 @@ Desktop 历史列表可以识别同一个原生 Local ID。ACP 创建的会话�
 
 主控用 `mcpServers` 注入 stdio，MCP 2026-07-28 使用 `server/discover`、`tools/list`、`tools/call`，ACP 工具帧使用 `mcp_ra-fusion_` 名称前缀和 `args.toolSummary` 注解。真实样本的文本历史无原生消息 ID，已发送图片未在回放里出现，文件回放为 `resource_link`。接入依据与测试会话 ID 见 [接入调研](agy-integration.md)。
 
+## Antigravity Desktop
+
+| 接口 | 使用字段及退化行为 |
+| --- | --- |
+| 启动与 CDP | `antigravity --remote-debugging-pipe`，FD 3/4 的 NUL 分帧 JSON，`Browser.getVersion`，唯一 loopback HTTPS renderer。私有 UNIX socket 可在控制器离开后维持 pipe。已有非受管实例返回不可用。 |
+| 原生项目与目录 | React 上下文的 `projectManagementService.projectListStateProvider`、`getProjectStateProvider` 及 `projectResources.resources[].type.value.folderUri`。目录取 `conversation-row-sidebar` 的 `data-cascade-id`、本地 projectId 与归档状态。 |
+| 本地新建与续写 | `project-selector-trigger`、`project-selector-item`、`location-selector-trigger`、Lexical editor 和 `send-button`。新建先验证 This Computer 项目，发送后确认路由 UUID、项目及新增用户消息。 |
+| 历史与取消 | `user-message-content`、`planner-response-text` 与 `input-cancel-button`。工具卡、附件历史和独立原生消息 ID 未核实，当前输出可见文本和有来源标记的观察键。 |
+| 审批 | `interaction-takeover-card`、`permission-target-editor`、`interaction-continue-button`。原生值 `1` 对应本次允许，`__write_in__` 对应 No；数字序号在 label 文本中占独立一行。提交前复核原回合与精确卡片。 |
+| 设置与归档 | `model-selector-trigger` 读取模型标签，`permissions-preset-option-default/request_review` 切换并读回权限档；`conversation-archive-button` 按已绑定的原生会话归档。模型写入、独立 effort 和纯 CDP Add Folder 未验证。 |
+
 ## 已有版本证据
 
 | 软件／传输 | 能核对的版本 | 实机证据和限制 |
@@ -115,6 +126,7 @@ Desktop 历史列表可以识别同一个原生 Local ID。ACP 创建的会话�
 | Claude | SDK 0.3.334 / CLI 2.1.334 | 实际 SDK 的隔离测试确认精确取消，b202ee3 NUC 的审批、收发和取消已有实机证据。只写证据明确关联的动作，实际 launcher 版本需独立确认。 |
 | OpenCode | 1.15.5 | 已证实 RA 原生失败判定与保留 SQLite 错误。服务未完成成功发送验收，版本仍为未验证。 |
 | Antigravity CLI | agy 1.5.23 / ACP v1 | NUC 经包装器核对握手、新建、列目录、文本及图片发送、effort 读回、文本加载、关闭。经原生 ACP 和隔离账本复测权限、取消、队列、项目文件和现代 stdio 工具。NUC v570 专用配对 PWA 已核对 CLI 会话目录、首轮历史和 PWA 续写。Fusion 闭环仍有延期项。见 [目录与续写复验](backend-unification-probe.md#antigravity-cli-的-ra-目录与续写复验)。 |
+| Antigravity Desktop | 2.38.0 / CDP 1.3 | NUC 受保护候选驱动验证新建、续写、文本历史、权限档、单次审批、前台工具停止及归档。见 [候选驱动复验](backend-unification-probe.md#antigravity-桌面候选驱动复验)。 |
 
 实机任务 ID、回执与限制见 [native-driver-progress.md](native-driver-progress.md) 和 [v566-review.md](../repair/v566-review.md)。
 

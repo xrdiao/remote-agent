@@ -1291,3 +1291,13 @@ Muse 使用补丁部署单切换 lihe。日志 `/home/lihe/.agent-remote/deploy/
 原始回执及发布门禁最终结果写入 `/home/lihe/atest/ra-v566-delivery/v572-accept-receipts.json`。
 
 本阶段离线全量回归 479 通过、0 失败，六项 check 全过。
+
+## agy 桌面双路接入
+
+离线候选保留默认创建路由 `agy:acp`，新增 `agy:desktop`。PWA 在统一目录保留独立的 Desktop 和 ACP 项目入口，MCP 用 `window_id=desktop` 和项目路径选择桌面。首次发送后从原生项目和路由读回会话 ID，沿原任务 ID 持久化提交边界与绑定。两种入口使用同一驱动发送、观察、审批、取消及设置。桌面写入检查当前项目、会话、既有草稿、原生控件和最近的用户回合，持有活回合期间限制后续写入。控制回执标明 DOM 观察来源。
+
+受保护方式保留 `RA_AGY_BIN`，桌面支持显式 `RA_AGY_DESKTOP_BIN` 或可核验的成对包装器。两个变量都未设置时，桌面从 PATH 与 `~/.local/bin` 发现并报告 `protected=false`。两配置均使用本地 pipe owner，控制器断开后可重接；包装器失败直接报告原因。接口详见 [agy 接入调研](agy-integration.md#桌面传输)。
+
+NUC Antigravity 2.38.0 / CDP 1.3 的受保护候选驱动在隔离会话 `1154068f-f552-4126-9c95-a15ad3f6274b` 完成新建、续写、目录、文本历史、权限档读写。从原生审批卡答复一次许可后，项目内前台工具 PID `940602` 被原生停止，随后归档该会话。保留桌面运行，探针和 RA 测试终端已关闭。回执、文件哈希和具体证据见 [候选驱动复验](backend-unification-probe.md#antigravity-桌面候选驱动复验)。
+
+新增 10 条回归覆盖双配置与断线重接、明确降级、目录及分库归属、首次发送建账、PWA/MCP 入口、准确控制、防重发与草稿保护。全量回归 489 通过，0 失败。syntax、imports、page-exports、protocol、app-shell、arch 全过，arch 基线未调整。实机用隔离候选的共享驱动验证，PWA/MCP 的入口级回执由离线回归覆盖。纯 CDP 文件夹选择、桌面模型写入、独立 effort、完整工具或附件历史仍未核实。
