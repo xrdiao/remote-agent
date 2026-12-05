@@ -454,6 +454,10 @@ const otherDevice = addDevice('Step 3 Devin other device', { publicKey: generate
   .export({ format: 'der', type: 'spki' }).toString('base64url') }).device;
 
 async function rpc(side, action, params, caller = grant) {
+  // These fixtures exercise the editor transport, including explicit Desktop creation.
+  if (params.app === app && ['create_task', 'submit_task'].includes(action)
+      && !params.window_id && !params.thread_id && (params.session_policy === 'new' || params.new_session === true))
+    params = { ...params, window_id: windowId };
   const packet = await dispatchCompact(caller, 'ra_' + side, { action, params });
   return { bad: !!packet.isError, value: JSON.parse(packet.content[0].text) };
 }

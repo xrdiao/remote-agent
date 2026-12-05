@@ -183,18 +183,17 @@ function fusionWindow(app) {
   return { provider, context, agent, calls };
 }
 
-for (const app of ['cursor', 'devin']) {
+for (const app of ['cursor']) {
   test('Fusion ' + app + ' window provider passes the attempt, cancellation and approval to the bound renderer', async () => {
     const { provider, context, agent, calls } = fusionWindow(app);
     const request = { requestId: randomUUID(), text };
     const stop = { threadId: context.native.threadId, turnId: 'turn-1', messageId: 'original-message' };
-    const approve = app === 'cursor' ? { kind: 'button', actionId: 'tool:accept' }
-      : { kind: 'codexRequest', id: 'devin-permission:request-0', n: 0, fields: [] };
+    const approve = { kind: 'button', actionId: 'tool:accept' };
     await provider.submit(agent, context, request, () => assert.equal(calls.length, 0));
     await provider.stop(agent, context, stop);
     await provider.interaction(agent, context, approve);
     await assert.throws(() => provider.interaction(agent, context, { kind: 'unsupported' }), /后台接口/);
-    const approvalCall = app === 'cursor' ? ['permission', approve.actionId] : ['question', approve];
+    const approvalCall = ['permission', approve.actionId];
     assert.deepEqual(calls, [['send', request], ['stop', stop], approvalCall]);
     agent.dispose();
   });

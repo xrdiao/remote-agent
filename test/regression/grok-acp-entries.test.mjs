@@ -294,7 +294,7 @@ test('registered Grok MCP settles approved, cancelled and queued turns in the pe
   assert.equal(view.nativeTransport, 'backend');
   const attached = pwaEvents.find(row => row.t === 'attached');
   assert.equal(attached.capabilities.steer, undefined);
-  assert.equal(attached.capabilities.attachments, undefined);
+  assert.equal(attached.capabilities.attachments, false);
   const requestId = randomUUID();
   await nativeRoute(view, 'send').call(view, { text: 'sent from PWA', requestId, sel: view.selectionKey() });
   assert(pwaEvents.some(row => row.t === 'sent' && row.requestId === requestId));

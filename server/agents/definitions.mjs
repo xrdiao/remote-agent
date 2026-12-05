@@ -78,10 +78,11 @@ export const agentDefinitions = defineAgentDefinitions([
     ui: { overviewOrder: 5, editorBin: 'devin', terminalLaunchWithoutProxy: true, resolveTextFileLocally: true, chatgpt: { read: true, requiresWindow: true }, window: { verifyInitialSession: true, recoverEmpty: true }, project: { grouped: true, sessionCwd: true, standaloneRestore: true, recoveryCatalog: 'confirmed-missing', recoveryPrefix: 'acp/devin-cli/', removeByArchive: true }, chat: { nativeDetails: true, queueDeliveryReceipt: true, editReturnsDraft: true, nativeTextQuestion: true }, menu: { threadBoundFast: true, fusionPicker: true, confirmListedModel: true }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'DEVIN_CDP_URL', port: 'DEVIN_CDP_PORT', defaultPort: 9223 },
       capabilities: { ...desktopUi, fileReferences: true } },
     task: { order: 3, catalogOrder: 2, transports: { window: 'devin:cdp', backend: 'devin:acp' }, desktopDispatch: true, legacyDesktopCallback: true, workspaceTrustRequired: true,
-      addressing: { window: { otherWindows: true }, backend: { windowId: 'backend', create: true, sendModes: ['idle', 'queue'] } },
-      createTransport: 'devin:cdp', exactWindowActions: true, cancelBinding: 'turn', waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
+      addressing: { window: { otherWindows: true, create: true }, backend: { windowId: 'backend', create: true, sendModes: ['idle', 'queue'] } },
+      createTransport: 'devin:acp', exactWindowActions: true, cancelBinding: 'turn', waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       capabilities: { ...nativeTask, nativeQueue: true, steer: true, sharedSessionDirectory: true, crossTransportActiveInteraction: false } },
-    fusion: { kind: 'window', routes: { window: { transport: 'mcp', ...fusionRoles } } },
+    fusion: { kind: 'backend', localController: 'backend', localWorker: 'backend', replacesWindow: 'backend',
+      routes: { backend: { transport: 'devin:acp', windowId: 'backend', sharedMainCapacity: true, ...fusionRoles } } },
   },
   {
     id: 'codex', name: 'Codex', role: 'executor',
@@ -172,9 +173,11 @@ export function taskTransport(task, windowId, threadId) {
 }
 export const isWindowlessTask = (app, windowId) => !windowId
   && taskTransports(agentDefinitions[app]?.task).some(route => route.windowless);
-export const isTaskCreationAddress = (app, windowId, threadId) => !!windowId && !threadId
-  && taskTransport(agentDefinitions[app]?.task, windowId)?.windowId === windowId
-  && taskTransport(agentDefinitions[app]?.task, windowId)?.create === true;
+export function isTaskCreationAddress(app, windowId, threadId) {
+  if (!windowId || threadId) return false;
+  const route = taskTransport(agentDefinitions[app]?.task, windowId);
+  return route?.create === true;
+}
 export function validTaskAddress(app, windowId, threadId) {
   if (windowId && !threadId) return false;
   return !!taskTransport(agentDefinitions[app]?.task, windowId, threadId);

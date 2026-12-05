@@ -141,6 +141,7 @@ export class DevinAcpRuntime extends EventEmitter {
         const state = item._meta?.[daemonStatus];
         rows.set(id, { id, cwd, title: String(item.title || '').slice(0, 200),
           updatedAt: Date.parse(item.updatedAt || '') || 0,
+          archived: item._meta?.['cognition.ai/isArchived'] === true,
           held: state?.held === true || item._meta?.['cognition.ai/isLocked'] === true,
           busy: ['working','pending','canceling','waiting'].includes(state?.state), state: state?.state,
         });
@@ -188,12 +189,41 @@ export class DevinAcpRuntime extends EventEmitter {
     return exact;
   }
 
-  async load(binding, client) {
+  async models(project) {
+    const cwd = await devinProject(project), client = await this.connect();
+    // Without persistOnCreate Devin drops the empty catalogue session on close.
+    const reply = await client.call('session/new', { cwd, mcpServers: [] });
+    if (!nativeId(reply?.sessionId)) throw unavailable('devin_acp_receipt_invalid');
+    try {
+      const { model, effort } = configuration(reply.configOptions);
+      const items = model?.items.length ? model.items : model ? [{ value: model.value, label: model.value }] : [];
+      return items.map(item => ({ id: item.value, label: item.label,
+        efforts: (effort?.items || []).map(choice => ({ id: choice.value, label: choice.value, title: choice.label })) }));
+    } finally { await this.release(client, devinThread(reply.sessionId)); }
+  }
+
+  async changeSession(binding, action, title) {
+    const id = binding.threadId;
+    if (this.locks.has(id) || this.active.has(id)) throw refused('native_session_claimed');
+    this.locks.add(id);
+    try {
+      if ((await this.exact(binding)).held) throw refused('native_session_claimed');
+      const client = await this.connect(), sessionId = devinNativeId(id);
+      const method = { rename: '_cognition.ai/session/rename', archive: 'session/archive' }[action];
+      if (!method) throw refused('native_operation_unsupported');
+      await client.call(method, { sessionId, ...(action === 'rename' ? { title } : { archived: true }) });
+      const after = (await this.list(binding.projectPath)).find(item => item.id === id);
+      return { action, confirmed: action === 'rename' ? after?.title === title : after?.archived === true,
+        ...(action === 'rename' && { title: after?.title }) };
+    } finally { this.locks.delete(id); }
+  }
+
+  async load(binding, client, mcpServers = []) {
     const rows = [], id = binding.threadId;
     const pending = { client, rows };
     this.loading.set(id, pending);
     try {
-      const result = await client.call('session/load', { cwd: binding.projectPath, sessionId: devinNativeId(id), mcpServers: [] });
+      const result = await client.call('session/load', { cwd: binding.projectPath, sessionId: devinNativeId(id), mcpServers });
       return { rows, config: configuration(result.configOptions) };
     } catch (error) {
       if (error.outcomeUnknown) client.close();
@@ -201,7 +231,7 @@ export class DevinAcpRuntime extends EventEmitter {
     } finally { this.loading.delete(id); }
   }
 
-  async access(binding, mutate) {
+  async access(binding, mutate, mcpServers) {
     const id = binding.threadId;
     if (this.locks.has(id) || this.active.has(id)) throw busy();
     this.locks.add(id);
@@ -210,7 +240,7 @@ export class DevinAcpRuntime extends EventEmitter {
       const meta = await this.exact(binding);
       if (meta.held) throw refused('native_session_claimed');
       client = await this.connect();
-      loaded = await this.load(binding, client);
+      loaded = await this.load(binding, client, mcpServers);
       return await mutate(loaded, client);
     } finally {
       try { if (loaded && !this.active.has(id)) await this.release(client, id); }
@@ -241,7 +271,7 @@ export class DevinAcpRuntime extends EventEmitter {
     });
   }
 
-  async start(binding, { requestId, content, model, authorize, beforeSubmit }) {
+  async start(binding, { requestId, content, model, authorize, beforeSubmit, mcpServers }) {
     if (!nativeId(requestId) || !Array.isArray(content) || !content.length) throw refused('invalid_task_prompt');
     const { threadId } = binding;
     return this.access(binding, async (loaded, client) => {
@@ -252,7 +282,7 @@ export class DevinAcpRuntime extends EventEmitter {
         catch (error) { throw refused(error.code || 'native_settings_receipt_unconfirmed'); }
       }
       await beforeSubmit?.();
-      const turn = { binding, client, requestId, ...loaded, accepted: false, state: 'running', output: '',
+      const turn = { binding, client, requestId, ...loaded, accepted: false, state: 'running', user: textOf(content), output: '',
         pending: new Map(), tools: new Map(), approvals: new Map(),
         acceptance: Promise.withResolvers(), completion: Promise.withResolvers(),
         observedAt: Date.now(), startedAt: Date.now(),
@@ -270,7 +300,7 @@ export class DevinAcpRuntime extends EventEmitter {
       });
       this.changed(turn);
       return turn;
-    });
+    }, mcpServers);
   }
 
   find(binding, requestId) {
@@ -381,6 +411,8 @@ export class DevinAcpRuntime extends EventEmitter {
   finish(turn, state, reason) {
     if (turn.terminal) return;
     turn.terminal = true;
+    turn.finishedAt = Date.now();
+    turn.userIds = turn.rows.filter(row => row.role === 'user' && row.nativeId).map(row => row.nativeId);
     turn.state = state;
     turn.reason = reason;
     turn.pending.clear();

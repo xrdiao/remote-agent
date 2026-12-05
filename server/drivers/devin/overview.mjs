@@ -19,7 +19,7 @@ const refresh = () => {
 function collect({ selection, selectedThread, excluded, projectId, collected, api }) {
   const { home } = safeHomePath(), library = readLibrary().devin || {};
   for (const row of catalog) {
-    if (selection && row.id !== selectedThread || !projectPathAllowed(row.cwd, home) || excluded.sessions.has('devin:' + row.id)) continue;
+    if (selection && row.id !== selectedThread || !projectPathAllowed(row.cwd, home) || excluded?.sessions?.has('devin:' + row.id)) continue;
     const key = projectId('devin', row.cwd, '', DEVIN_ACP_WINDOW);
     const identity = JSON.stringify([key, row.id]), window = collected.get(identity);
     const turn = devinAcp.active.get(row.id);
@@ -30,7 +30,7 @@ function collect({ selection, selectedThread, excluded, projectId, collected, ap
     }
     collected.delete(identity);
     const saved = library[row.id];
-    if (saved?.archived || saved?.deleted) continue;
+    if (row.archived || saved?.archived || saved?.deleted) continue;
     const win = { win: 'devin', app: 'devin', windowId: DEVIN_ACP_WINDOW, host: '', workspace: row.cwd, projectId: key, project: path.basename(row.cwd) };
     api.windows.push(win);
     api.sessions.push({ ...win, ...backend, threadId: row.id, title: row.title || 'Devin',
@@ -48,7 +48,7 @@ export const devinOverview = {
   windowRows: row => !!row.workspace && !row.host,
   excludeRow: (key, _row, rows, catalog) => !rows.has(key) && catalog?.removed?.includes(key),
   project({ row, key, source, local }) {
-    const currentRenderer = source.snapshot?.chat?.thread === key;
+    const currentRenderer = source.snapshot?.chat?.thread === key && !source.snapshot.chat.readonly;
     return { owner: Number(currentRenderer) * 2 + Number(key.startsWith('acp/devin-cli/') ? !!source.devinCatalog?.get(key)?.workspace
       : local.has(key) || source.devinCatalog?.has(key)), fields: { ...editor, currentRenderer } };
   },

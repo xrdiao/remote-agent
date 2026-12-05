@@ -18,7 +18,7 @@ function mergeDevinCatalogs(catalogs) {
   }
   return { ready: ready.length > 0, complete: false, rows: [...rows.values()], removed: Object.keys(removedAt), removedAt };
 }
-export async function devinSource(windows, refreshSessionCatalog, thread, preferred = '', project = null, { legacyOwnerOnly = false } = {}) {
+export async function devinSource(windows, refreshSessionCatalog, thread, preferred = '', project = null, { legacyOwnerOnly = false, currentOnly = false } = {}) {
   const id = sessionId('devin', thread);
   const sources = [...windows].filter(source => source.win?.app === 'devin' && source.cdp.ws?.readyState === 1);
   const choose = candidates => candidates.find(source => source.snapshot?.chat?.thread === id)
@@ -30,6 +30,11 @@ export async function devinSource(windows, refreshSessionCatalog, thread, prefer
   });
   if (!sources.length) return;
   let registered = candidates();
+  if (currentOnly) {
+    const matches = registered.filter(source => source.snapshot?.chat?.thread === id && !source.snapshot.chat.readonly);
+    if (matches.length === 1) return matches[0];
+    return;
+  }
   if (id.startsWith('acp/devin-cli/')) {
     if (!registered.length) {
       await awaitCdpRead(refreshSessionCatalog(choose(sources), true));

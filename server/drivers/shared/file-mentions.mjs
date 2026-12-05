@@ -3,8 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-// Claude Code reads files named as @path in a prompt, so the PWA can offer the
-// same project-file references that Codex and Devin provide natively.
+// Enumerate project files for windowless @ completion.
 const run = promisify(execFile);
 const SKIP = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', 'dist', 'build', '.next', '.cache']);
 const MAX_FILES = 20000, cache = new Map();
@@ -32,7 +31,7 @@ async function projectFiles(root) {
   if (hit && Date.now() - hit.at < 10000) return hit.files;
   let files;
   try {
-    const { stdout } = await run('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'],
+    const { stdout } = await run('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '.'],
       { cwd: root, maxBuffer: 64 * 1024 * 1024, timeout: 4000 });
     files = stdout.split('\0').filter(Boolean).slice(0, MAX_FILES);
   } catch { files = []; }
@@ -42,7 +41,7 @@ async function projectFiles(root) {
   return files;
 }
 
-export async function claudeFileMentions(root, query, limit = 40) {
+export async function projectFileMentions(root, query, limit = 40, { references = false } = {}) {
   const q = String(query || '').toLowerCase().replaceAll('\\', '/');
   const rows = [];
   for (const file of await projectFiles(root)) {
@@ -54,6 +53,7 @@ export async function claudeFileMentions(root, query, limit = 40) {
   rows.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2].localeCompare(b[2]));
   return rows.slice(0, limit).map(([, , rel]) => {
     const dir = path.posix.dirname(rel);
-    return { label: '@' + (/\s/.test(rel) ? JSON.stringify(rel) : rel), sub: dir === '.' ? '' : dir, section: 'files' };
+    return { label: (references ? '' : '@') + (/\s/.test(rel) ? JSON.stringify(rel) : rel),
+      ...(references && { path: rel, key: rel }), sub: dir === '.' ? '' : dir, section: 'files' };
   });
 }

@@ -243,7 +243,7 @@
       before = headers[0]?.bubbleId || null;
       if (!history) questions = cursorNativeQuestions();
     } else {
-      const data = devinSessionData(thread) || fusionDevinState(thread).data;
+      const data = devinSessionData(thread);
       performanceData = data;
       const failure = Object.entries(devinAgentRequests(thread)).findLast(([, request]) => request.method === 'session/prompt' && request.params?.sessionId === thread);
       const failed = failure?.[1].status === 'failed';

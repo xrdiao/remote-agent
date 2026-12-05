@@ -126,13 +126,13 @@ export const methods = {
     const target = identity(root);
     return !!target && roots.some(project => (project.host || '') === host && identity(project.root) === target);
   },
-  async useProject(folder, newSession = false, threadId = '', title = '', ownerWindow = '', { reuseOnly = false, desktopApp } = {}) {
+  async useProject(folder, newSession = false, threadId = '', title = '', ownerWindow = '', { reuseOnly = false, desktop = false, desktopApp } = {}) {
     const signal = cdpRead.getStore();
     signal?.throwIfAborted();
     const { real } = safeHomePath(folder);
     const app = desktopApp || this.app, navigation = AGENT_REGISTRY[app]?.navigation;
     const sharedEntry = agentDefinitions[app]?.ui?.window?.sharedEntry;
-    const backend = !desktopApp && navigation?.backendProject?.call(this, real, newSession, threadId);
+    const backend = !desktopApp && navigation?.backendProject?.call(this, real, newSession, threadId, { desktop });
     if (backend) return this.adapter.attachBackend.call(this, backend);
     if (!this.fusionBinding && this.app === app && this.cdp && navigation?.useAttachedProject)
       return navigation.useAttachedProject.call(this, real, newSession, threadId);

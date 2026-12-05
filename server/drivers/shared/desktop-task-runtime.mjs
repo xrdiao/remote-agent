@@ -375,9 +375,9 @@ async function resolveDeps(deps) {
   return realDeps;
 }
 
-async function creationWindows(app, project, native, env, reviewer, desktopDispatch = false, sessionProject = false, onUntrusted) {
+async function creationWindows(app, project, native, env, reviewer, desktopDispatch = false, sessionProject = false, onUntrusted, requestedWindow) {
   if (typeof env.windowState !== 'function' || typeof env.createOnView !== 'function') return [];
-  const targets = (native.targets || []).filter(target => target.app === app && target.ws);
+  const targets = (native.targets || []).filter(target => target.app === app && target.ws && (!requestedWindow || str(target.pageId || target.id) === requestedWindow));
   const checked = await Promise.all(targets.map(async target => {
     const windowId = str(target.pageId || target.id);
     if (targets.filter(item => str(item.pageId || item.id) === windowId).length !== 1) return null;
@@ -416,7 +416,7 @@ async function createDesktopTaskSession(env, id, task, auth, reviewer, beforeCre
   const settings = resolvedSettings?.model && resolvedSettings.effort !== undefined ? resolvedSettings : undefined;
   let untrusted = false;
   const candidates = await creationWindows(task.app, task.project, native, env, reviewer, desktopDispatch, false,
-    () => { untrusted = true; });
+    () => { untrusted = true; }, task.window_id);
   if (!candidates.length && untrusted) fail('native_workspace_untrusted');
   if (desktopDispatch && (task.model || task.effort) && !settings) fail('native_task_model_unavailable');
   if (!candidates.length || !desktopDispatch && candidates.length !== 1) fail('native_creation_window_missing_or_ambiguous');

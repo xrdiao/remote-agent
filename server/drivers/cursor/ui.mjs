@@ -359,6 +359,7 @@ export const adapter = {
   },
 
   async currentRoots(captureImageProject) {
+    if (this.nativeTransport === GROK_WINDOW) return grokUi.roots.call(this);
     if (this.threadId) {
       const id = this.threadId, context = await cursorThreadContext(this.cdp, id);
       const roots = cursorContextRoots(id, context);

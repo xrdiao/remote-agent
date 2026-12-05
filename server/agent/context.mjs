@@ -39,10 +39,6 @@ export class AgentContext extends AgentServices {
   resetCaches() {
     resetThinkingCaches(this);
     this.tasksTried = new Map();
-    this.devinHist = new Map();
-    this.devinCmds = new Map();
-    this.devinCmdTried = new Map();
-    this.thoughtFails = new Map();
     this.itemCache = new Map();
   }
 

@@ -294,8 +294,6 @@ export const methods = {
         this.lastExtractedChat = extracted;
         this.fillThinking(initial);
         this.retainThinking(initial);
-        this.adapter?.fillDevinCommands?.call(this, initial);
-        if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) this.mergeDevinHistory(initial);
         if (initial?.model === 'Fusion' && this.fusion) initial.fusion = this.fusion;
         this.lastChat = JSON.stringify(initial);
         publish(initial);
@@ -387,8 +385,6 @@ export const methods = {
         if (chat?.model === 'Fusion' && this.fusion) chat.fusion = this.fusion;
         this.fillThinking(chat);
         this.retainThinking(chat);
-        this.adapter?.fillDevinCommands?.call(this, chat);
-        if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) this.mergeDevinHistory(chat);
         if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) this.devinGeneration(chat);
         const json = JSON.stringify(chat);
         if ((json !== this.lastChat || state.requested && !state.sent) && this.liveRead(cdp, sel)) {
@@ -424,15 +420,11 @@ export const methods = {
         }
       }
       if (!this.liveRead(cdp, sel) || !this.acceptsChat(chat)) return;
-      this.adapter?.fillDevinCommands?.call(this, chat);
-      if (this.adapter?.expandCommands && !await this.adapter.expandCommands.call(this, chat, { detailBinding, thread, cdp, sel, read })) return;
-      if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) await this.captureThoughts(chat);
       });
       if (!this.liveRead(cdp, sel) || !this.acceptsChat(chat)) return;
       this.fillThinking(chat);
       this.rememberThinking(chat);
       this.retainThinking(chat);
-      if (agentDefinitions[this.app]?.ui.chat?.nativeDetails) this.mergeDevinHistory(chat);
       const finished = agentDefinitions[this.app]?.ui.chat?.nativeDetails || (agentDefinitions[this.app]?.ui.chat?.boundNativeHistory && chat.busy) ? [] : (chat?.items || []).filter(it => it.k === 'thinking' && !it.live);
       finished.forEach((it, i) => {
         const has = this.thinkingBody(it).length > 0;

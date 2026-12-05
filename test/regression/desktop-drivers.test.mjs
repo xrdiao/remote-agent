@@ -7,7 +7,7 @@ await import('../../server/session.mjs');
 const { getAgent, getFusionProvider } = await import('../../server/agents/registry.mjs');
 const { agentDefinitions } = await import('../../server/agents/definitions.mjs');
 const { cursorDriver, cursorTask, CursorWindowProvider } = await import('../../server/drivers/cursor/index.mjs');
-const { devinDriver, devinTask, DevinWindowProvider } = await import('../../server/drivers/devin/index.mjs');
+const { devinDriver, devinTask, fusionDevinAcp } = await import('../../server/drivers/devin/index.mjs');
 const { cursorComposer } = await import('../../server/drivers/cursor/composer.mjs');
 const { createDesktopDriver } = await import('../../server/drivers/shared/desktop-driver.mjs');
 const { assertDriverReceipt } = await import('../../server/drivers/contract.mjs');
@@ -29,13 +29,17 @@ test('Cursor archive fails explicitly before looking up a native window', async 
 
 for (const [app, driver, task, Provider] of [
   ['cursor', cursorDriver, cursorTask, CursorWindowProvider],
-  ['devin', devinDriver, devinTask, DevinWindowProvider],
+  ['devin', devinDriver, devinTask, fusionDevinAcp],
 ]) {
-  test(app + ' exposes one driver to the task registry and its Fusion window provider', async () => {
+  test(app + ' exposes one driver to the task registry and its selected Fusion provider', async () => {
     const registered = getAgent(app);
     assert.equal(registered.task.send, task.send);
     assert.equal(registered.ui.discover, driver.runtime.discover);
-    assert(getFusionProvider(app, 'window') instanceof Provider);
+    if (app === 'cursor') assert(getFusionProvider(app, 'window') instanceof Provider);
+    else {
+      assert.equal(getFusionProvider(app), Provider);
+      assert.equal(getFusionProvider(app, 'window'), null);
+    }
     for (const group of ['runtime', 'session', 'submission', 'control', 'settings', 'events'])
       assert(Object.isFrozen(driver[group]));
     const { driver: fixture } = createDesktopDriver(agentDefinitions[app], {

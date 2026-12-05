@@ -320,7 +320,6 @@
           ...(connector.capabilities?._meta?.['cognition.ai/sessionArchiving'] ? ['archive'] : []),
           ...(connector.capabilities?.sessionCapabilities?.delete ? ['delete'] : [])] };
     })();
-    if (catalog === 'fusionCall') return fusionDevinCall(id, previous);
     return desktopActionUnhandled;
   };
 
@@ -442,7 +441,7 @@
       });
     })();
     if ((action === 'queue' || action === 'submitPrompt'))
-      return submitDevinWindow(id, { ...name, submit: action === 'submitPrompt' }, true);
+      return devinSubmitComposer(id, { ...name, submit: action === 'submitPrompt' });
     if (action === 'questionText') return devinNativeQuestionText(id, name);
     if (action === 'mode') return (async () => {
       const session = devinSessionRecord(id), config = session.configOptions.find(option => option.category === 'mode');
@@ -483,17 +482,6 @@
       await setDevinWindowSetting({ picker }, model); return true;
     })();
     return desktopActionUnhandled;
-  };
-
-  const submitDevinWindow = (id, name, composer = false) => {
-    if (composer) return devinSubmitComposer(id, name);
-    return recordDesktopSubmission(id, name, () => {
-      const session = devinSessionRecord(id);
-      fusionDevinState(id);
-      return devinSend(session.providerId,
-        { method: 'session/prompt', params: { sessionId: id, prompt: [{ type: 'text', text: name.text }],
-          _meta: { 'cognition.ai/clientMessageId': name.requestId } } }, name.requestId);
-    });
   };
 
   const confirmSharedDevinStop = async (id, handle, before, dispatched) => {

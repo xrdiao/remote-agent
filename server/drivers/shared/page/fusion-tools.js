@@ -4,7 +4,6 @@
   const fusionToolBackends = {
     __proto__: null,
     cursor: { bind: fusionCursorBind, unbind: fusionCursorUnbind },
-    devin: { bind: fusionDevinBind },
   };
   const fusionNativeTools = {
     bind(app, id, spec) {
@@ -12,14 +11,7 @@
       if (!backend) throw new Error('这个软件没有原生主控工具接口');
       return backend.bind(id, spec);
     },
-    unbind(app, id) {
-      const backend = fusionToolBackends[app];
-      if (backend?.unbind) return backend.unbind(id);
-      const controllers = fusionNativeControllers(), key = fusionNativeKey(app, id), spec = controllers.get(key);
-      spec?.stop?.();
-      for (const waiting of spec?.waiting || []) { waiting.stop(); waiting.reject(new Error('Fusion 主控工具连接已释放')); }
-      controllers.delete(key); return true;
-    },
+    unbind(app, id) { return fusionToolBackends[app]?.unbind(id); },
     requests(app, id) {
       return [...(fusionNativeControllers().get(fusionNativeKey(app, id))?.pending || new Map()).values()].map(row => row.request);
     },

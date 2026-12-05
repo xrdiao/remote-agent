@@ -1,0 +1,264 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import test from 'node:test';
+import { promisify } from 'node:util';
+
+assert.equal(homedir(), process.env.RA_MCP_TEST_ROOT);
+await import('../../server/overview.mjs');
+const { createAcpWindowUi } = await import('../../server/drivers/shared/acp-window-ui.mjs');
+const { acpProjectChanges } = await import('../../server/drivers/shared/acp-workspace.mjs');
+const { navigation } = await import('../../server/drivers/devin/ui.mjs');
+const { devinSource } = await import('../../server/drivers/devin/window.mjs');
+const { createDevinFusion } = await import('../../server/drivers/devin/fusion-acp.mjs');
+const { DevinAcpRuntime, devinAcpBinding } = await import('../../server/drivers/devin/acp/state.mjs');
+const { createDevinAcpTask } = await import('../../server/drivers/devin/acp/task.mjs');
+const { getFusionProvider, fusionProviders } = await import('../../server/agents/registry.mjs');
+const { FusionState, fusionState, fusionProject } = await import('../../server/fusion/state.mjs');
+const { registerUpload, uploads } = await import('../../lib/uploads.mjs');
+
+const root = await fs.mkdtemp(path.join(homedir(), 'workspace-'));
+const other = await fs.mkdtemp(path.join(homedir(), 'unrelated-'));
+const thread = 'acp/devin-cli/owned';
+const device = 'fixture-device';
+const selection = { id: 'devin', project: { root } };
+
+test('Devin default PWA and MCP creation use ACP with a canonical backend address', async () => {
+  assert.equal(navigation.backendAttach.call({}, selection), selection);
+  const existing = { ...selection, threadId: thread };
+  assert.equal(navigation.backendAttach.call({ cdp: {} }, existing), existing);
+  assert.equal(navigation.canReuseWindow(existing), false);
+  const restored = { ...existing, id: 'devin:editor', windowId: 'devin:editor', restore: true };
+  assert.equal(navigation.backendAttach.call({}, restored), restored);
+  assert.equal(navigation.canReuseWindow(restored), false);
+  for (const request of [{ ...existing, windowId: 'devin:editor' }, { ...existing, id: 'devin:editor' },
+    { ...existing, projectSwitch: true }, { ...existing, project: { root, host: 'ssh' } }])
+    assert.equal(navigation.backendAttach.call({}, request), undefined);
+  assert.equal(navigation.backendProject.call({}, root, true, '').newSession, true);
+  assert.equal(navigation.backendProject.call({}, root, true, '', { desktop: true }), undefined);
+  const task = createDevinAcpTask({ allows: () => true, driver: { runtime: { async probe() { return { available: true }; } } } });
+  const plan = await task.planCreate({}, devinAcpBinding(device, root, ''), { device, auth: { scope: 'ra:control' } });
+  assert.equal(plan.binding.windowId, 'backend');
+});
+
+function viewFixture(app, { history, availability, onClaimed, submitted } = {}) {
+  const trace = [], active = new Map();
+  const accepted = { outcome: 'submitted', ids: { nativeMessageId: 'native-id' } };
+  const ui = createAcpWindowUi({
+    app, name: app, windowId: 'backend', makeBinding: (deviceId, projectPath, threadId) => ({ deviceId, projectPath, app, threadId }),
+    project: fs.realpath, runtime: { active }, queue: { list: () => [] },
+    startView: () => ({ available: true, capabilities: { promptCapabilities: { image: availability !== false } } }), renderImages: true,
+    unsupported: () => { throw Error('unsupported'); }, labels: {}, onClaimed,
+    driver: {
+      session: {
+        listSessions: async () => [{ id: thread, cwd: root }],
+        createSession: async (binding, { beforeCreate }) => { beforeCreate(); return { binding: { ...binding, threadId: thread } }; },
+        readHistory: history || (async () => ({ rows: [{ id: 'a', role: 'assistant', blocks: [{ type: 'text', text: '**answer**' }] }], config: {} })),
+      },
+      submission: {
+        send: async (binding, { native }) => { native.beforeSubmit(); trace.push({ binding, content: native.content }); return submitted || accepted; },
+      },
+    },
+  });
+  const view = { deviceId: device, mode: 'chat', sel: 0, emit: message => trace.push(message),
+    selectionKey() { return [this.app || '', this.windowId || '', this.threadId || ''].join('|'); },
+    replaceBinding(fields) { Object.assign(this, fields); this.sel++; },
+    async setMode() {}, connectionView: { matchesDelivery: () => true },
+    async openFile(_value, _diff, _changes, _request, options) { return options.resolve(_value); },
+    async openBound(window, ws, _, options) { trace.push({ window, ws, options }); },
+  };
+  return { ui, view, trace, send: (type, message = {}) => ui.routes[type].call(view, message) };
+}
+
+test('shared Devin and Grok ACP PWA browse, edit and find project files without CDP', async () => {
+  const run = promisify(execFile);
+  await run('git', ['init', '-q'], { cwd: root });
+  const keep = path.join(root, 'with space.txt'), untracked = path.join(root, 'untracked.txt');
+  await fs.writeFile(keep, 'first\n');
+  await run('git', ['add', 'with space.txt'], { cwd: root });
+  await fs.writeFile(untracked, 'new\n');
+  const outside = path.join(other, 'secret.txt'), escape = path.join(root, 'escape.txt');
+  await fs.writeFile(outside, 'outside\n');
+  await fs.symlink(outside, escape);
+  assert.deepEqual(await acpProjectChanges(other), []);
+  for (const app of ['devin', 'cursor']) {
+    const { ui, view, trace, send } = viewFixture(app);
+    await ui.attach.call(view, { project: { root }, newSession: true });
+    assert.equal(view.nativeProject, root);
+    assert.equal(view.threadId, thread);
+    assert.equal((await send('file', { path: 'with space.txt' })).path, keep);
+    await send('saveFile', { path: keep, root, text: 'edited\n' });
+    assert.equal(await fs.readFile(keep, 'utf8'), 'edited\n');
+    await assert.rejects(send('saveFile', { path: keep, root: other }), /来源项目/);
+    await assert.rejects(send('saveFile', { path: escape, root }), /只能修改/);
+    await assert.rejects(send('file', { path: outside }), /只能修改/);
+    await send('mentionQuery', { q: 'with', seq: 3, trigger: '@' });
+    assert.deepEqual(trace.at(-1).rows.map(row => [row.key, row.label]), [['with space.txt', '"with space.txt"']]);
+    await send('changes');
+    assert(trace.at(-1).files.some(row => row.name === 'with space.txt' && row.add > 0));
+    assert(trace.at(-1).files.some(row => row.name === 'untracked.txt'));
+    await send('usage');
+    assert.equal(trace.at(-1).missing, true);
+    assert.deepEqual(trace.at(-1).quota, []);
+  }
+});
+
+test('ACP image capability and accepted receipt control attachment consumption', async () => {
+  fusionState.initialize();
+  const id = 'image-fixture', payload = Buffer.from([137, 80, 78, 71]);
+  const imageRoot = await fs.mkdtemp(path.join(homedir(), 'upload-'));
+  const file = { path: path.join(imageRoot, id, 'pixel.png'), size: payload.length, image: true,
+    name: 'pixel.png', type: 'image/png', deviceId: device, complete: true };
+  registerUpload(imageRoot, id, file);
+  await fs.writeFile(file.path, payload);
+  const noImage = viewFixture('devin', { availability: false });
+  await noImage.ui.attach.call(noImage.view, { project: { root }, threadId: thread });
+  assert.throws(() => noImage.send('image', { uploadId: id }), /unsupported/);
+  const failed = viewFixture('devin', { submitted: { outcome: 'unknown', reason: 'fixture', nativeResult: { state: 'unknown' } } });
+  await failed.ui.attach.call(failed.view, { project: { root }, threadId: thread });
+  await failed.send('image', { uploadId: id });
+  await failed.send('send', { text: '', requestId: 'test-unknown' });
+  assert.equal(uploads.get(id).pending, true);
+  assert.equal(failed.trace.find(row => row.t === 'sendFailed').unknown, true);
+  const { ui, view, trace, send } = viewFixture('devin');
+  await ui.attach.call(view, { project: { root }, threadId: thread });
+  assert.equal(ui.chat({ deviceId: device }, view.acpWindowView.history, null, [], 80).items[0].bodyFormat, 'markdown');
+  await send('send', { text: 'See the attached file', mentions: [{ key: 'with space.txt' }], requestId: 'test-confirmed' });
+  const content = trace.find(row => row.content).content;
+  assert.equal(content[1].type, 'resource_link');
+  assert.equal(content[2].data, payload.toString('base64'));
+  assert.equal(uploads.get(id).pending, false);
+  assert.deepEqual(trace.find(row => row.t === 'sent').consumedUploadIds, [id]);
+});
+
+test('only a unique matching current Devin renderer can take over an ACP lock rejection', async () => {
+  const held = { id: 'devin:editor', ws: 'local-editor', app: 'devin' };
+  const source = { win: held, cdp: { ws: { readyState: 1 } }, devinCatalog: new Map([[thread, { workspace: root }]]),
+    snapshot: { chat: { thread } } };
+  const choose = windows => devinSource(windows, () => assert.fail('background history attempted a renderer mutation'),
+    thread, '', { root }, { currentOnly: true });
+  assert.equal(await choose([source, { ...source, snapshot: { chat: { thread: 'other' } } }]), source);
+  assert.equal(await choose([source, { ...source }]), undefined);
+  const history = async () => { throw Object.assign(Error('locked'), { code: 'native_session_claimed' }); };
+  const { ui, view, trace } = viewFixture('devin', { history, onClaimed: async (_req, binding) => {
+    assert.deepEqual([binding.threadId, binding.projectPath], [thread, root]);
+    return (await choose([source]))?.win;
+  } });
+  await ui.attach.call(view, { project: { root }, threadId: thread });
+  assert.deepEqual(trace, [{ window: held, ws: held.ws, options: { threadId: thread, windowId: held.id, initial: false } }]);
+  const unmatched = viewFixture('devin', { history, onClaimed: () => choose([]) });
+  await assert.rejects(unmatched.ui.attach.call(unmatched.view, { threadId: thread }), { code: 'native_session_claimed' });
+  assert.deepEqual(unmatched.trace, []);
+});
+
+test('Devin Fusion resolves both roles and restores a local saved window binding by thread ID', () => {
+  const backend = getFusionProvider('devin');
+  const project = fusionProject(root);
+  assert.equal(backend.transport, 'devin:acp');
+  assert.equal(getFusionProvider('devin', 'window'), null);
+  for (const role of ['main', 'worker']) assert.equal(fusionProviders.forProject('devin', project, role, 'devin:editor'), backend);
+  const binding = { id: 'old', app: 'devin', threadId: thread, windowId: 'devin:editor', project, role: 'main', reuseWindow: true };
+  const state = new FusionState({ store: { load: () => ({ [device]: { current: '', runs: [{
+    id: 'run', main: { app: 'devin', windowId: binding.windowId }, project, bindings: [binding],
+  }] } }) } });
+  state.initialize();
+  assert.equal(state.find('run').bindings[0].threadId, thread);
+  assert.equal(state.find('run').main.windowId, 'backend');
+  assert.equal(state.find('run').bindings[0].reuseWindow, undefined);
+});
+
+test('Devin Fusion injects scoped stdio MCP and answers only the matching native tool call', async t => {
+  const configOptions = [{ category: 'model', id: 'model', currentValue: 'fixture', options: [{ value: 'fixture', name: 'Fixture' }] }];
+  const client = new EventEmitter(), activeTool = 'real-native-tool';
+  const wire = Promise.withResolvers();
+  let rows = [], child, selected, stderr = '', loadConfig;
+  function update(values) {
+    client.emit('notification', { method: 'session/update', params: { sessionId: 'owned', update: values } });
+  }
+  Object.assign(client, {
+    info: { protocolVersion: 1, agentInfo: { version: 'fixture' } },
+    async call(method, params) {
+      switch (method) {
+        case 'session/new':
+          if (params._meta) rows = [{ sessionId: 'owned', cwd: root, title: 'Fixture' }];
+          return { sessionId: params._meta ? 'owned' : 'empty-catalogue', configOptions };
+        case 'session/list': return { sessions: rows };
+        case 'session/load': loadConfig = params.mcpServers; return { configOptions };
+        case 'session/close': return {};
+        case 'session/prompt':
+          selected = params._meta['cognition.ai/clientMessageId'];
+          update({ sessionUpdate: 'user_message_chunk', content: params.prompt[0], _meta: { 'cognition.ai/clientMessageId': selected } });
+          return wire.promise;
+        default: assert.fail(method);
+      }
+    },
+  });
+  const runtime = new DevinAcpRuntime({ connect: async () => client, ackMs: 100 });
+  const provider = createDevinFusion({ runtime });
+  assert.deepEqual((await provider.models(root)).map(row => row.id), ['fixture']);
+  assert.equal(rows.length, 0, 'model catalogue lookup must not persist a test session');
+  let created;
+  const native = await provider.create({}, null, { root, onCreated(id) { created = id; } });
+  assert.equal(created, thread);
+  const binding = { id: 'binding-fixture', app: 'devin', role: 'main', threadId: native.threadId, project: fusionProject(root) };
+  const context = await provider.open(binding);
+  t.after(async () => {
+    wire.resolve({ stopReason: 'end_turn', _meta: { 'cognition.ai/userMessageId': selected } });
+    child?.kill();
+    await provider.unbindController({}, context);
+  });
+  const run = { main: { bindingId: binding.id, model: 'fixture' }, bindings: [binding] };
+  const agent = { commit: (_run, fn) => fn(run) };
+  const name = 'ra_fusion', args = { action: 'list_projects' };
+  await provider.bindController(agent, context, run, { tools: [{ name, inputSchema: { type: 'object' } }], instructions: 'fixture' });
+  await assert.rejects(provider.prepareTask(context, { id: 'unsafe' }, { access: 'read' }), /只读沙箱/);
+  const receipt = await provider.submit(agent, context, { requestId: 'exact-turn', text: 'fixture' }, () => {});
+  assert.equal(receipt.turnId, 'exact-turn');
+  assert.equal(loadConfig[0].name, 'ra-fusion');
+  const { command, args: argv, env } = loadConfig[0];
+  child = spawn(command, argv, { env: { ...process.env, ...Object.fromEntries(env.map(({ name, value }) => [name, value])) } });
+  child.stderr.on('data', data => { stderr += data; });
+  const frames = new Map();
+  createInterface({ input: child.stdout }).on('line', line => {
+    const frame = JSON.parse(line);
+    frames.get(frame.id)?.resolve(frame);
+  });
+  function rpc(id, method, params) {
+    const response = Promise.withResolvers();
+    frames.set(id, response);
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    return response.promise;
+  }
+  const bounded = promise => Promise.race([promise, new Promise((_, reject) => {
+    const timer = setTimeout(() => reject(Error('fixture stdio MCP timed out: ' + stderr)), 2000);
+    timer.unref();
+  })]);
+  assert.equal((await bounded(rpc(1, 'initialize', { protocolVersion: '2025-03-26' }))).result.serverInfo.name, 'Remote Agent Fusion');
+  assert.equal((await bounded(rpc(2, 'tools/list', {}))).result.tools[0].name, name);
+  const sent = Promise.withResolvers();
+  context.fusionChanged = () => sent.resolve();
+  update({ sessionUpdate: 'tool_call', toolCallId: 'wrong-args', status: 'pending',
+    rawInput: { action: 'unrelated' }, _meta: { 'cognition.ai/toolName': 'mcp__ra-fusion__' + name } });
+  update({ sessionUpdate: 'tool_call', toolCallId: activeTool, status: 'in_progress',
+    rawInput: args, _meta: { 'cognition.ai/toolName': 'mcp__ra-fusion__' + name } });
+  const result = rpc(3, 'tools/call', { name, arguments: args });
+  await bounded(sent.promise);
+  const [request] = provider.toolRequests(agent, context);
+  assert.deepEqual([request.id, request.params.turnId], [activeTool, selected]);
+  await provider.replyTool(agent, context, request, { success: true, contentItems: [{ type: 'inputText', text: 'exact receipt' }] });
+  assert.equal((await bounded(result)).result.content[0].text, 'exact receipt');
+  await assert.rejects(provider.replyTool(agent, context, request, { success: true, contentItems: [] }), /已结束/);
+  const turn = runtime.active.get(thread);
+  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } });
+  wire.resolve({ stopReason: 'end_turn', _meta: { 'cognition.ai/userMessageId': selected } });
+  await turn.completion.promise;
+  client.call = () => assert.fail('reading an exact terminal receipt must not reload the session');
+  const proof = await provider.readTurn(agent, context, { id: selected });
+  assert.equal(proof.ended, true);
+  assert.equal(proof.completed, true);
+  assert.equal(proof.text, 'done');
+});

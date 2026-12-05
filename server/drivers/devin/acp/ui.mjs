@@ -2,6 +2,7 @@ import { createAcpWindowUi } from '../../shared/acp-window-ui.mjs';
 import { DEVIN_ACP_WINDOW } from './client.mjs';
 import { devinAcp, devinAcpBinding, devinProject } from './state.mjs';
 import { devinAcpDriver, unsupportedAcp } from './driver.mjs';
+import { devinSource } from '../../../native-windows.mjs';
 import { devinAcpQueue } from './queue.mjs';
 
 const labels = {
@@ -14,7 +15,25 @@ const labels = {
 };
 const view = createAcpWindowUi({
   app: 'devin', name: 'Devin', windowId: DEVIN_ACP_WINDOW, makeBinding: devinAcpBinding, project: devinProject,
-  runtime: devinAcp, driver: devinAcpDriver, queue: devinAcpQueue, unsupported: unsupportedAcp, labels,
+  runtime: devinAcp, driver: devinAcpDriver, queue: devinAcpQueue, unsupported: unsupportedAcp, labels, renderImages: true,
+  startView: () => devinAcp.probe(),
+  capabilities: { model: true, queue: true, queueEdit: true, approvals: true, permissionReceipt: true },
+  mainContext(view, required) {
+    const run = view.fusionRun;
+    if (!run || run.removedAt || run.deviceId !== view.deviceId) return;
+    const main = run.bindings.find(row => row.id === run.main.bindingId && row.app === 'devin'
+      && row.threadId === view.threadId && row.project.root === view.nativeProject && !row.project.host);
+    if (!main) return;
+    const context = view.fusionWorker().controller.context;
+    if (context?.ref?.deviceId === 'fusion:' + main.id && context.ref.projectPath === view.nativeProject
+        && context.ref.threadId === main.threadId && context.fusionMcp) return context;
+    if (required) throw Error('Devin Fusion 主会话的 MCP 通道尚未就绪');
+  },
+  async onClaimed(request, binding) {
+    if (devinAcp.active.has(binding.threadId) || devinAcp.locks.has(binding.threadId)) return;
+    const source = await devinSource(binding.threadId, request.windowId, { root: binding.projectPath }, { currentOnly: true });
+    return source?.win;
+  },
 });
 export const attachDevinAcp = view.attach;
 export const setDevinAcpMode = view.setMode;

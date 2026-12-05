@@ -2,6 +2,7 @@ import { timing } from '../../task-timing.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import { devinComposer } from './composer.mjs';
 import { DEVIN_ACP_WINDOW } from './acp/client.mjs';
+import { devinAcp, devinNativeId } from './acp/state.mjs';
 import { attachDevinAcp, devinAcpUi, setDevinAcpMode } from './acp/ui.mjs';
 import { agentDefinitions } from '../../agents/definitions.mjs';
 import { answerComposerQuestion, stopWindowThread, windowQueue } from '../../apps/capabilities/window-actions.mjs';
@@ -12,7 +13,6 @@ import { ConversationRef, SessionBinding } from '../../session/binding.mjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { editorRoots } from '../../../lib/files.mjs';
-import { agentMarks } from '../../../lib/marks.mjs';
 import { IS_WIN, devinEditorApp, mod, localFilePath, samePath } from '../../../lib/platform.mjs';
 import { listWindows } from '../../windows.mjs';
 import { cdpRead, awaitCdpRead, pollUntil } from '../../cdp.mjs';
@@ -61,12 +61,23 @@ async function devinProjectFileRows(binding, rows) {
 // Support belongs to Devin's adapter; selected-model and surface availability stay native.
 export const capabilities = agentDefinitions.devin.ui.capabilities;
 
+function explicitDesktopWindow(request) {
+  if (request.restore || request.resume || request.initial && request.threadId) return false;
+  const windowId = request.windowId || request.id;
+  return !!windowId && !['devin', DEVIN_ACP_WINDOW, 'devin:' + DEVIN_ACP_WINDOW].includes(windowId);
+}
+
 export const navigation = {
   backendAttach(request) {
-    if (!this.fusionBinding && request.windowId === DEVIN_ACP_WINDOW) return request;
+    if (this.fusionBinding || request.projectSwitch || request.project?.host || explicitDesktopWindow(request)) return;
+    if (!request.threadId || devinNativeId(request.threadId)) return request;
   },
-  backendProject(root, newSession, threadId) {
-    if (this.nativeTransport === 'backend') return { project: { root }, newSession, threadId };
+  backendAgent(id, fromWindow) {
+    if (fromWindow && devinNativeId(id)) return { threadId: id };
+  },
+  backendProject(root, newSession, threadId, { desktop } = {}) {
+    if (this.fusionBinding || desktop || threadId && !devinNativeId(threadId)) return;
+    return { project: { root }, newSession, threadId };
   },
   activateSession(selection) {
     return this.ensureDevinIde(selection.threadId?.replace(/^tab:/, '') || this.threadId);
@@ -136,7 +147,7 @@ export const navigation = {
   },
 
   canReuseWindow(req) {
-    return req.project?.root && !req.project.host;
+    return req.project?.root && !req.project.host && (!devinNativeId(req.threadId) || explicitDesktopWindow(req));
   },
 
   async sameWindowOptions(req, origin) {
@@ -168,35 +179,17 @@ export const adapter = {
   attachBackend: attachDevinAcp,
   setBackendMode: setDevinAcpMode,
   detach: devinAcpUi.detach,
-  // Devin shows a command's text only while its card is expanded. Once read (by briefly expanding the
-  // card) it is kept here, so every emitted item carries it and later polls never toggle the card again.
-  fillDevinCommands(chat) {
-    this.syncSession(chat);   // acp ids repeat across sessions: switch to this session's cache first
-    if (!this.devinCmds?.size) return;
-    for (const it of chat?.items || []) if (it.src === 'devin' && it.kind === 'command' && !it.cmd && this.devinCmds.has(it.i)) it.cmd = this.devinCmds.get(it.i);
+  async sessionMissing(selection) {
+    if (!devinNativeId(selection.threadId)) return;
+    const probe = await devinAcp.probe();
+    return probe.available && !(await devinAcp.list(selection.project.root)).some(row => row.id === selection.threadId);
   },
-  async expandCommands(chat, { detailBinding, thread, cdp, sel, read }) {
-    for (const item of (chat?.items || []).filter(it => it.src === 'devin' && it.kind === 'command' && !it.cmd)) {
-      const cached = this.devinHist.get(item.i)?.cmd;
-      if (cached) { item.cmd = cached; continue; }
-      // A card whose text could not be read is retried at most every 30 s, not on every poll.
-      if (Date.now() - (this.devinCmdTried.get(item.i) || 0) < 30000) continue;
-      this.devinCmdTried.set(item.i, Date.now());
-      const wasOpen = await this.chatDetailAction(detailBinding, thread, `setCommandOpen(${JSON.stringify(item.i)}, true)`);
-      if (wasOpen == null) continue;
-      try {
-        await awaitCdpRead(new Promise(r => setTimeout(r, 150)));
-        const full = await read();
-        if (!this.liveRead(cdp, sel)) return;
-        const command = full?.thread === thread && full.items?.find(it => it.i === item.i && it.cmd);
-        if (command) { Object.assign(item, command); this.devinCmds.set(item.i, command.cmd); }
-      } finally {
-        if (!wasOpen) await this.chatDetailAction(detailBinding, thread, `setCommandOpen(${JSON.stringify(item.i)}, false)`, true);
-      }
-    }
-    return true;
+  async discoverWithoutWindow(report) {
+    const status = await devinAcp.probe();
+    if (status.available) return [{ id: 'devin', app: 'devin', title: 'Devin', kind: 'local', windowId: DEVIN_ACP_WINDOW }];
+    report?.push({ app: 'devin', windows: 0, error: status.reason });
+    return [];
   },
-
   async readPlan(windows, probe, current) {
     for (const win of windows) {
       if (current()) return;
@@ -315,6 +308,7 @@ export const adapter = {
   },
 
   async currentRoots() {
+    if (this.nativeTransport === DEVIN_ACP_WINDOW) return devinAcpUi.roots.call(this);
     if (this.nativeTransport === 'backend') return [{ root: this.nativeProject, host: '' }];
     if (this.threadId) {
       const context = await this.cdp.evaluate(helpersCall(`nativeSessionInfo('devin', ${JSON.stringify(this.threadId.replace(/^tab:/, ''))}, 'context')`));
@@ -373,9 +367,8 @@ export const adapter = {
     if (!s.count) {
       const chat = await this.cdp.evaluate(helpersCall('extract()'));
       this.syncSession(chat);
-      this.mergeDevinHistory(chat);
       const files = new Map();
-      const items = Number.isFinite(chat?.historyBefore) ? this.devinHist.values() : chat?.items || [];
+      const items = chat?.items || [];
       for (const it of items) if (it.kind === 'edit' && it.f) {
         const prev = files.get(it.f);
         const add = (prev?.add || 0) + (it.add || 0), del = (prev?.del || 0) + (it.del || 0);
@@ -471,12 +464,6 @@ export const adapter = {
 
   ...devinComposer,
 
-  async fileAgentMarks(f, text) {
-    const m = agentMarks(this.devinHist, f.path, text);
-    if (m && (m.add.length || m.del.length)) return { marks: m, markSource: 'agent' };
-    return null;
-  },
-
   async pickModelMenu(label) {
     if (!await this.cdp.evaluate(helpersCall(`pickDevinModel(${JSON.stringify(String(label))})`))) return false;
     await this.waitModel(label);
@@ -520,78 +507,6 @@ async pickWindowsDevinMode(label) {
   const thread = this.threadId;
   await this.cdp.evaluate(helpersCall(`nativeSessionAction('devin', ${JSON.stringify(thread)}, 'mode', ${JSON.stringify(label)})`, { app: 'devin', threadId: thread }));
   await this.refreshModelChat();
-},
-
-
-// Devin virtualizes its transcript: only rows near the viewport stay mounted, so a poll
-// sees a sliding window of acp-indexed rows. Merge each window into per-session history
-// keyed by the stable acp ids; remembered rows keep their last seen content. Sorted by
-// acp index (a thinking item `acpN:think` travels with row N) and capped at ~1500 items.
-mergeDevinHistory(chat) {
-  if (!chat?.items) return;
-  this.syncSession(chat);
-  if (chat.empty) { this.devinHist.clear(); this.devinCmds?.clear(); this.devinCmdTried?.clear(); chat.earlier = false; return; }
-  if (!chat.items.some(it => it.src === 'devin') && !(this.devinHist?.size && !chat.items.length)) return;
-  if (!this.devinHist) this.devinHist = new Map();
-  const hist = this.devinHist;
-  const num = id => {
-    const m = /^acp(\d+)/.exec(id || '');
-    return m ? Number(m[1]) : -1;
-  };
-  const mounted = chat.items.map(it => num(it.i)).filter(n => n >= 0);
-  const minM = mounted.length ? Math.min(...mounted) : Infinity;
-  const maxM = mounted.length ? Math.max(...mounted) : -1;
-  if (hist.size && mounted.length) {
-    const known = [...hist.keys()].map(num).filter(n => n >= 0);
-    if (known.length) {
-      const minR = Math.min(...known), maxR = Math.max(...known);
-      const overlap = mounted.some(n => n >= minR && n <= maxR);
-      // A new session restarts indexes at 0; sliding to a range entirely below what we
-      // remember means the window was switched without an attach reset.
-      if (maxM < minR || (!overlap && minM === 0)) hist.clear();
-    }
-  }
-  // Sticky thoughts: a remounted collapsed thought has no body; keep the body we already have.
-  for (const it of chat.items) {
-    const next = it.src === 'devin' ? it : { ...it, src: 'devin' };
-    const prev = hist.get(it.i);
-    const pb = prev?.k === 'thinking' ? this.thinkingBody(prev) : '';
-    if (next.k === 'tasks' && !next.items && prev?.items && prev.done === next.done && prev.total === next.total) hist.set(it.i, { ...next, items: prev.items });
-    else hist.set(it.i, next.k === 'thinking' && pb.length > this.thinkingBody(next).length
-      ? { ...next, t: `${this.thinkingTitle(next)}\n${pb}` }
-      : next);
-  }
-  const merged = [...hist.values()].sort((a, b) => num(a.i) - num(b.i));
-  while (merged.length > 1500) hist.delete(merged.shift().i);
-  // Thought bodies are kept up to ~2 MB in total; the oldest drop to title-only first.
-  let kept = 0;
-  for (const it of merged.slice().reverse()) {
-    if (it.k !== 'thinking') continue;
-    const n = this.thinkingBody(it).length;
-    if (!n) continue;
-    if (kept + n > 2000000) hist.set(it.i, { ...it, t: this.thinkingTitle(it) });
-    else kept += n;
-  }
-  // Payload: newest thoughts (12 or 80 KB) carry their body; older ones are title-only with more:true
-  // and their body is requested on demand with {t:'thought', i}.
-  let used = 0, count = 0;
-  const full = [...hist.values()].sort((a, b) => num(a.i) - num(b.i));
-  const sent = new Set();
-  for (const it of full.slice().reverse()) {
-    if (it.k !== 'thinking') continue;
-    const n = this.thinkingBody(it).length;
-    if (!n) continue;
-    if (count < 12 && used + n <= 80000) { used += n; count++; sent.add(it.i); }
-  }
-  const paged = Number.isFinite(chat.historyBefore);
-  const visible = paged ? chat.items.map(it => hist.get(it.i) || it) : full;
-  chat.items = visible.map(it => it.k === 'thinking' && this.thinkingBody(it) && !sent.has(it.i)
-    ? { ...it, t: this.thinkingTitle(it), more: true }
-    : it);
-  if (paged) return;
-  const known = [...hist.keys()].map(num).filter(n => n >= 0);
-  const floor = known.length ? Math.min(...known) : minM;
-  chat.earlier = floor > 0;
 },
 
 
@@ -679,126 +594,13 @@ async backToMain() {
 },
 
 
-// Devin thoughts beyond the payload budget are title-only; the body is read from the history,
-// or expanded in the transcript once (and folded back) when it was never captured.
-async thought(id) {
-  if (!/^acp\d+:think$/.test(id)) return this.emit({ t: 'thought', i: id, text: null });
-  const binding = ConversationRef.capture(this);
-  const it = this.devinHist.get(id);
-  let body = it ? this.thinkingBody(it) : '';
-  if (!body && this.cdp) {
-    body = await this.readThought(id);
-    if (!binding.isCurrent(this)) return;
-    if (body && it) this.devinHist.set(id, { ...it, t: `${this.thinkingTitle(it)}\n${body}` });
-  }
-  this.emit({ t: 'thought', i: id, text: body || null });
-},
-
-
-// Devin: a collapsed thought has no body in the DOM. Expand it (only if the user has not), wait up to
-// ~1.5 s for the body to render, read it, and fold it back to the state it was in. Returns '' if not read.
-async readThought(id) {
-  const binding = ConversationRef.capture(this);
-  const action = (call, restore) => this.chatDetailAction(binding, binding.threadId, call, restore);
-  const st = await action(`thoughtState(${JSON.stringify(id)})`);
-  if (!st) return '';
-  const bodyText = `thoughtBodyText(${JSON.stringify(id)})`;
-  if (st.expanded) return (await action(bodyText)) || '';
-  if (!await action(`setThoughtOpen(${JSON.stringify(id)}, true)`)) return '';
-  try {
-    for (let k = 0; k < 15 && binding.isCurrent(this); k++) {
-      await awaitCdpRead(new Promise(r => setTimeout(r, 100)));
-      const body = await action(bodyText);
-      if (body || body === null) return body || '';
-    }
-    return '';
-  } finally {
-    await action(`setThoughtOpen(${JSON.stringify(id)}, false)`, true);
-  }
-},
-
-
-// Devin: finished thoughts in the mounted transcript that have no body yet, plus collapsed finished
-// thoughts we hold a body for — it was captured mid-stream and may be truncated, so re-read once and
-// treat the read as authoritative even when shorter. The live flag misses thoughts whose title shows
-// a running timer, so a stored body (or a seen-live id) is the trigger; an empty extracted body means
-// the row collapsed, i.e. finished. Expanded rows keep their extracted body — the merge handles those.
-// Up to 2 per poll (finalization candidates first); a thought is only marked tried once its body was
-// read, or after 3 failed reads on different polls.
-async captureThoughts(chat) {
-  if (this.app !== 'devin') return;
-  const binding = ConversationRef.capture(this);
-  this.thoughtPoll = (this.thoughtPoll || 0) + 1;
-  this.thoughtFails = this.thoughtFails || new Map();
-  this.thinkLiveSeen = this.thinkLiveSeen || new Set();
-  this.thinkFinal = this.thinkFinal || new Set();
-  const items = chat?.items || [];
-  for (const it of items) if (it.k === 'thinking' && it.live && it.src === 'devin') this.thinkLiveSeen.add(it.i);
-  while (this.thinkLiveSeen.size > 200) this.thinkLiveSeen.delete(this.thinkLiveSeen.keys().next().value);
-  const fin = items.filter(it => it.k === 'thinking' && !it.live && it.src === 'devin'
-    && !this.thinkingBody(it) && !this.thinkFinal.has(it.i)
-    && (this.thinkLiveSeen.has(it.i) || this.thinkingBody(this.devinHist.get(it.i)) || this.thinking.get(it.i)?.body));
-  const finIds = new Set(fin.map(it => it.i));
-  const fresh = items.filter(it => it.k === 'thinking' && !it.live && it.src === 'devin' && !finIds.has(it.i)
-    && !this.thinkingBody(it) && !this.thinkingTried.has(it.i) && !(this.devinHist.get(it.i) && this.thinkingBody(this.devinHist.get(it.i))));
-  const todo = [...fin.reverse(), ...fresh.reverse()].slice(0, 2);
-  for (const it of todo) {
-    const body = await this.readThought(it.i);
-    if (!this.liveRead(binding.cdp, binding.sel)) return;
-    if (body) {
-      it.t = `${this.thinkingTitle(it)}\n${body}`;
-      this.thinkingTried.set(it.i, 1);
-      this.thinkFinal.add(it.i);
-      if (finIds.has(it.i)) {
-        this.devinHist.set(it.i, { ...(this.devinHist.get(it.i) || it), t: it.t });
-        this.thinking.set(it.i, { body });
-        if (this.keptThink?.has(it.i)) this.keptThink.get(it.i).body = body;
-        if (this.latestThink?.id === it.i) this.latestThink.body = body;
-        this.thinkFinal.add(it.i);
-      }
-      continue;
-    }
-    const f = this.thoughtFails.get(it.i) || { n: 0, poll: 0 };
-    if (f.poll !== this.thoughtPoll) f.n++;
-    f.poll = this.thoughtPoll;
-    this.thoughtFails.set(it.i, f);
-    if (f.n >= 3) {
-      this.thinkingTried.set(it.i, 1);
-      if (finIds.has(it.i)) this.thinkFinal.add(it.i);
-    }
-  }
-},
-
-
-// Devin sessions: everything remembered from a transcript (rows, thought bodies, task lists) belongs to ONE
-// session. When the desktop shows another session (a tab was clicked there, the phone switched, a new
-// session started) park this session's state under its title and load the other's, never merge them.
-// A rename (the title changed while the set of tabs stayed the same) keeps the state.
+// Keep the project label tied to the native session even when the window has no folder.
 syncSession(chat) {
-  const sess = chat?.session;
-  if (this.app !== 'devin' || !sess) return;
-  // Keep the session's real working directory so the phone's project label is right
-  // even when the window itself has no folder ("Untitled (Workspace)").
-  if (!samePath(sess.cwd || '', this.sessionCwd || '')) {
-    this.sessionCwd = localFilePath(sess.cwd || '');
-    this.emit({ t: 'thread', windowId: this.windowId || '', threadId: this.threadId || '', sel: this.selectionKey(), project: this.projectName() });
-  }
-  const key = chat.thread || sess.key;
-  if (this.curSession === undefined || this.curSession === key) { this.curSession = key; return; }
-  if (!this.sessStore) this.sessStore = new Map();
-  const FIELDS = ['devinHist', 'devinCmds', 'devinCmdTried', 'thinking', 'thinkingTried', 'keptThink', 'tasksTried', 'thoughtFails', 'latestThink', 'thinkLiveSeen', 'thinkFinal'];
-  const fresh = () => ({ devinHist: new Map(), devinCmds: new Map(), devinCmdTried: new Map(), thinking: new Map(), thinkingTried: new Map(), keptThink: new Map(), tasksTried: new Map(), thoughtFails: new Map(), latestThink: null, thinkLiveSeen: new Set(), thinkFinal: new Set() });
-  const saved = {};
-  for (const f of FIELDS) saved[f] = this[f];
-  this.sessStore.set(this.curSession, saved);
-  const next = this.sessStore.get(key) || fresh();
-  for (const f of FIELDS) this[f] = next[f];
-  while (this.sessStore.size > 24) this.sessStore.delete(this.sessStore.keys().next().value);
-  this.curSession = key;
-  this.lastChat = '';
-  this.thoughtPoll = 0;
+  const cwd = chat?.session?.cwd;
+  if (samePath(cwd || '', this.sessionCwd || '')) return;
+  this.sessionCwd = localFilePath(cwd || '');
+  this.emit({ t: 'thread', windowId: this.windowId || '', threadId: this.threadId || '', sel: this.selectionKey(), project: this.projectName() });
 },
-
 
 // Devin revert: hover + click the row's revert button. Devin then either rewinds the transcript at once
 // (nothing on disk to undo: no dialog) or shows a confirmation with the file changes. Nothing is
@@ -861,7 +663,7 @@ async revertAnswer(ok, apply) {
 // the phone to drop them from its local copy too.
 afterRevert(num) {
   const n = id => Number(/^acp(\d+)/.exec(id || '')?.[1] ?? -1);
-  for (const m of [this.devinHist, this.thinking, this.keptThink, this.thinkingTried, this.tasksTried, this.thoughtFails, this.thinkLiveSeen, this.thinkFinal]) {
+  for (const m of [this.thinking, this.keptThink, this.thinkingTried, this.tasksTried]) {
     for (const k of [...(m?.keys() || [])]) if (n(k) >= num) m.delete(k);
   }
   this.lastChat = '';

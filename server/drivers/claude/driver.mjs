@@ -2,7 +2,7 @@ import { timing } from '../../task-timing.mjs';
 import { assertDriverReceipt, assertDriverSendRequest, defineDriver, DRIVER_CONTRACT_VERSION, evidence, TaskAdapterError } from '../contract.mjs';
 import { claudeCode, sameClaudeConversation } from './state.mjs';
 import { manageNativeClaudeSession } from './session-management.mjs';
-import { claudeFileMentions } from './file-mentions.mjs';
+import { projectFileMentions as claudeFileMentions } from '../shared/file-mentions.mjs';
 import { claudeMcpContent, claudeUploadBlock } from './content.mjs';
 import { claudeSetting, changeClaudeSetting } from './session-settings.mjs';
 import { claudeQueueAction, claudeQueueRows, enqueueClaude } from './queue.mjs';

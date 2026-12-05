@@ -19,7 +19,7 @@ const home = homedir(), device = { id: 'paired-test' }, thread = 'acp/devin-cli/
 const definition = agentDefinitions.devin, projectPath = await fs.mkdtemp(path.join(home, 'devin-acp-project-'));
 const exact = devinAcpBinding(device.id, projectPath, thread);
 
-test('Devin ACP explicit creation and CDP legacy creation use their original transports', async () => {
+test('Devin creation defaults to ACP and an explicit editor address keeps CDP', async () => {
   const app = 'devin';
   const wrap = withDevinAcpTask(definition, {
     planCreate(input) { return { input, binding: { transportId:'devin:cdp' } }; },
@@ -30,8 +30,9 @@ test('Devin ACP explicit creation and CDP legacy creation use their original tra
     async createSession(plan) { assert.equal(plan.binding.transportId, 'devin:acp'); return plan.binding; },
     send(binding) { return 'backend:' + binding.threadId; },
   });
-  assert.equal((await wrap.createSession(await wrap.planCreate({ app }, { device }))).transportId, 'devin:cdp');
+  assert.equal((await wrap.createSession(await wrap.planCreate({ app }, { device }))).transportId, 'devin:acp');
   assert.equal((await wrap.createSession(await wrap.planCreate({ app, window_id: 'backend' }, { device }))).transportId, 'devin:acp');
+  assert.equal((await wrap.createSession(await wrap.planCreate({ app, window_id: 'devin:fixture' }, { device }))).transportId, 'devin:cdp');
   assert.equal(wrap.send(exact), 'backend:' + thread);
   assert.equal(wrap.send({ ...exact, transportId: 'devin:cdp' }), 'window:' + thread);
   assert.equal(taskTransport(definition.task, 'backend', thread).transportId, 'devin:acp');

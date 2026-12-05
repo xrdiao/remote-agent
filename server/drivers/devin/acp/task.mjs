@@ -92,6 +92,7 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
     contractVersion: TASK_ADAPTER_VERSION,
     probeRuntime: () => driver.runtime.probe(),
     async planCreate(input, binding, context) {
+      binding = { ...binding, windowId: DEVIN_ACP_WINDOW };
       authorize(binding, context, true);
       if (input.fast || input.effort) unsupportedAcp();
       if (await devinProject(binding.projectPath) !== binding.projectPath) fail('binding_mismatch', 'native_project_context_mismatch');

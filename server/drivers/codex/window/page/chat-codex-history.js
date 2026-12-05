@@ -130,7 +130,7 @@
       return watch;
     };
     if (remoteContext?.app === 'devin')
-      return { stop: fusionDevinWatch(remoteContext.threadId, changed), refresh() {} };
+      return devinWatch(changed, remoteContext.threadId);
     if (!remoteContext && devinSurface()) return devinWatch(changed);
     if (remoteContext?.app === 'codex' && codexNativeManager()) {
       const { threadId } = remoteContext, subscribed = new Map();
@@ -317,7 +317,7 @@
     return turn ? { ...entry, turn } : entry;
   };
   const codexFusionTurn = async (id = '', attemptId = '', previous = [], generationId = '') => {
-    if (remoteContext?.app === 'devin') return fusionDevinTurn(remoteContext.threadId, id, generationId, remoteContext.fusionController ? '' : attemptId);
+    if (remoteContext?.app === 'devin') return devinDesktopTurnReceipt(remoteContext.threadId, id, generationId, attemptId);
     if (remoteContext && remoteContext.app !== 'codex' || !codexThread()) {
       const threadId = remoteContext?.threadId || activeThread();
       if (devinSurface()) {

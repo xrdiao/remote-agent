@@ -562,7 +562,6 @@
     }
     if (action === 'send') {
       if (app === 'cursor') return submitCursorWindow(id, name);
-      if (app === 'devin') return submitDevinWindow(id, name);
       throw new Error('Codex 窗口发送需要已绑定的编辑器输入框');
     }
     if (action === 'stop') {

@@ -143,15 +143,17 @@ test('production registrations preserve controller, worker, transport, Task Adap
   assert.equal(getFusionProvider('codex', 'backend'), backend);
   const restoreApi = registerNativeAgentProvider({ ...fusionOpenCode, connected: async () => { throw Error('fixture unavailable'); } });
   const restoreBackend = registerNativeAgentProvider({ ...backgroundCodex, connected: async () => true }, 'backend');
+  const restoreDevin = registerNativeAgentProvider({ ...getFusionProvider('devin'), connected: async () => false }, 'backend');
   try {
     const agent = new FusionAgent();
     agent.carriers = async () => [{}];
     const report = await agent.softwareCapabilities();
     assert.deepEqual(report.map(row => [row.app, row.connected]),
-      [['cursor', true], ['devin', true], ['codex', true], ['opencode', false], ['claude', true], ['agy', false]]);
+      [['cursor', true], ['devin', false], ['codex', true], ['opencode', false], ['claude', true], ['agy', false]]);
   } finally {
     assert(restoreApi());
     assert(restoreBackend());
+    assert(restoreDevin());
   }
 });
 

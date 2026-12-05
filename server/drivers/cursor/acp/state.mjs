@@ -133,7 +133,8 @@ export class GrokAcpRuntime extends EventEmitter {
       }
       await this.lastProbe?.pending;
       if (client.authenticationRequired) throw unavailable('grok_acp_authentication_required');
-      return { available: true, protected: client.protected, version: client.version, protocolVersion: client.info.protocolVersion };
+      return { available: true, protected: client.protected, version: client.version, protocolVersion: client.info.protocolVersion,
+        capabilities: client.info.agentCapabilities };
     } catch (error) {
       if (client) this.releaseUnauthenticated(client, error);
       return { available: false, reason: error.code || 'grok_acp_handshake_failed',
