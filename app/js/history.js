@@ -53,15 +53,19 @@ function holdResumeTab(id) {
 const resumePairings = () => new Map(loadComputers().filter(c => c.id && c.device).map(c => [c.id, c.device]));
 const computerResumeReady = (async () => {
   if (!navigator.locks) return;
-  const saved = parseJson(sessionStorage.getItem(resumeTabKey));
+  let saved = parseJson(sessionStorage.getItem(resumeTabKey));
   const navigation = performance.getEntriesByType('navigation')[0]?.type;
   const previous = saved?.tab && navigation !== 'navigate' && await holdResumeTab(saved.tab);
   resumeTabId = previous ? saved.tab : crypto.randomUUID();
+  let restore = saved;
   if (!previous) {
     await holdResumeTab(resumeTabId);
     sessionStorage.setItem(resumeTabKey, JSON.stringify({ tab: resumeTabId }));
-    return;
+    // v538: a fresh launch restores the last view saved within five minutes.
+    restore = await idbGet('computer-resumes');
+    if (!restore?.pairings) return;
   }
+  saved = restore;
   const pairings = resumePairings();
   for (const [id, value] of saved.entries || []) {
     if (value.device && pairings.get(id) === value.device) computerResumes.set(id, value);
@@ -138,6 +142,7 @@ function flushPreviewSaves() {
         saved.entries = saved.entries.map(([id, { overview, ...binding }]) => [id, binding]);
         sessionStorage.setItem(resumeTabKey, JSON.stringify(saved));
       }
+      idbPut('computer-resumes', saved);
     }
   }
   if (chatPreviewDirty && !scClears.size) {
@@ -722,22 +727,22 @@ function pendingEchoEls() {
     return el;
   });
 }
-const executionRecordsShown = () => store.get('show-execution-' + currentApp) === '1';
+const executionRecordsShown = () => (store.get('show-execution-' + currentApp) ?? (currentApp === 'codex' ? '1' : '0')) === '1';
 function executionRecord(it) {
   return it.k === 'tool' && (it.execution || ['command', 'read', 'search', 'explore'].includes(it.kind)
     || String(it.i).includes(':exec:'));
 }
-function visibleChatItems(items, busy, retained = new Set()) {
+function visibleChatItems(items, busy, retained = new Set(), filter = 'all') {
   const shown = executionRecordsShown();
   const latestTurn = busy ? Math.max(0, items.findLastIndex(it => it.k === 'human')) : items.length;
   return items.filter((it, n) => {
     if (it.k === 'tool' && (it.childId || it.children?.length || it.agents?.length || it.images?.length)) return true;
-    if (it.k === 'tool' && retained.has(String(it.i))) return true;
+    if (it.k === 'tool' && (retained.has(String(it.i)) || filter !== 'all' && transcriptMatchesFilter(it, filter))) return true;
     if (it.k === 'tool' && it.kind === 'edit' && (it.src === 'codex' || it.src === 'devin')) return true;
     if (!executionRecord(it)) return !(it.k === 'tool' && it.done);
     const attention = it.keep || it.b?.some(b => /^(?:run(?! in background)|allow|approve|reject|deny|retry|confirm|continue|accept)\b|^(?:运行|允许|批准|拒绝|重试|确认|继续|接受)/i.test(b))
       || /(?:^|\n)\s*(?:error\b|failed\b|permission denied\b|(?:(?:process|command) )?exit(?:ed)?(?: with)? code[: ]+[1-9]\d*|错误|失败|拒绝)/i.test([it.t, it.output].filter(Boolean).join('\n'));
-    return shown || attention || (!it.done && n >= latestTurn);
+    return shown || attention || transcriptToolStatus(it) === 'live' || (!it.done && n >= latestTurn);
   });
 }
 function toggleExecutionRecords() {
@@ -747,6 +752,8 @@ function toggleExecutionRecords() {
 }
 function setRenderedChat(chat) {
   lastChat = chat;
+  $('pickDiff').hidden = true;
+  document.dispatchEvent(new Event('ra-ui:chat'));
 }
 function renderChat(chat, stale, loading = false, keepReading = true, historyInsertion = false) {
   chat = withMessageTimes(chat);
@@ -755,6 +762,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   updateGenerationTime(chat, stale);
   const previousStale = chatStale;
   chatStale = !!stale;
+  const questions = chatQuestionState(chat, chatStale, currentApp);
   if (chat?.items?.some(it => it.k === 'human')) $('sessionNotice').hidden = true;
   rememberInputHistory(chat);
   const previous = lastChat;
@@ -763,6 +771,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     menuCache.delete(menuCacheKey('effort'));
   }
   const threadChanged = !chat || previous?.thread !== chat.thread;
+  setTranscriptScope(chat);
   if (threadChanged) {
     openCodeTools.clear();
     historyCursor = null;
@@ -802,7 +811,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     deferredScrollRender = true;
     chatBusy = !!chat.busy;
     updateSendMode();
-    renderQuestions(chat.readonly && !chat.questions?.codex ? null : chat.questions);
+    renderQuestions(questions);
     return;
   }
   const followBottom = followingChat();
@@ -831,7 +840,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   $('pickModelLabel').textContent = mdl + effSuffix;
   $('pickModel').title = chat?.fusion ? `${chat.fusion.lead} · ${chat.fusion.effort} · ${chat.fusion.sidekick}${chat.fusion.fast ? ' · Fast' : ''}` : (chat?.model || '更换模型');
   const permName = PERM_LABEL[chat?.permission]?.[0];
-  $('pickPerm').hidden = true;
+  $('pickPerm').hidden = !(chat?.permissionMenu || currentApp === 'claude') || !chat?.permission;
   if (chat?.permission) { $('pickPerm').textContent = ({ 'Ask for approval': '询问', 'Approve for me': '替我审核', 'Full access': '完全批准' }[chat.permission] || permName || chat.permission); $('pickPerm').title = permName || chat.permission; }
   const codexBar = currentApp === 'codex' ? chat?.codex : null;
   $('add').hidden = false;
@@ -855,7 +864,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     // A new chat has no transcript yet; its first message still shows as "发送中…".
     const echoes = pendingEchoEls();
     if (echoes.length) $('empty').hidden = true;
-    itemsEl.replaceChildren(...echoes); itemsEl.classList.remove('stale'); renderQueue(false, []); renderQuestions(null); paintSessions(null); latestTasks = null; $('taskChip').hidden = true; return; }
+    itemsEl.replaceChildren(...echoes); paintTranscriptMatches(); itemsEl.classList.remove('stale'); renderQueue(false, []); renderQuestions(null); paintSessions(null); latestTasks = null; $('taskChip').hidden = true; return; }
   const sessionChanged = paintSessions(chat);
   if (sessionChanged) restorePosition = null;
   const keepViewport = keepReading && !followBottom && !threadChanged && !sessionChanged && !historyInsertion && scrollMode === 'freeScroll';
@@ -866,7 +875,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     $('actionBar').innerHTML = buttonsHtml(chat.global, 'g');
     $('actionBar').classList.toggle('show', chat.global.length > 0);
     renderQueue(chat.busy, chat.queued || [], chat.subagents || [], chat.readonly, chat.changed, chat.queuedCount);
-    renderQuestions(chat.readonly && !chat.questions?.codex ? null : chat.questions);
+    renderQuestions(questions);
     noteSwitch(chat);
     return;
   }
@@ -888,7 +897,9 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   }) : -1;
   const readingRows = new Set(V.items.slice(0, readingEnd + 1).map(it => String(it.i)));
   const displayItems = currentFusionRun() ? fusionVisibleItems(V.items) : V.items;
-  const visibleItems = visibleChatItems(displayItems, chat.busy, readingExecutionRows).filter(it => {
+  const pinnedQuestions = new Set(questions?.nativeItems?.map(item => item.i));
+  const visibleItems = visibleChatItems(displayItems, chat.busy, readingExecutionRows, chatTranscript.filter).filter(it => {
+    if (pinnedQuestions.has(it.i)) return false;
     if (!readingRows.has(String(it.i)) || existing.has(String(it.i))) return true;
     deferredScrollRender = true;
     return false;
@@ -903,6 +914,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     const bodyKey = JSON.stringify([body, thoughtFull.get(it.i)]);
     if (hit?.bodyKey === bodyKey && hit.key !== null) {
       paintItemActions(hit.el, it);
+      if (it.k === 'tool') hit.el.classList.toggle('tool-live', transcriptToolStatus(it) === 'live');
       hit.key = key;
       return hit.el;
     }
@@ -918,7 +930,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
       return hit.el;
     }
     if (it.k === 'tool' && hit?.el.classList.contains('toolrow')) {
-      const open = it.lazy ? openCodeTools.has(it.i) : hit.el.classList.contains('open');
+      const open = transcriptToolStatus(it) === 'live' || (it.lazy ? openCodeTools.has(it.i) : hit.el.classList.contains('open'));
       el.classList.toggle('open', open);
       const chev = el.querySelector('.chev');
       if (chev) chev.textContent = open ? '▾' : '▸';
@@ -960,8 +972,8 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     });
   }
   if (currentFusionRun()) fusionChatRows(visibleItems, els, keepViewport, edge);
-  els.push(...pendingEchoEls());
-  syncChildren(itemsEl, els);
+  syncChildren(itemsEl, [...decorateTranscript(displayItems, visibleItems, els, chat.busy), ...pendingEchoEls()]);
+  paintTranscriptMatches();
   itemsEl.classList.toggle('stale', chatStale);
   latestTasks = (chat.items || []).filter(it => it.k === 'tasks').pop() || null;
   $('taskChip').hidden = !latestTasks || (latestTasks.done >= latestTasks.total && !chat.busy);
@@ -974,7 +986,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   $('actionBar').innerHTML = chatStale ? '' : buttonsHtml(chat.global, 'g');
   $('actionBar').classList.toggle('show', !chatStale && chat.global.length > 0);
   renderQueue(chatStale ? false : chat.busy, chatStale ? [] : (chat.queued || []), chat.subagents || [], chat.readonly, chat.changed, chat.queuedCount);
-  renderQuestions(chatStale || (chat.readonly && !chat.questions?.codex) ? null : chat.questions);
+  renderQuestions(questions);
 
   paintHistoryStatus(!!restorePosition);
   restorePosition?.();
@@ -1133,11 +1145,26 @@ function finishQuestion(m) {
   renderQuestions(qnState);
   if (!qnPending) status(m.ok ? m.selectionOnly ? '选项已更新' : m.advanced ? '已进入下一题' : '已提交' : m.error || '回答提交失败', m.ok);
 }
+function chatQuestionState(chat, stale, app) {
+  if (!chat || stale) return null;
+  const questions = chat.questions;
+  if (questions?.codex) return (questions.src || 'codex') === app && questions.requests?.length ? questions : null;
+  if (questions?.list?.length && (!questions.src || questions.src === app)
+      && (!chat.readonly || app === 'cursor' && questions.id)) return questions;
+  if (chat.readonly || !chat.waiting || app === 'fusion') return null;
+  const openCodeIds = questions?.src === 'opencode' ? questions.ids : null;
+  const nativeItems = (chat.items || []).filter(item => app === 'opencode' && item.k === 'opencodeQuestion'
+    && item.requestID && item.questions?.length && (!openCodeIds || openCodeIds.includes(item.requestID))
+    || item.i?.startsWith?.('permission:') && item.src === app
+    && item.b?.length && item.actions?.length === item.b.length);
+  return nativeItems.length ? { nativeItems, src: app } : null;
+}
 function renderQuestions(qs) {
   const bar = $('qnBar');
   if (qs?.codex && currentApp !== (qs.src || 'codex')) qs = null;
   const keys = value => value?.codex ? value.requests.map(r => r.id)
-    : (value?.list || []).map(q => JSON.stringify([!!value.devin, value.pager?.cur, q.text]));
+    : value?.nativeItems ? value.nativeItems.map(item => item.i)
+      : (value?.list || []).map(q => JSON.stringify([value.id, q.id, !!value.devin, value.pager?.cur, q.text]));
   const known = new Set(keys(qnState));
   const open = qnView !== viewSel || keys(qs).some(key => !known.has(key)) || bar.querySelector('.qnCard')?.open !== false;
   if (qnView !== viewSel) { qnView = viewSel; qnSig = ''; }
@@ -1164,15 +1191,25 @@ function renderQuestions(qs) {
   setQuestionCompose(answers.find(r => r.id === questionCompose?.id && questionCompose.sel === viewSel)?.id || null);
   bar.classList.toggle('codex', !!qs?.codex);
   const sig = JSON.stringify(qs);
-  if (sig === qnSig) return;
+  if (sig === qnSig && (!qs || bar.classList.contains('show') && bar.querySelector('.qnCard'))) return;
   qnSig = sig;
+  if (qs?.nativeItems?.length) {
+    bar.innerHTML = questionCard(qs.nativeItems.some(item => item.k === 'opencodeQuestion') ? 'Agent 在问你' : '等待你审批',
+      qs.nativeItems.map(item => item.k === 'opencodeQuestion' ? openCodeQuestionHtml(item)
+        : `<section class="qnRequest"><div class="qnQ">${esc(item.cmd || item.t || '')}</div>${item.output ? `<div class="qnHint">${esc(item.output)}</div>` : ''}<div class="btns qnAct">${buttonsHtml(item.b, item.i, item.actions)}</div></section>`).join(''), open);
+    bar.querySelectorAll('[data-opencode-question]').forEach(restoreOpenCodeAnswers);
+    bar.classList.add('show');
+    questionBusy();
+    if (document.body.classList.contains('kb')) fitViewport();
+    return;
+  }
   if (qs?.codex) {
     const focused = bar.contains(document.activeElement) ? document.activeElement : null;
     const focusField = focused?.closest('[data-field]');
     const focusKey = focusField ? questionFieldKey(focusField) : null;
     const selection = focusKey ? [focused.selectionStart, focused.selectionEnd] : null;
     const expanded = new Set([...bar.querySelectorAll('.qnDetails[open]')].map(el => el.dataset.question));
-    bar.innerHTML = questionCard(`${qs.src === 'devin' ? 'Devin' : 'Codex'} 等待你${qs.requests.some(r => r.id.startsWith('approval:')) ? '审批' : '回答'}<span class="qnCount">${qs.requests.length} 个请求</span>`, qs.requests.map(r => {
+    bar.innerHTML = questionCard(`${qs.src === 'devin' ? 'Devin' : 'Codex'} 等待你${qs.requests.some(r => /^(approval:|devin-permission:)/.test(r.id)) ? '审批' : '回答'}<span class="qnCount">${qs.requests.length} 个请求</span>`, qs.requests.map(r => {
       const lines = r.text.trim().split('\n'), heading = lines.shift();
       const remaining = lines.join('\n').trim();
       return `<section class="qnRequest"><div class="qnQ">${esc(heading)}</div>`
@@ -1234,6 +1271,7 @@ function renderQuestions(qs) {
       }
     }
     questionBusy();
+    if (document.body.classList.contains('kb')) fitViewport();
     return;
   }
   bar.innerHTML = questionCard(`Agent 在问你<span class="qnCount">${qs.list.length} 个问题</span>`,
@@ -1247,6 +1285,7 @@ function renderQuestions(qs) {
     + `<div class="qnAct"><button data-qpart="skip">跳过</button><button class="primary" data-qpart="submit" ${qs.canSubmit ? '' : 'disabled'}>提交</button></div>`, open);
   bar.classList.add('show');
   questionBusy();
+  if (document.body.classList.contains('kb')) fitViewport();
 }
 
 $('qnBar').onclick = e => {
@@ -1269,7 +1308,7 @@ $('qnBar').onclick = e => {
   if (b.dataset.qi) sendQuestion({ t: 'question', qi: Number(b.dataset.qi), oi: Number(b.dataset.oi), part: 'option' });
 };
 $('qnBar').addEventListener('keydown', e => {
-  if (e.key !== 'Enter' || !e.target.matches('input') || e.target.closest('.qnChoices')) return;
+  if (e.key !== 'Enter' || !e.target.matches('input') || e.target.closest('.qnChoices, [data-opencode-question]')) return;
   const answering = e.target.dataset.request?.startsWith('async:');
   if (answering && e.isComposing) return;
   if (e.target.matches('[data-qtext]') && e.isComposing) return;
@@ -1303,16 +1342,18 @@ function queuedMessages(queued = chatStale ? [] : lastChat?.queued || [], qCount
   const pending = pendingEchoes.filter(p => p.kind === 'queue' && echoInSelection(p) && !p.represented);
   const nativeCount = Math.max(queued.length, devin ? qCount || 0 : 0);
   const count = queued.length ? nativeCount + pending.length : Math.max(nativeCount, pending.length);
-  return { count, pending, queued, devin };
+  return { count, pending, queued, devin, raQueue: lastChat?.raQueue || currentApp === 'claude' };
 }
-function queuedMessagesHtml({ count, pending, queued, devin }) {
+function queuedMessagesHtml({ count, pending, queued, devin, raQueue }) {
   return pending.map(p => `<div class="q pending"><span class="qt">${esc(p.text)}</span><span class="sub">${I18N.tr(p.syncing ? '正在同步…' : p.confirmed ? '已排队' : p.unknown ? '发送结果待确认' : '发送中…')}</span></div>`).join('')
     + queued.map(q => `<div class="q"><span class="qt">${esc(q.t || '(空)')}</span>`
-      + (supportsCapability('queueEdit') ? ibtn('edit', devin ? '从队列取出，放回输入框' : '修改', `data-q="${esc(q.id)}" data-a="edit"`) : '')
-      + ibtn('enter', devin ? (q.sendDisabled ? '当前原生队列无法立即发送' : '从原生队列立即发送') : '打断当前这一轮，立刻发送',
+      + (raQueue && q.state !== 'QUEUED' ? `<span class="sub">${q.state === 'UNKNOWN' ? '原消息结果待核对' : q.queue === 'native_next' ? '等待原生轮次回执' : '正在晋升'}</span>`
+        + (q.state === 'NATIVE_QUEUED' ? ibtn('x', '撤回原生排队项', `data-q="${esc(q.id)}" data-a="remove"`, 'del') : '') + '</div>'
+        : (supportsCapability('queueEdit') ? ibtn('edit', devin ? '从队列取出，放回输入框' : '修改', `data-q="${esc(q.id)}" data-a="edit"`) : '')
+      + ibtn('enter', devin ? (q.sendDisabled ? '当前原生队列无法立即发送' : '从原生队列立即发送') : raQueue ? '空闲后发送' : '打断当前这一轮，立刻发送',
         `data-q="${esc(q.id)}" data-a="send"${devin && q.sendDisabled ? ' disabled' : ''}`)
       + (q.steerRun ? ibtn('plus', I18N.tr('立即追加'), `data-q="${esc(q.id)}" data-a="steer" data-run="${esc(q.steerRun)}"`) : '')
-      + ibtn('x', '删除', `data-q="${esc(q.id)}" data-a="remove"`, 'del') + '</div>').join('')
+      + ibtn('x', '删除', `data-q="${esc(q.id)}" data-a="remove"`, 'del') + '</div>')).join('')
     + (count && devin && !queued.length ? `<div class="q"><span class="qt">内容读不到，只显示数量</span></div>` : '');
 }
 const queueClearButton = queue => queue.devin ? ibtn('trash', '清空', 'data-a="clear" data-q=""', 'del') : '';
@@ -1328,6 +1369,7 @@ function showQueuedMessages() {
 }
 function renderQueue(busy, queued, subs = [], readonly = false, changed = 0, qCount = 0) {
   const bar = $('queueBar'), queue = queuedMessages(queued, qCount);
+  const append = currentApp === 'claude' && !chatStale && lastChat?.appendNotices?.at(-1);
   let html = '';
   if (readonly && !chatStale && lastChat?.subagent) html += `<div class="run sub"><span>正在查看子 Agent 的对话（只读）</span>${ibtn('back', '返回主对话', 'data-main')}</div>`;
   if (subs.length && !readonly) {
@@ -1340,11 +1382,16 @@ function renderQueue(busy, queued, subs = [], readonly = false, changed = 0, qCo
     if (queueOpen) html += queuedMessagesHtml(queue);
   }
   const notice = $('changeNotice');
-  notice.hidden = !changed || readonly || hiddenChangeNotices.has(changeNoticeKey());
-  if (!notice.hidden) {
-    const label = esc(I18N.tr(`改动了 ${changed} 个文件 ›`));
-    notice.innerHTML = `<button data-changes title="${label}" aria-label="${label}">${fileEntryIcon(false)}<span>${changed}</span></button>`;
+  const hidden = !changed || chatStale || readonly || hiddenChangeNotices.has(changeNoticeKey());
+  if (notice.hidden !== hidden) noteChatLayoutChange();
+  notice.hidden = hidden;
+  if (!hidden) {
+    const label = esc(I18N.lang === 'en' ? `${changed} changed files` : `改动 ${changed} 个文件`);
+    const markup = `<button type="button" data-changes title="${label}" aria-label="${label}">${fileEntryIcon(false)}<span>${esc(changed)}</span></button>`;
+    if (notice.innerHTML !== markup) notice.innerHTML = markup;
   }
+  if (append) html += `<div class="q"><span class="qt">${esc(append.t)}</span><span class="sub">${esc(
+    append.state === 'CANCELLED' ? '原生追加已取消' : append.disposition === 'same_turn' ? '原生结果确认同轮追加' : '原生结果确认下一轮')}</span></div>`;
   bar.innerHTML = html;
   bar.classList.toggle('show', Boolean(html));
   if (sheetKind === 'queued') renderQueuedList(queue);
@@ -1366,7 +1413,7 @@ function editQueued(id) {
   openSheet('queueEdit', `<h3>修改排队消息</h3>
     <textarea id="qEdit" disabled style="width:100%;box-sizing:border-box;min-height:120px;max-height:50dvh;margin-bottom:10px"></textarea>
     <div id="qError" role="status">正在读取完整内容…</div>
-    <button class="opt" id="qSave" disabled style="justify-content:center;background:var(--accent);border-color:var(--accent-b);color:#fff;font-weight:600">保存（仍在排队）</button>`);
+    <button class="opt" id="qSave" disabled style="justify-content:center;background:var(--accent);border-color:var(--accent-press);color:#fff;font-weight:600">保存（仍在排队）</button>`);
   $('qSave').onclick = () => {
     if (edit.computer !== (currentComputer()?.id || '') || edit.sel !== viewSel) return;
     if (edit.action === 'read') {
@@ -1405,10 +1452,12 @@ function requestSessionChanges() {
   status('读取改动的文件…');
   return send({ t: 'changes' });
 }
+$('pickDiff').onclick = requestSessionChanges;
 $('changeNotice').onclick = e => { if (e.target.closest('[data-changes]')) requestSessionChanges(); };
 $('sessionQuick').onclick = e => {
   switch (e.target.closest('[data-session-tool]')?.dataset.sessionTool) {
     case 'model': return $('pickModel').click();
+    case 'claude-goal': return openClaudeGoal();
     case 'permission': return ($('pickPerm').hidden ? $('pickMode') : $('pickPerm')).click();
     case 'files': return $('pickEditor').click();
     case 'diff': return requestSessionChanges();
@@ -1434,8 +1483,13 @@ $('queueBar').onclick = async e => {
     status('正在清空排队消息…');
     return;
   }
-  if (b.dataset.a === 'send' && currentApp === 'devin' && !devinActionState('queueNow')?.available)
-    return status(devinActionState('queueNow')?.reason || '当前原生队列未提供立即发送', false);
+  const devinQueueNow = currentApp === 'devin' && devinActionState('queueNow');
+  if (b.dataset.a === 'send' && devinQueueNow && !devinQueueNow.available)
+    return status(devinQueueNow.reason || '当前原生队列未提供立即发送', false);
+  if (currentApp === 'claude' && b.dataset.a === 'send') {
+    if (sendQueueAction(b.dataset.q, 'send', undefined, crypto.randomUUID())) status('等待下一轮发送…');
+    return;
+  }
   if (b.dataset.a === 'send' && !await ask(currentApp === 'devin'
     ? '立即从原生队列发送这条消息？' : '立即发送这条消息？\nAgent 当前这一轮会被打断。', '立即发送', true)) return;
   if (b.dataset.a === 'remove' && !await ask('删除这条排队消息？', '删除', true)) return;
@@ -1510,7 +1564,9 @@ function conversationTurns() {
 const turnHighlightTimers = new WeakMap();
 function jumpToTurn(id) {
   stopChatMotion(() => {
-    const target = itemsEl.querySelector(`[data-i="${CSS.escape(String(id))}"]`);
+    const selector = `[data-i="${CSS.escape(String(id))}"]`;
+    if (itemsEl.querySelector(selector)?.classList.contains('transcript-filtered')) changeTranscriptFilter('all');
+    const target = itemsEl.querySelector(selector);
     if (target) setChatScrollTop(list.scrollTop + target.getBoundingClientRect().top - list.getBoundingClientRect().top - 8);
     setScrollMode('freeScroll');
     lastScrollTop = list.scrollTop;
@@ -1756,14 +1812,14 @@ function applyPendingHistory() {
 // Preserve the reading offset during synchronous message updates and history insertion.
 function chatReadingPosition() {
   const top = list.scrollTop, edge = list.getBoundingClientRect().top;
-  const before = new Map([...itemsEl.querySelectorAll(':scope > [data-i]')].map(el => {
+  const before = new Map([...itemsEl.querySelectorAll(':scope > [data-i]:not(.transcript-filtered, .tool-group-folded)')].map(el => {
     const r = el.getBoundingClientRect();
     return [el.dataset.i, { top: r.top - edge + top, bottom: r.bottom - edge + top }];
   }));
   return () => {
     const offset = list.scrollTop - list.getBoundingClientRect().top;
     let delta = 0, previous = null;
-    for (const el of itemsEl.querySelectorAll(':scope > [data-i]')) {
+    for (const el of itemsEl.querySelectorAll(':scope > [data-i]:not(.transcript-filtered, .tool-group-folded)')) {
       const old = before.get(el.dataset.i);
       if (!old) continue;
       const r = el.getBoundingClientRect(), now = { top: r.top + offset, bottom: r.bottom + offset };
@@ -2122,7 +2178,7 @@ document.addEventListener('click', async e => {
   if (RISKY.test(b.textContent.trim()) && !await ask(`确定要点「${b.textContent.trim()}」吗？`, b.textContent.trim())) return;
   b.closest('.btns')?.querySelectorAll('button').forEach(button => { button.disabled = true; });
   send({ t: 'click', item: b.dataset.item, n: Number(b.dataset.n), actionId: b.dataset.actionId, label: b.dataset.actionLabel, sel: viewSel });
-  if (currentApp === 'opencode' && b.dataset.item.startsWith('permission:')) status('正在提交审批…');
+  if (isApiApp(currentApp) && b.dataset.item.startsWith('permission:')) status('正在提交审批…');
   else status('已点击：' + b.textContent);
 });
 document.addEventListener('keydown', e => {

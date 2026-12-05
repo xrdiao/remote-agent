@@ -1,5 +1,12 @@
 const $ = id => document.getElementById(id);
 const PRIMARY = /^(run|allow|accept|approve|keep|continue|build|yes|retry|运行|允许|接受|继续|重试)/i;
+// Apps driven through a local API or runtime instead of an editor window.
+const localRuntimeApps = { opencode: 'OpenCode', claude: 'Claude Code', agy: 'Antigravity' };
+const agentNames = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', ...localRuntimeApps };
+const agentBrandFiles = { agy: 'logo-agy.svg?v=583' };
+const agentBrand = (app, theme) => agentBrandFiles[app] || `logo-${app}-${theme}.svg`;
+const executionAppIds = Object.keys(agentNames).filter(app => app !== 'fusion');
+const isApiApp = app => Object.hasOwn(localRuntimeApps, app);
 const store = {
   get: k => localStorage.getItem('cr-' + k),
   set: (k, v) => v == null ? localStorage.removeItem('cr-' + k) : localStorage.setItem('cr-' + k, v),
@@ -7,7 +14,7 @@ const store = {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const themeName = () => ({ dark: '深色', light: '浅色', auto: '跟随系统' })[store.get('theme') || 'dark'];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const APP_VERSION = 'v563'; // keep in sync with the CACHE name in sw.js
+const APP_VERSION = 'v585'; // keep in sync with the CACHE name in sw.js
 
 let base = null, info = null, ws = null, authed = false;
 let windowReady = false;
@@ -77,7 +84,7 @@ function receiveAgents(m) {
   if (sheetKind === 'agents' && changed) showAgents(list);
 }
 function requestAgentCatalog() {
-  if (mode !== 'terminal' && authed && windowReady && !selectedConversation.navigation && ['cursor', 'devin', 'codex', 'opencode'].includes(currentApp))
+  if (mode !== 'terminal' && authed && windowReady && !selectedConversation.navigation && executionAppIds.includes(currentApp))
     return send({ t: 'agents', automatic: true, silent: true });
 }
 function openAgentList(refresh = false, entry = null) {
@@ -93,8 +100,11 @@ let viewSel = '';
 // Only migrated agents declare capabilities; others retain their existing entry rules.
 let capabilityOwner = '', agentCapabilities = null, capabilityBlock = '';
 function supportsCapability(name, existing = true) {
-  if (currentApp === 'devin' && ['queue', 'queueEdit', 'queueNow', 'steer', 'cancel', 'questions'].includes(name))
-    return devinActionState(name === 'queueEdit' ? 'queue' : name)?.available === true;
+  if (currentApp === 'devin' && ['queue', 'queueEdit', 'queueNow', 'steer', 'cancel', 'questions'].includes(name)) {
+    // The native action profile decides when present; without it keep the v538 static capabilities.
+    const devin = devinActionState(name === 'queueEdit' ? 'queue' : name);
+    if (devin) return devin.available === true;
+  }
   return capabilityOwner === currentApp && agentCapabilities ? agentCapabilities[name] === true : existing;
 }
 function capabilityState(name) {
@@ -137,7 +147,7 @@ function viewportTraceAsset(raw) {
   const base = new URL('./', document.baseURI), url = new URL(raw, base);
   if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) return null;
   const file = url.pathname.slice(base.pathname.length);
-  if (!/^(?:index\.html|app\.css|i18n\.js|sw\.js|manifest\.webmanifest|js\/[\w-]+\.js|vendor\/xterm\.css)$/.test(file)) return null;
+  if (!/^(?:index\.html|app\.css|i18n\.js|sw\.js|manifest\.webmanifest|js\/[\w-]+\.js|css\/[\w-]+\.css|vendor\/(?:xterm\.css|(?:preact|htm)\.mjs))$/.test(file)) return null;
   const version = url.searchParams.get('v');
   return file + (version && /^v?\d+(?:\.\d+)*$/.test(version) ? '?v=' + version : '');
 }
@@ -145,13 +155,13 @@ async function viewportTraceHash(bytes) {
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(value => value.toString(16).padStart(2, '0')).join('');
 }
 async function viewportTraceResources() {
-  const assets = [...document.querySelectorAll('script[src], link[rel="stylesheet"]')]
+  const assets = [...document.querySelectorAll('script[src], link[rel="stylesheet"], link[rel="modulepreload"]')]
     .map(node => viewportTraceAsset(node.src || node.href)).filter(Boolean);
   const timings = performance.getEntriesByType('resource').map(entry => ({
     file: viewportTraceAsset(entry.name), type: entry.initiatorType, start: entry.startTime, duration: entry.duration,
     transfer: entry.transferSize, encoded: entry.encodedBodySize, decoded: entry.decodedBodySize,
   })).filter(entry => entry.file);
-  const styles = await Promise.all([...document.styleSheets].filter(sheet => viewportTraceAsset(sheet.href || '')?.startsWith('app.css'))
+  const styles = await Promise.all([...document.styleSheets].filter(sheet => /^(app\.css|css\/)/.test(viewportTraceAsset(sheet.href || '') || ''))
     .map(async sheet => ({ file: viewportTraceAsset(sheet.href), source: 'loaded-cssom', disabled: sheet.disabled,
       sha256: await viewportTraceHash(new TextEncoder().encode([...sheet.cssRules].map(rule => rule.cssText).join('\n'))) })));
   const resources = { state: 'complete', executedCore: APP_VERSION, assets, timings, styles, caches: [] };
@@ -318,7 +328,8 @@ function fitViewport(event) {
     }
     const room = input.closest('footer').getBoundingClientRect().top - document.querySelector('header').getBoundingClientRect().bottom
       - $('sessBar').offsetHeight - $('actionBar').offsetHeight - 16;
-    document.body.style.setProperty('--question-max-height', Math.max(0, Math.floor(room)) + 'px');
+    const minimumQuestionHeight = Math.min(96, Math.floor(window.innerHeight * .34));
+    document.body.style.setProperty('--question-max-height', Math.max(minimumQuestionHeight, Math.floor(room)) + 'px');
   } else {
     document.body.style.removeProperty('--composer-max-height');
     document.body.style.removeProperty('--question-max-height');

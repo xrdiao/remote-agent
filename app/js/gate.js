@@ -74,7 +74,8 @@ $('gateRepair').onclick = () => repairPairing();
 // Connection state is shared by preloading and Agent management; presentation lives in the overview.
 const CONN_AGENTS = [
   { app: 'cursor', name: 'Cursor' }, { app: 'devin', name: 'Devin' }, { app: 'codex', name: 'Codex' },
-  { app: 'opencode', name: 'OpenCode', service: true },
+  { app: 'opencode', name: 'OpenCode', service: true }, { app: 'claude', name: 'Claude Code', service: true, onDemand: true },
+  { app: 'agy', name: 'Antigravity', service: true, onDemand: true },
 ];
 function newComputerConnection() {
   return { initialSelection: true, host: false, agents: null, catalogReady: false, autoLaunched: false, attachFailed: false, probeComplete: false, failedTargets: new Map() };
@@ -108,7 +109,7 @@ const compatibilityReports = new Map(), compatibilityRequests = new Map(), compa
 let compatibilitySerial = 0;
 const compatibilityKey = app => `${agentComputerKey()}|${app}`;
 function requestCompatibility(app, force = false, windowId = '') {
-  if (app === 'opencode') return;
+  if (isApiApp(app)) return;
   if (!authed || !CONN_AGENTS.some(a => a.app === app)) return;
   const key = compatibilityKey(app), previous = compatibilityRequests.get(key);
   if (!force && previous && (!windowId || previous.windowId === windowId)) return;
@@ -190,6 +191,18 @@ function connLaunchResults(results) {
   // Failed launches remain visible in the existing Agent management flow.
   const fail = (results || []).find(r => ['missing', 'running', 'timeout', 'failed', 'unsupported'].includes(r.status));
   if (fail) status(connLaunchNote({ app: fail.app, name: CONN_AGENTS.find(a => a.app === fail.app)?.name || fail.app }), false);
+}
+function agentAvailabilityNote(agent) {
+  const reason = agent?.reason;
+  if (!reason || /^(?:[\w -]+ )?窗口(?:尚)?未打开$|^(?:window-unavailable|agy_desktop_window_not_open|CDP 不可用)$/.test(reason)) return '';
+  const actions = {
+    agy_cli_unavailable: '请在电脑上安装 Antigravity CLI',
+    agy_desktop_executable_unavailable: '请在电脑上安装 Antigravity 桌面应用',
+    agy_authentication_failed: '请在电脑上登录 Antigravity CLI',
+    agy_desktop_authentication_required: '请在电脑上登录 Antigravity 桌面应用',
+    agy_desktop_project_not_bound: '请在 Antigravity 桌面应用中添加本地项目',
+  };
+  return I18N.tr(Object.hasOwn(actions, reason) ? actions[reason] : reason);
 }
 function connLaunchNote(a) {
   const st = connLaunchStatus.get(a.app);

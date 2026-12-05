@@ -4,6 +4,13 @@ const cache = new Map();
 const openCodeTools = new Set();
 $('cachedMore').onclick = () => loadOlderMessages();
 itemsEl.addEventListener('click', async e => {
+  const branch = e.target.closest('[data-claude-fork]');
+  if (branch && currentApp === 'claude') {
+    const sel = viewSel, id = lastChat?.thread;
+    if (id && await ask('从这轮的原生消息分叉会话？', '分叉') && sel === viewSel && lastChat?.thread === id)
+      send({ t: 'sessionManage', action: 'fork', id, sel, upToMessageId: branch.dataset.claudeFork });
+    return;
+  }
   const copy = e.target.closest('[data-copy-message]');
   if (copy) { await copyText(copy.closest('.msg').copyText, copy, false); return; }
   const fold = e.target.closest('[data-fold]');
@@ -27,7 +34,7 @@ itemsEl.addEventListener('click', async e => {
     box.classList.toggle('open');
     const children = box.querySelector(':scope > .taskChildren');
     if (children) children.hidden = !box.classList.contains('open');
-    if (['opencode', 'codex'].includes(currentApp) && tr.dataset.lazy) {
+    if (['opencode', 'codex', 'claude'].includes(currentApp) && tr.dataset.lazy) {
       const open = box.classList.contains('open');
       if (open) openCodeTools.add(box.dataset.i);
       else openCodeTools.delete(box.dataset.i);
@@ -90,7 +97,8 @@ function finishOpenCodeQuestion(message) {
   desktopOperations.remove(pending.operationId);
   if (message.ok) clearQuestionDraft(pending.id, pending.scope);
   if (pending.scope !== questionScope() || pending.sel !== viewSel) return;
-  const form = [...list.querySelectorAll('[data-opencode-question]')].find(form => form.dataset.opencodeQuestion === pending.id);
+  const form = [...document.querySelectorAll('#items [data-opencode-question], #qnBar [data-opencode-question]')]
+    .find(form => form.dataset.opencodeQuestion === pending.id);
   if (!message.ok) {
     form?.querySelectorAll('input, button').forEach(node => { node.disabled = false; });
     status(message.error, false);
@@ -110,10 +118,11 @@ function openCodeQuestionAnswers(form) {
     return custom ? field.dataset.multiple === 'true' ? [...new Set([...values, custom])] : [custom] : values;
   });
 }
-list.addEventListener('submit', e => {
+function submitOpenCodeQuestion(e) {
   const form = e.target.closest('[data-opencode-question]');
   if (!form || form.hasAttribute('data-fusion-opencode')) return;
   e.preventDefault();
+  if (chatStale || !authed || !windowReady) return status('当前会话尚未就绪', false);
   if ([...openCodeQuestionSubmissions.values()].some(row => row.id === form.dataset.opencodeQuestion && row.scope === questionScope())) return;
   captureOpenCodeAnswers(form);
   const reject = e.submitter?.name === 'reject';
@@ -128,7 +137,9 @@ list.addEventListener('submit', e => {
   } catch (error) {
     finishOpenCodeQuestion({ requestId, ok: false, error: error.message });
   }
-});
+}
+list.addEventListener('submit', submitOpenCodeQuestion);
+$('qnBar').addEventListener('submit', submitOpenCodeQuestion);
 const thoughtFull = new Map();
 function setThought(id, text) {
   thoughtFull.set(id, text);
@@ -252,8 +263,24 @@ function paintThinking(el, it) {
 
 // Rich tool rows (Devin transcript): icon + bold label + optional chips / duration /
 // expandable command or diff. Tap the row to expand; file chips open the file viewer.
+function cleanShellCommand(raw) {
+  const s = String(raw || '').trim();
+  const stripped = s.replace(/^(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh)\s+-[a-z]*c\s+(?:--\s+)?/i, '').trim();
+  if ((stripped.startsWith('"') && stripped.endsWith('"')) || (stripped.startsWith("'") && stripped.endsWith("'"))) {
+    return stripped.slice(1, -1).trim();
+  }
+  return stripped || s;
+}
+
 function renderTool(el, it) {
-  const icon = ICON[it.kind] || ICON.other;
+  const meta = transcriptAction(it);
+  const live = transcriptToolStatus(it) === 'live';
+  const title = meta.kind === 'cmd' ? cleanShellCommand(it.cmd || meta.title) : meta.title;
+  el.dataset.toolKind = meta.kind;
+  el.classList.toggle('tool-live', live);
+  const badgeHtml = `<span class="tbadge">${esc(I18N.tr(live ? '运行中' : meta.badge))}</span>`;
+  const metrics = it.d ? `<span class="dur">${esc(it.d)}</span>`
+    : Number.isInteger(it.exitCode) ? `<span class="tool-exit" data-ok="${it.exitCode === 0}">${it.exitCode === 0 ? '✓' : '!'} ${it.exitCode}</span>` : '';
   const fileRef = (f, r) => f + (r ? ':' + ((String(r).match(/\d+/) || [''])[0]) : '');
   const chips = (it.chips || []).map((c, index) => {
     const isFile = it.f && (c === it.f || c.startsWith(it.f + ' ') || c.startsWith(it.f + '#'));
@@ -261,13 +288,13 @@ function renderTool(el, it) {
     return `<code class="chip"${path ? ` data-file="${esc(path)}"` : ''}>${esc(c)}${isFile && it.r ? ' ' + esc(it.r) : ''}</code>`;
   }).join('');
   if (it.lazy && !it.details) {
-    el.innerHTML = `<div class="trow toggle" data-ttoggle data-lazy="1">${icon}<span class="tl">${esc(it.t)}</span><span class="chev">▸</span></div>`;
+    el.innerHTML = `<div class="trow toggle" data-ttoggle data-lazy="1">${badgeHtml}<span class="tl">${esc(title)}</span>${metrics}<span class="chev">▸</span></div>`;
     return;
   }
-  if (it.kind === 'command' || it.lazy && it.kind !== 'edit') {
-    const cmd = it.cmd || '';
+  if (['cmd', 'mcp'].includes(meta.kind) || it.lazy && it.kind !== 'edit') {
+    const cmd = it.cmd ? cleanShellCommand(it.cmd) : '';
     const output = it.output || '';
-    el.innerHTML = `<div class="trow toggle" data-ttoggle${it.lazy ? ' data-lazy="1"' : ''}>${icon}<span class="tl">${esc(it.t || TOOL_LABEL.command)}</span>${it.d ? `<span class="dur">${esc(it.d)}</span>` : ''}${it.lazy || cmd || output ? '<span class="chev">▸</span>' : ''}</div>`
+    el.innerHTML = `<div class="trow toggle" data-ttoggle${it.lazy ? ' data-lazy="1"' : ''}>${badgeHtml}<span class="tl">${esc(title)}</span>${metrics}${it.lazy || cmd || output ? '<span class="chev">▸</span>' : ''}</div>`
       + (cmd ? `<pre class="tcmd">${esc(cmd)}</pre>` : '')
       + (output ? `<pre class="tcmd">${esc(output)}</pre>` : '');
     return;
@@ -278,7 +305,7 @@ function renderTool(el, it) {
       : it.src === 'codex' && it.add === 0 && it.del === 0 ? '<span class="stat">无文本行变化</span>'
         : `<span class="stat add">+${it.add || 0}</span><span class="stat del">-${it.del || 0}</span>`;
     const diff = (it.diff || []).map(([ty, text]) => `<div class="dl ${ty === '+' ? 'di' : ty === '-' ? 'dd' : ty === '…' ? 'dm' : ''}">${esc(ty === '…' ? text : ty + ' ' + text)}</div>`).join('');
-    el.innerHTML = `<div class="trow toggle" data-ttoggle${it.lazy ? ' data-lazy="1"' : ''}>${icon}<span class="tl">${esc(TOOL_LABEL.edit)}</span><code class="chip" data-file="${esc(it.f || '')}">${esc(it.f || '')}</code>`
+    el.innerHTML = `<div class="trow toggle" data-ttoggle${it.lazy ? ' data-lazy="1"' : ''}>${badgeHtml}<code class="chip" data-file="${esc(it.f || '')}">${esc(it.f || '')}</code>`
       + stats + '<span class="chev">▾</span></div>'
       + (diff || it.src !== 'devin' ? `<div class="tdiff">${diff}</div>` : '')
       + (it.src === 'devin' && it.output ? `<pre class="tcmd">${esc(it.output)}</pre>` : '');
@@ -286,7 +313,7 @@ function renderTool(el, it) {
   }
   const label = TOOL_LABEL[it.kind] || ((it.t || '').match(/^\S+/) || [''])[0];
   const rest = (it.t || '').replace(/^\S+\s*/, '');
-  el.innerHTML = `<div class="trow">${icon}<span class="tl">${esc(label)}</span><span class="tsub">${esc(rest)}</span></div>`
+  el.innerHTML = `<div class="trow">${badgeHtml}<span class="tl">${esc(meta.kind === 'mcp' ? meta.title : label)}</span>${meta.kind === 'mcp' ? '' : `<span class="tsub">${esc(rest)}</span>`}</div>`
     + (chips ? `<div class="chips">${chips}</div>` : '');
 }
 
@@ -310,6 +337,8 @@ function patchToolRow(el, fresh) {
       if (follow) k.scrollTop = k.scrollHeight;
     }
   });
+  el.classList.toggle('tool-live', fresh.classList.contains('tool-live'));
+  el.dataset.toolKind = fresh.dataset.toolKind;
   return true;
 }
 
@@ -393,7 +422,10 @@ function renderItem(it, readOnly = false) {
     if (it.src === 'devin' && !readOnly) el.insertAdjacentHTML('beforeend', `<div class="rv"><button class="foldBtn" data-fold="${esc(it.i)}" title="折叠这一轮">▾</button><span class="turnSum"></span><button class="revertBtn" data-revert="${esc(it.i)}">回到这里</button></div>`);
   }
   // it.h comes from the whitelist sanitizer in server/page/common.js (clean): plain tags only, text escaped.
-  else if (it.k === 'assistant') { el.copyText = it.t || ''; el.innerHTML = currentApp === 'codex' || it.bodyFormat === 'markdown' ? codexReplyHtml(it, imageRefs) : currentApp === 'opencode' ? codexMarkdown.render(it.t || '', { imageRefs }) : it.h || ''; dressMessage(el); }
+  else if (it.k === 'assistant') { el.copyText = it.t || ''; el.innerHTML = currentApp === 'codex' || it.bodyFormat === 'markdown' ? codexReplyHtml(it, imageRefs) : isApiApp(currentApp) ? codexMarkdown.render(it.t || '', { imageRefs }) : it.h || ''; dressMessage(el);
+    if (currentApp === 'claude' && it.forkMessageId && !it.live && !readOnly)
+      el.insertAdjacentHTML('beforeend', `<button data-claude-fork="${esc(it.forkMessageId)}">从此轮分叉</button>`);
+  }
   else if (it.k === 'opencodeQuestion') el.innerHTML = openCodeQuestionHtml(it);
   else if (it.k === 'thinking') {
     const lines = String(it.t || '').split('\n');
@@ -402,10 +434,10 @@ function renderItem(it, readOnly = false) {
   }
   else if (it.k === 'tool') {
     el.copyText = it.t || '';
-    if (it.kind && (it.src === 'devin' || it.src === 'codex' || it.src === 'opencode'
+    if (it.kind && (it.src === 'devin' || it.src === 'codex' || isApiApp(it.src)
       || it.src === 'cursor' && (it.kind === 'command' || it.kind === 'edit' && it.diff?.length))) {
       renderTool(el, it); el.classList.add('toolrow');
-      if (it.lazy ? openCodeTools.has(it.i) : it.kind !== 'command' || it.keep) el.classList.add('open');
+      if (transcriptToolStatus(it) === 'live' || (it.lazy ? openCodeTools.has(it.i) : it.kind !== 'command' || it.keep)) el.classList.add('open');
     }
     else {
       el.innerHTML = `<div class="txt">${esc(it.t || '')}</div>`;
@@ -520,7 +552,7 @@ function paintGenerationTime() {
   const el = $('elapsed');
   el.hidden = mode !== 'chat' || activeGeneration !== generationKey(lastChat) || !clock?.start;
   if (el.hidden) return;
-  const seconds = Math.max(0, Math.floor(((clock.end || Date.now()) - clock.start) / 1000));
+  const seconds = Math.max(1, Math.floor(((clock.end || Date.now()) - clock.start) / 1000));
   const parts = [Math.floor(seconds / 60), seconds % 60];
   if (seconds >= 3600) parts.splice(0, 1, Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60);
   el.textContent = I18N.tr('耗时') + ' ' + parts.map(n => String(n).padStart(2, '0')).join(':');
@@ -570,12 +602,8 @@ function updateTitle() {
   $('title').title = [cleanWindowTitle(currentProject), conversation].filter(Boolean).join(' · ');
   if (activeFusionController || currentApp === 'fusion') {
     const run = currentFusionRun();
-    const mainChat = lastChat?.thread === currentComputer()?.threadId ? lastChat : null;
-    const model = mainChat?.model || run?.main.model || '';
-    const effort = mainChat?.effort || run?.main.effort || '';
-    const effortLabel = modelEffortLabel(model, effort);
     $('titleText').textContent = run?.title || 'Fusion';
-    $('titleProject').textContent = run ? [OV_AGENT[run.main.app], model, effortLabel,
+    $('titleProject').textContent = run ? [OV_AGENT[run.main.app],
       I18N.tr(({ economy: '省钱', balanced: '均衡', performance: '性能' })[run.tier])].filter(Boolean).join(' · ') : '';
     $('title').title = run ? `${run.project.root} · ${ovCompName(run.computer)} · ${run.title}` : 'Fusion';
   }

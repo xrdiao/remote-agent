@@ -28,7 +28,7 @@ function updateComposerSendAvailability() {
 }
 function sendReceipt(value, terminal) {
   if (pendingComposerSend(value)) return null;
-  const requestId = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const requestId = currentApp === 'claude' && mode === 'chat' ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
   if (mode === 'chat') {
     clearTimeout(draftPushTimer);
     draftRevision++;
@@ -190,7 +190,7 @@ function receiveQueueDone(m) {
   queueChatRender();
 }
 function applyReceiptSelection(sent, message) {
-  if (!sent || !message.materializedFrom || sent.app !== 'opencode') return;
+  if (!sent || !message.materializedFrom || !isApiApp(sent.app)) return;
   materializeComposerDraft(sent.computer, message.materializedFrom, message.sel);
 }
 function materializeComposerDraft(computer, from, to) {

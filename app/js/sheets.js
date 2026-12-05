@@ -11,7 +11,7 @@ function finishModelPick(m) {
     $('sheet').querySelectorAll('[data-fast], [data-speed-id]').forEach(button => { button.disabled = false; button.removeAttribute('aria-busy'); button.querySelector('[data-fast-pending]')?.remove(); });
     return;
   }
-  if (m.kind === 'permission' && ['codex', 'opencode'].includes(currentApp)) {
+  if (m.kind === 'permission' && (currentApp === 'codex' || isApiApp(currentApp))) {
     menuCache.delete(menuCacheKey('permission'));
     if (m.ok && currentApp === 'codex' && lastChat?.thread === viewSel.split('|').at(-1))
       queueChatRender({ ...lastChat, permission: m.label }, false, viewSel);
@@ -80,7 +80,7 @@ function legacyAgentLibrary() {
     const [appName, ...parts] = key.slice(prefix.length).split('|');
     const app = appName.toLowerCase();
     const id = RemoteAgentRules.parseSessionRef(app, parts.join('|'));
-    if (!['cursor', 'devin', 'codex', 'opencode'].includes(app) || !id || /^(?:pick|new|win|window|project-new):/.test(id)) continue;
+    if (!executionAppIds.includes(app) || !id || /^(?:pick|new|win|window|project-new):/.test(id)) continue;
     const entry = entries.get(app + '|' + id) || { app, id };
     if (agentFavorites[key]) entry.favorite = true;
     entry.lastMessageAt = Math.max(entry.lastMessageAt || 0, Number(agentUsage[key]?.lastMessageAt) || 0);
@@ -99,7 +99,7 @@ function agentSessionAvailable(row, app = currentApp) {
 function receiveSessionLibrary(message) {
   if (message.computer !== currentComputer()?.id) return;
   sharedAgentLibrary = { ...message, receivedAt: performance.now() };
-  for (const app of ['cursor', 'devin', 'codex', 'opencode']) {
+  for (const app of executionAppIds) {
     const prefix = currentComputer().key + ':' + app;
     for (const [key, list] of [...agentLists]) {
       if (key !== prefix && !key.startsWith(prefix + ':')) continue;
@@ -309,11 +309,12 @@ function winLabel(title) {
 function windowEntries() {
   const saved = currentComputer()?.selections || {};
   const available = new Set(windows.flatMap(w => w.windowIds || [w.id]));
-  const entries = windows.filter(w => ['cursor', 'devin', 'codex', 'opencode'].includes(w.app)).map(w => {
+  const entries = windows.filter(w => executionAppIds.includes(w.app)).map(w => {
     const selected = saved[w.app]?.id;
     return { ...w, id: selected && available.has(selected) ? selected : w.id };
   });
-  const missingAgents = ['cursor', 'devin', 'codex'].filter(a => !entries.some(w => w.app === a));
+  const missingAgents = (agentCatalog() || []).filter(a => !isApiApp(a.app) && a.launchSupported
+    && a.installed === true && !a.running && !entries.some(w => w.app === a.app)).map(a => a.app);
   return { entries, missingAgents };
 }
 // Same action whether a window row is tapped in the sheet or in the tablet rail.
@@ -336,12 +337,12 @@ function showWindows() {
   if (sheetKind === 'windows' && $('sheet')._winSig === sig) return measureLatency(entries.map(w => w.id));
   $('sheet')._winSig = sig;
   const rows = entries.map(w => {
-    const software = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode' }[w.app] || w.app;
+    const software = agentNames[w.app] || w.app;
     const plan = appPlans[w.app] ? `<span class="winPlan">${esc(appPlans[w.app])}</span>` : '';
     return `<button class="opt ${w.app === currentApp ? 'cur' : ''}" data-win="${esc(w.id)}"><span class="optLogo" data-logo="${esc(w.app)}"></span><span class="lbl">${esc(software)}${plan}</span><span data-latency="${esc(w.id)}">${latencyMarkup(w.id)}</span></button>`;
   }).join('');
-  const launchRow = missingAgents.length ? `<button class="opt" data-launch-missing="${missingAgents.join(',')}"><span class="lbl">${I18N.tr('启动未打开的 Agent')}<span class="sub">${esc(missingAgents.map(a => ({ cursor: 'Cursor', devin: 'Devin', codex: 'Codex' })[a]).join(I18N.lang === 'en' ? ', ' : '、'))}</span></span><span>›</span></button>` : '';
-  openSheet('windows', `<h3>切换 Agent</h3>${rows || '<div class="hint">没有找到窗口</div>'}${launchRow}`);
+  const launchRow = missingAgents.length ? `<button class="opt" data-launch-missing="${missingAgents.join(',')}"><span class="lbl">${I18N.tr('启动未打开的 Agent')}<span class="sub">${esc(missingAgents.map(a => agentNames[a]).join(I18N.lang === 'en' ? ', ' : '、'))}</span></span><span>›</span></button>` : '';
+  openSheet('windows', `<h3>切换 Agent</h3>${rows || `<div class="hint">${I18N.tr('暂无可用 Agent')}</div>`}${launchRow}`);
   measureLatency(entries.map(w => w.id));
 }
 
@@ -364,7 +365,7 @@ function paintRail() {
   const railOn = document.body.matches('.split');
   if (rail._sig === sig) { if (railOn) measureLatency(entries.map(w => w.id)); return; }
   rail._sig = sig;
-  const names = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', opencode: 'OpenCode' };
+  const names = agentNames;
   const agentRows = entries.map(w => {
     const plan = appPlans[w.app] ? `<span class="tag">${esc(appPlans[w.app])}</span>` : '';
     const label = names[w.app] || w.app;
@@ -472,20 +473,40 @@ $('pickEditor').onclick = startEditor;
 function showComputerActions(id, app = '') {
   const entry = ovList.find(e => e.id === id);
   const list = ovSt.get(id)?.data?.windows || [];
-  const link = linkForComputerKey(entry.c.key);
-  const catalog = link.metadata.get('agentCatalog')?.agents || [];
+  if (!entry?.c) return;
+  const metadata = linkForComputerKey(entry.c.key)?.metadata;
+  const catalog = metadata?.get('agentCatalog')?.agents || [];
   app ||= list.find(w => w.windowId === entry.c.windowId)?.app || list[0]?.app || 'cursor';
-  const names = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', opencode: 'OpenCode' };
   const attr = `data-computer-id="${esc(id)}"`;
-  const tabs = Object.entries(names).map(([key, name]) => `<button type="button" class="paramBtn${key === app ? ' cur' : ''}" data-computer-app="${key}" ${attr} aria-pressed="${key === app}">${name}</button>`).join('');
+  const services = metadata?.get('windows')?.list || [];
+  const agentRank = key => {
+    const info = catalog.find(a => a.app === key);
+    const ready = services.some(w => w.app === key) || list.some(w => w.app === key && (!isApiApp(key) || w.projectAddressed));
+    if (ready || info?.running) return 0;
+    if (info?.installed === true) return 1;
+    return 2;
+  };
+  const tabs = Object.keys(agentNames).sort((a, b) => agentRank(a) - agentRank(b)).map(key => {
+    const name = agentNames[key];
+    const rank = agentRank(key);
+    const icon = ovAg(key);
+    const stateCls = rank === 0 ? ' isReady' : rank === 2 ? ' isUnavailable' : '';
+    return `<button type="button" class="paramBtn${stateCls}${key === app ? ' cur' : ''}" data-computer-app="${key}" ${attr} aria-pressed="${key === app}">${icon}<span class="agentTabLabel">${name}</span><span class="agentTabDot" aria-hidden="true"></span></button>`;
+  }).join('');
   const projects = list.filter(w => w.app === app);
-  const targetAttr = w => `data-computer-target="${esc(JSON.stringify({ computer: id, win: w.win, windowId: w.windowId }))}"`;
-  const selected = projects.find(w => w.windowId === entry.c.windowId) || projects[0];
-  const service = app === 'opencode' && link.metadata.get('windows')?.list.find(w => w.app === 'opencode');
-  const target = app === 'opencode' ? (service ? { win: service.id, windowId: selected?.windowId || '' } : null) : selected;
+  const targetAttr = w => `data-computer-target="${esc(JSON.stringify(w.projectAddressed
+    ? ovTarget({ ...w, comp: id }) : { computer: id, win: w.win, windowId: w.windowId }))}"`;
+  const addressed = projects.filter(w => w.projectAddressed);
+  const unscoped = projects.filter(w => !w.projectAddressed);
+  const selected = unscoped.find(w => w.windowId === entry.c.windowId) || unscoped[0];
+  const service = services.find(w => w.app === app);
+  const target = isApiApp(app) ? service && { win: service.id, windowId: selected?.windowId || '' }
+    : selected || service && { win: service.id, windowId: '' };
+  const choices = addressed.map(w => `<button class="opt" data-computer-action ${targetAttr(w)}><span class="lbl ovRaw">${esc(w.project)}<span class="sub">${esc(w.transportLabel)}</span></span></button>`).join('');
   const agent = catalog.find(a => a.app === app);
-  const missing = `<p class="hint">${esc(I18N.tr(agent?.reason || '请先打开此 Agent'))}</p>${agent?.installed === true && !agent.running && agent.launchSupported ? `<button class="opt" data-computer-launch="${app}" ${attr}>${I18N.tr('启动')} ${names[app]}</button>` : ''}`;
-  openSheet('computer-actions', `<h3>${I18N.tr('项目与会话')}</h3><p class="hint">${esc(entry.name)}</p><div class="pSec">${I18N.tr('选择 Agent')}</div><div class="computerAgentTabs">${tabs}</div>${target ? `<button class="opt" data-computer-action ${targetAttr(target)}>${I18N.tr('项目与会话')}</button>` : missing}`);
+  const hint = agentAvailabilityNote(agent);
+  const missing = `${hint ? `<p class="hint">${esc(hint)}</p>` : ''}${agent?.installed === true && !agent.running && agent.launchSupported ? `<button class="opt" data-computer-launch="${esc(app)}" ${attr}>${I18N.tr('启动')} ${esc(agentNames[app])}</button>` : ''}`;
+  openSheet('computer-actions', `<h3>${I18N.tr('项目与会话')}</h3><p class="hint">${esc(entry.name)}</p><div class="pSec">${I18N.tr('选择 Agent')}</div><div class="computerAgentTabs">${tabs}</div>${target ? `<button class="opt" data-computer-action ${targetAttr(target)}>${I18N.tr('项目与会话')}</button>` : ''}${choices || (target ? '' : missing)}`);
 }
 function showComputerFiles() {
   const state = computerFiles, dir = state.directory;
@@ -513,14 +534,15 @@ function cancelDocs() {
   docsPending = null;
   finishPending(['正在读取项目文件…']);
 }
-function agentButton(a) {
+function agentButton(a, showProject = false) {
+  const project = showProject && a.window ? `<span class="sub">${esc(a.window)}</span>` : '';
+  const label = a.ui ? esc(a.title) : `<span class="lbl">${esc(a.title)}${project}</span>`;
   if (batchActive()) {
     if (a.ui) return '';
     const checked = agentBatch.selected.has(a.id);
-    return `<button class="opt${checked ? ' cur' : ''}" data-agent-batch-id="${esc(a.id)}" role="checkbox" aria-checked="${checked}" ${a.running || agentBatch.running ? 'disabled' : ''}><span>${checked ? '☑' : '☐'}</span><span class="lbl">${esc(a.title)}</span>${a.running ? '<span class="tag">运行中</span>' : ''}</button>`;
+    return `<button class="opt${checked ? ' cur' : ''}" data-agent-batch-id="${esc(a.id)}" role="checkbox" aria-checked="${checked}" ${a.running || agentBatch.running ? 'disabled' : ''}><span>${checked ? '☑' : '☐'}</span>${label}${a.running ? '<span class="tag">运行中</span>' : ''}</button>`;
   }
   if (a.loadWindow) return `<button class="opt" data-project-load="${esc(a.loadWindow)}">${esc(a.title)}</button>`;
-  const label = a.ui ? esc(a.title) : `<span class="lbl">${esc(a.title)}</span>`;
   const tags = a.running ? '<span class="tag">运行中</span>' : '';
   const main = `<button class="opt ${a.current ? 'cur' : ''}" data-agent="${esc(a.id)}" data-agent-title="${esc(a.title)}">${label}${tags}</button>`;
   if (a.ui || (!String(a.id || '').startsWith('thread:') && !['Cursor', 'Devin'].includes(currentAppName))) return main;
@@ -560,7 +582,7 @@ function showAgentActions(id, title, actions = null, target = null) {
     (fusion ? target.resultKey && ['done', 'err'].includes(target.state) : target?.state === 'done') ? '<button class="opt" data-agent-action="read"><span class="lbl">已读</span></button>' : '',
     `<button class="opt" data-agent-action="favorite" data-agent-action-id="${esc(id)}"${disabled}><span class="lbl">${target ? favorite ? '取消收藏' : '收藏' : favorite ? '取消常用' : '设置为常用'}</span></button>`,
     codexThread ? `<button class="opt" data-agent-action="copyLink" disabled aria-busy="${!target?.off}"><span class="lbl">复制会话链接</span></button>` : '',
-    ...(actions || (codexThread ? ['rename', 'archive'] : [])).map(action => `<button class="opt" data-agent-action="${action}" data-agent-action-id="${esc(id)}" data-agent-action-title="${esc(title)}"${nativeDisabled}><span class="lbl">${fusion ? I18N.tr(({ tasks: '查看任务', config: '工作台设置', rename: '重命名', stop: '停止工作台', remove: '删除工作台' })[action]) : action === 'rename' ? '重命名' : action === 'delete' ? '删除' : codexThread ? '删除／归档' : '归档'}</span></button>`),
+    ...(actions || (codexThread ? ['rename', 'archive'] : [])).map(action => `<button class="opt" data-agent-action="${action}" data-agent-action-id="${esc(id)}" data-agent-action-title="${esc(title)}"${nativeDisabled}><span class="lbl">${fusion ? I18N.tr(({ tasks: '查看任务', config: '工作台设置', rename: '重命名', stop: '停止工作台', remove: '删除工作台' })[action]) : action === 'rename' ? '重命名' : action === 'delete' ? '删除' : action === 'fork' ? '分叉会话' : codexThread ? '删除／归档' : '归档'}</span></button>`),
     target?.off ? '<div class="hint">电脑离线，连接后可管理会话</div>' : target?.dormant ? '<div class="hint">项目窗口已关闭，打开对话后可重命名或归档／删除</div>' : actions === null && !codexThread ? '<div class="hint">正在读取会话操作…</div>' : '',
   ].filter(Boolean).join('');
   const owner = (target ? `<div class="hint">${esc(ovCompName(target.comp))} · ${esc(target.projName)} · ${esc(ovAgName(target))}</div>` : '')
@@ -608,6 +630,13 @@ function renderAgentList() {
   if (list) showAgents(list);
   else openAgentList();
 }
+const agentStatusKey = (host, thread) => JSON.stringify([host || '', thread]);
+function agentListSessionState(row, states) {
+  if (row.waiting) return 'wait';
+  if (row.running === true) return 'run';
+  return states.get(agentStatusKey(row.host, agentThreadKey(row)))
+    || (row.statusKnown === false || row.run?.status === 'unknown' ? 'unknown' : 'idle');
+}
 function showAgents(list) {
   const currentThread = agentThreadKey({ id: currentComputer()?.threadId });
   list = list.map(a => ({ ...a, current: a.ui ? a.current : !!currentThread && agentThreadKey(a) === currentThread,
@@ -616,44 +645,47 @@ function showAgents(list) {
   const scroll = keep ? $('sheet').scrollTop : 0;
   const revision = projectRevealRevision;
   const opened = keep ? new Set([...$('sheet').querySelectorAll('button.fold[aria-expanded="true"]')].map(n => n.dataset.projectFold)) : null;
-  const newest = items => Math.max(0, ...items.map(a => a.lastUsed || 0));
   const filters = currentAgentFilters();
-  list = list.map(agentUsageInfo)
-    .sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0));
-  const order = [];
+  const computer = ovList.find(entry => entry.id === currentComputer()?.id);
+  const source = computer && ovSt.get(computer.id);
+  const states = new Map(source?.data ? ovRecsOf(computer, source).filter(row => row.app === currentApp)
+    .map(row => [agentStatusKey(row.host, row.threadId), row.state]) : []);
+  list = list.map(row => {
+    const info = agentUsageInfo(row);
+    return { ...info, state: agentListSessionState(info, states), used: info.lastUsed };
+  }).sort(ovCompare);
+  const visible = list.filter(a => a.ui || filters.session === 'all' || a.common === (filters.session === 'common'));
+  const unknown = visible.filter(a => !a.ui && a.state === 'unknown');
   const byWindow = new Map();
-  for (const a of list) {
+  for (const a of visible) {
+    if (!a.ui && a.state === 'unknown') continue;
     const win = a.window || '';
-    if (!byWindow.has(win)) { byWindow.set(win, []); order.push(win); }
+    if (!byWindow.has(win)) byWindow.set(win, []);
     byWindow.get(win).push(a);
   }
-  order.sort((a, b) => newest(byWindow.get(b)) - newest(byWindow.get(a)));
-  const anyCurrent = list.some(a => a.current);
+  const anyCurrent = visible.some(a => a.current && a.state !== 'unknown');
   let firstVisible = true;
-  const rows = order.map(win => {
-    const items = byWindow.get(win);
-    const visible = items.filter(a => a.ui || filters.session === 'all' || a.common === (filters.session === 'common'));
-    if (filters.session !== 'all' && !visible.some(a => !a.ui)) return '';
-    if (!visible.length) return '';
+  const rows = [...byWindow].map(([win, items]) => {
+    if (filters.session !== 'all' && !items.some(a => !a.ui)) return '';
     const loose = [];
     const groups = [];
-    for (const a of visible) {
+    for (const a of items) {
       if (!a.group) { loose.push(a); continue; }
       let g = groups.find(x => x.name === a.group);
       if (!g) groups.push(g = { name: a.group, items: [] });
       g.items.push(a);
     }
     loose.sort((a, b) => Number(!!b.ui) - Number(!!a.ui));
-    groups.sort((a, b) => newest(b.items) - newest(a.items));
-    const body = loose.map(agentButton).join('') + groups.map(g => foldSection(
-      g.name, g.items.map(agentButton).join(''), opened ? opened.has(JSON.stringify([win, g.name])) : g.items.some(a => a.current), g.items.length, JSON.stringify([win, g.name]),
+    const body = loose.map(a => agentButton(a)).join('') + groups.map(g => foldSection(
+      g.name, g.items.map(a => agentButton(a)).join(''), opened ? opened.has(JSON.stringify([win, g.name])) : g.items.some(a => a.current), g.items.length, JSON.stringify([win, g.name]),
     )).join('');
     if (!win) return body;
     const key = JSON.stringify([win]);
     const open = opened ? opened.has(key) : items.some(a => a.current) || (!anyCurrent && firstVisible);
     firstVisible = false;
-    return foldSection(win, body, open, visible.length, key);
-  }).join('');
+    return foldSection(win, body, open, items.length, key);
+  }).join('') + (unknown.length ? foldSection(I18N.tr('状态待确认'), unknown.map(a => agentButton(a, true)).join(''),
+    opened?.has('status:unknown'), unknown.length, 'status:unknown') : '');
   const batch = batchActive();
   const progress = batch && agentBatch.progress;
   const manage = batch ? `<button class="opt" data-agent-batch="select" ${agentBatch.running ? 'disabled' : ''}>全选当前筛选结果</button><button class="opt" data-agent-batch="remove" ${!agentBatch.selected.size || agentBatch.running ? 'disabled' : ''}>删除／归档所选会话（${agentBatch.selected.size}）</button><button class="opt" data-agent-batch="${agentBatch.running ? 'cancel' : 'exit'}">${agentBatch.running ? '取消剩余操作' : '完成管理'}</button>${progress ? `<div class="hint">已处理 ${progress.results.length}/${progress.total}${progress.cancelled ? ' · 已取消' : ''}${progress.results.filter(r => !r.ok).map(r => `<p>${esc((list.find(a => a.id === r.id)?.title || r.id) + '：' + r.error)}</p>`).join('')}</div>` : ''}` : '<button class="opt" data-agent-batch="start">批量管理会话</button>';
@@ -812,7 +844,7 @@ function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing) {
     const shown = perm ? `${esc(perm[0])}<span class="sub">${esc(perm[1])}</span>` : effort ? `${esc(effort)} · ${esc(it.label)}` : esc(it.label);
     const pick = picking
       ? `<button class="opt ${it.checked ? 'cur' : ''}" data-fusion-pick="${esc(part)}" data-label="${esc(it.label)}"><span class="lbl">${esc(it.label)}${modelPricingHtml(it.pricing, it.checked)}</span></button>`
-      : `<button class="opt ${it.checked ? 'cur' : ''}" data-kind="${kind}" data-label="${esc(it.label)}"${it.disabled ? ' disabled' : ''}${speedOption ? ` data-speed-id="${esc(it.id ?? '')}"` : ''}${currentApp === 'codex' && kind === 'model' ? ` data-model-id="${esc(it.id)}"` : ''}><span class="lbl">${shown}${detail ? `<span class="sub">${esc(detail)}</span>` : ''}${modelPricingHtml(it.pricing, it.checked)}</span>${it.label === 'Bypass Permissions' ? '<span class="tag" style="color:var(--warn)">⚠</span>' : ''}</button>`;
+      : `<button class="opt ${it.checked ? 'cur' : ''}" data-kind="${kind}" data-label="${esc(it.label)}"${it.disabled ? ' disabled' : ''}${speedOption ? ` data-speed-id="${esc(it.id ?? '')}"` : ''}${['codex', 'claude'].includes(currentApp) && kind === 'model' ? ` data-model-id="${esc(it.id)}"` : ''}><span class="lbl">${shown}${detail ? `<span class="sub">${esc(detail)}</span>` : ''}${modelPricingHtml(it.pricing, it.checked)}</span>${it.label === 'Bypass Permissions' ? '<span class="tag" style="color:var(--status-wait)">⚠</span>' : ''}</button>`;
     return it.params ? `<div class="optRow">${pick}<button class="paramBtn" data-params="${esc(it.id)}" data-plabel="${esc(it.label)}">参数</button></div>` : pick;
   }).join('');
   const agentRow = '';
@@ -820,7 +852,7 @@ function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing) {
   const selectedSpeed = speed?.find(row => row.checked)?.label;
   const fastRow = supportsCapability('fast') && fast && !fusion && kind !== 'fast'
     ? speed ? `<button class="opt" data-speed-open><span class="lbl">速度${selectedSpeed ? `<span class="sub">${esc(selectedSpeed)}</span>` : ''}</span></button>`
-      : `<button class="opt" data-fast="${fast.on ? 'off' : 'on'}" data-fast-menu="${kind}"><span class="lbl">Fast 模式${fast.description ? `<span class="sub">${esc(fast.description)}</span>` : ''}</span><span class="switch ${fast.on ? 'on' : ''}"></span></button>`
+      : `<button class="opt" ${fast.disabled && !fast.on ? 'disabled' : ''} data-fast="${fast.on ? 'off' : 'on'}" data-fast-menu="${kind}"><span class="lbl">Fast 模式${fast.description ? `<span class="sub">${esc(fast.description)}</span>` : ''}</span><span class="switch ${fast.on ? 'on' : ''}"></span></button>`
     : '';
   const effortState = capabilityState('effort');
   const effortEntry = kind === 'model' && !fusion && supportsCapability('effort') ? `<button class="opt" data-effort-open ${effortState.available ? '' : 'disabled'}><span class="lbl">思考强度<span class="sub">${esc(effortState.reason || lastChat?.effort || '')}</span></span></button>` : '';
@@ -833,18 +865,42 @@ function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing) {
 }
 
 let changeFiles = [];
+function changeLineCount(value) {
+  if (typeof value === 'string') {
+    const digits = /^[+−-]?(\d+)$/.exec(value.trim())?.[1];
+    value = digits === undefined ? null : Number(digits);
+  }
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+function mergeHistoricalChanges(files) {
+  const byPath = new Map();
+  for (const file of files) {
+    let row = byPath.get(file.name);
+    if (!row) byPath.set(file.name, row = { name: file.name, add: null, del: null, diffs: [] });
+    for (const key of ['add', 'del']) {
+      const count = changeLineCount(file[key]);
+      if (count != null) row[key] = (row[key] ?? 0) + count;
+    }
+    if (file.diff) row.diffs.push(file.diff);
+  }
+  return Array.from(byPath.values(), ({ diffs, ...row }) => ({ ...row, diff: diffs.join('\n') }));
+}
+function changeFileStats(file) {
+  const add = changeLineCount(file.add), del = changeLineCount(file.del);
+  if (add == null && del == null) return '';
+  return `<span class="sub">${add != null ? `<span class="add">+${add}</span>` : ''}${add != null && del != null ? ' ' : ''}${del != null ? `<span class="del">-${del}</span>` : ''}</span>`;
+}
 function showChanges(m) {
-  changeFiles = m.files;
+  changeFiles = m.historical ? mergeHistoricalChanges(m.files) : m.files;
   finishPending(['正在撤销…', '正在保留…', '处理中…']);
   status('');
-  if (!m.files.length && m.devin && m.count) {
+  if (!changeFiles.length && m.devin && m.count) {
     return openSheet('changes', `<h3>Agent 改动的文件（${m.count}）</h3><div class="hint">这个界面里读不到逐个文件的改动。切到 Agent 界面可以看到完整列表。</div>`);
   }
-  if (!m.files.length) { if (sheetKind === 'changes') closeSheet(); return status('没有待处理的改动'); }
-  openSheet('changes', `<h3>${m.historical ? '会话修改记录' : 'Agent 改动的文件'}（${m.files.length}）</h3>`
+  if (!changeFiles.length) { if (sheetKind === 'changes') closeSheet(); return status('没有待处理的改动'); }
+  openSheet('changes', `<h3>${m.historical ? '会话修改记录' : 'Agent 改动的文件'}（${changeFiles.length}）</h3>`
     + (m.actions.length ? `<div class="pRow" style="margin-bottom:10px">${m.actions.map(a => `<button data-chbar="${esc(a)}">${esc(a)}</button>`).join('')}</div>` : '')
-    + m.files.map((f, i) => `<div class="optRow"><button class="opt" data-chopen="${esc(f.name)}"><span class="lbl">${esc(f.name)}`
-      + `<span class="sub"><span class="add">${esc(f.add)}</span> <span class="del">${esc(f.del)}</span></span></span></button>`
+    + changeFiles.map((f, i) => `<div class="optRow"><button class="opt" data-chopen="${esc(f.name)}"><span class="lbl">${esc(f.name)}${changeFileStats(f)}</span></button>`
       + (m.codex || m.historical ? '' : `<button class="paramBtn" data-ch="${i}" data-name="${esc(f.name)}" data-act2="keep">保留</button>`)
       + (m.codex || m.historical ? '' : `<button class="paramBtn" data-ch="${i}" data-name="${esc(f.name)}" data-act2="undo">撤销</button>`) + '</div>').join('')
     + `<div class="hint">${m.historical ? '点文件名查看当前内容。这里显示会话中的修改记录。' : m.codex ? '点文件名查看内容。操作范围与 Codex 原生按钮一致。' : '点文件名查看内容。「保留」接受这个文件的改动，「撤销」把它恢复成改动前的样子。'}</div>`);
@@ -1075,37 +1131,48 @@ function meterFill(pct, basis) {
   const warm = basis === 'remaining' ? pct <= 25 : pct >= 75;
   return tight ? 'hot' : warm ? 'warm' : '';
 }
-const meterPercent = pct => pct == null ? null : Math.round(Math.max(0, Math.min(100, Number(pct))));
+const meterPercent = pct => pct == null || pct === '' || !Number.isFinite(Number(pct))
+  ? null : Math.round(Math.max(0, Math.min(100, Number(pct))));
 const contextMeterScope = () => [currentComputer()?.id || '', viewSel].join('|');
 let contextInfo = null, quotaInfo = null;
 let contextMeterOwner = '', quotaMeterOwner = '';
-function quotaMeterData(m) {
+function quotaMeterData(m = {}) {
   return fusionUsageBars(m).filter(b => b?.label && !/^loading\b/i.test(String(b.label)))
     .map(b => ({ ...b, pct: meterPercent(b.pct), basis: b.basis || 'used' }));
+}
+function headlineQuota(bars) {
+  const short = bars.find(b => /\b5\s*(?:h\b|hours?\b)|5\s*小时/i.test(b.label));
+  const weekly = bars.find(b => /weekly|week\b|每周|周额度/i.test(b.label));
+  return [...new Set([short, weekly, ...bars].filter(Boolean))].slice(0, 2);
+}
+function meterValue(b) {
+  const pct = meterPercent(b?.pct);
+  return pct == null ? String(b?.value ?? '未获取') : (b.basis === 'remaining' ? '剩余 ' : '已用 ') + pct + '%';
+}
+function usageRing(b) {
+  const n = b?.pct ?? null;
+  return `<span class="track usage-ring" aria-hidden="true" style="--pct:${n ?? 0}" data-n="${n ?? ''}">
+    <i class="${meterFill(n, b?.basis)}"></i><b>${n ?? '—'}</b></span>`;
 }
 function currentUsageMeters() {
   if (!windowReady) return { context: null, quota: [] };
   return { context: contextMeterOwner === contextMeterScope() ? contextInfo : null,
-    quota: quotaMeterOwner === quotaKey() && !quotaInfo.missing ? quotaMeterData(quotaInfo) : [] };
+    quota: quotaInfo && quotaMeterOwner === quotaKey() && !quotaInfo.missing ? quotaMeterData(quotaInfo) : [] };
 }
 function renderContext(info) {
   const basis = info && typeof info === 'object' ? (info.basis || 'used') : 'used';
   const pct = info == null ? null : typeof info === 'object' ? info.pct : info;
   const n = meterPercent(pct === '' ? null : pct);
-  contextInfo = info?.source === 'opencode' ? { ...info, pct: n, basis } : { pct: n, basis };
+  contextInfo = isApiApp(info?.source) ? { ...info, pct: n, basis } : { pct: n, basis };
   contextMeterOwner = contextMeterScope();
-  const local = info?.source === 'opencode';
-  const capacity = local && info.limit ? (info.limit % 1024 === 0 ? info.limit / 1024 + 'K' : info.limit) : '';
-  $('meterCtxPct').textContent = n == null ? (local ? '尚未统计' + (capacity ? ' / ' + capacity : '') : '未获取') : (basis === 'remaining' ? '剩余' : '已用') + n + '%';
+  const local = isApiApp(info?.source);
+  $('meterCtxPct').textContent = n ?? '—';
   const fill = $('meterCtxFill');
-  fill.style.width = (n ?? 0) + '%';
   fill.parentElement.style.setProperty('--pct', n ?? 0);
-  fill.parentElement.dataset.n = n == null ? '' : Math.round(n);
+  fill.parentElement.dataset.n = n ?? '';
   fill.className = meterFill(n, basis);
-  $('meterCtx').title = local ? '上下文 · ' + (info.updated ? '上次调用 · ' : '') + $('meterCtxPct').textContent
-    : '上下文 · ' + (basis === 'remaining' ? '剩余' : '已用') + ' ' + (n ?? '–') + '%';
+  $('meterCtx').title = ['上下文', local && info.updated ? '上次调用' : '', meterValue(contextInfo)].filter(Boolean).join(' · ');
   $('meterCtx').setAttribute('aria-label', $('meterCtx').title);
-  $('meterCtx').onclick = () => showUsageDetails('context');
   renderPerfChip(lastChat?.performance);
   document.dispatchEvent(new Event('usage-state'));
 }
@@ -1117,11 +1184,9 @@ function fmtTokPerSec(tokS) {
   return tokS >= 1000 ? (tokS / 1000).toFixed(1).replace(/\.?0$/, '') + ' kt/s' : Math.round(tokS) + ' tok/s';
 }
 function fmtDuration(ms) {
-  if (ms == null) return '—';
-  const s = ms / 1000;
-  if (s < 0.06) return Math.round(ms) + 'ms';
-  if (s < 60) return Math.round(s) + 's';
-  return Math.floor(s / 60) + 'm' + Math.round(s % 60) + 's';
+  if (!Number.isFinite(ms) || ms < 0) return '—';
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${seconds % 60}s`;
 }
 function fmtTok(n) {
   if (n == null) return '—';
@@ -1172,7 +1237,7 @@ function renderPerfChip(info) {
   const interval = info.unit === 'tokens' && (info.source === 'codex' || info.rate == null);
   const rate = interval ? perfSample.rate : info.rate;
   const label = info.unit === 'characters' ? '实时字符速度' : codexInterval ? '更新区间平均速度' : interval ? '3 秒估算速度'
-    : info.source === 'opencode' ? '本次平均' : '轮次平均';
+    : isApiApp(info.source) ? '本次平均' : '轮次平均';
   const speed = rate == null ? info.busy ? codexInterval ? '待更新' : '统计中' : '—' : info.unit === 'characters' ? Math.round(rate) + ' 字符/秒' : fmtTokPerSec(rate);
   const startedAt = info.startedAt || lastChat?.generation?.start;
   const durationMs = info.busy && startedAt ? Math.max(0, Date.now() - startedAt) : info.durationMs;
@@ -1183,25 +1248,12 @@ function renderPerfChip(info) {
   buildPerfPanel(panel, { ...info, label, speed, interval, intervalMs: codexInterval ? perfSample.intervalMs : PERF_WINDOW_MS, durationMs });
   panel.hidden = !_perfOpen;
 }
-// Phones show the value text ("已用 56%") beside each ring whenever every meter fits that way next to
-// a readable title; otherwise the number moves inside the ring. Measured, so fonts/languages don't matter.
-let meterFitFrame = 0;
-function fitMeters() {
-  meterFitFrame = 0;
-  const body = document.body, m = $('meters');
-  if (body.classList.contains('wide') || !m.offsetParent) { body.classList.remove('metersText'); return; }
-  body.classList.add('metersText');
-  // The title keeps 64px, or less when its own text is shorter than that (e.g. "Devin").
-  const titleNeeds = Math.min(64, Math.max($('titleText').scrollWidth, $('titleProject').scrollWidth));
-  const fits = m.scrollWidth <= m.clientWidth + 1 && $('menuBtn').getBoundingClientRect().right <= window.innerWidth
-    && document.querySelector('.titleLabels').getBoundingClientRect().width >= titleNeeds;
-  if (!fits) body.classList.remove('metersText');
-}
-const queueFitMeters = () => { if (!meterFitFrame) meterFitFrame = requestAnimationFrame(fitMeters); };
-for (const id of ['meters', 'title']) new MutationObserver(queueFitMeters).observe($(id), { childList: true, subtree: true, characterData: true });
-window.addEventListener('resize', queueFitMeters);
 const quotaCache = new Map();
-const quotaKey = () => [currentComputer()?.id || '', ...viewSel.split('|').slice(0, 2)].join('|');
+const quotaKey = (computer = currentComputer()?.id || '', selection = viewSel) => [computer, ...selection.split('|').slice(0, 2)].join('|');
+function cachedQuotaMeters(key) {
+  const cached = quotaCache.get(key);
+  return cached && !cached.missing ? quotaMeterData(cached) : [];
+}
 document.addEventListener('composer-state', () => {
   if (windowReady) return;
   renderContext(null);
@@ -1209,7 +1261,7 @@ document.addEventListener('composer-state', () => {
 });
 function renderQuota(m) {
   if ('context' in m) renderContext(m.context);
-  if (m.context?.source === 'opencode' && !m.automatic) finishPending(['正在读取上下文…']);
+  if (isApiApp(m.context?.source) && !m.automatic) finishPending(['正在读取上下文…']);
   if (m.error) { renderQuota({ missing: true, quota: [], limits: [] }); $('quotaStatus').textContent = m.error; $('quotaStatus').title = $('quotaMeters').title = m.detail || m.error; if (!m.automatic) status('额度刷新失败：' + m.error, false); return; }
   if (!m.cached || m.updated > (quotaCache.get(quotaKey())?.updated || 0)) $('quotaStatus').textContent = '';
   if (m.refreshError) { $('quotaStatus').textContent = '刷新失败，显示桌面缓存'; $('quotaStatus').title = m.refreshError; }
@@ -1223,38 +1275,45 @@ function renderQuota(m) {
   if (!m.missing && !m.loading) quotaCache.set(quotaKey(), m);
   const bars = quotaMeterData(m);
   document.dispatchEvent(new Event('usage-state'));
-  $('quotaMeters').classList.toggle('devinLimits', currentApp === 'devin' && bars.length > 1);
+  const host = $('quotaMeters'), meters = m.missing ? [] : headlineQuota(bars);
   const when = m.updated ? new Date(m.updated).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-  if (m.missing || !bars.length) {
-    $('quotaMeters').title = (m.detail || (m.missing ? '没有额度数据' : '没有额度指标')) + (when ? ` · 更新于 ${when}` : '');
-    $('quotaMeters').innerHTML = `<button class="meter" type="button"><span class="track"></span><span class="meterText"><span class="meterLabel">额度</span><b>未获取</b></span></button>`;
-    $('quotaMeters').querySelector('button').onclick = () => showUsageDetails('quota');
-    return;
-  }
   const reset = [...new Set(bars.map(b => b.reset).filter(Boolean))].join(' · ') || (m.lines || []).find(l => /reset/i.test(l)) || '';
-  $('quotaMeters').title = [reset, when ? `更新于 ${when}` : ''].filter(Boolean).join(' · ');
-  $('quotaMeters').innerHTML = bars.map(b => {
-    const basis = b.basis;
-    const n = b.pct;
-    const num = n == null ? (b.value ?? '未获取') : (basis === 'remaining' ? '剩余' : '已用') + `${n}%`;
-    const label = /week|每周|周额度/i.test(b.label) ? '周额度' : /daily|每日|日额度/i.test(b.label) ? '日额度' : b.label;
-    return `<button class="meter" type="button" title="${esc(b.label + ' · ' + basis + ' · ' + (b.reset || ''))}" aria-label="${esc(b.label + ' ' + num)}"><span class="track" style="--pct:${n ?? 0}" data-n="${n == null ? '' : Math.round(n)}"><i class="${meterFill(n, basis)}" style="width:${n ?? 0}%"></i></span><span class="meterText"><span class="meterLabel">${esc(label)}</span><b>${esc(String(num))}</b></span></button>`;
+  host.title = [m.detail || (!meters.length ? '没有额度数据' : reset), when ? `更新于 ${when}` : ''].filter(Boolean).join(' · ');
+  host.innerHTML = (meters.length ? meters : [{ label: '额度' }]).map(b => {
+    const label = [b.label, meterValue(b), b.reset].filter(Boolean).join(' · ');
+    return `<button class="meter" type="button" title="${esc(label)}" aria-label="${esc(label)}">${usageRing(b)}</button>`;
   }).join('');
-  if (when) $('quotaMeters').insertAdjacentHTML('beforeend', `<span class="quotaUpdated">${m.cached ? '缓存 ' : ''}${esc(when)}</span>`);
-  $('quotaMeters').querySelectorAll('button').forEach(btn => btn.onclick = () => showUsageDetails('quota'));
+  host.querySelectorAll('button').forEach(btn => btn.onclick = showUsageDetails);
 }
-function showUsageDetails(kind) {
-  const context = kind === 'context';
-  const local = context && contextInfo?.source === 'opencode';
-  const m = quotaInfo || {};
-  const bars = fusionUsageBars(m);
-  const value = b => b?.pct == null ? String(b?.value || '未获取') : `${b.basis === 'remaining' ? '剩余' : '已用'} ${b.pct}%`;
-  const rows = local ? `<p>${contextInfo.used == null ? '尚未统计' : esc(String(contextInfo.used))} / ${contextInfo.limit == null ? '未获取' : esc(String(contextInfo.limit))} tokens</p><p>模型 · ${esc(contextInfo.model)}</p>${contextInfo.updated ? `<p>上次调用 · ${esc(new Date(contextInfo.updated).toLocaleString())}</p>` : ''}<p class="hint">显示最近一次有效模型调用的 token 用量；生成期间保留上次调用数据。</p>`
-    : context ? `<p>${esc(value(contextInfo))}</p><p class="hint">上下文表示当前会话的上下文容量使用情况，与账号额度分别统计。</p>`
-    : `<p class="hint">额度表示账号在对应周期内的使用限制，百分比统一显示剩余额度。</p>` + (m.plan ? `<p>方案 · ${esc(m.plan)}</p>` : '') + (m.missing || !bars.length ? '<p>未获取额度数据</p>' : bars.map(b => `<p>${esc(b.label)} · ${esc(value(b))}${b.detail ? `<br><span class="hint">${esc(b.detail)}</span>` : ''}${b.reset ? `<br><span class="hint">${esc(b.reset)}</span>` : ''}</p>`).join(''))
-      + (m.extra ? `<p>额外用量余额 · ${esc(m.extra)}</p>` : '');
-  const updated = m.updated ? new Date(m.updated).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-  openSheet('usage', `<h3>${context ? '上下文说明' : '额度说明'}</h3>${rows}${!context && updated ? `<p class="hint">${m.cached ? '缓存数据' : '最近更新'} · ${esc(updated)}</p>` : ''}${!context && $('quotaStatus').textContent ? `<p class="hint">${esc($('quotaStatus').textContent)}</p>` : ''}<button id="refreshUsage" class="opt">刷新数据</button>`);
+$('meterCtx').onclick = showUsageDetails;
+function showUsageDetails() {
+  const context = contextMeterOwner === contextMeterScope() ? contextInfo : null;
+  const quota = quotaMeterOwner === quotaKey() ? quotaInfo || {} : {};
+  const local = isApiApp(context?.source), bars = quotaMeterData(quota);
+  const model = context?.model || lastChat?.model || '';
+  const contextUpdatedAt = context?.updated, quotaUpdatedAt = quota.updated;
+  const timestamp = Math.max(contextUpdatedAt || 0, quotaUpdatedAt || 0);
+  const updated = timestamp ? new Date(timestamp).toLocaleString() : '';
+  const display = head => `<div class="usage-summary-item">${usageRing(head)}<span>${esc(I18N.tr(head.label))}</span></div>`;
+  const summary = [{ ...context, label: '上下文' }, ...headlineQuota(bars)];
+  const ctxRows = local ? `<p>${esc(String(context.used ?? '尚未统计'))} / ${esc(String(context.limit ?? '未获取'))} tokens</p>
+    ${contextUpdatedAt ? `<p>上次调用 · ${esc(new Date(contextUpdatedAt).toLocaleString())}</p>` : ''}
+    <p class="hint">显示最近一次有效模型调用的 token 用量；生成期间保留上次调用数据。</p>
+    ${context.nativeCostUsd == null ? '' : `<p>SDK 累计用量估算 · USD ${esc(String(context.nativeCostUsd))}</p>`}
+    ${context.nativeRateLimit ? `<p>Claude 原生额度状态 · ${esc(context.nativeRateLimit.status || '')}</p>` : ''}`
+    : `<p>${esc(meterValue(context))}</p><p class="hint">上下文表示当前会话的上下文容量使用情况，与账号额度分别统计。</p>`;
+  const quotaRows = bars.map(b => `<p>${esc(b.label)} · ${esc(meterValue(b))}
+    ${b.detail ? `<br><span class="hint">${esc(b.detail)}</span>` : ''}${b.reset ? `<br><span class="hint">${esc(b.reset)}</span>` : ''}</p>`).join('');
+  openSheet('usage', `<h3>${I18N.tr('上下文与额度')}</h3><div class="usage-summary">${summary.map(display).join('')}</div>
+    <div class="usage-meta">${model ? `<p>${I18N.tr('模型')} · ${esc(model)}</p>` : ''}
+      ${updated ? `<p>${I18N.tr('最近更新')} · ${esc(updated)}${quota.cached ? ' · 缓存额度' : ''}</p>` : ''}</div>
+    <div class="usage-breakdown"><section><h4>上下文</h4>${ctxRows}</section>
+      <section><h4>额度</h4>${quota.plan ? `<p>方案 · ${esc(quota.plan)}</p>` : ''}
+      ${quotaRows || '<p>未获取额度数据</p>'}
+      ${quotaUpdatedAt ? `<p class="hint">额度更新 · ${esc(new Date(quotaUpdatedAt).toLocaleString())}</p>` : ''}
+      ${quota.extra ? `<p>额外用量余额 · ${esc(quota.extra)}</p>` : ''}
+      ${$('quotaStatus').textContent ? `<p class="hint">${esc($('quotaStatus').textContent)}</p>` : ''}</section></div>
+    <button id="refreshUsage" class="opt" type="button">${I18N.tr('刷新数据')}</button>`);
   $('refreshUsage').onclick = () => { closeSheet(); status(local ? '正在读取上下文…' : '正在读取额度…'); send({ t: 'usage' }); };
 }
 function menuGroup(key, label, content, initial = true) {
@@ -1341,8 +1400,12 @@ function showAgentManager(refresh = false) {
       const note = connLaunchNote(a) || (ready || a.running ? '已连接' : a.reason || '未启动 · 点击启动后在后台运行');
       return `<label class="opt agentManageRow"><span class="optLogo" data-logo="opencode"></span><span class="lbl">OpenCode<span class="sub">${esc(I18N.tr(note))}</span></span>${a.installed === true ? `<input type="checkbox" data-agent-start="opencode" aria-label="OpenCode" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label>`;
     }
-    const note = connLaunchNote(a) || (ready ? '已连接' : a.running ? '已运行，请开启调试端口' : a.reason || (a.installed === null ? '安装状态待确认' : '未启动'));
-    return `<label class="opt agentManageRow"><span class="cTile cBrand agentManageLogo"><img class="on-dark" src="logo-${a.app}-dark.svg" alt=""><img class="on-light" src="logo-${a.app}-light.svg" alt=""></span><span class="lbl">${esc(a.name)}<span class="sub">${esc(I18N.tr(note))}</span></span>${a.installed === true ? `<input type="checkbox" data-agent-start="${a.app}" aria-label="${esc(a.name)}" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label><details data-compatibility-app="${a.app}" ${compatibilityOpen.has(compatibilityKey(a.app)) ? 'open' : ''}><summary>${esc(I18N.tr('版本与适配'))}</summary><pre class="hint">${esc(compatibilityText(a.app))}</pre><button class="opt" data-compatibility-refresh="${a.app}">${esc(I18N.tr('重新检查适配'))}</button></details>`;
+    if (a.onDemand) {
+      const note = ready ? '已连接' : agentAvailabilityNote(a) || (a.installed ? '按需运行，无需启动' : '未安装');
+      return `<label class="opt agentManageRow"><span class="optLogo" data-logo="${esc(a.app)}"></span><span class="lbl">${esc(a.name)}<span class="sub">${esc(I18N.tr(note))}</span></span></label>`;
+    }
+    const note = ready ? '已连接' : connLaunchNote(a) || agentAvailabilityNote(a) || (a.installed === null ? '安装状态待确认' : '');
+    return `<label class="opt agentManageRow"><span class="cTile cBrand agentManageLogo"><img class="on-dark" src="logo-${a.app}-dark.svg" alt=""><img class="on-light" src="logo-${a.app}-light.svg" alt=""></span><span class="lbl">${esc(a.name)}${note ? `<span class="sub">${esc(I18N.tr(note))}</span>` : ''}</span>${a.installed === true ? `<input type="checkbox" data-agent-start="${a.app}" aria-label="${esc(a.name)}" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label><details data-compatibility-app="${a.app}" ${compatibilityOpen.has(compatibilityKey(a.app)) ? 'open' : ''}><summary>${esc(I18N.tr('版本与适配'))}</summary><pre class="hint">${esc(compatibilityText(a.app))}</pre><button class="opt" data-compatibility-refresh="${a.app}">${esc(I18N.tr('重新检查适配'))}</button></details>`;
   };
   openSheet('agent-manager', `<h3>Agent 管理</h3><p class="hint">${esc(currentComputer()?.name || I18N.tr('当前电脑'))} · ${I18N.tr('选择仅记录启动偏好，不会关闭正在运行的 Agent。')}</p>
     <div class="optRow"><button class="opt" data-act="agentRefresh">重新检测</button><button class="opt" data-act="agentBack">返回菜单</button></div>
@@ -1471,6 +1534,55 @@ function showHubSettings() {
   void poll();
 }
 
+function showTaskDiagnostics() {
+  if (store.get('developer-mode') !== '1') return;
+  const computer = currentComputer();
+  const last = computer && store.get('task-diagnostics-last:' + computer.id + ':' + computer.device);
+  openSheet('task-diagnostics', `<h3>${I18N.tr('任务诊断')}</h3>
+    <form id="taskDiagnosticsForm" class="terminalSizeForm">
+      <label class="lbl">${I18N.tr('查询方式')}
+        <select name="kind"><option value="task_id">task_id</option><option value="operation_id"${last ? ' selected' : ''}>operation_id</option></select>
+      </label>
+      <label class="lbl">${I18N.tr('诊断编号')}
+        <input name="id" type="text" value="${esc(last || '')}" required maxlength="36" spellcheck="false" autocomplete="off">
+      </label>
+      <button class="opt" type="submit">${I18N.tr('读取轨迹')}</button>
+      <p class="hint" id="taskDiagnosticsStatus" role="status"></p>
+      <pre id="taskDiagnosticsResult" class="ovRaw" style="white-space:pre-wrap;overflow-wrap:anywhere" hidden></pre>
+    </form>
+    <button class="opt" id="taskDiagnosticsBack">${I18N.tr('返回菜单')}</button>`);
+  const form = $('taskDiagnosticsForm'), status = $('taskDiagnosticsStatus'), output = $('taskDiagnosticsResult');
+  $('taskDiagnosticsBack').onclick = showMainMenu;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!computer?.relay) { status.textContent = I18N.tr('请先连接电脑'); return; }
+    const id = form.elements.id.value.trim();
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
+      status.textContent = I18N.tr('请输入有效的 UUID');
+      return;
+    }
+    form.querySelector('[type=submit]').disabled = true;
+    status.textContent = I18N.tr('正在读取轨迹…');
+    output.hidden = true;
+    output.textContent = '';
+    try {
+      const query = new URLSearchParams({ [form.elements.kind.value]: id });
+      const response = await api('/api/task-diagnostics?' + query, { computer });
+      if (!response.ok) throw new Error('无法读取任务诊断');
+      const value = await response.json();
+      if (!form.isConnected || currentComputer()?.id !== computer.id || currentComputer()?.device !== computer.device) return;
+      if (!value.traces?.length) { status.textContent = I18N.tr('没有可用的诊断记录'); return; }
+      output.textContent = JSON.stringify(value, null, 2);
+      output.hidden = false;
+      status.textContent = '';
+    } catch {
+      if (form.isConnected) status.textContent = I18N.tr('无法读取任务诊断');
+    } finally {
+      if (form.isConnected) form.querySelector('[type=submit]').disabled = false;
+    }
+  };
+}
+
 let usageTimer = null;
 function showMainMenu() {
   const home = !document.body.classList.contains('conv');
@@ -1480,7 +1592,7 @@ function showMainMenu() {
   const fusionRun = activeFusionController || currentApp === 'fusion' ? currentFusionRun() : null;
   const fusionItem = fusionRun ? `<button class="opt" data-fusion-config data-computer="${esc(fusionRun.computer)}" data-fusion-run="${esc(fusionRun.id)}"><span class="lbl">${I18N.tr(fusionRun.main.bindingId ? '工作台设置' : '启用主 Agent')}</span></button>` : '';
   const startConversation = store.get('start-view') === 'conversation';
-  const entryItem = `<div class="opt"><span class="lbl">默认进入<span class="sub">下次打开或刷新生效</span></span><div class="agentSessionFilter${startConversation ? ' common' : ''}" style="width:176px;max-width:70%;margin:0" role="group" aria-label="${esc(I18N.tr('默认进入'))}"><button type="button" data-start-view="overview" aria-pressed="${!startConversation}" style="padding:4px 2px">${I18N.tr('缩略图')}</button><button type="button" data-start-view="conversation" aria-pressed="${startConversation}" style="padding:4px 2px">${I18N.tr('会话内容')}</button></div></div>`;
+  const entryItem = `<div class="opt mainEntry"><span class="lbl">默认进入<span class="sub">下次打开或刷新生效</span></span><div class="agentSessionFilter${startConversation ? ' common' : ''}" role="group" aria-label="${esc(I18N.tr('默认进入'))}"><button type="button" data-start-view="overview" aria-pressed="${!startConversation}" >${I18N.tr('缩略图')}</button><button type="button" data-start-view="conversation" aria-pressed="${startConversation}" >${I18N.tr('会话内容')}</button></div></div>`;
   // Projects and Favorites are now Overview filters; batch management remains
   // available for their visible sessions. Work and Device views aren't session
   // collections and must not expose a misleading batch action.
@@ -1495,12 +1607,13 @@ function showMainMenu() {
   const appName = currentAppName;
   const permission = lastChat?.permission || (currentApp === 'devin' ? lastChat?.mode : null);
   const modelItems = `
-    ${currentApp === 'cursor' && lastChat?.mode ? `<button class="opt" data-act="mode"><span class="lbl">${I18N.tr('模式')}<span class="sub">${esc(lastChat.mode === 'Bypass Permissions' ? '⚠ 绕过权限' : lastChat.mode)}</span></span></button>` : ''}
+    ${(currentApp === 'cursor' || !$('pickMode').hidden) && lastChat?.mode ? `<button class="opt" data-act="mode"><span class="lbl">${I18N.tr('模式')}<span class="sub">${esc(lastChat.mode === 'Bypass Permissions' ? '⚠ 绕过权限' : lastChat.mode)}</span></span></button>` : ''}
+    ${currentApp === 'claude' && viewSel.split('|').at(-1) ? '<button class="opt" data-act="claude-goal"><span class="lbl">Goal</span></button>' : ''}
     ${permission || currentApp === 'codex' && windowReady ? `<button class="opt" data-act="permission"><span class="lbl">权限模式${permission ? `<span class="sub">${esc(permission)}</span>` : ''}</span></button>` : ''}
     <button class="opt" data-act="screen"><span class="lbl">画面<span class="sub">查看绘图与仿真窗口</span></span></button>
     ${currentApp === 'codex' ? '<button class="opt" data-act="codexRetryMenu"><span class="lbl">Codex 自动重试<span class="sub">' + (codexAutoRetryEnabled() ? `已开启 · 最多 ${codexAutoRetryCount()} 次` : '已关闭') + '</span></span><span class="tag">›</span></button>' : ''}
     ${supportsCapability('settings') ? '<button class="opt" data-act="settings"><span class="lbl">设置</span></button>' : ''}
-    ${['cursor', 'devin', 'codex', 'fusion', 'opencode'].includes(currentApp) ? `<button class="opt" data-act="executionToggle" role="switch" aria-checked="${executionRecordsShown()}"><span class="lbl">显示执行指令<span class="sub">包含工具读取和搜索记录；关闭后在本轮结束时隐藏</span></span><span class="switch${executionRecordsShown() ? ' on' : ''}" aria-hidden="true"></span></button>` : ''}
+    ${Object.hasOwn(agentNames, currentApp) ? `<button class="opt" data-act="executionToggle" role="switch" aria-checked="${executionRecordsShown()}"><span class="lbl">显示执行指令<span class="sub">包含工具读取和搜索记录；关闭后在本轮结束时隐藏</span></span><span class="switch${executionRecordsShown() ? ' on' : ''}" aria-hidden="true"></span></button>` : ''}
     ${lastChat?.changed && !lastChat?.readonly ? `<button class="opt" data-act="toggleChanges"><span class="lbl">${hiddenChangeNotices.has(changeNoticeKey()) ? '显示改动' : '隐藏改动提示'}</span></button>` : ''}`;
   const connectionItems = `
     <button class="opt" data-act="agentManager"><span class="lbl">Agent 管理<span class="sub">检测安装状态、选择并启动 Agent</span></span></button>
@@ -1511,6 +1624,7 @@ function showMainMenu() {
     <button class="opt" data-act="devices"><span class="lbl">已配对设备</span></button>
     <button class="opt" data-act="hubSettings"><span class="lbl">自建 Hub</span></button>
     <button class="opt" data-act="logout"><span class="lbl">删除这台电脑</span></button>`;
+  const developerMode = store.get('developer-mode') === '1';
   const settingsItems = `
     ${iosApp && !window.AgentRemoteApp?.pushRegister ? '' : notifyItem}
     ${inApp && appVersion ? update : ''}
@@ -1518,11 +1632,18 @@ function showMainMenu() {
     ${inApp && window.AgentRemoteApp?.listenStatus ? '<button class="opt" data-act="bg"><span class="lbl">后台连接<span class="sub">状态、电池优化、立即重连</span></span></button>' : ''}
     <button class="opt" data-act="cache"><span class="lbl">会话缓存<span class="sub">手机上保存的对话记录，可折叠、可清除</span></span></button>
     <button class="opt" data-act="lang"><span class="lbl">语言 / Language<span class="sub">中文 · English（${I18N.lang === 'en' ? 'English' : '中文'}）</span></span></button>
+    <button class="opt" id="developerModeSwitch" role="switch" aria-checked="${developerMode}"><span class="lbl">${I18N.tr('开发者模式')}</span><span class="switch${developerMode ? ' on' : ''}" aria-hidden="true"></span></button>
+    ${developerMode ? `<button class="opt" id="taskDiagnosticsEntry"><span class="lbl">${I18N.tr('任务诊断')}</span></button>` : ''}
     <button class="opt" id="viewportTraceEntry"><span class="lbl">页面布局记录</span></button>`;
   openSheet('main', `<div class="mainMenuHeader"><h3>菜单</h3><div class="mainMenuActions"><button class="menuHeaderAction" data-act="transfer" aria-label="${esc(I18N.tr('文件传输'))}" title="${esc(I18N.tr('文件传输'))}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 16V4m0 0L3 8m4-4 4 4M17 8v12m0 0 4-4m-4 4-4-4"/></svg></button><button class="menuHeaderAction" data-act="localVoiceMenu" aria-label="${esc(I18N.tr('语音输入'))}" title="${esc(I18N.tr('语音输入'))}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button class="menuHeaderAction menuComputer" data-act="computers" aria-label="${esc(I18N.tr('电脑'))}" title="${esc(I18N.tr('电脑'))}">${CONN_HOST_SVG}</button></div></div>${entryItem}${manageItem}${fusionItem}${phoneItem}${document.body.classList.contains('conv') ? menuGroup('model', '模型', (appName ? `<div class="pSec">${esc(appName)}</div>` : '') + modelItems) : ''}
     ${menuGroup('general', '通用', menuGroup('connection', 'Agent 与连接', connectionItems, false)
       + menuGroup('settings', '应用设置与帮助', settingsItems, false))}<p class="hint">网页版本 ${esc(APP_VERSION)}</p>`);
   $('viewportTraceEntry').onclick = showViewportTrace;
+  $('developerModeSwitch').onclick = () => {
+    store.set('developer-mode', developerMode ? null : '1');
+    showMainMenu();
+  };
+  if (developerMode) $('taskDiagnosticsEntry').onclick = showTaskDiagnostics;
   if (phone) bindPhoneChatMenu($('sheet').querySelector('[data-phone-chat-panel]'), phone);
   if (home) bindAutostartSwitch($('menuAutostartRow'), computer);
 }

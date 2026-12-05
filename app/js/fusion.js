@@ -70,22 +70,31 @@ function fusionOpenTarget(run) {
     : { computer: run.computer, win: 'fusion', windowId: 'fusion', threadId: run.id };
 }
 function fusionWorkbenchTile(entry, run) {
+  const { html, Markup } = globalThis.RaOverviewViews;
   const online = ovComputerStatus(entry) === 'online', state = fusionOverviewState(run);
-  const target = fusionOpenTarget(run);
+  const target = fusionOpenTarget(run), opening = ovOpenFeedback(target);
   const label = !online ? I18N.tr('未连接') : !run.main.bindingId && !run.main.preparing ? fusionStatus('ready')
     : ['stopping', 'stopped', 'recovering', 'closing'].includes(run.status) ? fusionStatus(run.status)
-      : I18N.tr(({ run: '运行中', wait: '待处理', done: '已完成', err: '执行阻塞', idle: '空闲' })[state]);
-  const progress = run.tasks.total ? run.tasks : run.works, context = `${entry.name} · ${run.project.name}`;
-  return `<div class="ov-tile ov-session ov-compact ov-st-${state} fusion-workbench${!online ? ' ov-off' : ''}" style="--p:${progress.total ? progress.done / progress.total * 100 : 0}%" role="button" tabindex="0" data-fusion-open="${esc(run.id)}" data-computer="${esc(entry.id)}" data-ov-menu="${esc(fusionWorkbenchRecord(run).key)}">`
-    + `<span class="ov-card-surface" aria-hidden="true"></span>${ovOpenFeedback(target)}${ovLogo(fusionLogo('fusion'))}`
-    + `<div class="ov-state"><span class="ov-badge">${esc(label)}</span></div><div class="ov-title ovRaw">${esc(fusionDisplayTitle(run.title))}</div>`
-    + `<div class="ov-context ovRaw" title="${esc(context)}">${esc(context)}</div>`
-    + (run.overview.current ? `<p class="fusion-workbench-current ovRaw">${esc(run.overview.current.text)}</p>` : '')
-    + `<div class="ov-foot"><span class="ov-num">${progress.done}<small>/${progress.total} ${I18N.tr(run.tasks.total || !run.works.total ? '任务' : '工作项')}</small></span>${ovSeg(run.overview.counts)}</div></div>`;
+      : I18N.tr(({ run: '运行中', wait: '待处理', done: '已完成', err: '执行阻塞', idle: '空闲' })[state] || '状态待确认');
+  const progress = run.tasks.total ? run.tasks : run.works, context = [entry.name, run.project.name, OV_AGENT[run.main.app]].filter(Boolean).join(' · ');
+  const key = 'fusion:' + fusionStateKey(entry.id, run.id);
+  const cls = `ov-tile ov-session ov-compact ov-st-${state} fusion-workbench${!online ? ' ov-off' : ''}`;
+  return html`<div key=${key} class=${cls} style=${`--p:${progress.total ? progress.done / progress.total * 100 : 0}%`}
+    role="button" tabindex="0" data-fusion-open=${run.id} data-computer=${entry.id} data-ov-menu=${key}>
+    <span class="ov-card-surface" aria-hidden="true"></span>
+    ${opening && html`<${Markup} class="fusion-open-feedback" content=${opening}/>`}
+    <${Markup} class="ov-logo" content=${fusionLogo('fusion')}/>
+    <div class="ov-state"><span class="ov-badge">${label}</span></div>
+    <div class="ov-title ovRaw">${fusionDisplayTitle(run.title)}</div>
+    <div class="ov-context ovRaw" title=${context}>${context}</div>
+    ${run.overview.current && html`<p class="fusion-workbench-current ovRaw">${run.overview.current.text}</p>`}
+    <div class="ov-foot">${ovSeg(run.overview.counts)}<span class="ov-num">${progress.done}<small>/${progress.total} ${I18N.tr(run.tasks.total || !run.works.total ? '任务' : '工作项')}</small></span></div>
+  </div>`;
 }
 function fusionUpdateWorkspace(computer, run) {
   const workspace = fusionWorkspaces.get(computer);
   if (workspace) workspace.runs = [...(run.removedAt ? [] : [run]), ...workspace.runs.filter(row => row.id !== run.id)].sort((a, b) => b.updated - a.updated);
+  document.dispatchEvent(new Event('ra-ui:fusion'));
   if (activeFusionController?.id === run.id && activeFusionController.computer === computer) {
     if (run.removedAt) {
       releaseFusionView(); activeFusionController = null;
@@ -95,7 +104,25 @@ function fusionUpdateWorkspace(computer, run) {
   }
 }
 function fusionComputers() { return ovList.filter(entry => !ovS.comp || entry.id === ovS.comp); }
+const fusionAttentionCount = () => fusionComputers().reduce((count, entry) =>
+  count + (fusionWorkspaces.get(entry.id)?.runs || []).reduce((sum, run) => sum + run.overview.attention.length, 0), 0);
+
+function fusionHomeSummary() {
+  const { html } = globalThis.RaOverviewViews;
+  const counts = { wait: 0, run: 0, done: 0, err: 0, idle: 0 };
+  for (const entry of fusionComputers()) for (const run of fusionWorkspaces.get(entry.id)?.runs || []) {
+    const state = run.status === 'completed' ? 'done' : fusionOverviewState(run);
+    counts[state]++;
+  }
+  const stats = [['wait', '待处理'], ['run', '运行中'], ['done', '已完成'], ['err', '执行阻塞']];
+  return html`<div key="fusion-summary" class="fusion-home-summary">
+    ${stats.filter(([key]) => key !== 'err' || counts.err).map(([key, label]) => html`
+      <span key=${key} class=${'fusion-stat fusion-tone-' + key}><i aria-hidden="true"></i>${I18N.tr(label)}<b>${counts[key]}</b></span>`)}
+  </div>`;
+}
+
 function fusionAttention() {
+  const { html, Markup } = globalThis.RaOverviewViews;
   const computers = fusionComputers(), unread = computers.some(entry => !fusionWorkspaces.has(entry.id)
     || fusionWorkspaceErrors.has(entry.id) || ovComputerStatus(entry) !== 'online');
   const cards = computers.flatMap(entry => {
@@ -103,41 +130,60 @@ function fusionAttention() {
     return (fusionWorkspaces.get(entry.id)?.runs || []).flatMap(run => run.overview.attention.map(item => {
       const id = item.planId || item.questionId || item.taskId;
       const key = item.kind + ':' + id;
+      const node = 'fusion-attention:' + fusionStateKey(entry.id, run.id) + '|' + key;
       const label = ({ plan: '方案待确认', question: '主 Agent 提问', native: '原生操作待处理' })[item.kind];
-      const selector = item.kind === 'native' ? `data-fusion-board-tasks="${esc(run.id)}" data-focus-task="${esc(id)}"` : `data-fusion-locate="${esc(key)}"`;
-      return `<article class="fusion-attention-card fusion-tone-wait" data-ov-node="${esc('fusion-attention:' + fusionStateKey(entry.id, run.id) + '|' + key)}">`
-        + `<div class="fusion-attention-heading">${fusionLogo(run.main.app)}<span class="fusion-state">${I18N.tr(label)}</span></div>`
-        + `<p class="fusion-attention-title ovRaw">${esc(item.text)}</p>`
-        + `<p class="fusion-attention-context ovRaw">${esc([entry.name, run.project.name, fusionDisplayTitle(run.title)].join(' · '))}</p>`
-        + `<button ${selector} data-fusion-attention="${esc(key)}" data-fusion-run="${esc(run.id)}" data-computer="${esc(entry.id)}" aria-haspopup="dialog"${online ? '' : ' disabled'}>${I18N.tr(online ? '查看' : '电脑尚未连接')}</button></article>`;
+      const selector = item.kind === 'native' ? { 'data-fusion-board-tasks': run.id, 'data-focus-task': id } : { 'data-fusion-locate': key };
+      return html`<article key=${node} class="fusion-attention-card fusion-tone-wait" data-ov-node=${node}>
+        <div class="fusion-attention-heading"><${Markup} class="ov-inline-icon" content=${fusionLogo(run.main.app)}/>
+          <span class="fusion-state">${I18N.tr(label)}</span></div>
+        <p class="fusion-attention-context ovRaw">${[entry.name, run.project.name, fusionDisplayTitle(run.title)].join(' · ')}</p>
+        <p class="fusion-attention-title ovRaw">${item.text}</p>
+        <button type="button" ...${selector} data-fusion-attention=${key} data-fusion-run=${run.id} data-computer=${entry.id}
+          aria-haspopup="dialog" disabled=${!online}>${I18N.tr(online ? '查看' : '电脑尚未连接')}</button>
+      </article>`;
     }));
   });
-  return `<section class="ra-section fusion-attention" aria-labelledby="ra-fusion-attention-title"><div class="ra-section-head"><h2 id="ra-fusion-attention-title">${I18N.tr('需要你')}</h2></div>`
-    + (cards.length ? `<div class="fusion-attention-grid">${cards.join('')}</div>` : '')
-    + (unread || !cards.length ? `<p class="hint">${I18N.tr(unread ? '部分电脑的待处理状态暂未核实' : '暂无待处理的编排事项')}</p>` : '') + '</section>';
+  return html`<section key="fusion-attention" class="ra-section fusion-attention" aria-labelledby="ra-fusion-attention-title">
+    <div class="ra-section-head"><h2 id="ra-fusion-attention-title">${I18N.tr('工作台待处理')}${cards.length ? ' · ' + cards.length : ''}</h2></div>
+    ${cards.length > 0 && html`<div class="fusion-attention-grid">${cards}</div>`}
+    ${(unread || !cards.length) && html`<p class="hint">${I18N.tr(unread ? '部分电脑的待处理状态暂未核实' : '暂无待处理的编排事项')}</p>`}
+  </section>`;
 }
+
 function fusionBoard() {
+  const { html } = globalThis.RaOverviewViews;
   const computers = fusionComputers();
-  const counts = { run: 0, wait: 0, done: 0, err: 0, idle: 0 };
-  for (const entry of computers) for (const run of fusionWorkspaces.get(entry.id)?.runs || []) counts[fusionOverviewState(run)]++;
-  const stats = [['run', '运行中'], ['wait', '待处理'], ['done', '已完成'], ['err', '执行阻塞']]
-    .filter(([key]) => counts[key]).map(([key, label]) => `<span class="fusion-stat fusion-tone-${key}"><i></i><b>${counts[key]}</b>${I18N.tr(label)}</span>`).join('');
-  return `<section class="fusion-board ra-section" aria-labelledby="ra-orchestration-title"><div class="ra-section-head"><h2 id="ra-orchestration-title">${I18N.tr('自主编排')}</h2></div>`
-    + (stats ? `<div class="fusion-home-summary">${stats}</div>` : '')
-    + computers.map(entry => {
+  return html`<section key="fusion-board" class="fusion-board ra-section" aria-labelledby="ra-orchestration-title">
+    <div class="ra-section-head"><h2 id="ra-orchestration-title">${I18N.tr('自主编排')}</h2></div>
+    ${computers.map(entry => {
       const workspace = fusionWorkspaces.get(entry.id), runs = workspace?.runs || [], online = ovComputerStatus(entry) === 'online';
       const folded = fusionComputerFolds.has(entry.id) ? fusionComputerFolds.get(entry.id) : !online;
       const running = runs.filter(run => fusionOverviewState(run) === 'run').length;
       const error = fusionWorkspaceErrors.get(entry.id);
       const message = !workspace ? online ? '正在读取自主编排状态…' : '电脑尚未连接'
         : !runs.length ? workspace.apps.some(app => app.controller) ? '暂无主工作台' : '这台电脑没有提供主控能力的 Agent' : '';
-      return `<section class="ov-computer" data-fusion-computer="${esc(entry.id)}"><div class="ov-computer-row">`
-        + `<button class="ov-computer-toggle" data-fusion-fold="${esc(entry.id)}" aria-expanded="${!folded}"><i class="fusion-computer-dot${online ? ' online' : ''}"></i><span class="lbl"><strong class="ovRaw">${esc(entry.name)}</strong><small>${!online ? I18N.tr('未连接') + ' · ' : ''}${runs.length} ${I18N.tr('个工作台')}${running ? ' · ' + running + ' ' + I18N.tr('运行中') : ''}</small></span></button>`
-        + `<button class="ov-computer-action" data-fusion-new data-computer="${esc(entry.id)}" ${online ? '' : 'disabled'}>＋ ${I18N.tr('启用编排')}</button>`
-        + `<button class="ov-computer-fold" data-fusion-fold="${esc(entry.id)}" aria-expanded="${!folded}" aria-label="${I18N.tr(folded ? '展开电脑' : '收起电脑')}"><svg class="ov-computer-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m9 5 7 7-7 7"/></svg></button></div>`
-        + (folded ? '' : `<div class="ov-board fusion-grid">${error ? `<p class="fusion-error ovRaw">${esc(error)}</p>` : message ? `<p class="hint">${I18N.tr(message)}</p>` : ''}`
-          + runs.map(run => `<div class="fusion-workbench-item" data-ov-node="${esc('fusion-workbench:' + fusionStateKey(entry.id, run.id))}">${fusionWorkbenchTile(entry, run)}<button class="fusion-workbench-details" data-fusion-board-tasks="${esc(run.id)}" data-computer="${esc(entry.id)}" aria-haspopup="dialog"${online ? '' : ' disabled'}>${I18N.tr('任务与进度')} ›</button></div>`).join('') + '</div>') + '</section>';
-    }).join('') + (computers.length ? '' : `<p class="hint">${I18N.tr('还没有配对的电脑')}</p>`) + '</section>';
+      return html`<section key=${entry.id} class="ov-computer" data-fusion-computer=${entry.id}>
+        <div class="ov-computer-row">
+          <button type="button" class="ov-computer-toggle" data-fusion-fold=${entry.id} aria-expanded=${!folded}>
+            <i class=${'fusion-computer-dot' + (online ? ' online' : '')}></i>
+            <span class="lbl"><strong class="ovRaw">${entry.name}</strong><small>${!online ? I18N.tr('未连接') + ' · ' : ''}${runs.length} ${I18N.tr('个工作台')}${running ? ' · ' + running + ' ' + I18N.tr('运行中') : ''}</small></span>
+          </button>
+          <button type="button" class="ov-computer-action" data-fusion-new="" data-computer=${entry.id} disabled=${!online}>＋ ${I18N.tr('启用编排')}</button>
+          <button type="button" class="ov-computer-fold" data-fusion-fold=${entry.id} aria-expanded=${!folded} aria-label=${I18N.tr(folded ? '展开电脑' : '收起电脑')}>
+            <svg class="ov-computer-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m9 5 7 7-7 7"/></svg>
+          </button>
+        </div>
+        ${!folded && html`<div class="ov-board fusion-grid">
+          ${error ? html`<p class="fusion-error ovRaw">${error}</p>` : message && html`<p class="hint">${I18N.tr(message)}</p>`}
+          ${runs.map(run => html`<div key=${run.id} class="fusion-workbench-item" data-ov-node=${'fusion-workbench:' + fusionStateKey(entry.id, run.id)}>
+            ${fusionWorkbenchTile(entry, run)}
+            <button type="button" class="fusion-workbench-details" data-fusion-board-tasks=${run.id} data-computer=${entry.id} aria-haspopup="dialog" disabled=${!online}>${I18N.tr('任务与进度')} ›</button>
+          </div>`)}
+        </div>`}
+      </section>`;
+    })}
+    ${!computers.length && html`<p class="hint">${I18N.tr('还没有配对的电脑')}</p>`}
+  </section>`;
 }
 function fusionLogo(app) { return `<span class="fusion-logo" data-logo="${esc(app)}" aria-label="${esc(OV_AGENT[app] || app)}"></span>`; }
 function fusionTaskStatus(task) { return task.needsUser ? I18N.tr('待处理') : fusionStatus(task.status); }
@@ -850,6 +896,7 @@ function receiveFusion(message, link) {
   if (message.t === 'fusionWorkspace') {
     fusionWorkspaceErrors.delete(computer);
     fusionWorkspaces.set(computer, message);
+    document.dispatchEvent(new Event('ra-ui:fusion'));
     if (projectActive && message.browse) showProjects(message.browse, pending.projectOwner);
     if (sheetKind === 'fusion-create' && fusionNewDraft?.computer === computer)
       fusionPreserveSheet(paintFusionNew, $('sheet'));
