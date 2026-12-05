@@ -76,7 +76,7 @@ NUC 的 Antigravity App 2.38.0 经正常防护入口启动，隔离进程的 CDP
 
 ## 桌面传输
 
-`agy:desktop` 与默认的 `agy:acp` 按范式 B 并管。PWA 统一目录显示 Desktop 与 ACP，MCP `list_sessions(app=agy)` 返回传输归属。桌面收录已加载本地项目的侧栏会话。新建任务指定 `window_id=desktop` 和已绑定的 `project_path`，首次发送确认原生会话 ID 后才绑定原任务。续写与控制以同一项目、窗口、原生会话 ID 及受管回合为准。
+`agy:desktop` 与默认的 `agy:acp` 按范式 B 并管。PWA 统一目录显示 Desktop 与 ACP，MCP `list_sessions(app=agy)` 返回传输归属。桌面收录已加载本地项目的侧栏会话。新建任务指定 `window_id=desktop` 和已绑定的 `project_path`，首次发送确认原生会话 ID 后才绑定原任务。续写与控制以同一项目、窗口、原生会话 ID 及受管回合为准。 MCP 归档传入 `window_id=desktop`、`project_path` 与原生 `thread_id`，以原生会话的 `archived=true` 回执为准。
 
 | 配置 | 桌面启动行为 |
 | --- | --- |

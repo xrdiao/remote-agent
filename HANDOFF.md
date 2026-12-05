@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 正式 3939（lihe，`remote-agent.service`） | v572 `4b36c9e8`，补丁模式，2026-12-04T19:20:43.939Z 已确认 | `b4425f0f…` |
 | NUC 3939 | v572 `4b36c9e8`，v573 于 2026-12-05T01:13:39.057Z 回滚，服务 active | `b4425f0f…` |
-| `repair/v566`，`~/atest/ra-repair` | v573 冻结提交 `89eac2f0`，NUC 核心项待修复 | `5333be651d2c40808c8d87bceec465033d5ef0f743671c9290de41aa0f489fc0` |
+| `repair/v566`，`~/atest/ra-repair` | v573 桌面回执和归档已离线修复，待重新冻结 | `8e0c03dbbf66fa65d19678e28f34291a0ded7902b8b3f8e0594de74013ec380f` |
 | `baseline/v538`，`~/atest/ra-v538` | lihe 正式 v538 功能基准 | `b8f30d26…` |
 | rong | 是否运行 3939 未核实 | — |
 
@@ -26,7 +26,7 @@ v570 `473fba89` 候选的完整指纹为 `bda7ca631deb82732ec50d39ebfd924adb8a0d
 ## 待确认
 
 - lihe Devin ACP 统一目录、三项后台基本回合及 events pull 均已通过。独立发布门禁在本轮协调任务结束、六软件占用归零且无新增 UNKNOWN 后，只推送 `repair/v566`。最终状态留在 `~/atest/ra-v566-delivery/v572-accept-receipts.json`。见 [lihe v572 上线与复验](docs/refactor/native-driver-progress.md#lihe-v572-上线与复验)。
-- v573 的正式桌面任务在 NUC 原生回复后仍为 `ACKNOWLEDGED/binding_mismatch`，MCP 归档地址也需要修复。桌面 QA 已按原生 ID 归档，NUC 已回滚。lihe 部署单已通过预检，等待 NUC 修复并复验。见 [v573 上线第一阶段](docs/refactor/native-driver-progress.md#v573-上线第一阶段)。
+- v573 首次部署已回滚。桌面任务的项目范围绑定和公开 MCP 归档地址已离线修复，两种启动配置的公开入口回归通过。先重新冻结并复验 NUC，再准备 lihe 的新部署单。见 [v573 agy 桌面回执与归档修复](docs/refactor/native-driver-progress.md#v573-agy-桌面回执与归档修复)。
 - rong 正式 3939 的运行状态与升级需求、`repair/v566` 与 `feature/ra-peer-tasks` 的主线关系、正式目录迁到直接 Git 检出的计划待另行核对。
 
 历史：[v566 修复与上线记录](docs/repair/v566-review.md) · [驱动整理进度](docs/refactor/native-driver-progress.md) · [本轮修复前交接](docs/history/HANDOFF-repair-rounds-20261202.md) · [Native Backend 之前](docs/history/HANDOFF-before-native-backend-20261202.md) · [长期规则](AGENTS.md) · [v563 验收基准](docs/baselines/codex-v563-operation-reference.md)

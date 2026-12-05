@@ -248,6 +248,10 @@ Grok CLI 保留软件 ID `cursor`。查 `list_app_capabilities.apps.cursor.acp` 
 
 Devin 的 `devin:acp` 兼容性条目用 `support_boundaries` 分别报告共享目录、ACP → Desktop 历史交接和 Desktop → ACP 历史交接。原生 `-32015` 表示目标会话仍被其他连接持有。关闭回执成功后，目标端仍须通过原生加载确认交接。见 [Devin 关闭前后对照](../refactor/backend-unification-probe.md#devin-desktop-加载失败的关闭前后对照)。
 
+### Antigravity Desktop 会话地址
+
+对 `list_sessions` 中归属 `agy:desktop` 的会话，按返回的原生 `thread_id`、`window_id: "desktop"` 和 `workspace` 构造管理请求，其中 `workspace` 作为 `project_path`。用 `manage_session` 的 `action: "archive"` 请求原生归档，并核对同一 `thread_id` 的 `archived: true`。创建和发送使用 `submit_task`，按原 `task_id` 核对终态。ACP 会话使用 `project_path` 和 `thread_id`，省略 `window_id`。
+
 ## 验收状态与发布前置条件
 
 ChatGPT 的真实配对与 MCP 调用已有验收记录，四种应用的基本任务也已有真实结果；Cursor 原生问题回答、Devin 权限单次批准／拒绝及精确取消已有独立原生证据。本轮还取得 Codex 真实 Plan 问答与精确取消、Cursor 多题多选及自定义回答、OpenCode 问题和权限交互的独立原生证据。Cursor 权限分支沿用已有真实原生审批证据，未修改的分支不重复触发。这些记录不代表当前最终候选已经完成全功能验收。

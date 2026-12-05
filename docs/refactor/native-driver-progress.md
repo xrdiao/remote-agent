@@ -1328,3 +1328,13 @@ lihe 从 v572 到 v573 的补丁以冻结候选生成并排除 Markdown。正式
 | `v573-to-v572-rollback.patch` | `0b0d3c13b6701811757d7448e4ba13a6de0fb5b0d74c1138bff53f5ccece7c99` |
 
 lihe 正式 3939 仍为 v572。待修复 NUC 核心项并复验后重新冻结部署单。汇总回执为 `/home/lihe/atest/ra-v566-delivery/v573-accept-receipts.json`，原始冒烟回执为同目录 `v573-nuc-smoke-raw.json`。
+
+### v573 agy 桌面回执与归档修复
+
+复现沿用 NUC 原任务 `65b36f9f-945b-4aa6-84ab-829fd130d399` 的观察链。旧代码的公开 `submit_task → get_task` 在原生回合结束后仍返回 `ACKNOWLEDGED/binding_mismatch`。任务提交现在使用已持久化的 `project_scope` 构造派发绑定，子目录保留各自的 `project_path`。原任务、消息、轮次和结果的证据仍由账本现有规则核对。
+
+桌面传输声明会话地址必须同时携带窗口和项目。MCP `describe` 和参数校验使用该声明。归档同时核对 `window_id=desktop`、`project_path` 与原生 `thread_id`。Fusion 归档查询同时匹配调用方提供的窗口和项目，避免同 ID、同项目的其他传输抢占操作。ACP 及其他软件的已有地址继续使用原契约。
+
+新增 5 条回归。受保护包装器与普通 PATH 配置各覆盖两条公开入口用例，分别核对原任务终态入账和归档。另有一条验证 `describe` 和既有软件地址。用旧代码复现 5 条失败，修复后均通过。全量 494 条通过、0 失败，syntax、imports、page-exports、protocol、app-shell、arch 全过。
+
+本地发布材料 `_shots/v573-release/mcp-smoke.mjs` 在 ACP 冒烟开始和成功时均更新 `agy_acp`，脚本语法和状态键一致性检查通过。原始冒烟回执仍保留。修复后的运行时指纹为 `8e0c03dbbf66fa65d19678e28f34291a0ded7902b8b3f8e0594de74013ec380f`。NUC 和 lihe 仍为 v572，待重新冻结 v573 并实机复验。既有部署单对应第一次 v573 候选。
