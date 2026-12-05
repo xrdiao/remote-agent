@@ -534,14 +534,15 @@ function cancelDocs() {
   docsPending = null;
   finishPending(['正在读取项目文件…']);
 }
-function agentButton(a) {
+function agentButton(a, showProject = false) {
+  const project = showProject && a.window ? `<span class="sub">${esc(a.window)}</span>` : '';
+  const label = a.ui ? esc(a.title) : `<span class="lbl">${esc(a.title)}${project}</span>`;
   if (batchActive()) {
     if (a.ui) return '';
     const checked = agentBatch.selected.has(a.id);
-    return `<button class="opt${checked ? ' cur' : ''}" data-agent-batch-id="${esc(a.id)}" role="checkbox" aria-checked="${checked}" ${a.running || agentBatch.running ? 'disabled' : ''}><span>${checked ? '☑' : '☐'}</span><span class="lbl">${esc(a.title)}</span>${a.running ? '<span class="tag">运行中</span>' : ''}</button>`;
+    return `<button class="opt${checked ? ' cur' : ''}" data-agent-batch-id="${esc(a.id)}" role="checkbox" aria-checked="${checked}" ${a.running || agentBatch.running ? 'disabled' : ''}><span>${checked ? '☑' : '☐'}</span>${label}${a.running ? '<span class="tag">运行中</span>' : ''}</button>`;
   }
   if (a.loadWindow) return `<button class="opt" data-project-load="${esc(a.loadWindow)}">${esc(a.title)}</button>`;
-  const label = a.ui ? esc(a.title) : `<span class="lbl">${esc(a.title)}</span>`;
   const tags = a.running ? '<span class="tag">运行中</span>' : '';
   const main = `<button class="opt ${a.current ? 'cur' : ''}" data-agent="${esc(a.id)}" data-agent-title="${esc(a.title)}">${label}${tags}</button>`;
   if (a.ui || (!String(a.id || '').startsWith('thread:') && !['Cursor', 'Devin'].includes(currentAppName))) return main;
@@ -629,6 +630,13 @@ function renderAgentList() {
   if (list) showAgents(list);
   else openAgentList();
 }
+const agentStatusKey = (host, thread) => JSON.stringify([host || '', thread]);
+function agentListSessionState(row, states) {
+  if (row.waiting) return 'wait';
+  if (row.running === true) return 'run';
+  return states.get(agentStatusKey(row.host, agentThreadKey(row)))
+    || (row.statusKnown === false || row.run?.status === 'unknown' ? 'unknown' : 'idle');
+}
 function showAgents(list) {
   const currentThread = agentThreadKey({ id: currentComputer()?.threadId });
   list = list.map(a => ({ ...a, current: a.ui ? a.current : !!currentThread && agentThreadKey(a) === currentThread,
@@ -637,44 +645,47 @@ function showAgents(list) {
   const scroll = keep ? $('sheet').scrollTop : 0;
   const revision = projectRevealRevision;
   const opened = keep ? new Set([...$('sheet').querySelectorAll('button.fold[aria-expanded="true"]')].map(n => n.dataset.projectFold)) : null;
-  const newest = items => Math.max(0, ...items.map(a => a.lastUsed || 0));
   const filters = currentAgentFilters();
-  list = list.map(agentUsageInfo)
-    .sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0));
-  const order = [];
+  const computer = ovList.find(entry => entry.id === currentComputer()?.id);
+  const source = computer && ovSt.get(computer.id);
+  const states = new Map(source?.data ? ovRecsOf(computer, source).filter(row => row.app === currentApp)
+    .map(row => [agentStatusKey(row.host, row.threadId), row.state]) : []);
+  list = list.map(row => {
+    const info = agentUsageInfo(row);
+    return { ...info, state: agentListSessionState(info, states), used: info.lastUsed };
+  }).sort(ovCompare);
+  const visible = list.filter(a => a.ui || filters.session === 'all' || a.common === (filters.session === 'common'));
+  const unknown = visible.filter(a => !a.ui && a.state === 'unknown');
   const byWindow = new Map();
-  for (const a of list) {
+  for (const a of visible) {
+    if (!a.ui && a.state === 'unknown') continue;
     const win = a.window || '';
-    if (!byWindow.has(win)) { byWindow.set(win, []); order.push(win); }
+    if (!byWindow.has(win)) byWindow.set(win, []);
     byWindow.get(win).push(a);
   }
-  order.sort((a, b) => newest(byWindow.get(b)) - newest(byWindow.get(a)));
-  const anyCurrent = list.some(a => a.current);
+  const anyCurrent = visible.some(a => a.current && a.state !== 'unknown');
   let firstVisible = true;
-  const rows = order.map(win => {
-    const items = byWindow.get(win);
-    const visible = items.filter(a => a.ui || filters.session === 'all' || a.common === (filters.session === 'common'));
-    if (filters.session !== 'all' && !visible.some(a => !a.ui)) return '';
-    if (!visible.length) return '';
+  const rows = [...byWindow].map(([win, items]) => {
+    if (filters.session !== 'all' && !items.some(a => !a.ui)) return '';
     const loose = [];
     const groups = [];
-    for (const a of visible) {
+    for (const a of items) {
       if (!a.group) { loose.push(a); continue; }
       let g = groups.find(x => x.name === a.group);
       if (!g) groups.push(g = { name: a.group, items: [] });
       g.items.push(a);
     }
     loose.sort((a, b) => Number(!!b.ui) - Number(!!a.ui));
-    groups.sort((a, b) => newest(b.items) - newest(a.items));
-    const body = loose.map(agentButton).join('') + groups.map(g => foldSection(
-      g.name, g.items.map(agentButton).join(''), opened ? opened.has(JSON.stringify([win, g.name])) : g.items.some(a => a.current), g.items.length, JSON.stringify([win, g.name]),
+    const body = loose.map(a => agentButton(a)).join('') + groups.map(g => foldSection(
+      g.name, g.items.map(a => agentButton(a)).join(''), opened ? opened.has(JSON.stringify([win, g.name])) : g.items.some(a => a.current), g.items.length, JSON.stringify([win, g.name]),
     )).join('');
     if (!win) return body;
     const key = JSON.stringify([win]);
     const open = opened ? opened.has(key) : items.some(a => a.current) || (!anyCurrent && firstVisible);
     firstVisible = false;
-    return foldSection(win, body, open, visible.length, key);
-  }).join('');
+    return foldSection(win, body, open, items.length, key);
+  }).join('') + (unknown.length ? foldSection(I18N.tr('状态待确认'), unknown.map(a => agentButton(a, true)).join(''),
+    opened?.has('status:unknown'), unknown.length, 'status:unknown') : '');
   const batch = batchActive();
   const progress = batch && agentBatch.progress;
   const manage = batch ? `<button class="opt" data-agent-batch="select" ${agentBatch.running ? 'disabled' : ''}>全选当前筛选结果</button><button class="opt" data-agent-batch="remove" ${!agentBatch.selected.size || agentBatch.running ? 'disabled' : ''}>删除／归档所选会话（${agentBatch.selected.size}）</button><button class="opt" data-agent-batch="${agentBatch.running ? 'cancel' : 'exit'}">${agentBatch.running ? '取消剩余操作' : '完成管理'}</button>${progress ? `<div class="hint">已处理 ${progress.results.length}/${progress.total}${progress.cancelled ? ' · 已取消' : ''}${progress.results.filter(r => !r.ok).map(r => `<p>${esc((list.find(a => a.id === r.id)?.title || r.id) + '：' + r.error)}</p>`).join('')}</div>` : ''}` : '<button class="opt" data-agent-batch="start">批量管理会话</button>';
@@ -854,18 +865,42 @@ function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing) {
 }
 
 let changeFiles = [];
+function changeLineCount(value) {
+  if (typeof value === 'string') {
+    const digits = /^[+−-]?(\d+)$/.exec(value.trim())?.[1];
+    value = digits === undefined ? null : Number(digits);
+  }
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+function mergeHistoricalChanges(files) {
+  const byPath = new Map();
+  for (const file of files) {
+    let row = byPath.get(file.name);
+    if (!row) byPath.set(file.name, row = { name: file.name, add: null, del: null, diffs: [] });
+    for (const key of ['add', 'del']) {
+      const count = changeLineCount(file[key]);
+      if (count != null) row[key] = (row[key] ?? 0) + count;
+    }
+    if (file.diff) row.diffs.push(file.diff);
+  }
+  return Array.from(byPath.values(), ({ diffs, ...row }) => ({ ...row, diff: diffs.join('\n') }));
+}
+function changeFileStats(file) {
+  const add = changeLineCount(file.add), del = changeLineCount(file.del);
+  if (add == null && del == null) return '';
+  return `<span class="sub">${add != null ? `<span class="add">+${add}</span>` : ''}${add != null && del != null ? ' ' : ''}${del != null ? `<span class="del">-${del}</span>` : ''}</span>`;
+}
 function showChanges(m) {
-  changeFiles = m.files;
+  changeFiles = m.historical ? mergeHistoricalChanges(m.files) : m.files;
   finishPending(['正在撤销…', '正在保留…', '处理中…']);
   status('');
-  if (!m.files.length && m.devin && m.count) {
+  if (!changeFiles.length && m.devin && m.count) {
     return openSheet('changes', `<h3>Agent 改动的文件（${m.count}）</h3><div class="hint">这个界面里读不到逐个文件的改动。切到 Agent 界面可以看到完整列表。</div>`);
   }
-  if (!m.files.length) { if (sheetKind === 'changes') closeSheet(); return status('没有待处理的改动'); }
-  openSheet('changes', `<h3>${m.historical ? '会话修改记录' : 'Agent 改动的文件'}（${m.files.length}）</h3>`
+  if (!changeFiles.length) { if (sheetKind === 'changes') closeSheet(); return status('没有待处理的改动'); }
+  openSheet('changes', `<h3>${m.historical ? '会话修改记录' : 'Agent 改动的文件'}（${changeFiles.length}）</h3>`
     + (m.actions.length ? `<div class="pRow" style="margin-bottom:10px">${m.actions.map(a => `<button data-chbar="${esc(a)}">${esc(a)}</button>`).join('')}</div>` : '')
-    + m.files.map((f, i) => `<div class="optRow"><button class="opt" data-chopen="${esc(f.name)}"><span class="lbl">${esc(f.name)}`
-      + `<span class="sub"><span class="add">${esc(f.add)}</span> <span class="del">${esc(f.del)}</span></span></span></button>`
+    + changeFiles.map((f, i) => `<div class="optRow"><button class="opt" data-chopen="${esc(f.name)}"><span class="lbl">${esc(f.name)}${changeFileStats(f)}</span></button>`
       + (m.codex || m.historical ? '' : `<button class="paramBtn" data-ch="${i}" data-name="${esc(f.name)}" data-act2="keep">保留</button>`)
       + (m.codex || m.historical ? '' : `<button class="paramBtn" data-ch="${i}" data-name="${esc(f.name)}" data-act2="undo">撤销</button>`) + '</div>').join('')
     + `<div class="hint">${m.historical ? '点文件名查看当前内容。这里显示会话中的修改记录。' : m.codex ? '点文件名查看内容。操作范围与 Codex 原生按钮一致。' : '点文件名查看内容。「保留」接受这个文件的改动，「撤销」把它恢复成改动前的样子。'}</div>`);
@@ -1148,11 +1183,9 @@ function fmtTokPerSec(tokS) {
   return tokS >= 1000 ? (tokS / 1000).toFixed(1).replace(/\.?0$/, '') + ' kt/s' : Math.round(tokS) + ' tok/s';
 }
 function fmtDuration(ms) {
-  if (ms == null) return '—';
-  const s = ms / 1000;
-  if (s < 0.06) return Math.round(ms) + 'ms';
-  if (s < 60) return Math.round(s) + 's';
-  return Math.floor(s / 60) + 'm' + Math.round(s % 60) + 's';
+  if (!Number.isFinite(ms) || ms < 0) return '—';
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${seconds % 60}s`;
 }
 function fmtTok(n) {
   if (n == null) return '—';

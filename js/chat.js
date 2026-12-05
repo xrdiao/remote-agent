@@ -548,7 +548,7 @@ function paintGenerationTime() {
   const el = $('elapsed');
   el.hidden = mode !== 'chat' || activeGeneration !== generationKey(lastChat) || !clock?.start;
   if (el.hidden) return;
-  const seconds = Math.max(0, Math.floor(((clock.end || Date.now()) - clock.start) / 1000));
+  const seconds = Math.max(1, Math.floor(((clock.end || Date.now()) - clock.start) / 1000));
   const parts = [Math.floor(seconds / 60), seconds % 60];
   if (seconds >= 3600) parts.splice(0, 1, Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60);
   el.textContent = I18N.tr('耗时') + ' ' + parts.map(n => String(n).padStart(2, '0')).join(':');

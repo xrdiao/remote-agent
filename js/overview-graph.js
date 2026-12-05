@@ -344,8 +344,8 @@ class OverviewGraph extends Component {
     openSheet('ov-graph-detail', `<div class="mainMenuHeader"><h3 class="ovRaw">${esc(node.title)}</h3>${status}</div>
       ${node.kind === 'session' ? `<p class="ovRaw">${esc(metadata)}</p>${outline ? `<p class="ov-graph-detail-text ovRaw">${esc(outline)}</p>` : ''}`
         : `<p>${graphText(graphKind(node.kind))}${node.kind === 'computer' && node.latency != null ? ` · ${this.nodeCaption(node)}` : ''} · ${rows.length} ${graphText('活跃会话')}</p>${selection}${rows.length === 1 ? `<p class="ovRaw">${esc(row.title)}</p>` : ''}`}
-      <div class="ov-graph-detail-actions">${rows.length ? `<button type="button" class="opt" data-graph-open>${graphText('打开对话')}</button>` : ''}
-        <button type="button" class="opt" data-graph-locate>${graphText('在列表中定位')}</button></div>`);
+      <div class="ov-graph-detail-actions">${rows.length ? `<button type="button" data-graph-open>${graphText('打开对话')}</button>` : ''}
+        <button type="button" data-graph-locate>${graphText('在列表中定位')}</button></div>`);
     const chosen = () => rows[Number($('sheet').querySelector('[data-graph-target]')?.value || 0)];
     const open = $('sheet').querySelector('[data-graph-open]');
     if (open) open.onclick = () => { const target = chosen(); closeSheet(); this.props.open(target.key); };

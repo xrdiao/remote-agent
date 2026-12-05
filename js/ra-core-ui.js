@@ -541,7 +541,7 @@ const RaCoreUI = (() => {
         ${row.reservedAt != null ? detailField('登记时间', displayTime(row.reservedAt)) : ''}
         ${row.startedAt != null ? detailField('开始时间', displayTime(row.startedAt)) : ''}
         ${row.finishedAt != null ? detailField('结束时间', displayTime(row.finishedAt)) : ''}
-        ${duration >= 0 ? detailField('执行耗时', duration < 1000 ? `${duration} ms` : `${duration / 1000} s`) : ''}
+        ${duration >= 0 ? detailField('执行耗时', fmtDuration(duration)) : ''}
         ${row.useNumber != null && row.useLimit != null ? detailField('授权用量', `${row.useNumber}/${row.useLimit}`) : ''}
         ${row.peerStatus != null ? detailField('目标响应', `HTTP ${row.peerStatus}`) : ''}
         ${(row.artifacts || []).map(artifact =>
