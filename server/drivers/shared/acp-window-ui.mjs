@@ -29,7 +29,6 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       i: row.nativeId || row.id, k: kinds[row.role],
       ...(row.role === 'assistant' && { bodyFormat: 'markdown' }),
       t: row.tool?.title || row.blocks.filter(item => item.type === 'text').map(item => item.text).join(''),
-      ...(row.role === 'assistant' && { bodyFormat: 'markdown' }),
       ...(renderImages && row.blocks.some(block => block.type === 'image') && { images: row.blocks
         .filter(block => block.type === 'image' && /^image\/(?:png|jpeg|webp|gif)$/.test(block.mimeType) && typeof block.data === 'string')
         .map(block => 'data:' + block.mimeType + ';base64,' + block.data) }),

@@ -14,9 +14,9 @@
 
 :is(#perfPanel, .fusion-task-pill),
 #overview :is(.ov-batch, .ov-graph-controls button) { border-color: var(--glass-border); }
-#overview .ov-lane-item { border-color: color-mix(in srgb, var(--ov-amber) 55%, var(--glass-border)); }
+#overview .ov-lane-item { border-color: color-mix(in srgb, var(--status-wait-emphasis) 55%, var(--glass-border)); }
 #overview .ov-toast { color: var(--fg-hi); }
-#overview .ov-toast small { color: var(--ov-amber-fg); }
+#overview .ov-toast small { color: var(--status-wait-text); }
 #turnNav.show, #turnNav:focus-within { opacity: 1; }
 
 /* One thumb per group. Geometry comes from the selected button, including unequal widths. */
@@ -115,7 +115,7 @@ body:not(.wide) header .seg[data-segment-ready] > button.on {
   bottom: var(--ov-tab-bottom);
   translate: -50% 0;
   width: min(calc(100% - 28px), 600px);
-  border: 0;
+  border: 1px solid var(--glass-border);
   border-radius: var(--r-pill);
   padding: 4px;
 }
