@@ -271,8 +271,12 @@ function showHubSettings() {
       $('hubPairedActions').hidden = !active;
       if (form.hidden) form.elements.code.value = '';
       if (!active && data.url && !form.elements.url.value) form.elements.url.value = data.url;
-      $('hubDeviceList').innerHTML = (data.devices || []).map(row =>
-        `<div class="opt"><span class="lbl">${esc(row.name)}</span><span class="tag">${row.online ? '在线' : '离线'}</span></div>`).join('');
+      $('hubDeviceList').innerHTML = (data.devices || []).map(row => {
+        const access = row.local ? '本机' : row.peer_access === 'control' ? '可控制' : row.peer_access === 'read' ? '可只读'
+          : data.control && row.file_transfer ? '仅传输' : '未授权';
+        const label = row.online ? '在线 · ' + access : '离线';
+        return `<div class="opt"><span class="lbl">${esc(row.name)}</span><span class="tag">${label}</span></div>`;
+      }).join('');
     } catch (error) {
       if (current()) connection.textContent = error instanceof TypeError ? '无法读取电脑上的 Hub 设置' : error.message;
     } finally {

@@ -7,7 +7,8 @@ import { createMcpAuthorization } from '../integrations/ra-mcp/authorization.mjs
 import { createRemoteMcpServer } from '../integrations/ra-mcp/server.mjs';
 import { createHubRouter, hubToolDefinitions } from './router.mjs';
 import { hubPrivateDirectory } from './storage.mjs';
-import { HUB_VERSION, MAX_HUB_FRAME, hubSecret, isDesktopAction, signHubFrame, validComputerId,
+import { HUB_FRAME_LIFETIME, HUB_PENDING_LIMIT, HUB_REQUEST_TIMEOUT, HUB_VERSION, MAX_HUB_FRAME,
+  hubPacket, hubSecret, hubUnknown, isDesktopAction, signHubFrame, validComputerId,
   validOperationId, validTransferRead, verifyHubFrame } from './protocol.mjs';
 
 const validLabel = value => typeof value === 'string' && value.length >= 1 && value.length <= 80 && !/[\x00-\x1f\x7f]/.test(value);
@@ -23,7 +24,8 @@ function discoveredCapabilities(capabilities) {
 }
 const json = (res, status, body) => res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(body));
 
-export function createSelfHostedHub({ issuer, dataDir, store, tls, requestTimeout = 60000 }) {
+export function createSelfHostedHub({ issuer, dataDir, store, tls,
+  requestTimeout = HUB_REQUEST_TIMEOUT, heartbeatInterval = 10000 }) {
   const open = new Map();
   const connection = id => {
     const peer = open.get(id);
@@ -59,19 +61,23 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls, requestTimeou
     wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws));
   });
   const send = (ws, data) => ws.send(JSON.stringify(data));
-  let lastDirectory;
   const broadcast = (onlyChanged = false) => {
     const devices = router.deviceList().map(({ computer_id, name, online }) => ({ computer_id, name, online,
       file_transfer: connection(computer_id)?.capabilities.file_transfer === true }));
-    const payload = { devices };
-    const snapshot = JSON.stringify(payload);
-    if (onlyChanged && snapshot === lastDirectory) return;
     const key = store.key().private;
     for (const peer of open.values()) {
-      if (peer.ws.readyState === WebSocket.OPEN && connection(peer.id) === peer)
-        send(peer.ws, { type: 'directory', payload, proof: signHubFrame('directory', peer.nonce, payload, key) });
+      if (connection(peer.id) !== peer) continue;
+      const peer_targets = store.listPeerGrants(peer.id).map(({ target: computer_id, scope }) => {
+        const target = connection(computer_id);
+        return { computer_id, scope, supported: target?.peerInvocation === true,
+          control: Boolean(target?.peerInvocation && target.capabilities.ra_control.length) };
+      });
+      const payload = { devices, peer_targets };
+      const snapshot = JSON.stringify(payload);
+      if (onlyChanged && snapshot === peer.lastDirectory) continue;
+      send(peer.ws, { type: 'directory', payload, proof: signHubFrame('directory', peer.nonce, payload, key) });
+      peer.lastDirectory = snapshot;
     }
-    lastDirectory = snapshot;
   };
   wss.on('connection', ws => {
     const nonce = hubSecret();
@@ -79,6 +85,8 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls, requestTimeou
     let peer;
     const close = (code, reason) => ws.close(code, reason);
     ws.on('error', () => {});
+    const peerRequests = new Map();
+    let peerInvocations = 0;
     ws.once('close', () => {
       clearTimeout(expires);
       if (!peer) return;
@@ -93,6 +101,36 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls, requestTimeou
         const frame = JSON.parse(raw.toString());
         if (peer) {
           if (connection(peer.id) !== peer) return ws.terminate();
+          if (frame.type === 'peer_invoke') {
+            const { type, proof, ...payload } = frame;
+            const { request_id, expires, ...invocation } = payload;
+            const connected = () => connection(peer.id) === peer;
+            if (!validOperationId(request_id) || !verifyHubFrame(type, nonce, payload, proof, peer.key)) return;
+            const reply = result => {
+              if (!connected()) return;
+              const signed = result => {
+                const data = { request_id, result };
+                return JSON.stringify({ type: 'peer_result', ...data, proof: signHubFrame('peer_result', nonce, data, store.key().private) });
+              };
+              const raw = signed(result);
+              ws.send(Buffer.byteLength(raw) <= MAX_HUB_FRAME ? raw : signed(hubUnknown(invocation.params?.operation_id)));
+            };
+            const now = Date.now();
+            for (const [id, expiry] of peerRequests) if (expiry <= now) peerRequests.delete(id);
+            if (peerRequests.has(request_id)) return;
+            if (!Number.isSafeInteger(expires) || expires <= now || expires > now + 2 * HUB_FRAME_LIFETIME)
+              return reply(hubPacket({ error: 'invalid_invocation' }));
+            if (peerInvocations >= HUB_PENDING_LIMIT || peerRequests.size >= 1024)
+              return reply(hubPacket({ error: 'device_busy' }));
+            peerRequests.set(request_id, expires);
+            peerInvocations++;
+            try {
+              reply(await router.dispatchPeer(peer, invocation, connected));
+            } catch {
+              reply(hubUnknown(invocation.params?.operation_id));
+            } finally { peerInvocations--; }
+            return;
+          }
           if (frame.type === 'transfer_read') {
             const { request_id, computer_id, read } = frame;
             if (!validOperationId(request_id) || !peer.capabilities.file_transfer || !validComputerId(computer_id)
@@ -130,11 +168,12 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls, requestTimeou
         const pending = new Map();
         peer = {
           id, ws, pending, nonce, key: identity.public_key, capabilities: discoveredCapabilities(identity.capabilities), transferReads: 0,
-          busy: () => pending.size >= 16,
+          peerInvocation: identity.capabilities?.peer_invocation === true,
+          busy: () => pending.size >= HUB_PENDING_LIMIT,
           request(frame, actor, purpose = 'invoke') {
             if (ws.readyState !== WebSocket.OPEN || connection(id) !== peer || peer.busy()) return null;
             const request_id = randomUUID();
-            const payload = { ...frame, request_id, computer_id: id, ...(actor ? { actor } : {}), expires: Date.now() + 15000 };
+            const payload = { ...frame, request_id, computer_id: id, ...(actor ? { actor } : {}), expires: Date.now() + HUB_FRAME_LIFETIME };
             return new Promise(resolve => {
               const timer = setTimeout(() => pending.get(request_id)?.(null), purpose === 'transfer_read' ? 15000 : requestTimeout);
               pending.set(request_id, response => {
@@ -168,7 +207,7 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls, requestTimeou
     if (open.size) {
       try { broadcast(true); } catch {}
     }
-  }, 10000);
+  }, heartbeatInterval);
   heartbeat.unref();
   return {
     server,

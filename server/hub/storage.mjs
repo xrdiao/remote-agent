@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { deviceInvitePin, hubDigest, hubKeyPair, hubSecret, validComputerId } from './protocol.mjs';
+import { deviceInvitePin, hubDigest, hubKeyPair, hubSecret, validComputerId, validPeerScope } from './protocol.mjs';
 
 function checkPrivateFile(file, directory) {
   const stat = fs.lstatSync(file);
@@ -25,12 +25,22 @@ export function openHubStore(dir, { initialize = false } = {}) {
   checkPrivateFile(file, false);
   const db = new DatabaseSync(file);
   db.exec(`PRAGMA busy_timeout=3000;
+    PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK(id=1), private TEXT, public TEXT, recovery TEXT);
     CREATE TABLE IF NOT EXISTS invitations (digest TEXT PRIMARY KEY, kind TEXT, expires INTEGER);
     CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, kind TEXT, subject TEXT, public TEXT, label TEXT, scope TEXT,
       state TEXT, expires INTEGER);
     CREATE TABLE IF NOT EXISTS computers (id TEXT PRIMARY KEY, public TEXT UNIQUE, label TEXT);
     CREATE TABLE IF NOT EXISTS grants (id TEXT PRIMARY KEY, client TEXT, scope TEXT);
+    CREATE TABLE IF NOT EXISTS peer_grants (
+      source TEXT NOT NULL REFERENCES computers(id) ON DELETE CASCADE,
+      target TEXT NOT NULL REFERENCES computers(id) ON DELETE CASCADE,
+      scope TEXT NOT NULL CHECK(scope IN ('ra:read', 'ra:read ra:control')),
+      created INTEGER NOT NULL,
+      PRIMARY KEY(source, target),
+      CHECK(source<>target)
+    );
+    CREATE INDEX IF NOT EXISTS peer_grants_target ON peer_grants(target);
     CREATE TABLE IF NOT EXISTS receipts (id INTEGER PRIMARY KEY, computer TEXT, client TEXT, action TEXT,
       op TEXT, request TEXT, digest TEXT, created INTEGER);
     CREATE UNIQUE INDEX IF NOT EXISTS receipt_operation ON receipts(computer,op) WHERE op IS NOT NULL;
@@ -44,6 +54,8 @@ export function openHubStore(dir, { initialize = false } = {}) {
     catch (error) { db.exec('ROLLBACK'); throw error; }
   };
   const owner = () => get('SELECT private,public,recovery FROM owner WHERE id=1');
+  const computer = id => get('SELECT * FROM computers WHERE id=?', id);
+  const peerGrant = (source, target) => get('SELECT * FROM peer_grants WHERE source=? AND target=?', source, target);
   const prune = () => {
     const now = Date.now();
     run('DELETE FROM invitations WHERE expires<=?', now);
@@ -77,10 +89,28 @@ export function openHubStore(dir, { initialize = false } = {}) {
         return code;
       });
     },
-    computer: id => get('SELECT * FROM computers WHERE id=?', id),
+    computer,
     computers: () => all('SELECT id,label FROM computers ORDER BY label,id'),
     grant: id => get('SELECT * FROM grants WHERE id=?', id),
     grants: () => all('SELECT * FROM grants ORDER BY id'),
+    peerGrant,
+    listPeerGrants: source => source === undefined
+      ? all('SELECT * FROM peer_grants ORDER BY source,target')
+      : all('SELECT * FROM peer_grants WHERE source=? ORDER BY target', source),
+    grantPeer(source, target, scope) {
+      if (!validComputerId(source) || !validComputerId(target) || source === target) throw Error('invalid_peer_pair');
+      if (!validPeerScope(scope)) throw Error('invalid_peer_scope');
+      return atomic(() => {
+        if (!computer(source) || !computer(target)) throw Error('unknown_computer');
+        run(`INSERT INTO peer_grants VALUES(?,?,?,?) ON CONFLICT(source,target) DO UPDATE SET scope=excluded.scope`,
+          source, target, scope, Date.now());
+        return peerGrant(source, target);
+      });
+    },
+    revokePeer(source, target) {
+      if (!validComputerId(source) || !validComputerId(target) || source === target) throw Error('invalid_peer_pair');
+      return run('DELETE FROM peer_grants WHERE source=? AND target=?', source, target).changes > 0;
+    },
     pending: () => all("SELECT id,kind,subject,label,scope,public FROM requests WHERE state='pending' AND expires>? ORDER BY expires", Date.now()),
     request(kind, subject, { code, key = '', label, scope = '' }) {
       return atomic(() => {

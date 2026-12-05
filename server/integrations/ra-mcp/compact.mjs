@@ -218,7 +218,7 @@ function operationReceipt(row) {
       next_action: task?.task_id ? 'get_task' : 'operation_status' } : {}) };
 }
 
-export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp' } = {}) {
+export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner } = {}) {
   let def, inputSchema, id, describedAction;
   try {
     const reading = name === 'ra_read';
@@ -265,7 +265,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const tools = ms ? null : await import('./tools.mjs');
     if (!authorized()) fail('device_pairing_revoked');
     const options = { compact: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
-      controllerClient: access.client, source };
+      controllerClient: access.client, source, operationOwner };
     if (taskActions.has(action)) options.taskRoute = tools.prepareTaskInput(args, options);
     if (!reading) args.operation_id = id = reserveRequestId(access, action, clientRequestId, args, explicit, options);
     const result = ms ? await pollTask(access, args, ms, signal, authorized)

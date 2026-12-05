@@ -65,7 +65,8 @@ function archiveReceipt(row) {
   catch (error) { reportArchiveError(row.id, error.code || 'archive_failed'); }
 }
 
-async function mutating(device,name,args,action,semantics,client,source = 'mcp') {
+async function mutating(device,name,args,action,semantics,options) {
+  const { controllerClient: client, source = 'mcp', operationOwner } = options || {};
   if(!mcpOperationUuid.test(args.operation_id||''))throw Error('invalid_operation_id');
   getValidDevice(device.id);
   const id=args.operation_id,input=[device.id,name,args,...(semantics ? [semantics] : [])];
@@ -76,7 +77,8 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
       ? Object.fromEntries(Object.keys(value).sort().map(field=>[field,value[field]])) : value)) : legacyKey;
   const previous=record(id);
   if(previous){
-    if((previous.hash!==key&&previous.hash!==legacyKey)||previous.device!==device.id)throw Error('operation_id_conflict');
+    if((previous.hash!==key&&previous.hash!==legacyKey)||previous.device!==device.id||previous.operation_owner!==operationOwner)
+      throw Error('operation_id_conflict');
     if(name==='approve_task')throw Error('approval_operation_already_processed');
     archiveReceipt(previous);
     return recoverTaskReceipt(device, previous);
@@ -85,7 +87,8 @@ async function mutating(device,name,args,action,semantics,client,source = 'mcp')
   locks.add(id);
   const taskId = createsTask.has(name) ? crypto.randomUUID() : args.task_id;
   const row={id,name,device:device.id,hash:key,state:'STARTED',at:Date.now(),
-    ...(taskId ? { task_id:taskId } : {}), ...(source === 'hub' ? { source } : {})};
+    ...(taskId ? { task_id:taskId } : {}), ...(source === 'hub' ? { source } : {}),
+    ...(operationOwner ? { operation_owner: operationOwner } : {})};
   try {
     persist(id,row,true);
     const audit = controlLogEntry({ source, client, device: device.id, id, action: name, at: row.at, phoneId: args.phone_id });
@@ -248,9 +251,9 @@ function recoverTaskReceipt(device, row) {
     ...(row.state === state ? {} : { original_receipt:{ state:row.state, error:row.error } }) };
 }
 
-async function readOperationReceipt(device,id) {
+async function readOperationReceipt(device,id,operationOwner) {
   const row=record(id);
-  if(!row||row.device!==device.id)throw Error('operation_not_found');
+  if(!row||row.device!==device.id||row.operation_owner!==operationOwner)throw Error('operation_not_found');
   archiveReceipt(row);
   const taskReceipt = recoverTaskReceipt(device, row);
   if (taskReceipt !== row) return taskReceipt;
@@ -377,7 +380,7 @@ function listDispatchCapacity(device, app) {
 }
 
 async function exec(device,name,args,options) {
-  const mutate = (action, semantics) => mutating(device,name,args,action,semantics,options?.controllerClient,options?.source);
+  const mutate = (action, semantics) => mutating(device,name,args,action,semantics,options);
   if (phoneNames.has(name)) {
     const call=()=>phoneCapabilities.call(device,name,args,options?.signal,options?.authorized);
     const write=phoneDefinitions.some(def=>def.name===name&&!def.annotations.readOnlyHint);
@@ -395,7 +398,7 @@ async function exec(device,name,args,options) {
   }
   if(name==='list_sessions')return listSessions(device,args);
   if(name==='read_session')return readSession(device,args);
-  if(name==='operation_status')return readOperationReceipt(device,args.operation_id);
+  if(name==='operation_status')return readOperationReceipt(device,args.operation_id,options?.operationOwner);
   if(name==='list_app_capabilities')
     return discoverNativeApps(device.id,workspaceAllowsSession);
   const controlAuth={scope:'ra:control',allowSession:workspaceAllowsSession};
@@ -409,7 +412,8 @@ async function exec(device,name,args,options) {
     const taskRoute = options?.taskRoute ?? prepareTaskInput(args, options);
     return mutate(async operation=>{
       const route=await resolveTaskInput(device,taskRoute,options,controlAuth);
-      const dispatch = name === 'submit_task' && options?.compact && options.controllerClient
+      // A signed Hub peer call authorizes this invocation, without granting deferred OAuth dispatch.
+      const dispatch = name === 'submit_task' && !options?.operationOwner && options?.compact && options.controllerClient
         && (route.automatic || route.reason === 'explicit_new') && (!args.when || args.when === 'idle') ? durableTaskDispatch : null;
       const dispatchIntent = dispatch && { client: options.controllerClient, operation_id: args.operation_id };
       if (dispatch && (!options.authorized() || !dispatch.canDispatch({ device: device.id, client: dispatchIntent.client })))
@@ -421,7 +425,7 @@ async function exec(device,name,args,options) {
   }
   if(name==='start_task')
     return mutate(()=>{
-      const dispatchIntent = durableTaskDispatch && options?.compact && options.controllerClient
+      const dispatchIntent = !options?.operationOwner && durableTaskDispatch && options?.compact && options.controllerClient
         && { client: options.controllerClient, operation_id: args.operation_id };
       if (dispatchIntent && !options.authorized()) throw deniedDispatch();
       return startOwnedTask(device,args.task_id,{ compact: options?.compact, dispatchIntent, startOperationId:args.operation_id });
@@ -494,7 +498,11 @@ export async function runTool(device,scope,name,args,options) {
   if ((name === 'read_session' || phoneNames.has(name)) && !String(scope || '').split(/\s+/).some(value => value === 'ra:read' || value === 'ra:control'))
     throw Error('scope_required');
   getValidDevice(device.id);
-  const result = await exec(device,name,args,options);
+  let result = await exec(device,name,args,options);
+  if (Object.hasOwn(result || {}, 'operation_owner')) {
+    const { operation_owner, ...receipt } = result;
+    result = receipt;
+  }
   return name === 'list_app_capabilities' || name === 'list_dispatch_capacity' || name === 'operation_status' || !d.annotations.readOnlyHint
     ? { ...result, computer_id: computerId(), device_id: device.id } : result;
 }

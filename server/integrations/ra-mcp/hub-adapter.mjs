@@ -46,7 +46,7 @@ export async function handleHubRequest(frame, { id, getAuthorization, signal }) 
   return dispatchHubFrame(frame, { access, authorized, signal });
 }
 
-export async function dispatchHubFrame(frame, { access, authorized, signal }) {
+export async function dispatchHubFrame(frame, { access, authorized, signal, operationOwner }) {
   const reply = { type: 'result', request_id: frame.request_id };
   const reject = error => ({ ...reply, error });
   if (!authorized()) return reject('authentication_required');
@@ -74,7 +74,7 @@ export async function dispatchHubFrame(frame, { access, authorized, signal }) {
   } else {
     return reject('unsupported_message');
   }
-  const result = await dispatchCompact(access, tool, args, { signal, authorized, source: 'hub' });
+  const result = await dispatchCompact(access, tool, args, { signal, authorized, source: 'hub', operationOwner });
   return { ...reply, result, ...(frame.type === 'receipt' && result.structuredContent?.error === 'operation_not_found'
     ? { state: 'UNKNOWN' } : {}) };
 }

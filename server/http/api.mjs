@@ -121,7 +121,7 @@ export async function handleApi(req, res, route, raCore, getPairedHub) {
 
   if (device && req.method === 'POST' && route !== '/api/upload' && route !== '/api/transfer/upload') {
     const limit = route === '/api/transfer/download' || route === '/api/transfer/peer-source' ? 1024 * 1024
-      : route === '/api/ra-core/invoke' ? 224 * 1024 : undefined;
+      : route === '/api/ra-core/invoke' || route === '/api/hub/invoke' ? 224 * 1024 : undefined;
     try { await verifyBufferedBody(req, limit); }
     catch (error) { if (!res.destroyed) return json(req, res, 400, { error: error.message }); return; }
   }
@@ -185,6 +185,20 @@ export async function handleApi(req, res, route, raCore, getPairedHub) {
       const known = ['hub_wss_required', 'invalid_hub_pairing', 'invalid_hub_action',
         'hub_disconnect_before_pairing', 'hub_local_authorization_required'].includes(code);
       return json(req, res, known ? 400 : 503, { error: known ? code : 'hub_unavailable' });
+    }
+  }
+  if (route === '/api/hub/invoke') {
+    if (req.method !== 'POST') return json(req, res, 405, { error: 'method_not_allowed' });
+    if (!getPairedHub) return json(req, res, 503, { error: 'hub_unavailable' });
+    try {
+      const input = await readJson(req);
+      const hub = await getPairedHub();
+      const result = await hub.invokePeer(device, input);
+      const code = result.structuredContent?.error;
+      const status = code === 'hub_local_authorization_required' ? 403 : code === 'invalid_peer_invocation' ? 400 : 200;
+      return json(req, res, status, result);
+    } catch {
+      return json(req, res, 503, { error: 'hub_unavailable' });
     }
   }
   if (route.startsWith('/api/ra-core/')) return handleRaCore(req, res, route, device.id, () => {

@@ -3,7 +3,7 @@ import { openHubStore } from './storage.mjs';
 import { hubDigest } from './protocol.mjs';
 
 const command = process.argv[2] || 'serve';
-const [, , , kind, value] = process.argv;
+const [, , , kind, value, scope] = process.argv;
 let store;
 try {
   const dataDir = process.env.RA_HUB_DATA_DIR;
@@ -40,6 +40,9 @@ try {
         break;
       case 'devices': result = store.computers(); break;
       case 'clients': result = store.grants(); break;
+      case 'peer-grant': result = store.grantPeer(kind, value, scope); break;
+      case 'peer-revoke': result = { revoked: store.revokePeer(kind, value) }; break;
+      case 'peer-grants': result = store.listPeerGrants(kind); break;
       case 'approve':
       case 'deny': store.decide(kind, command === 'approve'); result = { ok: true }; break;
       case 'revoke': result = { revoked: store.revoke(kind, value) }; break;

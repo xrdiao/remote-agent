@@ -4,8 +4,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import { DATA_DIR, computerId, computerName, listDevices, needsTotp } from '../../lib/auth.mjs';
 import { dispatchHubFrame, hubAdapterCapabilities } from '../integrations/ra-mcp/hub-adapter.mjs';
-import { HUB_VERSION, MAX_HUB_FRAME, deviceInvitePin, hubDigest, hubKeyPair, parseHubUrl, signHubFrame, validComputerId,
-  validOperationId, validTransferRead, verifyHubFrame } from './protocol.mjs';
+import { HUB_FRAME_LIFETIME, HUB_PENDING_LIMIT, HUB_REQUEST_TIMEOUT, HUB_VERSION, MAX_HUB_FRAME,
+  allowsPeerTool, deviceInvitePin, hubDigest, hubKeyPair, hubObject, hubPacket, hubUnknown, parseHubUrl, signHubFrame,
+  validComputerId, validOperationId, validPeerInvocation, validPeerScope, validTransferRead, verifyHubFrame } from './protocol.mjs';
 import { hubPrivateDirectory } from './storage.mjs';
 
 export const localHubBindingPath = dir => path.join(dir, 'hub-adapter', 'binding.json');
@@ -27,7 +28,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
   defaultUrl = '', tls, onPaired } = {}) {
   const bindingPath = localHubBindingPath(dir);
   let binding = readBinding(bindingPath);
-  let socket, reconnect, code, transferReader, status = 'disabled', devices = [], attempt = 0;
+  let socket, reconnect, code, transferReader, peerInvoker, status = 'disabled', devices = [], peerTargets = new Map(), attempt = 0;
   let disposed = false;
   const persist = value => {
     hubPrivateDirectory(path.dirname(bindingPath));
@@ -42,8 +43,10 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     const current = socket;
     socket = undefined;
     transferReader = undefined;
+    peerInvoker = undefined;
     current?.terminate();
     devices = [];
+    peerTargets.clear();
   };
   const connect = () => {
     if (!binding || disposed) return;
@@ -58,7 +61,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     let nonce, registered = false;
     let submitted = 0;
     let lastHeard = Date.now();
-    const seen = new Map(), transferPending = new Map();
+    const seen = new Map(), transferPending = new Map(), peerPending = new Map();
     const initial = setTimeout(() => ws.terminate(), 10000);
     const heartbeat = setInterval(() => {
       if (Date.now() - lastHeard > 30000) ws.terminate();
@@ -75,12 +78,15 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     ws.on('close', reason => {
       abort.abort();
       for (const settle of transferPending.values()) settle({ error: 'Hub 已断开，请继续原传输' });
+      for (const settle of peerPending.values()) settle();
       clearTimeout(initial);
       clearInterval(heartbeat);
       if (socket !== ws) return;
       socket = undefined;
       transferReader = undefined;
+      peerInvoker = undefined;
       devices = [];
+      peerTargets.clear();
       if (reason === 4409) {
         status = 'connection_replaced';
         return;
@@ -105,8 +111,8 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         if (frame.type === 'challenge' && nonce === undefined) {
           if (frame.protocol_version !== HUB_VERSION || typeof frame.nonce !== 'string') return ws.close(4406);
           nonce = frame.nonce;
-          const capabilities = current.control ? { ...hubAdapterCapabilities, file_transfer: true }
-            : { ...hubAdapterCapabilities, ra_control: [] };
+          const capabilities = { ...hubAdapterCapabilities, peer_invocation: true,
+            ...(current.control ? { file_transfer: true } : { ra_control: [] }) };
           const identity = {
             computer_id: id(), label: name(), public_key: current.publicKey, capabilities,
             ...(code && !current.hubKey ? { code } : {}),
@@ -144,14 +150,43 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
             });
             send({ type: 'transfer_read', request_id, computer_id, read });
           });
+          peerInvoker = invocation => {
+            if (peerPending.size >= HUB_PENDING_LIMIT) return hubPacket({ error: 'device_busy' });
+            const request_id = randomUUID();
+            const payload = { ...invocation, request_id, expires: Date.now() + HUB_FRAME_LIFETIME };
+            const type = 'peer_invoke';
+            const raw = JSON.stringify({ type, ...payload, proof: signHubFrame(type, nonce, payload, current.privateKey) });
+            if (Buffer.byteLength(raw) > MAX_HUB_FRAME) return hubPacket({ error: 'hub_frame_too_large' });
+            return new Promise(resolve => {
+              const timeout = setTimeout(() => peerPending.get(request_id)?.(), HUB_REQUEST_TIMEOUT + 5000);
+              peerPending.set(request_id, result => {
+                clearTimeout(timeout);
+                peerPending.delete(request_id);
+                resolve(result ?? hubUnknown(invocation.params?.operation_id));
+              });
+              if (socket !== ws || ws.readyState !== WebSocket.OPEN) return peerPending.get(request_id)();
+              ws.send(raw, error => { if (error) peerPending.get(request_id)?.(); });
+            });
+          };
           return;
         }
         if (!registered) return ws.terminate();
         if (frame.type === 'directory') {
-          if (verifyHubFrame('directory', nonce, payload, frame.proof, current.hubKey) && Array.isArray(payload.devices))
+          if (verifyHubFrame('directory', nonce, payload, frame.proof, current.hubKey) && Array.isArray(payload.devices)) {
             devices = payload.devices.filter(row => validComputerId(row?.computer_id) && typeof row.name === 'string'
               && typeof row.online === 'boolean').map(({ computer_id, name, online, file_transfer }) => ({ computer_id, name, online,
                 ...(file_transfer === true ? { file_transfer } : {}) }));
+            peerTargets = new Map((Array.isArray(payload.peer_targets) ? payload.peer_targets : [])
+              .filter(row => validComputerId(row?.computer_id) && validPeerScope(row.scope))
+              .map(row => [row.computer_id, row]));
+          }
+          return;
+        }
+        if (frame.type === 'peer_result') {
+          const { request_id, result } = frame;
+          if (peerPending.has(request_id) && hubObject(result)
+              && verifyHubFrame('peer_result', nonce, { request_id, result }, frame.proof, current.hubKey))
+            peerPending.get(request_id)(result);
           return;
         }
         if (frame.type === 'transfer_result') {
@@ -183,7 +218,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         const rejected = error => send({ type: 'result', request_id: payload.request_id, error });
         if (!Number.isSafeInteger(payload.expires) || payload.expires <= now || payload.expires > now + 30000
             || seen.has(payload.request_id)) return rejected('invalid_invocation');
-        if (submitted >= 16 || seen.size >= 1024) return rejected('device_busy');
+        if (submitted >= HUB_PENDING_LIMIT || seen.size >= 1024) return rejected('device_busy');
         const actor = payload.actor;
         if (typeof actor?.client !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(actor.client) || !allowedScopes.has(actor.scope))
           return rejected('authentication_required');
@@ -193,12 +228,14 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
           return ws.terminate();
         }
         const scope = current.control ? actor.scope : 'ra:read';
-        const client = 'hub-' + hubDigest(JSON.stringify([current.hubKey, actor.client]));
+        const client = 'hub-' + hubDigest(JSON.stringify(actor.kind === 'peer'
+          ? [current.hubKey, 'peer', actor.client] : [current.hubKey, actor.client]));
+        const operationOwner = actor.kind === 'peer' ? client : undefined;
         const authorized = () => socket === ws && !abort.signal.aborted && Boolean(findDevice(current.deviceId));
         seen.set(payload.request_id, payload.expires);
         submitted++;
         try {
-          send(await dispatchHubFrame(payload, { access: { scope, client, device }, authorized, signal: abort.signal }));
+          send(await dispatchHubFrame(payload, { access: { scope, client, device }, authorized, signal: abort.signal, operationOwner }));
         } finally { submitted--; }
       } catch {
         if (!registered) ws.terminate();
@@ -207,16 +244,33 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     });
   };
   const canManage = device => !binding || binding.deviceId === device.id || !findDevice(binding.deviceId);
+  const canInvoke = device => binding?.deviceId === device.id && Boolean(findDevice(device.id));
   const canTransfer = (device, target) => binding?.deviceId === device.id && binding.control && Boolean(findDevice(device.id))
     && status === 'online' && devices.some(row => row.computer_id === target && row.online && row.file_transfer);
   const describe = device => !canManage(device) ? { state: 'managed_elsewhere' } : {
-    state: status, url: binding?.url || defaultUrl, control: Boolean(binding?.control), devices,
+    state: status, url: binding?.url || defaultUrl, control: Boolean(binding?.control),
+    devices: devices.map(row => {
+      const grant = peerTargets.get(row.computer_id);
+      return { ...row, ...(row.computer_id === id() && { local: true }), ...(grant && { peer_scope: grant.scope }),
+        peer_access: !grant?.supported ? 'none' : allowsPeerTool(grant.scope, 'ra_control') && grant.control ? 'control' : 'read' };
+    }),
     ...(binding ? { binding_fingerprint: hubDigest(binding.publicKey).slice(0, 16) } : {}),
   };
   connect();
   return {
     describe,
     canTransfer,
+    async invokePeer(device, invocation) {
+      if (!canInvoke(device)) return hubPacket({ error: 'hub_local_authorization_required' });
+      if (!validPeerInvocation(invocation) || invocation.computer_id === id())
+        return hubPacket({ error: 'invalid_peer_invocation' });
+      if (status !== 'online' || !peerInvoker) return hubPacket({ error: 'hub_offline' });
+      const grant = peerTargets.get(invocation.computer_id);
+      if (!grant) return hubPacket({ error: 'peer_grant_required' });
+      if (!allowsPeerTool(grant.scope, invocation.tool)) return hubPacket({ error: 'scope_required' });
+      const result = await peerInvoker(invocation);
+      return canInvoke(device) ? result : hubUnknown(invocation.params?.operation_id);
+    },
     readTransfer(device, source, read) {
       if (!canTransfer(device, source) || !transferReader) throw Error('两台已配对的电脑须连接同一 Hub 并启用操控');
       return transferReader(source, read);

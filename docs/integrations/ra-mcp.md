@@ -29,6 +29,28 @@ Ubuntu 使用本机的绝对目录，例如 `/home/alex/projects/my-project`。`
 
 已有部署可以继续使用 `RA_MCP_PUBLIC_URL`，它优先于 `mcp.publicUrl`。省略 `workspaceRoot` 时沿用原规则，文件和任务以用户目录为根，继续按原有配对授权发现会话和创建终端。隔离 QA 的 `RA_MCP_TEST_ROOT` 优先于 `mcp.workspaceRoot`。长期使用请给每台电脑配置固定的 HTTPS 地址。
 
+## 同一自建 Hub 的电脑互控
+
+两台已登记的电脑可以由 Hub 机主设置单向授权。先在 Hub 主机上运行 `devices` 核对电脑 ID，并将 `RA_HUB_DATA_DIR` 设为该 Hub 的数据目录。下面的示例用 `$A` 和 `$B` 表示源电脑和目标电脑 ID。
+
+```sh
+node server/hub/main.mjs devices
+node server/hub/main.mjs peer-grant "$A" "$B" 'ra:read'
+node server/hub/main.mjs peer-grant "$A" "$B" 'ra:read ra:control'
+node server/hub/main.mjs peer-grants "$A"
+node server/hub/main.mjs peer-revoke "$A" "$B"
+```
+
+`peer-grant` 可以更新现有权限。反向调用需要另授 B → A。目标适配器须支持跨机回执隔离，写入还要求 B 在其「自建 Hub」设置内启用操控并支持该动作。撤销从下一次调用起生效，已被 B 接受的操作按原回合结算。手机的「自建 Hub」列表随 Hub 目录刷新显示在线电脑的有效权限。
+
+在 A 上管理 Hub 绑定的已配对设备可按原有设备签名规则向 A 发送 `POST /api/hub/invoke`。请求体示例：
+
+```json
+{"computer_id":"bbbbbbbbbbbbbbbb","tool":"ra_read","action":"list_agents","params":{}}
+```
+
+返回 RA 紧凑工具回执。写操作使用稳定的 `operation_id` 或 `client_request_id`。断线或等待超时后收到 `UNKNOWN`，用同一目标和原 ID 发起 `ra_read` 的 `operation_status`。只持有请求 ID 时同时传原 action。不同源电脑各自查询自己的操作回执。`submit_task` 的 RA 持久排队需要原有 OAuth 续派授权。Hub 电脑授权只覆盖当前调用。
+
 ## 隔离 QA 入口
 
 A 的独立 QA Relay 使用 `127.0.0.1:3961`；正式服务 `3939` 与其分开。当前公网入口读取本次 QA 的记录，不在文档中固定 Quick Tunnel 地址：

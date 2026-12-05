@@ -3,6 +3,9 @@ import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, ve
 export const HUB_VERSION = 2;
 export const MAX_HUB_FRAME = 4 * 1024 * 1024;
 export const HUB_TRANSFER_BLOCK = 1024 * 1024;
+export const HUB_PENDING_LIMIT = 16;
+export const HUB_REQUEST_TIMEOUT = 60000;
+export const HUB_FRAME_LIFETIME = 15000;
 export const hubSecret = () => randomBytes(24).toString('base64url');
 export const hubDigest = value => createHash('sha256').update(value).digest('hex');
 export const validComputerId = value => typeof value === 'string' && /^[a-f0-9]{16}$/.test(value);
@@ -14,6 +17,24 @@ export const validTransferRead = value => validOperationId(value?.ticket) && (
   && value.length > 0 && value.length <= HUB_TRANSFER_BLOCK);
 export const deviceInvitePin = code => typeof code === 'string' && /^([a-f0-9]{64})\.[A-Za-z0-9_-]{32}$/.exec(code)?.[1];
 export const isDesktopAction = value => typeof value === 'string' && value !== 'list_phones' && !value.startsWith('phone_');
+export const validPeerScope = value => value === 'ra:read' || value === 'ra:read ra:control';
+export const allowsPeerTool = (scope, tool) => validPeerScope(scope)
+  && (tool === 'ra_read' || tool === 'ra_control' && scope === 'ra:read ra:control');
+export const hubObject = value => value && typeof value === 'object' && !Array.isArray(value);
+export const validPeerInvocation = value => hubObject(value)
+  && Object.keys(value).every(key => ['computer_id', 'tool', 'action', 'params'].includes(key))
+  && validComputerId(value.computer_id)
+  && (value.tool === 'ra_read' || value.tool === 'ra_control')
+  && isDesktopAction(value.action) && value.action.length <= 160
+  && (!Object.hasOwn(value, 'params') || hubObject(value.params));
+export const hubPacket = value => ({
+  content: [{ type: 'text', text: JSON.stringify(value) }],
+  ...(value.error ? { isError: true, structuredContent: value } : {}),
+});
+export const hubUnknown = operation_id => hubPacket({
+  state: 'UNKNOWN', error: 'operation_receipt_unconfirmed',
+  ...(validOperationId(operation_id) ? { operation_id } : {}),
+});
 
 export function hubKeyPair() {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
