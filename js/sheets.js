@@ -313,7 +313,8 @@ function windowEntries() {
     const selected = saved[w.app]?.id;
     return { ...w, id: selected && available.has(selected) ? selected : w.id };
   });
-  const missingAgents = ['cursor', 'devin', 'codex'].filter(a => !entries.some(w => w.app === a));
+  const missingAgents = (agentCatalog() || []).filter(a => !isApiApp(a.app) && a.launchSupported
+    && a.installed === true && !a.running && !entries.some(w => w.app === a.app)).map(a => a.app);
   return { entries, missingAgents };
 }
 // Same action whether a window row is tapped in the sheet or in the tablet rail.
@@ -340,8 +341,8 @@ function showWindows() {
     const plan = appPlans[w.app] ? `<span class="winPlan">${esc(appPlans[w.app])}</span>` : '';
     return `<button class="opt ${w.app === currentApp ? 'cur' : ''}" data-win="${esc(w.id)}"><span class="optLogo" data-logo="${esc(w.app)}"></span><span class="lbl">${esc(software)}${plan}</span><span data-latency="${esc(w.id)}">${latencyMarkup(w.id)}</span></button>`;
   }).join('');
-  const launchRow = missingAgents.length ? `<button class="opt" data-launch-missing="${missingAgents.join(',')}"><span class="lbl">${I18N.tr('启动未打开的 Agent')}<span class="sub">${esc(missingAgents.map(a => ({ cursor: 'Cursor', devin: 'Devin', codex: 'Codex' })[a]).join(I18N.lang === 'en' ? ', ' : '、'))}</span></span><span>›</span></button>` : '';
-  openSheet('windows', `<h3>切换 Agent</h3>${rows || '<div class="hint">没有找到窗口</div>'}${launchRow}`);
+  const launchRow = missingAgents.length ? `<button class="opt" data-launch-missing="${missingAgents.join(',')}"><span class="lbl">${I18N.tr('启动未打开的 Agent')}<span class="sub">${esc(missingAgents.map(a => agentNames[a]).join(I18N.lang === 'en' ? ', ' : '、'))}</span></span><span>›</span></button>` : '';
+  openSheet('windows', `<h3>切换 Agent</h3>${rows || `<div class="hint">${I18N.tr('暂无可用 Agent')}</div>`}${launchRow}`);
   measureLatency(entries.map(w => w.id));
 }
 
@@ -472,33 +473,40 @@ $('pickEditor').onclick = startEditor;
 function showComputerActions(id, app = '') {
   const entry = ovList.find(e => e.id === id);
   const list = ovSt.get(id)?.data?.windows || [];
-  const link = linkForComputerKey(entry.c.key);
-  const catalog = link.metadata.get('agentCatalog')?.agents || [];
+  if (!entry?.c) return;
+  const metadata = linkForComputerKey(entry.c.key)?.metadata;
+  const catalog = metadata?.get('agentCatalog')?.agents || [];
   app ||= list.find(w => w.windowId === entry.c.windowId)?.app || list[0]?.app || 'cursor';
-  const names = agentNames;
   const attr = `data-computer-id="${esc(id)}"`;
-  const serviceApps = new Set((link.metadata.get('windows')?.list || []).map(w => w.app));
+  const services = metadata?.get('windows')?.list || [];
   const agentRank = key => {
     const info = catalog.find(a => a.app === key);
-    const ready = isApiApp(key) ? serviceApps.has(key) : list.some(w => w.app === key);
+    const ready = services.some(w => w.app === key) || list.some(w => w.app === key && (!isApiApp(key) || w.projectAddressed));
     if (ready || info?.running) return 0;
     if (info?.installed === true) return 1;
     return 2;
   };
-  const tabs = Object.entries(names).sort(([a], [b]) => agentRank(a) - agentRank(b)).map(([key, name]) => {
+  const tabs = Object.keys(agentNames).sort((a, b) => agentRank(a) - agentRank(b)).map(key => {
+    const name = agentNames[key];
     const rank = agentRank(key);
-    const icon = typeof ovAg === 'function' ? ovAg(key) : '';
+    const icon = ovAg(key);
     const stateCls = rank === 0 ? ' isReady' : rank === 2 ? ' isUnavailable' : '';
     return `<button type="button" class="paramBtn${stateCls}${key === app ? ' cur' : ''}" data-computer-app="${key}" ${attr} aria-pressed="${key === app}">${icon}<span class="agentTabLabel">${name}</span><span class="agentTabDot" aria-hidden="true"></span></button>`;
   }).join('');
   const projects = list.filter(w => w.app === app);
-  const targetAttr = w => `data-computer-target="${esc(JSON.stringify({ computer: id, win: w.win, windowId: w.windowId }))}"`;
-  const selected = projects.find(w => w.windowId === entry.c.windowId) || projects[0];
-  const service = isApiApp(app) && link.metadata.get('windows')?.list.find(w => w.app === app);
-  const target = isApiApp(app) ? (service ? { win: service.id, windowId: selected?.windowId || '' } : null) : selected;
+  const targetAttr = w => `data-computer-target="${esc(JSON.stringify(w.projectAddressed
+    ? ovTarget({ ...w, comp: id }) : { computer: id, win: w.win, windowId: w.windowId }))}"`;
+  const addressed = projects.filter(w => w.projectAddressed);
+  const unscoped = projects.filter(w => !w.projectAddressed);
+  const selected = unscoped.find(w => w.windowId === entry.c.windowId) || unscoped[0];
+  const service = services.find(w => w.app === app);
+  const target = isApiApp(app) ? service && { win: service.id, windowId: selected?.windowId || '' }
+    : selected || service && { win: service.id, windowId: '' };
+  const choices = addressed.map(w => `<button class="opt" data-computer-action ${targetAttr(w)}><span class="lbl ovRaw">${esc(w.project)}<span class="sub">${esc(w.transportLabel)}</span></span></button>`).join('');
   const agent = catalog.find(a => a.app === app);
-  const missing = `<p class="hint">${esc(I18N.tr(agent?.reason || '请先打开此 Agent'))}</p>${agent?.installed === true && !agent.running && agent.launchSupported ? `<button class="opt" data-computer-launch="${app}" ${attr}>${I18N.tr('启动')} ${names[app]}</button>` : ''}`;
-  openSheet('computer-actions', `<h3>${I18N.tr('项目与会话')}</h3><p class="hint">${esc(entry.name)}</p><div class="pSec">${I18N.tr('选择 Agent')}</div><div class="computerAgentTabs">${tabs}</div>${target ? `<button class="opt" data-computer-action ${targetAttr(target)}>${I18N.tr('项目与会话')}</button>` : missing}`);
+  const hint = agentAvailabilityNote(agent);
+  const missing = `${hint ? `<p class="hint">${esc(hint)}</p>` : ''}${agent?.installed === true && !agent.running && agent.launchSupported ? `<button class="opt" data-computer-launch="${esc(app)}" ${attr}>${I18N.tr('启动')} ${esc(agentNames[app])}</button>` : ''}`;
+  openSheet('computer-actions', `<h3>${I18N.tr('项目与会话')}</h3><p class="hint">${esc(entry.name)}</p><div class="pSec">${I18N.tr('选择 Agent')}</div><div class="computerAgentTabs">${tabs}</div>${target ? `<button class="opt" data-computer-action ${targetAttr(target)}>${I18N.tr('项目与会话')}</button>` : ''}${choices || (target ? '' : missing)}`);
 }
 function showComputerFiles() {
   const state = computerFiles, dir = state.directory;
@@ -1355,11 +1363,11 @@ function showAgentManager(refresh = false) {
       return `<label class="opt agentManageRow"><span class="optLogo" data-logo="opencode"></span><span class="lbl">OpenCode<span class="sub">${esc(I18N.tr(note))}</span></span>${a.installed === true ? `<input type="checkbox" data-agent-start="opencode" aria-label="OpenCode" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label>`;
     }
     if (a.onDemand) {
-      const note = a.installed ? '按需运行，无需启动' : a.reason || '未安装';
+      const note = ready ? '已连接' : agentAvailabilityNote(a) || (a.installed ? '按需运行，无需启动' : '未安装');
       return `<label class="opt agentManageRow"><span class="optLogo" data-logo="${esc(a.app)}"></span><span class="lbl">${esc(a.name)}<span class="sub">${esc(I18N.tr(note))}</span></span></label>`;
     }
-    const note = connLaunchNote(a) || (ready ? '已连接' : a.running ? '已运行，请开启调试端口' : a.reason || (a.installed === null ? '安装状态待确认' : '未启动'));
-    return `<label class="opt agentManageRow"><span class="cTile cBrand agentManageLogo"><img class="on-dark" src="logo-${a.app}-dark.svg" alt=""><img class="on-light" src="logo-${a.app}-light.svg" alt=""></span><span class="lbl">${esc(a.name)}<span class="sub">${esc(I18N.tr(note))}</span></span>${a.installed === true ? `<input type="checkbox" data-agent-start="${a.app}" aria-label="${esc(a.name)}" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label><details data-compatibility-app="${a.app}" ${compatibilityOpen.has(compatibilityKey(a.app)) ? 'open' : ''}><summary>${esc(I18N.tr('版本与适配'))}</summary><pre class="hint">${esc(compatibilityText(a.app))}</pre><button class="opt" data-compatibility-refresh="${a.app}">${esc(I18N.tr('重新检查适配'))}</button></details>`;
+    const note = ready ? '已连接' : connLaunchNote(a) || agentAvailabilityNote(a) || (a.installed === null ? '安装状态待确认' : '');
+    return `<label class="opt agentManageRow"><span class="cTile cBrand agentManageLogo"><img class="on-dark" src="logo-${a.app}-dark.svg" alt=""><img class="on-light" src="logo-${a.app}-light.svg" alt=""></span><span class="lbl">${esc(a.name)}${note ? `<span class="sub">${esc(I18N.tr(note))}</span>` : ''}</span>${a.installed === true ? `<input type="checkbox" data-agent-start="${a.app}" aria-label="${esc(a.name)}" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label><details data-compatibility-app="${a.app}" ${compatibilityOpen.has(compatibilityKey(a.app)) ? 'open' : ''}><summary>${esc(I18N.tr('版本与适配'))}</summary><pre class="hint">${esc(compatibilityText(a.app))}</pre><button class="opt" data-compatibility-refresh="${a.app}">${esc(I18N.tr('重新检查适配'))}</button></details>`;
   };
   openSheet('agent-manager', `<h3>Agent 管理</h3><p class="hint">${esc(currentComputer()?.name || I18N.tr('当前电脑'))} · ${I18N.tr('选择仅记录启动偏好，不会关闭正在运行的 Agent。')}</p>
     <div class="optRow"><button class="opt" data-act="agentRefresh">重新检测</button><button class="opt" data-act="agentBack">返回菜单</button></div>

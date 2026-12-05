@@ -24,3 +24,8 @@ Claude Code
           claude-code 2.1.334), packaged asset: resources/claude-logo.svg
   Notes:  Claude spark mark, original #D97757 fill kept for both tiles (dark and light files are identical).
           Only the width/height/style attributes were removed; geometry unchanged.
+
+Antigravity
+  Source: Google Antigravity Press Assets (https://antigravity.google/press)
+  File:   antigravity-icon__full-color.svg
+  Notes:  Original transparent full-color icon, shared across both themes.

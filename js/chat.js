@@ -261,43 +261,22 @@ function paintThinking(el, it) {
 // expandable command or diff. Tap the row to expand; file chips open the file viewer.
 function cleanShellCommand(raw) {
   const s = String(raw || '').trim();
-  const stripped = s.replace(/^\/(?:usr\/)?bin\/(?:bash|sh|zsh)\s+-[a-z]*c\s+/i, '').trim();
+  const stripped = s.replace(/^(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh)\s+-[a-z]*c\s+(?:--\s+)?/i, '').trim();
   if ((stripped.startsWith('"') && stripped.endsWith('"')) || (stripped.startsWith("'") && stripped.endsWith("'"))) {
     return stripped.slice(1, -1).trim();
   }
   return stripped || s;
 }
 
-function classifyToolAction(it) {
-  const raw = String(it.t || it.cmd || '').trim();
-  const live = Boolean(it.live || it.done === false || it.status === 'running' || it.status === 'in_progress');
-  if (it.kind === 'edit' || it.diff?.length || it.add != null || it.del != null) {
-    return { kind: 'edit', badge: '改文件', title: it.f || raw || TOOL_LABEL.edit, live };
-  }
-  const mcpMatch = raw.match(/^(?:codex_apps|mcp)\s*[·.:/]\s*([a-z0-9_-]+)\.([a-z0-9_-]+)(.*)$/i);
-  if (mcpMatch) {
-    const [, server, fn, tail] = mcpMatch;
-    const isRead = /read|list|get|status|observe|screenshot|describe/i.test(fn);
-    const isCtrl = /control|act|send|save|create|open|close|submit|start|cancel|approve|retry/i.test(fn);
-    const badge = isRead ? '远程读取' : isCtrl ? '远程控制' : 'MCP';
-    const fnLabel = fn === 'ra_read' ? '读取' : fn === 'ra_control' ? '控制' : fn;
-    return { kind: 'mcp', badge, title: `${server} · ${fnLabel}${tail ? ' ' + tail.trim() : ''}`, live };
-  }
-  if (it.kind === 'command' || it.cmd || /^\/(?:usr\/)?bin\/(?:bash|sh|zsh)\b/i.test(raw)) {
-    return { kind: 'cmd', badge: live ? '运行中' : '命令', title: cleanShellCommand(raw || TOOL_LABEL.command), live };
-  }
-  if (it.kind === 'read' || it.kind === 'search' || it.kind === 'explore') {
-    const label = TOOL_LABEL[it.kind] || '读取';
-    return { kind: 'read', badge: label, title: raw || label, live };
-  }
-  return { kind: 'other', badge: live ? '运行中' : '工具', title: raw || TOOL_LABEL.other || '工具', live };
-}
-
 function renderTool(el, it) {
-  const meta = classifyToolAction(it);
+  const meta = transcriptAction(it);
+  const live = transcriptToolStatus(it) === 'live';
+  const title = meta.kind === 'cmd' ? cleanShellCommand(it.cmd || meta.title) : meta.title;
   el.dataset.toolKind = meta.kind;
-  el.classList.toggle('tool-live', meta.live);
-  const badgeHtml = `<span class="tbadge">${esc(I18N.tr(meta.badge))}</span>`;
+  el.classList.toggle('tool-live', live);
+  const badgeHtml = `<span class="tbadge">${esc(I18N.tr(live ? '运行中' : meta.badge))}</span>`;
+  const metrics = it.d ? `<span class="dur">${esc(it.d)}</span>`
+    : Number.isInteger(it.exitCode) ? `<span class="tool-exit" data-ok="${it.exitCode === 0}">${it.exitCode === 0 ? '✓' : '!'} ${it.exitCode}</span>` : '';
   const fileRef = (f, r) => f + (r ? ':' + ((String(r).match(/\d+/) || [''])[0]) : '');
   const chips = (it.chips || []).map((c, index) => {
     const isFile = it.f && (c === it.f || c.startsWith(it.f + ' ') || c.startsWith(it.f + '#'));
@@ -305,13 +284,13 @@ function renderTool(el, it) {
     return `<code class="chip"${path ? ` data-file="${esc(path)}"` : ''}>${esc(c)}${isFile && it.r ? ' ' + esc(it.r) : ''}</code>`;
   }).join('');
   if (it.lazy && !it.details) {
-    el.innerHTML = `<div class="trow toggle" data-ttoggle data-lazy="1">${badgeHtml}<span class="tl">${esc(meta.title)}</span><span class="chev">▸</span></div>`;
+    el.innerHTML = `<div class="trow toggle" data-ttoggle data-lazy="1">${badgeHtml}<span class="tl">${esc(title)}</span>${metrics}<span class="chev">▸</span></div>`;
     return;
   }
-  if (it.kind === 'command' || it.lazy && it.kind !== 'edit') {
-    const cmd = it.cmd || '';
+  if (['cmd', 'mcp'].includes(meta.kind) || it.lazy && it.kind !== 'edit') {
+    const cmd = it.cmd ? cleanShellCommand(it.cmd) : '';
     const output = it.output || '';
-    el.innerHTML = `<div class="trow toggle" data-ttoggle${it.lazy ? ' data-lazy="1"' : ''}>${badgeHtml}<span class="tl">${esc(meta.title)}</span>${it.d ? `<span class="dur">${esc(it.d)}</span>` : ''}${it.lazy || cmd || output ? '<span class="chev">▸</span>' : ''}</div>`
+    el.innerHTML = `<div class="trow toggle" data-ttoggle${it.lazy ? ' data-lazy="1"' : ''}>${badgeHtml}<span class="tl">${esc(title)}</span>${metrics}${it.lazy || cmd || output ? '<span class="chev">▸</span>' : ''}</div>`
       + (cmd ? `<pre class="tcmd">${esc(cmd)}</pre>` : '')
       + (output ? `<pre class="tcmd">${esc(output)}</pre>` : '');
     return;
@@ -354,6 +333,8 @@ function patchToolRow(el, fresh) {
       if (follow) k.scrollTop = k.scrollHeight;
     }
   });
+  el.classList.toggle('tool-live', fresh.classList.contains('tool-live'));
+  el.dataset.toolKind = fresh.dataset.toolKind;
   return true;
 }
 
@@ -452,7 +433,7 @@ function renderItem(it, readOnly = false) {
     if (it.kind && (it.src === 'devin' || it.src === 'codex' || isApiApp(it.src)
       || it.src === 'cursor' && (it.kind === 'command' || it.kind === 'edit' && it.diff?.length))) {
       renderTool(el, it); el.classList.add('toolrow');
-      if (it.lazy ? openCodeTools.has(it.i) : it.kind !== 'command' || it.keep) el.classList.add('open');
+      if (transcriptToolStatus(it) === 'live' || (it.lazy ? openCodeTools.has(it.i) : it.kind !== 'command' || it.keep)) el.classList.add('open');
     }
     else {
       el.innerHTML = `<div class="txt">${esc(it.t || '')}</div>`;

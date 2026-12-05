@@ -24,11 +24,18 @@ function Markup({ as = 'span', content, ...attrs }) {
   return h(as, { ...attrs, dangerouslySetInnerHTML: { __html: content } });
 }
 
+function SectionHeading({ label, count, detail, tone = '' }) {
+  return html`<div class="ov-section-heading" data-ov-status-group=${tone}>
+    <h2>${label}</h2>${count != null && html`<span class="ov-section-count">${count}</span>`}
+    ${detail && html`<span class="ov-section-detail">${detail}</span>`}
+  </div>`;
+}
+
 function StatusPills({ items, selected }) {
   return items.map(({ value, label, count, color }) => html`
     <button key=${value} type="button" data-ov="status" data-v=${value}
       aria-pressed=${selected === value} style=${ { '--stat-color': color } }>
-      <i class="ov-d" aria-hidden="true"></i><b>${count}</b><em>${label}</em>
+      <em>${label}</em><b>${count}</b>
     </button>`);
 }
 
@@ -55,5 +62,5 @@ function ViewSwitch({ view, list, graph }) {
       aria-pressed=${view === value}>${value === 'list' ? list : graph}</button>`);
 }
 
-globalThis.RaOverviewViews = { html, render, CardBody, Markup, StatusPills, OverviewTabs, OverviewFilters, ViewSwitch };
+globalThis.RaOverviewViews = { html, render, CardBody, Markup, SectionHeading, StatusPills, OverviewTabs, OverviewFilters, ViewSwitch };
 ovRender();

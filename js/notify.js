@@ -241,7 +241,9 @@ let winBinding = null;
 function winTargetReady(target) {
   const current = currentComputer();
   return authed && windowReady && !selectedConversation.navigation && current?.id === target.computer
-    && current.windowId === target.windowId && (target.threadId === undefined || current.threadId === target.threadId) && currentApp === target.win.split(':')[0];
+    && current.windowId === target.windowId && (target.threadId === undefined || current.threadId === target.threadId)
+    && (target.windowId !== 'desktop' || !target.project || linkForComputerKey(current.key)?.binding?.projectRoot === target.project.root)
+    && currentApp === target.win.split(':')[0];
 }
 function finishWinBinding(error, nextTarget) {
   const binding = winBinding;

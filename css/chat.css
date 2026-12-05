@@ -65,7 +65,7 @@ body[data-app="fusion"] .appAvatar, body.fusion header #title .appAvatar { backg
 [data-logo="devin"], .railRow[data-app="devin"] .railLogo { background-image: url(../logo-devin-dark.svg); }
 [data-logo="codex"], .railRow[data-app="codex"] .railLogo { background-image: url(../logo-codex-dark.svg); }
 [data-logo="opencode"], body[data-app="opencode"] .appAvatar { background-image: url(../logo-opencode.svg); }
-[data-logo="agy"], .railRow[data-app="agy"] .railLogo, body[data-app="agy"] .appAvatar { background-image: url(../logo-agy.svg?v=570); }
+[data-logo="agy"], .railRow[data-app="agy"] .railLogo, body[data-app="agy"] .appAvatar { background-image: url(../logo-agy.svg?v=583); }
 [data-logo="claude"], .railRow[data-app="claude"] .railLogo, body[data-app="claude"] .appAvatar { background-image: url(../logo-claude-dark.svg); }
 .opencodeQuestion fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 8px 0; padding: 10px; }
 .opencode-option { display: flex; align-items: start; gap: 8px; margin: 10px 0; }
@@ -375,7 +375,7 @@ div.math { display: block; margin: .35em 0; text-align: center; }
 /* Tool rows: scannable cards with color-coded left rails for edits and commands. */
 .tool, .toolrow {
   font-size: 13px; color: var(--fg-2); background: var(--s1); border: 1px solid var(--line-2);
-  border-left: 3px solid var(--line-3); border-radius: var(--r-md); padding: 8px 11px; max-width: 100%;
+  border-left: 3.5px solid var(--tool-read, var(--line-3)); border-radius: 11px; padding: 8px 11px; max-width: 100%;
 }
 .toolrow:has(.tdiff, .stat.add, .stat.del) { border-left-color: var(--status-done); }
 .toolrow:has(.tcmd) { border-left-color: var(--accent); }
@@ -590,7 +590,7 @@ body.kb footer { padding-bottom: 8px; }
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   min-height: 18px; padding: 2px 10px 0; min-width: 0;
 }
-#footerStatus:not(:has(#msg:not(:empty):not(.quiet), #termStatus:not([hidden]), #elapsed:not([hidden]), #perfChip:not([hidden]), #changeNotice:not([hidden]))) { display: none; }
+#footerStatus:not(:has(#msg:not(:empty):not(.quiet), #termStatus:not([hidden]), #elapsed:not([hidden]), #perfChip:not([hidden]))) { display: none; }
 #composeStatus, #composeMetrics, #composeMetricsRight { display: contents; }
 #msg, #termStatus { flex: 1; min-width: 0; font-size: 11.5px; color: var(--fg-4); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #msg:empty, #msg.quiet { display: none; }
@@ -727,18 +727,9 @@ body.term #footerStatus {
 body.term #footerStatus:not(:has(#termStatus:not([hidden]))) { display: none; }
 body.term #termStatus { font-size: 10px; }
 body.term .composerBox:has(#termStatus:not([hidden])) { margin-top: 24px; }
-#changeNotice {
-  display: flex; flex: none; align-items: center; margin-left: auto;
-  padding: 2px 7px 0; border-radius: 8px 8px 0 0; background: var(--s1);
-}
-#changeNotice button {
-  display: flex; align-items: center; gap: 3px; min-height: 20px; padding: 0 3px;
-  font-size: 11px; background: transparent; color: var(--fg-3);
-}
-#changeNotice svg { width: 14px; height: 14px; }
 #footerStatus #composeStatus:not(:has(#msg:not(:empty):not(.quiet), #termStatus:not([hidden]), #retryChat:not([hidden]), #elapsed:not([hidden]))) { display: none; }
 
-/* Fixed space above the composer keeps notice/metric visibility from moving the transcript. */
+/* Keep the existing generation metrics separate from the composer. */
 body.chatmode .composerBox { margin-top: 44px; }
 body.chatmode #footerStatus {
   position: absolute; bottom: 100%; left: 8px; right: 8px; height: 44px;
@@ -757,7 +748,6 @@ body.chatmode #composeMetrics {
 }
 body.chatmode #composeMetricsRight { display: flex; align-items: center; gap: 10px; margin-left: auto; }
 body.chatmode #elapsed { order: 0; flex: none; font-size: 11px; }
-body.chatmode #changeNotice { padding: 0; background: transparent; border-radius: 0; }
 body.chatmode #perfChip { min-height: 20px; padding: 0 6px; font-size: 11px; line-height: 20px; }
 body.chatmode #perfPanel { right: 0; left: auto; transform: none; }
 
@@ -860,26 +850,31 @@ body.conv #items code[data-file] { max-width: 100%; overflow-wrap: anywhere; }
 }
 
 /* Search and filtering keep the conversation's original message DOM intact. */
-#chatSearch { display: grid; flex: none; gap: 4px; padding: 4px 10px 6px; border-bottom: 1px solid var(--line-2); }
-.chat-search-line, .chat-filter-chips { display: flex; align-items: center; gap: 4px; min-width: 0; }
-#chatQuery {
-  flex: 1; min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid var(--line-2);
-  border-radius: var(--r-sm); background: var(--s1); color: var(--fg); font-size: 16px;
-}
-#chatMatchCount { flex: none; color: var(--fg-3); font-size: 12px; font-variant-numeric: tabular-nums; }
-#chatSearch button { min-height: 36px; padding: 0 9px; border-radius: var(--r-sm); color: var(--fg-2); background: var(--s1); }
+#listWrap:has(#chatSearch:not([hidden])) #list::before { flex: 0 0 0; }
+#chatSearch { display: grid; flex: none; gap: 7px; padding: 8px 12px;
+  background: var(--s1); border-bottom: 1px solid var(--line-2); box-shadow: var(--shadow-1); }
+#chatSearch[hidden] { display: none; }
+.chat-search-line, .chat-filter-chips { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.chat-search-field { display: flex; flex: 1; align-items: center; gap: 5px; padding-inline: 8px; min-width: 0;
+  min-height: 36px; border: 1px solid var(--line-2); border-radius: var(--r-sm); background: var(--bg); color: var(--fg-3); }
+.chat-search-field:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; }
+.chat-search-field svg { flex: none; }
+#chatQuery { flex: 1; min-width: 0; padding: 3px 0; border: 0; outline: 0; background: transparent; color: var(--fg-hi); font-size: 16px; }
+#chatMatchCount { flex: none; color: var(--fg-2); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
+#chatSearch button { min-height: 32px; min-width: 30px; padding: 0 7px; border-radius: var(--r-sm); color: var(--fg-2); background: var(--s2); }
 #chatSearch button:disabled { opacity: .5; }
 .chat-filter-chips { flex-wrap: wrap; }
-#chatSearch .chat-filter-chips button { min-height: 32px; border: 1px solid var(--line); border-radius: var(--r-pill); font-size: 12px; }
+#chatSearch .chat-filter-chips button { min-height: 29px; border: 1px solid transparent; border-radius: var(--r-pill); font-size: 12px; font-weight: 650; }
 #chatSearch .chat-filter-chips [aria-pressed="true"], #chatSearchToggle[aria-expanded="true"] { color: var(--accent-text); background: var(--accent-tint); }
+#chatSearch .chat-filter-chips [aria-pressed="true"] { border-color: var(--accent-tint-2); }
 #chatSearchToggle { display: none; }
 body.chatmode #chatSearchToggle { display: grid; place-items: center; flex: none; padding: 0; width: 34px; min-height: 36px; color: var(--fg-2); }
 body.chatmode #chatSearchToggle[aria-expanded="true"] { color: var(--accent-text); }
 #items > :is(.transcript-filtered, .tool-group-folded) { display: none; }
 #items .tool-group-toggle {
-  display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 36px;
-  margin-block: 5px; padding: 6px 11px; border: 1px solid var(--line-2); border-left: 3px solid var(--line-3);
-  border-radius: var(--r-md); color: var(--fg-2); background: var(--s1); font-size: 12.5px; font-weight: 500; text-align: left;
+  display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 36px; gap: 6px 10px;
+  margin-block: 5px; padding: 6px 11px; border: 1px solid var(--line-2); border-left: 3.5px solid var(--tool-read, var(--line-3));
+  border-radius: 11px; color: var(--fg-2); background: var(--s1); font-size: 12.5px; font-weight: 500; text-align: left;
 }
 #items .tool-group-toggle::after { content: "▸"; color: var(--fg-3); }
 #items .tool-group-toggle[aria-expanded="true"]::after { content: "▾"; }
@@ -898,18 +893,13 @@ body.term #screenView #view { min-height: 0; }
 :root { --tool-mcp: #22D3EE; --tool-mcp-tint: rgba(34, 211, 238, .14); --tool-read: var(--line-3); }
 :root[data-theme="light"] { --tool-mcp: #0891B2; --tool-mcp-tint: rgba(8, 145, 178, .12); --tool-read: #94A3B8; }
 
-.tool, .toolrow {
-  border-left: 3.5px solid var(--tool-read);
-  border-radius: 11px;
-  padding: 8px 11px;
-}
 .toolrow[data-tool-kind="edit"] { border-left-color: var(--status-done); }
 .toolrow[data-tool-kind="cmd"] { border-left-color: var(--accent); }
 .toolrow[data-tool-kind="mcp"] { border-left-color: var(--tool-mcp); }
 .toolrow[data-tool-kind="read"], .toolrow[data-tool-kind="other"] { border-left-color: var(--tool-read); }
 .toolrow.tool-live {
-  border-left-color: var(--status-wait);
   border-color: color-mix(in srgb, var(--status-wait) 38%, var(--line-2));
+  border-left-color: var(--status-wait-emphasis);
   background: color-mix(in srgb, var(--status-wait) 9%, var(--s1));
 }
 .toolrow .tbadge {
@@ -922,16 +912,14 @@ body.term #screenView #view { min-height: 0; }
 .toolrow[data-tool-kind="mcp"] .tbadge { background: var(--tool-mcp-tint); color: var(--tool-mcp); }
 .toolrow.tool-live .tbadge { background: var(--status-wait-tint); color: var(--status-wait-text, var(--status-wait)); }
 
-#items .tool-group-toggle {
-  border-left: 3.5px solid var(--tool-read);
-  border-radius: 11px;
-  gap: 6px 10px;
-}
 #items .tool-group-toggle.tg-rich {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
   padding: 8px 11px; gap: 6px 8px;
 }
-#items .tool-group-toggle.tg-rich::after { grid-column: 2; grid-row: 1; justify-self: end; }
+#items .tool-group-toggle.tg-rich::after { content: none; }
+#items .tool-group-toggle .tg-disclosure { color: var(--fg-3); font-size: 11px; white-space: nowrap; }
+#items .tg-disclosure::after { content: " ▸"; }
+#items [aria-expanded="true"] > .tg-disclosure::after { content: " ▾"; }
 #items .tool-group-toggle .tg-head { grid-column: 1; grid-row: 1; display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 650; color: var(--fg-hi); }
 #items .tool-group-toggle .tg-ok { color: var(--status-done); font-weight: 800; flex: none; }
 #items .tool-group-toggle .tg-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -944,21 +932,23 @@ body.term #screenView #view { min-height: 0; }
 #items .tool-group-toggle .tg-pill[data-k="cmd"] { background: var(--accent-tint); color: var(--accent-text); }
 #items .tool-group-toggle .tg-pill[data-k="edit"] { background: var(--status-done-tint); color: var(--status-done); }
 
-/* Floating Diff pill above the composer (old UI position, upgraded contrast); keep #pickDiff off #chatTools. */
+/* Session changes have their own row ahead of the generation metrics. */
 #chatTools #pickDiff { display: none !important; }
-body.chatmode #changeNotice {
-  padding: 0; background: var(--s1); border: 1px solid var(--line-2);
-  border-left: 3.5px solid var(--status-done); border-radius: 999px;
-  box-shadow: var(--shadow-1);
+body:not(.chatmode) #changeNotice, #changeNotice[hidden] { display: none; }
+#changeNotice {
+  background: var(--s1); border: 1px solid var(--line-2); border-inline-start: 3.5px solid var(--status-done);
+  border-radius: var(--r-md); box-shadow: var(--shadow-1); flex: none;
 }
-body.chatmode #changeNotice button {
-  min-height: 24px; padding: 1px 9px 1px 7px; gap: 5px;
-  font-size: 11.5px; font-weight: 600; color: var(--fg-hi);
-}
-body.chatmode #changeNotice svg { color: var(--status-done); }
-body.chatmode #changeNotice .cn-go {
-  color: var(--accent-text); font-weight: 700; margin-left: 2px;
-}
-
-/* Search & filter panel light/dark clarity */
-#chatSearch { background: var(--s1); box-shadow: var(--shadow-1); }
+#changeNotice button { display: flex; align-items: center; width: 100%; min-height: 38px; padding: 4px 9px;
+  gap: 6px; background: transparent; color: var(--fg-hi); font-size: 12px; font-weight: 650; text-align: start; }
+#changeNotice .cn-icon { display: grid; place-items: center; width: 22px; height: 22px; flex: none;
+  border-radius: var(--r-sm); color: var(--status-done); background: var(--status-done-tint); font-size: 16px; }
+#changeNotice .cn-stat { padding: 1px 5px; border-radius: var(--r-pill); font-size: 11px; font-variant-numeric: tabular-nums; }
+#changeNotice .cn-stat.add { color: var(--status-done); background: var(--status-done-tint); }
+#changeNotice .cn-stat.del { color: var(--status-err); background: var(--status-err-tint); }
+#changeNotice .cn-go { padding: 3px 6px; margin-inline-start: auto; border-radius: var(--r-pill);
+  background: var(--accent-tint); color: var(--accent-text); font-weight: 700; white-space: nowrap; }
+.tool-exit { color: var(--status-err); font-weight: 650; font-size: 11px; }
+.tool-exit[data-ok="true"] { color: var(--status-done); }
+.toolrow.tool-live .tcmd { border-color: var(--status-wait-tint); }
+:root[data-theme="light"] .human .bubble { background: var(--accent-text); color: var(--s1); }

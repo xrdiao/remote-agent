@@ -727,7 +727,7 @@ function pendingEchoEls() {
     return el;
   });
 }
-const executionRecordsShown = () => store.get('show-execution-' + currentApp) === '1';
+const executionRecordsShown = () => (store.get('show-execution-' + currentApp) ?? (currentApp === 'codex' ? '1' : '0')) === '1';
 function executionRecord(it) {
   return it.k === 'tool' && (it.execution || ['command', 'read', 'search', 'explore'].includes(it.kind)
     || String(it.i).includes(':exec:'));
@@ -742,7 +742,7 @@ function visibleChatItems(items, busy, retained = new Set(), filter = 'all') {
     if (!executionRecord(it)) return !(it.k === 'tool' && it.done);
     const attention = it.keep || it.b?.some(b => /^(?:run(?! in background)|allow|approve|reject|deny|retry|confirm|continue|accept)\b|^(?:运行|允许|批准|拒绝|重试|确认|继续|接受)/i.test(b))
       || /(?:^|\n)\s*(?:error\b|failed\b|permission denied\b|(?:(?:process|command) )?exit(?:ed)?(?: with)? code[: ]+[1-9]\d*|错误|失败|拒绝)/i.test([it.t, it.output].filter(Boolean).join('\n'));
-    return shown || attention || (!it.done && n >= latestTurn);
+    return shown || attention || transcriptToolStatus(it) === 'live' || (!it.done && n >= latestTurn);
   });
 }
 function toggleExecutionRecords() {
@@ -752,9 +752,7 @@ function toggleExecutionRecords() {
 }
 function setRenderedChat(chat) {
   lastChat = chat;
-  $('pickDiff').hidden = !(chat?.changed > 0 || chat?.items?.some(it =>
-    it.k === 'tool' && it.kind === 'edit' && (it.f || it.diff?.length)
-    || it.k === 'assistant' && it.actions?.includes('view-changes')));
+  $('pickDiff').hidden = true;
   document.dispatchEvent(new Event('ra-ui:chat'));
 }
 function renderChat(chat, stale, loading = false, keepReading = true, historyInsertion = false) {
@@ -913,6 +911,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     const bodyKey = JSON.stringify([body, thoughtFull.get(it.i)]);
     if (hit?.bodyKey === bodyKey && hit.key !== null) {
       paintItemActions(hit.el, it);
+      if (it.k === 'tool') hit.el.classList.toggle('tool-live', transcriptToolStatus(it) === 'live');
       hit.key = key;
       return hit.el;
     }
@@ -928,7 +927,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
       return hit.el;
     }
     if (it.k === 'tool' && hit?.el.classList.contains('toolrow')) {
-      const open = it.lazy ? openCodeTools.has(it.i) : hit.el.classList.contains('open');
+      const open = transcriptToolStatus(it) === 'live' || (it.lazy ? openCodeTools.has(it.i) : hit.el.classList.contains('open'));
       el.classList.toggle('open', open);
       const chev = el.querySelector('.chev');
       if (chev) chev.textContent = open ? '▾' : '▸';
@@ -1352,11 +1351,17 @@ function renderQueue(busy, queued, subs = [], readonly = false, changed = 0, qCo
     html += `<div class="qhRow"><button class="qh fold" data-qfold aria-expanded="${queueOpen}">${queueOpen ? '▾' : '▸'} <span>排队中 ${queue.count} 条</span></button>${queueClearButton(queue)}</div>`;
     if (queueOpen) html += queuedMessagesHtml(queue);
   }
-  const notice = $('changeNotice');
-  notice.hidden = !changed || readonly || hiddenChangeNotices.has(changeNoticeKey());
-  if (!notice.hidden) {
-    const label = esc(I18N.tr(`改动了 ${changed} 个文件 ›`));
-    notice.innerHTML = `<button data-changes title="${label}" aria-label="${label}">${fileEntryIcon(false)}<span class="cn-txt">${esc(I18N.tr('\u6539\u52a8'))} <b>${changed}</b> ${esc(I18N.tr('\u4e2a\u6587\u4ef6'))}</span><span class="cn-go">Diff \u25b8</span></button>`;
+  const notice = $('changeNotice'), stats = lastChat?.changes;
+  const hidden = !changed || chatStale || readonly || hiddenChangeNotices.has(changeNoticeKey());
+  if (notice.hidden !== hidden) noteChatLayoutChange();
+  notice.hidden = hidden;
+  if (!hidden) {
+    const label = I18N.lang === 'en' ? `${changed} changed files` : `改动 ${changed} 个文件`;
+    const markup = `<button type="button" data-changes><span class="cn-icon" aria-hidden="true">±</span><span class="cn-txt">${esc(label)}</span>`
+      + (Number.isFinite(stats?.add) ? `<span class="cn-stat add">+${stats.add}</span>` : '')
+      + (Number.isFinite(stats?.del) ? `<span class="cn-stat del">−${stats.del}</span>` : '')
+      + `<span class="cn-go">${I18N.tr('查看 Diff')} ▸</span></button>`;
+    if (notice.innerHTML !== markup) notice.innerHTML = markup;
   }
   if (append) html += `<div class="q"><span class="qt">${esc(append.t)}</span><span class="sub">${esc(
     append.state === 'CANCELLED' ? '原生追加已取消' : append.disposition === 'same_turn' ? '原生结果确认同轮追加' : '原生结果确认下一轮')}</span></div>`;

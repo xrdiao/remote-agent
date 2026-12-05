@@ -5,6 +5,14 @@ const I18N = (() => {
   const lang = saved === 'zh' || saved === 'en' ? saved : /^zh\b/i.test(navigator.language || '') ? 'zh' : 'en';
 
   const EN = {
+    '远程读取': 'Remote read', '远程控制': 'Remote control', '读取状态': 'Read status', '执行控制指令': 'Run control action',
+    '改文件': 'Edit', '展开明细': 'Show steps', '收起明细': 'Hide steps', '查看 Diff': 'View diff',
+    '暂无可用 Agent': 'No agents available yet',
+    '请在电脑上安装 Antigravity CLI': 'Install Antigravity CLI on the computer',
+    '请在电脑上安装 Antigravity 桌面应用': 'Install the Antigravity desktop app on the computer',
+    '请在电脑上登录 Antigravity CLI': 'Sign in to Antigravity CLI on the computer',
+    '请在电脑上登录 Antigravity 桌面应用': 'Sign in to the Antigravity desktop app on the computer',
+    '请在 Antigravity 桌面应用中添加本地项目': 'Add a local project in the Antigravity desktop app',
     '主导航': 'Main navigation',
     '概览筛选': 'Overview filters',
     '搜索项目或会话': 'Find projects or sessions',

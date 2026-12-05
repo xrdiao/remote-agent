@@ -236,3 +236,6 @@ body.wide #sheet .mainMenuHeader { top: -10px; }
 #sheet[data-kind="main"] .mainEntry .agentSessionFilter { width: min(176px, 60%); margin: 0; }
 #sheet[data-kind="main"] .mainEntry button { min-height: var(--touch-target); padding: 4px 3px; }
 #sheet[data-kind="main"] .menuHeaderAction { width: var(--touch-target); height: var(--touch-target); border-radius: var(--r-md); background: var(--s2); }
+
+/* The full-color Antigravity mark has transparent padding in the source asset. */
+[data-logo="agy"], .railRow[data-app="agy"] .railLogo { background-size: 90%; }

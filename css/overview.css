@@ -226,9 +226,13 @@ body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-levels { displ
 #overview .ov-empty small { display: block; margin-top: 8px; font-size: 12px; }
 #overview .ov-dot { position: absolute; top: 2px; right: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--status-wait-emphasis); border: 2px solid var(--s1); }
 
-#overview .ov-sum { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 0 0 12px; }
+#overview .ov-sum { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 0 10px; }
 #overview .ov-sum:empty { display: none; }
-#overview .ov-sum button { display: flex; justify-content: center; align-items: center; gap: 5px; min-width: 0; min-height: 38px; padding: 3px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--s1); color: var(--fg-2); font-size: 12px; line-height: 1.2; text-align: center; }
+#overview .ov-sum button { display: flex; justify-content: center; align-items: center; gap: 4px; min-height: var(--touch-target);
+  padding: 2px 10px; border: 1px solid var(--line-2); border-radius: var(--r-pill); background: var(--s1);
+  color: var(--stat-color); font-size: 12px; font-weight: 650; }
+#overview .ov-sum em { font-style: normal; }
+#overview .ov-sum button[aria-pressed="true"] { border-color: var(--accent-tint-2); background: var(--accent-tint); color: var(--accent-text); }
 #overview .ov-sum button[aria-pressed="true"] { border-color: var(--accent-tint-2); background: var(--accent-tint); color: var(--accent-text); }
 #overview .ov-sum b { color: var(--fg); font-weight: 650; }
 #overview .ov-d { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--stat-color); }
@@ -321,8 +325,8 @@ body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-levels { displ
 #overview .ov-st-err { --sc: var(--status-err); --tint: var(--status-err-tint); border-color: color-mix(in srgb, var(--status-err) 35%, transparent); }
 #overview .ov-st-idle { --sc: var(--ov-idle-edge); --tint: var(--line); }
 #overview .ov-tile.ov-off { --sc: var(--fg-4); --tint: var(--line); opacity: .62; }
-#overview .ov-session:not(.ov-st-idle) { background: color-mix(in srgb, var(--sc) 12%, var(--s1)); }
-#overview .ov-session:not(.ov-st-idle):not(.ov-st-wait) { border-color: color-mix(in srgb, var(--sc) 35%, var(--s1)); }
+#overview .ov-session:not(.ov-st-idle) { background: var(--s1); }
+#overview .ov-session.ov-open { border-color: color-mix(in srgb, var(--sc) 40%, var(--s1)); }
 #overview .ov-st-run:not(.ov-session)::after, #overview .ov-st-run > .ov-card-surface::after { content: ""; position: absolute; left: 0; right: 0; bottom: var(--p, 0%); height: 2px; background: var(--sc); opacity: .5; z-index: 0; animation: ovShimmer 2s ease-in-out infinite; }
 
 #overview .ov-logo { grid-area: logo; width: 38px; height: 38px; border-radius: 50%; background: var(--s2); display: flex; align-items: center; justify-content: center; flex: none; color: var(--fg-2); }
@@ -359,48 +363,42 @@ body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-levels { displ
 #overview .ov-compact .ov-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--fg-2); }
 #overview .ov-compact > .ov-state .ov-badge { padding: 2px 7px; font-size: 11px; }
 #overview [data-ov-session]:not(.ov-open) {
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-rows: auto auto auto;
-  grid-template-areas: "logo title badge" "logo context badge" "actions actions actions";
-  align-content: start; min-height: 0;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "logo title" "logo context" "badge badge";
+  gap: 2px 8px; align-content: center; align-items: center; min-height: 66px;
 }
-#overview .ov-session:not(.ov-open) .ov-now, #overview [data-ov-session]:not(.ov-open) > .ov-foot { display: none; }
-#overview [data-ov-session]:is(.ov-st-wait, .ov-st-err) { grid-column: 1 / -1; }
-#overview .ov-session.ov-st-wait { border-color: color-mix(in srgb, var(--status-wait) 42%, var(--s1)); }
-#overview .ov-session.ov-st-wait > .ov-state .ov-time { display: none; }
-#overview .ov-session.ov-st-idle { --sc: var(--status-idle); background: color-mix(in srgb, var(--s1) 75%, var(--bg)); }
-#overview .ov-session.ov-st-idle .ov-title { color: var(--fg-3); }
-@media (max-width: 530px) {
-  #overview [data-ov-session]:not(.ov-open) {
-    grid-template-areas: "logo title title" "context context badge" "actions actions actions";
-  }
-  #overview [data-ov-session] > .ov-state .ov-time { display: none; }
+#overview [data-ov-session]:not(.ov-open) > .ov-logo {
+  border: 1.5px solid var(--sc); background: var(--s1);
 }
-#overview .ov-inactive-grid [data-ov-session]:not(.ov-open), #overview[data-level="favorites"] .ov-session.ov-st-idle:not(.ov-open) {
-  grid-column: 1 / -1; grid-template-rows: auto auto;
-  grid-template-areas: "logo title actions" "logo context actions";
-  min-height: 60px; border-radius: var(--r-md);
-}
-#overview .ov-inactive-grid [data-ov-session]:not(.ov-open) > .ov-state,
-#overview[data-level="favorites"] .ov-session.ov-st-idle:not(.ov-open) > .ov-state { display: none; }
+#overview [data-ov-session]:not(.ov-open) > .ov-state { justify-self: start; margin-top: 3px; gap: 4px; }
+#overview [data-ov-session]:not(.ov-open) > .ov-state .ov-badge { padding: 0; background: none; }
+#overview [data-ov-session]:not(.ov-open) > .ov-state .ov-time:not(:empty)::before { content: "· "; }
+#overview .ov-session.ov-st-idle { --sc: var(--status-idle); }
+#overview .ov-session.ov-st-idle .ov-title { color: var(--fg-2); }
+#overview .ov-session.ov-st-run > .ov-state .ov-badge { color: var(--accent-text); }
+#overview :is(.ov-st-done, .ov-st-recent) > .ov-state :is(.ov-badge, .ov-time) { color: var(--status-done); }
+#overview .ov-session.ov-st-recent { --sc: var(--status-done); }
+#overview .ov-session.ov-st-wait > .ov-state .ov-badge { color: var(--status-wait-text); }
+#overview .ov-inactive-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #overview .ov-session-more { display: grid; place-items: center; flex: none; width: 34px; height: 36px; border-radius: var(--r-sm); color: var(--fg-3); }
 #overview .ov-session-more:active { background: var(--s2); }
 #overview .ov-session-more svg { width: 19px; height: 19px; }
 
-#overview .ov-tile.ov-open { grid-column: 1 / -1; border-radius: var(--r-lg); cursor: default; grid-template-columns: auto 1fr auto; grid-template-rows: auto auto; grid-template-areas: "logo title close" "card card card"; align-items: center; justify-items: stretch; text-align: left; column-gap: 12px; padding: 14px; min-height: 0; overflow: visible; transform: none; animation: none; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
+#overview .ov-tile.ov-open { grid-column: 1 / -1; border-radius: var(--r-lg); cursor: default; grid-template-columns: auto minmax(0,1fr) auto auto; grid-template-rows: auto auto; grid-template-areas: "logo title meters close" "card card card card"; align-items: center; justify-items: stretch; text-align: left; column-gap: 12px; padding: 14px; min-height: 0; overflow: visible; transform: none; animation: none; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
 #overview .ov-tile.ov-open::before, #overview .ov-tile.ov-open::after, #overview .ov-tile.ov-open > .ov-card-surface { display: none; }
 #overview .ov-tile.ov-open > .ov-state, #overview .ov-tile.ov-open > .ov-context, #overview .ov-tile.ov-open > .ov-foot { display: none; }
 #overview .ov-tile.ov-open > .ov-title { margin: 0; font-size: 18px; -webkit-line-clamp: 2; }
 #overview .ov-tile.ov-open .ov-logo { width: 40px; height: 40px; }
 #overview .ov-open > .ov-logo { position: relative; }
-#overview .ov-usage { position: absolute; inset: 0; pointer-events: none; }
-#overview .ov-logo .ov-usage svg { display: block; width: 100%; height: 100%; overflow: visible; fill: none; stroke-width: 1.8; }
+#overview .ov-usage { grid-area: meters; display: inline-flex; gap: 3px; flex: none; }
+#overview .ov-usage:empty { display: none; }
+#overview .ov-usage svg { width: 26px; height: 26px; fill: none; stroke-width: 2.5; stroke-linecap: round; }
+#overview .ov-usage text { fill: var(--fg-hi); font-size: 10px; font-weight: 700; }
 #overview .ov-meter-track { stroke: var(--line-2); }
 #overview .ov-meter-context { stroke: var(--accent); }
 #overview .ov-meter-quota { stroke: var(--status-done); }
-#overview .ov-usage .warm { stroke: var(--status-wait); }
-#overview .ov-usage .hot { stroke: var(--status-err); }
-#overview .ov-tile.ov-open .ov-close { display: grid; grid-area: close; }
+#overview .ov-card-controls { grid-area: close; display: flex; align-items: center; }
+#overview .ov-tile.ov-open .ov-close { display: grid; }
 #overview .ov-tile.ov-open > .ov-card { display: block; grid-area: card; margin-top: 12px; }
 #overview .ov-close { display: none; width: 38px; height: 38px; border-radius: 50%; place-items: center; color: var(--fg-2); }
 #overview .ov-close:active { background: var(--s2); }
@@ -408,7 +406,7 @@ body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-levels { displ
 
 #overview .ov-status { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--fg-3); flex-wrap: nowrap; }
 #overview .ov-status > .ov-state { flex: none; }
-#overview .ov-status > .ovRaw { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+#overview .ov-status > .ovRaw:not(.ov-run-model) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 #overview .ov-sp { flex: 1; }
 #overview .ov-status .ov-badge { justify-self: auto; align-self: auto; }
 #overview .ov-q { font-size: 17px; font-weight: 600; line-height: 1.38; margin: 14px 2px 12px; color: var(--fg-hi); }
@@ -490,7 +488,7 @@ body.conv:not(.wide) #ovBack + #title { margin-left: -6px; padding-left: 0; }
 @keyframes ovPulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
 @keyframes ovTin { from { opacity: 0; transform: translateY(-14px) scale(.9); } }
 @media (prefers-reduced-motion: reduce) { #overview * { animation: none !important; transition: none !important; } }
-/* Collapsed cards carry their opening status along the lower edge. */
+/* Preserve standalone navigation feedback when a card is collapsed. */
 .ov-opening { display: block; font-size: 12px; line-height: 1.4; color: var(--fg-3); overflow-wrap: anywhere; }
 .ov-opening-error { color: var(--status-err); }
 #overview .ov-session:not(.ov-open) > .ov-opening { position: absolute; top: calc(100% - 2px); left: 14px; max-width: calc(100% - 28px); padding: 0 7px 2px; border-radius: 0 0 8px 8px; background: var(--s1); font-size: 10px; line-height: 12px; color: var(--fg-4); white-space: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
@@ -668,8 +666,7 @@ body:has(#sheet.open:is([data-kind="ra-device-detail"], [data-kind="ra-device-sc
   padding: 4px 8px 8px; border: 1px solid var(--line-2); background: var(--s1);
 }
 #overview .ov-div[data-ov-status-group="wait"] { color: var(--status-wait-text); }
-#overview .ov-session.ov-tile, #overview .ov-tile.ov-agg { border-inline-start: 3px solid var(--sc); }
-#overview .ov-tile.ov-st-unknown { --sc: var(--status-unknown); border-inline-start-style: var(--status-unknown-border-style); }
+#overview .ov-tile.ov-st-unknown { --sc: var(--status-unknown); }
 #overview .fusion-home-summary { grid-column: 1 / -1; padding: 0; margin: 0; }
 #overview .fusion-attention .ra-section-head h2 { color: var(--status-wait-text); }
 #overview .fusion-workbench .ov-foot { justify-content: space-between; gap: 12px; }
@@ -681,11 +678,60 @@ body:has(#sheet.open:is([data-kind="ra-device-detail"], [data-kind="ra-device-sc
 #overview .ra-device-workspaces > summary { display: list-item; min-height: var(--touch-target); align-content: center; }
 #overview .ra-graph-jump { margin-inline-start: auto; color: var(--fg-2); }
 
-/* ---------- v582 overview high-contrast status rails & recent-done group ---------- */
-#overview .ov-session.ov-tile, #overview .ov-tile.ov-agg { border-inline-start-width: 3.5px; }
-:root[data-theme="light"] #overview .ov-session.ov-tile:not(.ov-st-idle) {
-  background: color-mix(in srgb, var(--sc) 7%, var(--s1));
-  border-color: color-mix(in srgb, var(--sc) 28%, var(--line-2));
-  border-inline-start-color: var(--sc);
+/* Attention-first board and its in-place session drill-down. */
+#overview .ov-session.ov-tile, #overview .ov-tile.ov-agg { border-inline-start: 3.5px solid var(--sc); }
+#overview .ov-tile.ov-st-unknown { border-inline-start-style: var(--status-unknown-border-style); }
+#overview .ov-crumbs > strong { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; color: var(--fg-hi); }
+#overview[data-all-sessions="false"] .ov-crumbs button { font-size: 18px; color: var(--fg-hi); font-weight: 800; }
+#overview[data-all-sessions="true"] .ov-crumbs :is(button, strong) { font-size: 14px; }
+#overview[data-all-sessions="true"] .ov-crumbs strong { flex: none; }
+#overview .ov-view-switch:not([hidden]), #overview .ov-filter-buttons { background: var(--s2); border-color: transparent; }
+#overview :is(.ov-view-switch,.ov-filter-buttons) button[aria-pressed="true"] { background: var(--s1); color: var(--fg-hi); box-shadow: var(--shadow-1); }
+#overview .ov-filters input { flex: 1; min-width: 0; }
+#overview .ov-section-heading { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; min-width: 0; padding: 2px 2px 0; color: var(--fg-3); }
+#overview .ov-section-heading h2 { margin: 0; font-weight: 750; font-size: 12px; }
+#overview .ov-section-detail { margin-inline-start: auto; font-size: 11px; text-align: end; }
+#overview .ov-section-count { background: var(--s2); border-radius: var(--r-pill); padding: 1px 7px; font-size: 11px; font-weight: 700; }
+#overview .ov-section-heading[data-ov-status-group="wait"] .ov-section-count { background: var(--status-wait-tint); color: var(--status-wait-text); }
+#overview .ov-attention-card:not(.ov-open) {
+  grid-column: 1 / -1; grid-template-columns: auto auto minmax(0, 1fr) auto;
+  grid-template-areas: "badge title context time" "summary summary summary summary" "response response response response";
+  justify-content: start; gap: 4px 9px;
 }
-#overview .ov-div[data-ov-status-group="recent"] { color: var(--status-done); }
+#overview .ov-attention-card:not(.ov-open) > .ov-logo { display: none; }
+#overview .ov-attention-card:not(.ov-open) > .ov-state { display: contents; }
+#overview .ov-attention-card:not(.ov-open) > .ov-state .ov-time { grid-area: time; color: var(--fg-3); white-space: nowrap; }
+#overview .ov-attention-card:not(.ov-open) > .ov-state .ov-time:not(:empty)::before { content: none; }
+#overview .ov-attention-card:not(.ov-open) > .ov-state .ov-badge {
+  padding: 3px 6px; background: var(--status-wait-tint); border-radius: var(--r-sm);
+}
+#overview .ov-attention-card.ov-st-wait { background: color-mix(in srgb, var(--status-wait) 7%, var(--s1)); }
+#overview .ov-attention-card.ov-st-err > .ov-state .ov-badge { background: var(--status-err-tint); }
+#overview .ov-attention-text { grid-area: summary; color: var(--fg-2); font-size: 13px; overflow-wrap: anywhere; padding-block: 2px; }
+#overview .ov-attention-open { grid-area: response; color: var(--accent-text); background: var(--accent-tint);
+  border-radius: var(--r-md); min-height: var(--touch-target); font-weight: 700; text-align: center; }
+#overview .ov-all-entry { grid-column: 1 / -1; }
+#overview .ov-inactive-toggle { border-style: dashed; }
+#overview .ov-caught-up { grid-column: 1 / -1; border: 1px solid color-mix(in srgb, var(--status-done) 30%, var(--line));
+  border-radius: var(--r-md); padding: 8px 11px; color: var(--status-done); background: var(--status-done-tint); font-size: 13px; }
+#overview .ov-computer-compact .ov-computer-card { padding-block: 0; }
+#overview .ov-computer-compact .ov-computer-detail { display: inline; margin-left: 6px; }
+#overview .ov-computer-compact .ov-computer-label { display: flex; align-items: baseline; gap: 4px; }
+#overview .ov-computer-compact .ov-computer-toggle { min-height: var(--touch-target); }
+#overview .ov-computer-compact .ov-computer-online { font-size: 11px; }
+#overview .ov-card-actions { display: flex; align-items: stretch; gap: 6px; margin-top: 10px; }
+#overview .ov-card-actions button { flex: 1; justify-content: center; min-height: var(--touch-target); padding: 4px 6px;
+  background: var(--s2); color: var(--fg-hi); border-radius: var(--r-md); font-size: 12px; font-weight: 700; text-align: center; }
+#overview .ov-card-actions .ov-link { background: var(--accent); color: var(--accent-fg); }
+#overview .ov-card .ov-now { max-height: none; white-space: pre-line; overflow-wrap: anywhere; }
+#overview .ov-run-model { width: fit-content; flex: 0 1 auto; padding: 2px 8px; border-radius: var(--r-pill);
+  background: var(--accent-tint); color: var(--accent-text); }
+#overview .ov-run-count { margin-inline-start: auto; }
+#overview .ov-last-tool { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#overview .ov-meta :is(.ov-add, .ov-del) { padding-inline: 6px; border-radius: var(--r-pill); }
+#overview .ov-meta .ov-add { background: var(--status-done-tint); }
+#overview .ov-meta .ov-del { background: var(--status-err-tint); }
+#overview .ov-batch { background: var(--fg-hi); color: var(--bg); border-radius: var(--r-lg); }
+#overview .ov-batch :is(.ov-batch-head, .ov-batch-report, button) { color: var(--bg); }
+#overview .ov-batch-actions button, #overview .ov-batch-actions .ov-danger { color: var(--bg); min-height: var(--touch-target); background: color-mix(in srgb, var(--bg) 22%, transparent); }

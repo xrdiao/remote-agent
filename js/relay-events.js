@@ -40,7 +40,7 @@ function receiveRelayEvent(link, event, handshake) {
   if (currentNavigation && (computerBindingReady(link) || ['attachFailed', 'projectTrust'].includes(m.t) || m.t === 'attached' && m.closed)) link.finishFirstScreen();
   if (['windows', 'connAgents', 'agentCatalog', 'plans', 'sessionLibrary'].includes(m.t)) link.metadata.set(m.t, m);
   if (sheetKind === 'computer-actions' && ['windows', 'agentCatalog'].includes(m.t)) {
-    const tab = $('sheet').querySelector('[data-computer-app="opencode"][aria-pressed="true"], [data-computer-app="claude"][aria-pressed="true"]');
+    const tab = $('sheet').querySelector('[data-computer-app][aria-pressed="true"]');
     if (tab?.dataset.computerId === expectedId) showComputerActions(expectedId, tab.dataset.computerApp);
   }
   if (link.receive) link.receive(m);

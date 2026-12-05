@@ -10,8 +10,17 @@ function transcriptMatchesFilter(item, filter) {
   return true;
 }
 
+function paintTranscriptFilterCounts(items) {
+  for (const button of $('chatSearch').querySelectorAll('[data-chat-filter]')) {
+    const filter = button.dataset.chatFilter;
+    const count = items.reduce((total, it) => total + Number(transcriptMatchesFilter(it, filter)), 0);
+    const label = `${button.dataset.label} (${count})`;
+    if (button.textContent !== label) button.textContent = label;
+  }
+}
+
 function transcriptProtected(item, row, busy) {
-  return item.live || item.k === 'thinking' || item.k === 'assistant' && busy
+  return item.live || item.k === 'tool' && transcriptToolStatus(item) === 'live' || item.k === 'thinking' || item.k === 'assistant' && busy
     || item.k === 'opencodeQuestion' || item.k === 'notice' || item.keep || item.childId
     || item.b?.length || item.actions?.length || item.agents?.length || item.children?.length
     || item.images?.length || item.imageSources?.length || item.attachments?.length
@@ -22,36 +31,43 @@ function transcriptEsc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-function transcriptToolCategory(item) {
-  const raw = String(item.t || item.cmd || '').trim();
-  const mcpMatch = raw.match(/^(?:codex_apps|mcp)\s*[\u00b7.:/]\s*[a-z0-9_-]+\.([a-z0-9_-]+)/i);
-  if (mcpMatch) {
-    const fn = mcpMatch[1];
-    if (/read|list|get|status|observe|screenshot|describe/i.test(fn)) return { tone: 'mcp', label: '\u8fdc\u7a0b\u8bfb\u53d6' };
-    if (/control|act|send|save|create|open|close|submit|start|cancel|approve|retry/i.test(fn)) return { tone: 'mcp', label: '\u8fdc\u7a0b\u63a7\u5236' };
-    return { tone: 'mcp', label: 'MCP' };
-  }
-  if (item.kind === 'command' || item.cmd || /^\/(?:usr\/)?bin\/(?:bash|sh|zsh)\b/i.test(raw)) {
-    return { tone: 'cmd', label: '\u547d\u4ee4' };
-  }
-  if (transcriptReadKinds.has(item.kind)) {
-    return { tone: 'read', label: transcriptReadKinds.get(item.kind) };
-  }
-  return { tone: 'read', label: '\u5de5\u5177' };
+function transcriptToolStatus(item) {
+  const status = String(item.status || '').replace(/[-_ ]/g, '').toLowerCase();
+  if (['inprogress', 'running', 'started', 'executing'].includes(status) || item.live) return 'live';
+  if (item.error || item.exitCode != null && item.exitCode !== 0) return 'failed';
+  if (status) return ['complete', 'completed', 'done', 'success', 'succeeded', 'finished'].includes(status) ? 'done' : 'other';
+  return item.done === true || item.exitCode === 0 ? 'done' : item.done === false ? 'live' : '';
 }
 
-function transcriptGroupKind(item, busy, keepLiveTail) {
-  if (item.k !== 'tool' || item.kind === 'edit' || item.live || item.keep || item.h
-      || item.b?.length || item.actions?.length || item.agents?.length || item.childId || item.children?.length
-      || item.images?.length || item.imageSources?.length || item.attachments?.length || item.diff?.length
-      || item.add || item.del || item.error || item.exitCode != null && item.exitCode !== 0
-      || item.done === false || item.status && !['done', 'completed', 'success', 'succeeded', 'finished'].includes(item.status)
-      || keepLiveTail) return '';
-  if (transcriptReadKinds.has(item.kind)) {
-    if (item.cmd || busy && item.done !== true && !item.status) return '';
-    return item.kind;
+function transcriptAction(item) {
+  const raw = String(item.t || item.cmd || '').trim();
+  const native = item.tool;
+  const legacy = raw.match(/^(?:(?:codex_apps|mcp)\s*[·.:/]\s*|MCP\s+)([\w-]+)\.([\w-]+)/i);
+  if (native || legacy) {
+    const [prefix, name] = (native || legacy[2]).split(/\.(?=[^.]+$)/);
+    const fn = name || prefix;
+    const server = name ? prefix : legacy?.[1] || item.toolServer;
+    const badge = /^(?:ra_)?(?:read|list|get|status|observe|screenshot|describe)(?:_|$)/i.test(fn) ? '远程读取'
+      : /^(?:ra_)?(?:control|act|send|save|create|open|close|submit|start|cancel|approve|retry)(?:_|$)/i.test(fn) ? '远程控制' : 'MCP';
+    const label = fn === 'ra_read' ? I18N.tr('读取状态') : fn === 'ra_control' ? I18N.tr('执行控制指令') : fn;
+    return { kind: 'mcp', badge, title: [server, label].filter(Boolean).join(' · ') };
   }
-  return 'steps';
+  if (item.kind === 'edit' || item.diff?.length || item.add != null || item.del != null)
+    return { kind: 'edit', badge: '改文件', title: item.f || raw };
+  if (item.kind === 'command' || item.cmd || /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh)\s+-[a-z]*c\s/i.test(raw))
+    return { kind: 'cmd', badge: '命令', title: raw };
+  if (transcriptReadKinds.has(item.kind)) return { kind: 'read', badge: transcriptReadKinds.get(item.kind), title: raw };
+  return { kind: 'other', badge: '工具', title: raw };
+}
+
+function transcriptGroupKind(item, busy) {
+  if (item.k !== 'tool' || item.keep || item.h || item.b?.length || item.actions?.length || item.agents?.length
+      || item.childId || item.children?.length || item.images?.length || item.imageSources?.length || item.attachments?.length) return '';
+  const status = transcriptToolStatus(item);
+  const category = transcriptAction(item).kind;
+  if ((category === 'cmd' || category === 'mcp') && status === 'done') return 'steps';
+  if (category === 'read' && (status === 'done' || !status && !busy)) return item.kind;
+  return '';
 }
 
 function transcriptGroupButton(group, key, slice, kind, open) {
@@ -71,26 +87,26 @@ function transcriptGroupButton(group, key, slice, kind, open) {
   button.classList.toggle('tg-rich', true);
   const counts = new Map();
   for (const it of slice) {
-    const cat = transcriptToolCategory(it);
-    const prev = counts.get(cat.label) || { tone: cat.tone, label: cat.label, n: 0 };
+    const { kind: tone, badge: label } = transcriptAction(it);
+    const prev = counts.get(label) || { tone, label, n: 0 };
     prev.n++;
-    counts.set(cat.label, prev);
+    counts.set(label, prev);
   }
   const pills = [...counts.values()].map(c => `<span class="tg-pill" data-k="${c.tone}">${transcriptEsc(I18N.tr(c.label))} ${c.n}</span>`).join('');
-  button.innerHTML = `<span class="tg-head"><span class="tg-ok">\u2713</span><span class="tg-title">${transcriptEsc(I18N.tr('\u5df2\u5b8c\u6210'))} ${slice.length} ${transcriptEsc(I18N.tr('\u6b65\u64cd\u4f5c'))}</span></span><span class="tg-pills">${pills}</span>`;
+  const title = I18N.lang === 'en' ? `Completed ${slice.length} steps` : `已完成 ${slice.length} 步操作`;
+  const toggle = I18N.tr(open ? '收起明细' : '展开明细');
+  button.innerHTML = `<span class="tg-head"><span class="tg-ok" aria-hidden="true">✓</span><span class="tg-title">${transcriptEsc(title)}</span></span><span class="tg-disclosure">${transcriptEsc(toggle)}</span><span class="tg-pills">${pills}</span>`;
   return button;
 }
 
 function decorateTranscript(source, items, rows, busy) {
   const { filter, query, groups, expanded } = chatTranscript;
   const out = [], used = new Map();
+  if (!$('chatSearch').hidden) paintTranscriptFilterCounts(source);
   const positions = new Map(source.map((it, i) => [it, i]));
-  let lastToolIdx = -1;
-  for (let i = items.length - 1; i >= 0; i--) { if (items[i].k === 'tool') { lastToolIdx = i; break; } }
   const eligible = items.map((it, i) => {
     const row = rows[i];
-    const keepLiveTail = busy && i === lastToolIdx;
-    const kind = query ? '' : transcriptGroupKind(it, busy, keepLiveTail);
+    const kind = query ? '' : transcriptGroupKind(it, busy);
     const excluded = !transcriptMatchesFilter(it, filter);
     const protectedRow = (excluded || kind) && transcriptProtected(it, row, busy);
     const filtered = excluded && !protectedRow;
@@ -134,7 +150,11 @@ function showTranscriptSearch(open) {
   if (wasOpen !== open) noteChatLayoutChange();
   panel.hidden = !open;
   $('chatSearchToggle').setAttribute('aria-expanded', String(open));
-  if (open) { input.focus({ preventScroll: true }); return; }
+  if (open) {
+    paintTranscriptFilterCounts(SC.key ? [...SC.items.values()].slice(-SC.show) : lastChat?.items || []);
+    input.focus({ preventScroll: true });
+    return;
+  }
   chatTranscript.query = input.value = '';
   chatTranscript.active = null;
   setTranscriptFilter('all');
@@ -229,7 +249,7 @@ function drawTranscriptHighlights() {
   }
   for (const el of itemsEl.querySelectorAll('.transcript-current')) el.classList.remove('transcript-current');
   match?.row.classList.add('transcript-current');
-  $('chatMatchCount').textContent = query ? (current < 0 ? String(hits.length) : (current + 1) + ' / ' + hits.length) : '';
+  $('chatMatchCount').textContent = query ? `${current + 1} / ${hits.length}` : '';
   $('chatMatchPrev').disabled = $('chatMatchNext').disabled = !hits.length;
 }
 
@@ -247,6 +267,7 @@ function paintTranscriptMatches() {
     state.frame = 0;
     const escaped = state.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     state.hits = transcriptMatches(new RegExp(escaped, 'giu'));
+    if (!state.hits.some(hit => hit.key === state.active)) state.active = state.hits[0]?.key ?? null;
     drawTranscriptHighlights();
   });
 }
@@ -305,6 +326,6 @@ for (const id of ['chatSearch', 'chatSearchToggle', 'chatQuery', 'chatMatchPrev'
   for (const attr of ['title', 'aria-label', 'placeholder'])
     if (el.hasAttribute(attr)) el.setAttribute(attr, I18N.tr(el.getAttribute(attr)));
 }
-for (const button of $('chatSearch').querySelectorAll('[data-chat-filter]')) button.textContent = I18N.tr(button.textContent);
+for (const button of $('chatSearch').querySelectorAll('[data-chat-filter]')) button.dataset.label = button.textContent = I18N.tr(button.textContent);
 const transcriptFilters = $('chatSearch').querySelector('.chat-filter-chips');
 transcriptFilters.setAttribute('aria-label', I18N.tr(transcriptFilters.getAttribute('aria-label')));
