@@ -15,12 +15,12 @@ const core = fs.readFileSync(new URL('../../app/js/core.js', import.meta.url), '
 const { agentNames, agentBrand, agentBrandFiles } = vm.runInNewContext(core.slice(0, core.indexOf('const store =')) + '\n({ agentNames, agentBrand, agentBrandFiles })');
 const source = fs.readFileSync(new URL('../../app/js/overview.js', import.meta.url), 'utf8');
 const chat = fs.readFileSync(new URL('../../app/js/chat.js', import.meta.url), 'utf8');
-const sheets = fs.readFileSync(new URL('../../app/js/sheets.js', import.meta.url), 'utf8');
+const sheets = fs.readFileSync(new URL('../../app/js/sheet-usage.js', import.meta.url), 'utf8');
 const raCore = fs.readFileSync(new URL('../../app/js/ra-core-ui.js', import.meta.url), 'utf8');
 const perfFormatters = sheets.slice(sheets.indexOf('function fmtDuration('), sheets.indexOf('function renderPerfChip('));
 const quotaCacheStart = sheets.indexOf('const quotaCache =');
 const quotaWidgets = [
-  sheets.slice(sheets.indexOf('function fusionUsageBars('), sheets.indexOf('function showTerminals(')),
+  sheets.slice(sheets.indexOf('function fusionUsageBars('), sheets.indexOf('function meterFill(')),
   sheets.slice(sheets.indexOf('const meterPercent ='), sheets.indexOf('function renderContext(')),
   sheets.slice(quotaCacheStart, sheets.indexOf("document.addEventListener('composer-state'", quotaCacheStart)),
 ].join('\n');
@@ -268,7 +268,8 @@ test('unknown stays off the situation home and folds after history on the all-se
 test('session drawer groups explicit unknown state after idle and keeps running rows visible', () => {
   const pc = { id: 'test-pc' };
   let markup;
-  const excerpt = (start, end) => sheets.slice(sheets.indexOf(start), sheets.indexOf(end, sheets.indexOf(start)));
+  const agents = fs.readFileSync(new URL('../../app/js/sheet-agents.js', import.meta.url), 'utf8');
+  const excerpt = (start, end) => agents.slice(agents.indexOf(start), agents.indexOf(end, agents.indexOf(start)));
   const render = vm.runInNewContext([
     excerpt('function agentButton(', 'let pendingProjectReveal'),
     excerpt('function foldSection(', 'function showAgentActions('),

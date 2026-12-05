@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const source = fs.readFileSync(new URL('../../app/js/sheets.js', import.meta.url), 'utf8');
+const source = fs.readFileSync(new URL('../../app/js/sheet-menus.js', import.meta.url), 'utf8');
 const changesSheet = source.slice(source.indexOf('let changeFiles ='), source.indexOf('function showParams('));
 
 test('the composer shows only a file icon and count, and opens session changes on click', () => {

@@ -1,0 +1,91 @@
+/* ---------- motion ----------
+   Surfaces toggled between display:none and shown use display … allow-discrete
+   transitions with @starting-style entry states; engines without support just snap.
+   Closed states carry pointer-events:none so exit frames never eat taps. */
+
+#ripple { transition: opacity .4s; }
+.scanLine { animation: scanPulse 1.5s ease-in-out infinite alternate; }
+@keyframes scanPulse { from { opacity: .55; } to { opacity: 1; } }
+.cSpin { animation: cRot .9s linear infinite; }
+@keyframes cRot { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .cSpin { animation: none; } }
+#imageEditor, #imageEditor::backdrop { transition: opacity .22s var(--ease), overlay .22s allow-discrete, display .22s allow-discrete; }
+
+/* Press feedback (scale already declared above) + selected-state crossfades. */
+button { transition: background-color .12s var(--ease), color .12s var(--ease), box-shadow .12s var(--ease), opacity .12s var(--ease), transform .12s var(--ease); }
+.opt, .railRow, .qnOpt, .seg button, .sessTab, .sessChip, .pRow button, .paramBtn,
+.foldBtn, .endFold, .chip, .mnRow {
+  transition: background-color .16s var(--ease), color .16s var(--ease), box-shadow .16s var(--ease), opacity .16s var(--ease);
+}
+
+/* Mode switch: quiet crossfade between chat / terminal / screen views. */
+.view { transition: opacity .16s var(--ease), transform .16s var(--ease), display .16s allow-discrete; }
+.view:not(.active) { opacity: 0; transform: translateY(4px); pointer-events: none; }
+@starting-style { .view.active { opacity: 0; transform: translateY(4px); } }
+
+/* Full-screen push overlays: slide in from the right, faster on the way out. */
+#viewer, #transfer { transition: opacity .24s var(--ease), transform .24s var(--ease), display .24s allow-discrete; }
+#viewer:not(.open), #transfer[hidden] { opacity: 0; transform: translateX(24px); pointer-events: none; transition-duration: .18s; }
+@starting-style { #viewer.open, #transfer:not([hidden]) { opacity: 0; transform: translateX(24px); } }
+
+/* Full-screen fade overlays. */
+#gate, #scanner { transition: opacity .22s var(--ease), display .22s allow-discrete; }
+#gate:not(.open), #scanner[hidden] { opacity: 0; pointer-events: none; }
+@starting-style { #gate.open, #scanner:not([hidden]) { opacity: 0; } }
+
+/* Keep the canvas geometry stable while the image editor fades in. */
+@starting-style { #imageEditor[open], #imageEditor[open]::backdrop { opacity: 0; } }
+
+/* Attention stack above the composer. */
+#queueBar, #actionBar { transition: opacity .2s var(--ease), transform .2s var(--ease), display .2s allow-discrete; }
+#queueBar:not(.show), #actionBar:not(.show) { opacity: 0; transform: translateY(8px); pointer-events: none; }
+@starting-style { #queueBar.show, #actionBar.show { opacity: 0; transform: translateY(8px); } }
+
+/* Small floating reveals. */
+#toBottom, #taskChip { transition: opacity .18s var(--ease), transform .18s var(--ease), display .18s allow-discrete; }
+#toBottom { opacity: 0; transform: scale(.96); pointer-events: none; }
+#toBottom[style*="block"] { opacity: 1; transform: none; pointer-events: auto; }
+#taskChip[hidden] { opacity: 0; transform: scale(.96); pointer-events: none; }
+@starting-style { #toBottom[style*="block"], #taskChip:not([hidden]) { opacity: 0; transform: scale(.96); } }
+
+/* Persistent [hidden] bars and panels: fade + 4px slide. */
+#mentionBox, .attachmentRow, #mathPrev, #vSearch, #vTools, #vChanges,
+#sessBar, #fusionBar, #chatTools, #termTools, #fusionConfig,
+#screenKeys, #screenTools, #visualHeader, #visualCaption, #visualHint, #sessionNotice {
+  transition: opacity .18s var(--ease), transform .18s var(--ease), display .18s allow-discrete;
+}
+:is(#mentionBox, .attachmentRow, #mathPrev, #vSearch, #vTools, #vChanges,
+#sessBar, #fusionBar, #chatTools, #termTools, #fusionConfig,
+#screenKeys, #screenTools, #visualHeader, #visualCaption, #visualHint, #sessionNotice)[hidden] {
+  opacity: 0; transform: translateY(4px); pointer-events: none;
+}
+@starting-style {
+  :is(#mentionBox, .attachmentRow, #mathPrev, #vSearch, #vTools, #vChanges,
+  #sessBar, #fusionBar, #chatTools, #termTools, #fusionConfig,
+  #screenKeys, #screenTools, #visualHeader, #visualCaption, #visualHint, #sessionNotice):not([hidden]) {
+    opacity: 0; transform: translateY(4px);
+  }
+}
+/* The status row also stays visible when only the changed-file count remains. */
+body:not(.chatmode) #footerStatus { transition: opacity .18s var(--ease), transform .18s var(--ease), display .18s allow-discrete; }
+body:not(.chatmode) #footerStatus:not(:has(#msg:not(:empty):not(.quiet), #termStatus:not([hidden]), #elapsed:not([hidden]), #perfChip:not([hidden]), #changeNotice:not([hidden]))) { opacity: 0; transform: translateY(4px); pointer-events: none; }
+@starting-style { body:not(.chatmode) #footerStatus:has(#msg:not(:empty):not(.quiet), #termStatus:not([hidden]), #elapsed:not([hidden]), #perfChip:not([hidden]), #changeNotice:not([hidden])) { opacity: 0; transform: translateY(4px); } }
+
+/* Large centered states: fade only. */
+#empty, #fusionWelcome, #visualEmpty, #termEmpty {
+  transition: opacity .22s var(--ease), display .22s allow-discrete;
+}
+:is(#empty, #fusionWelcome, #visualEmpty, #termEmpty)[hidden] { opacity: 0; pointer-events: none; }
+@starting-style { :is(#empty, #fusionWelcome, #visualEmpty, #termEmpty):not([hidden]) { opacity: 0; } }
+
+/* Expand/collapse: expandable bodies fade + drop from above. */
+.tcmd, .tdiff, .thb { transition: opacity .16s var(--ease), transform .16s var(--ease), display .16s allow-discrete; }
+.toolrow:not(.open) .tcmd, .toolrow:not(.open) .tdiff, .thb[hidden] { opacity: 0; transform: translateY(-4px); }
+@starting-style { .toolrow.anim.open .tcmd, .toolrow.anim.open .tdiff { opacity: 0; transform: translateY(-4px); } }
+
+/* ---------- reduced motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; }
+  .msg.turnHighlight, .thinking.live .brain, .thinking.live .tht, #queueBar .run i, #mic.on { animation: none; }
+  .thinking.live .tht { background: none; color: var(--fg-3); }
+}

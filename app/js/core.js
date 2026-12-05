@@ -14,7 +14,7 @@ const store = {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const themeName = () => ({ dark: '深色', light: '浅色', auto: '跟随系统' })[store.get('theme') || 'dark'];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const APP_VERSION = 'v585'; // keep in sync with the CACHE name in sw.js
+const APP_VERSION = 'v586'; // keep in sync with the CACHE name in sw.js
 
 let base = null, info = null, ws = null, authed = false;
 let windowReady = false;
@@ -173,7 +173,7 @@ async function viewportTraceResources() {
   if (!registration) return resources;
   const prefix = 'remote-agent:' + registration.scope + ':';
   const names = (await caches.keys()).filter(name => name.startsWith(prefix) && /^v\d+$/.test(name.slice(prefix.length)));
-  const selected = ['index.html', ...assets.filter(file => /^(?:app\.css|i18n\.js|js\/(?:core|sheets|overview|composer)\.js)(?:\?|$)/.test(file))];
+  const selected = ['index.html', ...assets.filter(file => /^(?:app\.css|i18n\.js|js\/(?:core|sheet-[\w-]+|overview|composer)\.js)(?:\?|$)/.test(file))];
   for (const name of names) {
     const entries = [];
     for (const file of selected) {

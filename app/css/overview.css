@@ -737,3 +737,8 @@ body:has(#sheet.open:is([data-kind="ra-device-detail"], [data-kind="ra-device-sc
 #overview .ov-batch { background: var(--fg-hi); color: var(--bg); border-radius: var(--r-lg); }
 #overview .ov-batch :is(.ov-batch-head, .ov-batch-report, button) { color: var(--bg); }
 #overview .ov-batch-actions button, #overview .ov-batch-actions .ov-danger { color: var(--bg); min-height: var(--touch-target); background: color-mix(in srgb, var(--bg) 22%, transparent); }
+
+@media (max-height: 530px) and (orientation: landscape) {
+  #overview .ov-top { height: calc(46px + env(safe-area-inset-top)); }
+  #overview::before { height: calc(46px + env(safe-area-inset-top)); }
+}

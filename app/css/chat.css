@@ -946,3 +946,10 @@ body.term #screenView #view { min-height: 0; }
 .tool-exit[data-ok="true"] { color: var(--status-done); }
 .toolrow.tool-live .tcmd { border-color: var(--status-wait-tint); }
 :root[data-theme="light"] .human .bubble { background: var(--accent-text); color: var(--s1); }
+
+@media (max-height: 530px) and (orientation: landscape) {
+  body.conv.chatmode:not(.fusion) > header { gap: 3px 6px; }
+  body.land:not(.wide).conv.chatmode:not(.fusion) #title { min-width: 54px; }
+  body.land:not(.wide).conv.chatmode:not(.fusion) #meters { max-width: 28%; height: 32px; }
+  #sessionQuick button { min-height: 26px; }
+}

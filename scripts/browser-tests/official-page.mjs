@@ -30,7 +30,11 @@ export async function officialPageSource(root, expected) {
     pushWorkerAsset = keys[0][2];
   }
   if (version >= 539) files.push('./', 'js/chat.js', 'js/markdown.js', 'js/overview.js');
-  if (version >= 543) files.push('js/sheets.js', 'js/relay-events.js');
+  if (version >= 543) files.push('js/relay-events.js');
+  if (version >= 586) {
+    const index = await fs.readFile(path.join(root, 'app/index.html'), 'utf8');
+    files.push(...Array.from(index.matchAll(/\b(?:src|href)="((?:js\/sheet-[\w-]+\.js|css\/[\w-]+\.css))\?v=\d+"/g), match => match[1]));
+  } else if (version >= 543) files.push('js/sheets.js');
   const hashes = Object.fromEntries(await Promise.all(files.map(async file => [file,
     createHash('sha256').update(await fs.readFile(path.join(root, 'app', file === './' ? 'index.html' : file))).digest('hex')])));
   return { expected, files, hashes, pushWorkerAsset };
@@ -79,11 +83,11 @@ export async function verifyOfficialPage(browser, origin, diagnostic, { refresh,
   const resources = `(async()=>{
     const appUrl=${JSON.stringify(appUrl)},expected=${JSON.stringify(expected)},files=${JSON.stringify(files)},pushWorkerAsset=${JSON.stringify(pushWorkerAsset)};
     const hash=${hashResponse}, cacheName='remote-agent:'+appUrl+':'+expected;
-    const scripts=[...document.scripts].map(script=>script.src).filter(Boolean);
+    const assets=[...document.querySelectorAll('script[src],link[rel="stylesheet"]')].map(node=>node.src||node.href);
     const hashes=await Promise.all(files.map(file=>{
       if(file==='sw.js')return fetch(appUrl+'sw.js?v='+expected,{cache:'no-store'}).then(hash);
       const url=file==='./'?appUrl:file==='index.html'?appUrl+file:file==='push-sw.js'?appUrl+pushWorkerAsset
-        :scripts.find(source=>{const url=new URL(source);return url.origin===location.origin&&url.pathname==='/'+file});
+        :assets.find(source=>{const url=new URL(source);return url.origin===location.origin&&url.pathname==='/'+file});
       return url?caches.match(url,{cacheName}).then(hash):null;
     }));
     const response=await api('/api/hub');

@@ -239,3 +239,22 @@ body.wide #sheet .mainMenuHeader { top: -10px; }
 
 /* The full-color Antigravity mark has transparent padding in the source asset. */
 [data-logo="agy"], .railRow[data-app="agy"] .railLogo { background-size: 90%; }
+
+/* ---------- shared connection controls ---------- */
+.cTile { flex: none; width: 36px; height: 36px; border-radius: 10px; background: var(--s2); display: grid; place-items: center; color: var(--fg-hi); font-weight: 600; font-size: 14px; }
+.cTile.cBrand { padding: 3px; }
+.cTile.cBrand img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.cTile.cBrand .on-light { display: none; }
+:root[data-theme="light"] .cTile.cBrand .on-dark { display: none; }
+:root[data-theme="light"] .cTile.cBrand .on-light { display: block; }
+.cIc { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; flex: none; border: 1px solid var(--line-3); font-size: 11px; font-weight: 700; line-height: 1; }
+.cIc svg { width: 11px; height: 11px; stroke: currentColor; }
+.cSpin { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--accent-tint); border-top-color: var(--accent); flex: none; }
+.cBtn { height: 30px; min-height: 0; padding: 0 13px; display: inline-flex; align-items: center; gap: 6px; color: var(--fg-hi); }
+.connection-check { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; font-size: 13px; border-bottom: 1px solid var(--line); }
+.connection-check .ok { color: var(--status-done); }
+.connection-check .err { color: var(--status-err); }
+.connection-check .load { color: var(--accent-text); }
+.connection-technical { margin: 12px 0; padding: 14px; border-radius: 12px; background: var(--s2); color: var(--fg-3); font: 11.5px/1.65 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#peerTasks select { min-width: 0; max-width: 60%; padding: 5px; color: var(--fg); background: var(--s2); border: 1px solid var(--line-2); border-radius: 8px; }
+#peerTasks [data-peer-actions] .opt { padding-inline: 6px; justify-content: center; text-align: center; font-size: 14px; }

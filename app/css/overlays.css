@@ -1,84 +1,3 @@
-/* Existing secondary surfaces and cross-view overrides. Keep these last in the cascade. */
-/* ---------- visual mode ---------- */
-body.visual .seg { display: none; }
-body.visual > footer { display: none; }
-body.visual #screenView { padding: 0 12px max(12px, env(safe-area-inset-bottom)); }
-#visualBack { flex: none; width: 36px; height: 36px; min-height: 0; background: transparent; border: 0; display: grid; place-items: center; padding: 0; color: var(--accent-text); }
-#visualBack .arrowIcon { width: 24px; height: 24px; }
-.visualSource { display: flex; align-items: center; gap: 12px; padding: 0 12px; margin-bottom: 8px; border-radius: var(--r-lg); background: var(--s1); }
-body.visual #visualChoose { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: 1; min-width: 0; min-height: 42px; padding: 8px 0; background: transparent; border: 0; text-align: left; }
-body.visual #visualTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
-#visualStatus { flex: none; display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--fg-3); }
-#visualStatus::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--fg-3); }
-#visualStatus[data-state="live"]::before { background: var(--status-done); }
-#visualStatus[data-state="permission"]::before, #visualStatus[data-state="starting"]::before { background: var(--status-wait); }
-#visualStatus[data-state="error"]::before { background: var(--status-err); }
-body.visual > header { padding: 5px 12px 2px; }
-body.visual #meters { display: none; }
-body.visual #title { min-height: 34px; }
-body.visual .titleLabels { display: flex; align-items: baseline; gap: 6px; overflow: hidden; }
-body.visual .titleRow { flex: none; }
-body.visual #titleProject { min-width: 0; font-size: 12px; font-weight: 400; }
-body.visual #menuBtn { height: 34px; }
-body.visual #visualCaption { padding: 5px 10px; justify-content: flex-start; }
-body.visual #screenTools { margin-left: auto; padding: 0; gap: 6px; background: transparent; border: 0; }
-body.visual #screenTools button { min-height: 32px; padding: 0 10px; border-radius: 999px; font-size: 12px; }
-body.visual #visualHint { padding: 5px 10px; font-size: 11px; }
-#visualCaption, #visualHint { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; background: var(--s1); color: var(--fg-3); font-size: 12px; }
-#visualCaption { border-bottom: 1px solid var(--line); border-radius: var(--r-lg) var(--r-lg) 0 0; }
-.visualReadOnly { border-radius: 999px; background: var(--s2); padding: 2px 8px; font-size: 11px; }
-body.visual #view { display: flex; border: 0; background: var(--bg); }
-body.visual #stage { flex: none; margin: auto; }
-#visualHint { border-top: 1px solid var(--line); border-radius: 0 0 var(--r-lg) var(--r-lg); }
-#visualZoom { font-variant-numeric: tabular-nums; }
-#visualEmpty { position: absolute; inset: 0; display: grid; place-content: center; padding: 24px; text-align: center; color: var(--fg-3); font-size: 13px; white-space: pre-line; }
-
-/* ---------- screen view (terminal + visual) ---------- */
-.tools { flex: none; display: flex; gap: 6px; padding: 6px 8px; overflow-x: auto; scrollbar-width: none; min-width: 0; }
-.tools::-webkit-scrollbar { display: none; }
-#view { position: relative; flex: 1; min-height: 0; overflow: auto; background: var(--term-bg); -webkit-overflow-scrolling: touch; }
-#termEmpty { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--term-mut); background: var(--term-bg); text-align: center; padding: 24px; }
-#termEmpty button { padding: 0 16px; min-height: 40px; }
-#termText {
-  display: none; position: relative; width: max-content; min-width: 100%; margin: 0;
-  padding: 10px 14px 20px; box-sizing: border-box; background: var(--term-bg); color: var(--term-fg);
-}
-#termText .xterm { width: max-content; }
-#termText :is(.xterm, .xterm-screen, .xterm-rows) { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
-#termText .xterm-rows { pointer-events: auto; }
-#termText .xterm-helper-textarea { pointer-events: none; }
-body.term #view { overscroll-behavior: contain; }
-.terminalSizeForm { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; }
-.terminalSizeForm label { display: grid; gap: 6px; min-width: 0; flex: 1; }
-.terminalSizeForm input { min-width: 0; width: 100%; }
-:root[data-theme="light"] #termText {
-  --term-ansi-0: #2e3436;
-  --term-ansi-1: #a51d2d;
-  --term-ansi-2: #32620c;
-  --term-ansi-3: #805900;
-  --term-ansi-4: #204a87;
-  --term-ansi-5: #75507b;
-  --term-ansi-6: #16616b;
-  --term-ansi-7: #555753;
-  --term-ansi-8: #555753;
-  --term-ansi-9: #b52130;
-  --term-ansi-10: #3b6c12;
-  --term-ansi-11: #856000;
-  --term-ansi-12: #285d9c;
-  --term-ansi-13: #824a89;
-  --term-ansi-14: #126778;
-  --term-ansi-15: #2e3436;
-}
-body.term #termText { display: block; }
-body.term :is(#stage, #meters) { display: none; }
-body.term .appAvatar { background-image: none !important; display: grid; place-items: center; }
-body.term .appAvatar::before { content: ">_"; font: 600 14px ui-monospace, monospace; color: var(--fg-2); }
-body.term .appAvatar::after { display: none; }
-#stage { position: relative; overflow: hidden; margin: 0 auto; }
-#screen { position: absolute; left: 0; top: 0; max-width: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; }
-#view.gesture { touch-action: none; }
-#ripple { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; border: 2px solid var(--accent-text); pointer-events: none; opacity: 0; transition: opacity .4s; }
-
 /* ---------- file viewer ---------- */
 #viewer {
   position: fixed; inset: 0; z-index: 25; background: var(--bg); display: none; flex-direction: column;
@@ -218,8 +137,7 @@ body.term .appAvatar::after { display: none; }
 .scannerFrame i:nth-child(2) { top: 0; right: 0; border-left: 0; border-bottom: 0; border-top-right-radius: 14px; }
 .scannerFrame i:nth-child(3) { bottom: 0; left: 0; border-right: 0; border-top: 0; border-bottom-left-radius: 14px; }
 .scannerFrame i:nth-child(4) { bottom: 0; right: 0; border-left: 0; border-top: 0; border-bottom-right-radius: 14px; }
-.scanLine { position: absolute; top: 50%; left: -12px; right: -12px; height: 2px; background: var(--accent); box-shadow: 0 0 12px 3px var(--accent-tint-2); animation: scanPulse 1.5s ease-in-out infinite alternate; }
-@keyframes scanPulse { from { opacity: .55; } to { opacity: 1; } }
+.scanLine { position: absolute; top: 50%; left: -12px; right: -12px; height: 2px; background: var(--accent); box-shadow: 0 0 12px 3px var(--accent-tint-2); }
 .scannerHint { margin: 26px 0 0; text-align: center; font-size: 13px; line-height: 1.7; color: #c8d2dc; }
 #scannerMessage { color: #a8b7c7; font-size: 12px; text-align: center; margin: 8px 0 0; min-height: 18px; line-height: 1.6; }
 #scannerAlbum { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-top: 28px; background: none; border: 0; padding: 0; color: #ced7df; font-size: 13px; }
@@ -303,35 +221,13 @@ body.term .appAvatar::after { display: none; }
   body.land:not(.wide) #gate.pairing .pairControls { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; margin: 0; padding: 0; border-radius: 0; background: none; box-shadow: none; }
 }
 
-/* ---------- shared connection controls ---------- */
-.cTile { flex: none; width: 36px; height: 36px; border-radius: 10px; background: var(--s2); display: grid; place-items: center; color: var(--fg-hi); font-weight: 600; font-size: 14px; }
-.cTile.cBrand { padding: 3px; }
-.cTile.cBrand img { width: 100%; height: 100%; object-fit: contain; display: block; }
-.cTile.cBrand .on-light { display: none; }
-:root[data-theme="light"] .cTile.cBrand .on-dark { display: none; }
-:root[data-theme="light"] .cTile.cBrand .on-light { display: block; }
-.cIc { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; flex: none; border: 1px solid var(--line-3); font-size: 11px; font-weight: 700; line-height: 1; }
-.cIc svg { width: 11px; height: 11px; stroke: currentColor; }
-.cSpin { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--accent-tint); border-top-color: var(--accent); animation: cRot .9s linear infinite; flex: none; }
-@keyframes cRot { to { transform: rotate(360deg); } }
-.cBtn { height: 30px; min-height: 0; padding: 0 13px; display: inline-flex; align-items: center; gap: 6px; color: var(--fg-hi); }
-.connection-check { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; font-size: 13px; border-bottom: 1px solid var(--line); }
-.connection-check .ok { color: var(--status-done); }
-.connection-check .err { color: var(--status-err); }
-.connection-check .load { color: var(--accent-text); }
-.connection-technical { margin: 12px 0; padding: 14px; border-radius: 12px; background: var(--s2); color: var(--fg-3); font: 11.5px/1.65 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-#peerTasks select { min-width: 0; max-width: 60%; padding: 5px; color: var(--fg); background: var(--s2); border: 1px solid var(--line-2); border-radius: 8px; }
-#peerTasks [data-peer-actions] .opt { padding-inline: 6px; justify-content: center; text-align: center; font-size: 14px; }
-@media (prefers-reduced-motion: reduce) { .cSpin { animation: none; } }
-
 /* ---------- image editor ---------- */
 #imageEditor { width: min(96vw, 900px); max-width: 96vw; height: 90dvh; max-height: 94dvh; padding: 12px; box-sizing: border-box; color: var(--fg-hi); background: var(--s1); border: 0; border-radius: 24px;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
-  transition: opacity .22s var(--ease), overlay .22s allow-discrete, display .22s allow-discrete;
 }
 #imageEditor[open] { display: flex; flex-direction: column; gap: 10px; }
 #imageEditor input[type=text] { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
-#imageEditor::backdrop { background: var(--scrim); transition: opacity .22s var(--ease), overlay .22s allow-discrete, display .22s allow-discrete; }
+#imageEditor::backdrop { background: var(--scrim); }
 .imageEditHeading, .imageEditNav, .imageEditTools, .imageEditView, .imageEditRatios, .imageEditOptions { display: flex; align-items: center; gap: 6px; flex: none; }
 .imageEditHeading b { flex: 1; text-align: center; font-size: 16px; }
 #imageEditor button { padding: 0 10px; min-height: 36px; font-size: 13px; }
@@ -417,131 +313,6 @@ body.term .appAvatar::after { display: none; }
 .transferNavRow .transferPathBar { flex: 1; min-width: 0; }
 #transfer .transferNavRow .transferParent { flex-shrink: 0; margin: 0; }
 
-/* ---------- motion ----------
-   Surfaces toggled between display:none and shown use display … allow-discrete
-   transitions with @starting-style entry states; engines without support just snap.
-   Closed states carry pointer-events:none so exit frames never eat taps. */
-
-/* Press feedback (scale already declared above) + selected-state crossfades. */
-button { transition: background-color .12s var(--ease), color .12s var(--ease), box-shadow .12s var(--ease), opacity .12s var(--ease), transform .12s var(--ease); }
-.opt, .railRow, .qnOpt, .seg button, .sessTab, .sessChip, .pRow button, .paramBtn,
-.foldBtn, .endFold, .chip, .mnRow {
-  transition: background-color .16s var(--ease), color .16s var(--ease), box-shadow .16s var(--ease), opacity .16s var(--ease);
-}
-
-/* Mode switch: quiet crossfade between chat / terminal / screen views. */
-.view { transition: opacity .16s var(--ease), transform .16s var(--ease), display .16s allow-discrete; }
-.view:not(.active) { opacity: 0; transform: translateY(4px); pointer-events: none; }
-@starting-style { .view.active { opacity: 0; transform: translateY(4px); } }
-
-/* Full-screen push overlays: slide in from the right, faster on the way out. */
-#viewer, #transfer { transition: opacity .24s var(--ease), transform .24s var(--ease), display .24s allow-discrete; }
-#viewer:not(.open), #transfer[hidden] { opacity: 0; transform: translateX(24px); pointer-events: none; transition-duration: .18s; }
-@starting-style { #viewer.open, #transfer:not([hidden]) { opacity: 0; transform: translateX(24px); } }
-
-/* Full-screen fade overlays. */
-#gate, #scanner { transition: opacity .22s var(--ease), display .22s allow-discrete; }
-#gate:not(.open), #scanner[hidden] { opacity: 0; pointer-events: none; }
-@starting-style { #gate.open, #scanner:not([hidden]) { opacity: 0; } }
-
-/* Keep the canvas geometry stable while the image editor fades in. */
-@starting-style { #imageEditor[open], #imageEditor[open]::backdrop { opacity: 0; } }
-
-/* Attention stack above the composer. */
-#queueBar, #actionBar { transition: opacity .2s var(--ease), transform .2s var(--ease), display .2s allow-discrete; }
-#queueBar:not(.show), #actionBar:not(.show) { opacity: 0; transform: translateY(8px); pointer-events: none; }
-@starting-style { #queueBar.show, #actionBar.show { opacity: 0; transform: translateY(8px); } }
-
-/* Small floating reveals. */
-#toBottom, #taskChip { transition: opacity .18s var(--ease), transform .18s var(--ease), display .18s allow-discrete; }
-#toBottom { opacity: 0; transform: scale(.96); pointer-events: none; }
-#toBottom[style*="block"] { opacity: 1; transform: none; pointer-events: auto; }
-#taskChip[hidden] { opacity: 0; transform: scale(.96); pointer-events: none; }
-@starting-style { #toBottom[style*="block"], #taskChip:not([hidden]) { opacity: 0; transform: scale(.96); } }
-
-/* Persistent [hidden] bars and panels: fade + 4px slide. */
-#mentionBox, .attachmentRow, #mathPrev, #vSearch, #vTools, #vChanges,
-#sessBar, #fusionBar, #chatTools, #termTools, #fusionConfig,
-#screenKeys, #screenTools, #visualHeader, #visualCaption, #visualHint, #sessionNotice {
-  transition: opacity .18s var(--ease), transform .18s var(--ease), display .18s allow-discrete;
-}
-:is(#mentionBox, .attachmentRow, #mathPrev, #vSearch, #vTools, #vChanges,
-#sessBar, #fusionBar, #chatTools, #termTools, #fusionConfig,
-#screenKeys, #screenTools, #visualHeader, #visualCaption, #visualHint, #sessionNotice)[hidden] {
-  opacity: 0; transform: translateY(4px); pointer-events: none;
-}
-@starting-style {
-  :is(#mentionBox, .attachmentRow, #mathPrev, #vSearch, #vTools, #vChanges,
-  #sessBar, #fusionBar, #chatTools, #termTools, #fusionConfig,
-  #screenKeys, #screenTools, #visualHeader, #visualCaption, #visualHint, #sessionNotice):not([hidden]) {
-    opacity: 0; transform: translateY(4px);
-  }
-}
-/* The status row also stays visible when only the changed-file count remains. */
-body:not(.chatmode) #footerStatus { transition: opacity .18s var(--ease), transform .18s var(--ease), display .18s allow-discrete; }
-body:not(.chatmode) #footerStatus:not(:has(#msg:not(:empty):not(.quiet), #termStatus:not([hidden]), #elapsed:not([hidden]), #perfChip:not([hidden]), #changeNotice:not([hidden]))) { opacity: 0; transform: translateY(4px); pointer-events: none; }
-@starting-style { body:not(.chatmode) #footerStatus:has(#msg:not(:empty):not(.quiet), #termStatus:not([hidden]), #elapsed:not([hidden]), #perfChip:not([hidden]), #changeNotice:not([hidden])) { opacity: 0; transform: translateY(4px); } }
-
-/* Large centered states: fade only. */
-#empty, #fusionWelcome, #visualEmpty, #termEmpty {
-  transition: opacity .22s var(--ease), display .22s allow-discrete;
-}
-:is(#empty, #fusionWelcome, #visualEmpty, #termEmpty)[hidden] { opacity: 0; pointer-events: none; }
-@starting-style { :is(#empty, #fusionWelcome, #visualEmpty, #termEmpty):not([hidden]) { opacity: 0; } }
-
-/* Expand/collapse: expandable bodies fade + drop from above. */
-.tcmd, .tdiff, .thb { transition: opacity .16s var(--ease), transform .16s var(--ease), display .16s allow-discrete; }
-.toolrow:not(.open) .tcmd, .toolrow:not(.open) .tdiff, .thb[hidden] { opacity: 0; transform: translateY(-4px); }
-@starting-style { .toolrow.anim.open .tcmd, .toolrow.anim.open .tdiff { opacity: 0; transform: translateY(-4px); } }
-
-/* ---------- reduced motion ---------- */
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition: none !important; }
-  .msg.turnHighlight, .thinking.live .brain, .thinking.live .tht, #queueBar .run i, #mic.on { animation: none; }
-  .thinking.live .tht { background: none; color: var(--fg-3); }
-}
-
-body.wide #sheet[data-kind="phone-control"] { width: min(760px, 92vw); }
-.phone-picker, .phone-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.phone-picker label, .phone-text label { display: flex; flex: 1; align-items: center; gap: 8px; }
-.phone-picker select, .phone-text input { min-width: 0; flex: 1; }
-.phone-picker button, .phone-commands button, .phone-picker select, .phone-text input {
-  color: var(--fg); background: var(--s2); border: 1px solid var(--line-2); border-radius: 8px; padding: 7px 10px;
-  font: inherit;
-}
-.phone-picker button:disabled, .phone-commands button:disabled { opacity: .55; }
-.phone-view { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
-.phone-stage { align-self: start; display: grid; place-items: center; background: #17181a; border-radius: 12px; padding: 8px; }
-.phone-stage canvas {
-  display: block; height: auto; width: auto; max-width: 100%; max-height: min(64dvh, 600px);
-  touch-action: none; cursor: crosshair; user-select: none;
-}
-.phone-commands { min-width: 0; }
-.phone-commands fieldset { padding: 0; border: 0; min-width: 0; }
-.phone-commands [data-phone-app] { color: var(--fg-3); overflow-wrap: anywhere; margin: 8px 0; }
-.phone-nodes { max-height: 42dvh; overflow-y: auto; }
-.phone-nodes > div { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; padding: 5px 0; border-bottom: 1px solid var(--line-2); }
-.phone-nodes span { flex: 1 1 110px; overflow-wrap: anywhere; }
-.phone-nodes button { padding: 4px 7px; }
-.phone-text:not([hidden]) { display: flex; gap: 8px; margin: 8px 0; }
-.phone-commands [data-phone-stop] { margin-top: 12px; color: var(--status-err); }
-@media (min-width: 561px) {
-  .phone-view { --phone-view-height: max(150px, calc(80dvh - 76px)); }
-  .phone-stage canvas { max-height: min(600px, calc(var(--phone-view-height) - 16px)); }
-  .phone-commands { max-height: var(--phone-view-height); overflow-y: auto; }
-}
-@media (max-width: 560px) {
-  .phone-view { grid-template-columns: minmax(0, 1fr); }
-  .phone-stage canvas { max-height: 49dvh; }
-  .phone-nodes { max-height: 26dvh; }
-}
-
 @media (max-height: 530px) and (orientation: landscape) {
-  #overview .ov-top { height: calc(46px + env(safe-area-inset-top)); }
-  #overview::before { height: calc(46px + env(safe-area-inset-top)); }
-  body.conv.chatmode:not(.fusion) > header { gap: 3px 6px; }
-  body.land:not(.wide).conv.chatmode:not(.fusion) #title { min-width: 54px; }
-  body.land:not(.wide).conv.chatmode:not(.fusion) #meters { max-width: 28%; height: 32px; }
-  #sessionQuick button { min-height: 26px; }
   #vBody .chatImagePreview .videoViewStage { height: calc(100dvh - 118px); }
 }

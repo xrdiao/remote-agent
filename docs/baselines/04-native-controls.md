@@ -59,7 +59,7 @@ Codex 完成回复的 Fork 即使收在原生“更多”菜单中或该轮未�
 
 ## 主要实现入口
 
-- [sheets.js](../../app/js/sheets.js)、[chat.js](../../app/js/chat.js)、[history.js](../../app/js/history.js)：菜单、参数、Question、Retry 和动作展示。
+- [sheet-menus.js](../../app/js/sheet-menus.js)、[chat.js](../../app/js/chat.js)、[history.js](../../app/js/history.js)：菜单、参数、Question、Retry 和动作展示。
 - [menus.mjs](../../server/agent/menus.mjs)、[context.mjs](../../server/agent/context.mjs)、[routes.mjs](../../server/routes.mjs)：原生交互、确认及请求结果。
 - [menus.js](../../server/page/menus.js)、[settings.js](../../server/page/settings.js)、[controls.js](../../server/page/controls.js)、[codex.js](../../server/page/codex.js)：原生定位与请求读取。
 - [chat-extract.js](../../server/page/chat-extract.js)、[Agent 适配器](../../server/apps/index.mjs)：当前状态、容量提示、上下文及原生差异。

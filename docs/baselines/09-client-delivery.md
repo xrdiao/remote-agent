@@ -92,7 +92,7 @@ v402 在“…”→通用→应用设置与帮助中恢复临时“页面布局
 
 ## 主要实现入口
 
-- [index.html](../../app/index.html)、[app.css](../../app/app.css)、[i18n.js](../../app/i18n.js)、[core.js](../../app/js/core.js)、[sheets.js](../../app/js/sheets.js)、[mode.js](../../app/js/mode.js)：公共 UI 与模式。
+- [index.html](../../app/index.html)、[CSS](../../app/css/)、[i18n.js](../../app/i18n.js)、[core.js](../../app/js/core.js)、[sheet-core.js](../../app/js/sheet-core.js)、[mode.js](../../app/js/mode.js)：公共 UI 与模式。
 - [sw.js](../../app/sw.js)、[静态资源](../../server/http/static.mjs)、[pages.mjs](../../server/publish/pages.mjs)：缓存、资源提供和网页发布。
 - [MainActivity.java](../../android/app/src/main/java/com/agentremote/MainActivity.java)、[Android 构建配置](../../android/app/build.gradle)、[ContentView.swift](../../ios/AgentRemote/ContentView.swift)、[iOS 工程](../../ios/AgentRemote.xcodeproj/project.pbxproj)、[共享 setup](../../android/app/src/main/assets/setup.html)：原生壳与交付。
 - [setup.mjs](../../cli/setup.mjs)、[fixed-entry.mjs](../../cli/fixed-entry.mjs)、[launch.mjs](../../server/launch.mjs)、[tunnel.mjs](../../server/publish/tunnel.mjs)、[index.mjs](../../server/index.mjs)：安装、启动及隧道。

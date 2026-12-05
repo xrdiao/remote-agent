@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const read = name => fs.readFile(new URL('../../app/' + name, import.meta.url), 'utf8');
 const [core, gate, notify, overview, sheets, relay, css, overviewCss, icon] = await Promise.all(
-  ['js/core.js','js/gate.js','js/notify.js','js/overview.js','js/sheets.js','js/relay-events.js','css/chat.css','css/overview.css','logo-agy.svg'].map(read));
+  ['js/core.js','js/gate.js','js/notify.js','js/overview.js','js/sheet-agents.js','js/relay-events.js','css/chat.css','css/overview.css','logo-agy.svg'].map(read));
 const block = (text, from, to) => text.slice(text.indexOf(from), text.indexOf(to));
 const project = '/synthetic/desktop-project';
 const shell = () => {
@@ -24,7 +24,7 @@ const shell = () => {
     + block(overview, 'const ovAg =', 'const ovLogo')
     + block(overview, 'const ovTarget =', 'const ovNativeKey')
     + block(gate, 'function agentAvailabilityNote(', 'function connLaunchNote(')
-    + block(sheets, 'function showComputerActions(', 'function showComputerFiles(')
+    + block(sheets, 'function showComputerActions(', 'function agentButton(')
     + block(notify, 'function winTargetReady(', 'function finishWinBinding('), ctx);
   return { fixture, run: source => vm.runInContext(source, ctx) };
 };

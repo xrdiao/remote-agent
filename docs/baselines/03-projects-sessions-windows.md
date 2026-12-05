@@ -76,7 +76,7 @@ Fusion 主页与收藏中的工作台卡片复用普通会话的长按手势及�
 
 ## 主要实现入口
 
-- [sheets.js](../../app/js/sheets.js)、[notify.js](../../app/js/notify.js)、[core.js](../../app/js/core.js)：列表入口、分组、筛选、共享元数据与会话动作。
+- [sheet-agents.js](../../app/js/sheet-agents.js)、[notify.js](../../app/js/notify.js)、[core.js](../../app/js/core.js)：列表入口、分组、筛选、共享元数据与会话动作。
 - [projects.mjs](../../server/agent/projects.mjs)、[session-actions.mjs](../../server/agent/session-actions.mjs)：项目绑定、会话管理与批量任务。
 - [session-library.mjs](../../lib/session-library.mjs)：共享名称、星标和消息使用时间。
 - [agents.js](../../server/page/agents.js)、[session-actions.js](../../server/page/session-actions.js)：原生列表及动作。
