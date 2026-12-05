@@ -5,7 +5,7 @@ import { DATA_DIR } from '../lib/auth.mjs';
 import { IS_WIN, localFilePath, samePath, pathKey } from '../lib/platform.mjs';
 import { parseAgentRef } from '../lib/shared-rules.mjs';
 import { x11ActiveWindow } from '../lib/x11.mjs';
-import { readLibrary, sessionId, syncLibrarySessions } from '../lib/session-library.mjs';
+import { readLibrary, sessionId, sessionLibraryKey, syncLibrarySessions } from '../lib/session-library.mjs';
 import { EDITORS } from './config.mjs';
 import { Cdp } from './cdp.mjs';
 import { editorRoots } from '../lib/files.mjs';
@@ -127,6 +127,15 @@ export function reconcileSessionCatalog(app, catalog) {
   return synchronized || changed;
 }
 export function catalogSessions(app, rows, currentWindow) {
+  if (agentDefinitions[app]?.ui?.sessionLibraryByTransport) {
+    const group = readLibrary()[app];
+    return rows.flatMap(row => {
+      if (row.ui) return [row];
+      const libraryKey = sessionLibraryKey(app, row.id, currentWindow);
+      const saved = group?.[libraryKey];
+      return !libraryKey || saved?.archived || saved?.deleted ? [] : [{ ...row, libraryKey }];
+    });
+  }
   const confirmedRoot = agentDefinitions[app]?.ui?.project?.requireConfirmedRoot;
   rows = rows.filter(row => {
     const state = readLibrary()[app]?.[sessionId(app, row.id)];

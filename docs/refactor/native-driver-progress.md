@@ -1487,3 +1487,87 @@ NUC 原始回执为 `~/atest/agy-accept/mcp-hub-qa-mOEPCLd4/receipts-r2.log`，�
 Codex 的会话目录、历史和回合控制统一走 App Server。已打开的 VS Code 只保留可选的最近会话列表刷新。Remote-SSH 工作区不再作为本机代理项目，显式旧请求会引导到目标机器的 Remote Agent。已移除旧 IDE 终端注入和残留的 Window Fusion 分支。
 
 候选前端同步到 v582。源码指纹、保留边界和逐文件清单见 [阶段 4 记录](../repair/backend-session-stage4.md)。
+
+
+## 后端重构阶段 5 · 终审
+
+本轮基于 `82073010`，在 `refactor/backend-session-stage1` 的隔离工作树完成。正式工作区的 v591 待合入时对齐。候选 `APP_VERSION`、Service Worker 的 `CACHE` 和首页自有资源查询串统一为 v583。xterm 使用其独立包版本 6.0.0。离线检查验证 83 项预缓存资源的存在、版本、重复和引用关系，并初始化页面帮助函数包。注入导出从 131 项收至 117 项，保留旧版 Cursor 和 Devin 桌面仍使用的普通会话操作和原生删除读回。
+
+Antigravity 的 PWA 项目地址、MCP 无窗口地址、Fusion 地址统一指向 ACP 身份。Desktop 身份独立。即使两个原生存储返回相同 ID，态势目录和状态、会话库收藏、PWA 排序缓存与 Fusion 排除项仍分轨。旧版未记录归属的 Antigravity 收藏保存在原始记录中，可在正确传输重新收藏。MCP 的合法地址校验保持原契约。
+
+Fusion 的后台传输分别为 Codex App Server、Claude SDK、OpenCode API、Devin ACP、Grok ACP、Antigravity ACP。OpenCode 只提供 Worker。移除旧 Codex 桌面创建探测与无人调用的 Window Fusion 清理入口。已有窗口 Fusion 地址和非本地远程路径仍会收到明确拒绝。旧版 Cursor CDP 与 Devin CDP 的原生审批回执仍由各自传输读取。
+
+运行时指纹 `c5c02794f51452e38221cb6d596a036125ce5f200e4897d97a6c47ce4ae8acd6`，检查脚本指纹 `da97646edcfc3964cd785c4815b4283d30fd43a4bfd8dec3327642502002ac77`。
+
+全量离线回归 493 通过、0 失败、2 个既有跳过。新增 Fusion 六条后台注册与拒绝用例、Antigravity PWA 分轨缓存用例，扩展同 ID 后端目录和会话库回归。`npm run check` 和显式六项检查加 `app-globals` 全通过。架构基线保持原值。配对浏览器只枚举用例，实机留待候选合入后验收。
+
+### 合入并手动重启后的冒烟清单
+
+1. PWA 清缓存重开。核对首页、脚本和 Service Worker 的版本一致，登录入口与旧设备配对可用。
+2. Codex 没开 VS Code 时新建、续写、读取历史和处理审批，再用已打开的侧边栏确认同一原生线程可见。
+3. Devin 默认 ACP 新建与续写。桌面已持有的隔离会话只走已确认的桌面归属，释放后按同 ID 读历史。
+4. Grok CLI 走 ACP。兼容旧版 Cursor 在项目窗口未打开时可按项目唤起 CDP，目录按来源标注，两路不可串用。
+5. Antigravity 在 ACP 和已绑定的 Desktop 各新建一轮，分别核对历史、停止、权限和会话库归属。
+6. Claude SDK 权限允许一次后取消。OpenCode 在原生服务可用时走 API 验证基本回合和终止。
+7. Fusion 用已可用的后台主控派发一个隔离子任务，核对回调和收尾。非本地项目应提示切换到目标机器的 Remote Agent。
+8. RA 独立终端、项目内文件读写和改动列表均可用。清理测试会话并核对任务占用归零。
+
+### 阶段 5 文件清单
+
+| 路径 | 修改 |
+| --- | --- |
+| `AGENTS.md` | 同步后台主路径和双轨规则。 |
+| `HANDOFF.md` | 登记阶段 5 候选并区分历史部署证据。 |
+| `README.en.md` | 同步英文安装、原理与全后台 Fusion 说明。 |
+| `README.md` | 同步安装、原理与全后台 Fusion 说明。 |
+| `app/app.css` | 同步 Antigravity 图标资源版本。 |
+| `app/approve.html` | 同步审批入口的依赖版本。 |
+| `app/i18n.js` | 移除旧 IDE 终端文案。 |
+| `app/index.html` | 同步首页静态资源查询串。 |
+| `app/js/core.js` | v583，隔离 Antigravity 会话目录缓存。 |
+| `app/js/files.js` | 移除旧远程窗口项目标签。 |
+| `app/js/fusion.js` | 移除工作台内旧远程窗口字段展示。 |
+| `app/js/history.js` | 移除下线的 Codex 窗口登录状态。 |
+| `app/js/local-voice.js` | 同步语音 worklet 资源版本。 |
+| `app/js/notify.js` | 同步 Push Worker 注册版本。 |
+| `app/js/sheets.js` | 按传输核对收藏、会话变更与排序缓存，清除 Codex 桌面 Retry 文案。 |
+| `app/push-sw.js` | 同步共享规则依赖。 |
+| `app/sw.js` | 同步 CACHE、SHELL 与预缓存资源版本。 |
+| `docs/refactor/adding-an-app.md` | 更新 Codex、Devin、Grok、Antigravity 样例。 |
+| `docs/refactor/native-call-matrix.md` | 更新 PWA、MCP、Fusion 的实际调用关系。 |
+| `docs/refactor/native-driver-progress.md` | 本节记录候选、逐文件清单及冒烟范围。 |
+| `docs/refactor/transport-paradigm.md` | 更新各软件传输和 Fusion 项目范围。 |
+| `lib/files.mjs` | 移除无调用的工作区标题查找。 |
+| `lib/session-library.mjs` | 按归属核对收藏、原生状态和会话变更。 |
+| `scripts/check.mjs` | 实际初始化注入包并校验完整预缓存清单。 |
+| `scripts/page-exports.json` | 登记删除废弃导出后的 117 个帮助函数。 |
+| `server/agent/chat.mjs` | 传递会话地址以记录项目使用状态。 |
+| `server/agents/definitions.mjs` | 统一会话身份和 Fusion 注册校验。 |
+| `server/agents/registry.mjs` | 移除无调用的代理 ID 导出。 |
+| `server/drivers/agy/overview.mjs` | 分轨收录、筛选并按身份应用 Fusion 排除项。 |
+| `server/drivers/codex/ui/account-usage.mjs` | 去除无人使用的桌面额度兜底比较。 |
+| `server/drivers/compatibility.mjs` | 移除已下线的 Codex CDP 聊天能力条目。 |
+| `server/drivers/cursor/page/session-actions.js` | 明确旧版 Cursor 仍使用的会话设置方法。 |
+| `server/drivers/cursor/page/turn-receipt.js` | 调整会话设置引用。 |
+| `server/drivers/cursor/task-native.mjs` | 使用通用桌面原生交互状态名称。 |
+| `server/drivers/devin/page/agents.js` | 移除无调用的旧历史加载与滚动操作。 |
+| `server/drivers/devin/page/chat-devin-transcript.js` | 移除无调用的 DOM 命令卡片展开辅助。 |
+| `server/drivers/devin/page/devin.js` | 移除无调用的 DOM 思考块展开和提取辅助。 |
+| `server/drivers/devin/page/session-actions.js` | 保留 Devin 普通删除的原生读回。 |
+| `server/drivers/devin/page/settings.js` | 移除冗余的旧页面设置包装。 |
+| `server/drivers/devin/task-native.mjs` | 使用通用桌面原生交互状态名称。 |
+| `server/drivers/shared/page/session-actions.js` | 移除 Window Fusion 清理入口及无引用的 DOM 操作。 |
+| `server/drivers/shared/window-session.mjs` | 移除未注册的 Codex 窗口创建分支。 |
+| `server/fusion/agent.mjs` | 按绑定地址投影会话变更与归档。 |
+| `server/operations.mjs` | 移除无人使用的旧桌面状态广播包装。 |
+| `server/overview-actions.mjs` | 向收藏记录传递核对过的会话地址。 |
+| `server/overview.mjs` | 统一概览的传输身份与状态缓存。 |
+| `server/page/exports.js` | 移除无消费者的注入层导出。 |
+| `server/platform/windows/codex.mjs` | 删除无人引用的 Windows Codex 配置模块。 |
+| `server/project-windows.mjs` | 返回按传输隔离的会话库元数据。 |
+| `server/routes.mjs` | 收藏操作接收会话窗口地址。 |
+| `test/regression/agy-desktop.test.mjs` | 覆盖同原生 ID 的会话目录、收藏、状态及 Fusion 排除隔离。 |
+| `test/regression/agy-pwa.test.mjs` | 覆盖 PWA 会话库按传输缓存及动态资源版本。 |
+| `test/regression/devin-compact.test.mjs` | 同步原生桌面交互状态方法名。 |
+| `test/regression/fusion-provider.test.mjs` | 断言六个 Fusion 后台路由与无效注册拒绝。 |
+| `test/regression/multi-fixture.test.mjs` | 使合成 Agent 的 Fusion 和任务声明使用同一后台传输。 |

@@ -66,7 +66,7 @@
     return composerId;
   };
 
-  const cursorFusionSettings = id => {
+  const cursorSessionSettings = id => {
     const services = cursorSessionServices();
     const handle = services?.data.getHandleIfLoaded(id);
     const modelConfig = services?.composer.composerChatService._modelConfigService;
@@ -498,7 +498,7 @@
       }
     }
     return recordDesktopSubmission(id, name, record => {
-      if (remoteContext && !name.requireActive) Object.assign(record, { settings: cursorFusionSettings(id) });
+      if (remoteContext && !name.requireActive) Object.assign(record, { settings: cursorSessionSettings(id) });
       return cursorSessionServices().composer.composerChatService.submitChatMaybeAbortCurrent(id, name.text,
         { ...(remoteContext ? { skipClearInput: true, skipFocusAfterSubmission: true, _internalPreserveDraft: true } : {}), ignoreQueuing: name.when === 'now' });
     }, steerQueue);

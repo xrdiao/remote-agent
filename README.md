@@ -2,11 +2,11 @@
 
 > 开发进度与候选版本见[当前交接](HANDOFF.md)。
 
-**把手机变成 Cursor、Devin 和 Codex 的遥控器。**
+**在手机上管理电脑的 Agent、项目和终端。**
 
-Remote Agent（RA）在自己的电脑上运行中继（relay），通过 Chrome 开发者工具协议（CDP）连接桌面 Agent。手机可查看流式回复、继续会话、回答提问和处理执行审批，也能编辑文件、操作独立终端、传输文件。Fusion 提供持续主工作台，让主 Agent 管理多个工作项并调用原生子 Agent。
+Remote Agent（RA）在自己的电脑上运行中继（relay），通过 App Server、SDK、ACP 或本地 API 连接原生 Agent。部分桌面会话可用独立的窗口传输。手机可查看流式回复、继续会话、回答提问、处理审批、编辑文件、操作独立终端和传输文件。Fusion 提供持续主工作台，由主 Agent 管理工作项并调用原生子 Agent。
 
-手机端支持浏览器、渐进式网页应用（PWA）和 Android / iOS 原生壳。电脑需要保持开机，桌面 Agent 需要登录并开启调试端口；Agent 的账号、订阅和使用费用仍由你自行承担。
+手机端支持浏览器、渐进式网页应用（PWA）和 Android / iOS 原生壳。电脑需保持开机，所用 Agent 需完成原生登录。调试端口只用于支持桌面传输或侧边栏同步的应用。Agent 的账号、订阅和使用费用仍由你自行承担。
 
 [安装与配对](#安装与配对) · [功能](#功能) · [Fusion](#fusion) · [使用指南](docs/usage.md) · [安全说明](docs/security.md) · [English](README.en.md)
 
@@ -21,7 +21,7 @@ Remote Agent（RA）在自己的电脑上运行中继（relay），通过 Chrome
 
 ### 准备环境
 
-- **Node.js 22+**，以及至少一个已安装、已登录的桌面 Agent：Cursor、Devin Desktop 或带 Codex 插件的 VS Code。这里只需启动实际使用的应用。
+- **Node.js 22+**，以及至少一个已安装、已登录的原生 Agent。Codex 用 App Server，Claude 用 SDK，OpenCode 用本机 API，Devin、Grok CLI 和 Antigravity CLI 用 ACP。
 - 电脑安装 **Chrome、Edge 或 Chromium**，并有可用图形桌面，用于打开独立配对审批窗口。
 - 手机使用支持 HTTPS 和设备密钥存储的浏览器，或原生壳。
 - 使用下述公网快捷入口需安装 **`cloudflared`**；选择个人固定入口还需 **GitHub CLI（`gh`）**及自己的 GitHub 账号。临时隧道无需 GitHub 登录。
@@ -47,7 +47,7 @@ npm install
 ./ubuntu_start/start-agents.sh cursor codex
 ```
 
-若应用已运行却没开启调试端口，启动器会提示你自行退出后重试。在 VS Code 中打开 Codex 侧边栏，使其可被发现。
+需要桌面窗口传输时，已运行的应用需启用调试端口。Codex 对话可直接走 App Server，VS Code 侧边栏仅用于桌面同步。
 
 第二条命令进入统一配对启动器：选择「固定入口」或「临时隧道入口」，检查或配置个人入口，后台启动或复用中继与隧道，再生成配对信息。固定入口使用自己账号下的 GitHub Pages 页面，创建新入口前会询问；隧道地址变化后，固定页面通过加密地址记录寻找电脑。关闭快捷配对终端不关闭已启动的后台中继和隧道。
 
@@ -63,7 +63,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\window_start\start-age
 
 ### macOS 与手动启动
 
-先为需要的应用开启调试端口：
+只有使用桌面窗口功能时才需要以下调试端口。
 
 | Agent | 默认端口 | 启动方式 |
 |---|---|---|
@@ -112,7 +112,7 @@ npm run pair -- --temporary
 | 项目、收藏与批量管理 | 按项目浏览，打开或新建项目与会话；收藏会话，批量收藏或删除／归档；原生会话菜单还提供全部／常用筛选、设置常用等操作，重命名及删除／归档取决于 Agent 支持 |
 | 对话与执行控制 | 查看流式回复、思考、工具执行和历史，复制内容；选择 Question 预设答案或填写自定义回答，处理执行审批；按 Agent 能力排队、编辑队列、立即追加或停止生成 |
 | 模型、权限与用量 | 操作原生模型、思考强度、可用参数和权限菜单；原生提供时显示上下文占用、额度与模型价格 |
-| Codex 容量重试 | 读取容量不足提示并操作原生 Retry；自动点击默认关闭，可设为同一条提示最多点击 1–5 次 |
+| Codex 容量重试 | 后台读取原生容量错误。自动重试默认关闭，可设置最多连续重试 1–5 次 |
 | 文件编辑与预览 | 浏览项目文件，查看代码高亮、Git 标记及改动差异，在文件内搜索；编辑和保存已打开项目中的本地文本文件；预览图片、本机 PDF 和 MP4 |
 | 图片与附件 | 上传手机图片和文档，批量附图、裁剪及标注；查看聊天原图，通过 `@` 或「添加电脑端文件」引用文件 |
 | RA 独立终端 | 在配对电脑新建、切换和关闭交互式 Shell，输入命令、Tab 补全、调用历史和控制键；密码输入、复制／全选、调整逻辑尺寸；中继运行期间可在刷新或重连后恢复终端画面 |
@@ -181,11 +181,11 @@ PNG、JPEG、GIF、WebP 保留图片输入，需要 OpenCode 所选模型和推�
 
 ## Fusion
 
-Fusion 是 RA 的持续主工作台。你始终与一个原生主 Agent 对话，由它理解需求、规划和验收，并在需要时调用原生子 Agent。**主 Agent 支持 Cursor、Devin 和 Codex；子 Agent 还支持 OpenCode，跨电脑派工须使用已授权的 RA Peer 工作区。实际候选以当前电脑的能力和模型菜单为准。**Codex 可使用 RA 后台会话，Cursor／Devin 使用可用的原生窗口。各执行分支的验证范围见[当前交接](HANDOFF.md)。Devin 自己模型菜单中的 Fusion 是另一项原生能力。
+Fusion 是 RA 的持续主工作台。Codex、Claude、Devin、Grok CLI（RA 标识为 `cursor`）和 Antigravity CLI 可作为主 Agent 或子 Agent，OpenCode 可作为子 Agent。Fusion 全部使用后台传输，实际候选以执行电脑的原生能力和模型菜单为准。项目需由执行电脑直接访问。跨电脑派工使用已授权的 RA Peer 工作区。详见[当前交接](HANDOFF.md)。
 
 ### 开始使用
 
-1. 从底部「Fusion」进入，选择执行电脑，启用主工作台，打开已有项目或新建项目。RA 复用该项目的窗口；没有时走正常打开项目流程，需要时确认项目信任。
+1. 从底部「Fusion」进入，选择执行电脑并打开或新建该机可访问的项目。其他机器上的项目请切换到目标机器的 Remote Agent。
 2. 读取原生模型候选，选择主模型、实际可用的思考强度和成本偏好，点击「启用主 Agent」。启用时创建独立原生主会话。
 3. 在主对话输入需求。主 Agent 可持续管理多个工作项；每项记录目标、范围、计划与验收标准。按项目规则和已有授权确认方案，已确认范围内的分工不重复请示。
 4. 打开「Agent 关系与分工」或「任务与证据」，查看任务依赖、执行软件与模型、原生对话、执行记录、成本理由和逐项验收。可补充需求、回答问题、处理原生审批、停止任务，或核对状态后继续。
@@ -208,10 +208,9 @@ Fusion 是 RA 的持续主工作台。你始终与一个原生主 Agent 对话�
           │ HTTPS 固定入口或隧道
           ▼
     本机中继（默认 3939）
-          │ CDP 调试连接
-          ├── Cursor        9222
-          ├── Devin Desktop 9223
-          └── VS Code/Codex 9224
+          ├── 后台：App Server / SDK / ACP / 本地 API
+          └── 桌面：兼容 Cursor / Devin Desktop / Antigravity Desktop
+              VS Code Codex 侧边栏刷新为可选同步
 ```
 
 个人固定入口托管手机网页与加密的电脑地址记录，实际对话和操作由手机连接本机中继完成。RA 终端由中继创建本机伪终端（PTY），文件传输走独立 HTTP 接口；Fusion 的主、子 Agent 使用真实原生会话执行。

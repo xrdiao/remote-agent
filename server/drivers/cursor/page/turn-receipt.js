@@ -85,7 +85,7 @@
       generationId: current || nativeAbort ? latestGeneration : nativeGeneration, current: current || nativeAbort,
       ...(supersededBy ? { supersededBy } : {}),
       ...(remoteContext?.app === 'cursor' && current ? { settings: {
-        ...cursorFusionSettings(threadId), nativeModel: acceptedUser.modelInfo?.modelName || '',
+        ...cursorSessionSettings(threadId), nativeModel: acceptedUser.modelInfo?.modelName || '',
       } } : {}),
       text: final?.text || '', completed: !!(ended && current && final && status === 'completed'), ended: !!ended,
       active: current && status === 'generating', interrupted: ended && current && status === 'aborted' && live.abortReason === 'user',

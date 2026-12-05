@@ -52,15 +52,6 @@
       output: (output?.outputs.map(o => o.full || '').join('\n') || row.querySelector('pre')?.innerText || rest.join('\n')).trim().slice(0, 4000) };
   };
 
-  const setCommandOpen = (id, open) => {
-    const row = [...(devinLog()?.children || [])].find(r => itemKey(r) === id);
-    const btn = row?.querySelector('button[aria-expanded], .command-card .group\\/header');
-    if (!btn) return null;
-    const previous = btn.getAttribute('aria-expanded') === 'true' || !!btn.querySelector('.lucide-chevron-down');
-    if (previous !== open) btn.click();
-    return previous;
-  };
-
   // "N / M tasks done" rows (Devin's todo list). The counts are always there; the checklist
   // items only exist while the row is expanded (see setTasksOpen).
   const devinTasks = (row, i) => {

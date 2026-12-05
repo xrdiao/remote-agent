@@ -43,7 +43,14 @@ const saveAgentLists = () => {
   }, 500);
 };
 const setAgentList = (key, list) => { agentLists.delete(key); agentLists.set(key, list); saveAgentLists(); };
-const agentListKey = () => (currentComputer()?.key || '') + ':' + currentApp + (currentApp === 'cursor' ? ':' + (currentComputer()?.windowId || currentWindow || '') : '');
+const agentListKey = () => {
+  const computer = currentComputer(), key = (computer?.key || '') + ':' + currentApp;
+  const windowId = computer?.windowId || currentWindow || '';
+  if (currentApp === 'cursor') return key + ':' + windowId;
+  if (currentApp !== 'agy') return key;
+  const root = windowId === 'desktop' ? linkForComputerKey(computer?.key)?.binding?.projectRoot : '';
+  return key + ':' + JSON.stringify([windowId, root || '']);
+};
 function receiveAgents(m) {
   if (m.app && m.app !== currentApp) return;
   if (m.sel && m.sel !== viewSel) return;

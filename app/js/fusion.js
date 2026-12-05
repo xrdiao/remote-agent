@@ -58,7 +58,7 @@ function fusionWorkbenchRecord(run) {
   const entry = ovList.find(value => value.id === run.computer), state = fusionOverviewState(run);
   return { key: 'fusion:' + fusionStateKey(run.computer, run.id), comp: run.computer, app: 'fusion', win: 'fusion', windowId: 'fusion',
     threadId: run.id, fusion: true, main: run.main, title: fusionDisplayTitle(run.title), projName: run.project.name,
-    workspace: run.project.root, host: run.project.host, project: run.project.id, state, busy: state === 'run',
+    workspace: run.project.root, project: run.project.id, state, busy: state === 'run',
     favorite: run.favorite === true, resultKey: run.overview.resultKey, removal: run.removal, common: true, used: run.updated,
     off: ovComputerStatus(entry) !== 'online' };
 }
@@ -504,7 +504,7 @@ function fusionInteractionNode(run, work, kind, item, container) {
   node.innerHTML = `<div class="fusion-dispatch-head"><strong>${I18N.tr(plan ? '确认方案' : '主 Agent 提问')}</strong><span>${esc(label)}</span></div>`
     + (container
       ? (work ? `<h4 class="ovRaw">${esc(work.title)}</h4>` : '')
-        + `<p class="fusion-plan-project"><strong>${I18N.tr('涉及项目')}</strong><br><span class="ovRaw">${esc([project.name, project.host, project.root].filter(Boolean).join(' · '))}</span></p>`
+        + `<p class="fusion-plan-project"><strong>${I18N.tr('涉及项目')}</strong><br><span class="ovRaw">${esc([project.name, project.root].filter(Boolean).join(' · '))}</span></p>`
       : `<small class="ovRaw">${esc([work?.title, work?.project?.root].filter(Boolean).join(' · '))}</small>`)
     + `<p class="ovRaw">${esc(plan ? item.summary : item.text)}</p>`
     + (plan ? (container ? fusionPlanDetails(item) : `<details><summary>${I18N.tr('方案与完成标准')}</summary>${fusionPlanDetails(item)}</details>`)

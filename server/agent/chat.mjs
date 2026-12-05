@@ -284,7 +284,7 @@ export const methods = {
         observeSessionTitle(this.app, chat.thread, title);
       }
       if (chat?.thread && chat.thread === this.threadId) rememberSessionMessage(this.app, chat.thread,
-        Math.max(0, ...chat.items.filter(it => it.k === 'human').map(it => Number(it.sentAt) || 0)));
+        Math.max(0, ...chat.items.filter(it => it.k === 'human').map(it => Number(it.sentAt) || 0)), this.windowId);
       const thinkingAction = async (thread, action, restore = false) => {
         const result = await this.chatDetailAction(detailBinding, thread, action, restore);
         if (result != null) source?.invalidate();

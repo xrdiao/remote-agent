@@ -212,7 +212,7 @@ export const ROUTES = {
     s.emit({ t: 'sessionLibrary', ...sessionLibrarySnapshot() });
   } },
   sessionFavorite: { fast: true, fastRun: (s, m) => {
-    try { favoriteSession(String(m.app || ''), m.id, m.favorite === true); }
+    try { favoriteSession(String(m.app || ''), m.id, m.favorite === true, String(m.windowId || '')); }
     catch (error) { s.emit({ t: 'status', ok: false, msg: error.message }); }
   } },
   latency: { fast: true, fastRun: (s, m) => { probeLatency(s, m).catch(() => {}); } },

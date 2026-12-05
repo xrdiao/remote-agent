@@ -167,10 +167,6 @@ export class OperationRegistry {
     return bindConnectionDelivery((...args) => this.run(operation, () => withTaskDiagnostic(diagnostic, () => action(...args))));
   }
 
-  publishState(deviceId, message) {
-    this.#publish(this.#entry(deviceId).clients, message);
-  }
-
   diagnostic(session, message) {
     const turn = message.expectedCodexTurnId ?? message.devinTurnId;
     let origin;
@@ -280,7 +276,6 @@ export const withOperation = (operation, action) => registry.run(operation, acti
 export const captureSavePreflightFailure = (session, message, reason) =>
   registry.current()?.failSavePreflight(session, message, reason);
 export const bindOperation = action => registry.bind(action);
-export const publishDesktopState = (deviceId, message) => registry.publishState(deviceId, message);
 export const pwaDiagnostic = (session, message) => registry.diagnostic(session, message);
 export const beginOperation = (session, message) => registry.begin(session, message);
 export const captureOperation = (session, message) => registry.capture(session, message);

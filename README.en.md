@@ -1,10 +1,10 @@
 # Remote Agent
 
-**Turn your phone into a remote control for Cursor, Devin and Codex.**
+**Manage your computer’s agents, projects and terminals from your phone.**
 
-Remote Agent (RA) runs a relay on your own computer and connects to desktop Agents through the Chrome DevTools Protocol (CDP). From your phone, you can read streaming responses, continue conversations, answer questions and handle execution approvals, as well as edit files, operate an independent terminal and transfer files. Fusion provides a persistent main workspace where a main Agent manages multiple work items and calls native subagents.
+Remote Agent (RA) runs a relay on your computer and connects to native agents through App Server, SDK, ACP or a local API. Some desktop conversations have a separate window transport. From your phone, you can read streaming responses, continue conversations, handle questions and approvals, edit files, use an independent terminal and transfer files. Fusion provides a persistent workspace for a main agent and its subagents.
 
-Connect from a browser, a Progressive Web App (PWA), or the Android / iOS native shells. Keep the computer on, sign in to your desktop Agents and enable their debug ports. You remain responsible for the Agents' accounts, subscriptions and usage charges.
+Connect from a browser, a Progressive Web App (PWA), or the Android and iOS native shells. Keep the computer on and sign in to the agents you use. Debug ports are only needed for supported window integrations and sidebar sync. You remain responsible for agent accounts, subscriptions and usage charges.
 
 [Installation and pairing](#installation-and-pairing) · [Features](#features) · [Fusion](#fusion) · [User guide](docs/usage.en.md) · [Security](docs/security.en.md) · [中文](README.md)
 
@@ -19,7 +19,7 @@ Above: the session overview and the initial RA terminal screen. All four images 
 
 ### Requirements
 
-- **Node.js 22+** and at least one installed, signed-in desktop Agent: Cursor, Devin Desktop, or VS Code with the Codex extension. Start only the applications you need.
+- **Node.js 22+** and at least one installed, signed-in agent. Codex uses App Server, Claude uses its SDK, OpenCode uses a local API, and Devin, Grok CLI and Antigravity CLI use ACP.
 - **Chrome, Edge or Chromium** on the computer, with an available graphical desktop, to open the separate pairing approval window.
 - A phone browser that supports HTTPS and device-key storage, or a native shell.
 - **`cloudflared`** for the public-access launchers below. A personal fixed entry page also needs **GitHub CLI (`gh`)** and your own GitHub account. A temporary tunnel needs no GitHub login.
@@ -45,7 +45,7 @@ The first command starts installed copies of Cursor, Devin and VS Code in parall
 ./ubuntu_start/start-agents.sh cursor codex
 ```
 
-If an application is already running without its debug port, the launcher asks you to quit it yourself and retry. Open the Codex sidebar in VS Code so RA can discover it.
+Desktop window integrations need a debug port. Codex conversations run through App Server, and the VS Code sidebar is optional for desktop sync.
 
 The second command opens the unified pairing launcher. Choose a fixed entry page or a temporary tunnel entry; the launcher checks or configures your personal entry, starts or reuses the relay and tunnel in the background, then generates pairing information. A fixed entry uses a GitHub Pages site under your own account, and the launcher asks before creating one. The fixed page uses an encrypted address record to find the computer when the tunnel address changes. Closing the pairing launcher terminal leaves the background relay and tunnel running.
 
@@ -110,7 +110,7 @@ Ending pairing, closing the pairing window or pressing Ctrl+C only ends that pai
 | Projects, favorites and batch management | Browse by project; open or create projects and sessions; favorite sessions and batch-favorite or delete/archive them; native session menus also offer All / Common filters and common-session settings, with renaming and deletion/archiving subject to Agent support |
 | Conversations and execution controls | Read streaming responses, thinking, tool execution and history, and copy content; choose preset Question answers or enter your own, handle execution approvals, and queue input, edit the queue, append immediately or stop generation where supported |
 | Models, permissions and usage | Use native model, reasoning-effort, parameter and permission menus; view context usage, quota and model pricing when the native application provides them |
-| Codex capacity retry | Read capacity warnings and use the native Retry action; automatic clicking is off by default and can be limited to 1–5 clicks for the same warning |
+| Codex capacity retry | App Server reports native capacity errors. Automatic retries are off by default, with a configurable limit of 1–5 consecutive retries |
 | File editing and previews | Browse project files, inspect syntax highlighting, Git markers and diffs, and search within a file; edit and save local text files in projects that have been opened; preview images, local PDFs and MP4s |
 | Images and attachments | Upload phone images and documents, attach multiple images, crop and annotate them; view original chat images and reference files through `@` or “Add computer file” |
 | Independent RA terminal | Create, switch and close interactive shells on the paired computer; send commands, use Tab completion, recall history and send control keys; enter passwords, copy/select all and adjust logical terminal dimensions; restore the terminal display after refresh or reconnection while the relay remains running |
@@ -153,11 +153,11 @@ The voice installer asks for confirmation, creates an isolated Python virtual en
 
 ## Fusion
 
-Fusion supports Cursor, Devin, and Codex as native main and child Agent providers; available models come from the selected computer. OpenCode is available as a child Agent on this computer or through an explicitly authorized RA Peer workspace. Codex can use RA background sessions, while Cursor and Devin use native windows. See the [development handoff](HANDOFF.md) for the tested versions and coverage.
+Codex, Claude, Devin, Grok CLI (RA ID `cursor`) and Antigravity CLI can serve as main agents or subagents. OpenCode can serve as a subagent. Fusion uses backend transports on the selected execution computer. Select a project that this computer can access directly. Use an explicitly authorized RA Peer workspace for cross-computer delegation. See the [development handoff](HANDOFF.md) for acceptance evidence.
 
 ### Getting started
 
-1. Open Fusion from the bottom navigation, select the execution computer, enable a main workspace, and open an existing project or create one. RA reuses the project's window or follows the normal project-opening flow if none exists. Confirm project trust when required.
+1. Open Fusion, select the execution computer, and open or create a project it can access directly. For a project on another machine, switch to that machine’s Remote Agent.
 2. Load the native model candidates, select the main model, an available reasoning effort and a cost preference, then enable the main Agent. This creates a separate native main session.
 3. Enter your requirements in the main conversation. The main Agent can manage multiple work items over time, each with a goal, scope, plan and acceptance criteria. Confirm plans according to project rules and existing authorization; assignments within an approved scope do not require repeated confirmation.
 4. Open Agent relationships and responsibilities, or Tasks and evidence, to inspect dependencies, execution applications and models, native conversations, execution records, cost rationale and acceptance results for each criterion. You can add requirements, answer questions, handle native approvals, stop tasks or verify their state and continue.
@@ -180,10 +180,9 @@ Phone browser / PWA / native shell
           | HTTPS fixed entry or tunnel
           v
     Local relay (default 3939)
-          | CDP debug connections
-          +-- Cursor        9222
-          +-- Devin Desktop 9223
-          +-- VS Code/Codex 9224
+          +-- Backends: App Server, SDK, ACP and local API
+          +-- Desktop: compatible Cursor, Devin Desktop and Antigravity Desktop
+              Optional VS Code Codex sidebar sync
 ```
 
 A personal fixed entry hosts the phone web UI and encrypted computer-address records. The phone connects to the local relay for conversations and operations. The relay creates local pseudoterminals (PTYs) for RA terminals; file transfer uses separate HTTP endpoints. Fusion's main and subagents execute in real native sessions.

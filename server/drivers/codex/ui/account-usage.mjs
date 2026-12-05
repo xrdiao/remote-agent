@@ -13,10 +13,6 @@ export function codexAccountMetadata(value) {
   return { account: accountStamp(value), plan: accountPlan(value) };
 }
 
-export const chatGptAccountIdentified = account => account?.account?.type === 'chatgpt' && account.userId
-  && account.workspaceRouting?.chatgptAccountId;
-export const sameChatGptAccount = (a, b) => chatGptAccountIdentified(a) && codexAccountKey(a) === codexAccountKey(b);
-
 async function codexUsageData(readAccount, readLimits, publish = () => {}, accountChanged = () => false) {
   const account = await readAccount();
   if (!account) throw new Error('Codex 账号尚未加载');
@@ -50,15 +46,9 @@ async function codexUsageData(readAccount, readLimits, publish = () => {}, accou
     ...(!limits.length ? { detail: 'Codex 未返回可用的额度周期' } : {}) };
 }
 
-export function backendCodexUsage(publish, expectedAccount, observeAccount) {
+export function backendCodexUsage(publish) {
   let generation, revision;
-  const readAccount = async () => {
-    const account = await awaitCdpRead(codexBackend.account());
-    if (expectedAccount && !sameChatGptAccount(account, expectedAccount))
-      throw new Error('Codex 后台与桌面账号不一致');
-    observeAccount?.(account);
-    return account;
-  };
+  const readAccount = () => awaitCdpRead(codexBackend.account());
   return codexUsageData(readAccount, () => {
     generation = codexBackend.client.generation;
     revision = codexBackend.accountRevision;

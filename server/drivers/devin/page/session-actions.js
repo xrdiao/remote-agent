@@ -402,8 +402,18 @@
       if (action === 'rename') await devinSend(session.providerId, { method: '_cognition.ai/session/rename', params: { sessionId: id, title: name } });
       else await devinSend(session.providerId,
         { method: action === 'archive' ? 'session/archive' : 'session/delete', params: { sessionId: id, ...(action === 'archive' ? { archived: true } : {}) } });
-      const after = action === 'delete' ? await nativeSessionCleanup(app, id) : nativeSessionInfo(app, id);
-      return { action, confirmed: action === 'rename' ? after?.title === name : action === 'archive' ? !!after?.archived : !after.exists, ...(remoteContext && action === 'rename' ? { title: after?.title } : {}) };
+      if (action === 'delete') {
+        const catalog = await nativeSessionCatalog(app, [id]);
+        const removed = catalog.removed?.includes(id);
+        if (!catalog.ready || catalog.unknown?.includes(id) || !removed && catalog.missing?.includes(id))
+          throw new Error('原生会话清理状态尚未确认');
+        const exists = catalog.rows.some(row => row.id === id);
+        if (!exists && !catalog.complete && !removed) throw new Error('原生会话清理状态尚未确认');
+        return { action, confirmed: !exists };
+      }
+      const after = await nativeSessionInfo(app, id);
+      return { action, confirmed: action === 'rename' ? after?.title === name : !!after?.archived,
+        ...(remoteContext && action === 'rename' ? { title: after?.title } : {}) };
     })();
     if (action === 'open') return (async () => {
       const native = await import('@exa/chat-client');

@@ -658,31 +658,6 @@
     return { rowHas: !!row && !!row.querySelector('[role=group][aria-label="User message"]'), max: nums.length ? Math.max(...nums) : -1 };
   };
 
-  // Devin thoughts by item id (acpN:think): the row's chevron, its open state, and its body text
-  // (same lines devinItems reads: the event group minus its title). Collapsed rows carry no body.
-  const thoughtRow = id => [...(devinLog()?.children || [])].find(r => itemKey(r) === String(id).replace(/:think$/, ''));
-  const thoughtState = id => {
-    const b = thoughtRow(id)?.querySelector('button[aria-expanded]');
-    return b ? { expanded: b.getAttribute('aria-expanded') === 'true' } : null;
-  };
-  const setThoughtOpen = (id, open) => {
-    const b = thoughtRow(id)?.querySelector('button[aria-expanded]');
-    if (!b) return false;
-    if ((b.getAttribute('aria-expanded') === 'true') !== open) b.click();
-    return true;
-  };
-  const thoughtBodyText = id => {
-    const row = thoughtRow(id);
-    const eg = row && (row.classList.contains('event-group') ? row : row.querySelector('.event-group'));
-    if (!eg) return '';
-    return (eg.innerText || '').split('\n').map(s => s.trim()).filter(Boolean).slice(1).join('\n');
-  };
-
-  // Devin: transcript index (for clickThinking) of the thought with item id `acpN:think`.
-  const thoughtIndexFor = id => thinkingNodes().findIndex(el => {
-    const row = el.closest('[data-acp-msg-index]');
-    return !!row && `${itemKey(row)}:think` === id;
-  });
   const closeThinkingIfOpen = indexes => {
     const nodes = thinkingNodes();
     for (const i of indexes || []) {

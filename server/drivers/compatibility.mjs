@@ -12,8 +12,6 @@ const states = new Set(['supported', 'degraded', 'unsupported']);
 // Evidence is scoped to the actions actually exercised. A newer version can
 // still expose the same working interfaces.
 const verifiedVersions = {
-  'codex:cdp': [{ versions: { extension: '26.1021.22027' }, actions: ['send'],
-    evidence: 'docs/problem.md#135-c1' }],
   'claude:agent-sdk': [{ versions: { sdk: '0.3.334', cli: '2.1.334' }, actions: ['cancel'],
     evidence: 'docs/refactor/native-driver-progress.md#claude-sdk-应答与执行证据分离' }],
   'cursor:acp': [{ versions: { cli: '2.0.9' },

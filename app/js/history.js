@@ -824,9 +824,9 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   paintWorkdir(chat?.workdir);
   if (chat && 'context' in chat) renderContext(chat.context);
   const imageOnly = chat?.imagePreview && !chat.items.length;
-  $('empty').hidden = !!chat && !imageOnly && !chat.loginRequired;
-  $('empty').firstChild.textContent = I18N.tr(chat?.loginRequired ? '项目窗口已打开，请在电脑端登录此窗口的 Codex，登录后重新选择会话' : imageOnly ? '电脑端正在查看图片，暂无已同步的对话。关闭图片预览后会自动恢复。' : loading ? '正在加载对话…' : '没找到聊天面板。');
-  $('emptyHint').hidden = loading || imageOnly || !!chat?.loginRequired;
+  $('empty').hidden = !!chat && !imageOnly;
+  $('empty').firstChild.textContent = I18N.tr(imageOnly ? '电脑端正在查看图片，暂无已同步的对话。关闭图片预览后会自动恢复。' : loading ? '正在加载对话…' : '没找到聊天面板。');
+  $('emptyHint').hidden = loading || imageOnly;
   $('older').hidden = !chat || chat.earlier === false;
   $('pickMode').hidden = currentApp === 'devin' || currentApp === 'cursor' || !chat?.mode;
   // A native Codex thread can be ready before its first model is selected.

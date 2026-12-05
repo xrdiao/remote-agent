@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { fusionSessionKey } from '../../project-windows.mjs';
 import { pathKey, projectPathAllowed } from '../../../lib/platform.mjs';
 import { safeHomePath } from '../../agent/project-paths.mjs';
 import { AGY, AGY_TRANSPORT, agy } from './state.mjs';
@@ -34,19 +35,20 @@ export const agyOverview = {
     catalog = catalog.filter(item => item.transport !== DESKTOP || item.sessionId !== row.threadId || item.cwd !== row.workspace);
     return { ...result, ok: true };
   },
-  collect({ selectedThread, headless, selection, excluded, api }) {
+  collect({ selectedThread, headless, selection, api, selectionMatches, excluded }) {
     if (!headless && !selection) return;
     const projects = new Map();
     for (const row of selectedThread ? catalog.filter(row => row.sessionId === selectedThread) : catalog) {
       const desktop = row.transport === DESKTOP;
       const windowId = desktop ? DESKTOP_WINDOW : row.cwd;
-      const projectId = JSON.stringify([AGY, desktop ? DESKTOP : '', pathKey(row.cwd)]);
+      if (selectionMatches && !selectionMatches(selection, AGY, windowId)) continue;
+      const identity = fusionSessionKey(AGY, row.sessionId, windowId);
+      if (row.sessionId && (excluded?.sessions?.has(identity) || !selectedThread && excluded?.mainSessions?.has(identity))) continue;
+      const projectId = JSON.stringify([AGY, row.transport, pathKey(row.cwd)]);
       const project = { projectId, win: AGY, app: AGY, windowId, workspace: row.cwd, host: '', project: path.basename(row.cwd),
         ...(desktop && { projectAddressed: true }), transport: row.transport, transportLabel: desktop ? 'Desktop' : 'ACP', routeReason: desktop ? 'native_desktop_conversation' : 'native_acp_session' };
       projects.set(projectId, project);
       if (!row.sessionId) continue;
-      const key = AGY + ':' + row.sessionId;
-      if (excluded?.sessions?.has(key) || !selectedThread && excluded?.mainSessions?.has(key)) continue;
       const turn = desktop ? undefined : agy.active.get(row.sessionId);
       const native = agyDesktop.active;
       const pending = desktop && native?.binding.threadId === row.sessionId && native.binding.projectPath === row.cwd ? native : turn;

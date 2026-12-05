@@ -20,7 +20,7 @@ async function readDevinNativePermission(cdp, row, receipt, prompt) {
 }
 
 function readDevinFusion(cdp, row) {
-  return call(cdp, `nativeSessionInfo('devin', ${JSON.stringify(row.threadId)}, 'fusionState')`, contextFor(row));
+  return call(cdp, `nativeSessionInfo('devin', ${JSON.stringify(row.threadId)}, 'nativeInteractionState')`, contextFor(row));
 }
 
 function devinPermissionFromFusion(row, receipt, prompt, fusion) {

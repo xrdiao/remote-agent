@@ -5,6 +5,7 @@
 //   3. The injected page-helper script must compile and export exactly the names
 //      in scripts/page-exports.json.
 import fs from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { availableParallelism } from 'node:os';
@@ -121,14 +122,18 @@ async function checkPageExports() {
   if (!src) {
     fail('page helper source not found (server/page/build.mjs)');
   } else {
+    let names;
     try {
-      new Function(src); // compile only — running it needs a DOM
-      console.log('ok   page helpers compile');
-    } catch (e) {
-      fail(`page helpers do not compile: ${e.message}`);
+      const document = { getElementById: () => null };
+      const helpers = runInNewContext(src, { document, window: {} }, { timeout: 1000 });
+      names = Object.keys(helpers);
+      if (Object.values(helpers).some(value => typeof value !== 'function'))
+        throw new Error('page helper exports must be functions');
+      console.log('ok   page helper bundle initializes');
+    } catch (error) {
+      fail(`page helper initialization: ${error.message}`);
+      return;
     }
-    const matches = [...src.matchAll(/return\s*\{([\s\S]*?)\};/g)];
-    const names = matches.length ? [...matches[matches.length - 1][1].matchAll(/[A-Za-z_$][\w$]*/g)].map(m => m[0]) : [];
     const want = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts', 'page-exports.json'), 'utf8'));
     if (JSON.stringify(names) !== JSON.stringify(want)) {
       const extra = names.filter(n => !want.includes(n));
@@ -260,15 +265,42 @@ function checkAppShell() {
     const cached = shell.find(item => item.split('?')[0] === ref.split('?')[0]);
     if (cached !== ref) fail(`app shell: index ${ref}; SHELL ${cached || 'missing'}`);
   }
+  const files = new Set();
   for (const ref of shell) {
-    if (!fs.existsSync(path.join(ROOT, 'app', ref.split('?')[0]))) fail(`app shell: precache path missing: ${ref}`);
+    const file = ref.split('?')[0];
+    if (files.has(file)) fail(`app shell: duplicate precache path: ${file}`);
+    files.add(file);
+    if (ref !== './' && !fs.statSync(path.join(ROOT, 'app', file), { throwIfNoEntry: false })?.isFile())
+      fail(`app shell: precache file missing: ${ref}`);
+    if (ref.includes('?v=') && !ref.startsWith('vendor/') && !ref.endsWith('?v=' + appVersion?.slice(1)))
+      fail(`app shell: ${ref} does not use ${appVersion}`);
   }
-  const katexCss = fs.readFileSync(path.join(ROOT, 'app/katex/katex.min.css'), 'utf8');
-  const katexFonts = [...katexCss.matchAll(/url\(([^)]+\.woff2)\)/g)].map(m => 'katex/' + m[1]);
-  for (const ref of katexFonts) {
-    if (!shell.includes(ref)) fail(`app shell: KaTeX font missing from precache: ${ref}`);
+  const reads = file => fs.readFileSync(path.join(ROOT, 'app', file), 'utf8');
+  const katexFonts = [...reads('katex/katex.min.css').matchAll(/url\(([^)]+\.woff2)\)/g)].map(m => 'katex/' + m[1]);
+  const expected = new Set(['./', 'index.html', ...katexFonts]);
+  const markupAssets = html => [...html.matchAll(/<(?:script|link|img|use)\b[^>]*\b(?:src|href)="([^"]+)"/g)]
+    .map(([, ref]) => ref.split('#')[0]).filter(ref => /^[\w./-]+(?:\?v=[\d.]+)?$/.test(ref));
+  for (const ref of markupAssets(indexHtml)) expected.add(ref);
+  const manifest = JSON.parse(reads('manifest.webmanifest'));
+  for (const icon of manifest.icons) expected.add(icon.src);
+  for (const css of [...files].filter(file => /^(?:css\/|app\.css)/.test(file))) {
+    for (const [, ref] of reads(css).matchAll(/url\(["']?((?:\.\.\/)?logo-[^)"']+\.svg(?:\?v=\d+)?)["']?\)/g))
+      expected.add(path.posix.normalize(path.posix.join(path.posix.dirname(css), ref)));
   }
-  console.log(`ok   app shell: ${coreRefs.length} core references and ${katexFonts.length} KaTeX fonts checked`);
+  for (const [, file] of workerJs.matchAll(/importScripts\('([^']+)'\)/g)) expected.add(file);
+
+  // Nested shell assets, including the separately loaded voice worklet.
+  for (const source of [...files].filter(file => /^(?:js\/.*|push-sw)\.js$/.test(file)
+      && fs.existsSync(path.join(ROOT, 'app', file))).map(reads)) {
+    for (const ref of markupAssets(source)) expected.add(ref);
+    for (const [, ref] of source.matchAll(/['"]((?:js\/|logo-)[\w./-]+\?v=\d+)['"]/g)) expected.add(ref);
+  }
+  // The UI computes light/dark logo URLs from registered app names.
+  for (const file of fs.readdirSync(path.join(ROOT, 'app')).filter(name => /^logo-.*-(?:light|dark)\.svg$/.test(name)))
+    if (coreJs.includes('`logo-${app}-${theme}.svg`')) expected.add(file);
+  for (const ref of expected) if (!shell.includes(ref)) fail(`app shell: required asset missing from precache: ${ref}`);
+  for (const ref of shell) if (!expected.has(ref)) fail(`app shell: unused precache entry: ${ref}`);
+  console.log(`ok   app shell: ${shell.length} precache entries, ${katexFonts.length} KaTeX fonts and ${coreRefs.length} core references checked`);
 
   const terminalPackage = JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules/@xterm/xterm/package.json'), 'utf8'));
   for (const [asset, source] of [['xterm.js', 'lib/xterm.js'], ['xterm.css', 'css/xterm.css'], ['xterm.LICENSE.txt', 'LICENSE']]) {

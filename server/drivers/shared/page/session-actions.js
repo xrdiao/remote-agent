@@ -142,44 +142,6 @@
     }
     throw new Error('此会话不支持原生摘要');
   };
-  const nativeSessionCleanup = async (app, id, perform = false) => {
-    const releaseDevinTurnCache = () => {
-      const owned = window.__remoteAgentDevinTurns?.get(id);
-      owned?.stop?.(); window.__remoteAgentDevinTurns?.delete(id);
-    };
-    const inspect = async () => {
-
-      const catalog = await nativeSessionCatalog(app, [id]);
-      if (!catalog.ready || catalog.unknown?.includes(id) || catalog.missing?.includes(id) && !catalog.removed?.includes(id)) throw new Error('原生会话清理状态尚未确认');
-      const row = catalog.rows.find(row => row.id === id);
-      if (!row && !catalog.complete && !catalog.removed?.includes(id)) throw new Error('原生会话清理状态尚未确认');
-      return { exists: !!row, title: row?.title || '', archived: !!row?.archived, running: !!row?.running,
-        ...(app === 'cursor' ? { deletionBlocked: cursorSessionServices().data.allComposersData.allComposers.length <= 1 } : {}),
-        context: row ? row.workspace ? { cwd: row.workspace, host: row.host || '' } : await nativeSessionContext(app, id) : null };
-    };
-    const before = await inspect();
-    if (!perform) return before;
-    if (!remoteContext || remoteContext.app !== app || remoteContext.threadId !== id) throw new Error('清理请求不属于这个原生 Binding');
-    if (!before.exists || before.archived) {
-      if (app === 'devin') releaseDevinTurnCache();
-      return { confirmed: true, action: before.archived ? 'archive' : 'delete', already: true };
-    }
-    if (before.running) throw new Error('原生会话仍在运行，请先停止并核对');
-    if (app === 'cursor') {
-      if (cursorSessionServices().data.allComposersData.allComposers.length <= 1) throw new Error('Cursor 当前只有一个原生会话，清空不能代替删除或归档');
-      await nativeSessionAction(app, id, 'delete');
-    } else {
-      const native = await import('@exa/chat-client'), session = devinSessionRecord(id);
-      const connector = native.tryGetAcpSingleton('connectorService').getConnectorById(session.providerId);
-      if (!connector?.capabilities?.sessionCapabilities?.delete) throw new Error('Devin 未提供该会话的后台删除能力');
-      await devinSend(session.providerId,
-        { method: 'session/delete', params: { sessionId: id } });
-    }
-    const after = await inspect();
-    if (after.exists && !after.archived) throw new Error('桌面端尚未确认删除或归档完成');
-    if (app === 'devin') releaseDevinTurnCache();
-    return { confirmed: true, action: after.archived ? 'archive' : 'delete', already: false };
-  };
   const dispatchKey = value => String(value || '').trim().toLowerCase().replace(/[‐‑–—]/g, '-');
   const dispatchNativeTarget = (app, requested) => {
     if (app === 'cursor') {
@@ -273,7 +235,7 @@
       if (result !== desktopActionUnhandled) return result;
     }
 
-    if (catalog === 'fusionState') {
+    if (catalog === 'nativeInteractionState') {
       const questions = app === 'cursor' ? cursorNativeQuestions() : devinQuestions(id);
       const waiting = nativeWaiting(app, id) || {};
       if (questions?.requests?.length) Object.assign(waiting, {
@@ -314,7 +276,6 @@
       const context = await nativeSessionContext(app, id);
       return nativeConversationChat(true, 160, previous, context);
     })();
-    if (catalog === 'cleanup') return nativeSessionCleanup(app, id);
     if (catalog === 'dispatchTarget') return dispatchNativeTarget(app, previous);
     if (catalog === 'dispatchSettings') return desktopDispatchSettings(app, id);
     if (catalog === 'dispatchWindow') return desktopDispatchWindow(app, id);
@@ -342,7 +303,7 @@
       return null;
     }
     if (catalog === 'settings') {
-      if (app === 'cursor') return cursorFusionSettings(id);
+      if (app === 'cursor') return cursorSessionSettings(id);
       const config = devinSessionRecord(id)?.configOptions.find(row => row.category === 'model');
       return { model: config?.currentValue || '', family: '', effort: '', usage: null,
         usageBasis: '原生 ACP 会话未提供可归因的任务账单；模型 ID 包含原生强度' };
@@ -434,7 +395,6 @@
       });
       return record.promise;
     }
-    if (action === 'cleanup') return nativeSessionCleanup(app, id, true);
     if (action === 'createDispatch') {
       const windowState = desktopDispatchWindow(app, id);
       if (!windowState?.ready || windowState.waiting || windowState.draft)
@@ -510,16 +470,6 @@
     if (!item) throw new Error('此会话没有对应的原生操作入口');
     await item.onClick(item.direct ? name : undefined);
     return { direct: !!item.direct };
-  };
-  const nativeSessionRenameInput = id => {
-    const input = devinSessionMenu(id)?.row.querySelector('input');
-    if (!input) return false;
-    input.focus(); input.select(); return true;
-  };
-  const nativeSessionConfirm = action => {
-    const dialog = [...doc.querySelectorAll('[role="dialog"], [role="alertdialog"]')].find(e => vis(e) && /(?:delete|archive).*session/i.test(e.innerText || ''));
-    const button = dialog && [...dialog.querySelectorAll('button')].find(b => vis(b) && (b.innerText || '').trim().toLowerCase() === action);
-    return button ? center(button) : null;
   };
   const nativeConfirmedTitle = (app, id) => {
     if (activeThread() !== id) return '';

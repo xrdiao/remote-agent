@@ -138,7 +138,7 @@ const task = {
   },
 };
 const fusion = {
-  app, name, kind: 'api', transport: 'fixture-api', windowId, controller: false, worker: true,
+  app, name, kind: 'api', transport: apiId, windowId, controller: false, worker: true,
   connected: async () => true,
   models: async () => [{ id: 'fixture/model', label: 'Fixture', efforts: [] }],
   create(_agent, _context, spec) {
@@ -185,7 +185,7 @@ registerHooks({ load(url, context, next) {
         addressing: { sdk: { windowless: true, identityScope: 'transport' },
           api: { windowId: '${windowId}', create: true, identityScope: 'transport' } }, submissionModes: ['idle','queue','now'],
         capabilities: { nativeQueue: true, taskQueue: true, steer: true, readSettings: true, updateSettings: true, manageSession: true } },
-      fusion: { kind: 'api', routes: { api: { transport: 'fixture-api', windowId: '${windowId}', controller: false, worker: true } } },
+      fusion: { kind: 'api', routes: { api: { transport: '${apiId}', windowId: '${windowId}', controller: false, worker: true } } },
     },\n`) };
   if (url.endsWith('/server/agents/registry.mjs')) return { ...module, source: inject(String(module.source),
     '  fusion: { implementation: fusion },', `  '${app}': { task: globalThis[Symbol.for('ra.final.fixture')].task,

@@ -46,8 +46,10 @@ test('Antigravity phone picker uses one official mark and keeps both project rou
   const tab = fixture.html.match(/data-computer-app="agy"[^>]+>([\s\S]+?)<\/button>/)[1];
   assert.equal(tab.match(/<img/g).length, 1);
   assert.doesNotMatch(tab, /on-dark|on-light/);
-  assert.match(tab, /logo-agy\.svg\?v=583/);
-  assert.match(css, /data-logo="agy".*logo-agy\.svg\?v=583/);
+  const version = core.match(/^const APP_VERSION = 'v(\d+)'/m)[1];
+  const logo = 'logo-agy.svg?v=' + version;
+  assert.ok(tab.includes(logo));
+  assert.ok(css.split('\n').some(line => line.includes('data-logo="agy"') && line.includes(logo)));
   assert.match(overviewCss, /minmax\(128px, 1fr\)/);
   assert.match(icon, /viewBox="0 0 180 180"/);
   assert.deepEqual(targets(fixture.html), [
@@ -75,4 +77,23 @@ test('Agent picker suppresses idle window noise and preserves actionable setup a
   setAgent('agy', 'agy_cli_unavailable');
   run("showComputerActions('pc', 'agy')");
   assert.match(fixture.html, /请在电脑上安装 Antigravity CLI/);
+});
+
+test('Antigravity picker caches directory, usage and opened time by transport', () => {
+  const computer = { id: 'pc', key: 'pc', windowId: project };
+  const link = { binding: { projectRoot: project } };
+  const ctx = vm.createContext({
+    currentApp: 'agy', currentAppName: 'Antigravity', currentComputer: () => computer, linkForComputerKey: () => link,
+  });
+  vm.runInContext(block(core, 'const agentListKey =', 'function receiveAgents(')
+    + block(sheets, 'const agyOrderingKey =', 'const agentFilterKey ='), ctx);
+  const keys = () => vm.runInContext("[agentListKey(), agentUsageKey('same-id'), agentOpenedKey('same-id')]", ctx);
+  const acp = keys();
+  computer.windowId = 'desktop';
+  const desktop = keys();
+  assert.notEqual(acp[0], desktop[0]);
+  assert.notEqual(acp[1], desktop[1]);
+  assert.notEqual(acp[2], desktop[2]);
+  link.binding.projectRoot = '/synthetic/other-desktop-project';
+  assert.notEqual(desktop[0], keys()[0]);
 });

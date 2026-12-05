@@ -719,8 +719,6 @@ const I18N = (() => {
     '正在切换终端…': 'Switching terminal…', '正在删除终端…': 'Closing terminal…', '正在新建终端…': 'Opening a terminal…',
     '正在读取终端列表…': 'Loading terminals…', '这个终端已经不在了': 'That terminal is gone',
     '没有打开的终端。先新建一个。': 'No terminal is open. Create one first.',
-    '当前窗口里找不到新建终端的按钮': 'This window has no button for a new terminal',
-    '菜单里没有终端这一项': 'The menu has no Terminal item',
     '打开项目': 'Open project', '最近用过的本地文件夹': 'Recent local folders', '设置': 'Settings', '额度': 'Usage',
     '查看文档': 'View files', 'README 和代码': 'README and code', '选择要查看的项目': 'Choose a project to view',
     '返回上一级': 'Up one level',

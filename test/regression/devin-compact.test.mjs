@@ -224,7 +224,7 @@ function nativeSource(row) {
         return { thread: row.threadId, draft: row.draft, turnId: row.turnId,
           human: row.human.map(value => ({ ...value })), queued: row.queue.slice(), submission };
       }
-      if (kind === 'fusionState') return requestState(row);
+      if (kind === 'nativeInteractionState') return requestState(row);
       if (kind === 'cancelState') return observation(row);
     }
     if (tail.includes("'settingsMenu', 'model'")) return settingReceipt(row);

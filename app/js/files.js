@@ -324,7 +324,7 @@ function showFile(m) {
   $('vEdit').disabled = Boolean(saving);
   $('vName').textContent = m.name || '';
   // Leading LRM keeps the rtl ellipsis from reordering the path's slashes.
-  $('vPath').textContent = m.path ? '\u200e' + (m.computer ? m.computer.name + ' · ' : m.host ? m.host + ':' : '') + m.path + (m.size != null ? ` · ${fmtSize(m.size)}` : '') : '';
+  $('vPath').textContent = m.path ? '\u200e' + (m.computer ? m.computer.name + ' · ' : '') + m.path + (m.size != null ? ` · ${fmtSize(m.size)}` : '') : '';
   const body = $('vBody');
   if (m.error) {
     body.innerHTML = `<div class="note err">${esc(m.error)}</div>${m.computer ? '' : `<div class="note">${esc(appMessage('可以切到「画面」在 {app} 里打开'))}</div>`}`;

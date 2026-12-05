@@ -33,8 +33,12 @@ function showProjectWindows(m) {
   openSheet('project-windows', `<h3>项目窗口</h3>${m.reason ? `<p class="hint">${esc(m.reason)}</p>` : ''}<button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-enabled="${m.enabled ? '0' : '1'}"><span class="lbl">自动关闭空闲窗口</span><span class="switch${m.enabled ? ' on' : ''}"></span></button><label class="pSec">空闲分钟数<input ${m.supported === false ? 'disabled' : ''} data-window-idle type="number" min="1" value="${m.idleMinutes}"></label>${m.windows.map(w => `<div class="pSec">${esc(({cursor:'Cursor',devin:'Devin',codex:'Codex'})[w.app] + ' · ' + w.title)}</div><div class="hint">${esc(w.root)}<br>${esc(w.reason || (w.owned ? '已纳入自动管理' : '未纳入自动管理'))}</div><button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-key="${esc(w.key)}" data-window-owned="${w.owned ? '0' : '1'}">${w.owned ? '退出自动管理' : '纳入自动管理'}</button><button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-key="${esc(w.key)}" data-window-keep="${w.keep ? '0' : '1'}">${w.keep ? '取消保留' : '始终保留此窗口'}</button>`).join('')}`);
   $('sheet').querySelector('[data-window-idle]').onchange = e => send({ t: 'projectWindowSet', change: { idleMinutes: Number(e.target.value) } });
 }
-const agentOpenedKey = thread => `${currentComputer()?.id || ''}|${currentAppName}|${thread}`;
-const agentUsageKey = id => `${currentComputer()?.id || currentComputer()?.key || ''}|${currentApp || currentAppName}|${id}`;
+const agyOrderingKey = (id, windowId = currentComputer()?.windowId) =>
+  'transport:' + JSON.stringify([currentComputer()?.id || currentComputer()?.key || '', windowId === 'desktop' ? 'agy:desktop' : 'agy:acp', id]);
+const agentOpenedKey = (thread, windowId) => currentApp === 'agy' ? agyOrderingKey(thread, windowId)
+  : `${currentComputer()?.id || ''}|${currentAppName}|${thread}`;
+const agentUsageKey = (id, windowId) => currentApp === 'agy' ? agyOrderingKey(id, windowId)
+  : `${currentComputer()?.id || currentComputer()?.key || ''}|${currentApp || currentAppName}|${id}`;
 const agentFilterKey = () => `${currentComputer()?.id || currentComputer()?.key || ''}|${currentApp || currentAppName}`;
 const agentFilterLabels = { all: '全部', common: '常用' };
 function currentAgentFilters() {
@@ -67,12 +71,15 @@ function legacyAgentLibrary() {
   }
   return [...entries.values()];
 }
-function sharedAgentRecord(id, app = currentApp) {
+function agentLibraryKey(row, app = currentApp) {
+  return row.libraryKey ?? agentThreadKey(row, app);
+}
+function sharedAgentRecord(row, app = currentApp) {
   return sharedAgentLibrary.computer === currentComputer()?.id
-    ? sharedAgentLibrary.records[app]?.[agentThreadKey({ id }, app)] || {} : {};
+    ? sharedAgentLibrary.records[app]?.[agentLibraryKey(row, app)] || {} : {};
 }
 function agentSessionAvailable(row, app = currentApp) {
-  const state = sharedAgentRecord(row.id, app);
+  const state = sharedAgentRecord(row, app);
   return row.ui || !state.archived && !state.deleted;
 }
 function receiveSessionLibrary(message) {
@@ -86,26 +93,28 @@ function receiveSessionLibrary(message) {
       if (available.length !== list.length) setAgentList(key, available);
     }
   }
-  if (pendingAgentFavorite && message.records[pendingAgentFavorite.app]?.[agentThreadKey({ id: pendingAgentFavorite.id }, pendingAgentFavorite.app)]?.favorite === pendingAgentFavorite.on) {
+  if (pendingAgentFavorite && message.records[pendingAgentFavorite.app]?.[pendingAgentFavorite.key]?.favorite === pendingAgentFavorite.on) {
     status(pendingAgentFavorite.on ? '已设为常用' : '已取消常用');
     pendingAgentFavorite = null;
   }
   if (sheetKind === 'agents') renderAgentList();
   const here = currentComputer();
-  if (windowReady && !selectedConversation.navigation && !agentSessionAvailable({ id: here.threadId }))
+  if (windowReady && !selectedConversation.navigation && !agentSessionAvailable((agentLists.get(agentListKey()) || []).find(row => agentThreadKey(row) === here.threadId) || { id: here.threadId }))
     send({ t: 'attach', id: here.win, windowId: here.windowId, threadId: '' });
 }
 function receiveSessionChange(message) {
   if (message.computer !== currentComputer()?.id) return;
-  const prefix = currentComputer().key + ':' + message.app;
+  const here = currentComputer();
+  const current = (agentLists.get(agentListKey()) || []).find(row => agentThreadKey(row) === here.threadId);
+  const prefix = here.key + ':' + message.app;
   for (const [key, list] of [...agentLists]) {
     if (key !== prefix && !key.startsWith(prefix + ':')) continue;
-    setAgentList(key, list.flatMap(a => agentThreadKey(a, message.app) !== message.id ? [a]
+    setAgentList(key, list.flatMap(a => agentLibraryKey(a, message.app) !== (message.libraryKey || message.id) ? [a]
       : message.action === 'rename' ? [{ ...a, title: message.title }] : []));
   }
   if (sheetKind === 'agents' && currentApp === message.app) renderAgentList();
-  const here = currentComputer();
-  if (message.action !== 'rename' && currentApp === message.app && here.threadId === message.id)
+  if (message.action !== 'rename' && currentApp === message.app && here.threadId === message.id
+      && (!message.libraryKey || current?.libraryKey === message.libraryKey))
     send({ t: 'attach', id: here.win, windowId: here.windowId, threadId: '' });
 }
 function agentSessionCommon(record, now) {
@@ -117,20 +126,25 @@ function agentUsageInfo(a) {
   const saved = { ...(agentUsage[agentUsageKey(thread)] || {}), ...(agentUsage[agentUsageKey(a.id)] || {}) };
   const opened = agentOpened[agentOpenedKey(thread)] || 0;
   const lastUsed = Math.max(Number(a.lastUsed) || 0, Number(saved.last) || 0, opened);
-  const shared = sharedAgentRecord(a.id);
+  const shared = sharedAgentRecord(a);
   const favorite = shared.favorite === true;
-  const lastMessageAt = Math.max(shared.lastMessageAt || 0, shared.statuses?.[a.host || '']?.lastActivityAt || 0);
+  const lastStatusAt = a.libraryKey ? Math.max(0, ...Object.values(shared.statuses || {}).map(row => row.lastActivityAt || 0))
+    : shared.statuses?.[a.host || '']?.lastActivityAt || 0;
+  const lastMessageAt = Math.max(shared.lastMessageAt || 0, lastStatusAt);
   const now = Number.isFinite(sharedAgentLibrary.now) ? sharedAgentLibrary.now + performance.now() - sharedAgentLibrary.receivedAt
     : ovSt.get(currentComputer()?.id)?.data?.now ?? Date.now();
   return { ...a, ...(shared.title && !a.ui ? { title: shared.title } : {}), lastUsed, favorite,
     common: a.running === true || !!a.waiting || agentSessionCommon({ favorite, lastMessageAt }, now) };
 }
 function agentFavoriteState(id) {
-  return sharedAgentRecord(id).favorite === true;
+  const row = (agentLists.get(agentListKey()) || []).find(row => row.id === id) || { id };
+  return sharedAgentRecord(row).favorite === true;
 }
 function setAgentFavorite(id, on) {
-  pendingAgentFavorite = { id, on, app: currentApp };
-  if (!send({ t: 'sessionFavorite', app: currentApp, id: agentThreadKey({ id }), favorite: on })) pendingAgentFavorite = null;
+  const row = (agentLists.get(agentListKey()) || []).find(row => row.id === id) || { id };
+  pendingAgentFavorite = { key: agentLibraryKey(row), on, app: currentApp };
+  if (!send({ t: 'sessionFavorite', app: currentApp, id: agentThreadKey(row),
+    windowId: currentComputer()?.windowId, favorite: on })) pendingAgentFavorite = null;
 }
 function rememberAgentMessageTime(thread, at) {
   const timestamp = Number(at);
@@ -150,7 +164,7 @@ function rememberAgentOpen(m) {
     ? agentThreadKey({ id: pendingAgentOpen }, m.app) === m.threadId
     : m.app === 'codex' ? target && m.windowId === target[1] && (!target[2] || m.threadId === target[2]) : pendingAgentOpen === m.threadId;
   if (!m.closed && pendingAgentOpen && matched && m.threadId) {
-    const now = Date.now(), openedKey = agentOpenedKey(m.threadId), usageKey = agentUsageKey(m.threadId);
+    const now = Date.now(), openedKey = agentOpenedKey(m.threadId, m.windowId), usageKey = agentUsageKey(m.threadId, m.windowId);
     agentOpened[openedKey] = now;
     const previous = agentUsage[usageKey] || {};
     agentUsage[usageKey] = { ...previous, count: (Number(previous.count) || 0) + 1, last: now };
@@ -159,7 +173,6 @@ function rememberAgentOpen(m) {
     pendingAgentOpen = '';
   }
 }
-
 const KIND_TAG = { agents: 'Agents', ssh: 'SSH', local: '本地' };
 
 // Cursor titles look like "file.py — Folder [SSH: host]"; the window is identified by folder (+ host), not the open file.

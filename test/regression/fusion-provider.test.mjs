@@ -110,6 +110,17 @@ test('MCP archives the exact finished Fusion child hidden from the normal sessio
   } finally { restore(); }
 });
 
+test('the six Fusion routes use their registered backend and reject undeclared transports', { skip: rollback }, () => {
+  assert.deepEqual(Object.fromEntries(nativeAgentProviders().map(({ app, transport }) => [app, transport])), {
+    cursor: 'cursor:acp', devin: 'devin:acp', codex: 'codex:app-server', opencode: 'opencode:api',
+    claude: 'claude:agent-sdk', agy: 'agy:acp',
+  });
+  const codex = agentDefinitions.codex;
+  assert.throws(() => defineAgentDefinitions([{
+    ...codex, fusion: { kind: 'backend', routes: { backend: { ...codex.fusion.routes.backend, transport: 'codex:cdp' } } },
+  }]), /Invalid Fusion definition: codex/);
+});
+
 test('production registrations preserve controller, worker, transport, Task Adapter and UI identities', { skip: rollback }, async () => {
   assert.deepEqual(nativeAgentProviders().map(provider => [provider.app, provider.controller, provider.worker]),
     [['cursor',true,true],['devin',true,true],['codex',true,true],['opencode',false,true],['claude',true,true],['agy',true,true]]);
@@ -161,7 +172,7 @@ test('production registrations preserve controller, worker, transport, Task Adap
 test('sixth executor can use the real Fusion control/worker path and scoped replacement', { skip: rollback }, async () => {
   const app = 'sixth', name = 'Sixth';
   const declarations = defineAgentDefinitions([...Object.values(agentDefinitions), {
-    id: app, name, role: 'executor', ui: { kind: 'headless', capabilities: {} }, task: { capabilities: {} },
+    id: app, name, role: 'executor', ui: { kind: 'headless', capabilities: {} }, task: { capabilities: {}, transports: { api: 'fixture' } },
     fusion: { kind: 'api', routes: { api: { windowId: app, transport: 'fixture', ...role } } },
   }]);
   const sessions = new Map(), writes = [], cleans = [], listeners = new Map();

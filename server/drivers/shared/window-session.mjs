@@ -24,8 +24,7 @@ export async function inspectNativeWindow(cdp, app, allowCursorDraft = false) {
   const draft = await call(cdp, 'composerDraft()');
   if (!state || str(state.thread) !== str(startup.thread)) fail('native_window_context_changed');
   return { threadId: str(startup.thread), busy: !!state.busy, waiting: str(state.waiting), draft: !!draft,
-    creationReady: app !== 'codex' || await call(cdp,
-      `nativeSessionInfo('codex', ${JSON.stringify(str(startup.thread))}, 'creationReady')`) === true,
+    creationReady: true,
     context: startup.thread && !(allowCursorDraft && app === 'cursor' && cursorDraftThread(startup.thread))
       ? await readNativeContext(cdp, app, startup.thread) : null };
 }
@@ -157,9 +156,6 @@ export async function createNativeSessionOnView(view, task, beforeCreate) {
     : roots.length !== 1 || roots[0].host || !samePath(roots[0].root, task.project))
     fail('native_window_project_ambiguous');
   if (view.cdp !== cdp || view.windowId !== windowId) fail('native_window_context_changed');
-  const creationContext = task.app === 'codex' ? {
-    ...(before.context || { host: '', cwd: task.project, roots }), app: 'codex', threadId: before.threadId,
-  } : undefined;
   let threadId, modelUnconfirmed;
   beforeCreate?.();
   // Once creation is attempted, an exception is an unknown outcome, never a retry.
@@ -178,7 +174,7 @@ export async function createNativeSessionOnView(view, task, beforeCreate) {
     } else {
       const created = await call(cdp, `nativeSessionAction(${JSON.stringify(task.app)}, ${JSON.stringify(before.threadId)}, 'create', ${JSON.stringify({
         root: task.project, requestId: task.task_id, role: 'main', title: 'RA MCP Task ' + task.task_id.slice(0, 8),
-      })})`, creationContext);
+      })})`);
       threadId = created?.threadId;
     }
     if (typeof threadId !== 'string' || !threadId || threadId === before.threadId || threadId.length > 256)
@@ -189,11 +185,11 @@ export async function createNativeSessionOnView(view, task, beforeCreate) {
     return { window_id: windowId, thread_id: threadId, ...(modelUnconfirmed ? { model_unconfirmed: true } : {}) };
   } catch (error) {
     if (desktopDispatch && error.outcomeUnknown === false && !threadId) throw error;
-    if ((task.app === 'codex' || desktopDispatch) && !threadId) {
+    if (desktopDispatch && !threadId) {
       // Creation can ACK its identity before the later context read fails.
       // Read only the exact original request record; never create or send again.
       try {
-        const record = await call(cdp, `nativeSessionInfo(${JSON.stringify(task.app)}, ${JSON.stringify(before.threadId)}, 'creation', ${JSON.stringify(task.task_id)})`, creationContext);
+        const record = await call(cdp, `nativeSessionInfo(${JSON.stringify(task.app)}, ${JSON.stringify(before.threadId)}, 'creation', ${JSON.stringify(task.task_id)})`);
         if (typeof record?.nativeThreadId === 'string' && record.nativeThreadId
             && record.nativeThreadId.length <= 256 && !/[\0\r\n]/.test(record.nativeThreadId)) threadId = record.nativeThreadId;
       } catch { /* The original creation outcome remains UNKNOWN. */ }

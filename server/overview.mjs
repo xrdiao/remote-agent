@@ -1,20 +1,20 @@
 import { nativeTargets, nativeWindowAt, nativeSessionCatalog } from './native-windows.mjs';
 import { windowName } from '../lib/notify.mjs';
 import { allFusionRuns, fusionSummary, FUSION_ACTIVE } from './fusion/state.mjs';
-import { readLibrary, sessionId, rememberSessionStatuses, storedSessionStatus } from '../lib/session-library.mjs';
+import { readLibrary, sessionId, sessionLibraryKey, rememberSessionStatuses, storedSessionStatus } from '../lib/session-library.mjs';
 import { IS_WIN, samePath, localFilePath, pathKey } from '../lib/platform.mjs';
 import { workspaceLabel } from '../lib/files.mjs';
 import path from 'node:path';
 import fs from 'node:fs';
 import { storedProjectSession, fusionTargets, fusionSessionKey } from './project-windows.mjs';
 import { AGENT_REGISTRY } from './agents/registry.mjs';
-import { agentDefinitions, desktopAgentIds, taskTransport } from './agents/definitions.mjs';
+import { agentDefinitions, desktopAgentIds, sessionTransport } from './agents/definitions.mjs';
 
 const overviewOrder = Object.values(agentDefinitions).filter(entry => entry.ui?.overviewOrder !== undefined)
   .sort((a, b) => a.ui.overviewOrder - b.ui.overviewOrder).map(entry => entry.id);
 const FUSION_RECENT_MS = 24 * 3600 * 1000;
-const transportScope = (app, windowId) => {
-  const route = taskTransport(agentDefinitions[app]?.task, windowId, 'session');
+const transportScope = (app, windowId, transport) => {
+  const route = sessionTransport(app, windowId, transport);
   return route?.identityScope === 'transport' ? route.transportId : '';
 };
 const projectId = (app, root, host, windowId) => {
@@ -145,7 +145,7 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
   const sessions = [...collected.values()].map(({ value }) => ({ ...value, project: projects.get(value.projectId)?.project
     || path.posix.basename(value.workspace) || '项目' }));
   for (const row of api.sessions) {
-    const record = readLibrary()[row.app]?.[row.threadId];
+    const record = readLibrary()[row.app]?.[sessionLibraryKey(row.app, row.threadId, row.windowId)];
     sessions.push({ ...row, project: projects.get(row.projectId)?.project || row.project,
       title: record?.title || row.title, favorite: record?.favorite === true,
       lastMessageAt: Math.max(Number(record?.lastMessageAt) || 0, row.lastMessageAt || 0),
@@ -188,9 +188,9 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
       if (observations?.has(row.app)) row.dormant = true;
     }
   }
-  rememberSessionStatuses(sessions.map(row => ({ ...row, statusTransport: transportScope(row.app, row.windowId) })));
+  rememberSessionStatuses(sessions.map(row => ({ ...row, statusTransport: transportScope(row.app, row.windowId, row.transport) })));
   for (const row of sessions) {
-    const previous = storedSessionStatus(row.app, row.threadId, row.host || '', transportScope(row.app, row.windowId));
+    const previous = storedSessionStatus(row.app, row.threadId, row.host || '', transportScope(row.app, row.windowId, row.transport));
     // A persisted terminal is useful history, but a cached idle or active status does not
     // prove what an unavailable native connection is doing now.
     row.lastActivityAt = Math.max(...[row.lastMessageAt, row.run?.startedAt, previous?.lastActivityAt ?? previous?.run?.startedAt]

@@ -147,9 +147,9 @@ ACP 无同轮插话和独立提问。主控借由 `fusion.mjs` → `fusion-mcp.m
 ## 重复实现与分路径差异
 
 - OpenCode 的普通发送、取消和审批各有四处构造原生调用。同 URL 的共享 HTTP 客户端或 SSE 状态本身不构成第五个实现。PWA 与 MCP 还各自实现模型/effort 选择写入，Fusion 用 attempt settings，peer 仅核对原生默认。会话管理是 PWA/MCP 已经共享的例子。
-- Cursor 的 PWA 与 MCP 使用同一个 UI:283 composer 提交实现，Fusion 直接调用注入方法，三者最终汇聚到 Page:1620。方案中写的两处 Cursor 发送原生 I/O 同当前代码不符。Devin 的 PWA 与 MCP 共用 UI:352 → Page:1572 的 composer 路径；Fusion 独立走 Page:1625 ACP 发送。取消、审批中的 PWA 当前视图与 task 精确 ID 检查不同，下游可能共用相同原生方法。Codex 后台与窗口是两种真实传输，后台 PWA/MCP/Fusion 共用 CS:1222，窗口 composer 与任务 RPC 的上游仍分开。Claude 的三条可用入口共用 LS:652。
-- MCP 与 Fusion 都采用 `server/agent/new-task-approval.mjs` 的默认值/回退。MCP 新建 Codex 后台经 CT:157/164 原生确认，其余所列无确认传输回 `native_default`。Fusion 新建 Worker 在 FA:705–718 也确认 Codex 后台或记录默认值。PWA 权限由其用户菜单控制。
-- `67c1792` 的无显式模型/effort 继续创建并记录 `model_unconfirmed` 只命中 Old:473 和 Page:1471 的 MCP `createDispatch`；Fusion 调 `create`，PWA 有自己的新建入口。项目、忙碌、草稿守卫还在。
+- Cursor 的桌面 PWA/MCP 沿 `cursor:cdp` 使用窗口 composer，Grok CLI 的三个入口共用 `cursor:acp`。Devin 默认 ACP，桌面路由只用于已确认的桌面归属或显式窗口请求。Codex 的 PWA、MCP 和 Fusion 均走 App Server，VS Code 侧边栏刷新可选。Claude 的三个入口共用 SDK。
+- MCP 与 Fusion 共用 `server/agent/new-task-approval.mjs` 的默认值与回退。Codex 新建会话读回原生模式，其余软件沿能力声明使用可核对的原生设置或返回 `native_default`。PWA 可在对应用户菜单调整权限。
+- 旧版 Cursor 桌面的 MCP 创建仍依照原生模型与 effort 的预检回执处理。Fusion 只通过后台传输创建，工作区必须由执行电脑直接访问。
 - `60f1576` 的 OpenCode 精确失败关联只由 MCP 发送注册与消费。OS 共同接收 SSE，但 PWA 有自己的 pending-send/错误处理，Fusion/peer 有独立提交回执。符合同会话、无用户消息及原 task 证据时，MCP 才落 FAILED。不能因同用 SSE 推定其他入口也有这项判定。
 - Cursor 精确 steer 的 queue item/generation 与原生 bubble 证明在 MCP task 适配器和 Page:1136–1204；PWA 主动排队后点击的普通交付另有路径和保护。Fusion 没有这个入口。v566 相关实机证据与离线覆盖见 `docs/repair/v566-review.md`。
 

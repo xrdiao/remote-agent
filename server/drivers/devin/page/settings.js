@@ -14,12 +14,6 @@
   const devinSettingsNav = () => IS_WIN
     ? [...(devinSettingsRoot()?.querySelectorAll('section > div > h2') || [])].map(e => e.textContent.trim())
     : [...doc.querySelectorAll('button')].filter(e => onScreen(e) && DEVIN_SETTINGS_NAV.some(label => nativeLabel((e.innerText || '').trim(), label))).map(e => (e.innerText || '').trim());
-  const devinSettingsClick = name => {
-    const b = [...doc.querySelectorAll('button')].find(e => onScreen(e) && (e.innerText || '').trim() === name);
-    if (!b) return false;
-    b.click();
-    return true;
-  };
   const devinSettingsCards = () => {
     const root = IS_WIN ? devinSettingsRoot() : [...doc.querySelectorAll('.editor-instance')].find(e => onScreen(e) && [...e.querySelectorAll('button')].some(b => nativeLabel(b.textContent.trim(), 'Plan information')));
     if (!root) return [];

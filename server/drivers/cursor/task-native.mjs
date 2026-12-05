@@ -96,7 +96,7 @@ function readCursorRequestSnapshot(cdp, row, receipt, generationId, progress = f
       && cursorSteeredTurnTerminal(${thread}, ${message}, ${JSON.stringify(generationId)});
     if (terminal) return { terminal };
     const turn = await desktopTurnReceipt(${message}, '', [], ${JSON.stringify(generationId)});
-    const fusion = await nativeSessionInfo('cursor', ${thread}, 'fusionState');
+    const fusion = await nativeSessionInfo('cursor', ${thread}, 'nativeInteractionState');
     const ownsOutput = ${progress} && !!turn?.ended && !!turn.current && !turn.text?.trim() && !turn.error
       && !turn.failed && !turn.interrupted && fusion?.state?.waitingToolIds?.length === 0
       && await (${readCursorOutput.toString()})(${thread}, ${message}, turn.generationId);

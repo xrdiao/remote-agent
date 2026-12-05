@@ -38,7 +38,8 @@ export function defineAgentDefinitions(entries) {
         || !['executor', 'orchestrator'].includes(role) || (role === 'executor') !== Boolean(task))
       throw new Error(`Invalid agent definition: ${id}`);
     if (fusion && (role !== 'executor' || !Object.hasOwn(fusion.routes || {}, fusion.kind)
-        || fusion.kind === 'window' || Object.keys(fusion.routes).length !== 1 || !fusion.routes[fusion.kind].windowId))
+        || fusion.kind === 'window' || Object.keys(fusion.routes).length !== 1 || !fusion.routes[fusion.kind].windowId
+        || !Object.values(task.transports || {}).includes(fusion.routes[fusion.kind].transport)))
       throw new Error(`Invalid Fusion definition: ${id}`);
     if (task && Object.keys(task.transports || {}).length > 1) {
       const routes = task.addressing || {};
@@ -104,7 +105,7 @@ export const agentDefinitions = defineAgentDefinitions([
     ui: { chatgpt: { read: true, send: true }, nativeLauncher: true, kind: 'api', discoverAtStartup: true, applyNativeRouteLeases: true, overviewOrder: 0, connection: true, sessionLibrary: true,
       capabilities: { ...noComposerUi, model: true, effort: true, questions: true, approvals: true, permissionReceipt: true,
         attachments: true, editor: true, terminal: true, usage: false } },
-    task: { order: 0, catalogOrder: 3, transports: { api: 'opencode:api' }, fencedSubmission: true, creationMode: 'new_opencode_session',
+    task: { order: 0, catalogOrder: 3, createTransport: 'opencode:api', transports: { api: 'opencode:api' }, fencedSubmission: true, creationMode: 'new_opencode_session',
       reconcileEmptyCreation: 'native_opencode_submit_never_dispatched', reconcileRetiredRequests: true, preflightFailureDuringSubmit: true,
       cancellationIsolationBasis: 'native_opencode_cancel_state', approvalViaApi: true,
       defaultEffortAliases: ['default', '默认（服务端）'],
@@ -121,7 +122,7 @@ export const agentDefinitions = defineAgentDefinitions([
       ...noComposerUi, model: true, effort: true, fast: true, questions: true, approvals: true, permissionReceipt: true, attachments: true, editor: true, fileReferences: true,
       terminal: true, usage: true, queue: true, queueEdit: true, goalPause: false, goalResume: false,
     } },
-    task: { order: 4, catalogOrder: 4, windowless: true, fencedSubmission: true, transports: { sdk: 'claude:agent-sdk' },
+    task: { order: 4, catalogOrder: 4, createTransport: 'claude:agent-sdk', windowless: true, fencedSubmission: true, transports: { sdk: 'claude:agent-sdk' },
       waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       directSubmissionFence: true, imageOnlyInput: true, nativeDefaultApproval: true, retainCancelTurn: true,
       capabilities: { ...nativeTask, raQueue: true, steer: true } },
@@ -130,18 +131,18 @@ export const agentDefinitions = defineAgentDefinitions([
   },
   {
     id: 'agy', name: 'Antigravity', role: 'executor',
-    ui: { kind: 'headless', nativeLauncher: true, overviewOrder: 3, connection: true, sessionLibrary: true, capabilities: {
+    ui: { kind: 'headless', nativeLauncher: true, overviewOrder: 3, connection: true, sessionLibrary: true, sessionLibraryByTransport: true, capabilities: {
       ...noComposerUi, model: true, effort: true, approvals: true, permissionReceipt: true,
       queue: true, queueEdit: true, attachments: true, fileReferences: true, terminal: true,
     } },
     task: { order: 5, catalogOrder: 5, windowless: true, fencedSubmission: true, directSubmissionFence: true,
       transports: { acp: 'agy:acp', desktop: 'agy:desktop' }, createTransport: 'agy:acp',
-      addressing: { acp: { windowless: true, identityScope: 'transport' },
+      addressing: { acp: { windowless: true, projectAddressedUi: true, identityScope: 'transport' },
         desktop: { windowId: 'desktop', create: true, materializeOnSend: true, requiresProjectPath: true,
           sendModes: ['idle'], identityScope: 'transport' } },
       waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       imageOnlyInput: true, nativeDefaultApproval: true, retainCancelTurn: true, cancelBinding: 'turn',
-      capabilities: { ...nativeTask, question: false, archiveSession: false, closeSession: true, raQueue: true } },
+      capabilities: { ...nativeTask, question: false, archiveSession: false, closeSession: true, raQueue: true, sharedSessionDirectory: false, crossTransportActiveInteraction: false } },
     fusion: { kind: 'acp', routes: { acp: {
       transport: 'agy:acp', windowId: 'agy', controller: true, worker: true,
     } } },
@@ -187,11 +188,24 @@ export function validTaskAddress(app, windowId, threadId) {
 export function hasTaskAddress(app, windowId, threadId) {
   return !!threadId && validTaskAddress(app, windowId, threadId);
 }
+// A project-addressed UI can use its cwd as the window ID. The public
+// task API still validates its own narrower address with taskTransport().
+export function sessionTransport(app, windowId, transportId) {
+  const task = agentDefinitions[app]?.task;
+  const routes = taskTransports(task);
+  if (transportId) return routes.find(route => route.transportId === transportId);
+  if (/^(?:\/|\\|[a-z]:[\\/])/i.test(windowId || '')) {
+    const projectRoute = routes.find(route => route.projectAddressedUi);
+    if (projectRoute) return projectRoute;
+  }
+  const fusion = Object.values(agentDefinitions[app]?.fusion?.routes || {}).find(route => route.windowId === windowId);
+  return routes.find(route => route.transportId === fusion?.transport) ?? taskTransport(task, windowId, 'session');
+}
 export function taskSessionKey(app, value) {
   const threadId = value.threadId ?? value.thread_id;
   if (!threadId) return '';
   const windowId = value.windowId ?? value.window_id;
-  const route = taskTransport(agentDefinitions[app]?.task, windowId, threadId);
+  const route = sessionTransport(app, windowId);
   if (route?.identityScope === 'window') return JSON.stringify([route.transportId, windowId || '', threadId]);
   if (route?.identityScope === 'transport') return JSON.stringify([route.transportId, threadId]);
   return JSON.stringify([threadId]);

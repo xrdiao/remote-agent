@@ -29,7 +29,7 @@ export async function manageOverviewSession(deviceId, body) {
       delete row.dormant;
       catalogSessions(app, [row], windowId);
     }
-    favoriteSession(app, threadId, body.favorite === true);
+    favoriteSession(app, threadId, body.favorite === true, windowId);
     return { ok: true };
   }
   if (action === 'copyLink') {

@@ -803,7 +803,7 @@ export class FusionAgent {
       }
       if (!state.exists || !state.title || state.title !== expected) throw new Error('桌面端尚未确认会话操作完成，请刷新列表查看');
       if (this.providers.projectsToSessionLibrary(binding.app))
-        publishSessionChange(binding.app, binding.threadId, { action: 'rename', title: state.title });
+        publishSessionChange(binding.app, binding.threadId, { action: 'rename', title: state.title }, binding.windowId);
       return { confirmed: true, title: state.title, app: binding.app, threadId: binding.threadId };
     } finally { await this.close(context); }
   }
@@ -828,7 +828,7 @@ export class FusionAgent {
     const result = saved?.receipt || await this.#cleanupNativeBinding(controller, binding, id, archiveOnly);
     if (archiveOnly && result.action !== 'archive') throw new Error('native_session_archive_unsupported');
     try {
-      if (this.providers.projectsToSessionLibrary(binding.app)) publishSessionCleanup(binding.app, binding.threadId, result.action);
+      if (this.providers.projectsToSessionLibrary(binding.app)) publishSessionCleanup(binding.app, binding.threadId, result.action, binding.windowId);
     }
     catch (error) {
       stateOfFusionRun(controller).report('catalog', error, controller);

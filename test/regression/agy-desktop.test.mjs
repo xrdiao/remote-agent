@@ -17,6 +17,9 @@ import { createAgyTaskAdapter } from '../../server/drivers/agy/task.mjs';
 import { startTask, approveTask, cancelTask, createTask } from '../../server/integrations/ra-mcp/tasks.mjs';
 import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-apps.mjs';
 import { overviewSnapshot } from '../../server/overview.mjs';
+import { agy, AGY_TRANSPORT } from '../../server/drivers/agy/state.mjs';
+import { catalogSessions, fusionSessionKey } from '../../server/project-windows.mjs';
+import { favoriteSession, rememberSessionStatuses, storedSessionStatus } from '../../lib/session-library.mjs';
 import { AGENT_REGISTRY } from '../../server/agents/registry.mjs';
 import { agyOverview } from '../../server/drivers/agy/overview.mjs';
 import { pathToFileURL } from 'node:url';
@@ -189,19 +192,40 @@ test('desktop keeps a user draft and reconciles a lost click response without re
   } finally { runtime.close(); }
 });
 
-test('PWA overview reports native desktop project and transport', async () => {
+test('Antigravity keeps overview, Fusion exclusion and library state separate for identical native IDs', async () => {
   const { runtime, state } = fixture();
   state.current = id;
-  const old = agyDesktop.directory;
+  const oldDirectory = agyDesktop.directory, oldList = agy.list;
   agyDesktop.directory = directory => runtime.directory(directory);
+  agy.list = async () => [{ cwd: root, sessionId: id, title: 'ACP fixture', updatedAt: 1 }];
   try {
     await agyOverview.refresh();
-    const snapshot = overviewSnapshot(device.id, undefined, undefined, { headless: true });
-    const row = snapshot.sessions.find(row => row.threadId === id);
-    assert.equal(row?.transport, DESKTOP);
-    assert.equal(row.windowId, 'desktop');
-    assert.equal(row.workspace, root);
-  } finally { agyDesktop.directory = old; runtime.close(); }
+    const snapshot = () => overviewSnapshot(device.id, undefined, undefined, { headless: true });
+    const rows = snapshot().sessions.filter(row => row.app === 'agy' && row.threadId === id);
+    assert.deepEqual(rows.map(row => [row.transport, row.windowId, row.workspace]), [
+      [AGY_TRANSPORT, root, root], [DESKTOP, 'desktop', root],
+    ]);
+    const selected = overviewSnapshot(device.id, { win: 'agy', windowId: 'desktop', threadId: id });
+    assert.deepEqual(selected.sessions.map(row => row.transport), [DESKTOP]);
+    assert.notEqual(catalogSessions('agy', [{ id }], root)[0].libraryKey, catalogSessions('agy', [{ id }], 'desktop')[0].libraryKey);
+    favoriteSession('agy', id, true, 'desktop');
+    assert.deepEqual(snapshot().sessions.filter(row => row.threadId === id && row.favorite).map(row => row.transport), [DESKTOP]);
+    rememberSessionStatuses([{ ...rows[0], statusTransport: AGY_TRANSPORT, statusKnown: true, waiting: 'approval' }]);
+    assert.equal(storedSessionStatus('agy', id, '', AGY_TRANSPORT).waiting, 'approval');
+    assert.equal(storedSessionStatus('agy', id, '', DESKTOP).waiting, '');
+    const key = fusionSessionKey('agy', id, 'agy');
+    assert.equal(key, fusionSessionKey('agy', id, root));
+    assert.equal(key, fusionSessionKey('agy', id, ''));
+    assert.notEqual(key, fusionSessionKey('agy', id, 'desktop'));
+    const api = { sessions: [], windows: [] };
+    agyOverview.collect({ api, selectionMatches: () => true, headless: true,
+      excluded: { sessions: new Set(), mainSessions: new Set([key]) } });
+    assert.deepEqual(api.sessions.map(row => row.transport), [DESKTOP]);
+  } finally {
+    agy.list = oldList;
+    agyDesktop.directory = oldDirectory;
+    runtime.close();
+  }
 });
 
 test('MCP ledger preserves WAITING, confirms the exact permission and cancels the same desktop turn', async () => {

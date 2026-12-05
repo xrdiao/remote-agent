@@ -50,7 +50,7 @@ const pushSub = async () => {
   return registrations.find(reg => reg.scope === scope)?.pushManager.getSubscription() || null;
 };
 async function pushRegistration() {
-  const reg = await navigator.serviceWorker.register('push-sw.js?v=' + APP_VERSION, { scope: pushScope(), updateViaCache: 'none' });
+  const reg = await navigator.serviceWorker.register('push-sw.js?v=' + APP_VERSION.slice(1), { scope: pushScope(), updateViaCache: 'none' });
   if (!reg.active) {
     const worker = reg.installing || reg.waiting;
     await new Promise((resolve, reject) => {
