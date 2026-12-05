@@ -213,11 +213,12 @@ function showUnpaired(msg = '') {
     msg,
     err: !!msg,
     pairStatus: msg ? { state: 'error', title: '配对申请未完成' } : null,
-    input: { placeholder: '输入配对链接或配对码', button: '连接', submit: pastePair, scan: true, inputMode: 'text' },
+    input: { placeholder: '输入配对链接、配对码或导入码', button: '连接', submit: pastePair, scan: true, inputMode: 'text' },
   });
 }
 
 async function pastePair(text) {
+  if (text.trim().startsWith('RA-IMPORT.')) return importTrustedEntry(text.trim());
   const manual = /^([a-f0-9]{16})\.([\w-]{22})$/.exec(text.replace(/\s/g, ''));
   if (manual) {
     const known = loadComputers().find(c => c.id === manual[1] && c.relay);
@@ -279,6 +280,48 @@ async function pastePair(text) {
   ws = null;
   try { old?.close(); } catch {}
   boot();
+}
+
+async function importTrustedEntry(text) {
+  let request;
+  try {
+    const raw = /^RA-IMPORT\.([A-Za-z0-9_-]{1,2048})$/.exec(text)?.[1];
+    if (!raw) throw Error('请输入完整的一次性导入码');
+    const { id, code, relay, entry } = JSON.parse(new TextDecoder().decode(b64u(raw)));
+    if (typeof id !== 'string' || typeof code !== 'string' || !/^[a-f0-9]{16}$/.test(id) || !/^[A-Za-z0-9_-]{43}$/.test(code))
+      throw Error('请输入完整的一次性导入码');
+    const relayUrl = new URL(relay), entryUrl = new URL(entry);
+    if (relayUrl.protocol !== 'https:' || relayUrl.origin !== relay || entryUrl.username || entryUrl.password)
+      throw Error('一次性导入码的中继地址无效');
+    if (entryUrl.origin !== location.origin) throw Error('请在复制公钥时使用的同一 RA 入口粘贴导入码');
+    request = pending = { id, code, relay, discovery: new URL('url.json', entryUrl).href };
+  } catch (error) { return showUnpaired(error instanceof SyntaxError ? '请输入完整的一次性导入码' : error.message); }
+  sessionStorage.removeItem('entry-request');
+  return redeemTrustedEntry(request);
+}
+
+async function redeemTrustedEntry(request, totp) {
+  gate({ pairStatus: { state: 'loading', title: '正在验证入口并导入…' } });
+  try {
+    const signature = await signEntry(JSON.stringify(['ra-entry-import-v1', request.id, location.origin, request.code]));
+    if (pending !== request) return;
+    const response = await fetch(request.relay + '/api/entries/import-key', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: request.code, signature, totp }),
+      credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10000),
+    });
+    const body = await response.json();
+    if (pending !== request) return;
+    if (body.needTotp) return showTotp(code => redeemTrustedEntry(request, code), body.error);
+    if (!response.ok) throw Error(body.error || '入口导入失败');
+    if (!/^[A-Za-z0-9_-]{43}$/.test(body.key) || !/^[A-Za-z0-9_-]{43}$/.test(body.token) || !/^[a-f0-9]{8}$/.test(body.device)
+        || body.id !== request.id || await computerIdFromKey(body.key) !== request.id) throw Error('电脑身份与导入码不匹配');
+    if (pending !== request) return;
+    return finishPair(body, request);
+  } catch (error) {
+    if (pending !== request) return;
+    pending = null;
+    showUnpaired(error.message);
+  }
 }
 
 function showTotp(onCode, err = '') {
@@ -437,7 +480,7 @@ async function pair(totp) {
   if (pending !== request) return;
   if (r.ok) {
     if (body.pending) {
-      Object.assign(request, { key: body.key, requestId: body.id, secret: body.secret, code: body.code, expires: body.expires, desktop: true });
+      Object.assign(request, { key: body.key, requestId: body.id, secret: body.secret, code: body.code, expires: body.expires, desktop: true, headless: body.headless });
       sessionStorage.setItem('entry-request', JSON.stringify(request));
       return joinEntryRequest();
     }
@@ -488,7 +531,9 @@ async function joinEntryRequest() {
       delete request.invitation;
       sessionStorage.setItem('entry-request', JSON.stringify(request));
     }
-    gate({ msg: request.desktop ? '请在电脑配对窗口核对验证码，然后点击「允许连接」。' : '请在已配对入口的「已配对设备」中核对验证码并同意。', pairStatus: { state: 'waiting', title: request.desktop ? '等待电脑批准' : '等待入口批准', detail: '请核对两端的验证码', code: request.code }, retry: '取消申请', onRetry: cancel });
+    const message = request.headless ? '请在电脑终端核对验证码并批准。'
+      : request.desktop ? '请在电脑配对窗口核对验证码，然后点击「允许连接」。' : '请在已配对入口的「已配对设备」中核对验证码并同意。';
+    gate({ msg: message, pairStatus: { state: 'waiting', title: request.desktop ? '等待电脑批准' : '等待入口批准', detail: '请核对两端的验证码', code: request.code }, retry: '取消申请', onRetry: cancel });
     while (generation === entryJoinGeneration && pending === request) {
       const r = await post('/api/entries/status', { id: request.requestId, secret: request.secret }, { computer });
       const body = await r.json();

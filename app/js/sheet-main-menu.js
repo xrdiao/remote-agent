@@ -87,6 +87,7 @@ function showMainMenu() {
     <button class="opt" data-act="theme"><span class="lbl">主题<span class="sub">深色 / 浅色 / 跟随系统（当前：${themeName()}）</span></span></button>
     ${inApp && window.AgentRemoteApp?.listenStatus ? '<button class="opt" data-act="bg"><span class="lbl">后台连接<span class="sub">状态、电池优化、立即重连</span></span></button>' : ''}
     <button class="opt" data-act="cache"><span class="lbl">会话缓存<span class="sub">手机上保存的对话记录，可折叠、可清除</span></span></button>
+    <button class="opt" data-act="copyEntryKey"><span class="lbl">${I18N.tr('复制本入口公钥')}</span></button>
     <button class="opt" data-act="lang"><span class="lbl">语言 / Language<span class="sub">中文 · English（${I18N.lang === 'en' ? 'English' : '中文'}）</span></span></button>
     <button class="opt" id="developerModeSwitch" role="switch" aria-checked="${developerMode}"><span class="lbl">${I18N.tr('开发者模式')}</span><span class="switch${developerMode ? ' on' : ''}" aria-hidden="true"></span></button>
     ${developerMode ? `<button class="opt" id="taskDiagnosticsEntry"><span class="lbl">${I18N.tr('任务诊断')}</span></button>` : ''}

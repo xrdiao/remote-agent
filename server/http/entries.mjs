@@ -6,7 +6,8 @@ const requests = new Map();
 const TTL = 10 * 60 * 1000;
 const secret = () => crypto.randomBytes(32).toString('base64url');
 function prune() {
-  for (const [id, request] of requests) if (request.expires <= Date.now()) requests.delete(id);
+  for (const [id, request] of requests) if (request.expires <= Date.now()
+      || request.state === 'pending' && request.batch && !pairingSessionActive(request.batch)) requests.delete(id);
 }
 function ownerValid(request) {
   if (request.batch) return pairingSessionActive(request.batch);
@@ -63,7 +64,7 @@ function grant(request, groupId, groupName) {
   // Approval survives the pairing window ending, including the phone's next poll.
   request.expires = Date.now() + TTL;
 }
-export function decideEntries(batch, selections, approve) {
+export function decideEntries(batch, selections, approve, consume) {
   prune();
   if (!Array.isArray(selections) || !selections.length || selections.length > 20 || new Set(selections.map(s => s.id)).size !== selections.length) throw new Error('请选择要核对的入口');
   const selected = selections.map(s => {
@@ -71,10 +72,15 @@ export function decideEntries(batch, selections, approve) {
     if (!r || r.batch !== batch || r.state !== 'pending' || r.code !== s.code || !ownerValid(r)) throw new Error('请求已失效，请刷新列表');
     return r;
   });
+  if (approve && consume && (selected.length !== 1 || !consume())) throw new Error('一次性配对只能批准一个入口');
   for (const r of selected) {
     if (approve) grant(r, r.groupId, r.groupName);
     else r.state = 'denied';
   }
+  if (approve && consume) closePairingRequests(batch);
+}
+export function closePairingRequests(batch) {
+  for (const [id, request] of requests) if (request.batch === batch && request.state === 'pending') requests.delete(id);
 }
 export function decideEntry(id, code, approve) {
   prune();

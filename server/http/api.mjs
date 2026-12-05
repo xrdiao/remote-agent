@@ -3,8 +3,8 @@ import QRCode from 'qrcode-terminal/vendor/QRCode/index.js';
 import { authenticateRequest, verifyBodyDigest } from '../../lib/device-proof.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR, findDevice, needsTotp, totpConfig, verifyTotp, pairingSession, pairingDetails, consumePairing, listDevices, removeDevice, updateDevice, computerId, computerName, urlKey, appBase, groupDevices, deviceGrouping } from '../../lib/auth.mjs';
-import { inviteEntry, joinEntry, entryRequests, decideEntry, entryStatus, cancelEntry, requestPairing, decideEntries } from './entries.mjs';
+import { DATA_DIR, findDevice, needsTotp, totpConfig, verifyTotp, pairingSession, pairingDetails, consumePairing, listDevices, removeDevice, updateDevice, computerId, computerName, urlKey, appBase, groupDevices, deviceGrouping, redeemTrustedEntry } from '../../lib/auth.mjs';
+import { inviteEntry, joinEntry, entryRequests, decideEntry, entryStatus, cancelEntry, requestPairing, decideEntries, closePairingRequests } from './entries.mjs';
 import { pushPublicKey, openEventStream, closeEventStreams, deliver } from '../../lib/notify.mjs';
 import { clientIp, lockedOut, recordFailure } from './ratelimit.mjs';
 import { json, readJson, verifyBufferedBody, originAllowed, corsHeaders, SECURITY_HEADERS } from './static.mjs';
@@ -96,15 +96,37 @@ export async function handleApi(req, res, route, raCore, getPairedHub) {
     if (req.method !== 'POST') return json(req, res, 405, { error: 'method not allowed' });
     const body = await readJson(req);
     if (!pairingSession(approval, true)) return json(req, res, 401, { error: '电脑授权窗口已失效' });
-    if (route === '/api/approval/close') { consumePairing(approval); return json(req, res, 200, { ok: true }); }
+    if (route === '/api/approval/close') {
+      if (consumePairing(approval)) closePairingRequests(batch.id);
+      return json(req, res, 200, { ok: true });
+    }
     if (route === '/api/approval/next') return json(req, res, 200, pairingDetails(approval, true));
     if (route === '/api/approval/decide' && typeof body.approve === 'boolean') {
-      try { decideEntries(batch.id, body.selections, body.approve); return json(req, res, 200, { ok: true }); }
+      try {
+        decideEntries(batch.id, body.selections, body.approve, batch.once ? () => consumePairing(approval) : undefined);
+        return json(req, res, 200, { ok: true });
+      }
       catch (error) { return json(req, res, 409, { error: error.message }); }
     }
     return json(req, res, 400, { error: '授权操作无效' });
   }
   const device = deviceFor(req);
+
+  if (route === '/api/entries/import-key' && req.method === 'POST') {
+    if (lockedOut(ip, { totp: true })) return json(req, res, 429, { error: '尝试次数过多，请稍后再试' });
+    const { code, signature, totp } = await readJson(req);
+    let result;
+    try { result = redeemTrustedEntry({ code, signature, totp, origin: req.headers.origin }); }
+    catch {
+      recordFailure(ip);
+      return json(req, res, 401, { error: '导入码无效、已使用或已过期，或与当前入口密钥不匹配' });
+    }
+    if (result.needTotp) {
+      if (totp) recordFailure(ip, { totp: true });
+      return json(req, res, 401, { needTotp: true, error: totp ? '验证码不对' : '' });
+    }
+    return json(req, res, 200, { ...result, id: computerId(), name: computerName(), key: urlKey().toString('base64url') });
+  }
 
   if (['/api/entries/join', '/api/entries/status', '/api/entries/cancel'].includes(route) && req.method === 'POST') {
     if (lockedOut(ip)) return json(req, res, 429, { error: '尝试次数过多，请稍后再试' });
@@ -149,7 +171,7 @@ export async function handleApi(req, res, route, raCore, getPairedHub) {
     }
     try {
       const request = requestPairing(batch, name, publicKey, req.headers.origin);
-      return json(req, res, 202, { ...request, pending: true, key: urlKey().toString('base64url') });
+      return json(req, res, 202, { ...request, pending: true, key: urlKey().toString('base64url'), ...(batch.headless && { headless: true }) });
     } catch (error) { return json(req, res, 400, { error: error.message }); }
   }
 

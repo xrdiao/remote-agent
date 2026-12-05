@@ -688,6 +688,10 @@ $('sheet').addEventListener('click', async e => {
     showMainMenu();
   }
   else if (act === 'cache') showCacheSheet();
+  else if (act === 'copyEntryKey') {
+    try { await copyText((await entryKey()).publicKey, b.querySelector('.lbl'), false); }
+    catch (error) { status(error.message, false); }
+  }
   else if (act === 'bg') showBgSheet();
   else if (act === 'bgBattery') { window.AgentRemoteApp.askBattery(); closeSheet(); }
   else if (act === 'bgNotifySettings') { window.AgentRemoteApp.openNotifySettings(); closeSheet(); }
@@ -776,7 +780,7 @@ function pairPublished(name) {
 function addComputer() {
   closeSheet();
   gate({
-    input: { placeholder: '粘贴配对链接', button: '配对', submit: pastePair, scan: true },
+    input: { placeholder: '粘贴配对链接、配对码或导入码', button: '配对', submit: pastePair, scan: true },
     retry: '返回',
     onRetry: () => loadComputers().length ? showComputers() : showUnpaired(),
   });
