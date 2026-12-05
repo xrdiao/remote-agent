@@ -56,19 +56,19 @@ function discoveryUrl() {
   const page = new URL('url.json', location.href).href;
   return pending ? pending.discovery || page : currentComputer()?.discovery || page;
 }
+async function fetchEndpointJson(url, signal, redirect) {
+  const endpoint = new URL(url, location.href);
+  endpoint.searchParams.set('t', Date.now());
+  const response = await fetch(endpoint, { cache: 'no-store', signal, redirect, credentials: 'omit' });
+  if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), { status: response.status });
+  return response.json();
+}
 async function fetchDiscovery(url, signal) {
-  const read = async (source, redirect) => {
-    const endpoint = new URL(source, location.href);
-    endpoint.searchParams.set('t', Date.now());
-    const response = await fetch(endpoint, { cache: 'no-store', signal, redirect, credentials: 'omit' });
-    if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), { status: response.status });
-    return response.json();
-  };
-  const data = await read(url, 'follow');
+  const data = await fetchEndpointJson(url, signal, 'follow');
   if (data?.v !== 4) return data;
   if (!/^https:\/\/raw\.githubusercontent\.com\/[\w-]+\/[\w.-]+\/[\w-][\w.-]*\/url\.json$/.test(data.registry || ''))
     throw new Error('地址登记链接无效');
-  const registry = await read(data.registry, 'error');
+  const registry = await fetchEndpointJson(data.registry, signal, 'error');
   if (registry?.v !== 3 || !Array.isArray(registry.computers)) throw new Error('地址登记内容无效');
   return registry;
 }
@@ -289,13 +289,14 @@ function showTotp(onCode, err = '') {
   });
 }
 
-async function testEndpoint(url, relay = false, timeout = 8000) {
+async function testEndpoint(url, kind, timeout = 8000) {
   const start = performance.now();
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
   try {
-    const data = await fetchDiscovery(url, ctl.signal);
-    const valid = relay ? data?.self === true : data?.self === true || (data?.v === 3 && Array.isArray(data.computers)) || (data?.v === 2 && !!data.data);
+    const data = await (kind === 'hub' ? fetchEndpointJson(url, ctl.signal, 'error') : fetchDiscovery(url, ctl.signal));
+    const valid = kind === 'hub' ? data?.ok === true : data?.self === true
+      || (kind === 'page' && (data?.v === 3 && Array.isArray(data.computers) || data?.v === 2 && !!data.data));
     return { ok: valid, ms: Math.round(performance.now() - start), code: valid ? '' : 'invalid', detail: valid ? `正常 · ${Math.round(performance.now() - start)} ms` : '返回内容不符合预期' };
   } catch (error) {
     if (error.status) return { ok: false, code: 'http', http: error.message, detail: error.message };
@@ -303,26 +304,29 @@ async function testEndpoint(url, relay = false, timeout = 8000) {
   } finally { clearTimeout(timer); }
 }
 async function diagnoseConnection(computer, state) {
-  const page = computer.discovery || discoveryUrl();
-  const relay = computer.relay ? computer.relay.replace(/\/$/, '') + '/url.json' : '';
+  const hub = computer.hub;
+  const relay = !hub && computer.relay ? computer.relay.replace(/\/$/, '') + '/url.json' : '';
   const online = navigator.onLine !== false;
+  const checks = hub ? [{ key: 'hub', label: 'Hub 服务', url: new URL('/healthz', hub.url).href, st: 'load' }] : [
+    { key: 'page', label: '页面地址发布', url: computer.discovery || discoveryUrl(), st: 'load' },
+    { key: 'relay', label: '隧道和电脑服务', url: relay, st: relay ? 'load' : 'err', code: relay ? '' : 'nourl', detail: relay ? '' : '尚未获取隧道地址' },
+  ];
   state.checks = [
     { key: 'net', label: '手机网络', st: online ? 'ok' : 'err', code: online ? '' : 'offline' },
-    { key: 'page', label: '页面地址发布', url: page, st: 'load' },
-    { key: 'relay', label: '隧道和电脑服务', url: relay, st: relay ? 'load' : 'err', code: relay ? '' : 'nourl', detail: relay ? '' : '尚未获取隧道地址' },
+    ...checks,
   ];
   state.diagRunning = true;
   const draw = () => {
     if (sheetKind === 'connection-details' && connectionDetailsComputer === computer.id) showConnectionDetails(computer.id);
   };
   draw();
-  const run = async (check, relayCheck) => {
+  const run = async check => {
     if (!check.url) return { ok: false, code: 'nourl', detail: '尚未获取隧道地址' };
-    let result = await testEndpoint(check.url, relayCheck);
-    if (relayCheck && result.timedOut) {
+    let result = await testEndpoint(check.url, check.key);
+    if (check.key !== 'page' && result.timedOut) {
       Object.assign(check, { retest: true });
       draw();
-      result = await testEndpoint(check.url, true, 30000);
+      result = await testEndpoint(check.url, check.key, 30000);
       result.slow = result.ok;
       if (result.ok) result.detail = '复测可达 · ' + result.detail;
     }
@@ -330,17 +334,22 @@ async function diagnoseConnection(computer, state) {
     draw();
     return result;
   };
-  const results = await Promise.all([run(state.checks[1], false), run(state.checks[2], true)]);
+  const results = await Promise.all(checks.map(run));
   state.diagRunning = false;
-  const conclusion = !online ? '手机处于离线状态，请检查 Wi-Fi 或移动数据'
-    : results[1].slow ? '隧道复测可达；可能是慢连接或短暂波动，首次 8 秒检测超时。'
+  if (!online) return '手机处于离线状态，请检查 Wi-Fi 或移动数据';
+  if (hub) {
+    if (results[0].ok) return results[0].slow
+      ? 'Hub 复测可达，首次检测超时。请在 Hub 管理中确认目标电脑在线及操控状态。'
+      : 'Hub 服务可达。请在 Hub 管理中确认目标电脑在线及操控状态。';
+    return 'Hub 健康检查未通过，请检查 Hub 地址、服务和网络。';
+  }
+  return results[1].slow ? '隧道复测可达；可能是慢连接或短暂波动，首次 8 秒检测超时。'
     : results[0].ok && results[1].timedOut ? '页面地址发布正常，隧道 30 秒复测仍超时；请切换 Wi-Fi 对比，尚不能确定具体网络原因。'
     : !relay ? '尚未获取隧道地址；当前只能检测页面地址发布。'
     : !results[0].ok && results[1].ok ? '电脑服务可达，页面地址发布请求异常。'
     : results[0].ok && !results[1].ok ? '页面地址发布正常，隧道请求异常。'
     : results.every(result => result.ok) ? '两个网址现在都正常；检查下方失败阶段。此前也可能是短暂网络波动。'
     : '两个请求均未通过；仅凭浏览器请求不能确定是手机网络、入口还是服务异常。';
-  return conclusion;
 }
 
 function publishedComputers() {

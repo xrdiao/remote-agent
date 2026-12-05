@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { entryPublicKey } from '../../lib/auth.mjs';
-import { deviceInvitePin, hubDigest, hubKeyPair, hubSecret, validComputerId, validPeerScope } from './protocol.mjs';
+import { deviceInvitePin, hubDigest, hubKeyPair, hubSecret, validComputerId, validHubSecret, validPeerScope } from './protocol.mjs';
 
 function checkPrivateFile(file, directory) {
   const stat = fs.lstatSync(file);
@@ -149,7 +149,7 @@ export function openHubStore(dir, { initialize = false } = {}) {
           const pending = get('SELECT public,state FROM requests WHERE kind=? AND subject=?', kind, subject);
           if (pending) return { state: pending.public === key ? pending.state : 'denied' };
         }
-        if (kind === 'device' ? !deviceInvitePin(code) : typeof code !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(code))
+        if (kind === 'device' ? !deviceInvitePin(code) : !validHubSecret(code))
           return { state: 'denied' };
         const digest = hubDigest(code);
         if (!get('SELECT 1 FROM invitations WHERE digest=? AND kind=?', digest, kind)) return { state: 'denied' };

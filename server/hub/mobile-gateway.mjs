@@ -4,7 +4,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createHubAdmin } from './mobile-admin.mjs';
 import { MOBILE_BLOCK, MOBILE_CHANNELS, MOBILE_SOCKET_SIZE, mobilePath, mobileSocketData, mobileRequestHeaders,
   mobileResponseHeaders } from './mobile-protocol.mjs';
-import { hubDigest, hubSecret, validComputerId, validOperationId } from './protocol.mjs';
+import { hubDigest, hubSecret, validComputerId, validHubSecret, validOperationId } from './protocol.mjs';
 
 const computerRoute = /^\/c\/([a-f0-9]{16})(\/api\/[^#]*|\/ws)$/;
 const unconfirmed = () => Object.assign(Error('hub_proxy_unconfirmed'), { status: 502 });
@@ -91,7 +91,8 @@ export function createMobileGateway({ issuer, store, connection, deviceList, cha
       return true;
     }
     const [, computer, subpath] = route;
-    const mediaToken = /^\/api\/hub-media\/([A-Za-z0-9_-]{32})$/.exec(subpath)?.[1];
+    const candidate = /^\/api\/hub-media\/(.+)$/.exec(subpath)?.[1];
+    const mediaToken = validHubSecret(candidate) ? candidate : undefined;
     if (mediaToken) purgeMedia();
     const grant = mediaToken && media.get(mediaToken);
     const path = grant?.path ?? subpath;

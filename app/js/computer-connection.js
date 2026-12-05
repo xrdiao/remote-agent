@@ -156,7 +156,8 @@ async function openComputerSocket(computer, relay) {
     clearTimeout(link.closeTimer);
     stopComputerProbe(link);
     saveComputerResume(link);
-    link.phase = event.code === 4002 ? 'replaced' : link.rejected ? link.phase : event.code === 4001 ? 'auth' : 'offline';
+    if (computer.hub && (event.code === 4401 || event.code === 4403)) link.phase = 'auth';
+    else link.phase = event.code === 4002 ? 'replaced' : link.rejected ? link.phase : event.code === 4001 ? 'auth' : 'offline';
     link.binding = null;
     link.preload = null;
     link.finishFirstScreen();

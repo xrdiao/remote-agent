@@ -7,7 +7,7 @@ import { DATA_DIR, addDevice, computerId, computerName, findDevice as findPaired
 import { dispatchHubFrame, hubAdapterCapabilities } from '../integrations/ra-mcp/hub-adapter.mjs';
 import { HUB_FRAME_LIFETIME, HUB_PENDING_LIMIT, HUB_REQUEST_TIMEOUT, HUB_VERSION, MAX_HUB_FRAME,
   allowsPeerTool, deviceInvitePin, hubDigest, hubKeyPair, hubObject, hubPacket, hubUnknown, parseHubUrl, signHubFrame,
-  validComputerId, validOperationId, validPeerInvocation, validPeerScope, validTransferRead, verifyHubFrame } from './protocol.mjs';
+  validComputerId, validHubSecret, validOperationId, validPeerInvocation, validPeerScope, validTransferRead, verifyHubFrame } from './protocol.mjs';
 import { hubPrivateDirectory } from './storage.mjs';
 import { createMobileRelay } from './mobile-relay.mjs';
 
@@ -59,13 +59,14 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     delegates[key] = row;
     return token;
   }
-  function pruneDelegates(current, active) {
+  function pruneDelegates(current, active, mobile) {
     const rows = loadDelegates();
     const removed = Object.entries(rows).filter(([, row]) => row.bindingKey === current.publicKey && !active.includes(row.adminId));
     if (!removed.length) return;
     const next = { ...rows };
     for (const [key, row] of removed) {
       if (findPairedDevice(row.token)?.id === row.deviceId) removeDevice(row.deviceId);
+      mobile?.closeAdmin(row.adminId);
       delete next[key];
     }
     persist(next, delegatePath);
@@ -97,7 +98,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     const seen = new Map(), transferPending = new Map(), peerPending = new Map(), mobileSeen = new Map();
     const mobile = mobileUrl && createMobileRelay({ localUrl: mobileUrl,
       authorize: admin => Boolean(current.control && socket === ws && registered && findDevice(current.deviceId)
-        && /^[A-Za-z0-9_-]{32}$/.test(admin?.id) && typeof admin.public === 'string' && typeof admin.label === 'string'),
+        && validHubSecret(admin?.id) && typeof admin.public === 'string' && typeof admin.label === 'string'),
       delegate: admin => mobileDelegate(current, admin), emit: event => send({ type: 'pwa_event', ...event }),
     });
     const initial = setTimeout(() => ws.terminate(), 10000);
@@ -150,7 +151,8 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         if (frame.type === 'challenge' && nonce === undefined) {
           if (frame.protocol_version !== HUB_VERSION || typeof frame.nonce !== 'string') return ws.close(4406);
           nonce = frame.nonce;
-          const capabilities = { ...hubAdapterCapabilities, peer_invocation: true, ...(mobile && { mobile_proxy: true }),
+          const capabilities = { ...hubAdapterCapabilities, peer_invocation: true,
+            ...(mobile && { mobile_proxy: current.control ? 'enabled' : 'disabled' }),
             ...(current.control ? { file_transfer: true } : { ra_control: [] }) };
           const identity = {
             computer_id: id(), label: name(), public_key: current.publicKey, capabilities,
@@ -219,7 +221,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
               .filter(row => validComputerId(row?.computer_id) && validPeerScope(row.scope))
               .map(row => [row.computer_id, row]));
             if (mobile && current.control && Array.isArray(payload.mobile_admins) && payload.mobile_admins.length <= 16
-                && payload.mobile_admins.every(id => /^[A-Za-z0-9_-]{32}$/.test(id))) pruneDelegates(current, payload.mobile_admins);
+                && payload.mobile_admins.every(validHubSecret)) pruneDelegates(current, payload.mobile_admins, mobile);
           }
           return;
         }
@@ -275,7 +277,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
             || seen.has(payload.request_id)) return rejected('invalid_invocation');
         if (submitted >= HUB_PENDING_LIMIT || seen.size >= 1024) return rejected('device_busy');
         const actor = payload.actor;
-        if (typeof actor?.client !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(actor.client) || !allowedScopes.has(actor.scope))
+        if (!validHubSecret(actor?.client) || !allowedScopes.has(actor.scope))
           return rejected('authentication_required');
         const device = findDevice(current.deviceId);
         if (!device) {

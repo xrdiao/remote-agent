@@ -36,7 +36,7 @@ function handleListAction(action) {
   if (action === 'manage') m.editing = true;
   else if (action === 'done') { m.editing = false; m.selected.clear(); }
   else if (action === 'clear') m.selected.clear();
-  else if (action === 'all') m.selected = new Set(m.kind === 'computers' ? loadComputers().map(c => c.key) : pairedDevices.filter(d => !d.current).map(d => d.id));
+  else if (action === 'all') m.selected = new Set(m.kind === 'computers' ? loadDirectComputers().map(c => c.key) : pairedDevices.filter(d => !d.current).map(d => d.id));
   else if (action === 'delete') return m.kind === 'computers' ? removeComputers([...m.selected]) : removePairedDevices([...m.selected]);
   else if (action === 'group') return m.kind === 'devices' ? showDeviceGroupPicker() : showComputerGroupPicker();
   else if (action === 'new-group') return editComputerGroup();
@@ -283,7 +283,7 @@ function showHubSettings() {
       const revoke = (kind, id) => `<button type="button" data-hub-revoke="${kind}" data-hub-id="${esc(id)}">撤销</button>`;
       const section = (title, rows, empty) => `<h4 class="pSec">${title}</h4>${rows || `<p class="hint">${empty}</p>`}`;
       content.innerHTML = `${section('电脑', devices.map(row => {
-        const capability = row.pwa === 'enabled' ? '可控制' : row.file_transfer ? '仅传输' : '操控未开启';
+        const capability = row.pwa === 'enabled' ? '可控制' : row.pwa === 'unsupported' ? '需更新中继' : '操控未开启';
         return `<div class="opt hub-management-row"><span class="lbl">${esc(row.name)}<span class="sub">${esc(row.computer_id)}</span></span>
           <span class="tag">${row.online ? '在线 · ' + capability : '离线'}</span>${revoke('device', row.computer_id)}</div>`;
       }).join(''), '暂无登记电脑')}

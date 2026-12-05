@@ -12,7 +12,7 @@ import test from 'node:test';
 import WebSocket from 'ws';
 import { createSelfHostedHub } from '../../server/hub/hub-server.mjs';
 import { mobileDigest, mobileProofMessage } from '../../server/hub/mobile-admin.mjs';
-import { hubKeyPair, verifyHubFrame } from '../../server/hub/protocol.mjs';
+import { HUB_VERSION, hubKeyPair, hubSecret, signHubFrame, validHubSecret, verifyHubFrame } from '../../server/hub/protocol.mjs';
 import { openHubStore } from '../../server/hub/storage.mjs';
 
 const origin = 'https://pwa.fixture.invalid';
@@ -66,7 +66,7 @@ async function fixture(t) {
     req.on('error', reject);
     req.end(body);
   });
-  async function connect(label, control = true) {
+  async function connect(label, control = true, { observeLocalClose = false } = {}) {
     const home = fs.mkdtempSync(path.join(dir, label + '-'));
     const data = path.join(home, '.agent-remote');
     fs.mkdirSync(data);
@@ -85,15 +85,29 @@ async function fixture(t) {
       execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     });
     children.add(child);
-    child.send({ home, binding: { ...keys, hubKey: store.key().public, url: issuer.replace('https:', 'wss:') + '/adapter', control }, tls: ca.toString('base64') });
+    child.send({ home, binding: { ...keys, hubKey: store.key().public, url: issuer.replace('https:', 'wss:') + '/adapter', control },
+      tls: ca.toString('base64'), observeLocalClose });
     const [started] = await Promise.race([once(child, 'message'), once(child, 'exit').then(() => { throw Error('relay fixture failed'); })]);
     assert.equal(started.id, id);
     return { id, child, home };
   }
+  async function advertise(label, capabilities) {
+    const id = crypto.randomBytes(8).toString('hex'), keys = hubKeyPair();
+    const request = store.request('device', id, { code: store.createInvite('device'), key: keys.publicKey, label });
+    store.decide(request.id, true);
+    const ws = new WebSocket(issuer.replace('https:', 'wss:') + '/adapter', { ca });
+    const { nonce } = JSON.parse((await once(ws, 'message'))[0]);
+    const registered = once(ws, 'message');
+    const payload = { computer_id: id, label, public_key: keys.publicKey, capabilities };
+    ws.send(JSON.stringify({ type: 'identify', protocol_version: HUB_VERSION, payload,
+      proof: signHubFrame('identify', nonce, payload, keys.privateKey) }));
+    assert.equal(JSON.parse((await registered)[0]).type, 'registered');
+    return id;
+  }
   const cli = (...args) => JSON.parse(execFileSync(process.execPath, ['server/hub/main.mjs', ...args], {
     env: { ...process.env, RA_HUB_DATA_DIR: dir, NODE_NO_WARNINGS: '1' }, encoding: 'utf8',
   }));
-  return { call, connect, store, issuer, ca, cli };
+  return { call, connect, advertise, store, issuer, ca, cli };
 }
 
 async function phone(hub) {
@@ -167,6 +181,8 @@ test('Hub owner signs management requests and controls only authorized relay cha
     await delay(50);
   }
   assert.equal(directory.devices.filter(row => row.online).length, 3, JSON.stringify(directory));
+  assert.equal(directory.devices.find(row => row.computer_id === a.id).pwa, 'enabled');
+  assert.equal(directory.devices.find(row => row.computer_id === readonly.id).pwa, 'disabled');
   const c = id => '/c/' + id;
   assert.equal((await hub.call(c(a.id) + '/api/overview')).code, 401);
   for (const target of [a, b]) {
@@ -233,4 +249,53 @@ test('Hub owner signs management requests and controls only authorized relay cha
   assert.equal((await closedA)[0], 4403);
   assert.equal((await assistant.admin('status')).code, 401);
   assert.equal((await hub.call(url)).code, 401);
+});
+
+test('Hub advertises mobile capability independently of file transfers and exposes public health across origins', async t => {
+  const hub = await fixture(t);
+  const health = await hub.call('/healthz?t=123');
+  assert.equal(health.code, 200);
+  assert.equal(health.headers['access-control-allow-origin'], '*');
+  assert.deepEqual(health.json(), { ok: true, protocol_version: HUB_VERSION });
+  assert.equal(validHubSecret(hubSecret()), true);
+  assert.equal(validHubSecret('a'.repeat(31) + '.'), false);
+  assert.equal(validHubSecret(['a'.repeat(32)]), false);
+
+  const assistant = await phone(hub);
+  await assistant.pair(hub.store.createInvite('admin'));
+  const enabled = await hub.advertise('Enabled without transfers', { mobile_proxy: 'enabled', file_transfer: false });
+  const disabled = await hub.advertise('Disabled with transfers', { mobile_proxy: 'disabled', file_transfer: true });
+  const unsupported = await hub.advertise('Older relay', { file_transfer: true });
+  const legacyDisabled = await hub.advertise('v587 control off', { mobile_proxy: true, ra_control: [] });
+  const legacyEnabled = await hub.advertise('v587 control on', { mobile_proxy: true, ra_control: ['submit_task'] });
+  const devices = (await assistant.admin('status')).json().devices;
+  const states = [enabled, disabled, unsupported, legacyDisabled, legacyEnabled].map(id => devices.find(row => row.computer_id === id).pwa);
+  assert.deepEqual(states, ['enabled', 'disabled', 'unsupported', 'disabled', 'enabled']);
+  for (const [id, error] of [[disabled, 'hub_target_control_disabled'], [unsupported, 'hub_target_proxy_unsupported']]) {
+    const result = await assistant.request('/c/' + id + '/api/overview');
+    assert.equal(result.code, 403);
+    assert.equal(result.json().error, error);
+  }
+});
+
+test('signed directory revocation closes native proxy streams even without an explicit channel close', { timeout: 8000 }, async t => {
+  const hub = await fixture(t);
+  const assistant = await phone(hub);
+  const admin = await assistant.pair(hub.store.createInvite('admin'));
+  const target = await hub.connect('Target', true, { observeLocalClose: true });
+  for (let i = 0; i < 40; i++) {
+    if ((await assistant.admin('status')).json().devices.some(row => row.computer_id === target.id && row.online)) break;
+    await delay(50);
+  }
+  const proxy = await assistant.socket(target.id);
+  assert.equal(JSON.parse((await proxy.first)[0]).ok, true);
+
+  // Remove the admin from the signed directory alone. The gateway still considers its channel authorized.
+  const allAdmins = hub.store.adminIds;
+  const nativeClose = once(target.child, 'message', { signal: AbortSignal.timeout(3500) });
+  hub.store.adminIds = () => allAdmins().filter(id => id !== admin);
+  assert.deepEqual((await nativeClose)[0], { type: 'local_socket_closed' });
+  assert.equal(proxy.ws.readyState, WebSocket.OPEN);
+  const delegates = JSON.parse(fs.readFileSync(path.join(target.home, 'hub-adapter', 'mobile-delegates.json'), 'utf8'));
+  assert.equal(Object.values(delegates).some(row => row.adminId === admin), false);
 });

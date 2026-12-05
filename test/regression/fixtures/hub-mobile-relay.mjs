@@ -9,7 +9,7 @@ import { attachWss } from '../../../server/ws.mjs';
 import { createPairedHubAdapter, localHubBindingPath } from '../../../server/hub/adapter.mjs';
 
 const [options] = await once(process, 'message');
-const { home, binding, tls } = options;
+const { home, binding, tls, observeLocalClose } = options;
 const key = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
 const publicKey = key.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
 const { device } = addDevice('Synthetic local owner', { publicKey });
@@ -22,6 +22,9 @@ const server = http.createServer((req, res) => {
     .catch(() => res.destroy());
 });
 const sockets = attachWss(server);
+if (observeLocalClose) sockets.on('connection', socket => {
+  socket.once('close', () => process.send?.({ type: 'local_socket_closed' }));
+});
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 adapter = createPairedHubAdapter({

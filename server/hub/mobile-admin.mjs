@@ -1,10 +1,9 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { signHubFrame } from './protocol.mjs';
+import { signHubFrame, validHubSecret } from './protocol.mjs';
 
 const authWindow = 60000;
 const noncePattern = /^[A-Za-z0-9_-]{22}$/;
 const digestPattern = /^[A-Za-z0-9_-]{43}$/;
-const adminPattern = /^[A-Za-z0-9_-]{32}$/;
 const signaturePattern = /^[A-Za-z0-9_-]{86}$/;
 export const mobileDigest = bytes => createHash('sha256').update(bytes).digest('base64url');
 export const mobileProofMessage = (issuer, origin, id, scope, { ts, nonce, body }) =>
@@ -37,7 +36,7 @@ export function createHubAdmin({ issuer, store, status, changed, revokeAdmin, cr
       if (!Number.isSafeInteger(value.ts) || Math.abs(now - value.ts) > authWindow || !noncePattern.test(value.nonce)
           || !signaturePattern.test(value.signature) || (write ? !digestPattern.test(value.body) : value.body !== undefined)
           || (body !== undefined && value.body !== body)) return;
-      const entry = key ? { id: '', origin: origin(req), public: key } : adminPattern.test(id) && store.admin(id);
+      const entry = key ? { id: '', origin: origin(req), public: key } : validHubSecret(id) && store.admin(id);
       if (!entry || entry.origin !== origin(req) || typeof entry.public !== 'string' || entry.public.length > 200) return;
       const publicKey = createPublicKey({ key: Buffer.from(entry.public, 'base64url'), format: 'der', type: 'spki' });
       if (publicKey.asymmetricKeyType !== 'ec' || publicKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1') return;
@@ -51,7 +50,7 @@ export function createHubAdmin({ issuer, store, status, changed, revokeAdmin, cr
     } catch { return; }
   }
   const verifyHttp = (req, write, body) => proof(req, req.headers['x-ra-hub-proof'],
-    /^Bearer ([A-Za-z0-9_-]{32})$/.exec(req.headers.authorization || '')?.[1], req.method + ' ' + req.url, { write, body });
+    /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1], req.method + ' ' + req.url, { write, body });
   const active = admin => {
     const row = store.admin(admin.id);
     return row?.public === admin.public && row.origin === admin.origin;
@@ -103,7 +102,7 @@ export function createHubAdmin({ issuer, store, status, changed, revokeAdmin, cr
           result = { code: store.createInvite(data.kind), expires_in_seconds: 180 };
           break;
         case 'decide':
-          if (typeof data.approve !== 'boolean' || !adminPattern.test(data.id)) throw Error('invalid_admin_request');
+          if (typeof data.approve !== 'boolean' || !validHubSecret(data.id)) throw Error('invalid_admin_request');
           store.decide(data.id, data.approve);
           changed();
           result = { ok: true };

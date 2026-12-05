@@ -50,7 +50,8 @@ async function mobileHubRequest(hub, action, data) {
   const path = '/api/hub-admin/' + action, method = data === undefined ? 'GET' : 'POST';
   const body = data === undefined ? undefined : JSON.stringify(data);
   const headers = await mobileHubHeaders(hub, method + ' ' + path, body === undefined ? undefined : await entryBodyDigest(path, body));
-  const response = await fetch(hub.url + path, { method, body, headers: { ...headers, 'content-type': 'application/json' },
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const response = await fetch(hub.url + path, { method, body, headers,
     signal: AbortSignal.timeout(8000), cache: 'no-store', credentials: 'omit', redirect: 'error' });
   const result = await response.json();
   if (!response.ok) throw Object.assign(Error(result.error || 'Hub 请求失败'), { httpStatus: response.status });
@@ -71,7 +72,12 @@ async function pairMobileHub(address, code) {
   const fingerprint = await crypto.subtle.digest('SHA-256', text.encode(hub_key));
   if (Array.from(new Uint8Array(fingerprint), byte => byte.toString(16).padStart(2, '0')).join('') !== pin)
     throw Error('Hub 身份与机主配对码不符');
-  const key = await crypto.subtle.importKey('spki', b64u(hub_key), 'Ed25519', false, ['verify']);
+  let key;
+  try { key = await crypto.subtle.importKey('spki', b64u(hub_key), 'Ed25519', false, ['verify']); }
+  catch (error) {
+    if (error.name === 'NotSupportedError') throw Error('当前浏览器不支持验证 Hub 的 Ed25519 签名，请升级浏览器或系统 WebView');
+    throw error;
+  }
   if (!await crypto.subtle.verify('Ed25519', key, b64u(proof),
     text.encode(JSON.stringify([2, 'admin_identity', nonce, { issuer, hub_key }])))) throw Error('Hub 身份签名无效');
   const result = await mobileHubRequest({ url, id: '' }, 'pair', {

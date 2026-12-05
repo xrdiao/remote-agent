@@ -202,7 +202,9 @@ function rememberNotice(raw) {
   const list = loadComputers(), current = currentComputer();
   const here = n.computer ? list.find(c => c.id === n.computer) : current;
   if (!here) { status('通知来源电脑未配对，请从电脑列表连接', false); return false; }
-  const next = { ...here, win: n.win, windowId: n.windowId, threadId: n.threadId };
+  const selection = { win: n.win, windowId: n.windowId, threadId: n.threadId };
+  const next = { ...here, ...selection };
+  if (here.hub) updateHubComputerRecord(here, selection);
   saveComputers(list.map(c => c.key === here.key ? next : c), current?.key);
   if (here.key === current?.key) store.set('window', n.win);
   ovConversationOpened(!n.background, { ...n, computer: here.id });

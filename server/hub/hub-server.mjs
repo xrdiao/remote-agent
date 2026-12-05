@@ -23,7 +23,15 @@ function discoveredCapabilities(capabilities) {
     file_transfer: capabilities?.file_transfer === true,
     phone_routing: { key: ['computer_id', 'phone_id'], available: false } };
 }
-const json = (res, status, body) => res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(body));
+function mobileCapability(advertised, capabilities) {
+  if (advertised === 'enabled' || advertised === 'disabled') return advertised;
+  // v587 adapters advertised support as a boolean, even when local control was off.
+  if (advertised === true) return capabilities.ra_control.length ? 'enabled' : 'disabled';
+  return 'unsupported';
+}
+const json = (res, status, body, headers) => res.writeHead(status, {
+  'content-type': 'application/json', 'cache-control': 'no-store', ...headers,
+}).end(JSON.stringify(body));
 
 export function createSelfHostedHub({ issuer, dataDir, store, tls,
   requestTimeout = HUB_REQUEST_TIMEOUT, heartbeatInterval = 10000 }) {
@@ -50,7 +58,8 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
   const handle = async (req, res) => {
     try {
       const url = new URL(req.url, issuer);
-      if (req.method === 'GET' && url.pathname === '/healthz') return json(res, 200, { ok: true, protocol_version: HUB_VERSION });
+      if (req.method === 'GET' && url.pathname === '/healthz')
+        return json(res, 200, { ok: true, protocol_version: HUB_VERSION }, { 'access-control-allow-origin': '*' });
       if (url.pathname === '/mcp' || url.pathname.startsWith('/oauth/') || url.pathname.startsWith('/.well-known/'))
         return await mcp.handle(req, res, url);
       if (await mobile.handle(req, res, url)) return;
@@ -176,11 +185,11 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
         open.get(id)?.ws.close(4409, 'new_connection');
         const pending = new Map();
         const mobilePending = new Map();
+        const capabilities = discoveredCapabilities(identity.capabilities);
         peer = {
-          id, ws, pending, mobilePending, nonce, key: identity.public_key, capabilities: discoveredCapabilities(identity.capabilities), transferReads: 0,
+          id, ws, pending, mobilePending, nonce, key: identity.public_key, capabilities, transferReads: 0,
           peerInvocation: identity.capabilities?.peer_invocation === true,
-          mobile: !identity.capabilities?.mobile_proxy ? 'unsupported'
-            : identity.capabilities.file_transfer === true ? 'enabled' : 'disabled',
+          mobile: mobileCapability(identity.capabilities?.mobile_proxy, capabilities),
           busy: () => pending.size >= HUB_PENDING_LIMIT,
           request(frame, actor, purpose = 'invoke') {
             const queue = purpose === 'pwa_proxy' ? mobilePending : pending;
