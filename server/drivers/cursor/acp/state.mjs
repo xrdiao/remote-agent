@@ -1,5 +1,5 @@
 import { acceptAcpTurn, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
-import { receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
+import { observeAcpElicitation, receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -346,6 +346,7 @@ export class GrokAcpRuntime extends EventEmitter {
       turn.approvals.get(update.toolCallId)?.resolve(update.toolCallId);
       turn.approvals.delete(update.toolCallId);
     }
+    observeAcpElicitation(turn, update.sessionUpdate);
     append(turn.rows, update);
     turn.observedAt = Date.now();
     this.changed(turn);
@@ -423,6 +424,7 @@ export class GrokAcpRuntime extends EventEmitter {
 
   finish(turn, state, reason) {
     if (turn.terminal) return;
+    observeAcpElicitation(turn, reason);
     const id = turn.binding.threadId;
     turn.terminal = true;
     turn.state = state;

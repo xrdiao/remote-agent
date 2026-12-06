@@ -1,5 +1,5 @@
 import { acceptAcpTurn, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
-import { receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
+import { observeAcpElicitation, receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
 import { EventEmitter } from 'node:events';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -335,6 +335,7 @@ export class DevinAcpRuntime extends EventEmitter {
         turn.approvals.delete(update.toolCallId);
       }
     }
+    observeAcpElicitation(turn, update.sessionUpdate);
     record(turn.rows, update);
     turn.observedAt = Date.now();
     this.changed(turn);
@@ -404,6 +405,7 @@ export class DevinAcpRuntime extends EventEmitter {
 
   finish(turn, state, reason) {
     if (turn.terminal) return;
+    observeAcpElicitation(turn, reason);
     turn.terminal = true;
     turn.finishedAt = Date.now();
     turn.userIds = turn.rows.filter(row => row.role === 'user' && row.nativeId).map(row => row.nativeId);

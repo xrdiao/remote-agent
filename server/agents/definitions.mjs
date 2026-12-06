@@ -142,7 +142,7 @@ export const agentDefinitions = defineAgentDefinitions([
           sendModes: ['idle'], identityScope: 'transport' } },
       waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       imageOnlyInput: true, nativeDefaultApproval: true, retainCancelTurn: true, cancelBinding: 'turn',
-      capabilities: { ...nativeTask, question: false, archiveSession: false, closeSession: true, raQueue: true, sharedSessionDirectory: false, crossTransportActiveInteraction: false } },
+      capabilities: { ...nativeTask, archiveSession: false, closeSession: true, raQueue: true, sharedSessionDirectory: false, crossTransportActiveInteraction: false } },
     fusion: { kind: 'acp', routes: { acp: {
       transport: 'agy:acp', windowId: 'agy', controller: true, worker: true,
     } } },

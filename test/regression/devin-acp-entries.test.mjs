@@ -197,5 +197,6 @@ test('Devin ACP-only capabilities and sessions survive a closed Desktop, without
   assert.equal(report.sessions.length, 1);
   assert.equal(report.sessions[0].transport, 'devin:acp');
   assert.equal(report.sessions[0].capabilities.steer, false);
+  assert.equal(report.sessions[0].capabilities.questions, true);
   assert.equal(report.sessions[0].actions.archive.available, true);
 });

@@ -1,5 +1,5 @@
 import { acceptAcpTurn, observeAcp } from '../shared/acp-observation.mjs';
-import { receiveAcpElicitation } from '../shared/acp-elicitation.mjs';
+import { observeAcpElicitation, receiveAcpElicitation } from '../shared/acp-elicitation.mjs';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
@@ -269,6 +269,7 @@ export class AgyRuntime extends EventEmitter {
 
   finish(turn, state, reason, result) {
     if (this.active.get(turn.binding.threadId) !== turn) return;
+    observeAcpElicitation(turn, reason);
     turn.state = state;
     turn.pending.clear();
     turn.reason = reason;
@@ -342,6 +343,7 @@ export class AgyRuntime extends EventEmitter {
     if (update.sessionUpdate === 'session_info_update' && typeof update.title === 'string') session.title = update.title.slice(0, 200);
     if (!turn || turn.client !== client) return;
     turn.nativeObservedAt = Date.now();
+    observeAcpElicitation(turn, update.sessionUpdate);
     if (update.sessionUpdate === 'user_message_chunk') {
       const row = session.rows.findLast(item => item.requestId === turn.requestId);
       const id = transcriptIdentity(update);

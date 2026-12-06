@@ -137,13 +137,20 @@ function progressResult(result, binding, task) {
   const approval = result.approvalReceipt;
   const response = task?.approval_response;
   const approvalToolId = response?.evidence?.toolUseId || task?.pending?.native?.toolUseId;
+  const pendingNative = task?.pending?.native;
+  const acpDecision = exact && !!approval?.observed && task.pending?.kind === 'question'
+    && ids.acpPromptObservation === approval.observed && approval.rpcRequestId === ids.acpRpcRequestId
+    && pendingNative?.rpcRequestId === approval.rpcRequestId && ids.acpSessionId === approval.sessionId
+    && pendingNative?.nativeSessionId === approval.sessionId;
   const exactDecision = exact && (approval?.nativeResultId && ids.approvalResultId === approval.nativeResultId
       || approval?.nativeProgressId && ids.approvalProgressId === approval.nativeProgressId
       || approval?.nativeAssistantId && ids.approvalAssistantId === approval.nativeAssistantId)
     && approval.requestId === response?.request_id && ids.approvalRequestId === approval.requestId
     && !!approvalToolId && approval.toolUseId === approvalToolId && approval.decision === response.decision;
+  const confirmedAcp = acpDecision && approval.requestId === response?.request_id
+    && ids.approvalRequestId === approval.requestId && approval.decision === response.decision;
   return {
-    ...(exactDecision ? { adapterApprovalReceipt: approval } : {}),
+    ...(exactDecision || confirmedAcp ? { adapterApprovalReceipt: approval } : {}),
     ...(manualSubmission ? { recoveredSubmission: recovered } : {}),
     ...(exact && result.accepted && result.proof.exactIds.nativeRequestId === task?.native_request_id
       ? { adapterSubmissionAccepted: true } : {}),

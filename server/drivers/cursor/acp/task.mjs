@@ -4,7 +4,8 @@ import { evidence, TASK_ADAPTER_VERSION, taskBinding } from '../../../integratio
 import { compatibilitySnapshot } from '../../compatibility.mjs';
 import { acpError } from '../../shared/acp-stdio-client.mjs';
 import { mergeAcpCapabilities } from '../../shared/acp-capabilities.mjs';
-import { acpWaiting } from '../../shared/acp-elicitation.mjs';
+import { acpTaskQuestion, acpWaiting, prepareAcpTaskQuestion } from '../../shared/acp-elicitation.mjs';
+import { acpTaskQuestionObservation, answerAcpTaskQuestion } from '../../shared/acp-task-questions.mjs';
 import { GROK_TRANSPORT, GROK_WINDOW, requestIdValue } from './client.mjs';
 import { createGrokDriver, grokTurnIds, unsupportedGrok } from './driver.mjs';
 import { grokQueue } from './queue.mjs';
@@ -36,7 +37,7 @@ function pendingPermission(turn) {
 }
 
 function submission(binding, turn, outcome) {
-  const ids = idsFor(turn), pending = pendingPermission(turn);
+  const ids = idsFor(turn), pending = acpTaskQuestion(turn, ids) || pendingPermission(turn);
   return { binding, ...ids, outcome, reason: turn.reason,
     proof: evidence('submission', binding, { ...ids, requestId: pending?.requestId }),
     nativeSubmitObservation: { receipt_id_kind: 'acp_request', native_prompt_id: turn.resultId },
@@ -78,7 +79,7 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
     const active = runtime.active.get(row.id);
     return { ...grokBinding(idOf(context), row.cwd, row.id), session: { title: row.title || 'Grok',
       transport: GROK_TRANSPORT, routeReason: active ? 'grok_acp_writer' : 'grok_acp_directory',
-      busy: !!active && !active.terminal, waiting: active?.pending.size ? 'approval' : '', statusKnown: !!active, updated: row.updatedAt,
+      busy: !!active && !active.terminal, waiting: acpWaiting(active).waiting, statusKnown: !!active, updated: row.updatedAt,
     } };
   };
 
@@ -103,7 +104,7 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
       return { binding, state: 'unknown', reason: 'grok_acp_original_receipt_unavailable', dispatchLiveness: row ? 'idle' : 'gone',
         proof: evidence('observation', binding) };
     }
-    const ids = idsFor(turn), pending = pendingPermission(turn);
+    const ids = idsFor(turn), pending = acpTaskQuestion(turn, ids) || pendingPermission(turn);
     return { binding, ...ids, accepted: turn.accepted, state: pending ? 'waiting' : turn.state,
       ...(turn.accepted && !turn.terminal && { activeTurn: ids }),
       ...(pending && { pendingRequest: pending }), output: turn.output, reason: turn.reason,
@@ -112,6 +113,7 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
       dispatchLiveness: turn.state === 'unknown' && turn.terminal ? 'gone' : undefined,
       proof: evidence('observation', binding, { ...ids, requestId: pending?.requestId, resultId: turn.resultId,
         ...(turn.state === 'failed' && !turn.accepted && { submissionMessageId: id }) }),
+      ...acpTaskQuestionObservation(turn, task, binding, ids, pending),
     };
   }
 
@@ -121,8 +123,8 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
       const native = await driver.runtime.probe();
       const unavailable = { available: false, status: 'temporarily_unavailable', reason: native.reason };
       const actions = Object.fromEntries(['list_sessions','read_history','create_session','create_task','send','queue',
-        'cancel','approve','read_settings','write_settings','manage_session','close'].map(name => [name, native.available ? support : unavailable]));
-      Object.assign(actions, { steer: limited, question: limited, archive: limited, fast: limited, attachments: limited,
+        'cancel','approve','question','read_settings','write_settings','manage_session','close'].map(name => [name, native.available ? support : unavailable]));
+      Object.assign(actions, { steer: limited, archive: limited, fast: limited, attachments: limited,
         effort: native.available ? support : unavailable, editor_sessions: editorLimit, shared_session_directory: { ...limited, reason: 'grok_native_session_stores_separate' } });
       const compatibility = { ...compatibilitySnapshot(app, GROK_TRANSPORT, { versions: { cli: native.version },
         actions, reason: native.reason || 'native_interface_not_observed' }),
@@ -262,7 +264,16 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
         proof: evidence('approve', binding, { ...ids, requestId: request.id, toolUseId: request.toolId,
           nativeProgressId: request.nativeProgressId, ...(runtime.owns(ready.turn) && { runningTurnId: ids.nativeTurnId }) }) };
     },
-    steer: unsupportedGrok, prepareQuestion: unsupportedGrok, answerQuestion: unsupportedGrok,
+    steer: unsupportedGrok,
+    prepareQuestion(binding, { task, options }, context) {
+      const turn = owned(binding, task, context);
+      return prepareAcpTaskQuestion(binding, turn, idsFor(turn), task, options, fail);
+    },
+    async answerQuestion(binding, ready, context) {
+      await forWrite(binding, context)();
+      if (!runtime.owns(ready.turn)) fail('binding_mismatch', 'native_approval_not_current');
+      return answerAcpTaskQuestion(runtime, binding, ready, idsFor(ready.turn));
+    },
     subscribeSignals: (_context, notify) => driver.events.subscribe((binding, turn, terminal) =>
       notify({ app, binding, nativeMessageId: turn?.accepted ? turn.requestId : undefined, changed: true, terminal })),
     async readSettings(binding, args, context) {

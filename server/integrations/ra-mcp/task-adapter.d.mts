@@ -121,8 +121,10 @@ export interface TaskObservation {
   cancelAcknowledged?: boolean;
   submissionFailed?: boolean;
   recoveredSubmission?: { dispatchedAt: number; messageAt: number; userText: string };
-  approvalReceipt?: { requestId: string; toolUseId: string; decision: 'once' | 'reject' }
-    & { nativeResultId?: string; nativeProgressId?: string; nativeAssistantId?: string };
+  approvalReceipt?: { requestId: string; decision: 'once' | 'reject' } & (
+    { toolUseId: string; nativeResultId?: string; nativeProgressId?: string; nativeAssistantId?: string }
+    | { rpcRequestId: NativeId; sessionId: string; observed: string }
+  );
   output?: string;
   waiting?: string;
   error?: string;

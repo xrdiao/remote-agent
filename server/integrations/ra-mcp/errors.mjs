@@ -55,7 +55,7 @@ const codes = new Set([
   'invalid_native_question', 'invalid_native_question_id', 'invalid_native_request_id', 'invalid_operation_id',
   'invalid_or_changed_workspace_root', 'invalid_or_oversized_utf8', 'invalid_path', 'invalid_peer_read_policy',
   'invalid_permission_patterns', 'invalid_policy', 'invalid_project_path', 'invalid_prompt',
-  'invalid_question_answers', 'invalid_request_id', 'invalid_session_policy', 'invalid_session_ref',
+  'acp_elicitation_schema_unsupported', 'acp_url_elicitation_unsupported', 'invalid_question_answers', 'invalid_request_id', 'invalid_session_policy', 'invalid_session_ref',
   'invalid_socket_path', 'invalid_task', 'invalid_task_id', 'invalid_task_model',
   'invalid_task_project', 'invalid_task_prompt', 'invalid_task_state', 'invalid_terminal_directory',
   'invalid_terminal_id', 'invalid_thread_id', 'invalid_tool_request', 'invalid_window_id',

@@ -10,7 +10,12 @@ import { GrokAcpRuntime } from '../../server/drivers/cursor/acp/state.mjs';
 import { AgyRuntime } from '../../server/drivers/agy/state.mjs';
 import { agyChat } from '../../server/drivers/agy/ui.mjs';
 import { createAcpWindowUi } from '../../server/drivers/shared/acp-window-ui.mjs';
-import { acpWaiting, answerAcpElicitation } from '../../server/drivers/shared/acp-elicitation.mjs';
+import { acpWaiting, answerAcpElicitation, observeAcpElicitation } from '../../server/drivers/shared/acp-elicitation.mjs';
+import { agentDefinitions } from '../../server/agents/definitions.mjs';
+import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-apps.mjs';
+import { createAgyTaskAdapter } from '../../server/drivers/agy/task.mjs';
+import { createDevinAcpTask } from '../../server/drivers/devin/acp/task.mjs';
+import { createGrokTask } from '../../server/drivers/cursor/acp/task.mjs';
 import { nativeRoute } from '../../server/apps/index.mjs';
 
 assert(path.basename(homedir()).startsWith('.test-'));
@@ -105,7 +110,7 @@ function acpFixture(app, Runtime, prefix) {
   const receive = frame => app === 'agy' ? runtime.requestPermission(client, frame) : runtime.permission(client, frame);
   const view = createAcpWindowUi({ app, makeBinding: () => binding, runtime, queue: {} });
   const chat = () => app === 'agy' ? agyChat(binding, [], turn) : view.chat(binding, { rows: [], config: {} }, turn, [], 80);
-  return { turn, chat, receive, binding, replies };
+  return { turn, chat, receive, binding, replies, runtime };
 }
 
 const requestedSchema = { type: 'object', required: ['scope', 'retry'],
@@ -138,6 +143,60 @@ for (const [app, Runtime, prefix] of [
     assert.deepEqual(replies, [[7, { action: 'accept', content: { scope: 'tests', retry: false } }],
       ['7', { action: 'cancel' }], [8, { action: 'decline' }]]);
     assert.equal(chat().questions, null);
+    assert.equal(acpWaiting(turn).waiting, 'q:');
+    observeAcpElicitation(turn, 'agent_message_chunk');
     assert.equal(acpWaiting(turn).waiting, '');
+  });
+}
+
+for (const [app, Runtime, prefix, transport, makeTask] of [
+  ['agy', AgyRuntime, '', 'agy:acp', runtime => createAgyTaskAdapter(agentDefinitions.agy, { runtime, allowWorkspace: () => true })],
+  ['cursor', GrokAcpRuntime, 'acp/grok/', 'cursor:acp', runtime => createGrokTask({ runtime, allowWorkspace: () => true })],
+  ['devin', DevinAcpRuntime, 'acp/devin-cli/', 'devin:acp', runtime => createDevinAcpTask({ runtime, allows: () => true })],
+]) {
+  test(app + ' MCP question is correlated, answered once and confirmed only by native follow-up', async () => {
+    const { turn, receive, runtime, replies } = acpFixture(app, Runtime, prefix);
+    const device = { id: 'owner' };
+    Object.assign(turn.binding, { app, transportId: transport, windowId: app === 'agy' ? '' : 'backend' });
+    turn.state = 'running';
+    turn.output = '';
+    turn.receiptTurnId = turn.requestId;
+    runtime.turns.set(turn.requestId, turn);
+    const task = makeTask(runtime);
+    const routes = createNativeTaskRoutes(() => ({ [app]: { definition: agentDefinitions[app], task } }));
+    const row = { app, device: device.id, task_id: turn.requestId, native_request_id: turn.requestId,
+      native_message_id: turn.requestId, native_turn_id: turn.requestId, thread_id: turn.binding.threadId, project: homedir(),
+      window_id: turn.binding.windowId, ...(app === 'cursor' && { native_generation_id: turn.client.generation }) };
+    receive({ method: 'elicitation/create', id: 7, params });
+    const waiting = await routes.readTaskNativeProgress(device, row);
+    assert.equal(waiting.pending.kind, 'question');
+    assert.equal(waiting.pending.native.rpcRequestId, 7);
+    assert.equal(waiting.pending.native.nativeSessionId, 'fixture');
+    assert.equal(waiting.pending.native.turnId, turn.requestId);
+    row.pending = waiting.pending;
+    const answer = { kind: 'question', request_id: waiting.pending.id, decision: 'once', answers: [['tests'], ['false']] };
+    const prepare = options => routes.prepareNativeTaskApproval(device, row, options, { scope: 'ra:control' });
+    await assert.rejects(prepare({ ...answer, answers: [] }), /invalid_question_answers/);
+    const prepared = await prepare(answer);
+    assert.equal(prepared.approvalPlan.keepWaitingUntilConfirmed, true);
+    assert.equal(await prepared.submit(), 'UNCONFIRMED');
+    assert.deepEqual(replies, [[7, { action: 'accept', content: { scope: 'tests', retry: false } }]]);
+    await assert.rejects(prepare(answer), /native_approval_not_current/);
+    row.approval_response = { request_id: answer.request_id, decision: 'once', state: 'UNCONFIRMED' };
+    const inFlight = await routes.readTaskNativeProgress(device, row);
+    assert.equal(inFlight.pending.response_state, 'submitted');
+    assert.equal(inFlight.adapterApprovalReceipt, undefined);
+    observeAcpElicitation(turn, 'agent_message_chunk');
+    const confirmed = await routes.readTaskNativeProgress(device, row);
+    assert.equal(confirmed.waiting, '');
+    assert.equal(confirmed.adapterApprovalReceipt?.requestId, answer.request_id);
+    assert.equal(confirmed.adapterApprovalReceipt?.observed, 'agent_message_chunk');
+    receive({ method: 'elicitation/create', id: 8, params: { ...params, mode: 'url', requestedSchema: undefined } });
+    row.pending = (await routes.readTaskNativeProgress(device, row)).pending;
+    assert.equal(row.pending.reason, 'acp_url_elicitation_unsupported');
+    await assert.rejects(prepare({ ...answer, request_id: row.pending.id, answers: [] }), /acp_url_elicitation_unsupported/);
+    const reject = await prepare({ ...answer, decision: 'reject', request_id: row.pending.id, answers: [] });
+    assert.equal(await reject.submit(), 'UNCONFIRMED');
+    assert.deepEqual(replies.at(-1), [8, { action: 'decline' }]);
   });
 }

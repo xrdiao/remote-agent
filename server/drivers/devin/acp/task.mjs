@@ -8,7 +8,8 @@ import { compatibilitySnapshot } from '../../compatibility.mjs';
 import { devinAcp, devinProject, devinReplayResult } from './state.mjs';
 import { manageAcpSession } from '../../shared/acp-session-actions.mjs';
 import { mergeAcpCapabilities } from '../../shared/acp-capabilities.mjs';
-import { acpWaiting } from '../../shared/acp-elicitation.mjs';
+import { acpTaskQuestion, acpWaiting, prepareAcpTaskQuestion } from '../../shared/acp-elicitation.mjs';
+import { acpTaskQuestionObservation, answerAcpTaskQuestion } from '../../shared/acp-task-questions.mjs';
 
 const fail = (kind, code) => { throw acpError(kind, code); };
 const scope = context => String(context.auth?.scope || '').split(/\s+/);
@@ -56,7 +57,7 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
     return turn;
   };
   const response = (binding, turn, outcome) => {
-    const ids = turnIds(turn), pending = permission(turn);
+    const ids = turnIds(turn), pending = acpTaskQuestion(turn, ids) || permission(turn);
     return { binding, ...ids, outcome, reason: turn.reason,
       ...(pending && { pendingRequest: pending }),
       nativeSubmitObservation: { receipt_id_kind: 'acp_client_message', ...(turn.accepted && { observed_message_id: turn.requestId }) },
@@ -76,7 +77,7 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
       return { binding, state: 'unknown', reason: row?.held ? 'native_session_claimed' : 'devin_acp_original_receipt_unavailable',
         dispatchLiveness: row?.held ? 'unavailable' : row ? 'idle' : 'gone', proof: evidence('observation', binding) };
     }
-    const ids = turnIds(turn), pending = permission(turn);
+    const ids = turnIds(turn), pending = acpTaskQuestion(turn, ids) || permission(turn);
     if (turn.state === 'completed' && !turn.resultId && !runtime.active.has(binding.threadId)) {
       const replay = await driver.session.readHistory(binding).then(history => devinReplayResult(history.rows, requestId, task?.prompt)).catch(() => null);
       if (replay?.resultId && replay.output?.trim() === turn.output.trim()) turn.resultId = replay.resultId;
@@ -88,6 +89,7 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
       dispatchLiveness: turn.state === 'unknown' ? 'gone' : undefined,
       proof: evidence('observation', binding, { ...ids, requestId: pending?.requestId, resultId: turn.resultId,
         ...(!turn.accepted && turn.state === 'failed' && { submissionMessageId: requestId }) }),
+      ...acpTaskQuestionObservation(turn, task, binding, ids, pending),
     };
   }
 
@@ -215,7 +217,16 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
         proof: evidence('approve', binding, { ...ids, requestId, toolUseId: answered.toolId,
           nativeProgressId: answered.nativeProgressId, ...(runtime.owns(turn) && { runningTurnId: turn.requestId }) }) };
     },
-    prepareQuestion: unsupportedAcp, answerQuestion: unsupportedAcp, steer: unsupportedAcp,
+    prepareQuestion(binding, request, context) {
+      const turn = owned(binding, request, context);
+      return prepareAcpTaskQuestion(binding, turn, turnIds(turn), request.task, request.options, fail);
+    },
+    answerQuestion(binding, ready, context) {
+      forWrite(binding, context)();
+      if (!runtime.owns(ready.turn)) fail('binding_mismatch', 'native_approval_not_current');
+      return answerAcpTaskQuestion(runtime, binding, ready, turnIds(ready.turn));
+    },
+    steer: unsupportedAcp,
     subscribeSignals: (_context, notify) => driver.events.subscribe((binding, turn) =>
       notify({ app: 'devin', binding, nativeMessageId: turn?.accepted ? turn.requestId : undefined, changed: true, terminal: turn?.terminal })),
     async readSettings(binding, args, context) {
@@ -267,9 +278,9 @@ export function withDevinAcpTask(definition, window, backend = createDevinAcpTas
       const available = (supported = true) => !native.available
         ? actionState(false, 'temporarily_unavailable', native.reason)
         : supported ? actionState(true, 'supported', 'native_interface_present') : noForeground;
-      const actions = Object.fromEntries(['list_sessions','create_session','create_task','send','read_history','cancel','approve','read_settings','write_settings','queue','archive','rename','manage_session']
+      const actions = Object.fromEntries(['list_sessions','create_session','create_task','send','read_history','cancel','approve','question','read_settings','write_settings','queue','archive','rename','manage_session']
         .map(name => [name, available()]));
-      for (const name of ['steer','question','effort','fast','attachments']) actions[name] = available(false);
+      for (const name of ['steer','effort','fast','attachments']) actions[name] = available(false);
       if (native.listFailed) actions.list_sessions = actionState(false, 'degraded', 'native_interface_changed');
       actions.cross_transport_active_interaction = actionState(false, 'unsupported', 'native_session_claimed');
       const supportBoundaries = {

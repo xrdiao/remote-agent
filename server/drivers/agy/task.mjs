@@ -9,7 +9,8 @@ import { agyQueue } from './queue.mjs';
 import { agyDesktopOperations } from './desktop/task.mjs';
 import { DESKTOP } from './desktop/runtime.mjs';
 import { compatibilitySnapshot, warnCompatibility } from '../compatibility.mjs';
-import { acpWaiting } from '../shared/acp-elicitation.mjs';
+import { acpTaskQuestion, acpWaiting, prepareAcpTaskQuestion } from '../shared/acp-elicitation.mjs';
+import { acpTaskQuestionObservation, answerAcpTaskQuestion } from '../shared/acp-task-questions.mjs';
 
 const reject = (kind, code) => { throw new TaskAdapterError(kind, code); };
 const deviceId = context => typeof context.device === 'string' ? context.device : context.device?.id;
@@ -49,13 +50,14 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
   const session = (context, row) => ({ ...bind(context, { project: row.cwd, threadId: row.sessionId }), session: info(row) });
   const response = (binding, turn, outcome) => {
     const ids = turn.accepted ? turnIds(turn) : { nativeRequestId: turn.requestId };
-    const pending = turn.accepted && currentPending(turn, ids);
+    const permission = turn.accepted && currentPending(turn, ids);
+    const pending = acpTaskQuestion(turn, ids) || (permission && { kind: 'permission', requestId: permission.id, native: permission });
     return {
-      binding, ...ids, outcome, observedAt: Date.now(), proof: evidence('submission', binding, { ...ids, requestId: pending?.id }),
+      binding, ...ids, outcome, observedAt: Date.now(), proof: evidence('submission', binding, { ...ids, requestId: pending?.requestId }),
       nativeSubmitObservation: { receipt_id_kind: 'acp_request',
         ...(turn.nativeMessageId && { observed_message_id: turn.nativeMessageId }) },
       ...(turn.reason && { reason: turn.reason }),
-      ...(pending && { pendingRequest: { kind: pending.kind, requestId: pending.id, native: pending } }),
+      ...(pending && { pendingRequest: pending }),
       ...(turn.state === 'failed' && { failure: { code: turn.reason,
         message: turn.reason === 'agy_authentication_failed' ? 'Antigravity CLI 尚未登录' : 'Antigravity 拒绝了原生请求' } }),
     };
@@ -75,17 +77,19 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
       dispatchLiveness: 'gone', proof: evidence('observation', exact),
     };
     const ids = turnIds(turn);
-    const pending = currentPending(turn, ids);
+    const permission = currentPending(turn, ids);
+    const pending = acpTaskQuestion(turn, ids) || (permission && { kind: 'permission', requestId: permission.id, native: permission });
     return {
       binding: exact, ...ids, state: pending ? 'waiting' : turn.state, accepted: turn.accepted,
       ...(['running','waiting'].includes(turn.state) && { activeTurn: ids }),
-      ...(pending && { pendingRequest: { kind: 'permission', requestId: pending.id, native: pending } }),
+      ...(pending && { pendingRequest: pending }),
       reason: turn.reason, output: turn.output, errorCode: turn.state === 'failed' ? turn.reason : undefined,
       error: turn.state === 'failed' ? turn.reason : undefined,
       ...(turn.state === 'unknown' && { dispatchLiveness: 'gone' }),
       submissionFailed: turn.state === 'failed' && !turn.accepted,
-      proof: evidence('observation', exact, { ...ids, resultId: turn.resultId, requestId: pending?.id,
+      proof: evidence('observation', exact, { ...ids, resultId: turn.resultId, requestId: pending?.requestId,
         ...(turn.state === 'failed' && !turn.accepted && { submissionMessageId: turn.requestId }) }),
+      ...acpTaskQuestionObservation(turn, task, exact, ids, pending),
     };
   }
   async function targetTurn(binding, task, context) {
@@ -108,7 +112,7 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
         ? { available: false, status: 'temporarily_unavailable', reason: native.reason }
         : supported ? { available: true, status: 'supported', reason: 'native_interface_present' }
           : { available: false, status: 'unsupported', reason };
-      const actions = Object.fromEntries(['create_task', 'create_session', 'send', 'queue', 'cancel', 'approve', 'settings']
+      const actions = Object.fromEntries(['create_task', 'create_session', 'send', 'queue', 'cancel', 'approve', 'question', 'settings']
         .map(name => [name, availability()]));
       for (const [name, reason] of Object.entries({
         steer: 'native_operation_unsupported', archive: 'native_session_archive_unsupported',
@@ -268,7 +272,16 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
         proof: evidence('approve', exact, { ...ids, requestId, toolUseId: request.toolUseId,
           sdkAnsweredRequestId: requestId, runningTurnId: turn.pending.size ? undefined : ids.nativeTurnId }) };
     },
-    prepareQuestion: rejectUnsupported, answerQuestion: rejectUnsupported,
+    async prepareQuestion(binding, { task, options }, context) {
+      const { exact, turn, ids } = await targetTurn(binding, task, context);
+      return prepareAcpTaskQuestion(exact, turn, ids, task, options, reject);
+    },
+    async answerQuestion(binding, ready, context) {
+      const exact = await checked(binding, context, true);
+      if (runtime.active.get(exact.threadId) !== ready.turn) reject('binding_mismatch', 'native_approval_not_current');
+      context.auth?.authorizeDispatch?.();
+      return answerAcpTaskQuestion(runtime, exact, ready, turnIds(ready.turn));
+    },
     subscribeSignals: (_context, notify) => driver.events.subscribe((binding, turn, terminal) =>
       notify({ app: AGY, binding, nativeMessageId: turn && turnIds(turn).nativeMessageId, changed: true, terminal })),
     async readSettings(binding, args, context) { return driver.settings.readSettings(await checked(binding, context), args.kind); },
