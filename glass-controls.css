@@ -1,0 +1,129 @@
+/* Shared control surface. Panels use a stronger fill for text legibility. */
+:is(#toBottom, #turnNav.show, #turnNav:focus-within, #taskChip, #meters, .fusion-task-pill),
+#overview :is(.ov-levels, .ov-graph-controls button, .ov-toast, .ov-lane-item, .ov-batch),
+:is(#sheet, #fusionPanel, .transferMenu, #mentionBox, #perfPanel) {
+  background: var(--glass-fill, var(--glass-surface));
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--glass-effect);
+  backdrop-filter: var(--glass-effect);
+}
+
+:is(#sheet, #fusionPanel, .transferMenu, #mentionBox, #perfPanel),
+#overview .ov-batch { --glass-fill: var(--glass-panel); }
+.composerBox #mentionBox { -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+:is(#perfPanel, .fusion-task-pill),
+#overview :is(.ov-batch, .ov-graph-controls button) { border-color: var(--glass-border); }
+#overview .ov-lane-item { border-color: color-mix(in srgb, var(--status-wait-emphasis) 55%, var(--glass-border)); }
+#overview .ov-toast { color: var(--fg-hi); }
+#overview .ov-toast small { color: var(--status-wait-text); }
+#turnNav.show, #turnNav:focus-within { opacity: 1; }
+
+/* One thumb per group. Geometry comes from the selected button, including unequal widths. */
+:root {
+  --segment-transition: transform 270ms var(--spring-slide), width 270ms var(--spring-slide), height 270ms var(--spring-slide);
+  --segment-stack-transition: translate 270ms var(--spring-slide), scale 270ms var(--spring-slide), color 180ms, z-index 0ms 120ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --segment-transition: none; --segment-stack-transition: none; }
+}
+#overview :is(#ovTabs, #ovView, .ov-view-switch, .ov-filter-buttons),
+:is(header .seg, .agentSessionFilter, .transferTabs) {
+  position: relative;
+  isolation: isolate;
+  border-color: var(--glass-border);
+  background: var(--glass-surface);
+  -webkit-backdrop-filter: var(--glass-effect);
+  backdrop-filter: var(--glass-effect);
+}
+
+:where(#ovTabs, #ovView, .ov-view-switch, header .seg, .agentSessionFilter, .transferTabs)[data-segment-ready]::before,
+#ovFilters[data-segment-ready] > .ov-filter-buttons::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  width: var(--segment-width);
+  height: var(--segment-height);
+  border-radius: var(--r-pill);
+  background: var(--segment-fill, var(--glass-thumb));
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  transform: translate3d(var(--segment-x), var(--segment-y), 0);
+  transition: var(--segment-transition);
+  pointer-events: none;
+}
+
+:where(#ovTabs, #ovView, .ov-view-switch, header .seg, .agentSessionFilter, .transferTabs)[data-segment-ready] > button,
+#ovFilters[data-segment-ready] > .ov-filter-buttons > button {
+  position: relative;
+  z-index: 1;
+}
+
+#overview :is(#ovTabs, #ovView, .ov-view-switch)[data-segment-ready] > button:is(.on, [aria-pressed="true"], [aria-current="page"]),
+#overview #ovTabs[data-segment-ready] > .ov-lv.on i,
+#overview #ovFilters[data-segment-ready] .ov-filter-buttons > button[aria-pressed="true"],
+:is(header .seg, .agentSessionFilter, .transferTabs)[data-segment-ready] > button:is(.on, [aria-pressed="true"], [aria-selected="true"]) {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Drawers replace the filter markup. Seed the new thumb from the old selection. */
+@starting-style {
+  .agentSessionFilter[data-segment-ready]::before {
+    width: var(--segment-from-width, var(--segment-width));
+    height: var(--segment-from-height, var(--segment-height));
+    transform: translate3d(var(--segment-from-x, var(--segment-x)), var(--segment-from-y, var(--segment-y)), 0);
+  }
+}
+
+/* The two phone tabs still trade front/back positions with their existing hit areas. */
+body:not(.wide) header .seg {
+  --segment-fill: color-mix(in srgb, var(--s2), var(--glass-thumb) 46%);
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+body:not(.wide) header .seg[data-segment-ready]::before { z-index: 2; }
+body:not(.wide) header .seg[data-segment-ready] > button {
+  position: absolute;
+  background: var(--glass-panel);
+  box-shadow: none;
+  transition: var(--segment-stack-transition);
+}
+body:not(.wide) header .seg[data-segment-ready] > button.on {
+  z-index: 3;
+  background: transparent;
+}
+
+/* Keep the scrollport full height. Only the active batch controls reserve a grid row. */
+#overview .ov-body {
+  --ov-tab-bottom: max(10px, env(safe-area-inset-bottom));
+  --ov-tab-height: 60px;
+  --ov-tab-space: calc(var(--ov-tab-height) + var(--ov-tab-bottom));
+  position: relative;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas: "filters" "main" "tools";
+}
+#overview .ov-main { padding-bottom: calc(var(--ov-list-gap, 24px) + var(--ov-tab-space)); }
+#overview.ov-landscape .ov-main { --ov-list-gap: 14px; }
+#overview .ov-body > :is(#ovTabs, .ov-levels) {
+  grid-area: auto;
+  position: absolute;
+  left: 50%;
+  bottom: var(--ov-tab-bottom);
+  translate: -50% 0;
+  width: min(calc(100% - 28px), 600px);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r-pill);
+  padding: 4px;
+}
+#overview .ov-body > .ov-batch { margin-bottom: calc(8px + var(--ov-tab-space)); }
+/* Leave room for the graph's existing legend above the dock. */
+#overview[data-view="graph"] .ov-main { padding-bottom: var(--ov-tab-space); }
+#overview .ov-body:has(> .ov-batch:not([hidden])) .ov-main { padding-bottom: var(--ov-list-gap, 24px); }
+body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-body,
+body:has(#sheet.open:is([data-kind="ra-device-detail"], [data-kind="ra-device-scope"])) #overview .ov-body {
+  --ov-tab-space: 0px;
+}

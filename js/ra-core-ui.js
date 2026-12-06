@@ -257,7 +257,7 @@ const RaCoreUI = (() => {
   }
 
   function rowCard(row) {
-    const { html } = globalThis.RaOverviewViews;
+    const { html } = globalThis.RaBridge?.overviewViews;
     const state = labels[row.state] ? row.state : 'UNKNOWN';
     const note = row.error ? errorText(row.error) : summary(row);
     return html`<article key=${row.id} class="ra-card ra-receipt-row" data-ov-node=${'ra-operation:' + row.id}>
@@ -271,7 +271,7 @@ const RaCoreUI = (() => {
   }
 
   function heading(id, label) {
-    const { html } = globalThis.RaOverviewViews;
+    const { html } = globalThis.RaBridge?.overviewViews;
     return html`<div class="ra-section-head"><h2 id=${id}>${tr(label)}</h2>
       <button type="button" class="ra-control" data-ov="ra-refresh" data-ra-refresh="" disabled=${view?.loading || !view?.owner}>${tr('刷新')}</button>
     </div>`;
@@ -287,7 +287,7 @@ const RaCoreUI = (() => {
   const viewState = () => view?.loading ? 'loading' : view?.error ? 'error' : view?.data ? 'ready' : 'unavailable';
 
   function work() {
-    const { html, Markup } = globalThis.RaOverviewViews;
+    const { html, Markup } = globalThis.RaBridge?.overviewViews;
     const origins = view?.origins || [], operations = view?.operations || [];
     const status = viewStatus();
     const picker = origins.length > 0 && html`<label class="ra-origin">${tr('原会话')}<select data-ra-origin="" value=${view.originId || ''}>
@@ -358,7 +358,7 @@ const RaCoreUI = (() => {
   }
 
   function deviceChips(device) {
-    const { html } = globalThis.RaOverviewViews;
+    const { html } = globalThis.RaBridge?.overviewViews;
     const rows = device.node.capabilities || [];
     const sessions = device.overview?.sessions || [];
     return rows.length > 0 && html`<ul class="ra-list ra-device-capabilities">
@@ -374,7 +374,7 @@ const RaCoreUI = (() => {
   }
 
   function deviceCard(device, sourceCard = false) {
-    const { html, Markup } = globalThis.RaOverviewViews;
+    const { html, Markup } = globalThis.RaBridge?.overviewViews;
     const { id, node, name, state, availability, platform, entry } = device;
     const workspace = deviceWorkspaces(device);
     const retry = state === 'auth' ? ['auth', '重新授权'] : state === 'offline' && entry?.c ? ['retry', '重新连接'] : null;
@@ -403,7 +403,7 @@ const RaCoreUI = (() => {
   }
 
   function devices(entries) {
-    const { html, Markup } = globalThis.RaOverviewViews;
+    const { html, Markup } = globalThis.RaBridge?.overviewViews;
     const scope = view?.id, sourceDevice = scope && deviceInfo(scope, entries);
     const ids = new Set((view?.data?.nodes || []).map(node => node.id));
     for (const entry of entries) if (!ovS.comp || entry.id === scope) ids.add(entry.id);

@@ -1,22 +1,9 @@
 // Read-only snapshots of the existing UI state. Sources signal their own updates.
 // The bridge never reads transport objects or starts requests.
-const sources = {
-  overview: () => ({
-    navigation: ovS,
-    computers: Array.from(ovSt, ([id, entry]) => ({
-      id, status: entry.dataStatus, error: entry.dataError, data: entry.data,
-      offset: entry.offset, seen: entry.seen, folded: entry.folded,
-    })),
-  }),
-  chat: () => ({ data: lastChat, stale: Boolean(chatStale) }),
-  raCore: () => RaCoreUI.readSnapshot(),
-  fusion: () => Array.from(fusionWorkspaces, ([computer, workspace]) => ({
-    computer, runs: workspace.runs || [], apps: workspace.apps || [],
-  })),
-};
+const bridge = globalThis.RaBridge;
 
 const readers = new globalThis.EventTarget();
-const pending = new Set(Object.keys(sources));
+const pending = new Set(bridge.snapshotKeys);
 const serialized = new Map();
 let snapshot = Object.freeze({});
 let subscribers = 0;
@@ -31,7 +18,7 @@ function freezeSnapshot(value) {
 function getSnapshot() {
   let changed;
   for (const key of pending) {
-    const next = JSON.stringify(sources[key]());
+    const next = bridge.serializeSnapshot(key);
     if (serialized.get(key) === next) continue;
     serialized.set(key, next);
     changed ||= { ...snapshot };
@@ -53,9 +40,7 @@ function scheduleUpdate(...keys) {
   });
 }
 
-document.addEventListener('ra-ui:overview', () => scheduleUpdate('overview', 'raCore'));
-document.addEventListener('ra-ui:chat', () => scheduleUpdate('chat'));
-document.addEventListener('ra-ui:fusion', () => scheduleUpdate('fusion', 'chat'));
+bridge.observeSnapshots(scheduleUpdate);
 
 function subscribe(listener) {
   getSnapshot();

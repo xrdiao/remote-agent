@@ -16,7 +16,7 @@
 .fusion-tone-wait { --fusion-state: var(--status-wait); --fusion-state-tint: var(--status-wait-tint); }
 .fusion-tone-done { --fusion-state: var(--status-done); --fusion-state-tint: var(--status-done-tint); }
 .fusion-tone-err { --fusion-state: var(--status-err); --fusion-state-tint: var(--status-err-tint); }
-.fusion-tone-idle { --fusion-state: var(--fg-3); --fusion-state-tint: var(--s2); }
+.fusion-tone-idle { --fusion-state: var(--status-idle); --fusion-state-tint: var(--s2); }
 .fusion-logo { flex: none; position: relative; display: inline-block; width: 28px; height: 28px; border-radius: var(--r-sm); background-size: 70%; background-color: var(--s2); }
 .fusion-logo-stack { display: flex; align-items: center; width: auto !important; background: none !important; }
 .fusion-logo-stack .fusion-logo { width: 30px; height: 30px; border: 2px solid var(--s1); }
@@ -144,12 +144,12 @@ body.split.fusion #fusionPanelBody .fusion-detail-actions { bottom: -18px; }
 
 /* ---------- overview board: top level; the chat / terminal UI is the conversation layer ---------- */
 #overview {
-  --ov-unknown-text: var(--status-wait-text); --ov-idle-edge: #3973A3; --ov-toast: #0B0B0D;
+  --ov-unknown-text: var(--status-wait-text); --ov-toast: #0B0B0D;
   position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column; overflow: hidden; text-align: left;
   background: var(--bg); color: var(--fg);
   padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
-:root:not([data-theme="light"]) #overview { --ov-idle-edge: #8DBBE3; --ov-toast: #2A2C31; }
+:root:not([data-theme="light"]) #overview { --ov-toast: #2A2C31; }
 body.conv #overview { display: none; }
 #overview button { min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; white-space: normal; cursor: pointer; text-align: inherit; }
 #overview button:active { background: none; transform: none; }
@@ -184,7 +184,6 @@ body.conv #overview { display: none; }
 ::view-transition-old(ra-overview-top), ::view-transition-old(ra-overview-levels) { display: none; }
 ::view-transition-new(ra-overview-top), ::view-transition-new(ra-overview-levels) { animation: none; }
 #overview.ov-landscape .ov-body { grid-template-columns: minmax(0, 1fr); }
-#overview.ov-landscape .ov-main { padding-bottom: 14px; }
 #overview.ov-landscape .ov-lv { flex-direction: row; justify-content: center; gap: 7px; }
 #overview.ov-landscape .ov-lv i { width: 44px; height: 28px; }
 body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-levels { display: none; }
@@ -323,7 +322,7 @@ body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-levels { displ
 #overview .ov-st-wait { --sc: var(--status-wait-emphasis); --tint: var(--status-wait-raised-tint); }
 #overview .ov-st-done { --sc: var(--status-done); --tint: var(--status-done-tint); }
 #overview .ov-st-err { --sc: var(--status-err); --tint: var(--status-err-tint); border-color: color-mix(in srgb, var(--status-err) 35%, transparent); }
-#overview .ov-st-idle { --sc: var(--ov-idle-edge); --tint: var(--line); }
+#overview .ov-st-idle { --sc: var(--status-idle); --tint: var(--line); }
 #overview .ov-tile.ov-off { --sc: var(--fg-4); --tint: var(--line); opacity: .62; }
 #overview .ov-session:not(.ov-st-idle) { background: var(--s1); }
 #overview .ov-session.ov-open { border-color: color-mix(in srgb, var(--sc) 40%, var(--s1)); }
@@ -373,7 +372,6 @@ body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-levels { displ
 #overview [data-ov-session]:not(.ov-open) > .ov-state { justify-self: start; margin-top: 3px; gap: 4px; }
 #overview [data-ov-session]:not(.ov-open) > .ov-state .ov-badge { padding: 0; background: none; }
 #overview [data-ov-session]:not(.ov-open) > .ov-state .ov-time:not(:empty)::before { content: "· "; }
-#overview .ov-session.ov-st-idle { --sc: var(--status-idle); }
 #overview .ov-session.ov-st-idle .ov-title { color: var(--fg-2); }
 #overview .ov-session.ov-st-run > .ov-state .ov-badge { color: var(--accent-text); }
 #overview :is(.ov-st-done, .ov-st-recent) > .ov-state :is(.ov-badge, .ov-time) { color: var(--status-done); }
@@ -554,7 +552,6 @@ body.split.fusion #titleProject { font-size: 12px; font-weight: 400; color: var(
 #overview .ov-agg .ov-title { margin-top: 0; font-size: 15px; }
 #overview .ov-agg > .ov-title { grid-column: 1 / -1; }
 #overview .ov-ibtn:focus-visible, #overview .ov-filters input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-#overview .ov-body > #ovTabs { box-shadow: 0 -4px 18px color-mix(in srgb, var(--bg) 65%, transparent); }
 body.wide #sheet:is([data-kind="ov-scope"],[data-kind="ov-diff"],[data-kind="ra-core-receipt"]) {
   inset: auto auto 0 50%; margin: 0; width: min(600px, 100%); border-radius: var(--r-xl) var(--r-xl) 0 0;
   transform: translate(-50%, 105%); max-height: 82dvh;
@@ -737,3 +734,8 @@ body:has(#sheet.open:is([data-kind="ra-device-detail"], [data-kind="ra-device-sc
 #overview .ov-batch { background: var(--fg-hi); color: var(--bg); border-radius: var(--r-lg); }
 #overview .ov-batch :is(.ov-batch-head, .ov-batch-report, button) { color: var(--bg); }
 #overview .ov-batch-actions button, #overview .ov-batch-actions .ov-danger { color: var(--bg); min-height: var(--touch-target); background: color-mix(in srgb, var(--bg) 22%, transparent); }
+
+@media (max-height: 530px) and (orientation: landscape) {
+  #overview .ov-top { height: calc(46px + env(safe-area-inset-top)); }
+  #overview::before { height: calc(46px + env(safe-area-inset-top)); }
+}

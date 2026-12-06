@@ -196,12 +196,13 @@ function clearTransferSelection() { transferSelection = new Map(); renderTransfe
 $('transferClear').onclick = clearTransferSelection;
 $('transferClearFooter').onclick = clearTransferSelection;
 function transferPeerComputers() {
-  return loadComputers().filter(row => row.id && (!row.discovery || new URL(row.discovery).origin === location.origin));
+  return loadComputers().filter(row => !row.hub && row.id && (!row.discovery || new URL(row.discovery).origin === location.origin));
 }
 function transferPeerRecords() { return JSON.parse(store.get('transfer-peer-records') || '{}'); }
 function currentTransferPeer() {
-  const record = transferPeerRecords()[transferComputer?.id];
-  if (record?.sourceDevice === transferComputer?.device) return record;
+  if (!transferComputer || transferComputer.hub) return;
+  const record = transferPeerRecords()[transferComputer.id];
+  if (record?.sourceDevice === transferComputer.device) return record;
 }
 function saveTransferPeer(record) {
   const records = transferPeerRecords();
@@ -212,7 +213,10 @@ function saveTransferPeer(record) {
 function renderTransferPeer() {
   const button = $('transferPeer'), progress = $('transferPeerProgress'), record = currentTransferPeer();
   const computers = transferPeerComputers(), active = record && record.status !== 'done';
-  button.hidden = !active && (!transferSelection.size || computers.length < 2 || !computers.some(row => row.id === transferComputer.id));
+  const sourceAvailable = computers.some(row => row.key === transferComputer?.key);
+  button.hidden = !sourceAvailable || (active
+    ? !computers.some(row => row.id === record.target && row.device === record.targetDevice)
+    : !transferSelection.size || computers.length < 2);
   button.disabled = !!(record && transferPeerRuns.has(record.id));
   button.textContent = active ? '继续传输' : '传到电脑';
   progress.hidden = !record;
@@ -285,6 +289,7 @@ async function runTransferPeer(record, submit = false) {
   }
 }
 $('transferPeer').onclick = () => {
+  if ($('transferPeer').hidden) return;
   const record = currentTransferPeer();
   if (record && record.status !== 'done') return runTransferPeer(record, true);
   const source = transferComputer, selection = transferSelection;
@@ -330,7 +335,8 @@ async function downloadComputerFiles(computer, paths) {
     pending = state.preparing;
   }
   const link = document.createElement('a');
-  link.href = computer.relay + data.url; link.download = data.name; link.textContent = '点此下载 ' + data.name;
+  link.href = computer.hub ? await hubMediaUrl(computer, data.url) : computer.relay + data.url;
+  link.download = data.name; link.textContent = '点此下载 ' + data.name;
   document.body.append(link); link.click(); link.remove();
   return link;
 }

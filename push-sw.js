@@ -1,5 +1,5 @@
 // Shared notification delivery for the app worker and per-computer push workers.
-importScripts('js/shared-rules.js?v=465');
+importScripts('js/shared-rules.js?v=592');
 const PUSH_ENTRY = new URL('./', self.location.href).href;
 const NOTICES = 'remote-agent:' + self.registration.scope + ':notices';
 

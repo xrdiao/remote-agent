@@ -31,6 +31,13 @@
 #sheet .mainMenuHeader { position: sticky; top: -6px; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 6px -16px 14px; padding: 6px 20px; background: var(--s1); }
 #sheet .mainMenuHeader h3 { margin: 0; }
 #sheet .mainMenuActions { display: flex; align-items: center; gap: 4px; }
+#sheet .hub-management-row { gap: 8px; }
+#sheet .hub-management-row button, #sheet .hub-grant-form button, #sheet .hub-grant-form select { min-height: var(--touch-target); }
+#sheet .hub-management-row .lbl { min-width: 0; overflow-wrap: anywhere; }
+#sheet .hub-management-actions { flex-wrap: wrap; }
+.hub-grant-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); align-items: end; gap: 8px; }
+.hub-grant-form label, .hub-admin-code { display: grid; gap: 4px; min-width: 0; }
+.hub-grant-form select, .hub-admin-code input { width: 100%; min-width: 0; }
 #sheet .menuHeaderAction { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 36px; height: 36px; padding: 7px; background: transparent; color: var(--fg-2); }
 #sheet .menuHeaderAction svg { display: block; width: 22px; height: 22px; stroke: currentColor; }
 .agentSheetTitle { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
@@ -40,16 +47,11 @@
   width: 120px; padding: 3px; margin: 0 0 12px; border: 1px solid var(--line-2);
   border-radius: 999px; background: var(--s2);
 }
-.agentSessionFilter::before {
-  content: ""; position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 6px) / 2);
-  border-radius: 999px; background: var(--accent-tint); transition: transform .18s var(--ease); pointer-events: none;
-}
-.agentSessionFilter.common::before { transform: translateX(100%); }
 .agentSessionFilter button {
   position: relative; min-width: 0; min-height: 30px; padding: 4px 8px; border: 0;
   border-radius: 999px; background: transparent; color: var(--fg-3); font-size: 12px;
 }
-.agentSessionFilter button[aria-pressed="true"] { color: var(--accent-text); font-weight: 600; }
+.agentSessionFilter button[aria-pressed="true"] { background: var(--accent-tint); color: var(--accent-text); font-weight: 600; }
 .opt {
   display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px;
   text-align: left; padding: 12px 16px; margin: 0 0 6px; white-space: normal;
@@ -239,3 +241,22 @@ body.wide #sheet .mainMenuHeader { top: -10px; }
 
 /* The full-color Antigravity mark has transparent padding in the source asset. */
 [data-logo="agy"], .railRow[data-app="agy"] .railLogo { background-size: 90%; }
+
+/* ---------- shared connection controls ---------- */
+.cTile { flex: none; width: 36px; height: 36px; border-radius: 10px; background: var(--s2); display: grid; place-items: center; color: var(--fg-hi); font-weight: 600; font-size: 14px; }
+.cTile.cBrand { padding: 3px; }
+.cTile.cBrand img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.cTile.cBrand .on-light { display: none; }
+:root[data-theme="light"] .cTile.cBrand .on-dark { display: none; }
+:root[data-theme="light"] .cTile.cBrand .on-light { display: block; }
+.cIc { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; flex: none; border: 1px solid var(--line-3); font-size: 11px; font-weight: 700; line-height: 1; }
+.cIc svg { width: 11px; height: 11px; stroke: currentColor; }
+.cSpin { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--accent-tint); border-top-color: var(--accent); flex: none; }
+.cBtn { height: 30px; min-height: 0; padding: 0 13px; display: inline-flex; align-items: center; gap: 6px; color: var(--fg-hi); }
+.connection-check { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; font-size: 13px; border-bottom: 1px solid var(--line); }
+.connection-check .ok { color: var(--status-done); }
+.connection-check .err { color: var(--status-err); }
+.connection-check .load { color: var(--accent-text); }
+.connection-technical { margin: 12px 0; padding: 14px; border-radius: 12px; background: var(--s2); color: var(--fg-3); font: 11.5px/1.65 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#peerTasks select { min-width: 0; max-width: 60%; padding: 5px; color: var(--fg); background: var(--s2); border: 1px solid var(--line-2); border-radius: 8px; }
+#peerTasks [data-peer-actions] .opt { padding-inline: 6px; justify-content: center; text-align: center; font-size: 14px; }

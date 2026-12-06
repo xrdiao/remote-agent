@@ -32,6 +32,7 @@ const OV_EN = {
   '状态待确认': 'Status unavailable', '执行失败': 'Failed', '其余项目仍在读取…': 'Loading remaining projects…',
   '项目读取失败': 'Could not load projects', '列表': 'List', '图形': 'Graph', '图形视图 ↗': 'Graph view ↗',
   '概览视图': 'Overview view', '正在加载图形…': 'Loading graph…', '图形视图': 'Graph view',
+  '在线电脑': 'Online computers', '打开 Hub 管理': 'Open Hub management', '只读': 'Read only', '可控': 'Can control',
   '当前没有活跃会话': 'No active sessions', '没有正在运行的会话。空闲会话仍可在列表中查看。': 'No sessions are running. Idle conversations are still in the list.',
   '返回列表': 'Back to list', '空闲留列表': 'Idle sessions in list',
   '仅看活跃': 'Active only', '重置布局': 'Reset layout', '活跃会话图': 'Active session graph',
@@ -63,6 +64,11 @@ const ovMain = $('overview').querySelector('.ov-main');
 const OV_RECENT_DONE_MS = 60 * 60 * 1000;
 const ovDone = (() => { try { return JSON.parse(store.get('ov-done') || '{}'); } catch { return {}; } })();
 const ovStoppedSeen = JSON.parse(store.get('ov-stopped-seen') || '{}');
+function ovFailureMarker(run) {
+  if (run?.status !== 'stopped' && run?.status !== 'error') return '';
+  const at = run.failedAt || run.completedAt || run.finishedAt || run.startedAt;
+  return run.id || (at ? 'at:' + at : '');
+}
 let ovEnterRequested = false;
 let ovOpening = null;
 let ovOpenRequest = 0;
@@ -114,6 +120,7 @@ const ovOn = e => ovComputerStatus(e) === 'online';
 function ovComputerStatus(e, st = ovSt.get(e.id)) {
   const link = e.c && linkForComputerKey(e.c.key), status = st?.dataStatus || 'loading';
   if (e.foreign) return status;
+  if (e.c?.hub && !e.c.hubOnline) return 'offline';
   if (link?.phase === 'identity') return 'offline';
   if (link?.rejected) return 'auth';
   if (status === 'old') return status;
@@ -152,8 +159,16 @@ async function ovSync() {
 }
 function ovPoll() {
   if (document.visibilityState !== 'visible') return;
+  if (mobileHub && Date.now() - mobileHubAt >= 8000) void refreshMobileHub().then(() => {
+    return ovSync().then(() => {
+      const selected = currentComputer();
+      if (selected?.hubOnline && !linkForComputerKey(selected.key)?.socket) void reconnectComputer(selected.id, 'auto');
+      void warmComputerSockets().catch(() => {});
+      ovRender();
+    });
+  }).catch(() => { ovRender(); });
   ovSync().then(() => {
-    for (const e of ovList) if (e.c && !e.foreign) ovFetch(e);
+    for (const e of ovList) if (e.c && !e.foreign && (!e.c.hub || e.c.hubOnline)) ovFetch(e);
     ovRefreshPreview();
     ovRender();
   });
@@ -316,11 +331,14 @@ function ovRecsOf(e, st) {
     const idleWithoutStatus = (s.dormant && !s.cachedStatusAt) || (!off && st.fetched && s.statusUnloaded === true);
     const known = !idleWithoutStatus && st.fetched && !off && s.statusKnown !== false;
     const busy = known && !!s.busy, wait = known ? s.waiting || '' : '';
-    const stopped = s.run?.status === 'stopped' && ovStoppedSeen[key] !== s.run.id;
+    const failure = s.run?.status === 'error' || s.run?.status === 'stopped';
+    const marker = ovFailureMarker(s.run);
+    const unreadFailure = failure && (!marker || ovStoppedSeen[key] !== marker);
     const state = idleWithoutStatus ? 'idle' : !known ? 'unknown'
       : wait ? 'wait' : busy ? 'run' : s.run?.status === 'unknown' ? 'unknown'
-      : s.run?.status === 'error' || stopped ? 'err' : done ? 'done' : 'idle';
-    const completedAt = (s.run?.status === 'completed' && s.run.completedAt ? s.run.completedAt - st.offset : 0) || doneEntry?.at || 0;
+      : unreadFailure ? 'err' : done ? 'done' : 'idle';
+    const completedAt = (s.run?.status === 'completed' && s.run.completedAt ? s.run.completedAt - st.offset : 0)
+      || (!failure ? doneEntry?.at : 0) || 0;
     const recentDone = state === 'idle' && completedAt > 0 && Date.now() - completedAt < OV_RECENT_DONE_MS;
     const activity = s.lastActivityAt ?? s.lastMessageAt, used = Math.max(s.lastUsed || 0, activity || 0);
     const common = busy || !!wait || recentDone || agentSessionCommon({ favorite: s.favorite, lastMessageAt: activity }, st.data.now);
@@ -389,14 +407,14 @@ function ovTime(r) {
   return r.fusion ? `${elapsed} 前` : elapsed;
 }
 function ovSeg(k) {
-  const { html } = globalThis.RaOverviewViews;
+  const { html } = globalThis.RaBridge?.overviewViews;
   const parts = [['wait', '--status-wait-emphasis'], ['err', '--status-err'], ['run', '--status-run'],
     ['done', '--status-done'], ['recent', '--status-done'], ['idle', '--status-idle'], ['inactive', '--status-idle'], ['unknown', '--status-unknown']];
   return html`<span class="ov-seg">${parts.filter(([key]) => k[key]).map(([key, token]) => html`
     <i key=${key} style=${ { flex: k[key], background: 'var(' + token + ')' } }></i>`)}</span>`;
 }
 function ovAgg({ attrs, logo, title, sub, recs, badge, off, vt, loading }) {
-  const { html, Markup } = globalThis.RaOverviewViews;
+  const { html, Markup } = globalThis.RaBridge?.overviewViews;
   const { counts: k, state } = ovAggregate(recs, loading), st = off || state === 'inactive' ? 'idle' : state;
   const label = badge || (k.wait ? `${k.wait} 个等你` : k.err ? `${k.err} 个已停止` : k.run ? `${k.run} 个运行中`
     : ({ done: ovT('已完成'), recent: ovT('最近完成'), inactive: ovT('不常用'), unknown: ovT('状态待确认') })[state] || ovT('空闲'));
@@ -408,7 +426,7 @@ function ovAgg({ attrs, logo, title, sub, recs, badge, off, vt, loading }) {
   </div>`;
 }
 function ovComputerGroup(e, all, projs, single, { compact = false, toolsOnly = false } = {}) {
-  const { html, Markup } = globalThis.RaOverviewViews;
+  const { html, Markup } = globalThis.RaBridge?.overviewViews;
   const st = ovSt.get(e.id), link = e.c && linkForComputerKey(e.c.key);
   const status = ovComputerStatus(e, st);
   if (status === 'online' && !st.loaded) {
@@ -476,7 +494,7 @@ function ovComputerGroup(e, all, projs, single, { compact = false, toolsOnly = f
 }
 
 function ovProjTile(p, recs, showComputer) {
-  const { html } = globalThis.RaOverviewViews;
+  const { html } = globalThis.RaBridge?.overviewViews;
   const fusion = p.app === 'fusion';
   const apps = fusion ? [...new Set(recs.map(r => r.main.app))].filter(Boolean) : [p.app];
   const attrs = fusion && !recs.length ? { 'data-ov': 'open', 'data-t': JSON.stringify(ovTarget(p)) } : { 'data-ov': 'proj', 'data-id': p.key };
@@ -491,7 +509,7 @@ function ovProjectTiles(projects, all, showComputer = !ovS.comp) {
     .sort(ovCompare).map(p => ovProjTile(p, grouped.get(p.key), showComputer));
 }
 function ovSessTile(r, attention = false) {
-  const { html, CardBody, Markup } = globalThis.RaOverviewViews;
+  const { html, CardBody, Markup } = globalThis.RaBridge?.overviewViews;
   const open = !ovBatch && ovS.open === r.key;
   const selected = !!ovBatch?.selected.has(ovSessionIdentity(r));
   const needsAttention = attention && ovNeedsYou(r.state);
@@ -633,7 +651,7 @@ function ovCard(r) {
 }
 function ovSessionGroup(label, recs, id) {
   if (!recs.length) return null;
-  const { html } = globalThis.RaOverviewViews;
+  const { html } = globalThis.RaBridge?.overviewViews;
   const expanded = ovExpanded.has(id);
   return html`<section key=${id} class="ov-inactive" data-ov-node=${'group:' + id}>
     <button type="button" class="ov-inactive-toggle" data-ov="group" data-id=${id} aria-expanded=${expanded}>
@@ -654,7 +672,7 @@ function ovSessionGroups(recs) {
   return groups;
 }
 function ovSessions(recs, scope) {
-  const { html, SectionHeading } = globalThis.RaOverviewViews;
+  const { html, SectionHeading } = globalThis.RaBridge?.overviewViews;
   const { wait, active, idle, inactive, unknown } = ovSessionGroups(recs);
   const directIdle = ovS.query || ovS.status === 'idle' || ovBatch || ovS.level === 'favorites';
   const live = [...wait, ...active];
@@ -667,7 +685,7 @@ function ovSessions(recs, scope) {
   ].filter(Boolean);
 }
 function ovSituation(scoped, projs) {
-  const { html, SectionHeading } = globalThis.RaOverviewViews;
+  const { html, SectionHeading } = globalThis.RaBridge?.overviewViews;
   const { wait, active, unknown, idle, inactive } = ovSessionGroups(scoped);
   const computers = ovList.filter(entry => !ovS.comp || entry.id === ovS.comp).sort((a, b) => ovOn(b) - ovOn(a));
   return [
@@ -685,7 +703,7 @@ function ovSituation(scoped, projs) {
   ].filter(Boolean);
 }
 function ovEmpty(text, detail = '') {
-  const { html } = globalThis.RaOverviewViews;
+  const { html } = globalThis.RaBridge?.overviewViews;
   return html`<div class="ov-empty">${text}${detail && html`<small>${detail}</small>`}</div>`;
 }
 function ovScopedTile(row) {
@@ -693,21 +711,21 @@ function ovScopedTile(row) {
     fusionWorkspaces.get(row.comp).runs.find(run => run.id === row.threadId)) : ovSessTile(row);
 }
 function ovBoard(all, projs, scoped) {
-  const { html } = globalThis.RaOverviewViews;
+  const { html } = globalThis.RaBridge?.overviewViews;
   if (ovS.level === 'fusion') return [fusionHomeSummary(), fusionAttention(), fusionBoard(), RaCoreUI.work()];
   if (ovS.level === 'devices') return RaCoreUI.devices(ovList);
   if (ovS.view === 'graph') {
-    const graph = globalThis.RaOverviewGraph;
+    const graph = globalThis.RaBridge?.overviewGraph;
     if (!graph) return ovEmpty(ovT('正在加载图形…'));
     const computers = ovList.map(entry => {
       const data = ovSt.get(entry.id)?.data;
-      return { id: entry.id, name: entry.name, online: !!entry.c && !entry.foreign && ovOn(entry),
+      return { id: entry.id, name: entry.name, online: !!entry.c && !entry.foreign && ovOn(entry), direct: !!entry.c && !entry.c.hub,
         peers: data?.pairedPeers, latencyMs: data?.latencyMs, entries: data?.entries };
     });
     const sessions = all.filter(row => !ovS.proj || row.project === ovS.proj).sort(ovCompare)
       .map(row => ({ ...row, agentName: ovAgName(row), computerName: ovCompName(row.comp),
         transportText: ovTransportStatus(row.transport) || row.transportLabel }));
-    return html`<${graph.View} model=${graph.build(computers, sessions, ovS.comp)} language=${I18N.lang} open=${ovGraphOpen} locate=${ovGraphLocate}/>`;
+    return html`<${graph.View} model=${graph.build(computers, sessions, ovS.comp, globalThis.RaBridge.readHubGraph())} language=${I18N.lang} open=${ovGraphOpen} locate=${ovGraphLocate}/>`;
   }
   if (!ovS.allSessions && !ovS.proj && ovS.level === 'sessions') return ovSituation(scoped, projs);
   const query = ovS.query.trim().toLocaleLowerCase(), isFavorites = ovS.level === 'favorites', filtered = ovS.status !== 'total';
@@ -740,7 +758,7 @@ function ovBoard(all, projs, scoped) {
     : ovEmpty(I18N.tr('这里还没有会话'));
 }
 function ovPlan() {
-  const { html, Markup, StatusPills, OverviewTabs, OverviewFilters, ViewSwitch } = globalThis.RaOverviewViews;
+  const { html, Markup, StatusPills, OverviewTabs, OverviewFilters, ViewSwitch } = globalThis.RaBridge?.overviewViews;
   const overview = ovIsOverview(), listing = overview && ovS.view === 'list';
   const all = ovRecs();
   const drilldown = overview && (ovS.allSessions || ovS.level !== 'sessions' || !!ovS.proj);
@@ -763,7 +781,7 @@ function ovPlan() {
   const filters = listing && drilldown && html`<${OverviewFilters} items=${filterItems} active=${ovS.level} query=${ovS.query}
     label=${I18N.tr('概览筛选')} search=${I18N.tr('搜索项目或会话')}/>`;
   const summaryItems = [['total', ovS.level === 'favorites' ? '收藏会话' : '全部', 'var(--fg-3)', k.total],
-    ['wait', '待确认', 'var(--status-wait-text)', k.wait + k.err], ['run', '运行中', 'var(--accent-text)', k.run], ['idle', '空闲', 'var(--fg-2)', k.idle + k.inactive]]
+    ['wait', '待确认', 'var(--status-wait-text)', k.wait + k.err], ['run', '运行中', 'var(--accent-text)', k.run], ['idle', '空闲', 'var(--status-idle)', k.idle + k.inactive]]
     .map(([value, label, color, count]) => ({ value, label: ovT(label), color, count }));
   const summary = listing && drilldown && html`<${StatusPills} items=${summaryItems} selected=${ovS.status}/>`;
   const lane = !listing || ovS.level !== 'projects' || ovS.proj ? '' : scoped.filter(r => r.state === 'wait').sort(ovCompare)
@@ -815,7 +833,7 @@ function ovPatch(container, html) {
 let ovLanePaint = '';
 function ovCommit(p) {
   if (ovToolState && ovToolState.key !== ovS.open) { ovReleaseComposer(); ovVisible(); }
-  const { render } = globalThis.RaOverviewViews;
+  const { render } = globalThis.RaBridge?.overviewViews;
   $('overview').classList.toggle('ov-project', !!ovS.proj);
   $('overview').dataset.level = ovS.level;
   $('overview').dataset.allSessions = String(p.drilldown);
@@ -860,7 +878,7 @@ function ovRender(vt, scroll, locate = false) {
   ovRefreshPreview();
   RaCoreUI.sync(ovS, ovList);
   document.dispatchEvent(new Event('ra-ui:overview'));
-  if (document.body.classList.contains('conv') || !globalThis.RaOverviewViews) return;
+  if (document.body.classList.contains('conv') || !globalThis.RaBridge?.overviewViews) return;
   const p = ovPlan();
   if (scroll != null) ovScroll = scroll;
   const commit = (next = p) => {
@@ -986,12 +1004,7 @@ function ovGraphLocate(key, computer) {
 
 function ovOpenSession(key, target) {
   const r = ovRecs().find(row => row.key === key);
-  const stopped = r?.state === 'err' && r.run?.status === 'stopped', done = ovMarkRead(key);
-  if (stopped) {
-    ovStoppedSeen[key] = r.run.id;
-    store.set('ov-stopped-seen', JSON.stringify(ovStoppedSeen));
-  }
-  if (stopped || done) ovRender();
+  if (ovMarkRead(key, r?.run)) ovRender();
   return ovOpen(target);
 }
 
@@ -1093,8 +1106,14 @@ function ovSessionMenu(key) {
   const id = r.app === 'codex' ? `thread:${r.windowId}:${r.threadId}` : r.threadId;
   showAgentActions(id, r.title, null, r);
 }
-function ovMarkRead(key) {
-  if (!ovDone[key] || ovDone[key].seen) return false;
+function ovMarkRead(key, run) {
+  const marker = ovFailureMarker(run);
+  if (marker && ovStoppedSeen[key] !== marker) {
+    ovStoppedSeen[key] = marker;
+    store.set('ov-stopped-seen', JSON.stringify(ovStoppedSeen));
+    return true;
+  }
+  if (!ovDone[key] || ovDone[key].seen || run?.id && ovDone[key].runId !== run.id) return false;
   ovDone[key] = { ...ovDone[key], seen: true };
   store.set('ov-done', JSON.stringify(ovDone));
   return true;

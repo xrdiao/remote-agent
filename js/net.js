@@ -7,16 +7,17 @@ async function computerIdFromKey(keyText) {
   const digest = await crypto.subtle.digest('SHA-256', b64u(keyText));
   return [...new Uint8Array(digest)].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
 }
-function loadComputers() {
+function loadDirectComputers() {
   let list = [];
   try { list = JSON.parse(store.get('computers') || '[]'); } catch {}
   if (!Array.isArray(list)) list = [];
   list = list.filter(c => c && c.key && c.token);
-  if (!list.length && store.get('key') && store.get('token')) {
+  if (!list.length && store.get('key') && store.get('token') && !store.get('key').startsWith('hub:')) {
     list = [{ id: store.get('computer') || '', name: '这台电脑', key: store.get('key'), token: store.get('token'), win: store.get('window') || '' }];
   }
   return list;
 }
+function loadComputers() { return mergeHubComputers(loadDirectComputers(), mobileHubRows); }
 function currentComputer() {
   const list = loadComputers();
   const id = store.get('computer');
@@ -24,16 +25,20 @@ function currentComputer() {
   return list.find(c => id && c.id === id) || list.find(c => key && c.key === key) || (list.length === 1 ? list[0] : null);
 }
 function saveComputers(list, current) {
-  const clean = (Array.isArray(list) ? list : []).filter(c => c && c.key && c.token);
+  const clean = (Array.isArray(list) ? list : []).filter(c => c && c.key && c.token && !c.hub);
   store.set('computers', JSON.stringify(clean));
-  const cur = current ? clean.find(c => c.key === current || c.id === current) || null : null;
+  const cur = current ? mergeHubComputers(clean, mobileHubRows).find(c => c.key === current || c.id === current) || null : null;
   store.set('computer', cur?.id || '');
-  store.set('key', cur?.key || null);
-  store.set('token', cur?.token || null);
+  store.set('key', cur?.hub ? null : cur?.key || null);
+  store.set('token', cur?.hub ? null : cur?.token || null);
   return cur;
 }
 function rememberComputer(comp) {
   if (!comp?.key || !comp?.token) return currentComputer();
+  if (comp.hub) {
+    updateHubComputerRecord(comp, { win: comp.win, name: comp.name });
+    return saveComputers(loadDirectComputers(), comp.key);
+  }
   const list = loadComputers();
   const i = list.findIndex(c => c.key === comp.key);
   if (i >= 0) list[i] = { ...list[i], ...comp, key: list[i].key, token: comp.token || list[i].token };
@@ -51,19 +56,19 @@ function discoveryUrl() {
   const page = new URL('url.json', location.href).href;
   return pending ? pending.discovery || page : currentComputer()?.discovery || page;
 }
+async function fetchEndpointJson(url, signal, redirect) {
+  const endpoint = new URL(url, location.href);
+  endpoint.searchParams.set('t', Date.now());
+  const response = await fetch(endpoint, { cache: 'no-store', signal, redirect, credentials: 'omit' });
+  if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), { status: response.status });
+  return response.json();
+}
 async function fetchDiscovery(url, signal) {
-  const read = async (source, redirect) => {
-    const endpoint = new URL(source, location.href);
-    endpoint.searchParams.set('t', Date.now());
-    const response = await fetch(endpoint, { cache: 'no-store', signal, redirect, credentials: 'omit' });
-    if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), { status: response.status });
-    return response.json();
-  };
-  const data = await read(url, 'follow');
+  const data = await fetchEndpointJson(url, signal, 'follow');
   if (data?.v !== 4) return data;
   if (!/^https:\/\/raw\.githubusercontent\.com\/[\w-]+\/[\w.-]+\/[\w-][\w.-]*\/url\.json$/.test(data.registry || ''))
     throw new Error('地址登记链接无效');
-  const registry = await read(data.registry, 'error');
+  const registry = await fetchEndpointJson(data.registry, signal, 'error');
   if (registry?.v !== 3 || !Array.isArray(registry.computers)) throw new Error('地址登记内容无效');
   return registry;
 }
@@ -71,6 +76,7 @@ async function fetchDiscovery(url, signal) {
 function computerBookmarks(list) {
   const bookmarks = new Map();
   for (const c of list) {
+    if (c.hub) continue;
     try {
       const discovery = new URL(c.discovery || new URL('url.json', location.href).href);
       if (!/^[a-f0-9]{16}$/.test(c.id) || !/^https?:$/.test(discovery.protocol) || discovery.username || discovery.password) continue;
@@ -108,6 +114,7 @@ async function readPublishedEntry(entries, read) {
   return null;
 }
 async function resolveBase(data = info, comp = currentComputer(), current = () => true) {
+  if (comp?.hub) return comp.relay;
   if (data.self) return new URL(comp?.discovery || discoveryUrl()).origin;
   if (!comp?.key) throw Object.assign(new Error(''), { unpaired: true });
   if (data.v === 2 && data.data) {
@@ -206,11 +213,12 @@ function showUnpaired(msg = '') {
     msg,
     err: !!msg,
     pairStatus: msg ? { state: 'error', title: '配对申请未完成' } : null,
-    input: { placeholder: '输入配对链接或配对码', button: '连接', submit: pastePair, scan: true, inputMode: 'text' },
+    input: { placeholder: '输入配对链接、配对码或导入码', button: '连接', submit: pastePair, scan: true, inputMode: 'text' },
   });
 }
 
 async function pastePair(text) {
+  if (text.trim().startsWith('RA-IMPORT.')) return importTrustedEntry(text.trim());
   const manual = /^([a-f0-9]{16})\.([\w-]{22})$/.exec(text.replace(/\s/g, ''));
   if (manual) {
     const known = loadComputers().find(c => c.id === manual[1] && c.relay);
@@ -274,6 +282,48 @@ async function pastePair(text) {
   boot();
 }
 
+async function importTrustedEntry(text) {
+  let request;
+  try {
+    const raw = /^RA-IMPORT\.([A-Za-z0-9_-]{1,2048})$/.exec(text)?.[1];
+    if (!raw) throw Error('请输入完整的一次性导入码');
+    const { id, code, relay, entry } = JSON.parse(new TextDecoder().decode(b64u(raw)));
+    if (typeof id !== 'string' || typeof code !== 'string' || !/^[a-f0-9]{16}$/.test(id) || !/^[A-Za-z0-9_-]{43}$/.test(code))
+      throw Error('请输入完整的一次性导入码');
+    const relayUrl = new URL(relay), entryUrl = new URL(entry);
+    if (relayUrl.protocol !== 'https:' || relayUrl.origin !== relay || entryUrl.username || entryUrl.password)
+      throw Error('一次性导入码的中继地址无效');
+    if (entryUrl.origin !== location.origin) throw Error('请在复制公钥时使用的同一 RA 入口粘贴导入码');
+    request = pending = { id, code, relay, discovery: new URL('url.json', entryUrl).href };
+  } catch (error) { return showUnpaired(error instanceof SyntaxError ? '请输入完整的一次性导入码' : error.message); }
+  sessionStorage.removeItem('entry-request');
+  return redeemTrustedEntry(request);
+}
+
+async function redeemTrustedEntry(request, totp) {
+  gate({ pairStatus: { state: 'loading', title: '正在验证入口并导入…' } });
+  try {
+    const signature = await signEntry(JSON.stringify(['ra-entry-import-v1', request.id, location.origin, request.code]));
+    if (pending !== request) return;
+    const response = await fetch(request.relay + '/api/entries/import-key', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: request.code, signature, totp }),
+      credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10000),
+    });
+    const body = await response.json();
+    if (pending !== request) return;
+    if (body.needTotp) return showTotp(code => redeemTrustedEntry(request, code), body.error);
+    if (!response.ok) throw Error(body.error || '入口导入失败');
+    if (!/^[A-Za-z0-9_-]{43}$/.test(body.key) || !/^[A-Za-z0-9_-]{43}$/.test(body.token) || !/^[a-f0-9]{8}$/.test(body.device)
+        || body.id !== request.id || await computerIdFromKey(body.key) !== request.id) throw Error('电脑身份与导入码不匹配');
+    if (pending !== request) return;
+    return finishPair(body, request);
+  } catch (error) {
+    if (pending !== request) return;
+    pending = null;
+    showUnpaired(error.message);
+  }
+}
+
 function showTotp(onCode, err = '') {
   gate({
     msg: (err ? err + '\n' : '') + '请输入 Authenticator 里「Remote Agent」的 6 位验证码',
@@ -282,13 +332,14 @@ function showTotp(onCode, err = '') {
   });
 }
 
-async function testEndpoint(url, relay = false, timeout = 8000) {
+async function testEndpoint(url, kind, timeout = 8000) {
   const start = performance.now();
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
   try {
-    const data = await fetchDiscovery(url, ctl.signal);
-    const valid = relay ? data?.self === true : data?.self === true || (data?.v === 3 && Array.isArray(data.computers)) || (data?.v === 2 && !!data.data);
+    const data = await (kind === 'hub' ? fetchEndpointJson(url, ctl.signal, 'error') : fetchDiscovery(url, ctl.signal));
+    const valid = kind === 'hub' ? data?.ok === true : data?.self === true
+      || (kind === 'page' && (data?.v === 3 && Array.isArray(data.computers) || data?.v === 2 && !!data.data));
     return { ok: valid, ms: Math.round(performance.now() - start), code: valid ? '' : 'invalid', detail: valid ? `正常 · ${Math.round(performance.now() - start)} ms` : '返回内容不符合预期' };
   } catch (error) {
     if (error.status) return { ok: false, code: 'http', http: error.message, detail: error.message };
@@ -296,26 +347,29 @@ async function testEndpoint(url, relay = false, timeout = 8000) {
   } finally { clearTimeout(timer); }
 }
 async function diagnoseConnection(computer, state) {
-  const page = computer.discovery || discoveryUrl();
-  const relay = computer.relay ? computer.relay.replace(/\/$/, '') + '/url.json' : '';
+  const hub = computer.hub;
+  const relay = !hub && computer.relay ? computer.relay.replace(/\/$/, '') + '/url.json' : '';
   const online = navigator.onLine !== false;
+  const checks = hub ? [{ key: 'hub', label: 'Hub 服务', url: new URL('/healthz', hub.url).href, st: 'load' }] : [
+    { key: 'page', label: '页面地址发布', url: computer.discovery || discoveryUrl(), st: 'load' },
+    { key: 'relay', label: '隧道和电脑服务', url: relay, st: relay ? 'load' : 'err', code: relay ? '' : 'nourl', detail: relay ? '' : '尚未获取隧道地址' },
+  ];
   state.checks = [
     { key: 'net', label: '手机网络', st: online ? 'ok' : 'err', code: online ? '' : 'offline' },
-    { key: 'page', label: '页面地址发布', url: page, st: 'load' },
-    { key: 'relay', label: '隧道和电脑服务', url: relay, st: relay ? 'load' : 'err', code: relay ? '' : 'nourl', detail: relay ? '' : '尚未获取隧道地址' },
+    ...checks,
   ];
   state.diagRunning = true;
   const draw = () => {
     if (sheetKind === 'connection-details' && connectionDetailsComputer === computer.id) showConnectionDetails(computer.id);
   };
   draw();
-  const run = async (check, relayCheck) => {
+  const run = async check => {
     if (!check.url) return { ok: false, code: 'nourl', detail: '尚未获取隧道地址' };
-    let result = await testEndpoint(check.url, relayCheck);
-    if (relayCheck && result.timedOut) {
+    let result = await testEndpoint(check.url, check.key);
+    if (check.key !== 'page' && result.timedOut) {
       Object.assign(check, { retest: true });
       draw();
-      result = await testEndpoint(check.url, true, 30000);
+      result = await testEndpoint(check.url, check.key, 30000);
       result.slow = result.ok;
       if (result.ok) result.detail = '复测可达 · ' + result.detail;
     }
@@ -323,17 +377,22 @@ async function diagnoseConnection(computer, state) {
     draw();
     return result;
   };
-  const results = await Promise.all([run(state.checks[1], false), run(state.checks[2], true)]);
+  const results = await Promise.all(checks.map(run));
   state.diagRunning = false;
-  const conclusion = !online ? '手机处于离线状态，请检查 Wi-Fi 或移动数据'
-    : results[1].slow ? '隧道复测可达；可能是慢连接或短暂波动，首次 8 秒检测超时。'
+  if (!online) return '手机处于离线状态，请检查 Wi-Fi 或移动数据';
+  if (hub) {
+    if (results[0].ok) return results[0].slow
+      ? 'Hub 复测可达，首次检测超时。请在 Hub 管理中确认目标电脑在线及操控状态。'
+      : 'Hub 服务可达。请在 Hub 管理中确认目标电脑在线及操控状态。';
+    return 'Hub 健康检查未通过，请检查 Hub 地址、服务和网络。';
+  }
+  return results[1].slow ? '隧道复测可达；可能是慢连接或短暂波动，首次 8 秒检测超时。'
     : results[0].ok && results[1].timedOut ? '页面地址发布正常，隧道 30 秒复测仍超时；请切换 Wi-Fi 对比，尚不能确定具体网络原因。'
     : !relay ? '尚未获取隧道地址；当前只能检测页面地址发布。'
     : !results[0].ok && results[1].ok ? '电脑服务可达，页面地址发布请求异常。'
     : results[0].ok && !results[1].ok ? '页面地址发布正常，隧道请求异常。'
     : results.every(result => result.ok) ? '两个网址现在都正常；检查下方失败阶段。此前也可能是短暂网络波动。'
     : '两个请求均未通过；仅凭浏览器请求不能确定是手机网络、入口还是服务异常。';
-  return conclusion;
 }
 
 function publishedComputers() {
@@ -378,6 +437,7 @@ function reconnectComputer(id, source = 'manual') {
   const entry = ovList.find(e => e.id === id);
   if (!entry?.c || navigator.onLine === false) return;
   const computer = loadComputers().find(c => c.key === entry.c.key);
+  if (!computer) return;
   const link = computerConnection(computer);
   if (link.attempt) return link.attempt;
   if (source !== 'manual' && !computerRetryAllowed(computer, source === 'resume')) return;
@@ -420,7 +480,7 @@ async function pair(totp) {
   if (pending !== request) return;
   if (r.ok) {
     if (body.pending) {
-      Object.assign(request, { key: body.key, requestId: body.id, secret: body.secret, code: body.code, expires: body.expires, desktop: true });
+      Object.assign(request, { key: body.key, requestId: body.id, secret: body.secret, code: body.code, expires: body.expires, desktop: true, headless: body.headless });
       sessionStorage.setItem('entry-request', JSON.stringify(request));
       return joinEntryRequest();
     }
@@ -471,7 +531,9 @@ async function joinEntryRequest() {
       delete request.invitation;
       sessionStorage.setItem('entry-request', JSON.stringify(request));
     }
-    gate({ msg: request.desktop ? '请在电脑配对窗口核对验证码，然后点击「允许连接」。' : '请在已配对入口的「已配对设备」中核对验证码并同意。', pairStatus: { state: 'waiting', title: request.desktop ? '等待电脑批准' : '等待入口批准', detail: '请核对两端的验证码', code: request.code }, retry: '取消申请', onRetry: cancel });
+    const message = request.headless ? '请在电脑终端核对验证码并批准。'
+      : request.desktop ? '请在电脑配对窗口核对验证码，然后点击「允许连接」。' : '请在已配对入口的「已配对设备」中核对验证码并同意。';
+    gate({ msg: message, pairStatus: { state: 'waiting', title: request.desktop ? '等待电脑批准' : '等待入口批准', detail: '请核对两端的验证码', code: request.code }, retry: '取消申请', onRetry: cancel });
     while (generation === entryJoinGeneration && pending === request) {
       const r = await post('/api/entries/status', { id: request.requestId, secret: request.secret }, { computer });
       const body = await r.json();
@@ -531,6 +593,11 @@ async function boot() {
     pending.stay = true;
     return;
   }
+  if (!pending && mobileHub && !loadDirectComputers().length) {
+    await refreshMobileHub().catch(() => {});
+    if (generation !== bootGeneration) return;
+    if (!currentComputer() && mobileHubRows.length) saveComputers(loadDirectComputers(), mobileHubRows[0].key);
+  }
   if (pending || !loadComputers().length) gate({ msg: '正在查找电脑…' });
   else { ungate(); resetComputerConnection(); ovRender(); }
   if (pending?.key) {
@@ -540,6 +607,13 @@ async function boot() {
   const chosen = currentComputer();
   if (!pending && chosen && (navigator.onLine === false || linkForComputerKey(chosen.key)?.phase === 'paused')) return ovRender();
   const current = () => generation === bootGeneration && currentComputer()?.key === chosen?.key;
+  if (!pending && chosen?.hub) {
+    base = chosen.relay;
+    if (chosen.win) store.set('window', chosen.win);
+    await chatPreviewReady;
+    if (current() && chosen.hubOnline) return connect();
+    return ovRender();
+  }
   const discovery = fetchDiscovery(discoveryUrl(), AbortSignal.timeout(10000));
   warmComputerSockets().catch(() => {});
   // An existing paired address can authenticate while the published directory refreshes.

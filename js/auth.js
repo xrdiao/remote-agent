@@ -69,6 +69,7 @@ async function entryBodyDigest(path, body, cancelled) {
 async function entryHeaders(computer, method, path, body, cancelled) {
   if (!computer?.token) return {};
   const digest = method === 'GET' || method === 'HEAD' ? undefined : await entryBodyDigest(path, body, cancelled);
+  if (computer.hub) return mobileHubHeaders(computer.hub, method + ' ' + hubComputerPath(computer, path), digest);
   const proof = await entryProof(computer, method + ' ' + path, digest);
   return { authorization: 'Bearer ' + computer.token, 'x-ra-proof': authB64(new TextEncoder().encode(JSON.stringify(proof))) };
 }

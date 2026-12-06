@@ -1,0 +1,47 @@
+:root {
+  --glass-bg: rgba(24, 25, 30, 0.72);
+  --glass-bg-strong: rgba(24, 25, 30, 0.84);
+  --glass-bg-subtle: rgba(255, 255, 255, 0.07);
+  --glass-thumb: rgba(255, 255, 255, 0.13);
+  --glass-border: rgba(255, 255, 255, 0.10);
+  --glass-shadow: 0 8px 28px rgba(0, 0, 0, 0.36);
+  --glass-blur: blur(20px) saturate(160%);
+  --spring-slide: cubic-bezier(0.25, 1.08, 0.35, 1);
+  --glass-light-bg: rgba(255, 255, 255, 0.74);
+  --glass-light-border: rgba(17, 17, 20, 0.10);
+}
+
+:root[data-theme="light"] {
+  --glass-bg: var(--glass-light-bg);
+  --glass-bg-strong: rgba(255, 255, 255, 0.86);
+  --glass-bg-subtle: rgba(17, 17, 20, 0.05);
+  --glass-thumb: rgba(255, 255, 255, 0.90);
+  --glass-border: var(--glass-light-border);
+  --glass-shadow: 0 8px 24px rgba(16, 16, 20, 0.10);
+}
+
+/* The standalone pairing approval page follows the system scheme. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    --glass-bg: var(--glass-light-bg);
+    --glass-border: var(--glass-light-border);
+  }
+}
+
+:root {
+  --glass-surface: var(--s1);
+  --glass-panel: var(--s1);
+  --glass-inset: var(--s1);
+  --glass-effect: none;
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  @media not (prefers-reduced-transparency: reduce) {
+    :root {
+      --glass-surface: var(--glass-bg);
+      --glass-panel: var(--glass-bg-strong);
+      --glass-inset: var(--glass-bg-subtle);
+      --glass-effect: var(--glass-blur);
+    }
+  }
+}

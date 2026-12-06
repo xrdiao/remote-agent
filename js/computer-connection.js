@@ -81,6 +81,8 @@ function closeSocket(socket, source = 'connection') {
 function updateComputerRecord(computer, selection = {}) {
   const current = currentComputer()?.key;
   const metadata = Object.fromEntries(Object.entries(computer).filter(([key]) => ['id', 'name', 'device', 'relay'].includes(key)));
+  const hub = mobileHubRows.find(row => row.key === computer.key);
+  if (hub) return updateHubComputerRecord(hub, { ...metadata, ...selection });
   const list = loadComputers().map(row => row.key === computer.key ? { ...row, ...metadata, ...selection } : row);
   saveComputers(list, current);
 }
@@ -128,9 +130,12 @@ async function openComputerSocket(computer, relay) {
     link.opened = true; link.phase = 'authenticating';
     ovRender();
     try {
-      const proof = await entryProof(computer, 'WS /ws\n' + JSON.stringify([saved?.resumeId ?? null, true]));
+      const request = JSON.stringify([saved?.resumeId ?? null, true]);
+      const proof = computer.hub
+        ? { hub_proof: await mobileHubProof(computer.hub, 'WS ' + hubComputerPath(computer, '/ws') + '\n' + request) }
+        : { proof: await entryProof(computer, 'WS /ws\n' + request) };
       if (current() && socket.readyState === 1) {
-        socket.send(JSON.stringify({ t: 'auth', token: computer.token, proof, resume: saved?.resumeId, selectiveOperations: true }));
+        socket.send(JSON.stringify({ t: 'auth', token: computer.token, ...proof, resume: saved?.resumeId, selectiveOperations: true }));
         timer = setTimeout(() => {
           if (!current()) return;
           link.error = '设备验证超时'; closeSocket(socket, 'authentication');
@@ -151,7 +156,8 @@ async function openComputerSocket(computer, relay) {
     clearTimeout(link.closeTimer);
     stopComputerProbe(link);
     saveComputerResume(link);
-    link.phase = event.code === 4002 ? 'replaced' : link.rejected ? link.phase : event.code === 4001 ? 'auth' : 'offline';
+    if (computer.hub && (event.code === 4401 || event.code === 4403)) link.phase = 'auth';
+    else link.phase = event.code === 4002 ? 'replaced' : link.rejected ? link.phase : event.code === 4001 ? 'auth' : 'offline';
     link.binding = null;
     link.preload = null;
     link.finishFirstScreen();

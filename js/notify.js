@@ -50,7 +50,7 @@ const pushSub = async () => {
   return registrations.find(reg => reg.scope === scope)?.pushManager.getSubscription() || null;
 };
 async function pushRegistration() {
-  const reg = await navigator.serviceWorker.register('push-sw.js?v=' + APP_VERSION, { scope: pushScope(), updateViaCache: 'none' });
+  const reg = await navigator.serviceWorker.register('push-sw.js?v=' + APP_VERSION.slice(1), { scope: pushScope(), updateViaCache: 'none' });
   if (!reg.active) {
     const worker = reg.installing || reg.waiting;
     await new Promise((resolve, reject) => {
@@ -73,6 +73,10 @@ async function syncNotify() {
   const current = beginNotifyOperation();
   try {
     if (nativeNotify()) {
+      if (currentComputer()?.hub) {
+        notifyOn = notifySubscribed = false;
+        return paintNotifySwitch();
+      }
       notifyOn = window.AgentRemoteApp.notifyEnabled();
       if (notifyOn) window.AgentRemoteApp.setNotify(nativeConfig());
     } else if (iosPush()) {
@@ -198,7 +202,9 @@ function rememberNotice(raw) {
   const list = loadComputers(), current = currentComputer();
   const here = n.computer ? list.find(c => c.id === n.computer) : current;
   if (!here) { status('通知来源电脑未配对，请从电脑列表连接', false); return false; }
-  const next = { ...here, win: n.win, windowId: n.windowId, threadId: n.threadId };
+  const selection = { win: n.win, windowId: n.windowId, threadId: n.threadId };
+  const next = { ...here, ...selection };
+  if (here.hub) updateHubComputerRecord(here, selection);
   saveComputers(list.map(c => c.key === here.key ? next : c), current?.key);
   if (here.key === current?.key) store.set('window', n.win);
   ovConversationOpened(!n.background, { ...n, computer: here.id });
@@ -376,13 +382,13 @@ $('sheet').addEventListener('click', async e => {
       if (target?.fusion) {
         const run = fusionWorkspaces.get(target.comp)?.runs.find(row => row.id === target.threadId);
         if (run && fusionReadResult(run)) ovRender();
-      } else if (ovMarkRead(target.key)) ovRender();
+      } else if (target && ovMarkRead(target.key, target.run)) ovRender();
       return;
     }
     if (b.dataset.agentAction === 'copyLink') return copyText(b.dataset.copyLink, b.querySelector('.lbl'), false);
     if (b.dataset.agentAction === 'open') {
       if (target?.fusion) return openFusionController(target.comp, target.threadId);
-      if (target) { closeSheet(); return ovOpen(ovTarget(target)); }
+      if (target) { closeSheet(); return ovOpenSession(target.key, ovTarget(target)); }
       return openPickedSession(id, name);
     }
     if (b.dataset.agentAction === 'favorite') {
@@ -515,11 +521,6 @@ $('sheet').addEventListener('click', async e => {
     status('正在保存指令…');
     return send({ t: 'codexInstructions', text: $('codexInstructions').value });
   }
-  if (b.dataset.codexSetting) {
-    const label = b.textContent.trim();
-    if (RISKY.test(label) && !await ask(label + '？')) return;
-    status('正在读取设置…'); return send({ t: 'codexSetting', id: b.dataset.codexSetting });
-  }
   if (b.dataset.codexArchive) {
     const id = b.dataset.codexArchive, name = b.dataset.codexName || '';
     if (!await ask(`归档「${name}」？\n它会从当前列表移除，历史记录仍保留。`, '归档')) { if (!sheetKind) renderAgentList(); return; }
@@ -578,7 +579,7 @@ $('sheet').addEventListener('click', async e => {
       menuCache.delete(menuCacheKey('model'));
       menuCache.delete(menuCacheKey('effort'));
     }
-    if (!['codex-run', 'codex-chat', 'model', 'effort'].includes(b.dataset.kind)) beginSwitch(b.dataset.kind);
+    if (!['codex-chat', 'model', 'effort'].includes(b.dataset.kind)) beginSwitch(b.dataset.kind);
     return send({ t: 'pickMenu', kind: b.dataset.kind, label: b.dataset.label,
       ...(confirmFullAccess ? { confirmFullAccess: true } : {}),
       ...(['codex', 'claude'].includes(currentApp) && b.dataset.kind === 'model' ? { name: b.dataset.modelId } : {}) });
@@ -682,6 +683,18 @@ $('sheet').addEventListener('click', async e => {
     showMainMenu();
   }
   else if (act === 'cache') showCacheSheet();
+  else if (act === 'copyEntryKey') {
+    try { await copyText((await entryKey()).publicKey, b.querySelector('.lbl'), false); }
+    catch (error) {
+      status(error.message, false);
+      if ($('gate').classList.contains('open')) {
+        const message = $('gateMsg');
+        message.textContent = error.message;
+        message.className = 'err';
+        if (sheetKind === 'gate-menu') closeSheet();
+      }
+    }
+  }
   else if (act === 'bg') showBgSheet();
   else if (act === 'bgBattery') { window.AgentRemoteApp.askBattery(); closeSheet(); }
   else if (act === 'bgNotifySettings') { window.AgentRemoteApp.openNotifySettings(); closeSheet(); }
@@ -702,6 +715,7 @@ $('sheet').addEventListener('click', async e => {
   else if (act === 'logout') {
     const cur = currentComputer();
     if (!cur) return;
+    if (cur.hub) return showHubSettings();
     const i = loadComputers().findIndex(c => c.key === cur.key);
     if (i < 0) return;
     return removeComputer(i);
@@ -717,7 +731,7 @@ function showComputers(note = '') {
     const name = (pub?.name && (c.name === '电脑' || c.name === '这台电脑')) ? pub.name : (c.name || pub?.name || '电脑');
     const here = cur && c.key === cur.key;
     const tag = listManagement.editing ? 'label' : 'button';
-    return `<div class="optRow"><${tag} class="opt ${listManagement.editing ? 'static' : ''} ${here ? 'cur' : ''}" ${listManagement.editing ? '' : `data-computer-i="${i}"`}>${listManagement.editing ? listCheckbox(c.key) : ''}<span class="lbl">${esc(name)}${here ? '<span class="sub">当前</span>' : ''}</span></${tag}>${listManagement.editing ? '' : `<button class="paramBtn" data-computer-del="${i}">删除</button>`}</div>`;
+    return `<div class="optRow"><${tag} class="opt ${listManagement.editing ? 'static' : ''} ${here ? 'cur' : ''}" ${listManagement.editing ? '' : `data-computer-i="${i}"`}>${listManagement.editing && !c.hub ? listCheckbox(c.key) : ''}<span class="lbl">${esc(name)}${here ? '<span class="sub">当前</span>' : ''}</span></${tag}>${listManagement.editing || c.hub ? '' : `<button class="paramBtn" data-computer-del="${i}">删除</button>`}</div>`;
   };
   const groups = computerGroupNames();
   const saved = ['', ...groups].map(group => {
@@ -769,7 +783,7 @@ function pairPublished(name) {
 function addComputer() {
   closeSheet();
   gate({
-    input: { placeholder: '粘贴配对链接', button: '配对', submit: pastePair, scan: true },
+    input: { placeholder: '粘贴配对链接、配对码或导入码', button: '配对', submit: pastePair, scan: true },
     retry: '返回',
     onRetry: () => loadComputers().length ? showComputers() : showUnpaired(),
   });
@@ -822,6 +836,7 @@ function queueLogouts(list) {
   store.set('pending-logouts', JSON.stringify([...q, ...list.map(c => ({ id: c.id || '', key: c.key, token: c.token, discovery: c.discovery || new URL('url.json', location.href).href }))]));
 }
 async function relayOf(c) {
+  if (c.hub) return c.relay;
   const reg = await fetchDiscovery(c.discovery, AbortSignal.timeout(8000));
   if (reg.self) return new URL(c.discovery).origin;
   if (reg.v === 2 && reg.data) return decryptEntry(c.key, reg);
@@ -844,7 +859,7 @@ async function flushLogouts() {
   }
 }
 async function removeComputers(keys) {
-  const selected = loadComputers().filter(c => keys.includes(c.key));
+  const selected = loadDirectComputers().filter(c => keys.includes(c.key));
   if (!selected.length) return;
   if (!await ask(`删除电脑「${selected.map(c => c.name || '电脑').join('、')}」？\n这台手机不再连接它们。`, '删除')) return showComputers();
   const cur = currentComputer();
@@ -870,11 +885,6 @@ async function removeComputers(keys) {
   showComputers();
 }
 
-
-$('sheet').addEventListener('change', e => {
-  const field = e.target.closest('[data-codex-field]');
-  if (field) { status('正在读取设置…'); send({ t: 'codexSetting', id: field.dataset.codexField, value: field.value }); }
-});
 
 $('sheet').addEventListener('change', e => {
   const field = e.target.closest('[data-setting-field]');

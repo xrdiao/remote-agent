@@ -65,7 +65,7 @@ body[data-app="fusion"] .appAvatar, body.fusion header #title .appAvatar { backg
 [data-logo="devin"], .railRow[data-app="devin"] .railLogo { background-image: url(../logo-devin-dark.svg); }
 [data-logo="codex"], .railRow[data-app="codex"] .railLogo { background-image: url(../logo-codex-dark.svg); }
 [data-logo="opencode"], body[data-app="opencode"] .appAvatar { background-image: url(../logo-opencode.svg); }
-[data-logo="agy"], .railRow[data-app="agy"] .railLogo, body[data-app="agy"] .appAvatar { background-image: url(../logo-agy.svg?v=583); }
+[data-logo="agy"], .railRow[data-app="agy"] .railLogo, body[data-app="agy"] .appAvatar { background-image: url(../logo-agy.svg?v=592); }
 [data-logo="claude"], .railRow[data-app="claude"] .railLogo, body[data-app="claude"] .appAvatar { background-image: url(../logo-claude-dark.svg); }
 .opencodeQuestion fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 8px 0; padding: 10px; }
 .opencode-option { display: flex; align-items: start; gap: 8px; margin: 10px 0; }
@@ -279,6 +279,9 @@ main { flex: 1; min-height: 0; position: relative; }
 }
 /* Short threads sit on the composer. The spacer shrinks away once the thread scrolls. */
 #list::before { content: ""; flex: 1 1 auto; min-height: 0; }
+#items { min-width: 0; max-width: 100%; }
+#items :where(button) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+#items :where(button:is(.copy, .foldBtn, .revertBtn)) { white-space: nowrap; }
 #items.stale [data-action], #items.stale [data-request], #items.stale [data-btn] { pointer-events: none; opacity: .55; }
 #items > .msg { content-visibility: visible; }
 #older, #cachedMore {
@@ -287,7 +290,7 @@ main { flex: 1; min-height: 0; position: relative; }
 }
 #cachedMore[hidden] { display: none; }
 #empty { color: var(--fg-3); text-align: center; margin-top: 30vh; padding: 0 20px; font-size: 14px; }
-.msg { margin: 14px 0; min-width: 0; overflow-wrap: anywhere; }
+.msg { margin: 14px 0; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .msg.tool, .msg.toolrow, .msg.thinking, .msg.tasks { margin: 6px 0; }
 .human { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
 .human > .humanContent { width: 85%; }
@@ -324,7 +327,7 @@ main { flex: 1; min-height: 0; position: relative; }
 :is(.assistant, .thb.markdown) ul, :is(.assistant, .thb.markdown) ol { margin: 0 0 .75em; padding-left: 1.75em; }
 :is(.assistant, .thb.markdown) h1, :is(.assistant, .thb.markdown) h2, :is(.assistant, .thb.markdown) h3, :is(.assistant, .thb.markdown) h4 { font-size: 17px; font-weight: 650; color: var(--fg-hi); margin: 1.1em 0 .45em; }
 :is(.assistant, .thb.markdown) code { background: var(--code-bg); color: var(--fg-hi); padding: 1px 5px; border-radius: var(--r-xs); font: .875em ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace; }
-.codebox { position: relative; margin: 0 0 .75em; }
+.codebox { position: relative; max-width: 100%; margin: 0 0 .75em; }
 .codebox .src { display: none; }
 .codebox .openLink { display: inline-block; margin: 0 0 8px 8px; }
 .codebox pre, :is(.assistant, .thb.markdown) pre {
@@ -348,7 +351,8 @@ main { flex: 1; min-height: 0; position: relative; }
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3h8l4 4v14H6zM14 3v5h4'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3h8l4 4v14H6zM14 3v5h4'/%3E%3C/svg%3E") center / contain no-repeat;
 }
-:is(.assistant, .thb.markdown) table { border-collapse: separate; border-spacing: 0; display: block; overflow-x: auto; font-size: 13px; margin: 0 0 .75em; border-radius: 12px; }
+:is(.assistant, .thb.markdown) table { border-collapse: separate; border-spacing: 0; display: block; max-width: 100%; overflow-x: auto; font-size: 13px; margin: 0 0 .75em; border-radius: 12px; }
+:is(.assistant, .thb.markdown) img { max-width: 100%; height: auto; }
 :is(.assistant, .thb.markdown) td, :is(.assistant, .thb.markdown) th { border: 1px solid var(--line-2); padding: 6px 10px; }
 :is(.assistant, .thb.markdown) th { background: var(--s1); font-weight: 600; }
 :is(.assistant, .thb.markdown) blockquote { margin: 0 0 .75em; padding-left: 12px; border-left: 3px solid var(--accent-tint-2); color: var(--fg-2); }
@@ -418,18 +422,18 @@ div.math { display: block; margin: .35em 0; text-align: center; }
   border: 1px solid color-mix(in srgb, var(--status-wait) 28%, var(--line-2));
   border-left: 3px solid var(--status-wait);
 }
-.thinking .thbtn { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0; padding: 0; min-height: 0; background: none; border: none; color: var(--fg-3); font-size: 13px; text-align: left; }
+.thinking .thbtn { display: flex; align-items: flex-start; gap: 8px; width: 100%; max-width: 100%; margin: 0; padding: 0; min-height: 0; background: none; border: none; color: var(--fg-3); font-size: 13px; text-align: left; white-space: normal; }
 .thbtn .brain { width: 14px; height: 14px; flex: none; }
 .thinking.live .brain { animation: brainpulse 1.4s ease-in-out infinite; }
 @keyframes brainpulse { 50% { opacity: .35; } }
-.thinking .tht { flex: 1; min-width: 0; }
+.thinking .tht { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
 .thinking.live .tht {
   background: linear-gradient(90deg, var(--fg-3) 30%, var(--fg-hi) 50%, var(--fg-3) 70%);
   background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
   animation: thshimmer 1.6s linear infinite;
 }
 @keyframes thshimmer { to { background-position: -200% 0; } }
-.thinking .tha { flex: none; color: var(--accent-text); font-size: 12px; }
+.thinking .tha { flex: none; white-space: nowrap; color: var(--accent-text); font-size: 12px; }
 .thinking .thb { white-space: pre-wrap; max-height: 42vh; overflow: auto; margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--line-2); }
 .thinking .thb.markdown { white-space: normal; }
 .thinking .thb.loading { font-style: italic; color: var(--fg-3); }
@@ -462,14 +466,15 @@ div.math { display: block; margin: .35em 0; text-align: center; }
 
 /* Notices and action buttons. */
 .msg.notice {
-  margin: 10px auto; padding: 4px 12px; max-width: max-content;
+  margin: 10px auto; padding: 4px 12px; width: fit-content; max-width: 100%; overflow-wrap: anywhere;
   color: var(--fg-3); background: var(--s1); border-radius: 999px; font-size: 12px; text-align: center;
 }
 .msg.notice.live { color: var(--fg-2); }
-.msg.notice.capacity { display: flex; align-items: center; gap: 10px; max-width: 100%; text-align: left; border-radius: var(--r-md); }
-.msg.notice.capacity .btns { flex: 0 0 auto; margin: 0; }
+.msg.notice.capacity { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; width: auto; text-align: left; border-radius: var(--r-md); }
+.msg.notice.capacity .btns { min-width: 0; margin: 0; }
 .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.btns button { font-size: 13.5px; min-height: 34px; padding: 0 12px; }
+.btns button, #items .msg-action { font-size: 13.5px; min-height: 34px; padding: 4px 12px; }
+#items .msg-action:not(.primary) { background: var(--s2); color: var(--fg-hi); border: 1px solid var(--line-2); border-radius: var(--r-sm); }
 .btns button.primary { font-weight: 600; }
 #sessionNotice, #historyStatus { padding: 12px 14px; margin-bottom: 8px; border-radius: var(--r-md); background: var(--s1); color: var(--fg-2); }
 .generatedImage { margin: 8px 0; }
@@ -789,19 +794,19 @@ body.kb #sessBar, body.kb #taskChip { display: none; }
 /* ---------- native performance (footer) ---------- */
 #perfChip {
   flex: none; border: none; border-radius: 999px; background: var(--s2);
-  color: var(--fg-2); font: 500 11.5px/1 var(--ui-font);
+  color: var(--fg-2); font-size: 11.5px; font-weight: 500; line-height: 1;
   font-variant-numeric: tabular-nums; white-space: nowrap; padding: 3px 7px; cursor: pointer;
 }
 #perfChip:hover, #perfChip:focus-visible { color: var(--fg-hi); }
 #perfPanel {
   position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%);
   z-index: 15; margin: 0; padding: 10px 12px; background: var(--s1); border: 1px solid var(--line-2);
-  border-radius: 14px; box-shadow: var(--shadow-1); font: 450 12px/1.5 var(--ui-font);
+  border-radius: 14px; box-shadow: var(--shadow-1); font-size: 12px; font-weight: 450; line-height: 1.5;
   white-space: nowrap; min-width: 150px; max-width: 78vw;
 }
 #perfPanel .perf-row { display: flex; justify-content: space-between; gap: 14px; padding: 1.5px 0; }
 #perfPanel .perf-key { color: var(--fg-3); }
-#perfPanel .perf-val { color: var(--fg-1); text-align: right; font-variant-numeric: tabular-nums; }
+#perfPanel .perf-val { color: var(--fg-hi); text-align: right; font-variant-numeric: tabular-nums; }
 
 #sessionQuick { display: none; }
 body.conv.chatmode > header { border-bottom: 1px solid var(--line-2); }
@@ -931,7 +936,7 @@ body.term #screenView #view { min-height: 0; }
 #items [aria-expanded="true"] > .tg-disclosure::after { content: " ▾"; }
 #items .tool-group-toggle .tg-head { grid-column: 1; grid-row: 1; display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 650; color: var(--fg-hi); }
 #items .tool-group-toggle .tg-ok { color: var(--status-done); font-weight: 800; flex: none; }
-#items .tool-group-toggle .tg-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#items .tool-group-toggle .tg-title { min-width: 0; overflow-wrap: anywhere; }
 #items .tool-group-toggle .tg-pills { grid-column: 1 / -1; grid-row: 2; display: flex; flex-wrap: wrap; gap: 5px; }
 #items .tool-group-toggle .tg-pill {
   font-size: 10.5px; font-weight: 650; line-height: 1.3; padding: 2px 8px; border-radius: 999px;
@@ -946,3 +951,10 @@ body.term #screenView #view { min-height: 0; }
 .tool-exit[data-ok="true"] { color: var(--status-done); }
 .toolrow.tool-live .tcmd { border-color: var(--status-wait-tint); }
 :root[data-theme="light"] .human .bubble { background: var(--accent-text); color: var(--s1); }
+
+@media (max-height: 530px) and (orientation: landscape) {
+  body.conv.chatmode:not(.fusion) > header { gap: 3px 6px; }
+  body.land:not(.wide).conv.chatmode:not(.fusion) #title { min-width: 54px; }
+  body.land:not(.wide).conv.chatmode:not(.fusion) #meters { max-width: 28%; height: 32px; }
+  #sessionQuick button { min-height: 26px; }
+}

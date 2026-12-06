@@ -1,41 +1,57 @@
-import { Component, h } from '../vendor/preact.mjs?v=574';
-import htm from '../vendor/htm.mjs?v=574';
-import { drag, forceCollide, forceSimulation, forceX, forceY, select, zoom, zoomIdentity } from '../vendor/d3-overview.mjs?v=577';
+import { Component, h } from '../vendor/preact.mjs?v=592';
+import htm from '../vendor/htm.mjs?v=592';
+import { drag, forceCollide, forceSimulation, forceX, forceY, select, zoom, zoomIdentity } from '../vendor/d3-overview.mjs?v=592';
 
 const html = htm.bind(h);
+const bridge = globalThis.RaBridge;
 const activeStates = new Set(['wait', 'run', 'done', 'recent', 'err']);
-const graphStorageKey = 'overview-graph-pins';
-const radii = { entry: 20, computer: 27, agent: 21, session: 20 };
+const radii = { entry: 20, hub: 23, computer: 27, agent: 21, session: 20 };
 const maxCollisionRadius = 60;
 const pinLimit = 500;
 const graphId = (...parts) => JSON.stringify(parts);
 
-function buildOverviewGraph(computers, sessions, scope = '') {
+function buildOverviewGraph(computers, sessions, scope = '', hub = null) {
   const nodes = [], links = [], entries = new Map(), hosts = new Map(), agents = new Map(), seen = new Set();
   const connect = (parent, node, attributes = {}) => {
     links.push({ id: graphId(parent.id, node.id), source: parent.id, target: node.id, state: node.state, ...attributes });
   };
-  for (const computer of computers) {
+  const getEntry = (key, title) => {
+    let entry = entries.get(key);
+    if (!entry) {
+      entry = { id: key === 'pwa' ? graphId('entry') : graphId('entry', key),
+        kind: 'entry', depth: 0, title, targets: [] };
+      entries.set(key, entry);
+    }
+    return entry;
+  };
+  const hubIds = new Set((hub?.computers || []).map(row => row.id));
+  const hubNode = hub && { id: graphId('hub', hub.id), kind: 'hub', depth: 1, title: hub.name,
+    url: hub.url, onlineCount: hubIds.size, targets: [] };
+  if (hubNode) {
+    nodes.push(hubNode);
+    connect(getEntry('pwa', 'PWA'), hubNode);
+  }
+  const listed = new Map(computers.map(computer => [computer.id, computer]));
+  for (const row of hub?.computers || []) listed.set(row.id, { ...row, ...listed.get(row.id), online: true });
+  for (const computer of listed.values()) {
     if (!computer.online || scope && computer.id !== scope || hosts.has(computer.id)) continue;
-    const host = { id: graphId('computer', computer.id), kind: 'computer', depth: 1,
+    const underHub = hubIds.has(computer.id);
+    const host = { id: graphId('computer', computer.id), kind: 'computer', depth: hubNode ? 2 : 1,
       title: computer.name, comp: computer.id, targets: [], peers: Array.isArray(computer.peers) ? computer.peers : [],
       latency: Number.isFinite(computer.latencyMs) && computer.latencyMs >= 0 ? Math.round(computer.latencyMs) : null };
-    const roots = new Map([['pwa', 'PWA']]);
+    const roots = new Map(underHub && !computer.direct ? [] : [['pwa', 'PWA']]);
     for (const entry of Array.isArray(computer.entries) ? computer.entries : []) {
       if (typeof entry?.id !== 'string' || !entry.id.trim()) continue;
       const id = entry.id.trim().toLowerCase();
       roots.set(id, typeof entry.name === 'string' && entry.name.trim() || roots.get(id) || entry.id.trim());
     }
     host.roots = [...roots].map(([key, title]) => {
-      let entry = entries.get(key);
-      if (!entry) {
-        entry = { id: key === 'pwa' ? graphId('entry') : graphId('entry', key),
-          kind: 'entry', depth: 0, title, targets: [] };
-        entries.set(key, entry);
-      }
+      const entry = getEntry(key, title);
+      if (underHub && key === 'pwa' && !computer.direct) return entry;
       connect(entry, host);
       return entry;
     });
+    if (underHub) { connect(hubNode, host); host.roots.push(hubNode, getEntry('pwa', 'PWA')); }
     hosts.set(computer.id, host);
     nodes.push(host);
   }
@@ -48,16 +64,23 @@ function buildOverviewGraph(computers, sessions, scope = '') {
     const id = graphId('agent', row.comp, row.app);
     let agent = agents.get(id);
     if (!agent) {
-      agent = { id, kind: 'agent', depth: 2, title: row.agentName || row.app, comp: row.comp, targets: [] };
+      agent = { id, kind: 'agent', depth: host.depth + 1, title: row.agentName || row.app, comp: row.comp, targets: [] };
       agents.set(id, agent);
       nodes.push(agent);
       connect(host, agent);
     }
-    const node = { id: graphId('session', row.key), kind: 'session', depth: 3, comp: row.comp,
+    const node = { id: graphId('session', row.key), kind: 'session', depth: agent.depth + 1, comp: row.comp,
       title: row.title, state, targets: [row] };
     nodes.push(node);
     connect(agent, node);
-    for (const owner of [...host.roots, host, agent]) owner.targets.push(row);
+    for (const owner of new Set([...host.roots, host, agent])) owner.targets.push(row);
+  }
+  for (const grant of hub?.peerGrants || []) {
+    const source = hosts.get(grant.source), target = hosts.get(grant.target);
+    if (!source || !target || !hubIds.has(grant.source) || !hubIds.has(grant.target)
+        || !['ra:read', 'ra:read ra:control'].includes(grant.scope)) continue;
+    links.push({ id: graphId('hub-grant', grant.source, grant.target), source: source.id, target: target.id,
+      peer: true, grant: grant.scope });
   }
   for (const host of hosts.values()) for (const peer of new Set(host.peers)) {
     const other = hosts.get(peer);
@@ -68,11 +91,11 @@ function buildOverviewGraph(computers, sessions, scope = '') {
   }
   const byId = (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   const active = seen.size;
-  const graphNodes = active ? [...entries.values(), ...nodes].sort((a, b) => a.depth - b.depth || byId(a, b)) : [];
-  const graphLinks = active ? links.sort(byId) : [];
+  const graphNodes = active || hubNode ? [...entries.values(), ...nodes].sort((a, b) => a.depth - b.depth || byId(a, b)) : [];
+  const graphLinks = graphNodes.length ? links.sort(byId) : [];
   const topology = JSON.stringify([graphNodes.map(n => n.id), graphLinks.map(link => link.id)]);
   const layout = JSON.stringify([topology, graphNodes.map(n => n.title)]);
-  const fingerprint = JSON.stringify([layout, graphNodes.map(n => [n.state, n.latency]), graphLinks.map(link => link.state)]);
+  const fingerprint = JSON.stringify([layout, graphNodes.map(n => [n.state, n.latency, n.onlineCount]), graphLinks.map(link => [link.state, link.grant])]);
   return { nodes: graphNodes, links: graphLinks, active, layout, fingerprint };
 }
 
@@ -114,20 +137,24 @@ const graphCircleLabel = node => {
 const graphGlyphs = {
   entry: 'M-6 -4h12v8H-6z M-3 0l2 2 4-4',
   computer: 'M-7 -5h14v9H-7z M0 4v3m-3 0h6',
+  hub: 'M0 -6l6 3v6l-6 3-6-3v-6z M0 -6V0m-6 3l6-3 6 3',
   agent: 'M-6 -4h12v9H-6z M0 -4v-3m-3 7h.1m5.9 0h.1m-5.1 7h4',
   session: 'M-6 -5h12v8H0l-4 3V3h-2z M-3 -1h6',
 };
 const graphState = state => ({ wait: '待确认', run: '运行中', done: '已完成', recent: '最近完成', err: '执行失败' })[state];
-const graphKind = kind => ({ entry: '入口', computer: '电脑', agent: 'Agent', session: '会话' })[kind];
-const graphText = label => ovT(label);
+const graphKind = kind => ({ entry: '入口', hub: 'Hub', computer: '电脑', agent: 'Agent', session: '会话' })[kind];
+const graphText = label => bridge.translateOverview(label);
 const clampGraph = (n, size, margin) => Math.max(margin, Math.min(size - margin, n));
 
 class OverviewGraph extends Component {
   capture = el => { this.canvas = el; };
 
   componentDidMount() {
-    this.pins = parseGraphPins(store.get(graphStorageKey));
+    this.pins = parseGraphPins(bridge.readGraphPins());
     this.svg = select(this.canvas);
+    this.svg.append('defs').append('marker').attr('id', 'ovGraphGrantArrow').attr('viewBox', '0 0 10 10')
+      .attr('refX', 9).attr('refY', 5).attr('markerWidth', 7).attr('markerHeight', 7).attr('orient', 'auto')
+      .append('path').attr('class', 'ov-graph-grant-arrow').attr('d', 'M0 0L10 5L0 10Z');
     this.viewport = this.svg.append('g').attr('class', 'ov-graph-space');
     this.edges = this.viewport.append('g').attr('class', 'ov-graph-edges');
     this.labels = this.viewport.append('g').attr('class', 'ov-graph-peer-labels');
@@ -165,7 +192,7 @@ class OverviewGraph extends Component {
   }
 
   savePins() {
-    try { store.set(graphStorageKey, JSON.stringify([...this.pins].slice(-pinLimit))); } catch {}
+    try { bridge.writeGraphPins(JSON.stringify([...this.pins].slice(-pinLimit))); } catch {}
   }
 
   dragNode(event, node) {
@@ -217,14 +244,23 @@ class OverviewGraph extends Component {
   };
 
   paintEdges() {
-    this.edgeSelection?.attr('d', ({ source, target, peer }) => clippedGraphEdge(source, target, peer, this.camera?.k));
+    this.edgeSelection?.attr('d', ({ source, target, peer, grant }) => {
+      if (!grant) return clippedGraphEdge(source, target, peer, this.camera?.k);
+      const scale = this.camera?.k || 1, dx = target.x - source.x, dy = target.y - source.y;
+      const length = Math.hypot(dx, dy), radius = radii.computer + 3 / scale;
+      if (length <= 2 * radius) return null;
+      const x = dx / length, y = dy / length;
+      return `M${source.x + x * radius},${source.y + y * radius}Q${(source.x + target.x) / 2 - y * 38},${(source.y + target.y) / 2 + x * 38} ${target.x - x * radius},${target.y - y * radius}`;
+    });
   }
 
   paintPositions = () => {
     this.nodeSelection?.attr('transform', node => `translate(${node.x},${node.y})`);
     this.paintEdges();
-    this.labelSelection?.attr('x', ({ source, target }) => (source.x + target.x) / 2)
-      .attr('y', ({ source, target }) => (source.y + target.y) / 2 - 8);
+    this.labelSelection?.attr('x', ({ source, target, grant }) => (source.x + target.x) / 2 -
+      (grant ? (target.y - source.y) * 26 / (Math.hypot(target.x - source.x, target.y - source.y) || 1) : 0))
+      .attr('y', ({ source, target, grant }) => (source.y + target.y) / 2 +
+        (grant ? (target.x - source.x) * 26 / (Math.hypot(target.x - source.x, target.y - source.y) || 1) : -8));
   };
 
   updateGraph() {
@@ -241,7 +277,7 @@ class OverviewGraph extends Component {
     this.language = language;
 
     if (redraw) this.drawGraph(model);
-    if (!model.active) { this.simulation.stop(); return; }
+    if (!model.active && !model.nodes?.length) { this.simulation.stop(); return; }
     if (relayout) this.layoutGraph(w, h);
     this.paintPositions();
   }
@@ -254,9 +290,11 @@ class OverviewGraph extends Component {
     }));
     const paths = links.map(link => ({ ...link, source: current.get(link.source), target: current.get(link.target) }));
     this.edgeSelection = this.edges.selectAll('path').data(paths, link => link.id).join('path')
-      .attr('class', link => link.peer ? 'peer-edge' : 'tree-edge').attr('data-state', link => link.state || null);
+      .attr('class', link => link.grant ? 'hub-grant-edge' : link.peer ? 'peer-edge' : 'tree-edge')
+      .attr('marker-end', link => link.grant ? 'url(#ovGraphGrantArrow)' : null).attr('data-state', link => link.state || null);
     this.labelSelection = this.labels.selectAll('text').data(paths.filter(link => link.peer), link => link.id).join('text')
-      .text(() => graphText('跨机已连'));
+      .attr('class', link => link.grant ? 'hub-grant-label' : null)
+      .text(link => link.grant ? graphText(link.grant === 'ra:read' ? '只读' : '可控') : graphText('跨机已连'));
     this.nodeSelection = this.circles.selectAll('g').data(current.values(), node => node.id).join(enter => {
       const group = enter.append('g').attr('class', 'ov-graph-node').attr('role', 'button').attr('tabindex', 0)
         .on('click', (event, node) => {
@@ -283,7 +321,7 @@ class OverviewGraph extends Component {
   }
 
   layoutGraph(w, h) {
-    const nodes = this.nodeSelection.data(), rows = [[], [], [], []];
+    const nodes = this.nodeSelection.data(), rows = Array.from({ length: 5 }, () => []);
     this.nodeSelection.select('.ov-graph-node-title').each(function (node) {
       const labelWidth = Math.max(64, this.getComputedTextLength());
       node.collisionRadius = Math.min(maxCollisionRadius, Math.hypot(labelWidth / 2 + 8, radii[node.kind] + 12));
@@ -343,6 +381,7 @@ class OverviewGraph extends Component {
   nodeCaption(node) {
     if (node.kind === 'entry') return graphText('入口');
     if (node.kind === 'computer' && node.latency != null) return `${node.latency}ms`;
+    if (node.kind === 'hub') return `${graphText('在线')} · ${node.onlineCount}`;
     return node.state ? graphText(graphState(node.state)) : '';
   }
 
@@ -353,31 +392,39 @@ class OverviewGraph extends Component {
   openDetails(node) {
     // Detail text can change without invalidating the drawn nodes.
     const rows = this.props.model.nodes.find(item => item.id === node.id)?.targets || [], row = rows[0];
+    const { escapeText: esc } = bridge;
+    if (node.kind === 'hub') {
+      const sheet = bridge.openGraphDetails(`<div class="mainMenuHeader"><h3>${esc(node.title)}</h3></div>
+        <p>${esc(node.url)}</p><p>${graphText('在线电脑')} · ${node.onlineCount}</p>
+        <div class="ov-graph-detail-actions"><button type="button" data-graph-hub>${graphText('打开 Hub 管理')}</button></div>`);
+      sheet.querySelector('[data-graph-hub]').onclick = () => bridge.openHubManagement();
+      return;
+    }
     const status = node.state ? `<span class="ov-graph-state" data-state="${node.state}">${graphText(graphState(node.state))}</span>` : '';
     const selection = rows.length > 1 ? `<label class="ov-graph-target">${graphText('目标会话')}<select data-graph-target>${rows.map((record, index) =>
       `<option value="${index}">${esc(record.title || record.agentName)} · ${esc(record.computerName)}</option>`).join('')}</select></label>` : '';
     const outline = row?.waitText || row?.tasks?.current || row?.last || '';
     const metadata = row ? [row.computerName, row.projName, row.agentName, row.transportText].filter(Boolean).join(' · ') : '';
-    openSheet('ov-graph-detail', `<div class="mainMenuHeader"><h3 class="ovRaw">${esc(node.title)}</h3>${status}</div>
+    const sheet = bridge.openGraphDetails(`<div class="mainMenuHeader"><h3 class="ovRaw">${esc(node.title)}</h3>${status}</div>
       ${node.kind === 'session' ? `<p class="ovRaw">${esc(metadata)}</p>${outline ? `<p class="ov-graph-detail-text ovRaw">${esc(outline)}</p>` : ''}`
         : `<p>${graphText(graphKind(node.kind))}${node.kind === 'computer' && node.latency != null ? ` · ${this.nodeCaption(node)}` : ''} · ${rows.length} ${graphText('活跃会话')}</p>${selection}${rows.length === 1 ? `<p class="ovRaw">${esc(row.title)}</p>` : ''}`}
       <div class="ov-graph-detail-actions">${rows.length ? `<button type="button" data-graph-open>${graphText('打开对话')}</button>` : ''}
         <button type="button" data-graph-locate>${graphText('在列表中定位')}</button></div>`);
-    const chosen = () => rows[Number($('sheet').querySelector('[data-graph-target]')?.value || 0)];
-    const open = $('sheet').querySelector('[data-graph-open]');
-    if (open) open.onclick = () => { const target = chosen(); closeSheet(); this.props.open(target.key); };
-    $('sheet').querySelector('[data-graph-locate]').onclick = () => {
-      closeSheet();
+    const chosen = () => rows[Number(sheet.querySelector('[data-graph-target]')?.value || 0)];
+    const open = sheet.querySelector('[data-graph-open]');
+    if (open) open.onclick = () => { const target = chosen(); bridge.closeGraphDetails(); this.props.open(target.key); };
+    sheet.querySelector('[data-graph-locate]').onclick = () => {
+      bridge.closeGraphDetails();
       this.props.locate(node.kind === 'session' || node.kind === 'agent' ? chosen()?.key : '', node.comp);
     };
   }
 
   render({ model }) {
     return html`<section class="ui-graph" id="ovGraph" aria-label=${graphText('图形视图')}>
-      ${model.active > 0 && html`<div class="ov-graph-controls"><output class="ov-graph-badge" aria-live="polite">${graphText('仅看活跃')} · ${model.active} ${graphText('会话')}</output>
+      ${model.nodes.length > 0 && html`<div class="ov-graph-controls"><output class="ov-graph-badge" aria-live="polite">${graphText('仅看活跃')} · ${model.active} ${graphText('会话')}</output>
         <button type="button" data-graph-reset onClick=${this.resetGraph}>${graphText('重置布局')}</button></div>`}
-      <svg ref=${this.capture} class="ov-graph-canvas" role="group" aria-hidden=${!model.active} aria-label=${graphText('活跃会话图')}></svg>
-      ${!model.active && html`<div class="ov-graph-empty"><strong>${graphText('当前没有活跃会话')}</strong>
+      <svg ref=${this.capture} class="ov-graph-canvas" role="group" aria-hidden=${!model.nodes.length} aria-label=${graphText('活跃会话图')}></svg>
+      ${!model.nodes.length && html`<div class="ov-graph-empty"><strong>${graphText('当前没有活跃会话')}</strong>
         <p>${graphText('没有正在运行的会话。空闲会话仍可在列表中查看。')}</p>
         <button type="button" data-ov="view" data-v="list">${graphText('返回列表')}</button></div>`}
       <div class="ov-graph-legend">${[...activeStates].map(state => html`<span key=${state} data-state=${state}><i aria-hidden="true"></i>${graphText(graphState(state))}</span>`)}<span>${graphText('空闲留列表')}</span></div>
@@ -385,9 +432,6 @@ class OverviewGraph extends Component {
   }
 }
 
-if (typeof document !== 'undefined') {
-  globalThis.RaOverviewGraph = { View: OverviewGraph, build: buildOverviewGraph };
-  if (ovS.view === 'graph') ovRender();
-}
+if (typeof document !== 'undefined') bridge.registerOverviewGraph({ View: OverviewGraph, build: buildOverviewGraph });
 
 export { OverviewGraph, buildOverviewGraph, clippedGraphEdge, parseGraphPins };

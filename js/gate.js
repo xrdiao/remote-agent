@@ -56,9 +56,10 @@ $('gatePaste').onclick = async () => {
   try { $('gateInput').value = (await navigator.clipboard.readText()).trim(); $('gateInput').focus(); }
   catch { $('gateMsg').textContent = I18N.tr('无法读取剪贴板，请长按输入框粘贴'); }
 };
-$('gateHelp').onclick = () => openSheet('pair-help', '<h3>配对遇到问题？</h3><p>在电脑端运行 npm run pair，使用新生成的二维码、链接或完整手动配对码。</p><p>配对码 3 分钟内可重复申请，每个入口都需在电脑配对窗口批准。</p>');
+$('gateHelp').onclick = () => openSheet('pair-help', '<h3>配对遇到问题？</h3><p>在电脑端运行 npm run pair，使用新生成的二维码、链接或完整手动配对码。</p><p>配对码有效期为 3 分钟。请在电脑配对窗口或运行配对命令的终端确认。</p>');
 $('gateRetry').onclick = () => { if (gateRetryFn) gateRetryFn(); else boot(); };
 $('gateComputers').onclick = () => showComputers();
+$('gateMenu').onclick = () => openSheet('gate-menu', `<h3>菜单</h3><div class="pSec">Agent 与连接</div><button class="opt" data-act="hubSettings"><span class="lbl">自建 Hub · Hub 管理</span></button><button class="opt" data-act="copyEntryKey"><span class="lbl">${I18N.tr('复制本入口公钥')}</span></button>`);
 function repairPairing() {
   connGen++;
   clearComputerRetry(currentComputer());

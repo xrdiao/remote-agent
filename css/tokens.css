@@ -8,7 +8,7 @@
   --accent: #8F87FF; --accent-press: #7D74F7; --accent-fg: #0E0C24; --accent-text: #ABA5FF;
   --accent-tint: rgba(143,135,255,.14); --accent-tint-2: rgba(143,135,255,.26);
   --status-wait: #FBBF4D; --status-run: var(--accent); --status-done: #4ADE9B; --status-err: #FF6B6B;
-  --status-idle: var(--fg-4); --status-unknown: var(--fg-3); --status-unknown-border-style: dashed;
+  --status-idle: #8DBBE3; --status-unknown: var(--fg-3); --status-unknown-border-style: dashed;
   --status-run-tint: var(--accent-tint);
   --status-wait-emphasis: var(--status-wait); --status-wait-text: var(--status-wait);
   --status-done-tint: rgba(74,222,155,.14); --status-wait-tint: rgba(251,191,77,.14); --status-err-tint: rgba(255,107,107,.14);
@@ -33,7 +33,7 @@
   --fg: #1D1E21; --fg-hi: #0B0B0D; --fg-2: #45484E; --fg-3: #6C7078; --fg-4: #9599A1;
   --accent: #5B50E8; --accent-press: #4C41D6; --accent-fg: #FFFFFF; --accent-text: #4A3FD4;
   --accent-tint: rgba(91,80,232,.10); --accent-tint-2: rgba(91,80,232,.20);
-  --status-wait: #A15C00; --status-done: #12844F; --status-err: #CC2F2F;
+  --status-wait: #A15C00; --status-done: #12844F; --status-err: #CC2F2F; --status-idle: #3973A3;
   --status-wait-emphasis: #D98200; --status-wait-text: #8A4E00;
   --status-done-tint: rgba(18,132,79,.10); --status-wait-tint: rgba(161,92,0,.10); --status-err-tint: rgba(204,47,47,.10);
   --status-wait-raised-tint: rgba(240,160,30,.18); --status-wait-badge-tint: rgba(240,160,30,.22);

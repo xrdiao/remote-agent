@@ -1,7 +1,8 @@
-import { Component, h, render } from '../vendor/preact.mjs?v=574';
-import htm from '../vendor/htm.mjs?v=574';
+import { Component, h, render } from '../vendor/preact.mjs?v=592';
+import htm from '../vendor/htm.mjs?v=592';
 
 const html = htm.bind(h);
+const bridge = globalThis.RaBridge;
 
 // The expanded session still owns its live textarea, attachments, and held
 // microphone. Preact owns the card, and the composer keeps its existing DOM.
@@ -11,7 +12,7 @@ class CardBody extends Component {
   componentDidUpdate() { this.paint(); }
   paint() {
     if (this.previous !== this.props.content) {
-      ovPatch(this.node, this.props.content);
+      bridge.patchOverviewCard(this.node, this.props.content);
       this.previous = this.props.content;
     }
   }
@@ -62,5 +63,4 @@ function ViewSwitch({ view, list, graph }) {
       aria-pressed=${view === value}>${value === 'list' ? list : graph}</button>`);
 }
 
-globalThis.RaOverviewViews = { html, render, CardBody, Markup, SectionHeading, StatusPills, OverviewTabs, OverviewFilters, ViewSwitch };
-ovRender();
+bridge.registerOverviewViews({ html, render, CardBody, Markup, SectionHeading, StatusPills, OverviewTabs, OverviewFilters, ViewSwitch });
