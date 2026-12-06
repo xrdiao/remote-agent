@@ -3,6 +3,7 @@ import { workspaceAllowsSession } from '../../../integrations/ra-mcp/workspace.m
 import { evidence, TASK_ADAPTER_VERSION, taskBinding } from '../../../integrations/ra-mcp/task-adapter.mjs';
 import { compatibilitySnapshot } from '../../compatibility.mjs';
 import { acpError } from '../../shared/acp-stdio-client.mjs';
+import { mergeAcpCapabilities } from '../../shared/acp-capabilities.mjs';
 import { acpWaiting } from '../../shared/acp-elicitation.mjs';
 import { GROK_TRANSPORT, GROK_WINDOW, requestIdValue } from './client.mjs';
 import { createGrokDriver, grokTurnIds, unsupportedGrok } from './driver.mjs';
@@ -122,7 +123,7 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
       const actions = Object.fromEntries(['list_sessions','read_history','create_session','create_task','send','queue',
         'cancel','approve','read_settings','write_settings','manage_session','close'].map(name => [name, native.available ? support : unavailable]));
       Object.assign(actions, { steer: limited, question: limited, archive: limited, fast: limited, attachments: limited,
-        editor_sessions: editorLimit, shared_session_directory: { ...limited, reason: 'grok_native_session_stores_separate' } });
+        effort: native.available ? support : unavailable, editor_sessions: editorLimit, shared_session_directory: { ...limited, reason: 'grok_native_session_stores_separate' } });
       const compatibility = { ...compatibilitySnapshot(app, GROK_TRANSPORT, { versions: { cli: native.version },
         actions, reason: native.reason || 'native_interface_not_observed' }),
         protected: native.protected, protocol_version: native.protocolVersion,
@@ -315,34 +316,13 @@ export function withGrokTask(definition, window, backend = createGrokTask()) {
     async probeRuntime(context) {
       if (context.legacyCursorSessions) return window.probeRuntime(context);
       const [legacy, native] = await Promise.all([window.probeRuntime(context), backend.probeRuntime(context)]);
-      const report = legacy.legacy;
-      const ready = native.available || legacy.ready;
       const desktopCompatibility = legacy.compatibility || [];
-      const supported = Object.fromEntries(Object.entries(native.actions).filter(([, action]) => action.available));
-      return { ...legacy, ready, state: native.available ? 'ready' : legacy.state,
-        sessions: [...native.sessions, ...(legacy.sessions || []).filter(row => row.transportId !== GROK_TRANSPORT)],
+      return { ...mergeAcpCapabilities(legacy, native, { app, transport: GROK_TRANSPORT, address: GROK_WINDOW,
+        desktopTransport: definition.task.transports.window }),
         compatibility: [...desktopCompatibility, native.compatibility,
-          ...(!desktopCompatibility.length && report && !report.service_available ? [
+          ...(!desktopCompatibility.length && legacy.legacy && !legacy.legacy.service_available ? [
             compatibilitySnapshot(app, definition.task.transports.window, { reason: 'native_window_not_ready' }),
-          ] : [])],
-        legacy: report && {
-          ...report, available: native.available || report.available, service_available: native.available || report.service_available,
-          actions: native.available ? { ...report.actions, ...supported } : report.actions,
-          ...(native.available && {
-            unavailable: report.unavailable?.filter(reason => reason !== 'native_service_unavailable'
-              && !supported[reason.replace(/_unavailable$/, '')]),
-            capabilities: { ...report.capabilities, create_session: !!supported.create_session, create_task: !!supported.create_task,
-              send: !!supported.send, read: !!supported.read_history, progress: !!supported.send, cancel: !!supported.cancel,
-              approve: !!supported.approve, approvals: !!supported.approve, queue: !!supported.queue,
-              model: !!supported.read_settings, effort: !!supported.read_settings },
-          }),
-          can_create_session: native.available || report.can_create_session, can_create_task: native.available || report.can_create_task,
-          sessions: [...report.sessions, ...native.sessions.map(row => ({ app, thread_id: row.threadId, window_id: GROK_WINDOW,
-            transport: GROK_TRANSPORT, workspace: row.projectPath, title: row.session.title, busy: row.session.busy,
-            waiting: row.session.waiting, sendable: !row.session.busy && !row.session.waiting }))],
-          acp: { available: native.available, address: GROK_WINDOW, reason: native.reason, actions: native.actions },
-        },
-      };
+          ] : [])] };
     },
     async subscribeSignals(context, notify) {
       const stopWindow = await window.subscribeSignals(context, notify);

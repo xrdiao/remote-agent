@@ -7,6 +7,7 @@ import { devinAcpQueue } from './queue.mjs';
 import { compatibilitySnapshot } from '../../compatibility.mjs';
 import { devinAcp, devinProject, devinReplayResult } from './state.mjs';
 import { manageAcpSession } from '../../shared/acp-session-actions.mjs';
+import { mergeAcpCapabilities } from '../../shared/acp-capabilities.mjs';
 import { acpWaiting } from '../../shared/acp-elicitation.mjs';
 
 const fail = (kind, code) => { throw acpError(kind, code); };
@@ -92,7 +93,24 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
 
   return {
     contractVersion: TASK_ADAPTER_VERSION,
-    probeRuntime: () => driver.runtime.probe(),
+    async probeRuntime(context) {
+      const native = await driver.runtime.probe();
+      let sessions = [], listFailed = false;
+      if (native.available) {
+        try {
+          sessions = (await driver.session.listSessions()).filter(row => {
+            const scope = { app: 'devin', threadId: row.id, workspace: row.cwd, host: '' };
+            return allows(scope) && (context.allowSession?.(scope) ?? true);
+          }).map(row => ({
+            app: 'devin', deviceId: deviceId(context), transportId: DEVIN_ACP, windowId: DEVIN_ACP_WINDOW,
+            threadId: row.id, projectPath: row.cwd,
+            session: { title: row.title, held: !!row.held, sharedDirectory: true,
+              busy: !!row.busy || runtime.active.has(row.id), waiting: acpWaiting(runtime.active.get(row.id)).waiting },
+          }));
+        } catch { listFailed = true; }
+      }
+      return { ...native, sessions, listFailed };
+    },
     async planCreate(input, binding, context) {
       binding = { ...binding, windowId: DEVIN_ACP_WINDOW };
       authorize(binding, context, true);
@@ -249,9 +267,10 @@ export function withDevinAcpTask(definition, window, backend = createDevinAcpTas
       const available = (supported = true) => !native.available
         ? actionState(false, 'temporarily_unavailable', native.reason)
         : supported ? actionState(true, 'supported', 'native_interface_present') : noForeground;
-      const actions = Object.fromEntries(['list_sessions','create_session','create_task','send','read_history','cancel','approve','read_settings','write_settings','queue']
+      const actions = Object.fromEntries(['list_sessions','create_session','create_task','send','read_history','cancel','approve','read_settings','write_settings','queue','archive','rename','manage_session']
         .map(name => [name, available()]));
-      for (const name of ['steer','question','archive','effort','fast','attachments']) actions[name] = available(false);
+      for (const name of ['steer','question','effort','fast','attachments']) actions[name] = available(false);
+      if (native.listFailed) actions.list_sessions = actionState(false, 'degraded', 'native_interface_changed');
       actions.cross_transport_active_interaction = actionState(false, 'unsupported', 'native_session_claimed');
       const supportBoundaries = {
         shared_session_directory: true,
@@ -262,14 +281,11 @@ export function withDevinAcpTask(definition, window, backend = createDevinAcpTas
         ...compatibilitySnapshot('devin', DEVIN_ACP, { versions: { cli: native.version }, actions, reason: native.reason }),
         protocol_version: native.protocolVersion, protected: native.protected, support_boundaries: supportBoundaries,
       }];
-      const ready = native.available || desktop.ready;
-      return { ...desktop, ready, state: ready ? 'ready' : desktop.state, compatibility,
-        legacy: desktop.legacy && { ...desktop.legacy, available: ready, service_available: ready,
-          can_create_session: native.available || desktop.legacy.can_create_session,
-          can_create_task: native.available || desktop.legacy.can_create_task,
-          acp: { available: native.available, address: DEVIN_ACP_WINDOW, actions, reason: native.reason },
-        },
-      };
+      return { ...mergeAcpCapabilities(desktop, { ...native, actions, sessions: native.sessions || [] }, {
+        app: 'devin', transport: DEVIN_ACP, address: DEVIN_ACP_WINDOW, desktopTransport: definition.task.transports.window,
+        preferDesktop: (row, desktopRow) => row.session.held
+          && row.threadId === desktopRow.thread_id && row.projectPath === desktopRow.workspace,
+      }), compatibility };
     },
   };
 }

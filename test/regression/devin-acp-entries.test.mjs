@@ -173,3 +173,29 @@ test('a Devin queued prompt promotes exactly once after its original session bec
     assert.equal(JSON.parse(await fs.readFile(file, 'utf8'))[0].state, 'COMPLETED');
   } finally { clearTimeout(deadline); stop(); }
 });
+
+test('Devin ACP-only capabilities and sessions survive a closed Desktop, without inheriting Desktop actions', async () => {
+  const backend = createDevinAcpTask({ runtime: { active: new Map() }, allows: () => true,
+    driver: {
+      runtime: { async probe() { return { available: true, protocolVersion: 1 }; } },
+      session: { async listSessions() { return [{ id: thread, cwd: projectPath, title: 'ACP session' },
+        { id: 'acp/devin-cli/denied', cwd: projectPath }]; } },
+    },
+  });
+  const task = withDevinAcpTask(definition, {
+    async probeRuntime() { return { app: 'devin', state: 'unavailable', ready: false, compatibility: [],
+      legacy: { available: false, service_available: false, can_create_task: false, sessions: [], capabilities: { steer: true },
+        actions: { send: { available: false }, steer: { available: false } }, unavailable: ['native_service_unavailable', 'send_unavailable'] } }; },
+  }, backend);
+  const routes = createNativeTaskRoutes(() => ({ devin: { definition, task } }));
+  const report = (await routes.discoverNativeApps(device, row => row.threadId === thread)).apps.devin;
+  assert.equal(report.available, true);
+  assert.equal(report.actions.create_task.available, report.can_create_task);
+  assert.equal(report.actions.send.available, report.capabilities.send);
+  assert.equal(report.unavailable.includes('send_unavailable'), false);
+  assert.equal(report.transports['devin:cdp'].available, false);
+  assert.equal(report.sessions.length, 1);
+  assert.equal(report.sessions[0].transport, 'devin:acp');
+  assert.equal(report.sessions[0].capabilities.steer, false);
+  assert.equal(report.sessions[0].actions.archive.available, true);
+});
