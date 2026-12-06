@@ -1,7 +1,7 @@
 import { codexTaskLedger } from './task-ledger.mjs';
 import { readDesktopSession } from '../../shared/read-desktop-session.mjs';
 import { codexSignals } from './task-signals.mjs';
-import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../../integrations/ra-mcp/task-adapter.mjs';
+import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../../agent/task-adapter.mjs';
 
 const protocol = () => import('./task-transport.mjs');
 const directory = () => import('../../shared/desktop-task-runtime.mjs');

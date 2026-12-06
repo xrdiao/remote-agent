@@ -1,6 +1,6 @@
 import { automaticSessionReason, rememberRoutingSettings, routingEffort } from '../../agent/task-routing.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
-import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
+import { TaskAdapterError } from '../../agent/task-adapter.mjs';
 
 const reject = code => { throw new TaskAdapterError('definitely_not_applied', code); };
 

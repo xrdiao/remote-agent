@@ -1,3 +1,4 @@
+import { pruneAcpRecords } from './acp-records.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -9,7 +10,7 @@ import { withSessionMutation } from '../../session/mutation.mjs';
 import { fusionSessionReserved } from '../../fusion/state.mjs';
 import { dispatchCapacity, dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter,
   onDispatchQueueChanged, registerDispatchActivity, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
-import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
+import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
 const same = (a, b) => a.deviceId === b.deviceId && a.projectPath === b.projectPath && a.threadId === b.threadId;
 const validText = text => typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= 16000;
 const view = row => ({ id: row.id, t: row.text, state: row.state,
@@ -33,10 +34,7 @@ export function createPersistentPromptQueue({
   }
   function store(row) {
     const next = new Map(load()).set(row.id, row);
-    for (const entry of next.values()) {
-      if (next.size <= 400) break;
-      if (['COMPLETED', 'CANCELLED', 'FAILED'].includes(entry.state)) next.delete(entry.id);
-    }
+    pruneAcpRecords(next, 400, entry => ['COMPLETED', 'CANCELLED', 'FAILED'].includes(entry.state));
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const temp = file + '.' + randomUUID();
     try {

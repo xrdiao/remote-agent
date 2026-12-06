@@ -1,4 +1,7 @@
-import { acceptAcpTurn, observeAcp } from '../shared/acp-observation.mjs';
+import { acpModeCategories, acpText as textOf, appendAcpUpdate, isAcpToolUpdate,
+  normalizeAcpSettings, rememberAcpTool } from '../shared/acp-session-updates.mjs';
+import { pruneAcpTurnHistory } from '../shared/acp-records.mjs';
+import { acceptAcpTurn, acpProbeDetails, observeAcp } from '../shared/acp-observation.mjs';
 import { observeAcpElicitation, receiveAcpElicitation } from '../shared/acp-elicitation.mjs';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -26,41 +29,24 @@ export async function agyDirectory(value) {
   return canonical;
 }
 
-const kindByCategory = { model: 'model', thought_level: 'effort', mode: 'permission' };
-const choiceRows = list => (Array.isArray(list) ? list : []).flatMap(row => Array.isArray(row?.options) ? row.options : [row]);
-function settings(rows) {
-  const result = {};
-  for (const option of Array.isArray(rows) ? rows : []) {
-    const kind = kindByCategory[option?.category];
-    if (!kind || !idValue(option.id) || typeof option.currentValue !== 'string') continue;
-    const items = choiceRows(option.options).filter(row => idValue(row?.value)).map(row => ({
-      id: row.value, value: row.value, label: String(row.name || row.value), checked: row.value === option.currentValue,
-    }));
-    if (items.some(item => item.checked)) result[kind] = { id: option.id, kind, value: option.currentValue, items };
-  }
-  return result;
-}
+const settings = rows => normalizeAcpSettings(rows, {
+  categories: acpModeCategories, validId: idValue, validCurrent: value => typeof value === 'string',
+  includeDisabled: true, requireCurrentChoice: true,
+});
 
 export const turnId = turn => turn.receiptTurnId || turn.requestId;
 
 const transcriptIdentity = update => update.messageId ?? update.id ?? update._meta?.messageId;
 
-function recordChunk(rows, update) {
-  const type = update.sessionUpdate;
-  const role = { user_message_chunk: 'user', agent_message_chunk: 'assistant', agent_thought_chunk: 'thinking' }[type];
-  if (role && update.content?.type) {
+const replay = {
+  messageId(update) {
     const id = transcriptIdentity(update);
-    const nativeId = idValue(id) ? id : null;
-    const last = rows.at(-1);
-    if (last?.role === role && last.nativeId === nativeId) last.blocks.push(update.content);
-    else rows.push({ id: nativeId || 'agy-replay-' + rows.length, nativeId, role, blocks: [update.content] });
-    return;
-  }
-  if (!['tool_call', 'tool_call_update'].includes(type) || !idValue(update.toolCallId)) return;
-  let row = rows.findLast(item => item.tool?.toolCallId === update.toolCallId);
-  if (!row) rows.push(row = { id: update.toolCallId, nativeId: update.toolCallId, role: 'tool', blocks: [], tool: {} });
-  Object.assign(row.tool, update);
-}
+    return idValue(id) ? id : null;
+  },
+  validToolId: idValue,
+  displayPrefix: 'agy-replay-',
+};
+
 export function agyToolCommand(tool) {
   if (tool?.kind !== 'execute') return;
   const { CommandLine, command } = tool.rawInput || {};
@@ -68,7 +54,6 @@ export function agyToolCommand(tool) {
   const value = CommandLine ?? command;
   return typeof value === 'string' && value.length <= 2000 ? value : undefined;
 }
-const textOf = blocks => blocks.filter(block => block?.type === 'text').map(block => block.text || '').join('');
 
 export class AgyRuntime extends EventEmitter {
   constructor({ connect = AgyClient.connect, home = os.homedir(), ackMs = timing('agy_acceptance') } = {}) {
@@ -117,14 +102,18 @@ export class AgyRuntime extends EventEmitter {
       const client = await this.connect();
       const capabilities = client.info.agentCapabilities || {};
       const reason = client.authRequired ? 'agy_authentication_failed' : '';
+      const details = acpProbeDetails(client);
       if (reason && !this.active.size) {
-        this.unavailable = Object.assign(agyError('temporarily_unavailable', reason), { protected: client.protected });
+        this.unavailable = Object.assign(agyError('temporarily_unavailable', reason), { protected: client.protected, ...details });
         this.recheckAt = Date.now() + timing('agy_reconnect');
         client.close();
       }
       return { available: !reason, reason, protected: client.protected, version: client.info.agentInfo?.version,
-        protocolVersion: client.info.protocolVersion, capabilities };
-    } catch (error) { return { available: false, reason: error.code || 'agy_handshake_failed', protected: error.protected }; }
+        protocolVersion: client.info.protocolVersion, capabilities, ...details };
+    } catch (error) {
+      return { available: false, reason: error.code || 'agy_handshake_failed', protected: error.protected,
+        ...acpProbeDetails(null, error) };
+    }
   }
 
   async list(project) {
@@ -302,10 +291,7 @@ export class AgyRuntime extends EventEmitter {
     this.turns.set(requestId, turn);
     try { await beforeSubmit?.(); }
     catch (error) { this.turns.delete(requestId); this.active.delete(ref.threadId); throw error; }
-    if (this.turns.size > 256) {
-      const oldest = [...this.turns.entries()].find(([, item]) => item.finishedAt);
-      if (oldest) this.turns.delete(oldest[0]);
-    }
+    pruneAcpTurnHistory(this.turns, item => item.finishedAt);
     const user = { id: requestId, nativeId: null, role: 'user', blocks: content, requestId };
     turn.user = textOf(content);
     row.rows.push(user);
@@ -337,7 +323,7 @@ export class AgyRuntime extends EventEmitter {
     const { sessionId, update } = params;
     if (!update || typeof update.sessionUpdate !== 'string') return;
     const loading = this.loading.get(sessionId), session = this.sessions.get(sessionId), turn = this.active.get(sessionId);
-    if (loading?.client === client) { recordChunk(loading.rows, update); return; }
+    if (loading?.client === client) { appendAcpUpdate(loading.rows, update, replay); return; }
     if (!session || session.client !== client) return;
     if (update.sessionUpdate === 'config_option_update') session.config = settings(update.configOptions);
     if (update.sessionUpdate === 'session_info_update' && typeof update.title === 'string') session.title = update.title.slice(0, 200);
@@ -350,11 +336,8 @@ export class AgyRuntime extends EventEmitter {
       if (row && idValue(id) && !turn.nativeMessageId) row.nativeId = turn.nativeMessageId = id;
       this.accept(turn);
     } else {
-      recordChunk(session.rows, update);
-      if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate) && idValue(update.toolCallId)) {
-        const previous = turn.nativeTools.get(update.toolCallId);
-        turn.nativeTools.set(update.toolCallId, { ...previous, ...update });
-      }
+      appendAcpUpdate(session.rows, update, replay);
+      if (isAcpToolUpdate(update) && idValue(update.toolCallId)) rememberAcpTool(turn.nativeTools, update);
       if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
         turn.output = (turn.output + textOf([update.content])).slice(-32000);
         turn.resultId = idValue(transcriptIdentity(update)) ? transcriptIdentity(update) : turn.resultId;

@@ -8,8 +8,8 @@ import { prepareCursorCancel, prepareCursorNativePermission, prepareCursorNative
 import { readDesktopSession } from '../shared/read-desktop-session.mjs';
 import { desktopSignals } from '../shared/desktop-signals.mjs';
 import { retryNativeWindowRead } from '../shared/desktop-task-context.mjs';
-import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
-import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../integrations/ra-mcp/task-adapter.mjs';
+import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
+import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../agent/task-adapter.mjs';
 
 const desktopRuntime = () => import('../shared/desktop-task-runtime.mjs');
 const taskTransport = async () => (await desktopRuntime()).desktopTaskTransport;

@@ -1,7 +1,7 @@
 import { selectBackendTaskSession } from '../../../agent/task-routing.mjs';
 import { nativeDefaultApproval } from '../../../agent/new-task-approval.mjs';
-import { workspaceAllowsSession } from '../../../integrations/ra-mcp/workspace.mjs';
-import { evidence, TASK_ADAPTER_VERSION, taskBinding } from '../../../integrations/ra-mcp/task-adapter.mjs';
+import { workspaceAllowsSession } from '../../../agent/task-workspace.mjs';
+import { evidence, TASK_ADAPTER_VERSION, taskBinding } from '../../../agent/task-adapter.mjs';
 import { compatibilitySnapshot } from '../../compatibility.mjs';
 import { acpError } from '../../shared/acp-stdio-client.mjs';
 import { mergeAcpCapabilities } from '../../shared/acp-capabilities.mjs';
@@ -127,7 +127,7 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
         'cancel','approve','question','read_settings','write_settings','manage_session','close'].map(name => [name, native.available ? support : unavailable]));
       Object.assign(actions, { steer: limited, archive: limited, fast: limited, attachments: limited,
         effort: native.available ? support : unavailable, editor_sessions: editorLimit, shared_session_directory: { ...limited, reason: 'grok_native_session_stores_separate' } });
-      const compatibility = { ...compatibilitySnapshot(app, GROK_TRANSPORT, { versions: { cli: native.version },
+      const compatibility = { ...compatibilitySnapshot(app, GROK_TRANSPORT, { versions: { cli: native.version }, acpDiagnostic: native.acpDiagnostic,
         actions, reason: native.reason || 'native_interface_not_observed' }),
         protected: native.protected, protocol_version: native.protocolVersion,
         support_boundaries: { editor_sessions: editorLimit, history_assistant_ids: 'not_reported_by_native_acp' },

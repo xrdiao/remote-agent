@@ -76,7 +76,12 @@ test('Grok PATH and user bin work without protection and validate the Grok agent
 
 test('Grok authentication is checked when initialize advertises capability before sign-in', async t => {
   const cli = runtime(t, { overrides: { GROK_FIXTURE_AUTH: 'missing' } });
-  assert.deepEqual(await cli.probe(), { available: false, protected: true, version: '2.0.9', reason: 'grok_acp_authentication_required' });
+  const { acpDiagnostic, ...report } = await cli.probe();
+  assert.deepEqual(report, { available: false, protected: true, version: '2.0.9', reason: 'grok_acp_authentication_required' });
+  assert.equal(acpDiagnostic.stage, 'session_list');
+  assert.equal(acpDiagnostic.rpc_code, -32000);
+  assert.equal(acpDiagnostic.cli_version, '2.0.9');
+  assert.equal(acpDiagnostic.version_source, 'version_command');
 });
 
 test('uninstalled and logged-out Grok stay quiet and back off across directory and capability reads', async t => {
@@ -92,10 +97,14 @@ test('uninstalled and logged-out Grok stay quiet and back off across directory a
   await assert.rejects(denied.list(root), { code: 'grok_acp_authentication_required' });
   assert.equal(denied.client, null);
   for (let attempt = 0; attempt < 4; attempt++) {
-    assert.deepEqual(await missing.probe(), { available: false, protected: false, version: undefined,
+    const { acpDiagnostic: missingDiagnostic, ...missingReport } = await missing.probe();
+    const { acpDiagnostic: deniedDiagnostic, ...deniedReport } = await denied.probe();
+    assert.deepEqual(missingReport, { available: false, protected: false, version: undefined,
       reason: 'grok_acp_executable_unavailable' });
-    assert.deepEqual(await denied.probe(), { available: false, protected: true, version: '2.0.9',
+    assert.deepEqual(deniedReport, { available: false, protected: true, version: '2.0.9',
       reason: 'grok_acp_authentication_required' });
+    assert.equal(missingDiagnostic.stage, 'resolve_executable');
+    assert.equal(deniedDiagnostic.stage, 'session_list');
     await assert.rejects(denied.list(root), { code: 'grok_acp_authentication_required' });
   }
   assert.equal(missingConnect.mock.callCount(), 1);

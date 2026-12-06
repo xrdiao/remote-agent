@@ -1,7 +1,7 @@
 import { timing } from '../../task-timing.mjs';
 import { isAbortedOpenCodeRequest } from './requests.mjs';
 import { readOpenCodeTaskCancellation } from './task-cancellation.mjs';
-import { openCodeQuestionRejection, openCodePermissionRejection } from '../../integrations/ra-mcp/questions.mjs';
+import { openCodeQuestionRejection, openCodePermissionRejection } from './questions.mjs';
 
 const str = value => value == null ? '' : String(value);
 

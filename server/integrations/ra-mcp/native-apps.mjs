@@ -5,7 +5,8 @@ import { compatibilityReport } from '../../drivers/compatibility.mjs';
 import { diagnosticEvent, taskDiagnostic, withTaskDiagnostic } from '../../agent/task-diagnostics.mjs';
 import { AGENT_REGISTRY } from '../../agents/registry.mjs';
 import { executionAgentIds, taskAddressCapability } from '../../agents/definitions.mjs';
-import { TaskAdapterError, taskBinding, taskContext } from './task-adapter.mjs';
+import { TaskAdapterError, hasExactEvidence, sameBinding, taskBinding } from '../../agent/task-adapter.mjs';
+import { taskContext } from './task-adapter.mjs';
 import { readDesktopCatalog } from '../../drivers/shared/desktop-task-runtime.mjs';
 
 export const nativeTaskLedger = app => AGENT_REGISTRY[app]?.task?.ledger;
@@ -35,19 +36,6 @@ const submissionResult = (result, pending, failure) => ({
   ...(result.reason ? { reason: result.reason } : {}),
   ...(result.approvalInitialization ? { approval_initialization: result.approvalInitialization } : {}),
 });
-function sameBinding(binding, seen) {
-  return !!seen && seen.app === binding.app && seen.deviceId === binding.deviceId
-    && seen.transportId === binding.transportId && (!binding.threadId || binding.threadId === seen.threadId
-      && binding.windowId === seen.windowId)
-    && (!binding.windowId || binding.windowId === seen.windowId)
-    && (!binding.projectPath || seen.projectPath === binding.projectPath)
-    && (!binding.projectScope || seen.projectScope === binding.projectScope);
-}
-function hasExactEvidence(binding, result) {
-  const proof = result?.proof, seen = result?.binding;
-  return sameBinding(binding, seen) && proof?.source === seen.transportId
-    && !!seen.threadId && proof.exactIds?.threadId === seen.threadId;
-}
 function hasSubmissionEvidence(binding, result, expectedRequestId) {
   const ids = result.proof?.exactIds;
   return hasExactEvidence(binding, result) && !!result.nativeRequestId
@@ -301,7 +289,8 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
     },
     async readNativeSession(device, args, context) {
       const route = selected(args.app, 'readSession', device, args, context.auth, context.deps);
-      return route.adapter.readSession(route.binding, args, { ...route.context, ...context });
+      const deps = { ...context.deps, readSessionHistory: context.deps?.readSessionHistory || readSessionHistory };
+      return route.adapter.readSession(route.binding, args, { ...route.context, ...context, deps });
     },
     validateNativeTask(input) {
       const { task } = adapterFor(input.app, 'validateTask');
@@ -441,3 +430,7 @@ export const {
   readNativeSendAcknowledgement, readNativeProgress, readTaskNativeProgress, cancelNativeTask,
   prepareNativeTaskApproval, prepareNativeTaskQuestion, controlNativeSession,
 } = createNativeTaskRoutes();
+
+function readSessionHistory(row, options) {
+  return import('./session-history.mjs').then(module => module.readSessionHistory(row, options));
+}

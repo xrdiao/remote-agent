@@ -7,8 +7,8 @@ import { claudeDriver, createClaudeDriver } from './driver.mjs';
 import { beginNativeAppend, readMcpNativeAppend,
   updateNativeAppend } from './queue.mjs';
 import { CLAUDE_AUTH_FAILURE, contentText, matchesUser, UUID } from './protocol.mjs';
-import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../integrations/ra-mcp/task-adapter.mjs';
-import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
+import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../agent/task-adapter.mjs';
+import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
 
 const transport = 'claude:agent-sdk';
 const requestUuid = value => typeof value === 'string' && UUID.test(value);

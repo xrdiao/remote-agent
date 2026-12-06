@@ -2,8 +2,25 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { TaskAdapterError } from '../contract.mjs';
+import { acpStage, appendAcpStderr, boundedAcpDiagnostic, executableObservation } from '../../agent/native-process-diagnostics.mjs';
+import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 
 export const acpError = (kind, code, cause) => new TaskAdapterError(kind, code, cause && { cause });
+
+function acpLaunchFailure(error, target, stage) {
+  if (error.acpDiagnostic) return error;
+  const acp = boundedAcpDiagnostic({ ...executableObservation(target?.file, target?.protected ?? error.protected),
+    stage, outcome: 'failed', system_code: error.cause?.code || error.code });
+  diagnosticEvent('native_acp', { reason: error, acp });
+  return Object.assign(error, { acpDiagnostic: acp });
+}
+
+export async function resolveAcpExecutable(executable, options) {
+  try { return await executable(options); }
+  catch (error) { throw acpLaunchFailure(error, undefined, 'resolve_executable'); }
+}
+
+export function acpSpawnFailure(error, target) { return acpLaunchFailure(error, target, 'spawn').acpDiagnostic; }
 
 export class AcpStdioClient extends EventEmitter {
   constructor(child, { requestMs, prefix, classifyError }) {
@@ -15,13 +32,51 @@ export class AcpStdioClient extends EventEmitter {
     this.generation = randomUUID();
     this.pending = new Map();
     this.maxFrame = 32 * 1024 * 1024;
-    child.stderr.resume();
-    child.stdin.on('error', error => this.fail(error));
-    child.on('error', error => this.fail(error));
-    child.once('close', () => this.fail());
+    this.stderrTail = [];
+    this.launch = {};
+    child.stderr.on('data', data => { this.stderrTail = appendAcpStderr(this.stderrTail, data); });
+    child.stdin.on('error', error => this.fail(error, child.pid ? {} : { stage: 'spawn' }));
+    child.on('error', error => this.fail(error, { stage: child.pid ? 'disconnect' : 'spawn' }));
+    child.once('close', (exit_code, signal) => {
+      const processResult = { exit_code, signal };
+      if (!this.closed) this.fail(undefined, processResult);
+      else for (const { trace, stage, outcome } of this.closingTraces || [])
+        this.note(null, stage, outcome, trace, processResult);
+      this.closingTraces = null;
+    });
     this.decoder = new StringDecoder('utf8');
     this.buffer = '';
     child.stdout.on('data', bytes => this.receiveBytes(bytes));
+  }
+
+  identifyLaunch(target) {
+    this.launch = { ...executableObservation(target.file, target.protected),
+      ...(target.version && { cli_version: target.version, version_source: 'version_command' }) };
+  }
+
+  observeInitialize(info) {
+    const observedVersion = info?.agentInfo?.version;
+    this.launch.acp_agent_version = observedVersion;
+    if (!this.launch.cli_version && observedVersion) {
+      this.launch.cli_version = observedVersion;
+      this.launch.version_source = 'acp_initialize';
+    }
+  }
+
+  identity() { return boundedAcpDiagnostic(this.launch); }
+
+  note(error, stage, outcome, trace, processResult) {
+    const acp = boundedAcpDiagnostic({ ...this.launch, ...processResult, stage, outcome,
+      rpc_code: error?.rpcCode, system_code: error?.cause?.code || error?.code, stderr_tail: this.stderrTail });
+    diagnosticEvent('native_acp', { ...(error && { reason: error }), acp }, trace || null);
+    if (error) error.acpDiagnostic = acp;
+    return acp;
+  }
+
+  initializeFailure(error) {
+    if (!error.acpDiagnostic) this.note(error, 'initialize', 'failed', currentTaskDiagnostic());
+    this.close();
+    return error.acpDiagnostic;
   }
 
   receiveBytes(bytes) {
@@ -55,10 +110,14 @@ export class AcpStdioClient extends EventEmitter {
     if (row.error) {
       const error = this.classifyError(row.error);
       this.authenticationRequired ||= error.code === this.prefix + '_authentication_required';
+      this.note(error, pending.stage, 'failed', pending.trace);
+      pending.reject(error);
+    } else if (Object.hasOwn(row, 'result')) pending.resolve(row.result);
+    else {
+      const error = acpError('outcome_unknown', this.invalidReceiptCode);
+      this.note(error, pending.stage, 'failed', pending.trace);
       pending.reject(error);
     }
-    else if (Object.hasOwn(row, 'result')) pending.resolve(row.result);
-    else pending.reject(acpError('outcome_unknown', this.invalidReceiptCode));
   }
 
   get invalidReceiptCode() { return this.prefix + '_receipt_invalid'; }
@@ -70,11 +129,14 @@ export class AcpStdioClient extends EventEmitter {
     if (this.closed) return Promise.reject(acpError('temporarily_unavailable', this.prefix + '_connection_closed'));
     if (this.pending.has(id)) return Promise.reject(acpError('definitely_not_applied', 'operation_id_conflict'));
     return new Promise((resolve, reject) => {
+      const trace = currentTaskDiagnostic(), stage = acpStage(method);
       const timer = timeout > 0 && setTimeout(() => {
         this.pending.delete(id);
-        reject(acpError('outcome_unknown', this.receiptTimeoutCode));
+        const error = acpError('outcome_unknown', this.receiptTimeoutCode);
+        this.note(error, stage, 'timeout', trace);
+        reject(error);
       }, timeout);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, stage, trace });
       try { this.write({ id, method, params }); } catch (error) { this.fail(error); }
     });
   }
@@ -88,21 +150,30 @@ export class AcpStdioClient extends EventEmitter {
     this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...packet }) + '\n');
   }
 
-  fail(cause) {
+  fail(cause, processResult = {}, closedLocally = false) {
     if (this.closed) return;
     this.closed = true;
     this.buffer = '';
-    const error = acpError('outcome_unknown', this.disconnectCode, cause);
+    const outcome = closedLocally ? 'interrupted' : 'failed';
+    const closing = this.closingTraces = [];
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
+      const error = acpError('outcome_unknown', this.disconnectCode, cause);
+      const stage = processResult.stage || pending.stage;
+      this.note(error, stage, outcome, pending.trace, processResult);
+      if (pending.trace) closing.push({ trace: pending.trace, stage, outcome });
       pending.reject(error);
     }
     this.pending.clear();
+    if (closedLocally) {
+      const trace = currentTaskDiagnostic();
+      if (trace) closing.push({ trace, stage: 'close', outcome: 'closed' });
+    }
     this.emit('disconnect');
     this.terminate();
   }
 
   terminate() { this.child.kill('SIGTERM'); }
 
-  close() { this.fail(); }
+  close() { this.fail(undefined, {}, true); }
 }

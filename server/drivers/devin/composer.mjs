@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { helpersCall } from '../../page/build.mjs';
 import { normalizeReceiptText } from '../../../lib/shared-rules.mjs';
-import { matchesDevinNativePrompt } from '../../integrations/ra-mcp/devin-receipt.mjs';
+import { matchesDevinNativePrompt } from './prompt-receipt.mjs';
 import { diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { timing } from '../../task-timing.mjs';
 

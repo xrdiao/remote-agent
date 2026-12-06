@@ -1,5 +1,5 @@
-import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
-import { normalizeOpenCodeQuestions, validateOpenCodeAnswers } from '../../integrations/ra-mcp/questions.mjs';
+import { TaskAdapterError } from '../../agent/task-adapter.mjs';
+import { normalizeOpenCodeQuestions, validateOpenCodeAnswers } from './questions.mjs';
 import { isAbortedOpenCodeRequest } from './requests.mjs';
 
 import { sessionRoute } from './native-operations.mjs';

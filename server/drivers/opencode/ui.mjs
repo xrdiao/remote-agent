@@ -20,7 +20,7 @@ import { watchChatUpdates } from '../../agent/updates.mjs';
 import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { SourceRef, projectWritablePath } from '../../session/source-ref.mjs';
-import { normalizeOpenCodeQuestions, validateOpenCodeAnswers } from '../../integrations/ra-mcp/questions.mjs';
+import { normalizeOpenCodeQuestions, validateOpenCodeAnswers } from './questions.mjs';
 import { readOpenCodeGoQuota } from './quota.mjs';
 
 export const capabilities = agentDefinitions.opencode.ui.capabilities;

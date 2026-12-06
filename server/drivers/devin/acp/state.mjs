@@ -1,4 +1,7 @@
-import { acceptAcpTurn, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
+import { acpModeCategories, acpText as textOf, appendAcpUpdate, hasAcpToolProgress,
+  normalizeAcpSettings, rememberAcpTool } from '../../shared/acp-session-updates.mjs';
+import { createAcpRoutingSettings, pruneAcpTurnHistory } from '../../shared/acp-records.mjs';
+import { acceptAcpTurn, acpProbeDetails, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
 import { observeAcpElicitation, receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
 import { EventEmitter } from 'node:events';
 import { realpath, stat } from 'node:fs/promises';
@@ -33,36 +36,15 @@ export async function devinProject(value) {
   return canonical;
 }
 
-const types = { user_message_chunk: 'user', agent_message_chunk: 'assistant', agent_thought_chunk: 'thinking' };
-const textOf = blocks => blocks.filter(block => block?.type === 'text').map(block => block.text || '').join('');
-
-function record(rows, update) {
-  const { sessionUpdate, content, toolCallId, _meta } = update;
-  const role = types[sessionUpdate];
-  if (role && content?.type) {
-    const message = role === 'user' && _meta?.[clientMessage] || _meta?.[eventId];
-    const id = nativeId(message) ? message : null;
-    const last = rows.at(-1);
-    if (last?.role === role && last.nativeId === id) last.blocks.push(content);
-    else rows.push({ id: id || 'devin-stream-' + rows.length, nativeId: id, role, blocks: [content] });
-  } else if (['tool_call','tool_call_update'].includes(sessionUpdate) && nativeId(toolCallId)) {
-    let row = rows.findLast(item => item.tool?.toolCallId === toolCallId);
-    if (!row) rows.push(row = { id: toolCallId, nativeId: toolCallId, role: 'tool', blocks: [], tool: {} });
-    Object.assign(row.tool, update);
-  }
-}
-
-function configuration(options) {
-  const kinds = { model: 'model', mode: 'permission', thought_level: 'effort' };
-  return Object.fromEntries((options || []).flatMap(option => {
-    const kind = kinds[option.category];
-    if (!kind || !nativeId(option.id) || !nativeId(option.currentValue)) return [];
-    const choices = (option.options || []).flatMap(row => row.options || [row])
-      .filter(row => nativeId(row.value) && !row.disabled)
-      .map(row => ({ id: row.value, value: row.value, label: String(row.name || row.value), checked: row.value === option.currentValue }));
-    return [[kind, { id: option.id, kind, value: option.currentValue, items: choices }]];
-  }));
-}
+const replay = {
+  messageId(update, role) {
+    const id = role === 'user' && update._meta?.[clientMessage] || update._meta?.[eventId];
+    return nativeId(id) ? id : null;
+  },
+  validToolId: nativeId,
+  displayPrefix: 'devin-stream-',
+};
+const configuration = options => normalizeAcpSettings(options, { categories: acpModeCategories, validId: nativeId });
 
 // The replay event stream has authoritative user and assistant IDs. A new
 // user boundary, a matching client ID and confirmed terminal reply are separate facts.
@@ -82,7 +64,7 @@ export class DevinAcpRuntime extends EventEmitter {
     this.home = home;
     this.ackMs = ackMs;
     this.active = new Map();
-    this.routingSettings = new Map();
+    this.routingSettings = createAcpRoutingSettings();
     this.turns = new Map();
     this.loading = new Map();
     this.locks = new Set();
@@ -120,23 +102,16 @@ export class DevinAcpRuntime extends EventEmitter {
       client = await this.connect();
       if (client.authenticationRequired) throw unavailable('devin_acp_authentication_required');
       return { available: true, protected: client.protected, version: client.info.agentInfo.version,
-        protocolVersion: client.info.protocolVersion, capabilities: client.info.agentCapabilities };
+        protocolVersion: client.info.protocolVersion, capabilities: client.info.agentCapabilities, ...acpProbeDetails(client) };
     } catch (error) {
       const protectedPath = client?.protected ?? error.protected, version = client?.info?.agentInfo?.version;
       return { available: false, reason: error.code || 'devin_acp_handshake_failed',
-        ...(protectedPath !== undefined && { protected: protectedPath }), ...(version && { version }) };
+        ...(protectedPath !== undefined && { protected: protectedPath }), ...(version && { version }), ...acpProbeDetails(client, error) };
     }
   }
 
   routingConfig(id, project) {
-    const row = this.routingSettings.get(id);
-    return row?.project === project && row.client === this.client && !row.client.closed ? row.config : undefined;
-  }
-
-  rememberRoutingConfig(id, project, client, config) {
-    this.routingSettings.delete(id);
-    this.routingSettings.set(id, { project, client, config });
-    if (this.routingSettings.size > 128) this.routingSettings.delete(this.routingSettings.keys().next().value);
+    return this.routingSettings.read(id, project, this.client);
   }
 
   async list(project) {
@@ -260,7 +235,7 @@ export class DevinAcpRuntime extends EventEmitter {
       client = await this.connect();
       loaded = await this.load(binding, client, mcpServers);
       const result = await mutate(loaded, client);
-      this.rememberRoutingConfig(id, binding.projectPath, client, loaded.config);
+      this.routingSettings.remember(id, binding.projectPath, client, loaded.config);
       return result;
     } finally {
       try { if (loaded && !this.active.has(id)) await this.release(client, id); }
@@ -309,10 +284,7 @@ export class DevinAcpRuntime extends EventEmitter {
       };
       this.active.set(threadId, turn);
       this.turns.set(requestId, turn);
-      if (this.turns.size > 256) {
-        const old = [...this.turns.values()].find(value => value.terminal);
-        if (old) this.turns.delete(old.requestId);
-      }
+      pruneAcpTurnHistory(this.turns, value => value.terminal);
       const wire = client.call('session/prompt', { sessionId: devinNativeId(threadId), prompt: content,
         _meta: { [clientMessage]: requestId } }, { id: requestId, timeout: 0 });
       void wire.then(result => this.finalize(turn, result), error => {
@@ -331,7 +303,7 @@ export class DevinAcpRuntime extends EventEmitter {
   update(client, { method, params }) {
     if (this.client !== client || method !== 'session/update' || !nativeId(params?.sessionId) || !params.update) return;
     const id = devinThread(params.sessionId), update = params.update, loading = this.loading.get(id);
-    if (loading?.client === client) { record(loading.rows, update); return; }
+    if (loading?.client === client) { appendAcpUpdate(loading.rows, update, replay); return; }
     const turn = this.active.get(id);
     if (!turn || turn.client !== client || turn.terminal) return;
     if (update.sessionUpdate === 'user_message_chunk') {
@@ -340,20 +312,20 @@ export class DevinAcpRuntime extends EventEmitter {
     }
     if (update.sessionUpdate === 'config_option_update') {
       turn.config = configuration(update.configOptions);
-      this.rememberRoutingConfig(id, turn.binding.projectPath, client, turn.config);
+      this.routingSettings.remember(id, turn.binding.projectPath, client, turn.config);
     }
     if (update.sessionUpdate === 'agent_message_chunk' && turn.accepted)
       turn.output = (turn.output + textOf([update.content])).slice(-32000);
     if (nativeId(update.toolCallId)) {
-      turn.tools.set(update.toolCallId, { ...turn.tools.get(update.toolCallId), ...update });
+      rememberAcpTool(turn.tools, update);
       const approval = turn.approvals.get(update.toolCallId);
-      if (approval && update.sessionUpdate === 'tool_call_update' && ['in_progress','completed','failed'].includes(update.status)) {
+      if (approval && hasAcpToolProgress(update)) {
         approval.resolve(update.toolCallId);
         turn.approvals.delete(update.toolCallId);
       }
     }
     observeAcpElicitation(turn, update.sessionUpdate);
-    record(turn.rows, update);
+    appendAcpUpdate(turn.rows, update, replay);
     turn.observedAt = Date.now();
     this.changed(turn);
   }

@@ -1,7 +1,7 @@
 import { timing } from '../../task-timing.mjs';
 import crypto from 'node:crypto';
 import { PAGE_SRC } from '../../page/build.mjs';
-import { matchesDevinNativePrompt } from '../../integrations/ra-mcp/devin-receipt.mjs';
+import { matchesDevinNativePrompt } from './prompt-receipt.mjs';
 import { assertNativeProject, call, contextFor, fail, nativeQuestionAnswers, readDesktopPage, readNativeContext,
   samePath, str } from '../shared/desktop-task-context.mjs';
 

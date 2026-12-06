@@ -15,3 +15,8 @@ export function acceptAcpTurn(turn) {
 export function ownsAcpTurn(active, turn) {
   return active.get(turn.binding.threadId) === turn && !turn.terminal && !turn.client.closed;
 }
+
+export function acpProbeDetails(client, error) {
+  const acpDiagnostic = error?.acpDiagnostic || client?.identity?.();
+  return acpDiagnostic ? { acpDiagnostic } : {};
+}

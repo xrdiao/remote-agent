@@ -15,9 +15,9 @@ import { preflightOpenCodeCreate, prepareOpenCodeTaskSettings, routingSettings,
   taskTarget } from './task-settings.mjs';
 import { automaticSessionReason, rememberRoutingSettings } from '../../agent/task-routing.mjs';
 import { nativeDefaultApproval } from '../../agent/new-task-approval.mjs';
-import { normalizeOpenCodeQuestions } from '../../integrations/ra-mcp/questions.mjs';
-import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
-import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../integrations/ra-mcp/task-adapter.mjs';
+import { normalizeOpenCodeQuestions } from './questions.mjs';
+import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
+import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../agent/task-adapter.mjs';
 import { openCodeSignals } from './task-signals.mjs';
 
 const modelName = /^[A-Za-z0-9._:-]+\/[A-Za-z0-9._:+-]+$/;

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { isLocalFileReference, codeBlockHtml, elicitationFields } from '../../lib/shared-rules.mjs';
 import { IS_WIN, normPath, windowsFilePath, posixFilePath, localFilePath, pathKey, samePath, localFileUri, uriFilePath } from '../../lib/platform.mjs';
 import { chatImageReaders, cursorGeneratedImagePath } from './chat-image-sources.mjs';
-import { matchesDevinNativePrompt } from '../integrations/ra-mcp/devin-receipt.mjs';
+import { matchesDevinNativePrompt } from '../drivers/devin/prompt-receipt.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 // The transcript fragments share one closure and retain their declaration order.

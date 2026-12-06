@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { DATA_DIR } from '../../lib/auth.mjs';
-import { publicErrorCode } from '../integrations/ra-mcp/errors.mjs';
+import { publicErrorCode } from './operation-errors.mjs';
+import { boundedAcpDiagnostic } from './native-process-diagnostics.mjs';
 
 const context = new AsyncLocalStorage();
 const require = createRequire(import.meta.url);
@@ -11,9 +12,9 @@ const dayMs = 86_400_000;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const nativeId = /^[\w-][\w.:-]*(?:\/[\w.:-]+)*$/;
 const credential = /^(?:(?:gh[pousr]|github_pat|sk|AKIA)[_-]|bearer[:_])/i;
-const appIds = new Set(['codex', 'claude', 'cursor', 'devin', 'opencode', 'fusion']);
+const appIds = new Set(['codex', 'claude', 'cursor', 'devin', 'opencode', 'agy', 'fusion']);
 const sources = new Set(['mcp', 'pwa', 'hub', 'local']);
-const phases = new Set(['dispatch', 'selection', 'baseline', 'submit', 'receipt', 'state', 'approval', 'cancel', 'reconcile']);
+const phases = new Set(['dispatch', 'selection', 'baseline', 'submit', 'receipt', 'state', 'approval', 'cancel', 'reconcile', 'native_acp']);
 const labels = new Set([
   'operation_started', 'queued_for_dispatch', 'dispatch_started', 'dispatch_preflight', 'dispatch_capacity_full',
   'explicit_continuation', 'explicit_thread', 'explicit_new', 'session_reused', 'session_created', 'session_select_failed',
@@ -92,6 +93,7 @@ export function diagnosticReason(error) {
 
 function eventData(details) {
   const data = {};
+  if (details.acp && typeof details.acp === 'object') data.acp = boundedAcpDiagnostic(details.acp);
   for (const [key, allowed] of Object.entries(categories))
     if (allowed.has(details[key])) data[key] = details[key];
   for (const key of fields.id) {

@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import { diagnosticEvent } from '../../agent/task-diagnostics.mjs';
-import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
+import { TaskAdapterError } from '../../agent/task-adapter.mjs';
 import { claudeProfileReason, cliOption, loadClaudeSdk, readClaudeAgents, readClaudeAuthStatus, readClaudeCliVersion } from './sdk.mjs';
 import { claudeSdkCompatibility } from './compatibility.mjs';
 import { authenticationMessage, CLAUDE_AUTH_FAILURE, contentText, matchesPrompt, matchesUser, questionAnswers, requestSnapshot, terminalState, UUID } from './protocol.mjs';

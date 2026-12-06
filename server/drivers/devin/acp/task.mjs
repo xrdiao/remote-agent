@@ -1,7 +1,7 @@
 import { selectBackendTaskSession } from '../../../agent/task-routing.mjs';
 import { nativeDefaultApproval } from '../../../agent/new-task-approval.mjs';
-import { workspaceAllowsSession } from '../../../integrations/ra-mcp/workspace.mjs';
-import { evidence, TASK_ADAPTER_VERSION, taskBinding } from '../../../integrations/ra-mcp/task-adapter.mjs';
+import { workspaceAllowsSession } from '../../../agent/task-workspace.mjs';
+import { evidence, TASK_ADAPTER_VERSION, taskBinding } from '../../../agent/task-adapter.mjs';
 import { DEVIN_ACP, DEVIN_ACP_WINDOW, acpError, nativeId } from './client.mjs';
 import { createDevinAcpDriver, turnIds, unsupportedAcp } from './driver.mjs';
 import { devinAcpQueue } from './queue.mjs';
@@ -326,7 +326,7 @@ export function withDevinAcpTask(definition, window, backend = createDevinAcpTas
         desktop_to_acp_history: { status: 'supported', requires: 'native_owner_release' },
       };
       const compatibility = [...(desktop.compatibility || []), {
-        ...compatibilitySnapshot('devin', DEVIN_ACP, { versions: { cli: native.version }, actions, reason: native.reason }),
+        ...compatibilitySnapshot('devin', DEVIN_ACP, { versions: { cli: native.version }, acpDiagnostic: native.acpDiagnostic, actions, reason: native.reason }),
         protocol_version: native.protocolVersion, protected: native.protected, support_boundaries: supportBoundaries,
       }];
       return { ...mergeAcpCapabilities(desktop, { ...native, actions, sessions: native.sessions || [] }, {

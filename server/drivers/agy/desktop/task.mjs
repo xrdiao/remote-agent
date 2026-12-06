@@ -1,5 +1,5 @@
 import { evidence, taskBinding } from '../../contract.mjs';
-import { workspaceAllowsSession } from '../../../integrations/ra-mcp/workspace.mjs';
+import { workspaceAllowsSession } from '../../../agent/task-workspace.mjs';
 import { nativeDefaultApproval } from '../../../agent/new-task-approval.mjs';
 import { agyDirectory, idValue, unsupported, rejectUnsupported } from '../state.mjs';
 import { DESKTOP, DESKTOP_WINDOW, agyDesktop, agyDesktopDriver, desktopIds } from './runtime.mjs';

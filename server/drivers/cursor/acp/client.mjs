@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { configuredExecutable } from '../../../../lib/native-executable.mjs';
-import { AcpStdioClient, acpError } from '../../shared/acp-stdio-client.mjs';
+import { AcpStdioClient, acpSpawnFailure, resolveAcpExecutable, acpError } from '../../shared/acp-stdio-client.mjs';
 import { timing } from '../../../task-timing.mjs';
 
 export const GROK_TRANSPORT = 'cursor:acp';
@@ -58,7 +58,7 @@ function classifyError(value) {
 export class GrokAcpClient extends AcpStdioClient {
   static async connect({ env = process.env, cwd, executable = grokExecutable, spawnProcess = spawn,
     requestMs = timing('cursor_acp_rpc') } = {}) {
-    const target = await executable({ env, cwd });
+    const target = await resolveAcpExecutable(executable, { env, cwd });
     let client;
     try {
       client = new GrokAcpClient(spawnProcess(target.file, ['agent', 'stdio'], {
@@ -66,9 +66,11 @@ export class GrokAcpClient extends AcpStdioClient {
       }), { requestMs, prefix: 'grok_acp', classifyError });
       client.protected = target.protected;
       client.version = target.version;
+      client.identifyLaunch(target);
       const info = await client.call('initialize', {
         protocolVersion: 1, clientInfo: { name: 'Remote Agent', version: '1' }, clientCapabilities: {},
       });
+      client.observeInitialize(info);
       const caps = info?.agentCapabilities;
       if (info?.protocolVersion !== 1 || !caps?.loadSession || !caps.sessionCapabilities?.list
           || !caps.sessionCapabilities?.close || !info.authMethods?.some(method => method.id === 'grok.com'))
@@ -76,10 +78,10 @@ export class GrokAcpClient extends AcpStdioClient {
       client.info = info;
       return client;
     } catch (cause) {
-      client?.close();
       const error = ['grok_acp_authentication_required', 'grok_acp_protocol_unsupported'].includes(cause.code)
         ? cause : acpError('temporarily_unavailable', 'grok_acp_handshake_failed', cause);
-      throw Object.assign(error, { protected: target.protected });
+      const acpDiagnostic = client ? client.initializeFailure(cause) : acpSpawnFailure(error, target);
+      throw Object.assign(error, { protected: target.protected, acpDiagnostic });
     }
   }
 }

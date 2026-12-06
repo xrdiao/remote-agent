@@ -1,4 +1,7 @@
-import { acceptAcpTurn, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
+import { acpChoice as choice, acpMessageRole, acpText as grokText, appendAcpUpdate,
+  hasAcpToolProgress, normalizeAcpSettings } from '../../shared/acp-session-updates.mjs';
+import { createAcpRoutingSettings, pruneAcpTurnHistory } from '../../shared/acp-records.mjs';
+import { acceptAcpTurn, acpProbeDetails, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
 import { observeAcpElicitation, receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { EventEmitter } from 'node:events';
@@ -32,37 +35,20 @@ export async function grokProject(value) {
   return directory;
 }
 
-export const grokText = blocks => blocks.filter(block => block?.type === 'text').map(block => block.text || '').join('');
-const roles = { user_message_chunk: 'user', agent_message_chunk: 'assistant', agent_thought_chunk: 'thinking' };
+export { grokText };
 const toolIdValue = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !value.includes('\0');
 const stopStates = { end_turn: 'completed', cancelled: 'cancelled', refusal: 'failed', max_tokens: 'failed', max_turn_requests: 'failed' };
 
-function append(rows, update) {
-  const { sessionUpdate, content, toolCallId } = update;
-  const role = roles[sessionUpdate];
-  if (role && content?.type) {
-    const id = requestIdValue(update._meta?.messageId) ? update._meta.messageId : null;
-    const last = rows.at(-1);
-    if (last?.role === role && last.nativeId === id) last.blocks.push(content);
-    else rows.push({ id: id || 'grok-display-' + rows.length, nativeId: id, role, blocks: [content] });
-  } else if (['tool_call', 'tool_call_update'].includes(sessionUpdate) && toolIdValue(toolCallId)) {
-    let row = rows.findLast(item => item.tool?.toolCallId === toolCallId);
-    if (!row) rows.push(row = { id: toolCallId, nativeId: toolCallId, role: 'tool', blocks: [], tool: {} });
-    Object.assign(row.tool, update);
-  }
-}
+const replay = {
+  messageId: update => requestIdValue(update._meta?.messageId) ? update._meta.messageId : null,
+  validToolId: toolIdValue,
+  displayPrefix: 'grok-display-',
+};
 
-const choice = (value, label, current) => ({ id: value, value, label: String(label || value), checked: current === value });
 function options(result, previous = {}) {
-  const kinds = { model: 'model', thought_level: 'effort' };
-  const configs = Array.isArray(result.configOptions) ? Object.fromEntries(result.configOptions.flatMap(option => {
-    const kind = Object.hasOwn(kinds, option.category) && kinds[option.category];
-    if (!kind || !requestIdValue(option.id) || !requestIdValue(option.currentValue)) return [];
-    const items = (option.options || []).flatMap(group => group.options || [group])
-      .filter(row => requestIdValue(row.value) && !row.disabled)
-      .map(row => choice(row.value, row.name, option.currentValue));
-    return [[kind, { id: option.id, kind, value: option.currentValue, items }]];
-  })) : { ...previous };
+  const configs = Array.isArray(result.configOptions)
+    ? normalizeAcpSettings(result.configOptions, { validId: requestIdValue })
+    : { ...previous };
   const { currentModeId, availableModes } = result.modes || {};
   if (requestIdValue(currentModeId) && Array.isArray(availableModes))
     configs.permission = { id: 'mode', kind: 'permission', value: currentModeId, items: availableModes
@@ -78,7 +64,7 @@ export class GrokAcpRuntime extends EventEmitter {
     this.home = home;
     this.ackMs = ackMs;
     this.active = new Map();
-    this.routingSettings = new Map();
+    this.routingSettings = createAcpRoutingSettings();
     this.turns = new Map();
     this.fresh = new Map();
     this.loaded = new Map();
@@ -112,7 +98,7 @@ export class GrokAcpRuntime extends EventEmitter {
 
   releaseUnauthenticated(client, error) {
     if (client !== this.client || !client.authenticationRequired || this.active.size) return;
-    this.unavailable = Object.assign(error, { protected: client.protected, version: client.version });
+    this.unavailable = Object.assign(error, { protected: client.protected, version: client.version, ...acpProbeDetails(client, error) });
     this.retryAt = Date.now() + timing('cursor_acp_probe');
     client.close();
   }
@@ -132,23 +118,16 @@ export class GrokAcpRuntime extends EventEmitter {
       await this.lastProbe?.pending;
       if (client.authenticationRequired) throw unavailable('grok_acp_authentication_required');
       return { available: true, protected: client.protected, version: client.version, protocolVersion: client.info.protocolVersion,
-        capabilities: client.info.agentCapabilities };
+        capabilities: client.info.agentCapabilities, ...acpProbeDetails(client) };
     } catch (error) {
       if (client) this.releaseUnauthenticated(client, error);
       return { available: false, reason: error.code || 'grok_acp_handshake_failed',
-        protected: client?.protected ?? error.protected, version: client?.version ?? error.version };
+        protected: client?.protected ?? error.protected, version: client?.version ?? error.version, ...acpProbeDetails(client, error) };
     }
   }
 
   routingConfig(id, project) {
-    const row = this.routingSettings.get(id);
-    return row?.project === project && row.client === this.client && !row.client.closed ? row.config : undefined;
-  }
-
-  rememberRoutingConfig(id, project, client, config) {
-    this.routingSettings.delete(id);
-    this.routingSettings.set(id, { project, client, config });
-    if (this.routingSettings.size > 128) this.routingSettings.delete(this.routingSettings.keys().next().value);
+    return this.routingSettings.read(id, project, this.client);
   }
 
   async list(project) {
@@ -239,7 +218,7 @@ export class GrokAcpRuntime extends EventEmitter {
         }
       }
       const result = await action(state, client);
-      this.rememberRoutingConfig(id, binding.projectPath, client, state.config);
+      this.routingSettings.remember(id, binding.projectPath, client, state.config);
       return result;
     } finally {
       this.loaded.delete(id);
@@ -318,10 +297,7 @@ export class GrokAcpRuntime extends EventEmitter {
         acceptance: Promise.withResolvers(), completion: Promise.withResolvers(), observedAt: Date.now(), startedAt: Date.now() };
       this.active.set(id, turn);
       this.turns.set(requestId, turn);
-      if (this.turns.size > 256) {
-        const old = [...this.turns.values()].find(value => value.terminal);
-        if (old) this.turns.delete(old.requestId);
-      }
+      pruneAcpTurnHistory(this.turns, value => value.terminal);
       turn.rows.push({ id: 'grok-submitted-' + requestId, nativeId: null, role: 'user', blocks: content });
       void client.call('session/prompt', { sessionId: rawId(id), prompt: content }, { id: requestId, timeout: 0 })
         .then(result => this.finalize(turn, result), error => this.finish(turn,
@@ -352,18 +328,18 @@ export class GrokAcpRuntime extends EventEmitter {
     }
     if (update.sessionUpdate === 'config_option_update') state.config = options(update, state.config);
     if (state === turn && ['config_option_update', 'current_mode_update'].includes(update.sessionUpdate))
-      this.rememberRoutingConfig(id, turn.binding.projectPath, client, state.config);
-    if (state !== turn) { append(state.rows, update); return; }
+      this.routingSettings.remember(id, turn.binding.projectPath, client, state.config);
+    if (state !== turn) { appendAcpUpdate(state.rows, update, replay); return; }
     if (update.sessionUpdate === 'user_message_chunk') return;
-    if (roles[update.sessionUpdate] || update.sessionUpdate === 'tool_call') acceptAcpTurn(turn);
+    if (acpMessageRole[update.sessionUpdate] || update.sessionUpdate === 'tool_call') acceptAcpTurn(turn);
     if (update.sessionUpdate === 'agent_message_chunk')
       turn.output = (turn.output + grokText([update.content])).slice(-32000);
-    if (update.sessionUpdate === 'tool_call_update' && ['in_progress', 'completed', 'failed'].includes(update.status)) {
+    if (hasAcpToolProgress(update)) {
       turn.approvals.get(update.toolCallId)?.resolve(update.toolCallId);
       turn.approvals.delete(update.toolCallId);
     }
     observeAcpElicitation(turn, update.sessionUpdate);
-    append(turn.rows, update);
+    appendAcpUpdate(turn.rows, update, replay);
     turn.observedAt = Date.now();
     this.changed(turn);
   }

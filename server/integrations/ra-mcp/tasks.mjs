@@ -22,7 +22,7 @@ import { withOperation } from '../../operations.mjs';
 import { DATA_DIR } from '../../../lib/auth.mjs';
 import { IS_WIN } from '../../../lib/platform.mjs';
 import { matchesStoredWindowsProject, windowsProjectPath } from '../../../lib/platform/windows.mjs';
-import { inside } from '../chatgpt/auth.mjs';
+import { insidePath as inside } from '../../../lib/platform.mjs';
 import { createTaskStore, TASK_APPS as APPS } from './task-store.mjs';
 import { workspaceRoot } from './workspace.mjs';
 import { assertTaskTransition, settled, taskStartFailure } from './task-state.mjs';

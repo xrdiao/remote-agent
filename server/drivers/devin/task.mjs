@@ -5,13 +5,13 @@ import { leaseWindow, windowOperationLocked } from '../../window-use.mjs';
 import { devinActionProfileKey, isDevinAcpReceipt, prepareDevinAcpCancel, prepareDevinLegacyCancel, prepareDevinNativePermission,
   prepareDevinNativeQuestion, readDevinActionProfile, readDevinActionProfiles, readDevinProgress,
   devinQueueTextProof, devinRecoveryWindow, readDevinQueuedSubmission, recoverDevinSubmission } from './task-native.mjs';
-import { matchesDevinNativePrompt } from '../../integrations/ra-mcp/devin-receipt.mjs';
+import { matchesDevinNativePrompt } from './prompt-receipt.mjs';
 import { readNativeContext, assertNativeProject } from '../shared/desktop-task-context.mjs';
 import { readDesktopSession } from '../shared/read-desktop-session.mjs';
 import { retryNativeWindowRead } from '../shared/desktop-task-context.mjs';
 import { desktopSignals } from '../shared/desktop-signals.mjs';
-import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
-import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../integrations/ra-mcp/task-adapter.mjs';
+import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
+import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../agent/task-adapter.mjs';
 
 const desktopRuntime = () => import('../shared/desktop-task-runtime.mjs');
 const transportFor = async () => (await desktopRuntime()).desktopTaskTransport;

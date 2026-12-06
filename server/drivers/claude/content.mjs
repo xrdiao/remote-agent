@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chatImageReaders } from '../../page/chat-image-sources.mjs';
 import { openCodeAttachment } from '../opencode/index.mjs';
-import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
+import { TaskAdapterError } from '../../agent/task-adapter.mjs';
 
 const { imageSource } = chatImageReaders();
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);

@@ -1,4 +1,4 @@
-import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
+import { TaskAdapterError } from '../../agent/task-adapter.mjs';
 import { CLAUDE_MODES, claudeSettings } from './settings.mjs';
 
 const unavailable = () => new TaskAdapterError('definitely_not_applied', 'native_setting_not_available');

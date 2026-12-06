@@ -1,7 +1,7 @@
 import { createOpenCodeTaskAdapter, fusionOpenCode, openCodeOverview, openCodeDriver, openCodeUi } from '../drivers/opencode/index.mjs';
 import { cursorDriver, cursorLifecycle, cursorOverview, cursorTask, cursorUi, fusionGrok } from '../drivers/cursor/index.mjs';
 import { devinDriver, devinLifecycle, devinOverview, devinTask, devinUi, fusionDevinAcp } from '../drivers/devin/index.mjs';
-import { defineTaskAdapter } from '../integrations/ra-mcp/task-adapter.mjs';
+import { defineTaskAdapter } from '../agent/task-adapter.mjs';
 import { backgroundCodex, codexDriver, codexOverview, codexTask, codexUi as codex } from '../drivers/codex/index.mjs';
 import { createFusionProviderRegistry, defineFusionProvider } from '../fusion/provider-contract.mjs';
 import { claudeUi as claude, createClaudeTaskAdapter, claudeOverviewHooks, fusionClaude } from '../drivers/claude/index.mjs';

@@ -119,7 +119,10 @@ test('agy distinguishes an absent CLI from a configured wrapper that failed to s
     ...settings, env: { ...env, PATH: bin, RA_AGY_BIN: path.join(missing, 'agy') }, requestMs: 1000,
   }) });
   try {
-    assert.deepEqual(await runtime.probe(), { available: false, reason: 'agy_wrapper_unavailable', protected: true });
+    const { acpDiagnostic, ...report } = await runtime.probe();
+    assert.deepEqual(report, { available: false, reason: 'agy_wrapper_unavailable', protected: true });
+    assert.equal(acpDiagnostic.stage, 'resolve_executable');
+    assert.equal(acpDiagnostic.protected, true);
   } finally { runtime.close(); }
 });
 

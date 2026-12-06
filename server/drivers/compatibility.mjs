@@ -1,4 +1,5 @@
 import { agentDefinitions } from '../agents/definitions.mjs';
+import { boundedAcpDiagnostic } from '../agent/native-process-diagnostics.mjs';
 
 const actionCapabilities = {
   list_sessions: 'listSessions', read_history: 'readSession', create_session: 'createSession',
@@ -36,7 +37,7 @@ export function interfaceMethod(owner, method, label = method) {
 }
 
 export function compatibilitySnapshot(app, transport, {
-  versions = {}, actions = {}, reason = 'native_interface_not_observed',
+  versions = {}, actions = {}, reason = 'native_interface_not_observed', acpDiagnostic,
 } = {}) {
   const capabilities = agentDefinitions[app]?.task?.capabilities || {};
   const version = Object.fromEntries(versionFields.filter(key => Object.hasOwn(versions, key))
@@ -60,7 +61,8 @@ export function compatibilitySnapshot(app, transport, {
   return { transport, versions: version, version_status: status,
     version_reason: status === 'verified' ? '' : status === 'unverified' ? '未验证版本' : '原生版本未读到',
     ...(verified && { verified_actions: verified.actions, verification_evidence: verified.evidence }),
-    observed_at: Date.now(), actions: result };
+    observed_at: Date.now(), actions: result,
+    ...(acpDiagnostic && { acp_diagnostics: boundedAcpDiagnostic(acpDiagnostic) }) };
 }
 
 export function compatibilityReport(app, snapshots) {

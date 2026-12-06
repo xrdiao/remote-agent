@@ -12,7 +12,7 @@ import { ConversationRef } from '../../session/binding.mjs';
 import { helpersCall } from '../../page/build.mjs';
 import { IS_WIN, devinEditorApp } from '../../../lib/platform.mjs';
 import { sameWindowsRealProject } from '../../../lib/platform/windows.mjs';
-import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
+import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
 import { cdpRead } from '../../cdp.mjs';
 import { assertNativeProject, nativeSettingWriter, readNativeContext, inspectNativeWindow, inspectDesktopDispatchWindow,
   readDesktopDispatchSettings, prepareNativeView, createNativeSessionOnView } from './window-session.mjs';

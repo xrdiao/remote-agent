@@ -1,7 +1,8 @@
-import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
+import { TaskAdapterError } from '../../agent/task-adapter.mjs';
 
 export async function readDesktopSession(binding, args, context, row) {
-  const read = context.deps?.readSessionHistory || (await import('../../integrations/ra-mcp/session-history.mjs')).readSessionHistory;
+  const read = context.deps?.readSessionHistory;
+  if (!read) throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
   const { sessionMetadata, ...history } = await read(row, context.observeSession ? { ...args, summaryMetadata: true } : args);
   context.assertDevice();
   const current = await context.selectSession(args);

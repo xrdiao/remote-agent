@@ -1,4 +1,4 @@
-import { TaskAdapterError, evidence, taskBinding } from '../integrations/ra-mcp/task-adapter.mjs';
+import { TaskAdapterError, evidence, taskBinding } from '../agent/task-adapter.mjs';
 
 export { TaskAdapterError, evidence, taskBinding };
 

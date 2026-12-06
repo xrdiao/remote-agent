@@ -4,7 +4,7 @@ import { access, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { configuredExecutable } from '../../../../lib/native-executable.mjs';
-import { acpError, AcpStdioClient } from '../../shared/acp-stdio-client.mjs';
+import { acpError, acpSpawnFailure, resolveAcpExecutable, AcpStdioClient } from '../../shared/acp-stdio-client.mjs';
 import { timing } from '../../../task-timing.mjs';
 
 export { acpError };
@@ -47,15 +47,17 @@ export class DevinAcpClient extends AcpStdioClient {
   }
 
   static async connect({ env = process.env, cwd, executable = devinExecutable, spawnProcess = spawn, requestMs } = {}) {
-    const target = await executable({ env });
+    const target = await resolveAcpExecutable(executable, { env });
     let client;
     try {
       client = new DevinAcpClient(spawnProcess(target.file, ['acp', '--process-model', 'daemon'], {
         cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       }), requestMs);
+      client.identifyLaunch(target);
       const info = await client.call('initialize', {
         protocolVersion: 1, clientInfo: { name: 'Remote Agent', version: '1' }, clientCapabilities: {},
       });
+      client.observeInitialize(info);
       if (info?.protocolVersion !== 1 || info?.agentInfo?.name !== 'affogato' || !info.agentCapabilities?.loadSession
           || !info.agentCapabilities.sessionCapabilities?.list || !info.agentCapabilities.sessionCapabilities?.close)
         throw acpError('unsupported', 'devin_acp_protocol_unsupported');
@@ -63,10 +65,10 @@ export class DevinAcpClient extends AcpStdioClient {
       client.protected = target.protected;
       return client;
     } catch (cause) {
-      client?.close();
       const error = ['devin_acp_authentication_required', 'devin_acp_protocol_unsupported'].includes(cause.code)
         ? cause : acpError('temporarily_unavailable', 'devin_acp_handshake_failed', cause);
-      throw Object.assign(error, { protected: target.protected });
+      const acpDiagnostic = client ? client.initializeFailure(cause) : acpSpawnFailure(error, target);
+      throw Object.assign(error, { protected: target.protected, acpDiagnostic });
     }
   }
 }

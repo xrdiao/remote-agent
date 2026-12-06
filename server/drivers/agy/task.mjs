@@ -1,5 +1,5 @@
-import { TaskAdapterError, evidence, taskBinding, TASK_ADAPTER_VERSION } from '../../integrations/ra-mcp/task-adapter.mjs';
-import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
+import { TaskAdapterError, evidence, taskBinding, TASK_ADAPTER_VERSION } from '../../agent/task-adapter.mjs';
+import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
 import { selectBackendTaskSession } from '../../agent/task-routing.mjs';
 import { nativeDefaultApproval } from '../../agent/new-task-approval.mjs';
 import { AGY, AGY_TRANSPORT, agy, agyDirectory, idValue, unsupported, rejectUnsupported } from './state.mjs';
@@ -132,7 +132,7 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
         catch { actions.list_sessions = { available: false, status: 'degraded', reason: 'native_interface_changed' }; }
       }
       const compatibility = {
-        ...compatibilitySnapshot(AGY, AGY_TRANSPORT, { versions: { cli: native.version },
+        ...compatibilitySnapshot(AGY, AGY_TRANSPORT, { versions: { cli: native.version }, acpDiagnostic: native.acpDiagnostic,
           reason: native.reason || 'native_interface_not_observed', actions: {
             ...actions,
             read_settings: actions.settings, write_settings: actions.settings, manage_session: actions.close,

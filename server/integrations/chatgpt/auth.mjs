@@ -1,3 +1,4 @@
+import { insidePath as inside } from '../../../lib/platform.mjs';
 import { agentDefinitions, sessionTransport } from '../../agents/definitions.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,10 +23,8 @@ export function readPrivateJson(file) {
     return JSON.parse(fs.readFileSync(fd, 'utf8'));
   } finally { fs.closeSync(fd); }
 }
-export function inside(root, target) {
-  const rel = path.relative(root, target);
-  return rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep));
-}
+export { inside };
+
 const alias = v => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(v);
 const permissions = (value, allowed) => Array.isArray(value) && value.length > 0
   && new Set(value).size === value.length && value.every(v => allowed.includes(v));

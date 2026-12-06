@@ -3,7 +3,7 @@ import { executeAgentControl, assertSendMode, readAgentSetting, setAgentSetting 
 import { automaticSessionReason, rememberRoutingSettings, reusableSessionReason, routingEffort } from '../../../agent/task-routing.mjs';
 import { fusionProject } from '../../../fusion/state.mjs';
 import { leaseWindow } from '../../../window-use.mjs';
-import { workspaceAllowsSession } from '../../../integrations/ra-mcp/workspace.mjs';
+import { workspaceAllowsSession } from '../../../agent/task-workspace.mjs';
 import { desktopTaskTransport as transport, desktopTaskWindowGone } from '../../shared/desktop-task-runtime.mjs';
 import { isNativeWindowChange, retryNativeWindowRead } from '../../shared/desktop-task-context.mjs';
 import { normalizeLegacyProgress } from './task-progress-wire.mjs';

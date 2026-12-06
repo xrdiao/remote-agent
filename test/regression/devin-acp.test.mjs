@@ -88,8 +88,10 @@ lines.on('line', line => {
     { code: 'devin_acp_executable_unavailable', protected: true });
   const launchFailed = new DevinAcpRuntime({ connect: options => DevinAcpClient.connect({ ...options,
     env: { RA_DEVIN_BIN: executable, PATH: dir }, requestMs: 1000 }) });
-  assert.deepEqual(await launchFailed.probe(), { available: false, reason: 'devin_acp_handshake_failed',
-    protected: true });
+  const { acpDiagnostic, ...readiness } = await launchFailed.probe();
+  assert.deepEqual(readiness, { available: false, reason: 'devin_acp_handshake_failed', protected: true });
+  assert.deepEqual([acpDiagnostic.stage, acpDiagnostic.exit_code, acpDiagnostic.protected],
+    ['initialize', 2, true]);
   const client = await DevinAcpClient.connect({ env: { RA_DEVIN_BIN: executable, DEVIN_FIXTURE_PROXY: 'keep' }, requestMs: 1000 });
   assert.equal(client.protected, true);
   assert.equal(client.info.agentInfo.version, '3000.16.16');

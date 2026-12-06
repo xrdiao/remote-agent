@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { computerId, DATA_DIR } from '../lib/auth.mjs';
-import { publicErrorCode } from './integrations/ra-mcp/errors.mjs';
+import { publicErrorCode } from './agent/operation-errors.mjs';
 
 const directory = path.join(DATA_DIR, 'control-log');
 const file = path.join(directory, 'recent.sqlite');

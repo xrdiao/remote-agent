@@ -11,7 +11,7 @@ import { IS_WIN, localFilePath, samePath } from '../../../lib/platform.mjs';
 import { overviewSnapshot, mcpOverviewSnapshot } from '../../overview.mjs';
 import { terminalService } from '../../terminal-service.mjs';
 import * as local from '../chatgpt/local-files.mjs';
-import { inside } from '../chatgpt/auth.mjs';
+import { insidePath as inside } from '../../../lib/platform.mjs';
 import { publishWindowsMcpFile, windowsMcpPath } from './platform/windows.mjs';
 import { windowsFileOperation, windowsFileRoot } from './platform/windows-secure-files.mjs';
 import { workspaceAllowsSession, workspaceRestricted, workspaceRoot } from './workspace.mjs';

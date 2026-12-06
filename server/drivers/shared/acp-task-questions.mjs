@@ -1,4 +1,4 @@
-import { evidence } from '../../integrations/ra-mcp/task-adapter.mjs';
+import { evidence } from '../../agent/task-adapter.mjs';
 import { acpTaskQuestionReceipt, submitAcpElicitation } from './acp-elicitation.mjs';
 
 export function answerAcpTaskQuestion(runtime, binding, ready, ids) {

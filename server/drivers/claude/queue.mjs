@@ -5,8 +5,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DATA_DIR, listDevices, needsTotp } from '../../../lib/auth.mjs';
 import { safeHomePath } from '../../agent/project-paths.mjs';
-import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
-import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
+import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
+import { TaskAdapterError } from '../../agent/task-adapter.mjs';
 import { assertNativeSessionUnclaimedByTask } from '../../session/task-ownership.mjs';
 import { fusionSessionReserved } from '../../fusion/state.mjs';
 import { dispatchCapacity, dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter, onDispatchQueueChanged,

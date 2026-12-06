@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { AcpStdioClient, acpError as agyError } from '../shared/acp-stdio-client.mjs';
+import { AcpStdioClient, acpSpawnFailure, resolveAcpExecutable, acpError as agyError } from '../shared/acp-stdio-client.mjs';
 import { timing } from '../../task-timing.mjs';
 import { agyExecutable } from './launcher.mjs';
 
@@ -20,23 +20,26 @@ export class AgyClient extends AcpStdioClient {
   }
 
   static async connect({ executable = agyExecutable, spawnProcess = spawn, env = process.env, cwd, requestMs } = {}) {
-    const { file, protected: protectedPath } = await executable({ env });
+    const target = await resolveAcpExecutable(executable, { env });
+    const { file, protected: protectedPath } = target;
     let client;
     try {
       const child = spawnProcess(file, ['acp'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       client = new AgyClient(child, { requestMs });
       client.protected = protectedPath;
+      client.identifyLaunch(target);
       const init = await client.request('initialize', {
         protocolVersion: 1, clientInfo: { name: 'Remote Agent', version: '1' }, clientCapabilities: {},
       });
+      client.observeInitialize(init);
       if (init?.protocolVersion !== 1) throw agyError('unsupported', 'agy_protocol_unsupported');
       client.info = init;
       return client;
     } catch (cause) {
-      client?.close();
       const error = ['agy_authentication_failed', 'agy_protocol_unsupported'].includes(cause.code)
         ? cause : agyError('temporarily_unavailable', 'agy_handshake_failed', cause);
-      throw Object.assign(error, { protected: protectedPath });
+      const acpDiagnostic = client ? client.initializeFailure(cause) : acpSpawnFailure(error, target);
+      throw Object.assign(error, { protected: protectedPath, acpDiagnostic });
     }
   }
 

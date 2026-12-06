@@ -1,4 +1,4 @@
-import { TaskAdapterError } from '../../integrations/ra-mcp/task-adapter.mjs';
+import { TaskAdapterError } from '../../agent/task-adapter.mjs';
 import { UUID } from './protocol.mjs';
 import { completedClaudeMessage } from './transcript.mjs';
 
