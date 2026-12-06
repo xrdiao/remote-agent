@@ -61,11 +61,11 @@ export function defineAgentDefinitions(entries) {
 export const agentDefinitions = defineAgentDefinitions([
   {
     id: 'cursor', name: 'Cursor', role: 'executor',
-    ui: { overviewOrder: 4, editorBin: 'cursor', chatgpt: { read: true, requiresWindow: true }, project: { grouped: true, exactWindowsCatalog: true, requireConfirmedRoot: true, recoveryCatalog: 'complete' }, chat: { prefetchThinking: true, reopenComposer: true }, menu: { sharedRead: ['model', 'effort'] }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CDP_URL', port: 'CDP_PORT', defaultPort: 9222 }, capabilities: { ...desktopUi } },
+    ui: { overviewOrder: 4, composer: { queueOnBusy: true }, editorBin: 'cursor', chatgpt: { read: true, requiresWindow: true }, project: { grouped: true, exactWindowsCatalog: true, requireConfirmedRoot: true, recoveryCatalog: 'complete' }, chat: { prefetchThinking: true, reopenComposer: true }, menu: { sharedRead: ['model', 'effort'] }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CDP_URL', port: 'CDP_PORT', defaultPort: 9222 }, capabilities: { ...desktopUi } },
     task: { order: 2, catalogOrder: 1, transports: { window: 'cursor:cdp', backend: 'cursor:acp' },
-      addressing: { window: { otherWindows: true, identityScope: 'transport' }, backend: { windowId: 'backend', create: true,
+      addressing: { window: { otherWindows: true, create: true, identityScope: 'transport' }, backend: { windowId: 'backend', create: true,
         identityScope: 'transport', sendModes: ['idle', 'queue'], fencedSubmission: true, directSubmissionFence: true } },
-      createTransport: 'cursor:cdp', desktopDispatch: true, legacyDesktopCallback: true,
+      createTransport: 'cursor:acp', desktopDispatch: true, legacyDesktopCallback: true,
       exactWindowActions: true, generationBound: true, projectlessContext: true, waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
       capabilities: { ...nativeTask, archiveSession: false, nativeQueue: true, steer: true, raQueue: true,
         closeSession: true, sharedSessionDirectory: false, crossTransportActiveInteraction: false } },
@@ -75,7 +75,7 @@ export const agentDefinitions = defineAgentDefinitions([
   },
   {
     id: 'devin', name: 'Devin', role: 'executor',
-    ui: { overviewOrder: 5, editorBin: 'devin', terminalLaunchWithoutProxy: true, resolveTextFileLocally: true, chatgpt: { read: true, requiresWindow: true }, window: { verifyInitialSession: true, recoverEmpty: true }, project: { grouped: true, sessionCwd: true, standaloneRestore: true, recoveryCatalog: 'confirmed-missing', recoveryPrefix: 'acp/devin-cli/', removeByArchive: true }, chat: { nativeDetails: true, queueDeliveryReceipt: true, editReturnsDraft: true, nativeTextQuestion: true }, menu: { threadBoundFast: true, fusionPicker: true, confirmListedModel: true }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'DEVIN_CDP_URL', port: 'DEVIN_CDP_PORT', defaultPort: 9223 },
+    ui: { overviewOrder: 5, composer: { actionProfile: 'devinActions' }, editorBin: 'devin', terminalLaunchWithoutProxy: true, resolveTextFileLocally: true, chatgpt: { read: true, requiresWindow: true }, window: { verifyInitialSession: true, recoverEmpty: true }, project: { grouped: true, sessionCwd: true, standaloneRestore: true, recoveryCatalog: 'confirmed-missing', recoveryPrefix: 'acp/devin-cli/', removeByArchive: true }, chat: { nativeDetails: true, queueDeliveryReceipt: true, editReturnsDraft: true, nativeTextQuestion: true }, menu: { threadBoundFast: true, fusionPicker: true, confirmListedModel: true }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'DEVIN_CDP_URL', port: 'DEVIN_CDP_PORT', defaultPort: 9223 },
       capabilities: { ...desktopUi, fileReferences: true } },
     task: { order: 3, catalogOrder: 2, transports: { window: 'devin:cdp', backend: 'devin:acp' }, desktopDispatch: true, legacyDesktopCallback: true, workspaceTrustRequired: true,
       addressing: { window: { otherWindows: true, create: true }, backend: { windowId: 'backend', create: true, sendModes: ['idle', 'queue'] } },
@@ -86,7 +86,7 @@ export const agentDefinitions = defineAgentDefinitions([
   },
   {
     id: 'codex', name: 'Codex', role: 'executor',
-    ui: { editorBin: 'code', chatgpt: { read: true },
+    ui: { editorBin: 'code', composer: { nativeFollow: 'codex' }, chatgpt: { read: true },
       chat: { nativeSendReceipts: true, retryCapacity: true, editUpdatesQueue: true },
       menu: { threadBoundPermission: true, standaloneFastMenu: true, confirmListedModel: true }, routes: { earlyCatalog: true, backgroundUsage: true, backgroundHistory: true },
       kind: 'headless', connection: true, sessionLibrary: true, cdp: { url: 'CODEX_CDP_URL', port: 'CODEX_CDP_PORT', defaultPort: 9224 },
@@ -102,7 +102,7 @@ export const agentDefinitions = defineAgentDefinitions([
   },
   {
     id: 'opencode', name: 'OpenCode', role: 'executor',
-    ui: { chatgpt: { read: true, send: true }, nativeLauncher: true, kind: 'api', discoverAtStartup: true, applyNativeRouteLeases: true, overviewOrder: 0, connection: true, sessionLibrary: true,
+    ui: { serviceEntry: true, chatgpt: { read: true, send: true }, nativeLauncher: true, kind: 'api', discoverAtStartup: true, applyNativeRouteLeases: true, overviewOrder: 0, connection: true, sessionLibrary: true,
       capabilities: { ...noComposerUi, model: true, effort: true, questions: true, approvals: true, permissionReceipt: true,
         attachments: true, editor: true, terminal: true, usage: false } },
     task: { order: 0, catalogOrder: 3, createTransport: 'opencode:api', transports: { api: 'opencode:api' }, fencedSubmission: true, creationMode: 'new_opencode_session',
@@ -118,7 +118,7 @@ export const agentDefinitions = defineAgentDefinitions([
   },
   {
     id: 'claude', name: 'Claude', role: 'executor',
-    ui: { kind: 'headless', overviewOrder: 1, connection: true, sessionLibrary: true, capabilities: {
+    ui: { kind: 'headless', label: 'Claude Code', serviceEntry: true, onDemand: true, composer: { queueOnBusy: true, append: 'claudeCanAppend' }, overviewOrder: 1, connection: true, sessionLibrary: true, capabilities: {
       ...noComposerUi, model: true, effort: true, fast: true, questions: true, approvals: true, permissionReceipt: true, attachments: true, editor: true, fileReferences: true,
       terminal: true, usage: true, queue: true, queueEdit: true, goalPause: false, goalResume: false,
     } },
@@ -131,7 +131,7 @@ export const agentDefinitions = defineAgentDefinitions([
   },
   {
     id: 'agy', name: 'Antigravity', role: 'executor',
-    ui: { kind: 'headless', nativeLauncher: true, overviewOrder: 3, connection: true, sessionLibrary: true, sessionLibraryByTransport: true, capabilities: {
+    ui: { kind: 'headless', serviceEntry: true, onDemand: true, nativeLauncher: true, overviewOrder: 3, connection: true, sessionLibrary: true, sessionLibraryByTransport: true, capabilities: {
       ...noComposerUi, model: true, effort: true, approvals: true, permissionReceipt: true,
       queue: true, queueEdit: true, attachments: true, fileReferences: true, terminal: true,
     } },
@@ -154,6 +154,12 @@ export function executionAgentIds(definitions = agentDefinitions, order = 'order
     .filter(entry => entry.role === 'executor' && Number.isSafeInteger(entry.task[order]))
     .sort((a, b) => a.task[order] - b.task[order]).map(entry => entry.id);
 }
+
+export const publicAgentCatalog = Object.freeze(Object.values(agentDefinitions).map(({ id, name, role, ui = {} }) => ({
+  app: id, name: ui.label || name, role, ...(ui.connection && { connection: true }),
+  ...(ui.serviceEntry && { service: true }), ...(ui.onDemand && { onDemand: true }),
+  ...(ui.composer && { composer: ui.composer }),
+})));
 
 export const taskAgentIds = Object.freeze(executionAgentIds());
 export const taskCatalogAgentIds = Object.freeze(executionAgentIds(agentDefinitions, 'catalogOrder'));

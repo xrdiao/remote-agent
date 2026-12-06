@@ -148,9 +148,9 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 
 推荐流程：
 
-1. 调用 `list_app_capabilities`，根据实际原生服务、会话和动作能力选择应用。安装了应用、发现窗口、可执行动作与已经验收通过不能互相替代。
+1. 调用 `list_app_capabilities` 读取应用就绪态与任务提交模式。核对具体原生动作时使用 `{app, view: "detail"}`，浏览已授权会话时使用分页的 `list_sessions`。
 2. 对已授权的执行任务，调用 `ra_control({action:"submit_task",params:{app,project_path,prompt,client_request_id}})`。正文只写本轮目标、必要变化或约束、交付或停止条件。复用会话继承已有上下文，新会话只补所缺的必要信息。仅检查或仅切换时，按用户给的条件收尾。原请求和任务记录保留。
-3. 也可提供发现结果中的精确 `window_id` 与 `thread_id`，或传同设备的 `continue_task_id`。省略精确绑定时自动尝试复用同软件、同项目、同原生模型及思考强度的空闲会话，找不到安全匹配时独立创建。`session_policy: "new"` 明确要求创建新会话。
+3. 也可提供发现结果中的精确 `window_id` 与 `thread_id`，或传同设备的 `continue_task_id`。省略精确绑定时自动尝试复用同软件、同项目、同原生模型及思考强度的空闲会话，找不到安全匹配时独立创建。Codex、Devin 和 Cursor/Grok 默认走后台。可以用 `transport` 指定传输，显式选择桌面时也要提供真实 `window_id`。`session_policy: "new"` 明确要求创建新会话。
 4. 交互式状态查询可用 `ra_read` 的 `get_task`，`wait_ms` 可选，范围 0–25000；这可能主动核对并结算任务。真实 webhook 自动回路依赖任务事件，使用原账本和 `read_task_output` 核验已保存结果，不用主动结算冒充自主回调。分别核对 ACK（原生接收回执）、原生终态、功能验收和整体交付。
 5. 原生等待权限或问题时，读取当前结构化 pending request，仅对已授权的确切任务与 request ID 使用 `approve_task`。动作结果和原生状态需要一致。
    ACP 表单按 `pending.fields` 顺序提交 `answers_json`，单选与普通文本可用字符串或单元素数组，多选用字符串数组。使用原 `task_id` 读取后续状态。`UNCONFIRMED` 表示响应已尝试发送，等待原生同回合进展或终态证据。URL 型或其他无法安全映射的表单保留等待并提供原因，只能在 RA 中拒绝，或在原生 Agent 处理。
@@ -181,6 +181,10 @@ Codex、Cursor、Devin 的 `read_session` 返回所选会话的结构化 `messag
 `send_message` 和任务提交支持显式 `when`：`idle` 仅空闲发送，`queue` 请求原生排队，`now` 请求原生立即追加。Codex 使用原生 Steer；Devin 的立即发送遵循原生中断语义；Cursor 不支持 Steer，OpenCode 不支持 Queue/Steer/Fast，直接返回不支持。不会用 Stop 加重发模拟 Steer。
 
 ### 资源概览与会话摘要
+
+`list_app_capabilities` 默认返回 `view: "summary"`，包含应用就绪态、创建能力、提交模式和已观测会话计数。传 `app` 可只探查该应用，`view: "detail"` 增加原生动作、兼容性与传输证据，以及共享规则计算的 `effective_actions`。传 `include_sessions: true` 可附带已授权的会话条目，在 detail 中也附带受限条目。能力探查共用约 3.5 秒等待预算。失败或超时的应用含 `runtime_availability.state: "unknown"` 与原因，计数为 `null`，返回的 `partial` 为 `true`。其他应用仍保留自己的结果。
+
+MCP 动作的对象回执同时给出 `structuredContent` 和兼容的 JSON 文本。`run_command` 和对应的 `operation_status` 回执额外给出 `command_summary`，包含命令退出、超时或终止状态、退出码、耗时，以及两路保留输出的字节数与截断标记。
 
 `ra_read` 的 `get_host_resources` 返回本机 CPU、内存、配对工作区所在文件系统的容量，以及 `nvidia-smi` 能观测到的 GPU。没有可用 GPU 查询时 `gpu` 为空。资源采样和原生能力观察使用约 6 秒缓存。`agents` 提供就绪态、并发上限、占用和已关联任务数。`ready: null` 表示本次未能核实。模型清单来自原生目录或已有的原生配置观察，每个 Agent 最多返回 12 项，`unobserved` 表示当前没有可报告的目录。
 

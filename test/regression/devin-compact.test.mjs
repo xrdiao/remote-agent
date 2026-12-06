@@ -574,7 +574,7 @@ run('legacy ACP queue and queue-now remain distinct from shared ACP steer', asyn
   stages.tracked = false;
   const legacy = session('legacy-acp');
   user(legacy, 'fixture ongoing');
-  const runtime = (await good('read','list_app_capabilities',{})).apps.devin;
+  const runtime = (await good('read','list_app_capabilities',{ app: 'devin', view: 'detail', include_sessions: true })).apps.devin;
   assert.equal(runtime.sessions[0].native_actions.runtime, 'legacy-acp');
   assert.equal(runtime.capabilities.queue, true);
   assert.equal(runtime.capabilities.steer, false);
@@ -729,7 +729,7 @@ run('approval and question with creation unavailable retain the exact Devin bind
   const nativeOnce = row.pending = permission(row, [allowAlways, allowOnce]);
   const waiting = await get(id);
   assert.equal(waiting.pending.native.requestId, 0);
-  const status = (await good('read', 'list_app_capabilities', {})).apps.devin;
+  const status = (await good('read', 'list_app_capabilities', { app: 'devin', view: 'detail', include_sessions: true })).apps.devin;
   assert.equal(status.actions.create_session.available, false);
   assert.equal(status.actions.approve.available, true);
   assert.equal(status.capabilities.questions, true);
@@ -935,7 +935,7 @@ run('dynamic matrix reports missing evidence and rejects unavailable modes witho
   await assert.rejects(native.sendNativeMessage(device, args, auth), { kind: 'unsupported' });
   assert.equal(touches('queue').length, before);
   stages.profileMissing = true;
-  const { apps } = await good('read','list_app_capabilities',{});
+  const { apps } = await good('read','list_app_capabilities',{ app: 'devin', view: 'detail' });
   assert.equal(apps.devin.actions.cancel.status,'UNKNOWN');
   assert.equal(apps.devin.capabilities.queue,false);
   await assert.rejects(native.sendNativeMessage(device, args, auth), { kind: 'temporarily_unavailable' });
@@ -950,7 +950,7 @@ run('Devin start_task can queue behind an owned turn and retains the original bi
     const before = touches('submitPrompt').length, creates = touches('create').length;
     const nativeQueues = touches('queue').length;
     const inputs = { app, project_path: root, when: 'queue' };
-    const staged = await good('control', 'create_task', { ...inputs, prompt: 'queued Devin task' });
+    const staged = await good('control', 'create_task', { ...inputs, window_id: row.windowId, thread_id: row.threadId, prompt: 'queued Devin task' });
     assert.equal(staged.result.next_action, 'start_task');
     const start = { task_id: staged.task_id, client_request_id: 'devin-start-queue' };
     const queued = await good('control', 'start_task', start);

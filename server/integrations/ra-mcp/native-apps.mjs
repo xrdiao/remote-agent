@@ -253,32 +253,40 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
   }
 
   return {
-    async discoverNativeApps(device, allowSession, deps, only, options) {
+    async discoverNativeApps(device, allowSession, deps, only, options = {}) {
+      const { awaitCdpRead, cdpRead } = await import('../../cdp.mjs');
+      const { capabilityRow, unavailableCapabilityRow } = await import('./capability-query.mjs');
+      const { view = 'detail', includeSessions = true, timeoutMs = 3500, signal } = options;
       const catalogIds = executionAgentIds(definitions(), 'catalogOrder').filter(app => !only || only.includes(app));
-      let snapshot;
-      const legacyCatalog = () => snapshot ??= readDesktopCatalog(device, allowSession, deps, options);
-      const reports = await Promise.all(catalogIds.map(app => {
-        const { task } = adapterFor(app, 'probeRuntime');
-        return task.probeRuntime({ ...taskContext(device, undefined, deps), allowSession, legacyCatalog });
-      }));
-      const apps = Object.fromEntries(reports.map((report, index) => [catalogIds[index], { ...wire(report, state => {
-        const { name, definition } = resolveRegistry()[state.app];
-        const ready = state.state === 'ready', actions = state.operations;
-        return {
-          app: state.app, name, available: ready, service_available: ready, actions,
-          can_create_session: !!actions.create_session?.available, can_create_task: !!actions.create_task?.available,
-          task_submission_modes: definition.task.submissionModes || ['idle'],
-          static_capabilities: definition.task.capabilities,
-          runtime_availability: { state: state.state, reason: state.reason, observed_at: state.observedAt,
-            sdk_version: state.sdkVersion, bundled_cli_version: state.bundledCliVersion },
-          sessions: state.sessions.map(ref => ({ ...creationResult({ binding: ref }), app: ref.app,
-            workspace: ref.projectPath, title: ref.session?.title, busy: !!ref.session?.busy, waiting: ref.session?.waiting || '',
-            sendable: !!actions.send?.available && !ref.session?.busy && !ref.session?.waiting })),
-        };
-      }), compatibility: compatibilityReport(catalogIds[index], report.compatibility || []) }]));
-      return { device: typeof device === 'string' ? device : device.id, ready: reports.some(report => report.ready ?? report.state === 'ready'),
-        pending_windows: Math.max(0, ...reports.map(report => report.pendingWindows || 0)),
-        apps, sessions: Object.values(apps).flatMap(app => app.sessions.filter(item => item.sendable)) };
+      const deadline = AbortSignal.timeout(timeoutMs);
+      const probeSignal = signal ? AbortSignal.any([deadline, signal]) : deadline;
+      const projection = { view, includeSessions };
+      const reports = await cdpRead.run(probeSignal, () => Promise.all(catalogIds.map(async app => {
+        const entry = resolveRegistry()[app];
+        let snapshot;
+        const legacyCatalog = () => snapshot ??= readDesktopCatalog(device, allowSession, deps, { ...options, app });
+        try {
+          probeSignal.throwIfAborted();
+          const { task } = adapterFor(app, 'probeRuntime');
+          const report = await awaitCdpRead(task.probeRuntime({
+            ...taskContext(device, undefined, deps), allowSession, legacyCatalog, signal: probeSignal,
+          }));
+          const row = capabilityRow(entry, report, projection, ref => creationResult({ binding: ref }), compatibilityReport);
+          return { app, report, row };
+        } catch {
+          const reason = deadline.aborted ? 'native_capability_probe_timeout' : 'native_capability_probe_failed';
+          return { app, row: unavailableCapabilityRow(entry, reason, projection) };
+        }
+      })));
+      signal?.throwIfAborted();
+      const apps = Object.fromEntries(reports.map(({ app, row }) => [app, row]));
+      const observed = reports.flatMap(({ report }) => report ? [report] : []);
+      const partial = observed.length < reports.length;
+      const ready = only ? Object.values(apps).some(row => row.service_available === true)
+        : observed.some(report => report.ready ?? report.state === 'ready');
+      return { device: typeof device === 'string' ? device : device.id, ready: ready || (partial ? null : false),
+        pending_windows: Math.max(0, ...observed.map(report => report.pendingWindows || 0)), partial, apps,
+        ...(includeSessions && { sessions: Object.values(apps).flatMap(app => app.sessions.filter(item => item.sendable)) }) };
     },
     async hasReadyCursorSession(device, sessions, deps) {
       const { task } = adapterFor('cursor', 'probeRuntime');

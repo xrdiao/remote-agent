@@ -127,12 +127,12 @@ async function within(probe, signal) {
 }
 
 async function applicationSnapshot(id) {
-  const deadline = AbortSignal.timeout(2000);
-  const device = { id };
-  const reports = await Promise.all(taskAgentIds.map(app => within(
-    async () => (await discoverNativeApps(device, workspaceAllowsSession, undefined, [app], { rememberStatus: false })).apps[app], deadline)));
-  const overview = await Promise.resolve().then(() =>
-    overviewSnapshot(id, undefined, null, { headless: true, rememberStatus: false })).catch(() => null);
+  const timeoutMs = 2000;
+  const [catalog, overview] = await Promise.all([
+    discoverNativeApps({ id }, workspaceAllowsSession, undefined, undefined,
+      { view: 'summary', includeSessions: true, timeoutMs, rememberStatus: false }),
+    within(() => overviewSnapshot(id, undefined, null, { headless: true, rememberStatus: false }), AbortSignal.timeout(timeoutMs)),
+  ]);
   const visible = new Map();
   const accept = row => {
     if (row.host || row.dormant || !row.threadId || !workspaceAllowsSession(row)) return;
@@ -140,16 +140,17 @@ async function applicationSnapshot(id) {
     if (!visible.has(key)) visible.set(key, row);
   };
   for (const row of overview?.sessions || []) accept(row);
-  for (const app of reports.filter(Boolean)) for (const row of app.sessions || []) accept({ ...row, threadId: row.thread_id, windowId: row.window_id });
+  for (const app of Object.values(catalog.apps)) for (const row of app.sessions)
+    accept({ ...row, threadId: row.thread_id, windowId: row.window_id });
   const rows = [...visible.values()];
-  const agents = taskAgentIds.map((app, index) => {
+  const agents = taskAgentIds.map(app => {
     const capacity = dispatchCapacity(app, { details: true });
-    return { app, ready: reports[index]?.service_available ?? null, limit: capacity.limit,
+    return { app, ready: catalog.apps[app]?.service_available ?? null, limit: capacity.limit,
       in_use: capacity.inUse, available: capacity.available, active_tasks: new Set(capacity.holders.flat()
         .filter(row => row.taskId || row.attemptId).map(row => row.taskId || row.attemptId)).size, complete: capacity.complete };
   });
   return { observed_at: Date.now(), agents, sessions: { active: rows.filter(row => row.busy || row.waiting).length,
-    waiting: rows.filter(row => row.waiting).length, source: 'native_overview', partial: reports.some(app => !app) || !overview } };
+    waiting: rows.filter(row => row.waiting).length, source: 'native_overview', partial: catalog.partial || !overview } };
 }
 
 export function createHostResourceReader({ hardware = readHardware, applications = applicationSnapshot,

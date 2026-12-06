@@ -181,7 +181,7 @@ async function externalTransitions(c, app) {
     const target = await c.target(app, query + '-target', true);
     c.check(control.thread && target.thread && control.thread !== target.thread && !samePath(control.root, target.root)
       && c.owned.includes(target) && c.owned.includes(control), '目标和对照均为本轮独立项目的真实原生会话');
-    const { apps } = await call('list_app_capabilities', {});
+    const { apps } = await call('list_app_capabilities', { app, view: 'detail', include_sessions: true });
     const capability = apps?.[app];
     if (!capability?.service_available)
       throw blocked('external-native-provider', `${app} 原生服务不可用（${safeCode(capability?.limitations?.[0])}）`);

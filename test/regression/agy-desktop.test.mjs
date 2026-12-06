@@ -400,7 +400,7 @@ test('public desktop MCP and Hub verify a delayed direct submit on the original 
   state.current = nativeId;
   const agents = await remote('read', 'list_agents', {});
   assert.deepEqual(agents.agents.find(row => row.app === 'agy'), { app: 'agy', ready: true });
-  const report = (await remote('read', 'list_app_capabilities', {})).apps.agy;
+  const report = (await remote('read', 'list_app_capabilities', { app: 'agy', view: 'detail' })).apps.agy;
   assert.equal(report.available, true);
   assert.equal(report.compatibility.transports.find(row => row.transport === DESKTOP).protected, true);
   const listed = await remote('read', 'list_sessions', { app: 'agy' });

@@ -23,14 +23,16 @@ export function rememberRoutingSettings({ app, windowId, threadId, workspace, ho
   saveState({ taskSessionSettings: { ...taskSessionSettings, [threadKey]: { ...next, updatedAt: Date.now() } } });
 }
 
-export function automaticSessionReason(target, session, actual) {
+export function automaticSessionReason(target, session, actual, { nativeDefaults = false } = {}) {
   if (session.app !== target.app || fusionProject(session.workspace, session.host || '')?.id !== target.project.id)
     return 'tuple_mismatch';
   const effort = routingEffort(session.app, actual?.effort);
   const targetEffort = routingEffort(target.app, target.effort);
-  if (!actual?.model || effort === undefined || !target.model || targetEffort === undefined)
+  const requireModel = !nativeDefaults || !!target.model;
+  const requireEffort = !nativeDefaults || !!target.effort;
+  if (requireModel && (!actual?.model || !target.model) || requireEffort && (effort === undefined || targetEffort === undefined))
     return 'tuple_unconfirmed';
-  if (actual.model !== target.model || effort !== targetEffort) return 'tuple_mismatch';
+  if (requireModel && actual.model !== target.model || requireEffort && effort !== targetEffort) return 'tuple_mismatch';
   const state = actual.authoritativeStatus === true ? actual : session;
   // A queued predecessor without an active turn must not be overtaken by turn/start.
   if (state.queuePredecessor === true && !state.busy) return 'target_busy';
@@ -39,3 +41,32 @@ export function automaticSessionReason(target, session, actual) {
 }
 
 export const reusableSessionReason = reason => reason === 'exact_tuple_idle' || reason === 'exact_tuple_queue';
+
+// Backends expose their own catalog and observed state. Automatic requests
+// only reuse the transport that would also serve a fresh task.
+export function selectBackendTaskSession(query, sessions, observed, unavailableReason) {
+  const target = query.routing;
+  if (unavailableReason) return { sessions: [], route: {
+    reason: 'native_transport_unavailable', native_reason: unavailableReason,
+  } };
+  const { model, effort } = target;
+  const settings = { ...(model && { model }), ...(effort && { effort }) };
+  const reasons = new Set();
+  let queued;
+  for (const row of [...sessions].sort((a, b) => (b.session.updated || 0) - (a.session.updated || 0))) {
+    const state = observed(row);
+    const session = { ...row.session, app: row.app, workspace: row.projectPath };
+    const reason = automaticSessionReason(target, session, { ...session, ...state, authoritativeStatus: true }, { nativeDefaults: true });
+    if (!reusableSessionReason(reason)) { reasons.add(reason); continue; }
+    if (query.free && !query.free({ app: row.app, windowId: row.windowId, threadId: row.threadId, project: target.project })) {
+      reasons.add('target_busy');
+      continue;
+    }
+    const result = { sessions: [row], route: { window_id: row.windowId || '', thread_id: row.threadId,
+      transport: row.transportId, sessionRoute: 'reused', reason, settings } };
+    if (reason === 'exact_tuple_idle') return result;
+    queued ??= result;
+  }
+  const reason = ['target_busy', 'tuple_unconfirmed', 'tuple_mismatch'].find(value => reasons.has(value)) || 'no_reusable_session';
+  return queued || { sessions: [], route: { reason, settings } };
+}

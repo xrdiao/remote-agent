@@ -1,3 +1,4 @@
+import { selectBackendTaskSession } from '../../../agent/task-routing.mjs';
 import { nativeDefaultApproval } from '../../../agent/new-task-approval.mjs';
 import { workspaceAllowsSession } from '../../../integrations/ra-mcp/workspace.mjs';
 import { evidence, TASK_ADAPTER_VERSION, taskBinding } from '../../../integrations/ra-mcp/task-adapter.mjs';
@@ -138,24 +139,21 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
       context.assertDevice?.();
       if (query.routing && !scope(context).includes('ra:control')) fail('definitely_not_applied', 'scope_required');
       const project = query.routing?.project?.root || query.project_path;
+      let unavailable;
       const rows = await driver.session.listSessions(project).catch(error => {
-        if (missing.has(error.code)) return [];
-        throw error;
+        if (!missing.has(error.code)) throw error;
+        unavailable = error.code;
+        return [];
       });
       const sessions = rows.filter(row => allowed(context, { app, workspace: row.cwd, threadId: row.id, host: '' }))
         .map(row => ref(context, row));
       if (!query.routing) return { sessions };
-      for (const row of sessions) {
+      return selectBackendTaskSession(query, sessions, row => {
         const active = runtime.active.get(row.threadId);
-        const { model, effort, when } = query.routing;
-        const config = active?.config || runtime.fresh.get(row.threadId)?.config;
-        if (model && config?.model?.value !== model || effort && config?.effort?.value !== effort
-            || active && !active.terminal && when !== 'queue'
-            || !(active && when === 'queue') && query.free && !query.free({ app, threadId: row.threadId, project: query.routing.project })) continue;
-        return { sessions: [row], route: { window_id: GROK_WINDOW, thread_id: row.threadId,
-          sessionRoute: 'reused', reason: 'grok_acp_session_reusable', settings: { model, effort } } };
-      }
-      return { sessions: [], route: { reason: 'no_reusable_session' } };
+        const config = active?.config || runtime.fresh.get(row.threadId)?.config || runtime.routingConfig?.(row.threadId, row.projectPath);
+        return { statusKnown: true, queuePredecessor: !!queue.list?.(row)?.length,
+          model: config?.model?.value, effort: config?.effort?.value };
+      }, unavailable);
     },
     async planCreate(input, binding, context) {
       const exact = { ...binding, windowId: GROK_WINDOW };
@@ -318,10 +316,9 @@ export function withGrokTask(definition, window, backend = createGrokTask()) {
     },
     createSession(plan, context) { return route(plan.binding).createSession(plan, context); },
     async listSessions(context, query = {}) {
+      if (query.routing) return backend.listSessions(context, query);
       const native = await backend.listSessions(context, query);
-      if (query.routing && native.route?.thread_id) return native;
       const desktop = await window.listSessions(context, query);
-      if (query.routing) return desktop;
       return { sessions: [...native.sessions, ...desktop.sessions.filter(row => row.transportId !== GROK_TRANSPORT)] };
     },
     async probeRuntime(context) {

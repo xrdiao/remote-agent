@@ -189,7 +189,7 @@ function parameterError(input, params) {
 
 function resultPacket(payload, error = false) {
   return { content: [{ type: 'text', text: JSON.stringify(payload) }], isError: error,
-    ...(error ? { structuredContent: payload } : {}) };
+    ...(obj(payload) && { structuredContent: payload }) };
 }
 
 function candidateReferences(code, candidates) {
@@ -213,10 +213,20 @@ function safeReceipt(row) {
     ...(obj(row.result) && row.result.error ? { result: safeReceipt(row.result) } : {}) };
 }
 
+function commandSummary(result) {
+  return {
+    status: result.timed_out ? 'timed_out' : result.exit_code === null ? 'terminated' : 'exited',
+    exit_code: result.exit_code, duration_ms: result.duration_ms,
+    stdout: { bytes: Buffer.byteLength(result.stdout), truncated: result.stdout_truncated },
+    stderr: { bytes: Buffer.byteLength(result.stderr), truncated: result.stderr_truncated },
+  };
+}
+
 function operationReceipt(row) {
   const receipt = safeReceipt(row);
   const task = receipt.result;
   return { ...receipt, state_source: 'operation_receipt', fresh: false,
+    ...(receipt.name === 'run_command' && task && { command_summary: commandSummary(task) }),
     ...(task?.task_id ? { result: { ...task, state_source: 'operation_task_snapshot', fresh: false } } : {}),
     ...(receipt.state === 'UNKNOWN' ? { waiting_reason: 'operation_outcome_unconfirmed',
       next_action: task?.task_id ? 'get_task' : 'operation_status' } : {}) };

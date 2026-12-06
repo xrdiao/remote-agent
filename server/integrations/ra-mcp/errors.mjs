@@ -46,7 +46,7 @@ const codes = new Set([
   'devin_permission_scope_unverifiable', 'devin_permission_symlink', 'devin_permission_turn_unverifiable', 'expected_sha256_mismatch',
   'file_already_exists', 'file_changed_before_write', 'file_changed_during_read', 'file_too_large',
   'integration_disabled_or_expired', 'integration_identity_changed_restart_required', 'invalid_answers_json',
-  'invalid_app', 'invalid_approval_kind', 'invalid_args', 'invalid_command',
+  'invalid_view', 'invalid_include_sessions', 'invalid_app', 'invalid_approval_kind', 'invalid_args', 'invalid_command',
   'invalid_start_line', 'invalid_end_line', 'invalid_max_bytes', 'invalid_regex', 'invalid_glob', 'invalid_pattern',
   'invalid_max_matches', 'invalid_active_only', 'invalid_workspace', 'invalid_since_seq', 'invalid_tail_lines',
   'invalid_timeout_ms', 'grep_regex_timeout', 'grep_glob_timeout', 'terminal_command_busy', 'terminal_command_unavailable',

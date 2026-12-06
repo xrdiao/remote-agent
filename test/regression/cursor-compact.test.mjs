@@ -316,6 +316,10 @@ const otherDevice = addFixtureDevice('Step 3 Cursor other device');
 const access = { device: paired, scope: 'ra:read ra:control', client: 'cursor-fixture' };
 
 async function rpc(side, action, params, caller = access) {
+  // These fixtures exercise the explicitly selected desktop transport.
+  if (params.app === app && ['create_task', 'submit_task'].includes(action)
+      && !params.window_id && !params.thread_id && (params.session_policy === 'new' || params.new_session === true))
+    params = { ...params, window_id: windowId };
   const result = await dispatchCompact(caller, 'ra_' + side, { action, params });
   return { bad: !!result.isError, value: JSON.parse(result.content[0].text) };
 }
@@ -350,7 +354,7 @@ run('Cursor submit_task queue waits for the exact session and submits the origin
     scenario.rejectBusySend = true;
     const row = createSession();
     runFor(row, 'previous desktop turn');
-    const status = (await good('read', 'list_app_capabilities', {})).apps.cursor;
+    const status = (await good('read', 'list_app_capabilities', { app: 'cursor', view: 'detail', include_sessions: true })).apps.cursor;
     assert.deepEqual(status.task_submission_modes, ['idle', 'queue']);
     assert.equal(status.sessions.find(session => session.thread_id === row.threadId).sendable, false);
     const before = count('send'), creates = count('create');
@@ -729,7 +733,7 @@ run('approval and question with creation unavailable retain the exact Cursor bin
   const nativeApproval = row.request = permission(row);
   const waiting = await get(id);
   assert.equal(waiting.state, 'WAITING');
-  const status = (await good('read', 'list_app_capabilities', {})).apps.cursor;
+  const status = (await good('read', 'list_app_capabilities', { app: 'cursor', view: 'detail', include_sessions: true })).apps.cursor;
   assert.equal(status.actions.create_session.available, false);
   assert.equal(status.actions.approve.available, true);
   assert.equal(status.capabilities.questions, true);
@@ -896,7 +900,7 @@ run('ambiguous composer evidence and unavailable native target do not acknowledg
   assert.equal(count('send'), writes + 1);
   assert(!getStoredTask(paired, value.task_id).native_message_id);
   scenario.unavailable = true;
-  const caps = await good('read', 'list_app_capabilities', {});
+  const caps = await good('read', 'list_app_capabilities', { app: 'cursor', view: 'detail' });
   assert.equal(caps.apps.cursor.actions.send.status, 'UNKNOWN');
   await assert.rejects(sendNativeMessage(paired, { ...ref(value.result.thread_id), message: 'unavailable', operation_id: randomUUID() },
     { scope: 'ra:control' }), { kind: 'temporarily_unavailable', code: 'native_cdp_unavailable' });
@@ -907,7 +911,7 @@ run('creation-only Cursor window advertises creation independently of pending-re
   assert.equal(rows.size, 0);
   const unexpectedLegacyApproval = () => assert.fail('Cursor Task Adapter must not route through the Codex legacy callbacks');
   deps.preparePermission = deps.prepareQuestion = unexpectedLegacyApproval;
-  const status = (await good('read', 'list_app_capabilities', {})).apps.cursor;
+  const status = (await good('read', 'list_app_capabilities', { app: 'cursor', view: 'detail' })).apps.cursor;
   assert.equal(status.actions.create_session.available, true);
   assert.equal(status.actions.approve.available, false);
 });

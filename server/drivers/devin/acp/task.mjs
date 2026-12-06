@@ -1,3 +1,4 @@
+import { selectBackendTaskSession } from '../../../agent/task-routing.mjs';
 import { nativeDefaultApproval } from '../../../agent/new-task-approval.mjs';
 import { workspaceAllowsSession } from '../../../integrations/ra-mcp/workspace.mjs';
 import { evidence, TASK_ADAPTER_VERSION, taskBinding } from '../../../integrations/ra-mcp/task-adapter.mjs';
@@ -93,22 +94,52 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
     };
   }
 
+  const visible = (context, row) => {
+    const scope = { app: 'devin', threadId: row.id, workspace: row.cwd, host: '' };
+    return !row.archived && allows(scope) && (context.auth?.allowSession?.(scope) ?? context.allowSession?.(scope) ?? true);
+  };
+  const ref = (context, row) => {
+    const active = runtime.active.get(row.id);
+    return {
+      app: 'devin', deviceId: deviceId(context), transportId: DEVIN_ACP, windowId: DEVIN_ACP_WINDOW,
+      threadId: row.id, projectPath: row.cwd,
+      session: { title: row.title, held: !!row.held, sharedDirectory: true, updated: row.updatedAt,
+        busy: !!row.busy || Boolean(active && !active.terminal), waiting: acpWaiting(active).waiting,
+        statusKnown: !!row.state || row.held === false },
+    };
+  };
   return {
     contractVersion: TASK_ADAPTER_VERSION,
+    async listSessions(context, query = {}) {
+      if (query.routing && !scope(context).includes('ra:control')) fail('definitely_not_applied', 'scope_required');
+      context.assertDevice?.();
+      const native = await driver.runtime.probe();
+      if (!native.available) return query.routing ? selectBackendTaskSession(query, [], () => ({}), native.reason) : { sessions: [] };
+      const project = query.routing?.project?.root || query.project_path;
+      let rows;
+      try { rows = await driver.session.listSessions(project); }
+      catch (error) {
+        if (!query.routing) return { sessions: [], listFailed: true };
+        if (error.kind !== 'temporarily_unavailable' && error.kind !== 'unsupported'
+            && !String(error.code || '').startsWith('devin_acp_')) throw error;
+        return selectBackendTaskSession(query, [], () => ({}), error.code || 'native_interface_changed');
+      }
+      const sessions = rows.filter(row => visible(context, row)).map(row => ref(context, row));
+      if (!query.routing) return { sessions };
+      return selectBackendTaskSession(query, sessions, row => {
+        const active = runtime.active.get(row.threadId);
+        const config = active?.config || runtime.routingConfig?.(row.threadId, row.projectPath);
+        return { busy: row.session.busy || row.session.held,
+          queuePredecessor: !!devinAcpQueue.list(row).length,
+          model: config?.model?.value, effort: config?.effort?.value };
+      });
+    },
     async probeRuntime(context) {
       const native = await driver.runtime.probe();
       let sessions = [], listFailed = false;
       if (native.available) {
         try {
-          sessions = (await driver.session.listSessions()).filter(row => {
-            const scope = { app: 'devin', threadId: row.id, workspace: row.cwd, host: '' };
-            return allows(scope) && (context.allowSession?.(scope) ?? true);
-          }).map(row => ({
-            app: 'devin', deviceId: deviceId(context), transportId: DEVIN_ACP, windowId: DEVIN_ACP_WINDOW,
-            threadId: row.id, projectPath: row.cwd,
-            session: { title: row.title, held: !!row.held, sharedDirectory: true,
-              busy: !!row.busy || runtime.active.has(row.id), waiting: acpWaiting(runtime.active.get(row.id)).waiting },
-          }));
+          sessions = (await driver.session.listSessions()).filter(row => visible(context, row)).map(row => ref(context, row));
         } catch { listFailed = true; }
       }
       return { ...native, sessions, listFailed };
@@ -268,6 +299,12 @@ export function withDevinAcpTask(definition, window, backend = createDevinAcpTas
       return binding.transportId === DEVIN_ACP ? backend.planCreate(input, binding, context) : window.planCreate(input, context);
     },
     createSession(plan, context) { return choose(plan.binding).createSession(plan, context); },
+    async listSessions(context, query = {}) {
+      if (query.routing) return backend.listSessions(context, query);
+      // The overview already merges the shared Devin directory and preserves
+      // the verified native owner when a Desktop writer holds the session.
+      return window.listSessions(context, query);
+    },
     async subscribeSignals(context, notify) {
       const stopWindow = await window.subscribeSignals(context, notify);
       const stopBackend = backend.subscribeSignals(context, notify);

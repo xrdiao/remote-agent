@@ -300,7 +300,7 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
     return;
   }
 
-  const catalog = value(await read('list_app_capabilities'), 'catalog_read_failed').apps || {};
+  const catalog = value(await read('list_app_capabilities', { view: 'summary' }), 'catalog_read_failed').apps || {};
   for (const app of report.apps) {
     const capability = catalog[app];
     const gateReady = () => block(capability && (capability.available || capability.service_available || capability.can_create_task),

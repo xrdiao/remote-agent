@@ -139,7 +139,8 @@ test('unavailable Antigravity remains quiet, retains protection and leaves the u
   const adapter = createAgyTaskAdapter(agentDefinitions.agy, { runtime: signedOut, allowWorkspace: () => true });
   const access = { device: 'fixture-device', auth: { scope: 'ra:control ra:read' } };
   assert.deepEqual(await adapter.listSessions(access), { sessions: [] });
-  await assert.rejects(adapter.listSessions(access, { routing: { project: { root: home } } }),
-    { code: 'agy_authentication_failed' });
+  assert.deepEqual(await adapter.listSessions(access, { routing: { project: { root: home } } }), {
+    sessions: [], route: { reason: 'native_transport_unavailable', native_reason: 'agy_authentication_failed' },
+  });
   assert.equal(logs(), 0);
 });

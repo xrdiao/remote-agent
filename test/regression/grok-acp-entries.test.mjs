@@ -81,12 +81,12 @@ const create = (routes, extra = {}) => routes.createNativeTaskSession(device, { 
 test('Grok is registered on the exact backend address and keeps the legacy CDP entry and lifecycle', async () => {
   assert.equal(taskTransport(definition.task, 'backend', 'any').transportId, 'cursor:acp');
   assert.equal(taskTransport(definition.task, 'old-window', 'any').transportId, 'cursor:cdp');
-  assert.equal(taskTransport(definition.task).transportId, 'cursor:cdp');
+  assert.equal(taskTransport(definition.task).transportId, 'cursor:acp');
   assert.deepEqual(taskSendModes(app, 'backend', true), ['idle','queue']);
   assert.deepEqual(taskSendModes(app, 'backend'), ['idle','queue']);
   const prepared = prepareTaskInput({ app, window_id: 'backend', project_path: root, prompt: 'isolated prompt' }, {});
   assert(prepared.forced);
-  assert.equal(prepared.args.window_id, 'backend');
+  assert.equal(prepared.args.window_id, undefined);
   assert(AGENT_LIFECYCLES.some(row => row.start === grokQueue.start));
   assert.equal(typeof nativeRoute({ app, nativeTransport: 'backend' }, 'send'), 'function');
   assert.equal(nativeRoute({ app }, 'send'), undefined);

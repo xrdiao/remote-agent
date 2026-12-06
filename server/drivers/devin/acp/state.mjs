@@ -82,6 +82,7 @@ export class DevinAcpRuntime extends EventEmitter {
     this.home = home;
     this.ackMs = ackMs;
     this.active = new Map();
+    this.routingSettings = new Map();
     this.turns = new Map();
     this.loading = new Map();
     this.locks = new Set();
@@ -125,6 +126,17 @@ export class DevinAcpRuntime extends EventEmitter {
       return { available: false, reason: error.code || 'devin_acp_handshake_failed',
         ...(protectedPath !== undefined && { protected: protectedPath }), ...(version && { version }) };
     }
+  }
+
+  routingConfig(id, project) {
+    const row = this.routingSettings.get(id);
+    return row?.project === project && row.client === this.client && !row.client.closed ? row.config : undefined;
+  }
+
+  rememberRoutingConfig(id, project, client, config) {
+    this.routingSettings.delete(id);
+    this.routingSettings.set(id, { project, client, config });
+    if (this.routingSettings.size > 128) this.routingSettings.delete(this.routingSettings.keys().next().value);
   }
 
   async list(project) {
@@ -247,7 +259,9 @@ export class DevinAcpRuntime extends EventEmitter {
       if (meta.held) throw refused('native_session_claimed');
       client = await this.connect();
       loaded = await this.load(binding, client, mcpServers);
-      return await mutate(loaded, client);
+      const result = await mutate(loaded, client);
+      this.rememberRoutingConfig(id, binding.projectPath, client, loaded.config);
+      return result;
     } finally {
       try { if (loaded && !this.active.has(id)) await this.release(client, id); }
       finally { this.locks.delete(id); }
@@ -324,7 +338,10 @@ export class DevinAcpRuntime extends EventEmitter {
       if (update._meta?.[clientMessage] !== turn.requestId) return;
       acceptAcpTurn(turn);
     }
-    if (update.sessionUpdate === 'config_option_update') turn.config = configuration(update.configOptions);
+    if (update.sessionUpdate === 'config_option_update') {
+      turn.config = configuration(update.configOptions);
+      this.rememberRoutingConfig(id, turn.binding.projectPath, client, turn.config);
+    }
     if (update.sessionUpdate === 'agent_message_chunk' && turn.accepted)
       turn.output = (turn.output + textOf([update.content])).slice(-32000);
     if (nativeId(update.toolCallId)) {

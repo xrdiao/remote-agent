@@ -1,5 +1,6 @@
 import { TaskAdapterError, evidence, taskBinding, TASK_ADAPTER_VERSION } from '../../integrations/ra-mcp/task-adapter.mjs';
 import { workspaceAllowsSession } from '../../integrations/ra-mcp/workspace.mjs';
+import { selectBackendTaskSession } from '../../agent/task-routing.mjs';
 import { nativeDefaultApproval } from '../../agent/new-task-approval.mjs';
 import { AGY, AGY_TRANSPORT, agy, agyDirectory, idValue, unsupported, rejectUnsupported } from './state.mjs';
 import { createAgyDriver, turnIds } from './driver.mjs';
@@ -146,25 +147,19 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
     async listSessions(context, query = {}) {
       authorize(context, !!query.routing);
       const project = query.routing?.project?.root || query.project_path;
+      let unavailable;
       const rows = await driver.session.listSessions(project).catch(error => {
-        if (query.routing || !['temporarily_unavailable', 'unsupported'].includes(error.kind)) throw error;
+        if (!['temporarily_unavailable', 'unsupported'].includes(error.kind)) throw error;
+        unavailable = error.code || 'native_interface_changed';
         return [];
       });
       const sessions = rows.filter(row => allowed(context, row.cwd, row.sessionId)).map(row => session(context, row));
       if (!query.routing) return { sessions };
-      const candidates = sessions.filter(row => (!row.session.busy && !row.session.waiting || query.routing.when === 'queue')
-        && (!query.free || query.free(row)));
-      for (const row of candidates) {
-        if (query.routing.model || query.routing.effort) {
-          // Match cached explicit-session observations only. Do not replay
-          // historical conversations as part of automatic routing.
-          const config = runtime.sessions.get(row.threadId)?.config;
-          if (query.routing.model && config?.model?.value !== query.routing.model
-              || query.routing.effort && config?.effort?.value !== query.routing.effort) continue;
-        }
-        return { sessions: [row], route: { thread_id: row.threadId, window_id: '', sessionRoute: 'reused', reason: 'agy_acp_session_reusable' } };
-      }
-      return { sessions: [], route: { reason: 'no_reusable_session' } };
+      return selectBackendTaskSession(query, sessions, row => {
+        const config = runtime.sessions.get(row.threadId)?.config;
+        return { statusKnown: true, queuePredecessor: !!agyQueue.list(row).length,
+          model: config?.model?.value, effort: config?.effort?.value };
+      }, unavailable);
     },
     async readSession(binding, args, context) {
       const exact = await checked(binding, context);

@@ -1,5 +1,5 @@
 import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, isWindowlessTask, taskAddressCapability,
-  taskAgentIds, taskSessionKey, taskTransport, validTaskAddress, waitsForIdleQueue } from '../../agents/definitions.mjs';
+  taskAgentIds, taskSessionKey, taskTransport, taskTransports, validTaskAddress, waitsForIdleQueue } from '../../agents/definitions.mjs';
 import { getUiAdapter } from '../../agents/registry.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import { publicErrorCode } from './errors.mjs';
@@ -37,7 +37,7 @@ import { nativeTaskLedger, discoverNativeApps, hasReadyCursorSession, listNative
   prepareNativeTaskApproval, controlNativeSession, readNativeSendAcknowledgement } from './native-apps.mjs';
 
 export { checkArgs, definitions } from './schemas.mjs';
-const observedReads = new Set(['get_host_resources', 'list_cluster_overview', 'read_session_summary']);
+const observedReads = new Set(['get_host_resources', 'list_cluster_overview', 'read_session_summary', 'list_app_capabilities']);
 const filePath = process.platform === 'win32' ? windowsMcpPath : input => input;
 const publishFile = process.platform === 'win32' ? publishWindowsMcpFile : undefined;
 const selected = async (device, args, snapshotOptions) => {
@@ -273,8 +273,20 @@ async function listSessions(device, { app, active_only = false, workspace, limit
 }
 
 export function prepareTaskInput(args, options) {
-  const namedCreation = isTaskCreationAddress(args.app, args.window_id, args.thread_id);
   const definition = agentDefinitions[args.app]?.task;
+  if (args.transport) {
+    const selected = taskTransports(definition).find(route => route.transportId === args.transport);
+    if (!selected) throw Error('binding_mismatch');
+    if (args.window_id) {
+      if (taskTransport(definition, args.window_id, args.thread_id)?.transportId !== args.transport) throw Error('binding_mismatch');
+    } else if (args.thread_id && selected.windowId || !args.thread_id && !options?.continuation && selected.transportId !== definition.createTransport && selected.windowId) {
+      args = { ...args, window_id: selected.windowId };
+    } else if (args.thread_id && !selected.windowless
+        || !args.thread_id && !options?.continuation && selected.transportId !== definition.createTransport) {
+      throw Error('task_native_session_must_be_complete');
+    }
+  }
+  const namedCreation = isTaskCreationAddress(args.app, args.window_id, args.thread_id);
   if (namedCreation && taskTransport(definition, args.window_id)?.transportId === definition.createTransport) {
     args = { ...args };
     delete args.window_id;
@@ -304,6 +316,7 @@ async function resolveTaskInput(device, { args, forced, explicit }, options, aut
   if (options?.continuation) {
     preferred = taskService.getStoredTask(device, options.continuation);
     if (preferred.app !== args.app || !hasTaskAddress(preferred.app, preferred.window_id, preferred.thread_id)
+        || args.transport && args.transport !== taskTransport(agentDefinitions[preferred.app].task, preferred.window_id, preferred.thread_id)?.transportId
         || (preferred.project_scope || taskService.projectScope(preferred.project)) !== scope
         || explicit && taskSessionKey(args.app, args) !== taskSessionKey(args.app, preferred))
       throw Error('task_continuation_mismatch');
@@ -534,8 +547,9 @@ async function exec(device,name,args,options) {
     }
     const missing = taskAgentIds.filter(app => !agents.some(agent => agent.app === app)
       && (isWindowlessTask(app) || !getUiAdapter(app)));
-    const { apps } = await discoverNativeApps(device, workspaceAllowsSession, undefined, missing);
-    const additional = missing.filter(app => apps[app]?.service_available || apps[app]?.sessions.length)
+    const { apps } = await discoverNativeApps(device, workspaceAllowsSession, undefined, missing,
+      { view: 'summary', includeSessions: false, signal: options?.signal });
+    const additional = missing.filter(app => apps[app]?.service_available || apps[app]?.session_count)
       .map(app => ({ app, ready: !!apps[app].service_available }));
     return {agents: [...agents, ...additional]};
   }
@@ -549,8 +563,11 @@ async function exec(device,name,args,options) {
     catch { throw Error('task_diagnostics_unavailable'); }
   }
   if(name==='operation_status')return readOperationReceipt(device,args.operation_id,options?.operationOwner);
-  if(name==='list_app_capabilities')
-    return discoverNativeApps(device.id,workspaceAllowsSession);
+  if (name === 'list_app_capabilities') {
+    const { view = 'summary', app, include_sessions = false } = args;
+    return discoverNativeApps(device.id, workspaceAllowsSession, undefined, app ? [app] : undefined,
+      { view, includeSessions: include_sessions, signal: options?.signal });
+  }
   const controlAuth={scope:'ra:control',allowSession:workspaceAllowsSession,clientRequestId:options?.clientRequestId,
     assertDevice:()=>getValidDevice(device.id)};
   if(name==='read_session_setting')return controlNativeSession(device,{...args,action:'read_setting'}, {scope:'ra:read',allowSession:workspaceAllowsSession});

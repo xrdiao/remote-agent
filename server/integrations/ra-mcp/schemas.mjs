@@ -45,11 +45,12 @@ const when={type:'string',enum:['idle','queue','now']};
 const setting={kind:{type:'string',enum:['model','effort','fast','permission']}};
 const taskInput={app:sess.app,project_path:text(2048),prompt:{...text(16000),
   description:'This turn’s goal, essential changes and constraints, and delivery or stop condition. A reused thread inherits its context. For a new thread, include any essential context it lacks.'},
-  window_id:taskOptional(2048),thread_id:taskOptional(256),model:taskOptional(180),effort:taskOptional(80),fast:taskOptional(80),new_session:{type:'boolean'},
+  window_id:taskOptional(2048),thread_id:taskOptional(256),
+  transport:{...text(60),description:'Explicit native transport from list_app_capabilities; retain window_id for real desktop windows.'},model:taskOptional(180),effort:taskOptional(80),fast:taskOptional(80),new_session:{type:'boolean'},
   approval_mode:{type:'string',enum:NEW_TASK_APPROVAL_MODES},when,...operation};
 const newTaskApprovalHelp = 'approval_mode applies only to newly created sessions. New Codex sessions default to approve_for_me when omitted; ask remains an explicit override. Other apps retain native defaults when omitted. The Codex backend must confirm the effective mode (explicit or default) before sending; it does not change the native sandbox or approval policy. Cursor, Devin, OpenCode and transports without native approval-mode confirmation retain native defaults and continue even if an explicit mode cannot be confirmed; approval_initialization reports state=native_default, actual=null and the reason. Check approval_initialization for the actual mode when observable; native_default is not confirmation of the requested mode.';
 export const dispatchCapacityHelp = 'Automatic dispatch has a configurable limit per target computer and app (default 3). MCP and Fusion share that app’s capacity across projects. Other apps have independent capacity. Authorized idle-mode automatic tasks start on the same task ID when their app has capacity. Explicit native queue controls keep their native semantics.';
-const taskRouteHelp = 'Use window_id with thread_id for a window-addressed transport. If describe requires project_path for the named window, supply it as well. For a windowless transport, use project_path with thread_id and omit window_id. continue_task_id selects an owned task’s session. new_session=true or session_policy=new forces creation. Use window_id=backend without thread_id to create on Codex App Server, Devin ACP or Grok ACP (app=cursor). Automatic native queue requires a matching existing session and native queue-to-turn receipts. Cursor and Devin when=queue uses an existing session and waits in RA until that session can accept an idle submission. Use get_task or operation_status on the original IDs.';
+const taskRouteHelp = 'Use window_id with thread_id for a window-addressed transport. If describe requires project_path for the named window, supply it as well. For a windowless transport, use project_path with thread_id and omit window_id. continue_task_id selects an owned task’s session. new_session=true or session_policy=new forces creation. Codex, Devin and Grok (app=cursor) use their backend by default. Use transport for a named backend. The legacy window_id=backend without a thread still forces creation. Automatic native queue requires a matching existing session and native queue-to-turn receipts. Cursor and Devin when=queue uses an existing session and waits in RA until that session can accept an idle submission. Use get_task or operation_status on the original IDs.';
 const taskTool=(name,description,properties,required=[],annotations=reading)=>{
   const entry=tool(name,description,properties,annotations);
   entry.inputSchema.required=required;
@@ -107,14 +108,16 @@ export const definitions=[
     expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'},...operation},mutation),
   tool('list_terminals','List RA terminals belonging to this paired client.'),
   tool('open_terminal','Open an RA terminal in the requested directory; shell commands can access other OS paths.',{cwd:text(1024),...operation},mutation),
-  taskTool('run_command','Run a short non-interactive shell command under the same authorization as an RA terminal. Capture stdout and stderr separately (up to 64 KiB each). A nonzero exit or timeout is reported in the command result. Default timeout 15000 ms.',
+  taskTool('run_command','Run a short non-interactive shell command under the same authorization as an RA terminal. Capture stdout and stderr separately (up to 64 KiB each). The receipt includes command_summary with exit or timeout status, duration, and stream sizes. The captured stdout and stderr are in result. Default timeout 15000 ms.',
     { cwd: text(1024), command: text(8192), timeout_ms: { ...integer(1, 60000), default: 15000 }, ...operation },
     ['cwd', 'command', 'operation_id'], mutation),
   tool('send_terminal','Submit text to a previously opened RA terminal.',{...terminal,command:text(8192),...operation},mutation),
   taskTool('read_terminal','Read an owned RA terminal. since_seq returns output appended after that sequence; tail_lines limits either the snapshot or the update.',
     { ...terminal, since_seq: integer(0, Number.MAX_SAFE_INTEGER), tail_lines: integer(1, 1000) }, ['terminal_id']),
   tool('close_terminal','Close a previously opened RA terminal.',{...terminal,...operation},mutation),
-  taskTool('list_app_capabilities','Discover native agent session capabilities, including the headless Claude Code runtime; unavailable sessions are not writable.',{},[]),
+  taskTool('list_app_capabilities', 'Read native agent readiness and task modes. Select app to probe only that agent. view=detail adds action and transport evidence. include_sessions=true includes authorized session rows. Use list_sessions for a paged directory.',
+    { view: { type: 'string', enum: ['summary', 'detail'], default: 'summary' }, app: sess.app,
+      include_sessions: { type: 'boolean', default: false } }),
   taskTool('list_task_unknown_sources','Count current UNKNOWN task records owned by this paired device, grouped by app, phase, timing window and reason. Historical records without an origin report legacy. Does not read or mutate native sessions.',{app:sess.app},[]),
   taskTool('get_data_retention_stats','Read current-device hot and archived task counts and local voice runtime status without waking any worker or inspecting native sessions.',{},[]),
   taskTool('list_dispatch_capacity','Read automatic dispatch capacity by app with source, ownership, reason and freshness diagnostics. Malformed journal records are reported separately from dispatch holders.',{app:sess.app},[]),

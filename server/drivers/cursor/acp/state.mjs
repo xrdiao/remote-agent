@@ -78,6 +78,7 @@ export class GrokAcpRuntime extends EventEmitter {
     this.home = home;
     this.ackMs = ackMs;
     this.active = new Map();
+    this.routingSettings = new Map();
     this.turns = new Map();
     this.fresh = new Map();
     this.loaded = new Map();
@@ -137,6 +138,17 @@ export class GrokAcpRuntime extends EventEmitter {
       return { available: false, reason: error.code || 'grok_acp_handshake_failed',
         protected: client?.protected ?? error.protected, version: client?.version ?? error.version };
     }
+  }
+
+  routingConfig(id, project) {
+    const row = this.routingSettings.get(id);
+    return row?.project === project && row.client === this.client && !row.client.closed ? row.config : undefined;
+  }
+
+  rememberRoutingConfig(id, project, client, config) {
+    this.routingSettings.delete(id);
+    this.routingSettings.set(id, { project, client, config });
+    if (this.routingSettings.size > 128) this.routingSettings.delete(this.routingSettings.keys().next().value);
   }
 
   async list(project) {
@@ -226,7 +238,9 @@ export class GrokAcpRuntime extends EventEmitter {
           throw refused(error.code || 'grok_acp_request_failed');
         }
       }
-      return await action(state, client);
+      const result = await action(state, client);
+      this.rememberRoutingConfig(id, binding.projectPath, client, state.config);
+      return result;
     } finally {
       this.loaded.delete(id);
       try { if (held && !this.active.has(id)) await this.release(held, id).catch(() => held.close()); }
@@ -337,6 +351,8 @@ export class GrokAcpRuntime extends EventEmitter {
       }
     }
     if (update.sessionUpdate === 'config_option_update') state.config = options(update, state.config);
+    if (state === turn && ['config_option_update', 'current_mode_update'].includes(update.sessionUpdate))
+      this.rememberRoutingConfig(id, turn.binding.projectPath, client, state.config);
     if (state !== turn) { append(state.rows, update); return; }
     if (update.sessionUpdate === 'user_message_chunk') return;
     if (roles[update.sessionUpdate] || update.sessionUpdate === 'tool_call') acceptAcpTurn(turn);

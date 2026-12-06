@@ -331,7 +331,8 @@ function taskNextAction(row, waitingReason, nativeObservedAt) {
 }
 function publicTask(row, { waitingReason, nativeObservedAt } = {}) {
   const {prompt,native_submission,codex_submit,approval_native_command,automatic_route,routing_settings,event_approval_keys,dispatch_intent,desktop_callback,outbound_events,pending_continuation,route_diagnostic,unknown_settlement,exclusive_approval_client, ...rest}=row;
-  return {...rest,...(dispatch_intent ? {dispatch_operation_id:dispatch_intent.operation_id} : {}),
+  const route = taskTransport(agentDefinitions[row.app]?.task, row.window_id, row.thread_id);
+  return {...rest,...(route && { transport: route.transportId }),...(dispatch_intent ? {dispatch_operation_id:dispatch_intent.operation_id} : {}),
     ...(exclusive_approval_client ? {exclusive_approval:true} : {}),
     ...(row.state === 'UNKNOWN' && { unknown_origin: describeUnknown(row) }),
     prompt_preview:limit(prompt,700),prompt_sha256:crypto.createHash('sha256').update(prompt).digest('hex'),
@@ -869,6 +870,7 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
           native_reason: route.reason, thread_id: route.thread_id, window_id: route.window_id,
         });
         row.reason = route.reason;
+        if (route.native_reason) row.native_route_reason = route.native_reason;
         row.routing_settings = route.settings;
         if (route.sessionRoute === 'reused') {
           row.window_id = route.window_id || '';

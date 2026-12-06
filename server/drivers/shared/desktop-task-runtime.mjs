@@ -453,7 +453,7 @@ export async function readDesktopCatalog(device, reviewer, deps, options) {
   const env = await resolveDeps(deps), id = deviceIdOf(device);
   if (!await env.validDevice(id)) fail('device_pairing_revoked');
   reviewer = typeof reviewer === 'function' ? reviewer : env.allowSession;
-  const [snapshot, native] = await Promise.all([env.snapshot(id, undefined, undefined, options), env.nativeInfo(id)]);
+  const [snapshot, native] = await Promise.all([env.snapshot(id, options?.app, undefined, options), env.nativeInfo(id)]);
   const rows = (snapshot.sessions || []).filter(row => row && NAMES.includes(row.app) && (!reviewer || reviewer(row)));
   return { env, id, rows, reviewer, snapshot, native };
 }

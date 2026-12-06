@@ -100,7 +100,10 @@ test('lost reply follows only the original ID; suite exercises approval, queue, 
       assert.equal(params.path, '_shots/cases/fixture-1/claude');
       return { path: params.path, entries: [] };
     }
-    if (action === 'list_app_capabilities') return { apps: { claude: { available: true, task_submission_modes: ['idle', 'queue'] } } };
+    if (action === 'list_app_capabilities') {
+      assert.deepEqual(params, { view: 'summary' });
+      return { apps: { claude: { available: true, task_submission_modes: ['idle', 'queue'] } } };
+    }
     if (action === 'operation_status') return operations.get(params.operation_id);
     if (action === 'get_task') {
       if (queued?.task_id === params.task_id && queued.state === 'QUEUED') { finish(blocker); finish(queued); }

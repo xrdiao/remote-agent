@@ -130,7 +130,7 @@ Desktop 历史列表可以识别同一个原生 Local ID。ACP 创建的会话�
 
 ## 运行时探测和回执
 
-在 `ra_read` 调用 `list_app_capabilities` 后，查看 `apps.<app>.compatibility`。其中 `actions` 汇总动作状态，`transports` 保留各个 CDP 窗口、App Server、SDK 或 HTTP API 的观察。每项包含版本及版本证据、观察时间和动作原因。有多个传输或窗口且结论不一致时，汇总报告 `degraded/native_transport_capabilities_differ`，以需要使用的传输明细为准。
+在 `ra_read` 调用 `list_app_capabilities` 时指定 `{app, view: "detail"}`，查看 `apps.<app>.compatibility`。其中 `actions` 汇总动作状态，`transports` 保留各个 CDP 窗口、App Server、SDK 或 HTTP API 的观察。每项包含版本及版本证据、观察时间和动作原因。有多个传输或窗口且结论不一致时，汇总报告 `degraded/native_transport_capabilities_differ`，以需要使用的传输明细为准。
 
 - `supported` 表示已看见关键方法或符合预期的现有原生回执。
 - `degraded` 表示还未观察到足够证据、响应形状变化或存在能力有限的兼容路径。关闭的侧栏、未挂载的 composer、还未发生的审批回调或还未执行的写动作都可能处于此状态。
