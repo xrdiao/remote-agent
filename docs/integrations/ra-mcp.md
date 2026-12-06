@@ -87,7 +87,7 @@ node server/hub/main.mjs code admin
 
 ## 双工具接口
 
-`ra_read` 提供只读动作和 `describe`。具有控制 scope 的客户端也可调用 `ra_control`。匿名发现显示两项工具定义。只读 scope 仅列 `ra_read`。MCP 初始化提供默认主指引，Fusion 主控使用同源规则。未收到初始化指引时，无参 `describe` 提供指引和动作索引。`ra_read({action:"describe",params:{action:"submit_task"}})` 仅提供该动作的参数 schema 和语义。单次读取直接调用所需动作。
+`ra_read` 提供只读动作和 `describe`。具有控制 scope 的客户端也可调用 `ra_control`。匿名发现显示两项工具定义。只读 scope 仅列 `ra_read`。MCP 初始化提供默认主指引，Fusion 主控使用同源规则。未收到初始化指引且需要浏览动作时，无参 `describe` 提供指引和动作索引。`ra_read({action:"describe",params:{action:"submit_task"}})` 仅提供该动作的参数 schema 和语义。单次读取直接调用所需动作。
 
 `computer_id` 标识运行 Relay 的电脑，`device_id` 标识当前 OAuth 绑定的配对设备。`list_devices` 原有的 `id` 仍是电脑 ID，能力和操作回执原有的 `device` 仍是配对设备 ID。
 
@@ -96,8 +96,8 @@ node server/hub/main.mjs code admin
 ## 协议版本与工具列表刷新
 
 - `initialize.protocolVersion` 是 MCP SDK 与客户端协商的线协议版本。`initialize.serverInfo.version` 包含服务端包版本及可用时的源码指纹短标记。两者与 PWA 静态资源版本各自独立。
-- `tools/list` 和 HTTP `ra_read describe` 的 `_meta["remote-agent/discovery"]` 提供 `api_version`、`action_catalog_sha256` 和 `server_build`。`api_version` 在 v600 为 RA Action API 版本 `1`。直连 Relay 的 v600 Action SHA-256 为 `d1d330d1b971b0246583e0dae309dbc5a25000eafb1397cbd41b7c9646c2b063`。Action 指纹来自当前入口的工具定义和公开动作 schema，OAuth scope 仍单独决定实际列出的工具。直连 Relay 的 `describe` 也在正文 `catalog` 内给出 Action 版本与指纹。经 Hub 转发到目标电脑时，外层 `_meta` 标识 Hub 入口，正文 `catalog` 标识目标 Relay。
-- `server_build.sha256` 是 MCP 服务创建时读取的 `server/`、`lib/` 运行源码和 npm 包元数据快照，独立于 Git 检出、运行配置和浏览器缓存。读取失败时 `source` 为 `unavailable`，指纹为 `null`。这是进程启动时的磁盘源码观察值，可用于区分候选与旧部署。部署验收仍用部署回执中的完整产品指纹。v600 候选的服务端构建 SHA-256 为 `3134fb55b3d2eccb81c9aac329e7e52081f3bde976ec889dba9c72c06c9f1e40`。
+- `tools/list` 和 HTTP `ra_read describe` 的 `_meta["remote-agent/discovery"]` 提供 `api_version`、`action_catalog_sha256` 和 `server_build`。`api_version` 标识 RA Action API 版本，当前为 `1`。Action 指纹来自当前入口的工具定义和公开动作 schema，OAuth scope 仍单独决定实际列出的工具。直连 Relay 的 `describe` 也在正文 `catalog` 内给出 Action 版本与指纹。经 Hub 转发到目标电脑时，外层 `_meta` 标识 Hub 入口，正文 `catalog` 标识目标 Relay。
+- `server_build.sha256` 是 MCP 服务创建时读取的 `server/`、`lib/` 运行源码和 npm 包元数据快照，独立于 Git 检出、运行配置和浏览器缓存。读取失败时 `source` 为 `unavailable`，指纹为 `null`。这是进程启动时的磁盘源码观察值，可用于区分候选与旧部署。部署验收仍用部署回执中的完整产品指纹。
 - 客户端对同一地址和同一授权记录最近一次 Action 指纹。MCP 重连后重新执行 `tools/list`，Action 指纹或 API 版本变化时丢弃旧动作 schema，并对所需动作重新执行 `ra_read describe`。授权变化时也重新列工具。客户端若仅提供图形界面，使用其刷新工具功能，或断开后重新连接同一地址。仅遇到工具缓存陈旧时无需撤销 OAuth 配对。
 - 当前 `/mcp` 使用无状态 Streamable HTTP。服务端不声明 `tools.listChanged`，诊断中 `tool_list_changed_notifications` 为 `false`。客户端主动刷新能力和结果需单独验证。 [MCP 工具通知规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
 
@@ -107,7 +107,7 @@ node server/hub/main.mjs code admin
 
 接入顺序：
 
-1. 加载支持该事件的 Relay，在 MCP 客户端刷新工具。宿主从 `events/list` 获取事件定义；`ra_read describe` 只描述动作，不代替事件发现。
+1. 加载支持该事件的 Relay，在 MCP 客户端刷新工具。宿主用 `events/list` 获取原生订阅的事件定义。只提供工具调用的宿主可以使用下节的拉取入口。
 2. 通过该连接的原生 `subscribe_to_events` / `update_subscription` 为 Work 增加 `work.wakeup`，参数为实际 `target` 电脑 ID 与绝对 `project_path`。更新时包含完整原有事件集合，以保留已有回调。RA 本地 `sub_...` ID 用于下方 CLI；不能假定它也是宿主 update 工具可选 `triggers[].id` 的标识。原过滤未变化时使用 event/params 让宿主匹配，并回读确认原订阅仍在。
 3. 由平台提供真实接收地址并完成签名挑战。工具明确支持、订阅登记成功、HTTP 投递成功、Work 实际运行分别取证；一般 Automations 事件发现入口失败不代表该连接的原生事件订阅不可用。
 4. 在 Linux Relay 的同一操作系统账号下，从项目目录执行：
@@ -123,6 +123,17 @@ Work 对独立 `work.wakeup` 按 event ID 去重，在最新用户授权及 HAND
 
 v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、原生提问→Work 单次回答→同 turn 完成的真实 webhook 闭环。原 completed、failed、approval_required、work.wakeup 四订阅保持，新增 cancelled、question_required，现为六条有效订阅。事件、原生 turn、HTTP 与 Work run 证据见 [取消/提问与 F06 结果](../../_shots/rong-v557-cancel-question-f06-20261130/RESULT.md)；当前版本及续期观察见 [HANDOFF](../../HANDOFF.md)。旧 manifest 中“宿主未公开/平台未验”仅描述其制作时点。
 
+## 通过工具拉取任务事件
+
+直连 Relay 启用事件服务后，`tools/list` 和 `describe` 会公开以下动作。同一配对设备内仍按 OAuth 客户端隔离。Hub 和 Peer 继续转发既有任务动作，事件订阅使用目标 Relay 的直连接入。
+
+1. 用 `ra_control` 的 `update_event_subscription`，传 `{action:"subscribe", project_path, client_request_id}`。默认 `name: "task.*"`，一条订阅覆盖完成、失败、取消、提问、审批、阻塞。也可选一个原事件名，或按 `app`、`task_id` 缩小范围。按任务订阅时可以只传 `task_id`。`work.wakeup` 单独订阅，须给出项目。订阅 `id` 位于 `result`，`operation_id` 用于读取本次操作回执。在 `refresh_before` 前用相同选择条件和新的稳定请求 ID 续期，订阅 ID 和事件位置保持。
+2. 用 `ra_read` 的 `pull_events` 传 `{id, cursor, wait_ms}`。默认每页 50 条，`limit` 可取 1–100，`wait_ms` 为 0–25000。`has_more: true` 时沿返回的 `cursor` 继续读。每条事件给出原事件 ID、时间、项目、`data` 及已观测的原生 ID。可沿原任务或 Fusion attempt 核对实际状态。
+3. 日常拉取可保存每条订阅上一页的 `cursor`。如果连接或上下文丢失，先用 `list_event_subscriptions` 找回订阅，省略 `cursor` 可重放仍保留的未处理事件，按 `event_id` 去重。`latest_cursor` 是生产侧位置。如果 `truncated: true`，订阅曾遇到保留上限，应结合精简任务列表和原生证据对账。
+4. 完成业务处理后，用 `update_event_subscription` 的 `{action:"ack",id,event_id,verification,client_request_id}` 显式登记。`verification` 复制事件的 `name`、`timestamp`、`project`、已有的 `native_message_id` 和 `native_turn_id`，从 `data` 复制 `computer_id` 和已存在的 `task_id`、`thread_id`，并提供本次核验的 `evidence`。读取与游标前移只影响读取位置，事件确认通过单独的 ACK 写操作完成。释放订阅用 `{action:"unsubscribe",id,client_request_id}`。
+
+订阅写操作使用 `ra:control`，拉取和查找使用读权限。已有 `events/list`、`events/subscribe`、`events/status`、`events/pull`、`events/ack`、`events/unsubscribe` 自定义 RPC 及 webhook 契约继续可用。宿主自行决定何时调用工具。`task.*` 仅通过工具入口订阅，回执使用各事件的原名称。
+
 ## 任务级工作流
 
 下表中的名称用作 `action`，原参数放在 `params`：
@@ -135,7 +146,8 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 | 执行短命令 | `run_command`（`ra_control`） |
 | 创建并立即执行任务 | `submit_task` |
 | 分阶段准备和启动 | `create_task`、`start_task` |
-| 查询任务与读取结果 | `get_task`、`list_tasks`、`read_task_output` |
+| 查询任务与读取结果 | `list_tasks`（`view:"summary"`）、`get_task`、`read_task_output` |
+| 恢复订阅与拉取变化 | `list_event_subscriptions`、`pull_events`、`update_event_subscription`（写） |
 | 原生交互与任务控制 | `approve_task`、`cancel_task` |
 | 明确失败或取消后的新尝试 | `retry_task` |
 | 查询操作回执和诊断 | `operation_status`、`read_task_diagnostics` |
@@ -148,7 +160,7 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 1. 调用 `list_app_capabilities` 读取应用就绪态与任务提交模式。核对具体原生动作时使用 `{app, view: "detail"}`，浏览已授权会话时使用分页的 `list_sessions`。
 2. 对已授权的执行任务，调用 `ra_control({action:"submit_task",params:{app,project_path,prompt,client_request_id}})`。正文只写本轮目标、必要变化或约束、交付或停止条件。复用会话继承已有上下文，新会话只补所缺的必要信息。仅检查或仅切换时，按用户给的条件收尾。原请求和任务记录保留。
 3. 也可提供发现结果中的精确 `window_id` 与 `thread_id`，或传同设备的 `continue_task_id`。省略精确绑定时优先复用同设备、同软件、同传输、同项目且符合所请求模型和思考强度的空闲会话，找不到安全匹配时独立创建。默认传输分别为 Codex App Server、Claude Agent SDK、Cursor/Grok ACP、Devin ACP、OpenCode HTTP API、Antigravity ACP。Cursor/Grok 和 Devin 继续兼容 `window_id: "backend"`。可以用 `transport` 指定传输，显式选择桌面时也要提供真实 `window_id`。`session_policy: "new"` 明确要求创建新会话。
-4. 交互式状态查询可用 `ra_read` 的 `get_task`，`wait_ms` 可选，范围 0–25000；这可能主动核对并结算任务。真实 webhook 自动回路依赖任务事件，使用原账本和 `read_task_output` 核验已保存结果，不用主动结算冒充自主回调。分别核对 ACK（原生接收回执）、原生终态、功能验收和整体交付。
+4. 恢复工作时用 `list_tasks` 的精简视图核对原任务与待处理事项，有订阅时按游标等待变化。需要原生证据时可用 `ra_read` 的 `get_task`，`wait_ms` 可选，范围 0–25000；这可能主动核对并结算任务。真实 webhook 自动回路依赖任务事件，使用原账本和 `read_task_output` 核验已保存结果，不用主动结算冒充自主回调。分别核对 ACK（原生接收回执）、原生终态、功能验收和整体交付。
 5. 原生等待权限或问题时，读取当前结构化 pending request，仅对已授权的确切任务与 request ID 使用 `approve_task`。动作结果和原生状态需要一致。
    ACP 表单按 `pending.fields` 顺序提交 `answers_json`，单选与普通文本可用字符串或单元素数组，多选用字符串数组。使用原 `task_id` 读取后续状态。`UNCONFIRMED` 表示响应已尝试发送，等待原生同回合进展或终态证据。URL 型或其他无法安全映射的表单保留等待并提供原因，只能在 RA 中拒绝，或在原生 Agent 处理。
 6. 仅在需要诊断、验证或直接操作文件时使用低层文件与终端接口，避免把原生 Agent 已能完成的完整任务拆回大量上层命令。
@@ -159,6 +171,10 @@ Git 工作区的根目录和子目录共用任务与事件的项目范围。每�
 
 每个项目由一个主控接续，分别保存工作项和订阅。处理 `task.*` 回调时核对 `computer_id`，按原 `task_id` 回读项目和线程。Fusion 回调还使用 `run_id` 和 `attempt_id` 定位原工作项。同机重载前检查所有受影响项目的在途任务及原生会话，记录待恢复的原任务 ID。重载后按原 ID 对账，保留未确认结果。
 
+`list_tasks` 默认保留完整台账记录。恢复多任务时可传 `{view:"summary", include_capacity:true, project_path, app}`。精简任务保留任务与会话定位、状态、错误和 `next_action`／`waiting_reason`，按原先的活跃优先顺序分页。容量给出各应用的上限、占用、可用和完整性标记，`app` 可缩小到一个应用。任务页的 `observed_at` 和每个容量项的 `observed_at` 分开记录。容量占用的身份与来源证据通过 `list_dispatch_capacity` 取得。分页游标校验的是同一配对身份、过滤条件、页大小和记录排序，`task_cursor_stale` 时从第一页重新读。游标不追踪任务内容更新。
+
+`read_task_output` 返回台账当前保留的 `progress` 与 `output` 字符串。后续传上一回执的 `if_version`，正文相同就返回 `unchanged:true`，同时保留当前状态、错误和更新时间。正文变化时返回整个当前保留快照。版本绑定原任务及两段正文，可以在重连后使用。`stored_char_limit` 是台账字符串上限。`progress_at_limit`、`output_at_limit` 表示已达到上限，旧记录仅凭长度无法判断是否有更多内容。需要验证原始内容时，沿绑定会话使用 `read_session` 的历史分页，并检查其原生保留边界。
+
 `list_sessions` 保留无参调用和 `sessions` 数组，优先返回有最新活动时间的已授权本机会话。`app` 按 Agent 筛选，`active_only: true` 仅返回运行中或待确认的会话，`workspace` 按目录边界匹配项目及其子目录。`limit` 为 1–150，默认 150。保持配对、过滤条件和页大小一致，将 `next_cursor` 原样传作下一页的 `cursor`。`next_cursor: null` 表示读完。目录成员或排序变化导致 `session_cursor_stale` 时，从第一页重新遍历。
 
 `read_session`、`manage_session`、`send_message` 和会话设置等动作允许同时传 `window_id` 与 `project_path`。窗口标识继续决定传输归属，所传项目路径必须与原生会话一致。需要项目路径的后台或桌面传输仍须传入该字段。请沿用 `list_sessions` 返回的会话标识。
@@ -167,7 +183,7 @@ Codex、Cursor、Devin 的 `read_session` 返回所选会话的结构化 `messag
 
 `next_before: null` 表示当前近期窗口读完。`native_earlier: true` 表示原生端仍可能有更早内容。空会话返回 `history_status: available` 和空列表，原生历史暂不可读时返回 `history_status: unavailable`。历史读取沿用现有配对会话授权。OpenCode 保留原有最近消息接口。
 
-`read_file` 可用从 1 开始且包含两端的 `start_line`、`end_line` 读取片段。`max_bytes` 最多 256 KiB，有切片参数时可检查最多 8 MiB 的 UTF-8 文件。`total_lines`、`size` 和 `sha256` 描述整个文件，`truncated` 表示所选片段超过输出上限。只有返回完整文件且大小在写入上限以内时，`editable` 才为 `true`。切片继续提供全文件 `sha256` 供版本核对。
+`read_file` 可用从 1 开始且包含两端的 `start_line`、`end_line` 读取片段。`max_bytes` 最多 256 KiB，有切片参数时可检查最多 8 MiB 的 UTF-8 文件。`total_lines`、`size` 和 `sha256` 描述整个文件，`truncated` 表示所选片段超过输出上限。只有返回完整文件且大小在写入上限以内时，`editable` 才为 `true`。切片继续提供全文件 `sha256` 供版本核对。重复读取同一路径和同一范围时，可传上一回执的 `if_sha256`。中继按原授权打开文件。全文件哈希匹配时返回 `path`、`sha256`、`size` 和 `unchanged:true`，可沿用上一回执的正文和切片信息。需要另一范围时直接读取该范围。
 
 `grep_files` 在授权的相对目录内按 `pattern` 搜索 UTF-8 文本。默认按字面匹配，`regex: true` 开启正则。`glob` 匹配文件名或相对路径，`max_matches` 限制结果数。每条结果返回 `file`、`line` 和不超过 512 个字符的 `text`。搜索跳过 `.git`、`node_modules` 和符号链接。用 `complete` 区分完整无匹配与仅扫描了部分内容。响应包括 `skipped`、`skipped_count` 和 `budget_reached`，单文件预算由 `file_max_bytes` 给出。根目录、表达式或搜索执行无法开始时返回明确错误。
 
@@ -220,7 +236,7 @@ MCP 动作的对象回执同时给出 `structuredContent` 和兼容的 JSON 文�
 
 ### ACP 故障诊断
 
-`ra_read read_task_diagnostics` 按当前配对设备的原始记录查询。必须且只能提供确切的 `task_id` 或 `operation_id`。该动作只读取已保存的诊断记录。
+`ra_read read_task_diagnostics` 按当前配对设备的原始记录查询。必须且只能提供确切的 `task_id` 或 `operation_id`。该动作只读取已保存的诊断记录。默认每条 trace 最多保留最近 96 条，覆盖最近 14 个 UTC 日期。空结果也可能表示记录已超过保留边界。
 
 - ACP 事件以 `phase: "native_acp"` 标识。事件的 `acp.stage` 区分可执行文件定位、启动、初始化、会话加载、prompt、断开和关闭等阶段，`outcome` 描述已观测的结果。
 - 有证据时返回启动器名称或通用名称、启动器短指纹 `executable_id` 和 `protected`。`cli_version` 与 `version_source` 描述 CLI 版本及其观察来源，`acp_agent_version` 描述 ACP 初始化回报。缺少观察的字段可省略。
@@ -236,7 +252,7 @@ MCP 动作的对象回执同时给出 `structuredContent` 和兼容的 JSON 文�
 | Codex | App Server，原生队列、Steer、精确取消 | 单次审批和结构化提问按原生请求处理；VS Code 持有活回合时受单写者约束 |
 | Claude Code | Agent SDK，RA 队列和精确取消 | `canUseTool` 处理权限与 `AskUserQuestion`，设置以 SDK 与已选 CLI 能力为准 |
 | Cursor / Grok | 默认 ACP，兼容旧 CDP 窗口 | Grok 后台支持单次权限和 ACP 提问，无 Steer、Fast 或归档 |
-| Devin | 默认 ACP，按原生绑定兼容 Desktop | ACP 提问等待原生确认，空闲会话可归档或重命名，无独立 effort 或 Fast |
+| Devin | 默认 ACP，按原生绑定兼容 Desktop | ACP 提问等待原生确认。Devin CLI 3000.16.16 的 ACP 可读写 effort，关闭释放会话并保留历史，归档由实际传输能力决定 |
 | OpenCode | 本机 HTTP 与 SSE，无 Queue、Steer 或 Fast | 原生权限和问题按当前服务返回的请求处理 |
 | Antigravity | 默认 CLI ACP，独立 Desktop 地址 | CLI 的设置和输入取决于 ACP 握手及原生选项。Desktop 仅空闲发送，支持权限档和归档，模型只读 |
 
@@ -246,7 +262,7 @@ MCP 动作的对象回执同时给出 `structuredContent` 和兼容的 JSON 文�
 
 ## 验收状态与发布前置条件
 
-v600 验收证据见[当前交接](../../HANDOFF.md)。配对 Chrome 验证了浏览器交互和条件保存，MCP HTTP 验证了接入与任务流程，其中 ACP 和桌面原生响应来自协议夹具。历史真实软件的版本和通过项见[驱动契约](../refactor/external-contracts.md#历史原生软件证据)。
+当前候选与历史部署的验收证据见 [当前交接](../../HANDOFF.md)。配对 Chrome 验证了浏览器交互和条件保存，MCP HTTP 验证了接入与任务流程，其中 ACP 和桌面原生响应来自协议夹具。历史真实软件的版本和通过项见[驱动契约](../refactor/external-contracts.md#历史原生软件证据)。
 
 发布前需要完成：
 

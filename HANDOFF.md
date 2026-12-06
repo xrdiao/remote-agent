@@ -2,20 +2,20 @@
 
 ## 当前版本
 
-- 候选工作树 `~/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`，PWA v601，产品源码提交 `783497d2b775fc798f632d4edc44e35b51d5ded3`。产品指纹 `6f0cc1a59ac0a274694aab6d350cf49730e8220c843cf8db0f0197069385c0e8`，QA 指纹 `ad6347e8ff767f05f5d1cd0472a2c2a53e26d5d6e5935fdbadcbb9a75f113909`。 [修复范围和限制](docs/repair/public-interactions-v601.md)
-- lihe 正式目录为 `feature/ra-peer-tasks` 的 `9c547e81`，HTTP 提供 v600，`remote-agent.service` PID 本轮前后均为 `2419325`。 [正式版本读回](_shots/public-contracts-v601/official.json)
+- 候选工作树 `~/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`，PWA v601。MCP 效率修复源码 `b34f36eff4f744df3e729a4835685984f32cdb7a`，产品指纹 `b132653e5009767947b7f25c9149f722ccb9aba00f14c5e1839d6ad59f5c9fcd`，QA 指纹 `ad6347e8ff767f05f5d1cd0472a2c2a53e26d5d6e5935fdbadcbb9a75f113909`。 [修复与量化](docs/repair/mcp-context-v601.md) · [冻结记录](_shots/mcp-context-v601/candidate.json)
+- 已有全项目主动审计 Prompt 及文档入口随 `b3e02877` 合入。 [审计 Prompt](docs/testing/full-project-audit.md)
+- 正式目录 Git 仍为 `feature/ra-peer-tasks` 上的 `9c547e81`，保留原有 `HANDOFF.md` 修改。正式服务最后一次页面核验为 v600，见前轮记录。本轮只使用候选隔离中继。 [正式版本读回历史](_shots/public-contracts-v601/official.json)
 
 ## 候选验证
 
-| 层级 | 本轮结果 |
+| 层级 | 结果 |
 | --- | --- |
-| 静态和离线 | 指定静态项通过，arch 为 5／35／24。全量隔离回归 703 项通过、0 项失败，沿用 2 项跳过。 [静态](_shots/public-contracts-v601/check.log) · [回归](_shots/public-contracts-v601/regression.log) |
-| Chrome 与 MCP 协议 | 独立签名配对 Chrome 运行 v601。问答、草稿、焦点、IME、主卡/详情镜像与三入口额度显示通过。MCP HTTP 夹具核实 Devin 问答原生确认语义。 [浏览器记录](_shots/public-contracts-v601/browser.tap) |
-| Codex 原生 Fusion | 设置读回、会话工具发现、原生审批、只读 Worker 派发、原生完成、结果返回主会话和主轮完成均通过。测试主、子会话已归档。 [原生闭环](_shots/public-contracts-v601/fusion-native.jsonl) |
-| 原生额度 | lihe Codex 已通过候选 Driver 读到每周额度。NUC 的 Claude SDK 和 Antigravity CLI 证据及其他来源边界见 [额度列表](docs/repair/public-interactions-v601.md#额度来源与实测边界)。 |
+| MCP 效率 | 真实 `/mcp` 回环 Streamable HTTP 基线对照。恢复 48 项任务及容量由 2 次调用、1,684,272 B 降至 1 次、23,532 B。相同任务正文连读 5 次由 164,308 B 降至 3,802 B。六类事件由 6 次调用合并为 1 次。 [基线](_shots/mcp-context-v601/baseline.json) · [候选](_shots/mcp-context-v601/optimized.json) |
+| MCP SDK | 隔离测试 OAuth 和协议客户端核对回包兼容、重连、原证据 ACK 及未处理事件重放。新工具访问控制、状态页游标失效、快照与文件条件读取和保留边界经过离线回归。 [定向事件回归](_shots/mcp-context-v601/mcp-event-pull.tap) · [接口指南](docs/integrations/ra-mcp.md) |
+| 静态与全量回归 | 指定静态项通过，arch 5／35／24。706 项通过、0 失败、2 项既有跳过。 [静态](_shots/mcp-context-v601/check.log) · [回归](_shots/mcp-context-v601/regression.log) |
+| 前轮 v601 页面和原生证据 | 签名配对 Chrome 验证问答、草稿、焦点、IME、镜像及额度显示。lihe Codex 原生 Fusion 闭环和原生额度已通过前轮验证。 [公共契约报告](docs/repair/public-interactions-v601.md) · [原生 Fusion](_shots/public-contracts-v601/fusion-native.jsonl) |
 
 ## 剩余验收
 
-- 正式 v601 的配对浏览器与原生软件全链路需要另行授权切版。NUC v590 只用于受保护的原生接口验证。Codex 真实 async-message 回答与跳过、Windows、跨机审批、外部 MCP 客户端工具缓存刷新仍需定向实测。
-- Devin ACP 3000.16.16 原生不提供归档，Fusion 清理显示释放、保留历史。OpenCode 真正使用 Go 的付费账号额度、Devin ACP 与 Desktop 同订阅、Antigravity Desktop 的同账号来源，按修复文档所列前置验证。
-- OpenCode 的真实成功发送复验仍需可用原生服务。历史证据见 [驱动验收进度](docs/refactor/native-driver-progress.md)、[MCP 指南](docs/integrations/ra-mcp.md) 和 [历史归档](docs/history/HANDOFF-repair-rounds-20261202.md)。
+- 托管 MCP 客户端的真实模型上下文注入量与工具目录刷新行为需要在对应宿主实测。正式中继的 v601 验收需要另行授权切版，本轮候选 HTTP 证据对应隔离台账和配对。
+- 前轮仍待定向实测 Codex 原生 async-message 回答与跳过、跨机审批、Windows、实际付费 OpenCode Go 额度、Devin ACP 与 Desktop 同订阅、Antigravity Desktop 同账号来源，以及可用 OpenCode 原生服务上的发送。NUC v590 证据限于受保护的原生接口。 [上一轮验收边界](docs/repair/public-interactions-v601.md)
