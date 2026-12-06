@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { elicitationFields } from '../../../lib/shared-rules.mjs';
+import { elicitationFields, elicitationForm } from '../../../lib/shared-rules.mjs';
 
 const actions = ['accept', 'decline', 'cancel'];
 const pendingRows = turn => turn && !turn.terminal && !turn.finishedAt ? [...turn.pending.values()] : [];
@@ -19,15 +19,12 @@ export function receiveAcpElicitation(client, frame, lookup, onQuestion) {
   const id = 'acp-question:' + createHash('sha256')
     .update(JSON.stringify([client.generation, turn.binding.threadId, turn.requestId, frame.id])).digest('hex');
   if (turn.pending.has(id) || turn.questionResponses?.has(id)) return true;
-  let fields = [], unsupported;
-  try {
-    if ((params.mode && params.mode !== 'form') || !supportedForm(schema)) throw Error();
-    fields = elicitationFields(schema);
-  } catch {
-    unsupported = params.mode === 'url' ? 'acp_url_elicitation_unsupported' : 'acp_elicitation_schema_unsupported';
-  }
+  const form = !params.mode || params.mode === 'form' ? elicitationForm(schema) : null;
+  const unsupported = params.mode === 'url' ? 'acp_url_elicitation_unsupported'
+    : params.mode && params.mode !== 'form' ? 'acp_elicitation_schema_unsupported' : form?.unsupported;
   const title = typeof params.message === 'string' && params.message.trim() || 'Agent 在问你';
-  turn.pending.set(id, { id, kind: 'question', wireId: frame.id, sessionId: params.sessionId, method: frame.method, title, schema, fields, unsupported });
+  turn.pending.set(id, { id, kind: 'question', wireId: frame.id, sessionId: params.sessionId,
+    method: frame.method, title, schema, fields: unsupported ? [] : form.fields, unsupported });
   onQuestion(turn);
   return true;
 }
@@ -64,10 +61,10 @@ export function prepareAcpFusionQuestion(runtime, turn, ref, action) {
 }
 
 export function acpQuestionCards(turn, app) {
-  const requests = pendingRows(turn).filter(row => row.kind === 'question' && !row.submitted).map(row => ({
+  const requests = pendingRows(turn).filter(row => row.kind === 'question').map(row => ({
     id: row.id, kind: 'question', native: acpInteractionIdentity(turn, row), text: row.unsupported
       ? row.title + ' · 此问题格式需要在原生 Agent 中处理，也可在这里拒绝或取消。' : row.title,
-    fields: row.fields, submitOnly: true,
+    fields: row.fields, submitOnly: true, ...(row.submitted && { responseState: 'submitted' }),
     buttons: actions.map((label, n) => ({ label, ...(n === 0 && row.unsupported && { disabled: true }) })),
   }));
   return requests.length ? { codex: true, src: app, requests } : null;
@@ -84,29 +81,9 @@ export function prepareAcpElicitation(turn, binding, message) {
   const response = { action };
   if (action === 'accept') {
     if (request.unsupported) throw new Error(request.unsupported);
-    const fields = message.fields ?? [];
-    if (!Array.isArray(fields)) throw new Error('问题回答格式不正确');
-    const required = request.schema.required || [];
-    Object.keys(request.schema.properties || {}).forEach((name, n) => {
-      if (!required.includes(name)) return;
-      const value = fields.find(row => row?.n === n)?.value;
-      if (!(typeof value === 'string' && value.trim() || Array.isArray(value) && value.length))
-        throw new Error('请完成所有必填问题后再发送');
-    });
-    response.content = elicitationFields(request.schema, fields);
+    response.content = elicitationFields(request.schema, message.fields ?? []);
   }
   return { request, response };
-}
-
-function supportedForm(schema) {
-  if (!schema || schema.type && schema.type !== 'object' || Array.isArray(schema)
-      || typeof schema !== 'object' || schema.oneOf || schema.anyOf || schema.allOf
-      || !schema.properties || typeof schema.properties !== 'object' || Array.isArray(schema.properties)) return false;
-  const choices = field => field.enum ? Array.isArray(field.enum)
-    : (field.oneOf || field.anyOf)?.every(option => option && Object.hasOwn(option, 'const'));
-  return Object.values(schema.properties).every(field => field && typeof field === 'object'
-    && (field.type === 'array' ? field.items && choices(field.items)
-      : ['string', 'boolean', 'integer', 'number'].includes(field.type) || choices(field)));
 }
 
 export function submitAcpElicitation(turn, prepared) {
@@ -163,9 +140,6 @@ export function prepareAcpTaskQuestion(binding, turn, ids, task, options, fail) 
     fail('definitely_not_applied', 'invalid_question_answers');
   const fields = values.map((value, n) => ({ n, value: request.fields[n].multiple ? value
     : Array.isArray(value) && value.length === 1 ? value[0] : value }));
-  if (fields.some(({ n, value }) => request.fields[n].multiple
-    ? !Array.isArray(value) || value.some(item => typeof item !== 'string') : typeof value !== 'string'))
-    fail('definitely_not_applied', 'invalid_question_answers');
   let prepared;
   try { prepared = prepareAcpElicitation(turn, binding, { id: request.id, n: options.decision === 'reject' ? 1 : 0, fields }); }
   catch { fail('definitely_not_applied', 'invalid_question_answers'); }

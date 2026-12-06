@@ -185,12 +185,14 @@ test('native card state is isolated by conversation, Fusion run, binding and nat
   for (const other of others) assert.equal(view.nativeCardStates.get(other).status, 'pending');
   view.settleFusionNative({ nativeKey: key }, { ok: true });
   assert.equal(view.nativeCardStates.get(key).status, 'sent');
-  assert.equal(view.nativeCardStates.get(key).draft, undefined);
+  assert.equal(view.nativeCardStates.get(key).draft.get(0).value, key);
   view.syncNativeCards(['computer', 'fusion', 'run'], new Set([key]));
   assert.equal(view.nativeCardStates.has(others[0]), true);
   assert.equal(view.nativeCardStates.has(others[1]), true);
   assert.equal(view.nativeCardStates.has(others[2]), false);
   assert.equal(view.nativeCardStates.has(others[3]), false);
+  view.syncNativeCards(scope, new Set());
+  assert.equal(view.nativeCardStates.has(key), false);
 });
 
 test('shared question controls serialize one answer per single choice and merge custom multiple choices', () => {

@@ -66,13 +66,15 @@ itemsEl.addEventListener('click', async e => {
 });
 /* Native interactions share controls, draft ownership and submission feedback. */
 const nativeCardStates = new Map();
+let nativeFormInstance = 0;
+const nativeChoiceGroup = (instance, field) => `ra-native-${instance}-${field}`;
 const nativeCardKey = (scope, id) => JSON.stringify([...scope, id]);
-const nativeCardHtml = (id, body) => `<section class="qnRequest native-interaction" data-native-card="${esc(id)}"><fieldset data-native-controls aria-label="${I18N.tr('原生交互')}">${body}</fieldset><div class="qnHint" data-native-status role="status"></div></section>`;
+const nativeCardHtml = (id, body, submitted = false) => `<section class="qnRequest native-interaction" data-native-card="${esc(id)}"${submitted ? ' data-native-submitted' : ''}><fieldset data-native-controls aria-label="${I18N.tr('原生交互')}">${body}</fieldset><div class="qnHint" data-native-status role="status"></div></section>`;
 function nativeCardInputs(card) { return [...card.querySelectorAll('input, select, textarea')]; }
 function nativeInputKey(input) {
   const choice = input.type === 'radio' || input.type === 'checkbox';
-  return JSON.stringify([input.type, input.name, input.dataset.field, input.dataset.qi, input.dataset.oi,
-    input.dataset.opencodeCustom, choice ? input.value : null]);
+  const field = input.dataset.nativeField ?? input.dataset.field ?? input.dataset.opencodeCustom ?? input.dataset.qi;
+  return JSON.stringify([input.type, field, input.dataset.oi, choice ? input.value : null]);
 }
 function nativeCardState(card) {
   const key = card.nativeKey;
@@ -93,7 +95,7 @@ function captureNativeCard(card, input) {
   const state = nativeCardState(card);
   state.draft ||= new Map();
   for (const field of nativeCardInputs(card)) {
-    if (field === input || input.type === 'radio' && field.type === 'radio' && field.name === input.name)
+    if (field === input || input.type === 'radio' && field.type === 'radio' && field.dataset.nativeField === input.dataset.nativeField)
       state.draft.set(nativeInputKey(field), readNativeInput(field));
   }
   for (const mirror of document.querySelectorAll('[data-native-card]'))
@@ -113,6 +115,7 @@ function nativeCardLocked(state) { return ['pending', 'sent', 'unknown'].include
 function paintNativeCardStatus(card, state) {
   const feedback = card.querySelector('[data-native-status]');
   const controls = card.querySelector('[data-native-controls]');
+  if (card.hasAttribute('data-native-submitted')) state = { status: 'sent', message: I18N.tr('已提交，等待原生确认') };
   controls.disabled = nativeCardLocked(state);
   controls.setAttribute('aria-busy', String(state?.status === 'pending'));
   feedback.dataset.status = state?.status || '';
@@ -151,7 +154,6 @@ function nativeCardFocus(root) {
 function nativeCardFeedback(key, status, message) {
   const state = nativeCardStates.get(key) || {};
   Object.assign(state, { status, message: I18N.tr(message) });
-  if (status === 'sent') delete state.draft;
   nativeCardStates.set(key, state);
   for (const card of document.querySelectorAll('[data-native-card]'))
     if (card.nativeKey === key) paintNativeCardStatus(card, state);
@@ -176,6 +178,7 @@ function permissionCardHtml(id, title, detail, actions) {
 function nativeRequestHtml(request, actionAttrs, { choices = false, expanded = false } = {}) {
   const [heading, ...lines] = String(request.text || '').trim().split('\n'), remaining = lines.join('\n').trim();
   const asyncInput = request.id.startsWith('async:');
+  const instance = ++nativeFormInstance;
   const action = (button, n, primary) => nativeActionHtml(button.label,
     `${actionAttrs(n)} aria-pressed="${!!button.selected}"`, { primary, disabled: button.disabled });
   const fields = (request.fields || []).map((field, n) => {
@@ -183,7 +186,7 @@ function nativeRequestHtml(request, actionAttrs, { choices = false, expanded = f
     const selected = option => field.multiple ? (field.value || []).includes(option.value) : option.value === field.value;
     if (field.options && choices) {
       return `<fieldset class="qnOpts qnChoices" ${attrs} data-multiple="${!!field.multiple}"><legend class="qnHint">${esc(field.label)}</legend>${field.options.filter(option => option.value !== '').map(option =>
-        `<label class="opencode-option ovRaw"><input type="${field.multiple ? 'checkbox' : 'radio'}" name="${esc(JSON.stringify([request.id, n]))}" value="${esc(option.value)}"${selected(option) ? ' checked' : ''}><span>${esc(option.label)}</span></label>`).join('')}</fieldset>`;
+        `<label class="opencode-option ovRaw"><input type="${field.multiple ? 'checkbox' : 'radio'}" name="${nativeChoiceGroup(instance, n)}" data-native-field="${n}" value="${esc(option.value)}"${selected(option) ? ' checked' : ''}><span>${esc(option.label)}</span></label>`).join('')}</fieldset>`;
     }
     return `<label class="qnFree ovRaw">${esc(field.label)}${field.options
       ? `<select ${attrs}${field.multiple ? ' multiple' : ''}>${field.options.map(option => `<option value="${esc(option.value)}"${selected(option) ? ' selected' : ''}>${esc(option.label)}</option>`).join('')}</select>`
@@ -194,7 +197,7 @@ function nativeRequestHtml(request, actionAttrs, { choices = false, expanded = f
   return nativeCardHtml('request:' + request.id, `<div class="qnQ ovRaw">${esc(heading)}</div>`
     + (remaining ? `<details class="qnDetails" data-question="${esc(request.id)}"${expanded ? ' open' : ''}><summary>${I18N.tr('展开问题详情')}</summary>${esc(remaining)}</details>` : '')
     + (asyncInput ? `<div class="qnOpts">${actions.splice(0, actions.length - 2).join('')}</div>` : '')
-    + fields + `<div class="btns qnAct">${actions.join('')}</div>`);
+    + fields + `<div class="btns qnAct">${actions.join('')}</div>`, request.responseState === 'submitted');
 }
 function questionRequestFields(card) {
   return [...card.querySelectorAll('[data-field]')].map(field => ({
@@ -223,11 +226,12 @@ function listQuestionKey(qs) {
 }
 function openCodeQuestionHtml(it, { remote = false, readOnly = false } = {}) {
   const id = remote ? 'remoteQuestion:' : 'form:';
+  const instance = ++nativeFormInstance;
   return nativeCardHtml(id + it.requestID, `<form data-opencode-question="${esc(it.requestID)}"${remote ? ' data-remote-question' : ''}>`
     + it.questions.map((question, qi) => `<fieldset data-opencode-answer data-multiple="${question.multiple === true}"${readOnly ? ' disabled' : ''}><legend class="ovRaw">${esc([question.header, question.question].filter(Boolean).join(' · '))}</legend>`
       + (question.options || []).map(entry => {
         const option = typeof entry === 'string' ? { label: entry } : entry;
-        return `<label class="opencode-option ovRaw"><input type="${question.multiple ? 'checkbox' : 'radio'}" name="answer-${qi}" value="${esc(option.label)}"><span>${esc(option.label)}${option.description ? `<small>${esc(option.description)}</small>` : ''}</span></label>`;
+        return `<label class="opencode-option ovRaw"><input type="${question.multiple ? 'checkbox' : 'radio'}" name="${nativeChoiceGroup(instance, qi)}" data-native-field="${qi}" value="${esc(option.label)}"><span>${esc(option.label)}${option.description ? `<small>${esc(option.description)}</small>` : ''}</span></label>`;
       }).join('')
       + (question.custom !== false ? `<input data-opencode-custom="${qi}" placeholder="${I18N.tr('其他回答')}" aria-label="${I18N.tr('其他回答')}"${remote ? ' maxlength="256"' : ''}>` : '') + '</fieldset>').join('')
     + (readOnly ? '' : `<div class="btns qnAct">${nativeActionHtml(I18N.tr('提交回答'), '', { type: 'submit', primary: true })}${remote ? '' : nativeActionHtml(I18N.tr('拒绝'), 'name="reject" value="1"', { type: 'submit' })}</div>`) + '</form>');
@@ -612,8 +616,8 @@ const BOTTOM_EPSILON = 2;
 const atBottom = () => list.scrollHeight - list.scrollTop - list.clientHeight <= BOTTOM_EPSILON;
 const followingChat = () => isFollowingBottom();
 
-// pickMenu has no completion message until the relay restarts, so clear "切换中…"
-// when the composer model/mode actually changes, or after a short fallback.
+// Older relays may update the composer without a setting receipt.
+
 let switchWatch = null;
 let switchTimer = 0;
 function clearSwitchWatch() {

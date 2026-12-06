@@ -141,15 +141,50 @@ for (const [app, Runtime, prefix] of [
       fields: [{ n: 0, value: 'tests' }, { n: 1, value: 'false' }] });
     answerAcpElicitation(turn, binding, { id: requests[1].id, n: 2 });
     receive({ method: '_session/elicitation', id: 8, params });
-    answerAcpElicitation(turn, binding, { id: chat().questions.requests[0].id, n: 1 });
+    answerAcpElicitation(turn, binding, { id: chat().questions.requests.find(request => !request.responseState).id, n: 1 });
     assert.deepEqual(replies, [[7, { action: 'accept', content: { scope: 'tests', retry: false } }],
       ['7', { action: 'cancel' }], [8, { action: 'decline' }]]);
-    assert.equal(chat().questions, null);
+    assert(chat().questions.requests.every(request => request.responseState === 'submitted'));
     assert.equal(acpWaiting(turn).waiting, 'q:');
     observeAcpElicitation(turn, 'agent_message_chunk');
+    assert.equal(chat().questions, null);
     assert.equal(acpWaiting(turn).waiting, '');
   });
 }
+
+test('native form projection and answer handling enforce the same supported schema', async () => {
+  const { turn, chat, receive, binding, replies } = acpFixture('devin', DevinAcpRuntime, 'acp/devin-cli/');
+  const schema = { type: 'object', required: ['count', 'code', 'choices'], properties: {
+    count: { type: 'integer', minimum: 0, maximum: 10 },
+    code: { type: 'string', minLength: 5, maxLength: 7, pattern: '^[A-Z]+$' },
+    choices: { type: 'array', minItems: 2, maxItems: 2, items: { enum: ['A', 'B', 'C'] } },
+  } };
+  receive({ method: 'elicitation/create', id: 70, params: { ...params, requestedSchema: schema } });
+  const [question] = chat().questions.requests;
+  const submit = (value, code, choices = ['A', 'C']) => answerAcpElicitation(turn, binding, { id: question.id, n: 0,
+    fields: [{ n: 0, value }, { n: 1, value: code }, { n: 2, value: choices }] });
+  assert.equal(question.fields.length, 3);
+  for (const value of ['99', '-1', '4.5']) assert.throws(() => submit(value, 'ABCDEF'), /数值/);
+  for (const code of ['ABC', 'ABCDEFGHI', 'ABCDEa']) assert.throws(() => submit('0', code), /文本/);
+  assert.throws(() => submit('1', 'ABCDE', ['A']), /数量/);
+  assert.throws(() => submit('1', 'ABCDE', ['A', 'D']), /有效/);
+  assert.equal(replies.length, 0);
+  assert.equal(chat().questions.requests[0].id, question.id);
+  submit('10', 'ABCDE');
+  assert.deepEqual(replies, [[70, { action: 'accept', content: { count: 10, code: 'ABCDE', choices: ['A', 'C'] } }]]);
+  assert.equal(acpWaiting(turn).waiting, 'q:');
+  observeAcpElicitation(turn, 'end_turn');
+  assert.equal(acpWaiting(turn).waiting, '');
+
+  receive({ method: 'elicitation/create', id: 71, params: { ...params, requestedSchema: {
+    type: 'object', properties: { value: { type: 'integer', multipleOf: 2 } },
+  } } });
+  const [unsupported] = chat().questions.requests;
+  assert(unsupported.buttons[0].disabled);
+  assert.throws(() => answerAcpElicitation(turn, binding, { id: unsupported.id, n: 0 }), /schema_unsupported/);
+  answerAcpElicitation(turn, binding, { id: unsupported.id, n: 1 });
+  assert.deepEqual(replies.at(-1), [71, { action: 'decline' }]);
+});
 
 for (const [app, Runtime, prefix, transport, makeTask] of [
   ['agy', AgyRuntime, '', 'agy:acp', runtime => createAgyTaskAdapter(agentDefinitions.agy, { runtime, allowWorkspace: () => true })],

@@ -971,9 +971,10 @@
       const sessionId = params.sessionId.startsWith('acp/') ? params.sessionId : `acp/${row.providerId}/${params.sessionId}`;
       return sessionId === thread ? [{ key, row, params, id: 'devin-elicitation:' + JSON.stringify([thread, row.providerId, key, row.request.id]) }] : [];
     });
-  const devinNativeRequests = thread => [...devinPermissions(thread), ...devinElicitationEntries(thread).map(({ id, params }) => ({ id,
-    text: params.message, fields: RemoteAgentRules.elicitationFields(params.requestedSchema),
-    buttons: ['accept', 'decline', 'cancel'].map(label => ({ label })) }))];
+  const devinNativeRequests = thread => [...devinPermissions(thread), ...devinElicitationEntries(thread).map(({ id, params }) => {
+    const { fields, buttons, unsupported } = RemoteAgentRules.elicitationForm(params.requestedSchema);
+    return { id, fields, buttons, text: unsupported ? params.message + ' · 请在原生 Agent 中处理此问题格式' : params.message };
+  })];
   const devinQuestions = (thread = remoteContext?.app === 'devin' ? remoteContext.threadId : activeThread()) => {
     const requests = devinNativeRequests(thread);
     if (requests.length) return { codex: true, src: 'devin', requests, list: [] };

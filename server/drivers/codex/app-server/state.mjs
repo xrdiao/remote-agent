@@ -15,7 +15,7 @@ import { observeSessionTitle, rememberSessionMessage, syncLibrarySessions } from
 import { cdpRead, pollUntil } from '../../../cdp.mjs';
 import { withOperation } from '../../../operations.mjs';
 import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
-import { elicitationFields } from '../../../../lib/shared-rules.mjs';
+import { elicitationFields, elicitationForm } from '../../../../lib/shared-rules.mjs';
 import { codexFileDiff } from '../../../../lib/codex-diff.mjs';
 import { chatImageReaders } from '../../../page/chat-image-sources.mjs';
 import { dispatchCapacity, dispatchQueueChanged, registerDispatchActivity } from '../../../agent/dispatch-capacity.mjs';
@@ -1069,10 +1069,12 @@ export class CodexState extends EventEmitter {
       }
       const permission = row.method === 'item/permissions/requestApproval';
       const elicitation = row.method === 'mcpServer/elicitation/request';
-      return { id: requestKey(row), text: [p.command, p.reason, p.message, p.cwd, permission ? JSON.stringify(p.permissions) : ''].filter(Boolean).join('\n'),
-        buttons: (elicitation ? ['accept', 'decline', 'cancel'] : permission ? ['accept', 'decline'] : p.availableDecisions || ['accept', 'acceptForSession', 'decline', 'cancel'])
+      const form = elicitation ? elicitationForm(p.requestedSchema) : null;
+      return { id: requestKey(row), text: [p.command, p.reason, p.message, p.cwd, permission ? JSON.stringify(p.permissions) : '',
+        form?.unsupported ? '请在原生 Agent 中处理此问题格式' : ''].filter(Boolean).join('\n'),
+        buttons: form?.buttons ?? (permission ? ['accept', 'decline'] : p.availableDecisions || ['accept', 'acceptForSession', 'decline', 'cancel'])
           .map(decision => ({ label: typeof decision === 'string' ? decision : Object.keys(decision)[0] })),
-        fields: elicitation ? elicitationFields(p.requestedSchema) : [], submitOnly: elicitation };
+        fields: form?.fields ?? [], submitOnly: elicitation };
     });
   }
 
