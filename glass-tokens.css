@@ -1,6 +1,7 @@
 :root {
   --glass-bg: rgba(24, 25, 30, 0.72);
-  --glass-bg-strong: rgba(24, 25, 30, 0.84);
+  --glass-bg-strong: rgba(24, 25, 30, 0.79);
+  --glass-bg-panel: rgba(24, 25, 30, 0.84);
   --glass-bg-subtle: rgba(255, 255, 255, 0.07);
   --glass-thumb: rgba(255, 255, 255, 0.13);
   --glass-border: rgba(255, 255, 255, 0.10);
@@ -14,6 +15,7 @@
 :root[data-theme="light"] {
   --glass-bg: var(--glass-light-bg);
   --glass-bg-strong: rgba(255, 255, 255, 0.86);
+  --glass-bg-panel: var(--glass-bg-strong);
   --glass-bg-subtle: rgba(17, 17, 20, 0.05);
   --glass-thumb: rgba(255, 255, 255, 0.90);
   --glass-border: var(--glass-light-border);
@@ -31,6 +33,7 @@
 :root {
   --glass-surface: var(--s1);
   --glass-panel: var(--s1);
+  --glass-menu: var(--s1);
   --glass-inset: var(--s1);
   --glass-effect: none;
 }
@@ -39,7 +42,8 @@
   @media not (prefers-reduced-transparency: reduce) {
     :root {
       --glass-surface: var(--glass-bg);
-      --glass-panel: var(--glass-bg-strong);
+      --glass-panel: var(--glass-bg-panel);
+      --glass-menu: var(--glass-bg-strong);
       --glass-inset: var(--glass-bg-subtle);
       --glass-effect: var(--glass-blur);
     }

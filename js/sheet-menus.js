@@ -89,11 +89,13 @@ const MODE_ZH = { Code: '写代码、改文件，正常提问', Smart: '模型�
 const modeDesc = it => (I18N.lang === 'zh' && MODE_ZH[it.label]) || it.desc;
 const menuCachePrefix = () => `${currentApp === 'codex' ? `${currentComputer()?.key || ''}|${connGen}|` : ''}${currentApp}|${viewSel}|`;
 const menuCacheKey = kind => `${menuCachePrefix()}${kind}`;
-function requestMenu(kind, loadingMsg) {
+const shortSheetMenus = new Set(['permission', 'mode', 'effort', 'fast', 'codex-chat']);
+function requestMenu(kind, loadingMsg, anchor) {
   cancelAnimationFrame(menuRefreshFrame);
+  const options = shortSheetMenus.has(kind) ? { anchor, placement: 'popover' } : { placement: 'sheet' };
   if (kind === 'model' || kind === 'effort') {
     const state = capabilityState(kind);
-    if (!state.available) return showMenuError(kind, state.reason);
+    if (!state.available) return showMenuError(kind, state.reason, options);
   }
   const cached = currentApp === 'codex' && ['permission', 'fast'].includes(kind) ? null : menuCache.get(menuCacheKey(kind));
   if (cached) {
@@ -101,27 +103,30 @@ function requestMenu(kind, loadingMsg) {
       && ['model', 'effort'].includes(menuSheetKind) && ['model', 'effort'].includes(kind) && menuSheetKind !== kind;
     menuRequest++;
     if (currentApp === 'codex') menuPending = null;
-    showMenu(kind, cached.items, cached.max, cached.fusion, cached.fast, cached.model, !localNavigation, cached.pricing);
+    showMenu(kind, cached.items, cached.max, cached.fusion, cached.fast, cached.model, !localNavigation, cached.pricing, options);
     if (!localNavigation) menuRefreshFrame = requestAnimationFrame(() => send({ t: 'openMenu', kind }));
   } else {
     status(loadingMsg);
     menuSheetKind = kind;
-    openSheet('menu', `<h3>${MENU_TITLE[kind] || ''}</h3><p class="hint" role="status">${esc(I18N.tr(loadingMsg))}</p>`);
+    openSheet('menu', `<h3>${MENU_TITLE[kind] || ''}</h3><p class="hint" role="status">${esc(I18N.tr(loadingMsg))}</p>`, options);
     if (!send({ t: 'openMenu', kind })) closeSheet();
   }
 }
-function showMenuError(kind, message) {
+function menuSheetPlacement(kind) {
+  if (!shortSheetMenus.has(kind) || menuSheetKind !== kind) return { placement: 'sheet' };
+}
+function showMenuError(kind, message, options = menuSheetPlacement(kind)) {
   menuPending = null;
   menuSheetKind = kind;
-  openSheet('menu', `<h3>${MENU_TITLE[kind] || ''}</h3><p class="hint" role="alert">${esc(I18N.tr(message))}</p>`);
+  openSheet('menu', `<h3>${MENU_TITLE[kind] || ''}</h3><p class="hint" role="alert">${esc(I18N.tr(message))}</p>`, options);
   status(message, false);
 }
-function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing) {
+function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing, options = menuSheetPlacement(kind)) {
   finishPending(['读取思考强度…', '读取权限…', '读取模式列表…', '读取模型列表…', '读取历史对话…', '读取速度…', '设置中…']);
   menuSheetKind = kind;
   const picking = /^fusion-(lead|effort|sidekick)$/.test(String(kind || ''));
   if (kind === 'effort' || kind === 'fusion-effort') items = sortedEfforts(items || []);
-  if (!items?.length && !fusion && kind !== 'effort') return showMenuError(kind, appMessage('菜单是空的，可能 {app} 版本不同'));
+  if (!items?.length && !fusion && kind !== 'effort') return showMenuError(kind, appMessage('菜单是空的，可能 {app} 版本不同'), options);
   status('');
   const maxRow = typeof max === 'boolean'
     ? `<button class="opt" data-max><span class="lbl">MAX Mode<span class="sub">更大上下文、更贵</span></span><span class="switch ${max ? 'on' : ''}"></span></button>` : '';
@@ -151,7 +156,7 @@ function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing) {
     : kind === 'effort' ? `<button class="opt" data-model-back>← 返回模型列表</button><p>${esc(model || lastChat?.model || '')}</p>${!items?.length ? '<p class="hint">这个模型没有可选的思考强度。</p>' : ''}` : '';
   const done = kind === 'effort' && currentApp !== 'cursor' ? '<button class="opt" data-model-done>完成</button>' : '';
   const priceSummary = kind === 'effort' && pricing && !items?.length ? `<div class="hint">${modelPricingHtml(pricing, true)}</div>` : '';
-  openSheet('menu', `<h3>${MENU_TITLE[kind] || ''}${refreshing ? ' <span class="hint">更新中…</span>' : ''}</h3>` + navigation + agentRow + (picking ? '' : fusionBlock(fusion)) + effortEntry + fastRow + maxRow + rows + priceSummary + done);
+  openSheet('menu', `<h3>${MENU_TITLE[kind] || ''}${refreshing ? ' <span class="hint">更新中…</span>' : ''}</h3>` + navigation + agentRow + (picking ? '' : fusionBlock(fusion)) + effortEntry + fastRow + maxRow + rows + priceSummary + done, options);
 }
 
 let changeFiles = [];

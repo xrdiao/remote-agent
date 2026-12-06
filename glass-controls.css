@@ -8,8 +8,32 @@
   backdrop-filter: var(--glass-effect);
 }
 
-:is(#sheet, #fusionPanel, .transferMenu, #mentionBox, #perfPanel),
+:is(#fusionPanel, #mentionBox),
 #overview .ov-batch { --glass-fill: var(--glass-panel); }
+:is(#sheet, .transferMenu, #perfPanel) { --glass-fill: var(--glass-menu); }
+:is(#sheet, .transferMenu) { border: 1px solid var(--glass-border); }
+#sheet .mainMenuHeader { background: var(--glass-surface); }
+#sheet :where(.opt, div.opt.static, label.opt, a.opt) { background: var(--glass-inset); }
+#sheet .ra-control:not(.ra-primary) { background: var(--glass-inset); }
+#sheet :where(button.opt, a.opt, label.opt):is(.cur, :focus-visible, :active):not(:disabled) {
+  background: color-mix(in srgb, var(--glass-inset), var(--fg-hi) 7%);
+}
+@media (hover: hover) {
+  #sheet :where(button.opt, a.opt, label.opt):hover:not(:disabled) {
+    background: color-mix(in srgb, var(--glass-inset), var(--fg-hi) 7%);
+  }
+}
+#sheet[data-kind="main"] .menuHeaderAction {
+  background: var(--glass-inset);
+  border: 1px solid var(--glass-border);
+}
+#sheet[data-kind="main"] .menuHeaderAction:is(:hover, :active, :focus-visible) {
+  background: color-mix(in srgb, var(--glass-inset), var(--fg-hi) 7%);
+}
+#sheet button.danger {
+  color: color-mix(in srgb, var(--status-err) 80%, var(--fg-hi));
+  background: var(--glass-inset);
+}
 .composerBox #mentionBox { -webkit-backdrop-filter: none; backdrop-filter: none; }
 
 :is(#perfPanel, .fusion-task-pill),
