@@ -16,6 +16,8 @@ import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-
 import { createAgyTaskAdapter } from '../../server/drivers/agy/task.mjs';
 import { createDevinAcpTask } from '../../server/drivers/devin/acp/task.mjs';
 import { createGrokTask } from '../../server/drivers/cursor/acp/task.mjs';
+import { fusionStatusEvent } from '../../server/fusion/task-events.mjs';
+import { createDevinFusion } from '../../server/drivers/devin/fusion-acp.mjs';
 import { nativeRoute } from '../../server/apps/index.mjs';
 
 assert(path.basename(homedir()).startsWith('.test-'));
@@ -155,7 +157,7 @@ for (const [app, Runtime, prefix, transport, makeTask] of [
   ['devin', DevinAcpRuntime, 'acp/devin-cli/', 'devin:acp', runtime => createDevinAcpTask({ runtime, allows: () => true })],
 ]) {
   test(app + ' MCP question is correlated, answered once and confirmed only by native follow-up', async () => {
-    const { turn, receive, runtime, replies } = acpFixture(app, Runtime, prefix);
+    const { turn, receive, runtime, replies, chat } = acpFixture(app, Runtime, prefix);
     const device = { id: 'owner' };
     Object.assign(turn.binding, { app, transportId: transport, windowId: app === 'agy' ? '' : 'backend' });
     turn.state = 'running';
@@ -173,6 +175,19 @@ for (const [app, Runtime, prefix, transport, makeTask] of [
     assert.equal(waiting.pending.native.rpcRequestId, 7);
     assert.equal(waiting.pending.native.nativeSessionId, 'fixture');
     assert.equal(waiting.pending.native.turnId, turn.requestId);
+    const card = chat().questions.requests[0];
+    assert.equal(card.id, waiting.pending.id);
+    assert.equal(card.native.rpcRequestId, waiting.pending.native.rpcRequestId);
+    if (app === 'devin') {
+      const fusion = createDevinFusion({ runtime, driver: {
+        session: { async readHistory() { return { rows: [], config: {} }; } },
+      } });
+      const { state } = await fusion.status(null, { ref: turn.binding });
+      assert.equal(state.waiting, 'q:');
+      assert.equal(state.question.id, card.id);
+      for (const key of ['rpcRequestId', 'nativeSessionId', 'turnId'])
+        assert.equal(state.question[key], waiting.pending.native[key]);
+    }
     row.pending = waiting.pending;
     const answer = { kind: 'question', request_id: waiting.pending.id, decision: 'once', answers: [['tests'], ['false']] };
     const prepare = options => routes.prepareNativeTaskApproval(device, row, options, { scope: 'ra:control' });
@@ -200,3 +215,25 @@ for (const [app, Runtime, prefix, transport, makeTask] of [
     assert.deepEqual(replies.at(-1), [8, { action: 'decline' }]);
   });
 }
+
+test('Fusion status and native response keep the ACP request identity used by PWA and MCP', async () => {
+  const { turn, receive, runtime, binding, chat, replies } = acpFixture('devin', DevinAcpRuntime, 'acp/devin-cli/');
+  receive({ method: 'elicitation/create', id: 41, params });
+  const provider = createDevinFusion({ runtime, driver: {
+    session: { async readHistory() { return { rows: [], config: {} }; } },
+  } });
+  const { state } = await provider.status(null, { ref: binding });
+  const request = chat().questions.requests[0];
+  assert.equal(state.question.id, request.id);
+  assert.equal(state.question.rpcRequestId, 41);
+  assert.deepEqual(fusionStatusEvent(state, { turnId: turn.requestId })[2], [turn.requestId, request.id]);
+  assert.throws(() => provider.prepareInteraction(null, { ref: binding }, { kind: 'codexRequest', id: request.id, n: 0 },
+    { turnId: turn.requestId }), /必填/);
+  const submit = provider.prepareInteraction(null, { ref: binding }, { kind: 'codexRequest', id: request.id, n: 0,
+    fields: [{ n: 0, value: 'tests' }, { n: 1, value: 'true' }] }, { turnId: turn.requestId });
+  submit();
+  assert.deepEqual(replies, [[41, { action: 'accept', content: { scope: 'tests', retry: true } }]]);
+  assert.equal(acpWaiting(turn).waiting, 'q:');
+  observeAcpElicitation(turn, 'end_turn');
+  assert.equal(acpWaiting(turn).waiting, '');
+});

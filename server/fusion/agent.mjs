@@ -16,6 +16,7 @@ import { nativeCostSnapshot } from './cost.mjs';
 import { fusionModelCatalog } from './model-catalog.mjs';
 import { FUSION_TOOLS, fusionControllerPrompt, fusionTaskInput } from './control.mjs';
 import { fusionProviders, UI_AGENT_REGISTRY } from '../agents/registry.mjs';
+import { resolveAgentCapabilities } from '../agents/capabilities.mjs';
 import { agentDefinitions, taskSessionKey } from '../agents/definitions.mjs';
 import { chatForWire } from '../chat-images.mjs';
 import { publishSessionCleanup, publishSessionChange } from '../../lib/session-library.mjs';
@@ -80,7 +81,9 @@ export class FusionAgent {
     return Promise.all(providers.map(async ({ app, name, controller, worker }) => {
       try {
         const provider = this.providers.forProject(app, {}, worker ? 'worker' : 'main');
-        return { app, name, controller, worker, connected: await provider.connected(this) };
+        const connected = await provider.connected(this);
+        return { app, name, controller, worker, connected,
+          effectiveCapabilities: resolveAgentCapabilities({ controller, worker }, { ready: connected }) };
       }
       catch (error) { return { app, name, controller, worker, connected: false, reason: error.message }; }
     }));
@@ -635,7 +638,8 @@ export class FusionAgent {
       if (runtime.done || runtime.current().native?.turnId !== native.turnId) return;
       const { state, chat } = snapshot || {};
       const waiting = state?.waiting;
-      const id = waiting && `native-question:${attemptId}:${waiting}`;
+      const request = state?.question?.id || state?.approval?.id || waiting;
+      const id = waiting && `native-question:${attemptId}:${request}`;
       const firstRequest = id && !run.events.some(event => event.id === id);
       const status = runtime.stopping() ? 'stopping' : waiting ? 'awaiting_user' : 'running';
       const task = run.tasks.find(row => row.id === runtime.current().taskId);
@@ -647,7 +651,7 @@ export class FusionAgent {
           if (worker) worker.status = status;
         }
         if (id) fusionEvent(next, 'native_question', { workId: attempt.workId, taskId: attempt.taskId,
-          attemptId, bindingId: binding.id, text: state.waitingText || '', nativeRequest: waiting }, id);
+          attemptId, bindingId: binding.id, text: state.waitingText || '', nativeRequest: request }, id);
         const attention = firstRequest && fusionStatusEvent(state, native);
         if (attention) attempt.outboundEvent = { type: attention[0], state: attention[1], occurrence: attention[2],
           at: Date.now(), continuation: { source: 'fusion_runner', task_id: attempt.taskId, thread_id: native.threadId || '',
@@ -738,9 +742,10 @@ export class FusionAgent {
           || provider.requiresRequestId?.(action);
         if (!identity || choice && !requestId) throw new Error('缺少原生交互身份');
         const id = `native-input:${attemptId}:${native.turnId}:${identity}:${choice ? requestId : ''}`;
+        const submit = await provider.prepareInteraction?.(this, context, action, native);
         // Native answers may contain secrets. Record the request identity without its values.
         await runNativeEffect(run, { id, kind: 'native-input', data: { attemptId, native, requestId, identity }, canSettle: () => !this.disposed },
-          () => provider.interaction(this, context, action, native));
+          submit || (() => provider.interaction(this, context, action, native)));
       } finally { await this.close(context); }
     });
   }

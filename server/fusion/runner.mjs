@@ -90,7 +90,7 @@ export class FusionRunner {
     if (action?.action === 'list_models' && !previous) {
       if (!query.snapshotIds) {
         const apps = action.app === 'all' ? (await this.agent.softwareCapabilities())
-          .filter(row => row.worker && row.connected).map(row => row.app) : [action.app];
+          .filter(row => row.effectiveCapabilities?.worker?.available ?? (row.worker && row.connected)).map(row => row.app) : [action.app];
         const snapshots = await Promise.all(apps.map(async app => {
           try { return await this.agent.capabilities(run, app, { worker: true }); }
           catch (error) { return { ...nativeCostSnapshot(app, [], null, { read: 'native-model-catalog' }), error: error.message }; }

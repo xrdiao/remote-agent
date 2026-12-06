@@ -125,10 +125,13 @@ async function nativeJobState(row) {
   const turns = row.messageId ? messages.filter(item => item.info?.role === 'assistant' && item.info.parentID === row.messageId) : messages;
   const sessionRequests = [permissions, questions].map(rows => rows.filter(entry => (entry?.sessionID || entry?.sessionId) === row.threadId));
   const ownsRequest = entry => !row.previousJobId || current && turns.some(item => item.info?.id === entry.tool?.messageID);
-  const pending = [...sessionRequests[0].filter(ownsRequest).map(item => ({ kind: 'permission', id: item.id,
-    detail: JSON.stringify({ permission: item.permission, patterns: item.patterns }).slice(0,1800) })),
-  ...sessionRequests[1].filter(ownsRequest).map(item => ({ kind: 'question', id: item.id,
-    detail: JSON.stringify(item.questions || []).slice(0,1800) }))];
+  const pending = [
+    ...sessionRequests[0].filter(ownsRequest).map(item => ({ kind: 'permission', id: item.id,
+      permission: item.permission, patterns: item.patterns,
+      detail: JSON.stringify({ permission: item.permission, patterns: item.patterns }).slice(0, 1800) })),
+    ...sessionRequests[1].filter(ownsRequest).map(item => ({ kind: 'question', id: item.id,
+      questions: item.questions, detail: JSON.stringify(item.questions || []).slice(0, 1800) })),
+  ];
   const base = statusSummary(row, turns, busy);
   const status = pending.length ? { ...base, state: 'awaiting_user', waiting: pending[0] } : base;
   const statusKnown = statuses && typeof statuses === 'object' && !Array.isArray(statuses)

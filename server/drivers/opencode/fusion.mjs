@@ -148,11 +148,13 @@ export const fusionOpenCode = {
     const pending = (question ? openCode.questions : openCode.permissions).get(id);
     if (pending?.sessionID !== threadId || (await this.readTurn(null, context)).turnId !== native.turnId)
       throw new Error('OpenCode 原生交互已处理或不属于此子任务');
-    if (question) return (await openCodeDriver.control.answerQuestion(bindingOf(context), {
-      id, decision: action.reject ? 'reject' : 'once', answers: action.answers,
-    })).nativeResult;
-    if (action.kind !== 'button' || !['once', 'reject'].includes(action.actionId)) throw new Error('未知的 OpenCode 审批操作');
-    return (await openCodeDriver.control.approve(bindingOf(context), { id, decision: action.actionId })).nativeResult;
+    if (!question && (action.kind !== 'button' || !['once', 'reject'].includes(action.actionId)))
+      throw new Error('未知的 OpenCode 审批操作');
+    const decision = question ? action.reject ? 'reject' : 'once' : action.actionId;
+    const respond = question ? openCodeDriver.control.answerQuestion : openCodeDriver.control.approve;
+    const receipt = await respond(bindingOf(context), { id, decision, answers: action.answers });
+    if (receipt.outcome !== 'submitted') throw new Error('OpenCode 原生交互回执待确认');
+    return receipt.nativeResult;
   },
   cleanupState(_agent, context) {
     return { exists: true, archived: context.archived, context: context.native, running: !context.archived

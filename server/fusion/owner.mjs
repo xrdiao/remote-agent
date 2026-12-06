@@ -190,7 +190,17 @@ export const FUSION_OWNER = {
   fusionResume(message) { return fusionRunner(requestedRun(this, message)).resume(); },
   async fusionNative(message) {
     const run = requestedRun(this, message);
-    await fusionRunner(run).agent.nativeAction(run, message.attemptId, message.action, message.requestId);
+    const receipt = { computer: run.computer, runId: run.id, requestId: message.requestId };
+    try {
+      await fusionRunner(run).agent.nativeAction(run, message.attemptId, message.action, message.requestId);
+    } catch (error) {
+      const effect = run.effects.findLast(row => row.kind === 'native-input' && row.data.attemptId === message.attemptId
+        && row.data.requestId === message.requestId);
+      if (!message.requestId || !['executing', 'outcomeUnknown'].includes(effect?.status) && !error.outcomeUnknown) throw error;
+      this.emit({ t: 'fusionError', ...receipt, message: error.message, unknown: true });
+      return;
+    }
+    if (message.requestId) this.emit({ t: 'fusionNativeDone', ...receipt, ok: true });
   },
   async fusionContent(message) {
     const run = requestedRun(this, message);

@@ -12,7 +12,8 @@ const nodesOf = node => Array.isArray(node) ? node.flatMap(nodesOf)
 
 
 const core = fs.readFileSync(new URL('../../app/js/core.js', import.meta.url), 'utf8');
-const { agentNames, agentBrand, agentBrandFiles } = vm.runInNewContext(core.slice(0, core.indexOf('const store =')) + '\n({ agentNames, agentBrand, agentBrandFiles })');
+const catalog = fs.readFileSync(new URL('../../app/js/agent-catalog.js', import.meta.url), 'utf8');
+const { agentNames, agentBrand, agentBrandFiles } = vm.runInNewContext(catalog + '\n' + core.slice(0, core.indexOf('const store =')) + '\n({ agentNames, agentBrand, agentBrandFiles })');
 const source = fs.readFileSync(new URL('../../app/js/overview.js', import.meta.url), 'utf8');
 const chat = fs.readFileSync(new URL('../../app/js/chat.js', import.meta.url), 'utf8');
 const sheets = fs.readFileSync(new URL('../../app/js/sheet-usage.js', import.meta.url), 'utf8');

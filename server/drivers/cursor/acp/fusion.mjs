@@ -1,3 +1,4 @@
+import { prepareAcpFusionQuestion } from '../../shared/acp-elicitation.mjs';
 import { createAcpFusionToolObserver } from '../../shared/acp-fusion-tools.mjs';
 import { fusionMcp } from '../../../fusion/mcp.mjs';
 import { GROK_TRANSPORT, GROK_WINDOW } from './client.mjs';
@@ -141,7 +142,7 @@ export function createGrokFusion({ runtime = grokAcp, driver = createGrokDriver(
     },
     async status(agent, context) {
       const chat = await this.content(agent, context);
-      return { chat, state: { busy: chat.busy, waiting: chat.waiting } };
+      return { chat, state: { busy: chat.busy, waiting: chat.waiting, waitingText: chat.waitingText, ...chat.nativeInteraction } };
     },
     routingStatus({ ref }) {
       const turn = active(ref);
@@ -166,6 +167,10 @@ export function createGrokFusion({ runtime = grokAcp, driver = createGrokDriver(
       return driver.settings.updateSettings(ref, action, value);
     },
     stop(_agent, context, native) { return driver.control.cancel(context.ref, { turn: owned(context, native.turnId) }); },
+    prepareInteraction(_agent, context, action, native) {
+      if (action.kind !== 'codexRequest') return;
+      return prepareAcpFusionQuestion(runtime, owned(context, native.turnId), context.ref, action);
+    },
     interaction(_agent, context, action, native) {
       const turn = owned(context, native.turnId), item = String(action.item || '');
       if (!item.startsWith('permission:') || !['once', 'reject'].includes(action.actionId)) throw Error('Grok 原生审批已变化');

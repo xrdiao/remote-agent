@@ -1,3 +1,4 @@
+import { prepareAcpFusionQuestion } from '../shared/acp-elicitation.mjs';
 import { fileURLToPath } from 'node:url';
 import { createAcpFusionToolObserver } from '../shared/acp-fusion-tools.mjs';
 import { fusionMcp } from '../../fusion/mcp.mjs';
@@ -117,7 +118,7 @@ export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpD
     },
     async status(agent, context) {
       const chat = await this.content(agent, context);
-      return { chat, state: { busy: chat.busy, waiting: chat.waiting } };
+      return { chat, state: { busy: chat.busy, waiting: chat.waiting, waitingText: chat.waitingText, ...chat.nativeInteraction } };
     },
     subscribe({ ref }, notify) { return driver.events.subscribe(binding => {
       if (binding.threadId === ref.threadId && binding.projectPath === ref.projectPath) notify();
@@ -136,6 +137,12 @@ export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpD
       const turn = running(ref);
       if (!turn || turn.binding.deviceId !== ref.deviceId || turn.requestId !== native.turnId) throw Error('Devin 原生轮次已变化');
       await driver.control.cancel(ref, { turn });
+    },
+    prepareInteraction(_agent, { ref }, action, native) {
+      if (action.kind !== 'codexRequest') return;
+      const turn = running(ref);
+      if (turn?.requestId !== native.turnId) throw Error('Devin 原生轮次已变化');
+      return prepareAcpFusionQuestion(runtime, turn, ref, action);
     },
     async interaction(_agent, { ref }, action, native) {
       const turn = running(ref), item = String(action.item || '');

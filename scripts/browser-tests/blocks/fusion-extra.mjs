@@ -592,8 +592,7 @@ ${workerPrompt(c)}
   const before = await content(wire, run, interaction.bindingId, interaction.native.threadId);
   c.check(before.value.chat.items.some(row => row.k === 'opencodeQuestion' && row.requestID === question.requestID),
     '操作前从同一原生会话回读到仍未回答的精确问卷');
-  const form = nativeCard(c, run, interaction) + ' form[data-fusion-opencode]'
-    + by('data-binding', interaction.bindingId) + by('data-opencode-question', question.requestID);
+  const form = nativeCard(c, run, interaction) + ' form' + by('data-opencode-question', question.requestID);
   await c.b.click(form + ' input' + by('value', answer));
   const request = await wire.action(() => c.b.click(form + ' button[type="submit"]:not([name])'),
     { t: 'fusionNative', runId: run.id, attemptId: interaction.attemptId });

@@ -1,3 +1,4 @@
+import { prepareAcpFusionQuestion } from '../shared/acp-elicitation.mjs';
 import { agyDriver, agyChat } from './ui.mjs';
 import { AGY, AGY_TRANSPORT, agy, agyDirectory, unsupported } from './state.mjs';
 import { agyBinding, turnIds } from './driver.mjs';
@@ -146,6 +147,12 @@ export const fusionAgy = {
     if (!turn || turn.binding.deviceId !== ref.deviceId || turnIds(turn).nativeTurnId !== native.turnId) throw Error('Antigravity 轮次已变化');
     await agyDriver.control.cancel(ref, { turn });
   },
+  prepareInteraction(_agent, { ref }, action, native) {
+    if (action.kind !== 'codexRequest') return;
+    const turn = agy.active.get(ref.threadId);
+    if (!turn || turnIds(turn).nativeTurnId !== native.turnId) throw Error('Antigravity 原生轮次已变化');
+    return prepareAcpFusionQuestion(agy, turn, ref, action);
+  },
   async interaction(_agent, { ref }, action, native) {
     const turn = agy.active.get(ref.threadId);
     if (!turn || turn.binding.deviceId !== ref.deviceId || turnIds(turn).nativeTurnId !== native.turnId
@@ -169,7 +176,7 @@ export const fusionAgy = {
   },
   async status(agent, context) {
     const chat = await this.content(agent, context);
-    return { chat, state: { busy: chat.busy, waiting: chat.waiting } };
+    return { chat, state: { busy: chat.busy, waiting: chat.waiting, waitingText: chat.waitingText, ...chat.nativeInteraction } };
   },
   async cleanupState(_agent, { ref, native }) {
     const info = await agyDriver.session.readSession(ref).catch(error => {

@@ -465,6 +465,10 @@ test('production OpenCode Fusion worker uses shared MCP capacity and isolates co
       sessions.set(id, row);
       return structuredClone(row);
     }
+    if (resource === '/question/fixture-unconfirmed/reply' && method === 'POST') {
+      assert.deepEqual(body, { answers: [['fixture']] });
+      return false;
+    }
     const [, id, suffix] = /^\/session\/([^/]+)(.*)$/.exec(resource) || [];
     if (id === 'status') return Object.fromEntries(openCode.statuses);
     const session = sessions.get(id);
@@ -543,6 +547,17 @@ test('production OpenCode Fusion worker uses shared MCP capacity and isolates co
     assert.equal(attempts()[2].status, 'queued');
     assert.equal(prompts.size, 2);
     const tidA = a.native.threadId, tidB = b.native.threadId;
+    const questionId = 'fixture-unconfirmed';
+    openCode.apply({ type: 'question.asked', properties: { id: questionId, sessionID: tidA,
+      questions: [{ header: 'Fixture', question: 'Confirm?', options: [{ label: 'fixture' }] }] } });
+    const question = { kind: 'opencodeQuestion', id: questionId, bindingId: a.bindingId, answers: [['fixture']] };
+    const readInteraction = [];
+    await FUSION_OWNER.fusionNative.call({ deviceId: device.id, emit: value => readInteraction.push(value) },
+      { runId: run.id, attemptId: a.id, requestId: 'fixture-answer-unconfirmed', action: question });
+    assert(readInteraction.some(message => message.t === 'fusionError' && message.unknown === true));
+    assert(!readInteraction.some(message => message.t === 'fusionNativeDone'));
+    assert(openCode.questions.has(questionId));
+    openCode.apply({ type: 'question.rejected', properties: { requestID: questionId, sessionID: tidA } });
     openCode.apply({ type: 'session.error', properties: { sessionID: tidA, error: { data: { message: 'fixture native error' } } } });
     await waitFor(() => attempts()[0].status === 'failed', 'first attempt failed');
     assert.equal(attempts()[1].status, 'running');

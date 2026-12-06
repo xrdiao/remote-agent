@@ -22,6 +22,7 @@ import { bindingMethods } from './session/navigation.mjs';
 import { isCurrentMcpMutation, isSessionMutationMessage, withSessionMutation } from './session/mutation.mjs';
 import { ConversationRef, isBackendBinding } from './session/binding.mjs';
 import { subscriptionMethods } from './session/subscriptions.mjs';
+import { resolveAgentCapabilities } from './agents/capabilities.mjs';
 import { agentDefinitions, isHeadlessAgent, isWindowAgent } from './agents/definitions.mjs';
 
 export async function withTemporarySession(client, deviceId, action) {
@@ -91,7 +92,9 @@ export class Session extends AgentContext {
       this.sessionEntries = new Map(obj.list.filter(row => !row.ui).map(row => [row.id, { ...row, app: obj.app || this.app }]));
     }
     if (obj?.t === 'attached' && !obj.closed && AGENT_REGISTRY[obj.app]?.capabilities) {
-      obj = { ...obj, capabilities: obj.capabilities || AGENT_REGISTRY[obj.app].capabilities };
+      const capabilities = obj.capabilities || AGENT_REGISTRY[obj.app].capabilities;
+      obj = { ...obj, capabilities, effectiveCapabilities: resolveAgentCapabilities(AGENT_REGISTRY[obj.app].capabilities,
+        { transport: capabilities, ready: obj.ready }) };
       if (obj.ready && !this.fusionBinding && !isBackendBinding(this) && isWindowAgent(obj.app))
         bindProjectWindow(obj.app, obj.windowId);
     }

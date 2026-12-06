@@ -82,11 +82,12 @@ test('a Hub notification records its selection before saving computers and prese
 });
 
 test('Hub websocket authorization closes stop retries and direct sockets keep their existing close behavior', async () => {
-  const retries = [];
+  const retries = [], interruptedQuestions = [];
   const ui = browser({
     WebSocket: class {}, ws: null, authed: false, computerResumeReady: Promise.resolve(), chatPreviewReady: Promise.resolve(),
     computerResumes: new Map(), ovStOf: () => ({}), ovRender: noop, clearComputerRetry: noop,
     saveComputerResume: noop, waitFileSave: noop, disconnectPendingSends: noop,
+    disconnectFusionNative: id => interruptedQuestions.push(id),
     loadComputers: () => [hubComputer, directComputer], autoRetry: computer => retries.push(computer.id),
   });
   ui.load('computer-connection');
@@ -100,6 +101,7 @@ test('Hub websocket authorization closes stop retries and direct sockets keep th
     link.socket.readyState = 3;
     link.socket.onclose({ code });
     assert.equal(link.phase, phase, computer + ' ' + code);
+    assert.equal(interruptedQuestions.at(-1), computer === 'hubComputer' ? hubComputer.id : directComputer.id);
     assert.equal(retries.length - before, phase === 'offline' ? 1 : 0);
     link.socket.close = noop;
   }

@@ -214,7 +214,14 @@ test('chat width rules constrain action buttons, text, images and tables and idl
   assert.match(chat, /\.thinking \.tha \{ flex: none; white-space: nowrap;/);
   assert.match(chat, /\.codebox \{[^}]+max-width: 100%;/);
   assert.match(chat, /markdown\) (?:img|table) \{[^}]+max-width: 100%;/g);
-  assert.match(source('app/js/chat.js'), /class="msg-action[^"]*" data-item=/);
+  const script = source('app/js/chat.js');
+  const actionHtml = vm.runInNewContext(
+    script.slice(script.indexOf('function nativeActionHtml('), script.indexOf('function nativePermissionKey('))
+      + script.slice(script.indexOf('function buttonsHtml('), script.indexOf('function paintItemActions('))
+      + "\nbuttonsHtml(['Run fixture'], 'fixture-item', ['once'])",
+    { esc: String, PRIMARY: /^run/i },
+  );
+  assert.match(actionHtml, /class="msg-action primary" data-item="fixture-item"/);
   assert.match(tokens, /:root \{[\s\S]+--status-idle: #8DBBE3;/);
   assert.match(tokens, /:root\[data-theme="light"\] \{[\s\S]+--status-idle: #3973A3;/);
   assert.match(overview, /\.ov-st-idle \{ --sc: var\(--status-idle\)/);

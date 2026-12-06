@@ -31,6 +31,12 @@ function nativeInteractions(run, runner) {
     const openCodeQuestions = agentDefinitions[attempt.app]?.task?.approvalViaApi ? (live.chat?.items || []).filter(row => row.k === 'opencodeQuestion') : [];
     const items = (live.chat?.items || []).flatMap(item => {
       const key = item.btnItem || item.i, waiting = live.state?.waiting;
+      if (live.chat?.nativeInteraction?.approval?.id && item.kind === 'permission'
+          && key === 'permission:' + live.chat.nativeInteraction.approval.id) {
+        const buttons = (item.b || []).flatMap((label, n) => ['once', 'reject'].includes(item.actions?.[n])
+          ? [{ label, n, actionId: item.actions[n] }] : []);
+        return buttons.length ? [{ i: item.i, btnItem: key, buttons }] : [];
+      }
       if (agentDefinitions[attempt.app]?.task?.generationBound) {
         if (!item.approvalId || !live.state?.waitingToolIds?.includes(item.approvalId)) return [];
         const buttons = (item.b || []).flatMap((label, n) => {

@@ -165,6 +165,7 @@ async function openComputerSocket(computer, relay) {
       error: [link.error, 'WebSocket 关闭码 ' + event.code, link.closeSource || 'transport', new Date().toISOString(),
         `lastRx ${link.lastRx ? Date.now() - link.lastRx : 0}ms`].filter(Boolean).join(' · ') };
     ovRender();
+    disconnectFusionNative(expectedId);
     if (link.closed) link.closed(event);
     else disconnectPendingSends(expectedId);
     waitFileSave(expectedId);

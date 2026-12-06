@@ -64,52 +64,160 @@ itemsEl.addEventListener('click', async e => {
     requestThought(b.dataset.think);
   }
 });
-const openCodeQuestionSubmissions = new Map();
-function captureOpenCodeAnswers(form) {
-  [...form.querySelectorAll('[data-opencode-answer]')].forEach((field, index) => {
-    qnDrafts.set(questionDraftKey(form.dataset.opencodeQuestion, String(index)), {
-      selected: [...field.querySelectorAll('input:checked')].map(input => input.value),
-      custom: field.querySelector('[data-opencode-custom]')?.value || '',
-    });
-  });
+/* Native interactions share controls, draft ownership and submission feedback. */
+const nativeCardStates = new Map();
+const nativeCardKey = (scope, id) => JSON.stringify([...scope, id]);
+const nativeCardHtml = (id, body) => `<section class="qnRequest native-interaction" data-native-card="${esc(id)}"><fieldset data-native-controls aria-label="${I18N.tr('原生交互')}">${body}</fieldset><div class="qnHint" data-native-status role="status"></div></section>`;
+function nativeCardInputs(card) { return [...card.querySelectorAll('input, select, textarea')]; }
+function nativeInputKey(input) { return JSON.stringify([input.type, input.name, input.dataset.field, input.dataset.qi, input.dataset.oi, input.matches('[data-opencode-custom]')]); }
+function readNativeInput(input) {
+  if (input.type === 'radio' || input.type === 'checkbox') return input.checked;
+  if (input.multiple) return [...input.selectedOptions].map(option => option.value);
+  return input.value;
 }
-function restoreOpenCodeAnswers(form) {
-  [...form.querySelectorAll('[data-opencode-answer]')].forEach((field, index) => {
-    const draft = qnDrafts.get(questionDraftKey(form.dataset.opencodeQuestion, String(index)));
-    if (!draft) return;
-    field.querySelectorAll('input[type=radio],input[type=checkbox]').forEach(input => { input.checked = draft.selected.includes(input.value); });
-    const custom = field.querySelector('[data-opencode-custom]');
-    if (custom) custom.value = draft.custom;
-  });
-  if ([...openCodeQuestionSubmissions.values()].some(row => row.id === form.dataset.opencodeQuestion && row.scope === questionScope()))
-    form.querySelectorAll('input, button').forEach(node => { node.disabled = true; });
-  form.oninput = form.onchange = () => captureOpenCodeAnswers(form);
+function writeNativeInput(input, value) {
+  if (input.type === 'radio' || input.type === 'checkbox') input.checked = value;
+  else if (input.multiple) [...input.options].forEach(option => { option.selected = value.includes(option.value); });
+  else input.value = value;
 }
-function finishOpenCodeQuestion(message) {
-  const pending = openCodeQuestionSubmissions.get(message.requestId);
-  if (!pending || message.id != null && pending.id !== message.id) return;
-  if (message.unknown) {
-    pending.unknown = true;
-    if (pending.scope === questionScope() && pending.sel === viewSel) status(message.error || '回答结果未确认，请核对原生问卷', false);
-    return;
+function captureNativeCard(card, input) {
+  const fields = nativeCardInputs(card);
+  const state = nativeCardStates.get(card.nativeKey) || {};
+  state.draft ||= new Map();
+  for (const [index, field] of fields.entries()) {
+    if (field === input || input.type === 'radio' && field.type === 'radio' && field.name === input.name)
+      state.draft.set(index, { key: nativeInputKey(field), value: readNativeInput(field), choice: field.value });
   }
-  openCodeQuestionSubmissions.delete(message.requestId);
-  desktopOperations.remove(pending.operationId);
-  if (message.ok) clearQuestionDraft(pending.id, pending.scope);
-  if (pending.scope !== questionScope() || pending.sel !== viewSel) return;
-  const form = [...document.querySelectorAll('#items [data-opencode-question], #qnBar [data-opencode-question]')]
-    .find(form => form.dataset.opencodeQuestion === pending.id);
-  if (!message.ok) {
-    form?.querySelectorAll('input, button').forEach(node => { node.disabled = false; });
-    status(message.error, false);
+  nativeCardStates.set(card.nativeKey, state);
+  for (const mirror of document.querySelectorAll('[data-native-card]'))
+    if (mirror !== card && mirror.nativeKey === card.nativeKey) restoreNativeCard(mirror, state);
+}
+function restoreNativeCard(card, state) {
+  for (const [index, input] of nativeCardInputs(card).entries()) {
+    const draft = state?.draft?.get(index);
+    if (draft?.key !== nativeInputKey(input)) continue;
+    if ((input.type === 'radio' || input.type === 'checkbox') && draft.choice !== input.value) continue;
+    if (input.tagName === 'SELECT' && !input.multiple && ![...input.options].some(option => option.value === draft.value)) continue;
+    writeNativeInput(input, draft.value);
+  }
+  paintNativeCardStatus(card, state);
+}
+function nativeCardLocked(state) { return ['pending', 'sent', 'unknown'].includes(state?.status); }
+function paintNativeCardStatus(card, state) {
+  const feedback = card.querySelector('[data-native-status]');
+  const controls = card.querySelector('[data-native-controls]');
+  controls.disabled = nativeCardLocked(state);
+  controls.setAttribute('aria-busy', String(state?.status === 'pending'));
+  feedback.dataset.status = state?.status || '';
+  feedback.textContent = state?.message || '';
+}
+function bindNativeCards(root, scope, focus) {
+  for (const card of root.querySelectorAll('[data-native-card]')) {
+    const key = card.nativeKey = nativeCardKey(scope, card.dataset.nativeCard);
+    restoreNativeCard(card, nativeCardStates.get(key));
+    card.oninput = card.onchange = event => {
+      if (event.target.matches('input, select, textarea')) captureNativeCard(card, event.target);
+    };
+    if (focus?.key === key && !nativeCardLocked(nativeCardStates.get(key))) {
+      const input = nativeCardInputs(card)[focus.index];
+      if (input && nativeInputKey(input) === focus.field) {
+        input.focus({ preventScroll: true });
+        if (focus.start != null) input.setSelectionRange(focus.start, focus.end);
+      }
+    }
   }
 }
-function openCodeQuestionHtml(it, attributes = '') {
-  return `<form data-opencode-question="${esc(it.requestID)}" ${attributes}>${it.questions.map((question, qi) =>
-    `<fieldset data-opencode-answer data-multiple="${question.multiple === true}"><legend class="ovRaw">${esc(question.header)} · ${esc(question.question)}</legend>${question.options.map(option =>
-      `<label class="opencode-option ovRaw"><input type="${question.multiple ? 'checkbox' : 'radio'}" name="answer-${qi}" value="${esc(option.label)}"><span>${esc(option.label)}${option.description ? `<small>${esc(option.description)}</small>` : ''}</span></label>`).join('')}
-    ${question.custom !== false ? '<input data-opencode-custom placeholder="其他回答" aria-label="其他回答">' : ''}</fieldset>`).join('')}
-    <div class="btns"><button type="submit" class="msg-action primary">提交回答</button><button type="submit" class="msg-action" name="reject" value="1">拒绝</button></div></form>`;
+function nativeCardFocus(root) {
+  const input = document.activeElement;
+  if (!input || !root.contains(input) || !input.matches('input, select, textarea')) return null;
+  const card = input.closest('[data-native-card]');
+  if (!card?.nativeKey) return null;
+  return { key: card.nativeKey, index: nativeCardInputs(card).indexOf(input), field: nativeInputKey(input),
+    start: input.selectionStart, end: input.selectionEnd };
+}
+function nativeCardFeedback(key, status, message) {
+  const state = nativeCardStates.get(key) || {};
+  Object.assign(state, { status, message: I18N.tr(message) });
+  if (status === 'sent') delete state.draft;
+  nativeCardStates.set(key, state);
+  for (const card of document.querySelectorAll('[data-native-card]'))
+    if (card.nativeKey === key) paintNativeCardStatus(card, state);
+}
+function syncNativeCards(scope, active) {
+  const prefix = JSON.stringify(scope).slice(0, -1) + ',';
+  for (const key of nativeCardStates.keys())
+    if (key.startsWith(prefix) && !active.has(key)) nativeCardStates.delete(key);
+}
+function nativeActionHtml(label, attributes, { disabled = false, primary = false, type = 'button' } = {}) {
+  return `<button type="${type}" class="msg-action${primary ? ' primary' : ''}" ${attributes}${disabled ? ' disabled' : ''}>${esc(label)}</button>`;
+}
+function nativePermissionKey(item) {
+  if (!item.b?.length || item.actions?.length !== item.b.length) return '';
+  if (item.approvalId) return 'approval-item:' + item.approvalId;
+  return item.i?.startsWith('permission:') ? item.i : '';
+}
+function permissionCardHtml(id, title, detail, actions) {
+  return nativeCardHtml(id, `<div class="qnQ ovRaw">${esc(title)}</div>`
+    + (detail ? `<div class="qnHint ovRaw">${esc(detail)}</div>` : '') + `<div class="btns qnAct">${actions}</div>`);
+}
+function nativeRequestHtml(request, actionAttrs, { choices = false, expanded = false } = {}) {
+  const [heading, ...lines] = String(request.text || '').trim().split('\n'), remaining = lines.join('\n').trim();
+  const asyncInput = request.id.startsWith('async:');
+  const action = (button, n, primary) => nativeActionHtml(button.label,
+    `${actionAttrs(n)} aria-pressed="${!!button.selected}"`, { primary, disabled: button.disabled });
+  const fields = (request.fields || []).map((field, n) => {
+    const attrs = `data-request="${esc(request.id)}" data-field="${n}"`;
+    const selected = option => field.multiple ? (field.value || []).includes(option.value) : option.value === field.value;
+    if (field.options && choices) {
+      return `<fieldset class="qnOpts qnChoices" ${attrs} data-multiple="${!!field.multiple}"><legend class="qnHint">${esc(field.label)}</legend>${field.options.filter(option => option.value !== '').map(option =>
+        `<label class="opencode-option ovRaw"><input type="${field.multiple ? 'checkbox' : 'radio'}" name="${esc(JSON.stringify([request.id, n]))}" value="${esc(option.value)}"${selected(option) ? ' checked' : ''}><span>${esc(option.label)}</span></label>`).join('')}</fieldset>`;
+    }
+    return `<label class="qnFree ovRaw">${esc(field.label)}${field.options
+      ? `<select ${attrs}${field.multiple ? ' multiple' : ''}>${field.options.map(option => `<option value="${esc(option.value)}"${selected(option) ? ' selected' : ''}>${esc(option.label)}</option>`).join('')}</select>`
+      : `<input ${attrs} type="${field.type === 'password' ? 'password' : 'text'}" value="${esc(field.value ?? '')}"${asyncInput ? ' enterkeyhint="send"' : ''}>`}</label>`;
+  }).join('');
+  const actions = request.buttons.map((button, n) => action(button, n, PRIMARY.test(button.label)
+    || n === request.buttons.length - 1 && /^(send|submit|提交|发送)$/i.test(button.label)));
+  return nativeCardHtml('request:' + request.id, `<div class="qnQ ovRaw">${esc(heading)}</div>`
+    + (remaining ? `<details class="qnDetails" data-question="${esc(request.id)}"${expanded ? ' open' : ''}><summary>${I18N.tr('展开问题详情')}</summary>${esc(remaining)}</details>` : '')
+    + (asyncInput ? `<div class="qnOpts">${actions.splice(0, actions.length - 2).join('')}</div>` : '')
+    + fields + `<div class="btns qnAct">${actions.join('')}</div>`);
+}
+function questionRequestFields(card) {
+  return [...card.querySelectorAll('[data-field]')].map(field => ({
+    n: Number(field.dataset.field), value: field.classList.contains('qnChoices')
+      ? field.dataset.multiple === 'true' ? [...field.querySelectorAll('input:checked')].map(input => input.value) : field.querySelector('input:checked')?.value || ''
+      : readNativeInput(field),
+  }));
+}
+function listQuestionHtml(qs, actionAttrs, { pager = !!qs.devin } = {}) {
+  const page = qs.pager;
+  const button = (label, part, disabled = false) => nativeActionHtml(I18N.tr(label), actionAttrs(part), { disabled, primary: part === 'submit' });
+  return nativeCardHtml(listQuestionKey(qs),
+    (pager && page && (page.total > 1 || qs.canPrev || qs.canNext) ? `<div class="qnPg">${button('‹', 'prev', !qs.canPrev)}${button('›', 'next', !qs.canNext)}</div>` : '')
+    + qs.list.map((question, qi) => `<div class="qnQ ovRaw">${esc(question.text)}</div><div class="qnOpts">`
+      + question.options.map((option, oi) => {
+        const attrs = actionAttrs('option', qi, oi, option.free);
+        return option.free
+          ? `<div class="qnFree ${option.sel ? 'on' : ''}"><input data-qi="${qi}" data-oi="${oi}" placeholder="其他…" value="${esc(option.value ?? '')}" enterkeyhint="done">${nativeActionHtml(I18N.tr('填入'), attrs)}</div>`
+          : `<button type="button" class="qnOpt ${option.sel ? 'on' : ''}" ${attrs} aria-pressed="${!!option.sel}"><b>${question.multi ? (option.sel ? '☑' : '☐') : String.fromCharCode(65 + oi)}</b><span>${esc(option.label)}${option.desc ? `<small>${esc(option.desc)}</small>` : ''}</span></button>`;
+      }).join('') + '</div>').join('')
+    + (qs.canText ? `<div class="qnFree"><input data-qtext placeholder="其他回答…" enterkeyhint="send">${button('回答', 'text')}</div>` : '')
+    + `<div class="btns qnAct">${button('跳过', 'skip')}${!qs.devin || qs.hasSubmit ? button('提交', 'submit', !qs.canSubmit) : ''}</div>`);
+}
+function listQuestionKey(qs) {
+  return 'list:' + JSON.stringify(qs.id ? [qs.id] : [qs.textKey || '', qs.pager?.cur ?? 0, qs.list.map(question => question.text)]);
+}
+function openCodeQuestionHtml(it, { remote = false, readOnly = false } = {}) {
+  const id = remote ? 'remoteQuestion:' : 'form:';
+  return nativeCardHtml(id + it.requestID, `<form data-opencode-question="${esc(it.requestID)}"${remote ? ' data-remote-question' : ''}>`
+    + it.questions.map((question, qi) => `<fieldset data-opencode-answer data-multiple="${question.multiple === true}"${readOnly ? ' disabled' : ''}><legend class="ovRaw">${esc([question.header, question.question].filter(Boolean).join(' · '))}</legend>`
+      + (question.options || []).map(entry => {
+        const option = typeof entry === 'string' ? { label: entry } : entry;
+        return `<label class="opencode-option ovRaw"><input type="${question.multiple ? 'checkbox' : 'radio'}" name="answer-${qi}" value="${esc(option.label)}"><span>${esc(option.label)}${option.description ? `<small>${esc(option.description)}</small>` : ''}</span></label>`;
+      }).join('')
+      + (question.custom !== false ? `<input data-opencode-custom placeholder="${I18N.tr('其他回答')}" aria-label="${I18N.tr('其他回答')}"${remote ? ' maxlength="256"' : ''}>` : '') + '</fieldset>').join('')
+    + (readOnly ? '' : `<div class="btns qnAct">${nativeActionHtml(I18N.tr('提交回答'), '', { type: 'submit', primary: true })}${remote ? '' : nativeActionHtml(I18N.tr('拒绝'), 'name="reject" value="1"', { type: 'submit' })}</div>`) + '</form>');
 }
 function openCodeQuestionAnswers(form) {
   return [...form.querySelectorAll('[data-opencode-answer]')].map(field => {
@@ -118,27 +226,36 @@ function openCodeQuestionAnswers(form) {
     return custom ? field.dataset.multiple === 'true' ? [...new Set([...values, custom])] : [custom] : values;
   });
 }
+const openCodeQuestionSubmissions = new Map();
+function finishOpenCodeQuestion(message) {
+  const pending = openCodeQuestionSubmissions.get(message.requestId);
+  if (!pending || message.id != null && pending.id !== message.id) return;
+  openCodeQuestionSubmissions.delete(message.requestId);
+  desktopOperations.remove(pending.operationId);
+  if (nativeCardStates.has(pending.key)) nativeCardFeedback(pending.key, message.unknown ? 'unknown' : message.ok ? 'sent' : 'error',
+    message.error || (message.unknown ? '回答结果未确认，请核对原生问题' : message.ok ? '已提交' : '回答提交失败'));
+}
 function submitOpenCodeQuestion(e) {
   const form = e.target.closest('[data-opencode-question]');
-  if (!form || form.hasAttribute('data-fusion-opencode')) return;
+  if (!form || form.closest('[data-fusion-native-card]')) return;
   e.preventDefault();
-  if (chatStale || !authed || !windowReady) return status('当前会话尚未就绪', false);
-  if ([...openCodeQuestionSubmissions.values()].some(row => row.id === form.dataset.opencodeQuestion && row.scope === questionScope())) return;
-  captureOpenCodeAnswers(form);
-  const reject = e.submitter?.name === 'reject';
-  const answers = openCodeQuestionAnswers(form);
-  if (!reject && answers.some(values => !values.length)) return status(I18N.tr('请回答所有问题'), false);
-  const requestId = crypto.randomUUID();
-  const action = { t: 'opencodeQuestion', id: form.dataset.opencodeQuestion, requestId, operationId: crypto.randomUUID(), answers, reject };
-  openCodeQuestionSubmissions.set(requestId, { id: action.id, operationId: action.operationId, scope: questionScope(), sel: viewSel });
+  const id = form.dataset.opencodeQuestion, card = form.closest('[data-native-card]');
+  if (chatStale || !authed || !windowReady || selectedConversation.navigation || card.nativeKey !== nativeCardKey(questionScope(), 'form:' + id)
+      || !qnState?.nativeItems?.some(item => item.requestID === id))
+    return status('当前会话尚未就绪', false);
+  if (nativeCardLocked(nativeCardStates.get(card.nativeKey))) return;
+  const reject = e.submitter?.name === 'reject', answers = openCodeQuestionAnswers(form);
+  if (!reject && answers.some(values => !values.length)) return nativeCardFeedback(card.nativeKey, 'error', '请回答所有问题');
+  const requestId = crypto.randomUUID(), operationId = crypto.randomUUID();
+  openCodeQuestionSubmissions.set(requestId, { id, operationId, key: card.nativeKey });
+  nativeCardFeedback(card.nativeKey, 'pending', '正在提交回答…');
   try {
-    if (!send(action)) { openCodeQuestionSubmissions.delete(requestId); return; }
-    form.querySelectorAll('input, button').forEach(input => { input.disabled = true; });
-  } catch (error) {
-    finishOpenCodeQuestion({ requestId, ok: false, error: error.message });
+    if (send({ t: 'opencodeQuestion', id, requestId, operationId, answers, reject })) return;
+    finishOpenCodeQuestion({ requestId, ok: false, error: '连接已断开，回答未发送' });
+  } catch {
+    finishOpenCodeQuestion({ requestId, ok: false, error: '连接已断开，回答未发送' });
   }
 }
-list.addEventListener('submit', submitOpenCodeQuestion);
 $('qnBar').addEventListener('submit', submitOpenCodeQuestion);
 const thoughtFull = new Map();
 function setThought(id, text) {
@@ -168,14 +285,15 @@ function onThought(m) {
 }
 
 function buttonsHtml(labels, item, actions = []) {
-  return labels.map((l, n) =>
-    `<button class="msg-action${PRIMARY.test(l) ? ' primary' : ''}" data-item="${esc(item)}" data-n="${n}" data-action-id="${esc(actions[n] || '')}" data-action-label="${esc(l)}">${esc(l)}</button>`).join('');
+  return labels.map((label, n) => nativeActionHtml(label,
+    `data-item="${esc(item)}" data-n="${n}" data-action-id="${esc(actions[n] || '')}" data-action-label="${esc(label)}"`,
+    { primary: PRIMARY.test(label) })).join('');
 }
 
 function paintItemActions(el, it) {
   for (const [name, html] of [
     ['agentActions', (it.agents || []).map(a => `<button class="msg-action" data-codex-agent="${esc(a.id)}">查看 ${esc(a.title)}</button>`).join('')],
-    ['itemActions', it.k !== 'human' && it.b?.length ? buttonsHtml(it.b, it.btnItem || it.i, it.actions) : ''],
+    ['itemActions', it.k !== 'human' && it.b?.length && !nativePermissionKey(it) ? buttonsHtml(it.b, it.btnItem || it.i, it.actions) : ''],
   ]) {
     let buttons = el.querySelector(':scope > .' + name);
     if (html) {
@@ -426,7 +544,7 @@ function renderItem(it, readOnly = false) {
     if (currentApp === 'claude' && it.forkMessageId && !it.live && !readOnly)
       el.insertAdjacentHTML('beforeend', `<button class="msg-action" data-claude-fork="${esc(it.forkMessageId)}">从此轮分叉</button>`);
   }
-  else if (it.k === 'opencodeQuestion') el.innerHTML = openCodeQuestionHtml(it);
+  else if (it.k === 'opencodeQuestion') el.innerHTML = openCodeQuestionHtml(it, { readOnly: true });
   else if (it.k === 'thinking') {
     const lines = String(it.t || '').split('\n');
     el.copyText = lines.length > 1 ? lines.slice(1).join('\n') : (it.t || '');
@@ -445,7 +563,6 @@ function renderItem(it, readOnly = false) {
     }
   }
   else el.textContent = it.t || '';
-  if (it.k === 'opencodeQuestion') restoreOpenCodeAnswers(el.querySelector('form'));
   if (it.agents?.length) el.insertAdjacentHTML('beforeend', '<div class="btns agentActions"></div>');
   appendChatImages(el, it, imageRefs);
   if (el.querySelector('[data-chat-image], .sentImage img')) {

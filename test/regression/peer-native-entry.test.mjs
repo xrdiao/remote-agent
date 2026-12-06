@@ -18,7 +18,7 @@ function peerFixture(t) {
   const grant = { id: randomUUID(), root };
   const threadId = 'ses_peer_' + randomUUID();
   const jobId = randomUUID();
-  const calls = [], messages = [], requests = [];
+  const calls = [], messages = [], requests = [], questions = [];
   const defaultModel = 'fixture/family/model';
   const originalFetch = globalThis.fetch;
   let phase = 'busy', missing = false;
@@ -36,7 +36,11 @@ function peerFixture(t) {
     if (route === '/session' && method === 'POST') return Response.json({ id: threadId, directory: root });
     if (route === '/session/status') return Response.json({ [threadId]: { type: phase } });
     if (route === '/permission') return Response.json(requests);
-    if (route === '/question') return Response.json([]);
+    if (route === '/question') return Response.json(questions);
+    if (route === '/question/quest-peer-1/reply') {
+      questions.length = 0;
+      return Response.json(true);
+    }
     if (route === '/permission/perm-peer-1/reply') {
       assert.equal(method, 'POST');
       assert.deepEqual(value, { reply: 'once' });
@@ -66,7 +70,8 @@ function peerFixture(t) {
       fs.rmSync(base, { recursive: true, force: true });
     }
   });
-  return { invoke, threadId, calls, defaultModel, setNativeIdle() { phase = 'idle'; requests.length = 0; },
+  return { invoke, threadId, calls, defaultModel,
+    setQuestions(...rows) { requests.length = 0; questions.push(...rows); }, setNativeIdle() { phase = 'idle'; requests.length = 0; },
     deleteNativeSession() { missing = true; } };
 }
 
@@ -104,6 +109,33 @@ test('peer sends once, authorizes the exact native request, and aborts the same 
   assert.equal((await invoke('agent-stop')).state, 'stopped');
   assert.equal((await invoke('agent-stop')).state, 'stopped');
   assert.equal(calls.filter(call => call.route.endsWith('/abort')).length, 1);
+});
+
+test('peer projects a complete native question and submits the answer to the original request', async t => {
+  const { invoke, threadId, calls, setQuestions } = peerFixture(t);
+  await invoke('agent-open');
+  await invoke('agent-submit', { text: 'peer question fixture' });
+  const id = 'quest-peer-1';
+  const questions = [
+    { header: 'Color', question: 'Pick one', custom: false, options: [{ label: 'Blue', description: 'a'.repeat(1790) }] },
+    { header: 'Checks', question: 'Pick several', multiple: true, options: [{ label: 'Tests' }, { label: 'Lint' }] },
+    { question: 'Notes?', options: [] },
+  ];
+  setQuestions({ id: 'quest-foreign', sessionID: 'other', questions: [{ question: 'Unrelated' }] },
+    { id, sessionID: threadId, questions });
+  const { waiting } = await invoke('agent-status');
+  assert.equal(waiting.kind, 'question');
+  assert.equal(waiting.id, id);
+  assert.equal(waiting.detail.length, 1800);
+  assert.deepEqual(waiting.questions, questions);
+  const answers = [['Blue'], ['Tests', 'Lint'], ['Custom note']];
+  await assert.rejects(invoke('agent-answer', { kind: 'question', requestId: 'quest-foreign', answers }), /不属于当前会话/);
+  const submitted = { kind: 'question', requestId: id, answers };
+  assert.equal((await invoke('agent-answer', submitted)).state, 'answered');
+  assert.equal((await invoke('agent-answer', submitted)).state, 'answered');
+  assert.deepEqual(calls.filter(call => call.route.startsWith('/question/')), [
+    { route: '/question/' + id + '/reply', method: 'POST', value: { answers } },
+  ]);
 });
 
 test('peer occupancy follows the original native job and releases when idle without a result', async t => {

@@ -4,8 +4,8 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const read = name => fs.readFile(new URL('../../app/' + name, import.meta.url), 'utf8');
-const [core, gate, notify, overview, sheets, relay, css, overviewCss, icon] = await Promise.all(
-  ['js/core.js','js/gate.js','js/notify.js','js/overview.js','js/sheet-agents.js','js/relay-events.js','css/chat.css','css/overview.css','logo-agy.svg'].map(read));
+const [catalog, core, gate, notify, overview, sheets, relay, css, overviewCss, icon] = await Promise.all(
+  ['js/agent-catalog.js','js/core.js','js/gate.js','js/notify.js','js/overview.js','js/sheet-agents.js','js/relay-events.js','css/chat.css','css/overview.css','logo-agy.svg'].map(read));
 const block = (text, from, to) => text.slice(text.indexOf(from), text.indexOf(to));
 const project = '/synthetic/desktop-project';
 const shell = () => {
@@ -19,7 +19,7 @@ const shell = () => {
     currentApp: 'agy', authed: true, windowReady: true, selectedConversation: {}, openSheet(_kind, html) { fixture.html = html; },
   };
   const ctx = vm.createContext(fixture);
-  vm.runInContext(block(core, 'const localRuntimeApps', 'const store')
+  vm.runInContext(catalog + '\n' + block(core, 'const agentNames', 'const store')
     + '\n' + core.match(/^const esc = .*$/m)[0] + '\n'
     + block(overview, 'const ovAg =', 'const ovLogo')
     + block(overview, 'const ovTarget =', 'const ovNativeKey')

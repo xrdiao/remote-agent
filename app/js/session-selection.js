@@ -186,9 +186,9 @@ function applySelection(m, clearChat = true) {
   if (fusionChanged) activeFusionController = m.fusionController;
   if (m.app) {
     currentApp = m.app;
-    currentAppName = currentApp === 'fusion' ? 'Fusion' : CONN_AGENTS.find(agent => agent.app === currentApp)?.name || I18N.tr('当前应用');
+    currentAppName = agentNames[currentApp] || I18N.tr('当前应用');
     currentWindow = m.id;
-    capabilityOwner = m.app; agentCapabilities = m.capabilities || null;
+    capabilityOwner = m.app; agentCapabilities = m.capabilities || null; effectiveCapabilities = m.effectiveCapabilities || null;
     updateAppText();
   }
   const changed = (m.sel || '') !== viewSel;

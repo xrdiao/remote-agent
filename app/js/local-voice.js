@@ -57,7 +57,7 @@ function voiceLive(session) { return voiceSession === session && session.scope =
 function prepareVoiceAudio() {
   if (!voiceAudio) {
     const context = new AudioContext();
-    voiceAudio = { context, module: context.audioWorklet.addModule(new URL('js/voice-worklet.js?v=597', location.href)) };
+    voiceAudio = { context, module: context.audioWorklet.addModule(new URL('js/voice-worklet.js?v=598', location.href)) };
   }
   return voiceAudio;
 }

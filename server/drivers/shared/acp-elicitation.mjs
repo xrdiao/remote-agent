@@ -39,9 +39,33 @@ export function acpWaiting(turn) {
     waitingText: (questions.length ? questions : rows).map(row => row.command || row.title).filter(Boolean).join('\n') };
 }
 
+function acpInteractionIdentity(turn, row) {
+  return { id: row.id, requestId: row.id, rpcRequestId: row.wireId ?? row.requestId,
+    sessionId: turn.binding.threadId, nativeSessionId: row.sessionId,
+    turnId: turn.receiptTurnId || turn.requestId };
+}
+
+export function acpNativeInteraction(turn) {
+  const rows = pendingRows(turn);
+  const question = rows.find(row => row.kind === 'question' && !row.submitted)
+    || rows.find(row => row.kind === 'question');
+  const approval = !question && rows.find(row => row.kind === 'permission' || row.kind == null);
+  return { ...(question && { question: acpInteractionIdentity(turn, question) }),
+    ...(approval && { approval: acpInteractionIdentity(turn, approval) }) };
+}
+
+export function prepareAcpFusionQuestion(runtime, turn, ref, action) {
+  if (action.kind !== 'codexRequest') return;
+  const prepared = prepareAcpElicitation(turn, ref, action);
+  return () => {
+    submitAcpElicitation(turn, prepared);
+    runtime.changed(turn);
+  };
+}
+
 export function acpQuestionCards(turn, app) {
   const requests = pendingRows(turn).filter(row => row.kind === 'question' && !row.submitted).map(row => ({
-    id: row.id, kind: 'question', text: row.unsupported
+    id: row.id, kind: 'question', native: acpInteractionIdentity(turn, row), text: row.unsupported
       ? row.title + ' · 此问题格式需要在原生 Agent 中处理，也可在这里拒绝或取消。' : row.title,
     fields: row.fields, submitOnly: true,
     buttons: actions.map((label, n) => ({ label, ...(n === 0 && row.unsupported && { disabled: true }) })),

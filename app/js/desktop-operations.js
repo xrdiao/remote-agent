@@ -83,6 +83,8 @@ const desktopOperations = (() => {
       confirmSent({ requestId: request.requestId, pending: true, message: '请先核对电脑端原对话，草稿已保留' }, true, request.computer);
     else if (request.kind === 'question' || request.kind === 'codexRequest')
       finishQuestion({ requestId: request.requestId, ok: false, unknown: true, error: '回答结果无法确认，请核对原生问题' });
+    else if (request.kind === 'click' && permissionSubmissions.has(request.requestId))
+      finishPermission({ requestId: request.requestId, unknown: true });
     else if (request.kind === 'opencodeQuestion')
       finishOpenCodeQuestion({ requestId: request.requestId, ok: false, unknown: true, error: '回答结果无法确认，请核对原生问卷' });
   }

@@ -4,6 +4,8 @@ export function fusionStatusEvent(state, native) {
   if (!native?.turnId) return null;
   if (state?.approval?.id && state.approval.turnId === native.turnId)
     return ['approval_required', 'waiting_approval', [native.turnId, state.approval.id]];
+  if (state?.question?.id && state.question.turnId === native.turnId)
+    return ['question_required', 'waiting_question', [native.turnId, state.question.id]];
   if (state?.waiting) return ['question_required', 'waiting_question', [native.turnId, String(state.waiting)]];
   return null;
 }

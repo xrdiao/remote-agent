@@ -11,7 +11,7 @@ import { assertNativeSessionUnclaimedByTask } from '../../session/task-ownership
 import { ConversationRef } from '../../session/binding.mjs';
 import { watchChatUpdates } from '../../agent/updates.mjs';
 import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
-import { acpQuestionCards, acpWaiting, answerAcpElicitation } from './acp-elicitation.mjs';
+import { acpNativeInteraction, acpQuestionCards, acpWaiting, answerAcpElicitation } from './acp-elicitation.mjs';
 import { manageAcpSession } from './acp-session-actions.mjs';
 import { currentOperation, withOperation } from '../../operations.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
@@ -65,6 +65,7 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       }
     return { thread: binding.threadId, items, busy: !!turn && !turn.terminal, ...acpWaiting(turn),
       questions: owned ? acpQuestionCards(turn, app) : null,
+      ...(owned && { nativeInteraction: acpNativeInteraction(turn) }),
       model: settingLabel(history.config.model) || '', ...(effort && { effort: history.config.effort?.value ?? presentation.emptyEffort }),
       permission: settingLabel(history.config.permission),
       permissionMenu: presentation.permissionMenu ?? !!history.config.permission, windowed: true, earlier: history.rows.length > count,

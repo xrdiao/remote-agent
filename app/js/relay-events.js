@@ -69,6 +69,7 @@ function receiveForegroundEvent(link, m, resumed = false) {
   }
   else if (m.t === 'queueDone') receiveQueueDone(m);
   else if (m.t === 'clickDone') {
+    if (finishPermission(m)) return;
     if (m.sel !== viewSel) return;
     const button = [...document.querySelectorAll('#items button[data-item], #qnBar button[data-item]')]
       .find(b => b.dataset.item === String(m.item) && b.dataset.actionId === (m.actionId || ''));
