@@ -27,17 +27,21 @@ function lineRange(text, first, last) {
   return { start, end: Math.max(start, end), total };
 }
 
+const matchingFile = (input, { sha256, size }) => ({ path: input, sha256, size, unchanged: true });
+
 export async function readWorkspaceFile(args) {
-  const { path: input, start_line, end_line, max_bytes } = args;
+  const { path: input, start_line, end_line, max_bytes, if_sha256 } = args;
   const range = start_line !== undefined || end_line !== undefined || max_bytes !== undefined;
   if (windows && range) {
     const file = await windowsFileOperation('read_range', windowsFileRoot(), input, undefined, undefined, {
       start_line, end_line, max_bytes,
     });
+    if (if_sha256 !== undefined && file.sha256 === if_sha256) return matchingFile(input, file);
     return { ...file, editable: !file.truncated && Buffer.byteLength(file.text) === file.size && file.size <= local.MAX_TEXT };
   }
   const file = windows ? await windowsFileOperation('read', windowsFileRoot(), input)
     : local.readFile(workspaceRoot(), input, range ? rangeFileLimit : undefined);
+  if (if_sha256 !== undefined && file.sha256 === if_sha256) return matchingFile(input, file);
   const { start, end, total } = lineRange(file.text, start_line ?? 1, end_line ?? Infinity);
   const bytes = Buffer.from(file.text.slice(start, end));
   const budget = max_bytes ?? local.MAX_TEXT, truncated = bytes.length > budget;

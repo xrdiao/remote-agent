@@ -8,7 +8,7 @@ import { localFilePath } from '../../../lib/platform.mjs';
 import { subscribeTaskEvents } from '../../agent/task-events.mjs';
 import { allFusionRuns } from '../../fusion/state.mjs';
 import { fusionTaskEvent } from '../../fusion/task-events.mjs';
-import { hasRead } from './compact.mjs';
+import { hasControl, hasRead } from './compact.mjs';
 import { projectScope, taskEventScope, restoreDesktopCallback,
   pendingOutboundEvents, recordOutboundDelivery, pendingTaskContinuations } from './tasks.mjs';
 import { taskEventId as eventIdFor } from './task-outbox.mjs';
@@ -100,8 +100,10 @@ function checkedProject({ project, projectScope: storedScope }) {
   } catch { return null; }
 }
 
-const isPull = row => row.mode === 'pull';
+const isPull = row => row?.mode === 'pull';
 const pullPending = 'pull_pending';
+const allTaskEvents = 'task.*';
+const matchesEvent = (row, name) => row.name === name || row.name === allTaskEvents && Object.hasOwn(events, name);
 const heldLimit = 128, overflowLimit = 1024;
 const capabilities = Object.freeze({ webhook: true, pull: true, ack: true, run_now: false, platform_wake: 'not_observable' });
 
@@ -469,7 +471,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
         ...(task.nativeTurnId !== undefined && task.nativeTurnId !== null ? { native_turn_id: String(task.nativeTurnId) } : {}),
       } : {};
       for (const row of only ? [only] : subscriptions.values()) {
-        if (row.name !== task.name || !live(row) || !fits(row, task, scope)) continue;
+        if (!matchesEvent(row, task.name) || !live(row) || !fits(row, task, scope)) continue;
         const prior = task.deliveries?.[row.id];
         const queued = row.queue.some(item => item.event.eventId === eventId)
           || row.held?.some(item => item.event.eventId === eventId)
@@ -505,6 +507,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
           throw error;
         }
         for (const change of added) if (change.stored !== 'queue') wakePulls(change.row);
+        for (const row of exhausted.keys()) wakePulls(row);
       }
       if (pendingKey) pendingOutbound.delete(pendingKey);
       if (added.some(change => !isPull(change.row))) schedule();
@@ -521,11 +524,11 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
   async function recoverDurableEvents(only) {
     try {
       const pending = only ? new Map() : pendingOutbound;
-      if (!only && restorePending && [...subscriptions.values()].some(row => row.name === 'task.completed' && live(row)
+      if (!only && restorePending && [...subscriptions.values()].some(row => matchesEvent(row, 'task.completed') && live(row)
           && (!row.filters.app || agentDefinitions[row.filters.app]?.task?.legacyDesktopCallback))) {
         try {
           const restored = await restoreDesktopCallback(restorePending, task => [...subscriptions.values()].some(row =>
-            row.name === task.name && live(row) && fits(row, task, checkedProject(task)) && !row.seen.includes(eventIdFor(task))));
+            matchesEvent(row, task.name) && live(row) && fits(row, task, checkedProject(task)) && !row.seen.includes(eventIdFor(task))));
           if (restored) restorePending = null;
         } catch {
           restorePending = null;
@@ -617,20 +620,28 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       thread_id: item.thread_id || '', waiting_reason: item.waiting_reason || '', next_action: item.next_action,
       at: Number.isFinite(item.at) ? new Date(item.at).toISOString() : null }));
   }
-  function pullSnapshot(row, after) {
+  function pullSnapshot(row, after, limit) {
     const pull = isPull(row);
     const entries = [...(row.held || []), ...(row.overflow || [])].filter(item => Number(item.cursor) > after);
     if (pull) entries.sort((a, b) => Number(a.cursor) - Number(b.cursor));
-    return { id: row.id, cursor: String(row.cursorAt || 0), events: entries.map(item => heldView(item, pull)),
-      continuations: continuationView(row), truncated: Boolean(row.retentionExhausted) };
+    const cursor = String(row.cursorAt || 0), truncated = Boolean(row.retentionExhausted);
+    if (limit !== undefined) {
+      const page = entries.slice(0, limit);
+      const has_more = entries.length > page.length;
+      return { id: row.id, cursor: has_more ? page.at(-1).cursor : cursor, has_more, truncated,
+        events: page.map(item => ({ event_id: item.event.eventId, cursor: item.cursor, name: item.event.name,
+          project: item.project, timestamp: item.event.timestamp, ...item.nativeRefs, data: item.event.data })) };
+    }
+    return { id: row.id, cursor, events: entries.map(item => heldView(item, pull)),
+      continuations: continuationView(row), truncated };
   }
-  async function waitForPull(row, after, wait, authorized, signal) {
+  async function waitForPull(row, after, wait, authorized, signal, limit) {
     const deadline = performance.now() + wait;
     while (true) {
       if (signal?.aborted || !authorized() || !live(row)) forbidden();
-      const snapshot = pullSnapshot(row, after);
+      const hasEvents = [row.held, row.overflow].some(items => items?.some(item => Number(item.cursor) > after));
       const remaining = deadline - performance.now();
-      if (snapshot.events.length || remaining <= 0) return snapshot;
+      if (hasEvents || remaining <= 0 || limit !== undefined && row.retentionExhausted) return pullSnapshot(row, after, limit);
       await waitForPullChange(row, Math.min(Math.ceil(remaining), row.expiresAt - Date.now()), signal);
     }
   }
@@ -660,7 +671,8 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     if (!ref(params.event_id, 80)) invalid();
     const item = (pull ? [...(row.held || []), ...(row.overflow || []), ...(row.pullHandled || [])]
       : [...row.queue, ...(row.held || []), ...(row.acceptedEvidence || [])]).find(entry => entry.event?.eventId === params.event_id);
-    if (!item) throw new McpError(-32602, 'Original event verification evidence is not retained');
+    if (!item) throw Object.assign(new McpError(-32602, 'Original event verification evidence is not retained'),
+      { eventReason: 'event_receipt_unavailable' });
     const proof = params.verification;
     if (!validFields(proof, ['name', 'timestamp', 'computer_id', 'project', 'task_id', 'thread_id',
       'native_message_id', 'native_turn_id', 'evidence']) || !ref(proof.evidence, 512)) invalid();
@@ -670,7 +682,8 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       native_turn_id: item.nativeRefs?.native_turn_id };
     if (Object.entries(expected).some(([key, value]) => proof[key] !== value)) forbidden();
     if (item.handledAt && item.verification?.evidence !== proof.evidence)
-      throw new McpError(-32602, 'Event already has a different handling receipt');
+      throw Object.assign(new McpError(-32602, 'Event already has a different handling receipt'),
+        { eventReason: 'event_receipt_conflict' });
     if (!item.handledAt) {
       item.handledAt = Date.now();
       item.verification = { ...expected, evidence: proof.evidence };
@@ -704,7 +717,27 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       run_now: false };
   }
 
-  async function handle(method, params = {}, access, authorized, note, signal) {
+  function unsubscribe(id) {
+    const row = subscriptions.get(id), pending = requests.get(id), cancelled = pending?.cancelled;
+    const savedWakeups = isPull(row) && row.name === WORK_WAKEUP
+      ? [...(row.held || []), ...(row.overflow || [])].map(item => wakeups.get(item.event.data.request_id))
+        .filter(Boolean).map(record => ({ ...record })) : [];
+    if (pending) pending.cancelled = true;
+    try {
+      if (remove(id)) persist();
+    } catch (error) {
+      if (row && isPull(row)) {
+        subscriptions.set(id, row);
+        for (const record of savedWakeups) wakeups.set(record.request_id, record);
+        if (pending) pending.cancelled = cancelled;
+      }
+      throw error;
+    }
+    schedule();
+    return {};
+  }
+
+  async function handle(method, params = {}, access, authorized, note, signal, fromTool = false) {
     if (!access || !hasRead(access.scope) || !authorized()) forbidden();
     if (method === 'events/list') {
       if (!validFields(params, ['cursor', '_meta']) || params.cursor != null) invalid();
@@ -716,7 +749,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     if (!validFields(params, subscribing ? ['name', 'arguments', 'delivery', 'cursor', 'ttlMs', '_meta']
       : ['name', 'arguments', 'delivery', '_meta'])) invalid();
     if (typeof params.name !== 'string') invalid();
-    if (params.name !== WORK_WAKEUP && !Object.hasOwn(events, params.name))
+    if (params.name !== WORK_WAKEUP && !Object.hasOwn(events, params.name) && !(fromTool && params.name === allTaskEvents))
       throw new McpError(-32023, 'Unknown event', { kind: 'event' });
     const filters = filtersFor(params.arguments, params.name);
     if (filters.target !== targetId()) forbidden();
@@ -743,12 +776,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       && row.filters.target === filters.target && row.filters.app === filters.app && row.filters.task_id === filters.task_id
       && checkedProject(row) === project);
     const id = existing?.id || (!subscribing && subscriptions.has(requestedId) ? requestedId : canonicalId);
-    if (!subscribing) {
-      if (requests.has(id)) requests.get(id).cancelled = true;
-      if (remove(id)) persist();
-      schedule();
-      return {};
-    }
+    if (!subscribing) return unsubscribe(id);
     if ((!pull && !webhookSecret(params.delivery.secret))
         || params.cursor != null || params.ttlMs != null && (!Number.isSafeInteger(params.ttlMs) || params.ttlMs <= 0)) invalid();
     const taskAllowed = () => !filters.task_id || taskScopes(owner.device, filters.task_id)
@@ -816,7 +844,55 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       if (--operation.count === 0) requests.delete(id);
     }
   }
-  return { handle, manualWakeup, close() {
+  async function callTool(name, params, access, authorized, signal) {
+    const owner = { device: access.device.id, client: access.client };
+    const visible = row => row && isPull(row) && row.owner.device === owner.device && row.owner.client === owner.client
+      && live(row) && (!row.project || checkedProject(row));
+    try {
+      if (!authorized() || !hasRead(access.scope)) forbidden();
+      if (name === 'list_event_subscriptions') {
+        return { subscriptions: [...subscriptions.values()].filter(visible).map(row => ({
+          id: row.id, name: row.name, ...row.filters, latest_cursor: String(row.cursorAt || 0),
+          pending: (row.held?.length || 0) + (row.overflow?.length || 0), truncated: Boolean(row.retentionExhausted),
+          expires_at: new Date(row.expiresAt).toISOString(), refresh_before: new Date(refreshOf(row)).toISOString(),
+        })) };
+      }
+      if (name === 'pull_events') {
+        const row = subscriptions.get(params.id);
+        if (!visible(row)) forbidden();
+        const after = Number(params.cursor ?? 0), limit = params.limit ?? 50;
+        if (after > (row.cursorAt || 0)) invalid();
+        return params.wait_ms ? await waitForPull(row, after, params.wait_ms, () => authorized() && visible(row), signal, limit)
+          : pullSnapshot(row, after, limit);
+      }
+      if (name !== 'update_event_subscription' || !hasControl(access.scope)) forbidden();
+      // Use the RPC subscription store and proof checks for writes.
+      const { action, id, event_id, verification, name: selection = allTaskEvents, ttl_ms, ...filters } = params;
+      if (action === 'subscribe') {
+        if (id !== undefined || event_id !== undefined || verification !== undefined) invalid();
+        const result = await handle('events/subscribe', { name: selection, arguments: { ...filters, target: targetId() },
+          delivery: { mode: 'pull' }, ttlMs: ttl_ms }, access, authorized, undefined, signal, true);
+        return { id: result.id, refresh_before: result.refreshBefore };
+      }
+      if (Object.keys(filters).length || params.name !== undefined || ttl_ms !== undefined || !id) invalid();
+      if (action === 'unsubscribe' && (event_id !== undefined || verification !== undefined)) invalid();
+      const row = subscriptions.get(id);
+      if (!visible(row)) forbidden();
+      if (action === 'unsubscribe') {
+        unsubscribe(id);
+        return { id, unsubscribed: true };
+      }
+      return await handle('events/ack', { id, event_id, verification }, access, authorized, undefined, signal);
+    } catch (error) {
+      if (error.code === -32024) throw Error('event_access_denied');
+      if (error.code === -32025) throw Error('event_subscription_limit');
+      if (error.eventReason) throw Error(error.eventReason);
+      if ([-32602, -32023, -32026].includes(error.code)) throw Error('invalid_event_parameters');
+      throw Error('event_store_unavailable');
+    }
+  }
+
+  return { handle, callTool, manualWakeup, close() {
     closed = true;
     clearTimeout(timer);
     unsubscribeSource();

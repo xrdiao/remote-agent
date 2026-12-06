@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { REQUEST_BINDING_DIR, readClientRequestBinding, archiveClientRequestBinding } from './operation-archive.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { definitions, checkArgs } from './schemas.mjs';
+import { definitions, eventActions, checkArgs } from './schemas.mjs';
 import { isWindowlessTask } from '../../agents/definitions.mjs';
 import { publicErrorCode } from './errors.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
@@ -21,10 +21,10 @@ const taskActions = new Set(['create_task', 'submit_task']);
 const requestId = { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,160}$' };
 const policy = { type: 'string', enum: ['reuse', 'new'], default: 'reuse' };
 const wait = { type: 'integer', minimum: 0, maximum: timing('task_long_poll'), default: 0 };
-const descriptionParams = {
+const descriptionParams = includeEvents => ({
   type: 'object', additionalProperties: false, required: [],
-  properties: { action: { type: 'string', enum: [...read, ...control] } },
-};
+  properties: { action: { type: 'string', enum: [...read, ...control].filter(action => includeEvents || !eventActions.has(action)) } },
+});
 
 function schemaFor(def) {
   const input = def.inputSchema;
@@ -53,28 +53,33 @@ function signature({ action, readOnlyHint, inputSchema }) {
     .map(key => key + (inputSchema.required.includes(key) ? '' : '?')).join(',') + ')';
 }
 
-export const compactDefinitions = [true, false].map(readOnlyHint => {
-  const actions = readOnlyHint ? read : control;
-  const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
-  const summary = readOnlyHint
-    ? 'Discover paired Remote Agent capabilities and read status or data. Use describe() for the action index or describe(action) for a schema.'
-    : 'Control paired Remote Agent resources within authorization. Use ra_read describe(action) for action semantics. submit_task requests execution; create_task prepares a task for start_task.';
-  return {
-    name: readOnlyHint ? 'ra_read' : 'ra_control',
-    description: summary,
-    securitySchemes,
-    _meta: { securitySchemes },
-    annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: true },
-    inputSchema: {
-      type: 'object', additionalProperties: false,
-      properties: { action: { type: 'string', enum: readOnlyHint ? [...actions, 'describe'] : actions }, params: { type: 'object' } },
-      required: readOnlyHint ? ['action'] : ['action', 'params'],
-    },
-  };
-});
-
+function toolDefinitions(includeEvents) {
+  return [true, false].map(readOnlyHint => {
+    const actions = (readOnlyHint ? read : control).filter(action => includeEvents || !eventActions.has(action));
+    const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
+    const summary = readOnlyHint
+      ? 'Discover paired Remote Agent capabilities and read status or data. Use describe() for the action index or describe(action) for a schema.'
+      : 'Control paired Remote Agent resources within authorization. Use ra_read describe(action) for action semantics. submit_task requests execution; create_task prepares a task for start_task.';
+    return {
+      name: readOnlyHint ? 'ra_read' : 'ra_control',
+      description: summary,
+      securitySchemes,
+      _meta: { securitySchemes },
+      annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: true },
+      inputSchema: {
+        type: 'object', additionalProperties: false,
+        properties: { action: { type: 'string', enum: readOnlyHint ? [...actions, 'describe'] : actions }, params: { type: 'object' } },
+        required: readOnlyHint ? ['action'] : ['action', 'params'],
+      },
+    };
+  });
+}
+export const compactDefinitions = toolDefinitions(false);
+export const eventToolDefinitions = toolDefinitions(true);
 const relayCatalog = actionCatalogMetadata(actionDescriptions, compactDefinitions);
-export const catalogForTools = tools => tools === compactDefinitions ? relayCatalog : actionCatalogMetadata(actionDescriptions, tools);
+const eventCatalog = actionCatalogMetadata(actionDescriptions, eventToolDefinitions);
+export const catalogForTools = tools => tools === compactDefinitions ? relayCatalog
+  : tools === eventToolDefinitions ? eventCatalog : actionCatalogMetadata(actionDescriptions, tools);
 
 const scopes = value => String(value || '').split(/\s+/);
 export const hasControl = scope => scopes(scope).includes('ra:control');
@@ -240,7 +245,7 @@ function operationReceipt(row) {
       next_action: task?.task_id ? 'get_task' : 'operation_status' } : {}) };
 }
 
-export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner, pairedHub } = {}) {
+export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner, pairedHub, eventCall } = {}) {
   let def, inputSchema, id, describedAction;
   try {
     const reading = name === 'ra_read';
@@ -251,19 +256,20 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (!Object.hasOwn(envelope, 'action')) fail('missing_required_argument', ['action']);
     if (reading && action === 'describe') {
       describedAction = 'describe';
-      inputSchema = descriptionParams;
+      inputSchema = descriptionParams(Boolean(eventCall));
+      const catalog = eventCall ? eventCatalog : relayCatalog;
       const params = Object.hasOwn(envelope, 'params') ? envelope.params : {};
-      parameterError(descriptionParams, params);
-      if (!Object.hasOwn(params, 'action')) return resultPacket({ guidance: RA_MCP_GUIDANCE, catalog: relayCatalog,
-        actions: actionDescriptions.map(entry => ({
+      parameterError(inputSchema, params);
+      if (!Object.hasOwn(params, 'action')) return resultPacket({ guidance: RA_MCP_GUIDANCE, catalog,
+        actions: actionDescriptions.filter(entry => eventCall || !eventActions.has(entry.action)).map(entry => ({
           action: entry.action, signature: signature(entry), readOnlyHint: entry.readOnlyHint,
         })) });
       const described = describedByAction.get(params.action);
-      if (!described) fail('unknown_action', ['action']);
-      return resultPacket({ ...described, catalog: relayCatalog });
+      if (!described || !eventCall && eventActions.has(params.action)) fail('unknown_action', ['action']);
+      return resultPacket({ ...described, catalog });
     }
     const selected = byAction.get(action);
-    if (!selected || selected.annotations.readOnlyHint !== reading) fail('unknown_action', ['action']);
+    if (!selected || !eventCall && eventActions.has(action) || selected.annotations.readOnlyHint !== reading) fail('unknown_action', ['action']);
     def = selected;
     inputSchema = describedByAction.get(action).inputSchema;
     if (!reading && !Object.hasOwn(envelope, 'params')) fail('missing_required_argument', ['params']);
@@ -279,15 +285,17 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (Object.hasOwn(params, 'continue_task_id') && (typeof params.continue_task_id !== 'string'
         || !new RegExp(def.inputSchema.properties.operation_id.pattern).test(params.continue_task_id)))
       fail('invalid_continue_task_id', ['continue_task_id']);
-    const ms = Object.hasOwn(params, 'wait_ms') ? params.wait_ms : 0;
+    const ms = action === 'get_task' && Object.hasOwn(params, 'wait_ms') ? params.wait_ms : 0;
     if (!Number.isInteger(ms) || ms < 0 || ms > wait.maximum) fail('invalid_wait_ms', ['wait_ms']);
+    if (action === 'update_event_subscription' && obj(args.verification))
+      args.verification = Object.fromEntries(Object.entries(args.verification).sort(([a], [b]) => a.localeCompare(b)));
     const explicit = Object.hasOwn(args, 'operation_id');
     if (!reading && !explicit) args.operation_id = randomUUID();
     checkArgs(def, args);
     const tools = ms ? null : await import('./tools.mjs');
     if (!authorized()) fail('device_pairing_revoked');
     const options = { compact: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
-      controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub };
+      controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall };
     if (taskActions.has(action)) options.taskRoute = tools.prepareTaskInput(args, options);
     if (!reading) args.operation_id = id = reserveRequestId(access, action, clientRequestId, args, explicit, options);
     const result = ms ? await pollTask(access, args, ms, signal, authorized)

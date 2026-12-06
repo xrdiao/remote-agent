@@ -4,8 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { generateKeyPairSync } from 'node:crypto';
-import { addDevice } from '../../lib/auth.mjs';
+import { addDevice, DATA_DIR } from '../../lib/auth.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
+import { unknownArchivePath } from '../../lib/task-retention.mjs';
 import { buildFilePreview } from '../../server/file-preview.mjs';
 import { ROUTES } from '../../server/routes.mjs';
 import { terminalService } from '../../server/terminal-service.mjs';
@@ -185,4 +186,96 @@ test('MCP and PWA share file versions and stale PWA saves keep the newer content
   assert.equal(fresh.sha256, (await good('read', 'read_file', { path: file })).sha256);
   assert.equal((await submit({ path: target, text: 'missing version', requestId: 3 })).code, 'file_version_required');
   assert.equal(fs.readFileSync(target, 'utf8'), 'browser saved');
+});
+
+
+test('conditional file reads keep range semantics and still authorize and read the file', async () => {
+  const file = write('conditional.txt', 'one\n二三\nlast\n');
+  const args = { path: file, start_line: 2, end_line: 2, max_bytes: 4 };
+  const first = await good('read', 'read_file', args);
+  assert.equal(first.text, '二');
+  assert.equal(first.truncated, true);
+  const unchanged = await good('read', 'read_file', { ...args, if_sha256: first.sha256 });
+  assert.deepEqual(unchanged, { path: file, sha256: first.sha256, size: first.size, unchanged: true });
+  assert.equal((await rpc('read', 'read_file', { ...args, if_sha256: 'invalid' })).result.error, 'invalid_if_sha256');
+  assert.equal((await rpc('read', 'read_file', { path: '../conditional.txt', if_sha256: first.sha256 })).error, true);
+  assert.equal((await rpc('read', 'read_file', { ...args, if_sha256: first.sha256 }, 'ra:metadata')).result.error, 'scope_required');
+  write('conditional.txt', 'one\n改动\nlast\n');
+  const changed = await good('read', 'read_file', { ...args, if_sha256: first.sha256 });
+  assert.equal(changed.text, '改');
+  assert.equal(changed.truncated, true);
+  assert.notEqual(changed.sha256, first.sha256);
+  fs.unlinkSync(path.join(cwd, 'conditional.txt'));
+  assert.equal((await rpc('read', 'read_file', { ...args, if_sha256: changed.sha256 })).result.error, 'path_not_found');
+});
+
+test('task summary and capacity reuse the ledger and keep owner, paging and native evidence boundaries', async () => {
+  const ledger = path.join(DATA_DIR, 'ra-mcp-tasks-v1');
+  fs.mkdirSync(ledger, { recursive: true });
+  fs.mkdirSync(path.join(cwd, '.git'), { recursive: true });
+  const id = n => 'decaf001-0000-4000-8000-' + String(n).padStart(12, '0');
+  const owner = addDevice('Other task owner', { publicKey }).device;
+  const task = (n, state, fields = {}) => ({ task_id: id(n), project: cwd, project_scope: cwd, app: 'codex',
+    device: device.id, state, prompt: 'private prompt preview', created: n, updated: n + 10, ...fields });
+  const store = (row, archived = false) => {
+    const file = archived ? unknownArchivePath(ledger, row.task_id) : path.join(ledger, row.task_id + '.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(row));
+    return file;
+  };
+  const output = '成'.repeat(16000);
+  const queued = store(task(1, 'QUEUED', { progress: 'retained progress', operation_id: id(11) }));
+  const finished = store(task(2, 'COMPLETED', { output }));
+  store(task(3, 'UNKNOWN', { device: owner.id, output }));
+  store(task(4, 'UNKNOWN', { output: 'archived output' }), true);
+  const before = fs.readFileSync(queued, 'utf8');
+  const summary = await good('read', 'list_tasks', { project_path: cwd, app: 'codex', view: 'summary', limit: 1, include_capacity: true });
+  assert.equal(summary.tasks[0].task_id, id(1));
+  assert.equal(summary.tasks[0].next_action, 'start_task');
+  assert.equal(summary.tasks[0].operation_id, id(11));
+  for (const field of ['progress', 'output', 'prompt_preview', 'prompt_sha256'])
+    assert(!Object.hasOwn(summary.tasks[0], field), field);
+  assert.equal(summary.active, 1);
+  assert.equal(summary.matched, 2);
+  assert.equal(summary.fresh, false);
+  assert.equal(summary.state_source, 'task_ledger');
+  assert.equal(summary.capacity[0].app, 'codex');
+  assert(Number.isFinite(summary.capacity[0].observed_at));
+  assert(!Object.hasOwn(summary.capacity[0], 'holders'));
+  const detail = await good('read', 'list_tasks', { project_path: cwd, app: 'codex', limit: 1, cursor: summary.next_cursor });
+  assert.equal(detail.tasks[0].task_id, id(2));
+  assert.equal(detail.tasks[0].output, output);
+  assert.equal(detail.next_cursor, null);
+  assert.equal(fs.readFileSync(queued, 'utf8'), before);
+
+  const full = await good('read', 'read_task_output', { task_id: id(2) });
+  assert.equal(full.output, output);
+  assert.equal(full.output_at_limit, true);
+  assert.equal(full.stored_char_limit, 16000);
+  const conditional = { task_id: id(2), if_version: full.version };
+  const unchanged = await good('read', 'read_task_output', conditional);
+  assert.equal(unchanged.unchanged, true);
+  assert(!Object.hasOwn(unchanged, 'output'));
+  assert(!Object.hasOwn(unchanged, 'progress'));
+  const initial = JSON.parse(fs.readFileSync(finished, 'utf8'));
+  store({ ...initial, updated: initial.updated + 99 });
+  const updated = await good('read', 'read_task_output', conditional);
+  assert.equal(updated.unchanged, true);
+  assert.equal(updated.updated, initial.updated + 99);
+  store({ ...initial, output: 'new proof', updated: initial.updated + 99 });
+  const changed = await good('read', 'read_task_output', conditional);
+  assert.equal(changed.output, 'new proof');
+  assert.notEqual(changed.version, full.version);
+  assert.equal((await rpc('read', 'read_task_output', { task_id: id(3), if_version: full.version })).result.error, 'task_not_found');
+  assert.equal((await rpc('read', 'read_task_output', { task_id: id(2), if_version: 'x' })).result.error, 'invalid_if_version');
+  const archived = await good('read', 'read_task_output', { task_id: id(4) });
+  assert.equal(archived.archived, true);
+  assert.equal(archived.state_source, 'task_archive');
+  assert.equal(archived.next_action, 'review_archived_task');
+  assert.equal(archived.output, 'archived output');
+
+  const results = await good('control', 'cancel_task', { task_id: id(1), client_request_id: 'conditional-read-fixture-cancel' });
+  assert.equal(results.state, 'CANCELLED');
+  const stale = await rpc('read', 'list_tasks', { project_path: cwd, app: 'codex', limit: 1, cursor: summary.next_cursor });
+  assert.equal(stale.result.error, 'task_cursor_stale');
 });

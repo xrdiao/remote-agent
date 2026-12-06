@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { addDevice } from '../../lib/auth.mjs';
 import { publishTaskEvent } from '../../server/agent/task-events.mjs';
 import { createMcpEvents } from '../../server/integrations/ra-mcp/events.mjs';
 import { createRemoteMcpServer } from '../../server/integrations/ra-mcp/server.mjs';
@@ -73,7 +74,7 @@ function fixture(t, post) {
   };
   restart();
   t.after(() => events.close());
-  return { auth, allow, revoke: access => grants.delete(ownerKey(access.device.id, access.client)), call,
+  return { auth, allow, register(token, access) { tokenMap.set(token, access); allow(access); }, revoke: access => grants.delete(ownerKey(access.device.id, access.client)), call,
     get events() { return events; }, posts, durable, spec, emit, restart, project, root, directory };
 }
 
@@ -86,13 +87,13 @@ function ackParams(id, event) {
 
 async function rpcFixture(t, f) {
   const mcp = createRemoteMcpServer(f.auth.issuer, { auth: f.auth, events: f.events, diagnostics: false });
-  const socketPath = path.join(f.directory, 'rpc.sock');
+  const socketPath = path.join(f.directory, 'rpc-' + randomUUID().slice(0, 8) + '.sock');
   const http = createServer((req, res) => void mcp.handle(req, res, new URL(req.url, f.auth.issuer)));
   await new Promise((resolve, reject) => { http.once('error', reject); http.listen(socketPath, resolve); });
   t.after(() => { mcp.close(); return new Promise(resolve => http.close(resolve)); });
   let id = 0;
   return (method, params, token = 'fixture-read') => new Promise((resolve, reject) => {
-    const body = JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'events/' + method, params });
+    const body = JSON.stringify({ jsonrpc: '2.0', id: ++id, method: method.includes('/') ? method : 'events/' + method, params });
     const headers = { host: 'fixture.local', accept: 'application/json, text/event-stream',
       'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) };
     const req = request({ socketPath, path: '/mcp', method: 'POST', headers }, res => {
@@ -369,6 +370,13 @@ test('pull persists retention exhaustion without advancing the cursor and accept
   assert.deepEqual(await f.call('pull', { id, cursor: '1152' }), {
     id, cursor: '1152', events: [], continuations: [], truncated: true,
   });
+  const compact = params => f.events.callTool('pull_events', { id, ...params }, reader, () => true);
+  const compactPage = await compact({ limit: 100 });
+  assert.equal(compactPage.events.length, 100);
+  assert.equal(compactPage.cursor, '100');
+  assert.equal(compactPage.has_more, true);
+  assert.equal(compactPage.truncated, true);
+  assert.equal((await compact({ cursor: '1152', wait_ms: 500 })).truncated, true);
   const { events: [overflow] } = await f.call('pull', { id, cursor: '1151' });
   await f.call('ack', ackParams(id, overflow));
   f.emit('completed', 'capacity-new');
@@ -470,4 +478,95 @@ test('webhook retry and failed-retention ACK keep their existing wire behavior',
   const ack = ackParams(id, { ...event, data: { task_id: event.task_id, thread_id: event.thread_id } });
   assert.equal((await f.call('ack', ack)).delivery, 'pending_or_unconfirmed');
   assert.equal((await f.call('pull', { id })).events[0].handled, true);
+});
+
+
+test('MCP tool pull coalesces kinds and preserves cursors, handling proofs and owner isolation across reconnects', async t => {
+  const f = fixture(t);
+  const { device } = addDevice('MCP tool event owner', { publicKey: 'offline-fixture-key' });
+  const owner = { device, client: 'fixture-tool', scope: 'ra:read ra:control' };
+  f.register('tool-owner', owner);
+  f.register('tool-read-only', { ...owner, scope: 'ra:read' });
+  f.register('tool-other-client', { ...owner, client: 'another-client' });
+  let rpc = await rpcFixture(t, f);
+  const call = async (name, action, params = {}, token = 'tool-owner') => {
+    const response = await rpc('tools/call', { name, arguments: { action, params } }, token);
+    assert(!response.error, JSON.stringify(response.error));
+    const packet = response.result;
+    if (packet.structuredContent) assert.deepEqual(JSON.parse(packet.content[0].text), packet.structuredContent);
+    return packet;
+  };
+  const read = async (...args) => {
+    const packet = await call('ra_read', ...args);
+    return packet.structuredContent;
+  };
+  const control = (...args) => call('ra_control', 'update_event_subscription', ...args);
+  const discovery = (await rpc('tools/list', {}, 'tool-read-only')).result.tools;
+  assert.deepEqual(discovery.map(tool => tool.name), ['ra_read']);
+  assert(discovery[0].inputSchema.properties.action.enum.includes('pull_events'));
+  assert.equal((await read('describe', { action: 'pull_events' })).inputSchema.properties.limit.default, 50);
+  const selector = { action: 'subscribe', project_path: f.root, client_request_id: 'fixture-task-events' };
+  assert((await control(selector, 'tool-read-only')).isError);
+  const created = (await control(selector)).structuredContent;
+  assert.equal(created.state, 'SUCCEEDED');
+  const { id } = created.result;
+  assert.equal((await control(selector)).structuredContent.operation_id, created.operation_id);
+  assert.equal((await control({ ...selector, app: 'codex' })).structuredContent.error, 'operation_id_conflict');
+  assert.equal((await read('operation_status', { operation_id: created.operation_id }, 'tool-other-client')).error, 'operation_not_found');
+  assert.equal((await read('operation_status', { operation_id: created.operation_id }, 'tool-read-only')).result.id, id);
+  assert.deepEqual((await read('list_event_subscriptions', {}, 'tool-other-client')).subscriptions, []);
+  assert.equal((await read('pull_events', { id }, 'tool-other-client')).error, 'event_access_denied');
+
+  const blocked = f.project('other-project');
+  fs.mkdirSync(path.join(blocked, '.git'));
+  const emit = (kind, suffix, extra) => f.emit(kind, suffix, { owner: device.id, ...extra });
+  const pending = read('pull_events', { id, cursor: '0', wait_ms: 1000 }, 'tool-read-only');
+  await delay(25);
+  emit('approval_required', 'first');
+  const early = await pending;
+  assert.equal(early.events[0].name, 'task.approval_required');
+  emit('completed', 'second');
+  emit('failed', 'excluded', { project: blocked });
+  f.emit('failed', 'excluded-owner');
+  const index = (await read('list_event_subscriptions', {}, 'tool-read-only')).subscriptions;
+  assert.equal(index.length, 1);
+  assert.equal(index[0].name, 'task.*');
+  assert.equal(index[0].pending, 2);
+  assert.equal(index[0].latest_cursor, '2');
+  assert.equal((await read('pull_events', { id, cursor: '3' })).error, 'invalid_event_parameters');
+  const page = await read('pull_events', { id, limit: 1 });
+  assert.equal(page.has_more, true);
+  assert.equal(page.cursor, '1');
+  assert.equal(page.events[0].event_id, early.events[0].event_id);
+  const later = await read('pull_events', { id, cursor: page.cursor });
+  assert.equal(later.cursor, '2');
+  assert.equal(later.has_more, false);
+  assert.equal(later.events[0].name, 'task.completed');
+  const raw = await rpc('pull', { id }, 'tool-owner');
+  assert.equal(raw.result.events.length, 2);
+  assert.equal(raw.result.events[0].event_id, page.events[0].event_id);
+
+  const proof = { action: 'ack', ...ackParams(id, page.events[0]) };
+  proof.verification.computer_id = page.events[0].data.computer_id;
+  assert.equal((await control({ ...proof, verification: { ...proof.verification, native_turn_id: 'incorrect' } }))
+    .structuredContent.error, 'event_access_denied');
+  assert.equal((await control({ ...proof, client_request_id: 'fixture-ack' })).structuredContent.result.handled, true);
+  const reordered = Object.fromEntries(Object.entries(proof.verification).reverse());
+  assert.equal((await control({ ...proof, verification: reordered, client_request_id: 'fixture-ack' }))
+    .structuredContent.result.handled, true);
+  assert.equal((await control({ ...proof, verification: { ...proof.verification, evidence: 'different evidence' } }))
+    .structuredContent.error, 'event_receipt_conflict');
+
+  f.restart();
+  rpc = await rpcFixture(t, f);
+  assert.equal((await read('list_event_subscriptions')).subscriptions[0].id, id);
+  const replay = await read('pull_events', { id });
+  assert.deepEqual(replay.events.map(event => event.event_id), [later.events[0].event_id]);
+  assert.equal((await read('pull_events', { id, cursor: replay.cursor })).events.length, 0);
+  assert.equal((await control({ action: 'subscribe', project_path: f.root })).structuredContent.result.id, id);
+  const unsubscribe = { action: 'unsubscribe', id, client_request_id: 'fixture-unsubscribe' };
+  const removed = (await control(unsubscribe)).structuredContent;
+  assert.equal(removed.result.unsubscribed, true);
+  assert.equal((await control(unsubscribe)).structuredContent.operation_id, removed.operation_id);
+  assert.equal((await read('pull_events', { id })).error, 'event_access_denied');
 });

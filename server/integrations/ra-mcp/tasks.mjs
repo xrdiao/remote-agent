@@ -41,6 +41,7 @@ const store = createTaskStore(DIR, { attentionFor: indexedAttention, resolveScop
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{4,160}$/;
 const uid = () => crypto.randomUUID();
 const limit = (x,n) => String(x || '').slice(0,n);
+const taskOutputLimit = 16000;
 function taskModel(value) {
   if (value === undefined || value === null || value === '') return '';
   if (typeof value !== 'string' || value.length > 180 || /[\0\r\n]/.test(value)) throw Error('invalid_task_model');
@@ -697,9 +698,20 @@ export function createTask(device,args, { automatic, reason, policy, dispatchInt
   save(row,true);
   return publicTask(row);
 }
+function taskOverview(row) {
+  const { task_id, app, project, thread_id, window_id, state, updated, error, cancel_requested, operation_id } = row;
+  const dispatch_operation_id = row.dispatch_intent?.operation_id;
+  return { task_id, app, project, thread_id, window_id, state, updated,
+    ...(error && { error }), ...(cancel_requested && { cancel_requested: true }),
+    ...(operation_id && operation_id !== dispatch_operation_id && { operation_id }),
+    ...(dispatch_operation_id && { dispatch_operation_id }),
+    ...taskNextAction(row) };
+}
+
 export function listTasks(device, options) {
   const { rows, ...page } = store.list(device.id, options);
-  return { ...page, tasks: rows.map(row => publicTask(row)) };
+  const taskView = options?.view === 'summary' ? taskOverview : publicTask;
+  return { ...page, tasks: rows.map(row => taskView(row)) };
 }
 const archivedTask = row => ({ ...publicTask(row), archived: true, state_source: 'task_archive',
   fresh: false, next_action: 'review_archived_task' });
@@ -707,6 +719,20 @@ export function getStoredTask(device,id) {
   const { row, archived } = lookup(device, id);
   return archived ? archivedTask(row) : publicTask(row);
 }
+export function readStoredTaskOutput(device, { task_id, if_version }) {
+  const { row, archived } = lookup(device, task_id);
+  const { app, state, updated, native_error } = row;
+  const progress = row.progress || '', output = row.output || '';
+  const version = crypto.createHash('sha256').update(JSON.stringify([task_id, progress, output])).digest('hex');
+  return { task_id, app, state, error: row.error || '', ...(native_error && { native_error }),
+    ...(archived && { archived: true }), updated, state_source: archived ? 'task_archive' : 'task_ledger', fresh: false,
+    ...taskNextAction(row), ...(archived && { next_action: 'review_archived_task' }),
+    version, stored_char_limit: taskOutputLimit,
+    ...(progress.length >= taskOutputLimit && { progress_at_limit: true }),
+    ...(output.length >= taskOutputLimit && { output_at_limit: true }),
+    ...(if_version === version ? { unchanged: true } : { progress, output }) };
+}
+
 export const taskRetentionStats = device => store.retentionStats(device.id);
 export const listTaskUnknownSources = (device, options) => store.unknownSources(device.id, options);
 
@@ -1207,7 +1233,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
           disposition === 'interrupted' ? 'native_turn_interruption_confirmed' : 'native_turn_terminal', proof);
         row.state=stopped?'CANCELLED':completed?'COMPLETED':failed?'FAILED':proof.waiting?'WAITING':'RUNNING';
         if (stopped) { row.cancelled=Date.now(); row.pending=null; }
-        if (completed) { row.completed=Date.now(); row.output=limit(proof.text,16000); }
+        if (completed) { row.completed=Date.now(); row.output=limit(proof.text,taskOutputLimit); }
         if ((stopped || completed || failed) && proof.adapterResultId) row.native_result_id=proof.adapterResultId;
         if (row.state === 'WAITING' && ['permission','question'].includes(proof.pending?.kind)
             && REQUEST_ID.test(proof.pending.id || '')) row.pending=proof.pending;
@@ -1279,7 +1305,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
         row.native_result_id = status.adapterResultId;
         row.submitted = status.recoveredSubmission.messageAt;
         row.completed = observedAt;
-        row.output = limit(status.text, 16000);
+        row.output = limit(status.text, taskOutputLimit);
         row.error = '';
         row.note = 'native_submission_reconciled';
         save(row);
@@ -1445,7 +1471,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       // Only the adapter's exact current turn may publish ordinary assistant text.
       // Final output remains reserved for confirmed completion.
       if(status?.currentTurn===true && row.native_message_id && status.lastUserMessageId===row.native_message_id
-          && typeof status.text==='string' && status.text.trim()) row.progress=limit(status.text,16000);
+          && typeof status.text==='string' && status.text.trim()) row.progress=limit(status.text,taskOutputLimit);
       if(terminal && status.confirmedFailure && !confirmedCancellation){
         row.state='FAILED';row.error=limit(status.errorCode||status.error||'native_turn_failed',2000);row.pending=null;
         if (status.errorCode && status.error) row.native_error=limit(status.error,2000);
@@ -1461,7 +1487,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
         row.note='native_turn_interruption_confirmed';
       }
       else if(terminal && confirmedCompletion) {
-        row.state='COMPLETED';row.output=limit(status.text,16000);
+        row.state='COMPLETED';row.output=limit(status.text,taskOutputLimit);
         row.error='';row.completed=Date.now();
       } else if (exact && status.adapterRejection) {
         const proof = status.adapterRejection;

@@ -7,7 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { createMcpAuthorization } from './authorization.mjs';
-import { catalogForTools, compactDefinitions, dispatchCompact, hasControl } from './compact.mjs';
+import { catalogForTools, compactDefinitions, eventToolDefinitions, dispatchCompact, hasControl } from './compact.mjs';
 import { DISCOVERY_META, observeMcpServerBuild } from './protocol.mjs';
 import { createMcpEvents } from './events.mjs';
 import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
@@ -202,8 +202,8 @@ function startEvents(auth) {
   catch { console.error('[ra-events] subscription store unavailable'); return null; }
 }
 export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization(publicUrl),
-  definitions = compactDefinitions, dispatch = dispatchCompact, diagnostics = true,
-  events = startEvents(auth), getPairedHub } = {}) {
+  events = startEvents(auth), definitions = events?.callTool ? eventToolDefinitions : compactDefinitions,
+  dispatch = dispatchCompact, diagnostics = true, getPairedHub } = {}) {
   const beginTrace=diagnostics ? connectionDiagnostics() : () => null;
   const workDiagnostics=workEventsDiagnostics();
   const catalog = catalogForTools(definitions);
@@ -268,9 +268,11 @@ export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization
       const required=name==='ra_read'?'ra:read':'ra:control';
       if(!access)return oauthRequired(required);
       if(name==='ra_control'&&!canWrite)return oauthRequired(required,'insufficient_scope');
+      const signal = AbortSignal.any([cancellation.signal, context.signal]);
+      const stillAuthorized = () => !signal.aborted && authorized();
       const result = await dispatch(access,name,args,{
-        signal: AbortSignal.any([cancellation.signal, context.signal]),
-        authorized,
+        signal, authorized,
+        eventCall: events?.callTool && ((action, params) => events.callTool(action, params, access, stillAuthorized, signal)),
         pairedHub: getPairedHub?.(),
       });
       if (name === 'ra_read' && args.action === 'describe')

@@ -15,7 +15,7 @@ import { insidePath as inside } from '../../../lib/platform.mjs';
 import { publishWindowsMcpFile, windowsMcpPath } from './platform/windows.mjs';
 import { windowsFileOperation, windowsFileRoot } from './platform/windows-secure-files.mjs';
 import { workspaceAllowsSession, workspaceRestricted, workspaceRoot } from './workspace.mjs';
-import { checkArgs, definitions, mcpOperationUuid, phoneDefinitions, phoneNames, sessionAddress, SESSION_PAGE_LIMIT, usesSessionAddress } from './schemas.mjs';
+import { checkArgs, definitions, eventActions, mcpOperationUuid, phoneDefinitions, phoneNames, sessionAddress, SESSION_PAGE_LIMIT, usesSessionAddress } from './schemas.mjs';
 import { grepWorkspaceFiles, readWorkspaceFile } from './file-reads.mjs';
 import { getHostResources } from './host-resources.mjs';
 import { readPairedCluster } from './cluster-overview.mjs';
@@ -99,7 +99,7 @@ async function mutating(device,name,args,action,semantics,options) {
   }
   if(locks.has(id))throw Error('operation_in_progress');
   locks.add(id);
-  const taskId = createsTask.has(name) ? crypto.randomUUID() : args.task_id;
+  const taskId = createsTask.has(name) ? crypto.randomUUID() : eventActions.has(name) ? undefined : args.task_id;
   const row={id,name,device:device.id,hash:key,state:'STARTED',at:Date.now(),
     ...(taskId ? { task_id:taskId } : {}), ...(source === 'hub' ? { source } : {}),
     ...(operationOwner ? { operation_owner: operationOwner } : {})};
@@ -363,9 +363,12 @@ function recoverTaskReceipt(device, row) {
     ...(row.state === state ? {} : { original_receipt:{ state:row.state, error:row.error } }) };
 }
 
-async function readOperationReceipt(device,id,operationOwner) {
+const eventOperationOwner = client => client && 'event-client:' + client;
+
+async function readOperationReceipt(device,id,operationOwner,client) {
   const row=record(id);
-  if(!row||row.device!==device.id||row.operation_owner!==operationOwner)throw Error('operation_not_found');
+  const owner = row?.name === 'update_event_subscription' ? eventOperationOwner(client) : operationOwner;
+  if(!row||row.device!==device.id||row.operation_owner!==owner)throw Error('operation_not_found');
   archiveReceipt(row);
   if (row.late_send) return reconcileLateSend(device, row);
   const taskReceipt = recoverTaskReceipt(device, row);
@@ -504,7 +507,7 @@ export function initializeDurableTaskDispatch(canDispatch) {
   };
 }
 
-function listDispatchCapacity(device, app) {
+function listDispatchCapacity(device, app, { summary = false } = {}) {
   const scoped = row => row.owner === device.id
     && (!row.project || workspaceAllowsSession({ workspace: row.project }));
   const holder = row => !scoped(row) ? { source: row.source, binding: { redacted: true }, state: row.status,
@@ -520,9 +523,10 @@ function listDispatchCapacity(device, app) {
     stale: row.stale, expired: row.expired, occupies: row.occupies, invalid_record: row.invalid ? row.record : undefined };
   return { capacity: (app ? [app] : [...TASK_APPS]).map(appId => {
     const result = dispatchCapacity(appId, { details: true });
-    return { app: appId, limit: result.limit, in_use: result.inUse, available: result.available,
-      complete: result.complete, unknown_in_use: result.unknownInUse, observed_at: result.observedAt,
-      sources: result.sources.map(source => ({ source: source.source, observed_at: source.observedAt, fresh: source.fresh,
+    const counts = { app: appId, limit: result.limit, in_use: result.inUse, available: result.available,
+      complete: result.complete, unknown_in_use: result.unknownInUse, observed_at: result.observedAt };
+    if (summary) return counts;
+    return { ...counts, sources: result.sources.map(source => ({ source: source.source, observed_at: source.observedAt, fresh: source.fresh,
         holder_count: source.holderCount, invalid_count: source.invalidCount, stale_count: source.staleCount,
         expired_count: source.expiredCount, error: source.error })),
       holders: result.holders.map(group => ({ entries: group.map(holder),
@@ -533,6 +537,13 @@ function listDispatchCapacity(device, app) {
 
 async function exec(device,name,args,options) {
   const mutate = (action, semantics) => mutating(device,name,args,action,semantics,options);
+  if (eventActions.has(name)) {
+    if (!options?.eventCall) throw Error('unknown_action');
+    if (name !== 'update_event_subscription') return options.eventCall(name, args);
+    const { operation_id, ...params } = args;
+    return mutating(device, name, args, () => options.eventCall(name, params), undefined,
+      { ...options, operationOwner: eventOperationOwner(options.controllerClient) });
+  }
   if (phoneNames.has(name)) {
     const call=()=>phoneCapabilities.call(device,name,args,options?.signal,options?.authorized);
     const write=phoneDefinitions.some(def=>def.name===name&&!def.annotations.readOnlyHint);
@@ -565,7 +576,7 @@ async function exec(device,name,args,options) {
     try { return readTaskDiagnostics(device.id, args); }
     catch { throw Error('task_diagnostics_unavailable'); }
   }
-  if(name==='operation_status')return readOperationReceipt(device,args.operation_id,options?.operationOwner);
+  if(name==='operation_status')return readOperationReceipt(device,args.operation_id,options?.operationOwner,options?.source === 'mcp' ? options.controllerClient : undefined);
   if (name === 'list_app_capabilities') {
     const { view = 'summary', app, include_sessions = false } = args;
     return discoverNativeApps(device.id, workspaceAllowsSession, undefined, app ? [app] : undefined,
@@ -617,18 +628,16 @@ async function exec(device,name,args,options) {
       getValidDevice(device.id);
       if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
     } }));
-  if(name==='list_tasks')return taskService.listTasks(device,args);
+  if (name === 'list_tasks') {
+    const page = taskService.listTasks(device, args);
+    if (args.include_capacity) Object.assign(page, listDispatchCapacity(device, args.app, { summary: true }));
+    return page;
+  }
   if(name==='list_task_unknown_sources')return taskService.listTaskUnknownSources(device,args);
   if(name==='get_data_retention_stats')return { observed_at: Date.now(),
     tasks: taskService.taskRetentionStats(device), voice: voiceRetentionStats() };
   if(name==='list_dispatch_capacity')return listDispatchCapacity(device,args.app);
-  if(name==='read_task_output'){
-    const t=taskService.getStoredTask(device,args.task_id);
-    return {task_id:t.task_id,app:t.app,state:t.state,progress:t.progress||'',output:t.output||'',error:t.error||'',
-      ...(t.native_error ? { native_error:t.native_error } : {}),
-      ...(t.archived && { archived: true }),
-      updated:t.updated,state_source:t.state_source,fresh:t.fresh,waiting_reason:t.waiting_reason,next_action:t.next_action};
-  }
+  if (name === 'read_task_output') return taskService.readStoredTaskOutput(device, args);
   if(name==='cancel_task')
     return mutate(()=>taskService.cancelTask(device,args.task_id,
       (task,options)=>cancelNativeTask(device,task,{...options,auth:{...controlAuth,operationId:args.operation_id}}), args.operation_id));
@@ -697,7 +706,7 @@ export async function runTool(device,scope,name,args,options) {
   if(!d)throw Error('tool_not_found');
   checkArgs(d,args);
   if(!String(scope||'').split(/\s+/).includes('ra:control')&&!d.annotations.readOnlyHint)throw Error('write_scope_required');
-  if ((observedReads.has(name) || ['read_session', 'read_task_diagnostics', 'get_data_retention_stats'].includes(name) || phoneNames.has(name)) && !String(scope || '').split(/\s+/).some(value => value === 'ra:read' || value === 'ra:control'))
+  if ((observedReads.has(name) || eventActions.has(name) || ['read_session', 'read_task_diagnostics', 'get_data_retention_stats'].includes(name) || phoneNames.has(name)) && !String(scope || '').split(/\s+/).some(value => value === 'ra:read' || value === 'ra:control'))
     throw Error('scope_required');
   getValidDevice(device.id);
   if (usesSessionAddress(name)) {

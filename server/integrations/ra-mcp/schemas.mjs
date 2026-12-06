@@ -31,12 +31,15 @@ const sessionListInput = {
   cursor: { ...text(75), pattern: '^[1-9][0-9]{0,9}\\.[a-f0-9]{64}$' },
 };
 const taskListInput = {
+  view: { type: 'string', enum: ['full', 'summary'], default: 'full' },
+  include_capacity: { type: 'boolean', default: false, description: 'Include independently observed per-app capacity counts; omit holder diagnostics.' },
   app: sess.app,
   project_path: text(2048),
   state: { type: 'string', enum: [...taskStates] },
   limit: { type: 'integer', minimum: 1, maximum: 100 },
   cursor: { ...text(75), pattern: '^[1-9][0-9]{0,9}\\.[a-f0-9]{64}$' },
 };
+const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 const operation={operation_id:{type:'string',pattern:mcpOperationUuid.source}};
 const terminal={terminal_id:text(64)};
 const taskOptional=(max=2048)=>({type:'string',minLength:0,maxLength:max});
@@ -77,7 +80,35 @@ const diagnosticsRead = taskTool('read_task_diagnostics',
   { ...taskId, ...operation });
 diagnosticsRead.inputSchema.oneOf = [{ required: ['task_id'] }, { required: ['operation_id'] }];
 
+const subscriptionId = { type: 'string', pattern: '^sub_[a-f0-9]{64}$' };
+const pullActions = [
+  tool('list_event_subscriptions', 'Recover your live pull subscriptions for this Relay. Latest cursor is a producer position; omit cursor when replaying unacknowledged events.'),
+  taskTool('pull_events', 'Read a pull subscription without acknowledging events. Reuse its cursor for changes, or omit it to replay unacknowledged events. wait_ms waits for new events. Follow cursor when has_more is true. If truncated, reconcile against list_tasks.', {
+    id: subscriptionId, cursor: { type: 'string', pattern: '^[0-9]{1,15}$' }, wait_ms: integer(0, 25000),
+    limit: { ...integer(1, 100), default: 50 },
+  }, ['id']),
+  taskTool('update_event_subscription', 'Manage a pull subscription. Subscribe with project_path or task_id; name defaults to task.* (all task event kinds). Use the same selector to renew. Unsubscribe by id. To acknowledge, pass id, event_id and verification from the original event plus your handling evidence.', {
+    action: { type: 'string', enum: ['subscribe', 'unsubscribe', 'ack'] },
+    name: text(80), project_path: text(1024), task_id: text(128), app: sess.app, ttl_ms: integer(1, 7 * 86400000),
+    id: subscriptionId, event_id: text(80),
+    verification: {
+      type: 'object', additionalProperties: false,
+      required: ['name', 'timestamp', 'computer_id', 'project', 'evidence'],
+      properties: { name: text(80), timestamp: text(80), computer_id: text(80), project: text(1024),
+        task_id: text(128), thread_id: taskOptional(256), native_message_id: text(256), native_turn_id: text(256), evidence: text(512) },
+    },
+    ...operation,
+  }, ['action', 'operation_id'], mutation),
+];
+pullActions.at(-1).inputSchema.oneOf = [
+  { properties: { action: { const: 'subscribe' } }, anyOf: [{ required: ['project_path'] }, { required: ['task_id'] }] },
+  { properties: { action: { const: 'unsubscribe' } }, required: ['id'] },
+  { properties: { action: { const: 'ack' } }, required: ['id', 'event_id', 'verification'] },
+];
+export const eventActions = new Set(pullActions.map(def => def.name));
+
 export const definitions=[
+  ...pullActions,
   ...phoneDefinitions,
   tool('list_devices','List the paired RA computer represented by this server.'),
   tool('list_agents','Discover native agents available on this paired computer.'),
@@ -99,8 +130,8 @@ export const definitions=[
   diagnosticsRead,
   tool('operation_status','Read the original operation receipt by operation_id. Use get_task on its task_id for current task state. For UNKNOWN read only the original IDs and use newly verified native evidence to resolve it.',operation),
   tool('list_files','List directory entries, relative to the paired computer root.',file),
-  taskTool('read_file','Read a UTF-8 file in the paired root. Line ranges are inclusive and 1-indexed. SHA-256 and size describe the whole file. truncated indicates the selected range exceeded max_bytes.',
-    { ...file, start_line: integer(1, 2147483647), end_line: integer(1, 2147483647), max_bytes: integer(1, 262144) }, ['path']),
+  taskTool('read_file','Read a UTF-8 file in the paired root. Line ranges are inclusive and 1-indexed. SHA-256 and size describe the whole file. truncated indicates the selected range exceeded max_bytes. For a repeat read with the same range, if_sha256 omits the text when the whole file still has that hash.',
+    { ...file, start_line: integer(1, 2147483647), end_line: integer(1, 2147483647), max_bytes: integer(1, 262144), if_sha256: sha256 }, ['path']),
   taskTool('grep_files','Search UTF-8 files below a relative directory. pattern is literal unless regex=true. glob matches filenames or paths relative to the search directory. Skips .git, node_modules and symlinks.',
     { ...file, pattern: text(512), regex: { type: 'boolean' }, glob: text(256), max_matches: integer(1, 200) }, ['path', 'pattern']),
   tool('create_file','Create UTF-8 file without overwriting an existing file.',{...file,content:text(131072),...operation},mutation),
@@ -126,9 +157,9 @@ export const definitions=[
     {...taskInput,exclusive_approval:{type:'boolean',description:'For a new idle Codex backend task using ask, reserve RA approval responses and retain its native approval settings while the task is active. The submitting MCP client can answer via approve_task.'}},['app','project_path','prompt','operation_id'],mutation),
   taskTool('start_task','Request execution of the same create-only task using task_id and a stable client_request_id or operation_id. For review_dispatch_capacity, advance independent work and re-evaluate on new capacity evidence. Durably authorized automatic waits start on their own.',{...taskId,...operation},['task_id','operation_id'],mutation),
   taskTool('get_task','Read task state on its original task_id, including read-only archived UNKNOWN. fresh=true and state_observed_at identify a correlated native observation in this read. updated is the ledger write time. For UNKNOWN keep the original IDs. A Codex approval_blocker is diagnostic. Use approve_task only for a verified current pending.id and authorized decision.',taskId,['task_id']),
-  taskTool('list_tasks','List stored task snapshots owned by the current paired device. Active and UNKNOWN tasks sort before settled history. Optionally filter by app, checkout scope via project_path, or state; use limit and next_cursor as cursor for stable pages. complete, invalid_record_count, observed_at, state_source and fresh describe the ledger scan. Use get_task for current task state.',taskListInput,[]),
+  taskTool('list_tasks','List stored task snapshots owned by the current paired device. Active and UNKNOWN tasks sort before settled history. Optionally filter by app, checkout scope via project_path, or state; use limit and next_cursor as cursor for stable pages. view=summary includes task IDs, state and next action without output or prompt previews. include_capacity=true adds independently observed dispatch counts. Use get_task for native verification.',taskListInput,[]),
   taskTool('reconcile_task','Check native evidence for the original task_id. Preserve proven running or waiting work and record an exact terminal result if available. Otherwise release the occupied seat as UNKNOWN. Does not submit, retry, or cancel native work.',{...taskId,...operation},['task_id','operation_id'],{ ...mutation, destructiveHint: false, idempotentHint: true }),
-  taskTool('read_task_output','Read bounded stored progress or output. Check the actual outcome against the acceptance criteria.',taskId,['task_id']),
+  taskTool('read_task_output','Read the bounded task ledger progress and output snapshot. if_version omits unchanged text; state and errors are still returned. Use read_session to inspect available native evidence.',{...taskId,if_version:sha256},['task_id']),
   taskTool('cancel_task','Cancel a queued task or request a native agent abort. For UNKNOWN, settle on the original ID when native evidence proves no submission or an exact terminal turn. Unresolved UNKNOWN is kept without retrying or aborting.',{...taskId,...operation},['task_id','operation_id'],mutation),
   taskTool('approve_task','Answer a native question or permission request through the native app. Codex backend once confirms a command decision when the native server resolves that request. Unconfirmed decisions retain the original request and may be reconciled by native evidence. Codex backend file decisions apply to one request. Extra permissions use the native turn scope shown by grantScope. Reject can cancel the turn. Never resend the same request.',{...taskId,kind:{type:'string',enum:['permission','question']},
     request_id:text(140),decision:{type:'string',enum:['once','reject']},answers_json:taskOptional(3200),...operation},
@@ -186,6 +217,10 @@ export function checkArgs(def,args) {
     const value=args[name];
     if(value===undefined&&!def.inputSchema.required.includes(name))continue;
     if (phoneNames.has(def.name) && (schema.type === 'array' || schema.type === 'object')) continue;
+    if (schema.type === 'object') {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('invalid_'+name);
+      continue;
+    }
     if (schema.type === 'array') {
       if (!agentDefinitions[args.app]?.task?.imageOnlyInput || !Array.isArray(value) || value.length > schema.maxItems
           || value.some(item => typeof item !== 'string' || !item.length || item.length > schema.items.maxLength || item.includes('\0')))
