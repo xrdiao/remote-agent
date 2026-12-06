@@ -1,6 +1,6 @@
 import path from 'node:path';
 import vm from 'node:vm';
-import { StringDecoder } from 'node:string_decoder';
+import { textFromBytes } from '../../../lib/versioned-text.mjs';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import * as local from '../chatgpt/local-files.mjs';
 import { windowsFileOperation, windowsFileRoot } from './platform/windows-secure-files.mjs';
@@ -30,15 +30,19 @@ function lineRange(text, first, last) {
 export async function readWorkspaceFile(args) {
   const { path: input, start_line, end_line, max_bytes } = args;
   const range = start_line !== undefined || end_line !== undefined || max_bytes !== undefined;
-  if (windows && range) return windowsFileOperation('read_range', windowsFileRoot(), input, undefined, undefined, {
-    start_line, end_line, max_bytes,
-  });
+  if (windows && range) {
+    const file = await windowsFileOperation('read_range', windowsFileRoot(), input, undefined, undefined, {
+      start_line, end_line, max_bytes,
+    });
+    return { ...file, editable: !file.truncated && Buffer.byteLength(file.text) === file.size && file.size <= local.MAX_TEXT };
+  }
   const file = windows ? await windowsFileOperation('read', windowsFileRoot(), input)
     : local.readFile(workspaceRoot(), input, range ? rangeFileLimit : undefined);
   const { start, end, total } = lineRange(file.text, start_line ?? 1, end_line ?? Infinity);
   const bytes = Buffer.from(file.text.slice(start, end));
-  return { ...file, text: new StringDecoder('utf8').write(bytes.subarray(0, max_bytes ?? local.MAX_TEXT)),
-    total_lines: total, truncated: bytes.length > (max_bytes ?? local.MAX_TEXT) };
+  const budget = max_bytes ?? local.MAX_TEXT, truncated = bytes.length > budget;
+  return { ...file, text: textFromBytes(bytes.subarray(0, budget), truncated), total_lines: total,
+    truncated, editable: !truncated && bytes.length === file.size && file.size <= local.MAX_TEXT };
 }
 
 const regexSearch = new vm.Script(`

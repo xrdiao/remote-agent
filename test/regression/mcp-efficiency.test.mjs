@@ -42,10 +42,12 @@ test('read_file retains legacy metadata and slices inclusive lines with a UTF-8 
   assert.equal(full.text, 'first\r\n甲乙\r\nlast');
   assert.equal(full.total_lines, 3);
   assert.equal(full.truncated, false);
+  assert.equal(full.editable, true);
   const slice = await good('read', 'read_file', { path: file, start_line: 2, end_line: 2, max_bytes: 5 });
   assert.equal(slice.text, '甲');
   assert.equal(slice.total_lines, 3);
   assert.equal(slice.truncated, true);
+  assert.equal(slice.editable, false);
   assert.equal(slice.sha256, full.sha256);
   assert.equal(slice.size, full.size);
   assert.equal((await good('read', 'read_file', { path: file, start_line: 4 })).text, '');
@@ -55,6 +57,7 @@ test('read_file retains legacy metadata and slices inclusive lines with a UTF-8 
   const last = await good('read', 'read_file', { path: big, start_line: 2, end_line: 2 });
   assert.equal(last.text, 'last\n');
   assert.equal(last.total_lines, 2);
+  assert.equal(last.editable, false);
 });
 
 test('grep_files applies regex, glob and match caps without traversing forbidden paths or links', { skip: process.platform === 'win32' }, async () => {

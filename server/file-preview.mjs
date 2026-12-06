@@ -1,4 +1,4 @@
-import { readFile } from '../lib/files.mjs';
+import { readImagePreview, readTextPreview } from '../lib/files.mjs';
 import { highlightText } from '../lib/highlight.mjs';
 import { pdfUrl, videoUrl } from './http/video.mjs';
 import { stat } from 'node:fs/promises';
@@ -28,7 +28,7 @@ export async function buildFilePreview(file, deviceId, theme) {
       throw new Error(error.killed ? 'Office 预览超时，请下载原文件查看' : 'Office 预览失败：' + (error.stderr?.trim() || error.message));
     }
   }
-  const body = await readFile(file.path, file.size);
+  const body = readImagePreview(file.path) ?? readTextPreview(file.path, { edit: !file.host, followLinks: true, allowInvalid: true });
   const hl = body.text ? await highlightText(body.text, file.path, await theme()).catch(() => null) : null;
-  return { ...body, editable: Boolean(body.sha256), ...(hl ? { hl } : {}) };
+  return { ...body, ...(hl ? { hl } : {}) };
 }

@@ -178,7 +178,7 @@ Codex、Cursor、Devin 的 `read_session` 返回所选会话的结构化 `messag
 
 `next_before: null` 表示当前近期窗口读完。`native_earlier: true` 表示原生端仍可能有更早内容。空会话返回 `history_status: available` 和空列表，原生历史暂不可读时返回 `history_status: unavailable`。历史读取沿用现有配对会话授权。OpenCode 保留原有最近消息接口。
 
-`read_file` 可用从 1 开始且包含两端的 `start_line`、`end_line` 读取片段。`max_bytes` 最多 256 KiB，有切片参数时可检查最多 8 MiB 的 UTF-8 文件。`total_lines`、`size` 和 `sha256` 描述整个文件，`truncated` 表示所选片段超过输出上限。
+`read_file` 可用从 1 开始且包含两端的 `start_line`、`end_line` 读取片段。`max_bytes` 最多 256 KiB，有切片参数时可检查最多 8 MiB 的 UTF-8 文件。`total_lines`、`size` 和 `sha256` 描述整个文件，`truncated` 表示所选片段超过输出上限。只有返回完整文件且大小在写入上限以内时，`editable` 才为 `true`。切片继续提供全文件 `sha256` 供版本核对。
 
 `grep_files` 在授权的相对目录内按 `pattern` 搜索 UTF-8 文本。默认按字面匹配，`regex: true` 开启正则。`glob` 匹配文件名或相对路径，`max_matches` 限制结果数。每条结果返回 `file`、`line` 和不超过 512 个字符的 `text`。搜索跳过 `.git`、`node_modules` 和符号链接。用 `complete` 区分完整无匹配与仅扫描了部分内容。响应包括 `skipped`、`skipped_count` 和 `budget_reached`，单文件预算由 `file_max_bytes` 给出。根目录、表达式或搜索执行无法开始时返回明确错误。
 

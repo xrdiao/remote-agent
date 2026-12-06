@@ -4,7 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { peerNativeAction } from './native-agent.mjs';
 import { computerId, computerName, DATA_DIR } from '../../lib/auth.mjs';
-import { readFile, writeTextFile } from '../../lib/files.mjs';
+import { previewImageTypes } from '../../lib/shared-rules.mjs';
+import { readTextPreview, writeTextFile } from '../../lib/files.mjs';
 import { validLocalName } from '../../lib/platform.mjs';
 import { checkPeerSource, PEER_REQUEST_TTL, PeerError, peerFingerprint, peerGrantId, peerId, peerOrigin, readPeerFile,
   readSignedPeer, sendSignedPeer, signPeer, verifyWorkspaceKey, workspaceFingerprint, writePeerFile } from './access.mjs';
@@ -217,11 +218,20 @@ async function fileAction(root, action, { path: input, text }) {
   }
   const st = fs.statSync(file);
   if (!st.isFile()) throw new PeerError(400, '请选择普通文件');
-  const value = await readFile(file, Math.min(st.size, textLimit));
-  if (!Object.hasOwn(value, 'text')) throw new PeerError(400, '文件工具只支持 UTF-8 文本');
-  if (action === 'read-file') return { path: input, text: value.text, size: st.size, truncated: st.size > textLimit };
-  if (st.size > textLimit) throw new PeerError(400, '文件太长，只能查看不能保存');
-  return { path: input, size: await writeTextFile(file, text) };
+  if (Object.hasOwn(previewImageTypes, path.extname(file).toLowerCase()))
+    throw new PeerError(400, '文件工具只支持 UTF-8 文本');
+  let preview;
+  try { preview = readTextPreview(file, { maxBytes: textLimit }); }
+  catch (error) {
+    if (error.code !== 'utf8_text_only') throw error;
+    throw new PeerError(400, '文件工具只支持 UTF-8 文本');
+  }
+  if (action === 'read-file') {
+    const { text, size, truncated } = preview;
+    return { path: input, text, size, truncated };
+  }
+  if (preview.truncated) throw new PeerError(400, '文件太长，只能查看不能保存');
+  return { path: input, size: await writeTextFile(file, text, { maxBytes: textLimit }) };
 }
 
 const terminals = new Map(), pendingTerminals = new Map();

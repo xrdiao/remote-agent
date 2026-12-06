@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DATA_DIR } from '../lib/auth.mjs';
 import { localFilePath } from '../lib/platform.mjs';
-import { readFile } from '../lib/files.mjs';
+import { readImagePreview } from '../lib/files.mjs';
 import { previewImageTypes } from '../lib/shared-rules.mjs';
 import { readCodexImage } from './drivers/codex/app-server/index.mjs';
 import { chatImageReaders, cursorImageAssetDir } from './page/chat-image-sources.mjs';
@@ -129,9 +129,7 @@ export async function readChatImage(id) {
       } else if (filePath && path.isAbsolute(filePath)) {
         const actual = source.root ? await fs.promises.realpath(filePath) : filePath;
         if (source.root && !underRoot(source.root, actual)) throw new Error('图片不在原会话项目内');
-        const stat = await fs.promises.stat(actual);
-        if (!stat.isFile()) throw new Error('文件不是图片');
-        data = (await readFile(actual, stat.size)).image;
+        data = readImagePreview(actual)?.image;
         if (!data) throw new Error('文件不是图片');
         localFile = true;
       } else throw new Error('旧版窗口图片来源已停用');
