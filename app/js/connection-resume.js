@@ -169,8 +169,8 @@ function resumeComputerConnections() {
 
 function ovVisible() {
   if (!authed) return;
-  const watching = conversationVisible();
-  send({ t: 'visible', v: watching || document.visibilityState === 'visible' && ovComposerReady(), watching, background: document.visibilityState !== 'visible' });
+  const watching = notifyConversationVisible();
+  send({ t: 'visible', v: conversationVisible() || document.visibilityState === 'visible' && ovComposerReady(), watching, background: document.visibilityState !== 'visible' });
 }
 function startComputerUpdates() {
   requestAgentCatalog();
@@ -237,11 +237,16 @@ async function connect(resumeLink = null) {
     receiveForegroundEvent(link, message, resumed);
   };
   if (resumeLink) {
+    authed = link.authed;
+    ungate();
+    if (openPendingNotice()) {
+      link.preload = null;
+      if (ws === socket) startComputerUpdates();
+      return;
+    }
     if (mode === 'terminal') {
-      authed = link.authed;
       conn.host = true; conn.initialSelection = false;
       link.mode = mode;
-      ungate();
       send({ t: 'mode', mode });
       startComputerUpdates();
       resumeTerminal();
@@ -250,11 +255,9 @@ async function connect(resumeLink = null) {
     const ready = computerBindingReady(link), preload = link.preload;
     link.preload = null;
     Object.assign(conn, link.connection);
-    authed = link.authed;
     restoreSelectionProjection(link.navigationId, ready ? null : preload.navigation);
     setRenderedChat(null);
     setViewSelection('');
-    ungate();
     if (ready) {
       Object.assign(conn, { initialSelection: false, attachFailed: false });
     } else {
@@ -293,8 +296,14 @@ function receiveForegroundAuthorization(link, m) {
   connHostOk();
   if (sheetKind === 'computers') closeSheet();
   status('正在切换窗口…');
-  if (!m.resumed || m.mode !== mode) send({ t: 'mode', mode });
+  if (mode === 'chat' && (!m.resumed || m.mode !== mode)) send({ t: 'mode', mode });
+  if (openPendingNotice()) {
+    link.preload = null;
+    if (ws === link.socket) startComputerUpdates();
+    return;
+  }
   if (mode === 'terminal') {
+    if (!m.resumed || m.mode !== mode) send({ t: 'mode', mode });
     link.mode = mode;
     link.composer = { epoch: draftEpoch, revision: draftRevision, ackRevision: draftAckRevision };
     conn.initialSelection = false;
@@ -303,19 +312,12 @@ function receiveForegroundAuthorization(link, m) {
     return;
   }
   if (m.resumed) for (const message of link.metadata.values()) link.receive(message);
-  const fromNotice = window.AgentRemoteApp?.takeOpenWin?.() || pendingNotice;
-  pendingNotice = '';
-  if (fromNotice && noticeTarget(fromNotice)?.computer && noticeTarget(fromNotice).computer !== m.id) {
-    if (!openWin(fromNotice)) showComputers('通知来源电脑未配对，请从电脑列表连接');
-    return;
-  }
-  const notice = fromNotice ? rememberNotice(fromNotice) : null;
-  const chosen = fromNotice ? { ...currentComputer(), ...notice, id: currentComputer()?.win } : link.binding || conn.lastSelection;
-  if (link.binding?.chat && !fromNotice) {
+  const chosen = link.binding || conn.lastSelection;
+  if (link.binding?.chat) {
     applySelection(link.binding, false);
     selectionPreview();
   }
   send({ t: 'attach', id: chosen?.id || '', windowId: chosen?.windowId || '', threadId: chosen?.threadId || '',
-    project: typeof chosen?.project === 'object' ? chosen.project : null, initial: !notice?.project, resume: (m.resumed || !!link.binding) && !fromNotice }, fromNotice ? { ...noticeTarget(fromNotice), computer: m.id } : undefined);
+    project: typeof chosen?.project === 'object' ? chosen.project : null, initial: true, resume: m.resumed || !!link.binding });
   startComputerUpdates();
 }

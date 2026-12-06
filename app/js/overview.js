@@ -1319,6 +1319,7 @@ async function ovOpen(target, diff = false) {
   useComputer(loadComputers().findIndex(c => c.key === here.key));
 }
 function conversationVisible() { return document.visibilityState === 'visible' && document.body.classList.contains('conv'); }
+function notifyConversationVisible() { return mode === 'chat' && conversationVisible(); }
 function ovShowConversation() {
   if (document.body.classList.contains('conv')) return;
   const diff = ovOpening?.diff && winTargetReady(ovOpening.target);

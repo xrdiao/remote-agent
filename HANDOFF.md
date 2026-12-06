@@ -1,18 +1,12 @@
 # Remote Agent 当前交接
 
-## 候选与任务
+## 已冻结候选
 
-- 候选 `/home/lihe/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`，仍为 PWA v601。审计基线 `e122a3424ba86da95cfbd0b0c435bf15181dd58c`，产品指纹 `20c05f455890886dc4f1922fdda79b0b308dfef26ad1d9f5c5cc0f6ce81082b3`。
-- 全项目审计已完成。本轮实施清单为 23 项产品问题和 3 项 QA／文档问题。 [审计证据](_shots/full-project-audit-v601-20261206-0808/resume-e122a342/REPORT.md) · [修复与验收](docs/repair/v601-audit-fixes.md)
-- #7–19、#22–26 已合流并通过定向及提交门禁。后端总控门禁链接见下。下一步应用 #1–6、#20–21 界面／文件补丁，统一递增资源版本并运行最终离线、浏览器和原生候选验收。 [后端门禁](_shots/v601-audit-repair-20261206/validation/backend/gates.status)
+- lihe 候选 `/home/lihe/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`，PWA v602。审计原基线 `e122a3424ba86da95cfbd0b0c435bf15181dd58c`。23 项产品与 3 项 QA／文档问题均已修复、验证并本地提交。最终 HEAD、产品、QA 及回归 suite 内容指纹见 [交付清单](_shots/v601-audit-repair-20261206/delivery.json)。
+- 离线回归 759 PASS、0 FAIL、2 SKIP，静态与 arch 5／35／24 通过。最终隔离 Chromium、Linux PTY 和真实 Codex MCP 16 项断言通过。 [修复说明](docs/repair/v601-audit-fixes.md) · [26 项映射](_shots/v601-audit-repair-20261206/RESULTS.md) · [最终测试](_shots/v601-audit-repair-20261206/validation/final/)
+- Hub／Peer 验证使用隔离真实 Hub HTTPS、SQLite、签名 Peer 与合成原生回复。Fusion 终态和恢复使用持久记录及独立进程。客户端真机、实际两机、系统级通知和 Work webhook 唤醒另有验收范围。
 
-| 路线 | 原任务 ID | 证据与工作树位置 |
-| --- | --- | --- |
-| 界面／文件／传输／通知 #1–6、#20–21 | `1992f325-55fb-4044-baf7-f7e7e2a8e6e3` | [目录](_shots/v601-audit-repair-20261206/ui/) |
-| 后端／Fusion／调度 #7–11、#13–17 | `b87bf145-bb05-49d5-83a3-740adcb98f37` | [目录](_shots/v601-audit-repair-20261206/backend/) |
-| Hub／Peer #12、#18–19、#22–23 | `f99e9ed2-0c00-49b2-870d-f06360080ab8` | [目录](_shots/v601-audit-repair-20261206/interfaces/) |
-| QA #24–26 | 主控 | [定向日志](_shots/v601-audit-repair-20261206/qa/targeted.log) |
+## 正式服务与接续
 
-## 运行与保护边界
-
-正式服务为 `remote-agent.service`、3939、PWA v600，起测 PID 2419325，正式 HEAD `9c547e81f7e5341d76ba147886d0f9fea495c059`，正式 HANDOFF 有原存用户改动。作业范围为候选修复、验证和本地提交。保护正式目录、既有会话、配对、账号、网络及 `scripts/page-exports.json`。产品冻结后按结果分开记录隔离、真实原生、跨设备及移动端验收。
+- 正式 `remote-agent.service` 在 `/home/lihe/adxr_ws/src/remote-agent`，3939 返回 PWA v600，正式 HEAD `9c547e81f7e5341d76ba147886d0f9fea495c059`。原有 HANDOFF 修改保留。候选交付限本地修复与验证。保护现有配对、权限、账户、网络、既有会话和 `scripts/page-exports.json`。
+- 如另行获准验收，先按影响范围用既有授权隔离入口验证真实 OpenCode / ACP 终态、真实跨机 Hub／Peer、Windows、Android/iOS 系统通知和 Work webhook 实际唤醒。正式部署授权独立。

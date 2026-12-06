@@ -35,7 +35,7 @@ function stopComputerProbe(link) { link.probe = null; }
 function probeComputerSocket(link) {
   if (!link.authed || link.socket?.readyState !== 1 || link.probe) return;
   link.probe = { checkedAt: Date.now(), missed: 0 };
-  link.send({ t: 'ping', visible: link.socket === ws && conversationVisible() });
+  link.send({ t: 'ping', visible: link.socket === ws && notifyConversationVisible() });
 }
 // Count unanswered checks while the page runs; a suspended page does not consume
 // its response budget. Both normal heartbeats and foreground restoration use this probe.

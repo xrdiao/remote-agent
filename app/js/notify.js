@@ -219,14 +219,9 @@ function winTargetPending(target) {
 }
 function openWin(id) {
   const parsed = noticeTarget(id);
-  const target = parsed && { ...parsed, computer: parsed.computer || currentComputer()?.id || '' };
-  if (target?.phoneConversation) {
-    closeSheet();
-    if (mode !== 'chat') setMode('chat', false);
-  }
-  const reuse = mode === 'chat' && currentApp === 'codex' && target && !target.project
-    && winTargetReady({ ...target, threadId: undefined });
+  if (!parsed) return false;
   const before = currentComputer()?.id;
+  const target = { ...parsed, computer: parsed.computer || before || '' };
   const here = rememberNotice(id);
   if (!here) return false;
   if (before !== here.id) {
@@ -234,13 +229,25 @@ function openWin(id) {
       const url = new URL('./', here.discovery);
       url.hash = new URLSearchParams({ win: id }).toString();
       openComputerEntry(url.href, here.id);
-    } else useComputer(loadComputers().findIndex(c => c.id === here.id));
+    } else {
+      pendingNotice = id;
+      useComputer(loadComputers().findIndex(c => c.id === here.id));
+    }
     return true;
   }
+  if (target.phoneConversation || mode !== 'chat') closeSheet();
+  if (mode !== 'chat') setMode('chat', false);
   if (!authed) { pendingNotice = id; return false; }
   if (winTargetPending(target)) return true;
+  const reuse = currentApp === 'codex' && !target.project && winTargetReady({ ...target, threadId: undefined });
   if (reuse && here.threadId) return openPickedSession(`thread:${here.windowId}:${here.threadId}`, '', false, target);
   return send({ t: 'attach', id: here.win, windowId: here.windowId || '', threadId: here.threadId || '', ...(here.project ? { project: here.project } : {}) }, target);
+}
+function openPendingNotice() {
+  const notice = window.AgentRemoteApp?.takeOpenWin?.() || pendingNotice;
+  if (!notice) return false;
+  pendingNotice = '';
+  return openWin(notice);
 }
 window.openWin = openWin;
 let winBinding = null;

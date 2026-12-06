@@ -9,8 +9,16 @@ let terminalCompletion = null, terminalHistoryRequest = null;
 const terminalInputHistory = new Map();
 const terminalInputKey = () => [currentComputer()?.id || '', currentTerminalId].join('|');
 
+function pendingTerminalSend() {
+  const computer = currentComputer()?.id;
+  const version = draftVersions.get(activeDraft) || 0;
+  // A reconnect changes the subscription, but does not resolve a previously sent command.
+  return [...pendingSends.values()].find(sent => sent.terminal?.id === currentTerminalId
+    && sent.computer === computer && sent.draft === activeDraft && sent.version === version && sent.text === text.value);
+}
+
 function sendTerminalInput() {
-  if (!terminalAvailable() || !text.value.trim()) return;
+  if (!terminalAvailable() || !text.value.trim() || pendingTerminalSend()) return;
   saveDraft();
   const receipt = sendReceipt(text.value, { id: currentTerminalId, subscription: terminalSubscription });
   if (!send({ t: 'termSend', id: currentTerminalId, subscription: terminalSubscription, text: text.value, ...receipt }))
@@ -83,7 +91,7 @@ function terminalActionAvailable(action) {
 function updateTerminalControls() {
   const available = terminalAvailable();
   if (mode === 'terminal') $('dot').className = authed && terminalReady ? 'ok' : '';
-  if (mode === 'terminal') $('send').disabled = !available;
+  if (mode === 'terminal') $('send').disabled = !available || !!pendingTerminalSend();
   $('termInt').disabled = !available;
   for (const button of document.querySelectorAll('[data-terminal-action]')) button.disabled = !terminalActionAvailable(button.dataset.terminalAction);
   for (const button of document.querySelectorAll('[data-termkey]')) button.disabled = !available || !terminalPrompt;
@@ -256,7 +264,10 @@ function renderTerminalSnapshot(m) {
 function receiveTerminalReceipt(message, computer) {
   const sent = pendingSends.get(message.requestId);
   if (!sent?.terminal || sent.computer !== computer || sent.terminal.id !== message.id || sent.terminal.subscription !== message.subscription) return;
-  if (message.t === 'termError') return failPendingSend(message.requestId, message.message, true, computer);
+  if (message.t === 'termError') {
+    if (message.unknown) return confirmSent({ ...message, pending: true }, false, computer);
+    return failPendingSend(message.requestId, message.message, true, computer);
+  }
   confirmSent(message, false, computer);
   terminalInputHistory.delete([computer, message.id].join('|'));
 }

@@ -7,7 +7,16 @@ import { collisionPath } from '../../../lib/file-actions.mjs';
 import { readCheckpoints, removeCheckpoint, transferDirectory, writeCheckpoint } from './checkpoints.mjs';
 
 const records = transferDirectory('uploads');
-const uploads = new Map(readCheckpoints(records));
+const uploads = new Map(readCheckpoints(records, upload =>
+  typeof upload.deviceId === 'string' && typeof upload.destination === 'string'
+  && Number.isFinite(upload.expires) && Number.isSafeInteger(upload.total) && upload.total >= 0
+  && Number.isSafeInteger(upload.offset) && upload.offset >= 0 && upload.offset <= upload.total
+  && ['rename', 'replace', 'skip'].includes(upload.mode)
+  && (upload.temporary === undefined || typeof upload.temporary === 'string')
+  && (upload.file === undefined || typeof upload.file === 'string' && typeof upload.temporary === 'string'
+    && typeof upload.expectedParent === 'string')
+  && (!upload.result || typeof upload.result.path === 'string' && upload.result.size === upload.total)));
+const activeUploads = new Set([...uploads.values()].filter(upload => !upload.result));
 const chunkSize = 8 * 1024 * 1024;
 const retention = 30 * 60 * 1000;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -51,7 +60,7 @@ function scheduleExpiry(key, upload, delay = Math.max(0, upload.expires - Date.n
     upload.busy = true;
     try { await removePartial(upload); removeCheckpoint(records, key); }
     catch (error) { console.error('[transfer] 上传记录清理失败', error.code || error.message); }
-    finally { uploads.delete(key); }
+    finally { uploads.delete(key); activeUploads.delete(upload); }
   }, delay);
   upload.timer.unref();
 }
@@ -131,6 +140,7 @@ async function publishUpload(key, upload, parent) {
     break;
   }
   checkpoint(key, upload, { result: { ...result, size: upload.total } });
+  activeUploads.delete(upload);
   await removePartial(upload).catch(() => {});
 }
 
@@ -146,10 +156,11 @@ export async function receiveUploadChunk({ source, verify, contentLength, device
     throw Error('上传编号已绑定到其他文件');
   if (!upload) {
     if (offset !== 0) throw Error('续传记录已失效，请重新读取上传进度');
-    if (uploads.size >= 128 || [...uploads.values()].filter(item => item.deviceId === deviceId && !item.result).length >= 8)
+    if (activeUploads.size >= 128 || [...activeUploads].filter(item => item.deviceId === deviceId).length >= 8)
       throw Error('待续传文件过多，请完成当前传输后重试');
     upload = { destination, total, mode, sourceKey, deviceId, offset: 0 };
     uploads.set(key, upload);
+    activeUploads.add(upload);
   }
   if (upload.busy) throw Error('此文件已有分块正在上传');
   if (offset !== upload.offset || upload.result) {

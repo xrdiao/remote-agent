@@ -42,6 +42,7 @@ function recordDraftEdit() {
   dirtyDrafts.add(activeDraft);
   draftVersions.set(activeDraft, (draftVersions.get(activeDraft) || 0) + 1);
   autosize(); saveDraft();
+  if (mode === 'terminal') updateTerminalControls();
 }
 function queueDraftSync() {
   clearTimeout(draftPushTimer);

@@ -33,7 +33,7 @@ function setMode(m, restoreChat = true) {
   document.body.classList.toggle('chatmode', m === 'chat');
   updateSendMode();
   paintGenerationTime();
-  if (authed) send({ t: 'mode', mode: m });
+  if (authed) { send({ t: 'mode', mode: m }); ovVisible(); }
   if (m === 'terminal') enterTerminalMode(previous === 'chat');
   else if (previous === 'terminal') { leaveTerminalMode(); if (restoreChat) restoreTerminalChat(); }
   updateTermEmpty();

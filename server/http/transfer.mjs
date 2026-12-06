@@ -15,7 +15,12 @@ import { receiveUploadChunk, uploadBinding, uploadChunkStatus } from './transfer
 import { readCheckpoints, removeCheckpoint, transferDirectory, writeCheckpoint } from './transfer/checkpoints.mjs';
 
 const downloadRecords = transferDirectory('downloads');
-const downloads = new Map(readCheckpoints(downloadRecords));
+const downloads = new Map(readCheckpoints(downloadRecords, grant =>
+  typeof grant.deviceId === 'string' && Number.isFinite(grant.expires) && typeof grant.name === 'string'
+  && typeof grant.archive === 'boolean' && (grant.peer === undefined || typeof grant.peer === 'string')
+  && Array.isArray(grant.files) && grant.files.length > 0 && grant.files.every(file => typeof file === 'string')
+  && (grant.archive && grant.identity === undefined || Number.isSafeInteger(grant.identity?.size)
+    && grant.identity.size >= 0 && typeof grant.identity.stamp === 'string')));
 const downloadRetention = 30 * 60 * 1000;
 const archivePath = ticket => path.join(downloadRecords, ticket + '.zip');
 export const filePlatform = await import(IS_WIN ? './transfer/windows.mjs' : './transfer/posix.mjs');

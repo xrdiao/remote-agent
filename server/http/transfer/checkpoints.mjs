@@ -5,12 +5,23 @@ import { DATA_DIR } from '../../../lib/auth.mjs';
 
 export const transferDirectory = kind => path.join(DATA_DIR, 'transfers', kind);
 
-export function readCheckpoints(directory) {
+export function readCheckpoints(directory, valid) {
   let files;
   try { files = fs.readdirSync(directory); }
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-  return files.filter(name => name.endsWith('.json')).map(name => [name.slice(0, -5),
-    JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'))]);
+  const records = [];
+  for (const name of files) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const record = JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'));
+      if (!record || !valid(record)) throw new Error('invalid checkpoint shape');
+      records.push([name.slice(0, -5), record]);
+    } catch (error) {
+      console.error('[transfer] 续传记录读取失败', path.basename(directory), name,
+        error.code || (error instanceof SyntaxError ? 'invalid JSON' : 'invalid checkpoint shape'));
+    }
+  }
+  return records;
 }
 
 export function writeCheckpoint(directory, id, record) {

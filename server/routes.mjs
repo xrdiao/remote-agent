@@ -148,7 +148,8 @@ const questionFailed = (s, m, error) => s.emit({ t: 'questionDone', requestId: m
 
 const terminalRoute = run => ({ fast: true, connection: true, fastRun: run, errorStatus: false,
   fail: (s, m, error) => s.emit({ t: 'termError', requestId: m.requestId, id: m.id,
-    subscription: m.subscription, action: m.t, message: error.message }),
+    subscription: m.subscription, action: m.t, message: error.message,
+    ...(m.t === 'termSend' && error.outcomeUnknown && { unknown: true }) }),
 });
 const terminalInputTarget = (s, m) => {
   if (s.mode !== 'terminal' || s.terminalId !== m.id || s.terminalSubscription !== m.subscription)
@@ -366,10 +367,16 @@ export const ROUTES = {
   }),
   termSend: terminalRoute(async (s, m) => {
     terminalInputTarget(s, m);
+    const terminal = terminalService.get(m.id);
+    if (terminal.closed || terminal.exited) throw new Error('终端已经退出，无法继续输入');
     const audit = controlLogEntry({ source: 'pwa', device: s.deviceId, id: m.requestId,
       action: 'termSend', at: Date.now() });
-    await terminalService.submit(m.id, String(m.text));
-    controlLogOutcome(audit, 'termSend', 'ACKNOWLEDGED');
+    try {
+      await terminalService.submit(m.id, String(m.text));
+      controlLogOutcome(audit, 'termSend', 'ACKNOWLEDGED');
+    } catch (error) {
+      throw Object.assign(new Error(error.message, { cause: error }), { outcomeUnknown: true });
+    }
     s.emit({ t: 'termSent', id: m.id, subscription: m.subscription, requestId: m.requestId });
   }),
   termComplete: terminalRoute(async (s, m) => {
