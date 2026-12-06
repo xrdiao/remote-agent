@@ -10,6 +10,7 @@ import { workspaceRoot } from './workspace.mjs';
 const windows = process.platform === 'win32';
 const rangeFileLimit = 8 * 1024 * 1024;
 const searchBudget = { entries: 4096, bytes: 16 * 1024 * 1024, ms: 3000 };
+const searchFileLimit = (windows ? 512 : 1024) * 1024;
 const excluded = name => ['.git', 'node_modules'].includes(name.toLowerCase());
 const skippable = new Set(['file_too_large', 'utf8_text_only', 'regular_single_link_file_required',
   'symlink_or_invalid_path', 'relative_path_required', 'file_changed_during_read', 'path_not_found', 'permission_denied',
@@ -86,43 +87,81 @@ export async function grepWorkspaceFiles(args, signal) {
   const root = windows ? windowsFileRoot() : workspaceRoot();
   const list = dir => windows ? windowsFileOperation('list', root, dir, undefined, undefined, { limit: searchBudget.entries })
     : local.listFiles(root, dir, searchBudget.entries);
-  const read = file => windows ? windowsFileOperation('read', root, file) : local.readFile(root, file);
-  const matches = [], directories = [{ file: input, relative: '' }];
+  const read = (file, max) => windows
+    ? windowsFileOperation('read_search', root, file, undefined, undefined, { max_bytes: max })
+        .then(result => ({ size: result.size, text: Buffer.from(result.data, 'base64').toString('utf8') }))
+    : local.readFile(root, file, max);
+  const matches = [], skipped = [], directories = [{ file: input, relative: '' }];
+  const reached = new Set();
   const deadline = performance.now() + searchBudget.ms;
-  let remaining = searchBudget.entries, bytes = searchBudget.bytes, truncated = false;
-  while (directories.length && remaining > 0 && bytes > 0 && matches.length < limit && performance.now() < deadline) {
+  let remaining = searchBudget.entries, bytes = searchBudget.bytes, skippedCount = 0, incomplete = false, fileLimit = false;
+  const skip = (file, reason, partial = true) => {
+    incomplete ||= partial;
+    skippedCount++;
+    if (skipped.length < 50) skipped.push({ file, reason });
+  };
+  function stopped() {
+    if (!remaining) reached.add('entries');
+    if (!bytes) reached.add('bytes');
+    if (performance.now() >= deadline) reached.add('time');
+    if (matches.length === limit) reached.add('matches');
+    return reached.size > 0;
+  }
+  while (directories.length && !stopped()) {
     signal?.throwIfAborted();
     const dir = directories.pop();
     let result;
     try { result = await list(dir.file); }
     catch (error) {
       if (!dir.relative || !skippable.has(error.code || error.message)) throw error;
-      truncated = true;
+      skip(dir.file, error.code || error.message);
       continue;
     }
-    truncated ||= result.truncated;
+    if (result.truncated) {
+      skip(dir.file, 'directory_listing_limit');
+    }
     for (const row of result.entries) {
       if (remaining % 64 === 0) await yieldToIO();
       signal?.throwIfAborted();
-      if (remaining === 0 || bytes <= 0 || matches.length === limit || performance.now() >= deadline) { truncated = true; break; }
+      if (stopped()) break;
       remaining--;
       if (excluded(row.name) || row.name.includes('/') || row.name.includes('\\') || ['.', '..'].includes(row.name)) continue;
       const relative = dir.relative ? dir.relative + '/' + row.name : row.name;
       const file = dir.file === '.' ? row.name : dir.file + '/' + row.name;
-      if (row.type === 'directory') directories.push({ file, relative });
-      if (row.type !== 'file' || glob && !matchesGlob(glob.includes('/') ? relative : row.name, glob)) continue;
+      if (row.type === 'directory') { directories.push({ file, relative }); continue; }
+      if (glob && !matchesGlob(glob.includes('/') ? relative : row.name, glob)) continue;
+      if (row.type !== 'file') { skip(file, row.type, false); continue; }
       let content;
-      try { content = await read(file); }
+      const max = Math.min(bytes, searchFileLimit);
+      try { content = await read(file, max); }
       catch (error) {
-        if (!skippable.has(error.code || error.message)) throw error;
+        const reason = error.code || error.message;
+        if (!skippable.has(reason)) throw error;
+        skip(file, reason, reason !== 'utf8_text_only');
+        if (reason === 'file_too_large' && max < searchFileLimit) {
+          reached.add('bytes');
+          break;
+        }
+        if (reason === 'file_too_large') fileLimit = true;
         continue;
       }
       bytes -= content.size;
+      if (performance.now() >= deadline) { skip(file, 'search_time_budget'); reached.add('time'); break; }
       const capacity = limit - matches.length;
-      const found = matchLines(content.text, pattern, regex, capacity + 1, Math.max(1, Math.min(50, Math.floor(deadline - performance.now()))));
-      if (found.length > capacity) truncated = true;
+      let found;
+      try {
+        found = matchLines(content.text, pattern, regex, capacity + 1, Math.max(1, Math.min(50, Math.floor(deadline - performance.now()))));
+      } catch (error) {
+        if (error.message !== 'grep_regex_timeout' || !matches.length) throw error;
+        skip(file, error.message);
+        reached.add('regex');
+        break;
+      }
+      if (found.length > capacity) reached.add('matches');
       matches.push(...found.slice(0, capacity).map(row => ({ file, ...row })));
     }
   }
-  return { path: input, matches, truncated: truncated || directories.length > 0 };
+  const truncated = incomplete || reached.size > 0;
+  return { path: input, matches, truncated, complete: !truncated, skipped, skipped_count: skippedCount,
+    budget_reached: [...reached, ...(fileLimit ? ['file_bytes'] : [])], file_max_bytes: searchFileLimit };
 }

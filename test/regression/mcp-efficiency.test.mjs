@@ -133,3 +133,24 @@ test('read_terminal uses the original sequence and returns only new output with 
   assert(!expired.output.startsWith('line 0\r\n'));
   assert(expired.output.endsWith('line 259\r\n'));
 });
+
+test('grep searches UTF-8 beyond 256 KiB and reports complete or partial absence', async () => {
+  const large = write('wide/search.txt', '中'.repeat(100000) + '\nlate-match\n');
+  const query = { path: dir + '/wide', pattern: 'late-match' };
+  const found = await good('read', 'grep_files', query);
+  assert.deepEqual(found.matches, [{ file: large, line: 2, text: 'late-match' }]);
+  assert.equal(found.complete, true);
+  const blank = await good('read', 'grep_files', { ...query, pattern: 'absent' });
+  assert.deepEqual(blank.matches, []);
+  assert.equal(blank.complete, true);
+  const oversized = write('wide/oversized.txt', 'a'.repeat(found.file_max_bytes + 5));
+  const partial = await good('read', 'grep_files', { ...query, pattern: 'absent' });
+  assert.deepEqual(partial.matches, []);
+  assert.equal(partial.complete, false);
+  assert.equal(partial.truncated, true);
+  assert.equal(partial.skipped_count, 1);
+  assert.deepEqual(partial.skipped, [{ file: oversized, reason: 'file_too_large' }]);
+  assert.deepEqual(partial.budget_reached, ['file_bytes']);
+  const bounded = await good('read', 'grep_files', { ...query, glob: 'search.txt', pattern: 'late', max_matches: 1 });
+  assert.equal(bounded.complete, true, 'exactly one result at the end is complete');
+});

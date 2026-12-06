@@ -251,6 +251,10 @@ internal static class WindowsSecureFiles {
             if (action == "read_range") using (var h = Relative(walk.Parent, parts[parts.Length - 1], false)) {
                 return Slice(input, Read(h, 8 * 1024 * 1024), options);
             }
+            if (action == "read_search") using (var h = Relative(walk.Parent, parts[parts.Length - 1], false)) {
+                var r = Read(h, Math.Min(512 * 1024, Math.Max(1, Option(options, "max_bytes", MaxText))));
+                return new { size = r.Bytes.Length, data = Convert.ToBase64String(r.Bytes) };
+            }
             if (action == "read") using (var h = Relative(walk.Parent, parts[parts.Length - 1], false)) {
                 var r = Read(h); return new { path = input, text = r.Text, size = r.Bytes.Length, sha256 = r.Sha };
             }
