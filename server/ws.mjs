@@ -161,7 +161,7 @@ function connect(ws, req, recovery) {
     addViewer(session);
     ws.send(JSON.stringify({ t: 'auth', ok: true, ...identity, lastSelection: lastSelection(device.id),
       resumeId: session.resumeId, resumed, mode: session.mode, draftEpoch: session.draftEpoch || '',
-      selectiveOperations: true, commandSession: commands.connection,
+      selectiveOperations: true, settingsContract: 1, commandSession: commands.connection,
       ...(resumed ? { selection: { id: session.targetId, app: session.app, windowId: session.windowId, threadId: session.threadId },
         metadata: [...session.connectionMessages.values()].filter(message => message.t !== 'attached') } : {}) }));
     if (authorized()) {

@@ -28,7 +28,7 @@ const desktopOperations = (() => {
     if (requests.has(message.operationId)) return false;
     const request = { computer, device, kind: message.t, sel: message.sel, requestId: message.requestId,
       revision: 0, deferred: null, complete, resultType, overview, promise,
-      ...(message.t === 'pickMenu' && { settingsOwner: captureSettingOwner() }) };
+      ...(message.t === 'pickMenu' && message.settingsContract !== 1 && { settingsOwner: captureSettingOwner() }) };
     requests.set(message.operationId, request);
     rememberSend(message.operationId, request);
     socket.sendCommand(message);

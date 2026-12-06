@@ -555,15 +555,13 @@ $('sheet').addEventListener('click', async e => {
     if (!source.isCurrent() || mode !== 'terminal') return;
     closeSheet(); return removeRaTerminal(b.dataset.termDel, source);
   }
-  if (b.dataset.fusionPick) { menuSheetKind = 'model'; status('正在修改…'); return send({ t: 'fusionPick', part: b.dataset.fusionPick, value: b.dataset.label }); }
-  if (b.dataset.fusion) {
+  if (b.dataset.fusionPick) {
+    if (ws?.settingsContract !== 1) menuSheetKind = 'model';
     status('正在修改…');
-    if (b.dataset.fusion === 'fast') return send({ t: 'fusionPick', part: 'fast' });
-    menuSheetKind = `fusion-${b.dataset.fusion}`;
-    const fm = menuCache.get(menuCacheKey(`fusion-${b.dataset.fusion}`));
-    if (fm) showMenu(fm.kind, fm.items, fm.max, fm.fusion, fm.fast, fm.model, true, fm.pricing);
-    return send({ t: 'fusionOptions', part: b.dataset.fusion });
+    return send({ t: 'fusionPick', part: b.dataset.fusionPick, value: b.dataset.label });
   }
+  if (b.dataset.fusion === 'fast') { status('正在修改…'); return send({ t: 'fusionPick', part: 'fast' }); }
+  if (b.dataset.fusion) return requestMenu('fusion-' + b.dataset.fusion, '读取模型列表…');
   if (b.dataset.kind) {
     const owner = captureSettingOwner();
     if (b.dataset.kind === 'codex-chat' && b.dataset.label === 'Archive' && !await ask('归档当前会话？', '归档')) return;
@@ -586,7 +584,7 @@ $('sheet').addEventListener('click', async e => {
       menuCache.delete(menuCacheKey('model'));
       menuCache.delete(menuCacheKey('effort'));
     }
-    if (!['codex-chat', 'model', 'effort'].includes(b.dataset.kind)) beginSwitch(b.dataset.kind);
+    if (ws?.settingsContract !== 1 && !['codex-chat', 'model', 'effort'].includes(b.dataset.kind)) beginSwitch(b.dataset.kind);
     return send({ t: 'pickMenu', kind: b.dataset.kind, label: b.dataset.label,
       ...(confirmFullAccess ? { confirmFullAccess: true } : {}),
       ...(['codex', 'claude'].includes(currentApp) && b.dataset.kind === 'model' ? { name: b.dataset.modelId } : {}) });

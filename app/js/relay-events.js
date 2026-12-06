@@ -43,7 +43,10 @@ function receiveRelayEvent(link, event, handshake) {
     const tab = $('sheet').querySelector('[data-computer-app][aria-pressed="true"]');
     if (tab?.dataset.computerId === expectedId) showComputerActions(expectedId, tab.dataset.computerApp);
   }
-  if (!link.receive) retireBackgroundSettingReply(socket, m);
+  if (!link.receive) {
+    if (m.t === 'settingsResult') receiveSettingsResult(m, socket);
+    else retireBackgroundSettingReply(socket, m);
+  }
   if (link.receive) link.receive(m);
   else if (m.t === 'sent') confirmSent(m, true, link.expectedId);
   else if (m.t === 'sendFailed') receiveSendFailure(m, link.expectedId, false);
@@ -140,25 +143,9 @@ function receiveForegroundEvent(link, m, resumed = false) {
     if (!m.automatic) finishPending(['正在读取额度…', '正在读取上下文…']);
   }
   else if (m.t === 'fastState') {
-    if (m.sel !== viewSel || selectedConversation.navigation) return;
-    for (const [key, cached] of menuCache) {
-      if (!key.startsWith(menuCachePrefix())) continue;
-      cached.fast = m.fast;
-      if (m.fusion) cached.fusion = m.fusion;
-    }
-    if (currentApp === 'codex' && m.fast?.items && sheetKind === 'menu' && menuSheetKind === 'fast') {
-      showMenu('fast', m.fast.items);
-      return;
-    }
-    if (m.fusion && lastChat?.fusion) lastChat.fusion = m.fusion;
-    const cost = $('sheet').querySelector('[data-fusion-cost]');
-    if (cost && m.fusion) cost.innerHTML = modelPricingHtml(m.fusion.pricing, true);
-    $('sheet').querySelectorAll('[data-fast], [data-fusion="fast"]').forEach(button => {
-      if (button.dataset.fast) button.dataset.fast = m.fast.on ? 'off' : 'on';
-      button.querySelector('.switch')?.classList.toggle('on', m.fast.on);
-    });
-    finishPending(['设置中…', '正在修改…']);
+    if (m.sel === viewSel && !selectedConversation.navigation) applyFastState(m);
   }
+  else if (m.t === 'settingsResult') receiveSettingsResult(m, link.socket);
   else if (m.t === 'menuPicked') finishModelPick(m);
   else if (m.t === 'menu') receiveMenu(m);
   else if (m.t === 'changes') showChanges(m);

@@ -5,7 +5,7 @@ import { desktopAction as isDesktopAction } from '../lib/shared-rules.mjs';
 import { bindConnectionDelivery } from './session/connection-view.mjs';
 import { controlLogEntry, controlLogOutcome } from './control-log.mjs';
 
-const results = new Set(['status', 'sent', 'sendFailed', 'queueDone', 'questionDone', 'opencodeQuestionDone', 'menuPicked', 'saved', 'computerFileDone', 'sessionBatchProgress', 'codexArchived', 'clickDone', 'overviewManaged', 'termCreated', 'termRemoved', 'termError']);
+const results = new Set(['status', 'sent', 'sendFailed', 'queueDone', 'questionDone', 'opencodeQuestionDone', 'menuPicked', 'settingsResult', 'saved', 'computerFileDone', 'sessionBatchProgress', 'codexArchived', 'clickDone', 'overviewManaged', 'termCreated', 'termRemoved', 'termError']);
 const terminalResults = new Set(['overviewManaged', 'computerFileDone', 'sendFailed', 'termCreated', 'termRemoved', 'termError']);
 const computerActions = new Set(['saveComputerFile', 'computerFileAction', 'newTerminal', 'closeTerminal']);
 const auditReceipts = {
@@ -17,7 +17,7 @@ const auditReceipts = {
 };
 
 function confirmedAuditReceipt(kind, message) {
-  if (!Object.hasOwn(auditReceipts, kind) || auditReceipts[kind] !== message.t || message.pending) return false;
+  if (!Object.hasOwn(auditReceipts, kind) || (auditReceipts[kind] !== message.t && !(kind === 'pickMenu' && message.t === 'settingsResult')) || message.pending) return false;
   if (kind === 'send') return !!(message.messageId || message.queueId);
   if (kind === 'click') return message.clicked === true;
   return message.ok === true || ['termCreated', 'termRemoved', 'codexArchived'].includes(message.t);

@@ -1,3 +1,4 @@
+import { captureSettingsFrame } from './ws/settings-command.mjs';
 import { parseAgentRef } from '../lib/shared-rules.mjs';
 import { cdpRead } from './cdp.mjs';
 import { PAGE_SRC } from './page/build.mjs';
@@ -65,6 +66,7 @@ export class Session extends AgentContext {
   set notifyPresenceAt(value) { this.connectionView.notifyPresenceAt = value; }
 
   emit(obj, sent, committedNavigation = false) {
+    if (captureSettingsFrame(this, obj)) return;
     if (captureOperation(this, obj)) return;
     if (!this.connectionView.matchesDelivery() || cdpRead.getStore()?.aborted) return;
     const deliver = this.connectionView.acceptsDelivery();

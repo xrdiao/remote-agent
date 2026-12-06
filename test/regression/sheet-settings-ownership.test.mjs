@@ -12,17 +12,17 @@ function fixture() {
     viewSel: 'devin|backend|same-id', selectedConversation: { serial: 1 },
     sheetEpoch: 1, sheetKind: 'menu', menuSheetKind: 'model',
     registerSheetLifecycle() {}, finishPending() {}, lruPut: (cache, key, value) => cache.set(key, value),
-    status: message => warnings.push(message), saveDraft() {},
+    status: message => warnings.push(message), clearSwitchWatch() {}, saveDraft() {},
   });
   const api = vm.runInContext(source + `
     showMenu = (kind, items) => renders.push({kind, items});
     showSettings = sections => renders.push(sections);
     showParams = message => renders.push(message);
     ({ menuCacheKey, menuCache, receiveMenu, receiveSettingSheet, trackSettingsCommand,
-      captureSettingOwner, ownsSettingReply, retireBackgroundSettingReply })`,
+      captureSettingOwner, ownsSettingReply, retireBackgroundSettingReply, receiveSettingsResult })`,
   Object.assign(context, { renders }));
   const send = (t, kind) => {
-    const message = { t, kind };
+    const message = { t, kind, sel: context.viewSel };
     assert.equal(api.trackSettingsCommand(message), true);
     return message;
   };
@@ -89,4 +89,38 @@ test('legacy settings and parameters are only consumed by their originating surf
   context.sheetEpoch++;
   api.receiveSettingSheet({ t: 'params', sections: ['old sheet'] });
   assert.deepEqual(renders, [['right binding']]);
+});
+
+test('the negotiated envelope applies only to the initiating request, socket, selection and sheet epoch', () => {
+  const { api, context, send, renders, selectComputer } = fixture();
+  function receive(request, value, socket = context.ws, overrides = {}) {
+    api.receiveSettingsResult({ t: 'settingsResult', command: request.t, requestId: request.requestId, sel: request.sel,
+      ok: true, frames: [{ t: 'menu', kind: 'model', items: [value] }], ...overrides }, socket);
+  }
+  context.ws.settingsContract = 1;
+  const first = send('openMenu', 'model'), second = send('openMenu', 'model');
+  assert.equal(second.settingsContract, 1);
+  receive(first, 'older request for same sheet');
+  receive(second, 'wrong socket', {});
+  receive(second, 'wrong request type', context.ws, { command: 'fusionOptions' });
+  assert.equal(renders.length, 0);
+  receive(second, 'current');
+  assert.equal(renders.at(-1).items[0], 'current');
+
+  const closed = send('openMenu', 'model');
+  context.sheetEpoch++;
+  receive(closed, 'closed');
+  const departed = send('openMenu', 'model');
+  context.viewSel = 'devin|backend|new-session';
+  receive(departed, 'old session');
+  const computer = send('openMenu', 'model');
+  selectComputer();
+  receive(computer, 'old computer');
+  const reconnected = send('openMenu', 'model');
+  const socket = context.ws;
+  context.ws = { settingsContract: 1 };
+  context.connGen++;
+  receive(reconnected, 'old connection', socket);
+  assert.equal(renders.length, 1);
+  assert.equal(api.menuCache.has(api.menuCacheKey('model')), false);
 });

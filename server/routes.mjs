@@ -331,8 +331,13 @@ export const ROUTES = {
     after: (s, m, result) => { if (['model', 'effort', 'fast'].includes(m.kind) || m.kind === 'permission' && agentDefinitions[s.app]?.ui.capabilities.permissionReceipt) s.emit({ t: 'menuPicked', sel: s.selectionKey(), requestId: m.requestId, kind: m.kind, label: m.label, ok: !result?.pending, ...(result?.pending && { pending: true }) }); },
     fail: (s, m) => { if (['model', 'effort', 'fast'].includes(m.kind) || m.kind === 'permission' && agentDefinitions[s.app]?.ui.capabilities.permissionReceipt) s.emit({ t: 'menuPicked', sel: s.selectionKey(), requestId: m.requestId, kind: m.kind, label: m.label, ok: false }); },
   },
-  fusionOptions: { run: (s, m) => runAppMethod(s, 'fusionOptions', String(m.part ?? '')) },
-  fusionPick: { run: (s, m) => runAppMethod(s, 'fusionPick', String(m.part ?? ''), m.value) },
+  fusionOptions: { switchRead: true, run: (s, m) => runAppMethod(s, 'fusionOptions', String(m.part ?? '')) },
+  fusionPick: { run: async (s, m) => {
+    const binding = ConversationRef.capture(s);
+    await runAppMethod(s, 'fusionPick', String(m.part ?? ''), m.value);
+    // Older clients expect the model menu to be emitted by the pick itself.
+    if (m.settingsContract !== 1 && m.part !== 'fast' && binding.isCurrent(s)) await s.openMenu('model');
+  } },
   toggleMax: { run: s => runAppMethod(s, 'toggleMax') },
   params: { switchRead: true,  run: (s, m) => s.showParams(String(m.model ?? ''), String(m.label ?? '')) },
   pickParam: { run: (s, m) => s.pickParam(String(m.model ?? ''), String(m.label ?? ''), m.section, m.value) },

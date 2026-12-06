@@ -33,8 +33,8 @@ function send(obj, target) {
       clearSwitchWatch();
       status(obj.kind === 'fast' ? '设置中…' : '切换中…');
     }
-    if ((scopedPick || ['openMenu', 'settings', 'codexInstructions', 'toggleSetting', 'params', 'pickParam', 'codexChat'].includes(obj.t))
-        && !trackSettingsCommand(obj)) return false;
+    if (Object.hasOwn(RemoteAgentRules.settingCommands, obj.t)
+        && (obj.t !== 'pickMenu' || scopedPick || ws.settingsContract === 1) && !trackSettingsCommand(obj)) return false;
     if (obj.t === 'send' && obj.submit !== false) {
       obj.operationId ||= crypto.randomUUID();
       const computer = currentComputer();

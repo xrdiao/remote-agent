@@ -1,7 +1,8 @@
 /* Session settings, project selection and changes */
 
 let menuRefreshFrame = 0;
-let menuPending = null, settingsRequestId = 0, modelSwitchRequest = null;
+let menuPending = null, settingsRequestId = 0, modelSwitchRequest = null, activeSettingsRequest = null;
+const scopedSettingReplies = new Map();
 let projectEntry = null;
 const menuCache = new Map(), legacySettingReplies = new WeakMap(), settingDrafts = new Map();
 const settingSheetKinds = new Set(['menu', 'settings', 'codex-settings', 'params']);
@@ -17,11 +18,11 @@ registerSheetLifecycle('*', {
     if (next && !settingSheetKinds.has(next)) settingReplies.clear();
   },
 });
-registerSheetLifecycle('menu', { leave: () => {
+registerSheetLifecycle('menu', { leave: (_, next) => {
   $('sheet').removeAttribute('aria-busy');
   cancelAnimationFrame(menuRefreshFrame);
   menuPending = null;
-  menuSheetKind = '';
+  if (next !== 'menu') menuSheetKind = '';
 } });
 registerSheetLifecycle('settings', { leave: () => send({ t: 'closeDesktopSettings' }) });
 registerSheetLifecycle('codex-settings', { leave: () => status('') });
@@ -47,6 +48,8 @@ function ownsSettingReply(owner, message = {}) {
 function settingSurfaceChanged() {
   if (settingSheetKinds.has(sheetKind)) closeSheet();
   menuPending = null;
+  activeSettingsRequest = null;
+  scopedSettingReplies.clear();
   modelSwitchRequest = null;
   settingReplies.clear();
 }
@@ -55,6 +58,18 @@ const legacySettingTypes = { settings: 'settings', toggleSetting: 'settings', pa
 
 function trackSettingsCommand(message) {
   const owner = captureSettingOwner();
+  if (ws.settingsContract === 1) {
+    message.requestId = ++settingsRequestId;
+    message.settingsContract = 1;
+    const kind = message.t === 'fusionOptions' ? 'fusion-' + message.part : message.t === 'codexChat' ? 'codex-chat' : message.kind;
+    activeSettingsRequest = { ...owner, command: message.t, selection: message.sel, epoch: sheetEpoch, kind,
+      part: message.part, label: message.label || message.value, text: message.text, requestId: message.requestId };
+    lruPut(scopedSettingReplies, message.requestId, activeSettingsRequest, 32);
+    return true;
+  }
+  // Old relays lack the settings envelope. Preserve tagged model reads and
+  // serialize their untagged desktop settings/params replies on each socket.
+
   if (message.t === 'openMenu') {
     message.requestId = ++settingsRequestId;
     menuPending = { ...owner, requestId: message.requestId, kind: message.kind, epoch: sheetEpoch };
@@ -94,7 +109,9 @@ function consumeSettingReply(message) {
 }
 function receiveSettingSheet(message) {
   const owner = consumeSettingReply(message);
-  if (!owner) return;
+  if (owner) applySettingSheet(message, owner);
+}
+function applySettingSheet(message, owner) {
   if (message.t === 'params') return showParams(message);
   finishPending(['正在读取设置…', '正在修改…', '正在保存指令…']);
   if (message.codex) {
@@ -104,16 +121,77 @@ function receiveSettingSheet(message) {
   }
   showSettings(message.sections || [], message.nav || [], message.current || '', message.choices || []);
 }
+function invalidateMenuCache() {
+  const prefix = menuCachePrefix();
+  for (const key of menuCache.keys()) if (key.startsWith(prefix)) menuCache.delete(key);
+}
+function openSettingsMenuPending() {
+  const current = activeSettingsRequest;
+  if (current?.epoch === sheetEpoch && ['openMenu', 'fusionOptions'].includes(current.command)) return current;
+  return menuPending;
+}
+function finishFastPick() {
+  const sheet = $('sheet');
+  const speed = sheet.querySelector('[data-speed-id][aria-busy]');
+  const selector = speed ? '[data-speed-id]' : '[data-fast][aria-busy]';
+  sheet.querySelectorAll(selector).forEach(button => {
+    button.disabled = false;
+    button.removeAttribute('aria-busy');
+    button.querySelector('[data-fast-pending]')?.remove();
+  });
+}
+function receiveSettingsResult(message, socket = ws) {
+  const request = scopedSettingReplies.get(message.requestId);
+  if (!request || request.socket !== socket || request.command !== message.command || request.selection !== message.sel) return;
+  scopedSettingReplies.delete(message.requestId);
+  const active = request === activeSettingsRequest;
+  if (active) activeSettingsRequest = null;
+  if (!ownsSettingReply(request, message)) return;
+  if (message.ok && ['pickMenu', 'fusionPick', 'toggleMax', 'pickParam'].includes(request.command)) invalidateMenuCache();
+  if (!active || request.epoch !== sheetEpoch) return;
+  clearSwitchWatch();
+  const readMenu = ['openMenu', 'fusionOptions'].includes(request.command);
+  if (request.command === 'pickMenu' && request.kind === 'fast') finishFastPick();
+  if (!message.ok) {
+    if (message.pending) return status('操作已提交，等待原生确认');
+    const error = message.error || '设置操作未完成，请核对后重试';
+    if (readMenu) return applyMenu({ kind: request.kind, error });
+    $('sheet').removeAttribute('aria-busy');
+    return status(error, false);
+  }
+  let rendered = false;
+  for (const frame of message.frames || []) {
+    if (frame.t === 'menu') {
+      cacheMenu(frame);
+      if (frame.kind === 'codex-chat' || sheetKind === 'menu' && frame.kind === menuSheetKind) {
+        applyMenu(frame);
+        rendered = true;
+      }
+    } else if (frame.t === 'settings' || frame.t === 'params') {
+      applySettingSheet(frame, request);
+      rendered = true;
+    } else if (frame.t === 'fastState') {
+      applyFastState(frame);
+      rendered = true;
+    }
+  }
+  if ((request.command === 'fusionPick' && request.part !== 'fast') || request.command === 'toggleMax') {
+    if (sheetKind === 'menu') requestMenu('model', '读取模型列表…');
+    return;
+  }
+  if (request.command === 'pickMenu' && request.kind === 'permission' && permissionMenuReceipt()
+      && lastChat?.thread === viewSel.split('|').at(-1))
+    queueChatRender({ ...lastChat, permission: request.label }, false, viewSel);
+  if (readMenu && !rendered) return showMenuError(request.kind, '未收到当前请求的菜单，请重新读取');
+  if (!rendered) status(message.message || (request.label ? `已切换到 ${request.label}` : '已更新设置'));
+}
 function finishModelPick(m) {
   if (!modelSwitchRequest || m.requestId !== modelSwitchRequest.requestId) return;
   const owner = modelSwitchRequest;
   modelSwitchRequest = null;
   if (!ownsSettingReply(owner, m) || m.kind && m.kind !== owner.kind) return;
   if (!m.ok && m.error) status(m.error, false);
-  if (m.kind === 'fast') {
-    $('sheet').querySelectorAll('[data-fast], [data-speed-id]').forEach(button => { button.disabled = false; button.removeAttribute('aria-busy'); button.querySelector('[data-fast-pending]')?.remove(); });
-    return;
-  }
+  if (m.kind === 'fast') return finishFastPick();
   if (m.kind === 'permission' && permissionMenuReceipt()) {
     menuCache.delete(menuCacheKey('permission'));
     if (m.ok && currentApp === 'codex' && lastChat?.thread === viewSel.split('|').at(-1))
@@ -201,6 +279,9 @@ function requestMenu(kind, loadingMsg, anchor) {
     const state = capabilityState(kind);
     if (!state.available) return showMenuError(kind, state.reason, options);
   }
+  const part = /^fusion-(lead|effort|sidekick)$/.test(kind) ? kind.slice(7) : '';
+  if (part && ws?.settingsContract !== 1) return showMenuError(kind, '请更新电脑端中继后读取 Fusion 配置', options);
+  const command = () => part ? { t: 'fusionOptions', part } : { t: 'openMenu', kind };
   const cached = currentApp === 'codex' && ['permission', 'fast'].includes(kind) ? null : menuCache.get(menuCacheKey(kind));
   if (cached) {
     const localNavigation = currentApp === 'codex' && sheetKind === 'menu'
@@ -209,14 +290,14 @@ function requestMenu(kind, loadingMsg, anchor) {
     const epoch = sheetEpoch;
     if (!localNavigation) menuRefreshFrame = requestAnimationFrame(() => {
       if (ownsSettingReply(owner) && sheetEpoch === epoch && sheetKind === 'menu' && menuSheetKind === kind
-          && !send({ t: 'openMenu', kind })) showMenuError(kind, '未连接，未能更新菜单');
+          && !send(command())) showMenuError(kind, '未连接，未能更新菜单');
     });
   } else {
     status(loadingMsg);
     menuSheetKind = kind;
-    openSheet('menu', `<h3>${MENU_TITLE[kind] || ''}</h3><p class="hint" role="status">${esc(I18N.tr(loadingMsg))}</p>`, options);
+    openSheet('menu', `<h3>${MENU_TITLE[kind] || ''}</h3><p class="hint" role="status">${esc(I18N.tr(loadingMsg))}</p>`, { ...options, identity: kind });
     $('sheet').setAttribute('aria-busy', 'true');
-    if (!send({ t: 'openMenu', kind })) showMenuError(kind, '未连接，未能读取菜单');
+    if (!send(command())) showMenuError(kind, '未连接，未能读取菜单');
   }
 }
 function receiveMenu(message) {
@@ -227,8 +308,13 @@ function receiveMenu(message) {
   } else if (message.kind === 'codex-chat') {
     if (!consumeSettingReply(message)) return;
   } else if (message.sel !== viewSel || selectedConversation.navigation) return;
+  if (message.requestId != null && (sheetKind !== 'menu' || menuSheetKind !== message.kind)) return;
+  if (!message.error) cacheMenu(message);
+  if (!openSettingsMenuPending() && (message.kind === 'codex-chat' || sheetKind === 'menu' && menuSheetKind === message.kind))
+    applyMenu(message);
+}
+function applyMenu(message) {
   const { kind, items, max, fusion, fast, model, pricing, error } = message;
-  if (message.requestId != null && (sheetKind !== 'menu' || menuSheetKind !== kind)) return;
   if (error) {
     const cached = menuCache.get(menuCacheKey(kind));
     if (!cached) return showMenuError(kind, error);
@@ -237,12 +323,14 @@ function receiveMenu(message) {
     status(error, false);
     return;
   }
+  showMenu(kind, items, max, fusion, fast, model, false, pricing);
+}
+function cacheMenu(message) {
+  const { kind } = message;
   if (message.modelItems && message.effortItems) {
     lruPut(menuCache, menuCacheKey('model'), { ...message, kind: 'model', items: message.modelItems }, 24);
     lruPut(menuCache, menuCacheKey('effort'), { ...message, kind: 'effort', items: message.effortItems }, 24);
   } else lruPut(menuCache, menuCacheKey(kind), message, 24);
-  if (kind === 'codex-chat' || sheetKind === 'menu' && menuSheetKind === kind)
-    showMenu(kind, items, max, fusion, fast, model, false, pricing);
 }
 function menuSheetPlacement(kind) {
   if (!shortSheetMenus.has(kind) || menuSheetKind !== kind) return { placement: 'sheet' };
@@ -250,7 +338,7 @@ function menuSheetPlacement(kind) {
 function showMenuError(kind, message, options = menuSheetPlacement(kind)) {
   menuPending = null;
   menuSheetKind = kind;
-  openSheet('menu', `<h3>${MENU_TITLE[kind] || ''}</h3><p class="hint" role="alert">${esc(I18N.tr(message))}</p>`, options);
+  openSheet('menu', `<h3>${MENU_TITLE[kind] || ''}</h3><p class="hint" role="alert">${esc(I18N.tr(message))}</p>`, { ...options, identity: kind });
   $('sheet').removeAttribute('aria-busy');
   status(message, false);
 }
@@ -289,7 +377,7 @@ function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing, op
     : kind === 'effort' ? `<button class="opt" data-model-back>← 返回模型列表</button><p>${esc(model || lastChat?.model || '')}</p>${!items?.length ? '<p class="hint">这个模型没有可选的思考强度。</p>' : ''}` : '';
   const done = kind === 'effort' && currentApp !== 'cursor' ? '<button class="opt" data-model-done>完成</button>' : '';
   const priceSummary = kind === 'effort' && pricing && !items?.length ? `<div class="hint">${modelPricingHtml(pricing, true)}</div>` : '';
-  openSheet('menu', `<h3>${MENU_TITLE[kind] || ''} <span class="hint" data-menu-state role="status">${refreshing ? '更新中…' : ''}</span></h3>` + navigation + agentRow + (picking ? '' : fusionBlock(fusion)) + effortEntry + fastRow + maxRow + rows + priceSummary + done, options);
+  openSheet('menu', `<h3>${MENU_TITLE[kind] || ''} <span class="hint" data-menu-state role="status">${refreshing ? '更新中…' : ''}</span></h3>` + navigation + agentRow + (picking ? '' : fusionBlock(fusion)) + effortEntry + fastRow + maxRow + rows + priceSummary + done, { ...options, identity: kind });
   if (refreshing) $('sheet').setAttribute('aria-busy', 'true');
   else $('sheet').removeAttribute('aria-busy');
 }
@@ -426,4 +514,24 @@ function showSettings(sections, nav = [], current = '', choices = []) {
   }).join('')).join('');
   const navigation = nav.length ? `<div class="codexSettingsNav" data-ui-hscroll>${nav.map(name => `<button class="paramBtn ${name === current ? 'cur' : ''}" data-ui-key="settings-nav:${esc(name)}" data-settings-nav="${esc(name)}">${esc(name)}</button>`).join('')}</div>` : '';
   openSheet('settings', `<h3>${currentAppName ? currentAppName + ' 设置' : '设置'}</h3>${navigation}${choices.length ? '<div class="pSec">选项</div>' + choices.map(action).join('') : ''}${body || '<div class="hint">没有读到设置。</div>'}`);
+}
+
+function applyFastState(m) {
+  for (const [key, cached] of menuCache) {
+    if (!key.startsWith(menuCachePrefix())) continue;
+    cached.fast = m.fast;
+    if (m.fusion) cached.fusion = m.fusion;
+  }
+  if (currentApp === 'codex' && m.fast?.items && sheetKind === 'menu' && menuSheetKind === 'fast') {
+    showMenu('fast', m.fast.items);
+    return;
+  }
+  if (m.fusion && lastChat?.fusion) lastChat.fusion = m.fusion;
+  const cost = $('sheet').querySelector('[data-fusion-cost]');
+  if (cost && m.fusion) cost.innerHTML = modelPricingHtml(m.fusion.pricing, true);
+  $('sheet').querySelectorAll('[data-fast], [data-fusion="fast"]').forEach(button => {
+    if (button.dataset.fast) button.dataset.fast = m.fast.on ? 'off' : 'on';
+    button.querySelector('.switch')?.classList.toggle('on', m.fast.on);
+  });
+  finishPending(['设置中…', '正在修改…']);
 }

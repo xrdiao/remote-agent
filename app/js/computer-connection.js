@@ -190,6 +190,7 @@ function authenticateComputerSocket(link, m, { computer, relay, socket, expected
   }
   link.phase = m.id !== expectedId ? 'identity' : m.ok ? 'ready' : 'auth';
   if (link.authed) {
+    socket.settingsContract = m.settingsContract;
     link.retryFailures = 0; link.retryProbe = false;
     socket.sendCommand = signedCommands(socket, '/ws', m.commandSession, error => {
       if (current()) { link.error = error.message; closeSocket(socket, 'proof'); }

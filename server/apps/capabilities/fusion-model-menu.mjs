@@ -75,14 +75,7 @@ export const fusionModelMenu = {
     const picked = await this.cdp.evaluate(`(() => { const h = ${PAGE_SRC}; if (!h.fusionConfig()) return false; const rows = h.devinVariants(${JSON.stringify(part)}); const row = rows.find(x => ${part === 'fast' ? '!x.checked' : `x.label === ${JSON.stringify(String(value))}`}); if (!row) return false; h.devinPickerProps().onModelSelect(row.config); return true; })()`);
     if (picked) {
       if (part === 'fast') return this.syncFast(!previousFast);
-      const role = part === 'lead' || part === 'sidekick';
-      if (role) await this.waitFor(`fusionConfig()?.[${JSON.stringify(part)}] === ${JSON.stringify(String(value))}`);
-      else await this.pollChat();
-      await this.openMenu('model');
-      if (role) {
-        this.lastChatAt = 0;
-        this.pollChat().catch(() => {});
-      }
+      await confirmFusionPick.call(this, part, value);
       return;
     }
     await this.idleFusionRead();
@@ -102,14 +95,19 @@ export const fusionModelMenu = {
       if (!pos) { await this.closeMenus(); throw new Error(`没找到选项：${value}`); }
       await this.tapCss(pos.x, pos.y);
     }
-    await new Promise(r => setTimeout(r, 250));
-    const fusion = await this.waitFor('fusionConfig()') || ready;
-    this.fusion = fusion;
-    this.fusionMiss = false;
-    this.lastChat = '';
-    await this.closeMenus();
-    this.emit({ t: 'status', ok: true, msg: part === 'fast' ? `Fast Mode 已${fusion.fast ? '打开' : '关闭'}` : `已切换到 ${value}` });
-    await this.openMenu('model');
-    this.refreshSoon(300);
+    try { await confirmFusionPick.call(this, part, value); }
+    finally { await this.closeMenus(); }
   }
 };
+
+async function confirmFusionPick(part, value) {
+  const condition = `fusionConfig()?.[${JSON.stringify(part)}] === ${JSON.stringify(String(value))}`;
+  const fusion = await this.waitFor(`(${condition}) && fusionConfig(true)`);
+  if (!fusion) throw new Error(`尚未确认切换到 ${value}，请重新读取模型列表`);
+  this.fusion = fusion;
+  this.fusionMiss = false;
+  this.lastChat = '';
+  this.lastChatAt = 0;
+  this.emit({ t: 'status', ok: true, msg: `已切换到 ${value}` });
+  this.refreshSoon(300);
+}

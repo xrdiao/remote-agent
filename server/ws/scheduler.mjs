@@ -1,3 +1,4 @@
+import { settingsCommand, runSettingsCommand, sendSettingsResult } from './settings-command.mjs';
 import { timing } from '../task-timing.mjs';
 import { cdpRead } from '../cdp.mjs';
 import { agentErrorMessage } from '../agent/context.mjs';
@@ -142,6 +143,7 @@ export class CommandScheduler {
   }
 
   #fail(route, msg, error) {
+    if (settingsCommand(msg)) return sendSettingsResult(this.#session, msg, { ok: false, error: error.message });
     route?.fail?.(this.#session, msg, error);
     this.#session.emit({ t: 'status', ok: false, msg: error.message });
   }
@@ -189,6 +191,7 @@ export class CommandScheduler {
       diagnosticEvent('dispatch', { reason: 'pwa_send_disconnected', to: 'FAILED' }, diagnostic);
     if (!operation) return;
     const error = disconnected();
+    if (settingsCommand(msg)) return sendSettingsResult(this.#session, msg, { ok: false, error: error.message });
     route?.fail?.(this.#session, msg, error);
     if (msg.t !== 'send') this.#session.emit({ t: 'status', ok: false, msg: error.message });
   }
@@ -203,12 +206,13 @@ export class CommandScheduler {
         (generation !== (readOnly ? this.#generation : this.#activeGeneration) || !sameWindow(session, msg))) {
       const error = new Error('会话已切换，操作未执行');
       if (task.diagnostic?.action === 'send') diagnosticEvent('selection', { reason: 'pwa_send_binding_changed', to: 'FAILED' });
+      if (settingsCommand(msg)) return sendSettingsResult(session, msg, { ok: false, error: error.message });
       route?.fail?.(session, msg, error);
       if (operation && !route?.fail) session.emit({ t: 'status', ok: false, msg: error.message });
       return;
     }
     if (msg.t === 'mentionQuery' && session.mentionSeq !== msg.seq) return;
-    if (msg.t === 'openMenu' && session.menuRequest !== msg.requestId) return;
+    if (msg.t === 'openMenu' && session.menuRequest !== msg.requestId && !settingsCommand(msg)) return;
     if (image) for (const action of this.#imageActions.filter(action => action.task.group === group)) await action.execute();
     if (metadata && this.#metadataRevisions.get(metadata) !== revision) return;
     if (!this.#canRun()) return this.#unavailable(task);
@@ -238,8 +242,10 @@ export class CommandScheduler {
       if (task.diagnostic?.action === 'send') diagnosticEvent('selection', {
         reason: 'explicit_thread', thread_id: session.threadId, window_id: session.windowId,
       });
-      const result = image?.cancelled ? undefined : await (send
-        ? this.#sends.dispatch(send) : cdpRead.run(signal, () => session.handle(msg)));
+      const invoke = () => cdpRead.run(signal, () => session.handle(msg));
+      const scopedSettings = settingsCommand(msg);
+      const result = image?.cancelled ? undefined : await (send ? this.#sends.dispatch(send)
+        : scopedSettings ? runSettingsCommand(session, msg, invoke) : invoke());
       if (signal?.aborted) {
         if (timedOut) throw signal.reason;
         return;
@@ -247,7 +253,8 @@ export class CommandScheduler {
       if (navigation) session.finishNavigationResult(navigation);
       const duration = Date.now() - start;
       if (duration > 3000) console.log(`[slow] ${msg.t} ${duration}ms ${session.app || ''}`);
-      route?.after?.(session, msg, result);
+      if (scopedSettings) sendSettingsResult(session, msg, result);
+      else route?.after?.(session, msg, result);
     } catch (error) {
       session.clearNavigationResult(navigation);
       if (signal?.aborted && !timedOut) return;
@@ -258,6 +265,7 @@ export class CommandScheduler {
         await cdpRead.run(null, () => session.navigationFailed(msg, error));
         return;
       }
+      if (settingsCommand(msg)) return sendSettingsResult(session, msg, { ok: false, error: agentErrorMessage(session.app, error) });
       route?.fail?.(session, msg, error);
       if (switching && msg.t !== 'attach') session.emit({ t: 'attachFailed', ready: session.bindingReady === true });
       if (msg.t !== 'send') session.emit({ t: 'status', ok: false, msg: agentErrorMessage(session.app, error) });
