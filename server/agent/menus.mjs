@@ -5,6 +5,7 @@ import { ADAPTERS, runAdapterMethod } from '../apps/index.mjs';
 // 菜单：模型/参数/设置/额度
 import { PAGE_SRC, helpersCall } from '../page/build.mjs';
 import { appPlans } from './primitives.mjs';
+import { normalizeQuota, quotaPayload, quotaUnavailable } from './quota.mjs';
 import { nativeWindow } from '../native-windows.mjs';
 import { ConversationRef, isBackendBinding } from '../session/binding.mjs';
 
@@ -73,7 +74,7 @@ export const methods = {
     this.emit({ t:'status', ok:true, msg:'已更新设置' });
   },
   showUsage(automatic = false) {
-    if (this.app === 'fusion') return this.fusionUsage(automatic);
+    if (this.app === 'fusion') return this.fusionUsage({ automatic });
     if (this.usageRead?.sel === this.sel) {
       if (!automatic) this.usageRead.manual = true;
       return this.usageRead.promise;
@@ -100,15 +101,15 @@ export const methods = {
     if (!current()) return;
     try {
       const account = await runAdapterMethod(this, 'accountUsage', request, automatic);
+      if (!current() || !account) return;
+      if (account.plan) appPlans[app] = account.plan;
+      this.emit({ t: 'usage', sel: selection, automatic: !request.manual, ...quotaPayload(account) });
+    } catch {
       if (!current()) return;
-      if (typeof account?.plan === 'string' && account.plan) appPlans[app] = account.plan;
-      if (!account && !request.manual) return;
-      if (!account) throw new Error('没有读到额度');
-      this.emit({ t: 'usage', sel: selection, automatic: !request.manual, updated: Date.now(), ...(context === undefined ? {} : { context }), ...account });
-    } catch (e) {
-      if (!current()) return;
-      const error = /timeout|timed out|超时/i.test(e.message) ? '额度查询超时' : !native && !this.cdp ? '电脑连接已断开' : '额度接口请求失败';
-      this.emit({ t: 'usage', sel: selection, error, detail: e.message, automatic: !request.manual, ...(context === undefined ? {} : { context }) });
+      const detail = !native && !this.cdp ? '电脑连接已断开' : '读取原生额度失败';
+      const account = normalizeQuota(quotaUnavailable(!native && !this.cdp ? 'offline' : 'failed', 'quota_query_failed', detail),
+        { source: app });
+      this.emit({ t: 'usage', sel: selection, automatic: !request.manual, ...quotaPayload(account) });
     }
   },
   async pressControl(name) {

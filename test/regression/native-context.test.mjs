@@ -109,7 +109,9 @@ test('paired devices share Codex favorites and exact MCP reads while active phon
     codexBackend.writers.add(id);
     codexBackend.request(question);
     const [pending] = codexBackend.requestRows(id);
-    const answer = deviceId => codexCapabilities.backend.routes.codexRequest.call({ deviceId, threadId: id }, { id: pending.id, n: 0 });
+    const answer = deviceId => codexCapabilities.backend.routes.codexRequest.call({
+      deviceId, threadId: id, app: 'codex', windowId: 'backend', selectionKey: () => `codex|backend|${id}`,
+    }, { id: pending.id, n: pending.buttons.find(button => button.role === 'submit').n, fields: [{ n: 0, value: 'Yes' }] });
     await assert.rejects(answer(outsider.id), /未获准使用.*手机控制工具/);
     assert.deepEqual(replies, []);
     await answer(owner.id);

@@ -33,7 +33,8 @@ const { readLibrary } = await load('lib/session-library.mjs');
 
 const store = new Map(); // id -> {cwd, rows, customTitle, archived, mtime}
 const queries = [];
-let controllerStatus;
+let controllerStatus, emptyUsage = false;
+const accountInfo = { email: 'account@example.test', subscriptionType: 'max', apiProvider: 'firstParty' };
 let script = null, clock = Date.now() - 60000;
 const stampRow = (type, id, message, extra = {}) => ({ type, uuid: randomUUID(), session_id: id, message, parent_tool_use_id: null, parent_agent_id: null, timestamp: new Date(clock += 100).toISOString(), ...extra });
 const infoOf = (id, s) => ({ sessionId: id, cwd: s.cwd, summary: s.summary || 'sum', customTitle: s.customTitle, lastModified: s.mtime, fileSize: s.rows.length * 100, ...(s.archived && { archived: true }) });
@@ -54,7 +55,16 @@ const sdk = {
         yield* script(q, id, message);
       }
     })();
-    return Object.assign(gen, { close() { q.closed = true; }, interrupt: async () => { q.calls.push(['interrupt']); return { still_queued: [] }; },
+    return Object.assign(gen, { close() { q.closed = true; },
+      accountInfo: async () => accountInfo,
+      async usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(opts) {
+        q.calls.push(['get_usage', opts]);
+        assert.equal(options.persistSession, false);
+        assert.deepEqual(opts, { skipBehaviors: true });
+        return { subscription_type: accountInfo.subscriptionType, rate_limits_available: true,
+          rate_limits: emptyUsage ? null : { five_hour: { utilization: 0, resets_at: null } }, behaviors: null };
+      },
+      interrupt: async () => { q.calls.push(['interrupt']); return { still_queued: [] }; },
       mcpServerStatus: async () => {
         const server = options.mcpServers?.['ra-fusion'];
         if (!server) return [];
@@ -107,6 +117,7 @@ script = async function* (q, id, message) {
   }
   const a3 = stampRow('assistant', id, { id: 'm2', model: 'claude-opus-5', content: [{ type: 'text', text: 'Done' }], usage, stop_reason: 'end_turn' });
   yield a3; save(id, a3);
+  yield { ...base, type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.125 } };
   yield { ...base, type: 'result', subtype: 'success', is_error: false, terminal_reason: 'completed', uuid: randomUUID(), user_message_uuid: message.uuid, result: 'Done', usage, duration_ms: 1000, modelUsage: { 'claude-opus-5': { contextWindow: 1000 } } };
 };
 
@@ -170,6 +181,14 @@ test('new session: image upload/remove, native image block, uploads consumed on 
   assert.deepEqual([done.context.used, done.context.limit, done.context.pct], [100, 1000, 10]);
   assert.ok(done.items.every(i => Number.isFinite(i.order)));
   assert.equal(done.performance.unit, 'tokens');
+  emptyUsage = true;
+  try {
+    await v.s.handle({ t: 'usage', sel: v.s.selectionKey() });
+    const fallback = v.events.findLast(frame => frame.t === 'usage' && frame.accountQuota)?.accountQuota;
+    assert.equal(fallback.source, 'claude-sdk/rate_limit_event');
+    assert.equal(fallback.lastGood, true);
+    assert.equal(fallback.buckets[0].pct, 12.5);
+  } finally { emptyUsage = false; }
   v.s.dispose();
 });
 
@@ -187,7 +206,14 @@ test('historical images, tool details, changes, slash commands, usage, refresh, 
   await v.s.handle({ t: 'mentionQuery', q: '', trigger: '/', seq: 3, sel });
   assert.deepEqual(v.last('mentions').rows.map(r => r.label), ['/compact', '/review', '/extra']);
   await v.s.handle({ t: 'usage', sel });
-  assert.equal(v.last('usage').context.pct, 10);
+  assert.equal(v.events.findLast(frame => frame.t === 'usage' && frame.context).context.pct, 10);
+  const quota = v.events.findLast(frame => frame.t === 'usage' && frame.accountQuota).accountQuota;
+  assert.equal(quota.source, 'claude-sdk/get_usage');
+  assert.equal(quota.entitlement, 'max');
+  assert.equal(quota.buckets[0].pct, 0);
+  assert.equal(quota.buckets[0].resetAt, null);
+  assert.deepEqual(queries.at(-1).calls, [['get_usage', { skipBehaviors: true }]]);
+  assert.deepEqual(queries.at(-1).sent, []);
   await v.s.handle({ t: 'openMenu', kind: 'permission', requestId: 5, sel });
   assert.deepEqual(v.last('menu').items.map(x => [x.label, x.checked]), [['手动审批', false], ['自动接受编辑', true], ['计划模式', false], ['自动审批', false], ['沿用原生设置', false]]);
   await v.s.handle({ t: 'refresh', sel });

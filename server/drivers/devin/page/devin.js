@@ -872,7 +872,9 @@
       }),
     }));
     const submit = qnAction(box, /continue|submit|继续|提交/i);
-    return { list, canSubmit: !!submit && submit.dataset.disabled !== 'true' };
+    const skip = qnAction(box, /skip|跳过/i);
+    return { list, hasSubmit: !!submit, canSubmit: !!submit && submit.dataset.disabled !== 'true',
+      canSkip: !!skip && skip.dataset.disabled !== 'true' };
   };
   // Agent surface, new-session screen: "Local ▾" (where the agent runs: Local / Worktree / Cloud) and the folder
   // chip next to it. Both are only enabled before the first message; in a running session Local is disabled.
@@ -940,9 +942,9 @@
     .filter(([, row]) => row.status === 'pending' && row.request.method === 'session/request_permission'
       && (row.request.params.sessionId.startsWith('acp/') ? row.request.params.sessionId : `acp/${row.providerId}/${row.request.params.sessionId}`) === thread)
     .map(([key, row]) => ({ key, row, id: 'devin-permission:' + JSON.stringify([thread, row.providerId, key, row.request.id]) }));
-  const devinPermissions = thread => devinPermissionEntries(thread).map(({ id, row }) => ({ id,
+  const devinPermissions = thread => devinPermissionEntries(thread).map(({ id, row }) => ({ id, kind: 'approval',
     text: [row.request.params.toolCall?.title, row.request.params.toolCall?._meta?.['cognition.ai/editableCommand'], row.request.params.toolCall?._meta?.['cognition.ai/permissionRule']].filter(Boolean).join('\n'),
-    buttons: row.request.params.options.map(option => ({ label: option.name })), fields: [] }));
+    buttons: row.request.params.options.map(option => ({ label: option.name, action: option.optionId, role: option.kind })), fields: [] }));
   const devinPermissionState = thread => {
     const data = devinSessionData(thread), session = devinSessionRecord(thread);
     if (!data || !session) return null;
@@ -965,15 +967,15 @@
   const devinElicitationEntries = thread => Object.entries(devinClientRequests(thread))
     .filter(([, row]) => row.status === 'pending')
     .flatMap(([key, row]) => {
-      const params = row.request.method === 'elicitation/create' ? row.request.params
+      const params = ['elicitation/create', '_session/elicitation'].includes(row.request.method) ? row.request.params
         : row.request.method === 'ext/method' && row.request.params.method === '_session/elicitation' ? row.request.params.params : null;
-      if (!params?.requestedSchema || !params.sessionId) return [];
+      if (!params?.sessionId) return [];
       const sessionId = params.sessionId.startsWith('acp/') ? params.sessionId : `acp/${row.providerId}/${params.sessionId}`;
       return sessionId === thread ? [{ key, row, params, id: 'devin-elicitation:' + JSON.stringify([thread, row.providerId, key, row.request.id]) }] : [];
     });
   const devinNativeRequests = thread => [...devinPermissions(thread), ...devinElicitationEntries(thread).map(({ id, params }) => {
-    const { fields, buttons, unsupported } = RemoteAgentRules.elicitationForm(params.requestedSchema);
-    return { id, fields, buttons, text: unsupported ? params.message + ' · 请在原生 Agent 中处理此问题格式' : params.message };
+    const { fields, buttons, unsupported } = RemoteAgentRules.elicitationForm(!params.mode || params.mode === 'form' ? params.requestedSchema : undefined);
+    return { id, kind: 'question', submitOnly: true, fields, buttons, text: unsupported ? params.message + ' · 请在原生 Agent 中处理此问题格式' : params.message };
   })];
   const devinQuestions = (thread = remoteContext?.app === 'devin' ? remoteContext.threadId : activeThread()) => {
     const requests = devinNativeRequests(thread);
@@ -991,6 +993,7 @@
     const multi = rows.some(r => r.querySelector('[role="checkbox"]'));
     const text = [...band.querySelectorAll('p')].find(p => !p.closest('[data-slot="scroll-area"]'))?.innerText.trim() || '';
     const submit = devinQnButton(band, 'Submit') || devinQnButton(band, 'Continue');
+    const skip = devinQnButton(band, 'Skip');
     const prev = devinQnButton(band, 'Previous question'), next = devinQnButton(band, 'Next question');
     const question = devinNativeQuestion();
     const canText = !!question?.currentQuestion && typeof question.submitAllWithText === 'function';
@@ -999,7 +1002,7 @@
       devin: true, src: 'devin', list: [{ text, options, multi }],
       pager: pg ? { cur: Number(pg[1]), total: Number(pg[2]) } : null,
       canPrev: !!prev && !prev.disabled, canNext: !!next && !next.disabled,
-      hasSubmit: !!submit, canSubmit: !!submit && !submit.disabled,
+      hasSubmit: !!submit, canSubmit: !!submit && !submit.disabled, canSkip: !!skip && !skip.disabled,
       canText,
       textKey: active?.event_id || '',
     };

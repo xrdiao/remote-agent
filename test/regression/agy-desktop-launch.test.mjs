@@ -11,7 +11,8 @@ import { connectDesktopOwner, startDesktopOwner } from '../../server/drivers/agy
 const home = os.homedir();
 assert.equal(home, process.env.RA_MCP_TEST_ROOT);
 test('desktop protected and ordinary entrypoints both retain the pipe across controller detach', async () => {
-  const dir = await fs.mkdtemp(path.join(home, 'desktop-entrypoints-'));
+  // AF_UNIX paths include the candidate worktree and the isolated HOME.
+  const dir = await fs.mkdtemp(path.join(home, 'ad-'));
   const cli = path.join(dir, 'agy'), file = path.join(dir, 'antigravity');
   const platformFixture = fileURLToPath(new URL('./fixtures/agy-desktop-pipe.mjs', import.meta.url));
   await fs.writeFile(cli, '#!/bin/sh\nexit 1\n', { mode: 0o700 });

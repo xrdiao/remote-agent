@@ -7,7 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
 import { CodexClient } from './client.mjs';
-import { asyncQuestionAnswer, latestAsyncQuestion, mergeAgentQuestion, preserveAsyncQuestions } from './questions.mjs';
+import { asyncQuestionAnswer, asyncQuestionIdentity, latestAsyncQuestion, mergeAgentQuestion, preserveAsyncQuestions,
+  rpcQuestionActions, rpcQuestionAnswer, rpcQuestionFields } from './questions.mjs';
 import { codexDirectoryRow, codexPages, listCodexDirectory, readCodexHistory } from './directory.mjs';
 import { assertCodexTaskApprovalOwner } from '../../../session/task-ownership.mjs';
 import { DATA_DIR } from '../../../../lib/auth.mjs';
@@ -557,7 +558,8 @@ export class CodexState extends EventEmitter {
     const phoneControl = thread.phoneControl || previous?.phoneControl;
     const annotation = { id: thread.id, cwd: thread.cwd, title: thread.name || thread.preview || previous?.title || '新会话',
       updatedAt: thread.updatedAt, createdAt: thread.createdAt, settings: thread.settings, statistics: this.statisticsFor(thread.id),
-      ...(phoneControl ? { phoneControl } : {}), ...(previous?.untitled ? { untitled: true } : {}) };
+      ...(phoneControl ? { phoneControl } : {}), ...(previous?.untitled ? { untitled: true } : {}),
+      ...(previous?.asyncQuestions && { asyncQuestions: previous.asyncQuestions }) };
     this.metadata.set(thread.id, annotation);
     const record = codexDirectoryRow(thread, false);
     if (record && (this.managedThreads.has(thread.id) || this.owns(thread.id)))
@@ -1060,20 +1062,24 @@ export class CodexState extends EventEmitter {
   requestRows(id) {
     return [...this.requests.values()].filter(row => row.params.threadId === id).map(row => {
       const p = row.params;
-      if (row.method === 'item/tool/requestUserInput') {
-        const options = p.questions.length === 1 ? p.questions[0].options || [] : [];
-        return { id: requestKey(row), text: p.questions.map(q => q.question).join('\n'),
-          buttons: [...options.map(option => ({ label: option.label })), { label: 'Skip' }, { label: 'Send' }],
-          fields: p.questions.map(q => ({ label: q.question, value: '', type: q.isSecret ? 'password' : 'text',
-            options: !q.isOther && q.options?.length ? q.options.map(o => ({ value: o.label, label: o.label })) : null })) };
-      }
+      const responseState = this.answeredRequests.has(row) ? 'submitted' : undefined;
+      const native = { turnId: p.turnId };
+      if (row.method === 'item/tool/requestUserInput') return {
+        id: requestKey(row), kind: 'question', native, text: p.questions.map(q => q.question).join('\n'),
+        buttons: rpcQuestionActions(p.questions), fields: rpcQuestionFields(p.questions), submitOnly: true, responseState,
+      };
       const permission = row.method === 'item/permissions/requestApproval';
       const elicitation = row.method === 'mcpServer/elicitation/request';
       const form = elicitation ? elicitationForm(p.requestedSchema) : null;
-      return { id: requestKey(row), text: [p.command, p.reason, p.message, p.cwd, permission ? JSON.stringify(p.permissions) : '',
+      return { id: requestKey(row), kind: elicitation ? 'question' : 'approval', native, responseState,
+        text: [p.command, p.reason, p.message, p.cwd, permission ? JSON.stringify(p.permissions) : '',
         form?.unsupported ? '请在原生 Agent 中处理此问题格式' : ''].filter(Boolean).join('\n'),
         buttons: form?.buttons ?? (permission ? ['accept', 'decline'] : p.availableDecisions || ['accept', 'acceptForSession', 'decline', 'cancel'])
-          .map(decision => ({ label: typeof decision === 'string' ? decision : Object.keys(decision)[0] })),
+          .map(decision => {
+            const action = typeof decision === 'string' ? decision : Object.keys(decision)[0];
+            return { label: action, role: action === 'accept' ? 'approve' : action === 'decline' ? 'decline'
+              : action === 'cancel' ? 'cancel' : 'decision', action };
+          }),
         fields: form?.fields ?? [], submitOnly: elicitation };
     });
   }
@@ -1081,7 +1087,111 @@ export class CodexState extends EventEmitter {
   asyncQuestion(id, thread = this.threads.get(id)) {
     if (!thread || thread.disconnected || [...this.requests.values()].some(row =>
       row.method === 'item/tool/requestUserInput' && row.params.threadId === id)) return null;
-    return latestAsyncQuestion(thread, this.submissions.get(id)?.answeredQuestion);
+    const question = latestAsyncQuestion(thread, this.submissions.get(id)?.answeredQuestion);
+    if (!question) return null;
+    const record = this.metadata.get(id)?.asyncQuestions?.[question.id];
+    if (record?.state === 'skipped' || record?.state === 'answered' || this.asyncAnswerTurn(thread, record?.requestId)) return null;
+    return record?.state === 'pending' ? { ...question, responseState: 'unknown' } : question;
+  }
+
+  asyncAnswerTurn(thread, requestId) {
+    return requestId && thread.turns.find(turn => turn.items.some(item =>
+      item.type === 'userMessage' && item.clientId === requestId));
+  }
+
+  recordAsyncAnswer(thread, questionId, record) {
+    const id = thread.id, previous = this.metadata.get(id);
+    const asyncQuestions = { ...previous?.asyncQuestions };
+    if (record) asyncQuestions[questionId] = record;
+    else delete asyncQuestions[questionId];
+    this.metadata.set(id, { ...previous, id, cwd: thread.cwd, asyncQuestions });
+    try { this.save(); }
+    catch (error) {
+      if (previous) this.metadata.set(id, previous);
+      else this.metadata.delete(id);
+      throw error;
+    }
+    this.changed(id);
+  }
+
+  answerInteraction(id, action, { expectedTurnId, approvalTaskId, resumeProject, authorize } = {}) {
+    const question = asyncQuestionIdentity(action.id);
+    return this.runCommand(id, async () => {
+      const verify = () => { authorize?.(); assertCodexTaskApprovalOwner(id, approvalTaskId); };
+      verify();
+      if (!question) return this.answer(id, action.id, action.n, action.fields, expectedTurnId, approvalTaskId);
+      if (question.threadId !== id || expectedTurnId !== undefined && question.turnId !== expectedTurnId)
+        throw new Error('这条问题不属于当前会话或轮次');
+      const record = this.metadata.get(id)?.asyncQuestions?.[action.id];
+      if (['skipped', 'answered'].includes(record?.state) && record.n === action.n) return;
+      const readCurrent = async () => {
+        const current = await this.refresh(id, { reconcile: true });
+        verify();
+        if (current.id !== id || resumeProject && !samePath(localFilePath(current.cwd), resumeProject))
+          throw new Error('Codex 原生会话项目已变化，问题未处理');
+        return current;
+      };
+      let thread = await readCurrent();
+      if (record?.state === 'pending') {
+        if (this.asyncAnswerTurn(thread, record.requestId)) {
+          this.recordAsyncAnswer(thread, action.id, { ...record, state: 'answered' });
+          return;
+        }
+        throw Object.assign(new Error('原生尚未确认本次回答，请核对原生会话'), { outcomeUnknown: true });
+      }
+      const current = this.asyncQuestion(id, thread);
+      if (current?.id !== action.id) throw new Error('这条问题已处理或不属于当前会话');
+      if (current.buttons.find(button => button.n === action.n)?.role === 'skip') {
+        this.recordAsyncAnswer(thread, action.id, { state: 'skipped', n: action.n });
+        return;
+      }
+      const input = [{ type: 'text', text: asyncQuestionAnswer(current, action) }];
+      const turn = busyTurn(thread);
+      if (turn && turn.id !== question.turnId) throw new Error('原生轮次已变化，问题未回答');
+      const requestId = current.clientRequestId;
+      const pending = { state: 'pending', requestId, n: action.n };
+      let boundary = false;
+      let unconfirmed;
+      const accepted = () => this.recordAsyncAnswer(thread, action.id, { ...pending, state: 'answered' });
+      const refused = error => error.code === -32600 || error.code === -32602;
+      const dispatch = active => this.send(id, input, active ? 'now' : 'idle', requestId, {
+        beforeSubmit: () => {
+          verify();
+          const writer = this.threads.get(id);
+          if (this.asyncQuestion(id, writer)?.id !== action.id) throw new Error('问题已变化，回答未发送');
+          this.recordAsyncAnswer(thread, action.id, pending);
+          boundary = true;
+        },
+        unknown(error) { unconfirmed = error; },
+        acceptLate: accepted,
+        rejectLate: error => {
+          if (!refused(error)) return;
+          try { this.recordAsyncAnswer(thread, action.id, null); }
+          catch (saveError) { this.changed(id, saveError); }
+        },
+      }, { resumeProject, expectedTurnId: active?.id });
+      try {
+        let result;
+        try { result = await dispatch(turn); }
+        catch (error) {
+          const endedBeforeSubmit = !boundary && error.code === 'native_turn_changed';
+          const nativeRefusal = error.code === -32600 && error.message === 'no active turn to steer';
+          if (!turn || !endedBeforeSubmit && !nativeRefusal) throw error;
+          if (boundary) this.recordAsyncAnswer(thread, action.id, null);
+          boundary = false;
+          thread = await readCurrent();
+          if (busyTurn(thread) || !['completed', 'interrupted', 'failed'].includes(thread.turns.find(row => row.id === turn.id)?.status)
+              || this.asyncQuestion(id, thread)?.id !== action.id || this.asyncAnswerTurn(thread, requestId)) throw error;
+          result = await dispatch(null);
+        }
+        if (result.pending) throw Object.assign(unconfirmed || new Error('原生尚未确认本次回答'), { outcomeUnknown: true });
+        accepted();
+      } catch (error) {
+        if (boundary && refused(error)) this.recordAsyncAnswer(thread, action.id, null);
+        else if (boundary) error.outcomeUnknown = true;
+        throw error;
+      }
+    });
   }
 
   async answer(id, requestId, n, fields = [], expectedTurnId, approvalTaskId) {
@@ -1092,14 +1202,8 @@ export class CodexState extends EventEmitter {
     if (!request) throw new Error('这条请求已处理或不属于当前会话');
     const p = request.params;
     let result;
-    if (request.method === 'item/tool/requestUserInput') {
-      const options = p.questions.length === 1 ? p.questions[0].options || [] : [], skip = n === options.length;
-      result = { answers: Object.fromEntries(p.questions.map((q, index) => {
-        const value = p.questions.length === 1 && n < options.length ? options[n].label : fields.find(f => f.n === index)?.value || '';
-        if (!skip && !value.trim()) throw new Error('请完成所有问题后再发送');
-        return [q.id, { answers: skip ? [] : [value] }];
-      })) };
-    } else if (request.method === 'item/permissions/requestApproval') result = { permissions: n === 0 ? p.permissions : {}, scope: 'turn' };
+    if (request.method === 'item/tool/requestUserInput') result = rpcQuestionAnswer(p.questions, n, fields);
+    else if (request.method === 'item/permissions/requestApproval') result = { permissions: n === 0 ? p.permissions : {}, scope: 'turn' };
     else if (request.method === 'mcpServer/elicitation/request') {
       const action = ['accept', 'decline', 'cancel'][n];
       if (!action) throw new Error('请求选项已变化');
@@ -1111,7 +1215,9 @@ export class CodexState extends EventEmitter {
     }
     if (this.answeredRequests.has(request)) throw new Error('这条请求已提交，请核对原生状态');
     this.answeredRequests.add(request);
-    await this.client.replyToRequest(request, result);
+    this.changed(id);
+    try { await this.client.replyToRequest(request, result); }
+    catch (error) { throw Object.assign(error, { outcomeUnknown: true }); }
   }
 
   async interruptTurn(id, turn) {
@@ -1215,7 +1321,8 @@ export class CodexState extends EventEmitter {
 
   async send(id, input, when, requestId, delivery, writerOptions) {
     const expectedTurnId = writerOptions?.expectedTurnId ?? busyTurn(this.threads.get(id))?.id;
-    const rejectSteer = () => Object.assign(new Error('Codex 原生轮次已变化，追加未提交'), { outcomeUnknown: false });
+    const rejectSteer = () => Object.assign(new Error('Codex 原生轮次已变化，追加未提交'),
+      { code: 'native_turn_changed', outcomeUnknown: false });
     const request = async (method, params, accept) => {
       if (!delivery) return accept(await this.#submitTurnRequest(method, params));
       delivery.beforeSubmit(method, params.expectedTurnId);
@@ -1271,11 +1378,6 @@ export class CodexState extends EventEmitter {
     return this.withWriter(id, async thread => {
       const turn = busyTurn(thread);
       const question = this.asyncQuestion(id, thread);
-      if (writerOptions?.question) {
-        writerOptions.authorize?.();
-        if (question?.id !== writerOptions.question.id) throw new Error('这条问题已处理或不属于当前会话');
-        input = [{ type: 'text', text: asyncQuestionAnswer(question, writerOptions.question) }];
-      }
       // Without a prior turn ID, use the active turn returned by resume.
       if (when === 'now' && (!turn?.id || (expectedTurnId != null && turn.id !== expectedTurnId))) throw rejectSteer();
       if (turn && when === 'idle') throw Object.assign(new Error('Codex 后台会话仍有未结束的轮次'),
@@ -1444,7 +1546,7 @@ export class CodexState extends EventEmitter {
     const requests = this.requestRows(id);
     const asyncQuestion = this.asyncQuestion(id, thread);
     if (asyncQuestion) requests.push(asyncQuestion);
-    const question = requests.find(row => row.kind === 'question' || row.id.startsWith('async:'));
+    const question = requests.find(row => row.kind === 'question');
     const task = items.findLast(item => item.k === 'tasks');
     const changes = changeSummary(thread.turns);
     return { thread: id, title: thread.name || this.records.get(id)?.title || thread.preview, items, busy: !!turn,

@@ -23,7 +23,7 @@ function permission(turn) {
   return { kind: 'permission', requestId: request.id, native: {
     id: request.id, command: request.command, action: request.title, permission: request.title,
     options: request.options.map(option => option.optionId),
-    native: { requestId: request.id, toolUseId: request.toolId, messageId: turn.requestId,
+    native: { requestId: request.id, rpcRequestId: request.wireId, toolUseId: request.toolId, messageId: turn.requestId,
       turnId: turn.requestId, sessionId: turn.binding.threadId },
   } };
 }
@@ -147,7 +147,7 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
     async planCreate(input, binding, context) {
       binding = { ...binding, windowId: DEVIN_ACP_WINDOW };
       authorize(binding, context, true);
-      if (input.fast || input.effort) unsupportedAcp();
+      if (input.fast) unsupportedAcp();
       if (await devinProject(binding.projectPath) !== binding.projectPath) fail('binding_mismatch', 'native_project_context_mismatch');
       const probe = await driver.runtime.probe();
       if (!probe.available) fail('temporarily_unavailable', probe.reason);
@@ -187,12 +187,12 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
     },
     async send(binding, args, context) {
       binding = await resolved(binding, context, true);
-      if (args.when === 'now' || args.fast || args.effort || args.attachments?.length || args.file_references?.length) unsupportedAcp();
+      if (args.when === 'now' || args.fast || args.attachments?.length || args.file_references?.length) unsupportedAcp();
       const id = args.operation_id;
       if (!nativeId(id) || context.taskId && context.taskId !== id) fail('binding_mismatch', 'native_submit_identity_mismatch');
       if (typeof args.message !== 'string' || !args.message.trim()) fail('definitely_not_applied', 'invalid_task_prompt');
       if (args.when === 'queue') {
-        if (context.taskId || !context.auth?.queueClient) unsupportedAcp();
+        if (context.taskId || !context.auth?.queueClient || args.effort) unsupportedAcp();
         await driver.session.readSession(binding);
         const queued = devinAcpQueue.enqueue(binding, { requestId: id, text: args.message, client: context.auth.queueClient });
         const ids = { nativeRequestId: id, nativeQueueId: queued.id };
@@ -204,7 +204,7 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
       const approval = created && nativeDefaultApproval(binding.threadId, args.new_task_approval_mode);
       if (approval) context.auth?.onApprovalInitialization?.(approval);
       const result = await driver.submission.send(binding, { mode: 'start', native: {
-        requestId: id, model: args.model, content: [{ type: 'text', text: args.message }],
+        requestId: id, model: args.model, effort: args.effort, content: [{ type: 'text', text: args.message }],
         authorize: forWrite(binding, context),
         beforeSubmit() {
           forWrite(binding, context)();
@@ -261,11 +261,11 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
     subscribeSignals: (_context, notify) => driver.events.subscribe((binding, turn) =>
       notify({ app: 'devin', binding, nativeMessageId: turn?.accepted ? turn.requestId : undefined, changed: true, terminal: turn?.terminal })),
     async readSettings(binding, args, context) {
-      return driver.settings.readSettings(await resolved(binding, context, false), args.kind);
+      return driver.settings.readSettings(await resolved(binding, context, false), args.kind).then(setting => ({ ...setting, applies: 'requires_idle' }));
     },
     async updateSettings(binding, args, context) {
       binding = await resolved(binding, context, true);
-      return { ...await driver.settings.updateSettings(binding, args.kind, args.value, forWrite(binding, context)), state: 'CONFIRMED' };
+      return { ...await driver.settings.updateSettings(binding, args.kind, args.value, forWrite(binding, context)), state: 'CONFIRMED', applies: 'requires_idle' };
     },
     async manageSession(binding, args, context) {
       const readOnly = args.action === 'session_actions';
@@ -274,12 +274,12 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
     },
     async readQueue(binding, args, context) {
       const exact = await resolved(binding, context, false);
-      return { app: exact.app, thread_id: exact.threadId, window_id: exact.windowId, queued: devinAcpQueue.list(exact) };
+      return { app: exact.app, thread_id: exact.threadId, window_id: exact.windowId, queued: devinAcpQueue.list(exact), capabilities: devinAcpQueue.capabilities };
     },
     async queueAction(binding, args, context) {
       const exact = await resolved(binding, context, args.queue_action !== 'read');
       const row = devinAcpQueue.action(exact, args.queue_id, args.queue_action, args.text);
-      return { ...row, queue_id: row.id, queued: row.state === 'QUEUED' };
+      return args.queue_action === 'clear' ? row : { ...row, queue_id: row.id, queued: row.state === 'QUEUED' };
     },
   };
 }
@@ -315,9 +315,11 @@ export function withDevinAcpTask(definition, window, backend = createDevinAcpTas
       const available = (supported = true) => !native.available
         ? actionState(false, 'temporarily_unavailable', native.reason)
         : supported ? actionState(true, 'supported', 'native_interface_present') : noForeground;
-      const actions = Object.fromEntries(['list_sessions','create_session','create_task','send','read_history','cancel','approve','question','read_settings','write_settings','queue','archive','rename','manage_session']
+      const actions = Object.fromEntries(['list_sessions','create_session','create_task','send','read_history','cancel','approve','question','read_settings','write_settings','queue','rename','close','manage_session']
         .map(name => [name, available()]));
-      for (const name of ['steer','effort','fast','attachments']) actions[name] = available(false);
+      actions.archive = native.archive ? available() : noForeground;
+      actions.effort = available();
+      for (const name of ['steer','fast','attachments']) actions[name] = available(false);
       if (native.listFailed) actions.list_sessions = actionState(false, 'degraded', 'native_interface_changed');
       actions.cross_transport_active_interaction = actionState(false, 'unsupported', 'native_session_claimed');
       const supportBoundaries = {

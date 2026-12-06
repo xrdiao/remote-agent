@@ -28,7 +28,7 @@ let draftRevision = 0, draftAckRevision = 0, pendingDesktopDraft = null;
 let activeDraft = '';
 document.addEventListener('composer-state', updateComposerSendAvailability, true);
 updateComposerSendAvailability();
-function draftKey() { return [currentComputer()?.id || '', mode === 'terminal' ? currentTerminalId : viewSel, mode, ...(questionCompose?.sel === viewSel && mode === 'chat' ? [questionCompose.id] : [])].join('|'); }
+function draftKey() { return [currentComputer()?.id || '', mode === 'terminal' ? currentTerminalId : viewSel, mode, ...(questionCompose?.sel === viewSel && mode === 'chat' ? [questionCompose.key] : [])].join('|'); }
 function saveDraft() { if (activeDraft) { drafts.set(activeDraft, text.value); draftMentions.set(activeDraft, MN.mentions.slice()); } }
 function restoreDraft() {
   endInputRecall(); clearTimeout(draftPushTimer); activeDraft = draftKey();
@@ -125,6 +125,7 @@ function editComposerInput(input, event) {
   }
   syncMentions(input.value, event, input);
   recordDraftEdit();
+  if (questionCompose) syncQuestionCardFromComposer();
   queueDraftSync();
   mentionUpdate(input);
 }
@@ -678,7 +679,7 @@ $('insertNewline').onclick = () => {
 let composing = false;
 let shiftEnter = false;
 function submitOnEnter(e) {
-  if (shiftEnter || e.shiftKey || e.isComposing || composing) return;
+  if (shiftEnter || !questionEnterAllowed(e, composing)) return;
   e.preventDefault();
   sendComposer();
 }

@@ -1,3 +1,4 @@
+import { normalizeQuota, quotaUnavailable } from '../agent/quota.mjs';
 import fs from 'node:fs';
 import { computerId } from '../../lib/auth.mjs';
 import { workspaces } from '../../lib/files.mjs';
@@ -7,7 +8,7 @@ import { fusionState, savedFusion, findFusionRun, allFusionRuns, newFusionRun, f
 import { fusionBindingView, fusionControllerView, fusionRunView, safeFusionControllerView } from './presenter.mjs';
 import { fusionRunner, fusionRuntime } from './runner.mjs';
 import { FUSION_TIERS, validateExecution } from './cost.mjs';
-import { fusionProviders } from '../agents/registry.mjs';
+import { getAgent, fusionProviders } from '../agents/registry.mjs';
 import { FusionAgent } from './agent.mjs';
 
 function requestedRun(session, message) {
@@ -213,5 +214,28 @@ export const FUSION_OWNER = {
     this.emit({ t: 'chat', sel: this.selectionKey(), chat: { items: [], earlier: false, global: [], queued: [], questions: null,
       busy: false, changed: 0, readonly: true, title: 'Fusion', thread: run?.id || '', model: '', fusionRun: run ? fusionControllerView(run) : null } });
   },
-  fusionUsage() { if (this.fusionRun) this.emit({ t: 'fusionUpdate', computer: this.fusionRun.computer, run: fusionControllerView(this.fusionRun) }); },
+  async fusionUsage(message = {}) {
+    if (!message.runId && !this.fusionRun) return;
+    const run = requestedRun(this, message);
+    const bindings = run.bindings.filter(binding => !binding.host && !binding.project?.host
+      && (binding.id === run.main.bindingId || run.agents.some(agent => agent.bindingId === binding.id)
+        || binding.id === message.bindingId)
+      && (!message.bindingId || binding.id === message.bindingId));
+    const batch = new Map();
+    const snapshot = async binding => {
+      const input = { threadId: binding.threadId, automatic: message.automatic === true, batch };
+      let accountQuota;
+      try {
+        fusionProviders.forBinding(binding);
+        accountQuota = await getAgent(binding.app)?.fusionQuota?.(input);
+      } catch {
+        accountQuota = normalizeQuota(quotaUnavailable('failed', 'quota_query_failed', '读取原生额度失败'), { source: binding.app });
+      }
+      return { bindingId: binding.id, app: binding.app, accountQuota: accountQuota || normalizeQuota(
+        quotaUnavailable('unsupported', 'fusion_quota_unsupported', '此执行来源未提供额度'), { source: binding.app, refresh: false }) };
+    };
+    const accounts = await Promise.all(bindings.map(snapshot));
+    if (!run.removedAt) this.emit({ t: 'usage', computer: run.computer, runId: run.id, requestId: message.requestId,
+      scope: 'fusion', accounts, automatic: message.automatic === true });
+  },
 };

@@ -24,7 +24,9 @@ function pendingComposerSend(value = text.value) {
   return [...pendingSends.values()].find(sent => composerSendMatches(sent, value));
 }
 function updateComposerSendAvailability() {
-  if (mode !== 'terminal') $('send').disabled = $('sendNow').disabled = !windowReady || !!pendingComposerSend();
+  if (mode === 'terminal') return;
+  const questionPending = questionCompose && questionCompose.sel === viewSel && nativeCardLocked(nativeCardStates.get(questionCompose.key));
+  $('send').disabled = $('sendNow').disabled = !windowReady || questionPending || !!pendingComposerSend();
 }
 function sendReceipt(value, terminal) {
   if (pendingComposerSend(value)) return null;
@@ -161,10 +163,14 @@ function receiptMatchesHuman(it, receipt) {
 function receiveQueueDone(m) {
   receiveQueueEdit(m);
   if (m.sel !== viewSel || m.action === 'read') return;
-  if (currentApp === 'cursor' && ['send', 'steer'].includes(m.action)) {
+  const queue = queuedMessages().capabilities;
+  if (m.action === 'send' && queue.send === 'onIdle') {
+    status(m.ok ? '已安排空闲后发送' : m.error, m.ok);
+  } else if (m.action === 'clear') {
+    status(m.ok ? '已清空等待中的排队消息' : m.error, m.ok);
+  } else if (currentApp === 'cursor' && ['send', 'steer'].includes(m.action)) {
     status(m.ok ? m.action === 'steer' ? '已发送' : '已立即发送这条排队消息' : m.error, m.ok);
-  }
-  if (currentApp === 'devin' && ['send', 'remove'].includes(m.action))
+  } else if (currentApp === 'devin' && ['send', 'remove'].includes(m.action))
     status(m.ok ? m.action === 'send' ? '已立即发送这条排队消息' : '已删除这条排队消息' : m.error, m.ok);
   if (!m.ok) return;
   if (currentApp === 'codex' && m.action === 'edit') {
@@ -177,7 +183,8 @@ function receiveQueueDone(m) {
   const removed = new Set();
   for (const echo of pendingEchoes) {
     if (!echoInSelection(echo) || !(m.echoes || []).includes(echo.requestId)) continue;
-    if (m.action === 'edit' && currentApp !== 'devin') {
+    if (m.action === 'clear' && m.removedIds && !m.removedIds.includes(echo.queueId)) continue;
+    if (m.action === 'edit' && (m.edit || queue.edit) !== 'takeBack') {
       echo.text = m.text;
       if (m.queueId) echo.queueId = m.queueId;
       if (m.messageId) echo.messageId = m.messageId;

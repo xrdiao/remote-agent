@@ -43,6 +43,19 @@ export function createSdkLoader(resolve = () => import.meta.resolve(packageName)
   })().catch(() => ({ reason: 'claude_sdk_load_failed' }));
 }
 
+export function openClaudeMetadataQuery({ sdk, executable }, options) {
+  const idle = Promise.withResolvers();
+  const query = sdk.query({ prompt: (async function* () { await idle.promise; })(), options: {
+    pathToClaudeCodeExecutable: executable.pathToClaudeCodeExecutable, persistSession: false, strictMcpConfig: true,
+    settings: { disableAllHooks: true }, permissionMode: 'default',
+    canUseTool: async () => ({ behavior: 'deny', message: 'Metadata only' }), ...options,
+  } });
+  return { query, close() {
+    idle.resolve();
+    try { query.close(); } catch {}
+  } };
+}
+
 async function executable(file) {
   try {
     if (!(await stat(file)).isFile()) return false;

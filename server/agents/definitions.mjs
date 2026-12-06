@@ -75,7 +75,8 @@ export const agentDefinitions = defineAgentDefinitions([
   },
   {
     id: 'devin', name: 'Devin', role: 'executor',
-    ui: { overviewOrder: 5, composer: { actionProfile: 'devinActions' }, editorBin: 'devin', terminalLaunchWithoutProxy: true, resolveTextFileLocally: true, chatgpt: { read: true, requiresWindow: true }, window: { verifyInitialSession: true, recoverEmpty: true }, project: { grouped: true, sessionCwd: true, standaloneRestore: true, recoveryCatalog: 'confirmed-missing', recoveryPrefix: 'acp/devin-cli/', removeByArchive: true }, chat: { nativeDetails: true, queueDeliveryReceipt: true, editReturnsDraft: true, nativeTextQuestion: true }, menu: { threadBoundFast: true, fusionPicker: true, confirmListedModel: true }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'DEVIN_CDP_URL', port: 'DEVIN_CDP_PORT', defaultPort: 9223 },
+    ui: { overviewOrder: 5, composer: { actionProfile: 'devinActions' },
+      queue: { edit: 'takeBack', clear: true, send: 'immediate', steer: false }, editorBin: 'devin', terminalLaunchWithoutProxy: true, resolveTextFileLocally: true, chatgpt: { read: true, requiresWindow: true }, window: { verifyInitialSession: true, recoverEmpty: true }, project: { grouped: true, sessionCwd: true, standaloneRestore: true, recoveryCatalog: 'confirmed-missing', recoveryPrefix: 'acp/devin-cli/', removeByArchive: true }, chat: { nativeDetails: true, queueDeliveryReceipt: true, editReturnsDraft: true, nativeTextQuestion: true }, menu: { threadBoundFast: true, fusionPicker: true, confirmListedModel: true }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'DEVIN_CDP_URL', port: 'DEVIN_CDP_PORT', defaultPort: 9223 },
       capabilities: { ...desktopUi, fileReferences: true } },
     task: { order: 3, catalogOrder: 2, transports: { window: 'devin:cdp', backend: 'devin:acp' }, desktopDispatch: true, legacyDesktopCallback: true, workspaceTrustRequired: true,
       addressing: { window: { otherWindows: true, create: true }, backend: { windowId: 'backend', create: true, sendModes: ['idle', 'queue'] } },
@@ -104,7 +105,7 @@ export const agentDefinitions = defineAgentDefinitions([
     id: 'opencode', name: 'OpenCode', role: 'executor',
     ui: { serviceEntry: true, chatgpt: { read: true, send: true }, nativeLauncher: true, kind: 'api', discoverAtStartup: true, applyNativeRouteLeases: true, overviewOrder: 0, connection: true, sessionLibrary: true,
       capabilities: { ...noComposerUi, model: true, effort: true, questions: true, approvals: true, permissionReceipt: true,
-        attachments: true, editor: true, terminal: true, usage: false } },
+        attachments: true, editor: true, terminal: true, usage: true } },
     task: { order: 0, catalogOrder: 3, createTransport: 'opencode:api', transports: { api: 'opencode:api' }, fencedSubmission: true, creationMode: 'new_opencode_session',
       reconcileEmptyCreation: 'native_opencode_submit_never_dispatched', reconcileRetiredRequests: true, preflightFailureDuringSubmit: true,
       cancellationIsolationBasis: 'native_opencode_cancel_state', approvalViaApi: true,
@@ -158,7 +159,7 @@ export function executionAgentIds(definitions = agentDefinitions, order = 'order
 export const publicAgentCatalog = Object.freeze(Object.values(agentDefinitions).map(({ id, name, role, ui = {} }) => ({
   app: id, name: ui.label || name, role, ...(ui.connection && { connection: true }),
   ...(ui.serviceEntry && { service: true }), ...(ui.onDemand && { onDemand: true }),
-  ...(ui.composer && { composer: ui.composer }),
+  ...(ui.composer && { composer: ui.composer }), ...(ui.queue && { queue: ui.queue }),
 })));
 
 export const taskAgentIds = Object.freeze(executionAgentIds());

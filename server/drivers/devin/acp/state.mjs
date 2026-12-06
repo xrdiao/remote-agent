@@ -10,6 +10,7 @@ import os from 'node:os';
 import { timing } from '../../../task-timing.mjs';
 import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
 import { dispatchQueueChanged, registerDispatchActivity } from '../../../agent/dispatch-capacity.mjs';
+import { acpPreflightError, acpWireId, acpWireKey } from '../../shared/acp-stdio-client.mjs';
 import { DEVIN_ACP, DEVIN_ACP_WINDOW, DevinAcpClient, acpError, nativeId } from './client.mjs';
 
 const prefix = 'acp/devin-cli/';
@@ -67,6 +68,7 @@ export class DevinAcpRuntime extends EventEmitter {
     this.routingSettings = createAcpRoutingSettings();
     this.turns = new Map();
     this.loading = new Map();
+    this.releasePending = new Map();
     this.locks = new Set();
   }
 
@@ -80,6 +82,7 @@ export class DevinAcpRuntime extends EventEmitter {
       client.once('disconnect', () => {
         if (this.client !== client) return;
         this.client = null;
+        this.releasePending.clear();
         for (const turn of this.active.values()) {
           if (turn.client !== client || turn.terminal) continue;
           this.finish(turn, 'unknown', 'devin_acp_connection_closed');
@@ -100,11 +103,22 @@ export class DevinAcpRuntime extends EventEmitter {
     let client;
     try {
       client = await this.connect();
-      if (client.authenticationRequired) throw unavailable('devin_acp_authentication_required');
+      if (client.authenticationRequired) {
+        const page = await client.call('session/list', { cwd: this.home });
+        if (!Array.isArray(page?.sessions)) throw unavailable('devin_acp_receipt_invalid');
+        client.authenticationRequired = false;
+      }
       return { available: true, protected: client.protected, version: client.info.agentInfo.version,
+        archive: this.supportsArchive(client),
         protocolVersion: client.info.protocolVersion, capabilities: client.info.agentCapabilities, ...acpProbeDetails(client) };
     } catch (error) {
       const protectedPath = client?.protected ?? error.protected, version = client?.info?.agentInfo?.version;
+      if (error.code === 'devin_acp_authentication_required' && client === this.client
+          && !this.active.size && !this.locks.size && !this.releasePending.size && !client?.pending?.size) {
+        this.lastError = error;
+        this.unavailableUntil = Date.now() + 5000;
+        client?.close();
+      }
       return { available: false, reason: error.code || 'devin_acp_handshake_failed',
         ...(protectedPath !== undefined && { protected: protectedPath }), ...(version && { version }), ...acpProbeDetails(client, error) };
     }
@@ -156,14 +170,17 @@ export class DevinAcpRuntime extends EventEmitter {
     return row;
   }
 
+  supportsArchive(client) {
+    const archive = client?.info?.agentCapabilities?.sessionCapabilities?.archive;
+    return client?.info?.agentInfo?.version !== '3000.16.16' && !client?.archiveUnsupported
+      && (archive === true || archive !== null && typeof archive === 'object');
+  }
+
   async release(client, id) {
     if (client.closed) return;
-    try { await client.call('session/close', { sessionId: devinNativeId(id) }); }
-    catch (error) {
-      // If release is uncertain the original process must stop holding the writer.
-      client.close();
-      throw error;
-    }
+    this.releasePending.set(id, client);
+    await client.call('session/close', { sessionId: devinNativeId(id) });
+    this.releasePending.delete(id);
   }
 
   async create(binding, authorize) {
@@ -173,8 +190,12 @@ export class DevinAcpRuntime extends EventEmitter {
       _meta: { 'cognition.ai/persistOnCreate': true } });
     if (!nativeId(result?.sessionId)) throw acpError('outcome_unknown', 'native_creation_identity_mismatch');
     const exact = { ...binding, threadId: devinThread(result.sessionId), nativeSessionId: devinThread(result.sessionId) };
-    await this.release(client, exact.threadId);
-    await this.exact(exact);
+    try {
+      await this.release(client, exact.threadId);
+      await this.exact(exact);
+    } catch (cause) {
+      throw acpError('outcome_unknown', 'native_creation_identity_mismatch', cause);
+    }
     return exact;
   }
 
@@ -192,18 +213,35 @@ export class DevinAcpRuntime extends EventEmitter {
   }
 
   async changeSession(binding, action, title, authorize) {
+    this.assertBinding(binding);
     const id = binding.threadId;
     if (this.locks.has(id) || this.active.has(id)) throw refused('native_session_claimed');
     this.locks.add(id);
     try {
-      const row = await this.exact(binding);
-      if (row.held || row.busy || row.archived) throw refused('native_session_claimed');
-      const client = await this.connect(), sessionId = devinNativeId(id);
+      const client = await this.connect();
       const method = { rename: '_cognition.ai/session/rename', archive: 'session/archive' }[action];
-      if (!method) throw refused('native_operation_unsupported');
-      authorize?.();
-      await client.call(method, { sessionId, ...(action === 'rename' ? { title } : { archived: true }) });
-      const after = (await this.list(binding.projectPath)).find(item => item.id === id);
+      if (action !== 'close' && (!method || action === 'archive' && !this.supportsArchive(client)))
+        throw refused('native_operation_unsupported');
+      const row = await this.exact(binding), releaseOwner = this.releasePending.get(id);
+      if (row.busy || row.held && (action !== 'close' || releaseOwner !== client)
+          || action !== 'close' && (row.archived || releaseOwner)) throw refused('native_session_claimed');
+      await authorize?.();
+      if (action === 'close') {
+        if (releaseOwner) await this.release(releaseOwner, id);
+        return { action, confirmed: true, historyPreserved: true, ...(releaseOwner ? {} : { already: true }) };
+      }
+      try {
+        await client.call(method, { sessionId: devinNativeId(id), ...(action === 'rename' ? { title } : { archived: true }) });
+      } catch (error) {
+        if (action === 'archive' && error.rpcCode === -32601) {
+          client.archiveUnsupported = true;
+          error.code = 'native_operation_unsupported';
+        }
+        throw error;
+      }
+      let after;
+      try { after = (await this.list(binding.projectPath)).find(item => item.id === id); }
+      catch (cause) { throw acpError('outcome_unknown', 'native_session_receipt_unconfirmed', cause); }
       const confirmed = action === 'rename' ? after?.title === title : !after || after.archived;
       if (confirmed) this.emit('directory');
       return { action, confirmed,
@@ -219,8 +257,8 @@ export class DevinAcpRuntime extends EventEmitter {
       const result = await client.call('session/load', { cwd: binding.projectPath, sessionId: devinNativeId(id), mcpServers });
       return { rows, config: configuration(result.configOptions) };
     } catch (error) {
-      if (error.outcomeUnknown) client.close();
-      throw refused(error.code || 'devin_acp_request_failed');
+      if (error.outcomeUnknown && !client.closed) this.releasePending.set(id, client);
+      throw acpPreflightError(error);
     } finally { this.loading.delete(id); }
   }
 
@@ -231,14 +269,16 @@ export class DevinAcpRuntime extends EventEmitter {
     let loaded, client;
     try {
       const meta = await this.exact(binding);
-      if (meta.held) throw refused('native_session_claimed');
+      if (meta.held || this.releasePending.has(id)) throw refused('native_session_claimed');
       client = await this.connect();
       loaded = await this.load(binding, client, mcpServers);
       const result = await mutate(loaded, client);
       this.routingSettings.remember(id, binding.projectPath, client, loaded.config);
       return result;
     } finally {
-      try { if (loaded && !this.active.has(id)) await this.release(client, id); }
+      // The native read or mutation has its own receipt. A failed close leaves
+      // only this writer fenced by releasePending until the explicit close.
+      try { if (loaded && !this.active.has(id)) await this.release(client, id).catch(() => {}); }
       finally { this.locks.delete(id); }
     }
   }
@@ -266,15 +306,16 @@ export class DevinAcpRuntime extends EventEmitter {
     });
   }
 
-  async start(binding, { requestId, content, model, authorize, beforeSubmit, mcpServers }) {
+  async start(binding, { requestId, content, model, effort, authorize, beforeSubmit, mcpServers }) {
     if (!nativeId(requestId) || !Array.isArray(content) || !content.length) throw refused('invalid_task_prompt');
     const { threadId } = binding;
     return this.access(binding, async (loaded, client) => {
       if (this.turns.has(requestId)) throw refused('operation_id_conflict');
       authorize?.();
-      if (model && model !== loaded.config.model?.value) {
-        try { await this.setConfig(client, threadId, loaded, 'model', model); }
-        catch (error) { throw refused(error.code || 'native_settings_receipt_unconfirmed'); }
+      for (const [kind, value] of Object.entries({ model, effort })) {
+        if (!value || value === loaded.config[kind]?.value) continue;
+        try { await this.setConfig(client, threadId, loaded, kind, value); }
+        catch (error) { throw acpPreflightError(error); }
       }
       await beforeSubmit?.();
       const turn = { binding, client, requestId, ...loaded, accepted: false, state: 'running', user: textOf(content), output: '',
@@ -338,10 +379,13 @@ export class DevinAcpRuntime extends EventEmitter {
     })) return;
     if (frame.method !== 'session/request_permission' || !nativeId(frame.params?.sessionId)) return client.reject(frame.id);
     const turn = this.active.get(devinThread(frame.params.sessionId));
-    const toolId = frame.params.toolCall?.toolCallId, options = frame.params.options;
-    if (!turn || turn.client !== client || turn.terminal || !nativeId(frame.id) || !nativeId(toolId)
+    const toolId = frame.params.toolCall?.toolCallId, options = frame.params.options, wireId = frame.id;
+    const id = Number.isSafeInteger(wireId) ? 'acp-permission/' + acpWireKey(wireId) : wireId;
+    if (!acpWireId(wireId) || typeof wireId === 'string' && !nativeId(wireId)) return;
+    if (turn?.client === client && turn.pending.has(id)) return;
+    if (!turn || turn.client !== client || !this.owns(turn) || !nativeId(toolId)
         || !Array.isArray(options) || options.length > 20 || options.some(row => !nativeId(row?.optionId))
-        || new Set(options.map(row => row.optionId)).size !== options.length || turn.pending.has(frame.id)) {
+        || new Set(options.map(row => row.optionId)).size !== options.length) {
       client.respond(frame.id, { outcome: { outcome: 'cancelled' } });
       return;
     }
@@ -349,8 +393,11 @@ export class DevinAcpRuntime extends EventEmitter {
     const observed = tool?.rawInput?.command;
     const command = tool?.kind === 'execute' && typeof observed === 'string' && (editable === undefined || editable === observed)
       ? observed : undefined;
-    turn.pending.set(frame.id, { id: frame.id, toolId, title: tool?.title || 'Devin', command,
-      options: options.filter(row => ['allow_once','reject_once'].includes(row.kind)) });
+    const choices = options.filter(row => ['allow_once','reject_once'].includes(row.kind));
+    if (!choices.length) return client.respond(wireId, { outcome: { outcome: 'cancelled' } });
+    acceptAcpTurn(turn);
+    turn.observedAt = Date.now();
+    turn.pending.set(id, { id, wireId, toolId, title: tool?.title || 'Devin', command, options: choices });
     this.changed(turn);
   }
 
@@ -361,7 +408,7 @@ export class DevinAcpRuntime extends EventEmitter {
     if (!turn.accepted || !this.owns(turn) || choices?.length !== 1 || !kind) throw refused('native_approval_not_current');
     const proof = Promise.withResolvers();
     turn.approvals.set(request.toolId, proof);
-    try { turn.client.respond(id, { outcome: { outcome: 'selected', optionId: choices[0].optionId } }); }
+    try { turn.client.respond(request.wireId, { outcome: { outcome: 'selected', optionId: choices[0].optionId } }); }
     catch (error) { turn.approvals.delete(request.toolId); throw error; }
     request.proof = proof.promise;
     turn.pending.delete(id);

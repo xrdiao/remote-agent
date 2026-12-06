@@ -40,7 +40,7 @@ export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpD
 
   return {
     app: 'devin', name: 'Devin', kind: 'backend', transport: DEVIN_ACP, windowId: DEVIN_ACP_WINDOW,
-    controller: true, worker: true, modelSource: 'Devin ACP configOptions', cleanupAction: 'archive',
+    controller: true, worker: true, modelSource: 'Devin ACP configOptions', cleanupAction: 'close',
     async connected() { return (await runtime.probe()).available; },
     models: project => runtime.models(project),
     resourceModels(allowSession) {
@@ -188,9 +188,12 @@ export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpD
         if (error.code === 'native_session_missing') return null;
         throw error;
       });
-      return { exists: Boolean(row), archived: row?.archived, running: Boolean(row?.held || row?.busy || running(ref)), context: native };
+      const ownedRelease = runtime.releasePending.has(ref.threadId);
+      return { exists: Boolean(row), archived: row?.archived,
+        action: runtime.supportsArchive(runtime.client) ? 'archive' : 'close',
+        running: Boolean(row?.held && !ownedRelease || row?.busy || running(ref)), context: native };
     },
-    cleanup(_agent, { ref }) { return runtime.changeSession(ref, 'archive'); },
+    cleanup(_agent, { ref }, action) { return driver.session.manageSession(ref, { action }); },
   };
 }
 

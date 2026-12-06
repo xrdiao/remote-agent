@@ -1,3 +1,8 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { homedir } from 'node:os';
+import { normalizeQuota, quotaUnavailable } from '../../agent/quota.mjs';
+import { agyExecutable } from './launcher.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -40,6 +45,8 @@ export async function saveAgyQuota(payload, { target = file, now = Date.now() } 
   }
 }
 
+// The legacy statusline file can be inspected independently. It carries no
+// account identity and cannot supply or extend a live CLI or Desktop quota.
 export async function readAgyQuota({ target = file, now = Date.now() } = {}) {
   let snapshot;
   try { snapshot = JSON.parse(await readFile(target, 'utf8')); }
@@ -67,6 +74,65 @@ export async function readAgyQuota({ target = file, now = Date.now() } = {}) {
     return missing('agy_quota_snapshot_stale', 'Antigravity CLI 额度已到重置时间，请在 CLI 用 /usage 刷新');
   return { quota: [], limits, cached: true, updated: snapshot.observedAt };
 }
+
+const runAgy = promisify(execFile);
+const scope = { source: 'agy-cli/usage', provider: 'google-antigravity' };
+
+export function parseAgyUsage(output) {
+  const limits = [];
+  for (const line of output.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '').split(/\r?\n/)) {
+    const [model, window, value, nativeReset, ...rest] = line.split('\t').map(field => field.trim());
+    if (rest.length || !validBucket(model) || !window) continue;
+    const label = { 'Weekly Limit Remaining': '每周额度', 'Five Hour Limit Remaining': '5 小时额度' }[window];
+    if (!label) continue;
+    const id = model + ':' + window;
+    if (/^(?:disabled|not eligible|not available)$/i.test(value)) {
+      limits.push({ id, label: model + ' · ' + label, model, state: /^not available$/i.test(value) ? 'not_observed' : 'disabled' });
+      continue;
+    }
+    if (!/^\d{1,3}(?:\.\d+)?%$/.test(value)) continue;
+    const pct = Number(value.slice(0, -1));
+    if (pct > 100) continue;
+    const resetAt = nativeReset ? Date.parse(nativeReset) : null;
+    limits.push({ id, label: model + ' · ' + label, model, pct, basis: 'remaining', resetAt });
+  }
+  if (!limits.length && /login required|not (?:signed|logged) in|authentication required/i.test(output))
+    return quotaUnavailable('not_logged_in', 'agy_usage_login_required', 'Antigravity CLI 尚未登录');
+  return limits.length ? { limits, detail: '本机 Antigravity CLI，原生额度回包未提供账号标识' }
+    : quotaUnavailable('not_observed', 'agy_usage_no_windows', 'Antigravity CLI 尚未上报额度周期');
+}
+
+let pendingActiveUsage;
+export async function readAgyAccountQuota({ executable = agyExecutable, run = runAgy } = {}) {
+  let target;
+  try { target = await executable(); }
+  catch { return normalizeQuota(quotaUnavailable('not_configured', 'agy_usage_launcher_unavailable', 'Antigravity CLI 启动器不可用'), scope); }
+  // Concurrent bindings use the same read-only command, with no reuse of an
+  // account-less result across refreshes or against a Desktop login.
+  if (pendingActiveUsage?.file === target.file) return pendingActiveUsage.promise;
+  const request = { file: target.file };
+  request.promise = (async () => {
+    try {
+      const { stdout } = await run(target.file, ['--print', '/usage'], {
+        cwd: homedir(), timeout: 15_000, maxBuffer: 96 * 1024, windowsHide: true,
+      });
+      return normalizeQuota(parseAgyUsage(stdout), scope);
+    } catch (error) {
+      const native = String(error.stderr || '');
+      if (/login required|not (?:signed|logged) in|authentication required/i.test(native))
+        return normalizeQuota(quotaUnavailable('not_logged_in', 'agy_usage_login_required', 'Antigravity CLI 尚未登录'), scope);
+      if (/unknown (?:option|command)|unrecognized (?:option|command)/i.test(native))
+        return normalizeQuota(quotaUnavailable('unsupported', 'agy_usage_command_unsupported', '当前 Antigravity CLI 未提供非交互额度接口'),
+          { ...scope, refresh: false });
+      return normalizeQuota(quotaUnavailable('failed', 'agy_usage_query_failed', 'Antigravity CLI 额度查询失败'), scope);
+    }
+  })().finally(() => { if (pendingActiveUsage === request) pendingActiveUsage = undefined; });
+  pendingActiveUsage = request;
+  return request.promise;
+}
+
+export const agyDesktopQuota = () => normalizeQuota(quotaUnavailable('unsupported', 'agy_desktop_quota_account_unverified',
+  '无法核对 Desktop 登录账号，暂无法提供该账号的额度'), { source: 'agy-desktop', provider: scope.provider, refresh: false });
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {

@@ -19,12 +19,12 @@ export function receiveAcpElicitation(client, frame, lookup, onQuestion) {
   const id = 'acp-question:' + createHash('sha256')
     .update(JSON.stringify([client.generation, turn.binding.threadId, turn.requestId, frame.id])).digest('hex');
   if (turn.pending.has(id) || turn.questionResponses?.has(id)) return true;
-  const form = !params.mode || params.mode === 'form' ? elicitationForm(schema) : null;
+  const form = elicitationForm(!params.mode || params.mode === 'form' ? schema : undefined);
   const unsupported = params.mode === 'url' ? 'acp_url_elicitation_unsupported'
     : params.mode && params.mode !== 'form' ? 'acp_elicitation_schema_unsupported' : form?.unsupported;
   const title = typeof params.message === 'string' && params.message.trim() || 'Agent 在问你';
   turn.pending.set(id, { id, kind: 'question', wireId: frame.id, sessionId: params.sessionId,
-    method: frame.method, title, schema, fields: unsupported ? [] : form.fields, unsupported });
+    method: frame.method, title, schema, fields: form.fields, buttons: form.buttons, unsupported });
   onQuestion(turn);
   return true;
 }
@@ -65,7 +65,7 @@ export function acpQuestionCards(turn, app) {
     id: row.id, kind: 'question', native: acpInteractionIdentity(turn, row), text: row.unsupported
       ? row.title + ' · 此问题格式需要在原生 Agent 中处理，也可在这里拒绝或取消。' : row.title,
     fields: row.fields, submitOnly: true, ...(row.submitted && { responseState: 'submitted' }),
-    buttons: actions.map((label, n) => ({ label, ...(n === 0 && row.unsupported && { disabled: true }) })),
+    buttons: row.buttons,
   }));
   return requests.length ? { codex: true, src: app, requests } : null;
 }

@@ -14,11 +14,12 @@ const { createAcpWindowUi } = await import('../../server/drivers/shared/acp-wind
 const { acpProjectChanges } = await import('../../server/drivers/shared/acp-workspace.mjs');
 const { navigation } = await import('../../server/drivers/devin/ui.mjs');
 const { devinSource } = await import('../../server/drivers/devin/window.mjs');
+const { FusionAgent } = await import('../../server/fusion/agent.mjs');
 const { createDevinFusion } = await import('../../server/drivers/devin/fusion-acp.mjs');
 const { DevinAcpRuntime, devinAcp, devinAcpBinding } = await import('../../server/drivers/devin/acp/state.mjs');
 const { createDevinAcpTask } = await import('../../server/drivers/devin/acp/task.mjs');
 const { getFusionProvider, fusionProviders } = await import('../../server/agents/registry.mjs');
-const { FusionState, fusionState, fusionProject } = await import('../../server/fusion/state.mjs');
+const { FusionState, fusionState, fusionProject, newFusionRun } = await import('../../server/fusion/state.mjs');
 const { registerUpload, uploads } = await import('../../lib/uploads.mjs');
 const { computerId } = await import('../../lib/auth.mjs');
 const { readLibrary } = await import('../../lib/session-library.mjs');
@@ -135,41 +136,87 @@ test('Devin and Grok attach and create without an editor and report only their A
   }
 });
 
-test('Devin ACP publishes native rename and archive readback through WS and overview management', async t => {
+test('Devin ACP 3000.16.16 exposes release and rename without attempting archive through PWA or Overview', async t => {
   const row = { sessionId: 'owned', cwd: root, title: 'Before' };
   const requests = [];
-  const client = { async call(method, params) {
-    if (method === 'session/list') return { sessions: row.archived ? [] : [row] };
-    requests.push([method, params]);
-    if (method === '_cognition.ai/session/rename') row.title = params.title;
-    else if (method === 'session/archive') row.archived = params.archived;
-    else assert.fail(method);
-    return {};
-  } };
+  const client = {
+    info: { agentInfo: { version: '3000.16.16' }, agentCapabilities: { sessionCapabilities: { archive: {} } } },
+    async call(method, params) {
+      if (method === 'session/list') return { sessions: [row] };
+      requests.push([method, params]);
+      if (method === '_cognition.ai/session/rename') row.title = params.title;
+      else assert.fail(method);
+      return {};
+    },
+  };
   t.mock.method(devinAcp, 'connect', async () => client);
   const messages = [], view = { app: 'devin', nativeTransport: 'backend', nativeProject: root,
     deviceId: device, threadId: thread, windowId: 'backend', sel: 1,
     selectionKey() { return `devin|backend|${thread}`; }, emit(message) { messages.push(message); } };
   const call = (type, args) => resolveRoute(view, type).run(view, { id: thread, sel: view.selectionKey(), ...args });
   await call('sessionActions', { requestId: 'actions' });
-  assert.deepEqual(messages.at(-1).actions, ['rename', 'archive']);
+  assert.deepEqual(messages.at(-1).actions, ['rename', 'close']);
   await assert.rejects(call('sessionManage', { action: 'rename', name: 'Wrong', sel: 'old' }), /会话已切换/);
   await call('sessionManage', { action: 'rename', name: 'Renamed' });
   assert.equal(messages.at(-1).list.find(item => item.id === thread).title, 'Renamed');
   assert.equal(readLibrary().devin[thread].title, 'Renamed');
   const target = { computer: computerId(), win: 'devin', windowId: 'backend', threadId: thread };
-  assert.deepEqual((await manageOverviewSession(device, { ...target, action: 'actions' })).actions, ['rename', 'archive']);
+  assert.deepEqual((await manageOverviewSession(device, { ...target, action: 'actions' })).actions, ['rename', 'close']);
   await manageOverviewSession(device, { ...target, action: 'rename', name: 'Overview title' });
   assert.equal(overviewSnapshot(device, target).sessions.find(item => item.threadId === thread).title, 'Overview title');
-  await call('sessionManage', { action: 'archive' });
-  assert.ok(!messages.at(-1).list.some(item => item.id === thread));
-  assert.ok(readLibrary().devin[thread].archived);
-  assert.ok(!overviewSnapshot(device, target).sessions.some(item => item.threadId === thread));
+  await assert.rejects(call('sessionManage', { action: 'archive' }), { code: 'native_operation_unsupported' });
+  await assert.rejects(manageOverviewSession(device, { ...target, action: 'remove' }), { code: 'native_operation_unsupported' });
+  const close = await call('sessionManage', { action: 'close' });
+  assert.equal(close.action, 'close');
+  assert.equal(close.historyPreserved, true);
+  assert.ok(messages.at(-1).list.some(item => item.id === thread));
+  assert.ok(!readLibrary().devin[thread].archived);
+  assert.ok(overviewSnapshot(device, target).sessions.some(item => item.threadId === thread));
   assert.deepEqual(requests, [
     ['_cognition.ai/session/rename', { sessionId: 'owned', title: 'Renamed' }],
     ['_cognition.ai/session/rename', { sessionId: 'owned', title: 'Overview title' }],
-    ['session/archive', { sessionId: 'owned', archived: true }],
   ]);
+});
+
+test('Fusion cleanup releases a supported Devin ACP binding and preserves its native history', async () => {
+  const runtime = new DevinAcpRuntime({ connect: async () => client });
+  const client = Object.assign(new EventEmitter(), {
+    info: { agentInfo: { version: '3000.16.16' }, agentCapabilities: { sessionCapabilities: { list: {}, close: {} } } },
+    async call(method, params) {
+      if (method === 'session/list') return { sessions: [{ sessionId: 'fusion-cleanup', cwd: root }] };
+      assert.equal(params.sessionId, 'fusion-cleanup');
+      if (method === 'session/load') {
+        this.emit('notification', { method: 'session/update', params: { sessionId: params.sessionId, update: {
+          sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'preserved native history' },
+          _meta: { 'cognition.ai/eventId': 'preserved-history' },
+        } } });
+        return { configOptions: [] };
+      }
+      assert.equal(method, 'session/close');
+      return {};
+    },
+  });
+  const project = fusionProject(root), candidate = newFusionRun(device, project, { app: 'devin' });
+  const binding = { id: 'main-release', role: 'main', app: 'devin', windowId: 'backend', project, created: true,
+    threadId: 'acp/devin-cli/fusion-cleanup' };
+  candidate.main.bindingId = binding.id;
+  candidate.bindings.push(binding);
+  const state = new FusionState({ store: { load: () => ({}), write() {} } });
+  state.initialize();
+  const run = state.create(candidate), agent = new FusionAgent();
+  const unregister = fusionProviders.register(createDevinFusion({ runtime }));
+  try {
+    await assert.rejects(agent.cleanupBinding(run, binding, { archiveOnly: true }), /native_session_archive_unsupported/);
+    const release = await agent.cleanupBinding(run, binding);
+    assert.equal(release.action, 'close');
+    assert.equal(release.historyPreserved, true);
+    assert.equal(run.effects[0].receipt.action, 'close');
+    const replay = await runtime.history(devinAcpBinding(device, root, binding.threadId));
+    assert.equal(replay.rows[0].nativeId, 'preserved-history');
+    assert.equal(replay.rows[0].blocks[0].text, 'preserved native history');
+    assert(!readLibrary().devin?.[binding.threadId]?.deleted);
+    assert.equal((await agent.cleanupBinding(run, binding)).action, 'close');
+  } finally { unregister(); agent.dispose(); }
 });
 
 test('ACP image capability and accepted receipt control attachment consumption', async () => {

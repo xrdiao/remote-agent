@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 assert(path.basename(homedir()).startsWith('.test-'));
 const load = file => import(pathToFileURL(path.join(process.env.CANDIDATE, file)).href);
 const { devinExecutable, DevinAcpClient } = await load('server/drivers/devin/acp/client.mjs');
+const { createDevinAcpDriver } = await load('server/drivers/devin/acp/driver.mjs');
 const { DevinAcpRuntime, devinAcp, devinAcpBinding, devinThread, devinReplayResult } = await load('server/drivers/devin/acp/state.mjs');
 const init = { protocolVersion: 1, agentInfo: { name: 'affogato', version: '3000.16.16' },
   agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, close: {} } } };
@@ -136,6 +137,8 @@ test('Devin persist-on-create closes the writer and replays native text and tool
 test('Devin late acceptance uses the prompt client ID and never submits twice', async () => {
   const { client, runtime, send } = fixture();
   const turn = await send('request-1');
+  await assert.rejects(runtime.setSetting(ref, 'permission', 'plan'), { code: 'session_busy_or_waiting' });
+  assert.equal(client.changedMode, 'accept-edits');
   client.user('different', 'wrong turn');
   assert.equal(await runtime.accepted(turn), false);
   client.user('request-1', 'synthetic');
@@ -147,6 +150,73 @@ test('Devin late acceptance uses the prompt client ID and never submits twice', 
   assert.equal(turn.output, 'verified reply');
   assert.equal(runtime.find(ref, 'request-1'), turn);
   await assert.rejects(send('request-1'), { code: 'operation_id_conflict' });
+  assert.equal(client.calls.filter(([method]) => method === 'session/prompt').length, 1);
+});
+
+test('Devin permissions can be the first acceptance event and keep numeric and string wire IDs distinct', async () => {
+  const { client, runtime, send } = fixture();
+  const turn = await send('early-permission');
+  const frame = id => ({ id, method: 'session/request_permission', params: { sessionId,
+    toolCall: { toolCallId: 'tool:' + typeof id }, options: [{ optionId: 'allow', kind: 'allow_once' }] } });
+  client.emit('request', frame(77));
+  client.emit('request', frame('77'));
+  assert.equal(await runtime.accepted(turn), true);
+  assert.equal(turn.pending.size, 2);
+  for (const request of turn.pending.values()) {
+    runtime.answer(turn, request.id, 'once');
+    assert.equal(client.calls.at(-1)[1], request.wireId);
+  }
+  runtime.cancel(turn);
+  client.end(turn.requestId, 'cancelled');
+  await turn.completion.promise;
+  assert.equal(turn.state, 'cancelled');
+});
+
+test('Devin native archive support depends on observed capabilities and stops retrying Method not found', async t => {
+  const { client, runtime } = fixture();
+  client.info = { ...init, agentInfo: { ...init.agentInfo, version: '3000.16.17' },
+    agentCapabilities: { ...init.agentCapabilities, sessionCapabilities: { archive: {} } } };
+  const driver = createDevinAcpDriver(runtime);
+  const invoke = client.call.bind(client);
+  let archiveCalls = 0;
+  t.mock.method(client, 'call', async (method, params) => {
+    if (method === 'session/list') return { sessions: [{ sessionId, cwd: project }] };
+    if (method === 'session/archive') {
+      archiveCalls++;
+      throw Object.assign(Error('Method not found'), { code: 'devin_acp_request_failed', rpcCode: -32601 });
+    }
+    return invoke(method, params);
+  });
+  assert((await driver.session.manageSession(ref, { action: 'actions' })).actions.includes('archive'));
+  await assert.rejects(driver.session.manageSession(ref, { action: 'archive' }),
+    { code: 'native_operation_unsupported', rpcCode: -32601 });
+  await assert.rejects(driver.session.manageSession(ref, { action: 'archive' }), { code: 'native_operation_unsupported' });
+  assert.equal(archiveCalls, 1);
+  assert(!(await driver.session.manageSession(ref, { action: 'actions' })).actions.includes('archive'));
+});
+
+test('Devin session close failure preserves an unrelated prompt on the shared client', async t => {
+  const { client, runtime } = fixture();
+  const other = 'second-session', second = devinAcpBinding('paired-test', project, devinThread(other));
+  const call = client.call.bind(client);
+  let closeFails = true;
+  t.mock.method(client, 'call', async (method, params, opts) => {
+    if (method === 'session/list') return { sessions: [{ sessionId, cwd: project }, { sessionId: other, cwd: project }] };
+    if (method === 'session/close' && params.sessionId === sessionId && closeFails)
+      throw Object.assign(Error('close timed out'), { code: 'devin_acp_receipt_timeout', outcomeUnknown: true });
+    return call(method, params, opts);
+  });
+  const turn = await runtime.start(second, { requestId: 'shared-running', content: [message('fixture')] });
+  assert.deepEqual((await runtime.history(ref)).rows, []);
+  assert.equal(runtime.owns(turn), true);
+  assert(!client.closed);
+  await assert.rejects(runtime.history(ref), { code: 'native_session_claimed' });
+  closeFails = false;
+  assert.equal((await runtime.changeSession(ref, 'close')).historyPreserved, true);
+  client.end(turn.requestId);
+  await turn.completion.promise;
+  assert.equal(turn.state, 'completed');
+  assert.equal(runtime.releasePending.size, 0);
   assert.equal(client.calls.filter(([method]) => method === 'session/prompt').length, 1);
 });
 

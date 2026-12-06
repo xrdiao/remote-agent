@@ -1,3 +1,4 @@
+import { claudeQuotaIdentity } from './quota.mjs';
 import { timing } from '../../task-timing.mjs';
 import fs from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -5,7 +6,7 @@ import path from 'node:path';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import { diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { TaskAdapterError } from '../../agent/task-adapter.mjs';
-import { claudeProfileReason, cliOption, loadClaudeSdk, readClaudeAgents, readClaudeAuthStatus, readClaudeCliVersion } from './sdk.mjs';
+import { claudeProfileReason, cliOption, loadClaudeSdk, readClaudeAgents, readClaudeAuthStatus, readClaudeCliVersion, openClaudeMetadataQuery } from './sdk.mjs';
 import { claudeSdkCompatibility } from './compatibility.mjs';
 import { authenticationMessage, CLAUDE_AUTH_FAILURE, contentText, matchesPrompt, matchesUser, questionAnswers, requestSnapshot, terminalState, UUID } from './protocol.mjs';
 import { claudeReceipts } from './receipts.mjs';
@@ -146,7 +147,12 @@ class ClaudeTurn {
         iterations: Number.isSafeInteger(frame.value.iterations) ? frame.value.iterations : null };
     if (this.yielded && frame.type === 'rate_limit_event' && frame.rate_limit_info) {
       const { status, resetsAt, utilization, rateLimitType } = frame.rate_limit_info;
-      this.rateLimit = { status, resetsAt, utilization, rateLimitType, observedAt: Date.now() };
+      const event = this.rateLimit = { status, resetsAt, utilization, rateLimitType, observedAt: Date.now() };
+      if (typeof this.query?.accountInfo === 'function')
+        this.query.accountInfo().then(info => {
+          Object.defineProperty(event, 'quotaIdentity', { value: claudeQuotaIdentity(info) });
+        }, () => {});
+
     }
     if (frame.type === 'system' && frame.subtype === 'init') {
       this.capabilities = new Set(Array.isArray(frame.capabilities) ? frame.capabilities : []);
@@ -584,15 +590,11 @@ export class ClaudeState {
   }
 
   async #readMetadata(directory, profile) {
-    const { sdk, executable } = await this.runtime();
+    const runtime = await this.runtime();
     const cwd = await claudeDirectory(directory);
-    const idle = Promise.withResolvers();
-    const query = sdk.query({ prompt: (async function* () { await idle.promise; })(), options: {
-      cwd, pathToClaudeCodeExecutable: executable.pathToClaudeCodeExecutable, settingSources: ['user', 'project', 'local'],
-      ...(profile?.model && { model: profile.model }),
-      persistSession: false, strictMcpConfig: true, settings: { disableAllHooks: true }, permissionMode: 'default',
-      canUseTool: async () => denial('Metadata only'),
-    } });
+    const { query, close } = openClaudeMetadataQuery(runtime, {
+      cwd, settingSources: ['user', 'project', 'local'], ...(profile?.model && { model: profile.model }),
+    });
     this.#compatibility.query(query);
     let timer;
     try {
@@ -628,8 +630,7 @@ export class ClaudeState {
         ...(native.fast_mode_disabled_reason && { fastDisabledReason: native.fast_mode_disabled_reason }) };
     } finally {
       clearTimeout(timer);
-      idle.resolve();
-      try { query.close(); } catch {}
+      close();
     }
   }
 

@@ -2,7 +2,7 @@
 // legacy transport code stays behind the Task Adapter binding.
 import { withSessionMutation } from '../../session/mutation.mjs';
 import { compatibilityReport } from '../../drivers/compatibility.mjs';
-import { diagnosticEvent, taskDiagnostic, withTaskDiagnostic } from '../../agent/task-diagnostics.mjs';
+import { currentTaskDiagnostic, diagnosticEvent, taskDiagnostic, withTaskDiagnostic } from '../../agent/task-diagnostics.mjs';
 import { AGENT_REGISTRY } from '../../agents/registry.mjs';
 import { executionAgentIds, taskAddressCapability } from '../../agents/definitions.mjs';
 import { TaskAdapterError, hasExactEvidence, sameBinding, taskBinding } from '../../agent/task-adapter.mjs';
@@ -412,14 +412,33 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
         queue: 'queueAction', session_actions: 'manageSession', manage_session: 'manageSession',
       }[args.action];
       const { adapter, binding, context } = selected(args.app, operation, device, args, auth, deps);
-      if (args.action === 'manage_session' && args.session_action === 'archive') {
-        const { archiveFusionAttemptSession } = await import('../../fusion/attempt-archive.mjs');
-        const archived = await archiveFusionAttemptSession(args, auth);
-        if (archived) return archived;
+      const action = { set_setting: 'set_session_setting', manage_session: 'manage_session', queue: 'queue_action' }[args.action];
+      const run = async () => {
+        if (args.action === 'manage_session' && args.session_action === 'archive') {
+          const { archiveFusionAttemptSession } = await import('../../fusion/attempt-archive.mjs');
+          const archived = await archiveFusionAttemptSession(args, auth);
+          if (archived) return archived;
+        }
+        if (operation === 'queueAction' && args.queue_action !== 'clear' && !args.queue_id)
+          throw new TaskAdapterError('definitely_not_applied', 'invalid_args');
+        const apply = () => adapter[operation](binding, args, context);
+        return operation === 'queueAction' && args.queue_action !== 'read'
+          ? withSessionMutation(binding, 'mcp', apply) : apply();
+      };
+      const trace = currentTaskDiagnostic();
+      if (!trace || !action) return run();
+      const details = { action, transport: binding.transportId, window_id: binding.windowId, thread_id: binding.threadId };
+      diagnosticEvent('selection', details);
+      try {
+        const result = await run();
+        const confirmation = result?.state?.toLowerCase() ?? (result?.confirmed || result?.ok ? 'confirmed' : 'acknowledged');
+        diagnosticEvent('receipt', { ...details, confirmation, reason: result?.reason });
+        return result;
+      } catch (error) {
+        diagnosticEvent('receipt', { ...details, confirmation: error.outcomeUnknown ? 'pending' : 'failed',
+          reason: error, acp: error.acpDiagnostic });
+        throw error;
       }
-      const run = () => adapter[operation](binding, args, context);
-      return operation === 'queueAction' && args.queue_action !== 'read'
-        ? withSessionMutation(binding, 'mcp', run) : run();
     },
   };
 }

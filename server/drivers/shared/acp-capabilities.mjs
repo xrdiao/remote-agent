@@ -3,7 +3,7 @@
 const capabilityActions = {
   create_session: 'create_session', create_task: 'create_task', send: 'send', read: 'read_history',
   progress: 'send', cancel: 'cancel', approve: 'approve', approvals: 'approve', questions: 'question',
-  queue: 'queue', model: 'read_settings', effort: 'effort', fast: 'fast', steer: 'steer',
+  queue: 'queue', archive: 'archive', close: 'close', model: 'read_settings', effort: 'effort', fast: 'fast', steer: 'steer',
 };
 
 export function mergeAcpCapabilities(desktop, native, { app, transport, address, desktopTransport, preferDesktop }) {

@@ -91,11 +91,11 @@ export const definitions=[
     attachments:{type:'array',maxItems:4,items:text(256000),description:'Claude direct send only. Inline PNG/JPEG/GIF/WebP or UTF-8 text data URLs.'},
     file_references:{type:'array',maxItems:8,items:text(1024),description:'Claude direct send only. Relative paths in the bound project, read through native approval.'}}, [...Object.keys(sess),'message','operation_id'],mutation),
   tool('read_session_setting','Read native model/effort/fast candidates and checked values through the phone control path.',{...windowSession,...setting}),
-  tool('set_session_setting','Set an exact advertised candidate and read it back. Settings apply to the next submission, including while a turn runs.',{...windowSession,...setting,value:text(180),...operation},mutation),
+  tool('set_session_setting','Set an exact advertised candidate and read it back. Some transports require an idle session.',{...windowSession,...setting,value:text(180),...operation},mutation),
   tool('list_session_actions','Read the same native session management actions as the phone overview.',sess),
   taskTool('manage_session','Manage a session using its advertised native actions. Close releases runtime resources and preserves history.',{...sess,action:{type:'string',enum:['rename','archive','delete','fork','close']},name:taskOptional(80),up_to_message_id:{type:'string',pattern:mcpOperationUuid.source},...operation},[...Object.keys(sess),'action','operation_id'],mutation),
   tool('read_session_queue','Read the exact session queue. Claude reports the RA next-turn queue.',windowSession),
-  taskTool('queue_action','Operate an exact queue item. Claude sends in the next available turn through the RA queue.',{...windowSession,action:{type:'string',enum:['read','edit','send','remove']},queue_id:text(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','queue_id','operation_id'],mutation),
+  taskTool('queue_action','Operate an exact queue item or clear waiting items when advertised. Send follows the delivery mode returned by the queue provider.',{...windowSession,action:{type:'string',enum:['read','edit','send','remove','clear']},queue_id:taskOptional(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','operation_id'],mutation),
   diagnosticsRead,
   tool('operation_status','Read the original operation receipt by operation_id. Use get_task on its task_id for current task state. For UNKNOWN read only the original IDs and use newly verified native evidence to resolve it.',operation),
   tool('list_files','List directory entries, relative to the paired computer root.',file),
@@ -204,6 +204,7 @@ export function checkArgs(def,args) {
       ||value.includes('\0')||schema.pattern&&!new RegExp(schema.pattern).test(value)
       ||schema.enum&&!schema.enum.includes(value))throw Error('invalid_'+name);
   }
+  if (def.name === 'queue_action' && args.action !== 'clear' && !args.queue_id) throw Error('invalid_queue_id');
   if (def.name === 'read_task_diagnostics' && Boolean(args.task_id) === Boolean(args.operation_id))
     throw Error('invalid_diagnostic_selector');
   if (def.name === 'send_message' && !agentDefinitions[args.app]?.task?.imageOnlyInput && !args.message.trim()) throw Error('invalid_message');

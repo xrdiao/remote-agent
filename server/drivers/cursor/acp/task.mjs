@@ -275,11 +275,11 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
     subscribeSignals: (_context, notify) => driver.events.subscribe((binding, turn, terminal) =>
       notify({ app, binding, nativeMessageId: turn?.accepted ? turn.requestId : undefined, changed: true, terminal })),
     async readSettings(binding, args, context) {
-      return driver.settings.readSettings(await checked(binding, context, false), args.kind);
+      return driver.settings.readSettings(await checked(binding, context, false), args.kind).then(setting => ({ ...setting, applies: 'requires_idle' }));
     },
     async updateSettings(binding, args, context) {
       const exact = await checked(binding, context, true);
-      return { ...await driver.settings.updateSettings(exact, args.kind, args.value, forWrite(exact, context)), state: 'CONFIRMED' };
+      return { ...await driver.settings.updateSettings(exact, args.kind, args.value, forWrite(exact, context)), state: 'CONFIRMED', applies: 'requires_idle' };
     },
     async manageSession(binding, args, context) {
       const exact = await checked(binding, context, args.action !== 'session_actions');
@@ -288,12 +288,12 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
     },
     async readQueue(binding, _args, context) {
       const exact = await checked(binding, context, false);
-      return { app, thread_id: exact.threadId, window_id: exact.windowId, queued: queue.list(exact) };
+      return { app, thread_id: exact.threadId, window_id: exact.windowId, queued: queue.list(exact), capabilities: queue.capabilities };
     },
     async queueAction(binding, args, context) {
       const exact = await checked(binding, context, args.queue_action !== 'read');
       const row = queue.action(exact, args.queue_id, args.queue_action, args.text);
-      return { ...row, queue_id: row.id, queued: row.state === 'QUEUED' };
+      return args.queue_action === 'clear' ? row : { ...row, queue_id: row.id, queued: row.state === 'QUEUED' };
     },
   };
 }

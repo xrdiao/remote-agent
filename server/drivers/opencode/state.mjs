@@ -8,6 +8,7 @@ import { withOperation } from '../../operations.mjs';
 import { invalidateSelection, readState, saveState } from '../../../lib/auth.mjs';
 import { rememberSessionMessage } from '../../../lib/session-library.mjs';
 import { isAbortedOpenCodeRequest } from './requests.mjs';
+import { openCodeQuestionCard } from './questions.mjs';
 import { chatImageReaders } from '../../page/chat-image-sources.mjs';
 
 const { markdownImageSources } = chatImageReaders();
@@ -468,7 +469,7 @@ export class OpenCodeState {
     for (const p of permissions) items.push({ i: 'permission:' + p.id, k: 'tool', src: 'opencode', kind: 'command',
       t: '请求批准：' + p.permission, cmd: p.patterns.join('\n'), output: [this.approvalErrors.get(p.id), p.metadata.diff].filter(Boolean).join('\n'),
       b: ['允许一次', '拒绝'], actions: ['once', 'reject'], keep: true });
-    for (const q of questions) items.push({ i: 'question:' + q.id, k: 'opencodeQuestion', requestID: q.id, questions: q.questions, keep: true });
+    for (const q of questions) items.push(openCodeQuestionCard(q));
     const selected = this.selection(id), model = this.models.get(selected.key), status = this.statuses.get(id);
     if (status?.error) items.push({ i: id + ':status', k: 'notice', t: status.error });
     if (status?.type === 'retry') items.push({ i: id + ':retry', k: 'notice', live: true,

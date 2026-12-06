@@ -198,5 +198,50 @@ test('Devin ACP-only capabilities and sessions survive a closed Desktop, without
   assert.equal(report.sessions[0].transport, 'devin:acp');
   assert.equal(report.sessions[0].capabilities.steer, false);
   assert.equal(report.sessions[0].capabilities.questions, true);
-  assert.equal(report.sessions[0].actions.archive.available, true);
+  // Devin ACP 3000.16.16 has no archive RPC. Keep its capability separate from Desktop.
+  assert.equal(report.sessions[0].actions.archive.status, 'unsupported');
+  assert.equal(report.sessions[0].actions.close.available, true);
+});
+
+test('ACP paging projects emitted rows with a scoped cursor and acknowledges both terminal and failed reads', async () => {
+  const scroll = nativeRoute({ app: 'devin', nativeTransport: 'backend' }, 'scrollChat');
+  const rows = Array.from({ length: 164 }, (_, order) => ({ id: 'message-' + order, role: 'assistant', blocks: [] }));
+  const emitted = [];
+  const view = { app: 'devin', deviceId: device.id, nativeProject: projectPath, threadId: thread,
+    windowId: 'backend', acpWindowView: { history: { rows, config: { effort: { value: 'high' } } }, count: 80 },
+    selectionKey: () => 'devin|backend|' + thread, emit: value => emitted.push(value) };
+  const chat = devinAcpChat(exact, view.acpWindowView.history, undefined);
+  assert.equal(chat.historyCursor, 'message-84');
+  assert.equal(chat.effort, 'high');
+  assert.deepEqual(chat.queueCapabilities, { read: true, edit: 'inPlace', clear: true, send: 'onIdle', steer: false });
+  const read = (requestId, cursor) => scroll.call(view, { history: true, requestId, cursor, sel: view.selectionKey() });
+  await read('first-page', chat.historyCursor);
+  assert.equal(emitted[0].t, 'historyPage');
+  assert.deepEqual(emitted[0].items.map(item => item.order), Array.from({ length: 80 }, (_, index) => index + 4));
+  assert.deepEqual(emitted[1], { t: 'historyDone', sel: view.selectionKey(), thread, requestId: 'first-page',
+    hasMore: true, earlier: true, cursor: 'message-4', before: 'message-4', ok: true });
+  await read('last-page', emitted[1].cursor);
+  assert.deepEqual(emitted[2].items.map(item => item.i), ['message-0', 'message-1', 'message-2', 'message-3']);
+  assert.equal(emitted[3].hasMore, false);
+  await read('bad-cursor', 'different');
+  assert.equal(emitted[4].t, 'historyDone');
+  assert.equal(emitted[4].requestId, 'bad-cursor');
+  assert.equal(emitted[4].ok, false);
+});
+
+test('ACP clear persists only exact waiting items and idle-send acknowledges scheduling', async () => {
+  const file = path.join(home, 'fixture-devin-queue-clear.json');
+  const queue = createDevinAcpQueue({ runtime: { emit() {} }, file, paired: () => true });
+  const other = { ...exact, threadId: thread + '-other' };
+  const waiting = 'waiting-id', uncertain = 'unknown-id';
+  await fs.writeFile(file, JSON.stringify([{ binding: exact, text: 'in flight', id: uncertain, state: 'SUBMITTING' }]));
+  queue.enqueue(exact, { requestId: waiting, text: 'original' });
+  queue.enqueue(other, { requestId: 'other-id', text: 'other' });
+  assert.equal(queue.action(exact, waiting, 'read').t, 'original');
+  assert.equal(queue.action(exact, waiting, 'edit', 'edited').t, 'edited');
+  assert.equal(queue.action(exact, waiting, 'send').disposition, 'onIdle');
+  assert.deepEqual(queue.action(exact, '', 'clear'), { removedIds: [waiting], state: 'CONFIRMED' });
+  assert.deepEqual(queue.action(exact, '', 'clear').removedIds, []);
+  assert.deepEqual(queue.list(exact).map(row => [row.id, row.state]), [[uncertain, 'UNKNOWN']]);
+  assert.equal(queue.list(other)[0].state, 'QUEUED');
 });

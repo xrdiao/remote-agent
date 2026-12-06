@@ -780,9 +780,10 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     $('older').disabled = false;
     $('historyStatus').hidden = true;
   }
-  if (chat && !historyExpanded && (currentApp === 'cursor' || Number.isFinite(chat.historyBefore)))
-    historyCursor = chat.historyBefore ?? null;
-  if (chat?.earlier === true && (!['codex', 'cursor'].includes(currentApp) || !historyExpanded)) historyAtEnd = false;
+  if (chat && !historyExpanded) {
+    historyCursor = chat.historyCursor ?? chat.historyBefore ?? null;
+    if (typeof chat.earlier === 'boolean') historyAtEnd = !chat.earlier;
+  }
   const paged = currentApp === 'codex' && Number.isFinite(chat?.historyBefore) && !stale && !previousStale;
   if (chat && previous?.thread === chat.thread && (historyExpanded || paged) && !chat.windowed) {
     const updates = new Map(chat.items.map(it => [it.i, it]));
@@ -803,7 +804,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
       if (!followingChat()) for (const el of itemsEl.children) keep.add(el.dataset.i);
       merged = merged.filter(item => keep.has(String(item.i)));
     }
-    chat = { ...chat, items: merged, ...(currentApp === 'devin' && historyExpanded && historyCursor !== null ? { earlier: historyCursor > 0 } : {}) };
+    chat = { ...chat, items: merged };
   }
   if ((chatTouching || chatMomentum || chatScrolling || turnNavPointer?.dragging) && chat && previous?.thread === chat.thread) {
     setRenderedChat(chat);
@@ -871,10 +872,6 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     noteSwitch(chat);
     return;
   }
-  const nativeHistory = currentApp === 'cursor' ? typeof chat.earlier === 'boolean'
-    : currentApp === 'devin' && Number.isFinite(chat.historyBefore);
-  if (SC.key && V.all.length && !nativeHistory)
-    $('older').hidden = Math.min(...V.all.map(it => acpNum(it.i)).filter(n => n >= 0), Infinity) <= 0;
   $('older').hidden ||= historyAtEnd;
   $('cachedMore').hidden = !V.older;
   $('cachedMore').textContent = `↑ 显示更早的本地记录（${V.older} 条）`;
@@ -1040,57 +1037,73 @@ function sendQuestion(message) {
   }
   const key = nativeCardKey(questionScope(), request ? 'request:' + request.id : listQuestionKey(qnState));
   if (nativeCardLocked(nativeCardStates.get(key))) return;
-  const requestId = crypto.randomUUID(), operationId = crypto.randomUUID();
-  const answerKey = request ? [currentComputer()?.id || '', viewSel, 'chat', request.id].join('|') : '';
-  questionSubmissions.set(requestId, { key, answerKey, message, operationId });
+  const requestId = message.clientRequestId || crypto.randomUUID(), operationId = crypto.randomUUID();
+  questionSubmissions.set(requestId, { key, message, operationId });
   nativeCardFeedback(key, 'pending', questionIsPermission(request) ? '正在提交审批…' : '正在提交回答…');
   try {
     if (send({ ...message, requestId, operationId })) return;
   } catch {}
   finishQuestion({ requestId, ok: false, error: '连接已断开，操作未发送' });
 }
+function composerQuestionCard(key) {
+  return [...$('qnBar').querySelectorAll('[data-native-card]')].find(card => card.nativeKey === key);
+}
+function questionComposerInput(card) {
+  return card?.querySelector('[data-question-value], [data-question-custom]');
+}
 function setQuestionCompose(id) {
-  if (questionCompose?.id === id && questionCompose.sel === viewSel || !questionCompose && !id) return;
-  if (mode !== 'chat') { questionCompose = id ? { id, sel: viewSel } : null; updateAppText(); updateSendMode(); return; }
-  saveDraft();
-  questionCompose = id ? { id, sel: viewSel } : null;
-  restoreDraft();
+  const key = id && nativeCardKey(questionScope(), 'request:' + id);
+  if (questionCompose?.key === key || !questionCompose && !id) return;
+  if (mode === 'chat') saveDraft();
+  questionCompose = id ? { id, sel: viewSel, key } : null;
+  if (mode === 'chat') {
+    restoreDraft();
+    const input = questionComposerInput(composerQuestionCard(key));
+    if (input) syncQuestionComposerFromCard(input);
+  }
   updateAppText();
   updateSendMode();
 }
+function syncQuestionComposerFromCard(input) {
+  if (mode !== 'chat' || !questionCompose) return;
+  const card = input.closest('[data-native-card]');
+  if (card.nativeKey !== questionCompose.key || questionComposerInput(card) !== input || text.value === input.value) return;
+  text.value = input.value;
+  MN.value = text.value;
+  autosize();
+}
+function syncQuestionCardFromComposer() {
+  if (!questionCompose || questionCompose.sel !== viewSel || mode !== 'chat') return;
+  const card = composerQuestionCard(questionCompose.key), input = questionComposerInput(card);
+  if (!input || input.value === text.value || input.matches(':disabled')) return;
+  input.value = text.value;
+  captureNativeCard(card, input);
+}
 function submitQuestionCompose() {
   const request = qnState?.requests?.find(r => r.id === questionCompose?.id);
-  if (!request) return status('当前问题已结束，请确认后再发送', false);
-  if (!text.value.trim()) return;
-  saveDraft();
-  sendQuestion({ t: 'codexRequest', id: request.id, n: request.buttons.length - 1, fields: [{ n: 0, value: text.value }] });
+  const card = composerQuestionCard(questionCompose?.key);
+  if (!request || !card) return status('当前问题已结束，请确认后再发送', false);
+  const submit = nativeRequestContract(request).actions.find(button => button.role === 'submit' && !button.disabled);
+  if (!submit) return;
+  syncQuestionCardFromComposer();
+  const action = questionRequestAction(card, request, submit.n);
+  if (action) sendQuestion({ t: 'codexRequest', ...action });
 }
 function finishQuestion(message) {
   const pending = questionSubmissions.get(message.requestId);
   if (!pending) return;
   questionSubmissions.delete(message.requestId);
   desktopOperations.remove(pending.operationId);
-  const id = pending.message.id;
   const selectionOnly = message.selectionOnly || pending.message.t === 'question' && pending.message.part === 'option';
   const advanced = message.advanced || pending.message.t === 'question' && ['prev', 'next'].includes(pending.message.part);
   const submitted = message.ok && !advanced && !selectionOnly;
-  if (submitted && pending.answerKey) { drafts.delete(pending.answerKey); draftMentions.delete(pending.answerKey); }
   if (!nativeCardStates.has(pending.key)) return;
   const state = message.unknown ? 'unknown' : !message.ok ? 'error' : submitted ? 'sent' : 'updated';
   nativeCardFeedback(pending.key, state, message.error || (message.unknown ? '回答结果未确认，请核对原生问题'
-    : !message.ok ? '操作提交失败' : selectionOnly ? '选项已更新' : advanced ? '题目已切换' : '已提交'));
-  const request = qnState?.requests?.find(row => row.id === id);
-  if (!submitted || !request || pending.key !== nativeCardKey(questionScope(), 'request:' + id)) return;
-  if (questionCompose?.id === id) {
-    if (mode === 'chat') text.value = '';
-    setQuestionCompose(null);
-    drafts.delete(pending.answerKey); draftMentions.delete(pending.answerKey);
-  }
-  if (id.startsWith('async:') && (pending.message.advance || pending.message.n >= request.buttons.length - 2))
-    renderQuestions({ ...qnState, requests: qnState.requests.filter(row => row.id !== id) });
+    : !message.ok ? '操作提交失败' : selectionOnly ? '选项已更新' : advanced ? '题目已切换' : '已提交，等待原生确认'));
 }
 function questionIsPermission(request) {
-  return request && /^(approval:|devin-permission:)/.test(request.id);
+  return !!request && nativeRequestContract(request).kind === 'approval';
 }
 function chatQuestionState(chat, stale, app) {
   if (!chat || stale || app === 'fusion') return null;
@@ -1101,7 +1114,7 @@ function chatQuestionState(chat, stale, app) {
     : ownsQuestions && questions?.list?.length && (!chat.readonly || app === 'cursor' && questions.id);
   const formIds = questions?.src === app ? questions.ids : null;
   const nativeItems = (chat.items || []).filter(item =>
-    chat.waiting && item.k === 'opencodeQuestion' && item.requestID && item.questions?.length
+    chat.waiting && item.k === 'opencodeQuestion' && item.requestID && (item.fields || item.questions?.length)
       && (Array.isArray(formIds) ? formIds.includes(item.requestID) : app === 'opencode' && ownsQuestions)
     || (chat.waiting || item.approvalId) && item.src === app && nativePermissionKey(item));
   return visible || nativeItems.length ? { ...(visible && questions), nativeItems } : null;
@@ -1128,7 +1141,8 @@ function renderQuestions(qs) {
   if (!chatStale && !selectedConversation.navigation)
     syncNativeCards(scope, new Set(keys.map(key => nativeCardKey(scope, key))));
   const requests = qs?.requests || [];
-  setQuestionCompose(requests.find(r => r.id === questionCompose?.id && questionCompose.sel === viewSel)?.id || null);
+  if (questionCompose && !requests.some(r => questionCompose.key === nativeCardKey(scope, 'request:' + r.id) && questionComposerField(r)))
+    setQuestionCompose(null);
   bar.classList.toggle('codex', !!qs?.codex);
   const sig = JSON.stringify(qs);
   if (!viewChanged && sig === qnSig && (!qs || bar.classList.contains('show') && bar.querySelector('.qnCard'))) return;
@@ -1149,66 +1163,51 @@ function renderQuestions(qs) {
     : hasQuestions ? `${qs.devin ? 'Devin' : 'Agent'} 在问你${qs.pager ? `<span class="qnCount">${qs.pager.cur}/${qs.pager.total}</span>` : ''}` : '等待你审批';
   const requestHtml = requests.map(request => nativeRequestHtml(request,
     n => `data-request="${esc(request.id)}" data-action="${n}"`,
-    { choices: qs.src === 'devin' || request.kind === 'question', expanded: !viewChanged && expanded.has(request.id) })).join('');
+    { composer: true, expanded: !viewChanged && expanded.has(request.id) })).join('');
   const itemsHtml = nativeItems.map(item => item.k === 'opencodeQuestion' ? openCodeQuestionHtml(item)
     : permissionCardHtml(nativePermissionKey(item), item.cmd || item.t || '', item.output, buttonsHtml(item.b, item.btnItem || item.i, item.actions))).join('');
-  const listHtml = qs.list?.length ? listQuestionHtml(qs, (part, qi, oi, free) => part === 'option'
-    ? free ? `data-qfree="${qi}:${oi}"` : `data-qi="${qi}" data-oi="${oi}"`
-    : part === 'text' ? 'data-qanswer' : `data-qpart="${part}"`) : '';
+  const listHtml = qs.list?.length ? listQuestionHtml(qs, (part, qi = 0, oi = 0) =>
+    `data-question-list data-part="${part}" data-qi="${qi}" data-oi="${oi}"`) : '';
   bar.innerHTML = questionCard(title, requestHtml + itemsHtml + listHtml, open);
   bar.classList.add('show');
   bindNativeCards(bar, scope, focus);
-  bar.querySelectorAll('[data-request][data-field]').forEach(field => { if (field.value) updateQuestionSubmit(field); });
+  if (questionCompose) {
+    const input = questionComposerInput(composerQuestionCard(questionCompose.key));
+    if (input) syncQuestionComposerFromCard(input);
+  }
   updateComposeCompact();
   if (document.body.classList.contains('kb')) fitViewport();
 }
-function updateQuestionSubmit(field) {
-  const request = qnState?.requests?.find(row => row.id === field.dataset.request);
-  if (!request?.id.startsWith('async:') || request.buttons.every(button => button.disabled)) return;
-  const submit = field.closest('[data-native-card]').querySelector('.qnAct button:last-child');
-  if (submit) submit.disabled = !field.value.trim();
-}
-$('qnBar').addEventListener('input', e => {
-  if (e.target.matches('[data-request][data-field]')) updateQuestionSubmit(e.target);
-});
-$('qnBar').addEventListener('change', e => {
-  const field = e.target.closest('[data-field]');
+$('qnBar').addEventListener('change', event => {
+  const option = event.target.closest('[data-list-option]');
+  if (option) return sendListQuestion(option);
+  const field = event.target.closest('.question-field[data-request]');
   const request = qnState?.requests?.find(row => row.id === field?.dataset.request);
-  if (!request || !authed || !windowReady || chatStale || selectedConversation.navigation
-      || qnState.src === 'devin' || request.id.startsWith('async:') || request.submitOnly) return;
-  const changed = questionRequestFields(field.closest('[data-native-card]')).find(row => row.n === Number(field.dataset.field));
-  send({ t: 'codexRequest', id: request.id, field: changed.n, value: changed.value });
+  if (!request || !authed || !windowReady || chatStale || selectedConversation.navigation || nativeRequestContract(request).submitOnly) return;
+  const { n, value } = readQuestionField(field);
+  send({ t: 'codexRequest', id: request.id, field: n, value });
 });
 $('qnBar').onclick = e => {
   const b = e.target.closest('button');
   if (!b || b.matches(':disabled')) return;
-  if (b.dataset.request && b.dataset.action !== undefined) {
-    const id = b.dataset.request, n = Number(b.dataset.action);
-    const request = qnState?.requests?.find(row => row.id === id);
-    if (!request) return;
-    const asyncInput = id.startsWith('async:');
-    const fields = !asyncInput || n === request.buttons.length - 1 ? questionRequestFields(b.closest('[data-native-card]')) : [];
-    return sendQuestion({ t: 'codexRequest', id, n, fields, ...(asyncInput && n < request.buttons.length - 2 && { advance: true }) });
-  }
-  if (b.dataset.qpart) return sendQuestion({ t: 'question', part: b.dataset.qpart });
-  if (b.dataset.qfree) {
-    const [qi, oi] = b.dataset.qfree.split(':').map(Number);
-    return sendQuestion({ t: 'question', qi, oi, part: 'option', text: b.previousElementSibling.value });
-  }
-  if ('qanswer' in b.dataset) {
-    const answer = b.previousElementSibling.value.trim();
-    if (answer) sendQuestion({ t: 'question', part: 'text', text: answer });
+  if (b.dataset.questionCompose) {
+    setQuestionCompose(questionCompose?.id === b.dataset.questionCompose ? null : b.dataset.questionCompose);
+    if (questionCompose) text.focus();
     return;
   }
-  if (b.dataset.qi) sendQuestion({ t: 'question', qi: Number(b.dataset.qi), oi: Number(b.dataset.oi), part: 'option' });
+  if (b.dataset.request && b.dataset.action !== undefined) {
+    const request = qnState?.requests?.find(row => row.id === b.dataset.request);
+    if (!request) return;
+    const action = questionRequestAction(b.closest('[data-native-card]'), request, Number(b.dataset.action));
+    if (action) sendQuestion({ t: 'codexRequest', ...action });
+    return;
+  }
+  if ('questionList' in b.dataset) sendListQuestion(b);
 };
-$('qnBar').addEventListener('keydown', e => {
-  if (e.key !== 'Enter' || e.isComposing || !e.target.matches('input') || e.target.closest('.qnChoices, [data-opencode-question]')) return;
-  e.preventDefault();
-  if (e.target.dataset.request?.startsWith('async:')) return e.target.closest('.qnRequest').querySelector('.qnAct button:last-child').click();
-  if ('field' in e.target.dataset) { e.target.blur(); return; }
-  e.target.nextElementSibling?.click();
-});
+function sendListQuestion(control) {
+  const action = listQuestionAction(control);
+  if (action) sendQuestion({ t: 'question', ...action });
+}
 
 async function submitPermission(button) {
   const card = button.closest('[data-native-card]'), key = card.nativeKey, { item, actionId, actionLabel } = button.dataset;
@@ -1260,21 +1259,27 @@ function queuedMessages(queued = chatStale ? [] : lastChat?.queued || [], qCount
   const pending = pendingEchoes.filter(p => p.kind === 'queue' && echoInSelection(p) && !p.represented);
   const nativeCount = Math.max(queued.length, devin ? qCount || 0 : 0);
   const count = queued.length ? nativeCount + pending.length : Math.max(nativeCount, pending.length);
-  return { count, pending, queued, devin, raQueue: lastChat?.raQueue || currentApp === 'claude' };
+  const raQueue = lastChat?.raQueue || currentApp === 'claude';
+  const capabilities = lastChat?.queueCapabilities || {
+    clear: false, send: raQueue ? 'onIdle' : 'interrupt', steer: true, ...agentUi[currentApp]?.queue,
+    edit: supportsCapability('queueEdit') ? agentUi[currentApp]?.queue?.edit ?? 'inPlace' : false,
+  };
+  return { count, pending, queued, devin, raQueue, capabilities };
 }
-function queuedMessagesHtml({ count, pending, queued, devin, raQueue }) {
+function queuedMessagesHtml({ count, pending, queued, devin, raQueue, capabilities }) {
   return pending.map(p => `<div class="q pending"><span class="qt">${esc(p.text)}</span><span class="sub">${I18N.tr(p.syncing ? '正在同步…' : p.confirmed ? '已排队' : p.unknown ? '发送结果待确认' : '发送中…')}</span></div>`).join('')
     + queued.map(q => `<div class="q"><span class="qt">${esc(q.t || '(空)')}</span>`
       + (raQueue && q.state !== 'QUEUED' ? `<span class="sub">${q.state === 'UNKNOWN' ? '原消息结果待核对' : q.queue === 'native_next' ? '等待原生轮次回执' : '正在晋升'}</span>`
         + (q.state === 'NATIVE_QUEUED' ? ibtn('x', '撤回原生排队项', `data-q="${esc(q.id)}" data-a="remove"`, 'del') : '') + '</div>'
-        : (supportsCapability('queueEdit') ? ibtn('edit', devin ? '从队列取出，放回输入框' : '修改', `data-q="${esc(q.id)}" data-a="edit"`) : '')
-      + ibtn('enter', devin ? (q.sendDisabled ? '当前原生队列无法立即发送' : '从原生队列立即发送') : raQueue ? '空闲后发送' : '打断当前这一轮，立刻发送',
-        `data-q="${esc(q.id)}" data-a="send"${devin && q.sendDisabled ? ' disabled' : ''}`)
-      + (q.steerRun ? ibtn('plus', I18N.tr('立即追加'), `data-q="${esc(q.id)}" data-a="steer" data-run="${esc(q.steerRun)}"`) : '')
+        : (capabilities.edit ? ibtn('edit', capabilities.edit === 'takeBack' ? '从队列取出，放回输入框' : '修改', `data-q="${esc(q.id)}" data-a="edit"`) : '')
+      + (capabilities.send ? ibtn('enter', capabilities.send === 'onIdle' ? '空闲后发送'
+        : q.sendDisabled ? '当前原生队列无法立即发送' : capabilities.send === 'immediate' ? '从原生队列立即发送' : '打断当前这一轮，立刻发送',
+        `data-q="${esc(q.id)}" data-a="send"${q.sendDisabled ? ' disabled' : ''}`) : '')
+      + (capabilities.steer && q.steerRun ? ibtn('plus', I18N.tr('立即追加'), `data-q="${esc(q.id)}" data-a="steer" data-run="${esc(q.steerRun)}"`) : '')
       + ibtn('x', '删除', `data-q="${esc(q.id)}" data-a="remove"`, 'del') + '</div>')).join('')
     + (count && devin && !queued.length ? `<div class="q"><span class="qt">内容读不到，只显示数量</span></div>` : '');
 }
-const queueClearButton = queue => queue.devin ? ibtn('trash', '清空', 'data-a="clear" data-q=""', 'del') : '';
+const queueClearButton = queue => queue.capabilities.clear && (!queue.raQueue || queue.queued.some(row => row.state === 'QUEUED')) ? ibtn('trash', '清空', 'data-a="clear" data-q=""', 'del') : '';
 function renderQueuedList(queue) {
   const html = `<div class="qhRow"><span class="qh">排队中 ${queue.count} 条</span>${queue.count ? queueClearButton(queue) : ''}</div>`
     + (queue.count ? queuedMessagesHtml(queue) : `<div class="hint">${I18N.tr('(空)')}</div>`);
@@ -1326,7 +1331,7 @@ function sendQueueAction(id, action, text, requestId, runId) {
 function editQueued(id) {
   const q = (lastChat?.queued || []).find(x => x.id === id);
   if (!q) return status('这条排队消息已经不在了', false);
-  if (currentApp === 'devin') { status('正在取出…'); return sendQueueAction(id, 'edit'); }
+  if (queuedMessages().capabilities.edit === 'takeBack') { status('正在取出…'); return sendQueueAction(id, 'edit'); }
   const edit = queueEditRequest = { id, sel: viewSel, computer: currentComputer()?.id || '', requestId: crypto.randomUUID(), action: 'read' };
   openSheet('queueEdit', `<h3>修改排队消息</h3>
     <textarea id="qEdit" disabled style="width:100%;box-sizing:border-box;min-height:120px;max-height:50dvh;margin-bottom:10px"></textarea>
@@ -1396,18 +1401,18 @@ $('queueBar').onclick = async e => {
   }
   if (b.dataset.a === 'edit') return editQueued(b.dataset.q);
   if (b.dataset.a === 'clear') {
-    if (!await ask('清空 Devin 的排队消息？', '清空', true)) return;
-    sendQueueAction('', 'clear');
-    status('正在清空排队消息…');
+    const sel = viewSel;
+    if (!await ask('清空正在等待的排队消息？', '清空', true) || sel !== viewSel) return;
+    if (sendQueueAction('', 'clear', undefined, crypto.randomUUID())) status('正在清空排队消息…');
+    return;
+  }
+  if (b.dataset.a === 'send' && queuedMessages().capabilities.send === 'onIdle') {
+    if (sendQueueAction(b.dataset.q, 'send', undefined, crypto.randomUUID())) status('等待空闲后发送…');
     return;
   }
   const devinQueueNow = currentApp === 'devin' && devinActionState('queueNow');
   if (b.dataset.a === 'send' && devinQueueNow && !devinQueueNow.available)
     return status(devinQueueNow.reason || '当前原生队列未提供立即发送', false);
-  if (currentApp === 'claude' && b.dataset.a === 'send') {
-    if (sendQueueAction(b.dataset.q, 'send', undefined, crypto.randomUUID())) status('等待下一轮发送…');
-    return;
-  }
   if (b.dataset.a === 'send' && !await ask(currentApp === 'devin'
     ? '立即从原生队列发送这条消息？' : '立即发送这条消息？\nAgent 当前这一轮会被打断。', '立即发送', true)) return;
   if (b.dataset.a === 'remove' && !await ask('删除这条排队消息？', '删除', true)) return;
@@ -1669,14 +1674,10 @@ function requestOlderRemote() {
   historyRendering = true;
   historyExpanded = true;
   showHistoryStatus('正在加载更早的消息…');
-  const paging = {};
-  if (currentApp === 'codex') {
-    const orders = lastChat.items.map(it => it.order).filter(Number.isFinite);
-    Object.assign(paging, { before: historyCursor ?? (orders.length ? Math.min(...orders) : null),
-      known: SC.key ? [...SC.items.keys()] : lastChat.items.map(it => it.i), details: executionRecordsShown() });
-  } else if (currentApp === 'cursor') paging.before = historyCursor ?? lastChat.items[0]?.i ?? null;
-  else if (currentApp === 'devin') paging.before = historyCursor !== null ? `acp${historyCursor}` : lastChat.items[0]?.i || null;
-  if (send({ t: 'scrollChat', dy: -900, automatic: true, history: true, requestId: historyRequest.id, ...paging }) === false) {
+  const cursor = historyCursor ?? lastChat.items[0]?.i ?? null;
+  const known = SC.key ? [...SC.items.keys()] : lastChat.items.map(it => it.i);
+  if (send({ t: 'scrollChat', dy: -900, automatic: true, history: true, requestId: request.id,
+    sel: request.sel, cursor, before: cursor, known, details: executionRecordsShown() }) === false) {
     historyExpanded = historyRequest.expanded;
     clearHistoryRequest();
     historyRendering = false;
@@ -1718,11 +1719,10 @@ function applyPendingHistory() {
   else {
     const known = new Set(chat.items.map(it => it.i));
     SC.show += page.items.filter(it => !known.has(it.i)).length;
-    if (currentApp === 'cursor' ? typeof page.before === 'string' : Number.isFinite(page.before)) historyCursor = page.before;
+    historyCursor = page.cursor ?? page.before ?? historyCursor;
     const rows = [...new Map([...page.items, ...chat.items].map(it => [it.i, it])).values()];
-    const order = it => Number.isFinite(it.order) ? it.order : Number(/^acp(\d+)/.exec(it.i)?.[1] || 0);
-    rows.sort((a, b) => order(a) - order(b));
-    chat = { ...chat, items: rows, earlier: page.earlier };
+    if (rows.every(item => Number.isFinite(item.order))) rows.sort((a, b) => a.order - b.order);
+    chat = { ...chat, items: rows, earlier: page.hasMore ?? page.earlier };
   }
   renderChat(chat, chatStale, false, true, true);
   if (isFollowingBottom()) requestChatScroll();
@@ -1750,11 +1750,13 @@ function chatReadingPosition() {
   };
 }
 function finishHistory(m) {
-  if (!historyRequest || m.requestId !== historyRequest.id || m.sel !== historyRequest.sel) return;
+  if (!historyRequest || m.requestId !== historyRequest.id || m.sel !== historyRequest.sel
+      || m.thread != null && m.thread !== historyRequest.thread) return;
+  const hasMore = m.hasMore ?? m.earlier;
+  if (m.error || m.pending) historyExpanded = historyRequest.expanded;
   clearHistoryRequest();
-  if (m.earlier === false) historyAtEnd = true;
-  else if (m.earlier === true) historyAtEnd = false;
-  showHistoryStatus(m.error || (m.pending ? '历史消息正在加载，请稍后重试' : m.earlier === false && $('cachedMore').hidden ? '已到最早消息' : '继续上滑可加载更早的消息'));
+  if (typeof hasMore === 'boolean') historyAtEnd = !hasMore;
+  showHistoryStatus(m.error || (m.pending ? '历史消息正在加载，请稍后重试' : hasMore === false && $('cachedMore').hidden ? '已到最早消息' : '继续上滑可加载更早的消息'));
   if (!deferredScrollRender && !historyPagePending) historyRendering = false;
   if (!deferredScrollRender && !chatFrame) completeTurnNavigation();
   maybePrefetchOlder();

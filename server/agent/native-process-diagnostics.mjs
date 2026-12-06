@@ -3,7 +3,10 @@ import path from 'node:path';
 
 const stages = new Set(['resolve_executable', 'spawn', 'initialize', 'session_load', 'session_list',
   'session_new', 'session_close', 'prompt', 'settings', 'rpc', 'disconnect', 'close']);
-const outcomes = new Set(['failed', 'timeout', 'interrupted', 'closed']);
+const outcomes = new Set(['failed', 'timeout', 'interrupted', 'closed', 'acknowledged']);
+const mutationMethods = new Set(['session/set_config_option', 'session/set_mode', 'session/archive',
+  '_cognition.ai/session/rename', 'session/close']);
+export const acpMutationMethod = method => mutationMethods.has(method);
 const signals = new Set(['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGILL', 'SIGTRAP', 'SIGABRT', 'SIGBUS',
   'SIGFPE', 'SIGKILL', 'SIGUSR1', 'SIGSEGV', 'SIGUSR2', 'SIGPIPE', 'SIGALRM', 'SIGTERM', 'SIGBREAK']);
 const systemCodes = new Set(['ENOENT', 'EACCES', 'EPERM', 'EPIPE', 'EINVAL', 'EAGAIN', 'ENOMEM', 'EMFILE', 'ENOEXEC']);
@@ -61,6 +64,7 @@ export function boundedAcpDiagnostic(input = {}) {
     result.version_source = input.version_source;
   }
   if (version(input.acp_agent_version)) result.acp_agent_version = input.acp_agent_version;
+  if (acpMutationMethod(input.native_method)) result.native_method = input.native_method;
   if (stages.has(input.stage)) result.stage = input.stage;
   if (outcomes.has(input.outcome)) result.outcome = input.outcome;
   if (systemCodes.has(input.system_code)) result.system_code = input.system_code;

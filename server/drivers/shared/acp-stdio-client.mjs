@@ -2,10 +2,20 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { TaskAdapterError } from '../contract.mjs';
-import { acpStage, appendAcpStderr, boundedAcpDiagnostic, executableObservation } from '../../agent/native-process-diagnostics.mjs';
+import { acpMutationMethod, acpStage, appendAcpStderr, boundedAcpDiagnostic, executableObservation } from '../../agent/native-process-diagnostics.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 
+export const acpWireId = value => Number.isSafeInteger(value) || typeof value === 'string' && value.length > 0;
+export const acpWireKey = value => Number.isSafeInteger(value) ? 'n:' + value : 's:' + value;
+
 export const acpError = (kind, code, cause) => new TaskAdapterError(kind, code, cause && { cause });
+
+export function acpPreflightError(error) {
+  if (!error.outcomeUnknown) return error;
+  return Object.assign(acpError('definitely_not_applied', error.code, error), {
+    rpcCode: error.rpcCode, acpDiagnostic: error.acpDiagnostic,
+  });
+}
 
 function acpLaunchFailure(error, target, stage) {
   if (error.acpDiagnostic) return error;
@@ -110,12 +120,16 @@ export class AcpStdioClient extends EventEmitter {
     if (row.error) {
       const error = this.classifyError(row.error);
       this.authenticationRequired ||= error.code === this.prefix + '_authentication_required';
-      this.note(error, pending.stage, 'failed', pending.trace);
+      this.note(error, pending.stage, 'failed', pending.trace, { native_method: pending.method });
       pending.reject(error);
-    } else if (Object.hasOwn(row, 'result')) pending.resolve(row.result);
-    else {
+    } else if (Object.hasOwn(row, 'result')) {
+      if (pending.method === 'session/list' && Array.isArray(row.result?.sessions)) this.authenticationRequired = false;
+      if (pending.trace && acpMutationMethod(pending.method))
+        this.note(null, pending.stage, 'acknowledged', pending.trace, { native_method: pending.method });
+      pending.resolve(row.result);
+    } else {
       const error = acpError('outcome_unknown', this.invalidReceiptCode);
-      this.note(error, pending.stage, 'failed', pending.trace);
+      this.note(error, pending.stage, 'failed', pending.trace, { native_method: pending.method });
       pending.reject(error);
     }
   }
@@ -133,10 +147,10 @@ export class AcpStdioClient extends EventEmitter {
       const timer = timeout > 0 && setTimeout(() => {
         this.pending.delete(id);
         const error = acpError('outcome_unknown', this.receiptTimeoutCode);
-        this.note(error, stage, 'timeout', trace);
+        this.note(error, stage, 'timeout', trace, { native_method: method });
         reject(error);
       }, timeout);
-      this.pending.set(id, { resolve, reject, timer, stage, trace });
+      this.pending.set(id, { resolve, reject, timer, method, stage, trace });
       try { this.write({ id, method, params }); } catch (error) { this.fail(error); }
     });
   }
@@ -160,7 +174,7 @@ export class AcpStdioClient extends EventEmitter {
       clearTimeout(pending.timer);
       const error = acpError('outcome_unknown', this.disconnectCode, cause);
       const stage = processResult.stage || pending.stage;
-      this.note(error, stage, outcome, pending.trace, processResult);
+      this.note(error, stage, outcome, pending.trace, { ...processResult, native_method: pending.method });
       if (pending.trace) closing.push({ trace: pending.trace, stage, outcome });
       pending.reject(error);
     }

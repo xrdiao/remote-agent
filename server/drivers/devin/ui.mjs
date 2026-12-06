@@ -1,3 +1,4 @@
+import { readDevinDesktopQuota } from './quota.mjs';
 import { timing } from '../../task-timing.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import { devinComposer } from './composer.mjs';
@@ -460,7 +461,7 @@ export const adapter = {
   },
 
   async accountUsage(request, automatic) {
-    return this.cdp.evaluate(helpersCall(`readDevinUsage(${!automatic})`));
+    return readDevinDesktopQuota(this.cdp, { automatic });
   },
 
   ...devinComposer,

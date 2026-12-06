@@ -1,9 +1,12 @@
+import { choiceQuestionFields } from '../../../lib/shared-rules.mjs';
 import { claudeCode } from './state.mjs';
 import { claudeSettings, modeLabel, NATIVE_MODE } from './settings.mjs';
 import { chatItems, contextUsage, isPrompt, taskItem, taskProgress, toolDiff, transcriptRow, transcriptRows } from './transcript.mjs';
 
 function questionCard(pending) {
-  return { i: 'question:' + pending.id, k: 'opencodeQuestion', requestID: pending.id, keep: true,
+  return { i: 'question:' + pending.id, k: 'opencodeQuestion', kind: 'question', requestID: pending.id, keep: true, submitOnly: true,
+    fields: choiceQuestionFields(pending.questions),
+    buttons: [{ role: 'submit', action: 'reply' }, { role: 'decline', action: 'reject' }],
     questions: pending.questions.map(row => ({ question: row.question, header: row.header,
       multiple: row.allowMultiple, custom: row.allowCustom,
       options: row.options.map((label, index) => ({ label, description: row.optionDescriptions[index] })) })) };

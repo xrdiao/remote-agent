@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -22,9 +23,9 @@ import { nativeRoute } from '../../server/apps/index.mjs';
 
 assert(path.basename(homedir()).startsWith('.test-'));
 
-function codexFixture() {
+function codexFixture({ running = false, file = null } = {}) {
   const client = new EventEmitter(), calls = [];
-  const state = new CodexState({ client, file: null });
+  const state = new CodexState({ client, file });
   const user = { id: 'user', type: 'userMessage', content: [{ type: 'text', text: 'Review' }] };
   const question = { id: 'question', type: 'agentMessage', delivery: 'async', text: 'How should I verify this?',
     questions: [{ title: 'Verification scope', options: [{ label: 'Tests' }, { label: 'Lint' }] }] };
@@ -32,15 +33,16 @@ function codexFixture() {
   const thread = { id: 'thread', cwd: homedir(), settings: {}, turns: [turn] };
   state.threads.set(thread.id, thread);
   state.withWriter = async (_id, write) => write(thread);
+  state.refresh = async () => thread;
   client.request = async (method, payload) => {
     calls.push({ method, payload });
     return { turn: { id: 'next-turn', status: 'inProgress', items: [] } };
   };
   client.emit('notification', { method: 'item/completed', params: { threadId: thread.id, turnId: turn.id, item: question } });
   // The final turn snapshot can omit metadata already sent in item/completed.
-  client.emit('notification', { method: 'turn/completed', params: { threadId: thread.id,
+  if (!running) client.emit('notification', { method: 'turn/completed', params: { threadId: thread.id,
     turn: { ...turn, status: 'completed', items: [user, { id: question.id, type: question.type, text: question.text }] } } });
-  return { state, thread, question, calls };
+  return { state, client, thread, question, calls };
 }
 
 test('Codex preserves async question metadata and reports the unanswered result in chat and overview state', () => {
@@ -51,7 +53,8 @@ test('Codex preserves async question metadata and reports the unanswered result 
   assert.equal(row.waitingText, 'Verification scope');
   assert.deepEqual(chat.items.at(-1).questions, question.questions);
   assert.equal(chat.items.at(-1).delivery, 'async');
-  assert.deepEqual(chat.questions.requests[0].buttons.map(button => button.label), ['Tests', 'Lint', 'Send']);
+  assert.deepEqual(chat.questions.requests[0].buttons.map(button => button.role), ['submit', 'skip']);
+  assert.deepEqual(chat.questions.requests[0].fields[0].options.map(option => option.label), ['Tests', 'Lint']);
   const rollout = { ...thread, turns: thread.turns.map(turn => ({ ...turn, items: turn.items.map(item => (
     item.id === question.id ? { id: item.id, type: item.type, text: item.text } : item
   )) })) };
@@ -70,35 +73,113 @@ test('Codex preserves async question metadata and reports the unanswered result 
   assert.equal(state.chat(thread.id).waiting, '');
 });
 
-test('Codex options, custom answers and normal sends use turn/start and clear a question only after native evidence', async () => {
-  for (const [label, answer] of [
-    ['Tests', { n: 0 }],
-    ['Run the focused fixture', { n: 2, fields: [{ n: 0, value: 'Run the focused fixture' }] }],
-    ['Manual follow-up', null],
-  ]) {
-    const { state, thread, calls } = codexFixture();
-    const { id } = state.chat(thread.id).questions.requests[0];
-    const options = answer ? { question: { id, ...answer } } : undefined;
-    await state.send(thread.id, [{ type: 'text', text: label }], 'idle', 'answer-id', null, options);
-    assert.deepEqual(calls.map(({ method, payload }) => [method, payload.input]), [
-      ['turn/start', [{ type: 'text', text: label }]],
+function codexAction(state, thread, role, fields = []) {
+  const [card] = state.chat(thread.id).questions.requests;
+  return { id: card.id, n: card.buttons.find(row => row.role === role).n, fields };
+}
+
+test('Codex writes an idle answer via turn/start and a running answer via turn/steer', async () => {
+  for (const [running, label] of [[false, 'Tests'], [true, 'Run focused tests']]) {
+    const { state, thread, calls } = codexFixture({ running });
+    const action = codexAction(state, thread, 'submit', [{ n: 0, value: label }]);
+    await state.answerInteraction(thread.id, action);
+    assert.deepEqual(calls.map(({ method, payload }) => [method, payload.input, payload.expectedTurnId]), [
+      [running ? 'turn/steer' : 'turn/start', [{ type: 'text', text: label }], running ? 'first-turn' : undefined],
     ]);
     assert.equal(state.chat(thread.id).waiting, '');
-    assert.equal(state.states(thread.id)[0].waiting, '');
-    if (options) await assert.rejects(state.send(thread.id, [], 'idle', 'duplicate', null, options), /已处理/);
+    await state.answerInteraction(thread.id, action);
     assert.equal(calls.length, 1);
   }
 });
 
-test('Codex async questions with multiple prompts keep their choices and accept a custom answer for each prompt', async () => {
+test('Codex async groups preserve protocol values, description and custom answers in their own prompt', async () => {
   const { state, thread, calls } = codexFixture();
-  thread.turns[0].items.at(-1).questions.push({ title: 'Delivery', options: ['Report', 'Patch'] });
+  thread.turns[0].items.at(-1).questions.push({ title: 'Delivery', options: [
+    { title: 'Report', value: 'native-summary', description: 'Summarize the result' }, 'Patch',
+  ] });
   const [card] = state.chat(thread.id).questions.requests;
+  assert.equal(card.fields.length, 2);
   assert.deepEqual(card.fields[0].options.map(option => option.label), ['Tests', 'Lint']);
-  assert.deepEqual(card.fields[2].options.map(option => option.label), ['Report', 'Patch']);
-  await state.send(thread.id, [], 'idle', 'answer-id', null, { question: { id: card.id, n: 0,
-    fields: [{ n: 0, value: 'Lint' }, { n: 2, value: 'Report' }, { n: 3, value: 'Brief summary' }] } });
+  assert.deepEqual(card.fields[1].options, [
+    { label: 'Report', value: 'native-summary', description: 'Summarize the result' }, { label: 'Patch', value: 'Patch' },
+  ]);
+  assert.equal(card.fields[1].allowCustom, true);
+  const action = codexAction(state, thread, 'submit', [{ n: 0, value: 'Lint' }, { n: 1, value: 'Brief summary' }]);
+  await state.answerInteraction(thread.id, action);
   assert.deepEqual(calls[0].payload.input, [{ type: 'text', text: 'Verification scope：Lint\nDelivery：Brief summary' }]);
+});
+
+test('Codex requestUserInput with isOther retains options and does not loosen a closed enum', async () => {
+  const { state, thread, client } = codexFixture({ running: true });
+  const reply = [];
+  state.writers.add(thread.id);
+  client.replyToRequest = async (request, result) => { reply.push([request.id, result]); };
+  state.requests.set(8, { id: 8, method: 'item/tool/requestUserInput', params: {
+    threadId: thread.id, turnId: 'first-turn', questions: [
+      { id: 'free', question: 'Delivery', isOther: true, options: [{ label: 'Report', description: 'Written evidence' }] },
+      { id: 'closed', question: 'Scope', isOther: false, options: [{ label: 'Tests' }] },
+    ],
+  } });
+  const [card] = state.chat(thread.id).questions.requests;
+  assert.equal(card.kind, 'question');
+  assert.deepEqual(card.fields[0].options, [{ label: 'Report', value: 'Report', description: 'Written evidence' }]);
+  assert.deepEqual(card.fields.map(field => field.allowCustom), [true, false]);
+  const action = fields => codexAction(state, thread, 'submit', fields.map((value, n) => ({ n, value })));
+  await assert.rejects(state.answerInteraction(thread.id, action(['Other report', 'Custom'])), /原生问题提供的选项/);
+  await state.answerInteraction(thread.id, action(['Other report', 'Tests']));
+  assert.deepEqual(reply, [[8, { answers: { free: { answers: ['Other report'] }, closed: { answers: ['Tests'] } } }]]);
+  assert.equal(state.chat(thread.id).questions.requests[0].responseState, 'submitted');
+});
+
+test('Codex retries an explicitly refused steer after the original turn ends using the same native input ID', async () => {
+  const { state, thread, client, calls } = codexFixture({ running: true });
+  const original = client.request;
+  client.request = async (method, payload, options) => {
+    if (method !== 'turn/steer') return original(method, payload, options);
+    calls.push({ method, payload });
+    thread.turns[0].status = 'completed';
+    throw Object.assign(new Error('no active turn to steer'), { code: -32600 });
+  };
+  await state.answerInteraction(thread.id, codexAction(state, thread, 'submit', [{ n: 0, value: 'Tests' }]));
+  assert.deepEqual(calls.map(row => row.method), ['turn/steer', 'turn/start']);
+  assert.equal(calls[0].payload.clientUserMessageId, calls[1].payload.clientUserMessageId);
+});
+
+test('Codex preserves unknown answers and settles the original late ACK without replay', async () => {
+  const { state, thread, client } = codexFixture({ running: true });
+  let submissions = 0, late;
+  client.request = async (_method, _payload, options) => {
+    submissions++;
+    late = options.onLateResult;
+    throw Object.assign(new Error('receipt timed out'), { code: 'CODEX_RPC_TIMEOUT' });
+  };
+  const action = codexAction(state, thread, 'submit', [{ n: 0, value: 'Tests' }]);
+  await assert.rejects(state.answerInteraction(thread.id, action), { outcomeUnknown: true });
+  assert.equal(state.chat(thread.id).questions.requests[0].responseState, 'unknown');
+  await assert.rejects(state.answerInteraction(thread.id, action), { outcomeUnknown: true });
+  late({ turnId: 'first-turn' });
+  assert.equal(state.chat(thread.id).waiting, '');
+  await state.answerInteraction(thread.id, action);
+  assert.equal(submissions, 1);
+});
+
+test('Codex skips persist across metadata refresh and process restart without sending or affecting new items', async t => {
+  const directory = await mkdtemp(path.join(homedir(), 'async-questions-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'codex.json');
+  const { state, thread, calls, question } = codexFixture({ running: true, file });
+  const skip = codexAction(state, thread, 'skip');
+  await state.answerInteraction(thread.id, skip);
+  await state.answerInteraction(thread.id, skip);
+  state.records.set(thread.id, {});
+  state.remember(thread);
+  assert.equal(state.chat(thread.id).waiting, '');
+  assert.equal(calls.length, 0);
+  const restarted = codexFixture({ running: true, file });
+  assert.equal(restarted.state.chat(thread.id).waiting, '');
+  restarted.thread.turns[0].items.push({ ...question, id: 'new-question' });
+  assert.equal(restarted.state.chat(thread.id).waiting, 'q:');
+  assert.notEqual(restarted.state.chat(thread.id).questions.requests[0].id, skip.id);
 });
 
 function acpFixture(app, Runtime, prefix) {

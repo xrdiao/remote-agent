@@ -298,9 +298,12 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
         native: { requestId: args.operation_id, text: args.message, client: context.auth.queueClient } });
       return { ...row.nativeResult, queued: true, queue_id: args.operation_id, thread_id: exact.threadId };
     },
-    async readQueue(binding, _args, context) { return { queue: 'ra_next_turn', items: driver.submission.readQueue(await checked(binding, context)) }; },
+    async readQueue(binding, _args, context) {
+      return { queue: 'ra_next_turn', items: driver.submission.readQueue(await checked(binding, context)),
+        capabilities: driver.submission.queueCapabilities };
+    },
     async queueAction(binding, args, context) {
-      return driver.submission.queueAction(await checked(binding, context, true), args.queue_id, args.queue_action, args.text);
+      return driver.submission.queueAction(await checked(binding, context, args.queue_action !== 'read'), args.queue_id, args.queue_action, args.text);
     },
   };
 }

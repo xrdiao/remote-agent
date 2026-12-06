@@ -524,7 +524,7 @@ function ovSessTile(r, attention = false) {
     ${!open && !ovBatch && opening && html`<small class=${'ov-opening' + (opening.phase === 'error' ? ' ov-opening-error' : '')} role="status">${opening.message}</small>`}
     ${ovBatch && ovCanManage(r) && html`<span class="ov-check" aria-hidden="true">${selected ? '✓' : ''}</span>`}
     <span class="ov-logo"><${Markup} class="ov-inline-icon" content=${ovAg(r.app)}/></span>
-    ${open && html`<span class="ov-usage" data-ov-preserve="" data-ov-quota-key=${quotaKey(r.comp, `${r.app}|${r.windowId || ''}`)}></span>`}
+    ${open && html`<span class="ov-usage" data-ov-preserve="" data-ov-quota-key=${quotaKey(r.comp, `${r.app}|${target.windowId || r.windowId || ''}|${target.threadId || ''}`)}></span>`}
     ${!open && html`<span class="ov-card-surface" aria-hidden="true"></span>`}
     <div class="ov-state"><span class="ov-badge">${label}</span><span class="ov-time">${ovTime(r)}</span></div>
     <div class="ov-title ovRaw" title=${r.title}>${needsAttention ? ovAgName(r) : r.title || ovAgName(r)}</div>
@@ -570,20 +570,14 @@ function ovNavigationChanged(navigation, phase, message) {
 }
 function ovUsageHtml(key, scope) {
   const { context, quota } = ovComposerReady(key) ? currentUsageMeters()
-    : { context: ovPreviews.get(key)?.value?.context, quota: cachedQuotaMeters(scope) };
-  const used = context?.pct == null || context.pct === '' ? null
-    : meterPercent(context.basis === 'remaining' ? 100 - context.pct : context.pct);
-  const meters = [...(used != null ? [{ label: '上下文', pct: used, basis: 'used' }] : []),
-    ...headlineQuota(quota.filter(item => item.pct != null))];
-  return meters.map(item => {
-    const pct = item.pct;
-    const label = esc(`${I18N.tr(item.label)} · ${meterValue(item)}`);
-    return `<svg viewBox="0 0 32 32" role="img" aria-label="${label}"><title>${label}</title>
+    : { context: ovPreviews.get(key)?.value?.context, quota: cachedQuotaSnapshot(scope) };
+  const rawPct = numericMeter(context?.pct);
+  const pct = rawPct === null ? null : meterPercent(context.basis === 'remaining' ? 100 - rawPct : rawPct);
+  const label = esc(`${I18N.tr('上下文')} · ${meterValue({ pct, basis: 'used' })}`);
+  return (pct === null ? '' : `<svg viewBox="0 0 32 32" role="img" aria-label="${label}"><title>${label}</title>
       <circle class="ov-meter-track" cx="16" cy="16" r="13" />
-      <circle class="ov-meter-${item.label === '上下文' ? 'context' : 'quota'}" cx="16" cy="16" r="13"
-        pathLength="100" stroke-dasharray="${pct} ${100 - pct}" transform="rotate(-90 16 16)" />
-      <text x="16" y="16" dy=".35em" text-anchor="middle">${pct}</text></svg>`;
-  }).join('');
+      <circle class="ov-meter-context" cx="16" cy="16" r="13" pathLength="100" stroke-dasharray="${pct} ${100 - pct}" transform="rotate(-90 16 16)" />
+      <text x="16" y="16" dy=".35em" text-anchor="middle">${pct}</text></svg>`) + quotaMetersHtml(quota);
 }
 function ovUpdateUsage() {
   if (document.body.classList.contains('conv')) return;
@@ -1044,7 +1038,7 @@ async function ovSend(key, act, extra, ok) {
 }
 async function ovSessionRequest(r, action, extra = {}) {
   const entry = ovList.find(e => e.id === r.comp), route = '/api/overview/session';
-  if (r.fusion || ['rename', 'archive', 'delete', 'remove'].includes(action)) {
+  if (r.fusion || ['rename', 'archive', 'delete', 'remove', 'close'].includes(action)) {
     const link = linkForComputerKey(entry.c.key), device = link?.auth?.device;
     const target = { ...ovTarget(r), action, ...extra }, identity = JSON.stringify([device, target]);
     const existing = desktopOperations.find(request => request.overview === identity);

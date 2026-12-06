@@ -16,6 +16,12 @@ const publicAgentCatalog = [
     "connection": true,
     "composer": {
       "actionProfile": "devinActions"
+    },
+    "queue": {
+      "edit": "takeBack",
+      "clear": true,
+      "send": "immediate",
+      "steer": false
     }
   },
   {

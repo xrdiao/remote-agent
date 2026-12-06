@@ -190,16 +190,7 @@ export function contextUsage(rows, { model = '', label = value => value, limits 
     pct: used == null ? null : Math.round(used / limit * 1000) / 10, updated: call?.time || null };
 }
 
-export function claudeAccountUsage(rateLimit) {
-  const labels = { five_hour: '5 小时额度', seven_day: '每周额度', seven_day_opus: 'Opus 每周额度',
-    seven_day_sonnet: 'Sonnet 每周额度', seven_day_overage_included: '每周额度（含额外用量）', overage: '额外用量' };
-  const label = labels[rateLimit?.rateLimitType], usage = rateLimit?.utilization;
-  if (!label || !Number.isFinite(usage) || usage < 0)
-    return { quota: [], limits: [], missing: true, detail: 'Claude SDK 尚未返回可显示的账号额度比例' };
-  const reset = rateLimit.resetsAt > 0 ? new Date(rateLimit.resetsAt * 1000).toLocaleString('zh-CN') : '';
-  return { quota: [], limits: [{ label, kind: 'limit', basis: 'used', pct: usage * 100, reset }],
-    updated: rateLimit.observedAt };
-}
+export { claudeAccountUsage } from './quota.mjs';
 
 // A transcript proves a finished turn only by its final assistant stop or interrupt marker.
 export function lastRun(rows) {

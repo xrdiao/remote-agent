@@ -39,13 +39,13 @@ test('Devin and Grok ACP PWA ancillary reads stay on the selected backend and re
     assert.deepEqual(s.sent[0], { t: 'attachments', sel, list: [] });
     assert.equal(s.sent[1].sel, sel);
     assert.deepEqual(s.sent[1].files, []);
-    assert.deepEqual(s.sent[2].limits, []);
-    assert.match(s.sent[2].detail, /ACP/);
-    assert.deepEqual(s.sent[3], { t: 'mentions', sel, q: 'file', seq: 8, rows: [] });
+    assert.deepEqual(s.sent[3].accountQuota.buckets, []);
+    assert.equal(s.sent[3].accountQuota.state, 'not_configured');
+    assert.deepEqual(s.sent[4], { t: 'mentions', sel, q: 'file', seq: 8, rows: [] });
     assert.equal(dispatchAgentControl(s, { t: 'fixture' }, { run: () => 'selected' }), 'selected');
     assert.equal(await dispatchAgentControl(s, { t: 'usage', sel: 'stale' }), undefined);
     assert.equal(await dispatchAgentControl(s, { t: 'mentionQuery', sel: 'stale' }), undefined);
-    assert.equal(s.sent.length, 4);
+    assert.equal(s.sent.length, 5);
   }
 });
 
@@ -55,7 +55,7 @@ test('ACP assistants deliver Markdown text under the original native message ID'
       { type: 'text', text: 'First ' }, { type: 'text', text: '**answer**' },
     ] }] };
     assert.deepEqual(toChat({ threadId: 'fixture' }, history, undefined, [], 80).items, [
-      { k: 'assistant', i: 'native-reply', t: 'First **answer**', bodyFormat: 'markdown' },
+      { k: 'assistant', i: 'native-reply', order: 0, t: 'First **answer**', bodyFormat: 'markdown' },
     ]);
   }
 });
@@ -102,13 +102,13 @@ test('windowless usage accepts live delivery and drops aborted or replaced selec
   for (const nativeTransport of ['', 'agy:desktop']) {
     const selected = view('agy', nativeTransport);
     await dispatchAgentControl(selected, { t: 'usage' });
-    assert.equal(selected.sent[0].missing, true);
-    assert.deepEqual(selected.sent[0].quota, []);
+    const account = selected.sent.find(row => row.accountQuota)?.accountQuota;
+    assert.ok(account);
+    assert.deepEqual(account.buckets, []);
   }
   const opencode = view('opencode');
   await dispatchAgentControl(opencode, { t: 'usage', automatic: true });
-  assert.equal(opencode.sent[0].missing, true);
-  assert.deepEqual(opencode.sent[0].limits, []);
+  assert.deepEqual(opencode.sent.find(row => row.accountQuota).accountQuota.buckets, []);
 });
 
 test('Claude maps SDK utilization and its reset, leaving percentages absent with status alone', () => {
@@ -183,7 +183,7 @@ test('usage panel spells out unsupported accounts and renders zero correctly', (
     currentComputer: () => ({ id: 'fixture' }), viewSel: 'agy|backend|fixture', document: { dispatchEvent() {}, addEventListener() {} },
     I18N: { tr: s => s }, Event, openSheet: (_kind, html) => sheets.push(html),
     closeSheet() {}, status() {}, send: m => events.push(m), supportsCapability: key => key === 'usage' && supportsUsage,
-    performance: { now: () => 100 },
+    performance: { now: () => 100 }, clearTimeout, setTimeout: () => 1,
   });
   ui.renderQuota({ quota: [], limits: [], missing: true, detail: 'No account quota from native source' });
   ui.showUsageDetails();

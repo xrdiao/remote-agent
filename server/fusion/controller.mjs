@@ -2,7 +2,7 @@ import { timing } from '../task-timing.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
 import crypto from 'node:crypto';
 import { FUSION_TOOLS, fusionControllerPrompt, readFusionSnapshot } from './control.mjs';
-import { fusionEvent, newFusionAttempt } from './state.mjs';
+import { fusionEvent, newFusionAttempt, stateOfFusionRun } from './state.mjs';
 import { FUSION_READ_TOOL, FusionControlError } from './contract.mjs';
 import { runNativeEffect, recordNativeTerminal } from './effects.mjs';
 
@@ -191,7 +191,11 @@ export class FusionController {
     if (this.profileReady === false && (turn.ended || !turn.turnId)) await this.bind(context);
     const requests = await provider.toolRequests(agent, context);
     if (this.context !== context) return;
-    this.latest = { turn, requests };
+    const bindingRequests = JSON.stringify(provider.bindingRequests?.(turn.threadId, turn.turnId) || []);
+    if (this.latest?.bindingRequests !== bindingRequests) {
+      this.latest = { turn, requests, bindingRequests };
+      stateOfFusionRun(run).notify(run);
+    } else this.latest = { turn, requests, bindingRequests };
     const live = new Set(requests.map(request => requestKey(request.params.turnId, request.id)));
     for (const [key, native] of this.waiting) if (!live.has(key)) this.runner.cancelWait(native);
     for (const request of requests) {

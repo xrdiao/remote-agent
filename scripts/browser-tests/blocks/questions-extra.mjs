@@ -44,9 +44,16 @@ async function sendCodexQuestion(c, wire, target, marker, prompt) {
   return { sel, request, turn, send };
 }
 
-function answerCodex(c, wire, { sel, request }, index) {
-  return answer(c, wire, sel, m => m.t === 'codexRequest' && m.id === request.id && m.n === index,
-    'questionDone', `Codex ${request.buttons[index].label}`, actionButton(request.id, index));
+function codexButton(request, role) {
+  const index = request.buttons.findIndex(button => button.role === role);
+  if (index < 0) throw new Unavailable('本轮原生问题没有 ' + role + ' 动作');
+  const button = request.buttons[index];
+  return { ...button, n: button.n ?? index };
+}
+
+function answerCodex(c, wire, { sel, request }, button) {
+  return answer(c, wire, sel, m => m.t === 'codexRequest' && m.id === request.id && m.n === button.n,
+    'questionDone', `Codex ${button.label}`, actionButton(request.id, button.n));
 }
 
 function waitReply(c, target, sel, humanId, marker) {
@@ -60,36 +67,37 @@ function waitReply(c, target, sel, humanId, marker) {
 }
 
 export default [
-  { id: 'questions.codex-multi-send', title: 'Codex 多题自由回答、明确拒绝后补齐发送', refs: ['F09', 'X06'], mode: 'generate', apps: ['codex'], async run(c, app) {
+  { id: 'questions.codex-multi-send', title: 'Codex 多题保留原生选项、校验后提交自由回答', refs: ['F09', 'X06'], mode: 'generate', apps: ['codex'], async run(c, app) {
     const target = await c.target(app, 'questions-multi-send', true);
     const marker = c.marker + '-MULTI', one = c.marker + '-FIRST', two = c.marker + '-SECOND';
     return withWire(c.b, async wire => {
       const sample = await sendCodexQuestion(c, wire, target, marker,
         `请仅调用一次原生 request_user_input 工具，必须在同一次调用中包含两道题。题目分别为「${marker} 第一题」和「${marker} 第二题」，每题均设 isOther:true，并提供三个供选择的短选项 A、B、C。等待两题的回答后，逐字输出工具返回的两条用户答案。不要搜索工具、运行命令或改文件。`);
       const { request, sel, turn, send } = sample;
-      const submit = request.buttons.findIndex(button => button.label === 'Send');
-      if (request.fields.length !== 2 || request.fields.some(field => field.options || field.type === 'password') || submit < 0)
-        throw new Unavailable('本轮原生工具没有生成两道可输入文字的 Send 问题');
-      const field = index => `#qnBar input${by('data-request', request.id)}${by('data-field', index)}`;
+      const submit = codexButton(request, 'submit');
+      if (request.fields.length !== 2 || request.fields.some(field => field.type === 'password'))
+        throw new Unavailable('本轮原生工具没有生成两道文本问题');
+      c.check(request.fields.every(field => field.allowCustom === true && field.options?.length === 3), 'isOther 两题都保留原生选项和自定义输入');
+      const field = index => `#qnBar ${by('data-request', request.id)}${by('data-field', index)} [data-question-custom]`;
       const draft = selector => `document.querySelector(${attr(selector)})?.value`;
       await c.b.fill(field(0), one);
-      const refused = await answerCodex(c, wire, sample, submit);
-      c.equal(JSON.stringify(refused.request.fields), JSON.stringify([{ n: 0, value: one }, { n: 1, value: '' }]), '缺失第二答案的原始字段准确');
-      c.check(refused.result.ok === false && !refused.result.unknown && /请完成所有问题后再发送/.test(refused.result.error), '后台明确拒绝缺失答案');
+      const beforeInvalid = wire.mark();
+      await c.b.click(actionButton(request.id, submit.n));
       await c.b.wait(`(${scope(target, sel)})&&lastChat.run?.id===${attr(turn)}&&${codexRequest(request.id)}
-        &&!qnPending&&${draft(field(0))}===${attr(one)}&&document.querySelector('#msg.err')?.textContent.includes('请完成所有问题后再发送')`,
-      '原问题和第一题草稿保留，可继续修正');
+        &&!questionSubmissions.size&&${draft(field(0))}===${attr(one)}
+        &&document.querySelector('#qnBar [data-native-status][data-status="error"]')?.textContent.includes('请完成必填项')`,
+      '空答案在问题卡校验，原问题和第一题草稿保留');
+      c.equal(wire.mark().sent, beforeInvalid.sent, '缺失必填项时没有发送原生提交请求');
       await c.b.fill(field(1), two);
       const accepted = await answerCodex(c, wire, sample, submit);
       c.check(accepted.result.ok === true && !accepted.result.advanced && !accepted.result.selectionOnly, '精确原生请求收到最终 Send 回执');
-      c.check(accepted.operationId !== refused.operationId && accepted.request.requestId !== refused.request.requestId, '修正后发起新的操作');
       c.equal(JSON.stringify(accepted.request.fields), JSON.stringify([{ n: 0, value: one }, { n: 1, value: two }]), '两个自由答案按原生字段序号提交');
-      await c.b.wait(`(${scope(target, sel)})&&!(${codexRequest(request.id)})&&!qnPending`, '原生解决后清除该请求');
+      await c.b.wait(`(${scope(target, sel)})&&!(${codexRequest(request.id)})&&!questionSubmissions.size`, '原生解决后清除该请求');
       const reply = await waitReply(c, target, sel, send.ids[0], two);
       c.check(reply.text.includes(one), '模型从同一轮工具回包读取到两个自定义答案');
       c.equal(await c.b.read('lastChat.run?.id'), turn, '结束的原生轮次与问题一致');
       const cold = await c.coldRead(target, reply);
-      return { thread: target.thread, turn, nativeQuestionId: request.id, refused, accepted, cold };
+      return { thread: target.thread, turn, nativeQuestionId: request.id, localValidation: true, accepted, cold };
     });
   } },
   { id: 'questions.codex-request-isolation', title: 'Codex 同文异请求、折叠及过期后独立跳过', refs: ['F09', 'M07'], mode: 'generate', apps: ['codex'], async run(c, app) {
@@ -103,9 +111,8 @@ export default [
       if (first.request.text !== title || second.request.text !== title) throw new Unavailable('两个原生样本未按要求生成同文问题');
       c.equal(second.request.text, first.request.text, '两个会话原生问题文案完全相同');
       c.check(first.request.id !== second.request.id && first.turn !== second.turn, '相同文案仍属于两个不同原生轮次和请求');
-      const skip = second.request.buttons.findIndex(button => button.label === 'Skip');
-      if (skip < 0) throw new Unavailable('本轮原生问题没有 Skip 按钮');
-      const summary = `${card} > summary`, control = actionButton(second.request.id, skip);
+      const skip = codexButton(second.request, 'skip');
+      const summary = `${card} > summary`, control = actionButton(second.request.id, skip.n);
       await c.b.click(summary);
       await c.b.wait(`document.querySelector(${attr(card)})?.open===false&&(${codexRequest(second.request.id)})`, '折叠时原生问题仍待回答');
       const paintedControl = `document.querySelector(${attr(control)})?.checkVisibility({visibilityProperty:true})`;
@@ -156,7 +163,7 @@ export default [
           || !options.every(label => q.options.some(option => option.label === label))))
         throw new Unavailable('本轮 OpenCode 模型没有产生指定的双题、自定义问卷');
       c.check(request.requestID, '问卷提供原生请求 ID');
-      const form = `#items ${by('data-opencode-question', request.requestID)}`;
+      const form = `#qnBar ${by('data-opencode-question', request.requestID)}`;
       const multi = `${form} fieldset[data-multiple="true"]`, single = `${form} fieldset[data-multiple="false"]`;
       c.check(await b.has(form), '手机视口收到精确原生问卷');
       await b.restoreViewport({ width: 1280, height: 800, touch: 0 });
@@ -211,18 +218,18 @@ export default [
         'questionDone', 'Cursor 原生选项', selector);
         c.check(ack.result.ok === true && ack.result.selectionOnly === true, '选项回执仅确认选择');
         if (text) c.equal(ack.request.text, text, '自定义文字属于精确原生问题');
-        await b.wait(`(${scope(target, sel)})&&!qnPending&&lastChat.questions?.id===${attr(sample.id)}
+        await b.wait(`(${scope(target, sel)})&&!questionSubmissions.size&&lastChat.questions?.id===${attr(sample.id)}
           &&lastChat.questions.list[0]?.options[${index}]?.sel`, '同一原生问题回读已选选项');
         return ack;
       };
-      const label = await select(normal, question.options[normal].id, `#qnBar button[data-qi="0"]${by('data-oi', normal)}`);
+      const label = await select(normal, question.options[normal].id, `#qnBar [data-list-option][data-qi="0"]${by('data-oi', normal)}`);
       await b.fill(`#qnBar input[data-qi="0"]${by('data-oi', free)}`, custom);
-      const other = await select(free, '__freeform_other__', `#qnBar ${by('data-qfree', `0:${free}`)}`, custom);
+      const other = await select(free, '__freeform_other__', `#qnBar button[data-question-list][data-part="option"][data-qi="0"]${by('data-oi', free)}`, custom);
       c.check(await b.read(`lastChat.questions?.list[0].options[${normal}].sel&&lastChat.questions.list[0].options[${free}].value===${attr(custom)}`), '原生多选同时保留普通选项和自由文字');
       const submitted = await answer(c, wire, sel, m => m.t === 'question' && m.nativeQuestionId === sample.id && m.part === 'submit',
-        'questionDone', 'Cursor 最终提交', '#qnBar [data-qpart="submit"]');
+        'questionDone', 'Cursor 最终提交', '#qnBar [data-question-list][data-part="submit"]');
       c.check(submitted.result.ok === true && !submitted.result.selectionOnly, '最终回执确认原生提交');
-      await b.wait(`(${scope(target, sel)})&&lastChat.questions?.id!==${attr(sample.id)}&&!qnPending`, '精确原生问题已解决');
+      await b.wait(`(${scope(target, sel)})&&lastChat.questions?.id!==${attr(sample.id)}&&!questionSubmissions.size`, '精确原生问题已解决');
       const reply = await waitReply(c, target, sel, send.ids[0], custom);
       c.check(reply.text.includes('QA_ONE'), '原生工具消费了两种答案');
       return { thread: target.thread, originalSend: send.native, nativeQuestionId: sample.id, label, other, submitted, reply: reply.id };
@@ -241,11 +248,11 @@ export default [
     if (!sample.textKey || sample.pager?.cur !== 1 || sample.pager.total < 2 || !sample.canNext)
       throw new Unavailable('本轮没有提供带原生事件 ID 和 Next 控件的 Devin 分页问卷');
     const visible = (page, marker) => `(${scope(target, sel)})&&lastChat.questions?.devin&&lastChat.questions.pager?.cur===${page}
-      &&lastChat.questions.list[0]?.text.includes(${attr(marker)})&&document.querySelector('#qnBar .qnQ')?.textContent.includes(${attr(marker)})`;
+      &&lastChat.questions.list[0]?.text.includes(${attr(marker)})&&document.querySelector('#qnBar [data-list-field] legend')?.textContent.includes(${attr(marker)})`;
     return withWire(b, async wire => {
       const pageAction = async (part, page, marker) => {
         const ack = await answer(c, wire, sel, m => m.t === 'question' && m.part === part,
-          'questionDone', `Devin ${part}`, `#qnBar ${by('data-qpart', part)}`);
+          'questionDone', `Devin ${part}`, `#qnBar [data-question-list]${by('data-part', part)}`);
         c.check(ack.result.ok === true, '原生确认分页动作');
         await b.wait(visible(page, marker), '原生分页和页面题目一致');
         const event = await b.read('lastChat.questions.textKey');
@@ -257,7 +264,7 @@ export default [
       const event = await b.read('lastChat.questions.textKey');
       await b.fill('#qnBar [data-qtext]', custom);
       const ack = await answer(c, wire, sel, m => m.t === 'question' && m.part === 'text' && m.text === custom,
-        'questionDone', 'Devin 原生自由回答', '#qnBar [data-qanswer]');
+        'questionDone', 'Devin 原生自由回答', '#qnBar [data-question-list][data-part="text"]');
       c.check(ack.result.ok === true && !ack.result.advanced, '原生接受自由回答');
       const reply = await waitReply(c, target, sel, send.ids[0], custom);
       c.check(!await b.has(card), '已回答的原生分页问卷从界面移除');

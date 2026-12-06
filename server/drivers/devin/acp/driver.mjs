@@ -23,9 +23,12 @@ export function createDevinAcpDriver(runtime = devinAcp) {
       async manageSession(binding, { action, title, authorize }) {
         if (action === 'actions') {
           const row = await runtime.exact(binding);
-          return { actions: row.held || row.busy || row.archived ? [] : ['rename', 'archive'] };
+          if (row.busy || runtime.active.has(binding.threadId) || runtime.locks.has(binding.threadId)) return { actions: [] };
+          if (runtime.releasePending.has(binding.threadId)) return { actions: ['close'] };
+          if (row.held || row.archived) return { actions: [] };
+          return { actions: ['rename', ...(runtime.supportsArchive(runtime.client) ? ['archive'] : []), 'close'] };
         }
-        if (!['rename', 'archive'].includes(action)) return unsupportedAcp();
+        if (!['rename', 'archive', 'close'].includes(action)) return unsupportedAcp();
         return runtime.changeSession(binding, action, title, authorize);
       },
     },

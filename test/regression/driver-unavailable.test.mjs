@@ -107,6 +107,7 @@ test('unavailable Devin ACP throttles startup and reports native authentication 
       this.authenticationRequired = true;
       throw acpError('definitely_not_applied', 'devin_acp_authentication_required');
     },
+    close() { this.closed = true; this.emit('disconnect'); },
   });
   const denied = new DevinAcpRuntime({ connect: async () => client });
   await assert.rejects(denied.list(home), { code: 'devin_acp_authentication_required' });

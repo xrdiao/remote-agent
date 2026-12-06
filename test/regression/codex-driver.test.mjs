@@ -88,14 +88,15 @@ test('Codex native operations carry the exact thread, turn and request IDs to Ap
   const backend = {
     send: (...args) => calls.push(['send', ...args]),
     stop: (...args) => calls.push(['stop', ...args]),
-    answer: (...args) => calls.push(['answer', ...args]),
+    answerInteraction: (...args) => calls.push(['answer', ...args]),
   };
   await submitCodexNative({ state: backend, backend: [id, [], 'idle', operationId] });
   await cancelCodexNative({ backend, id, turnId: turn });
-  await answerCodexNative({ backend, args: [id, 0] });
+  const action = { id: 'exact-request', n: 0 };
+  await answerCodexNative({ backend, threadId: id, action, expectedTurnId: turn });
   await updateCodexNativeSettings({ client: { request: (method, params) => calls.push([method, params]) }, id, settings: { effort: 'low' } });
   assert.deepEqual(calls, [
-    ['send', id, [], 'idle', operationId], ['stop', id, turn], ['answer', id, 0],
+    ['send', id, [], 'idle', operationId], ['stop', id, turn], ['answer', id, action, { expectedTurnId: turn }],
     ['thread/settings/update', { threadId: id, effort: 'low' }],
   ]);
 });

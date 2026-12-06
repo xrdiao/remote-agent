@@ -58,8 +58,8 @@
       if (!bubbleId || currentUser < 0 || (at < 0 ? !pendingId || decisions.length !== 1 : at <= currentUser)) return null;
     }
     const { currentSelections = {}, freeformTexts = {} } = bubble.additionalData || {};
-    return { id: decision.toolCallId, list: bubble.params.questions.map(question => ({ id: question.id, text: question.prompt, multi: !!question.allowMultiple,
-      options: [...question.options.map(option => ({ id: option.id, label: option.label, sel: !!currentSelections[question.id]?.includes(option.id) })),
+    return { id: decision.toolCallId, hasSubmit: true, canSkip: true, list: bubble.params.questions.map(question => ({ id: question.id, text: question.prompt, multi: !!question.allowMultiple,
+      options: [...question.options.map(option => ({ id: option.id, label: option.label, desc: option.description, sel: !!currentSelections[question.id]?.includes(option.id) })),
         { label: '其他…', free: true, value: freeformTexts[question.id] || '', sel: !!currentSelections[question.id]?.includes('__freeform_other__') }] })),
       canSubmit: bubble.params.questions.every(({ id }) => {
         const choices = currentSelections[id];

@@ -9,6 +9,7 @@ import { appPlans, agentErrorMessage } from './agent/context.mjs';
 import { probeLatency } from './latency.mjs';
 import { launchAgents, detectAgents } from './launch.mjs';
 import { EDITORS } from './config.mjs';
+import { deliverHistoryPage } from './agent/history-page.mjs';
 import { AGENT_REGISTRY, nativeRoute, runAdapterMethod, runNativeAction, runNativeQueue } from './apps/index.mjs';
 import { unsupportedCapability } from './apps/adapter.mjs';
 import { importLibrary, favoriteSession, sessionLibrarySnapshot } from '../lib/session-library.mjs';
@@ -398,6 +399,7 @@ export const ROUTES = {
     fusionFree: true,
     run: showSelectedUsage,
   },
+  fusionQuota: fusionRoute('fusionUsage'),
   fusionWorkspace: fusionRoute('fusionWorkspace'),
   fusionCreate: fusionRoute('fusionCreate'),
   fusionProject: fusionRoute('fusionProject'),
@@ -422,8 +424,12 @@ export const ROUTES = {
     run: runNativeQueue,
     after: (s, m, result) => {
       s.emit({ t: 'queueDone', sel: m.sel || s.selectionKey(), requestId: m.requestId, id: m.id, action: m.action, text: m.action === 'read' ? result : m.text, echoes: m.echoes,
-        ...((['edit', 'steer'].includes(m.action) || agentDefinitions[s.app]?.ui.chat?.queueDeliveryReceipt && m.action === 'send') && result), ok: true });
-      if (m.action === 'edit') s.emit({ t: 'status', ok: true, msg: agentDefinitions[s.app]?.ui.chat?.editReturnsDraft ? '已取回输入框，编辑后需重新发送' : agentDefinitions[s.app]?.ui.chat?.editUpdatesQueue && result.queued === false ? '已修改并已发送' : '已修改，仍在排队' });
+        ...(['edit', 'steer', 'send', 'clear'].includes(m.action) && result), ok: true });
+      if (m.action === 'edit') {
+        const returnsDraft = result?.edit ? result.edit === 'takeBack' : agentDefinitions[s.app]?.ui.chat?.editReturnsDraft;
+        s.emit({ t: 'status', ok: true, msg: returnsDraft ? '已取回输入框，编辑后需重新发送'
+          : agentDefinitions[s.app]?.ui.chat?.editUpdatesQueue && result?.queued === false ? '已修改并已发送' : '已修改，仍在排队' });
+      }
     },
     fail: (s, m, error) => s.emit({ t: 'queueDone', sel: m.sel || s.selectionKey(), requestId: m.requestId, id: m.id, action: m.action,
       ok: false, ...((error?.outcomeUnknown === true || error?.code === 'CDP_TRANSPORT') && { unknown: true }), error: error?.message }),
@@ -470,15 +476,8 @@ export const ROUTES = {
     readOnly: (s, m) => agentDefinitions[s.app]?.ui.routes?.backgroundHistory && m.history === true,
     run: async (s, m) => {
       if (!m.history) return s.scrollChat(Number(m.dy) || 0, m.automatic === true);
-      const sel = s.selectionKey();
-      try {
-        const result = await s.scrollChat(Number(m.dy) || 0, m.automatic === true, true, m.before, m.known, m.details);
-        if (result?.items) s.emit({ t: 'historyPage', sel, requestId: m.requestId, thread: result.thread, items: result.items, earlier: result.earlier, before: result.before });
-        const { items, thread, ...done } = result || {};
-        s.emit({ t: 'historyDone', sel, requestId: m.requestId, ...done });
-      } catch (e) {
-        s.emit({ t: 'historyDone', sel, requestId: m.requestId, error: e.message });
-      }
+      return deliverHistoryPage(s, m, cursor =>
+        s.scrollChat(Number(m.dy) || 0, m.automatic === true, true, cursor, m.known, m.details));
     },
   },
   appTheme: { fusionFree: true, run: (s, m) => { s.dark = m.dark !== false; s._theme = null; } },

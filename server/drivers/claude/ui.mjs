@@ -1,3 +1,5 @@
+import { publishSelectedQuota } from '../../agent/quota-view.mjs';
+import { readClaudeQuota } from './quota.mjs';
 import { timing } from '../../task-timing.mjs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -30,7 +32,7 @@ function fusionMainContext(view, thread = view.threadId, directory = view.window
     && context.ref.projectPath === directory ? context : null;
 }
 import { claudeChat, conversationRows, modelLabel, runOf, settingsKey } from './chat.mjs';
-import { chatItems, claudeAccountUsage, contextUsage, fileChanges, lastRun, transcriptRows } from './transcript.mjs';
+import { chatItems, contextUsage, fileChanges, lastRun, transcriptRows } from './transcript.mjs';
 import { catalogSession, claudeRef, noteSessionMutation, sessionTitle, settleClaudeOverview } from './overview.mjs';
 
 const PAGE = 30;
@@ -509,16 +511,15 @@ const routes = {
     return { ok: true };
   },
   async usage(m) {
-    const binding = ConversationRef.capture(this);
-    if (m.sel && m.sel !== binding.key) return;
-    if (!m.automatic) await awaitCdpRead(reload(this));
-    if (!binding.isCurrent(this) || !this.claudeView) return;
-    const ref = fromView(this);
-    const rows = viewRows(this), turn = this.claudeView.lastTurn;
-    const rateLimit = turn?.rateLimit || turn?.result?.rateLimit;
-    this.emit({ t: 'usage', sel: binding.key, automatic: m.automatic, ...claudeAccountUsage(rateLimit), context: contextUsage(rows, {
-      model: claudeSettings.get(settingsKey(ref)).model, label: value => modelLabel(ref.projectPath, value),
-      limits: claudeCode.contextLimits, result: turn?.result }) });
+    if (!this.claudeView) return;
+    const ref = fromView(this), turn = this.claudeView.lastTurn;
+    return publishSelectedQuota(this, m, {
+      context: contextUsage(viewRows(this), {
+        model: claudeSettings.get(settingsKey(ref)).model, label: value => modelLabel(ref.projectPath, value),
+        limits: claudeCode.contextLimits, result: turn?.result,
+      }),
+      read: () => readClaudeQuota({ automatic: m.automatic, event: turn?.rateLimit || turn?.result?.rateLimit }),
+    });
   },
   openMenu: explained(async function (m) {
     const binding = ConversationRef.capture(this), ref = fromView(this);

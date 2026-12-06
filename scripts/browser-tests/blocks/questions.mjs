@@ -27,23 +27,30 @@ export default [
       ? `lastChat?.thread===${attr(a.thread)}&&(lastChat.questions?.id&&lastChat.questions.list?.some(q=>q.text.includes(${attr(c.marker)}))
         ?'question':!lastChat.busy&&lastChat.performance?.runId&&lastChat.performance.runId!==${attr(previousRun)}?'completed':null)`
       : app === 'devin'
-        ? `lastChat.questions?.requests?.some(r=>r.id.startsWith('devin-elicitation:')&&r.text.includes(${attr(c.marker)}))
+        ? `lastChat.questions?.requests?.some(r=>r.kind==='question'&&r.text.includes(${attr(c.marker)}))
           ? 'question' : !lastChat.busy ? 'completed' : null`
         : "(lastChat.questions?.requests?.length||lastChat.questions?.list?.length||lastChat.items.some(i=>i.k==='opencodeQuestion'))?'question':!lastChat.busy?'completed':null", '原生问题或本轮结束', c.options.generationTimeout);
     if (outcome === 'completed') throw new Unavailable('模型已完成但没有产生原生问题；普通文本问句不能计为问题卡片通过');
     if (app !== 'opencode') c.check(await c.b.has('#qnBar .qnCard'), '原生问题卡片实际可见');
-    const draft = '#qnBar input[data-request^="async:"][data-field]:not([type="password"]):not(:disabled)';
+    const draft = '#qnBar [data-question-value][type="text"]:not(:disabled), #qnBar [data-question-custom]:not(:disabled)';
     const edited = await c.b.has(draft);
     if (edited) await c.b.fill(draft, 'QA_ONE');
-    const choiceValues = "JSON.stringify([...document.querySelectorAll('#qnBar .qnChoices')].map(el=>[el.dataset.field,questionFieldValue(el)]))";
+    const choiceValues = "JSON.stringify([...document.querySelectorAll('#qnBar .question-field[data-field]')].map(el=>[el.dataset.field,readQuestionField(el).value]))";
     let selectedChoices;
-    if (app === 'devin') {
-      const groups = await c.b.read("[...document.querySelectorAll('#qnBar .qnChoices')].map(el=>({n:el.dataset.field,values:[...el.querySelectorAll('input')].map(input=>input.value)}))");
-      if (!groups.length) throw new Unavailable('本轮 Devin 原生问题没有枚举字段，不能验收平铺选项');
-      c.check(!await c.b.has('#qnBar select[data-field]'), 'Devin 选项直接显示，无需打开下拉框');
+    if (await c.b.has('#qnBar [data-request][data-question-role="submit"]')) {
+      const groups = await c.b.read("[...document.querySelectorAll('#qnBar .question-field[data-request]')].map(el=>({n:el.dataset.field,values:[...el.querySelectorAll('[data-question-option]')].map(input=>input.value).filter(Boolean),type:el.dataset.questionType,minimum:el.dataset.minimum}))");
+      if (app === 'devin' && !groups.some(group => group.values.length)) throw new Unavailable('本轮 Devin 原生问题没有枚举字段，不能验收平铺选项');
+      c.check(!await c.b.has('#qnBar select[data-field]'), '原生选项直接显示');
       for (const group of groups) {
+        const field = `#qnBar .question-field[data-request][data-field=${attr(group.n)}]`;
         const value = group.values.find(value => value === 'QA_ONE') || group.values[0];
-        await c.b.click(`#qnBar .qnChoices[data-field=${attr(group.n)}] label:has(input[value=${attr(value)}])`);
+        if (value !== undefined) {
+          const option = `${field} label:has([data-question-option][value=${attr(value)}])`;
+          if (edited && await c.b.has(`${field} [data-question-custom]`)) continue;
+          await c.b.click(option);
+        } else if (await c.b.has(`${field} [data-question-value]`)) {
+          await c.b.fill(`${field} [data-question-value]`, ['number', 'integer'].includes(group.type) ? group.minimum ?? '1' : 'QA_ONE');
+        }
       }
       selectedChoices = await c.b.read(choiceValues);
     }
@@ -64,55 +71,41 @@ export default [
     if (nativeQuestionId) c.equal(await c.b.read('lastChat.questions?.id'), nativeQuestionId, 'Cursor 原生问题 ID 在导航后保持');
     if (selectedChoices) c.equal(await c.b.read(choiceValues), selectedChoices, '返回后保留 Devin 已选答案');
     if (edited) c.equal(await c.b.read(`document.querySelector(${attr(draft)}).value`), 'QA_ONE', '返回后保留本轮问题的未发答案');
-    if (await c.b.has('#qnBar [data-request][data-action="0"]')) {
-      const request = await c.b.read(app === 'devin'
-        ? `lastChat.questions.requests.find(r=>r.id.startsWith('devin-elicitation:')&&r.text.includes(${attr(c.marker)})).id`
-        : "document.querySelector('#qnBar [data-request][data-action]').dataset.request");
-      if (app === 'devin') {
-        const fields = await c.b.read("[...document.querySelectorAll('#qnBar [data-field]')].map(e=>({n:e.dataset.field,tag:e.tagName,options:e.tagName==='SELECT'?[...e.options].map(o=>o.value).filter(Boolean):null}))");
-        for (const field of fields) {
-          const selector = `#qnBar [data-field="${field.n}"]`;
-          if (field.tag === 'FIELDSET') continue;
-          if (field.options) await c.b.select(selector, field.options.find(value => value === 'QA_ONE') || field.options[0]);
-          else await c.b.fill(selector, 'QA_ONE');
-        }
-      }
+    if (await c.b.has('#qnBar [data-request][data-question-role="submit"]')) {
+      const submit = '#qnBar [data-request][data-question-role="submit"]';
+      const { request, choice } = await c.b.read(`(() => {const b=document.querySelector(${attr(submit)});return {request:b.dataset.request,choice:Number(b.dataset.action)};})()`);
       const answerStart = c.b.events.length;
       const sel = await c.b.read('viewSel');
-      await c.b.click(`#qnBar [data-request=${attr(request)}][data-action="0"]`);
+      await c.b.click(submit);
       if (app === 'devin') {
         const sent = await c.b.wait(() => c.b.events.slice(answerStart).find(row => row.type === 'devin-question-request'
-          && row.sel === sel && row.nativeRequest === request && row.choice === 0), '真实 Devin 原生回答请求');
+          && row.sel === sel && row.nativeRequest === request && row.choice === choice), '真实 Devin 原生回答请求');
         const answer = await c.b.wait(() => c.b.events.slice(answerStart).find(row => row.type === 'devin-question-result'
           && row.sel === sel && row.requestId === sent.requestId && row.operationId === sent.operationId), '同一原生回答请求的回执');
         c.check(answer.ok === true && !answer.unknown, answer.error || '原生回答已明确接受');
       }
-      if (request.startsWith('async:')) {
-        const submit = await c.b.read(`[...document.querySelectorAll('#qnBar [data-request][data-action]')].filter(e=>e.dataset.request===${attr(request)}&&!e.disabled).at(-1)?.dataset.action`);
-        if (submit != null) await c.b.click(`#qnBar [data-request=${attr(request)}][data-action=${attr(submit)}]`);
-      }
       await c.b.wait('!questionSubmissions.size', '原生回答回执', c.options.timeout);
       await c.b.wait(`!lastChat.questions?.requests?.some(r=>r.id===${attr(request)})`, '原生问题处理后移除', c.options.timeout);
       c.check(await c.b.read(`!lastChat.questions?.requests?.some(r=>r.id===${attr(request)})`), '原生问题回答后移除');
-    } else if (await c.b.has('#qnBar [data-qi][data-oi]')) {
+    } else if (await c.b.has('#qnBar [data-list-option]')) {
       const choices = await c.b.read('lastChat.questions.list.map(q=>q.options.map(o=>o.label))');
       for (const [i, options] of choices.entries()) {
         const choice = app === 'cursor' ? options.indexOf('QA_ONE') : 0;
         c.check(choice >= 0, '原生问题提供所需的 QA_ONE 选项');
-        await c.b.click(`#qnBar button[data-qi="${i}"][data-oi="${choice}"]`);
-        if (app === 'cursor') await c.b.wait(`!qnPending&&lastChat.questions?.id===${attr(nativeQuestionId)}
+        await c.b.click(`#qnBar [data-list-option][data-qi="${i}"][data-oi="${choice}"]`);
+        if (app === 'cursor') await c.b.wait(`!questionSubmissions.size&&lastChat.questions?.id===${attr(nativeQuestionId)}
             &&lastChat.questions?.list[${i}]?.options[${choice}]?.sel`, '原生选项已选回执');
       }
-      if (await c.b.has('#qnBar [data-qpart="submit"]')) await c.b.click('#qnBar [data-qpart="submit"]');
+      if (await c.b.has('#qnBar [data-question-list][data-part="submit"]')) await c.b.click('#qnBar [data-question-list][data-part="submit"]');
       await c.b.wait('!lastChat.questions?.list?.length&&!questionSubmissions.size', '原生选项提交回执');
       c.check(await c.b.read('!lastChat.questions?.list?.length'), '原生问题已经提交');
-    } else if (app === 'opencode' && await c.b.has('[data-opencode-question]')) {
-      const request = await c.b.read("document.querySelector('[data-opencode-question]').dataset.opencodeQuestion");
-      const count = await c.b.read("document.querySelectorAll('[data-opencode-question] fieldset').length");
-      for (let i = 0; i < count; i++) await c.b.click(`[data-opencode-question] fieldset:nth-of-type(${i + 1}) input[type="radio"], [data-opencode-question] fieldset:nth-of-type(${i + 1}) input[type="checkbox"]`);
-      await c.b.click('[data-opencode-question] button[type="submit"]:not([name])');
+    } else if (await c.b.has('#qnBar [data-opencode-question]')) {
+      const request = await c.b.read("document.querySelector('#qnBar [data-opencode-question]').dataset.opencodeQuestion");
+      const count = await c.b.read("document.querySelectorAll('#qnBar [data-opencode-question] fieldset').length");
+      for (let i = 0; i < count; i++) await c.b.click(`#qnBar [data-opencode-question] fieldset:nth-of-type(${i + 1}) input[type="radio"], #qnBar [data-opencode-question] fieldset:nth-of-type(${i + 1}) input[type="checkbox"]`);
+      await c.b.click('#qnBar [data-opencode-question] [data-question-role="submit"]');
       await c.b.wait(`!openCodeQuestionSubmissions.size&&!lastChat.items.some(i=>i.k==='opencodeQuestion'&&i.requestID===${attr(request)})`, 'OpenCode 问题回执');
-      c.check(!await c.b.has(`[data-opencode-question=${attr(request)}]`), 'OpenCode 原生问题回答后移除');
+      c.check(!await c.b.has(`#qnBar [data-opencode-question=${attr(request)}]`), 'OpenCode 原生问题回答后移除');
     } else throw new Unavailable('当前原生问题不使用已实现的单选或 OpenCode 问卷入口，需补充该软件真实问卷样本');
     return { thread: a.thread, native: sent.native, nativeQuestionId, answer: 'QA_ONE', textDraftExercised: edited };
   } },
@@ -122,7 +115,7 @@ export default [
     const request = await c.b.wait("lastChat.items.find(i=>i.k==='opencodeQuestion')||(!lastChat.busy?'completed':null)", '原生问卷或本轮结束', c.options.generationTimeout);
     if (request === 'completed' || request.questions.length !== 1 || request.questions[0].multiple !== true
         || request.questions[0].options.length < 2) throw new Unavailable('本轮模型没有产生所需的原生多选样本');
-    const form = `[data-opencode-question=${attr(request.requestID)}]`;
+    const form = `#qnBar [data-opencode-question=${attr(request.requestID)}]`;
     await c.b.click(`${form} label:nth-of-type(1)`);
     await c.b.click(`${form} label:nth-of-type(2)`);
     c.equal(await c.b.read(`document.querySelector(${attr(form)}).querySelectorAll('input:checked').length`), 2, '两个不同原生选项同时选中');

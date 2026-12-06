@@ -13,7 +13,7 @@ import { localFilePath, mod, samePath } from '../../../lib/platform.mjs';
 import { cursorSource } from '../../native-windows.mjs';
 import { editorRoots } from '../../../lib/files.mjs';
 import { helpersCall, PAGE_SRC } from '../../page/build.mjs';
-import { cursorUsage } from '../../agent/primitives.mjs';
+import { normalizeQuota, quotaUnavailable } from '../../agent/quota.mjs';
 import { activateQueuedAction } from '../../agent/queued-action.mjs';
 import { ownedProjectWindow, rememberCursorSessionProject, storedProjectSession } from '../../project-windows.mjs';
 
@@ -426,7 +426,8 @@ export const adapter = {
   usageContext: desktopUsageContext,
 
   async accountUsage(request, automatic) {
-    return this.readCursorUsage(automatic);
+    const result = await this.readCursorUsage(automatic);
+    return normalizeQuota(result, { source: 'cursor-desktop/plan-and-usage', provider: 'cursor' });
   },
 
   ...cursorComposer,
@@ -521,17 +522,11 @@ withCursorFiles: withDesktopFiles,
 
 async readCursorUsage(automatic = false) {
   const editorCdp = this.editorCdp || this.cdp;
-  const unavailable = { missing: true, quota: [], limits: [], detail: 'Cursor 桌面未返回 Plan & Usage 额度' };
+  const unavailable = quotaUnavailable('not_observed', 'cursor_desktop_quota_unreported', 'Cursor 桌面未返回 Plan & Usage 额度');
   if (automatic) {
     const usage = await editorCdp.evaluate(helpersCall('readUsage()'));
-    if (usage?.limits?.length && !usage.loading && !usage.missing) {
-      cursorUsage.data = { ...usage, updated: Date.now() };
-      return cursorUsage.data;
-    }
-    if (cursorUsage.data) return { ...cursorUsage.data, cached: true };
-    if (!cursorUsage.initial) cursorUsage.initial = this.withFocus(() => this.readCursorUsage(false))
-      .finally(() => { cursorUsage.initial = null; });
-    return cursorUsage.initial;
+    if (usage?.limits?.length && !usage.loading) return usage;
+    return unavailable;
   }
   const wasOpen = await editorCdp.evaluate(helpersCall('settingsOpen()'));
   await this.ensureSettings(editorCdp);
@@ -539,18 +534,12 @@ async readCursorUsage(automatic = false) {
     const nav = await editorCdp.evaluate(helpersCall('usageNavTarget()'));
     if (!nav) return unavailable;
     await this.tapCss(nav.x, nav.y, 'left', editorCdp);
-    let usage = null;
-    for (let i = 0; i < 160; i++) {
-      await new Promise(r => setTimeout(r, 250));
-      usage = await editorCdp.evaluate(helpersCall('readUsage()'));
-      if (usage?.limits?.length && !usage.loading && !usage.missing) break;
+    for (let i = 0; i < 20; i++) {
+      const usage = await editorCdp.evaluate(helpersCall('readUsage()'));
+      if (usage?.limits?.length && !usage.loading) return usage;
+      await new Promise(resolve => setTimeout(resolve, 250));
     }
-    if (usage?.limits?.length && !usage.missing) {
-      cursorUsage.data = { ...usage, updated: Date.now() };
-      return cursorUsage.data;
-    }
-    if (usage?.loading) throw new Error('额度还在加载');
-    return { ...usage, ...unavailable };
+    return unavailable;
   } finally { if (!wasOpen) await this.closeSettings(editorCdp); }
 },
 

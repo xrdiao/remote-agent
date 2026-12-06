@@ -55,6 +55,7 @@ const getValidDevice = id => {
 };
 const sha=v=>crypto.createHash('sha256').update(v).digest('hex');
 const safeErr = publicErrorCode;
+const sessionMutations = new Set(['manage_session', 'set_session_setting', 'queue_action']);
 const locks=new Set(),terminalOwner=new Map();
 const createsTask = new Set(['create_task', 'submit_task', 'retry_task']);
 
@@ -105,8 +106,8 @@ async function mutating(device,name,args,action,semantics,options) {
   try {
     persist(id,row,true);
     const audit = controlLogEntry({ source, client, device: device.id, id, action: name, at: row.at, phoneId: args.phone_id });
-    const trace = taskId || name === 'send_message'
-      ? { source, device: device.id, operationId: id, taskId, app: args.app } : undefined;
+    const trace = taskId || name === 'send_message' || sessionMutations.has(name)
+      ? { source, device: device.id, operationId: id, taskId, app: args.app, windowId: args.window_id, threadId: args.thread_id } : undefined;
     if (trace) diagnosticEvent('dispatch', { action: name, reason: 'operation_started' }, trace);
     let done, nativeSend, lateSend;
     const beforeDirectSend = name === 'send_message' && taskAddressCapability(args.app, args.window_id, 'directSubmissionFence') ? proof => {
@@ -128,7 +129,9 @@ async function mutating(device,name,args,action,semantics,options) {
       done={...row,state,result:value,completedAt:Date.now()};
     }catch(e){
       const error = safeErr(e);
+      const rpcCode = e?.rpcCode ?? e?.acpDiagnostic?.rpc_code ?? e?.cause?.rpcCode;
       done={...row,state:e?.outcomeUnknown?'UNKNOWN':phoneBlockReasons.has(error)?'BLOCKED':'FAILED',error,completedAt:Date.now(),
+        ...(sessionMutations.has(name) && Number.isSafeInteger(rpcCode) && Math.abs(rpcCode) <= 0x7fffffff && { rpc_code: rpcCode }),
         ...(e?.outcomeUnknown && nativeSend ? { result: nativeSend } : {}),
         ...(e?.code==='ambiguous_reusable_session' ? { candidates:e.candidates } : {}),
         ...(error==='phone_busy_by_other_controller' && e.controller ? { controller:e.controller } : {})};

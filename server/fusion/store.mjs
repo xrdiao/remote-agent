@@ -43,7 +43,8 @@ const capability = row => records(row.models) && row.models.every(model => strin
 const effect = row => object(row.data) && optional(row.data.eventIds, strings)
   && (row.kind !== 'native-cleanup' || row.status !== 'done' || object(row.receipt)
     && string(row.data.bindingId) && string(row.data.threadId) && row.id === `native-cleanup:${row.data.bindingId}`
-    && row.receipt.confirmed === true && ['delete', 'archive'].includes(row.receipt.action));
+    && row.receipt.confirmed === true && (['delete', 'archive'].includes(row.receipt.action)
+      || row.receipt.action === 'close' && row.receipt.historyPreserved === true));
 
 function validateRun(run, deviceId) {
   if (!object(run) || !run.id || !string(run.id) || run.deviceId !== deviceId || !string(deviceId) || !string(run.computer)

@@ -16,6 +16,8 @@ const validText = text => typeof text === 'string' && text.trim() && Buffer.byte
 const view = row => ({ id: row.id, t: row.text, state: row.state,
   queue: 'ra_next_turn', ...(row.reason && { reason: row.reason }) });
 
+const capabilities = Object.freeze({ read: true, edit: 'inPlace', clear: true, send: 'onIdle', steer: false });
+
 export function createPersistentPromptQueue({
   app, source, runtime, file, resolveProject, idValue, reject, unsupported, interruptedReason,
   trackActivity = true,
@@ -32,8 +34,9 @@ export function createPersistentPromptQueue({
       ? { ...row, state: 'UNKNOWN', reason: interruptedReason } : row]));
     return entries;
   }
-  function store(row) {
-    const next = new Map(load()).set(row.id, row);
+  function storeRows(rows) {
+    const next = new Map(load());
+    for (const row of rows) next.set(row.id, row);
     pruneAcpRecords(next, 400, entry => ['COMPLETED', 'CANCELLED', 'FAILED'].includes(entry.state));
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const temp = file + '.' + randomUUID();
@@ -42,8 +45,11 @@ export function createPersistentPromptQueue({
       fs.renameSync(temp, file);
     } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
     entries = next;
-    runtime.emit('change', row.binding);
+    runtime.emit('change', rows[0].binding);
     dispatchQueueChanged(app);
+  }
+  function store(row) {
+    storeRows([row]);
     return view(row);
   }
   function authorize(row) {
@@ -82,6 +88,7 @@ export function createPersistentPromptQueue({
     }
   }
   return {
+    capabilities,
     authorize(check) { authorized = check; wake?.(); },
     enqueue(binding, { requestId, text, client }) {
       if (!idValue(requestId) || !validText(text)) reject('invalid_task_prompt');
@@ -97,6 +104,13 @@ export function createPersistentPromptQueue({
     list: binding => [...load().values()].filter(row => same(row.binding, binding) &&
       ['QUEUED','SUBMITTING','UNKNOWN'].includes(row.state)).map(view),
     action(binding, id, action, text) {
+      if (action === 'clear') {
+        const pending = [...load().values()].filter(row =>
+          same(row.binding, binding) && row.state === 'QUEUED' && !promoting.has(row.id));
+        for (const row of pending) authorize(row);
+        if (pending.length) storeRows(pending.map(row => ({ ...row, state: 'CANCELLED' })));
+        return { removedIds: pending.map(row => row.id), state: 'CONFIRMED' };
+      }
       const row = load().get(id);
       if (!row || !same(row.binding, binding)) reject('native_project_context_mismatch');
       if (action === 'read') return view(row);
@@ -104,7 +118,11 @@ export function createPersistentPromptQueue({
       if (row.state !== 'QUEUED' || promoting.has(id)) reject('session_busy_or_waiting');
       if (action === 'remove') return store({ ...row, state: 'CANCELLED' });
       if (action === 'edit' && validText(text)) return store({ ...row, text });
-      if (action === 'send') { delays.delete(id); dispatchQueueChanged(app); return view(row); }
+      if (action === 'send') {
+        delays.delete(id);
+        dispatchQueueChanged(app);
+        return { ...view(row), disposition: 'onIdle' };
+      }
       throw unsupported();
     },
     start() {

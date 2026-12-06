@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 const root = process.argv[2], home = os.homedir(), file = path.join(home, 'project', 'edit.txt');
 assert(home.startsWith('/tmp/.test-raopt-live-'));
 const load = relative => import(pathToFileURL(path.join(root, relative)));
+const version = /const APP_VERSION = '(v\d+)'/.exec(await fs.readFile(path.join(root, 'app/js/core.js'), 'utf8'))[1];
 const waitFor = async fn => {
   for (let n = 0; n < 160; n++) {
     try { const value = await fn(); if (value) return value; } catch {}
@@ -137,21 +138,22 @@ try {
   const target = await waitFor(async () => (await (await fetch('http://127.0.0.1:'+debugPort+'/json/list')).json()).find(t => t.type==='page' && t.url.startsWith(origin)));
   const { Browser } = await load('scripts/browser-tests/browser.mjs');
   browser = await Browser.connect(debugPort, target.id, home, 20000);
-  try { await browser.wait("typeof APP_VERSION !== 'undefined' && APP_VERSION === 'v600'",'v600',5000); }
+  try { await browser.wait(`typeof APP_VERSION !== 'undefined' && APP_VERSION === ${JSON.stringify(version)}`, version, 5000); }
   catch (error) {
-    console.log('browser pre-pair diagnosis:', await browser.read("JSON.stringify([location.origin,document.title,document.readyState,typeof APP_VERSION,document.body?.innerText.slice(0,200)])"));
+    console.log('browser pre-pair diagnosis:', await browser.read("JSON.stringify([location.origin,document.title,document.readyState,typeof APP_VERSION])"));
     throw error;
   }
-  try { await browser.wait("!!currentComputer()?.device && !pending",'paired',8000); }
+  const paired = "typeof currentComputer === 'function' && !!currentComputer()?.device && typeof pending !== 'undefined' && !pending";
+  try { await browser.wait(paired, 'paired', 8000); }
   catch (error) {
-    console.log('pair UI diagnosis:', await browser.read("JSON.stringify([document.querySelector('#gateStatusTitle')?.textContent,document.querySelector('#gateMsg')?.textContent,!!currentComputer(), typeof pending])"));
+    console.log('pair UI diagnosis:', await browser.read("JSON.stringify([document.readyState, typeof currentComputer, typeof pending])"));
     throw error;
   }
   if (await browser.read("document.getElementById('gate').classList.contains('open')")) {
     await browser.cdp.send('Page.navigate', { url: origin + '/' });
     await browser.wait("typeof currentComputer === 'function' && !!currentComputer()?.device && !document.getElementById('gate').classList.contains('open')",'saved pairing reconnect');
   }
-  await browser.wait("typeof openFile === 'function' && typeof APP_VERSION !== 'undefined' && APP_VERSION === 'v600'",'file controls loaded');
+  await browser.wait(`typeof openFile === 'function' && typeof APP_VERSION !== 'undefined' && APP_VERSION === ${JSON.stringify(version)}`,'file controls loaded');
   await browser.read(`void openComputerSocket(currentComputer(), ${JSON.stringify(origin)})`);
   try { await browser.wait("linkForComputerKey(currentComputer().key)?.authed === true",'signed PWA socket',8000); }
   catch (error) {
@@ -174,7 +176,7 @@ try {
   assert.equal(await browser.read("document.getElementById('vEditBox').value"), 'unsaved browser draft');
   assert.equal(await fs.readFile(file,'utf8'),'new from MCP\n');
   await browser.cdp.send('Page.captureScreenshot',{format:'png'}).then(result => fs.writeFile(process.argv[3], Buffer.from(result.data, 'base64')));
-  console.log(JSON.stringify({ case: 'paired PWA file conflict', pass: true, appVersion: 'v600',
+  console.log(JSON.stringify({ case: 'paired PWA file conflict', pass: true, appVersion: version,
     operationId: replaced.id, originalSha256: original.sha256, replacementSha256: replaced.result.sha256, preservedDraft: true }));
   await browser.wait("linkForComputerKey(currentComputer().key).socket.settingsContract === 1", 'settings contract');
   async function selectMenu(mode, refreshError = false) {
@@ -232,15 +234,21 @@ try {
   assert.equal(await browser.read("document.querySelector('#sheet h3').textContent"), 'Replacement surface');
   console.log(JSON.stringify({ case: 'late signed WS reply cannot replace a reopened sheet', pass: true }));
 
+  const { receiveAcpElicitation, acpQuestionCards } = await load('server/drivers/shared/acp-elicitation.mjs');
+  const client = { generation: 1 }, questionTurn = { client, requestId: 'fixture-turn', pending: new Map(),
+    binding: { threadId: 'fixture-thread' } };
+  receiveAcpElicitation(client, { id: 42, method: 'elicitation/create', params: { sessionId: 'fixture-thread',
+    message: 'Greeting\nMore native context', requestedSchema: { type: 'object', required: ['note', 'tags'], properties: {
+      choice: { type: 'string', title: 'Choice', oneOf: [{ const: 'a', title: 'Alpha', description: 'Primary' }, { const: 'b', title: 'Beta' }] },
+      note: { type: 'string', title: 'Note', minLength: 4 },
+      tags: { type: 'array', title: 'Tags', minItems: 1, items: { enum: ['one', 'two'], enumNames: ['One', 'Two'] } },
+    } } } }, () => questionTurn, () => {});
+  const question = acpQuestionCards(questionTurn, 'devin').requests[0];
   const mirrors = await browser.read(`(() => {
     closeSheet();
     // Mount the production Fusion main-card and detail-card renderers side by side.
     const run = {id:'browser-run', computer:currentComputer().id};
-    const question = {id:'browser-request',kind:'question',text:'Greeting\\nMore native context',fields:[
-      {label:'Choice', options:[{value:'a',label:'Alpha'},{value:'b',label:'Beta'}]},
-      {label:'Note', type:'text'},
-      {label:'Tags',multiple:true,options:[{value:'one',label:'One'},{value:'two',label:'Two'}]}],
-      buttons:[{label:'accept'},{label:'decline'},{label:'cancel'}]};
+    const question = ${JSON.stringify(question)};
     const attempt = {id:'attempt',attemptId:'attempt',bindingId:'binding',native:{threadId:'fixture-thread',turnId:'fixture-turn'},
       app:'devin',requests:[question], items:[{btnItem:'permission:fixture',title:'Approval',buttons:[{label:'Allow',n:0}]}]};
     const testRoot = document.createElement('div');
@@ -248,7 +256,7 @@ try {
     const main = document.createElement('section'), detail = document.createElement('section');
     testRoot.append(main,detail); document.body.append(testRoot);
     const input = (root, value) => root.querySelector('[value="'+value+'"]');
-    const note = root => root.querySelector('input[data-field="1"]');
+    const note = root => root.querySelector('[data-field="1"] [data-question-value]');
     main.append(fusionNativeNode(run, attempt));
     main.querySelector('.fusion-native-details').open = true;
     input(main,'a').click();
@@ -279,6 +287,11 @@ try {
       fusionPending.set(message.requestId,{ computer }); return true;
     };
     fusionBoards.set(fusionStateKey(run.computer,run.id), {...run,nativeInteractions:[refreshed]});
+    const optional = main.querySelector('[data-field="0"] [data-question-option][value=""]');
+    optional.click();
+    if (!detail.querySelector('[data-field="0"] [data-question-option][value=""]').checked || input(detail,'b').checked)
+      throw Error('optional choice could not be cleared across mirrors');
+    input(detail,'b').click();
     for (const root of [main,detail]) {
       root.querySelector('[data-fusion-native="codexRequest"][data-n="0"]').click();
       const [id,pending] = Array.from(fusionPending).find(([, row]) => row.nativeKey);
@@ -295,6 +308,111 @@ try {
   const expected = [{n:0,value:'b'},{n:1,value:'draft 🙂'},{n:2,value:['one','two']}];
   assert.deepEqual(mirrors, {focus:true,fields:[expected,expected],approval:true,newNote:'',newRadio:false});
   console.log(JSON.stringify({ case: 'Chrome main/detail mirrored field identity, validation feedback, focus and both submit paths', pass: true, ...mirrors }));
+
+  const { rpcQuestionActions, rpcQuestionFields } = await load('server/drivers/codex/app-server/questions.mjs');
+  const rpcQuestions = [{ id: 'scope', question: '中文草稿', isOther: true,
+    options: [{ label: 'Alpha', value: 'a', description: 'Explanation' }, { label: 'Beta', value: 'b' }] }];
+  const rpcCard = { id: 'async:browser-composer', clientRequestId: 'browser-question-stable', kind: 'question', submitOnly: true,
+    text: rpcQuestions[0].question, fields: rpcQuestionFields(rpcQuestions), buttons: rpcQuestionActions(rpcQuestions) };
+  const composer = await browser.read(`(() => {
+    document.querySelector('.fusion-native-card')?.closest('[style*="position: fixed"]')?.remove();
+    const request = ${JSON.stringify(rpcCard)};
+    const prior = send, packets = [];
+    send = packet => { if (packet.t === 'codexRequest') packets.push(packet); return true; };
+    try {
+      viewSel = 'codex|backend|browser-composer';
+      currentApp = 'codex'; mode = 'chat'; authed = true; windowReady = true; chatStale = false;
+      selectedConversation.navigation = null;
+      lastChat = { thread: 'browser-composer', questions: { codex: true, src: 'codex', requests: [request] } };
+      restoreDraft();
+      text.value = 'ordinary message'; saveDraft();
+      renderQuestions(chatQuestionState(lastChat, false, 'codex'));
+      const card = $('qnBar').querySelector('[data-native-card]');
+      const custom = card.querySelector('[data-question-custom]');
+      const role = () => [...card.querySelectorAll('.qnAct button')].map(button => button.dataset.questionRole).sort().join(',');
+      if (role() !== 'skip,submit' || card.querySelectorAll('legend').length !== 1 || card.querySelector('.qnQ'))
+        throw Error('duplicate question or non-action in footer');
+      const input = (node, value) => { node.value = value; node.dispatchEvent(new Event('input', { bubbles: true })); };
+      const event = type => new CompositionEvent(type, { bubbles: true });
+      const enter = node => node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      input(custom, '问卡草稿');
+      card.querySelector('[data-question-compose]').click();
+      if (text.value !== '问卡草稿') throw Error('Composer did not restore native card draft');
+      text.dispatchEvent(event('compositionstart'));
+      input(text, '中文回答');
+      enter(text);
+      if (packets.length || custom.value !== text.value) throw Error('IME submitted or lost mirrored input');
+      text.dispatchEvent(event('compositionend'));
+      if (packets.length) throw Error('compositionend submitted the answer');
+      const answer = { submit: card.querySelector('[data-question-role="submit"]').dataset.action,
+        draft: custom.value, ordinary: '' };
+      card.querySelector('[data-question-compose]').click();
+      answer.ordinary = text.value;
+      custom.dispatchEvent(event('compositionstart'));
+      enter(custom);
+      if (packets.length) throw Error('question card submitted during composition');
+      custom.dispatchEvent(event('compositionend'));
+      return answer;
+    } finally { send = prior; }
+  })()`);
+  assert.deepEqual(composer, { submit: '3', draft: '中文回答', ordinary: 'ordinary message' });
+  const composerAnswer = await browser.read(`(() => {
+    const card = $('qnBar').querySelector('[data-native-card]'), prior = send, packets = [];
+    send = packet => { if (packet.t === 'codexRequest') packets.push(packet); return true; };
+    try {
+      card.querySelector('[data-question-compose]').click();
+      text.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true}));
+      const [packet] = packets;
+      if (!packet || packets.length !== 1 || !card.querySelector('[data-native-controls]').disabled || !$('send').disabled)
+        throw Error('valid Enter did not submit and lock both surfaces');
+      finishQuestion({ requestId: packet.requestId, unknown: true });
+      if (!card.querySelector('[data-native-controls]').disabled || !$('send').disabled) throw Error('UNKNOWN was unlocked');
+      return { requestId: packet.requestId, n: packet.n, fields: packet.fields };
+    } finally { send = prior; }
+  })()`);
+  assert.deepEqual(composerAnswer, { requestId: "browser-question-stable", n: 3, fields: [{ n: 0, value: '中文回答' }] });
+  console.log(JSON.stringify({ case: 'PWA and Composer reuse native JSON fields, draft, IME, Enter and UNKNOWN', pass: true, ...composerAnswer }));
+
+  const { claudeUsageWindows } = await load('server/drivers/claude/quota.mjs');
+  const { normalizeQuota } = await load('server/agent/quota.mjs');
+  const at = Date.now();
+  const account = { source: 'claude-sdk/get_usage', provider: 'anthropic', account: 'fixture-a',
+    entitlement: 'max', accountScope: 'machine' };
+  const sample = (utilization, scope = account, expiresAt = at + 30_000) => normalizeQuota({ ...claudeUsageWindows({
+    rate_limits_available: true, subscription_type: 'max',
+    rate_limits: { five_hour: { utilization, resets_at: null } },
+  }), observedAt: at, expiresAt }, scope);
+  const old = sample(13), latest = sample(29.875);
+  const switched = sample(0, { ...account, account: 'fixture-b' });
+  const expired = sample(70, { ...account, account: 'fixture-b' }, at - 1);
+  const quota = await browser.read(`(() => {
+    const computer = currentComputer().id;
+    const run = { id: 'quota-fixture', computer };
+    const key = quotaKey(computer, viewSel);
+    const binding = 'quota-fixture-binding';
+    const fusionKey = fusionQuotaScope(computer, run.id, binding);
+    const remember = (key, accountQuota) => rememberQuota(key, { accountQuota }, ws);
+    const pwa = accountQuota => renderQuota({ accountQuota, automatic: true }, ws);
+    const overview = () => ovUsageHtml('quota-fixture', key);
+    const fusion = () => fusionQuotaHtml(run, binding);
+    const all = value => [$('quotaMeters').innerHTML, overview(), fusion()].every(html => html.includes(value));
+    const snapshots = ${JSON.stringify({ old, latest, switched, expired })};
+    pwa(snapshots.latest);
+    remember(fusionKey, snapshots.latest);
+    const oldDiscarded = !remember(key, snapshots.old) && !remember(fusionKey, snapshots.old);
+    const accurate = all('70.125%');
+    pwa(snapshots.switched);
+    const isolation = !cachedQuotaSnapshot(fusionKey) && overview().includes('100%');
+    remember(fusionKey, snapshots.switched);
+    pwa(snapshots.expired);
+    const expiry = all('额度已过期') && !overview().includes('30%') && !fusion().includes('30%');
+    const legacy = 'quota-fixture-legacy';
+    rememberQuota(legacy, { quota: [], bars: [{ label: 'original bar', pct: false }] }, ws);
+    const legacyOnly = quotaMetersHtml(cachedQuotaSnapshot(legacy));
+    return { oldDiscarded, accurate, isolation, expiry, legacyBar: legacyOnly.includes('original bar') && !legacyOnly.includes('0%') };
+  })()`);
+  assert.deepEqual(quota, { oldDiscarded: true, accurate: true, isolation: true, expiry: true, legacyBar: true });
+  console.log(JSON.stringify({ case: 'Chrome quota projection across PWA, Overview and Fusion', pass: true, ...quota }));
 
   if (pairing.exitCode === null) await once(pairing,'exit');
 } catch (error) {

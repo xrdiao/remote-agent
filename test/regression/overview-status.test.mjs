@@ -21,8 +21,7 @@ const raCore = fs.readFileSync(new URL('../../app/js/ra-core-ui.js', import.meta
 const perfFormatters = sheets.slice(sheets.indexOf('function fmtDuration('), sheets.indexOf('function renderPerfChip('));
 const quotaCacheStart = sheets.indexOf('const quotaCache =');
 const quotaWidgets = [
-  sheets.slice(sheets.indexOf('function fusionUsageBars('), sheets.indexOf('function meterFill(')),
-  sheets.slice(sheets.indexOf('const meterPercent ='), sheets.indexOf('function renderContext(')),
+  sheets.slice(sheets.indexOf('const quotaStates ='), sheets.indexOf('function renderContext(')),
   sheets.slice(quotaCacheStart, sheets.indexOf("document.addEventListener('composer-state'", quotaCacheStart)),
 ].join('\n');
 const startup = source.indexOf('\novLayout();');
@@ -159,16 +158,16 @@ test('expanded card keeps its preview and omits context text from the card body'
 });
 
 test('an unbound overview card renders quota rings only from the target computer, app and window', () => {
-  const row = { key: 'cached-usage', comp: 'second', app: 'codex', windowId: 'backend', state: 'idle' };
-  const value = { quota: [{ label: '每周', pct: 44.5, basis: 'remaining' }, { label: '5h', pct: 72.4 }] };
-  const display = markup => Array.from(markup.matchAll(/<text\b[^>]*>([^<]*)<\/text>/g), match => match[1]);
+  const row = { key: 'cached-usage', comp: 'second', app: 'codex', windowId: 'backend', threadId: 'known-thread', state: 'idle' };
+  const value = { state: 'available', expiresAt: Date.now() + 60_000, buckets: [{ label: '每周', pct: 44.5, basis: 'remaining' }, { label: '5h', pct: 72.4 }] };
+  const display = markup => Array.from(markup.matchAll(/<(text|b)\b[^>]*>([^<]*)<\/\1>/g), match => match[2]);
   const open = overview.ovS.open;
   overview.ovS.open = row.key;
   overview.ovPreviews.set(row.key, { value: { context: { pct: 56.08252631578947 } } });
   try {
     const holder = nodesOf(overview.ovSessTile(row)).find(node => node.props.class === 'ov-usage');
     const scope = holder.props['data-ov-quota-key'];
-    assert.equal(scope, 'second|codex|backend');
+    assert.equal(scope, 'second|codex|backend|known-thread');
     const paint = () => overview.ovUsageHtml(row.key, scope);
     overview.quotaCache.set(overview.quotaKey(), value);
     overview.quotaCache.set(overview.quotaKey('second', 'devin|backend|other-app'), value);
@@ -179,10 +178,10 @@ test('an unbound overview card renders quota rings only from the target computer
     overview.quotaCache.set(overview.quotaKey('second', 'codex|backend|known-thread'), value);
     const cached = paint();
     assert.deepEqual(display(cached), ['56', '28', '45']);
-    assert.match(cached, /5h · 剩余 28%/);
-    assert.match(cached, /每周 · 剩余 45%/);
+    assert.match(cached, /5h · 剩余 27.6%/);
+    assert.match(cached, /每周 · 剩余 44.5%/);
 
-    overview.quotaCache.set(scope, { bars: [{ label: '每周' }, { label: '5h', pct: 0, basis: 'remaining' }] });
+    overview.quotaCache.set(scope, { ...value, buckets: [{ label: '5h', pct: 0, basis: 'remaining' }] });
     assert.deepEqual(display(paint()), ['56', '0']);
     overview.quotaCache.delete(scope);
     assert.deepEqual(display(paint()), ['56']);
@@ -193,9 +192,9 @@ test('an unbound overview card renders quota rings only from the target computer
   }
 });
 
-test('usage labels round percentages and keep the fallback value for missing data', () => {
-  assert.equal(overview.meterValue({ pct: 56.08252631578947 }), '已用 56%');
-  assert.equal(overview.meterValue({ pct: '90.7', basis: 'remaining' }), '剩余 91%');
+test('usage labels retain precise percentages and keep the fallback value for missing data', () => {
+  assert.equal(overview.meterValue({ pct: 56.08252631578947 }), '已用 56.0825%');
+  assert.equal(overview.meterValue({ pct: '90.7', basis: 'remaining' }), '剩余 90.7%');
   assert.equal(overview.meterValue({ pct: 0 }), '已用 0%');
   assert.equal(overview.meterValue({ pct: null, value: '不可用' }), '不可用');
   assert.equal(overview.meterValue({ pct: NaN }), '未获取');

@@ -1,3 +1,5 @@
+import { publishSelectedQuota } from '../../agent/quota-view.mjs';
+import { normalizeQuota, quotaUnavailable } from '../../agent/quota.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { rememberSelection } from '../../../lib/auth.mjs';
@@ -9,6 +11,7 @@ import { projectFileMentions } from './file-mentions.mjs';
 import { safeHomePath, projectList, createProjectFolder } from '../../agent/project-paths.mjs';
 import { assertNativeSessionUnclaimedByTask } from '../../session/task-ownership.mjs';
 import { ConversationRef } from '../../session/binding.mjs';
+import { deliverHistoryPage } from '../../agent/history-page.mjs';
 import { watchChatUpdates } from '../../agent/updates.mjs';
 import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
 import { acpNativeInteraction, acpQuestionCards, acpWaiting, answerAcpElicitation } from './acp-elicitation.mjs';
@@ -21,10 +24,24 @@ export const acpUiCapabilities = Object.freeze({
   fileReferences: true, editor: true, terminal: true, steer: false, queueNow: false, settings: false, usage: false,
 });
 
+export function scrollAcpHistory(view, message, read, scroll) {
+  return message.history ? deliverHistoryPage(view, message, read) : scroll();
+}
+
+export function acpHistoryPage(rows, cursor, view, render) {
+  const end = cursor == null ? Math.max(0, rows.length - view.count)
+    : rows.findIndex(row => (row.nativeId || row.id) === cursor);
+  if (end < 0) throw Error('历史起点已变化，请重新读取会话');
+  const start = Math.max(0, end - 80);
+  view.count = Math.max(view.count, rows.length - start);
+  return { items: render(rows.slice(start, end), start), hasMore: start > 0,
+    cursor: rows[start]?.nativeId || rows[start]?.id || null };
+}
+
 export function createAcpWindowUi({ app, name, windowId, makeBinding, project, runtime, driver, queue,
   unsupported, labels, renderImages = false, effort = false, startView, capabilities, onClaimed, mainContext,
   nativeTransport = 'backend', projectFromWindow, readHistory = driver?.session.readHistory, currentHistory, preparePrompt,
-  mentionFiles, usage, presentation = {}, retainDrafts = false }) {
+  mentionFiles, accountUsage, presentation = {}, retainDrafts = false }) {
   const explained = method => async function (...args) {
     try { return await method.apply(this, args); }
     catch (error) { if (labels[error.code]) error.message = labels[error.code]; throw error; }
@@ -41,11 +58,12 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     if (message.sel && message.sel !== view.selectionKey()) throw Error('会话已切换，操作未执行');
   }
 
-  function chat(binding, history, turn, queued = [], count = 80) {
+  function chat(binding, history, turn, queued = [], count = 80, offset = 0) {
     const kinds = { user: 'human', assistant: 'assistant', thinking: 'thinking', tool: 'tool' };
     const settingLabel = presentation.settingLabel || (row => row?.value);
-    const items = history.rows.slice(-count).map(row => ({
-      i: row.nativeId || row.id, k: kinds[row.role],
+    const start = Math.max(0, history.rows.length - count);
+    const items = history.rows.slice(start).map((row, index) => ({
+      i: row.nativeId || row.id, k: kinds[row.role], order: offset + start + index,
       ...(row.role === 'assistant' && { bodyFormat: 'markdown' }),
       t: presentation.text?.(row) ?? (row.tool?.title || row.blocks.filter(item => item.type === 'text').map(item => item.text).join('')),
       ...imagesOf(row.blocks),
@@ -69,7 +87,9 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       model: settingLabel(history.config.model) || '', ...(effort && { effort: history.config.effort?.value ?? presentation.emptyEffort }),
       permission: settingLabel(history.config.permission),
       permissionMenu: presentation.permissionMenu ?? !!history.config.permission, windowed: true, earlier: history.rows.length > count,
-      queued, raQueue: presentation.raQueue?.(binding) ?? true, fileReferences: true, nativeDetails: false, global: [] };
+      queued, raQueue: presentation.raQueue?.(binding) ?? true, queueCapabilities: queue.capabilities,
+      historyCursor: history.rows.length ? items[0].i : null,
+      fileReferences: true, nativeDetails: false, global: [] };
   }
 
   function imagesOf(blocks) {
@@ -168,11 +188,13 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       const current = ConversationRef.capture(this);
       const root = rootOf(this), rows = await driver.session.listSessions(root);
       if (!current.isCurrent(this)) return;
+      const list = rows.filter(row => !row.archived).map(row => ({
+        id: row.id ?? row.sessionId, title: row.title || name, workspace: row.cwd,
+        current: (row.id ?? row.sessionId) === this.threadId, running: row.busy, ...presentation.session?.(row),
+      }));
+      this.sessionEntries = new Map(list.map(row => [row.id, { ...row, app }]));
       this.emit({ t: 'agents', app, sel: current.key, silent: message.silent === true,
-        list: [{ id: 'new', title: '＋ 新建会话', workspace: root, ui: true }, ...rows.filter(row => !row.archived).map(row => ({
-          id: row.id ?? row.sessionId, title: row.title || name, workspace: row.cwd,
-          current: (row.id ?? row.sessionId) === this.threadId, running: row.busy, ...presentation.session?.(row),
-        }))] });
+        list: [{ id: 'new', title: '＋ 新建会话', workspace: root, ui: true }, ...list] });
     },
     openAgent(message) {
       return attachInProject(this, message.id === 'new' ? { newSession: true } : { threadId: message.id });
@@ -298,7 +320,14 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       if (history && current.isCurrent(this)) this.acpWindowView.history = history;
       return publish(this);
     },
-    scrollChat() { this.acpWindowView.count += 80; return publish(this); },
+    scrollChat(message) {
+      const binding = ref(this), view = this.acpWindowView;
+      return scrollAcpHistory(this, message, cursor => {
+        const history = currentHistory ? currentHistory(binding) : view.history;
+        return acpHistoryPage(history.rows, cursor, view, (rows, offset) =>
+          chat(binding, { rows, config: history.config }, undefined, [], rows.length, offset).items);
+      }, () => { view.count += 80; return publish(this); });
+    },
     openMenu: explained(async function (message) {
       const current = ConversationRef.capture(this), row = await driver.settings.readSettings(ref(this), message.kind);
       current.assertCurrent(this);
@@ -371,9 +400,12 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       if (binding.isCurrent(this)) this.emit({ t: 'mentions', sel: binding.key, seq: Number(message.seq) || 0, q, rows });
     },
     usage(message) {
-      if (message.sel && message.sel !== this.selectionKey()) return;
-      this.emit({ t: 'usage', sel: this.selectionKey(), context: this.acpWindowView?.history?.context ?? null, quota: [], limits: [],
-        missing: true, detail: name + ' 的 ACP 暂未提供账号额度', automatic: message.automatic ?? message.manual !== true });
+      return publishSelectedQuota(this, message, {
+        context: this.acpWindowView?.history?.context ?? null,
+        read: accountUsage ? () => accountUsage({ automatic: message.automatic }) : () => normalizeQuota(
+          quotaUnavailable('unsupported', 'acp_account_quota_unsupported', name + ' 的 ACP 未提供账号额度接口'),
+          { source: app + ':acp', refresh: false }),
+      });
     },
     async sessionActions(message) {
       const current = ConversationRef.capture(this);
@@ -390,14 +422,23 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       if (current.isCurrent(this)) await routes.agents.call(this, { silent: true });
       return result;
     },
+    sessionBatch(message) {
+      const current = ConversationRef.capture(this);
+      assertSelection(this, message);
+      return this.batchSessions(Array.isArray(message.ids) ? message.ids.map(String) : [], message.requestId, row => {
+        const target = makeBinding(this.deviceId, rootOf(this), row.id);
+        return manageAcpSession(driver, target, 'archive', undefined, () => current.assertCurrent(this));
+      });
+    },
   };
-  if (usage) routes.usage = usage;
   if (capabilities?.editor === false) for (const route of ['file', 'saveFile', 'changes']) delete routes[route];
-  const ui = { routes, queue: Object.fromEntries(['read','edit','remove','send'].map(action => [action, function (message) {
+  const ui = { routes, queue: Object.fromEntries(['read','edit','remove','send', ...(queue.capabilities?.clear ? ['clear'] : [])].map(action => [action, function (message) {
     assertSelection(this, message);
     const row = queue.action(ref(this), message.id, action, message.text);
     publish(this);
-    return action === 'read' ? row.t : { queueId: row.id, queued: row.state === 'QUEUED' };
+    if (action === 'read') return row.t;
+    if (action === 'clear') return row;
+    return { queueId: row.id, queued: row.state === 'QUEUED', disposition: row.disposition, edit: queue.capabilities?.edit };
   }])) };
   function detach() { this.acpWindowView = null; }
   function roots() { return [{ root: rootOf(this), host: '' }]; }

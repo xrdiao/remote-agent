@@ -704,11 +704,13 @@ export class FusionAgent {
   async nativeAction(run, attemptId, action, requestId) {
     const attempt = run.attempts.find(row => row.id === attemptId);
     if (!attempt || attempt.bindingId !== action.bindingId) throw new Error('请求不属于这个任务 Binding');
-    if (attempt.endedAt || attempt.nativeTerminal || !attempt.native?.turnId) throw new Error('该次执行不在可交互的原生轮次');
+    if (!attempt.native?.turnId) throw new Error('该次执行没有已核对的原生轮次');
     const binding = run.bindings.find(row => row.id === attempt.bindingId);
     if (!binding || binding.app !== attempt.app || binding.threadId !== attempt.native.threadId)
       throw new Error('原生交互不属于该次执行的 Binding');
-    if (binding?.remote) {
+    const ended = attempt.endedAt || attempt.nativeTerminal;
+    if (binding.remote) {
+      if (ended) throw new Error('该次执行不在可交互的原生轮次');
       const waiting = this.live.get(attemptId)?.remoteWaiting;
       if (!waiting || waiting.id !== action.id
           || waiting.kind !== (action.kind === 'remotePermission' ? 'permission' : action.kind === 'remoteQuestion' ? 'question' : ''))
@@ -734,6 +736,9 @@ export class FusionAgent {
       const context = await this.openBinding(run, binding);
       try {
         const provider = this.providerFor(context), native = attempt.native;
+        // Session-scoped questions have their own durable native delivery boundary.
+        if (provider.sessionInteraction?.(action)) return await provider.interaction(this, context, action, native);
+        if (ended) throw new Error('该次执行不在可交互的原生轮次');
         const turn = await provider.readTurn(this, context, { id: native.messageId, generationId: native.generationId, attemptId });
         if (!turn.current || turn.ended || turn.threadId !== native.threadId || turn.turnId !== native.turnId
             || run.attempts.find(row => row.id === attemptId)?.nativeTerminal) throw new Error('该次执行已结束或已离开原生轮次');
@@ -833,7 +838,7 @@ export class FusionAgent {
     const result = saved?.receipt || await this.#cleanupNativeBinding(controller, binding, id, archiveOnly);
     if (archiveOnly && result.action !== 'archive') throw new Error('native_session_archive_unsupported');
     try {
-      if (this.providers.projectsToSessionLibrary(binding.app)) publishSessionCleanup(binding.app, binding.threadId, result.action, binding.windowId);
+      if (result.action !== 'close' && this.providers.projectsToSessionLibrary(binding.app)) publishSessionCleanup(binding.app, binding.threadId, result.action, binding.windowId);
     }
     catch (error) {
       stateOfFusionRun(controller).report('catalog', error, controller);
@@ -845,8 +850,9 @@ export class FusionAgent {
     const provider = this.providers.forBinding(binding);
     const context = await this.openProviderBinding(provider, binding, { archived: true });
     try {
-      if (archiveOnly && provider.cleanupAction !== 'archive') throw new Error('native_session_archive_unsupported');
       const state = await provider.cleanupState(this, context);
+      const action = state.action ?? provider.cleanupAction;
+      if (archiveOnly && action !== 'archive') throw new Error('native_session_archive_unsupported');
       if (archiveOnly && !state.exists && !state.archived) throw new Error('native_session_missing');
       if (state.exists && fusionProject(state.context.cwd, state.context.host || '')?.id !== binding.project.id)
         throw new Error('原生会话目录与该 Binding 项目不一致，未执行清理');
@@ -861,9 +867,10 @@ export class FusionAgent {
       if (provider.cleanupSupported === false) throw new Error('native_session_archive_unsupported');
       let receipt;
       await runNativeEffect(controller, { id, kind: 'native-cleanup', data }, async () => {
-        receipt = await provider.cleanup(this, context);
-        if (receipt?.confirmed !== true || !['delete', 'archive'].includes(receipt.action))
-          throw new Error('桌面端尚未确认删除或归档完成');
+        receipt = await provider.cleanup(this, context, action);
+        if (receipt?.confirmed !== true || !(['delete', 'archive'].includes(receipt.action)
+            || action === 'close' && receipt.action === 'close' && receipt.historyPreserved === true))
+          throw new Error('原生会话尚未确认清理完成');
       }, next => { next.effects.find(row => row.id === id).receipt = receipt; });
       return receipt;
     } finally { await this.close(context); }

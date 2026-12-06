@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { DATA_DIR } from '../../lib/auth.mjs';
 import { publicErrorCode } from './operation-errors.mjs';
+import { agentDefinitions, taskTransports } from '../agents/definitions.mjs';
 import { boundedAcpDiagnostic } from './native-process-diagnostics.mjs';
 
 const context = new AsyncLocalStorage();
@@ -12,7 +13,8 @@ const dayMs = 86_400_000;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const nativeId = /^[\w-][\w.:-]*(?:\/[\w.:-]+)*$/;
 const credential = /^(?:(?:gh[pousr]|github_pat|sk|AKIA)[_-]|bearer[:_])/i;
-const appIds = new Set(['codex', 'claude', 'cursor', 'devin', 'opencode', 'agy', 'fusion']);
+const appIds = new Set(Object.keys(agentDefinitions));
+const transports = new Set(Object.values(agentDefinitions).flatMap(entry => taskTransports(entry.task).map(route => route.transportId)));
 const sources = new Set(['mcp', 'pwa', 'hub', 'local']);
 const phases = new Set(['dispatch', 'selection', 'baseline', 'submit', 'receipt', 'state', 'approval', 'cancel', 'reconcile', 'native_acp']);
 const labels = new Set([
@@ -55,7 +57,9 @@ const labels = new Set([
 const categories = {
   from: new Set(['QUEUED', 'STARTING', 'CREATED', 'SUBMITTING', 'ACKNOWLEDGED', 'RUNNING', 'WAITING', 'COMPLETED', 'FAILED', 'CANCELLED', 'UNKNOWN']),
   to: new Set(['QUEUED', 'STARTING', 'CREATED', 'SUBMITTING', 'ACKNOWLEDGED', 'RUNNING', 'WAITING', 'COMPLETED', 'FAILED', 'CANCELLED', 'UNKNOWN']),
-  action: new Set(['create_task', 'submit_task', 'start_task', 'approve_task', 'cancel_task', 'reconcile_task', 'retry_task', 'send_message', 'send', 'stop', 'question', 'codexRequest', 'opencodeQuestion']),
+  action: new Set(['manage_session', 'set_session_setting', 'queue_action', 'create_task', 'submit_task', 'start_task', 'approve_task', 'cancel_task', 'reconcile_task', 'retry_task', 'send_message', 'send', 'stop', 'question', 'codexRequest', 'opencodeQuestion']),
+  transport: transports,
+  confirmation: new Set(['confirmed', 'acknowledged', 'pending', 'failed', 'queued', 'cancelled']),
   mode: new Set(['idle', 'start', 'now', 'steer', 'queue']),
   branch: new Set(['legacy', 'shared_acp', 'cloud']),
   disabled_by: new Set(['react_submit_disabled', 'aria_disabled', 'dom_disabled']),

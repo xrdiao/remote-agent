@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id);
 const PRIMARY = /^(run|allow|accept|approve|keep|continue|build|yes|retry|运行|允许|接受|继续|重试)/i;
 const agentNames = Object.fromEntries(publicAgentCatalog.map(({ app, name }) => [app, name]));
 const agentUi = Object.fromEntries(publicAgentCatalog.map(entry => [entry.app, entry]));
-const agentBrandFiles = { agy: 'logo-agy.svg?v=600' };
+const agentBrandFiles = { agy: 'logo-agy.svg?v=601' };
 const agentBrand = (app, theme) => agentBrandFiles[app] || `logo-${app}-${theme}.svg`;
 const executionAppIds = publicAgentCatalog.filter(entry => entry.role === 'executor').map(entry => entry.app);
 const usesServiceEntry = app => agentUi[app]?.service === true;
@@ -15,7 +15,7 @@ const store = {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const themeName = () => ({ dark: '深色', light: '浅色', auto: '跟随系统' })[store.get('theme') || 'dark'];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const APP_VERSION = 'v600'; // keep in sync with the CACHE name in sw.js
+const APP_VERSION = 'v601'; // keep in sync with the CACHE name in sw.js
 
 let base = null, info = null, ws = null, authed = false;
 let windowReady = false;

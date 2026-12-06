@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { acpQuestionCards, receiveAcpElicitation } from '../../server/drivers/shared/acp-elicitation.mjs';
+import { openCodeQuestionCard } from '../../server/drivers/opencode/questions.mjs';
 
 const read = name => fs.readFileSync(new URL(`../../app/${name}`, import.meta.url), 'utf8');
 const history = read('js/history.js'), core = read('js/core.js'), chat = read('js/chat.js'), fusion = read('js/fusion.js');
@@ -33,7 +35,7 @@ function questionView(app) {
     slice(chat, 'function buttonsHtml(', 'function paintItemActions('),
     slice(history, '// Only the active selection', '// Small stroke icons'),
     slice(fusion, 'function fusionNativeScope(', "document.addEventListener('submit', event => {\n  const form = event.target.closest('[data-fusion-native-card]"),
-    '({ chatQuestionState, renderQuestions, fusionNativeHtml, fusionNativeScope, nativeCardKey, questionScope, openCodeQuestionAnswers, syncNativeCards, nativeCardStates, settleFusionNative, finishQuestion, questionSubmissions })',
+    '({ chatQuestionState, renderQuestions, fusionNativeHtml, fusionNativeScope, nativeCardKey, questionScope, nativeRequestContract, readQuestionField, questionEnterAllowed, syncNativeCards, nativeCardStates, settleFusionNative, finishQuestion, questionSubmissions })',
   ].join('\n'), context);
   return { ...api, bar, context, paint(chat, stale = false) {
     context.lastChat = chat;
@@ -107,17 +109,49 @@ test('Claude and OpenCode show only their current question form, including multi
   }
 });
 
-test('ACP elicitation and Codex async messages reuse a question card with answer inputs', () => {
-  for (const [app, id] of [['agy', 'acp-question:one'], ['cursor', 'acp-question:two'], ['devin', 'acp-question:three'], ['codex', 'async-message:one']]) {
-    const view = questionView(app);
-    const request = { id, kind: 'question', text: 'Choose scope', submitOnly: true,
-      fields: [{ type: 'text', label: 'Custom answer', value: '' }], buttons: [{ label: 'Tests' }, { label: 'Send' }] };
-    view.paint({ waiting: 'q:', questions: { codex: true, src: app, requests: [request] } });
-    assert.match(view.bar.innerHTML, /<details class="qnCard" open>.*Choose scope.*Custom answer.*data-action="0".*Tests/);
-    assert.equal(view.bar.classList.contains('show'), true);
-    view.paint({ waiting: '', questions: null });
-    assert.equal(view.bar.classList.contains('show'), false);
+test('ACP frames project explicit action roles, optional choices and typed schema fields into PWA', () => {
+  const client = { generation: 1 };
+  const turn = { client, binding: { threadId: 'thread' }, requestId: 'request', pending: new Map() };
+  const schema = { type: 'object', required: ['secret'], properties: {
+    scope: { type: 'string', title: 'Scope', description: 'Description', oneOf: [{ const: 'tests', title: 'Tests', description: 'Keep coverage' }] },
+    secret: { type: 'string', format: 'password', minLength: 3, pattern: '^.+$' },
+    count: { type: 'integer', minimum: 0, maximum: 10 },
+    enabled: { type: 'boolean', default: false },
+  } };
+  const receive = (id, params) => receiveAcpElicitation(client, { id, method: 'elicitation/create',
+    params: { sessionId: 'thread', message: 'Scope', ...params } }, () => turn, () => {});
+  receive(41, { requestedSchema: schema });
+  receive(42, { mode: 'url' });
+  for (const app of ['agy', 'cursor', 'devin']) {
+    const view = questionView(app), qs = acpQuestionCards(turn, app);
+    const [request, unsupported] = qs.requests;
+    assert.deepEqual(request.buttons.map(({ role, action }) => [role, action]), [
+      ['submit', 'accept'], ['decline', 'decline'], ['cancel', 'cancel'],
+    ]);
+    assert.equal(request.fields[0].required, false);
+    assert.equal(request.fields[1].required, true);
+    assert.equal(unsupported.buttons[0].disabled, true);
+    view.paint({ waiting: 'q:', questions: qs });
+    const html = view.bar.innerHTML;
+    assert.equal((html.match(/>Scope</g) || []).length, 1);
+    assert.match(html, /Scope.*Description.*value="tests".*Tests.*Keep coverage.*不选择/);
+    assert.match(html, /data-required="true".*data-minlength="3".*type="password"/);
+    assert.match(html, /type="number".*min="0".*max="10".*value="false" checked/);
+    assert.doesNotMatch(html, /<select|data-question-custom|data-question-role="skip"/);
+    assert.match(html, /data-action="0" data-question-role="submit".*提交.*拒绝.*取消/);
   }
+});
+
+test('legacy async action labels preserve the original wire index and do not invent skip', () => {
+  const { nativeRequestContract } = questionView('codex');
+  const [legacy, modern] = [
+    { id: 'async-message:one', fields: [{ label: 'Scope', type: 'text' }], buttons: [{ label: 'Skip' }, { label: 'Send' }, { label: 'Send' }] },
+    { id: 'async:two', kind: 'question', fields: [{ label: 'Scope', required: true }], buttons: [{ n: 17, role: 'submit', label: 'Submit' }] },
+  ].map(nativeRequestContract);
+  assert.deepEqual(JSON.parse(JSON.stringify(legacy.actions.map(({ n, role }) => [n, role]))), [[2, 'submit']]);
+  assert.equal(legacy.fields[0].options[0].legacyAction, 0);
+  assert.equal(legacy.fields[0].options[1].legacyAction, 1);
+  assert.equal(modern.actions[0].n, 17);
 });
 
 test('pending permissions and question forms can coexist in the local question bar', () => {
@@ -195,13 +229,33 @@ test('native card state is isolated by conversation, Fusion run, binding and nat
   assert.equal(view.nativeCardStates.has(key), false);
 });
 
-test('shared question controls serialize one answer per single choice and merge custom multiple choices', () => {
+test('shared question fields fold a custom answer into its original field and ignore IME Enter', () => {
   const view = questionView('opencode');
-  const field = (multiple, chosen, custom) => ({ dataset: { multiple }, querySelectorAll: () => chosen.map(value => ({ value })),
-    querySelector: () => custom == null ? null : { value: custom } });
-  const form = { querySelectorAll: () => [field('false', ['Old'], ' Custom '), field('true', ['Tests', 'Lint'], 'Tests'),
-    field('false', ['One'], null), field('false', [], '')] };
-  assert.equal(JSON.stringify(view.openCodeQuestionAnswers(form)), JSON.stringify([['Custom'], ['Tests', 'Lint'], ['One'], []]));
+  const field = (multiple, chosen, custom) => ({ dataset: { multiple, field: '7' },
+    querySelectorAll: () => chosen.map(value => ({ value, dataset: {} })),
+    querySelector: selector => selector === '[data-question-custom]' && custom != null ? { value: custom } : null });
+  assert.equal(view.readQuestionField(field('false', ['Old'], ' Custom ')).value, 'Custom');
+  assert.equal(JSON.stringify(view.readQuestionField(field('true', ['Tests', 'Lint'], 'Tests')).value), '["Tests","Lint"]');
+  assert.equal(view.readQuestionField(field('false', [], '')).value, '');
+  assert.equal(view.readQuestionField(field('false', ['One'], null)).n, 7);
+  assert.equal(view.questionEnterAllowed({ isComposing: true }, false), false);
+  assert.equal(view.questionEnterAllowed({ keyCode: 229 }, false), false);
+  assert.equal(view.questionEnterAllowed({}, true), false);
+  assert.equal(view.questionEnterAllowed({ shiftKey: true }, false), false);
+  assert.equal(view.questionEnterAllowed({}, false), true);
+});
+
+test('OpenCode native projection keeps closed choices, descriptions and rejection', () => {
+  const view = questionView('opencode');
+  const card = openCodeQuestionCard({ id: 'current', questions: [{ question: 'Scope', header: 'Scope', custom: false,
+    options: [{ label: 'Tests', description: 'Run checks' }] }] });
+  assert.equal(card.fields[0].required, true);
+  assert.equal(card.fields[0].allowCustom, false);
+  assert.equal(card.fields[0].options[0].value, 'Tests');
+  view.paint({ waiting: 'question', items: [card], questions: { src: 'opencode', ids: ['current'] } });
+  assert.match(view.bar.innerHTML, />Scope<.*Run checks.*拒绝/);
+  assert.equal((view.bar.innerHTML.match(/>Scope</g) || []).length, 1);
+  assert.doesNotMatch(view.bar.innerHTML, /data-question-custom/);
 });
 
 test('keyboard layout keeps a positive question height even when Diff and the footer consume the measured room', () => {

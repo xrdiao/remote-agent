@@ -319,6 +319,8 @@ async function runAgentMenuAction(id, action, extra, target, entry) {
     try {
       const result = await ovManageSession(target, action, extra);
       if (action === 'fork') return feedback('已分叉会话 ' + result.thread_id);
+      if (target.fusion && action === 'remove' && result.run?.removal?.historyPreserved)
+        return feedback(`已删除工作台，保留了 ${result.run.removal.historyPreserved} 个原生会话的历史`);
       feedback(action === 'favorite' ? extra.favorite ? '已收藏' : '已取消收藏' : target.fusion
         ? action === 'rename' ? '已重命名工作台' : action === 'stop' ? '已请求停止工作台' : '已删除工作台' : action === 'rename' ? '已重命名会话' : action === 'close' ? '已关闭会话' : '已删除／归档会话');
     } catch (error) { feedback(error.message, false); }
@@ -419,7 +421,7 @@ $('sheet').addEventListener('click', async e => {
       }
       if (action === 'stop') { closeSheet(); return runAgentMenuAction(id, action, {}, target, entry); }
       if (action === 'remove') {
-        if (!await ask(I18N.tr('删除这个工作台及其绑定的主／子 Agent？对应原生会话将按软件能力删除或归档，执行记录保留。') + '\n' + name, I18N.tr('删除工作台'))) return;
+        if (!await ask(I18N.tr('删除这个工作台？绑定会话将按原生能力删除、归档或释放，工作台执行记录会保留。') + '\n' + name, I18N.tr('删除工作台'))) return;
         closeSheet(); return runAgentMenuAction(id, action, {}, target, entry);
       }
     }

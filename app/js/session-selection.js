@@ -176,8 +176,7 @@ function applyCodexAccount(value) {
   const key = quotaKey(), previous = codexAccounts.get(key);
   if (previous !== value.account) {
     codexAccounts.set(key, value.account);
-    quotaCache.delete(key);
-    renderQuota({ missing: true, quota: [], limits: [] });
+    invalidateQuotaAccount(currentComputer()?.id || '', viewSel, value.account);
   }
   appPlans = { ...appPlans, codex: value.plan || '' };
   updateTitle();
@@ -277,7 +276,7 @@ function receiveAttached(m, resumed) {
   renderContext(null);
   $('quotaMeters').innerHTML = '';
   $('quotaMeters').title = '';
-  renderQuota({ missing: true, quota: [], limits: [] });
+  resetQuotaMeters();
   if (selectedConversation.ready) send({ t: 'appTheme', dark: document.documentElement.dataset.theme !== 'light' });
   if (m.initial) selectedConversation.metadataWindow = `${connGen}|${currentApp}|${m.windowId || ''}`;
   if (mode !== 'chat' && selectedConversation.ready) refreshSelectionMetadata(m.initial === true);

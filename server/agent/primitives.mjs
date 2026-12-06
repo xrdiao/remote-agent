@@ -20,7 +20,6 @@ export const FOCUS_COMPOSER = `(() => {
 })()`;
 
 
-export const cursorUsage = { data: null, initial: null };
 export const appPlans = {};
 
 export function agentErrorMessage(app, error) {

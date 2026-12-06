@@ -1,4 +1,4 @@
-import { createAcpWindowUi } from '../shared/acp-window-ui.mjs';
+import { acpHistoryPage, createAcpWindowUi, scrollAcpHistory } from '../shared/acp-window-ui.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { safeHomePath } from '../../agent/project-paths.mjs';
@@ -19,7 +19,8 @@ import { assertNativeSessionUnclaimedByTask } from '../../session/task-ownership
 import { DESKTOP, DESKTOP_WINDOW, agyDesktop, agyDesktopDriver, desktopBinding } from './desktop/runtime.mjs';
 import { agyDesktopExecutable } from './desktop/launcher.mjs';
 import { requireAgyFusionTools, toolNotReady } from './fusion-mcp.mjs';
-import { readAgyQuota } from './quota.mjs';
+import { agyDesktopQuota, readAgyAccountQuota } from './quota.mjs';
+import { publishSelectedQuota } from '../../agent/quota-view.mjs';
 
 export const agyDriver = createAgyDriver(agy, agyQueue);
 const name = 'Antigravity';
@@ -90,13 +91,6 @@ function transcriptTool(tool) {
     cmd: agyToolCommand(tool), ...(output && { output }) };
 }
 
-async function usage(message) {
-  const binding = ConversationRef.capture(this);
-  if (message.sel && message.sel !== binding.key) return;
-  const account = await readAgyQuota();
-  if (binding.isCurrent(this)) this.emit({ t: 'usage', sel: binding.key, automatic: message.automatic, context: null, ...account });
-}
-
 const cli = createAcpWindowUi({
   app: AGY, name, projectFromWindow: value => path.isAbsolute(value || '') ? value : null, nativeTransport: '',
   makeBinding: (deviceId, project, threadId) => agyBinding(deviceId, project, threadId, 'pwa'),
@@ -121,7 +115,7 @@ const cli = createAcpWindowUi({
     } };
   },
   mentionFiles: (root, query, trigger) => trigger === '@' ? agyDriver.files.fileMentions(root, query) : [],
-  usage,
+  accountUsage: readAgyAccountQuota,
   presentation: {
     text: transcriptText, tool: transcriptTool,
     settingLabel: setting => setting?.items.find(row => row.checked)?.label,
@@ -129,7 +123,7 @@ const cli = createAcpWindowUi({
     session: row => ({ window: path.basename(row.cwd), running: agy.active.has(row.sessionId), lastUsed: row.updatedAt }),
   },
 });
-export const agyChat = (binding, rows, turn, config = {}, queued, count) => cli.chat(binding, { rows, config }, turn, queued, count);
+export const agyChat = (binding, rows, turn, config = {}, queued, count, offset) => cli.chat(binding, { rows, config }, turn, queued, count, offset);
 
 const isDesktop = view => view.nativeTransport === DESKTOP;
 const ref = view => desktopBinding(view.deviceId, view.nativeProject, view.threadId, 'pwa');
@@ -226,7 +220,8 @@ async function sendDesktop(view, message) {
 }
 
 const desktopRoutes = {
-  projects: cli.routes.projects, draft: cli.routes.draft, usage, attachments: cli.routes.attachments,
+  projects: cli.routes.projects, draft: cli.routes.draft,
+  usage(message) { return publishSelectedQuota(this, message, { context: null, read: agyDesktopQuota }); }, attachments: cli.routes.attachments,
   removeAttachment: cli.routes.removeAttachment,
   async agents(message) {
     const origin = ConversationRef.capture(this), root = this.nativeProject;
@@ -274,7 +269,12 @@ const desktopRoutes = {
     }
   },
   refresh() { return refreshDesktop(this); },
-  scrollChat() { if (this.agyView) this.agyView.count += 80; return publish(this); },
+  scrollChat(message) {
+    const view = this.agyView;
+    return scrollAcpHistory(this, message, cursor => acpHistoryPage(view.rows || [], cursor, view, (rows, offset) =>
+      agyChat(ref(this), rows, undefined, view.config, [], rows.length, offset).items),
+    () => { if (view) view.count += 80; return publish(this); });
+  },
   openMenu: explained(async function (message) {
     const original = ConversationRef.capture(this);
     const menu = await agyDesktopDriver.settings.readSettings(ref(this), message.kind);

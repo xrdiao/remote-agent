@@ -1,3 +1,4 @@
+import { acpError } from './acp-stdio-client.mjs';
 import { publishSessionChange } from '../../../lib/session-library.mjs';
 import { assertNativeSessionUnclaimedByTask } from '../../session/task-ownership.mjs';
 
@@ -12,7 +13,7 @@ export async function manageAcpSession(driver, binding, action, name, assertCurr
   authorize();
   const result = await driver.session.manageSession(binding, { action, title, authorize });
   if (['rename', 'archive'].includes(action)) {
-    if (!result?.confirmed) throw new Error('原生会话尚未确认变更，请刷新列表核对');
+    if (!result?.confirmed) throw acpError('outcome_unknown', 'native_session_receipt_unconfirmed');
     publishSessionChange(binding.app, binding.threadId, { action, ...(title && { title: result.title }) }, binding.windowId);
   }
   return { ...result, ok: true };

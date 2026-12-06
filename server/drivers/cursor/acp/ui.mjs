@@ -1,3 +1,4 @@
+import { readGrokQuota } from './quota.mjs';
 import { createAcpWindowUi } from '../../shared/acp-window-ui.mjs';
 import { GROK_WINDOW } from './client.mjs';
 import { grokAcp, grokBinding, grokProject } from './state.mjs';
@@ -17,6 +18,7 @@ export const grokUi = createAcpWindowUi({
   app: 'cursor', name: 'Grok', windowId: GROK_WINDOW, makeBinding: grokBinding,
   project: grokProject, runtime: grokAcp, driver: grokDriver, queue: grokQueue,
   unsupported: unsupportedGrok, labels, renderImages: true, effort: true,
+  accountUsage: readGrokQuota,
   startView: () => grokDriver.runtime.probe(),
   mainContext(view, required) {
     const run = view.fusionRun;
@@ -29,5 +31,5 @@ export const grokUi = createAcpWindowUi({
     if (context?.ref.deviceId === 'fusion:' + binding.id && context.fusionMcp) return context;
     if (required) throw Error('Grok Fusion 主会话的 MCP 通道尚未就绪');
   },
-  capabilities: { effort: true },
+  capabilities: { effort: true, usage: true },
 });

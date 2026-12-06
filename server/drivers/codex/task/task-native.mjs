@@ -1,3 +1,4 @@
+import { rpcQuestionActions } from '../app-server/questions.mjs';
 import { timing } from '../../../task-timing.mjs';
 import { answerCodexNative, cancelCodexNative } from '../operations.mjs';
 import fs from 'node:fs';
@@ -400,13 +401,13 @@ export function prepareCodexBackendInteraction(backend, row, receipt, pending, {
     const question = current.kind === 'question', grant = current.permission === 'permissions';
     const decisions = params.availableDecisions ?? ['accept', 'acceptForSession', 'decline', 'cancel'];
     const choice = decision === 'once' ? 'accept' : decisions.includes('decline') ? 'decline' : 'cancel';
-    const index = question ? (params.questions.length === 1 ? params.questions[0].options?.length || 0 : 0) + (decision === 'once' ? 1 : 0)
+    const index = question ? rpcQuestionActions(params.questions).find(row => row.role === (decision === 'once' ? 'submit' : 'skip')).n
       : grant ? (decision === 'once' ? 0 : 1) : decisions.indexOf(choice);
     const fields = question && response ? response.map((value, n) => ({ n, value: value[0] })) : [];
     const { threadId } = row, { turnId, requestId } = current.native;
-    await answerCodexNative({ backend, args: [
-      threadId, (question ? 'async:' : 'approval:') + JSON.stringify([threadId, turnId, requestId]), index, fields, turnId, approvalTaskId,
-    ] });
+    await answerCodexNative({ backend, threadId, expectedTurnId: turnId, approvalTaskId,
+      action: { id: (question ? 'async:' : 'approval:') + JSON.stringify([threadId, turnId, requestId]), n: index, fields },
+    });
     return current.permission === 'commandExecution' && decision === 'reject' ? 'UNCONFIRMED' : true;
   };
 }

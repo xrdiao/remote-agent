@@ -154,12 +154,13 @@
     const rawBars = [...root.querySelectorAll('[role=progressbar]')].filter(vis);
     const loading = rawBars.some(e => /^(loading\b|加载中|正在加载)/i.test((e.getAttribute('aria-label') || '').trim()));
     const limits = rawBars.map(e => {
-      if (!e.hasAttribute('aria-valuenow')) return null;
-      const now = Number(e.getAttribute('aria-valuenow'));
+      const value = String(e.getAttribute('aria-valuenow') ?? '').trim();
+      if (!value) return null;
+      const now = Number(value);
       const min = Number(e.getAttribute('aria-valuemin') ?? 0), max = Number(e.getAttribute('aria-valuemax') ?? 100);
       const label = (e.getAttribute('aria-label') || '').trim();
       if (!label || /^(loading\b|加载中|正在加载)/i.test(label) || !Number.isFinite(now) || !(max > min)) return null;
-      const pct = Math.max(0, Math.min(100, Math.round((now - min) / (max - min) * 100)));
+      const pct = Math.max(0, Math.min(100, (now - min) / (max - min) * 100));
       let node = e;
       let basis, reset;
       for (let i = 0; i < 8 && node; i++) {

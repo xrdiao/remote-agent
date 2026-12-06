@@ -1,3 +1,4 @@
+import { publishSelectedQuota } from '../../../agent/quota-view.mjs';
 import { agentDefinitions } from '../../../agents/definitions.mjs';
 import { ConversationRef } from '../../../session/binding.mjs';
 import { bindConnectionDelivery } from '../../../session/connection-view.mjs';
@@ -330,35 +331,16 @@ const backendRoutes = {
     });
   },
   async codexRequest(m) {
-    if (typeof m.id === 'string' && m.id.startsWith('async-message:')) {
-      const binding = ConversationRef.capture(this), id = binding.threadId;
-      if (m.sel && m.sel !== binding.key) throw new Error('会话已切换，问题未回答');
-      await codexBackend.runCommand(id, async () => {
-        try {
-          await submitCodexNative({ state: codexBackend, backend: [id, [], 'idle', randomUUID(), null, {
-            resumeProject: binding.nativeProject, question: m,
-            authorize: () => {
-              binding.assertCurrent(this);
-              codexBackend.assertPhoneToolAccess(id, this.deviceId);
-              assertCodexTaskApprovalOwner(id);
-            },
-          }] });
-        } catch (error) {
-          if (error.code === 'CODEX_RPC_TIMEOUT' || error.code === 'CODEX_RPC_DISCONNECTED') error.outcomeUnknown = true;
-          throw error;
-        }
-      });
-      if (binding.isCurrent(this)) backendPublish(this);
-      return;
-    }
-    if (codexBackend.requestRows(this.threadId).some(row => row.id === m.id)) {
-      if (m.field == null) {
-        codexBackend.assertPhoneToolAccess(this.threadId, this.deviceId);
-        await answerCodexNative({ backend: codexBackend, args: [this.threadId, m.id, m.n, m.fields] });
-      }
-      return;
-    }
-    throw new Error('这条请求已处理或不属于当前 App Server 会话');
+    const binding = ConversationRef.capture(this), id = binding.threadId;
+    if (m.sel && m.sel !== binding.key) throw new Error('会话已切换，问题未回答');
+    if (m.field != null) return;
+    await answerCodexNative({ backend: codexBackend, threadId: id,
+      action: m, resumeProject: binding.nativeProject, authorize: () => {
+        binding.assertCurrent(this);
+        codexBackend.assertPhoneToolAccess(id, this.deviceId);
+      },
+    });
+    if (binding.isCurrent(this)) backendPublish(this);
   },
   async queue(m) {
     if (!['read', 'edit', 'send', 'remove'].includes(m.action)) throw new Error('不支持的排队操作');
@@ -436,24 +418,13 @@ const backendRoutes = {
     this.emit({ t: 'changes', historical: true, actions: [], files: rows });
   },
   async usage(m) {
-    const sel = this.selectionKey(), generation = this.sel, thread = this.threadId;
-    if (m.sel && m.sel !== sel) return;
-    const previous = this.codexUsageRequest;
-    if (previous?.generation === generation && previous.sel === sel) {
-      if (!m.automatic) previous.automatic = false;
-      return previous.promise;
-    }
-    const request = this.codexUsageRequest = { sel, generation, automatic: m.automatic === true };
-    const current = () => this.sel === generation && this.selectionKey() === sel && this.codexUsageRequest === request;
-    const transcript = codexBackend.threads.get(thread);
-    const context = transcript ? codexBackend.chat(thread, undefined, transcript).context : null;
-    request.promise = backendCodexUsage(metadata => { if (current()) publishCodexAccount(this, metadata); })
-      .then(data => { if (current()) this.emit({ t: 'usage', sel, automatic: request.automatic, context, ...data }); })
-      .catch(error => {
-        if (current() && !cdpRead.getStore()?.aborted)
-          this.emit({ t: 'usage', sel, automatic: request.automatic, context, error: '额度接口请求失败', detail: error.message });
-      }).finally(() => { if (this.codexUsageRequest === request) this.codexUsageRequest = null; });
-    return request.promise;
+    const transcript = codexBackend.threads.get(this.threadId);
+    return publishSelectedQuota(this, m, {
+      context: transcript ? codexBackend.chat(this.threadId, undefined, transcript).context : null,
+      read: binding => backendCodexUsage(metadata => {
+        if (binding.isCurrent(this) && !cdpRead.getStore()?.aborted) publishCodexAccount(this, metadata);
+      }, { automatic: m.automatic }),
+    });
   },
   async codexPlan() {
     return codexBackend.withWriter(this.threadId, async thread => {

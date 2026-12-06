@@ -12,7 +12,7 @@ import path from 'node:path';
 import { timing } from '../../../task-timing.mjs';
 import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
 import { dispatchQueueChanged } from '../../../agent/dispatch-capacity.mjs';
-import { acpError } from '../../shared/acp-stdio-client.mjs';
+import { acpError, acpPreflightError, acpWireId, acpWireKey } from '../../shared/acp-stdio-client.mjs';
 import { GROK_TRANSPORT, GROK_WINDOW, GrokAcpClient, nativeGrokId, requestIdValue } from './client.mjs';
 
 const prefix = 'acp/grok/';
@@ -67,6 +67,7 @@ export class GrokAcpRuntime extends EventEmitter {
     this.routingSettings = createAcpRoutingSettings();
     this.turns = new Map();
     this.fresh = new Map();
+    this.releasePending = new Map();
     this.loaded = new Map();
     this.locks = new Set();
   }
@@ -82,6 +83,7 @@ export class GrokAcpRuntime extends EventEmitter {
         if (this.client !== client) return;
         this.client = null;
         this.fresh.clear();
+        this.releasePending.clear();
         for (const turn of this.active.values())
           if (turn.client === client) this.finish(turn, 'unknown', 'grok_acp_connection_closed');
       });
@@ -97,7 +99,8 @@ export class GrokAcpRuntime extends EventEmitter {
   close() { this.client?.close(); }
 
   releaseUnauthenticated(client, error) {
-    if (client !== this.client || !client.authenticationRequired || this.active.size) return;
+    if (client !== this.client || !client.authenticationRequired || this.active.size || this.fresh.size
+        || this.locks.size || this.releasePending.size || client.pending?.size) return;
     this.unavailable = Object.assign(error, { protected: client.protected, version: client.version, ...acpProbeDetails(client, error) });
     this.retryAt = Date.now() + timing('cursor_acp_probe');
     client.close();
@@ -108,10 +111,11 @@ export class GrokAcpRuntime extends EventEmitter {
     try {
       client = await this.connect();
       // ACP initialize advertises authentication options before sign-in.
-      if (!client.authenticationRequired && (!this.lastProbe || this.lastProbe.client !== client
-          || Date.now() - this.lastProbe.at >= timing('cursor_acp_probe'))) {
+      if (!this.lastProbe || this.lastProbe.client !== client
+          || Date.now() - this.lastProbe.at >= timing('cursor_acp_probe')) {
         const pending = client.call('session/list', { cwd: this.home }).then(result => {
           if (!Array.isArray(result?.sessions)) throw unavailable('grok_acp_receipt_invalid');
+          client.authenticationRequired = false;
         });
         this.lastProbe = { client, at: Date.now(), pending };
       }
@@ -190,15 +194,19 @@ export class GrokAcpRuntime extends EventEmitter {
 
   async release(client, id) {
     if (client.closed) return;
+    if (client.closed) return;
+    this.releasePending.set(id, client);
     const result = await client.call('session/close', { sessionId: rawId(id) });
     const state = result?._meta?.['x.ai/closeOutcome'];
     if (state !== 'closed' && state !== 'notResident') throw unknown('grok_acp_receipt_invalid');
+    this.releasePending.delete(id);
   }
 
   async access(binding, action, mcpServers = []) {
     this.assertBinding(binding);
     const id = binding.threadId;
     if (this.locks.has(id) || this.active.has(id)) throw refused('session_busy_or_waiting');
+    if (this.releasePending.has(id)) throw refused('native_session_claimed');
     this.locks.add(id);
     let held;
     try {
@@ -213,8 +221,8 @@ export class GrokAcpRuntime extends EventEmitter {
           held = client;
           state.config = options(result, state.config);
         } catch (error) {
-          if (error.outcomeUnknown) client.close();
-          throw refused(error.code || 'grok_acp_request_failed');
+          if (error.outcomeUnknown && !client.closed) this.releasePending.set(id, client);
+          throw acpPreflightError(error);
         }
       }
       const result = await action(state, client);
@@ -222,7 +230,9 @@ export class GrokAcpRuntime extends EventEmitter {
       return result;
     } finally {
       this.loaded.delete(id);
-      try { if (held && !this.active.has(id)) await this.release(held, id).catch(() => held.close()); }
+      // A failed close leaves this session fenced without changing the
+      // preceding read or mutation receipt.
+      try { if (held && !this.active.has(id)) await this.release(held, id).catch(() => {}); }
       finally { this.locks.delete(id); }
     }
   }
@@ -268,8 +278,9 @@ export class GrokAcpRuntime extends EventEmitter {
     try {
       const row = await this.exact(binding);
       await authorize?.();
-      if (row.provisional) {
-        await this.release(row.client, id);
+      const owner = this.releasePending.get(id) || (row.provisional && row.client);
+      if (owner) {
+        await this.release(owner, id);
         this.fresh.delete(id);
         this.emit('directory');
       }
@@ -353,10 +364,11 @@ export class GrokAcpRuntime extends EventEmitter {
     if (frame.method !== 'session/request_permission') return client.reject(frame.id);
     const raw = frame.params?.sessionId, turn = nativeGrokId(raw) && this.active.get(prefix + raw);
     const wireId = frame.id, tool = frame.params?.toolCall, list = frame.params?.options;
-    const numeric = Number.isSafeInteger(wireId) && wireId >= 0;
+    if (!acpWireId(wireId)) return;
+    const key = acpWireKey(wireId);
     // The ledger requires a nontrivial string ID. Keep distinct JSON-RPC
     // number and string identities, and answer the original wire ID.
-    const id = numeric ? 'grok:n:' + wireId : requestIdValue(wireId)
+    const id = Number.isSafeInteger(wireId) ? 'grok:' + key : requestIdValue(wireId)
       ? 'grok:s:' + createHash('sha256').update(wireId).digest('hex') : null;
     if (!turn || turn.client !== client || !this.owns(turn) || !id
         || !toolIdValue(tool?.toolCallId) || !Array.isArray(list) || list.length > 20
@@ -431,7 +443,7 @@ export class GrokAcpRuntime extends EventEmitter {
     turn.acceptance.resolve(turn.accepted);
     this.changed(turn);
     if (turn.accepted) this.fresh.delete(id);
-    const release = this.fresh.has(id) ? Promise.resolve() : this.release(turn.client, id).catch(() => turn.client.close());
+    const release = this.fresh.has(id) ? Promise.resolve() : this.release(turn.client, id).catch(() => {});
     void release.finally(() => {
       if (this.active.get(id) === turn) this.active.delete(id);
       turn.completion.resolve(turn);

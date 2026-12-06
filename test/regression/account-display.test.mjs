@@ -215,11 +215,13 @@ test('Devin waits for the newly selected session composer even without a model p
 test('PWA account display updates the quota cache without invalidating native operation menus', async () => {
   const code = await readFile(new URL('app/js/session-selection.js', root), 'utf8');
   const display = code.slice(code.indexOf('const codexAccounts ='), code.indexOf('function applySelection('));
-  const menuCache = new Map([['native:model', ['still available']]]), quotaCache = new Map([['active', 1]]);
+  const widgets = await readFile(new URL('app/js/sheet-usage.js', root), 'utf8');
+  const invalidate = widgets.slice(widgets.indexOf('function invalidateQuotaAccount('), widgets.indexOf('function resetQuotaMeters('));
+  const menuCache = new Map([['native:model', ['still available']]]), quotaCache = new Map([['active', { account: 'cached-display' }]]);
   const sandbox = { menuCache, quotaCache, menuRequest: 17, menuPending: { kind: 'model' },
     menuCachePrefix: () => 'native:', showMenuError: () => assert.fail('native menu must remain available'),
-    quotaKey: () => 'active', renderQuota() {}, updateTitle() {}, appPlans: {} };
-  vm.runInNewContext(display + '\ncodexAccounts.set("active", "cached-display"); applyCodexAccount({account:"", plan:""});', sandbox);
+    quotaKey: () => 'active', quotaChanged() {}, currentComputer: () => ({ id: 'machine' }), viewSel: 'active', updateTitle() {}, appPlans: {} };
+  vm.runInNewContext(invalidate + display + '\ncodexAccounts.set("active", "cached-display"); applyCodexAccount({account:"", plan:""});', sandbox);
   assert.equal(menuCache.size, 1);
   assert.equal(sandbox.menuRequest, 17);
   assert.equal(quotaCache.has('active'), false);

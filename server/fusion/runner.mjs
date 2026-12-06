@@ -677,7 +677,8 @@ export class FusionRunner {
     }
     const bindings = [...targets.values()].sort((a, b) => Number(a.role === 'main') - Number(b.role === 'main'));
     this.commit(next => {
-      next.removal = { total: bindings.length, done: bindings.filter(binding => binding.cleanup?.confirmed).length, error: '' };
+      next.removal = { total: bindings.length, done: bindings.filter(binding => binding.cleanup?.confirmed).length,
+        historyPreserved: bindings.filter(binding => binding.cleanup?.historyPreserved === true).length, error: '' };
     });
     for (const binding of bindings.filter(row => row.cleanup?.confirmed !== true)) {
       if (binding.role === 'main' && run.removal.error) break;
@@ -685,6 +686,7 @@ export class FusionRunner {
         const receipt = await this.agent.cleanupBinding(run, binding);
         this.commit(next => {
           next.removal.done++;
+          if (receipt.historyPreserved) next.removal.historyPreserved++;
           for (const row of next.bindings.filter(row => row.app === binding.app && row.project.id === binding.project.id && row.threadId === binding.threadId))
             row.cleanup = receipt;
         });

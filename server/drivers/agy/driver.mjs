@@ -60,6 +60,7 @@ export function createAgyDriver(runtime = agy, queue) {
             reason: turn.reason || 'agy_native_receipt_timeout', nativeResult: turn };
       },
       readQueue: binding => queue?.list(binding) || [],
+      queueCapabilities: queue?.capabilities,
       queueAction(binding, id, action, value) { if (!queue) throw unsupported(); return queue.action(binding, id, action, value); },
     },
     control: {

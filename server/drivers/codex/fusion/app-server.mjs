@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { IS_WIN, samePath } from '../../../../lib/platform.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { codexPages } from '../app-server/directory.mjs';
+import { asyncQuestionIdentity } from '../app-server/questions.mjs';
 import { fusionMcp } from '../../../fusion/mcp.mjs';
 import { CODEX_BACKEND, codexBackend } from '../app-server/state.mjs';
 import { FUSION_READ_TOOL } from '../../../fusion/contract.mjs';
@@ -37,17 +38,17 @@ async function confirmFusionCatalog(client, threadId, channel, tools) {
       const server = matches[0];
       if (client.generation !== generation) throw failure('原生连接已切换');
       const status = server?.runtimeStatus;
-      if (['failed', 'cancelled'].includes(startup?.status) || ['failed', 'cancelled', 'disabled', 'authenticationRequired'].includes(status)) {
-        const reason = startup?.failureReason === 'reauthenticationRequired' ? '需要重新认证' : status || startup.status;
-        throw failure(reason);
-      }
+      if (startup?.failureReason === 'reauthenticationRequired' || status === 'authenticationRequired')
+        throw failure('需要重新认证');
       if (server?.toolsError && status !== 'starting') {
         // Native messages can contain the private endpoint, credentials or full paths.
         const error = server.toolsError;
-        const reason = /refused|cannot connect|connect error/i.test(error) ? '原生服务器无法连接工具通道'
+        const reason = /refused|cannot connect|connect error|HTTP request failed/i.test(error) ? '原生服务器无法连接工具通道'
           : /timed out|timeout/i.test(error) ? '原生工具清单请求超时' : '原生服务器报告工具清单读取失败';
         throw failure(reason);
       }
+      if (['failed', 'cancelled'].includes(startup?.status) || ['failed', 'cancelled', 'disabled'].includes(status))
+        throw failure(status || startup.status);
       if (server && !['notStarted', 'starting'].includes(status) && channel.catalogRead()
           && tools.every(({ name }) => Object.hasOwn(server.tools || {}, name) && server.tools[name]?.name === name)) return;
       if (server) last = status === 'starting' || status === 'notStarted' ? '原生服务器仍在启动'
@@ -210,9 +211,22 @@ export const backgroundCodex = {
   },
   observe(context, action) { return codexBackend.withWriter(context.native.threadId, action); },
   stop(agent, context, native) { return this.action(agent, context, 'stop', native.turnId); },
+  sessionInteraction(action) {
+    return action.kind === 'codexRequest' && !!asyncQuestionIdentity(action.id);
+  },
+  bindingRequests(threadId, turnId) {
+    if (!turnId) return [];
+    const thread = codexBackend.threads.get(threadId);
+    const rows = codexBackend.requestRows(threadId).filter(row => row.native?.turnId === turnId);
+    const async = codexBackend.asyncQuestion(threadId, thread);
+    if (async?.native.turnId === turnId) rows.push(async);
+    return rows;
+  },
   interaction(_agent, context, action, native) {
     if (action.kind !== 'codexRequest') throw new Error('未知的 Codex 原生交互');
-    return this.answer(context.native.threadId, native.turnId, action);
+    if (!native.turnId) throw new Error('尚未核对该任务的原生轮次');
+    return answerCodexNative({ backend: codexBackend, threadId: context.native.threadId, action,
+      expectedTurnId: native.turnId, resumeProject: context.native.cwd });
   },
   async content(_agent, { native: { threadId } }, history, before) {
     const thread = await codexThread(threadId);
@@ -283,10 +297,6 @@ export const backgroundCodex = {
     return { chat, state: { run: chat.run, waiting, waitingText: chat.waitingText,
       approval: request && codexApprovalSignal(request),
       thread: threadId, busy: chat.busy } };
-  },
-  answer(threadId, expectedTurn, action) {
-    if (!expectedTurn) throw new Error('尚未核对该任务的原生轮次');
-    return answerCodexNative({ backend: codexBackend, args: [threadId, String(action.id), Number(action.n), action.fields || [], expectedTurn] });
   },
   async cleanupState(_agent, { native: { threadId } }) {
     const thread = await codexThread(threadId);

@@ -1,3 +1,9 @@
+import { backendCodexUsage } from '../drivers/codex/ui/account-usage.mjs';
+import { readClaudeQuota } from '../drivers/claude/quota.mjs';
+import { readAgyAccountQuota } from '../drivers/agy/quota.mjs';
+import { readGrokQuota } from '../drivers/cursor/acp/quota.mjs';
+import { readDevinAcpQuota } from '../drivers/devin/quota.mjs';
+import { readOpenCodeQuota } from '../drivers/opencode/quota.mjs';
 import { createOpenCodeTaskAdapter, fusionOpenCode, openCodeOverview, openCodeDriver, openCodeUi } from '../drivers/opencode/index.mjs';
 import { cursorDriver, cursorLifecycle, cursorOverview, cursorTask, cursorUi, fusionGrok } from '../drivers/cursor/index.mjs';
 import { devinDriver, devinLifecycle, devinOverview, devinTask, devinUi, fusionDevinAcp } from '../drivers/devin/index.mjs';
@@ -14,18 +20,18 @@ import { agyDriver, agyDesktopDriver, agyUi, agyOverview, agyQueue, createAgyTas
 const editor = app => EDITORS.find(item => item.app === app);
 const bindings = {
   cursor: { overview: cursorOverview, implementation: cursorUi, task: cursorTask, discover: cursorDriver.runtime.discover,
-    fusion: { acp: fusionGrok }, lifecycle: cursorLifecycle },
+    fusionQuota: readGrokQuota, fusion: { acp: fusionGrok }, lifecycle: cursorLifecycle },
   devin: { overview: devinOverview, implementation: devinUi, task: devinTask, discover: devinDriver.runtime.discover,
-    fusion: { backend: fusionDevinAcp }, lifecycle: devinLifecycle },
+    fusionQuota: readDevinAcpQuota, fusion: { backend: fusionDevinAcp }, lifecycle: devinLifecycle },
   codex: { overview: codexOverview, implementation: codex, task: codexTask, discover: codexDriver.runtime.discover,
-    fusion: { backend: backgroundCodex } },
+    fusionQuota: options => backendCodexUsage(undefined, options), fusion: { backend: backgroundCodex } },
   opencode: { overview: openCodeOverview, implementation: openCodeUi, discover: report => openCodeDriver.runtime.discover(report),
-    task: createOpenCodeTaskAdapter(agentDefinitions.opencode), fusion: { api: fusionOpenCode } },
+    task: createOpenCodeTaskAdapter(agentDefinitions.opencode), fusionQuota: readOpenCodeQuota, fusion: { api: fusionOpenCode } },
   fusion: { implementation: fusion },
   claude: { overview: claudeOverviewHooks, implementation: claude, discover: claude.discoverClaude, task: createClaudeTaskAdapter(agentDefinitions.claude),
-    fusion: { sdk: fusionClaude } },
+    fusionQuota: readClaudeQuota, fusion: { sdk: fusionClaude } },
   agy: { overview: agyOverview, implementation: agyUi, discover: agyDriver.runtime.discover,
-    task: createAgyTaskAdapter(agentDefinitions.agy, { driver: agyDriver }), fusion: { acp: fusionAgy },
+    task: createAgyTaskAdapter(agentDefinitions.agy, { driver: agyDriver }), fusionQuota: readAgyAccountQuota, fusion: { acp: fusionAgy },
     lifecycle: { start: agyQueue.start, authorizeQueue: agyQueue.authorize, close() { agyDesktopDriver.runtime.close(); return agyDriver.runtime.close(); } } },
 };
 
@@ -47,7 +53,7 @@ export function createAgentRegistry(definitions, bindings = {}) {
     const providers = binding?.fusion && Object.freeze(Object.fromEntries(
       Object.entries(binding.fusion).map(([kind, provider]) => [kind, defineFusionProvider(definition, kind, provider)])));
     registry[id] = Object.freeze({ id, name, role, definition, ui: uiAdapter,
-      task: taskAdapter, overview: binding?.overview, fusion: providers || null, lifecycle: binding?.lifecycle });
+      task: taskAdapter, overview: binding?.overview, fusionQuota: binding?.fusionQuota, fusion: providers || null, lifecycle: binding?.lifecycle });
   }
   return Object.freeze(registry);
 }

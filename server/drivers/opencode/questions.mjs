@@ -1,3 +1,5 @@
+import { choiceQuestionFields } from '../../../lib/shared-rules.mjs';
+
 // OpenCode question options are native labels, not arbitrary object strings.
 // Keep the same public snapshot for new and reused native sessions.
 export function normalizeOpenCodeQuestions(questions) {
@@ -32,6 +34,20 @@ export function normalizeOpenCodeQuestions(questions) {
     }
     return result;
   });
+}
+
+export function openCodeQuestionCard(request) {
+  const card = { i: 'question:' + request.id, k: 'opencodeQuestion', kind: 'question',
+    requestID: request.id, questions: request.questions, keep: true, submitOnly: true,
+    buttons: [{ role: 'submit', action: 'reply' }, { role: 'decline', action: 'reject' }] };
+  try {
+    card.fields = choiceQuestionFields(normalizeOpenCodeQuestions(request.questions));
+  } catch {
+    card.fields = [];
+    card.text = '请在原生 Agent 中处理此问题格式';
+    card.buttons[0].disabled = true;
+  }
+  return card;
 }
 
 export function validateOpenCodeAnswers(answers, questions) {

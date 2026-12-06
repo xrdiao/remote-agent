@@ -6,8 +6,8 @@ export function cancelCodexNative({ backend, id, turnId, continueQueue = false }
   return continueQueue ? backend.cancelTurn(id, turnId) : backend.stop(id, turnId);
 }
 
-export function answerCodexNative({ backend, args }) {
-  return backend.answer(...args);
+export function answerCodexNative({ backend, threadId, action, ...options }) {
+  return backend.answerInteraction(threadId, action, options);
 }
 
 export function updateCodexNativeSettings({ client, id, settings, options }) {

@@ -21,7 +21,8 @@ import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { SourceRef, projectWritablePath } from '../../session/source-ref.mjs';
 import { normalizeOpenCodeQuestions, validateOpenCodeAnswers } from './questions.mjs';
-import { readOpenCodeGoQuota } from './quota.mjs';
+import { readOpenCodeQuota, openCodeProviderOf } from './quota.mjs';
+import { publishSelectedQuota } from '../../agent/quota-view.mjs';
 
 export const capabilities = agentDefinitions.opencode.ui.capabilities;
 
@@ -398,12 +399,10 @@ const routes = {
     return { ok: true };
   },
   async usage(m) {
-    const binding = ConversationRef.capture(this), { threadId: id, key: sel } = binding;
-    if (m.sel && m.sel !== sel) return;
-    const [account] = await Promise.all([readOpenCodeGoQuota({ automatic: m.automatic }),
-      id && !m.automatic && openCode.loadMessages(id)]);
-    if (!binding.isCurrent(this)) return;
-    this.emit({ t: 'usage', sel, context: openCode.context(id || binding.nativeProject), automatic: m.automatic, ...account });
+    return publishSelectedQuota(this, m, {
+      context: openCode.context(this.threadId || this.nativeProject),
+      read: binding => readOpenCodeQuota({ threadId: binding.threadId, automatic: m.automatic }),
+    });
   },
   async openMenu(m) {
     const binding = openCodeBinding(this.threadId, this.nativeProject, this.deviceId);
@@ -418,8 +417,12 @@ const routes = {
       const operation = currentOperation();
       if (operation) operation.sel = this.selectionKey();
     }
+    const binding = ConversationRef.capture(this), provider = m.kind === 'model' ? openCodeProviderOf(openCode, binding.threadId) : null;
     await openCodeDriver.settings.updateSettings(openCodeBinding(this.threadId, this.nativeProject, this.deviceId),
       m.kind, m.label, { menu: true });
+    if (m.kind === 'model' && provider !== openCodeProviderOf(openCode, binding.threadId) && binding.isCurrent(this))
+      routes.usage.call(this, { sel: binding.key, automatic: true }).catch(() => {});
+
   },
   async click(m) {
     const binding = ConversationRef.capture(this);

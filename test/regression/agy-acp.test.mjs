@@ -566,8 +566,12 @@ test('agy registered MCP persists a busy-session queue and settles on the origin
       client_request_id:'agy-fixture-direct-queue' }, true);
     const queue = await call('read','read_session_queue',address,true);
     assert.equal(queue.items[0].id,direct.result.queue_id);
-    await call('control','queue_action',{ ...address, action:'remove', queue_id:direct.result.queue_id,
+    assert.deepEqual(queue.capabilities, { read: true, edit: 'inPlace', clear: true, send: 'onIdle', steer: false });
+    const removal = await call('control','queue_action',{ ...address, action:'remove', queue_id:direct.result.queue_id,
       client_request_id:'agy-fixture-remove' }, true);
+    const trace = await call('read','read_task_diagnostics',{ operation_id:removal.operation_id }, true);
+    assert(trace.traces.flatMap(row => row.events).some(row => row.phase === 'receipt'
+      && row.action === 'queue_action' && row.transport === 'agy:acp' && row.confirmation === 'cancelled'));
     assert.deepEqual((await call('read','read_session_queue',address,true)).items,[]);
     const queued = await call('control','submit_task',args,true);
     assert.equal(queued.result.state,'QUEUED');

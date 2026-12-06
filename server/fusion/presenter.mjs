@@ -22,11 +22,16 @@ function fusionAuditEvent({ id, type, at, deliveredTo, data }) {
 }
 
 function nativeInteractions(run, runner) {
-  return run.tasks.flatMap(task => {
-    const attempt = run.attempts.findLast(row => row.taskId === task.id);
-    const live = attempt && !attempt.endedAt && runner?.agent.live.get(attempt.id);
-    if (!live) return [];
-    const requests = live.chat?.questions?.codex ? live.chat.questions.requests || [] : [];
+  const targets = run.tasks.map(task => ({ task, attempt: run.attempts.findLast(row => row.taskId === task.id) }));
+  targets.unshift({ attempt: run.attempts.findLast(row => row.kind === 'main' && row.bindingId === run.main.bindingId) });
+  return targets.flatMap(({ task, attempt }) => {
+    if (!attempt) return [];
+    const binding = run.bindings.find(row => row.id === attempt.bindingId);
+    const provider = binding && !binding.remote && getFusionProvider(binding.app);
+    const live = !attempt.endedAt && runner?.agent.live.get(attempt.id) || {};
+    const requests = provider?.bindingRequests && provider.windowId === binding.windowId
+      ? provider.bindingRequests(binding.threadId, attempt.native?.turnId)
+      : live.chat?.questions?.codex ? live.chat.questions.requests || [] : [];
     const questions = live.chat?.questions?.codex ? null : live.chat?.questions;
     const openCodeQuestions = agentDefinitions[attempt.app]?.task?.approvalViaApi ? (live.chat?.items || []).filter(row => row.k === 'opencodeQuestion') : [];
     const items = (live.chat?.items || []).flatMap(item => {
@@ -51,7 +56,7 @@ function nativeInteractions(run, runner) {
       return buttons.length ? [{ i: item.i, btnItem: key, buttons }] : [];
     });
     if (!requests.length && !questions?.list?.length && !items.length && !openCodeQuestions.length && !live.remoteWaiting) return [];
-    return [{ id: attempt.id, taskId: task.id, workId: task.workId, goal: task.goal, app: attempt.app,
+    return [{ id: attempt.id, taskId: task?.id || '', workId: task?.workId || '', goal: task?.goal || run.title, app: attempt.app,
       attemptId: attempt.id, bindingId: attempt.bindingId, native: attempt.native, items, requests, questions,
       ...(openCodeQuestions.length ? { openCodeQuestions } : {}), ...(live.remoteWaiting ? { remoteWaiting: live.remoteWaiting } : {}) }];
   });
