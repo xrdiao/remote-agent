@@ -13,6 +13,7 @@ export const EDITORS = Object.values(agentDefinitions).filter(entry => entry.ui?
 }));
 const editorUrl = app => EDITORS.find(editor => editor.app === app).url;
 export const CDP_URL = editorUrl('cursor');
+// The driver uses this endpoint only when synchronizing an open sidebar.
 export const CODEX_CDP_URL = editorUrl('codex');
 export const OPENCODE_URL = (process.env.OPENCODE_URL || 'http://127.0.0.1:4096').replace(/\/$/, '');
 export const APP_DIR = path.join(__dirname, '..', 'app');

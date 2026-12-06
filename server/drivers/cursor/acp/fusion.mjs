@@ -55,6 +55,11 @@ export function createGrokFusion({ runtime = grokAcp, driver = createGrokDriver(
           efforts: (config.effort?.items || []).map(item => ({ id: item.id, label: item.label })) }));
       } finally { await driver.session.manageSession(ref, { action: 'close' }); }
     },
+    resourceModels(allowSession) {
+      return [...runtime.active.values(), ...runtime.fresh.values(), ...runtime.turns.values()]
+        .filter(row => allowSession({ workspace: row.binding?.projectPath || row.cwd }))
+        .flatMap(row => row.config?.model?.items || []);
+    },
     async create(agent, _context, spec, run, creation) {
       const cwd = await grokProject(spec.root);
       let channel;

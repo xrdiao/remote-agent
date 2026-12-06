@@ -423,9 +423,9 @@ registerHooks({ load(url, context, next) {
   const mod = next(url, context);
   const targets = [
     ['desktop-task-runtime.mjs', 'async function createRealDeps() {', 'return globalThis' + fx + '.deps;'],
-    ['/server/overview.mjs', 'export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession } = {}) {',
+    ['/server/overview.mjs', 'export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, rememberStatus = true } = {}) {',
       'return globalThis' + fx + '.snapshots(deviceId, app, { threadId });'],
-    ['session-history.mjs', 'export async function readSessionHistory(row, { limit = 30, before }) {', 'return globalThis' + fx + '.history(row);'],
+    ['session-history.mjs', 'export async function readSessionHistory(row, { limit = 30, before, summaryMetadata }) {', 'return globalThis' + fx + '.history(row);'],
   ];
   const patch = targets.find(([suffix]) => url.endsWith(suffix));
   if (!patch) return mod;

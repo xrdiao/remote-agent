@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { agentDefinitions, hasTaskAddress, isWindowlessTask, taskAddressCapability, taskAgentIds, taskSendModes, taskTransports } from '../../agents/definitions.mjs';
 import { taskStates } from './task-state.mjs';
 import { mcpPhoneSchemas, phoneTools, validateMcpPhoneArgs } from '../../phone/agent.mjs';
@@ -5,6 +6,7 @@ import { NEW_TASK_APPROVAL_MODES } from '../../agent/new-task-approval.mjs';
 
 export const mcpOperationUuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const text=(max=16000)=>({type:'string',minLength:1,maxLength:max});
+const integer = (minimum, maximum) => ({ type: 'integer', minimum, maximum });
 
 const mutation={readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true};
 const reading={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true};
@@ -23,6 +25,8 @@ const windowSession = { ...sess, app: { ...sess.app, enum: windowedAppIds } };
 export const SESSION_PAGE_LIMIT = 150;
 const sessionListInput = {
   app: sess.app,
+  active_only: { type: 'boolean' },
+  workspace: text(2048),
   limit: { type: 'integer', minimum: 1, maximum: SESSION_PAGE_LIMIT },
   cursor: { ...text(75), pattern: '^[1-9][0-9]{0,9}\\.[a-f0-9]{64}$' },
 };
@@ -76,9 +80,12 @@ export const definitions=[
   ...phoneDefinitions,
   tool('list_devices','List the paired RA computer represented by this server.'),
   tool('list_agents','Discover native agents available on this paired computer.'),
-  taskTool('list_sessions','List authorized local RA sessions. Optionally filter by app. Continue with next_cursor as cursor and the same filters and limit. Defaults to a fair page of up to 150 sessions.',sessionListInput),
+  taskTool('get_host_resources', 'Read the paired host’s hardware, Agent readiness, dispatch occupancy, and known model and skill catalogs. summary_only omits the catalogs.', { summary_only: { type: 'boolean' } }),
+  tool('list_cluster_overview', 'Read a bounded overview of connected, authorized computers. Offline or slow nodes are reported separately.'),
+  taskTool('list_sessions','List authorized local RA sessions by recent activity. active_only includes running or waiting sessions; workspace matches a directory and its descendants. Continue with next_cursor and the same filters and limit.',sessionListInput),
   taskTool('read_session','Read session status and bounded native conversation messages in chronological order. For Codex, Cursor, Devin, Claude and Antigravity, use limit (1–30) and next_before as before to page within recent history.',
     {...sess,limit:{type:'integer',minimum:1,maximum:30},before:text(2048)},Object.keys(sess)),
+  tool('read_session_summary', 'Read one exact session’s metadata and short excerpts from its latest user and assistant messages. Unobserved metadata is null.', sess),
   taskTool('send_message','Send to an exact native session. Default idle refuses busy; explicitly choose queue or now. Cursor CDP now requires exact same-generation steer proof. Grok ACP supports idle and queue. Claude now requests text-only native priority next on a compatible SDK turn, including a turn owned by this task caller. Read the original operation_status for native_append with same_turn or next_turn and the native result UUID. UNKNOWN preserves the original ID for readback. Devin now may interrupt. Unsupported modes fail. For task events, use submit_task with the same thread_id.',{...sess,message:taskOptional(16000),when,...operation,
     attachments:{type:'array',maxItems:4,items:text(256000),description:'Claude direct send only. Inline PNG/JPEG/GIF/WebP or UTF-8 text data URLs.'},
     file_references:{type:'array',maxItems:8,items:text(1024),description:'Claude direct send only. Relative paths in the bound project, read through native approval.'}}, [...Object.keys(sess),'message','operation_id'],mutation),
@@ -91,14 +98,21 @@ export const definitions=[
   diagnosticsRead,
   tool('operation_status','Read the original operation receipt by operation_id. Use get_task on its task_id for current task state. For UNKNOWN read only the original IDs and use newly verified native evidence to resolve it.',operation),
   tool('list_files','List directory entries, relative to the paired computer root.',file),
-  tool('read_file','Read bounded UTF-8 file and SHA-256 in the paired computer root.',file),
+  taskTool('read_file','Read a UTF-8 file in the paired root. Line ranges are inclusive and 1-indexed. SHA-256 and size describe the whole file. truncated indicates the selected range exceeded max_bytes.',
+    { ...file, start_line: integer(1, 2147483647), end_line: integer(1, 2147483647), max_bytes: integer(1, 262144) }, ['path']),
+  taskTool('grep_files','Search UTF-8 files below a relative directory. pattern is literal unless regex=true. glob matches filenames or paths relative to the search directory. Skips .git, node_modules and symlinks.',
+    { ...file, pattern: text(512), regex: { type: 'boolean' }, glob: text(256), max_matches: integer(1, 200) }, ['path', 'pattern']),
   tool('create_file','Create UTF-8 file without overwriting an existing file.',{...file,content:text(131072),...operation},mutation),
   tool('save_file','Replace existing UTF-8 file only if its SHA-256 matches.',{...file,content:text(131072),
     expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'},...operation},mutation),
   tool('list_terminals','List RA terminals belonging to this paired client.'),
   tool('open_terminal','Open an RA terminal in the requested directory; shell commands can access other OS paths.',{cwd:text(1024),...operation},mutation),
+  taskTool('run_command','Run a short non-interactive shell command under the same authorization as an RA terminal. Capture stdout and stderr separately (up to 64 KiB each). A nonzero exit or timeout is reported in the command result. Default timeout 15000 ms.',
+    { cwd: text(1024), command: text(8192), timeout_ms: { ...integer(1, 60000), default: 15000 }, ...operation },
+    ['cwd', 'command', 'operation_id'], mutation),
   tool('send_terminal','Submit text to a previously opened RA terminal.',{...terminal,command:text(8192),...operation},mutation),
-  tool('read_terminal','Read a snapshot of a previously opened RA terminal.',terminal),
+  taskTool('read_terminal','Read an owned RA terminal. since_seq returns output appended after that sequence; tail_lines limits either the snapshot or the update.',
+    { ...terminal, since_seq: integer(0, Number.MAX_SAFE_INTEGER), tail_lines: integer(1, 1000) }, ['terminal_id']),
   tool('close_terminal','Close a previously opened RA terminal.',{...terminal,...operation},mutation),
   taskTool('list_app_capabilities','Discover native agent session capabilities, including the headless Claude Code runtime; unavailable sessions are not writable.',{},[]),
   taskTool('list_task_unknown_sources','Count current UNKNOWN task records owned by this paired device, grouped by app, phase, timing window and reason. Historical records without an origin report legacy. Does not read or mutate native sessions.',{app:sess.app},[]),
@@ -123,27 +137,41 @@ const addressedCapabilities = {
   read_session_setting: 'readSettings', set_session_setting: 'updateSettings',
   read_session_queue: 'nativeQueue', queue_action: 'nativeQueue',
 };
-const threadActions = new Set(['read_session', 'send_message', 'list_session_actions', 'manage_session',
+const threadActions = new Set(['read_session', 'read_session_summary', 'send_message', 'list_session_actions', 'manage_session',
   ...Object.keys(addressedCapabilities)]);
+export const usesSessionAddress = name => threadActions.has(name);
+const windowlessRoute = app => taskTransports(agentDefinitions[app]?.task).find(route => route.windowless);
+const windowlessAliases = app => ['', ...Object.values(agentDefinitions[app]?.fusion?.routes || {})
+  .filter(route => route.transport === windowlessRoute(app)?.transportId).map(route => route.windowId)];
+
+export function sessionAddress(args) {
+  const route = windowlessRoute(args.app);
+  const alias = route && (windowlessAliases(args.app).includes(args.window_id ?? '')
+    || route.projectAddressedUi && path.isAbsolute(args.window_id ?? ''));
+  return { windowId: alias ? undefined : args.window_id,
+    projectAlias: alias && path.isAbsolute(args.window_id ?? '') ? args.window_id : undefined };
+}
 for (const { name, inputSchema } of definitions) {
   if (!threadActions.has(name)) continue;
   const capability = addressedCapabilities[name];
   const windowless = headlessAppIds.filter(app => !capability || agentDefinitions[app].task.capabilities[capability]
     || capability === 'nativeQueue' && agentDefinitions[app].task.capabilities.raQueue);
   inputSchema.required = inputSchema.required.filter(key => key !== 'window_id');
-  inputSchema.properties = { ...inputSchema.properties, app: { ...sess.app,
+  inputSchema.properties = { ...inputSchema.properties, window_id: taskOptional(2048), app: { ...sess.app,
     enum: taskAgentIds.filter(app => windowedAppIds.includes(app) || windowless.includes(app)) }, project_path: text(2048) };
   inputSchema.oneOf = [
-    { properties: { app: { enum: unscopedWindowedAppIds } }, required: ['window_id'],
-      not: { required: ['project_path'] } },
+    { properties: { app: { enum: unscopedWindowedAppIds }, window_id: { minLength: 1 } }, required: ['window_id'] },
     ...windowRoutes.filter(route => route.requiresProjectPath).map(({ app, windowId }) => ({
       properties: { app: { enum: [app] }, window_id: { enum: [windowId] },
         ...(name === 'send_message' ? { when: { enum: taskSendModes(app, windowId) } } : {}) },
       required: ['window_id', 'project_path'],
     })),
     ...windowless.map(app => ({
-      properties: { app: { enum: [app] }, ...(name === 'send_message' ? { when: { enum: taskSendModes(app) } } : {}) },
-      required: ['project_path'], not: { required: ['window_id'] },
+      properties: { app: { enum: [app] }, window_id: windowlessRoute(app).projectAddressedUi
+        ? { anyOf: [{ enum: windowlessAliases(app) }, { pattern: '^(?:/|[a-zA-Z]:[\\\\/]|\\\\)' }] }
+        : { enum: windowlessAliases(app) },
+      ...(name === 'send_message' ? { when: { enum: taskSendModes(app) } } : {}) },
+      required: ['project_path'],
     })),
   ];
 }
@@ -177,16 +205,17 @@ export function checkArgs(def,args) {
     throw Error('invalid_diagnostic_selector');
   if (def.name === 'send_message' && !agentDefinitions[args.app]?.task?.imageOnlyInput && !args.message.trim()) throw Error('invalid_message');
   if (threadActions.has(def.name)) {
-    if (isWindowlessTask(args.app, args.window_id)) {
+    const { windowId } = sessionAddress(args);
+    if (isWindowlessTask(args.app, windowId)) {
       if (!args.project_path) throw Error('invalid_project_path');
-      if (args.window_id !== undefined) throw Error('invalid_window_id');
     } else {
-      if (!args.window_id) throw Error('invalid_window_id');
-      const requiresProject = taskAddressCapability(args.app, args.window_id, 'requiresProjectPath');
-      if (requiresProject ? !args.project_path : args.project_path !== undefined) throw Error('invalid_project_path');
+      if (!windowId) throw Error('invalid_window_id');
+      if (taskAddressCapability(args.app, windowId, 'requiresProjectPath') && !args.project_path) throw Error('invalid_project_path');
     }
-    if (!hasTaskAddress(args.app, args.window_id, args.thread_id)) throw Error('invalid_window_id');
-    if (args.when && !taskSendModes(args.app, args.window_id).includes(args.when)) throw Error('native_operation_unsupported');
+    if (!hasTaskAddress(args.app, windowId, args.thread_id)) throw Error('invalid_window_id');
+    if (args.when && !taskSendModes(args.app, windowId).includes(args.when)) throw Error('native_operation_unsupported');
   }
+  if (def.name === 'read_file' && args.end_line !== undefined && args.end_line < (args.start_line ?? 1))
+    throw Error('invalid_end_line');
   if (phoneNames.has(def.name)) validateMcpPhoneArgs(def.name,args);
 }

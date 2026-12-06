@@ -246,10 +246,10 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
   }
 
   return {
-    async discoverNativeApps(device, allowSession, deps, only) {
+    async discoverNativeApps(device, allowSession, deps, only, options) {
       const catalogIds = executionAgentIds(definitions(), 'catalogOrder').filter(app => !only || only.includes(app));
       let snapshot;
-      const legacyCatalog = () => snapshot ??= readDesktopCatalog(device, allowSession, deps);
+      const legacyCatalog = () => snapshot ??= readDesktopCatalog(device, allowSession, deps, options);
       const reports = await Promise.all(catalogIds.map(app => {
         const { task } = adapterFor(app, 'probeRuntime');
         return task.probeRuntime({ ...taskContext(device, undefined, deps), allowSession, legacyCatalog });
@@ -265,7 +265,7 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
           runtime_availability: { state: state.state, reason: state.reason, observed_at: state.observedAt,
             sdk_version: state.sdkVersion, bundled_cli_version: state.bundledCliVersion },
           sessions: state.sessions.map(ref => ({ ...creationResult({ binding: ref }), app: ref.app,
-            workspace: ref.projectPath, title: ref.session?.title, busy: !!ref.session?.busy,
+            workspace: ref.projectPath, title: ref.session?.title, busy: !!ref.session?.busy, waiting: ref.session?.waiting || '',
             sendable: !!actions.send?.available && !ref.session?.busy && !ref.session?.waiting })),
         };
       }), compatibility: compatibilityReport(catalogIds[index], report.compatibility || []) }]));

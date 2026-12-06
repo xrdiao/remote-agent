@@ -20,7 +20,7 @@
 - 交接只规定目标、用户约束、必要功能依赖、有效证据和完成条件；执行方法、资源选择和顺序由执行者决定。复用匹配的空闲会话及已有授权、上下文和证据。
 - 约束仅作用于实际冲突的对象、操作和时间段，不将局部约束扩大为全局规则，不将临时方案固化为长期限制。独立工作按实际资源并行；保留真实功能依赖、归属、沙箱和原生审批。
 - 自动开发容量按设备 + app 各自计数，默认各 3（用户可调整）；同 app 的 MCP/Fusion 跨项目共享且公平，不设整机共享上限。浏览器 worker 独立于开发容量。
-- 已授权的待派任务保留执行意图和原 task ID，容量释放自动补位。区分 create-only、submit/start、原生 queue 与 RA 等待。ACK、原生终态、业务验收分开；UNKNOWN 沿原 ID 保留审计，不重发、不伪造终态。UNKNOWN 是最低调度优先级的未决状态：不占自动开发容量、不阻塞排队/补位、不参与自动 reconciliation 或启动恢复，只保留查询与人工按原 ID 对账。真实在途占用只由 RUNNING/WAITING/ACKNOWLEDGED 等明确原生状态表示。原生给出明确失败证据时直接记 FAILED 并保留原生错误。
+- 已授权的待派任务保留执行意图和原 task ID，容量释放自动补位。区分 create-only、submit/start、原生 queue 与 RA 等待。ACK、原生终态、业务验收分开。UNKNOWN 沿原 ID 保留审计，不重发、不伪造终态，不占自动开发容量、不阻塞排队补位。热账本中已有可信原生请求绑定的 UNKNOWN 可以后台只读核实终态。证据不足时维持 UNKNOWN，留待人工对账。真实在途占用只由 RUNNING/WAITING/ACKNOWLEDGED 等明确原生状态表示。原生给出明确失败证据时直接记 FAILED 并保留原生错误。
 - MCP 新建 Codex 会话未传 approval_mode 时默认 approve_for_me，显式 ask 优先；复用会话保留原生设置。Codex 后台必须原生确认有效模式，确认失败才阻止发送，不修改原生 sandbox 或 approvalPolicy。Cursor、Devin、OpenCode 及无模式确认能力的传输沿用原生默认继续创建，approval_initialization 报 native_default、actual=null 及原因。
 - 设置参数用原生取值（例如 Codex 速度档的 Standard 对应 `default`），以 `read_session_setting` 读到的 value 为准。
 

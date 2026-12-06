@@ -567,6 +567,11 @@ export class ClaudeState {
 
   cachedMetadata(directory) { return this.#metadata.get(directory)?.value || { models: [], commands: [] }; }
 
+  cachedResourceModels(allowSession) {
+    return [...this.#metadata].filter(([workspace]) => allowSession({ workspace }))
+      .flatMap(([, entry]) => entry.value?.models || []);
+  }
+
   checkSettings(directory, profile) {
     const checks = this.#settingsProbes.get(directory) || new Set();
     this.#settingsProbes.set(directory, checks);

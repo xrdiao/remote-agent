@@ -435,11 +435,11 @@ export class OpenCodeState {
       }
       for (const part of partsArr) {
         if (part.type === 'file' && part.mime.startsWith('image/'))
-          items.push({ i: part.id, k: 'assistant', t: '', images: [part.url] });
+          items.push({ i: part.id, k: 'assistant', bodyFormat: 'markdown', t: '', images: [part.url] });
         if (part.type === 'text') {
           if (part.synthetic || !part.text?.trim()) continue;
           const images = markdownImageSources(part.text);
-          items.push({ i: part.id, k: 'assistant', t: part.text,
+          items.push({ i: part.id, k: 'assistant', bodyFormat: 'markdown', t: part.text,
             ...(images.length ? { images, imageSources: [] } : {}) });
         }
         if (part.type === 'reasoning' && part.text?.trim()) items.push({ i: part.id, k: 'thinking', t: '思考\n' + (part.text || ''), live: !info.time?.completed });
@@ -452,7 +452,7 @@ export class OpenCodeState {
           }];
           items.push(item);
           const images = (part.state.attachments || []).filter(file => file.mime.startsWith('image/')).map(file => file.url);
-          if (images.length) items.push({ i: part.id + ':images', k: 'assistant', t: '', images });
+          if (images.length) items.push({ i: part.id + ':images', k: 'assistant', bodyFormat: 'markdown', t: '', images });
         }
       }
       if (info.error) items.push({ i: info.id + ':error', k: 'notice', t: info.error.data?.message || info.error.name });

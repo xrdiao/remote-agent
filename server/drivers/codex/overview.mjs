@@ -65,7 +65,6 @@ export const codexOverview = {
   refresh: refreshCodexOverview, settle: refreshCodexOverview,
   prepareMcp: ({ threadId }) => refreshCodexOverview(threadId),
   archived: id => codexBackend.archivedThreads.has(id),
-  useCachedStatus: previous => !previous.busy && !previous.waiting && previous.run?.status !== 'running',
 };
 
 async function inspect({ threadId, workspace, workspaceMissing }) {

@@ -237,8 +237,8 @@ async function createRealDeps() {
       const row = authModule.listDevices().find(device => device.id === id);
       return !!row && !authModule.needsTotp(row);
     },
-    snapshot: (id, app, threadId) => overview.mcpOverviewSnapshot(id, app,
-      { threadId, allowSession: workspaceAllowsSession }),
+    snapshot: (id, app, threadId, { rememberStatus } = {}) => overview.mcpOverviewSnapshot(id, app,
+      { threadId, allowSession: workspaceAllowsSession, rememberStatus }),
     nativeInfo: async () => ({
       targets: native.nativeTargets(),
       catalogReady: app => !!native.nativeSessionCatalog(app)?.ready,
@@ -449,11 +449,11 @@ export async function hasReadyCursorSession(deviceId, sessions, deps) {
   return false;
 }
 
-export async function readDesktopCatalog(device, reviewer, deps) {
+export async function readDesktopCatalog(device, reviewer, deps, options) {
   const env = await resolveDeps(deps), id = deviceIdOf(device);
   if (!await env.validDevice(id)) fail('device_pairing_revoked');
   reviewer = typeof reviewer === 'function' ? reviewer : env.allowSession;
-  const [snapshot, native] = await Promise.all([env.snapshot(id), env.nativeInfo(id)]);
+  const [snapshot, native] = await Promise.all([env.snapshot(id, undefined, undefined, options), env.nativeInfo(id)]);
   const rows = (snapshot.sessions || []).filter(row => row && NAMES.includes(row.app) && (!reviewer || reviewer(row)));
   return { env, id, rows, reviewer, snapshot, native };
 }
@@ -766,7 +766,7 @@ async function runNativeControl({ env, id, sel, requestId, reviewer, args, auth,
 async function manageNativeSession(device, args, auth, deps) {
   const env = await resolveDeps(deps), id = deviceIdOf(device), sel = selectArgs(args);
   requireScope(auth, args.action === 'session_actions' ? ['ra:read', 'ra:control'] : ['ra:control']);
-  const { row, verdict } = await selectSession(id, sel, env, auth?.allowSession || env.allowSession);
+  const { row, verdict } = await selectSession(id, sel, env, auth?.allowSession || env.allowSession, args.project_path, null, true);
   if (typeof env.manageSession !== 'function') fail('native_operation_unsupported');
   const action = args.action === 'session_actions' ? 'actions' : args.session_action;
   if (verdict.writable === false && !verdict.resumable) {

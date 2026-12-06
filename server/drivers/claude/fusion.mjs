@@ -104,6 +104,9 @@ export const fusionClaude = {
     const { models } = await claudeDriver.runtime.metadata(directory);
     return models.map(row => ({ id: row.value, label: row.displayName || row.value, efforts: row.supportedEffortLevels || [] }));
   },
+  resourceModels(allowSession) {
+    return claudeCode.cachedResourceModels(allowSession).map(row => ({ id: row.value, label: row.displayName }));
+  },
   async create(_agent, _context, spec) {
     const root = await claudeDirectory(spec.root);
     await claudeDriver.runtime.requireRuntime();

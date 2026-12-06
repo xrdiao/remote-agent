@@ -380,8 +380,8 @@ function expireCancel(row) {
 
 const unconfirmedCancel = row => !!row.native_message_id && (pendingCancel(row)
   || row.state === 'UNKNOWN' && [cancelRequestedNote, cancelTimeoutNote].includes(row.note));
-// Only the action that wrote the original request enrolls these bounded
-// reads. Startup recovery and the capacity sweep leave old UNKNOWN rows alone.
+// The live request can resolve a late control receipt without waiting for the
+// separate, terminal-only UNKNOWN sweep.
 function checkLateTaskControl(row, operationId, stillPending) {
   if (!operationId || !stillPending(row, operationId)) return;
   const { task_id: id, device } = row;
@@ -461,6 +461,42 @@ function canCheckDispatchTerminal(row) {
     || emptyCreationNote(row) || unconfirmedCancel(row) || unconfirmedApproval(row) || isolatedNativeInterruption(row)
     || ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state) && (!!row.native_message_id || !!row.native_queue_id)
       && (!row.native_queued || canTrackTaskQueue(row.app));
+}
+
+function canVerifyUnknownTerminal(row) {
+  return row.state === 'UNKNOWN' && !!row.thread_id && row.native_request_id === row.task_id
+    && (Boolean(row.native_message_id) || canReconcileNativeSubmission(row));
+}
+
+export function watchUnknownTaskReceipts(ready) {
+  let closed = false, pending, cursor = '';
+  function sweep() {
+    if (closed || pending) return;
+    pending = Promise.resolve().then(async () => {
+      const candidates = heldTasks().filter(row => canVerifyUnknownTerminal(row)
+        && !LOCKS.has(row.device + ':' + row.task_id)).sort((a, b) => a.task_id.localeCompare(b.task_id));
+      const offset = Math.max(0, candidates.findIndex(row => row.task_id.localeCompare(cursor) > 0));
+      const batch = [...candidates.slice(offset), ...candidates.slice(0, offset)].slice(0, 4);
+      if (!batch.length) return;
+      cursor = batch.at(-1).task_id;
+      await Promise.allSettled(batch.map(row => {
+        const owner = { id: row.device };
+        return refreshTask(owner, row.task_id, current => cdpRead.run(AbortSignal.timeout(timing('task_progress_read')), () =>
+          withOperation(null, () => awaitCdpRead(readTaskNativeProgress(owner, current, {
+            terminalOnly: true, reconcileSubmission: canReconcileNativeSubmission(current),
+          })))), { automatic: true, unknownTerminalOnly: true });
+      }));
+    }).catch(() => console.error('[ra-mcp] UNKNOWN receipt sweep failed')).finally(() => { pending = null; });
+    return pending;
+  }
+  let timer;
+  void Promise.resolve(ready).catch(() => {}).then(() => {
+    if (closed) return;
+    sweep();
+    timer = setInterval(sweep, dispatchObservationInterval());
+    timer.unref();
+  });
+  return () => { closed = true; clearInterval(timer); };
 }
 
 const taskDispatch = createTaskDispatch({
@@ -1004,11 +1040,11 @@ function saveNativeInterruption(row, proof) {
   row.dispatch_isolation=isolation;
   save(row);
 }
-export async function refreshTask(device,id,readExisting, { terminalOnly = false, eventRead = false, automatic = eventRead } = {}) {
+export async function refreshTask(device,id,readExisting, { terminalOnly = false, eventRead = false, automatic = eventRead, unknownTerminalOnly = false } = {}) {
   const { row, archived } = lookup(device, id);
   if (archived) return archivedTask(row);
   if (!automatic) await dispatchRecovery(row.app);
-  return exclusive(device.id+':'+id, () => refreshTaskRow(load(device,id), readExisting, { terminalOnly, eventRead, automatic }));
+  return exclusive(device.id+':'+id, () => refreshTaskRow(load(device,id), readExisting, { terminalOnly, eventRead, automatic, unknownTerminalOnly }));
 }
 
 function recordUnknownSettlement(row, operationId, basis, proof) {
@@ -1112,15 +1148,15 @@ export async function reconcileTaskOccupancy(device, id, { manual = false, opera
   });
 }
 
-async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, automatic, cancelOperationId, occupancy, lateSubmission } = {}) {
-    if (automatic && row.state === 'UNKNOWN') return publicTask(row);
+async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, automatic, cancelOperationId, occupancy, lateSubmission, unknownTerminalOnly } = {}) {
+    if (unknownTerminalOnly ? !canVerifyUnknownTerminal(row) : automatic && row.state === 'UNKNOWN') return publicTask(row);
     if (terminalOnly && !canCheckDispatchTerminal(row)) return;
     if (storedTaskProjectChanged(row)) return publicTask({ ...row, note: 'task_project_changed' });
     if (!occupancy && dispatchInProgress.has(row.state) && !canReconcileAdapterSubmission(row)) {
       if (dispatchRecovery(row.app)) return publicTask(row);
       recoverDispatch(row);
     }
-    if (automatic && row.state === 'UNKNOWN') return publicTask(row);
+    if (automatic && !unknownTerminalOnly && row.state === 'UNKNOWN') return publicTask(row);
     const desktop = isDesktopTaskApp(row.app);
     const ledger = nativeTaskLedger(row.app);
     if (eventRead && !canCheckDispatchTerminal(row)) return;
@@ -1152,6 +1188,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       const verified = ledger?.classifySubmission?.(row, proof);
       if (!verified) return publicTask(row);
       const { disposition, note, messageId, queueId, submission } = verified;
+      if (unknownTerminalOnly && !['not_submitted', 'cancelled', 'completed', 'failed'].includes(disposition)) return publicTask(row);
       if (disposition === 'not_submitted' && taskSessionAvailable(row)) {
         if (cancelOperationId) recordUnknownSettlement(row, cancelOperationId, 'native_submit_never_dispatched', proof);
         row.state='CANCELLED'; row.cancelled=Date.now(); row.note=note; save(row);
@@ -1183,7 +1220,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       }
       return publicTask(row);
     }
-    if (canInspectInterruptedRouting(row) && typeof readExisting === 'function') {
+    if (!unknownTerminalOnly && canInspectInterruptedRouting(row) && typeof readExisting === 'function') {
       let proof;
       try { proof=await readExisting(row); } catch { /* Preserve the original request and existing occupancy assessment. */ }
       if (cancelOperationId) {
@@ -1217,7 +1254,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       && desktopSubmitUnconfirmed(row);
     const manualSubmission = !automatic && !terminalOnly && !eventRead && !cancelOperationId
       && canReconcileSubmissionManually(row) && !storedTaskProjectChanged(row);
-    if (row.state === 'UNKNOWN' && !cancelOperationId && !cancelling && !approving && !submitting
+    if (row.state === 'UNKNOWN' && !unknownTerminalOnly && !cancelOperationId && !cancelling && !approving && !submitting
         && !manualSubmission && !isolatedNativeInterruption(row) && !row.occupancy_release)
       return publicTask(row);
     if(!row.thread_id)return publicTask({...row,state:'UNKNOWN',note:'native_session_not_confirmed'});
@@ -1228,7 +1265,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       catch (error) { if (row.state === 'UNKNOWN') return publicTask(row); throw error; }
       const observedAt = Date.now();
       const confirmedCompletion = status?.confirmedCompletion === true && !status.error
-        && (status.exactCompletion === true || status.currentTurn === true && !!String(status.text || '').trim());
+        && (status.exactCompletion === true || !unknownTerminalOnly && status.currentTurn === true && !!String(status.text || '').trim());
       if (manualSubmission) {
         if (!confirmedCompletion || !status.recoveredSubmission || store.nativeMessageClaimed(row, status.lastUserMessageId)
             || heldTasks(row.app).some(other => other.task_id !== row.task_id && other.project === row.project
@@ -1280,10 +1317,10 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       const confirmedCancellation = desktop
         ? desktopTerminal && status.confirmedCancellation
         : exact && status.confirmedCancellation === true && (
-          status.adapterCancellationConfirmed === true && cancelling
+          status.adapterCancellationConfirmed === true && (cancelling || unknownTerminalOnly && turnMatches)
           || cancelOperationId && ledger?.confirmInterruption?.(row, status)
           || ledger?.confirmReject?.(row, status));
-      if (!confirmedCancellation && exact && status.busy === false && !status.waiting && !status.pending
+      if (!unknownTerminalOnly && !confirmedCancellation && exact && status.busy === false && !status.waiting && !status.pending
           && ledger?.confirmInterruption?.(row, status)) {
         saveNativeInterruption(row, status);
         return publicTask(row);
@@ -1294,6 +1331,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
         && (expectedTurn === undefined || status.nativeTurnId === expectedTurn))
         && status.busy === false && !status.waiting && !candidate
         && (desktop ? desktopTerminal : confirmedCompletion || status.confirmedFailure || confirmedCancellation);
+      if (unknownTerminalOnly && !terminal) return publicTask(row);
       if (cancelOperationId) {
         if (!terminal) return publicTask(row);
         recordUnknownSettlement(row, cancelOperationId, 'native_turn_terminal', status);

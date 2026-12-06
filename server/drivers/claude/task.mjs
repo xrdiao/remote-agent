@@ -269,6 +269,12 @@ export function createClaudeTaskAdapter(definition, {
       const messages = history.slice(0, before).filter(row => ['user', 'assistant'].includes(row.type)
         && (contentText(row.message?.content).trim() || attachments(row).length));
       const recent = messages.slice(-Math.min(30, args.limit || 30));
+      if (context.observeSession) {
+        const turn = state.viewing(exact);
+        const pending = turn?.snapshot().pending;
+        context.observeSession({ workspace: exact.projectPath, waiting: pending?.kind === 'question' ? 'q:' : pending ? 'approval' : '',
+          model: state.latest(exact)?.model || messages.findLast(row => row.type === 'assistant' && row.message?.model !== '<synthetic>')?.message?.model });
+      }
       return { app: exact.app, window_id: exact.windowId, thread_id: exact.threadId, busy,
         messages: recent.map(row => {
           const media = attachments(row);

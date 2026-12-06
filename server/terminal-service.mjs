@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
+import { stripVTControlCharacters } from 'node:util';
 import { IS_WIN, localFilePath } from '../lib/platform.mjs';
+import { runShortCommand } from './terminal/short-command.mjs';
 import headless from '@xterm/headless';
 import serialize from '@xterm/addon-serialize';
 
@@ -10,6 +12,8 @@ export const TERMINAL_SCROLLBACK = 1000;
 const shellMarker = '\x1b]777;RA;';
 const INPUT_QUERY_TIMEOUT = 5000;
 const SHELL_READY_TIMEOUT = 15000;
+const OUTPUT_HISTORY_BYTES = 64 * 1024;
+const MAX_OUTPUT_EVENTS = 256;
 const runtime = await import(IS_WIN ? './terminal/windows.mjs' : './terminal/posix.mjs');
 
 function terminalSize(cols, rows) {
@@ -25,6 +29,7 @@ export class TerminalService {
     this.shell = shell;
     this.env = env;
     this.terminals = new Map();
+    this.commandStop = new AbortController();
   }
 
   get(id) {
@@ -43,6 +48,22 @@ export class TerminalService {
 
   publish(terminal, message) {
     const event = { ...message, id: terminal.id, seq: ++terminal.seq };
+    if (message.t === 'termData') {
+      let bytes = Buffer.from(message.data);
+      if (bytes.length > OUTPUT_HISTORY_BYTES) {
+        let start = bytes.length - OUTPUT_HISTORY_BYTES;
+        while ((bytes[start] & 0xc0) === 0x80) start++;
+        bytes = Buffer.from(bytes.subarray(start));
+        terminal.outputDropped = event.seq;
+      }
+      terminal.outputHistory.push({ seq: event.seq, bytes });
+      terminal.outputBytes += bytes.length;
+      while (terminal.outputBytes > OUTPUT_HISTORY_BYTES || terminal.outputHistory.length > MAX_OUTPUT_EVENTS) {
+        const dropped = terminal.outputHistory.shift();
+        terminal.outputBytes -= dropped.bytes.length;
+        terminal.outputDropped = Math.max(terminal.outputDropped, dropped.seq);
+      }
+    }
     for (const receive of terminal.listeners) receive(event);
   }
 
@@ -163,7 +184,7 @@ export class TerminalService {
     } catch (error) { screen.dispose(); throw error; }
     const terminal = { id: crypto.randomUUID(), title: path.basename(shell), cwd, process, screen, serializer,
       seq: 0, pending: Promise.resolve(), inputPending: Promise.resolve(), shellBuffer: '', prompt: false,
-      listeners: new Set(), exited: false, closed: false };
+      listeners: new Set(), exited: false, closed: false, outputHistory: [], outputBytes: 0, outputDropped: 0 };
     let exitedBeforeReady;
     const shellReady = new Promise((resolve, reject) => { terminal.shellReady = resolve; exitedBeforeReady = reject; });
     let confirmExit;
@@ -217,20 +238,43 @@ export class TerminalService {
     return () => { if (subscribed) terminal.listeners.delete(receive); subscribed = false; };
   }
 
-  snapshot(id) {
+  runCommand(args) {
+    const { shell, env } = runtime.command(this.shell, this.env);
+    const signals = [this.commandStop.signal, args.signal].filter(Boolean);
+    return runShortCommand(shell, env, { ...args, signal: AbortSignal.any(signals) });
+  }
+
+  snapshot(id, { sinceSeq, tailLines } = {}) {
     const terminal = this.get(id);
     return this.schedule(terminal, () => {
       if (terminal.closed) throw new Error('这个 RA 终端已经关闭');
+      const metadata = { ...this.metadata(terminal), prompt: terminal.prompt, seq: terminal.seq };
+      if (sinceSeq !== undefined) {
+        if (sinceSeq > terminal.seq) throw Error('invalid_since_seq');
+        let output = stripVTControlCharacters(terminal.outputHistory.filter(row => row.seq > sinceSeq)
+          .map(row => row.bytes.toString()).join(''));
+        let truncated = sinceSeq < terminal.outputDropped;
+        if (tailLines !== undefined) {
+          const lines = output.match(/[^\n]*\n|[^\n]+$/g) || [];
+          truncated ||= lines.length > tailLines;
+          output = lines.slice(-tailLines).join('');
+        }
+        return { ...metadata, output, truncated };
+      }
       const buffer = terminal.screen.buffer.active;
       const end = buffer.type === 'alternate' ? buffer.length : buffer.baseY + buffer.cursorY + 1;
-      const start = Math.max(0, end - 100);
+      let start = Math.max(0, end - 100);
+      if (tailLines !== undefined) {
+        let count = 0;
+        for (start = end; start > 0; start--) if (!buffer.getLine(start - 1)?.isWrapped && ++count === tailLines) { start--; break; }
+      }
       let output = '';
       for (let index = start; index < end; index++) {
         const line = buffer.getLine(index);
         output += (index > start && !line.isWrapped ? '\n' : '') + line.translateToString(!buffer.getLine(index + 1)?.isWrapped);
       }
-      return { ...this.metadata(terminal), prompt: terminal.prompt, seq: terminal.seq, output: output.slice(-8192),
-        truncated: start > 0 || output.length > 8192 };
+      const cap = tailLines === undefined ? 8192 : OUTPUT_HISTORY_BYTES;
+      return { ...metadata, output: output.slice(-cap), truncated: start > 0 || output.length > cap };
     });
   }
 
@@ -270,6 +314,7 @@ export class TerminalService {
   }
 
   dispose() {
+    this.commandStop.abort();
     for (const terminal of this.terminals.values()) {
       terminal.closed = true;
       terminal.query?.finish(new Error('终端已经关闭'));

@@ -38,7 +38,7 @@ const fixture = { wrongContext: false, rebind: false, denied: false,
 globalThis[Symbol.for('ra.step3.exact-read')] = fixture;
 const f = `globalThis[Symbol.for('ra.step3.exact-read')]`;
 const substitutions = new Map([
-  ['/server/overview.mjs', [['export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession } = {}) {',
+  ['/server/overview.mjs', [['export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, rememberStatus = true } = {}) {',
     `\n  return ${f}.snapshot(deviceId, app, { threadId, allowSession });`]]],
   ['/server/native-windows.mjs', [['export const nativeTargets = () => targets;', `export const nativeTargets = ${f}.targets;`],
     ['export const nativeWindowAt = url => windows.get(url);', `export const nativeWindowAt = ${f}.window;`]]],

@@ -42,13 +42,14 @@ function currentUsageMeters() {
   return { context: contextMeterOwner === contextMeterScope() ? contextInfo : null,
     quota: quotaInfo && quotaMeterOwner === quotaKey() && !quotaInfo.missing ? quotaMeterData(quotaInfo) : [] };
 }
+const hasCallContext = info => !!info && typeof info === 'object' && 'used' in info && 'limit' in info;
 function renderContext(info) {
   const basis = info && typeof info === 'object' ? (info.basis || 'used') : 'used';
   const pct = info == null ? null : typeof info === 'object' ? info.pct : info;
   const n = meterPercent(pct === '' ? null : pct);
-  contextInfo = isApiApp(info?.source) ? { ...info, pct: n, basis } : { pct: n, basis };
+  const local = hasCallContext(info);
+  contextInfo = local ? { ...info, pct: n, basis } : { pct: n, basis };
   contextMeterOwner = contextMeterScope();
-  const local = isApiApp(info?.source);
   $('meterCtxPct').textContent = n ?? '—';
   const fill = $('meterCtxFill');
   fill.parentElement.style.setProperty('--pct', n ?? 0);
@@ -120,7 +121,7 @@ function renderPerfChip(info) {
   const interval = info.unit === 'tokens' && (info.source === 'codex' || info.rate == null);
   const rate = interval ? perfSample.rate : info.rate;
   const label = info.unit === 'characters' ? '实时字符速度' : codexInterval ? '更新区间平均速度' : interval ? '3 秒估算速度'
-    : isApiApp(info.source) ? '本次平均' : '轮次平均';
+    : Object.hasOwn(info, 'usageId') ? '轮次平均' : '本次平均';
   const speed = rate == null ? info.busy ? codexInterval ? '待更新' : '统计中' : '—' : info.unit === 'characters' ? Math.round(rate) + ' 字符/秒' : fmtTokPerSec(rate);
   const startedAt = info.startedAt || lastChat?.generation?.start;
   const durationMs = info.busy && startedAt ? Math.max(0, Date.now() - startedAt) : info.durationMs;
@@ -144,7 +145,7 @@ document.addEventListener('composer-state', () => {
 });
 function renderQuota(m) {
   if ('context' in m) renderContext(m.context);
-  if (isApiApp(m.context?.source) && !m.automatic) finishPending(['正在读取上下文…']);
+  if (hasCallContext(m.context) && !m.automatic) finishPending(['正在读取上下文…']);
   if (m.error) { renderQuota({ missing: true, quota: [], limits: [], detail: m.detail || m.error }); $('quotaStatus').textContent = m.error; $('quotaStatus').title = m.detail || m.error; if (!m.automatic) status('额度刷新失败：' + m.error, false); return; }
   if (!m.cached || m.updated > (quotaCache.get(quotaKey())?.updated || 0)) $('quotaStatus').textContent = '';
   if (m.refreshError) { $('quotaStatus').textContent = '刷新失败，显示桌面缓存'; $('quotaStatus').title = m.refreshError; }
@@ -172,7 +173,7 @@ $('meterCtx').onclick = showUsageDetails;
 function showUsageDetails() {
   const context = contextMeterOwner === contextMeterScope() ? contextInfo : null;
   const quota = quotaMeterOwner === quotaKey() ? quotaInfo || {} : {};
-  const local = isApiApp(context?.source), bars = quotaMeterData(quota);
+  const local = hasCallContext(context), bars = quotaMeterData(quota);
   const model = context?.model || lastChat?.model || '';
   const contextUpdatedAt = context?.updated, quotaUpdatedAt = quota.updated;
   const timestamp = Math.max(contextUpdatedAt || 0, quotaUpdatedAt || 0);

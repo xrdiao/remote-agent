@@ -8,6 +8,7 @@ import { findTunnelPid } from './publish/tunnel.mjs';
 
 const cwd = fileURLToPath(new URL('..', import.meta.url));
 const configure = process.platform === 'win32' ? windowsAutostart : posixAutostart;
+// Preserve the optional Codex sidebar sync endpoint in the relay environment.
 const relayEnv = ['PATH', 'CDP_URL', 'DEVIN_CDP_URL', 'CODEX_CDP_URL', 'OPENCODE_URL',
   'CDP_PORT', 'DEVIN_CDP_PORT', 'CODEX_CDP_PORT', 'CODE_BIN', 'CODEX_BIN', 'CURSOR_BIN', 'DEVIN_BIN',
   'CODEX_HOME', 'VSCODE_EXTENSIONS', 'RA_CLAUDE_BIN', 'CLAUDE_BIN', 'CLAUDE_CODE_PROCESS_WRAPPER',

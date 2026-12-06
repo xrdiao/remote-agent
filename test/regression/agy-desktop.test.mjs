@@ -265,13 +265,13 @@ test('PWA opens a desktop overview entry by exact ID and submits through the sha
     emit(message) { messages.push(message); },
     setMode() {},
   };
-  const { adapter } = AGENT_REGISTRY.agy.ui;
+  const { adapter, native } = AGENT_REGISTRY.agy.ui;
   try {
     await adapter.attach.call(view, { windowId: 'desktop', threadId: id });
     assert.equal(view.nativeProject, root);
     assert.equal(view.nativeTransport, DESKTOP);
     assert.equal(view.threadId, id);
-    await adapter.routes.send.call(view, { sel: view.selectionKey(), requestId: 'pwa-desktop-request', text: 'synthetic prompt' });
+    await native[DESKTOP].routes.send.call(view, { sel: view.selectionKey(), requestId: 'pwa-desktop-request', text: 'synthetic prompt' });
     assert(messages.some(event => event.t === 'sent' && event.requestId === 'pwa-desktop-request'));
     assert.equal(runtime.active.binding.origin, 'pwa');
     assert.equal(state.commands.filter(action => action === 'commit').length, 1);
@@ -380,9 +380,11 @@ test('MCP describe advertises the desktop project tuple and preserves existing s
   const args = { thread_id: id, action: 'archive', operation_id: randomUUID() };
   checkArgs(manage, { ...args, app: 'agy', project_path: root });
   checkArgs(manage, { ...args, app: 'claude', project_path: root });
+  checkArgs(manage, { ...args, app: 'agy', window_id: root, project_path: root });
+  checkArgs(manage, { ...args, app: 'claude', window_id: 'claude', project_path: root });
   for (const [app, windowId] of [['codex', 'backend'], ['devin', 'backend'], ['cursor', 'backend'], ['opencode', 'opencode']]) {
     checkArgs(manage, { ...args, app, window_id: windowId });
-    assert.throws(() => checkArgs(manage, { ...args, app, window_id: windowId, project_path: root }), /invalid_project_path/);
+    checkArgs(manage, { ...args, app, window_id: windowId, project_path: root });
   }
 });
 

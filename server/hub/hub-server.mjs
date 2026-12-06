@@ -191,9 +191,9 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
           peerInvocation: identity.capabilities?.peer_invocation === true,
           mobile: mobileCapability(identity.capabilities?.mobile_proxy, capabilities),
           busy: () => pending.size >= HUB_PENDING_LIMIT,
-          request(frame, actor, purpose = 'invoke') {
+          request(frame, actor, purpose = 'invoke', signal) {
             const queue = purpose === 'pwa_proxy' ? mobilePending : pending;
-            if (ws.readyState !== WebSocket.OPEN || connection(id) !== peer
+            if (signal?.aborted || ws.readyState !== WebSocket.OPEN || connection(id) !== peer
                 || (queue === pending ? peer.busy() : queue.size >= 32 && frame.op !== 'close')) return null;
             const request_id = randomUUID();
             const payload = { ...frame, request_id, computer_id: id, ...(actor ? { actor } : {}), expires: Date.now() + HUB_FRAME_LIFETIME };
@@ -201,11 +201,14 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
             if (purpose === 'pwa_proxy' && Buffer.byteLength(wire) > MAX_HUB_FRAME) return null;
             return new Promise(resolve => {
               const timer = setTimeout(() => queue.get(request_id)?.(null), purpose === 'transfer_read' ? 15000 : requestTimeout);
+              const abort = () => queue.get(request_id)?.(null);
               queue.set(request_id, response => {
                 clearTimeout(timer);
+                signal?.removeEventListener('abort', abort);
                 queue.delete(request_id);
                 resolve(response);
               });
+              signal?.addEventListener('abort', abort, { once: true });
               try { ws.send(wire); }
               catch { queue.get(request_id)?.(null); }
             });

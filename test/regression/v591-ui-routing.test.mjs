@@ -171,17 +171,19 @@ test('Devin desktop keeps native zero and reset, skips unknown quotas and refres
 test('usage panel spells out unsupported accounts and renders zero correctly', () => {
   const host = new Map();
   const node = key => {
-    if (!host.has(key)) host.set(key, { textContent: '', title: '', querySelectorAll: () => [] });
+    if (!host.has(key)) host.set(key, { textContent: '', title: '', querySelectorAll: () => [], setAttribute() {},
+      parentElement: { style: { setProperty() {} }, dataset: {} } });
     return host.get(key);
   };
   const events = [], sheets = [], usage = source('app/js/sheet-usage.js');
   const code = usage.slice(0, usage.indexOf('function closePerfPanel()'));
   let supportsUsage = true;
-  const ui = vm.runInNewContext(code + '\n({renderQuota, showUsageDetails})', {
+  const ui = vm.runInNewContext(code + '\n({renderQuota, showUsageDetails, renderContext, renderPerfChip})', {
     $: node, esc: String, quotaCache: new Map(), quotaKey: () => 'fixture', lastChat: null,
     currentComputer: () => ({ id: 'fixture' }), viewSel: 'agy|backend|fixture', document: { dispatchEvent() {}, addEventListener() {} },
-    I18N: { tr: s => s }, isApiApp: () => false, Event, openSheet: (_kind, html) => sheets.push(html),
+    I18N: { tr: s => s }, Event, openSheet: (_kind, html) => sheets.push(html),
     closeSheet() {}, status() {}, send: m => events.push(m), supportsCapability: key => key === 'usage' && supportsUsage,
+    performance: { now: () => 100 },
   });
   ui.renderQuota({ quota: [], limits: [], missing: true, detail: 'No account quota from native source' });
   ui.showUsageDetails();
@@ -193,6 +195,14 @@ test('usage panel spells out unsupported accounts and renders zero correctly', (
   assert.doesNotMatch(sheets.at(-1), /id="refreshUsage"/);
   ui.renderQuota({ quota: [], limits: [{ label: '5 小时额度', basis: 'used', pct: 100 }] });
   assert.match(node('quotaMeters').innerHTML, /data-n="0"/);
+  ui.renderContext({ source: 'fixture', used: 12, limit: 100, pct: 12, updated: 100 });
+  ui.showUsageDetails();
+  assert.match(sheets.at(-1), /12 \/ 100 tokens/);
+  assert.match(node('meterCtx').title, /上次调用/);
+  ui.renderPerfChip({ source: 'fixture', runId: 'call', unit: 'tokens', rate: 10 });
+  assert.equal(node('perfChip').title, '本次平均');
+  ui.renderPerfChip({ source: 'fixture', runId: 'turn', usageId: 'turn', unit: 'tokens', rate: 10 });
+  assert.equal(node('perfChip').title, '轮次平均');
 });
 
 test('chat width rules constrain action buttons, text, images and tables and idle hue uses a single token', () => {

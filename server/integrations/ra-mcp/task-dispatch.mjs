@@ -22,8 +22,8 @@ const reportFailure = () => console.error('[ra-mcp] durable task dispatch failed
 
 export function createTaskDispatch({ apps, activeRows, settled, locked, canReconcile, reconcileTask, observeTask }) {
   const occupies = row => !!row && row.state !== 'QUEUED' && row.state !== 'UNKNOWN' && !settled.has(row.state);
-  // UNKNOWN is an audit state, not a live worker claim. Keep it queryable, but
-  // never let it reserve capacity or trigger automatic reconciliation/recovery.
+  // UNKNOWN is handled by the separate read-only receipt sweep and cannot
+  // reserve a worker seat or participate in dispatch recovery.
   const shouldReconcile = (row, threadId) => row?.state !== 'UNKNOWN' && canReconcile(row)
     && (!row.dispatch_isolation || row.dispatch_isolation.status === 'occupied' || !!threadId);
 

@@ -191,7 +191,8 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
             });
             send({ type: 'transfer_read', request_id, computer_id, read });
           });
-          peerInvoker = invocation => {
+          peerInvoker = (invocation, signal) => {
+            if (signal?.aborted) return hubUnknown(invocation.params?.operation_id);
             if (peerPending.size >= HUB_PENDING_LIMIT) return hubPacket({ error: 'device_busy' });
             const request_id = randomUUID();
             const payload = { ...invocation, request_id, expires: Date.now() + HUB_FRAME_LIFETIME };
@@ -200,11 +201,14 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
             if (Buffer.byteLength(raw) > MAX_HUB_FRAME) return hubPacket({ error: 'hub_frame_too_large' });
             return new Promise(resolve => {
               const timeout = setTimeout(() => peerPending.get(request_id)?.(), HUB_REQUEST_TIMEOUT + 5000);
+              const abort = () => peerPending.get(request_id)?.();
               peerPending.set(request_id, result => {
                 clearTimeout(timeout);
+                signal?.removeEventListener('abort', abort);
                 peerPending.delete(request_id);
                 resolve(result ?? hubUnknown(invocation.params?.operation_id));
               });
+              signal?.addEventListener('abort', abort, { once: true });
               if (socket !== ws || ws.readyState !== WebSocket.OPEN) return peerPending.get(request_id)();
               ws.send(raw, error => { if (error) peerPending.get(request_id)?.(); });
             });
@@ -317,7 +321,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
   return {
     describe,
     canTransfer,
-    async invokePeer(device, invocation) {
+    async invokePeer(device, invocation, { signal } = {}) {
       if (!canInvoke(device)) return hubPacket({ error: 'hub_local_authorization_required' });
       if (!validPeerInvocation(invocation) || invocation.computer_id === id())
         return hubPacket({ error: 'invalid_peer_invocation' });
@@ -325,8 +329,9 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
       const grant = peerTargets.get(invocation.computer_id);
       if (!grant) return hubPacket({ error: 'peer_grant_required' });
       if (!allowsPeerTool(grant.scope, invocation.tool)) return hubPacket({ error: 'scope_required' });
-      const result = await peerInvoker(invocation);
-      return canInvoke(device) ? result : hubUnknown(invocation.params?.operation_id);
+      const result = await peerInvoker(invocation, signal);
+      const current = peerTargets.get(invocation.computer_id);
+      return canInvoke(device) && current?.scope === grant.scope ? result : hubUnknown(invocation.params?.operation_id);
     },
     readTransfer(device, source, read) {
       if (!canTransfer(device, source) || !transferReader) throw Error('两台已配对的电脑须连接同一 Hub 并启用操控');

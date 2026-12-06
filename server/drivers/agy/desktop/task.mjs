@@ -35,7 +35,7 @@ export function agyDesktopOperations(definition, driver = agyDesktopDriver, runt
     });
     return rows.filter(row => allowed(context, row.cwd, row.sessionId)).map(row => ({
       ...taskBinding(definition, context.device, { windowId: DESKTOP_WINDOW, project: row.cwd, threadId: row.sessionId }),
-      session: { title: row.title, busy: row.busy, waiting: row.waiting ? 'approval' : '', transport: DESKTOP,
+      session: { title: row.title, busy: row.busy, waiting: row.waiting ? 'approval' : '', transport: DESKTOP, updated: row.updatedAt,
         routeReason: 'native_desktop_conversation' },
     }));
   }
@@ -77,6 +77,10 @@ export function agyDesktopOperations(definition, driver = agyDesktopDriver, runt
     async readSession(binding, args, context) {
       await verify(binding, context);
       const rows = await driver.session.readHistory(binding);
+      const active = runtime.active?.binding.threadId === binding.threadId && runtime.active.binding.projectPath === binding.projectPath
+        ? runtime.active : null;
+      context.observeSession?.({ workspace: binding.projectPath,
+        waiting: active?.pending.size ? 'approval' : '' });
       const cutoff = args.before ? rows.findIndex(row => row.id === args.before || row.nativeId === args.before) : rows.length;
       if (cutoff < 0) denied('native_history_cursor_invalid');
       const selected = rows.slice(0, cutoff).slice(-Math.min(60, args.limit || 30));

@@ -407,6 +407,10 @@ export class NativeWindow {
     const runs = threadId ? (this.runStates.has(threadId) ? [[threadId, this.runStates.get(threadId)]] : []) : this.runStates;
     for (const [thread, run] of runs) if (!states.get(thread)?.run) {
       const observed = states.get(thread), known = run.status !== 'running';
+      if (!known && observed?.statusKnown === true && observed.busy === false && !observed.waiting) {
+        this.runStates.delete(thread);
+        continue;
+      }
       states.set(thread, { ...observed, thread, busy: !!observed?.busy,
         run: known ? run : { ...run, status: 'unknown' }, statusKnown: known });
     }

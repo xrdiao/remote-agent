@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { generateKeyPairSync } from 'node:crypto';
+import { addDevice } from '../../lib/auth.mjs';
+import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
+import { terminalService } from '../../server/terminal-service.mjs';
+
+const home = os.homedir();
+assert.equal(home, process.env.RA_MCP_TEST_ROOT);
+assert(path.basename(home).startsWith('.test-'));
+const cwd = fs.mkdtempSync(path.join(home, 'efficiency-'));
+const dir = path.basename(cwd);
+const publicKey = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+const { device } = addDevice('MCP efficiency fixture', { publicKey });
+
+function write(file, contents) {
+  const target = path.join(cwd, file);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, contents);
+  return dir + '/' + file;
+}
+
+async function rpc(side, action, params, scope = 'ra:read ra:control') {
+  const packet = await dispatchCompact({ device, scope, client: 'mcp-efficiency' }, 'ra_' + side, { action, params });
+  return { error: !!packet.isError, result: JSON.parse(packet.content[0].text) };
+}
+
+async function good(...args) {
+  const { error, result } = await rpc(...args);
+  assert(!error, JSON.stringify(result));
+  return result;
+}
+
+test('read_file retains legacy metadata and slices inclusive lines with a UTF-8 byte cap', async () => {
+  const file = write('lines.txt', 'first\r\n甲乙\r\nlast');
+  const full = await good('read', 'read_file', { path: file });
+  assert.equal(full.text, 'first\r\n甲乙\r\nlast');
+  assert.equal(full.total_lines, 3);
+  assert.equal(full.truncated, false);
+  const slice = await good('read', 'read_file', { path: file, start_line: 2, end_line: 2, max_bytes: 5 });
+  assert.equal(slice.text, '甲');
+  assert.equal(slice.total_lines, 3);
+  assert.equal(slice.truncated, true);
+  assert.equal(slice.sha256, full.sha256);
+  assert.equal(slice.size, full.size);
+  assert.equal((await good('read', 'read_file', { path: file, start_line: 4 })).text, '');
+  assert.equal((await rpc('read', 'read_file', { path: file, start_line: 3, end_line: 2 })).result.error, 'invalid_end_line');
+  const big = write('big.txt', 'x'.repeat(300000) + '\nlast\n');
+  assert.equal((await rpc('read', 'read_file', { path: big })).result.error, 'file_too_large');
+  const last = await good('read', 'read_file', { path: big, start_line: 2, end_line: 2 });
+  assert.equal(last.text, 'last\n');
+  assert.equal(last.total_lines, 2);
+});
+
+test('grep_files applies regex, glob and match caps without traversing forbidden paths or links', { skip: process.platform === 'win32' }, async () => {
+  write('grep/nested/search.js', 'skip\nneedle.+\nneedle123\n');
+  write('grep/notes.md', 'needle.+\n');
+  write('grep/.git/hidden.js', 'needle.+\n');
+  write('grep/node_modules/hidden.js', 'needle.+\n');
+  write('grep/blob.js', Buffer.from([0, 255, 78]));
+  write('outside.js', 'needle.+\n');
+  fs.symlinkSync('../outside.js', path.join(cwd, 'grep', 'linked.js'));
+  fs.linkSync(path.join(cwd, 'outside.js'), path.join(cwd, 'grep', 'hardlinked.js'));
+  fs.symlinkSync('nested', path.join(cwd, 'grep', 'linked-dir'));
+  const base = { path: dir + '/grep', pattern: 'needle.+' };
+  const literal = await good('read', 'grep_files', { ...base, glob: '**/*.js' });
+  assert.deepEqual(literal.matches, [{ file: dir + '/grep/nested/search.js', line: 2, text: 'needle.+' }]);
+  const regex = await good('read', 'grep_files', { ...base, regex: true, glob: '*.js', max_matches: 1 });
+  assert.deepEqual(regex.matches, literal.matches);
+  assert.equal(regex.truncated, true);
+  for (const invalid of ['../', dir + '/grep/../', dir + '/grep/linked-dir', dir + '/grep/.git'])
+    assert((await rpc('read', 'grep_files', { ...base, path: invalid })).error, invalid);
+  assert.equal((await rpc('read', 'grep_files', { ...base, regex: true, pattern: '(' })).result.error, 'invalid_pattern');
+  write('grep/slow.txt', 'a'.repeat(10000) + '!');
+  assert.equal((await rpc('read', 'grep_files', { ...base, regex: true, pattern: '(a+)+$', glob: 'slow.txt' })).result.error, 'grep_regex_timeout');
+});
+
+test('run_command isolates stdout and stderr, preserves exit code, and never replays the same request', { skip: process.platform === 'win32' }, async () => {
+  const args = { cwd: dir, command: "printf 'one\\n'; printf 'error\\n' >&2; printf x >> marker; exit 7", client_request_id: 'short-once' };
+  const first = await good('control', 'run_command', args);
+  assert.deepEqual({ ...first.result, duration_ms: 0 }, { stdout: 'one\n', stderr: 'error\n', exit_code: 7,
+    timed_out: false, duration_ms: 0, stdout_truncated: false, stderr_truncated: false });
+  assert(first.result.duration_ms >= 0);
+  const same = await good('control', 'run_command', args);
+  assert.equal(same.operation_id, first.operation_id);
+  assert.equal(fs.readFileSync(path.join(cwd, 'marker'), 'utf8'), 'x');
+  assert.equal((await rpc('control', 'run_command', { ...args, command: 'exit 0' })).result.error, 'operation_id_conflict');
+  assert.equal((await rpc('control', 'run_command', args, 'ra:read')).result.error, 'scope_required');
+  assert.equal((await rpc('control', 'run_command', { cwd: '..', command: 'exit 0' })).result.error, 'invalid_terminal_directory');
+});
+
+test('run_command returns partial output and terminates the process group on timeout', { skip: process.platform === 'win32' }, async () => {
+  const result = (await good('control', 'run_command', { cwd, timeout_ms: 250,
+    command: "(sleep 1; printf late > after-timeout) & printf 'started'; wait" })).result;
+  assert.equal(result.stdout, 'started');
+  assert.equal(result.stderr, '');
+  assert.equal(result.exit_code, null);
+  assert.equal(result.timed_out, true);
+  assert(result.duration_ms >= 200 && result.duration_ms < 2000);
+  await new Promise(resolve => setTimeout(resolve, 900));
+  assert(!fs.existsSync(path.join(cwd, 'after-timeout')));
+});
+
+test('read_terminal uses the original sequence and returns only new output with an optional tail', { skip: process.platform === 'win32' }, async t => {
+  let data, exit;
+  t.mock.method(terminalService, 'spawn', () => ({ pid: 4242, onData: fn => { data = fn; queueMicrotask(() => data('\x1b]777;RA;ready\x07')); },
+    onExit: fn => { exit = fn; } }));
+  const { result: { terminal_id } } = await good('control', 'open_terminal', { cwd });
+  t.after(async () => {
+    exit({ exitCode: 0 });
+    await good('control', 'close_terminal', { terminal_id });
+  });
+  data('old\r\n');
+  const first = await good('read', 'read_terminal', { terminal_id });
+  assert.match(first.output, /old/);
+  data('new\r\n');
+  data('last\r\n');
+  const delta = await good('read', 'read_terminal', { terminal_id, since_seq: first.seq });
+  assert.equal(delta.output, 'new\r\nlast\r\n');
+  assert.equal(delta.truncated, false);
+  assert.equal((await good('read', 'read_terminal', { terminal_id, since_seq: delta.seq })).output, '');
+  const tail = await good('read', 'read_terminal', { terminal_id, since_seq: first.seq, tail_lines: 1 });
+  assert.equal(tail.output, 'last\r\n');
+  assert.equal(tail.truncated, true);
+  assert.equal((await rpc('read', 'read_terminal', { terminal_id, since_seq: delta.seq + 1 })).result.error, 'invalid_since_seq');
+  assert.match((await good('read', 'read_terminal', { terminal_id, tail_lines: 2 })).output, /last/);
+  for (let i = 0; i < 260; i++) data(`line ${i}\r\n`);
+  const expired = await good('read', 'read_terminal', { terminal_id, since_seq: delta.seq });
+  assert.equal(expired.truncated, true);
+  assert(!expired.output.startsWith('line 0\r\n'));
+  assert(expired.output.endsWith('line 259\r\n'));
+});

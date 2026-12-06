@@ -25,7 +25,7 @@ const projectId = (app, root, host, windowId) => {
 const selectionMatches = (selection, app, windowId) => !selection?.windowId
   || transportScope(app, selection.windowId) === transportScope(app, windowId);
 
-export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession } = {}) {
+export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, rememberStatus = true } = {}) {
   const observations = new Map();
   const agents = Object.values(AGENT_REGISTRY).filter(agent => !app || agent.id === app);
   const options = { threadId, allowSession };
@@ -33,7 +33,7 @@ export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSessio
     const data = await agent.overview?.prepareMcp?.(options);
     if (data instanceof Map) observations.set(agent.id, data);
   }));
-  const snapshot = overviewSnapshot(deviceId, undefined, observations);
+  const snapshot = overviewSnapshot(deviceId, undefined, observations, { rememberStatus });
   return snapshot;
 }
 
@@ -43,7 +43,7 @@ export function refreshOverview() {
 
 // Task owners read headless sessions through their own adapter, so only the
 // phone's overview (or an exact selection) adds them here.
-export function overviewSnapshot(deviceId, selection, observations = null, { headless = false } = {}) {
+export function overviewSnapshot(deviceId, selection, observations = null, { headless = false, rememberStatus = true } = {}) {
   const now = Date.now(), projects = new Map(), collected = new Map(), excluded = fusionTargets(), errors = [];
   const selectedApp = String(selection?.win || '').split(':')[0], selectedThread = selection?.threadId;
   let pendingWindows = 0;
@@ -189,17 +189,18 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
       if (observations?.has(row.app)) row.dormant = true;
     }
   }
-  rememberSessionStatuses(sessions.map(row => ({ ...row, statusTransport: transportScope(row.app, row.windowId, row.transport) })));
+  for (const row of sessions) {
+    if (!row.dormant && row.statusKnown === true && row.busy === false && !row.waiting && !row.pending
+        && ['running', 'unknown'].includes(row.run?.status)) Object.assign(row, { run: null, startedAt: 0, waitingText: '' });
+  }
+  if (rememberStatus) rememberSessionStatuses(sessions.map(row => ({ ...row, statusTransport: transportScope(row.app, row.windowId, row.transport) })));
   for (const row of sessions) {
     const previous = storedSessionStatus(row.app, row.threadId, row.host || '', transportScope(row.app, row.windowId, row.transport));
-    // A persisted terminal is useful history, but a cached idle or active status does not
-    // prove what an unavailable native connection is doing now.
+    // Keep historical activity even when the current native state is unknown.
     row.lastActivityAt = Math.max(...[row.lastMessageAt, row.run?.startedAt, previous?.lastActivityAt ?? previous?.run?.startedAt]
       .filter(at => Number.isFinite(at) && at > 0 && at <= now), 0);
-    // v538: an unreachable or unknown row shows its last observed status, except a
-    // Codex row that was last seen running or waiting (that cannot be inferred).
-    if (!previous || !(row.dormant || row.statusKnown === false || row.run?.status === 'unknown')) continue;
-    if (AGENT_REGISTRY[row.app]?.overview?.useCachedStatus?.(previous, row) === false) continue;
+    if (!previous || row.statusKnown === true || !(row.dormant || row.statusKnown === false || row.run?.status === 'unknown')) continue;
+    if (previous.busy || previous.waiting || previous.run?.status === 'running') continue;
     Object.assign(row, { busy: previous.busy, waiting: previous.waiting, run: previous.run,
       statusKnown: true, cachedStatusAt: previous.at, startedAt: previous.run?.startedAt || 0 });
   }

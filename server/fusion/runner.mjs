@@ -1,5 +1,5 @@
 import { agentDefinitions } from '../agents/definitions.mjs';
-import { dispatchCapacity, onDispatchQueueChanged, reconcileDispatchCapacity,
+import { dispatchCapacity, dispatchObservationInterval, onDispatchQueueChanged, reconcileDispatchCapacity,
   registerDispatchWaiters, nextDispatchWaiter, dispatchRecovery } from '../agent/dispatch-capacity.mjs';
 import { publishFusionTaskEvent } from './task-events.mjs';
 import { FusionAgent } from './agent.mjs';
@@ -10,6 +10,7 @@ import { FusionScheduler } from './scheduler.mjs';
 import { nativeCostSnapshot } from './cost.mjs';
 import { FUSION_READ_ACTIONS, RA_MAIN_SWEEP, validateFusionAction } from './contract.mjs';
 import { fusionAttention, fusionWorkClosed, pendingFusionPlan } from './attention.mjs';
+import { staleRunCandidate, staleRunReason, unfinishedFusionAttempt } from './reconcile.mjs';
 import { applyFusionControl, fusionActor, fusionEventView, fusionPendingReviews, fusionReviewQueue, authorizeFusionTask, fusionDeliveryIssue, fusionDeliveryReady, unconfirmedControlDiagnostic } from './control.mjs';
 import { fusionState, stateOfFusionRun, fusionEvent, commitFusion, fusionAttemptWorkIds, newFusionAttempt,
   fusionReviewBatch, fusionReviewKey, recordFusionReceipt, NATIVE_UNSETTLED } from './state.mjs';
@@ -632,6 +633,26 @@ export class FusionRunner {
       for (const work of next.works.filter(row => works.includes(row.id))) work.status = 'stopped';
     });
   }
+  async reconcileStale({ startup = false } = {}) {
+    const { run } = this;
+    const canCheck = () => staleRunCandidate(run) && !this.closed && !this.writeBlocked
+      && !this.settingUp && !this.recovering && !this.controller.context && !this.controller.starting
+      && !this.jobs.size && !this.stops.size && !this.waiters.size && !this.agent.active?.size;
+    if (!canCheck()) return false;
+    const revision = run.revision, observed = await staleRunReason(run, this.agent);
+    if (!observed || revision !== run.revision || !canCheck()) return false;
+    const reason = startup && observed === 'reconciled_native_idle' ? 'reconciled_stale_after_restart' : observed;
+    this.commit(next => {
+      Object.assign(next, { status: 'stopped', stopRequested: true, blockedReason: reason });
+      for (const work of next.works.filter(row => !fusionWorkClosed(row) || row.status === 'stopping')) work.status = 'stopped';
+      for (const attempt of next.attempts.filter(unfinishedFusionAttempt)) {
+        if (attempt.submission === 'not_submitted') this.markStopped(next, attempt);
+        else Object.assign(attempt, { status: 'unknown', outcomeUnknown: true, error: attempt.error || reason });
+      }
+      fusionEvent(next, 'status_reconciled', { reason, evidence: observed });
+    });
+    return true;
+  }
   async resume() {
     this.commit(next => {
       delete next.reviewBlock;
@@ -766,7 +787,11 @@ export class FusionRuntime {
     onDispatchQueueChanged(app => this.scheduler.drain(app));
     // Register both consumers before persisted jobs compete for a released seat.
     const ready = Promise.resolve(dispatchReady);
-    return this.state.all().filter(run => run.main.bindingId).map(run => ready.then(async () => {
+    this.reconcileTimer = setInterval(() => {
+      this.reconciling ??= this.reconcileStaleRuns().finally(() => { this.reconciling = null; });
+    }, dispatchObservationInterval());
+    this.reconcileTimer.unref();
+    return this.state.all().filter(run => run.main.bindingId || staleRunCandidate(run)).map(run => ready.then(async () => {
       const runner = this.runner(run);
       const cancelledCreations = run.agents.flatMap(owner => (owner.creations || []).filter(creation =>
         creation.status === 'creating' && creation.nativeCreationPhase === 'preflight' && !creation.nativeThreadId
@@ -779,6 +804,7 @@ export class FusionRuntime {
         }
       });
       if (run.stopRequested && run.status === 'stopped') return;
+      if (await runner.reconcileStale({ startup: true }) || !run.main.bindingId) return;
       runner.recoveringFromDisk = true;
       runner.commit(next => { next.status = next.stopRequested ? 'stopping' : 'recovering'; });
       await runner.recover();
@@ -788,6 +814,13 @@ export class FusionRuntime {
       else this.state.report('recovery', error, run);
     }));
   }
+  async reconcileStaleRuns() {
+    for (const run of this.state.all().filter(staleRunCandidate)) {
+      try { await this.runner(run).reconcileStale(); }
+      catch (error) { this.state.report('reconcile', error, run); }
+    }
+  }
+  stopReconciliation() { clearInterval(this.reconcileTimer); }
 }
 
 export const fusionRuntime = new FusionRuntime();

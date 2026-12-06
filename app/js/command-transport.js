@@ -26,8 +26,7 @@ function send(obj, target) {
     obj.requestId = ++menuRequest;
     menuPending = { requestId: obj.requestId, kind: obj.kind, sel: viewSel };
   }
-  if (obj.t === 'pickMenu' && (['model', 'effort', 'fast'].includes(obj.kind) || obj.kind === 'permission'
-      && (isApiApp(currentApp) || currentApp === 'codex' && supportsCapability('permissionReceipt', false)))) {
+  if (obj.t === 'pickMenu' && (['model', 'effort', 'fast'].includes(obj.kind) || obj.kind === 'permission' && permissionMenuReceipt())) {
     clearSwitchWatch();
     obj.requestId = ++menuPickRequest;
     modelSwitchRequest = { requestId: obj.requestId, sel: viewSel };

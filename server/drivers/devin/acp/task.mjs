@@ -7,6 +7,7 @@ import { devinAcpQueue } from './queue.mjs';
 import { compatibilitySnapshot } from '../../compatibility.mjs';
 import { devinAcp, devinProject, devinReplayResult } from './state.mjs';
 import { manageAcpSession } from '../../shared/acp-session-actions.mjs';
+import { acpWaiting } from '../../shared/acp-elicitation.mjs';
 
 const fail = (kind, code) => { throw acpError(kind, code); };
 const scope = context => String(context.auth?.scope || '').split(/\s+/);
@@ -116,8 +117,10 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
       const visible = await context.selectSession(args);
       const exact = { ...binding, projectPath: visible.workspace };
       authorize(exact, context, false);
-      const { rows } = await driver.session.readHistory(exact);
+      const { rows, config } = await driver.session.readHistory(exact);
       context.assertDevice?.();
+      context.observeSession?.({ workspace: exact.projectPath, model: config?.model?.value,
+        waiting: acpWaiting(runtime.active.get(exact.threadId)).waiting });
       const end = args.before ? rows.findIndex(row => row.nativeId === args.before) : rows.length;
       if (end < 0) fail('binding_mismatch', 'history_cursor_expired');
       const start = Math.max(0, end - (args.limit || 30));

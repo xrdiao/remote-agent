@@ -105,6 +105,11 @@ export const backgroundCodex = {
     } while (cursor);
     return models;
   },
+  async resourceModels() {
+    if (!codexBackend.client.ready) return [];
+    const { data } = await codexBackend.client.request('model/list', { limit: 100, includeHidden: false }, { timeout: 1000 });
+    return data.map(row => ({ id: row.model || row.id, label: row.displayName || row.id }));
+  },
   async info(_agent, { native: { threadId } }, catalog) {
     if (catalog === 'sendError') return null;
     if (catalog === 'name') {

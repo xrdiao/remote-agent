@@ -99,7 +99,7 @@ export class WindowsFileAccess {
       catch { this.close(); }
     });
   }
-  async execute(action, input, content, expected) {
+  async execute(action, input, content, expected, options) {
     if (process.platform !== 'win32') throw fail('windows_file_helper_unavailable', 503);
     const normalized = windowsMcpPath(input);
     if (action === 'create' || action === 'save') {
@@ -108,7 +108,7 @@ export class WindowsFileAccess {
         throw fail('invalid_or_oversized_utf8', 413);
     }
     await this.ready;
-    const value = await this.request({ action, path: normalized, content, expected });
+    const value = await this.request({ action, path: normalized, content, expected, options });
     if (action === 'list') value.entries.sort((a, b) => a.name.localeCompare(b.name));
     return value;
   }
@@ -134,9 +134,9 @@ export function windowsFileRoot() {
   // Keep the authorized spelling: realpath here would authorize a substituted root junction's target.
   return testRoot || configured || os.homedir();
 }
-export function windowsFileOperation(action, root, input, content, expected) {
+export function windowsFileOperation(action, root, input, content, expected, options) {
   // Pin one trusted root for this relay's lifetime. Never silently repin after a crash or root change.
   if (files && !samePath(files.root, root)) throw fail('workspace_root_changed', 409);
   files ||= new WindowsFileAccess(root);
-  return files.execute(action, input, content, expected);
+  return files.execute(action, input, content, expected, options);
 }

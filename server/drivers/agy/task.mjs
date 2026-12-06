@@ -165,6 +165,8 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
     async readSession(binding, args, context) {
       const exact = await checked(binding, context);
       const rows = await driver.session.readHistory(exact);
+      context.observeSession?.({ workspace: exact.projectPath, model: runtime.sessions.get(exact.threadId)?.config?.model?.value,
+        waiting: acpWaiting(runtime.active.get(exact.threadId)).waiting });
       const before = args.before ? rows.findIndex(row => row.id === args.before) : rows.length;
       if (before < 0) reject('binding_mismatch', 'native_history_cursor_invalid');
       const recent = rows.slice(0, before).slice(-Math.min(60, args.limit || 30));

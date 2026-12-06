@@ -42,6 +42,10 @@ export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpD
     controller: true, worker: true, modelSource: 'Devin ACP configOptions', cleanupAction: 'archive',
     async connected() { return (await runtime.probe()).available; },
     models: project => runtime.models(project),
+    resourceModels(allowSession) {
+      return [...runtime.turns.values()].filter(row => allowSession({ workspace: row.binding.projectPath }))
+        .flatMap(row => row.config?.model?.items || []);
+    },
     async prepareProject() {
       const status = await runtime.probe();
       if (!status.available) throw Error('Devin ACP 不可用：' + status.reason);

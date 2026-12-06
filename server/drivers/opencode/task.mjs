@@ -395,6 +395,8 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       await driver.session.readHistory(exact, opts(exact));
       authority(context, false);
       const chat = state.chat(exact.threadId, { rows: state.messageRows(exact.threadId).slice(-30), tools: new Set(), children: false });
+      context.observeSession?.({ workspace: exact.projectPath, model: chat.model,
+        changedFiles: state.sessions.get(exact.threadId)?.summary?.files });
       return { app, thread_id: exact.threadId, busy: chat.busy, waiting: chat.waiting,
         messages: chat.items.filter(x => ['human','assistant','notice'].includes(x.k)).slice(-30)
           .map(x => ({ role: x.k === 'human' ? 'user' : x.k === 'assistant' ? 'assistant' : 'status', text: String(x.t || '').slice(0, 8000) })) };

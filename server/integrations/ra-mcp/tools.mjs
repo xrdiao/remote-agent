@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { computerId, computerName, listDevices, needsTotp } from '../../../lib/auth.mjs';
-import { IS_WIN } from '../../../lib/platform.mjs';
+import { IS_WIN, localFilePath, samePath } from '../../../lib/platform.mjs';
 import { overviewSnapshot, mcpOverviewSnapshot } from '../../overview.mjs';
 import { terminalService } from '../../terminal-service.mjs';
 import * as local from '../chatgpt/local-files.mjs';
@@ -15,7 +15,11 @@ import { inside } from '../chatgpt/auth.mjs';
 import { publishWindowsMcpFile, windowsMcpPath } from './platform/windows.mjs';
 import { windowsFileOperation, windowsFileRoot } from './platform/windows-secure-files.mjs';
 import { workspaceAllowsSession, workspaceRestricted, workspaceRoot } from './workspace.mjs';
-import { checkArgs, definitions, mcpOperationUuid, phoneDefinitions, phoneNames, SESSION_PAGE_LIMIT } from './schemas.mjs';
+import { checkArgs, definitions, mcpOperationUuid, phoneDefinitions, phoneNames, sessionAddress, SESSION_PAGE_LIMIT, usesSessionAddress } from './schemas.mjs';
+import { grepWorkspaceFiles, readWorkspaceFile } from './file-reads.mjs';
+import { getHostResources } from './host-resources.mjs';
+import { readPairedCluster } from './cluster-overview.mjs';
+import { summarizeSession } from './session-summary.mjs';
 import { phoneCapabilities } from '../../phone/control.mjs';
 import { voiceRetentionStats } from '../../voice/service.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
@@ -33,12 +37,15 @@ import { nativeTaskLedger, discoverNativeApps, hasReadyCursorSession, listNative
   prepareNativeTaskApproval, controlNativeSession, readNativeSendAcknowledgement } from './native-apps.mjs';
 
 export { checkArgs, definitions } from './schemas.mjs';
+const observedReads = new Set(['get_host_resources', 'list_cluster_overview', 'read_session_summary']);
 const filePath = process.platform === 'win32' ? windowsMcpPath : input => input;
 const publishFile = process.platform === 'win32' ? publishWindowsMcpFile : undefined;
 const selected = async (device, args, snapshotOptions) => {
   const snapshot=await mcpOverviewSnapshot(device.id,args.app,{...snapshotOptions,threadId:args.thread_id,allowSession:workspaceAllowsSession});
   const list=snapshot.sessions.filter(s=>s.app===args.app&&s.windowId===args.window_id&&s.threadId===args.thread_id&&!s.dormant&&workspaceAllowsSession(s));
   if(list.length!==1 || list[0].host)throw Error('session_not_found_or_remote');
+  if (args.project_path && (!list[0].workspace || !samePath(fs.realpathSync(list[0].workspace), args.project_path)))
+    throw Error('task_project_mismatch');
   return list[0];
 };
 const getValidDevice = id => {
@@ -74,7 +81,7 @@ async function mutating(device,name,args,action,semantics,options) {
   const { controllerClient: client, source = 'mcp', operationOwner } = options || {};
   if(!mcpOperationUuid.test(args.operation_id||''))throw Error('invalid_operation_id');
   getValidDevice(device.id);
-  const id=args.operation_id,input=[device.id,name,args,...(semantics ? [semantics] : [])];
+  const id=args.operation_id,input=[device.id,name,options?.operationInput ?? args,...(semantics ? [semantics] : [])];
   const legacyKey=sha(JSON.stringify(input));
   // Phone steps contain nested JSON objects. Member order does not change their meaning.
   const key=phoneNames.has(name) ? sha(JSON.stringify(input, (_key, value) =>
@@ -189,42 +196,65 @@ async function reconcileLateSend(device, row, late = row.late_send, message) {
   } catch { return row; } finally { locks.delete(id); }
 }
 
-function readSession(device, args) {
+function readSession(device, args, observeSession) {
   return readNativeSession(device, args, { auth: { scope: 'ra:read', allowSession: workspaceAllowsSession },
-    selectSession: (ref, snapshotOptions) => selected(device, ref, snapshotOptions),
+    selectSession: (ref, snapshotOptions) => selected(device, ref, observeSession ? { ...snapshotOptions, rememberStatus: false } : snapshotOptions),
+    observeSession,
     assertDevice: () => getValidDevice(device.id) });
 }
 
-async function listSessions(device, { app, limit = SESSION_PAGE_LIMIT, cursor }) {
+async function readSessionSummary(device, args) {
+  let observation;
+  const history = await readSession(device, args, value => { observation = value; });
+  return summarizeSession(args, history, observation);
+}
+
+async function listClusterOverview(device, options) {
+  const local = { computer_id: computerId(), name: computerName(), online: true, local: true };
+  const nodes = await readPairedCluster(device, local, getHostResources, options);
+  return { nodes };
+}
+
+function exactSessionArgs(args) {
+  const { windowId, projectAlias } = sessionAddress(args);
+  let project;
+  if (args.project_path) {
+    const directory = localFilePath(args.project_path);
+    if (!path.isAbsolute(directory)) throw Error('invalid_project_path');
+    project = localFilePath(fs.realpathSync(directory));
+    if (!fs.statSync(project).isDirectory()) throw Error('invalid_project_path');
+    if (projectAlias && !samePath(project, fs.realpathSync(localFilePath(projectAlias)))) throw Error('task_project_mismatch');
+  }
+  return { ...args, window_id: windowId, ...(project && { project_path: project }) };
+}
+
+function terminalDirectory(cwd) {
+  const root = workspaceRoot(), directory = fs.realpathSync(path.resolve(root, cwd));
+  if (!fs.statSync(directory).isDirectory() || workspaceRestricted && !inside(root, directory))
+    throw Error('invalid_terminal_directory');
+  return directory;
+}
+
+async function listSessions(device, { app, active_only = false, workspace, limit = SESSION_PAGE_LIMIT, cursor }) {
   const authorized = new Map();
+  const prefix = workspace && path.resolve(workspaceRoot(), localFilePath(workspace));
   let snapshot;
   const sessionSnapshot = () => snapshot ??= mcpOverviewSnapshot(device.id, app, { allowSession: workspaceAllowsSession });
   for (const row of await listNativeSessions(device, { app, limit, cursor }, {
     auth: { scope: 'ra:read', allowSession: workspaceAllowsSession }, sessionSnapshot,
   })) {
-    if (row.host || (app && row.app !== app) || !workspaceAllowsSession(row)) continue;
+    if (row.host || (app && row.app !== app) || !workspaceAllowsSession(row)
+        || active_only && !row.busy && !row.waiting
+        || prefix && (!row.workspace || !inside(prefix, localFilePath(row.workspace)))) continue;
     const key = JSON.stringify([row.app, row.windowId, row.threadId]);
     if (!authorized.has(key)) authorized.set(key, row);
   }
 
-  const byApp = new Map();
-  // Keep the app-fair paging contract, but show verified Cursor bindings
-  // before dormant historical records. No routing from a dormant record.
-  for (const key of [...authorized.keys()].sort((a,b) => {
-    const x=authorized.get(a),y=authorized.get(b);
-    return (x.app === y.app && agentDefinitions[x.app]?.ui?.project?.requireConfirmedRoot ? Number(!!x.dormant)-Number(!!y.dormant) : 0)
-      || (a<b ? -1 : a>b ? 1 : 0);
-  })) {
-    const name = authorized.get(key).app;
-    if (!byApp.has(name)) byApp.set(name, []);
-    byApp.get(name).push(key);
-  }
-  const keys = [];
-  for (let rank = 0; keys.length < authorized.size; rank++) {
-    for (const group of byApp.values()) if (rank < group.length) keys.push(group[rank]);
-  }
-
-  const digest = cursor || keys.length > limit ? sha(JSON.stringify([device.id, app ?? null, limit, keys])) : null;
+  const timestamps = row => [row.updated, row.updatedAt, row.lastUsed, row.lastMessageAt, row.lastActivityAt,
+    row.run?.startedAt, row.run?.completedAt];
+  const recency = new Map([...authorized].map(([key, row]) => [key, Math.max(0, ...timestamps(row).filter(Number.isFinite))]));
+  const keys = [...authorized.keys()].sort((a, b) => recency.get(b) - recency.get(a) || a.localeCompare(b));
+  const digest = cursor || keys.length > limit ? sha(JSON.stringify([device.id, app ?? null, active_only, prefix || null, limit, keys])) : null;
   let offset = 0;
   if (cursor) {
     const [position, recorded] = cursor.split('.');
@@ -511,6 +541,9 @@ async function exec(device,name,args,options) {
   }
   if(name==='list_sessions')return listSessions(device,args);
   if(name==='read_session')return readSession(device,args);
+  if(name==='read_session_summary')return readSessionSummary(device,args);
+  if(name==='get_host_resources')return getHostResources(device,args);
+  if(name==='list_cluster_overview')return listClusterOverview(device,options);
   if (name === 'read_task_diagnostics') {
     try { return readTaskDiagnostics(device.id, args); }
     catch { throw Error('task_diagnostics_unavailable'); }
@@ -589,8 +622,8 @@ async function exec(device,name,args,options) {
     return mutate(operation=>taskService.retryTask(device,args.task_id,{ ...options, operation }));
   if(name==='list_files')return process.platform === 'win32'
     ? windowsFileOperation('list',windowsFileRoot(),filePath(args.path)) : local.listFiles(workspaceRoot(),filePath(args.path));
-  if(name==='read_file')return process.platform === 'win32'
-    ? windowsFileOperation('read',windowsFileRoot(),filePath(args.path)) : local.readFile(workspaceRoot(),filePath(args.path));
+  if(name==='read_file')return readWorkspaceFile(args);
+  if(name==='grep_files')return grepWorkspaceFiles(args, options?.signal);
   if(name==='save_file'||name==='create_file')
     return mutate(()=>process.platform === 'win32'
       ? windowsFileOperation(name==='save_file'?'save':'create',windowsFileRoot(),filePath(args.path),args.content,
@@ -613,13 +646,19 @@ async function exec(device,name,args,options) {
   }
   if(name==='read_terminal'){
     if(terminalOwner.get(args.terminal_id)!==device.id)throw Error('terminal_not_owned');
-    return terminalService.snapshot(args.terminal_id);
+    return terminalService.snapshot(args.terminal_id, { sinceSeq: args.since_seq, tailLines: args.tail_lines });
   }
   if(name==='open_terminal')return mutate(async()=>{
-    const root=workspaceRoot(),cwd=fs.realpathSync(path.resolve(root,args.cwd));
-    if(!fs.statSync(cwd).isDirectory()||workspaceRestricted&&!inside(root,cwd))throw Error('invalid_terminal_directory');
+    const cwd=terminalDirectory(args.cwd);
     const t=await terminalService.create({cwd});terminalOwner.set(t.id,device.id);
     return {terminal_id:t.id,terminal:terminalService.snapshot(t.id)};
+  });
+  if (name === 'run_command') return mutate(() => {
+    options?.signal?.throwIfAborted();
+    if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
+    getValidDevice(device.id);
+    return terminalService.runCommand({ cwd: terminalDirectory(args.cwd), command: args.command,
+      timeoutMs: args.timeout_ms, signal: options?.signal });
   });
   if(name==='send_terminal')return mutate(async()=>{
     if(terminalOwner.get(args.terminal_id)!==device.id)throw Error('terminal_not_owned');
@@ -638,10 +677,18 @@ export async function runTool(device,scope,name,args,options) {
   if(!d)throw Error('tool_not_found');
   checkArgs(d,args);
   if(!String(scope||'').split(/\s+/).includes('ra:control')&&!d.annotations.readOnlyHint)throw Error('write_scope_required');
-  if ((name === 'read_session' || name === 'read_task_diagnostics' || name === 'get_data_retention_stats' || phoneNames.has(name)) && !String(scope || '').split(/\s+/).some(value => value === 'ra:read' || value === 'ra:control'))
+  if ((observedReads.has(name) || ['read_session', 'read_task_diagnostics', 'get_data_retention_stats'].includes(name) || phoneNames.has(name)) && !String(scope || '').split(/\s+/).some(value => value === 'ra:read' || value === 'ra:control'))
     throw Error('scope_required');
   getValidDevice(device.id);
+  if (usesSessionAddress(name)) {
+    options = { ...options, operationInput: args };
+    args = exactSessionArgs(args);
+  }
   let result = await exec(device,name,args,options);
+  if (observedReads.has(name)) {
+    getValidDevice(device.id);
+    if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
+  }
   if (Object.hasOwn(result || {}, 'operation_owner')) {
     const { operation_owner, ...receipt } = result;
     result = receipt;

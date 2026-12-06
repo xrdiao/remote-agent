@@ -86,7 +86,7 @@ export const agentDefinitions = defineAgentDefinitions([
   },
   {
     id: 'codex', name: 'Codex', role: 'executor',
-    ui: { editorBin: 'code', chatgpt: { read: true }, extension: { prefix: 'openai.chatgpt-', missing: '已找到 VS Code，Codex 扩展待确认' },
+    ui: { editorBin: 'code', chatgpt: { read: true },
       chat: { nativeSendReceipts: true, retryCapacity: true, editUpdatesQueue: true },
       menu: { threadBoundPermission: true, standaloneFastMenu: true, confirmListedModel: true }, routes: { earlyCatalog: true, backgroundUsage: true, backgroundHistory: true },
       kind: 'headless', connection: true, sessionLibrary: true, cdp: { url: 'CODEX_CDP_URL', port: 'CODEX_CDP_PORT', defaultPort: 9224 },

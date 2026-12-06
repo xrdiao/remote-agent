@@ -3,6 +3,7 @@ import { workspaceAllowsSession } from '../../../integrations/ra-mcp/workspace.m
 import { evidence, TASK_ADAPTER_VERSION, taskBinding } from '../../../integrations/ra-mcp/task-adapter.mjs';
 import { compatibilitySnapshot } from '../../compatibility.mjs';
 import { acpError } from '../../shared/acp-stdio-client.mjs';
+import { acpWaiting } from '../../shared/acp-elicitation.mjs';
 import { GROK_TRANSPORT, GROK_WINDOW, requestIdValue } from './client.mjs';
 import { createGrokDriver, grokTurnIds, unsupportedGrok } from './driver.mjs';
 import { grokQueue } from './queue.mjs';
@@ -76,7 +77,7 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
     const active = runtime.active.get(row.id);
     return { ...grokBinding(idOf(context), row.cwd, row.id), session: { title: row.title || 'Grok',
       transport: GROK_TRANSPORT, routeReason: active ? 'grok_acp_writer' : 'grok_acp_directory',
-      busy: !!active && !active.terminal, waiting: active?.pending.size ? 'approval' : '', statusKnown: !!active,
+      busy: !!active && !active.terminal, waiting: active?.pending.size ? 'approval' : '', statusKnown: !!active, updated: row.updatedAt,
     } };
   };
 
@@ -177,8 +178,10 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
     },
     async readSession(binding, args, context) {
       const exact = await checked(binding, context, false);
-      const { rows } = await driver.session.readHistory(exact);
+      const { rows, config } = await driver.session.readHistory(exact);
       context.assertDevice?.();
+      context.observeSession?.({ workspace: exact.projectPath, model: config?.model?.value,
+        waiting: acpWaiting(runtime.active.get(exact.threadId)).waiting });
       const end = args.before ? rows.findIndex(row => row.id === args.before) : rows.length;
       if (end < 0) fail('binding_mismatch', 'history_cursor_expired');
       const start = Math.max(0, end - (args.limit || 30));

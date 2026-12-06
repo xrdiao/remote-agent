@@ -9,7 +9,8 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 const load = relative => import(pathToFileURL(path.join(process.env.CANDIDATE, relative)).href);
 
-assert(os.homedir().startsWith(import.meta.dirname + '/.test-'));
+assert.equal(os.homedir(), process.env.RA_MCP_TEST_ROOT);
+assert(path.basename(os.homedir()).startsWith('.test-'));
 const home = os.homedir(), project = fs.mkdtempSync(path.join(home, 'project-')), other = fs.mkdtempSync(path.join(home, 'foreign-'));
 const app = 'opencode', rows = new Map(), owned = new Set(), calls = [], cleaned = [];
 let state, scenario, clock = Date.now();
@@ -166,7 +167,7 @@ const { connectNativeTaskSignals } = await load('server/agent/native-task-signal
 const { codexBackend } = await load('server/drivers/codex/app-server/state.mjs');
 const { getTaskAdapter } = await load('server/agents/registry.mjs');
 const { readNativeProgress, readNativeSendAcknowledgement, sendNativeMessage } = await load('server/integrations/ra-mcp/native-apps.mjs');
-const { pendingOutboundEvents, getStoredTask } = await load('server/integrations/ra-mcp/tasks.mjs');
+const { pendingOutboundEvents, getStoredTask, watchUnknownTaskReceipts } = await load('server/integrations/ra-mcp/tasks.mjs');
 const { dispatchCapacity } = await load('server/agent/dispatch-capacity.mjs');
 fusionState.initialize();
 const stop = connectNativeTaskSignals(codexBackend, openCode);
@@ -190,6 +191,16 @@ const address = id => ({ app, window_id: project, thread_id: id });
 const get = task_id => good('read', 'get_task', { task_id });
 const stored = taskId => getStoredTask(device, taskId);
 const count = (method, pattern) => calls.filter(call => call.method === method && call.route.includes(pattern)).length;
+function startReceiptSweep() {
+  const oldInterval = process.env.RA_DISPATCH_OBSERVATION_INTERVAL_MS;
+  process.env.RA_DISPATCH_OBSERVATION_INTERVAL_MS = '25';
+  const stopSweep = watchUnknownTaskReceipts();
+  return () => {
+    stopSweep();
+    if (oldInterval === undefined) delete process.env.RA_DISPATCH_OBSERVATION_INTERVAL_MS;
+    else process.env.RA_DISPATCH_OBSERVATION_INTERVAL_MS = oldInterval;
+  };
+}
 async function expect(read, matches) {
   const deadline = Date.now() + 1500;
   do {
@@ -236,15 +247,21 @@ run('production registry uses the native API for create/send/read/settings/manag
   assert((await readNativeProgress(device, { ...address(ack.thread_id), after_message_id: ack.native_message_id })).confirmedCompletion);
   assert.equal(await readNativeSendAcknowledgement(device, { ...address(ack.thread_id), operation_id: ack.task_id }), null);
   assert.equal((await good('read', 'list_sessions', { app })).sessions[0].thread_id, ack.thread_id);
-  const history = await good('read', 'read_session', address(ack.thread_id));
+  const exactAddress = { ...address(ack.thread_id), project_path: project };
+  const history = await good('read', 'read_session', exactAddress);
   assert.deepEqual(history.messages.map(message => message.role), ['user','assistant']);
   assert((await rpc('read', 'read_session', { ...address(ack.thread_id), window_id: other })).error);
+  const mismatched = { ...exactAddress, project_path: other };
+  assert((await rpc('read', 'read_session', mismatched)).error);
   assert.deepEqual((await good('read', 'list_session_actions', address(ack.thread_id))).actions, ['rename','archive','delete']);
-  await good('control', 'manage_session', { ...address(ack.thread_id), action: 'rename', name: 'stage-4-own' });
+  const patches = count('PATCH', '/session/');
+  assert((await rpc('control', 'manage_session', { ...mismatched, action: 'rename', name: 'wrong project' })).error);
+  assert.equal(count('PATCH', '/session/'), patches);
+  await good('control', 'manage_session', { ...exactAddress, action: 'rename', name: 'stage-4-own' });
   assert.equal(rows.get(ack.thread_id).info.title, 'stage-4-own');
   const model = await good('read', 'read_session_setting', { ...address(ack.thread_id), kind: 'model' });
   assert.equal(model.items.find(item => item.checked).value, 'mock/model');
-  assert.equal((await good('control', 'set_session_setting', { ...address(ack.thread_id), kind: 'effort',
+  assert.equal((await good('control', 'set_session_setting', { ...exactAddress, kind: 'effort',
     value: '默认（服务端）', client_request_id: 'setting-default' })).result.state, 'CONFIRMED');
   assert((await rpc('read', 'read_session_queue', address(ack.thread_id))).error);
   assert((await rpc('control', 'send_message', { ...address(ack.thread_id), message: 'bad', when: 'now' })).error);
@@ -253,9 +270,55 @@ run('production registry uses the native API for create/send/read/settings/manag
   assert.equal(continued.result.thread_id, ack.thread_id);
   await expect(() => get(continued.task_id), row => row.state === 'COMPLETED');
   scenario.tracked = false;
-  const raw = await good('control', 'send_message', { ...address(ack.thread_id), message: '/fixture hello', client_request_id: 'raw-command' });
+  const raw = await good('control', 'send_message', { ...exactAddress, message: '/fixture hello', client_request_id: 'raw-command' });
   assert.equal(raw.state, 'ACKNOWLEDGED');
   assert.equal(calls.findLast(call => call.route.endsWith('/command')).body.arguments, 'hello');
+});
+
+run('list_sessions filters before paging by activity and real directory prefix', async () => {
+  const nested = fs.mkdtempSync(path.join(project, 'sub-'));
+  const sibling = fs.mkdtempSync(project + '-sibling-');
+  const idle = session(project), running = session(nested), waiting = session(project), unrelated = session(sibling);
+  setBusy(running, 'busy');
+  pending(waiting, 'fixture-parent', 'question', 'list-question', 'list-tool');
+  setBusy(unrelated, 'busy');
+  const ids = list => list.sessions.map(row => row.thread_id);
+  const filters = { app, workspace: project, active_only: true, limit: 1 };
+  const first = await good('read', 'list_sessions', filters);
+  assert.deepEqual(ids(first), [waiting.info.id]);
+  assert(first.sessions[0].waiting);
+  const next = await good('read', 'list_sessions', { ...filters, cursor: first.next_cursor });
+  assert.deepEqual(ids(next), [running.info.id]);
+  assert.equal(next.next_cursor, null);
+  assert.deepEqual(ids(await good('read', 'list_sessions', { app, workspace: project })), [waiting.info.id, running.info.id, idle.info.id]);
+  assert.equal((await rpc('read', 'list_sessions', { ...filters, cursor: first.next_cursor, active_only: false })).value.error, 'session_cursor_stale');
+});
+
+run('read_session_summary returns only bounded excerpts and native metadata for the authorized session', async () => {
+  const row = session(project);
+  row.info.summary = { files: 3 };
+  event('session.updated', { info: row.info });
+  const user = 'latest goal ' + '甲'.repeat(500);
+  const assistant = 'latest conclusion ' + '乙'.repeat(500);
+  recordUser(row, { messageID: 'synthetic-user', parts: [{ type: 'text', text: user }] });
+  const reply = { id: 'synthetic-assistant', sessionID: row.info.id, role: 'assistant', time: { created: stamp(), completed: stamp() }, finish: 'stop' };
+  publish(row, { info: reply, parts: [{ type: 'text', id: 'synthetic-text', sessionID: row.info.id, messageID: reply.id, text: assistant }] });
+  setBusy(row, 'idle');
+  const exact = { ...address(row.info.id), project_path: project };
+  const summary = await good('read', 'read_session_summary', exact);
+  assert.equal(summary.thread_id, row.info.id);
+  assert.equal(summary.app, 'opencode');
+  assert.equal(summary.workspace, project);
+  assert.equal(summary.model, 'Fixture Model');
+  assert.equal(summary.changed_files, 3);
+  assert.equal(summary.busy, false);
+  assert.equal(summary.waiting, '');
+  assert.deepEqual(summary.last_user_goal, { text: user.slice(0, 360), truncated: true });
+  assert.deepEqual(summary.last_assistant_conclusion, { text: assistant.slice(0, 360), truncated: true });
+  assert(!('messages' in summary));
+  const mismatch = await rpc('read', 'read_session_summary', { ...exact, project_path: other });
+  assert(mismatch.error);
+  assert(!JSON.stringify(mismatch.value).includes('latest goal'));
 });
 
 run('an explicit unsupported OpenCode approval mode keeps native defaults and sends once', async () => {
@@ -498,6 +561,55 @@ run('an OpenCode session error cannot replace an exact user-message receipt', as
   assert.equal(result.native_message_id, value.result.dispatch_boundary.message_id);
 });
 
+run('the UNKNOWN sweep reads the original fenced turn and never submits it again', async () => {
+  let deliver;
+  scenario.send = (row, body) => { deliver = () => { recordUser(row, body); return complete(row, body.messageID); }; };
+  const { value } = await submit('read-only-unknown-sweep', 'synthetic late receipt');
+  assert.equal(value.state, 'UNKNOWN');
+  const id = value.task_id, writes = calls.filter(row => row.method !== 'GET').length;
+  const stopSweep = startReceiptSweep();
+  try {
+    const readCount = count('GET', '/message');
+    await expect(() => count('GET', '/message'), count => count > readCount);
+    assert.equal(stored(id).state, 'UNKNOWN', 'idle alone does not establish a terminal receipt');
+    const row = rows.get(value.result.thread_id);
+    recordUser(row, { messageID: 'msg_unrelated-' + stamp(), parts: [{ type: 'text', text: 'other turn' }] });
+    complete(row, row.messages.at(-1).info.id);
+    const previousReads = count('GET', '/message');
+    await expect(() => count('GET', '/message'), count => count > previousReads);
+    assert.equal(stored(id).state, 'UNKNOWN', 'a different turn cannot settle the original request');
+    const resultId = deliver();
+    const terminal = await expect(() => stored(id), row => row.state === 'COMPLETED');
+    assert.equal(terminal.native_message_id, value.result.dispatch_boundary.message_id);
+    assert.equal(terminal.native_result_id, resultId);
+    const operation = await good('read', 'operation_status', { operation_id: value.operation_id });
+    assert.equal(operation.result.task_id, id);
+    assert.equal(operation.state, 'COMPLETED');
+    assert.equal(calls.filter(row => row.method !== 'GET').length, writes);
+  } finally {
+    stopSweep();
+  }
+});
+
+run('the UNKNOWN sweep records a correlated native failure on the original task', async () => {
+  let finish;
+  scenario.send = (row, body) => { finish = () => {
+    recordUser(row, body);
+    return complete(row, body.messageID, { name: 'FixtureError', data: { message: 'Synthetic error' } });
+  }; };
+  const { value } = await submit('read-only-failure-sweep', 'synthetic failed reply');
+  assert.equal(value.state, 'UNKNOWN');
+  const writes = calls.filter(row => row.method !== 'GET').length;
+  const receipt = finish();
+  const stopSweep = startReceiptSweep();
+  try {
+    const task = await expect(() => stored(value.task_id), task => task.state === 'FAILED');
+    assert.equal(task.native_result_id, receipt);
+    assert.equal(task.native_message_id, value.result.dispatch_boundary.message_id);
+    assert.equal(calls.filter(row => row.method !== 'GET').length, writes);
+  } finally { stopSweep(); }
+});
+
 run('cancel refuses a newer user, then a separate exact turn needs abort ACK and terminal proof', async () => {
   scenario.send = (row, body) => recordUser(row, body);
   const { value: prior } = await submit('cant-stop-new', 'original');
@@ -514,9 +626,12 @@ run('cancel refuses a newer user, then a separate exact turn needs abort ACK and
   assert.equal((await get(value.task_id)).state, 'UNKNOWN');
   const resultId = complete(rows.get(value.result.thread_id), value.result.native_message_id,
     { name: 'MessageAbortedError', data: { message: 'Aborted' } });
-  const cancelled = await get(value.task_id);
-  assert.equal(cancelled.state, 'CANCELLED');
-  assert.equal(cancelled.native_result_id, resultId);
+  const stopSweep = startReceiptSweep();
+  try {
+    const cancelled = await expect(() => stored(value.task_id), row => row.state === 'CANCELLED');
+    assert.equal(cancelled.native_result_id, resultId);
+    assert.equal(cancelled.cancel_operation_id, stopped.value.operation_id);
+  } finally { stopSweep(); }
   assert.equal(count('POST', '/abort'), aborts + 1);
 });
 

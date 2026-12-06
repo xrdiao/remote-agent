@@ -34,6 +34,7 @@ import { connectNativeTaskSignals } from './agent/native-task-signals.mjs';
 import { startDispatchRecovery, watchDispatchOccupancy } from './agent/dispatch-capacity.mjs';
 import { startTaskDiagnosticRetention } from './agent/task-diagnostics.mjs';
 import { TASK_APPS } from './integrations/ra-mcp/task-store.mjs';
+import { watchUnknownTaskReceipts } from './integrations/ra-mcp/tasks.mjs';
 import { initializeDurableTaskDispatch } from './integrations/ra-mcp/tools.mjs';
 import { listenForWorkWakeups } from './integrations/ra-mcp/work-wakeup.mjs';
 import { SessionRecovery } from './ws/recovery.mjs';
@@ -61,7 +62,7 @@ let remoteMcp, stopDurableTaskDispatch, workWakeupSocket;
 const overviewEntries = [{ id: 'pwa', name: 'PWA' }];
 const getRemoteMcp = () => remoteMcp ??= import('./integrations/ra-mcp/server.mjs')
   .then(({ createRemoteMcpServer }) => {
-    const mcp = createRemoteMcpServer(remoteMcpUrl);
+    const mcp = createRemoteMcpServer(remoteMcpUrl, { getPairedHub: () => pairedHubInstance });
     stopDurableTaskDispatch = initializeDurableTaskDispatch(mcp.auth.canDispatch);
     authorizeClaudeQueueMcp(mcp.auth.canDispatch);
     for (const lifecycle of AGENT_LIFECYCLES) lifecycle.authorizeQueue?.(mcp.auth.canDispatch);
@@ -88,12 +89,14 @@ function initializeRaCore() {
   }
 }
 
-let stopClaudeQueue;
+let stopClaudeQueue, stopUnknownTaskReceipts;
 const stopDispatchOccupancy = watchDispatchOccupancy();
 const stopTaskDiagnostics = startTaskDiagnosticRetention();
 
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => {
   stopDispatchOccupancy();
+  stopUnknownTaskReceipts?.();
+  fusionRuntime.stopReconciliation();
   stopTaskDiagnostics();
   stopDurableTaskDispatch?.();
   workWakeupSocket?.close();
@@ -181,7 +184,8 @@ server.listen(PORT, HOST, async () => {
   const dispatchReady = remoteMcpUrl ? getRemoteMcp().catch(() => console.error('[ra-mcp] startup unavailable')) : undefined;
   fusionRuntime.initialize({ adapterRegistry: AGENT_REGISTRY, dispatchReady });
   connectNativeTaskSignals(codexBackend);
-  void startDispatchRecovery(TASK_APPS).catch(() => console.error('[dispatch] startup recovery failed'));
+  const dispatchRecovery = startDispatchRecovery(TASK_APPS).catch(() => console.error('[dispatch] startup recovery failed'));
+  stopUnknownTaskReceipts = watchUnknownTaskReceipts(dispatchRecovery);
   stopClaudeQueue = startClaudeQueue();
   for (const lifecycle of AGENT_LIFECYCLES) stopDriverLifecycles.push(lifecycle.start?.());
   if (fs.existsSync(path.join(DATA_DIR, 'hub-adapter', 'binding.json'))) {

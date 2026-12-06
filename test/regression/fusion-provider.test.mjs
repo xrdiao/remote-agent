@@ -8,7 +8,7 @@ import test from 'node:test';
 
 const home = os.homedir();
 const rollback = process.env.RA_FUSION_ROLLBACK === 'stage-7';
-assert(home.startsWith(import.meta.dirname + '/.test-'));
+assert(path.basename(home).startsWith('.test-'));
 assert.equal(home, process.env.RA_MCP_TEST_ROOT);
 const ledger = path.join(home, 'tasks');
 assert.equal(ledger, process.env.RA_MCP_TASKS_DIR);

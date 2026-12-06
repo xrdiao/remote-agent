@@ -1,3 +1,4 @@
+import { acceptAcpTurn, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
 import { receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
 import { EventEmitter } from 'node:events';
 import { realpath, stat } from 'node:fs/promises';
@@ -321,7 +322,7 @@ export class DevinAcpRuntime extends EventEmitter {
     if (!turn || turn.client !== client || turn.terminal) return;
     if (update.sessionUpdate === 'user_message_chunk') {
       if (update._meta?.[clientMessage] !== turn.requestId) return;
-      this.accept(turn);
+      acceptAcpTurn(turn);
     }
     if (update.sessionUpdate === 'config_option_update') turn.config = configuration(update.configOptions);
     if (update.sessionUpdate === 'agent_message_chunk' && turn.accepted)
@@ -341,7 +342,7 @@ export class DevinAcpRuntime extends EventEmitter {
 
   permission(client, frame) {
     if (receiveAcpElicitation(client, frame, id => this.active.get(devinThread(id)), turn => {
-      this.accept(turn);
+      acceptAcpTurn(turn);
       turn.observedAt = Date.now();
       this.changed(turn);
     })) return;
@@ -378,14 +379,9 @@ export class DevinAcpRuntime extends EventEmitter {
     return request;
   }
 
-  async approvalEvidence(request) {
-    let timer;
-    try {
-      return await Promise.race([request.proof, new Promise(resolve => { timer = setTimeout(resolve, this.ackMs); })]);
-    } finally { clearTimeout(timer); }
-  }
+  approvalEvidence(request) { return observeAcp(request.proof, this.ackMs); }
 
-  owns(turn) { return this.active.get(turn.binding.threadId) === turn && !turn.terminal && !turn.client.closed; }
+  owns(turn) { return ownsAcpTurn(this.active, turn); }
   cancel(turn) {
     if (!turn.accepted || !this.owns(turn)) throw refused('cannot_prove_active_native_acp_turn_for_cancel');
     if (turn.cancelSent) return;
@@ -393,27 +389,15 @@ export class DevinAcpRuntime extends EventEmitter {
     turn.cancelSent = true;
   }
 
-  accept(turn) {
-    if (turn.accepted) return;
-    turn.accepted = true;
-    turn.acceptance.resolve(true);
-  }
 
-  async accepted(turn) {
-    let timer;
-    try {
-      return turn.accepted || await Promise.race([turn.acceptance.promise, new Promise(resolve => {
-        timer = setTimeout(() => resolve(false), this.ackMs);
-      })]);
-    } finally { clearTimeout(timer); }
-  }
+  accepted(turn) { return turn.accepted || observeAcp(turn.acceptance.promise, this.ackMs, false); }
 
   finalize(turn, result) {
     if (turn.terminal) return;
     if (result?._meta?.['cognition.ai/userMessageId'] !== turn.requestId
         || !['end_turn','cancelled','refusal','max_tokens','max_turn_requests'].includes(result.stopReason))
       return this.finish(turn, 'unknown', 'devin_acp_receipt_invalid');
-    this.accept(turn);
+    acceptAcpTurn(turn);
     const state = { end_turn: 'completed', cancelled: 'cancelled', refusal: 'failed', max_tokens: 'failed', max_turn_requests: 'failed' };
     this.finish(turn, state[result.stopReason], result.stopReason);
   }

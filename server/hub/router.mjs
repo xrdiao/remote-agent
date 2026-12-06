@@ -1,4 +1,5 @@
-import { compactDefinitions, hasControl } from '../integrations/ra-mcp/compact.mjs';
+import { compactDefinitions, hasControl, hasRead } from '../integrations/ra-mcp/compact.mjs';
+import { collectClusterNodes, RESOURCE_QUERY_TIMEOUT_MS, unpackResourcePacket } from '../integrations/ra-mcp/cluster-overview.mjs';
 import { allowsPeerTool, hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown, isDesktopAction,
   validComputerId, validHubRequestId, validOperationId, validPeerInvocation } from './protocol.mjs';
 
@@ -7,7 +8,7 @@ export const hubToolDefinitions = compactDefinitions.map(tool => {
   return {
     ...tool,
     description: (tool.name === 'ra_read'
-      ? 'List paired computers with list_devices. Other actions require computer_id. Use operation_status with operation_id or action and client_request_id to query the original receipt. '
+      ? 'Discover paired computers with list_devices or list_cluster_overview. Targeted actions require computer_id. Use operation_status with operation_id or action and client_request_id to query the original receipt. '
       : 'Choose computer_id and supply a stable operation_id or client_request_id. Use ra_read operation_status for UNKNOWN. ')
       + tool.description,
     inputSchema: { ...tool.inputSchema, properties: {
@@ -33,6 +34,16 @@ export function createHubRouter(store, connection) {
     if (!hubObject(params) || Object.keys(envelope).some(key => !['action', 'computer_id', 'params'].includes(key)))
       return packet({ error: 'invalid_args' });
     if (reading && action === 'list_devices' && computer === undefined) return packet({ devices: deviceList(access.scope) });
+    if (reading && !fromPeer && action === 'list_cluster_overview' && computer === undefined) {
+      if (!hasRead(access.scope)) return packet({ error: 'scope_required' });
+      if (Object.keys(params).length) return packet({ error: 'invalid_args' });
+      try {
+        const nodes = await collectClusterNodes(deviceList(access.scope), async (computer_id, deadline) =>
+          unpackResourcePacket(await dispatch(access, name, { action: 'get_host_resources', computer_id,
+            params: { summary_only: true } }, { authorized, signal: deadline })), { authorized, signal });
+        return packet({ nodes });
+      } catch { return packet({ error: signal?.aborted ? 'request_cancelled' : 'authentication_required' }); }
+    }
     if (reading && action === 'describe' && computer === undefined)
       return packet({ actions: hubToolDefinitions.filter(t => t.name === 'ra_read' || hasControl(access.scope))
         .map(t => ({ tool: t.name, actions: t.inputSchema.properties.action.enum })) });
@@ -80,8 +91,15 @@ export function createHubRouter(store, connection) {
       ? { type: 'receipt', ...(prior.op ? { operation_id: prior.op } : { action: prior.action, client_request_id: request }) }
       : { type: 'call', tool: name, arguments: { action, params } };
     if (fromPeer && !authorized()) return !reading || prior ? unknown(operation) : packet({ error: 'authentication_required' });
-    const response = await peer.request(frame, { client, scope: access.scope, ...(fromPeer && { kind: 'peer' }) });
+    let resourceSignal;
+    if (action === 'get_host_resources') {
+      const deadline = AbortSignal.timeout(RESOURCE_QUERY_TIMEOUT_MS);
+      resourceSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    }
+    const response = await peer.request(frame, { client, scope: access.scope, ...(fromPeer && { kind: 'peer' }) }, 'invoke', resourceSignal);
     if (!authorized()) return !reading || prior ? unknown(operation) : packet({ error: 'authentication_required' });
+    if (action === 'get_host_resources' && !response)
+      return packet({ error: connection(computer) ? 'timeout' : 'device_offline' });
     if (!response || response.state === 'UNKNOWN' || response.error === 'operation_not_found')
       return fromPeer || !reading || prior ? unknown(operation) : packet({ error: 'device_disconnected' });
     return response.result ?? packet({ error: 'device_request_rejected' });

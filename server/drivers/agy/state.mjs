@@ -1,3 +1,4 @@
+import { acceptAcpTurn, observeAcp } from '../shared/acp-observation.mjs';
 import { receiveAcpElicitation } from '../shared/acp-elicitation.mjs';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -256,16 +257,14 @@ export class AgyRuntime extends EventEmitter {
     } finally { this.settingWrites.delete(ref.threadId); }
   }
 
-  changes(turn, terminal = false) {
+  changed(turn, terminal = false) {
     this.emit('change', turn.binding, turn, terminal);
   }
 
   accept(turn) {
-    if (turn.accepted) return;
+    if (!acceptAcpTurn(turn)) return;
     turn.receiptTurnId = turn.nativeTurnId || turn.requestId;
-    turn.accepted = true;
-    turn.acceptance.resolve(true);
-    this.changes(turn);
+    this.changed(turn);
   }
 
   finish(turn, state, reason, result) {
@@ -280,7 +279,7 @@ export class AgyRuntime extends EventEmitter {
     diagnosticEvent('receipt', { reason: state === 'completed' ? 'native_turn_finished' : reason, thread_id: turn.binding.threadId,
       native_request_id: turn.requestId, observed_turn_id: turnId(turn) }, turn.diagnostic || null);
     turn.completion.resolve(turn);
-    this.changes(turn, true);
+    this.changed(turn, true);
     this.emit('catalog');
   }
 
@@ -326,17 +325,11 @@ export class AgyRuntime extends EventEmitter {
         const failed = error.code === 'agy_authentication_failed' || error.outcomeUnknown === false;
         this.finish(turn, failed ? 'failed' : 'unknown', error.code || 'agy_native_request_failed');
       });
-    this.changes(turn);
+    this.changed(turn);
     return turn;
   }
 
-  async accepted(turn) {
-    let timer;
-    try {
-      return turn.accepted || await Promise.race([turn.acceptance.promise,
-        new Promise(resolve => { timer = setTimeout(() => resolve(false), this.ackMs); })]);
-    } finally { clearTimeout(timer); }
-  }
+  accepted(turn) { return turn.accepted || observeAcp(turn.acceptance.promise, this.ackMs, false); }
 
   update(client, { method, params }) {
     if (client !== this.client || method !== 'session/update' || !idValue(params?.sessionId)) return;
@@ -366,14 +359,14 @@ export class AgyRuntime extends EventEmitter {
         this.accept(turn);
       } else if (['agent_thought_chunk', 'tool_call', 'tool_call_update'].includes(update.sessionUpdate)) this.accept(turn);
     }
-    this.changes(turn);
+    this.changed(turn);
   }
 
   requestPermission(client, row) {
     if (client === this.client && receiveAcpElicitation(client, row, id => this.active.get(id), turn => {
       this.accept(turn);
       turn.nativeObservedAt = Date.now();
-      this.changes(turn);
+      this.changed(turn);
     })) return;
     if (client !== this.client || row.method !== 'session/request_permission') { client.reject(row.id, -32601); return; }
     const turn = this.active.get(row.params?.sessionId), tool = row.params?.toolCall, options = row.params?.options;
@@ -392,7 +385,7 @@ export class AgyRuntime extends EventEmitter {
       })) });
     turn.nativeObservedAt = Date.now();
     this.accept(turn);
-    this.changes(turn);
+    this.changed(turn);
   }
 
   answer(turn, id, decision) {
@@ -404,7 +397,7 @@ export class AgyRuntime extends EventEmitter {
     if (matches.length !== 1) throw agyError('definitely_not_applied', 'native_permission_option_not_once');
     turn.client.respond(request.requestId, { outcome: { outcome: 'selected', optionId: matches[0].optionId } });
     turn.pending.delete(id);
-    this.changes(turn);
+    this.changed(turn);
     return request;
   }
 
@@ -415,7 +408,7 @@ export class AgyRuntime extends EventEmitter {
     // A cancellation notification is sent only to this exact live session.
     turn.client.notify('session/cancel', { sessionId: turn.binding.threadId });
     turn.cancelRequested = true;
-    this.changes(turn);
+    this.changed(turn);
   }
 
   find(ref, requestId) {

@@ -8,7 +8,7 @@ import { assertNativeProject, readNativeContext } from '../../drivers/shared/win
 const NATIVE_LIMIT = 120;
 
 // Output only the MCP transcript fields, before copying native desktop data over CDP.
-function projectHistory(chat, threadId, readStatus = false) {
+function projectHistory(chat, threadId, readStatus = false, summaryMetadata = false) {
   if (chat?.thread !== threadId || !Array.isArray(chat.items)) return null;
   const roles = { human: 'user', assistant: 'assistant', notice: 'status' };
   const messages = [];
@@ -24,6 +24,8 @@ function projectHistory(chat, threadId, readStatus = false) {
   const state = readStatus && chat._nativeState?.thread === threadId ? chat._nativeState : null;
   const known = !!state?.waiting || !!state?.run?.id && state.run.status !== 'unknown';
   return { messages, nativeEarlier: Boolean(chat.earlier || chat._historyEarlier),
+    ...(summaryMetadata && { sessionMetadata: { model: typeof chat.model === 'string' ? chat.model : undefined,
+      changedFiles: Number.isSafeInteger(chat.changes?.count) ? chat.changes.count : chat.changed > 0 ? chat.changed : undefined } }),
     ...(known ? { nativeStatus: { busy: !!state.busy, waiting: state.waiting || '', status_known: true } } : {}) };
 }
 
@@ -32,7 +34,7 @@ function desktopSource(row) {
   return targets.length === 1 && nativeWindowAt(targets[0].ws);
 }
 
-async function readDesktop(row) {
+async function readDesktop(row, summaryMetadata) {
   const source = desktopSource(row);
   if (!source) return null;
   const { app, threadId, workspace } = row;
@@ -44,12 +46,12 @@ async function readDesktop(row) {
   const transcript = getAgent(app)?.overview?.transcriptExpression;
   const read = transcript ? transcript(threadId, context, NATIVE_LIMIT)
     : helpersCall(`nativeSessionInfo(${JSON.stringify(app)}, ${id}, 'history')`);
-  const result = await cdp.evaluate(`(async () => (${projectHistory.toString()})(await ${read}, ${id}, ${!!transcript}))()`);
+  const result = await cdp.evaluate(`(async () => (${projectHistory.toString()})(await ${read}, ${id}, ${!!transcript}, ${!!summaryMetadata}))()`);
   assertNativeProject(await readNativeContext(cdp, app, threadId), workspace, threadId);
   return result;
 }
 
-export async function readSessionHistory(row, { limit = 30, before }) {
+export async function readSessionHistory(row, { limit = 30, before, summaryMetadata }) {
   const binding = createHash('sha256').update(JSON.stringify([row.app, row.windowId, row.threadId, row.workspace])).digest('hex');
   let anchor;
   if (before !== undefined) {
@@ -63,7 +65,7 @@ export async function readSessionHistory(row, { limit = 30, before }) {
   try {
     transcript = await cdpRead.run(AbortSignal.timeout(20000), async () => {
       const overview = getAgent(row.app)?.overview;
-      if (!overview?.readTranscript || row.host) return awaitCdpRead(readDesktop(row));
+      if (!overview?.readTranscript || row.host) return awaitCdpRead(readDesktop(row, summaryMetadata));
       const source = desktopSource(row);
       const verifyWindow = async () => {
         if (source) assertNativeProject(await readNativeContext(source.cdp, row.app, row.threadId), row.workspace, row.threadId);
@@ -72,7 +74,7 @@ export async function readSessionHistory(row, { limit = 30, before }) {
       await verifyWindow();
       const chat = await awaitCdpRead(overview.readTranscript(row, NATIVE_LIMIT));
       await verifyWindow();
-      return projectHistory(chat, row.threadId);
+      return projectHistory(chat, row.threadId, false, summaryMetadata);
     });
   } catch (error) {
     if (error.code === 'native_project_context_mismatch') throw error;
@@ -86,6 +88,7 @@ export async function readSessionHistory(row, { limit = 30, before }) {
   const turnStart = Math.max(0, messages.findLastIndex(message => message.role === 'user'));
   return {
     ...transcript.nativeStatus,
+    ...(summaryMetadata && { sessionMetadata: transcript.sessionMetadata }),
     history_status: 'available', preview_only: false,
     messages: page, next_before: start > 0
       ? Buffer.from(JSON.stringify({ binding, anchor: page[0].id })).toString('base64url') : null,

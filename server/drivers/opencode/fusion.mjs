@@ -23,6 +23,9 @@ export const fusionOpenCode = {
           efforts: variants.length ? [...new Set(['default', ...variants])] : [] };
       }));
   },
+  resourceModels() {
+    return openCode.connected ? [...openCode.models.entries()].map(([id, row]) => ({ id, label: row.label || row.name })) : [];
+  },
   async open(binding, { archived = false, routingOnly = false } = {}) {
     await openCode.connect();
     const session = await openCodeDriver.session.readSession(openCodeBinding(binding.threadId, binding.project.root));

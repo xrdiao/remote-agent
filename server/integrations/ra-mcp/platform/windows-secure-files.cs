@@ -129,14 +129,14 @@ internal static class WindowsSecureFiles {
     }
     sealed class ReadResult { public byte[] Bytes; public string Text, Sha; public FileInfo Info; }
     static string Sha(byte[] bytes) { using (var hash = SHA256.Create()) return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant(); }
-    static ReadResult Read(SafeFileHandle h) {
+    static ReadResult Read(SafeFileHandle h, int max = MaxText) {
         Validate(h, false); WithinRoot(h); var before = Info(h); long changed = ChangeTime(h);
-        if (before.Size > MaxText) throw new ToolError("file_too_large");
+        if (before.Size > max) throw new ToolError("file_too_large");
         // The FileStream takes this handle, never a filename; duplicate ownership is avoided by the caller.
         using (var stream = new FileStream(h, FileAccess.Read, 4096, false)) {
-            byte[] buffer = new byte[MaxText + 1]; int size = 0, got;
+            byte[] buffer = new byte[(int)before.Size + 1]; int size = 0, got;
             while (size < buffer.Length && (got = stream.Read(buffer, size, buffer.Length - size)) != 0) size += got;
-            if (size > MaxText) throw new ToolError("file_too_large");
+            if (size > max) throw new ToolError("file_too_large");
             var after = Info(h);
             if (!Identity(before, after) || before.Size != after.Size || size != after.Size || !TimeEqual(before.Written, after.Written)
                 || !TimeEqual(before.Created, after.Created) || changed != ChangeTime(h) || after.Links != 1) throw new ToolError("file_changed_during_read");
@@ -146,7 +146,29 @@ internal static class WindowsSecureFiles {
             return new ReadResult { Bytes = bytes, Text = text, Sha = Sha(bytes), Info = after };
         }
     }
-    static object List(SafeFileHandle directory, string input) {
+    static int Option(Dictionary<string, object> options, string key, int fallback) {
+        object value;
+        return options != null && options.TryGetValue(key, out value) ? Convert.ToInt32(value) : fallback;
+    }
+    static object Slice(string input, ReadResult read, Dictionary<string, object> options) {
+        int first = Option(options, "start_line", 1), last = Option(options, "end_line", Int32.MaxValue);
+        int max = Option(options, "max_bytes", MaxText);
+        if (first < 1 || last < first) throw new ToolError("invalid_end_line");
+        if (max < 1 || max > MaxText) throw new ToolError("invalid_max_bytes");
+        byte[] bytes = read.Bytes;
+        int total = 0, start = bytes.Length, end = bytes.Length;
+        for (int i = 0; i < bytes.Length; ) {
+            if (++total == first) start = i;
+            int nl = Array.IndexOf(bytes, (byte)10, i);
+            i = nl < 0 ? bytes.Length : nl + 1;
+            if (total == last) end = i;
+        }
+        int size = Math.Max(0, end - start), count = Math.Min(size, max);
+        while (count > 0 && count < size && (bytes[start + count] & 0xc0) == 0x80) count--;
+        return new { path = input, text = Utf8.GetString(bytes, start, count), size = bytes.Length,
+            sha256 = read.Sha, total_lines = total, truncated = size > max };
+    }
+    static object List(SafeFileHandle directory, string input, int limit) {
         Validate(directory, true); WithinRoot(directory);
         var entries = new List<object>(); bool more = false, restart = true;
         IntPtr buffer = Marshal.AllocHGlobal(65536);
@@ -160,7 +182,7 @@ internal static class WindowsSecureFiles {
                 uint attributes = (uint)Marshal.ReadInt32(buffer, offset + 56);
                 string name = Marshal.PtrToStringUni(IntPtr.Add(buffer, offset + 104), length / 2);
                 if (name != "." && name != "..") {
-                    if (entries.Count == 128) { more = true; break; }
+                    if (entries.Count == limit) { more = true; break; }
                     entries.Add(new { name = name, type = (attributes & 0x400) != 0 ? "symlink-denied" : (attributes & 0x10) != 0 ? "directory" : "file" });
                 }
                 if (next == 0) break; offset += next;
@@ -220,9 +242,15 @@ internal static class WindowsSecureFiles {
             return new { root = RootPath, volume = RootInfo.Volume, file_id = RootInfo.IdHigh.ToString("x8") + RootInfo.IdLow.ToString("x8") };
         }
         if (Roots.Count == 0 || !Identity(Info(Root), RootInfo)) throw new ToolError("workspace_root_changed");
+        object rawOptions;
+        command.TryGetValue("options", out rawOptions);
+        var options = rawOptions as Dictionary<string, object>;
         string input = (string)command["path"]; var parts = Parts(input, action == "list");
         using (var walk = new Walk(parts, action == "list")) {
-            if (action == "list") return List(walk.Parent, input);
+            if (action == "list") return List(walk.Parent, input, Math.Min(512, Math.Max(1, Option(options, "limit", 128))));
+            if (action == "read_range") using (var h = Relative(walk.Parent, parts[parts.Length - 1], false)) {
+                return Slice(input, Read(h, 8 * 1024 * 1024), options);
+            }
             if (action == "read") using (var h = Relative(walk.Parent, parts[parts.Length - 1], false)) {
                 var r = Read(h); return new { path = input, text = r.Text, size = r.Bytes.Length, sha256 = r.Sha };
             }

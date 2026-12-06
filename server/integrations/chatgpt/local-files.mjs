@@ -22,15 +22,15 @@ function resolve(root, input, create = false, list = false) {
   if (!inside(root,result) || fs.realpathSync(path.dirname(result)) !== path.dirname(result)) throw fail('workspace_escape',403);
   return result;
 }
-function readBytes(file) {
+function readBytes(file, max = MAX_TEXT) {
   const fd = fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile() || st.nlink !== 1) throw fail('regular_single_link_file_required',403);
-    if (st.size>MAX_TEXT) throw fail('file_too_large',413);
-    const data=Buffer.allocUnsafe(MAX_TEXT+1); let n=0;
+    if (st.size>max) throw fail('file_too_large',413);
+    const data=Buffer.allocUnsafe(st.size+1); let n=0;
     while(n<data.length){const got=fs.readSync(fd,data,n,data.length-n,null);if(!got)break;n+=got;}
-    if(n>MAX_TEXT)throw fail('file_too_large',413);
+    if(n>max)throw fail('file_too_large',413);
     const end=fs.fstatSync(fd);
     if(st.size!==end.size || st.mtimeMs!==end.mtimeMs || st.ctimeMs!==end.ctimeMs || n!==end.size) throw fail('file_changed_during_read',409);
     const bytes=data.subarray(0,n); let text;
@@ -44,15 +44,15 @@ function textBuffer(text) {
   if(data.length>MAX_TEXT || text.includes('\0') || decoder.decode(data)!==text)throw fail('invalid_or_oversized_utf8',413);
   return data;
 }
-export function listFiles(root,input) {
+export function listFiles(root,input,limit=128) {
   const dir=fs.opendirSync(resolve(root,input,false,true));
   const entries=[];let more;
-  try{while((more=dir.readSync())&&entries.length<128)entries.push({name:more.name,type:more.isSymbolicLink()?'symlink-denied':more.isDirectory()?'directory':more.isFile()?'file':'other'});}
+  try{while((more=dir.readSync())&&entries.length<limit)entries.push({name:more.name,type:more.isSymbolicLink()?'symlink-denied':more.isDirectory()?'directory':more.isFile()?'file':'other'});}
   finally{dir.closeSync();}
   return {path:input,entries:entries.sort((a,b)=>a.name.localeCompare(b.name)),truncated:!!more};
 }
-export function readFile(root,input) {
-  const r=readBytes(resolve(root,input));
+export function readFile(root,input,max=MAX_TEXT) {
+  const r=readBytes(resolve(root,input),max);
   return {path:input,text:r.text,size:r.bytes.length,sha256:r.sha256};
 }
 export function writeFile(root,input,text,expected,publishFile) {

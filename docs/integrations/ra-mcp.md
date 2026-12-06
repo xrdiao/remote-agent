@@ -161,13 +161,29 @@ Git 工作区的根目录和子目录共用任务与事件的项目范围。每�
 
 每个项目由一个主控接续，分别保存工作项和订阅。处理 `task.*` 回调时核对 `computer_id`，按原 `task_id` 回读项目和线程。Fusion 回调还使用 `run_id` 和 `attempt_id` 定位原工作项。同机重载前检查所有受影响项目的在途任务及原生会话，记录待恢复的原任务 ID。重载后按原 ID 对账，保留未确认结果。
 
-`list_sessions` 保留无参调用和 `sessions` 数组。默认按 Agent 轮流取经过授权的本机会话，每个 Agent 内按窗口和会话身份稳定排序。可用 `app` 仅看一个 Agent，`limit` 为 1–150，省略时为 150。使用相同配对、`app` 和 `limit`，将上一页的 `next_cursor` 原样传作 `cursor`。`next_cursor: null` 表示读完。授权范围内的目录身份变化时会返回 `session_cursor_stale`，请从第一页重新遍历。
+`list_sessions` 保留无参调用和 `sessions` 数组，优先返回有最新活动时间的已授权本机会话。`app` 按 Agent 筛选，`active_only: true` 仅返回运行中或待确认的会话，`workspace` 按目录边界匹配项目及其子目录。`limit` 为 1–150，默认 150。保持配对、过滤条件和页大小一致，将 `next_cursor` 原样传作下一页的 `cursor`。`next_cursor: null` 表示读完。目录成员或排序变化导致 `session_cursor_stale` 时，从第一页重新遍历。
+
+`read_session`、`manage_session`、`send_message` 和会话设置等动作允许同时传 `window_id` 与 `project_path`。窗口标识继续决定传输归属，所传项目路径必须与原生会话一致。需要项目路径的后台或桌面传输仍须传入该字段。请沿用 `list_sessions` 返回的会话标识。
 
 Codex、Cursor、Devin 的 `read_session` 返回所选会话的结构化 `messages`，按原生顺序从旧到新排列，每条含 `id`、`role`（`user`、`assistant` 或 `status`）和 `text`。单页最多 30 条，可传 `limit` 缩小页面。将 `next_before` 原样传给同一会话的 `before` 读取更早一页。游标所指消息离开近期窗口时，重新读取第一页。
 
 `next_before: null` 表示当前近期窗口读完。`native_earlier: true` 表示原生端仍可能有更早内容。空会话返回 `history_status: available` 和空列表，原生历史暂不可读时返回 `history_status: unavailable`。历史读取沿用现有配对会话授权。OpenCode 保留原有最近消息接口。
 
+`read_file` 可用从 1 开始且包含两端的 `start_line`、`end_line` 读取片段。`max_bytes` 最多 256 KiB，有切片参数时可检查最多 8 MiB 的 UTF-8 文件。`total_lines`、`size` 和 `sha256` 描述整个文件，`truncated` 表示所选片段超过输出上限。`grep_files` 在相对目录内按 `pattern` 搜索，默认按字面匹配，`regex: true` 开启正则。可传 `glob` 筛选文件名或相对路径（支持 `*.js`、`**/*.md` 等通配），并用 `max_matches` 限制匹配数。每条返回 `file`、行号 `line` 和最多 512 个字符的 `text`。搜索会跳过 `.git`、`node_modules`、链接及过大或非纯文本文件，扫描预算耗尽时返回 `truncated: true`。
+
+短命令使用 `ra_control` 的 `run_command`，传 `cwd`、`command` 与可选的 `timeout_ms`（默认 15000，最多 60000）。回执中的 `result` 包含 `stdout`、`stderr`、`exit_code`、`timed_out`、`duration_ms` 及两路输出各自的截断标记。非零退出或超时请读取这些字段。查询断线前已提交的命令时沿用原 `operation_id`，或用相同 `client_request_id` 取回既有回执。交互式终端继续使用原入口。`read_terminal` 可带 `since_seq` 拉取上一回执之后的增量，或用 `tail_lines` 只取末尾几行。增量已掉出保留窗口时返回 `truncated: true`，可重新读取快照。
+
 `send_message` 和任务提交支持显式 `when`：`idle` 仅空闲发送，`queue` 请求原生排队，`now` 请求原生立即追加。Codex 使用原生 Steer；Devin 的立即发送遵循原生中断语义；Cursor 不支持 Steer，OpenCode 不支持 Queue/Steer/Fast，直接返回不支持。不会用 Stop 加重发模拟 Steer。
+
+### 资源概览与会话摘要
+
+`ra_read` 的 `get_host_resources` 返回本机 CPU、内存、配对工作区所在文件系统的容量，以及 `nvidia-smi` 能观测到的 GPU。没有可用 GPU 查询时 `gpu` 为空。资源采样和原生能力观察使用约 6 秒缓存。`agents` 提供就绪态、并发上限、占用和已关联任务数。`ready: null` 表示本次未能核实。模型清单来自原生目录或已有的原生配置观察，每个 Agent 最多返回 12 项，`unobserved` 表示当前没有可报告的目录。
+
+机主可在本机 `config.json` 的 `skillDirectories` 中配置绝对路径。每个路径可指向包含 `SKILL.md` 的 Skill 目录，或包含这些目录的父目录。快照返回名称、目录和短描述。`get_host_resources` 传 `summary_only: true` 时省略模型与 Skill 清单。
+
+`list_cluster_overview` 在本机 MCP 返回本机及当前配对身份经 Hub 获得 `ra:read` 授权的电脑。Hub MCP 可省略 `computer_id`，一次读取该 Hub OAuth 入口可见的已登记电脑。节点并行查询，共享约 3.5 秒等待上限，分别标为 `online`、`offline`、`timeout` 或 `unavailable`。节点的 `latency_ms` 是本次快照查询耗时。会话统计来自当前可观察的原生状态，`sessions.partial` 表示存在未完成的探查。
+
+`read_session_summary` 沿用 `read_session` 的精确地址与授权。它返回项目、原生模型、运行与待确认状态、观察到的改动文件数，以及最近用户消息和助手回复各最多 360 个字符的摘录。未观测到的字段返回 `null`，摘录通过 `truncated` 标识截断。摘要处理只使用正常历史读取的近期窗口。
 
 Cursor/Devin 的原生队列没有提供可持久关联晋升后消息的回执，因此任务接口只接受 `idle`；生成中通过 `send_message` 调用同一手机原生队列能力，返回实际队列回执，不冒充任务完成。Codex 任务支持原生消息 ID 绑定的 Queue/Steer。
 

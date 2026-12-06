@@ -361,9 +361,9 @@ test('agy registered PWA and Fusion reuse ACP for a send, permissions and a work
   Object.assign(process.env, env);
   const peer = addDevice('agy browser fixture', { publicKey: generateKeyPairSync('ec', { namedCurve:'prime256v1' })
     .publicKey.export({ format:'der',type:'spki' }).toString('base64url') }).device;
-  const { adapter } = AGENT_REGISTRY.agy.ui;
+  const { adapter, native: transports } = AGENT_REGISTRY.agy.ui;
   const events = [];
-  const view = { app:'', deviceId:peer.id, sel:0,
+  const view = { app:'', deviceId:peer.id, sel:0, connectionView:{ matchesDelivery:() => true },
     selectionKey() { return [this.app || '',this.windowId || '',this.threadId || ''].join('|'); },
     replaceBinding(changes) { SessionBinding.commit(this,changes,true); },
     emit(message) { events.push(message); },
@@ -372,29 +372,37 @@ test('agy registered PWA and Fusion reuse ACP for a send, permissions and a work
   const provider = getFusionProvider('agy');
   try {
     assert.deepEqual(await provider.models(root), [{ id:'gemini-fixture',label:'Gemini Fixture',efforts:['high','low'] }]);
-    await adapter.attach.call(view,{ project:{ root },newSession:true });
+    await adapter.attach.call(view,{ project:{ root } });
+    const initial = events.findLast(event => event.t === 'attached');
+    assert.equal(initial.windowId, root);
+    assert.equal(initial.threadId, '');
+    assert.equal(initial.capabilities.usage, true);
+    assert.equal(initial.capabilities.editor, false);
     const req = randomUUID();
     await fs.writeFile(path.join(root,'reference sample.txt'),'synthetic browser attachment');
     await adapter.mentionQuery.call(view,'reference','',1,'@');
     const [mention] = events.at(-1).rows;
     assert.equal(mention.path,'reference sample.txt');
-    await adapter.routes.send.call(view,{ sel:view.selectionKey(),requestId:req,text:'permission fixture',mentions:[mention] });
-    await until(() => events.find(row => row.t === 'sent' && row.requestId === req));
+    await transports.headless.routes.send.call(view,{ sel:view.selectionKey(),requestId:req,text:'permission fixture',mentions:[mention] });
+    const receipt = await until(() => events.find(row => row.t === 'sent' && row.requestId === req));
+    assert.equal(receipt.materializedFrom, initial.sel);
+    assert.equal(receipt.sel, view.selectionKey());
+    assert.equal(events.findLast(event => event.t === 'attached').threadId, view.threadId);
     const turn = agy.active.get(view.threadId);
     assert.equal(agy.sessions.get(view.threadId).rows[0].blocks[1].type,'resource');
     const pending = [...turn.pending.values()][0];
     assert(pending);
-    await adapter.routes.refresh.call(view);
+    await transports.headless.routes.refresh.call(view);
     const approvalView = events.findLast(event => event.t === 'chat').chat;
     assert.equal(approvalView.waiting, 'approval');
     assert.equal(approvalView.waitingText, pending.command || pending.title);
     assert(approvalView.items.some(row => row.i === 'permission:' + pending.id && row.actions.includes('once')));
-    assert.equal(await adapter.routes.click.call(view,{
+    assert.equal(await transports.headless.routes.click.call(view,{
       sel:view.selectionKey(),item:'permission:' + pending.id,actionId:'once',
     }),true);
     await turn.completion.promise;
     assert.equal(turn.state,'completed');
-    await adapter.routes.refresh.call(view);
+    await transports.headless.routes.refresh.call(view);
     assert(events.at(-1).chat.items.some(row => row.k === 'assistant' && row.t === 'synthetic reply'));
     const native = await provider.create(null,null,{ root });
     const context = await provider.open({ id:'fixture-fusion', threadId:native.threadId, project:{ root } });
@@ -472,7 +480,7 @@ test('agy Fusion Main injects a modern stdio MCP server before prompt and confir
 test('agy PWA uses the exact bound Fusion Main tools for send and native approval', async () => {
   Object.assign(process.env, env);
   const provider = getFusionProvider('agy');
-  const { routes } = AGENT_REGISTRY.agy.ui.adapter;
+  const { routes } = AGENT_REGISTRY.agy.ui.native.headless;
   const bindingId = 'pwa-fusion-main';
   const spec = { role:'main', root, instructions:'synthetic workbench', tools:[
     { name:'ra_fusion', description:'synthetic workbench tool', inputSchema:{ type:'object' } },
@@ -485,7 +493,8 @@ test('agy PWA uses the exact bound Fusion Main tools for send and native approva
     context = await provider.open(binding);
     const events = [];
     const view = { app:'agy', deviceId:'paired-pwa-fusion', windowId:root, threadId, sel:0,
-      fusionRun:run, fusionWorker:() => ({ controller:{ context } }), agyView:{ count:80 },
+      fusionRun:run, fusionWorker:() => ({ controller:{ context } }), acpWindowView:{ count:80 },
+      connectionView:{ matchesDelivery:() => true },
       selectionKey() { return ['agy',this.windowId,this.threadId].join('|'); },
       emit(message) { events.push(message); },
     };

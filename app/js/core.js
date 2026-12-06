@@ -3,10 +3,13 @@ const PRIMARY = /^(run|allow|accept|approve|keep|continue|build|yes|retry|运行
 // Apps driven through a local API or runtime instead of an editor window.
 const localRuntimeApps = { opencode: 'OpenCode', claude: 'Claude Code', agy: 'Antigravity' };
 const agentNames = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', ...localRuntimeApps };
-const agentBrandFiles = { agy: 'logo-agy.svg?v=595' };
+const agentBrandFiles = { agy: 'logo-agy.svg?v=596' };
 const agentBrand = (app, theme) => agentBrandFiles[app] || `logo-${app}-${theme}.svg`;
 const executionAppIds = Object.keys(agentNames).filter(app => app !== 'fusion');
-const isApiApp = app => Object.hasOwn(localRuntimeApps, app);
+const usesServiceEntry = app => Object.hasOwn(localRuntimeApps, app);
+// Legacy menu acknowledgements and approval progress belong to these wire routes.
+const permissionMenuReceipt = () => currentApp === 'codex' ? supportsCapability('permissionReceipt', false) : usesServiceEntry(currentApp);
+const servicePermissionItem = item => usesServiceEntry(currentApp) && typeof item === 'string' && item.startsWith('permission:');
 const store = {
   get: k => localStorage.getItem('cr-' + k),
   set: (k, v) => v == null ? localStorage.removeItem('cr-' + k) : localStorage.setItem('cr-' + k, v),
@@ -14,7 +17,7 @@ const store = {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const themeName = () => ({ dark: '深色', light: '浅色', auto: '跟随系统' })[store.get('theme') || 'dark'];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const APP_VERSION = 'v595'; // keep in sync with the CACHE name in sw.js
+const APP_VERSION = 'v596'; // keep in sync with the CACHE name in sw.js
 
 let base = null, info = null, ws = null, authed = false;
 let windowReady = false;

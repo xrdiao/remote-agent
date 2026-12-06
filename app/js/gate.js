@@ -110,8 +110,7 @@ const compatibilityReports = new Map(), compatibilityRequests = new Map(), compa
 let compatibilitySerial = 0;
 const compatibilityKey = app => `${agentComputerKey()}|${app}`;
 function requestCompatibility(app, force = false, windowId = '') {
-  if (isApiApp(app)) return;
-  if (!authed || !CONN_AGENTS.some(a => a.app === app)) return;
+  if (!authed || !CONN_AGENTS.some(a => a.app === app && !a.service)) return;
   const key = compatibilityKey(app), previous = compatibilityRequests.get(key);
   if (!force && previous && (!windowId || previous.windowId === windowId)) return;
   const request = { requestId: ++compatibilitySerial, windowId: windowId || previous?.windowId || '' };

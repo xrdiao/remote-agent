@@ -283,9 +283,9 @@ registerHooks({ load(url, context, nextLoad) {
   if (!url.endsWith('.mjs')) return result;
   const replace = [
     ['/drivers/shared/desktop-task-runtime.mjs', 'async function createRealDeps() {', 'return globalThis' + target + '.deps;'],
-    ['/server/overview.mjs', 'export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession } = {}) {',
+    ['/server/overview.mjs', 'export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, rememberStatus = true } = {}) {',
       'return globalThis' + target + '.snapshot(deviceId, app, { threadId });'],
-    ['/ra-mcp/session-history.mjs', 'export async function readSessionHistory(row, { limit = 30, before }) {',
+    ['/ra-mcp/session-history.mjs', 'export async function readSessionHistory(row, { limit = 30, before, summaryMetadata }) {',
       'return globalThis' + target + '.readHistory(row);'],
   ].find(([suffix]) => url.endsWith(suffix));
   if (!replace) return result;

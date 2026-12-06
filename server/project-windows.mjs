@@ -69,8 +69,24 @@ export function touchProjectWindow(app, id) {
 export function storedProjectSession(app, value) {
   const id = sessionId(app, value), state = readLibrary()[app]?.[id];
   if (state?.archived || state?.deleted) return null;
-  const row = saved.sessions[app + ':' + id];
-  return row && { ...row, dormant: !!saved.windows[key(app, row.ownerWindow)]?.closed };
+  const cacheKey = app + ':' + id, row = saved.sessions[cacheKey];
+  if (row && !row.host && projectMissing(row.workspace)) {
+    delete saved.sessions[cacheKey];
+    persist();
+    return null;
+  }
+  return row && { ...sessionMetadata(row), dormant: !!saved.windows[key(app, row.ownerWindow)]?.closed };
+}
+
+function sessionMetadata(row) {
+  const { busy, running, waiting, waitingText, waitingKind, pending, run, statusKnown, ...metadata } = row;
+  return metadata;
+}
+
+function projectMissing(root) {
+  if (typeof root !== 'string' || !path.isAbsolute(root)) return false;
+  try { return !fs.statSync(root).isDirectory(); }
+  catch (error) { return ['ENOENT', 'ENOTDIR'].includes(error.code); }
 }
 export function rememberCursorSessionProject(id, root, windowId) {
   const k = 'cursor:' + sessionId('cursor', id), previous = saved.sessions[k];
@@ -112,7 +128,7 @@ export function reconcileSessionCatalog(app, catalog) {
     if (!row.workspace || row.host || confirmedRoot && !row.workspaceConfirmed) continue;
     if (!readLibrary()[app]?.[id]?.favorite && !(confirmedRoot && previous?.workspaceConfirmed)) continue;
     if (previous && samePath(previous.workspace, row.workspace) && !previous.host && (!confirmedRoot || previous.workspaceConfirmed)) continue;
-    saved.sessions[k] = { ...previous, id: previous?.id || row.id, workspace: localFilePath(row.workspace), host: '',
+    saved.sessions[k] = { ...(previous && sessionMetadata(previous)), id: previous?.id || row.id, workspace: localFilePath(row.workspace), host: '',
       ...(confirmedRoot ? { workspaceConfirmed: true } : {}) };
     changed = true;
   }
@@ -148,15 +164,24 @@ export function catalogSessions(app, rows, currentWindow) {
       ? (row.workspaceConfirmed ? row.workspace : (row.projectless ? '' : previous?.workspaceConfirmed && previous.workspace))
       : row.workspace || saved.windows[key(app, win)]?.root;
     if (!id || !root || row.host) continue;
-    const value = { ...row, workspace: localFilePath(root), ownerWindow: win, id: row.id,
+    const value = { ...sessionMetadata(row), workspace: localFilePath(root), ownerWindow: win, id: row.id,
       ...(confirmedRoot ? { workspaceConfirmed: true } : {}) };
     if (JSON.stringify(saved.sessions[app + ':' + id]) !== JSON.stringify(value)) { saved.sessions[app + ':' + id] = value; changed = true; }
   }
-  if (changed) persist();
   const ids = new Set(rows.map(row => sessionId(app, row.id)));
-  const dormant = Object.entries(saved.sessions).filter(([k, row]) => k.startsWith(app + ':') && !ids.has(sessionId(app, row.id)) && saved.windows[key(app, row.ownerWindow)]?.closed)
-    .map(([, row]) => row).filter(row => !readLibrary()[app]?.[sessionId(app, row.id)]?.deleted && !readLibrary()[app]?.[sessionId(app, row.id)]?.archived)
-    .map(row => ({ ...row, current: false, running: false, dormant: true, window: path.basename(row.workspace) }));
+  const dormant = [], missing = new Map();
+  for (const [k, row] of Object.entries(saved.sessions)) {
+    const id = sessionId(app, row.id);
+    if (!k.startsWith(app + ':') || ids.has(id) || !saved.windows[key(app, row.ownerWindow)]?.closed) continue;
+    if (!missing.has(row.workspace)) missing.set(row.workspace, !row.host && projectMissing(row.workspace));
+    if (readLibrary()[app]?.[id]?.deleted || missing.get(row.workspace)) {
+      delete saved.sessions[k];
+      changed = true;
+    } else if (!readLibrary()[app]?.[id]?.archived) {
+      dormant.push({ ...sessionMetadata(row), current: false, running: false, dormant: true, window: path.basename(row.workspace) });
+    }
+  }
+  if (changed) persist();
   const workers = fusionTargets().sessions;
   return [...rows, ...dormant].filter(row => !workers.has(fusionSessionKey(app, row.id, currentWindow)));
 }
@@ -271,7 +296,7 @@ async function scanProjectWindow(ed, page, pages, closeIdle, scan, background) {
       const current = await readProjectWindowList(ed);
       const exact = current.find(item => item.id === page.id && item.webSocketDebuggerUrl === page.webSocketDebuggerUrl);
       if (exact) {
-        await scanProjectWindow(ed, exact, current, closeIdle, { processes: new Map(), codex: null }, true);
+        await scanProjectWindow(ed, exact, current, closeIdle, { processes: new Map() }, true);
         persist();
       }
     }, null).catch(error => console.log('[window cleanup]', error.message));
@@ -346,9 +371,10 @@ async function scanProjectWindow(ed, page, pages, closeIdle, scan, background) {
 export async function scanProjectWindows(closeIdle = true, background = false) {
   if (scanning) return;
   scanning = true;
-  const scan = { processes: new Map(), codex: null };
+  const scan = { processes: new Map() };
   try {
     for (const ed of EDITORS) {
+      if (!isWindowAgent(ed.app)) continue;
       let pages;
       try { pages = await readProjectWindowList(ed); }
       catch { continue; }

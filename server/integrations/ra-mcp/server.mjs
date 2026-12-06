@@ -202,7 +202,7 @@ function startEvents(auth) {
 }
 export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization(publicUrl),
   definitions = compactDefinitions, dispatch = dispatchCompact, diagnostics = true,
-  events = startEvents(auth) } = {}) {
+  events = startEvents(auth), getPairedHub } = {}) {
   const beginTrace=diagnostics ? connectionDiagnostics() : () => null;
   const workDiagnostics=workEventsDiagnostics();
   async function handle(req,res,url) {
@@ -260,6 +260,7 @@ export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization
       return dispatch(access,name,args,{
         signal: AbortSignal.any([cancellation.signal, context.signal]),
         authorized,
+        pairedHub: getPairedHub?.(),
       });
     });
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});

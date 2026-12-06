@@ -34,8 +34,10 @@ export class AcpStdioClient extends EventEmitter {
       this.buffer = this.buffer.slice(end + 1);
       this.receive(line);
     }
-    if (Buffer.byteLength(this.buffer) > this.maxFrame) this.fail();
+    if (this.bufferLength() > this.maxFrame) this.fail();
   }
+
+  bufferLength() { return Buffer.byteLength(this.buffer); }
 
   receive(line) {
     let row;
@@ -56,8 +58,13 @@ export class AcpStdioClient extends EventEmitter {
       pending.reject(error);
     }
     else if (Object.hasOwn(row, 'result')) pending.resolve(row.result);
-    else pending.reject(acpError('outcome_unknown', this.prefix + '_receipt_invalid'));
+    else pending.reject(acpError('outcome_unknown', this.invalidReceiptCode));
   }
+
+  get invalidReceiptCode() { return this.prefix + '_receipt_invalid'; }
+  get receiptTimeoutCode() { return this.prefix + '_receipt_timeout'; }
+  get writeFailureKind() { return 'outcome_unknown'; }
+  get disconnectCode() { return this.prefix + '_connection_closed'; }
 
   call(method, params, { id = randomUUID(), timeout = this.requestMs } = {}) {
     if (this.closed) return Promise.reject(acpError('temporarily_unavailable', this.prefix + '_connection_closed'));
@@ -65,7 +72,7 @@ export class AcpStdioClient extends EventEmitter {
     return new Promise((resolve, reject) => {
       const timer = timeout > 0 && setTimeout(() => {
         this.pending.delete(id);
-        reject(acpError('outcome_unknown', this.prefix + '_receipt_timeout'));
+        reject(acpError('outcome_unknown', this.receiptTimeoutCode));
       }, timeout);
       this.pending.set(id, { resolve, reject, timer });
       try { this.write({ id, method, params }); } catch (error) { this.fail(error); }
@@ -77,7 +84,7 @@ export class AcpStdioClient extends EventEmitter {
   reject(id) { this.write({ id, error: { code: -32601, message: 'Client method unavailable' } }); }
 
   write(packet) {
-    if (this.closed || !this.child.stdin.writable) throw acpError('outcome_unknown', this.prefix + '_connection_closed');
+    if (this.closed || !this.child.stdin.writable) throw acpError(this.writeFailureKind, this.prefix + '_connection_closed');
     this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...packet }) + '\n');
   }
 
@@ -85,14 +92,17 @@ export class AcpStdioClient extends EventEmitter {
     if (this.closed) return;
     this.closed = true;
     this.buffer = '';
+    const error = acpError('outcome_unknown', this.disconnectCode, cause);
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
-      pending.reject(acpError('outcome_unknown', this.prefix + '_connection_closed', cause));
+      pending.reject(error);
     }
     this.pending.clear();
     this.emit('disconnect');
-    this.child.kill('SIGTERM');
+    this.terminate();
   }
+
+  terminate() { this.child.kill('SIGTERM'); }
 
   close() { this.fail(); }
 }

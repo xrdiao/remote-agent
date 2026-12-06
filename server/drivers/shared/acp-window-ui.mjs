@@ -13,6 +13,8 @@ import { watchChatUpdates } from '../../agent/updates.mjs';
 import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
 import { acpQuestionCards, acpWaiting, answerAcpElicitation } from './acp-elicitation.mjs';
 import { manageAcpSession } from './acp-session-actions.mjs';
+import { currentOperation, withOperation } from '../../operations.mjs';
+import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 
 export const acpUiCapabilities = Object.freeze({
   model: true, queue: true, queueEdit: true, cancel: true, approvals: true, questions: true, permissionReceipt: true,
@@ -20,58 +22,74 @@ export const acpUiCapabilities = Object.freeze({
 });
 
 export function createAcpWindowUi({ app, name, windowId, makeBinding, project, runtime, driver, queue,
-  unsupported, labels, renderImages = false, effort = false, startView, capabilities, onClaimed, mainContext }) {
+  unsupported, labels, renderImages = false, effort = false, startView, capabilities, onClaimed, mainContext,
+  nativeTransport = 'backend', projectFromWindow, readHistory = driver?.session.readHistory, currentHistory, preparePrompt,
+  mentionFiles, usage, presentation = {}, retainDrafts = false }) {
   const explained = method => async function (...args) {
     try { return await method.apply(this, args); }
     catch (error) { if (labels[error.code]) error.message = labels[error.code]; throw error; }
   };
-  const ref = view => mainContext?.(view)?.ref || ({ ...makeBinding(view.deviceId, view.nativeProject, view.threadId), origin: 'pwa' });
+  const rootOf = view => view.nativeProject || (projectFromWindow ? view.windowId : '');
+  const ref = view => mainContext?.(view)?.ref || ({ ...makeBinding(view.deviceId, rootOf(view), view.threadId), origin: 'pwa' });
+  const drafts = retainDrafts ? new WeakMap() : null;
+  const deferred = Boolean(driver?.submission.readReceipt);
+  const activeTurn = binding => {
+    const turn = runtime.active.get(binding.threadId);
+    return turn?.binding.projectPath === binding.projectPath ? turn : undefined;
+  };
   function assertSelection(view, message) {
     if (message.sel && message.sel !== view.selectionKey()) throw Error('会话已切换，操作未执行');
   }
 
-  function chat(binding, history, turn, queued, count) {
+  function chat(binding, history, turn, queued = [], count = 80) {
     const kinds = { user: 'human', assistant: 'assistant', thinking: 'thinking', tool: 'tool' };
+    const settingLabel = presentation.settingLabel || (row => row?.value);
     const items = history.rows.slice(-count).map(row => ({
       i: row.nativeId || row.id, k: kinds[row.role],
       ...(row.role === 'assistant' && { bodyFormat: 'markdown' }),
-      t: row.tool?.title || row.blocks.filter(item => item.type === 'text').map(item => item.text).join(''),
-      ...(renderImages && row.blocks.some(block => block.type === 'image') && { images: row.blocks
-        .filter(block => block.type === 'image' && /^image\/(?:png|jpeg|webp|gif)$/.test(block.mimeType) && typeof block.data === 'string')
-        .map(block => 'data:' + block.mimeType + ';base64,' + block.data) }),
+      t: presentation.text?.(row) ?? (row.tool?.title || row.blocks.filter(item => item.type === 'text').map(item => item.text).join('')),
+      ...imagesOf(row.blocks),
       ...(row.tool && { src: app, kind: row.tool.kind === 'execute' ? 'command' : 'other',
         ...(row.tool.rawInput?.command && { cmd: row.tool.rawInput.command }),
-        status: row.tool.status, done: ['completed','failed'].includes(row.tool.status) }),
+        status: row.tool.status, done: ['completed','failed'].includes(row.tool.status), ...presentation.tool?.(row.tool) }),
     }));
     const owned = turn && turn.binding.deviceId === binding.deviceId;
-    if (owned)
+    if (turn && (owned || presentation.observePermissions))
       for (const request of turn.pending.values()) {
         if (request.kind === 'question') continue;
         const choices = request.options.filter(row => ['allow_once','reject_once'].includes(row.kind));
-        if (!choices.length) continue;
+        if (!choices.length && !presentation.observePermissions) continue;
         items.push({ i: 'permission:' + request.id, k: 'tool', src: app, kind: 'permission', t: request.title,
+          ...(presentation.observePermissions && { cmd: request.command }),
           b: choices.map(row => row.name || row.optionId), actions: choices.map(row => row.kind === 'allow_once' ? 'once' : 'reject') });
       }
     return { thread: binding.threadId, items, busy: !!turn && !turn.terminal, ...acpWaiting(turn),
       questions: owned ? acpQuestionCards(turn, app) : null,
-      model: history.config.model?.value || '', ...(effort && { effort: history.config.effort?.value }), permission: history.config.permission?.value,
-      permissionMenu: !!history.config.permission, windowed: true, earlier: history.rows.length > count,
-      queued, raQueue: true, fileReferences: true, nativeDetails: false, global: [] };
+      model: settingLabel(history.config.model) || '', ...(effort && { effort: history.config.effort?.value ?? presentation.emptyEffort }),
+      permission: settingLabel(history.config.permission),
+      permissionMenu: presentation.permissionMenu ?? !!history.config.permission, windowed: true, earlier: history.rows.length > count,
+      queued, raQueue: presentation.raQueue?.(binding) ?? true, fileReferences: true, nativeDetails: false, global: [] };
+  }
+
+  function imagesOf(blocks) {
+    if (!renderImages) return;
+    const images = blocks.filter(block => block.type === 'image' && /^image\/(?:png|jpeg|webp|gif)$/.test(block.mimeType)
+      && typeof block.data === 'string').map(block => 'data:' + block.mimeType + ';base64,' + block.data);
+    return images.length ? { images } : undefined;
   }
 
   function publish(view, sent) {
     if (!view.acpWindowView || !view.connectionView.matchesDelivery()) return false;
-    const binding = ref(view), active = runtime.active.get(binding.threadId);
-    const native = active?.binding.projectPath === binding.projectPath ? active : null;
+    const binding = ref(view), native = activeTurn(binding);
     if (native?.rows) view.acpWindowView.history = { rows: native.rows, config: native.config };
     const { history, count } = view.acpWindowView;
     view.emit({ t: 'chat', sel: view.selectionKey(),
-      chat: chat(binding, history, native, queue.list(binding), count) }, sent);
+      chat: chat(binding, currentHistory ? currentHistory(binding) : history, native, queue.list(binding), count) }, sent);
     return true;
   }
 
-  const selection = view => ({ id: app, app, windowId: windowId, threadId: view.threadId,
-    project: { root: view.nativeProject, host: '' } });
+  const selection = view => ({ id: app, app, windowId: view.windowId, threadId: view.threadId,
+    project: { root: rootOf(view), host: '' } });
 
   const attach = explained(async function (request) {
     const origin = ConversationRef.capture(this);
@@ -79,8 +97,8 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     const availability = await startView?.();
     if (availability && !availability.available) throw Object.assign(Error(availability.reason), { code: availability.reason });
     origin.assertCurrent(this);
-    let root = request.project?.root || this.nativeProject;
-    if (!root && request.threadId) {
+    let root = request.project?.root || (projectFromWindow ? projectFromWindow(request.windowId) : rootOf(this));
+    if (!root && request.threadId && !projectFromWindow) {
       const rows = (await driver.session.listSessions()).filter(row => row.id === request.threadId);
       if (rows.length !== 1) throw Error('找不到此 ' + name + ' ACP 会话');
       root = rows[0].cwd;
@@ -91,7 +109,7 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       ({ binding } = await driver.session.createSession(binding, { beforeCreate: () => origin.assertCurrent(this) }));
     }
     let history;
-    try { history = binding.threadId ? await driver.session.readHistory(binding) : { rows: [], config: {} }; }
+    try { history = binding.threadId ? await readHistory(binding) : { rows: [], config: {} }; }
     catch (error) {
       if (error.code === 'native_session_claimed' && onClaimed) {
         const desktop = await onClaimed.call(this, request, binding);
@@ -103,14 +121,16 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       throw error;
     }
     origin.assertCurrent(this);
-    this.replaceBinding({ app, targetId: app, nativeTransport: 'backend', nativeProject: workspace,
-      windowId: windowId, threadId: binding.threadId, selectedThread: binding.threadId, bindingReady: true, selectionHome: false });
-    const images = renderImages && availability?.capabilities?.promptCapabilities?.image === true;
+    this.replaceBinding({ app, targetId: app, nativeTransport, nativeProject: projectFromWindow ? '' : workspace,
+      windowId: projectFromWindow ? workspace : windowId, threadId: binding.threadId,
+      selectedThread: binding.threadId, bindingReady: true, selectionHome: false, winTitle: name });
+    const images = capabilities?.attachments ?? (renderImages && availability?.capabilities?.promptCapabilities?.image === true);
     this.acpWindowView = { count: 80, history, draft: '', images };
     rememberSelection(this.deviceId, selection(this));
     this.emit({ t: 'attached', ...selection(this), sel: this.selectionKey(), initial: request.initial === true,
       title: name, appName: name, ready: true, project: path.basename(workspace),
-      capabilities: { ...acpUiCapabilities, ...capabilities, attachments: images } });
+      capabilities: { ...acpUiCapabilities, ...capabilities, attachments: images },
+      ...(request.materializedFrom && { materializedFrom: request.materializedFrom }) });
     await this.setMode(this.mode, true);
   });
 
@@ -119,27 +139,44 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     this.stopChatUpdates();
     if (this.connectionView.acceptsDelivery()) this.chatUpdatesStop = watchChatUpdates(this, refresh =>
       driver.events.subscribe((binding, turn) => {
-        if (binding.threadId !== this.threadId || binding.projectPath !== this.nativeProject) return;
+        if (binding.threadId !== this.threadId || binding.projectPath !== rootOf(this)) return;
         if (turn?.rows) this.acpWindowView.history = { rows: turn.rows, config: turn.config };
         refresh();
       }), sent => publish(this, sent));
     publish(this);
   }
 
+  function attachInProject(view, request) {
+    return attach.call(view, { project: { root: rootOf(view) }, ...request });
+  }
+
+  function finishSend(view, current, fields, message, files, draft, result) {
+    if (result.outcome !== 'submitted') {
+      view.emit({ t: 'sendFailed', ...fields, unknown: result.outcome === 'unknown' && result.nativeResult.state !== 'failed',
+        message: labels[result.reason] || name + ' 原生发送回执待确认' });
+    } else {
+      if (!drafts && current.isCurrent(view) && view.acpWindowView.draft === String(message.text || '')) view.acpWindowView.draft = '';
+      const consumedUploadIds = consumePendingUploads(files, draft);
+      view.emit({ t: 'sent', ...fields, draft: message.draft, queued: false, messageId: result.ids.nativeMessageId, consumedUploadIds });
+      if ((deferred || files.length) && current.isCurrent(view)) routes.attachments.call(view, {});
+    }
+  }
+
   const routes = {
     async agents(message) {
       const current = ConversationRef.capture(this);
-      const rows = await driver.session.listSessions(this.nativeProject);
+      const root = rootOf(this), rows = await driver.session.listSessions(root);
       if (!current.isCurrent(this)) return;
       this.emit({ t: 'agents', app, sel: current.key, silent: message.silent === true,
-        list: [{ id: 'new', title: '＋ 新建会话', workspace: this.nativeProject, ui: true }, ...rows.filter(row => !row.archived).map(row => ({
-          id: row.id, title: row.title || name, workspace: row.cwd, current: row.id === this.threadId, running: row.busy,
+        list: [{ id: 'new', title: '＋ 新建会话', workspace: root, ui: true }, ...rows.filter(row => !row.archived).map(row => ({
+          id: row.id ?? row.sessionId, title: row.title || name, workspace: row.cwd,
+          current: (row.id ?? row.sessionId) === this.threadId, running: row.busy, ...presentation.session?.(row),
         }))] });
     },
     openAgent(message) {
-      return attach.call(this, message.id === 'new' ? { newSession: true } : { threadId: message.id });
+      return attachInProject(this, message.id === 'new' ? { newSession: true } : { threadId: message.id });
     },
-    newProjectChat() { return attach.call(this, { newSession: true }); },
+    newProjectChat() { return attachInProject(this, { newSession: true }); },
     openProject(message) { return attach.call(this, { project: { root: message.path }, newSession: message.newSession }); },
     newProject(message) {
       return attach.call(this, { project: { root: createProjectFolder(message.parent, message.name) }, newSession: true });
@@ -147,64 +184,94 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     projects(message) { this.emit({ t: 'projects', ...projectList(message.path || '') }); },
     draft(message) {
       assertSelection(this, message);
-      if (message.text !== undefined) this.acpWindowView.draft = String(message.text);
-      this.emit({ t: 'draftAck', sel: this.selectionKey(), ok: true, text: this.acpWindowView.draft,
+      const sel = this.selectionKey();
+      let text;
+      if (drafts) {
+        if (!drafts.has(this)) drafts.set(this, new Map());
+        const bySelection = drafts.get(this);
+        if (message.text !== undefined) bySelection.set(sel, String(message.text || ''));
+        text = bySelection.get(sel) || '';
+      } else {
+        if (message.text !== undefined) this.acpWindowView.draft = String(message.text);
+        text = this.acpWindowView.draft;
+      }
+      this.emit({ t: 'draftAck', sel, ok: true, text,
         read: message.text === undefined, draftEpoch: this.draftEpoch || '', revision: message.revision });
     },
     send: explained(async function (message) {
       if (message.submit === false) return routes.draft.call(this, message);
       assertSelection(this, message);
-      const draft = this.selectionKey(), text = String(message.text || ''), id = message.requestId || randomUUID();
+      const origin = ConversationRef.capture(this), draft = origin.key, text = String(message.text || ''), id = message.requestId || randomUUID();
       const files = pendingUploads(draft, this.deviceId), mentions = message.mentions || [];
-      if ((!text.trim() && !files.length) || files.length > 4 || files.length && !this.acpWindowView.images
-          || message.when === 'now') unsupported();
+      if (message.when === 'now' || !preparePrompt && ((!text.trim() && !files.length) || files.length > 4
+          || files.length && !this.acpWindowView.images)) unsupported();
+      const main = mainContext?.(this, true);
+      if (deferred && message.when === 'queue' && (main || !this.threadId || files.length || mentions.length)) unsupported();
       if (message.when === 'queue' && (files.length || mentions.length)) throw Error('含附件或文件引用的消息请在会话空闲时发送');
-      if (!this.threadId) await attach.call(this, { newSession: true });
-      const current = ConversationRef.capture(this), main = mainContext?.(this, true), binding = ref(this);
+      const prepared = message.when !== 'queue' && preparePrompt
+        ? await preparePrompt(ref(this), { text, mentions, files, main }) : undefined;
+      origin.assertCurrent(this);
+      if (!this.threadId) await attachInProject(this, { newSession: true, ...(deferred && { materializedFrom: draft }) });
+      const current = ConversationRef.capture(this), binding = ref(this);
       const fields = { requestId: message.requestId, sel: current.key, ...(current.key !== draft && { materializedFrom: draft }) };
       if (message.when === 'queue') {
         if (main) throw Error('Fusion 主会话请在空闲时发送');
         const row = queue.enqueue(binding, { requestId: id, text });
         markSendSubmitted();
-        if (current.isCurrent(this) && this.acpWindowView.draft === text) this.acpWindowView.draft = '';
-        this.emit({ t: 'sent', ...fields, draft: message.draft, queued: row.state === 'QUEUED', queueId: row.id });
+        if (!drafts && current.isCurrent(this) && this.acpWindowView.draft === text) this.acpWindowView.draft = '';
+        this.emit({ t: 'sent', ...fields, draft: message.draft, queued: row.state === 'QUEUED',
+          ...(deferred && { pending: ['SUBMITTING', 'UNKNOWN'].includes(row.state) }), queueId: row.id });
         return publish(this);
       }
-      const content = [...(text.trim() ? [{ type: 'text', text }] : []),
+      const content = prepared?.content || [...(text.trim() ? [{ type: 'text', text }] : []),
         ...await acpReferencedFiles(current, mentions), ...await Promise.all(files.map(([, file]) => acpImageUpload(file)))];
+      const diagnostic = deferred ? currentTaskDiagnostic() : undefined;
       const result = await driver.submission.send(binding, { mode: 'start', native: {
         requestId: id, content,
-        ...(main && { mcpServers: [main.fusionMcp.stdio || main.fusionMcp.config] }),
+        ...(prepared?.options || (main && { mcpServers: [main.fusionMcp.stdio || main.fusionMcp.config] })),
+        ...(diagnostic && { diagnostic }),
         beforeSubmit: () => {
           current.assertCurrent(this);
-          if (files.some(([id, file]) => uploads.get(id) !== file || !file.pending || file.sel !== draft))
-            throw Error('附件已更改，请重新发送');
-          if (main && mainContext(this, true) !== main) throw Error('Fusion 主会话已改变');
-          assertNativeSessionUnclaimedByTask(binding);
+          if (prepared) prepared.beforeSubmit?.(this);
+          else {
+            if (files.some(([id, file]) => uploads.get(id) !== file || !file.pending || file.sel !== draft))
+              throw Error('附件已更改，请重新发送');
+            if (main && mainContext(this, true) !== main) throw Error('Fusion 主会话已改变');
+            assertNativeSessionUnclaimedByTask(binding);
+          }
           markSendSubmitted();
         },
       } });
-      if (result.outcome !== 'submitted') {
-        this.emit({ t: 'sendFailed', ...fields, unknown: result.outcome === 'unknown' && result.nativeResult.state !== 'failed',
-          message: labels[result.reason] || name + ' 原生发送回执待确认' });
+      if (deferred) {
+        const operation = currentOperation();
+        operation?.expectReceipt();
+        void withOperation(operation, async () => {
+          try {
+            const receipt = await driver.submission.readReceipt(result.nativeResult);
+            diagnosticEvent('receipt', { reason: receipt.outcome === 'submitted' ? 'readback_matched' : receipt.reason,
+              thread_id: binding.threadId, native_request_id: result.nativeResult.requestId }, diagnostic || null);
+            finishSend(this, current, fields, message, files, draft, receipt);
+          } finally {
+            operation?.releaseReceipt();
+            if (current.isCurrent(this)) publish(this);
+          }
+        }).catch(() => {});
       } else {
-        if (current.isCurrent(this) && this.acpWindowView.draft === text) this.acpWindowView.draft = '';
-        const consumedUploadIds = consumePendingUploads(files, draft);
-        this.emit({ t: 'sent', ...fields, draft: message.draft, queued: false, messageId: result.ids.nativeMessageId, consumedUploadIds });
-        if (files.length && current.isCurrent(this)) routes.attachments.call(this, {});
+        finishSend(this, current, fields, message, files, draft, result);
       }
       if (current.isCurrent(this)) publish(this);
     }),
     async stop(message) {
       assertSelection(this, message);
-      const binding = ref(this), turn = runtime.active.get(binding.threadId);
+      const binding = ref(this), turn = activeTurn(binding);
       if (!turn || turn.binding.deviceId !== binding.deviceId) return false;
       await driver.control.cancel(binding, { turn });
+      if (deferred) publish(this);
       return true;
     },
     codexRequest(message) {
       assertSelection(this, message);
-      const binding = ref(this), turn = runtime.active.get(binding.threadId);
+      const binding = ref(this), turn = activeTurn(binding);
       answerAcpElicitation(turn, binding, message);
       runtime.changed(turn);
       publish(this);
@@ -213,18 +280,20 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       let clicked = false;
       try {
         assertSelection(this, message);
-        const binding = ref(this), turn = runtime.active.get(binding.threadId);
+        const binding = ref(this), turn = activeTurn(binding);
         if (!turn || turn.binding.deviceId !== binding.deviceId || !message.item?.startsWith('permission:')) return false;
         await driver.control.approve(binding, { turn, requestId: message.item.slice(11), decision: message.actionId });
         clicked = true;
+        if (deferred) publish(this);
         return true;
       } finally {
         this.emit({ t: 'clickDone', sel: message.sel, item: message.item, actionId: message.actionId, requestId: message.requestId, clicked });
       }
     },
     async refresh() {
+      if (currentHistory) return publish(this);
       const current = ConversationRef.capture(this);
-      const history = current.threadId && await driver.session.readHistory(ref(this));
+      const history = current.threadId && await readHistory(ref(this));
       if (history && current.isCurrent(this)) this.acpWindowView.history = history;
       return publish(this);
     },
@@ -238,10 +307,11 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       assertSelection(this, message);
       const current = ConversationRef.capture(this), binding = ref(this);
       const menu = await driver.settings.readSettings(binding, message.kind);
-      const value = menu.items.find(item => item.value === message.name || item.label === message.label)?.value;
+      if (menu.readOnly) return;
+      const value = menu.items.find(item => (item.id ?? item.value) === message.name || item.label === message.label)?.value;
       const setting = await driver.settings.updateSettings(binding, message.kind, value, () => current.assertCurrent(this));
       if (current.isCurrent(this)) {
-        this.acpWindowView.history.config[message.kind] = setting;
+        if (!currentHistory) this.acpWindowView.history.config[message.kind] = setting;
         publish(this);
       }
     }),
@@ -295,7 +365,8 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     async mentionQuery(message) {
       if (message.sel && message.sel !== this.selectionKey()) return;
       const binding = ConversationRef.capture(this), q = String(message.q || '').slice(0, 80);
-      const rows = message.trigger === '/' ? [] : await projectFileMentions(await acpWorkspaceRoot(binding.nativeProject), q, 40, { references: true });
+      const rows = mentionFiles ? await mentionFiles(rootOf(this), q, message.trigger) : message.trigger === '/' ? []
+        : await projectFileMentions(await acpWorkspaceRoot(binding.nativeProject), q, 40, { references: true });
       if (binding.isCurrent(this)) this.emit({ t: 'mentions', sel: binding.key, seq: Number(message.seq) || 0, q, rows });
     },
     usage(message) {
@@ -306,19 +377,21 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     async sessionActions(message) {
       const current = ConversationRef.capture(this);
       assertSelection(this, message);
-      const target = makeBinding(this.deviceId, current.nativeProject, String(message.id || ''));
+      const target = makeBinding(this.deviceId, rootOf(this), String(message.id || ''));
       const { actions } = await manageAcpSession(driver, target, 'actions');
       if (current.isCurrent(this)) this.emit({ t: 'sessionActions', app, id: message.id, requestId: message.requestId, actions });
     },
     async sessionManage(message) {
       const current = ConversationRef.capture(this);
       assertSelection(this, message);
-      const target = makeBinding(this.deviceId, current.nativeProject, String(message.id || ''));
+      const target = makeBinding(this.deviceId, rootOf(this), String(message.id || ''));
       const result = await manageAcpSession(driver, target, message.action, message.name, () => current.assertCurrent(this));
       if (current.isCurrent(this)) await routes.agents.call(this, { silent: true });
       return result;
     },
   };
+  if (usage) routes.usage = usage;
+  if (capabilities?.editor === false) for (const route of ['file', 'saveFile', 'changes']) delete routes[route];
   const ui = { routes, queue: Object.fromEntries(['read','edit','remove','send'].map(action => [action, function (message) {
     assertSelection(this, message);
     const row = queue.action(ref(this), message.id, action, message.text);
@@ -326,6 +399,6 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     return action === 'read' ? row.t : { queueId: row.id, queued: row.state === 'QUEUED' };
   }])) };
   function detach() { this.acpWindowView = null; }
-  function roots() { return [{ root: this.nativeProject, host: '' }]; }
+  function roots() { return [{ root: rootOf(this), host: '' }]; }
   return { attach, setMode, detach, chat, roots, ...ui };
 }

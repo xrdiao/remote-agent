@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
-import { access, readdir } from 'node:fs/promises';
+import { access } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { IS_WIN, IS_MAC, installDirs } from '../lib/platform.mjs';
 import { listWindows } from './windows.mjs';
@@ -9,7 +9,7 @@ import { EDITORS } from './config.mjs';
 import { agentDefinitions, connectionAgentIds, isHeadlessAgent } from './agents/definitions.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const AGENTS = EDITORS.map(editor => editor.app);
+const AGENTS = EDITORS.map(editor => editor.app).filter(app => !isHeadlessAgent(app));
 // An app already being launched never spawns a second process, across sessions too.
 // Later callers join the in-flight launch and get its result instead of silence.
 const inFlight = new Map();
@@ -32,7 +32,7 @@ export function takeLaunched(app) {
 // command queue — callers run this detached.
 export function launchAgents(s, apps, probe) {
   const requested = (Array.isArray(apps) ? apps : []).map(a => String(a).toLowerCase()).filter(a => AGENTS.includes(a) || agentDefinitions[a]?.ui?.nativeLauncher);
-  const targets = requested.length ? [...new Set(requested)] : AGENTS;
+  const targets = Array.isArray(apps) && apps.length ? [...new Set(requested)] : AGENTS;
   const fresh = targets.filter(a => !inFlight.has(a));
   if (fresh.length) {
     const p = runLaunchers(fresh).catch(() => fresh.map(app => ({ app, status: 'failed' })));
@@ -73,15 +73,12 @@ let detecting = null;
 // Installation checks reuse the launcher resolvers, without starting applications.
 export function detectAgents() {
   if (!detecting) detecting = runLaunchers([...AGENTS, ...connectionAgentIds.filter(app => agentDefinitions[app]?.ui?.nativeLauncher)], true).then(async results => {
-    const extensions = await readdir(process.env.VSCODE_EXTENSIONS || path.join(os.homedir(), '.vscode', 'extensions')).catch(() => []);
     return results.map(r => {
-      const { nativeLauncher, extension } = agentDefinitions[r.app].ui;
+      const { nativeLauncher } = agentDefinitions[r.app].ui;
       return { ...r,
       installed: r.status === 'missing' ? false : ['installed', 'running', 'reused'].includes(r.status) ? true : null,
       running: ['running', 'reused'].includes(r.status),
       launchSupported: r.launchSupported ?? (!!nativeLauncher || !IS_MAC),
-      ...(extension && ['installed', 'running', 'reused'].includes(r.status) && !extensions.some(name => name.startsWith(extension.prefix))
-        ? { installed: null, reason: extension.missing } : {}),
     }; }).concat(await headlessAgents());
   }).finally(() => { detecting = null; });
   return detecting;

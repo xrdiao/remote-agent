@@ -1,0 +1,52 @@
+export const RESOURCE_QUERY_TIMEOUT_MS = 3500;
+
+// A node can be on an older relay or stop responding after the directory was read.
+export async function collectClusterNodes(nodes, read, { signal, authorized = () => true, timeoutMs = RESOURCE_QUERY_TIMEOUT_MS } = {}) {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const result = await Promise.all(nodes.map(async ({ computer_id, name, local, online }) => {
+    const base = { computer_id, name, ...(local && { local: true }) };
+    if (!online) return { ...base, state: 'offline', online: false, latency_ms: null };
+    const start = performance.now();
+    let stop;
+    const expired = new Promise(resolve => {
+      stop = () => resolve({ error: 'timeout' });
+      if (combined.aborted) stop();
+      else combined.addEventListener('abort', stop, { once: true });
+    });
+    let value;
+    try {
+      value = await Promise.race([expired, Promise.resolve().then(() => {
+        combined.throwIfAborted();
+        return read(computer_id, combined);
+      }).catch(() => ({ error: 'unavailable' }))]);
+    } finally { combined.removeEventListener('abort', stop); }
+    const latency_ms = Math.round(performance.now() - start);
+    if (value?.error === 'device_offline') return { ...base, state: 'offline', online: false, latency_ms: null };
+    if (value?.error === 'timeout' || deadline.aborted) return { ...base, state: 'timeout', online: true, latency_ms: null };
+    if (!value?.hardware || value.computer_id !== computer_id) return { ...base, state: 'unavailable', online: true, latency_ms: null };
+    const { memory, gpu } = value.hardware;
+    return { ...base, state: 'online', online: true, latency_ms: local ? 0 : latency_ms,
+      observed_at: value.observed_at, hardware: { memory, gpu }, agents: value.agents, sessions: value.sessions };
+  }));
+  signal?.throwIfAborted();
+  if (!authorized()) throw Error('device_pairing_revoked');
+  return result;
+}
+
+export function unpackResourcePacket(packet) {
+  try {
+    const value = JSON.parse(packet.content[0].text);
+    return value.state === 'UNKNOWN' ? { error: 'timeout' } : value;
+  } catch { return { error: 'unavailable' }; }
+}
+
+export function readPairedCluster(device, local, readLocal, { pairedHub, ...options } = {}) {
+  const peers = (pairedHub?.describe(device).devices || [])
+    .filter(row => row.computer_id !== local.computer_id && row.peer_scope?.split(' ').includes('ra:read'));
+  return collectClusterNodes([local, ...peers], async (computer_id, signal) => {
+    const params = { summary_only: true };
+    return computer_id === local.computer_id ? readLocal(device, params)
+      : unpackResourcePacket(await pairedHub.invokePeer(device, { computer_id, tool: 'ra_read', action: 'get_host_resources', params }, { signal }));
+  }, options);
+}

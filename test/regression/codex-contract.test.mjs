@@ -122,7 +122,7 @@ registerHooks({load(url,ctx,next){
   const result=next(url,ctx);
   const changes=[
     ['desktop-task-runtime.mjs','async function createRealDeps() {','return globalThis[Symbol.for("ra.stage7.codex.fixture")];'],
-    ['/server/overview.mjs','export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession } = {}) {',
+    ['/server/overview.mjs','export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, rememberStatus = true } = {}) {',
       'return globalThis[Symbol.for("ra.stage7.codex.fixture")].snapshot(deviceId,app,threadId);'],
     ['/server/native-windows.mjs','export const nativeWindowAt = url => windows.get(url);',
       'export const nativeWindowAt = url => globalThis[Symbol.for("ra.stage7.codex.fixture")].nativeWindow;'],

@@ -1,3 +1,4 @@
+import { acceptAcpTurn, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
 import { receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { EventEmitter } from 'node:events';
@@ -68,12 +69,6 @@ function options(result, previous = {}) {
       .filter(row => requestIdValue(row.id)).map(row => choice(row.id, row.name, currentModeId)) };
   else if (previous.permission) configs.permission = previous.permission;
   return configs;
-}
-
-async function observed(promise, timeout, fallback) {
-  let timer;
-  try { return await Promise.race([promise, new Promise(resolve => { timer = setTimeout(resolve, timeout, fallback); })]); }
-  finally { clearTimeout(timer); }
 }
 
 export class GrokAcpRuntime extends EventEmitter {
@@ -255,7 +250,7 @@ export class GrokAcpRuntime extends EventEmitter {
       state.modeWrite = { value, confirm: mode.resolve };
       try {
         await client.call('session/set_mode', { sessionId: rawId(id), modeId: value });
-        await observed(mode.promise, timing('settings_readback'));
+        await observeAcp(mode.promise, timing('settings_readback'));
       } finally { delete state.modeWrite; }
     } else {
       const result = await client.call('session/set_config_option', { sessionId: rawId(id), configId: setting.id, value });
@@ -344,7 +339,7 @@ export class GrokAcpRuntime extends EventEmitter {
     if (update.sessionUpdate === 'config_option_update') state.config = options(update, state.config);
     if (state !== turn) { append(state.rows, update); return; }
     if (update.sessionUpdate === 'user_message_chunk') return;
-    if (roles[update.sessionUpdate] || update.sessionUpdate === 'tool_call') this.accept(turn);
+    if (roles[update.sessionUpdate] || update.sessionUpdate === 'tool_call') acceptAcpTurn(turn);
     if (update.sessionUpdate === 'agent_message_chunk')
       turn.output = (turn.output + grokText([update.content])).slice(-32000);
     if (update.sessionUpdate === 'tool_call_update' && ['in_progress', 'completed', 'failed'].includes(update.status)) {
@@ -358,7 +353,7 @@ export class GrokAcpRuntime extends EventEmitter {
 
   permission(client, frame) {
     if (receiveAcpElicitation(client, frame, id => this.active.get(prefix + id), turn => {
-      this.accept(turn);
+      acceptAcpTurn(turn);
       turn.observedAt = Date.now();
       this.changed(turn);
     })) return;
@@ -382,20 +377,15 @@ export class GrokAcpRuntime extends EventEmitter {
       client.respond(wireId, { outcome: { outcome: 'cancelled' } });
       return;
     }
-    this.accept(turn);
+    acceptAcpTurn(turn);
     turn.pending.set(id, { id, wireId, toolId: tool.toolCallId, title: String(tool.title || 'Grok'),
       command: tool.kind === 'execute' && typeof tool.rawInput?.command === 'string' ? tool.rawInput.command : undefined, options });
     turn.observedAt = Date.now();
     this.changed(turn);
   }
 
-  owns(turn) { return this.active.get(turn.binding.threadId) === turn && !turn.terminal && !turn.client.closed; }
-  accept(turn) {
-    if (turn.accepted) return;
-    turn.accepted = true;
-    turn.acceptance.resolve(true);
-  }
-  accepted(turn) { return turn.accepted || observed(turn.acceptance.promise, this.ackMs, false); }
+  owns(turn) { return ownsAcpTurn(this.active, turn); }
+  accepted(turn) { return turn.accepted || observeAcp(turn.acceptance.promise, this.ackMs, false); }
   cancel(turn) {
     if (!this.owns(turn)) throw refused('cannot_prove_active_native_acp_turn_for_cancel');
     if (turn.cancelSent) return;
@@ -416,7 +406,7 @@ export class GrokAcpRuntime extends EventEmitter {
     this.changed(turn);
     return { ...request, proof: progress.promise };
   }
-  approvalEvidence(request) { return observed(request.proof, this.ackMs); }
+  approvalEvidence(request) { return observeAcp(request.proof, this.ackMs); }
 
   finalize(turn, result) {
     if (turn.terminal) return;
@@ -426,7 +416,7 @@ export class GrokAcpRuntime extends EventEmitter {
       return this.finish(turn, 'unknown', 'grok_acp_receipt_invalid');
     // JSON-RPC already matched our wire ID. Grok's _meta.requestId is its
     // own native prompt identifier, not the client's JSON-RPC ID.
-    this.accept(turn);
+    acceptAcpTurn(turn);
     turn.resultId = meta.promptId;
     this.finish(turn, state, result.stopReason);
   }
