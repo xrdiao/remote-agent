@@ -7,7 +7,7 @@ import { DATA_DIR, computerId } from '../../../lib/auth.mjs';
 import { localFilePath } from '../../../lib/platform.mjs';
 import { subscribeTaskEvents } from '../../agent/task-events.mjs';
 import { allFusionRuns } from '../../fusion/state.mjs';
-import { fusionTaskEvent } from '../../fusion/task-events.mjs';
+import { fusionOutboxEvent, recordFusionOutboundDelivery } from '../../fusion/task-events.mjs';
 import { hasControl, hasRead } from './compact.mjs';
 import { projectScope, taskEventScope, restoreDesktopCallback,
   pendingOutboundEvents, recordOutboundDelivery, pendingTaskContinuations } from './tasks.mjs';
@@ -134,7 +134,13 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
   const pendingOutbound = new Map();
   const pullWaiters = new Map();
   let timer, closed = false, restorePending = restoreDesktopTaskId;
-  const outboundKey = task => JSON.stringify([task.owner, task.taskId, task.name, task.occurrence]);
+  const recordDelivery = async (owner, event, subscriptionId, outcome) => {
+    if (event.data.source === 'fusion') {
+      const run = fusionRuns().find(row => row.id === event.data.run_id && row.deviceId === owner);
+      return recordFusionOutboundDelivery(run, event, subscriptionId, outcome);
+    }
+    return recordOutbound(owner, event.data.task_id, event, subscriptionId, outcome);
+  };
   function assignCursor(row) {
     row.cursorAt = (row.cursorAt || 0) + 1;
     return String(row.cursorAt);
@@ -371,7 +377,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       settle();
       try {
         if (stillSubscribed) persist();
-        await recordOutbound(row.owner.device, item.event.data.task_id, item.event, row.id, item.settlement);
+        await recordDelivery(row.owner.device, item.event, row.id, item.settlement);
       } catch (error) {
         item.nextAt = Date.now() + backoff.at(-1);
         throw error;
@@ -461,11 +467,11 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       const original = originalTask(task);
       const scope = original && checkedProject(original);
       if (!scope) return;
-      const pendingKey = !only && task.deliveries && outboundKey(task);
+      const eventId = eventIdFor(task);
+      const pendingKey = !only && task.deliveries && eventId;
       if (pendingKey) pendingOutbound.set(pendingKey, task);
       prune();
       const added = [], exhausted = new Map();
-      const eventId = eventIdFor(task);
       const nativeRefs = task.threadId ? {
         ...(task.nativeMessageId ? { native_message_id: String(task.nativeMessageId) } : {}),
         ...(task.nativeTurnId !== undefined && task.nativeTurnId !== null ? { native_turn_id: String(task.nativeTurnId) } : {}),
@@ -535,13 +541,11 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
           console.warn('[ra-events] original desktop callback unavailable');
         }
       }
-      for (const task of pendingEvents()) pending.set(outboundKey(task), task);
+      for (const task of pendingEvents()) pending.set(eventIdFor(task), task);
       for (const run of fusionRuns()) {
         for (const attempt of run.attempts || []) {
-          const saved = attempt.outboundEvent;
-          if (!saved?.type) continue;
-          const task = fusionTaskEvent(run, attempt, saved.type, saved.state, saved.occurrence);
-          if (task) pending.set(outboundKey(task), task);
+          const task = fusionOutboxEvent(run, attempt);
+          if (task) pending.set(eventIdFor(task), task);
         }
       }
       if (closed) return;
@@ -708,7 +712,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
         throw new McpError(-32603, 'Event subscription storage unavailable');
       }
       if (pull && item.outbound) {
-        void recordOutbound(row.owner.device, item.event.data.task_id, item.event, row.id,
+        void recordDelivery(row.owner.device, item.event, row.id,
           { state: 'handled', at: item.handledAt }).catch(() => console.warn('[ra-events] pull handling receipt could not be indexed'));
       }
     }

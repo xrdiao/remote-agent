@@ -19,3 +19,9 @@ QA 批次提交前静态门禁通过，arch 为 5／35／24。全量离线回归
 #12、#18–19、#22–23 合并交付。OpenCode 的 Peer 结算使用公共 Driver 的原生证据。Hub 持久化目标分配的原 UUID，引用原 action 和请求 ID 仍有效。确定在写前失败的参数错误保留原 ID 的续用机会，不确定的发起仍沿原记录处理。Hub 只声明本入口具备的事件服务，回执查询共享参数校验。
 
 合流静态门禁通过，全量离线回归 726 PASS、0 FAIL、2 SKIP。独立 HTTPS Hub、SQLite 和签名 Peer 定向测试已验证。真实跨机和 OpenCode 实机待验。 [逐项结果](../../_shots/v601-audit-repair-20261206/interfaces/result.md) · [合流门禁](../../_shots/v601-audit-repair-20261206/validation/interfaces/gates.status)
+
+## Fusion、原生终态与共享调度
+
+#7–11、#13–17 合并交付。Fusion 结算采用已保存的准确原生终态，用户停止范围单独保留，Worker 事件经已有 outbox 恢复并按原身份去重。OpenCode 仅在确定止于写前并有原派发授权时续接。共享 ACP 终态分类保留原生原因。预检先登记容量席位，队列持久化保序，清晰区分 UNKNOWN、传输地址和读取故障。
+
+独立进程重启、原回执、事件 ACK 和隔离签名 webhook 均有反例及正向对照。已安装客户端、真实外部 Work 唤醒仍依赖后续环境。 [逐项结果](../../_shots/v601-audit-repair-20261206/backend/result.md) · [合流门禁](../../_shots/v601-audit-repair-20261206/validation/backend/gates.status)

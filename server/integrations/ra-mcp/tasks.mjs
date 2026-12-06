@@ -25,7 +25,7 @@ import { matchesStoredWindowsProject, windowsProjectPath } from '../../../lib/pl
 import { insidePath as inside } from '../../../lib/platform.mjs';
 import { createTaskStore, TASK_APPS as APPS } from './task-store.mjs';
 import { workspaceRoot } from './workspace.mjs';
-import { assertTaskTransition, settled, taskStartFailure } from './task-state.mjs';
+import { assertTaskTransition, recoverableFencedPreflight, settled, taskStartFailure } from './task-state.mjs';
 import { eventScope, migrateDesktopEvent, taskEventId, taskOutbox } from './task-outbox.mjs';
 import { desktopTerminalType } from './task-app-adapters.mjs';
 import { publicErrorCode } from './errors.mjs';
@@ -573,6 +573,10 @@ function recoverUnattemptedDispatch(row) {
     requeueForIdle(row);
     return true;
   }
+  if (recoverableFencedPreflight(row)) {
+    requeueForIdle(row, 'native_submit_never_dispatched');
+    return true;
+  }
   if (row.state !== 'STARTING' || row.thread_id || row.dispatch_boundary?.phase !== 'preflight') return false;
   row.state = row.dispatch_intent ? 'QUEUED' : 'CANCELLED';
   if (row.state === 'CANCELLED') row.cancelled = Date.now();
@@ -787,9 +791,9 @@ export function recordNativeReceipt(device, id, receipt, source) {
   });
 }
 
-function requeueForIdle(row) {
+function requeueForIdle(row, note = idleQueueWait) {
   row.state = 'QUEUED';
-  row.note = idleQueueWait;
+  row.note = note;
   row.native_request_id = '';
   delete row.dispatch_boundary;
   save(row);

@@ -90,6 +90,7 @@ const receipt = (ref, id, result, history, current) => ({
   turnId: id, generationId: id, current, accepted: true,
   ended: !!result.resultId || result.state === 'failed' && !!result.error,
   completed: result.state === 'completed' && !!result.resultId,
+  stopped: result.state === 'cancelled' && !!result.resultId,
   text: result.output || '', error: result.state === 'failed' ? result.error || result.reason || 'Claude failed' : '',
 });
 
@@ -176,7 +177,7 @@ export const fusionClaude = {
       // The exact SDK result can arrive before the iterator and transcript finish draining.
       // A Fusion observer must see that result as soon as the turn is no longer current.
       const final = turn.finished;
-      const result = final?.resultId && ['completed', 'failed'].includes(final.state) ? final : turn.snapshot();
+      const result = final?.resultId && ['completed', 'failed', 'cancelled'].includes(final.state) ? final : turn.snapshot();
       return receipt(ref, turn.messageId, result, history, !final && live === turn);
     }
     if (exact) {

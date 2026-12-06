@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDesktopDispatchAgent } from '../agents/definitions.mjs';
 const consumers = new Set();
 const nativeReaders = new Set();
@@ -34,3 +35,7 @@ export function signalNativeTaskChange(app, threadId, windowId, signal = {}) {
   for (const reader of nativeReaders)
     Promise.resolve().then(() => reader(app, threadId, windowId, signal)).catch(() => {});
 }
+
+export const taskEventId = task => 'evt_' + createHash('sha256').update(JSON.stringify([
+  task.owner, task.source, task.taskId, task.runId, task.attemptId, task.name, task.occurrence,
+])).digest('hex');

@@ -26,3 +26,15 @@ export function createAcpRoutingSettings() {
     },
   };
 }
+
+const stopStates = {
+  end_turn: 'completed',
+  cancelled: 'cancelled',
+  refusal: 'failed',
+  max_tokens: 'failed',
+  max_turn_requests: 'failed',
+};
+
+export function acpPromptTerminalState(stopReason) {
+  return typeof stopReason === 'string' && Object.hasOwn(stopStates, stopReason) ? stopStates[stopReason] : undefined;
+}

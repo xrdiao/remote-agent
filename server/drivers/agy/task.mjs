@@ -1,3 +1,4 @@
+import { isAcpQueuePredecessor } from '../shared/persistent-prompt-queue.mjs';
 import { TaskAdapterError, evidence, taskBinding, TASK_ADAPTER_VERSION } from '../../agent/task-adapter.mjs';
 import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
 import { selectBackendTaskSession } from '../../agent/task-routing.mjs';
@@ -157,7 +158,7 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
       if (!query.routing) return { sessions };
       return selectBackendTaskSession(query, sessions, row => {
         const config = runtime.sessions.get(row.threadId)?.config;
-        return { statusKnown: true, queuePredecessor: !!agyQueue.list(row).length,
+        return { statusKnown: true, queuePredecessor: agyQueue.list(row).some(isAcpQueuePredecessor),
           model: config?.model?.value, effort: config?.effort?.value };
       }, unavailable);
     },

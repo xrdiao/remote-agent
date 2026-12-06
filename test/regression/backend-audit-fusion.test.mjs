@@ -1,0 +1,299 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createHash, createHmac } from 'node:crypto';
+import { createServer, request } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { FusionAgent } from '../../server/fusion/agent.mjs';
+import { FusionRunner } from '../../server/fusion/runner.mjs';
+import { FusionState, fusionProject, newFusionAttempt, newFusionRun } from '../../server/fusion/state.mjs';
+import { FusionStore } from '../../server/fusion/store.mjs';
+import { createMcpEvents } from '../../server/integrations/ra-mcp/events.mjs';
+import { createWebhookDelivery } from '../../server/integrations/ra-mcp/webhook.mjs';
+
+const scope = os.homedir();
+assert.equal(scope, process.env.RA_MCP_TEST_ROOT);
+const dir = path.join(scope, 'project');
+fs.mkdirSync(dir, { recursive: true });
+const project = fusionProject(dir);
+const owner = 'audit-owner', target = 'audit-relay';
+const access = { device: { id: owner }, client: 'audit-client', scope: 'ra:read' };
+const main = { app: 'codex', windowId: 'backend', model: 'fixture', effort: '' };
+const worker = { id: 'worker-binding', role: 'worker', app: 'codex', windowId: 'backend', threadId: 'worker-thread', project };
+const native = { threadId: worker.threadId, messageId: 'worker-message', turnId: 'worker-turn', generationId: 'worker-turn' };
+const exactTerminal = fields => ({ native, text: '', completed: false, stopped: false, error: '', endedAt: Date.now(), ...fields });
+
+function workspace(name, fields = {}) {
+  const store = new FusionStore(path.join(scope, name + '.json'));
+  const state = new FusionState({ store, logger: () => {} });
+  state.initialize();
+  const newRun = newFusionRun(owner, project, main);
+  newRun.main.bindingId = 'main-binding';
+  newRun.bindings.push({ id: 'main-binding', role: 'main', app: 'codex', windowId: 'backend', threadId: 'main-thread', project }, worker);
+  newRun.status = fields.status || 'running';
+  newRun.stopRequested = fields.stopRequested || false;
+  newRun.works.push({ id: 'work-id', status: 'running', project, plans: [], deliveries: [] });
+  const task = { id: 'task-id', workId: 'work-id', executor: 'worker', inputs: [], reviews: [],
+    attemptIds: [], dependsOn: [], assignmentIds: [], scope: [], acceptance: [] };
+  newRun.tasks.push(task);
+  const assignment = { id: 'assignment', app: 'codex', taskId: task.id };
+  newRun.assignments.push(assignment);
+  const attempt = newFusionAttempt(newRun, task, assignment);
+  Object.assign(attempt, { bindingId: worker.id, native, status: 'running', submission: 'accepted',
+    acceptedAt: Date.now(), ...fields.attempt });
+  task.status = attempt.status;
+  return { run: state.create(newRun), store, attemptId: attempt.id, taskId: task.id };
+}
+
+function silentRunner(run, agent) {
+  const runner = new FusionRunner(run, { agent });
+  runner.wake = () => {};
+  return runner;
+}
+function eventService(file, runs, delivery = {
+  verify: () => assert.fail('pull subscriptions require no network'),
+  send: () => assert.fail('pull subscriptions require no network'),
+}) {
+  const events = createMcpEvents({ file, targetId: () => target, auth: {
+    canSubscribe: ({ device, client }) => device === owner && client === access.client,
+  }, delivery, fusionRuns: runs, pendingEvents: () => [], continuations: () => [],
+  taskScopes: (_owner, taskId, identity) => {
+    const run = runs().find(row => !identity || row.id === identity.runId);
+    if (!run || !run.tasks.some(task => task.id === taskId) || _owner !== owner) return [];
+    return [{ owner, source: 'fusion', app: 'codex', project: dir, taskId,
+      threadId: worker.threadId, runId: run.id, attemptId: run.attempts[0].id }];
+  } });
+  return { close: () => events.close(),
+    subscribeTool: taskId => events.callTool('update_event_subscription', { action: 'subscribe',
+      project_path: dir, task_id: taskId }, { ...access, scope: 'ra:control' }, () => true),
+    pullTool: id => events.callTool('pull_events', { id, limit: 1, include_continuations: true }, access, () => true),
+    ack(id, event) {
+      const { name, timestamp, project, native_message_id, native_turn_id } = event;
+      const { computer_id, task_id, thread_id } = event.data;
+      return events.handle('events/ack', { id, event_id: event.event_id, verification: {
+        name, timestamp, project, computer_id, task_id, thread_id, native_message_id, native_turn_id, evidence: 'verified original fixture turn',
+      } }, access, () => true);
+    },
+    subscribe: (kind, taskId, mode = { mode: 'pull' }) => events.handle('events/subscribe', { name: 'task.' + kind,
+      arguments: { target, project_path: dir, task_id: taskId }, delivery: mode }, access, () => true),
+    pull: id => events.handle('events/pull', { id }, access, () => true, undefined, undefined),
+  };
+}
+
+test('a stop requested after native completion preserves worker completion', async t => {
+  const { run, attemptId, taskId } = workspace('late-stop');
+  let stopWrites = 0, unsubscribed = 0;
+  const wireResult = { threadId: native.threadId, id: native.messageId, turnId: native.turnId,
+    generationId: native.generationId, accepted: true, current: true, ended: true, completed: true, text: 'finished' };
+  const provider = { readTurn: async () => wireResult, subscribe: () => () => { unsubscribed++; },
+    stop: async () => { stopWrites++; } };
+  const agent = new FusionAgent({ providerFor: () => provider });
+  const runner = silentRunner(run, agent);
+  const runtime = { run, attemptId, provider, context: { app: 'codex' }, binding: worker, abort: new AbortController(),
+    current: () => run.attempts[0], update: edit => runner.commit(next => edit(next.attempts[0], next)),
+    stopping: () => run.attempts[0].stopRequested === true };
+  agent.active.set(attemptId, runtime);
+  try {
+    const observed = agent.observe(runtime, false);
+    await runner.stop({ taskId });
+    const terminal = await observed;
+    runner.completed(attemptId, terminal);
+    t.diagnostic(JSON.stringify({ native: { completed: wireResult.completed, stopped: wireResult.stopped || false },
+      stopWrites, unsubscribed, persistedTerminal: run.attempts[0].nativeTerminal,
+      attemptStatus: run.attempts[0].status, taskStatus: run.tasks[0].status }));
+    assert.equal(stopWrites, 0);
+    assert.equal(unsubscribed, 1);
+    assert.equal(run.attempts[0].status, 'awaiting_review');
+    assert.equal(run.attempts[0].nativeTerminal.stopped, false);
+  } finally { agent.active.delete(attemptId); runtime.abort.abort(); }
+});
+
+test('a confirmed Fusion worker native cancellation reaches an existing pull subscriber once', async t => {
+  const terminal = exactTerminal({ stopped: true, confirmedCancellation: true });
+  const { run, attemptId, taskId } = workspace('native-cancel-event', { attempt: { nativeTerminal: terminal, stopRequested: true, status: 'stopping' } });
+  const runner = silentRunner(run);
+  const relay = eventService(path.join(scope, 'cancel-pull.json'), () => [run]);
+  try {
+    const { id } = await relay.subscribe('cancelled', taskId);
+    runner.completed(attemptId, terminal);
+    runner.completed(attemptId, terminal);
+    const after = await relay.pull(id);
+    t.diagnostic(JSON.stringify({ nativeStopped: run.attempts[0].nativeTerminal.stopped, status: run.tasks[0].status,
+      eventIds: after.events.map(row => row.event_id), continuation: after.continuations }));
+    assert.equal(run.tasks[0].status, 'stopped');
+    assert.equal(after.events.length, 1);
+    assert.equal(after.events[0].name, 'task.cancelled');
+  } finally { relay.close(); }
+});
+
+for (const [name, fields] of [
+  ['completed', { completed: true, text: 'worker result' }],
+  ['failed', { error: 'fixture native failure' }],
+]) {
+  test('Fusion ' + name + ' is recoverable after the event consumer was unavailable', async t => {
+    const terminal = exactTerminal(fields);
+    const { run, store, attemptId, taskId } = workspace('outbound-' + name, { attempt: { nativeTerminal: terminal } });
+    const runner = silentRunner(run);
+    const existing = eventService(path.join(scope, 'live-' + name + '.json'), () => [run]);
+    let liveEvents;
+    try {
+      const { id } = await existing.subscribe(name, taskId);
+      runner.completed(attemptId, terminal);
+      liveEvents = (await existing.pull(id)).events;
+      assert.equal(liveEvents.length, 1, 'control: live delivery for the same terminal shape works');
+    } finally { existing.close(); }
+    const reloaded = new FusionState({ store: new FusionStore(store.file) });
+    reloaded.initialize();
+    const saved = reloaded.find(run.id).attempts[0];
+    const relay = eventService(path.join(scope, 'recover-' + name + '.json'), () => reloaded.all());
+    try {
+      const { id } = await relay.subscribeTool(taskId);
+      const actual = (await relay.pullTool(id)).events;
+      t.diagnostic(JSON.stringify({ liveEventIds: liveEvents.map(row => row.event_id), reloadState: saved.status,
+        terminalTurn: saved.nativeTerminal.native.turnId, savedOutbox: saved.outboundEvent ?? null,
+        recoveredEventIds: actual.map(row => row.event_id) }));
+      assert.equal(actual.length, 1);
+      assert.equal(actual[0].event_id, liveEvents[0].event_id);
+      const ack = await relay.ack(id, actual[0]);
+      assert.equal(ack.handled, true);
+      assert.equal(reloaded.find(run.id).attempts[0].outboundEvent.deliveries[id].state, 'handled');
+      relay.close();
+      const eventFile = path.join(scope, 'recover-' + name + '.json');
+      // The subscription's bounded history may already have rotated.
+      const subscriptions = JSON.parse(fs.readFileSync(eventFile, 'utf8'));
+      for (const row of subscriptions) { row.pullHandled = []; row.seen = []; }
+      fs.writeFileSync(eventFile, JSON.stringify(subscriptions));
+      const afterAck = new FusionState({ store: new FusionStore(store.file) });
+      afterAck.initialize();
+      const reopened = eventService(eventFile, () => afterAck.all());
+      try {
+        assert.equal((await reopened.subscribeTool(taskId)).id, id);
+        assert.deepEqual((await reopened.pullTool(id)).events, []);
+      } finally { reopened.close(); }
+    } finally { relay.close(); }
+  });
+}
+
+test('historical Fusion terminal shards restore the original event and do not infer native cancellation', async () => {
+  const outcomes = {
+    completed: { completed: true, stopped: true },
+    failed: { error: 'confirmed fixture failure' },
+    ambiguous: { stopped: true },
+  };
+  for (const [type, terminal] of Object.entries(outcomes)) {
+    const { run, store, taskId } = workspace('legacy-' + type, { attempt: {
+      status: 'stopped', endedAt: Date.now(), stopRequested: true, nativeTerminal: exactTerminal(terminal),
+    } });
+    assert.equal(run.attempts[0].outboundEvent, undefined);
+    const state = new FusionState({ store: new FusionStore(store.file) });
+    state.initialize();
+    const service = eventService(path.join(scope, 'legacy-pull-' + type), () => state.all());
+    try {
+      const { id } = await service.subscribeTool(taskId);
+      const { events } = await service.pullTool(id);
+      if (type === 'ambiguous') assert.deepEqual(events, []);
+      else {
+        assert.equal(events.length, 1);
+        assert.equal(events[0].name, 'task.' + type);
+        assert.equal(events[0].native_turn_id, native.turnId);
+        const original = 'evt_' + createHash('sha256').update(JSON.stringify([
+          run.deviceId, 'fusion', taskId, run.id, run.attempts[0].id, 'task.' + type, native.turnId,
+        ])).digest('hex');
+        assert.equal(events[0].event_id, original);
+      }
+    } finally { service.close(); }
+  }
+});
+
+const webhookKey = Buffer.alloc(24, 17);
+const webhookMode = { mode: 'webhook', url: 'https://callback.example.test/events',
+  secret: 'whsec_' + webhookKey.toString('base64') };
+function receiveWebhook(headers, body, deliveries) {
+  const id = headers['webhook-id'];
+  const expected = 'v1,' + createHmac('sha256', webhookKey)
+    .update(id + '.' + headers['webhook-timestamp'] + '.').update(body).digest('base64');
+  assert.equal(headers['webhook-signature'], expected);
+  const payload = JSON.parse(body);
+  if (payload.type === 'verification') return { status: 200, body: JSON.stringify({ challenge: payload.challenge }) };
+  deliveries.push(payload);
+  return { status: 202 };
+}
+
+async function localReceiver(deliveries) {
+  // AF_UNIX keeps this fixture entirely local and needs no network route.
+  const socketPath = path.relative(process.cwd(), path.join(scope, 'fusion-event.sock'));
+  const server = createServer(async (req, res) => {
+    try {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const reply = receiveWebhook(req.headers, Buffer.concat(chunks), deliveries);
+      res.writeHead(reply.status).end(reply.body);
+    } catch { res.writeHead(400).end(); }
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
+  return {
+    close: () => new Promise(resolve => server.close(resolve)),
+    post: ({ headers, body, authorized, signal }) => new Promise((resolve, reject) => {
+      assert(authorized());
+      const rpc = request({ socketPath, method: 'POST', path: '/events', headers, signal }, res => {
+        let content = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => { content += chunk; });
+        res.on('end', () => resolve({ status: res.statusCode, body: content }));
+        res.once('error', reject);
+      });
+      rpc.once('error', reject);
+      rpc.end(body);
+    }),
+  };
+}
+
+for (const transport of ['in-memory', 'unix-socket']) {
+  test('Fusion webhook recovers a signed terminal receipt via ' + transport, async t => {
+    const deliveries = [];
+    let receiver;
+    if (transport === 'unix-socket') {
+      try { receiver = await localReceiver(deliveries); }
+      catch (error) {
+        if (!['EPERM', 'EACCES', 'ENAMETOOLONG'].includes(error.code)) throw error;
+        t.skip('isolated Unix socket is unavailable: ' + error.code);
+        return;
+      }
+    }
+    const post = receiver ? receiver.post : async ({ headers, body, authorized }) => {
+      assert(authorized());
+      return receiveWebhook(headers, body, deliveries);
+    };
+    const terminal = exactTerminal({ completed: true });
+    const { run, store, taskId, attemptId } = workspace('webhook-' + transport, { attempt: { nativeTerminal: terminal } });
+    const file = path.join(scope, 'webhook-events-' + transport);
+    const service = eventService(file, () => [run], createWebhookDelivery(post));
+    try {
+      const { id } = await service.subscribe('completed', taskId, webhookMode);
+      service.close();
+      silentRunner(run).completed(attemptId, terminal);
+      const persisted = new FusionState({ store: new FusionStore(store.file) });
+      persisted.initialize();
+      const loaded = persisted.find(run.id);
+      const next = eventService(file, () => persisted.all(), createWebhookDelivery(post));
+      try {
+        // Timeout is independent of the production webhook backoff.
+        for (let i = 0; i < 50 && loaded.attempts[0].outboundEvent.deliveries[id]?.state !== 'accepted'; i++) await delay(10);
+        const saved = loaded.attempts[0].outboundEvent;
+        assert.equal(saved.deliveries[id]?.state, 'accepted');
+        assert.deepEqual(deliveries.map(item => item.eventId), [saved.eventId]);
+      } finally { next.close(); }
+      const last = eventService(file, () => persisted.all(), createWebhookDelivery(post));
+      try {
+        assert.equal((await last.subscribe('completed', taskId, webhookMode)).id, id);
+        await delay(25);
+        assert.equal(deliveries.length, 1);
+      } finally { last.close(); }
+    } finally {
+      service.close();
+      await receiver?.close();
+    }
+  });
+}

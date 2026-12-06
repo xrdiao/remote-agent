@@ -360,7 +360,8 @@ export class FusionController {
     const terminal = current.nativeTerminal || this.runner.commit(next => {
       const row = next.attempts.find(row => row.id === attempt.id);
       const terminal = { text: turn.text || '', completed: !turn.supersededBy && !!turn.completed, error: turn.error || '',
-        endedAt: Date.now(), stopped: !!turn.supersededBy || !!turn.stopped || row.stopRequested === true || !agentDefinitions[row.app]?.task?.generationBound && next.stopRequested,
+        endedAt: Date.now(), stopped: !!turn.supersededBy || !!turn.stopped,
+        confirmedCancellation: turn.stopped === true && !turn.supersededBy,
         ...(turn.supersededBy ? { supersededBy: turn.supersededBy } : {}) };
       recordNativeTerminal(next, row, terminal);
       return terminal;

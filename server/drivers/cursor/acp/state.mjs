@@ -1,6 +1,6 @@
 import { acpChoice as choice, acpMessageRole, acpText as grokText, appendAcpUpdate,
   hasAcpToolProgress, normalizeAcpSettings } from '../../shared/acp-session-updates.mjs';
-import { createAcpRoutingSettings, pruneAcpTurnHistory } from '../../shared/acp-records.mjs';
+import { acpPromptTerminalState, createAcpRoutingSettings, pruneAcpTurnHistory } from '../../shared/acp-records.mjs';
 import { acceptAcpTurn, acpProbeDetails, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
 import { observeAcpElicitation, receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -37,7 +37,6 @@ export async function grokProject(value) {
 
 export { grokText };
 const toolIdValue = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !value.includes('\0');
-const stopStates = { end_turn: 'completed', cancelled: 'cancelled', refusal: 'failed', max_tokens: 'failed', max_turn_requests: 'failed' };
 
 const replay = {
   messageId: update => requestIdValue(update._meta?.messageId) ? update._meta.messageId : null,
@@ -416,7 +415,7 @@ export class GrokAcpRuntime extends EventEmitter {
   finalize(turn, result) {
     if (turn.terminal) return;
     const meta = result?._meta;
-    const state = result?.stopReason && Object.hasOwn(stopStates, result.stopReason) && stopStates[result.stopReason];
+    const state = acpPromptTerminalState(result?.stopReason);
     if (!state || meta?.sessionId !== rawId(turn.binding.threadId) || !requestIdValue(meta.promptId))
       return this.finish(turn, 'unknown', 'grok_acp_receipt_invalid');
     // JSON-RPC already matched our wire ID. Grok's _meta.requestId is its

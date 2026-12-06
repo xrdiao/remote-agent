@@ -4,6 +4,7 @@ import { taskSessionKey } from '../agents/definitions.mjs';
 
 const activity = new Map();
 const waiters = new Map();
+const waiterErrors = new Map();
 const reconciliations = new Map();
 const startupRecoveries = new Map();
 const listeners = new Set();
@@ -28,16 +29,34 @@ export function dispatchQueueChanged(app) {
 
 export function registerDispatchWaiters(source, read) {
   waiters.set(source, read);
-  return () => { if (waiters.get(source) === read) waiters.delete(source); };
+  waiterErrors.delete(source);
+  return () => {
+    if (waiters.get(source) !== read) return;
+    waiters.delete(source);
+    waiterErrors.delete(source);
+  };
 }
 
 export function nextDispatchWaiter(app) {
   let first;
   for (const [source, read] of waiters) {
-    for (const row of read(app)) {
-      if (!first || row.order < first.order
-          || row.order === first.order && row.id < first.id) first = { ...row, source };
+    let candidate;
+    try {
+      for (const row of read(app)) {
+        if (!candidate || row.order < candidate.order
+            || row.order === candidate.order && row.id < candidate.id) candidate = row;
+      }
+      waiterErrors.get(source)?.delete(app);
+    } catch (error) {
+      candidate = undefined;
+      const reason = error?.code || error?.name || 'queue_read_failed';
+      let errors = waiterErrors.get(source);
+      if (!errors) waiterErrors.set(source, errors = new Map());
+      if (errors.get(app) !== reason) console.warn('[dispatch] queue source unavailable', source, app, reason);
+      errors.set(app, reason);
     }
+    if (candidate && (!first || candidate.order < first.order
+        || candidate.order === first.order && candidate.id < first.id)) first = { ...candidate, source };
   }
   return first;
 }
@@ -45,9 +64,9 @@ export function nextDispatchWaiter(app) {
 function holderState(row, now = Date.now()) {
   const interval = dispatchObservationInterval();
   const observed = row.nativeObservedAt || 0;
-  const stale = observed < Math.max(startedAt, row.boundAt || 0) || now - observed >= interval;
+  const stale = !row.reserved && (observed < Math.max(startedAt, row.boundAt || 0) || now - observed >= interval);
   const lease = Math.max(startedAt, observed, row.boundAt || row.updatedAt || 0);
-  const expired = now - lease >= 3 * interval;
+  const expired = !row.reserved && now - lease >= 3 * interval;
   const unknown = String(row.status || row.state || '').toUpperCase() === 'UNKNOWN';
   return { stale, expired, occupies: row.occupies !== false && !unknown && !expired };
 }

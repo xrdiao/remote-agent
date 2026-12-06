@@ -1,6 +1,6 @@
 import { acpModeCategories, acpText as textOf, appendAcpUpdate, isAcpToolUpdate,
   normalizeAcpSettings, rememberAcpTool } from '../shared/acp-session-updates.mjs';
-import { pruneAcpTurnHistory } from '../shared/acp-records.mjs';
+import { acpPromptTerminalState, pruneAcpTurnHistory } from '../shared/acp-records.mjs';
 import { acceptAcpTurn, acpProbeDetails, observeAcp } from '../shared/acp-observation.mjs';
 import { observeAcpElicitation, receiveAcpElicitation } from '../shared/acp-elicitation.mjs';
 import { EventEmitter } from 'node:events';
@@ -301,12 +301,13 @@ export class AgyRuntime extends EventEmitter {
         if (this.active.get(ref.threadId) !== turn) return;
         if (idValue(result?.userMessageId)) turn.nativeMessageId = user.nativeId = result.userMessageId;
         if (idValue(result?.turnId)) turn.nativeTurnId = result.turnId;
-        if (!['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled'].includes(result?.stopReason)) {
+        const state = acpPromptTerminalState(result?.stopReason);
+        if (!state) {
           this.finish(turn, 'unknown', 'agy_native_response_invalid');
           return;
         }
         this.accept(turn);
-        this.finish(turn, result.stopReason === 'cancelled' ? 'cancelled' : 'completed', result.stopReason, result);
+        this.finish(turn, state, result.stopReason, result);
       }, error => {
         if (!turn.accepted && row.rows.at(-1) === user && error.outcomeUnknown === false) row.rows.pop();
         const failed = error.code === 'agy_authentication_failed' || error.outcomeUnknown === false;

@@ -1,7 +1,7 @@
-import { agentDefinitions } from '../agents/definitions.mjs';
 import { dispatchCapacity, dispatchObservationInterval, onDispatchQueueChanged, reconcileDispatchCapacity,
   registerDispatchWaiters, nextDispatchWaiter, dispatchRecovery } from '../agent/dispatch-capacity.mjs';
-import { publishFusionTaskEvent } from './task-events.mjs';
+import { fusionOutboxEvent, publishFusionTaskEvent, saveFusionTerminalEvent } from './task-events.mjs';
+import { publishTaskEvent } from '../agent/task-events.mjs';
 import { FusionAgent } from './agent.mjs';
 import { sharesFusionMainCapacity } from '../agents/definitions.mjs';
 import { remotePeerProject, remotePeerCatalog } from './remote-peer.mjs';
@@ -371,7 +371,7 @@ export class FusionRunner {
   }
   completeAttempt(run, attempt, result) {
     if (attempt.endedAt) return;
-    recordAttemptResult(attempt, result, { status: result.stopped ? 'stopped' : result.completed && !result.error ? 'awaiting_review' : 'failed',
+    recordAttemptResult(attempt, result, { status: result.completed && !result.error ? 'awaiting_review' : result.stopped ? 'stopped' : 'failed',
       endedAt: result.endedAt || Date.now(), usage: result.usage || null, changes: result.changes || null }, attempt.acceptedAt);
     const task = run.tasks.find(row => row.id === attempt.taskId);
     if (task?.attemptIds.at(-1) === attempt.id) task.status = attempt.status;
@@ -379,18 +379,16 @@ export class FusionRunner {
     if (agent) agent.status = 'idle';
     fusionEvent(run, result.error ? 'native_error' : 'task_result', { workId: attempt.workId, taskId: attempt.taskId, attemptId: attempt.id }, `result:${attempt.id}`);
     this.settleExecution(run, attempt, 'done');
+    saveFusionTerminalEvent(run, attempt);
   }
-  completed(attemptId, result) {
+  completed(attemptId, result, { wake = true } = {}) {
     const attempt = () => this.run.attempts.find(row => row.id === attemptId);
     if (!this.closed && !attempt()?.endedAt) {
       this.commit(next => this.completeAttempt(next, next.attempts.find(row => row.id === attemptId), result));
-      const terminal = attempt()?.nativeTerminal;
-      if (terminal?.native?.turnId && !terminal.stopped && (terminal.error || terminal.completed)) {
-        const state = terminal.error ? 'failed' : 'completed';
-        publishFusionTaskEvent(this.run, attempt(), state, state, terminal.native.turnId);
-      }
+      const event = fusionOutboxEvent(this.run, attempt());
+      if (event?.deliveries) publishTaskEvent(event);
     }
-    this.wake();
+    if (wake) this.wake();
   }
   settleExecution(run, attempt, status) {
     const effect = run.effects.find(row => row.kind === 'execute' && row.data.attemptId === attempt.id);
@@ -413,6 +411,8 @@ export class FusionRunner {
       return;
     }
     const unknown = !error.cancelled && !error.nativeRejected && attempt.submission !== 'not_submitted';
+    const failedEvent = !error.cancelled && !unknown && !error.creationUnknown
+      && error.message !== 'native_task_approval_initialization_blocked';
     this.commit(next => {
       const row = next.attempts.find(value => value.id === attemptId);
       Object.assign(row, { status: error.cancelled ? 'cancelled' : unknown ? 'unknown' : 'failed', error: error.message,
@@ -421,25 +421,26 @@ export class FusionRunner {
       if (task?.attemptIds.at(-1) === row.id) task.status = row.status;
       const agent = task && next.agents.find(value => value.id === task.workerId);
       if (agent) agent.status = unknown ? 'unknown' : error.creationUnknown ? 'blocked' : 'idle';
-      if (error.cancelled) row.outboundEvent = { type: 'cancelled', state: 'cancelled', occurrence: row.id, at: Date.now(),
-        continuation: { source: 'fusion_runner', task_id: row.taskId, thread_id: row.native?.threadId || '',
-          waiting_reason: '', next_action: 'review_cancellation' } };
       if (!error.cancelled) fusionEvent(next, 'native_error', { workId: row.workId, taskId: row.taskId, attemptId,
         reason: error.message, submission: row.submission }, `error:${attemptId}`);
       this.settleExecution(next, row, error.cancelled ? 'cancelled' : unknown ? 'outcomeUnknown' : 'failed');
+      if (failedEvent) saveFusionTerminalEvent(next, row, {
+        type: 'failed', state: 'failed', occurrence: 'failed', at: row.endedAt, deliveries: {},
+      });
       if (main && !error.cancelled) {
         delete next.reviewBlock;
         next.status = next.stopRequested ? 'stopping' : 'blocked';
         next.blockedReason = error.message;
       }
     });
-    if (error.cancelled) {
-      const saved = this.run.attempts.find(row => row.id === attemptId);
-      if (saved) publishFusionTaskEvent(this.run, saved, 'cancelled', 'cancelled', saved.id);
-    } else if (!unknown && !error.creationUnknown) {
+    if (!error.cancelled && !unknown && !error.creationUnknown) {
       if (error.message === 'native_task_approval_initialization_blocked')
         publishFusionTaskEvent(this.run, attempt, 'blocked', 'approval_initialization_blocked', 'approval_initialization_blocked');
-      else publishFusionTaskEvent(this.run, attempt, 'failed', 'failed', 'failed');
+      else {
+        const saved = this.run.attempts.find(value => value.id === attemptId);
+        const event = fusionOutboxEvent(this.run, saved);
+        if (event?.deliveries) publishTaskEvent(event);
+      }
     }
     this.wake();
   }
@@ -461,7 +462,7 @@ export class FusionRunner {
     if (this.closed || run.attempts.find(row => row.id === attemptId).endedAt) return;
     this.commit(next => {
       const main = next.attempts.find(row => row.id === attemptId);
-      const stopped = turn.stopped || main.stopRequested || (!agentDefinitions[main.app]?.task?.generationBound || main.origin === 'events') && next.stopRequested;
+      const stopped = turn.stopped && !turn.completed;
       recordAttemptResult(main, { ...turn, text: turn.text || '', completed: !!turn.completed }, {
         status: stopped ? 'stopped' : turn.error || !turn.completed ? 'failed' : 'ended',
         endedAt: turn.endedAt || Date.now(), usage: turn.usage || main.usage }, main.acceptedAt);
@@ -479,7 +480,7 @@ export class FusionRunner {
             && !receivedReadError && !unconfirmedControlDiagnostic(next, event);
         });
         const unresolved = fusionDeliveryIssue(next, work);
-        const stopping = stopped || ['stopping', 'stopped'].includes(work.status);
+        const stopping = stopped || next.stopRequested || ['stopping', 'stopped'].includes(work.status);
         if (!turn.completed || turn.error || arrived || unresolved || stopping || candidate.planId !== work.planId) {
           if (!turn.supersededBy) work.status = stopping ? work.status === 'stopped' ? 'stopped' : 'stopping' : 'running';
           fusionEvent(next, 'delivery_pending', { workId: work.id, reason: '交付候选后有新事实或本轮没有成功完成，需要重新核对' });
@@ -633,12 +634,23 @@ export class FusionRunner {
       for (const work of next.works.filter(row => works.includes(row.id))) work.status = 'stopped';
     });
   }
+  async settlePersistedTerminals() {
+    const pending = this.run.attempts.filter(row => !row.endedAt && row.nativeTerminal && !this.jobs.has(row.id));
+    if (!pending.length) return;
+    for (const attempt of pending) {
+      if (attempt.kind === 'main') await this.mainEnded(attempt.id, attempt.nativeTerminal);
+      else this.completed(attempt.id, attempt.nativeTerminal, { wake: false });
+    }
+    this.finishStop();
+    return true;
+  }
   async reconcileStale({ startup = false } = {}) {
     const { run } = this;
     const canCheck = () => staleRunCandidate(run) && !this.closed && !this.writeBlocked
       && !this.settingUp && !this.recovering && !this.controller.context && !this.controller.starting
       && !this.jobs.size && !this.stops.size && !this.waiters.size && !this.agent.active?.size;
     if (!canCheck()) return false;
+    if (await this.settlePersistedTerminals() || !canCheck()) return false;
     const revision = run.revision, observed = await staleRunReason(run, this.agent);
     if (!observed || revision !== run.revision || !canCheck()) return false;
     const reason = startup && observed === 'reconciled_native_idle' ? 'reconciled_stale_after_restart' : observed;
@@ -720,7 +732,8 @@ export class FusionRunner {
         effect.status = 'outcomeUnknown';
     });
     this.recoveringFromDisk = false;
-    const unfinished = run.attempts.filter(row => !row.endedAt && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued'));
+    await this.settlePersistedTerminals();
+    const unfinished = run.attempts.filter(unfinishedFusionAttempt);
     const legacyStops = unfinished.filter(row => row.status === 'stopping' && row.stopRequested === undefined);
     if (legacyStops.length) this.commit(next => {
       for (const row of next.attempts.filter(row => legacyStops.some(old => old.id === row.id))) {
@@ -805,8 +818,9 @@ export class FusionRuntime {
             Object.assign(creation, { status:'rejected', nativeCreationPhase:'not_dispatched', nativeCreationObservedAt:Date.now() });
         }
       });
+      const settled = await runner.settlePersistedTerminals();
       if (run.stopRequested && run.status === 'stopped') return;
-      if (await runner.reconcileStale({ startup: true }) || !run.main.bindingId) return;
+      if (!run.main.bindingId || !settled && await runner.reconcileStale({ startup: true })) return;
       runner.recoveringFromDisk = true;
       runner.commit(next => { next.status = next.stopRequested ? 'stopping' : 'recovering'; });
       await runner.recover();

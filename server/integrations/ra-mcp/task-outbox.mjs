@@ -1,13 +1,9 @@
-import { createHash } from 'node:crypto';
+export { taskEventId } from '../../agent/task-events.mjs';
 import { desktopTerminalType } from './task-app-adapters.mjs';
 
 export const eventScope = row => ({ owner: row.device, source: 'mcp', app: row.app, taskId: row.task_id,
   threadId: row.thread_id, project: row.project, projectScope: row.project_scope,
   nativeMessageId: row.native_message_id, nativeTurnId: row.native_turn_id ?? row.native_submission?.turnId });
-
-export const taskEventId = task => 'evt_' + createHash('sha256').update(JSON.stringify([
-  task.owner, task.source, task.taskId, task.runId, task.attemptId, task.name, task.occurrence,
-])).digest('hex');
 
 export function legacyDesktopEvent(row) {
   const saved = row.desktop_callback;

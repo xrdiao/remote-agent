@@ -1,6 +1,6 @@
 import { acpModeCategories, acpText as textOf, appendAcpUpdate, hasAcpToolProgress,
   normalizeAcpSettings, rememberAcpTool } from '../../shared/acp-session-updates.mjs';
-import { createAcpRoutingSettings, pruneAcpTurnHistory } from '../../shared/acp-records.mjs';
+import { acpPromptTerminalState, createAcpRoutingSettings, pruneAcpTurnHistory } from '../../shared/acp-records.mjs';
 import { acceptAcpTurn, acpProbeDetails, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
 import { observeAcpElicitation, receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
 import { EventEmitter } from 'node:events';
@@ -431,12 +431,11 @@ export class DevinAcpRuntime extends EventEmitter {
 
   finalize(turn, result) {
     if (turn.terminal) return;
-    if (result?._meta?.['cognition.ai/userMessageId'] !== turn.requestId
-        || !['end_turn','cancelled','refusal','max_tokens','max_turn_requests'].includes(result.stopReason))
+    const state = acpPromptTerminalState(result?.stopReason);
+    if (result?._meta?.['cognition.ai/userMessageId'] !== turn.requestId || !state)
       return this.finish(turn, 'unknown', 'devin_acp_receipt_invalid');
     acceptAcpTurn(turn);
-    const state = { end_turn: 'completed', cancelled: 'cancelled', refusal: 'failed', max_tokens: 'failed', max_turn_requests: 'failed' };
-    this.finish(turn, state[result.stopReason], result.stopReason);
+    this.finish(turn, state, result.stopReason);
   }
 
   finish(turn, state, reason) {

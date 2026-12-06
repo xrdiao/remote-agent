@@ -1,3 +1,4 @@
+import { isAcpQueuePredecessor } from '../../shared/persistent-prompt-queue.mjs';
 import { selectBackendTaskSession } from '../../../agent/task-routing.mjs';
 import { nativeDefaultApproval } from '../../../agent/new-task-approval.mjs';
 import { workspaceAllowsSession } from '../../../agent/task-workspace.mjs';
@@ -130,7 +131,7 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
         const active = runtime.active.get(row.threadId);
         const config = active?.config || runtime.routingConfig?.(row.threadId, row.projectPath);
         return { busy: row.session.busy || row.session.held,
-          queuePredecessor: !!devinAcpQueue.list(row).length,
+          queuePredecessor: devinAcpQueue.list(row).some(isAcpQueuePredecessor),
           model: config?.model?.value, effort: config?.effort?.value };
       });
     },

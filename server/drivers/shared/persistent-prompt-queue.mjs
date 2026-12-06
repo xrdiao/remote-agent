@@ -12,6 +12,10 @@ import { dispatchCapacity, dispatchQueueChanged, dispatchRecovery, nextDispatchW
   onDispatchQueueChanged, registerDispatchActivity, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
 import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
 const same = (a, b) => a.deviceId === b.deviceId && a.projectPath === b.projectPath && a.threadId === b.threadId;
+export const isAcpQueuePredecessor = row => row.state === 'QUEUED' || row.state === 'SUBMITTING';
+const activityBinding = ({ deviceId, projectPath, threadId, windowId, transportId }) => ({
+  owner: deviceId, project: projectPath, threadId, windowId, transportId,
+});
 const validText = text => typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= 16000;
 const view = row => ({ id: row.id, t: row.text, state: row.state,
   queue: 'ra_next_turn', ...(row.reason && { reason: row.reason }) });
@@ -23,15 +27,20 @@ export function createPersistentPromptQueue({
   trackActivity = true,
   paired = id => listDevices().some(device => device.id === id && !needsTotp(device)),
 } = {}) {
-  const promoting = new Set(), delays = new Map();
+  const promoting = new Map(), delays = new Map();
   let entries, authorized, wake;
   function load() {
     if (entries) return entries;
     let rows;
     try { rows = JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch (error) { if (error.code !== 'ENOENT') throw error; rows = []; }
-    entries = new Map(rows.map(row => [row.id, row.state === 'SUBMITTING'
-      ? { ...row, state: 'UNKNOWN', reason: interruptedReason } : row]));
+    // Legacy records used the clock alone. The array preserves insertion order.
+    let order = 0;
+    entries = new Map(rows.map(row => {
+      order = Math.max(order + 1, row.order || 0);
+      return [row.id, { ...row, order, ...(row.state === 'SUBMITTING'
+        ? { state: 'UNKNOWN', reason: interruptedReason } : {}) }];
+    }));
     return entries;
   }
   function storeRows(rows) {
@@ -97,7 +106,9 @@ export function createPersistentPromptQueue({
         if (!same(previous.binding, binding) || previous.input !== text || previous.client !== client) reject('operation_id_conflict');
         return view(previous);
       }
-      const row = { id: requestId, binding, text, input: text, client, state: 'QUEUED', order: Date.now() };
+      let order = Date.now();
+      for (const row of load().values()) order = Math.max(order, row.order + 1);
+      const row = { id: requestId, binding, text, input: text, client, state: 'QUEUED', order };
       authorize(row);
       return store(row);
     },
@@ -132,18 +143,33 @@ export function createPersistentPromptQueue({
         if (dispatchRecovery(app)) return;
         const next = nextDispatchWaiter(app);
         if (next?.source !== source || !dispatchCapacity(app).available) return;
-        promoting.add(next.id);
-        void promote(load().get(next.id)).catch(() => {});
+        const row = load().get(next.id);
+        promoting.set(next.id, { app, id: next.id, ...activityBinding(row.binding),
+          status: 'STARTING', boundAt: Date.now(), reserved: true });
+        void promote(row).catch(() => {});
         dispatchQueueChanged(app);
       };
       wake = () => { scheduled ??= setImmediate(() => { try { drain(); } catch { /* Data read failed. Preserve the stored intent. */ } }); };
-      const stopWaiting = registerDispatchWaiters(source, requested => requested !== app ? [] : [...load().values()].filter(row =>
-        row.state === 'QUEUED' && !promoting.has(row.id) && !(delays.get(row.id) > Date.now())
-        && (!row.client || authorized) && !runtime.active.has(row.binding.threadId)));
-      if (trackActivity) registerDispatchActivity(source, requested => requested !== app ? [] : [...runtime.active.values()].filter(turn =>
-        ['pwa', source].includes(turn.binding.origin)).map(turn => ({ app, id: turn.requestId, threadId: turn.binding.threadId,
-        project: turn.binding.projectPath, status: turn.pending.size ? 'WAITING' : turn.accepted ? 'RUNNING' : 'SUBMITTING',
-        owner: turn.binding.deviceId, boundAt: turn.startedAt, nativeObservedAt: turn.nativeObservedAt })));
+      const stopWaiting = registerDispatchWaiters(source, requested => {
+        if (requested !== app) return [];
+        const heads = new Map();
+        for (const row of load().values()) {
+          if (isAcpQueuePredecessor(row) && !heads.has(row.binding.threadId)) heads.set(row.binding.threadId, row);
+        }
+        return [...heads.values()].filter(row => row.state === 'QUEUED' && !promoting.has(row.id)
+          && !(delays.get(row.id) > Date.now()) && (!row.client || authorized)
+          && !runtime.active.has(row.binding.threadId));
+      });
+      registerDispatchActivity(source, requested => {
+        if (requested !== app) return [];
+        const reservations = [...promoting.values()].filter(row => runtime.active.get(row.threadId)?.requestId !== row.id);
+        if (!trackActivity) return reservations;
+        const active = [...runtime.active.values()].filter(turn => ['pwa', source].includes(turn.binding.origin))
+          .map(turn => ({ app, id: turn.requestId, ...activityBinding(turn.binding),
+            status: turn.pending.size ? 'WAITING' : turn.accepted ? 'RUNNING' : 'SUBMITTING',
+            boundAt: turn.startedAt, nativeObservedAt: turn.nativeObservedAt }));
+        return [...reservations, ...active];
+      });
       const changed = (_binding, _turn, terminal) => { if (terminal) dispatchQueueChanged(app); };
       runtime.on('change', changed);
       const stopChanged = onDispatchQueueChanged(changedApp => { if (!changedApp || changedApp === app) wake?.(); });
@@ -153,7 +179,7 @@ export function createPersistentPromptQueue({
       return () => {
         clearInterval(timer); clearImmediate(scheduled); stopWaiting(); stopChanged();
         runtime.off('change', changed);
-        if (trackActivity) registerDispatchActivity(source, () => []);
+        registerDispatchActivity(source, () => []);
         wake = undefined;
       };
     },

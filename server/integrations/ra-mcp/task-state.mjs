@@ -1,4 +1,4 @@
-import { agentDefinitions, waitsForIdleQueue } from '../../agents/definitions.mjs';
+import { agentDefinitions, hasTaskAddress, taskAddressCapability, waitsForIdleQueue } from '../../agents/definitions.mjs';
 
 const active = ['ACKNOWLEDGED', 'RUNNING', 'WAITING'];
 const terminal = ['COMPLETED', 'FAILED', 'CANCELLED'];
@@ -19,10 +19,26 @@ const transitions = new Map(Object.entries({
 }));
 export const taskStates = new Set(transitions.keys());
 
+// For a reused session on a fenced transport, the durable submit_preflight
+// phase precedes both the original prompt and any native session creation.
+export function recoverableFencedPreflight(row) {
+  const intent = row.dispatch_intent;
+  return row.state === 'SUBMITTING' && row.when === 'idle'
+    && !!intent?.client && !!intent.operation_id && Number.isFinite(intent.order)
+    && row.mode === 'existing_session' && row.sessionRoute === 'reused'
+    && row.dispatch_boundary?.phase === 'submit_preflight' && row.native_request_id === row.task_id
+    && !row.native_creation && !row.submitted && !row.native_message_id
+    && !row.native_submission && !row.native_queue_id && !row.native_queued
+    && (row.native_turn_id == null || row.native_turn_id === '') && !row.native_generation_id
+    && hasTaskAddress(row.app, row.window_id, row.thread_id)
+    && taskAddressCapability(row.app, row.window_id, 'recoverFencedPreflight');
+}
+
 export function assertTaskTransition(previous, row) {
   if (!taskStates.has(row.state)) throw Error('invalid_task_state');
   if (!previous || previous.state === row.state) return;
-  if (previous.state === 'SUBMITTING' && row.state === 'QUEUED' && row.dispatch_intent && waitsForIdleQueue(row)) return;
+  if (previous.state === 'SUBMITTING' && row.state === 'QUEUED' && row.dispatch_intent
+      && (waitsForIdleQueue(row) || recoverableFencedPreflight(previous))) return;
   if (!transitions.get(previous.state)?.includes(row.state)) throw Error('invalid_task_state_transition');
 }
 

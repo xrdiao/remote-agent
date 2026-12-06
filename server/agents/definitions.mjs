@@ -106,7 +106,8 @@ export const agentDefinitions = defineAgentDefinitions([
     ui: { serviceEntry: true, chatgpt: { read: true, send: true }, nativeLauncher: true, kind: 'api', discoverAtStartup: true, applyNativeRouteLeases: true, overviewOrder: 0, connection: true, sessionLibrary: true,
       capabilities: { ...noComposerUi, model: true, effort: true, questions: true, approvals: true, permissionReceipt: true,
         attachments: true, editor: true, terminal: true, usage: true } },
-    task: { order: 0, catalogOrder: 3, createTransport: 'opencode:api', transports: { api: 'opencode:api' }, fencedSubmission: true, creationMode: 'new_opencode_session',
+    task: { order: 0, catalogOrder: 3, createTransport: 'opencode:api', transports: { api: 'opencode:api' }, fencedSubmission: true,
+      recoverFencedPreflight: true, creationMode: 'new_opencode_session',
       reconcileEmptyCreation: 'native_opencode_submit_never_dispatched', reconcileRetiredRequests: true, preflightFailureDuringSubmit: true,
       cancellationIsolationBasis: 'native_opencode_cancel_state', approvalViaApi: true,
       defaultEffortAliases: ['default', '默认（服务端）'],
@@ -212,7 +213,7 @@ export function taskSessionKey(app, value) {
   const threadId = value.threadId ?? value.thread_id;
   if (!threadId) return '';
   const windowId = value.windowId ?? value.window_id;
-  const route = sessionTransport(app, windowId);
+  const route = sessionTransport(app, windowId, value.transportId);
   if (route?.identityScope === 'window') return JSON.stringify([route.transportId, windowId || '', threadId]);
   if (route?.identityScope === 'transport') return JSON.stringify([route.transportId, threadId]);
   return JSON.stringify([threadId]);

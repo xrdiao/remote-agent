@@ -578,7 +578,8 @@ export class FusionAgent {
               generationId: turn.generationId || attempt.native?.generationId || '' };
             if (!native.turnId || !native.messageId) throw new Error('原生回执缺少轮次身份');
             const terminal = turn.ended ? { native, text: turn.text || '', completed: !turn.supersededBy && !!turn.completed,
-              stopped: !!turn.supersededBy || !!turn.stopped || runtime.stopping(), error: turn.error || '', endedAt: Date.now(),
+              stopped: !!turn.supersededBy || !!turn.stopped, confirmedCancellation: turn.stopped === true && !turn.supersededBy,
+              error: turn.error || '', endedAt: Date.now(),
               ...(turn.supersededBy ? { supersededBy: turn.supersededBy } : {}) } : null;
             const now = Date.now();
             if (terminal || attempt.submission !== 'accepted' || attempt.status === 'unknown' || !attempt.native?.turnId

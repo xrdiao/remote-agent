@@ -184,7 +184,7 @@ export const backgroundCodex = {
     return { threadId, id: user && message(user), ids: turns.flatMap(row => row.items.map(message).filter(Boolean)),
       user: user?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n'),
       turnId: turn?.id, generationId: turn?.id, accepted: !!user, current: turn === turns.at(-1),
-      ended, completed: turn?.status === 'completed', text, error: turn?.error?.message };
+      ended, completed: turn?.status === 'completed', stopped: turn?.status === 'interrupted', text, error: turn?.error?.message };
   },
   action(_agent, { native: { threadId } }, action, value) {
     if (action === 'send') return codexBackend.runCommand(threadId, () => submitCodexNative({ state: codexBackend, backend: [threadId,

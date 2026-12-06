@@ -95,7 +95,8 @@ export const fusionOpenCode = {
     const idle = !status || status.type === 'idle';
     const ended = idle && (!!error || !!answer?.info.time?.completed && answer.info.finish !== 'tool-calls');
     return { threadId, ids, id: user.info.id, turnId: user.info.id, current, accepted: true, ended,
-      completed: ended && !error && !!text.trim(), text, error };
+      completed: ended && !error && !!text.trim(),
+      stopped: ended && answer?.info.error?.name === 'MessageAbortedError' && answer.info.error.data?.message === 'Aborted', text, error };
   },
   async action(_agent, context, action, value) {
     if (action === 'stop') return (await openCodeDriver.control.cancel(bindingOf(context), {}, { response: false })).nativeResult;
