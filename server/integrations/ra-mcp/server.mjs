@@ -7,7 +7,8 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { createMcpAuthorization } from './authorization.mjs';
-import { compactDefinitions, dispatchCompact, hasControl } from './compact.mjs';
+import { catalogForTools, compactDefinitions, dispatchCompact, hasControl } from './compact.mjs';
+import { DISCOVERY_META, observeMcpServerBuild } from './protocol.mjs';
 import { createMcpEvents } from './events.mjs';
 import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
 
@@ -205,6 +206,8 @@ export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization
   events = startEvents(auth), getPairedHub } = {}) {
   const beginTrace=diagnostics ? connectionDiagnostics() : () => null;
   const workDiagnostics=workEventsDiagnostics();
+  const catalog = catalogForTools(definitions);
+  const build = observeMcpServerBuild();
   async function handle(req,res,url) {
     const trace=beginTrace(req,res,url);
     // QA trace only: method/path/status; never log tokens, cookies, OAuth codes, or query strings.
@@ -226,11 +229,19 @@ export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization
     }
     // Preserve anonymous POST tool discovery, but challenge unauthenticated GET SSE connections.
     if (!access && req.method === 'GET') return auth.challenge(res);
-    const sdk=new Server({name:'remote-agent',version:'0.3.0'},
+    const serverBuild = await build;
+    if (res.destroyed) return;
+    const version = serverBuild.sha256
+      ? serverBuild.package_version + '+sha256.' + serverBuild.sha256.slice(0, 12) : serverBuild.package_version;
+    const discovery = { ...catalog, server_build: serverBuild, tool_list_changed_notifications: false };
+    // This transport has no durable channel for tool-list change notifications.
+    const sdk=new Server({name:'remote-agent',version},
       {capabilities:{tools:{},...(events ? {events:{}} : {})},instructions:RA_MCP_GUIDANCE});
     const canWrite=hasControl(access?.scope);
-    sdk.setRequestHandler(ListToolsRequestSchema,async()=>({tools:definitions.filter(tool=>
-      !access||canWrite||tool.annotations.readOnlyHint)}));
+    sdk.setRequestHandler(ListToolsRequestSchema,async()=>({
+      tools:definitions.filter(tool=>!access||canWrite||tool.annotations.readOnlyHint),
+      _meta:{[DISCOVERY_META]:discovery},
+    }));
     const oauthRequired=(scope,error='invalid_token')=>({
       content:[{type:'text',text:'Connect and approve this Remote Agent device to use this tool.'}],
       isError:true,
@@ -257,11 +268,14 @@ export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization
       const required=name==='ra_read'?'ra:read':'ra:control';
       if(!access)return oauthRequired(required);
       if(name==='ra_control'&&!canWrite)return oauthRequired(required,'insufficient_scope');
-      return dispatch(access,name,args,{
+      const result = await dispatch(access,name,args,{
         signal: AbortSignal.any([cancellation.signal, context.signal]),
         authorized,
         pairedHub: getPairedHub?.(),
       });
+      if (name === 'ra_read' && args.action === 'describe')
+        return { ...result, _meta: { ...result._meta, [DISCOVERY_META]: discovery } };
+      return result;
     });
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
     try {

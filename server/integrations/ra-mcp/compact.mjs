@@ -9,6 +9,7 @@ import { isWindowlessTask } from '../../agents/definitions.mjs';
 import { publicErrorCode } from './errors.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
 import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
+import { actionCatalogMetadata } from './protocol.mjs';
 
 const byAction = new Map(definitions.map(def => [def.name, def]));
 const read = definitions.filter(def => def.annotations.readOnlyHint === true).map(def => def.name);
@@ -41,11 +42,15 @@ function schemaFor(def) {
   return { ...input, properties, required };
 }
 
-function signature(def) {
-  const input = schemaFor(def);
-  return def.name + '(' + Object.keys(input.properties)
-    .filter(key => def.annotations.readOnlyHint || input.required.includes(key) || !['operation_id', 'client_request_id'].includes(key))
-    .map(key => key + (input.required.includes(key) ? '' : '?')).join(',') + ')';
+const actionDescriptions = definitions.map(def => ({
+  action: def.name, description: def.description, readOnlyHint: def.annotations.readOnlyHint, inputSchema: schemaFor(def),
+}));
+const describedByAction = new Map(actionDescriptions.map(description => [description.action, description]));
+
+function signature({ action, readOnlyHint, inputSchema }) {
+  return action + '(' + Object.keys(inputSchema.properties)
+    .filter(key => readOnlyHint || inputSchema.required.includes(key) || !['operation_id', 'client_request_id'].includes(key))
+    .map(key => key + (inputSchema.required.includes(key) ? '' : '?')).join(',') + ')';
 }
 
 export const compactDefinitions = [true, false].map(readOnlyHint => {
@@ -67,6 +72,9 @@ export const compactDefinitions = [true, false].map(readOnlyHint => {
     },
   };
 });
+
+const relayCatalog = actionCatalogMetadata(actionDescriptions, compactDefinitions);
+export const catalogForTools = tools => tools === compactDefinitions ? relayCatalog : actionCatalogMetadata(actionDescriptions, tools);
 
 const scopes = value => String(value || '').split(/\s+/);
 export const hasControl = scope => scopes(scope).includes('ra:control');
@@ -246,18 +254,18 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       inputSchema = descriptionParams;
       const params = Object.hasOwn(envelope, 'params') ? envelope.params : {};
       parameterError(descriptionParams, params);
-      if (!Object.hasOwn(params, 'action')) return resultPacket({ guidance: RA_MCP_GUIDANCE, actions: definitions.map(entry => ({
-        action: entry.name, signature: signature(entry), readOnlyHint: entry.annotations.readOnlyHint,
-      })) });
-      const described = byAction.get(params.action);
+      if (!Object.hasOwn(params, 'action')) return resultPacket({ guidance: RA_MCP_GUIDANCE, catalog: relayCatalog,
+        actions: actionDescriptions.map(entry => ({
+          action: entry.action, signature: signature(entry), readOnlyHint: entry.readOnlyHint,
+        })) });
+      const described = describedByAction.get(params.action);
       if (!described) fail('unknown_action', ['action']);
-      return resultPacket({ action: described.name, description: described.description,
-        readOnlyHint: described.annotations.readOnlyHint, inputSchema: schemaFor(described) });
+      return resultPacket({ ...described, catalog: relayCatalog });
     }
     const selected = byAction.get(action);
     if (!selected || selected.annotations.readOnlyHint !== reading) fail('unknown_action', ['action']);
     def = selected;
-    inputSchema = schemaFor(def);
+    inputSchema = describedByAction.get(action).inputSchema;
     if (!reading && !Object.hasOwn(envelope, 'params')) fail('missing_required_argument', ['params']);
     const params = Object.hasOwn(envelope, 'params') ? envelope.params : {};
     parameterError(inputSchema, params);

@@ -107,6 +107,14 @@ Quick Tunnel 地址可能随隧道重建改变。长期使用需要稳定的 HTT
 
 经现有配对授权的 Codex 后台会话可在首个 MCP 请求时连接本机 app-server。若桌面正在持有该线程，后台入口返回 `codex_backend_native_owner`，应通过授权目录中的桌面绑定访问。手机专属会话仍由原设备授权名单约束。
 
+## 协议版本与工具列表刷新
+
+- `initialize.protocolVersion` 是 MCP SDK 与客户端协商的线协议版本。`initialize.serverInfo.version` 包含服务端包版本及可用时的源码指纹短标记。两者与 PWA 静态资源版本各自独立。
+- `tools/list` 和 HTTP `ra_read describe` 的 `_meta["remote-agent/discovery"]` 提供 `api_version`、`action_catalog_sha256` 和 `server_build`。`api_version` 表示 RA Action API 版本。Action 指纹来自当前入口的工具定义和公开动作 schema，OAuth scope 仍单独决定实际列出的工具。直连 Relay 的 `describe` 也在正文 `catalog` 内给出 Action 版本与指纹。经 Hub 转发到目标电脑时，外层 `_meta` 标识 Hub 入口，正文 `catalog` 标识目标 Relay。
+- `server_build.sha256` 是 MCP 服务创建时读取的 `server/`、`lib/` 运行源码和 npm 包元数据快照，独立于 Git 检出、运行配置和浏览器缓存。读取失败时 `source` 为 `unavailable`，指纹为 `null`。这是进程启动时的磁盘源码观察值，可用于区分候选与旧部署。部署验收仍用部署回执中的完整产品指纹。
+- 客户端对同一地址和同一授权记录最近一次 Action 指纹。MCP 重连后重新执行 `tools/list`，指纹或 API 版本变化时丢弃旧动作 schema，并对所需动作重新执行 `ra_read describe`。授权变化时也重新列工具。客户端若仅提供图形界面，使用其刷新工具功能，或断开后重新连接同一地址。仅遇到工具缓存陈旧时无需撤销 OAuth 配对。
+- 当前 `/mcp` 使用无状态 Streamable HTTP。服务端不声明 `tools.listChanged`，诊断中 `tool_list_changed_notifications` 为 `false`。客户端主动刷新能力和结果需单独验证。 [MCP 工具通知规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+
 ## Work 事件回调与终端主动唤醒
 
 任务事件和人工接续分别登记。`task.completed`、`task.failed`、`task.approval_required`、`task.cancelled`、`task.question_required` 等任务事件由真实原生观察与原任务台账产生，按原 task、project、thread、native turn 对账。`work.wakeup` 表示本机操作者请求 Work 审阅已有授权工作，其 payload 仅含 `computer_id`、`source=manual`、`project_path`、`request_id`，不携带任务状态、不占原生任务席位，也不赋予新的执行授权。
@@ -141,7 +149,7 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 | 查询任务与读取结果 | `get_task`、`list_tasks`、`read_task_output` |
 | 原生交互与任务控制 | `approve_task`、`cancel_task` |
 | 明确失败或取消后的新尝试 | `retry_task` |
-| 查询操作回执 | `operation_status` |
+| 查询操作回执和诊断 | `operation_status`、`read_task_diagnostics` |
 | 原生会话设置 | `read_session_setting`、`set_session_setting` |
 | 原生会话管理 | `list_session_actions`、`manage_session` |
 | 原生队列 | `read_session_queue`、`queue_action` |
@@ -220,6 +228,15 @@ Model/Effort/Fast 从手机同一菜单读取真实候选，选择后再次读�
 发送处理开始之前的项目、绑定、授权或就绪检查明确失败时，任务为 FAILED；一旦开始原生发送，无法确认实际结果就保留 UNKNOWN。操作已执行但最终回执存储失败时，也必须保持未知语义与去重边界。已返回的 task ID 或原生回执可用于查询，不能据此重复派工。
 
 `retry_task` 只接受已明确 `FAILED` 或 `CANCELLED` 的任务，并产生一次新的尝试；应先确认失败原因及实际副作用。超时处理同样先核对状态，必要时对原任务执行确切取消，不能无限等待或自动重复发送。
+
+### ACP 故障诊断
+
+`ra_read read_task_diagnostics` 按当前配对设备的原始记录查询。必须且只能提供确切的 `task_id` 或 `operation_id`。该动作只读取已保存的诊断记录。
+
+- ACP 事件以 `phase: "native_acp"` 标识。事件的 `acp.stage` 区分可执行文件定位、启动、初始化、会话加载、prompt、断开和关闭等阶段，`outcome` 描述已观测的结果。
+- 有证据时返回启动器名称或通用名称、启动器短指纹 `executable_id` 和 `protected`。`cli_version` 与 `version_source` 描述 CLI 版本及其观察来源，`acp_agent_version` 描述 ACP 初始化回报。缺少观察的字段可省略。
+- 可观测的退出码、信号和原生 RPC 错误码分别使用 `exit_code`、`signal`、`rpc_code`。`stderr_tail` 最多保存八个预定义分类标签。诊断不会返回原始 stderr、完整可执行路径、环境变量、凭据或 prompt。
+- 查询应用级可用性时使用 `list_app_capabilities` 的 `{app, view: "detail"}`。兼容性信息可显示 ACP 启动器身份和启动失败摘要。针对特定任务或操作的证据仍通过其原 ID 读取。
 
 ## 应用能力与原生请求
 
