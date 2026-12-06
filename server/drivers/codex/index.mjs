@@ -19,6 +19,5 @@ export const codexTask = {
   },
 };
 export { createCodexDriver };
-export * from './window/index.mjs';
 export * from './app-server/index.mjs';
 export { codexOverview } from './overview.mjs';

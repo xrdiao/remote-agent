@@ -15,11 +15,18 @@ const { acpProjectChanges } = await import('../../server/drivers/shared/acp-work
 const { navigation } = await import('../../server/drivers/devin/ui.mjs');
 const { devinSource } = await import('../../server/drivers/devin/window.mjs');
 const { createDevinFusion } = await import('../../server/drivers/devin/fusion-acp.mjs');
-const { DevinAcpRuntime, devinAcpBinding } = await import('../../server/drivers/devin/acp/state.mjs');
+const { DevinAcpRuntime, devinAcp, devinAcpBinding } = await import('../../server/drivers/devin/acp/state.mjs');
 const { createDevinAcpTask } = await import('../../server/drivers/devin/acp/task.mjs');
 const { getFusionProvider, fusionProviders } = await import('../../server/agents/registry.mjs');
 const { FusionState, fusionState, fusionProject } = await import('../../server/fusion/state.mjs');
 const { registerUpload, uploads } = await import('../../lib/uploads.mjs');
+const { computerId } = await import('../../lib/auth.mjs');
+const { readLibrary } = await import('../../lib/session-library.mjs');
+const { resolveRoute } = await import('../../server/routes.mjs');
+const { manageOverviewSession } = await import('../../server/overview-actions.mjs');
+const { overviewSnapshot } = await import('../../server/overview.mjs');
+const { navigation: cursorNavigation } = await import('../../server/drivers/cursor/ui.mjs');
+const { grokAcp } = await import('../../server/drivers/cursor/acp/state.mjs');
 
 const root = await fs.mkdtemp(path.join(homedir(), 'workspace-'));
 const other = await fs.mkdtemp(path.join(homedir(), 'unrelated-'));
@@ -105,6 +112,60 @@ test('shared Devin and Grok ACP PWA browse, edit and find project files without 
     assert.equal(trace.at(-1).missing, true);
     assert.deepEqual(trace.at(-1).quota, []);
   }
+});
+
+test('Devin and Grok attach and create without an editor and report only their ACP controls', async t => {
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => [] }));
+  t.mock.method(grokAcp, 'probe', async () => ({ available: true }));
+  assert.equal((await cursorNavigation.backendAttach.call({}, { id: 'cursor' })).windowId, 'backend');
+  assert.equal(await cursorNavigation.backendAttach.call({}, { id: 'cursor', windowId: 'editor' }), undefined);
+  assert.equal(await cursorNavigation.backendAttach.call({}, { id: 'cursor', projectSwitch: true }), undefined);
+  assert.equal(await cursorNavigation.backendAttach.call({}, { id: 'cursor', threadId: 'editor-thread' }), undefined);
+  for (const app of ['devin', 'cursor']) {
+    const { ui, view, trace } = viewFixture(app, { availability: false });
+    await ui.attach.call(view, { project: { root }, newSession: true });
+    const { capabilities } = trace.find(row => row.t === 'attached');
+    for (const key of ['steer', 'queueNow', 'settings', 'usage', 'attachments']) assert.equal(capabilities[key], false);
+    for (const key of ['model', 'queue', 'queueEdit', 'questions', 'fileReferences', 'terminal']) assert.equal(capabilities[key], true);
+    assert.equal(view.cdp, undefined);
+  }
+});
+
+test('Devin ACP publishes native rename and archive readback through WS and overview management', async t => {
+  const row = { sessionId: 'owned', cwd: root, title: 'Before' };
+  const requests = [];
+  const client = { async call(method, params) {
+    if (method === 'session/list') return { sessions: row.archived ? [] : [row] };
+    requests.push([method, params]);
+    if (method === '_cognition.ai/session/rename') row.title = params.title;
+    else if (method === 'session/archive') row.archived = params.archived;
+    else assert.fail(method);
+    return {};
+  } };
+  t.mock.method(devinAcp, 'connect', async () => client);
+  const messages = [], view = { app: 'devin', nativeTransport: 'backend', nativeProject: root,
+    deviceId: device, threadId: thread, windowId: 'backend', sel: 1,
+    selectionKey() { return `devin|backend|${thread}`; }, emit(message) { messages.push(message); } };
+  const call = (type, args) => resolveRoute(view, type).run(view, { id: thread, sel: view.selectionKey(), ...args });
+  await call('sessionActions', { requestId: 'actions' });
+  assert.deepEqual(messages.at(-1).actions, ['rename', 'archive']);
+  await assert.rejects(call('sessionManage', { action: 'rename', name: 'Wrong', sel: 'old' }), /会话已切换/);
+  await call('sessionManage', { action: 'rename', name: 'Renamed' });
+  assert.equal(messages.at(-1).list.find(item => item.id === thread).title, 'Renamed');
+  assert.equal(readLibrary().devin[thread].title, 'Renamed');
+  const target = { computer: computerId(), win: 'devin', windowId: 'backend', threadId: thread };
+  assert.deepEqual((await manageOverviewSession(device, { ...target, action: 'actions' })).actions, ['rename', 'archive']);
+  await manageOverviewSession(device, { ...target, action: 'rename', name: 'Overview title' });
+  assert.equal(overviewSnapshot(device, target).sessions.find(item => item.threadId === thread).title, 'Overview title');
+  await call('sessionManage', { action: 'archive' });
+  assert.ok(!messages.at(-1).list.some(item => item.id === thread));
+  assert.ok(readLibrary().devin[thread].archived);
+  assert.ok(!overviewSnapshot(device, target).sessions.some(item => item.threadId === thread));
+  assert.deepEqual(requests, [
+    ['_cognition.ai/session/rename', { sessionId: 'owned', title: 'Renamed' }],
+    ['_cognition.ai/session/rename', { sessionId: 'owned', title: 'Overview title' }],
+    ['session/archive', { sessionId: 'owned', archived: true }],
+  ]);
 });
 
 test('ACP image capability and accepted receipt control attachment consumption', async () => {

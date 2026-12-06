@@ -184,9 +184,10 @@ export const adapter = {
     const probe = await devinAcp.probe();
     return probe.available && !(await devinAcp.list(selection.project.root)).some(row => row.id === selection.threadId);
   },
-  async discoverWithoutWindow(report) {
+  async discoverAdditionalWindows(report) {
     const status = await devinAcp.probe();
-    if (status.available) return [{ id: 'devin', app: 'devin', title: 'Devin', kind: 'local', windowId: DEVIN_ACP_WINDOW }];
+    if (status.available) return [{ id: 'devin:' + DEVIN_ACP_WINDOW, app: 'devin', title: 'Devin', kind: 'local',
+      windowId: DEVIN_ACP_WINDOW, transportLabel: 'Devin ACP' }];
     report?.push({ app: 'devin', windows: 0, error: status.reason });
     return [];
   },

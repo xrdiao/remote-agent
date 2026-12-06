@@ -11,6 +11,13 @@ import { assertNativeSessionUnclaimedByTask } from '../../session/task-ownership
 import { ConversationRef } from '../../session/binding.mjs';
 import { watchChatUpdates } from '../../agent/updates.mjs';
 import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
+import { acpQuestionCards, acpWaiting, answerAcpElicitation } from './acp-elicitation.mjs';
+import { manageAcpSession } from './acp-session-actions.mjs';
+
+export const acpUiCapabilities = Object.freeze({
+  model: true, queue: true, queueEdit: true, cancel: true, approvals: true, questions: true, permissionReceipt: true,
+  fileReferences: true, editor: true, terminal: true, steer: false, queueNow: false, settings: false, usage: false,
+});
 
 export function createAcpWindowUi({ app, name, windowId, makeBinding, project, runtime, driver, queue,
   unsupported, labels, renderImages = false, effort = false, startView, capabilities, onClaimed, mainContext }) {
@@ -36,15 +43,17 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
         ...(row.tool.rawInput?.command && { cmd: row.tool.rawInput.command }),
         status: row.tool.status, done: ['completed','failed'].includes(row.tool.status) }),
     }));
-    if (turn && turn.binding.deviceId === binding.deviceId)
+    const owned = turn && turn.binding.deviceId === binding.deviceId;
+    if (owned)
       for (const request of turn.pending.values()) {
+        if (request.kind === 'question') continue;
         const choices = request.options.filter(row => ['allow_once','reject_once'].includes(row.kind));
         if (!choices.length) continue;
         items.push({ i: 'permission:' + request.id, k: 'tool', src: app, kind: 'permission', t: request.title,
           b: choices.map(row => row.name || row.optionId), actions: choices.map(row => row.kind === 'allow_once' ? 'once' : 'reject') });
       }
-    return { thread: binding.threadId, items, busy: !!turn && !turn.terminal, waiting: turn?.pending.size ? 'approval' : '',
-      waitingText: [...(turn?.pending.values() || [])].map(request => request.command || request.title).filter(Boolean).join('\n'),
+    return { thread: binding.threadId, items, busy: !!turn && !turn.terminal, ...acpWaiting(turn),
+      questions: owned ? acpQuestionCards(turn, app) : null,
       model: history.config.model?.value || '', ...(effort && { effort: history.config.effort?.value }), permission: history.config.permission?.value,
       permissionMenu: !!history.config.permission, windowed: true, earlier: history.rows.length > count,
       queued, raQueue: true, fileReferences: true, nativeDetails: false, global: [] };
@@ -100,7 +109,8 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     this.acpWindowView = { count: 80, history, draft: '', images };
     rememberSelection(this.deviceId, selection(this));
     this.emit({ t: 'attached', ...selection(this), sel: this.selectionKey(), initial: request.initial === true,
-      title: name, appName: name, ready: true, project: path.basename(workspace), capabilities: { ...capabilities, fileReferences: true, editor: true, terminal: true, attachments: images } });
+      title: name, appName: name, ready: true, project: path.basename(workspace),
+      capabilities: { ...acpUiCapabilities, ...capabilities, attachments: images } });
     await this.setMode(this.mode, true);
   });
 
@@ -191,6 +201,13 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       if (!turn || turn.binding.deviceId !== binding.deviceId) return false;
       await driver.control.cancel(binding, { turn });
       return true;
+    },
+    codexRequest(message) {
+      assertSelection(this, message);
+      const binding = ref(this), turn = runtime.active.get(binding.threadId);
+      answerAcpElicitation(turn, binding, message);
+      runtime.changed(turn);
+      publish(this);
     },
     async click(message) {
       let clicked = false;
@@ -286,7 +303,21 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       this.emit({ t: 'usage', sel: this.selectionKey(), context: this.acpWindowView?.history?.context ?? null, quota: [], limits: [],
         missing: true, detail: name + ' 的 ACP 暂未提供账号额度', automatic: message.automatic ?? message.manual !== true });
     },
-    sessionActions(message) { this.emit({ t: 'sessionActions', app, id: message.id, requestId: message.requestId, actions: [] }); },
+    async sessionActions(message) {
+      const current = ConversationRef.capture(this);
+      assertSelection(this, message);
+      const target = makeBinding(this.deviceId, current.nativeProject, String(message.id || ''));
+      const { actions } = await manageAcpSession(driver, target, 'actions');
+      if (current.isCurrent(this)) this.emit({ t: 'sessionActions', app, id: message.id, requestId: message.requestId, actions });
+    },
+    async sessionManage(message) {
+      const current = ConversationRef.capture(this);
+      assertSelection(this, message);
+      const target = makeBinding(this.deviceId, current.nativeProject, String(message.id || ''));
+      const result = await manageAcpSession(driver, target, message.action, message.name, () => current.assertCurrent(this));
+      if (current.isCurrent(this)) await routes.agents.call(this, { silent: true });
+      return result;
+    },
   };
   const ui = { routes, queue: Object.fromEntries(['read','edit','remove','send'].map(action => [action, function (message) {
     assertSelection(this, message);

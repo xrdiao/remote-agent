@@ -1,9 +1,13 @@
+import { acpQuestionCards, acpWaiting, answerAcpElicitation } from '../shared/acp-elicitation.mjs';
+import { acpUiCapabilities } from '../shared/acp-window-ui.mjs';
+import { manageAcpSession } from '../shared/acp-session-actions.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { safeHomePath, projectList, createProjectFolder } from '../../agent/project-paths.mjs';
 import { watchChatUpdates } from '../../agent/updates.mjs';
 import { ConversationRef } from '../../session/binding.mjs';
 import { rememberSelection } from '../../../lib/auth.mjs';
+import { publishSessionChange } from '../../../lib/session-library.mjs';
 import { uploads, updateUpload, pendingUploads, uploadAttachments, removeUpload, consumePendingUploads } from '../../../lib/uploads.mjs';
 import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
 import { currentOperation, withOperation } from '../../operations.mjs';
@@ -13,6 +17,7 @@ import { agyBinding, createAgyDriver, turnIds } from './driver.mjs';
 import { historyAttachments } from './content.mjs';
 import { agyQueue } from './queue.mjs';
 import { withSessionMutation } from '../../session/mutation.mjs';
+import { assertNativeSessionUnclaimedByTask } from '../../session/task-ownership.mjs';
 import { DESKTOP, DESKTOP_WINDOW, agyDesktop, agyDesktopDriver, desktopBinding } from './desktop/runtime.mjs';
 import { agyDesktopExecutable } from './desktop/launcher.mjs';
 import { requireAgyFusionTools, toolNotReady } from './fusion-mcp.mjs';
@@ -97,12 +102,13 @@ export function agyChat(binding, rows, turn, config = {}, queued = [], count = 8
   });
   const requests = [...(turn?.pending.values() || [])];
   for (const pending of requests) {
+    if (pending.kind === 'question') continue;
     const actions = pending.options.filter(option => ['allow_once','reject_once'].includes(option.kind));
     items.push({ i: 'permission:' + pending.id, k: 'tool', src: AGY, kind: 'permission', t: pending.title, cmd: pending.command,
       b: actions.map(option => option.name), actions: actions.map(option => option.kind === 'allow_once' ? 'once' : 'reject') });
   }
-  return { thread: binding.threadId || '', items, busy: !!turn, waiting: requests.length ? 'approval' : '',
-    waitingText: requests.map(pending => pending.command || pending.title).filter(Boolean).join('\n'),
+  return { thread: binding.threadId || '', items, busy: !!turn, ...acpWaiting(turn),
+    questions: turn?.binding.deviceId === binding.deviceId ? acpQuestionCards(turn, AGY) : null,
     model: config.model?.items.find(row => row.checked)?.label || '', effort: config.effort?.value || '',
     permissionMenu: true, permission: config.permission?.items.find(row => row.checked)?.label, queued,
     windowed: true, earlier: rows.length > count, global: [], raQueue: binding.origin !== 'fusion', fileReferences: true };
@@ -127,7 +133,9 @@ function publish(view, sent) {
 }
 function attached(view, initial = false, materializedFrom) {
   view.emit({ t: 'attached', ...selection(view), title: name, appName: name, project: path.basename(rootOf(view)),
-    ...(isDesktop(view) && { projectRoot: rootOf(view) }),
+    ...(isDesktop(view) ? { projectRoot: rootOf(view) } : {
+      capabilities: { ...acpUiCapabilities, editor: false, effort: true, attachments: true, usage: true },
+    }),
     sel: view.selectionKey(), ready: true, initial, materializedFrom });
 }
 async function bind(view, req) {
@@ -337,6 +345,14 @@ const routes = {
     await agyDriver.control.cancel(binding, { turn });
     publish(this); return true;
   },
+  codexRequest(message) {
+    assertView(this, message);
+    if (isDesktop(this)) throw unsupported();
+    const binding = ref(this), turn = agy.active.get(binding.threadId);
+    answerAcpElicitation(turn, binding, message);
+    agy.changes(turn);
+    publish(this);
+  },
   async click(message) {
     let clicked = false;
     try {
@@ -408,9 +424,26 @@ const routes = {
     routes.attachments.call(this, message);
   },
   async sessionActions(message) {
-    const binding = { ...ref(this), threadId: message.id, nativeSessionId: message.id };
-    const { actions } = await (isDesktop(this) ? agyDesktopDriver : agyDriver).session.manageSession(binding, { action: 'actions' });
-    this.emit({ t: 'sessionActions', app: AGY, id: message.id, requestId: message.requestId, actions });
+    assertView(this, message);
+    const current = ConversationRef.capture(this), desktop = isDesktop(this);
+    const binding = (desktop ? desktopBinding : agyBinding)(this.deviceId, rootOf(this), message.id, 'pwa');
+    const { actions } = await (desktop ? agyDesktopDriver : agyDriver).session.manageSession(binding, { action: 'actions' });
+    if (current.isCurrent(this)) this.emit({ t: 'sessionActions', app: AGY, id: message.id, requestId: message.requestId, actions });
+  },
+  async sessionManage(message) {
+    assertView(this, message);
+    const current = ConversationRef.capture(this), desktop = isDesktop(this);
+    const binding = (desktop ? desktopBinding : agyBinding)(this.deviceId, rootOf(this), message.id, 'pwa');
+    const authorize = () => current.assertCurrent(this);
+    const result = desktop
+      ? await agyDesktopDriver.session.manageSession(binding, { action: message.action, authorize: () => {
+        authorize();
+        assertNativeSessionUnclaimedByTask(binding);
+      } })
+      : await manageAcpSession(agyDriver, binding, message.action, message.name, authorize);
+    if (desktop && result.archived) publishSessionChange(AGY, binding.threadId, { action: 'archive' }, DESKTOP_WINDOW);
+    if (current.isCurrent(this)) await routes.agents.call(this, { silent: true });
+    return result;
   },
 };
 

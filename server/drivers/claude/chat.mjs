@@ -125,5 +125,5 @@ export function claudeChat(ref, rows, { start = 0, tools, turn = null } = {}) {
     performance: perf, generation: perf ? { start: perf.startedAt, end: perf.completedAt } : null,
     waiting: pending?.kind === 'question' ? 'question' : pending ? 'approval' : '',
     waitingText: claudeWaitingText(pending),
-    global: [], queued: [], subagents: [], questions: null, changed: 0 };
+    global: [], queued: [], subagents: [], questions: pending?.kind === 'question' ? { src: 'claude', ids: [pending.id] } : null, changed: 0 };
 }

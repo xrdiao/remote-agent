@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { codexViewIds, codexWindows } from '../../server/drivers/codex/window/index.mjs';
+import { codexViewIds, codexSidebarSockets } from '../../server/drivers/codex/window/discovery.mjs';
 
 const base = 'http://codex-cdp.invalid';
 const socket = id => `ws://codex-cdp.invalid/devtools/page/${id}`;
@@ -62,18 +62,17 @@ function mockCdp(t, inventory, { frames = {}, targetInfos = [], locations = {} }
   return { commands, sockets };
 }
 
-test('discovers a sidebar iframe omitted from /json/list by matching the selected workbench', async t => {
+test('discovers a sidebar iframe omitted from /json/list by matching its workbench', async t => {
   const a = workbench('window-a'), b = workbench('window-b');
   const { commands, sockets } = mockCdp(t, [a, b], {
-    frames: { 'window-a': [sidebar('settings', 'webviewPanel'), sidebar('view-a')] },
+    frames: { 'window-a': [sidebar('settings', 'webviewPanel'), sidebar('view-a')], 'window-b': [] },
     targetInfos: [iframe('view-target-b', sidebar('view-b')), iframe('view-target-a', sidebar('view-a'))],
     locations: { 'view-target-a': sidebar('view-a') },
   });
 
-  const pages = await codexWindows(base, true, a.id);
-  assert.deepEqual(pages.map(row => [row.pageId, row.ws, row.chatWs]), [[a.id, a.webSocketDebuggerUrl, socket('view-target-a')]]);
-  assert.deepEqual(sockets, [a.webSocketDebuggerUrl, socket('view-target-a')]);
-  assert.deepEqual(commands, [[a.id, 'Runtime.evaluate'], [a.id, 'Target.getTargets'], ['view-target-a', 'Runtime.evaluate']]);
+  assert.deepEqual(await codexSidebarSockets(base), [socket('view-target-a')]);
+  assert.deepEqual(sockets, [a.webSocketDebuggerUrl, socket('view-target-a'), b.webSocketDebuggerUrl]);
+  assert.deepEqual(commands, [[a.id, 'Runtime.evaluate'], [a.id, 'Target.getTargets'], ['view-target-a', 'Runtime.evaluate'], [b.id, 'Runtime.evaluate']]);
 });
 
 test('rejects a sidebar target that changed between discovery and attachment', async t => {
@@ -84,18 +83,21 @@ test('rejects a sidebar target that changed between discovery and attachment', a
     locations: { 'view-target-a': sidebar('view-b') },
   });
 
-  assert.equal((await codexWindows(base, true, a.id))[0].chatWs, null);
+  assert.deepEqual(await codexSidebarSockets(base), []);
   assert.equal(codexViewIds.has(a.id), false);
 });
 
-test('keeps the listed sidebar path and skips CDP discovery for window-only scans', async t => {
+test('reuses the verified CDP sidebar when its socket is still listed', async t => {
   const a = workbench('window-a');
   const listed = { url: sidebar('view-a'), webSocketDebuggerUrl: socket('view-target-a') };
-  const { commands, sockets } = mockCdp(t, [a, listed], { frames: { 'window-a': [listed.url] } });
+  const { commands } = mockCdp(t, [a, listed], { frames: { 'window-a': [listed.url] } });
 
-  assert.equal((await codexWindows(base, true, a.id, false))[0].chatWs, null);
-  assert.deepEqual(sockets, []);
-  assert.equal((await codexWindows(base, true, a.id))[0].chatWs, listed.webSocketDebuggerUrl);
-  assert.equal((await codexWindows(base, true, a.id, false))[0].chatWs, listed.webSocketDebuggerUrl);
+  assert.deepEqual(await codexSidebarSockets(base), [listed.webSocketDebuggerUrl]);
+  assert.deepEqual(await codexSidebarSockets(base), [listed.webSocketDebuggerUrl]);
   assert.deepEqual(commands, [[a.id, 'Runtime.evaluate']]);
+});
+
+test('an editor that is not running offers no sidebar sockets', async t => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('connection refused'); });
+  assert.deepEqual(await codexSidebarSockets(base), []);
 });

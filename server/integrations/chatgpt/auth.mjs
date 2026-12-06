@@ -1,4 +1,4 @@
-import { agentDefinitions } from '../../agents/definitions.mjs';
+import { agentDefinitions, sessionTransport } from '../../agents/definitions.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -61,12 +61,14 @@ export function loadPolicy(configPath) {
   for (const s of p.sessions) {
     if (!s || typeof s !== 'object') throw fail('invalid_session_policy');
     const w = workspaces.find(w => w.id === s.workspaceId && w.kind === 'local');
+    const route = sessionTransport(s.app, s.windowId);
+    const needsWindow = agentDefinitions[s.app]?.ui?.chatgpt?.requiresWindow && route?.windowId !== s.windowId;
     if (!s || !alias(s.id) || sessionIds.has(s.id) || !label(s.label) || !w
         || !agentDefinitions[s.app]?.ui?.chatgpt?.read || !permissions(s.permissions,['read','send'])
         || !s.permissions.includes('read') || (s.permissions.includes('send') && !agentDefinitions[s.app]?.ui?.chatgpt?.send)
         || typeof s.threadId !== 'string' || !s.threadId || s.threadId.length > 256 || /[\x00-\x1f]/.test(s.threadId)
         || typeof s.windowId !== 'string' || !s.windowId || s.windowId.length > 2048
-        || (agentDefinitions[s.app]?.ui?.chatgpt?.requiresWindow && (typeof s.win !== 'string' || !s.win))) throw fail('invalid_session_policy');
+        || (needsWindow && (typeof s.win !== 'string' || !s.win))) throw fail('invalid_session_policy');
     sessionIds.add(s.id);
     sessions.push({id:s.id,label:s.label,workspaceId:s.workspaceId,app:s.app,threadId:s.threadId,windowId:s.windowId,win:s.win||s.app,permissions:[...s.permissions]});
   }

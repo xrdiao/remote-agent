@@ -9,13 +9,14 @@ import { agyQueue } from './queue.mjs';
 import { agyDesktopOperations } from './desktop/task.mjs';
 import { DESKTOP } from './desktop/runtime.mjs';
 import { compatibilitySnapshot, warnCompatibility } from '../compatibility.mjs';
+import { acpWaiting } from '../shared/acp-elicitation.mjs';
 
 const reject = (kind, code) => { throw new TaskAdapterError(kind, code); };
 const deviceId = context => typeof context.device === 'string' ? context.device : context.device?.id;
 
 function currentPending(turn, ids) {
   const [request] = turn.pending.values();
-  if (turn.pending.size !== 1) return undefined;
+  if (turn.pending.size !== 1 || request.kind === 'question') return undefined;
   return {
     id: request.id, command: request.command, kind: 'permission', action: request.title, permission: request.title,
     options: request.options.filter(row => ['allow_once', 'reject_once'].includes(row.kind)).map(row => row.name),
@@ -44,7 +45,7 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
     return binding;
   }
   const info = row => ({ title: row.title || '', busy: runtime.active.has(row.sessionId),
-    waiting: runtime.active.get(row.sessionId)?.pending.size ? 'approval' : '', updated: row.updatedAt, transport: AGY_TRANSPORT, routeReason: 'native_acp_session' });
+    waiting: acpWaiting(runtime.active.get(row.sessionId)).waiting, updated: row.updatedAt, transport: AGY_TRANSPORT, routeReason: 'native_acp_session' });
   const session = (context, row) => ({ ...bind(context, { project: row.cwd, threadId: row.sessionId }), session: info(row) });
   const response = (binding, turn, outcome) => {
     const ids = turn.accepted ? turnIds(turn) : { nativeRequestId: turn.requestId };

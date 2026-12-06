@@ -6,6 +6,7 @@ import { createDevinAcpDriver, turnIds, unsupportedAcp } from './driver.mjs';
 import { devinAcpQueue } from './queue.mjs';
 import { compatibilitySnapshot } from '../../compatibility.mjs';
 import { devinAcp, devinProject, devinReplayResult } from './state.mjs';
+import { manageAcpSession } from '../../shared/acp-session-actions.mjs';
 
 const fail = (kind, code) => { throw acpError(kind, code); };
 const scope = context => String(context.auth?.scope || '').split(/\s+/);
@@ -14,7 +15,7 @@ const deviceId = context => typeof context.device === 'string' ? context.device 
 function permission(turn) {
   if (!turn?.accepted || turn.pending.size !== 1) return;
   const [request] = turn.pending.values();
-  if (!request.options.length) return;
+  if (request.kind === 'question' || !request.options.length) return;
   return { kind: 'permission', requestId: request.id, native: {
     id: request.id, command: request.command, action: request.title, permission: request.title,
     options: request.options.map(option => option.optionId),
@@ -204,8 +205,9 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
       return { ...await driver.settings.updateSettings(binding, args.kind, args.value, forWrite(binding, context)), state: 'CONFIRMED' };
     },
     async manageSession(binding, args, context) {
-      binding = await resolved(binding, context, args.action !== 'session_actions');
-      return driver.session.manageSession(binding, { action: args.action === 'session_actions' ? 'actions' : args.session_action });
+      const readOnly = args.action === 'session_actions';
+      binding = await resolved(binding, context, !readOnly);
+      return manageAcpSession(driver, binding, readOnly ? 'actions' : args.session_action, args.name, forWrite(binding, context));
     },
     async readQueue(binding, args, context) {
       const exact = await resolved(binding, context, false);

@@ -97,3 +97,20 @@ test('Antigravity picker caches directory, usage and opened time by transport', 
   link.binding.projectRoot = '/synthetic/other-desktop-project';
   assert.notEqual(desktop[0], keys()[0]);
 });
+
+test('archiving the active Antigravity Desktop conversation keeps its project when returning to an empty chat', () => {
+  const current = { id: 'pc', key: 'pc', win: 'agy', windowId: 'desktop', threadId: 'archived' };
+  const libraryKey = 'desktop-scoped-id';
+  const agentLists = new Map([['pc:agy:desktop', [{ id: current.threadId, libraryKey }]]]);
+  const sent = [];
+  const vmContext = {
+    currentComputer: () => current, agentListKey: () => 'pc:agy:desktop', agentLists,
+    agentThreadKey: row => row.id, agentLibraryKey: row => row.libraryKey,
+    setAgentList: (key, rows) => agentLists.set(key, rows), currentApp: 'agy', sheetKind: null,
+    linkForComputerKey: () => ({ binding: { projectRoot: project } }),
+    send: message => sent.push(JSON.parse(JSON.stringify(message))),
+  };
+  vm.runInNewContext(block(sheets, 'function receiveSessionChange(', 'function agentSessionCommon(')
+    + '\nreceiveSessionChange({ computer: "pc", app: "agy", action: "archive", id: "archived", libraryKey: "desktop-scoped-id" });', vmContext);
+  assert.deepEqual(sent, [{ t: 'attach', id: 'agy', windowId: 'desktop', threadId: '', project: { root: project } }]);
+});

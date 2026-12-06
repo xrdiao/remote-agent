@@ -21,7 +21,8 @@ function questionView(app) {
     querySelectorAll: () => [], setAttribute() {},
   };
   const context = { $: () => bar, document: { body: { classList: { contains: () => false } } }, esc: String,
-    currentApp: app, viewSel: `${app}|window|thread`, questionCompose: null, chatStale: false,
+    currentApp: app, agentNames: { agy: 'Antigravity', cursor: 'Cursor', devin: 'Devin', codex: 'Codex' },
+    viewSel: `${app}|window|thread`, questionCompose: null, chatStale: false,
     selectedConversation: { navigation: null }, lastChat: null, currentComputer: () => ({ id: 'computer' }),
     setQuestionCompose() {}, updateComposeCompact() {}, PRIMARY: /allow/i,
     openCodeQuestionSubmissions: new Map(), restoreOpenCodeAnswers() {}, CSS: { escape: String } };
@@ -87,6 +88,32 @@ test('OpenCode question forms and ACP approvals stay visible in the question bar
     assert.equal(view.bar.classList.contains('show'), true);
     assert.match(view.bar.innerHTML, /Shell command.*data-item="permission:permit".*data-action-id="once"/);
     view.paint({ items });
+    assert.equal(view.bar.classList.contains('show'), false);
+  }
+});
+
+test('Claude and OpenCode show only their current question form, including multiple choices and custom input', () => {
+  const form = { k: 'opencodeQuestion', i: 'question:current', requestID: 'current',
+    questions: [{ header: 'Scope', question: 'Choose', multiple: true, options: [{ label: 'Tests' }, { label: 'Lint' }] }] };
+  for (const app of ['claude', 'opencode']) {
+    const view = questionView(app);
+    view.paint({ waiting: 'question', questions: { src: app, ids: ['current'] }, items: [form, { ...form, requestID: 'old' }] });
+    assert.match(view.bar.innerHTML, /data-opencode-question="current".*type="checkbox".*data-opencode-custom/s);
+    assert.doesNotMatch(view.bar.innerHTML, /data-opencode-question="old"/);
+    view.paint({ items: [form] });
+    assert.equal(view.bar.classList.contains('show'), false);
+  }
+});
+
+test('ACP elicitation and Codex async messages reuse a question card with answer inputs', () => {
+  for (const [app, id] of [['agy', 'acp-question:one'], ['cursor', 'acp-question:two'], ['devin', 'acp-question:three'], ['codex', 'async-message:one']]) {
+    const view = questionView(app);
+    const request = { id, kind: 'question', text: 'Choose scope', submitOnly: true,
+      fields: [{ type: 'text', label: 'Custom answer', value: '' }], buttons: [{ label: 'Tests' }, { label: 'Send' }] };
+    view.paint({ waiting: 'q:', questions: { codex: true, src: app, requests: [request] } });
+    assert.match(view.bar.innerHTML, /<details class="qnCard" open>.*Choose scope.*Custom answer.*data-action="0".*Tests/);
+    assert.equal(view.bar.classList.contains('show'), true);
+    view.paint({ waiting: '', questions: null });
     assert.equal(view.bar.classList.contains('show'), false);
   }
 });

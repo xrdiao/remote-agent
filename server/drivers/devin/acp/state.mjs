@@ -1,3 +1,4 @@
+import { receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
 import { EventEmitter } from 'node:events';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -202,18 +203,22 @@ export class DevinAcpRuntime extends EventEmitter {
     } finally { await this.release(client, devinThread(reply.sessionId)); }
   }
 
-  async changeSession(binding, action, title) {
+  async changeSession(binding, action, title, authorize) {
     const id = binding.threadId;
     if (this.locks.has(id) || this.active.has(id)) throw refused('native_session_claimed');
     this.locks.add(id);
     try {
-      if ((await this.exact(binding)).held) throw refused('native_session_claimed');
+      const row = await this.exact(binding);
+      if (row.held || row.busy || row.archived) throw refused('native_session_claimed');
       const client = await this.connect(), sessionId = devinNativeId(id);
       const method = { rename: '_cognition.ai/session/rename', archive: 'session/archive' }[action];
       if (!method) throw refused('native_operation_unsupported');
+      authorize?.();
       await client.call(method, { sessionId, ...(action === 'rename' ? { title } : { archived: true }) });
       const after = (await this.list(binding.projectPath)).find(item => item.id === id);
-      return { action, confirmed: action === 'rename' ? after?.title === title : after?.archived === true,
+      const confirmed = action === 'rename' ? after?.title === title : !after || after.archived;
+      if (confirmed) this.emit('directory');
+      return { action, confirmed,
         ...(action === 'rename' && { title: after?.title }) };
     } finally { this.locks.delete(id); }
   }
@@ -335,6 +340,11 @@ export class DevinAcpRuntime extends EventEmitter {
   }
 
   permission(client, frame) {
+    if (receiveAcpElicitation(client, frame, id => this.active.get(devinThread(id)), turn => {
+      this.accept(turn);
+      turn.observedAt = Date.now();
+      this.changed(turn);
+    })) return;
     if (frame.method !== 'session/request_permission' || !nativeId(frame.params?.sessionId)) return client.reject(frame.id);
     const turn = this.active.get(devinThread(frame.params.sessionId));
     const toolId = frame.params.toolCall?.toolCallId, options = frame.params.options;
@@ -356,7 +366,7 @@ export class DevinAcpRuntime extends EventEmitter {
   answer(turn, id, decision) {
     const request = turn.pending.get(id);
     const kind = { once: 'allow_once', reject: 'reject_once' }[decision];
-    const choices = request?.options.filter(option => option.kind === kind);
+    const choices = request?.options?.filter(option => option.kind === kind);
     if (!turn.accepted || !this.owns(turn) || choices?.length !== 1 || !kind) throw refused('native_approval_not_current');
     const proof = Promise.withResolvers();
     turn.approvals.set(request.toolId, proof);

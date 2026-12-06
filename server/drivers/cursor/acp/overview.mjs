@@ -1,10 +1,13 @@
+import { acpWaiting } from '../../shared/acp-elicitation.mjs';
 import { fusionSessionKey } from '../../../../lib/session-library.mjs';
 import path from 'node:path';
 import { readLibrary } from '../../../../lib/session-library.mjs';
 import { projectPathAllowed } from '../../../../lib/platform.mjs';
 import { safeHomePath } from '../../../agent/project-paths.mjs';
 import { GROK_TRANSPORT, GROK_WINDOW } from './client.mjs';
-import { grokAcp } from './state.mjs';
+import { grokAcp, grokBinding } from './state.mjs';
+import { grokDriver } from './driver.mjs';
+import { manageAcpSession, previewAcpSession } from '../../shared/acp-session-actions.mjs';
 
 let catalog = [], refreshing, refreshedAt = 0;
 async function refresh() {
@@ -18,6 +21,15 @@ grokAcp.on('change', (_binding, _turn, terminal) => { if (terminal) refreshedAt 
 
 export const grokOverview = {
   refresh, settle: refresh,
+  beforeManage: refresh,
+  preview(device, session, target) {
+    if (session.transport !== GROK_TRANSPORT) return;
+    return previewAcpSession(grokDriver, grokBinding(device, session.workspace, session.threadId), target);
+  },
+  manage(device, session, action, name) {
+    if (session.transport !== GROK_TRANSPORT) return;
+    return manageAcpSession(grokDriver, grokBinding(device, session.workspace, session.threadId), action, name);
+  },
   collect({ selection, selectedThread, excluded, projectId, api, selectionMatches }) {
     if (!selectionMatches(selection, 'cursor', GROK_WINDOW)) return;
     const home = safeHomePath().home, library = readLibrary().cursor || {};
@@ -35,8 +47,7 @@ export const grokOverview = {
       api.sessions.push({ ...window, threadId: row.id, title: row.title || 'Grok',
         transport: GROK_TRANSPORT, transportLabel: 'Grok ACP',
         routeReason: active ? 'grok_acp_writer' : 'grok_acp_directory',
-        busy: !!active, waiting: active && turn.pending.size ? 'approval' : '',
-        waitingText: active ? [...turn.pending.values()].map(request => request.command || request.title).filter(Boolean).join('\n') : '',
+        busy: !!active, ...acpWaiting(active ? turn : null),
         statusKnown: !!turn, observedAt: turn?.observedAt || refreshedAt, actions: [], lastUsed: row.updatedAt,
       });
     }

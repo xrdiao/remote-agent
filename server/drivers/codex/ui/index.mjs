@@ -4,7 +4,7 @@ import { bindConnectionDelivery } from '../../../session/connection-view.mjs';
 import { parseAgentRef } from '../../../../lib/shared-rules.mjs';
 import { Cdp, cdpRead, awaitCdpRead } from '../../../cdp.mjs';
 import { IS_WIN, samePath, localFilePath } from '../../../../lib/platform.mjs';
-import { codexWindows } from '../window/discovery.mjs';
+import { codexSidebarSockets } from '../window/discovery.mjs';
 import { CODEX_CDP_URL } from '../../../config.mjs';
 import { refreshSidebarCatalog } from '../window/catalog.mjs';
 import { publishSessionChange, readLibrary, rememberSessionMessage, rememberSessionStatuses } from '../../../../lib/session-library.mjs';
@@ -123,9 +123,9 @@ function backendCommands() {
 
 async function syncCodexCatalog() {
   // Refresh the extension directory only. RA conversations stay on App Server.
-  const pages = await codexWindows(CODEX_CDP_URL);
-  await Promise.all(pages.filter(page => page.chatWs).map(async page => {
-    const cdp = new Cdp(page.chatWs);
+  const sockets = await codexSidebarSockets(CODEX_CDP_URL);
+  await Promise.all(sockets.map(async socket => {
+    const cdp = new Cdp(socket);
     try {
       await cdp.connect();
       await cdp.evaluate(refreshSidebarCatalog());
@@ -330,6 +330,27 @@ const backendRoutes = {
     });
   },
   async codexRequest(m) {
+    if (typeof m.id === 'string' && m.id.startsWith('async-message:')) {
+      const binding = ConversationRef.capture(this), id = binding.threadId;
+      if (m.sel && m.sel !== binding.key) throw new Error('会话已切换，问题未回答');
+      await codexBackend.runCommand(id, async () => {
+        try {
+          await submitCodexNative({ state: codexBackend, backend: [id, [], 'idle', randomUUID(), null, {
+            resumeProject: binding.nativeProject, question: m,
+            authorize: () => {
+              binding.assertCurrent(this);
+              codexBackend.assertPhoneToolAccess(id, this.deviceId);
+              assertCodexTaskApprovalOwner(id);
+            },
+          }] });
+        } catch (error) {
+          if (error.code === 'CODEX_RPC_TIMEOUT' || error.code === 'CODEX_RPC_DISCONNECTED') error.outcomeUnknown = true;
+          throw error;
+        }
+      });
+      if (binding.isCurrent(this)) backendPublish(this);
+      return;
+    }
     if (codexBackend.requestRows(this.threadId).some(row => row.id === m.id)) {
       if (m.field == null) {
         codexBackend.assertPhoneToolAccess(this.threadId, this.deviceId);

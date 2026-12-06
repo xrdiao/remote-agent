@@ -196,8 +196,8 @@ function showUsageDetails() {
       ${quotaUpdatedAt ? `<p class="hint">额度更新 · ${esc(new Date(quotaUpdatedAt).toLocaleString())}</p>` : ''}
       ${quota.extra ? `<p>额外用量余额 · ${esc(quota.extra)}</p>` : ''}
       ${$('quotaStatus').textContent ? `<p class="hint">${esc($('quotaStatus').textContent)}</p>` : ''}</section></div>
-    <button id="refreshUsage" class="opt" type="button">${I18N.tr('刷新数据')}</button>`);
-  $('refreshUsage').onclick = () => { closeSheet(); status(local ? '正在读取上下文…' : '正在读取额度…'); send({ t: 'usage' }); };
+    ${supportsCapability('usage') ? `<button id="refreshUsage" class="opt" type="button">${I18N.tr('刷新数据')}</button>` : ''}`);
+  if ($('refreshUsage')) $('refreshUsage').onclick = () => { closeSheet(); status(local ? '正在读取上下文…' : '正在读取额度…'); send({ t: 'usage' }); };
 }
 
 function closePerfPanel() {

@@ -320,7 +320,7 @@ async function runAgentMenuAction(id, action, extra, target, entry) {
       const result = await ovManageSession(target, action, extra);
       if (action === 'fork') return feedback('已分叉会话 ' + result.thread_id);
       feedback(action === 'favorite' ? extra.favorite ? '已收藏' : '已取消收藏' : target.fusion
-        ? action === 'rename' ? '已重命名工作台' : action === 'stop' ? '已请求停止工作台' : '已删除工作台' : action === 'rename' ? '已重命名会话' : '已删除／归档会话');
+        ? action === 'rename' ? '已重命名工作台' : action === 'stop' ? '已请求停止工作台' : '已删除工作台' : action === 'rename' ? '已重命名会话' : action === 'close' ? '已关闭会话' : '已删除／归档会话');
     } catch (error) { feedback(error.message, false); }
     finally { pending?.remove(); }
     return;
@@ -400,6 +400,11 @@ $('sheet').addEventListener('click', async e => {
       closeSheet();
       return runAgentMenuAction(id, 'fork', {}, target, entry);
     }
+    if (b.dataset.agentAction === 'close') {
+      if (!await ask(`关闭「${name}」？`, '关闭')) return;
+      closeSheet();
+      return runAgentMenuAction(id, 'close', {}, target, entry);
+    }
     if (b.dataset.agentAction === 'rename') {
       const next = window.prompt(target?.fusion ? I18N.tr('新的工作台名称') : '新的会话名称', name);
       if (!next?.trim()) return;
@@ -431,9 +436,9 @@ $('sheet').addEventListener('click', async e => {
     }
   }
   if ('modelBack' in b.dataset) return requestMenu('model', '读取模型列表…');
-  if ('effortOpen' in b.dataset) return requestMenu('effort', '读取思考强度…');
+  if ('effortOpen' in b.dataset) return requestMenu('effort', '读取思考强度…', b);
   if ('modelDone' in b.dataset) { closeSheet(); return; }
-  if ('speedOpen' in b.dataset) return requestMenu('fast', '读取速度…');
+  if ('speedOpen' in b.dataset) return requestMenu('fast', '读取速度…', b);
   if ('speedId' in b.dataset) {
     if (b.classList.contains('cur')) return;
     if (send({ t: 'pickMenu', kind: 'fast', label: b.dataset.label, name: b.dataset.speedId })) {
@@ -643,8 +648,8 @@ $('sheet').addEventListener('click', async e => {
   else if (b.dataset.voiceEngine) return selectVoiceEngine(b.dataset.voiceEngine);
   else if (act === 'transfer') return openTransfer();
   else if (act === 'model') return requestMenu('model', '读取模型列表…');
-  else if (act === 'mode') return requestMenu('mode', '读取模式列表…');
-  else if (act === 'permission') return requestMenu(currentApp === 'devin' && !lastChat?.permission ? 'mode' : 'permission', '读取权限…');
+  else if (act === 'mode') return requestMenu('mode', '读取模式列表…', b);
+  else if (act === 'permission') return requestMenu(currentApp === 'devin' && !lastChat?.permission ? 'mode' : 'permission', '读取权限…', b);
   else if (act === 'agentsRefresh') return openAgentList(true);
   else if (act === 'projects') return openProjectPicker();
   else if (act === 'projectNewChat') { if (projectEntry?.source === 'computer') ovShowConversation(); closeSheet(); status('正在新建对话…'); return send({ t: 'newProjectChat' }); }

@@ -35,14 +35,14 @@ export function createAgyDriver(runtime = agy, queue) {
         await onCreated?.(exact);
         return receipt('creation', exact, {}, native);
       },
-      async manageSession(binding, { action }) {
+      async manageSession(binding, { action, authorize }) {
         if (action === 'actions') {
           await runtime.readSession(binding);
           const closeSupported = Boolean(runtime.client?.info.agentCapabilities?.sessionCapabilities?.close);
           return { actions: closeSupported ? ['close'] : [], closeSupported, archiveSupported: false };
         }
         if (action !== 'close') throw unsupported();
-        return receipt('close', binding, {}, await runtime.closeSession(binding));
+        return receipt('close', binding, {}, await runtime.closeSession(binding, authorize));
       },
     },
     submission: {

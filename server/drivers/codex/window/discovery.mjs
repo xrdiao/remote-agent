@@ -1,16 +1,8 @@
-import { IS_WIN } from '../../../../lib/platform.mjs';
 import { Cdp } from '../../../cdp.mjs';
 import { editorTargets } from '../../../window-targets.mjs';
 
 // Resolve the sidebar in each local VS Code workspace for optional catalogue refresh.
 export const codexViewIds = new Map();
-function codexFolder(title) {
-  if (IS_WIN) title = String(title || '').replace(/\s+\[(?:Administrator|Administer)\]$/i, '');
-  const parts = String(title || '').replace(/\s+-\s+Visual Studio Code$/, '').split(' - ').map(s => s.trim()).filter(Boolean);
-  if (parts[0] === 'Welcome' && parts.length > 1) return parts[parts.length - 1];
-  return (parts.length > 1 ? parts[parts.length - 1] : parts[0]) || 'Codex';
-}
-
 function codexSidebarKey(url) {
   try {
     const { searchParams } = new URL(url);
@@ -56,35 +48,30 @@ async function workbenchSidebar(wsUrl, viewByKey) {
   }
 }
 
-export async function codexWindows(base, reportErrors = false, pageId = '', bindViews = true) {
-  let targets = [];
+export async function codexSidebarSockets(base) {
+  let targets;
   try {
     targets = await editorTargets(base);
-  } catch (error) {
-    if (reportErrors) throw error;
+  } catch {
     return [];
   }
-  const pages = targets.filter(t => t.type === 'page' && /workbench/.test(t.url || '') && (!pageId || t.id === pageId));
+  const pages = targets.filter(t => t.type === 'page' && /workbench/.test(t.url || ''));
+  const livePages = new Set(pages.map(page => page.id));
+  for (const id of codexViewIds.keys()) if (!livePages.has(id)) codexViewIds.delete(id);
   const viewByKey = new Map();
   for (const v of targets) {
     const key = codexSidebarKey(v.url);
     if (key && v.webSocketDebuggerUrl) viewByKey.set(key, v.webSocketDebuggerUrl);
   }
-  const out = [];
+  const sockets = new Set();
   for (const p of pages) {
     let chatWs = viewByKey.get(codexViewIds.get(p.id));
-    if (bindViews && !chatWs) {
+    if (!chatWs) {
       const view = await workbenchSidebar(p.webSocketDebuggerUrl, viewByKey);
       if (view) codexViewIds.set(p.id, view.key);
       chatWs = view?.chatWs;
     }
-    out.push({
-      pageId: p.id,
-      title: codexFolder(p.title),
-      rawTitle: p.title || '',
-      ws: p.webSocketDebuggerUrl,
-      chatWs: chatWs || null,
-    });
+    if (chatWs) sockets.add(chatWs);
   }
-  return out;
+  return [...sockets];
 }

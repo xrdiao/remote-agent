@@ -1,3 +1,6 @@
+import { acpWaiting } from '../shared/acp-elicitation.mjs';
+import { manageAcpSession } from '../shared/acp-session-actions.mjs';
+import { agyBinding } from './driver.mjs';
 import path from 'node:path';
 import { fusionSessionKey } from '../../../lib/session-library.mjs';
 import { pathKey, projectPathAllowed } from '../../../lib/platform.mjs';
@@ -26,8 +29,10 @@ export const agyOverview = {
   settle: refreshAgyOverview,
   prepareMcp: refreshAgyOverview,
   beforeManage: refreshAgyOverview,
-  async manage(device, row, action) {
-    if (row.transport !== DESKTOP) return action === 'actions' ? { actions: [] } : null;
+  async manage(device, row, action, name) {
+    if (row.transport === AGY_TRANSPORT)
+      return manageAcpSession(agyDriver, agyBinding(device, row.workspace, row.threadId, 'pwa'), action, name);
+    if (row.transport !== DESKTOP) return;
     const binding = desktopBinding(device, row.workspace, row.threadId, 'pwa');
     if (action === 'actions') return agyDesktopDriver.session.manageSession(binding, { action });
     if (!['archive','remove'].includes(action)) throw Error('Antigravity 桌面仅支持原生归档');
@@ -52,9 +57,10 @@ export const agyOverview = {
       const turn = desktop ? undefined : agy.active.get(row.sessionId);
       const native = agyDesktop.active;
       const pending = desktop && native?.binding.threadId === row.sessionId && native.binding.projectPath === row.cwd ? native : turn;
+      const wait = acpWaiting(pending?.binding.projectPath === row.cwd ? pending : null);
       api.sessions.push({ ...project, threadId: row.sessionId, title: row.title || 'Antigravity',
-        busy: desktop ? row.busy : Boolean(turn), waiting: (desktop ? row.waiting : turn?.pending.size) ? 'approval' : '',
-        waitingText: [...(pending?.pending.values() || [])].map(request => request.command || request.title).filter(Boolean).join('\n') || row.waitingText || '',
+        busy: desktop ? row.busy : Boolean(turn), waiting: wait.waiting || (desktop && row.waiting ? 'approval' : ''),
+        waitingText: wait.waitingText || row.waitingText || '',
         statusKnown: desktop || Boolean(turn?.accepted), lastUsed: row.updatedAt, actions: [] });
     }
     api.windows.push(...projects.values());

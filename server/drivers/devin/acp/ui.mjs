@@ -17,7 +17,6 @@ const view = createAcpWindowUi({
   app: 'devin', name: 'Devin', windowId: DEVIN_ACP_WINDOW, makeBinding: devinAcpBinding, project: devinProject,
   runtime: devinAcp, driver: devinAcpDriver, queue: devinAcpQueue, unsupported: unsupportedAcp, labels, renderImages: true,
   startView: () => devinAcp.probe(),
-  capabilities: { model: true, queue: true, queueEdit: true, approvals: true, permissionReceipt: true },
   mainContext(view, required) {
     const run = view.fusionRun;
     if (!run || run.removedAt || run.deviceId !== view.deviceId) return;

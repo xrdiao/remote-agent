@@ -83,9 +83,9 @@ function renderDevices() {
   const opened = new Map([...$('sheet').querySelectorAll('[data-device-group]')].map(el => [el.dataset.deviceGroup, el.open]));
   const invitation = deviceInvitation?.expires > Date.now() ? `<div class="entryInvite"><div class="hint">扫描二维码或打开此链接，再核对下方出现的验证码。10 分钟内有效，不要发给陌生人。</div><div class="entryInviteContent"><canvas id="entryInviteQr" class="entryInviteQr" aria-label="入口授权二维码"></canvas><div class="entryInviteText"><textarea id="entryInviteLink" readonly aria-label="入口授权链接">${esc(deviceInvitation.link)}</textarea><button data-entry-copy>复制授权链接</button></div></div></div>` : '';
   const requests = pendingEntries.map(r => `<div class="entryRequest"><strong>新入口请求 · ${esc(r.name)}</strong><div class="sub">入口 ${esc(r.origin || '未提供来源')} · 归入 ${esc(r.groupName)} · 验证码 <b>${esc(r.code)}</b></div><div class="hint">请与新浏览器显示的验证码核对，确认是你的入口。</div><div class="askBtns"><button data-entry-decide="${esc(r.id)}" data-code="${esc(r.code)}" data-approve="false">拒绝</button><button data-entry-decide="${esc(r.id)}" data-code="${esc(r.code)}" data-approve="true">同意</button></div></div>`).join('');
-  openSheet('devices', `<div class="deviceHead"><h3>已配对设备</h3><div class="listTools" ${removingDevices ? 'inert' : ''}>${listTools()}</div>${removingDevices ? '<div class="hint">正在移除入口…</div>' : confirmation}</div><div class="deviceRows" ${removingDevices ? 'inert' : ''}>${invitation}${requests}` + deviceGroups().map(g => `<details class="deviceGroup" data-device-group="${esc(g.id)}" ${(opened.get(g.id) ?? g.entries.some(d => d.current)) ? 'open' : ''}><summary>${esc(g.name)}<span class="sub">${g.entries.length} 个入口</span></summary><div class="listTools"><button data-entry-invite="${esc(g.id)}">添加入口</button>${listManagement.editing ? `<button data-device-group-rename="${esc(g.id)}">重命名设备</button>` : ''}${g.entries.some(d => d.current) ? '' : `<button data-device-group-remove="${esc(g.id)}">移除设备</button>`}</div>` + g.entries.map(d => `
+  openSheet('devices', `<div class="deviceHead"><h3>已配对设备</h3><div class="listTools" ${removingDevices ? 'inert' : ''}>${listTools()}</div>${removingDevices ? '<div class="hint">正在移除入口…</div>' : confirmation}</div><div class="deviceRows" ${removingDevices ? 'inert' : ''}>${invitation}${requests}` + deviceGroups().map(g => `<details class="deviceGroup" data-device-group="${esc(g.id)}" ${(opened.get(g.id) ?? g.entries.some(d => d.current)) ? 'open' : ''}><summary>${esc(g.name)}<span class="sub">${g.entries.length} 个入口</span></summary><div class="listTools"><button data-entry-invite="${esc(g.id)}">添加入口</button>${listManagement.editing ? `<button data-device-group-rename="${esc(g.id)}">重命名设备</button>` : ''}${g.entries.some(d => d.current) ? '' : `<button class="danger" data-device-group-remove="${esc(g.id)}">移除设备</button>`}</div>` + g.entries.map(d => `
     <${listManagement.editing && !d.current ? 'label' : 'div'} class="opt static ${d.current ? 'cur' : ''}">${listManagement.editing && !d.current ? listCheckbox(d.id) : ''}<span class="lbl">${esc(d.entryName)}<span class="sub">${d.current ? '当前入口 · ' : ''}入口码 ${esc(d.id)} · 配对于 ${when(d.created)} · 最近使用 ${when(d.lastSeen)}</span></span>
-    ${d.current || listManagement.editing ? '' : `<button data-remove="${esc(d.id)}" data-name="${esc(d.name)}">移除</button>`}</${listManagement.editing && !d.current ? 'label' : 'div'}>`).join('')
+    ${d.current || listManagement.editing ? '' : `<button class="danger" data-remove="${esc(d.id)}" data-name="${esc(d.name)}">移除</button>`}</${listManagement.editing && !d.current ? 'label' : 'div'}>`).join('')
     + '</details>').join('') + '<div class="hint">有明确归属标识的入口会自动归组；同名但没有共同标识的旧入口仍分开展示。各入口授权独立。<br>添加新设备：在电脑上运行 npm run pair。<br>开启 Authenticator 二次验证：npm run 2fa。</div></div>');
   $('sheet').querySelector('.deviceRows').scrollTop = scroll;
   drawEntryQr(deviceInvitation?.qr);
@@ -280,7 +280,7 @@ function showHubSettings() {
       target = target !== source && devices.some(row => row.computer_id === target) ? target
         : devices.find(row => row.computer_id !== source)?.computer_id || '';
       const scope = state?.peer_grants?.find(row => row.source === source && row.target === target)?.scope;
-      const revoke = (kind, id) => `<button type="button" data-hub-revoke="${kind}" data-hub-id="${esc(id)}">撤销</button>`;
+      const revoke = (kind, id) => `<button class="danger" type="button" data-hub-revoke="${kind}" data-hub-id="${esc(id)}">撤销</button>`;
       const section = (title, rows, empty) => `<h4 class="pSec">${title}</h4>${rows || `<p class="hint">${empty}</p>`}`;
       content.innerHTML = `${section('电脑', devices.map(row => {
         const capability = row.pwa === 'enabled' ? '可控制' : row.pwa === 'unsupported' ? '需更新中继' : '操控未开启';
@@ -302,7 +302,7 @@ function showHubSettings() {
         <label>权限<select name="scope"><option value="">无</option><option value="ra:read" ${scope === 'ra:read' ? 'selected' : ''}>只读</option>
           <option value="ra:read ra:control" ${scope === 'ra:read ra:control' ? 'selected' : ''}>可控</option></select></label>
         <button type="submit">保存授权</button></form>` : ''}
-      <button class="opt" type="button" id="hubAdminDisconnect"><span class="lbl">断开手机与 Hub</span></button>${adapter}`;
+      <button class="opt danger" type="button" id="hubAdminDisconnect"><span class="lbl">断开手机与 Hub</span></button>${adapter}`;
       const grant = $('hubAdminGrant');
       if (grant) {
         grant.elements.source.onchange = () => { source = grant.elements.source.value; render(); };
@@ -347,7 +347,7 @@ function showComputerHubSettings() {
       <label><input name="control" type="checkbox">允许控制 Agent、文件和终端</label>
       <button type="submit">连接并申请配对</button>
     </form>
-    <div id="hubPairedActions" class="askBtns" hidden><button id="hubDisconnect" type="button">断开本机</button></div>
+    <div id="hubPairedActions" class="askBtns" hidden><button class="danger" id="hubDisconnect" type="button">断开本机</button></div>
     <div id="hubDeviceList"></div>`);
   const connection = $('hubConnectionState');
   const form = $('hubPairForm');

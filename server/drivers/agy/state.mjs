@@ -1,3 +1,4 @@
+import { receiveAcpElicitation } from '../shared/acp-elicitation.mjs';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
@@ -213,7 +214,7 @@ export class AgyRuntime extends EventEmitter {
     return entry.promise;
   }
 
-  async closeSession(ref) {
+  async closeSession(ref, authorize) {
     if (this.active.has(ref.threadId)) throw busy();
     const row = await this.load(ref);
     if (row.tools && ref.origin !== 'fusion') throw agyError('definitely_not_applied', 'native_session_claimed');
@@ -223,6 +224,7 @@ export class AgyRuntime extends EventEmitter {
     // cannot load and write this ID behind that close.
     this.settingWrites.add(ref.threadId);
     try {
+      authorize?.();
       await row.client.request('session/close', { sessionId: row.sessionId });
       this.sessions.delete(row.sessionId);
       await row.tools?.close();
@@ -368,6 +370,11 @@ export class AgyRuntime extends EventEmitter {
   }
 
   requestPermission(client, row) {
+    if (client === this.client && receiveAcpElicitation(client, row, id => this.active.get(id), turn => {
+      this.accept(turn);
+      turn.nativeObservedAt = Date.now();
+      this.changes(turn);
+    })) return;
     if (client !== this.client || row.method !== 'session/request_permission') { client.reject(row.id, -32601); return; }
     const turn = this.active.get(row.params?.sessionId), tool = row.params?.toolCall, options = row.params?.options;
     if (!turn || turn.client !== client || !idValue(tool?.toolCallId) || !Array.isArray(options)
@@ -390,7 +397,7 @@ export class AgyRuntime extends EventEmitter {
 
   answer(turn, id, decision) {
     const request = turn.pending.get(id), active = this.active.get(turn.binding.threadId);
-    if (!request || active !== turn || turn.client !== this.client)
+    if (!request || request.kind !== 'permission' || active !== turn || turn.client !== this.client)
       throw agyError('definitely_not_applied', 'native_approval_not_current');
     const kind = decision === 'once' ? 'allow_once' : decision === 'reject' ? 'reject_once' : '';
     const matches = request.options.filter(row => row.kind === kind);

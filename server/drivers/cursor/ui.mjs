@@ -16,6 +16,7 @@ import { helpersCall, PAGE_SRC } from '../../page/build.mjs';
 import { cursorUsage } from '../../agent/primitives.mjs';
 import { activateQueuedAction } from '../../agent/queued-action.mjs';
 import { ownedProjectWindow, rememberCursorSessionProject, storedProjectSession } from '../../project-windows.mjs';
+import { listWindows } from '../../windows.mjs';
 
 // Phone viewers of the same window share its native menu/thought UI.
 const cursorUiReads = new Map();
@@ -69,6 +70,11 @@ export const navigation = {
     if (backend && request.threadId && !isGrokThread(request.threadId) || window && !backend && isGrokThread(request.threadId))
       throw new Error('Cursor 的后台与桌面会话不能跨传输打开');
     if (backend || isGrokThread(request.threadId)) return request;
+  },
+  async backendAttach(request) {
+    if (this.fusionBinding || request.projectSwitch || request.project || request.threadId || grokAddress(request).window) return;
+    if ((await listWindows(null, 'cursor', { desktopOnly: true })).length) return;
+    if ((await grokAcp.probe()).available) return { ...request, windowId: GROK_WINDOW };
   },
   restoreCompatible(request, saved) {
     const track = value => grokAddress(value).backend || isGrokThread(value.threadId);

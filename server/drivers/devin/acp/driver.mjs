@@ -20,10 +20,13 @@ export function createDevinAcpDriver(runtime = devinAcp) {
         await onCreated?.(exact);
         return { binding: exact, outcome: 'submitted', proof: evidence('creation', exact) };
       },
-      async manageSession(binding, { action }) {
-        if (action !== 'actions') unsupportedAcp();
-        await runtime.exact(binding);
-        return { actions: [] };
+      async manageSession(binding, { action, title, authorize }) {
+        if (action === 'actions') {
+          const row = await runtime.exact(binding);
+          return { actions: row.held || row.busy || row.archived ? [] : ['rename', 'archive'] };
+        }
+        if (!['rename', 'archive'].includes(action)) return unsupportedAcp();
+        return runtime.changeSession(binding, action, title, authorize);
       },
     },
     submission: {

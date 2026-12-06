@@ -176,17 +176,21 @@ test('usage panel spells out unsupported accounts and renders zero correctly', (
   };
   const events = [], sheets = [], usage = source('app/js/sheet-usage.js');
   const code = usage.slice(0, usage.indexOf('function closePerfPanel()'));
+  let supportsUsage = true;
   const ui = vm.runInNewContext(code + '\n({renderQuota, showUsageDetails})', {
     $: node, esc: String, quotaCache: new Map(), quotaKey: () => 'fixture', lastChat: null,
     currentComputer: () => ({ id: 'fixture' }), viewSel: 'agy|backend|fixture', document: { dispatchEvent() {}, addEventListener() {} },
     I18N: { tr: s => s }, isApiApp: () => false, Event, openSheet: (_kind, html) => sheets.push(html),
-    closeSheet() {}, status() {}, send: m => events.push(m),
+    closeSheet() {}, status() {}, send: m => events.push(m), supportsCapability: key => key === 'usage' && supportsUsage,
   });
   ui.renderQuota({ quota: [], limits: [], missing: true, detail: 'No account quota from native source' });
   ui.showUsageDetails();
   assert.match(sheets.at(-1), /No account quota from native source/);
   node('refreshUsage').onclick();
   assert.equal(events[0].t, 'usage');
+  supportsUsage = false;
+  ui.showUsageDetails();
+  assert.doesNotMatch(sheets.at(-1), /id="refreshUsage"/);
   ui.renderQuota({ quota: [], limits: [{ label: '5 小时额度', basis: 'used', pct: 100 }] });
   assert.match(node('quotaMeters').innerHTML, /data-n="0"/);
 });

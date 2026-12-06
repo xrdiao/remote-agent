@@ -475,13 +475,13 @@ async function showCacheSheet() {
   const order = Object.keys(SC_APPS);
   const apps = [...new Set(rows.map(r => r.app))].sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
   const list = apps.map(app => `<div class="pSec">${esc(SC_APPS[app] || app)}</div>` + rows.filter(r => r.app === app).map(({ k, m, title }) =>
-    `<div class="optRow"><button class="opt ${k === SC.key ? 'cur' : ''}" data-sc-noop><span class="lbl">${esc(title)}<span class="sub">${m.n} 条 · ${fmtSize(m.bytes || 0)}</span></span>${k === SC.key ? '<span class="tag">当前</span>' : ''}</button><button data-sc-del="${esc(k)}">清除</button></div>`).join('')).join('');
+    `<div class="optRow"><button class="opt ${k === SC.key ? 'cur' : ''}" data-sc-noop><span class="lbl">${esc(title)}<span class="sub">${m.n} 条 · ${fmtSize(m.bytes || 0)}</span></span>${k === SC.key ? '<span class="tag">当前</span>' : ''}</button><button class="danger" data-sc-del="${esc(k)}">清除</button></div>`).join('')).join('');
   openSheet('cache', `<h3>会话缓存</h3>`
     + `<div class="hint">手机上保存了每个会话的完整对话，重启电脑端也不会丢；只有你清除时才会删除。</div>`
     + (nativeHist() ? '<input id="scQ" type="search" placeholder="搜索所有会话里的对话" style="width:100%;box-sizing:border-box;margin:8px 0"><div id="scResults"></div>' : '')
     + (SC.key ? `<div class="pRow" style="margin:10px 0"><button data-sc="fold">折叠所有轮次</button><button data-sc="unfold">展开所有轮次</button></div>` : '')
     + (list || '<div class="hint">还没有缓存的会话。</div>')
-    + (rows.length ? `<button class="opt" data-sc="clearAll"><span class="lbl">清除全部会话缓存</span></button>` : ''));
+    + (rows.length ? `<button class="opt danger" data-sc="clearAll"><span class="lbl">清除全部会话缓存</span></button>` : ''));
   let t = 0;
   $('scQ')?.addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => scSearch(e.target.value), 250); });
 }
@@ -1022,6 +1022,7 @@ $('qnBar').addEventListener('click', e => {
   if (b) {
     const id = b.dataset.request, n = Number(b.dataset.action);
     const request = qnState?.requests?.find(r => r.id === id);
+    if (!request) return;
     const fields = !id.startsWith('async:') || n === request.buttons.length - 1
       ? [...$('qnBar').querySelectorAll('[data-field]')].filter(el => el.dataset.request === id).map(el => ({ n: Number(el.dataset.field), value: questionFieldValue(el) })) : [];
     sendQuestion({ t: 'codexRequest', id, n, fields, ...(id.startsWith('async:') && n < request.buttons.length - 2 ? { advance: true } : {}) });
@@ -1144,9 +1145,9 @@ function chatQuestionState(chat, stale, app) {
   if (questions?.list?.length && (!questions.src || questions.src === app)
       && (!chat.readonly || app === 'cursor' && questions.id)) return questions;
   if (chat.readonly || !chat.waiting || app === 'fusion') return null;
-  const openCodeIds = questions?.src === 'opencode' ? questions.ids : null;
-  const nativeItems = (chat.items || []).filter(item => app === 'opencode' && item.k === 'opencodeQuestion'
-    && item.requestID && item.questions?.length && (!openCodeIds || openCodeIds.includes(item.requestID))
+  const formIds = questions?.src === app ? questions.ids : null;
+  const nativeItems = (chat.items || []).filter(item => (Array.isArray(formIds) || app === 'opencode') && item.k === 'opencodeQuestion'
+    && item.requestID && item.questions?.length && (!formIds || formIds.includes(item.requestID))
     || item.i?.startsWith?.('permission:') && item.src === app
     && item.b?.length && item.actions?.length === item.b.length);
   return nativeItems.length ? { nativeItems, src: app } : null;
@@ -1201,13 +1202,14 @@ function renderQuestions(qs) {
     const focusKey = focusField ? questionFieldKey(focusField) : null;
     const selection = focusKey ? [focused.selectionStart, focused.selectionEnd] : null;
     const expanded = new Set([...bar.querySelectorAll('.qnDetails[open]')].map(el => el.dataset.question));
-    bar.innerHTML = questionCard(`${qs.src === 'devin' ? 'Devin' : 'Codex'} 等待你${qs.requests.some(r => /^(approval:|devin-permission:)/.test(r.id)) ? '审批' : '回答'}<span class="qnCount">${qs.requests.length} 个请求</span>`, qs.requests.map(r => {
+    const name = agentNames[qs.src || 'codex'] || qs.src || 'Codex';
+    bar.innerHTML = questionCard(`${esc(name)} 等待你${qs.requests.some(r => /^(approval:|devin-permission:)/.test(r.id)) ? '审批' : '回答'}<span class="qnCount">${qs.requests.length} 个请求</span>`, qs.requests.map(r => {
       const lines = r.text.trim().split('\n'), heading = lines.shift();
       const remaining = lines.join('\n').trim();
       return `<section class="qnRequest"><div class="qnQ">${esc(heading)}</div>`
       + (remaining ? `<details class="qnDetails" data-question="${esc(r.id)}" ${expanded.has(r.id) ? 'open' : ''}><summary>展开问题详情</summary>${esc(remaining)}</details>` : '')
       + (r.id.startsWith('async:') ? `<div class="qnOpts">${r.buttons.slice(0, -2).map((b, n) => `<button class="qnOpt ${b.selected ? 'on' : ''}" data-request="${esc(r.id)}" data-action="${n}" aria-pressed="${!!b.selected}" ${b.disabled ? 'disabled' : ''}>${esc(b.label)}</button>`).join('')}</div>` : '')
-      + r.fields.map((f, n) => qs.src === 'devin' && f.options
+      + r.fields.map((f, n) => (qs.src === 'devin' || r.kind === 'question') && f.options
         ? `<fieldset class="qnOpts qnChoices" data-request="${esc(r.id)}" data-field="${n}" data-multiple="${!!f.multiple}"><legend class="qnHint">${esc(f.label)}</legend>${f.options.filter(o => o.value !== '').map(o => `<label class="qnOpt"><input type="${f.multiple ? 'checkbox' : 'radio'}" name="${esc(JSON.stringify([r.id, n]))}" value="${esc(o.value)}" ${(f.multiple ? f.value.includes(o.value) : o.value === f.value) ? 'checked' : ''}><span>${esc(o.label)}</span></label>`).join('')}</fieldset>`
         : `<label class="qnFree">${esc(f.label)}${f.options ? `<select data-request="${esc(r.id)}" data-field="${n}"${f.multiple ? ' multiple' : ''}>${f.options.map(o => `<option value="${esc(o.value)}" ${(f.multiple ? f.value.includes(o.value) : o.value === f.value) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>` : `<input data-request="${esc(r.id)}" data-field="${n}" type="${f.type === 'password' ? 'password' : 'text'}" value="${esc(f.value)}"${r.id.startsWith('async:') ? ' enterkeyhint="send"' : ''}>`}</label>`).join('')
       + `<div class="qnAct">${r.buttons.map((b, n) => r.id.startsWith('async:') && n < r.buttons.length - 2 ? '' : `<button data-request="${esc(r.id)}" data-action="${n}" aria-pressed="${!!b.selected}" ${b.disabled ? 'disabled' : ''}>${esc(b.label)}</button>`).join('')}</div></section>`; }).join(''), open);
@@ -2179,9 +2181,9 @@ document.addEventListener('keydown', e => {
   e.target.click();
 });
 
-$('pickMode').onclick = () => requestMenu('mode', '读取模式列表…');
+$('pickMode').onclick = () => requestMenu('mode', '读取模式列表…', $('pickMode'));
 $('pickModel').onclick = () => requestMenu('model', '读取模型列表…');
-$('pickPerm').onclick = () => requestMenu('permission', '读取权限…');
+$('pickPerm').onclick = () => requestMenu('permission', '读取权限…', $('pickPerm'));
 function showCodexSkills(rows, input = composerInput()) {
   openSheet('skills', '<h3>Skill · 技能</h3><input id="skillSearch" placeholder="搜索技能" style="width:100%;box-sizing:border-box;margin-bottom:8px"><div id="skillRows"></div>');
   const paint = () => {
@@ -2296,7 +2298,7 @@ function renderCodexGoal(message) {
     ${panel.version === undefined ? '' : `<form id="codexGoalForm"><label for="codexGoalObjective">目标</label><textarea id="codexGoalObjective" rows="4" maxlength="4000" required style="box-sizing:border-box;width:100%" placeholder="描述要达到的结果">${esc(objective)}</textarea>
     <div class="askBtns"><button data-goal-action="set" type="submit">${goal ? '保存目标' : '开始目标'}</button></div></form>`}
     <div class="askBtns">${goal?.status === 'active' ? '<button type="button" data-goal-action="pause">暂停</button>' : ''}
-    ${canResume ? '<button type="button" data-goal-action="resume">恢复</button>' : ''}${goal ? '<button type="button" data-goal-action="clear">清除目标</button>' : ''}
+    ${canResume ? '<button type="button" data-goal-action="resume">恢复</button>' : ''}${goal ? '<button class="danger" type="button" data-goal-action="clear">清除目标</button>' : ''}
     <button type="button" data-goal-action="read">刷新</button></div>`);
   if ($('codexGoalForm')) $('codexGoalForm').onsubmit = event => { event.preventDefault(); requestCodexGoal('set', $('codexGoalObjective').value); };
   for (const button of $('sheet').querySelectorAll('[data-goal-action]:not([data-goal-action="set"])'))

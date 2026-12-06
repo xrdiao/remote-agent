@@ -114,8 +114,10 @@ function receiveSessionChange(message) {
   }
   if (sheetKind === 'agents' && currentApp === message.app) renderAgentList();
   if (message.action !== 'rename' && currentApp === message.app && here.threadId === message.id
-      && (!message.libraryKey || current?.libraryKey === message.libraryKey))
-    send({ t: 'attach', id: here.win, windowId: here.windowId, threadId: '' });
+      && (!message.libraryKey || current?.libraryKey === message.libraryKey)) {
+    const root = linkForComputerKey(here.key)?.binding?.projectRoot;
+    send({ t: 'attach', id: here.win, windowId: here.windowId, threadId: '', ...(root && { project: { root } }) });
+  }
 }
 function agentSessionCommon(record, now) {
   const at = record.lastMessageAt;
@@ -206,7 +208,7 @@ function windowEntryCurrent(entry, entries) {
   if (entry.windowId) return entry.windowId === currentId;
   return !entries.some(row => row.app === entry.app && row.windowId && row.windowId === currentId);
 }
-function showWindows() {
+function showWindows(anchor) {
   const { entries, missingAgents } = windowEntries();
   entries.sort((a, b) => a.app.localeCompare(b.app));
   // A re-render replaces every row; if a windows/plans emit lands mid-press it swallows the
@@ -221,7 +223,8 @@ function showWindows() {
     return `<button class="opt ${windowEntryCurrent(w, entries) ? 'cur' : ''}" data-win="${esc(w.id)}"><span class="optLogo" data-logo="${esc(w.app)}"></span><span class="lbl">${esc(software)}${plan}</span>${w.windowId ? '' : `<span data-latency="${esc(w.id)}">${latencyMarkup(w.id)}</span>`}</button>`;
   }).join('');
   const launchRow = missingAgents.length ? `<button class="opt" data-launch-missing="${missingAgents.join(',')}"><span class="lbl">${I18N.tr('启动未打开的 Agent')}<span class="sub">${esc(missingAgents.map(a => agentNames[a]).join(I18N.lang === 'en' ? ', ' : '、'))}</span></span><span>›</span></button>` : '';
-  openSheet('windows', `<h3>切换 Agent</h3>${rows || `<div class="hint">${I18N.tr('暂无可用 Agent')}</div>`}${launchRow}`);
+  openSheet('windows', `<h3>切换 Agent</h3>${rows || `<div class="hint">${I18N.tr('暂无可用 Agent')}</div>`}${launchRow}`,
+    anchor ? { anchor, placement: 'popover' } : undefined);
   measureLatency(entries.filter(w => !w.windowId).map(w => w.id));
 }
 
@@ -290,7 +293,7 @@ $('rail')?.addEventListener('click', e => {
     if (currentFusionRun()) { fusionPanelOpen = true; fusionPanelCollapsed = false; readFusionView(currentFusionRun().computer, currentFusionRun().id, 'tasks'); }
     else { ovBackToBoard(); ovMove({ level: 'fusion', proj: null, open: null }); }
   }
-  else if (act === 'windows') { send({ t: 'windows' }); showWindows(); }
+  else if (act === 'windows') { send({ t: 'windows' }); showWindows(b); }
   else if (act === 'computers') showComputers();
   else if (act === 'agents') openAgentList();
   else if (act === 'editor') startEditor();
@@ -396,7 +399,7 @@ function foldSection(name, inner, open, count, key) {
 function agentFilterSlider(filters) {
   return `<div class="agentSessionFilter${filters.session === 'common' ? ' common' : ''}" role="group" aria-label="会话筛选">${Object.entries(agentFilterLabels).map(([value, text]) => `<button type="button" aria-pressed="${filters.session === value}" data-agent-filter-value="${value}">${text}</button>`).join('')}</div>`;
 }
-function showAgentActions(id, title, actions = null, target = null) {
+function showAgentActions(id, title, actions = null, target = null, anchor) {
   agentActionTarget = target;
   const current = !target && (agentLists.get(agentListKey()) || []).find(a => a.id === id);
   const codexThread = (target ? target.app === 'codex' : currentAppName === 'Codex') && String(id).startsWith('thread:');
@@ -411,12 +414,13 @@ function showAgentActions(id, title, actions = null, target = null) {
       ? '<button class="opt" data-agent-action="read"><span class="lbl">已读</span></button>' : '',
     `<button class="opt" data-agent-action="favorite" data-agent-action-id="${esc(id)}"${disabled}><span class="lbl">${target ? favorite ? '取消收藏' : '收藏' : favorite ? '取消常用' : '设置为常用'}</span></button>`,
     codexThread ? `<button class="opt" data-agent-action="copyLink" disabled aria-busy="${!target?.off}"><span class="lbl">复制会话链接</span></button>` : '',
-    ...(actions || (codexThread ? ['rename', 'archive'] : [])).map(action => `<button class="opt" data-agent-action="${action}" data-agent-action-id="${esc(id)}" data-agent-action-title="${esc(title)}"${nativeDisabled}><span class="lbl">${fusion ? I18N.tr(({ tasks: '查看任务', config: '工作台设置', rename: '重命名', stop: '停止工作台', remove: '删除工作台' })[action]) : action === 'rename' ? '重命名' : action === 'delete' ? '删除' : action === 'fork' ? '分叉会话' : codexThread ? '删除／归档' : '归档'}</span></button>`),
+    ...(actions || (codexThread ? ['rename', 'archive'] : [])).map(action => `<button class="opt${['delete', 'archive', 'remove'].includes(action) ? ' danger' : ''}" data-agent-action="${action}" data-agent-action-id="${esc(id)}" data-agent-action-title="${esc(title)}"${nativeDisabled}><span class="lbl">${fusion ? I18N.tr(({ tasks: '查看任务', config: '工作台设置', rename: '重命名', stop: '停止工作台', remove: '删除工作台' })[action]) : ({ rename: '重命名', delete: '删除', fork: '分叉会话', close: '关闭会话' })[action] || (codexThread ? '删除／归档' : '归档')}</span></button>`),
     target?.off ? '<div class="hint">电脑离线，连接后可管理会话</div>' : target?.dormant ? '<div class="hint">项目窗口已关闭，打开对话后可重命名或归档／删除</div>' : actions === null && !codexThread ? '<div class="hint">正在读取会话操作…</div>' : '',
   ].filter(Boolean).join('');
   const owner = (target ? `<div class="hint">${esc(ovCompName(target.comp))} · ${esc(target.projName)} · ${esc(ovAgName(target))}</div>` : '')
     + (fusion && target.removal ? `<div class="hint">${I18N.tr('原生会话清理')} ${target.removal.done}/${target.removal.total}${target.removal.error ? `<br>${esc(target.removal.target.app)} · ${esc(target.removal.target.label || I18N.tr('主 Agent'))}：${esc(I18N.tr(target.removal.error))}` : ''}</div>` : '');
-  openSheet('agent-actions', `<h3>${esc(title)}</h3>${owner}${rows || '<div class="hint">没有可用操作。</div>'}`);
+  openSheet('agent-actions', `<h3>${esc(title)}</h3>${owner}${rows || '<div class="hint">没有可用操作。</div>'}`,
+    anchor ? { anchor, placement: 'popover' } : undefined);
   if (codexThread && !target?.off) {
     const requestId = ++agentActionRequest;
     const copyTarget = target || { comp: currentComputer().id, win: 'codex', windowId: id.split(':')[1], threadId: agentThreadKey({ id }, 'codex') };
@@ -577,7 +581,7 @@ $('sheet').addEventListener('click', async e => {
     return;
   }
   if (b.dataset.agentMenu) {
-    showAgentActions(b.dataset.agentMenu, b.dataset.agentMenuTitle || '会话操作');
+    showAgentActions(b.dataset.agentMenu, b.dataset.agentMenuTitle || '会话操作', null, null, b);
     return;
   }
   if (b.dataset.agentFilterValue) {
@@ -587,7 +591,7 @@ $('sheet').addEventListener('click', async e => {
 });
 $('title').onclick = () => {
   if (document.body.matches('.split')) return openAgentList();
-  send({ t: 'windows' }); showWindows();
+  send({ t: 'windows' }); showWindows($('title'));
 };
 
 function showAgentManager(refresh = false) {

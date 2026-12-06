@@ -22,7 +22,9 @@ const missing = new Set(['grok_acp_executable_unavailable', 'grok_acp_executable
 
 function pendingPermission(turn) {
   if (!turn?.accepted || turn.pending.size !== 1) return;
-  const [request] = turn.pending.values(), ids = idsFor(turn);
+  const [request] = turn.pending.values();
+  if (request.kind === 'question') return;
+  const ids = idsFor(turn);
   return { kind: 'permission', requestId: request.id, native: {
     id: request.id, command: request.command, action: request.title, permission: request.title,
     options: request.options.map(option => option.optionId),

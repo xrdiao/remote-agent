@@ -1,3 +1,4 @@
+import { receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -356,6 +357,11 @@ export class GrokAcpRuntime extends EventEmitter {
   }
 
   permission(client, frame) {
+    if (receiveAcpElicitation(client, frame, id => this.active.get(prefix + id), turn => {
+      this.accept(turn);
+      turn.observedAt = Date.now();
+      this.changed(turn);
+    })) return;
     if (frame.method !== 'session/request_permission') return client.reject(frame.id);
     const raw = frame.params?.sessionId, turn = nativeGrokId(raw) && this.active.get(prefix + raw);
     const wireId = frame.id, tool = frame.params?.toolCall, list = frame.params?.options;
@@ -399,7 +405,7 @@ export class GrokAcpRuntime extends EventEmitter {
 
   answer(turn, id, decision) {
     const request = turn.pending.get(id), kind = { once: 'allow_once', reject: 'reject_once' }[decision];
-    const choices = request?.options.filter(row => row.kind === kind);
+    const choices = request?.options?.filter(row => row.kind === kind);
     if (!this.owns(turn) || !turn.accepted || choices?.length !== 1 || !kind)
       throw refused('native_approval_not_current');
     const progress = Promise.withResolvers();

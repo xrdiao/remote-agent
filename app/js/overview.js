@@ -1076,9 +1076,9 @@ async function ovManageSession(r, action, extra = {}) {
     return value;
   } finally { ovBusy.delete(r.key); ovRender(); }
 }
-function ovShowScope() {
+function ovShowScope(anchor) {
   const entries = [{ id: '', name: ovT('全部电脑') }, ...ovList];
-  openSheet('ov-scope', `<h3>${ovT('电脑范围')}</h3>${entries.map(e => `<button type="button" class="opt${(ovS.comp || '') === e.id ? ' cur' : ''}" data-ov-scope-choice="${esc(e.id)}" aria-pressed="${(ovS.comp || '') === e.id}"><span class="lbl ovRaw">${esc(e.name)}</span>${e.id ? `<span class="ov-scope-state ${ovOn(e) ? 'online' : ''}" aria-label="${ovOn(e) ? ovT('在线') : ovComputerStatus(e) === 'offline' ? ovT('离线') : ''}"></span>` : ''}</button>`).join('')}`);
+  openSheet('ov-scope', `<h3>${ovT('电脑范围')}</h3>${entries.map(e => `<button type="button" class="opt${(ovS.comp || '') === e.id ? ' cur' : ''}" data-ov-scope-choice="${esc(e.id)}" aria-pressed="${(ovS.comp || '') === e.id}"><span class="lbl ovRaw">${esc(e.name)}</span>${e.id ? `<span class="ov-scope-state ${ovOn(e) ? 'online' : ''}" aria-label="${ovOn(e) ? ovT('在线') : ovComputerStatus(e) === 'offline' ? ovT('离线') : ''}"></span>` : ''}</button>`).join('')}`, { anchor, placement: 'popover' });
   $('sheet').querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
 }
 function ovShowComputerDiff(id) {
@@ -1099,12 +1099,12 @@ $('sheet').addEventListener('click', e => {
     if (row) ovOpen(ovTarget(row), true);
   }
 });
-function ovSessionMenu(key) {
+function ovSessionMenu(key, anchor) {
   const r = ovRecs().find(r => r.key === key) || fusionWorkbenchRecords().find(r => r.key === key);
   if (!r) return;
-  if (r.fusion) return showAgentActions(r.threadId, r.title, ['tasks', 'config', 'rename', 'stop', 'remove'], r);
+  if (r.fusion) return showAgentActions(r.threadId, r.title, ['tasks', 'config', 'rename', 'stop', 'remove'], r, anchor);
   const id = r.app === 'codex' ? `thread:${r.windowId}:${r.threadId}` : r.threadId;
-  showAgentActions(id, r.title, null, r);
+  showAgentActions(id, r.title, null, r, anchor);
 }
 function ovMarkRead(key, run) {
   const marker = ovFailureMarker(run);
@@ -1367,13 +1367,14 @@ $('overview').addEventListener('pointerdown', e => {
   const card = e.target.closest('[data-ov-session], [data-ov-menu]');
   if (!card || ovBatch || e.button !== 0 || e.target.closest('button, summary, input, textarea, a, [contenteditable], .ov-now, .ov-run-tools, .ov-attachments')) return;
   const key = card.dataset.ovSession || card.dataset.ovMenu;
-  ovHold = { x: e.clientX, y: e.clientY, timer: setTimeout(() => {
+  const anchor = { x: e.clientX, y: e.clientY };
+  ovHold = { ...anchor, timer: setTimeout(() => {
     ovHeld = key; ovCancelHold();
     const row = ovRecs().find(r => r.key === key);
     if (ovS.allSessions && ovCanManage(row)) {
       ovStartBatch();
       ovSelectSession(row);
-    } else ovSessionMenu(key);
+    } else ovSessionMenu(key, anchor);
   }, 500) };
 });
 $('overview').addEventListener('pointermove', e => {
@@ -1416,8 +1417,8 @@ $('overview').addEventListener('click', e => {
       else input?.focus();
       return;
     }
-    case 'session-menu': return ovSessionMenu(id);
-    case 'scope': return ovShowScope();
+    case 'session-menu': return ovSessionMenu(id, el);
+    case 'scope': return ovShowScope(el);
     case 'status': return ovMove({ status: v, open: null });
     case 'lane': case 'jump': return ovFocusSession(id);
     case 'fold':
