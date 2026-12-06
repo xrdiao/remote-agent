@@ -17,6 +17,7 @@ function browser(globals = {}) {
   const values = new Map(), nodes = new Map();
   const element = () => ({ addEventListener: noop, setAttribute: noop, querySelectorAll: () => [], isConnected: true });
   const context = vm.createContext({
+    registerSheetLifecycle() {},
     URL, URLSearchParams, AbortController, AbortSignal, TextEncoder, atob, performance, setTimeout, clearTimeout,
     addEventListener: noop,
     window: { addEventListener: noop }, navigator: { userAgent: '', onLine: true },

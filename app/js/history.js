@@ -1018,7 +1018,8 @@ itemsEl.addEventListener('click', e => {
 $('taskChip').onclick = () => showTasks();
 itemsEl.addEventListener('toggle', e => { const id = e.target.dataset.task; if (id) e.target.open ? taskOpen.add(id) : taskOpen.delete(id); }, true);
 // Only the active selection can submit native interactions.
-let qnSig = '', qnState = null, qnView = '';
+let qnSig = '', qnState = null, qnView = '', qnGroup = '';
+const questionFolds = new Map();
 const questionSubmissions = new Map(), permissionSubmissions = new Map();
 function questionScope() {
   const computer = currentComputer();
@@ -1113,8 +1114,15 @@ function renderQuestions(qs) {
     ...(value?.list?.length ? [listQuestionKey(value)] : []),
   ];
   const keys = cards(qs), known = new Set(cards(qnState));
-  const viewChanged = qnView !== scopeKey;
-  const open = viewChanged || keys.some(key => !known.has(key)) || bar.querySelector('.qnCard')?.open !== false;
+  const viewChanged = qnView !== scopeKey, previousCard = bar.querySelector('.qnCard');
+  if (previousCard && qnGroup) {
+    questionFolds.delete(qnGroup);
+    questionFolds.set(qnGroup, previousCard.open);
+    if (questionFolds.size > 24) questionFolds.delete(questionFolds.keys().next().value);
+  }
+  qnGroup = keys.length ? JSON.stringify([scope, [...keys].sort()]) : '';
+  const open = questionFolds.get(qnGroup)
+    ?? (viewChanged || keys.some(key => !known.has(key)) || previousCard?.open !== false);
   qnView = scopeKey;
   qnState = qs;
   if (!chatStale && !selectedConversation.navigation)
@@ -2099,7 +2107,7 @@ document.addEventListener('keydown', e => {
 });
 
 $('pickMode').onclick = () => requestMenu('mode', '读取模式列表…', $('pickMode'));
-$('pickModel').onclick = () => requestMenu('model', '读取模型列表…');
+$('pickModel').onclick = () => requestMenu('model', '读取模型列表…', $('pickModel'));
 $('pickPerm').onclick = () => requestMenu('permission', '读取权限…', $('pickPerm'));
 function showCodexSkills(rows, input = composerInput()) {
   openSheet('skills', '<h3>Skill · 技能</h3><input id="skillSearch" placeholder="搜索技能" style="width:100%;box-sizing:border-box;margin-bottom:8px"><div id="skillRows"></div>');

@@ -43,6 +43,7 @@ function receiveRelayEvent(link, event, handshake) {
     const tab = $('sheet').querySelector('[data-computer-app][aria-pressed="true"]');
     if (tab?.dataset.computerId === expectedId) showComputerActions(expectedId, tab.dataset.computerApp);
   }
+  if (!link.receive) retireBackgroundSettingReply(socket, m);
   if (link.receive) link.receive(m);
   else if (m.t === 'sent') confirmSent(m, true, link.expectedId);
   else if (m.t === 'sendFailed') receiveSendFailure(m, link.expectedId, false);
@@ -126,7 +127,7 @@ function receiveForegroundEvent(link, m, resumed = false) {
   }
   else if (m.t === 'projectReady') receiveProjectReady(m);
   else if (m.t === 'docs') showDocs(m);
-  else if (m.t === 'settings') { if (m.codex && m.requestId !== codexSettingsRequest) return; finishPending(['正在读取设置…', '正在修改…', '正在保存指令…']); m.codex ? showCodexSettings(m) : showSettings(m.sections || [], m.nav || [], m.current || '', m.choices || []); }
+  else if (m.t === 'settings' || m.t === 'params') receiveSettingSheet(m);
   else if (m.t === 'codexAccount') {
     if (currentApp === 'codex' && m.sel === viewSel) applyCodexAccount(m);
   }
@@ -139,7 +140,7 @@ function receiveForegroundEvent(link, m, resumed = false) {
     if (!m.automatic) finishPending(['正在读取额度…', '正在读取上下文…']);
   }
   else if (m.t === 'fastState') {
-    if (m.sel && m.sel !== viewSel) return;
+    if (m.sel !== viewSel || selectedConversation.navigation) return;
     for (const [key, cached] of menuCache) {
       if (!key.startsWith(menuCachePrefix())) continue;
       cached.fast = m.fast;
@@ -159,20 +160,7 @@ function receiveForegroundEvent(link, m, resumed = false) {
     finishPending(['设置中…', '正在修改…']);
   }
   else if (m.t === 'menuPicked') finishModelPick(m);
-  else if (m.t === 'menu') {
-    if (m.sel && viewSel && m.sel !== viewSel) return;
-    if (m.requestId != null && (m.requestId !== menuRequest || m.requestId !== menuPending?.requestId
-      || m.kind !== menuPending.kind || menuPending.sel !== viewSel)) return;
-    if (m.error) return showMenuError(m.kind, m.error);
-    if (m.requestId != null) menuPending = null;
-    if (currentApp === 'codex' && m.modelItems && m.effortItems) {
-      lruPut(menuCache, menuCacheKey('model'), { ...m, kind: 'model', items: m.modelItems }, 24);
-      lruPut(menuCache, menuCacheKey('effort'), { ...m, kind: 'effort', items: m.effortItems }, 24);
-    } else lruPut(menuCache, menuCacheKey(m.kind), m, 24);
-    if (m.requestId == null && !(sheetKind === 'menu' && menuSheetKind === m.kind)) return;
-    showMenu(m.kind, m.items, m.max, m.fusion, m.fast, m.model, false, m.pricing);
-  }
-  else if (m.t === 'params') showParams(m);
+  else if (m.t === 'menu') receiveMenu(m);
   else if (m.t === 'changes') showChanges(m);
   else if (m.t === 'file') { if (m.requestId === fileRequestId && readingFile?.source.isCurrent()) showFile(m); }
   else if (m.t === 'fileMarks') {

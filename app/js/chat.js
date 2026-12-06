@@ -69,7 +69,16 @@ const nativeCardStates = new Map();
 const nativeCardKey = (scope, id) => JSON.stringify([...scope, id]);
 const nativeCardHtml = (id, body) => `<section class="qnRequest native-interaction" data-native-card="${esc(id)}"><fieldset data-native-controls aria-label="${I18N.tr('原生交互')}">${body}</fieldset><div class="qnHint" data-native-status role="status"></div></section>`;
 function nativeCardInputs(card) { return [...card.querySelectorAll('input, select, textarea')]; }
-function nativeInputKey(input) { return JSON.stringify([input.type, input.name, input.dataset.field, input.dataset.qi, input.dataset.oi, input.matches('[data-opencode-custom]')]); }
+function nativeInputKey(input) {
+  const choice = input.type === 'radio' || input.type === 'checkbox';
+  return JSON.stringify([input.type, input.name, input.dataset.field, input.dataset.qi, input.dataset.oi,
+    input.dataset.opencodeCustom, choice ? input.value : null]);
+}
+function nativeCardState(card) {
+  const key = card.nativeKey;
+  if (!nativeCardStates.has(key)) nativeCardStates.set(key, {});
+  return nativeCardStates.get(key);
+}
 function readNativeInput(input) {
   if (input.type === 'radio' || input.type === 'checkbox') return input.checked;
   if (input.multiple) return [...input.selectedOptions].map(option => option.value);
@@ -81,24 +90,22 @@ function writeNativeInput(input, value) {
   else input.value = value;
 }
 function captureNativeCard(card, input) {
-  const fields = nativeCardInputs(card);
-  const state = nativeCardStates.get(card.nativeKey) || {};
+  const state = nativeCardState(card);
   state.draft ||= new Map();
-  for (const [index, field] of fields.entries()) {
+  for (const field of nativeCardInputs(card)) {
     if (field === input || input.type === 'radio' && field.type === 'radio' && field.name === input.name)
-      state.draft.set(index, { key: nativeInputKey(field), value: readNativeInput(field), choice: field.value });
+      state.draft.set(nativeInputKey(field), readNativeInput(field));
   }
-  nativeCardStates.set(card.nativeKey, state);
   for (const mirror of document.querySelectorAll('[data-native-card]'))
     if (mirror !== card && mirror.nativeKey === card.nativeKey) restoreNativeCard(mirror, state);
 }
 function restoreNativeCard(card, state) {
-  for (const [index, input] of nativeCardInputs(card).entries()) {
-    const draft = state?.draft?.get(index);
-    if (draft?.key !== nativeInputKey(input)) continue;
-    if ((input.type === 'radio' || input.type === 'checkbox') && draft.choice !== input.value) continue;
-    if (input.tagName === 'SELECT' && !input.multiple && ![...input.options].some(option => option.value === draft.value)) continue;
-    writeNativeInput(input, draft.value);
+  for (const input of nativeCardInputs(card)) {
+    const key = nativeInputKey(input);
+    if (!state?.draft?.has(key)) continue;
+    const value = state.draft.get(key);
+    if (input.tagName === 'SELECT' && !input.multiple && ![...input.options].some(option => option.value === value)) continue;
+    writeNativeInput(input, value);
   }
   paintNativeCardStatus(card, state);
 }
@@ -118,11 +125,17 @@ function bindNativeCards(root, scope, focus) {
     card.oninput = card.onchange = event => {
       if (event.target.matches('input, select, textarea')) captureNativeCard(card, event.target);
     };
+    const details = card.querySelector('.qnDetails');
+    if (details) {
+      const state = nativeCardStates.get(key);
+      if (state?.expanded != null) details.open = state.expanded;
+      details.ontoggle = () => { if (details.isConnected) nativeCardState(card).expanded = details.open; };
+    }
     if (focus?.key === key && !nativeCardLocked(nativeCardStates.get(key))) {
-      const input = nativeCardInputs(card)[focus.index];
-      if (input && nativeInputKey(input) === focus.field) {
+      const input = nativeCardInputs(card).find(field => nativeInputKey(field) === focus.field);
+      if (input) {
         input.focus({ preventScroll: true });
-        if (focus.start != null) input.setSelectionRange(focus.start, focus.end);
+        if (focus.start != null) input.setSelectionRange(focus.start, focus.end, focus.direction);
       }
     }
   }
@@ -132,8 +145,8 @@ function nativeCardFocus(root) {
   if (!input || !root.contains(input) || !input.matches('input, select, textarea')) return null;
   const card = input.closest('[data-native-card]');
   if (!card?.nativeKey) return null;
-  return { key: card.nativeKey, index: nativeCardInputs(card).indexOf(input), field: nativeInputKey(input),
-    start: input.selectionStart, end: input.selectionEnd };
+  return { key: card.nativeKey, field: nativeInputKey(input), start: input.selectionStart,
+    end: input.selectionEnd, direction: input.selectionDirection };
 }
 function nativeCardFeedback(key, status, message) {
   const state = nativeCardStates.get(key) || {};
@@ -216,7 +229,7 @@ function openCodeQuestionHtml(it, { remote = false, readOnly = false } = {}) {
         const option = typeof entry === 'string' ? { label: entry } : entry;
         return `<label class="opencode-option ovRaw"><input type="${question.multiple ? 'checkbox' : 'radio'}" name="answer-${qi}" value="${esc(option.label)}"><span>${esc(option.label)}${option.description ? `<small>${esc(option.description)}</small>` : ''}</span></label>`;
       }).join('')
-      + (question.custom !== false ? `<input data-opencode-custom placeholder="${I18N.tr('其他回答')}" aria-label="${I18N.tr('其他回答')}"${remote ? ' maxlength="256"' : ''}>` : '') + '</fieldset>').join('')
+      + (question.custom !== false ? `<input data-opencode-custom="${qi}" placeholder="${I18N.tr('其他回答')}" aria-label="${I18N.tr('其他回答')}"${remote ? ' maxlength="256"' : ''}>` : '') + '</fieldset>').join('')
     + (readOnly ? '' : `<div class="btns qnAct">${nativeActionHtml(I18N.tr('提交回答'), '', { type: 'submit', primary: true })}${remote ? '' : nativeActionHtml(I18N.tr('拒绝'), 'name="reject" value="1"', { type: 'submit' })}</div>`) + '</form>');
 }
 function openCodeQuestionAnswers(form) {
@@ -691,7 +704,7 @@ setInterval(() => {
   paintGenerationTime();
   if (mode === 'chat' && document.visibilityState === 'visible') renderPerfChip(lastChat?.performance);
 }, 1000);
-const chatBySel = new Map(), menuCache = new Map();
+const chatBySel = new Map();
 const lruPut = (map, key, val, max) => { map.delete(key); map.set(key, val); while (map.size > max) map.delete(map.keys().next().value); };
 let menuSheetKind = '', chatStale = false;
 let currentProject = '', currentTerminal = '', currentTerminalId = '';

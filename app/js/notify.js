@@ -565,10 +565,11 @@ $('sheet').addEventListener('click', async e => {
     return send({ t: 'fusionOptions', part: b.dataset.fusion });
   }
   if (b.dataset.kind) {
+    const owner = captureSettingOwner();
     if (b.dataset.kind === 'codex-chat' && b.dataset.label === 'Archive' && !await ask('归档当前会话？', '归档')) return;
     if (b.dataset.kind === 'codex-chat' && b.dataset.label === 'Rename') {
       const name = window.prompt('新的会话名称');
-      if (!name) return;
+      if (!name || !ownsSettingReply(owner)) return;
       closeSheet();
       return send({ t: 'pickMenu', kind: 'codex-chat', label: 'Rename', name });
     }
@@ -579,6 +580,7 @@ $('sheet').addEventListener('click', async e => {
     // Bypass Permissions lets the Agent run every tool call (commands, edits, deletes) without asking.
     if (b.dataset.kind === 'mode' && b.dataset.label === 'Bypass Permissions' && !b.classList.contains('cur')
       && !await ask('切到「Bypass Permissions」？\nAgent 之后的所有操作（运行命令、改文件、删文件）都会自动批准，不再询问你。', '切换')) return;
+    if (!ownsSettingReply(owner)) return;
     closeSheet();
     if (b.dataset.kind === 'model' || b.dataset.kind === 'effort') {
       menuCache.delete(menuCacheKey('model'));

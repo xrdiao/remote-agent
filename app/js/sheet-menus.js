@@ -1,12 +1,115 @@
 /* Session settings, project selection and changes */
 
 let menuRefreshFrame = 0;
-let menuPending = null, menuPickRequest = 0, modelSwitchRequest = null;
+let menuPending = null, settingsRequestId = 0, modelSwitchRequest = null;
 let projectEntry = null;
+const menuCache = new Map(), legacySettingReplies = new WeakMap(), settingDrafts = new Map();
+const settingSheetKinds = new Set(['menu', 'settings', 'codex-settings', 'params']);
+const projectSheetKinds = new Set(['agents', 'agent-actions', 'projects', 'project-trust', 'computer-files']);
+
+registerSheetLifecycle('*', {
+  render: (_, next) => {
+    if (!projectSheetKinds.has(next)) projectEntry = null;
+    cancelDocs();
+  },
+  leave: (_, next) => {
+    if (!next) { projectEntry = null; cancelDocs(); }
+    if (next && !settingSheetKinds.has(next)) settingReplies.clear();
+  },
+});
+registerSheetLifecycle('menu', { leave: () => {
+  $('sheet').removeAttribute('aria-busy');
+  cancelAnimationFrame(menuRefreshFrame);
+  menuPending = null;
+  menuSheetKind = '';
+} });
+registerSheetLifecycle('settings', { leave: () => send({ t: 'closeDesktopSettings' }) });
+registerSheetLifecycle('codex-settings', { leave: () => status('') });
+
+function cancelDocs() {
+  docsPending = null;
+  finishPending(['正在读取项目文件…']);
+}
+
+// The selection key includes the relay's transport-specific window alias.
+function menuCachePrefix() {
+  const computer = currentComputer();
+  return JSON.stringify([computer?.key, computer?.id, currentApp, viewSel, connGen, APP_VERSION]) + ':';
+}
+function menuCacheKey(kind) { return menuCachePrefix() + kind; }
+function captureSettingOwner() {
+  return { scope: menuCachePrefix(), navigation: selectedConversation.serial, socket: ws };
+}
+function ownsSettingReply(owner, message = {}) {
+  return !!owner && owner.socket === ws && owner.scope === menuCachePrefix()
+    && owner.navigation === selectedConversation.serial && (message.sel == null || message.sel === viewSel);
+}
+function settingSurfaceChanged() {
+  if (settingSheetKinds.has(sheetKind)) closeSheet();
+  menuPending = null;
+  modelSwitchRequest = null;
+  settingReplies.clear();
+}
+const settingReplies = new Map();
+const legacySettingTypes = { settings: 'settings', toggleSetting: 'settings', params: 'params', pickParam: 'params', codexChat: 'menu' };
+
+function trackSettingsCommand(message) {
+  const owner = captureSettingOwner();
+  if (message.t === 'openMenu') {
+    message.requestId = ++settingsRequestId;
+    menuPending = { ...owner, requestId: message.requestId, kind: message.kind, epoch: sheetEpoch };
+  } else if (message.t === 'pickMenu') {
+    message.requestId = ++settingsRequestId;
+    modelSwitchRequest = { ...owner, requestId: message.requestId, kind: message.kind };
+  } else if (currentApp === 'codex' && ['settings', 'codexInstructions'].includes(message.t)) {
+    message.requestId = ++settingsRequestId;
+    settingReplies.clear();
+    settingReplies.set(message.requestId, { ...owner, epoch: sheetEpoch, text: message.text });
+  } else {
+    const type = legacySettingTypes[message.t];
+    if (!type) return true;
+    let replies = legacySettingReplies.get(ws);
+    if (!replies) legacySettingReplies.set(ws, replies = new Map());
+    const pending = replies.get(type);
+    if (pending) {
+      status(ownsSettingReply(pending) ? '仍在读取，请等待当前请求完成' : '旧会话的设置请求尚未结束，请稍后重试或重新连接', false);
+      return false;
+    }
+    replies.set(type, { ...owner, epoch: sheetEpoch, model: message.model });
+  }
+  return true;
+}
+function retireBackgroundSettingReply(socket, message) {
+  if (message.requestId == null && (message.t === 'settings' || message.t === 'params'
+      || message.t === 'menu' && message.kind === 'codex-chat'))
+    legacySettingReplies.get(socket)?.delete(message.t);
+}
+function consumeSettingReply(message) {
+  const replies = legacySettingReplies.get(ws);
+  const pending = message.requestId == null ? replies?.get(message.t) : settingReplies.get(message.requestId);
+  if (message.requestId == null) replies?.delete(message.t);
+  else settingReplies.delete(message.requestId);
+  return ownsSettingReply(pending, message) && pending.epoch === sheetEpoch
+    && (pending.model == null || pending.model === message.model) ? pending : null;
+}
+function receiveSettingSheet(message) {
+  const owner = consumeSettingReply(message);
+  if (!owner) return;
+  if (message.t === 'params') return showParams(message);
+  finishPending(['正在读取设置…', '正在修改…', '正在保存指令…']);
+  if (message.codex) {
+    const key = menuCacheKey('instructions');
+    if (owner.text != null && settingDrafts.get(key) === owner.text && message.instructions?.value === owner.text) settingDrafts.delete(key);
+    return showCodexSettings(message);
+  }
+  showSettings(message.sections || [], message.nav || [], message.current || '', message.choices || []);
+}
 function finishModelPick(m) {
   if (!modelSwitchRequest || m.requestId !== modelSwitchRequest.requestId) return;
+  const owner = modelSwitchRequest;
   modelSwitchRequest = null;
-  if (m.sel !== viewSel) return;
+  if (!ownsSettingReply(owner, m) || m.kind && m.kind !== owner.kind) return;
+  if (!m.ok && m.error) status(m.error, false);
   if (m.kind === 'fast') {
     $('sheet').querySelectorAll('[data-fast], [data-speed-id]').forEach(button => { button.disabled = false; button.removeAttribute('aria-busy'); button.querySelector('[data-fast-pending]')?.remove(); });
     return;
@@ -87,12 +190,13 @@ function fusionBlock(fusion) {
 // Devin's permission modes: the desktop's own description, plus a Chinese one when the app is in Chinese.
 const MODE_ZH = { Code: '写代码、改文件，正常提问', Smart: '模型判断安全的操作自动批准', Ask: '只回答问题，不改代码', Plan: '先做方案，再动手', 'Bypass Permissions': '自动批准所有工具调用（不再询问）' };
 const modeDesc = it => (I18N.lang === 'zh' && MODE_ZH[it.label]) || it.desc;
-const menuCachePrefix = () => `${currentApp === 'codex' ? `${currentComputer()?.key || ''}|${connGen}|` : ''}${currentApp}|${viewSel}|`;
-const menuCacheKey = kind => `${menuCachePrefix()}${kind}`;
+
 const shortSheetMenus = new Set(['permission', 'mode', 'effort', 'fast', 'codex-chat']);
 function requestMenu(kind, loadingMsg, anchor) {
   cancelAnimationFrame(menuRefreshFrame);
-  const options = shortSheetMenus.has(kind) ? { anchor, placement: 'popover' } : { placement: 'sheet' };
+  menuPending = null;
+  const owner = captureSettingOwner();
+  const options = { anchor, placement: shortSheetMenus.has(kind) ? 'popover' : 'sheet' };
   if (kind === 'model' || kind === 'effort') {
     const state = capabilityState(kind);
     if (!state.available) return showMenuError(kind, state.reason, options);
@@ -101,16 +205,44 @@ function requestMenu(kind, loadingMsg, anchor) {
   if (cached) {
     const localNavigation = currentApp === 'codex' && sheetKind === 'menu'
       && ['model', 'effort'].includes(menuSheetKind) && ['model', 'effort'].includes(kind) && menuSheetKind !== kind;
-    menuRequest++;
-    if (currentApp === 'codex') menuPending = null;
     showMenu(kind, cached.items, cached.max, cached.fusion, cached.fast, cached.model, !localNavigation, cached.pricing, options);
-    if (!localNavigation) menuRefreshFrame = requestAnimationFrame(() => send({ t: 'openMenu', kind }));
+    const epoch = sheetEpoch;
+    if (!localNavigation) menuRefreshFrame = requestAnimationFrame(() => {
+      if (ownsSettingReply(owner) && sheetEpoch === epoch && sheetKind === 'menu' && menuSheetKind === kind
+          && !send({ t: 'openMenu', kind })) showMenuError(kind, '未连接，未能更新菜单');
+    });
   } else {
     status(loadingMsg);
     menuSheetKind = kind;
     openSheet('menu', `<h3>${MENU_TITLE[kind] || ''}</h3><p class="hint" role="status">${esc(I18N.tr(loadingMsg))}</p>`, options);
-    if (!send({ t: 'openMenu', kind })) closeSheet();
+    $('sheet').setAttribute('aria-busy', 'true');
+    if (!send({ t: 'openMenu', kind })) showMenuError(kind, '未连接，未能读取菜单');
   }
+}
+function receiveMenu(message) {
+  if (message.requestId != null) {
+    if (message.requestId !== menuPending?.requestId || message.kind !== menuPending.kind
+        || !ownsSettingReply(menuPending, message) || menuPending.epoch !== sheetEpoch) return;
+    menuPending = null;
+  } else if (message.kind === 'codex-chat') {
+    if (!consumeSettingReply(message)) return;
+  } else if (message.sel !== viewSel || selectedConversation.navigation) return;
+  const { kind, items, max, fusion, fast, model, pricing, error } = message;
+  if (message.requestId != null && (sheetKind !== 'menu' || menuSheetKind !== kind)) return;
+  if (error) {
+    const cached = menuCache.get(menuCacheKey(kind));
+    if (!cached) return showMenuError(kind, error);
+    showMenu(kind, cached.items, cached.max, cached.fusion, cached.fast, cached.model, false, cached.pricing);
+    $('sheet').querySelector('[data-menu-state]').textContent = I18N.tr(error);
+    status(error, false);
+    return;
+  }
+  if (message.modelItems && message.effortItems) {
+    lruPut(menuCache, menuCacheKey('model'), { ...message, kind: 'model', items: message.modelItems }, 24);
+    lruPut(menuCache, menuCacheKey('effort'), { ...message, kind: 'effort', items: message.effortItems }, 24);
+  } else lruPut(menuCache, menuCacheKey(kind), message, 24);
+  if (kind === 'codex-chat' || sheetKind === 'menu' && menuSheetKind === kind)
+    showMenu(kind, items, max, fusion, fast, model, false, pricing);
 }
 function menuSheetPlacement(kind) {
   if (!shortSheetMenus.has(kind) || menuSheetKind !== kind) return { placement: 'sheet' };
@@ -119,6 +251,7 @@ function showMenuError(kind, message, options = menuSheetPlacement(kind)) {
   menuPending = null;
   menuSheetKind = kind;
   openSheet('menu', `<h3>${MENU_TITLE[kind] || ''}</h3><p class="hint" role="alert">${esc(I18N.tr(message))}</p>`, options);
+  $('sheet').removeAttribute('aria-busy');
   status(message, false);
 }
 function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing, options = menuSheetPlacement(kind)) {
@@ -138,8 +271,8 @@ function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing, op
     const effort = kind === 'effort' ? { low: '低', medium: '中', high: '高', xhigh: '很高', ultra: '最高', max: '最大', 'extra high': '很高' }[it.label.toLowerCase()] : '';
     const shown = perm ? `${esc(perm[0])}<span class="sub">${esc(perm[1])}</span>` : effort ? `${esc(effort)} · ${esc(it.label)}` : esc(it.label);
     const pick = picking
-      ? `<button class="opt ${it.checked ? 'cur' : ''}" data-fusion-pick="${esc(part)}" data-label="${esc(it.label)}"><span class="lbl">${esc(it.label)}${modelPricingHtml(it.pricing, it.checked)}</span></button>`
-      : `<button class="opt ${it.checked ? 'cur' : ''}" data-kind="${kind}" data-label="${esc(it.label)}"${it.disabled ? ' disabled' : ''}${speedOption ? ` data-speed-id="${esc(it.id ?? '')}"` : ''}${['codex', 'claude'].includes(currentApp) && kind === 'model' ? ` data-model-id="${esc(it.id)}"` : ''}><span class="lbl">${shown}${detail ? `<span class="sub">${esc(detail)}</span>` : ''}${modelPricingHtml(it.pricing, it.checked)}</span>${it.label === 'Bypass Permissions' ? '<span class="tag" style="color:var(--status-wait)">⚠</span>' : ''}</button>`;
+      ? `<button class="opt ${it.checked ? 'cur' : ''}" data-ui-key="${esc(JSON.stringify([kind, it.id ?? it.label]))}" data-fusion-pick="${esc(part)}" data-label="${esc(it.label)}"><span class="lbl">${esc(it.label)}${modelPricingHtml(it.pricing, it.checked)}</span></button>`
+      : `<button class="opt ${it.checked ? 'cur' : ''}" data-ui-key="${esc(JSON.stringify([kind, it.id ?? it.label]))}" data-kind="${kind}" data-label="${esc(it.label)}"${it.disabled ? ' disabled' : ''}${speedOption ? ` data-speed-id="${esc(it.id ?? '')}"` : ''}${['codex', 'claude'].includes(currentApp) && kind === 'model' ? ` data-model-id="${esc(it.id)}"` : ''}><span class="lbl">${shown}${detail ? `<span class="sub">${esc(detail)}</span>` : ''}${modelPricingHtml(it.pricing, it.checked)}</span>${it.label === 'Bypass Permissions' ? '<span class="tag" style="color:var(--status-wait)">⚠</span>' : ''}</button>`;
     return it.params ? `<div class="optRow">${pick}<button class="paramBtn" data-params="${esc(it.id)}" data-plabel="${esc(it.label)}">参数</button></div>` : pick;
   }).join('');
   const agentRow = '';
@@ -156,7 +289,9 @@ function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing, op
     : kind === 'effort' ? `<button class="opt" data-model-back>← 返回模型列表</button><p>${esc(model || lastChat?.model || '')}</p>${!items?.length ? '<p class="hint">这个模型没有可选的思考强度。</p>' : ''}` : '';
   const done = kind === 'effort' && currentApp !== 'cursor' ? '<button class="opt" data-model-done>完成</button>' : '';
   const priceSummary = kind === 'effort' && pricing && !items?.length ? `<div class="hint">${modelPricingHtml(pricing, true)}</div>` : '';
-  openSheet('menu', `<h3>${MENU_TITLE[kind] || ''}${refreshing ? ' <span class="hint">更新中…</span>' : ''}</h3>` + navigation + agentRow + (picking ? '' : fusionBlock(fusion)) + effortEntry + fastRow + maxRow + rows + priceSummary + done, options);
+  openSheet('menu', `<h3>${MENU_TITLE[kind] || ''} <span class="hint" data-menu-state role="status">${refreshing ? '更新中…' : ''}</span></h3>` + navigation + agentRow + (picking ? '' : fusionBlock(fusion)) + effortEntry + fastRow + maxRow + rows + priceSummary + done, options);
+  if (refreshing) $('sheet').setAttribute('aria-busy', 'true');
+  else $('sheet').removeAttribute('aria-busy');
 }
 
 let changeFiles = [];
@@ -275,17 +410,20 @@ function showProjects(m, owner = null) {
   projectSheet('projects', `<h3>打开项目</h3>${context}<div class="projectBrowserTools"><button class="opt" data-project-browse="${esc(m.path)}"><span class="lbl">浏览文件夹</span></button><button class="opt" data-project-path="${esc(m.path)}"><span class="lbl">输入文件夹路径</span></button></div>${rows || '<div class="hint">还没有最近打开的本地项目。</div>'}`, owner);
 }
 function showCodexSettings(m) {
-  const instructions = m.instructions ? `<div class="pSec">Codex instructions</div><textarea id="codexInstructions" rows="9" style="width:100%;box-sizing:border-box">${esc(m.instructions.value)}</textarea><button class="opt" data-save-instructions>保存指令</button>` : '';
+  const key = menuCacheKey('instructions');
+  const instructions = m.instructions ? `<div class="pSec">Codex instructions</div><textarea id="codexInstructions" rows="9" style="width:100%;box-sizing:border-box">${esc(settingDrafts.get(key) ?? m.instructions.value)}</textarea><button class="opt" data-save-instructions>保存指令</button>` : '';
   const summary = m.summary ? `<div class="hint">${esc(m.summary)}</div>` : '';
-  openSheet('codex-settings', `<h3>Codex 设置</h3>${summary}${instructions}`);
+  openSheet('codex-settings', `<h3>Codex 设置</h3>${summary}${instructions}`, { identity: key });
+  const field = $('codexInstructions');
+  if (field) field.oninput = () => lruPut(settingDrafts, key, field.value, 12);
 }
 function showSettings(sections, nav = [], current = '', choices = []) {
-  const action = it => `<button class="opt ${it.on ? 'cur' : ''}" data-setting="${esc(it.id || it.label)}" ${it.disabled ? 'disabled' : ''}><span class="lbl">${esc(it.label)}${it.detail ? `<span class="sub">${esc(it.detail)}</span>` : ''}</span>${it.on !== undefined ? `<span class="switch ${it.on ? 'on' : ''}"></span>` : it.value ? `<span class="tag">${esc(it.value)}</span>` : ''}</button>`;
+  const action = it => `<button class="opt ${it.on ? 'cur' : ''}" data-ui-key="setting:${esc(it.id || it.label)}" data-setting="${esc(it.id || it.label)}" ${it.disabled ? 'disabled' : ''}><span class="lbl">${esc(it.label)}${it.detail ? `<span class="sub">${esc(it.detail)}</span>` : ''}</span>${it.on !== undefined ? `<span class="switch ${it.on ? 'on' : ''}"></span>` : it.value ? `<span class="tag">${esc(it.value)}</span>` : ''}</button>`;
   const body = sections.map(s => `<div class="pSec">${esc(s.title)}</div>${s.summary ? `<div class="hint">${esc(s.summary)}</div>` : ''}` + s.items.map(it => {
-    if (it.type) return `<label class="pSec">${esc(it.label)}</label>${it.type === 'select' ? `<select data-setting-field="${esc(it.id)}" ${it.disabled ? 'disabled' : ''}>${it.options.map(o=>`<option value="${esc(o.value)}" ${o.value===it.value?'selected':''}>${esc(o.label)}</option>`).join('')}</select>` : it.type === 'textarea' ? `<textarea data-setting-field="${esc(it.id)}" ${it.disabled ? 'disabled' : ''}>${esc(it.value)}</textarea>` : `<input type="${esc(it.type)}" data-setting-field="${esc(it.id)}" value="${esc(it.value)}" ${it.disabled ? 'disabled' : ''}>`}`;
+    if (it.type) return `<label class="pSec">${esc(it.label)}</label>${it.type === 'select' ? `<select data-ui-key="setting-field:${esc(it.id)}" data-setting-field="${esc(it.id)}" ${it.disabled ? 'disabled' : ''}>${it.options.map(o=>`<option value="${esc(o.value)}" ${o.value===it.value?'selected':''}>${esc(o.label)}</option>`).join('')}</select>` : it.type === 'textarea' ? `<textarea data-ui-key="setting-field:${esc(it.id)}" data-setting-field="${esc(it.id)}" ${it.disabled ? 'disabled' : ''}>${esc(it.value)}</textarea>` : `<input type="${esc(it.type)}" data-ui-key="setting-field:${esc(it.id)}" data-setting-field="${esc(it.id)}" value="${esc(it.value)}" ${it.disabled ? 'disabled' : ''}>`}`;
     if (it.toggle === false) return `<div class="opt static"><span class="lbl">${esc(it.label)}<span class="sub">${esc(it.detail || '')}</span></span></div>`;
     return action(it);
   }).join('')).join('');
-  const navigation = nav.length ? `<div class="codexSettingsNav">${nav.map(name => `<button class="paramBtn ${name === current ? 'cur' : ''}" data-settings-nav="${esc(name)}">${esc(name)}</button>`).join('')}</div>` : '';
+  const navigation = nav.length ? `<div class="codexSettingsNav" data-ui-hscroll>${nav.map(name => `<button class="paramBtn ${name === current ? 'cur' : ''}" data-ui-key="settings-nav:${esc(name)}" data-settings-nav="${esc(name)}">${esc(name)}</button>`).join('')}</div>` : '';
   openSheet('settings', `<h3>${currentAppName ? currentAppName + ' 设置' : '设置'}</h3>${navigation}${choices.length ? '<div class="pSec">选项</div>' + choices.map(action).join('') : ''}${body || '<div class="hint">没有读到设置。</div>'}`);
 }

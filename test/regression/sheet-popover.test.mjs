@@ -12,7 +12,11 @@ function fixture(wide = true) {
   };
   const shade = { classList: classes(), dataset: {} };
   const window = new EventTarget(), document = new EventTarget();
-  document.body = { classList: wide ? classes('wide') : classes() };
+  const background = { tagName: 'MAIN', inert: false };
+  const alreadyInert = { tagName: 'ASIDE', inert: true };
+  document.body = { classList: wide ? classes('wide') : classes(), children: [background, alreadyInert] };
+  const attributes = new Map();
+  const stops = [];
   document.documentElement = { clientWidth: 800, clientHeight: 600 };
   const props = new Map();
   const sheet = {
@@ -23,17 +27,20 @@ function fixture(wide = true) {
     get offsetHeight() { return Math.min(this.scrollHeight + 2, parseFloat(props.get('--popover-height') ?? 'Infinity')); },
     get clientHeight() { return this.offsetHeight - 2; },
     set innerHTML(content) { this.scrollHeight = Number(content); },
-    querySelector: () => null, removeAttribute() {},
-    focus() { document.activeElement = this; }, contains: element => element === sheet,
+    setAttribute(name, value) { attributes.set(name, value); },
+    querySelector: () => null,
+    querySelectorAll: () => stops,
+    removeAttribute(name) { attributes.delete(name); },
+    focus() { document.activeElement = this; }, contains: element => element === sheet || stops.includes(element),
   };
   const ctx = vm.createContext({
-    window, document, $: id => id === 'sheet' ? sheet : shade,
+    window, document, I18N: { tr: value => value }, $: id => id === 'sheet' ? sheet : shade,
     cancelAnimationFrame() {}, clearTimeout() {}, finishPending() {},
     projectEntry: null, pendingProjectReveal: null, menuRefreshFrame: 0, menuPending: null,
     menuRequest: 0, menuSheetKind: '', deviceListTimer: 0, agentActionTarget: null, docsPending: null,
   });
   vm.runInContext(source, ctx);
-  return { ...ctx, sheet, shade };
+  return { ...ctx, sheet, shade, attributes, background, alreadyInert, stops, register: vm.runInContext('registerSheetLifecycle', ctx) };
 }
 
 test('anchored sheet flips at the right and bottom edges and caps overflowing content', () => {
@@ -94,4 +101,54 @@ test('narrow or unanchored menus and hidden triggers use the existing sheet', ()
     placement: 'popover', anchor: { isConnected: true, getBoundingClientRect: () => ({ width: 0, height: 0 }) },
   });
   assert.equal(wide.sheet.dataset.placement, undefined);
+});
+
+test('modal traps Tab, restores prior focus, and cleans up once per surface exit', () => {
+  const { openSheet, closeSheet, document, sheet, stops, attributes, background, alreadyInert, register } = fixture();
+  const control = () => ({
+    isConnected: true, getClientRects: () => [1], closest: () => null,
+    focus() { document.activeElement = this; },
+  });
+  const trigger = control(), first = control(), last = control();
+  const transitions = [];
+  register('settings', { leave: (_, next) => transitions.push(next) });
+  trigger.focus();
+  openSheet('settings', '80');
+  assert.equal(attributes.get('role'), 'dialog');
+  assert.equal(attributes.get('aria-modal'), 'true');
+  assert.equal(background.inert, true);
+  assert.equal(document.activeElement, sheet);
+  stops.push(first, last);
+  const key = (name, shiftKey = false) => {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), { key: name, shiftKey });
+    document.dispatchEvent(event);
+    assert.ok(event.defaultPrevented);
+  };
+  key('Tab');
+  assert.equal(document.activeElement, first);
+  key('Tab', true);
+  assert.equal(document.activeElement, last);
+  stops.length = 0;
+  openSheet('settings', '120');
+  assert.deepEqual(transitions, []);
+  key('Escape');
+  closeSheet();
+  assert.deepEqual(transitions, [null]);
+  assert.equal(document.activeElement, trigger);
+  assert.equal(background.inert, false);
+  assert.equal(alreadyInert.inert, true);
+  assert.equal(sheet.inert, true);
+});
+
+test('popover is non-modal and closes when keyboard focus leaves without stealing it', () => {
+  const { openSheet, document, sheet, attributes, background } = fixture();
+  const outside = { isConnected: true, focus() { document.activeElement = outside; } };
+  openSheet('menu', '80', { anchor: { x: 50, y: 50 }, placement: 'popover' });
+  assert.equal(attributes.has('aria-modal'), false);
+  assert.equal(background.inert, false);
+  outside.focus();
+  class FocusEvent extends Event { get target() { return outside; } }
+  document.dispatchEvent(new FocusEvent('focusin'));
+  assert.equal(sheet.classList.contains('open'), false);
+  assert.equal(document.activeElement, outside);
 });

@@ -27,7 +27,8 @@ const desktopOperations = (() => {
     message.operationId ||= crypto.randomUUID();
     if (requests.has(message.operationId)) return false;
     const request = { computer, device, kind: message.t, sel: message.sel, requestId: message.requestId,
-      revision: 0, deferred: null, complete, resultType, overview, promise };
+      revision: 0, deferred: null, complete, resultType, overview, promise,
+      ...(message.t === 'pickMenu' && { settingsOwner: captureSettingOwner() }) };
     requests.set(message.operationId, request);
     rememberSend(message.operationId, request);
     socket.sendCommand(message);
@@ -39,6 +40,10 @@ const desktopOperations = (() => {
   function receive(link, result) {
     const request = requests.get(result.id);
     if (!request || !owned(link, request)) return;
+    if (request.settingsOwner && !ownsSettingReply(request.settingsOwner)) {
+      if (result.done) requests.delete(result.id);
+      return;
+    }
     const foreground = !!link.receive && currentComputer()?.id === request.computer;
     if (request.recovered) {
       if (!foreground || !windowReady || viewSel !== request.sel) { request.deferred = result; return; }

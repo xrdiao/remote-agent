@@ -53,6 +53,7 @@ function navigationState(message) {
 function beginNavigation(message, target) {
   if (!message.initial) conn.initialSelection = false;
   failFileRead('目标已切换，文件读取已中断，请重新打开');
+  settingSurfaceChanged();
   message.navigationId = ++selectedConversation.serial;
   const link = linkForComputerKey(currentComputer()?.key);
   if (link) { link.navigationId = message.navigationId; link.binding = null; link.preload = null; }
@@ -192,8 +193,11 @@ function applySelection(m, clearChat = true) {
     updateAppText();
   }
   const changed = (m.sel || '') !== viewSel;
-  if (changed && sheetKind === 'menu' && menuPending) showMenuError(menuPending.kind, '会话已切换，请重新读取菜单');
-  if (changed) { if (typeof cancelVoice === 'function') cancelVoice(); menuRequest++; saveDraft(); }
+  if (changed) {
+    settingSurfaceChanged();
+    if (typeof cancelVoice === 'function') cancelVoice();
+    saveDraft();
+  }
   if (changed && m.materializedFrom === viewSel) materializeComposerDraft(currentComputer()?.id || '', viewSel, m.sel);
   if (changed) {
     if (sheetKind === 'codex-goal') closeSheet();
@@ -206,7 +210,6 @@ function applySelection(m, clearChat = true) {
     setViewSelection(m.sel || '');
     selectedConversation.live = '';
     beginChatSelection(); thoughtObserver.disconnect(); cache.clear(); $('sessionNotice').hidden = true;
-    if (currentApp === 'codex') { menuCache.delete(menuCacheKey('model')); menuCache.delete(menuCacheKey('effort')); }
   }
   const here = currentComputer();
   const id = m.id || here?.win;

@@ -1,3 +1,11 @@
+registerSheetLifecycle('*', {
+  render: (_, next) => { if (next !== 'agents') pendingProjectReveal = null; },
+  leave: (_, next) => {
+    if (!next) { pendingProjectReveal = null; agentActionTarget = null; }
+  },
+});
+registerSheetLifecycle('windows', { leave: () => { delete $('sheet')._winSig; } });
+
 /* Computer windows, Agent picker and session library */
 
 let pendingAgentOpen = '';

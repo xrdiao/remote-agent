@@ -694,24 +694,30 @@ function fusionPreserveSheet(paint, surface = null) {
   const root = surface || fusionSurface(), scroll = root.scrollTop;
   const dialogue = root.querySelector('[data-fusion-dialogue]');
   const transcript = dialogue?.open ? dialogue.querySelector('.fusion-content') : null;
-  const fields = node => [...node.querySelectorAll('input, textarea, select')].filter(input => !input.closest('[data-native-card]'));
-  const drafts = fields(root).map(input => ({ name: input.name, value: readNativeInput(input),
-    focused: input === document.activeElement, start: input.selectionStart, end: input.selectionEnd }));
-  const detailKey = detail => detail.dataset.fusionAgent ? 'agent:' + detail.dataset.fusionAgent : detail.dataset.fusionAudit || ('fusionRecords' in detail.dataset ? 'records'
-    : 'fusionDialogue' in detail.dataset ? 'dialogue' : detail.querySelector('summary').textContent);
-  const expanded = new Map([...root.querySelectorAll('details')].map(detail => [detailKey(detail), detail.open]));
+  const identify = element => {
+    if (element.closest('[data-native-card]')) return null;
+    const owner = element.closest('[data-fusion-card-key], [data-fusion-work]')?.dataset;
+    const prefix = owner?.fusionCardKey ?? owner?.fusionWork ?? '';
+    const detail = element.tagName === 'DETAILS' ? element : element.tagName === 'SUMMARY' ? element.parentElement : null;
+    if (detail) {
+      const key = detail.dataset.uiKey ?? detail.dataset.fusionAgent ?? detail.dataset.fusionAudit
+        ?? ('fusionRecords' in detail.dataset ? 'records' : 'fusionDialogue' in detail.dataset
+          ? 'dialogue:' + detail.dataset.attempt : detail.querySelector('summary').textContent);
+      return JSON.stringify([prefix, element.tagName, key]);
+    }
+    const key = element.dataset.fusionTask || element.name || element.id;
+    return key ? JSON.stringify([prefix, element.tagName, key]) : null;
+  };
+  const controls = uiControlState(root, identify, element => element.matches('input, textarea, select') ? readNativeInput(element) : undefined);
   paint();
   const next = surface || fusionSurface();
   const nextDialogue = next.querySelector('[data-fusion-dialogue]');
-  if (transcript && nextDialogue?.dataset.binding === dialogue.dataset.binding)
+  if (transcript && nextDialogue?.dataset.binding === dialogue.dataset.binding && nextDialogue.dataset.attempt === dialogue.dataset.attempt)
     nextDialogue.querySelector('.fusion-content').replaceWith(transcript);
-  for (const detail of next.querySelectorAll('details')) detail.open = !!expanded.get(detailKey(detail));
-  for (const [index, input] of fields(next).entries()) {
-    const draft = drafts[index];
-    if (draft?.name !== input.name) continue;
-    writeNativeInput(input, draft.value);
-    if (draft.focused) { input.focus({ preventScroll: true }); if (draft.start != null && input.setSelectionRange) input.setSelectionRange(draft.start, draft.end); }
-  }
+  restoreUiControls(next, controls, identify, (field, value) => {
+    if (field.tagName !== 'SELECT' || field.multiple || [...field.options].some(option => option.value === value))
+      writeNativeInput(field, value);
+  });
   next.scrollTop = scroll;
 }
 function showFusionAttention(run, key) {
@@ -766,9 +772,9 @@ function showFusionTasks(run) {
         return latest ? group(agent.id, agent.label, latest.app, [latest.model, latest.effort].filter(Boolean).join(' · '), tasks) : '';
       }).join('')}${run.tasks.some(task => task.executor === 'main') ? group('history-main', I18N.tr('历史主 Agent 执行'), run.main.app, '', run.tasks.filter(task => task.executor === 'main').sort((a, b) => b.updated - a.updated)) : ''}</div>`
       + (!run.tasks.length ? `<p class="hint">${I18N.tr('还没有子任务，主 Agent 可以直接完成简单需求。')}</p>` : '')
-      + `<details class="fusion-work-items"><summary>${I18N.tr('工作项')} · ${run.works.length}</summary>${run.works.map(work => {
+      + `<details class="fusion-work-items" data-ui-key="fusion-work-items"><summary>${I18N.tr('工作项')} · ${run.works.length}</summary>${run.works.map(work => {
         const plan = work.plans.find(row => row.id === work.planId);
-        return `<section class="fusion-task"><h4 class="ovRaw">${esc(work.title)} · ${esc(fusionStatus(work.status))}</h4><p class="ovRaw">${esc(work.goal)}</p><p class="hint ovRaw">${esc(work.project.root)}</p>`
+        return `<section class="fusion-task" data-fusion-work="${esc(work.id)}"><h4 class="ovRaw">${esc(work.title)} · ${esc(fusionStatus(work.status))}</h4><p class="ovRaw">${esc(work.goal)}</p><p class="hint ovRaw">${esc(work.project.root)}</p>`
           + (plan ? `<details><summary>${I18N.tr('方案与完成标准')}</summary><p class="ovRaw">${esc(plan.summary)}</p>${fusionPlanDetails(plan)}</details>` : '')
           + work.deliveries.map(delivery => fusionAuditHtml('delivery', { workId: work.id, index: delivery.index }, I18N.tr('交付与证据') + ' · ' + delivery.summary)).join('')
           + `<div class="fusion-actions"><button data-fusion-answer-work="${esc(work.id)}">${I18N.tr('补充需求')}</button><button data-fusion-stop data-work="${esc(work.id)}">${I18N.tr('停止这项工作')}</button></div></section>`;

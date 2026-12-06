@@ -191,6 +191,7 @@ function restoreTerminalChat() {
 async function connect(resumeLink = null) {
   const computer = currentComputer();
   if (pending || !computer || navigator.onLine === false || linkForComputerKey(computer.key)?.phase === 'paused') return;
+  settingSurfaceChanged();
   const gen = ++connGen, attempt = bootGeneration;
   if (!resumeLink) {
     parkComputerSocket(ws);

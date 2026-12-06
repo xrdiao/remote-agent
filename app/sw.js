@@ -1,14 +1,14 @@
 // Caches the app shell so the installed app opens instantly; live data (url.json, relay) always goes to the network.
-importScripts('push-sw.js?v=598');
+importScripts('push-sw.js?v=599');
 const CACHE_PREFIX = 'remote-agent:' + self.registration.scope + ':';
-const CACHE = CACHE_PREFIX + 'v598'; // keep in sync with APP_VERSION in js/core.js
-const SHELL = ['push-sw.js?v=598', 'js/shared-rules.js?v=598', 'js/ui-helpers.js?v=598', './', 'index.html', 'glass-tokens.css?v=598', 'glass-fields.css?v=598', 'glass-controls.css?v=598', 'glass-composer.css?v=598', 'js/control-surfaces.js?v=598',   'css/tokens.css?v=598', 'css/base.css?v=598', 'css/components.css?v=598', 'css/overview.css?v=598', 'css/chat.css?v=598', 'css/graph.css?v=598', 'css/screen.css?v=598', 'css/overlays.css?v=598', 'css/motion.css?v=598', 'css/phone-control.css?v=598',
-  'vendor/preact.mjs?v=598', 'vendor/htm.mjs?v=598', 'js/ui-bridge.js?v=598', 'js/ui-store.js?v=598', 'js/overview-views.js?v=598', 'js/overview-graph.js?v=598', 'vendor/d3-overview.mjs?v=598', 'i18n.js?v=598', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'logo.png',
-  'js/agent-catalog.js?v=598', 'js/core.js?v=598', 'js/fusion.js?v=598', 'js/gate.js?v=598', 'js/auth.js?v=598', 'js/hub-mobile.js?v=598', 'js/net.js?v=598', 'js/computer-connection.js?v=598', 'js/command-transport.js?v=598', 'js/desktop-operations.js?v=598', 'js/connection-resume.js?v=598', 'js/session-selection.js?v=598', 'js/relay-events.js?v=598', 'js/source-ref.js?v=598', 'js/peers.js?v=598', 'js/phone-control.js?v=598', 'js/sheet-core.js?v=598', 'js/sheet-agents.js?v=598', 'js/sheet-menus.js?v=598', 'js/sheet-devices.js?v=598', 'js/sheet-usage.js?v=598', 'js/sheet-main-menu.js?v=598', 'js/notify.js?v=598', 'js/mode.js?v=598', 'js/chat.js?v=598',
-  'js/chat-transcript.js?v=598', 'js/history.js?v=598', 'js/files.js?v=598', 'js/screen.js?v=598',   'js/terminal.js?v=598', 'js/composer-operations.js?v=598', 'js/composer.js?v=598', 'js/voice.js?v=598', 'js/local-voice.js?v=598', 'js/voice-worklet.js?v=598',
-  'js/transfer.js?v=598', 'js/scanner.js?v=598',
-  'js/latency.js?v=598', 'js/image-editor.js?v=598', 'js/ra-core-ui.js?v=598', 'js/overview.js?v=598',
-  'markdown-it/markdown-it-15.0.3.min.js', 'js/markdown.js?v=598',
+const CACHE = CACHE_PREFIX + 'v599'; // keep in sync with APP_VERSION in js/core.js
+const SHELL = ['push-sw.js?v=599', 'js/shared-rules.js?v=599', 'js/ui-helpers.js?v=599', './', 'index.html', 'glass-tokens.css?v=599', 'glass-fields.css?v=599', 'glass-controls.css?v=599', 'glass-composer.css?v=599', 'js/control-surfaces.js?v=599',   'css/tokens.css?v=599', 'css/base.css?v=599', 'css/components.css?v=599', 'css/overview.css?v=599', 'css/chat.css?v=599', 'css/graph.css?v=599', 'css/screen.css?v=599', 'css/overlays.css?v=599', 'css/motion.css?v=599', 'css/phone-control.css?v=599',
+  'vendor/preact.mjs?v=599', 'vendor/htm.mjs?v=599', 'js/ui-bridge.js?v=599', 'js/ui-store.js?v=599', 'js/overview-views.js?v=599', 'js/overview-graph.js?v=599', 'vendor/d3-overview.mjs?v=599', 'i18n.js?v=599', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'logo.png',
+  'js/agent-catalog.js?v=599', 'js/core.js?v=599', 'js/fusion.js?v=599', 'js/gate.js?v=599', 'js/auth.js?v=599', 'js/hub-mobile.js?v=599', 'js/net.js?v=599', 'js/computer-connection.js?v=599', 'js/command-transport.js?v=599', 'js/desktop-operations.js?v=599', 'js/connection-resume.js?v=599', 'js/session-selection.js?v=599', 'js/relay-events.js?v=599', 'js/source-ref.js?v=599', 'js/peers.js?v=599', 'js/phone-control.js?v=599', 'js/sheet-core.js?v=599', 'js/sheet-agents.js?v=599', 'js/sheet-menus.js?v=599', 'js/sheet-devices.js?v=599', 'js/sheet-usage.js?v=599', 'js/sheet-main-menu.js?v=599', 'js/notify.js?v=599', 'js/mode.js?v=599', 'js/chat.js?v=599',
+  'js/chat-transcript.js?v=599', 'js/history.js?v=599', 'js/files.js?v=599', 'js/screen.js?v=599',   'js/terminal.js?v=599', 'js/composer-operations.js?v=599', 'js/composer.js?v=599', 'js/voice.js?v=599', 'js/local-voice.js?v=599', 'js/voice-worklet.js?v=599',
+  'js/transfer.js?v=599', 'js/scanner.js?v=599',
+  'js/latency.js?v=599', 'js/image-editor.js?v=599', 'js/ra-core-ui.js?v=599', 'js/overview.js?v=599',
+  'markdown-it/markdown-it-15.0.3.min.js', 'js/markdown.js?v=599',
   'vendor/xterm.js?v=6.0.0', 'vendor/xterm.css?v=6.0.0',
   'katex/katex.min.js', 'katex/katex.min.css',
   'katex/fonts/KaTeX_AMS-Regular.woff2', 'katex/fonts/KaTeX_Caligraphic-Bold.woff2',
@@ -23,7 +23,7 @@ const SHELL = ['push-sw.js?v=598', 'js/shared-rules.js?v=598', 'js/ui-helpers.js
   'katex/fonts/KaTeX_Size4-Regular.woff2', 'katex/fonts/KaTeX_Typewriter-Regular.woff2',
   'logo-fusion.svg', 'logo-opencode.svg', 'logo-opencode-dark.svg', 'logo-opencode-light.svg', 'logo-cursor-dark.svg', 'logo-cursor-light.svg',
   'logo-devin-dark.svg', 'logo-devin-light.svg',
-  'logo-agy.svg?v=598', 'logo-claude-dark.svg', 'logo-claude-light.svg',
+  'logo-agy.svg?v=599', 'logo-claude-dark.svg', 'logo-claude-light.svg',
   'logo-codex-dark.svg', 'logo-codex-light.svg'];
 const SHELL_ASSETS = new Set(SHELL.filter(path => path !== './' && path !== 'index.html').map(path => new URL(path, self.registration.scope).href));
 const SHELL_ENTRIES = new Set(['./', 'index.html'].map(path => new URL(path, self.registration.scope).pathname));

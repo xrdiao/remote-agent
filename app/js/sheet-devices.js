@@ -4,6 +4,11 @@ const listManagement = { kind: '', owner: '', editing: false, selected: new Set(
 let pairedDevices = [];
 let pendingEntries = [], deviceInvitation = null, deviceListTimer = 0, deviceListGeneration = 0, deviceInviteGeneration = 0;
 let deviceRemoval = [], removingDevices = false;
+registerSheetLifecycle('devices', { leave: (_, next) => {
+  clearTimeout(deviceListTimer);
+  deviceInviteGeneration++;
+  if (!next) deviceRemoval = [];
+} });
 function prepareListManagement(kind) {
   const owner = kind === 'devices' ? currentComputer()?.key || '' : '';
   if (listManagement.kind !== kind || listManagement.owner !== owner) {
