@@ -1,9 +1,9 @@
-import { compactDefinitions, hasControl, hasRead } from '../integrations/ra-mcp/compact.mjs';
+import { forwardedToolDefinitions, describeActions, fieldFeedback, hasControl, hasRead, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
 import { collectClusterNodes, RESOURCE_QUERY_TIMEOUT_MS, unpackResourcePacket } from '../integrations/ra-mcp/cluster-overview.mjs';
-import { allowsPeerTool, hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown, isDesktopAction,
+import { allowsPeerTool, hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown,
   validComputerId, validHubRequestId, validOperationId, validPeerInvocation } from './protocol.mjs';
 
-export const hubToolDefinitions = compactDefinitions.map(tool => {
+export const hubToolDefinitions = forwardedToolDefinitions.map(tool => {
   const properties = tool.inputSchema.properties;
   return {
     ...tool,
@@ -12,8 +12,7 @@ export const hubToolDefinitions = compactDefinitions.map(tool => {
       : 'Choose computer_id and supply a stable operation_id or client_request_id. Use ra_read operation_status for UNKNOWN. ')
       + tool.description,
     inputSchema: { ...tool.inputSchema, properties: {
-      ...properties, computer_id: { type: 'string', pattern: '^[a-f0-9]{16}$' },
-      action: { ...properties.action, enum: properties.action.enum.filter(isDesktopAction) },
+      ...properties, computer_id: { type: 'string', pattern: '^[a-f0-9]{16}$', description: 'Target from list_devices; omit for Hub-wide discovery.' },
     } },
   };
 });
@@ -27,12 +26,18 @@ export function createHubRouter(store, connection) {
   });
   const dispatch = async (access, name, envelope, { authorized, signal, fromPeer = false } = {}) => {
     const reading = name === 'ra_read';
-    if (!actionSets.get(name)?.has(envelope?.action)) return packet({ error: 'unsupported_tool_action' });
+    if (!actionSets.get(name)?.has(envelope?.action)) {
+      const correct_tool = name === 'ra_read' ? 'ra_control' : 'ra_read';
+      const known = actionSets.has(name) && actionSets.get(correct_tool).has(envelope?.action);
+      return packet({ error: 'unsupported_tool_action', ...(known && { correct_tool,
+        ...(correct_tool === 'ra_control' && !hasControl(access.scope) && { required_scope: 'ra:control' }) }) });
+    }
     if (!reading && !hasControl(access.scope)) return packet({ error: 'scope_required' });
     if (signal?.aborted || !authorized?.()) return packet({ error: 'authentication_required' });
     const { action, computer_id: computer, params = {} } = envelope;
-    if (!hubObject(params) || Object.keys(envelope).some(key => !['action', 'computer_id', 'params'].includes(key)))
-      return packet({ error: 'invalid_args' });
+    if (!hubObject(params)) return packet({ error: 'invalid_args', fields: ['params'], field_scope: 'arguments' });
+    const fields = unexpectedFields(envelope, { action: true, computer_id: true, params: true });
+    if (fields.length) return packet({ error: 'invalid_args', ...fieldFeedback(fields, 'arguments') });
     if (reading && action === 'list_devices' && computer === undefined) return packet({ devices: deviceList(access.scope) });
     if (reading && !fromPeer && action === 'list_cluster_overview' && computer === undefined) {
       if (!hasRead(access.scope)) return packet({ error: 'scope_required' });
@@ -44,9 +49,13 @@ export function createHubRouter(store, connection) {
         return packet({ nodes });
       } catch { return packet({ error: signal?.aborted ? 'request_cancelled' : 'authentication_required' }); }
     }
-    if (reading && action === 'describe' && computer === undefined)
-      return packet({ actions: hubToolDefinitions.filter(t => t.name === 'ra_read' || hasControl(access.scope))
-        .map(t => ({ tool: t.name, actions: t.inputSchema.properties.action.enum })) });
+    if (reading && action === 'describe' && computer === undefined) {
+      const visible = hubToolDefinitions.filter(t => t.name === 'ra_read' || hasControl(access.scope));
+      const index = visible.map(t => ({ tool: t.name, actions: t.inputSchema.properties.action.enum }));
+      const described = describeActions(params, hubToolDefinitions, name => index.some(t => t.actions.includes(name)), index);
+      return described.isError ? described : packet({ ...described.structuredContent,
+        hub_wide_actions: ['list_devices', 'list_cluster_overview', 'describe'] });
+    }
     if (!validComputerId(computer) || !store.computer(computer)) return packet({ error: 'unknown_computer' });
 
     const client = access.device.id;

@@ -1,19 +1,16 @@
 import WebSocket from 'ws';
 import { computerId } from '../../../lib/auth.mjs';
-import { compactDefinitions, dispatchCompact, lookupOperationId } from './compact.mjs';
-import { publicErrorCode } from './errors.mjs';
+import { forwardedToolDefinitions, dispatchCompact, hasControl } from './compact.mjs';
+import { validHubRequestId } from '../../hub/protocol.mjs';
 
 const protocolVersion = 1;
-const desktopAction = action => typeof action === 'string' && action !== 'list_phones' && !action.startsWith('phone_');
-const [readActions, controlActions] = compactDefinitions.map(tool =>
-  new Set(tool.inputSchema.properties.action.enum.filter(desktopAction)));
+const [readActions, controlActions] = forwardedToolDefinitions.map(tool => new Set(tool.inputSchema.properties.action.enum));
 export const hubAdapterCapabilities = {
   ra_read: [...readActions],
   ra_control: [...controlActions],
   receipt_lookup: true,
 };
 const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
-const validRequestId = value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(value);
 
 function endpoint(value) {
   let url;
@@ -52,29 +49,30 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
   if (!authorized()) return reject('authentication_required');
   let tool = frame.tool;
   let args = frame.arguments;
+  const allowAction = action => readActions.has(action) || controlActions.has(action);
   if (frame.type === 'receipt') {
     tool = 'ra_read';
-    let operationId = frame.operation_id;
-    if (Object.hasOwn(frame, 'client_request_id')) {
-      if (operationId !== undefined || !controlActions.has(frame.action)) return reject('invalid_receipt_reference');
-      try { operationId = lookupOperationId(access, frame.action, frame.client_request_id); }
-      catch (error) {
-        const code = publicErrorCode(error);
-        return code === 'operation_not_found' ? { ...reject(code), state: 'UNKNOWN' } : reject(code);
-      }
-    }
-    args = { action: 'operation_status', params: { operation_id: operationId } };
+    const { operation_id, client_request_id, action } = frame;
+    if (client_request_id !== undefined && (operation_id !== undefined || !controlActions.has(action))) return reject('invalid_receipt_reference');
+    args = { action: 'operation_status', params: client_request_id === undefined ? { operation_id } : { action, client_request_id } };
   } else if (frame.type === 'call') {
     const allowed = tool === 'ra_read' ? readActions : tool === 'ra_control' ? controlActions : null;
     if (!isObject(args) || !allowed?.has(args.action)) return reject('unsupported_tool_action');
-    if (args.action === 'describe' && !readActions.has(args.params?.action)
-        && !controlActions.has(args.params?.action)) return reject('unsupported_tool_action');
-    if (tool === 'ra_control' && !validRequestId(args.params?.operation_id)
-        && !validRequestId(args.params?.client_request_id)) return reject('operation_id_required');
+    if (args.action === 'describe' && controlActions.has(args.params?.action) && !hasControl(access.scope))
+      return reject('unsupported_tool_action');
+    if (tool === 'ra_control' && !validHubRequestId(args.params?.operation_id)
+        && !validHubRequestId(args.params?.client_request_id)) return reject('operation_id_required');
   } else {
     return reject('unsupported_message');
   }
-  const result = await dispatchCompact(access, tool, args, { signal, authorized, source: 'hub', operationOwner });
+  const result = await dispatchCompact(access, tool, args, { signal, authorized, source: 'hub', operationOwner,
+    describedTools: forwardedToolDefinitions,
+    allowAction: args.action === 'describe' && !hasControl(access.scope) ? action => readActions.has(action) : allowAction });
+  if (frame.type === 'receipt' && frame.client_request_id !== undefined && result.isError) {
+    const code = result.structuredContent?.error;
+    if (code === 'operation_not_found') return { ...reject(code), state: 'UNKNOWN' };
+    if (['invalid_client_request_id', 'invalid_receipt_reference'].includes(code)) return reject(code);
+  }
   return { ...reply, result, ...(frame.type === 'receipt' && result.structuredContent?.error === 'operation_not_found'
     ? { state: 'UNKNOWN' } : {}) };
 }
@@ -97,7 +95,7 @@ export function startHubAdapter(value, { getAuthorization } = {}) {
     if (binary || connection.signal.aborted) return;
     let frame;
     try { frame = JSON.parse(raw.toString()); } catch { return; }
-    if (!validRequestId(frame?.request_id)) return;
+    if (!validHubRequestId(frame?.request_id)) return;
     try {
       send(await handleHubRequest(frame, { id, getAuthorization, signal: connection.signal }));
     } catch {

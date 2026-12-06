@@ -3,6 +3,7 @@ import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, isWindowlessTa
 import { getUiAdapter } from '../../agents/registry.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import { publicErrorCode } from './errors.mjs';
+import { settingFailureDetails } from '../../agent/setting-feedback.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -131,6 +132,8 @@ async function mutating(device,name,args,action,semantics,options) {
       const error = safeErr(e);
       const rpcCode = e?.rpcCode ?? e?.acpDiagnostic?.rpc_code ?? e?.cause?.rpcCode;
       done={...row,state:e?.outcomeUnknown?'UNKNOWN':phoneBlockReasons.has(error)?'BLOCKED':'FAILED',error,completedAt:Date.now(),
+        ...(error === 'native_setting_not_available' && (e.setting_feedback || name === 'set_session_setting')
+          && { setting_feedback: e.setting_feedback || settingFailureDetails(args.kind) }),
         ...(sessionMutations.has(name) && Number.isSafeInteger(rpcCode) && Math.abs(rpcCode) <= 0x7fffffff && { rpc_code: rpcCode }),
         ...(e?.outcomeUnknown && nativeSend ? { result: nativeSend } : {}),
         ...(e?.code==='ambiguous_reusable_session' ? { candidates:e.candidates } : {}),
@@ -365,10 +368,10 @@ function recoverTaskReceipt(device, row) {
 
 const eventOperationOwner = client => client && 'event-client:' + client;
 
-async function readOperationReceipt(device,id,operationOwner,client) {
+async function readOperationReceipt(device,id,operationOwner,client,action) {
   const row=record(id);
   const owner = row?.name === 'update_event_subscription' ? eventOperationOwner(client) : operationOwner;
-  if(!row||row.device!==device.id||row.operation_owner!==owner)throw Error('operation_not_found');
+  if(!row||row.device!==device.id||row.operation_owner!==owner||action!==undefined&&row.name!==action)throw Error('operation_not_found');
   archiveReceipt(row);
   if (row.late_send) return reconcileLateSend(device, row);
   const taskReceipt = recoverTaskReceipt(device, row);
@@ -576,7 +579,8 @@ async function exec(device,name,args,options) {
     try { return readTaskDiagnostics(device.id, args); }
     catch { throw Error('task_diagnostics_unavailable'); }
   }
-  if(name==='operation_status')return readOperationReceipt(device,args.operation_id,options?.operationOwner,options?.source === 'mcp' ? options.controllerClient : undefined);
+  if(name==='operation_status')return readOperationReceipt(device,args.operation_id,options?.operationOwner,
+    options?.source === 'mcp' ? options.controllerClient : undefined,options?.receiptAction);
   if (name === 'list_app_capabilities') {
     const { view = 'summary', app, include_sessions = false } = args;
     return discoverNativeApps(device.id, workspaceAllowsSession, undefined, app ? [app] : undefined,

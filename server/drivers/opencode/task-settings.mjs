@@ -1,8 +1,12 @@
 import { automaticSessionReason, rememberRoutingSettings, routingEffort } from '../../agent/task-routing.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import { TaskAdapterError } from '../../agent/task-adapter.mjs';
+import { withSettingFeedback } from '../../agent/setting-feedback.mjs';
 
 const reject = code => { throw new TaskAdapterError('definitely_not_applied', code); };
+const rejectSetting = (kind, items) => {
+  throw withSettingFeedback(new TaskAdapterError('definitely_not_applied', 'native_setting_not_available'), kind, items);
+};
 
 export async function preflightOpenCodeCreate(task, state) {
   if (!task.model && !task.effort) return;
@@ -10,10 +14,11 @@ export async function preflightOpenCodeCreate(task, state) {
   if (!state.connected) reject('native_creation_adapter_unavailable');
   const model = task.routing_settings?.model || task.model;
   const selected = state.models.get(model || state.selection(task.project).key);
-  if (model && !selected) reject('native_setting_not_available');
+  if (model && !selected) rejectSetting('model', [...state.models.keys()].map(value => ({ value })));
   const effort = task.routing_settings?.effort || task.effort;
   if (selected && effort && !['default', '默认（服务端）'].includes(effort)
-      && !Object.hasOwn(selected.variants || {}, effort)) reject('native_setting_not_available');
+      && !Object.hasOwn(selected.variants || {}, effort))
+    rejectSetting('effort', [defaultEffortLabel, ...Object.keys(selected.variants || {})].map(value => ({ value })));
 }
 
 export const defaultEffortLabel = '默认（服务端）';
@@ -69,7 +74,7 @@ export function updateOpenCodeSetting(state, row, kind, value, { menu = false, i
   const candidates = available.items.filter(item => menu ? item.label === value : [item.label, item.value].includes(value));
   if (menu && !candidates.length)
     throw new Error(kind === 'model' ? 'OpenCode 模型已不存在' : 'OpenCode 思考强度已不存在');
-  if (!menu && candidates.length !== 1) reject('native_setting_not_available');
+  if (!menu && candidates.length !== 1) rejectSetting(kind, available.items);
   const selected = state.selection(key), choice = candidates[0];
   state.setSelection(key, kind === 'model' ? { key: choice.id, variant: '' }
     : { ...selected, variant: choice.label === defaultEffortLabel ? '' : choice.label });

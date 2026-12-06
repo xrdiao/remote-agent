@@ -30,7 +30,7 @@ function fixture(t, post) {
   };
   const root = project('checkout');
   fs.mkdirSync(path.join(root, '.git'));
-  const tasks = new Map(), durable = new Map(), posts = [], grants = new Set();
+  const tasks = new Map(), durable = new Map(), posts = [], grants = new Set(), continuations = [];
   const tokenMap = new Map([['fixture-read', reader], ['fixture-control', controller],
     ['fixture-invalid-scope', { ...reader, scope: 'ra:metadata' }]]);
   const ownerKey = (device, client) => JSON.stringify([device, client]);
@@ -47,7 +47,7 @@ function fixture(t, post) {
     auth, targetId: () => target,
     file: path.join(directory, 'events.json'), retry: [1],
     taskScopes: (owner, id) => tasks.has(id) && tasks.get(id).owner === owner ? [tasks.get(id)] : [],
-    pendingEvents: () => Array.from(durable.values()), continuations: () => [], fusionRuns: () => [],
+    pendingEvents: () => Array.from(durable.values()), continuations: () => continuations, fusionRuns: () => [],
     recordOutbound: async (_owner, taskId, _event, id, result) => {
       durable.get(taskId).deliveries[id] = result;
     },
@@ -75,7 +75,7 @@ function fixture(t, post) {
   restart();
   t.after(() => events.close());
   return { auth, allow, register(token, access) { tokenMap.set(token, access); allow(access); }, revoke: access => grants.delete(ownerKey(access.device.id, access.client)), call,
-    get events() { return events; }, posts, durable, spec, emit, restart, project, root, directory };
+    get events() { return events; }, posts, durable, continuations, spec, emit, restart, project, root, directory };
 }
 
 function ackParams(id, event) {
@@ -514,11 +514,18 @@ test('MCP tool pull coalesces kinds and preserves cursors, handling proofs and o
   assert.equal((await control({ ...selector, app: 'codex' })).structuredContent.error, 'operation_id_conflict');
   assert.equal((await read('operation_status', { operation_id: created.operation_id }, 'tool-other-client')).error, 'operation_not_found');
   assert.equal((await read('operation_status', { operation_id: created.operation_id }, 'tool-read-only')).result.id, id);
+  const lookup = { action: 'update_event_subscription', client_request_id: selector.client_request_id };
+  assert.equal((await read('operation_status', lookup, 'tool-read-only')).id, created.operation_id);
+  assert.equal((await read('operation_status', lookup, 'tool-other-client')).error, 'operation_not_found');
   assert.deepEqual((await read('list_event_subscriptions', {}, 'tool-other-client')).subscriptions, []);
   assert.equal((await read('pull_events', { id }, 'tool-other-client')).error, 'event_access_denied');
 
   const blocked = f.project('other-project');
   fs.mkdirSync(path.join(blocked, '.git'));
+  const continuation = { owner: device.id, source: 'mcp', app: 'codex', task_id: 'uncertain-task',
+    taskId: 'uncertain-task', project: f.root, thread_id: 'uncertain-thread', waiting_reason: 'native_receipt_pending', next_action: 'get_task', at: Date.now() };
+  f.continuations.push(continuation, { ...continuation, task_id: 'other-project', project: blocked },
+    { ...continuation, task_id: 'other-owner', owner: 'another-device' });
   const emit = (kind, suffix, extra) => f.emit(kind, suffix, { owner: device.id, ...extra });
   const pending = read('pull_events', { id, cursor: '0', wait_ms: 1000 }, 'tool-read-only');
   await delay(25);
@@ -538,10 +545,19 @@ test('MCP tool pull coalesces kinds and preserves cursors, handling proofs and o
   assert.equal(page.has_more, true);
   assert.equal(page.cursor, '1');
   assert.equal(page.events[0].event_id, early.events[0].event_id);
+  assert.equal(page.continuations, undefined);
+  const recovery = await read('pull_events', { id, limit: 1, include_continuations: true });
+  assert.equal(recovery.cursor, page.cursor);
+  assert.deepEqual(recovery.events, page.events);
+  assert.deepEqual(recovery.continuations.map(row => row.task_id), [continuation.task_id]);
   const later = await read('pull_events', { id, cursor: page.cursor });
   assert.equal(later.cursor, '2');
   assert.equal(later.has_more, false);
   assert.equal(later.events[0].name, 'task.completed');
+  assert.equal(later.continuations, undefined);
+  const quiet = await read('pull_events', { id, cursor: later.cursor, wait_ms: 1, include_continuations: true });
+  assert.deepEqual(quiet.events, []);
+  assert.deepEqual(quiet.continuations, recovery.continuations);
   const raw = await rpc('pull', { id }, 'tool-owner');
   assert.equal(raw.result.events.length, 2);
   assert.equal(raw.result.events[0].event_id, page.events[0].event_id);

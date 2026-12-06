@@ -1,6 +1,4 @@
-function reject(code) {
-  throw Object.assign(Error(code), { code, outcomeUnknown: false });
-}
+import { nativeSettingUnavailable } from '../../../agent/setting-feedback.mjs';
 
 export async function preflightCodexCreate(task, { readConfig, readModels, readSpeed }) {
   if (!task.model && !task.effort && !task.fast) return;
@@ -8,19 +6,21 @@ export async function preflightCodexCreate(task, { readConfig, readModels, readS
   const models = await readModels(config?.model_provider);
   const id = model => model.model || model.id;
   const requested = task.routing_settings?.model || task.model;
-  const matches = requested ? models.filter(model => !model.hidden && (id(model) === requested || model.displayName === requested)) : [];
-  if (requested && matches.length !== 1) reject('native_setting_not_available');
+  const visible = models.filter(model => !model.hidden);
+  const matches = requested ? visible.filter(model => id(model) === requested || model.displayName === requested) : [];
+  if (requested && matches.length !== 1) throw nativeSettingUnavailable('model', visible.map(model => ({ value: id(model) })));
   const selected = matches[0] || models.find(model => id(model) === config?.model)
     || (!config?.model && models.find(model => model.isDefault));
   if (!selected) return;
   const effort = task.routing_settings?.effort || task.effort;
   if (effort && Array.isArray(selected.supportedReasoningEfforts)
-      && !selected.supportedReasoningEfforts.some(item => item.reasoningEffort === effort)) reject('native_setting_not_available');
+      && !selected.supportedReasoningEfforts.some(item => item.reasoningEffort === effort))
+    throw nativeSettingUnavailable('effort', selected.supportedReasoningEfforts.map(item => ({ value: item.reasoningEffort })));
   if (task.fast) {
     const options = await readSpeed(selected);
     const matching = options.filter(item => item.label === task.fast || (item.id ?? 'default') === task.fast
       || task.fast === 'on' && item.icon === 'fast' || task.fast === 'off' && item.id === null);
-    if (matching.length !== 1) reject('native_setting_not_available');
+    if (matching.length !== 1) throw nativeSettingUnavailable('fast', options);
   }
 }
 

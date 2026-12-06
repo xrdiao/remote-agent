@@ -33,7 +33,8 @@ export const validPeerInvocation = value => hubObject(value)
   && (!Object.hasOwn(value, 'params') || hubObject(value.params));
 export const hubPacket = value => ({
   content: [{ type: 'text', text: JSON.stringify(value) }],
-  ...(value.error ? { isError: true, structuredContent: value } : {}),
+  structuredContent: value,
+  ...(value.error ? { isError: true } : {}),
 });
 export const hubUnknown = operation_id => hubPacket({
   state: 'UNKNOWN', error: 'operation_receipt_unconfirmed',

@@ -14,7 +14,7 @@ const tool=(name,description,properties={},annotations=reading)=>({
   name,description,inputSchema:{type:'object',properties,required:Object.keys(properties),additionalProperties:false},
   annotations,securitySchemes:[{type:'oauth2',scopes:[annotations.readOnlyHint?'ra:read':'ra:control']}]
 });
-const file={path:text(1024)};
+const file={path:{...text(1024), description:'Path relative to the paired root returned by list_devices on the target computer. Use / as separator and . for the root directory.'}};
 const sess={app:{type:'string',enum:taskAgentIds},window_id:text(2048),thread_id:text(256)};
 const windowRoutes = taskAgentIds.flatMap(app => taskTransports(agentDefinitions[app].task)
   .filter(route => !route.windowless).map(route => ({ app, ...route })));
@@ -32,6 +32,7 @@ const sessionListInput = {
 };
 const taskListInput = {
   view: { type: 'string', enum: ['full', 'summary'], default: 'full' },
+  order: { type: 'string', enum: ['ledger', 'attention'], default: 'ledger', description: 'Attention puts native waiting and active work ahead of unresolved UNKNOWN records. Keep the same order when paging.' },
   include_capacity: { type: 'boolean', default: false, description: 'Include independently observed per-app capacity counts; omit holder diagnostics.' },
   app: sess.app,
   project_path: text(2048),
@@ -41,6 +42,7 @@ const taskListInput = {
 };
 const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 const operation={operation_id:{type:'string',pattern:mcpOperationUuid.source}};
+export const clientRequestIdSchema = { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,160}$' };
 const terminal={terminal_id:text(64)};
 const taskOptional=(max=2048)=>({type:'string',minLength:0,maxLength:max});
 const taskId={task_id:{type:'string',pattern:mcpOperationUuid.source}};
@@ -74,6 +76,7 @@ export const phoneDefinitions=[
   tool('phone_disarm','Revoke the phone’s Armed session and abort outstanding work.',{...phoneId,...operation},mutation),
 ];
 export const phoneNames=new Set(phoneDefinitions.map(def=>def.name));
+export const acceptsClientRequestId = def => !def.annotations.readOnlyHint && !phoneNames.has(def.name);
 
 const diagnosticsRead = taskTool('read_task_diagnostics',
   'Read bounded diagnostic events owned by this paired device. Pass exactly one of task_id or operation_id. No native actions or transcript content.',
@@ -83,9 +86,10 @@ diagnosticsRead.inputSchema.oneOf = [{ required: ['task_id'] }, { required: ['op
 const subscriptionId = { type: 'string', pattern: '^sub_[a-f0-9]{64}$' };
 const pullActions = [
   tool('list_event_subscriptions', 'Recover your live pull subscriptions for this Relay. Latest cursor is a producer position; omit cursor when replaying unacknowledged events.'),
-  taskTool('pull_events', 'Read a pull subscription without acknowledging events. Reuse its cursor for changes, or omit it to replay unacknowledged events. wait_ms waits for new events. Follow cursor when has_more is true. If truncated, reconcile against list_tasks.', {
+  taskTool('pull_events', 'Read a pull subscription without acknowledging events. Follow its cursor for changes, or omit it to replay unacknowledged events. Set include_continuations=true when recovering to also read the current matching pending continuations. If truncated, reconcile against list_tasks.', {
     id: subscriptionId, cursor: { type: 'string', pattern: '^[0-9]{1,15}$' }, wait_ms: integer(0, 25000),
     limit: { ...integer(1, 100), default: 50 },
+    include_continuations: { type: 'boolean', default: false },
   }, ['id']),
   taskTool('update_event_subscription', 'Manage a pull subscription. Subscribe with project_path or task_id; name defaults to task.* (all task event kinds). Use the same selector to renew. Unsubscribe by id. To acknowledge, pass id, event_id and verification from the original event plus your handling evidence.', {
     action: { type: 'string', enum: ['subscribe', 'unsubscribe', 'ack'] },
@@ -128,11 +132,12 @@ export const definitions=[
   tool('read_session_queue','Read the exact session queue. Claude reports the RA next-turn queue.',windowSession),
   taskTool('queue_action','Operate an exact queue item or clear waiting items when advertised. Send follows the delivery mode returned by the queue provider.',{...windowSession,action:{type:'string',enum:['read','edit','send','remove','clear']},queue_id:taskOptional(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','operation_id'],mutation),
   diagnosticsRead,
-  tool('operation_status','Read the original operation receipt by operation_id. Use get_task on its task_id for current task state. For UNKNOWN read only the original IDs and use newly verified native evidence to resolve it.',operation),
+  taskTool('operation_status','Read the original receipt by operation_id, or by action and client_request_id on the original connection and target. Use get_task on the returned task_id for current task state. Recover UNKNOWN on the original IDs.',
+    { ...operation, action: text(160), client_request_id: clientRequestIdSchema }),
   tool('list_files','List directory entries, relative to the paired computer root.',file),
   taskTool('read_file','Read a UTF-8 file in the paired root. Line ranges are inclusive and 1-indexed. SHA-256 and size describe the whole file. truncated indicates the selected range exceeded max_bytes. For a repeat read with the same range, if_sha256 omits the text when the whole file still has that hash.',
     { ...file, start_line: integer(1, 2147483647), end_line: integer(1, 2147483647), max_bytes: integer(1, 262144), if_sha256: sha256 }, ['path']),
-  taskTool('grep_files','Search UTF-8 files below a relative directory. pattern is literal unless regex=true. glob matches filenames or paths relative to the search directory. Skips .git, node_modules and symlinks.',
+  taskTool('grep_files','Search UTF-8 files below a relative directory. pattern is literal unless regex=true. glob matches filenames or paths relative to the search directory. Long matched lines return a bounded excerpt around the match, with text_truncated and one-based UTF-16 columns. Skips .git, node_modules and symlinks.',
     { ...file, pattern: text(512), regex: { type: 'boolean' }, glob: text(256), max_matches: integer(1, 200) }, ['path', 'pattern']),
   tool('create_file','Create UTF-8 file without overwriting an existing file.',{...file,content:text(131072),...operation},mutation),
   tool('save_file','Replace existing UTF-8 file only if its SHA-256 matches.',{...file,content:text(131072),
@@ -140,7 +145,8 @@ export const definitions=[
   tool('list_terminals','List RA terminals belonging to this paired client.'),
   tool('open_terminal','Open an RA terminal in the requested directory; shell commands can access other OS paths.',{cwd:text(1024),...operation},mutation),
   taskTool('run_command','Run a short non-interactive shell command under the same authorization as an RA terminal. Capture stdout and stderr separately (up to 64 KiB each). The receipt includes command_summary with exit or timeout status, duration, and stream sizes. The captured stdout and stderr are in result. Default timeout 15000 ms.',
-    { cwd: text(1024), command: text(8192), timeout_ms: { ...integer(1, 60000), default: 15000 }, ...operation },
+    { cwd: { ...text(1024), description: 'Existing directory on the target host, absolute within the authorized terminal scope or relative to its paired root. Use . for that root.' },
+      command: text(8192), timeout_ms: { ...integer(1, 60000), default: 15000 }, ...operation },
     ['cwd', 'command', 'operation_id'], mutation),
   tool('send_terminal','Submit text to a previously opened RA terminal.',{...terminal,command:text(8192),...operation},mutation),
   taskTool('read_terminal','Read an owned RA terminal. since_seq returns output appended after that sequence; tail_lines limits either the snapshot or the update.',
@@ -157,7 +163,7 @@ export const definitions=[
     {...taskInput,exclusive_approval:{type:'boolean',description:'For a new idle Codex backend task using ask, reserve RA approval responses and retain its native approval settings while the task is active. The submitting MCP client can answer via approve_task.'}},['app','project_path','prompt','operation_id'],mutation),
   taskTool('start_task','Request execution of the same create-only task using task_id and a stable client_request_id or operation_id. For review_dispatch_capacity, advance independent work and re-evaluate on new capacity evidence. Durably authorized automatic waits start on their own.',{...taskId,...operation},['task_id','operation_id'],mutation),
   taskTool('get_task','Read task state on its original task_id, including read-only archived UNKNOWN. fresh=true and state_observed_at identify a correlated native observation in this read. updated is the ledger write time. For UNKNOWN keep the original IDs. A Codex approval_blocker is diagnostic. Use approve_task only for a verified current pending.id and authorized decision.',taskId,['task_id']),
-  taskTool('list_tasks','List stored task snapshots owned by the current paired device. Active and UNKNOWN tasks sort before settled history. Optionally filter by app, checkout scope via project_path, or state; use limit and next_cursor as cursor for stable pages. view=summary includes task IDs, state and next action without output or prompt previews. include_capacity=true adds independently observed dispatch counts. Use get_task for native verification.',taskListInput,[]),
+  taskTool('list_tasks','List owned tasks from the ledger. Prefer view=summary, include_capacity=true and order=attention to resume work; view=full remains the default. Filter by app, project_path or state and follow next_cursor with the same filters, order and limit. Use get_task for native verification.',taskListInput,[]),
   taskTool('reconcile_task','Check native evidence for the original task_id. Preserve proven running or waiting work and record an exact terminal result if available. Otherwise release the occupied seat as UNKNOWN. Does not submit, retry, or cancel native work.',{...taskId,...operation},['task_id','operation_id'],{ ...mutation, destructiveHint: false, idempotentHint: true }),
   taskTool('read_task_output','Read the bounded task ledger progress and output snapshot. if_version omits unchanged text; state and errors are still returned. Use read_session to inspect available native evidence.',{...taskId,if_version:sha256},['task_id']),
   taskTool('cancel_task','Cancel a queued task or request a native agent abort. For UNKNOWN, settle on the original ID when native evidence proves no submission or an exact terminal turn. Unresolved UNKNOWN is kept without retrying or aborting.',{...taskId,...operation},['task_id','operation_id'],mutation),
@@ -166,6 +172,12 @@ export const definitions=[
     ['task_id','kind','request_id','operation_id'],mutation),
   taskTool('retry_task','After verifying a FAILED or CANCELLED outcome and deciding on an authorized new attempt, clone the task. The new task requires start_task. For UNKNOWN use get_task or operation_status with the original IDs only.',{...taskId,...operation},['task_id','operation_id'],mutation),
 
+];
+const receiptSchema = definitions.find(def => def.name === 'operation_status').inputSchema;
+receiptSchema.properties.action.enum = definitions.filter(acceptsClientRequestId).map(def => def.name);
+receiptSchema.oneOf = [
+  { required: ['operation_id'], not: { required: ['client_request_id'] } },
+  { required: ['action', 'client_request_id'], not: { required: ['operation_id'] } },
 ];
 const addressedCapabilities = {
   read_session_setting: 'readSettings', set_session_setting: 'updateSettings',
@@ -213,6 +225,8 @@ for (const { name, inputSchema } of definitions) {
 export function checkArgs(def,args) {
   if(!args||typeof args!=='object'||Array.isArray(args))throw Error('invalid_args');
   if(Object.keys(args).some(k=>!Object.hasOwn(def.inputSchema.properties,k)))throw Error('invalid_args');
+  if (def.name === 'operation_status' && (args.operation_id !== undefined ? args.client_request_id !== undefined
+    : args.action === undefined || args.client_request_id === undefined)) throw Error('invalid_receipt_reference');
   for(const [name,schema] of Object.entries(def.inputSchema.properties)){
     const value=args[name];
     if(value===undefined&&!def.inputSchema.required.includes(name))continue;

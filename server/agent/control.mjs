@@ -6,6 +6,7 @@ import { ConversationRef, isBackendBinding } from '../session/binding.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
 import { helpersCall } from '../page/build.mjs';
 import { rememberRoutingSettings } from './task-routing.mjs';
+import { nativeSettingUnavailable, nativeSettingValue } from './setting-feedback.mjs';
 
 // Shared by phone Session dispatch and structured clients. Selection, ownership,
 // serialization and window leases remain in Session.handle.
@@ -93,7 +94,7 @@ export async function readAgentSetting(session, kind, events, requestId) {
     items = ['off', 'on'].map(label => ({ label, checked: menu.fast.on === (label === 'on') }));
   }
   return { kind, items: items.filter(row => row.id !== '__codex_default__').map(row => ({
-    ...row, value: row.id === null ? 'default' : String(row.id ?? row.label),
+    ...row, value: nativeSettingValue(row),
   })), model: menu.model, fast: menu.fast, selection: session.selectionKey() };
 }
 
@@ -102,7 +103,7 @@ export async function setAgentSetting(session, kind, value, events, requestId, n
   const candidates = before.items.filter(item => !item.disabled && (item.value === value || item.label === value
     || normalize && (normalize(item.value) === normalize(value) || normalize(item.label) === normalize(value))
     || kind === 'fast' && (value === 'on' && item.icon === 'fast' || value === 'off' && item.id === null)));
-  if (candidates.length !== 1) throw Object.assign(new Error('native_setting_not_available'), { outcomeUnknown: false });
+  if (candidates.length !== 1) throw nativeSettingUnavailable(kind, before.items);
   const [choice] = candidates;
   try {
     await executeAgentControl(session, { action: 'set_setting', kind, label: choice.label,

@@ -4,12 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { REQUEST_BINDING_DIR, readClientRequestBinding, archiveClientRequestBinding } from './operation-archive.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { definitions, eventActions, checkArgs } from './schemas.mjs';
+import { definitions, eventActions, checkArgs, acceptsClientRequestId, clientRequestIdSchema } from './schemas.mjs';
 import { isWindowlessTask } from '../../agents/definitions.mjs';
 import { publicErrorCode } from './errors.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
 import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
 import { actionCatalogMetadata } from './protocol.mjs';
+import { isDesktopAction } from '../../hub/protocol.mjs';
 
 const byAction = new Map(definitions.map(def => [def.name, def]));
 const read = definitions.filter(def => def.annotations.readOnlyHint === true).map(def => def.name);
@@ -18,20 +19,15 @@ if (read.length + control.length !== byAction.size || byAction.size !== definiti
   throw new Error('invalid_mcp_action_registry');
 
 const taskActions = new Set(['create_task', 'submit_task']);
-const requestId = { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,160}$' };
 const policy = { type: 'string', enum: ['reuse', 'new'], default: 'reuse' };
 const wait = { type: 'integer', minimum: 0, maximum: timing('task_long_poll'), default: 0 };
-const descriptionParams = includeEvents => ({
-  type: 'object', additionalProperties: false, required: [],
-  properties: { action: { type: 'string', enum: [...read, ...control].filter(action => includeEvents || !eventActions.has(action)) } },
-});
 
 function schemaFor(def) {
   const input = def.inputSchema;
   const properties = { ...input.properties };
   let required = [...input.required];
-  if (!def.annotations.readOnlyHint && !def.name.startsWith('phone_')) {
-    properties.client_request_id = requestId;
+  if (acceptsClientRequestId(def)) {
+    properties.client_request_id = clientRequestIdSchema;
     required = required.filter(key => key !== 'operation_id');
   }
   if (taskActions.has(def.name)) {
@@ -53,13 +49,13 @@ function signature({ action, readOnlyHint, inputSchema }) {
     .map(key => key + (inputSchema.required.includes(key) ? '' : '?')).join(',') + ')';
 }
 
-function toolDefinitions(includeEvents) {
+function toolDefinitions(includeEvents, supports = () => true) {
   return [true, false].map(readOnlyHint => {
-    const actions = (readOnlyHint ? read : control).filter(action => includeEvents || !eventActions.has(action));
+    const actions = (readOnlyHint ? read : control).filter(action => supports(action) && (includeEvents || !eventActions.has(action)));
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
     const summary = readOnlyHint
-      ? 'Discover paired Remote Agent capabilities and read status or data. Use describe() for the action index or describe(action) for a schema.'
-      : 'Control paired Remote Agent resources within authorization. Use ra_read describe(action) for action semantics. submit_task requests execution; create_task prepares a task for start_task.';
+      ? 'Discover targets, search/read files, and recover task state. Use describe(view=quick) for recommended calls, describe() for the index, or describe(action) for one schema. Resume with list_tasks(view=summary, include_capacity=true, order=attention).'
+      : 'Run short commands or dispatch authorized native tasks. Use submit_task with project_path and a stable request ID; RA selects or reuses the session. For exact parameters use ra_read describe(action); after an uncertain reply look up the original operation.';
     return {
       name: readOnlyHint ? 'ra_read' : 'ra_control',
       description: summary,
@@ -76,16 +72,94 @@ function toolDefinitions(includeEvents) {
 }
 export const compactDefinitions = toolDefinitions(false);
 export const eventToolDefinitions = toolDefinitions(true);
-const relayCatalog = actionCatalogMetadata(actionDescriptions, compactDefinitions);
-const eventCatalog = actionCatalogMetadata(actionDescriptions, eventToolDefinitions);
-export const catalogForTools = tools => tools === compactDefinitions ? relayCatalog
-  : tools === eventToolDefinitions ? eventCatalog : actionCatalogMetadata(actionDescriptions, tools);
+export const forwardedToolDefinitions = toolDefinitions(false, isDesktopAction);
 
 const scopes = value => String(value || '').split(/\s+/);
 export const hasControl = scope => scopes(scope).includes('ra:control');
 export const hasRead = scope => hasControl(scope) || scopes(scope).includes('ra:read');
 const obj = value => !!value && typeof value === 'object' && !Array.isArray(value);
-const fail = (code, fields) => { throw Object.assign(new Error(code), { fields }); };
+const feedback = Symbol('compact validation feedback');
+const fail = (code, fields, details) => { throw Object.assign(new Error(code), { fields, [feedback]: details }); };
+const requestIdPattern = new RegExp(clientRequestIdSchema.pattern);
+export const unexpectedFields = (value, allowed) => Object.keys(value).filter(key => !Object.hasOwn(allowed, key));
+export const fieldFeedback = (fields, field_scope) => ({
+  fields: fields.filter(field => /^[\w-]{1,80}$/.test(field)).slice(0, 20), field_scope, unknown_field_count: fields.length,
+});
+
+const quickCalls = [
+  ['Find computers; call list_devices on the target for its file root', 'list_devices'],
+  ['Check available native executors', 'list_app_capabilities', { view: 'summary' }],
+  ['Find matching lines below the paired root', 'grep_files', { path: '.', max_matches: 20 }],
+  ['Read inclusive file lines; repeat with if_sha256', 'read_file', { start_line: 1, end_line: 40 }],
+  ['Run a short command from the paired root', 'run_command', { cwd: '.' }],
+  ['Dispatch with automatic idle-session reuse', 'submit_task', { session_policy: 'reuse' }],
+  ['Resume work with per-app capacity and waiting tasks first', 'list_tasks', { view: 'summary', include_capacity: true, order: 'attention' }],
+  ['Recover an existing event subscription', 'list_event_subscriptions'],
+  ['Pull changes by cursor; request continuations on recovery', 'pull_events'],
+  ['Read fresh state or an exact native pending request', 'get_task'],
+  ['Read stored output; repeat with if_version', 'read_task_output'],
+  ['Find the original receipt by operation_id or action and client_request_id', 'operation_status'],
+];
+
+function surfaceDescription(entry, available) {
+  if (entry.action !== 'operation_status') return entry;
+  const { properties } = entry.inputSchema;
+  return { ...entry, inputSchema: { ...entry.inputSchema, properties: { ...properties,
+    action: { ...properties.action, enum: properties.action.enum.filter(available) },
+  } } };
+}
+
+function surfaceDescriptions(tools, allowed = () => true) {
+  const names = new Set(tools.flatMap(tool => tool.inputSchema.properties.action.enum));
+  return actionDescriptions.filter(entry => names.has(entry.action) && allowed(entry.action))
+    .map(entry => surfaceDescription(entry, action => names.has(action)));
+}
+
+function describeContract(actions) {
+  const names = new Set(actions.map(entry => entry.action));
+  const inputSchema = { type: 'object', additionalProperties: false, required: [], properties: {
+    action: { type: 'string', enum: [...names] },
+    view: { type: 'string', enum: ['quick'] },
+  }, not: { required: ['action', 'view'] } };
+  const quick_start = quickCalls.filter(([, action]) => names.has(action)).map(([goal, action, params]) => ({
+    goal, tool: byAction.get(action).annotations.readOnlyHint ? 'ra_read' : 'ra_control', action, ...(params && { params }),
+  }));
+  return { action: 'describe', readOnlyHint: true, inputSchema, guidance: RA_MCP_GUIDANCE, quick_start };
+}
+
+export function catalogActionDescriptions(tools) {
+  const actions = surfaceDescriptions(tools);
+  return [...actions, describeContract(actions)];
+}
+
+const catalogCache = new WeakMap();
+export function catalogForTools(tools) {
+  if (!catalogCache.has(tools)) catalogCache.set(tools, actionCatalogMetadata(catalogActionDescriptions(tools), tools));
+  return catalogCache.get(tools);
+}
+
+export function describeActions(params, tools, allowed, legacyIndex) {
+  const actions = surfaceDescriptions(tools, allowed);
+  const catalog = catalogForTools(tools);
+  const { inputSchema, guidance, quick_start } = describeContract(actions);
+  try {
+    parameterError(inputSchema, params);
+    if (Object.hasOwn(params, 'view') && (params.view !== 'quick' || Object.hasOwn(params, 'action'))) fail('invalid_view', ['view']);
+    if (Object.hasOwn(params, 'action')) {
+      const detail = actions.find(entry => entry.action === params.action);
+      if (!detail) fail('unknown_action', ['action']);
+      return resultPacket({ ...detail, catalog });
+    }
+    return resultPacket({ guidance, catalog, quick_start,
+      ...(params.view !== 'quick' && { actions: legacyIndex ?? actions.map(entry => ({
+        action: entry.action, signature: signature(entry), readOnlyHint: entry.readOnlyHint,
+      })) }) });
+  } catch (error) {
+    const code = publicErrorCode(error);
+    return resultPacket({ error: code, ...(error.fields && { fields: error.fields }), ...error[feedback],
+      ...(code.startsWith('invalid_') && { action: 'describe', inputSchema }) }, true);
+  }
+}
 const active = task => ['RUNNING', 'ACKNOWLEDGED', 'STARTING', 'CREATED', 'SUBMITTING'].includes(task.state)
   && !task.pending && !task.waiting;
 const readsInFlight = new Map();
@@ -153,8 +227,8 @@ function requestBindingPath(access, action, clientRequestId) {
   return path.join(REQUEST_BINDING_DIR, digest);
 }
 
-export function lookupOperationId(access, action, clientRequestId) {
-  if (typeof clientRequestId !== 'string' || !new RegExp(requestId.pattern).test(clientRequestId))
+function lookupOperationId(access, action, clientRequestId) {
+  if (typeof clientRequestId !== 'string' || !requestIdPattern.test(clientRequestId))
     fail('invalid_client_request_id');
   const target = requestBindingPath(access, action, clientRequestId);
   try { return readClientRequestBinding(target).id; }
@@ -194,8 +268,9 @@ function reserveRequestId(access, action, clientRequestId, args, explicit, optio
 }
 
 function parameterError(input, params) {
-  if (!obj(params) || Object.keys(params).some(key => !Object.hasOwn(input.properties, key)))
-    fail('invalid_args');
+  if (!obj(params)) fail('invalid_args', ['params'], { field_scope: 'arguments' });
+  const unknown = unexpectedFields(params, input.properties);
+  if (unknown.length) fail('invalid_args', undefined, fieldFeedback(unknown, 'params'));
   const missing = input.required.filter(key => !Object.hasOwn(params, key));
   if (missing.length) fail('missing_required_argument', missing);
 }
@@ -218,10 +293,21 @@ function candidateReferences(code, candidates) {
     .map(({ app, window_id, thread_id }) => ({ app, window_id, thread_id })) };
 }
 
+const workspaceFileActions = new Set(['list_files', 'read_file', 'grep_files', 'create_file', 'save_file']);
+const filePathErrors = new Set(['invalid_path', 'relative_path_required', 'path_not_found']);
+function workspaceHint(action, code) {
+  if (workspaceFileActions.has(action) && filePathErrors.has(code))
+    return { hint: 'Use a path relative to the root returned by list_devices on the target computer. Use / as separator; . selects the root directory.' };
+  if (['open_terminal', 'run_command'].includes(action) && ['invalid_cwd', 'invalid_terminal_directory', 'path_not_found'].includes(code))
+    return { hint: 'Use an existing target directory inside the authorized terminal scope. Set cwd to . for the paired root.' };
+  return {};
+}
+
 function safeReceipt(row) {
   const { candidates, ...receipt } = row;
   const code = row.error && publicErrorCode(Error(row.error));
   return { ...receipt, ...(code ? { error: code } : {}), ...candidateReferences(code, candidates),
+    ...workspaceHint(row.name, code),
     ...(code === 'native_workspace_untrusted' && { hint: '请在 Devin 编辑器中信任此工作区目录后重试。' }),
     ...(obj(row.result) && row.result.error ? { result: safeReceipt(row.result) } : {}) };
 }
@@ -245,40 +331,36 @@ function operationReceipt(row) {
       next_action: task?.task_id ? 'get_task' : 'operation_status' } : {}) };
 }
 
-export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner, pairedHub, eventCall } = {}) {
-  let def, inputSchema, id, describedAction;
+export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner, pairedHub, eventCall,
+  allowAction = () => true, describedTools = eventCall ? eventToolDefinitions : compactDefinitions } = {}) {
+  let def, inputSchema, id;
   try {
     const reading = name === 'ra_read';
     if (!reading && name !== 'ra_control') fail('tool_not_found');
     if (reading ? !hasRead(access.scope) : !hasControl(access.scope)) fail('scope_required');
-    if (!obj(envelope) || Object.keys(envelope).some(key => key !== 'action' && key !== 'params')) fail('invalid_args');
+    if (!obj(envelope)) fail('invalid_args');
+    const unknown = unexpectedFields(envelope, { action: true, params: true });
+    if (unknown.length) fail('invalid_args', undefined, fieldFeedback(unknown, 'arguments'));
     const { action } = envelope;
     if (!Object.hasOwn(envelope, 'action')) fail('missing_required_argument', ['action']);
-    if (reading && action === 'describe') {
-      describedAction = 'describe';
-      inputSchema = descriptionParams(Boolean(eventCall));
-      const catalog = eventCall ? eventCatalog : relayCatalog;
-      const params = Object.hasOwn(envelope, 'params') ? envelope.params : {};
-      parameterError(inputSchema, params);
-      if (!Object.hasOwn(params, 'action')) return resultPacket({ guidance: RA_MCP_GUIDANCE, catalog,
-        actions: actionDescriptions.filter(entry => eventCall || !eventActions.has(entry.action)).map(entry => ({
-          action: entry.action, signature: signature(entry), readOnlyHint: entry.readOnlyHint,
-        })) });
-      const described = describedByAction.get(params.action);
-      if (!described || !eventCall && eventActions.has(params.action)) fail('unknown_action', ['action']);
-      return resultPacket({ ...described, catalog });
-    }
+    const available = action => allowAction(action) && (eventCall || !eventActions.has(action));
+    if (reading && action === 'describe') return describeActions(Object.hasOwn(envelope, 'params') ? envelope.params : {},
+      describedTools, available);
     const selected = byAction.get(action);
-    if (!selected || !eventCall && eventActions.has(action) || selected.annotations.readOnlyHint !== reading) fail('unknown_action', ['action']);
+    if (!available(action) || !selected && action !== 'describe') fail('unknown_action', ['action']);
+    if (!selected || selected.annotations.readOnlyHint !== reading) {
+      const correct_tool = selected?.annotations.readOnlyHint === false ? 'ra_control' : 'ra_read';
+      fail('unknown_action', ['action'], { correct_tool, ...(correct_tool === 'ra_control' && !hasControl(access.scope) && { required_scope: 'ra:control' }) });
+    }
     def = selected;
-    inputSchema = describedByAction.get(action).inputSchema;
+    inputSchema = surfaceDescription(describedByAction.get(action), available).inputSchema;
     if (!reading && !Object.hasOwn(envelope, 'params')) fail('missing_required_argument', ['params']);
     const params = Object.hasOwn(envelope, 'params') ? envelope.params : {};
     parameterError(inputSchema, params);
     const args = Object.fromEntries(Object.keys(def.inputSchema.properties)
       .filter(key => Object.hasOwn(params, key)).map(key => [key, params[key]]));
     const clientRequestId = params.client_request_id;
-    if (Object.hasOwn(params, 'client_request_id') && (typeof clientRequestId !== 'string' || !new RegExp(requestId.pattern).test(clientRequestId)))
+    if (Object.hasOwn(params, 'client_request_id') && (typeof clientRequestId !== 'string' || !requestIdPattern.test(clientRequestId)))
       fail('invalid_client_request_id', ['client_request_id']);
     const sessionPolicy = Object.hasOwn(params, 'session_policy') ? params.session_policy : 'reuse';
     if (!policy.enum.includes(sessionPolicy)) fail('invalid_session_policy', ['session_policy']);
@@ -296,6 +378,13 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (!authorized()) fail('device_pairing_revoked');
     const options = { compact: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
       controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall };
+    if (action === 'operation_status' && clientRequestId !== undefined) {
+      if (!available(args.action) || !access.client) fail('invalid_receipt_reference');
+      args.operation_id = lookupOperationId(access, args.action, clientRequestId);
+      options.receiptAction = args.action;
+      delete args.action;
+      delete args.client_request_id;
+    }
     if (taskActions.has(action)) options.taskRoute = tools.prepareTaskInput(args, options);
     if (!reading) args.operation_id = id = reserveRequestId(access, action, clientRequestId, args, explicit, options);
     const result = ms ? await pollTask(access, args, ms, signal, authorized)
@@ -322,11 +411,16 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const field = code.startsWith('invalid_') ? code.slice(8) : '';
     const fields = error.fields || (inputSchema && Object.hasOwn(inputSchema.properties, field) ? [field] : []);
     const operationId = id || (code === 'operation_id_conflict' ? error.operationId : undefined);
+    const lostBinding = envelope?.action === 'operation_status' && Object.hasOwn(envelope?.params ?? {}, 'client_request_id')
+      && code === 'operation_not_found';
     return resultPacket({ error: code, ...(phoneBlockReasons.has(code) ? { state: 'BLOCKED' } : {}),
+      ...(lostBinding && { state: 'UNKNOWN', hint: 'No original receipt was found for this connection, action and request ID. This does not establish whether the action ran.' }),
       ...(operationId ? { operation_id: operationId } : {}),
       ...candidateReferences(code, error.candidates),
+      ...workspaceHint(def?.name, code),
       ...(fields.length ? { fields } : {}),
+      ...error[feedback],
       ...(inputSchema && (code.startsWith('invalid_') || code === 'missing_required_argument')
-        ? { action: def?.name || describedAction, inputSchema } : {}) }, true);
+        ? { action: def.name, inputSchema } : {}) }, true);
   }
 }

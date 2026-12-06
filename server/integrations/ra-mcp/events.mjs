@@ -620,7 +620,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       thread_id: item.thread_id || '', waiting_reason: item.waiting_reason || '', next_action: item.next_action,
       at: Number.isFinite(item.at) ? new Date(item.at).toISOString() : null }));
   }
-  function pullSnapshot(row, after, limit) {
+  function pullSnapshot(row, after, limit, includeContinuations) {
     const pull = isPull(row);
     const entries = [...(row.held || []), ...(row.overflow || [])].filter(item => Number(item.cursor) > after);
     if (pull) entries.sort((a, b) => Number(a.cursor) - Number(b.cursor));
@@ -630,18 +630,20 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       const has_more = entries.length > page.length;
       return { id: row.id, cursor: has_more ? page.at(-1).cursor : cursor, has_more, truncated,
         events: page.map(item => ({ event_id: item.event.eventId, cursor: item.cursor, name: item.event.name,
-          project: item.project, timestamp: item.event.timestamp, ...item.nativeRefs, data: item.event.data })) };
+          project: item.project, timestamp: item.event.timestamp, ...item.nativeRefs, data: item.event.data })),
+        ...(includeContinuations && { continuations: continuationView(row) }) };
     }
     return { id: row.id, cursor, events: entries.map(item => heldView(item, pull)),
       continuations: continuationView(row), truncated };
   }
-  async function waitForPull(row, after, wait, authorized, signal, limit) {
+  async function waitForPull(row, after, wait, authorized, signal, limit, includeContinuations) {
     const deadline = performance.now() + wait;
     while (true) {
       if (signal?.aborted || !authorized() || !live(row)) forbidden();
       const hasEvents = [row.held, row.overflow].some(items => items?.some(item => Number(item.cursor) > after));
       const remaining = deadline - performance.now();
-      if (hasEvents || remaining <= 0 || limit !== undefined && row.retentionExhausted) return pullSnapshot(row, after, limit);
+      if (hasEvents || remaining <= 0 || limit !== undefined && row.retentionExhausted)
+        return pullSnapshot(row, after, limit, includeContinuations);
       await waitForPullChange(row, Math.min(Math.ceil(remaining), row.expiresAt - Date.now()), signal);
     }
   }
@@ -860,10 +862,11 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       if (name === 'pull_events') {
         const row = subscriptions.get(params.id);
         if (!visible(row)) forbidden();
-        const after = Number(params.cursor ?? 0), limit = params.limit ?? 50;
+        const { limit = 50, include_continuations: includeContinuations } = params;
+        const after = Number(params.cursor ?? 0);
         if (after > (row.cursorAt || 0)) invalid();
-        return params.wait_ms ? await waitForPull(row, after, params.wait_ms, () => authorized() && visible(row), signal, limit)
-          : pullSnapshot(row, after, limit);
+        return params.wait_ms ? await waitForPull(row, after, params.wait_ms, () => authorized() && visible(row), signal, limit, includeContinuations)
+          : pullSnapshot(row, after, limit, includeContinuations);
       }
       if (name !== 'update_event_subscription' || !hasControl(access.scope)) forbidden();
       // Use the RPC subscription store and proof checks for writes.

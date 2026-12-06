@@ -53,7 +53,8 @@ const regexSearch = new vm.Script(`
   const found = [];
   const re = new RegExp(pattern, 'u');
   for (let i = 0; i < lines.length && found.length < limit; i++) {
-    if (re.test(lines[i])) found.push(i);
+    const match = re.exec(lines[i]);
+    if (match) found.push([i, match.index, match[0].length]);
   }
   found;
 `);
@@ -70,18 +71,28 @@ function matchesGlob(file, glob) {
 function matchLines(text, pattern, regex, limit, timeout) {
   const lines = text.split(/\r?\n/);
   if (lines.at(-1) === '') lines.pop();
-  let indices;
+  let matches;
   if (regex) {
-    try { indices = regexSearch.runInNewContext({ lines, pattern, limit }, { timeout }); }
+    try { matches = regexSearch.runInNewContext({ lines, pattern, limit }, { timeout }); }
     catch (error) {
       if (error.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw Error('grep_regex_timeout');
       throw error;
     }
   } else {
-    indices = [];
-    for (let i = 0; i < lines.length && indices.length < limit; i++) if (lines[i].includes(pattern)) indices.push(i);
+    matches = [];
+    for (let i = 0; i < lines.length && matches.length < limit; i++) {
+      const column = lines[i].indexOf(pattern);
+      if (column >= 0) matches.push([i, column, pattern.length]);
+    }
   }
-  return indices.map(i => ({ line: i + 1, text: lines[i].slice(0, 512).toWellFormed() }));
+  return matches.map(([i, column, length]) => {
+    const line = lines[i], width = 512;
+    if (line.length <= width) return { line: i + 1, text: line };
+    const matchWidth = Math.min(width, length);
+    const start = column + Math.max(1, matchWidth) <= width ? 0 : column - Math.min(column, width - Math.max(1, matchWidth), 120);
+    return { line: i + 1, text: line.slice(start, start + width).toWellFormed(), text_truncated: true,
+      match_column: column + 1, text_start_column: start + 1 };
+  });
 }
 
 export async function grepWorkspaceFiles(args, signal) {

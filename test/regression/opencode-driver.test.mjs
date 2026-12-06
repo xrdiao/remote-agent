@@ -28,6 +28,24 @@ function fixture(reply) {
   return { driver: createOpenCodeDriver(state), calls, state };
 }
 
+test('a rejected OpenCode setting retains the typed driver outcome and reports advertised values', async () => {
+  const { driver, state, calls } = fixture();
+  state.models.set('fixture/family/model', { providerID: model.providerID, id: model.modelID,
+    name: 'Fixture', variants: { high: {} } });
+  state.setSelection(threadId, { key: 'fixture/family/model', variant: '' });
+  const expected = driver.settings.readSettings(binding, 'effort').items.map(item => item.value);
+  await assert.rejects(driver.settings.updateSettings(binding, 'effort', 'unsupported-fixture'), error => {
+    assert(error instanceof TaskAdapterError);
+    assert.equal(error.kind, 'definitely_not_applied');
+    assert.equal(error.code, 'native_setting_not_available');
+    assert.equal(error.outcomeUnknown, false);
+    assert.equal(error.setting_feedback.kind, 'effort');
+    assert.deepEqual(error.setting_feedback.available_values, expected);
+    return true;
+  });
+  assert.deepEqual(calls, []);
+});
+
 test('registry uses the OpenCode driver faces and the grouped contract is frozen', () => {
   const registered = getAgent('opencode');
   assert.equal(registered.ui.adapter.attach, openCodeUi.adapter.attach);

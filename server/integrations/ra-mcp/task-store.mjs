@@ -128,7 +128,7 @@ export function createTaskStore(directory, { attentionFor, resolveScope }) {
     return { loadedAt, invalid: [...invalid.values()].filter(row => !app || !row.app || row.app === app) };
   }
 
-  function list(device, { limit = 60, app, project_path, state, cursor } = {}) {
+  function list(device, { limit = 60, app, project_path, state, cursor, order } = {}) {
     initialize();
     const scope = project_path && resolveScope(project_path);
     const inScope = row => {
@@ -140,12 +140,20 @@ export function createTaskStore(directory, { attentionFor, resolveScope }) {
     const candidates = [...(byDevice.get(device)?.values() || [])]
       .filter(row => (!app || row.app === app) && (!state || row.state === state) && inScope(row));
     const isSettled = row => settled.has(row.state);
-    candidates.sort((a, b) => Number(isSettled(a)) - Number(isSettled(b))
+    const attention = row => {
+      if (row.state === 'WAITING') return 0;
+      if (row.state === 'RUNNING' || row.state === 'ACKNOWLEDGED') return 1;
+      if (row.state === 'UNKNOWN') return 3;
+      return isSettled(row) ? 4 : 2;
+    };
+    const rank = order === 'attention' ? attention : row => Number(isSettled(row));
+    candidates.sort((a, b) => rank(a) - rank(b)
       || (isSettled(a) ? b.created - a.created : a.created - b.created) || a.id.localeCompare(b.id));
     const relevantErrors = () => diagnostics(app).invalid.filter(row => !row.device || row.device === device);
     const keys = candidates.map(row => row.id);
     const digest = () => createHash('sha256').update(JSON.stringify([
       device, app, scope, state, limit, keys, relevantErrors().map(row => row.record).sort(),
+      ...(order === 'attention' ? [order] : []),
     ])).digest('hex');
     let offset = 0;
     if (cursor) {

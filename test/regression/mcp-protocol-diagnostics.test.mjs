@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { createServer, request } from 'node:http';
 import test from 'node:test';
 import { createHubRouter, hubToolDefinitions } from '../../server/hub/router.mjs';
-import { compactDefinitions, dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
+import { catalogActionDescriptions, catalogForTools, compactDefinitions, dispatchCompact, forwardedToolDefinitions } from '../../server/integrations/ra-mcp/compact.mjs';
+import { dispatchHubFrame, hubAdapterCapabilities } from '../../server/integrations/ra-mcp/hub-adapter.mjs';
 import { actionCatalogMetadata, DISCOVERY_META } from '../../server/integrations/ra-mcp/protocol.mjs';
 import { createRemoteMcpServer } from '../../server/integrations/ra-mcp/server.mjs';
 
@@ -75,6 +76,21 @@ test('Action fingerprint is stable across object key order and changes with sche
   assert.notEqual(actionCatalogMetadata(actions, []).action_catalog_sha256, baseline.action_catalog_sha256);
 });
 
+test('catalog fingerprint covers the published describe schema and quick recipes for each tool surface', () => {
+  const baseline = catalogForTools(compactDefinitions);
+  const descriptions = catalogActionDescriptions(compactDefinitions);
+  assert.deepEqual(baseline, actionCatalogMetadata(descriptions, compactDefinitions));
+  const schemaChange = structuredClone(descriptions);
+  schemaChange.find(row => row.action === 'describe').inputSchema.properties.view.enum.push('example-added-view');
+  assert.notEqual(actionCatalogMetadata(schemaChange, compactDefinitions).action_catalog_sha256, baseline.action_catalog_sha256);
+  const recipeChange = structuredClone(descriptions);
+  recipeChange.find(row => row.action === 'describe').quick_start.find(row => row.action === 'grep_files').params.max_matches += 1;
+  assert.notEqual(actionCatalogMetadata(recipeChange, compactDefinitions).action_catalog_sha256, baseline.action_catalog_sha256);
+  const forwarded = catalogActionDescriptions(forwardedToolDefinitions).find(row => row.action === 'describe');
+  assert(!forwarded.inputSchema.properties.action.enum.some(action => /phone|pull_events/.test(action)));
+  assert.notEqual(catalogForTools(forwardedToolDefinitions).action_catalog_sha256, baseline.action_catalog_sha256);
+});
+
 test('Relay HTTP initialize, tools/list and describe expose compatible discovery and build diagnostics', async t => {
   const url = await startFixture(t);
   const client = rpcClient(url);
@@ -105,6 +121,18 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   assert.deepEqual(JSON.parse(index.content[0].text), index.structuredContent);
   assert.deepEqual(index.structuredContent.catalog, catalog);
   assert.deepEqual(index._meta[DISCOVERY_META], metadata);
+  const guide = await describe(client, { view: 'quick' });
+  assert.deepEqual(guide.structuredContent.quick_start, index.structuredContent.quick_start);
+  assert(guide.content[0].text.length < index.content[0].text.length);
+  assert.deepEqual(guide.structuredContent.quick_start.find(row => row.action === 'list_tasks').params,
+    { view: 'summary', include_capacity: true, order: 'attention' });
+  assert(!guide.structuredContent.quick_start.some(row => row.action === 'pull_events'));
+  const invalidGuide = await describe(client, { view: 'example-misspelling' });
+  const descriptor = catalogActionDescriptions(compactDefinitions).find(row => row.action === 'describe');
+  assert.deepEqual(invalidGuide.structuredContent.inputSchema, descriptor.inputSchema);
+  const receipt = await describe(client, { action: 'operation_status' });
+  const controlActions = index.structuredContent.actions.filter(row => !row.readOnlyHint && !row.action.startsWith('phone_'));
+  assert.deepEqual(receipt.structuredContent.inputSchema.properties.action.enum, controlActions.map(row => row.action));
   for (const tool of tools) {
     const actions = index.structuredContent.actions.filter(row => row.readOnlyHint === tool.annotations.readOnlyHint);
     assert.deepEqual(tool.inputSchema.properties.action.enum.filter(name => name !== 'describe'), actions.map(row => row.action));
@@ -132,6 +160,23 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
     api_version: metadata.api_version, list_changed: false }));
 });
 
+test('tool errors name the misplaced fields or correct tool without echoing supplied values', async t => {
+  const client = rpcClient(await startFixture(t));
+  const call = (name, args) => client('tools/call', { name, arguments: args }).then(result => result.structuredContent);
+  const params = await call('ra_read', { action: 'read_file', params: { path: 'note.txt', startLine: 'leave out this value' } });
+  assert.equal(params.error, 'invalid_args');
+  assert.deepEqual(params.fields, ['startLine']);
+  assert.equal(params.field_scope, 'params');
+  assert.equal(params.inputSchema.properties.start_line.minimum, 1);
+  assert.doesNotMatch(JSON.stringify(params), /leave out this value/);
+  const envelope = await call('ra_read', { action: 'list_devices', limit: 5 });
+  assert.deepEqual(envelope.fields, ['limit']);
+  assert.equal(envelope.field_scope, 'arguments');
+  assert.equal((await call('ra_read', { action: 'run_command' })).correct_tool, 'ra_control');
+  assert.equal((await call('ra_control', { action: 'read_file' })).correct_tool, 'ra_read');
+  assert.equal((await call('ra_read', { action: 'no_such_action' })).correct_tool, undefined);
+});
+
 test('Hub HTTP discovery describes the Hub envelope separately from the target Relay catalog', async t => {
   const computerId = 'a'.repeat(16);
   const capabilities = Object.fromEntries(compactDefinitions.map(tool => [tool.name, tool.inputSchema.properties.action.enum]));
@@ -155,4 +200,33 @@ test('Hub HTTP discovery describes the Hub envelope separately from the target R
   const targetCatalog = target.structuredContent.catalog;
   assert.equal(targetCatalog.api_version, topMetadata.api_version);
   assert.notEqual(targetCatalog.action_catalog_sha256, topMetadata.action_catalog_sha256);
+});
+
+test('Hub-wide and targeted discovery use the actual callable surface and return structured success', async t => {
+  const computerId = 'a'.repeat(16);
+  const router = createHubRouter({ computer: id => id === computerId,
+    computers: () => [{ id: computerId, label: 'test target' }] }, id => id === computerId && {
+    capabilities: hubAdapterCapabilities, busy: () => false,
+    request: (frame, { scope }) => dispatchHubFrame(frame, {
+      access: { device: { id: 'fixture-target' }, client: 'fixture-hub', scope }, authorized: () => true,
+    }),
+  });
+  const url = await startFixture(t, { definitions: hubToolDefinitions, dispatch: router.dispatch });
+  const client = rpcClient(url);
+  const list = await client('tools/call', { name: 'ra_read', arguments: { action: 'list_devices' } });
+  assert.deepEqual(list.structuredContent, JSON.parse(list.content[0].text));
+  assert.equal(list.structuredContent.devices[0].computer_id, computerId);
+  const wide = await describe(client, { action: 'read_file' });
+  assert.match(wide.structuredContent.inputSchema.properties.path.description, /relative to the paired root/);
+  const targeted = await describe(client, {}, computerId);
+  assert.equal(targeted.isError, false);
+  assert(targeted.structuredContent.actions.some(row => row.action === 'run_command'));
+  assert(!targeted.structuredContent.actions.some(row => /phone|pull_events/.test(row.action)));
+  assert.deepEqual(targeted.structuredContent.catalog, catalogForTools(forwardedToolDefinitions));
+  const readonly = await describe(rpcClient(url, read), { view: 'quick' }, computerId);
+  assert(readonly.structuredContent.quick_start.length > 0);
+  assert(readonly.structuredContent.quick_start.every(row => row.tool === 'ra_read'));
+  assert.equal((await describe(client, { action: 'pull_events' }, computerId)).isError, true);
+  const mismatch = await client('tools/call', { name: 'ra_read', arguments: { computer_id: computerId, action: 'run_command' } });
+  assert.equal(mismatch.structuredContent.correct_tool, 'ra_control');
 });

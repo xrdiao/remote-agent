@@ -10,6 +10,8 @@ import { unknownArchivePath } from '../../lib/task-retention.mjs';
 import { buildFilePreview } from '../../server/file-preview.mjs';
 import { ROUTES } from '../../server/routes.mjs';
 import { terminalService } from '../../server/terminal-service.mjs';
+import { createTaskStore } from '../../server/integrations/ra-mcp/task-store.mjs';
+import { preflightCodexCreate } from '../../server/drivers/codex/task/task-settings.mjs';
 
 const home = os.homedir();
 assert.equal(home, process.env.RA_MCP_TEST_ROOT);
@@ -59,6 +61,9 @@ test('read_file retains legacy metadata and slices inclusive lines with a UTF-8 
   assert.equal(last.text, 'last\n');
   assert.equal(last.total_lines, 2);
   assert.equal(last.editable, false);
+  const absolute = await rpc('read', 'read_file', { path: path.join(cwd, 'lines.txt') });
+  assert(absolute.error);
+  assert.match(absolute.result.hint, /relative to the root returned by list_devices/);
 });
 
 test('grep_files applies regex, glob and match caps without traversing forbidden paths or links', { skip: process.platform === 'win32' }, async () => {
@@ -92,10 +97,59 @@ test('run_command isolates stdout and stderr, preserves exit code, and never rep
   assert(first.result.duration_ms >= 0);
   const same = await good('control', 'run_command', args);
   assert.equal(same.operation_id, first.operation_id);
+  const selector = { action: 'run_command', client_request_id: args.client_request_id };
+  const recovered = await good('read', 'operation_status', selector, 'ra:read');
+  assert.equal(recovered.id, first.operation_id);
+  assert.deepEqual(recovered.result, first.result);
+  assert.equal(recovered.command_summary.exit_code, 7);
+  const lookup = async (access, params) => (await dispatchCompact(access, 'ra_read', { action: 'operation_status', params })).structuredContent;
+  for (const access of [{ device, client: 'another-client' }, { device: addDevice('Other receipt owner', { publicKey }).device, client: 'mcp-efficiency' }]) {
+    const different = await lookup({ ...access, scope: 'ra:read' }, selector);
+    assert.equal(different.error, 'operation_not_found');
+    assert.equal(different.state, 'UNKNOWN');
+    assert.equal(different.operation_id, undefined);
+  }
+  const wrongAction = (await rpc('read', 'operation_status', { ...selector, action: 'open_terminal' })).result;
+  assert.equal(wrongAction.error, 'operation_not_found');
+  assert.equal((await rpc('read', 'operation_status', { ...selector, operation_id: first.operation_id })).result.error, 'invalid_receipt_reference');
   assert.equal(fs.readFileSync(path.join(cwd, 'marker'), 'utf8'), 'x');
   assert.equal((await rpc('control', 'run_command', { ...args, command: 'exit 0' })).result.error, 'operation_id_conflict');
   assert.equal((await rpc('control', 'run_command', args, 'ra:read')).result.error, 'scope_required');
   assert.equal((await rpc('control', 'run_command', { cwd: '..', command: 'exit 0' })).result.error, 'invalid_terminal_directory');
+});
+
+test('a globbed source hit past the line preview cap retains the match in a single search call', async () => {
+  const file = write('minified.txt', `${'x'.repeat(850)}exportAuditValue42${'y'.repeat(600)}\n`);
+  for (const query of [{ pattern: 'exportAuditValue42' }, { pattern: 'exportAuditValue[0-9]+', regex: true }]) {
+    const result = await good('read', 'grep_files', { path: dir, glob: 'minified.txt', ...query });
+    const [hit] = result.matches;
+    assert.equal(hit.file, file);
+    assert.equal(hit.line, 1);
+    assert.equal(hit.match_column, 851);
+    assert.equal(hit.text_truncated, true);
+    const offset = hit.match_column - hit.text_start_column;
+    assert.equal(hit.text.slice(offset, offset + 18), 'exportAuditValue42');
+    assert(hit.text.length <= 512);
+    assert.equal(result.complete, true);
+  }
+});
+
+test('attention order brings waiting and running work past a page of old UNKNOWN tasks', () => {
+  const store = createTaskStore(path.join(cwd, 'attention-ledger'), { resolveScope: input => input, attentionFor: () => null });
+  const id = n => 'acced001-0000-4000-8000-' + String(n).padStart(12, '0');
+  const states = [...Array(5).fill('UNKNOWN'), 'RUNNING', 'WAITING', 'ACKNOWLEDGED', 'QUEUED', 'COMPLETED'];
+  states.forEach((state, n) => store.write({ task_id: id(n), device: device.id, app: 'codex', state, created: n,
+    project: cwd, prompt: 'isolated fixture' }, true));
+  const query = { limit: 3, app: 'codex', project_path: cwd };
+  const ledger = store.list(device.id, query);
+  const attention = store.list(device.id, { ...query, order: 'attention' });
+  assert.deepEqual(ledger.rows.map(row => row.state), ['UNKNOWN', 'UNKNOWN', 'UNKNOWN']);
+  assert.deepEqual(attention.rows.map(row => row.state), ['WAITING', 'RUNNING', 'ACKNOWLEDGED']);
+  assert.equal(attention.active, ledger.active);
+  assert.equal(attention.matched, ledger.matched);
+  assert.throws(() => store.list(device.id, { ...query, cursor: attention.next_cursor }), { message: 'task_cursor_stale' });
+  const second = store.list(device.id, { ...query, order: 'attention', cursor: attention.next_cursor });
+  assert.deepEqual(second.rows.map(row => row.state), ['QUEUED', 'UNKNOWN', 'UNKNOWN']);
 });
 
 test('run_command returns partial output and terminates the process group on timeout', { skip: process.platform === 'win32' }, async () => {
@@ -278,4 +332,27 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
   assert.equal(results.state, 'CANCELLED');
   const stale = await rpc('read', 'list_tasks', { project_path: cwd, app: 'codex', limit: 1, cursor: summary.next_cursor });
   assert.equal(stale.result.error, 'task_cursor_stale');
+});
+
+test('native speed preflight exposes its observed value without starting a native turn', async () => {
+  const { createTask, startTask } = await import('../../server/integrations/ra-mcp/tasks.mjs');
+  const project = path.join(cwd, 'native-settings');
+  fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+  const native = { readConfig: async () => ({ model: 'fixture-model' }),
+    readModels: async () => [{ id: 'fixture-model', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }],
+    readSpeed: async () => [{ id: null, label: 'Standard' }, { id: 'fixture-speed', label: 'Other' }] };
+  const task = createTask(device, { app: 'codex', window_id: 'backend', project_path: project,
+    fast: 'standard', effort: 'high', prompt: 'synthetic settings preflight' });
+  const start = await startTask(device, task.task_id, () => assert.fail('must not send'), async row => {
+    await preflightCodexCreate(row, native);
+    assert.fail('must not create a native session');
+  });
+  assert.equal(start.state, 'FAILED');
+  assert.equal(start.error, 'native_setting_not_available');
+  assert.equal(start.native_message_id, '');
+  const expected = { kind: 'fast', use_native_value: true, available_values: ['default', 'fixture-speed'], available_count: 2 };
+  assert.deepEqual(start.setting_feedback, expected);
+  const page = await good('read', 'list_tasks', { project_path: project, view: 'summary' });
+  assert.deepEqual(page.tasks[0].setting_feedback, expected);
+  await preflightCodexCreate({ project, fast: 'default', effort: 'high' }, native);
 });

@@ -703,6 +703,7 @@ function taskOverview(row) {
   const dispatch_operation_id = row.dispatch_intent?.operation_id;
   return { task_id, app, project, thread_id, window_id, state, updated,
     ...(error && { error }), ...(cancel_requested && { cancel_requested: true }),
+    ...(row.setting_feedback && { setting_feedback: row.setting_feedback }),
     ...(operation_id && operation_id !== dispatch_operation_id && { operation_id }),
     ...(dispatch_operation_id && { dispatch_operation_id }),
     ...taskNextAction(row) };
@@ -1047,6 +1048,7 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       Object.assign(row, taskStartFailure(row, error, IS_WIN, nativeTaskLedger(row.app)?.preflightUncommitted?.(row)));
       diagnostic?.step('result', diagnosticError(error), row.thread_id, { state: row.state });
       row.error=limit(error.message,400);
+      if (row.error === 'native_setting_not_available' && error.setting_feedback) row.setting_feedback = error.setting_feedback;
       if (error.nativeSubmitObservation) row.native_submit_observation = error.nativeSubmitObservation;
       taskEventDiagnostic(row, row.dispatch_boundary?.phase === 'preflight' ? 'selection' : 'receipt', {
         reason: error, to: row.state, ...row.native_submit_observation,
