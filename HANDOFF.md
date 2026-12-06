@@ -18,12 +18,12 @@
   - 本次 `deploy.mjs` 自动备份与确认日志：`/home/lihe/.agent-remote/deploy/release-93NNMk/`（`backup/` 与 `switch.log` 已记录 `CONFIRMED ffae50ab4ab0f8efca5dccd5a1192e41480cf2624f0089f5ce3d6a18497ab096`）
   - 本次正式部署对应候选版本 `9cc2e200fb17933748a65df9173283b280fc185f`。
 
-## 当前候选（v602 MCP 使用体验）
+## 当前候选（v602 MCP 默认精简）
 
-- `/home/lihe/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`，产品提交 `b9cb494f564542436f8c8bf5d7891e7a62de48f2`。当前 HEAD、干净状态及完整指纹见 [交付清单](_shots/v602-mcp-ux-20261206/delivery.json)。
-- 已完成常规任务投影、历史状态及身份、快速发现、短事件 ACK、原生能力限制和调度席位语义。旧默认及全量 schema、全量 ACK 继续可用。实现与七项映射见 [MCP 使用体验修复](docs/repair/v602-mcp-ux.md)。
-- 最终静态门禁通过，arch 5／35／24，离线 761 PASS／0 FAIL／2 既有 SKIP。独立 Relay 的真实 Codex 24 项断言通过，两条任务自动复用同一线程。真实 Codex 只读 Agent 对照为 13 → 10 次工具调用、6 → 4 次 describe。 [原始使用基线](_shots/v602-chat-mcp-aaf5Sd/REPORT.md) · [对照](_shots/v602-mcp-ux-20261206/comparison.json) · [最终门禁](_shots/v602-mcp-ux-20261206/validation/final/)
-- 本轮停在候选复核。后续如另获正式部署授权，沿候选提交冻结并复核具体宿主目录和实际投影。继续保护正式目录、原有配对和历史、原生审批、受保护 launcher、网络和 `scripts/page-exports.json`。隔离测试订阅、专用原生线程和进程已清理。
+- 候选 `/home/lihe/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`，基线 `b7ac8df9`，实现提交 `09f5f198`。RA Action API v2。PWA 资源仍是 v602。提交、工作树与指纹见 [交付清单](_shots/v602-mcp-default-20261206/delivery.json)。
+- 默认任务和查询精简，使用 `detail:true` 按需获取完整数据。工具业务对象在单一 MCP 文本块返回。Direct、Hub、Peer 及验收调用方同步，旧响应选项移除。 [现行契约](docs/integrations/ra-mcp.md) · [修复与对照](docs/repair/v602-mcp-default.md)
+- 实际对照中，同参默认 submit HTTP 响应 5,594 → 1,374 B。真实 Codex Controller 12 → 11 次调用、5 → 2 次 describe，HTTP 响应体 15,875 → 7,981 B；原生累计输入 token 102,249 → 118,618，记录一次已恢复的搜索路径错误。两条真实 Codex 任务闭环共 24 项断言通过。静态检查通过，arch 5／35／24。全量离线 762 PASS／0 FAIL／2 既有 SKIP。 [对照数据](_shots/v602-mcp-default-20261206/comparison.json) · [冻结验收](_shots/v602-mcp-default-20261206/verified/)
+- 候选测试资源已清理，停在本地复核。后续正式部署须另行授权，保留正式目录、服务、配对、账号、原生审批、历史及 `scripts/page-exports.json`。
 
 ## 既有部署与审计证据
 
@@ -35,7 +35,7 @@
 ## 受阻与待验证项
 
 - **PWA 真实 v600 → v602 浏览器升级与通知/终端 UI 实测（BLOCKED）**：本机未保留现成已配对的正式 QA Chrome profile（前轮测试 profile 已撤销清理），未在本轮强行新建配对，因此未在正式 3939 上跑配对 Chrome 实机升级、终端防重复发送 UI 及通知导航（候选隔离 Chromium 已覆盖）。
-- **宿主目录与真实上下文**：正式 v602 的 ChatGPT 实际使用报告已覆盖订阅、拉取、核对、旧 ACK 和去重。候选短 ACK 已通过自建隔离 MCP HTTP 及真实 Codex 任务。ChatGPT／Work 缓存刷新、具体上下文注入和 webhook 唤醒仍需该宿主的实际证据。
+- **宿主目录与真实上下文**：正式 v602 的 ChatGPT 使用证据属于旧契约。候选单份结果和短 ACK 已通过隔离 MCP HTTP、SDK 与真实 Codex。ChatGPT／Work 的候选实际接入、上下文注入和 webhook 唤醒待验证。
 - **Fusion 生产主/子任务闭环**：需在配对客户端/工作台入口验证（前轮 v600 曾观察到 Codex Fusion `mcpServerStatus/list` 校验受阻，本轮未重测）。
 - **环境不可用与未覆盖平台**：`opencode`（无服务）、`claude`（未登录）、`agy`（未安装）；真实跨机、Windows、Android、iOS、Work webhook 外部唤醒及 ChatGPT/Work 宿主目录刷新留待后续独立验收。
 
