@@ -21,7 +21,7 @@ function peerFixture(t) {
   const calls = [], messages = [], requests = [], questions = [];
   const defaultModel = 'fixture/family/model';
   const originalFetch = globalThis.fetch;
-  let phase = 'busy', missing = false;
+  let phase = 'busy', missing = false, rawStatus;
   const grantsFile = 'peer-workspace-grants.json';
   writePeerFile(grantsFile, [...readPeerFile(grantsFile, []), grant]);
   globalThis.fetch = async (target, { method, body }) => {
@@ -34,7 +34,7 @@ function peerFixture(t) {
     if (route === '/config') return Response.json({ model: defaultModel });
     if (route === '/project/current') return Response.json({ worktree: base, sandboxes: [] });
     if (route === '/session' && method === 'POST') return Response.json({ id: threadId, directory: root });
-    if (route === '/session/status') return Response.json({ [threadId]: { type: phase } });
+    if (route === '/session/status') return Response.json(rawStatus ?? { [threadId]: { type: phase } });
     if (route === '/permission') return Response.json(requests);
     if (route === '/question') return Response.json(questions);
     if (route === '/question/quest-peer-1/reply') {
@@ -72,7 +72,12 @@ function peerFixture(t) {
   });
   return { invoke, threadId, calls, defaultModel,
     setQuestions(...rows) { requests.length = 0; questions.push(...rows); }, setNativeIdle() { phase = 'idle'; requests.length = 0; },
-    deleteNativeSession() { missing = true; } };
+    deleteNativeSession() { missing = true; },
+    setStatusShape(value) { rawStatus = value; },
+    addReply(messageId, { finish, parts = [], replyThreadId = threadId, error } = {}) {
+      messages.push({ info: { id: randomUUID(), role: 'assistant', sessionID: replyThreadId, parentID: messageId,
+        finish, error, time: { completed: Date.now() } }, parts });
+    } };
 }
 
 test('peer advertises OpenCode only and checks explicit model against native config before send', async t => {
@@ -165,4 +170,44 @@ test('peer releases a deleted native session on its first confirmed missing read
   await reconcileDispatchClaims({ app: 'opencode', threadId, occupancy: true });
   const isolated = dispatchCapacity('opencode', { details: true }).isolated.find(row => row.threadId === threadId);
   assert.equal(isolated.reason, 'native_session_missing');
+});
+
+test('OpenCode Peer settles an exact tool-only finish and ignores stale tools from earlier reply rows', async t => {
+  const { invoke, threadId, addReply, setNativeIdle } = peerFixture(t);
+  await invoke('agent-open');
+  const { messageId } = await invoke('agent-submit', { text: 'isolated tool result' });
+  addReply(messageId, { finish: 'tool-calls', parts: [{ type: 'tool', tool: 'read', state: { status: 'running' } }] });
+  addReply(messageId, { finish: 'stop', parts: [{ type: 'tool', tool: 'read', state: { status: 'completed' } }] });
+  assert.equal((await invoke('agent-status')).state, 'awaiting_user');
+  setNativeIdle();
+  const result = await invoke('agent-status');
+  assert.equal(result.state, 'completed');
+  assert.equal(result.text, '');
+  assert.equal(otherDispatchHolder({ app: 'opencode', threadId }), false);
+  assert.equal((await invoke('agent-status')).state, 'completed');
+});
+
+test('OpenCode Peer recovers the original terminal only after a known idle status and exact reply', async t => {
+  const { invoke, setNativeIdle, addReply, setStatusShape } = peerFixture(t);
+  await invoke('agent-open');
+  const { messageId } = await invoke('agent-submit', { text: 'isolated final reply' });
+  addReply(messageId, { parts: [{ type: 'text', text: 'partial' }] });
+  setNativeIdle();
+  assert.equal((await invoke('agent-status')).state, 'running');
+  addReply(messageId, { finish: 'stop', parts: [{ type: 'text', text: 'finished' }] });
+  setStatusShape([]);
+  assert.equal((await invoke('agent-status')).reason, 'native_status_unverified');
+  setStatusShape(undefined);
+  const result = await invoke('agent-status');
+  assert.deepEqual([result.state, result.text], ['completed', 'finished']);
+});
+
+test('OpenCode Peer saves a terminal failure from the original native message', async t => {
+  const { invoke, setNativeIdle, addReply } = peerFixture(t);
+  await invoke('agent-open');
+  const { messageId } = await invoke('agent-submit', { text: 'isolated native error' });
+  addReply(messageId, { error: { name: 'NativeError', data: { message: 'isolated driver failure' } } });
+  setNativeIdle();
+  const result = await invoke('agent-status');
+  assert.deepEqual([result.state, result.error], ['failed', 'isolated driver failure']);
 });

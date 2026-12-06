@@ -52,7 +52,9 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
   const oauthDir = path.join(dataDir, 'oauth');
   hubPrivateDirectory(oauthDir);
   const auth = createMcpAuthorization(issuer, { storeDir: oauthDir, pairing });
-  const mcp = createRemoteMcpServer(issuer, { auth, definitions: hubToolDefinitions, dispatch: router.dispatch, diagnostics: false });
+  const mcp = createRemoteMcpServer(issuer, {
+    auth, events: null, definitions: hubToolDefinitions, dispatch: router.dispatch, diagnostics: false,
+  });
   const mobile = createMobileGateway({ issuer: new URL(issuer).origin, store, connection,
     deviceList: () => router.deviceList('ra:read ra:control'), changed: () => { mobile.sweep(); broadcast(); } });
   const handle = async (req, res) => {

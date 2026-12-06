@@ -13,3 +13,9 @@
 [修前记录](../../_shots/v601-audit-repair-20261206/qa/before.log) · [定向 TAP](../../_shots/v601-audit-repair-20261206/qa/qa-regression-contract.tap) · [用例清单](../../_shots/v601-audit-repair-20261206/qa/browser-list.log) · [内容身份](../../_shots/v601-audit-repair-20261206/qa/fingerprint.json)
 
 QA 批次提交前静态门禁通过，arch 为 5／35／24。全量离线回归 716 PASS、0 FAIL、2 SKIP。 [静态](../../_shots/v601-audit-repair-20261206/qa/static.log) · [回归](../../_shots/v601-audit-repair-20261206/qa/regression.log) · [SKIP](../../_shots/v601-audit-repair-20261206/qa/skip-evidence.txt)
+
+## Hub、Peer 与 OpenCode
+
+#12、#18–19、#22–23 合并交付。OpenCode 的 Peer 结算使用公共 Driver 的原生证据。Hub 持久化目标分配的原 UUID，引用原 action 和请求 ID 仍有效。确定在写前失败的参数错误保留原 ID 的续用机会，不确定的发起仍沿原记录处理。Hub 只声明本入口具备的事件服务，回执查询共享参数校验。
+
+合流静态门禁通过，全量离线回归 726 PASS、0 FAIL、2 SKIP。独立 HTTPS Hub、SQLite 和签名 Peer 定向测试已验证。真实跨机和 OpenCode 实机待验。 [逐项结果](../../_shots/v601-audit-repair-20261206/interfaces/result.md) · [合流门禁](../../_shots/v601-audit-repair-20261206/validation/interfaces/gates.status)

@@ -199,6 +199,19 @@ export function openHubStore(dir, { initialize = false } = {}) {
       if (operationId) return get('SELECT * FROM receipts WHERE computer=? AND client=? AND op=?', computer, client, operationId);
       return get('SELECT * FROM receipts WHERE computer=? AND client=? AND action=? AND request=?', computer, client, action, hubDigest(requestId));
     },
+    bindOperation(row, operationId) {
+      return atomic(() => {
+        const current = get('SELECT * FROM receipts WHERE id=? AND computer=? AND client=? AND action=? AND request=?',
+          row.id, row.computer, row.client, row.action, row.request);
+        if (!current || current.digest !== row.digest || current.created !== row.created) return false;
+        if (current.op) return current.op === operationId;
+        return run('UPDATE receipts SET op=? WHERE id=?', operationId, current.id).changes === 1;
+      });
+    },
+    releaseUnapplied(row) {
+      return run('DELETE FROM receipts WHERE id=? AND computer=? AND client=? AND digest=? AND created=? AND op IS ?',
+        row.id, row.computer, row.client, row.digest, row.created, row.op).changes === 1;
+    },
     reserve(computer, client, action, operationId, requestId, params, canDispatch) {
       return atomic(() => {
         const request = requestId ? hubDigest(requestId) : null;
@@ -207,15 +220,15 @@ export function openHubStore(dir, { initialize = false } = {}) {
         const byRequest = request && get('SELECT * FROM receipts WHERE computer=? AND client=? AND action=? AND request=?', computer, client, action, request);
         const seen = byOp || byRequest;
         if (seen) {
-          if (seen.client !== client || seen.digest !== digest || seen.op !== (operationId || null) || seen.request !== request)
-            throw Error('operation_id_conflict');
-          return false;
+          if (seen.client !== client || seen.digest !== digest || seen.request !== request
+              || (operationId !== undefined && seen.op !== operationId)) throw Error('operation_id_conflict');
+          return { row: seen, fresh: false };
         }
         if (!canDispatch) return null;
         if (get('SELECT count(*) AS n FROM receipts').n >= 10000) throw Error('hub_receipt_capacity');
-        run('INSERT INTO receipts(computer,client,action,op,request,digest,created) VALUES(?,?,?,?,?,?,?)',
+        const row = get('INSERT INTO receipts(computer,client,action,op,request,digest,created) VALUES(?,?,?,?,?,?,?) RETURNING *',
           computer, client, action, operationId || null, request, digest, Date.now());
-        return true;
+        return { row, fresh: true };
       });
     },
   };

@@ -5,6 +5,43 @@ import { openCodeQuestionRejection, openCodePermissionRejection } from './questi
 
 const str = value => value == null ? '' : String(value);
 
+function sessionActivity(statuses, threadId) {
+  if (!statuses || typeof statuses !== 'object' || Array.isArray(statuses)) return;
+  if (!Object.hasOwn(statuses, threadId)) return 'idle';
+  const status = statuses[threadId]?.type;
+  if (status === 'idle') return 'idle';
+  if (status === 'busy' || status === 'retry') return 'active';
+}
+
+function turnHistory(rows, threadId, messageId, sessionScoped = false) {
+  // Older OpenCode REST history can omit sessionID. Only the thread-scoped
+  // read can use the binding in its place, and an explicit mismatch is excluded.
+  const belongs = item => item?.info && !item.info.synthetic
+    && (item.info.sessionID === threadId || (sessionScoped && item.info.sessionID === undefined));
+  const index = rows.findIndex(item => str(item?.info?.id) === str(messageId));
+  const user = rows[index];
+  const latest = rows.findLast(item => item?.info?.role === 'user' && belongs(item))?.info.id;
+  const replies = user?.info?.role === 'user' && belongs(user) ? rows.slice(index + 1)
+    .filter(item => item?.info?.role === 'assistant' && belongs(item) && item.info.parentID === user.info.id) : [];
+  const reply = replies.at(-1);
+  return { user, latest, replies, reply, current: !!latest && latest === messageId,
+    exactCompletion: !reply?.info.error && ['stop', 'end-turn', 'completed'].includes(reply?.info.finish),
+    exactFailure: !!reply?.info.error && Number.isFinite(reply.info.time?.completed) };
+}
+
+export async function readOpenCodeNativeTurn(driver, binding, messageId, options) {
+  const root = binding.projectPath, threadId = binding.threadId;
+  const [messages, statuses, permissions, questions] = await Promise.all([
+    driver.session.readHistory(binding, { ...options, raw: true }),
+    driver.session.readStatus(root, options),
+    driver.control.readRequests(root, 'permission', options),
+    driver.control.readRequests(root, 'question', options),
+  ]);
+  if (![messages, permissions, questions].every(Array.isArray)) return;
+  const requests = [permissions, questions].map(rows => rows.filter(entry => (entry?.sessionID || entry?.sessionId) === threadId));
+  return { ...turnHistory(messages, threadId, messageId, true), activity: sessionActivity(statuses, threadId), requests };
+}
+
 export async function readOpenCodeDispatchStatus(driver, binding, options) {
   const root = binding.projectPath;
   const [statuses, permissions, questions] = await Promise.all([
@@ -14,10 +51,10 @@ export async function readOpenCodeDispatchStatus(driver, binding, options) {
   ]);
   if (!statuses || typeof statuses !== 'object' || Array.isArray(statuses)
       || !Array.isArray(permissions) || !Array.isArray(questions)) return;
-  const thread = binding.threadId, status = statuses[thread]?.type;
-  if ([...permissions, ...questions].some(request => (request.sessionID || request.sessionId) === thread)
-      || status === 'busy' || status === 'retry') return 'active';
-  if (!Object.hasOwn(statuses, thread) || status === 'idle') return 'idle';
+  const thread = binding.threadId;
+  if ([...permissions, ...questions].some(request => (request.sessionID || request.sessionId) === thread))
+    return 'active';
+  return sessionActivity(statuses, thread);
 }
 
 export async function readOpenCodeTaskProgress(openCode, row, args, readPreview, sameProject, signal = AbortSignal.timeout(timing('opencode_progress'))) {
@@ -45,31 +82,27 @@ export async function readOpenCodeTaskProgress(openCode, row, args, readPreview,
     result.busy = !!current.busy;
     result.waiting = str(current.waiting);
     const rows = openCode.messageRows(row.threadId) || [];
-    const at = rows.findIndex(item => str(item.info?.id) === str(args.after_message_id));
-    const user = rows[at], userParts = user?.parts instanceof Map ? [...user.parts.values()] : user?.parts || [];
+    const turn = turnHistory(rows, row.threadId, args.after_message_id);
+    const { user, replies, reply } = turn;
+    const userParts = user?.parts instanceof Map ? [...user.parts.values()] : user?.parts || [];
     if (user?.info?.role !== 'user' || user.info.synthetic || user.info.sessionID !== row.threadId
         || args.expected_opencode_prompt && userParts.filter(part => part.type === 'text' && !part.synthetic)
           .map(part => part.text || '').join('\n') !== args.expected_prompt) return result;
-    const replies = rows.slice(at + 1).filter(item => item.info?.role === 'assistant'
-      && item.info.sessionID === row.threadId && item.info.parentID === user.info.id && !item.info.synthetic);
     result.assistantAfter = replies.length !== 0;
     result.statusKnown = !!openCode.connected;
     const session = openCode.sessions.get(row.threadId);
     if (session?.id === row.threadId && await sameProject(session.directory, row.workspace)) {
-      const lastUser = rows.findLast(item => item.info?.role === 'user' && !item.info.synthetic
-        && item.info.sessionID === row.threadId);
-      result.lastUserMessageId = str(lastUser?.info?.id);
-      result.currentTurn = at >= 0 && lastUser?.info?.id === args.after_message_id;
+      result.lastUserMessageId = str(turn.latest);
+      result.currentTurn = turn.current;
       const tail = result.currentTurn ? replies : [];
-      const reply = replies.at(-1);
-      result.exactCompletion = !reply?.info?.error && ['stop', 'end-turn', 'completed'].includes(reply?.info?.finish);
-      result.exactFailure = !!reply?.info?.error && Number.isFinite(reply.info.time?.completed);
+      result.exactCompletion = turn.exactCompletion;
+      result.exactFailure = turn.exactFailure;
       if (result.exactCompletion || result.exactFailure) result.resultId = reply.info.id;
       result.exactActive = openCode.connected && result.currentTurn && result.busy;
       if (result.exactCompletion || result.exactFailure) result.lastUserMessageId = user.info.id;
       const parts = reply?.parts instanceof Map ? [...reply.parts.values()] : reply?.parts || [];
       result.last = parts.filter(part => part.type === 'text').map(part => part.text || '').join('\n').slice(0, 16000);
-      result.completed = ['stop', 'end-turn', 'completed'].includes(reply?.info?.finish) && !reply?.info?.error;
+      result.completed = turn.exactCompletion;
       result.cancelled = reply?.info?.sessionID === row.threadId && reply.info.parentID === args.after_message_id
         && reply.info.error?.name === 'MessageAbortedError' && reply.info.error?.data?.message === 'Aborted'
         && Number.isFinite(reply.info.time?.completed) && reply.info.time.completed > 0;

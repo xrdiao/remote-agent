@@ -1,4 +1,4 @@
-import { hubToolDefinitions, describeActions, fieldFeedback, hasControl, hasRead, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
+import { hubToolDefinitions, describeActions, fieldFeedback, forwardedParameterFailure, hasControl, hasRead, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
 import { collectClusterNodes, RESOURCE_QUERY_TIMEOUT_MS, unpackResourcePacket } from '../integrations/ra-mcp/cluster-overview.mjs';
 import { allowsPeerTool, hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown,
   validComputerId, validHubRequestId, validOperationId, validPeerInvocation } from './protocol.mjs';
@@ -6,6 +6,17 @@ import { allowsPeerTool, hubDigest, hubObject, hubPacket as packet, hubUnknown a
 export { hubToolDefinitions };
 
 const actionSets = new Map(hubToolDefinitions.map(tool => [tool.name, new Set(tool.inputSchema.properties.action.enum)]));
+const allowsControlAction = action => actionSets.get('ra_control').has(action);
+
+function generatedOperationId(result, action) {
+  let receipt = result?.structuredContent;
+  if (!receipt) {
+    const text = result?.content?.find(item => item.type === 'text')?.text;
+    if (text) try { receipt = JSON.parse(text); } catch { return; }
+  }
+  if (receipt?.name === action && validOperationId(receipt.id)
+      && (receipt.operation_id === undefined || receipt.operation_id === receipt.id)) return receipt.id;
+}
 export function createHubRouter(store, connection) {
   const deviceList = scope => store.computers().map(({ id, label }) => {
     const peer = connection(id);
@@ -50,18 +61,17 @@ export function createHubRouter(store, connection) {
     const receiptClient = fromPeer ? 'peer:' + client : client;
     const operation = params.operation_id;
     const request = params.client_request_id;
-    let prior;
-    if (action === 'operation_status') {
-      if (operation === undefined ? (!validHubRequestId(request) || !actionSets.get('ra_control').has(params.action))
-          : (!validOperationId(operation) || request !== undefined))
-        return packet({ error: 'invalid_receipt_reference' });
-      prior = store.findOperation(computer, receiptClient, params.action, operation, request);
-      if (!prior) return unknown(operation);
-    }
-    if (!reading) {
-      if ((operation === undefined && request === undefined) || (operation !== undefined && !validOperationId(operation))
-          || (request !== undefined && !validHubRequestId(request))) return packet({ error: 'operation_id_required' });
-      prior = store.findOperation(computer, receiptClient, action, operation, request);
+    let prior, reservation;
+    if (!reading || action === 'operation_status') {
+      const failure = forwardedParameterFailure(action, params, allowsControlAction);
+      if (failure) return failure;
+      if (!reading && ((operation === undefined && request === undefined)
+          || (operation !== undefined && !validOperationId(operation))
+          || (request !== undefined && !validHubRequestId(request)))) return packet({ error: 'operation_id_required' });
+      if (reading) {
+        prior = store.findOperation(computer, receiptClient, params.action, operation, request);
+        if (!prior) return unknown(operation);
+      }
     }
     const peer = connection(computer);
     if (fromPeer && peer && !peer.peerInvocation) return packet({ error: 'peer_target_protocol_unsupported' });
@@ -72,8 +82,9 @@ export function createHubRouter(store, connection) {
     if (!reading) {
       try {
         const canDispatch = peer && !peer.busy() && peer.capabilities[name]?.includes(action);
-        const first = store.reserve(computer, receiptClient, action, operation, request, params, Boolean(canDispatch));
-        if (first === false) prior = store.findOperation(computer, receiptClient, action, operation, request);
+        const reserved = store.reserve(computer, receiptClient, action, operation, request, params, Boolean(canDispatch));
+        if (reserved?.fresh) reservation = reserved.row;
+        else prior = reserved?.row;
       } catch (error) {
         return packet({ error: error.message === 'operation_id_conflict' ? error.message : 'hub_journal_unavailable' });
       }
@@ -99,6 +110,19 @@ export function createHubRouter(store, connection) {
       return packet({ error: connection(computer) ? 'timeout' : 'device_offline' });
     if (!response || response.state === 'UNKNOWN' || response.error === 'operation_not_found')
       return fromPeer || !reading || prior ? unknown(operation) : packet({ error: 'device_disconnected' });
+    try {
+      // Only the first call can release its own reservation. A lookup, timeout,
+      // or unmarked response never proves the target stopped before its write fence.
+      if (reservation && response.preflight_rejected === true && response.result?.isError === true) {
+        if (!store.releaseUnapplied(reservation)) return unknown(operation);
+      } else {
+        const journal = prior ?? reservation;
+        if (journal && !journal.op) {
+          const id = generatedOperationId(response.result, journal.action);
+          if (id && !store.bindOperation(journal, id)) return unknown(operation);
+        }
+      }
+    } catch { return unknown(operation); }
     return response.result ?? packet({ error: 'device_request_rejected' });
   };
   const dispatchPeer = (source, invocation, connected) => {

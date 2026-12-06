@@ -46,7 +46,7 @@ export function scopedNativePermissions(grant, access, scope, nativeBase) {
 import { dispatchCapacity, dispatchObservationInterval, dispatchQueueChanged, reconcileDispatchCapacity, registerDispatchActivity,
   nextDispatchWaiter } from '../agent/dispatch-capacity.mjs';
 import { computerId } from '../../lib/auth.mjs';
-import { createMessageID, openCodeBinding, openCodeDriver } from '../drivers/opencode/index.mjs';
+import { createMessageID, openCodeBinding, openCodeDriver, readOpenCodeNativeTurn } from '../drivers/opencode/index.mjs';
 import { PeerError, readPeerFile, writePeerFile } from './access.mjs';
 import { peerWorkspaceGrants } from './workspace.mjs';
 
@@ -97,50 +97,38 @@ function save(key, row) {
   if (released) dispatchQueueChanged(peerApp);
   return row;
 }
-function statusSummary(row, messages, busy) {
-  const assistant = messages.filter(x => x.info?.role === 'assistant');
-  const errors = assistant.map(x => x.info?.error?.data?.message).filter(Boolean);
-  const last = assistant.at(-1);
-  const text = (last?.parts || []).filter(x => x.type === 'text').map(x => x.text).join('\n').slice(0,32000);
-  const tools = assistant.flatMap(x => (x.parts || []).filter(p => p.type === 'tool')
-    .map(p => ({ tool: p.tool, state: p.state?.status || 'unknown' }))).slice(-50);
-  const pending = tools.some(x => x.state === 'pending' || x.state === 'running');
-  const finished = ['stop', 'end-turn', 'completed'].includes(last?.info?.finish);
-  return { state: errors.length ? 'failed' : busy || pending || !finished ? 'running' : text ? 'completed' : 'running',
-    text, error: errors.at(-1) || '', tools, threadId: row.threadId, jobId: row.id,
-    submitted: row.submission === 'submitted' };
-}
 async function nativeJobState(row) {
-  const [messages, statuses, permissions, questions] = await nativeResult(Promise.all([
-    openCodeDriver.session.readHistory(bindingOf(row), { ...nativeOptions(), raw: true }),
-    openCodeDriver.session.readStatus(row.root, nativeOptions()),
-    openCodeDriver.control.readRequests(row.root, 'permission', nativeOptions()),
-    openCodeDriver.control.readRequests(row.root, 'question', nativeOptions()),
-  ]));
-  if (![messages, permissions, questions].every(Array.isArray)) throw new PeerError(502, '远程 Agent 状态格式无效');
-  const nativeStatus = statuses?.[row.threadId]?.type;
-  const busy = !!nativeStatus && nativeStatus !== 'idle';
-  const latest = messages.findLast(item => item.info?.role === 'user')?.info.id || '';
-  const current = !row.messageId || latest === row.messageId;
-  const turns = row.messageId ? messages.filter(item => item.info?.role === 'assistant' && item.info.parentID === row.messageId) : messages;
-  const sessionRequests = [permissions, questions].map(rows => rows.filter(entry => (entry?.sessionID || entry?.sessionId) === row.threadId));
-  const ownsRequest = entry => !row.previousJobId || current && turns.some(item => item.info?.id === entry.tool?.messageID);
-  const pending = [
-    ...sessionRequests[0].filter(ownsRequest).map(item => ({ kind: 'permission', id: item.id,
+  const turn = await nativeResult(readOpenCodeNativeTurn(openCodeDriver, bindingOf(row), row.messageId, nativeOptions()));
+  if (!turn) throw new PeerError(502, '远程 Agent 状态格式无效');
+  const { latest, replies, reply, activity, requests } = turn;
+  const current = !row.messageId || turn.current;
+  const busy = activity === 'active';
+  const statusKnown = activity !== undefined;
+  const pending = requests.some(items => items.length);
+  const ownsRequest = entry => !row.previousJobId || current && replies.some(item => item.info?.id === entry.tool?.messageID);
+  const waiting = [
+    ...requests[0].filter(ownsRequest).map(item => ({ kind: 'permission', id: item.id,
       permission: item.permission, patterns: item.patterns,
       detail: JSON.stringify({ permission: item.permission, patterns: item.patterns }).slice(0, 1800) })),
-    ...sessionRequests[1].filter(ownsRequest).map(item => ({ kind: 'question', id: item.id,
+    ...requests[1].filter(ownsRequest).map(item => ({ kind: 'question', id: item.id,
       questions: item.questions, detail: JSON.stringify(item.questions || []).slice(0, 1800) })),
-  ];
-  const base = statusSummary(row, turns, busy);
-  const status = pending.length ? { ...base, state: 'awaiting_user', waiting: pending[0] } : base;
-  const statusKnown = statuses && typeof statuses === 'object' && !Array.isArray(statuses)
-    && (!Object.hasOwn(statuses, row.threadId) || ['idle', 'busy', 'retry'].includes(nativeStatus));
-  return { current, busy, latest, pending: sessionRequests.some(items => items.length), status, statusKnown };
+  ][0];
+  const idle = activity === 'idle' && !pending;
+  const failed = current && idle && turn.exactFailure;
+  const completed = current && idle && turn.exactCompletion;
+  const text = (reply?.parts || []).filter(part => part.type === 'text').map(part => part.text).join('\n').slice(0, 32000);
+  const tools = replies.flatMap(message => (message.parts || []).filter(part => part.type === 'tool')
+    .map(part => ({ tool: part.tool, state: part.state?.status || 'unknown' }))).slice(-50);
+  const state = waiting ? 'awaiting_user' : failed ? 'failed' : completed ? 'completed'
+    : statusKnown ? 'running' : 'unknown';
+  const status = { state, text, error: failed ? reply.info.error.data?.message || reply.info.error.name || 'native_turn_failed' : '',
+    tools, threadId: row.threadId, jobId: row.id, submitted: row.submission === 'submitted',
+    ...(waiting && { waiting }), ...(state === 'unknown' && { reason: 'native_status_unverified' }) };
+  return { current, busy, latest, pending, status, statusKnown };
 }
 
 const canCheckPeerTerminal = row => row?.phase === 'open' && row.submission === 'submitted' && !!row.messageId && !row.terminal;
-const peerTerminal = (row, native) => canCheckPeerTerminal(row) && native.current && !native.busy && !native.pending
+const peerTerminal = (row, native) => canCheckPeerTerminal(row) && native.current && native.statusKnown && !native.busy && !native.pending
   && ['completed', 'failed'].includes(native.status.state) ? native.status : null;
 
 function reconcilePeerJobs(hint) {
@@ -227,7 +215,7 @@ export async function peerNativeAction(grant, action, args = {}) {
         const native = await nativeJobState(previous);
         const terminal = previous.phase === 'stopped' ? { state: 'stopped', threadId: previous.threadId } : native.status;
         if (session?.id !== previous.threadId || session.directory !== grant.root || session.time?.archived
-            || !native.current || !native.latest || native.busy || native.pending || !['completed','failed','stopped'].includes(terminal.state))
+            || !native.current || !native.latest || !native.statusKnown || native.busy || native.pending || !['completed','failed','stopped'].includes(terminal.state))
           throw new PeerError(409, '前序原生会话未确认空闲并结束，不能续接');
         const latest = journal();
         if (latest[key] || latest[previousKey]?.replacedBy) throw new PeerError(409, '远程任务的会话归属已变化');
@@ -286,7 +274,7 @@ export async function peerNativeAction(grant, action, args = {}) {
       if (row.previousJobId) {
         const { row: previous } = rowFor(grant, row.previousJobId);
         const native = await nativeJobState(previous);
-        if (previous.replacedBy !== id || native.busy || native.pending || native.latest !== row.previousMessageId)
+        if (previous.replacedBy !== id || !native.statusKnown || native.busy || native.pending || native.latest !== row.previousMessageId)
           throw new PeerError(409, '远程原生会话在续接前已发生变化');
       }
       await nativeResult(openCodeDriver.settings.setPermissionRules(bindingOf(row), rules, nativeOptions()));
@@ -379,7 +367,7 @@ export async function peerNativeAction(grant, action, args = {}) {
         const status = { state: 'stopped', threadId: row.threadId };
         if (!row.terminal) {
           const native = await nativeJobState(row).catch(() => null);
-          if (native && !native.busy && !native.pending) save(key, { ...row, terminal: status });
+          if (native?.statusKnown && !native.busy && !native.pending) save(key, { ...row, terminal: status });
         }
         return { ...identity, ...status, jobId: id };
       }

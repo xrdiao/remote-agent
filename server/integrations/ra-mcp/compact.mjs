@@ -311,6 +311,32 @@ function resultPacket(payload, error = false) {
     ...(obj(payload) && { structuredContent: payload }) };
 }
 
+function parameterFeedback(error, code, action, inputSchema) {
+  const field = code.startsWith('invalid_') ? code.slice(8) : '';
+  const fields = error.fields || (inputSchema && Object.hasOwn(inputSchema.properties, field) ? [field] : []);
+  return {
+    ...(fields.length ? { fields } : {}),
+    ...error[feedback],
+    ...(inputSchema && (code.startsWith('invalid_') || code === 'missing_required_argument')
+      ? { action, inputSchema } : {}),
+  };
+}
+
+// Validate before projecting Hub receipt frames or creating a journal entry.
+export function forwardedParameterFailure(action, params, allowsAction) {
+  const inputSchema = surfaceDescription(describedByAction.get(action), allowsAction).inputSchema;
+  try {
+    parameterError(inputSchema, params);
+    if (action === 'operation_status') {
+      checkArgs(byAction.get(action), params);
+      if (params.client_request_id !== undefined && !allowsAction(params.action)) fail('invalid_receipt_reference');
+    }
+  } catch (error) {
+    const code = publicErrorCode(error);
+    return resultPacket({ error: code, ...parameterFeedback(error, code, action, inputSchema) }, true);
+  }
+}
+
 function candidateReferences(code, candidates) {
   if (code !== 'ambiguous_reusable_session' || !Array.isArray(candidates)) return {};
   const fields = byAction.get('submit_task').inputSchema.properties;
@@ -363,8 +389,8 @@ function operationReceipt(row) {
 }
 
 export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner, pairedHub, eventCall,
-  allowAction = () => true, describedTools = eventCall ? eventToolDefinitions : compactDefinitions } = {}) {
-  let def, inputSchema, id;
+  allowAction = () => true, describedTools = eventCall ? eventToolDefinitions : compactDefinitions, onPreflightRejected } = {}) {
+  let def, inputSchema, id, mayHaveReserved = false;
   try {
     const reading = name === 'ra_read';
     if (!reading && name !== 'ra_control') fail('tool_not_found');
@@ -417,7 +443,10 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       delete args.client_request_id;
     }
     if (taskActions.has(action)) options.taskRoute = tools.prepareTaskInput(args, options);
-    if (!reading) args.operation_id = id = reserveRequestId(access, action, clientRequestId, args, explicit, options);
+    if (!reading) {
+      mayHaveReserved = true;
+      args.operation_id = id = reserveRequestId(access, action, clientRequestId, args, explicit, options);
+    }
     const result = ms ? await pollTask(access, args, ms, signal, authorized)
       : await tools.runTool(access.device, access.scope, action, args, options);
     if (reading) {
@@ -439,8 +468,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     return resultPacket({ ...operationReceipt(result), operation_id: id }, failed);
   } catch (error) {
     const code = signal?.aborted ? 'request_cancelled' : publicErrorCode(error);
-    const field = code.startsWith('invalid_') ? code.slice(8) : '';
-    const fields = error.fields || (inputSchema && Object.hasOwn(inputSchema.properties, field) ? [field] : []);
+    if (name === 'ra_control' && !mayHaveReserved && !signal?.aborted) onPreflightRejected?.();
     const operationId = id || (code === 'operation_id_conflict' ? error.operationId : undefined);
     const lostBinding = envelope?.action === 'operation_status' && Object.hasOwn(envelope?.params ?? {}, 'client_request_id')
       && code === 'operation_not_found';
@@ -449,9 +477,6 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       ...(operationId ? { operation_id: operationId } : {}),
       ...candidateReferences(code, error.candidates),
       ...workspaceHint(def?.name, code),
-      ...(fields.length ? { fields } : {}),
-      ...error[feedback],
-      ...(inputSchema && (code.startsWith('invalid_') || code === 'missing_required_argument')
-        ? { action: def.name, inputSchema } : {}) }, true);
+      ...parameterFeedback(error, code, def?.name, inputSchema) }, true);
   }
 }

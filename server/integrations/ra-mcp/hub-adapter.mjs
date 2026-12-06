@@ -65,7 +65,9 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
   } else {
     return reject('unsupported_message');
   }
+  let preflight_rejected = false;
   const result = await dispatchCompact(access, tool, args, { signal, authorized, source: 'hub', operationOwner,
+    onPreflightRejected: () => { preflight_rejected = true; },
     describedTools: forwardedToolDefinitions,
     allowAction: args.action === 'describe' && !hasControl(access.scope) ? action => readActions.has(action) : allowAction });
   if (frame.type === 'receipt' && frame.client_request_id !== undefined && result.isError) {
@@ -73,7 +75,7 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
     if (code === 'operation_not_found') return { ...reject(code), state: 'UNKNOWN' };
     if (['invalid_client_request_id', 'invalid_receipt_reference'].includes(code)) return reject(code);
   }
-  return { ...reply, result, ...(frame.type === 'receipt' && result.structuredContent?.error === 'operation_not_found'
+  return { ...reply, result, ...(preflight_rejected && { preflight_rejected }), ...(frame.type === 'receipt' && result.structuredContent?.error === 'operation_not_found'
     ? { state: 'UNKNOWN' } : {}) };
 }
 

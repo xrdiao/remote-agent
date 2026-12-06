@@ -5,3 +5,4 @@ export { createOpenCodeDriver, openCodeBinding, openCodeDriver } from './driver.
 export { createMessageID } from './client.mjs';
 export { openCodeAttachment } from './attachments.mjs';
 export { openCodeOverview } from './overview.mjs';
+export { readOpenCodeNativeTurn } from './task-progress.mjs';

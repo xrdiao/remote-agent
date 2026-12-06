@@ -4,7 +4,7 @@
 
 - 候选 `/home/lihe/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`，仍为 PWA v601。审计基线 `e122a3424ba86da95cfbd0b0c435bf15181dd58c`，产品指纹 `20c05f455890886dc4f1922fdda79b0b308dfef26ad1d9f5c5cc0f6ce81082b3`。
 - 全项目审计已完成。本轮实施清单为 23 项产品问题和 3 项 QA／文档问题。 [审计证据](_shots/full-project-audit-v601-20261206-0808/resume-e122a342/REPORT.md) · [修复与验收](docs/repair/v601-audit-fixes.md)
-- #24–26 已通过定向验证及提交门禁（716 PASS、0 FAIL、2 SKIP）。三条 Standard 原会话在独立候选 worktree 运行产品修复。产品问题还没有合流。续接先沿原任务 ID 检查完成与证据，按目录读取补丁，再在当前候选统一验收。资源版本在冻结时统一递增。
+- #12、#18–19、#22–26 已合流并通过定向及提交门禁，最近全量 726 PASS、0 FAIL、2 SKIP。先核对后端和界面补丁，将 #7–11、#13–17 与 #1–6、#20–21 依次合流。前端在最终冻结时统一递增。 [接口门禁](_shots/v601-audit-repair-20261206/validation/interfaces/gates.status)
 
 | 路线 | 原任务 ID | 证据与工作树位置 |
 | --- | --- | --- |
