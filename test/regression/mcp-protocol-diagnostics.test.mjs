@@ -86,6 +86,9 @@ test('catalog fingerprint covers the published describe schema and quick recipes
   const recipeChange = structuredClone(descriptions);
   recipeChange.find(row => row.action === 'describe').quick_start.find(row => row.action === 'grep_files').params.max_matches += 1;
   assert.notEqual(actionCatalogMetadata(recipeChange, compactDefinitions).action_catalog_sha256, baseline.action_catalog_sha256);
+  const addressingChange = structuredClone(descriptions);
+  addressingChange.find(row => row.action === 'describe').guidance += '\nAlternate addressing guidance.';
+  assert.notEqual(actionCatalogMetadata(addressingChange, compactDefinitions).action_catalog_sha256, baseline.action_catalog_sha256);
   const forwarded = catalogActionDescriptions(forwardedToolDefinitions).find(row => row.action === 'describe');
   assert(!forwarded.inputSchema.properties.action.enum.some(action => /phone|pull_events/.test(action)));
   assert.notEqual(catalogForTools(forwardedToolDefinitions).action_catalog_sha256, baseline.action_catalog_sha256);
@@ -97,6 +100,8 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   const readonly = rpcClient(url, read);
   const init = await initialize(client, '2025-11-25');
   assert.equal(init.protocolVersion, '2025-11-25');
+  assert.match(init.instructions, /^This direct Relay connection already selects the computer\. Omit computer_id from the call and its params\./);
+  assert.doesNotMatch(init.instructions, /Hub|beside action/);
   const { tools, _meta } = await client('tools/list', {});
   const metadata = _meta[DISCOVERY_META];
   const catalog = { api_version: metadata.api_version, action_catalog_sha256: metadata.action_catalog_sha256 };
@@ -122,7 +127,10 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   assert.deepEqual(index.structuredContent.catalog, catalog);
   assert.deepEqual(index._meta[DISCOVERY_META], metadata);
   const guide = await describe(client, { view: 'quick' });
+  assert.equal(guide.structuredContent.guidance, init.instructions);
+  assert.equal(index.structuredContent.guidance, init.instructions);
   assert.deepEqual(guide.structuredContent.quick_start, index.structuredContent.quick_start);
+  assert.match(guide.structuredContent.quick_start.find(row => row.action === 'list_devices').goal, /this computer/);
   assert(guide.content[0].text.length < index.content[0].text.length);
   assert.deepEqual(guide.structuredContent.quick_start.find(row => row.action === 'list_tasks').params,
     { view: 'summary', include_capacity: true, order: 'attention' });
@@ -134,6 +142,8 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   const controlActions = index.structuredContent.actions.filter(row => !row.readOnlyHint && !row.action.startsWith('phone_'));
   assert.deepEqual(receipt.structuredContent.inputSchema.properties.action.enum, controlActions.map(row => row.action));
   for (const tool of tools) {
+    assert(tool.description.startsWith(init.instructions.split('\n')[0]));
+    assert(!Object.hasOwn(tool.inputSchema.properties, 'computer_id'));
     const actions = index.structuredContent.actions.filter(row => row.readOnlyHint === tool.annotations.readOnlyHint);
     assert.deepEqual(tool.inputSchema.properties.action.enum.filter(name => name !== 'describe'), actions.map(row => row.action));
   }
@@ -177,6 +187,24 @@ test('tool errors name the misplaced fields or correct tool without echoing supp
   assert.equal((await call('ra_read', { action: 'no_such_action' })).correct_tool, undefined);
 });
 
+test('the direct Relay keeps rejecting the four addressing placements observed in Agent A/B', async t => {
+  const client = rpcClient(await startFixture(t));
+  const computer_id = 'a'.repeat(16), task_id = '00000000-0000-4000-8000-000000000001';
+  const calls = [
+    [{ action: 'list_files', params: { path: '.', computer_id } }, 'params'],
+    [{ action: 'list_tasks', computer_id, params: { view: 'summary', include_capacity: true, order: 'attention' } }, 'arguments'],
+    [{ action: 'get_task', computer_id, params: { task_id } }, 'arguments'],
+    [{ action: 'read_task_diagnostics', computer_id, params: { task_id } }, 'arguments'],
+  ];
+  for (const [args, scope] of calls) {
+    const result = await client('tools/call', { name: 'ra_read', arguments: args });
+    assert.equal(result.isError, true, args.action);
+    assert.equal(result.structuredContent.error, 'invalid_args', args.action);
+    assert.deepEqual(result.structuredContent.fields, ['computer_id']);
+    assert.equal(result.structuredContent.field_scope, scope);
+  }
+});
+
 test('Hub HTTP discovery describes the Hub envelope separately from the target Relay catalog', async t => {
   const computerId = 'a'.repeat(16);
   const capabilities = Object.fromEntries(compactDefinitions.map(tool => [tool.name, tool.inputSchema.properties.action.enum]));
@@ -213,6 +241,24 @@ test('Hub-wide and targeted discovery use the actual callable surface and return
   });
   const url = await startFixture(t, { definitions: hubToolDefinitions, dispatch: router.dispatch });
   const client = rpcClient(url);
+  const init = await initialize(client, '2025-11-25');
+  assert.match(init.instructions, /^This Hub can address multiple computers\./);
+  assert.match(init.instructions, /Place computer_id beside action and params\./);
+  assert.match(init.instructions, /Omit computer_id for Hub-wide list_devices, list_cluster_overview and describe\./);
+  for (const tool of (await client('tools/list', {})).tools) {
+    assert(tool.description.startsWith(init.instructions.split('\n')[0]));
+    assert(Object.hasOwn(tool.inputSchema.properties, 'computer_id'));
+  }
+  for (const params of [{}, { view: 'quick' }]) {
+    const wide = (await describe(client, params)).structuredContent;
+    assert.equal(wide.guidance, init.instructions);
+    assert.match(wide.quick_start.find(row => row.action === 'list_devices').goal, /Hub computers/);
+    const forwarded = (await describe(client, params, computerId)).structuredContent;
+    assert.match(forwarded.guidance, /^This catalog describes the computer selected through the Hub\./);
+    assert.match(forwarded.guidance, /Place computer_id beside action and params\./);
+    assert.doesNotMatch(forwarded.guidance, /Omit computer_id|direct Relay/);
+    assert.match(forwarded.quick_start.find(row => row.action === 'list_devices').goal, /selected computer/);
+  }
   const list = await client('tools/call', { name: 'ra_read', arguments: { action: 'list_devices' } });
   assert.deepEqual(list.structuredContent, JSON.parse(list.content[0].text));
   assert.equal(list.structuredContent.devices[0].computer_id, computerId);
@@ -229,4 +275,7 @@ test('Hub-wide and targeted discovery use the actual callable surface and return
   assert.equal((await describe(client, { action: 'pull_events' }, computerId)).isError, true);
   const mismatch = await client('tools/call', { name: 'ra_read', arguments: { computer_id: computerId, action: 'run_command' } });
   assert.equal(mismatch.structuredContent.correct_tool, 'ra_control');
+  const wrongPlacement = await describe(client, { computer_id: computerId }, computerId);
+  assert.equal(wrongPlacement.structuredContent.error, 'invalid_args');
+  assert.equal(wrongPlacement.structuredContent.field_scope, 'params');
 });

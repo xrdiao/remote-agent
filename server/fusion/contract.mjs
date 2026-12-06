@@ -9,7 +9,7 @@ export const RA_WORK_GUIDANCE = [
   RA_MAIN_SWEEP + ' Advance independent ready work, merge verified candidates and deliver promptly. When authorized and safe, load frozen builds and test affected real entry points. Request only necessary native or host permission.',
   'Honor latest user instructions and explicit stops; resume stopped scope only on user direction. Before waiting or ending, complete ready handoffs and acceptance. Finish with evidence or record the exact outstanding work and next trigger.',
 ].join('\n');
-export const RA_MCP_GUIDANCE = 'Use ra_read for discovery and status and ra_control for authorized actions. describe(view=quick) gives common calls; describe(action) gives one exact contract. On a Hub, discover computers first and pass computer_id beside action for targeted calls.\n'
+export const RA_MCP_GUIDANCE = 'Use ra_read for discovery and status and ra_control for authorized actions. Use describe(view=quick) for common calls and describe(action) for one exact contract.\n'
   + 'Use list_tasks(view=summary, include_capacity=true, order=attention) to resume work. Where advertised, recover event subscriptions and pull by cursor; request continuations when recovering. Use if_version or if_sha256 on repeat reads. For UNKNOWN query operation_status by operation_id or original action and client_request_id.\n'
   + RA_WORK_GUIDANCE;
 

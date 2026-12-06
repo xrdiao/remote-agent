@@ -7,10 +7,9 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { createMcpAuthorization } from './authorization.mjs';
-import { catalogForTools, compactDefinitions, eventToolDefinitions, dispatchCompact, hasControl } from './compact.mjs';
+import { catalogForTools, compactDefinitions, eventToolDefinitions, dispatchCompact, hasControl, mcpGuidance } from './compact.mjs';
 import { DISCOVERY_META, observeMcpServerBuild } from './protocol.mjs';
 import { createMcpEvents } from './events.mjs';
-import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
 
 const HEADERS = {'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer'};
 
@@ -207,6 +206,7 @@ export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization
   const beginTrace=diagnostics ? connectionDiagnostics() : () => null;
   const workDiagnostics=workEventsDiagnostics();
   const catalog = catalogForTools(definitions);
+  const instructions = mcpGuidance(definitions);
   const build = observeMcpServerBuild();
   async function handle(req,res,url) {
     const trace=beginTrace(req,res,url);
@@ -236,7 +236,7 @@ export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization
     const discovery = { ...catalog, server_build: serverBuild, tool_list_changed_notifications: false };
     // This transport has no durable channel for tool-list change notifications.
     const sdk=new Server({name:'remote-agent',version},
-      {capabilities:{tools:{},...(events ? {events:{}} : {})},instructions:RA_MCP_GUIDANCE});
+      {capabilities:{tools:{},...(events ? {events:{}} : {})},instructions});
     const canWrite=hasControl(access?.scope);
     sdk.setRequestHandler(ListToolsRequestSchema,async()=>({
       tools:definitions.filter(tool=>!access||canWrite||tool.annotations.readOnlyHint),

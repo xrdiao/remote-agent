@@ -1,21 +1,9 @@
-import { forwardedToolDefinitions, describeActions, fieldFeedback, hasControl, hasRead, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
+import { hubToolDefinitions, describeActions, fieldFeedback, hasControl, hasRead, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
 import { collectClusterNodes, RESOURCE_QUERY_TIMEOUT_MS, unpackResourcePacket } from '../integrations/ra-mcp/cluster-overview.mjs';
 import { allowsPeerTool, hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown,
   validComputerId, validHubRequestId, validOperationId, validPeerInvocation } from './protocol.mjs';
 
-export const hubToolDefinitions = forwardedToolDefinitions.map(tool => {
-  const properties = tool.inputSchema.properties;
-  return {
-    ...tool,
-    description: (tool.name === 'ra_read'
-      ? 'Discover paired computers with list_devices or list_cluster_overview. Targeted actions require computer_id. Use operation_status with operation_id or action and client_request_id to query the original receipt. '
-      : 'Choose computer_id and supply a stable operation_id or client_request_id. Use ra_read operation_status for UNKNOWN. ')
-      + tool.description,
-    inputSchema: { ...tool.inputSchema, properties: {
-      ...properties, computer_id: { type: 'string', pattern: '^[a-f0-9]{16}$', description: 'Target from list_devices; omit for Hub-wide discovery.' },
-    } },
-  };
-});
+export { hubToolDefinitions };
 
 const actionSets = new Map(hubToolDefinitions.map(tool => [tool.name, new Set(tool.inputSchema.properties.action.enum)]));
 export function createHubRouter(store, connection) {

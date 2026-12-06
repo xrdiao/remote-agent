@@ -49,30 +49,60 @@ function signature({ action, readOnlyHint, inputSchema }) {
     .map(key => key + (inputSchema.required.includes(key) ? '' : '?')).join(',') + ')';
 }
 
-function toolDefinitions(includeEvents, supports = () => true) {
+const hubComputerAddressing = 'Place computer_id beside action and params.';
+const addressing = {
+  relay: {
+    guidance: 'This direct Relay connection already selects the computer. Omit computer_id from the call and its params.',
+    devicesGoal: 'Read this computer’s identity and file root',
+  },
+  hub: {
+    guidance: 'This Hub can address multiple computers. Omit computer_id for Hub-wide list_devices, list_cluster_overview and describe. ' + hubComputerAddressing,
+    devicesGoal: 'Find Hub computers. Call list_devices with a target for its file root',
+  },
+  forwarded: {
+    guidance: 'This catalog describes the computer selected through the Hub. Keep the same target on subsequent calls to this computer. ' + hubComputerAddressing,
+    devicesGoal: 'Read the selected computer’s identity and file root using its Hub target',
+  },
+};
+
+function toolDefinitions(topology, includeEvents = false) {
   return [true, false].map(readOnlyHint => {
-    const actions = (readOnlyHint ? read : control).filter(action => supports(action) && (includeEvents || !eventActions.has(action)));
+    const actions = (readOnlyHint ? read : control).filter(action => (topology === 'relay' || isDesktopAction(action))
+      && (includeEvents || !eventActions.has(action)));
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
     const summary = readOnlyHint
-      ? 'Discover targets, search/read files, and recover task state. Use describe(view=quick) for recommended calls, describe() for the index, or describe(action) for one schema. Resume with list_tasks(view=summary, include_capacity=true, order=attention).'
+      ? 'Discover executors, search/read files, and recover task state. Use describe(view=quick) for recommended calls, describe() for the index, or describe(action) for one schema. Resume with list_tasks(view=summary, include_capacity=true, order=attention).'
       : 'Run short commands or dispatch authorized native tasks. Use submit_task with project_path and a stable request ID; RA selects or reuses the session. For exact parameters use ra_read describe(action); after an uncertain reply look up the original operation.';
+    const hubHint = topology !== 'hub' ? '' : readOnlyHint
+      ? ' Use operation_status with operation_id or action and client_request_id to query the original receipt.'
+      : ' Supply a stable operation_id or client_request_id for writes.';
     return {
       name: readOnlyHint ? 'ra_read' : 'ra_control',
-      description: summary,
+      description: addressing[topology].guidance + ' ' + summary + hubHint,
       securitySchemes,
       _meta: { securitySchemes },
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: true },
       inputSchema: {
         type: 'object', additionalProperties: false,
-        properties: { action: { type: 'string', enum: readOnlyHint ? [...actions, 'describe'] : actions }, params: { type: 'object' } },
+        properties: { action: { type: 'string', enum: readOnlyHint ? [...actions, 'describe'] : actions }, params: { type: 'object' },
+          ...(topology === 'hub' && { computer_id: { type: 'string', pattern: '^[a-f0-9]{16}$',
+            description: 'Target from list_devices. Omit for Hub-wide discovery.' } }) },
         required: readOnlyHint ? ['action'] : ['action', 'params'],
       },
     };
   });
 }
-export const compactDefinitions = toolDefinitions(false);
-export const eventToolDefinitions = toolDefinitions(true);
-export const forwardedToolDefinitions = toolDefinitions(false, isDesktopAction);
+export const compactDefinitions = toolDefinitions('relay');
+export const eventToolDefinitions = toolDefinitions('relay', true);
+export const hubToolDefinitions = toolDefinitions('hub');
+export const forwardedToolDefinitions = toolDefinitions('forwarded');
+
+function addressingForTools(tools) {
+  if (tools === forwardedToolDefinitions) return addressing.forwarded;
+  return tools.some(tool => Object.hasOwn(tool.inputSchema.properties, 'computer_id')) ? addressing.hub : addressing.relay;
+}
+
+export const mcpGuidance = tools => addressingForTools(tools).guidance + '\n' + RA_MCP_GUIDANCE;
 
 const scopes = value => String(value || '').split(/\s+/);
 export const hasControl = scope => scopes(scope).includes('ra:control');
@@ -87,7 +117,7 @@ export const fieldFeedback = (fields, field_scope) => ({
 });
 
 const quickCalls = [
-  ['Find computers; call list_devices on the target for its file root', 'list_devices'],
+  [null, 'list_devices'],
   ['Check available native executors', 'list_app_capabilities', { view: 'summary' }],
   ['Find matching lines below the paired root', 'grep_files', { path: '.', max_matches: 20 }],
   ['Read inclusive file lines; repeat with if_sha256', 'read_file', { start_line: 1, end_line: 40 }],
@@ -115,21 +145,22 @@ function surfaceDescriptions(tools, allowed = () => true) {
     .map(entry => surfaceDescription(entry, action => names.has(action)));
 }
 
-function describeContract(actions) {
+function describeContract(actions, tools) {
   const names = new Set(actions.map(entry => entry.action));
   const inputSchema = { type: 'object', additionalProperties: false, required: [], properties: {
     action: { type: 'string', enum: [...names] },
     view: { type: 'string', enum: ['quick'] },
   }, not: { required: ['action', 'view'] } };
   const quick_start = quickCalls.filter(([, action]) => names.has(action)).map(([goal, action, params]) => ({
-    goal, tool: byAction.get(action).annotations.readOnlyHint ? 'ra_read' : 'ra_control', action, ...(params && { params }),
+    goal: goal ?? addressingForTools(tools).devicesGoal,
+    tool: byAction.get(action).annotations.readOnlyHint ? 'ra_read' : 'ra_control', action, ...(params && { params }),
   }));
-  return { action: 'describe', readOnlyHint: true, inputSchema, guidance: RA_MCP_GUIDANCE, quick_start };
+  return { action: 'describe', readOnlyHint: true, inputSchema, guidance: mcpGuidance(tools), quick_start };
 }
 
 export function catalogActionDescriptions(tools) {
   const actions = surfaceDescriptions(tools);
-  return [...actions, describeContract(actions)];
+  return [...actions, describeContract(actions, tools)];
 }
 
 const catalogCache = new WeakMap();
@@ -141,7 +172,7 @@ export function catalogForTools(tools) {
 export function describeActions(params, tools, allowed, legacyIndex) {
   const actions = surfaceDescriptions(tools, allowed);
   const catalog = catalogForTools(tools);
-  const { inputSchema, guidance, quick_start } = describeContract(actions);
+  const { inputSchema, guidance, quick_start } = describeContract(actions, tools);
   try {
     parameterError(inputSchema, params);
     if (Object.hasOwn(params, 'view') && (params.view !== 'quick' || Object.hasOwn(params, 'action'))) fail('invalid_view', ['view']);
