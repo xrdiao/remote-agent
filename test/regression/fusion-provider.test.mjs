@@ -634,12 +634,19 @@ test('Codex Fusion matches a delayed write call by the original native thread an
   let identify, reads = 0;
   fusionMcp.bind = async (_binding, options) => {
     identify = options.identify;
-    return { config: { url: 'http://127.0.0.1:1/fixture' }, close: async () => {} };
+    return { config: { url: 'http://127.0.0.1:1/fixture' }, catalogRead: () => true, close: async () => {} };
   };
   codexBackend.withWriter = (_id, action) => action(thread);
-  codexBackend.client.request = async method => {
+  const ready = codexBackend.client.ready;
+  codexBackend.client.ready = true;
+  codexBackend.client.request = async (method, params) => {
     assert.equal(method, 'mcpServerStatus/list');
-    return { data: [{ name: 'ra-fusion', tools: { ra_fusion: {}, ra_fusion_read: {} } }] };
+    assert.equal(params.threadId, threadId);
+    assert.equal(params.serverName, 'ra-fusion');
+    if (!params.cursor) return { data: [], nextCursor: 'second-page' };
+    assert.equal(params.cursor, 'second-page');
+    return { data: [{ name: 'ra-fusion', runtimeStatus: 'connected',
+      tools: { ra_fusion: { name: 'ra_fusion' }, ra_fusion_read: { name: 'ra_fusion_read' } } }], nextCursor: null };
   };
   codexBackend.readNativeThread = async id => {
     assert.equal(id, threadId);
@@ -659,6 +666,7 @@ test('Codex Fusion matches a delayed write call by the original native thread an
   } finally {
     await backgroundCodex.unbindController({}, context);
     [fusionMcp.bind, codexBackend.withWriter, codexBackend.client.request, codexBackend.readNativeThread] = originals;
+    codexBackend.client.ready = ready;
     codexBackend.writers.delete(threadId);
     codexBackend.threads.delete(threadId);
   }

@@ -1,48 +1,70 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { mkdtemp, unlink, rmdir } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const name = 'ra-fusion';
+const serverInfo = { name: 'Remote Agent Fusion', version: '1' };
+const stdioEntry = fileURLToPath(new URL('./mcp-stdio.mjs', import.meta.url));
 
 // MCP is a native tool transport. The existing Runner owns all decisions/state.
 export class FusionMcpServer {
   constructor() { this.listeners = new Map(); }
-  listen(port) {
+  listen(port, socketPath) {
     const entry = { channels: new Map(), leases: 0 };
     const server = entry.server = http.createServer((request, response) => {
       this.receive(entry, request, response).catch(() => response.destroy());
     });
-    this.listeners.set(port, entry);
+    if (!socketPath) this.listeners.set(port, entry);
     entry.ready = new Promise((resolve, reject) => {
-      const failed = error => { this.listeners.delete(port); reject(error); };
+      const failed = error => { if (!socketPath) this.listeners.delete(port); reject(error); };
       server.once('error', failed);
-      server.listen(port, '127.0.0.1', () => {
+      const listening = () => {
         server.off('error', failed);
-        server.on('error', error => console.error('[Fusion MCP]', error.message));
+        server.on('error', error => console.error('[Fusion MCP]', error.code || 'listener_error'));
         server.unref();
-        entry.port = server.address().port;
-        this.listeners.delete(port);
-        this.listeners.set(entry.port, entry);
+        if (!socketPath) {
+          entry.port = server.address().port;
+          this.listeners.delete(port);
+          this.listeners.set(entry.port, entry);
+        }
         resolve();
-      });
+      };
+      if (socketPath) server.listen(socketPath, listening);
+      else server.listen(port, '127.0.0.1', listening);
     });
     return entry;
   }
-  async bind(binding, { tools, instructions, identify, changed, recordConfig }) {
+  async bind(binding, { tools, instructions, identify, changed, recordConfig, stdio = false }) {
+    const directory = stdio ? await mkdtemp(path.join(os.tmpdir(), 'ra-fusion-')) : null;
+    const socketPath = directory && path.join(directory, 's');
     const port = binding.mcp?.port;
-    const entry = (port ? this.listeners.get(port) : this.listeners.values().next().value) || this.listen(port || 0);
+    const entry = stdio ? this.listen(undefined, socketPath)
+      : (port ? this.listeners.get(port) : this.listeners.values().next().value) || this.listen(port || 0);
     entry.leases++;
     const release = async () => {
       if (--entry.leases) return;
       if (this.listeners.get(entry.port) === entry) this.listeners.delete(entry.port);
       if (entry.server.listening) await new Promise(resolve => entry.server.close(resolve));
+      if (directory) {
+        await unlink(socketPath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+        await rmdir(directory);
+      }
     };
     try {
       await entry.ready;
-      const mcp = binding.mcp || { token: crypto.randomBytes(24).toString('hex'), port: entry.port };
+      const mcp = (!stdio && binding.mcp) || { token: crypto.randomBytes(24).toString('hex'), port: entry.port };
       if (entry.channels.has(mcp.token)) throw new Error('这个 Fusion 原生工具通道已被占用');
-      if (!binding.mcp) recordConfig(mcp);
+      if (!stdio && !binding.mcp) recordConfig(mcp);
       const channel = { tools, instructions, identify, changed, pending: new Map(), claimed: new Set(), closed: false };
       entry.channels.set(mcp.token, channel);
       return {
-        config: { type: 'http', name: 'ra-fusion', url: `http://127.0.0.1:${mcp.port}/${mcp.token}`, headers: [] },
+        config: stdio ? { command: process.execPath, args: [stdioEntry],
+          env: { RA_FUSION_MCP_SOCKET: socketPath, RA_FUSION_MCP_TOKEN: mcp.token } }
+          : { type: 'http', name, url: `http://127.0.0.1:${mcp.port}/${mcp.token}`, headers: [] },
+        catalogRead: () => channel.catalogRead === true && !channel.closed,
         requests: () => [...channel.pending.values()].map(row => row.native),
         reply: (id, result) => this.reply(channel, id, result),
         close: async () => {
@@ -83,12 +105,16 @@ export class FusionMcpServer {
       if (id === undefined) { response.writeHead(202); response.end(); return; }
       if (method === 'initialize') return await this.send(response, id, {
         protocolVersion: params.protocolVersion, capabilities: { tools: {} },
-        serverInfo: { name: 'Remote Agent Fusion', version: '1' }, instructions: channel.instructions,
+        serverInfo, instructions: channel.instructions,
       });
       if (method === 'ping') return await this.send(response, id, {});
-      if (method === 'tools/list') return await this.send(response, id, {
-        tools: channel.tools.map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations })),
-      });
+      if (method === 'tools/list') {
+        await this.send(response, id, {
+          tools: channel.tools.map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations })),
+        });
+        channel.catalogRead = true;
+        return;
+      }
       if (method !== 'tools/call') return await this.send(response, id, null, { code: -32601, message: 'Unknown MCP method' });
       if (!channel.tools.some(tool => tool.name === params.name)) throw new Error('没有登记这个主控工具');
       const native = await channel.identify({ tool: params.name, arguments: params.arguments });

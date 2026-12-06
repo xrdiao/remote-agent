@@ -3,7 +3,9 @@ import { answerCodexNative, cancelCodexNative, submitCodexNative } from '../oper
 import { readCodexRoutingSettings } from '../task/task-settings.mjs';
 import { codexApprovalSignal } from '../task/task-signals.mjs';
 import { isDeepStrictEqual } from 'node:util';
-import { samePath } from '../../../../lib/platform.mjs';
+import { IS_WIN, samePath } from '../../../../lib/platform.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { codexPages } from '../app-server/directory.mjs';
 import { fusionMcp } from '../../../fusion/mcp.mjs';
 import { CODEX_BACKEND, codexBackend } from '../app-server/state.mjs';
 import { FUSION_READ_TOOL } from '../../../fusion/contract.mjs';
@@ -13,6 +15,48 @@ const codexThread = id => {
   return cached && !cached.disconnected ? cached : codexBackend.read(id);
 };
 const codexIdentity = thread => ({ app: 'codex', threadId: thread.id, host: '', cwd: thread.cwd, roots: [{ root: thread.cwd, host: '' }] });
+async function confirmFusionCatalog(client, threadId, channel, tools) {
+  const serverName = 'ra-fusion', generation = client.generation;
+  const deadline = Date.now() + timing('codex_rpc');
+  let last = '未返回该会话的服务器注册';
+  const failure = reason => Object.assign(new Error('Codex Fusion 工具发现失败：' + reason),
+    { code: 'native_fusion_tool_catalog_unconfirmed' });
+  const onStatus = ({ method, params }) => {
+    if (method === 'mcpServer/startupStatus/updated' && params?.threadId === threadId
+        && params.name === serverName && params.environmentId == null) startup = params;
+  };
+  let startup;
+  client.on('notification', onStatus);
+  try {
+    do {
+      const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+      const rows = await codexPages(client, 'mcpServerStatus/list', { threadId, serverName }, signal)
+        .catch(error => { throw failure(`原生清单查询未完成（${error.code || 'invalid_catalog'}）`); });
+      const matches = rows.filter(row => row?.name === serverName && row.environmentId == null);
+      if (matches.length > 1) throw failure('该会话返回了重复的服务器注册');
+      const server = matches[0];
+      if (client.generation !== generation) throw failure('原生连接已切换');
+      const status = server?.runtimeStatus;
+      if (['failed', 'cancelled'].includes(startup?.status) || ['failed', 'cancelled', 'disabled', 'authenticationRequired'].includes(status)) {
+        const reason = startup?.failureReason === 'reauthenticationRequired' ? '需要重新认证' : status || startup.status;
+        throw failure(reason);
+      }
+      if (server?.toolsError && status !== 'starting') {
+        // Native messages can contain the private endpoint, credentials or full paths.
+        const error = server.toolsError;
+        const reason = /refused|cannot connect|connect error/i.test(error) ? '原生服务器无法连接工具通道'
+          : /timed out|timeout/i.test(error) ? '原生工具清单请求超时' : '原生服务器报告工具清单读取失败';
+        throw failure(reason);
+      }
+      if (server && !['notStarted', 'starting'].includes(status) && channel.catalogRead()
+          && tools.every(({ name }) => Object.hasOwn(server.tools || {}, name) && server.tools[name]?.name === name)) return;
+      if (server) last = status === 'starting' || status === 'notStarted' ? '原生服务器仍在启动'
+        : '该会话的工具清单不完整或通道归属尚未确认';
+      if (Date.now() < deadline) await delay(Math.min(timing('fusion_reply_poll'), deadline - Date.now()));
+    } while (Date.now() < deadline);
+    throw failure(last);
+  } finally { client.off('notification', onStatus); }
+}
 function identifyBackendCall(context, { tool, arguments: args }) {
   const { threadId, cwd } = context.native;
   const channel = context.fusionMcp, generation = codexBackend.client.generation;
@@ -183,32 +227,36 @@ export const backgroundCodex = {
     return chat;
   },
   async bindController(agent, context, run, spec) {
-    if (context.fusionMcp) return { profileReady: true };
     const binding = run.bindings.find(row => row.id === run.main.bindingId);
     const { threadId } = context.native;
     const tools = [...spec.tools, FUSION_READ_TOOL];
     context.fusionMcp = await fusionMcp.bind(binding, {
-      ...spec, tools, identify: input => identifyBackendCall(context, input), changed: () => context.fusionChanged?.(),
+      ...spec, tools, stdio: !IS_WIN, identify: input => identifyBackendCall(context, input), changed: () => context.fusionChanged?.(),
       recordConfig: mcp => agent.commit(run, next => { next.bindings.find(row => row.id === binding.id).mcp = mcp; }),
     });
     const developerInstructions = spec.instructions
       + '\n先用 ra_fusion_read 的 read_workspace 查看快照；read_task 查看已有结果，list_models 查看已登记的模型索引。'
       + '\n刷新原生模型目录、读取详情或远端执行资料、处理事件和待审结果、留下 Worker 复用依据或交付证据，继续使用 ra_fusion 对应动作及原生审批。'
       + '\n依次发起写入调用，使用上一条返回的真实 ID 后再执行下一步。遇到原生审批时等待处理。';
-    context.releaseFusionProfile = codexBackend.bindFusionProfile(threadId, { developerInstructions,
-      config: { 'mcp_servers.ra-fusion': { url: context.fusionMcp.config.url } } }, run.deviceId);
-    await codexBackend.withWriter(threadId, async () => {
-      const { data } = await codexBackend.client.request('mcpServerStatus/list', { threadId, serverName: 'ra-fusion' });
-      const server = data.find(row => row.name === 'ra-fusion');
-      if (!server || !tools.every(({ name }) => server.tools?.[name]))
-        throw new Error('Codex 后台未确认 Fusion 主控工具已注册');
-    });
+    const channel = context.fusionMcp;
+    const config = IS_WIN ? { url: channel.config.url } : channel.config;
+    try {
+      context.releaseFusionProfile = codexBackend.bindFusionProfile(threadId, { developerInstructions,
+        config: { 'mcp_servers.ra-fusion': config } }, run.deviceId);
+      await codexBackend.withWriter(threadId, () => confirmFusionCatalog(codexBackend.client, threadId, channel, tools),
+        { resumeProject: context.native.cwd });
+    } catch (error) {
+      await this.unbindController(agent, context);
+      throw error;
+    }
     return { profileReady: true };
   },
   async unbindController(_agent, context) {
     context.releaseFusionProfile?.();
-    await context.fusionMcp?.close();
+    delete context.releaseFusionProfile;
+    const channel = context.fusionMcp;
     context.fusionMcp = null;
+    await channel?.close();
   },
   subscribe(context, changed) { return codexBackend.subscribe(context.native.threadId, changed); },
   toolRequests(_agent, context) { return context.fusionMcp.requests(); },
