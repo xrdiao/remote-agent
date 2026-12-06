@@ -8,7 +8,7 @@ Remote Agent（RA）在自己的电脑上运行中继（relay），通过 App Se
 
 手机端支持浏览器、渐进式网页应用（PWA）和 Android / iOS 原生壳。电脑需保持开机，所用 Agent 需完成原生登录。调试端口只用于支持桌面传输或侧边栏同步的应用。Agent 的账号、订阅和使用费用仍由你自行承担。
 
-[安装与配对](#安装与配对) · [功能](#功能) · [Fusion](#fusion) · [使用指南](docs/usage.md) · [安全说明](docs/security.md) · [English](README.en.md)
+[安装与配对](#安装与配对) · [功能](#功能) · [Fusion](#fusion) · [MCP](#mcp) · [使用指南](docs/usage.md) · [安全说明](docs/security.md) · [English](README.en.md)
 
 <p align="center">
   <img src="docs/screenshots/redacted/projects.png" alt="会话概览：电脑工具入口、Cursor 会话卡片及空闲和不常用分组，私有名称已遮挡" width="280">
@@ -103,6 +103,23 @@ npm run pair -- --temporary
 配对结束、关闭配对窗口或按 Ctrl+C，只停止本次配对，已批准的入口仍可连接。保留电脑上的 `~/.agent-remote/` 和手机入口的授权数据；临时隧道地址变化后需重新获取连接信息，固定入口则保持原地址。
 
 `npm start` 只启动中继，不创建 HTTPS 隧道。**不能用普通 HTTP 局域网地址完成当前的设备密钥认证**；`npm run pair -- --lan` 也会拒绝普通 HTTP。需要局域网部署时应先提供 HTTPS 入口。网页麦克风、相机扫码、Web Push 与离线缓存也依赖安全上下文。依赖安装、HTTPS 部署与故障排查见[安装教程](docs/getting-started.md)。
+
+## 原生 Agent 与默认连接
+
+| Agent | 默认连接 | 桌面入口 |
+| --- | --- | --- |
+| Codex | 本机 App Server | VS Code 可同步会话目录 |
+| Claude Code | Claude Agent SDK | 无需编辑器窗口 |
+| Cursor / Grok | Grok CLI ACP（`app=cursor`） | 兼容旧 Cursor CDP，新版 Grok Build 编辑器会话不受管 |
+| Devin | Devin Local CLI ACP | Devin Desktop CDP，按窗口与原生会话所有者附着 |
+| OpenCode | 本机 HTTP API 与 SSE | 无需编辑器窗口 |
+| Antigravity | Antigravity CLI ACP（`app=agy`） | 独立 Desktop CDP，CLI 与桌面分库 |
+
+各传输的原生审批、问答、设置与会话管理以运行时发现的能力为准。接入边界和版本证据见[驱动契约](docs/refactor/external-contracts.md)。
+
+## MCP
+
+在目标 Relay 启用 HTTPS `/mcp` 后，可用现有 RA 配对通过 OAuth 连接支持远程 MCP 的客户端。`ra_read` 用于能力发现、会话与任务查询、文件搜索和资源诊断。`ra_control` 在控制授权范围内提交原生任务、处理精确请求、条件保存文件或执行短命令。工具和参数使用 `ra_read describe` 发现。配置及无状态 HTTP 的工具刷新规则见 [RA MCP 指南](docs/integrations/ra-mcp.md)。
 
 ## 功能
 
@@ -209,7 +226,7 @@ Fusion 是 RA 的持续主工作台。Codex、Claude、Devin、Grok CLI（RA 标
           ▼
     本机中继（默认 3939）
           ├── 后台：App Server / SDK / ACP / 本地 API
-          └── 桌面：兼容 Cursor / Devin Desktop / Antigravity Desktop
+          └── 桌面：旧 Cursor CDP / Devin Desktop / Antigravity Desktop
               VS Code Codex 侧边栏刷新为可选同步
 ```
 

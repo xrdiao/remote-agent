@@ -67,29 +67,15 @@ node server/hub/main.mjs code admin
 
 ## 隔离 QA 入口
 
-A 的独立 QA Relay 使用 `127.0.0.1:3961`；正式服务 `3939` 与其分开。当前公网入口读取本次 QA 的记录，不在文档中固定 Quick Tunnel 地址：
+使用独立回环 Relay、测试配对和隔离工作区，按本轮运行记录核对实际端口、HTTPS 地址和源码版本。`RA_MCP_TEST_ROOT` 约束文件、会话和项目选择，以及新终端的起始目录。终端命令仍受宿主操作系统权限约束。
 
-```text
-_shots/ra-mcp-20261124/evidence/qa-public-url.txt
-```
-
-客户端配置使用该记录对应的 HTTPS `/mcp` 地址。入口文件只记录当前 QA 隧道地址；仍应核对隧道和 Relay 的实际运行状态。
-
-本次 QA 根目录为：
-
-```text
-/home/lihe/adxr_ws/src/remote-agent/_shots/architecture-refactor-v514/_shots/ra-mcp-20261124/workspace
-```
-
-`RA_MCP_TEST_ROOT` 约束 MCP 文件 API、会话与项目选择，以及新建终端的初始目录。终端内执行的命令仍受电脑操作系统权限约束；这个设置不是 Shell 沙箱。
-
-Quick Tunnel 地址可能随隧道重建改变。长期使用需要稳定的 HTTPS 入口，例如固定域名和 Named Tunnel；否则客户端保存的旧地址必须按其支持的方式更新。更换入口不应作为删除已有 RA 配对或凭证的理由。
+2026-11-24 的 `_shots/ra-mcp-20261124/`、旧端口、工作区及 Quick Tunnel 地址均为历史验收材料。隧道重建后应使用本次实际入口。长期连接可使用固定 HTTPS 地址并保留既有配对。
 
 ## 配对与客户端连接
 
 使用支持远程 MCP、OAuth 和 DCR 的客户端，配置实际 HTTPS MCP 地址。客户端的安装、刷新和修改连接入口以其当前界面为准；本说明不假定特定菜单名称。
 
-1. 在目标电脑启动对应环境的 RA 配对流程。A 的本次 QA 可使用 `_shots/ra-mcp-20261124/pair-chatgpt.sh`，应先核对脚本指向 QA 环境。
+1. 在目标电脑启动对应环境的 RA 配对流程。
 2. 在 RA OAuth 页面输入该电脑生成的完整手动配对码，不将配对码发送到聊天或写入验收报告。
 3. 核对 OAuth 页面与电脑授权窗口的六位确认码、客户端名称及目标环境，再批准本次配对。过期后重新生成配对请求。
 4. 客户端连接完成后，通过 `ra_read` 调用 `list_devices` 和 `list_app_capabilities`，核对电脑身份、可用应用和项目范围。
@@ -97,7 +83,7 @@ Quick Tunnel 地址可能随隧道重建改变。长期使用需要稳定的 HTT
 
 匿名 MCP 初始化与工具发现只披露协议和工具定义，不能读取设备、会话或文件数据。执行工具必须经过配对授权与对应 scope 检查。读权限不能调用写入、发送、审批或取消操作；有副作用的工具不得伪装为只读工具以绕过客户端限制。
 
-该接口版本要求重新完成 OAuth 授权。旧 access、refresh token 和待换取的授权码失效。客户端仍使用同一 `/mcp` 资源，原设备配对可由现有设备管理入口管理和撤销。
+令牌失效时按 OAuth 流程刷新或重新授权。工具目录刷新沿用现有授权，设备配对可在设备管理入口撤销。
 
 ## 双工具接口
 
@@ -105,14 +91,14 @@ Quick Tunnel 地址可能随隧道重建改变。长期使用需要稳定的 HTT
 
 `computer_id` 标识运行 Relay 的电脑，`device_id` 标识当前 OAuth 绑定的配对设备。`list_devices` 原有的 `id` 仍是电脑 ID，能力和操作回执原有的 `device` 仍是配对设备 ID。
 
-经现有配对授权的 Codex 后台会话可在首个 MCP 请求时连接本机 app-server。若桌面正在持有该线程，后台入口返回 `codex_backend_native_owner`，应通过授权目录中的桌面绑定访问。手机专属会话仍由原设备授权名单约束。
+经现有配对授权的 Codex 后台会话可在首个 MCP 请求时连接本机 app-server。若桌面正在持有该线程，后台入口返回 `codex_backend_native_owner`，应沿授权目录核对原生所有者，等待持有连接释放后再继续后台写入。
 
 ## 协议版本与工具列表刷新
 
 - `initialize.protocolVersion` 是 MCP SDK 与客户端协商的线协议版本。`initialize.serverInfo.version` 包含服务端包版本及可用时的源码指纹短标记。两者与 PWA 静态资源版本各自独立。
-- `tools/list` 和 HTTP `ra_read describe` 的 `_meta["remote-agent/discovery"]` 提供 `api_version`、`action_catalog_sha256` 和 `server_build`。`api_version` 表示 RA Action API 版本。Action 指纹来自当前入口的工具定义和公开动作 schema，OAuth scope 仍单独决定实际列出的工具。直连 Relay 的 `describe` 也在正文 `catalog` 内给出 Action 版本与指纹。经 Hub 转发到目标电脑时，外层 `_meta` 标识 Hub 入口，正文 `catalog` 标识目标 Relay。
-- `server_build.sha256` 是 MCP 服务创建时读取的 `server/`、`lib/` 运行源码和 npm 包元数据快照，独立于 Git 检出、运行配置和浏览器缓存。读取失败时 `source` 为 `unavailable`，指纹为 `null`。这是进程启动时的磁盘源码观察值，可用于区分候选与旧部署。部署验收仍用部署回执中的完整产品指纹。
-- 客户端对同一地址和同一授权记录最近一次 Action 指纹。MCP 重连后重新执行 `tools/list`，指纹或 API 版本变化时丢弃旧动作 schema，并对所需动作重新执行 `ra_read describe`。授权变化时也重新列工具。客户端若仅提供图形界面，使用其刷新工具功能，或断开后重新连接同一地址。仅遇到工具缓存陈旧时无需撤销 OAuth 配对。
+- `tools/list` 和 HTTP `ra_read describe` 的 `_meta["remote-agent/discovery"]` 提供 `api_version`、`action_catalog_sha256` 和 `server_build`。`api_version` 在 v600 为 RA Action API 版本 `1`。直连 Relay 的 v600 Action SHA-256 为 `d1d330d1b971b0246583e0dae309dbc5a25000eafb1397cbd41b7c9646c2b063`。Action 指纹来自当前入口的工具定义和公开动作 schema，OAuth scope 仍单独决定实际列出的工具。直连 Relay 的 `describe` 也在正文 `catalog` 内给出 Action 版本与指纹。经 Hub 转发到目标电脑时，外层 `_meta` 标识 Hub 入口，正文 `catalog` 标识目标 Relay。
+- `server_build.sha256` 是 MCP 服务创建时读取的 `server/`、`lib/` 运行源码和 npm 包元数据快照，独立于 Git 检出、运行配置和浏览器缓存。读取失败时 `source` 为 `unavailable`，指纹为 `null`。这是进程启动时的磁盘源码观察值，可用于区分候选与旧部署。部署验收仍用部署回执中的完整产品指纹。v600 候选的服务端构建 SHA-256 为 `3134fb55b3d2eccb81c9aac329e7e52081f3bde976ec889dba9c72c06c9f1e40`。
+- 客户端对同一地址和同一授权记录最近一次 Action 指纹。MCP 重连后重新执行 `tools/list`，Action 指纹或 API 版本变化时丢弃旧动作 schema，并对所需动作重新执行 `ra_read describe`。授权变化时也重新列工具。客户端若仅提供图形界面，使用其刷新工具功能，或断开后重新连接同一地址。仅遇到工具缓存陈旧时无需撤销 OAuth 配对。
 - 当前 `/mcp` 使用无状态 Streamable HTTP。服务端不声明 `tools.listChanged`，诊断中 `tool_list_changed_notifications` 为 `false`。客户端主动刷新能力和结果需单独验证。 [MCP 工具通知规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
 
 ## Work 事件回调与终端主动唤醒
@@ -143,7 +129,10 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 
 | 用途 | 动作 |
 | --- | --- |
-| 发现真实能力 | `list_app_capabilities` |
+| 发现运行时能力 | `list_app_capabilities` |
+| 查看资源与容量 | `get_host_resources`、`list_cluster_overview`、`list_dispatch_capacity` |
+| 读取和搜索文件 | `read_file`、`grep_files` |
+| 执行短命令 | `run_command`（`ra_control`） |
 | 创建并立即执行任务 | `submit_task` |
 | 分阶段准备和启动 | `create_task`、`start_task` |
 | 查询任务与读取结果 | `get_task`、`list_tasks`、`read_task_output` |
@@ -158,7 +147,7 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 
 1. 调用 `list_app_capabilities` 读取应用就绪态与任务提交模式。核对具体原生动作时使用 `{app, view: "detail"}`，浏览已授权会话时使用分页的 `list_sessions`。
 2. 对已授权的执行任务，调用 `ra_control({action:"submit_task",params:{app,project_path,prompt,client_request_id}})`。正文只写本轮目标、必要变化或约束、交付或停止条件。复用会话继承已有上下文，新会话只补所缺的必要信息。仅检查或仅切换时，按用户给的条件收尾。原请求和任务记录保留。
-3. 也可提供发现结果中的精确 `window_id` 与 `thread_id`，或传同设备的 `continue_task_id`。省略精确绑定时自动尝试复用同软件、同项目、同原生模型及思考强度的空闲会话，找不到安全匹配时独立创建。Codex、Devin 和 Cursor/Grok 默认走后台。可以用 `transport` 指定传输，显式选择桌面时也要提供真实 `window_id`。`session_policy: "new"` 明确要求创建新会话。
+3. 也可提供发现结果中的精确 `window_id` 与 `thread_id`，或传同设备的 `continue_task_id`。省略精确绑定时优先复用同设备、同软件、同传输、同项目且符合所请求模型和思考强度的空闲会话，找不到安全匹配时独立创建。默认传输分别为 Codex App Server、Claude Agent SDK、Cursor/Grok ACP、Devin ACP、OpenCode HTTP API、Antigravity ACP。Cursor/Grok 和 Devin 继续兼容 `window_id: "backend"`。可以用 `transport` 指定传输，显式选择桌面时也要提供真实 `window_id`。`session_policy: "new"` 明确要求创建新会话。
 4. 交互式状态查询可用 `ra_read` 的 `get_task`，`wait_ms` 可选，范围 0–25000；这可能主动核对并结算任务。真实 webhook 自动回路依赖任务事件，使用原账本和 `read_task_output` 核验已保存结果，不用主动结算冒充自主回调。分别核对 ACK（原生接收回执）、原生终态、功能验收和整体交付。
 5. 原生等待权限或问题时，读取当前结构化 pending request，仅对已授权的确切任务与 request ID 使用 `approve_task`。动作结果和原生状态需要一致。
    ACP 表单按 `pending.fields` 顺序提交 `answers_json`，单选与普通文本可用字符串或单元素数组，多选用字符串数组。使用原 `task_id` 读取后续状态。`UNCONFIRMED` 表示响应已尝试发送，等待原生同回合进展或终态证据。URL 型或其他无法安全映射的表单保留等待并提供原因，只能在 RA 中拒绝，或在原生 Agent 处理。
@@ -186,7 +175,7 @@ Codex、Cursor、Devin 的 `read_session` 返回所选会话的结构化 `messag
 
 短命令使用 `ra_control` 的 `run_command`，传 `cwd`、`command` 与可选的 `timeout_ms`（默认 15000，最多 60000）。回执中的 `result` 包含 `stdout`、`stderr`、`exit_code`、`timed_out`、`duration_ms` 及两路输出各自的截断标记。非零退出或超时请读取这些字段。查询断线前已提交的命令时沿用原 `operation_id`，或用相同 `client_request_id` 取回既有回执。交互式终端继续使用原入口。`read_terminal` 可带 `since_seq` 拉取上一回执之后的增量，或用 `tail_lines` 只取末尾几行。增量已掉出保留窗口时返回 `truncated: true`，可重新读取快照。
 
-`send_message` 和任务提交支持显式 `when`：`idle` 仅空闲发送，`queue` 请求原生排队，`now` 请求原生立即追加。Codex 使用原生 Steer；Devin 的立即发送遵循原生中断语义；Cursor 不支持 Steer，OpenCode 不支持 Queue/Steer/Fast，直接返回不支持。不会用 Stop 加重发模拟 Steer。
+`send_message` 和任务提交支持显式 `when`：`idle` 仅空闲发送，`queue` 请求原生排队，`now` 请求原生立即追加。Codex 使用原生 Steer；Devin 的立即发送遵循原生中断语义；Grok 与 Devin 的 ACP 后台支持 RA 排队，均不提供 `now`。旧桌面传输的即时输入以具体窗口能力为准。OpenCode 无 Queue、Steer 或 Fast。不会用 Stop 加重发模拟 Steer。
 
 ### 资源概览与会话摘要
 
@@ -202,11 +191,11 @@ MCP 动作的对象回执同时给出 `structuredContent` 和兼容的 JSON 文�
 
 `read_session_summary` 沿用 `read_session` 的精确地址与授权。它返回项目、原生模型、运行与待确认状态、观察到的改动文件数，以及最近用户消息和助手回复各最多 360 个字符的摘录。未观测到的字段返回 `null`，摘录通过 `truncated` 标识截断。摘要处理只使用正常历史读取的近期窗口。
 
-Cursor/Devin 的原生队列没有提供可持久关联晋升后消息的回执，因此任务接口只接受 `idle`；生成中通过 `send_message` 调用同一手机原生队列能力，返回实际队列回执，不冒充任务完成。Codex 任务支持原生消息 ID 绑定的 Queue/Steer。
+用 `list_dispatch_capacity` 查看自动派发的 `limit`、`in_use`、`available`、数据完整性及占用来源。可传 `app` 筛选。回执注明观察时间与记录新鲜度，对其他所有者或授权工作区之外的绑定隐去身份，异常记录单列在 `isolated`。
 
-Codex 桌面提交回执未确认时，`get_task` 可以用同一任务已取得的原生消息 ID 对账。只在原生记录明确确认同一线程与轮次后更新任务状态。原任务仍在运行时保留占用，原生终态得到确认后释放占用。缺少原生消息 ID 时保持 `UNKNOWN`；原操作回执保留，查询不会再次发送。
+旧 Cursor/Devin 桌面原生队列回执与持续跟踪的任务分别处理。Grok 和 Devin ACP 的后台排队可沿原任务查询。Codex App Server 支持原生消息 ID 绑定的 Queue 和 Steer。
 
-Model/Effort/Fast 从手机同一菜单读取真实候选，选择后再次读取确认。设置回执只保证后续提交采用该会话设置，不能改变已经执行中的轮次，也不修改全局默认配置。会话管理仅提供手机原生概览返回的动作。
+通过 `read_session_setting` 获取会话设置及原生值，`set_session_setting` 按该传输能力写入。可用项和原生确认以实际回执为准。通过 `list_session_actions` 发现受支持的管理操作。
 
 排队项操作以原生队列回读的最新 ID 为准；部分 Codex 桌面版本编辑时会生成新 ID，并由原生保留顺序和草稿。任务 prompt 保持不可变，编辑原生队列不等于修改原任务。`cancel_task` 只中断可证明归属的当前已接纳轮次；尚未晋升的原生排队项用 `queue_action` 的 `remove` 删除，不能通过 Stop 队头代替。
 
@@ -244,10 +233,12 @@ Model/Effort/Fast 从手机同一菜单读取真实候选，选择后再次读�
 
 | 应用 | 任务与会话控制 | MCP 原生交互边界 |
 | --- | --- | --- |
-| Codex | 已接入原生会话创建、发送、读取及精确取消 | 已接入真实问题回答；答案须有原生消费回执。桌面和后台审批复用手机原生执行器，命令决策须由精确原生请求和执行／拒绝回执确认 |
-| Cursor | 已接入原生会话创建、发送、读取及精确取消 | 支持原生多题、多选和自定义答案；权限适配仅处理能核对原生决策回执的当前请求，实际可用性以能力发现为准 |
-| Devin | 已接入原生会话创建、发送、读取及 ACP 精确取消 | 权限和结构化问题均调用手机原生执行器；真实问题事件的验收状态另见增量记录 |
-| OpenCode | 通过实际原生 HTTP 服务提供会话与任务控制 | 权限和问题适配以真实当前请求及安全校验为前提；服务、模型和请求必须实际可用 |
+| Codex | App Server，原生队列、Steer、精确取消 | 单次审批和结构化提问按原生请求处理；VS Code 持有活回合时受单写者约束 |
+| Claude Code | Agent SDK，RA 队列和精确取消 | `canUseTool` 处理权限与 `AskUserQuestion`，设置以 SDK 与已选 CLI 能力为准 |
+| Cursor / Grok | 默认 ACP，兼容旧 CDP 窗口 | Grok 后台支持单次权限和 ACP 提问，无 Steer、Fast 或归档 |
+| Devin | 默认 ACP，按原生绑定兼容 Desktop | ACP 提问等待原生确认，空闲会话可归档或重命名，无独立 effort 或 Fast |
+| OpenCode | 本机 HTTP 与 SSE，无 Queue、Steer 或 Fast | 原生权限和问题按当前服务返回的请求处理 |
+| Antigravity | 默认 CLI ACP，独立 Desktop 地址 | CLI 的设置和输入取决于 ACP 握手及原生选项。Desktop 仅空闲发送，支持权限档和归档，模型只读 |
 
 权限审批只允许受支持请求的单次批准或拒绝，不提供持久 `always`、会话全局放行或 bypass。授权用户可单次答复手机端能够处理的当前原生请求；MCP 不再额外维护命令／路径白名单。设备、授权工作区、任务／消息／轮次和原生选项校验仍保留。请求归属、原生消息、项目路径、参数和可选动作变化时，应拒绝旧请求；不能根据界面文字猜测另一个请求或放宽权限。
 
@@ -255,9 +246,7 @@ Model/Effort/Fast 从手机同一菜单读取真实候选，选择后再次读�
 
 ## 验收状态与发布前置条件
 
-ChatGPT 的真实配对与 MCP 调用已有验收记录，四种应用的基本任务也已有真实结果；Cursor 原生问题回答、Devin 权限单次批准／拒绝及精确取消已有独立原生证据。本轮还取得 Codex 真实 Plan 问答与精确取消、Cursor 多题多选及自定义回答、OpenCode 问题和权限交互的独立原生证据。Cursor 权限分支沿用已有真实原生审批证据，未修改的分支不重复触发。这些记录不代表当前最终候选已经完成全功能验收。
-
-最新修复、尚未闭环的原生控制与 Fusion 边界，以及实际执行的测试证据，以 [HANDOFF.md](../../HANDOFF.md) 和 `_shots/ra-mcp-20261124/evidence/`、`_shots/ra-mcp-20261125-release/` 、本轮 `_shots/ra-agent-control-20261125/` 及相邻验收目录中的对应记录为准。历史记录只证明当时的版本与范围；单元或静态检查、MCP 调用和配对浏览器验收分别记账，未执行或环境受阻不得计为通过。
+v600 验收证据见[当前交接](../../HANDOFF.md)。配对 Chrome 验证了浏览器交互和条件保存，MCP HTTP 验证了接入与任务流程，其中 ACP 和桌面原生响应来自协议夹具。历史真实软件的版本和通过项见[驱动契约](../refactor/external-contracts.md#历史原生软件证据)。
 
 发布前需要完成：
 

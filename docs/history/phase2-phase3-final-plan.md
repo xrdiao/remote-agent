@@ -6,7 +6,7 @@
 
 > **唯一产品路线**：默认继续使用现有**单电脑 RA-MCP**，不强迫普通用户部署 Hub。仅为有 VPS/NAS/服务器的高级用户增加**可选的 RA Hub Adapter + Self-hosted Hub**。Hub 参考 Desktop Commander Remote 的「一个 MCP 入口、多个设备主动接入」体验，但**没有 RA 云账号**：首次以短时配对码建立信任，之后使用设备密钥、OAuth 令牌自动重连。**不要重做 RA 本地 Agent、文件、终端和手机执行器。**
 >
-> 本文优先于根目录旧 `phone-and-peer-control-redesign-plan.md` 中 Phase 2/3 的过度安全、强制 Hub、Peer RPC 全量改造、Cloudflare Workers 公开托管等设想。Phase 1 最新范围仍依据 `phone-control-minimal-phase1-plan.md`，不得恢复永久授权、整类 App 黑名单或每次操作的手机弹窗。**不把外部 ChatGPT/Gemini 最终验收提前重复做两次**。
+> 本文优先于旧 `phone-and-peer-control-redesign-plan.md` 中 Phase 2/3 的过度安全、强制 Hub、Peer RPC 全量改造、Cloudflare Workers 公开托管等设想。Phase 1 最新范围仍依据 `phone-control-minimal-phase1-plan.md`，不得恢复永久授权、整类 App 黑名单或每次操作的手机弹窗。**不把外部 ChatGPT/Gemini 最终验收提前重复做两次**。
 
 ## 1. 当前基线与边界
 

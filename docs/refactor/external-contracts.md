@@ -1,6 +1,19 @@
 # 驱动依赖的外部契约
 
-基线为本地 repair/v566 的 00f2cba。以下是驱动实际读取或调用的外部接口。RA 自己注入的缓存和路由名称只用于定位实现。
+本文描述 v600 候选（源码 `d82580ec`）的接入契约。运行时能力取决于具体传输、会话、原生版本与登录状态。
+
+## 默认路由
+
+| 软件 | 未指定传输的新建 | 桌面与能力边界 |
+| --- | --- | --- |
+| Codex | `codex:app-server`，后台地址 `backend` | VS Code CDP 用于辅助发现和刷新侧栏。对话、队列、Steer、设置及原生请求走 App Server，受原生单写者约束。 |
+| Claude Code | `claude:agent-sdk`，无需窗口 | SDK 负责会话、审批、提问和设置。队列由 RA 管理，目标支持读取、设置与清除。 |
+| Cursor / Grok | `cursor:acp`，后台地址 `backend` | 旧版 `cursor:cdp` 需要兼容窗口。编辑器与 CLI 分库。 |
+| Devin | `devin:acp`，后台地址 `backend` | `devin:cdp` 按明确窗口或已确认原生所有者附着。Local ID 可共享，活动请求由持有连接处理。 |
+| OpenCode | `opencode:api`，本机 HTTP 与 SSE | 支持原生权限和提问。无 Queue、Steer 或 Fast。 |
+| Antigravity | `agy:acp`，无需窗口 | `agy:desktop` 使用 `window_id=desktop` 和项目路径，首次发送时创建原生会话，仅空闲发送。CLI 与 Desktop 分库。 |
+
+Fusion 的主、子 Agent 走后台传输。Codex、Claude、Grok CLI、Devin ACP 和 Antigravity CLI 可作为主或子 Agent，OpenCode 仅作为子 Agent。路由与角色声明见 `server/agents/definitions.mjs`。
 
 ## Cursor
 
@@ -18,7 +31,7 @@
 
 ### Grok CLI 后台
 
-`server/drivers/cursor/acp/` 使用 `grok agent stdio` 和 ACP v1。可选 `RA_CURSOR_BIN` 指定绝对可执行启动入口，启动失败返回具体原因，无自动改用其他程序。未设置时从 PATH 或用户 bin 找 `grok`，也接受经 `--version` 证实为 Grok 的 `agent`。能力表报告 `protected`、CLI 版本、ACP 协议和动作边界。新建后台任务用 `app=cursor`、`window_id=backend`，已有后台会话用 `acp/grok/<UUID>`。未指定传输的新建维持已有 CDP 默认，PWA 在没有可用旧窗口时可进入 Grok 后台。
+`server/drivers/cursor/acp/` 使用 `grok agent stdio` 和 ACP v1。可选 `RA_CURSOR_BIN` 指定绝对可执行启动入口，启动失败返回具体原因，无自动改用其他程序。未设置时从 PATH 或用户 bin 找 `grok`，也接受经 `--version` 证实为 Grok 的 `agent`。能力表报告 `protected`、CLI 版本、ACP 协议和动作边界。使用 `app=cursor` 新建且未指定传输时默认选择 ACP，自动复用也按后台传输筛选。旧调用仍可传 `window_id=backend`。续接沿用目录返回的后台地址与 `acp/grok/<UUID>`。显式选择 `cursor:cdp` 时须提供兼容窗口，旧桌面绑定仍按原传输处理。后台支持文本发送、RA 排队、提问、单次权限、模型与 effort，以及关闭连接。后台不支持 Steer、Fast、发送附件、归档或重命名。
 
 | 外部依赖 | 用途 |
 | --- | --- |
@@ -50,7 +63,9 @@ Devin 后台使用受保护的 `RA_DEVIN_BIN` 绝对路径，或通过 PATH 与 
 | `session/prompt`、`cognition.ai/clientMessageId`、`cognition.ai/userMessageId`、`stopReason` | 以同一原生用户消息 ID 核对提交和终态。迟到的回执沿原 ID 对账。新连接的历史不含旧请求的 `stopReason`，部分回复不作为成功证据。 |
 | `session/update`、`cognition.ai/eventId`、`toolCallId` | 回放文本和工具身份。实时助手片段可没有事件 ID。 |
 | `session/request_permission`、`cognition.ai/editableCommand`、`optionId`、`session/cancel` | 权限请求匹配同一工具，只允许一次或拒绝一次；同工具更新确认应答。取消等待原 prompt 的 `cancelled` 回执。 |
-| `session/set_config_option`、`configOptions` | 独立读取和写回原生模型、模式。单独 effort、fast、提问、附件、归档和插话未在后台开放。 |
+| `elicitation/create`、`_session/elicitation` | 结构化问题进入等待态，按同一原生 RPC 请求答复。发送后保留待确认状态，按同一回合的原生进展或终态确认；不可映射的表单只提供拒绝或交给原生界面。 |
+| `_cognition.ai/session/rename`、`session/archive` | 对空闲、未被持有且未归档的会话操作，重新读取原生目录确认标题或归档状态。 |
+| `session/set_config_option`、`configOptions` | 读取和写回模型、模式。后台有 RA 排队，无独立 effort、Fast、附件、文件引用或 Steer。 |
 
 Desktop 历史列表可以识别同一个原生 Local ID。ACP 创建的会话在 `session/close` 返回成功且列表报 `held=false` 后，Desktop 的原生加载仍可能返回 `-32015`。反向测试在关闭持有窗口后可用 ACP 按原 ID 回放 Desktop 历史。能力中的 `support_boundaries` 记录两个方向，保持原生单写者约束。见 [Devin 关闭前后对照](backend-unification-probe.md#devin-desktop-加载失败的关闭前后对照)。
 
@@ -65,7 +80,7 @@ Desktop 历史列表可以识别同一个原生 Local ID。ACP 创建的会话�
 | item/commandExecution/requestApproval、item/fileChange/requestApproval、item/permissions/requestApproval、item/tool/requestUserInput、mcpServer/elicitation、serverRequest/resolved | 精确待办、原生应答和已解决回执。server/drivers/codex/app-server/{client,state}.mjs |
 | CODEX_BIN 或扩展 bin 目录，app-server 与 -c thread_unload_delay_secs=0、--listen unix://…，侧栏命令 Codex: Open Codex Sidebar | CLI 启动和侧栏发现。server/drivers/codex/app-server/client.mjs、server/drivers/codex/ui/index.mjs |
 
-独立客户端可以按相同 cwd 和原生 ID 读 `thread/list`、`thread/read`、`thread/turns/list`。已加载在另一个连接的线程可能在本连接报 `notLoaded`；没有结束时间的持久历史 `interrupted` 不能确认取消。VS Code 持有 writer 时，独立 App Server 对同一线程的 `thread/resume` 返回 `-32600` 和 `thread <id> already has an active writer`，只有持有连接收到该回合的原生审批与提问。RA 第四阶段按原生冲突返回，Codex 的聊天、设置和写入均通过 App Server。证据版本为 VS Code 扩展 26.1123.101703、App Server 0.173.0-alpha.4.1。见 [后台统一实机探查](backend-unification-probe.md#codex)。
+独立客户端可以按相同 cwd 和原生 ID 读 `thread/list`、`thread/read`、`thread/turns/list`。已加载在另一个连接的线程可能在本连接报 `notLoaded`；没有结束时间的持久历史 `interrupted` 不能确认取消。VS Code 持有 writer 时，独立 App Server 对同一线程的 `thread/resume` 返回 `-32600` 和 `thread <id> already has an active writer`，只有持有连接收到该回合的原生审批与提问。RA 按原生冲突返回，Codex 的聊天、设置和写入均通过 App Server。证据版本为 VS Code 扩展 26.1123.101703、App Server 0.173.0-alpha.4.1。见 [后台统一实机探查](backend-unification-probe.md#codex)。
 
 ## Claude Code
 
@@ -110,9 +125,11 @@ Desktop 历史列表可以识别同一个原生 Local ID。ACP 创建的会话�
 | 本地新建与续写 | `project-selector-trigger`、`project-selector-item`、`location-selector-trigger`、Lexical editor 和 `send-button`。新建先验证 This Computer 项目，发送后确认路由 UUID、项目及新增用户消息。 |
 | 历史与取消 | `user-message-content`、`planner-response-text` 与 `input-cancel-button`。原生 `user-message-media-scroll` 已验证能在重开后呈现图片。RA 输出可见文本和有来源标记的观察键，工具结果块、图片历史 API 和独立原生消息 ID 未确认。 |
 | 审批 | `interaction-takeover-card`、`permission-target-editor`、`interaction-continue-button`。原生值 `1` 对应本次允许，`__write_in__` 对应 No；数字序号在 label 文本中占独立一行。提交前复核原回合与精确卡片。 |
-| 设置与归档 | `model-selector-trigger` 读取模型标签，`permissions-preset-option-default/request_review` 切换并读回权限档；`conversation-archive-button` 按已绑定的原生会话归档。模型写入、独立 effort 和纯 CDP Add Folder 仍为能力边界。桌面历史只读取可见文本，工具和图片重开回放待实测。见 [v573 桌面四项补测预检](backend-unification-probe.md#antigravity-v573-桌面四项补测预检)。 |
+| 设置与归档 | `model-selector-trigger` 读取模型标签，`permissions-preset-option-default/request_review` 切换并读回权限档；`conversation-archive-button` 按已绑定的原生会话归档。模型写入、独立 effort 和纯 CDP Add Folder 仍为能力边界。RA 桌面历史输出可见文本，原生工具与图片的结构化回放待核实。见 [v573 桌面四项补测预检](backend-unification-probe.md#antigravity-v573-桌面四项补测预检)。 |
 
-## 已有版本证据
+## 历史原生软件证据
+
+下列记录仅覆盖各自标注的原生版本、RA 版本与动作。v600 配对 Chrome 验证了签名 WebSocket、设置回包、双镜像表单和 PWA/MCP 保存冲突。隔离 MCP HTTP 验证了 Devin ACP 问答的等待、提交及确认，原生 ACP 和桌面响应使用协议夹具。当前待实测项见[交接](../../HANDOFF.md)。
 
 | 软件／传输 | 能核对的版本 | 实机证据和限制 |
 | --- | --- | --- |
@@ -142,6 +159,8 @@ Desktop 历史列表可以识别同一个原生 Local ID。ACP 创建的会话�
 
 ## 公共交互与文件契约
 
+- PWA 的 WebSocket 命令、MCP 会话与任务、Fusion 和支持相应动作的 peer 执行入口都经 Agent 驱动访问原生接口。能力声明来自 `server/agents/definitions.mjs`，绑定与回执使用 `server/agent/task-adapter.mjs` 的公共契约。MCP 保留 scope、参数校验、任务账本和结果投影，Fusion 另有工作项和尝试记录，peer 按目标 Relay 的授权和动作范围执行。Devin、Grok、Antigravity 后台共用 ACP stdio、消息与设置归并及持久队列，由驱动维护原生 ID 与确认语义。
+
 - PWA 从 WebSocket 鉴权回包协商 `settingsContract: 1`。设置命令携带 `requestId` 和 `sel`。调度器核对会话绑定，将 Adapter 发出的菜单、设置和参数归入同一个 `settingsResult`。界面按电脑、会话、连接代次、导航和 Sheet 身份验收。Fusion 写入回执与后续模型菜单读取分别结算。旧客户端继续接收原类型，旧中继的无 ID 设置和参数按连接串行处理。缺少归属的旧 Fusion 子菜单需要更新中继。
 - 原生表单以会话或 Fusion 绑定、原生轮次和请求 ID 保存草稿。镜像各有独立 DOM 单选组，逻辑字段按序号同步。共享转换器声明并验证支持的 elicitation schema 子集，涵盖数值范围、Unicode 字符长度、pattern、必填字段、选项类型与数组数量。其他校验关键字走原生界面，保留拒绝和取消。ACP 发出响应后等待原生活动确认，期间禁用重复提交。
-- 文件快照以同一文件描述符的实际大小与字节内容为准。PWA 文本预览最多 512 KiB，完整 UTF-8 编辑快照带 SHA-256。边界截断会舍弃半个 UTF-8 字符且不带编辑版本。Peer 保留 32 KiB 独立预算以及原有签名和路径范围。MCP 继续检查授权路径和链接，保留全文件摘要以核对版本。保存沿用公共原子版本检查。
+- 文件快照以同一文件描述符的实际大小与字节内容为准。PWA 文本预览最多 512 KiB，完整 UTF-8 编辑快照带 SHA-256。边界截断会舍弃半个 UTF-8 字符且不带编辑版本。Peer 保留 32 KiB 独立预算以及原有签名和路径范围。MCP 校验授权路径和链接，行切片仍提供全文件 `sha256`，只有实际返回完整且可写的文本才标记 `editable: true`。PWA 与 MCP 复用原子条件写入，MCP 用 `expected_sha256` 提交预期版本。发生冲突时 PWA 保留草稿。

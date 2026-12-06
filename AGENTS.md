@@ -1,13 +1,13 @@
 # Remote Agent 开发与验收规范
 
 ## 协作与范围
-- RA 统一控制已配对设备上的 Codex、Claude、Cursor、Devin、OpenCode、Antigravity，支持 PWA/原生壳、文件、终端、Fusion、MCP。单机独立运行，自建 Hub 可选。动作通过 `ra_read` / `ra_control` 暴露，按 describe 获取契约；事件通过 `events/list` 和宿主原生订阅入口发现。
-- 接手先读本文件、HANDOFF、实际 Git/运行状态和相关证据；小批仅查依赖。AGENTS 是长期规则，HANDOFF 是唯一当前状态，专项方案放 `docs/`（当前为 `docs/refactor/native-driver-plan.md`），原始结果在 `_shots`。
-- 开发在 lihe 的候选工作树进行（当前路径与分支见 HANDOFF），每个修复一个提交，补丁与指纹从 Git 生成。正式运行目录 `~/adxr_ws/src/remote-agent` 只通过补丁上线和回滚修改，不在其中直接开发。rong、NUC 等其他电脑仅用于必要的跨机验收，未经授权不改。RA 修改、加载与验收使用 RA，不用 DC。Windows/Linux 特有逻辑隔离，未实测平台不记 PASS。
+- RA 统一控制已配对设备上的 Codex、Claude、Cursor/Grok、Devin、OpenCode、Antigravity，支持 PWA/原生壳、文件、终端、Fusion、MCP。单机独立运行，自建 Hub 可选。动作通过 `ra_read` / `ra_control` 暴露，按 describe 获取契约；事件通过 `events/list` 和宿主原生订阅入口发现。
+- 接手先读本文件、HANDOFF、实际 Git/运行状态和相关证据；小批仅查依赖。AGENTS 是长期规则，HANDOFF 是唯一当前状态，专项方案放 `docs/`，原始结果在 `_shots`。
+- 开发在 HANDOFF 指定的候选工作树进行，每个修复一个提交，补丁与指纹从 Git 生成。正式运行目录 `~/adxr_ws/src/remote-agent` 只通过补丁上线和回滚修改，不在其中直接开发。rong、NUC 等其他电脑仅用于必要的跨机验收，未经授权不改。RA 修改、加载与验收使用 RA，不用 DC。Windows/Linux 特有逻辑隔离，未实测平台不记 PASS。
 - 获批范围内连续执行，不重复请示；保护 page-exports、原生权限、项目/会话归属、身份、OAuth、隧道和配对。未经明确授权不 push、发布、重配对或修改其他电脑。优先根因修复，不靠加限制、吞事件、重复等待或无关重构掩盖问题。
 
 ## 功能基准
-- Codex、Claude 与 OpenCode 的原生会话走各自后台传输。Devin 默认 ACP，桌面仅按已核对的所有者或显式窗口请求附着。Cursor 与 Antigravity 的后台和桌面会话按传输隔离。Fusion 使用后台传输，远端项目请切换到对应机器的 Remote Agent。
+- Codex、Claude 与 OpenCode 的原生会话走各自后台传输。Devin 默认 ACP，桌面仅按已核对的所有者或显式窗口请求附着。Cursor/Grok 与 Antigravity 默认走 ACP，后台和桌面会话按传输隔离。Fusion 使用后台传输，远端项目请切换到对应机器的 Remote Agent。
 - 功能边界以 v538（`baseline/v538`，工作树 `~/atest/ra-v538`）为准，叠加 v566 已验证的修复；新增校验与 v538 行为冲突时以 v538 为准，除非用户另有决定。不提供私有会话。Claude 与其他软件功能对齐，原生没有接口的功能在能力声明中明确为不支持。
 - 保护只作用于真实风险：不重复发送、核对会话 ID 与项目、保留原生审批。不得因为能力无法确认就拒绝本可按原生默认完成的操作；无法确认时继续执行，并在回执中如实标注（如 `native_default`、`model_unconfirmed`）。
 
@@ -22,7 +22,7 @@
 - 自动开发容量按设备 + app 各自计数，默认各 3（用户可调整）；同 app 的 MCP/Fusion 跨项目共享且公平，不设整机共享上限。浏览器 worker 独立于开发容量。
 - 已授权的待派任务保留执行意图和原 task ID，容量释放自动补位。区分 create-only、submit/start、原生 queue 与 RA 等待。ACK、原生终态、业务验收分开。UNKNOWN 沿原 ID 保留审计，不重发、不伪造终态，不占自动开发容量、不阻塞排队补位。热账本中已有可信原生请求绑定的 UNKNOWN 可以后台只读核实终态。证据不足时维持 UNKNOWN，留待人工对账。真实在途占用只由 RUNNING/WAITING/ACKNOWLEDGED 等明确原生状态表示。原生给出明确失败证据时直接记 FAILED 并保留原生错误。
 - MCP 新建 Codex 会话未传 approval_mode 时默认 approve_for_me，显式 ask 优先；复用会话保留原生设置。Codex 后台必须原生确认有效模式，确认失败才阻止发送，不修改原生 sandbox 或 approvalPolicy。Cursor、Devin、OpenCode 及无模式确认能力的传输沿用原生默认继续创建，approval_initialization 报 native_default、actual=null 及原因。
-- 设置参数用原生取值（例如 Codex 速度档的 Standard 对应 `default`），以 `read_session_setting` 读到的 value 为准。
+- 设置参数用原生取值，以 `read_session_setting` 读到的 value 为准。
 
 ## 主控调度与交付
 - 主控每次事件或人工接续扫描整个授权范围：处理事件和停止意图、核对真实占用、合流有效成果、安全加载冻结版本、安排增量验收、补位独立可执行任务。优先实际交付；局部阻塞只影响直接依赖该故障的软件、功能或资源，记录恢复条件，其他工作继续。单个 Agent 不健康不得作为全局加载门禁。不制造任务、不无限等待。
@@ -33,7 +33,7 @@
 ## 修改、冻结、上线、验收
 1. 先定位真实失败和最小改动范围。静态检查按变化使用增量入口（`--only`、`--changed`）。同一对象/问题最多检查三次（跨工具和轮次累计），第三次仍无进展立即换方法、隔离问题或交 Codex 修复。已确认的事实直接复用。
 2. 正式版本号使用递增 vNNN，不附后缀。前端有改动时冻结前一次同步 APP_VERSION、查询串与 SW precache；仅服务端、工具或文档变更不升前端版本。变更记录写入 `docs/repair/` 或对应方案的进度文档，并附指纹（`scripts/source-fingerprint.mjs`）。
-3. 每次提交前跑 `npm run test:regression` 与 `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch`（`arch` 上线后）。回归用例锁住各入口现有行为，迁移代码时不改断言；确需改变行为时单独提交并写明依据。
+3. 每次提交前跑 `npm run test:regression` 与 `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch`。回归用例锁住各入口现有行为，迁移代码时不改断言；确需改变行为时单独提交并写明依据。
 4. 实机验收在已上线版本上进行，按受影响软件从 PWA、MCP、Fusion 各入口覆盖新建、发送、插话/排队、取消、审批、设置、历史，核对真实原生结果。测试只用 `_shots/` 下的隔离项目，稳定 client_request_id，结束后归档或关闭本轮会话与窗口。未变化的 PASS 沿用；FAIL 定向定位；BLOCKED 写清前置；未验证不宣称通过。执行环境受限（沙箱 EPERM、CDP 不可达）时先申请所需权限或改由已授权的宿主机终端执行，不误判为产品失败。原生软件未运行时记 BLOCKED，不当作 RA 缺陷。配对浏览器验收用独立身份/profile/registry；lihe 上串行单 worker，rong 按可用资源调节。
 5. 回调核验沿原 event/task/project/thread/native message/turn ID，区分原生完成、业务验收、HTTP 投递、Work 唤醒与已处理；对重复、遗漏、乱序、错误归属去重并记录恢复动作。只有发布或明确要求才跑全量。
 
@@ -46,7 +46,7 @@
 
 ## 文件与交付
 - `server/` 为 relay/Agent/MCP/Hub（驱动在 `server/drivers/`），`lib/` 为共用能力，`app/` 为 PWA，`cli/` 为本机管理，`scripts/` 为验收/启动，`test/regression/` 为离线回归，`android/`、`ios/` 为原生壳，`push-service/` 为通知。
-- 测试临时材料放 `_shots`；保留必要原始回执、真实配对、关键日志、冻结补丁和可执行回退。部署补丁、回滚补丁与切换前备份放 `~/atest/ra-v566-delivery/`（或后续版本的同类目录）。历史源码副本、重复日志和废弃方案及时归档压缩，校验可恢复后清理；不删身份、用户历史、UNKNOWN 台账及有效证据。
+- 测试临时材料放 `_shots`；保留必要原始回执、真实配对、关键日志、冻结补丁和可执行回退。部署补丁、回滚补丁与切换前备份放 对应版本的交付目录。历史源码副本、重复日志和废弃方案及时归档压缩，校验可恢复后清理；不删身份、用户历史、UNKNOWN 台账及有效证据。
 - 每轮更新 HANDOFF 和 AGENTS 时先核对现有条目：替换过时版本、状态、规则和下一步，合并重复或冲突内容，删除已失效要求与已关闭待办，不只追加。HANDOFF 只写实际版本、当前任务、剩余问题、证据与下一步；AGENTS 只写现行长期规则。
 - 安卓发布按项目 versionName/tag 和 AgentRemote.apk 约定；iOS 使用 TestFlight 脚本；未经用户明确授权不发布、不推送。
 
