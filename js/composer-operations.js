@@ -190,7 +190,7 @@ function receiveQueueDone(m) {
   queueChatRender();
 }
 function applyReceiptSelection(sent, message) {
-  if (!sent || !message.materializedFrom || !isApiApp(sent.app)) return;
+  if (!sent || !message.materializedFrom || !usesServiceEntry(sent.app)) return;
   materializeComposerDraft(sent.computer, message.materializedFrom, message.sel);
 }
 function materializeComposerDraft(computer, from, to) {

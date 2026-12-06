@@ -192,7 +192,7 @@ function windowEntries() {
     const selected = saved[w.app]?.id;
     return { ...w, id: selected && (w.windowIds || [w.id]).includes(selected) ? selected : w.id };
   });
-  const missingAgents = (agentCatalog() || []).filter(a => !isApiApp(a.app) && a.launchSupported
+  const missingAgents = (agentCatalog() || []).filter(a => !usesServiceEntry(a.app) && a.launchSupported
     && a.installed === true && !a.running && !entries.some(w => w.app === a.app)).map(a => a.app);
   return { entries, missingAgents };
 }
@@ -336,7 +336,7 @@ function showComputerActions(id, app = '') {
   const services = metadata?.get('windows')?.list || [];
   const agentRank = key => {
     const info = catalog.find(a => a.app === key);
-    const ready = services.some(w => w.app === key) || list.some(w => w.app === key && (!isApiApp(key) || w.projectAddressed));
+    const ready = services.some(w => w.app === key) || list.some(w => w.app === key && (!usesServiceEntry(key) || w.projectAddressed));
     if (ready || info?.running) return 0;
     if (info?.installed === true) return 1;
     return 2;
@@ -355,7 +355,7 @@ function showComputerActions(id, app = '') {
   const unscoped = projects.filter(w => !w.projectAddressed);
   const selected = unscoped.find(w => w.windowId === entry.c.windowId) || unscoped[0];
   const service = services.find(w => w.app === app);
-  const target = isApiApp(app) ? service && { win: service.id, windowId: selected?.windowId || '' }
+  const target = usesServiceEntry(app) ? service && { win: service.id, windowId: selected?.windowId || '' }
     : selected || service && { win: service.id, windowId: '' };
   const choices = addressed.map(w => `<button class="opt" data-computer-action ${targetAttr(w)}><span class="lbl ovRaw">${esc(w.project)}<span class="sub">${esc(w.transportLabel)}</span></span></button>`).join('');
   const agent = catalog.find(a => a.app === app);

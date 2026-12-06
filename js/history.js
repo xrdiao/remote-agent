@@ -2172,7 +2172,7 @@ document.addEventListener('click', async e => {
   if (RISKY.test(b.textContent.trim()) && !await ask(`确定要点「${b.textContent.trim()}」吗？`, b.textContent.trim())) return;
   b.closest('.btns')?.querySelectorAll('button').forEach(button => { button.disabled = true; });
   send({ t: 'click', item: b.dataset.item, n: Number(b.dataset.n), actionId: b.dataset.actionId, label: b.dataset.actionLabel, sel: viewSel });
-  if (isApiApp(currentApp) && b.dataset.item.startsWith('permission:')) status('正在提交审批…');
+  if (servicePermissionItem(b.dataset.item)) status('正在提交审批…');
   else status('已点击：' + b.textContent);
 });
 document.addEventListener('keydown', e => {
@@ -2337,6 +2337,5 @@ $('add').onclick = () => openComposerAdd(text);
 $('pickPlan').onclick = () => { status('正在切换 Plan…'); send({ t: 'codexPlan' }); };
 $('pickChat').onclick = () => { status('读取会话操作…'); send({ t: 'codexChat' }); };
 $('pickAgents').onclick = () => openAgentList();
-$('pickHistory').onclick = () => requestMenu('history', '读取历史对话…');
 $('newChat').onclick = () => { status('正在新建对话…'); send({ t: 'newProjectChat' }); };
 

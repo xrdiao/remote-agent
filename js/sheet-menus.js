@@ -11,7 +11,7 @@ function finishModelPick(m) {
     $('sheet').querySelectorAll('[data-fast], [data-speed-id]').forEach(button => { button.disabled = false; button.removeAttribute('aria-busy'); button.querySelector('[data-fast-pending]')?.remove(); });
     return;
   }
-  if (m.kind === 'permission' && (currentApp === 'codex' || isApiApp(currentApp))) {
+  if (m.kind === 'permission' && permissionMenuReceipt()) {
     menuCache.delete(menuCacheKey('permission'));
     if (m.ok && currentApp === 'codex' && lastChat?.thread === viewSel.split('|').at(-1))
       queueChatRender({ ...lastChat, permission: m.label }, false, viewSel);

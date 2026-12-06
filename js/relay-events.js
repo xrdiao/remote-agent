@@ -19,7 +19,7 @@ function receiveRelayEvent(link, event, handshake) {
     else {
       link.binding = { ...(link.binding?.sel === m.sel ? link.binding : {}), ...m };
       if (m.chat) link.binding.cached = !!m.cached;
-      if (isApiApp(m.app) && winBinding?.target.computer === expectedId
+      if (usesServiceEntry(m.app) && winBinding?.target.computer === expectedId
           && winBinding.target.win === m.app && !winBinding.target.windowId) winBinding.target.windowId = m.windowId;
     }
   }
@@ -73,7 +73,7 @@ function receiveForegroundEvent(link, m, resumed = false) {
     const button = [...document.querySelectorAll('#items button[data-item], #qnBar button[data-item]')]
       .find(b => b.dataset.item === String(m.item) && b.dataset.actionId === (m.actionId || ''));
     if (!m.unknown) button?.closest('.btns')?.querySelectorAll('button').forEach(b => { b.disabled = false; });
-    if (isApiApp(currentApp) && typeof m.item === 'string' && m.item.startsWith('permission:') && m.clicked) status('已提交审批');
+    if (m.clicked && servicePermissionItem(m.item)) status('已提交审批');
   }
   else if (m.t === 'codexRetryState') {
     if (m.sel === viewSel) status(m.error ? '自动重试结果未确认：' + m.error : `正在自动重试…（${m.count}/${m.limit}）`, !m.error);

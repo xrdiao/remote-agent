@@ -422,7 +422,7 @@ function renderItem(it, readOnly = false) {
     if (it.src === 'devin' && !readOnly) el.insertAdjacentHTML('beforeend', `<div class="rv"><button class="foldBtn" data-fold="${esc(it.i)}" title="折叠这一轮">▾</button><span class="turnSum"></span><button class="revertBtn" data-revert="${esc(it.i)}">回到这里</button></div>`);
   }
   // it.h comes from the whitelist sanitizer in server/page/common.js (clean): plain tags only, text escaped.
-  else if (it.k === 'assistant') { el.copyText = it.t || ''; el.innerHTML = currentApp === 'codex' || it.bodyFormat === 'markdown' ? codexReplyHtml(it, imageRefs) : isApiApp(currentApp) ? codexMarkdown.render(it.t || '', { imageRefs }) : it.h || ''; dressMessage(el);
+  else if (it.k === 'assistant') { el.copyText = it.t || ''; el.innerHTML = currentApp === 'codex' || it.bodyFormat === 'markdown' || !it.h && usesServiceEntry(currentApp) ? codexReplyHtml(it, imageRefs) : it.h || ''; dressMessage(el);
     if (currentApp === 'claude' && it.forkMessageId && !it.live && !readOnly)
       el.insertAdjacentHTML('beforeend', `<button class="msg-action" data-claude-fork="${esc(it.forkMessageId)}">从此轮分叉</button>`);
   }
@@ -434,8 +434,8 @@ function renderItem(it, readOnly = false) {
   }
   else if (it.k === 'tool') {
     el.copyText = it.t || '';
-    if (it.kind && (it.src === 'devin' || it.src === 'codex' || isApiApp(it.src)
-      || it.src === 'cursor' && (it.kind === 'command' || it.kind === 'edit' && it.diff?.length))) {
+    if (it.kind && (executionAppIds.includes(it.src)
+      && (it.src !== 'cursor' || it.kind === 'command' || it.kind === 'edit' && it.diff?.length))) {
       renderTool(el, it); el.classList.add('toolrow');
       if (transcriptToolStatus(it) === 'live' || (it.lazy ? openCodeTools.has(it.i) : it.kind !== 'command' || it.keep)) el.classList.add('open');
     }
