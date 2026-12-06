@@ -6,13 +6,24 @@ umask 077
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
 repo=${RA_REGRESSION_TREE:-$(cd -- "$here/../.." && pwd -P)}
 node_bin=${NODE_BIN:-$(command -v node)}
-out="$here/.out"; rm -rf "$out"; mkdir -p "$out"
-sdk=$(ls "$repo"/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs 2>/dev/null | head -1)
-total_pass=0; total_fail=0; failed=()
+suites=()
 for f in "$here"/*.test.mjs; do
+  [[ -f "$f" ]] || continue
   name=$(basename "$f" .test.mjs)
   case "$name" in fixture-guard|frozen-fixture) continue ;; esac
   [[ -n "${1:-}" && "$name" != *"$1"* ]] && continue
+  suites+=("$f")
+done
+if [[ ${#suites[@]} -eq 0 ]]; then
+  printf "No regression suites matched filter: %s\n" "${1:-<all>}" >&2
+  exit 1
+fi
+
+out="$here/.out"; rm -rf "$out"; mkdir -p "$out"
+sdk=$(ls "$repo"/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs 2>/dev/null | head -1)
+total_pass=0; total_fail=0; failed=()
+for f in "${suites[@]}"; do
+  name=$(basename "$f" .test.mjs)
   h=$(mktemp -d "$here/.test-XXXXXXXX")
   mkdir -p "$h/claude-config/sessions"
   printf '%s\n' '#!/bin/sh' 'test "$#" -eq 2 && test "$1" = agents && test "$2" = --json || exit 126' "echo \"error: unknown option '--json'\" >&2" 'exit 1' > "$h/protected-claude"; chmod 755 "$h/protected-claude"

@@ -1,6 +1,6 @@
 # 分区配对浏览器检测
 
-依据 [全流程排查文档](../../docs/testing/full-functional-audit-v445-20261111.md) 的 F01–F21、R01–R12、X01–X12、S01–S10、W01–W15、M01–M07 组织。编号表示关联范围，**某个用例通过不等于整个编号内所有子场景通过**。原文档继续作为完整验收清单。
+用例编号及历史覆盖标记见 [当前覆盖表](COVERAGE.md)。运行 `npm run qa:browser -- --list` 核对当前用例，其 refs 字段保留 F、R、X、S、W、M 编号映射。编号表示关联范围。完整主动审计的范围与证据规则见 [全项目主动审计](../../docs/testing/full-project-audit.md)，功能预期见 [功能基准](../../docs/baselines/README.md)。
 
 候选入口使用 `scripts/paired-browser.mjs` 和已有 Chrome 注册文件。正式入口 `scripts/browser-tests/official.mjs` 复用同一个 runner 和已登记的正式 QA 专用配对。操作通过页面点击、输入和文件选择完成，回读页面和目录接口核对原生身份及回执。
 

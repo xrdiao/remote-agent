@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 const exec = promisify(execFile);
 const runtime = ['app', 'server', 'lib', 'package.json', 'package-lock.json'];
 const qa = ['scripts'];
+const regression = ['test/regression', ':(exclude)test/regression/README.md', ':(exclude)test/regression/.gitignore'];
 const pathsFromGit = stdout => stdout.split('\0').filter(Boolean);
 
 async function git(root, args) {
@@ -48,6 +49,10 @@ export async function sourceFingerprint(root) {
     git(root, ['rev-parse', 'HEAD']), fingerprint(root, runtime), fingerprint(root, qa),
   ]);
   return { revision: revision.trim(), diffSha256, qaSha256 };
+}
+
+export function regressionSuiteFingerprint(root) {
+  return fingerprint(root, regression);
 }
 
 export async function legacySourceDiff(root) {

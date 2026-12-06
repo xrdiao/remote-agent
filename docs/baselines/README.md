@@ -34,7 +34,7 @@
 
 ## 当前全面检查方案
 
-[2026-11-11／源码 v445 全功能排查方案](../testing/full-functional-audit-v445-20261111.md)覆盖四个普通应用及当前 Fusion，包含能力矩阵、近期问题复现、压力规模、分段归因和真机待验规则。已执行范围及失败／受阻／真机待验见[本轮结果](../testing/full-functional-audit-v445-20261111-results.md)。该文档是检查计划，不表示全部通过；[v377 历史方案](../testing/full-functional-audit-20261102.md)及其结果保留历史用途。
+[全项目主动审计](../testing/full-project-audit.md) 定义当前审计流程和证据门槛。[配对浏览器覆盖表](../../scripts/browser-tests/COVERAGE.md) 保留历史范围编号与现行用例的映射，执行入口和用例清单见 [配对浏览器说明](../../scripts/browser-tests/README.md)。实际结果按各自版本和运行记录核对。
 
 ## 常用检查入口
 

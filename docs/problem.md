@@ -1177,7 +1177,7 @@ N2 的外层 @token 分段循环继续保留各 Agent 语义，不为十余行�
 - 三应用真实终端的命令／文件名补全、连续 Tab 候选、中间光标、独立密码、多终端草稿与 Ctrl+C 通过。密码使用虚构 shell 无回显读入，没有执行真实 sudo 或使用账户密码。Codex 的 A 会话／B 编辑器用例已读到新终端实际 pwd=A；B 终端 ID 不变且程序继续运行。测试自身用原生动态终端标题作恒定值、或在新终端 ID 同步前发送的失败已更正，不为它们添加产品延时或兼容分支。
 - 取消编辑上传原图与原 PNG 字节一致；正常裁剪为 64×36、取消上传、已有附件取消编辑通过。多图部分接受后不重复提交的失败场景为受控浏览器检查，单张原生附加为真实路径。生成图片复用诊断时那一次 PNG／会话，未再次调用模型生成。
 - 文件写入后暂扣回执并断开测试连接，原身份恢复后同一操作仅有一份复制结果。320px 密码控件与中文文件名中间光标补全通过；新控件的 min-content 溢出已在本轮 CSS 范围内修正。最终 `npm run check` **486/486 通过**；首轮唯一失败为电脑切换测试环境缺少终端 ID 初值，用户追加确认后仅补 `scripts/computer-switch.test.mjs` 的一处变量声明，未改断言。差异空白检查通过。
-- 最终标准检查、断线回执恢复、现场恢复及手机待验见[本轮功能测试结果](testing/full-functional-audit-20261102-results.md)。桌面 Chrome 和模拟尺寸不算 Safari／手机硬件通过；Windows、远程主机和真实账户 sudo 本轮未验。
+- 最终标准检查、断线回执恢复、现场恢复及手机待验见本轮功能测试结果（Git 历史 `78030bc0:docs/testing/full-functional-audit-20261102-results.md`）。桌面 Chrome 和模拟尺寸不算 Safari／手机硬件通过；Windows、远程主机和真实账户 sudo 本轮未验。
 
 证据位于 gitignore 的 `_shots/six-functions-fix-20261102/`：`baseline.json`、`before/`、`check-before.log`、`browser-cases.json`、`model-timeline-after.json`、`cross-project-after.json`、各 `check-*.log`、截图和最终检查／恢复记录。原始本机草稿及配对身份不写入公开文档；未重新配对、提交、推送或发布。
 
