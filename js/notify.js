@@ -555,20 +555,19 @@ $('sheet').addEventListener('click', async e => {
     if (!source.isCurrent() || mode !== 'terminal') return;
     closeSheet(); return removeRaTerminal(b.dataset.termDel, source);
   }
-  if (b.dataset.fusionPick) { menuSheetKind = 'model'; status('正在修改…'); return send({ t: 'fusionPick', part: b.dataset.fusionPick, value: b.dataset.label }); }
-  if (b.dataset.fusion) {
+  if (b.dataset.fusionPick) {
+    if (ws?.settingsContract !== 1) menuSheetKind = 'model';
     status('正在修改…');
-    if (b.dataset.fusion === 'fast') return send({ t: 'fusionPick', part: 'fast' });
-    menuSheetKind = `fusion-${b.dataset.fusion}`;
-    const fm = menuCache.get(menuCacheKey(`fusion-${b.dataset.fusion}`));
-    if (fm) showMenu(fm.kind, fm.items, fm.max, fm.fusion, fm.fast, fm.model, true, fm.pricing);
-    return send({ t: 'fusionOptions', part: b.dataset.fusion });
+    return send({ t: 'fusionPick', part: b.dataset.fusionPick, value: b.dataset.label });
   }
+  if (b.dataset.fusion === 'fast') { status('正在修改…'); return send({ t: 'fusionPick', part: 'fast' }); }
+  if (b.dataset.fusion) return requestMenu('fusion-' + b.dataset.fusion, '读取模型列表…');
   if (b.dataset.kind) {
+    const owner = captureSettingOwner();
     if (b.dataset.kind === 'codex-chat' && b.dataset.label === 'Archive' && !await ask('归档当前会话？', '归档')) return;
     if (b.dataset.kind === 'codex-chat' && b.dataset.label === 'Rename') {
       const name = window.prompt('新的会话名称');
-      if (!name) return;
+      if (!name || !ownsSettingReply(owner)) return;
       closeSheet();
       return send({ t: 'pickMenu', kind: 'codex-chat', label: 'Rename', name });
     }
@@ -579,12 +578,13 @@ $('sheet').addEventListener('click', async e => {
     // Bypass Permissions lets the Agent run every tool call (commands, edits, deletes) without asking.
     if (b.dataset.kind === 'mode' && b.dataset.label === 'Bypass Permissions' && !b.classList.contains('cur')
       && !await ask('切到「Bypass Permissions」？\nAgent 之后的所有操作（运行命令、改文件、删文件）都会自动批准，不再询问你。', '切换')) return;
+    if (!ownsSettingReply(owner)) return;
     closeSheet();
     if (b.dataset.kind === 'model' || b.dataset.kind === 'effort') {
       menuCache.delete(menuCacheKey('model'));
       menuCache.delete(menuCacheKey('effort'));
     }
-    if (!['codex-chat', 'model', 'effort'].includes(b.dataset.kind)) beginSwitch(b.dataset.kind);
+    if (ws?.settingsContract !== 1 && !['codex-chat', 'model', 'effort'].includes(b.dataset.kind)) beginSwitch(b.dataset.kind);
     return send({ t: 'pickMenu', kind: b.dataset.kind, label: b.dataset.label,
       ...(confirmFullAccess ? { confirmFullAccess: true } : {}),
       ...(['codex', 'claude'].includes(currentApp) && b.dataset.kind === 'model' ? { name: b.dataset.modelId } : {}) });

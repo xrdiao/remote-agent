@@ -191,6 +191,7 @@ function restoreTerminalChat() {
 async function connect(resumeLink = null) {
   const computer = currentComputer();
   if (pending || !computer || navigator.onLine === false || linkForComputerKey(computer.key)?.phase === 'paused') return;
+  settingSurfaceChanged();
   const gen = ++connGen, attempt = bootGeneration;
   if (!resumeLink) {
     parkComputerSocket(ws);
@@ -213,7 +214,8 @@ async function connect(resumeLink = null) {
   base = link.relay;
   link.closed = () => {
     if (gen !== connGen || computer.key !== currentComputer()?.key || ws !== socket) return;
-    if (sheetKind === 'menu' && menuPending) showMenuError(menuPending.kind, '电脑连接已断开，请重新读取菜单');
+    const pendingMenu = openSettingsMenuPending();
+    if (sheetKind === 'menu' && pendingMenu) showMenuError(pendingMenu.kind, '电脑连接已断开，请重新读取菜单');
     resetLatency();
     setWindowReady(false);
     cancelConnectionWork();

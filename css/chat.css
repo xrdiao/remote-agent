@@ -65,13 +65,22 @@ body[data-app="fusion"] .appAvatar, body.fusion header #title .appAvatar { backg
 [data-logo="devin"], .railRow[data-app="devin"] .railLogo { background-image: url(../logo-devin-dark.svg); }
 [data-logo="codex"], .railRow[data-app="codex"] .railLogo { background-image: url(../logo-codex-dark.svg); }
 [data-logo="opencode"], body[data-app="opencode"] .appAvatar { background-image: url(../logo-opencode.svg); }
-[data-logo="agy"], .railRow[data-app="agy"] .railLogo, body[data-app="agy"] .appAvatar { background-image: url(../logo-agy.svg?v=596); }
+[data-logo="agy"], .railRow[data-app="agy"] .railLogo, body[data-app="agy"] .appAvatar { background-image: url(../logo-agy.svg?v=600); }
 [data-logo="claude"], .railRow[data-app="claude"] .railLogo, body[data-app="claude"] .appAvatar { background-image: url(../logo-claude-dark.svg); }
-.opencodeQuestion fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 8px 0; padding: 10px; }
+.native-interaction { min-width: 0; }
+.native-interaction > fieldset { display: flex; flex-direction: column; gap: 8px; border: 0; margin: 0; padding: 0; min-width: 0; }
+.native-interaction fieldset[data-opencode-answer] { border: 1px solid var(--line); border-radius: 10px; margin: 8px 0; padding: 10px; min-width: 0; }
+.native-interaction .qnQ, .native-interaction .qnHint, .native-interaction .qnDetails { white-space: pre-wrap; overflow-wrap: anywhere; }
+.native-interaction .qnFree, .native-interaction .qnOpts { display: flex; flex-wrap: wrap; gap: 6px; }
+.native-interaction .qnFree input, .native-interaction .qnFree select { flex: 1; min-width: 0; }
+.native-interaction [data-native-status]:empty { display: none; }
+.native-interaction [data-native-status] { margin-top: 6px; color: var(--fg-3); }
+.native-interaction [data-status="error"], .native-interaction [data-status="unknown"] { color: var(--status-wait); }
 .opencode-option { display: flex; align-items: start; gap: 8px; margin: 10px 0; }
 .opencode-option input { flex: none; width: auto; }
 .opencode-option small { display: block; color: var(--fg-3); }
-.opencodeQuestion input[data-opencode-custom] { box-sizing: border-box; width: 100%; }
+.native-interaction input[data-opencode-custom] { box-sizing: border-box; width: 100%; }
+.fusion-native-card .native-interaction + .native-interaction { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
 :root[data-theme="light"] [data-logo="cursor"], :root[data-theme="light"] .railRow[data-app="cursor"] .railLogo { background-image: url(../logo-cursor-light.svg); }
 :root[data-theme="light"] [data-logo="devin"], :root[data-theme="light"] .railRow[data-app="devin"] .railLogo { background-image: url(../logo-devin-light.svg); }
 :root[data-theme="light"] [data-logo="codex"], :root[data-theme="light"] .railRow[data-app="codex"] .railLogo { background-image: url(../logo-codex-light.svg); }
@@ -576,7 +585,6 @@ body.kb.chatmode #qnBar.codex .qnQ { max-height: none; overflow: visible; }
 #qnBar.codex .qnQ { max-height: 28vh; overflow-y: auto; flex: none; font-weight: 600; }
 #qnBar.codex .qnDetails { font-size: 13px; color: var(--fg-2); white-space: pre-wrap; }
 #qnBar.codex .qnDetails summary { color: var(--accent-text); cursor: pointer; padding: 4px 0; }
-#qnBar.codex .qnAct button:last-child { background: var(--accent); color: var(--accent-fg); }
 #qnBar.codex .qnAct button:disabled { opacity: .4; }
 #qnBar.codex .qnAct { flex-wrap: wrap; flex: none; }
 body[data-app="devin"] #qnBar .qnQ { overflow-wrap: anywhere; }

@@ -57,7 +57,7 @@ function voiceLive(session) { return voiceSession === session && session.scope =
 function prepareVoiceAudio() {
   if (!voiceAudio) {
     const context = new AudioContext();
-    voiceAudio = { context, module: context.audioWorklet.addModule(new URL('js/voice-worklet.js?v=596', location.href)) };
+    voiceAudio = { context, module: context.audioWorklet.addModule(new URL('js/voice-worklet.js?v=600', location.href)) };
   }
   return voiceAudio;
 }
@@ -442,5 +442,6 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 window.addEventListener('pagehide', suspendVoice);
+registerSheetLifecycle('local-voice', { leave: () => scheduleVoiceWarmup() });
 document.addEventListener('voice-authenticated', () => scheduleVoiceWarmup(0));
 updateVoiceButton();

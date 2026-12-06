@@ -27,7 +27,8 @@ const desktopOperations = (() => {
     message.operationId ||= crypto.randomUUID();
     if (requests.has(message.operationId)) return false;
     const request = { computer, device, kind: message.t, sel: message.sel, requestId: message.requestId,
-      revision: 0, deferred: null, complete, resultType, overview, promise };
+      revision: 0, deferred: null, complete, resultType, overview, promise,
+      ...(message.t === 'pickMenu' && message.settingsContract !== 1 && { settingsOwner: captureSettingOwner() }) };
     requests.set(message.operationId, request);
     rememberSend(message.operationId, request);
     socket.sendCommand(message);
@@ -39,6 +40,10 @@ const desktopOperations = (() => {
   function receive(link, result) {
     const request = requests.get(result.id);
     if (!request || !owned(link, request)) return;
+    if (request.settingsOwner && !ownsSettingReply(request.settingsOwner)) {
+      if (result.done) requests.delete(result.id);
+      return;
+    }
     const foreground = !!link.receive && currentComputer()?.id === request.computer;
     if (request.recovered) {
       if (!foreground || !windowReady || viewSel !== request.sel) { request.deferred = result; return; }
@@ -83,6 +88,8 @@ const desktopOperations = (() => {
       confirmSent({ requestId: request.requestId, pending: true, message: '请先核对电脑端原对话，草稿已保留' }, true, request.computer);
     else if (request.kind === 'question' || request.kind === 'codexRequest')
       finishQuestion({ requestId: request.requestId, ok: false, unknown: true, error: '回答结果无法确认，请核对原生问题' });
+    else if (request.kind === 'click' && permissionSubmissions.has(request.requestId))
+      finishPermission({ requestId: request.requestId, unknown: true });
     else if (request.kind === 'opencodeQuestion')
       finishOpenCodeQuestion({ requestId: request.requestId, ok: false, unknown: true, error: '回答结果无法确认，请核对原生问卷' });
   }

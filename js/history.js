@@ -1017,77 +1017,37 @@ itemsEl.addEventListener('click', e => {
 });
 $('taskChip').onclick = () => showTasks();
 itemsEl.addEventListener('toggle', e => { const id = e.target.dataset.task; if (id) e.target.open ? taskOpen.add(id) : taskOpen.delete(id); }, true);
-$('qnBar').addEventListener('click', e => {
-  const b = e.target.closest('[data-action][data-request]');
-  if (b) {
-    const id = b.dataset.request, n = Number(b.dataset.action);
-    const request = qnState?.requests?.find(r => r.id === id);
-    if (!request) return;
-    const fields = !id.startsWith('async:') || n === request.buttons.length - 1
-      ? [...$('qnBar').querySelectorAll('[data-field]')].filter(el => el.dataset.request === id).map(el => ({ n: Number(el.dataset.field), value: questionFieldValue(el) })) : [];
-    sendQuestion({ t: 'codexRequest', id, n, fields, ...(id.startsWith('async:') && n < request.buttons.length - 2 ? { advance: true } : {}) });
-  }
-});
-// The Agent's ask-question tool: a card with the questions, options, a free-text answer and submit / skip.
-let qnSig = '', qnState = null, qnView = '', qnPending = null;
-const qnDrafts = new Map(), questionSubmissions = new Map(), questionDraftRequests = new Map();
-const questionScope = () => JSON.stringify([currentComputer()?.id || '', currentApp, lastChat?.thread || currentComputer()?.threadId || '']);
-const questionDraftKey = (request, field, scope = questionScope()) => JSON.stringify([scope, request, field]);
-const questionFieldKey = el => questionDraftKey(el.dataset.request, el.dataset.field);
-const questionFieldValue = el => el.classList.contains('qnChoices')
-  ? el.dataset.multiple === 'true' ? [...el.querySelectorAll('input:checked')].map(input => input.value) : el.querySelector('input:checked')?.value || ''
-  : el.multiple ? [...el.selectedOptions].map(option => option.value) : el.value;
-function setQuestionFieldValue(el, value) {
-  if (el.classList.contains('qnChoices')) el.querySelectorAll('input').forEach(input => { input.checked = el.dataset.multiple === 'true' ? value.includes(input.value) : input.value === value; });
-  else if (el.multiple) [...el.options].forEach(option => { option.selected = value.includes(option.value); });
-  else el.value = value;
+// Only the active selection can submit native interactions.
+let qnSig = '', qnState = null, qnView = '', qnGroup = '';
+const questionFolds = new Map();
+const questionSubmissions = new Map(), permissionSubmissions = new Map();
+function questionScope() {
+  const computer = currentComputer();
+  return [computer?.id || '', 'chat', computer?.device || '', viewSel, lastChat?.thread || computer?.threadId || ''];
 }
-function clearQuestionDraft(request, scope = questionScope()) {
-  const prefix = JSON.stringify([scope, request]).slice(0, -1) + ',';
-  for (const key of qnDrafts.keys()) if (key.startsWith(prefix)) qnDrafts.delete(key);
-}
-function syncQuestionDrafts(requests) {
-  const scope = questionScope(), active = new Set(requests);
-  for (const id of questionDraftRequests.get(scope) || []) if (!active.has(id)) clearQuestionDraft(id, scope);
-  for (const [requestId, pending] of questionSubmissions) {
-    const id = pending.message.id || pending.message.nativeQuestionId;
-    if (pending.unknown && id && pending.scope === scope && !active.has(id)) questionSubmissions.delete(requestId);
-  }
-  for (const [requestId, pending] of openCodeQuestionSubmissions)
-    if (pending.unknown && pending.scope === scope && !active.has(pending.id)) openCodeQuestionSubmissions.delete(requestId);
-  questionDraftRequests.set(scope, active);
-}
-const devinQuestionId = qs => JSON.stringify(['devin', qs.textKey || '', qs.list[0]?.text || '', qs.pager?.cur ?? 0]);
 const questionCard = (head, body, open) => `<details class="qnCard" ${open ? 'open' : ''}><summary class="qnHead"><span class="qnHeading">${head}</span><svg class="arrowIcon qnFold" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><div class="qnBody">${body}</div></details>`;
-function questionBusy() {
-  const bar = $('qnBar');
-  bar.setAttribute('aria-busy', String(!!qnPending));
-  if (qnPending) bar.querySelectorAll('button,input,select').forEach(el => { el.disabled = true; });
-  updateComposeCompact();
-}
 function sendQuestion(message) {
-  if (qnPending) return;
-  if (!ws || ws.readyState !== 1 || !authed || !windowReady) { status('未连接', false); return; }
+  if (!ws || ws.readyState !== 1 || !authed || !windowReady || chatStale || selectedConversation.navigation)
+    return status('当前会话尚未就绪', false);
+  const request = qnState?.requests?.find(row => row.id === message.id);
+  if (!request && !qnState?.list?.length) return;
   if (message.t === 'question' && currentApp === 'cursor') {
-    if (!qnState?.id) return status('原生问题已更新，请重新查看', false);
+    if (!qnState.id) return status('原生问题已更新，请重新查看', false);
     const question = qnState.list[message.qi];
     const option = question?.options[message.oi];
     message = { ...message, nativeQuestionId: qnState.id, questionId: question?.id,
       optionId: option?.free ? '__freeform_other__' : option?.id };
   }
-  const requestId = [...crypto.getRandomValues(new Uint32Array(4))].join('-');
-  const answerKey = message.id ? [currentComputer()?.id || '', viewSel, 'chat', message.id].join('|') : '';
-  qnPending = { requestId, scope: questionScope(), answerKey, message };
-  questionSubmissions.set(requestId, qnPending);
-  questionBusy();
-  status('正在提交回答…');
-  const action = { ...message, requestId };
+  const key = nativeCardKey(questionScope(), request ? 'request:' + request.id : listQuestionKey(qnState));
+  if (nativeCardLocked(nativeCardStates.get(key))) return;
+  const requestId = crypto.randomUUID(), operationId = crypto.randomUUID();
+  const answerKey = request ? [currentComputer()?.id || '', viewSel, 'chat', request.id].join('|') : '';
+  questionSubmissions.set(requestId, { key, answerKey, message, operationId });
+  nativeCardFeedback(key, 'pending', questionIsPermission(request) ? '正在提交审批…' : '正在提交回答…');
   try {
-    if (send(action)) return;
-  } catch {
-    desktopOperations.remove(action.operationId);
-  }
-  finishQuestion({ requestId, ok: false, error: '连接已断开，回答未发送' });
+    if (send({ ...message, requestId, operationId })) return;
+  } catch {}
+  finishQuestion({ requestId, ok: false, error: '连接已断开，操作未发送' });
 }
 function setQuestionCompose(id) {
   if (questionCompose?.id === id && questionCompose.sel === viewSel || !questionCompose && !id) return;
@@ -1105,212 +1065,176 @@ function submitQuestionCompose() {
   saveDraft();
   sendQuestion({ t: 'codexRequest', id: request.id, n: request.buttons.length - 1, fields: [{ n: 0, value: text.value }] });
 }
-function finishQuestion(m) {
-  const pending = questionSubmissions.get(m.requestId);
+function finishQuestion(message) {
+  const pending = questionSubmissions.get(message.requestId);
   if (!pending) return;
-  if (m.unknown && (pending.message.id || pending.message.nativeQuestionId) && pending.message.part !== 'option') {
-    pending.unknown = true;
-    if (qnPending === pending) status(m.error || '回答结果未确认，请核对原生问题', false);
-    return;
+  questionSubmissions.delete(message.requestId);
+  desktopOperations.remove(pending.operationId);
+  const id = pending.message.id;
+  const selectionOnly = message.selectionOnly || pending.message.t === 'question' && pending.message.part === 'option';
+  const advanced = message.advanced || pending.message.t === 'question' && ['prev', 'next'].includes(pending.message.part);
+  const submitted = message.ok && !advanced && !selectionOnly;
+  if (submitted && pending.answerKey) { drafts.delete(pending.answerKey); draftMentions.delete(pending.answerKey); }
+  if (!nativeCardStates.has(pending.key)) return;
+  const state = message.unknown ? 'unknown' : !message.ok ? 'error' : submitted ? 'sent' : 'updated';
+  nativeCardFeedback(pending.key, state, message.error || (message.unknown ? '回答结果未确认，请核对原生问题'
+    : !message.ok ? '操作提交失败' : selectionOnly ? '选项已更新' : advanced ? '题目已切换' : '已提交'));
+  const request = qnState?.requests?.find(row => row.id === id);
+  if (!submitted || !request || pending.key !== nativeCardKey(questionScope(), 'request:' + id)) return;
+  if (questionCompose?.id === id) {
+    if (mode === 'chat') text.value = '';
+    setQuestionCompose(null);
+    drafts.delete(pending.answerKey); draftMentions.delete(pending.answerKey);
   }
-  questionSubmissions.delete(m.requestId);
-  if (qnPending === pending) qnPending = null;
-  const submitted = m.ok && !m.advanced && !m.selectionOnly;
-  if (submitted && pending.message.id) clearQuestionDraft(pending.message.id, pending.scope);
-  if (submitted && pending.message.qkey) qnDrafts.delete(pending.message.qkey);
-  if (pending.scope !== questionScope()) {
-    if (submitted && pending.answerKey) { drafts.delete(pending.answerKey); draftMentions.delete(pending.answerKey); }
-    return;
-  }
-  const request = qnState?.requests?.find(r => r.id === pending.message.id);
-  if (submitted && pending.message.id) {
-    const answerKey = [currentComputer()?.id || '', viewSel, 'chat', pending.message.id].join('|');
-    if (request && pending.message.id.startsWith('async:') && (pending.message.advance || pending.message.n >= request.buttons.length - 2)) {
-      qnState = { ...qnState, requests: qnState.requests.filter(r => r.id !== pending.message.id) };
-    }
-    if (questionCompose?.id === pending.message.id) {
-      if (mode === 'chat') text.value = '';
-      setQuestionCompose(null);
-    }
-    for (const key of new Set([pending.answerKey, answerKey])) { drafts.delete(key); draftMentions.delete(key); }
-  }
-  qnSig = '';
-  renderQuestions(qnState);
-  if (!qnPending) status(m.ok ? m.selectionOnly ? '选项已更新' : m.advanced ? '已进入下一题' : '已提交' : m.error || '回答提交失败', m.ok);
+  if (id.startsWith('async:') && (pending.message.advance || pending.message.n >= request.buttons.length - 2))
+    renderQuestions({ ...qnState, requests: qnState.requests.filter(row => row.id !== id) });
+}
+function questionIsPermission(request) {
+  return request && /^(approval:|devin-permission:)/.test(request.id);
 }
 function chatQuestionState(chat, stale, app) {
-  if (!chat || stale) return null;
+  if (!chat || stale || app === 'fusion') return null;
   const questions = chat.questions;
-  if (questions?.codex) return (questions.src || 'codex') === app && questions.requests?.length ? questions : null;
-  if (questions?.list?.length && (!questions.src || questions.src === app)
-      && (!chat.readonly || app === 'cursor' && questions.id)) return questions;
-  if (chat.readonly || !chat.waiting || app === 'fusion') return null;
+  const ownsQuestions = !questions?.src || questions.src === app;
+  const visible = questions?.codex
+    ? (questions.src || 'codex') === app && questions.requests?.length
+    : ownsQuestions && questions?.list?.length && (!chat.readonly || app === 'cursor' && questions.id);
   const formIds = questions?.src === app ? questions.ids : null;
-  const nativeItems = (chat.items || []).filter(item => (Array.isArray(formIds) || app === 'opencode') && item.k === 'opencodeQuestion'
-    && item.requestID && item.questions?.length && (!formIds || formIds.includes(item.requestID))
-    || item.i?.startsWith?.('permission:') && item.src === app
-    && item.b?.length && item.actions?.length === item.b.length);
-  return nativeItems.length ? { nativeItems, src: app } : null;
+  const nativeItems = (chat.items || []).filter(item =>
+    chat.waiting && item.k === 'opencodeQuestion' && item.requestID && item.questions?.length
+      && (Array.isArray(formIds) ? formIds.includes(item.requestID) : app === 'opencode' && ownsQuestions)
+    || (chat.waiting || item.approvalId) && item.src === app && nativePermissionKey(item));
+  return visible || nativeItems.length ? { ...(visible && questions), nativeItems } : null;
 }
 function renderQuestions(qs) {
-  const bar = $('qnBar');
-  if (qs?.codex && currentApp !== (qs.src || 'codex')) qs = null;
-  const keys = value => value?.codex ? value.requests.map(r => r.id)
-    : value?.nativeItems ? value.nativeItems.map(item => item.i)
-      : (value?.list || []).map(q => JSON.stringify([value.id, q.id, !!value.devin, value.pager?.cur, q.text]));
-  const known = new Set(keys(qnState));
-  const open = qnView !== viewSel || keys(qs).some(key => !known.has(key)) || bar.querySelector('.qnCard')?.open !== false;
-  if (qnView !== viewSel) { qnView = viewSel; qnSig = ''; }
-  const scope = questionScope();
-  const pending = [...questionSubmissions.values()].find(row => {
-    if (row.scope !== scope) return false;
-    if (row.message.id) return qs?.requests?.some(request => request.id === row.message.id);
-    if (row.message.nativeQuestionId) return qs?.id === row.message.nativeQuestionId;
-    return !!qs?.list?.length;
-  }) || null;
-  if (pending !== qnPending) {
-    qnPending = pending;
-    qnSig = '';
-    if (!pending) finishPending(['正在提交回答…']);
+  const bar = $('qnBar'), scope = questionScope(), scopeKey = JSON.stringify(scope);
+  const cards = value => [
+    ...(value?.requests || []).map(request => 'request:' + request.id),
+    ...(value?.nativeItems || []).map(item => item.k === 'opencodeQuestion' ? 'form:' + item.requestID : nativePermissionKey(item)),
+    ...(value?.list?.length ? [listQuestionKey(value)] : []),
+  ];
+  const keys = cards(qs), known = new Set(cards(qnState));
+  const viewChanged = qnView !== scopeKey, previousCard = bar.querySelector('.qnCard');
+  if (previousCard && qnGroup) {
+    questionFolds.delete(qnGroup);
+    questionFolds.set(qnGroup, previousCard.open);
+    if (questionFolds.size > 24) questionFolds.delete(questionFolds.keys().next().value);
   }
+  qnGroup = keys.length ? JSON.stringify([scope, [...keys].sort()]) : '';
+  const open = questionFolds.get(qnGroup)
+    ?? (viewChanged || keys.some(key => !known.has(key)) || previousCard?.open !== false);
+  qnView = scopeKey;
   qnState = qs;
-  if (!chatStale && !selectedConversation.navigation) syncQuestionDrafts([
-    ...(qs?.requests || []).map(request => request.id),
-    ...(qs?.id ? [qs.id] : []),
-    ...(qs?.devin && qs.list?.length ? [devinQuestionId(qs)] : []),
-    ...(lastChat?.items || []).filter(item => item.k === 'opencodeQuestion').map(item => item.requestID),
-  ]);
-  const answers = qs?.codex ? qs.requests.filter(r => r.id.startsWith('async:')) : [];
-  setQuestionCompose(answers.find(r => r.id === questionCompose?.id && questionCompose.sel === viewSel)?.id || null);
+  if (!chatStale && !selectedConversation.navigation)
+    syncNativeCards(scope, new Set(keys.map(key => nativeCardKey(scope, key))));
+  const requests = qs?.requests || [];
+  setQuestionCompose(requests.find(r => r.id === questionCompose?.id && questionCompose.sel === viewSel)?.id || null);
   bar.classList.toggle('codex', !!qs?.codex);
   const sig = JSON.stringify(qs);
-  if (sig === qnSig && (!qs || bar.classList.contains('show') && bar.querySelector('.qnCard'))) return;
+  if (!viewChanged && sig === qnSig && (!qs || bar.classList.contains('show') && bar.querySelector('.qnCard'))) return;
   qnSig = sig;
-  if (qs?.nativeItems?.length) {
-    bar.innerHTML = questionCard(qs.nativeItems.some(item => item.k === 'opencodeQuestion') ? 'Agent 在问你' : '等待你审批',
-      qs.nativeItems.map(item => item.k === 'opencodeQuestion' ? openCodeQuestionHtml(item)
-        : `<section class="qnRequest"><div class="qnQ">${esc(item.cmd || item.t || '')}</div>${item.output ? `<div class="qnHint">${esc(item.output)}</div>` : ''}<div class="btns qnAct">${buttonsHtml(item.b, item.i, item.actions)}</div></section>`).join(''), open);
-    bar.querySelectorAll('[data-opencode-question]').forEach(restoreOpenCodeAnswers);
-    bar.classList.add('show');
-    questionBusy();
-    if (document.body.classList.contains('kb')) fitViewport();
+  if (!keys.length) {
+    bar.innerHTML = '';
+    bar.classList.remove('show');
+    updateComposeCompact();
     return;
   }
-  if (qs?.codex) {
-    const focused = bar.contains(document.activeElement) ? document.activeElement : null;
-    const focusField = focused?.closest('[data-field]');
-    const focusKey = focusField ? questionFieldKey(focusField) : null;
-    const selection = focusKey ? [focused.selectionStart, focused.selectionEnd] : null;
-    const expanded = new Set([...bar.querySelectorAll('.qnDetails[open]')].map(el => el.dataset.question));
-    const name = agentNames[qs.src || 'codex'] || qs.src || 'Codex';
-    bar.innerHTML = questionCard(`${esc(name)} 等待你${qs.requests.some(r => /^(approval:|devin-permission:)/.test(r.id)) ? '审批' : '回答'}<span class="qnCount">${qs.requests.length} 个请求</span>`, qs.requests.map(r => {
-      const lines = r.text.trim().split('\n'), heading = lines.shift();
-      const remaining = lines.join('\n').trim();
-      return `<section class="qnRequest"><div class="qnQ">${esc(heading)}</div>`
-      + (remaining ? `<details class="qnDetails" data-question="${esc(r.id)}" ${expanded.has(r.id) ? 'open' : ''}><summary>展开问题详情</summary>${esc(remaining)}</details>` : '')
-      + (r.id.startsWith('async:') ? `<div class="qnOpts">${r.buttons.slice(0, -2).map((b, n) => `<button class="qnOpt ${b.selected ? 'on' : ''}" data-request="${esc(r.id)}" data-action="${n}" aria-pressed="${!!b.selected}" ${b.disabled ? 'disabled' : ''}>${esc(b.label)}</button>`).join('')}</div>` : '')
-      + r.fields.map((f, n) => (qs.src === 'devin' || r.kind === 'question') && f.options
-        ? `<fieldset class="qnOpts qnChoices" data-request="${esc(r.id)}" data-field="${n}" data-multiple="${!!f.multiple}"><legend class="qnHint">${esc(f.label)}</legend>${f.options.filter(o => o.value !== '').map(o => `<label class="qnOpt"><input type="${f.multiple ? 'checkbox' : 'radio'}" name="${esc(JSON.stringify([r.id, n]))}" value="${esc(o.value)}" ${(f.multiple ? f.value.includes(o.value) : o.value === f.value) ? 'checked' : ''}><span>${esc(o.label)}</span></label>`).join('')}</fieldset>`
-        : `<label class="qnFree">${esc(f.label)}${f.options ? `<select data-request="${esc(r.id)}" data-field="${n}"${f.multiple ? ' multiple' : ''}>${f.options.map(o => `<option value="${esc(o.value)}" ${(f.multiple ? f.value.includes(o.value) : o.value === f.value) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>` : `<input data-request="${esc(r.id)}" data-field="${n}" type="${f.type === 'password' ? 'password' : 'text'}" value="${esc(f.value)}"${r.id.startsWith('async:') ? ' enterkeyhint="send"' : ''}>`}</label>`).join('')
-      + `<div class="qnAct">${r.buttons.map((b, n) => r.id.startsWith('async:') && n < r.buttons.length - 2 ? '' : `<button data-request="${esc(r.id)}" data-action="${n}" aria-pressed="${!!b.selected}" ${b.disabled ? 'disabled' : ''}>${esc(b.label)}</button>`).join('')}</div></section>`; }).join(''), open);
-    bar.classList.toggle('show', qs.requests.length > 0);
-    bar.querySelectorAll('[data-field]').forEach(el => {
-      const key = questionFieldKey(el);
-      if (qnDrafts.has(key)) setQuestionFieldValue(el, qnDrafts.get(key));
-      el.oninput = () => {
-        qnDrafts.set(key, questionFieldValue(el));
-        const r = qnState.requests.find(r => r.id === el.dataset.request);
-        if (r.id.startsWith('async:') && !r.buttons.every(b => b.disabled) && !qnPending) {
-          const submit = [...bar.querySelectorAll('[data-action]')].find(b => b.dataset.request === r.id && Number(b.dataset.action) === r.buttons.length - 1);
-          submit.disabled = !el.value.trim();
-        }
-      };
-      if (qs.src !== 'devin' && !el.dataset.request.startsWith('async:') && !qs.requests.find(r => r.id === el.dataset.request).submitOnly)
-        el.onchange = () => send({ t: 'codexRequest', id: el.dataset.request, field: Number(el.dataset.field), value: questionFieldValue(el) });
-      if (qnDrafts.has(key)) el.oninput();
-      if (key === focusKey && !qnPending) {
-        if (el.classList.contains('qnChoices')) el.querySelector(`input[value="${CSS.escape(focused.value)}"]`)?.focus();
-        else {
-          el.focus();
-          if (el.tagName === 'INPUT') el.setSelectionRange(...selection);
-        }
-      }
-    });
-    questionBusy();
-    if (document.body.classList.contains('kb')) fitViewport();
-    return;
-  }
-  if (!qs?.list?.length) { bar.innerHTML = ''; bar.classList.remove('show'); updateComposeCompact(); return; }
-  if (qs.devin) {
-    const q = qs.list[0], pg = qs.pager;
-    const focused = bar.contains(document.activeElement) ? document.activeElement : null;
-    const focusKey = focused?.matches('[data-qtext]') ? focused.dataset.qkey : null;
-    const selection = focusKey ? [focused.selectionStart, focused.selectionEnd] : null;
-    const draftKey = questionDraftKey(devinQuestionId(qs), 'text');
-    bar.innerHTML = questionCard(`Devin 在问你<span class="qnCount">${pg ? `${pg.cur}/${pg.total}` : '1 个问题'}</span>`,
-      (pg && pg.total > 1 ? `<div class="qnPg"><button data-qpart="prev" ${qs.canPrev ? '' : 'disabled'}>‹</button><button data-qpart="next" ${qs.canNext ? '' : 'disabled'}>›</button></div>` : '')
-      + `<div class="qnQ">${esc(q.text)}</div><div class="qnOpts">`
-      + q.options.map((o, oi) => `<button class="qnOpt ${o.sel ? 'on' : ''}" data-qi="0" data-oi="${oi}"><b>${q.multi ? (o.sel ? '☑' : '☐') : String.fromCharCode(65 + oi)}</b><span>${esc(o.label)}${o.desc ? `<small>${esc(o.desc)}</small>` : ''}</span></button>`).join('')
-      + `</div>`
-      + (qs.canText ? `<div class="qnFree"><input data-qtext data-qkey="${esc(draftKey)}" placeholder="其他回答…" enterkeyhint="send"><button data-qanswer>回答</button></div>` : '')
-      + `<div class="qnAct"><button data-qpart="skip">跳过</button>${qs.hasSubmit ? `<button class="primary" data-qpart="submit" ${qs.canSubmit ? '' : 'disabled'}>提交</button>` : ''}</div>`, open);
-    bar.classList.add('show');
-    const qtext = bar.querySelector('[data-qtext]');
-    if (qtext) {
-      if (qnDrafts.has(draftKey)) qtext.value = qnDrafts.get(draftKey);
-      qtext.oninput = () => qnDrafts.set(draftKey, qtext.value);
-      if (focusKey === draftKey && !qnPending) {
-        qtext.focus();
-        qtext.setSelectionRange(...selection);
-      }
-    }
-    questionBusy();
-    if (document.body.classList.contains('kb')) fitViewport();
-    return;
-  }
-  bar.innerHTML = questionCard(`Agent 在问你<span class="qnCount">${qs.list.length} 个问题</span>`,
-    qs.list.map((q, qi) => `<div class="qnQ">${qs.list.length > 1 ? `${qi + 1}. ` : ''}${esc(q.text)}</div><div class="qnOpts">`
-      + q.options.map((o, oi) => {
-        const letter = String.fromCharCode(65 + oi);
-        return o.free
-          ? `<div class="qnFree ${o.sel ? 'on' : ''}"><input data-qi="${qi}" data-oi="${oi}" placeholder="其他…" value="${esc(o.value)}" enterkeyhint="done"><button data-qfree="${qi}:${oi}">填入</button></div>`
-          : `<button class="qnOpt ${o.sel ? 'on' : ''}" data-qi="${qi}" data-oi="${oi}"><b>${letter}</b><span>${esc(o.label)}</span></button>`;
-      }).join('') + '</div>').join('')
-    + `<div class="qnAct"><button data-qpart="skip">跳过</button><button class="primary" data-qpart="submit" ${qs.canSubmit ? '' : 'disabled'}>提交</button></div>`, open);
+  const focus = nativeCardFocus(bar);
+  const expanded = new Set([...bar.querySelectorAll('.qnDetails[open]')].map(el => el.dataset.question));
+  const nativeItems = qs.nativeItems || [];
+  const hasQuestions = !!qs.list?.length || requests.some(request => !questionIsPermission(request))
+    || nativeItems.some(item => item.k === 'opencodeQuestion');
+  const name = agentNames[qs.src || currentApp] || 'Agent';
+  const title = qs.codex ? `${esc(name)} 等待你${hasQuestions ? '回答' : '审批'}<span class="qnCount">${keys.length} 个请求</span>`
+    : hasQuestions ? `${qs.devin ? 'Devin' : 'Agent'} 在问你${qs.pager ? `<span class="qnCount">${qs.pager.cur}/${qs.pager.total}</span>` : ''}` : '等待你审批';
+  const requestHtml = requests.map(request => nativeRequestHtml(request,
+    n => `data-request="${esc(request.id)}" data-action="${n}"`,
+    { choices: qs.src === 'devin' || request.kind === 'question', expanded: !viewChanged && expanded.has(request.id) })).join('');
+  const itemsHtml = nativeItems.map(item => item.k === 'opencodeQuestion' ? openCodeQuestionHtml(item)
+    : permissionCardHtml(nativePermissionKey(item), item.cmd || item.t || '', item.output, buttonsHtml(item.b, item.btnItem || item.i, item.actions))).join('');
+  const listHtml = qs.list?.length ? listQuestionHtml(qs, (part, qi, oi, free) => part === 'option'
+    ? free ? `data-qfree="${qi}:${oi}"` : `data-qi="${qi}" data-oi="${oi}"`
+    : part === 'text' ? 'data-qanswer' : `data-qpart="${part}"`) : '';
+  bar.innerHTML = questionCard(title, requestHtml + itemsHtml + listHtml, open);
   bar.classList.add('show');
-  questionBusy();
+  bindNativeCards(bar, scope, focus);
+  bar.querySelectorAll('[data-request][data-field]').forEach(field => { if (field.value) updateQuestionSubmit(field); });
+  updateComposeCompact();
   if (document.body.classList.contains('kb')) fitViewport();
 }
-
+function updateQuestionSubmit(field) {
+  const request = qnState?.requests?.find(row => row.id === field.dataset.request);
+  if (!request?.id.startsWith('async:') || request.buttons.every(button => button.disabled)) return;
+  const submit = field.closest('[data-native-card]').querySelector('.qnAct button:last-child');
+  if (submit) submit.disabled = !field.value.trim();
+}
+$('qnBar').addEventListener('input', e => {
+  if (e.target.matches('[data-request][data-field]')) updateQuestionSubmit(e.target);
+});
+$('qnBar').addEventListener('change', e => {
+  const field = e.target.closest('[data-field]');
+  const request = qnState?.requests?.find(row => row.id === field?.dataset.request);
+  if (!request || !authed || !windowReady || chatStale || selectedConversation.navigation
+      || qnState.src === 'devin' || request.id.startsWith('async:') || request.submitOnly) return;
+  const changed = questionRequestFields(field.closest('[data-native-card]')).find(row => row.n === Number(field.dataset.field));
+  send({ t: 'codexRequest', id: request.id, field: changed.n, value: changed.value });
+});
 $('qnBar').onclick = e => {
   const b = e.target.closest('button');
-  if (!b) return;
-  if (b.dataset.qpart) {
-    const p = b.dataset.qpart;
-    return sendQuestion({ t: 'question', part: p });
+  if (!b || b.matches(':disabled')) return;
+  if (b.dataset.request && b.dataset.action !== undefined) {
+    const id = b.dataset.request, n = Number(b.dataset.action);
+    const request = qnState?.requests?.find(row => row.id === id);
+    if (!request) return;
+    const asyncInput = id.startsWith('async:');
+    const fields = !asyncInput || n === request.buttons.length - 1 ? questionRequestFields(b.closest('[data-native-card]')) : [];
+    return sendQuestion({ t: 'codexRequest', id, n, fields, ...(asyncInput && n < request.buttons.length - 2 && { advance: true }) });
   }
+  if (b.dataset.qpart) return sendQuestion({ t: 'question', part: b.dataset.qpart });
   if (b.dataset.qfree) {
     const [qi, oi] = b.dataset.qfree.split(':').map(Number);
     return sendQuestion({ t: 'question', qi, oi, part: 'option', text: b.previousElementSibling.value });
   }
   if ('qanswer' in b.dataset) {
-    const input = $('qnBar').querySelector('[data-qtext]');
-    const answer = input?.value.trim();
-    if (!answer) return;
-    return sendQuestion({ t: 'question', part: 'text', text: answer, qkey: input.dataset.qkey });
+    const answer = b.previousElementSibling.value.trim();
+    if (answer) sendQuestion({ t: 'question', part: 'text', text: answer });
+    return;
   }
   if (b.dataset.qi) sendQuestion({ t: 'question', qi: Number(b.dataset.qi), oi: Number(b.dataset.oi), part: 'option' });
 };
 $('qnBar').addEventListener('keydown', e => {
-  if (e.key !== 'Enter' || !e.target.matches('input') || e.target.closest('.qnChoices, [data-opencode-question]')) return;
-  const answering = e.target.dataset.request?.startsWith('async:');
-  if (answering && e.isComposing) return;
-  if (e.target.matches('[data-qtext]') && e.isComposing) return;
+  if (e.key !== 'Enter' || e.isComposing || !e.target.matches('input') || e.target.closest('.qnChoices, [data-opencode-question]')) return;
   e.preventDefault();
-  if (answering) return e.target.closest('.qnRequest').querySelector('.qnAct button:last-child').click();
+  if (e.target.dataset.request?.startsWith('async:')) return e.target.closest('.qnRequest').querySelector('.qnAct button:last-child').click();
   if ('field' in e.target.dataset) { e.target.blur(); return; }
-  e.target.nextElementSibling.click();
+  e.target.nextElementSibling?.click();
 });
+
+async function submitPermission(button) {
+  const card = button.closest('[data-native-card]'), key = card.nativeKey, { item, actionId, actionLabel } = button.dataset;
+  const active = () => key === nativeCardKey(questionScope(), card.dataset.nativeCard) && button.isConnected
+    && qnState?.nativeItems?.some(row => nativePermissionKey(row) === card.dataset.nativeCard) && !chatStale && !selectedConversation.navigation;
+  if (!active() || nativeCardLocked(nativeCardStates.get(key))) return;
+  if (RISKY.test(actionLabel) && !await ask(`确定要点「${actionLabel}」吗？`, actionLabel)) return;
+  if (!active() || nativeCardLocked(nativeCardStates.get(key))) return;
+  const requestId = crypto.randomUUID(), operationId = crypto.randomUUID();
+  permissionSubmissions.set(requestId, { key, item, actionId, operationId });
+  nativeCardFeedback(key, 'pending', '正在提交审批…');
+  try {
+    if (send({ t: 'click', item, actionId, label: actionLabel, n: Number(button.dataset.n), requestId, operationId })) return;
+  } catch {}
+  finishPermission({ requestId, error: '连接已断开，操作未发送' });
+}
+function finishPermission(message) {
+  const pending = permissionSubmissions.get(message.requestId);
+  if (!pending || message.item != null && pending.item !== message.item
+      || message.actionId != null && pending.actionId !== message.actionId) return false;
+  permissionSubmissions.delete(message.requestId);
+  desktopOperations.remove(pending.operationId);
+  if (nativeCardStates.has(pending.key)) nativeCardFeedback(pending.key, message.unknown ? 'unknown' : message.clicked ? 'sent' : 'error',
+    message.error || (message.unknown ? '审批结果未确认，请核对原生请求' : message.clicked ? '已提交审批' : '审批提交失败'));
+  return true;
+}
 
 // Small stroke icons for the queue / stop controls (the text is in title and aria-label).
 const ICONS = {
@@ -2160,6 +2084,7 @@ document.addEventListener('click', async e => {
   const f = !b && e.target.closest('#items [data-file]');
   if (f) return openFile(f.dataset.file);
   if (!b) return;
+  if (b.closest('#qnBar [data-native-card]')) return submitPermission(b);
   if (currentApp === 'codex' && b.dataset.actionLabel === 'Copy message') {
     await copyText(b.closest('.msg').copyText, b, false);
     return;
@@ -2182,7 +2107,7 @@ document.addEventListener('keydown', e => {
 });
 
 $('pickMode').onclick = () => requestMenu('mode', '读取模式列表…', $('pickMode'));
-$('pickModel').onclick = () => requestMenu('model', '读取模型列表…');
+$('pickModel').onclick = () => requestMenu('model', '读取模型列表…', $('pickModel'));
 $('pickPerm').onclick = () => requestMenu('permission', '读取权限…', $('pickPerm'));
 function showCodexSkills(rows, input = composerInput()) {
   openSheet('skills', '<h3>Skill · 技能</h3><input id="skillSearch" placeholder="搜索技能" style="width:100%;box-sizing:border-box;margin-bottom:8px"><div id="skillRows"></div>');

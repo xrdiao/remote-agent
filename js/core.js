@@ -1,14 +1,12 @@
 const $ = id => document.getElementById(id);
 const PRIMARY = /^(run|allow|accept|approve|keep|continue|build|yes|retry|运行|允许|接受|继续|重试)/i;
-// Apps driven through a local API or runtime instead of an editor window.
-const localRuntimeApps = { opencode: 'OpenCode', claude: 'Claude Code', agy: 'Antigravity' };
-const agentNames = { cursor: 'Cursor', devin: 'Devin', codex: 'Codex', fusion: 'Fusion', ...localRuntimeApps };
-const agentBrandFiles = { agy: 'logo-agy.svg?v=596' };
+const agentNames = Object.fromEntries(publicAgentCatalog.map(({ app, name }) => [app, name]));
+const agentUi = Object.fromEntries(publicAgentCatalog.map(entry => [entry.app, entry]));
+const agentBrandFiles = { agy: 'logo-agy.svg?v=600' };
 const agentBrand = (app, theme) => agentBrandFiles[app] || `logo-${app}-${theme}.svg`;
-const executionAppIds = Object.keys(agentNames).filter(app => app !== 'fusion');
-const usesServiceEntry = app => Object.hasOwn(localRuntimeApps, app);
-// Legacy menu acknowledgements and approval progress belong to these wire routes.
-const permissionMenuReceipt = () => currentApp === 'codex' ? supportsCapability('permissionReceipt', false) : usesServiceEntry(currentApp);
+const executionAppIds = publicAgentCatalog.filter(entry => entry.role === 'executor').map(entry => entry.app);
+const usesServiceEntry = app => agentUi[app]?.service === true;
+const permissionMenuReceipt = () => supportsCapability('permissionReceipt', usesServiceEntry(currentApp));
 const servicePermissionItem = item => usesServiceEntry(currentApp) && typeof item === 'string' && item.startsWith('permission:');
 const store = {
   get: k => localStorage.getItem('cr-' + k),
@@ -17,12 +15,10 @@ const store = {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const themeName = () => ({ dark: '深色', light: '浅色', auto: '跟随系统' })[store.get('theme') || 'dark'];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const APP_VERSION = 'v596'; // keep in sync with the CACHE name in sw.js
+const APP_VERSION = 'v600'; // keep in sync with the CACHE name in sw.js
 
 let base = null, info = null, ws = null, authed = false;
 let windowReady = false;
-let menuRequest = 0;
-let codexSettingsRequest = 0;
 let mode = store.get('mode') || 'chat';
 document.body.classList.toggle('chatmode', mode === 'chat');
 let crop = store.get('crop') !== 'full';
@@ -108,21 +104,25 @@ function openAgentList(refresh = false, entry = null) {
 let currentAppName = I18N.tr('当前应用');
 let viewSel = '';
 // Only migrated agents declare capabilities; others retain their existing entry rules.
-let capabilityOwner = '', agentCapabilities = null, capabilityBlock = '';
+let capabilityOwner = '', agentCapabilities = null, effectiveCapabilities = null, capabilityBlock = '';
 function supportsCapability(name, existing = true) {
-  if (currentApp === 'devin' && ['queue', 'queueEdit', 'queueNow', 'steer', 'cancel', 'questions'].includes(name)) {
+  if (agentUi[currentApp]?.composer?.actionProfile && ['queue', 'queueEdit', 'queueNow', 'steer', 'cancel', 'questions'].includes(name)) {
     // The native action profile decides when present; without it keep the v538 static capabilities.
     const devin = devinActionState(name === 'queueEdit' ? 'queue' : name);
     if (devin) return devin.available === true;
   }
-  return capabilityOwner === currentApp && agentCapabilities ? agentCapabilities[name] === true : existing;
+  if (capabilityOwner !== currentApp) return existing;
+  return effectiveCapabilities?.[name]?.supported ?? agentCapabilities?.[name] ?? existing;
 }
 function capabilityState(name) {
   const supported = supportsCapability(name);
-  const devin = currentApp === 'devin' && devinActionState(name === 'queueEdit' ? 'queue' : name);
+  const devin = agentUi[currentApp]?.composer?.actionProfile && devinActionState(name === 'queueEdit' ? 'queue' : name);
   if (devin && !supported) return { supported: devin.supported, available: false, reason: devin.reason };
   if (capabilityOwner !== currentApp || !agentCapabilities) return { supported, available: supported, reason: '' };
-  let reason = !supported ? '此 Agent 不支持此功能' : !authed || !windowReady ? '尚未连接 Agent' : capabilityBlock;
+  const effective = effectiveCapabilities?.[name];
+  let reason = !supported ? '此 Agent 不支持此功能'
+    : !authed || !windowReady ? '尚未连接 Agent'
+      : capabilityBlock || (effective?.available === false ? '此功能暂不可用' : '');
   if (!reason && ['model', 'effort', 'fileReferences'].includes(name) && !chatStale && lastChat?.readonly) reason = '当前对话尚不可操作';
   const effort = name === 'effort' && menuCache.get(menuCacheKey('effort'));
   if (!reason && effort && effort.model === lastChat?.model && !effort.items?.length) reason = '当前模型没有可选的思考强度';

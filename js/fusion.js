@@ -161,7 +161,7 @@ function fusionBoard() {
       const running = runs.filter(run => fusionOverviewState(run) === 'run').length;
       const error = fusionWorkspaceErrors.get(entry.id);
       const message = !workspace ? online ? '正在读取自主编排状态…' : '电脑尚未连接'
-        : !runs.length ? workspace.apps.some(app => app.controller) ? '暂无主工作台' : '这台电脑没有提供主控能力的 Agent' : '';
+        : !runs.length ? workspace.apps.some(fusionControllerSupported) ? '暂无主工作台' : '这台电脑没有提供主控能力的 Agent' : '';
       return html`<section key=${entry.id} class="ov-computer" data-fusion-computer=${entry.id}>
         <div class="ov-computer-row">
           <button type="button" class="ov-computer-toggle" data-fusion-fold=${entry.id} aria-expanded=${!folded}>
@@ -282,9 +282,10 @@ function showFusionNew(computer = ovS.comp || '') {
   fusionNewDraft = { computer, app: 'codex', tier: 'balanced', requestId: crypto.randomUUID() };
   paintFusionNew();
 }
+const fusionControllerSupported = app => app.effectiveCapabilities?.controller?.supported ?? app.controller;
 function fusionAppSelect(computer, selected, disabled = false) {
-  const apps = (fusionWorkspaces.get(computer)?.apps || []).filter(app => app.controller);
-  return `<label>${I18N.tr('主 Agent 所属软件')}<select name="app" required ${disabled ? 'disabled' : ''}><option value="">${I18N.tr('请选择软件')}</option>${apps.map(app => `<option value="${esc(app.app)}" ${selected === app.app ? 'selected' : ''}>${esc(app.name)}${app.connected === false ? ' · ' + I18N.tr('未连接') : ''}</option>`).join('')}</select></label>`;
+  const apps = (fusionWorkspaces.get(computer)?.apps || []).filter(fusionControllerSupported);
+  return `<label>${I18N.tr('主 Agent 所属软件')}<select name="app" required ${disabled ? 'disabled' : ''}><option value="">${I18N.tr('请选择软件')}</option>${apps.map(app => `<option value="${esc(app.app)}" ${selected === app.app ? 'selected' : ''}>${esc(app.name)}${(app.effectiveCapabilities?.controller?.available ?? app.connected) === false ? ' · ' + I18N.tr('未连接') : ''}</option>`).join('')}</select></label>`;
 }
 function paintFusionNew() {
   const draft = fusionNewDraft, computers = fusionComputers();
@@ -424,6 +425,8 @@ document.addEventListener('window-ready', fusionEnsureBoard);
 document.addEventListener('visibilitychange', fusionMarkResultRead);
 function fusionRememberBoard(run) {
   const board = run.board || run, key = fusionStateKey(run.computer, run.id), previous = fusionBoards.get(key);
+  syncNativeCards([run.computer, 'fusion', run.id], new Set((board.nativeInteractions || []).flatMap(attempt =>
+    fusionNativeKeys(attempt).map(id => nativeCardKey(fusionNativeScope(run, attempt), id)))));
   fusionBoards.set(key, { ...board, id: run.id, computer: run.computer, main: run.main, status: run.status,
     overview: run.overview, blockedReason: run.blockedReason });
   if (currentFusionRun()?.id !== run.id || currentFusionRun().computer !== run.computer) return;
@@ -548,12 +551,18 @@ function fusionNativeNode(run, item, container) {
   const node = fusionCardNode(run, 'native:' + item.id, 'fusion-interaction fusion-native-card', container);
   node.dataset.fusionNativeCard = item.id; node.dataset.fusionRun = run.id; node.dataset.fusionComputer = run.computer;
   const signature = JSON.stringify(item);
-  if (node._nativeInteraction !== signature) fusionPreserveSheet(() => {
-    node.innerHTML = `<div class="fusion-dispatch-head"><strong>${I18N.tr('待处理')} · ${I18N.tr('原生交互')}</strong></div>`
-      + `<p class="ovRaw">${esc(OV_AGENT[item.app])} · ${esc(item.goal)}</p>`
-      + (container ? fusionNativeHtml(run, item) : `<details class="fusion-native-details"><summary>${I18N.tr('交互详情')}</summary>${fusionNativeHtml(run, item)}</details>`);
-    node._nativeInteraction = signature;
-  }, node);
+  if (node._nativeInteraction !== signature) {
+    const focus = nativeCardFocus(node);
+    fusionPreserveSheet(() => {
+      const html = fusionNativeHtml(item);
+      node.innerHTML = `<div class="fusion-dispatch-head"><strong>${I18N.tr('待处理')} · ${I18N.tr('原生交互')}</strong></div>`
+        + `<p class="ovRaw">${esc(OV_AGENT[item.app])} · ${esc(item.goal)}</p>`
+        + (container ? html : `<details class="fusion-native-details"><summary>${I18N.tr('交互详情')}</summary>${html}</details>`);
+      node._nativeInteraction = signature;
+      node.nativeAttempt = item;
+    }, node);
+    bindNativeCards(node, fusionNativeScope(run, item), focus);
+  }
   return node;
 }
 function fusionChatRows(items, rows, keepViewport, edge) {
@@ -591,82 +600,124 @@ function fusionChatRows(items, rows, keepViewport, edge) {
   });
 }
 function fusionStateBadge(task) { return `<span class="fusion-state fusion-tone-${task.state}">${esc(fusionTaskStatus(task))}</span>`; }
-function fusionNativeHtml(run, attempt) {
-  const buttons = (attempt.items || []).flatMap(item => item.buttons.map(button =>
-    `<button class="${PRIMARY.test(button.label) ? 'primary' : ''}" data-fusion-native="button" data-attempt="${esc(attempt.attemptId)}" data-binding="${esc(attempt.bindingId)}" data-fusion-item="${esc(item.btnItem)}" data-n="${button.n}" data-action-id="${esc(button.actionId)}" data-label="${esc(button.label)}">${esc(button.label)}</button>`)).join('');
-  const requests = (attempt.requests || []).map(request => `<div class="fusion-task"><p class="ovRaw">${esc(request.text)}</p>`
-    + request.fields.map((field, index) => `<label><span class="ovRaw">${esc(field.label)}</span>${field.options
-      ? `<select data-fusion-field="${index}" data-attempt="${esc(attempt.attemptId)}" data-native-request="${esc(request.id)}"${field.multiple ? ' multiple' : ''}>${field.options.map(option => `<option value="${esc(option.value)}" ${(field.multiple ? field.value.includes(option.value) : field.value === option.value) ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}</select>`
-      : `<input type="${field.type === 'password' ? 'password' : 'text'}" data-fusion-field="${index}" data-attempt="${esc(attempt.attemptId)}" data-native-request="${esc(request.id)}" value="${esc(field.value || '')}">`}</label>`).join('')
-    + request.buttons.map((button, index) => `<button class="${PRIMARY.test(button.label) ? 'primary' : ''}" data-fusion-native="codexRequest" data-attempt="${esc(attempt.attemptId)}" data-binding="${esc(attempt.bindingId)}" data-native-request="${esc(request.id)}" data-n="${index}" ${button.disabled ? 'disabled' : ''}>${esc(button.label)}</button>`).join('') + '</div>').join('');
-  const questions = attempt.questions;
-  const questionKey = esc(JSON.stringify(questions));
-  const questionButton = (label, qi, oi, part, extra = '') => `<button data-fusion-native="question" data-attempt="${esc(attempt.attemptId)}" data-binding="${esc(attempt.bindingId)}" data-qi="${qi}" data-oi="${oi}" data-part="${part}" data-native-request="${esc(questions.id)}" data-question-key="${questionKey}" ${extra}>${esc(label)}</button>`;
-  const questionRows = (questions?.list || []).map((question, qi) => `<div class="fusion-task"><p class="ovRaw">${esc(question.text)}</p>`
-    + question.options.map((option, oi) => option.free ? `<input data-fusion-answer="${qi}:${oi}" data-attempt="${esc(attempt.attemptId)}" value="${esc(option.value || '')}">${questionButton(I18N.tr('填入'), qi, oi, 'option')}` : questionButton(option.label, qi, oi, 'option')).join('') + '</div>').join('');
-  const questionActions = questions?.list?.length ? questionButton(I18N.tr('跳过'), 0, 0, 'skip')
-    + questionButton(I18N.tr('提交'), 0, 0, 'submit', questions.canSubmit ? '' : 'disabled')
-    + (questions.pager ? questionButton('‹', 0, 0, 'prev', questions.canPrev ? '' : 'disabled') + questionButton('›', 0, 0, 'next', questions.canNext ? '' : 'disabled') : '') : '';
-  const openCode = (attempt.openCodeQuestions || []).map(question => openCodeQuestionHtml(question,
-    `data-fusion-opencode data-attempt="${esc(attempt.attemptId)}" data-binding="${esc(attempt.bindingId)}"`)).join('');
+function fusionNativeScope(run, attempt) {
+  return [run.computer, 'fusion', run.id, attempt.attemptId, attempt.bindingId, attempt.native?.threadId || '', attempt.native?.turnId || ''];
+}
+function fusionNativeKeys(attempt) {
+  return [
+    ...(attempt.items || []).map(item => 'button:' + item.btnItem),
+    ...(attempt.requests || []).map(request => 'request:' + request.id),
+    ...(attempt.questions?.list?.length ? [listQuestionKey(attempt.questions)] : []),
+    ...(attempt.openCodeQuestions || []).map(question => 'form:' + question.requestID),
+    ...(attempt.remoteWaiting ? [(attempt.remoteWaiting.kind === 'permission' ? 'remotePermission:' : 'remoteQuestion:') + attempt.remoteWaiting.id] : []),
+  ];
+}
+function fusionRemoteQuestions(waiting) {
+  let questions = waiting.questions;
+  if (!questions && waiting.detail) {
+    // Older peers sent the native form as a bounded JSON preview.
+    try { questions = JSON.parse(waiting.detail); } catch { return null; }
+  }
+  return Array.isArray(questions) && questions.length && questions.every(question =>
+    typeof question?.question === 'string' && (question.options === undefined || Array.isArray(question.options)
+      && question.options.every(option => typeof option === 'string' || typeof option?.label === 'string'))) ? questions : null;
+}
+function fusionNativeHtml(attempt) {
+  const items = (attempt.items || []).map(item => permissionCardHtml('button:' + item.btnItem,
+    item.title || I18N.tr('原生审批'), item.detail, item.buttons.map(button => nativeActionHtml(button.label,
+      `data-fusion-native="button" data-fusion-item="${esc(item.btnItem)}" data-n="${button.n}" data-action-id="${esc(button.actionId)}" data-label="${esc(button.label)}"`,
+      { primary: PRIMARY.test(button.label) })).join(''))).join('');
+  const requests = (attempt.requests || []).map(request => nativeRequestHtml(request,
+    n => `data-fusion-native="codexRequest" data-native-request="${esc(request.id)}" data-n="${n}"`,
+    { choices: attempt.app === 'devin' || request.kind === 'question' })).join('');
+  const qs = attempt.questions;
+  const legacy = qs?.list?.length ? listQuestionHtml(qs, (part, qi = 0, oi = 0) =>
+    `data-fusion-native="question" data-qi="${qi}" data-oi="${oi}" data-part="${part}"`, { pager: !!qs.pager }) : '';
+  const forms = (attempt.openCodeQuestions || []).map(question => openCodeQuestionHtml(question)).join('');
   const waiting = attempt.remoteWaiting;
-  const approval = !waiting ? '' : waiting.kind === 'permission'
-    ? `<div class="fusion-task"><p class="ovRaw">${esc(waiting.detail || '远程权限请求')}</p>
-      <button data-fusion-native="remotePermission" data-attempt="${esc(attempt.attemptId)}" data-binding="${esc(attempt.bindingId)}" data-native-request="${esc(waiting.id)}" data-remote-reply="once">允许一次</button>
-      <button data-fusion-native="remotePermission" data-attempt="${esc(attempt.attemptId)}" data-binding="${esc(attempt.bindingId)}" data-native-request="${esc(waiting.id)}" data-remote-reply="reject">拒绝</button></div>`
-    : `<form class="fusion-task" data-fusion-remote-question data-attempt="${esc(attempt.attemptId)}" data-binding="${esc(attempt.bindingId)}" data-native-request="${esc(waiting.id)}">
-      <p class="ovRaw">${esc(waiting.detail || '远程 Agent 提问')}</p>
-      <label>答案（按问题顺序填写 JSON 二维数组，如 [["确认"]]）<textarea name="remoteAnswers" required rows="3"></textarea></label>
-      <button type="submit">提交给远程 Agent</button></form>`;
-  return buttons + requests + questionRows + questionActions + openCode + approval;
+  if (!waiting) return items + requests + legacy + forms;
+  if (waiting.kind === 'permission') {
+    const attrs = `data-fusion-native="remotePermission" data-native-request="${esc(waiting.id)}"`;
+    const actions = nativeActionHtml(I18N.tr('允许一次'), `${attrs} data-remote-reply="once"`, { primary: true })
+      + nativeActionHtml(I18N.tr('拒绝'), `${attrs} data-remote-reply="reject"`);
+    return items + requests + legacy + forms + permissionCardHtml('remotePermission:' + waiting.id,
+      waiting.permission || I18N.tr('远程权限请求'), waiting.patterns?.join('\n') || waiting.detail, actions);
+  }
+  const questions = fusionRemoteQuestions(waiting);
+  return items + requests + legacy + forms + (questions ? openCodeQuestionHtml({ requestID: waiting.id, questions }, { remote: true })
+    : `<p class="hint" role="status">${I18N.tr('未收到完整的远端问题，请在目标电脑查看')}</p>`);
+}
+function submitFusionNative(card, action, update = false) {
+  const node = card.closest('[data-fusion-native-card]'), { fusionComputer: computer, fusionRun: runId } = node.dataset;
+  const board = fusionBoards.get(fusionStateKey(computer, runId)), previous = node.nativeAttempt;
+  const attempt = board?.nativeInteractions?.find(row => row.attemptId === previous.attemptId && row.bindingId === previous.bindingId);
+  if (!attempt || card.nativeKey !== nativeCardKey(fusionNativeScope(board, attempt), card.dataset.nativeCard)
+      || !fusionNativeKeys(attempt).includes(card.dataset.nativeCard))
+    return nativeCardFeedback(card.nativeKey, 'error', '原生请求已更新，请重新查看');
+  if (nativeCardLocked(nativeCardStates.get(card.nativeKey))) return;
+  const requestId = crypto.randomUUID();
+  nativeCardFeedback(card.nativeKey, 'pending', ['button', 'remotePermission'].includes(action.kind) ? '正在提交审批…' : '正在提交回答…');
+  try {
+    if (sendFusion(computer, { t: 'fusionNative', runId, requestId, attemptId: attempt.attemptId,
+      action: { ...action, bindingId: attempt.bindingId } })) {
+      Object.assign(fusionPending.get(requestId), { nativeKey: card.nativeKey, update });
+      return;
+    }
+  } catch { fusionPending.delete(requestId); }
+  nativeCardFeedback(card.nativeKey, 'error', '连接已断开，操作未发送');
+}
+function settleFusionNative(pending, message) {
+  if (!nativeCardStates.has(pending.nativeKey)) return;
+  const state = message.unknown ? 'unknown' : !message.ok ? 'error' : pending.update ? 'updated' : 'sent';
+  nativeCardFeedback(pending.nativeKey, state, message.message || (message.unknown ? '操作结果未确认，请核对原生请求'
+    : message.ok ? pending.update ? '选项已更新' : '已提交' : '操作提交失败'));
+}
+function disconnectFusionNative(computer) {
+  for (const [requestId, pending] of fusionPending) {
+    if (pending.computer !== computer || !pending.nativeKey) continue;
+    fusionPending.delete(requestId);
+    settleFusionNative(pending, { unknown: true });
+  }
 }
 document.addEventListener('submit', event => {
-  const remote = event.target.closest('form[data-fusion-remote-question]');
-  if (remote) {
-    event.preventDefault();
-    const card = remote.closest('[data-fusion-native-card]');
-    if (!card) return;
-    let answers;
-    try {
-      answers = JSON.parse(remote.elements.remoteAnswers.value);
-      if (!Array.isArray(answers) || !answers.length || answers.some(row => !Array.isArray(row)
-          || row.some(value => typeof value !== 'string'))) throw Error('invalid');
-    } catch { status('远端问题答案必须是非空 JSON 二维字符串数组', false); return; }
-    sendFusion(card.dataset.fusionComputer, { t: 'fusionNative', runId: card.dataset.fusionRun,
-      attemptId: remote.dataset.attempt, action: { kind: 'remoteQuestion', bindingId: remote.dataset.binding,
-        id: remote.dataset.nativeRequest, answers } });
-    return;
-  }
-  const form = event.target.closest('form[data-fusion-opencode]');
-  const card = form?.closest('[data-fusion-native-card]');
-  if (!card) return;
+  const form = event.target.closest('[data-fusion-native-card] [data-opencode-question]');
+  if (!form) return;
   event.preventDefault();
-  const reject = event.submitter?.name === 'reject', answers = openCodeQuestionAnswers(form);
-  if (!reject && answers.some(values => !values.length)) return status(I18N.tr('请回答所有问题'), false);
-  sendFusion(card.dataset.fusionComputer, { t: 'fusionNative', runId: card.dataset.fusionRun, attemptId: form.dataset.attempt,
-    action: { kind: 'opencodeQuestion', bindingId: form.dataset.binding, id: form.dataset.opencodeQuestion, answers, reject } });
+  const card = form.closest('[data-native-card]');
+  const remote = form.hasAttribute('data-remote-question');
+  const reject = !remote && event.submitter?.name === 'reject', answers = openCodeQuestionAnswers(form);
+  if (!reject && answers.some(values => !values.length)) return nativeCardFeedback(card.nativeKey, 'error', '请回答所有问题');
+  submitFusionNative(card, { kind: remote ? 'remoteQuestion' : 'opencodeQuestion', id: form.dataset.opencodeQuestion,
+    answers, ...(!remote && { reject }) });
 });
 function fusionPreserveSheet(paint, surface = null) {
   const root = surface || fusionSurface(), scroll = root.scrollTop;
   const dialogue = root.querySelector('[data-fusion-dialogue]');
   const transcript = dialogue?.open ? dialogue.querySelector('.fusion-content') : null;
-  const drafts = [...root.querySelectorAll('input, textarea, select')].map(input => ({ name: input.name, attempt: input.dataset.attempt, request: input.dataset.nativeRequest, field: input.dataset.fusionField,
-    answer: input.dataset.fusionAnswer, value: questionFieldValue(input), focused: input === document.activeElement, start: input.selectionStart, end: input.selectionEnd }));
-  const detailKey = detail => detail.dataset.fusionAgent ? 'agent:' + detail.dataset.fusionAgent : detail.dataset.fusionAudit || ('fusionRecords' in detail.dataset ? 'records'
-    : 'fusionDialogue' in detail.dataset ? 'dialogue' : detail.querySelector('summary').textContent);
-  const expanded = new Map([...root.querySelectorAll('details')].map(detail => [detailKey(detail), detail.open]));
+  const identify = element => {
+    if (element.closest('[data-native-card]')) return null;
+    const owner = element.closest('[data-fusion-card-key], [data-fusion-work]')?.dataset;
+    const prefix = owner?.fusionCardKey ?? owner?.fusionWork ?? '';
+    const detail = element.tagName === 'DETAILS' ? element : element.tagName === 'SUMMARY' ? element.parentElement : null;
+    if (detail) {
+      const key = detail.dataset.uiKey ?? detail.dataset.fusionAgent ?? detail.dataset.fusionAudit
+        ?? ('fusionRecords' in detail.dataset ? 'records' : 'fusionDialogue' in detail.dataset
+          ? 'dialogue:' + detail.dataset.attempt : detail.querySelector('summary').textContent);
+      return JSON.stringify([prefix, element.tagName, key]);
+    }
+    const key = element.dataset.fusionTask || element.name || element.id;
+    return key ? JSON.stringify([prefix, element.tagName, key]) : null;
+  };
+  const controls = uiControlState(root, identify, element => element.matches('input, textarea, select') ? readNativeInput(element) : undefined);
   paint();
   const next = surface || fusionSurface();
   const nextDialogue = next.querySelector('[data-fusion-dialogue]');
-  if (transcript && nextDialogue?.dataset.binding === dialogue.dataset.binding)
+  if (transcript && nextDialogue?.dataset.binding === dialogue.dataset.binding && nextDialogue.dataset.attempt === dialogue.dataset.attempt)
     nextDialogue.querySelector('.fusion-content').replaceWith(transcript);
-  for (const detail of next.querySelectorAll('details')) detail.open = !!expanded.get(detailKey(detail));
-  for (const input of next.querySelectorAll('input, textarea, select')) {
-    const draft = drafts.find(value => value.name === input.name && value.attempt === input.dataset.attempt && value.request === input.dataset.nativeRequest && value.field === input.dataset.fusionField && value.answer === input.dataset.fusionAnswer);
-    if (!draft) continue;
-    setQuestionFieldValue(input, draft.value);
-    if (draft.focused) { input.focus({ preventScroll: true }); if (draft.start != null && input.setSelectionRange) input.setSelectionRange(draft.start, draft.end); }
-  }
+  restoreUiControls(next, controls, identify, (field, value) => {
+    if (field.tagName !== 'SELECT' || field.multiple || [...field.options].some(option => option.value === value))
+      writeNativeInput(field, value);
+  });
   next.scrollTop = scroll;
 }
 function showFusionAttention(run, key) {
@@ -721,9 +772,9 @@ function showFusionTasks(run) {
         return latest ? group(agent.id, agent.label, latest.app, [latest.model, latest.effort].filter(Boolean).join(' · '), tasks) : '';
       }).join('')}${run.tasks.some(task => task.executor === 'main') ? group('history-main', I18N.tr('历史主 Agent 执行'), run.main.app, '', run.tasks.filter(task => task.executor === 'main').sort((a, b) => b.updated - a.updated)) : ''}</div>`
       + (!run.tasks.length ? `<p class="hint">${I18N.tr('还没有子任务，主 Agent 可以直接完成简单需求。')}</p>` : '')
-      + `<details class="fusion-work-items"><summary>${I18N.tr('工作项')} · ${run.works.length}</summary>${run.works.map(work => {
+      + `<details class="fusion-work-items" data-ui-key="fusion-work-items"><summary>${I18N.tr('工作项')} · ${run.works.length}</summary>${run.works.map(work => {
         const plan = work.plans.find(row => row.id === work.planId);
-        return `<section class="fusion-task"><h4 class="ovRaw">${esc(work.title)} · ${esc(fusionStatus(work.status))}</h4><p class="ovRaw">${esc(work.goal)}</p><p class="hint ovRaw">${esc(work.project.root)}</p>`
+        return `<section class="fusion-task" data-fusion-work="${esc(work.id)}"><h4 class="ovRaw">${esc(work.title)} · ${esc(fusionStatus(work.status))}</h4><p class="ovRaw">${esc(work.goal)}</p><p class="hint ovRaw">${esc(work.project.root)}</p>`
           + (plan ? `<details><summary>${I18N.tr('方案与完成标准')}</summary><p class="ovRaw">${esc(plan.summary)}</p>${fusionPlanDetails(plan)}</details>` : '')
           + work.deliveries.map(delivery => fusionAuditHtml('delivery', { workId: work.id, index: delivery.index }, I18N.tr('交付与证据') + ' · ' + delivery.summary)).join('')
           + `<div class="fusion-actions"><button data-fusion-answer-work="${esc(work.id)}">${I18N.tr('补充需求')}</button><button data-fusion-stop data-work="${esc(work.id)}">${I18N.tr('停止这项工作')}</button></div></section>`;
@@ -863,10 +914,16 @@ function receiveFusion(message, link) {
     }
     return false;
   }
-  if (!['fusionWorkspace', 'fusionCreated', 'fusionState', 'fusionUpdate', 'fusionError', 'fusionContent', 'fusionInputDone'].includes(message.t)) return false;
+  if (!['fusionWorkspace', 'fusionCreated', 'fusionState', 'fusionUpdate', 'fusionError', 'fusionContent', 'fusionInputDone', 'fusionNativeDone'].includes(message.t)) return false;
   const computer = link.computer.id;
   if (!link.authed || message.computer !== computer) return true;
-  const pending = fusionPending.get(message.requestId); fusionPending.delete(message.requestId);
+  const pending = fusionPending.get(message.requestId);
+  if (pending && (pending.computer !== computer || pending.nativeKey && message.runId !== pending.runId)) return true;
+  fusionPending.delete(message.requestId);
+  if (message.t === 'fusionNativeDone' || message.t === 'fusionError' && pending?.nativeKey) {
+    if (pending?.nativeKey && message.runId === pending.runId) settleFusionNative(pending, message);
+    return true;
+  }
   const projectActive = pending?.projectOwner && sheetKind === 'projects' && projectSheetOwner()?.requestId === pending.projectOwner.requestId;
   const ownerActive = fusionViewOwner && pending?.ownerId === fusionViewOwner.requestId;
   if (message.t === 'fusionError') {
@@ -940,7 +997,7 @@ function receiveFusion(message, link) {
 document.addEventListener('click', event => {
   if (event.defaultPrevented) return;
   const button = event.target.closest('[data-fusion-fold], [data-fusion-collapse], [data-fusion-relations], [data-fusion-retry], [data-fusion-new], [data-fusion-new-input], [data-fusion-board-tasks], [data-fusion-open], [data-fusion-config], [data-fusion-tasks], [data-fusion-task], [data-fusion-prepare], [data-fusion-confirm], [data-fusion-stop], [data-fusion-resume], [data-fusion-native], [data-fusion-content], [data-fusion-answer-work], [data-fusion-locate], [data-fusion-option], [data-fusion-attention]');
-  if (!button || button.disabled) return;
+  if (!button || button.matches(':disabled')) return;
   const surface = button.closest('[data-fusion-run]');
   const computer = button.dataset.computer || surface?.dataset.fusionComputer || currentComputer()?.id;
   const runId = surface?.dataset.fusionRun || currentFusionRun()?.id, run = fusionRunFor(computer, runId);
@@ -984,17 +1041,21 @@ document.addEventListener('click', event => {
   }
   if ('fusionAnswerWork' in button.dataset) return readFusionView(computer, runId, 'input', { workId: button.dataset.fusionAnswerWork, taskId: button.dataset.task, questionId: button.dataset.question });
   if ('fusionNative' in button.dataset) {
-    const action = { kind: button.dataset.fusionNative, bindingId: button.dataset.binding, item: button.dataset.fusionItem,
-      actionId: button.dataset.actionId, label: button.dataset.label, n: Number(button.dataset.n), id: button.dataset.nativeRequest };
-    const nativeCard = button.closest('[data-fusion-native-card]');
-    if (action.kind === 'remotePermission') action.reply = button.dataset.remoteReply;
-    if (action.kind === 'codexRequest') action.fields = [...nativeCard.querySelectorAll('[data-fusion-field]')].filter(input => input.dataset.nativeRequest === action.id).map(input => ({ n: Number(input.dataset.fusionField), value: questionFieldValue(input) }));
-    if (action.kind === 'question') {
-      Object.assign(action, { qi: Number(button.dataset.qi), oi: Number(button.dataset.oi), part: button.dataset.part, questionKey: button.dataset.questionKey });
-      const input = [...nativeCard.querySelectorAll('[data-fusion-answer]')].find(input => input.dataset.fusionAnswer === `${action.qi}:${action.oi}`);
-      if (input) action.text = input.value;
+    const card = button.closest('[data-native-card]'), attempt = button.closest('[data-fusion-native-card]').nativeAttempt;
+    const { fusionNative: kind, fusionItem: item, actionId, label, n, nativeRequest: id, remoteReply, qi, oi, part } = button.dataset;
+    const action = { kind };
+    if (kind === 'button') Object.assign(action, { item, actionId, label, n: Number(n) });
+    if (kind === 'remotePermission') Object.assign(action, { id, reply: remoteReply });
+    if (kind === 'codexRequest') Object.assign(action, { id, n: Number(n), fields: questionRequestFields(card) });
+    if (kind === 'question') {
+      const questions = attempt.questions;
+      const input = part === 'text' ? card.querySelector('[data-qtext]')
+        : card.querySelector(`input[data-qi="${qi}"][data-oi="${oi}"]`);
+      Object.assign(action, { id: questions.id || listQuestionKey(questions), qi: Number(qi), oi: Number(oi),
+        part, questionKey: JSON.stringify(questions), ...(input && { text: input.value }) });
+      if (part === 'text' && !action.text?.trim()) return;
     }
-    sendFusion(computer, { t: 'fusionNative', runId, attemptId: button.dataset.attempt, action });
+    submitFusionNative(card, action, ['option', 'prev', 'next'].includes(part));
   }
 });
 document.addEventListener('keydown', event => {

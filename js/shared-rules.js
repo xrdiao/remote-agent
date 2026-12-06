@@ -6,6 +6,11 @@ globalThis.RemoteAgentRules = (() => {
   const previewImageTypes = { ...imageTypes, '.svg': 'image/svg+xml', '.bmp': 'image/bmp' };
   const uploadAccept = [...documentExtensions, ...textExtensions].map(ext => '.' + ext).join(',');
   const uploadDocument = name => [...documentExtensions, ...textExtensions].some(ext => String(name).toLowerCase().endsWith('.' + ext));
+  const settingCommands = Object.freeze({
+    openMenu: 'menu', fusionOptions: 'menu', codexChat: 'menu', pickMenu: 'mutation', fusionPick: 'mutation',
+    toggleMax: 'mutation', settings: 'settings', toggleSetting: 'settings', codexInstructions: 'settings',
+    params: 'params', pickParam: 'params',
+  });
   const desktopAction = (message, app, mode) => {
     if (['overviewManage', 'saveComputerFile', 'computerFileAction', 'newTerminal', 'closeTerminal'].includes(message.t)) return true;
     if (app === 'fusion') return false;
@@ -57,6 +62,6 @@ globalThis.RemoteAgentRules = (() => {
   const normalizeReceiptText = value => (value || '').replace(/\s+/g, ' ').trim();
   const withoutAttachmentLabels = value => (value || '').replace(/(?:^|\n)\[(?:图片|附件) \d+\](?:\n\[(?:图片|附件) \d+\])*$/, '');
   const transferDigestBlockSize = 1024 * 1024;
-  return { desktopAction, parseAgentRef, parseSessionRef, isLocalFileReference, codeBlockHtml, notificationTarget, notificationKey, transferDigestBlockSize,
+  return { desktopAction, settingCommands, parseAgentRef, parseSessionRef, isLocalFileReference, codeBlockHtml, notificationTarget, notificationKey, transferDigestBlockSize,
     titleParts, cleanWindowTitle, parseWindowTitle, normalizeReceiptText, withoutAttachmentLabels, textExtensions, documentExtensions, imageTypes, previewImageTypes, uploadAccept, uploadDocument };
 })();

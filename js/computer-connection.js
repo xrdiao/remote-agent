@@ -165,6 +165,7 @@ async function openComputerSocket(computer, relay) {
       error: [link.error, 'WebSocket 关闭码 ' + event.code, link.closeSource || 'transport', new Date().toISOString(),
         `lastRx ${link.lastRx ? Date.now() - link.lastRx : 0}ms`].filter(Boolean).join(' · ') };
     ovRender();
+    disconnectFusionNative(expectedId);
     if (link.closed) link.closed(event);
     else disconnectPendingSends(expectedId);
     waitFileSave(expectedId);
@@ -189,6 +190,7 @@ function authenticateComputerSocket(link, m, { computer, relay, socket, expected
   }
   link.phase = m.id !== expectedId ? 'identity' : m.ok ? 'ready' : 'auth';
   if (link.authed) {
+    socket.settingsContract = m.settingsContract;
     link.retryFailures = 0; link.retryProbe = false;
     socket.sendCommand = signedCommands(socket, '/ws', m.commandSession, error => {
       if (current()) { link.error = error.message; closeSocket(socket, 'proof'); }

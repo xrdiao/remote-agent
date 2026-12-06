@@ -528,7 +528,21 @@ function onSaved(m) {
   if (!submitted || m.requestId !== submitted.requestId || m.path !== submitted.path || (m.host || '') !== submitted.host) return;
   finishFileSave();
   if (!viewing || fileRequestId !== submitted.viewRequestId || viewing.path !== submitted.path || (viewing.host || '') !== submitted.host) return;
-  if (!m.ok) return fileSaveStatus(submitted, m.error || '保存失败', false);
+  if (!m.ok) {
+    if (!['file_version_conflict', 'file_version_required'].includes(m.code)) return fileSaveStatus(submitted, m.error || '保存失败', false);
+    editorStatus('电脑上的文件已变化。草稿仍在编辑框中，复制草稿后可重新打开文件比对。', false);
+    const copy = document.createElement('button');
+    copy.textContent = I18N.tr('复制草稿');
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText($('vEditBox').value);
+        copy.textContent = I18N.tr('已复制');
+      } catch { copy.textContent = I18N.tr('请手动复制编辑框内容'); }
+    };
+    $('vStatus').append(' ', copy);
+    return;
+  }
+  viewing.sha256 = m.sha256;
   viewing.text = editBase = submitted.text;
   viewing.hl = null;
   viewing.size = m.size;
@@ -570,7 +584,7 @@ function saveEdit() {
   $('vEdit').disabled = true;
   fileSaveStatus(submitted, '正在保存…');
   const message = { t: conversation ? 'saveFile' : 'saveComputerFile', requestId: submitted.requestId,
-    path: submitted.path, text: submitted.text, ...(conversation ? { sel: source.selection, host: submitted.host, root: source.root } : {}) };
+    path: submitted.path, text: submitted.text, expected_sha256: viewing.sha256, ...(conversation ? { sel: source.selection, host: submitted.host, root: source.root } : {}) };
   if (!desktopAction(message)) return link.send(message);
   sendDesktopOperation(message, source.computerId, link.socket, {
     device: source.deviceId, resultType: 'saved',

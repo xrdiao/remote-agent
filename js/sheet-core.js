@@ -1,7 +1,62 @@
 /* Shared sheet lifecycle and confirmation */
 
 let sheetKind = null;
-let sheetAnchor = null;
+let sheetAnchor = null, sheetTrigger = null, sheetIdentity = '', sheetEpoch = 0;
+const sheetLifecycles = new Map(), sheetBackground = new Set();
+const sheetFocusable = 'button:not(:disabled), a[href], input:not(:disabled):not([type=hidden]), select:not(:disabled), textarea:not(:disabled), summary, [tabindex="0"]';
+
+function registerSheetLifecycle(kind, hooks) {
+  if (!sheetLifecycles.has(kind)) sheetLifecycles.set(kind, []);
+  sheetLifecycles.get(kind).push(hooks);
+}
+function sheetLifecycle(phase, from, to) {
+  for (const kind of ['*', from]) for (const hooks of sheetLifecycles.get(kind) || []) hooks[phase]?.(from, to);
+}
+function sheetBackgroundInert(modal) {
+  if (modal) {
+    for (const element of document.body.children) {
+      if (element.id === 'sheet' || element.id === 'shade' || element.inert
+          || ['SCRIPT', 'STYLE', 'LINK', 'TEMPLATE'].includes(element.tagName)) continue;
+      element.inert = true;
+      sheetBackground.add(element);
+    }
+  } else {
+    for (const element of sheetBackground) element.inert = false;
+    sheetBackground.clear();
+  }
+}
+function uiControlState(root, identify, read = null) {
+  const controls = new Map();
+  for (const element of root.querySelectorAll('button, a, input, select, textarea, details, summary, [tabindex]')) {
+    const key = identify(element);
+    if (key == null) continue;
+    const focused = element === document.activeElement;
+    const value = read?.(element);
+    if (focused || value !== undefined || element.tagName === 'DETAILS') controls.set(key, {
+      focused, value, open: element.tagName === 'DETAILS' ? element.open : undefined,
+      start: element.selectionStart, end: element.selectionEnd, direction: element.selectionDirection,
+    });
+  }
+  return controls;
+}
+function restoreUiControls(root, controls, identify, write = null) {
+  let focused = false;
+  for (const element of root.querySelectorAll('button, a, input, select, textarea, details, summary, [tabindex]')) {
+    const state = controls.get(identify(element));
+    if (!state) continue;
+    if (state.open !== undefined) element.open = state.open;
+    if (state.value !== undefined) write?.(element, state.value);
+    if (state.focused && !element.disabled && element.getClientRects().length) {
+      element.focus({ preventScroll: true });
+      if (state.start != null) element.setSelectionRange(state.start, state.end, state.direction);
+      focused = true;
+    }
+  }
+  return focused;
+}
+function sheetControlKey(element) {
+  return element.dataset.uiKey || (element.id ? '#' + element.id : null);
+}
 
 function readSheetAnchor(anchor) {
   if (!anchor) return null;
@@ -36,46 +91,63 @@ function positionSheetPopover(sheet, anchor) {
 }
 
 function openSheet(kind, content, options = {}) {
-  if (sheetKind === 'phone-control' && kind !== 'phone-control') closePhoneControl();
-  if (!['agents', 'agent-actions', 'projects', 'project-trust', 'computer-files'].includes(kind)) projectEntry = null;
-  if (kind !== 'ask') askDone?.(false);
-  if (kind !== 'agents') pendingProjectReveal = null;
-  if (sheetKind === 'devices' && kind !== 'devices') deviceInviteGeneration++;
-  cancelDocs();
-  if (kind !== 'menu') { cancelAnimationFrame(menuRefreshFrame); menuPending = null; }
-  if (kind !== 'devices') clearTimeout(deviceListTimer);
-  const leavingVoice = sheetKind === 'local-voice' && kind !== 'local-voice';
+  const previous = sheetKind;
+  const identity = options.identity ?? kind;
+  const sameSurface = previous === kind && sheetIdentity === identity;
+  if (!sameSurface) {
+    sheetEpoch++;
+    sheetLifecycle('leave', previous, kind);
+  }
+  sheetLifecycle('render', previous, kind);
   const sheet = $('sheet');
   const shade = $('shade');
   const wasPopover = sheet.dataset.placement === 'popover';
   if (!document.body.classList.contains('wide') || options.placement === 'sheet') sheetAnchor = null;
   else if (options.placement === 'popover') sheetAnchor = readSheetAnchor(options.anchor);
   else if (sheetKind !== kind) sheetAnchor = null;
-  const freshContent = !sheet.classList.contains('open') || sheetKind !== kind;
-  const navScroll = sheetKind === kind ? sheet.querySelector('.codexSettingsNav')?.scrollLeft : 0;
+  const freshContent = !sheet.classList.contains('open') || !sameSurface;
+  if (!previous) {
+    const trigger = options.anchor?.isConnected ? options.anchor : sheetAnchor?.element || document.activeElement;
+    sheetTrigger = trigger !== document.body && !sheet.contains(trigger) ? trigger : null;
+  } else if (options.anchor && sheetAnchor?.element) sheetTrigger = sheetAnchor.element;
+  const ownedFocus = sheet.contains(document.activeElement);
+  const identify = options.controlKey || sheetControlKey;
+  const controls = !freshContent && uiControlState(sheet, identify, options.readControl);
+  const navScroll = sameSurface ? sheet.querySelector('[data-ui-hscroll]')?.scrollLeft : 0;
   const swap = !wasPopover && !sheetAnchor && sheet.classList.contains('open') && sheetKind && sheetKind !== kind
     && !matchMedia('(prefers-reduced-motion: reduce)').matches;
   const h0 = swap ? sheet.offsetHeight : 0;
   sheetKind = kind;
-  if (kind !== 'windows') delete sheet._winSig;
+  sheetIdentity = identity;
   sheet.dataset.kind = kind;
   if (sheetAnchor) {
     if (!wasPopover) sheet.classList.remove('open');
     sheet.dataset.placement = shade.dataset.placement = 'popover';
-    sheet.tabIndex = -1;
   } else if (wasPopover) {
     delete sheet.dataset.placement;
     delete shade.dataset.placement;
     sheet.style.removeProperty('--popover-width');
     sheet.style.removeProperty('--popover-height');
     sheet.style.left = sheet.style.top = sheet.style.transformOrigin = '';
-    sheet.removeAttribute('tabindex');
   }
-  const focusPopover = sheetAnchor && (freshContent || !wasPopover || sheet.contains(document.activeElement));
   if (Array.isArray(content)) sheet.replaceChildren(...content);
   else sheet.innerHTML = content;
-  const nav = sheet.querySelector('.codexSettingsNav');
+  const nav = sheet.querySelector('[data-ui-hscroll]');
   if (nav) nav.scrollLeft = navScroll || 0;
+  const heading = sheet.querySelector('h3');
+  sheet.setAttribute('role', 'dialog');
+  if (heading) {
+    heading.id ||= 'sheet-title';
+    sheet.setAttribute('aria-labelledby', heading.id);
+    sheet.removeAttribute('aria-label');
+  } else {
+    sheet.removeAttribute('aria-labelledby');
+    sheet.setAttribute('aria-label', I18N.tr('操作面板'));
+  }
+  if (sheetAnchor) sheet.removeAttribute('aria-modal');
+  else sheet.setAttribute('aria-modal', 'true');
+  sheet.inert = false;
+  sheet.tabIndex = -1;
   if (sheetAnchor) positionSheetPopover(sheet, sheetAnchor);
   if (swap) {
     // Kind changed while open: grow to the new height and fade the fresh content in.
@@ -95,30 +167,26 @@ function openSheet(kind, content, options = {}) {
   // Reusing the same sheet DOM retained the previous menu's scrollTop.
   // A freshly opened menu could place its first action behind the sticky header.
   if (freshContent || kind === 'agents') sheet.scrollTop = 0;
-  if (focusPopover) sheet.focus({ preventScroll: true });
-  if (leavingVoice) scheduleVoiceWarmup();
+  sheetBackgroundInert(!sheetAnchor);
+  if ((!controls || !restoreUiControls(sheet, controls, identify, options.writeControl)) && (freshContent || ownedFocus))
+    sheet.focus({ preventScroll: true });
 }
-function closeSheet() {
-  if (sheetKind === 'phone-control') closePhoneControl();
-  projectEntry = null;
-  askDone?.(false);
-  agentActionTarget = null;
-  pendingProjectReveal = null;
-  cancelDocs();
-  cancelAnimationFrame(menuRefreshFrame);
-  clearTimeout(deviceListTimer);
-  const leavingVoice = sheetKind === 'local-voice';
-  if (sheetKind === 'settings') send({ t: 'closeDesktopSettings' });
-  if (sheetKind === 'devices') { deviceRemoval = []; deviceInviteGeneration++; }
-  menuRequest++;
-  menuPending = null;
-  if (sheetKind === 'codex-settings') { codexSettingsRequest++; status(''); }
-  sheetAnchor = null;
-  sheetKind = null; menuSheetKind = '';
-  delete $('sheet')._winSig;
-  $('shade').classList.remove('open');
-  $('sheet').classList.remove('open');
-  if (leavingVoice) scheduleVoiceWarmup();
+function closeSheet({ restoreFocus = true } = {}) {
+  if (!sheetKind) return;
+  const previous = sheetKind;
+  const sheet = $('sheet'), shade = $('shade'), trigger = sheetTrigger;
+  sheetEpoch++;
+  sheetKind = null;
+  sheetIdentity = '';
+  sheetAnchor = sheetTrigger = null;
+  shade.classList.remove('open');
+  sheet.classList.remove('open');
+  sheet.inert = true;
+  sheet.removeAttribute('aria-modal');
+  sheetBackgroundInert(false);
+  sheetLifecycle('leave', previous, null);
+  if (restoreFocus && !sheetKind && trigger?.isConnected && !trigger.disabled)
+    trigger.focus({ preventScroll: true });
 }
 
 $('shade').onclick = () => { closeSheet(); };
@@ -128,17 +196,31 @@ function dismissSheetPopover() {
 window.addEventListener('resize', dismissSheetPopover);
 window.visualViewport?.addEventListener('resize', dismissSheetPopover);
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || !sheetAnchor) return;
-  const { element } = sheetAnchor;
-  event.preventDefault();
-  event.stopPropagation();
-  closeSheet();
-  if (element?.isConnected) element.focus({ preventScroll: true });
+  if (!sheetKind || event.defaultPrevented || event.isComposing) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeSheet();
+    return;
+  }
+  if (event.key !== 'Tab' || sheetAnchor) return;
+  const sheet = $('sheet');
+  const stops = [...sheet.querySelectorAll(sheetFocusable)].filter(element => element.getClientRects().length && !element.closest('[inert]'));
+  const first = stops[0], last = stops.at(-1), active = document.activeElement;
+  if (!first || !stops.includes(active) || active === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last || sheet : first || sheet).focus({ preventScroll: true });
+  }
 }, { capture: true });
+document.addEventListener('focusin', event => {
+  if (sheetKind && sheetAnchor && !$('sheet').contains(event.target)) closeSheet({ restoreFocus: false });
+});
 
 // Confirmation for anything that interrupts the Agent or throws work away; resolves false if dismissed.
 let askDone = null;
-const confirmationScope = () => [currentComputer()?.id || '', viewSel, mode].join('|');
+registerSheetLifecycle('phone-control', { leave: () => closePhoneControl() });
+registerSheetLifecycle('ask', { leave: () => askDone?.(false) });
+const confirmationScope = () => JSON.stringify([currentComputer()?.key, connGen, viewSel, mode]);
 function ask(question, ok = '确定', scoped = false, alternate = '') {
   askDone?.(false);
   const owner = scoped ? confirmationScope() : '';
@@ -161,8 +243,3 @@ function ask(question, ok = '确定', scoped = false, alternate = '') {
 }
 // Buttons on Cursor's own cards that stop, reject or discard work.
 const RISKY = /^(stop|reject|deny|undo|discard|revert|cancel|delete|remove|停止|拒绝|撤销|丢弃|取消|删除)/i;
-
-function cancelDocs() {
-  docsPending = null;
-  finishPending(['正在读取项目文件…']);
-}

@@ -22,22 +22,19 @@ function send(obj, target) {
     const name = agentNames[String(obj.id || '').split(':')[0]];
     if (name) $('titleText').textContent = name + '…';
   }
-  if (obj.t === 'openMenu') {
-    obj.requestId = ++menuRequest;
-    menuPending = { requestId: obj.requestId, kind: obj.kind, sel: viewSel };
-  }
-  if (obj.t === 'pickMenu' && (['model', 'effort', 'fast'].includes(obj.kind) || obj.kind === 'permission' && permissionMenuReceipt())) {
-    clearSwitchWatch();
-    obj.requestId = ++menuPickRequest;
-    modelSwitchRequest = { requestId: obj.requestId, sel: viewSel };
-    status(obj.kind === 'fast' ? '设置中…' : '切换中…');
-  }
   if (obj.t === 'docs') {
     obj.requestId = ++docsRequest;
     docsPending = { id: obj.requestId, sel: viewSel, computer: currentComputer()?.id || '' };
   }
-  if (currentApp === 'codex' && ['settings', 'codexInstructions'].includes(obj.t)) obj.requestId = ++codexSettingsRequest;
   if (ws && ws.readyState === 1 && authed) {
+    const scopedPick = obj.t === 'pickMenu' && (['model', 'effort', 'fast'].includes(obj.kind)
+      || obj.kind === 'permission' && permissionMenuReceipt());
+    if (scopedPick) {
+      clearSwitchWatch();
+      status(obj.kind === 'fast' ? '设置中…' : '切换中…');
+    }
+    if (Object.hasOwn(RemoteAgentRules.settingCommands, obj.t)
+        && (obj.t !== 'pickMenu' || scopedPick || ws.settingsContract === 1) && !trackSettingsCommand(obj)) return false;
     if (obj.t === 'send' && obj.submit !== false) {
       obj.operationId ||= crypto.randomUUID();
       const computer = currentComputer();
