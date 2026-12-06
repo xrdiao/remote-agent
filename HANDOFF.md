@@ -1,9 +1,13 @@
 # Remote Agent 当前交接
 
-## 当前候选 v599
+## 当前候选 v600
 
-- 开发树 `~/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`，承接 v598 的 `dcfa05eb`。正式目录在 `feature/ra-peer-tasks` 的 `b6a0e6e7`，源码 v596。本轮交付为候选，执行环境无法只读确认正式 3939 的运行版本。
-- 候选产品指纹 `3e8fe9495fb502e683798ab9b639a9e08e6bd063fe4afd8ecf5c58d9f9fb5ade`。APP_VERSION、Service Worker 和资源查询串均为 v599。静态冻结检查全过，全量隔离回归 672 通过、0 失败、2 条沿用既有跳过。直接原生导入 37 → 35，其中 MCP 2 → 0。arch 的应用分支和动作检查通过。见[冻结指纹](_shots/optimization-batch3/freeze.json)、[架构对照](_shots/optimization-batch3/architecture.json)和[回归](_shots/optimization-batch3/regression-final.log)。
+- 开发树 `~/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`，基于 v599 的 `d30a6405`。lihe 正式目录仍在 `feature/ra-peer-tasks` 的 `b6a0e6e7`（源码 v596）。本轮只交付候选，未切换正式服务。
+- `aeaf2aec` 分离文件大小、预览预算和编辑版本。签名 peer 请求最多读取 32 KiB，PWA 完整 UTF-8 快照才提供编辑版本，MCP 切片保留全文件摘要并标明是否可编辑。PWA 与 MCP 沿用原子版本检查。
+- `d3489357` 分离表单请求、逻辑字段和 DOM 实例身份。Fusion 主卡与详情卡同步草稿时有独立 radio 组。ACP、Codex 和 Devin 桌面共用 schema 子集，非法答案在原生提交前拒绝。ACP 已提交卡片保留到原生确认。
+- `cc20a9f1` 由 WebSocket 调度统一关联 Fusion 和普通设置回包。电脑、会话、连接、导航及 Sheet 生命周期共同决定缓存与显示。Fusion 修改结果和菜单重读分开，旧中继继续使用有归属的兼容路径。见[公共交互与文件契约](docs/refactor/external-contracts.md#公共交互与文件契约)。
+- 前端资源统一 v600。产品指纹 `51561595c0c74ebc32dee9cc9780d78a7eccb49f3102d94116fef6c3bf767a89`。静态冻结检查全过，arch 5／35／24，全量隔离回归 682 通过、0 失败，沿用 2 项跳过。见[冻结指纹](_shots/public-interactions/freeze.json)和[回归记录](_shots/public-interactions/regression.log)。
+- [配对 Chrome 与回环中继](_shots/public-interactions/browser.tap)覆盖两种 Fusion 模型菜单、关闭或重开后迟到回包、模型写入后读回失败、双镜像表单与 PWA/MCP 保存冲突。真实 MCP HTTP 完成 ACP 校验拒绝及后续原生确认流程，ACP 与桌面端均使用协议夹具。正式环境的原生模型写入、跨机现场及 Windows 文件助手仍待实测。
 
 ## 三批提交与证据
 
@@ -15,7 +19,6 @@
 
 - 驱动、Registry 和 Fusion 从公共模块读取任务契约。MCP 继续做入口授权、参数转换和结果投影。Devin、Grok、Antigravity 共享 ACP 消息、工具和设置归并，沿用持久队列。原生轮次 ID、取消确认和 Claude SDK 队列边界保留。
 - ACP 详细能力报告含已选执行器和版本观察来源。原任务或操作的诊断记录失败阶段、退出码、信号、RPC 编号与最多八个分类 stderr 标签。路径、凭据和正文留在原生端。
-- 设置回包按电脑、传输和会话、连接代次及界面身份校验。旧中继未带请求 ID 时串行处理。旧回包挂起时界面提示重试或重新连接。问答刷新保留同一请求草稿。关闭 Sheet 后焦点回到触发控件。
 - 能力详细调用兼容 `{view:"detail",include_sessions:true}`。旧 `window_id=backend` 继续可用，省略时后台可自动复用。MCP API 版本 `1`，Action SHA-256 `d1d330d1b971b0246583e0dae309dbc5a25000eafb1397cbd41b7c9646c2b063`，服务端构建 SHA-256 `b56f078cfc985145645f830d96e5a1f571715e15addcb5ac540efb8488b000f2`。客户端通过重新调用 `tools/list` 和 `ra_read.describe` 刷新缓存。无状态 HTTP 不承诺推送工具变更。见[协议说明](docs/integrations/ra-mcp.md)。
 - 原生端仍使用协议夹具。真实账号的设置写入、跨机审批、生产 Fusion 全链路、Windows 文件助手以及外部客户端缓存刷新尚无本轮实测。获准上线后，按 AGENTS 流程核对在途任务、执行可回滚加载并验收这些入口。
 

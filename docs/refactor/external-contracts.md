@@ -139,3 +139,9 @@ Desktop 历史列表可以识别同一个原生 Local ID。ACP 创建的会话�
 桌面驱动在 CDP 窗口首次连接和 renderer 重建时进行只读检查。Codex App Server 从现有握手、RPC 回执和服务端请求读取事实。OpenCode 复用健康检查、HTTP 读取和 SSE 响应。Claude 检查已加载的 SDK 导出，通过已选定的 CLI 执行一次 `--version`，并从已有 Query 和初始化帧补齐动态接口。探测不会创建原生会话、填写草稿或发送试探消息。
 
 `version_status` 分为 `verified`、`unverified`、`unavailable`。只有表中有明确版本与实机证据的动作会出现在 `verified_actions`。未验证版本继续使用原有操作路径。确认接口缺失或变形、读到未验证版本时，在中继日志寻找 `[native-compatibility:` 前缀。日志包含版本、动作和接口名，不包含原生响应正文、提示词或认证内容。派发仍以同次回执中的 `actions`、原生归属和原生审批为准。
+
+## 公共交互与文件契约
+
+- PWA 从 WebSocket 鉴权回包协商 `settingsContract: 1`。设置命令携带 `requestId` 和 `sel`。调度器核对会话绑定，将 Adapter 发出的菜单、设置和参数归入同一个 `settingsResult`。界面按电脑、会话、连接代次、导航和 Sheet 身份验收。Fusion 写入回执与后续模型菜单读取分别结算。旧客户端继续接收原类型，旧中继的无 ID 设置和参数按连接串行处理。缺少归属的旧 Fusion 子菜单需要更新中继。
+- 原生表单以会话或 Fusion 绑定、原生轮次和请求 ID 保存草稿。镜像各有独立 DOM 单选组，逻辑字段按序号同步。共享转换器声明并验证支持的 elicitation schema 子集，涵盖数值范围、Unicode 字符长度、pattern、必填字段、选项类型与数组数量。其他校验关键字走原生界面，保留拒绝和取消。ACP 发出响应后等待原生活动确认，期间禁用重复提交。
+- 文件快照以同一文件描述符的实际大小与字节内容为准。PWA 文本预览最多 512 KiB，完整 UTF-8 编辑快照带 SHA-256。边界截断会舍弃半个 UTF-8 字符且不带编辑版本。Peer 保留 32 KiB 独立预算以及原有签名和路径范围。MCP 继续检查授权路径和链接，保留全文件摘要以核对版本。保存沿用公共原子版本检查。

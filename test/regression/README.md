@@ -8,3 +8,10 @@
 These fixtures were collected from the `_shots/` rounds of 2026-12-01..03 (latest version of each family) and adjusted only where the product intentionally changed afterwards; every adjustment carries a comment at the changed assertion. No network, no real credentials, no live CDP: `fixture-guard.mjs` enforces that.
 
 Real-machine acceptance (paired browser, official clients, Fusion end-to-end) is still `npm run qa:browser` and is not replaced by this suite.
+
+`browser-public-interactions.mjs <candidate> <conflict-screenshot.png>` runs the
+signed settings round trip, mirrored native forms, and PWA/MCP save conflict
+against a paired Chrome profile and an ephemeral loopback relay. Run it with
+an empty `HOME` created by `mktemp -d /tmp/.test-raopt-live-XXXXXX`. Native
+desktop and ACP replies are fixtures. The script closes the temporary relay
+and Chrome. Remove the throwaway HOME after the run.
