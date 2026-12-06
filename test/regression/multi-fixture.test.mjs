@@ -270,7 +270,7 @@ test('sixth production Registry loads two address forms, exact signal scope and 
     assert(catalog.apps[app].available && catalog.ready);
     assert((await ok('read', 'list_agents', {})).agents.some(agent => agent.app === app && agent.ready));
     assert.equal((await ok('read','list_sessions',{app})).sessions.length, 2);
-    const capacity = (await ok('read','list_dispatch_capacity',{app})).capacity[0];
+    const capacity = (await ok('read','list_dispatch_capacity',{app, detail: true})).capacity[0];
     assert.equal(capacity.in_use, 2);
     assert.equal(capacity.holders.flatMap(group => group.entries).filter(holder => holder.thread_id === raw).length, 2);
 

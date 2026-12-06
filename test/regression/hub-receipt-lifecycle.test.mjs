@@ -1,3 +1,4 @@
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -139,7 +140,7 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
   }
   const call = (tool, action, params) => rpc('tools/call', { name: tool, arguments: { action, computer_id: target, params } });
   const viaPeer = (tool, action, params) => adapters[0].invokePeer(device, { tool, action, computer_id: target, params });
-  const status = (invoke, params) => invoke('ra_read', 'operation_status', params).then(packet => packet.structuredContent);
+  const status = (invoke, params) => invoke('ra_read', 'operation_status', params).then(packet => toolPayload(packet));
   const send = WebSocket.prototype.send;
   const writes = [];
   const reported = new Map();
@@ -147,7 +148,7 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
   t.mock.method(WebSocket.prototype, 'send', function (data, ...args) {
     const frame = JSON.parse(data);
     if (frame.type === 'invoke' && frame.payload.arguments?.action === 'create_file') writes.push(frame.payload.arguments.params);
-    if (omitNext && frame.type === 'result' && frame.result?.structuredContent?.result?.path === omitNext) {
+    if (omitNext && frame.type === 'result' && toolPayload(frame.result)?.result?.path === omitNext) {
       omitNext = undefined;
       return;
     }
@@ -169,42 +170,48 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
   await t.test('generated and explicit IDs resolve to the same original record over HTTPS and Peer', async () => {
     for (const [label, invoke] of [['https', call], ['peer', viaPeer]]) {
       const input = { path: label + '-owned.txt', content: 'isolated contents', client_request_id: label + '-receipt' };
-      const result = (await invoke('ra_control', 'create_file', input)).structuredContent;
+      const result = toolPayload(await invoke('ra_control', 'create_file', input));
       assert.equal(result.state, 'SUCCEEDED');
       reported.set(invoke, result.operation_id);
       const byRequest = { action: 'create_file', client_request_id: input.client_request_id };
-      assert.equal((await status(invoke, { operation_id: result.operation_id })).id, result.operation_id);
-      assert.equal((await status(invoke, byRequest)).id, result.operation_id);
-      assert.equal((await invoke('ra_control', 'create_file', input)).structuredContent.id, result.operation_id);
+      assert.equal((await status(invoke, { operation_id: result.operation_id })).operation_id, result.operation_id);
+      assert.equal((await status(invoke, byRequest)).operation_id, result.operation_id);
+      assert.equal(toolPayload(await invoke('ra_control', 'create_file', input)).operation_id, result.operation_id);
       assert.equal(writes.filter(args => args.client_request_id === input.client_request_id).length, 1);
       assert.equal(fs.readFileSync(path.join(root, input.path), 'utf8'), input.content);
       const operation_id = randomUUID();
       await invoke('ra_control', 'create_file', { path: label + '-explicit.txt', content: 'explicit id', operation_id });
-      assert.equal((await status(invoke, { operation_id })).id, operation_id);
+      assert.equal((await status(invoke, { operation_id })).operation_id, operation_id);
     }
   });
 
-  await t.test('agent view preserves task and receipt identity across Hub HTTPS and paired Peer', async () => {
+  await t.test('default result preserves task and receipt identity across Hub HTTPS and paired Peer', async () => {
     for (const [label, invoke, other] of [['https', call, viaPeer], ['peer', viaPeer, call]]) {
       const input = { app: 'codex', project_path: root, prompt: 'Unsent fixture', session_policy: 'new',
-        client_request_id: label + '-agent-view' };
-      const agent = { response_view: 'agent' };
-      const compact = (await invoke('ra_control', 'create_task', { ...input, ...agent })).structuredContent;
+        client_request_id: label + '-default-result' };
+      const packet = await invoke('ra_control', 'create_task', input);
+      assert.equal(Object.hasOwn(packet, 'structuredContent'), false);
+      const compact = toolPayload(packet);
       assert.equal(compact.state, 'QUEUED');
+      assert.equal(compact.operation, 'create_task');
       assert.equal(compact.state_source, 'operation_receipt');
-      assert.equal(compact.follow_up, 'get_task');
-      const full = (await invoke('ra_control', 'create_task', input)).structuredContent;
-      assert.equal(full.operation_id, compact.operation_id);
-      assert.equal(full.result.task_id, compact.task.task_id);
-      assert.equal(full.result.state, compact.task.state);
-      assert(Buffer.byteLength(JSON.stringify(compact)) < Buffer.byteLength(JSON.stringify(full)));
-      const selector = { action: 'create_task', client_request_id: input.client_request_id, ...agent };
+      assert.equal(compact.id, undefined);
+      assert.equal((toolPayload(await invoke('ra_control', 'create_task', input))).operation_id, compact.operation_id);
+      const detailedReplay = toolPayload(await invoke('ra_control', 'create_task', { ...input, detail: true }));
+      assert.equal(detailedReplay.operation_id, compact.operation_id);
+      assert.equal(detailedReplay.task_id, compact.task_id);
+      assert(!Object.hasOwn(detailedReplay.result, 'task_id'));
+      const selector = { action: 'create_task', client_request_id: input.client_request_id };
       const recovered = await status(invoke, selector);
+      const full = await status(invoke, { ...selector, detail: true });
       assert.equal(recovered.operation_id, compact.operation_id);
-      assert.equal(recovered.task.task_id, compact.task.task_id);
-      assert.equal((await status(invoke, { operation_id: compact.operation_id, ...agent })).task.task_id, compact.task.task_id);
+      assert.equal(recovered.task_id, compact.task_id);
+      assert.equal(full.task_id, compact.task_id);
+      assert.equal(full.result.state, compact.result.state);
+      assert(Buffer.byteLength(JSON.stringify(compact)) < Buffer.byteLength(JSON.stringify(full)));
+      assert.equal((await status(invoke, { operation_id: compact.operation_id })).task_id, compact.task_id);
       assert.equal((await status(other, selector)).state, 'UNKNOWN');
-      const list = (await invoke('ra_read', 'list_tasks', { app: 'codex', ...agent })).structuredContent;
+      const list = toolPayload(await invoke('ra_read', 'list_tasks', { app: 'codex' }));
       assert.equal(list.capacity_kind, 'dispatch_slots');
       assert(Number.isInteger(list.capacity[0].remaining_slots));
       assert.equal(list.capacity[0].available, undefined);
@@ -218,7 +225,7 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
       await invoke('ra_control', 'create_file', { path: label + '-receipt-fields.txt', content: 'owned fixture',
         operation_id, client_request_id });
       const byRequest = { action: 'create_file', client_request_id };
-      assert.equal((await status(invoke, byRequest)).id, operation_id);
+      assert.equal((await status(invoke, byRequest)).operation_id, operation_id);
       const invalid = await status(invoke, { ...byRequest, verbose: true });
       assert.deepEqual([invalid.error, invalid.field_scope, invalid.fields], ['invalid_args', 'params', ['verbose']]);
       const invalidUuid = await status(invoke, { operation_id, verbose: true });
@@ -229,16 +236,16 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
   await t.test('known preflight rejection can be corrected on the same ID', async () => {
     for (const [label, invoke] of [['https', call], ['peer', viaPeer]]) {
       const params = { app: 'codex', prompt: 'Create-only fixture, never sent', client_request_id: label + '-missing-project' };
-      const invalid = (await invoke('ra_control', 'create_task', params)).structuredContent;
+      const invalid = toolPayload(await invoke('ra_control', 'create_task', params));
       assert.deepEqual([invalid.error, invalid.fields], ['missing_required_argument', ['project_path']]);
       const corrected = { ...params, project_path: root, session_policy: 'new' };
-      const result = (await invoke('ra_control', 'create_task', corrected)).structuredContent;
+      const result = toolPayload(await invoke('ra_control', 'create_task', corrected));
       assert.equal(result.state, 'QUEUED');
-      assert.equal((await invoke('ra_control', 'create_task', corrected)).structuredContent.result.task_id, result.result.task_id);
+      assert.equal(toolPayload(await invoke('ra_control', 'create_task', corrected)).task_id, result.task_id);
       const invalidPolicy = { ...corrected, client_request_id: label + '-bad-policy', session_policy: 'unspecified' };
-      assert.equal((await invoke('ra_control', 'create_task', invalidPolicy)).structuredContent.error, 'invalid_session_policy');
+      assert.equal(toolPayload(await invoke('ra_control', 'create_task', invalidPolicy)).error, 'invalid_session_policy');
       const repaired = await invoke('ra_control', 'create_task', { ...invalidPolicy, session_policy: 'new' });
-      assert.equal(repaired.structuredContent.state, 'QUEUED');
+      assert.equal(toolPayload(repaired).state, 'QUEUED');
     }
   });
 
@@ -248,27 +255,27 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
     hidePreflightProof = true;
     try {
       const response = await call('ra_control', 'create_task', input);
-      assert.equal(response.structuredContent.error, 'invalid_session_policy');
+      assert.equal(toolPayload(response).error, 'invalid_session_policy');
     } finally { hidePreflightProof = false; }
     const corrected = await call('ra_control', 'create_task', { ...input, session_policy: 'new' });
-    assert.equal(corrected.structuredContent.error, 'operation_id_conflict');
+    assert.equal(toolPayload(corrected).error, 'operation_id_conflict');
     assert.equal((await status(call, { action: 'create_task', client_request_id: input.client_request_id })).state, 'UNKNOWN');
   });
 
   await t.test('lost response retains its reservation and the request alias backfills UUID after restart', async () => {
     const params = { path: 'late-receipt.txt', content: 'native response was not delivered', client_request_id: 'missing-response' };
     omitNext = params.path;
-    const unclear = (await call('ra_control', 'create_file', params)).structuredContent;
+    const unclear = toolPayload(await call('ra_control', 'create_file', params));
     assert.equal(unclear.state, 'UNKNOWN');
     assert.equal(fs.readFileSync(path.join(root, params.path), 'utf8'), params.content);
     assert.equal(store.findOperation(target, grant, 'create_file', undefined, params.client_request_id).op, null);
     const conflict = await call('ra_control', 'create_file', { ...params, content: 'different request' });
-    assert.equal(conflict.structuredContent.error, 'operation_id_conflict');
+    assert.equal(toolPayload(conflict).error, 'operation_id_conflict');
     await stop();
     store = openHubStore(dir);
     await start();
     for (const [invoke, operation_id] of reported)
-      assert.equal((await status(invoke, { operation_id })).id, operation_id);
+      assert.equal((await status(invoke, { operation_id })).operation_id, operation_id);
     const fromAlias = await status(call, { action: 'create_file', client_request_id: params.client_request_id });
     assert.equal(fromAlias.state, 'SUCCEEDED');
     const byUuid = await status(call, { operation_id: fromAlias.id });

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import QRCode from 'qrcode-terminal/vendor/QRCode/index.js';
 import { authenticateRequest, verifyBodyDigest } from '../../lib/device-proof.mjs';
 import fs from 'node:fs';
@@ -232,7 +233,7 @@ export async function handleApi(req, res, route, raCore, getPairedHub, overviewC
       const input = await readJson(req);
       const hub = await getPairedHub();
       const result = await hub.invokePeer(device, input);
-      const code = result.structuredContent?.error;
+      const code = toolPayload(result)?.error;
       const status = code === 'hub_local_authorization_required' ? 403 : code === 'invalid_peer_invocation' ? 400 : 200;
       return json(req, res, status, result);
     } catch {

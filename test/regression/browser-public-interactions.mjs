@@ -1,3 +1,4 @@
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -91,7 +92,7 @@ try {
       headers: { Authorization: 'Bearer ' + access, Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ra_' + side, arguments: { action, params } } }) });
     const j = await r.json();
-    if (!r.ok || !j.result || j.result.isError && !(action === 'approve_task' && j.result.structuredContent?.result?.approval_response?.state === 'UNCONFIRMED')) throw Error(action + ': ' + JSON.stringify(j.error || j.result));
+    if (!r.ok || !j.result || j.result.isError && !(action === 'approve_task' && toolPayload(j.result)?.result?.approval_response?.state === 'UNCONFIRMED')) throw Error(action + ': ' + JSON.stringify(j.error || j.result));
     return JSON.parse(j.result.content[0].text);
   };
   const caps = await mcp('read','list_app_capabilities',{app:'devin',view:'detail',include_sessions:true});

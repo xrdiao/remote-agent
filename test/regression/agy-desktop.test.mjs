@@ -321,17 +321,17 @@ for (const protectedMode of [false, true]) {
     assert.equal(task.thread_id, id);
     assert.equal(task.project_scope, checkout);
 
-    const turn = agyDesktop.find(desktopBinding(owner, project, id), task.task_id);
+    const turn = agyDesktop.find(desktopBinding(owner, project, id), submit.result.task_id);
     assert(turn);
     state.turns.push({ role: 'assistant', text: 'candidate reply' });
     state.busy = false;
     await agyDesktop.run(() => agyDesktop.observe(turn));
     assert.equal(turn.state, 'completed');
 
-    const read = await call('read', 'get_task', { task_id: task.task_id });
+    const read = await call('read', 'get_task', { task_id: submit.result.task_id, detail: true });
     assert.equal(read.failed, false, JSON.stringify(read.result));
     assert.equal(read.result.state, 'COMPLETED', JSON.stringify(read.result));
-    assert.equal(read.result.task_id, task.task_id);
+    assert.equal(read.result.task_id, submit.result.task_id);
     assert.equal(read.result.thread_id, id);
     assert.equal(read.result.native_message_id, task.native_message_id);
     assert.equal(read.result.native_turn_id, task.native_turn_id);
@@ -371,7 +371,7 @@ for (const protectedMode of [false, true]) {
 
 test('MCP describe advertises the desktop project tuple and preserves existing session addresses', async () => {
   const access = { device, client: 'desktop-schema-regression', scope: 'ra:read' };
-  const packet = await dispatchCompact(access, 'ra_read', { action: 'describe', params: { action: 'manage_session' } });
+  const packet = await dispatchCompact(access, 'ra_read', { action: 'describe', params: { action: 'manage_session', detail: true } });
   const { inputSchema } = JSON.parse(packet.content[0].text);
   assert(inputSchema.oneOf.some(arm => arm.properties.app.enum.includes('agy')
     && arm.properties.window_id?.enum?.includes('desktop')
@@ -395,12 +395,12 @@ test('public desktop MCP and Hub verify a delayed direct submit on the original 
   const remote = async (side, action, params, computer) =>
     JSON.parse((await hub.call(side, action, params, computer)).content[0].text);
   const address = { app: 'agy', project_path: project, window_id: 'desktop', thread_id: nativeId };
-  const capacity = async () => (await remote('read', 'list_dispatch_capacity', { app: 'agy' })).capacity[0];
+  const capacity = async () => (await remote('read', 'list_dispatch_capacity', { app: 'agy', detail: true })).capacity[0];
   const baseline = (await capacity()).in_use;
   state.current = nativeId;
   const agents = await remote('read', 'list_agents', {});
   assert.deepEqual(agents.agents.find(row => row.app === 'agy'), { app: 'agy', ready: true });
-  const report = (await remote('read', 'list_app_capabilities', { app: 'agy', view: 'detail' })).apps.agy;
+  const report = (await remote('read', 'list_app_capabilities', { app: 'agy', detail: true })).apps.agy;
   assert.equal(report.available, true);
   assert.equal(report.compatibility.transports.find(row => row.transport === DESKTOP).protected, true);
   const listed = await remote('read', 'list_sessions', { app: 'agy' });
@@ -439,13 +439,13 @@ test('public desktop MCP and Hub verify a delayed direct submit on the original 
   state.transcriptReady = true;
   await agyDesktop.run(() => agyDesktop.observe(turn));
   const receipt = await remote('read', 'operation_status', reference);
-  assert.equal(receipt.id, first.operation_id, JSON.stringify(receipt));
+  assert.equal(receipt.operation_id, first.operation_id, JSON.stringify(receipt));
   assert.equal(receipt.state, 'ACKNOWLEDGED', JSON.stringify(receipt));
   assert.equal(receipt.result.thread_id, nativeId);
   assert.equal(receipt.result.native_message_id, first.operation_id);
   assert.equal((await capacity()).sources.find(source => source.source === 'agy-desktop-direct').holder_count, 1);
   const duplicate = await remote('control', 'send_message', send);
-  assert.equal(duplicate.id, first.operation_id, JSON.stringify(duplicate));
+  assert.equal(duplicate.operation_id, first.operation_id, JSON.stringify(duplicate));
   assert.equal(state.commands.filter(action => action === 'commit').length, 1);
   assert.equal(hub.calls.slice(-1)[0].frame.type, 'receipt');
   assert.deepEqual((await call('read', 'read_session', address)).result.messages.map(row => row.text), ['synthetic prompt']);

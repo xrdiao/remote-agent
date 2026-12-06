@@ -1,3 +1,4 @@
+import { taskWrites } from '../../server/integrations/ra-mcp/result-view.mjs';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { registerHooks } from 'node:module';
@@ -145,6 +146,7 @@ assert(device.id);
 const access = { device, scope: 'ra:read ra:control', client: 'registry-fixture' };
 const otherDevice = addDevice('Isolated second device', { publicKey: key.toString('base64url') }).device;
 const tool = async (side, action, params, options, principal = access) => {
+  if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
   const packet = await dispatchCompact(principal, 'ra_' + side, { action, params }, options);
   return { error: packet.isError, value: JSON.parse(packet.content[0].text) };
 };
@@ -158,7 +160,7 @@ const start = async (client_request_id, prompt) => {
   if (prompt !== 'uncertain') assert(!receipt.error, JSON.stringify(receipt.value));
   return receipt.value;
 };
-const read = task_id => good('read', 'get_task', { task_id });
+const read = task_id => good('read', 'get_task', { task_id, detail: true });
 const cleanup = () => {
   for (const id of owned) {
     assert(sessions.delete(id));
@@ -179,7 +181,7 @@ await testcase('compact MCP/Hub source, sixth definition and adapter, durable id
   assert(entry.task);
   assert.equal(entry.ui, null);
   assert.equal(entry.fusion, null);
-  const describe = await good('read', 'describe', { action: 'submit_task' });
+  const describe = await good('read', 'describe', { action: 'submit_task', detail: true });
   assert.deepEqual(describe.inputSchema.properties.app.enum, ['opencode','codex','cursor','devin','claude','agy',app]);
   const ack = await start('fixture-submit-complete', 'complete normally');
   assert.equal(ack.state, 'ACKNOWLEDGED');
@@ -202,7 +204,7 @@ await testcase('compact MCP/Hub source, sixth definition and adapter, durable id
   assert.deepEqual(JSON.parse(list.result.content[0].text).sessions.map(row => row.thread_id), [params.thread_id]);
   const lookup = await handleHubRequest({ ...frame, type: 'receipt', request_id: 'fixture-hub-receipt',
     action: 'submit_task', client_request_id: 'fixture-submit-complete' }, hub);
-  assert.equal(JSON.parse(lookup.result.content[0].text).id, ack.operation_id);
+  assert.equal(JSON.parse(lookup.result.content[0].text).operation_id, ack.operation_id);
   assert.equal((await handleHubRequest({ ...frame, computer_id: 'wrong' }, hub)).error, 'computer_id_mismatch');
   assert.equal((await good('read', 'read_session', params)).thread_id, params.thread_id);
   assert((await tool('read', 'read_session', params, undefined, { ...access, device: otherDevice })).error);
@@ -278,22 +280,22 @@ await testcase('MCP dispatch uses verified holders when an activity source fails
     if (sourceUnavailable && kind === app) throw Object.assign(Error('fixture read failure'), { code: 'EIO' });
     return [];
   });
-  const capacity = async (kind = app) => (await good('read', 'list_dispatch_capacity', { app: kind })).capacity[0];
-  const { limit, in_use, available, complete, unknown_in_use, sources } = await capacity();
+  const capacity = async (kind = app) => (await good('read', 'list_dispatch_capacity', { app: kind, detail: true })).capacity[0];
+  const { limit, in_use, remaining_slots, complete, unknown_in_use, sources } = await capacity();
   const second = await start('fixture-capacity-second', 'use the remaining native seat');
   assert.equal(second.state, 'ACKNOWLEDGED');
-  assert.deepEqual({ limit, in_use, available, complete, unknown_in_use },
-    { limit: 3, in_use: 1, available: 2, complete: false, unknown_in_use: true });
+  assert.deepEqual({ limit, in_use, remaining_slots, complete, unknown_in_use },
+    { limit: 3, in_use: 1, remaining_slots: 2, complete: false, unknown_in_use: true });
   const failed = sources.find(source => source.source === 'fusion');
   assert.equal(failed.fresh, false);
   assert.equal(failed.error, 'EIO');
   assert.equal((await capacity('codex')).unknown_in_use, false);
 
   assert.equal((await start('fixture-capacity-second', 'use the remaining native seat')).task_id, second.task_id);
-  assert.equal((await capacity()).available, 1);
+  assert.equal((await capacity()).remaining_slots, 1);
   const third = await start('fixture-capacity-third', 'use the last verified seat');
   assert.equal(third.state, 'ACKNOWLEDGED');
-  assert.equal((await capacity()).available, 0);
+  assert.equal((await capacity()).remaining_slots, 0);
   assert.equal(writes.filter(w => w.op === 'send').length, before + 3);
 
   sourceUnavailable = false;
@@ -301,7 +303,7 @@ await testcase('MCP dispatch uses verified holders when an activity source fails
   assert.equal(recovered.complete, true);
   assert.equal(recovered.unknown_in_use, false);
   assert.equal(recovered.in_use, 3);
-  assert.equal(recovered.available, 0);
+  assert.equal(recovered.remaining_slots, 0);
   assert.equal(writes.filter(w => w.op === 'send').length, before + 3);
 });
 
@@ -343,14 +345,14 @@ await testcase('stale memory holders release capacity and session claims with di
   Date.now = () => observedAt + 31000;
   try {
     assert(otherDispatchHolder(row));
-    const current = (await good('read', 'list_dispatch_capacity', { app })).capacity[0];
+    const current = (await good('read', 'list_dispatch_capacity', { app, detail: true })).capacity[0];
     const holder = current.holders.flatMap(group => group.entries).find(entry => entry.source === 'fixture-memory');
     assert.equal(holder.stale, true);
     assert.equal(holder.binding.native_turn_id, 'old-turn');
     assert.equal(holder.native_observed_at, observedAt);
     Date.now = () => observedAt + 91000;
     assert.equal(otherDispatchHolder(row), false);
-    const stale = (await good('read', 'list_dispatch_capacity', { app })).capacity[0];
+    const stale = (await good('read', 'list_dispatch_capacity', { app, detail: true })).capacity[0];
     assert.equal(stale.isolated.find(entry => entry.source === 'fixture-memory')?.expired, true);
     row.status = 'unknown';
     row.nativeObservedAt = Date.now();
@@ -373,7 +375,7 @@ await testcase('the relay occupancy timer bounds read failures after a transient
   try {
     let task;
     for (let attempts = 0; attempts < 60; attempts++) {
-      task = (await good('read', 'list_tasks', { app })).tasks.find(row => row.task_id === started.task_id);
+      task = (await good('read', 'list_tasks', { app, detail: true })).tasks.find(row => row.task_id === started.task_id);
       if (task.state === 'UNKNOWN') break;
       await delay(15);
     }
@@ -411,7 +413,7 @@ await testcase('MCP reconcile_task releases an unverifiable task once and preser
   assert.equal(dispatchCapacity(app).inUse, 0);
   session.state = 'completed';
   await reconcileDispatchClaims({ app, occupancy: true });
-  assert.equal((await good('read', 'list_tasks', { app })).tasks.find(row => row.task_id === original.task_id).state, 'UNKNOWN');
+  assert.equal((await good('read', 'list_tasks', { app, detail: true })).tasks.find(row => row.task_id === original.task_id).state, 'UNKNOWN');
   assert.equal((await read(original.task_id)).state, 'COMPLETED');
 });
 

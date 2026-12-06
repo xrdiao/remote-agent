@@ -369,7 +369,7 @@ const fusionTool = item => item.k === 'tool' && /ra[_-]fusion/.test(item.t || ''
 function toolReply(item) {
   const outer = JSON.parse(item.output);
   const embedded = (Array.isArray(outer) ? outer : outer.contentItems || outer.content)?.find(row => typeof row.text === 'string')?.text;
-  return embedded ? JSON.parse(embedded) : outer.structuredContent || outer;
+  return embedded ? JSON.parse(embedded) : outer;
 }
 
 const budget = test('budget-native-source', '原生模型成本来源与显式预算拦截', ['X09'], async (c, wire) => {

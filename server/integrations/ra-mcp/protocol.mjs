@@ -15,7 +15,7 @@ export function actionCatalogMetadata(actions, tools) {
   const names = new Set(tools.flatMap(tool => tool.inputSchema?.properties?.action?.enum ?? []));
   const catalog = { tools, actions: actions.filter(action => names.has(action.action)) };
   return {
-    api_version: 1,
+    api_version: 2,
     action_catalog_sha256: createHash('sha256').update(JSON.stringify(catalog, canonicalObject)).digest('hex'),
   };
 }

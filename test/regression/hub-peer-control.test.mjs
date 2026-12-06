@@ -265,9 +265,9 @@ test('paired adapters route reads, writes and original receipts by current Hub g
     const written = value(response.body);
     assert.equal(written.state, 'QUEUED', JSON.stringify(written));
     assert.equal(written.operation_id, operation_id);
-    const task = written.result.task_id;
-    assert.equal((await invoke(lookup({ operation_id }))).result.task_id, task);
-    assert.equal((await invoke(request)).result.task_id, task);
+    const task = written.task_id;
+    assert.equal((await invoke(lookup({ operation_id }))).task_id, task);
+    assert.equal((await invoke(request)).task_id, task);
     assert.equal(calls.filter(frame => frame.arguments?.params.operation_id === operation_id).length, 1);
     assert.equal((await invoke(create({ ...request.params, prompt: 'Different input' }))).error, 'operation_id_conflict');
     assert.equal((await invoke(request, c)).error, 'peer_grant_required');
@@ -290,8 +290,8 @@ test('paired adapters route reads, writes and original receipts by current Hub g
     const implicit = await invoke(create({ client_request_id: 'hub-peer-generated' }));
     assert.equal(implicit.state, 'QUEUED');
     const implicitReceipt = await invoke(lookup({ action: 'create_task', client_request_id: 'hub-peer-generated' }));
-    assert.equal(implicitReceipt.id, implicit.operation_id);
-    assert.equal(implicitReceipt.result.task_id, implicit.result.task_id);
+    assert.equal(implicitReceipt.operation_id, implicit.operation_id);
+    assert.equal(implicitReceipt.task_id, implicit.task_id);
     store.grantPeer(C, B, 'ra:read ra:control');
     await until(() => directoryAccess(c, B) === 'control');
     assert.equal((await invoke(lookup({ operation_id }), c)).state, 'UNKNOWN');

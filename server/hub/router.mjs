@@ -1,4 +1,4 @@
-import { agentQueryDefaults, agentResultPacket, hasResultView, resultViewSchema } from '../integrations/ra-mcp/result-view.mjs';
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { hubToolDefinitions, describeActions, fieldFeedback, forwardedParameterFailure, hasControl, hasRead, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
 import { collectClusterNodes, RESOURCE_QUERY_TIMEOUT_MS, unpackResourcePacket } from '../integrations/ra-mcp/cluster-overview.mjs';
 import { allowsPeerTool, hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown,
@@ -10,13 +10,8 @@ const actionSets = new Map(hubToolDefinitions.map(tool => [tool.name, new Set(to
 const allowsControlAction = action => actionSets.get('ra_control').has(action);
 
 function generatedOperationId(result, action) {
-  let receipt = result?.structuredContent;
-  if (!receipt) {
-    const text = result?.content?.find(item => item.type === 'text')?.text;
-    if (text) try { receipt = JSON.parse(text); } catch { return; }
-  }
-  if (receipt?.name === action && validOperationId(receipt.id)
-      && (receipt.operation_id === undefined || receipt.operation_id === receipt.id)) return receipt.id;
+  const receipt = toolPayload(result);
+  if (receipt?.operation === action && validOperationId(receipt.operation_id)) return receipt.operation_id;
 }
 export function createHubRouter(store, connection) {
   const deviceList = scope => store.computers().map(({ id, label }) => {
@@ -34,18 +29,10 @@ export function createHubRouter(store, connection) {
     }
     if (!reading && !hasControl(access.scope)) return packet({ error: 'scope_required' });
     if (signal?.aborted || !authorized?.()) return packet({ error: 'authentication_required' });
-    const { action, computer_id: computer, params: input = {} } = envelope;
-    if (!hubObject(input)) return packet({ error: 'invalid_args', fields: ['params'], field_scope: 'arguments' });
+    const { action, computer_id: computer, params = {} } = envelope;
+    if (!hubObject(params)) return packet({ error: 'invalid_args', fields: ['params'], field_scope: 'arguments' });
     const fields = unexpectedFields(envelope, { action: true, computer_id: true, params: true });
     if (fields.length) return packet({ error: 'invalid_args', ...fieldFeedback(fields, 'arguments') });
-    const { response_view, ...forwarded } = input;
-    if (Object.hasOwn(input, 'response_view') && !hasResultView(action))
-      return packet({ error: 'invalid_args', ...fieldFeedback(['response_view'], 'params') });
-    if (Object.hasOwn(input, 'response_view') && !resultViewSchema.enum.includes(response_view))
-      return packet({ error: 'invalid_response_view', fields: ['response_view'] });
-    // A presentation choice is not part of an operation's identity or forwarding arguments.
-    const agent = response_view === 'agent';
-    const params = agent ? agentQueryDefaults(action, forwarded) : forwarded;
     if (reading && action === 'list_devices' && computer === undefined) return packet({ devices: deviceList(access.scope) });
     if (reading && !fromPeer && action === 'list_cluster_overview' && computer === undefined) {
       if (!hasRead(access.scope)) return packet({ error: 'scope_required' });
@@ -53,16 +40,15 @@ export function createHubRouter(store, connection) {
       try {
         const nodes = await collectClusterNodes(deviceList(access.scope), async (computer_id, deadline) =>
           unpackResourcePacket(await dispatch(access, name, { action: 'get_host_resources', computer_id,
-            params: { summary_only: true } }, { authorized, signal: deadline })), { authorized, signal });
+            params: {} }, { authorized, signal: deadline })), { authorized, signal });
         return packet({ nodes });
       } catch { return packet({ error: signal?.aborted ? 'request_cancelled' : 'authentication_required' }); }
     }
     if (reading && action === 'describe' && computer === undefined) {
       const visible = hubToolDefinitions.filter(t => t.name === 'ra_read' || hasControl(access.scope));
-      const index = visible.map(t => ({ tool: t.name, actions: t.inputSchema.properties.action.enum }));
-      const described = describeActions(params, hubToolDefinitions, name => index.some(t => t.actions.includes(name)), index);
-      return described.isError ? described : packet({ ...described.structuredContent,
-        hub_wide_actions: ['list_devices', 'list_cluster_overview', 'describe'] });
+      return describeActions(params, hubToolDefinitions,
+        name => visible.some(tool => tool.inputSchema.properties.action.enum.includes(name)),
+        { hub_wide_actions: ['list_devices', 'list_cluster_overview', 'describe'] });
     }
     if (!validComputerId(computer) || !store.computer(computer)) return packet({ error: 'unknown_computer' });
 
@@ -91,7 +77,8 @@ export function createHubRouter(store, connection) {
     if (!reading) {
       try {
         const canDispatch = peer && !peer.busy() && peer.capabilities[name]?.includes(action);
-        const reserved = store.reserve(computer, receiptClient, action, operation, request, params, Boolean(canDispatch));
+        const { detail, ...operationParams } = params;
+        const reserved = store.reserve(computer, receiptClient, action, operation, request, operationParams, Boolean(canDispatch));
         if (reserved?.fresh) reservation = reserved.row;
         else prior = reserved?.row;
       } catch (error) {
@@ -105,7 +92,8 @@ export function createHubRouter(store, connection) {
         && (!hasControl(access.scope) || !peer.capabilities.ra_control.includes(params.action)))
       return packet({ error: 'unsupported_tool_action' });
     const frame = prior
-      ? { type: 'receipt', ...(prior.op ? { operation_id: prior.op } : { action: prior.action, client_request_id: request }) }
+      ? { type: 'receipt', ...(prior.op ? { operation_id: prior.op } : { action: prior.action, client_request_id: request }),
+        ...(params.detail !== undefined && { detail: params.detail }) }
       : { type: 'call', tool: name, arguments: { action, params } };
     if (fromPeer && !authorized()) return !reading || prior ? unknown(operation) : packet({ error: 'authentication_required' });
     let resourceSignal;
@@ -132,8 +120,7 @@ export function createHubRouter(store, connection) {
         }
       }
     } catch { return unknown(operation); }
-    const result = response.result ?? packet({ error: 'device_request_rejected' });
-    return agent ? agentResultPacket(action, result) : result;
+    return response.result ?? packet({ error: 'device_request_rejected' });
   };
   const dispatchPeer = (source, invocation, connected) => {
     if (!validPeerInvocation(invocation) || invocation.computer_id === source.id)

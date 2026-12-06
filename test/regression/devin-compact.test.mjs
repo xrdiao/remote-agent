@@ -1,3 +1,5 @@
+import { receiptTask } from '../../lib/mcp-tool-result.mjs';
+import { taskWrites } from '../../server/integrations/ra-mcp/result-view.mjs';
 import { rendererTiming } from '../../server/task-timing.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -458,6 +460,7 @@ async function rpc(side, action, params, caller = grant) {
   if (params.app === app && ['create_task', 'submit_task'].includes(action)
       && !params.window_id && !params.thread_id && (params.session_policy === 'new' || params.new_session === true))
     params = { ...params, window_id: windowId };
+  if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
   const packet = await dispatchCompact(caller, 'ra_' + side, { action, params });
   return { bad: !!packet.isError, value: JSON.parse(packet.content[0].text) };
 }
@@ -466,7 +469,7 @@ async function good(...args) {
   assert(!bad, args[1] + ' ' + JSON.stringify(value));
   return value;
 }
-const get = task_id => good('read', 'get_task', { task_id });
+const get = task_id => good('read', 'get_task', { task_id, detail: true });
 const submit = (client_request_id, prompt, extra = {}) => good('control', 'submit_task',
   { app, project_path: root, prompt, client_request_id, session_policy: 'new', ...extra });
 
@@ -509,7 +512,7 @@ run('production compact create/start/read/resume preserve ACP receipt, native tu
   assert.notEqual(getTaskAdapter(app), getFusionProvider(app, 'window'));
   const staged = await good('control', 'create_task', { app, project_path: root, prompt: 'first\nline', session_policy: 'new' });
   assert.equal(touches('create').length, 0);
-  const { result: ack } = await good('control', 'start_task', { task_id: staged.task_id });
+  const ack = receiptTask(await good('control', 'start_task', { task_id: staged.task_id }));
   const row = rows.get(ack.thread_id);
   assert.equal(ack.state, 'ACKNOWLEDGED');
   assert.deepEqual(ack.approval_initialization, { thread_id: ack.thread_id, requested: null, actual: null,
@@ -537,7 +540,7 @@ run('an explicit unsupported Devin approval mode keeps native defaults and sends
     const before = touches('submitPrompt').length;
     const id = 'approval-explicit-' + mode, prompt = 'use native defaults';
     const value = await submit(id, prompt, { approval_mode: mode });
-    const task = value.result;
+    const task = receiptTask(value);
     // B2 correction: an unconfirmed requested mode must not prevent Devin native submission.
     assert.equal(task.state, 'ACKNOWLEDGED');
     assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: mode, actual: null,
@@ -553,7 +556,7 @@ run('an explicit unsupported Devin approval mode keeps native defaults and sends
 run('Devin creates with the native default when a fresh window has no active model', async () => {
   stages.noModelPicker = true;
   const before = touches('submitPrompt').length;
-  const { result: task } = await submit('devin-native-model-default', 'use the native model', { approval_mode: 'ask' });
+  const task = receiptTask(await submit('devin-native-model-default', 'use the native model', { approval_mode: 'ask' }));
   assert.equal(task.state, 'ACKNOWLEDGED');
   assert.equal(task.native_creation.model_unconfirmed, true);
   assert.equal(task.approval_initialization.state, 'native_default');
@@ -563,7 +566,7 @@ run('Devin creates with the native default when a fresh window has no active mod
   const { bad, value } = await rpc('control', 'submit_task', { app, project_path: root, new_session: true,
     client_request_id: 'devin-explicit-model', prompt: 'verify requested model', model: 'fixture-model' });
   assert(bad);
-  const rejected = value.result;
+  const rejected = receiptTask(value);
   assert.equal(rejected.state, 'FAILED');
   assert.equal(rejected.error, 'native_task_model_unavailable');
   assert.equal(rejected.native_creation, undefined);
@@ -574,7 +577,7 @@ run('legacy ACP queue and queue-now remain distinct from shared ACP steer', asyn
   stages.tracked = false;
   const legacy = session('legacy-acp');
   user(legacy, 'fixture ongoing');
-  const runtime = (await good('read','list_app_capabilities',{ app: 'devin', view: 'detail', include_sessions: true })).apps.devin;
+  const runtime = (await good('read','list_app_capabilities',{ app: 'devin', detail: true, include_sessions: true })).apps.devin;
   assert.equal(runtime.sessions[0].native_actions.runtime, 'legacy-acp');
   assert.equal(runtime.capabilities.queue, true);
   assert.equal(runtime.capabilities.steer, false);
@@ -729,7 +732,7 @@ run('approval and question with creation unavailable retain the exact Devin bind
   const nativeOnce = row.pending = permission(row, [allowAlways, allowOnce]);
   const waiting = await get(id);
   assert.equal(waiting.pending.native.requestId, 0);
-  const status = (await good('read', 'list_app_capabilities', { app: 'devin', view: 'detail', include_sessions: true })).apps.devin;
+  const status = (await good('read', 'list_app_capabilities', { app: 'devin', detail: true, include_sessions: true })).apps.devin;
   assert.equal(status.actions.create_session.available, false);
   assert.equal(status.actions.approve.available, true);
   assert.equal(status.capabilities.questions, true);
@@ -935,7 +938,7 @@ run('dynamic matrix reports missing evidence and rejects unavailable modes witho
   await assert.rejects(native.sendNativeMessage(device, args, auth), { kind: 'unsupported' });
   assert.equal(touches('queue').length, before);
   stages.profileMissing = true;
-  const { apps } = await good('read','list_app_capabilities',{ app: 'devin', view: 'detail' });
+  const { apps } = await good('read','list_app_capabilities',{ app: 'devin', detail: true });
   assert.equal(apps.devin.actions.cancel.status,'UNKNOWN');
   assert.equal(apps.devin.capabilities.queue,false);
   await assert.rejects(native.sendNativeMessage(device, args, auth), { kind: 'temporarily_unavailable' });
@@ -1013,7 +1016,7 @@ for (const kind of ['permission', 'question']) {
         ? await good('control', 'submit_task', { app, project_path: root, prompt,
           continue_task_id: original.task_id, client_request_id: 'immediate-question' })
         : await submit('immediate-permission', prompt);
-      const task = value.result;
+      const task = receiptTask(value);
       const row = rows.get(task.thread_id);
       assert.equal(task.state, 'WAITING');
       if (continued) assert.equal(task.thread_id, original.result.thread_id);
@@ -1038,7 +1041,7 @@ for (const kind of ['permission', 'question']) {
 }
 
 async function priorTranscript(id, prompt) {
-  const { result: initial } = await submit('seed-' + id, 'original task');
+  const initial = receiptTask(await submit('seed-' + id, 'original task'));
   const row = rows.get(initial.thread_id);
   terminal(row, 'completed', 'initial answer');
   assert.equal((await get(initial.task_id)).state, 'COMPLETED');
@@ -1059,8 +1062,8 @@ for (const kind of ['reply', 'permission', 'question']) {
     if (kind !== 'reply') stages.waitOnSubmit = row => kind === 'permission' ? permission(row, [allowOnce]) : question(row);
     const count = touches('submitPrompt').length;
     try {
-      const { result } = await good('control', 'submit_task', { app, project_path: root, prompt,
-        continue_task_id: initial.task_id, client_request_id: 'long-history-' + kind });
+      const result = receiptTask(await good('control', 'submit_task', { app, project_path: root, prompt,
+        continue_task_id: initial.task_id, client_request_id: 'long-history-' + kind }));
       assert.equal(result.thread_id, row.threadId);
       assert.equal(result.native_message_id, 'acp130');
       assert.equal(result.native_turn_id, 'native-turn-130');
@@ -1135,7 +1138,7 @@ run('Devin recovers an UNKNOWN past continuation from its original operation wit
 run('Devin observes the original holder result after the queued successor becomes the current turn', async () => {
   const prompt = 'Fixture original holder';
   const { initial, row } = await priorTranscript('holder', prompt);
-  const { result: holder } = await submit('v569-original-holder', prompt, { session_policy: 'reuse', continue_task_id: initial.task_id });
+  const holder = receiptTask(await submit('v569-original-holder', prompt, { session_policy: 'reuse', continue_task_id: initial.task_id }));
   const original = await get(holder.task_id);
   assert.equal(original.state, 'RUNNING');
   assert.equal(original.native_message_id, 'acp130');
@@ -1157,7 +1160,7 @@ run('Devin exact idle ACP transcript without a reply releases the original task'
   loadedTranscript(row, []);
   const request = { app, project_path: root, prompt: 'idle ACP without a result',
     thread_id: row.threadId, window_id: row.windowId, client_request_id: 'devin-idle-without-result' };
-  const { result: task } = await good('control', 'submit_task', request);
+  const task = receiptTask(await good('control', 'submit_task', request));
   assert.equal(task.state, 'ACKNOWLEDGED');
   assert.equal(row.transcript.messages.length, 1);
   Object.assign(row.transcript, { promptInFlight: false, pendingPrompts: 0 });
@@ -1172,7 +1175,7 @@ run('Devin exact idle ACP transcript without a reply releases the original task'
 });
 
 run('Devin closed window releases the seat for the original native binding', async () => {
-  const { result: task } = await submit('devin-closed-window', 'Claude or Cursor must not hold this Devin seat');
+  const task = receiptTask(await submit('devin-closed-window', 'Claude or Cursor must not hold this Devin seat'));
   const { reconcileDispatchClaims } = await import('../../server/agent/dispatch-capacity.mjs');
   const before = touches('submitPrompt').length;
   stages.targetWindow = 'another-window';
@@ -1187,7 +1190,7 @@ run('Devin closed window releases the seat for the original native binding', asy
 
 
 async function seedContinuation(id) {
-  const { result: initial } = await submit('seed-' + id, 'first fixture prompt');
+  const initial = receiptTask(await submit('seed-' + id, 'first fixture prompt'));
   const row = rows.get(initial.thread_id);
   terminal(row, 'completed', 'original fixture result');
   assert.equal((await get(initial.task_id)).state, 'COMPLETED');
@@ -1202,7 +1205,7 @@ for (const factor of [2, 5, 10]) {
     const req = { app, project_path: root, prompt: 'fixture ready after React commit',
       client_request_id: 'devin-committed-composer-cont-' + factor, continue_task_id: row.parent };
     const previous = row.composerTriggers;
-    const { result } = await good('control', 'submit_task', req);
+    const result = receiptTask(await good('control', 'submit_task', req));
     assert.equal(result.state, 'ACKNOWLEDGED');
     assert.equal(row.composerTriggers, previous + 1);
     const proof = result.native_submit_observation;
@@ -1223,10 +1226,10 @@ run('Devin accepts a committed Slate draft when only the Send empty indicator is
   stages.realComposer = stages.inputCommitPending = stages.committedSlate = true;
   stages.waitOnSubmit = selected => permission(selected, [allowOnce]);
   const previous = row.composerTriggers;
-  const { result } = await good('control', 'submit_task', {
+  const result = receiptTask(await good('control', 'submit_task', {
     app, project_path: root, prompt: 'fixture tool requires approval',
     client_request_id: 'devin-stale-empty-continue', continue_task_id: row.parent,
-  });
+  }));
   try {
     assert.equal(result.state, 'WAITING');
     assert.equal(result.pending.kind, 'permission');
@@ -1321,10 +1324,10 @@ run('Devin reads native acceptance while the actual composer handler promise is 
   stages.realComposer = true;
   stages.waitOnSubmit = selected => permission(selected, [allowOnce]);
   const previous = row.composerTriggers;
-  const { result } = await good('control', 'submit_task', {
+  const result = receiptTask(await good('control', 'submit_task', {
     app, project_path: root, prompt: 'accepted before browser callback settles',
     client_request_id: 'devin-pending-handler-cont', continue_task_id: row.parent,
-  });
+  }));
   try {
     assert.equal(result.state, 'WAITING');
     assert.equal(result.pending.kind, 'permission');

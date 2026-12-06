@@ -28,7 +28,7 @@ test('stable operation identity, exact fixture approval, and capacity ownership'
   assert.equal(matchHistory(history, expected)[0].history_user_id, null);
   delete history[0].id_kind;
   assert.equal(matchHistory(history, [{ ...expected[0], receipt_id_kind:'acp_request' }])[0].history_user_id, null);
-  const cap = { complete: true, limit: 3, in_use: 1, available: 2, holders: [{ entries: [
+  const cap = { complete: true, limit: 3, in_use: 1, remaining_slots: 2, holders: [{ entries: [
     { source: 'mcp', task_id: 'qa', binding: { thread_id: 'thread' }, native_observed_at: 1 },
   ] }] };
   assert.equal(assessCapacity(cap, new Set(['qa'])), 'qa_task_still_holds_capacity');
@@ -51,7 +51,7 @@ test('lost reply follows only the original ID; suite exercises approval, queue, 
   const journal = { tasks: {}, operations: {} };
   const native = new Map(), operations = new Map(), emitted = [], mutations = [];
   let blocker, queued, setting = 'medium', lost = false;
-  const capacity = () => ({ app, limit: 3, in_use: 0, available: 3, complete: true, holders: [] });
+  const capacity = () => ({ app, limit: 3, in_use: 0, remaining_slots: 3, complete: true, holders: [] });
   const finish = task => { task.state = 'COMPLETED'; emitted.push({ id: 'reply-' + task.task_id, role: 'assistant', text: task.output }); };
   const transport = { async call(tool, action, params) {
     if (tool === 'ra_control') {
@@ -90,7 +90,9 @@ test('lost reply follows only the original ID; suite exercises approval, queue, 
       } else if (action === 'set_session_setting') { setting = params.value; result = { value: setting }; }
       else if (action === 'manage_session') { assert.equal(params.action, 'archive'); result = { ok: true }; }
       else throw Error('unexpected_mutation_' + action);
-      const row = { operation_id: params.operation_id, state: result.state || 'SUCCEEDED', result: structuredClone(result) };
+      const { task_id, ...snapshot } = structuredClone(result);
+      const row = { operation_id: params.operation_id, operation: action, ...(task_id && { task_id }),
+        state: result.state || 'SUCCEEDED', result: snapshot };
       operations.set(params.operation_id, row);
       if (!lost && action === 'submit_task') { lost = true; throw Error('transport_lost_after_dispatch'); }
       return row;
@@ -101,7 +103,7 @@ test('lost reply follows only the original ID; suite exercises approval, queue, 
       return { path: params.path, entries: [] };
     }
     if (action === 'list_app_capabilities') {
-      assert.deepEqual(params, { view: 'summary' });
+      assert.deepEqual(params, {});
       return { apps: { claude: { available: true, task_submission_modes: ['idle', 'queue'] } } };
     }
     if (action === 'operation_status') return operations.get(params.operation_id);

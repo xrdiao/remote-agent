@@ -1,3 +1,4 @@
+import { toolResult } from '../../lib/mcp-tool-result.mjs';
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
 
 export const HUB_VERSION = 2;
@@ -31,11 +32,7 @@ export const validPeerInvocation = value => hubObject(value)
   && (value.tool === 'ra_read' || value.tool === 'ra_control')
   && isDesktopAction(value.action) && value.action.length <= 160
   && (!Object.hasOwn(value, 'params') || hubObject(value.params));
-export const hubPacket = value => ({
-  content: [{ type: 'text', text: JSON.stringify(value) }],
-  structuredContent: value,
-  ...(value.error ? { isError: true } : {}),
-});
+export const hubPacket = value => toolResult(value, Boolean(value.error));
 export const hubUnknown = operation_id => hubPacket({
   state: 'UNKNOWN', error: 'operation_receipt_unconfirmed',
   ...(validOperationId(operation_id) ? { operation_id } : {}),

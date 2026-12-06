@@ -1,6 +1,9 @@
+import { toolPayload, toolResult } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
 import { createServer, request } from 'node:http';
 import test from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createHubRouter, hubToolDefinitions } from '../../server/hub/router.mjs';
 import { catalogActionDescriptions, catalogForTools, compactDefinitions, dispatchCompact, forwardedToolDefinitions } from '../../server/integrations/ra-mcp/compact.mjs';
 import { dispatchHubFrame, hubAdapterCapabilities } from '../../server/integrations/ra-mcp/hub-adapter.mjs';
@@ -81,7 +84,7 @@ test('catalog fingerprint covers the published describe schema and quick recipes
   const descriptions = catalogActionDescriptions(compactDefinitions);
   assert.deepEqual(baseline, actionCatalogMetadata(descriptions, compactDefinitions));
   const schemaChange = structuredClone(descriptions);
-  schemaChange.find(row => row.action === 'describe').inputSchema.properties.view.enum.push('example-added-view');
+  schemaChange.find(row => row.action === 'describe').inputSchema.properties.detail.description += ' Changed contract.';
   assert.notEqual(actionCatalogMetadata(schemaChange, compactDefinitions).action_catalog_sha256, baseline.action_catalog_sha256);
   const recipeChange = structuredClone(descriptions);
   recipeChange.find(row => row.action === 'describe').quick_start.find(row => row.action === 'grep_files').params.max_matches += 1;
@@ -105,7 +108,7 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   const { tools, _meta } = await client('tools/list', {});
   const metadata = _meta[DISCOVERY_META];
   const catalog = { api_version: metadata.api_version, action_catalog_sha256: metadata.action_catalog_sha256 };
-  assert.equal(metadata.api_version, 1);
+  assert.equal(metadata.api_version, 2);
   assert.match(metadata.action_catalog_sha256, /^[a-f0-9]{64}$/);
   assert.match(metadata.server_build.sha256, /^[a-f0-9]{64}$/);
   assert.equal(metadata.server_build.source, 'server_source_snapshot');
@@ -122,45 +125,42 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
 
   assert.deepEqual((await readonly('tools/list', {})).tools.map(tool => tool.name), ['ra_read']);
   assert.deepEqual((await readonly('tools/list', {}))._meta[DISCOVERY_META], metadata);
-  const index = await describe(client, {});
-  assert.deepEqual(JSON.parse(index.content[0].text), index.structuredContent);
-  assert.deepEqual(index.structuredContent.catalog, catalog);
-  assert.deepEqual(index._meta[DISCOVERY_META], metadata);
-  const guide = await describe(client, { view: 'quick' });
-  assert.equal(guide.structuredContent.guidance, init.instructions);
-  assert.equal(index.structuredContent.guidance, init.instructions);
-  assert.deepEqual(guide.structuredContent.quick_start, index.structuredContent.quick_start);
-  assert.match(guide.structuredContent.quick_start.find(row => row.action === 'list_devices').goal, /this computer/);
-  assert(guide.content[0].text.length < index.content[0].text.length);
-  assert.deepEqual(guide.structuredContent.quick_start.find(row => row.action === 'list_tasks').params,
-    { response_view: 'agent' });
-  assert(!guide.structuredContent.quick_start.some(row => row.action === 'pull_events'));
-  const invalidGuide = await describe(client, { view: 'example-misspelling' });
-  const descriptor = catalogActionDescriptions(compactDefinitions).find(row => row.action === 'describe');
-  assert.deepEqual(invalidGuide.structuredContent.inputSchema, descriptor.inputSchema);
-  const receipt = await describe(client, { action: 'operation_status' });
-  const controlActions = index.structuredContent.actions.filter(row => !row.readOnlyHint && !row.action.startsWith('phone_'));
-  assert.deepEqual(receipt.structuredContent.inputSchema.properties.action.enum, controlActions.map(row => row.action));
+  const guide = await describe(client, {});
+  assert.equal(Object.hasOwn(guide, 'structuredContent'), false);
+  assert.deepEqual(guide.content.map(row => row.type), ['text']);
+  assert.deepEqual(toolPayload(guide).catalog, catalog);
+  assert.deepEqual(guide._meta[DISCOVERY_META], metadata);
+  assert.equal(toolPayload(guide).guidance, init.instructions);
+  assert.match(toolPayload(guide).quick_start.find(row => row.action === 'list_devices').goal, /this computer/);
+  assert.deepEqual(toolPayload(guide).quick_start.find(row => row.action === 'list_tasks').params,
+    { app: 'codex', project_path: '<absolute project path>' });
+  assert(!toolPayload(guide).quick_start.some(row => row.action === 'pull_events'));
+  assert(!Object.hasOwn(toolPayload(guide), 'actions'));
+  const invalidGuide = await describe(client, { detail: true });
+  assert.deepEqual(toolPayload(invalidGuide).fields, ['action']);
+  const oldView = await describe(client, { view: 'quick' });
+  assert.deepEqual(toolPayload(oldView).fields, ['view']);
+  const receipt = await describe(client, { action: 'operation_status', detail: true });
+  const controlActions = tools.find(tool => tool.name === 'ra_control').inputSchema.properties.action.enum;
+  assert.deepEqual(toolPayload(receipt).inputSchema.properties.action.enum, controlActions.filter(action => !action.startsWith('phone_')));
   for (const tool of tools) {
     assert(tool.description.startsWith(init.instructions.split('\n')[0]));
     assert(!Object.hasOwn(tool.inputSchema.properties, 'computer_id'));
-    const actions = index.structuredContent.actions.filter(row => row.readOnlyHint === tool.annotations.readOnlyHint);
-    assert.deepEqual(tool.inputSchema.properties.action.enum.filter(name => name !== 'describe'), actions.map(row => row.action));
   }
-  const detail = await describe(readonly, { action: 'submit_task' });
+  const detail = await describe(readonly, { action: 'submit_task', detail: true });
   assert.equal(detail.isError, false);
-  assert.equal(detail.structuredContent.action, 'submit_task');
-  assert.equal(detail.structuredContent.readOnlyHint, false);
-  assert.equal(detail.structuredContent.inputSchema.properties.session_policy.default, 'reuse');
-  const quick = await describe(readonly, { action: 'submit_task', view: 'quick' });
-  assert.equal(quick.structuredContent.examples[0].params.response_view, 'agent');
+  assert.equal(toolPayload(detail).action, 'submit_task');
+  assert.equal(toolPayload(detail).readOnlyHint, false);
+  assert.equal(toolPayload(detail).inputSchema.properties.session_policy.default, 'reuse');
+  const quick = await describe(readonly, { action: 'submit_task' });
+  assert.equal(toolPayload(quick).examples[0].params.response_view, undefined);
   for (const field of ['app', 'project_path', 'prompt', 'client_request_id'])
-    assert(quick.structuredContent.examples[0].params[field]);
-  assert(Buffer.byteLength(JSON.stringify(quick.structuredContent)) < Buffer.byteLength(JSON.stringify(detail.structuredContent)) / 2);
-  assert.deepEqual(detail.structuredContent.catalog, catalog);
+    assert(toolPayload(quick).examples[0].params[field]);
+  assert(Buffer.byteLength(JSON.stringify(toolPayload(quick))) < Buffer.byteLength(JSON.stringify(toolPayload(detail))) / 2);
+  assert.deepEqual(toolPayload(detail).catalog, catalog);
   assert.deepEqual(detail._meta[DISCOVERY_META], metadata);
-  const diagnostics = await describe(readonly, { action: 'read_task_diagnostics' });
-  assert.deepEqual(diagnostics.structuredContent.inputSchema.oneOf,
+  const diagnostics = await describe(readonly, { action: 'read_task_diagnostics', detail: true });
+  assert.deepEqual(toolPayload(diagnostics).inputSchema.oneOf,
     [{ required: ['task_id'] }, { required: ['operation_id'] }]);
   for (const params of [{}, {
     task_id: '00000000-0000-4000-8000-000000000001', operation_id: '00000000-0000-4000-8000-000000000002',
@@ -168,21 +168,22 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
     const invalid = await readonly('tools/call', {
       name: 'ra_read', arguments: { action: 'read_task_diagnostics', params },
     });
-    assert.equal(invalid.structuredContent.error, 'invalid_diagnostic_selector');
+    assert.equal(toolPayload(invalid).error, 'invalid_diagnostic_selector');
   }
   assert.deepEqual((await client('tools/list', {}))._meta[DISCOVERY_META], metadata);
-  t.diagnostic(JSON.stringify({ tool_count: tools.length, action_count: index.structuredContent.actions.length,
+  t.diagnostic(JSON.stringify({ tool_count: tools.length, action_count: tools.reduce((n, tool) => n + tool.inputSchema.properties.action.enum.length, 0),
     api_version: metadata.api_version, list_changed: false }));
 });
 
 test('tool errors name the misplaced fields or correct tool without echoing supplied values', async t => {
   const client = rpcClient(await startFixture(t));
-  const call = (name, args) => client('tools/call', { name, arguments: args }).then(result => result.structuredContent);
+  const call = (name, args) => client('tools/call', { name, arguments: args }).then(result => toolPayload(result));
   const params = await call('ra_read', { action: 'read_file', params: { path: 'note.txt', startLine: 'leave out this value' } });
   assert.equal(params.error, 'invalid_args');
   assert.deepEqual(params.fields, ['startLine']);
   assert.equal(params.field_scope, 'params');
-  assert.equal(params.inputSchema.properties.start_line.minimum, 1);
+  assert.equal(params.action, 'read_file');
+  assert.equal(toolPayload(await describe(client, { action: params.action, detail: true })).inputSchema.properties.start_line.minimum, 1);
   assert.doesNotMatch(JSON.stringify(params), /leave out this value/);
   const envelope = await call('ra_read', { action: 'list_devices', limit: 5 });
   assert.deepEqual(envelope.fields, ['limit']);
@@ -197,16 +198,16 @@ test('the direct Relay keeps rejecting the four addressing placements observed i
   const computer_id = 'a'.repeat(16), task_id = '00000000-0000-4000-8000-000000000001';
   const calls = [
     [{ action: 'list_files', params: { path: '.', computer_id } }, 'params'],
-    [{ action: 'list_tasks', computer_id, params: { view: 'summary', include_capacity: true, order: 'attention' } }, 'arguments'],
+    [{ action: 'list_tasks', computer_id, params: {} }, 'arguments'],
     [{ action: 'get_task', computer_id, params: { task_id } }, 'arguments'],
     [{ action: 'read_task_diagnostics', computer_id, params: { task_id } }, 'arguments'],
   ];
   for (const [args, scope] of calls) {
     const result = await client('tools/call', { name: 'ra_read', arguments: args });
     assert.equal(result.isError, true, args.action);
-    assert.equal(result.structuredContent.error, 'invalid_args', args.action);
-    assert.deepEqual(result.structuredContent.fields, ['computer_id']);
-    assert.equal(result.structuredContent.field_scope, scope);
+    assert.equal(toolPayload(result).error, 'invalid_args', args.action);
+    assert.deepEqual(toolPayload(result).fields, ['computer_id']);
+    assert.equal(toolPayload(result).field_scope, scope);
   }
 });
 
@@ -225,12 +226,12 @@ test('Hub HTTP discovery describes the Hub envelope separately from the target R
   const index = await describe(client, {});
   const topMetadata = list._meta[DISCOVERY_META];
   assert.deepEqual(index._meta[DISCOVERY_META], topMetadata);
-  assert.deepEqual(JSON.parse(index.content[0].text).actions,
-    list.tools.map(tool => ({ tool: tool.name, actions: tool.inputSchema.properties.action.enum })));
+  for (const row of toolPayload(index).quick_start)
+    assert(list.tools.find(tool => tool.name === row.tool).inputSchema.properties.action.enum.includes(row.action));
   const target = await describe(client, { action: 'list_app_capabilities' }, computerId);
   assert.equal(target.isError, false);
   assert.deepEqual(target._meta[DISCOVERY_META], topMetadata);
-  const targetCatalog = target.structuredContent.catalog;
+  const targetCatalog = toolPayload(target).catalog;
   assert.equal(targetCatalog.api_version, topMetadata.api_version);
   assert.notEqual(targetCatalog.action_catalog_sha256, topMetadata.action_catalog_sha256);
 });
@@ -254,33 +255,74 @@ test('Hub-wide and targeted discovery use the actual callable surface and return
     assert(tool.description.startsWith(init.instructions.split('\n')[0]));
     assert(Object.hasOwn(tool.inputSchema.properties, 'computer_id'));
   }
-  for (const params of [{}, { view: 'quick' }]) {
-    const wide = (await describe(client, params)).structuredContent;
+  {
+    const params = {};
+    const wide = toolPayload(await describe(client, params));
     assert.equal(wide.guidance, init.instructions);
     assert.match(wide.quick_start.find(row => row.action === 'list_devices').goal, /Hub computers/);
-    const forwarded = (await describe(client, params, computerId)).structuredContent;
+    const forwarded = toolPayload(await describe(client, params, computerId));
     assert.match(forwarded.guidance, /^This catalog describes the computer selected through the Hub\./);
     assert.match(forwarded.guidance, /Place computer_id beside action and params\./);
     assert.doesNotMatch(forwarded.guidance, /Omit computer_id|direct Relay/);
     assert.match(forwarded.quick_start.find(row => row.action === 'list_devices').goal, /selected computer/);
   }
   const list = await client('tools/call', { name: 'ra_read', arguments: { action: 'list_devices' } });
-  assert.deepEqual(list.structuredContent, JSON.parse(list.content[0].text));
-  assert.equal(list.structuredContent.devices[0].computer_id, computerId);
-  const wide = await describe(client, { action: 'read_file' });
-  assert.match(wide.structuredContent.inputSchema.properties.path.description, /relative to the paired root/);
+  assert.equal(Object.hasOwn(list, 'structuredContent'), false);
+  assert.equal(toolPayload(list).devices[0].computer_id, computerId);
+  const wide = await describe(client, { action: 'read_file', detail: true });
+  assert.match(toolPayload(wide).inputSchema.properties.path.description, /relative to the paired root/);
   const targeted = await describe(client, {}, computerId);
   assert.equal(targeted.isError, false);
-  assert(targeted.structuredContent.actions.some(row => row.action === 'run_command'));
-  assert(!targeted.structuredContent.actions.some(row => /phone|pull_events/.test(row.action)));
-  assert.deepEqual(targeted.structuredContent.catalog, catalogForTools(forwardedToolDefinitions));
-  const readonly = await describe(rpcClient(url, read), { view: 'quick' }, computerId);
-  assert(readonly.structuredContent.quick_start.length > 0);
-  assert(readonly.structuredContent.quick_start.every(row => row.tool === 'ra_read'));
+  assert(toolPayload(targeted).quick_start.some(row => row.action === 'run_command'));
+  assert(!toolPayload(targeted).quick_start.some(row => /phone|pull_events/.test(row.action)));
+  assert.deepEqual(toolPayload(targeted).catalog, catalogForTools(forwardedToolDefinitions));
+  const readonly = await describe(rpcClient(url, read), {}, computerId);
+  assert(toolPayload(readonly).quick_start.length > 0);
+  assert(toolPayload(readonly).quick_start.every(row => row.tool === 'ra_read'));
   assert.equal((await describe(client, { action: 'pull_events' }, computerId)).isError, true);
   const mismatch = await client('tools/call', { name: 'ra_read', arguments: { computer_id: computerId, action: 'run_command' } });
-  assert.equal(mismatch.structuredContent.correct_tool, 'ra_control');
+  assert.equal(toolPayload(mismatch).correct_tool, 'ra_control');
   const wrongPlacement = await describe(client, { computer_id: computerId }, computerId);
-  assert.equal(wrongPlacement.structuredContent.error, 'invalid_args');
-  assert.equal(wrongPlacement.structuredContent.field_scope, 'params');
+  assert.equal(toolPayload(wrongPlacement).error, 'invalid_args');
+  assert.equal(toolPayload(wrongPlacement).field_scope, 'params');
+});
+
+test('MCP SDK receives a single JSON payload and separate image content', async t => {
+  const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' };
+  const url = await startFixture(t, { dispatch(access, tool, args, options) {
+    if (args.action === 'phone_screenshot') return toolResult({ screen: { seq: 4 } }, false, [image]);
+    return dispatchCompact(access, tool, args, options);
+  } });
+  // Use real loopback HTTP while the offline regression guard disables global fetch.
+  function localFetch(input, init = {}) {
+    return new Promise((resolve, reject) => {
+      const outgoing = request(input, { method: init.method, signal: init.signal,
+        headers: Object.fromEntries(new Headers(init.headers)) }, response => {
+        const chunks = [];
+        response.on('data', chunk => chunks.push(chunk));
+        response.on('error', reject);
+        response.on('end', () => resolve(new Response(chunks.length ? Buffer.concat(chunks) : null,
+          { status: response.statusCode, headers: response.headers })));
+      });
+      outgoing.on('error', reject);
+      outgoing.end(init.body);
+    });
+  }
+  const client = new Client({ name: 'single-payload-sdk', version: '1' });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(url, { fetch: localFetch, requestInit: {
+      headers: { authorization: control },
+    } }));
+    const help = await client.callTool({ name: 'ra_read', arguments: { action: 'describe', params: { action: 'submit_task' } } });
+    assert.equal(help.content.length, 1);
+    assert.equal(Object.hasOwn(help, 'structuredContent'), false);
+    assert.equal(toolPayload(help).examples[0].params.app, 'codex');
+    const result = await client.callTool({ name: 'ra_read', arguments: { action: 'phone_screenshot' } });
+    assert.equal(Object.hasOwn(result, 'structuredContent'), false);
+    assert.deepEqual(toolPayload(result), { screen: { seq: 4 } });
+    assert.deepEqual(result.content[1], image);
+    const error = await client.callTool({ name: 'ra_read', arguments: { action: 'describe', params: { detail: 'bad' } } });
+    assert.equal(error.isError, true);
+    assert.deepEqual(toolPayload(error).fields, ['detail']);
+  } finally { await client.close(); }
 });

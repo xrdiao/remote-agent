@@ -506,7 +506,7 @@ test('production OpenCode Fusion worker uses shared MCP capacity and isolates co
   const attempts = () => run.attempts.filter(row => row.kind === 'task');
   const readCapacity = async () => {
     const reply = await dispatchCompact({ device, scope: 'ra:read ra:control', client: 'fusion-fixture' }, 'ra_read',
-      { action: 'list_dispatch_capacity', params: { app: 'opencode' } });
+      { action: 'list_dispatch_capacity', params: { app: 'opencode', detail: true } });
     assert(!reply.isError);
     return JSON.parse(reply.content[0].text).capacity[0];
   };
@@ -537,7 +537,7 @@ test('production OpenCode Fusion worker uses shared MCP capacity and isolates co
     assert.deepEqual([prompts.get(a.native.threadId).task, prompts.get(b.native.threadId).task], ['first', 'second']);
     const full = await readCapacity();
     assert.equal(full.in_use, 3);
-    assert.equal(full.available, 0);
+    assert.equal(full.remaining_slots, 0);
     const holders = full.holders.flatMap(group => group.entries);
     for (const attempt of [a, b]) assert(holders.some(holder => holder.source === 'fusion'
       && holder.attempt_id === attempt.id && holder.thread_id === attempt.native.threadId));

@@ -169,7 +169,8 @@ export function createHostResourceReader({ hardware = readHardware, applications
       return { app, source: models.size ? 'native' : 'unobserved', count: models.size, items: [...models.values()].slice(0, 12) };
     }));
   });
-  return async (device, { summary_only: summary } = {}) => {
+  return async (device, { detail = false } = {}) => {
+    const summary = !detail;
     const [hardware, software, models, skills] = await Promise.all([
       readHardwareCached(), readApps(device.id), summary ? null : readModels(), summary ? null : readSkills(),
     ]);

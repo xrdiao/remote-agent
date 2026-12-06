@@ -1,3 +1,4 @@
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -39,7 +40,7 @@ test('resource reads share short-lived probes and expose bounded model and skill
     observed_at: 123, sessions: { active: id === 'owner' ? 1 : 0, waiting: 0 } }));
   const read = createHostResourceReader({ hardware, applications, skills, identity: () => ({ computer_id: 'machine' }),
     provider: app => app === 'codex' && { resourceModels: () => Array.from({ length: 20 }, (_, i) => ({ id: 'model-' + i, label: 'Fixture' })) } });
-  const [first, again, brief] = await Promise.all([read({ id: 'owner' }), read({ id: 'owner' }), read({ id: 'owner' }, { summary_only: true })]);
+  const [first, again, brief] = await Promise.all([read({ id: 'owner' }, { detail: true }), read({ id: 'owner' }, { detail: true }), read({ id: 'owner' })]);
   assert.deepEqual(first, again);
   assert.deepEqual(first.skills, [{ name: 'sample', path: directory, description: 'Short description' }]);
   const catalog = first.models.find(row => row.app === 'codex');
@@ -49,7 +50,7 @@ test('resource reads share short-lived probes and expose bounded model and skill
   assert.equal(hardware.mock.callCount(), 1);
   assert.equal(skills.mock.callCount(), 1);
   assert.equal(applications.mock.callCount(), 1);
-  assert.equal((await read({ id: 'other' }, { summary_only: true })).sessions.active, 0);
+  assert.equal((await read({ id: 'other' }, {})).sessions.active, 0);
   assert.equal(applications.mock.callCount(), 2);
 });
 
@@ -58,7 +59,7 @@ test('Hub cluster uses existing scope, skips offline nodes and releases the slow
   const [fast, offline, slow, legacy] = nodes;
   let aborted = false;
   const getResources = t.mock.fn(async frame => {
-    assert.deepEqual(frame.arguments, { action: 'get_host_resources', params: { summary_only: true } });
+    assert.deepEqual(frame.arguments, { action: 'get_host_resources', params: {} });
     return { result: hubPacket({ computer_id: fast, hardware: { gpu: [], memory: { total_bytes: 12 }, disk: {} },
       observed_at: 123, agents: [{ app: 'codex', ready: true }], sessions: { active: 1, waiting: 1 }, skills: ['should not be forwarded'] }) };
   });
@@ -76,7 +77,7 @@ test('Hub cluster uses existing scope, skips offline nodes and releases the slow
   const auth = { device: { id: 'fixture' }, scope: 'ra:read' };
   const params = { action: 'list_cluster_overview' };
   const rejected = await router.dispatch(auth, 'ra_read', params, { authorized: () => false });
-  assert.equal(rejected.structuredContent.error, 'authentication_required');
+  assert.equal(toolPayload(rejected).error, 'authentication_required');
   assert.equal(getResources.mock.callCount(), 0);
   const packet = await router.dispatch(auth, 'ra_read', params, { authorized: () => true });
   const rows = new Map(JSON.parse(packet.content[0].text).nodes.map(row => [row.computer_id, row]));
@@ -101,7 +102,7 @@ test('local cluster shows itself and only targets covered by its outgoing read g
   assert.deepEqual(rows.map(row => [row.computer_id, row.state]), [['local', 'online'], ['readable', 'online'], ['offline', 'offline']]);
   assert.equal(rows[0].local, true);
   assert.deepEqual(invokePeer.mock.calls[0].arguments[1], { computer_id: 'readable', tool: 'ra_read',
-    action: 'get_host_resources', params: { summary_only: true } });
+    action: 'get_host_resources', params: {} });
   assert.equal(invokePeer.mock.callCount(), 1);
   assert.deepEqual((await readPairedCluster({ id: 'other' }, local, readLocal, { pairedHub })).map(row => row.computer_id), ['local']);
 });

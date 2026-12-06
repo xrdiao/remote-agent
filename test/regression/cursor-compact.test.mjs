@@ -1,3 +1,5 @@
+import { receiptTask } from '../../lib/mcp-tool-result.mjs';
+import { taskWrites } from '../../server/integrations/ra-mcp/result-view.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -320,6 +322,7 @@ async function rpc(side, action, params, caller = access) {
   if (params.app === app && ['create_task', 'submit_task'].includes(action)
       && !params.window_id && !params.thread_id && (params.session_policy === 'new' || params.new_session === true))
     params = { ...params, window_id: windowId };
+  if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
   const result = await dispatchCompact(caller, 'ra_' + side, { action, params });
   return { bad: !!result.isError, value: JSON.parse(result.content[0].text) };
 }
@@ -328,7 +331,7 @@ async function good(...args) {
   assert(!bad, args[1] + ' ' + JSON.stringify(value));
   return value;
 }
-const get = task_id => good('read', 'get_task', { task_id });
+const get = task_id => good('read', 'get_task', { task_id, detail: true });
 const submit = (client_request_id, prompt, extra = {}) => rpc('control', 'submit_task',
   { app, project_path: project, prompt, client_request_id, session_policy: 'new', ...extra });
 
@@ -354,7 +357,7 @@ run('Cursor submit_task queue waits for the exact session and submits the origin
     scenario.rejectBusySend = true;
     const row = createSession();
     runFor(row, 'previous desktop turn');
-    const status = (await good('read', 'list_app_capabilities', { app: 'cursor', view: 'detail', include_sessions: true })).apps.cursor;
+    const status = (await good('read', 'list_app_capabilities', { app: 'cursor', detail: true, include_sessions: true })).apps.cursor;
     assert.deepEqual(status.task_submission_modes, ['idle', 'queue']);
     assert.equal(status.sessions.find(session => session.thread_id === row.threadId).sendable, false);
     const before = count('send'), creates = count('create');
@@ -398,7 +401,7 @@ run('production Cursor Task registry routes create/read/send/progress with exact
   assert.equal(count('send'), writes);
   assert.equal(count('create'), 0);
   const operation = await good('control', 'start_task', { task_id: create.task_id });
-  const ack = operation.result;
+  const ack = receiptTask(operation);
   assert.equal(ack.state, 'ACKNOWLEDGED');
   assert.deepEqual(ack.approval_initialization, { thread_id: ack.thread_id, requested: null, actual: null,
     state: 'native_default', reason: 'native_approval_readback_unconfirmed' });
@@ -429,7 +432,7 @@ run('an explicit unsupported Cursor approval mode keeps native defaults and send
     const id = 'approval-explicit-' + mode, prompt = 'use native defaults';
     const { bad, value } = await submit(id, prompt, { approval_mode: mode });
     assert(!bad, JSON.stringify(value));
-    const task = value.result;
+    const task = receiptTask(value);
     // B2 correction: unsupported explicit modes are advisory for Cursor, not a dispatch gate.
     assert.equal(task.state, 'ACKNOWLEDGED');
     assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: mode, actual: null,
@@ -449,7 +452,7 @@ run('Cursor creates with the native default when a fresh window has no model pic
   scenario.noModelPicker = true;
   const creates = count('create'), sends = count('send');
   const { value } = await submit('cursor-native-model-default', 'use the native model', { approval_mode: 'ask' });
-  const task = value.result;
+  const task = receiptTask(value);
   assert.equal(task.state, 'ACKNOWLEDGED');
   assert.equal(task.native_creation.model_unconfirmed, true);
   assert.equal(task.approval_initialization.state, 'native_default');
@@ -733,7 +736,7 @@ run('approval and question with creation unavailable retain the exact Cursor bin
   const nativeApproval = row.request = permission(row);
   const waiting = await get(id);
   assert.equal(waiting.state, 'WAITING');
-  const status = (await good('read', 'list_app_capabilities', { app: 'cursor', view: 'detail', include_sessions: true })).apps.cursor;
+  const status = (await good('read', 'list_app_capabilities', { app: 'cursor', detail: true, include_sessions: true })).apps.cursor;
   assert.equal(status.actions.create_session.available, false);
   assert.equal(status.actions.approve.available, true);
   assert.equal(status.capabilities.questions, true);
@@ -900,7 +903,7 @@ run('ambiguous composer evidence and unavailable native target do not acknowledg
   assert.equal(count('send'), writes + 1);
   assert(!getStoredTask(paired, value.task_id).native_message_id);
   scenario.unavailable = true;
-  const caps = await good('read', 'list_app_capabilities', { app: 'cursor', view: 'detail' });
+  const caps = await good('read', 'list_app_capabilities', { app: 'cursor', detail: true });
   assert.equal(caps.apps.cursor.actions.send.status, 'UNKNOWN');
   await assert.rejects(sendNativeMessage(paired, { ...ref(value.result.thread_id), message: 'unavailable', operation_id: randomUUID() },
     { scope: 'ra:control' }), { kind: 'temporarily_unavailable', code: 'native_cdp_unavailable' });
@@ -911,7 +914,7 @@ run('creation-only Cursor window advertises creation independently of pending-re
   assert.equal(rows.size, 0);
   const unexpectedLegacyApproval = () => assert.fail('Cursor Task Adapter must not route through the Codex legacy callbacks');
   deps.preparePermission = deps.prepareQuestion = unexpectedLegacyApproval;
-  const status = (await good('read', 'list_app_capabilities', { app: 'cursor', view: 'detail' })).apps.cursor;
+  const status = (await good('read', 'list_app_capabilities', { app: 'cursor', detail: true })).apps.cursor;
   assert.equal(status.actions.create_session.available, true);
   assert.equal(status.actions.approve.available, false);
 });

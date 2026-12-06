@@ -1,3 +1,4 @@
+import { receiptTask, toolPayload } from '../../../lib/mcp-tool-result.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -34,7 +35,7 @@ async function callMcp(client, action, params, timeout) {
     throw blocked(kind, `MCP ${action} ${kind === 'external-mcp-grant' ? 'OAuth 授权被拒绝' : '传输未获确认'}`);
   }
   if (reply._meta?.['mcp/www_authenticate']) throw blocked('external-mcp-grant', `MCP ${action} 缺少有效 OAuth 授权或控制范围`);
-  let value = reply.structuredContent;
+  const value = toolPayload(reply);
   if (!value) {
     try { value = JSON.parse(reply.content.find(item => item.type === 'text')?.text || 'null'); }
     catch { throw new Error(`MCP ${action} 的回执正文无法解析`); }
@@ -67,30 +68,30 @@ function preserveUnknown(c, target, operationId, taskId) {
 
 async function submitOnce(c, call, target, prompt, promptHash, operationId) {
   const params = { app: target.app, project_path: target.root, window_id: target.window, thread_id: target.thread,
-    prompt, when: 'idle', operation_id: operationId };
+    prompt, when: 'idle', operation_id: operationId, detail: true };
   let receipt;
   try { receipt = await call('submit_task', params, c.options.generationTimeout); }
   catch (error) {
     if (error.kind === 'external-mcp-grant') throw error;
     c.b.steps.push({ action: 'overview-mcp-submit-uncertain', operationId });
   }
-  const confirmOperation = value => c.check(value.id === operationId && value.name === 'submit_task' && value.computer_id === target.comp,
+  const confirmOperation = value => c.check(value.operation_id === operationId && value.operation === 'submit_task' && value.computer_id === target.comp,
     '持久回执对应同一电脑和唯一提交操作 ID');
-  if (receipt?.id) confirmOperation(receipt);
+  if (receipt?.operation) confirmOperation(receipt);
   if (receipt?.operation_id) c.equal(receipt.operation_id, operationId, 'MCP 返回原提交操作 ID');
   if (receipt?.state === 'UNKNOWN' || !receipt) {
-    let taskId = receipt?.result?.task_id;
+    let taskId = receipt?.task_id;
     c.b.steps.push({ action: 'overview-mcp-original-lookup', operationId, taskId });
     try {
       receipt = await c.b.wait(async () => {
         let original;
-        try { original = await call('operation_status', { operation_id: operationId }); }
+        try { original = await call('operation_status', { operation_id: operationId, detail: true }); }
         catch (error) { if (error.code === 'operation_not_found') return null; throw error; }
         confirmOperation(original);
         if (original.state !== 'UNKNOWN') return original;
-        if (!original.result?.task_id) return null;
-        taskId = checkTask(c, original.result, target, promptHash, taskId).task_id;
-        const recovered = checkTask(c, await call('get_task', { task_id: taskId }), target, promptHash, taskId);
+        if (!original.task_id) return null;
+        taskId = checkTask(c, receiptTask(original), target, promptHash, taskId).task_id;
+        const recovered = checkTask(c, await call('get_task', { task_id: taskId, detail: true }), target, promptHash, taskId);
         return hasNativeReceipt(recovered) ? { ...original, state: recovered.state, result: recovered } : null;
       }, '只读查询外部派发原操作及其原任务 ID');
     } catch (error) {
@@ -98,14 +99,14 @@ async function submitOnce(c, call, target, prompt, promptHash, operationId) {
       throw timedOut(error) || error.kind?.startsWith('external-mcp-') ? unknown : error;
     }
   }
-  const task = receipt.result && checkTask(c, receipt.result, target, promptHash);
+  const task = receipt.result && checkTask(c, receiptTask(receipt), target, promptHash);
   if (!hasNativeReceipt(task)) {
     const code = safeCode(task?.error || receipt.error);
     if (receipt.state === 'QUEUED' || receipt.state === 'BLOCKED' || /(?:_unavailable|_not_ready|_outside_paired_root|_not_connected)$/.test(code))
       throw blocked('external-native-dispatch', `${target.app} 外部任务派发受阻（${receipt.state || code} / ${code}）`);
     throw Object.assign(new Error(`${target.app} 缺少唯一原生派发回执（${receipt.state || code} / ${code}）`), { kind: 'native-rejection' });
   }
-  c.equal(receipt.id, operationId, '原生回执已关联持久化提交操作');
+  c.equal(receipt.operation_id, operationId, '原生回执已关联持久化提交操作');
   c.b.steps.push({ action: 'overview-mcp-native-receipt', operationId, taskId: task.task_id,
     requestId: task.native_request_id, messageId: task.native_message_id, state: task.state, app: task.app, thread: task.thread_id });
   return task;
@@ -181,7 +182,7 @@ async function externalTransitions(c, app) {
     const target = await c.target(app, query + '-target', true);
     c.check(control.thread && target.thread && control.thread !== target.thread && !samePath(control.root, target.root)
       && c.owned.includes(target) && c.owned.includes(control), '目标和对照均为本轮独立项目的真实原生会话');
-    const { apps } = await call('list_app_capabilities', { app, view: 'detail', include_sessions: true });
+    const { apps } = await call('list_app_capabilities', { app, detail: true, include_sessions: true });
     const capability = apps?.[app];
     if (!capability?.service_available)
       throw blocked('external-native-provider', `${app} 原生服务不可用（${safeCode(capability?.limitations?.[0])}）`);

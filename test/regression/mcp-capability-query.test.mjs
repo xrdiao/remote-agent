@@ -1,3 +1,4 @@
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
 import { createServer, request } from 'node:http';
 import os from 'node:os';
@@ -192,26 +193,26 @@ test('MCP HTTP returns command presentation data and original output as JSON and
     assert(tools.every(tool => !tool._meta.ui));
     assert.deepEqual((await result('tools/list', {}, 'read')).tools.map(tool => tool.name), ['ra_read']);
 
-    for (const [input, code] of [[{ view: 'wide' }, 'invalid_view'], [{ app: 'bogus' }, 'invalid_app'],
+    for (const [input, code] of [[{ detail: 'wide' }, 'invalid_detail'], [{ app: 'bogus' }, 'invalid_app'],
       [{ include_sessions: 'true' }, 'invalid_include_sessions']]) {
       const invalid = await call('ra_read', 'list_app_capabilities', input);
       assert.equal(invalid.isError, true);
-      assert.equal(invalid.structuredContent.error, code);
+      assert.equal(toolPayload(invalid).error, code);
     }
-    const description = await call('ra_read', 'describe', { action: 'list_app_capabilities' }, 'read');
-    assert.equal(description.structuredContent.inputSchema.properties.view.default, 'summary');
+    const description = await call('ra_read', 'describe', { action: 'list_app_capabilities', detail: true }, 'read');
+    assert.equal(toolPayload(description).inputSchema.properties.detail.default, false);
     const summary = await call('ra_read', 'list_app_capabilities', {}, 'read');
     assert.equal(summary.isError, false);
-    assert.deepEqual(summary.structuredContent, JSON.parse(summary.content[0].text));
-    assert(!Object.hasOwn(summary.structuredContent, 'sessions'));
-    assert.deepEqual(Object.keys(summary.structuredContent.apps), taskCatalogAgentIds);
-    const detailed = await call('ra_read', 'list_app_capabilities', { view: 'detail', include_sessions: true }, 'read');
-    const single = await call('ra_read', 'list_app_capabilities', { app: 'opencode', view: 'detail' }, 'read');
+    assert.equal(Object.hasOwn(summary, 'structuredContent'), false);
+    assert(!Object.hasOwn(toolPayload(summary), 'sessions'));
+    assert.deepEqual(Object.keys(toolPayload(summary).apps), taskCatalogAgentIds);
+    const detailed = await call('ra_read', 'list_app_capabilities', { detail: true, include_sessions: true }, 'read');
+    const single = await call('ra_read', 'list_app_capabilities', { app: 'opencode', detail: true }, 'read');
     assert.equal(single.isError, false);
-    assert.deepEqual(Object.keys(single.structuredContent.apps), ['opencode']);
-    assert(!Object.hasOwn(single.structuredContent.apps.opencode, 'sessions'));
+    assert.deepEqual(Object.keys(toolPayload(single).apps), ['opencode']);
+    assert(!Object.hasOwn(toolPayload(single).apps.opencode, 'sessions'));
     const wireBytes = packet => Buffer.byteLength(JSON.stringify(packet));
-    const before = detailed.structuredContent;
+    const before = toolPayload(detailed);
     const { apps, partial, ...base } = before;
     const old = { ...base, apps: Object.fromEntries(Object.entries(apps).map(([app, row]) => {
       const { session_count, sendable_session_count, effective_actions, ...legacy } = row;
@@ -226,29 +227,28 @@ test('MCP HTTP returns command presentation data and original output as JSON and
     assert.equal(denied.isError, true);
     assert(denied._meta['mcp/www_authenticate']);
     const packet = await call('ra_control', 'run_command', args);
-    const receipt = packet.structuredContent;
-    assert.deepEqual(receipt, JSON.parse(packet.content[0].text));
+    const receipt = toolPayload(packet);
+    assert.equal(Object.hasOwn(packet, 'structuredContent'), false);
     assert.equal(packet.isError, false);
     assert.equal(receipt.result.exit_code, 7);
     assert.equal(receipt.result.stdout, '<b>literal</b>');
     assert.equal(receipt.result.stderr, 'problem');
-    assert.deepEqual(receipt.command_summary, { status: 'exited', exit_code: 7, duration_ms: receipt.result.duration_ms,
-      stdout: { bytes: 14, truncated: false }, stderr: { bytes: 7, truncated: false } });
+    assert.equal(receipt.result.stdout_truncated, false);
+    assert.equal(receipt.result.stderr_truncated, false);
+    assert.equal(Object.hasOwn(receipt, 'command_summary'), false);
     const readBack = await call('ra_read', 'operation_status', { operation_id: receipt.operation_id }, 'read');
-    assert.deepEqual(readBack.structuredContent.result, receipt.result);
-    assert.deepEqual(readBack.structuredContent.command_summary, receipt.command_summary);
+    assert.deepEqual(toolPayload(readBack).result, receipt.result);
     const conflict = await call('ra_control', 'run_command', { ...args, command: 'exit 0' });
     assert.equal(conflict.isError, true);
-    assert.equal(conflict.structuredContent.error, 'operation_id_conflict');
-    assert.equal(conflict.structuredContent.operation_id, receipt.operation_id);
+    assert.equal(toolPayload(conflict).error, 'operation_id_conflict');
+    assert.equal(toolPayload(conflict).operation_id, receipt.operation_id);
 
-    assert.equal(Object.hasOwn(conflict.structuredContent, 'command_summary'), false);
+    assert.equal(Object.hasOwn(toolPayload(conflict), 'command_summary'), false);
     const timed = await call('ra_control', 'run_command', { cwd: home, command: "printf 'started'; sleep 5", timeout_ms: 150 });
-    const timedReceipt = timed.structuredContent;
+    const timedReceipt = toolPayload(timed);
     assert.equal(timed.isError, false);
     assert.equal(timedReceipt.result.stdout, 'started');
-    assert.deepEqual(timedReceipt.command_summary, {
-      status: 'timed_out', exit_code: null, duration_ms: timedReceipt.result.duration_ms,
-      stdout: { bytes: 7, truncated: false }, stderr: { bytes: 0, truncated: false },
-    });
+    const { timed_out, exit_code, stdout_truncated, stderr_truncated } = timedReceipt.result;
+    assert.deepEqual({ timed_out, exit_code, stdout_truncated, stderr_truncated },
+      { timed_out: true, exit_code: null, stdout_truncated: false, stderr_truncated: false });
   });

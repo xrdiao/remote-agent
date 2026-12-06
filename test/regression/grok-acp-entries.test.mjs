@@ -257,7 +257,7 @@ test('registered Grok MCP settles approved, cancelled and queued turns in the pe
       action + ': ' + JSON.stringify(result));
     return result;
   }
-  const read = task_id => call('read', 'get_task', { task_id });
+  const read = task_id => call('read', 'get_task', { task_id, detail: true });
   const first = await call('control', 'submit_task', { app, project_path: root, window_id: 'backend',
     new_session: true, prompt: 'cancel me', client_request_id: 'grok-fixture-start' });
   const live = await until(async () => {

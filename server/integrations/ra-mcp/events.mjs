@@ -689,7 +689,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     if (!item) throw Object.assign(new McpError(-32602, 'Original event verification evidence is not retained'),
       { eventReason: 'event_receipt_unavailable' });
     const proof = params.verification;
-    const shortProof = fromTool && pull && proof && Object.hasOwn(proof, 'ack_ref');
+    const shortProof = fromTool && pull;
     const expected = eventIdentity(item);
     const fields = shortProof ? ['ack_ref', 'evidence'] : [...Object.keys(expected), 'evidence'];
     if (!validFields(proof, fields) || !ref(proof.evidence, 512)) invalid();

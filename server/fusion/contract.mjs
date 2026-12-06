@@ -10,7 +10,7 @@ export const RA_WORK_GUIDANCE = [
   'Honor latest user instructions and explicit stops; resume stopped scope only on user direction. Before waiting or ending, complete ready handoffs and acceptance. Finish with evidence or record the exact outstanding work and next trigger.',
 ].join('\n');
 export const RA_MCP_GUIDANCE = [
-  'Use ra_read to discover and observe and ra_control for authorized actions. Use describe(view=quick) for recipes; add action to focus, or omit view for its full schema.',
+  'Use ra_read to discover and observe and ra_control for authorized actions. Use describe for recipes or pass action for a ready-to-call example. Set detail=true when you need the full schema or evidence.',
   'Use a stable ID for writes. Recover uncertain results on that ID. A receipt records an operation; get_task reads current task state.',
   'Scheduler slots and native readiness are separate. Read and verify an event before explicitly acknowledging its handling.',
 ].join('\n');

@@ -526,7 +526,7 @@ function listDispatchCapacity(device, app, { summary = false } = {}) {
     stale: row.stale, expired: row.expired, occupies: row.occupies, invalid_record: row.invalid ? row.record : undefined };
   return { capacity_kind: 'dispatch_slots', capacity: (app ? [app] : [...TASK_APPS]).map(appId => {
     const result = dispatchCapacity(appId, { details: true });
-    const counts = { app: appId, limit: result.limit, in_use: result.inUse, available: result.available,
+    const counts = { app: appId, limit: result.limit, in_use: result.inUse, remaining_slots: result.available,
       complete: result.complete, unknown_in_use: result.unknownInUse, observed_at: result.observedAt };
     if (summary) return counts;
     return { ...counts, sources: result.sources.map(source => ({ source: source.source, observed_at: source.observedAt, fresh: source.fresh,
@@ -552,7 +552,7 @@ async function exec(device,name,args,options) {
     const write=phoneDefinitions.some(def=>def.name===name&&!def.annotations.readOnlyHint);
     return write?mutate(call):call();
   }
-  if(name==='list_devices')return {devices:[{id:computerId(),computer_id:computerId(),device_id:device.id,name:computerName(),kind:'local',root:workspaceRoot()}]};
+  if(name==='list_devices')return {devices:[{computer_id:computerId(),device_id:device.id,name:computerName(),kind:'local',root:workspaceRoot()}]};
   if(name==='list_agents'){
     const verifiedApp = IS_WIN && taskAgentIds.find(app => agentDefinitions[app]?.ui?.project?.exactWindowsCatalog);
     const s = verifiedApp ? await mcpOverviewSnapshot(device.id, verifiedApp) : overviewSnapshot(device.id);
@@ -582,9 +582,9 @@ async function exec(device,name,args,options) {
   if(name==='operation_status')return readOperationReceipt(device,args.operation_id,options?.operationOwner,
     options?.source === 'mcp' ? options.controllerClient : undefined,options?.receiptAction);
   if (name === 'list_app_capabilities') {
-    const { view = 'summary', app, include_sessions = false } = args;
+    const { detail, app, include_sessions = false } = args;
     return discoverNativeApps(device.id, workspaceAllowsSession, undefined, app ? [app] : undefined,
-      { view, includeSessions: include_sessions, signal: options?.signal });
+      { view: detail ? 'detail' : 'summary', includeSessions: include_sessions, signal: options?.signal });
   }
   const controlAuth={scope:'ra:control',allowSession:workspaceAllowsSession,clientRequestId:options?.clientRequestId,
     assertDevice:()=>getValidDevice(device.id)};
@@ -632,15 +632,14 @@ async function exec(device,name,args,options) {
       getValidDevice(device.id);
       if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
     } }));
-  if (name === 'list_tasks') {
-    const page = taskService.listTasks(device, args);
-    if (args.include_capacity) Object.assign(page, listDispatchCapacity(device, args.app, { summary: true }));
-    return page;
-  }
+  if (name === 'list_tasks') return {
+    ...taskService.listTasks(device, { ...args, order: args.order ?? 'attention' }),
+    ...listDispatchCapacity(device, args.app, { summary: true }),
+  };
   if(name==='list_task_unknown_sources')return taskService.listTaskUnknownSources(device,args);
   if(name==='get_data_retention_stats')return { observed_at: Date.now(),
     tasks: taskService.taskRetentionStats(device), voice: voiceRetentionStats() };
-  if(name==='list_dispatch_capacity')return listDispatchCapacity(device,args.app,{ summary: options?.agent });
+  if(name==='list_dispatch_capacity')return listDispatchCapacity(device,args.app,{ summary: !args.detail });
   if (name === 'read_task_output') return taskService.readStoredTaskOutput(device, args);
   if(name==='cancel_task')
     return mutate(()=>taskService.cancelTask(device,args.task_id,

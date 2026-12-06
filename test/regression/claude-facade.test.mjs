@@ -1,3 +1,4 @@
+import { taskWrites } from '../../server/integrations/ra-mcp/result-view.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
@@ -176,6 +177,7 @@ const device = identity(), stranger = identity();
 const access = { device, scope: 'ra:read ra:control', client: 'offline-claude-candidate' };
 
 async function call(side, action, params, principal = access) {
+  if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
   const packet = await dispatchCompact(principal, 'ra_' + side, { action, params });
   return { error: packet.isError === true, receipt: JSON.parse(packet.content[0].text) };
 }
@@ -187,7 +189,7 @@ async function good(...args) {
 const submit = (request, prompt, extra = {}) => call('control', 'submit_task', {
   app, project_path: project, prompt, client_request_id: request, session_policy: 'new', ...extra,
 });
-const readTask = task_id => good('read', 'get_task', { task_id });
+const readTask = task_id => good('read', 'get_task', { task_id, detail: true });
 const stored = task_id => getStoredTask(device, task_id);
 const address = thread_id => ({ app, project_path: project, thread_id });
 const continueTask = (task, request) => call('control', 'submit_task', { app, project_path: project,
@@ -225,7 +227,7 @@ run('windowless describe, cold/list/read, create-only/start, continuation, direc
   assert.equal(getFusionProvider(app)?.worker, true); assert.equal(getFusionProvider(app)?.controller, true);
   const windows = await listWindows([], app);
   assert.deepEqual(windows.map(row => row.id), [app]);
-  const declared = await good('read', 'describe', { action: 'read_session' });
+  const declared = await good('read', 'describe', { action: 'read_session', detail: true });
   assert.deepEqual(declared.inputSchema.properties.app.enum, ['opencode', 'codex', 'cursor', 'devin', app, 'agy']);
   assert.deepEqual(declared.inputSchema.oneOf.map(branch => branch.required),
     [['window_id'], ['window_id', 'project_path'], ['project_path'], ['project_path']]);
@@ -1025,7 +1027,7 @@ run('Claude UNKNOWN after a queued delivery is read back under the same task and
     const result = await wait(() => readTask(queued.task_id), task => task.state === 'COMPLETED');
     assert.equal(result.native_message_id, queued.task_id);
     assert.equal(result.output, 'late delivery result');
-    assert.equal((await good('read', 'operation_status', { operation_id: waiting.operation_id })).result.task_id, queued.task_id);
+    assert.equal((await good('read', 'operation_status', { operation_id: waiting.operation_id })).task_id, queued.task_id);
     assert.equal(queries.length, before + 1);
   } finally {
     stop();

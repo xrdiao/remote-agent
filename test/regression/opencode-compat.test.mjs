@@ -1,3 +1,5 @@
+import { receiptTask } from '../../lib/mcp-tool-result.mjs';
+import { taskWrites } from '../../server/integrations/ra-mcp/result-view.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -176,6 +178,7 @@ const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.ex
 const device = addDevice('Isolated stage 4', { publicKey: key }).device;
 const access = { device, scope: 'ra:read ra:control', client: 'opencode-contract' };
 async function rpc(side, action, params) {
+  if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
   const packet = await dispatchCompact(access, 'ra_' + side, { action, params });
   return { error: !!packet.isError, value: JSON.parse(packet.content[0].text) };
 }
@@ -188,7 +191,7 @@ const submit = (id, prompt, extra = {}) => rpc('control', 'submit_task', {
   app, project_path: project, prompt, client_request_id: id, session_policy: 'new', ...extra,
 });
 const address = id => ({ app, window_id: project, thread_id: id });
-const get = task_id => good('read', 'get_task', { task_id });
+const get = task_id => good('read', 'get_task', { task_id, detail: true });
 const stored = taskId => getStoredTask(device, taskId);
 const count = (method, pattern) => calls.filter(call => call.method === method && call.route.includes(pattern)).length;
 function startReceiptSweep() {
@@ -234,7 +237,7 @@ run('production registry uses the native API for create/send/read/settings/manag
   scenario.send = (row, body) => { recordUser(row, body); finished = complete(row, body.messageID); };
   const { error, value } = await submit('api-create', 'hello native', { model: 'mock/model', effort: 'high' });
   assert(!error, JSON.stringify(value));
-  const ack = value.result;
+  const ack = receiptTask(value);
   assert.equal(ack.state, 'ACKNOWLEDGED');
   assert.deepEqual(ack.approval_initialization, { thread_id: ack.thread_id, requested: null, actual: null,
     state: 'native_default', reason: 'native_approval_readback_unconfirmed' });
@@ -328,7 +331,7 @@ run('an explicit unsupported OpenCode approval mode keeps native defaults and se
     const id = 'approval-explicit-' + mode, prompt = 'use native defaults';
     const { error, value } = await submit(id, prompt, { approval_mode: mode });
     assert(!error, JSON.stringify(value));
-    const task = value.result;
+    const task = receiptTask(value);
     // B2 correction: report unsupported modes honestly while retaining native permissions.
     assert.equal(task.state, 'ACKNOWLEDGED');
     assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: mode, actual: null,
@@ -347,13 +350,13 @@ run('B2 correction: staged OpenCode task with explicit unconfirmed mode starts o
   const creates = sessionCreates(), sends = count('POST', '/prompt_async');
   const staged = await good('control', 'create_task', { app, project_path: project, prompt: 'start under native defaults',
     session_policy: 'new', approval_mode: 'approve_for_me' });
-  const taskId = staged.task_id || staged.result.task_id;
+  const taskId = staged.task_id;
   assert.equal(sessionCreates(), creates);
   assert.equal(count('POST', '/prompt_async'), sends);
   scenario.send = (row, body) => { recordUser(row, body); complete(row, body.messageID); };
   const args = { task_id: taskId, client_request_id: 'b2-explicit-staged-start' };
   const started = await good('control', 'start_task', args);
-  const task = started.result;
+  const task = receiptTask(started);
   assert.equal(task.state, 'ACKNOWLEDGED');
   assert.equal(task.task_id, taskId);
   assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: 'approve_for_me', actual: null,
@@ -361,7 +364,7 @@ run('B2 correction: staged OpenCode task with explicit unconfirmed mode starts o
   assert.equal(sessionCreates(), creates + 1);
   assert.equal(count('POST', '/prompt_async'), sends + 1);
   const duplicate = await good('control', 'start_task', args);
-  assert.equal(duplicate.task_id || duplicate.result.task_id, taskId);
+  assert.equal(duplicate.task_id, taskId);
   assert.equal(sessionCreates(), creates + 1);
   assert.equal(count('POST', '/prompt_async'), sends + 1);
   await expect(() => get(taskId), row => row.state === 'COMPLETED');
@@ -370,7 +373,7 @@ run('B2 correction: staged OpenCode task with explicit unconfirmed mode starts o
 run('create-only waits for start and an unrelated assistant reply cannot settle a task', async () => {
   const creates = count('POST', '/session'), sends = count('POST', '/prompt_async');
   const staged = await good('control', 'create_task', { app, project_path: project, prompt: 'start this later', session_policy: 'new' });
-  const taskId = staged.task_id || staged.result.task_id;
+  const taskId = staged.task_id;
   assert.equal(count('POST', '/session'), creates);
   assert.equal(count('POST', '/prompt_async'), sends);
   scenario.send = (row, body) => {
@@ -518,7 +521,7 @@ run('a native OpenCode submission error without a user message finishes FAILED',
 run('a late OpenCode session.error settles only its original unacknowledged prompt', async () => {
   const { value } = await submit('late-native-prompt-error', 'hold for native error');
   assert.equal(value.state, 'UNKNOWN');
-  const task = value.result, messages = count('POST', '/prompt_async');
+  const task = receiptTask(value), messages = count('POST', '/prompt_async');
   event('session.error', { sessionID: 'unrelated-session', error: { name: 'UnrelatedError' } });
   assert.equal((await get(value.task_id)).state, 'UNKNOWN');
 
@@ -583,7 +586,7 @@ run('the UNKNOWN sweep reads the original fenced turn and never submits it again
     assert.equal(terminal.native_message_id, value.result.dispatch_boundary.message_id);
     assert.equal(terminal.native_result_id, resultId);
     const operation = await good('read', 'operation_status', { operation_id: value.operation_id });
-    assert.equal(operation.result.task_id, id);
+    assert.equal(operation.task_id, id);
     assert.equal(operation.state, 'COMPLETED');
     assert.equal(calls.filter(row => row.method !== 'GET').length, writes);
   } finally {

@@ -1,3 +1,5 @@
+import { toolPayload } from '../../../lib/mcp-tool-result.mjs';
+
 export const RESOURCE_QUERY_TIMEOUT_MS = 3500;
 
 // A node can be on an older relay or stop responding after the directory was read.
@@ -35,17 +37,15 @@ export async function collectClusterNodes(nodes, read, { signal, authorized = ()
 }
 
 export function unpackResourcePacket(packet) {
-  try {
-    const value = JSON.parse(packet.content[0].text);
-    return value.state === 'UNKNOWN' ? { error: 'timeout' } : value;
-  } catch { return { error: 'unavailable' }; }
+  const value = toolPayload(packet);
+  return value?.state === 'UNKNOWN' ? { error: 'timeout' } : value ?? { error: 'unavailable' };
 }
 
 export function readPairedCluster(device, local, readLocal, { pairedHub, ...options } = {}) {
   const peers = (pairedHub?.describe(device).devices || [])
     .filter(row => row.computer_id !== local.computer_id && row.peer_scope?.split(' ').includes('ra:read'));
   return collectClusterNodes([local, ...peers], async (computer_id, signal) => {
-    const params = { summary_only: true };
+    const params = {};
     return computer_id === local.computer_id ? readLocal(device, params)
       : unpackResourcePacket(await pairedHub.invokePeer(device, { computer_id, tool: 'ra_read', action: 'get_host_resources', params }, { signal }));
   }, options);

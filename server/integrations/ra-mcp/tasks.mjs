@@ -702,21 +702,9 @@ export function createTask(device,args, { automatic, reason, policy, dispatchInt
   save(row,true);
   return publicTask(row);
 }
-function taskOverview(row) {
-  const { task_id, app, project, thread_id, window_id, state, updated, error, cancel_requested, operation_id } = row;
-  const dispatch_operation_id = row.dispatch_intent?.operation_id;
-  return { task_id, app, project, thread_id, window_id, state, updated,
-    ...(error && { error }), ...(cancel_requested && { cancel_requested: true }),
-    ...(row.setting_feedback && { setting_feedback: row.setting_feedback }),
-    ...(operation_id && operation_id !== dispatch_operation_id && { operation_id }),
-    ...(dispatch_operation_id && { dispatch_operation_id }),
-    ...taskNextAction(row) };
-}
-
 export function listTasks(device, options) {
   const { rows, ...page } = store.list(device.id, options);
-  const taskView = options?.view === 'summary' ? taskOverview : publicTask;
-  return { ...page, tasks: rows.map(row => taskView(row)) };
+  return { ...page, tasks: rows.map(row => publicTask(row)) };
 }
 const archivedTask = row => ({ ...publicTask(row), archived: true, state_source: 'task_archive',
   fresh: false, next_action: 'review_archived_task' });

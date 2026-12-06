@@ -1,3 +1,4 @@
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -99,10 +100,10 @@ test('run_command isolates stdout and stderr, preserves exit code, and never rep
   assert.equal(same.operation_id, first.operation_id);
   const selector = { action: 'run_command', client_request_id: args.client_request_id };
   const recovered = await good('read', 'operation_status', selector, 'ra:read');
-  assert.equal(recovered.id, first.operation_id);
+  assert.equal(recovered.operation_id, first.operation_id);
   assert.deepEqual(recovered.result, first.result);
-  assert.equal(recovered.command_summary.exit_code, 7);
-  const lookup = async (access, params) => (await dispatchCompact(access, 'ra_read', { action: 'operation_status', params })).structuredContent;
+  assert.equal(recovered.result.exit_code, 7);
+  const lookup = async (access, params) => toolPayload(await dispatchCompact(access, 'ra_read', { action: 'operation_status', params }));
   for (const access of [{ device, client: 'another-client' }, { device: addDevice('Other receipt owner', { publicKey }).device, client: 'mcp-efficiency' }]) {
     const different = await lookup({ ...access, scope: 'ra:read' }, selector);
     assert.equal(different.error, 'operation_not_found');
@@ -283,7 +284,9 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
   store(task(3, 'UNKNOWN', { device: owner.id, output }));
   store(task(4, 'UNKNOWN', { output: 'archived output' }), true);
   const before = fs.readFileSync(queued, 'utf8');
-  const summary = await good('read', 'list_tasks', { project_path: cwd, app: 'codex', view: 'summary', limit: 1, include_capacity: true });
+  const removedView = (await rpc('read', 'list_tasks', { response_view: 'agent' })).result;
+  assert.deepEqual([removedView.error, removedView.fields], ['invalid_args', ['response_view']]);
+  const summary = await good('read', 'list_tasks', { project_path: cwd, app: 'codex', order: 'ledger', limit: 1 });
   assert.equal(summary.tasks[0].task_id, id(1));
   assert.equal(summary.tasks[0].next_action, 'start_task');
   assert.equal(summary.tasks[0].operation_id, id(11));
@@ -296,7 +299,7 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
   assert.equal(summary.capacity[0].app, 'codex');
   assert(Number.isFinite(summary.capacity[0].observed_at));
   assert(!Object.hasOwn(summary.capacity[0], 'holders'));
-  const detail = await good('read', 'list_tasks', { project_path: cwd, app: 'codex', limit: 1, cursor: summary.next_cursor });
+  const detail = await good('read', 'list_tasks', { project_path: cwd, app: 'codex', order: 'ledger', detail: true, limit: 1, cursor: summary.next_cursor });
   assert.equal(detail.tasks[0].task_id, id(2));
   assert.equal(detail.tasks[0].output, output);
   assert.equal(detail.next_cursor, null);
@@ -330,7 +333,7 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
 
   const results = await good('control', 'cancel_task', { task_id: id(1), client_request_id: 'conditional-read-fixture-cancel' });
   assert.equal(results.state, 'CANCELLED');
-  const stale = await rpc('read', 'list_tasks', { project_path: cwd, app: 'codex', limit: 1, cursor: summary.next_cursor });
+  const stale = await rpc('read', 'list_tasks', { project_path: cwd, app: 'codex', order: 'ledger', detail: true, limit: 1, cursor: summary.next_cursor });
   assert.equal(stale.result.error, 'task_cursor_stale');
 });
 
@@ -352,7 +355,7 @@ test('native speed preflight exposes its observed value without starting a nativ
   assert.equal(start.native_message_id, '');
   const expected = { kind: 'fast', use_native_value: true, available_values: ['default', 'fixture-speed'], available_count: 2 };
   assert.deepEqual(start.setting_feedback, expected);
-  const page = await good('read', 'list_tasks', { project_path: project, view: 'summary' });
+  const page = await good('read', 'list_tasks', { project_path: project });
   assert.deepEqual(page.tasks[0].setting_feedback, expected);
   await preflightCodexCreate({ project, fast: 'default', effort: 'high' }, native);
 });

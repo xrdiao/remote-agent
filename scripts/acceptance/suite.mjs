@@ -1,3 +1,4 @@
+import { receiptTask } from '../../lib/mcp-tool-result.mjs';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -45,7 +46,7 @@ export function receipt(row) {
   return result;
 }
 
-const taskOf = row => row?.result?.task_id ? row.result : row?.task_id && row?.thread_id !== undefined ? row : undefined;
+const taskOf = row => receiptTask(row) ?? (row?.task_id ? row : undefined);
 const sameSession = (a, b) => a?.thread_id && a.thread_id === b?.thread_id && (a.window_id || '') === (b.window_id || '');
 const sessionArgs = task => ({
   app: task.app, thread_id: task.thread_id, ...(task.window_id ? { window_id: task.window_id } : { project_path: task.project }),
@@ -86,7 +87,7 @@ export function matchHistory(rows, expected) {
 export function assessCapacity(row, taskIds) {
   if (!row?.complete || row.unknown_in_use || !Array.isArray(row.holders)) return 'capacity_observation_incomplete';
   if (!Number.isInteger(row.in_use) || row.in_use !== row.holders.length
-      || row.available !== Math.max(0, row.limit - row.in_use)) return 'capacity_count_mismatch';
+      || row.remaining_slots !== Math.max(0, row.limit - row.in_use)) return 'capacity_count_mismatch';
   for (const group of row.holders) {
     if (!Array.isArray(group.entries) || !group.entries.length) return 'capacity_holder_without_source';
     for (const item of group.entries) {
@@ -175,7 +176,7 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
     return row;
   }
   async function taskState(id) {
-    const row = value(await read('get_task', { task_id: id }), 'task_read_failed');
+    const row = value(await read('get_task', { task_id: id, detail: true }), 'task_read_failed');
     need(row.task_id === id && row.app === notes.app && row.project === notes.project, 'task_binding_mismatch');
     observe('get_task', row);
     remember(row);
@@ -244,7 +245,7 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
     return status;
   }
   const capacity = async app => {
-    const result = value(await read('list_dispatch_capacity', { app }), 'capacity_read_failed');
+    const result = value(await read('list_dispatch_capacity', { app, detail: true }), 'capacity_read_failed');
     const row = result.capacity?.find(item => item.app === app);
     if (!notes.receipts.length || notes.receipts.at(-1).action !== 'list_dispatch_capacity')
       notes.receipts.push({ action: 'list_dispatch_capacity', elapsed_ms: Date.now() - notes.started });
@@ -300,7 +301,7 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
     return;
   }
 
-  const catalog = value(await read('list_app_capabilities', { view: 'summary' }), 'catalog_read_failed').apps || {};
+  const catalog = value(await read('list_app_capabilities', {}), 'catalog_read_failed').apps || {};
   for (const app of report.apps) {
     const capability = catalog[app];
     const gateReady = () => block(capability && (capability.available || capability.service_available || capability.can_create_task),

@@ -1,3 +1,4 @@
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -493,29 +494,29 @@ test('MCP tool pull coalesces kinds and preserves cursors, handling proofs and o
     const response = await rpc('tools/call', { name, arguments: { action, params } }, token);
     assert(!response.error, JSON.stringify(response.error));
     const packet = response.result;
-    if (packet.structuredContent) assert.deepEqual(JSON.parse(packet.content[0].text), packet.structuredContent);
+    assert.equal(Object.hasOwn(packet, 'structuredContent'), false);
     return packet;
   };
   const read = async (...args) => {
     const packet = await call('ra_read', ...args);
-    return packet.structuredContent;
+    return toolPayload(packet);
   };
   const control = (...args) => call('ra_control', 'update_event_subscription', ...args);
   const discovery = (await rpc('tools/list', {}, 'tool-read-only')).result.tools;
   assert.deepEqual(discovery.map(tool => tool.name), ['ra_read']);
   assert(discovery[0].inputSchema.properties.action.enum.includes('pull_events'));
-  assert.equal((await read('describe', { action: 'pull_events' })).inputSchema.properties.limit.default, 50);
+  assert.equal((await read('describe', { action: 'pull_events', detail: true })).inputSchema.properties.limit.default, 50);
   const selector = { action: 'subscribe', project_path: f.root, client_request_id: 'fixture-task-events' };
   assert((await control(selector, 'tool-read-only')).isError);
-  const created = (await control(selector)).structuredContent;
+  const created = toolPayload(await control(selector));
   assert.equal(created.state, 'SUCCEEDED');
   const { id } = created.result;
-  assert.equal((await control(selector)).structuredContent.operation_id, created.operation_id);
-  assert.equal((await control({ ...selector, app: 'codex' })).structuredContent.error, 'operation_id_conflict');
+  assert.equal(toolPayload(await control(selector)).operation_id, created.operation_id);
+  assert.equal(toolPayload(await control({ ...selector, app: 'codex' })).error, 'operation_id_conflict');
   assert.equal((await read('operation_status', { operation_id: created.operation_id }, 'tool-other-client')).error, 'operation_not_found');
   assert.equal((await read('operation_status', { operation_id: created.operation_id }, 'tool-read-only')).result.id, id);
   const lookup = { action: 'update_event_subscription', client_request_id: selector.client_request_id };
-  assert.equal((await read('operation_status', lookup, 'tool-read-only')).id, created.operation_id);
+  assert.equal((await read('operation_status', lookup, 'tool-read-only')).operation_id, created.operation_id);
   assert.equal((await read('operation_status', lookup, 'tool-other-client')).error, 'operation_not_found');
   assert.deepEqual((await read('list_event_subscriptions', {}, 'tool-other-client')).subscriptions, []);
   assert.equal((await read('pull_events', { id }, 'tool-other-client')).error, 'event_access_denied');
@@ -562,16 +563,17 @@ test('MCP tool pull coalesces kinds and preserves cursors, handling proofs and o
   assert.equal(raw.result.events.length, 2);
   assert.equal(raw.result.events[0].event_id, page.events[0].event_id);
 
-  const proof = { action: 'ack', ...ackParams(id, page.events[0]) };
-  proof.verification.computer_id = page.events[0].data.computer_id;
-  assert.equal((await control({ ...proof, verification: { ...proof.verification, native_turn_id: 'incorrect' } }))
-    .structuredContent.error, 'event_access_denied');
-  assert.equal((await control({ ...proof, client_request_id: 'fixture-ack' })).structuredContent.result.handled, true);
+  const first = page.events[0];
+  const fullProof = ackParams(id, first);
+  fullProof.verification.computer_id = first.data.computer_id;
+  assert.equal((await rpc('ack', { ...fullProof, verification: { ...fullProof.verification, native_turn_id: 'incorrect' } }, 'tool-owner')).error.code, -32024);
+  assert.equal(toolPayload(await control({ action: 'ack', ...fullProof })).error, 'invalid_event_parameters');
+  const proof = { action: 'ack', id, event_id: first.event_id,
+    verification: { ack_ref: first.ack_ref, evidence: fullProof.verification.evidence } };
+  assert.equal(toolPayload(await control({ ...proof, client_request_id: 'fixture-ack' })).result.handled, true);
   const reordered = Object.fromEntries(Object.entries(proof.verification).reverse());
-  assert.equal((await control({ ...proof, verification: reordered, client_request_id: 'fixture-ack' }))
-    .structuredContent.result.handled, true);
-  assert.equal((await control({ ...proof, verification: { ...proof.verification, evidence: 'different evidence' } }))
-    .structuredContent.error, 'event_receipt_conflict');
+  assert.equal(toolPayload(await control({ ...proof, verification: reordered, client_request_id: 'fixture-ack' })).result.handled, true);
+  assert.equal(toolPayload(await control({ ...proof, verification: { ...proof.verification, evidence: 'different evidence' } })).error, 'event_receipt_conflict');
 
   f.restart();
   rpc = await rpcFixture(t, f);
@@ -579,35 +581,30 @@ test('MCP tool pull coalesces kinds and preserves cursors, handling proofs and o
   const replay = await read('pull_events', { id });
   assert.deepEqual(replay.events.map(event => event.event_id), [later.events[0].event_id]);
   assert.equal((await read('pull_events', { id, cursor: replay.cursor })).events.length, 0);
-  assert.equal((await control({ action: 'subscribe', project_path: f.root })).structuredContent.result.id, id);
+  assert.equal(toolPayload(await control({ action: 'subscribe', project_path: f.root })).result.id, id);
   const event = replay.events[0];
   assert.equal(event.ack_ref, later.events[0].ack_ref, 'ACK reference survives persisted subscription recovery');
   const evidence = 'verified exact completion in fixture';
   const short = { action: 'ack', id, event_id: event.event_id, verification: { ack_ref: event.ack_ref, evidence } };
   assert.match(event.ack_ref, /^[a-f0-9]{32}$/);
-  assert.equal((await control(short, 'tool-other-client')).structuredContent.error, 'event_access_denied');
+  assert.equal(toolPayload(await control(short, 'tool-other-client')).error, 'event_access_denied');
   assert((await control(short, 'tool-read-only')).isError);
-  assert.equal((await control({ ...short, verification: { ...short.verification, ack_ref: page.events[0].ack_ref } }))
-    .structuredContent.error, 'event_access_denied');
-  assert.equal((await control({ ...short, verification: { ack_ref: event.ack_ref } })).structuredContent.error, 'invalid_event_parameters');
-  const legacy = { action: 'ack', ...ackParams(id, event), verification: {
-    ...ackParams(id, event).verification, computer_id: event.data.computer_id, evidence,
-  } };
+  assert.equal(toolPayload(await control({ ...short, verification: { ...short.verification, ack_ref: page.events[0].ack_ref } })).error, 'event_access_denied');
+  assert.equal(toolPayload(await control({ ...short, verification: { ack_ref: event.ack_ref } })).error, 'invalid_event_parameters');
+  const nativeProof = ackParams(id, event);
+  Object.assign(nativeProof.verification, { computer_id: event.data.computer_id, evidence });
   const shortPacket = await control(short);
-  assert.equal(shortPacket.structuredContent.result.handled, true);
-  assert.equal(shortPacket.structuredContent.result.verification, undefined);
-  assert.deepEqual((await control(short)).structuredContent.result, shortPacket.structuredContent.result);
-  const fullPacket = await control(legacy);
-  assert.equal(fullPacket.structuredContent.result.verification.native_turn_id, event.native_turn_id);
-  assert.equal(fullPacket.structuredContent.result.verification.evidence, evidence);
+  assert.equal(toolPayload(shortPacket).result.handled, true);
+  assert.equal(toolPayload(shortPacket).result.verification, undefined);
+  assert.deepEqual(toolPayload(await control(short)).result, toolPayload(shortPacket).result);
+  const persisted = (await rpc('ack', nativeProof, 'tool-owner')).result;
+  assert.equal(persisted.verification.native_turn_id, event.native_turn_id);
+  assert.equal(persisted.verification.evidence, evidence);
+  assert.equal(persisted.handledAt, toolPayload(shortPacket).result.handledAt);
   assert.deepEqual((await read('pull_events', { id })).events, []);
-  const bytes = payload => Buffer.byteLength(JSON.stringify(payload));
-  t.diagnostic(JSON.stringify({ legacy_ack_params: bytes(legacy), short_ack_params: bytes(short),
-    legacy_ack_business: bytes(fullPacket.structuredContent), short_ack_business: bytes(shortPacket.structuredContent),
-    legacy_ack_result: bytes(fullPacket), short_ack_result: bytes(shortPacket) }));
   const unsubscribe = { action: 'unsubscribe', id, client_request_id: 'fixture-unsubscribe' };
-  const removed = (await control(unsubscribe)).structuredContent;
+  const removed = toolPayload(await control(unsubscribe));
   assert.equal(removed.result.unsubscribed, true);
-  assert.equal((await control(unsubscribe)).structuredContent.operation_id, removed.operation_id);
+  assert.equal(toolPayload(await control(unsubscribe)).operation_id, removed.operation_id);
   assert.equal((await read('pull_events', { id })).error, 'event_access_denied');
 });

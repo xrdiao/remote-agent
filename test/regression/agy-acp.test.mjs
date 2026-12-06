@@ -1,3 +1,4 @@
+import { taskWrites } from '../../server/integrations/ra-mcp/result-view.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs/promises';
@@ -544,13 +545,14 @@ test('agy registered MCP persists a busy-session queue and settles on the origin
   const access = { device:peer,scope:'ra:read ra:control',client:'fixture' };
   const hub = await agyHub(t, access);
   async function call(side, action, params, remote = false) {
+    if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
     const packet = remote ? await hub.call(side, action, params) : await dispatchCompact(access,'ra_' + side,{ action,params });
     const result = JSON.parse(packet.content[0].text);
     assert(!packet.isError || params.client_request_id === 'agy-fixture-late' && result.state === 'UNKNOWN',
       action + ': ' + JSON.stringify(result));
     return result;
   }
-  const read = task_id => call('read','get_task',{ task_id });
+  const read = task_id => call('read','get_task',{ task_id, detail: true });
   try {
     const first = await call('control','create_task',{ app:'agy',project_path:root,prompt:'hold fixture',
       new_session:true,client_request_id:'agy-fixture-first' }, true);
@@ -619,7 +621,7 @@ test('agy registered MCP persists a busy-session queue and settles on the origin
     assert.equal(row.transport,'agy:acp');
     assert.equal(row.window_id,undefined);
     assert.equal((await call('read','read_session',address,true)).transport,'agy:acp');
-    assert.equal((await call('read','list_dispatch_capacity',{ app:'agy' },true)).capacity[0].in_use,0);
+    assert.equal((await call('read','list_dispatch_capacity',{ app:'agy' , detail: true},true)).capacity[0].in_use,0);
     assert.equal((await call('read','list_task_unknown_sources',{ app:'agy' },true)).total,0);
     assert.equal((await call('control','reconcile_task',{ task_id:queued.task_id,client_request_id:'agy-fixture-reconcile' },true)).result.state,'COMPLETED');
     const setting = await call('read','read_session_setting',{ ...address,kind:'effort' },true);
@@ -631,7 +633,7 @@ test('agy registered MCP persists a busy-session queue and settles on the origin
     const directIdle = await call('control','send_message',{ ...address,message:'hold fixture',
       client_request_id:'agy-fixture-direct-idle' },true);
     assert.equal(directIdle.state,'ACKNOWLEDGED');
-    const size = () => call('read','list_dispatch_capacity',{ app:'agy' },true);
+    const size = () => call('read','list_dispatch_capacity',{ app:'agy' , detail: true},true);
     assert.equal((await size()).capacity[0].in_use,1);
     const directTurn = agy.find(agyBinding(peer.id,root,running.thread_id),directIdle.operation_id);
     agy.cancel(directTurn);

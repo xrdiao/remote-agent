@@ -1,3 +1,4 @@
+import { toolPayload } from '../../../lib/mcp-tool-result.mjs';
 import WebSocket from 'ws';
 import { computerId } from '../../../lib/auth.mjs';
 import { forwardedToolDefinitions, dispatchCompact, hasControl } from './compact.mjs';
@@ -52,9 +53,9 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
   const allowAction = action => readActions.has(action) || controlActions.has(action);
   if (frame.type === 'receipt') {
     tool = 'ra_read';
-    const { operation_id, client_request_id, action } = frame;
+    const { operation_id, client_request_id, action, detail } = frame;
     if (client_request_id !== undefined && (operation_id !== undefined || !controlActions.has(action))) return reject('invalid_receipt_reference');
-    args = { action: 'operation_status', params: client_request_id === undefined ? { operation_id } : { action, client_request_id } };
+    args = { action: 'operation_status', params: { ...(client_request_id === undefined ? { operation_id } : { action, client_request_id }), ...(detail !== undefined && { detail }) } };
   } else if (frame.type === 'call') {
     const allowed = tool === 'ra_read' ? readActions : tool === 'ra_control' ? controlActions : null;
     if (!isObject(args) || !allowed?.has(args.action)) return reject('unsupported_tool_action');
@@ -70,12 +71,12 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
     onPreflightRejected: () => { preflight_rejected = true; },
     describedTools: forwardedToolDefinitions,
     allowAction: args.action === 'describe' && !hasControl(access.scope) ? action => readActions.has(action) : allowAction });
-  if (frame.type === 'receipt' && frame.client_request_id !== undefined && result.isError) {
-    const code = result.structuredContent?.error;
+  const code = frame.type === 'receipt' && result.isError ? toolPayload(result)?.error : undefined;
+  if (frame.type === 'receipt' && frame.client_request_id !== undefined && code) {
     if (code === 'operation_not_found') return { ...reject(code), state: 'UNKNOWN' };
     if (['invalid_client_request_id', 'invalid_receipt_reference'].includes(code)) return reject(code);
   }
-  return { ...reply, result, ...(preflight_rejected && { preflight_rejected }), ...(frame.type === 'receipt' && result.structuredContent?.error === 'operation_not_found'
+  return { ...reply, result, ...(preflight_rejected && { preflight_rejected }), ...(frame.type === 'receipt' && code === 'operation_not_found'
     ? { state: 'UNKNOWN' } : {}) };
 }
 

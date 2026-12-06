@@ -1,3 +1,4 @@
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -5,8 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 export function unpack(packet) {
-  const text = packet?.content?.find(item => item.type === 'text')?.text;
-  const row = packet?.structuredContent || (text && JSON.parse(text));
+  const row = toolPayload(packet);
   if (!row || typeof row !== 'object' || Array.isArray(row)) throw Error('invalid_mcp_response');
   return packet.isError ? { ...row, mcp_error: true } : row;
 }
