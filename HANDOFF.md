@@ -1,42 +1,30 @@
 # Remote Agent 当前交接
 
-## 当前正式版本（lihe v602）
+## 当前正式版本（lihe v602 / MCP Action API v2）
 
-- **正式目录与分支**：`/home/lihe/adxr_ws/src/remote-agent`（分支 `feature/ra-peer-tasks`，基线 HEAD `9c547e81`，已通过 `deploy.mjs` patch 模式全量升级至候选 `9cc2e200fb17933748a65df9173283b280fc185f` 的 `v602`）。
-- **版本与指纹**：
-  - PWA 资源：`v602`（`/js/core.js`、`sw.js` 已核对）
-  - 产品指纹 `diffSha256`：`ffae50ab4ab0f8efca5dccd5a1192e41480cf2624f0089f5ce3d6a18497ab096`
-  - QA 指纹 `qaSha256`：`cf8ee487bb97a4ea6a0b367ae104b538f397abf5d545c9d603e7c9d2fb31f21b`
-  - 回归套件指纹：`efa6ce98c60826b5761e8bbb3904a9221987306047e3509a78da971e568d7889`
-  - `scripts/page-exports.json` SHA-256：`e12bd22aa5f3f6f4a497f744ca2bb82ac7e16b6bf9d1210baafe357edf77349f`（未变）
-- **运行状态**：`remote-agent.service` 运行中（`MainPID=2862140`，`NRestarts=0`，端口 `127.0.0.1:3939`，Named Tunnel `https://ra.xrdiao.stream/mcp` 正常，19 台已配对设备、13 个 OAuth 客户端及原有历史回执/任务账本/UNKNOWN 均完整保留；未执行回滚、未 push、未同步其他电脑）。
-- **切版、补丁与备份资产**：
-  - 交付目录：`/home/lihe/atest/ra-v602-delivery/`
-    - 正向全量补丁：`forward-v600-to-v602.patch`（SHA-256 `7444df014b6e0b8bdcc3654881a242713f1cd9c83cee34f8378e24fae0c4dcf6`）
-    - 反向回滚补丁：`reverse-v602-to-v600.patch`（SHA-256 `88e793cf7c760b6405e46c10c84e92c40aa0f7ad8eb6487076539f868ed6908d`）
-    - 切版配置：`deployment.json`（`mode: "patch"`）
-  - 本次 `deploy.mjs` 自动备份与确认日志：`/home/lihe/.agent-remote/deploy/release-93NNMk/`（`backup/` 与 `switch.log` 已记录 `CONFIRMED ffae50ab4ab0f8efca5dccd5a1192e41480cf2624f0089f5ce3d6a18497ab096`）
-  - 本次正式部署对应候选版本 `9cc2e200fb17933748a65df9173283b280fc185f`。
+- 正式目录 `/home/lihe/adxr_ws/src/remote-agent`，`feature/ra-peer-tasks`，基线 HEAD `9c547e81`；按项目 patch 切版流程加载候选 `68e1c91a5e8ed688068f23a5ac2620784e9767e1`（实现 `09f5f198d1c3bbada0d2f6fd9410748435662cb9`）。PWA 仍为 v602；MCP 默认精简、`detail:true` 获取详情、单份 JSON 文本、API v2。
+- 当前产品 SHA-256 `55f397f9f0fda1dc0192dca1dc7c1cb7246093e7ac9dbc28eb041e9976018de6`；QA `29041563d1c9489cbbf5f9a83659350ae5ec6bb02f48bfa06f72cb95253dd6be`；回归 suite `70258879230211c4378ee3518a9a3176006d5971b8f87b239328d98ed9fca530`。`scripts/page-exports.json` SHA-256 保持 `e12bd22aa5f3f6f4a497f744ca2bb82ac7e16b6bf9d1210baafe357edf77349f`。
+- 2026-12-06 13:21:15 UTC 切版已确认。`remote-agent.service` 正常，PID 2943146，NRestarts=0，3939 HTTP 正常，现有 ChatGPT MCP 连接已返回 API v2、单个 text 字段。切换前全部执行器占用为 0，热账本前后均为 COMPLETED=288 / FAILED=44 / UNKNOWN=19 / CANCELLED=36；不删除历史或 UNKNOWN。切版时未派发原生任务。当时未 push、未同步其他机器。
+- 本轮增量交付目录 `/home/lihe/atest/ra-v602-mcp-v2-delivery-JR6cIg/`：`deployment.json`、`forward.patch`（SHA-256 `b5ea3e5a502f63277d974ef109d4b24f6cdd0899fede6daa55c21187bb399e29`）、`rollback.patch`（`ca5ac63a3ff0bc2e46ab4711d46e4574dc9de30b32e496bacb5186098dc2625d`）、原正式 HANDOFF 备份。独立部署日志和状态备份 `/home/lihe/.agent-remote/deploy/release-VNuIFz/`，`switch.log` 已写入 CONFIRMED；静态检查全部通过，正反向补丁已验证。原 v600→v602 交付仍保留于 `/home/lihe/atest/ra-v602-delivery/` 和 `/home/lihe/.agent-remote/deploy/release-93NNMk/`。
 
-## 当前候选（v602 MCP 默认精简）
+## 当前候选（v602 实机反馈修复）
 
-- 候选 `/home/lihe/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`，基线 `b7ac8df9`，实现提交 `09f5f198`。RA Action API v2。PWA 资源仍是 v602。提交、工作树与指纹见 [交付清单](_shots/v602-mcp-default-20261206/delivery.json)。
-- 默认任务和查询精简，使用 `detail:true` 按需获取完整数据。工具业务对象在单一 MCP 文本块返回。Direct、Hub、Peer 及验收调用方同步，旧响应选项移除。 [现行契约](docs/integrations/ra-mcp.md) · [修复与对照](docs/repair/v602-mcp-default.md)
-- 实际对照中，同参默认 submit HTTP 响应 5,594 → 1,374 B。真实 Codex Controller 12 → 11 次调用、5 → 2 次 describe，HTTP 响应体 15,875 → 7,981 B；原生累计输入 token 102,249 → 118,618，记录一次已恢复的搜索路径错误。两条真实 Codex 任务闭环共 24 项断言通过。静态检查通过，arch 5／35／24。全量离线 762 PASS／0 FAIL／2 既有 SKIP。 [对照数据](_shots/v602-mcp-default-20261206/comparison.json) · [冻结验收](_shots/v602-mcp-default-20261206/verified/)
-- 候选测试资源已清理，停在本地复核。后续正式部署须另行授权，保留正式目录、服务、配对、账号、原生审批、历史及 `scripts/page-exports.json`。
+- 工作树 `/home/lihe/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`，冻结实现 `3c906e021cd65c74dbeb46a2f6b93556d562fff0`。仅候选修复，正式仍为上述 `68e1c91a`。PWA v602、MCP Action API v2。
+- 产品 SHA-256 `64f96f5f82a0ca97220b31e7720c131a3c1f29f1e73d55aa21f4f448624e9652`，QA `29041563d1c9489cbbf5f9a83659350ae5ec6bb02f48bfa06f72cb95253dd6be`，回归套件 `266d4e5760401dd2cbcdcff33b9bf7e11e1e17eea8f6c19e93cda685a75d4d09`。
+- 默认任务分页 10 条，列表、状态、操作回执和详情按意图投影。活动计数与 UNKNOWN、席位与 readiness 分离。增加目录范围和回放边界、进程终态表达、原生归档读回及 Claude 显式模型的复用和逐轮模型证据。
+- 静态检查全过，arch 5／35／24。全量离线 764 PASS／0 FAIL／2 既有 SKIP。真实 Codex App Server 25 项通过，覆盖自动复用、原生事件、回执及归档后读回。SDK 同数据集等量 10 条列表 HTTP 响应体 11,063→5,656 B；受控流程 7→4 次调用。 [现行契约](docs/integrations/ra-mcp.md) · [专项验收报告](docs/repair/v602-experience.md) · [证据目录](_shots/v602-experience-20261206/)
+- Claude 新复用和模型证据通过定向夹具，lihe 当前未登录，候选真实 Haiku 验收受阻。正式 Fusion 多 Worker 缺独立已配对 QA 入口，真实 Hub／Peer 操作缺适用于本轮独立工作区的授权，目标 Work 连接缺宿主原生订阅工具。既有 Fusion 修复和历史 Work 实收已重新核对。
+- 专用测试会话、订阅、隔离服务与临时测试根已清退。正式服务和其他机器未改动，未切版、未 push。专项停止。
 
 ## 既有部署与审计证据
 
 | 类别 | 范围与结果 |
 | --- | --- |
-| 正式环境实机基础验收（lihe v602，2026-12-06） | **服务与 MCP**：3939 / Named Tunnel / OAuth / 配对正常；`tools/list` 与 `describe` 一致（`ra_read` 31 动作、`ra_control` 22 动作，`api_version=1`，`action_catalog_sha256=782d251f5d54b9bdb40bc98b52d21ac17a400ac73e4ff0d5f1febb291696a761`，`server_build.sha256=e4f912090283e8922a805ad3f20264f5a6ab1fe8c5b52daee0f1187ae19132c9`）；`describe(view=quick)`、`list_tasks(view=summary, include_capacity=true, order=attention)`、`operation_status`（原 UUID 与 `client_request_id` 双路查询）、`read_file(if_sha256)` 与 `read_task_output(if_version)` 条件读取（`unchanged: true`）全部通过。<br>**关键修复抽查**：`save_file` 错摘要拦截（`expected_sha256_mismatch`）、正确摘要写入及 POSIX `0755` 权限位保留实测通过；容量在任务完成后正确回落 `in_use=0`。<br>**真实原生软件**：Codex 创建（`d22cce4e` → `RA_V602_CODEX_CREATE_OK`）、原生历史读回（`read_session`）、自动元组校验与显式续接（`5dba3a09` → `RA_V602_CODEX_CONTINUE_OK`）及归档通过；Devin ACP smoke（`7bffe8a0` → `RA_V602_DEVIN_SMOKE_OK`）通过；Cursor/Grok ACP smoke（`80c5335d` → `RA_V602_GROK_SMOKE_OK`）与关闭通过。测试目录 `_shots/v602-live-accept` 及专用会话已清理。 |
+| 历史正式 v602 API v1 实机验收（2026-12-06，切 v2 前） | **服务与 MCP**：3939 / Named Tunnel / OAuth / 配对正常；`tools/list` 与 `describe` 一致（`ra_read` 31 动作、`ra_control` 22 动作，`api_version=1`，`action_catalog_sha256=782d251f5d54b9bdb40bc98b52d21ac17a400ac73e4ff0d5f1febb291696a761`，`server_build.sha256=e4f912090283e8922a805ad3f20264f5a6ab1fe8c5b52daee0f1187ae19132c9`）；`describe(view=quick)`、`list_tasks(view=summary, include_capacity=true, order=attention)`、`operation_status`（原 UUID 与 `client_request_id` 双路查询）、`read_file(if_sha256)` 与 `read_task_output(if_version)` 条件读取（`unchanged: true`）全部通过。<br>**关键修复抽查**：`save_file` 错摘要拦截（`expected_sha256_mismatch`）、正确摘要写入及 POSIX `0755` 权限位保留实测通过；容量在任务完成后正确回落 `in_use=0`。<br>**真实原生软件**：Codex 创建（`d22cce4e` → `RA_V602_CODEX_CREATE_OK`）、原生历史读回（`read_session`）、自动元组校验与显式续接（`5dba3a09` → `RA_V602_CODEX_CONTINUE_OK`）及归档通过；Devin ACP smoke（`7bffe8a0` → `RA_V602_DEVIN_SMOKE_OK`）通过；Cursor/Grok ACP smoke（`80c5335d` → `RA_V602_GROK_SMOKE_OK`）与关闭通过。测试目录 `_shots/v602-live-accept` 及专用会话已清理。 |
 | 候选全量门禁与定向证据（v602，`9cc2e200`） | 静态检查全过（`arch: 5/35/24`）；全量离线回归 759 PASS / 0 FAIL / 2 SKIP；隔离 Chromium、Linux 文件系统、Bash PTY 及隔离真实 Codex MCP 16/16 通过。详见 `docs/repair/v601-audit-fixes.md` 与 `_shots/v601-audit-repair-20261206/RESULTS.md`。 |
 
-## 受阻与待验证项
+## 其他待验证项
 
-- **PWA 真实 v600 → v602 浏览器升级与通知/终端 UI 实测（BLOCKED）**：本机未保留现成已配对的正式 QA Chrome profile（前轮测试 profile 已撤销清理），未在本轮强行新建配对，因此未在正式 3939 上跑配对 Chrome 实机升级、终端防重复发送 UI 及通知导航（候选隔离 Chromium 已覆盖）。
-- **宿主目录与真实上下文**：正式 v602 的 ChatGPT 使用证据属于旧契约。候选单份结果和短 ACK 已通过隔离 MCP HTTP、SDK 与真实 Codex。ChatGPT／Work 的候选实际接入、上下文注入和 webhook 唤醒待验证。
-- **Fusion 生产主/子任务闭环**：需在配对客户端/工作台入口验证（前轮 v600 曾观察到 Codex Fusion `mcpServerStatus/list` 校验受阻，本轮未重测）。
-- **环境不可用与未覆盖平台**：`opencode`（无服务）、`claude`（未登录）、`agy`（未安装）；真实跨机、Windows、Android、iOS、Work webhook 外部唤醒及 ChatGPT/Work 宿主目录刷新留待后续独立验收。
+- 现用配对客户端的 PWA 升级、通知和终端 UI 独立验收仍缺已配对正式 QA Chrome 入口。Windows、Android、iOS 和 ChatGPT／Work 候选宿主目录注入未验证。当前专项的范围和前置见候选段。
 
 历史：[方案与归档](docs/README.md#专项方案与历史归档) · [v601 审计修复记录](docs/repair/v601-audit-fixes.md) · [驱动契约](docs/refactor/external-contracts.md) · [MCP 指南](docs/integrations/ra-mcp.md)
