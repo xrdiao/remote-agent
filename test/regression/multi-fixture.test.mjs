@@ -224,7 +224,7 @@ async function ok(...args) {
 const get = task_id => ok('read', 'get_task', { task_id });
 const ledger = task_id => getStoredTask(device, task_id);
 const submit = (client_request_id, fields = {}) => ok('control', 'submit_task', {
-  app, project_path: root, prompt: 'Fixture task', client_request_id, ...fields,
+  app, project_path: root, prompt: 'Fixture task', client_request_id, detail: true, ...fields,
 });
 const sdkAddress = thread_id => ({ app, project_path: root, thread_id });
 const apiAddress = thread_id => ({ app, window_id: windowId, thread_id });

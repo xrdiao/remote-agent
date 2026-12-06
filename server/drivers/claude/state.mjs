@@ -91,10 +91,12 @@ export async function claudeDirectory(value) {
 }
 
 class ClaudeTurn {
-  constructor(binding, { requestId, messageId, taskId, prompt, content, model, mode, fast, changed, viewed }) {
+  constructor(binding, { requestId, messageId, taskId, prompt, content, model, effort, mode, fast, sessionDefaultModel, changed, viewed }) {
     Object.assign(this, { binding, requestId, messageId, taskId, prompt, fast, changed, viewed });
     this.content = content || prompt;
     this.model = model || '';
+    this.submittedSettings = { model: model || null, effort: effort || null, fast: fast ?? null };
+    this.sessionDefaultModel = sessionDefaultModel || null;
     this.mode = mode;
     this.startedAt = Date.now();
     // Display state for an open conversation; receipts never read it.
@@ -224,6 +226,11 @@ class ClaudeTurn {
         this.lastAssistantId = frame.uuid;
         this.assistantMessageId = frame.message?.id;
         this.transcriptIds.set(frame.uuid, 'assistant');
+        const nativeModel = frame.message?.model;
+        if (!frame.error && typeof nativeModel === 'string' && /^claude-[a-z0-9.-]{1,150}$/i.test(nativeModel))
+          this.modelEvidence = { actual_model: nativeModel, source: 'claude_agent_sdk_assistant',
+            assistant_uuid: frame.uuid, session_default_model: this.sessionDefaultModel,
+            submitted_settings: this.submittedSettings };
       }
     } else if (frame.type === 'user' && !frame.isReplay && validId(frame.uuid)
         && Array.isArray(frame.message?.content) && frame.message.content.length
@@ -309,7 +316,7 @@ class ClaudeTurn {
 
   finish(result) {
     if (this.finished) return;
-    this.finished = result;
+    this.finished = this.modelEvidence ? { ...result, modelEvidence: this.modelEvidence } : result;
     this.completedAt = Date.now();
     this.partialMessage = null;
     if (!this.followup || this.followup.done) this.closeInput();
@@ -755,7 +762,7 @@ export class ClaudeState {
     return turn && sameBinding(binding, turn.binding) && turn.taskId === taskId ? turn : null;
   }
 
-  async start(binding, { requestId, messageId, taskId, prompt, content, model, mode, effort, fast, created, beforeSubmit, worker, controller }) {
+  async start(binding, { requestId, messageId, taskId, prompt, content, model, mode, effort, fast, sessionDefaultModel, created, beforeSubmit, worker, controller }) {
     const report = await this.runtime();
     // Let this project's metadata process close before checking its native writer.
     await this.#metadataIdle(binding.projectPath);
@@ -769,7 +776,7 @@ export class ClaudeState {
     if (await this.foreignWrite(binding, info, { runtime: report }) || this.busy(binding.threadId) ||
         this.#lastTurn(binding.threadId) !== previous)
       throw new TaskAdapterError('definitely_not_applied', 'session_busy_or_waiting');
-    const turn = new ClaudeTurn(binding, { requestId, messageId, taskId, prompt, content, model, fast,
+    const turn = new ClaudeTurn(binding, { requestId, messageId, taskId, prompt, content, model, effort, fast, sessionDefaultModel,
       mode: mode === NATIVE_MODE ? '' : mode || 'default', changed: value => this.#emit(value), viewed: value => this.#view(value) });
     turn.fusion = Boolean(controller || worker);
     this.#active.set(binding.threadId, turn);

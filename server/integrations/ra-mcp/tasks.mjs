@@ -37,7 +37,7 @@ const cancelTimeoutNote = 'native_cancel_confirmation_timeout';
 const cancelRequestedNote = 'native_cancel_requested_unconfirmed';
 const pendingCancel = row => row?.state === 'RUNNING' && row.cancel_requested === true;
 const cancelConfirmationTimeout = () => timing('cancel_confirmation');
-const store = createTaskStore(DIR, { attentionFor: indexedAttention, resolveScope: projectScope });
+const store = createTaskStore(DIR, { attentionFor: indexedAttention, resolveScope: projectScope, resolveProject: projectRoot });
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{4,160}$/;
 const uid = () => crypto.randomUUID();
 const limit = (x,n) => String(x || '').slice(0,n);
@@ -306,12 +306,29 @@ function save(row,create=false, { preserveUpdated = false } = {}) {
   for (const event of newEvents) publishTaskEvent(event);
   return row;
 }
+const lostUnknownBindings = new Set(['task_project_changed', 'native_session_no_longer_exists',
+  'native_session_missing', 'native_query_detached', 'native_session_binding_missing', 'native_idle_without_terminal_result']);
+function unknownRecovery(row, archived = false, checkProject = false) {
+  const age = Date.now() - (row.updated || row.created || 0);
+  const stale = age >= 24 * 60 * 60 * 1000;
+  if (archived) return { status: 'unavailable', reason: 'task_archived_read_only', stale };
+  const reason = lostUnknownBindings.has(row.note) ? row.note
+    : lostUnknownBindings.has(row.error) ? row.error
+    : checkProject && storedTaskProjectChanged(row) ? 'task_project_changed' : null;
+  if (reason) return { status: 'unavailable', reason, stale };
+  const eligible = canVerifyUnknownTerminal(row) || canReconcileSubmissionManually(row);
+  return eligible ? { status: 'native_check_possible', stale }
+    : { status: 'unavailable', reason: 'native_receipt_missing', stale };
+}
+
 function taskNextAction(row, waitingReason, nativeObservedAt) {
   if (pendingCancel(row)) return { waiting_reason: row.cancel_waiting?.reason || 'native_cancel_confirmation_pending', next_action: 'get_task' };
-  if (row.state === 'UNKNOWN' && row.note === cancelTimeoutNote)
-    return { waiting_reason: cancelTimeoutNote, next_action: 'get_task' };
-  if (row.state === 'UNKNOWN') return { waiting_reason: row.cancel_waiting?.reason || (row.dispatch_isolation
-    ? 'native_session_isolated' : 'native_outcome_unconfirmed'), next_action: 'get_task' };
+  if (row.state === 'UNKNOWN') {
+    const recovery = unknownRecovery(row);
+    return { waiting_reason: row.cancel_waiting?.reason || (row.note === cancelTimeoutNote ? cancelTimeoutNote : row.dispatch_isolation
+      ? 'native_session_isolated' : 'native_outcome_unconfirmed'), recovery,
+      next_action: recovery.status === 'native_check_possible' ? 'reconcile_task' : 'review_unconfirmed_task' };
+  }
   if (row.state === 'QUEUED') {
     if (row.dispatch_intent) return { waiting_reason: waitingReason || (waitsForIdleQueue(row) && row.note === idleQueueWait
       ? idleQueueWait : 'automatic_dispatch_pending'), next_action: 'await_automatic_dispatch' };
@@ -707,7 +724,7 @@ export function listTasks(device, options) {
   return { ...page, tasks: rows.map(row => publicTask(row)) };
 }
 const archivedTask = row => ({ ...publicTask(row), archived: true, state_source: 'task_archive',
-  fresh: false, next_action: 'review_archived_task' });
+  fresh: false, recovery: unknownRecovery(row, true), next_action: 'review_archived_task' });
 export function getStoredTask(device,id) {
   const { row, archived } = lookup(device, id);
   return archived ? archivedTask(row) : publicTask(row);
@@ -719,7 +736,7 @@ export function readStoredTaskOutput(device, { task_id, if_version }) {
   const version = crypto.createHash('sha256').update(JSON.stringify([task_id, progress, output])).digest('hex');
   return { task_id, app, state, error: row.error || '', ...(native_error && { native_error }),
     ...(archived && { archived: true }), updated, state_source: archived ? 'task_archive' : 'task_ledger', fresh: false,
-    ...taskNextAction(row), ...(archived && { next_action: 'review_archived_task' }),
+    ...taskNextAction(row), ...(archived && { recovery: unknownRecovery(row, true), next_action: 'review_archived_task' }),
     version, stored_char_limit: taskOutputLimit,
     ...(progress.length >= taskOutputLimit && { progress_at_limit: true }),
     ...(output.length >= taskOutputLimit && { output_at_limit: true }),
@@ -1065,6 +1082,10 @@ function saveNativeInterruption(row, proof) {
 export async function refreshTask(device,id,readExisting, { terminalOnly = false, eventRead = false, automatic = eventRead, unknownTerminalOnly = false } = {}) {
   const { row, archived } = lookup(device, id);
   if (archived) return archivedTask(row);
+  if (!automatic && row.state === 'UNKNOWN') {
+    const recovery = unknownRecovery(row, false, true);
+    if (recovery.status === 'unavailable') return { ...publicTask(row), recovery, next_action: 'review_unconfirmed_task' };
+  }
   if (!automatic) await dispatchRecovery(row.app);
   return exclusive(device.id+':'+id, () => refreshTaskRow(load(device,id), readExisting, { terminalOnly, eventRead, automatic, unknownTerminalOnly }));
 }
@@ -1439,6 +1460,7 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
       if(status?.nativeQueued===false)row.native_queued=false;
       if (terminal) {
         if (status.adapterResultId) row.native_result_id=status.adapterResultId;
+        if (status.modelEvidence) row.model_evidence = status.modelEvidence;
         delete row.cancel_waiting;
         delete row.cancel_requested;
         if (cancelAcknowledged) row.cancel_acknowledged = true;

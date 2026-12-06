@@ -139,7 +139,7 @@ test('failed and slow probes are isolated and caller cancellation stops waiting'
     assert.equal(result.partial, true);
     assert.equal(result.apps.codex.service_available, true);
     for (const [app, suffix] of [['cursor', 'failed'], ['devin', 'timeout']]) {
-      assert.deepEqual(result.apps[app].runtime_availability, { state: 'unknown', reason: 'native_capability_probe_' + suffix });
+      assert.deepEqual(result.apps[app].runtime_availability, { state: 'unknown', reason: 'native_capability_probe_' + suffix, next_action: 'inspect_app_capabilities' });
       assert.equal(result.apps[app].session_count, null);
       assert.equal(result.apps[app].effective_actions.send.status, 'unobserved');
     }

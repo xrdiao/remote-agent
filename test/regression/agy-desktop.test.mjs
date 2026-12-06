@@ -314,7 +314,7 @@ for (const protectedMode of [false, true]) {
   test(`public MCP settles the original desktop task with Git scope through ${mode}`, async t => {
     const { checkout, project, state, call, owner } = await publicDesktopFixture(t, protectedMode);
     const submit = await call('control', 'submit_task', { app: 'agy', window_id: 'desktop', project_path: project,
-      new_session: true, prompt: 'synthetic prompt', client_request_id: 'desktop-public-finish' });
+      new_session: true, prompt: 'synthetic prompt', detail: true, client_request_id: 'desktop-public-finish' });
     assert.equal(submit.failed, false, JSON.stringify(submit.result));
     const task = submit.result.result;
     assert.equal(task.state, 'ACKNOWLEDGED');
@@ -399,7 +399,10 @@ test('public desktop MCP and Hub verify a delayed direct submit on the original 
   const baseline = (await capacity()).in_use;
   state.current = nativeId;
   const agents = await remote('read', 'list_agents', {});
-  assert.deepEqual(agents.agents.find(row => row.app === 'agy'), { app: 'agy', ready: true });
+  const agy = agents.agents.find(row => row.app === 'agy');
+  assert.equal(agy.ready, true);
+  assert.equal(agy.runtime_availability.state, 'ready');
+  assert.equal(agy.can_create_task, true);
   const report = (await remote('read', 'list_app_capabilities', { app: 'agy', detail: true })).apps.agy;
   assert.equal(report.available, true);
   assert.equal(report.compatibility.transports.find(row => row.transport === DESKTOP).protected, true);

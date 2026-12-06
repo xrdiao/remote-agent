@@ -267,7 +267,7 @@ test('registered Grok MCP settles approved, cancelled and queued turns in the pe
   const queueArgs = { app, project_path: root, continue_task_id: first.task_id, when: 'queue',
     prompt: 'queue fixture', client_request_id: 'grok-fixture-queue' };
   const queue = await call('control', 'submit_task', queueArgs);
-  assert.equal(queue.result.state, 'QUEUED');
+  assert.equal(queue.state, 'QUEUED');
   assert.equal((await call('control', 'submit_task', queueArgs)).task_id, queue.task_id);
   await call('control', 'cancel_task', { task_id: first.task_id, client_request_id: 'grok-fixture-cancel' });
   await until(async () => (await read(first.task_id)).state === 'CANCELLED');
@@ -321,7 +321,7 @@ test('registered Grok MCP settles approved, cancelled and queued turns in the pe
   grokAcp.ackMs = 30;
   try {
     const late = await call('control', 'submit_task', { ...queueArgs, when: 'idle', prompt: 'late', client_request_id: 'grok-fixture-late' });
-    assert.equal(late.result.state, 'UNKNOWN');
+    assert.equal(late.state, 'UNKNOWN');
     const turn = grokAcp.find(bound, late.task_id);
     assert(turn, 'late evidence must reference the original task ID');
     await turn.completion.promise;

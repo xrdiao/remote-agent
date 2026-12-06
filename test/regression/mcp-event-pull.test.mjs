@@ -608,3 +608,26 @@ test('MCP tool pull coalesces kinds and preserves cursors, handling proofs and o
   assert.equal(toolPayload(await control(unsubscribe)).operation_id, removed.operation_id);
   assert.equal((await read('pull_events', { id })).error, 'event_access_denied');
 });
+
+test('exact directory and replay boundary survive renewal and restart', async t => {
+  const f = fixture(t);
+  const left = f.project('checkout/left'), right = f.project('checkout/right');
+  f.emit('completed', 'retained', { project: left, at: Date.now() - 60_000, deliveries: {} }, false);
+  const wide = await f.call('subscribe', f.spec('completed', { project_path: left }));
+  assert.deepEqual(wide.scope, { project: f.root, match: 'workspace', requested_project: left });
+  assert.equal((await f.call('pull', { id: wide.id })).events.length, 1);
+  const spec = f.spec('completed', { project_path: left, project_match: 'directory', replay: 'from_now' });
+  const exact = await f.call('subscribe', spec);
+  assert.notEqual(exact.id, wide.id);
+  assert.deepEqual(exact.scope, { project: left, match: 'directory' });
+  assert.equal(exact.replay.mode, 'from_now');
+  assert.equal((await f.call('pull', { id: exact.id })).events.length, 0);
+  f.emit('completed', 'left', { project: left, deliveries: {} });
+  f.emit('completed', 'right', { project: right, deliveries: {} });
+  f.restart();
+  const renewed = await f.call('subscribe', spec);
+  assert.equal(renewed.id, exact.id);
+  assert.deepEqual(renewed.replay, exact.replay);
+  const events = (await f.call('pull', { id: exact.id })).events;
+  assert.deepEqual(events.map(event => event.data.task_id), ['synthetic-left']);
+});

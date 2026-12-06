@@ -207,7 +207,8 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
       assert.equal(recovered.operation_id, compact.operation_id);
       assert.equal(recovered.task_id, compact.task_id);
       assert.equal(full.task_id, compact.task_id);
-      assert.equal(full.result.state, compact.result.state);
+      assert.equal(full.result.state, compact.state);
+      assert.equal(compact.result.state, undefined);
       assert(Buffer.byteLength(JSON.stringify(compact)) < Buffer.byteLength(JSON.stringify(full)));
       assert.equal((await status(invoke, { operation_id: compact.operation_id })).task_id, compact.task_id);
       assert.equal((await status(other, selector)).state, 'UNKNOWN');

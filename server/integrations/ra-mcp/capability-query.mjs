@@ -24,6 +24,47 @@ function effectiveActions(capabilities, actions) {
   return resolveAgentCapabilities(staticSupport, { transport, observed: actions });
 }
 
+const knownSetup = [
+  [/^(claude_sdk_missing|claude_sdk_load_failed|claude_sdk_api_unavailable)$/, 'check_native_dependency'],
+  [/(?:cli|executable|wrapper)_(?:unavailable|required|path_invalid)$/, 'check_native_launcher'],
+  [/^(?:native_api_unavailable|codex_backend_unavailable)$/, 'check_native_service'],
+  [/(?:authentication_required|authentication_failed|not logged in|please run \/login)/i, 'check_native_authentication'],
+];
+function setupAction(reason) {
+  return knownSetup.find(([pattern]) => pattern.test(reason || ''))?.[1] ?? 'inspect_app_capabilities';
+}
+
+function transportSummary(legacy, compatibility, runtime) {
+  const observed = new Map((compatibility.transports || []).filter(row => row.transport).map(row => [row.transport, row]));
+  for (const [id, row] of Object.entries(legacy?.transports || {})) {
+    const previous = observed.get(id);
+    observed.set(id, { ...previous, transport: id, available: row.available,
+      actions: { ...previous?.actions, ...row.actions } });
+  }
+  return [...observed.values()].flatMap(row => {
+    const action = ['create_task', 'send', 'create_session', 'read_history'].find(key => {
+      const item = row.actions?.[key];
+      return item?.reason && !['supported', 'unobserved'].includes(item.status);
+    });
+    const limitation = action && row.actions[action];
+    const state = row.available === true ? 'ready' : row.available === false ? 'unavailable'
+      : observed.size === 1 ? runtime.state : 'unknown';
+    if (state === 'unknown' && !limitation) return [];
+    return [{ transport: row.transport, state, ...(limitation && { action, reason: limitation.reason }),
+      ...(row.versions?.cli && { executable: 'observed' }) }];
+  });
+}
+
+export function agentReadiness(row) {
+  return { app: row.app, ready: row.service_available, can_create_task: row.can_create_task,
+    runtime_availability: row.runtime_availability,
+    ...(row.transport_status?.length && { transport_status: row.transport_status }) };
+}
+
+function legacyReason(actions) {
+  return (actions.create_task || actions.create_session || actions.send)?.reason;
+}
+
 export function capabilityRow({ definition, name }, report, { view, includeSessions }, addressSession, compatibilityReport) {
   const { id: app, task: { capabilities, submissionModes = ['idle'] } } = definition;
   const nativeReady = report.state === 'ready';
@@ -34,22 +75,29 @@ export function capabilityRow({ definition, name }, report, { view, includeSessi
     task_submission_modes = submissionModes, ...extra
   } = report.legacy || {};
   const limitations = [...new Set([...(extra.limitations || []), ...(nativeReady && report.reason ? [report.reason] : [])])];
+  const compatibility = compatibilityReport(app, report.compatibility || []);
+  const reason = !nativeReady ? report.reason || legacyReason(actions) || limitations[0] || 'native_readiness_unconfirmed' : undefined;
+  const authentication = report.auth?.state ?? (reason && setupAction(reason) === 'check_native_authentication' ? 'required' : undefined);
   const runtime = {
-    state: report.state, ...(!nativeReady && report.reason && { reason: report.reason }), observed_at: report.observedAt,
+    state: report.state, ...(reason && { reason }), observed_at: report.observedAt,
+    ...(authentication && { authentication }),
+    ...(report.state !== 'ready' && { next_action: setupAction(reason) }),
   };
+  const transport_status = transportSummary(report.legacy, compatibility, runtime);
   const sendable = report.legacy
     ? row => Boolean(row.sendable)
     : ref => Boolean(actions.send?.available && !ref.session?.busy && !ref.session?.waiting);
   return {
     ...(view === 'detail' && {
       ...extra, actions, static_capabilities: capabilities, effective_actions: effectiveActions(capabilities, actions),
-      compatibility: compatibilityReport(app, report.compatibility || []),
+      compatibility,
     }),
     app, name: name ?? definition.name, available, service_available, can_create_session, can_create_task, task_submission_modes,
     runtime_availability: view === 'summary' ? runtime : {
       ...runtime, sdk_version: report.sdkVersion, bundled_cli_version: report.bundledCliVersion,
     },
     ...(limitations.length && { limitations }),
+    ...(transport_status.length && { transport_status }),
     session_count: sessions.length, sendable_session_count: sessions.filter(sendable).length,
     ...(includeSessions && {
       sessions: report.legacy ? sessions : sessions.map(ref => ({
@@ -65,7 +113,7 @@ export function unavailableCapabilityRow({ definition, name }, reason, { view, i
   const { id: app, task: { capabilities, submissionModes = ['idle'] } } = definition;
   return {
     app, name: name ?? definition.name, available: null, service_available: null, can_create_session: null, can_create_task: null,
-    task_submission_modes: submissionModes, runtime_availability: { state: 'unknown', reason },
+    task_submission_modes: submissionModes, runtime_availability: { state: 'unknown', reason, next_action: 'inspect_app_capabilities' },
     session_count: null, sendable_session_count: null,
     ...(view === 'detail' && { static_capabilities: capabilities, effective_actions: effectiveActions(capabilities) }),
     ...(includeSessions && { sessions: [] }),

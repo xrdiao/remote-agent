@@ -68,8 +68,8 @@ function toolDefinitions(topology, includeEvents = false) {
       && (includeEvents || !eventActions.has(action)));
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
     const summary = readOnlyHint
-      ? 'Read task state and scheduler slots with list_tasks (filter by app and project_path). Recover a receipt with operation_status using operation_id or the original action and client_request_id. describe with an action gives a ready-to-call example.'
-      : 'Run commands or submit authorized tasks. For submit_task use app, project_path, prompt, and client_request_id. RA reuses matching idle sessions. On an uncertain reply look up the original operation.';
+      ? 'list_tasks: params optional (app, project_path, state, limit or cursor). get_task and read_task_output: task_id. operation_status: operation_id or original action + client_request_id. File paths are relative to list_devices.root. describe(action) shows a recipe.'
+      : 'submit_task: app, absolute project_path, prompt, client_request_id. run_command: cwd (use . for the paired root), command, client_request_id. reconcile_task: task_id and client_request_id; follow get_task recovery guidance. Recover uncertain writes by their original ID.';
     const hubHint = topology !== 'hub' ? '' : readOnlyHint
       ? ' Use operation_status with operation_id or action and client_request_id to query the original receipt.'
       : ' Supply a stable operation_id or client_request_id for writes.';
@@ -129,6 +129,8 @@ const quickCalls = [
   ['Subscribe by project or task. For ACK and unsubscribe see the action guide', 'update_event_subscription',
     { action: 'subscribe', project_path: '<absolute project path>' }],
   ['Read current task state or pending native approval', 'get_task', { task_id: '<task_id>' }],
+  ['Check an eligible original task; does not resend it', 'reconcile_task',
+    { task_id: '<task_id>', client_request_id: '<new stable request ID>' }],
   ['Read bounded output. Repeat with if_version to skip unchanged text', 'read_task_output', { task_id: '<task_id>' }],
   ['Read a Codex native history page. Use its next_before for earlier messages', 'read_session',
     { app: 'codex', window_id: 'backend', thread_id: '<thread_id>', limit: 10 }],
@@ -337,11 +339,14 @@ function validateDetail(params) {
 function parameterFeedback(error, code, action, inputSchema) {
   const field = code.startsWith('invalid_') ? code.slice(8) : '';
   const fields = error.fields || (inputSchema && Object.hasOwn(inputSchema.properties, field) ? [field] : []);
+  const parameterProblem = code.startsWith('invalid_') || code === 'missing_required_argument';
+  const recipe = parameterProblem && inputSchema && quickCalls.find(([, candidate]) => candidate === action);
   return {
     ...(fields.length ? { fields } : {}),
     ...error[feedback],
-    ...(inputSchema && (code.startsWith('invalid_') || code === 'missing_required_argument')
-      ? { action } : {}),
+    ...(inputSchema && parameterProblem && { action }),
+    ...(recipe?.[2] && { example: { action, params: recipe[2] } }),
+    ...(parameterProblem && !recipe && inputSchema && { next_action: 'describe', action }),
   };
 }
 
@@ -482,6 +487,10 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       ...(operationId ? { operation_id: operationId } : {}),
       ...candidateReferences(code, error.candidates),
       ...workspaceHint(def?.name, code),
+      ...(code === 'task_cursor_stale' || code === 'session_cursor_stale'
+        ? { hint: 'Restart from the first page without cursor; keep the intended filters.' } : {}),
+      ...(code === 'session_not_found_or_remote' && def?.name === 'read_session'
+        ? { hint: 'Verify the native address on this computer. If the application no longer exposes the session, use read_task_output with the original task_id.' } : {}),
       ...parameterFeedback(error, code, def?.name, inputSchema) }, true);
   }
 }

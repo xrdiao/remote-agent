@@ -31,13 +31,16 @@ const sessionListInput = {
   cursor: { ...text(75), pattern: '^[1-9][0-9]{0,9}\\.[a-f0-9]{64}$' },
 };
 export const detail = { type: 'boolean', default: false, description: 'Include detailed evidence.' };
+const projectMatch = { type: 'string', enum: ['workspace', 'directory'], default: 'workspace',
+  description: 'workspace groups a Git checkout; directory matches only the exact authorized directory.' };
 const taskListInput = {
   detail,
   order: { type: 'string', enum: ['ledger', 'attention'], default: 'attention', description: 'Attention puts native waiting and active work ahead of unresolved UNKNOWN records. Keep the same order when paging.' },
   app: sess.app,
-  project_path: text(2048),
+  project_path: text(2048), project_match: projectMatch,
+  include_capacity: { type: 'boolean', default: true },
   state: { type: 'string', enum: [...taskStates] },
-  limit: { type: 'integer', minimum: 1, maximum: 100 },
+  limit: { type: 'integer', minimum: 1, maximum: 100, default: 10 },
   cursor: { ...text(75), pattern: '^[1-9][0-9]{0,9}\\.[a-f0-9]{64}$' },
 };
 const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
@@ -92,7 +95,8 @@ const pullActions = [
   }, ['id']),
   taskTool('update_event_subscription', 'Subscribe or renew by project_path or task_id. To ACK a handled event, pass id, event_id and verification with its ack_ref and your handling evidence. Unsubscribe by id.', {
     action: { type: 'string', enum: ['subscribe', 'unsubscribe', 'ack'] },
-    name: text(80), project_path: text(1024), task_id: text(128), app: sess.app, ttl_ms: integer(1, 7 * 86400000),
+    name: text(80), project_path: text(1024), project_match: projectMatch, task_id: text(128), app: sess.app, ttl_ms: integer(1, 7 * 86400000),
+    replay: { type: 'string', enum: ['retained', 'from_now'], default: 'retained' },
     id: subscriptionId, event_id: text(80),
     verification: {
       type: 'object', additionalProperties: false, required: ['ack_ref', 'evidence'],
@@ -141,7 +145,7 @@ export const definitions=[
     expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'},...operation},mutation),
   tool('list_terminals','List RA terminals belonging to this paired client.'),
   tool('open_terminal','Open an RA terminal in the requested directory; shell commands can access other OS paths.',{cwd:text(1024),...operation},mutation),
-  taskTool('run_command','Run a short non-interactive shell command under the same authorization as an RA terminal. Capture stdout and stderr separately (up to 64 KiB each). The result includes stdout, stderr, exit code, timeout and truncation flags. Default timeout 15000 ms.',
+  taskTool('run_command','Run a short non-interactive shell command under the same authorization as an RA terminal. Capture stdout and stderr separately (up to 64 KiB each). The receipt state is RA operation status; result.process_state and exit_code describe the command. Default timeout 15000 ms.',
     { cwd: { ...text(1024), description: 'Existing directory on the target host, absolute within the authorized terminal scope or relative to its paired root. Use . for that root.' },
       command: text(8192), timeout_ms: { ...integer(1, 60000), default: 15000 }, ...operation },
     ['cwd', 'command', 'operation_id'], mutation),
@@ -159,10 +163,10 @@ export const definitions=[
   taskTool('submit_task','Submit authorized work. Use a stable client_request_id. RA reuses a matching idle session and waits automatically for a dispatch slot. Correct validation errors without a receipt using the same ID. For bound or uncertain operations, recover the original receipt.',
     {...taskInput,exclusive_approval:{type:'boolean',description:'For a new idle Codex backend task using ask, reserve RA approval responses and retain its native approval settings while the task is active. The submitting MCP client can answer via approve_task.'}},['app','project_path','prompt','operation_id'],mutation),
   taskTool('start_task','Request execution of the same create-only task using task_id and a stable client_request_id or operation_id. For review_dispatch_capacity, advance independent work and re-evaluate on new capacity evidence. Durably authorized automatic waits start on their own.',{...taskId,...operation},['task_id','operation_id'],mutation),
-  taskTool('get_task','Read task state on its original task_id, including read-only archived UNKNOWN. fresh=true and state_observed_at identify a correlated native observation in this read. updated is the ledger write time. For UNKNOWN keep the original IDs. A Codex approval_blocker is diagnostic. Use approve_task only for a verified current pending.id and authorized decision.',{...taskId,detail},['task_id']),
-  taskTool('list_tasks','List owned tasks from the ledger. Includes scheduler slots. Set detail=true for full task records. Filter by app, project_path or state and follow next_cursor with the same filters, order and limit. Use get_task for native verification.',taskListInput,[]),
+  taskTool('get_task','Read the original task_id and any current pending approval. state_source identifies the ledger, archive or a correlated native observation; updated is the ledger write time. Set detail=true for native IDs and evidence. For UNKNOWN follow recovery guidance on the original ID.',{...taskId,detail},['task_id']),
+  taskTool('list_tasks','List owned ledger tasks, 10 per page by default. Filter by app, project_path, project_match or state. Reuse the filters, order and limit with next_cursor. Counts cover all matches before paging. Scheduler slots are included unless include_capacity=false. Use detail=true for full records.',taskListInput,[]),
   taskTool('reconcile_task','Check native evidence for the original task_id. Preserve proven running or waiting work and record an exact terminal result if available. Otherwise release the occupied seat as UNKNOWN. Does not submit, retry, or cancel native work.',{...taskId,...operation},['task_id','operation_id'],{ ...mutation, destructiveHint: false, idempotentHint: true }),
-  taskTool('read_task_output','Read the bounded task ledger progress and output snapshot. if_version omits unchanged text; state and errors are still returned. Use read_session to inspect available native evidence.',{...taskId,if_version:sha256},['task_id']),
+  taskTool('read_task_output','Read the bounded task ledger progress and output snapshot. if_version omits unchanged text; state and errors are still returned. Use read_session to inspect available native evidence.',{...taskId,if_version:sha256,detail},['task_id']),
   taskTool('cancel_task','Cancel a queued task or request a native agent abort. For UNKNOWN, settle on the original ID when native evidence proves no submission or an exact terminal turn. Unresolved UNKNOWN is kept without retrying or aborting.',{...taskId,...operation},['task_id','operation_id'],mutation),
   taskTool('approve_task','Answer a native question or permission request through the native app. Codex backend once confirms a command decision when the native server resolves that request. Unconfirmed decisions retain the original request and may be reconciled by native evidence. Codex backend file decisions apply to one request. Extra permissions use the native turn scope shown by grantScope. Reject can cancel the turn. Never resend the same request.',{...taskId,kind:{type:'string',enum:['permission','question']},
     request_id:text(140),decision:{type:'string',enum:['once','reject']},answers_json:taskOptional(3200),...operation},

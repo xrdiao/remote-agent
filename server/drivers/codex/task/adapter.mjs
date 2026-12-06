@@ -1,3 +1,4 @@
+import { localFilePath, samePath } from '../../../../lib/platform.mjs';
 import { codexTaskLedger } from './task-ledger.mjs';
 import { readDesktopSession } from '../../shared/read-desktop-session.mjs';
 import { codexSignals } from './task-signals.mjs';
@@ -97,8 +98,28 @@ export function createCodexTaskAdapter(definition) {
         .map(row => ({ ...bind(context, row), session: row })) };
     },
     async readSession(binding, args, context) {
-      const selectSession = ref => context.selectSession(ref);
-      return readDesktopSession(binding, args, { ...context, selectSession }, await selectSession(args));
+      const selectSession = async ref => {
+        try { return await context.selectSession(ref); }
+        catch (error) {
+          if (ref.window_id !== 'backend' || error.message !== 'session_not_found_or_remote') throw error;
+          // The ordinary directory hides archives. Ask App Server for the exact
+          // thread and enforce the same workspace boundary before reading history.
+          const { codexBackend } = await import('../app-server/state.mjs');
+          if (!codexBackend.archivedThreads.has(binding.threadId)) throw error;
+          const thread = await codexBackend.readNativeMetadata(binding.threadId).catch(() => null);
+          if (thread?.id !== binding.threadId || !thread.cwd) throw error;
+          const workspace = localFilePath(thread.cwd);
+          const row = { app, workspace, host: '', threadId: binding.threadId, windowId: 'backend',
+            archived: true, busy: false, waiting: '', statusKnown: true,
+            transport: binding.transportId, routeReason: 'native_archived_thread' };
+          if (binding.projectPath && !samePath(workspace, binding.projectPath)
+              || !context.auth?.allowSession?.(row)) throw error;
+          return row;
+        }
+      };
+      const row = await selectSession(args);
+      const history = await readDesktopSession(binding, args, { ...context, selectSession }, row);
+      return row.archived ? { ...history, archived: true } : history;
     },
     validateTask({ model }) { return { model }; },
     planCreate(input, context) {

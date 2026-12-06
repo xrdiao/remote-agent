@@ -94,7 +94,7 @@ test('run_command isolates stdout and stderr, preserves exit code, and never rep
   const args = { cwd: dir, command: "printf 'one\\n'; printf 'error\\n' >&2; printf x >> marker; exit 7", client_request_id: 'short-once' };
   const first = await good('control', 'run_command', args);
   assert.deepEqual({ ...first.result, duration_ms: 0 }, { stdout: 'one\n', stderr: 'error\n', exit_code: 7,
-    timed_out: false, duration_ms: 0, stdout_truncated: false, stderr_truncated: false });
+    timed_out: false, duration_ms: 0, stdout_truncated: false, stderr_truncated: false, process_state: 'failed' });
   assert(first.result.duration_ms >= 0);
   const same = await good('control', 'run_command', args);
   assert.equal(same.operation_id, first.operation_id);
@@ -289,12 +289,16 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
   const summary = await good('read', 'list_tasks', { project_path: cwd, app: 'codex', order: 'ledger', limit: 1 });
   assert.equal(summary.tasks[0].task_id, id(1));
   assert.equal(summary.tasks[0].next_action, 'start_task');
-  assert.equal(summary.tasks[0].operation_id, id(11));
+  assert.equal(summary.tasks[0].operation_id, undefined);
+  const queuedDetail = await good('read', 'get_task', { task_id: id(1), detail: true });
+  assert.equal(queuedDetail.operation_id, id(11));
   for (const field of ['progress', 'output', 'prompt_preview', 'prompt_sha256'])
     assert(!Object.hasOwn(summary.tasks[0], field), field);
-  assert.equal(summary.active, 1);
+  assert.equal(summary.active, 0);
+  assert.equal(summary.counts.awaiting_start, 1);
+  assert.equal(summary.counts.finished, 1);
   assert.equal(summary.matched, 2);
-  assert.equal(summary.fresh, false);
+  assert.equal(summary.fresh, undefined);
   assert.equal(summary.state_source, 'task_ledger');
   assert.equal(summary.capacity[0].app, 'codex');
   assert(Number.isFinite(summary.capacity[0].observed_at));

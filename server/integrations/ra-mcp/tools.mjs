@@ -1,6 +1,6 @@
 import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, isWindowlessTask, taskAddressCapability,
-  taskAgentIds, taskSessionKey, taskTransport, taskTransports, validTaskAddress, waitsForIdleQueue } from '../../agents/definitions.mjs';
-import { getUiAdapter } from '../../agents/registry.mjs';
+  taskSessionKey, taskTransport, taskTransports, validTaskAddress, waitsForIdleQueue } from '../../agents/definitions.mjs';
+import { agentReadiness } from './capability-query.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import { publicErrorCode } from './errors.mjs';
 import { settingFailureDetails } from '../../agent/setting-feedback.mjs';
@@ -9,7 +9,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { computerId, computerName, listDevices, needsTotp } from '../../../lib/auth.mjs';
 import { IS_WIN, localFilePath, samePath } from '../../../lib/platform.mjs';
-import { overviewSnapshot, mcpOverviewSnapshot } from '../../overview.mjs';
+import { mcpOverviewSnapshot } from '../../overview.mjs';
 import { terminalService } from '../../terminal-service.mjs';
 import * as local from '../chatgpt/local-files.mjs';
 import { insidePath as inside } from '../../../lib/platform.mjs';
@@ -34,7 +34,7 @@ import { TASK_APPS } from './task-store.mjs';
 import { settled } from './task-state.mjs';
 import { readOperationRecord as record, writeOperationRecord as persist,
   archiveOperationReceipt, archiveOperationHistory } from './operation-archive.mjs';
-import { nativeTaskLedger, discoverNativeApps, hasReadyCursorSession, listNativeSessions, readNativeSession, sendNativeMessage, readTaskNativeProgress, cancelNativeTask, createNativeTaskSession, reusableNativeSessions, verifyExistingTaskSession,
+import { nativeTaskLedger, discoverNativeApps, listNativeSessions, readNativeSession, sendNativeMessage, readTaskNativeProgress, cancelNativeTask, createNativeTaskSession, reusableNativeSessions, verifyExistingTaskSession,
   prepareNativeTaskApproval, controlNativeSession, readNativeSendAcknowledgement } from './native-apps.mjs';
 
 export { checkArgs, definitions } from './schemas.mjs';
@@ -524,7 +524,7 @@ function listDispatchCapacity(device, app, { summary = false } = {}) {
     state_source: row.source, state_observed_at: row.nativeObservedAt ?? null,
     native_observed_at: row.nativeObservedAt ?? null, fresh: !row.stale && !row.invalid,
     stale: row.stale, expired: row.expired, occupies: row.occupies, invalid_record: row.invalid ? row.record : undefined };
-  return { capacity_kind: 'dispatch_slots', capacity: (app ? [app] : [...TASK_APPS]).map(appId => {
+  return { capacity_kind: 'dispatch_slots', capacity_scope: 'host_app', capacity: (app ? [app] : [...TASK_APPS]).map(appId => {
     const result = dispatchCapacity(appId, { details: true });
     const counts = { app: appId, limit: result.limit, in_use: result.inUse, remaining_slots: result.available,
       complete: result.complete, unknown_in_use: result.unknownInUse, observed_at: result.observedAt };
@@ -553,22 +553,10 @@ async function exec(device,name,args,options) {
     return write?mutate(call):call();
   }
   if(name==='list_devices')return {devices:[{computer_id:computerId(),device_id:device.id,name:computerName(),kind:'local',root:workspaceRoot()}]};
-  if(name==='list_agents'){
-    const verifiedApp = IS_WIN && taskAgentIds.find(app => agentDefinitions[app]?.ui?.project?.exactWindowsCatalog);
-    const s = verifiedApp ? await mcpOverviewSnapshot(device.id, verifiedApp) : overviewSnapshot(device.id);
-    const agents=[...new Set(s.sessions.filter(workspaceAllowsSession).map(x=>x.app))].map(app=>({app,ready:s.sessions.some(x=>x.app===app&&!x.dormant&&workspaceAllowsSession(x))}));
-    if (verifiedApp) {
-      const agent = agents.find(item => item.app === verifiedApp);
-      if (agent) agent.ready = await hasReadyCursorSession(device.id,
-        s.sessions.filter(row => row.app === verifiedApp && workspaceAllowsSession(row)));
-    }
-    const missing = taskAgentIds.filter(app => !agents.some(agent => agent.app === app)
-      && (isWindowlessTask(app) || !getUiAdapter(app)));
-    const { apps } = await discoverNativeApps(device, workspaceAllowsSession, undefined, missing,
+  if (name === 'list_agents') {
+    const { apps, partial } = await discoverNativeApps(device, workspaceAllowsSession, undefined, undefined,
       { view: 'summary', includeSessions: false, signal: options?.signal });
-    const additional = missing.filter(app => apps[app]?.service_available || apps[app]?.session_count)
-      .map(app => ({ app, ready: !!apps[app].service_available }));
-    return {agents: [...agents, ...additional]};
+    return { agents: Object.values(apps).map(agentReadiness), partial };
   }
   if(name==='list_sessions')return listSessions(device,args);
   if(name==='read_session')return readSession(device,args);
@@ -634,7 +622,7 @@ async function exec(device,name,args,options) {
     } }));
   if (name === 'list_tasks') return {
     ...taskService.listTasks(device, { ...args, order: args.order ?? 'attention' }),
-    ...listDispatchCapacity(device, args.app, { summary: true }),
+    ...(args.include_capacity !== false && listDispatchCapacity(device, args.app, { summary: true })),
   };
   if(name==='list_task_unknown_sources')return taskService.listTaskUnknownSources(device,args);
   if(name==='get_data_retention_stats')return { observed_at: Date.now(),

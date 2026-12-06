@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { agentReadiness } from './capability-query.mjs';
 import { constants } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -140,12 +141,17 @@ async function applicationSnapshot(id) {
     if (!visible.has(key)) visible.set(key, row);
   };
   for (const row of overview?.sessions || []) accept(row);
-  for (const app of Object.values(catalog.apps)) for (const row of app.sessions)
+  for (const app of Object.values(catalog.apps)) for (const row of app.sessions || [])
     accept({ ...row, threadId: row.thread_id, windowId: row.window_id });
   const rows = [...visible.values()];
   const agents = taskAgentIds.map(app => {
     const capacity = dispatchCapacity(app, { details: true });
-    return { app, ready: catalog.apps[app]?.service_available ?? null, limit: capacity.limit,
+    const entry = catalog.apps[app];
+    const readiness = entry ? agentReadiness(entry) : { app, ready: null, can_create_task: null };
+    const dispatchable = readiness.can_create_task === false || readiness.ready === false ? false
+      : readiness.can_create_task === true && readiness.ready === true && Number.isInteger(capacity.available)
+        ? capacity.available > 0 : null;
+    return { ...readiness, dispatchable, limit: capacity.limit,
       in_use: capacity.inUse, available: capacity.available, active_tasks: new Set(capacity.holders.flat()
         .filter(row => row.taskId || row.attemptId).map(row => row.taskId || row.attemptId)).size, complete: capacity.complete };
   });

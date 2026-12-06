@@ -513,7 +513,8 @@ run('a native OpenCode submission error without a user message finishes FAILED',
   assert.ok(value.result.dispatch_boundary.message_id);
   assert.equal(value.result.approval_initialization.state, 'native_default');
   assert.equal((await get(value.task_id)).native_error, nativeError);
-  assert.equal((await good('read', 'read_task_output', { task_id: value.task_id })).native_error, nativeError);
+  assert.equal((await good('read', 'read_task_output', { task_id: value.task_id })).native_error, undefined);
+  assert.equal((await good('read', 'read_task_output', { task_id: value.task_id, detail: true })).native_error, nativeError);
   assert.equal((await submit(key, 'this native post will fail')).value.operation_id, value.operation_id);
   assert.equal(count('POST', '/prompt_async'), messages + 1);
 });

@@ -19,6 +19,16 @@ const transitions = new Map(Object.entries({
 }));
 export const taskStates = new Set(transitions.keys());
 
+export function ledgerTaskPhase(row) {
+  if (settled.has(row.state)) return 'finished';
+  if (row.state === 'UNKNOWN') return 'unknown';
+  if (row.state === 'WAITING') return 'waiting';
+  if (row.state === 'ACKNOWLEDGED' && row.native_queued) return 'native_queued';
+  if (active.includes(row.state)) return 'executing';
+  if (row.state === 'QUEUED') return row.dispatch_intent ? 'awaiting_dispatch' : 'awaiting_start';
+  return 'dispatching';
+}
+
 // For a reused session on a fenced transport, the durable submit_preflight
 // phase precedes both the original prompt and any native session creation.
 export function recoverableFencedPreflight(row) {

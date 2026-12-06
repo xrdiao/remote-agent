@@ -4,12 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { DATA_DIR, computerId } from '../../../lib/auth.mjs';
-import { localFilePath } from '../../../lib/platform.mjs';
+import { localFilePath, samePath } from '../../../lib/platform.mjs';
 import { subscribeTaskEvents } from '../../agent/task-events.mjs';
 import { allFusionRuns } from '../../fusion/state.mjs';
 import { fusionOutboxEvent, recordFusionOutboundDelivery } from '../../fusion/task-events.mjs';
 import { hasControl, hasRead } from './compact.mjs';
-import { projectScope, taskEventScope, restoreDesktopCallback,
+import { projectRoot, projectScope, taskEventScope, restoreDesktopCallback,
   pendingOutboundEvents, recordOutboundDelivery, pendingTaskContinuations } from './tasks.mjs';
 import { taskEventId as eventIdFor } from './task-outbox.mjs';
 import { CallbackError, callbackUrl, createWebhookDelivery, webhookSecret } from './webhook.mjs';
@@ -29,6 +29,8 @@ const inputSchema = { type: 'object', additionalProperties: false, required: ['t
   properties: {
     target: { ...string, description: 'Computer ID returned by ra_read list_devices.' },
     project_path: { ...string, description: 'Absolute path within an authorized local checkout. Linked worktrees are separate projects.' },
+    project_match: { ...string, enum: ['workspace', 'directory'], default: 'workspace' },
+    replay: { ...string, enum: ['retained', 'from_now'], default: 'retained' },
     app: { ...string, enum: apps },
     task_id: { ...string, description: 'An owned RA MCP or Fusion task ID.' },
   } };
@@ -59,14 +61,19 @@ const pullWaitMax = 25000;
 const proofWindow = 5 * 60000;
 
 function filtersFor(args, name) {
-  if (!validFields(args, ['target', 'project_path', 'app', 'task_id']) || !ref(args.target, 80)
+  if (!validFields(args, ['target', 'project_path', 'project_match', 'replay', 'app', 'task_id']) || !ref(args.target, 80)
       || args.app !== undefined && !apps.includes(args.app)
       || args.task_id !== undefined && !ref(args.task_id, 128)
       || args.project_path !== undefined && (!ref(args.project_path, 1024) || !path.isAbsolute(localFilePath(args.project_path)))
+      || args.project_match !== undefined && (!args.project_path || !['workspace', 'directory'].includes(args.project_match))
+      || args.replay !== undefined && !['retained', 'from_now'].includes(args.replay)
       || args.project_path === undefined && args.task_id === undefined) invalid();
-  if (name === WORK_WAKEUP && (!args.project_path || args.app !== undefined || args.task_id !== undefined)) invalid();
+  if (name === WORK_WAKEUP && (!args.project_path || args.app !== undefined || args.task_id !== undefined
+      || args.project_match !== undefined || args.replay !== undefined)) invalid();
   return { target: args.target, ...(args.project_path === undefined ? {} : { project_path: path.normalize(localFilePath(args.project_path)) }),
-    ...(args.app === undefined ? {} : { app: args.app }), ...(args.task_id === undefined ? {} : { task_id: args.task_id }) };
+    ...(args.app === undefined ? {} : { app: args.app }), ...(args.task_id === undefined ? {} : { task_id: args.task_id }),
+    ...(args.project_match === 'directory' && { project_match: 'directory' }),
+    ...(args.replay === 'from_now' && { replay: 'from_now' }) };
 }
 
 function ownedTaskScopes(device, taskId, identity) {
@@ -93,13 +100,23 @@ function ownedTaskScopes(device, taskId, identity) {
     }));
 }
 
-function checkedProject({ project, projectScope: storedScope }) {
+function checkedProject({ project, projectScope: storedScope, filters }) {
   try {
-    const current = projectScope(project);
+    const current = filters?.project_match === 'directory' ? projectRoot(project) : projectScope(project);
     return !storedScope || current === storedScope ? current : null;
   } catch { return null; }
 }
 
+function subscriptionScope(row, requested = row.requestedProject) {
+  const mode = Number.isFinite(row.replayAfter) ? 'from_now' : 'retained';
+  return {
+    ...(row.project && { scope: { project: row.project, match: row.filters.project_match ?? 'workspace',
+      ...(requested && requested !== row.project && { requested_project: requested }) } }),
+    replay: { mode, ...(mode === 'from_now' && { from_at: new Date(row.replayAfter).toISOString() }) },
+  };
+}
+const inReplay = (row, task) => !Number.isFinite(row.replayAfter)
+  || (Number.isFinite(task.at) && task.at >= row.replayAfter);
 const isPull = row => row?.mode === 'pull';
 const pullPending = 'pull_pending';
 const allTaskEvents = 'task.*';
@@ -201,9 +218,10 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     try { return auth.canSubscribe(owner) === true; } catch { return false; }
   };
   const fits = (subscription, task, scope) => !!scope && subscription.owner.device === task.owner
-    && (!subscription.project || checkedProject(subscription) === scope)
+    && (!subscription.project || samePath(checkedProject(subscription),
+      subscription.filters.project_match === 'directory' ? task.project : scope))
     && (!subscription.filters.app || subscription.filters.app === task.app)
-    && (!subscription.filters.task_id || subscription.filters.task_id === task.taskId);
+    && (!subscription.filters.task_id || subscription.filters.task_id === (task.taskId ?? task.task_id));
   const originalTask = task => taskScopes(task.owner, task.taskId, task)
     .find(row => row.source === task.source && row.app === task.app && row.project === task.project
       && (!task.threadId || row.threadId === task.threadId));
@@ -477,7 +495,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
         ...(task.nativeTurnId !== undefined && task.nativeTurnId !== null ? { native_turn_id: String(task.nativeTurnId) } : {}),
       } : {};
       for (const row of only ? [only] : subscriptions.values()) {
-        if (!matchesEvent(row, task.name) || !live(row) || !fits(row, task, scope)) continue;
+        if (!matchesEvent(row, task.name) || !live(row) || !fits(row, task, scope) || !inReplay(row, task)) continue;
         const prior = task.deliveries?.[row.id];
         const queued = row.queue.some(item => item.event.eventId === eventId)
           || row.held?.some(item => item.event.eventId === eventId)
@@ -777,10 +795,12 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     if (pull && !validFields(params.delivery, ['mode'])) invalid();
     const url = pull ? null : callbackUrl(params.delivery.url);
     if (!pull && !url) invalid();
-    let project;
+    let project, requestedProject;
     if (filters.project_path) {
-      try { project = projectScope(filters.project_path); }
-      catch { if (subscribing) forbidden(); }
+      try {
+        requestedProject = projectRoot(filters.project_path);
+        project = filters.project_match === 'directory' ? requestedProject : projectScope(requestedProject);
+      } catch { if (subscribing) forbidden(); }
     }
     const canonical = project ? { ...filters, project_path: project } : filters;
     const keyFor = value => 'sub_' + hash([owner, pull ? mode : url.href, params.name, value]);
@@ -789,6 +809,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     const existing = project && [...subscriptions.values()].find(row => row.owner.device === owner.device
       && row.owner.client === owner.client && isPull(row) === pull && (pull || row.url === url.href) && row.name === params.name
       && row.filters.target === filters.target && row.filters.app === filters.app && row.filters.task_id === filters.task_id
+      && row.filters.project_match === filters.project_match && row.filters.replay === filters.replay
       && checkedProject(row) === project);
     const id = existing?.id || (!subscribing && subscriptions.has(requestedId) ? requestedId : canonicalId);
     if (!subscribing) return unsubscribe(id);
@@ -797,7 +818,8 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     const taskAllowed = () => !filters.task_id || taskScopes(owner.device, filters.task_id)
       .some(task => {
         const scope = checkedProject(task);
-        return scope && (!project || scope === project) && (!filters.app || task.app === filters.app);
+        return scope && (!project || samePath(filters.project_match === 'directory' ? task.project : scope, project))
+          && (!filters.app || task.app === filters.app);
       });
     if (!taskAllowed()) forbidden();
     prune();
@@ -807,7 +829,8 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     operation.count++;
     requests.set(id, operation);
     const stillAllowed = () => !closed && !operation.cancelled && authorized() && allowed(owner) && taskAllowed();
-    const requested = { id, owner, filters: canonical, project, projectScope: project, name: params.name,
+    const requested = { id, owner, filters: canonical, project, projectScope: project, requestedProject, name: params.name,
+      ...(filters.replay === 'from_now' && { replayAfter: Date.now() }),
       ...(pull ? { mode } : { url: url.href, secret: params.delivery.secret }) };
     try {
       if (!pull) {
@@ -854,7 +877,8 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       void recoverDurableEvents(pull ? row : undefined);
       if (!pull) schedule();
       // The client keeps its consumption cursor across subscription renewals.
-      return { id, refreshBefore: new Date(row.refreshBefore).toISOString(), cursor: null, truncated: false, capabilities };
+      return { id, refreshBefore: new Date(row.refreshBefore).toISOString(), cursor: null, truncated: false, capabilities,
+        ...subscriptionScope(row, requestedProject) };
     } finally {
       if (--operation.count === 0) requests.delete(id);
     }
@@ -867,7 +891,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       if (!authorized() || !hasRead(access.scope)) forbidden();
       if (name === 'list_event_subscriptions') {
         return { subscriptions: [...subscriptions.values()].filter(visible).map(row => ({
-          id: row.id, name: row.name, ...row.filters, latest_cursor: String(row.cursorAt || 0),
+          id: row.id, name: row.name, ...row.filters, ...subscriptionScope(row), latest_cursor: String(row.cursorAt || 0),
           pending: (row.held?.length || 0) + (row.overflow?.length || 0), truncated: Boolean(row.retentionExhausted),
           expires_at: new Date(row.expiresAt).toISOString(), refresh_before: new Date(refreshOf(row)).toISOString(),
         })) };
@@ -888,7 +912,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
         if (id !== undefined || event_id !== undefined || verification !== undefined) invalid();
         const result = await handle('events/subscribe', { name: selection, arguments: { ...filters, target: targetId() },
           delivery: { mode: 'pull' }, ttlMs: ttl_ms }, access, authorized, undefined, signal, true);
-        return { id: result.id, refresh_before: result.refreshBefore };
+        return { id: result.id, refresh_before: result.refreshBefore, ...(result.scope && { scope: result.scope }), replay: result.replay };
       }
       if (Object.keys(filters).length || params.name !== undefined || ttl_ms !== undefined || !id) invalid();
       if (action === 'unsubscribe' && (event_id !== undefined || verification !== undefined)) invalid();

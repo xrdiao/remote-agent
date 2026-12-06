@@ -787,7 +787,7 @@ run('Claude exits without a result and the original task releases its seat', asy
   const { reconcileDispatchClaims } = await import('../../server/agent/dispatch-capacity.mjs');
   const { tasks } = await wait(async () => {
     await reconcileDispatchClaims({ app: 'claude', occupancy: true });
-    return (await call('read', 'list_tasks', { app: 'claude' })).receipt;
+    return (await call('read', 'list_tasks', { app: 'claude', detail: true })).receipt;
   }, value => value.tasks.some(row => row.task_id === receipt.task_id && row.state === 'UNKNOWN'));
   assert.match(tasks.find(row => row.task_id === receipt.task_id).note, /claude_stream_closed_without_exact_result|claude_history_has_prompt_without_terminal_proof/);
   assert.equal(queries.at(-1), query);
@@ -1334,3 +1334,42 @@ for (const factor of [2, 5, 10]) {
     }
   });
 }
+
+run('explicit Haiku model and effort reuse only a verified matching completed Claude turn', async () => {
+  const { claudeCode } = await import('../../server/drivers/claude/state.mjs');
+  const saved = [claudeCode.metadata, claudeCode.checkSettings];
+  claudeCode.metadata = async () => ({ models: [{ value: 'haiku', displayName: 'Haiku 5.5', supportedEffortLevels: ['low', 'medium'] }] });
+  claudeCode.checkSettings = async (_directory, { model }) => assert(['haiku', 'claude-haiku-5-5'].includes(model));
+  drive = (query, input) => {
+    const assistant = linked(input, 'assistant', {
+      message: { id: 'qa-assistant-' + input.uuid, role: 'assistant', model: 'claude-haiku-5-5', content: 'low-cost fixture' },
+    });
+    writeNative(input.session_id, input, assistant);
+    history.get(input.session_id).push(assistant);
+    query.emit(replay(input));
+    query.emit(assistant);
+    query.emit(completed(input, 'low-cost fixture'));
+  };
+  try {
+    const initial = await submit('haiku-matching-first', 'first low-cost fixture', { model: 'haiku', effort: 'low' });
+    assert.equal(initial.error, false, JSON.stringify(initial.receipt));
+    const first = await wait(() => readTask(initial.receipt.task_id), row => row.state === 'COMPLETED');
+    assert.equal(first.model, 'haiku');
+    assert.equal(first.model_evidence.actual_model, 'claude-haiku-5-5');
+    assert.equal(first.model_evidence.source, 'claude_agent_sdk_assistant');
+    assert.equal(first.model_evidence.session_default_model, null);
+    assert.equal(first.model_evidence.submitted_settings.effort, 'low');
+    const submitAutomatically = (id, effort) => good('control', 'submit_task', { app, project_path: project,
+      prompt: 'low-cost isolated fixture', client_request_id: id, model: 'haiku', effort });
+    const second = await submitAutomatically('haiku-matching-second', 'low');
+    assert.equal(second.result.thread_id, first.thread_id);
+    assert.equal(second.result.sessionRoute, 'reused');
+    const same = await wait(() => readTask(second.task_id), row => row.state === 'COMPLETED');
+    assert.equal(same.model_evidence.actual_model, 'claude-haiku-5-5');
+    const third = await submitAutomatically('haiku-different-effort', 'medium');
+    assert.notEqual(third.result.thread_id, first.thread_id);
+    await wait(() => readTask(third.task_id), row => row.state === 'COMPLETED');
+  } finally {
+    [claudeCode.metadata, claudeCode.checkSettings] = saved;
+  }
+});

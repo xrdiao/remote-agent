@@ -14,6 +14,21 @@ const transport = 'claude:agent-sdk';
 const requestUuid = value => typeof value === 'string' && UUID.test(value);
 const answerRejected = () => new TaskAdapterError('definitely_not_applied', 'native_approval_not_current');
 
+// A moving alias is reusable only if the current native catalog resolves it
+// to the model actually seen on the previous turn.
+export function matchesClaudeModel(requested, actual, catalog) {
+  if (!requested || !actual) return false;
+  if (requested === actual) return true;
+  const entry = catalog.find(row => row.value === requested);
+  if (!entry) return false;
+  if (entry.resolvedModel && entry.resolvedModel !== requested) return entry.resolvedModel === actual;
+  if (!['haiku', 'sonnet', 'opus', 'fable'].includes(requested)) return false;
+  const match = /^(Haiku|Sonnet|Opus|Fable) (\d+)(?:\.(\d+))?$/i.exec(entry.displayName || '');
+  if (!match) return false;
+  const model = ['claude', match[1].toLowerCase(), match[2], match[3]].filter(Boolean).join('-');
+  return actual === model || actual.replace(/-\d{8}$/, '') === model;
+}
+
 export function createClaudeTaskAdapter(definition, {
   state = claudeCode, allowWorkspace = workspaceAllowsSession, ackTimeoutMs = timing('claude_ack'), decisionTimeoutMs = timing('claude_decision'),
 } = {}) {
@@ -114,6 +129,7 @@ export function createClaudeTaskAdapter(definition, {
         approvalRequestId: approval?.requestId, approvalResultId: approval?.nativeResultId,
         approvalProgressId: approval?.nativeProgressId, approvalAssistantId: approval?.nativeAssistantId }),
       ...(value.terminalReason ? { terminalReason: value.terminalReason } : {}),
+      ...(value.modelEvidence && { modelEvidence: value.modelEvidence }),
       ...(approval ? { approvalReceipt: approval } : {}),
       ...(value.accepted ? { accepted: true } : {}),
       ...(value.cancelToolReturned ? { cancelToolReturned: true } : {}),
@@ -216,7 +232,7 @@ export function createClaudeTaskAdapter(definition, {
       const authReason = catalog.auth?.error || unavailableReason || (catalog.auth?.state === 'ready' ? '' : 'claude_cli_auth_not_probed');
       return { app: definition.id, state: available ? 'ready' : 'unavailable', ready: available,
         observedAt: Date.now(), sessions: catalog.sessions, sdkVersion: catalog.sdkVersion,
-        bundledCliVersion: catalog.bundledCliVersion, compatibility: [catalog.compatibility],
+        bundledCliVersion: catalog.bundledCliVersion, compatibility: [catalog.compatibility], auth: catalog.auth,
         reason: authReason,
         operations: {
           create_task: status(available, authReason),
@@ -242,23 +258,42 @@ export function createClaudeTaskAdapter(definition, {
         window_id: ref.windowId, thread_id: ref.threadId, sessionRoute: 'reused', reason: 'claude_sdk_session_reusable',
       } });
       const queueing = routing.when === 'queue';
-      let busyTarget;
+      const explicitSettings = routing.model || routing.effort || routing.fast;
+      let nativeModels, busyTarget;
+      const loadModels = () => nativeModels ??= state.metadata(project).then(result => result.models, () => []);
       for (const ref of catalog.sessions) {
-        if (ref.session.busy && !queueing || routing.model
+        if (ref.transportId !== transport || ref.session.busy && (!queueing || explicitSettings)
             || free && !free({ app: definition.id, threadId: ref.threadId, project: routing.project })) continue;
-        // Confirm the existing session before binding a queued task. The
-        // regular SDK submit fence rechecks native occupancy at delivery.
         const info = await driver.session.readSession(ref).catch(() => null);
         if (!info) continue;
+        if (explicitSettings) {
+          const history = await driver.session.readHistory(ref).catch(() => []);
+          const user = history.findLast(row => row.type === 'user' && !row.isReplay
+            && !(Array.isArray(row.message?.content) && row.message.content.length
+              && row.message.content.every(block => block.type === 'tool_result')));
+          if (!user || !requestUuid(user.uuid) || !matchesUser(user, ref.threadId, user.uuid)) continue;
+          const assistant = history.findLast(row => row.type === 'assistant' && row.message?.model !== '<synthetic>');
+          const previous = state.find(ref, user.uuid, user.uuid)?.snapshot()
+            ?? await state.recover(ref, user.uuid, user.uuid);
+          const proof = previous?.modelEvidence;
+          if (previous?.state !== 'completed' || !proof || !assistant
+              || assistant.uuid !== proof.assistant_uuid || assistant.message?.model !== proof.actual_model
+              || history.lastIndexOf(assistant) < history.lastIndexOf(user)
+              || routing.effort && routing.effort !== proof.submitted_settings?.effort
+              || routing.fast && (routing.fast === 'on') !== proof.submitted_settings?.fast
+              || routing.model && !matchesClaudeModel(routing.model, proof.actual_model,
+                routing.model === proof.actual_model ? [] : await loadModels())) continue;
+        }
+        // The regular SDK submit fence rechecks native occupancy at delivery.
         if (!ref.session.busy && !await state.foreignWrite(ref, info)) return selected(ref);
-        if (queueing) busyTarget ??= ref;
+        if (queueing && !explicitSettings) busyTarget ??= ref;
       }
       return busyTarget ? selected(busyTarget) : { sessions: [], route: { reason: 'no_reusable_session' } };
     },
 
     async readSession(binding, args, context) {
       const exact = await checked(binding, context);
-      await driver.session.readSession(exact);
+      const info = await driver.session.readSession(exact, { allowArchived: true });
       const history = await driver.session.readHistory(exact);
       const busy = state.busy(exact.threadId) || (await state.nativeOwner(exact)).state === 'busy';
       scope(context, false);
@@ -276,6 +311,7 @@ export function createClaudeTaskAdapter(definition, {
           model: state.latest(exact)?.model || messages.findLast(row => row.type === 'assistant' && row.message?.model !== '<synthetic>')?.message?.model });
       }
       return { app: exact.app, window_id: exact.windowId, thread_id: exact.threadId, busy,
+        ...(info?.archived && { archived: true }),
         messages: recent.map(row => {
           const media = attachments(row);
           return { role: row.type, text: contentText(row.message.content).slice(0, 8000), ...(media.length && { attachments: media }) };
@@ -343,7 +379,7 @@ export function createClaudeTaskAdapter(definition, {
         mode: 'start',
         native: {
           requestId, messageId, taskId: context.taskId, prompt: args.message, content, model, effort, fast,
-          created: Boolean(created), beforeSubmit: () => {
+          sessionDefaultModel: stored.model, created: Boolean(created), beforeSubmit: () => {
             scope(context, true);
             context.auth?.authorizeDispatch?.();
             context.auth?.beforeAction?.();

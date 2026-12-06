@@ -28,11 +28,12 @@ export function createClaudeReceiptStore(directory) {
           !terminalStates.has(row.state) || !terminalEvidence(row)) return null;
       return { state: row.state, resultId: row.resultId, requestId: taskId, accepted: row.accepted !== false,
         ...(row.errorCode && { errorCode: row.errorCode, reason: row.errorCode }),
+        ...(row.modelEvidence && { modelEvidence: row.modelEvidence }),
         ...(row.error && { error: row.error }) };
     },
 
     async write(turn, terminal) {
-      const { state, resultId, error, errorCode, closedByRelay } = terminal;
+      const { state, resultId, error, errorCode, closedByRelay, modelEvidence } = terminal;
       const ids = operation(turn.binding, turn.messageId, turn.taskId);
       if (!ids || turn.requestId !== turn.taskId || !terminalStates.has(state) || !terminalEvidence(terminal)) return;
       await fs.mkdir(directory, { recursive: true, mode: 0o700 });
@@ -40,7 +41,7 @@ export function createClaudeReceiptStore(directory) {
       try {
         await fs.writeFile(temp, JSON.stringify({ version: 1, ids, resultId, state,
           ...(error && { error }), ...(errorCode && { errorCode, accepted: !!turn.accepted }),
-          ...(closedByRelay && { closedByRelay: true }) }), { mode: 0o600, flag: 'wx' });
+          ...(closedByRelay && { closedByRelay: true }), ...(modelEvidence && { modelEvidence }) }), { mode: 0o600, flag: 'wx' });
         await fs.link(temp, filename(ids)).catch(error => {
           if (error.code !== 'EEXIST') throw error;
         });
