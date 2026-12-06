@@ -153,6 +153,7 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 3. 也可提供发现结果中的精确 `window_id` 与 `thread_id`，或传同设备的 `continue_task_id`。省略精确绑定时自动尝试复用同软件、同项目、同原生模型及思考强度的空闲会话，找不到安全匹配时独立创建。`session_policy: "new"` 明确要求创建新会话。
 4. 交互式状态查询可用 `ra_read` 的 `get_task`，`wait_ms` 可选，范围 0–25000；这可能主动核对并结算任务。真实 webhook 自动回路依赖任务事件，使用原账本和 `read_task_output` 核验已保存结果，不用主动结算冒充自主回调。分别核对 ACK（原生接收回执）、原生终态、功能验收和整体交付。
 5. 原生等待权限或问题时，读取当前结构化 pending request，仅对已授权的确切任务与 request ID 使用 `approve_task`。动作结果和原生状态需要一致。
+   ACP 表单按 `pending.fields` 顺序提交 `answers_json`，单选与普通文本可用字符串或单元素数组，多选用字符串数组。使用原 `task_id` 读取后续状态。`UNCONFIRMED` 表示响应已尝试发送，等待原生同回合进展或终态证据。URL 型或其他无法安全映射的表单保留等待并提供原因，只能在 RA 中拒绝，或在原生 Agent 处理。
 6. 仅在需要诊断、验证或直接操作文件时使用低层文件与终端接口，避免把原生 Agent 已能完成的完整任务拆回大量上层命令。
 
 长期工作用稳定需求 ID 关联项目、范围、判据、状态、依赖、任务、证据和下一动作。每次结果更新整个授权范围内相关工作，保留未验收项和下一触发。证据按原对象、相关指纹和失效条件复用。同一路径连续两次查询无新增证据时，改用其他路径或记下具体阻塞和恢复条件。执行派发、取消或加载前按动作需要读新鲜状态。
@@ -169,7 +170,11 @@ Codex、Cursor、Devin 的 `read_session` 返回所选会话的结构化 `messag
 
 `next_before: null` 表示当前近期窗口读完。`native_earlier: true` 表示原生端仍可能有更早内容。空会话返回 `history_status: available` 和空列表，原生历史暂不可读时返回 `history_status: unavailable`。历史读取沿用现有配对会话授权。OpenCode 保留原有最近消息接口。
 
-`read_file` 可用从 1 开始且包含两端的 `start_line`、`end_line` 读取片段。`max_bytes` 最多 256 KiB，有切片参数时可检查最多 8 MiB 的 UTF-8 文件。`total_lines`、`size` 和 `sha256` 描述整个文件，`truncated` 表示所选片段超过输出上限。`grep_files` 在相对目录内按 `pattern` 搜索，默认按字面匹配，`regex: true` 开启正则。可传 `glob` 筛选文件名或相对路径（支持 `*.js`、`**/*.md` 等通配），并用 `max_matches` 限制匹配数。每条返回 `file`、行号 `line` 和最多 512 个字符的 `text`。搜索会跳过 `.git`、`node_modules`、链接及过大或非纯文本文件，扫描预算耗尽时返回 `truncated: true`。
+`read_file` 可用从 1 开始且包含两端的 `start_line`、`end_line` 读取片段。`max_bytes` 最多 256 KiB，有切片参数时可检查最多 8 MiB 的 UTF-8 文件。`total_lines`、`size` 和 `sha256` 描述整个文件，`truncated` 表示所选片段超过输出上限。
+
+`grep_files` 在授权的相对目录内按 `pattern` 搜索 UTF-8 文本。默认按字面匹配，`regex: true` 开启正则。`glob` 匹配文件名或相对路径，`max_matches` 限制结果数。每条结果返回 `file`、`line` 和不超过 512 个字符的 `text`。搜索跳过 `.git`、`node_modules` 和符号链接。用 `complete` 区分完整无匹配与仅扫描了部分内容。响应包括 `skipped`、`skipped_count` 和 `budget_reached`，单文件预算由 `file_max_bytes` 给出。根目录、表达式或搜索执行无法开始时返回明确错误。
+
+`save_file` 和 PWA 编辑器复用文件版本检查。编辑器预览返回的 `sha256` 也可用于 MCP 的 `expected_sha256`。遇到版本冲突时先重新读文件对照草稿，再提交基于新版本的修改。
 
 短命令使用 `ra_control` 的 `run_command`，传 `cwd`、`command` 与可选的 `timeout_ms`（默认 15000，最多 60000）。回执中的 `result` 包含 `stdout`、`stderr`、`exit_code`、`timed_out`、`duration_ms` 及两路输出各自的截断标记。非零退出或超时请读取这些字段。查询断线前已提交的命令时沿用原 `operation_id`，或用相同 `client_request_id` 取回既有回执。交互式终端继续使用原入口。`read_terminal` 可带 `since_seq` 拉取上一回执之后的增量，或用 `tail_lines` 只取末尾几行。增量已掉出保留窗口时返回 `truncated: true`，可重新读取快照。
 

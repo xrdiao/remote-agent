@@ -1,11 +1,15 @@
 # Remote Agent 当前交接
 
-## 当前候选（v592）
+## 优化第一批候选 v597
 
-- `refactor/backend-session-v592` 基于 `feature/ra-peer-tasks` 的 `78d7f1f3`。它保留 v591 的 Hub、Graph 和额度功能，重放六阶段改动，并统一前端静态资源版本至 v592。
-- Codex 对话走 `codex:app-server`，VS Code 侧边栏可选同步。Devin 默认 `devin:acp`，已确认的桌面持有仍由 `devin:cdp` 处理。Cursor 和 Antigravity 的后台、桌面两条轨各自管理会话身份。Claude 与 OpenCode 各只使用其后台传输。
-- 六个 Agent 的 Fusion 路由均为后台，OpenCode 是 Worker。项目必须由执行电脑直接访问，其他机器的项目从对应 Remote Agent 接入。
-- 本轮结果和冒烟清单见[驱动进度](docs/refactor/native-driver-progress.md#后端重构阶段-5终审)。
+- 开发树位于 `~/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`。实际基线是正式目录分支 `feature/ra-peer-tasks` 的 `b6a0e6e7`，源版本 v596，开始时工作树干净。上一轮三批成果已包含在基线。
+- `92f84662` 统一 Devin 与 Grok 的软件、传输、会话能力聚合。Devin 桌面关闭时，在线 ACP 的动作与会话仍可见。
+- `166bdc79` 让 Devin、Grok、Antigravity 的 ACP 提问从 PWA 与 MCP 共用表单解析和原生应答，并通过原回合证据确认提交。
+- `cb465609` 让 `grep_files` 按预算搜索较大 UTF-8 文件，并声明部分结果、跳过原因与预算。
+- `c4f58412` 让 PWA 和 MCP 共用保存版本检查和原子写入。PWA 预览带 SHA-256，旧版本保存冲突时保留草稿。前端资源已同步到 v597。
+- 当前产品指纹为 `277f4d3d1dd98f259e3508c77c89b511b978c3bc1e5c07c9b60c30da9b500840`。全量离线回归 640 通过、0 失败、2 条环境条件跳过。冻结检查全部通过，arch 指标维持 5／37／24。
+- 隔离候选的实际 MCP 入口已验证无桌面时的 Devin ACP 目录、一轮 ACP 提问回执闭环，以及 300,000 字节之后的文本命中。实际配对 Chrome 已验证 MCP 改写后旧保存返回冲突，草稿保留，原文件仍为 MCP 新版本。证据见 [原始回执](_shots/optimization-batch1/live.tap)、[冲突截图](_shots/optimization-batch1/file-conflict.png)、[全量回归](_shots/optimization-batch1/regression.log) 和 [冻结指纹](_shots/optimization-batch1/freeze.json)。
+- ACP 原生端使用协议夹具。真实账号下的 Devin、Grok、Antigravity 提问与 Windows 安全文件助手未实测。正式加载和后续第二批待独立派发。
 
 ## 历史部署证据（2026-12-05）
 
@@ -17,7 +21,7 @@
 | `baseline/v538`，`~/atest/ra-v538` | lihe 正式 v538 功能基准 | `b8f30d26…` |
 | rong | 是否运行 3939 未核实 | — |
 
-两机早期部署和原生回执见[驱动进度](docs/refactor/native-driver-progress.md)。本轮未查询线上运行版本。
+两机早期部署和原生回执见[驱动进度](docs/refactor/native-driver-progress.md)。本轮从执行环境只读检查 lihe 的回环地址时，3939 连接被拒绝，无法确认线上运行版本。
 
 ## 当前验证和限制
 
@@ -27,11 +31,5 @@
 - Fusion 沿本轮前决策延期。曾观测到 SDK 精确完成回执到达时，Fusion 先把 Claude 子任务标为 UNKNOWN；agy 主控工具注入及实际派发已有分项证据。详见 [第五、六轮](docs/refactor/native-driver-progress.md)。
 - OpenCode 上次验收因服务环境 BLOCKED，本轮未复测。
 - NUC v573 的 agy ACP 和桌面基本回合均已验收。桌面任务终态、目录归属与公开 MCP 归档均通过。CLI 和 Desktop 分库。系统文件夹选择、桌面模型写入与独立 effort 保留能力边界。见 [v573 第二轮上线第一阶段](docs/refactor/native-driver-progress.md#v573-修复后的第二轮上线第一阶段)。
-
-## 待确认
-
-- 直接合入与线上重启、跨机实机验收属于下一交付边界。本轮只交付独立工作树。
-- v573 首次回滚及第二轮确认均保留在同一回执。第二轮部署单适用修复后的指纹 `8e0c03db…`。
-- rong 正式 3939 的运行状态与升级需求、`repair/v566` 与 `feature/ra-peer-tasks` 的主线关系、正式目录迁到直接 Git 检出的计划待另行核对。
 
 历史：[v566 修复与上线记录](docs/repair/v566-review.md) · [驱动整理进度](docs/refactor/native-driver-progress.md) · [本轮修复前交接](docs/history/HANDOFF-repair-rounds-20261202.md) · [Native Backend 之前](docs/history/HANDOFF-before-native-backend-20261202.md) · [长期规则](AGENTS.md) · [v563 验收基准](docs/baselines/codex-v563-operation-reference.md)
