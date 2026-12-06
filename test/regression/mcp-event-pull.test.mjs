@@ -580,6 +580,31 @@ test('MCP tool pull coalesces kinds and preserves cursors, handling proofs and o
   assert.deepEqual(replay.events.map(event => event.event_id), [later.events[0].event_id]);
   assert.equal((await read('pull_events', { id, cursor: replay.cursor })).events.length, 0);
   assert.equal((await control({ action: 'subscribe', project_path: f.root })).structuredContent.result.id, id);
+  const event = replay.events[0];
+  assert.equal(event.ack_ref, later.events[0].ack_ref, 'ACK reference survives persisted subscription recovery');
+  const evidence = 'verified exact completion in fixture';
+  const short = { action: 'ack', id, event_id: event.event_id, verification: { ack_ref: event.ack_ref, evidence } };
+  assert.match(event.ack_ref, /^[a-f0-9]{32}$/);
+  assert.equal((await control(short, 'tool-other-client')).structuredContent.error, 'event_access_denied');
+  assert((await control(short, 'tool-read-only')).isError);
+  assert.equal((await control({ ...short, verification: { ...short.verification, ack_ref: page.events[0].ack_ref } }))
+    .structuredContent.error, 'event_access_denied');
+  assert.equal((await control({ ...short, verification: { ack_ref: event.ack_ref } })).structuredContent.error, 'invalid_event_parameters');
+  const legacy = { action: 'ack', ...ackParams(id, event), verification: {
+    ...ackParams(id, event).verification, computer_id: event.data.computer_id, evidence,
+  } };
+  const shortPacket = await control(short);
+  assert.equal(shortPacket.structuredContent.result.handled, true);
+  assert.equal(shortPacket.structuredContent.result.verification, undefined);
+  assert.deepEqual((await control(short)).structuredContent.result, shortPacket.structuredContent.result);
+  const fullPacket = await control(legacy);
+  assert.equal(fullPacket.structuredContent.result.verification.native_turn_id, event.native_turn_id);
+  assert.equal(fullPacket.structuredContent.result.verification.evidence, evidence);
+  assert.deepEqual((await read('pull_events', { id })).events, []);
+  const bytes = payload => Buffer.byteLength(JSON.stringify(payload));
+  t.diagnostic(JSON.stringify({ legacy_ack_params: bytes(legacy), short_ack_params: bytes(short),
+    legacy_ack_business: bytes(fullPacket.structuredContent), short_ack_business: bytes(shortPacket.structuredContent),
+    legacy_ack_result: bytes(fullPacket), short_ack_result: bytes(shortPacket) }));
   const unsubscribe = { action: 'unsubscribe', id, client_request_id: 'fixture-unsubscribe' };
   const removed = (await control(unsubscribe)).structuredContent;
   assert.equal(removed.result.unsubscribed, true);

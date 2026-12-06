@@ -172,13 +172,15 @@ test('paired adapters route reads, writes and original receipts by current Hub g
     const frame = JSON.parse(data);
     if (frame.type === 'peer_invoke') invocations.push({ socket: this, frame });
     if (frame.type === 'invoke' && frame.payload.computer_id === B) calls.push(frame.payload);
-    if (frame.type === 'result' && frame.result && dropReplyFor
-        && value(frame.result).operation_id === dropReplyFor) {
+    // Drop only the original write response. Receipt lookups carry the same operation ID.
+    const originalWrite = frame.type === 'result' && frame.result
+      && calls.find(call => call.request_id === frame.request_id && call.tool === 'ra_control');
+    const originalOperation = originalWrite?.arguments?.params.operation_id;
+    if (dropReplyFor && originalOperation === dropReplyFor) {
       this.terminate();
       return;
     }
-    if (frame.type === 'result' && frame.result && suppressReplyFor
-        && value(frame.result).operation_id === suppressReplyFor) return;
+    if (suppressReplyFor && originalOperation === suppressReplyFor) return;
     if (frame.type === 'peer_result' && dropSourceReply) {
       dropSourceReply = false;
       this.terminate();
@@ -326,13 +328,16 @@ test('paired adapters route reads, writes and original receipts by current Hub g
     await until(() => directoryAccess(a, B) === 'control');
     const recovered = await invoke(lookup({ operation_id: dropReplyFor }));
     assert.equal(recovered.state, 'QUEUED');
+    assert.equal(recovered.operation_id, dropReplyFor);
     assert.equal(calls.filter(frame => frame.arguments?.params.operation_id === dropReplyFor).length, 1);
 
     suppressReplyFor = crypto.randomUUID();
     const timedOut = await invoke(create({ operation_id: suppressReplyFor }));
     assert.equal(timedOut.state, 'UNKNOWN');
     assert.equal(timedOut.operation_id, suppressReplyFor);
-    assert.equal((await invoke(lookup({ operation_id: suppressReplyFor }))).state, 'QUEUED');
+    const recoveredTimeout = await invoke(lookup({ operation_id: suppressReplyFor }));
+    assert.equal(recoveredTimeout.state, 'QUEUED');
+    assert.equal(recoveredTimeout.operation_id, suppressReplyFor);
     assert.equal(calls.filter(frame => frame.arguments?.params.operation_id === suppressReplyFor).length, 1);
 
     dropSourceReply = true;

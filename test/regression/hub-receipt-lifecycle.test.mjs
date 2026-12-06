@@ -184,6 +184,33 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
     }
   });
 
+  await t.test('agent view preserves task and receipt identity across Hub HTTPS and paired Peer', async () => {
+    for (const [label, invoke, other] of [['https', call, viaPeer], ['peer', viaPeer, call]]) {
+      const input = { app: 'codex', project_path: root, prompt: 'Unsent fixture', session_policy: 'new',
+        client_request_id: label + '-agent-view' };
+      const agent = { response_view: 'agent' };
+      const compact = (await invoke('ra_control', 'create_task', { ...input, ...agent })).structuredContent;
+      assert.equal(compact.state, 'QUEUED');
+      assert.equal(compact.state_source, 'operation_receipt');
+      assert.equal(compact.follow_up, 'get_task');
+      const full = (await invoke('ra_control', 'create_task', input)).structuredContent;
+      assert.equal(full.operation_id, compact.operation_id);
+      assert.equal(full.result.task_id, compact.task.task_id);
+      assert.equal(full.result.state, compact.task.state);
+      assert(Buffer.byteLength(JSON.stringify(compact)) < Buffer.byteLength(JSON.stringify(full)));
+      const selector = { action: 'create_task', client_request_id: input.client_request_id, ...agent };
+      const recovered = await status(invoke, selector);
+      assert.equal(recovered.operation_id, compact.operation_id);
+      assert.equal(recovered.task.task_id, compact.task.task_id);
+      assert.equal((await status(invoke, { operation_id: compact.operation_id, ...agent })).task.task_id, compact.task.task_id);
+      assert.equal((await status(other, selector)).state, 'UNKNOWN');
+      const list = (await invoke('ra_read', 'list_tasks', { app: 'codex', ...agent })).structuredContent;
+      assert.equal(list.capacity_kind, 'dispatch_slots');
+      assert(Number.isInteger(list.capacity[0].remaining_slots));
+      assert.equal(list.capacity[0].available, undefined);
+    }
+  });
+
   await t.test('normal receipt references keep unknown-field feedback before frame projection', async () => {
     for (const [label, invoke] of [['https', call], ['peer', viaPeer]]) {
       const operation_id = randomUUID();

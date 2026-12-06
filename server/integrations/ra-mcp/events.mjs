@@ -624,6 +624,15 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       thread_id: item.thread_id || '', waiting_reason: item.waiting_reason || '', next_action: item.next_action,
       at: Number.isFinite(item.at) ? new Date(item.at).toISOString() : null }));
   }
+  function eventIdentity(item) {
+    return { name: item.event.name, timestamp: item.event.timestamp,
+      computer_id: item.event.data.computer_id, project: item.project, task_id: item.event.data.task_id,
+      thread_id: item.event.data.thread_id, native_message_id: item.nativeRefs?.native_message_id,
+      native_turn_id: item.nativeRefs?.native_turn_id };
+  }
+  // The reference binds the retained event and exact native identity to this subscription.
+  const ackReference = (row, item, identity = eventIdentity(item)) =>
+    hash(['pull-ack-v1', row.id, item.event.eventId, identity]).slice(0, 32);
   function pullSnapshot(row, after, limit, includeContinuations) {
     const pull = isPull(row);
     const entries = [...(row.held || []), ...(row.overflow || [])].filter(item => Number(item.cursor) > after);
@@ -634,7 +643,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       const has_more = entries.length > page.length;
       return { id: row.id, cursor: has_more ? page.at(-1).cursor : cursor, has_more, truncated,
         events: page.map(item => ({ event_id: item.event.eventId, cursor: item.cursor, name: item.event.name,
-          project: item.project, timestamp: item.event.timestamp, ...item.nativeRefs, data: item.event.data })),
+          project: item.project, timestamp: item.event.timestamp, ...item.nativeRefs, ack_ref: ackReference(row, item), data: item.event.data })),
         ...(includeContinuations && { continuations: continuationView(row) }) };
     }
     return { id: row.id, cursor, events: entries.map(item => heldView(item, pull)),
@@ -651,7 +660,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       await waitForPullChange(row, Math.min(Math.ceil(remaining), row.expiresAt - Date.now()), signal);
     }
   }
-  function retention(method, params, owner, authorized, signal) {
+  function retention(method, params, owner, authorized, signal, fromTool) {
     const row = ownedSubscription(method, params, owner);
     const pull = isPull(row);
     if (method === 'events/status') {
@@ -680,13 +689,12 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     if (!item) throw Object.assign(new McpError(-32602, 'Original event verification evidence is not retained'),
       { eventReason: 'event_receipt_unavailable' });
     const proof = params.verification;
-    if (!validFields(proof, ['name', 'timestamp', 'computer_id', 'project', 'task_id', 'thread_id',
-      'native_message_id', 'native_turn_id', 'evidence']) || !ref(proof.evidence, 512)) invalid();
-    const expected = { name: item.event.name, timestamp: item.event.timestamp,
-      computer_id: item.event.data.computer_id, project: item.project, task_id: item.event.data.task_id,
-      thread_id: item.event.data.thread_id, native_message_id: item.nativeRefs?.native_message_id,
-      native_turn_id: item.nativeRefs?.native_turn_id };
-    if (Object.entries(expected).some(([key, value]) => proof[key] !== value)) forbidden();
+    const shortProof = fromTool && pull && proof && Object.hasOwn(proof, 'ack_ref');
+    const expected = eventIdentity(item);
+    const fields = shortProof ? ['ack_ref', 'evidence'] : [...Object.keys(expected), 'evidence'];
+    if (!validFields(proof, fields) || !ref(proof.evidence, 512)) invalid();
+    if (shortProof ? proof.ack_ref !== ackReference(row, item, expected)
+      : Object.entries(expected).some(([key, value]) => proof[key] !== value)) forbidden();
     if (item.handledAt && item.verification?.evidence !== proof.evidence)
       throw Object.assign(new McpError(-32602, 'Event already has a different handling receipt'),
         { eventReason: 'event_receipt_conflict' });
@@ -716,8 +724,9 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
           { state: 'handled', at: item.handledAt }).catch(() => console.warn('[ra-events] pull handling receipt could not be indexed'));
       }
     }
-    return { id: row.id, event_id: params.event_id, handled: true, handledAt: new Date(item.handledAt).toISOString(),
-      verification: item.verification, platform_wake: 'not_observable',
+    const receipt = { id: row.id, event_id: params.event_id, handled: true, handledAt: new Date(item.handledAt).toISOString() };
+    if (shortProof) return { ...receipt, delivery: 'handled' };
+    return { ...receipt, verification: item.verification, platform_wake: 'not_observable',
       delivery: pull ? 'handled' : row.accepted?.includes(params.event_id) ? 'accepted'
         : item.settlement?.state || 'pending_or_unconfirmed',
       run_now: false };
@@ -750,7 +759,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       return { events: definitions };
     }
     if (method === 'events/status' || method === 'events/pull' || method === 'events/ack')
-      return retention(method, params, { device: access.device.id, client: access.client }, authorized, signal);
+      return retention(method, params, { device: access.device.id, client: access.client }, authorized, signal, fromTool);
     const subscribing = method === 'events/subscribe';
     if (!validFields(params, subscribing ? ['name', 'arguments', 'delivery', 'cursor', 'ttlMs', '_meta']
       : ['name', 'arguments', 'delivery', '_meta'])) invalid();
@@ -889,7 +898,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
         unsubscribe(id);
         return { id, unsubscribed: true };
       }
-      return await handle('events/ack', { id, event_id, verification }, access, authorized, undefined, signal);
+      return await handle('events/ack', { id, event_id, verification }, access, authorized, undefined, signal, true);
     } catch (error) {
       if (error.code === -32024) throw Error('event_access_denied');
       if (error.code === -32025) throw Error('event_subscription_limit');

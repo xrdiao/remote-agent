@@ -133,7 +133,7 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   assert.match(guide.structuredContent.quick_start.find(row => row.action === 'list_devices').goal, /this computer/);
   assert(guide.content[0].text.length < index.content[0].text.length);
   assert.deepEqual(guide.structuredContent.quick_start.find(row => row.action === 'list_tasks').params,
-    { view: 'summary', include_capacity: true, order: 'attention' });
+    { response_view: 'agent' });
   assert(!guide.structuredContent.quick_start.some(row => row.action === 'pull_events'));
   const invalidGuide = await describe(client, { view: 'example-misspelling' });
   const descriptor = catalogActionDescriptions(compactDefinitions).find(row => row.action === 'describe');
@@ -152,6 +152,11 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   assert.equal(detail.structuredContent.action, 'submit_task');
   assert.equal(detail.structuredContent.readOnlyHint, false);
   assert.equal(detail.structuredContent.inputSchema.properties.session_policy.default, 'reuse');
+  const quick = await describe(readonly, { action: 'submit_task', view: 'quick' });
+  assert.equal(quick.structuredContent.examples[0].params.response_view, 'agent');
+  for (const field of ['app', 'project_path', 'prompt', 'client_request_id'])
+    assert(quick.structuredContent.examples[0].params[field]);
+  assert(Buffer.byteLength(JSON.stringify(quick.structuredContent)) < Buffer.byteLength(JSON.stringify(detail.structuredContent)) / 2);
   assert.deepEqual(detail.structuredContent.catalog, catalog);
   assert.deepEqual(detail._meta[DISCOVERY_META], metadata);
   const diagnostics = await describe(readonly, { action: 'read_task_diagnostics' });

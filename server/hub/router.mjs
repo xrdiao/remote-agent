@@ -1,3 +1,4 @@
+import { agentQueryDefaults, agentResultPacket, hasResultView, resultViewSchema } from '../integrations/ra-mcp/result-view.mjs';
 import { hubToolDefinitions, describeActions, fieldFeedback, forwardedParameterFailure, hasControl, hasRead, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
 import { collectClusterNodes, RESOURCE_QUERY_TIMEOUT_MS, unpackResourcePacket } from '../integrations/ra-mcp/cluster-overview.mjs';
 import { allowsPeerTool, hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown,
@@ -33,10 +34,18 @@ export function createHubRouter(store, connection) {
     }
     if (!reading && !hasControl(access.scope)) return packet({ error: 'scope_required' });
     if (signal?.aborted || !authorized?.()) return packet({ error: 'authentication_required' });
-    const { action, computer_id: computer, params = {} } = envelope;
-    if (!hubObject(params)) return packet({ error: 'invalid_args', fields: ['params'], field_scope: 'arguments' });
+    const { action, computer_id: computer, params: input = {} } = envelope;
+    if (!hubObject(input)) return packet({ error: 'invalid_args', fields: ['params'], field_scope: 'arguments' });
     const fields = unexpectedFields(envelope, { action: true, computer_id: true, params: true });
     if (fields.length) return packet({ error: 'invalid_args', ...fieldFeedback(fields, 'arguments') });
+    const { response_view, ...forwarded } = input;
+    if (Object.hasOwn(input, 'response_view') && !hasResultView(action))
+      return packet({ error: 'invalid_args', ...fieldFeedback(['response_view'], 'params') });
+    if (Object.hasOwn(input, 'response_view') && !resultViewSchema.enum.includes(response_view))
+      return packet({ error: 'invalid_response_view', fields: ['response_view'] });
+    // A presentation choice is not part of an operation's identity or forwarding arguments.
+    const agent = response_view === 'agent';
+    const params = agent ? agentQueryDefaults(action, forwarded) : forwarded;
     if (reading && action === 'list_devices' && computer === undefined) return packet({ devices: deviceList(access.scope) });
     if (reading && !fromPeer && action === 'list_cluster_overview' && computer === undefined) {
       if (!hasRead(access.scope)) return packet({ error: 'scope_required' });
@@ -123,7 +132,8 @@ export function createHubRouter(store, connection) {
         }
       }
     } catch { return unknown(operation); }
-    return response.result ?? packet({ error: 'device_request_rejected' });
+    const result = response.result ?? packet({ error: 'device_request_rejected' });
+    return agent ? agentResultPacket(action, result) : result;
   };
   const dispatchPeer = (source, invocation, connected) => {
     if (!validPeerInvocation(invocation) || invocation.computer_id === source.id)

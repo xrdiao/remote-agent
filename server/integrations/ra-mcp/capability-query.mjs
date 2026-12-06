@@ -33,8 +33,9 @@ export function capabilityRow({ definition, name }, report, { view, includeSessi
     can_create_session = !!actions.create_session?.available, can_create_task = !!actions.create_task?.available,
     task_submission_modes = submissionModes, ...extra
   } = report.legacy || {};
+  const limitations = [...new Set([...(extra.limitations || []), ...(nativeReady && report.reason ? [report.reason] : [])])];
   const runtime = {
-    state: report.state, reason: report.reason || extra.limitations?.[0], observed_at: report.observedAt,
+    state: report.state, ...(!nativeReady && report.reason && { reason: report.reason }), observed_at: report.observedAt,
   };
   const sendable = report.legacy
     ? row => Boolean(row.sendable)
@@ -48,6 +49,7 @@ export function capabilityRow({ definition, name }, report, { view, includeSessi
     runtime_availability: view === 'summary' ? runtime : {
       ...runtime, sdk_version: report.sdkVersion, bundled_cli_version: report.bundledCliVersion,
     },
+    ...(limitations.length && { limitations }),
     session_count: sessions.length, sendable_session_count: sessions.filter(sendable).length,
     ...(includeSessions && {
       sessions: report.legacy ? sessions : sessions.map(ref => ({

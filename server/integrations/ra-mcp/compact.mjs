@@ -10,6 +10,7 @@ import { publicErrorCode } from './errors.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
 import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
 import { actionCatalogMetadata } from './protocol.mjs';
+import { agentQueryDefaults, agentResult, hasResultView, resultViewSchema } from './result-view.mjs';
 import { isDesktopAction } from '../../hub/protocol.mjs';
 
 const byAction = new Map(definitions.map(def => [def.name, def]));
@@ -35,6 +36,7 @@ function schemaFor(def) {
     properties.continue_task_id = { ...input.properties.operation_id };
   }
   if (def.name === 'get_task') properties.wait_ms = wait;
+  if (hasResultView(def.name)) properties.response_view = resultViewSchema;
   return { ...input, properties, required };
 }
 
@@ -71,8 +73,8 @@ function toolDefinitions(topology, includeEvents = false) {
       && (includeEvents || !eventActions.has(action)));
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
     const summary = readOnlyHint
-      ? 'Discover executors, search/read files, and recover task state. Use describe(view=quick) for recommended calls, describe() for the index, or describe(action) for one schema. Resume with list_tasks(view=summary, include_capacity=true, order=attention).'
-      : 'Run short commands or dispatch authorized native tasks. Use submit_task with project_path and a stable request ID; RA selects or reuses the session. For exact parameters use ra_read describe(action); after an uncertain reply look up the original operation.';
+      ? 'Discover executors, search/read files and recover tasks. Use describe(view=quick) for recipes, describe(action, view=quick) for one recipe, or describe(action) for its full schema. Resume with list_tasks(response_view=agent).'
+      : 'Run commands or submit authorized tasks. For submit_task use app, project_path, prompt, client_request_id and response_view=agent. RA reuses matching idle sessions. On an uncertain reply look up the original operation.';
     const hubHint = topology !== 'hub' ? '' : readOnlyHint
       ? ' Use operation_status with operation_id or action and client_request_id to query the original receipt.'
       : ' Supply a stable operation_id or client_request_id for writes.';
@@ -116,20 +118,40 @@ export const fieldFeedback = (fields, field_scope) => ({
   fields: fields.filter(field => /^[\w-]{1,80}$/.test(field)).slice(0, 20), field_scope, unknown_field_count: fields.length,
 });
 
+const agent = { response_view: 'agent' };
 const quickCalls = [
   [null, 'list_devices'],
-  ['Check available native executors', 'list_app_capabilities', { view: 'summary' }],
-  ['Find matching lines below the paired root', 'grep_files', { path: '.', max_matches: 20 }],
-  ['Read inclusive file lines; repeat with if_sha256', 'read_file', { start_line: 1, end_line: 40 }],
-  ['Run a short command from the paired root', 'run_command', { cwd: '.' }],
-  ['Dispatch with automatic idle-session reuse', 'submit_task', { session_policy: 'reuse' }],
-  ['Resume work with per-app capacity and waiting tasks first', 'list_tasks', { view: 'summary', include_capacity: true, order: 'attention' }],
+  ['Check native readiness and supported submission modes', 'list_app_capabilities', { view: 'summary' }],
+  ['Find matching lines', 'grep_files', { path: '.', pattern: '<search text>', max_matches: 20 }],
+  ['Read inclusive lines. Repeat with if_sha256 to skip unchanged text', 'read_file', { path: 'README.md', start_line: 1, end_line: 40 }],
+  ['Run a short command at the paired root', 'run_command', { cwd: '.', command: 'git status --short', client_request_id: '<new stable request ID>' }],
+  ['Submit an authorized task. RA reuses a matching idle session by default', 'submit_task',
+    { app: 'codex', project_path: '<absolute project path>', prompt: '<goal and acceptance>', client_request_id: '<new stable request ID>', ...agent }],
+  ['Read task summaries and scheduler slots', 'list_tasks', agent],
   ['Recover an existing event subscription', 'list_event_subscriptions'],
-  ['Pull changes by cursor; request continuations on recovery', 'pull_events'],
-  ['Read fresh state or an exact native pending request', 'get_task'],
-  ['Read stored output; repeat with if_version', 'read_task_output'],
-  ['Find the original receipt by operation_id or action and client_request_id', 'operation_status'],
+  ['Pull without acknowledging. Omit cursor to replay unhandled events', 'pull_events', { id: '<subscription id>' }],
+  ['Subscribe by project or task. For ACK and unsubscribe see the focused quick guide', 'update_event_subscription',
+    { action: 'subscribe', project_path: '<absolute project path>' }],
+  ['Read current task state or pending native approval', 'get_task', { task_id: '<task_id>', ...agent }],
+  ['Read bounded output. Repeat with if_version to skip unchanged text', 'read_task_output', { task_id: '<task_id>', ...agent }],
+  ['Read a Codex native history page. Use its next_before for earlier messages', 'read_session',
+    { app: 'codex', window_id: 'backend', thread_id: '<thread_id>', limit: 10, ...agent }],
+  ['Find the original receipt. Use get_task for current state', 'operation_status',
+    { action: 'submit_task', client_request_id: '<original request ID>', ...agent }],
 ];
+
+const quickExamples = {
+  update_event_subscription: [
+    { goal: 'Subscribe to project task events', params: { action: 'subscribe', project_path: '<absolute project path>' } },
+    { goal: 'Confirm handling after verifying the result', params: { action: 'ack', id: '<subscription id>', event_id: '<event_id>',
+      verification: { ack_ref: '<from pull_events>', evidence: '<what you checked or recorded>' } } },
+  ],
+  manage_session: [
+    { goal: 'Rename a Codex backend session if advertised by list_session_actions',
+      params: { action: 'rename', app: 'codex', window_id: 'backend', thread_id: '<thread_id>',
+        name: '<new title>', client_request_id: '<new stable request ID>' } },
+  ],
+};
 
 function surfaceDescription(entry, available) {
   if (entry.action !== 'operation_status') return entry;
@@ -150,7 +172,7 @@ function describeContract(actions, tools) {
   const inputSchema = { type: 'object', additionalProperties: false, required: [], properties: {
     action: { type: 'string', enum: [...names] },
     view: { type: 'string', enum: ['quick'] },
-  }, not: { required: ['action', 'view'] } };
+  } };
   const quick_start = quickCalls.filter(([, action]) => names.has(action)).map(([goal, action, params]) => ({
     goal: goal ?? addressingForTools(tools).devicesGoal,
     tool: byAction.get(action).annotations.readOnlyHint ? 'ra_read' : 'ra_control', action, ...(params && { params }),
@@ -160,7 +182,10 @@ function describeContract(actions, tools) {
 
 export function catalogActionDescriptions(tools) {
   const actions = surfaceDescriptions(tools);
-  return [...actions, describeContract(actions, tools)];
+  const described = describeContract(actions, tools);
+  const examples = Object.fromEntries(actions.filter(entry => quickExamples[entry.action])
+    .map(entry => [entry.action, quickExamples[entry.action]]));
+  return [...actions, { ...described, examples }];
 }
 
 const catalogCache = new WeakMap();
@@ -175,10 +200,17 @@ export function describeActions(params, tools, allowed, legacyIndex) {
   const { inputSchema, guidance, quick_start } = describeContract(actions, tools);
   try {
     parameterError(inputSchema, params);
-    if (Object.hasOwn(params, 'view') && (params.view !== 'quick' || Object.hasOwn(params, 'action'))) fail('invalid_view', ['view']);
+    if (Object.hasOwn(params, 'view') && params.view !== 'quick') fail('invalid_view', ['view']);
     if (Object.hasOwn(params, 'action')) {
       const detail = actions.find(entry => entry.action === params.action);
       if (!detail) fail('unknown_action', ['action']);
+      if (params.view === 'quick') {
+        const recipe = quick_start.find(entry => entry.action === detail.action);
+        return resultPacket({ action: detail.action, description: detail.description,
+          ...(!recipe && !quickExamples[detail.action] && { signature: signature(detail) }),
+          examples: quickExamples[detail.action] ?? (recipe ? [{ goal: recipe.goal, params: recipe.params ?? {} }] : []),
+          tool: detail.readOnlyHint ? 'ra_read' : 'ra_control', catalog });
+      }
       return resultPacket({ ...detail, catalog });
     }
     return resultPacket({ guidance, catalog, quick_start,
@@ -311,6 +343,10 @@ function resultPacket(payload, error = false) {
     ...(obj(payload) && { structuredContent: payload }) };
 }
 
+function validateResultView(params) {
+  if (Object.hasOwn(params, 'response_view') && !resultViewSchema.enum.includes(params.response_view)) fail('invalid_response_view', ['response_view']);
+}
+
 function parameterFeedback(error, code, action, inputSchema) {
   const field = code.startsWith('invalid_') ? code.slice(8) : '';
   const fields = error.fields || (inputSchema && Object.hasOwn(inputSchema.properties, field) ? [field] : []);
@@ -381,7 +417,7 @@ function commandSummary(result) {
 function operationReceipt(row) {
   const receipt = safeReceipt(row);
   const task = receipt.result;
-  return { ...receipt, state_source: 'operation_receipt', fresh: false,
+  return { ...receipt, operation_id: receipt.operation_id || receipt.id, state_source: 'operation_receipt', fresh: false,
     ...(receipt.name === 'run_command' && task && { command_summary: commandSummary(task) }),
     ...(task?.task_id ? { result: { ...task, state_source: 'operation_task_snapshot', fresh: false } } : {}),
     ...(receipt.state === 'UNKNOWN' ? { waiting_reason: 'operation_outcome_unconfirmed',
@@ -412,8 +448,12 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     def = selected;
     inputSchema = surfaceDescription(describedByAction.get(action), available).inputSchema;
     if (!reading && !Object.hasOwn(envelope, 'params')) fail('missing_required_argument', ['params']);
-    const params = Object.hasOwn(envelope, 'params') ? envelope.params : {};
-    parameterError(inputSchema, params);
+    const input = Object.hasOwn(envelope, 'params') ? envelope.params : {};
+    parameterError(inputSchema, input);
+    validateResultView(input);
+    const agent = input.response_view === 'agent';
+    const params = agent ? agentQueryDefaults(action, input) : input;
+    const respond = (payload, error) => resultPacket(agent ? agentResult(action, payload) : payload, error);
     const args = Object.fromEntries(Object.keys(def.inputSchema.properties)
       .filter(key => Object.hasOwn(params, key)).map(key => [key, params[key]]));
     const clientRequestId = params.client_request_id;
@@ -434,7 +474,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const tools = ms ? null : await import('./tools.mjs');
     if (!authorized()) fail('device_pairing_revoked');
     const options = { compact: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
-      controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall };
+      controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall, agent };
     if (action === 'operation_status' && clientRequestId !== undefined) {
       if (!available(args.action) || !access.client) fail('invalid_receipt_reference');
       args.operation_id = lookupOperationId(access, args.action, clientRequestId);
@@ -450,22 +490,22 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const result = ms ? await pollTask(access, args, ms, signal, authorized)
       : await tools.runTool(access.device, access.scope, action, args, options);
     if (reading) {
-      if (action === 'operation_status') return resultPacket(operationReceipt(result));
-      if (['get_task', 'read_task_output'].includes(action)) return resultPacket(safeReceipt(result));
-      if (action === 'list_tasks') return resultPacket({ ...result, tasks: result.tasks.map(safeReceipt) });
+      if (action === 'operation_status') return respond(operationReceipt(result));
+      if (['get_task', 'read_task_output'].includes(action)) return respond(safeReceipt(result));
+      if (action === 'list_tasks') return respond({ ...result, tasks: result.tasks.map(safeReceipt) });
       if (action === 'phone_screenshot' && result.image) {
         const packet = resultPacket({ screen: result.screen });
         packet.content.push({ type: 'image', mimeType: 'image/jpeg', data: result.image });
         return packet;
       }
-      return resultPacket(result);
+      return respond(result);
     }
     if (clientRequestId) {
       try { archiveClientRequestBinding(requestBindingPath(access, action, clientRequestId), result); }
       catch (error) { console.error('[ra-mcp] request binding archive', id, error.code || 'archive_failed'); }
     }
     const failed = ['FAILED', 'UNKNOWN', 'BLOCKED'].includes(result.state);
-    return resultPacket({ ...operationReceipt(result), operation_id: id }, failed);
+    return respond({ ...operationReceipt(result), operation_id: id }, failed);
   } catch (error) {
     const code = signal?.aborted ? 'request_cancelled' : publicErrorCode(error);
     if (name === 'ra_control' && !mayHaveReserved && !signal?.aborted) onPreflightRejected?.();

@@ -524,7 +524,7 @@ function listDispatchCapacity(device, app, { summary = false } = {}) {
     state_source: row.source, state_observed_at: row.nativeObservedAt ?? null,
     native_observed_at: row.nativeObservedAt ?? null, fresh: !row.stale && !row.invalid,
     stale: row.stale, expired: row.expired, occupies: row.occupies, invalid_record: row.invalid ? row.record : undefined };
-  return { capacity: (app ? [app] : [...TASK_APPS]).map(appId => {
+  return { capacity_kind: 'dispatch_slots', capacity: (app ? [app] : [...TASK_APPS]).map(appId => {
     const result = dispatchCapacity(appId, { details: true });
     const counts = { app: appId, limit: result.limit, in_use: result.inUse, available: result.available,
       complete: result.complete, unknown_in_use: result.unknownInUse, observed_at: result.observedAt };
@@ -640,7 +640,7 @@ async function exec(device,name,args,options) {
   if(name==='list_task_unknown_sources')return taskService.listTaskUnknownSources(device,args);
   if(name==='get_data_retention_stats')return { observed_at: Date.now(),
     tasks: taskService.taskRetentionStats(device), voice: voiceRetentionStats() };
-  if(name==='list_dispatch_capacity')return listDispatchCapacity(device,args.app);
+  if(name==='list_dispatch_capacity')return listDispatchCapacity(device,args.app,{ summary: options?.agent });
   if (name === 'read_task_output') return taskService.readStoredTaskOutput(device, args);
   if(name==='cancel_task')
     return mutate(()=>taskService.cancelTask(device,args.task_id,

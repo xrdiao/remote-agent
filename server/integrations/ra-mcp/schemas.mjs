@@ -54,7 +54,6 @@ const taskInput={app:sess.app,project_path:text(2048),prompt:{...text(16000),
   transport:{...text(60),description:'Explicit native transport from list_app_capabilities; retain window_id for real desktop windows.'},model:taskOptional(180),effort:taskOptional(80),fast:taskOptional(80),new_session:{type:'boolean'},
   approval_mode:{type:'string',enum:NEW_TASK_APPROVAL_MODES},when,...operation};
 const newTaskApprovalHelp = 'approval_mode applies only to newly created sessions. New Codex sessions default to approve_for_me when omitted; ask remains an explicit override. Other apps retain native defaults when omitted. The Codex backend must confirm the effective mode (explicit or default) before sending; it does not change the native sandbox or approval policy. Cursor, Devin, OpenCode and transports without native approval-mode confirmation retain native defaults and continue even if an explicit mode cannot be confirmed; approval_initialization reports state=native_default, actual=null and the reason. Check approval_initialization for the actual mode when observable; native_default is not confirmation of the requested mode.';
-export const dispatchCapacityHelp = 'Automatic dispatch has a configurable limit per target computer and app (default 3). MCP and Fusion share that app’s capacity across projects. Other apps have independent capacity. Authorized idle-mode automatic tasks start on the same task ID when their app has capacity. Explicit native queue controls keep their native semantics.';
 const taskRouteHelp = 'Use window_id with thread_id for a window-addressed transport. If describe requires project_path for the named window, supply it as well. For a windowless transport, use project_path with thread_id and omit window_id. continue_task_id selects an owned task’s session. new_session=true or session_policy=new forces creation. Codex, Devin and Grok (app=cursor) use their backend by default. Use transport for a named backend. The legacy window_id=backend without a thread still forces creation. Automatic native queue requires a matching existing session and native queue-to-turn receipts. Cursor and Devin when=queue uses an existing session and waits in RA until that session can accept an idle submission. Use get_task or operation_status on the original IDs.';
 const taskTool=(name,description,properties,required=[],annotations=reading)=>{
   const entry=tool(name,description,properties,annotations);
@@ -91,15 +90,19 @@ const pullActions = [
     limit: { ...integer(1, 100), default: 50 },
     include_continuations: { type: 'boolean', default: false },
   }, ['id']),
-  taskTool('update_event_subscription', 'Manage a pull subscription. Subscribe with project_path or task_id; name defaults to task.* (all task event kinds). Use the same selector to renew. Unsubscribe by id. To acknowledge, pass id, event_id and verification from the original event plus your handling evidence.', {
+  taskTool('update_event_subscription', 'Subscribe or renew by project_path or task_id. To ACK a handled event, pass id, event_id and verification with its ack_ref and your handling evidence. Unsubscribe by id.', {
     action: { type: 'string', enum: ['subscribe', 'unsubscribe', 'ack'] },
     name: text(80), project_path: text(1024), task_id: text(128), app: sess.app, ttl_ms: integer(1, 7 * 86400000),
     id: subscriptionId, event_id: text(80),
     verification: {
-      type: 'object', additionalProperties: false,
-      required: ['name', 'timestamp', 'computer_id', 'project', 'evidence'],
-      properties: { name: text(80), timestamp: text(80), computer_id: text(80), project: text(1024),
-        task_id: text(128), thread_id: taskOptional(256), native_message_id: text(256), native_turn_id: text(256), evidence: text(512) },
+      type: 'object', oneOf: [
+        { additionalProperties: false, required: ['ack_ref', 'evidence'], properties: {
+          ack_ref: { type: 'string', pattern: '^[a-f0-9]{32}$' }, evidence: text(512),
+        } },
+        { additionalProperties: false, required: ['name', 'timestamp', 'computer_id', 'project', 'evidence'],
+          properties: { name: text(80), timestamp: text(80), computer_id: text(80), project: text(1024),
+            task_id: text(128), thread_id: taskOptional(256), native_message_id: text(256), native_turn_id: text(256), evidence: text(512) } },
+      ],
     },
     ...operation,
   }, ['action', 'operation_id'], mutation),
@@ -157,13 +160,13 @@ export const definitions=[
       include_sessions: { type: 'boolean', default: false } }),
   taskTool('list_task_unknown_sources','Count current UNKNOWN task records owned by this paired device, grouped by app, phase, timing window and reason. Historical records without an origin report legacy. Does not read or mutate native sessions.',{app:sess.app},[]),
   taskTool('get_data_retention_stats','Read current-device hot and archived task counts and local voice runtime status without waking any worker or inspecting native sessions.',{},[]),
-  taskTool('list_dispatch_capacity','Read automatic dispatch capacity by app with source, ownership, reason and freshness diagnostics. Malformed journal records are reported separately from dispatch holders.',{app:sess.app},[]),
+  taskTool('list_dispatch_capacity','Read scheduler seats by app. Available seats do not imply native readiness. Use list_app_capabilities for executability.',{app:sess.app},[]),
   taskTool('create_task','Create only. Use start_task on the returned task_id when execution is authorized and ready. ' + taskRouteHelp + ' ' + newTaskApprovalHelp,taskInput,['app','project_path','prompt','operation_id'],mutation),
-  taskTool('submit_task','Create and start with a stable client_request_id or operation_id. Correct parameter validation errors returned without an operation receipt using the same ID. Once an operation is bound, keep its original parameters and follow events or read its status on the original ID. Automatic idle dispatch or forced creation waits durably for capacity. For apps with RA idle queue support, queue waits for the same session to become idle. Use send_message for native now where supported and follow its original operation ID. ' + dispatchCapacityHelp + ' ' + taskRouteHelp + ' ' + newTaskApprovalHelp,
+  taskTool('submit_task','Submit authorized work. Use a stable client_request_id. RA reuses a matching idle session and waits automatically for a dispatch slot. Correct validation errors without a receipt using the same ID. For bound or uncertain operations, recover the original receipt. Use response_view=agent for a compact receipt.',
     {...taskInput,exclusive_approval:{type:'boolean',description:'For a new idle Codex backend task using ask, reserve RA approval responses and retain its native approval settings while the task is active. The submitting MCP client can answer via approve_task.'}},['app','project_path','prompt','operation_id'],mutation),
   taskTool('start_task','Request execution of the same create-only task using task_id and a stable client_request_id or operation_id. For review_dispatch_capacity, advance independent work and re-evaluate on new capacity evidence. Durably authorized automatic waits start on their own.',{...taskId,...operation},['task_id','operation_id'],mutation),
   taskTool('get_task','Read task state on its original task_id, including read-only archived UNKNOWN. fresh=true and state_observed_at identify a correlated native observation in this read. updated is the ledger write time. For UNKNOWN keep the original IDs. A Codex approval_blocker is diagnostic. Use approve_task only for a verified current pending.id and authorized decision.',taskId,['task_id']),
-  taskTool('list_tasks','List owned tasks from the ledger. Prefer view=summary, include_capacity=true and order=attention to resume work; view=full remains the default. Filter by app, project_path or state and follow next_cursor with the same filters, order and limit. Use get_task for native verification.',taskListInput,[]),
+  taskTool('list_tasks','List owned tasks from the ledger. Use response_view=agent for compact task state and dispatch slots. Omit it for the legacy result. Filter by app, project_path or state and follow next_cursor with the same filters, order and limit. Use get_task for native verification.',taskListInput,[]),
   taskTool('reconcile_task','Check native evidence for the original task_id. Preserve proven running or waiting work and record an exact terminal result if available. Otherwise release the occupied seat as UNKNOWN. Does not submit, retry, or cancel native work.',{...taskId,...operation},['task_id','operation_id'],{ ...mutation, destructiveHint: false, idempotentHint: true }),
   taskTool('read_task_output','Read the bounded task ledger progress and output snapshot. if_version omits unchanged text; state and errors are still returned. Use read_session to inspect available native evidence.',{...taskId,if_version:sha256},['task_id']),
   taskTool('cancel_task','Cancel a queued task or request a native agent abort. For UNKNOWN, settle on the original ID when native evidence proves no submission or an exact terminal turn. Unresolved UNKNOWN is kept without retrying or aborting.',{...taskId,...operation},['task_id','operation_id'],mutation),

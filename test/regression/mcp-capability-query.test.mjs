@@ -86,6 +86,33 @@ test('capability views retain scoped observations and expose a smaller default p
   assert(bytes(summary) < bytes(legacy) / 4);
 });
 
+test('runtime readiness and local capability limitations use separate fields', async () => {
+  const registry = Object.fromEntries([
+    ...['codex', 'cursor', 'devin'].map(app => provider(app, context => ({
+      ...catalog(app, context, 0), reason: 'native_catalog_not_ready',
+      legacy: { available: true, can_create_task: true, limitations: ['native_catalog_not_ready'] },
+    }))),
+    provider('agy', context => ({ ...catalog('agy', context, 0), state: 'unavailable',
+      reason: 'native_binary_missing', legacy: { available: false, can_create_task: false,
+        limitations: ['native_catalog_not_ready'] } })),
+  ]);
+  const { discoverNativeApps } = createNativeTaskRoutes(() => registry);
+  for (const view of ['summary', 'detail']) {
+    const { apps } = await discoverNativeApps(device, () => true, undefined, undefined, { view });
+    for (const app of ['codex', 'cursor', 'devin']) {
+      assert.equal(apps[app].available, true);
+      assert.equal(apps[app].can_create_task, true);
+      assert.equal(apps[app].runtime_availability.state, 'ready');
+      assert.equal(apps[app].runtime_availability.reason, undefined);
+      assert.deepEqual(apps[app].limitations, ['native_catalog_not_ready']);
+    }
+    assert.equal(apps.agy.available, false);
+    assert.equal(apps.agy.can_create_task, false);
+    assert.equal(apps.agy.runtime_availability.reason, 'native_binary_missing');
+    assert.deepEqual(apps.agy.limitations, ['native_catalog_not_ready']);
+  }
+});
+
 test('failed and slow probes are isolated and caller cancellation stops waiting', async () => {
   const probes = [];
   const deps = { validDevice: async () => true, nativeInfo: async () => ({}), snapshot: async (_id, app) => {
