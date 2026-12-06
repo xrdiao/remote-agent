@@ -1,22 +1,21 @@
 # Remote Agent 当前交接
 
-## v600 候选
+## 当前版本
 
-- 工作树 `~/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`，冻结源码 `d82580ecaa81f730e30505f862be859042096669`，PWA 资源版本 v600。lihe 正式目录仍检出 `feature/ra-peer-tasks` 的 `b6a0e6e7`（v596）。本轮未切版，正式进程状态未重新验证。
-- v600 包含带版本的文件快照、共享问答表单和有请求归属的设置回包。MCP Action API 为 `1`，工具目录和服务端构建通过发现接口读取。详见[驱动契约](docs/refactor/external-contracts.md)与 [MCP 指南](docs/integrations/ra-mcp.md)。
-- 冻结静态检查通过，arch 为 5／35／24。隔离回归 682 通过、0 失败，2 项沿用跳过。见[冻结指纹](_shots/public-interactions/freeze.json)、[静态检查](_shots/public-interactions/check.log)和[回归记录](_shots/public-interactions/regression.log)。
+- 候选工作树 `~/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`，PWA v601，产品源码提交 `783497d2b775fc798f632d4edc44e35b51d5ded3`。产品指纹 `6f0cc1a59ac0a274694aab6d350cf49730e8220c843cf8db0f0197069385c0e8`，QA 指纹 `ad6347e8ff767f05f5d1cd0472a2c2a53e26d5d6e5935fdbadcbb9a75f113909`。 [修复范围和限制](docs/repair/public-interactions-v601.md)
+- lihe 正式目录为 `feature/ra-peer-tasks` 的 `9c547e81`，HTTP 提供 v600，`remote-agent.service` PID 本轮前后均为 `2419325`。 [正式版本读回](_shots/public-contracts-v601/official.json)
 
-## 验证证据
+## 候选验证
 
-| 环境 | 已有证据 |
+| 层级 | 本轮结果 |
 | --- | --- |
-| 配对 Chrome、回环 Relay | v600 覆盖签名 WebSocket 下的 Fusion 模型菜单、迟到回包、写入后刷新失败、主卡与详情镜像问答、PWA 与 MCP 保存冲突和草稿保留。[浏览器记录](_shots/public-interactions/browser.tap) |
-| MCP HTTP、原生协议夹具 | v600 Devin ACP 从等待、提交未确认、原生确认到完成，另覆盖大文本搜索。ACP 和桌面原生端用夹具。此前 v599 验证了后台新建／复用及脱敏诊断。[v600 记录](_shots/public-interactions/browser.tap) · [v599 记录](_shots/optimization-batch3/live.tap) |
-| 历史真实原生软件 | Codex App Server 与 VS Code 同 ID 互见并受单写者约束。Devin Local CLI 3000.16.16 与 Desktop 共享目录，ACP 创建的会话在 Desktop 加载时仍可能返回 `-32015`。Grok CLI 2.0.9 已实测 ACP。Antigravity 的 CLI 和桌面基本回合在 NUC v573 有实机证据。各条结论沿用原证据范围。[后台实机探查](docs/refactor/backend-unification-probe.md) · [驱动验收进度](docs/refactor/native-driver-progress.md) |
+| 静态和离线 | 指定静态项通过，arch 为 5／35／24。全量隔离回归 703 项通过、0 项失败，沿用 2 项跳过。 [静态](_shots/public-contracts-v601/check.log) · [回归](_shots/public-contracts-v601/regression.log) |
+| Chrome 与 MCP 协议 | 独立签名配对 Chrome 运行 v601。问答、草稿、焦点、IME、主卡/详情镜像与三入口额度显示通过。MCP HTTP 夹具核实 Devin 问答原生确认语义。 [浏览器记录](_shots/public-contracts-v601/browser.tap) |
+| Codex 原生 Fusion | 设置读回、会话工具发现、原生审批、只读 Worker 派发、原生完成、结果返回主会话和主轮完成均通过。测试主、子会话已归档。 [原生闭环](_shots/public-contracts-v601/fusion-native.jsonl) |
+| 原生额度 | lihe Codex 已通过候选 Driver 读到每周额度。NUC 的 Claude SDK 和 Antigravity CLI 证据及其他来源边界见 [额度列表](docs/repair/public-interactions-v601.md#额度来源与实测边界)。 |
 
-## 剩余实测
+## 剩余验收
 
-- 正式环境真实账号的原生模型与其他设置写入、Devin ACP 问答确认及生产 Fusion 全链路。跨机审批和外部 MCP 客户端工具缓存主动刷新仍待验证。
-- OpenCode 成功发送现场复验需要可用原生服务。Windows 文件助手仍待实机验证。
-
-历史：[方案与归档](docs/README.md#专项方案与历史归档) · [v566 修复与上线记录](docs/repair/v566-review.md) · [修复轮次交接](docs/history/HANDOFF-repair-rounds-20261202.md) · [后台迁移前交接](docs/history/HANDOFF-before-native-backend-20261202.md) · [v563 验收基准](docs/baselines/codex-v563-operation-reference.md)
+- 正式 v601 的配对浏览器与原生软件全链路需要另行授权切版。NUC v590 只用于受保护的原生接口验证。Codex 真实 async-message 回答与跳过、Windows、跨机审批、外部 MCP 客户端工具缓存刷新仍需定向实测。
+- Devin ACP 3000.16.16 原生不提供归档，Fusion 清理显示释放、保留历史。OpenCode 真正使用 Go 的付费账号额度、Devin ACP 与 Desktop 同订阅、Antigravity Desktop 的同账号来源，按修复文档所列前置验证。
+- OpenCode 的真实成功发送复验仍需可用原生服务。历史证据见 [驱动验收进度](docs/refactor/native-driver-progress.md)、[MCP 指南](docs/integrations/ra-mcp.md) 和 [历史归档](docs/history/HANDOFF-repair-rounds-20261202.md)。
