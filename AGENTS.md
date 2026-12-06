@@ -1,9 +1,9 @@
 # Remote Agent 开发与验收规范
 
 ## 协作与范围
-- RA 统一控制已配对设备上的 Codex、Claude、Cursor、Devin、OpenCode，支持 PWA/原生壳、文件、终端、Fusion、MCP。单机独立运行，自建 Hub 可选。动作通过 `ra_read` / `ra_control` 暴露，按 describe 获取契约；事件通过 `events/list` 和宿主原生订阅入口发现。
+- RA 统一控制已配对设备上的 Codex、Claude、Cursor、Devin、OpenCode、Antigravity，支持 PWA/原生壳、文件、终端、Fusion、MCP。单机独立运行，自建 Hub 可选。动作通过 `ra_read` / `ra_control` 暴露，按 describe 获取契约；事件通过 `events/list` 和宿主原生订阅入口发现。
 - 接手先读本文件、HANDOFF、实际 Git/运行状态和相关证据；小批仅查依赖。AGENTS 是长期规则，HANDOFF 是唯一当前状态，专项方案放 `docs/`（当前为 `docs/refactor/native-driver-plan.md`），原始结果在 `_shots`。
-- 开发在 lihe 的修复分支工作树进行（当前 `~/atest/ra-repair`，分支 `repair/v566`），每个修复一个提交，补丁与指纹从 Git 生成。正式运行目录 `~/adxr_ws/src/remote-agent` 只通过补丁上线和回滚修改，不在其中直接开发。rong、NUC 等其他电脑仅用于必要的跨机验收，未经授权不改。RA 修改、加载与验收使用 RA，不用 DC。Windows/Linux 特有逻辑隔离，未实测平台不记 PASS。
+- 开发在 lihe 的候选工作树进行（当前路径与分支见 HANDOFF），每个修复一个提交，补丁与指纹从 Git 生成。正式运行目录 `~/adxr_ws/src/remote-agent` 只通过补丁上线和回滚修改，不在其中直接开发。rong、NUC 等其他电脑仅用于必要的跨机验收，未经授权不改。RA 修改、加载与验收使用 RA，不用 DC。Windows/Linux 特有逻辑隔离，未实测平台不记 PASS。
 - 获批范围内连续执行，不重复请示；保护 page-exports、原生权限、项目/会话归属、身份、OAuth、隧道和配对。未经明确授权不 push、发布、重配对或修改其他电脑。优先根因修复，不靠加限制、吞事件、重复等待或无关重构掩盖问题。
 
 ## 功能基准
@@ -13,7 +13,7 @@
 
 ## 软件接入结构
 - 每个软件的原生交互只放在该软件的驱动中（`server/drivers/<app>/`，迁移进度见 `docs/refactor/native-driver-progress.md`）。PWA、MCP、Fusion、peer 等入口只调用驱动和 `server/agents/definitions.mjs` 的能力声明，不直接调用注入脚本、App Server、SDK 或 HTTP，不新增软件专属分支。
-- 一个动作一份实现：同一软件的发送、取消、审批、设置等在各入口共用；修复落在驱动或共享策略层，不只修一个入口。
+- 同一软件的发送、取消、审批、设置等在各入口共用。任务绑定、证据、错误和工作区判断由 `server/agent/` 管理，入口各自执行授权和协议投影。ACP 驱动共用 stdio 客户端、记录归并和持久队列，原生 ID、所有权和确认语义由各驱动维护。
 - `node scripts/check.mjs` 的 `arch` 项守住驱动外专属分支数、重复实现数和入口直接导入数，数字只能下降；确需例外时加入白名单并写明理由。
 
 ## 派发与任务编排
