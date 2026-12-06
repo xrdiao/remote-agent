@@ -6,6 +6,8 @@ import test from 'node:test';
 import { generateKeyPairSync } from 'node:crypto';
 import { addDevice } from '../../lib/auth.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
+import { buildFilePreview } from '../../server/file-preview.mjs';
+import { ROUTES } from '../../server/routes.mjs';
 import { terminalService } from '../../server/terminal-service.mjs';
 
 const home = os.homedir();
@@ -153,4 +155,31 @@ test('grep searches UTF-8 beyond 256 KiB and reports complete or partial absence
   assert.deepEqual(partial.budget_reached, ['file_bytes']);
   const bounded = await good('read', 'grep_files', { ...query, glob: 'search.txt', pattern: 'late', max_matches: 1 });
   assert.equal(bounded.complete, true, 'exactly one result at the end is complete');
+});
+
+test('MCP and PWA share file versions and stale PWA saves keep the newer content', async () => {
+  const file = write('edit.txt', 'opened in browser\n'), target = path.join(home, file);
+  const preview = await buildFilePreview({ path: target }, device.id, () => 'dark-plus');
+  assert.equal(preview.editable, true);
+  const fromMcp = await good('read', 'read_file', { path: file });
+  assert.equal(preview.sha256, fromMcp.sha256);
+  const mcp = await good('control', 'save_file', { path: file, content: 'new from MCP\n',
+    expected_sha256: fromMcp.sha256, client_request_id: 'fixture-save-version-one' });
+  const packets = [], ui = { emit: packet => packets.push(packet) }, route = ROUTES.saveComputerFile;
+  const submit = async message => {
+    try { await route.fastRun(ui, message); } catch (error) { route.fail(ui, message, error); }
+    return packets.at(-1);
+  };
+  const stale = await submit({ path: target, text: 'browser draft', expected_sha256: preview.sha256, requestId: 1 });
+  assert.equal(stale.ok, false);
+  assert.equal(stale.code, 'file_version_conflict');
+  assert.equal(fs.readFileSync(target, 'utf8'), 'new from MCP\n');
+  const latest = await buildFilePreview({ path: target }, device.id, () => 'dark-plus');
+  assert.equal(mcp.state, 'SUCCEEDED');
+  assert.equal(mcp.result.sha256, latest.sha256);
+  const fresh = await submit({ path: target, text: 'browser saved', expected_sha256: latest.sha256, requestId: 2 });
+  assert.equal(fresh.ok, true);
+  assert.equal(fresh.sha256, (await good('read', 'read_file', { path: file })).sha256);
+  assert.equal((await submit({ path: target, text: 'missing version', requestId: 3 })).code, 'file_version_required');
+  assert.equal(fs.readFileSync(target, 'utf8'), 'browser saved');
 });

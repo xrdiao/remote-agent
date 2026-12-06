@@ -482,8 +482,8 @@ const routes = {
     if (m.host || m.root && !samePath(m.root, source.root)) throw new Error('文件来源项目已切换，请重新打开');
     const file = await resolveLocal({ root: source.root, host: '' }, m.path);
     const target = await projectWritablePath(source, file.path);
-    const size = await writeTextFile(target, m.text);
-    this.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: true, size });
+    const receipt = await writeTextFile(target, m.text, { expected: m.expected_sha256, requireVersion: true });
+    this.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: true, ...receipt });
   },
   async changes() {
     const files = await openCodeDriver.session.readChanges(openCodeBinding(this.threadId, this.nativeProject),

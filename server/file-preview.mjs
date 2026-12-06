@@ -30,5 +30,5 @@ export async function buildFilePreview(file, deviceId, theme) {
   }
   const body = await readFile(file.path, file.size);
   const hl = body.text ? await highlightText(body.text, file.path, await theme()).catch(() => null) : null;
-  return { ...body, editable: body.text != null && !body.truncated, ...(hl ? { hl } : {}) };
+  return { ...body, editable: Boolean(body.sha256), ...(hl ? { hl } : {}) };
 }

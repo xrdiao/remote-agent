@@ -206,7 +206,7 @@ test('files: open and save stay in the native project, symlinks and absolute pat
     assert.match(v.events.findLast(e => e.t === 'file' && e.requestId === 'x' + p && !e.loading).error, /当前项目/);
     await assert.rejects(v.s.handle({ t: 'saveFile', path: p, text: 'no', requestId: 'y', sel }), /当前项目/);
   }
-  await v.s.handle({ t: 'saveFile', path: 'a.txt', text: 'saved', root: project, requestId: 's1', sel });
+  await v.s.handle({ t: 'saveFile', path: 'a.txt', text: 'saved', root: project, requestId: 's1', sel, expected_sha256: file.sha256 });
   assert.equal(v.last('saved').ok, true); assert.equal(fs.readFileSync(path.join(project, 'a.txt'), 'utf8'), 'saved');
   await assert.rejects(v.s.handle({ t: 'saveFile', path: 'a.txt', text: 'x', root: other, requestId: 's2', sel }), /来源项目/);
   assert.equal(fs.readFileSync(outside, 'utf8'), 'secret');

@@ -417,8 +417,8 @@ const backendRoutes = {
     if (m.host) throw new Error('只支持修改本地文件');
     const file = await resolveLocal({ root: source.root, host: '' }, m.path);
     const target = await projectWritablePath(source, file.path);
-    const size = await writeTextFile(target, String(m.text));
-    this.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: true, size });
+    const receipt = await writeTextFile(target, String(m.text), { expected: m.expected_sha256, requireVersion: true });
+    this.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: true, ...receipt });
   },
   changes(m) {
     const thread = codexBackend.threads.get(this.threadId);

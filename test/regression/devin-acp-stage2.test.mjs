@@ -22,6 +22,7 @@ const { FusionState, fusionState, fusionProject } = await import('../../server/f
 const { registerUpload, uploads } = await import('../../lib/uploads.mjs');
 const { computerId } = await import('../../lib/auth.mjs');
 const { readLibrary } = await import('../../lib/session-library.mjs');
+const { buildFilePreview } = await import('../../server/file-preview.mjs');
 const { resolveRoute } = await import('../../server/routes.mjs');
 const { manageOverviewSession } = await import('../../server/overview-actions.mjs');
 const { overviewSnapshot } = await import('../../server/overview.mjs');
@@ -97,8 +98,11 @@ test('shared Devin and Grok ACP PWA browse, edit and find project files without 
     await ui.attach.call(view, { project: { root }, newSession: true });
     assert.equal(view.nativeProject, root);
     assert.equal(view.threadId, thread);
-    assert.equal((await send('file', { path: 'with space.txt' })).path, keep);
-    await send('saveFile', { path: keep, root, text: 'edited\n' });
+    const resolved = await send('file', { path: 'with space.txt' });
+    assert.equal(resolved.path, keep);
+    const opened = await buildFilePreview(resolved, device, () => 'dark-plus');
+    assert.match(opened.sha256, /^[a-f0-9]{64}$/);
+    await send('saveFile', { path: keep, root, text: 'edited\n', expected_sha256: opened.sha256 });
     assert.equal(await fs.readFile(keep, 'utf8'), 'edited\n');
     await assert.rejects(send('saveFile', { path: keep, root: other }), /来源项目/);
     await assert.rejects(send('saveFile', { path: escape, root }), /只能修改/);

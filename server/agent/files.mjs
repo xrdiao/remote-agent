@@ -204,15 +204,15 @@ export const methods = {
       emit({ t: 'file', error: e.message, name: path.posix.basename(parseRef(text).p) });
     }
   },
-  async saveFile(filePath, text, host, requestId, root) {
+  async saveFile(filePath, text, host, requestId, root, expected) {
     try {
       if (host) throw new Error('请选择目标机器的 Remote Agent 修改该文件');
       const loc = locateWritable(filePath, root);
       if (!loc) throw new Error('只能修改已打开过的项目里的文件');
-      const size = await writeTextFile(loc.path, text);
-      this.emit({ t: 'saved', requestId, ok: true, path: filePath, host: '', size });
+      const receipt = await writeTextFile(loc.path, text, { expected: expected, requireVersion: true });
+      this.emit({ t: 'saved', requestId, ok: true, path: filePath, host: '', ...receipt });
     } catch (e) {
-      this.emit({ t: 'saved', requestId, ok: false, error: e.message, path: filePath, host: host || '' });
+      this.emit({ t: 'saved', requestId, ok: false, error: e.message, code: e.code, path: filePath, host: host || '' });
     }
   }
 };

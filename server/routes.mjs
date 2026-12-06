@@ -178,10 +178,10 @@ export const ROUTES = {
           captureSavePreflightFailure(s, m, 'permission_denied');
         throw error;
       }
-      const size = await writeTextFile(file, String(m.text ?? ''));
-      s.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: true, size });
+      const receipt = await writeTextFile(file, String(m.text ?? ''), { expected: m.expected_sha256, requireVersion: true });
+      s.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: true, ...receipt });
     },
-    fail: (s, m, error) => s.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: false, error: error.message }),
+    fail: (s, m, error) => s.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: false, error: error.message, code: error.code }),
   },
   overviewManage: { fast: true, connection: true,
     fastRun: async (s, m) => {
@@ -223,8 +223,8 @@ export const ROUTES = {
     s.emit({ t: 'pong' });
   } },
   saveFile: {
-    pre: (s, m) => s.saveFile(String(m.path ?? ''), String(m.text ?? ''), m.host == null ? undefined : String(m.host), m.requestId, m.root),
-    fail: (s, m, error) => s.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: m.host || '', ok: false, error: error?.message || '保存未执行' }),
+    pre: (s, m) => s.saveFile(String(m.path ?? ''), String(m.text ?? ''), m.host == null ? undefined : String(m.host), m.requestId, m.root, m.expected_sha256),
+    fail: (s, m, error) => s.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: m.host || '', ok: false, error: error?.message || '保存未执行', code: error?.code }),
   },
   connAgents: { switchRead: true, connection: true,
     pre: async (s, options = {}) => {

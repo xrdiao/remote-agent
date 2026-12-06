@@ -351,8 +351,8 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
         throw Error('文件来源项目已切换，请重新打开');
       const { path } = await acpProjectFile(binding, message.path);
       binding.assertCurrent(this);
-      const size = await writeTextFile(path, String(message.text ?? ''));
-      this.emit({ t: 'saved', requestId: message.requestId, path: message.path, host: '', ok: true, size });
+      const receipt = await writeTextFile(path, String(message.text ?? ''), { expected: message.expected_sha256, requireVersion: true });
+      this.emit({ t: 'saved', requestId: message.requestId, path: message.path, host: '', ok: true, ...receipt });
     },
     async changes(message) {
       assertSelection(this, message);

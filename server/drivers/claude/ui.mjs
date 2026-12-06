@@ -563,8 +563,8 @@ const routes = {
     if (m.host || m.root && !samePath(m.root, binding.windowId)) throw Error('文件来源项目已切换，请重新打开');
     const { path: target } = await projectFile(binding, m.path);
     binding.assertCurrent(this);
-    const size = await writeTextFile(target, m.text);
-    this.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: true, size });
+    const receipt = await writeTextFile(target, m.text, { expected: m.expected_sha256, requireVersion: true });
+    this.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: true, ...receipt });
   },
   changes() {
     const root = this.windowId;
