@@ -66,4 +66,6 @@
 
 通过配对传输取得 `672584091550542ec7adb749d1e13c53b450eeec` 对应的浅工作树，包 SHA-256 `83686f39687a568a94eeb163cb8a6f65710d422eb914127fc1d484a0504075bd`。预检产品指纹与 lihe 相同，六项静态检查通过。部署前账本文件 4,898 个，清单 SHA-256 `324fed58c7bb49d3dbe0c6bad5465334083b4f9bc6c38214065a7240194fd232`；可盘点对象 3,331 个，读取问题 0。NUC 原证据目录为 `/home/oem/atest/ra-agent-workspace/ra-b2-nuc-gray-20261207/`。
 
-独立 systemd 用户部署任务接管切换后，NUC 正式 MCP 返回内部错误，外部健康和 MCP URL 均返回 HTTP 502，已配对的备用路径也未读到确认。部署脚本要求确认后才保留新源目录，并配置失败或超时自动恢复旧目录和原服务。没有确认回执，NUC 自动回退结果待核验。未发起 NUC cutover、正式回退演练和任务测试，未采集 NUC 灰度状态。lihe 仍处于内核写权，sysu 未部署。
+独立 systemd 用户部署任务停止旧 NUC relay 后，其进程以状态 143 退出。systemd 保留了失败的 transient unit，部署脚本等待单元进入 `not-found` 超时，自动恢复也卡在同一条件。新工作树始终在 staging 目录，原正式目录未被替换。故障期间 NUC MCP 和外部健康检查返回 HTTP 502。
+
+用户在 NUC 本机启动同一旧单元后，于 2026-12-07 22:02:21（UTC+8）核验本机与外部健康检查均成功，正式 MCP 读回 NUC 设备。旧 relay PID 1625291，启动代次 `1fc467e4fdec459cbab2300e489a6859`，kernel 单元未安装，cutover 状态文件不存在。NUC 停在已恢复旧服务，不重新部署；未执行正式回退演练和 Claude、AGY 任务测试。lihe 保持内核写权，sysu 未部署。
