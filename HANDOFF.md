@@ -1,5 +1,13 @@
 # Remote Agent 当前交接
 
+## 原生运行时重构 · 阶段 C 候选验收
+
+候选分支 `refactor/kernel-phase-c` 基于 B3 收尾 `a193360c`。产品 SHA-256 `887a69681c03714bbe8e939519f9612466fc49b97fc87d815e1f52c22177a581`。会话身份、原生回执、容量去重和 Fusion binding 清理已使用共享逻辑，Claude SDK 已移入独立 Node Driver Host。
+
+lihe 与 NUC 的隔离环境覆盖六种真实 Driver 的新建、复用和运行中取消。Codex、Claude、AGY 的原生审批通过。核对 21 个唯一原生消息 ID 和 21 对同 ID 的 MCP／PWA 终态事件，最终影子差异和观察到的重复派发均为 0。真实 Claude Fusion 工具调用通过。隔离 Host 被杀后保留原任务为待对账，后续任务由新 Host 完成。
+
+全量回归 865 PASS / 0 FAIL，静态检查全通过。详细用例、故障证据和适用范围见 [阶段 C 候选验收](docs/refactor/kernel-phase-c.md)。正式 lihe 和 NUC 仍运行 B3 `dfab9d57`。
+
 ## 原生运行时重构 · B3 收尾通过
 
 lihe、NUC 均运行正式提交 `dfab9d5708e8c3733c4ab27793b848768492e40e`，产品指纹 `958e747f066f00b5af411eb999f6d1dc5d0b3e03158eb04fcab53bbf9ef08652`。两台 3939 正常，sysu 保持原版本。详见 [B3 收尾](docs/refactor/kernel-phase-b3-closeout.md) 和 [首轮灰度与续测](docs/refactor/kernel-phase-b3-formal-gray.md)。
@@ -7,7 +15,7 @@ lihe、NUC 均运行正式提交 `dfab9d5708e8c3733c4ab27793b848768492e40e`，�
 - lihe 正式复测 15 个真实任务，OpenCode 原取消回执修复已验证。此次正式 PWA 另核对 390×844 视口下的完成、运行中取消和断线重连，MCP 回读与两个原生消息 ID 一致。测试身份已撤销，测试会话已归档。relay PID `4080505`、kernel PID `4083230`。
 - NUC 正式回退演练合并读回 111 条任务、225 条操作回执、225 个请求键，98 条旧回执留在原归档位置。重新激活后 Claude、AGY 各 5 条，均覆盖新建、原会话复用、只读审批和取消。10 条终态 MCP 事件、10 个原生消息 ID 均唯一，影子差异、重复派发和未确认记录均为 0。relay PID `1656009`、kernel PID `1656001`，重启计数均为 0。
 
-已完成 B3 收尾。下一阶段可以开始统一会话绑定与原生 Driver 契约。
+B3 的正式运行情况见本节，阶段 C 候选进度见上节。
 
 ## 原生运行时重构 · 阶段 B2 lihe 单机灰度（2026-12-07）
 

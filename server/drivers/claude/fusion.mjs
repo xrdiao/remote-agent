@@ -1,7 +1,6 @@
 import { timing } from '../../task-timing.mjs';
 import { isDeepStrictEqual } from 'node:util';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { sdkToolServer } from './sdk-tool-server.mjs';
 import { FUSION_READ_TOOL } from '../../fusion/contract.mjs';
 import { claudeCode, claudeDirectory } from './state.mjs';
 import { claudeDriver } from './driver.mjs';
@@ -20,11 +19,8 @@ const toolName = name => 'mcp__ra-fusion__' + name;
 function controllerChannel(context, tools, instructions) {
   const pending = new Map(), claimed = new Set();
   let closed = false;
-  const instance = new McpServer({ name: 'ra-fusion', version: '1' }, { capabilities: { tools: {} }, instructions });
-  instance.server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: tools.map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations })),
-  }));
-  instance.server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+  const catalog = tools.map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations }));
+  const config = sdkToolServer({ name: 'ra-fusion', tools: catalog, instructions }, async (params, signal) => {
     if (closed || !tools.some(tool => tool.name === params.name)) throw new Error('Fusion 原生工具通道不可用');
     const native = await identify(context, { tool: params.name, arguments: params.arguments });
     signal.throwIfAborted();
@@ -43,7 +39,7 @@ function controllerChannel(context, tools, instructions) {
     }
   });
   return {
-    config: { type: 'sdk', name: 'ra-fusion', instance },
+    config,
     requests: () => [...pending.values()].map(row => row.native),
     reply(id, result) {
       const request = pending.get(id);
@@ -54,7 +50,7 @@ function controllerChannel(context, tools, instructions) {
     async close() {
       closed = true;
       for (const { reply } of pending.values()) reply.reject(new Error('Fusion 原生工具通道已关闭'));
-      await instance.close();
+      await config.instance.close();
     },
   };
 }

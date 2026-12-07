@@ -1,4 +1,5 @@
-import { sharesFusionMainCapacity, taskSessionKey } from '../agents/definitions.mjs';
+import { sharesFusionMainCapacity } from '../agents/definitions.mjs';
+import { nativeConversationKey, sameNativeConversation } from '../session/identity.mjs';
 import { dispatchQueueChanged, registerDispatchActivity } from '../agent/dispatch-capacity.mjs';
 import { assertNativeSessionUnclaimedByTask } from '../session/task-ownership.mjs';
 import fs from 'node:fs';
@@ -53,8 +54,10 @@ export class FusionState {
       };
       for (const run of Object.values(owners).flatMap(owner => owner.runs)) {
         claim(JSON.stringify(['run', run.id]), run);
-        if (!run.removedAt) for (const binding of run.bindings.filter(row => row.threadId))
-          claim(JSON.stringify([binding.app, binding.host || '', taskSessionKey(binding.app, binding)]), run);
+        if (!run.removedAt) for (const binding of run.bindings) {
+          const key = nativeConversationKey(binding);
+          if (key) claim(key, run);
+        }
       }
       for (const run of conflicts) this.report('load', new Error('Fusion 工作台或原生会话的归属冲突'), run);
       for (const [deviceId, owner] of Object.entries(owners)) this.#owners[deviceId] = { current: owner.current,
@@ -147,8 +150,7 @@ export class FusionState {
     next.updated = Date.now(); next.revision++;
     const owner = this.#owners[run.deviceId], current = next.removedAt && owner.current === run.id ? '' : owner.current;
     for (const binding of next.bindings) {
-      if (!record.value.bindings.some(old => old.app === binding.app && old.host === binding.host
-          && taskSessionKey(binding.app, old) === taskSessionKey(binding.app, binding)))
+      if (!record.value.bindings.some(old => sameNativeConversation(old, binding)))
         assertNativeSessionUnclaimedByTask(binding);
     }
     const value = structuredClone(next);
@@ -315,22 +317,22 @@ export function fusionSummary(controller) {
       total: controller.tasks.length, running: controller.tasks.filter(task => task.status === 'running').length } };
 }
 export function fusionBindingInUse(app, threadId, windowId) {
-  const key = taskSessionKey(app, { threadId, windowId });
-  return allFusionRuns().some(controller => controller.bindings.some(binding => binding.role !== 'main' && binding.app === app
-    && taskSessionKey(app, binding) === key
+  const address = { app, threadId, windowId };
+  return allFusionRuns().some(controller => controller.bindings.some(binding => binding.role !== 'main'
+    && sameNativeConversation(binding, address)
     && controller.attempts.some(attempt => attempt.bindingId === binding.id && NATIVE_UNSETTLED.includes(attempt.status))));
 }
 export function fusionSessionReserved(value) {
-  const { app } = value, key = taskSessionKey(app, value);
+  const { app } = value, key = nativeConversationKey(value);
   if (!key) return false;
   assertFusionReady();
   if ([...fusionState.failures.values()].some(failure => failure.stage === 'load')) throw Error('task_occupancy_unavailable');
   return allFusionRuns().some(run => run.bindings.some(binding =>
-    binding.app === app && !binding.host && taskSessionKey(app, binding) === key)
+    !binding.host && nativeConversationKey(binding) === key)
     || [run.main, ...run.agents].some(owner => owner.creations?.some(creation =>
       creation.app === app && !['bound', 'rejected'].includes(creation.status)
       && [creation.nativeThreadId, creation.requestedThreadId]
-        .some(threadId => threadId && taskSessionKey(app, { threadId, windowId: creation.windowId }) === key))));
+        .some(threadId => nativeConversationKey({ app, threadId, windowId: creation.windowId }) === key))));
 }
 export function fusionProject(root, host = '') {
   root = host ? root : localFilePath(root);

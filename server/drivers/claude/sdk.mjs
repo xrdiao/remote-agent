@@ -1,3 +1,5 @@
+import { closeClaudeQuery, nativeClaudeQuery } from './sdk-query.mjs';
+import { createHostedClaudeSdk } from './sdk-host-client.mjs';
 import { timing } from '../../task-timing.mjs';
 import { access, lstat, readFile, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -45,14 +47,14 @@ export function createSdkLoader(resolve = () => import.meta.resolve(packageName)
 
 export function openClaudeMetadataQuery({ sdk, executable }, options) {
   const idle = Promise.withResolvers();
-  const query = sdk.query({ prompt: (async function* () { await idle.promise; })(), options: {
+  const query = nativeClaudeQuery(sdk, { prompt: (async function* () { await idle.promise; })(), options: {
     pathToClaudeCodeExecutable: executable.pathToClaudeCodeExecutable, persistSession: false, strictMcpConfig: true,
     settings: { disableAllHooks: true }, permissionMode: 'default',
     canUseTool: async () => ({ behavior: 'deny', message: 'Metadata only' }), ...options,
   } });
   return { query, close() {
     idle.resolve();
-    try { query.close(); } catch {}
+    closeClaudeQuery(query);
   } };
 }
 
@@ -183,4 +185,4 @@ export async function claudeProfileReason() {
   }
 }
 
-export const loadClaudeSdk = createSdkLoader();
+export const loadClaudeSdk = createHostedClaudeSdk();

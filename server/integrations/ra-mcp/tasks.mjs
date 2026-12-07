@@ -8,6 +8,7 @@ import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, taskAddressCap
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { matchesNativeTaskSignal, nativeConversationKey } from '../../session/identity.mjs';
 import { withSessionMutation } from '../../session/mutation.mjs';
 import { registerCodexTaskApprovalOwnership, registerNativeTaskOwnership } from '../../session/task-ownership.mjs';
 import { fusionProject, fusionSessionReserved } from '../../fusion/state.mjs';
@@ -545,25 +546,11 @@ registerDispatchActivity('mcp', (app, options) => {
 }, hint => hint?.occupancy ? taskDispatch.observe(hint) : taskDispatch.reconcile(hint));
 const { scheduleReconciliation: scheduleTaskReconciliation } = taskDispatch;
 
-function matchesNativeSignal(row, { binding, nativeRequestId, nativeMessageId, nativeTurnId, generationId, nativeQueueId }) {
-  if (binding.projectPath !== row.project || binding.deviceId && binding.deviceId !== row.device
-      || taskSessionKey(row.app, binding) !== taskSessionKey(row.app, row)
-      || taskTransport(agentDefinitions[row.app].task, row.window_id, row.thread_id)?.transportId !== binding.transportId) return false;
-  const pairs = [
-    [nativeRequestId, row.native_request_id],
-    [nativeMessageId, row.native_message_id || row.dispatch_boundary?.message_id],
-    [nativeTurnId, row.cancel_native_turn_id ?? row.native_turn_id ?? row.native_submission?.turnId],
-    [generationId, row.cancel_native_generation_id ?? row.native_generation_id],
-    [nativeQueueId, row.native_queue_id],
-  ].filter(([signal]) => signal != null && signal !== '');
-  return pairs.length > 0 && pairs.every(([signal, stored]) => signal === stored);
-}
-
 observeNativeTaskChanges((app, threadId, windowId, signal) => Promise.allSettled(heldTasks(app).filter(row => {
   const { binding, captureLocal, poll, transportId, nativeMessageId } = signal;
   if (threadId && row.thread_id !== threadId || windowId && row.window_id !== windowId) return false;
   if (row.state === 'UNKNOWN' || LOCKS.has(row.device+':'+row.task_id) && !pendingCancel(row)) return false;
-  if (binding) return matchesNativeSignal(row, signal) && canCheckDispatchTerminal(row);
+  if (binding) return matchesNativeTaskSignal(row, signal) && canCheckDispatchTerminal(row);
   if (transportId && taskTransport(agentDefinitions[app].task, row.window_id, row.thread_id)?.transportId !== transportId) return false;
   if (nativeMessageId != null) return row.native_message_id === nativeMessageId && canCheckDispatchTerminal(row)
     && (pendingCancel(row) || captureLocal || wantsTaskEvent(eventScope(row)));
@@ -621,10 +608,10 @@ function recoverDispatch(row) {
   save(row);
 }
 function taskOwnsSession(binding, { ignore, queueDevice, tasks = heldTasks() } = {}) {
-  const { app } = binding, key = taskSessionKey(app, binding);
+  const { app } = binding, key = nativeConversationKey(binding);
   return !!key && tasks.some(row => row.state !== 'UNKNOWN' && row.task_id !== ignore && row.app === app
     && !(row.state === 'QUEUED' && waitsForIdleQueue(row))
-    && taskSessionKey(app, row) === key
+    && nativeConversationKey(row) === key
     && !(queueDevice && row.device === queueDevice
       && ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state) && (row.native_message_id || row.native_queue_id)));
 }

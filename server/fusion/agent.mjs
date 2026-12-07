@@ -1,3 +1,4 @@
+import { matchesNativeTurn, sameNativeConversation } from '../session/identity.mjs';
 import { withSessionMutation } from '../session/mutation.mjs';
 import { timing } from '../task-timing.mjs';
 import fs from 'node:fs/promises';
@@ -17,7 +18,7 @@ import { fusionModelCatalog } from './model-catalog.mjs';
 import { FUSION_TOOLS, fusionControllerPrompt, fusionTaskInput } from './control.mjs';
 import { fusionProviders, UI_AGENT_REGISTRY } from '../agents/registry.mjs';
 import { resolveAgentCapabilities } from '../agents/capabilities.mjs';
-import { agentDefinitions, taskSessionKey } from '../agents/definitions.mjs';
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { chatForWire } from '../chat-images.mjs';
 import { publishSessionCleanup, publishSessionChange } from '../../lib/session-library.mjs';
 import { runNativeEffect, recordNativeTerminal } from './effects.mjs';
@@ -224,8 +225,7 @@ export class FusionAgent {
     const inUse = binding => controller.attempts.some(row => {
       if (row.id === attemptId || !NATIVE_UNSETTLED.includes(row.status)) return false;
       const current = sameNative(row.bindingId);
-      return current?.app === binding.app && (current.host || '') === (binding.host || '')
-        && taskSessionKey(binding.app, current) === taskSessionKey(binding.app, binding);
+      return !!current && sameNativeConversation(current, binding);
     });
     const peer = remotePeerProject(work.project);
     if (peer) {
@@ -696,7 +696,7 @@ export class FusionAgent {
         id: native.messageId, attemptId, generationId: native.generationId,
       });
       if (turn.ended) { runtime.changed(); return; }
-      if (!turn.current || turn.turnId !== native.turnId || turn.threadId !== native.threadId)
+      if (!turn.current || !matchesNativeTurn(native, turn))
         throw new Error('原生已不在该任务轮次，不能停止其他执行');
       await runNativeEffect(run, { id, kind: 'native-stop', data: { attemptId, native }, canSettle: () => !this.disposed }, () => provider.stop(this, context, native));
       runtime.changed();
@@ -742,7 +742,7 @@ export class FusionAgent {
         if (provider.sessionInteraction?.(action)) return await provider.interaction(this, context, action, native);
         if (ended) throw new Error('该次执行不在可交互的原生轮次');
         const turn = await provider.readTurn(this, context, { id: native.messageId, generationId: native.generationId, attemptId });
-        if (!turn.current || turn.ended || turn.threadId !== native.threadId || turn.turnId !== native.turnId
+        if (!turn.current || turn.ended || !matchesNativeTurn(native, turn)
             || run.attempts.find(row => row.id === attemptId)?.nativeTerminal) throw new Error('该次执行已结束或已离开原生轮次');
         const identity = action.id || action.item || action.actionId;
         const choice = action.kind === 'question' && ['option', 'prev', 'next'].includes(action.part)
@@ -821,7 +821,9 @@ export class FusionAgent {
   }
   async cleanupBinding(controller, binding, { archiveOnly = false } = {}) {
     const owned = controller.bindings.find(row => row.id === binding.id && row.app === binding.app
-      && row.windowId === binding.windowId && row.threadId === binding.threadId && row.project.id === binding.project.id);
+      && row.windowId === binding.windowId && (row.threadId
+        ? sameNativeConversation(row, binding) : row.threadId === binding.threadId)
+      && row.project.id === binding.project.id);
     if (!owned) throw new Error('原生会话不属于该 Fusion 工作台的 Binding');
     binding = owned;
     if (binding.remote) {

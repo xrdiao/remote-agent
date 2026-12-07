@@ -1,3 +1,4 @@
+import { closeClaudeQuery as closeQuery, nativeClaudeQuery } from './sdk-query.mjs';
 import { claudeQuotaIdentity } from './quota.mjs';
 import { timing } from '../../task-timing.mjs';
 import fs from 'node:fs/promises';
@@ -18,9 +19,6 @@ const MAX_FINISHED = 128;
 const METADATA_MS = 10 * 60 * 1000;
 const METADATA_TIMEOUT_MS = timing('claude_metadata');
 const denial = message => ({ behavior: 'deny', message });
-function closeQuery(query) {
-  try { query.close(); } catch {}
-}
 async function requireControllerTools(query, controller) {
   let timer;
   try {
@@ -792,7 +790,7 @@ export class ClaudeState {
       throw error;
     }
     try {
-      turn.query = report.sdk.query({ prompt: input, options: {
+      turn.query = nativeClaudeQuery(report.sdk, { prompt: input, options: {
         cwd: binding.projectPath, pathToClaudeCodeExecutable: report.executable.pathToClaudeCodeExecutable,
         includePartialMessages: true,
         settingSources: ['user', 'project', 'local'],
@@ -974,6 +972,7 @@ export class ClaudeState {
         turn.followup.update({ state: 'UNKNOWN' });
       }
       turn.closeInput();
+      if (active.closeReceipt) active.closedByRelay = await active.closeReceipt;
       if (active.closedByRelay) active.finish({ state: 'cancelled', closedByRelay: true });
       else active.finish({ state: 'unknown', reason: 'claude_stream_closed_without_exact_result' });
       if (!active.closedByRelay) closeQuery(turn.query);
@@ -1075,8 +1074,8 @@ export class ClaudeState {
     if (!turn?.query || turn.finished || turn.cancelRequested) return false;
     if (turn.capabilities?.has('interrupt_receipt_v1') && typeof turn.query.interrupt === 'function')
       return !!turn.accepted;
-    // Older CLIs lack a native interruption receipt. The exact in-process
-    // SDK query can still be closed for its original task and no queued input.
+    // Older CLIs lack a native interruption receipt. The bound
+    // SDK query can still confirm close for its original task and no queued input.
     return !!turn.yielded && validId(turn.taskId) && turn.requestId === turn.taskId
       && turn.messageId === turn.taskId && (!turn.followup || turn.followup.done)
       && typeof turn.query.close === 'function';
@@ -1087,7 +1086,8 @@ export class ClaudeState {
       throw new TaskAdapterError('binding_mismatch', 'cannot_prove_active_native_turn_for_cancel');
     turn.cancelRequested = true;
     if (!turn.capabilities?.has('interrupt_receipt_v1') || typeof turn.query.interrupt !== 'function') {
-      try { turn.query.close(); } catch { return null; }
+      turn.closeReceipt = Promise.resolve(closeQuery(turn.query));
+      if (!await turn.closeReceipt) return null;
       turn.closedByRelay = true;
       return turn.cancelReceipt = { stillQueued: [] };
     }

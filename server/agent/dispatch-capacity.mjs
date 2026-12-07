@@ -1,6 +1,6 @@
 import { timing } from '../task-timing.mjs';
 import { dispatchLimit } from './dispatch-policy.mjs';
-import { taskSessionKey } from '../agents/definitions.mjs';
+import { nativeConversationKey } from '../session/identity.mjs';
 
 const activity = new Map();
 const waiters = new Map();
@@ -103,7 +103,7 @@ export function dispatchCapacity(app, { details = false, kernelTasks } = {}) {
       }
       holderCount++;
       if (state.stale) staleCount++;
-      const key = taskSessionKey(app, row) || JSON.stringify(['activity', source, row.id]);
+      const key = nativeConversationKey(row) || JSON.stringify(['activity', source, row.id]);
       if (!active.has(key)) active.set(key, []);
       active.get(key).push({ source, ...row, ...state });
     }
@@ -118,13 +118,13 @@ export function dispatchCapacity(app, { details = false, kernelTasks } = {}) {
 }
 
 export function otherDispatchHolder(binding) {
-  const { app } = binding, key = taskSessionKey(app, binding);
+  const { app } = binding, key = nativeConversationKey(binding);
   if (!key) return false;
   for (const [source, { read }] of activity) {
     if (source === 'mcp' || source === 'fusion') continue;
     let rows;
     try { rows = read(app); } catch { continue; }
-    if (rows?.some(row => row.app === app && holderState(row).occupies && taskSessionKey(app, row) === key)) return true;
+    if (rows?.some(row => row.app === app && holderState(row).occupies && nativeConversationKey(row) === key)) return true;
   }
   return false;
 }

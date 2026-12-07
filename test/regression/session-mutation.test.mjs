@@ -10,6 +10,8 @@ import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-
 import { evidence } from '../../server/integrations/ra-mcp/task-adapter.mjs';
 import { approveTask, cancelTask, createTask, getStoredTask, startTask } from '../../server/integrations/ra-mcp/tasks.mjs';
 import { Session } from '../../server/session.mjs';
+import { matchesNativeTaskSignal, matchesNativeTurn, nativeConversationKey } from '../../server/session/identity.mjs';
+import { dispatchCapacity, registerDispatchActivity } from '../../server/agent/dispatch-capacity.mjs';
 import { isCurrentMcpMutation, withSessionMutation } from '../../server/session/mutation.mjs';
 
 fusionState.initialize();
@@ -144,4 +146,43 @@ test('Fusion rereads a stopped or replaced turn while holding the session', asyn
       async stop() { assert.fail('never stop a replacement turn'); },
     } }]]);
   await assert.rejects(FusionAgent.prototype.stop.call({ active }, attemptId, stale), /不能停止其他执行/);
+});
+
+test('native identity groups PWA, worker and task occupancy and keeps peer sessions distinct', () => {
+  const thread = randomUUID();
+  const pwa = { app: 'codex', windowId: 'editor-target', threadId: thread };
+  const task = { app: 'codex', window_id: 'backend', thread_id: thread };
+  const remote = { ...pwa, host: 'ra-peer:another-machine' };
+  assert.equal(nativeConversationKey(pwa), nativeConversationKey(task));
+  assert.notEqual(nativeConversationKey(remote), nativeConversationKey(task));
+
+  const observe = (source, binding) => registerDispatchActivity(source, () => [{
+    ...binding, id: thread, status: 'running', nativeObservedAt: Date.now(),
+  }]);
+  observe('identity-test-pwa', pwa);
+  observe('identity-test-mcp', task);
+  const capacity = dispatchCapacity('codex', { details: true });
+  assert.ok(capacity.holders.some(rows => rows.some(row => row.source === 'identity-test-pwa')
+    && rows.some(row => row.source === 'identity-test-mcp')));
+  registerDispatchActivity('identity-test-pwa', () => []);
+  registerDispatchActivity('identity-test-mcp', () => []);
+});
+
+test('native events must carry the original binding and recorded request, queue or generation', () => {
+  const threadId = randomUUID();
+  const binding = { app: 'codex', windowId: 'backend', threadId, projectPath: '/test',
+    deviceId: 'owner', transportId: 'codex:app-server' };
+  const task = { app: 'codex', window_id: 'backend', thread_id: threadId, project: '/test', device: 'owner',
+    native_request_id: 'request-1', native_queue_id: 'queue-1', cancel_native_turn_id: 'turn-1',
+    cancel_native_generation_id: 'generation-1', dispatch_boundary: { message_id: 'message-1' } };
+  assert(matchesNativeTaskSignal(task, { binding, nativeQueueId: 'queue-1', nativeRequestId: 'request-1' }));
+  assert(matchesNativeTaskSignal(task, { binding, nativeMessageId: 'message-1', nativeTurnId: 'turn-1' }));
+  assert(!matchesNativeTaskSignal(task, { binding }));
+  assert(!matchesNativeTaskSignal(task, { binding, generationId: 'different', nativeMessageId: 'message-1' }));
+  assert(!matchesNativeTaskSignal(task, { binding: { ...binding, projectPath: '/other' }, nativeQueueId: 'queue-1' }));
+  assert(!matchesNativeTaskSignal(task, { binding: { ...binding, deviceId: 'other-owner' }, nativeQueueId: 'queue-1' }));
+
+  const turn = { threadId, turnId: 'turn-1', generationId: 'generation-1' };
+  assert(matchesNativeTurn(turn, { threadId, turnId: 'turn-1' }));
+  assert(!matchesNativeTurn(turn, { ...turn, generationId: 'different' }));
 });

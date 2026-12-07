@@ -1,3 +1,5 @@
+import { nativeConversationKey, sameNativeConversation } from '../session/identity.mjs';
+import { withSessionMutation } from '../session/mutation.mjs';
 import { coordinateDispatchSeat } from '../kernel/seat-report.mjs';
 import { dispatchCapacity, dispatchObservationInterval, onDispatchQueueChanged, reconcileDispatchCapacity,
   registerDispatchWaiters, nextDispatchWaiter, dispatchRecovery } from '../agent/dispatch-capacity.mjs';
@@ -692,7 +694,7 @@ export class FusionRunner {
     await this.controller.close();
     const targets = new Map();
     for (const binding of run.bindings.filter(row => row.threadId)) {
-      const key = JSON.stringify([binding.app, binding.project.id, binding.threadId]);
+      const key = JSON.stringify([binding.project.id, nativeConversationKey(binding)]);
       if (!targets.has(key) || binding.role === 'main') targets.set(key, binding);
     }
     const bindings = [...targets.values()].sort((a, b) => Number(a.role === 'main') - Number(b.role === 'main'));
@@ -703,11 +705,11 @@ export class FusionRunner {
     for (const binding of bindings.filter(row => row.cleanup?.confirmed !== true)) {
       if (binding.role === 'main' && run.removal.error) break;
       try {
-        const receipt = await this.agent.cleanupBinding(run, binding);
+        const receipt = await withSessionMutation(binding, 'fusion', () => this.agent.cleanupBinding(run, binding));
         this.commit(next => {
           next.removal.done++;
           if (receipt.historyPreserved) next.removal.historyPreserved++;
-          for (const row of next.bindings.filter(row => row.app === binding.app && row.project.id === binding.project.id && row.threadId === binding.threadId))
+          for (const row of next.bindings.filter(row => row.project.id === binding.project.id && sameNativeConversation(row, binding)))
             row.cleanup = receipt;
         });
       } catch (error) {

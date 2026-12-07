@@ -106,3 +106,9 @@ Hub/Peer 转发缺证据也可能返回 `UNKNOWN`；请求键未找到时的 `UN
 3939、OAuth 授权、配对、现有订阅和 UI 投影留在 relay。内核独占 Task、Operation、请求键及随对象保存的 outbox。阶段 B 采用单写者移交，旧执行所有者先排空无法附着的对象。回退导出包含 Task、Operation、原请求键与关联的 outbox／确认，以及原 fencing 和摘要；任何潜在副作用发生前，须有可恢复的围栏。回退先停止新写者并验证导出水位、顺序和完整性，再离线合并新产生的旧格式记录。若无法证明完整，保留新账本证据并阻止旧写者自动补派。迁移前通过差分和故障注入门槛，再考虑移交写权。
 
 Phase A 的回归骨架固定旧状态匹配、迁移图、读取存量 UNKNOWN 及 JSON 消息边界。阶段 B 才将同一骨架接到内核实现，加入影子差分、进程故障注入、Driver 事件回放和真正的写者切换验证。
+
+## 8. 阶段 C 的 Driver Host 边界
+
+共用会话身份由 `server/session/identity.mjs` 提供，按主机、app 和 Driver 声明的 transport 范围收敛。原生 Task 信号另核对项目、设备、transport 以及已登记的请求、消息、轮次、generation 或队列 ID。账本与跨来源席位协议继续沿用 B3，MCP、PWA 与 Fusion 的入口授权和公开事件格式保持。
+
+Claude Agent SDK 在 relay 按需启动的 Node 子进程内运行。子进程以私有 Node IPC 承接 SDK 查询、只读历史和会话管理，按原调用关联输入流、审批、取消和 Fusion 的内置 MCP 工具。Host 断开时，未决调用失去确认，原生历史和持久回执仍可核对。旧版 SDK 的关闭确认必须由持有原 query 的 Host 返回。第 5 节描述跨内核边界的 Driver 执行目标，当前 Claude SDK 通道位于 relay 与子进程之间。
