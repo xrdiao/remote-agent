@@ -748,7 +748,7 @@ export function readStoredTaskOutput(device, { task_id, if_version }) {
 export function taskOutputPreview(device, task) {
   if (!['COMPLETED', 'FAILED', 'CANCELLED'].includes(task.state)) return undefined;
   const output = readStoredTaskOutput(device, task);
-  if (task.state !== output.state || task.updated !== output.updated) return undefined;
+  if (task.state !== output.state || task.updated !== output.updated || (task.output || '') !== output.output) return undefined;
   const bytes = Buffer.from(output.output);
   const truncated = bytes.length > 1536;
   return { version: output.version, available: bytes.length > 0,

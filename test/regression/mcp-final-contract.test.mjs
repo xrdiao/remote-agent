@@ -9,7 +9,8 @@ import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { catalogActionDescriptions, dispatchCompact, eventToolDefinitions, forwardedToolDefinitions,
   hubToolDefinitions } from '../../server/integrations/ra-mcp/compact.mjs';
 import { dispatchHubFrame } from '../../server/integrations/ra-mcp/hub-adapter.mjs';
-import { REQUEST_BINDING_DIR } from '../../server/integrations/ra-mcp/operation-archive.mjs';
+import { REQUEST_BINDING_DIR, writeOperationRecord } from '../../server/integrations/ra-mcp/operation-archive.mjs';
+import { getStoredTask, taskOutputPreview } from '../../server/integrations/ra-mcp/tasks.mjs';
 import { runTool } from '../../server/integrations/ra-mcp/tools.mjs';
 
 const home = os.homedir();
@@ -226,4 +227,44 @@ test('waiting and unknown retain their original identities and public suggestion
   const repeated = await read('read_task_output', { task_id: ids.complete, if_version: output.version });
   assert.equal(repeated.unchanged, true);
   assert.equal(repeated.output, undefined);
+});
+
+test('only current task reads act on a complete output preview from the same snapshot', async () => {
+  const lengths = [12, 0, 1537, 16000];
+  for (const length of lengths) {
+    const task_id = randomUUID(), operation_id = randomUUID();
+    const hash = createHash('sha256').update(operation_id).digest('hex');
+    const output = 'A'.repeat(length);
+    const ledger = { ...baseTask, task_id, operation_id, operation_input_sha256: hash, state: 'COMPLETED', output };
+    fs.writeFileSync(path.join(taskLedger, task_id + '.json'), JSON.stringify(ledger));
+    writeOperationRecord(operation_id, { id: operation_id, hash, device: device.id, controller_client: access.client,
+      name: 'submit_task', state: 'ACKNOWLEDGED', task_id,
+      result: { task_id, state: 'ACKNOWLEDGED', next_action: 'get_task' } });
+    const expected = length === 12 ? 'verify_included_output' : 'read_task_output';
+    for (const detail of [false, true]) {
+      const task = await read('get_task', { task_id, detail });
+      const receipt = await read('operation_status', { operation_id, detail });
+      assert.equal(receipt.state, 'ACKNOWLEDGED');
+      assert.equal(receipt.result.next_action, 'get_task');
+      for (const view of [task, receipt.current_task]) {
+        assert.equal(view.state, 'COMPLETED');
+        assert.equal(view.next_action, expected);
+        assert.equal(view.output_preview.available, length > 0);
+        if (length) {
+          assert.equal(view.output_preview.truncated, length > 1536);
+          assert.equal(view.output_preview.stored_at_limit, length === 16000);
+        }
+      }
+    }
+    const same = getStoredTask(device, task_id);
+    assert.equal(taskOutputPreview(device, { ...same, output: 'changed within the same millisecond' }), undefined);
+    assert.equal(taskOutputPreview(device, { ...same, updated: same.updated + 1 }), undefined);
+    assert.equal(same.next_action, 'verify_task_output');
+    const stored = await read('read_task_output', { task_id });
+    assert.equal(stored.next_action, 'verify_task_output');
+  }
+  const brief = await read('get_task', { task_id: ids.complete, wait_ms: 1000 });
+  assert.equal(brief.next_action, 'verify_included_output');
+  assert.equal((await read('get_task', { task_id: ids.failed })).next_action, 'review_failure');
+  assert.equal((await read('get_task', { task_id: ids.cancelled })).next_action, 'review_cancellation');
 });

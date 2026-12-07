@@ -433,6 +433,13 @@ function retainTransferResult(device, id, agentTransferStatus, completion) {
   else try { retain(); } catch (error) { report(error); }
 }
 
+function withTaskOutputPreview(device, task) {
+  const output_preview = taskService.taskOutputPreview(device, task);
+  if (task.state !== 'COMPLETED' || task.next_action !== 'verify_task_output') return { ...task, output_preview };
+  const complete = output_preview?.available === true && output_preview.truncated === false && output_preview.stored_at_limit === false;
+  return { ...task, output_preview, next_action: complete ? 'verify_included_output' : 'read_task_output' };
+}
+
 async function operationSnapshot(device, id, owner, client, action, options) {
   const row = ownedOperationRecord(device, id, owner, client, action);
   if (row.name === 'transfer_file' && row.transfer_intent) {
@@ -453,8 +460,7 @@ async function operationSnapshot(device, id, owner, client, action, options) {
     // A caller-supplied task_id in a failed control call does not prove
     // the operation was authorized to act on that task.
     if (!createsTask.has(row.name) && row.result?.task_id !== task.task_id) return row;
-    return { ...row, current_task: { ...task, fresh: false,
-      output_preview: taskService.taskOutputPreview(device, task) } };
+    return { ...row, current_task: withTaskOutputPreview(device, { ...task, fresh: false }) };
   } catch (error) {
     if (error.message !== 'task_not_found') throw error;
     return row;
@@ -709,7 +715,7 @@ async function exec(device,name,args,options) {
       reconcileSubmission: taskService.canReconcileNativeSubmission(row),
       manualSubmission: taskService.canReconcileSubmissionManually(row),
     }));
-    return { ...task, output_preview: taskService.taskOutputPreview(device, task) };
+    return withTaskOutputPreview(device, task);
   }
   if(name==='reconcile_task')return mutate(({ operationId }) =>
     taskService.reconcileTaskOccupancy(device, args.task_id, { manual: true, operationId, authorize: () => {
