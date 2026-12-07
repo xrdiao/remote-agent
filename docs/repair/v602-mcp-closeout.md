@@ -1,6 +1,10 @@
 # RA MCP Action API v3 收官
 
-已确认的正式基线为 `fdedfb45dbed06120963f9907a8136be8dca9848`（PWA v602 / MCP Action API v3）。2026-12-07 接续的 lihe Fusion 实机暴露 F6/F7，已在候选提交修复和 v603 资源版本。Devin 在首轮候选找到的 F7 历史核验/provisional 清理遗漏已由 `a49d1962e7b9b6babf18d5102525fce72f63dc71` 跟进，最终代码内容通过 **823 PASS / 0 FAIL / 2 SKIP** 的隔离统一门禁，当前等待增量独立复核，尚未切入正式服务。历史基线部署与新增修复分开记录，当前交接以 [HANDOFF](../../HANDOFF.md) 为准。
+> **2026-12-07 最新收束：** 用户指出本轮目标是优化 MCP。主控停止新增 Fusion 专项验证、全量复测及 v603 切版；正式保持已确认的 fded / PWA v602 / MCP v3。下文 F6/F7、823回归与部署脚本检查是已完成的额外候选记录，不是MCP调用效率证明，也不授权继续部署。候选代码与证据保留。
+
+本次范围收束已落实：可选Devin任务正常取消并回到原生idle；未使用传输密钥已删除；本轮QA身份3ae1c992正常撤销，原20设备摘要保持，专用Chrome退出、CDP38143释放。lihe/NUC正式代次保持；新Fusion QA未运行，v603没有传输/stage/部署。 [QA清理回执](../../_shots/v602-mcp-closeout-readiness-20261207/lihe-fusion-qa/FINAL-CLEANUP-20261207.json) · [传输密钥清理](../../_shots/v603-f6f7-release-prep-20261207/delivery/UNUSED-KEY-CLEANUP.json) · [候选停放说明](../../_shots/v603-f6f7-release-prep-20261207/SCOPE-DISPOSITION.json)
+
+已确认的正式基线为 `fdedfb45dbed06120963f9907a8136be8dca9848`（PWA v602 / MCP Action API v3）。2026-12-07 接续的 lihe Fusion 实机暴露 F6/F7，已在候选提交修复和 v603 资源版本。Devin 在首轮候选找到的 F7 历史核验/provisional 清理遗漏已由 `a49d1962e7b9b6babf18d5102525fce72f63dc71` 跟进，最终代码内容通过 **823 PASS / 0 FAIL / 2 SKIP** 的隔离统一门禁，该可选增量复核现已正常取消，未取得最终verdict；候选尚未切入正式服务。历史基线部署与新增修复分开记录，当前交接以 [HANDOFF](../../HANDOFF.md) 为准。
 
 用户最新要求本轮不要在 rong 测试；后续验收只在 lihe / NUC。此前已完成的 rong 物理传输证据保留，不重复执行。本轮效率对照的历史 v3-before 为 `35740bd24048faf795813391f5eaba0b7d19a719`，前一实现为 `fee8b299f72fa25819f84df8a01b2b4b0b468336`；这些对照不代表当前正式版本。
 
@@ -123,7 +127,7 @@ Grok4.7/high 首轮只读复核已通过。Devin Opus5.5 medium + SWE2.1 Sidekic
 
 因此原same-thread resume方案已撤回。修后v603 CONFIRMED后，复用同QA Chrome/profile/device，新建工作台验证指定双Worker真实并行、review、delivery、三个准确close与真实历史读取，另验空provisional正常remove；旧High迁移仅按协议回归声明，不能冒充原thread跨restart实机恢复。当前没有新版本实机PASS。
 
-v603 增量准备在 `_shots/v603-f6f7-release-prep-20261207/`。源冻结器从 fded 完整 Git tree 生成全源码、前进/回退补丁和隔离往返证据；NUC 仅允许精确 SHA 的本机 HANDOFF overlay，并保护原 config/launcher/netguard。部署 helper 的 rollback 自身 stop/TERM 恢复及自动回退 native 活动判定缺口已修复并经独立二审放行，18/18离线故障检查PASS；已审 helper SHA 为 `b87d4b7df6d2712b3f99110b4045f2be335830877d5f4b469882a3c74e66779d`。目标不健康且无法取得当前 native 空闲证明时会在 stop 前阻断回退、保留现场，不保证自动恢复。产品F7跟进已完成代码门禁、等待独立delta结论，因此没有冻结或执行新切换。辅助脚本检查不等价于正式部署或产品实机验收。
+v603 增量准备在 `_shots/v603-f6f7-release-prep-20261207/`。源冻结器从 fded 完整 Git tree 生成全源码、前进/回退补丁和隔离往返证据；NUC 仅允许精确 SHA 的本机 HANDOFF overlay，并保护原 config/launcher/netguard。部署 helper 的 rollback 自身 stop/TERM 恢复及自动回退 native 活动判定缺口已修复并经独立二审放行，18/18离线故障检查PASS；已审 helper SHA 为 `b87d4b7df6d2712b3f99110b4045f2be335830877d5f4b469882a3c74e66779d`。目标不健康且无法取得当前 native 空闲证明时会在 stop 前阻断回退、保留现场，不保证自动恢复。产品F7跟进已完成代码门禁。文档提交d267e20c仅冻结为材料，未传输/stage/切版；独立delta复核随后按范围纠偏取消，当前不再继续这组扩展工作。辅助脚本检查不等价于正式部署或产品实机验收。
 
 ### F7 跟进与最终 v603 代码门禁
 
@@ -137,7 +141,7 @@ v603 增量准备在 `_shots/v603-f6f7-release-prep-20261207/`。源冻结器从
 | QA | `fe6df7df46806913938a08ba8c657ee049a694c8baa7ad70fda49802b2f91bac` |
 | regression | `93c7d15fb12d8d7c42e5a165d82d5f14772991390e3d21afeecc0f33c98926fc` |
 
-Devin 最终增量复核任务 `5c6c8a20-6985-456a-82c1-97af35e7c963`，保持原 Opus5.5 medium + SWE2.1 Sidekick，只审 a49d1962 相对 3c5ccbbf 的8文件增量。F6与资源版本已有通过结论沿用，当前等待此次实际delta结论。目标前端仍为v603，尚未正式发布，所以没有重复升版。
+Devin 最终增量复核任务 `5c6c8a20-6985-456a-82c1-97af35e7c963`，保持原 Opus5.5 medium + SWE2.1 Sidekick，只审 a49d1962 相对 3c5ccbbf 的8文件增量。F6与资源版本已有通过结论沿用，该任务已按范围纠偏正常CANCELLED/finished，取消operation `be7fdf2e-64d2-471e-a15e-bb081e9631df`；已有19/19与4/4局部证据保留，最终报告未生成，不记录最终审查PASS。目标前端仍为未发布候选v603，当前不再自动续跑或切版。
 
 ### 已确认的 v602 正式部署
 
@@ -159,7 +163,7 @@ Devin 最终增量复核任务 `5c6c8a20-6985-456a-82c1-97af35e7c963`，保持�
 | NUC Claude Haiku 正式三轮 | **PASS**。新建、自动复用、按原 task ID 续接均为实际 `claude-haiku-5-5`；同线程上下文、完整输出内联及原回执关联正确，线程已 archive。原始结果为 NUC 交付目录 `RESUME-NUC-RESULT.json`。旧候选三轮证据继续保留于 [历史 NUC 报告](../../_shots/v602-mcp-closeout-fixes-20261207/nuc-haiku/REPORT.md)。 |
 | NUC AGY 原生审批 | 真实执行及两次正常 once 审批 **PASS**；配置保持 `gemini-4-hydrogen/high/default`。自然请求顺序到达，最多 1 条同时 pending，**真实并发审批 BLOCKED**。线程、独立 Relay 和临时 OAuth 已清理。证据为 NUC 交付目录 `agy-final-qa/run-yWUXAE/report.json`、`resume-final-protection.json`。 |
 | lihe Grok 原生审批 | 一个有界真实尝试，实际 `grok-4.7/high/default`，两条已知无害 marker 命令各执行一次，真实执行和两次正常 once 审批 **PASS**。原生观察最大同时 pending=1，**真实并发审批 BLOCKED**，不将协议夹具或顺序审批计为并发通过。 [原始报告](../../_shots/v602-mcp-closeout-fixes-20261207/grok-final-qa/run-bnJly3/report.json) · [原生 pending 轨迹](../../_shots/v602-mcp-closeout-fixes-20261207/grok-final-qa/run-bnJly3/native-pending.jsonl) · [清理恢复与有效验收结论](../../_shots/v602-mcp-closeout-fixes-20261207/grok-final-qa/run-bnJly3/cleanup-recovery.json) |
-| Fusion 多 Worker 真实编排 | **v602 实机发现 F6/F7，v603首轮边界遗漏已跟进并通过823/0/2新门禁；新工作台正式复验待独立复核及部署。** 使用 Grok4.7 high 主控，以及 Grok4.7 high 和 Devin Opus5.5 medium + Sidekick 两个 Worker；真实并行、review、delivery 和清理尚未合流。rong 本轮 Fusion 已停止且未创建原生任务。 |
+| Fusion 多 Worker 真实编排 | **v602 实机发现 F6/F7，v603首轮边界遗漏已跟进并通过823/0/2新门禁；新工作台正式复验已暂停，未运行或部署。** 使用 Grok4.7 high 主控，以及 Grok4.7 high 和 Devin Opus5.5 medium + Sidekick 两个 Worker；真实并行、review、delivery 和清理尚未合流。rong 本轮 Fusion 已停止且未创建原生任务。 |
 | ChatGPT 正式 v3 目录 | lihe / NUC 正式 `POST /mcp tools/list` 均 HTTP 200，实际 API3 的 18 读／17 写与 `describe` 一致，含 `transfer_file/manage_transfer`，已无 `create_task/start_task` 等旧公开动作。**用户刷新现已生效，当前宿主动作枚举为 API3 的18读/17写**，含 transfer_file/manage_transfer，已无 create_task/start_task。后续事件入口缺失须独立判定。 |
 | Work webhook、宿主唤醒和续派 | **BLOCKED，HOST_NATIVE_EVENT_ENTRYPOINT_MISSING。** lihe / NUC 正式 `initialize` 均已实际返回 `capabilities.events={}` 和 `server_event_methods=true`；普通工具目录已刷新，当前宿主仍未提供两端原生 `subscribe_to_events/update_subscription`。是否正确调用授权 `events/list` 以及事件扩展导入路径尚未核实，不能把缺少订阅工具写成已证明只是缓存。通用 automation webhook 发现工具的 connector_type 枚举也不含 RA，未猜造不受支持参数。未以普通业务订阅或轮询代替真实宿主回调；未在 rong 新建 automation、订阅、wakeup 或原生任务。 [正式事件发现核查](../../_shots/v602-work-v3-closeout-20261207/SERVER-EVENT-DISCOVERY-20261207.md) |
 | Windows 实机 | **BLOCKED**，缺授权实测实例；回归继续校验平台边界。本轮未增加 Windows / Android / iOS 实机验证。 |
