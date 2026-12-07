@@ -43,4 +43,4 @@ lihe 与 NUC 使用隔离 HOME、临时项目、独立 loopback 端口、临时 
 | NUC 两种原生 Driver 和真实工具调用 | `/home/oem/atest/ra-agent-workspace/ra-stage-c-isolated/_shots/kernel-phase-c/{agy,claude}/` |
 | NUC 真实 Driver Host 故障证据 | `/home/oem/atest/ra-agent-workspace/ra-stage-c-isolated/_shots/kernel-phase-c/host-fault/fault-results.json` |
 
-阶段 C 交付为候选构建和隔离实机证据。lihe 和 NUC 的正式源码仍为 B3 `dfab9d57`。本轮代码、文档和证据属于阶段 C。
+以上为首个候选的隔离验收。lihe 和 NUC 已通过阶段 C 正式灰度，最新提交和实机证据见 [阶段 C 正式灰度](kernel-phase-c-formal-gray.md)。

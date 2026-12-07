@@ -518,7 +518,7 @@ B3 将 Task 对象组一次性迁入独立内核账本，并让内核按各来�
 
 ### 阶段 C：收敛会话、任务与原生 Driver
 
-候选实现及隔离实机证据见 [阶段 C 候选验收](kernel-phase-c.md)。MCP、PWA 和 Fusion 共用会话身份和写入范围，六个原生 Driver 保持原生能力。Claude Agent SDK 由 relay 按需启动独立 Node Driver Host，内核继续负责 B3 的 Task 账本及席位仲裁。
+候选实现及隔离实机证据见 [阶段 C 候选验收](kernel-phase-c.md)。 lihe 与 NUC 的正式结果见 [阶段 C 正式灰度](kernel-phase-c-formal-gray.md)。MCP、PWA 和 Fusion 共用会话身份和写入范围，六个原生 Driver 保持原生能力。Claude Agent SDK 由 relay 按需启动独立 Node Driver Host，内核继续负责 B3 的 Task 账本及席位仲裁。
 
 - 把入口中的共享执行语义移入统一服务。
 - 现有成熟 Driver 通过契约接入；依赖 SDK 的部分作为独立 Driver Host 运行。

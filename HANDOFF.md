@@ -1,12 +1,12 @@
 # Remote Agent 当前交接
 
-## 原生运行时重构 · 阶段 C 候选验收
+## 原生运行时重构 · 阶段 C 正式灰度通过
 
-候选分支 `refactor/kernel-phase-c` 基于 B3 收尾 `a193360c`。产品 SHA-256 `887a69681c03714bbe8e939519f9612466fc49b97fc87d815e1f52c22177a581`。会话身份、原生回执、容量去重和 Fusion binding 清理已使用共享逻辑，Claude SDK 已移入独立 Node Driver Host。
+2026-12-08（UTC+8），lihe 和 NUC 均正式运行 `1bc6e6daeea772dbf3cc6049530b907fdaef75b5`，产品 SHA-256 `1ed38e827bcc7ff2294546ad5a0217dcf5f8a38a3703293c5b70702f58bac46f`。两台 3939 正常，保留 B3 原账本存储代次。lihe 于 06:04:21.586 确认灰度，16,426 个对象一致。NUC 于 06:06:08.737 确认灰度，3,752 个对象一致。灰度采样中影子差异和观察到的重复派发均为 0。
 
-lihe 与 NUC 的隔离环境覆盖六种真实 Driver 的新建、复用和运行中取消。Codex、Claude、AGY 的原生审批通过。核对 21 个唯一原生消息 ID 和 21 对同 ID 的 MCP／PWA 终态事件，最终影子差异和观察到的重复派发均为 0。真实 Claude Fusion 工具调用通过。隔离 Host 被杀后保留原任务为待对账，后续任务由新 Host 完成。
+lihe 核对正式 PWA 与 MCP 复用同一 Codex 会话、活跃时一个席位、按原轮次取消及重连回读。NUC 核对 Claude 审批和取消、AGY 只读冒烟、Claude Fusion 工具回执及双工作台并行时的精确停止。真实 Driver Host 故障用例保留原 Task 和原生消息，下一条原生 ACK 用时 10.448 秒。新建 Fusion 的会话 UUID 和工作台停止的原生轮次识别已修复，相关测试会话已归档或关闭。
 
-全量回归 865 PASS / 0 FAIL，静态检查全通过。详细用例、故障证据和适用范围见 [阶段 C 候选验收](docs/refactor/kernel-phase-c.md)。正式 lihe 和 NUC 仍运行 B3 `dfab9d57`。
+全量回归 867 PASS / 0 FAIL，静态检查全通过。详见 [阶段 C 正式灰度](docs/refactor/kernel-phase-c-formal-gray.md) 和 [阶段 C 隔离验收](docs/refactor/kernel-phase-c.md)。阶段 D 待启动。
 
 ## 原生运行时重构 · B3 收尾通过
 
