@@ -1,6 +1,6 @@
 # B2 正式部署追溯与压测（2026-12-07）
 
-按顺序执行。第一步通过。第二步触发影子差异停止条件，lihe 已回退为 relay 写权。第三步未开始，NUC 和 sysu 未部署。
+按顺序执行。第一步通过。第二步初测触发停止条件，lihe 按规则回退。用户确认这类跨时点席位差异可以继续核验，第二步补测已通过。下文保留两次回退及复测的时间线。
 
 ## lihe 正式部署追溯
 
@@ -8,7 +8,7 @@
 
 切换前产品 SHA-256 为 `f07ca147bf5e37af49e28bd2fc7941a35b68d13a402c695885189e2abd34ba9b`，差异涉及六个 PWA 样式和静态资源文件。旧工作区及暂存状态保存在 Git 引用 `refs/ra-deploy/lihe-pre-67258409`。relay 在零活动 Task 时重启，PID 变为 `4002040`，六项静态检查通过。kernel PID、启动代次和 cutover 状态文件保持一致，压测开始前为 kernel 模式。回退后正式目录仍为该提交，工作区干净。
 
-## lihe 正式压测
+## lihe 正式压测首轮
 
 任务仅使用 `~/atest/ra-b2-readonly-load-20261207` 合成项目中的两个只读文件。文件清单及 SHA-256 前后一致。OpenCode 在无仓库元数据的目录中原生会话创建超时，给临时项目复制了另一合成项目的空 Git 元数据，并重新设为只读。OpenCode 后续实际使用 1.18.4 免费模型，独立临时服务已停止。
 
@@ -31,7 +31,7 @@
 
 两次恢复期间 relay PID 和切换状态均未变。
 
-## 影子差异与回退
+## 首轮影子差异与回退
 
 21:30:02.243（UTC+8）的自动影子检查中，两侧各有 15,119 个对象，账本读取错误为 0。唯一差异为 Devin Task `9a9b4e06-d0d7-4df3-94ba-4617ba8df2df` 的席位占用。内核盘点把它记为 `RUNNING` 并占席，relay 的即时席位视图已无该 Task，总占用为 4 对 3。Task 的完成更新时间比报告时间早 143 毫秒，状态诊断记录的完成转换比报告早 40 毫秒。时间线符合任务结束跨过两个采样点的情况。该解释保留为待复现假设。
 
@@ -40,3 +40,30 @@
 回退后首个 `kernel_gray_status`（21:31:42.492 UTC+8）显示 `mode=relay`、`cutover_at=null`、kernel 可用。relay 持有 Task 443、Operation 8,407、请求键 6,283，kernel 三类均为 0。最近 24 小时影子差异 1，重复派发计数 0，kernel 当前用户服务激活周期重启 3 次，其中两次来自本轮。各驱动 kernel Task 均为 0，账本读取问题为 0。NUC 压测与灰度未启动，没有采集 NUC 状态。
 
 证据在 `_shots/kernel-phase-b2-gray/load/`，包括 `checkout.log`、`sigkill-running.json`、`sigkill-queued.json`、`failed-shadow.json`、`safety-stop.json`、`lihe-task-summary.json`、`divergence-and-unconfirmed-traces.json` 和完整 `lihe-final-status.json`。
+
+## lihe 正式续测
+
+首次恢复后又捕获一条 Devin Task 跨时点差异。先读到的 relay 账本为 `RUNNING`，后读到的 kernel 账本已经为 `COMPLETED`，最终两侧席位相同。该 Task 更新时间早于报告 249 毫秒，稳定复读两侧一致。第二次保护回退校验合并 4 Task、5 Operation、5 请求键。在核验该差异属于同类采样后，21:40:19.506（UTC+8）重新切换。仅在观测到明确状态转换、同一记录稳定复读无差异时，才将样本归为采样差异。不能解释的差异和重复派发仍触发回退。
+
+| 驱动 | 原生模型和档位 | 有效 Task | COMPLETED | CANCELLED | 唯一原生消息 ID |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Codex | `gpt-6.2-sol / low` | 15 | 13 | 2 | 15 |
+| Cursor | Auto，原生值 `default` | 15 | 15 | 0 | 15 |
+| Devin | SWE-2，独立原生推理值 Medium | 15 | 15 | 0 | 15 |
+| OpenCode | 免费 `opencode/big-pickle` | 15 | 14 | 1 | 15 |
+
+每个驱动均核对了一次原生会话复用。Codex 单次批准 `cat corpus/detail.txt`，原生回执 `CONFIRMED`，任务完成。OpenCode 15 条原生用户消息和对应 Prompt 在实际历史中各出现一次。合计 64 条账本记录，包含上表 60 个有效 Task，以及上文已对账、无原生消息的 4 个前置失败或未确认记录。没有新遗留的未确认派发。两次 SIGKILL 用例沿用首轮已验证的 1.238 秒和 1.376 秒。
+
+最终稳定盘点两侧各 15,314 个对象，席位 0 对 0，差异 0，观察到的重复派发 0。只读项目两份文件的路径和 SHA-256 完整保持。临时 OpenCode 后端已经停止。
+
+21:47:38.285（UTC+8）的 lihe 状态为 `kernel` 模式，relay 持有 447 Task、8,437 Operation、6,313 请求键，kernel 三类各 39。kernel Task 按驱动为 Codex 6、Cursor 11、Devin 11、OpenCode 11。原始 24 小时报告保留 2 次采样差异，最新采样零差异，账本读取问题 0。重启计数 3，含上次灰度的 1 次及本轮 2 次。
+
+原始证据在 `_shots/kernel-phase-b2-gray/load/resume/` 与 `resume2/`。续测验收文件为 `resume2/lihe-acceptance.json` 和 `resume2/lihe-final-kernel-status.json`。
+
+## NUC 正式部署验证
+
+切换前 NUC 原 relay 为 `ra-nuc-relay-v590-fixed.service`、PID 1533571、启动代次 `9d4da914267149e89a6a570c555be797`。Claude SDK 认证就绪，AGY ACP 能力探测显示可创建会话。按用户更新，本轮 NUC Claude 用例上限为 5 个，AGY 沿用现有原生模型。
+
+通过配对传输取得 `672584091550542ec7adb749d1e13c53b450eeec` 对应的浅工作树，包 SHA-256 `83686f39687a568a94eeb163cb8a6f65710d422eb914127fc1d484a0504075bd`。预检产品指纹与 lihe 相同，六项静态检查通过。部署前账本文件 4,898 个，清单 SHA-256 `324fed58c7bb49d3dbe0c6bad5465334083b4f9bc6c38214065a7240194fd232`；可盘点对象 3,331 个，读取问题 0。NUC 原证据目录为 `/home/oem/atest/ra-agent-workspace/ra-b2-nuc-gray-20261207/`。
+
+独立 systemd 用户部署任务接管切换后，NUC 正式 MCP 返回内部错误，外部健康和 MCP URL 均返回 HTTP 502，已配对的备用路径也未读到确认。部署脚本要求确认后才保留新源目录，并配置失败或超时自动恢复旧目录和原服务。没有确认回执，NUC 自动回退结果待核验。未发起 NUC cutover、正式回退演练和任务测试，未采集 NUC 灰度状态。lihe 仍处于内核写权，sysu 未部署。
