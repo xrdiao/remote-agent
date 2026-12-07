@@ -1,15 +1,32 @@
 // Compatibility entry points for RA MCP/Hub. The resolver owns dispatch;
 // legacy transport code stays behind the Task Adapter binding.
+import fs from 'node:fs';
+import { localFilePath, samePath } from '../../../lib/platform.mjs';
+import { mcpOverviewSnapshot } from '../../overview.mjs';
 import { withSessionMutation } from '../../session/mutation.mjs';
 import { compatibilityReport } from '../../drivers/compatibility.mjs';
 import { currentTaskDiagnostic, diagnosticEvent, taskDiagnostic, withTaskDiagnostic } from '../../agent/task-diagnostics.mjs';
 import { AGENT_REGISTRY } from '../../agents/registry.mjs';
-import { executionAgentIds, taskAddressCapability } from '../../agents/definitions.mjs';
+import { executionAgentIds, hasTaskAddress, taskAddressCapability } from '../../agents/definitions.mjs';
 import { TaskAdapterError, hasExactEvidence, sameBinding, taskBinding } from '../../agent/task-adapter.mjs';
 import { taskContext } from './task-adapter.mjs';
 import { readDesktopCatalog } from '../../drivers/shared/desktop-task-runtime.mjs';
+import { workspaceAllowsSession } from './workspace.mjs';
 
 export const nativeTaskLedger = app => AGENT_REGISTRY[app]?.task?.ledger;
+
+export async function resolveSessionWindow(device, { app, thread_id, project_path }) {
+  const project = project_path && fs.realpathSync(localFilePath(project_path));
+  const sessionSnapshot = () => mcpOverviewSnapshot(device.id, app, { threadId: thread_id, allowSession: workspaceAllowsSession });
+  const sessions = await listNativeSessions(device, { app, project_path: project }, {
+    auth: { scope: 'ra:read', allowSession: workspaceAllowsSession }, sessionSnapshot,
+  });
+  const windows = new Set(sessions.filter(row => row.app === app && row.threadId === thread_id && !row.host
+    && workspaceAllowsSession(row) && (!project || row.workspace && samePath(localFilePath(row.workspace), project)))
+    .map(row => row.windowId).filter(window => window && hasTaskAddress(app, window, thread_id)));
+  if (windows.size !== 1) throw Error('session_not_found_or_ambiguous');
+  return windows.values().next().value;
+}
 
 const wire = (value, project) => value && (Object.hasOwn(value, 'legacy') ? value.legacy : project(value));
 const sessionRow = ref => ({

@@ -93,6 +93,8 @@ export function archiveOperationReceipt(id, row, taskSettled) {
 
 function validBinding(row) {
   if (!object(row) || !operationId.test(row.id) || !hex.test(row.fingerprint)) invalid();
+  if (row.window_id !== undefined && (typeof row.window_id !== 'string' || !row.window_id.length
+      || row.window_id.length > 2048 || row.window_id.includes('\0'))) invalid();
   return row;
 }
 

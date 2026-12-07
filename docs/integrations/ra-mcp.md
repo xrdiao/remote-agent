@@ -211,7 +211,9 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 
 `list_sessions` 保留无参调用和 `sessions` 数组，优先返回有最新活动时间的已授权本机会话。`app` 按 Agent 筛选，`active_only: true` 仅返回运行中或待确认的会话，`workspace` 按目录边界匹配项目及其子目录。`limit` 为 1–150，默认 150。保持配对、过滤条件和页大小一致，将 `next_cursor` 原样传作下一页的 `cursor`。`next_cursor: null` 表示读完。目录成员或排序变化导致 `session_cursor_stale` 时，从第一页重新遍历。
 
-`read_session`、`manage_session`、`send_message` 和会话设置等动作允许同时传 `window_id` 与 `project_path`。窗口标识继续决定传输归属，所传项目路径必须与原生会话一致。需要项目路径的后台或桌面传输仍须传入该字段。请沿用 `list_sessions` 返回的会话标识。
+`read_session` 和 `set_session_setting` 可用 `app`、`thread_id` 与该传输所需的 `project_path` 寻址。Codex 的后台窗口由注册表确定。存在多个窗口传输时，中继按授权目录和原生线程查找唯一窗口。无法确认唯一窗口时，按错误中的 `list_sessions` 建议查找精确 `window_id`，再保留原视图、设置类别和线程。显式窗口仍决定传输归属。所传项目路径必须与原生会话一致。
+
+设置优先使用 `read_session(view:"settings", kind:...)` 返回的原生 `items[].value`。速度也接受唯一候选的显示标签，大小写不影响标签匹配。例如原生返回 `label:"Standard"` 和 `value:"default"` 时，`standard` 与 `default` 选中同一档位。多个候选匹配时拒绝操作。已绑定的写入继续沿原请求 ID 查回执。根据信息修正参数后发起新的写入时，使用新的 `client_request_id`。
 
 Codex、Cursor、Devin 的 `read_session` 返回所选会话的结构化 `messages`，按原生顺序从旧到新排列，每条含 `id`、`role`（`user`、`assistant` 或 `status`）和 `text`。单页最多 30 条，可传 `limit` 缩小页面。将 `next_before` 原样传给同一会话的 `before` 读取更早一页。游标所指消息离开近期窗口时，重新读取第一页。
 

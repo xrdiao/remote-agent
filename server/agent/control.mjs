@@ -6,7 +6,7 @@ import { ConversationRef, isBackendBinding } from '../session/binding.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
 import { helpersCall } from '../page/build.mjs';
 import { rememberRoutingSettings } from './task-routing.mjs';
-import { nativeSettingUnavailable, nativeSettingValue } from './setting-feedback.mjs';
+import { nativeSettingChoice, nativeSettingValue } from './setting-feedback.mjs';
 
 // Shared by phone Session dispatch and structured clients. Selection, ownership,
 // serialization and window leases remain in Session.handle.
@@ -100,11 +100,7 @@ export async function readAgentSetting(session, kind, events, requestId) {
 
 export async function setAgentSetting(session, kind, value, events, requestId, normalize) {
   const before = await readAgentSetting(session, kind, events, requestId);
-  const candidates = before.items.filter(item => !item.disabled && (item.value === value || item.label === value
-    || normalize && (normalize(item.value) === normalize(value) || normalize(item.label) === normalize(value))
-    || kind === 'fast' && (value === 'on' && item.icon === 'fast' || value === 'off' && item.id === null)));
-  if (candidates.length !== 1) throw nativeSettingUnavailable(kind, before.items);
-  const [choice] = candidates;
+  const choice = nativeSettingChoice(kind, before.items, value, normalize);
   try {
     await executeAgentControl(session, { action: 'set_setting', kind, label: choice.label,
       name: choice.id == null ? '' : String(choice.id), requestId });

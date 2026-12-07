@@ -1,7 +1,8 @@
 import { toolPayload } from '../../../lib/mcp-tool-result.mjs';
 import WebSocket from 'ws';
 import { computerId } from '../../../lib/auth.mjs';
-import { forwardedToolDefinitions, dispatchCompact, hasControl, isReceiptAction, forwardedParameterFailure, forwardedControlIdentity } from './compact.mjs';
+import { forwardedToolDefinitions, dispatchCompact, hasControl, isReceiptAction, forwardedParameterFailure,
+  forwardedControlIdentity, forwardedSessionFailure, resolveForwardedSessionAddress } from './compact.mjs';
 import { validHubRequestId } from '../../hub/protocol.mjs';
 
 const protocolVersion = 1;
@@ -58,14 +59,19 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
     const failure = forwardedParameterFailure(action, params);
     if (failure) return { ...reply, result: failure, preflight_rejected: true };
     try {
+      const session = await resolveForwardedSessionAddress(action, params, access);
       let transfer;
       if (action === 'transfer_file') {
         const { prepareAgentTransfer } = await import('../../http/transfer/agent.mjs');
         transfer = await prepareAgentTransfer({ device: access.device, pairedHub, args: params, authorized, signal });
       }
       if (!authorized()) return reject('authentication_required');
-      return { ...reply, canonical_input: forwardedControlIdentity(action, params, transfer) };
+      return { ...reply, canonical_input: forwardedControlIdentity(action, params, transfer, session),
+        ...(session.window_id !== undefined && session.window_id !== params.window_id && { window_id: session.window_id }) };
     } catch (error) {
+      if (!authorized()) return reject('authentication_required');
+      const sessionFailure = forwardedSessionFailure(action, params, error);
+      if (sessionFailure) return { ...reply, result: sessionFailure, preflight_rejected: true };
       const { publicErrorCode } = await import('./errors.mjs');
       return reject(publicErrorCode(error));
     }

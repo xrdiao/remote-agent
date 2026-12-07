@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { nativeSettingValue } from '../../agent/setting-feedback.mjs';
 import { publicErrorCode } from './errors.mjs';
 
 export const taskWrites = new Set(['submit_task', 'create_task', 'start_task', 'cancel_task', 'reconcile_task', 'retry_task', 'approve_task']);
@@ -41,16 +43,24 @@ function taskDetails(task) {
   return result;
 }
 
+function settingsView(data) {
+  if (data?.kind !== 'fast' || !Array.isArray(data.items) || !Array.isArray(data.fast?.items)) return data;
+  const { items, ...fast } = data.fast;
+  const nativeItems = items.map(item => ({ ...item, value: item.value ?? nativeSettingValue(item) }));
+  return isDeepStrictEqual(data.items, nativeItems) ? { ...data, fast } : data;
+}
+
 export function presentReceipt(row, detail) {
   const { id: operation_id, name: operation, hash, device, task_id, result, current_task,
     observed_receipt, current_transfer, ...fields } = row;
   const state_source = row.original_receipt ? 'reconciled_operation_receipt' : 'operation_receipt';
   const displayed = row.state === 'STARTED' ? { ...fields, state: 'UNKNOWN', error: 'unconfirmed_outcome' } : fields;
   const base = detail ? { operation_id, operation, state_source, ...displayed }
-    : { operation_id, operation, state_source, ...pick(displayed, ['state', 'at', 'completedAt', 'computer_id', 'device_id', 'hint', 'candidates', 'original_receipt']),
+    : { operation_id, operation, state_source, ...pick(displayed, ['state', 'at', 'completedAt', 'computer_id', 'device_id', 'hint', 'candidates', 'original_receipt', 'setting_feedback']),
       ...errorView(displayed) };
   const id = task_id || result?.task_id;
   let snapshot = result;
+  if (operation === 'set_session_setting') snapshot = settingsView(result);
   if (result?.task_id) {
     snapshot = !taskWrites.has(operation) ? { ...result }
       : detail ? taskDetails(result) : taskView(result, receiptKeys);
@@ -76,6 +86,7 @@ export function presentReceipt(row, detail) {
 }
 
 export function presentResult(action, data, detail) {
+  if (action === 'read_session' && data.kind === 'fast') return settingsView(data);
   if (detail && action === 'get_task') {
     return taskDetails(data);
   }

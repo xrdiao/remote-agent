@@ -2,6 +2,20 @@ const kinds = new Set(['model', 'effort', 'fast', 'permission']);
 
 export const nativeSettingValue = ({ id, label }) => id === null ? 'default' : String(id ?? label);
 
+export function nativeSettingChoice(kind, items, value, normalize) {
+  const label = value.toLowerCase();
+  const matches = items.filter(item => {
+    if (item.disabled) return false;
+    const native = item.value ?? nativeSettingValue(item);
+    const display = typeof item.label === 'string' ? item.label : undefined;
+    return native === value || display === value || kind === 'fast' && display?.toLowerCase() === label
+      || normalize && (normalize(native) === normalize(value) || display && normalize(display) === normalize(value))
+      || kind === 'fast' && (value === 'on' && item.icon === 'fast' || value === 'off' && item.id === null);
+  });
+  if (matches.length !== 1) throw nativeSettingUnavailable(kind, items);
+  return matches[0];
+}
+
 export function settingFailureDetails(kind, items) {
   if (!kinds.has(kind)) return undefined;
   const details = { kind, use_native_value: true };

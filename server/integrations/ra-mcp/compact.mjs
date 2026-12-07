@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { REQUEST_BINDING_DIR, readClientRequestBinding, archiveClientRequestBinding } from './operation-archive.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { definitions, eventActions, checkArgs, acceptsClientRequestId, clientRequestIdSchema, detail, internalActions, phoneNames, transferActions } from './schemas.mjs';
+import { definitions, eventActions, checkArgs, acceptsClientRequestId, clientRequestIdSchema, declaredSessionAddress, detail,
+  internalActions, needsSessionWindow, phoneNames, publicSessionSchema, transferActions, usesImplicitSessionAddress } from './schemas.mjs';
 import { isWindowlessTask } from '../../agents/definitions.mjs';
 import { publicErrorCode } from './errors.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
@@ -45,8 +46,8 @@ function schemaFor(def) {
   if (submit) required = required.filter(key => key !== 'app' && key !== 'project_path');
   if (def.name === 'get_task') properties.wait_ms = wait;
   if (taskWrites.has(def.name)) properties.detail = detail;
-  return { ...input, properties, required,
-    ...(submit && { allOf: [{ anyOf: [{ required: ['app', 'project_path'] }, { required: ['continue_task_id'] }] }] }) };
+  return publicSessionSchema(def.name, { ...input, properties, required,
+    ...(submit && { allOf: [{ anyOf: [{ required: ['app', 'project_path'] }, { required: ['continue_task_id'] }] }] }) });
 }
 
 const actionDescriptions = publicDefinitions.map(def => ({
@@ -146,13 +147,16 @@ const quickCalls = [
     { action: 'subscribe', project_path: '<project path>' }],
   ['Read task state and terminal output or pending native approval', 'get_task', { task_id: '<task_id>' }],
   ['Read bounded output. Repeat with if_version to skip unchanged text', 'read_task_output', { task_id: '<task_id>' }],
-  ['Read a Codex native history page. Use its next_before for earlier messages', 'read_session',
-    { app: 'codex', window_id: 'backend', thread_id: '<thread_id>', limit: 10 }],
+  ['Read a native session view. Settings takes kind. For older history, use next_before', 'read_session',
+    { app: 'codex', project_path: '<project path>', thread_id: '<thread_id>', view: 'settings', kind: 'fast' }],
   ['Recover the original receipt and linked task ledger state', 'operation_status',
     { action: '<original control action>', client_request_id: '<original request ID>' }],
 ];
 
 const quickExamples = {
+  set_session_setting: [{ goal: 'Set a native session setting using the value from read_session(view=settings)',
+    params: { app: 'codex', project_path: '<project path>', thread_id: '<thread_id>', kind: 'fast',
+      value: '<native value>', client_request_id: '<new stable request ID>' } }],
   submit_task: [
     { goal: 'Submit new work or reuse a matching idle session', params: { app: 'codex', project_path: '<project path>',
       prompt: '<goal and acceptance>', client_request_id: '<new stable request ID>' } },
@@ -310,19 +314,32 @@ function lookupOperationId(access, action, clientRequestId) {
   }
 }
 
-function reserveRequestId(access, action, clientRequestId, args, options) {
-  const { operation_id: proposed, ...parameters } = args;
-  if (!clientRequestId) return proposed;
-  const fingerprint = createHash('sha256').update(JSON.stringify([
-    options.transferIntent ? { ...parameters, source_path: options.transferIntent.source_path,
-      destination_path: options.transferIntent.destination_path } : parameters, ...(taskActions.has(action) ? [options.sessionPolicy, options.continuation ?? null] : []),
+function requestFingerprint(action, { operation_id, ...parameters }, { transferIntent, sessionPolicy, continuation } = {}) {
+  return createHash('sha256').update(JSON.stringify([
+    transferIntent ? { ...parameters, source_path: transferIntent.source_path,
+      destination_path: transferIntent.destination_path } : parameters, ...(taskActions.has(action) ? [sessionPolicy, continuation ?? null] : []),
   ])).digest('hex');
+}
+
+function requestConflict(saved) {
+  throw Object.assign(Error('operation_id_conflict'), { operationId: saved.id });
+}
+
+function settingRequestBinding(access, action, clientRequestId) {
+  if (action !== 'set_session_setting') return undefined;
+  try { return readClientRequestBinding(requestBindingPath(access, action, clientRequestId)); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
+function reserveRequestId(access, action, clientRequestId, args, options) {
+  const proposed = args.operation_id;
+  if (!clientRequestId) return proposed;
+  const fingerprint = requestFingerprint(action, args, options);
   const target = requestBindingPath(access, action, clientRequestId);
   const directory = path.dirname(target);
   const binding = () => {
     const saved = readClientRequestBinding(target);
-    if (saved.fingerprint !== fingerprint)
-      throw Object.assign(Error('operation_id_conflict'), { operationId: saved.id });
+    if (saved.fingerprint !== fingerprint) requestConflict(saved);
     return saved.id;
   };
   try { return binding(); }
@@ -330,7 +347,9 @@ function reserveRequestId(access, action, clientRequestId, args, options) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const tmp = target + '.' + randomUUID() + '.tmp';
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ id: proposed, fingerprint }), { mode: 0o600, flag: 'wx' });
+    const record = { id: proposed, fingerprint,
+      ...(action === 'set_session_setting' && args.window_id && { window_id: args.window_id }) };
+    fs.writeFileSync(tmp, JSON.stringify(record), { mode: 0o600, flag: 'wx' });
     try { fs.linkSync(tmp, target); }
     catch (error) {
       if (error.code === 'EEXIST') return binding();
@@ -357,18 +376,55 @@ function validateDetail(params) {
   if (params.detail !== undefined && typeof params.detail !== 'boolean') fail('invalid_detail', ['detail']);
 }
 
-function parameterFeedback(error, code, action, inputSchema) {
+const sessionAddressErrors = new Set(['invalid_window_id', 'session_not_found_or_ambiguous',
+  'session_not_found_or_remote', 'native_session_missing', 'native_window_project_ambiguous', 'binding_mismatch', 'task_project_mismatch']);
+
+function sessionParameterFeedback(action, params, code, schema, bound = false) {
+  if (!usesImplicitSessionAddress(action) || !obj(params)) return {};
+  const usable = Object.fromEntries(Object.entries(params).filter(([key, value]) => {
+    if (!Object.hasOwn(schema.properties, key)) return false;
+    const field = schema.properties[key];
+    if (field.type === 'integer') return Number.isInteger(value) && value >= field.minimum && value <= field.maximum;
+    if (field.type === 'boolean') return typeof value === 'boolean';
+    return typeof value === 'string' && value.length >= (field.minLength ?? 0) && value.length <= (field.maxLength ?? Infinity)
+      && !value.includes('\0') && (!field.enum || field.enum.includes(value)) && (!field.pattern || new RegExp(field.pattern).test(value));
+  }));
+  const fixAddress = sessionAddressErrors.has(code);
+  const next_call = fixAddress && usable.app ? { name: 'ra_read', arguments: { action: 'list_sessions',
+    params: { app: usable.app, ...(usable.project_path && { workspace: usable.project_path }) } } } : undefined;
+  const example = { ...usable };
+  if (fixAddress) example.window_id = '<exact window_id from list_sessions>';
+  if (bound) example.client_request_id = '<new stable request ID>';
+  if (code === 'native_setting_not_available' && action === 'set_session_setting')
+    example.value = '<native value from read_session>';
+  if (action === 'read_session') {
+    if (example.kind && !example.view) example.view = 'settings';
+    if (example.view === 'settings') example.kind ??= '<native setting kind>';
+    else delete example.kind;
+    if (example.view && example.view !== 'history') {
+      delete example.before;
+      delete example.limit;
+    }
+  }
+  for (const key of schema.required) example[key] ??= `<${key}>`;
+  return { example: { action, params: example }, ...(next_call && { next_call }) };
+}
+
+function parameterFeedback(error, code, action, inputSchema, params) {
   const field = code.startsWith('invalid_') ? code.slice(8) : '';
   const fields = error.fields || (inputSchema && Object.hasOwn(inputSchema.properties, field) ? [field] : []);
   const parameterProblem = code.startsWith('invalid_') || code === 'missing_required_argument' || code === 'client_request_id_required';
-  const recipe = parameterProblem && inputSchema && quickCalls.find(([, candidate]) => candidate === action);
+  const session = (parameterProblem || sessionAddressErrors.has(code) || code === 'native_setting_not_available')
+    && inputSchema && sessionParameterFeedback(action, params, code, inputSchema);
+  const recipe = parameterProblem && inputSchema && !session?.example && quickCalls.find(([, candidate]) => candidate === action);
   return {
     ...(fields.length ? { fields } : {}),
     ...((code === 'missing_required_argument' || code === 'client_request_id_required') && { missing_fields: fields }),
     ...error[feedback],
     ...(inputSchema && parameterProblem && { action }),
     ...(recipe?.[2] && { example: { action, params: recipe[2] } }),
-    ...(parameterProblem && !recipe && inputSchema && { next_action: 'describe', action }),
+    ...(parameterProblem && !recipe && !session?.example && inputSchema && { next_action: 'describe', action }),
+    ...session,
   };
 }
 
@@ -378,14 +434,61 @@ export function forwardedParameterFailure(action, params) {
   try {
     parameterError(inputSchema, params);
     validateDetail(params);
+    if (usesImplicitSessionAddress(action)) {
+      const def = byAction.get(action);
+      const args = definitionArgs(def, params);
+      if (!def.annotations.readOnlyHint) args.operation_id = randomUUID();
+      checkArgs(def, args, { deferSessionAddress: true });
+    }
     if (action === 'operation_status') {
       checkArgs(byAction.get(action), params);
       if (params.client_request_id !== undefined && !isReceiptAction(params.action)) fail('invalid_receipt_reference');
     }
   } catch (error) {
     const code = publicErrorCode(error);
-    return toolResult({ error: code, ...parameterFeedback(error, code, action, inputSchema) }, true);
+    return toolResult({ error: code, ...parameterFeedback(error, code, action, inputSchema, params) }, true);
   }
+}
+
+const definitionArgs = (def, input) => Object.fromEntries(Object.keys(def.inputSchema.properties)
+  .filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]));
+
+async function normalizeCallArgs(action, args, device, settingBinding) {
+  const def = byAction.get(action);
+  if (!usesImplicitSessionAddress(action)) {
+    checkArgs(def, args);
+    return normalizeMcpPaths(action, args);
+  }
+  checkArgs(def, args, { deferSessionAddress: true });
+  let addressed = declaredSessionAddress(action, normalizeMcpPaths(action, args));
+  if (needsSessionWindow(action, addressed)) {
+    if (settingBinding) {
+      if (!settingBinding.window_id) requestConflict(settingBinding);
+      addressed.window_id = settingBinding.window_id;
+    } else {
+      const { resolveSessionWindow } = await import('./native-apps.mjs');
+      addressed = { ...addressed, window_id: await resolveSessionWindow(device, addressed) };
+    }
+  }
+  // Preserve the definition order used by existing explicit-window write bindings.
+  const normalized = definitionArgs(def, addressed);
+  if (settingBinding && settingBinding.fingerprint !== requestFingerprint(action, normalized)) requestConflict(settingBinding);
+  checkArgs(def, normalized);
+  return normalized;
+}
+
+export async function resolveForwardedSessionAddress(action, params, access) {
+  if (!usesImplicitSessionAddress(action)) return params;
+  const def = byAction.get(action);
+  const binding = settingRequestBinding(access, action, params.client_request_id);
+  return normalizeCallArgs(action, { ...definitionArgs(def, params), operation_id: randomUUID() }, access.device, binding);
+}
+
+export function forwardedSessionFailure(action, params, error) {
+  if (!usesImplicitSessionAddress(action)) return undefined;
+  const code = publicErrorCode(error);
+  return toolResult({ error: code, ...(code === 'operation_id_conflict' && { operation_id: error.operationId }),
+    ...parameterFeedback(error, code, action, describedByAction.get(action).inputSchema, params) }, true);
 }
 
 // Compare intent at the receiver where the real filesystem root and platform
@@ -395,9 +498,10 @@ export function needsPathIdentity(action, params) {
     || ['path', 'project_path', 'cwd'].some(field => typeof params?.[field] === 'string');
 }
 
-export function forwardedControlIdentity(action, params, transferIntent) {
+export function forwardedControlIdentity(action, params, transferIntent, session = params) {
   const { detail, client_request_id, ...input } = params;
-  const canonical = normalizeMcpPaths(action, input);
+  const canonical = normalizeMcpPaths(action, declaredSessionAddress(action, input));
+  if (usesImplicitSessionAddress(action) && session.window_id !== undefined) canonical.window_id = session.window_id;
   if (transferIntent) {
     canonical.source_path = transferIntent.source_path;
     canonical.destination_path = transferIntent.destination_path;
@@ -523,8 +627,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     validateDetail(params);
     const respond = (payload, isError) =>
       toolResult(conditionalResult(action, presentResult(action, payload, params.detail), args), isError);
-    let args = Object.fromEntries(Object.keys(def.inputSchema.properties)
-      .filter(key => Object.hasOwn(params, key)).map(key => [key, params[key]]));
+    let args = definitionArgs(def, params);
     const clientRequestId = params.client_request_id;
     if (Object.hasOwn(params, 'client_request_id') && (typeof clientRequestId !== 'string' || !requestIdPattern.test(clientRequestId)))
       fail('invalid_client_request_id', ['client_request_id']);
@@ -545,13 +648,11 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       if (missing.length) {
         if (!params.continue_task_id) fail('missing_required_argument', missing);
         const defaults = tools.taskContinuationDefaults(access.device, params.continue_task_id);
-        const filled = { ...defaults, ...args };
-        args = Object.fromEntries(Object.keys(def.inputSchema.properties)
-          .filter(key => Object.hasOwn(filled, key)).map(key => [key, filled[key]]));
+        args = definitionArgs(def, { ...defaults, ...args });
       }
     }
-    checkArgs(def, args);
-    args = normalizeMcpPaths(action, args);
+    const settingBinding = settingRequestBinding(access, action, clientRequestId);
+    args = await normalizeCallArgs(action, args, access.device, settingBinding);
     if (!authorized()) fail('device_pairing_revoked');
     const options = { compact: true, publicCall: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
       controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall, authorizeBackground };
@@ -567,13 +668,23 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       const transfer = await import('../../http/transfer/agent.mjs');
       options.transferIntent = await transfer.prepareAgentTransfer({ device: access.device, pairedHub, args, authorized, signal });
     }
-    if (canonicalInput && canonicalInput !== forwardedControlIdentity(action, params, options.transferIntent))
+    if (canonicalInput && canonicalInput !== forwardedControlIdentity(action, params, options.transferIntent, args))
       fail('workspace_authorization_changed');
     if (!reading) {
       mayHaveReserved = true;
-      args.operation_id = id = reserveRequestId(access, action, clientRequestId, args, options);
+      args.operation_id = id = settingBinding?.id ?? reserveRequestId(access, action, clientRequestId, args, options);
     }
-    const result = ms ? await pollTask(access, args, ms, signal, authorized)
+    let result;
+    if (settingBinding) {
+      try {
+        result = await tools.runTool(access.device, access.scope, 'operation_status', { operation_id: id },
+          { ...options, receiptAction: action });
+      } catch (error) {
+        if (error.message !== 'operation_not_found') throw error;
+        if (!authorized()) fail('device_pairing_revoked');
+      }
+    }
+    result ??= ms ? await pollTask(access, args, ms, signal, authorized)
       : await tools.runTool(access.device, access.scope, action, args, options);
     if (reading) {
       if (action === 'operation_status') return toolResult(presentReceipt(safeReceipt(result), params.detail));
@@ -592,6 +703,15 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const response = presentReceipt(safeReceipt(result), params.detail);
     if (action === 'save_file' && ['expected_sha256_mismatch', 'file_changed_before_write'].includes(result.error))
       response.next_call = { name: 'ra_read', arguments: { action: 'read_file', params: { path: args.path } } };
+    if (action === 'set_session_setting' && result.state === 'FAILED') {
+      if (sessionAddressErrors.has(result.error) || result.error === 'native_setting_not_available')
+        Object.assign(response, sessionParameterFeedback(action, params, result.error, inputSchema, true));
+      if (result.error === 'native_setting_not_available' || result.error === 'native_settings_receipt_unconfirmed') {
+        const { app, window_id, project_path, thread_id, kind } = args;
+        response.next_call = { name: 'ra_read', arguments: { action: 'read_session', params: { app, window_id,
+          ...(project_path !== undefined && { project_path: params.project_path }), thread_id, view: 'settings', kind } } };
+      }
+    }
     if (result.state === 'UNKNOWN')
       response.next_call = { name: 'ra_read', arguments: { action: 'operation_status', params: { action, client_request_id: clientRequestId } } };
     return toolResult(response, failed);
@@ -626,6 +746,6 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
         ? { hint: 'Restart from the first page without cursor; keep the intended filters.' } : {}),
       ...(code === 'session_not_found_or_remote' && def?.name === 'read_session'
         ? { hint: 'Verify the native address on this computer. If the application no longer exposes the session, use read_task_output with the original task_id.' } : {}),
-      ...(!mayHaveReserved && parameterFeedback(error, code, def?.name, inputSchema)) }, true);
+      ...(!mayHaveReserved && parameterFeedback(error, code, def?.name, inputSchema, envelope?.params)) }, true);
   }
 }

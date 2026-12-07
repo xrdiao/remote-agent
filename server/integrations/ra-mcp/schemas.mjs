@@ -197,6 +197,7 @@ const addressedCapabilities = {
 const threadActions = new Set(['read_session', 'send_message', 'list_session_actions', 'manage_session',
   ...Object.keys(addressedCapabilities)]);
 export const usesSessionAddress = name => threadActions.has(name);
+export const usesImplicitSessionAddress = name => name === 'read_session' || name === 'set_session_setting';
 const windowlessRoute = app => taskTransports(agentDefinitions[app]?.task).find(route => route.windowless);
 const windowlessAliases = app => ['', ...Object.values(agentDefinitions[app]?.fusion?.routes || {})
   .filter(route => route.transport === windowlessRoute(app)?.transportId).map(route => route.windowId)];
@@ -207,6 +208,24 @@ export function sessionAddress(args) {
     || route.projectAddressedUi && path.isAbsolute(args.window_id ?? ''));
   return { windowId: alias ? undefined : args.window_id,
     projectAlias: alias && path.isAbsolute(args.window_id ?? '') ? args.window_id : undefined };
+}
+
+export function declaredSessionAddress(action, args) {
+  if (!usesImplicitSessionAddress(action) || args.window_id !== undefined) return args;
+  const routes = taskTransports(agentDefinitions[args.app]?.task);
+  return routes.length === 1 && routes[0].windowId ? { ...args, window_id: routes[0].windowId } : args;
+}
+
+export function needsSessionWindow(action, args) {
+  return usesImplicitSessionAddress(action) && args.window_id === undefined && !isWindowlessTask(args.app);
+}
+
+export function publicSessionSchema(action, schema) {
+  if (!usesImplicitSessionAddress(action)) return schema;
+  const apps = windowedAppIds.filter(app => !isWindowlessTask(app));
+  return { ...schema, properties: { ...schema.properties, window_id: { ...schema.properties.window_id,
+    description: 'Omit for an unambiguous native session. Keep the exact window from list_sessions for a desktop session with ambiguous ownership.' } },
+  oneOf: [...schema.oneOf, { properties: { app: { enum: apps } }, not: { required: ['window_id'] }, required: [] }] };
 }
 for (const { name, inputSchema } of definitions) {
   if (!threadActions.has(name)) continue;
@@ -241,7 +260,7 @@ export const internalActions = new Set([
 ]);
 export const transferActions = new Set(['transfer_file', 'manage_transfer']);
 
-export function checkArgs(def,args) {
+export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
   if(!args||typeof args!=='object'||Array.isArray(args))throw Error('invalid_args');
   if(Object.keys(args).some(k=>!Object.hasOwn(def.inputSchema.properties,k)))throw Error('invalid_args');
   if (def.name === 'operation_status' && (args.operation_id !== undefined ? args.client_request_id !== undefined
@@ -276,7 +295,7 @@ export function checkArgs(def,args) {
   if (def.name === 'read_task_diagnostics' && Boolean(args.task_id) === Boolean(args.operation_id))
     throw Error('invalid_diagnostic_selector');
   if (def.name === 'send_message' && !agentDefinitions[args.app]?.task?.imageOnlyInput && !args.message.trim()) throw Error('invalid_message');
-  if (threadActions.has(def.name)) {
+  if (threadActions.has(def.name) && !deferSessionAddress) {
     const { windowId } = sessionAddress(args);
     if (isWindowlessTask(args.app, windowId)) {
       if (!args.project_path) throw Error('invalid_project_path');

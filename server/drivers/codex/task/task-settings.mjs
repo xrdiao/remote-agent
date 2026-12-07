@@ -1,4 +1,4 @@
-import { nativeSettingUnavailable } from '../../../agent/setting-feedback.mjs';
+import { nativeSettingChoice, nativeSettingUnavailable } from '../../../agent/setting-feedback.mjs';
 
 export async function preflightCodexCreate(task, { readConfig, readModels, readSpeed }) {
   if (!task.model && !task.effort && !task.fast) return;
@@ -16,12 +16,7 @@ export async function preflightCodexCreate(task, { readConfig, readModels, readS
   if (effort && Array.isArray(selected.supportedReasoningEfforts)
       && !selected.supportedReasoningEfforts.some(item => item.reasoningEffort === effort))
     throw nativeSettingUnavailable('effort', selected.supportedReasoningEfforts.map(item => ({ value: item.reasoningEffort })));
-  if (task.fast) {
-    const options = await readSpeed(selected);
-    const matching = options.filter(item => item.label === task.fast || (item.id ?? 'default') === task.fast
-      || task.fast === 'on' && item.icon === 'fast' || task.fast === 'off' && item.id === null);
-    if (matching.length !== 1) throw nativeSettingUnavailable('fast', options);
-  }
+  if (task.fast) nativeSettingChoice('fast', await readSpeed(selected), task.fast);
 }
 
 export async function readCodexRoutingSettings(backend, id, diagnostic) {

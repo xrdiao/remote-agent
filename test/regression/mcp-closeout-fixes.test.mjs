@@ -1,11 +1,65 @@
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createServer, request } from 'node:http';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
-import { relayToolDefinitions } from '../../server/integrations/ra-mcp/compact.mjs';
+import { addDevice, DATA_DIR } from '../../lib/auth.mjs';
+import { nativeSettingChoice } from '../../server/agent/setting-feedback.mjs';
+import { preflightCodexCreate } from '../../server/drivers/codex/task/task-settings.mjs';
+import { dispatchCompact, relayToolDefinitions } from '../../server/integrations/ra-mcp/compact.mjs';
 import { DISCOVERY_META } from '../../server/integrations/ra-mcp/protocol.mjs';
 import { phoneNames } from '../../server/integrations/ra-mcp/schemas.mjs';
-import { configuredMcpPhones, createRemoteMcpServer, mcpPhonesDiagnostic } from '../../server/integrations/ra-mcp/server.mjs';
+
+const project = fs.mkdtempSync(path.join(process.env.RA_MCP_TEST_ROOT, 'closeout-project-'));
+const thread = 'closeout-native-thread';
+const speed = [{ id: null, label: 'Standard', checked: true }, { id: 'priority', label: 'Fast', checked: false }];
+const speedPayload = { kind: 'fast', items: speed.map((item, i) => ({ ...item, value: i ? 'priority' : 'default' })),
+  fast: { items: speed, on: false }, model: 'Fixture' };
+const updates = [];
+const assertSession = binding => {
+  assert.equal(binding.threadId, thread);
+  if (binding.projectPath !== undefined) assert.equal(binding.projectPath, project);
+};
+const readSettings = binding => {
+  assertSession(binding);
+  return { ...speedPayload, selection: binding.windowId };
+};
+const updateSettings = (binding, args) => {
+  assertSession(binding);
+  const selected = nativeSettingChoice(args.kind, speedPayload.items, args.value);
+  updates.push([binding.windowId, selected.value]);
+  return { ...readSettings(binding), state: 'CONFIRMED' };
+};
+let windows = [];
+let windowLookups = 0;
+const windowFixture = app => ({ readSettings, updateSettings, listSessions() {
+  windowLookups++;
+  return { sessions: windows.map(windowId => ({ app, windowId, threadId: thread, projectPath: project })) };
+} });
+const fixtureKey = Symbol.for('ra.closeout.session.fixture');
+globalThis[fixtureKey] = {
+  codex: { readSettings, updateSettings, readQueue: binding => ({ window_id: binding.windowId, queued: [] }) },
+  cursor: windowFixture('cursor'),
+  devin: windowFixture('devin'),
+  claude: { readSettings },
+};
+registerHooks({ load(url, context, next) {
+  const loaded = next(url, context);
+  if (!url.endsWith('/server/agents/registry.mjs')) return loaded;
+  const seam = 'defineTaskAdapter(binding.task, task.capabilities)';
+  const source = String(loaded.source);
+  assert(source.includes(seam));
+  return { ...loaded, source: source.replace(seam,
+    'defineTaskAdapter({ ...binding.task, ...globalThis[Symbol.for("ra.closeout.session.fixture")][id] }, task.capabilities)') };
+} });
+const { configuredMcpPhones, createRemoteMcpServer, mcpPhonesDiagnostic } = await import('../../server/integrations/ra-mcp/server.mjs');
+const { dispatchHubFrame, hubAdapterCapabilities } = await import('../../server/integrations/ra-mcp/hub-adapter.mjs');
+const { createHubRouter } = await import('../../server/hub/router.mjs');
+const { openHubStore } = await import('../../server/hub/storage.mjs');
+const { hubKeyPair } = await import('../../server/hub/protocol.mjs');
+const { REQUEST_BINDING_DIR } = await import('../../server/integrations/ra-mcp/operation-archive.mjs');
 
 const control = 'Bearer synthetic-control';
 const read = 'Bearer synthetic-read';
@@ -128,4 +182,218 @@ test('enabled phones stay on the same scopes and the same describe catalog', asy
   });
   assert.equal(denied.isError, true);
   assert.match(JSON.stringify(denied._meta), /insufficient_scope/);
+});
+
+const { device } = addDevice('isolated closeout device');
+const access = { device, scope: 'ra:read ra:control', client: 'closeout-fixture' };
+const address = { app: 'codex', thread_id: thread, project_path: project };
+const settings = { ...address, view: 'settings', kind: 'fast' };
+const call = (name, action, params) => dispatchCompact(access, name, { action, params }).then(toolPayload);
+
+test('public session reads resolve the declared backend and project-addressed routes', async () => {
+  const value = await call('ra_read', 'read_session', settings);
+  assert.equal(value.selection, 'backend');
+  assert.deepEqual(value.items, speedPayload.items);
+  assert.deepEqual(value.fast, { on: false });
+  const unchanged = await call('ra_read', 'read_session', { ...settings, window_id: 'backend', if_version: value.version });
+  assert.equal(unchanged.unchanged, true);
+  assert.deepEqual(speedPayload.fast.items, speed);
+  assert.equal((await call('ra_read', 'read_session', { ...settings, app: 'claude' })).kind, 'fast');
+  assert.equal((await call('ra_read', 'read_session', { ...address, view: 'queue' })).window_id, 'backend');
+  const description = await call('ra_read', 'describe', { action: 'read_session', detail: true });
+  assert(description.inputSchema.oneOf.some(branch => branch.not?.required.includes('window_id')
+    && branch.properties.app.enum.includes('codex')));
+});
+
+test('settings errors preserve intent and a bound FAILED write remains recoverable', async () => {
+  const badRead = await call('ra_read', 'read_session', { ...settings, limit: 2 });
+  assert.equal(badRead.error, 'invalid_view');
+  assert.deepEqual(badRead.example.params, settings);
+  const setting = { ...address, kind: 'fast', value: 'unadvertised', client_request_id: 'closeout-failed-setting' };
+  const missingId = await call('ra_control', 'set_session_setting', { ...setting, client_request_id: '' });
+  assert.equal(missingId.error, 'invalid_client_request_id');
+  assert.equal(missingId.example.params.value, setting.value);
+  assert.equal(missingId.example.params.thread_id, thread);
+  const failed = await call('ra_control', 'set_session_setting', setting);
+  assert.equal(failed.error, 'native_setting_not_available');
+  assert.equal(failed.state, 'FAILED');
+  assert.deepEqual(failed.setting_feedback.available_values, ['default', 'priority']);
+  assert.deepEqual(failed.next_call.arguments.params, { ...settings, window_id: 'backend' });
+  const replay = await call('ra_control', 'set_session_setting', { ...setting, window_id: 'backend' });
+  assert.equal(replay.operation_id, failed.operation_id);
+  const conflict = await call('ra_control', 'set_session_setting', { ...setting, value: 'default' });
+  assert.equal(conflict.error, 'operation_id_conflict');
+  assert.equal(conflict.operation_id, failed.operation_id);
+  const recovered = await call('ra_read', 'operation_status', { action: 'set_session_setting', client_request_id: setting.client_request_id });
+  assert.equal(recovered.operation_id, failed.operation_id);
+  assert.equal(recovered.state, 'FAILED');
+  const ok = await call('ra_control', 'set_session_setting', { ...setting, value: 'standard', client_request_id: 'closeout-standard' });
+  assert.equal(ok.state, 'CONFIRMED');
+  assert.deepEqual(updates.at(-1), ['backend', 'default']);
+  assert.deepEqual(ok.result.fast, { on: false });
+});
+
+test('an exact native route is selected and competing desktop owners require an explicit window', async () => {
+  const cursor = { ...settings, app: 'cursor' };
+  windows = ['backend'];
+  assert.equal((await call('ra_read', 'read_session', cursor)).selection, 'backend');
+  windows = ['backend', 'window-41'];
+  const ambiguous = await call('ra_read', 'read_session', cursor);
+  assert.equal(ambiguous.error, 'session_not_found_or_ambiguous');
+  assert.deepEqual(ambiguous.next_call.arguments, { action: 'list_sessions', params: { app: 'cursor', workspace: project } });
+  assert.equal(ambiguous.example.params.view, 'settings');
+  assert.equal(ambiguous.example.params.kind, 'fast');
+  assert.equal((await call('ra_read', 'read_session', { ...cursor, window_id: 'window-41' })).selection, 'window-41');
+  windows = ['window-41'];
+  assert.equal((await call('ra_read', 'read_session', cursor)).selection, 'window-41');
+});
+
+function settingsHub(t) {
+  const store = openHubStore(fs.mkdtempSync(path.join(project, 'hub-')), { initialize: true });
+  t.after(() => store.close());
+  const computer_id = 'b'.repeat(16);
+  const source = { id: 'a'.repeat(16), key: hubKeyPair().publicKey };
+  for (const [id, key] of [[computer_id, hubKeyPair().publicKey], [source.id, source.key]]) {
+    const pending = store.request('device', id, { code: store.createInvite('device'), key, label: 'fixture' });
+    store.decide(pending.id, true);
+  }
+  store.grantPeer(source.id, computer_id, 'ra:read ra:control');
+  const authorized = () => true;
+  const peer = { busy: () => false, capabilities: hubAdapterCapabilities, peerInvocation: true,
+    request(frame, actor) {
+      const operationOwner = actor.kind === 'peer' ? actor.client : undefined;
+      return dispatchHubFrame(frame, { access: operationOwner ? { ...access, client: operationOwner, scope: actor.scope } : access,
+        authorized, operationOwner });
+    } };
+  const router = createHubRouter(store, () => peer);
+  const invoke = (tool, action, params) => router.dispatch(access, tool, { action, params, computer_id }, { authorized }).then(toolPayload);
+  const forward = (tool, action, params) => dispatchCompact(access, tool, { action, params, computer_id }, {
+    pairedHub: { invokePeer: (_device, invocation) => router.dispatchPeer(source, invocation, authorized) },
+  }).then(toolPayload);
+  return { store, computer_id, invoke, forward };
+}
+
+test('Hub journal and target binding use the same canonical session address', async t => {
+  const { store, computer_id, invoke: hubCall } = settingsHub(t);
+  const invoke = (action, params, tool = 'ra_control') => hubCall(tool, action, params);
+
+  for (const params of [address, { app: 'codex', thread_id: thread }, { app: 'cursor', thread_id: thread }]) {
+    windows = ['backend'];
+    const write = { ...params, kind: 'fast', value: 'Standard', client_request_id: `hub-${params.app}-${Boolean(params.project_path)}` };
+    const count = updates.length;
+    const original = await invoke('set_session_setting', { ...write, window_id: 'backend' });
+    assert.equal(original.state, 'CONFIRMED', JSON.stringify(original));
+    assert.equal((await invoke('set_session_setting', write)).operation_id, original.operation_id);
+    assert.equal(updates.length, count + 1);
+    assert.equal((await invoke('operation_status', { action: 'set_session_setting', client_request_id: write.client_request_id }, 'ra_read'))
+      .operation_id, original.operation_id);
+  }
+  windows = ['backend', 'window-41'];
+  const ambiguous = await invoke('set_session_setting', { app: 'cursor', thread_id: thread, project_path: project,
+    kind: 'fast', value: 'Standard', client_request_id: 'hub-ambiguous-owner' });
+  assert.equal(ambiguous.error, 'session_not_found_or_ambiguous');
+  assert.equal(ambiguous.next_call.arguments.computer_id, computer_id);
+  assert.equal(ambiguous.example.params.thread_id, thread);
+  assert.equal(store.findOperation(computer_id, device.id, 'set_session_setting', undefined, 'hub-ambiguous-owner'), undefined);
+});
+
+async function replayBoundSetting(invoke, args) {
+  windows = ['backend'];
+  const previous = updates.length;
+  const write = params => invoke('ra_control', 'set_session_setting', params);
+  const original = await write(args);
+  assert.equal(original.state, 'CONFIRMED', JSON.stringify(original));
+  assert.deepEqual(updates.at(-1), ['backend', 'default']);
+  const lookups = windowLookups;
+  const { window_id, ...implicit } = args;
+  for (const inventory of [[], ['backend', 'another-window'], ['another-window']]) {
+    windows = inventory;
+    const replay = await write(implicit);
+    assert.equal(replay.operation_id, original.operation_id, JSON.stringify({ inventory, replay }));
+    assert.equal(replay.state, 'CONFIRMED');
+    assert.equal(replay.result.selection, 'backend');
+  }
+  for (const change of [{ value: 'priority' }, { app: args.app === 'cursor' ? 'devin' : 'cursor' },
+    { thread_id: thread + '-different' }, { window_id: 'another-window' }, { kind: 'model' }]) {
+    const conflict = await write({ ...implicit, ...change });
+    assert.equal(conflict.error, 'operation_id_conflict', JSON.stringify({ change, conflict }));
+  }
+  assert.equal((await write({ ...implicit, window_id: 'backend' })).operation_id, original.operation_id);
+  const recovered = await invoke('ra_read', 'operation_status', { action: 'set_session_setting', client_request_id: args.client_request_id });
+  assert.equal(recovered.operation_id, original.operation_id);
+  assert.equal(updates.length, previous + 1);
+  assert.equal(windowLookups, lookups);
+}
+
+test('direct omitted window replays use the bound address after changes to native listings', async () => {
+  await replayBoundSetting(call, { ...address, app: 'cursor', kind: 'fast', value: 'Standard', client_request_id: 'r1-direct' });
+});
+
+test('Hub replays keep the original receipt after native ownership changes', async t => {
+  const { invoke } = settingsHub(t);
+  await replayBoundSetting(invoke, { ...address, app: 'devin', kind: 'fast', value: 'Standard', client_request_id: 'r1-hub' });
+});
+
+test('paired Relay replays an explicitly bound window as an equivalent implicit address', async t => {
+  const { forward } = settingsHub(t);
+  await replayBoundSetting(forward, { app: 'cursor', thread_id: thread, window_id: 'backend', kind: 'fast', value: 'Standard',
+    client_request_id: 'r1-peer' });
+});
+
+test('an archived binding retains the address and the original FAILED setting receipt', async () => {
+  const archive = path.join(DATA_DIR, 'ra-mcp-request-ids-archive-v2');
+  const archived = () => fs.existsSync(archive) ? fs.readdirSync(archive, { recursive: true }).filter(name => name.length > 64).length : 0;
+  const previous = archived();
+  windows = ['backend'];
+  const args = { ...address, app: 'devin', kind: 'fast', value: 'unadvertised', client_request_id: 'r1-archive' };
+  const original = await call('ra_control', 'set_session_setting', args);
+  assert.equal(original.state, 'FAILED');
+  assert.equal(original.error, 'native_setting_not_available');
+  assert.equal(archived(), previous + 1);
+  const lookups = windowLookups;
+  windows = [];
+  const replay = await call('ra_control', 'set_session_setting', args);
+  assert.equal(replay.operation_id, original.operation_id, JSON.stringify(replay));
+  assert.equal(replay.error, original.error);
+  assert.equal((await call('ra_control', 'set_session_setting', { ...args, value: 'default' })).error, 'operation_id_conflict');
+  assert.equal(windowLookups, lookups);
+});
+
+test('explicit v2 window receipts keep their legacy Hub identity and remain recoverable', async t => {
+  const { store, computer_id, invoke } = settingsHub(t);
+  const args = { ...address, app: 'devin', window_id: 'backend', kind: 'fast', value: 'Standard',
+    client_request_id: 'r1-v2-address' };
+  const original = await call('ra_control', 'set_session_setting', args);
+  assert.equal(original.state, 'CONFIRMED');
+  // The v2 binding carried just the UUID and input digest. Its Hub reserved the original params.
+  const bindings = fs.readdirSync(REQUEST_BINDING_DIR).map(name => path.join(REQUEST_BINDING_DIR, name));
+  const file = bindings.find(name => JSON.parse(fs.readFileSync(name, 'utf8')).id === original.operation_id);
+  const { id, fingerprint } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ id, fingerprint }));
+  const legacy = store.reserve(computer_id, device.id, 'set_session_setting', undefined, args.client_request_id, args, true);
+  assert(store.bindOperation(legacy.row, id));
+
+  const count = updates.length, lookups = windowLookups;
+  windows = [];
+  for (const replay of [call, invoke]) {
+    assert.equal((await replay('ra_control', 'set_session_setting', args)).operation_id, id);
+    assert.equal((await replay('ra_control', 'set_session_setting', { ...args, value: 'priority' })).error, 'operation_id_conflict');
+    assert.equal((await replay('ra_read', 'operation_status', { action: 'set_session_setting', client_request_id: args.client_request_id }))
+      .operation_id, id);
+  }
+  assert.equal(updates.length, count);
+  assert.equal(windowLookups, lookups);
+});
+
+test('new session preflight and existing settings use a unique native value or label', async () => {
+  const native = { readConfig: async () => ({ model: 'fixture' }), readModels: async () => [{ id: 'fixture' }], readSpeed: async () => speed };
+  for (const fast of ['default', 'Standard', 'standard']) {
+    await preflightCodexCreate({ project, fast }, native);
+    assert.equal(nativeSettingChoice('fast', speed, fast).id, null);
+  }
+  const collision = [...speed, { id: 'other', label: 'STANDARD' }];
+  await assert.rejects(preflightCodexCreate({ project, fast: 'standard' }, { ...native, readSpeed: async () => collision }),
+    { code: 'native_setting_not_available' });
+  assert.throws(() => nativeSettingChoice('fast', collision, 'standard'), { code: 'native_setting_not_available' });
+  assert.throws(() => nativeSettingChoice('fast', speed, 'stand'), { code: 'native_setting_not_available' });
 });

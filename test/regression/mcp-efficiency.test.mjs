@@ -358,7 +358,7 @@ test('native speed preflight exposes its observed value without starting a nativ
     readModels: async () => [{ id: 'fixture-model', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }],
     readSpeed: async () => [{ id: null, label: 'Standard' }, { id: 'fixture-speed', label: 'Other' }] };
   const task = createTask(device, { app: 'codex', window_id: 'backend', project_path: project,
-    fast: 'standard', effort: 'high', prompt: 'synthetic settings preflight' });
+    fast: 'unadvertised-speed', effort: 'high', prompt: 'synthetic settings preflight' });
   const start = await startTask(device, task.task_id, () => assert.fail('must not send'), async row => {
     await preflightCodexCreate(row, native);
     assert.fail('must not create a native session');
