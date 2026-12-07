@@ -1,6 +1,6 @@
 # B2 正式部署追溯与压测（2026-12-07）
 
-按顺序执行。第一步通过。第二步初测触发停止条件，lihe 按规则回退。用户确认这类跨时点席位差异可以继续核验，第二步补测已通过。下文保留两次回退及复测的时间线。
+按顺序执行。第一步通过。第二步初测触发停止条件，lihe 按规则回退。用户确认这类跨时点席位差异可以继续核验，第二步补测已通过。第三步 NUC 正式灰度和两类原生回测已通过，sysu 未部署。下文保留初次停止、回退及复测的时间线。
 
 ## lihe 正式部署追溯
 
@@ -60,7 +60,7 @@
 
 原始证据在 `_shots/kernel-phase-b2-gray/load/resume/` 与 `resume2/`。续测验收文件为 `resume2/lihe-acceptance.json` 和 `resume2/lihe-final-kernel-status.json`。
 
-## NUC 正式部署验证
+## NUC 首次部署验证与恢复
 
 切换前 NUC 原 relay 为 `ra-nuc-relay-v590-fixed.service`、PID 1533571、启动代次 `9d4da914267149e89a6a570c555be797`。Claude SDK 认证就绪，AGY ACP 能力探测显示可创建会话。按用户更新，本轮 NUC Claude 用例上限为 5 个，AGY 沿用现有原生模型。
 
@@ -69,3 +69,29 @@
 独立 systemd 用户部署任务停止旧 NUC relay 后，其进程以状态 143 退出。systemd 保留了失败的 transient unit，部署脚本等待单元进入 `not-found` 超时，自动恢复也卡在同一条件。新工作树始终在 staging 目录，原正式目录未被替换。故障期间 NUC MCP 和外部健康检查返回 HTTP 502。
 
 用户在 NUC 本机启动同一旧单元后，于 2026-12-07 22:02:21（UTC+8）核验本机与外部健康检查均成功，正式 MCP 读回 NUC 设备。旧 relay PID 1625291，启动代次 `1fc467e4fdec459cbab2300e489a6859`，kernel 单元未安装，cutover 状态文件不存在。NUC 停在已恢复旧服务，不重新部署；未执行正式回退演练和 Claude、AGY 任务测试。lihe 保持内核写权，sysu 未部署。
+
+## NUC 重试、切换与验收
+
+2026-12-07 22:04:54.991（UTC+8）完成部署。重试脚本以 3939 停止监听作为切换前置条件，原 transient unit 仍加载时直接用 systemd 启动同一单元，保留旧源码目录供部署失败时恢复。正式 MCP 与外部健康检查返回正常。源码为干净的 `672584091550542ec7adb749d1e13c53b450eeec`，产品指纹 `54e975b023b57d1f10c12c56a6d3244d11aa177577123fbfdfa900eceb8353d2`，与 lihe 相同。中继 PID 1626651、启动代次 `ab12a77993204b09bfbb0e8b2fdf3c80`。本次部署前账本文件 4,914 个，清单 SHA-256 `81effe77b3870bad94653fdf28d00c1b3b05f248c8200af5c126ccb91bea378b`。
+
+安装 `ra-kernel.service`，`Restart=always`、`RestartSec=1s`，socket 权限 0600。22:05:36.460 首次切换，Claude 和 AGY 各实际完成一条只读冒烟。22:06:39.516 执行回退，合并 2 Task、2 Operation、2 请求键。前后均为 3,357 个对象，所有 ID 一致，正式 MCP 单独读回两条已完成 Task。22:06:53.165 再切回 kernel，最终 kernel PID 1627161，systemd 重启计数 0。上述时间为 UTC+8。
+
+| 驱动 | 实际模型和档位 | 有效 Task | COMPLETED | CANCELLED | 已覆盖 |
+| --- | --- | ---: | ---: | ---: | --- |
+| Claude | Haiku 5.5 / low | 5 | 4 | 1 | 新建、复用、只读命令单次原生审批、等待审批时取消 |
+| AGY | 原生 Gemini 4 Hydrogen，默认档位 | 10 | 9 | 1 | 新建、复用、只读命令单次原生审批、运行中取消 |
+
+Claude 完成任务的模型由 Agent SDK 回执读回；Haiku 5.5 符合低成本要求。AGY 沿用原生唯一模型，没有改登录或原生配置。一个 Claude 运行中取消尝试与原生完成竞争，任务最终完成；第五条任务在等待审批时确认取消。两类审批均为 `once`，原生回执均为 `CONFIRMED`。只读项目哈希完整保持。
+
+15 个原生消息 ID 均唯一，无重复派发或未确认派发。终了两侧各 3,416 个对象、席位 0 对 0，稳定和后台采样影子差异均为 0。两个冒烟 Task 经回退已由 relay 持有，其余 13 个 Task 仍由 kernel 持有。
+
+两机 `kernel_gray_status` 摘要。对象数顺序为 Task、Operation、请求键，采集时间分别为 lihe 22:12:28.503、NUC 22:12:07.032（UTC+8）。
+
+| 机器 | relay 对象 | kernel 对象 | 最近 24 小时原始影子报告计数 | 观察到的重复派发 | 内核重启 |
+| --- | --- | --- | ---: | ---: | ---: |
+| lihe | 447/8454/6330 | 39/39/39 | 2 | 0 | 3 |
+| NUC | 96/1703/1568 | 13/18/18 | 0 | 0 | 0 |
+
+lihe 的两条历史原始报告为已核对的跨采样点差异，最终稳定对比零差异。lihe 在本轮两次 SIGKILL 中分别用 1.238 和 1.376 秒恢复 `hello`；NUC 未另做 SIGKILL。两台保持内核写权，sysu 未部署，未进入 B3。
+
+NUC 证据保留于 `/home/oem/atest/ra-agent-workspace/ra-b2-nuc-gray-20261207/`，验收、回退和完整状态输出副本同步到 lihe 的 `_shots/kernel-phase-b2-gray/load/resume2/`。该目录也包含 lihe 与 NUC 并行期间的完整状态输出。
