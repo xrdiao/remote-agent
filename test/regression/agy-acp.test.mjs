@@ -590,7 +590,9 @@ test('agy registered MCP persists a busy-session queue and settles on the origin
     assert.equal((await read(first.task_id)).state,'CANCELLED');
     assert.equal(settled.output,'synthetic reply');
     assert.equal(agy.sessions.get(running.thread_id).rows.filter(row => row.requestId === queued.task_id).length,1);
-    assert.equal((await call('read','operation_status',{ operation_id:queued.operation_id })).state,'COMPLETED');
+    const receipt = await call('read','operation_status',{ operation_id:queued.operation_id });
+    assert.equal(receipt.state,'QUEUED');
+    assert.equal(receipt.current_task.state,'COMPLETED');
     const follow = await call('control','submit_task',{ ...args,when:'idle',client_request_id:'agy-fixture-approval',prompt:'permission fixture' });
     const waiting = await until(async () => {
       const result = await read(follow.task_id);

@@ -233,7 +233,8 @@ export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization
     if (res.destroyed) return;
     const version = serverBuild.sha256
       ? serverBuild.package_version + '+sha256.' + serverBuild.sha256.slice(0, 12) : serverBuild.package_version;
-    const discovery = { ...catalog, server_build: serverBuild, tool_list_changed_notifications: false };
+    const discovery = { ...catalog, server_build: serverBuild, tool_list_changed_notifications: false,
+      transport: 'stateless_streamable_http', server_event_methods: Boolean(events) };
     // This transport has no durable channel for tool-list change notifications.
     const sdk=new Server({name:'remote-agent',version},
       {capabilities:{tools:{},...(events ? {events:{}} : {})},instructions});

@@ -441,6 +441,9 @@ test('public desktop MCP and Hub verify a delayed direct submit on the original 
   assert(turn);
   state.transcriptReady = true;
   await agyDesktop.run(() => agyDesktop.observe(turn));
+  const beforeReconcile = await remote('read', 'operation_status', reference);
+  assert.equal(beforeReconcile.state, 'UNKNOWN');
+  await remote('control', 'reconcile_operation', { target_operation_id: first.operation_id, client_request_id: 'hub-desktop-reconcile' });
   const receipt = await remote('read', 'operation_status', reference);
   assert.equal(receipt.operation_id, first.operation_id, JSON.stringify(receipt));
   assert.equal(receipt.state, 'ACKNOWLEDGED', JSON.stringify(receipt));

@@ -11,8 +11,8 @@ export const RA_WORK_GUIDANCE = [
 ].join('\n');
 export const RA_MCP_GUIDANCE = [
   'Use ra_read to discover and observe and ra_control for authorized actions. Use describe for recipes or pass action for a ready-to-call example. Set detail=true when you need the full schema or evidence.',
-  'Use a stable ID for writes. Recover uncertain results on that ID. A receipt records an operation; get_task reads current task state.',
-  'Scheduler slots and native readiness are separate. Read and verify an event before explicitly acknowledging its handling.',
+  'Supply client_request_id (or operation_id) for writes. Recover uncertain results by the original ID. operation_status reads the recorded receipt and linked task ledger. get_task may observe native status and includes terminal output previews.',
+  'list_app_capabilities combines native readiness and scheduler slots. Read and verify an event before acknowledging it.',
 ].join('\n');
 
 export const FUSION_READ_ACTIONS = ['read_workspace', 'read_task', 'list_projects', 'list_models'];

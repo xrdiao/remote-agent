@@ -57,4 +57,4 @@
 ## 验收入口
 - 离线：`npm run test:regression`（隔离 HOME，见 `test/regression/README.md`）；`node scripts/check.mjs --only …`。
 - 实机：`npm test` 即 `npm run qa:browser`，按受影响软件/功能选择，见 `scripts/browser-tests/README.md`；MCP 入口用 `ra_read`/`ra_control` 对隔离项目操作。不以静态、模拟、ACK 或单一入口代替真实全链路。
-- MCP 效率评估保留正常工具发现条件下的真实 Agent 调用轨迹，以任务结果和原始证据验收，接受合法的等价调用方式。脚本最优路径、函数投影字节、HTTP 字节和宿主实际 token 分别报告；基础设施故障与产品失败分开保留。目标寻址指引须匹配实际 Relay／Hub／转发入口，不能把 Hub 参数作为直连默认指导。
+- MCP 效率评估保留正常工具发现条件下的真实 Agent 调用轨迹，以任务结果和原始证据验收，接受合法的等价调用方式。脚本最优路径、函数投影字节、HTTP 字节和宿主实际 token 分别报告；基础设施故障与产品失败分开保留。直连本机省略目标 ID，直连转发仅使用通过已配对 Hub 发现且授权的 Peer。控制动作由调用方提供稳定请求身份。回执查询读取原操作和关联账本，原生对账沿原身份显式执行。

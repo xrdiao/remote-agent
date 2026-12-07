@@ -178,6 +178,8 @@ const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.ex
 const device = addDevice('Isolated stage 4', { publicKey: key }).device;
 const access = { device, scope: 'ra:read ra:control', client: 'opencode-contract' };
 async function rpc(side, action, params) {
+  if (side === 'control' && params.operation_id === undefined && params.client_request_id === undefined)
+    params = { ...params, client_request_id: randomUUID() };
   if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
   const packet = await dispatchCompact(access, 'ra_' + side, { action, params });
   return { error: !!packet.isError, value: JSON.parse(packet.content[0].text) };
@@ -297,7 +299,7 @@ run('list_sessions filters before paging by activity and real directory prefix',
   assert.equal((await rpc('read', 'list_sessions', { ...filters, cursor: first.next_cursor, active_only: false })).value.error, 'session_cursor_stale');
 });
 
-run('read_session_summary returns only bounded excerpts and native metadata for the authorized session', async () => {
+run('read_session in summary mode returns only bounded excerpts and native metadata for the authorized session', async () => {
   const row = session(project);
   row.info.summary = { files: 3 };
   event('session.updated', { info: row.info });
@@ -308,7 +310,7 @@ run('read_session_summary returns only bounded excerpts and native metadata for 
   publish(row, { info: reply, parts: [{ type: 'text', id: 'synthetic-text', sessionID: row.info.id, messageID: reply.id, text: assistant }] });
   setBusy(row, 'idle');
   const exact = { ...address(row.info.id), project_path: project };
-  const summary = await good('read', 'read_session_summary', exact);
+  const summary = await good('read', 'read_session', { ...exact, summary: true });
   assert.equal(summary.thread_id, row.info.id);
   assert.equal(summary.app, 'opencode');
   assert.equal(summary.workspace, project);
@@ -319,7 +321,7 @@ run('read_session_summary returns only bounded excerpts and native metadata for 
   assert.deepEqual(summary.last_user_goal, { text: user.slice(0, 360), truncated: true });
   assert.deepEqual(summary.last_assistant_conclusion, { text: assistant.slice(0, 360), truncated: true });
   assert(!('messages' in summary));
-  const mismatch = await rpc('read', 'read_session_summary', { ...exact, project_path: other });
+  const mismatch = await rpc('read', 'read_session', { ...exact, project_path: other, summary: true });
   assert(mismatch.error);
   assert(!JSON.stringify(mismatch.value).includes('latest goal'));
 });
@@ -544,7 +546,7 @@ run('a late OpenCode session.error settles only its original unacknowledged prom
   assert.equal(result.native_error, 'NativePromptError');
   assert.equal(result.dispatch_boundary.message_id, task.dispatch_boundary.message_id);
   assert.equal(result.native_message_id, '');
-  assert.equal((await good('read', 'operation_status', { operation_id: value.operation_id })).state, 'FAILED');
+  assert.equal((await good('read', 'operation_status', { operation_id: value.operation_id })).current_task.state, 'FAILED');
   assert.equal(count('POST', '/prompt_async'), messages);
 });
 
@@ -588,7 +590,8 @@ run('the UNKNOWN sweep reads the original fenced turn and never submits it again
     assert.equal(terminal.native_result_id, resultId);
     const operation = await good('read', 'operation_status', { operation_id: value.operation_id });
     assert.equal(operation.task_id, id);
-    assert.equal(operation.state, 'COMPLETED');
+    assert.equal(operation.state, 'UNKNOWN');
+    assert.equal(operation.current_task.state, 'COMPLETED');
     assert.equal(calls.filter(row => row.method !== 'GET').length, writes);
   } finally {
     stopSweep();

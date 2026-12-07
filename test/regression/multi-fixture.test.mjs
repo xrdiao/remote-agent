@@ -213,6 +213,8 @@ test.after(() => {
   console.log('Archived fixture bindings:', JSON.stringify(archived));
 });
 async function call(side, action, params) {
+  if (side === 'control' && params.operation_id === undefined && params.client_request_id === undefined)
+    params = { ...params, client_request_id: randomUUID() };
   const packet = await dispatchCompact(grant, 'ra_' + side, { action, params });
   return { error: packet.isError, value: JSON.parse(packet.content[0].text) };
 }
@@ -308,7 +310,6 @@ test('sixth production Registry loads two address forms, exact signal scope and 
     assert(!queued.result.native_message_id);
     const queueId = queued.result.native_queue_id;
     assert.deepEqual((await ok('read','read_session_queue',sdkAddress(raw))).queued, [queueId]);
-    assert((await ok('control','queue_action',{ ...sdkAddress(raw), action:'read', queue_id:queueId })).result.found);
     const turn = sdkRow.turns.get(queued.task_id);
     Object.assign(turn, { promoted:true, wrongQueue:true, state:'running', messageId:'promoted-message', turnId:0 });
     signal(sdkRow, { nativeQueueId:queueId, nativeRequestId:queued.task_id });

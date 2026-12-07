@@ -287,6 +287,17 @@ test('paired adapters route reads, writes and original receipts by current Hub g
       else process.env.RA_AGY_BIN = previousAgy;
     }
 
+    const direct = { device: phone, scope: 'ra:read ra:control', client: 'direct-mcp-fixture' };
+    const dispatch = (access, { tool, ...input }) => dispatchCompact(access, tool, input, { pairedHub: a }).then(value);
+    const directWrite = create({ client_request_id: 'originating-client' });
+    const directReceipt = await dispatch(direct, directWrite);
+    assert.equal(directReceipt.state, 'QUEUED');
+    const directRef = lookup({ action: directWrite.action, client_request_id: 'originating-client' });
+    assert.equal((await dispatch(direct, directRef)).operation_id, directReceipt.operation_id);
+    assert.equal((await dispatch({ ...direct, client: 'different-client' }, directRef)).state, 'UNKNOWN');
+    assert.equal((await dispatch({ ...direct, scope: 'ra:read' }, directWrite)).error, 'scope_required');
+    assert.equal((await dispatch({ ...direct, device: { id: 'unrelated-owner' } }, read())).error, 'hub_local_authorization_required');
+
     const implicit = await invoke(create({ client_request_id: 'hub-peer-generated' }));
     assert.equal(implicit.state, 'QUEUED');
     const implicitReceipt = await invoke(lookup({ action: 'create_task', client_request_id: 'hub-peer-generated' }));

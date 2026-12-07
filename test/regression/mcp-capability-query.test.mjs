@@ -244,7 +244,7 @@ test('MCP HTTP returns command presentation data and original output as JSON and
     assert.equal(toolPayload(conflict).operation_id, receipt.operation_id);
 
     assert.equal(Object.hasOwn(toolPayload(conflict), 'command_summary'), false);
-    const timed = await call('ra_control', 'run_command', { cwd: home, command: "printf 'started'; sleep 5", timeout_ms: 150 });
+    const timed = await call('ra_control', 'run_command', { cwd: home, command: "printf 'started'; sleep 5", timeout_ms: 150, client_request_id: 'command-timeout' });
     const timedReceipt = toolPayload(timed);
     assert.equal(timed.isError, false);
     assert.equal(timedReceipt.result.stdout, 'started');

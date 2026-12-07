@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { publicErrorCode } from './errors.mjs';
 
 export const taskWrites = new Set(['submit_task', 'create_task', 'start_task', 'cancel_task', 'reconcile_task', 'retry_task', 'approve_task']);
@@ -6,7 +7,7 @@ const pick = (row, keys) => Object.fromEntries(keys.filter(key => row[key] !== u
 const taskKeys = ['task_id', 'app', 'project', 'state', 'updated', 'waiting_reason', 'next_action',
   'recovery', 'setting_feedback', 'archived'];
 const statusKeys = [...taskKeys, 'project_scope', 'state_source', 'state_observed_at', 'approval_blocker', 'approval_response',
-  'cancel_requested', 'cancel_waiting'];
+  'cancel_requested', 'cancel_waiting', 'fresh', 'timed_out', 'output_preview'];
 const receiptKeys = [...taskKeys, 'project_scope', 'sessionRoute', 'reason', 'approval_initialization',
   'approval_response', 'cancel_requested'];
 
@@ -24,11 +25,12 @@ function taskView(task, keys, { summary = false } = {}) {
 }
 
 export function presentReceipt(row, detail) {
-  const { id: operation_id, name: operation, hash, device, task_id, result, ...fields } = row;
+  const { id: operation_id, name: operation, hash, device, task_id, result, current_task, ...fields } = row;
   const state_source = row.original_receipt ? 'reconciled_operation_receipt' : 'operation_receipt';
-  const base = detail ? { operation_id, operation, state_source, ...fields, hash }
-    : { operation_id, operation, state_source, ...pick(fields, ['state', 'at', 'completedAt', 'computer_id', 'device_id', 'hint', 'candidates']),
-      ...errorView(fields) };
+  const displayed = row.state === 'STARTED' ? { ...fields, state: 'UNKNOWN', error: 'unconfirmed_outcome' } : fields;
+  const base = detail ? { operation_id, operation, state_source, ...displayed, hash }
+    : { operation_id, operation, state_source, ...pick(displayed, ['state', 'at', 'completedAt', 'computer_id', 'device_id', 'hint', 'candidates', 'original_receipt']),
+      ...errorView(displayed) };
   const id = task_id || result?.task_id;
   let snapshot = result;
   if (result?.task_id) {
@@ -46,11 +48,17 @@ export function presentReceipt(row, detail) {
     snapshot = brief;
   }
   return { ...base, ...(id && { task_id: id }), ...(snapshot !== undefined && { result: snapshot }),
-    ...(row.state === 'UNKNOWN' && !snapshot?.next_action && { waiting_reason: 'operation_outcome_unconfirmed',
-      next_action: id ? 'get_task' : 'operation_status' }) };
+    ...(current_task && { current_task: detail ? current_task : taskView(current_task, statusKeys) }),
+    ...(displayed.state === 'UNKNOWN' && !snapshot?.next_action && { waiting_reason: 'operation_outcome_unconfirmed',
+      next_action: id ? 'get_task' : operation === 'send_message' && snapshot?.request_id === operation_id
+        ? 'reconcile_operation' : 'review_unconfirmed_operation' }) };
 }
 
 export function presentResult(action, data, detail) {
+  if (detail && action === 'get_task') {
+    const { output_preview, ...evidence } = data;
+    return evidence;
+  }
   if (detail) return data;
   if (action === 'get_task') return taskView(data, statusKeys);
   if (action === 'list_tasks') {
@@ -71,4 +79,17 @@ export function presentResult(action, data, detail) {
     return output;
   }
   return data;
+}
+
+const versionedReads = new Set(['get_task', 'list_tasks', 'read_session', 'list_app_capabilities']);
+const observations = new Set(['if_version', 'wait_ms', 'observed_at', 'state_observed_at', 'index_loaded_at']);
+
+export function conditionalResult(action, data, params) {
+  if (!versionedReads.has(action)) return data;
+  const version = createHash('sha256').update(JSON.stringify([action, params, data],
+    (key, value) => observations.has(key) ? undefined : value)).digest('hex');
+  if (params.if_version !== version || data.partial || data.timed_out || data.history_status === 'unavailable')
+    return { ...data, version };
+  return { version, unchanged: true,
+    ...pick(data, ['task_id', 'state', 'state_source', 'state_observed_at', 'fresh', 'observed_at']) };
 }

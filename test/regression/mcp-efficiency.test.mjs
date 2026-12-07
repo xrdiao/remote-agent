@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { addDevice, DATA_DIR } from '../../lib/auth.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
 import { unknownArchivePath } from '../../lib/task-retention.mjs';
@@ -30,6 +30,8 @@ function write(file, contents) {
 }
 
 async function rpc(side, action, params, scope = 'ra:read ra:control') {
+  if (side === 'control' && params.operation_id === undefined && params.client_request_id === undefined)
+    params = { ...params, client_request_id: randomUUID() };
   const packet = await dispatchCompact({ device, scope, client: 'mcp-efficiency' }, 'ra_' + side, { action, params });
   return { error: !!packet.isError, result: JSON.parse(packet.content[0].text) };
 }
@@ -63,8 +65,12 @@ test('read_file retains legacy metadata and slices inclusive lines with a UTF-8 
   assert.equal(last.total_lines, 2);
   assert.equal(last.editable, false);
   const absolute = await rpc('read', 'read_file', { path: path.join(cwd, 'lines.txt') });
-  assert(absolute.error);
-  assert.match(absolute.result.hint, /relative to the root returned by list_devices/);
+  assert.equal(absolute.error, false);
+  assert.equal(absolute.result.sha256, full.sha256);
+  assert.equal(absolute.result.path, file);
+  const outside = await rpc('read', 'read_file', { path: path.resolve(home, '..', 'outside.txt') });
+  assert.equal(outside.result.error, 'workspace_escape');
+  assert.match(outside.result.hint, /root returned by list_devices/);
 });
 
 test('grep_files applies regex, glob and match caps without traversing forbidden paths or links', { skip: process.platform === 'win32' }, async () => {

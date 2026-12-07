@@ -491,6 +491,8 @@ test('MCP tool pull coalesces kinds and preserves cursors, handling proofs and o
   f.register('tool-other-client', { ...owner, client: 'another-client' });
   let rpc = await rpcFixture(t, f);
   const call = async (name, action, params = {}, token = 'tool-owner') => {
+    if (name === 'ra_control' && params.client_request_id === undefined && params.operation_id === undefined)
+      params = { ...params, client_request_id: randomUUID() };
     const response = await rpc('tools/call', { name, arguments: { action, params } }, token);
     assert(!response.error, JSON.stringify(response.error));
     const packet = response.result;

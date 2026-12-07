@@ -103,12 +103,12 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   const readonly = rpcClient(url, read);
   const init = await initialize(client, '2025-11-25');
   assert.equal(init.protocolVersion, '2025-11-25');
-  assert.match(init.instructions, /^This direct Relay connection already selects the computer\. Omit computer_id from the call and its params\./);
-  assert.doesNotMatch(init.instructions, /Hub|beside action/);
+  assert.match(init.instructions, /^Omit computer_id for this Relay\./);
+  assert.match(init.instructions, /existing paired Hub access/);
   const { tools, _meta } = await client('tools/list', {});
   const metadata = _meta[DISCOVERY_META];
   const catalog = { api_version: metadata.api_version, action_catalog_sha256: metadata.action_catalog_sha256 };
-  assert.equal(metadata.api_version, 2);
+  assert.equal(metadata.api_version, 3);
   assert.match(metadata.action_catalog_sha256, /^[a-f0-9]{64}$/);
   assert.match(metadata.server_build.sha256, /^[a-f0-9]{64}$/);
   assert.equal(metadata.server_build.source, 'server_source_snapshot');
@@ -133,7 +133,7 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   assert.equal(toolPayload(guide).guidance, init.instructions);
   assert.match(toolPayload(guide).quick_start.find(row => row.action === 'list_devices').goal, /this computer/);
   assert.deepEqual(toolPayload(guide).quick_start.find(row => row.action === 'list_tasks').params,
-    { app: 'codex', project_path: '<absolute project path>' });
+    { app: 'codex', project_path: '<project path>' });
   assert(!toolPayload(guide).quick_start.some(row => row.action === 'pull_events'));
   assert(!Object.hasOwn(toolPayload(guide), 'actions'));
   const invalidGuide = await describe(client, { detail: true });
@@ -145,7 +145,7 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   assert.deepEqual(toolPayload(receipt).inputSchema.properties.action.enum, controlActions.filter(action => !action.startsWith('phone_')));
   for (const tool of tools) {
     assert(tool.description.startsWith(init.instructions.split('\n')[0]));
-    assert(!Object.hasOwn(tool.inputSchema.properties, 'computer_id'));
+    assert.equal(tool.inputSchema.properties.computer_id.pattern, '^[a-f0-9]{16}$');
   }
   const detail = await describe(readonly, { action: 'submit_task', detail: true });
   assert.equal(detail.isError, false);
@@ -191,9 +191,12 @@ test('tool errors name the misplaced fields or correct tool without echoing supp
   assert.equal((await call('ra_read', { action: 'run_command' })).correct_tool, 'ra_control');
   assert.equal((await call('ra_control', { action: 'read_file' })).correct_tool, 'ra_read');
   assert.equal((await call('ra_read', { action: 'no_such_action' })).correct_tool, undefined);
+  const noHub = await call('ra_read', { action: 'list_devices', computer_id: '1234567890abcdef' });
+  assert.equal(noHub.error, 'hub_unavailable');
+  assert.match(noHub.hint, /existing paired Hub/);
 });
 
-test('the direct Relay keeps rejecting the four addressing placements observed in Agent A/B', async t => {
+test('the direct Relay requires an authorized paired Hub for explicit peer targeting', async t => {
   const client = rpcClient(await startFixture(t));
   const computer_id = 'a'.repeat(16), task_id = '00000000-0000-4000-8000-000000000001';
   const calls = [
@@ -205,6 +208,10 @@ test('the direct Relay keeps rejecting the four addressing placements observed i
   for (const [args, scope] of calls) {
     const result = await client('tools/call', { name: 'ra_read', arguments: args });
     assert.equal(result.isError, true, args.action);
+    if (scope === 'arguments') {
+      assert.equal(toolPayload(result).error, 'hub_unavailable', args.action);
+      continue;
+    }
     assert.equal(toolPayload(result).error, 'invalid_args', args.action);
     assert.deepEqual(toolPayload(result).fields, ['computer_id']);
     assert.equal(toolPayload(result).field_scope, scope);
@@ -270,7 +277,7 @@ test('Hub-wide and targeted discovery use the actual callable surface and return
   assert.equal(Object.hasOwn(list, 'structuredContent'), false);
   assert.equal(toolPayload(list).devices[0].computer_id, computerId);
   const wide = await describe(client, { action: 'read_file', detail: true });
-  assert.match(toolPayload(wide).inputSchema.properties.path.description, /relative to the paired root/);
+  assert.match(toolPayload(wide).inputSchema.properties.path.description, /absolute path or path relative to the target paired root/);
   const targeted = await describe(client, {}, computerId);
   assert.equal(targeted.isError, false);
   assert(toolPayload(targeted).quick_start.some(row => row.action === 'run_command'));

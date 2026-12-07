@@ -177,10 +177,17 @@ const device = identity(), stranger = identity();
 const access = { device, scope: 'ra:read ra:control', client: 'offline-claude-candidate' };
 
 async function call(side, action, params, principal = access) {
+  if (side === 'control' && params.operation_id === undefined && params.client_request_id === undefined)
+    params = { ...params, client_request_id: randomUUID() };
   if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
   const packet = await dispatchCompact(principal, 'ra_' + side, { action, params });
   return { error: packet.isError === true, receipt: JSON.parse(packet.content[0].text) };
 }
+async function checkSendReceipt(operationId, principal = access) {
+  await good('control', 'reconcile_operation', { target_operation_id: operationId }, principal);
+  return good('read', 'operation_status', { operation_id: operationId }, principal);
+}
+
 async function good(...args) {
   const { error, receipt } = await call(...args);
   assert(!error, `${args[1]}: ${JSON.stringify(receipt)}`);
@@ -510,7 +517,7 @@ run('raw send uses a durable exact fence and reconciles late ACK by the original
   assert.equal(query.input.uuid, pending.operation_id);
   assert.equal(pending.result.thread_id, thread);
   query.emit(completed(query.input, 'exact raw result'));
-  const ack = await wait(() => good('read', 'operation_status', { operation_id: pending.operation_id }),
+  const ack = await wait(() => checkSendReceipt(pending.operation_id),
     row => row.state === 'ACKNOWLEDGED');
   assert.equal(ack.result.native_message_id, pending.operation_id);
   assert.equal((await good('control', 'send_message', args)).operation_id, pending.operation_id);
@@ -574,7 +581,7 @@ for (const disposition of ['same_turn', 'next_turn', 'cancelled']) {
         return true;
       };
       await good('control', 'queue_action', { ...address(id), action: 'remove', queue_id: next.uuid });
-      const observed = await good('read', 'operation_status', { operation_id: next.uuid }, appendAccess);
+      const observed = await checkSendReceipt(next.uuid, appendAccess);
       assert.equal(observed.state, 'ACKNOWLEDGED');
       assert.equal(observed.result.native_turn_id, undefined);
       assert.deepEqual(observed.result.native_append, { state: 'CANCELLED', original_native_message_id: input.uuid });
@@ -590,7 +597,7 @@ for (const disposition of ['same_turn', 'next_turn', 'cancelled']) {
       ? completed(input, 'BASE KIWI') : completed(next, 'KIWI');
     if (disposition === 'same_turn') terminal.user_message_uuids.push(next.uuid);
     query.emit(terminal);
-    const observed = await wait(() => good('read', 'operation_status', { operation_id: next.uuid }, appendAccess),
+    const observed = await wait(() => checkSendReceipt(next.uuid, appendAccess),
       row => row.state === 'ACKNOWLEDGED');
     assert.equal(observed.result.native_message_id, next.uuid);
     assert.equal(observed.result.native_turn_id, disposition === 'same_turn' ? input.uuid : next.uuid);
@@ -934,7 +941,7 @@ for (const late of [false, true]) {
     assert.equal(running.approval_response.evidence.nativeProgressId, toolProgress.uuid);
     assert.equal(running.approval_response.evidence.nativeResultId, undefined);
     const approvalOperation = await good('read', 'operation_status', { operation_id: approvalReceipt.operation_id });
-    assert.equal(approvalOperation.result.approval_response.state, 'CONFIRMED');
+    assert.equal(approvalOperation.current_task.approval_response.state, 'CONFIRMED');
 
     const cancelArgs = { task_id: taskId, client_request_id: 'cancel-' + approvalId };
     assert((await call('control', 'cancel_task', cancelArgs, { ...access, device: stranger })).error);
@@ -950,7 +957,7 @@ for (const late of [false, true]) {
     const result = await wait(() => stored(taskId), task => task.state === 'CANCELLED');
     assert.equal(result.native_result_id, stopped.uuid);
     assert.equal(result.note, 'native_turn_interruption_confirmed');
-    assert.equal((await good('read', 'operation_status', { operation_id: cancelled.operation_id })).state, 'CANCELLED');
+    assert.equal((await good('read', 'operation_status', { operation_id: cancelled.operation_id })).current_task.state, 'CANCELLED');
     assert.equal(query.stops, 1);
   });
 }
@@ -993,7 +1000,8 @@ run('Claude queues behind the existing SDK turn and dispatches once using the or
     assert.equal(queries.at(-1).options.resume, thread);
     assert.equal(queries.at(-1).input.uuid, queued.task_id);
     const operation = await good('read', 'operation_status', { operation_id: queued.operation_id });
-    assert.equal(operation.state, 'COMPLETED');
+    assert.equal(operation.state, 'QUEUED');
+    assert.equal(operation.current_task.state, 'COMPLETED');
     assert.equal(operation.task_id, queued.task_id);
     assert.equal((await good('control', 'submit_task', queuedInput)).operation_id, queued.operation_id);
     assert.equal(queries.length, before + 1);
@@ -1071,7 +1079,7 @@ for (const nativeSteer of [true, false]) {
       query.emit(terminal);
       const { receipt } = await sending;
       assert.equal(receipt.operation_id, appended.uuid);
-      const operation = await wait(() => good('read', 'operation_status', { operation_id: receipt.operation_id }),
+      const operation = await wait(() => checkSendReceipt(receipt.operation_id),
         result => result.state === 'ACKNOWLEDGED');
       assert.equal(operation.result.native_append.disposition, 'same_turn');
       assert.equal(operation.result.native_append.native_result_id, terminal.uuid);
@@ -1123,7 +1131,7 @@ for (const source of ['assistant', 'tool_result']) {
     assert.equal(withEvidence.state, 'RUNNING');
     assert.equal(withEvidence.approval_response.evidence.sdkAnsweredRequestId, id);
     const operation = await good('read', 'operation_status', { operation_id: approved.operation_id });
-    assert.equal(operation.result.approval_response.evidence[field], frame.uuid);
+    assert.equal(operation.current_task.approval_response.evidence[field], frame.uuid);
     query.emit(completed(query.input, 'final response'));
     await wait(() => readTask(taskId), task => task.state === 'COMPLETED');
   });
@@ -1192,13 +1200,13 @@ run('Claude reports waiting for Bash when the original interrupt response is del
   const waiting = await wait(() => stored(id), task => !task.cancel_waiting);
   assert.equal(waiting.state, 'RUNNING');
   assert.equal(waiting.approval_response.evidence.nativeResultId, toolResult.uuid);
-  assert.equal((await good('read', 'operation_status', { operation_id: receipt.operation_id })).result.cancel_waiting, undefined);
+  assert.equal((await good('read', 'operation_status', { operation_id: receipt.operation_id })).current_task.cancel_waiting, undefined);
   query.emit(linked(query.input, 'result', { subtype: 'error_during_execution', terminal_reason: 'aborted_tools', is_error: true }));
   stopped.resolve({ still_queued: [] });
   const terminal = await wait(() => readTask(id), task => task.state === 'CANCELLED');
   assert.equal(terminal.note, 'native_turn_interruption_confirmed');
   assert.equal(terminal.cancel_waiting, undefined);
-  assert.equal((await good('read', 'operation_status', { operation_id: receipt.operation_id })).state, 'CANCELLED');
+  assert.equal((await good('read', 'operation_status', { operation_id: receipt.operation_id })).current_task.state, 'CANCELLED');
   assert.equal(query.stops, 1);
 });
 
@@ -1246,7 +1254,7 @@ run('Claude confirms the stopped tool before the delayed final SDK result', asyn
     assert.equal(done.native_result_id, native.uuid);
     assert.equal(done.cancel_requested, undefined);
     assert.equal(done.cancel_waiting, undefined);
-    assert.equal((await good('read', 'operation_status', { operation_id: cancel.operation_id })).state, 'CANCELLED');
+    assert.equal((await good('read', 'operation_status', { operation_id: cancel.operation_id })).current_task.state, 'CANCELLED');
     query.emit(linked(query.input, 'result', { subtype: 'error_during_execution', terminal_reason: 'aborted_tools', is_error: true }));
     assert.equal(query.stops, 1);
   } finally {
@@ -1291,9 +1299,13 @@ run('Claude cancel confirmation timeout keeps the original operation available f
     query.emit(stopped);
     await delay(15);
     assert.equal(stored(id).state, 'UNKNOWN');
+    const beforeReadback = await good('read', 'operation_status', { operation_id: cancel.operation_id });
+    assert.equal(beforeReadback.current_task.state, 'UNKNOWN');
+    assert.equal((await readTask(id)).state, 'CANCELLED');
     const operation = await good('read', 'operation_status', { operation_id: cancel.operation_id });
-    assert.equal(operation.state, 'CANCELLED');
-    assert.equal(operation.result.native_result_id, stopped.uuid);
+    assert.equal(operation.state, beforeReadback.state);
+    assert.equal(operation.current_task.state, 'CANCELLED');
+    assert.equal(operation.current_task.native_result_id, stopped.uuid);
     const recovered = await good('read', 'read_task_diagnostics', { task_id: id });
     assert(recovered.traces[0].events.some(event => event.phase === 'state' && event.from === 'UNKNOWN'
       && event.to === 'CANCELLED' && event.native_result_id === stopped.uuid));

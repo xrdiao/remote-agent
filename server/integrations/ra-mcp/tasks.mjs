@@ -1,3 +1,4 @@
+import { textFromBytes } from '../../../lib/versioned-text.mjs';
 import { timing } from '../../task-timing.mjs';
 import { describeUnknown } from './task-unknown.mjs';
 import { agentDefinitions, hasTaskAddress, isTaskCreationAddress, taskAddressCapability,
@@ -741,6 +742,18 @@ export function readStoredTaskOutput(device, { task_id, if_version }) {
     ...(progress.length >= taskOutputLimit && { progress_at_limit: true }),
     ...(output.length >= taskOutputLimit && { output_at_limit: true }),
     ...(if_version === version ? { unchanged: true } : { progress, output }) };
+}
+
+// Preview the existing ledger output only if it belongs to the same snapshot.
+export function taskOutputPreview(device, task) {
+  if (!['COMPLETED', 'FAILED', 'CANCELLED'].includes(task.state)) return undefined;
+  const output = readStoredTaskOutput(device, task);
+  if (task.state !== output.state || task.updated !== output.updated) return undefined;
+  const bytes = Buffer.from(output.output);
+  const truncated = bytes.length > 1536;
+  return { version: output.version, available: bytes.length > 0,
+    ...(bytes.length && { preview: textFromBytes(bytes.subarray(0, 1536), truncated),
+      truncated, stored_at_limit: Boolean(output.output_at_limit) }) };
 }
 
 export const taskRetentionStats = device => store.retentionStats(device.id);

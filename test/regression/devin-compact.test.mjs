@@ -460,6 +460,8 @@ async function rpc(side, action, params, caller = grant) {
   if (params.app === app && ['create_task', 'submit_task'].includes(action)
       && !params.window_id && !params.thread_id && (params.session_policy === 'new' || params.new_session === true))
     params = { ...params, window_id: windowId };
+  if (side === 'control' && params.operation_id === undefined && params.client_request_id === undefined)
+    params = { ...params, client_request_id: randomUUID() };
   if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
   const packet = await dispatchCompact(caller, 'ra_' + side, { action, params });
   return { bad: !!packet.isError, value: JSON.parse(packet.content[0].text) };
@@ -664,7 +666,10 @@ run('Devin when=now settles the original queue ID after a shared ACP next turn d
   const args = { ...address(row.threadId), message: 'Continue with `RA_V568_DEVIN_NATIVE_STEER_OK`.',
     when: 'now', operation_id: randomUUID() };
   const original = (await rpc('control', 'send_message', args)).value;
-  const status = () => good('read', 'operation_status', { operation_id: args.operation_id });
+  const status = async () => {
+    await good('control', 'reconcile_operation', { target_operation_id: args.operation_id });
+    return good('read', 'operation_status', { operation_id: args.operation_id });
+  };
   assert.equal(original.state, 'UNKNOWN');
   assert.equal(original.result.native_queue_id, queueId);
   assert.equal(original.late_send, undefined);
@@ -970,10 +975,11 @@ run('Devin start_task can queue behind an owned turn and retains the original bi
     terminal(row, 'completed', 'previous Devin result');
     for (let i = 0; i < 120 && !getStoredTask(device, staged.task_id).native_message_id; i++) await delay(50);
     const receipt = await good('read', 'operation_status', { operation_id: queued.operation_id });
-    assert(['ACKNOWLEDGED', 'RUNNING'].includes(receipt.state));
-    assert.equal(receipt.result.thread_id, row.threadId);
-    assert.equal(receipt.result.native_message_id, row.human.at(-1).i);
-    assert.equal(receipt.result.native_turn_id, row.turnId);
+    assert.equal(receipt.state, 'QUEUED');
+    assert(['ACKNOWLEDGED', 'RUNNING'].includes(receipt.current_task.state));
+    assert.equal(receipt.current_task.thread_id, row.threadId);
+    assert.equal(receipt.current_task.native_message_id, row.human.at(-1).i);
+    assert.equal(receipt.current_task.native_turn_id, row.turnId);
     assert.equal(row.human.at(-1).t, 'queued Devin task');
     terminal(row, 'completed', 'queued Devin result');
     assert.equal((await get(staged.task_id)).output, 'queued Devin result');
@@ -1123,13 +1129,16 @@ run('Devin recovers an UNKNOWN past continuation from its original operation wit
   assert(row.human.at(-1).sentAt >= fence.at);
   assert.equal((await getStoredTask(device, operation.task_id)).state, 'UNKNOWN');
 
+  const beforeReadback = await good('read', 'operation_status', { operation_id: operation.operation_id });
+  assert.equal(beforeReadback.current_task.state, 'UNKNOWN');
+  assert.equal((await get(operation.task_id)).state, 'COMPLETED');
   const receipt = await good('read', 'operation_status', { operation_id: operation.operation_id });
-  assert.equal(receipt.state, 'COMPLETED');
+  assert.equal(receipt.state, 'UNKNOWN');
   assert.equal(receipt.task_id, operation.task_id);
-  assert.equal(receipt.result.native_message_id, 'acp130');
-  assert.equal(receipt.result.native_turn_id, 'native-turn-130');
-  assert.equal(receipt.result.native_result_id, 'acp131');
-  assert.equal(receipt.result.output, 'original historical reply');
+  assert.equal(receipt.current_task.native_message_id, 'acp130');
+  assert.equal(receipt.current_task.native_turn_id, 'native-turn-130');
+  assert.equal(receipt.current_task.native_result_id, 'acp131');
+  assert.equal(receipt.current_task.output, 'original historical reply');
   assert.equal((await get(operation.task_id)).native_message_id, 'acp130');
   assert.equal((await good('control', 'submit_task', args)).task_id, operation.task_id);
   assert.equal(touches('submitPrompt').length, before + 1);

@@ -278,7 +278,9 @@ test('registered Grok MCP settles approved, cancelled and queued turns in the pe
   }, 7000);
   assert.equal(completed.thread_id, live.thread_id);
   assert.equal(completed.output, 'fixture response');
-  assert.equal((await call('read', 'operation_status', { operation_id: queue.operation_id })).state, 'COMPLETED');
+  const original = await call('read', 'operation_status', { operation_id: queue.operation_id });
+  assert.equal(original.state, 'QUEUED');
+  assert.equal(original.current_task.state, 'COMPLETED');
   const bound = grokBinding(peer.id, root, live.thread_id);
   assert.equal((await grokAcp.history(bound)).rows.filter(row => row.blocks[0]?.text === 'queue fixture').length, 1);
   const follow = await call('control', 'submit_task', { ...queueArgs, when: 'idle', prompt: 'permission', client_request_id: 'grok-fixture-follow' });

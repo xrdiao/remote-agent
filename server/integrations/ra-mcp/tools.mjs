@@ -22,7 +22,6 @@ import { getHostResources } from './host-resources.mjs';
 import { readPairedCluster } from './cluster-overview.mjs';
 import { summarizeSession } from './session-summary.mjs';
 import { phoneCapabilities } from '../../phone/control.mjs';
-import { voiceRetentionStats } from '../../voice/service.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
 import { controlLogEntry, controlLogOutcome, confirmMcpControl } from '../../control-log.mjs';
 import { awaitCdpRead } from '../../cdp.mjs';
@@ -38,7 +37,7 @@ import { nativeTaskLedger, discoverNativeApps, listNativeSessions, readNativeSes
   prepareNativeTaskApproval, controlNativeSession, readNativeSendAcknowledgement } from './native-apps.mjs';
 
 export { checkArgs, definitions } from './schemas.mjs';
-const observedReads = new Set(['get_host_resources', 'list_cluster_overview', 'read_session_summary', 'list_app_capabilities']);
+const observedReads = new Set(['get_host_resources', 'list_cluster_overview', 'read_session', 'get_task', 'list_app_capabilities']);
 const filePath = process.platform === 'win32' ? windowsMcpPath : input => input;
 const publishFile = process.platform === 'win32' ? publishWindowsMcpFile : undefined;
 const selected = async (device, args, snapshotOptions) => {
@@ -59,6 +58,7 @@ const safeErr = publicErrorCode;
 const sessionMutations = new Set(['manage_session', 'set_session_setting', 'queue_action']);
 const locks=new Set(),terminalOwner=new Map();
 const createsTask = new Set(['create_task', 'submit_task', 'retry_task']);
+const taskReceiptActions = new Set([...createsTask, 'start_task', 'cancel_task', 'approve_task', 'reconcile_task']);
 
 function archiveTaskSettled(row) {
   if (!row.task_id) return false;
@@ -94,7 +94,7 @@ async function mutating(device,name,args,action,semantics,options) {
     if((previous.hash!==key&&previous.hash!==legacyKey)||previous.device!==device.id||previous.operation_owner!==operationOwner)
       throw Error('operation_id_conflict');
     if(name==='approve_task')throw Error('approval_operation_already_processed');
-    if (name === 'send_message' && (previous.result?.native_append || previous.late_send)) return readOperationReceipt(device, id, operationOwner);
+    if (name === 'send_message' && (previous.result?.native_append || previous.late_send)) return reconcileSendReceipt(device, id, operationOwner);
     archiveReceipt(previous);
     return recoverTaskReceipt(device, previous);
   }
@@ -278,6 +278,11 @@ async function listSessions(device, { app, active_only = false, workspace, limit
   return { sessions, next_cursor: next < keys.length ? `${next}.${digest}` : null };
 }
 
+export function taskContinuationDefaults(device, id) {
+  const task = taskService.getStoredTask(device, id);
+  return { app: task.app, project_path: task.project };
+}
+
 export function prepareTaskInput(args, options) {
   const definition = agentDefinitions[args.app]?.task;
   if (args.transport) {
@@ -346,7 +351,7 @@ function recoverTaskReceipt(device, row) {
   const followsCancel = row.name === 'cancel_task' && row.result?.cancel_requested && row.result.cancel_operation_id === row.id;
   if (!row.task_id || !followsApproval && !followsCancel && !['STARTED','UNKNOWN','QUEUED'].includes(row.state)
       || row.state === 'QUEUED' && !['submit_task','start_task'].includes(row.name)) return receipt;
-  if (!createsTask.has(row.name) && !['start_task','cancel_task','approve_task','reconcile_task'].includes(row.name)) return receipt;
+  if (!taskReceiptActions.has(row.name)) return receipt;
   if (row.name === 'cancel_task' && row.state === 'UNKNOWN' && row.result?.cancel_operation_id === row.id) return receipt;
   let task;
   try { task = taskService.getStoredTask(device, row.task_id); }
@@ -368,44 +373,36 @@ function recoverTaskReceipt(device, row) {
 
 const eventOperationOwner = client => client && 'event-client:' + client;
 
-async function readOperationReceipt(device,id,operationOwner,client,action) {
+function ownedOperationRecord(device,id,operationOwner,client,action) {
   const row=record(id);
   const owner = row?.name === 'update_event_subscription' ? eventOperationOwner(client) : operationOwner;
   if(!row||row.device!==device.id||row.operation_owner!==owner||action!==undefined&&row.name!==action)throw Error('operation_not_found');
-  archiveReceipt(row);
+  return row;
+}
+
+function operationSnapshot(device, id, owner, client, action) {
+  const row = ownedOperationRecord(device, id, owner, client, action);
+  if (!row.task_id || !taskReceiptActions.has(row.name)) return row;
+  try {
+    const task = taskService.getStoredTask(device, row.task_id);
+    if (createsTask.has(row.name) && (task.operation_id !== row.id || task.operation_input_sha256 !== row.hash)) return row;
+    // A caller-supplied task_id in a failed control call does not prove
+    // the operation was authorized to act on that task.
+    if (!createsTask.has(row.name) && row.result?.task_id !== task.task_id) return row;
+    return { ...row, current_task: { ...task, fresh: false,
+      output_preview: taskService.taskOutputPreview(device, task) } };
+  } catch (error) {
+    if (error.message !== 'task_not_found') throw error;
+    return row;
+  }
+}
+
+async function reconcileSendReceipt(device, id, operationOwner) {
+  const row = ownedOperationRecord(device, id, operationOwner);
   if (row.late_send) return reconcileLateSend(device, row);
-  const taskReceipt = recoverTaskReceipt(device, row);
-  if (row.state === 'UNKNOWN' && taskReceipt !== row && taskReceipt.state === 'UNKNOWN'
-      && ['submit_task', 'start_task'].includes(row.name) && taskReceipt.result
-      && taskService.canReconcileSubmissionManually(taskReceipt.result)) {
-    try { await runTool(device, 'ra:read', 'get_task', { task_id: row.task_id }); }
-    catch { return taskReceipt; }
-    return recoverTaskReceipt(device, row);
-  }
-  const recoveringFencedSend = row.name === 'send_message' && row.state === 'STARTED'
+  const receipt = recoverTaskReceipt(device, row);
+  const recoveringFencedSend = row.state === 'STARTED'
     && taskAddressCapability(row.result?.app, row.result?.window_id, 'directSubmissionFence');
-  const trackedCancel = row.name === 'cancel_task' && row.result?.cancel_requested;
-  if (row.name === 'cancel_task' && (trackedCancel || row.state === 'UNKNOWN')
-      && row.result?.cancel_operation_id === id && !locks.has(id)) {
-    locks.add(id);
-    try {
-      let task;
-      try { task = await runTool(device, 'ra:read', 'get_task', { task_id: row.result.task_id }); }
-      catch { return taskReceipt; }
-      if (task.cancel_operation_id !== id) return taskReceipt;
-      if (task.state !== 'CANCELLED') return trackedCancel ? recoverTaskReceipt(device, row)
-        : row.result?.cancel_waiting ? { ...row, result: task } : row;
-      getValidDevice(device.id);
-      const current = record(id);
-      if (!current || current.hash !== row.hash || current.device !== device.id || current.state !== row.state) return taskReceipt;
-      const reconciled = { ...current, state: 'CANCELLED', result: task, reconciledAt: Date.now(), original_receipt: { state: row.state } };
-      try { persist(id, reconciled); } catch { return current; }
-      archiveReceipt(reconciled);
-      confirmMcpControl(id, current.at, current.source, 'cancel_task');
-      return reconciled;
-    } finally { locks.delete(id); }
-  }
-  if (taskReceipt !== row && !recoveringFencedSend) return taskReceipt;
   const sent=row.result;
   const append = sent?.native_append;
   const fenced = taskAddressCapability(sent?.app, sent?.window_id, 'directSubmissionFence');
@@ -414,7 +411,7 @@ async function readOperationReceipt(device,id,operationOwner,client,action) {
       ||(fenced ? !hasTaskAddress(sent.app, sent.window_id, sent.thread_id) : !adapterLedger?.directAddress?.(sent))
       ||!sent.thread_id||sent.request_id!==id
       ||!['native_receipt_pending','native_receipt_unconfirmed','native_send_failed'].includes(sent.reason)
-      ||locks.has(id))return taskReceipt;
+      ||locks.has(id))return receipt;
   locks.add(id);
   try {
     let proof;
@@ -422,30 +419,30 @@ async function readOperationReceipt(device,id,operationOwner,client,action) {
       proof=await readNativeSendAcknowledgement(device,{app:sent.app,window_id:sent.window_id,
         thread_id:sent.thread_id,operation_id:id,project_path:sent.project_path,...(append && { when: 'now' })},
       {scope:'ra:read',allowSession:workspaceAllowsSession,assertDevice:()=>getValidDevice(device.id)});
-    }catch{return taskReceipt;}
+    }catch{return receipt;}
     const observedAppend = proof?.native_append;
     const withdrawn = append && observedAppend?.state === 'CANCELLED' && !observedAppend.native_result_id;
     if (append && (!observedAppend || observedAppend.original_native_message_id !== append.original_native_message_id
-        || !withdrawn && !['same_turn','next_turn'].includes(observedAppend.disposition))) return taskReceipt;
+        || !withdrawn && !['same_turn','next_turn'].includes(observedAppend.disposition))) return receipt;
     if(!proof||proof.app!==sent.app||proof.window_id!==sent.window_id||proof.thread_id!==sent.thread_id
         ||proof.request_id!==id||typeof proof.native_message_id!=='string'
         ||(fenced ? proof.project_path !== sent.project_path || proof.native_message_id !== (sent.native_message_id || id)
           || proof.native_turn_id == null && !withdrawn || !sent.native_message_id && proof.native_turn_id !== id
-          : !adapterLedger.directProof?.(sent, proof)))return taskReceipt;
+          : !adapterLedger.directProof?.(sent, proof)))return receipt;
     getValidDevice(device.id);
     const current=record(id);
     if(!current||current.device!==device.id||current.hash!==row.hash||current.name!==row.name
         ||current.state!==row.state||current.result?.request_id!==id
         ||current.result?.project_path!==sent.project_path
         ||current.result?.app!==sent.app||current.result?.window_id!==sent.window_id
-        ||current.result?.thread_id!==sent.thread_id)return taskReceipt;
+        ||current.result?.thread_id!==sent.thread_id)return receipt;
     const {reason,...previousResult}=sent;
     const reconciled={...row,state:'ACKNOWLEDGED',result:{...previousResult,state:'ACKNOWLEDGED',
       native_message_id:proof.native_message_id,native_turn_id:proof.native_turn_id,queued:false,native_queue_id:'',
       ...(append && { native_append: observedAppend })},
       ...(recoveringFencedSend ? { completedAt:Date.now() } : {}),
       reconciledAt:Date.now(),original_receipt:{state:'UNKNOWN',reason}};
-    try {persist(id,reconciled);}catch{return taskReceipt;}
+    try {persist(id,reconciled);}catch{return receipt;}
     confirmMcpControl(id, current.at, current.source);
     return reconciled;
   }finally{locks.delete(id);}
@@ -559,20 +556,41 @@ async function exec(device,name,args,options) {
     return { agents: Object.values(apps).map(agentReadiness), partial };
   }
   if(name==='list_sessions')return listSessions(device,args);
-  if(name==='read_session')return readSession(device,args);
-  if(name==='read_session_summary')return readSessionSummary(device,args);
+  if (name === 'read_session') return args.summary ? readSessionSummary(device, args) : readSession(device, args);
   if(name==='get_host_resources')return getHostResources(device,args);
   if(name==='list_cluster_overview')return listClusterOverview(device,options);
   if (name === 'read_task_diagnostics') {
     try { return readTaskDiagnostics(device.id, args); }
     catch { throw Error('task_diagnostics_unavailable'); }
   }
-  if(name==='operation_status')return readOperationReceipt(device,args.operation_id,options?.operationOwner,
+  if(name==='operation_status')return operationSnapshot(device,args.operation_id,options?.operationOwner,
     options?.source === 'mcp' ? options.controllerClient : undefined,options?.receiptAction);
+  if (name === 'reconcile_operation') {
+    const original = ownedOperationRecord(device, args.target_operation_id, options?.operationOwner,
+      options?.source === 'mcp' ? options.controllerClient : undefined);
+    if (original.name !== 'send_message') throw Error('operation_reconciliation_not_applicable');
+    return mutate(async () => {
+      const current = await reconcileSendReceipt(device, original.id, options?.operationOwner);
+      return { target_operation_id: original.id, operation_state: current.state === 'STARTED' ? 'UNKNOWN' : current.state,
+        receipt_updated: current.state !== original.state || current.reconciledAt !== original.reconciledAt };
+    });
+  }
   if (name === 'list_app_capabilities') {
     const { detail, app, include_sessions = false } = args;
-    return discoverNativeApps(device.id, workspaceAllowsSession, undefined, app ? [app] : undefined,
+    const catalog = await discoverNativeApps(device.id, workspaceAllowsSession, undefined, app ? [app] : undefined,
       { view: detail ? 'detail' : 'summary', includeSessions: include_sessions, signal: options?.signal });
+    const { capacity } = listDispatchCapacity(device, app, { summary: true });
+    for (const slots of capacity) {
+      const entry = catalog.apps[slots.app];
+      if (!entry) continue;
+      const { ready, can_create_task: supported } = agentReadiness(entry);
+      const dispatchable = ready === false || supported === false ? false
+        : ready === true && supported === true && slots.complete && Number.isInteger(slots.remaining_slots)
+          ? slots.remaining_slots > 0 : null;
+      const { app: _app, ...counts } = slots;
+      entry.dispatch = { ...counts, dispatchable };
+    }
+    return catalog;
   }
   const controlAuth={scope:'ra:control',allowSession:workspaceAllowsSession,clientRequestId:options?.clientRequestId,
     assertDevice:()=>getValidDevice(device.id)};
@@ -610,11 +628,13 @@ async function exec(device,name,args,options) {
       if (dispatchIntent && !options.authorized()) throw deniedDispatch();
       return startOwnedTask(device,args.task_id,{ compact: options?.compact, dispatchIntent, startOperationId:args.operation_id, clientRequestId:options?.clientRequestId });
     });
-  if(name==='get_task')
-    return taskService.refreshTask(device,args.task_id,row=>readTaskNativeProgress(device,row,{
-      reconcileSubmission:taskService.canReconcileNativeSubmission(row),
-      manualSubmission:taskService.canReconcileSubmissionManually(row),
+  if (name === 'get_task') {
+    const task = await taskService.refreshTask(device, args.task_id, row => readTaskNativeProgress(device, row, {
+      reconcileSubmission: taskService.canReconcileNativeSubmission(row),
+      manualSubmission: taskService.canReconcileSubmissionManually(row),
     }));
+    return { ...task, output_preview: taskService.taskOutputPreview(device, task) };
+  }
   if(name==='reconcile_task')return mutate(({ operationId }) =>
     taskService.reconcileTaskOccupancy(device, args.task_id, { manual: true, operationId, authorize: () => {
       getValidDevice(device.id);
@@ -625,8 +645,6 @@ async function exec(device,name,args,options) {
     ...(args.include_capacity !== false && listDispatchCapacity(device, args.app, { summary: true })),
   };
   if(name==='list_task_unknown_sources')return taskService.listTaskUnknownSources(device,args);
-  if(name==='get_data_retention_stats')return { observed_at: Date.now(),
-    tasks: taskService.taskRetentionStats(device), voice: voiceRetentionStats() };
   if(name==='list_dispatch_capacity')return listDispatchCapacity(device,args.app,{ summary: !args.detail });
   if (name === 'read_task_output') return taskService.readStoredTaskOutput(device, args);
   if(name==='cancel_task')
@@ -697,7 +715,7 @@ export async function runTool(device,scope,name,args,options) {
   if(!d)throw Error('tool_not_found');
   checkArgs(d,args);
   if(!String(scope||'').split(/\s+/).includes('ra:control')&&!d.annotations.readOnlyHint)throw Error('write_scope_required');
-  if ((observedReads.has(name) || eventActions.has(name) || ['read_session', 'read_task_diagnostics', 'get_data_retention_stats'].includes(name) || phoneNames.has(name)) && !String(scope || '').split(/\s+/).some(value => value === 'ra:read' || value === 'ra:control'))
+  if ((observedReads.has(name) || eventActions.has(name) || ['read_task_diagnostics'].includes(name) || phoneNames.has(name)) && !String(scope || '').split(/\s+/).some(value => value === 'ra:read' || value === 'ra:control'))
     throw Error('scope_required');
   getValidDevice(device.id);
   if (usesSessionAddress(name)) {

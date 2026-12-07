@@ -203,6 +203,8 @@ device=addDevice('stage 7 fixture',{publicKey:generateKeyPairSync('ec',{namedCur
 const grant={device,scope:'ra:read ra:control',client:'fixture'};
 const auth={scope:'ra:control',allowSession:row=>row.workspace===project};
 async function rpc(side,action,params){
+  if (side === 'control' && params.operation_id === undefined && params.client_request_id === undefined)
+    params = { ...params, client_request_id: randomUUID() };
   if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
   const packet=await dispatchCompact(grant,'ra_'+side,{action,params});
   return {bad:!!packet.isError,value:JSON.parse(packet.content[0].text)};

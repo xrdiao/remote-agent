@@ -14,7 +14,7 @@ const tool=(name,description,properties={},annotations=reading)=>({
   name,description,inputSchema:{type:'object',properties,required:Object.keys(properties),additionalProperties:false},
   annotations,securitySchemes:[{type:'oauth2',scopes:[annotations.readOnlyHint?'ra:read':'ra:control']}]
 });
-const file={path:{...text(1024), description:'Path relative to the paired root returned by list_devices on the target computer. Use / as separator and . for the root directory.'}};
+const file={path:{...text(1024), description:'Authorized absolute path or path relative to the target paired root from list_devices. Use . for the root directory.'}};
 const sess={app:{type:'string',enum:taskAgentIds},window_id:text(2048),thread_id:text(256)};
 const windowRoutes = taskAgentIds.flatMap(app => taskTransports(agentDefinitions[app].task)
   .filter(route => !route.windowless).map(route => ({ app, ...route })));
@@ -33,7 +33,9 @@ const sessionListInput = {
 export const detail = { type: 'boolean', default: false, description: 'Include detailed evidence.' };
 const projectMatch = { type: 'string', enum: ['workspace', 'directory'], default: 'workspace',
   description: 'workspace groups a Git checkout; directory matches only the exact authorized directory.' };
+const versionCondition = { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Version from the previous equivalent read. Unchanged results omit repeated fields.' };
 const taskListInput = {
+  if_version: versionCondition,
   detail,
   order: { type: 'string', enum: ['ledger', 'attention'], default: 'attention', description: 'Attention puts native waiting and active work ahead of unresolved UNKNOWN records. Keep the same order when paging.' },
   app: sess.app,
@@ -120,25 +122,24 @@ export const definitions=[
   taskTool('get_host_resources', 'Read the paired host’s hardware, Agent readiness, and dispatch occupancy. Set detail=true for model and skill catalogs.', { detail }),
   tool('list_cluster_overview', 'Read a bounded overview of connected, authorized computers. Offline or slow nodes are reported separately.'),
   taskTool('list_sessions','List authorized local RA sessions by recent activity. active_only includes running or waiting sessions; workspace matches a directory and its descendants. Continue with next_cursor and the same filters and limit.',sessionListInput),
-  taskTool('read_session','Read session status and bounded native conversation messages in chronological order. For Codex, Cursor, Devin, Claude and Antigravity, use limit (1–30) and next_before as before to page within recent history.',
-    {...sess,detail,limit:{type:'integer',minimum:1,maximum:30},before:text(2048)},Object.keys(sess)),
-  tool('read_session_summary', 'Read one exact session’s metadata and short excerpts from its latest user and assistant messages. Unobserved metadata is null.', sess),
+  taskTool('read_session','Read session status and bounded native conversation messages in chronological order. Set summary=true for metadata and short recent excerpts only. For Codex, Cursor, Devin, Claude and Antigravity, use limit (1–30) and next_before as before to page within recent history.',
+    {...sess,detail,summary:{type:'boolean',default:false},if_version:versionCondition,limit:{type:'integer',minimum:1,maximum:30},before:text(2048)},Object.keys(sess)),
   taskTool('send_message','Send to an exact native session. Default idle refuses busy; explicitly choose queue or now. Cursor CDP now requires exact same-generation steer proof. Grok ACP supports idle and queue. Claude now requests text-only native priority next on a compatible SDK turn, including a turn owned by this task caller. Read the original operation_status for native_append with same_turn or next_turn and the native result UUID. UNKNOWN preserves the original ID for readback. Devin now may interrupt. Unsupported modes fail. For task events, use submit_task with the same thread_id.',{...sess,message:taskOptional(16000),when,...operation,
     attachments:{type:'array',maxItems:4,items:text(256000),description:'Claude direct send only. Inline PNG/JPEG/GIF/WebP or UTF-8 text data URLs.'},
     file_references:{type:'array',maxItems:8,items:text(1024),description:'Claude direct send only. Relative paths in the bound project, read through native approval.'}}, [...Object.keys(sess),'message','operation_id'],mutation),
   tool('read_session_setting','Read native model/effort/fast candidates and checked values through the phone control path.',{...windowSession,...setting}),
   tool('set_session_setting','Set an exact advertised candidate and read it back. Some transports require an idle session.',{...windowSession,...setting,value:text(180),...operation},mutation),
-  tool('list_session_actions','Read the same native session management actions as the phone overview.',sess),
+  tool('list_session_actions','Discover supported operations for an exact session, including action availability.',sess),
   taskTool('manage_session','Manage a session using its advertised native actions. Close releases runtime resources and preserves history.',{...sess,action:{type:'string',enum:['rename','archive','delete','fork','close']},name:taskOptional(80),up_to_message_id:{type:'string',pattern:mcpOperationUuid.source},...operation},[...Object.keys(sess),'action','operation_id'],mutation),
   tool('read_session_queue','Read the exact session queue. Claude reports the RA next-turn queue.',windowSession),
-  taskTool('queue_action','Operate an exact queue item or clear waiting items when advertised. Send follows the delivery mode returned by the queue provider.',{...windowSession,action:{type:'string',enum:['read','edit','send','remove','clear']},queue_id:taskOptional(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','operation_id'],mutation),
+  taskTool('queue_action','Operate an exact queue item or clear waiting items when advertised. Send follows the delivery mode returned by the queue provider.',{...windowSession,action:{type:'string',enum:['edit','send','remove','clear']},queue_id:taskOptional(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','operation_id'],mutation),
   diagnosticsRead,
-  taskTool('operation_status','Read the original receipt by operation_id, or by action and client_request_id on the original connection and target. Use get_task on the returned task_id for current task state. Recover UNKNOWN on the original IDs.',
+  taskTool('operation_status','Read the original receipt by operation_id, or by action and client_request_id on the original connection and target. Includes the authorized linked task’s current ledger or archive state when available. Performs no native reconciliation. Recover UNKNOWN on the original IDs.',
     { ...operation, action: text(160), client_request_id: clientRequestIdSchema, detail }),
-  tool('list_files','List directory entries, relative to the paired computer root.',file),
+  tool('list_files','List an authorized directory on the target computer.',file),
   taskTool('read_file','Read a UTF-8 file in the paired root. Line ranges are inclusive and 1-indexed. SHA-256 and size describe the whole file. truncated indicates the selected range exceeded max_bytes. For a repeat read with the same range, if_sha256 omits the text when the whole file still has that hash.',
     { ...file, start_line: integer(1, 2147483647), end_line: integer(1, 2147483647), max_bytes: integer(1, 262144), if_sha256: sha256 }, ['path']),
-  taskTool('grep_files','Search UTF-8 files below a relative directory. pattern is literal unless regex=true. glob matches filenames or paths relative to the search directory. Long matched lines return a bounded excerpt around the match, with text_truncated and one-based UTF-16 columns. Skips .git, node_modules and symlinks.',
+  taskTool('grep_files','Search UTF-8 files below an authorized directory. pattern is literal unless regex=true. glob matches filenames or paths relative to the search directory. Long matched lines return a bounded excerpt around the match, with text_truncated and one-based UTF-16 columns. Skips .git, node_modules and symlinks.',
     { ...file, pattern: text(512), regex: { type: 'boolean' }, glob: text(256), max_matches: integer(1, 200) }, ['path', 'pattern']),
   tool('create_file','Create UTF-8 file without overwriting an existing file.',{...file,content:text(131072),...operation},mutation),
   tool('save_file','Replace existing UTF-8 file only if its SHA-256 matches.',{...file,content:text(131072),
@@ -153,18 +154,19 @@ export const definitions=[
   taskTool('read_terminal','Read an owned RA terminal. since_seq returns output appended after that sequence; tail_lines limits either the snapshot or the update.',
     { ...terminal, since_seq: integer(0, Number.MAX_SAFE_INTEGER), tail_lines: integer(1, 1000) }, ['terminal_id']),
   tool('close_terminal','Close a previously opened RA terminal.',{...terminal,...operation},mutation),
-  taskTool('list_app_capabilities', 'Read native agent readiness and task modes. Select app to probe only that agent. Set detail=true for action and transport evidence. include_sessions=true includes authorized session rows. Use list_sessions for a paged directory.',
-    { detail, app: sess.app,
+  taskTool('list_app_capabilities', 'Read native agent readiness, task modes, and scheduler slots together. Select app to probe only that agent. Set detail=true for action and transport evidence. include_sessions=true includes authorized session rows. Use list_sessions for a paged directory.',
+    { detail, app: sess.app, if_version: versionCondition,
       include_sessions: { type: 'boolean', default: false } }),
   taskTool('list_task_unknown_sources','Count current UNKNOWN task records owned by this paired device, grouped by app, phase, timing window and reason. Historical records without an origin report legacy. Does not read or mutate native sessions.',{app:sess.app},[]),
-  taskTool('get_data_retention_stats','Read current-device hot and archived task counts and local voice runtime status without waking any worker or inspecting native sessions.',{},[]),
   taskTool('list_dispatch_capacity','Read scheduler seats by app. Available seats do not imply native readiness. Use list_app_capabilities for executability. Set detail=true for holders and evidence.',{app:sess.app,detail},[]),
   taskTool('create_task','Create only. Use start_task on the returned task_id when execution is authorized and ready. ' + taskRouteHelp + ' ' + newTaskApprovalHelp,taskInput,['app','project_path','prompt','operation_id'],mutation),
   taskTool('submit_task','Submit authorized work. Use a stable client_request_id. RA reuses a matching idle session and waits automatically for a dispatch slot. Correct validation errors without a receipt using the same ID. For bound or uncertain operations, recover the original receipt.',
     {...taskInput,exclusive_approval:{type:'boolean',description:'For a new idle Codex backend task using ask, reserve RA approval responses and retain its native approval settings while the task is active. The submitting MCP client can answer via approve_task.'}},['app','project_path','prompt','operation_id'],mutation),
   taskTool('start_task','Request execution of the same create-only task using task_id and a stable client_request_id or operation_id. For review_dispatch_capacity, advance independent work and re-evaluate on new capacity evidence. Durably authorized automatic waits start on their own.',{...taskId,...operation},['task_id','operation_id'],mutation),
-  taskTool('get_task','Read the original task_id and any current pending approval. state_source identifies the ledger, archive or a correlated native observation; updated is the ledger write time. Set detail=true for native IDs and evidence. For UNKNOWN follow recovery guidance on the original ID.',{...taskId,detail},['task_id']),
+  taskTool('get_task','Read the original task_id and any current pending approval. Terminal tasks include a bounded ledger output preview for business verification. state_source identifies the ledger, archive or a correlated native observation; updated is the ledger write time. Set detail=true for native IDs and evidence. For UNKNOWN follow recovery guidance on the original ID.',{...taskId,detail,if_version:versionCondition},['task_id']),
   taskTool('list_tasks','List owned ledger tasks, 10 per page by default. Filter by app, project_path, project_match or state. Reuse the filters, order and limit with next_cursor. Counts cover all matches before paging. Scheduler slots are included unless include_capacity=false. Use detail=true for full records.',taskListInput,[]),
+  taskTool('reconcile_operation','Check existing native evidence for an uncertain send_message operation on its original ID. This never sends work. Read operation_status for the updated receipt.',
+    { target_operation_id: operation.operation_id, ...operation }, ['target_operation_id','operation_id'], mutation),
   taskTool('reconcile_task','Check native evidence for the original task_id. Preserve proven running or waiting work and record an exact terminal result if available. Otherwise release the occupied seat as UNKNOWN. Does not submit, retry, or cancel native work.',{...taskId,...operation},['task_id','operation_id'],{ ...mutation, destructiveHint: false, idempotentHint: true }),
   taskTool('read_task_output','Read the bounded task ledger progress and output snapshot. if_version omits unchanged text; state and errors are still returned. Use read_session to inspect available native evidence.',{...taskId,if_version:sha256,detail},['task_id']),
   taskTool('cancel_task','Cancel a queued task or request a native agent abort. For UNKNOWN, settle on the original ID when native evidence proves no submission or an exact terminal turn. Unresolved UNKNOWN is kept without retrying or aborting.',{...taskId,...operation},['task_id','operation_id'],mutation),
@@ -184,7 +186,7 @@ const addressedCapabilities = {
   read_session_setting: 'readSettings', set_session_setting: 'updateSettings',
   read_session_queue: 'nativeQueue', queue_action: 'nativeQueue',
 };
-const threadActions = new Set(['read_session', 'read_session_summary', 'send_message', 'list_session_actions', 'manage_session',
+const threadActions = new Set(['read_session', 'send_message', 'list_session_actions', 'manage_session',
   ...Object.keys(addressedCapabilities)]);
 export const usesSessionAddress = name => threadActions.has(name);
 const windowlessRoute = app => taskTransports(agentDefinitions[app]?.task).find(route => route.windowless);
@@ -269,6 +271,8 @@ export function checkArgs(def,args) {
     if (!hasTaskAddress(args.app, windowId, args.thread_id)) throw Error('invalid_window_id');
     if (args.when && !taskSendModes(args.app, windowId).includes(args.when)) throw Error('native_operation_unsupported');
   }
+  if (def.name === 'read_session' && args.summary && (args.before || args.limit !== undefined))
+    throw Error('invalid_summary');
   if (def.name === 'read_file' && args.end_line !== undefined && args.end_line < (args.start_line ?? 1))
     throw Error('invalid_end_line');
   if (phoneNames.has(def.name)) validateMcpPhoneArgs(def.name,args);

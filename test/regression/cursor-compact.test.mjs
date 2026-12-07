@@ -322,6 +322,8 @@ async function rpc(side, action, params, caller = access) {
   if (params.app === app && ['create_task', 'submit_task'].includes(action)
       && !params.window_id && !params.thread_id && (params.session_policy === 'new' || params.new_session === true))
     params = { ...params, window_id: windowId };
+  if (side === 'control' && params.operation_id === undefined && params.client_request_id === undefined)
+    params = { ...params, client_request_id: randomUUID() };
   if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
   const result = await dispatchCompact(caller, 'ra_' + side, { action, params });
   return { bad: !!result.isError, value: JSON.parse(result.content[0].text) };
@@ -378,10 +380,11 @@ run('Cursor submit_task queue waits for the exact session and submits the origin
     finish(row, 'completed', 'previous result');
     for (let i = 0; i < 120 && !getStoredTask(paired, queued.task_id).native_message_id; i++) await delay(50);
     const receipt = await good('read', 'operation_status', { operation_id: queued.operation_id });
-    assert(['ACKNOWLEDGED', 'RUNNING'].includes(receipt.state));
-    assert.equal(receipt.result.thread_id, row.threadId);
-    assert.equal(receipt.result.native_message_id, row.current.id);
-    assert.equal(receipt.result.native_generation_id, row.current.generationId);
+    assert.equal(receipt.state, 'QUEUED');
+    assert(['ACKNOWLEDGED', 'RUNNING'].includes(receipt.current_task.state));
+    assert.equal(receipt.current_task.thread_id, row.threadId);
+    assert.equal(receipt.current_task.native_message_id, row.current.id);
+    assert.equal(receipt.current_task.native_generation_id, row.current.generationId);
     assert.equal(row.current.user, input.prompt);
     assert.equal(calls.filter(call => call.action === 'send').at(-1).payload.requestId, queued.task_id);
     finish(row, 'completed', 'queued Cursor result');
