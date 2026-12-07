@@ -667,6 +667,27 @@ run('Fusion Claude passes chosen settings to the SDK, consumes the permission re
   assert.equal(query.stops, 1);
 });
 
+run('Claude Fusion main reserves and confirms the durable creation UUID', async () => {
+  const provider = getFusionProvider(app);
+  const requestId = randomUUID(), workerThreadId = randomUUID();
+  const phases = [];
+  const main = await provider.create(null, null, {
+    role: 'main', root: project, requestId,
+    beforeCreate: () => phases.push('requested'),
+    onCreated: (threadId, root) => phases.push({ threadId, root }),
+  });
+  assert.equal(main.threadId, requestId);
+  assert.equal(main.reserved, true);
+  assert.deepEqual(phases, ['requested', { threadId: requestId, root: project }]);
+  const worker = await provider.create(null, null, {
+    role: 'worker', root: project, requestId, threadId: workerThreadId,
+  });
+  assert.equal(worker.threadId, workerThreadId);
+  await assert.rejects(provider.create(null, null, {
+    role: 'main', root: project, requestId, threadId: 'wrong-binding',
+  }), /缺少 Claude Fusion 原生会话 UUID/);
+});
+
 run('Claude Fusion controller finds the exact waiting turn by its native message ID alone', async () => {
   const provider = Object.create(getFusionProvider(app), { models: { value: async () => [
     { id: 'sonnet', efforts: [] },

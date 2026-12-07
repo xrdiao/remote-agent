@@ -107,8 +107,10 @@ export const fusionClaude = {
   async create(_agent, _context, spec) {
     const root = await claudeDirectory(spec.root);
     await claudeDriver.runtime.requireRuntime();
-    if (!UUID.test(spec.threadId)) throw new Error('缺少 Claude Fusion 原生会话 UUID');
-    const native = identity(spec.threadId, root, true);
+    // Main creation supplies its durable creation ID. Worker creation may already have an exact session UUID.
+    const threadId = spec.threadId ?? spec.requestId;
+    if (!UUID.test(threadId)) throw new Error('缺少 Claude Fusion 原生会话 UUID');
+    const native = identity(threadId, root, true);
     await claudeDriver.session.createSession({ app, transportId: transport, threadId: native.threadId, projectPath: root }, {
       requireVacant: false, beforeCreate: spec.beforeCreate, onCreated: () => spec.onCreated?.(native.threadId, root),
     });
