@@ -245,3 +245,43 @@ test('ACP clear persists only exact waiting items and idle-send acknowledges sch
   assert.deepEqual(queue.list(exact).map(row => [row.id, row.state]), [[uncertain, 'UNKNOWN']]);
   assert.equal(queue.list(other)[0].state, 'QUEUED');
 });
+
+test('Devin status uses explicit daemon state after restart and surfaces local questions or approvals', async () => {
+  const { devinSessionStatus } = await load('server/drivers/devin/acp/state.mjs');
+  const status = row => {
+    const value = devinSessionStatus({ held: true, ...row });
+    return [value.busy, value.waiting, value.statusKnown];
+  };
+  assert.deepEqual(status({ state: 'working' }), [true, '', true]);
+  assert.deepEqual(status({ state: 'canceling' }), [true, '', true]);
+  assert.deepEqual(status({ state: 'waiting' }), [false, 'approval', true]);
+  assert.deepEqual(status({ state: 'idle' }), [false, '', true]);
+  assert.deepEqual(status({ held: false }), [false, '', true]);
+  assert.deepEqual(status({}), [false, '', false]);
+  for (const [kind, expected] of [['permission', 'approval'], ['question', 'q:']]) {
+    const projected = devinSessionStatus({ state: 'working' }, { pending: new Map([['unresolved', { kind, title: 'Fixture' }]]) });
+    assert.deepEqual(projected, { busy: false, waiting: expected, waitingText: 'Fixture', statusKnown: true });
+  }
+});
+
+test('Devin ACP Fusion menu lists ordinary models once and selects only native combinations', async () => {
+  const { devinFusionMenu: menu } = await load('server/drivers/devin/acp/fusion-menu.mjs');
+  const ordinary = { value: 'adaptive', label: 'Adaptive' };
+  const original = 'fusion-claude-opus-5-5-medium-sidekick-swe-2-medium';
+  const alternative = 'fusion-claude-opus-5-5-medium-sidekick-swe-2-1-medium';
+  const fast = 'fusion-claude-opus-5-5-medium-fast-sidekick-swe-2-medium';
+  const setting = { value: ordinary.value, items: [ordinary,
+    { value: original, label: 'Fusion (Claude Opus 5.5 Medium + SWE-2 Medium)' },
+    { value: alternative, label: 'Fusion (Claude Opus 5.5 Medium + SWE-2.1 Medium)' },
+    { value: fast, label: 'Fusion (Claude Opus 5.5 Medium + SWE-2 Medium)' },
+  ] };
+  assert.deepEqual(menu.project(setting).items.map(row => row.label), ['Adaptive', 'Fusion']);
+  assert.equal(menu.select(setting), original);
+  const current = { ...setting, value: original };
+  assert.deepEqual(menu.project(current).fusion,
+    { lead: 'Claude Opus 5.5', effort: 'Medium', sidekick: 'SWE-2 Medium', fast: false, fastSupported: true });
+  assert.deepEqual(menu.options(current, 'sidekick').items.map(row => row.label), ['SWE-2 Medium', 'SWE-2.1 Medium']);
+  assert.equal(menu.pick(current, 'sidekick', 'SWE-2.1 Medium'), alternative);
+  assert.equal(menu.pick(current, 'fast'), fast);
+  assert.equal(menu.pick(current, 'lead', 'foo'), undefined);
+});

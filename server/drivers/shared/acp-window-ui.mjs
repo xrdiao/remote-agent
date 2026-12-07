@@ -41,7 +41,7 @@ export function acpHistoryPage(rows, cursor, view, render) {
 export function createAcpWindowUi({ app, name, windowId, makeBinding, project, runtime, driver, queue,
   unsupported, labels, renderImages = false, effort = false, startView, capabilities, onClaimed, mainContext,
   nativeTransport = 'backend', projectFromWindow, readHistory = driver?.session.readHistory, currentHistory, preparePrompt,
-  mentionFiles, accountUsage, presentation = {}, retainDrafts = false }) {
+  mentionFiles, accountUsage, modelMenu, presentation = {}, retainDrafts = false }) {
   const explained = method => async function (...args) {
     try { return await method.apply(this, args); }
     catch (error) { if (labels[error.code]) error.message = labels[error.code]; throw error; }
@@ -331,14 +331,17 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     openMenu: explained(async function (message) {
       const current = ConversationRef.capture(this), row = await driver.settings.readSettings(ref(this), message.kind);
       current.assertCurrent(this);
-      this.emit({ t: 'menu', sel: current.key, requestId: message.requestId, kind: message.kind, items: row.items });
+      const projected = message.kind === 'model' && modelMenu ? modelMenu.project(row) : { items: row.items };
+      this.emit({ t: 'menu', sel: current.key, requestId: message.requestId, kind: message.kind, ...projected });
     }),
     pickMenu: explained(async function (message) {
       assertSelection(this, message);
       const current = ConversationRef.capture(this), binding = ref(this);
       const menu = await driver.settings.readSettings(binding, message.kind);
       if (menu.readOnly) return;
-      const value = menu.items.find(item => (item.id ?? item.value) === message.name || item.label === message.label)?.value;
+      const fusion = message.kind === 'model' && modelMenu && (message.name === 'fusion' || message.label === 'Fusion');
+      const value = fusion ? modelMenu.select(menu)
+        : menu.items.find(item => (item.id ?? item.value) === message.name || item.label === message.label)?.value;
       const setting = await driver.settings.updateSettings(binding, message.kind, value, () => current.assertCurrent(this));
       if (current.isCurrent(this)) {
         if (!currentHistory) this.acpWindowView.history.config[message.kind] = setting;
@@ -431,6 +434,29 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       });
     },
   };
+  if (modelMenu) Object.assign(routes, {
+    fusionOptions: explained(async function (message) {
+      const current = ConversationRef.capture(this);
+      const setting = await driver.settings.readSettings(ref(this), 'model');
+      current.assertCurrent(this);
+      this.emit({ t: 'menu', sel: current.key, requestId: message.requestId,
+        kind: 'fusion-' + message.part, ...modelMenu.options(setting, message.part) });
+    }),
+    fusionPick: explained(async function (message) {
+      assertSelection(this, message);
+      const current = ConversationRef.capture(this), binding = ref(this);
+      const menu = await driver.settings.readSettings(binding, 'model');
+      const value = modelMenu.pick(menu, message.part, message.value);
+      if (menu.readOnly || !value) throw Error('Fusion 组合已变化，请重新读取模型列表');
+      const setting = await driver.settings.updateSettings(binding, 'model', value, () => current.assertCurrent(this));
+      if (current.isCurrent(this)) {
+        if (!currentHistory) this.acpWindowView.history.config.model = setting;
+        publish(this);
+        if (message.settingsContract !== 1 && message.part !== 'fast')
+          await routes.openMenu.call(this, { kind: 'model', requestId: message.requestId });
+      }
+    }),
+  });
   if (capabilities?.editor === false) for (const route of ['file', 'saveFile', 'changes']) delete routes[route];
   const ui = { routes, queue: Object.fromEntries(['read','edit','remove','send', ...(queue.capabilities?.clear ? ['clear'] : [])].map(action => [action, function (message) {
     assertSelection(this, message);

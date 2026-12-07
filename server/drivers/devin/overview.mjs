@@ -1,11 +1,10 @@
-import { acpWaiting } from '../shared/acp-elicitation.mjs';
 import path from 'node:path';
 import { projectPathAllowed } from '../../../lib/platform.mjs';
 import { fusionSessionKey, readLibrary } from '../../../lib/session-library.mjs';
 import { safeHomePath } from '../../agent/project-paths.mjs';
 import { devinSource } from '../../native-windows.mjs';
 import { DEVIN_ACP, DEVIN_ACP_WINDOW } from './acp/client.mjs';
-import { devinAcp, devinAcpBinding } from './acp/state.mjs';
+import { devinAcp, devinAcpBinding, devinSessionStatus } from './acp/state.mjs';
 import { devinAcpDriver } from './acp/driver.mjs';
 import { manageAcpSession, previewAcpSession } from '../shared/acp-session-actions.mjs';
 
@@ -43,8 +42,7 @@ function collect({ selection, selectedThread, excluded, projectId, collected, ap
     const win = { win: 'devin', app: 'devin', windowId: DEVIN_ACP_WINDOW, host: '', workspace: row.cwd, projectId: key, project: path.basename(row.cwd) };
     api.windows.push(win);
     api.sessions.push({ ...win, ...backend, threadId: row.id, title: row.title || 'Devin',
-      busy: local ? !turn.terminal : row.busy, ...acpWaiting(local ? turn : null),
-      statusKnown: local || !row.held || !!row.state, observedAt: local ? turn.observedAt : refreshedAt,
+      ...devinSessionStatus(row, local ? turn : null), observedAt: local ? turn.observedAt : refreshedAt,
       routeReason: local ? 'devin_acp_writer' : row.held ? 'devin_acp_external_writer' : 'devin_acp_directory',
       lastUsed: row.updatedAt, actions: [],
     });
@@ -69,8 +67,8 @@ export const devinOverview = {
     return { owner: Number(currentRenderer) * 2 + Number(key.startsWith('acp/devin-cli/') ? !!source.devinCatalog?.get(key)?.workspace
       : local.has(key) || source.devinCatalog?.has(key)), fields: { ...editor, currentRenderer } };
   },
-  normalizeStatus(value, row) {
-    if (value.statusKnown && row.busy === false && value.run?.status === 'unknown') value.run = null;
+  normalizeStatus(value) {
+    if (value.statusKnown && value.run?.status === 'unknown') value.run = null;
   },
   preview(device, session, target) {
     if (session.transport !== DEVIN_ACP) return;

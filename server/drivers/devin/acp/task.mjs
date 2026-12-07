@@ -8,7 +8,7 @@ import { DEVIN_ACP, DEVIN_ACP_WINDOW, acpError, nativeId } from './client.mjs';
 import { createDevinAcpDriver, turnIds, unsupportedAcp } from './driver.mjs';
 import { devinAcpQueue } from './queue.mjs';
 import { compatibilitySnapshot } from '../../compatibility.mjs';
-import { devinAcp, devinProject, devinReplayResult } from './state.mjs';
+import { devinAcp, devinProject, devinReplayResult, devinSessionStatus } from './state.mjs';
 import { manageAcpSession } from '../../shared/acp-session-actions.mjs';
 import { mergeAcpCapabilities } from '../../shared/acp-capabilities.mjs';
 import { acpPendingPermission, acpPermissionOptions, acpTaskQuestion, acpWaiting,
@@ -111,8 +111,7 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
       app: 'devin', deviceId: deviceId(context), transportId: DEVIN_ACP, windowId: DEVIN_ACP_WINDOW,
       threadId: row.id, projectPath: row.cwd,
       session: { title: row.title, held: !!row.held, sharedDirectory: true, updated: row.updatedAt,
-        busy: !!row.busy || Boolean(active && !active.terminal), waiting: acpWaiting(active).waiting,
-        statusKnown: !!row.state || row.held === false },
+        ...devinSessionStatus(row, active) },
     };
   };
   return {

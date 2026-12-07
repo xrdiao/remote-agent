@@ -2,7 +2,7 @@ import { acpModeCategories, acpText as textOf, appendAcpUpdate, hasAcpToolProgre
   normalizeAcpSettings, rememberAcpTool } from '../../shared/acp-session-updates.mjs';
 import { acpPromptTerminalState, createAcpRoutingSettings, pruneAcpTurnHistory } from '../../shared/acp-records.mjs';
 import { acceptAcpTurn, acpProbeDetails, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
-import { observeAcpElicitation, receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
+import { acpWaiting, observeAcpElicitation, receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
 import { EventEmitter } from 'node:events';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -21,6 +21,17 @@ const mismatch = () => acpError('binding_mismatch', 'native_project_context_mism
 const unavailable = code => acpError('temporarily_unavailable', code);
 const refused = code => acpError('definitely_not_applied', code);
 const busy = () => refused('session_busy_or_waiting');
+const busyStates = new Set(['working', 'pending', 'canceling']);
+
+export function devinSessionStatus(row, turn) {
+  if (turn) {
+    const waiting = acpWaiting(turn.pending ? turn : null);
+    return { ...waiting, busy: !turn.terminal && !turn.finishedAt && !waiting.waiting, statusKnown: true };
+  }
+  const waiting = row.state === 'waiting' ? 'approval' : '';
+  const busy = busyStates.has(row.state) || !row.state && row.busy === true;
+  return { busy, waiting, waitingText: '', statusKnown: !!(busy || waiting || row.state === 'idle' || !row.held) };
+}
 
 export const devinThread = id => prefix + id;
 export const devinNativeId = id => typeof id === 'string' && id.startsWith(prefix) && nativeId(id.slice(prefix.length))
@@ -146,7 +157,7 @@ export class DevinAcpRuntime extends EventEmitter {
           updatedAt: Date.parse(item.updatedAt || '') || 0,
           archived: item._meta?.['cognition.ai/isArchived'] === true,
           held: state?.held === true || item._meta?.['cognition.ai/isLocked'] === true,
-          busy: ['working','pending','canceling','waiting'].includes(state?.state), state: state?.state,
+          state: state?.state,
         });
       }
       cursor = page.nextCursor;
@@ -154,7 +165,7 @@ export class DevinAcpRuntime extends EventEmitter {
         throw unavailable('devin_acp_receipt_invalid');
       seen.add(cursor);
     } while (cursor);
-    return [...rows.values()];
+    return [...rows.values()].map(row => ({ ...row, ...devinSessionStatus(row) }));
   }
 
   assertBinding(binding) {
@@ -223,7 +234,7 @@ export class DevinAcpRuntime extends EventEmitter {
       if (action !== 'close' && (!method || action === 'archive' && !this.supportsArchive(client)))
         throw refused('native_operation_unsupported');
       const row = await this.exact(binding), releaseOwner = this.releasePending.get(id);
-      if (row.busy || row.held && (action !== 'close' || releaseOwner !== client)
+      if (row.busy || row.waiting || row.held && (action !== 'close' || releaseOwner !== client)
           || action !== 'close' && (row.archived || releaseOwner)) throw refused('native_session_claimed');
       await authorize?.();
       if (action === 'close') {
@@ -473,7 +484,7 @@ export class DevinAcpRuntime extends EventEmitter {
       const rows = await projects.get(projectPath);
       if (!this.owns(turn) || !rows) return;
       const row = rows.find(entry => entry.id === threadId);
-      if (row?.held && (row.busy || turn.pending.size)) turn.observedAt = Date.now();
+      if (row?.held && (row.busy || row.waiting || turn.pending.size)) turn.observedAt = Date.now();
       else this.finish(turn, 'unknown', 'native_idle_without_terminal_result');
     }));
   }

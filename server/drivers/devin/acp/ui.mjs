@@ -5,6 +5,7 @@ import { devinAcp, devinAcpBinding, devinProject } from './state.mjs';
 import { devinAcpDriver, unsupportedAcp } from './driver.mjs';
 import { devinSource } from '../../../native-windows.mjs';
 import { devinAcpQueue } from './queue.mjs';
+import { devinFusionMenu } from './fusion-menu.mjs';
 
 const labels = {
   devin_acp_executable_unavailable: '找不到可执行的 Devin CLI',
@@ -20,7 +21,7 @@ const view = createAcpWindowUi({
   app: 'devin', name: 'Devin', windowId: DEVIN_ACP_WINDOW, makeBinding: devinAcpBinding, project: devinProject,
   runtime: devinAcp, driver: devinAcpDriver, queue: devinAcpQueue, unsupported: unsupportedAcp, labels, renderImages: true,
   effort: true, capabilities: { effort: true, usage: true },
-  accountUsage: readDevinAcpQuota,
+  accountUsage: readDevinAcpQuota, modelMenu: devinFusionMenu,
   startView: () => devinAcp.probe(),
   mainContext(view, required) {
     const run = view.fusionRun;

@@ -371,7 +371,7 @@ function showFusionConfig(run) {
   const candidate = run.capabilities.find(value => value.app === draft.app), model = candidate?.models.find(value => value.model === draft.model);
   const effortOptions = model?.efforts.map(effort => {
     const value = effort.value ?? effort.id ?? effort.label ?? effort;
-    return `<option value="${esc(value)}" ${value === draft.effort ? 'selected' : ''}>${esc(effort.label ?? value)}</option>`;
+    return `<option value="${esc(value)}" ${(value === draft.effort || (effort.label ?? value) === draft.effort) ? 'selected' : ''}>${esc(effort.label ?? value)}</option>`;
   }).join('');
   openSheet('fusion-config', `<h3>${I18N.tr('主工作台设置')}</h3><p class="ovRaw">${esc(ovCompName(run.computer))} · ${esc(run.project.name)}</p><form class="fusion-form fusion-wizard" id="fusionConfigForm">`
     + (run.main.bindingId ? `<p>${I18N.tr('在主对话输入目标，使用会话的权限菜单和原生审批。')}</p>`
