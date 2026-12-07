@@ -117,7 +117,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     ws.on('close', reason => {
       abort.abort();
       mobile?.close();
-      for (const settle of transferPending.values()) settle({ error: 'Hub 已断开，请继续原传输' });
+      for (const settle of transferPending.values()) settle({ disconnected: true });
       for (const settle of peerPending.values()) settle();
       clearTimeout(initial);
       clearInterval(heartbeat);
@@ -153,7 +153,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
           nonce = frame.nonce;
           const capabilities = { ...hubAdapterCapabilities, peer_invocation: true,
             ...(mobile && { mobile_proxy: current.control ? 'enabled' : 'disabled' }),
-            ...(current.control ? { file_transfer: true } : { ra_control: [] }) };
+            ...(current.control ? { file_transfer: true, agent_transfer: true } : { ra_control: [] }) };
           const identity = {
             computer_id: id(), label: name(), public_key: current.publicKey, capabilities,
             ...(code && !current.hubKey ? { code } : {}),
@@ -181,15 +181,22 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
           registered = true;
           status = 'online';
           attempt = 0;
-          transferReader = (computer_id, read) => new Promise((resolve, reject) => {
+          transferReader = (computer_id, read, { authorization, signal } = {}) => new Promise((resolve, reject) => {
             const request_id = randomUUID();
-            const timeout = setTimeout(() => transferPending.get(request_id)?.({ error: '读取源电脑传输数据超时' }), 16000);
-            transferPending.set(request_id, ({ error, data }) => {
+            const timeout = setTimeout(() => transferPending.get(request_id)?.({
+              error: read.agent ? 'transfer_source_unavailable' : '读取源电脑传输数据超时',
+            }), read.agent === 'open' ? HUB_REQUEST_TIMEOUT + 1000 : 16000);
+            const cancel = () => transferPending.get(request_id)?.({ error: 'transfer_cancelled' });
+            transferPending.set(request_id, ({ error, data, disconnected }) => {
               clearTimeout(timeout);
+              signal?.removeEventListener('abort', cancel);
               transferPending.delete(request_id);
-              if (error) reject(Error(error)); else resolve(data);
+              if (disconnected) reject(Error(read.agent ? 'transfer_source_unavailable' : 'Hub 已断开，请继续原传输'));
+              else if (error) reject(Error(error)); else resolve(data);
             });
-            send({ type: 'transfer_read', request_id, computer_id, read });
+            signal?.addEventListener('abort', cancel, { once: true });
+            if (signal?.aborted) return cancel();
+            send({ type: 'transfer_read', request_id, computer_id, read, ...(authorization && { authorization }) });
           });
           peerInvoker = (invocation, signal) => {
             if (signal?.aborted) return hubUnknown(invocation.params?.operation_id);
@@ -261,15 +268,25 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
               || !validTransferRead(payload.read) || !verifyHubFrame('transfer_read', nonce, payload, frame.proof, current.hubKey)) return;
           const { ticket, offset, length } = payload.read;
           try {
-            const { transferDownloadInfo, readTransferRange } = await import('../http/transfer.mjs');
+            const { transferDownloadInfo, readTransferRange, readAgentTransferSource } = await import('../http/transfer.mjs');
             let data;
-            if (offset === undefined) data = await transferDownloadInfo(ticket, payload.destination);
+            if (payload.read.agent) {
+              if (!/^[a-f0-9]{64}$/.test(payload.actorRef || '')) return;
+              const authorized = () => socket === ws && binding?.control === true && Boolean(findDevice(current.deviceId));
+              const deadline = AbortSignal.timeout(Math.max(1, payload.expires - Date.now()));
+              data = await readAgentTransferSource(current.deviceId, payload.destination, payload.actorRef, payload.read,
+                authorized, AbortSignal.any([abort.signal, deadline]));
+            } else if (offset === undefined) data = await transferDownloadInfo(ticket, payload.destination);
             else {
               const bytes = await readTransferRange(ticket, payload.destination, offset, length);
               data = { bytes: bytes.toString('base64'), sha256: createHash('sha256').update(bytes).digest('hex') };
             }
             send({ type: 'result', request_id: payload.request_id, data });
-          } catch (error) { send({ type: 'result', request_id: payload.request_id, error: error.message }); }
+          } catch (error) {
+            const message = !payload.read.agent || /^[a-z][a-z0-9_]+$/.test(error.message) ? error.message
+              : error.name === 'TimeoutError' ? 'transfer_source_unavailable' : 'transfer_source_changed';
+            send({ type: 'result', request_id: payload.request_id, error: message });
+          }
           return;
         }
         if (frame.type !== 'invoke' || !verifyHubFrame('invoke', nonce, payload, frame.proof, current.hubKey)
@@ -296,7 +313,17 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         seen.set(payload.request_id, payload.expires);
         submitted++;
         try {
-          send(await dispatchHubFrame(payload, { access: { scope, client, device }, authorized, signal: abort.signal, operationOwner }));
+          const pairedHub = {
+            ...adapter,
+            readAgentTransfer(requestDevice, source, read, options) {
+              if (socket !== ws || abort.signal.aborted) throw Error('transfer_source_unavailable');
+              return readAgentTransfer(requestDevice, source, read, { ...options, authorization: { payload, proof: frame.proof } });
+            },
+          };
+          const authorizeBackground = () => binding?.control === true && binding.publicKey === current.publicKey
+            && binding.hubKey === current.hubKey && Boolean(findDevice(current.deviceId));
+          send(await dispatchHubFrame(payload, { access: { scope, client, device }, authorized,
+            signal: abort.signal, operationOwner, pairedHub, authorizeBackground }));
         } finally { submitted--; }
       } catch {
         if (!registered) ws.terminate();
@@ -317,10 +344,15 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     }),
     ...(binding ? { binding_fingerprint: hubDigest(binding.publicKey).slice(0, 16) } : {}),
   };
-  connect();
-  return {
+  function readAgentTransfer(device, source, read, options) {
+    if (!binding?.control || !canInvoke(device)) throw Error('transfer_authorization_lost');
+    if (status !== 'online' || !transferReader) throw Error('transfer_source_unavailable');
+    return transferReader(source, read, options);
+  }
+  const adapter = {
     describe,
     canTransfer,
+    readAgentTransfer,
     async invokePeer(device, invocation, { signal } = {}) {
       if (!canInvoke(device)) return hubPacket({ error: 'hub_local_authorization_required' });
       if (!validPeerInvocation(invocation) || invocation.computer_id === id())
@@ -362,4 +394,6 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     },
     close() { disposed = true; stop(); },
   };
+  connect();
+  return adapter;
 }

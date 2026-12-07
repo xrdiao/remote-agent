@@ -47,7 +47,8 @@ const taskListInput = {
 };
 const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 const operation={operation_id:{type:'string',pattern:mcpOperationUuid.source}};
-export const clientRequestIdSchema = { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,160}$' };
+export const clientRequestIdSchema = { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,160}$',
+  description: 'Caller-chosen stable ID for this request. Reuse that ID to recover the same operation.' };
 const terminal={terminal_id:text(64)};
 const taskOptional=(max=2048)=>({type:'string',minLength:0,maxLength:max});
 const taskId={task_id:{type:'string',pattern:mcpOperationUuid.source}};
@@ -59,7 +60,7 @@ const taskInput={app:sess.app,project_path:text(2048),prompt:{...text(16000),
   transport:{...text(60),description:'Explicit native transport from list_app_capabilities; retain window_id for real desktop windows.'},model:taskOptional(180),effort:taskOptional(80),fast:taskOptional(80),new_session:{type:'boolean'},
   approval_mode:{type:'string',enum:NEW_TASK_APPROVAL_MODES},when,...operation};
 const newTaskApprovalHelp = 'approval_mode applies only to newly created sessions. New Codex sessions default to approve_for_me when omitted; ask remains an explicit override. Other apps retain native defaults when omitted. The Codex backend must confirm the effective mode (explicit or default) before sending; it does not change the native sandbox or approval policy. Cursor, Devin, OpenCode and transports without native approval-mode confirmation retain native defaults and continue even if an explicit mode cannot be confirmed; approval_initialization reports state=native_default, actual=null and the reason. Check approval_initialization for the actual mode when observable; native_default is not confirmation of the requested mode.';
-const taskRouteHelp = 'Use window_id with thread_id for a window-addressed transport. If describe requires project_path for the named window, supply it as well. For a windowless transport, use project_path with thread_id and omit window_id. continue_task_id selects an owned task’s session. new_session=true or session_policy=new forces creation. Codex, Devin and Grok (app=cursor) use their backend by default. Use transport for a named backend. The legacy window_id=backend without a thread still forces creation. Automatic native queue requires a matching existing session and native queue-to-turn receipts. Cursor and Devin when=queue uses an existing session and waits in RA until that session can accept an idle submission. Use get_task or operation_status on the original IDs.';
+const taskRouteHelp = 'Use window_id with thread_id for a window-addressed transport. If describe requires project_path for the named window, supply it as well. For a windowless transport, use project_path with thread_id and omit window_id. continue_task_id selects an owned task’s session. session_policy=new forces creation. Codex, Devin and Grok (app=cursor) use their backend by default. Use transport for a named backend. The legacy window_id=backend without a thread still forces creation. Automatic native queue requires a matching existing session and native queue-to-turn receipts. Cursor and Devin when=queue uses an existing session and waits in RA until that session can accept an idle submission. Use get_task or operation_status on the original IDs.';
 const taskTool=(name,description,properties,required=[],annotations=reading)=>{
   const entry=tool(name,description,properties,annotations);
   entry.inputSchema.required=required;
@@ -80,7 +81,7 @@ export const phoneDefinitions=[
   tool('phone_disarm','Revoke the phone’s Armed session and abort outstanding work.',{...phoneId,...operation},mutation),
 ];
 export const phoneNames=new Set(phoneDefinitions.map(def=>def.name));
-export const acceptsClientRequestId = def => !def.annotations.readOnlyHint && !phoneNames.has(def.name);
+export const acceptsClientRequestId = def => !def.annotations.readOnlyHint;
 
 const diagnosticsRead = taskTool('read_task_diagnostics',
   'Read bounded diagnostic events owned by this paired device. Pass exactly one of task_id or operation_id. No native actions or transcript content.',
@@ -122,8 +123,8 @@ export const definitions=[
   taskTool('get_host_resources', 'Read the paired host’s hardware, Agent readiness, and dispatch occupancy. Set detail=true for model and skill catalogs.', { detail }),
   tool('list_cluster_overview', 'Read a bounded overview of connected, authorized computers. Offline or slow nodes are reported separately.'),
   taskTool('list_sessions','List authorized local RA sessions by recent activity. active_only includes running or waiting sessions; workspace matches a directory and its descendants. Continue with next_cursor and the same filters and limit.',sessionListInput),
-  taskTool('read_session','Read session status and bounded native conversation messages in chronological order. Set summary=true for metadata and short recent excerpts only. For Codex, Cursor, Devin, Claude and Antigravity, use limit (1–30) and next_before as before to page within recent history.',
-    {...sess,detail,summary:{type:'boolean',default:false},if_version:versionCondition,limit:{type:'integer',minimum:1,maximum:30},before:text(2048)},Object.keys(sess)),
+  taskTool('read_session','Read session status and bounded native conversation messages in chronological order. Choose view=history, summary, settings, queue or actions. Settings takes kind. History is paged with next_before as before.',
+    {...sess,detail,summary:{type:'boolean',default:false},view:{type:'string',enum:['history','summary','settings','queue','actions'],default:'history'},...setting,if_version:versionCondition,limit:{type:'integer',minimum:1,maximum:30},before:text(2048)},Object.keys(sess)),
   taskTool('send_message','Send to an exact native session. Default idle refuses busy; explicitly choose queue or now. Cursor CDP now requires exact same-generation steer proof. Grok ACP supports idle and queue. Claude now requests text-only native priority next on a compatible SDK turn, including a turn owned by this task caller. Read the original operation_status for native_append with same_turn or next_turn and the native result UUID. UNKNOWN preserves the original ID for readback. Devin now may interrupt. Unsupported modes fail. For task events, use submit_task with the same thread_id.',{...sess,message:taskOptional(16000),when,...operation,
     attachments:{type:'array',maxItems:4,items:text(256000),description:'Claude direct send only. Inline PNG/JPEG/GIF/WebP or UTF-8 text data URLs.'},
     file_references:{type:'array',maxItems:8,items:text(1024),description:'Claude direct send only. Relative paths in the bound project, read through native approval.'}}, [...Object.keys(sess),'message','operation_id'],mutation),
@@ -134,7 +135,7 @@ export const definitions=[
   tool('read_session_queue','Read the exact session queue. Claude reports the RA next-turn queue.',windowSession),
   taskTool('queue_action','Operate an exact queue item or clear waiting items when advertised. Send follows the delivery mode returned by the queue provider.',{...windowSession,action:{type:'string',enum:['edit','send','remove','clear']},queue_id:taskOptional(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','operation_id'],mutation),
   diagnosticsRead,
-  taskTool('operation_status','Read the original receipt by operation_id, or by action and client_request_id on the original connection and target. Includes the authorized linked task’s current ledger or archive state when available. Performs no native reconciliation. Recover UNKNOWN on the original IDs.',
+  taskTool('operation_status','Read the original receipt by operation_id, or by action and client_request_id on the original connection and target. Includes current task ledger, transfer progress or corroborated native send evidence when available. Recover UNKNOWN on the original IDs.',
     { ...operation, action: text(160), client_request_id: clientRequestIdSchema, detail }),
   tool('list_files','List an authorized directory on the target computer.',file),
   taskTool('read_file','Read a UTF-8 file in the paired root. Line ranges are inclusive and 1-indexed. SHA-256 and size describe the whole file. truncated indicates the selected range exceeded max_bytes. For a repeat read with the same range, if_sha256 omits the text when the whole file still has that hash.',
@@ -144,6 +145,13 @@ export const definitions=[
   tool('create_file','Create UTF-8 file without overwriting an existing file.',{...file,content:text(131072),...operation},mutation),
   tool('save_file','Replace existing UTF-8 file only if its SHA-256 matches.',{...file,content:text(131072),
     expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'},...operation},mutation),
+  taskTool('transfer_file','Copy a binary file through the existing authorized Hub connection. Call on the receiving Relay. Supply source_computer_id, source_path and destination_path; expected_sha256 is required to replace an existing target. Check progress with operation_status.',
+    { source_computer_id: { type: 'string', pattern: '^[a-f0-9]{16}$' },
+      source_path: text(2048), destination_path: text(2048), expected_sha256: sha256, ...operation },
+    ['source_computer_id', 'source_path', 'destination_path', 'operation_id'], mutation),
+  taskTool('manage_transfer','Resume or cancel the original receive operation using its returned operation_id as transfer_id. Resuming reuses verified progress.',
+    { transfer_id: operation.operation_id, action: { type: 'string', enum: ['resume', 'cancel'] }, ...operation },
+    ['transfer_id', 'action', 'operation_id'], mutation),
   tool('list_terminals','List RA terminals belonging to this paired client.'),
   tool('open_terminal','Open an RA terminal in the requested directory; shell commands can access other OS paths.',{cwd:text(1024),...operation},mutation),
   taskTool('run_command','Run a short non-interactive shell command under the same authorization as an RA terminal. Capture stdout and stderr separately (up to 64 KiB each). The receipt state is RA operation status; result.process_state and exit_code describe the command. Default timeout 15000 ms.',
@@ -173,7 +181,7 @@ export const definitions=[
   taskTool('approve_task','Answer a native question or permission request through the native app. Codex backend once confirms a command decision when the native server resolves that request. Unconfirmed decisions retain the original request and may be reconciled by native evidence. Codex backend file decisions apply to one request. Extra permissions use the native turn scope shown by grantScope. Reject can cancel the turn. Never resend the same request.',{...taskId,kind:{type:'string',enum:['permission','question']},
     request_id:text(140),decision:{type:'string',enum:['once','reject']},answers_json:taskOptional(3200),...operation},
     ['task_id','kind','request_id','operation_id'],mutation),
-  taskTool('retry_task','After verifying a FAILED or CANCELLED outcome and deciding on an authorized new attempt, clone the task. The new task requires start_task. For UNKNOWN use get_task or operation_status with the original IDs only.',{...taskId,...operation},['task_id','operation_id'],mutation),
+  taskTool('retry_task','After a confirmed FAILED or CANCELLED outcome, submit a separately authorized new attempt using the original task_id and a new client_request_id. For UNKNOWN use get_task or operation_status with the original IDs.',{...taskId,...operation},['task_id','operation_id'],mutation),
 
 ];
 const receiptSchema = definitions.find(def => def.name === 'operation_status').inputSchema;
@@ -225,6 +233,14 @@ for (const { name, inputSchema } of definitions) {
   ];
 }
 
+// Internal callers and historical operation receipts still use these definitions.
+export const internalActions = new Set([
+  'create_task', 'start_task', 'reconcile_task', 'reconcile_operation',
+  'list_agents', 'list_dispatch_capacity', 'read_task_diagnostics', 'list_task_unknown_sources',
+  'read_session_setting', 'read_session_queue', 'list_session_actions',
+]);
+export const transferActions = new Set(['transfer_file', 'manage_transfer']);
+
 export function checkArgs(def,args) {
   if(!args||typeof args!=='object'||Array.isArray(args))throw Error('invalid_args');
   if(Object.keys(args).some(k=>!Object.hasOwn(def.inputSchema.properties,k)))throw Error('invalid_args');
@@ -271,8 +287,11 @@ export function checkArgs(def,args) {
     if (!hasTaskAddress(args.app, windowId, args.thread_id)) throw Error('invalid_window_id');
     if (args.when && !taskSendModes(args.app, windowId).includes(args.when)) throw Error('native_operation_unsupported');
   }
-  if (def.name === 'read_session' && args.summary && (args.before || args.limit !== undefined))
-    throw Error('invalid_summary');
+  if (def.name === 'read_session') {
+    const view = args.view ?? (args.summary ? 'summary' : 'history');
+    if (view !== 'history' && (args.before || args.limit !== undefined)) throw Error('invalid_view');
+    if ((view === 'settings') !== (args.kind !== undefined)) throw Error('invalid_kind');
+  }
   if (def.name === 'read_file' && args.end_line !== undefined && args.end_line < (args.start_line ?? 1))
     throw Error('invalid_end_line');
   if (phoneNames.has(def.name)) validateMcpPhoneArgs(def.name,args);

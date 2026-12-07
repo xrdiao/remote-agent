@@ -1,3 +1,4 @@
+import { internalMcpPacket, nativeOperationResult } from './fixtures/internal-mcp.mjs';
 import { taskWrites } from '../../server/integrations/ra-mcp/result-view.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -158,7 +159,8 @@ registerHooks({ load(url, context, next) {
 const { addDevice } = await import('../../lib/auth.mjs');
 const { fusionState } = await import('../../server/fusion/state.mjs');
 const { compactDefinitions, dispatchCompact } = await import('../../server/integrations/ra-mcp/compact.mjs');
-const { initializeDurableTaskDispatch } = await import('../../server/integrations/ra-mcp/tools.mjs');
+const { readOperationRecord } = await import('../../server/integrations/ra-mcp/operation-archive.mjs');
+const { initializeDurableTaskDispatch, runTool } = await import('../../server/integrations/ra-mcp/tools.mjs');
 const { AGENT_REGISTRY, getFusionProvider } = await import('../../server/agents/registry.mjs');
 const { discoverNativeApps } = await import('../../server/integrations/ra-mcp/native-apps.mjs');
 const { listWindows } = await import('../../server/windows.mjs');
@@ -180,11 +182,12 @@ async function call(side, action, params, principal = access) {
   if (side === 'control' && params.operation_id === undefined && params.client_request_id === undefined)
     params = { ...params, client_request_id: randomUUID() };
   if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
-  const packet = await dispatchCompact(principal, 'ra_' + side, { action, params });
+  const packet = side.startsWith('internal-') ? await internalMcpPacket(runTool, principal, side, action, params)
+    : await dispatchCompact(principal, 'ra_' + side, { action, params });
   return { error: packet.isError === true, receipt: JSON.parse(packet.content[0].text) };
 }
 async function checkSendReceipt(operationId, principal = access) {
-  await good('control', 'reconcile_operation', { target_operation_id: operationId }, principal);
+  await good('internal-control', 'reconcile_operation', { target_operation_id: operationId }, principal);
   return good('read', 'operation_status', { operation_id: operationId }, principal);
 }
 
@@ -196,7 +199,8 @@ async function good(...args) {
 const submit = (request, prompt, extra = {}) => call('control', 'submit_task', {
   app, project_path: project, prompt, client_request_id: request, session_policy: 'new', ...extra,
 });
-const readTask = task_id => good('read', 'get_task', { task_id, detail: true });
+// Assert exact native evidence from the internal fresh read.
+const readTask = task_id => good('internal-read', 'get_task', { task_id });
 const stored = task_id => getStoredTask(device, task_id);
 const address = thread_id => ({ app, project_path: project, thread_id });
 const continueTask = (task, request) => call('control', 'submit_task', { app, project_path: project,
@@ -243,11 +247,11 @@ run('windowless describe, cold/list/read, create-only/start, continuation, direc
   assert((await call('control', 'submit_task', { app, project_path: project, prompt: 'reject', when: 'queue' })).error);
   assert((await call('control', 'submit_task', { app, project_path: project, prompt: 'reject', window_id: project })).error);
   drive = (query, input) => { query.emit(replay(input)); asResult(query, input, 'native assistant output'); };
-  const created = await good('control', 'create_task', { app, project_path: project, prompt: 'hello',
+  const created = await good('internal-control', 'create_task', { app, project_path: project, prompt: 'hello',
     client_request_id: 'create-only', session_policy: 'new', approval_mode: 'ask' });
   assert.equal(created.result.state, 'QUEUED');
   assert.equal(inputs.length, 0);
-  const started = await good('control', 'start_task', { task_id: created.task_id, client_request_id: 'start-once' });
+  const started = await good('internal-control', 'start_task', { task_id: created.task_id, client_request_id: 'start-once' });
   assert.equal(started.state, 'ACKNOWLEDGED');
   assert.equal(started.result.window_id, '');
   const thread = started.result.thread_id;
@@ -281,7 +285,7 @@ run('windowless describe, cold/list/read, create-only/start, continuation, direc
   const count = inputs.length;
   assert.equal((await good('control', 'send_message', directArgs)).operation_id, direct.operation_id);
   assert.equal(inputs.length, count);
-  assert.deepEqual((await good('read', 'list_session_actions', address(thread))).actions, ['rename','archive','delete']);
+  assert.deepEqual((await good('read', 'read_session', { ...address(thread), view: 'actions' })).actions, ['rename','archive','delete']);
   assert((await call('control', 'send_message', { ...directArgs, client_request_id: 'raw-now', when: 'now' })).error);
 
   const emissions = [];
@@ -441,8 +445,9 @@ run('native pending identity, permission once, multi-question, durable outbox an
   assert.equal(questionWaiting.pending.native.toolUseId, 'tool-question-001');
   const answer = { task_id: id, kind: 'question', decision: 'once', request_id: question,
     answers_json: JSON.stringify([['Blue'], ['One','Two']]), client_request_id: 'answer-native-question' };
-  await good('control', 'approve_task', answer);
-  assert((await call('control', 'approve_task', answer)).error);
+  const approved = await good('control', 'approve_task', answer);
+  assert.equal((await good('control', 'approve_task', answer)).operation_id, approved.operation_id);
+  assert((await call('control', 'approve_task', { ...answer, client_request_id: 'another-question-decision' })).error);
   const settled = await wait(() => readTask(id), row => row.state === 'COMPLETED');
   assert(settled.native_result_id);
   const events = pendingOutboundEvents().filter(event => event.taskId === id);
@@ -459,7 +464,7 @@ run('late ACK recovers on original task UUID without automatic UNKNOWN reconcili
   const query = queries.at(-1);
   const { task_id: id } = receipt;
   assert.equal(query.input.uuid, id);
-  assert.equal(receipt.result.dispatch_boundary.message_id, id);
+  assert.equal(nativeOperationResult(readOperationRecord, receipt).dispatch_boundary.message_id, id);
   assert(!dispatchCapacity(app, { details: true }).holders.flat().some(row => row.taskId === id));
   const count = inputs.length;
   query.emit(completed(query.input, 'late exact'));
@@ -614,13 +619,13 @@ run('MCP Claude reads back a permission setting for the next submission without 
   const q = queries.at(-1), thread = address(receipt.result.thread_id);
   await wait(() => readTask(receipt.task_id), row => row.state === 'RUNNING');
   q.setPermissionMode = () => assert.fail('MCP setting must apply to the next submission');
-  const prior = await good('read', 'read_session_setting', { ...thread, kind: 'permission' });
+  const prior = await good('read', 'read_session', { view: 'settings', ...thread, kind: 'permission' });
   assert(prior.items.some(item => item.id === 'plan'));
   const set = await good('control', 'set_session_setting', {
     ...thread, kind: 'permission', value: 'plan', client_request_id: 'claude-setting-next',
   });
   assert.equal(set.result.applies_to, 'next_submission');
-  assert.equal((await good('read', 'read_session_setting', { ...thread, kind: 'permission' })).value, 'plan');
+  assert.equal((await good('read', 'read_session', { view: 'settings', ...thread, kind: 'permission' })).value, 'plan');
   assert.equal(q.options.permissionMode, 'default');
 });
 
@@ -744,9 +749,9 @@ run('Claude login notice finishes the original task without a native result fram
   const { receipt } = await submit('native-login-notice', 'SDK login failure without result');
   const query = queries.at(-1);
   assert.equal(query.input.uuid, receipt.task_id);
-  assertAuthFailure(receipt.result, loginNotice);
+  assertAuthFailure(nativeOperationResult(readOperationRecord, receipt), loginNotice);
   assertAuthFailure(await readTask(receipt.task_id), loginNotice);
-  const trace = await good('read', 'read_task_diagnostics', { task_id: receipt.task_id });
+  const trace = await good('internal-read', 'read_task_diagnostics', { task_id: receipt.task_id });
   assert(trace.traces[0].events.some(event => event.phase === 'state' && event.from === 'SUBMITTING'
     && event.to === 'FAILED' && event.reason === 'claude_authentication_failed'));
   assert(trace.traces[0].events.some(event => event.phase === 'submit' && event.native_message_id === receipt.task_id));
@@ -792,11 +797,11 @@ run('Claude exits without a result and the original task releases its seat', asy
   await wait(() => readTask(receipt.task_id), row => row.state === 'RUNNING');
   query.close();
   const { reconcileDispatchClaims } = await import('../../server/agent/dispatch-capacity.mjs');
-  const { tasks } = await wait(async () => {
+  await wait(async () => {
     await reconcileDispatchClaims({ app: 'claude', occupancy: true });
     return (await call('read', 'list_tasks', { app: 'claude', detail: true })).receipt;
   }, value => value.tasks.some(row => row.task_id === receipt.task_id && row.state === 'UNKNOWN'));
-  assert.match(tasks.find(row => row.task_id === receipt.task_id).note, /claude_stream_closed_without_exact_result|claude_history_has_prompt_without_terminal_proof/);
+  assert.match(stored(receipt.task_id).note, /claude_stream_closed_without_exact_result|claude_history_has_prompt_without_terminal_proof/);
   assert.equal(queries.at(-1), query);
 });
 
@@ -841,7 +846,7 @@ run('Claude cancels a legacy SDK query by exact original task when no interrupt 
     assert.equal(closed, 0);
     const { receipt: cancel } = await call('control', 'cancel_task', request);
     assert.equal(cancel.result.state, 'RUNNING');
-    assert.equal(cancel.result.cancel_acknowledged, true);
+    assert.equal(nativeOperationResult(readOperationRecord, cancel).cancel_acknowledged, true);
     const task = await wait(() => readTask(receipt.task_id), row => row.state === 'CANCELLED');
     assert.equal(task.note, 'native_turn_interruption_confirmed');
     assert.equal(task.cancel_native_turn_id, receipt.task_id);
@@ -913,7 +918,7 @@ for (const late of [false, true]) {
     if (late) {
       const { receipt } = await approval;
       assert.equal(receipt.state, 'RUNNING');
-      assert.equal(receipt.result.pending, null);
+      assert.equal(nativeOperationResult(readOperationRecord, receipt).pending, null);
       assert.equal(receipt.result.approval_response.state, 'CONFIRMED');
       assert.equal(receipt.result.approval_response.evidence.sdkAnsweredRequestId, approvalId);
       assert.equal(receipt.result.approval_response.evidence.nativeProgressId, undefined);
@@ -947,8 +952,8 @@ for (const late of [false, true]) {
     assert((await call('control', 'cancel_task', cancelArgs, { ...access, device: stranger })).error);
     assert.equal(query.stops, 0);
     const { receipt: cancelled } = await call('control', 'cancel_task', cancelArgs);
-    assert.equal(cancelled.result.cancel_acknowledged, true);
-    assert.equal(cancelled.result.cancel_native_turn_id, query.input.uuid);
+    assert.equal(nativeOperationResult(readOperationRecord, cancelled).cancel_acknowledged, true);
+    assert.equal(nativeOperationResult(readOperationRecord, cancelled).cancel_native_turn_id, query.input.uuid);
     assert.equal(query.stops, 1);
     assert.equal((await readTask(taskId)).state, 'RUNNING');
     const stopped = linked(query.input, 'result', { subtype: 'error_during_execution',
@@ -983,7 +988,7 @@ run('Claude queues behind the existing SDK turn and dispatches once using the or
     assert.equal(queued.state, 'QUEUED');
     assert.equal(queued.result.thread_id, thread);
     assert.equal(queued.result.waiting_reason, 'session_busy_or_waiting');
-    assert.equal(queued.result.native_message_id, '');
+    assert.equal(nativeOperationResult(readOperationRecord, queued).native_message_id, '');
     const before = queries.length;
     const cancelQueued = await good('control', 'submit_task', { ...queue, continue_task_id: original.task_id,
       prompt: 'Cancel this before it starts', client_request_id: 'cancel-before-delivery' });
@@ -1017,10 +1022,10 @@ run('Claude UNKNOWN after a queued delivery is read back under the same task and
   await wait(() => readTask(original.task_id), task => task.state === 'RUNNING');
   const stop = initializeDurableTaskDispatch(({ device: owner, client }) => owner === device.id && client === access.client);
   try {
-    const queued = await good('control', 'create_task', { app, project_path: project, when: 'queue',
+    const queued = await good('internal-control', 'create_task', { app, project_path: project, when: 'queue',
       continue_task_id: original.task_id, prompt: 'Late queued acknowledgment', client_request_id: 'queue-late-create' });
     const start = { task_id: queued.task_id, client_request_id: 'queue-late-start' };
-    const waiting = await good('control', 'start_task', start);
+    const waiting = await good('internal-control', 'start_task', start);
     assert.equal(waiting.state, 'QUEUED');
     const before = queries.length;
     drive = (_query, input) => { history.get(input.session_id).pop(); };
@@ -1028,7 +1033,7 @@ run('Claude UNKNOWN after a queued delivery is read back under the same task and
     const unknown = await wait(() => stored(queued.task_id), task => task.state === 'UNKNOWN', 6500);
     assert.equal(unknown.thread_id, original.result.thread_id);
     assert.equal(unknown.dispatch_boundary.message_id, queued.task_id);
-    assert.equal((await call('control', 'start_task', start)).receipt.operation_id, waiting.operation_id);
+    assert.equal((await call('internal-control', 'start_task', start)).receipt.operation_id, waiting.operation_id);
     const second = queries.at(-1);
     assert.equal(second.input.uuid, queued.task_id);
     second.emit(completed(second.input, 'late delivery result'));
@@ -1111,7 +1116,7 @@ for (const source of ['assistant', 'tool_result']) {
     const approved = await good('control', 'approve_task', { task_id: taskId, kind: 'permission',
       request_id: id, decision: 'once', client_request_id: 'approve-' + id });
     assert.equal(approved.result.state, 'RUNNING');
-    assert.equal(approved.result.pending, null);
+    assert.equal(nativeOperationResult(readOperationRecord, approved).pending, null);
     assert.equal(approved.result.approval_response.state, 'CONFIRMED');
     assert.equal(approved.result.approval_response.evidence.sdkAnsweredRequestId, id);
     assert.equal(approved.result.approval_response.evidence.nativeProgressId, undefined);
@@ -1278,12 +1283,12 @@ run('Claude cancel confirmation timeout keeps the original operation available f
     const request = { task_id: id, client_request_id: 'cancel-confirmation-deadline' };
     const cancel = await good('control', 'cancel_task', request);
     assert.equal(cancel.result.cancel_requested, true);
-    assert.equal(cancel.result.cancel_acknowledged, true);
+    assert.equal(nativeOperationResult(readOperationRecord, cancel).cancel_acknowledged, true);
     const unknown = await wait(() => stored(id), task => task.state === 'UNKNOWN');
     assert.equal(unknown.note, 'native_cancel_confirmation_timeout');
     assert.equal(unknown.waiting_reason, 'native_cancel_confirmation_timeout');
     assert.equal(unknown.cancel_requested, undefined);
-    const trace = await good('read', 'read_task_diagnostics', { operation_id: cancel.operation_id });
+    const trace = await good('internal-read', 'read_task_diagnostics', { operation_id: cancel.operation_id });
     const events = trace.traces[0].events;
     const accepted = events.findIndex(row => row.phase === 'cancel' && row.reason === 'native_cancel_interrupt_acknowledged');
     const expired = events.findIndex(row => row.phase === 'cancel' && row.reason === 'native_cancel_confirmation_timeout');
@@ -1306,7 +1311,7 @@ run('Claude cancel confirmation timeout keeps the original operation available f
     assert.equal(operation.state, beforeReadback.state);
     assert.equal(operation.current_task.state, 'CANCELLED');
     assert.equal(operation.current_task.native_result_id, stopped.uuid);
-    const recovered = await good('read', 'read_task_diagnostics', { task_id: id });
+    const recovered = await good('internal-read', 'read_task_diagnostics', { task_id: id });
     assert(recovered.traces[0].events.some(event => event.phase === 'state' && event.from === 'UNKNOWN'
       && event.to === 'CANCELLED' && event.native_result_id === stopped.uuid));
   } finally {

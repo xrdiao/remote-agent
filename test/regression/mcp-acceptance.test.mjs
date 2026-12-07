@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,7 +10,7 @@ const { unpack } = await import(entry('transport.mjs'));
 
 test('stable operation identity, exact fixture approval, and capacity ownership', () => {
   assert.deepEqual(identity('fixture', 'claude', 'new'), identity('fixture', 'claude', 'new'));
-  assert.notEqual(identity('fixture', 'claude', 'new').operation_id, identity('fixture', 'claude', 'cancel').operation_id);
+  assert.notEqual(identity('fixture', 'claude', 'new').client_request_id, identity('fixture', 'claude', 'cancel').client_request_id);
   const request = { id: 'native', kind: 'permission', command: "printf '%s\\n' 'MARKER'" };
   assert(approvedCommand(request, request.command));
   const exact = `python3 -c 'print("FIXTURE")'`;
@@ -50,24 +51,36 @@ test('lost reply follows only the original ID; suite exercises approval, queue, 
   const report = { project, run_id, apps: [app], computer_id: 'relay', results: [] };
   const journal = { tasks: {}, operations: {} };
   const native = new Map(), operations = new Map(), emitted = [], mutations = [];
-  let blocker, queued, setting = 'medium', lost = false;
+  let blocker, queued, setting = 'medium', lost = false, awaitingLostReadback = false;
   const capacity = () => ({ app, limit: 3, in_use: 0, remaining_slots: 3, complete: true, holders: [] });
-  const finish = task => { task.state = 'COMPLETED'; emitted.push({ id: 'reply-' + task.task_id, role: 'assistant', text: task.output }); };
+  const finish = task => {
+    task.state = 'COMPLETED';
+    const marker = task.output_preview.preview;
+    emitted.push({ id: 'reply-' + task.task_id, role: 'assistant', text: marker });
+  };
   const transport = { async call(tool, action, params) {
     if (tool === 'ra_control') {
-      assert(!operations.has(params.operation_id), 'runner repeated mutation');
-      assert(journal.operations[params.operation_id], 'runner failed to persist native boundary');
+      const { client_request_id } = params;
+      assert(client_request_id && !Object.hasOwn(params, 'operation_id'), 'expected only the public caller request ID');
+      assert(!operations.has(client_request_id), 'runner repeated mutation');
+      assert(Object.values(journal.operations).some(row => row.client_request_id === client_request_id),
+        'runner failed to persist native boundary');
+      const operation_id = randomUUID();
       mutations.push(action);
       let result;
       if (action === 'submit_task') {
         const marker = params.prompt.match(/RA_ACCEPT_[A-Z0-9_]+/)[0];
         const task_id = 'task-' + native.size;
-        const task = { task_id, app, project: params.project_path, thread_id: 'same-thread', window_id: '',
-          output: marker, native_message_id: 'msg-' + task_id, state: 'RUNNING', operation_id: params.operation_id };
+        const task = { task_id, app, project: params.project_path ?? path.join(project, run_id, app), thread_id: 'same-thread', window_id: '',
+          output_preview: { preview: marker }, native_message_id: 'msg-' + task_id, state: 'RUNNING' };
         native.set(task_id, task);
         emitted.push({ id: task.native_message_id, role: 'user', text: params.prompt });
-        if (params.new_session) task.native_creation = { thread_id: task.thread_id };
-        else assert.equal(params.continue_task_id, 'task-0');
+        if (params.session_policy === 'new') task.sessionRoute = 'created';
+        else {
+          assert.equal(params.continue_task_id, 'task-0');
+          assert.equal(params.app, undefined);
+          assert.equal(params.project_path, undefined);
+        }
         if (params.when === 'queue') { task.state = 'QUEUED'; queued = task; }
         else if (params.prompt.includes('time.sleep(45)')) blocker = task;
         else if (params.prompt.includes('time.sleep(60)')) { /* Wait for cancel_task. */ }
@@ -91,10 +104,13 @@ test('lost reply follows only the original ID; suite exercises approval, queue, 
       else if (action === 'manage_session') { assert.equal(params.action, 'archive'); result = { ok: true }; }
       else throw Error('unexpected_mutation_' + action);
       const { task_id, ...snapshot } = structuredClone(result);
-      const row = { operation_id: params.operation_id, operation: action, ...(task_id && { task_id }),
+      const row = { operation_id, operation: action, ...(task_id && { task_id }),
         state: result.state || 'SUCCEEDED', result: snapshot };
-      operations.set(params.operation_id, row);
-      if (!lost && action === 'submit_task') { lost = true; throw Error('transport_lost_after_dispatch'); }
+      operations.set(client_request_id, row);
+      if (!lost && action === 'submit_task') {
+        lost = awaitingLostReadback = true;
+        throw Error('transport_lost_after_dispatch');
+      }
       return row;
     }
     if (action === 'list_devices') return { devices: [{ computer_id: 'relay', device_id: 'pair', root: '/fixture' }] };
@@ -103,18 +119,31 @@ test('lost reply follows only the original ID; suite exercises approval, queue, 
       return { path: params.path, entries: [] };
     }
     if (action === 'list_app_capabilities') {
-      assert.deepEqual(params, {});
-      return { apps: { claude: { available: true, task_submission_modes: ['idle', 'queue'] } } };
+      return { apps: { claude: { available: true, task_submission_modes: ['idle', 'queue'], capacity: capacity() } } };
     }
-    if (action === 'operation_status') return operations.get(params.operation_id);
+    if (action === 'operation_status') {
+      if (awaitingLostReadback) {
+        assert.equal(params.action, 'submit_task');
+        assert(params.client_request_id && !params.operation_id);
+        awaitingLostReadback = false;
+      }
+      const original = params.operation_id
+        ? [...operations.values()].find(row => row.operation_id === params.operation_id)
+        : operations.get(params.client_request_id);
+      assert(original && (params.operation_id || params.action === original.operation));
+      return original;
+    }
     if (action === 'get_task') {
       if (queued?.task_id === params.task_id && queued.state === 'QUEUED') { finish(blocker); finish(queued); }
       return structuredClone(native.get(params.task_id));
     }
-    if (action === 'read_session_setting') return { items: ['medium', 'high'].map(value => ({ value, checked: value === setting })) };
-    if (action === 'read_session') return { history_status: 'available', messages: emitted };
-    if (action === 'list_session_actions') return { actions: ['archive'] };
-    if (action === 'list_dispatch_capacity') return { capacity: [capacity()] };
+    if (action === 'read_session') {
+      if (params.view === 'settings') return { items: ['medium', 'high'].map(value => ({ value, checked: value === setting })) };
+      if (params.view === 'actions') return { actions: ['archive'] };
+      assert([undefined, 'history'].includes(params.view));
+      return { history_status: 'available', messages: emitted };
+    }
+    if (action === 'list_tasks') return { tasks: [], capacity: [capacity()] };
     throw Error('unexpected_read_' + action);
   } };
   const run = (phase, bootId) => runSuite({ transport, report, journal, persist: async () => {}, phase, bootId, timeoutMs: 2000, pollMs: 1 });

@@ -294,10 +294,12 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
   assert.deepEqual([removedView.error, removedView.fields], ['invalid_args', ['response_view']]);
   const summary = await good('read', 'list_tasks', { project_path: cwd, app: 'codex', order: 'ledger', limit: 1 });
   assert.equal(summary.tasks[0].task_id, id(1));
-  assert.equal(summary.tasks[0].next_action, 'start_task');
+  assert.equal(summary.tasks[0].next_action, 'review_staged_task');
   assert.equal(summary.tasks[0].operation_id, undefined);
   const queuedDetail = await good('read', 'get_task', { task_id: id(1), detail: true });
-  assert.equal(queuedDetail.operation_id, id(11));
+  assert.equal(queuedDetail.task_id, id(1));
+  const { runTool } = await import('../../server/integrations/ra-mcp/tools.mjs');
+  assert.equal((await runTool(device, 'ra:read', 'get_task', { task_id: id(1) })).operation_id, id(11));
   for (const field of ['progress', 'output', 'prompt_preview', 'prompt_sha256'])
     assert(!Object.hasOwn(summary.tasks[0], field), field);
   assert.equal(summary.active, 0);
@@ -311,7 +313,8 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
   assert(!Object.hasOwn(summary.capacity[0], 'holders'));
   const detail = await good('read', 'list_tasks', { project_path: cwd, app: 'codex', order: 'ledger', detail: true, limit: 1, cursor: summary.next_cursor });
   assert.equal(detail.tasks[0].task_id, id(2));
-  assert.equal(detail.tasks[0].output, output);
+  assert.equal(detail.tasks[0].state, 'COMPLETED');
+  assert.equal(detail.tasks[0].output, undefined);
   assert.equal(detail.next_cursor, null);
   assert.equal(fs.readFileSync(queued, 'utf8'), before);
 

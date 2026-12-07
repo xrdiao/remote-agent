@@ -10,21 +10,35 @@ const active = new Map(), paused = new Map();
 
 function transferKey(device, id) { return `${device.id}:${id}`; }
 
+export function runningPeerTransfer(device, id) {
+  return active.get(transferKey(device, id));
+}
+
+export function runPeerTransfer(device, job, copy) {
+  const key = transferKey(device, job.id);
+  if (active.has(key) || active.size >= 4) return false;
+  active.set(key, job);
+  job.done = Promise.resolve().then(copy).finally(() => active.delete(key));
+  return true;
+}
+
 function transferStatus(device, id) {
   const key = transferKey(device, id), running = active.get(key), failure = paused.get(key);
+  const binding = uploadBinding(device.id, id);
+  if (running?.agent || binding?.agent) return null;
   const { offset, result } = uploadChunkStatus(device.id, id);
-  if (!running && !failure && !uploadBinding(device.id, id)?.sourceKey) return null;
+  if (!running && !failure && !binding?.sourceKey) return null;
   return { id, status: result ? 'done' : running ? 'running' : 'paused', offset,
     total: result?.size ?? running?.total ?? failure?.total, result, error: failure?.error };
 }
 
-async function* readChunk(hub, device, { source, ticket }, offset, end) {
+export async function* readPeerBlocks(read, offset, end, invalid = '源电脑分块校验失败，请继续原传输') {
   for (; offset < end;) {
     const length = Math.min(HUB_TRANSFER_BLOCK, end - offset);
-    const data = await hub.readTransfer(device, source, { ticket, offset, length });
+    const data = await read(offset, length);
     const bytes = typeof data?.bytes === 'string' && Buffer.from(data.bytes, 'base64');
     if (!bytes || bytes.length !== length || createHash('sha256').update(bytes).digest('hex') !== data.sha256)
-      throw Error('源电脑分块校验失败，请继续原传输');
+      throw Error(invalid);
     yield bytes;
     offset += length;
   }
@@ -47,7 +61,7 @@ async function copyPeerFile(hub, device, job) {
   do {
     const end = Math.min(total, offset + chunkSize);
     const next = await receiveTransferChunk({ deviceId: device.id, uploadId, directory, name, mode,
-      total, offset, source: readChunk(hub, device, job, offset, end), sourceKey });
+      total, offset, source: readPeerBlocks((offset, length) => hub.readTransfer(device, source, { ticket, offset, length }), offset, end), sourceKey });
     if (next.result) return;
     if (next.offset !== end || end === offset) throw Error('目标电脑未确认当前传输偏移');
     offset = next.offset;
@@ -82,13 +96,11 @@ export async function peerTransferApi(req, res, route, device, getPairedHub) {
     if (previous?.status === 'done') return json(req, res, 200, previous);
     const running = active.get(key);
     if (!running) {
-      if (active.size >= 4) return json(req, res, 409, { error: '正在传输的文件过多，请稍后继续' });
-      paused.delete(key);
-      active.set(key, job);
-      void copyPeerFile(hub, device, job).catch(error => {
+      if (!runPeerTransfer(device, job, () => copyPeerFile(hub, device, job).catch(error => {
         if (paused.size >= 128) paused.delete(paused.keys().next().value);
         paused.set(key, { job, total: job.total, error: error.message });
-      }).finally(() => active.delete(key));
+      }))) return json(req, res, 409, { error: '正在传输的文件过多，请稍后继续' });
+      paused.delete(key);
     }
     return json(req, res, 202, transferStatus(device, id));
   } catch (error) { return json(req, res, 400, { error: error.message }); }

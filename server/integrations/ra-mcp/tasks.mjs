@@ -26,7 +26,7 @@ import { matchesStoredWindowsProject, windowsProjectPath } from '../../../lib/pl
 import { insidePath as inside } from '../../../lib/platform.mjs';
 import { createTaskStore, TASK_APPS as APPS } from './task-store.mjs';
 import { workspaceRoot } from './workspace.mjs';
-import { assertTaskTransition, recoverableFencedPreflight, settled, taskStartFailure } from './task-state.mjs';
+import { assertTaskTransition, ledgerTaskPhase, recoverableFencedPreflight, settled, taskStartFailure } from './task-state.mjs';
 import { eventScope, migrateDesktopEvent, taskEventId, taskOutbox } from './task-outbox.mjs';
 import { desktopTerminalType } from './task-app-adapters.mjs';
 import { publicErrorCode } from './errors.mjs';
@@ -328,13 +328,13 @@ function taskNextAction(row, waitingReason, nativeObservedAt) {
     const recovery = unknownRecovery(row);
     return { waiting_reason: row.cancel_waiting?.reason || (row.note === cancelTimeoutNote ? cancelTimeoutNote : row.dispatch_isolation
       ? 'native_session_isolated' : 'native_outcome_unconfirmed'), recovery,
-      next_action: recovery.status === 'native_check_possible' ? 'reconcile_task' : 'review_unconfirmed_task' };
+      next_action: recovery.status === 'native_check_possible' ? 'get_task' : 'review_unconfirmed_task' };
   }
   if (row.state === 'QUEUED') {
     if (row.dispatch_intent) return { waiting_reason: waitingReason || (waitsForIdleQueue(row) && row.note === idleQueueWait
       ? idleQueueWait : 'automatic_dispatch_pending'), next_action: 'await_automatic_dispatch' };
     if (waitingReason) return { waiting_reason: waitingReason, next_action: 'review_dispatch_capacity' };
-    return { waiting_reason: 'start_required', next_action: 'start_task' };
+    return { waiting_reason: 'start_required', next_action: 'review_staged_task' };
   }
   if (row.state === 'WAITING') {
     const kind = row.pending?.id && ['permission', 'question'].includes(row.pending.kind) ? row.pending.kind : null;
@@ -351,7 +351,7 @@ function taskNextAction(row, waitingReason, nativeObservedAt) {
 function publicTask(row, { waitingReason, nativeObservedAt } = {}) {
   const {prompt,native_submission,codex_submit,approval_native_command,automatic_route,routing_settings,event_approval_keys,dispatch_intent,desktop_callback,outbound_events,pending_continuation,route_diagnostic,unknown_settlement,exclusive_approval_client, ...rest}=row;
   const route = taskTransport(agentDefinitions[row.app]?.task, row.window_id, row.thread_id);
-  return {...rest,...(route && { transport: route.transportId }),...(dispatch_intent ? {dispatch_operation_id:dispatch_intent.operation_id} : {}),
+  return {...rest, phase: ledgerTaskPhase(row), ...(route && { transport: route.transportId }),...(dispatch_intent ? {dispatch_operation_id:dispatch_intent.operation_id} : {}),
     ...(exclusive_approval_client ? {exclusive_approval:true} : {}),
     ...(row.state === 'UNKNOWN' && { unknown_origin: describeUnknown(row) }),
     prompt_preview:limit(prompt,700),prompt_sha256:crypto.createHash('sha256').update(prompt).digest('hex'),
@@ -818,7 +818,7 @@ function requeueForIdle(row, note = idleQueueWait) {
   return publicTask(row);
 }
 
-export async function startTask(device,id,sendExisting,createNative, { compact, routeNative, dispatchIntent, durableOnly, authorizeDispatch, startOperationId } = {}) {
+export async function startTask(device,id,sendExisting,createNative, { compact, routeNative, dispatchIntent, durableOnly, authorizeDispatch, startOperationId, terminalIfUnqueued } = {}) {
   return exclusive(device.id+':'+id,async()=>{
     let row=load(device,id);
     if(row.state!=='QUEUED'||durableOnly&&!row.dispatch_intent)return publicTask(row);
@@ -858,6 +858,15 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
         admission = taskDispatch.admission(row);
       }
       const { capacity, reason } = admission;
+      if (reason && terminalIfUnqueued && !row.dispatch_intent) {
+        // No submission has started and this caller cannot authorize a durable
+        // wait. Close this attempt so only an explicitly authorized new one runs.
+        row.state = 'CANCELLED';
+        row.cancelled = Date.now();
+        row.note = row.error = reason;
+        save(row);
+        return publicTask(row);
+      }
       if (reason === 'dispatch_capacity_full') {
         const blocked = upsertOutbound(row, 'blocked', 'dispatch_capacity_full', 'dispatch_capacity_full');
         if (blocked) {
@@ -1717,14 +1726,16 @@ export async function approveTask(device,id,{kind,request_id,decision,answers=[]
     });
   });
 }
-export function retryTask(device,id, { compact, operation } = {}) {
+export function retryTask(device,id, { compact, operation, dispatchIntent, immediate } = {}) {
   const row=load(device,id);
   if(!['FAILED','CANCELLED'].includes(row.state))throw Error('task_retry_not_safe');
+  if (immediate && waitsForIdleQueue(row) && !dispatchIntent) throw Error('durable_dispatch_not_authorized');
 
   return createTask(device,{app:row.app,project_path:row.project,prompt:row.prompt,
     window_id:!row.automatic_route && row.mode==='existing_session'?row.window_id:'',
     thread_id:!row.automatic_route && row.mode==='existing_session'?row.thread_id:'',model:row.model,when:row.when,effort:row.effort,fast:row.fast,
     approval_mode:row.requested_approval_mode},
   { automatic:row.automatic_route, reason:row.automatic_route ? undefined : row.reason,
-    policy:compact || row.session_policy ? row.session_policy : undefined, operation, retryOf:id });
+    policy:compact || row.session_policy ? row.session_policy : undefined, operation, retryOf:id,
+    dispatchIntent: dispatchIntent && (waitsForIdleQueue(row) || limitedDispatch(row) && row.when === 'idle') ? dispatchIntent : undefined });
 }

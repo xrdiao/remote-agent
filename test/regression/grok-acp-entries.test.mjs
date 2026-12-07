@@ -15,7 +15,7 @@ import { fusionState } from '../../server/fusion/state.mjs';
 import { connectNativeTaskSignals } from '../../server/agent/native-task-signals.mjs';
 import { dispatchCapacity } from '../../server/agent/dispatch-capacity.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
-import { initializeDurableTaskDispatch, prepareTaskInput } from '../../server/integrations/ra-mcp/tools.mjs';
+import { initializeDurableTaskDispatch, prepareTaskInput, runTool } from '../../server/integrations/ra-mcp/tools.mjs';
 import { GrokAcpClient } from '../../server/drivers/cursor/acp/client.mjs';
 import { createGrokTask, withGrokTask } from '../../server/drivers/cursor/acp/task.mjs';
 import { GrokAcpRuntime, grokAcp, grokBinding } from '../../server/drivers/cursor/acp/state.mjs';
@@ -257,9 +257,9 @@ test('registered Grok MCP settles approved, cancelled and queued turns in the pe
       action + ': ' + JSON.stringify(result));
     return result;
   }
-  const read = task_id => call('read', 'get_task', { task_id, detail: true });
+  const read = task_id => runTool(access.device, access.scope, 'get_task', { task_id });
   const first = await call('control', 'submit_task', { app, project_path: root, window_id: 'backend',
-    new_session: true, prompt: 'cancel me', client_request_id: 'grok-fixture-start' });
+    session_policy: 'new', prompt: 'cancel me', client_request_id: 'grok-fixture-start' });
   const live = await until(async () => {
     const status = await read(first.task_id);
     return ['ACKNOWLEDGED','RUNNING'].includes(status.state) && status;

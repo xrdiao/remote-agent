@@ -46,10 +46,10 @@ node server/hub/main.mjs peer-revoke "$A" "$B"
 在 A 上管理 Hub 绑定的已配对设备可按原有设备签名规则向 A 发送 `POST /api/hub/invoke`。请求体示例：
 
 ```json
-{"computer_id":"bbbbbbbbbbbbbbbb","tool":"ra_read","action":"list_agents","params":{}}
+{"computer_id":"bbbbbbbbbbbbbbbb","tool":"ra_read","action":"list_app_capabilities","params":{}}
 ```
 
-返回 RA 紧凑工具回执。写操作使用稳定的 `operation_id` 或 `client_request_id`。断线或等待超时后收到 `UNKNOWN`，用同一目标和原 ID 发起 `ra_read` 的 `operation_status`。只持有请求 ID 时同时传原 action。不同源电脑各自查询自己的操作回执。`submit_task` 的 RA 持久排队需要原有 OAuth 续派授权。Hub 电脑授权只覆盖当前调用。
+返回 RA 紧凑工具回执。写操作使用稳定的 `client_request_id`，`operation_id` 由回执返回。断线或等待超时后收到 `UNKNOWN`，用同一目标和原 ID 发起 `ra_read` 的 `operation_status`。只持有请求 ID 时同时传原 action。不同源电脑各自查询自己的操作回执。`submit_task` 的 RA 持久排队需要原有 OAuth 续派授权。Hub 电脑授权只覆盖当前调用。
 
 ## 手机直连 Hub
 
@@ -102,7 +102,9 @@ node server/hub/main.mjs code admin
 
 Hub MCP 同样在顶层指定目标。Hub 的 `list_devices`、`list_cluster_overview` 和 `describe` 可省略目标，浏览 Hub 范围的目录。带目标的 `describe` 返回该电脑经当前入口可转发的契约。直连缺已配对 Hub、Peer 授权缺失或目标离线时，根据明确的业务错误恢复原路由，或改用已授权的目标直连进行独立的新操作。签名 Hub／Peer 目前转发桌面动作，任务事件订阅和手机动作使用对应设备直连。
 
-跨机二进制传输现由 RA 的配对 PWA 通道提供，要求源、目标连接同一 Hub 并启用文件传输，该通道由现有设备配对验证。它使用目标绑定票据、分块校验和持久上传进度。当前 Agent MCP 目录没有端到端的二进制传输动作。
+跨机二进制传输现由 RA 的配对 PWA 通道提供，要求源、目标连接同一 Hub 并启用文件传输，该通道由现有设备配对验证。它使用目标绑定票据、分块校验和持久上传进度。MCP 同样使用这条数据通道。在目标 Relay 调用 `transfer_file`，传 `source_computer_id`、`source_path`、`destination_path` 和 `client_request_id`。Hub 路由把目标电脑放在顶层 `computer_id`。源机按自己的配对工作区检查读取，目标按本机配对工作区检查落盘。覆盖已有文件须传目标原始 `expected_sha256`。
+
+传输文件保持在机器间通道。回执只包含原传输 ID、路径、确认进度、状态及完整文件摘要。沿 `operation_status` 查 `current_transfer`，暂停后将原 `operation_id` 作为 `transfer_id` 并调用 `manage_transfer(action="resume")`。取消使用 `manage_transfer(action="cancel")`。两者都以各自的 `client_request_id` 防止重复控制，底层复用原分片检查点。候选的 descriptor-relative 安全发布实现在 Linux，其他平台返回 `transfer_platform_unsupported`。原有 PWA 传送沿其各自的平台实现。
 
 参数错误返回业务码和需修正的字段，并可附 `fields`、`field_scope`、`unknown_field_count` 和 `example`。字段名经过限制，示例使用固定占位值。已知动作选错双工具时可附 `correct_tool` 和所需的 `required_scope`，这些提示不赋予权限。路径错误指向目标配对根，按原授权边界修正路径。
 
@@ -158,19 +160,17 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 | 用途 | 动作 |
 | --- | --- |
 | 发现能否派发 | `list_app_capabilities` 一次读取就绪、提交方式和调度席位 |
-| 查看资源与容量 | `get_host_resources`、`list_cluster_overview`、`list_dispatch_capacity` |
+| 查看设备与资源 | `list_devices`、`get_host_resources`、`list_cluster_overview` |
 | 读取和搜索文件 | `read_file`、`grep_files` |
 | 执行短命令 | `run_command`（`ra_control`） |
 | 创建并立即执行任务 | `submit_task` |
-| 分阶段准备和启动 | `create_task`、`start_task` |
 | 查询任务与读取结果 | `list_tasks`、`get_task` 的终态预览，完整账本输出用 `read_task_output` |
 | 恢复订阅与拉取变化 | `list_event_subscriptions`、`pull_events`、`update_event_subscription`（写） |
 | 原生交互与任务控制 | `approve_task`、`cancel_task` |
 | 明确失败或取消后的新尝试 | `retry_task` |
-| 查询操作回执和诊断 | `operation_status` 同时读取历史回执和关联任务，`read_task_diagnostics` 读取原始跟踪证据 |
-| 原生会话设置 | `read_session_setting`、`set_session_setting` |
-| 原生会话管理 | `list_session_actions`、`manage_session` |
-| 原生队列 | `read_session_queue`、`queue_action` |
+| 恢复原操作 | `operation_status`，包含关联任务、原生观察或传输进度 |
+| 会话、设置、队列与可用动作 | `read_session` 的 `view` 选择对应信息，控制使用 `set_session_setting`、`manage_session` 或 `queue_action` |
+| 跨机文件 | `transfer_file` 发起，`operation_status` 观察，`manage_transfer` 续传或取消 |
 
 按当前信息选择调用：
 
@@ -195,11 +195,11 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 | 查询目的 | 默认结果与详细证据 |
 | --- | --- |
 | 提交或恢复原操作 | `operation_id`、`operation`、操作 `state` 和适用的 `task_id`。历史任务快照在 `result`，任务 ID 只在外层。`operation_status.current_task` 提供已确认关联的授权账本快照，`fresh:false`，原生核验用 `get_task` |
-| 当前任务与原生请求 | `get_task` 返回当前状态、观察时间、任务／会话和 pending；终态带最多 1536 UTF-8 字节的 `output_preview`，含输出版本、截断和存储上限标记。用实际输出核对业务目标。`detail:true` 读取完整公开任务记录 |
+| 当前任务与原生请求 | `get_task` 返回当前状态、观察时间、任务／会话和 pending；终态带最多 1536 UTF-8 字节的 `output_preview`，含输出版本、截断和存储上限标记。用实际输出核对业务目标。`detail:true` 读取针对执行判断的会话、模型和原生身份详情 |
 | 恢复多项工作 | `list_tasks` 合用任务摘要和席位数，默认 attention 顺序与 10 条分页。可用 `include_capacity:false` 省略席位。可传 `order:"ledger"` 使用台账顺序。分页保持配对身份、过滤条件、页大小和顺序；`task_cursor_stale` 时重新读第一页 |
 | 原生历史与已存输出 | `read_session` 默认返回消息页及分页边界，`detail:true` 额外提供原生摘要。已完成且两段内容相同的任务输出保留 `output` |
-| 席位与可执行性 | `remaining_slots` 表示调度席位。用 `list_dispatch_capacity(detail:true)` 查询经归属过滤的占用者及来源，用 `list_app_capabilities` 核对软件、传输和操作能力 |
-| 进一步诊断 | 沿原 task／operation ID 查 `read_task_diagnostics`；`operation_status(detail:true)` 读取已保留的完整回执证据 |
+| 席位与可执行性 | `list_app_capabilities(app)` 返回原生 readiness 与 `dispatch.remaining_slots`，`list_tasks` 可同时读任务及席位 |
+| 原生执行证据 | `get_task(detail:true)` 读取会话、消息、turn、模型证据与有限原生错误说明 |
 
 历史操作的 `ACKNOWLEDGED` 记录该次操作确认。读取回执只查原始操作和关联账本，保留记录的操作 ID、状态及历史结果。任务当前状态、事件处理和业务验收分别核对。
 
@@ -231,36 +231,36 @@ Codex、Cursor、Devin 的 `read_session` 返回所选会话的结构化 `messag
 
 MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序消费方解析该文本；`isError` 标识工具失败，图片作为独立内容块。直连、Hub 和 Peer 使用相同表示。RA Action API 版本与 MCP 握手的线协议版本独立。业务对象和传输字节都应与宿主实际 token 分开计量。
 
-`ra_read` 的 `get_host_resources` 返回本机 CPU、内存、配对工作区所在文件系统的容量，以及 `nvidia-smi` 能观测到的 GPU。没有可用 GPU 查询时 `gpu` 为空。资源采样和原生能力观察使用约 6 秒缓存。`agents` 提供就绪态、并发上限、占用和已关联任务数。`ready: null` 表示本次未能核实。`list_agents`、`get_host_resources` 和跨机节点复用 Driver 的 `runtime_availability`、`can_create_task` 和按传输的 `transport_status`。安装和登录仅在有原生证据时确认。`dispatchable` 结合已观察到的软件可用性与当前派发席位。项目权限和原生占用仍在派发时核对。模型清单来自原生目录或已有的原生配置观察，每个 Agent 最多返回 12 项，`unobserved` 表示当前没有可报告的目录。
+`get_host_resources` 返回本机 CPU、内存、工作区文件系统容量和可观察的 GPU。应用运行态和席位来自与 `list_app_capabilities` 同一 Driver 和调度数据。原生软件可用性、空闲调度席位、任务在途状态和 UNKNOWN 各自独立。安装和登录按已观察证据呈现。
 
 机主可在本机 `config.json` 的 `skillDirectories` 中配置绝对路径。每个路径可指向包含 `SKILL.md` 的 Skill 目录，或包含这些目录的父目录。快照返回名称、目录和短描述。`get_host_resources` 默认省略模型与 Skill 清单，传 `detail:true` 时返回。
 
 `list_cluster_overview` 在本机 MCP 返回本机及当前配对身份经 Hub 获得 `ra:read` 授权的电脑。Hub MCP 可省略 `computer_id`，一次读取该 Hub OAuth 入口可见的已登记电脑。节点并行查询，共享约 3.5 秒等待上限，分别标为 `online`、`offline`、`timeout` 或 `unavailable`。节点的 `latency_ms` 是本次快照查询耗时。会话统计来自当前可观察的原生状态，`sessions.partial` 表示存在未完成的探查。
 
-`read_session` 可传 `summary:true` 获取摘要，沿用精确地址与授权。它返回项目、原生模型、运行与待确认状态、观察到的改动文件数，以及最近用户消息和助手回复各最多 360 个字符的摘录。未观测到的字段返回 `null`，摘录通过 `truncated` 标识截断。摘要处理只使用正常历史读取的近期窗口。
+`read_session` 可传 `view:"summary"` 获取摘要，沿用精确地址与授权。它返回项目、原生模型、运行与待确认状态、观察到的改动文件数，以及最近用户消息和助手回复各最多 360 个字符的摘录。未观测到的字段返回 `null`，摘录通过 `truncated` 标识截断。摘要处理只使用正常历史读取的近期窗口。
 
-用 `list_dispatch_capacity` 查看自动派发的 `limit`、`in_use`、`remaining_slots` 和完整性。传 `detail:true` 查看占用来源。可传 `app` 筛选。回执注明观察时间与记录新鲜度，对其他所有者或授权工作区之外的绑定隐去身份，异常记录单列在 `isolated`。
+先通过 `list_app_capabilities(app)` 检查 `dispatchable`、`dispatch.remaining_slots` 与观察时间。具体项目的任务和席位可用 `list_tasks` 一起读取。
 
 旧 Cursor/Devin 桌面原生队列回执与持续跟踪的任务分别处理。Grok 和 Devin ACP 的后台排队可沿原任务查询。Codex App Server 支持原生消息 ID 绑定的 Queue 和 Steer。
 
-通过 `read_session_setting` 获取会话设置及原生 `value`，`set_session_setting` 按该传输支持的候选写入并核验。不要假定显示标签的小写、通用速度名或其他别名一定是有效原生值。支持反馈的设置预检或写入失败会在原 `native_setting_not_available` 回执中附 `setting_feedback`：`kind` 标识 model／effort／fast／permission，`use_native_value:true` 提示使用原生值；有已观察候选时提供 `available_values` 和 `available_count`，最多返回 16 个值，超过时标记 `values_truncated:true`。没有可验证候选时只给设置名和原生值提示，不虚构可用选项。任务列表的精简视图也保留已记录的反馈。反馈不改变 Driver 的错误类型、原生设置匹配、审批或失败／UNKNOWN 分类；根据原回执是否已绑定及已确认副作用选择后续处理。会话管理操作通过 `list_session_actions` 发现。查看队列使用 `read_session_queue`，变更由 `queue_action` 提交。Claude 显式指定模型或 effort 时，自动复用要求最近的本机原生回合、SDK 回执和现行模型目录共同证实元组匹配。任务详情的 `model` 为请求值。`model_evidence` 提供该轮传给 SDK 的设置、会话的默认选择、助手帧实际模型和证据 UUID。
+`read_session` 默认返回分页历史。指定 `view:"summary"` 获取用途和最近状态，`view:"settings"` 与 `kind` 获取原生设置和候选，`view:"queue"` 查看原生队列，`view:"actions"` 查看可用操作及限制。非历史视图无需读取会话正文。写设置时沿用当前传输返回的值。精确会话地址、队列动作和支持范围由原生 Driver 决定。Claude 显式模型的实际执行证据在任务 `model_evidence` 中。
 
 排队项操作以原生队列回读的最新 ID 为准；部分 Codex 桌面版本编辑时会生成新 ID，并由原生保留顺序和草稿。任务 prompt 保持不可变，编辑原生队列不等于修改原任务。`cancel_task` 只中断可证明归属的当前已接纳轮次；尚未晋升的原生排队项用 `queue_action` 的 `remove` 删除，不能通过 Stop 队头代替。
 
 ### 幂等、超时与结果未知
 
-控制动作在首次调用时提供由调用方保存的 `client_request_id` 或 `operation_id`。优先使用 `client_request_id`，服务端会分配并持久绑定对应的 `operation_id`。手机写动作使用明确的 `operation_id`。断线后在原入口和原目标调用 `operation_status`，提供 `{operation_id}` 或 `{action,client_request_id}`。直连经签名 Peer 转发时，原始请求 ID 也按来源 OAuth 客户端与目标设备隔离。未查到绑定的业务状态为 `UNKNOWN`，Hub 可能返回 `operation_receipt_unconfirmed`。保留原身份和请求，以既有证据核对副作用。
+每个写意图使用调用方持有的 `client_request_id`，取 1–160 位字母、数字、点、下划线、冒号或连字符。Relay 返回 `operation_id` 用于回执观察。沿原入口、目标、action 和 request ID 查询，或以原 `operation_id` 查询。相同身份只重放原意图，变化的执行参数返回冲突。Hub 使用目标规范化后的路径意图绑定，源与目标权限继续独立检查。
 
-直连文件写在请求绑定前按配对根归一化路径，同一文件的授权绝对路径和相对路径可使用同一请求 ID。跨 Hub 重传保持初次提交的参数表示，从而匹配 Hub 的原始请求日志。已持久恢复的既有回执仍可直接按原 ID 读取。
+直连文件写在请求绑定前按配对根归一化路径，同一文件的授权绝对路径和相对路径可使用同一请求 ID。Hub 目标同样先归一再绑定。已持久恢复的既有回执仍可直接按原 ID 读取。
 
 同一 ID 携带不同参数时返回 MCP 工具错误 `isError: true`，JSON 文本中的业务码为 `operation_id_conflict`。原操作与回执仍可用。上层客户端若只显示通用错误，可查询原操作 ID 核对回执。
 
-`UNKNOWN` 表示副作用尚不能确认，不表示没有执行。不能换新 ID 重发或另建同等任务。先对照任务和原生状态；只有匹配原任务、会话、消息及原生 turn 的证据才能收敛状态。没有足够证据时保留未知。任务按原 `task_id` 核对，符合条件时可显式调用 `reconcile_task`。独立 `send_message` 的待确认回执可在出现新原生证据时用 `reconcile_operation` 检查原 `target_operation_id`。对账操作自身用一个稳定请求 ID 记录，原发送 ID 继续用于恢复原回执。
+`UNKNOWN` 表示副作用尚未确认。以原 `task_id` 调用 `get_task` 获取任务证据，或从 `operation_status` 读取原操作和对应的任务、原生发送或传输观察。观察不启动、重发或取消操作。原生证据不足会保留 UNKNOWN。
 
 自动派发容量按目标电脑和软件（app）配置。同一电脑的 MCP 和 Fusion 跨项目共享该软件的容量，Codex、Cursor、Devin、OpenCode 分别默认 3。使用 `dispatchConcurrencyByApp` 逐软件配置，例如 `{"codex": 3, "cursor": 3, "devin": 3}`。已有的 `dispatchConcurrency` 用作未单独配置软件的默认值。各软件独立准入，显式原生续接沿用原语义，已进入 RA 台账的续接占用计入该软件。
 
-默认为 idle 的自动路由或强制新会话，在 `submit_task` 或首次 `start_task` 时把授权执行意图与原任务一起落盘。容量满时返回 `QUEUED`，同软件容量释放后自动补位，重启恢复原队列。各项目当前可执行的等待任务公平领取，Fusion 保留项目内优先级。每次实际执行前重新核验原设备、OAuth 客户端、项目和原生目标。已授权任务可以跨连接等待。原生审批仍由原生软件处理。
-`create_task`、`retry_task` 创建的任务需要用同一 `task_id` 调用 `start_task`。`next_action:"await_automatic_dispatch"` 表示在回执对应的状态下已有持久执行授权，等待自动启动并沿原 ID 查询。`review_dispatch_capacity` 表示本次准入未能启动且没有持久执行意图，应等有新的容量证据再处理该任务。准入检查实际看到容量满时，`waiting_reason` 为 `dispatch_capacity_full`。显式原生 `when:"queue"` 沿用原生语义。已确认未启动的等待任务可用原 `task_id` 取消。用 `operation_status` 和稳定的原请求选择器取回提交回执与关联台账。需要最新的原生观察时用 `get_task`。若进程中断导致操作回执保持 `UNKNOWN`，可在本人任务列表的 `detail:true` 回执用 `dispatch_operation_id` 关联已落盘任务。已进入原生提交的记录继续按原 ID 对账。
+具备持久派发授权时，`submit_task` 或 `retry_task` 通过原调度器进入自动派发与补位。席位满时已授权的等待任务保持 `QUEUED`，并附 `await_automatic_dispatch`。实际执行前复核原设备、OAuth 客户端、项目和原生目标。原生审批由对应软件处理。
+确认原任务 `FAILED` 或 `CANCELLED` 后，使用 `retry_task`、原任务 ID 和新的稳定请求 ID 授权一次新尝试。新任务记录 `retry_of`，在当前授权下提交或排队。不能持久等待且尚未提交的情况保留确定的准入结果。历史已准备任务可查询及取消。原任务 `UNKNOWN` 时继续沿原身份观察。
 
 `list_tasks` 的 `matched` 与 `counts` 按当前授权设备、过滤器和热台账统计，覆盖分页前的匹配任务。`active` 只含台账中正在执行或原生等待的任务。原生队列、等待派发、未启动、派发中、UNKNOWN 与终态分别计数。真实跨项目占用按软件读取 `capacity`，作用域为 `host_app`。
 
@@ -272,16 +272,7 @@ MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序�
 
 `retry_task` 只接受已明确 `FAILED` 或 `CANCELLED` 的任务，并产生一次新的尝试；应先确认失败原因及实际副作用。超时处理同样先核对状态，必要时对原任务执行确切取消，不能无限等待或自动重复发送。
 
-### ACP 故障诊断
-
-`ra_read read_task_diagnostics` 按当前配对设备的原始记录查询。必须且只能提供确切的 `task_id` 或 `operation_id`。该动作只读取已保存的诊断记录。默认每条 trace 最多保留最近 96 条，覆盖最近 14 个 UTC 日期。空结果也可能表示记录已超过保留边界。
-
-- ACP 事件以 `phase: "native_acp"` 标识。事件的 `acp.stage` 区分可执行文件定位、启动、初始化、会话加载、prompt、断开和关闭等阶段，`outcome` 描述已观测的结果。
-- 有证据时返回启动器名称或通用名称、启动器短指纹 `executable_id` 和 `protected`。`cli_version` 与 `version_source` 描述 CLI 版本及其观察来源，`acp_agent_version` 描述 ACP 初始化回报。缺少观察的字段可省略。
-- 可观测的退出码、信号和原生 RPC 错误码分别使用 `exit_code`、`signal`、`rpc_code`。`stderr_tail` 最多保存八个预定义分类标签。诊断不会返回原始 stderr、完整可执行路径、环境变量、凭据或 prompt。
-- 查询应用级可用性时使用 `list_app_capabilities` 的 `{app, detail:true}`。兼容性信息可显示 ACP 启动器身份和启动失败摘要。针对特定任务或操作的证据仍通过其原 ID 读取。
-
-## 应用能力与原生请求
+### 应用能力与原生请求
 
 能力以当前 `list_app_capabilities` 的动作结果为准。下表说明接入边界，不代表每个运行环境或每种原生版本都已验收：
 

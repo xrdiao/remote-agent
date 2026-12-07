@@ -1,0 +1,442 @@
+import assert from 'node:assert/strict';
+import { execFileSync, fork } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import { request } from 'node:https';
+import net from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+const fixture = fileURLToPath(new URL('./fixtures/agent-transfer-relay.mjs', import.meta.url));
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const MiB = 1024 * 1024;
+
+async function listen(server, port = 0) {
+  const listening = once(server, 'listening');
+  server.listen(port, '127.0.0.1');
+  await listening;
+  return server.address().port;
+}
+
+async function until(read, label) {
+  const end = Date.now() + 6000;
+  while (Date.now() < end) {
+    const result = await read();
+    if (result) return result;
+    await delay(20);
+  }
+  assert.fail('Timed out: ' + label);
+}
+
+function httpClient(issuer, ca) {
+  return (route, { body, ...headers } = {}) => new Promise((resolve, reject) => {
+    const req = request(issuer + route, { method: body === undefined ? 'GET' : 'POST', ca,
+      headers: { ...(body !== undefined && { 'content-type': 'application/json' }), ...headers },
+    }, async response => {
+      try {
+        const chunks = [];
+        for await (const chunk of response) chunks.push(chunk);
+        const json = response.headers['content-type']?.includes('application/json')
+          ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
+        resolve({ status: response.statusCode, headers: response.headers, json });
+      } catch (error) { reject(error); }
+    });
+    req.setTimeout(4000, () => req.destroy(new Error('isolated HTTPS timeout')));
+    req.on('error', reject);
+    req.end(body === undefined || typeof body === 'string' ? body : JSON.stringify(body));
+  });
+}
+
+async function authorize(http, store, scope) {
+  const redirect_uri = 'http://127.0.0.1:65530/oauth-callback';
+  const registration = await http('/oauth/register', {
+    body: { client_name: 'isolated transfer client', redirect_uris: [redirect_uri] },
+  });
+  assert.equal(registration.status, 201);
+  const { client_id } = registration.json;
+  const code_verifier = randomBytes(32).toString('base64url');
+  const code_challenge = createHash('sha256').update(code_verifier).digest('base64url');
+  const reply = await http('/oauth/authorize?' + new URLSearchParams({ client_id, redirect_uri,
+    response_type: 'code', scope, state: randomUUID(), code_challenge, code_challenge_method: 'S256' }));
+  assert.equal(reply.status, 200);
+  const cookie = reply.headers['set-cookie'][0].split(';')[0], tx = cookie.split('=')[1];
+  assert.equal((await http('/oauth/pair', { cookie, body: { tx, code: store.createInvite('oauth') } })).status, 202);
+  const [{ id: grant }] = store.pending();
+  store.decide(grant, true);
+  const approved = await http('/oauth/status?tx=' + tx, { cookie });
+  assert.equal(approved.json.state, 'approved');
+  const code = new URL(approved.json.redirect).searchParams.get('code');
+  const token = await http('/oauth/token', { 'content-type': 'application/x-www-form-urlencoded',
+    body: new URLSearchParams({ grant_type: 'authorization_code', client_id, code, redirect_uri, code_verifier }).toString() });
+  assert.equal(token.status, 200);
+  return { authorization: 'Bearer ' + token.json.access_token, grant };
+}
+
+function childRelay(t, directory) {
+  const workspace = path.join(directory, 'workspace');
+  fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
+  const child = fork(fixture, [], {
+    execArgv: [],
+    env: { PATH: process.env.PATH, HOME: directory, USERPROFILE: directory, RA_TRANSFER_FIXTURE_HOME: directory,
+      RA_MCP_TEST_ROOT: workspace, RA_MCP_TASKS_DIR: path.join(directory, 'tasks') },
+  });
+  const exited = once(child, 'exit');
+  let seq = 0;
+  const events = [], pending = new Map();
+  child.on('message', message => {
+    if (message.event) events.push(message);
+    else pending.get(message.seq)?.(message);
+  });
+  const stop = async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exited;
+  };
+  t.after(stop);
+  return {
+    workspace, stop,
+    call(method, args) {
+      return new Promise((resolve, reject) => {
+        const request = ++seq;
+        const timer = setTimeout(() => {
+          pending.delete(request);
+          reject(new Error('Timed out: ' + method));
+        }, 7000);
+        pending.set(request, ({ value, error }) => {
+          clearTimeout(timer);
+          pending.delete(request);
+          if (error) reject(new Error(error)); else resolve(value);
+        });
+        child.send({ seq: request, method, args });
+      });
+    },
+    event(name) {
+      return until(() => {
+        const index = events.findIndex(item => item.event === name);
+        return index < 0 ? undefined : events.splice(index, 1)[0];
+      }, name);
+    },
+  };
+}
+
+test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip: process.platform !== 'linux', timeout: 105000 }, async t => {
+  const root = fs.mkdtempSync(path.join(process.env.RA_TRANSFER_QA_TMP || tmpdir(), 'agent-transfer-'));
+  let source, target, hub, store;
+  t.after(async () => {
+    await Promise.all([source?.stop(), target?.stop()]);
+    if (hub?.server.listening) await hub.close();
+    store?.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  if (!globalThis[Symbol.for('ra.final-integrated.fixture')]) {
+    const hubHome = path.join(root, 'hub-home');
+    fs.mkdirSync(hubHome, { mode: 0o700 });
+    process.env.HOME = process.env.USERPROFILE = process.env.RA_MCP_TEST_ROOT = hubHome;
+  }
+  const { createSelfHostedHub } = await import('../../server/hub/hub-server.mjs');
+  const { openHubStore } = await import('../../server/hub/storage.mjs');
+  const sourceHome = path.join(root, 'relay-source'), targetHome = path.join(root, 'relay-target');
+  const directory = path.join(root, 'hub');
+  fs.mkdirSync(directory, { mode: 0o700 });
+  const cert = path.join(directory, 'cert.pem'), key = path.join(directory, 'key.pem');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+    '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+    '-out', cert, '-keyout', key], { stdio: 'ignore' });
+  const reserved = net.createServer();
+  const port = await listen(reserved);
+  await new Promise(resolve => reserved.close(resolve));
+  const issuer = 'https://127.0.0.1:' + port;
+  const certificate = fs.readFileSync(cert, 'utf8');
+  store = openHubStore(directory, { initialize: true });
+  hub = createSelfHostedHub({ issuer, dataDir: directory, store, tls: { cert: certificate, key: fs.readFileSync(key) },
+    heartbeatInterval: 100, requestTimeout: 3000 });
+  await listen(hub.server, port);
+
+  source = childRelay(t, sourceHome);
+  target = childRelay(t, targetHome);
+  const [src, dst] = await Promise.all([source.event('identity'), target.event('identity')]);
+  assert.notEqual(src.id, dst.id);
+  for (const { id, publicKey } of [src, dst]) {
+    const request = store.request('device', id, { code: store.createInvite('device'), key: publicKey, label: id });
+    store.decide(request.id, true);
+  }
+  const connect = async relay => {
+    await relay.call('connect', { issuer, certificate, hubKey: store.key().public });
+    await until(async () => (await relay.call('directory')).state === 'online', 'Relay online');
+  };
+  await Promise.all([connect(source), connect(target)]);
+  const sourceFile = name => path.join(source.workspace, name);
+  const targetFile = name => path.join(target.workspace, name);
+  const intent = (file, output = file, extra = {}) => ({
+    source_computer_id: src.id, source_path: './' + file, destination_path: output, ...extra,
+  });
+  const start = (id, args) => target.call('transfer', { id, args });
+  const state = (id, expected) => until(async () => {
+    const status = await target.call('status', id);
+    return status?.state === expected && status;
+  }, expected + ' receipt');
+  const readBack = (name, expected) => {
+    const got = fs.readFileSync(targetFile(name));
+    assert.equal(got.length, expected.length);
+    assert.equal(sha(got), sha(expected));
+  };
+  const temporary = () => fs.readdirSync(target.workspace).filter(name => name.endsWith('.upload'));
+  const small = randomBytes(128 * 1024 + 17);
+  fs.writeFileSync(sourceFile('binary.dat'), small);
+  fs.writeFileSync(sourceFile('empty'), Buffer.alloc(0));
+
+  await t.test('both current directions are required and bytes stay off results', async () => {
+    store.grantPeer(src.id, dst.id, 'ra:read ra:control');
+    await assert.rejects(start(randomUUID(), intent('binary.dat')), /transfer_authorization_lost/);
+    assert.equal(fs.existsSync(targetFile('binary.dat')), false);
+    store.grantPeer(dst.id, src.id, 'ra:read');
+    await target.call('release', { revoke: true });
+    await assert.rejects(start(randomUUID(), intent('binary.dat')), /transfer_authorization_lost/);
+    assert.equal(fs.existsSync(targetFile('binary.dat')), false);
+    await target.call('allow');
+    const id = randomUUID();
+    assert.equal((await start(id, intent('binary.dat'))).state, 'RUNNING');
+    const receipt = await state(id, 'COMPLETED');
+    assert.deepEqual(receipt, { id, state: 'COMPLETED', offset: small.length, total: small.length, sha256: sha(small) });
+    assert.deepEqual(await start(id), receipt);
+    assert.deepEqual(await target.call('cancel', id), receipt);
+    readBack('binary.dat', small);
+    const empty = randomUUID();
+    await start(empty, intent('empty'));
+    assert.equal((await state(empty, 'COMPLETED')).sha256, sha(Buffer.alloc(0)));
+    assert.equal(fs.statSync(targetFile('empty')).size, 0);
+  });
+
+  await t.test('no unprotected overwrite; expected digest and current contents decide replacement', async () => {
+    const old = randomBytes(71);
+    fs.writeFileSync(targetFile('existing.dat'), old, { mode: 0o640 });
+    fs.chmodSync(targetFile('existing.dat'), 0o640);
+    await assert.rejects(start(randomUUID(), intent('binary.dat', 'existing.dat')), /file_already_exists/);
+    await assert.rejects(start(randomUUID(), intent('binary.dat', 'existing.dat', { expected_sha256: sha(small) })),
+      /expected_sha256_mismatch/);
+    readBack('existing.dat', old);
+
+    const raced = randomUUID(), replacement = randomBytes(85);
+    await target.call('gate', { phase: 'data', offset: 0 });
+    await start(raced, intent('binary.dat', 'existing.dat', { expected_sha256: sha(old) }));
+    await target.event('gated');
+    fs.writeFileSync(targetFile('existing.dat'), replacement);
+    await target.call('release');
+    assert.equal((await state(raced, 'FAILED')).error, 'expected_sha256_mismatch');
+    readBack('existing.dat', replacement);
+    assert.deepEqual(temporary(), []);
+
+    const id = randomUUID();
+    await start(id, intent('binary.dat', 'existing.dat', { expected_sha256: sha(replacement) }));
+    assert.equal((await state(id, 'COMPLETED')).sha256, sha(small));
+    readBack('existing.dat', small);
+    assert.equal(fs.statSync(targetFile('existing.dat')).mode & 0o777, 0o640);
+
+    const late = randomUUID();
+    await target.call('gate', { phase: 'data', offset: 0 });
+    await start(late, intent('binary.dat', 'late.dat'));
+    await target.event('gated');
+    fs.writeFileSync(targetFile('late.dat'), old, { flag: 'wx' });
+    await target.call('release');
+    assert.equal((await state(late, 'FAILED')).error, 'file_already_exists');
+    readBack('late.dat', old);
+    assert.deepEqual(temporary(), []);
+  });
+
+  await t.test('each workspace rejects outside paths and directory links', async () => {
+    const outside = path.join(root, 'outside.dat');
+    fs.writeFileSync(outside, small);
+    fs.symlinkSync(root, sourceFile('directory-link'), 'dir');
+    fs.symlinkSync(root, targetFile('directory-link'), 'dir');
+    await assert.rejects(start(randomUUID(), intent('binary.dat', outside)), /workspace_escape/);
+    await assert.rejects(start(randomUUID(), intent('binary.dat', 'directory-link/outside.dat')), /symlink_or_invalid_path/);
+    await assert.rejects(start(randomUUID(), intent('directory-link/outside.dat', 'safe.dat')), /symlink_or_invalid_path/);
+    await assert.rejects(start(randomUUID(), { ...intent('binary.dat', 'safe.dat'), source_path: outside }), /workspace_escape/);
+    assert.deepEqual(fs.readFileSync(outside), small);
+  });
+
+  const large = randomBytes(9 * MiB + 357);
+  fs.writeFileSync(sourceFile('large.dat'), large);
+  await t.test('resumes the original 8 MiB checkpoint after WSS loss and receiver process restart', async () => {
+    const id = randomUUID();
+    await target.call('gate', { phase: 'data', offset: 8 * MiB });
+    await start(id, intent('large.dat', 'resumed.dat'));
+    assert.equal((await target.event('gated')).offset, 8 * MiB);
+    assert.equal((await target.call('status', id)).offset, 8 * MiB);
+    assert.equal(fs.existsSync(targetFile('resumed.dat')), false);
+    await target.call('release', { disconnect: true });
+    assert.equal((await state(id, 'PAUSED')).offset, 8 * MiB);
+    await target.stop();
+    target = childRelay(t, targetHome);
+    assert.equal((await target.event('identity')).id, dst.id);
+    await connect(target);
+    assert.equal((await target.call('status', id)).offset, 8 * MiB);
+    await target.call('gate', { phase: 'data', offset: 8 * MiB });
+    assert.equal((await start(id)).state, 'RUNNING');
+    assert.equal((await target.event('gated')).offset, 8 * MiB);
+    await target.call('release');
+    const final = await state(id, 'COMPLETED');
+    assert.equal(final.sha256, sha(large));
+    assert.equal(final.offset, large.length);
+    readBack('resumed.dat', large);
+    assert.deepEqual(temporary(), []);
+  });
+
+  await t.test('mid-transfer source changes, scope changes and cancellation leave final names untouched', async () => {
+    const run = async (name, afterGate) => {
+      const id = randomUUID();
+      await target.call('gate', { phase: 'data', offset: 8 * MiB });
+      await start(id, intent('large.dat', name));
+      await target.event('gated');
+      const outcome = await afterGate(id);
+      assert.equal(fs.existsSync(targetFile(name)), false);
+      assert.deepEqual(temporary(), []);
+      return outcome;
+    };
+    const original = fs.readFileSync(sourceFile('large.dat'));
+    const changed = await run('changed.dat', async id => {
+      const fd = fs.openSync(sourceFile('large.dat'), 'r+');
+      try { fs.writeSync(fd, Buffer.from([original[0] ^ 255]), 0, 1, 0); }
+      finally { fs.closeSync(fd); }
+      await target.call('release');
+      return state(id, 'FAILED');
+    });
+    assert.equal(changed.error, 'transfer_source_changed');
+    fs.writeFileSync(sourceFile('large.dat'), original);
+
+    const revoked = await run('revoked.dat', async id => {
+      store.revokePeer(dst.id, src.id);
+      await target.call('release');
+      return state(id, 'FAILED');
+    });
+    assert.equal(revoked.error, 'transfer_authorization_lost');
+    store.grantPeer(dst.id, src.id, 'ra:read');
+
+    const cancelled = await run('cancelled.dat', id => target.call('cancel', id));
+    assert.equal(cancelled.state, 'CANCELLED');
+    assert.equal((await start(cancelled.id)).state, 'CANCELLED');
+  });
+
+  await t.test('changed local checksum is rejected before publication', async () => {
+    const id = randomUUID();
+    // A concurrent local application changes the staged file after the first durable block.
+    await target.call('gate', { phase: 'data', offset: 8 * MiB });
+    await start(id, intent('large.dat', 'checksum.dat'));
+    await target.event('gated');
+    const [owned] = temporary();
+    const fd = fs.openSync(targetFile(owned), 'r+');
+    try { fs.writeSync(fd, Buffer.from([large[0] ^ 255]), 0, 1, 0); }
+    finally { fs.closeSync(fd); }
+    await target.call('release');
+    assert.equal((await state(id, 'FAILED')).error, 'transfer_digest_mismatch');
+    assert.equal(fs.existsSync(targetFile('checksum.dat')), false);
+    assert.deepEqual(temporary(), []);
+  });
+
+  const control = (action, params) => ({ computer_id: dst.id, tool: 'ra_control', action, params });
+  const lookup = operation_id => ({ computer_id: dst.id, tool: 'ra_read', action: 'operation_status', params: { operation_id } });
+  const invoke = envelope => source.call('invoke', envelope);
+  const readStatus = (call, id, transferState) => until(async () => {
+    const receipt = await call(lookup(id));
+    return receipt.current_transfer?.state === transferState && receipt;
+  }, 'forwarded ' + transferState);
+
+  await t.test('signed Peer invokes MCP on the destination and reads the original receipt', async () => {
+    store.grantPeer(src.id, dst.id, 'ra:read');
+    await until(async () => (await source.call('directory')).devices.some(row => row.computer_id === dst.id
+      && row.peer_access === 'read'), 'Peer read-only');
+    const params = { ...intent('binary.dat', 'signed-peer.dat'), client_request_id: randomUUID() };
+    assert.equal((await invoke(control('transfer_file', params))).error, 'scope_required');
+    store.grantPeer(src.id, dst.id, 'ra:read ra:control');
+    await until(async () => (await source.call('directory')).devices.some(row => row.computer_id === dst.id
+      && row.peer_access === 'control'), 'Peer write');
+    let receivedAtBridge;
+    await assert.rejects(async () => {
+      receivedAtBridge = await invoke(control('transfer_file', params));
+      assert.ok(receivedAtBridge.operation_id, JSON.stringify(receivedAtBridge));
+      await readStatus(invoke, receivedAtBridge.operation_id, 'COMPLETED');
+      throw Error('fixture_bridge_lost_reply_after_publication');
+    }, /fixture_bridge_lost_reply_after_publication/);
+    const recovered = await invoke({ computer_id: dst.id, tool: 'ra_read', action: 'operation_status',
+      params: { action: 'transfer_file', client_request_id: params.client_request_id } });
+    assert.equal(recovered.operation_id, receivedAtBridge.operation_id, JSON.stringify(recovered));
+    assert.equal(recovered.state, receivedAtBridge.state);
+    const done = recovered;
+    assert.equal(done.current_transfer.state, 'COMPLETED');
+    assert.equal(done.current_transfer.sha256, sha(small));
+    assert.equal(done.current_transfer.total, small.length);
+    const published = fs.statSync(targetFile('signed-peer.dat'), { bigint: true });
+    const duplicate = await invoke(control('transfer_file', { ...params, source_path: sourceFile('binary.dat') }));
+    assert.equal(duplicate.operation_id, recovered.operation_id, JSON.stringify(duplicate));
+    assert.equal(fs.statSync(targetFile('signed-peer.dat'), { bigint: true }).ino, published.ino);
+    readBack('signed-peer.dat', small);
+  });
+
+  await t.test('Peer manage_transfer resumes the signed operation after source process loss', async () => {
+    await source.call('gatePacket', 9);
+    const params = { ...intent('large.dat', 'signed-resume.dat'), client_request_id: randomUUID() };
+    const accepted = await invoke(control('transfer_file', params));
+    assert.ok(accepted.operation_id, JSON.stringify(accepted));
+    await source.event('packet-gated');
+    const id = accepted.operation_id;
+    const progress = await target.call('status', id);
+    assert.equal(progress.offset, 8 * MiB);
+    await source.stop();
+    assert.equal((await state(id, 'PAUSED')).offset, 8 * MiB);
+    assert.equal(fs.existsSync(targetFile('signed-resume.dat')), false);
+    source = childRelay(t, sourceHome);
+    assert.equal((await source.event('identity')).id, src.id);
+    await connect(source);
+    await until(async () => (await source.call('directory')).devices.some(row => row.computer_id === dst.id
+      && row.peer_access === 'control'), 'reconnected Peer');
+    const resumed = await invoke(control('manage_transfer', { action: 'resume', transfer_id: id, client_request_id: randomUUID() }));
+    assert.equal(resumed.result?.transfer_id, id, JSON.stringify(resumed));
+    const done = await readStatus(invoke, id, 'COMPLETED');
+    assert.equal(done.current_transfer.sha256, sha(large));
+    readBack('signed-resume.dat', large);
+  });
+
+  await t.test('normal Hub HTTPS OAuth requires control and publishes the expected digest', async () => {
+    const http = httpClient(issuer, certificate);
+    const observer = await authorize(http, store, 'ra:read');
+    const operator = await authorize(http, store, 'ra:read ra:control');
+    let rpc = 0;
+    const call = credentials => async ({ tool, ...args }) => {
+      const response = await http('/mcp', { authorization: credentials.authorization,
+        accept: 'application/json, text/event-stream',
+        body: { jsonrpc: '2.0', id: ++rpc, method: 'tools/call', params: { name: tool, arguments: args } } });
+      assert.equal(response.status, 200);
+      assert.equal(response.json.error, undefined, JSON.stringify(response.json.error));
+      const result = response.json.result;
+      if (result._meta?.['mcp/www_authenticate']) {
+        assert.equal(result.isError, true);
+        assert.match(result._meta['mcp/www_authenticate'][0], /error="insufficient_scope"/);
+        return { error: 'insufficient_scope' };
+      }
+      return JSON.parse(result.content[0].text);
+    };
+    const request = control('transfer_file', { ...intent('binary.dat', 'oauth.dat'), client_request_id: randomUUID() });
+    assert.equal((await call(observer)(request)).error, 'insufficient_scope');
+    const accepted = await call(operator)(request);
+    assert.ok(accepted.operation_id, JSON.stringify(accepted));
+    const done = await readStatus(call(operator), accepted.operation_id, 'COMPLETED');
+    assert.equal(done.current_transfer.sha256, sha(small));
+    assert.equal(done.current_transfer.total, small.length);
+    readBack('oauth.dat', small);
+
+    await source.call('gatePacket', 9);
+    const pending = await call(operator)(control('transfer_file',
+      { ...intent('large.dat', 'oauth-revoked.dat'), client_request_id: randomUUID() }));
+    assert.ok(pending.operation_id, JSON.stringify(pending));
+    await source.event('packet-gated');
+    assert.equal((await target.call('status', pending.operation_id)).offset, 8 * MiB);
+    assert.equal(store.revoke('oauth', operator.grant), true);
+    await source.call('releasePacket');
+    assert.equal((await state(pending.operation_id, 'FAILED')).error, 'transfer_authorization_lost');
+    assert.equal(fs.existsSync(targetFile('oauth-revoked.dat')), false);
+    assert.deepEqual(temporary(), []);
+  });
+});

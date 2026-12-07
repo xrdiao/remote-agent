@@ -1,3 +1,4 @@
+import { internalMcpPacket } from './fixtures/internal-mcp.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs/promises';
@@ -8,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { AgyDesktopRuntime, agyDesktop, createAgyDesktopDriver, desktopBinding, DESKTOP } from '../../server/drivers/agy/desktop/runtime.mjs';
 import { agyDesktopExecutable } from '../../server/drivers/agy/desktop/launcher.mjs';
 import { addDevice } from '../../lib/auth.mjs';
+import { runTool } from '../../server/integrations/ra-mcp/tools.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
 import { checkArgs, definitions } from '../../server/integrations/ra-mcp/schemas.mjs';
 import { fusionProject, fusionState, newFusionRun } from '../../server/fusion/state.mjs';
@@ -314,7 +316,7 @@ for (const protectedMode of [false, true]) {
   test(`public MCP settles the original desktop task with Git scope through ${mode}`, async t => {
     const { checkout, project, state, call, owner } = await publicDesktopFixture(t, protectedMode);
     const submit = await call('control', 'submit_task', { app: 'agy', window_id: 'desktop', project_path: project,
-      new_session: true, prompt: 'synthetic prompt', detail: true, client_request_id: 'desktop-public-finish' });
+      session_policy: 'new', prompt: 'synthetic prompt', detail: true, client_request_id: 'desktop-public-finish' });
     assert.equal(submit.failed, false, JSON.stringify(submit.result));
     const task = submit.result.result;
     assert.equal(task.state, 'ACKNOWLEDGED');
@@ -335,8 +337,10 @@ for (const protectedMode of [false, true]) {
     assert.equal(read.result.thread_id, id);
     assert.equal(read.result.native_message_id, task.native_message_id);
     assert.equal(read.result.native_turn_id, task.native_turn_id);
-    assert.equal(read.result.native_result_id, turn.resultId);
-    assert.equal(read.result.output, 'candidate reply');
+    assert.match(JSON.stringify(read.result.output_preview), /candidate reply/);
+    const native = await runTool({ id: owner }, 'ra:read', 'get_task', { task_id: submit.result.task_id });
+    assert.equal(native.native_result_id, turn.resultId);
+    assert.equal(native.output, 'candidate reply');
     assert.equal(state.commands.filter(action => action === 'commit').length, 1);
   });
 
@@ -370,7 +374,7 @@ for (const protectedMode of [false, true]) {
 }
 
 test('MCP describe advertises the desktop project tuple and preserves existing session addresses', async () => {
-  const access = { device, client: 'desktop-schema-regression', scope: 'ra:read' };
+  const access = { device, client: 'desktop-schema-regression', scope: 'ra:read ra:control' };
   const packet = await dispatchCompact(access, 'ra_read', { action: 'describe', params: { action: 'manage_session', detail: true } });
   const { inputSchema } = JSON.parse(packet.content[0].text);
   assert(inputSchema.oneOf.some(arm => arm.properties.app.enum.includes('agy')
@@ -393,12 +397,13 @@ test('public desktop MCP and Hub verify a delayed direct submit on the original 
   const { project, state, access, owner, call } = await publicDesktopFixture(t, true, nativeId);
   const hub = await agyHub(t, access);
   const remote = async (side, action, params, computer) =>
-    JSON.parse((await hub.call(side, action, params, computer)).content[0].text);
+    JSON.parse((side.startsWith('internal-') ? await internalMcpPacket(runTool, access, side, action, params)
+      : await hub.call(side, action, params, computer)).content[0].text);
   const address = { app: 'agy', project_path: project, window_id: 'desktop', thread_id: nativeId };
-  const capacity = async () => (await remote('read', 'list_dispatch_capacity', { app: 'agy', detail: true })).capacity[0];
+  const capacity = async () => (await remote('internal-read', 'list_dispatch_capacity', { app: 'agy', detail: true })).capacity[0];
   const baseline = (await capacity()).in_use;
   state.current = nativeId;
-  const agents = await remote('read', 'list_agents', {});
+  const agents = await remote('internal-read', 'list_agents', {});
   const agy = agents.agents.find(row => row.app === 'agy');
   assert.equal(agy.ready, true);
   assert.equal(agy.runtime_availability.state, 'ready');
@@ -408,7 +413,7 @@ test('public desktop MCP and Hub verify a delayed direct submit on the original 
   assert.equal(report.compatibility.transports.find(row => row.transport === DESKTOP).protected, true);
   const listed = await remote('read', 'list_sessions', { app: 'agy' });
   assert.equal(listed.sessions.find(row => row.thread_id === nativeId).transport, DESKTOP);
-  const setting = await remote('read', 'read_session_setting', { ...address, kind: 'model' });
+  const setting = await remote('read', 'read_session', { view: 'settings', ...address, kind: 'model' });
   assert.equal(setting.value, 'Native model label');
   const write = await remote('control', 'set_session_setting', { ...address, kind: 'model', value: 'Other', client_request_id: 'desktop-read-only' });
   assert.equal(write.error, 'native_operation_unsupported');
@@ -417,12 +422,12 @@ test('public desktop MCP and Hub verify a delayed direct submit on the original 
   const permission = await remote('control', 'set_session_setting', { ...address, kind: 'permission', value: 'request_review',
     client_request_id: 'desktop-permission-mode' });
   assert.equal(permission.result.value, 'request_review');
-  assert.equal((await remote('read', 'read_session_setting', { ...address, kind: 'permission' })).value, 'request_review');
+  assert.equal((await remote('read', 'read_session', { view: 'settings', ...address, kind: 'permission' })).value, 'request_review');
   const close = await remote('control', 'manage_session', { ...address, action: 'close', client_request_id: 'desktop-no-close' });
   assert.equal(close.error, 'native_operation_unsupported');
-  const actions = await remote('read', 'list_session_actions', address);
+  const actions = await remote('read', 'read_session', { ...address, view: 'actions' });
   assert.deepEqual(actions.actions, ['archive']);
-  const noQueue = await remote('read', 'read_session_queue', address);
+  const noQueue = await remote('read', 'read_session', { ...address, view: 'queue' });
   assert.equal(noQueue.error, 'native_operation_unsupported');
   const denied = await remote('control', 'send_message', { ...address, when: 'queue', message: 'synthetic prompt', client_request_id: 'desktop-no-queue' });
   assert.equal(denied.error, 'native_operation_unsupported');
@@ -439,16 +444,20 @@ test('public desktop MCP and Hub verify a delayed direct submit on the original 
   assert.equal((await remote('read', 'operation_status', reference, hub.computers[1])).state, 'UNKNOWN');
   const turn = agyDesktop.find(desktopBinding(owner, project, nativeId), first.operation_id);
   assert(turn);
+  const beforeObservation = await remote('read', 'operation_status', reference);
+  assert.equal(beforeObservation.state, 'UNKNOWN');
+  assert.equal(beforeObservation.observed_receipt, undefined);
   state.transcriptReady = true;
   await agyDesktop.run(() => agyDesktop.observe(turn));
-  const beforeReconcile = await remote('read', 'operation_status', reference);
-  assert.equal(beforeReconcile.state, 'UNKNOWN');
-  await remote('control', 'reconcile_operation', { target_operation_id: first.operation_id, client_request_id: 'hub-desktop-reconcile' });
-  const receipt = await remote('read', 'operation_status', reference);
-  assert.equal(receipt.operation_id, first.operation_id, JSON.stringify(receipt));
-  assert.equal(receipt.state, 'ACKNOWLEDGED', JSON.stringify(receipt));
-  assert.equal(receipt.result.thread_id, nativeId);
-  assert.equal(receipt.result.native_message_id, first.operation_id);
+  for (const selector of [reference, { operation_id: first.operation_id }]) {
+    const receipt = await remote('read', 'operation_status', selector);
+    assert.equal(receipt.operation_id, first.operation_id, JSON.stringify(receipt));
+    assert.equal(receipt.state, 'UNKNOWN', JSON.stringify(receipt));
+    assert.deepEqual(receipt.result, beforeObservation.result);
+    assert.equal(receipt.observed_receipt?.state, 'ACKNOWLEDGED', JSON.stringify(receipt));
+    assert.equal(receipt.observed_receipt.result.thread_id, nativeId);
+    assert.equal(receipt.observed_receipt.result.native_message_id, first.operation_id);
+  }
   assert.equal((await capacity()).sources.find(source => source.source === 'agy-desktop-direct').holder_count, 1);
   const duplicate = await remote('control', 'send_message', send);
   assert.equal(duplicate.operation_id, first.operation_id, JSON.stringify(duplicate));

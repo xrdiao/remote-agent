@@ -24,12 +24,16 @@ export function readCheckpoints(directory, valid) {
   return records;
 }
 
-export function writeCheckpoint(directory, id, record) {
+export function writeCheckpoint(directory, id, record, { durable = false } = {}) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const file = path.join(directory, `${id}.json`), temporary = `${file}.${randomUUID()}.tmp`;
   try {
-    fs.writeFileSync(temporary, JSON.stringify(record), { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(temporary, JSON.stringify(record), { flag: 'wx', mode: 0o600, flush: durable });
     fs.renameSync(temporary, file);
+    if (durable) {
+      const fd = fs.openSync(directory, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+      try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    }
   } finally { fs.rmSync(temporary, { force: true }); }
 }
 

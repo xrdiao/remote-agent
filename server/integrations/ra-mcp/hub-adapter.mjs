@@ -1,7 +1,7 @@
 import { toolPayload } from '../../../lib/mcp-tool-result.mjs';
 import WebSocket from 'ws';
 import { computerId } from '../../../lib/auth.mjs';
-import { forwardedToolDefinitions, dispatchCompact, hasControl } from './compact.mjs';
+import { forwardedToolDefinitions, dispatchCompact, hasControl, isReceiptAction, forwardedParameterFailure, forwardedControlIdentity } from './compact.mjs';
 import { validHubRequestId } from '../../hub/protocol.mjs';
 
 const protocolVersion = 1;
@@ -10,6 +10,7 @@ export const hubAdapterCapabilities = {
   ra_read: [...readActions],
   ra_control: [...controlActions],
   receipt_lookup: true,
+  canonical_write: true,
 };
 const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
 
@@ -44,30 +45,48 @@ export async function handleHubRequest(frame, { id, getAuthorization, signal }) 
   return dispatchHubFrame(frame, { access, authorized, signal });
 }
 
-export async function dispatchHubFrame(frame, { access, authorized, signal, operationOwner }) {
+export async function dispatchHubFrame(frame, { access, authorized, signal, operationOwner, pairedHub, authorizeBackground }) {
   const reply = { type: 'result', request_id: frame.request_id };
   const reject = error => ({ ...reply, error });
   if (!authorized()) return reject('authentication_required');
   let tool = frame.tool;
   let args = frame.arguments;
   const allowAction = action => readActions.has(action) || controlActions.has(action);
-  if (frame.type === 'receipt') {
+  if (frame.type === 'canonical_write') {
+    const { action, params } = args ?? {};
+    if (!hasControl(access.scope) || !controlActions.has(action)) return reject('unsupported_tool_action');
+    const failure = forwardedParameterFailure(action, params);
+    if (failure) return { ...reply, result: failure, preflight_rejected: true };
+    try {
+      let transfer;
+      if (action === 'transfer_file') {
+        const { prepareAgentTransfer } = await import('../../http/transfer/agent.mjs');
+        transfer = await prepareAgentTransfer({ device: access.device, pairedHub, args: params, authorized, signal });
+      }
+      if (!authorized()) return reject('authentication_required');
+      return { ...reply, canonical_input: forwardedControlIdentity(action, params, transfer) };
+    } catch (error) {
+      const { publicErrorCode } = await import('./errors.mjs');
+      return reject(publicErrorCode(error));
+    }
+  } else if (frame.type === 'receipt') {
     tool = 'ra_read';
     const { operation_id, client_request_id, action, detail } = frame;
-    if (client_request_id !== undefined && (operation_id !== undefined || !controlActions.has(action))) return reject('invalid_receipt_reference');
+    if (client_request_id !== undefined && (operation_id !== undefined || !isReceiptAction(action))) return reject('invalid_receipt_reference');
     args = { action: 'operation_status', params: { ...(client_request_id === undefined ? { operation_id } : { action, client_request_id }), ...(detail !== undefined && { detail }) } };
   } else if (frame.type === 'call') {
     const allowed = tool === 'ra_read' ? readActions : tool === 'ra_control' ? controlActions : null;
     if (!isObject(args) || !allowed?.has(args.action)) return reject('unsupported_tool_action');
     if (args.action === 'describe' && controlActions.has(args.params?.action) && !hasControl(access.scope))
       return reject('unsupported_tool_action');
-    if (tool === 'ra_control' && !validHubRequestId(args.params?.operation_id)
-        && !validHubRequestId(args.params?.client_request_id)) return reject('operation_id_required');
+
   } else {
     return reject('unsupported_message');
   }
   let preflight_rejected = false;
   const result = await dispatchCompact(access, tool, args, { signal, authorized, source: 'hub', operationOwner,
+    pairedHub, authorizeBackground: authorizeBackground ?? authorized,
+    canonicalInput: frame.canonical_input,
     onPreflightRejected: () => { preflight_rejected = true; },
     describedTools: forwardedToolDefinitions,
     allowAction: args.action === 'describe' && !hasControl(access.scope) ? action => readActions.has(action) : allowAction });

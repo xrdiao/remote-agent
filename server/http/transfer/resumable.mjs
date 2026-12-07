@@ -4,6 +4,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { collisionPath } from '../../../lib/file-actions.mjs';
+import { isTransferPartial } from './agent-path.mjs';
+import { discardAgentPartial, receiveAgentChunk } from './agent-upload.mjs';
 import { readCheckpoints, removeCheckpoint, transferDirectory, writeCheckpoint } from './checkpoints.mjs';
 
 const records = transferDirectory('uploads');
@@ -14,9 +16,13 @@ const uploads = new Map(readCheckpoints(records, upload =>
   && ['rename', 'replace', 'skip'].includes(upload.mode)
   && (upload.temporary === undefined || typeof upload.temporary === 'string')
   && (upload.file === undefined || typeof upload.file === 'string' && typeof upload.temporary === 'string'
-    && typeof upload.expectedParent === 'string')
+    && (upload.agent || typeof upload.expectedParent === 'string'))
+  && (!upload.agent || typeof upload.agent.ticket === 'string' && typeof upload.agent.parent === 'string'
+    && typeof upload.agent.location?.root === 'string' && typeof upload.agent.location?.relative === 'string'
+    && (upload.temporary === undefined || isTransferPartial(upload.temporary)))
   && (!upload.result || typeof upload.result.path === 'string' && upload.result.size === upload.total)));
-const activeUploads = new Set([...uploads.values()].filter(upload => !upload.result));
+const terminal = upload => upload.result || ['FAILED', 'CANCELLED'].includes(upload.agent?.state);
+const activeUploads = new Set([...uploads.values()].filter(upload => !terminal(upload)));
 const chunkSize = 8 * 1024 * 1024;
 const retention = 30 * 60 * 1000;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -27,8 +33,9 @@ function uploadKey(deviceId, id) {
   return `${deviceId}-${id}`;
 }
 
-export function uploadChunkStatus(deviceId, id) {
+export function uploadChunkStatus(deviceId, id, { agent = false } = {}) {
   const upload = uploads.get(uploadKey(deviceId, id));
+  if (upload && Boolean(upload.agent) !== agent) return { resumable: true, chunkSize, offset: 0, result: null };
   return { resumable: true, chunkSize, offset: upload?.offset ?? 0, result: upload?.result || null };
 }
 
@@ -38,7 +45,7 @@ export function uploadBinding(deviceId, id) {
 
 function checkpoint(key, upload, changes) {
   const { timer, busy, ...record } = { ...upload, ...changes };
-  writeCheckpoint(records, key, record);
+  writeCheckpoint(records, key, record, { durable: Boolean(upload.agent) });
   Object.assign(upload, changes);
 }
 
@@ -48,6 +55,7 @@ async function statFile(file) {
 }
 
 async function removePartial(upload) {
+  if (upload.agent) return discardAgentPartial(upload);
   if (!upload.temporary) return;
   const stat = await statFile(upload.temporary);
   if (stat?.isFile() && (upload.file ? fingerprint(stat) === upload.file : stat.size === 0n)) await fsp.unlink(upload.temporary);
@@ -58,7 +66,13 @@ function scheduleExpiry(key, upload, delay = Math.max(0, upload.expires - Date.n
   upload.timer = setTimeout(async () => {
     if (upload.busy) { scheduleExpiry(key, upload, retention); return; }
     upload.busy = true;
-    try { await removePartial(upload); removeCheckpoint(records, key); }
+    try {
+      await removePartial(upload).catch(error => {
+        if (!upload.agent) throw error;
+        console.error('[transfer] 上传临时文件清理失败', error.code || error.message);
+      });
+      removeCheckpoint(records, key);
+    }
     catch (error) { console.error('[transfer] 上传记录清理失败', error.code || error.message); }
     finally { uploads.delete(key); activeUploads.delete(upload); }
   }, delay);
@@ -67,7 +81,7 @@ function scheduleExpiry(key, upload, delay = Math.max(0, upload.expires - Date.n
 
 for (const [key, upload] of uploads) {
   scheduleExpiry(key, upload);
-  if (upload.result) void removePartial(upload).catch(() => {});
+  if (terminal(upload)) void removePartial(upload).catch(() => {});
 }
 
 function sizeOf(value) {
@@ -144,7 +158,37 @@ async function publishUpload(key, upload, parent) {
   await removePartial(upload).catch(() => {});
 }
 
-export async function receiveUploadChunk({ source, verify, contentLength, deviceId, id, total, offset, destination, mode, sourceKey, existingDirectory }) {
+function createUpload(key, record) {
+  if (activeUploads.size >= 128 || [...activeUploads].filter(item => item.deviceId === record.deviceId).length >= 8)
+    throw Error(record.agent ? 'transfer_busy' : '待续传文件过多，请完成当前传输后重试');
+  uploads.set(key, record);
+  activeUploads.add(record);
+  return record;
+}
+
+export function reserveAgentUpload(deviceId, id, { destination, total, sourceKey, agent }) {
+  const key = uploadKey(deviceId, id);
+  const prior = uploads.get(key);
+  if (prior && (!prior.agent || prior.sourceKey !== sourceKey)) throw Error('operation_id_conflict');
+  if (prior) return prior;
+  const upload = createUpload(key, { deviceId, destination, total, mode: 'replace', offset: 0, sourceKey, agent });
+  try { checkpoint(key, upload, { expires: Date.now() + retention }); }
+  catch (error) { uploads.delete(key); activeUploads.delete(upload); throw error; }
+  scheduleExpiry(key, upload);
+  return upload;
+}
+
+export async function updateAgentUpload(deviceId, id, changes) {
+  const key = uploadKey(deviceId, id), upload = uploads.get(key);
+  if (!upload?.agent || upload.result) return;
+  checkpoint(key, upload, { agent: { ...upload.agent, ...changes } });
+  if (terminal(upload)) {
+    activeUploads.delete(upload);
+    await removePartial(upload).catch(error => console.warn('[transfer] temporary cleanup', error.code || error.message));
+  }
+}
+
+export async function receiveUploadChunk({ source, verify, contentLength, deviceId, id, total, offset, destination, mode, sourceKey, existingDirectory, agent }) {
   const key = uploadKey(deviceId, id);
   total = sizeOf(total); offset = sizeOf(offset);
   if (offset > total) throw Error('上传分块参数无效');
@@ -152,27 +196,33 @@ export async function receiveUploadChunk({ source, verify, contentLength, device
   if (contentLength !== undefined && Number(contentLength) !== length) throw Error('上传分块大小无效');
   const parent = path.dirname(destination);
   let upload = uploads.get(key);
-  if (upload && (upload.destination !== destination || upload.total !== total || upload.mode !== mode || upload.sourceKey !== sourceKey))
+  if (upload && (Boolean(upload.agent) !== Boolean(agent) || upload.destination !== destination || upload.total !== total || upload.mode !== mode || upload.sourceKey !== sourceKey))
     throw Error('上传编号已绑定到其他文件');
   if (!upload) {
     if (offset !== 0) throw Error('续传记录已失效，请重新读取上传进度');
-    if (activeUploads.size >= 128 || [...activeUploads].filter(item => item.deviceId === deviceId).length >= 8)
-      throw Error('待续传文件过多，请完成当前传输后重试');
-    upload = { destination, total, mode, sourceKey, deviceId, offset: 0 };
-    uploads.set(key, upload);
-    activeUploads.add(upload);
+    if (agent) throw Error('transfer_not_found');
+    upload = createUpload(key, { destination, total, mode, sourceKey, deviceId, offset: 0 });
   }
   if (upload.busy) throw Error('此文件已有分块正在上传');
   if (offset !== upload.offset || upload.result) {
     source.resume?.();
-    return uploadChunkStatus(deviceId, id);
+    return uploadChunkStatus(deviceId, id, { agent: Boolean(agent) });
   }
   upload.busy = true;
   try {
     scheduleExpiry(key, upload, retention);
     checkpoint(key, upload, { expires: Date.now() + retention });
-    if (length || !upload.file) await preparePartial(key, upload, parent, existingDirectory);
     const bytes = checkedLength(verify ? verify(source) : source, length);
+    if (agent) {
+      if (terminal(upload)) return uploadChunkStatus(deviceId, id, { agent: true });
+      await receiveAgentChunk(upload, bytes, changes => checkpoint(key, upload, changes), agent);
+      if (upload.result) {
+        activeUploads.delete(upload);
+        await removePartial(upload).catch(() => {});
+      }
+      return uploadChunkStatus(deviceId, id, { agent: true });
+    }
+    if (length || !upload.file) await preparePartial(key, upload, parent, existingDirectory);
     if (length) {
       try {
         await pipeline(bytes, fs.createWriteStream(upload.temporary, { flags: 'r+', start: offset }));

@@ -64,6 +64,8 @@ export function writeOperationRecord(id, row, create = false) {
 }
 
 export function canArchiveOperation(row, taskSettled = () => false) {
+  if (row?.name === 'transfer_file' && ['COMPLETED', 'FAILED', 'CANCELLED'].includes(row.current_transfer?.state))
+    return true;
   if (!row || ['STARTED', 'UNKNOWN'].includes(row.state)) return false;
   if (settled.has(row.state) || ['SUCCEEDED', 'BLOCKED'].includes(row.state)) return true;
   if (row.name === 'create_task' || row.name === 'retry_task') return row.state === 'QUEUED';

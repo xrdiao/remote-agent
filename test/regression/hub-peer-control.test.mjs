@@ -32,8 +32,15 @@ const { initializeDurableTaskDispatch } = await import('../../server/integration
 const value = packet => JSON.parse(packet.content[0].text);
 const read = (computer_id = B) => ({ computer_id, tool: 'ra_read', action: 'list_devices' });
 const lookup = params => ({ computer_id: B, tool: 'ra_read', action: 'operation_status', params });
-const create = params => ({ computer_id: B, tool: 'ra_control', action: 'create_task', params: {
-  app: 'codex', project_path: fixtureRoot, session_policy: 'new', prompt: 'Synthetic task, never started', ...params,
+const create = (params = {}) => {
+  const { client_request_id = crypto.randomUUID(), ...fields } = params;
+  return { computer_id: B, tool: 'ra_control', action: 'create_file', params: {
+    path: 'hub-' + client_request_id + '.txt', content: 'isolated file', client_request_id, ...fields,
+  } };
+};
+const submit = params => ({ computer_id: B, tool: 'ra_control', action: 'submit_task', params: {
+  app: 'codex', project_path: fixtureRoot, session_policy: 'new', prompt: 'Synthetic task',
+  client_request_id: crypto.randomUUID(), ...params,
 } });
 
 function enroll(store, id, key) {
@@ -98,11 +105,11 @@ test('an older target remains available to OAuth, and cannot handle peer-owned r
   store.grantPeer(A, B, 'ra:read ra:control');
   const request = t.mock.fn(async () => ({ result: hubPacket({ devices: [B] }) }));
   const router = createHubRouter(store, id => id === B ? {
-    peerInvocation: false, capabilities: { ra_read: ['list_devices'], ra_control: ['create_task'] },
+    peerInvocation: false, capabilities: { ra_read: ['list_devices'], ra_control: ['create_file'] },
     request, busy: () => false,
   } : undefined);
   assert.equal(value(await router.dispatchPeer(source, read(), () => true)).error, 'peer_target_protocol_unsupported');
-  assert.equal(value(await router.dispatchPeer(source, create({ operation_id: crypto.randomUUID() }), () => true)).error,
+  assert.equal(value(await router.dispatchPeer(source, create(), () => true)).error,
     'peer_target_protocol_unsupported');
   assert.equal(request.mock.callCount(), 0);
   assert.deepEqual(value(await router.dispatch({ device: { id: 'oauth-client' }, scope: 'ra:read' }, 'ra_read',
@@ -174,13 +181,13 @@ test('paired adapters route reads, writes and original receipts by current Hub g
     if (frame.type === 'invoke' && frame.payload.computer_id === B) calls.push(frame.payload);
     // Drop only the original write response. Receipt lookups carry the same operation ID.
     const originalWrite = frame.type === 'result' && frame.result
-      && calls.find(call => call.request_id === frame.request_id && call.tool === 'ra_control');
-    const originalOperation = originalWrite?.arguments?.params.operation_id;
-    if (dropReplyFor && originalOperation === dropReplyFor) {
+      && calls.find(call => call.request_id === frame.request_id && call.type === 'call' && call.tool === 'ra_control');
+    const originalRequest = originalWrite?.arguments?.params.client_request_id;
+    if (dropReplyFor && originalRequest === dropReplyFor) {
       this.terminate();
       return;
     }
-    if (suppressReplyFor && originalOperation === suppressReplyFor) return;
+    if (suppressReplyFor && originalRequest === suppressReplyFor) return;
     if (frame.type === 'peer_result' && dropSourceReply) {
       dropSourceReply = false;
       this.terminate();
@@ -191,14 +198,14 @@ test('paired adapters route reads, writes and original receipts by current Hub g
 
   await t.test('default deny, unsigned frame rejected, read-only grant is directional', async () => {
     assert.equal((await invoke(read())).error, 'peer_grant_required');
-    assert.equal((await invoke(create({ operation_id: crypto.randomUUID() }))).error, 'peer_grant_required');
+    assert.equal((await invoke(create())).error, 'peer_grant_required');
     assert.equal(calls.length, 0);
     store.grantPeer(A, B, 'ra:read');
     await until(() => directoryAccess(a, B) === 'read');
     assert.equal(directoryAccess(c, B), 'none');
     assert.equal((await invoke(read(A), b.adapter)).error, 'peer_grant_required');
     assert.equal((await invoke(read())).devices[0].device_id, phone.id);
-    assert.equal((await invoke(create({ operation_id: crypto.randomUUID() }))).error, 'scope_required');
+    assert.equal((await invoke(create())).error, 'scope_required');
     const [{ socket, frame }] = invocations;
     const before = calls.length;
     send.call(socket, JSON.stringify(frame));
@@ -211,7 +218,7 @@ test('paired adapters route reads, writes and original receipts by current Hub g
     store.grantPeer(A, B, 'ra:read ra:control');
     await until(() => a.describe(phone).devices.some(row => row.computer_id === B && row.peer_scope === 'ra:read ra:control'));
     assert.equal((await invoke(read())).devices[0].device_id, phone.id);
-    assert.equal((await invoke(create({ operation_id: crypto.randomUUID() }))).error, 'peer_target_control_unavailable');
+    assert.equal((await invoke(create())).error, 'peer_target_control_unavailable');
     assert.equal(directoryAccess(a, B), 'read');
     assert(calls.every(frame => frame.tool === 'ra_read'));
   });
@@ -258,28 +265,27 @@ test('paired adapters route reads, writes and original receipts by current Hub g
     assert.equal((await phoneRequest(read())).status, 200);
     assert.equal(value(await a.invokePeer({ id: 'different-paired-phone' }, read())).error, 'hub_local_authorization_required');
 
-    const operation_id = crypto.randomUUID();
-    const request = create({ operation_id, client_request_id: 'hub-peer-explicit' });
+    const request = create({ client_request_id: 'hub-peer-signed-phone' });
     const response = await phoneRequest(request);
     assert.equal(response.status, 200);
     const written = value(response.body);
-    assert.equal(written.state, 'QUEUED', JSON.stringify(written));
-    assert.equal(written.operation_id, operation_id);
-    const task = written.task_id;
-    assert.equal((await invoke(lookup({ operation_id }))).task_id, task);
-    assert.equal((await invoke(request)).task_id, task);
-    assert.equal(calls.filter(frame => frame.arguments?.params.operation_id === operation_id).length, 1);
-    assert.equal((await invoke(create({ ...request.params, prompt: 'Different input' }))).error, 'operation_id_conflict');
+    assert.equal(written.state, 'SUCCEEDED', JSON.stringify(written));
+    const { operation_id } = written;
+    assert(operation_id);
+    assert.equal((await invoke(lookup({ operation_id }))).operation_id, operation_id);
+    assert.equal((await invoke(request)).operation_id, operation_id);
+    const targetCall = calls.find(frame => frame.type === 'call' && frame.arguments?.params.client_request_id === request.params.client_request_id);
+    assert.equal(calls.filter(frame => frame.type === 'call' && frame.arguments?.params.client_request_id === request.params.client_request_id).length, 1);
+    assert.equal((await invoke(create({ ...request.params, content: 'Different input' }))).error, 'operation_id_conflict');
     assert.equal((await invoke(request, c)).error, 'peer_grant_required');
 
     const stopDispatch = initializeDurableTaskDispatch(() => false);
     const previousAgy = process.env.RA_AGY_BIN;
     process.env.RA_AGY_BIN = path.join(fixtureRoot, 'missing-agy-wrapper');
     try {
-      const native = await invoke({ ...create({ app: 'agy', operation_id: crypto.randomUUID() }), action: 'submit_task' });
+      const native = await invoke(submit({ app: 'agy' }));
       assert.equal(native.result?.error, 'agy_wrapper_unavailable', JSON.stringify(native));
-      const deferred = await invoke({ ...create({ session_policy: 'reuse', when: 'queue',
-        operation_id: crypto.randomUUID() }), action: 'submit_task' });
+      const deferred = await invoke(submit({ session_policy: 'reuse', when: 'queue' }));
       assert.equal(deferred.error, 'durable_dispatch_not_authorized');
     } finally {
       stopDispatch();
@@ -291,7 +297,7 @@ test('paired adapters route reads, writes and original receipts by current Hub g
     const dispatch = (access, { tool, ...input }) => dispatchCompact(access, tool, input, { pairedHub: a }).then(value);
     const directWrite = create({ client_request_id: 'originating-client' });
     const directReceipt = await dispatch(direct, directWrite);
-    assert.equal(directReceipt.state, 'QUEUED');
+    assert.equal(directReceipt.state, 'SUCCEEDED');
     const directRef = lookup({ action: directWrite.action, client_request_id: 'originating-client' });
     assert.equal((await dispatch(direct, directRef)).operation_id, directReceipt.operation_id);
     assert.equal((await dispatch({ ...direct, client: 'different-client' }, directRef)).state, 'UNKNOWN');
@@ -299,24 +305,24 @@ test('paired adapters route reads, writes and original receipts by current Hub g
     assert.equal((await dispatch({ ...direct, device: { id: 'unrelated-owner' } }, read())).error, 'hub_local_authorization_required');
 
     const implicit = await invoke(create({ client_request_id: 'hub-peer-generated' }));
-    assert.equal(implicit.state, 'QUEUED');
-    const implicitReceipt = await invoke(lookup({ action: 'create_task', client_request_id: 'hub-peer-generated' }));
+    assert.equal(implicit.state, 'SUCCEEDED');
+    const implicitReceipt = await invoke(lookup({ action: 'create_file', client_request_id: 'hub-peer-generated' }));
     assert.equal(implicitReceipt.operation_id, implicit.operation_id);
-    assert.equal(implicitReceipt.task_id, implicit.task_id);
+    assert.equal(implicitReceipt.result.path, implicit.result.path);
     store.grantPeer(C, B, 'ra:read ra:control');
     await until(() => directoryAccess(c, B) === 'control');
     assert.equal((await invoke(lookup({ operation_id }), c)).state, 'UNKNOWN');
-    assert.equal((await invoke(request, c)).error, 'operation_id_conflict');
+    assert.equal((await invoke(lookup({ action: request.action, client_request_id: request.params.client_request_id }), c)).state, 'UNKNOWN');
     const otherAccess = { device: phone, scope: 'ra:read ra:control', client: 'synthetic-local-client' };
     assert.equal(value(await dispatchCompact(otherAccess, 'ra_read', {
       action: 'operation_status', params: { operation_id },
     })).error, 'operation_not_found');
     assert.equal(value(await dispatchCompact(otherAccess, 'ra_control', {
-      action: 'create_task', params: request.params,
-    })).error, 'operation_id_conflict');
+      action: 'create_file', params: { ...request.params, operation_id },
+    })).error, 'invalid_args');
     const oauthRequest = t.mock.fn();
     const oldRouter = createHubRouter(store, () => ({ busy: () => false, request: oauthRequest }));
-    const actor = calls.find(frame => frame.arguments?.params.operation_id === operation_id).actor;
+    const actor = targetCall.actor;
     const oauthResult = await oldRouter.dispatch({ device: { id: actor.client }, scope: 'ra:read' }, 'ra_read',
       { computer_id: B, action: 'operation_status', params: { operation_id } }, { authorized: () => true });
     assert.equal(value(oauthResult).state, 'UNKNOWN');
@@ -329,27 +335,26 @@ test('paired adapters route reads, writes and original receipts by current Hub g
     store.grantPeer(A, B, 'ra:read ra:control');
     await until(() => directoryAccess(a, B) === 'control');
 
-    dropReplyFor = crypto.randomUUID();
-    const pending = create({ operation_id: dropReplyFor });
+    dropReplyFor = 'hub-peer-disconnect';
+    const pending = create({ client_request_id: dropReplyFor });
+    const original = lookup({ action: pending.action, client_request_id: dropReplyFor });
     const unconfirmed = await invoke(pending);
     assert.equal(unconfirmed.state, 'UNKNOWN');
-    assert.equal(unconfirmed.operation_id, dropReplyFor);
     await until(() => a.describe(phone).devices.some(row => row.computer_id === B && !row.online));
-    assert.equal((await invoke(lookup({ operation_id: dropReplyFor }))).state, 'UNKNOWN');
+    assert.equal((await invoke(original)).state, 'UNKNOWN');
     await until(() => directoryAccess(a, B) === 'control');
-    const recovered = await invoke(lookup({ operation_id: dropReplyFor }));
-    assert.equal(recovered.state, 'QUEUED');
-    assert.equal(recovered.operation_id, dropReplyFor);
-    assert.equal(calls.filter(frame => frame.arguments?.params.operation_id === dropReplyFor).length, 1);
+    const recovered = await invoke(original);
+    assert.equal(recovered.state, 'SUCCEEDED');
+    assert.equal((await invoke(lookup({ operation_id: recovered.operation_id }))).operation_id, recovered.operation_id);
+    assert.equal(calls.filter(frame => frame.type === 'call' && frame.arguments?.params.client_request_id === dropReplyFor).length, 1);
 
-    suppressReplyFor = crypto.randomUUID();
-    const timedOut = await invoke(create({ operation_id: suppressReplyFor }));
+    suppressReplyFor = 'hub-peer-timeout';
+    const timedOut = await invoke(create({ client_request_id: suppressReplyFor }));
     assert.equal(timedOut.state, 'UNKNOWN');
-    assert.equal(timedOut.operation_id, suppressReplyFor);
-    const recoveredTimeout = await invoke(lookup({ operation_id: suppressReplyFor }));
-    assert.equal(recoveredTimeout.state, 'QUEUED');
-    assert.equal(recoveredTimeout.operation_id, suppressReplyFor);
-    assert.equal(calls.filter(frame => frame.arguments?.params.operation_id === suppressReplyFor).length, 1);
+    const recoveredTimeout = await invoke(lookup({ action: 'create_file', client_request_id: suppressReplyFor }));
+    assert.equal(recoveredTimeout.state, 'SUCCEEDED');
+    assert.equal((await invoke(lookup({ operation_id: recoveredTimeout.operation_id }))).operation_id, recoveredTimeout.operation_id);
+    assert.equal(calls.filter(frame => frame.type === 'call' && frame.arguments?.params.client_request_id === suppressReplyFor).length, 1);
 
     dropSourceReply = true;
     assert.equal((await invoke(read())).state, 'UNKNOWN');

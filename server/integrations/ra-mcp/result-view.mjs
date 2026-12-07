@@ -4,7 +4,7 @@ import { publicErrorCode } from './errors.mjs';
 export const taskWrites = new Set(['submit_task', 'create_task', 'start_task', 'cancel_task', 'reconcile_task', 'retry_task', 'approve_task']);
 const pick = (row, keys) => Object.fromEntries(keys.filter(key => row[key] !== undefined && row[key] !== '' && row[key] !== null)
   .map(key => [key, row[key]]));
-const taskKeys = ['task_id', 'app', 'project', 'state', 'updated', 'waiting_reason', 'next_action',
+const taskKeys = ['task_id', 'app', 'project', 'state', 'phase', 'retry_of', 'updated', 'waiting_reason', 'next_action',
   'recovery', 'setting_feedback', 'archived'];
 const statusKeys = [...taskKeys, 'project_scope', 'state_source', 'state_observed_at', 'approval_blocker', 'approval_response',
   'cancel_requested', 'cancel_waiting', 'fresh', 'timed_out', 'output_preview'];
@@ -15,7 +15,7 @@ function errorView(row) {
   if (!row.error) return {};
   const error = publicErrorCode({ code: row.error });
   const note = row.note && publicErrorCode({ code: row.note });
-  return { error, ...(note && note !== 'operation_failed' && note !== error && { reason: note }) };
+  return { error, ...(typeof row.hint === 'string' && { hint: row.hint }), ...(note && note !== 'operation_failed' && note !== error && { reason: note }) };
 }
 
 function taskView(task, keys, { summary = false } = {}) {
@@ -24,17 +24,36 @@ function taskView(task, keys, { summary = false } = {}) {
   return result;
 }
 
+const taskDecisionDetails = [...statusKeys, 'thread_id', 'window_id', 'transport', 'native_turn_id', 'native_message_id',
+  'native_request_id', 'native_generation_id', 'native_queue_id', 'native_queued', 'dispatch_operation_id', 'sessionRoute', 'native_route_reason',
+  'model', 'effort', 'fast', 'approval_initialization', 'model_evidence', 'mode', 'archived', 'cancel_operation_id',
+  'cancel_acknowledged', 'cancel_native_turn_id', 'cancel_deadline_at', 'cancelled', 'native_result_id'];
+
+function taskDetails(task) {
+  const result = taskView(task, taskDecisionDetails);
+  if (task.dispatch_boundary?.phase) result.dispatch_boundary = pick(task.dispatch_boundary,
+    ['phase', 'at', 'thread_id', 'message_id']);
+  if (Object.hasOwn(task, 'pending') && task.pending === null) result.pending = null;
+  if (typeof task.native_error === 'string') {
+    result.native_error = task.native_error.slice(0, 400).toWellFormed();
+    if (result.native_error.length < task.native_error.length) result.native_error_truncated = true;
+  }
+  return result;
+}
+
 export function presentReceipt(row, detail) {
-  const { id: operation_id, name: operation, hash, device, task_id, result, current_task, ...fields } = row;
+  const { id: operation_id, name: operation, hash, device, task_id, result, current_task,
+    observed_receipt, current_transfer, ...fields } = row;
   const state_source = row.original_receipt ? 'reconciled_operation_receipt' : 'operation_receipt';
   const displayed = row.state === 'STARTED' ? { ...fields, state: 'UNKNOWN', error: 'unconfirmed_outcome' } : fields;
-  const base = detail ? { operation_id, operation, state_source, ...displayed, hash }
+  const base = detail ? { operation_id, operation, state_source, ...displayed }
     : { operation_id, operation, state_source, ...pick(displayed, ['state', 'at', 'completedAt', 'computer_id', 'device_id', 'hint', 'candidates', 'original_receipt']),
       ...errorView(displayed) };
   const id = task_id || result?.task_id;
   let snapshot = result;
   if (result?.task_id) {
-    snapshot = detail || !taskWrites.has(operation) ? { ...result } : taskView(result, receiptKeys);
+    snapshot = !taskWrites.has(operation) ? { ...result }
+      : detail ? taskDetails(result) : taskView(result, receiptKeys);
     delete snapshot.task_id;
     delete snapshot.state_source;
     delete snapshot.fresh;
@@ -48,17 +67,19 @@ export function presentReceipt(row, detail) {
     snapshot = brief;
   }
   return { ...base, ...(id && { task_id: id }), ...(snapshot !== undefined && { result: snapshot }),
-    ...(current_task && { current_task: detail ? current_task : taskView(current_task, statusKeys) }),
+    ...(current_task && { current_task: detail ? taskDetails(current_task) : taskView(current_task, statusKeys) }),
+    ...(current_transfer && { current_transfer }),
+    ...(observed_receipt && { observed_receipt }),
     ...(displayed.state === 'UNKNOWN' && !snapshot?.next_action && { waiting_reason: 'operation_outcome_unconfirmed',
       next_action: id ? 'get_task' : operation === 'send_message' && snapshot?.request_id === operation_id
-        ? 'reconcile_operation' : 'review_unconfirmed_operation' }) };
+        ? 'operation_status' : 'review_unconfirmed_operation' }) };
 }
 
 export function presentResult(action, data, detail) {
   if (detail && action === 'get_task') {
-    const { output_preview, ...evidence } = data;
-    return evidence;
+    return taskDetails(data);
   }
+  if (action === 'list_tasks' && detail) return { ...data, tasks: data.tasks.map(taskDetails) };
   if (detail) return data;
   if (action === 'get_task') return taskView(data, statusKeys);
   if (action === 'list_tasks') {

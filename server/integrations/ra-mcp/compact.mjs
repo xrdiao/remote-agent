@@ -4,21 +4,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { REQUEST_BINDING_DIR, readClientRequestBinding, archiveClientRequestBinding } from './operation-archive.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { definitions, eventActions, checkArgs, acceptsClientRequestId, clientRequestIdSchema, detail } from './schemas.mjs';
+import { definitions, eventActions, checkArgs, acceptsClientRequestId, clientRequestIdSchema, detail, internalActions, phoneNames, transferActions } from './schemas.mjs';
 import { isWindowlessTask } from '../../agents/definitions.mjs';
 import { publicErrorCode } from './errors.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
 import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
 import { actionCatalogMetadata } from './protocol.mjs';
-import { toolResult } from '../../../lib/mcp-tool-result.mjs';
+import { toolPayload, toolResult } from '../../../lib/mcp-tool-result.mjs';
 import { conditionalResult, presentReceipt, presentResult, taskWrites } from './result-view.mjs';
 import { normalizeMcpPaths } from './workspace.mjs';
 import { hubUnknown, isDesktopAction, validComputerId } from '../../hub/protocol.mjs';
 
-const byAction = new Map(definitions.map(def => [def.name, def]));
-const read = definitions.filter(def => def.annotations.readOnlyHint === true).map(def => def.name);
-const control = definitions.filter(def => def.annotations.readOnlyHint === false).map(def => def.name);
-if (read.length + control.length !== byAction.size || byAction.size !== definitions.length || byAction.has('describe'))
+const publicDefinitions = definitions.filter(def => !internalActions.has(def.name));
+const byAction = new Map(publicDefinitions.map(def => [def.name, def]));
+const read = publicDefinitions.filter(def => def.annotations.readOnlyHint === true).map(def => def.name);
+const control = publicDefinitions.filter(def => def.annotations.readOnlyHint === false).map(def => def.name);
+if (read.length + control.length !== byAction.size || byAction.size !== publicDefinitions.length || byAction.has('describe'))
   throw new Error('invalid_mcp_action_registry');
 
 const taskActions = new Set(['create_task', 'submit_task']);
@@ -30,23 +31,25 @@ function schemaFor(def) {
   const properties = { ...input.properties };
   let required = [...input.required];
   if (acceptsClientRequestId(def)) {
-    required = required.filter(key => key !== 'operation_id');
-    properties.client_request_id = { ...clientRequestIdSchema, description: 'Stable ID from the caller. Supply this or operation_id.' };
+    required = [...required.filter(key => key !== 'operation_id'), 'client_request_id'];
+    delete properties.operation_id;
+    properties.client_request_id = clientRequestIdSchema;
   }
+  if (def.name === 'read_session') delete properties.summary;
   if (taskActions.has(def.name)) {
+    delete properties.new_session;
     properties.session_policy = policy;
-    properties.continue_task_id = { ...input.properties.operation_id };
+    properties.continue_task_id = input.properties.operation_id;
   }
   const submit = def.name === 'submit_task';
   if (submit) required = required.filter(key => key !== 'app' && key !== 'project_path');
   if (def.name === 'get_task') properties.wait_ms = wait;
   if (taskWrites.has(def.name)) properties.detail = detail;
-  return { ...input, properties, required, ...(acceptsClientRequestId(def)
-    && { anyOf: [{ required: ['client_request_id'] }, { required: ['operation_id'] }] }),
+  return { ...input, properties, required,
     ...(submit && { allOf: [{ anyOf: [{ required: ['app', 'project_path'] }, { required: ['continue_task_id'] }] }] }) };
 }
 
-const actionDescriptions = definitions.map(def => ({
+const actionDescriptions = publicDefinitions.map(def => ({
   action: def.name, description: def.description, readOnlyHint: def.annotations.readOnlyHint, inputSchema: schemaFor(def),
 }));
 const describedByAction = new Map(actionDescriptions.map(description => [description.action, description]));
@@ -67,20 +70,18 @@ const addressing = {
   },
 };
 
-function toolDefinitions(topology, includeEvents = false) {
+function toolDefinitions(topology, includeEvents = false, includePhones = topology === 'relay') {
   return [true, false].map(readOnlyHint => {
     const actions = (readOnlyHint ? read : control).filter(action => (topology === 'relay' || isDesktopAction(action))
-      && (includeEvents || !eventActions.has(action)));
+      && (includeEvents || !eventActions.has(action)) && (includePhones || !phoneNames.has(action))
+      && (topology === 'hub' || process.platform === 'linux' || !transferActions.has(action)));
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
     const summary = readOnlyHint
-      ? 'list_app_capabilities: readiness and slots. list_tasks: params optional (app, project_path, state, limit or cursor). get_task: task_id, with terminal output preview. operation_status: operation_id or original action + client_request_id. Paths may be relative to list_devices.root or authorized absolute paths. describe(action) shows a recipe.'
-      : 'submit_task: prompt, client_request_id, and either app + project_path or continue_task_id. run_command: cwd (use . for the paired root), command, client_request_id. Recover uncertain writes by their original ID.';
-    const hubHint = topology !== 'hub' ? '' : readOnlyHint
-      ? ' Use operation_status with operation_id or action and client_request_id to query the original receipt.'
-      : ' Supply a stable operation_id or client_request_id for writes.';
+      ? 'read_file(path) returns sha256; grep_files(path,pattern); get_task(task_id) returns status and output preview; operation_status(operation_id or action+client_request_id) recovers a receipt. list_tasks filters by project_path, app and state. Query list_app_capabilities(app) for readiness and slots. describe(action) for details.'
+      : 'Writes require client_request_id. save_file(path,content,expected_sha256) uses the hash from read_file. create_file(path,content) is exclusive. run_command(cwd,command) gets output. submit_task(prompt,app,project_path) submits, or use continue_task_id in place of app and project_path. approve_task(task_id,request_id,kind,decision or answers_json). transfer_file(source_computer_id,source_path,destination_path) copies to this target. Recover uncertain writes by original ID.';
     return {
       name: readOnlyHint ? 'ra_read' : 'ra_control',
-      description: addressing[topology].guidance + ' ' + summary + hubHint,
+      description: addressing[topology].guidance + ' ' + summary,
       securitySchemes,
       _meta: { securitySchemes },
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: true },
@@ -99,6 +100,11 @@ export const compactDefinitions = toolDefinitions('relay');
 export const eventToolDefinitions = toolDefinitions('relay', true);
 export const hubToolDefinitions = toolDefinitions('hub');
 export const forwardedToolDefinitions = toolDefinitions('forwarded');
+const relayWithoutPhone = toolDefinitions('relay', false, false);
+const relayEventsWithoutPhone = toolDefinitions('relay', true, false);
+export const relayToolDefinitions = (events, phone) => phone
+  ? events ? eventToolDefinitions : compactDefinitions
+  : events ? relayEventsWithoutPhone : relayWithoutPhone;
 
 function addressingForTools(tools) {
   if (tools === forwardedToolDefinitions) return addressing.forwarded;
@@ -124,6 +130,11 @@ const quickCalls = [
   ['Check native readiness, submission modes and available slots', 'list_app_capabilities'],
   ['Find matching lines', 'grep_files', { path: '.', pattern: '<search text>', max_matches: 20 }],
   ['Read inclusive lines. Repeat with if_sha256 to skip unchanged text', 'read_file', { path: 'README.md', start_line: 1, end_line: 40 }],
+  ['Save a verified edit', 'save_file', { path: '<file path>', content: '<new text>',
+    expected_sha256: '<sha256 from read_file>', client_request_id: '<stable write ID>' }],
+  ['Copy bytes directly from an authorized Hub peer to this Relay', 'transfer_file',
+    { source_computer_id: '<source computer ID>', source_path: '<source path>',
+      destination_path: '<target path>', client_request_id: '<stable transfer ID>' }],
   ['Run a short command at the paired root', 'run_command', { cwd: '.', command: 'git status --short', client_request_id: '<new stable request ID>' }],
   ['Submit an authorized task. RA reuses a matching idle session by default', 'submit_task',
     { app: 'codex', project_path: '<project path>', prompt: '<goal and acceptance>', client_request_id: '<new stable request ID>' }],
@@ -154,24 +165,19 @@ const quickExamples = {
       verification: { ack_ref: '<from pull_events>', evidence: '<what you checked or recorded>' } } },
   ],
   manage_session: [
-    { goal: 'Rename a Codex backend session if advertised by list_session_actions',
+    { goal: 'Rename a Codex backend session if advertised by read_session(view=actions)',
       params: { action: 'rename', app: 'codex', window_id: 'backend', thread_id: '<thread_id>',
         name: '<new title>', client_request_id: '<new stable request ID>' } },
   ],
 };
 
-function surfaceDescription(entry, available) {
-  if (entry.action !== 'operation_status') return entry;
-  const { properties } = entry.inputSchema;
-  return { ...entry, inputSchema: { ...entry.inputSchema, properties: { ...properties,
-    action: { ...properties.action, enum: properties.action.enum.filter(available) },
-  } } };
+export function isReceiptAction(action) {
+  return definitions.some(def => def.name === action && acceptsClientRequestId(def));
 }
 
 function surfaceDescriptions(tools, allowed = () => true) {
   const names = new Set(tools.flatMap(tool => tool.inputSchema.properties.action.enum));
-  return actionDescriptions.filter(entry => names.has(entry.action) && allowed(entry.action))
-    .map(entry => surfaceDescription(entry, action => names.has(action)));
+  return actionDescriptions.filter(entry => names.has(entry.action) && allowed(entry.action));
 }
 
 function describeContract(actions, tools) {
@@ -304,17 +310,18 @@ function lookupOperationId(access, action, clientRequestId) {
   }
 }
 
-function reserveRequestId(access, action, clientRequestId, args, explicit, options) {
+function reserveRequestId(access, action, clientRequestId, args, options) {
   const { operation_id: proposed, ...parameters } = args;
   if (!clientRequestId) return proposed;
   const fingerprint = createHash('sha256').update(JSON.stringify([
-    parameters, ...(taskActions.has(action) ? [options.sessionPolicy, options.continuation ?? null] : []),
+    options.transferIntent ? { ...parameters, source_path: options.transferIntent.source_path,
+      destination_path: options.transferIntent.destination_path } : parameters, ...(taskActions.has(action) ? [options.sessionPolicy, options.continuation ?? null] : []),
   ])).digest('hex');
   const target = requestBindingPath(access, action, clientRequestId);
   const directory = path.dirname(target);
   const binding = () => {
     const saved = readClientRequestBinding(target);
-    if (saved.fingerprint !== fingerprint || explicit && saved.id !== proposed)
+    if (saved.fingerprint !== fingerprint)
       throw Object.assign(Error('operation_id_conflict'), { operationId: saved.id });
     return saved.id;
   };
@@ -337,6 +344,11 @@ function parameterError(input, params) {
   if (!obj(params)) fail('invalid_args', ['params'], { field_scope: 'arguments' });
   const unknown = unexpectedFields(params, input.properties);
   if (unknown.length) fail('invalid_args', undefined, fieldFeedback(unknown, 'params'));
+  if (input.required.includes('client_request_id')) {
+    if (!Object.hasOwn(params, 'client_request_id')) fail('client_request_id_required', ['client_request_id']);
+    if (typeof params.client_request_id !== 'string' || !requestIdPattern.test(params.client_request_id))
+      fail('invalid_client_request_id', ['client_request_id']);
+  }
   const missing = input.required.filter(key => !Object.hasOwn(params, key));
   if (missing.length) fail('missing_required_argument', missing);
 }
@@ -348,10 +360,11 @@ function validateDetail(params) {
 function parameterFeedback(error, code, action, inputSchema) {
   const field = code.startsWith('invalid_') ? code.slice(8) : '';
   const fields = error.fields || (inputSchema && Object.hasOwn(inputSchema.properties, field) ? [field] : []);
-  const parameterProblem = code.startsWith('invalid_') || code === 'missing_required_argument' || code === 'operation_id_required';
+  const parameterProblem = code.startsWith('invalid_') || code === 'missing_required_argument' || code === 'client_request_id_required';
   const recipe = parameterProblem && inputSchema && quickCalls.find(([, candidate]) => candidate === action);
   return {
     ...(fields.length ? { fields } : {}),
+    ...((code === 'missing_required_argument' || code === 'client_request_id_required') && { missing_fields: fields }),
     ...error[feedback],
     ...(inputSchema && parameterProblem && { action }),
     ...(recipe?.[2] && { example: { action, params: recipe[2] } }),
@@ -360,19 +373,37 @@ function parameterFeedback(error, code, action, inputSchema) {
 }
 
 // Validate before projecting Hub receipt frames or creating a journal entry.
-export function forwardedParameterFailure(action, params, allowsAction) {
-  const inputSchema = surfaceDescription(describedByAction.get(action), allowsAction).inputSchema;
+export function forwardedParameterFailure(action, params) {
+  const inputSchema = describedByAction.get(action).inputSchema;
   try {
     parameterError(inputSchema, params);
     validateDetail(params);
     if (action === 'operation_status') {
       checkArgs(byAction.get(action), params);
-      if (params.client_request_id !== undefined && !allowsAction(params.action)) fail('invalid_receipt_reference');
+      if (params.client_request_id !== undefined && !isReceiptAction(params.action)) fail('invalid_receipt_reference');
     }
   } catch (error) {
     const code = publicErrorCode(error);
     return toolResult({ error: code, ...parameterFeedback(error, code, action, inputSchema) }, true);
   }
+}
+
+// Compare intent at the receiver where the real filesystem root and platform
+// are known. Only routing/transport receipts use this internal digest.
+export function needsPathIdentity(action, params) {
+  return transferActions.has(action) && action === 'transfer_file'
+    || ['path', 'project_path', 'cwd'].some(field => typeof params?.[field] === 'string');
+}
+
+export function forwardedControlIdentity(action, params, transferIntent) {
+  const { detail, client_request_id, ...input } = params;
+  const canonical = normalizeMcpPaths(action, input);
+  if (transferIntent) {
+    canonical.source_path = transferIntent.source_path;
+    canonical.destination_path = transferIntent.destination_path;
+  }
+  return createHash('sha256').update(JSON.stringify(canonical, (_key, value) =>
+    obj(value) ? Object.fromEntries(Object.keys(value).sort().map(field => [field, value[field]])) : value)).digest('hex');
 }
 
 function candidateReferences(code, candidates) {
@@ -428,6 +459,10 @@ function safeReceipt(row) {
 async function dispatchPairedPeer(access, tool, { action, params, computer_id }, { signal, authorized, pairedHub }) {
   if (!validComputerId(computer_id)) fail('invalid_computer_id', ['computer_id']);
   if (!isDesktopAction(action) || eventActions.has(action)) fail('unsupported_peer_action', ['action']);
+  const forwarded = forwardedToolDefinitions.find(def => def.name === tool);
+  if (!forwarded?.inputSchema.properties.action.enum.includes(action)) fail('unknown_action', ['action']);
+  const invalid = (tool === 'ra_control' || action === 'operation_status') && forwardedParameterFailure(action, params);
+  if (invalid) return invalid;
   if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
   if (!pairedHub) fail('hub_unavailable');
   if (params !== undefined && !obj(params)) fail('invalid_args', ['params']);
@@ -442,12 +477,21 @@ async function dispatchPairedPeer(access, tool, { action, params, computer_id },
     ])).digest('hex') };
   }
   const result = await pairedHub.invokePeer(access.device, { tool, action, computer_id, ...(input !== undefined && { params: input }) }, { signal });
-  if (authorized() && !signal?.aborted) return result;
+  if (authorized() && !signal?.aborted) {
+    const value = toolPayload(result);
+    const recovery = value?.next_call?.arguments;
+    if (!recovery) return result;
+    const nextParams = { ...recovery.params };
+    if (nextParams.client_request_id && nextParams.client_request_id === input?.client_request_id)
+      nextParams.client_request_id = params.client_request_id;
+    return toolResult({ ...value, next_call: { ...value.next_call,
+      arguments: { ...recovery, computer_id, params: nextParams } } }, result.isError);
+  }
   if (tool === 'ra_control' || action === 'operation_status') return hubUnknown(params?.operation_id);
   fail('device_pairing_revoked');
 }
 
-export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner, pairedHub, eventCall,
+export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner, pairedHub, eventCall, authorizeBackground, canonicalInput,
   allowAction = () => true, describedTools = eventCall ? eventToolDefinitions : compactDefinitions, onPreflightRejected } = {}) {
   let def, inputSchema, id, mayHaveReserved = false;
   try {
@@ -461,9 +505,10 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (!Object.hasOwn(envelope, 'action')) fail('missing_required_argument', ['action']);
     if (Object.hasOwn(envelope, 'computer_id'))
       return await dispatchPairedPeer(access, name, envelope, { signal, authorized, pairedHub });
-    const available = action => allowAction(action) && (eventCall || !eventActions.has(action));
+    const available = action => describedTools.some(tool => tool.inputSchema.properties.action.enum.includes(action))
+      && allowAction(action) && (eventCall || !eventActions.has(action));
     if (reading && action === 'describe') return describeActions(Object.hasOwn(envelope, 'params') ? envelope.params : {},
-      describedTools, available);
+      describedTools, action => available(action) && (hasControl(access.scope) || read.includes(action)));
     const selected = byAction.get(action);
     if (!available(action) || !selected && action !== 'describe') fail('unknown_action', ['action']);
     if (!selected || selected.annotations.readOnlyHint !== reading) {
@@ -471,7 +516,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       fail('unknown_action', ['action'], { correct_tool, ...(correct_tool === 'ra_control' && !hasControl(access.scope) && { required_scope: 'ra:control' }) });
     }
     def = selected;
-    inputSchema = surfaceDescription(describedByAction.get(action), available).inputSchema;
+    inputSchema = describedByAction.get(action).inputSchema;
     if (!reading && !Object.hasOwn(envelope, 'params')) fail('missing_required_argument', ['params']);
     const params = Object.hasOwn(envelope, 'params') ? envelope.params : {};
     parameterError(inputSchema, params);
@@ -492,12 +537,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (!Number.isInteger(ms) || ms < 0 || ms > wait.maximum) fail('invalid_wait_ms', ['wait_ms']);
     if (action === 'update_event_subscription' && obj(args.verification))
       args.verification = Object.fromEntries(Object.entries(args.verification).sort(([a], [b]) => a.localeCompare(b)));
-    const explicit = Object.hasOwn(args, 'operation_id');
-    if (!reading && !explicit) {
-      if (!clientRequestId) fail('operation_id_required', acceptsClientRequestId(def)
-        ? ['client_request_id'] : ['operation_id']);
-      args.operation_id = randomUUID();
-    }
+    if (!reading) args.operation_id = randomUUID();
     if (!authorized()) fail('device_pairing_revoked');
     const tools = ms ? null : await import('./tools.mjs');
     if (action === 'submit_task') {
@@ -513,19 +553,25 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     checkArgs(def, args);
     args = normalizeMcpPaths(action, args);
     if (!authorized()) fail('device_pairing_revoked');
-    const options = { compact: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
-      controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall };
+    const options = { compact: true, publicCall: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
+      controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall, authorizeBackground };
     if (action === 'operation_status' && clientRequestId !== undefined) {
-      if (!available(args.action) || !access.client) fail('invalid_receipt_reference');
+      if (!isReceiptAction(args.action) || !access.client) fail('invalid_receipt_reference');
       args.operation_id = lookupOperationId(access, args.action, clientRequestId);
       options.receiptAction = args.action;
       delete args.action;
       delete args.client_request_id;
     }
-    if (taskActions.has(action)) options.taskRoute = tools.prepareTaskInput(args, options);
+    if (action === 'submit_task') options.taskRoute = tools.prepareTaskInput(args, options);
+    if (action === 'transfer_file') {
+      const transfer = await import('../../http/transfer/agent.mjs');
+      options.transferIntent = await transfer.prepareAgentTransfer({ device: access.device, pairedHub, args, authorized, signal });
+    }
+    if (canonicalInput && canonicalInput !== forwardedControlIdentity(action, params, options.transferIntent))
+      fail('workspace_authorization_changed');
     if (!reading) {
       mayHaveReserved = true;
-      args.operation_id = id = reserveRequestId(access, action, clientRequestId, args, explicit, options);
+      args.operation_id = id = reserveRequestId(access, action, clientRequestId, args, options);
     }
     const result = ms ? await pollTask(access, args, ms, signal, authorized)
       : await tools.runTool(access.device, access.scope, action, args, options);
@@ -543,17 +589,36 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       catch (error) { console.error('[ra-mcp] request binding archive', id, error.code || 'archive_failed'); }
     }
     const failed = ['FAILED', 'UNKNOWN', 'BLOCKED'].includes(result.state);
-    return toolResult(presentReceipt(safeReceipt(result), params.detail), failed);
+    const response = presentReceipt(safeReceipt(result), params.detail);
+    if (action === 'save_file' && ['expected_sha256_mismatch', 'file_changed_before_write'].includes(result.error))
+      response.next_call = { name: 'ra_read', arguments: { action: 'read_file', params: { path: args.path } } };
+    if (result.state === 'UNKNOWN')
+      response.next_call = { name: 'ra_read', arguments: { action: 'operation_status', params: { action, client_request_id: clientRequestId } } };
+    return toolResult(response, failed);
   } catch (error) {
     const code = signal?.aborted ? 'request_cancelled' : publicErrorCode(error);
     if (name === 'ra_control' && !mayHaveReserved && !signal?.aborted) onPreflightRejected?.();
     const operationId = id || (code === 'operation_id_conflict' ? error.operationId : undefined);
     const lostBinding = envelope?.action === 'operation_status' && code === 'operation_not_found';
     const hint = recoveryHint(code);
+    const nextCall = (tool, operation, params) => ({ name: tool, arguments: { action: operation, params,
+      ...(envelope?.computer_id && { computer_id: envelope.computer_id }) } });
+    let next_call;
+    if (error[feedback]?.correct_tool && obj(envelope?.params)) {
+      const tool = error[feedback].correct_tool;
+      if (tool === 'ra_read' || hasControl(access.scope))
+        next_call = nextCall(tool, envelope.action, envelope.params);
+    } else if (obj(envelope?.params) && ['task_cursor_stale', 'session_cursor_stale', 'history_cursor_expired', 'native_history_cursor_invalid'].includes(code)) {
+      const { cursor, before, ...filters } = envelope.params;
+      next_call = nextCall('ra_read', envelope.action, filters);
+    } else if (envelope?.action === 'operation_status' && lostBinding) {
+      next_call = nextCall('ra_read', 'operation_status', envelope.params);
+    }
     return toolResult({ error: code, ...(phoneBlockReasons.has(code) ? { state: 'BLOCKED' } : {}),
       ...(lostBinding && { state: 'UNKNOWN', hint: 'No original receipt was found for this connection, action and request ID. This does not establish whether the action ran.' }),
       ...(operationId ? { operation_id: operationId } : {}),
       ...(hint && { hint }),
+      ...(next_call && { next_call }),
       ...(code === 'unknown_action' && { catalog: catalogForTools(describedTools) }),
       ...candidateReferences(code, error.candidates),
       ...workspaceHint(def?.name, code),

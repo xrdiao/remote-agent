@@ -13,6 +13,7 @@ import { transferDigestBlockSize } from '../../lib/shared-rules.mjs';
 import { verifyBodyDigest } from '../../lib/device-proof.mjs';
 import { receiveUploadChunk, uploadBinding, uploadChunkStatus } from './transfer/resumable.mjs';
 import { readCheckpoints, removeCheckpoint, transferDirectory, writeCheckpoint } from './transfer/checkpoints.mjs';
+import { agentPath, fileStamp, hashTransferFile, openAgentParent, openRegular, statOptional, transferError } from './transfer/agent-path.mjs';
 
 const downloadRecords = transferDirectory('downloads');
 const downloads = new Map(readCheckpoints(downloadRecords, grant =>
@@ -75,6 +76,7 @@ export function checkPeerUploadBinding(deviceId, { id, source, ticket, directory
   const destination = uploadDestination(directory, name, mode);
   const binding = uploadBinding(deviceId, id);
   if (!binding) return;
+  if (binding.agent) throw Error('传输编号已绑定到其他文件');
   const [boundSource, boundTicket] = binding.sourceKey ? JSON.parse(binding.sourceKey) : [];
   if (boundSource !== source || boundTicket !== ticket || binding.destination !== destination || binding.mode !== mode)
     throw Error('传输编号已绑定到其他文件');
@@ -103,9 +105,9 @@ function scheduleDownloadExpiry(ticket, grant, delay = Math.max(0, grant.expires
 
 for (const [ticket, grant] of downloads) scheduleDownloadExpiry(ticket, grant);
 
-export function downloadGrant(ticket, peer) {
+export function downloadGrant(ticket, peer, agentActor) {
   const grant = downloads.get(ticket);
-  if (!grant || grant.peer !== peer || grant.expires <= Date.now()) return;
+  if (!grant || grant.peer !== peer || grant.agent?.actor !== agentActor || grant.expires <= Date.now()) return;
   const device = listDevices().find(device => device.id === grant.deviceId);
   if (!device || needsTotp(device)) return;
   if (peer && grant.expires - Date.now() < downloadRetention - 60 * 1000) {
@@ -189,6 +191,73 @@ export async function readTransferRange(ticket, peer, offset, length) {
     if (!await sameDownloadFile(file, grant.identity)) throw changedDownload();
     return bytes;
   } finally { await file.close(); }
+}
+
+
+export async function readAgentTransferSource(deviceId, peer, actor, read, authorized, signal) {
+  const check = () => {
+    signal?.throwIfAborted();
+    if (!authorized() || !listDevices().some(device => device.id === deviceId && !needsTotp(device)))
+      throw transferError('transfer_authorization_lost');
+  };
+  check();
+  const { agent: phase, ticket, offset, length } = read;
+  const previous = ticket && downloads.get(ticket);
+  const grant = previous && downloadGrant(ticket, peer, actor);
+  if (previous && (!grant || grant.deviceId !== deviceId)) throw transferError('transfer_ticket_unavailable');
+  if (phase === 'data' && !grant) throw transferError('transfer_ticket_unavailable');
+  const input = phase === 'data' ? grant.agent.location : agentPath(read.path);
+  if (grant && (input.root !== grant.agent.location.root || input.relative !== grant.agent.location.relative))
+    throw transferError('transfer_source_changed');
+  const parent = openAgentParent(input, grant?.agent.parent);
+  try {
+    const { handle, stat } = await openRegular(parent.file());
+    try {
+      const size = Number(stat.size), stamp = fileStamp(stat), etag = identityEtag({ stamp });
+      if (grant && stamp !== grant.identity.stamp || read.etag && read.etag !== etag)
+        throw transferError('transfer_source_changed');
+      const verify = async () => {
+        check();
+        const current = openAgentParent(input, parent.identity);
+        try {
+          const target = statOptional(current.file());
+          if (!target || fileStamp(target) !== stamp || fileStamp(await handle.stat({ bigint: true })) !== stamp)
+            throw transferError('transfer_source_changed');
+        } finally { current.close(); }
+        check();
+      };
+      if (phase === 'probe') {
+        await verify();
+        return { size, etag, path: path.join(input.root, input.relative) };
+      }
+      if (offset !== undefined) {
+        if (offset > size - length) throw transferError('transfer_invalid_range');
+        const bytes = Buffer.allocUnsafe(length);
+        for (let received = 0; received < length;) {
+          const { bytesRead } = await handle.read(bytes, received, length - received, offset + received);
+          if (!bytesRead) throw transferError('transfer_source_changed');
+          received += bytesRead;
+        }
+        await verify();
+        return { bytes: bytes.toString('base64'), sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+      }
+      const sha256 = grant?.agent.sha256 ?? await hashTransferFile(handle, stat, { signal, check });
+      await verify();
+      if (!grant) {
+        if (downloads.has(ticket)) throw transferError('transfer_ticket_unavailable');
+        const record = { deviceId, peer, archive: false, name: path.basename(input.relative), files: [path.join(input.root, input.relative)],
+          identity: { size, stamp }, expires: Date.now() + downloadRetention,
+          agent: { actor, location: input, parent: parent.identity, sha256 } };
+        saveDownload(ticket, record);
+        downloads.set(ticket, record);
+        scheduleDownloadExpiry(ticket, record);
+      }
+      return { size, etag, sha256 };
+    } finally { await handle.close(); }
+  } catch (error) {
+    if (['ENOENT', 'ELOOP'].includes(error.code)) throw transferError('transfer_source_changed');
+    throw error;
+  } finally { parent.close(); }
 }
 
 export async function transferApi(req, res, route, device) {
@@ -281,7 +350,6 @@ export async function transferApi(req, res, route, device) {
   }
 }
 
-const fileStamp = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
 const identityEtag = identity => '"' + crypto.createHash('sha256').update(identity.stamp).digest('hex') + '"';
 const invalidDownload = () => Object.assign(Error('下载链接已过期或设备授权失效，请重新选择下载'), { status: 401 });
 const changedDownload = () => Object.assign(Error('源文件已变化，请重新选择下载'), { status: 409 });

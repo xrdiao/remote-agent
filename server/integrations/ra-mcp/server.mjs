@@ -7,7 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { createMcpAuthorization } from './authorization.mjs';
-import { catalogForTools, compactDefinitions, eventToolDefinitions, dispatchCompact, hasControl, mcpGuidance } from './compact.mjs';
+import { catalogForTools, relayToolDefinitions, dispatchCompact, hasControl, mcpGuidance } from './compact.mjs';
 import { DISCOVERY_META, observeMcpServerBuild } from './protocol.mjs';
 import { createMcpEvents } from './events.mjs';
 
@@ -201,7 +201,7 @@ function startEvents(auth) {
   catch { console.error('[ra-events] subscription store unavailable'); return null; }
 }
 export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization(publicUrl),
-  events = startEvents(auth), definitions = events?.callTool ? eventToolDefinitions : compactDefinitions,
+  events = startEvents(auth), phoneEnabled = true, definitions = relayToolDefinitions(Boolean(events?.callTool), phoneEnabled),
   dispatch = dispatchCompact, diagnostics = true, getPairedHub } = {}) {
   const beginTrace=diagnostics ? connectionDiagnostics() : () => null;
   const workDiagnostics=workEventsDiagnostics();
@@ -253,11 +253,14 @@ export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization
     });
     const cancellation = new AbortController();
     res.once('close', () => cancellation.abort());
-    const authorized = () => {
-      if (!access || cancellation.signal.aborted) return false;
+    const verifyToken = () => {
+      if (!access) return false;
       const current = auth.token(req);
       return current?.device.id === access.device.id && current.client === access.client && current.scope === access.scope;
     };
+    const authorized = () => !cancellation.signal.aborted && verifyToken();
+    const authorizeBackground = () => canWrite && (auth.canDispatch
+      ? auth.canDispatch({ device: access.device.id, client: access.client }) : verifyToken());
     if (events) for (const method of ['events/list','events/subscribe','events/unsubscribe','events/status','events/pull','events/ack']) {
       sdk.setRequestHandler(z.object({ method: z.literal(method), params: z.unknown().optional() }),
         (message, context) => events.handle(method, message.params, access, () => authorized() && !context.signal.aborted,
@@ -272,7 +275,7 @@ export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization
       const signal = AbortSignal.any([cancellation.signal, context.signal]);
       const stillAuthorized = () => !signal.aborted && authorized();
       const result = await dispatch(access,name,args,{
-        signal, authorized,
+        signal, authorized, authorizeBackground, describedTools: definitions,
         eventCall: events?.callTool && ((action, params) => events.callTool(action, params, access, stillAuthorized, signal)),
         pairedHub: getPairedHub?.(),
       });

@@ -1,4 +1,4 @@
-import { receiptTask } from '../../lib/mcp-tool-result.mjs';
+import { internalMcpPacket, nativeOperationResult } from './fixtures/internal-mcp.mjs';
 import { taskWrites } from '../../server/integrations/ra-mcp/result-view.mjs';
 import { rendererTiming } from '../../server/task-timing.mjs';
 import assert from 'node:assert/strict';
@@ -436,7 +436,9 @@ registerHooks({ load(url, context, next) {
 }});
 const { addDevice } = await load('lib/auth.mjs');
 const { dispatchCompact } = await load('server/integrations/ra-mcp/compact.mjs');
-const { initializeDurableTaskDispatch } = await load('server/integrations/ra-mcp/tools.mjs');
+const nativeTaskReceipt = wire => ({ ...nativeOperationResult(readOperationRecord, wire), task_id: wire.task_id });
+const { readOperationRecord } = await load('server/integrations/ra-mcp/operation-archive.mjs');
+const { initializeDurableTaskDispatch, runTool } = await load('server/integrations/ra-mcp/tools.mjs');
 const { getAgent, getTaskAdapter, getFusionProvider } = await load('server/agents/registry.mjs');
 const { pendingOutboundEvents, getStoredTask } = await load('server/integrations/ra-mcp/tasks.mjs');
 const { dispatchCapacity } = await load('server/agent/dispatch-capacity.mjs');
@@ -458,12 +460,13 @@ const otherDevice = addDevice('Step 3 Devin other device', { publicKey: generate
 async function rpc(side, action, params, caller = grant) {
   // These fixtures exercise the editor transport, including explicit Desktop creation.
   if (params.app === app && ['create_task', 'submit_task'].includes(action)
-      && !params.window_id && !params.thread_id && (params.session_policy === 'new' || params.new_session === true))
+      && !params.window_id && !params.thread_id && params.session_policy === 'new')
     params = { ...params, window_id: windowId };
   if (side === 'control' && params.operation_id === undefined && params.client_request_id === undefined)
     params = { ...params, client_request_id: randomUUID() };
   if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
-  const packet = await dispatchCompact(caller, 'ra_' + side, { action, params });
+  const packet = side.startsWith('internal-') ? await internalMcpPacket(runTool, caller, side, action, params)
+    : await dispatchCompact(caller, 'ra_' + side, { action, params });
   return { bad: !!packet.isError, value: JSON.parse(packet.content[0].text) };
 }
 async function good(...args) {
@@ -471,7 +474,8 @@ async function good(...args) {
   assert(!bad, args[1] + ' ' + JSON.stringify(value));
   return value;
 }
-const get = task_id => good('read', 'get_task', { task_id, detail: true });
+// Assert exact native evidence from the internal fresh read.
+const get = task_id => good('internal-read', 'get_task', { task_id });
 const submit = (client_request_id, prompt, extra = {}) => good('control', 'submit_task',
   { app, project_path: root, prompt, client_request_id, session_policy: 'new', ...extra });
 
@@ -512,9 +516,9 @@ test.after(() => console.log('Deleted fixture-owned sessions:', cleaned.join(', 
 run('production compact create/start/read/resume preserve ACP receipt, native turn, and result IDs', async () => {
   assert.notEqual(getTaskAdapter(app), getAgent(app).ui.adapter);
   assert.notEqual(getTaskAdapter(app), getFusionProvider(app, 'window'));
-  const staged = await good('control', 'create_task', { app, project_path: root, prompt: 'first\nline', session_policy: 'new' });
+  const staged = await good('internal-control', 'create_task', { app, project_path: root, prompt: 'first\nline', session_policy: 'new' });
   assert.equal(touches('create').length, 0);
-  const ack = receiptTask(await good('control', 'start_task', { task_id: staged.task_id }));
+  const ack = nativeTaskReceipt(await good('internal-control', 'start_task', { task_id: staged.task_id }));
   const row = rows.get(ack.thread_id);
   assert.equal(ack.state, 'ACKNOWLEDGED');
   assert.deepEqual(ack.approval_initialization, { thread_id: ack.thread_id, requested: null, actual: null,
@@ -542,7 +546,7 @@ run('an explicit unsupported Devin approval mode keeps native defaults and sends
     const before = touches('submitPrompt').length;
     const id = 'approval-explicit-' + mode, prompt = 'use native defaults';
     const value = await submit(id, prompt, { approval_mode: mode });
-    const task = receiptTask(value);
+    const task = nativeTaskReceipt(value);
     // B2 correction: an unconfirmed requested mode must not prevent Devin native submission.
     assert.equal(task.state, 'ACKNOWLEDGED');
     assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: mode, actual: null,
@@ -558,17 +562,17 @@ run('an explicit unsupported Devin approval mode keeps native defaults and sends
 run('Devin creates with the native default when a fresh window has no active model', async () => {
   stages.noModelPicker = true;
   const before = touches('submitPrompt').length;
-  const task = receiptTask(await submit('devin-native-model-default', 'use the native model', { approval_mode: 'ask' }));
+  const task = nativeTaskReceipt(await submit('devin-native-model-default', 'use the native model', { approval_mode: 'ask' }));
   assert.equal(task.state, 'ACKNOWLEDGED');
   assert.equal(task.native_creation.model_unconfirmed, true);
   assert.equal(task.approval_initialization.state, 'native_default');
   terminal(rows.get(task.thread_id), 'completed', 'native default output');
   assert.equal((await get(task.task_id)).state, 'COMPLETED');
 
-  const { bad, value } = await rpc('control', 'submit_task', { app, project_path: root, new_session: true,
+  const { bad, value } = await rpc('control', 'submit_task', { app, project_path: root, session_policy: 'new',
     client_request_id: 'devin-explicit-model', prompt: 'verify requested model', model: 'fixture-model' });
   assert(bad);
-  const rejected = receiptTask(value);
+  const rejected = nativeTaskReceipt(value);
   assert.equal(rejected.state, 'FAILED');
   assert.equal(rejected.error, 'native_task_model_unavailable');
   assert.equal(rejected.native_creation, undefined);
@@ -590,7 +594,7 @@ run('legacy ACP queue and queue-now remain distinct from shared ACP steer', asyn
   const queued = await good('control','send_message',{ ...address(legacy.threadId), message: 'later', when: 'queue' });
   const id = queued.result.native_queue_id;
   assert.equal(id, legacy.queue[0].id);
-  assert.equal((await good('read','read_session_queue',address(legacy.threadId))).queued[0].id, id);
+  assert.equal((await good('read','read_session',{ ...address(legacy.threadId), view: 'queue' })).queued[0].id, id);
   await good('control','queue_action',{ ...address(legacy.threadId), action: 'edit', queue_id: id, text: 'edited' });
   assert.equal(legacy.queue[0].t, 'edited');
   const sent = await good('control','queue_action',{ ...address(legacy.threadId), action: 'send', queue_id: id });
@@ -613,10 +617,10 @@ run('late Devin queue delivery reconciles only the original operation and queue 
   stages.queueInstead = true;
   const row = session();
   user(row, 'current turn');
-  const args = { ...address(row.threadId), message: 'deliver this queue item', when: 'now', operation_id: randomUUID() };
+  const args = { ...address(row.threadId), message: 'deliver this queue item', when: 'now', client_request_id: randomUUID() };
   const before = touches('queue').length;
   const { value } = await rpc('control', 'send_message', args);
-  const status = () => good('read', 'operation_status', { operation_id: args.operation_id });
+  const status = () => good('read', 'operation_status', { operation_id: value.operation_id });
   assert.equal(value.state, 'UNKNOWN');
   const queueId = row.queue.pop().id;
   row.deliveryQueueId = queueId;
@@ -637,16 +641,20 @@ run('late Devin queue delivery reconciles only the original operation and queue 
   let receipt;
   for (let i = 0; i < 40; i++) {
     receipt = await status();
-    if (receipt.state === 'ACKNOWLEDGED') break;
+    if (receipt.observed_receipt?.state === 'ACKNOWLEDGED') break;
     await delay(50);
   }
-  assert.equal(receipt.state, 'ACKNOWLEDGED');
-  assert.equal(receipt.result.native_queue_id, queueId);
-  assert.equal(receipt.result.native_message_id, messageId);
-  assert.equal(receipt.result.native_turn_id, row.turnId);
-  assert.equal(receipt.result.queued, false);
-  assert.equal(receipt.original_receipt.state, 'UNKNOWN');
-  assert.equal((await rpc('control', 'send_message', args)).value.state, 'ACKNOWLEDGED');
+  assert.equal(receipt.state, 'UNKNOWN');
+  assert.deepEqual(receipt.result, value.result);
+  const observed = receipt.observed_receipt;
+  assert.equal(observed.state, 'ACKNOWLEDGED');
+  assert.equal(observed.result.native_queue_id, queueId);
+  assert.equal(observed.result.native_message_id, messageId);
+  assert.equal(observed.result.native_turn_id, row.turnId);
+  assert.equal(observed.result.queued, false);
+  const repeated = (await rpc('control', 'send_message', args)).value;
+  assert.equal(repeated.state, 'UNKNOWN');
+  assert.deepEqual(repeated.observed_receipt, observed);
   assert.equal(touches('queue').length, before + 1);
 });
 
@@ -664,11 +672,11 @@ run('Devin when=now settles the original queue ID after a shared ACP next turn d
   const queueId = 'queued-01a23f8131da732a9cc69d883cda08fd';
   stages.nativeQueueId = queueId;
   const args = { ...address(row.threadId), message: 'Continue with `RA_V568_DEVIN_NATIVE_STEER_OK`.',
-    when: 'now', operation_id: randomUUID() };
+    when: 'now', client_request_id: randomUUID() };
   const original = (await rpc('control', 'send_message', args)).value;
   const status = async () => {
-    await good('control', 'reconcile_operation', { target_operation_id: args.operation_id });
-    return good('read', 'operation_status', { operation_id: args.operation_id });
+    await good('internal-control', 'reconcile_operation', { target_operation_id: original.operation_id });
+    return good('read', 'operation_status', { operation_id: original.operation_id });
   };
   assert.equal(original.state, 'UNKNOWN');
   assert.equal(original.result.native_queue_id, queueId);
@@ -779,10 +787,11 @@ run('approval and question with creation unavailable retain the exact Devin bind
     row.pending = { ...nativeQuestion, projected: { ...nativeQuestion.projected, text: 'replaced question' } };
     await assert.rejects(prepared.submit(), { code: 'native_request_changed' });
   } finally { prepared.release(); row.pending = nativeQuestion; }
-  await good('control','approve_task',reply);
+  const answered = await good('control','approve_task',reply);
   assert.deepEqual(touches('question').at(-1).doc.fields, [{ n: 0, value: 'blue-id' }, { n: 1, value: [1,2] }]);
   assert.equal(touches('question').at(-1).doc.id, nativeQuestion.projected.id);
-  assert((await rpc('control','approve_task',reply)).bad);
+  assert.equal((await good('control','approve_task',reply)).operation_id, answered.operation_id);
+  assert((await rpc('control','approve_task',{ ...reply, client_request_id: 'another-devin-question-decision' })).bad);
   assert.equal(touches('question').length, 1);
   const events = pendingOutboundEvents().filter(event => event.taskId === id);
   assert(events.some(event => event.name === 'task.approval_required'));
@@ -821,7 +830,7 @@ run('modern and legacy exact cancel use the original ACP request, session and tu
   const cancelled = await rpc('control','cancel_task',{ task_id: modern.task_id });
   assert.equal(cancelled.value.result.state, 'RUNNING');
   assert.equal(cancelled.value.result.cancel_requested, true);
-  assert.equal(cancelled.value.result.cancel_acknowledged, true);
+  assert.equal(nativeOperationResult(readOperationRecord, cancelled.value).cancel_acknowledged, true);
   terminal(row,'cancelled');
   signalNativeTaskChange(app, row.threadId, row.windowId);
   for (let i = 0; i < 30 && getStoredTask(device, modern.task_id).cancel_requested; i++) await delay(10);
@@ -829,7 +838,7 @@ run('modern and legacy exact cancel use the original ACP request, session and tu
   stages.runtime = 'legacy-acp';
   const legacy = await submit('legacy-cancel','legacy exact stop');
   const legacyResult = await rpc('control','cancel_task',{ task_id: legacy.task_id });
-  assert.equal(legacyResult.value.result.cancel_acknowledged, true);
+  assert.equal(nativeOperationResult(readOperationRecord, legacyResult.value).cancel_acknowledged, true);
   assert.equal((await get(legacy.task_id)).state,'CANCELLED');
   assert.equal(touches('stop').length, 2);
 });
@@ -838,7 +847,7 @@ run('Devin exact cancel settles from the matching idle native cancelState withou
   const sent = await submit('native-stop-reason', 'RA_V568_DEVIN_STOP');
   const row = rows.get(sent.result.thread_id);
   const operation = await rpc('control', 'cancel_task', { task_id: sent.task_id });
-  assert.equal(operation.value.result.cancel_acknowledged, true);
+  assert.equal(nativeOperationResult(readOperationRecord, operation.value).cancel_acknowledged, true);
   const turnId = row.turnId;
   loadedTranscript(row, [nativeTranscriptMessage('user_message', 'RA_V568_DEVIN_STOP')]);
   const block = row.transcript.messages[0].content[0];
@@ -860,7 +869,7 @@ run('Devin MCP cancel reaches the exact in-flight turn during a PWA window read'
   const release = leaseWindow(app, row.windowId, { view: 'paired-browser' });
   try {
     const { value } = await rpc('control', 'cancel_task', { task_id: sent.task_id, client_request_id: 'v569-stop-operation' });
-    assert.equal(value.result.cancel_acknowledged, true);
+    assert.equal(nativeOperationResult(readOperationRecord, value).cancel_acknowledged, true);
     assert.equal(touches('stop').filter(write => write.id === row.threadId).length, 1);
     terminal(row, 'cancelled');
     assert.equal((await get(sent.task_id)).state, 'CANCELLED');
@@ -958,10 +967,10 @@ run('Devin start_task can queue behind an owned turn and retains the original bi
     const before = touches('submitPrompt').length, creates = touches('create').length;
     const nativeQueues = touches('queue').length;
     const inputs = { app, project_path: root, when: 'queue' };
-    const staged = await good('control', 'create_task', { ...inputs, window_id: row.windowId, thread_id: row.threadId, prompt: 'queued Devin task' });
-    assert.equal(staged.result.next_action, 'start_task');
+    const staged = await good('internal-control', 'create_task', { ...inputs, window_id: row.windowId, thread_id: row.threadId, prompt: 'queued Devin task' });
+    assert.equal(staged.result.next_action, 'review_staged_task');
     const start = { task_id: staged.task_id, client_request_id: 'devin-start-queue' };
-    const queued = await good('control', 'start_task', start);
+    const queued = await good('internal-control', 'start_task', start);
     assert.equal(queued.state, 'QUEUED');
     assert.equal(queued.result.waiting_reason, 'session_busy_or_waiting');
     assert.equal(queued.result.thread_id, row.threadId);
@@ -983,7 +992,7 @@ run('Devin start_task can queue behind an owned turn and retains the original bi
     assert.equal(row.human.at(-1).t, 'queued Devin task');
     terminal(row, 'completed', 'queued Devin result');
     assert.equal((await get(staged.task_id)).output, 'queued Devin result');
-    assert.equal((await good('control', 'start_task', start)).operation_id, queued.operation_id);
+    assert.equal((await good('internal-control', 'start_task', start)).operation_id, queued.operation_id);
     assert.equal(touches('submitPrompt').length, before + 1);
     assert.equal(touches('create').length, creates);
   } finally { stop(); }
@@ -992,7 +1001,7 @@ run('Devin start_task can queue behind an owned turn and retains the original bi
 run('MCP Devin model settings validate the ACP candidate and require exact readback', async () => {
   const row = session();
   const target = { ...address(row.threadId), kind: 'model' };
-  assert.equal((await good('read', 'read_session_setting', target)).items.find(item => item.checked).value, 'fixture-model');
+  assert.equal((await good('read', 'read_session', { ...target, view: 'settings' })).items.find(item => item.checked).value, 'fixture-model');
   const start = touches('modelSetting').length;
   assert((await rpc('control', 'set_session_setting', { ...target, value: 'unknown' })).bad);
   assert.equal(touches('modelSetting').length, start);
@@ -1001,7 +1010,7 @@ run('MCP Devin model settings validate the ACP candidate and require exact readb
   });
   assert.equal(updated.result.state, 'CONFIRMED');
   assert.equal(updated.result.applies_to, 'next_submission');
-  assert.equal((await good('read', 'read_session_setting', target)).items.find(item => item.checked).value, 'replacement');
+  assert.equal((await good('read', 'read_session', { ...target, view: 'settings' })).items.find(item => item.checked).value, 'replacement');
   assert.deepEqual(touches('modelSetting').slice(start), [{ kind: 'modelSetting', id: row.threadId }]);
 });
 
@@ -1022,7 +1031,7 @@ for (const kind of ['permission', 'question']) {
         ? await good('control', 'submit_task', { app, project_path: root, prompt,
           continue_task_id: original.task_id, client_request_id: 'immediate-question' })
         : await submit('immediate-permission', prompt);
-      const task = receiptTask(value);
+      const task = nativeTaskReceipt(value);
       const row = rows.get(task.thread_id);
       assert.equal(task.state, 'WAITING');
       if (continued) assert.equal(task.thread_id, original.result.thread_id);
@@ -1047,7 +1056,7 @@ for (const kind of ['permission', 'question']) {
 }
 
 async function priorTranscript(id, prompt) {
-  const initial = receiptTask(await submit('seed-' + id, 'original task'));
+  const initial = nativeTaskReceipt(await submit('seed-' + id, 'original task'));
   const row = rows.get(initial.thread_id);
   terminal(row, 'completed', 'initial answer');
   assert.equal((await get(initial.task_id)).state, 'COMPLETED');
@@ -1068,7 +1077,7 @@ for (const kind of ['reply', 'permission', 'question']) {
     if (kind !== 'reply') stages.waitOnSubmit = row => kind === 'permission' ? permission(row, [allowOnce]) : question(row);
     const count = touches('submitPrompt').length;
     try {
-      const result = receiptTask(await good('control', 'submit_task', { app, project_path: root, prompt,
+      const result = nativeTaskReceipt(await good('control', 'submit_task', { app, project_path: root, prompt,
         continue_task_id: initial.task_id, client_request_id: 'long-history-' + kind }));
       assert.equal(result.thread_id, row.threadId);
       assert.equal(result.native_message_id, 'acp130');
@@ -1107,8 +1116,9 @@ run('Devin recovers an UNKNOWN past continuation from its original operation wit
   const { bad, value: operation } = await rpc('control', 'submit_task', args);
   assert(bad);
   assert.equal(operation.state, 'UNKNOWN');
-  assert.equal(operation.result.note, 'native_submit_unconfirmed');
-  assert.equal(operation.result.native_message_id, '');
+  const original = nativeOperationResult(readOperationRecord, operation);
+  assert.equal(original.note, 'native_submit_unconfirmed');
+  assert.equal(original.native_message_id, '');
   assert.equal(touches('submitPrompt').length, before + 1);
 
   terminal(row, 'completed', 'original historical reply');
@@ -1118,14 +1128,14 @@ run('Devin recovers an UNKNOWN past continuation from its original operation wit
   assert.equal((await get(operation.task_id)).state, 'UNKNOWN');
   row.transcript.messages.pop();
 
-  const future = operation.result.updated + 1;
+  const future = original.updated + 1;
   row.transcript.messages.push(
     nativeTranscriptMessage('user_message', prompt, { timestamp: future, clientMessageId: 'later-turn' }),
     nativeTranscriptMessage('agent_message', 'different historical reply'),
     ...Array.from({ length: 121 }, (_, i) => nativeTranscriptMessage('agent_thought', 'later ' + i)),
   );
   row.transcript.currentTurnId = 'later-turn';
-  const { dispatch_boundary: fence } = operation.result;
+  const { dispatch_boundary: fence } = original;
   assert(row.human.at(-1).sentAt >= fence.at);
   assert.equal((await getStoredTask(device, operation.task_id)).state, 'UNKNOWN');
 
@@ -1138,7 +1148,7 @@ run('Devin recovers an UNKNOWN past continuation from its original operation wit
   assert.equal(receipt.current_task.native_message_id, 'acp130');
   assert.equal(receipt.current_task.native_turn_id, 'native-turn-130');
   assert.equal(receipt.current_task.native_result_id, 'acp131');
-  assert.equal(receipt.current_task.output, 'original historical reply');
+  assert.equal((await good('read', 'read_task_output', { task_id: operation.task_id })).output, 'original historical reply');
   assert.equal((await get(operation.task_id)).native_message_id, 'acp130');
   assert.equal((await good('control', 'submit_task', args)).task_id, operation.task_id);
   assert.equal(touches('submitPrompt').length, before + 1);
@@ -1147,7 +1157,7 @@ run('Devin recovers an UNKNOWN past continuation from its original operation wit
 run('Devin observes the original holder result after the queued successor becomes the current turn', async () => {
   const prompt = 'Fixture original holder';
   const { initial, row } = await priorTranscript('holder', prompt);
-  const holder = receiptTask(await submit('v569-original-holder', prompt, { session_policy: 'reuse', continue_task_id: initial.task_id }));
+  const holder = nativeTaskReceipt(await submit('v569-original-holder', prompt, { session_policy: 'reuse', continue_task_id: initial.task_id }));
   const original = await get(holder.task_id);
   assert.equal(original.state, 'RUNNING');
   assert.equal(original.native_message_id, 'acp130');
@@ -1169,7 +1179,7 @@ run('Devin exact idle ACP transcript without a reply releases the original task'
   loadedTranscript(row, []);
   const request = { app, project_path: root, prompt: 'idle ACP without a result',
     thread_id: row.threadId, window_id: row.windowId, client_request_id: 'devin-idle-without-result' };
-  const task = receiptTask(await good('control', 'submit_task', request));
+  const task = nativeTaskReceipt(await good('control', 'submit_task', request));
   assert.equal(task.state, 'ACKNOWLEDGED');
   assert.equal(row.transcript.messages.length, 1);
   Object.assign(row.transcript, { promptInFlight: false, pendingPrompts: 0 });
@@ -1184,7 +1194,7 @@ run('Devin exact idle ACP transcript without a reply releases the original task'
 });
 
 run('Devin closed window releases the seat for the original native binding', async () => {
-  const task = receiptTask(await submit('devin-closed-window', 'Claude or Cursor must not hold this Devin seat'));
+  const task = nativeTaskReceipt(await submit('devin-closed-window', 'Claude or Cursor must not hold this Devin seat'));
   const { reconcileDispatchClaims } = await import('../../server/agent/dispatch-capacity.mjs');
   const before = touches('submitPrompt').length;
   stages.targetWindow = 'another-window';
@@ -1199,7 +1209,7 @@ run('Devin closed window releases the seat for the original native binding', asy
 
 
 async function seedContinuation(id) {
-  const initial = receiptTask(await submit('seed-' + id, 'first fixture prompt'));
+  const initial = nativeTaskReceipt(await submit('seed-' + id, 'first fixture prompt'));
   const row = rows.get(initial.thread_id);
   terminal(row, 'completed', 'original fixture result');
   assert.equal((await get(initial.task_id)).state, 'COMPLETED');
@@ -1214,7 +1224,7 @@ for (const factor of [2, 5, 10]) {
     const req = { app, project_path: root, prompt: 'fixture ready after React commit',
       client_request_id: 'devin-committed-composer-cont-' + factor, continue_task_id: row.parent };
     const previous = row.composerTriggers;
-    const result = receiptTask(await good('control', 'submit_task', req));
+    const result = nativeTaskReceipt(await good('control', 'submit_task', req));
     assert.equal(result.state, 'ACKNOWLEDGED');
     assert.equal(row.composerTriggers, previous + 1);
     const proof = result.native_submit_observation;
@@ -1235,7 +1245,7 @@ run('Devin accepts a committed Slate draft when only the Send empty indicator is
   stages.realComposer = stages.inputCommitPending = stages.committedSlate = true;
   stages.waitOnSubmit = selected => permission(selected, [allowOnce]);
   const previous = row.composerTriggers;
-  const result = receiptTask(await good('control', 'submit_task', {
+  const result = nativeTaskReceipt(await good('control', 'submit_task', {
     app, project_path: root, prompt: 'fixture tool requires approval',
     client_request_id: 'devin-stale-empty-continue', continue_task_id: row.parent,
   }));
@@ -1317,7 +1327,7 @@ run('Devin known not-triggered outcomes report the failing gate and never invoke
     assert.equal(proof.handler_called_at, undefined);
     assert.equal(proof.accepted_at, undefined);
     assert.equal(!!proof.draft_ready_at, reason === 'send_control_disabled');
-    const { traces } = await good('read', 'read_task_diagnostics', { task_id: task.task_id });
+    const { traces } = await good('internal-read', 'read_task_diagnostics', { task_id: task.task_id });
     const events = traces[0].events;
     assert(events.some(event => event.reason === 'native_devin_submission_not_triggered' && event.failure_reason === reason));
     assert(!events.some(event => event.reason === 'composer_handler_called'));
@@ -1333,7 +1343,7 @@ run('Devin reads native acceptance while the actual composer handler promise is 
   stages.realComposer = true;
   stages.waitOnSubmit = selected => permission(selected, [allowOnce]);
   const previous = row.composerTriggers;
-  const result = receiptTask(await good('control', 'submit_task', {
+  const result = nativeTaskReceipt(await good('control', 'submit_task', {
     app, project_path: root, prompt: 'accepted before browser callback settles',
     client_request_id: 'devin-pending-handler-cont', continue_task_id: row.parent,
   }));
@@ -1357,7 +1367,7 @@ run('Devin continuation diagnostic identifies a nonmatching native user message 
     client_request_id: 'devin-diagnostic-receipt-cont', continue_task_id: row.parent,
   });
   assert.equal(value.state, 'UNKNOWN');
-  const { traces } = await good('read', 'read_task_diagnostics', { operation_id: value.operation_id });
+  const { traces } = await good('internal-read', 'read_task_diagnostics', { operation_id: value.operation_id });
   const events = traces[0].events, native = row.human.at(-1).i;
   assert(events.some(event => event.phase === 'selection' && event.reason === 'explicit_continuation'));
   assert(events.some(event => event.phase === 'baseline' && !event.baseline_message_ids.includes(native)));
@@ -1382,7 +1392,7 @@ run('Devin handler rejection without an original native echo retains UNKNOWN wit
   assert.equal(task.error, 'native_devin_submission_unconfirmed');
   assert.equal(task.native_submit_observation.failure_reason, 'handler_rejected');
   assert.equal(task.native_submit_observation.failure_detail, stages.handlerError);
-  const { traces } = await good('read', 'read_task_diagnostics', { task_id: task.task_id });
+  const { traces } = await good('internal-read', 'read_task_diagnostics', { task_id: task.task_id });
   assert(traces[0].events.some(event => event.reason === 'composer_handler_rejected' && event.failure_reason === 'handler_rejected'));
   assert(!JSON.stringify(traces).includes(stages.handlerError));
   assert.ok(task.native_submit_observation.handler_called_at);

@@ -20,7 +20,7 @@ export async function agyHub(t, access) {
   }
   const calls = [];
   const authorized = () => true;
-  const router = createHubRouter(store, id => computers.includes(id) ? {
+  const peers = new Map(computers.map(id => [id, {
     capabilities: hubAdapterCapabilities,
     busy: () => false,
     request(frame, { client, scope }) {
@@ -28,7 +28,8 @@ export async function agyHub(t, access) {
       assert.equal(client, access.device.id);
       return dispatchHubFrame(frame, { access: { ...access, scope }, authorized });
     },
-  } : undefined);
+  }]));
+  const router = createHubRouter(store, id => peers.get(id));
   const call = (side, action, params, computer_id = computers[0]) =>
     router.dispatch(access, 'ra_' + side, { action, params, computer_id }, { authorized });
   return { call, calls, computers };

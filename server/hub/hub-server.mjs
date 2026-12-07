@@ -9,7 +9,7 @@ import { createHubRouter, hubToolDefinitions } from './router.mjs';
 import { createMobileGateway } from './mobile-gateway.mjs';
 import { hubPrivateDirectory } from './storage.mjs';
 import { HUB_FRAME_LIFETIME, HUB_PENDING_LIMIT, HUB_REQUEST_TIMEOUT, HUB_VERSION, MAX_HUB_FRAME,
-  hubPacket, hubSecret, hubUnknown, isDesktopAction, signHubFrame, validComputerId,
+  hubDigest, hubPacket, hubSecret, hubUnknown, isDesktopAction, signHubFrame, validComputerId,
   validOperationId, validTransferRead, verifyHubFrame } from './protocol.mjs';
 
 const validLabel = value => typeof value === 'string' && value.length >= 1 && value.length <= 80 && !/[\x00-\x1f\x7f]/.test(value);
@@ -20,6 +20,8 @@ function discoveredCapabilities(capabilities) {
     return Array.isArray(value) && value.length <= 128 ? [...new Set(value.filter(action => isDesktopAction(action) && allowed.has(action)))] : [];
   };
   return { ra_read: listed('ra_read'), ra_control: listed('ra_control'), receipt_lookup: true,
+    ...(capabilities?.agent_transfer === true && { agent_transfer: true }),
+    canonical_write: capabilities?.canonical_write === true,
     file_transfer: capabilities?.file_transfer === true,
     phone_routing: { key: ['computer_id', 'phone_id'], available: false } };
 }
@@ -159,12 +161,47 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
               if (connection(peer.id) === peer) send(ws, { type: 'transfer_result', request_id, ...data });
             };
             const source = connection(computer_id);
-            if (!source?.capabilities.file_transfer || peer.transferReads >= 4)
-              return reply({ error: '源电脑离线、未授权传输或正忙' });
+            let actorRef;
+            const authorization = frame.authorization;
+            const invoke = authorization?.payload;
+            const actor = invoke?.actor;
+            const agentAuthorized = () => {
+              if (!store.peerGrant(peer.id, computer_id) || connection(peer.id) !== peer) return false;
+              if (!authorization) return true; // Direct Relay checks the calling OAuth grant.
+              if (actor?.kind === 'peer') {
+                const origin = store.computer(actor.computer_id);
+                const client = origin && hubDigest(JSON.stringify(['ra-hub-peer-v1', actor.computer_id, origin.public])).slice(0, 32);
+                return client === actor.client && store.peerGrant(actor.computer_id, peer.id)?.scope === 'ra:read ra:control';
+              }
+              return typeof actor.oauth_client === 'string' && auth.canDispatch({ device: actor.client, client: actor.oauth_client });
+            };
+            if (read.agent) {
+              if (authorization) {
+                const { action, params } = invoke?.arguments ?? {};
+                if (invoke?.computer_id !== peer.id || invoke.tool !== 'ra_control'
+                    || typeof actor?.scope !== 'string' || !actor.scope.split(/\s+/).includes('ra:control')
+                    || !verifyHubFrame('invoke', peer.nonce, invoke, authorization.proof, store.key().public))
+                  return reply({ error: 'transfer_authorization_lost' });
+                const initial = (invoke.type === 'call' || invoke.type === 'canonical_write' && read.agent === 'probe')
+                  && action === 'transfer_file' && params?.source_computer_id === computer_id
+                  && (read.path === undefined || params.source_path === read.path);
+                const resume = invoke.type === 'call' && action === 'manage_transfer' && params?.action === 'resume'
+                  && validOperationId(params.transfer_id) && store.findOperation(peer.id,
+                    actor.kind === 'peer' ? 'peer:' + actor.client : actor.client, 'transfer_file', params.transfer_id)?.action === 'transfer_file';
+                if (!initial && !resume) return reply({ error: 'transfer_authorization_lost' });
+              }
+              if (!agentAuthorized()) return reply({ error: 'transfer_authorization_lost' });
+              actorRef = actor ? hubDigest(JSON.stringify([peer.key, actor.kind || 'oauth', actor.client, actor.oauth_client]))
+                : hubDigest(peer.key);
+            }
+            if (!source?.capabilities.file_transfer || read.agent && !source.capabilities.agent_transfer || peer.transferReads >= 4)
+              return reply({ error: read.agent ? 'transfer_source_unavailable' : '源电脑离线、未授权传输或正忙' });
             peer.transferReads++;
             try {
-              const result = await source.request({ destination: peer.id, read }, undefined, 'transfer_read');
-              if (!result || connection(computer_id) !== source) return reply({ error: '未收到源电脑传输回执' });
+              const result = await source.request({ destination: peer.id, read, ...(actorRef && { actorRef }) }, undefined, 'transfer_read');
+              if (!result || connection(computer_id) !== source)
+                return reply({ error: read.agent ? 'transfer_source_unavailable' : '未收到源电脑传输回执' });
+              if (read.agent && !agentAuthorized()) return reply({ error: 'transfer_authorization_lost' });
               const { data, error } = result;
               return reply(error ? { error } : { data });
             } finally { peer.transferReads--; }
@@ -198,11 +235,13 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
             if (signal?.aborted || ws.readyState !== WebSocket.OPEN || connection(id) !== peer
                 || (queue === pending ? peer.busy() : queue.size >= 32 && frame.op !== 'close')) return null;
             const request_id = randomUUID();
-            const payload = { ...frame, request_id, computer_id: id, ...(actor ? { actor } : {}), expires: Date.now() + HUB_FRAME_LIFETIME };
+            const agentOpen = purpose === 'transfer_read' && frame.read?.agent === 'open';
+            const frameLifetime = agentOpen ? HUB_REQUEST_TIMEOUT : HUB_FRAME_LIFETIME;
+            const payload = { ...frame, request_id, computer_id: id, ...(actor ? { actor } : {}), expires: Date.now() + frameLifetime };
             const wire = JSON.stringify({ type: purpose, payload, proof: signHubFrame(purpose, nonce, payload, store.key().private) });
             if (purpose === 'pwa_proxy' && Buffer.byteLength(wire) > MAX_HUB_FRAME) return null;
             return new Promise(resolve => {
-              const timer = setTimeout(() => queue.get(request_id)?.(null), purpose === 'transfer_read' ? 15000 : requestTimeout);
+              const timer = setTimeout(() => queue.get(request_id)?.(null), purpose === 'transfer_read' ? frameLifetime : requestTimeout);
               const abort = () => queue.get(request_id)?.(null);
               queue.set(request_id, response => {
                 clearTimeout(timer);

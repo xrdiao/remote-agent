@@ -40,6 +40,7 @@ const { dispatchCapacity } = await importRoot('server/agent/dispatch-capacity.mj
 const { subscribeTaskEvents } = await importRoot('server/agent/task-events.mjs');
 const { addDevice, saveConfig } = await importRoot('lib/auth.mjs');
 const { dispatchCompact } = await importRoot('server/integrations/ra-mcp/compact.mjs');
+const { runTool } = await importRoot('server/integrations/ra-mcp/tools.mjs');
 const { controlNativeSession } = await importRoot('server/integrations/ra-mcp/native-apps.mjs');
 const { getStoredTask } = await importRoot('server/integrations/ra-mcp/tasks.mjs');
 
@@ -504,12 +505,8 @@ test('production OpenCode Fusion worker uses shared MCP capacity and isolates co
   runner = fusionRuntime.runner(run);
   const invoke = (action, native = actor) => runner.control(action, { ...native, requestId: randomUUID() });
   const attempts = () => run.attempts.filter(row => row.kind === 'task');
-  const readCapacity = async () => {
-    const reply = await dispatchCompact({ device, scope: 'ra:read ra:control', client: 'fusion-fixture' }, 'ra_read',
-      { action: 'list_dispatch_capacity', params: { app: 'opencode', detail: true } });
-    assert(!reply.isError);
-    return JSON.parse(reply.content[0].text).capacity[0];
-  };
+  const readCapacity = async () => (await runTool(device, 'ra:read ra:control',
+    'list_dispatch_capacity', { app: 'opencode', detail: true })).capacity[0];
   try {
     const initial = await readCapacity();
     assert.equal(initial.in_use, 1);

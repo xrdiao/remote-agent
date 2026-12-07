@@ -1,4 +1,4 @@
-import { receiptTask } from '../../lib/mcp-tool-result.mjs';
+import { internalMcpPacket, nativeOperationResult } from './fixtures/internal-mcp.mjs';
 import { taskWrites } from '../../server/integrations/ra-mcp/result-view.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -299,7 +299,9 @@ globalThis.fetch = () => { throw Error('fixture forbids live fetch'); };
 globalThis.WebSocket = class { constructor() { throw Error('fixture forbids live CDP'); } };
 
 const { dispatchCompact } = await load('server/integrations/ra-mcp/compact.mjs');
-const { initializeDurableTaskDispatch } = await load('server/integrations/ra-mcp/tools.mjs');
+const nativeTaskReceipt = wire => ({ ...nativeOperationResult(readOperationRecord, wire), task_id: wire.task_id });
+const { readOperationRecord } = await load('server/integrations/ra-mcp/operation-archive.mjs');
+const { initializeDurableTaskDispatch, runTool } = await load('server/integrations/ra-mcp/tools.mjs');
 const { getAgent, getTaskAdapter, getFusionProvider } = await load('server/agents/registry.mjs');
 const { pendingOutboundEvents, getStoredTask } = await load('server/integrations/ra-mcp/tasks.mjs');
 const { dispatchCapacity } = await load('server/agent/dispatch-capacity.mjs');
@@ -320,12 +322,13 @@ const access = { device: paired, scope: 'ra:read ra:control', client: 'cursor-fi
 async function rpc(side, action, params, caller = access) {
   // These fixtures exercise the explicitly selected desktop transport.
   if (params.app === app && ['create_task', 'submit_task'].includes(action)
-      && !params.window_id && !params.thread_id && (params.session_policy === 'new' || params.new_session === true))
+      && !params.window_id && !params.thread_id && params.session_policy === 'new')
     params = { ...params, window_id: windowId };
   if (side === 'control' && params.operation_id === undefined && params.client_request_id === undefined)
     params = { ...params, client_request_id: randomUUID() };
   if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
-  const result = await dispatchCompact(caller, 'ra_' + side, { action, params });
+  const result = side.startsWith('internal-') ? await internalMcpPacket(runTool, caller, side, action, params)
+    : await dispatchCompact(caller, 'ra_' + side, { action, params });
   return { bad: !!result.isError, value: JSON.parse(result.content[0].text) };
 }
 async function good(...args) {
@@ -333,7 +336,8 @@ async function good(...args) {
   assert(!bad, args[1] + ' ' + JSON.stringify(value));
   return value;
 }
-const get = task_id => good('read', 'get_task', { task_id, detail: true });
+// Assert exact native evidence from the internal fresh read.
+const get = task_id => good('internal-read', 'get_task', { task_id });
 const submit = (client_request_id, prompt, extra = {}) => rpc('control', 'submit_task',
   { app, project_path: project, prompt, client_request_id, session_policy: 'new', ...extra });
 
@@ -400,11 +404,11 @@ run('production Cursor Task registry routes create/read/send/progress with exact
   assert.notEqual(taskAdapter, getAgent(app).ui.adapter);
   assert.notEqual(taskAdapter, getFusionProvider(app, 'window'));
   const writes = count('send');
-  const create = await good('control', 'create_task', { app, project_path: project, prompt: 'first', session_policy: 'new' });
+  const create = await good('internal-control', 'create_task', { app, project_path: project, prompt: 'first', session_policy: 'new' });
   assert.equal(count('send'), writes);
   assert.equal(count('create'), 0);
-  const operation = await good('control', 'start_task', { task_id: create.task_id });
-  const ack = receiptTask(operation);
+  const operation = await good('internal-control', 'start_task', { task_id: create.task_id });
+  const ack = nativeTaskReceipt(operation);
   assert.equal(ack.state, 'ACKNOWLEDGED');
   assert.deepEqual(ack.approval_initialization, { thread_id: ack.thread_id, requested: null, actual: null,
     state: 'native_default', reason: 'native_approval_readback_unconfirmed' });
@@ -435,7 +439,7 @@ run('an explicit unsupported Cursor approval mode keeps native defaults and send
     const id = 'approval-explicit-' + mode, prompt = 'use native defaults';
     const { bad, value } = await submit(id, prompt, { approval_mode: mode });
     assert(!bad, JSON.stringify(value));
-    const task = receiptTask(value);
+    const task = nativeTaskReceipt(value);
     // B2 correction: unsupported explicit modes are advisory for Cursor, not a dispatch gate.
     assert.equal(task.state, 'ACKNOWLEDGED');
     assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: mode, actual: null,
@@ -455,7 +459,7 @@ run('Cursor creates with the native default when a fresh window has no model pic
   scenario.noModelPicker = true;
   const creates = count('create'), sends = count('send');
   const { value } = await submit('cursor-native-model-default', 'use the native model', { approval_mode: 'ask' });
-  const task = receiptTask(value);
+  const task = nativeTaskReceipt(value);
   assert.equal(task.state, 'ACKNOWLEDGED');
   assert.equal(task.native_creation.model_unconfirmed, true);
   assert.equal(task.approval_initialization.state, 'native_default');
@@ -478,7 +482,7 @@ run('queue and steer promotion preserve the native queue and message IDs', async
   assert.equal(queued.state, 'ACKNOWLEDGED');
   const queueId = queued.result.native_queue_id;
   assert.equal(queueId, row.queue[0].id);
-  const items = await good('read', 'read_session_queue', ref(row.threadId));
+  const items = await good('read', 'read_session', { ...ref(row.threadId), view: 'queue' });
   assert.equal(items.queued[0].id, queueId);
   await good('control', 'queue_action', { ...ref(row.threadId), action: 'edit', queue_id: queueId, text: 'edited queue' });
   assert.equal(row.queue[0].t, 'edited queue');
@@ -529,7 +533,7 @@ run('public steer reports successor generation as UNKNOWN and never re-sends', a
     const successor = runFor(row, item.t);
     return { messageId: successor.id, messageRequestId: successor.generationId, isSteer: false };
   };
-  const args = { ...ref(row.threadId), message: 'try steer', when: 'now', operation_id: randomUUID() };
+  const args = { ...ref(row.threadId), message: 'try steer', when: 'now', client_request_id: randomUUID() };
   const writes = count('send');
   const { value } = await rpc('control', 'send_message', args);
   assert.equal(value.state, 'UNKNOWN');
@@ -541,7 +545,7 @@ run('public steer reports successor generation as UNKNOWN and never re-sends', a
   assert.equal(value.result.native_generation_id, row.current.generationId);
   assert.notEqual(value.result.native_generation_id, prior.generationId);
   assert.equal(calls.findLast(item => item.action === 'send').payload.steerGenerationId, prior.generationId);
-  const status = await good('read', 'operation_status', { operation_id: args.operation_id });
+  const status = await good('read', 'operation_status', { operation_id: value.operation_id });
   assert.equal(status.state, 'UNKNOWN');
   assert.equal((await rpc('control', 'send_message', args)).value.state, 'UNKNOWN');
   assert.equal(count('send'), writes + 1);
@@ -552,10 +556,10 @@ run('late native Cursor steer delivery reconciles the original operation without
   scenario.tracked = false;
   scenario.promoteSteer = () => ({ isOptimistic: true, messageRequestId: 'wrong-generation' });
   const row = createSession(), original = runFor(row, 'current turn');
-  const args = { ...ref(row.threadId), message: 'late steer', when: 'now', operation_id: randomUUID() };
+  const args = { ...ref(row.threadId), message: 'late steer', when: 'now', client_request_id: randomUUID() };
   const writes = count('send');
   const { value } = await rpc('control', 'send_message', args);
-  const status = () => good('read', 'operation_status', { operation_id: args.operation_id });
+  const status = () => good('read', 'operation_status', { operation_id: value.operation_id });
   assert.equal(value.state, 'UNKNOWN');
   assert.equal(value.result.native_message_id, row.steer.id);
   const queueId = row.queue.pop().id;
@@ -568,16 +572,20 @@ run('late native Cursor steer delivery reconciles the original operation without
   let receipt;
   for (let i = 0; i < 40; i++) {
     receipt = await status();
-    if (receipt.state === 'ACKNOWLEDGED') break;
+    if (receipt.observed_receipt?.state === 'ACKNOWLEDGED') break;
     await delay(50);
   }
-  assert.equal(receipt.state, 'ACKNOWLEDGED');
-  assert.equal(receipt.result.native_queue_id, queueId);
-  assert.equal(receipt.result.native_message_id, row.steer.id);
-  assert.equal(receipt.result.native_turn_id, original.turnId);
-  assert.equal(receipt.result.native_generation_id, original.generationId);
-  assert.equal(receipt.original_receipt.state, 'UNKNOWN');
-  assert.equal((await rpc('control', 'send_message', args)).value.state, 'ACKNOWLEDGED');
+  assert.equal(receipt.state, 'UNKNOWN');
+  assert.deepEqual(receipt.result, value.result);
+  const observed = receipt.observed_receipt;
+  assert.equal(observed.state, 'ACKNOWLEDGED');
+  assert.equal(observed.result.native_queue_id, queueId);
+  assert.equal(observed.result.native_message_id, row.steer.id);
+  assert.equal(observed.result.native_turn_id, original.turnId);
+  assert.equal(observed.result.native_generation_id, original.generationId);
+  const repeated = (await rpc('control', 'send_message', args)).value;
+  assert.equal(repeated.state, 'UNKNOWN');
+  assert.deepEqual(repeated.observed_receipt, observed);
   assert.equal(count('send'), writes + 1);
   assert.deepEqual(steerClicks(row), [queueId]);
 });
@@ -617,7 +625,7 @@ run('public settings use model ID and effort enum on the exact bound session', a
     rpc('control', 'set_session_setting', { ...ref(thread), window_id: window, kind, value });
   assert.equal((await setting('model', 'native-grok-id')).value.state, 'CONFIRMED');
   assert.equal((await setting('effort', 'high')).value.state, 'CONFIRMED');
-  const effort = await good('read', 'read_session_setting', { ...ref(first.threadId), kind: 'effort' });
+  const effort = await good('read', 'read_session', { view: 'settings', ...ref(first.threadId), kind: 'effort' });
   assert(effort.items.some(item => item.value === 'high' && item.label === 'High' && item.checked));
   assert.equal(first.model, 'grok-4.7');
   assert.equal(first.effort, 'high');
@@ -643,7 +651,7 @@ run('B5 settings re-read the same project on a replacement renderer', async () =
     }
   };
   const args = { ...ref(row.threadId), kind: 'effort' };
-  const value = await good('read', 'read_session_setting', args);
+  const value = await good('read', 'read_session', { ...args, view: 'settings' });
   assert.deepEqual(reads, [ws, replacement]);
   assert.equal(value.items.find(item => item.checked)?.value, 'high');
 
@@ -652,7 +660,7 @@ run('B5 settings re-read the same project on a replacement renderer', async () =
     scenario.socket = ws;
     row.workspace = fs.mkdtempSync(path.join(home, 'other-project-'));
   };
-  const rejected = await rpc('read', 'read_session_setting', args);
+  const rejected = await rpc('read', 'read_session', { ...args, view: 'settings' });
   assert.equal(rejected.bad, true);
   assert.equal(rejected.value.error, 'native_project_context_mismatch');
   assert.deepEqual(reads, [ws, replacement, replacement]);
@@ -666,7 +674,7 @@ run('B5 queue read retries attachment once and a write never retries', async () 
     prepares.push(view.cdp.wsUrl);
     scenario.socket = replacement;
   };
-  const value = await good('read', 'read_session_queue', address);
+  const value = await good('read', 'read_session', { ...address, view: 'queue' });
   assert.deepEqual(value.queued, row.queue);
   assert.deepEqual(prepares, [ws, replacement]);
 
@@ -675,7 +683,7 @@ run('B5 queue read retries attachment once and a write never retries', async () 
     prepares.push(view.cdp.wsUrl);
     scenario.socket = view.cdp.wsUrl === ws ? replacement : ws;
   };
-  const unstable = await rpc('read', 'read_session_queue', address);
+  const unstable = await rpc('read', 'read_session', { ...address, view: 'queue' });
   assert.equal(unstable.bad, true);
   assert.equal(unstable.value.error, 'native_window_context_changed');
   assert.deepEqual(prepares, [replacement, ws]);
@@ -791,10 +799,11 @@ run('approval and question with creation unavailable retain the exact Cursor bin
     row.request = nativeQuestion;
   }
   assert((await rpc('control', 'approve_task', { ...response, answers_json: '[["invalid"],["One"]]', client_request_id: 'bad-option' })).bad);
-  await good('control', 'approve_task', response);
+  const answered = await good('control', 'approve_task', response);
   assert.deepEqual(calls.findLast(item => item.action === 'question').payload.answers, [['Blue'],['One','Two']]);
   assert.equal(calls.findLast(item => item.action === 'question').payload.id, nativeQuestion.id);
-  assert((await rpc('control', 'approve_task', response)).bad);
+  assert.equal((await good('control', 'approve_task', response)).operation_id, answered.operation_id);
+  assert((await rpc('control', 'approve_task', { ...response, client_request_id: 'another-cursor-question-decision' })).bad);
   assert.equal(count('question'), 1);
   const events = pendingOutboundEvents().filter(event => event.taskId === id);
   assert.equal(events.filter(event => event.name === 'task.question_required').length, 1);
@@ -817,7 +826,7 @@ run('cancel refuses a successor generation, then separates native abort ACK from
   const cancel = await rpc('control', 'cancel_task', { task_id: value.task_id, client_request_id: 'cancel-exact' });
   assert.equal(cancel.value.result.state, 'RUNNING');
   assert.equal(cancel.value.result.cancel_requested, true);
-  assert.equal(cancel.value.result.cancel_acknowledged, true);
+  assert.equal(nativeOperationResult(readOperationRecord, cancel.value).cancel_acknowledged, true);
   finish(active, 'interrupted');
   signalNativeTaskChange(app, active.threadId, active.windowId);
   for (let i = 0; i < 30 && getStoredTask(paired, value.task_id).cancel_requested; i++) await delay(10);

@@ -142,17 +142,21 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   assert.deepEqual(toolPayload(oldView).fields, ['view']);
   const receipt = await describe(client, { action: 'operation_status', detail: true });
   const controlActions = tools.find(tool => tool.name === 'ra_control').inputSchema.properties.action.enum;
-  assert.deepEqual(toolPayload(receipt).inputSchema.properties.action.enum, controlActions.filter(action => !action.startsWith('phone_')));
+  const aliases = toolPayload(receipt).inputSchema.properties.action.enum;
+  assert(controlActions.every(action => aliases.includes(action)));
+  for (const historical of ['create_task', 'start_task', 'reconcile_operation'])
+    assert(aliases.includes(historical) && !controlActions.includes(historical), historical);
   for (const tool of tools) {
     assert(tool.description.startsWith(init.instructions.split('\n')[0]));
     assert.equal(tool.inputSchema.properties.computer_id.pattern, '^[a-f0-9]{16}$');
   }
-  const detail = await describe(readonly, { action: 'submit_task', detail: true });
+  assert.equal(toolPayload(await describe(readonly, { action: 'submit_task', detail: true })).error, 'unknown_action');
+  const detail = await describe(client, { action: 'submit_task', detail: true });
   assert.equal(detail.isError, false);
   assert.equal(toolPayload(detail).action, 'submit_task');
   assert.equal(toolPayload(detail).readOnlyHint, false);
   assert.equal(toolPayload(detail).inputSchema.properties.session_policy.default, 'reuse');
-  const quick = await describe(readonly, { action: 'submit_task' });
+  const quick = await describe(client, { action: 'submit_task' });
   assert.equal(toolPayload(quick).examples[0].params.response_view, undefined);
   for (const field of ['app', 'project_path', 'prompt', 'client_request_id'])
     assert(toolPayload(quick).examples[0].params[field]);
@@ -160,15 +164,15 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   assert.deepEqual(toolPayload(detail).catalog, catalog);
   assert.deepEqual(detail._meta[DISCOVERY_META], metadata);
   const diagnostics = await describe(readonly, { action: 'read_task_diagnostics', detail: true });
-  assert.deepEqual(toolPayload(diagnostics).inputSchema.oneOf,
-    [{ required: ['task_id'] }, { required: ['operation_id'] }]);
+  assert.equal(toolPayload(diagnostics).error, 'unknown_action');
+  const { definitions, runTool } = await import('../../server/integrations/ra-mcp/tools.mjs');
+  const rawSchema = definitions.find(tool => tool.name === 'read_task_diagnostics').inputSchema;
+  assert.deepEqual(rawSchema.oneOf, [{ required: ['task_id'] }, { required: ['operation_id'] }]);
   for (const params of [{}, {
     task_id: '00000000-0000-4000-8000-000000000001', operation_id: '00000000-0000-4000-8000-000000000002',
   }]) {
-    const invalid = await readonly('tools/call', {
-      name: 'ra_read', arguments: { action: 'read_task_diagnostics', params },
-    });
-    assert.equal(toolPayload(invalid).error, 'invalid_diagnostic_selector');
+    await assert.rejects(runTool({ id: 'synthetic-device' }, 'ra:read', 'read_task_diagnostics', params),
+      { message: 'invalid_diagnostic_selector' });
   }
   assert.deepEqual((await client('tools/list', {}))._meta[DISCOVERY_META], metadata);
   t.diagnostic(JSON.stringify({ tool_count: tools.length, action_count: tools.reduce((n, tool) => n + tool.inputSchema.properties.action.enum.length, 0),
@@ -203,7 +207,6 @@ test('the direct Relay requires an authorized paired Hub for explicit peer targe
     [{ action: 'list_files', params: { path: '.', computer_id } }, 'params'],
     [{ action: 'list_tasks', computer_id, params: {} }, 'arguments'],
     [{ action: 'get_task', computer_id, params: { task_id } }, 'arguments'],
-    [{ action: 'read_task_diagnostics', computer_id, params: { task_id } }, 'arguments'],
   ];
   for (const [args, scope] of calls) {
     const result = await client('tools/call', { name: 'ra_read', arguments: args });

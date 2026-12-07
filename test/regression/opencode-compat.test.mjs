@@ -1,4 +1,4 @@
-import { receiptTask } from '../../lib/mcp-tool-result.mjs';
+import { internalMcpPacket, nativeOperationResult } from './fixtures/internal-mcp.mjs';
 import { taskWrites } from '../../server/integrations/ra-mcp/result-view.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -165,6 +165,9 @@ state.defaultModel = 'mock/model';
 const { addDevice } = await load('lib/auth.mjs');
 const { fusionState } = await load('server/fusion/state.mjs');
 const { dispatchCompact } = await load('server/integrations/ra-mcp/compact.mjs');
+const nativeTaskReceipt = wire => ({ ...nativeOperationResult(readOperationRecord, wire), task_id: wire.task_id });
+const { readOperationRecord } = await load('server/integrations/ra-mcp/operation-archive.mjs');
+const { runTool } = await load('server/integrations/ra-mcp/tools.mjs');
 const { connectNativeTaskSignals } = await load('server/agent/native-task-signals.mjs');
 const { codexBackend } = await load('server/drivers/codex/app-server/state.mjs');
 const { getTaskAdapter } = await load('server/agents/registry.mjs');
@@ -181,7 +184,8 @@ async function rpc(side, action, params) {
   if (side === 'control' && params.operation_id === undefined && params.client_request_id === undefined)
     params = { ...params, client_request_id: randomUUID() };
   if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
-  const packet = await dispatchCompact(access, 'ra_' + side, { action, params });
+  const packet = side.startsWith('internal-') ? await internalMcpPacket(runTool, access, side, action, params)
+    : await dispatchCompact(access, 'ra_' + side, { action, params });
   return { error: !!packet.isError, value: JSON.parse(packet.content[0].text) };
 }
 async function good(...args) {
@@ -193,7 +197,8 @@ const submit = (id, prompt, extra = {}) => rpc('control', 'submit_task', {
   app, project_path: project, prompt, client_request_id: id, session_policy: 'new', ...extra,
 });
 const address = id => ({ app, window_id: project, thread_id: id });
-const get = task_id => good('read', 'get_task', { task_id, detail: true });
+// Assert exact native evidence from the internal fresh read.
+const get = task_id => good('internal-read', 'get_task', { task_id });
 const stored = taskId => getStoredTask(device, taskId);
 const count = (method, pattern) => calls.filter(call => call.method === method && call.route.includes(pattern)).length;
 function startReceiptSweep() {
@@ -239,7 +244,7 @@ run('production registry uses the native API for create/send/read/settings/manag
   scenario.send = (row, body) => { recordUser(row, body); finished = complete(row, body.messageID); };
   const { error, value } = await submit('api-create', 'hello native', { model: 'mock/model', effort: 'high' });
   assert(!error, JSON.stringify(value));
-  const ack = receiptTask(value);
+  const ack = nativeTaskReceipt(value);
   assert.equal(ack.state, 'ACKNOWLEDGED');
   assert.deepEqual(ack.approval_initialization, { thread_id: ack.thread_id, requested: null, actual: null,
     state: 'native_default', reason: 'native_approval_readback_unconfirmed' });
@@ -258,26 +263,62 @@ run('production registry uses the native API for create/send/read/settings/manag
   assert((await rpc('read', 'read_session', { ...address(ack.thread_id), window_id: other })).error);
   const mismatched = { ...exactAddress, project_path: other };
   assert((await rpc('read', 'read_session', mismatched)).error);
-  assert.deepEqual((await good('read', 'list_session_actions', address(ack.thread_id))).actions, ['rename','archive','delete']);
+  const beforeSummary = count('GET', '/message');
+  const summary = await good('read', 'read_session', { ...exactAddress, view: 'summary' });
+  assert.equal(summary.messages, undefined);
+  assert.equal(summary.last_user_goal.text, 'hello native');
+  assert.equal(summary.last_assistant_conclusion.text, 'OPENCODE_FIXTURE_OK');
+  const historyReads = count('GET', '/message');
+  assert.equal(historyReads, beforeSummary + 1);
+  assert.deepEqual((await good('read', 'read_session', { ...address(ack.thread_id), view: 'actions' })).actions, ['rename','archive','delete']);
+  const model = await good('read', 'read_session', { view: 'settings', ...address(ack.thread_id), kind: 'model' });
+  assert.equal(model.items.find(item => item.checked).value, 'mock/model');
+  assert((await rpc('read', 'read_session', { ...address(ack.thread_id), view: 'queue' })).error);
+  assert.equal(count('GET', '/message'), historyReads);
   const patches = count('PATCH', '/session/');
   assert((await rpc('control', 'manage_session', { ...mismatched, action: 'rename', name: 'wrong project' })).error);
   assert.equal(count('PATCH', '/session/'), patches);
   await good('control', 'manage_session', { ...exactAddress, action: 'rename', name: 'stage-4-own' });
   assert.equal(rows.get(ack.thread_id).info.title, 'stage-4-own');
-  const model = await good('read', 'read_session_setting', { ...address(ack.thread_id), kind: 'model' });
-  assert.equal(model.items.find(item => item.checked).value, 'mock/model');
   assert.equal((await good('control', 'set_session_setting', { ...exactAddress, kind: 'effort',
     value: '默认（服务端）', client_request_id: 'setting-default' })).result.state, 'CONFIRMED');
-  assert((await rpc('read', 'read_session_queue', address(ack.thread_id))).error);
   assert((await rpc('control', 'send_message', { ...address(ack.thread_id), message: 'bad', when: 'now' })).error);
   assert.equal(count('POST', '/prompt_async'), 1);
-  const continued = await good('control', 'submit_task', { app, project_path: project, prompt: 'continue', continue_task_id: ack.task_id });
+  const continued = await good('control', 'submit_task', { prompt: 'continue', continue_task_id: ack.task_id });
   assert.equal(continued.result.thread_id, ack.thread_id);
+  assert.equal(continued.result.project, project);
   await expect(() => get(continued.task_id), row => row.state === 'COMPLETED');
   scenario.tracked = false;
   const raw = await good('control', 'send_message', { ...exactAddress, message: '/fixture hello', client_request_id: 'raw-command' });
   assert.equal(raw.state, 'ACKNOWLEDGED');
   assert.equal(calls.findLast(call => call.route.endsWith('/command')).body.arguments, 'hello');
+});
+
+run('public retry of a cancelled task starts once and retains both task identities', async () => {
+  const { task_id } = await good('internal-control', 'create_task', {
+    app, project_path: project, prompt: 'retry fixture', session_policy: 'new',
+  });
+  await good('control', 'cancel_task', { task_id, client_request_id: 'cancel-before-retry' });
+  assert.equal((await good('read', 'get_task', { task_id })).state, 'CANCELLED');
+  scenario.send = (row, body) => {
+    recordUser(row, body);
+    complete(row, body.messageID);
+  };
+  const sends = count('POST', '/prompt_async');
+  const params = { task_id, client_request_id: 'retry-cancelled-once' };
+  const attempt = await good('control', 'retry_task', params);
+  assert.notEqual(attempt.task_id, task_id);
+  assert.equal(attempt.result.retry_of, task_id);
+  const done = await expect(() => good('read', 'get_task', { task_id: attempt.task_id }), row => row.state === 'COMPLETED');
+  assert.equal(done.retry_of, task_id);
+  assert.equal((await good('read', 'read_task_output', { task_id: attempt.task_id })).output, 'OPENCODE_FIXTURE_OK');
+  const repeated = await good('control', 'retry_task', params);
+  assert.equal(repeated.operation_id, attempt.operation_id);
+  assert.equal(repeated.task_id, attempt.task_id);
+  const receipt = await good('read', 'operation_status', { action: 'retry_task', client_request_id: params.client_request_id });
+  assert.equal(receipt.current_task.retry_of, task_id);
+  assert.equal((await good('read', 'get_task', { task_id })).state, 'CANCELLED');
+  assert.equal(count('POST', '/prompt_async'), sends + 1);
 });
 
 run('list_sessions filters before paging by activity and real directory prefix', async () => {
@@ -310,7 +351,7 @@ run('read_session in summary mode returns only bounded excerpts and native metad
   publish(row, { info: reply, parts: [{ type: 'text', id: 'synthetic-text', sessionID: row.info.id, messageID: reply.id, text: assistant }] });
   setBusy(row, 'idle');
   const exact = { ...address(row.info.id), project_path: project };
-  const summary = await good('read', 'read_session', { ...exact, summary: true });
+  const summary = await good('read', 'read_session', { ...exact, view: 'summary' });
   assert.equal(summary.thread_id, row.info.id);
   assert.equal(summary.app, 'opencode');
   assert.equal(summary.workspace, project);
@@ -321,7 +362,7 @@ run('read_session in summary mode returns only bounded excerpts and native metad
   assert.deepEqual(summary.last_user_goal, { text: user.slice(0, 360), truncated: true });
   assert.deepEqual(summary.last_assistant_conclusion, { text: assistant.slice(0, 360), truncated: true });
   assert(!('messages' in summary));
-  const mismatch = await rpc('read', 'read_session', { ...exact, project_path: other, summary: true });
+  const mismatch = await rpc('read', 'read_session', { ...exact, project_path: other, view: 'summary' });
   assert(mismatch.error);
   assert(!JSON.stringify(mismatch.value).includes('latest goal'));
 });
@@ -333,7 +374,7 @@ run('an explicit unsupported OpenCode approval mode keeps native defaults and se
     const id = 'approval-explicit-' + mode, prompt = 'use native defaults';
     const { error, value } = await submit(id, prompt, { approval_mode: mode });
     assert(!error, JSON.stringify(value));
-    const task = receiptTask(value);
+    const task = nativeTaskReceipt(value);
     // B2 correction: report unsupported modes honestly while retaining native permissions.
     assert.equal(task.state, 'ACKNOWLEDGED');
     assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: mode, actual: null,
@@ -350,22 +391,22 @@ run('an explicit unsupported OpenCode approval mode keeps native defaults and se
 run('B2 correction: staged OpenCode task with explicit unconfirmed mode starts once', async () => {
   const sessionCreates = () => calls.filter(call => call.method === 'POST' && call.route === '/session').length;
   const creates = sessionCreates(), sends = count('POST', '/prompt_async');
-  const staged = await good('control', 'create_task', { app, project_path: project, prompt: 'start under native defaults',
+  const staged = await good('internal-control', 'create_task', { app, project_path: project, prompt: 'start under native defaults',
     session_policy: 'new', approval_mode: 'approve_for_me' });
   const taskId = staged.task_id;
   assert.equal(sessionCreates(), creates);
   assert.equal(count('POST', '/prompt_async'), sends);
   scenario.send = (row, body) => { recordUser(row, body); complete(row, body.messageID); };
   const args = { task_id: taskId, client_request_id: 'b2-explicit-staged-start' };
-  const started = await good('control', 'start_task', args);
-  const task = receiptTask(started);
+  const started = await good('internal-control', 'start_task', args);
+  const task = nativeTaskReceipt(started);
   assert.equal(task.state, 'ACKNOWLEDGED');
   assert.equal(task.task_id, taskId);
   assert.deepEqual(task.approval_initialization, { thread_id: task.thread_id, requested: 'approve_for_me', actual: null,
     state: 'native_default', reason: 'native_approval_mode_unsupported' });
   assert.equal(sessionCreates(), creates + 1);
   assert.equal(count('POST', '/prompt_async'), sends + 1);
-  const duplicate = await good('control', 'start_task', args);
+  const duplicate = await good('internal-control', 'start_task', args);
   assert.equal(duplicate.task_id, taskId);
   assert.equal(sessionCreates(), creates + 1);
   assert.equal(count('POST', '/prompt_async'), sends + 1);
@@ -374,7 +415,7 @@ run('B2 correction: staged OpenCode task with explicit unconfirmed mode starts o
 
 run('create-only waits for start and an unrelated assistant reply cannot settle a task', async () => {
   const creates = count('POST', '/session'), sends = count('POST', '/prompt_async');
-  const staged = await good('control', 'create_task', { app, project_path: project, prompt: 'start this later', session_policy: 'new' });
+  const staged = await good('internal-control', 'create_task', { app, project_path: project, prompt: 'start this later', session_policy: 'new' });
   const taskId = staged.task_id;
   assert.equal(count('POST', '/session'), creates);
   assert.equal(count('POST', '/prompt_async'), sends);
@@ -382,7 +423,7 @@ run('create-only waits for start and an unrelated assistant reply cannot settle 
     recordUser(row, body);
     complete(row, 'unrelated-native-user');
   };
-  const started = await good('control', 'start_task', { task_id: taskId, client_request_id: 'opencode-staged-start' });
+  const started = await good('internal-control', 'start_task', { task_id: taskId, client_request_id: 'opencode-staged-start' });
   assert.equal(started.result.state, 'ACKNOWLEDGED');
   assert.equal(count('POST', '/prompt_async'), sends + 1);
   const unrelated = await get(taskId);
@@ -392,17 +433,17 @@ run('create-only waits for start and an unrelated assistant reply cannot settle 
     { name: 'FixtureError', data: { message: 'native failed on the exact prompt' } });
   const failed = await expect(() => get(taskId), row => row.state === 'FAILED');
   assert.equal(failed.native_result_id, failure);
-  assert.equal(failed.error, 'operation_failed');
+  assert.equal((await good('read', 'get_task', { task_id: taskId, detail: true })).error, 'operation_failed');
   assert.equal(stored(taskId).error, 'native failed on the exact prompt');
 });
 
 run('tracked compaction submits once to the original session and keeps completion unconfirmed', async () => {
   const row = session(project), thread_id = row.info.id;
-  const { task_id } = await good('control', 'create_task', { ...address(thread_id), project_path: project, prompt: '/compact' });
+  const { task_id } = await good('internal-control', 'create_task', { ...address(thread_id), project_path: project, prompt: '/compact' });
   scenario.compactionTask = task_id;
   const posts = count('POST', '/summarize');
   const args = { task_id, client_request_id: 'opencode-compact-once' };
-  const started = await rpc('control', 'start_task', args);
+  const started = await rpc('internal-control', 'start_task', args);
   assert.equal(count('POST', '/summarize'), posts + 1, JSON.stringify(started.value));
   assert.deepEqual(calls.findLast(call => call.route.endsWith('/summarize')), {
     route: '/session/' + thread_id + '/summarize', method: 'POST', directory: project,
@@ -418,7 +459,7 @@ run('tracked compaction submits once to the original session and keeps completio
   assert.equal(readback.native_request_id, task_id);
   assert(!readback.native_message_id);
   assert(!readback.native_result_id);
-  assert.equal((await rpc('control', 'start_task', args)).value.operation_id, started.value.operation_id);
+  assert.equal((await rpc('internal-control', 'start_task', args)).value.operation_id, started.value.operation_id);
   assert.equal(count('POST', '/summarize'), posts + 1);
 });
 
@@ -459,10 +500,11 @@ run('approval and multi-question revalidate current tool identity and send one n
   const attempt = await rpc('control', 'approve_task', { ...args, answers_json: '[["bogus"],["One","Two"]]', client_request_id: 'invalid-label' });
   assert(attempt.error);
   assert(!calls.some(call => call.route.endsWith('/' + question + '/reply')));
-  await good('control', 'approve_task', args);
+  const answered = await good('control', 'approve_task', args);
   assert.deepEqual(calls.findLast(call => call.route.endsWith('/' + question + '/reply')).body,
     { answers: [['Blue'],['One','Two']] });
-  assert((await rpc('control', 'approve_task', args)).error);
+  assert.equal((await good('control', 'approve_task', args)).operation_id, answered.operation_id);
+  assert((await rpc('control', 'approve_task', { ...args, client_request_id: 'another-opencode-question-decision' })).error);
   assert.equal(count('POST', '/' + question + '/reply'), 1);
   await expect(() => get(id), row => row.state === 'COMPLETED');
   const events = pendingOutboundEvents().filter(event => event.taskId === id);
@@ -493,7 +535,7 @@ run('late HTTP submission readback is manual and stays on original IDs', async (
   assert.equal(stored(id).state, 'UNKNOWN');
   const result = await get(id);
   assert.equal(result.state, 'COMPLETED');
-  assert.equal(result.native_message_id, value.result.dispatch_boundary.message_id);
+  assert.equal(result.native_message_id, nativeOperationResult(readOperationRecord, value).dispatch_boundary.message_id);
   assert.equal((await submit('late-native', 'exact native message arrives late')).value.operation_id, value.operation_id);
   assert.equal(count('POST', '/prompt_async'), messages);
 });
@@ -511,8 +553,8 @@ run('a native OpenCode submission error without a user message finishes FAILED',
   assert.equal(value.state, 'FAILED');
   assert.equal(value.result.error, 'native_opencode_submission_failed');
   assert.equal(value.result.native_error, nativeError);
-  assert.equal(value.result.native_message_id, '');
-  assert.ok(value.result.dispatch_boundary.message_id);
+  assert.equal(nativeOperationResult(readOperationRecord, value).native_message_id, '');
+  assert.ok(nativeOperationResult(readOperationRecord, value).dispatch_boundary.message_id);
   assert.equal(value.result.approval_initialization.state, 'native_default');
   assert.equal((await get(value.task_id)).native_error, nativeError);
   assert.equal((await good('read', 'read_task_output', { task_id: value.task_id })).native_error, undefined);
@@ -524,7 +566,7 @@ run('a native OpenCode submission error without a user message finishes FAILED',
 run('a late OpenCode session.error settles only its original unacknowledged prompt', async () => {
   const { value } = await submit('late-native-prompt-error', 'hold for native error');
   assert.equal(value.state, 'UNKNOWN');
-  const task = receiptTask(value), messages = count('POST', '/prompt_async');
+  const task = nativeTaskReceipt(value), messages = count('POST', '/prompt_async');
   event('session.error', { sessionID: 'unrelated-session', error: { name: 'UnrelatedError' } });
   assert.equal((await get(value.task_id)).state, 'UNKNOWN');
 
@@ -564,7 +606,7 @@ run('an OpenCode session error cannot replace an exact user-message receipt', as
   deliver();
   const result = await get(value.task_id);
   assert.equal(result.state, 'COMPLETED');
-  assert.equal(result.native_message_id, value.result.dispatch_boundary.message_id);
+  assert.equal(result.native_message_id, nativeOperationResult(readOperationRecord, value).dispatch_boundary.message_id);
 });
 
 run('the UNKNOWN sweep reads the original fenced turn and never submits it again', async () => {
@@ -586,7 +628,7 @@ run('the UNKNOWN sweep reads the original fenced turn and never submits it again
     assert.equal(stored(id).state, 'UNKNOWN', 'a different turn cannot settle the original request');
     const resultId = deliver();
     const terminal = await expect(() => stored(id), row => row.state === 'COMPLETED');
-    assert.equal(terminal.native_message_id, value.result.dispatch_boundary.message_id);
+    assert.equal(terminal.native_message_id, nativeOperationResult(readOperationRecord, value).dispatch_boundary.message_id);
     assert.equal(terminal.native_result_id, resultId);
     const operation = await good('read', 'operation_status', { operation_id: value.operation_id });
     assert.equal(operation.task_id, id);
@@ -612,7 +654,7 @@ run('the UNKNOWN sweep records a correlated native failure on the original task'
   try {
     const task = await expect(() => stored(value.task_id), task => task.state === 'FAILED');
     assert.equal(task.native_result_id, receipt);
-    assert.equal(task.native_message_id, value.result.dispatch_boundary.message_id);
+    assert.equal(task.native_message_id, nativeOperationResult(readOperationRecord, value).dispatch_boundary.message_id);
     assert.equal(calls.filter(row => row.method !== 'GET').length, writes);
   } finally { stopSweep(); }
 });
@@ -629,7 +671,7 @@ run('cancel refuses a newer user, then a separate exact turn needs abort ACK and
   const { value } = await submit('cancel-exact', 'abort this user');
   const stopped = await rpc('control','cancel_task',{ task_id: value.task_id, client_request_id: 'native-stop-once' });
   assert.equal(stopped.value.result.state, 'UNKNOWN');
-  assert.equal(stopped.value.result.cancel_acknowledged, true);
+  assert.equal(nativeOperationResult(readOperationRecord, stopped.value).cancel_acknowledged, true);
   assert.equal((await get(value.task_id)).state, 'UNKNOWN');
   const resultId = complete(rows.get(value.result.thread_id), value.result.native_message_id,
     { name: 'MessageAbortedError', data: { message: 'Aborted' } });
@@ -738,7 +780,7 @@ run('OpenCode confirms an exact delayed native echo while the original POST is p
       const { error, value } = await Promise.race([submit('echo-during-post-' + factor, 'exact echo ' + factor), overdue]);
       assert(!error, JSON.stringify(value));
       assert.equal(value.result.state, 'ACKNOWLEDGED');
-      assert.equal(value.result.native_message_id, value.result.dispatch_boundary.message_id);
+      assert.equal(value.result.native_message_id, nativeOperationResult(readOperationRecord, value).dispatch_boundary.message_id);
       assert.equal(count('POST', '/prompt_async'), before + 1);
     } finally {
       timeout.removeEventListener('abort', reject);
@@ -757,12 +799,12 @@ run('OpenCode late evidence settles the stored task through its original fence',
   const before = count('POST', '/prompt_async');
   const { value } = await submit('late-state-no-reader', 'recover an exact native completion');
   assert.equal(value.result.state, 'UNKNOWN');
-  assert.equal(value.result.unknown_origin.phase, 'submit');
-  assert.equal(value.result.unknown_origin.window, 'opencode_ack');
-  const report = await good('read', 'list_task_unknown_sources', { app });
+  assert.equal(nativeOperationResult(readOperationRecord, value).unknown_origin.phase, 'submit');
+  assert.equal(nativeOperationResult(readOperationRecord, value).unknown_origin.window, 'opencode_ack');
+  const report = await good('internal-read', 'list_task_unknown_sources', { app });
   assert.equal(report.state_source, 'task_ledger');
   assert(report.sources.some(row => row.app === app && row.phase === 'submit' && row.window === 'opencode_ack'));
   const state = await expect(() => stored(value.task_id), row => row.state === 'COMPLETED');
-  assert.equal(state.native_message_id, value.result.dispatch_boundary.message_id);
+  assert.equal(state.native_message_id, nativeOperationResult(readOperationRecord, value).dispatch_boundary.message_id);
   assert.equal(count('POST', '/prompt_async'), before + 1);
 });

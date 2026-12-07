@@ -7,14 +7,15 @@
 - 2026-12-06 13:21:15 UTC 切版已确认。`remote-agent.service` 正常，PID 2943146，NRestarts=0，3939 HTTP 正常，现有 ChatGPT MCP 连接已返回 API v2、单个 text 字段。切换前全部执行器占用为 0，热账本前后均为 COMPLETED=288 / FAILED=44 / UNKNOWN=19 / CANCELLED=36；不删除历史或 UNKNOWN。切版时未派发原生任务。当时未 push、未同步其他机器。
 - 本轮增量交付目录 `/home/lihe/atest/ra-v602-mcp-v2-delivery-JR6cIg/`：`deployment.json`、`forward.patch`（SHA-256 `b5ea3e5a502f63277d974ef109d4b24f6cdd0899fede6daa55c21187bb399e29`）、`rollback.patch`（`ca5ac63a3ff0bc2e46ab4711d46e4574dc9de30b32e496bacb5186098dc2625d`）、原正式 HANDOFF 备份。独立部署日志和状态备份 `/home/lihe/.agent-remote/deploy/release-VNuIFz/`，`switch.log` 已写入 CONFIRMED；静态检查全部通过，正反向补丁已验证。原 v600→v602 交付仍保留于 `/home/lihe/atest/ra-v602-delivery/` 和 `/home/lihe/.agent-remote/deploy/release-93NNMk/`。
 
-## 当前候选（MCP Action API v3 收官）
+## 当前候选（MCP Action API v3）
 
-- 工作树 `/home/lihe/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`。冻结实现 `fee8b299f72fa25819f84df8a01b2b4b0b468336`，本轮基线 `4ca832d0`。PWA v602，候选 MCP Action API v3。正式仍使用上节源码与 v2。
-- 产品 `801a3fc631f64954063e7394087b6bc09c75bb92e149a18be1a6cc594ec0f02f`，QA `29041563d1c9489cbbf5f9a83659350ae5ec6bb02f48bfa06f72cb95253dd6be`，回归套件 `a3b0fde678c3be188c934de6676fc774b844ad89054e23a8f3907221b8784e16`。
-- 绝对和相对路径统一，调用方稳定写入 ID，沿已有任务自动定位续接。终态输出预览与纯回执恢复，常用状态的条件读取，派发 readiness 与席位组合，以及通过现有签名 Hub 的授权 Peer 寻址均完成。会话摘要归入 `read_session`，移除内部留存统计的 MCP 入口。
-- 静态和架构门禁全过，离线回归 764 PASS / 0 FAIL / 2 既有 SKIP。真实隔离 Codex App Server 44 项通过，三次原生 turn 共用一条线程，第三次仅凭原任务 ID 续接。真实 Codex Controller 同权限两侧都完成验证与文件保存，各 11 次调用。SDK 同目标 15→12 次调用，响应 17,218→12,230 B，真实 Agent 测量另见专项。
-- 真实物理 Hub／Peer 缺独立授权测试拓扑，MCP 二进制直传入口待接入双端工作区授权。Claude NUC Haiku、正式 Fusion、候选 ChatGPT／Work 目录和 Windows 实机未验证。目标 Work 平台订阅入口仍缺证据。
-- 专用测试线程已归档，隔离订阅、Relay 和 App Server 已清理。正式目录与中继未变，未切版、未同步、未 push。本轮专项停止。 [现行 MCP 契约](docs/integrations/ra-mcp.md) · [专项报告](docs/repair/v602-mcp-closeout.md) · [证据](_shots/v602-mcp-closeout-20261207/) · [上一轮候选经验](docs/repair/v602-experience.md)
+- 工作树 `/home/lihe/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`。本轮 v3-before 为 `35740bd24048faf795813391f5eaba0b7d19a719`，v3-final 以此分支收官提交和下方冻结材料为准。PWA v602，MCP Action API v3。
+- 产品 `d22396d1beaef3bf283daa69282d7726d753dd8518e07ec72785ef5c27106c36`，QA `fe6df7df46806913938a08ba8c657ee049a694c8baa7ad70fda49802b2f91bac`，回归 `a94bbaf8f6459dd8ee457eca6b77272430d47495da97219a2a9b50b25649fdf5`。
+- Agent 通过 submit/retry 直接派发，按任务 ID 续接，写操作只接收稳定的 `client_request_id`。会话信息按所需视图读取。通过原回执同时查看历史操作和当前任务、已确认原生观察或传输证据。内部创建、启动、对账、席位和诊断能力继续服务其他入口。
+- `transfer_file` 使用现有 Hub/Peer 文件通道，双端授权、同一传输身份、原检查点、摘要和条件发布。Linux 独立 Relay＋HTTPS Hub 的故障与续传验证通过。Windows 实机、物理多机和其他宿主验收分开记录。
+- 全量离线 782 PASS／0 FAIL／2 既有 SKIP，静态与架构通过。隔离真实 Codex App Server 46/46。真实 Controller 3/3→3/3，合计 MCP 调用 21→20；文件和恢复减少，派发 8→11。SDK 同目标回包 14,653→11,262 B。
+- 已校验基于正式 v2 的正反补丁及隔离回退。等待正式切版授权。候选 ChatGPT 目录、物理 Peer、NUC Claude Haiku、Fusion 多 Worker、Work webhook 唤醒及续派均需各自的真实验收。正式 3939、源码差异与服务启动记录保持。本轮未切版、未同步、未 push。
+- [现行 MCP 契约](docs/integrations/ra-mcp.md) · [专项报告](docs/repair/v602-mcp-closeout.md) · [冻结与测试证据](_shots/v602-mcp-agent-final-20261207/) · [统一切版材料](_shots/v602-mcp-agent-final-20261207/release/)
 
 ## 既有部署与审计证据
 

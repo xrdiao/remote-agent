@@ -1,3 +1,4 @@
+import { internalMcpPacket } from './fixtures/internal-mcp.mjs';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -198,6 +199,7 @@ const { getAgent, getFusionProvider, getTaskAdapter } = await load('server/agent
 const { FusionRunner } = await load('server/fusion/runner.mjs');
 const { fusionState, fusionProject, newFusionRun } = await load('server/fusion/state.mjs');
 const { dispatchCompact } = await load('server/integrations/ra-mcp/compact.mjs');
+const { runTool } = await load('server/integrations/ra-mcp/tools.mjs');
 const { pendingOutboundEvents, getStoredTask } = await load('server/integrations/ra-mcp/tasks.mjs');
 const { connectNativeTaskSignals } = await load('server/agent/native-task-signals.mjs');
 const { addDevice } = await load('lib/auth.mjs');
@@ -215,7 +217,8 @@ test.after(() => {
 async function call(side, action, params) {
   if (side === 'control' && params.operation_id === undefined && params.client_request_id === undefined)
     params = { ...params, client_request_id: randomUUID() };
-  const packet = await dispatchCompact(grant, 'ra_' + side, { action, params });
+  const packet = side.startsWith('internal-') ? await internalMcpPacket(runTool, grant, side, action, params)
+    : await dispatchCompact(grant, 'ra_' + side, { action, params });
   return { error: packet.isError, value: JSON.parse(packet.content[0].text) };
 }
 async function ok(...args) {
@@ -256,7 +259,7 @@ test('sixth production Registry loads two address forms, exact signal scope and 
       window_id: 'foreign-window', thread_id: 'same-native-id-1', client_request_id: 'invalid-address' });
     assert(invalid.error);
     assert.equal(sends.length, 0);
-    const sdk = await submit('sixth-sdk', { new_session: true });
+    const sdk = await submit('sixth-sdk', { session_policy: 'new' });
     const api = await submit('sixth-api', { window_id: windowId });
     assert.equal(sdk.state, 'ACKNOWLEDGED');
     assert.equal(api.state, 'ACKNOWLEDGED');
@@ -266,13 +269,13 @@ test('sixth production Registry loads two address forms, exact signal scope and 
     const apiRow = sessions.get(nativeKey({ threadId: raw, transportId: apiId }));
     assert.equal((await ok('read', 'read_session', sdkAddress(raw))).messages[0].text, sdkId);
     assert.equal((await ok('read', 'read_session', apiAddress(raw))).messages[0].text, apiId);
-    assert.equal((await ok('read', 'read_session_setting', { ...sdkAddress(raw), kind: 'model' })).source, sdkId);
+    assert.equal((await ok('read', 'read_session', { view: 'settings', ...sdkAddress(raw), kind: 'model' })).source, sdkId);
     assert.equal((await ok('control', 'set_session_setting', { ...sdkAddress(raw), kind: 'model', value: 'fixture' })).state, 'CONFIRMED');
     const catalog = await ok('read', 'list_app_capabilities', {});
     assert(catalog.apps[app].available && catalog.ready);
-    assert((await ok('read', 'list_agents', {})).agents.some(agent => agent.app === app && agent.ready));
+    assert((await ok('internal-read', 'list_agents', {})).agents.some(agent => agent.app === app && agent.ready));
     assert.equal((await ok('read','list_sessions',{app})).sessions.length, 2);
-    const capacity = (await ok('read','list_dispatch_capacity',{app, detail: true})).capacity[0];
+    const capacity = (await ok('internal-read','list_dispatch_capacity',{app, detail: true})).capacity[0];
     assert.equal(capacity.in_use, 2);
     assert.equal(capacity.holders.flatMap(group => group.entries).filter(holder => holder.thread_id === raw).length, 2);
 
@@ -309,7 +312,7 @@ test('sixth production Registry loads two address forms, exact signal scope and 
     assert(queued.result.native_queued);
     assert(!queued.result.native_message_id);
     const queueId = queued.result.native_queue_id;
-    assert.deepEqual((await ok('read','read_session_queue',sdkAddress(raw))).queued, [queueId]);
+    assert.deepEqual((await ok('read','read_session',{ ...sdkAddress(raw), view: 'queue' })).queued, [queueId]);
     const turn = sdkRow.turns.get(queued.task_id);
     Object.assign(turn, { promoted:true, wrongQueue:true, state:'running', messageId:'promoted-message', turnId:0 });
     signal(sdkRow, { nativeQueueId:queueId, nativeRequestId:queued.task_id });

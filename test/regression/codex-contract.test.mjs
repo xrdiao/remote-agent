@@ -1,4 +1,4 @@
-import { receiptTask } from '../../lib/mcp-tool-result.mjs';
+import { internalMcpPacket, nativeOperationResult } from './fixtures/internal-mcp.mjs';
 import { taskWrites } from '../../server/integrations/ra-mcp/result-view.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -135,6 +135,9 @@ registerHooks({load(url,ctx,next){
   return {...result,source:String(result.source).replace(patch[1],patch[1].endsWith(';') ? patch[2] : patch[1]+'\n  '+patch[2])};
 }});
 const { dispatchCompact }=await import('../../server/integrations/ra-mcp/compact.mjs');
+const nativeTaskReceipt = wire => ({ ...nativeOperationResult(readOperationRecord, wire), task_id: wire.task_id });
+const { readOperationRecord }=await import('../../server/integrations/ra-mcp/operation-archive.mjs');
+const { runTool }=await import('../../server/integrations/ra-mcp/tools.mjs');
 const { CodexState }=await import('../../server/drivers/codex/app-server/state.mjs');
 const { CodexClient }=await import('../../server/drivers/codex/app-server/client.mjs');
 const { readCodexBackendTaskProgress, prepareCodexBackendInteraction, cancelExactCodexBackendTurn }=await import('../../server/drivers/codex/task/task-native.mjs');
@@ -206,11 +209,13 @@ async function rpc(side,action,params){
   if (side === 'control' && params.operation_id === undefined && params.client_request_id === undefined)
     params = { ...params, client_request_id: randomUUID() };
   if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
-  const packet=await dispatchCompact(grant,'ra_'+side,{action,params});
+  const packet=side.startsWith('internal-') ? await internalMcpPacket(runTool, grant, side, action, params)
+    : await dispatchCompact(grant,'ra_'+side,{action,params});
   return {bad:!!packet.isError,value:JSON.parse(packet.content[0].text)};
 }
 async function good(...args){const {bad,value}=await rpc(...args);assert(!bad,args[1]+' '+JSON.stringify(value));return value;}
-const get=task_id=>good('read','get_task',{task_id, detail: true});
+// Assert exact native evidence from the internal fresh read.
+const get=task_id=>good('internal-read','get_task',{task_id});
 const submit=(client_request_id,prompt,more={})=>rpc('control','submit_task',{
   app,project_path:project,prompt,window_id,approval_mode:'ask',client_request_id,...more});
 function run(name,work){test(name,async()=>{
@@ -384,7 +389,7 @@ run('new MCP Codex tasks default to confirmed approve_for_me and preserve native
     scenario.approvalSettings=settings;
     const id='approval-default-'+name;
     const { bad, value }=await submit(id,'use default reviewer',{approval_mode:undefined});
-    const task=receiptTask(value);
+    const task=nativeTaskReceipt(value);
     // B2 correction: omitted Codex mode now resolves to approve_for_me and is subject to native confirmation.
     assert.equal(task.requested_approval_mode,'approve_for_me');
     const approval=task.approval_initialization;
@@ -420,11 +425,11 @@ run('B2 correction: Codex create and start without a mode confirms approve_for_m
   scenario.approvalSettings=nativeSettings;
   scenario.approvalUpdate='apply';
   const sends=commands.length, updates=approvalUpdates.length;
-  const staged=await good('control','create_task',{app,project_path:project,prompt:'use default reviewer',window_id,session_policy:'new'});
+  const staged=await good('internal-control','create_task',{app,project_path:project,prompt:'use default reviewer',window_id,session_policy:'new'});
   const taskId=staged.task_id;
   assert.equal(commands.length,sends);
-  const started=await good('control','start_task',{task_id:taskId,client_request_id:'b2-default-staged-start'});
-  const task=receiptTask(started);
+  const started=await good('internal-control','start_task',{task_id:taskId,client_request_id:'b2-default-staged-start'});
+  const task=nativeTaskReceipt(started);
   assert.equal(task.state,'ACKNOWLEDGED');
   assert.equal(task.task_id,taskId);
   assert.equal(task.requested_approval_mode,'approve_for_me');
@@ -436,7 +441,7 @@ run('B2 correction: Codex create and start without a mode confirms approve_for_m
   assert.equal(local.approvalPolicy,nativeSettings.approvalPolicy);
   assert.deepEqual(local.sandboxPolicy,nativeSettings.sandboxPolicy);
   assert.equal(commands.length,sends+1);
-  const duplicate=await good('control','start_task',{task_id:taskId,client_request_id:'b2-default-staged-start'});
+  const duplicate=await good('internal-control','start_task',{task_id:taskId,client_request_id:'b2-default-staged-start'});
   assert.equal(duplicate.task_id,taskId);
   assert.equal(commands.length,sends+1);
   assert.equal(approvalUpdates.length,updates+1);
@@ -449,12 +454,12 @@ run('explicit Codex approval must be supported before a new task can send',async
   scenario.approvalSettings={approvalPolicy:'untrusted',sandboxPolicy:{type:'workspaceWrite'},approvalsReviewer:'user'};
   const { bad, value }=await submit('approval-explicit-unsupported','do not send',{approval_mode:'approve_for_me'});
   assert(bad,JSON.stringify(value));
-  const task=receiptTask(value);
+  const task=nativeTaskReceipt(value);
   assert.equal(task.state,'FAILED');
   assert.deepEqual(task.approval_initialization,{thread_id:task.thread_id,requested:'approve_for_me',actual:'ask',
     state:'blocked',reason:'native_approval_policy_does_not_support_review'});
   assert.equal(commands.length,writes);
-  const confirmed=receiptTask((await submit('approval-explicit-ask','send in ask mode')).value);
+  const confirmed=nativeTaskReceipt((await submit('approval-explicit-ask','send in ask mode')).value);
   assert.equal(confirmed.state,'ACKNOWLEDGED');
   assert.deepEqual(confirmed.approval_initialization,{thread_id:confirmed.thread_id,requested:'ask',actual:'ask',state:'confirmed'});
   assert.equal(commands.length,writes+1);
@@ -467,14 +472,14 @@ run('explicit Codex reviewer changes require native confirmation and preserve sa
   scenario.approvalUpdate='reject';
   const { bad, value }=await submit('approval-update-rejected','do not send',{approval_mode:'approve_for_me'});
   assert(bad,JSON.stringify(value));
-  const rejected=receiptTask(value);
+  const rejected=nativeTaskReceipt(value);
   assert.equal(rejected.state,'FAILED');
   assert.deepEqual(rejected.approval_initialization,{thread_id:rejected.thread_id,requested:'approve_for_me',actual:'ask',
     state:'blocked',reason:'native_approval_mode_unsupported'});
   assert.equal(commands.length,writes);
 
   scenario.approvalUpdate='apply';
-  const accepted=receiptTask((await submit('approval-update-confirmed','send after confirmation',{approval_mode:'approve_for_me'})).value);
+  const accepted=nativeTaskReceipt((await submit('approval-update-confirmed','send after confirmation',{approval_mode:'approve_for_me'})).value);
   assert.equal(accepted.state,'ACKNOWLEDGED');
   assert.deepEqual(accepted.approval_initialization,{thread_id:accepted.thread_id,requested:'approve_for_me',
     actual:'approve_for_me',state:'confirmed'});
@@ -491,12 +496,12 @@ run('explicit Codex reviewer changes require native confirmation and preserve sa
 run('Default remains native and Plan question id 0 resolves on exact App Server connection',async()=>{
   assert.notEqual(getTaskAdapter(app),getAgent(app).ui.adapter);
   assert.notEqual(getTaskAdapter(app),getFusionProvider(app,'backend'));
-  const normal=receiptTask((await submit('default-turn','no native question in this fixture')).value);
+  const normal=nativeTaskReceipt((await submit('default-turn','no native question in this fixture')).value);
   assert.equal(commands.at(-1).mode,'default');
   finish(normal.thread_id);
   assert.equal((await get(normal.task_id)).state,'COMPLETED');
   scenario.mode='plan';
-  const plan=receiptTask((await submit('plan-question','choose in plan',{exclusive_approval:true})).value);
+  const plan=nativeTaskReceipt((await submit('plan-question','choose in plan',{exclusive_approval:true})).value);
   assert.equal(commands.at(-1).mode,'plan');
   request(plan,'item/tool/requestUserInput',questionParams);
   const waiting=await get(plan.task_id);
@@ -505,7 +510,7 @@ run('Default remains native and Plan question id 0 resolves on exact App Server 
   const count=replies.length;
   const outsider=await dispatchCompact({...grant,client:'other-controller'},'ra_control',{
     action:'approve_task',params:{task_id:plan.task_id,kind:'question',request_id:waiting.pending.id,
-      decision:'once',answers_json:'[["Blue"]]'},
+      decision:'once',answers_json:'[["Blue"]]',client_request_id:'answer-outsider'},
   });
   assert(outsider.isError);
   assert.equal(replies.length,count);
@@ -527,7 +532,7 @@ run('Default remains native and Plan question id 0 resolves on exact App Server 
 });
 
 run('Codex with a lost writer reports that the original approval cannot be answered',async()=>{
-  const ack=receiptTask((await submit('lost-writer','fixture command')).value);
+  const ack=nativeTaskReceipt((await submit('lost-writer','fixture command')).value);
   request(ack,'item/commandExecution/requestApproval',commandParams);
   const waiting=await get(ack.task_id);
   assert.equal(waiting.state,'WAITING');
@@ -553,7 +558,7 @@ run('Codex with a lost writer reports that the original approval cannot be answe
 });
 
 run('Default command permission id 0 sends accept once and retains item identity',async()=>{
-  const ack=receiptTask((await submit('default-approve','fixture command')).value);
+  const ack=nativeTaskReceipt((await submit('default-approve','fixture command')).value);
   const active=last(ack.thread_id), user=active.items[0];
   assert.notEqual(user.id,user.clientId);
   assert.equal(ack.native_message_id,ack.thread_id+':user-message:'+user.clientId);
@@ -723,7 +728,7 @@ run('exact Codex cancel uses the submitted directory when the enclosing Git scop
 });
 
 run('exact interruption refuses a replacement turn and keeps App Server as the only writer route',async()=>{
-  const ack=receiptTask((await submit('cancel','bound waiting turn')).value);
+  const ack=nativeTaskReceipt((await submit('cancel','bound waiting turn')).value);
   const id=ack.thread_id, prior=last(id);
   const stored=ledger().find(row=>row.task_id===ack.task_id);
   const preflight=await routes.cancelNativeTask(device,stored,{checkOnly:true,auth});
@@ -746,7 +751,7 @@ run('compact exact follow-up sends only after the native writer is acquired and 
   scenario.ownerLive=true;
   backend.writers.delete(id);
   const args={app,window_id,thread_id:id,message:'same native thread',when:'idle'};
-  const send=operation_id=>rpc('control','send_message',{...args,operation_id});
+  const send=client_request_id=>rpc('control','send_message',{...args,client_request_id});
   const before=commands.length;
   const first=await send(randomUUID());
   assert.equal(first.value.state,'FAILED',JSON.stringify(first.value));
@@ -769,7 +774,7 @@ run('an exact Codex backend send leaves desktop writer contention to the App Ser
   scenario.acquisitions=0;
   scenario.desktopOwner=true;
   backend.writers.delete(id);
-  const send=()=>rpc('control','send_message',{app,window_id,thread_id:id,message:'backend binding',operation_id:randomUUID()});
+  const send=()=>rpc('control','send_message',{app,window_id,thread_id:id,message:'backend binding',client_request_id:randomUUID()});
   const before=commands.length;
   scenario.ownerLive=true;
   assert.equal((await send()).value.state,'FAILED');
@@ -855,7 +860,7 @@ run('persisted steer turn mismatch prevents any recovery writer acquisition', as
 
 run('cold task read resumes an unloaded Codex thread only for the original turn', async () => {
   const thread_id = add();
-  const result = receiptTask(await good('control', 'submit_task', { app, window_id, thread_id, project_path: project,
+  const result = nativeTaskReceipt(await good('control', 'submit_task', { app, window_id, thread_id, project_path: project,
     client_request_id: 'cold-recovery', prompt: 'recover the original turn' }));
   assert.equal(result.state, 'ACKNOWLEDGED', JSON.stringify(result));
   assert.equal(result.thread_id, thread_id);
@@ -905,7 +910,7 @@ run('cold task read resumes an unloaded Codex thread only for the original turn'
 
 run('app-server disconnect automatically reattaches the original Codex turn and observes its completion', async () => {
   const thread_id = add();
-  const result = receiptTask(await good('control', 'submit_task', { app, window_id, thread_id, project_path: project,
+  const result = nativeTaskReceipt(await good('control', 'submit_task', { app, window_id, thread_id, project_path: project,
     client_request_id: 'disconnect-recovery', prompt: 'keep tracking this turn' }));
   assert.equal(result.state, 'ACKNOWLEDGED');
   assert.equal(result.thread_id, thread_id);
@@ -966,7 +971,7 @@ run('app-server disconnect automatically reattaches the original Codex turn and 
 run('MCP Codex model settings only write an advertised choice and read it back for the same thread', async () => {
   scenario.modelSettings = true;
   const thread_id = add(), target = { app, window_id, thread_id, kind: 'model' };
-  assert.equal((await good('read', 'read_session_setting', target)).items.find(row => row.checked).value, 'fixture');
+  assert.equal((await good('read', 'read_session', { ...target, view: 'settings' })).items.find(row => row.checked).value, 'fixture');
   const start = commands.length;
   assert((await rpc('control', 'set_session_setting', { ...target, value: 'unknown-model' })).bad);
   assert.equal(commands.length, start);
@@ -974,14 +979,14 @@ run('MCP Codex model settings only write an advertised choice and read it back f
   assert.equal(updated.result.state, 'CONFIRMED');
   assert.equal(updated.result.applies_to, 'next_submission');
   assert.deepEqual(commands.slice(start), [{ method: 'thread/settings/update', threadId: thread_id, model: 'replacement' }]);
-  assert.equal((await good('read', 'read_session_setting', target)).items.find(row => row.checked).value, 'replacement');
+  assert.equal((await good('read', 'read_session', { ...target, view: 'settings' })).items.find(row => row.checked).value, 'replacement');
 });
 
 run('Codex turn/completed settles requested interruption without readback or an event subscriber', async () => {
   const thread_id = add();
   const { value: started } = await submit('cancel-event', 'wait for native interruption event', { thread_id });
   assert.equal(started.state, 'ACKNOWLEDGED');
-  const task = receiptTask(started);
+  const task = nativeTaskReceipt(started);
   scenario.deferCancellation = true;
   const stop = connectNativeTaskSignals(backend, { subscribe: () => () => {} });
   const commandsBefore = commands.length;

@@ -1,13 +1,12 @@
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
-import { hubToolDefinitions, describeActions, fieldFeedback, forwardedParameterFailure, hasControl, hasRead, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
+import { hubToolDefinitions, describeActions, fieldFeedback, forwardedParameterFailure, hasControl, hasRead, needsPathIdentity, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
 import { collectClusterNodes, RESOURCE_QUERY_TIMEOUT_MS, unpackResourcePacket } from '../integrations/ra-mcp/cluster-overview.mjs';
 import { allowsPeerTool, hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown,
-  validComputerId, validHubRequestId, validOperationId, validPeerInvocation } from './protocol.mjs';
+  validComputerId, validOperationId, validPeerInvocation } from './protocol.mjs';
 
 export { hubToolDefinitions };
 
 const actionSets = new Map(hubToolDefinitions.map(tool => [tool.name, new Set(tool.inputSchema.properties.action.enum)]));
-const allowsControlAction = action => actionSets.get('ra_control').has(action);
 
 function generatedOperationId(result, action) {
   const receipt = toolPayload(result);
@@ -19,7 +18,7 @@ export function createHubRouter(store, connection) {
     return { computer_id: id, name: label, online: Boolean(peer),
       ...(peer ? { capabilities: hasControl(scope) ? peer.capabilities : { ...peer.capabilities, ra_control: [] } } : {}) };
   });
-  const dispatch = async (access, name, envelope, { authorized, signal, fromPeer = false } = {}) => {
+  const dispatch = async (access, name, envelope, { authorized, signal, fromPeer = false, fromComputer } = {}) => {
     const reading = name === 'ra_read';
     if (!actionSets.get(name)?.has(envelope?.action)) {
       const correct_tool = name === 'ra_read' ? 'ra_control' : 'ra_read';
@@ -58,11 +57,8 @@ export function createHubRouter(store, connection) {
     const request = params.client_request_id;
     let prior, reservation;
     if (!reading || action === 'operation_status') {
-      const failure = forwardedParameterFailure(action, params, allowsControlAction);
+      const failure = forwardedParameterFailure(action, params);
       if (failure) return failure;
-      if (!reading && ((operation === undefined && request === undefined)
-          || (operation !== undefined && !validOperationId(operation))
-          || (request !== undefined && !validHubRequestId(request)))) return packet({ error: 'operation_id_required' });
       if (reading) {
         prior = store.findOperation(computer, receiptClient, params.action, operation, request);
         if (!prior) return unknown(operation);
@@ -74,11 +70,28 @@ export function createHubRouter(store, connection) {
       return packet({ error: 'peer_target_control_unavailable' });
     if (fromPeer && !reading && peer && !peer.capabilities.ra_control.includes(action))
       return packet({ error: 'unsupported_tool_action' });
+    const actor = { client, scope: access.scope, ...(fromPeer ? { kind: 'peer', computer_id: fromComputer } : { oauth_client: access.client }) };
+    let canonicalInput;
+    if (!reading && needsPathIdentity(action, params)) {
+      const existing = store.findOperation(computer, receiptClient, action, undefined, request);
+      if (!peer || peer.busy()) return existing ? unknown(existing.op) : packet({ error: peer ? 'device_busy' : 'device_offline' });
+      if (!peer.capabilities[name]?.includes(action)) return packet({ error: 'unsupported_tool_action' });
+      if (!peer.capabilities.canonical_write) return packet({ error: 'target_contract_refresh_required' });
+      const preflight = await peer.request({ type: 'canonical_write', tool: name, arguments: { action, params } }, actor, 'invoke', signal);
+      if (!authorized() || !preflight || connection(computer) !== peer)
+        return existing ? unknown(existing.op) : packet({ error: 'device_disconnected' });
+      if (preflight.result?.isError) return preflight.result;
+      if (preflight.error) return existing ? unknown(existing.op) : packet({ error: preflight.error });
+      canonicalInput = preflight.canonical_input;
+      if (typeof canonicalInput !== 'string' || !/^[a-f0-9]{64}$/.test(canonicalInput))
+        return existing ? unknown(existing.op) : packet({ error: 'target_contract_refresh_required' });
+    }
     if (!reading) {
       try {
         const canDispatch = peer && !peer.busy() && peer.capabilities[name]?.includes(action);
         const { detail, ...operationParams } = params;
-        const reserved = store.reserve(computer, receiptClient, action, operation, request, operationParams, Boolean(canDispatch));
+        const intent = canonicalInput ? { canonical_input: canonicalInput } : operationParams;
+        const reserved = store.reserve(computer, receiptClient, action, undefined, request, intent, Boolean(canDispatch));
         if (reserved?.fresh) reservation = reserved.row;
         else prior = reserved?.row;
       } catch (error) {
@@ -94,14 +107,14 @@ export function createHubRouter(store, connection) {
     const frame = prior
       ? { type: 'receipt', ...(prior.op ? { operation_id: prior.op } : { action: prior.action, client_request_id: request }),
         ...(params.detail !== undefined && { detail: params.detail }) }
-      : { type: 'call', tool: name, arguments: { action, params } };
+      : { type: 'call', tool: name, arguments: { action, params }, ...(canonicalInput && { canonical_input: canonicalInput }) };
     if (fromPeer && !authorized()) return !reading || prior ? unknown(operation) : packet({ error: 'authentication_required' });
     let resourceSignal;
     if (action === 'get_host_resources') {
       const deadline = AbortSignal.timeout(RESOURCE_QUERY_TIMEOUT_MS);
       resourceSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
     }
-    const response = await peer.request(frame, { client, scope: access.scope, ...(fromPeer && { kind: 'peer' }) }, 'invoke', resourceSignal);
+    const response = await peer.request(frame, actor, 'invoke', resourceSignal);
     if (!authorized()) return !reading || prior ? unknown(operation) : packet({ error: 'authentication_required' });
     if (action === 'get_host_resources' && !response)
       return packet({ error: connection(computer) ? 'timeout' : 'device_offline' });
@@ -120,6 +133,12 @@ export function createHubRouter(store, connection) {
         }
       }
     } catch { return unknown(operation); }
+    const payload = toolPayload(response.result);
+    if (payload?.next_call?.arguments) {
+      const { next_call } = payload;
+      return packet({ ...payload, next_call: { ...next_call,
+        arguments: { ...next_call.arguments, computer_id: computer } } });
+    }
     return response.result ?? packet({ error: 'device_request_rejected' });
   };
   const dispatchPeer = (source, invocation, connected) => {
@@ -132,7 +151,7 @@ export function createHubRouter(store, connection) {
     const authorized = () => connected() && store.peerGrant(source.id, computer_id)?.scope === scope;
     // Re-enrolling the same computer ID with a different key starts a new receipt namespace.
     const client = hubDigest(JSON.stringify(['ra-hub-peer-v1', source.id, source.key])).slice(0, 32);
-    return dispatch({ device: { id: client }, scope }, tool, { computer_id, action, params }, { authorized, fromPeer: true });
+    return dispatch({ device: { id: client }, scope }, tool, { computer_id, action, params }, { authorized, fromPeer: true, fromComputer: source.id });
   };
   return { deviceList, dispatch, dispatchPeer };
 }

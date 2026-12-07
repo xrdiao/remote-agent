@@ -22,7 +22,7 @@
 - 自动开发容量按设备 + app 各自计数，默认各 3（用户可调整）；同 app 的 MCP/Fusion 跨项目共享且公平，不设整机共享上限。浏览器 worker 独立于开发容量。
 - 已授权的待派任务保留执行意图和原 task ID，容量释放自动补位。区分 create-only、submit/start、原生 queue 与 RA 等待。ACK、原生终态、业务验收分开。UNKNOWN 沿原 ID 保留审计，不重发、不伪造终态，不占自动开发容量、不阻塞排队补位。热账本中已有可信原生请求绑定的 UNKNOWN 可以后台只读核实终态。证据不足时维持 UNKNOWN，留待人工对账。真实在途占用只由 RUNNING/WAITING/ACKNOWLEDGED 等明确原生状态表示。原生给出明确失败证据时直接记 FAILED 并保留原生错误。
 - MCP 新建 Codex 会话未传 approval_mode 时默认 approve_for_me，显式 ask 优先；复用会话保留原生设置。Codex 后台必须原生确认有效模式，确认失败才阻止发送，不修改原生 sandbox 或 approvalPolicy。Cursor、Devin、OpenCode 及无模式确认能力的传输沿用原生默认继续创建，approval_initialization 报 native_default、actual=null 及原因。
-- 设置参数用原生取值，以 `read_session_setting` 读到的 value 为准。
+- 设置参数用原生取值，以 `read_session(view:"settings")` 读到的 value 为准。
 
 ## 主控调度与交付
 - 主控每次事件或人工接续扫描整个授权范围：处理事件和停止意图、核对真实占用、合流有效成果、安全加载冻结版本、安排增量验收、补位独立可执行任务。优先实际交付；局部阻塞只影响直接依赖该故障的软件、功能或资源，记录恢复条件，其他工作继续。单个 Agent 不健康不得作为全局加载门禁。不制造任务、不无限等待。
@@ -57,4 +57,4 @@
 ## 验收入口
 - 离线：`npm run test:regression`（隔离 HOME，见 `test/regression/README.md`）；`node scripts/check.mjs --only …`。
 - 实机：`npm test` 即 `npm run qa:browser`，按受影响软件/功能选择，见 `scripts/browser-tests/README.md`；MCP 入口用 `ra_read`/`ra_control` 对隔离项目操作。不以静态、模拟、ACK 或单一入口代替真实全链路。
-- MCP 效率评估保留正常工具发现条件下的真实 Agent 调用轨迹，以任务结果和原始证据验收，接受合法的等价调用方式。脚本最优路径、函数投影字节、HTTP 字节和宿主实际 token 分别报告；基础设施故障与产品失败分开保留。直连本机省略目标 ID，直连转发仅使用通过已配对 Hub 发现且授权的 Peer。控制动作由调用方提供稳定请求身份。回执查询读取原操作和关联账本，原生对账沿原身份显式执行。
+- MCP 效率评估保留正常工具发现条件下的真实 Agent 调用轨迹，以任务结果和原始证据验收，接受合法的等价调用方式。脚本最优路径、函数投影字节、HTTP 字节和宿主实际 token 分别报告；基础设施故障与产品失败分开保留。直连本机省略目标 ID，直连转发仅使用通过已配对 Hub 发现且授权的 Peer。公开写操作以调用方的稳定 client_request_id 绑定。回执查询读取原操作、关联任务及已确认的原生或传输证据。公开 MCP 只包含 Agent 业务操作，内部编排、统计和调试由内部接口承担。跨机文件使用授权 Hub 传输和双端工作区核验，原传输身份在续传时保持。

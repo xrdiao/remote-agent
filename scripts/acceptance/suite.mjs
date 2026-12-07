@@ -17,7 +17,6 @@ const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('
 export function identity(run, app, label) {
   const hash = sha([run, app, label]);
   return {
-    operation_id: [hash.slice(0, 8), hash.slice(8, 12), '5' + hash.slice(13, 16), '8' + hash.slice(17, 20), hash.slice(20, 32)].join('-'),
     client_request_id: 'ra-accept:' + run + ':' + hash.slice(0, 20),
     marker: 'RA_ACCEPT_' + app.toUpperCase() + '_' + hash.slice(0, 12).toUpperCase(),
   };
@@ -28,7 +27,7 @@ const need = (condition, code) => { if (!condition) throw Error(code); };
 const block = (condition, code) => { if (!condition) throw new Blocked(code); };
 const reason = (row, fallback) => row?.error || row?.reason || row?.note || fallback;
 const keys = ['operation_id', 'task_id', 'app', 'state', 'reason', 'error', 'note', 'window_id', 'thread_id', 'project',
-  'native_message_id', 'native_turn_id', 'native_result_id', 'native_queue_id', 'approval_initialization', 'native_creation',
+  'native_message_id', 'native_turn_id', 'native_result_id', 'native_queue_id', 'approval_initialization', 'sessionRoute',
   'approval_response', 'cancel_requested', 'cancel_acknowledged', 'cancel_waiting', 'occupancy_release', 'history_status',
   'state_source', 'fresh', 'state_observed_at', 'waiting_reason', 'native_submit_observation', 'value', 'kind', 'archived', 'ok',
   'transport', 'route_reason', 'status_known'];
@@ -85,7 +84,12 @@ export function matchHistory(rows, expected) {
 }
 
 export function assessCapacity(row, taskIds) {
-  if (!row?.complete || row.unknown_in_use || !Array.isArray(row.holders)) return 'capacity_observation_incomplete';
+  if (!row?.complete || row.unknown_in_use) return 'capacity_observation_incomplete';
+  if (!Array.isArray(row.holders)) {
+    if (!Number.isInteger(row.in_use) || !Number.isInteger(row.limit)
+        || row.remaining_slots !== Math.max(0, row.limit - row.in_use)) return 'capacity_count_mismatch';
+    return row.in_use === 0 ? '' : 'dispatch_slots_in_use';
+  }
   if (!Number.isInteger(row.in_use) || row.in_use !== row.holders.length
       || row.remaining_slots !== Math.max(0, row.limit - row.in_use)) return 'capacity_count_mismatch';
   for (const group of row.holders) {
@@ -138,40 +142,45 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
     }
   }
   async function control(app, label, action, params) {
-    const { operation_id, client_request_id } = identity(report.run_id, app, label);
-    const request = { ...params, operation_id, client_request_id };
+    const { client_request_id } = identity(report.run_id, app, label);
+    const request = { ...params, client_request_id };
     const signature = sha([action, request]);
-    const existing = journal.operations[operation_id];
+    const existing = journal.operations[client_request_id];
     if (existing) need(existing.signature === signature, 'stable_operation_input_changed');
-    else {
-      journal.operations[operation_id] = { action, signature, app, label, client_request_id };
+    const entry = existing || { action, signature, app, label, client_request_id };
+    if (!existing) {
+      journal.operations[client_request_id] = entry;
       await persist();
     }
     let row;
     if (!existing) {
       try { row = await transport.call('ra_control', action, request, Math.min(left(), 50_000)); }
-      catch { /* The native write may have arrived. Observe the original ID below. */ }
-      if (row) {
-        observe(action, row);
-        remember(row);
-        journal.operations[operation_id].receipt = receipt(row);
+      catch { /* An interrupted request can still have a recorded operation. */ }
+      if (row?.operation_id) {
+        entry.receipt = receipt(row);
         await persist();
       }
+      if (row) { observe(action, row); remember(row); }
     }
     if (existing || !row || row.state === 'UNKNOWN' || row.state === 'STARTED') {
+      const operation_id = entry.receipt?.operation_id;
       try {
-        const seen = await read('operation_status', { operation_id });
+        const seen = await read('operation_status', operation_id ? { operation_id } : { action, client_request_id });
         observe('operation_status', seen);
         remember(seen);
         if (!seen.mcp_error) row = seen;
-      } catch { /* Continue only if an original ID was observable. */ }
+      } catch { /* Continue only if the original operation was observable. */ }
     }
-    if (!row && existing?.receipt && existing.receipt.state !== 'UNKNOWN') row = existing.receipt;
+    if (!row && entry.receipt && entry.receipt.state !== 'UNKNOWN') row = entry.receipt;
     if (!row) {
-      observe('operation_status', { operation_id, state: 'UNKNOWN', reason: 'operation_receipt_unavailable' });
+      observe('operation_status', { state: 'UNKNOWN', reason: 'operation_receipt_unavailable' });
       throw Error('operation_receipt_unavailable');
     }
-    need(!row.operation_id || row.operation_id === operation_id, 'operation_id_mismatch');
+    if (row.operation_id) {
+      need(!entry.receipt?.operation_id || row.operation_id === entry.receipt.operation_id, 'operation_id_mismatch');
+      entry.receipt = receipt(row);
+      await persist();
+    }
     // Tool errors can still carry a durable task receipt and ID.
     return row;
   }
@@ -207,12 +216,13 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
     }
   }
   async function send(app, label, fields) {
-    const row = await control(app, label, 'submit_task', { app, project_path: notes.project, ...fields });
+    const row = await control(app, label, 'submit_task', { detail: true,
+      ...(!fields.continue_task_id && { app, project_path: notes.project }), ...fields });
     const initial = taskOf(row);
     if (!initial && (row.mcp_error && !['UNKNOWN', 'STARTED'].includes(row.state) || !row.task_id))
       value(row, 'submit_task_failed');
     need(initial || row.task_id, 'submit_task_id_missing');
-    const task = initial || await taskState(row.task_id);
+    const task = initial && initial.state !== 'COMPLETED' ? initial : await taskState(row.task_id);
     need(task.app === app && task.project === notes.project, 'task_binding_mismatch');
     if (task.state === 'FAILED' && unavailable.has(reason(task))) throw new Blocked(reason(task));
     return task;
@@ -221,7 +231,7 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
     need(row.state === 'COMPLETED', reason(row, 'unexpected_task_state_' + row.state));
     need(row.thread_id && row.native_message_id, 'native_acceptance_receipt_missing');
     if (anchor) need(sameSession(row, anchor), 'continuation_switched_session');
-    need(outputMatches(row.output, marker), 'completion_marker_mismatch');
+    need(outputMatches(row.output_preview?.preview, marker), 'completion_marker_mismatch');
     notes.markers.push({ marker, task_id: row.task_id, native_message_id: row.native_message_id,
       receipt_id_kind: row.native_submit_observation?.receipt_id_kind });
   }
@@ -245,10 +255,10 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
     return status;
   }
   const capacity = async app => {
-    const result = value(await read('list_dispatch_capacity', { app, detail: true }), 'capacity_read_failed');
+    const result = value(await read('list_tasks', { app, limit: 1, include_capacity: true }), 'capacity_read_failed');
     const row = result.capacity?.find(item => item.app === app);
-    if (!notes.receipts.length || notes.receipts.at(-1).action !== 'list_dispatch_capacity')
-      notes.receipts.push({ action: 'list_dispatch_capacity', elapsed_ms: Date.now() - notes.started });
+    if (!notes.receipts.length || notes.receipts.at(-1).action !== 'list_tasks')
+      notes.receipts.push({ action: 'list_tasks', elapsed_ms: Date.now() - notes.started });
     notes.receipts.at(-1).capacity = row;
     return row;
   };
@@ -260,7 +270,7 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
       if (!code) return;
       await delay(Math.min(left(), pollMs));
     } while (Date.now() < deadline);
-    if (code === 'capacity_observation_incomplete') throw new Blocked(code);
+    if (['capacity_observation_incomplete', 'dispatch_slots_in_use'].includes(code)) throw new Blocked(code);
     throw Error(code);
   }
 
@@ -293,7 +303,7 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
         snapshots.push(receipt(current));
       }
       await seats(app);
-      const all = value(await read('list_dispatch_capacity'), 'capacity_read_failed').capacity;
+      const all = value(await read('list_tasks', { limit: 1, include_capacity: true }), 'capacity_read_failed').capacity;
       block(all?.length && all.every(item => item.complete && !item.unknown_in_use && item.in_use === 0), 'relay_has_inflight_capacity');
       (journal.checkpoint ||= {})[app] = { boot_id: bootId, tasks: snapshots };
       return { boot_id: bootId, tasks: snapshots.map(row => [row.task_id, row.state]) };
@@ -329,8 +339,8 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
       const directory = await read('list_files', { path: relative });
       block(!directory.mcp_error && directory.path === relative && Array.isArray(directory.entries),
         reason(directory, 'qa_project_directory_unverified'));
-      anchor = await simple('new', { new_session: true, approval_mode: 'ask', ...(app === 'codex' && { window_id: 'backend' }) });
-      need(anchor.native_creation, 'independent_creation_evidence_missing');
+      anchor = await simple('new', { session_policy: 'new', approval_mode: 'ask', ...(app === 'codex' && { window_id: 'backend' }) });
+      need(anchor.sessionRoute === 'created', 'independent_creation_evidence_missing');
       return { approval_initialization: anchor.approval_initialization, thread_id: anchor.thread_id };
     });
     await step(app, 'continue', () => simple('continue', continuation()).then(task => ({ thread_id: task.thread_id })));
@@ -340,8 +350,8 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
       if (app === 'codex') {
         block(anchor, 'no_owned_qa_session');
         for (const kind of ['model', 'effort']) {
-          const setting = value(await read('read_session_setting', { ...sessionArgs(anchor), kind }), 'native_queue_setting_read_failed');
-          observe('read_session_setting', setting);
+          const setting = value(await read('read_session', { ...sessionArgs(anchor), view: 'settings', kind }), 'native_queue_setting_read_failed');
+          observe('read_session', setting);
           const selected = checkedSetting(setting);
           block(typeof selected === 'string' && selected.length, 'codex_queue_native_tuple_unavailable');
           confirmedTuple[kind] = selected;
@@ -417,8 +427,8 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
       const examined = [];
       for (const kind of ['effort', 'fast', 'model', 'permission']) {
         try {
-          const original = value(await read('read_session_setting', { ...address, kind }), 'setting_read_failed');
-          observe('read_session_setting', original);
+          const original = value(await read('read_session', { ...address, view: 'settings', kind }), 'setting_read_failed');
+          observe('read_session', original);
           const before = checkedSetting(original);
           const alternate = original.items?.find(item => !item.disabled && typeof settingId(item) === 'string' && settingId(item)
             && settingId(item) !== before && (kind !== 'permission' || ['ask', 'plan'].includes(settingId(item))));
@@ -426,8 +436,8 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
           const selected = settingId(alternate);
           const args = { ...address, kind };
           const readBack = async expected => {
-            const seen = value(await read('read_session_setting', args), 'setting_readback_failed');
-            observe('read_session_setting', seen);
+            const seen = value(await read('read_session', { ...args, view: 'settings' }), 'setting_readback_failed');
+            observe('read_session', seen);
             need(checkedSetting(seen) === expected, 'setting_readback_mismatch');
           };
           value(await control(app, 'settings.' + kind, 'set_session_setting', { ...args, value: selected }), 'setting_write_failed');
@@ -470,13 +480,13 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
           const final = await until(taskOf(original) || await taskState(row.task_id), candidate => candidate.state === 'UNKNOWN', 'cleanup');
           if (!terminal.has(final.state)) unresolved = true;
         } else if (!terminal.has(row.state) && row.thread_id) unresolved = true;
-        if (row.native_creation && row.thread_id) threads.set(row.thread_id, row);
+        if (row.sessionRoute === 'created' && row.thread_id) threads.set(row.thread_id, row);
       }
       block(!unresolved, 'qa_turn_outcome_unresolved_archive_skipped');
       const archived = [], closed = [];
       for (const task of threads.values()) {
         const address = sessionArgs(task);
-        const choices = value(await read('list_session_actions', address), 'session_actions_unavailable').actions;
+        const choices = value(await read('read_session', { ...address, view: 'actions' }), 'session_actions_unavailable').actions;
         const action = choices?.some(choice => (typeof choice === 'string' ? choice : choice.id ?? choice.action) === 'archive')
           ? 'archive' : capability?.static_capabilities?.closeSession ? 'close' : '';
         block(action, 'native_archive_not_supported');
