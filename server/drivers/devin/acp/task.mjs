@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isAcpQueuePredecessor } from '../../shared/persistent-prompt-queue.mjs';
 import { selectBackendTaskSession } from '../../../agent/task-routing.mjs';
 import { nativeDefaultApproval } from '../../../agent/new-task-approval.mjs';
@@ -10,22 +11,27 @@ import { compatibilitySnapshot } from '../../compatibility.mjs';
 import { devinAcp, devinProject, devinReplayResult } from './state.mjs';
 import { manageAcpSession } from '../../shared/acp-session-actions.mjs';
 import { mergeAcpCapabilities } from '../../shared/acp-capabilities.mjs';
-import { acpTaskQuestion, acpWaiting, prepareAcpTaskQuestion } from '../../shared/acp-elicitation.mjs';
+import { acpPendingPermission, acpPermissionOptions, acpTaskQuestion, acpWaiting,
+  prepareAcpTaskQuestion, validateAcpTaskPermission } from '../../shared/acp-elicitation.mjs';
 import { acpTaskQuestionObservation, answerAcpTaskQuestion } from '../../shared/acp-task-questions.mjs';
 
 const fail = (kind, code) => { throw acpError(kind, code); };
 const scope = context => String(context.auth?.scope || '').split(/\s+/);
 const deviceId = context => typeof context.device === 'string' ? context.device : context.device?.id;
 
-function permission(turn) {
-  if (!turn?.accepted || turn.pending.size !== 1) return;
-  const [request] = turn.pending.values();
-  if (request.kind === 'question' || !request.options.length) return;
-  return { kind: 'permission', requestId: request.id, native: {
-    id: request.id, command: request.command, action: request.title, permission: request.title,
-    options: request.options.map(option => option.optionId),
-    native: { requestId: request.id, rpcRequestId: request.wireId, toolUseId: request.toolId, messageId: turn.requestId,
-      turnId: turn.requestId, sessionId: turn.binding.threadId },
+function permission(turn, request = acpPendingPermission(turn)) {
+  if (!request) return;
+  // The task ledger only accepts 4–160 characters from its public ID alphabet.
+  // Reserve a prefix for encoded IDs so raw strings cannot collide with them.
+  const prefix = 'devin-acp-permission:';
+  const id = /^[A-Za-z0-9_.:-]{4,160}$/.test(request.id) && !request.id.startsWith(prefix)
+    ? request.id : prefix + createHash('sha256').update(JSON.stringify(request.wireId)).digest('hex');
+  const options = acpPermissionOptions(request).map(option => option.optionId);
+  return { kind: 'permission', requestId: id, native: {
+    id, command: request.command, action: request.title, permission: request.title,
+    options, ...(!options.length && { reason: 'native_permission_option_not_once' }),
+    native: { requestId: id, rpcRequestId: request.wireId, toolUseId: request.toolId, messageId: turn.requestId,
+      turnId: turn.requestId, sessionId: turn.binding.threadId, connectionGeneration: turn.client.generation },
   } };
 }
 
@@ -235,19 +241,24 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
       return { binding, action: 'cancel', outcome: 'acknowledged', proof: evidence('cancel', binding, turnIds(turn)) };
     },
     async prepareApproval(binding, request, context) {
-      const turn = owned(binding, request, context), pending = permission(turn), requestId = request.options.request_id;
-      if (!pending || pending.requestId !== requestId || request.task.pending?.native?.toolUseId !== pending.native.native.toolUseId)
-        fail('binding_mismatch', 'native_approval_not_current');
-      return { binding, turn, requestId, decision: request.options.decision };
+      const turn = owned(binding, request, context), nativeRequest = acpPendingPermission(turn);
+      const pending = permission(turn, nativeRequest), requestId = request.options.request_id;
+      if (turn.client !== runtime.client) fail('binding_mismatch', 'native_approval_not_current');
+      validateAcpTaskPermission(request.task, request.options, pending, nativeRequest, fail);
+      return { binding, turn, nativeRequest, requestId, decision: request.options.decision,
+        approvalPlan: { keepWaitingUntilConfirmed: true, turnId: turn.requestId } };
     },
     async approve(binding, ready, context) {
       authorize(binding, context, true);
-      const { turn, requestId } = ready;
-      const answered = await driver.control.approve(binding, ready);
+      const { turn, requestId, nativeRequest, decision } = ready;
+      if (turn.client !== runtime.client || turn.pending.get(nativeRequest.id) !== nativeRequest)
+        fail('binding_mismatch', 'native_approval_not_current');
+      const answered = await driver.control.approve(binding, { turn, requestId: nativeRequest.id, decision });
       const ids = turnIds(turn);
       return { binding, action: 'approve', outcome: answered.nativeProgressId ? 'confirmed' : 'acknowledged', requestId,
         proof: evidence('approve', binding, { ...ids, requestId, toolUseId: answered.toolId,
-          nativeProgressId: answered.nativeProgressId, ...(runtime.owns(turn) && { runningTurnId: turn.requestId }) }) };
+          nativeProgressId: answered.nativeProgressId,
+          ...(!turn.pending.size && runtime.owns(turn) && { runningTurnId: turn.requestId }) }) };
     },
     prepareQuestion(binding, request, context) {
       const turn = owned(binding, request, context);

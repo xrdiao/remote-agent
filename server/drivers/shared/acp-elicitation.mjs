@@ -3,6 +3,8 @@ import { elicitationFields, elicitationForm } from '../../../lib/shared-rules.mj
 
 const actions = ['accept', 'decline', 'cancel'];
 const pendingRows = turn => turn && !turn.terminal && !turn.finishedAt ? [...turn.pending.values()] : [];
+const isPermission = row => row.kind === 'permission' || row.kind == null;
+const permissionKinds = { once: 'allow_once', reject: 'reject_once' };
 
 export function receiveAcpElicitation(client, frame, lookup, onQuestion) {
   const direct = frame.method === 'elicitation/create' || frame.method === '_session/elicitation';
@@ -46,7 +48,7 @@ export function acpNativeInteraction(turn) {
   const rows = pendingRows(turn);
   const question = rows.find(row => row.kind === 'question' && !row.submitted)
     || rows.find(row => row.kind === 'question');
-  const approval = !question && rows.find(row => row.kind === 'permission' || row.kind == null);
+  const approval = !question && rows.find(isPermission);
   return { ...(question && { question: acpInteractionIdentity(turn, question) }),
     ...(approval && { approval: acpInteractionIdentity(turn, approval) }) };
 }
@@ -125,6 +127,34 @@ export function acpTaskQuestion(turn, ids) {
       method: request.method, messageId: ids.nativeMessageId, turnId: ids.nativeTurnId,
       sessionId: turn.binding.threadId, generationId: ids.generationId, connectionGeneration: turn.client.generation },
   } };
+}
+
+export function acpPermissionOptions(request) {
+  const choices = new Map();
+  for (const option of request.options) {
+    const { kind } = option;
+    if (kind === permissionKinds.once || kind === permissionKinds.reject)
+      choices.set(kind, choices.has(kind) ? null : option);
+  }
+  return [...choices.values()].filter(Boolean);
+}
+
+export function acpPendingPermission(turn) {
+  if (!turn?.accepted) return;
+  const permissions = pendingRows(turn).filter(isPermission);
+  // Prefer answerable permissions in arrival order. An unanswered blocker still
+  // identifies the native wait when no actionable permission remains.
+  return permissions.find(request => acpPermissionOptions(request).length) || permissions[0];
+}
+
+export function validateAcpTaskPermission(task, options, pending, request, fail) {
+  const requestId = options.request_id;
+  if (!pending || task.pending?.kind !== 'permission' || pending.requestId !== requestId
+      || task.pending.id !== requestId || task.native_turn_id !== pending.native.native.turnId
+      || Object.entries(pending.native.native).some(([key, value]) => task.pending.native?.[key] !== value))
+    fail('binding_mismatch', 'native_approval_not_current');
+  if (!acpPermissionOptions(request).some(option => option.kind === permissionKinds[options.decision]))
+    fail('definitely_not_applied', 'native_permission_option_not_once');
 }
 
 export function prepareAcpTaskQuestion(binding, turn, ids, task, options, fail) {

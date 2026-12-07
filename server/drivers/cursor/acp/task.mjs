@@ -6,7 +6,8 @@ import { evidence, TASK_ADAPTER_VERSION, taskBinding } from '../../../agent/task
 import { compatibilitySnapshot } from '../../compatibility.mjs';
 import { acpError } from '../../shared/acp-stdio-client.mjs';
 import { mergeAcpCapabilities } from '../../shared/acp-capabilities.mjs';
-import { acpTaskQuestion, acpWaiting, prepareAcpTaskQuestion } from '../../shared/acp-elicitation.mjs';
+import { acpPendingPermission, acpPermissionOptions, acpTaskQuestion, acpWaiting,
+  prepareAcpTaskQuestion, validateAcpTaskPermission } from '../../shared/acp-elicitation.mjs';
 import { acpTaskQuestionObservation, answerAcpTaskQuestion } from '../../shared/acp-task-questions.mjs';
 import { GROK_TRANSPORT, GROK_WINDOW, requestIdValue } from './client.mjs';
 import { createGrokDriver, grokTurnIds, unsupportedGrok } from './driver.mjs';
@@ -25,14 +26,13 @@ const missing = new Set(['grok_acp_executable_unavailable', 'grok_acp_executable
   'grok_acp_authentication_required', 'grok_acp_connection_closed', 'grok_acp_protocol_unsupported',
   'grok_acp_request_failed', 'grok_acp_receipt_invalid', 'grok_acp_receipt_timeout']);
 
-function pendingPermission(turn) {
-  if (!turn?.accepted || turn.pending.size !== 1) return;
-  const [request] = turn.pending.values();
-  if (request.kind === 'question') return;
+function pendingPermission(turn, request = acpPendingPermission(turn)) {
+  if (!request) return;
   const ids = idsFor(turn);
+  const options = acpPermissionOptions(request).map(option => option.optionId);
   return { kind: 'permission', requestId: request.id, native: {
     id: request.id, command: request.command, action: request.title, permission: request.title,
-    options: request.options.map(option => option.optionId),
+    options, ...(!options.length && { reason: 'native_permission_option_not_once' }),
     native: { requestId: request.id, rpcRequestId: request.wireId, toolUseId: request.toolId, messageId: ids.nativeMessageId,
       turnId: ids.nativeTurnId, generationId: ids.generationId, sessionId: turn.binding.threadId },
   } };
@@ -249,19 +249,22 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
       return { binding, ...ids, action: 'cancel', outcome: 'acknowledged', proof: evidence('cancel', binding, ids) };
     },
     async prepareApproval(binding, { task, options }, context) {
-      const turn = owned(binding, task, context), pending = pendingPermission(turn);
-      if (!pending || pending.requestId !== options.request_id || pending.requestId !== task.pending?.id
-          || Object.entries(pending.native.native).some(([key, value]) => task.pending.native?.[key] !== value))
-        fail('binding_mismatch', 'native_approval_not_current');
-      return { binding, turn, requestId: pending.requestId, decision: options.decision,
+      const turn = owned(binding, task, context), permission = acpPendingPermission(turn);
+      const pending = pendingPermission(turn, permission);
+      if (turn.client !== runtime.client) fail('binding_mismatch', 'native_approval_not_current');
+      validateAcpTaskPermission(task, options, pending, permission, fail);
+      return { binding, turn, permission, requestId: pending.requestId, decision: options.decision,
         approvalPlan: { keepWaitingUntilConfirmed: true, turnId: turn.requestId } };
     },
     async approve(binding, ready, context) {
       await forWrite(binding, context)();
+      if (ready.turn.client !== runtime.client || ready.turn.pending.get(ready.requestId) !== ready.permission)
+        fail('binding_mismatch', 'native_approval_not_current');
       const request = await driver.control.approve(binding, ready), ids = idsFor(ready.turn);
       return { binding, action: 'approve', outcome: request.nativeProgressId ? 'confirmed' : 'acknowledged', requestId: request.id,
         proof: evidence('approve', binding, { ...ids, requestId: request.id, toolUseId: request.toolId,
-          nativeProgressId: request.nativeProgressId, ...(runtime.owns(ready.turn) && { runningTurnId: ids.nativeTurnId }) }) };
+          nativeProgressId: request.nativeProgressId,
+          ...(!ready.turn.pending.size && runtime.owns(ready.turn) && { runningTurnId: ids.nativeTurnId }) }) };
     },
     steer: unsupportedGrok,
     prepareQuestion(binding, { task, options }, context) {

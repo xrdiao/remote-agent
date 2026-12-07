@@ -11,21 +11,23 @@ import { agyQueue } from './queue.mjs';
 import { agyDesktopOperations } from './desktop/task.mjs';
 import { DESKTOP } from './desktop/runtime.mjs';
 import { compatibilitySnapshot, warnCompatibility } from '../compatibility.mjs';
-import { acpTaskQuestion, acpWaiting, prepareAcpTaskQuestion } from '../shared/acp-elicitation.mjs';
+import { acpPendingPermission, acpPermissionOptions, acpTaskQuestion, acpWaiting,
+  prepareAcpTaskQuestion, validateAcpTaskPermission } from '../shared/acp-elicitation.mjs';
 import { acpTaskQuestionObservation, answerAcpTaskQuestion } from '../shared/acp-task-questions.mjs';
 
 const reject = (kind, code) => { throw new TaskAdapterError(kind, code); };
 const deviceId = context => typeof context.device === 'string' ? context.device : context.device?.id;
 
-function currentPending(turn, ids) {
-  const [request] = turn.pending.values();
-  if (turn.pending.size !== 1 || request.kind === 'question') return undefined;
-  return {
-    id: request.id, command: request.command, kind: 'permission', action: request.title, permission: request.title,
-    options: request.options.filter(row => ['allow_once', 'reject_once'].includes(row.kind)).map(row => row.name),
+function pendingPermission(turn, ids, request = acpPendingPermission(turn)) {
+  if (!request) return;
+  const options = acpPermissionOptions(request).map(row => row.name);
+  return { kind: 'permission', requestId: request.id, native: {
+    id: request.id, command: request.command, action: request.title, permission: request.title,
+    options, ...(!options.length && { reason: 'native_permission_option_not_once' }),
     native: { requestId: request.requestId, toolUseId: request.toolUseId,
-      messageId: ids.nativeMessageId, turnId: ids.nativeTurnId, sessionId: turn.binding.threadId },
-  };
+      messageId: ids.nativeMessageId, turnId: ids.nativeTurnId, sessionId: turn.binding.threadId,
+      connectionGeneration: turn.client.generation },
+  } };
 }
 
 function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgyDriver(runtime, agyQueue), allowWorkspace = workspaceAllowsSession } = {}) {
@@ -52,8 +54,7 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
   const session = (context, row) => ({ ...bind(context, { project: row.cwd, threadId: row.sessionId }), session: info(row) });
   const response = (binding, turn, outcome) => {
     const ids = turn.accepted ? turnIds(turn) : { nativeRequestId: turn.requestId };
-    const permission = turn.accepted && currentPending(turn, ids);
-    const pending = acpTaskQuestion(turn, ids) || (permission && { kind: 'permission', requestId: permission.id, native: permission });
+    const pending = acpTaskQuestion(turn, ids) || pendingPermission(turn, ids);
     return {
       binding, ...ids, outcome, observedAt: Date.now(), proof: evidence('submission', binding, { ...ids, requestId: pending?.requestId }),
       nativeSubmitObservation: { receipt_id_kind: 'acp_request',
@@ -79,8 +80,7 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
       dispatchLiveness: 'gone', proof: evidence('observation', exact),
     };
     const ids = turnIds(turn);
-    const permission = currentPending(turn, ids);
-    const pending = acpTaskQuestion(turn, ids) || (permission && { kind: 'permission', requestId: permission.id, native: permission });
+    const pending = acpTaskQuestion(turn, ids) || pendingPermission(turn, ids);
     return {
       binding: exact, ...ids, state: pending ? 'waiting' : turn.state, accepted: turn.accepted,
       ...(['running','waiting'].includes(turn.state) && { activeTurn: ids }),
@@ -253,16 +253,16 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
     verifyCancel: observe,
     async prepareApproval(binding, { task, options }, context) {
       const { exact, turn, ids } = await targetTurn(binding, task, context);
-      const pending = currentPending(turn, ids);
-      if (!pending || pending.id !== options.request_id || pending.id !== task.pending?.id
-          || JSON.stringify(pending.native) !== JSON.stringify(task.pending?.native))
-        reject('binding_mismatch', 'native_approval_not_current');
-      return { binding: exact, requestId: pending.id, turn, decision: options.decision, ids };
+      const permission = acpPendingPermission(turn), pending = pendingPermission(turn, ids, permission);
+      if (turn.client !== runtime.client) reject('binding_mismatch', 'native_approval_not_current');
+      validateAcpTaskPermission(task, options, pending, permission, reject);
+      return { binding: exact, requestId: pending.requestId, turn, permission, decision: options.decision, ids };
     },
     async approve(binding, ready, context) {
       const exact = await checked(binding, context, true);
-      const { turn, ids, requestId, decision } = ready;
-      if (runtime.find(exact, turn.requestId) !== turn) reject('binding_mismatch', 'native_approval_not_current');
+      const { turn, ids, requestId, decision, permission } = ready;
+      if (runtime.find(exact, turn.requestId) !== turn || turn.pending.get(requestId) !== permission)
+        reject('binding_mismatch', 'native_approval_not_current');
       const request = await driver.control.approve(exact, { turn, requestId, decision });
       return { binding: exact, action: 'approve', outcome: 'confirmed', requestId, nativeTurnId: ids.nativeTurnId,
         proof: evidence('approve', exact, { ...ids, requestId, toolUseId: request.toolUseId,
