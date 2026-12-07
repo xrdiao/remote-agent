@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { findBin } from '../../lib/platform.mjs';
+import { requireGitHubPublishAuth } from '../../lib/publish-dependencies.mjs';
 import { publishRecord, opensEntry } from '../../lib/auth.mjs';
 import { PUBLISH_REPO, PAGES_BRANCH, APP_DIR, DISCOVERY_REPO, DISCOVERY_BRANCH, DISCOVERY_TOKEN_FILE } from '../config.mjs';
 import { MIME } from '../http/static.mjs';
@@ -53,6 +54,8 @@ function entries(doc) {
 
 // Keeps the GitHub Pages copy of the app identical to app/, uploading only files that changed.
 export async function syncApp(signal, repo = PUBLISH_REPO, selectedBranch = PAGES_BRANCH) {
+  signal?.throwIfAborted();
+  requireGitHubPublishAuth();
   const api = async (suffix, body) => JSON.parse(await run('gh', ['api', ...(body ? ['-X', 'POST'] : []), `repos/${repo}${suffix && `/${suffix}`}`, ...(body ? ['--input', '-'] : [])], body && JSON.stringify(body), { signal }));
   const branch = selectedBranch || (await api('')).default_branch;
   const blob = (name, buf) => ({ path: name, mode: '100644', type: 'blob', sha: gitBlobSha(buf), buf });
@@ -126,6 +129,9 @@ export async function publishUrl(url, { syncAppFiles = true, offerPairing = true
       if (!token) throw new Error('独立地址登记令牌文件为空');
       options.env = { ...process.env, GH_TOKEN: token, GH_HOST: 'github.com' };
     }
+    if (!repo) throw new Error('尚未配置 GitHub 地址登记仓库');
+    signal?.throwIfAborted();
+    requireGitHubPublishAuth(options);
     const mine = publishRecord(url);
     let lastErr = null;
     for (let attempt = 0; attempt < 4; attempt++) {

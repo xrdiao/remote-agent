@@ -5,6 +5,7 @@
   "type": "module",
   "main": "server/index.mjs",
   "scripts": {
+    "postinstall": "node scripts/postinstall-check.mjs",
     "setup": "node cli/setup.mjs",
     "start": "node server/index.mjs",
     "public": "node server/index.mjs --tunnel",

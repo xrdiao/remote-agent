@@ -24,7 +24,7 @@ Remote Agent（RA）在自己的电脑上运行中继（relay），通过 App Se
 - **Node.js 22+**，以及至少一个已安装、已登录的原生 Agent。Codex 用 App Server，Claude 用 SDK，OpenCode 用本机 API，Devin、Grok CLI 和 Antigravity CLI 用 ACP。
 - 电脑安装 **Chrome、Edge 或 Chromium**，并有可用图形桌面，用于打开独立配对审批窗口。
 - 手机使用支持 HTTPS 和设备密钥存储的浏览器，或原生壳。
-- 使用下述公网快捷入口需安装 **`cloudflared`**；选择个人固定入口还需 **GitHub CLI（`gh`）**及自己的 GitHub 账号。临时隧道无需 GitHub 登录。
+- 使用下述公网快捷入口需安装 **`cloudflared`**；选择个人固定入口还需 **GitHub CLI（`gh`）**及自己的 GitHub 账号。临时隧道无需 GitHub 登录。`npm install` 会提示缺少的工具和对应系统的安装命令，仍可正常完成。使用 GitHub 登记的固定公网入口时，先运行 `gh auth login --hostname github.com`。RA 在发放配对码前同步 `url.json`，同步失败时终止本次配对。
 
 ```bash
 git clone https://github.com/xrdiao/remote-agent.git
