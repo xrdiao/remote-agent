@@ -29,6 +29,8 @@ Ubuntu 使用本机的绝对目录，例如 `/home/alex/projects/my-project`。`
 
 已有部署可以继续使用 `RA_MCP_PUBLIC_URL`，它优先于 `mcp.publicUrl`。省略 `workspaceRoot` 时沿用原规则，文件和任务以用户目录为根，继续按原有配对授权发现会话和创建终端。隔离 QA 的 `RA_MCP_TEST_ROOT` 优先于 `mcp.workspaceRoot`。长期使用请给每台电脑配置固定的 HTTPS 地址。
 
+手机动作只有 `mcp.phones` 为布尔值 `true` 时才进入该目录的 `tools/list` 和 `describe`。省略或 `false` 都不暴露 `list_phones` 及 7 个 `phone_*` 动作。其他类型同样不暴露这些动作，并记一条不回显配置内容的诊断；MCP、OAuth、持久派发和 Work 唤醒仍启动。联网、登录和 Armed 仍是运行状态，不改变目录。OAuth scope 不变：读权限看不到控制工具，手机写入仍要求 `ra:control`。
+
 ## 同一自建 Hub 的电脑互控
 
 两台已登记的电脑可以由 Hub 机主设置单向授权。先在 Hub 主机上运行 `devices` 核对电脑 ID，并将 `RA_HUB_DATA_DIR` 设为该 Hub 的数据目录。下面的示例用 `$A` 和 `$B` 表示源电脑和目标电脑 ID。

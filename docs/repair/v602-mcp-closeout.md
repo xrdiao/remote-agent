@@ -19,7 +19,7 @@
 | `send_message`、`set_session_setting`、`manage_session`、`queue_action` | 沿原会话直接发送、插话、排队、改设置或管理会话 | 保留。原生会话交互与可跟踪任务各有独立作用 |
 | `list_files`、`read_file`、`grep_files`、`create_file`、`save_file` | 列目录、定向取证、受保护编辑 | 保留。绝对与相对路径在目标 Relay 归一，保留摘要保护 |
 | `run_command`、`list_terminals`、`open_terminal`、`read_terminal`、`send_terminal`、`close_terminal` | 执行短命令，恢复交互或长进程 | 保留；短命令一次调用，交互沿原终端句柄继续 |
-| `list_phones`、`phone_observe`、`phone_apps`、`phone_screenshot`、`phone_act`、`phone_read_list`、`phone_release_lease`、`phone_disarm` | 观察并控制已授权手机 | 按稳定配置挂载。联网、登录、Armed 表达于运行状态 |
+| `list_phones`、`phone_observe`、`phone_apps`、`phone_screenshot`、`phone_act`、`phone_read_list`、`phone_release_lease`、`phone_disarm` | 观察并控制已授权手机 | 仅当该数据目录 `mcp.phones === true`。省略或 false 不进入目录。联网、登录、Armed 仍是运行状态 |
 | `list_event_subscriptions`、`pull_events`、`update_event_subscription` | 使用真实事件并恢复游标、更新订阅 | 按 Relay 路由配置挂载 |
 | 新增 `transfer_file`、`manage_transfer` | 机器间发送大型二进制，恢复或取消 | 目标 Relay 的签名 Hub/Peer 路径；进度通过原操作回执读取 |
 
