@@ -112,6 +112,13 @@ export function confirmWorkspaceFingerprints({ source, target, sourceFingerprint
   return { id, peer };
 }
 
+export function revokeWorkspacePeer(id) {
+  if (!peerId(id) || id === computerId()) throw new PeerError(400, '请选择另一台目标电脑');
+  const file = path.join(DATA_DIR, trustFile(id));
+  try { fs.unlinkSync(file); return true; }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+
 export function workspaceFingerprints() {
   let files;
   try { files = fs.readdirSync(path.join(DATA_DIR, trustDir)); }
@@ -212,20 +219,21 @@ export function authenticatePeerTask(body) {
   return { action, id, task: row.task, grant };
 }
 
-export async function sendSignedPeer({ target, address, route, domain, args, missingReply }, signal) {
+export async function sendSignedPeer({ target, address, route, domain, args, missingReply, includeKey = false,
+  maxReplyBytes = 256 * 1024, timeoutMs = 8000 }, signal) {
   const source = computerId();
   if (!peerId(target) || source === target || !address) throw new PeerError(404, '发起电脑未登记该目标的地址');
   const origin = peerOrigin(address);
-  const envelope = signPeer([domain, source, target, Date.now(), ...args]);
+  const envelope = signPeer([domain, source, target, Date.now(), ...args], { includeKey });
   let response, value;
   try {
-    const timeout = AbortSignal.timeout(8000);
+    const timeout = AbortSignal.timeout(timeoutMs);
     response = await fetch(origin + route, { method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { 'content-type': 'application/json' }, body: JSON.stringify(envelope) });
     const chunks = []; let size = 0;
     for await (const data of response.body) {
       size += data.byteLength;
-      if (size > 256 * 1024) throw new Error('Response too large');
+      if (size > maxReplyBytes) throw new Error('Response too large');
       chunks.push(data);
     }
     value = JSON.parse(Buffer.concat(chunks).toString());

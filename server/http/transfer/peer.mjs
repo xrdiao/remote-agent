@@ -32,10 +32,16 @@ function transferStatus(device, id) {
     total: result?.size ?? running?.total ?? failure?.total, result, error: failure?.error };
 }
 
-export async function* readPeerBlocks(read, offset, end, invalid = '源电脑分块校验失败，请继续原传输') {
+export async function* readPeerBlocks(read, offset, end, invalid = '源电脑分块校验失败，请继续原传输', window) {
   for (; offset < end;) {
-    const length = Math.min(HUB_TRANSFER_BLOCK, end - offset);
-    const data = await read(offset, length);
+    const length = Math.min(window?.limit || HUB_TRANSFER_BLOCK, end - offset);
+    let data;
+    try { data = await read(offset, length); }
+    catch (error) {
+      if (!window || error.message !== 'transfer_source_unavailable' || length <= 32 * 1024) throw error;
+      window.limit = Math.max(32 * 1024, Math.floor(length / 2));
+      continue;
+    }
     const bytes = typeof data?.bytes === 'string' && Buffer.from(data.bytes, 'base64');
     if (!bytes || bytes.length !== length || createHash('sha256').update(bytes).digest('hex') !== data.sha256)
       throw Error(invalid);

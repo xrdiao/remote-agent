@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
+import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
@@ -16,11 +17,16 @@ const { hubKeyPair } = await import('../../../server/hub/protocol.mjs');
 const { agentTransferStatus, cancelAgentTransfer, prepareAgentTransfer, startAgentTransfer }
   = await import('../../../server/http/transfer/agent.mjs');
 
+const { agentPeerTransport } = await import('../../../server/peer/agent.mjs');
+const { dispatchCompact } = await import('../../../server/integrations/ra-mcp/compact.mjs');
+const { handleApi } = await import('../../../server/http/api.mjs');
+const { peerFingerprint, revokeWorkspacePeer, trustWorkspacePeer, writePeerFile } = await import('../../../server/peer/access.mjs');
+
 const device = listDevices()[0] ?? addDevice('isolated transfer test', {
   publicKey: generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'),
 }).device;
 const bindingPath = localHubBindingPath(DATA_DIR);
-let adapter, gate, packetGate, control = true;
+let adapter, directServer, gate, packetGate, control = true;
 const keys = fs.existsSync(bindingPath) ? JSON.parse(fs.readFileSync(bindingPath, 'utf8')) : hubKeyPair();
 const authorized = () => control;
 const send = WebSocket.prototype.send;
@@ -53,6 +59,19 @@ const pairedHub = {
 };
 
 const handlers = {
+  async directListen() {
+    directServer ??= createServer((req, res) => handleApi(req, res, new URL(req.url, 'http://127.0.0.1').pathname));
+    await new Promise(resolve => directServer.listen(0, '127.0.0.1', resolve));
+    return { id: computerId(), address: 'http://127.0.0.1:' + directServer.address().port, fingerprint: peerFingerprint() };
+  },
+  directPair({ id, address, fingerprint }) {
+    trustWorkspacePeer(id, fingerprint);
+    writePeerFile('peer.json', { agentControlDevice: device.id, targets: { [id]: address } });
+  },
+  directInvoke: async ({ tool, ...envelope }) => JSON.parse((await dispatchCompact({
+    device, scope: 'ra:read ra:control', client: 'isolated-direct-peer-client',
+  }, tool, envelope, { pairedHub: agentPeerTransport() })).content[0].text),
+  directRevoke: revokeWorkspacePeer,
   connect({ issuer, hubKey, certificate }) {
     if (!fs.existsSync(bindingPath)) {
       fs.mkdirSync(path.dirname(bindingPath), { recursive: true, mode: 0o700 });

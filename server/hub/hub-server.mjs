@@ -85,10 +85,12 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
     const key = store.key().private;
     for (const peer of open.values()) {
       if (connection(peer.id) !== peer) continue;
-      const peer_targets = store.listPeerGrants(peer.id).map(({ target: computer_id, scope }) => {
+      const peer_targets = devices.flatMap(({ computer_id }) => {
+        const scope = router.peerScope(peer.id, computer_id);
+        if (!scope) return [];
         const target = connection(computer_id);
-        return { computer_id, scope, supported: target?.peerInvocation === true,
-          control: Boolean(target?.peerInvocation && target.capabilities.ra_control.length) };
+        return [{ computer_id, scope, supported: target?.peerInvocation === true,
+          control: Boolean(target?.peerInvocation && target.capabilities.ra_control.length) }];
       });
       const payload = { devices, peer_targets, ...(peer.mobile === 'enabled' && { mobile_admins: store.adminIds() }) };
       const snapshot = JSON.stringify(payload);
@@ -166,12 +168,12 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
             const invoke = authorization?.payload;
             const actor = invoke?.actor;
             const agentAuthorized = () => {
-              if (!store.peerGrant(peer.id, computer_id) || connection(peer.id) !== peer) return false;
+              if (!router.peerScope(peer.id, computer_id) || connection(peer.id) !== peer) return false;
               if (!authorization) return true; // Direct Relay checks the calling OAuth grant.
               if (actor?.kind === 'peer') {
                 const origin = store.computer(actor.computer_id);
                 const client = origin && hubDigest(JSON.stringify(['ra-hub-peer-v1', actor.computer_id, origin.public])).slice(0, 32);
-                return client === actor.client && store.peerGrant(actor.computer_id, peer.id)?.scope === 'ra:read ra:control';
+                return client === actor.client && router.peerScope(actor.computer_id, peer.id) === 'ra:read ra:control';
               }
               return typeof actor.oauth_client === 'string' && auth.canDispatch({ device: actor.client, client: actor.oauth_client });
             };

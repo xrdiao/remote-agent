@@ -188,8 +188,13 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
   fs.writeFileSync(sourceFile('binary.dat'), small);
   fs.writeFileSync(sourceFile('empty'), Buffer.alloc(0));
 
-  await t.test('both current directions are required and bytes stay off results', async () => {
+  await t.test('enabled Hub pairs transfer by default and a revoked direction blocks publication', async () => {
+    const automatic = randomUUID();
+    await start(automatic, intent('binary.dat', 'default-pair.dat'));
+    await state(automatic, 'COMPLETED');
+    readBack('default-pair.dat', small);
     store.grantPeer(src.id, dst.id, 'ra:read ra:control');
+    store.revokePeer(dst.id, src.id);
     await assert.rejects(start(randomUUID(), intent('binary.dat')), /transfer_authorization_lost/);
     assert.equal(fs.existsSync(targetFile('binary.dat')), false);
     store.grantPeer(dst.id, src.id, 'ra:read');
@@ -439,4 +444,66 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     assert.equal(fs.existsSync(targetFile('oauth-revoked.dat')), false);
     assert.deepEqual(temporary(), []);
   });
+});
+
+test('agent block retries preserve the original offset and shrink only a timed-out read', async () => {
+  const { readPeerBlocks } = await import('../../server/http/transfer/peer.mjs');
+  const calls = [], data = Buffer.alloc(176 * 1024, 42), buffer = [];
+  const read = async (offset, length) => {
+    calls.push([offset, length]);
+    if (length > 96 * 1024) throw Error('transfer_source_unavailable');
+    const bytes = data.subarray(offset, offset + length);
+    return { bytes: bytes.toString('base64'), sha256: sha(bytes) };
+  };
+  for await (const bytes of readPeerBlocks(read, 0, data.length, 'bad digest', {})) buffer.push(bytes);
+  assert.deepEqual(calls, [[0, data.length], [0, data.length / 2], [data.length / 2, data.length / 2]]);
+  assert.deepEqual(Buffer.concat(buffer), data);
+});
+
+test('signed direct peers use v3 without a phone session and revoke the original pairing', { skip: process.platform !== 'linux' }, async t => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'direct-peer-'));
+  const a = childRelay(t, path.join(root, 'relay-a'));
+  const b = childRelay(t, path.join(root, 'relay-b'));
+  t.after(async () => {
+    await Promise.all([a.stop(), b.stop()]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const [left, right] = await Promise.all([a.call('directListen'), b.call('directListen')]);
+  const call = (method, params, tool = 'ra_read') => a.call('directInvoke', { tool, action: method, computer_id: right.id, params });
+  assert.equal((await call('list_files', { path: '.' })).error, 'peer_target_unavailable');
+  await Promise.all([a.call('directPair', right), b.call('directPair', left)]);
+  const command = { cwd: b.workspace, command: 'printf "expected output"; exit 7', client_request_id: 'direct-command' };
+  const ran = await call('run_command', command, 'ra_control');
+  assert.equal(ran.result?.exit_code, 7, JSON.stringify(ran));
+  assert.equal(ran.result?.stdout, 'expected output');
+  assert.equal((await call('run_command', command, 'ra_control')).operation_id, ran.operation_id);
+  const original = '中文行和搜寻键\n'.repeat(5000);
+  const file = path.join(b.workspace, 'example.txt');
+  const wrote = await call('create_file', { path: file, content: original, client_request_id: 'direct-create' }, 'ra_control');
+  assert.equal(wrote.state, 'SUCCEEDED', JSON.stringify(wrote));
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  const listing = await call('list_files', { path: b.workspace });
+  assert(listing.entries.some(entry => entry.name === 'example.txt'));
+  const slice = await call('read_file', { path: file, start_line: 275, end_line: 277 });
+  assert.match(slice.text, /搜寻键/);
+  assert.equal(slice.sha256, sha(original));
+  const found = await call('grep_files', { path: b.workspace, pattern: '搜寻键', max_matches: 2 });
+  assert.equal(found.matches.length, 2);
+  const escaped = await call('read_file', { path: path.resolve(b.workspace, '..', 'private') });
+  assert.equal(escaped.error, 'workspace_escape');
+  const saved = await call('save_file', { path: file, content: 'changed', expected_sha256: slice.sha256, client_request_id: 'direct-save' }, 'ra_control');
+  assert.equal(saved.state, 'SUCCEEDED', JSON.stringify(saved));
+  const data = randomBytes(2 * MiB + 175);
+  fs.writeFileSync(path.join(a.workspace, 'large.bin'), data);
+  const copy = await call('transfer_file', { source_computer_id: left.id, source_path: 'large.bin',
+    destination_path: 'copied.bin', client_request_id: 'direct-transfer' }, 'ra_control');
+  assert(copy.operation_id, JSON.stringify(copy));
+  await until(async () => {
+    const receipt = await call('operation_status', { operation_id: copy.operation_id });
+    assert(!['FAILED', 'CANCELLED'].includes(receipt.current_transfer?.state ?? receipt.state), JSON.stringify(receipt));
+    return receipt.current_transfer?.state === 'COMPLETED' || fs.existsSync(path.join(b.workspace, 'copied.bin'));
+  }, 'direct large transfer');
+  assert.equal(sha(fs.readFileSync(path.join(b.workspace, 'copied.bin'))), sha(data));
+  await b.call('directRevoke', left.id);
+  assert.equal((await call('list_files', { path: '.' })).error, 'peer_direct_authorization_required');
 });

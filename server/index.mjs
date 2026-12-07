@@ -60,10 +60,10 @@ const getPairedHub = () => pairedHub ??= import('./hub/adapter.mjs')
   }));
 let remoteMcp, stopDurableTaskDispatch, workWakeupSocket;
 const overviewEntries = [{ id: 'pwa', name: 'PWA' }];
-const getRemoteMcp = () => remoteMcp ??= import('./integrations/ra-mcp/server.mjs')
-  .then(({ createRemoteMcpServer, configuredMcpPhones }) => {
+const getRemoteMcp = () => remoteMcp ??= Promise.all([import('./integrations/ra-mcp/server.mjs'), import('./peer/agent.mjs')])
+  .then(([{ createRemoteMcpServer, configuredMcpPhones }, { agentPeerTransport }]) => {
     const mcp = createRemoteMcpServer(remoteMcpUrl, {
-      getPairedHub: () => pairedHubInstance,
+      getPairedHub: () => agentPeerTransport(pairedHubInstance),
       phoneEnabled: configuredMcpPhones(CONFIG),
     });
     stopDurableTaskDispatch = initializeDurableTaskDispatch(mcp.auth.canDispatch);

@@ -113,10 +113,11 @@ export async function startAgentTransfer({ device, pairedHub, id, prepared, auth
       verifyInfo(info);
       const checkSource = async () => verifyInfo(await read({ agent: 'data' }));
       let { offset, chunkSize } = uploadChunkStatus(device.id, id, { agent: true });
+      const window = { limit: upload.agent.error === 'transfer_source_unavailable' ? 256 * 1024 : undefined };
       do {
         const end = Math.min(size, offset + chunkSize);
         const blocks = readPeerBlocks((offset, length) => read({ agent: 'data', offset, length }), offset, end,
-          'transfer_block_digest_mismatch');
+          'transfer_block_digest_mismatch', window);
         const next = await receive(offset, blocks, sha256, checkSource);
         if (next.result) return;
         if (next.offset !== end || end === offset) throw transferError('transfer_offset_unconfirmed');

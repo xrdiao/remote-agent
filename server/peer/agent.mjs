@@ -1,0 +1,139 @@
+import { randomUUID } from 'node:crypto';
+import { computerId, listDevices, needsTotp } from '../../lib/auth.mjs';
+import { peerWorkspaceRoot, withPeerWorkspace } from '../agent/task-workspace.mjs';
+import { dispatchHubFrame } from '../integrations/ra-mcp/hub-adapter.mjs';
+import { MAX_HUB_FRAME, hubDigest, hubPacket, hubUnknown, validOperationId, validPeerInvocation, validTransferRead } from '../hub/protocol.mjs';
+import { json, readBody } from '../http/static.mjs';
+import { PeerError, PEER_REQUEST_TTL, peerId, peerOrigin, readPeerFile, readSignedPeer, sendSignedPeer, signPeer,
+  workspaceFingerprint, workspaceFingerprints } from './access.mjs';
+
+const route = '/api/peer-agent';
+const requestDomain = 'ra-peer-agent-v3';
+const replyDomain = 'ra-peer-agent-reply-v3';
+const verifiedFingerprints = () => workspaceFingerprints();
+const seen = new Map();
+const isRecord = value => value && typeof value === 'object' && !Array.isArray(value);
+const fullScope = 'ra:read ra:control';
+const readScope = 'ra:read';
+
+function owner() {
+  const { agentControlDevice, agentWorkspaceRoot } = readPeerFile('peer.json', {});
+  if (!agentControlDevice) return;
+  const device = listDevices().find(device => device.id === agentControlDevice && !needsTotp(device));
+  if (!device) return;
+  return { device, root: peerWorkspaceRoot(agentWorkspaceRoot) };
+}
+
+function configuredAddress(id) {
+  if (!peerId(id) || id === computerId() || !verifiedFingerprints()[id]) return;
+  const value = readPeerFile('peer.json', {}).targets?.[id];
+  if (value) return peerOrigin(value);
+}
+
+export function directPeerDirectory() {
+  return Object.keys(readPeerFile('peer.json', {}).targets || {}).flatMap(id => configuredAddress(id) ?
+    [{ computer_id: id, name: id, online: true, route: 'paired_direct', peer_scope: fullScope, peer_access: 'control' }] : []);
+}
+
+async function request(target, kind, input, signal) {
+  const address = configuredAddress(target);
+  if (!address) throw new PeerError(404, 'peer_direct_target_unavailable');
+  const nonce = randomUUID();
+  const response = await sendSignedPeer({ target, address, route, domain: requestDomain, args: [nonce, kind, input],
+    includeKey: true, maxReplyBytes: MAX_HUB_FRAME, timeoutMs: 65_000, missingReply: 'peer_direct_result_unconfirmed' }, signal);
+  if (!response.ok) {
+    if (response.status === 403) throw new PeerError(403, 'peer_direct_authorization_required');
+    throw new PeerError(response.status, 'peer_direct_unavailable');
+  }
+  const value = response.value;
+  const { source, args: [replyNonce, result, error], valid } = readSignedPeer(value || {}, replyDomain, 7, 'Agent 回执');
+  if (source !== target || replyNonce !== nonce || !valid(value.publicKey, { checkFingerprint: true }))
+    throw new PeerError(502, 'peer_direct_result_unconfirmed');
+  if (error) throw new PeerError(409, error);
+  return result;
+}
+
+export async function invokeDirectPeer(_device, invocation, { signal, scope } = {}) {
+  if (!validPeerInvocation(invocation)) return hubPacket({ error: 'invalid_peer_invocation' });
+  const permitted = scope === readScope || scope?.split(' ').includes('ra:control') === false ? readScope : fullScope;
+  if (permitted === readScope && invocation.tool === 'ra_control') return hubPacket({ error: 'scope_required' });
+  try { return await request(invocation.computer_id, 'invoke', { invocation, scope: permitted }, signal); }
+  catch (error) {
+    const name = error instanceof PeerError ? error.message : 'peer_direct_result_unconfirmed';
+    if ((invocation.tool === 'ra_control' || invocation.action === 'operation_status') && error.status !== 403)
+      return hubUnknown(invocation.params?.operation_id);
+    return hubPacket({ error: name });
+  }
+}
+
+async function readDirectAgentTransfer(_device, source, read, { signal } = {}) {
+  return request(source, 'transfer', read, signal);
+}
+
+export function agentPeerTransport(hub) {
+  const describe = device => {
+    const info = hub?.describe(device) || {};
+    const targets = new Map(directPeerDirectory().map(row => [row.computer_id, row]));
+    for (const row of info.devices || []) targets.set(row.computer_id, row);
+    return { ...info, devices: [...targets.values()] };
+  };
+  return {
+    describe,
+    invokePeer(device, invocation, options) {
+      const target = describe(device).devices.find(row => row.computer_id === invocation.computer_id);
+      return target?.route === 'paired_direct' ? invokeDirectPeer(device, invocation, options)
+        : hub?.invokePeer(device, invocation, options) ?? hubPacket({ error: 'peer_target_unavailable' });
+    },
+    readAgentTransfer(device, source, read, options) {
+      const target = describe(device).devices.find(row => row.computer_id === source);
+      if (target?.route === 'paired_direct') return readDirectAgentTransfer(device, source, read, options);
+      if (!hub?.readAgentTransfer) throw Error('transfer_source_unavailable');
+      return hub.readAgentTransfer(device, source, read, options);
+    },
+  };
+}
+
+export async function receivePeerAgent(req, res) {
+  if (req.method !== 'POST') return json(req, res, 405, { error: 'method_not_allowed' });
+  try {
+    const binding = owner();
+    if (!binding) return json(req, res, 403, { error: 'peer_direct_disabled' });
+    const { device, root } = binding;
+    req.setEncoding('utf8');
+    const body = JSON.parse(await readBody(req, MAX_HUB_FRAME));
+    if (!isRecord(body)) return json(req, res, 400, { error: 'invalid_peer_invocation' });
+    const { source, ts, args: [nonce, kind, input], valid } = readSignedPeer(body, requestDomain, 7, 'Agent 请求');
+    if (!validOperationId(nonce) || !valid(body.publicKey, { checkFingerprint: true }))
+      return json(req, res, 403, { error: 'peer_direct_authorization_required' });
+    const fingerprint = workspaceFingerprint(source);
+    const authorized = () => {
+      try {
+        const current = owner();
+        return current?.device.id === device.id && current.root === root && workspaceFingerprint(source) === fingerprint;
+      }
+      catch { return false; }
+    };
+    const now = Date.now(), key = source + ':' + nonce;
+    for (const [record, expires] of seen) if (expires <= now) seen.delete(record);
+    if (seen.has(key) || seen.size >= 8192) return json(req, res, 409, { error: 'peer_direct_replay_or_busy' });
+    seen.set(key, ts + PEER_REQUEST_TTL);
+    const principal = 'peer-direct-' + hubDigest(JSON.stringify([source, fingerprint]));
+    const signal = AbortSignal.timeout(60_000);
+    let result, error;
+    if (kind === 'invoke' && isRecord(input) && [readScope, fullScope].includes(input.scope)
+        && validPeerInvocation(input.invocation) && input.invocation.computer_id === computerId()) {
+      const { tool, action, params } = input.invocation;
+      ({ result, error } = await withPeerWorkspace(root, () => dispatchHubFrame({ request_id: nonce, type: 'call', tool, arguments: { action, ...(params !== undefined && { params }) } },
+        { access: { device, client: principal, scope: input.scope }, authorized, signal, operationOwner: principal,
+          pairedHub: { readAgentTransfer: readDirectAgentTransfer }, authorizeBackground: authorized })));
+    } else if (kind === 'transfer' && validTransferRead(input) && input.agent) {
+      const { readAgentTransferSource } = await import('../http/transfer.mjs');
+      try { result = await withPeerWorkspace(root, () => readAgentTransferSource(device.id, source, hubDigest(principal), input, authorized, signal)); }
+      catch (failure) { error = /^[a-z_]+$/.test(failure.message) ? failure.message : 'transfer_source_unavailable'; }
+    } else error = 'invalid_peer_invocation';
+    if (!authorized()) return json(req, res, 403, { error: 'peer_direct_authorization_required' });
+    return json(req, res, 200, signPeer([replyDomain, computerId(), source, Date.now(), nonce, result, error], { includeKey: true }));
+  } catch (error) {
+    return json(req, res, error.status || 400, { error: 'invalid_peer_invocation' });
+  }
+}

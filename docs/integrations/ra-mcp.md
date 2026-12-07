@@ -31,9 +31,17 @@ Ubuntu 使用本机的绝对目录，例如 `/home/alex/projects/my-project`。`
 
 手机动作只有 `mcp.phones` 为布尔值 `true` 时才进入该目录的 `tools/list` 和 `describe`。省略或 `false` 都不暴露 `list_phones` 及 7 个 `phone_*` 动作。其他类型同样不暴露这些动作，并记一条不回显配置内容的诊断；MCP、OAuth、持久派发和 Work 唤醒仍启动。联网、登录和 Armed 仍是运行状态，不改变目录。OAuth scope 不变：读权限看不到控制工具，手机写入仍要求 `ra:control`。
 
+## 已配对 Relay 直连
+
+两台电脑已交换并登记的互控签名身份可以直接使用 MCP v3。发起机在 RA 数据目录的 `peer.json` 的 `targets` 中登记目标电脑 ID 和 HTTPS 根地址。接收机将 `agentControlDevice` 设为本机已有且有效的配对设备 ID，并将 `agentWorkspaceRoot` 设为允许直连使用的绝对目录。若 MCP 已配置 `workspaceRoot`，可沿用它，或为直连设置其下的目录。源、目标分别保留既有对方公钥指纹。管理员也可通过 `npm run peer -- status` 和 `npm run peer -- trust` 在两台电脑本机完成首次信任登记。
+
+用 `list_cluster_overview` 发现目标，然后在工具顶层传 `computer_id`。文件、短命令和有原生 Agent 的任务使用与本机一样的参数。接收机核验签名、请求时效、配对和工作区；命令进程沿用宿主操作系统权限。Linux 两端可通过 `transfer_file` 传输二进制。每台接收机可清除 `agentControlDevice` 停止直连控制，也可运行 `npm run peer -- revoke-trust <对方电脑 ID>` 撤销指定信任。原来已授权的互控工作区在撤销对应机器信任后也会失效。
+
+`cli/peer-mcp.mjs` 的 `list_peer_computers` 和 `ra_read` / `ra_control` 可直接复用此配对。原有专用工作区工具仍可供已绑定的会话使用。
+
 ## 同一自建 Hub 的电脑互控
 
-两台已登记的电脑可以由 Hub 机主设置单向授权。先在 Hub 主机上运行 `devices` 核对电脑 ID，并将 `RA_HUB_DATA_DIR` 设为该 Hub 的数据目录。下面的示例用 `$A` 和 `$B` 表示源电脑和目标电脑 ID。
+两台已登记并启用操控的电脑默认互通。Agent 可在原有 `ra_read` / `ra_control` 顶层传 `computer_id`。Hub 机主可用单向授权缩小权限或撤销互控。先在 Hub 主机上运行 `devices` 核对 ID，并将 `RA_HUB_DATA_DIR` 设为该 Hub 数据目录。
 
 ```sh
 node server/hub/main.mjs devices

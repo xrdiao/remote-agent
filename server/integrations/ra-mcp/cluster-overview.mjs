@@ -6,9 +6,9 @@ export const RESOURCE_QUERY_TIMEOUT_MS = 3500;
 export async function collectClusterNodes(nodes, read, { signal, authorized = () => true, timeoutMs = RESOURCE_QUERY_TIMEOUT_MS } = {}) {
   const deadline = AbortSignal.timeout(timeoutMs);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const result = await Promise.all(nodes.map(async ({ computer_id, name, local, online, peer_access }) => {
+  const result = await Promise.all(nodes.map(async ({ computer_id, name, local, online, route, peer_access }) => {
     const base = { computer_id, name, ...(local && { local: true }),
-      ...(peer_access && { route: 'paired_hub', peer_access }) };
+      ...(peer_access && { route: route || 'paired_hub', peer_access }) };
     if (!online) return { ...base, state: 'offline', online: false, latency_ms: null };
     const start = performance.now();
     let stop;

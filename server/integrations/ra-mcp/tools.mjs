@@ -15,7 +15,7 @@ import * as local from '../chatgpt/local-files.mjs';
 import { insidePath as inside } from '../../../lib/platform.mjs';
 import { publishWindowsMcpFile, windowsMcpPath } from './platform/windows.mjs';
 import { windowsFileOperation, windowsFileRoot } from './platform/windows-secure-files.mjs';
-import { workspaceAllowsSession, workspaceRestricted, workspaceRoot } from './workspace.mjs';
+import { workspaceAllowsSession, workspaceIsRestricted, workspaceRoot } from './workspace.mjs';
 import { checkArgs, definitions, eventActions, mcpOperationUuid, phoneDefinitions, phoneNames, sessionAddress, SESSION_PAGE_LIMIT, usesSessionAddress } from './schemas.mjs';
 import { grepWorkspaceFiles, readWorkspaceFile } from './file-reads.mjs';
 import { getHostResources } from './host-resources.mjs';
@@ -256,7 +256,7 @@ function exactSessionArgs(args) {
 
 function terminalDirectory(cwd) {
   const root = workspaceRoot(), directory = fs.realpathSync(path.resolve(root, cwd));
-  if (!fs.statSync(directory).isDirectory() || workspaceRestricted && !inside(root, directory))
+  if (!fs.statSync(directory).isDirectory() || workspaceIsRestricted() && !inside(root, directory))
     throw Error('invalid_terminal_directory');
   return directory;
 }

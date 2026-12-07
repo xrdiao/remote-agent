@@ -336,17 +336,17 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     });
   };
   const canManage = device => !binding || binding.deviceId === device.id || !findDevice(binding.deviceId);
-  const canInvoke = device => binding?.deviceId === device.id && Boolean(findDevice(device.id));
+  const canInvoke = device => Boolean(binding && findDevice(binding.deviceId) && findDevice(device.id));
   const canTransfer = (device, target) => binding?.deviceId === device.id && binding.control && Boolean(findDevice(device.id))
     && status === 'online' && devices.some(row => row.computer_id === target && row.online && row.file_transfer);
-  const describe = device => !canManage(device) ? { state: 'managed_elsewhere' } : {
-    state: status, url: binding?.url || defaultUrl, control: Boolean(binding?.control),
+  const describe = device => !canManage(device) && !canInvoke(device) ? { state: 'managed_elsewhere' } : {
+    state: status, ...(canManage(device) && { url: binding?.url || defaultUrl }), control: Boolean(binding?.control),
     devices: devices.map(row => {
       const grant = peerTargets.get(row.computer_id);
       return { ...row, ...(row.computer_id === id() && { local: true }), ...(grant && { peer_scope: grant.scope }),
         peer_access: !grant?.supported ? 'none' : allowsPeerTool(grant.scope, 'ra_control') && grant.control ? 'control' : 'read' };
     }),
-    ...(binding ? { binding_fingerprint: hubDigest(binding.publicKey).slice(0, 16) } : {}),
+    ...(binding && canManage(device) ? { binding_fingerprint: hubDigest(binding.publicKey).slice(0, 16) } : {}),
   };
   function readAgentTransfer(device, source, read, options) {
     if (!binding?.control || !canInvoke(device)) throw Error('transfer_authorization_lost');

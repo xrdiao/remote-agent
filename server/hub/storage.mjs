@@ -44,6 +44,11 @@ export function openHubStore(dir, { initialize = false } = {}) {
       CHECK(source<>target)
     );
     CREATE INDEX IF NOT EXISTS peer_grants_target ON peer_grants(target);
+    CREATE TABLE IF NOT EXISTS peer_revocations (
+      source TEXT NOT NULL REFERENCES computers(id) ON DELETE CASCADE,
+      target TEXT NOT NULL REFERENCES computers(id) ON DELETE CASCADE,
+      PRIMARY KEY(source, target)
+    );
     CREATE TABLE IF NOT EXISTS receipts (id INTEGER PRIMARY KEY, computer TEXT, client TEXT, action TEXT,
       op TEXT, request TEXT, digest TEXT, created INTEGER);
     CREATE UNIQUE INDEX IF NOT EXISTS receipt_operation ON receipts(computer,op) WHERE op IS NOT NULL;
@@ -122,6 +127,7 @@ export function openHubStore(dir, { initialize = false } = {}) {
     grant: id => get('SELECT * FROM grants WHERE id=?', id),
     grants: () => all('SELECT * FROM grants ORDER BY id'),
     peerGrant,
+    peerRevoked: (source, target) => Boolean(get('SELECT 1 FROM peer_revocations WHERE source=? AND target=?', source, target)),
     listPeerGrants: source => source === undefined
       ? all('SELECT * FROM peer_grants ORDER BY source,target')
       : all('SELECT * FROM peer_grants WHERE source=? ORDER BY target', source),
@@ -132,12 +138,18 @@ export function openHubStore(dir, { initialize = false } = {}) {
         if (!computer(source) || !computer(target)) throw Error('unknown_computer');
         run(`INSERT INTO peer_grants VALUES(?,?,?,?) ON CONFLICT(source,target) DO UPDATE SET scope=excluded.scope`,
           source, target, scope, Date.now());
+        run('DELETE FROM peer_revocations WHERE source=? AND target=?', source, target);
         return peerGrant(source, target);
       });
     },
     revokePeer(source, target) {
       if (!validComputerId(source) || !validComputerId(target) || source === target) throw Error('invalid_peer_pair');
-      return run('DELETE FROM peer_grants WHERE source=? AND target=?', source, target).changes > 0;
+      return atomic(() => {
+        if (!computer(source) || !computer(target)) return false;
+        const removed = run('DELETE FROM peer_grants WHERE source=? AND target=?', source, target).changes;
+        const denied = run('INSERT OR IGNORE INTO peer_revocations VALUES(?,?)', source, target).changes;
+        return Boolean(removed || denied);
+      });
     },
     pending: () => all("SELECT id,kind,subject,label,scope,public FROM requests WHERE state='pending' AND expires>? ORDER BY expires", Date.now()),
     request(kind, subject, { code, key = '', label, scope = '' }) {

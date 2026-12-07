@@ -237,7 +237,10 @@ test('paired adapters route reads, writes and original receipts by current Hub g
     const file = path.join(fixtureRoot, 'isolated-transfer.txt');
     fs.writeFileSync(file, 'peer transfer');
     const { ticket } = await prepareTransferDownload(phone.id, [file], C);
-    assert.equal(directoryAccess(c, B), 'none');
+    await until(() => directoryAccess(c, B) === 'control');
+    assert.equal((await invoke(read(), c)).devices[0].device_id, phone.id);
+    assert.equal(store.revokePeer(C, B), true);
+    await until(() => directoryAccess(c, B) === 'none');
     assert.equal((await c.readTransfer(phone, B, { ticket })).name, 'isolated-transfer.txt');
     const transfer = await c.readTransfer(phone, B, { ticket, offset: 5, length: 8 });
     assert.equal(Buffer.from(transfer.bytes, 'base64').toString(), 'transfer');

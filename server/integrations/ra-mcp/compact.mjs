@@ -133,7 +133,7 @@ const quickCalls = [
   ['Read inclusive lines. Repeat with if_sha256 to skip unchanged text', 'read_file', { path: 'README.md', start_line: 1, end_line: 40 }],
   ['Save a verified edit', 'save_file', { path: '<file path>', content: '<new text>',
     expected_sha256: '<sha256 from read_file>', client_request_id: '<stable write ID>' }],
-  ['Copy bytes directly from an authorized Hub peer to this Relay', 'transfer_file',
+  ['Copy bytes directly from an authorized peer to this Relay', 'transfer_file',
     { source_computer_id: '<source computer ID>', source_path: '<source path>',
       destination_path: '<target path>', client_request_id: '<stable transfer ID>' }],
   ['Run a short command at the paired root', 'run_command', { cwd: '.', command: 'git status --short', client_request_id: '<new stable request ID>' }],
@@ -580,7 +580,7 @@ async function dispatchPairedPeer(access, tool, { action, params, computer_id },
       'ra-mcp-paired-peer', access.device.id, access.client, computer_id, id,
     ])).digest('hex') };
   }
-  const result = await pairedHub.invokePeer(access.device, { tool, action, computer_id, ...(input !== undefined && { params: input }) }, { signal });
+  const result = await pairedHub.invokePeer(access.device, { tool, action, computer_id, ...(input !== undefined && { params: input }) }, { signal, scope: access.scope });
   if (authorized() && !signal?.aborted) {
     const value = toolPayload(result);
     const recovery = value?.next_call?.arguments;

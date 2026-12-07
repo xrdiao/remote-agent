@@ -158,17 +158,24 @@ export function createHubRouter(store, connection) {
     } catch { return unknown(operation); }
     return withRecoveryTarget(response.result, computer) ?? packet({ error: 'device_request_rejected' });
   };
+  const peerScope = (source, target) => {
+    if (source === target || store.peerRevoked?.(source, target)) return;
+    const granted = store.peerGrant(source, target)?.scope;
+    if (granted) return granted;
+    const enabled = peer => peer?.peerInvocation && peer.capabilities.ra_control.length > 0;
+    if (enabled(connection(source)) && enabled(connection(target))) return 'ra:read ra:control';
+  };
   const dispatchPeer = (source, invocation, connected) => {
     if (!validPeerInvocation(invocation) || invocation.computer_id === source.id)
       return packet({ error: 'invalid_peer_invocation' });
     const { computer_id, tool, action, params } = invocation;
-    const scope = store.peerGrant(source.id, computer_id)?.scope;
+    const scope = peerScope(source.id, computer_id);
     if (!scope) return packet({ error: 'peer_grant_required' });
     if (!allowsPeerTool(scope, tool)) return packet({ error: 'scope_required' });
-    const authorized = () => connected() && store.peerGrant(source.id, computer_id)?.scope === scope;
+    const authorized = () => connected() && peerScope(source.id, computer_id) === scope;
     // Re-enrolling the same computer ID with a different key starts a new receipt namespace.
     const client = hubDigest(JSON.stringify(['ra-hub-peer-v1', source.id, source.key])).slice(0, 32);
     return dispatch({ device: { id: client }, scope }, tool, { computer_id, action, params }, { authorized, fromPeer: true, fromComputer: source.id });
   };
-  return { deviceList, dispatch, dispatchPeer };
+  return { deviceList, peerScope, dispatch, dispatchPeer };
 }
