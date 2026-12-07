@@ -1,9 +1,9 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readShadowLedger, readComputerId } from './shadow-ledger.mjs';
 import { connectKernel } from './ipc.mjs';
-import { ledgerDirectory } from './ledger-owners.mjs';
+import { diskRecord } from './ledger-owners.mjs';
+import { shadowHistory, shadowReportPath } from './gray-status.mjs';
 
 export async function ledgerInventory() {
   const computer = await readComputerId();
@@ -56,7 +56,8 @@ export async function writeContinuousShadowDiff(liveRows) {
     const report = compareInventories(relay, kernel, liveRows());
     report.boot_generation = client.hello.boot_generation;
     report.at = Date.now();
-    const file = path.join(ledgerDirectory, 'kernel-shadow-diff.json');
+    const file = shadowReportPath;
+    Object.assign(report, shadowHistory(diskRecord(file)?.row, report));
     const tmp = file + '.' + process.pid + '.tmp';
     try {
       fs.writeFileSync(tmp, JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });

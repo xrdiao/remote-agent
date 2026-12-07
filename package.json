@@ -18,6 +18,7 @@
     "reset": "node -e \"const d=require('os').homedir()+'/.agent-remote/';for(const f of ['url-key','devices.json','pairing.json','totp.json','config.json','state.json'])require('fs').rmSync(d+f,{force:true});console.log('已重置：所有设备需要重新配对，二次验证已关闭')\"",
     "voice:setup": "node cli/voice-setup.mjs",
     "qa:browser": "node scripts/browser-tests/run.mjs",
+    "kernel_gray_status": "node cli/kernel-gray-status.mjs",
     "kernel_cutover": "node cli/kernel-cutover.mjs",
     "kernel_shadow_diff": "node cli/kernel-shadow-diff.mjs",
     "test:regression": "bash test/regression/run.sh"

@@ -1,5 +1,11 @@
 # Remote Agent 当前交接
 
+## 原生运行时重构 · 阶段 B2 灰度预检（2026-12-07）
+
+候选分支 `refactor/kernel-phase-b2-gray` 基于 B2。详见 [隔离验收与正式预检](docs/refactor/kernel-phase-b2-gray.md)。真实 Codex、Cursor、Devin 的已适用用例通过，合计核对 12 个原生消息 ID 和 12 对 MCP/PWA 终态事件。影子差异与观察到的重复派发均为 0。Claude 原生端未登录。新增只读 `npm run --silent kernel_gray_status`，全量回归 854 PASS / 0 FAIL，六项静态检查通过。
+
+正式部署未启动。OpenCode 当前缺少可用冒烟后端，正式 Operation 有一条历史零字节归档索引会触发 B2 影子诊断。正式 relay 保持 PID 3846473、启动代次 `b2145e0c3eff4fdf90226ad3700e5bb2`。初始状态与 22,696 个账本文件的只读摘要在 `_shots/kernel-phase-b2-gray/`。
+
 ## 原生运行时重构 · 阶段 B2（2026-12-07）
 
 候选 `refactor/kernel-phase-b2` 源自 B1 `84f5aa9e`。已交付 [B2 隔离验收](docs/refactor/kernel-phase-b2.md)，包含对象级写权移交、`kernel_cutover`、双向席位 IPC 及 60 秒影子对比。Task、Operation 与请求键随新 Task 进入内核写权，旧组按原路径完成。3939、授权、Driver 接入、席位判定及事件投递仍归 relay。
