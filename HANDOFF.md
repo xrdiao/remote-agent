@@ -1,14 +1,29 @@
 # Remote Agent 当前交接
 
-## RA 体验修复 · 阶段 A
+## v603 已确认上线
 
-2026-12-07，本轮基线 `a4cb503bc3ec22b84204203e747735be3fd4f17d`，开发分支 `fix/optimization-batch1`。用户确认跳过 OpenCode Go 付费订阅额度实测，记为 `SKIPPED`。lihe 本机无有效 Go 订阅凭据，普通账号可用免费模型，但没有用于本项验收的 Go 订阅额度。其余候选修复和三机验收继续适用原门禁，当前仍为 **NO-GO**。
+冻结源码 `829628d53037ccdca52526e23f0e25a91693edb6`。正式三机均为 PWA v603 / MCP Action API v3，产品指纹 `d60c92d77672d9d517ec4d01650b8074c6edd4bcaddcc77742f002d0ada14212`。全部正式服务 `NRestarts=0`，原服务路径和单元名保持。
 
-- 依赖告警修复 `43641ac3` 已提交到候选分支，覆盖 postinstall、GitHub 固定入口配对与地址发布前置检查。sysu 隔离目录 `/home/sysu/atest/ra-v603-gh-verify.qkFA3G` 记录真实缺 gh、模拟未登录，以及隔离 PATH 模拟缺 cloudflared。配对命令在前两种情况下均拒发配对码且未写 pairing.json。缺 cloudflared 在 postinstall 给出告警且正常退出，回执 `2858665a-6846-452d-ae33-5344060b79cb`。
-- lihe Grok 现有实现实测取得 1 个额度周期，约 7.08 秒；Devin 原生 ACP 已读到普通模型与 Fusion 组合，现有 Devin ACP 额度返回 `devin_acp_quota_unverified`。Devin Fusion 分层及状态、Grok/Devin 额度、OpenCode 本机凭据回退、前端额度保留及互控仍有工作未完成。
-- NUC 额度修复 `5f36702c` 已在隔离目录 `/home/oem/atest/ra-v603-quota-qa.aEgxNwLS` 实测。Claude 主动读取统一 `Claude Pro` 与 `pro` 的订阅标识，并在缺主动结果时回退到近期额度事件，带来源、时间及核实状态。AGY Desktop 路由复用受保护 CLI 和状态栏快照回退。最终真实读回 Claude 3 条额度记录、AGY CLI 与 Desktop 各 2 条，回执 `56a57e74-2abd-4d28-9ab0-0594f109ced6`。config、Claude launcher、AGY launcher、netguard 摘要与保护基线一致。
-- lihe `npm run check` 全通过，Claude 离线 16 PASS、额度定向 14 PASS。首轮全量 `826 PASS / 1 FAIL` 的 `lastGood` 回退标记问题已修复并由同源码定向复验通过。修正后完整重跑 `827 PASS / 0 FAIL`，日志见 `_shots/v603-agent-repair/nuc-quota-final-20261207.bXE87Qql/regression.log`。
-- F6 `cb623d32`、F7 `1fa73974` / `a49d1962`、v603 `3c5ccbbf` 已包含在基线，阶段 A 新验收未完成。sysu 无原生 Agent，跨机互控还未实测。三台正式目录和配置未修改，服务代次保持，lihe PID 3585031、NUC 1489545、sysu 225367，NRestarts 均为 0。未连接 rong，未 git push。
+| 机器 | 正式目录 | 单元 | 确认 PID | 交付目录 |
+| --- | --- | --- | --- | --- |
+| lihe | `/home/lihe/adxr_ws/src/remote-agent` | `remote-agent.service` | 3846473 | `/home/lihe/atest/ra-optimization-batch1/_shots/v603-agent-repair/delivery/frozen-829628d53037ccdca52526e23f0e25a91693edb6` |
+| NUC | `/home/oem/atest/ra-v590-sync-20261205/candidate` | `ra-nuc-relay-v590-fixed.service` | 1533571 | `/home/oem/atest/ra-v603-experience-delivery.a0ANTPCm` |
+| sysu | `/home/sysu/dxr_ws/remote-agent` | `remote-agent.service` | 251431 | `/home/sysu/atest/ra-v603-experience-delivery.Nvlo6pUv` |
+
+- Devin Fusion 分层与状态判定 `2f59aed1`。lihe 实测 63 个单模型和一个 Fusion 入口，实际写入并读回 `fusion-claude-opus-5-5-medium-sidekick-swe-2-1-medium`。隔离原生会话关闭并保留历史。等待、运行、空闲及重启读回有离线回归。F6 `cb623d32` 加上旧显示标签回显，实测 Grok 原生 `high`。F7 `1fa73974` / `a49d1962` 实测 `notResident` 关闭回执和原用户记录历史读回。第一次隔离 Grok 尝试没有助手输出，保留原记录并使用同一原生会话复核关闭与历史。v603 资源基线 `3c5ccbbf`。
+- 额度 `5f36702c`、`bccf179e`。Grok 冷读约 4.85 秒，缓存读约 12 毫秒。Devin 在已登录隔离桌面从原生状态栏读到每周已用 27%，用途来源标记 `devin-desktop/statusbar`，未连接 Desktop 时明确提示。Claude 3 条额度记录，AGY CLI 和 Desktop 路由各读回 2 条。OpenCode Go 付费额度实测依用户要求记 `SKIPPED`，本机凭据回退与过期保留覆盖离线。NUC 四项保护配置摘要均与基线一致。
+- 依赖告警 `43641ac3`。sysu 真实无 gh、隔离模拟未登录均拒发无效配对码，未写配对文件。隔离 PATH 测试同时屏蔽 cloudflared，postinstall 明确告警并正常退出。
+- 互控 `829628d5`。签名直连与三机自建 Hub 都已实测。lihe、NUC 到无 Agent 的 sysu 均完成一步命令、分片读、搜索、条件写和 2,097,481 字节二进制传输，SHA-256 一致。Hub 真实慢链路沿原 ID 缩块恢复并核对同一摘要。正式六个方向文件读回通过。正式 lihe 和 NUC 的跨机 `submit_task/get_task` 完成并读回预期输出；验收会话均已归档。正式 sysu 到 lihe 的 102,890 字节传输核验通过。每台的直连授权根为对应用户目录的 `~/atest/ra-agent-workspace`，只登记本轮三个机器身份，原配对记录保留。
+- 门禁 `npm run check` 全通过，全量离线 **834 PASS / 0 FAIL**，日志 `_shots/v603-agent-repair/final-adaptive.647X1aXl/regression.log`。三机按 lihe、NUC、sysu 依次切换，增量包与反向回退已做隔离校验。旧热账本逐字节保持，lihe 416 项含 19 项 UNKNOWN、NUC 93 项含 1 项 UNKNOWN、sysu 原为空。现有配对 ID、主密钥和令牌均保留，NUC 一条 `lastSeen` 正常更新。
+- sysu 模型评测按用户批准从 RA 服务组迁移到 `ra-preserved-model-eval-20261207.scope`。Python PID 239811、llama-server PID 239818 的启动时间保持，RA 重启后两进程仍在同一独立作用域且 CPU 时间增长。评测文件和命令未更改。
+- 未触碰 rong，未执行 git push。旧 Work 原生事件入口不在本轮变更范围。
+
+### 增量补丁 SHA-256
+
+| 机器 | forward.patch | rollback.patch |
+| --- | --- | --- |
+| lihe / NUC | `5131a6e55a828f7fd6735f2d581b3f0c62d1f0ddcad91aab1f57f33d128d0462` | `24a1a0c605c9905ddc67c21f09248769c675e223147631424d75778f1484dd73` |
+| sysu | `5c18887b81e370e18eed54188aae72238e72a0059a5188534395763c3744b6c4` | `2d26df14f8256d49bbd69367d13bbd54663f1f25a2f543477765a0cc2852c92e` |
 
 ## 上一轮 MCP 范围
 
