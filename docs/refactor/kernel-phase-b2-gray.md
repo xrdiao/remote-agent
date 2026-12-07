@@ -29,9 +29,17 @@
 - 正式 `remote-agent.service` 在 3939 端口继续运行。PID `3846473`，systemd 启动代次 `b2145e0c3eff4fdf90226ad3700e5bb2`，`NRestarts=0`。未安装 `ra-kernel.service`。
 - 只读记录了 22,696 个账本文件的路径、字节数和 SHA-256。清单摘要为 `5da97345163880b17ca40e7820baa8ff9c450ac354df8953f7a51b5428abe989`。Operation 的归档索引和完整回执分别计为文件，状态命令按逻辑对象计数。
 - 正式账本的归档索引 `ra-mcp-operations-archive-v1/f6/f6ccb325-1eaf-4851-a93a-c8897a86818a.json` 为 0 字节，配套 `.receipt` 为 305 字节。B2 读取索引时返回 `Unexpected end of JSON input`。当前持续影子检查会为这一 `invalid_operation_record` 发出 `kernel_shadow_difference` 诊断。该结果是预检发现的读取问题，尚无正式两进程对比样本。正式归档未改动。
-- 原生 OpenCode 1.15.5 可在临时 HOME 和 loopback 启动并返回健康。本机配置的 Bonsai 后端在 `127.0.0.1:18080` 拒绝连接。可见的免费供应商实际调用返回 HTTP 426，要求 OpenCode 1.18.0 或以上。OpenCode 正式冒烟前置条件未满足。临时探针已停止，未升级原生软件或改配置。
+- 常驻 OpenCode 1.15.5 的本地 Bonsai 后端在 `127.0.0.1:18080` 拒绝连接，其免费供应商调用返回 HTTP 426。已用 1.18.4 临时二进制和免费模型补齐原生冒烟前置验证，见下节。
 
 正式切换、Codex 和 OpenCode MCP 冒烟、正式回退演练及正式 SIGKILL 恢复均未执行。NUC 和 sysu 未部署。
+
+## OpenCode 免费模型补测
+
+lihe 的历史验收记录使用过 OpenCode 1.18.4。此前验收产物目录已无该二进制，补测从官方发行包提取同版本，核对发布资产 SHA-256 `bab463c3fb3224d388bb7cfad63f38703df9cf0be2cfd2ce8cb49d886b53a174`。临时 HOME、临时 loopback API 与正式原生安装隔离。免费模型为 `opencode/big-pickle`。
+
+在隔离 B2 切换后经 MCP 提交，三条 Task 由内核持有。新会话完成、复用同一原生会话再完成、观察到运行态后取消均通过。原始请求键重放读回原 Task。直接查询 OpenCode 原生消息历史，三条请求各出现一次。三对 MCP 和签名 PWA WebSocket 终态事件 ID 相同，13 个账本对象对比无差异。只读审批探针未触发原生权限请求。取消的初始操作回执为 `UNKNOWN`，随后读回原生中断确认及 `CANCELLED` 终态。
+
+OpenCode 前置验证已通过。正式账本的历史归档索引仍会触发影子诊断，正式部署仍暂停。正式 relay 启动代次保持原值。补测证据为 `opencode-free-results.json`、`opencode-free-verified-progress.jsonl` 和 `opencode-free-verified-pwa.jsonl`。
 
 ## 灰度状态
 
