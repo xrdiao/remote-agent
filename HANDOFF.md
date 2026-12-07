@@ -1,6 +1,16 @@
 # Remote Agent 当前交接
 
-## 本轮已收束到 MCP 范围
+## RA 体验修复 · 阶段 A
+
+2026-12-07，本轮基线 `a4cb503bc3ec22b84204203e747735be3fd4f17d`，开发分支 `fix/optimization-batch1`。用户确认跳过 OpenCode Go 付费订阅额度实测，记为 `SKIPPED`。lihe 本机无有效 Go 订阅凭据，普通账号可用免费模型，但没有用于本项验收的 Go 订阅额度。其余候选修复和三机验收继续适用原门禁，当前仍为 **NO-GO**。
+
+- 依赖告警修复 `43641ac3` 已提交到候选分支，覆盖 postinstall、GitHub 固定入口配对与地址发布前置检查。sysu 隔离目录 `/home/sysu/atest/ra-v603-gh-verify.qkFA3G` 记录真实缺 gh、模拟未登录，以及隔离 PATH 模拟缺 cloudflared。配对命令在前两种情况下均拒发配对码且未写 pairing.json。缺 cloudflared 在 postinstall 给出告警且正常退出，回执 `2858665a-6846-452d-ae33-5344060b79cb`。
+- lihe Grok 现有实现实测取得 1 个额度周期，约 7.08 秒；Devin 原生 ACP 已读到普通模型与 Fusion 组合，现有 Devin ACP 额度返回 `devin_acp_quota_unverified`。Devin Fusion 分层及状态、Grok/Devin 额度、OpenCode 本机凭据回退、前端额度保留及互控仍有工作未完成。
+- NUC 额度修复 `5f36702c` 已在隔离目录 `/home/oem/atest/ra-v603-quota-qa.aEgxNwLS` 实测。Claude 主动读取统一 `Claude Pro` 与 `pro` 的订阅标识，并在缺主动结果时回退到近期额度事件，带来源、时间及核实状态。AGY Desktop 路由复用受保护 CLI 和状态栏快照回退。最终真实读回 Claude 3 条额度记录、AGY CLI 与 Desktop 各 2 条，回执 `56a57e74-2abd-4d28-9ab0-0594f109ced6`。config、Claude launcher、AGY launcher、netguard 摘要与保护基线一致。
+- lihe `npm run check` 全通过，Claude 离线 16 PASS、额度定向 14 PASS。首轮全量 `826 PASS / 1 FAIL` 的 `lastGood` 回退标记问题已修复并由同源码定向复验通过。修正后完整重跑 `827 PASS / 0 FAIL`，日志见 `_shots/v603-agent-repair/nuc-quota-final-20261207.bXE87Qql/regression.log`。
+- F6 `cb623d32`、F7 `1fa73974` / `a49d1962`、v603 `3c5ccbbf` 已包含在基线，阶段 A 新验收未完成。sysu 无原生 Agent，跨机互控还未实测。三台正式目录和配置未修改，服务代次保持，lihe PID 3585031、NUC 1489545、sysu 225367，NRestarts 均为 0。未连接 rong，未 git push。
+
+## 上一轮 MCP 范围
 
 2026-12-07，用户指出本轮应优化 MCP，而非反复扩展验证。主控已停止新增 Fusion 专项、全量复测和 v603 切版；不要根据后文历史准备材料自动续跑。
 
