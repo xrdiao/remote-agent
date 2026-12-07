@@ -154,7 +154,8 @@ test('Devin desktop keeps native zero and reset, skips unknown quotas and refres
     executeCommand: async () => { calls++; listener(); },
   };
   const read = vm.runInNewContext(code + '\nreadDevinUsage', {
-    atob, devinAccountServices: () => ({ api, UserStatus: { fromBinary: () => ({ planStatus }) } }),
+    atob, doc: { getElementById: () => null },
+    devinAccountServices: () => ({ api, UserStatus: { fromBinary: () => ({ planStatus }) } }),
   });
   const cached = await read();
   assert.equal(cached.cached, true);

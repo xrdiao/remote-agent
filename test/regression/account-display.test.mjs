@@ -317,3 +317,17 @@ test('Codex instructions read and write through App Server, then confirm the sav
     assert.deepEqual(calls.map(call => call.method), ['config/read', 'config/read', 'config/value/write', 'config/read']);
   });
 });
+
+test('PWA shows the last numeric quota with its last observation after TTL and reset', async () => {
+  const code = await readFile(new URL('app/js/sheet-usage.js', root), 'utf8');
+  const source = code.slice(code.indexOf('const quotaStates'), code.indexOf('function quotaResetText'));
+  const result = vm.runInNewContext(source + `
+    const stale = liveQuota({ state: 'available', observedAt: 100, expiresAt: 150,
+      buckets: [{ label: 'Weekly', pct: 42, basis: 'remaining', resetAt: 145 }] }, 160);
+    ({ state: stale.state, pct: stale.buckets[0].pct, text: meterValue(stale.buckets[0]), detail: quotaStatusText(stale) });
+  `);
+  assert.equal(result.state, 'expired');
+  assert.equal(result.pct, 42);
+  assert.match(result.text, /42%/);
+  assert.match(result.detail, /上次更新于/);
+});

@@ -22,10 +22,10 @@ function quotaSnapshot(message) {
 function liveQuota(snapshot, now = Date.now()) {
   if (!snapshot) return null;
   const buckets = snapshot.buckets.map(bucket => bucket.resetAt != null && bucket.resetAt <= now
-    ? { ...bucket, pct: null, value: null, state: 'expired' } : bucket);
+    ? { ...bucket, state: 'expired' } : bucket);
   if (['available', 'failed', 'offline'].includes(snapshot.state) &&
       (snapshot.expiresAt <= now || buckets.length && buckets.every(bucket => bucket.state === 'expired')))
-    return { ...snapshot, state: 'expired', detail: '', lastGood: false, buckets: [] };
+    return { ...snapshot, state: 'expired', lastGood: buckets.length > 0, buckets };
   return { ...snapshot, buckets };
 }
 
@@ -51,7 +51,7 @@ function headlineQuota(bars) {
   return [...new Set([short, weekly, ...bars].filter(Boolean))].slice(0, 2);
 }
 function meterValue(b) {
-  if (bucketStates[b?.state]) return bucketStates[b.state];
+  if (bucketStates[b?.state] && (b.state !== 'expired' || b.pct == null && b.value == null)) return bucketStates[b.state];
   const pct = numericMeter(b?.pct);
   if (b?.unit === 'minor_currency' && b.currency && numericMeter(b.used) != null) {
     const amount = value => new Intl.NumberFormat('zh-CN', { style: 'currency', currency: b.currency }).format(value / 10 ** (b.decimalPlaces ?? 2));
@@ -69,7 +69,8 @@ function usageRing(b) {
 function quotaStatusText(snapshot) {
   if (!snapshot) return '';
   const state = quotaStates[snapshot.state] || '';
-  return [state, snapshot.lastGood && '显示上次有效数据', snapshot.detail].filter(Boolean).join(' · ');
+  const timestamp = snapshot.lastGood && snapshot.observedAt ? '上次更新于 ' + new Date(snapshot.observedAt).toLocaleString() : '';
+  return [state, timestamp || snapshot.lastGood && '显示上次有效数据', snapshot.detail].filter(Boolean).join(' · ');
 }
 function quotaResetText(bucket) {
   return bucket.resetAt > 0 ? '重置 ' + new Date(bucket.resetAt).toLocaleString() : bucket.reset || '';
@@ -208,12 +209,23 @@ function quotaChanged() {
   document.dispatchEvent(new Event('usage-state'));
 }
 function rememberQuota(key, message, epoch) {
-  const snapshot = quotaSnapshot(message);
+  let snapshot = quotaSnapshot(message);
   if (!snapshot) return false;
   const previous = quotaCache.get(key);
   if (previous && previous.epoch === snapshot.epoch && previous.connection === epoch &&
       (Number.isFinite(snapshot.revision) && snapshot.revision < previous.revision
        || snapshot.legacy && snapshot.observedAt < previous.observedAt)) return false;
+  const conflicting = previous && (previous.account && snapshot.account && previous.account !== snapshot.account ||
+    previous.provider && snapshot.provider && previous.provider !== snapshot.provider ||
+    previous.entitlement && snapshot.entitlement && previous.entitlement !== snapshot.entitlement);
+  if (previous?.buckets.length && !snapshot.buckets.length && !conflicting &&
+      ['not_observed', 'expired', 'failed', 'offline'].includes(snapshot.state) &&
+      !/account_changed|credential_changed|provider_changed/.test(snapshot.reason || '')) {
+    snapshot = { ...snapshot, state: 'expired', buckets: previous.buckets,
+      source: previous.source, provider: previous.provider, account: previous.account, entitlement: previous.entitlement,
+      accountScope: previous.accountScope, observedAt: previous.observedAt,
+      expiresAt: Math.min(previous.expiresAt, Date.now()), lastGood: true };
+  }
   if (quotaCache.size >= 256 && !quotaCache.has(key)) quotaCache.delete(quotaCache.keys().next().value);
   if (snapshot.accountScope === 'machine') {
     const computer = key.split('|', 1)[0];

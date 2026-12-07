@@ -44,9 +44,9 @@ export function normalizeQuota(raw = {}, { source, provider, account, entitlemen
 export function currentQuota(snapshot, now = Date.now()) {
   if (!snapshot || !['available', 'failed', 'offline'].includes(snapshot.state)) return snapshot;
   const buckets = snapshot.buckets.map(bucket => bucket.resetAt !== null && bucket.resetAt <= now
-    ? { ...bucket, pct: null, value: null, state: 'expired' } : bucket);
+    ? { ...bucket, state: 'expired' } : bucket);
   return snapshot.expiresAt <= now || buckets.length > 0 && buckets.every(bucket => bucket.state === 'expired')
-    ? { ...snapshot, state: 'expired', lastGood: false, buckets: [] } : { ...snapshot, buckets };
+    ? { ...snapshot, state: 'expired', lastGood: buckets.length > 0, buckets } : { ...snapshot, buckets };
 }
 
 // The driver must establish the account before calling this function. Unknown
@@ -77,7 +77,7 @@ export async function queryAccountQuota(scope, read, { automatic = false, now = 
     const good = currentQuota(entry.good, now());
     if (snapshot.state === 'available') entry.good = snapshot;
     else if (!['failed', 'offline'].includes(snapshot.state)) entry.good = null;
-    if (scope.entitlement && ['failed', 'offline'].includes(snapshot.state) && good?.state === 'available')
+    if (['failed', 'offline'].includes(snapshot.state) && good?.buckets.length)
       snapshot = { ...snapshot, buckets: good.buckets, observedAt: good.observedAt, expiresAt: good.expiresAt, lastGood: true };
     entry.snapshot = snapshot;
     return currentQuota(snapshot, now());

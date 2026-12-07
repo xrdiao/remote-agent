@@ -69,7 +69,8 @@ export function createOpenCodeGoQuotaReader({ keyFile = defaultKeyFile, nativeKe
     }
   }
   async function selectedKey(allowNative) {
-    const key = (allowNative ? await nativeKey?.() : null) || await credentialText(keyFile);
+    const native = allowNative && nativeKey && await Promise.resolve().then(nativeKey).catch(() => null);
+    const key = native || await credentialText(keyFile);
     if (!validKey(key)) throw Error('invalid quota key');
     return key;
   }
@@ -103,8 +104,7 @@ export async function readOpenCodeQuota({ threadId, automatic, batch } = {}) {
   const { openCode } = await import('./state.mjs');
   const providerOfSelection = () => openCodeProviderOf(openCode, threadId);
   const provider = providerOfSelection();
-  const allowNative = !process.env.OPENCODE_URL;
-  const result = (await readOpenCodeGoQuota({ automatic, batch, provider, allowNative })).accountQuota;
+  const result = (await readOpenCodeGoQuota({ automatic, batch, provider, allowNative: true })).accountQuota;
   return provider === providerOfSelection() ? result : normalizeQuota(
     missing('not_observed', 'opencode_provider_changed', 'OpenCode 供应商已切换，请重新读取额度'), { provider: providerOfSelection() });
 }

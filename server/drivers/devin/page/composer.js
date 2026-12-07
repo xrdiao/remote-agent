@@ -1,8 +1,25 @@
+  const readDevinStatusbarQuota = () => {
+    const item = doc.getElementById('codeium.windsurf.settings.planInfo');
+    const label = item?.getAttribute('aria-label') || item?.getAttribute('title') || '';
+    const windows = { daily: '每日额度', weekly: '每周额度', '5-hour': '5 小时额度' };
+    const limits = [...label.matchAll(/(daily|weekly|5[\s-]+hour)\s*:\s*(\d+(?:\.\d+)?)%\s+quota\s+(used|remaining)\b/gi)]
+      .flatMap(([_, time, value, direction]) => {
+        const window = time.toLowerCase().replace(/\s+/, '-'), pct = Number(value);
+        return pct <= 100 ? [{ id: window, label: windows[window], kind: 'limit', pct,
+          basis: direction.toLowerCase() }] : [];
+      });
+    if (!limits.length) return null;
+    const plan = label.includes(',') ? label.split(',', 1)[0].trim() : '';
+    return { quota: [], limits, updated: Date.now(), plan, cached: true, source: 'devin-desktop/statusbar',
+      detail: 'Devin Desktop 原生状态栏，未核实账号' };
+  };
+
   const readDevinUsage = async (refresh = false) => {
     const { api, UserStatus } = devinAccountServices() || {};
     const auth = api?.auth;
     const unavailable = { missing: true, quota: [], limits: [], detail: 'Devin 桌面未返回账号额度' };
-    if (typeof UserStatus?.fromBinary !== 'function' || !auth) return unavailable;
+    if (typeof UserStatus?.fromBinary !== 'function' || typeof auth?.getUserStatusBinaryBase64 !== 'function')
+      return readDevinStatusbarQuota() || unavailable;
     let confirmed = false, refreshError;
     if (refresh) {
       const stop = auth.onDidChangeUserStatus?.(() => { confirmed = true; });
@@ -19,7 +36,7 @@
     const binary = auth.getUserStatusBinaryBase64();
     const userStatus = binary && UserStatus.fromBinary(Uint8Array.from(atob(binary), c => c.charCodeAt(0)));
     const status = userStatus?.planStatus;
-    if (!status) return unavailable;
+    if (!status) return readDevinStatusbarQuota() || unavailable;
     const info = status.planInfo || {};
     const limits = [['每日额度', status.dailyQuotaRemainingPercent, status.dailyQuotaResetAtUnix, info.hideDailyQuota],
       ['每周额度', status.weeklyQuotaRemainingPercent, status.weeklyQuotaResetAtUnix, info.hideWeeklyQuota]]
@@ -28,6 +45,10 @@
         label, kind: 'limit', basis: 'remaining', pct, resetAt: Number(reset) > 0 ? Number(reset) * 1000 : null,
         reset: Number(reset) ? new Date(Number(reset) * 1000).toLocaleString('zh-CN') : '',
       }));
+    if (!limits.length) {
+      const statusbar = readDevinStatusbarQuota();
+      if (statusbar) return statusbar;
+    }
     return {
       ...unavailable, identity: { userId: userStatus.userId, teamId: userStatus.teamId, plan: info.planName },
       limits, missing: !limits.length, detail: limits.length ? '' : unavailable.detail, plan: info.planName,
