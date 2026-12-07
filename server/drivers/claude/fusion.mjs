@@ -84,9 +84,9 @@ function identify(context, { tool, arguments: input }) {
 const receipt = (ref, id, result, history, current) => ({
   threadId: ref.threadId, id, ids: history.filter(row => row.type === 'user').map(row => row.uuid),
   turnId: id, generationId: id, current, accepted: true,
-  ended: !!result.resultId || result.state === 'failed' && !!result.error,
+  ended: !!result.resultId || result.closedByRelay === true || result.state === 'failed' && !!result.error,
   completed: result.state === 'completed' && !!result.resultId,
-  stopped: result.state === 'cancelled' && !!result.resultId,
+  stopped: result.state === 'cancelled' && (!!result.resultId || result.closedByRelay === true),
   text: result.output || '', error: result.state === 'failed' ? result.error || result.reason || 'Claude failed' : '',
 });
 
@@ -166,7 +166,7 @@ export const fusionClaude = {
     // Claude Fusion submits the same UUID as task ID and native message ID.
     // Main-controller stop and recovery supply the recorded native message ID.
     const exact = id && (!attemptId || id === attemptId) && (!generationId || id === generationId);
-    const turn = id ? exact && claudeCode.find(ref, id, id) : live || latest;
+    const turn = id ? exact && (owns(ref, claudeCode.find(ref, id)) || claudeCode.find(ref, id, id)) : live || latest;
     const history = native.reserved && !live && !latest && !id ? [] : await claudeDriver.session.readHistory(ref).catch(error => {
       if (error.code === 'native_session_missing') return [];
       throw error;
@@ -175,7 +175,7 @@ export const fusionClaude = {
       // The exact SDK result can arrive before the iterator and transcript finish draining.
       // A Fusion observer must see that result as soon as the turn is no longer current.
       const final = turn.finished;
-      const result = final?.resultId && ['completed', 'failed', 'cancelled'].includes(final.state) ? final : turn.snapshot();
+      const result = (final?.resultId || final?.closedByRelay) && ['completed', 'failed', 'cancelled'].includes(final.state) ? final : turn.snapshot();
       return receipt(ref, turn.messageId, result, history, !final && live === turn);
     }
     if (exact) {
@@ -278,13 +278,13 @@ export const fusionClaude = {
     return { chat, state: { waiting: pending?.id || '', waitingText: chat.waitingText, busy: chat.busy } };
   },
   async stop(_agent, { ref }, native) {
-    const turn = claudeCode.current(ref, native.messageId, native.messageId);
-    if (!turn || native.turnId !== turn.messageId || (await claudeDriver.control.cancel(ref, { turn })).outcome !== 'submitted')
+    const turn = current(ref);
+    if (!turn || native.messageId !== turn.messageId || native.turnId !== turn.messageId || (await claudeDriver.control.cancel(ref, { turn })).outcome !== 'submitted')
       throw new Error('Claude 未确认停止该原生轮次');
   },
   async interaction(_agent, { ref }, action, native) {
-    const turn = claudeCode.current(ref, native.messageId, native.messageId);
-    if (!turn || native.turnId !== turn.messageId) throw new Error('Claude 原生轮次不匹配');
+    const turn = current(ref);
+    if (!turn || native.messageId !== turn.messageId || native.turnId !== turn.messageId) throw new Error('Claude 原生轮次不匹配');
     const question = action.kind === 'opencodeQuestion';
     if (!question && (action.kind !== 'button' || !['once', 'reject'].includes(action.actionId)))
       throw new Error('未知的 Claude 原生交互');

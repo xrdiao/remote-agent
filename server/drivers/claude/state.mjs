@@ -777,6 +777,7 @@ export class ClaudeState {
     const turn = new ClaudeTurn(binding, { requestId, messageId, taskId, prompt, content, model, effort, fast, sessionDefaultModel,
       mode: mode === NATIVE_MODE ? '' : mode || 'default', changed: value => this.#emit(value), viewed: value => this.#view(value) });
     turn.fusion = Boolean(controller || worker);
+    turn.fusionController = Boolean(controller);
     this.#active.set(binding.threadId, turn);
     const ready = controller && Promise.withResolvers();
     const input = ready ? (async function* () {
@@ -1075,9 +1076,10 @@ export class ClaudeState {
     if (turn.capabilities?.has('interrupt_receipt_v1') && typeof turn.query.interrupt === 'function')
       return !!turn.accepted;
     // Older CLIs lack a native interruption receipt. The bound
-    // SDK query can still confirm close for its original task and no queued input.
-    return !!turn.yielded && validId(turn.taskId) && turn.requestId === turn.taskId
-      && turn.messageId === turn.taskId && (!turn.followup || turn.followup.done)
+    // SDK query can confirm close for its exact owner and without queued input.
+    const exactTask = validId(turn.taskId) && turn.requestId === turn.taskId && turn.messageId === turn.taskId;
+    const exactController = turn.fusionController && !turn.taskId && validId(turn.messageId);
+    return !!turn.yielded && (exactTask || exactController) && (!turn.followup || turn.followup.done)
       && typeof turn.query.close === 'function';
   }
 

@@ -114,6 +114,10 @@ const sdk = {
     assert.equal(options.permissionMode, 'default');
     assert([project, other].includes(options.cwd));
     const query = { ...stream, options, stops: 0, execute: drive, pullInput: () => prompt.next(),
+      ...(options.mcpServers ? {
+        initializationResult: async () => ({}),
+        mcpServerStatus: async () => [{ name: 'ra-fusion', source: 'sdk', status: 'connected', tools: [] }],
+      } : {}),
       async *[Symbol.asyncIterator]() {
         try { yield* stream; }
         finally { await query.finishNative?.(); }
@@ -720,6 +724,29 @@ run('Claude Fusion controller finds the exact waiting turn by its native message
   const stopped = await wait(() => provider.readTurn(null, context, { id: messageId }), turn => turn.ended);
   assert.equal(stopped.current, false);
   assert.equal(queries.at(-1).stops, 1);
+});
+
+run('Claude Fusion can observe and stop a composer turn without a Task ID', async () => {
+  const provider = getFusionProvider(app), threadId = randomUUID(), messageId = randomUUID();
+  const context = await provider.open({ id: randomUUID(), threadId, project: { root: project, host: '' },
+    nativeProject: { reserved: true } });
+  const { claudeCode } = await import('../../server/drivers/claude/state.mjs');
+  const old = sdk.testCapabilities;
+  sdk.testCapabilities = [];
+  drive = (query, input) => { query.emit(replay(input)); };
+  try {
+    await claudeCode.start(context.ref, { created: true, messageId, requestId: randomUUID(), prompt: 'Fusion composer fixture',
+      controller: { names: [], servers: { 'ra-fusion': { type: 'sdk', name: 'ra-fusion' } } } });
+    const native = { threadId, messageId, turnId: messageId, generationId: messageId };
+    const exact = await wait(() => provider.readTurn(null, context, { id: messageId, generationId: messageId }),
+      row => row.accepted && row.current);
+    assert.equal(exact.turnId, messageId);
+    await assert.rejects(provider.stop(null, context, { ...native, turnId: randomUUID() }), /未确认停止/);
+    await provider.stop(null, context, native);
+    const stopped = await wait(() => provider.readTurn(null, context, { id: messageId }), row => row.ended);
+    assert.equal(stopped.stopped, true);
+    assert.equal(stopped.current, false);
+  } finally { sdk.testCapabilities = old; }
 });
 
 run('Claude Fusion child reports the exact SDK result while the native iterator drains', async () => {
