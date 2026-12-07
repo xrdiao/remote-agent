@@ -2,6 +2,8 @@
 
 ## 原生运行时重构 · 阶段 B2 lihe 单机灰度（2026-12-07）
 
+当前状态为 lihe 正式 relay 写权，源码仍为干净的 `67258409`。21:30:02（UTC+8）的正式合成压测发现一条 Devin 席位影子差异，已暂停提交，21:30:47 通过原路径回退并验证合并 72 条记录。共创建 21 条合成 Task，17 个不同原生消息 ID，观察到的重复派发 0。两次 SIGKILL 的 `hello` 恢复为 1.238 秒和 1.376 秒。NUC 未进入灰度，sysu 未部署。详见 [正式部署追溯与压测](docs/refactor/kernel-phase-b2-production-load.md)。
+
 lihe 正式仓库于 2026-12-07 21:21:04.156（UTC+8）切为干净的 detached checkout `672584091550542ec7adb749d1e13c53b450eeec`，产品 SHA-256 `54e975b023b57d1f10c12c56a6d3244d11aa177577123fbfdfa900eceb8353d2`，与候选冻结提交相同。切换前指纹 `f07ca147bf5e37af49e28bd2fc7941a35b68d13a402c695885189e2abd34ba9b`，六处差异均为 app 静态资源及前端样式。旧正式工作树含暂存、未跟踪内容，已通过 `refs/ra-deploy/lihe-pre-67258409` 保留。在零活动 Task 时重启 relay，现 PID `4002040`，启动代次 `e89c4e8f9ea44cbea4a9aad0f539009a`。kernel PID 与启动代次保持，切换状态文件逐字节保持，仍为 kernel 模式。
 
 候选分支 `refactor/kernel-phase-b2-gray` 基于 B2。详见 [隔离验收与正式预检](docs/refactor/kernel-phase-b2-gray.md)。真实 Codex、Cursor、Devin 的已适用用例通过，合计核对 12 个原生消息 ID 和 12 对 MCP/PWA 终态事件。影子差异与观察到的重复派发均为 0。Claude 原生端未登录。新增只读 `npm run --silent kernel_gray_status`，全量回归 854 PASS / 0 FAIL，六项静态检查通过。
