@@ -7,16 +7,19 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
 import { agentDefinitions, taskSendModes, taskTransport } from '../../server/agents/definitions.mjs';
-import { AGENT_LIFECYCLES, getAgent } from '../../server/agents/registry.mjs';
+import { AGENT_LIFECYCLES, fusionProviders, getAgent } from '../../server/agents/registry.mjs';
 import { nativeRoute } from '../../server/apps/index.mjs';
 import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-apps.mjs';
 import { addDevice } from '../../lib/auth.mjs';
-import { fusionState } from '../../server/fusion/state.mjs';
+import { FusionAgent } from '../../server/fusion/agent.mjs';
+import { FusionRunner } from '../../server/fusion/runner.mjs';
+import { FusionState, fusionProject, fusionState, newFusionRun } from '../../server/fusion/state.mjs';
 import { connectNativeTaskSignals } from '../../server/agent/native-task-signals.mjs';
 import { dispatchCapacity } from '../../server/agent/dispatch-capacity.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
 import { initializeDurableTaskDispatch, prepareTaskInput, runTool } from '../../server/integrations/ra-mcp/tools.mjs';
 import { GrokAcpClient } from '../../server/drivers/cursor/acp/client.mjs';
+import { createGrokFusion } from '../../server/drivers/cursor/acp/fusion.mjs';
 import { createGrokTask, withGrokTask } from '../../server/drivers/cursor/acp/task.mjs';
 import { GrokAcpRuntime, grokAcp, grokBinding } from '../../server/drivers/cursor/acp/state.mjs';
 import { grokOverview } from '../../server/drivers/cursor/acp/overview.mjs';
@@ -77,6 +80,81 @@ function harness(t, ackMs = 900) {
   return { routes, adapter, runtime };
 }
 const create = (routes, extra = {}) => routes.createNativeTaskSession(device, { app, window_id: 'backend', project: root }, { ...auth, ...extra });
+
+async function fusionCleanupFixture(t) {
+  const { runtime } = harness(t);
+  const ref = await runtime.create(grokBinding(device.id, root));
+  const turn = await runtime.start(ref, { requestId: randomUUID(), content: [{ type: 'text', text: 'persistent fixture' }] });
+  await turn.completion.promise;
+  assert.equal(turn.state, 'completed');
+  const project = fusionProject(root);
+  const binding = { app, id: randomUUID(), role: 'main', windowId: 'backend', threadId: ref.threadId, project, created: true };
+  const candidate = newFusionRun(device.id, project, { app, model: 'grok-4.7', effort: 'high' });
+  candidate.main.bindingId = binding.id;
+  candidate.bindings.push(binding);
+  const state = new FusionState({ store: { load: () => ({}), write() {} } });
+  state.initialize();
+  const run = state.create(candidate), agent = new FusionAgent(), runner = new FusionRunner(run, { agent });
+  const unregister = fusionProviders.register(createGrokFusion({ runtime }));
+  t.after(async () => { await runner.dispose(); unregister(); });
+  const native = await runtime.connect(), call = native.call.bind(native), nativeCloses = [];
+  const observed = (method, params, ...rest) => {
+    if (method === 'session/close') nativeCloses.push(params.sessionId);
+    return call(method, params, ...rest);
+  };
+  native.call = observed;
+  return { runtime, ref, binding, state, run, agent, runner, native, observed, nativeCloses };
+}
+
+test('Fusion workbench removal closes the exact Grok session and leaves native history readable', async t => {
+  const { runtime, ref, binding, state, run, agent, runner, nativeCloses } = await fusionCleanupFixture(t);
+  await assert.rejects(agent.cleanupBinding(run, binding, { archiveOnly: true }), /native_session_archive_unsupported/);
+  for (const wrong of [{ project: fusionProject(other) }, { windowId: 'foreign-window' }, { id: randomUUID() }])
+    await assert.rejects(agent.cleanupBinding(run, { ...binding, ...wrong }), /Binding/);
+
+  state.commit(run, next => { next.attempts.push({ id: randomUUID(), kind: 'main', status: 'unknown', bindingId: binding.id }); });
+  await assert.rejects(runner.remove(), /待核对/);
+  assert.equal(run.removedAt, 0);
+  state.commit(run, next => { next.attempts = []; });
+
+  const busy = await runtime.start(ref, { requestId: randomUUID(), content: [{ type: 'text', text: 'cancel me' }] });
+  assert(await runtime.accepted(busy));
+  await assert.rejects(agent.cleanupBinding(run, binding), /仍在运行/);
+  assert.deepEqual(nativeCloses, []);
+  assert.equal(run.effects.some(row => row.kind === 'native-cleanup'), false);
+  runtime.cancel(busy);
+  await busy.completion.promise;
+  const precedingCloses = nativeCloses.length;
+
+  await runner.remove();
+  assert(run.removedAt > 0);
+  assert.deepEqual(nativeCloses.slice(precedingCloses), [ref.nativeSessionId]);
+  assert.deepEqual(run.bindings[0].cleanup, {
+    action: 'close', confirmed: true, historyPreserved: true, app, threadId: ref.threadId, at: run.bindings[0].cleanup.at,
+  });
+  assert.equal(run.removal.done, 1);
+  assert.equal(run.removal.historyPreserved, 1);
+  assert.equal((await agent.cleanupBinding(run, binding)).action, 'close');
+  assert.equal(nativeCloses.length, precedingCloses + 1);
+  const { rows } = await runtime.history(ref);
+  assert(rows.some(row => row.blocks[0].text === 'persistent fixture'));
+});
+
+test('Fusion retains the Grok workbench when native history cannot be verified after close', async t => {
+  const { ref, run, runner, native, observed, nativeCloses } = await fusionCleanupFixture(t);
+  native.call = async (method, params, ...rest) => {
+    const result = await observed(method, params, ...rest);
+    if (method === 'session/list' && nativeCloses.length)
+      return { ...result, sessions: result.sessions.filter(row => row.sessionId !== ref.nativeSessionId) };
+    return result;
+  };
+  await assert.rejects(runner.remove(), /native_session_missing/);
+  assert.deepEqual(nativeCloses, [ref.nativeSessionId]);
+  assert.equal(run.removedAt, 0);
+  assert.equal(run.removal.done, 0);
+  assert.equal(run.bindings[0].cleanup.confirmed, false);
+  assert.equal(run.effects.find(row => row.kind === 'native-cleanup').status, 'outcomeUnknown');
+});
 
 test('Grok is registered on the exact backend address and keeps the legacy CDP entry and lifecycle', async () => {
   assert.equal(taskTransport(definition.task, 'backend', 'any').transportId, 'cursor:acp');

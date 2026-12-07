@@ -819,6 +819,10 @@ export class FusionAgent {
     } finally { await this.close(context); }
   }
   async cleanupBinding(controller, binding, { archiveOnly = false } = {}) {
+    const owned = controller.bindings.find(row => row.id === binding.id && row.app === binding.app
+      && row.windowId === binding.windowId && row.threadId === binding.threadId && row.project.id === binding.project.id);
+    if (!owned) throw new Error('原生会话不属于该 Fusion 工作台的 Binding');
+    binding = owned;
     if (binding.remote) {
       const id = 'native-cleanup:' + binding.id;
       const saved = controller.effects.find(row => row.id === id && row.status === 'done');
@@ -854,7 +858,7 @@ export class FusionAgent {
       const state = await provider.cleanupState(this, context);
       const action = state.action ?? provider.cleanupAction;
       if (archiveOnly && action !== 'archive') throw new Error('native_session_archive_unsupported');
-      if (archiveOnly && !state.exists && !state.archived) throw new Error('native_session_missing');
+      if ((archiveOnly || action === 'close') && !state.exists && !state.archived) throw new Error('native_session_missing');
       if (state.exists && fusionProject(state.context.cwd, state.context.host || '')?.id !== binding.project.id)
         throw new Error('原生会话目录与该 Binding 项目不一致，未执行清理');
       if (state.running) throw new Error(archiveOnly ? 'session_busy_or_waiting' : '原生会话仍在运行，请先停止并核对');
@@ -869,8 +873,9 @@ export class FusionAgent {
       let receipt;
       await runNativeEffect(controller, { id, kind: 'native-cleanup', data }, async () => {
         receipt = await provider.cleanup(this, context, action);
-        if (receipt?.confirmed !== true || !(['delete', 'archive'].includes(receipt.action)
-            || action === 'close' && receipt.action === 'close' && receipt.historyPreserved === true))
+        const confirmedAction = action === 'close' ? receipt?.action === 'close' && receipt.historyPreserved === true
+          : ['delete', 'archive'].includes(receipt?.action);
+        if (receipt?.confirmed !== true || !confirmedAction)
           throw new Error('原生会话尚未确认清理完成');
       }, next => { next.effects.find(row => row.id === id).receipt = receipt; });
       return receipt;

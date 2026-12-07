@@ -278,8 +278,10 @@ export class GrokAcpRuntime extends EventEmitter {
       const row = await this.exact(binding);
       await authorize?.();
       const owner = this.releasePending.get(id) || (row.provisional && row.client);
+      const client = owner || await this.connect();
+      if (client.closed) throw refused('grok_acp_connection_closed');
+      await this.release(client, id);
       if (owner) {
-        await this.release(owner, id);
         this.fresh.delete(id);
         this.emit('directory');
       }

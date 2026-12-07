@@ -48,7 +48,7 @@ export function createGrokFusion({ runtime = grokAcp, driver = createGrokDriver(
 
   return {
     app: 'cursor', name: 'Cursor', kind: 'acp', transport: GROK_TRANSPORT, windowId: GROK_WINDOW,
-    controller: true, worker: true, modelSource: 'Grok ACP configOptions', cleanupSupported: false,
+    controller: true, worker: true, modelSource: 'Grok ACP configOptions', cleanupAction: 'close',
     async connected() { return (await runtime.probe()).available; },
     async prepareProject() {
       const status = await runtime.probe();
@@ -218,7 +218,12 @@ export function createGrokFusion({ runtime = grokAcp, driver = createGrokDriver(
       });
       return { exists: Boolean(row), running: Boolean(active(ref)), context: native };
     },
-    cleanup() { throw Error('Grok ACP 只支持关闭连接，未提供原生删除或归档'); },
+    async cleanup(_agent, { ref }, action) {
+      const result = await driver.session.manageSession(ref, { action });
+      if (result.closed !== true) throw Error('Grok 原生会话未确认关闭');
+      await driver.session.readSession(ref);
+      return { confirmed: true, action: 'close', historyPreserved: true };
+    },
   };
 }
 
