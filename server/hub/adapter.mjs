@@ -10,8 +10,14 @@ import { HUB_FRAME_LIFETIME, HUB_PENDING_LIMIT, HUB_REQUEST_TIMEOUT, HUB_VERSION
   validComputerId, validHubSecret, validOperationId, validPeerInvocation, validPeerScope, validTransferRead, verifyHubFrame } from './protocol.mjs';
 import { hubPrivateDirectory } from './storage.mjs';
 import { createMobileRelay } from './mobile-relay.mjs';
+import { agentTransferSupported } from '../http/transfer/agent-path.mjs';
 
 export const localHubBindingPath = dir => path.join(dir, 'hub-adapter', 'binding.json');
+export const hubIdentityCapabilities = ({ control, mobile, platform = process.platform }) => ({
+  ...hubAdapterCapabilities, peer_invocation: true,
+  ...(mobile && { mobile_proxy: control ? 'enabled' : 'disabled' }),
+  ...(control ? { file_transfer: true, ...(agentTransferSupported(platform) && { agent_transfer: true }) } : { ra_control: [] }),
+});
 const paired = id => listDevices().find(device => device.id === id && !needsTotp(device));
 const allowedScopes = new Set(['ra:read', 'ra:control', 'ra:read ra:control', 'ra:control ra:read']);
 
@@ -151,9 +157,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         if (frame.type === 'challenge' && nonce === undefined) {
           if (frame.protocol_version !== HUB_VERSION || typeof frame.nonce !== 'string') return ws.close(4406);
           nonce = frame.nonce;
-          const capabilities = { ...hubAdapterCapabilities, peer_invocation: true,
-            ...(mobile && { mobile_proxy: current.control ? 'enabled' : 'disabled' }),
-            ...(current.control ? { file_transfer: true, agent_transfer: true } : { ra_control: [] }) };
+          const capabilities = hubIdentityCapabilities({ control: current.control, mobile: Boolean(mobile) });
           const identity = {
             computer_id: id(), label: name(), public_key: current.publicKey, capabilities,
             ...(code && !current.hubKey ? { code } : {}),

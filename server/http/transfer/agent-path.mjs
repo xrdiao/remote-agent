@@ -14,10 +14,11 @@ export const validTransferPath = value => typeof value === 'string' && value.len
 export const fileKey = stat => `${stat.dev}:${stat.ino}`;
 export const fileStamp = stat => [fileKey(stat), stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
 export const isTransferPartial = value => /^\.remote-agent-[a-f0-9-]{36}\.upload$/.test(value);
+// Only Linux has the descriptor-relative path operations used below.
+export const agentTransferSupported = (platform = process.platform) => platform === 'linux';
 
 export function agentPath(input) {
-  // Only Linux has the descriptor-relative path operations used below.
-  if (process.platform !== 'linux') throw transferError('transfer_platform_unsupported');
+  if (!agentTransferSupported()) throw transferError('transfer_platform_unsupported');
   if (!validTransferPath(input)) throw transferError('relative_path_required');
   const root = workspaceRoot();
   if (path.isAbsolute(input) && !insidePath(root, input)) throw transferError('workspace_escape');
