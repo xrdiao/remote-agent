@@ -30,9 +30,10 @@ import { assertTaskTransition, ledgerTaskPhase, recoverableFencedPreflight, sett
 import { eventScope, migrateDesktopEvent, taskEventId, taskOutbox } from './task-outbox.mjs';
 import { desktopTerminalType } from './task-app-adapters.mjs';
 import { publicErrorCode } from './errors.mjs';
-import { ownerOf } from '../../kernel/ledger-owners.mjs';
+import { ownerOf, storageRoot, taskDirectory } from '../../kernel/ledger-owners.mjs';
 import { kernelRead } from '../../kernel/relay-ledger.mjs';
 import { askKernelToCheckSeat } from '../../kernel/seat-bridge.mjs';
+import { claimKernelSeat, releaseKernelSeat } from '../../kernel/seat-report.mjs';
 
 const DIR = process.env.RA_MCP_TASKS_DIR || path.join(DATA_DIR, 'ra-mcp-tasks-v1');
 const LOCKS = new Map();
@@ -41,7 +42,7 @@ const cancelTimeoutNote = 'native_cancel_confirmation_timeout';
 const cancelRequestedNote = 'native_cancel_requested_unconfirmed';
 const pendingCancel = row => row?.state === 'RUNNING' && row.cancel_requested === true;
 const cancelConfirmationTimeout = () => timing('cancel_confirmation');
-const store = createTaskStore(DIR, { attentionFor: indexedAttention, resolveScope: projectScope, resolveProject: projectRoot });
+const store = createTaskStore(DIR, { attentionFor: indexedAttention, resolveScope: projectScope, resolveProject: projectRoot, locate: taskDirectory });
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{4,160}$/;
 const uid = () => crypto.randomUUID();
 const limit = (x,n) => String(x || '').slice(0,n);
@@ -879,15 +880,28 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
         save(row);
       }
     }
+    let seatClaim;
     if (limitedDispatch(row) || idleQueue) {
-      let admission = taskDispatch.admission(row);
+      const kernelDecides = ownerOf(row) === 'kernel' && storageRoot();
+      const admit = () => {
+        if (!kernelDecides) return taskDispatch.admission(row);
+        const answer = claimKernelSeat(row);
+        if (answer.admitted) {
+          seatClaim = answer.claim_id;
+          return {};
+        }
+        const { app, limit, in_use: inUse, available, complete } = answer.capacity;
+        return { capacity: { app, limit, inUse, available, complete },
+          reason: answer.reason === 'dispatch_capacity_full' ? answer.reason : 'dispatch_queue_pending' };
+      };
+      let admission = admit();
       if (admission.reason === 'dispatch_capacity_full') {
         await taskDispatch.reconcileCapacity({ app: row.app });
         row=load(device,id);
         if (row.state !== 'QUEUED') return publicTask(row);
-        admission = taskDispatch.admission(row);
+        admission = admit();
       }
-      if (!admission.reason && ownerOf(row) === 'kernel') {
+      if (!kernelDecides && !admission.reason && ownerOf(row) === 'kernel') {
         const admitted = await askKernelToCheckSeat(row.task_id, holders =>
           !taskDispatch.admission(row, taskDispatch.activity(row.app, { rows: holders })).reason);
         row = load(device, id);
@@ -916,13 +930,19 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       }
       if (reason) return { ...publicTask(row, { waitingReason: reason }), reason };
     }
-    if (!idleQueue && (compact || row.session_policy || row.reason)) assertTaskSessionAvailable(row);
-    taskEventDiagnostic(row, 'dispatch', { reason: 'dispatch_started', mode: row.when });
-    if (row.thread_id && !row.automatic_route)
-      taskEventDiagnostic(row, 'selection', { reason: row.reason || 'explicit_thread' });
-    row.state='STARTING';
-    row.dispatch_boundary={phase:'preflight', at:Date.now()};
-    markNativePreflight(row);save(row);
+    try {
+      if (!idleQueue && (compact || row.session_policy || row.reason)) assertTaskSessionAvailable(row);
+      taskEventDiagnostic(row, 'dispatch', { reason: 'dispatch_started', mode: row.when });
+      if (row.thread_id && !row.automatic_route)
+        taskEventDiagnostic(row, 'selection', { reason: row.reason || 'explicit_thread' });
+      row.state = 'STARTING';
+      row.dispatch_boundary = { phase: 'preflight', at: Date.now(), ...(seatClaim && { claim_id: seatClaim }) };
+      markNativePreflight(row);
+      save(row);
+    } catch (error) {
+      if (seatClaim) releaseKernelSeat(row, seatClaim);
+      throw error;
+    }
     let diagnostic;
     const ledger = nativeTaskLedger(row.app);
     const diagnosticError = error => ledger?.diagnosticError?.(error);

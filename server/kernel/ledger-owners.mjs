@@ -2,16 +2,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { writeLedgerFile } from '../integrations/ra-mcp/ledger-file.mjs';
+import { publishLedgerRecord, writeLedgerFile } from '../integrations/ra-mcp/ledger-file.mjs';
 
 export const ledgerDirectory = path.join(homedir(), '.agent-remote');
-const taskDirectory = process.env.RA_MCP_TASKS_DIR || path.join(ledgerDirectory, 'ra-mcp-tasks-v1');
+export const legacyTaskDirectory = process.env.RA_MCP_TASKS_DIR || path.join(ledgerDirectory, 'ra-mcp-tasks-v1');
 const operationDirectory = path.join(ledgerDirectory, 'ra-mcp-operations');
 const bindingDirectory = path.join(ledgerDirectory, 'ra-mcp-request-ids-v2');
 export const gatePath = path.join(ledgerDirectory, 'kernel-cutover-v1.json');
 export const taskIdPattern = /^[0-9a-f-]{36}$/;
 export const operationIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 export const bindingIdPattern = /^[a-f0-9]{64}$/;
+const storeGeneration = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+export const taskOperations = new Set(['create_task', 'submit_task', 'retry_task', 'start_task',
+  'cancel_task', 'approve_task', 'reconcile_task']);
+const segments = { task: 'tasks', operation: 'operations', binding: 'requests' };
+const legacy = { task: legacyTaskDirectory, operation: operationDirectory, binding: bindingDirectory };
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const diagnosed = new Set();
 
@@ -31,13 +36,26 @@ export function ownerViolation(kind, id, actor) {
   throw Error('ledger_owner_mismatch');
 }
 
-export function pathFor(kind, id) {
-  if (typeof id !== 'string') throw Error('invalid_ledger_identity');
-  if (kind === 'task' && taskIdPattern.test(id)) return path.join(taskDirectory, id + '.json');
-  if (kind === 'operation' && operationIdPattern.test(id)) return path.join(operationDirectory, id + '.json');
-  if (kind === 'binding' && bindingIdPattern.test(id)) return path.join(bindingDirectory, id);
-  throw Error('invalid_ledger_identity');
+export function storageRoot(gate = currentGate()) {
+  const generation = gate.storage_generation;
+  if (generation === undefined) return undefined;
+  if (!storeGeneration.test(generation)) throw Error('invalid_ledger_storage_generation');
+  return path.join(ledgerDirectory, 'kernel-ledger-v1', generation);
 }
+
+export function recordDirectory(kind, root) {
+  if (!Object.hasOwn(segments, kind)) throw Error('invalid_ledger_identity');
+  return root ? path.join(root, segments[kind]) : legacy[kind];
+}
+
+export function pathFor(kind, id, root = storageRoot()) {
+  const pattern = { task: taskIdPattern, operation: operationIdPattern, binding: bindingIdPattern }[kind];
+  if (!pattern?.test || typeof id !== 'string' || !pattern.test(id)) throw Error('invalid_ledger_identity');
+  return path.join(recordDirectory(kind, root), kind === 'binding' ? id : id + '.json');
+}
+
+export const legacyPathFor = (kind, id) => pathFor(kind, id, null);
+export const taskDirectory = (root = storageRoot()) => recordDirectory('task', root);
 
 export function diskRecord(file) {
   let bytes;
@@ -59,7 +77,7 @@ export function b2Enabled() {
 
 export function commitGate(gate) {
   fs.mkdirSync(ledgerDirectory, { recursive: true, mode: 0o700 });
-  writeLedgerFile(gatePath, gate);
+  publishLedgerRecord(gatePath, gate);
 }
 
 export function assertRecordOwner(kind, id, actor, row, previous, create) {
@@ -69,18 +87,21 @@ export function assertRecordOwner(kind, id, actor, row, previous, create) {
 }
 
 export function writeLocalRecord(file, kind, id, row, create) {
+  const gate = currentGate();
+  const taskScoped = kind !== 'operation' || taskOperations.has(row.name);
+  if (taskScoped && gate.storage_frozen) throw Error('kernel_unavailable');
+  if (taskScoped && gate.storage_generation) ownerViolation(kind, id, 'relay');
   const previous = diskRecord(file);
   if (ownerOf(row) !== 'relay' || previous && ownerOf(previous.row) !== 'relay') ownerViolation(kind, id, 'relay');
-  if (previous?.row.kernel_rollback && currentGate().mode === 'rollback') throw Error('kernel_unavailable');
+  if (previous?.row.kernel_rollback && gate.mode === 'rollback') throw Error('kernel_unavailable');
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   writeLedgerFile(file, row, create);
 }
 
-export function listLedger(kind) {
-  const shape = { task: [taskDirectory, taskIdPattern, '.json'], operation: [operationDirectory, operationIdPattern, '.json'],
-    binding: [bindingDirectory, bindingIdPattern, ''] }[kind];
-  if (!shape) throw Error('invalid_ledger_identity');
-  const [directory, names, ext] = shape;
+export function listLedger(kind, root = storageRoot()) {
+  const directory = recordDirectory(kind, root);
+  const [names, ext] = { task: [taskIdPattern, '.json'], operation: [operationIdPattern, '.json'],
+    binding: [bindingIdPattern, ''] }[kind];
   let files;
   try { files = fs.readdirSync(directory, { withFileTypes: true }); }
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }

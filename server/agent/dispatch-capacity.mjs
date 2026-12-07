@@ -1,5 +1,5 @@
 import { timing } from '../task-timing.mjs';
-import { readConfig } from '../../lib/auth.mjs';
+import { dispatchLimit } from './dispatch-policy.mjs';
 import { taskSessionKey } from '../agents/definitions.mjs';
 
 const activity = new Map();
@@ -37,8 +37,9 @@ export function registerDispatchWaiters(source, read) {
   };
 }
 
-export function nextDispatchWaiter(app) {
-  let first;
+export function dispatchWaiterHeads(app) {
+  const rows = [];
+  let complete = true;
   for (const [source, read] of waiters) {
     let candidate;
     try {
@@ -49,16 +50,20 @@ export function nextDispatchWaiter(app) {
       waiterErrors.get(source)?.delete(app);
     } catch (error) {
       candidate = undefined;
+      complete = false;
       const reason = error?.code || error?.name || 'queue_read_failed';
       let errors = waiterErrors.get(source);
       if (!errors) waiterErrors.set(source, errors = new Map());
       if (errors.get(app) !== reason) console.warn('[dispatch] queue source unavailable', source, app, reason);
       errors.set(app, reason);
     }
-    if (candidate && (!first || candidate.order < first.order
-        || candidate.order === first.order && candidate.id < first.id)) first = { ...candidate, source };
+    if (candidate) rows.push({ ...candidate, owner: candidate.owner ?? candidate.binding?.deviceId, source });
   }
-  return first;
+  return { complete, rows };
+}
+
+export function nextDispatchWaiter(app) {
+  return dispatchWaiterHeads(app).rows.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
 }
 
 function holderState(row, now = Date.now()) {
@@ -72,9 +77,7 @@ function holderState(row, now = Date.now()) {
 }
 
 export function dispatchCapacity(app, { details = false, kernelTasks } = {}) {
-  const config = readConfig();
-  const limit = config.dispatchConcurrencyByApp?.[app] ?? config.dispatchConcurrency ?? 3;
-  if (!Number.isSafeInteger(limit) || limit < 1) throw Error('invalid_dispatch_concurrency');
+  const limit = dispatchLimit(app);
   const active = new Map(), sources = [], isolated = [];
   let unknownInUse = false;
   for (const [source, { read }] of activity) {

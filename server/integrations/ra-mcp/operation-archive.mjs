@@ -3,7 +3,7 @@ import path from 'node:path';
 import { DATA_DIR } from '../../../lib/auth.mjs';
 import { settled } from './task-state.mjs';
 import { writeLedgerFile, fileReadReason } from './ledger-file.mjs';
-import { currentGate, ownerOf } from '../../kernel/ledger-owners.mjs';
+import { currentGate, diskRecord, ownerOf, pathFor, storageRoot, taskOperations } from '../../kernel/ledger-owners.mjs';
 import { writeOwned } from '../../kernel/relay-ledger.mjs';
 
 const activeOperations = path.join(DATA_DIR, 'ra-mcp-operations');
@@ -37,7 +37,7 @@ function idempotency(row) {
     thread_id: result.thread_id, error: row.error || result.error };
 }
 
-export function readOperationRecord(id) {
+export function readLegacyOperationRecord(id) {
   try { return validReceipt(read(opPath(id)), id); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   const archive = opArchivePath(id);
@@ -57,6 +57,11 @@ export function readOperationRecord(id) {
   return receipt;
 }
 
+export function readOperationRecord(id, root = storageRoot()) {
+  const migrated = root && diskRecord(pathFor('operation', id, root));
+  return migrated ? validReceipt(migrated.row, id) : readLegacyOperationRecord(id);
+}
+
 export function writeOperationRecord(id, row, create = false) {
   const target = opPath(id);
   validReceipt(row, id);
@@ -74,6 +79,9 @@ export function canArchiveOperation(row, taskSettled = () => false) {
 }
 
 export function archiveOperationReceipt(id, row, taskSettled) {
+  const gate = currentGate();
+  const root = storageRoot(gate);
+  if (gate.storage_frozen && taskOperations.has(row.name) || root && fs.existsSync(pathFor('operation', id, root))) return false;
   if (!canArchiveOperation(row, taskSettled) || ownerOf(row) === 'kernel'
       || row.kernel_rollback && currentGate().mode === 'rollback') return false;
   const active = opPath(id);
@@ -100,7 +108,7 @@ function validBinding(row) {
   return row;
 }
 
-export function readClientRequestBinding(file) {
+export function readLegacyClientRequestBinding(file) {
   const name = path.basename(file);
   if (!hex.test(name)) invalid();
   try { return validBinding(read(file)); }
@@ -108,7 +116,15 @@ export function readClientRequestBinding(file) {
   return validBinding(read(byShard(bindingArchive, name)));
 }
 
+export function readClientRequestBinding(file, root = storageRoot()) {
+  const name = path.basename(file);
+  if (!hex.test(name)) invalid();
+  const migrated = root && diskRecord(pathFor('binding', name, root));
+  return migrated ? validBinding(migrated.row) : readLegacyClientRequestBinding(file);
+}
+
 export function archiveClientRequestBinding(file, operation, taskSettled) {
+  if (currentGate().storage_frozen && taskOperations.has(operation?.name)) return false;
   if (!canArchiveOperation(operation, taskSettled) || ownerOf(operation) === 'kernel'
       || operation.kernel_rollback && currentGate().mode === 'rollback') return false;
   const name = path.basename(file);

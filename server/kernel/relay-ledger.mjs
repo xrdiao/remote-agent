@@ -1,7 +1,7 @@
 import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { b2Enabled, currentGate, diskRecord, ownerOf, ownerViolation, pathFor, writeLocalRecord } from './ledger-owners.mjs';
+import { b2Enabled, currentGate, diskRecord, legacyPathFor, ownerOf, ownerViolation, pathFor, writeLocalRecord } from './ledger-owners.mjs';
 
 let worker, memory;
 const decoded = new TextDecoder();
@@ -53,8 +53,10 @@ export function newTaskOwner() {
 export function writeOwned(kind, file, id, row, create, { createsTask = false, expectedRevision } = {}) {
   const actor = ownerOf(row);
   if (actor === 'relay') return writeLocalRecord(file, kind, id, row, create);
-  if (!b2Enabled() || path.resolve(file) !== path.resolve(pathFor(kind, id))) ownerViolation(kind, id, 'relay');
-  const previous = create ? undefined : diskRecord(file);
+  const selected = pathFor(kind, id);
+  if (!b2Enabled() || path.resolve(file) !== path.resolve(selected)
+      && path.resolve(file) !== path.resolve(legacyPathFor(kind, id))) ownerViolation(kind, id, 'relay');
+  const previous = create ? undefined : diskRecord(selected);
   const expected_revision = expectedRevision ?? previous?.revision;
   const update = { kind, id, row, create, expected_revision, creates_task: createsTask };
   const nativeKind = { ACKNOWLEDGED: 'accepted', RUNNING: 'running', WAITING: 'waiting', COMPLETED: 'succeeded',

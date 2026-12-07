@@ -1,3 +1,4 @@
+import { coordinateDispatchSeat } from '../../kernel/seat-report.mjs';
 import { withSessionMutation } from '../../session/mutation.mjs';
 import { timing } from '../../task-timing.mjs';
 import fs from 'node:fs';
@@ -205,9 +206,12 @@ export function startClaudeQueue() {
     if (dispatchRecovery(app)) return;
     try {
       const next = nextDispatchWaiter(app);
-      if (next?.source !== source || !dispatchCapacity(app).available) return;
+      if (next?.source !== source) return;
       const row = load().get(next.id);
-      pending.set(row.id, Date.now());
+      const occupy = () => pending.set(row.id, Date.now());
+      const admission = coordinateDispatchSeat({ app, source, id: row.id, device: row.binding.deviceId, binding: row.binding }, occupy);
+      if (admission ? !admission.admitted : !dispatchCapacity(app).available) return;
+      if (!admission) occupy();
       void promote(row).catch(error => console.error('[claude-queue]', error.code || 'queue_write_failed'));
       dispatchQueueChanged(app);
     } catch (error) { console.error('[claude-queue]', error.code || 'queue_read_failed'); }

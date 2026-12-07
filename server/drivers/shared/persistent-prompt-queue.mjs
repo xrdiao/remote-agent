@@ -1,3 +1,4 @@
+import { coordinateDispatchSeat } from '../../kernel/seat-report.mjs';
 import { pruneAcpRecords } from './acp-records.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -142,10 +143,13 @@ export function createPersistentPromptQueue({
         scheduled = undefined;
         if (dispatchRecovery(app)) return;
         const next = nextDispatchWaiter(app);
-        if (next?.source !== source || !dispatchCapacity(app).available) return;
+        if (next?.source !== source) return;
         const row = load().get(next.id);
-        promoting.set(next.id, { app, id: next.id, ...activityBinding(row.binding),
+        const occupy = () => promoting.set(row.id, { app, id: row.id, ...activityBinding(row.binding),
           status: 'STARTING', boundAt: Date.now(), reserved: true });
+        const admission = coordinateDispatchSeat({ app, source, id: row.id, device: row.binding.deviceId, binding: row.binding }, occupy);
+        if (admission ? !admission.admitted : !dispatchCapacity(app).available) return;
+        if (!admission) occupy();
         void promote(row).catch(() => {});
         dispatchQueueChanged(app);
       };

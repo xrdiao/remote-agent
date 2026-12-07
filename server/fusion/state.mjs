@@ -194,9 +194,11 @@ function localDispatchActivity(run) {
       nativeObservedAt: attempt.nativeObservedAt, nativeTurnId: attempt.native?.turnId,
       nativeMessageId: attempt.native?.messageId, occupies: attempt.status !== 'unknown' };
     const binding = run.bindings.find(row => row.id === attempt.bindingId);
-    if (attempt.kind === 'main') return binding && sharesFusionMainCapacity(binding.app, binding.windowId)
-      ? [{ ...identity, ...observation, id: attempt.id, app: binding.app, threadId: binding.threadId, windowId: binding.windowId,
-        project: binding.project.root, status: attempt.status, bindingId: binding.id, reason: attempt.error }]
+    if (attempt.kind === 'main') return (binding || attempt.status === 'preparing')
+      && sharesFusionMainCapacity(binding?.app || attempt.app, binding?.windowId || run.main.windowId)
+      ? [{ ...identity, ...observation, id: attempt.id, app: binding?.app || attempt.app, threadId: binding?.threadId,
+        windowId: binding?.windowId || run.main.windowId, project: binding?.project.root || run.project.root,
+        status: attempt.status, bindingId: binding?.id, reason: attempt.error }]
       : [];
     if (attempt.kind !== 'task') return [];
     const task = run.tasks.find(row => row.id === attempt.taskId);

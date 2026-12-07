@@ -1,3 +1,4 @@
+import { coordinateDispatchSeat } from '../kernel/seat-report.mjs';
 import { dispatchCapacity, dispatchObservationInterval, onDispatchQueueChanged, reconcileDispatchCapacity,
   registerDispatchWaiters, nextDispatchWaiter, dispatchRecovery } from '../agent/dispatch-capacity.mjs';
 import { fusionOutboxEvent, publishFusionTaskEvent, saveFusionTerminalEvent } from './task-events.mjs';
@@ -313,12 +314,29 @@ export class FusionRunner {
     // the original attempt and creation IDs even if the app is full.
     const local = main ? sharesFusionMainCapacity(row.app, run.main.windowId) : !remotePeerProject(work().project);
     const dispatch = !recovering && local && row.status !== 'preparing'
-      ? { id: attemptId, app: row.app, project: main ? run.project.id : work().project.id, order: row.created } : undefined;
+      ? { id: attemptId, app: row.app, project: main ? run.project.id : work().project.id, order: row.created, owner: run.deviceId }
+      : undefined;
     let capacityChecked = false;
+    const occupy = () => this.commit(next => {
+      const attempt = next.attempts.find(value => value.id === attemptId);
+      attempt.status = 'preparing';
+      attempt.startedAt = Date.now();
+      if (!main) {
+        const task = next.tasks.find(value => value.id === row.taskId);
+        task.status = 'preparing';
+        attempt.inputIds = task.inputs.filter(input => !input.deliveredAt).map(input => input.id);
+      }
+      const effect = next.effects.find(value => value.kind === 'execute' && value.data.attemptId === attemptId);
+      if (effect) { effect.status = 'executing'; effect.startedAt ||= Date.now(); }
+    });
     const claim = () => {
       if (dispatch) {
         if (dispatchRecovery(row.app)) return false;
-        if (!dispatchCapacity(row.app).available) {
+        const binding = run.bindings.find(value => value.id === attempt().bindingId);
+        const admission = coordinateDispatchSeat({ app: row.app, source: 'fusion', id: attemptId,
+          device: run.deviceId, binding }, occupy);
+        if (admission?.admitted) return true;
+        if (admission ? admission.reason === 'dispatch_capacity_full' : !dispatchCapacity(row.app).available) {
           if (!capacityChecked) {
             capacityChecked = true;
             publishFusionTaskEvent(run, attempt(), 'blocked', 'dispatch_capacity_full', 'dispatch_capacity_full');
@@ -326,21 +344,11 @@ export class FusionRunner {
           }
           return false;
         }
+        if (admission) return false;
         const next = nextDispatchWaiter(row.app);
         if (next && (next.source !== 'fusion' || next.id !== attemptId)) return false;
       }
-      if (!recovering) this.commit(next => {
-        const attempt = next.attempts.find(value => value.id === attemptId);
-        attempt.status = 'preparing';
-        attempt.startedAt = Date.now();
-        if (!main) {
-          const task = next.tasks.find(value => value.id === row.taskId);
-          task.status = 'preparing';
-          attempt.inputIds = task.inputs.filter(input => !input.deliveredAt).map(input => input.id);
-        }
-        const effect = next.effects.find(value => value.kind === 'execute' && value.data.attemptId === attemptId);
-        if (effect) { effect.status = 'executing'; effect.startedAt ||= Date.now(); }
-      });
+      if (!recovering) occupy();
       return true;
     };
     const job = this.scheduler.submit({

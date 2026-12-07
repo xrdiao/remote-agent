@@ -1385,6 +1385,9 @@
               "task_id": {
                 "$ref": "common.json#/$defs/id"
               },
+              "seat_key": {
+                "$ref": "common.json#/$defs/digest"
+              },
               "native_ref": {
                 "$ref": "common.json#/$defs/native_ref"
               },
@@ -1414,6 +1417,9 @@
                 "$ref": "common.json#/$defs/id"
               },
               "owner_device_id": {
+                "$ref": "common.json#/$defs/id"
+              },
+              "source": {
                 "$ref": "common.json#/$defs/id"
               },
               "order": {
@@ -1475,6 +1481,9 @@
             "reserve",
             "release"
           ]
+        },
+        "seat_key": {
+          "$ref": "common.json#/$defs/digest"
         },
         "native_ref": {
           "$ref": "common.json#/$defs/native_ref"
@@ -1647,7 +1656,10 @@
             "activate",
             "resume_relay",
             "rollback_pause",
-            "rollback"
+            "rollback",
+            "store_pause",
+            "store_activate",
+            "store_resume"
           ]
         }
       }

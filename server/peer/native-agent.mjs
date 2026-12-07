@@ -45,6 +45,7 @@ export function scopedNativePermissions(grant, access, scope, nativeBase) {
 
 import { dispatchCapacity, dispatchObservationInterval, dispatchQueueChanged, reconcileDispatchCapacity, registerDispatchActivity,
   nextDispatchWaiter } from '../agent/dispatch-capacity.mjs';
+import { coordinateDispatchSeat } from '../kernel/seat-report.mjs';
 import { computerId } from '../../lib/auth.mjs';
 import { createMessageID, openCodeBinding, openCodeDriver, readOpenCodeNativeTurn } from '../drivers/opencode/index.mjs';
 import { PeerError, readPeerFile, writePeerFile } from './access.mjs';
@@ -182,10 +183,19 @@ function reconcilePeerJobs(hint) {
   }));
 }
 
-function peerDispatchBlocked(jobId) {
+function openWithSeat(grant, jobId, binding, publishHolder) {
+  const admission = coordinateDispatchSeat({ app: peerApp, source: 'native-peer', id: jobKey(grant, jobId),
+    device: grant.id, binding }, publishHolder);
+  if (admission) {
+    if (admission.admitted) return;
+    const capacity = admission.capacity;
+    const dispatchCapacity = capacity && { app: capacity.app, limit: capacity.limit, inUse: capacity.in_use, available: capacity.available };
+    return { jobId, state: admission.reason === 'dispatch_capacity_full' ? admission.reason : 'dispatch_queue_pending', dispatchCapacity };
+  }
   const capacity = dispatchCapacity(peerApp);
   if (!capacity.available) return { jobId, state: 'dispatch_capacity_full', dispatchCapacity: capacity };
   if (nextDispatchWaiter(peerApp)) return { jobId, state: 'dispatch_queue_pending', dispatchCapacity: capacity };
+  publishHolder();
 }
 
 export async function peerNativeAction(grant, action, args = {}) {
@@ -224,17 +234,17 @@ export async function peerNativeAction(grant, action, args = {}) {
           persist(latest);
           dispatchQueueChanged(peerApp);
         }
-        const blocked = peerDispatchBlocked(id);
+        const blocked = openWithSeat(grant, id, { threadId: previous.threadId }, () => {
+          latest[previousKey] = { ...latest[previousKey], replacedBy: id };
+          latest[key] = { ...intent, phase: 'open', threadId: previous.threadId, previousJobId: previousId,
+            sessionOwnerJobId: previous.sessionOwnerJobId || previous.id, previousMessageId: native.latest };
+          persist(latest);
+        });
         if (blocked) return blocked;
-        latest[previousKey] = { ...latest[previousKey], replacedBy: id };
-        latest[key] = { ...intent, phase: 'open', threadId: previous.threadId, previousJobId: previousId,
-          sessionOwnerJobId: previous.sessionOwnerJobId || previous.id, previousMessageId: native.latest };
-        persist(latest);
         return { jobId: id, state: 'open', threadId: previous.threadId };
       }
-      const blocked = peerDispatchBlocked(id);
+      const blocked = openWithSeat(grant, id, undefined, () => save(key, intent));
       if (blocked) return blocked;
-      save(key, intent);
       // A failed or unconfirmed write leaves the original creation intent for readback.
       const { nativeResult: session } = await nativeResult(openCodeDriver.session.createSession(bindingOf(intent), {
         ...nativeOptions(), unprojected: true, body: { title: 'RA Fusion Remote · ' + id.slice(0, 8) },

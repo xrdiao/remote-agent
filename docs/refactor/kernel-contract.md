@@ -82,13 +82,13 @@ Hub/Peer 转发缺证据也可能返回 `UNKNOWN`；请求键未找到时的 `UN
 | `reconcile` relay → kernel | A, K, `operation_id` 或 `task_id` | 对账 `operation`, [`subject_operation`, `task`]；对原生侧只观察 |
 | `capacity_snapshot` relay → kernel | A, [`app`] | `capacity[]` |
 | `capacity_report` relay / Driver Host → kernel | A, `source`, `source_generation`, `revision`, `app`, `observed_at`, `holders[]`, `waiters[]`, `complete` | `recorded`, `capacity` |
-| `dispatch_claim` relay / Driver Host → kernel | A, K, `app`, `source`, `action`，预留带 `waiter_id`、释放带 `claim_id`，[ `native_ref` ] | `admitted`, `capacity`, [`claim_id`, `expires_at`, `reason`] |
+| `dispatch_claim` relay / Driver Host → kernel | A, K, `app`, `source`, `action`，预留带 `waiter_id`、释放带 `claim_id`，[ `native_ref`, `seat_key` ] | `admitted`, `capacity`, [`claim_id`, `expires_at`, `reason`] |
 | `driver_execute` kernel → Driver Host | A, 原 `operation_id` / `task_id` / `attempt_id`, `action`, `arguments`, [`native_ref`] | 带关联和证据的 observation |
 | `driver_observe` kernel → Driver Host | 原 `operation_id`, `reason`, [`task_id`, `attempt_id`, `native_ref`] | 带关联和证据的 observation |
 | `driver_report` Driver Host → kernel | observation，含稳定 `observation_id` | `observation_id`, `recorded`, `duplicate` |
 | `event_read` relay → kernel | A, [`cursor`, `limit`, `app`, `project_path`, `task_id`, `snapshot_token`] | `cursor_reset`, `cursor`, `has_more`, `events[]` 或 `snapshot` + [`next_snapshot_token`] |
 
-`list_tasks` v3 精确状态筛选走 `legacy_state`，保留 `ledger` / `attention` 顺序和原分页语义。`capacity_report` 用来源代次与单调 revision 幂等发布同 app 的完整观察切片，不凭报告自动新增预留。分离进程中的已有调度来源用 `dispatch_claim` 请求或释放内核预留，按全来源的等待顺序、对象去重和实际限额给出结果。`driver_execute.arguments` 使用能力声明的参数 schema，实际原生提交前由执行者核对授权引用、工作区以及原生目标。网络或本机调用失败后，只凭错误字符串不能重放。只有持久派发边界经确认未越过，或原生协议的幂等保证覆盖旧 attempt，才允许对同一意图继续执行。
+`list_tasks` v3 精确状态筛选走 `legacy_state`，保留 `ledger` / `attention` 顺序和原分页语义。`capacity_report` 用来源代次与单调 revision 幂等发布同 app 的完整观察切片，不凭报告自动新增预留。分离进程中的已有调度来源用 `dispatch_claim` 请求或释放内核预留，按全来源的等待顺序、对象去重和实际限额给出结果。B3 的 relay 汇报各来源队首，等待项带 `source`。已绑定原生会话通过 `seat_key` 归并，同一会话已有占用时无法再次预留。MCP Task 用内核账本的实际绑定，其他来源提交本机已授权绑定。内核启动代次变化后，原预留失效，恢复依据持久派发围栏。`driver_execute.arguments` 使用能力声明的参数 schema，实际原生提交前由执行者核对授权引用、工作区以及原生目标。网络或本机调用失败后，只凭错误字符串不能重放。只有持久派发边界经确认未越过，或原生协议的幂等保证覆盖旧 attempt，才允许对同一意图继续执行。
 
 ## 6. 提交流程与事件
 

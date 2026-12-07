@@ -247,8 +247,15 @@ async function main() {
           || !lines.includes('WorkingDirectory=' + fs.realpathSync(relay)))
         throw Error('archive requires the specified relay service to be inactive');
     };
-    assertOffline();
     withoutLinks(data);
+    const assertLegacyWriter = () => {
+      let gate;
+      try { gate = JSON.parse(fs.readFileSync(path.join(data, 'kernel-cutover-v1.json'), 'utf8')); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (gate?.storage_generation || gate?.storage_frozen) throw Error('the legacy task directory is retired');
+    };
+    assertOffline();
+    assertLegacyWriter();
     withoutLinks(path.join(data, ledger));
     const now = Date.now();
     const eligible = new Map(unknownCandidates(data, readDocs(new Set([docsRoot, path.dirname(shots)])), now)
@@ -259,6 +266,7 @@ async function main() {
     }
     for (const row of wanted) {
       assertOffline();
+      assertLegacyWriter();
       if (archiveUnknownFile(path.join(data, ledger), row.task_id, row.sha256, now, eligible.get(row.task_id).rank))
         console.log('ARCHIVED', row.task_id);
     }

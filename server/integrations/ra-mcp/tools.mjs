@@ -463,8 +463,8 @@ async function operationSnapshot(device, id, owner, client, action, options) {
       if (error.message !== 'kernel_unavailable') throw error;
       row = { ...row, kernel_available: false };
     }
-    row = recoverTaskReceipt(device, row);
   }
+  if (ownerOf(row) === 'kernel' || row.kernel_rollback) row = recoverTaskReceipt(device, row);
   if (row.name === 'transfer_file' && row.transfer_intent) {
     const { agentTransferStatus } = await import('../../http/transfer/agent.mjs');
     const status = agentTransferStatus({ device, id });

@@ -1,14 +1,14 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { writeLedgerFile } from '../integrations/ra-mcp/ledger-file.mjs';
-import { assertTaskTransition, settled } from '../integrations/ra-mcp/task-state.mjs';
+import { publishLedgerRecord as publish, writeLedgerFile } from '../integrations/ra-mcp/ledger-file.mjs';
+import { needsDispatchSeat } from '../agent/dispatch-policy.mjs';
+import { assertTaskTransition } from '../integrations/ra-mcp/task-state.mjs';
 import { assertRecordOwner, commitGate, currentGate, diskRecord, ledgerDirectory, listLedger,
-  ownerOf, ownerViolation, pathFor } from './ledger-owners.mjs';
+  ownerOf, ownerViolation, pathFor, taskOperations } from './ledger-owners.mjs';
+import { importTaskLedger, legacyCollision, mergeSeparateRollback, prepareSeparateRollback,
+  taskEnded as ended } from './ledger-migration.mjs';
 
-const ownedActions = new Set(['create_task', 'submit_task', 'retry_task', 'start_task', 'cancel_task', 'approve_task', 'reconcile_task']);
 const kinds = ['task', 'operation', 'binding'];
-const ended = row => settled.has(row.state) || row.state === 'UNKNOWN';
 const capacityFields = ['task_id', 'owner', 'app', 'device', 'window_id', 'thread_id', 'project', 'project_scope',
   'state', 'note', 'error', 'reason', 'native_message_id', 'native_turn_id', 'native_queue_id',
   'dispatch_native_observed_at', 'submitted', 'created', 'updated'];
@@ -17,29 +17,12 @@ const holder = row => ({ ...Object.fromEntries(capacityFields.filter(key => row[
   && { native_turn_id: row.native_submission.turnId }) });
 const hash = content => createHash('sha256').update(JSON.stringify(content)).digest('hex');
 
-function flush(pathname) {
-  const fd = fs.openSync(pathname, 'r');
-  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-}
-
-function publish(file, value, create = false) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = file + '.' + randomUUID() + '.tmp';
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
-    flush(tmp);
-    if (create) fs.linkSync(tmp, file);
-    else fs.renameSync(tmp, file);
-    flush(path.dirname(file));
-  } finally { fs.rmSync(tmp, { force: true }); }
-}
-
 function immutable(old, row, names) {
   if (old && names.some(name => old[name] !== row[name])) throw Error('ledger_identity_changed');
 }
 
 function snapshot() {
-  return kinds.flatMap(listLedger).filter(entry => ownerOf(entry.row) === 'kernel');
+  return kinds.flatMap(kind => listLedger(kind)).filter(entry => ownerOf(entry.row) === 'kernel');
 }
 
 function bundleReady(records) {
@@ -58,7 +41,7 @@ function bundleReady(records) {
   }
 }
 
-export function createOwnedLedger(bootGeneration) {
+export function createOwnedLedger(bootGeneration, { assertDispatchStart, releaseDispatchSeat } = {}) {
   let holders;
   function capacity(app) {
     holders ??= new Map(listLedger('task').filter(entry => ownerOf(entry.row) === 'kernel'
@@ -70,6 +53,9 @@ export function createOwnedLedger(bootGeneration) {
     const gate = currentGate();
     const file = pathFor(kind, id);
     const previous = diskRecord(file);
+    if (gate.storage_frozen) throw Error('kernel_unavailable');
+    if (gate.storage_generation && create && !previous && legacyCollision(kind, id))
+      throw Object.assign(Error('ledger_already_exists'), { code: 'EEXIST' });
     assertRecordOwner(kind, id, 'kernel', row, previous, create);
     if (gate.mode === 'relay' || gate.mode === 'rollback') throw Error('kernel_unavailable');
     if (create && creates_task && gate.mode !== 'kernel') throw Error('kernel_unavailable');
@@ -89,9 +75,14 @@ export function createOwnedLedger(bootGeneration) {
             || parent.hash !== row.operation_input_sha256) throw Error('kernel_task_operation_missing');
       }
       assertTaskTransition(previous?.row, row);
+      if (gate.storage_generation && previous?.row.state === 'QUEUED' && row.state === 'STARTING'
+          && (needsDispatchSeat(previous.row) || needsDispatchSeat(row))) {
+        if (!assertDispatchStart) throw Error('dispatch_claim_required');
+        assertDispatchStart(row);
+      }
     } else if (kind === 'operation') {
       if (row.id !== id || typeof row.device !== 'string' || !/^[0-9a-f]{64}$/.test(row.hash)
-          || !ownedActions.has(row.name) || !row.task_id) throw Error('invalid_task_operation');
+          || !taskOperations.has(row.name) || !row.task_id) throw Error('invalid_task_operation');
       immutable(previous?.row, row, ['id', 'device', 'name', 'hash', 'task_id', 'controller_client', 'operation_owner']);
       if (create && !creates_task) {
         const parent = diskRecord(pathFor('task', row.task_id))?.row;
@@ -110,6 +101,7 @@ export function createOwnedLedger(bootGeneration) {
     if (create || kind === 'task' && ['creating', 'submitting'].includes(fence?.phase)
         && (fence.phase !== priorFence?.phase || fence.message_id !== priorFence?.message_id)) publish(file, row, create);
     else writeLedgerFile(file, row, create);
+    if (kind === 'task' && row.state !== 'QUEUED') releaseDispatchSeat?.(id);
     if (kind === 'task' && holders) {
       if (ended(row) || row.state === 'QUEUED') holders.delete(id);
       else holders.set(id, holder(row));
@@ -131,6 +123,22 @@ export function createOwnedLedger(bootGeneration) {
       commitGate({ mode: 'kernel', cutover_at: Date.now(), boot_generation: bootGeneration });
     } else if (step === 'resume_relay' && gate.mode === 'paused' && gate.direction === 'kernel') {
       commitGate({ mode: 'relay', boot_generation: bootGeneration });
+    } else if (step === 'store_pause' && gate.mode === 'kernel' && !gate.storage_generation) {
+      commitGate({ ...gate, mode: 'paused', direction: 'store', paused_at: Date.now() });
+    } else if (step === 'store_activate' && gate.mode === 'paused' && gate.direction === 'store') {
+      const { direction, storage_frozen, ...base } = gate;
+      commitGate({ ...gate, storage_frozen: true });
+      try {
+        const storage_generation = importTaskLedger();
+        holders = undefined;
+        commitGate({ ...base, mode: 'kernel', storage_generation, storage_cutover_at: Date.now(), boot_generation: bootGeneration });
+      } catch (error) {
+        commitGate({ ...base, direction });
+        throw error;
+      }
+    } else if (step === 'store_resume' && gate.mode === 'paused' && gate.direction === 'store') {
+      const { direction, storage_frozen, ...base } = gate;
+      commitGate({ ...base, mode: 'kernel', boot_generation: bootGeneration });
     } else if (step === 'rollback_pause' && gate.mode === 'kernel') {
       commitGate({ ...gate, mode: 'paused', direction: 'relay', paused_at: Date.now() });
     } else if (step === 'rollback' && (gate.mode === 'rollback' || gate.mode === 'paused' && gate.direction === 'relay')) {
@@ -139,7 +147,21 @@ export function createOwnedLedger(bootGeneration) {
     return status();
   }
 
+  function rollbackSeparate(gate) {
+    if (gate.mode !== 'rollback') {
+      const exported = prepareSeparateRollback(gate);
+      gate = { ...gate, ...exported, mode: 'rollback', storage_frozen: true };
+      commitGate(gate);
+    }
+    const counts = mergeSeparateRollback(gate);
+    holders = undefined;
+    commitGate({ mode: 'relay', rollback_at: Date.now(), export_file: gate.export_file, export_sha256: gate.export_sha256,
+      counts, boot_generation: bootGeneration });
+    return status();
+  }
+
   function rollback(gate) {
+    if (gate.storage_generation) return rollbackSeparate(gate);
     let file = gate.export_file;
     if (gate.mode !== 'rollback') {
       const records = snapshot().map(({ kind, id, row }) => ({ kind, id, row }))

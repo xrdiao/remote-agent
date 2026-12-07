@@ -3,7 +3,8 @@ import { dispatchCapacity, dispatchQueueChanged, dispatchRecovery, nextDispatchW
   reconcileDispatchCapacity, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
 import { agentDefinitions, taskSessionKey, waitsForIdleQueue } from '../../agents/definitions.mjs';
 
-export const limitedDispatch = row => row.automatic_route || row.reason === 'explicit_new' || row.session_policy === 'new';
+export { limitedDispatch } from '../../agent/dispatch-policy.mjs';
+import { storageRoot } from '../../kernel/ledger-owners.mjs';
 export const dispatchInProgress = new Set(['STARTING', 'CREATED', 'SUBMITTING']);
 export const idleQueueWait = 'session_busy_or_waiting';
 const idleQueueRetryMs = timing('idle_queue_poll');
@@ -121,7 +122,7 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       for (const app of appsToDrain) try {
         if (dispatchRecovery(app)) continue;
         const next = nextDispatchWaiter(app);
-        if (next?.source !== 'mcp' || starting.has(next.id) || !dispatchCapacity(app).available) continue;
+        if (next?.source !== 'mcp' || starting.has(next.id) || !storageRoot() && !dispatchCapacity(app).available) continue;
         starting.add(next.id);
         Promise.resolve().then(() => start({ id: next.owner }, next.id))
           .catch(reportFailure).finally(() => starting.delete(next.id));

@@ -8,7 +8,9 @@ import { createOwnedLedger } from './owned-ledger.mjs';
 import { createOwnedOutbox } from './owned-outbox.mjs';
 import { ledgerInventory } from './ledger-inventory.mjs';
 import { requestSeat } from './seat-bridge.mjs';
-import { b2Enabled, diskRecord, ownerOf, pathFor } from './ledger-owners.mjs';
+import { taskAgentIds } from '../agents/definitions.mjs';
+import { createDispatchSeats } from './dispatch-seats.mjs';
+import { b2Enabled, diskRecord, ownerOf, pathFor, storageRoot } from './ledger-owners.mjs';
 
 const schemaDir = new URL('../../schemas/kernel/', import.meta.url);
 const validator = new Ajv2020({ strict: false });
@@ -19,10 +21,16 @@ const ipcId = 'https://remote-agent.invalid/schemas/kernel/ipc.json#/$defs/';
 const validate = name => validator.getSchema(ipcId + name);
 const validRequest = validate('request');
 const b2Methods = ['ledger_write', 'ledger_read', 'ledger_cutover', 'seat_check', 'ledger_inventory', 'driver_report'];
-const replies = new Map(['hello', 'event_read', ...b2Methods].map(method => [method, validate(method + '_result')]));
+const b3Methods = ['capacity_report', 'capacity_snapshot', 'dispatch_claim'];
+const replies = new Map(['hello', 'event_read', ...b2Methods, ...b3Methods].map(method => [method, validate(method + '_result')]));
 const boot_generation = randomUUID();
 const read = createShadowReader(boot_generation);
-const owned = createOwnedLedger(boot_generation);
+const owned = createOwnedLedger(boot_generation, {
+  assertDispatchStart: row => seats.assertStart(row), releaseDispatchSeat: id => seats.releaseTask(id),
+});
+const seats = createDispatchSeats({
+  capacityRows: app => owned.capacity(app), readTask: id => diskRecord(pathFor('task', id))?.row,
+});
 const outbox = createOwnedOutbox(boot_generation);
 const capabilities = [{ schema_version: 1, id: 'kernel.event_read', resource: 'task', provider: 'ra-kernel',
   availability: 'ready', async: 'no', cancel: 'none', queue: 'none', idempotency: 'read_only',
@@ -40,7 +48,7 @@ async function handle(socket) {
     if (schema_version !== 1) {
       response = fail('unsupported_schema_version');
       disconnect = true;
-    } else if (!replies.has(method)) response = fail('method_not_supported');
+    } else if (!replies.has(method) || b3Methods.includes(method) && !storageRoot()) response = fail('method_not_supported');
     else if (!validRequest(request)) response = fail('invalid_request');
     else if (method === 'hello') {
       if (!params.supported_versions.includes(1)) {
@@ -52,7 +60,13 @@ async function handle(socket) {
         response = { result: { selected_version: 1, boot_generation, capabilities } };
       }
     } else if (!negotiated) response = fail('handshake_required');
-    else if (b2Methods.includes(method)) {
+    else if (b3Methods.includes(method)) {
+      try {
+        if (method === 'capacity_report') response = { result: seats.report(params) };
+        else if (method === 'dispatch_claim') response = { result: seats.claim(params) };
+        else response = { result: seats.describe(params.app ? [params.app] : taskAgentIds, params.authority) };
+      } catch (error) { response = fail(error.message); }
+    } else if (b2Methods.includes(method)) {
       if (!b2Enabled() && method !== 'ledger_cutover') response = fail('method_not_supported');
       else {
         try {

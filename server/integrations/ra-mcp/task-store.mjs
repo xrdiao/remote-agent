@@ -12,11 +12,11 @@ import { UNKNOWN_ARCHIVE, readTaskRows, unknownArchivePath } from '../../../lib/
 export const TASK_APPS = new Set(taskAgentIds);
 const taskId = /^[0-9a-f-]{36}$/;
 
-export function createTaskStore(directory, { attentionFor, resolveScope, resolveProject = resolveScope }) {
+export function createTaskStore(directory, { attentionFor, resolveScope, resolveProject = resolveScope, locate = () => directory }) {
   const active = new Map([...TASK_APPS].map(app => [app, new Map()]));
   const byDevice = new Map(), attention = new Map(), invalid = new Map();
-  let loadedAt, coldRows;
-  const loadArchive = () => coldRows ??= readTaskRows(path.join(directory, UNKNOWN_ARCHIVE))
+  let loadedAt, coldRows, indexedDirectory;
+  const loadArchive = () => coldRows ??= readTaskRows(path.join(locate(), UNKNOWN_ARCHIVE))
     .map(({ row }) => row).filter(row => row.state === 'UNKNOWN' && valid(row, row.task_id))
     .filter(row => !fs.existsSync(filename(row.task_id)))
     .map(({ task_id, device, app, project, thread_id, native_message_id, updated }) =>
@@ -24,7 +24,7 @@ export function createTaskStore(directory, { attentionFor, resolveScope, resolve
 
   const filename = id => {
     if (!taskId.test(String(id || ''))) throw Error('invalid_task_id');
-    return path.join(directory, id + '.json');
+    return path.join(locate(), id + '.json');
   };
   const valid = (row, id) => row && row.task_id === id && typeof row.device === 'string'
     && TASK_APPS.has(row.app) && taskStates.has(row.state) && typeof row.project === 'string' && row.project
@@ -44,9 +44,16 @@ export function createTaskStore(directory, { attentionFor, resolveScope, resolve
   }
 
   function initialize() {
-    if (loadedAt) return;
-    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const files = fs.readdirSync(directory);
+    const current = locate();
+    if (loadedAt && indexedDirectory === current) return;
+    indexedDirectory = current;
+    coldRows = undefined;
+    for (const rows of active.values()) rows.clear();
+    byDevice.clear();
+    attention.clear();
+    invalid.clear();
+    fs.mkdirSync(current, { recursive: true, mode: 0o700 });
+    const files = fs.readdirSync(current);
     for (const name of files) {
       const id = name.slice(0, -5);
       if (!name.endsWith('.json') || !taskId.test(id)) continue;
@@ -81,7 +88,7 @@ export function createTaskStore(directory, { attentionFor, resolveScope, resolve
   function lookup(id) {
     try { return { row: read(id), archived: false }; }
     catch (error) { if (error.message !== 'task_not_found') throw error; }
-    const row = readRecord(unknownArchivePath(directory, id), id);
+    const row = readRecord(unknownArchivePath(locate(), id), id);
     if (row.state !== 'UNKNOWN') throw Error('invalid_task_record');
     return { row, archived: true };
   }
@@ -98,7 +105,7 @@ export function createTaskStore(directory, { attentionFor, resolveScope, resolve
     initialize();
     const target = filename(row.task_id);
     if (!valid(row, row.task_id)) throw Error('invalid_task_record');
-    if (!fs.existsSync(target) && fs.existsSync(unknownArchivePath(directory, row.task_id)))
+    if (!fs.existsSync(target) && fs.existsSync(unknownArchivePath(locate(), row.task_id)))
       throw Error('task_archived_read_only');
     const snapshot = structuredClone(row);
     const projected = attentionFor(snapshot);

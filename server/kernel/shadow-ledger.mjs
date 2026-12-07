@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DATA_DIR } from '../../lib/auth.mjs';
-import { ownerOf } from './ledger-owners.mjs';
+import { ownerOf, recordDirectory, storageRoot, taskDirectory } from './ledger-owners.mjs';
 import { UNKNOWN_ARCHIVE, taskFilename } from '../../lib/task-retention.mjs';
 import { agentDefinitions, taskAgentIds, taskTransport } from '../agents/definitions.mjs';
 import { ledgerTaskPhase } from '../integrations/ra-mcp/task-state.mjs';
@@ -99,14 +99,17 @@ function projectOperation(row, computerId, task) {
 }
 
 export async function readShadowLedger(computerId) {
-  const taskDir = process.env.RA_MCP_TASKS_DIR || path.join(DATA_DIR, 'ra-mcp-tasks-v1');
+  const root = storageRoot() ?? null;
+  const taskDir = taskDirectory(root);
   const coldDir = path.join(taskDir, UNKNOWN_ARCHIVE);
-  const [hotTasks, coldTasks, hotOperations, coldOperations, hotKeys, coldKeys] = await Promise.all([
+  const [hotTasks, coldTasks, hotOperations, coldOperations, hotKeys, coldKeys, migratedOperations, migratedKeys] = await Promise.all([
     legacyNames(taskDir, taskFilename), legacyNames(coldDir, taskFilename),
     legacyNames(path.join(DATA_DIR, 'ra-mcp-operations'), opFile),
     legacyNames(path.join(DATA_DIR, 'ra-mcp-operations-archive-v1'), opFile, true),
     legacyNames(REQUEST_BINDING_DIR, bindingFile),
     legacyNames(path.join(DATA_DIR, 'ra-mcp-request-ids-archive-v2'), bindingFile, true),
+    root ? legacyNames(recordDirectory('operation', root), opFile) : [],
+    root ? legacyNames(recordDirectory('binding', root), bindingFile) : [],
   ]);
   const tasks = new Map(), operations = [], events = [], bindings = new Map();
   const issues = {};
@@ -142,9 +145,9 @@ export async function readShadowLedger(computerId) {
       } catch (error) { issue(error.code === 'ENOENT' ? 'task_changed_during_read' : 'invalid_task_record'); }
     }
   }
-  for (const id of new Set([...hotOperations, ...coldOperations].map(name => name.slice(0, 36)))) {
+  for (const id of new Set([...hotOperations, ...coldOperations, ...migratedOperations].map(name => name.slice(0, 36)))) {
     try {
-      const row = readOperationRecord(id);
+      const row = readOperationRecord(id, root);
       if (!row || !present(row.device) || !present(row.name)) {
         issue('invalid_operation_record');
         continue;
@@ -158,9 +161,9 @@ export async function readShadowLedger(computerId) {
         controller: row.controller_client, externalOwner: row.operation_owner });
     } catch { issue('invalid_operation_record'); }
   }
-  for (const key of new Set([...hotKeys, ...coldKeys])) {
+  for (const key of new Set([...hotKeys, ...coldKeys, ...migratedKeys])) {
     try {
-      const row = readClientRequestBinding(path.join(REQUEST_BINDING_DIR, key));
+      const row = readClientRequestBinding(path.join(REQUEST_BINDING_DIR, key), root);
       const { id, fingerprint, window_id } = row;
       const list = bindings.get(id) ?? [];
       list.push({ binding_key: key, operation_id: id, fingerprint, owner: ownerOf(row), ...(window_id && { window_id }) });

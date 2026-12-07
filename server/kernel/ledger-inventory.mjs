@@ -19,7 +19,12 @@ export async function ledgerInventory() {
     state: value.legacy.state, owner: value.owner });
   for (const bindings of snapshot.bindings.values()) for (const item of bindings)
     entries.push({ kind: 'binding', id: item.binding_key, operation_id: item.operation_id, owner: item.owner });
-  return { entries: entries.sort((a, b) => a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id)), issues: snapshot.issues };
+  entries.sort((a, b) => a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+  const observed = [snapshot.tasks.map(row => [row.task_id, row.updated_at]).sort(),
+    snapshot.operations.map(({ value }) => [value.operation_id, value.updated_at]).sort(),
+    [...snapshot.bindings.values()].flatMap(group => group.map(row => [row.binding_key, row.fingerprint])).sort()];
+  const revision = createHash('sha256').update(JSON.stringify([entries, observed, snapshot.issues])).digest('hex');
+  return { entries, issues: snapshot.issues, revision };
 }
 
 export function compareInventories(relay, kernel, liveRows = []) {
@@ -47,13 +52,25 @@ export function compareInventories(relay, kernel, liveRows = []) {
     relay_holders: [...live.values()].filter(row => row.occupies).length }, differences, issues: { relay: relay.issues, kernel: kernel.issues } };
 }
 
+export async function stableShadowDiff(readRelay, readKernel, liveRows, attempts = 3) {
+  const liveKey = rows => JSON.stringify(rows.filter(row => row.occupies).map(row => row.taskId).sort());
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const before = await readRelay();
+    const liveBefore = liveKey(liveRows());
+    const kernel = await readKernel();
+    const after = await readRelay();
+    const liveAfter = liveRows();
+    if (before.revision === after.revision && liveBefore === liveKey(liveAfter))
+      return compareInventories(after, kernel, liveAfter);
+  }
+  throw Error('shadow_snapshot_unstable');
+}
+
 let reported;
 export async function writeContinuousShadowDiff(liveRows) {
   const client = await connectKernel();
   try {
-    const relay = await ledgerInventory();
-    const kernel = await client.request('ledger_inventory', {});
-    const report = compareInventories(relay, kernel, liveRows());
+    const report = await stableShadowDiff(ledgerInventory, () => client.request('ledger_inventory', {}), liveRows);
     report.boot_generation = client.hello.boot_generation;
     report.at = Date.now();
     const file = shadowReportPath;

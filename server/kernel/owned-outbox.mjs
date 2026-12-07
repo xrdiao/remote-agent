@@ -1,10 +1,10 @@
 import { taskEventId, taskOutbox } from '../integrations/ra-mcp/task-outbox.mjs';
-import { listLedger, ownerOf } from './ledger-owners.mjs';
+import { listLedger, ownerOf, storageRoot } from './ledger-owners.mjs';
 
 const retainedLimit = 4096;
 
 export function createOwnedOutbox(generation) {
-  let initialized = false, sequence = 0;
+  let initialized = false, sequence = 0, loadedRoot;
   let events = new Map();
   const cursorAt = seq => generation + ':' + seq;
 
@@ -21,12 +21,21 @@ export function createOwnedOutbox(generation) {
   function read({ cursor, limit = 100, authority }) {
     if (authority.principal_id !== 'local-relay' || authority.authorization_ref !== 'kernel-outbox')
       throw Error('scope_denied');
-    if (!initialized) {
-      // Loading from the existing outbox makes a restart recoverable without
-      // assigning new business event IDs or rewriting delivery records.
+    const root = storageRoot();
+    if (!initialized || loadedRoot !== root) {
+      // The storage generation can change without restarting the process.
+      // Keep a monotonic cursor and reuse existing event positions.
+      const previous = events;
       events = new Map();
-      sequence = 0;
-      for (const { row } of listLedger('task')) if (ownerOf(row) === 'kernel') note(row);
+      for (const { row } of listLedger('task', root)) if (ownerOf(row) === 'kernel') {
+        for (const event of taskOutbox(row)) {
+          const key = taskEventId(event);
+          if (previous.has(key)) events.set(key, previous.get(key));
+        }
+        note(row);
+      }
+      events = new Map([...events].sort((a, b) => a[1].position - b[1].position));
+      loadedRoot = root;
       initialized = true;
     }
     const [boot, offset] = cursor?.split(':') ?? [];

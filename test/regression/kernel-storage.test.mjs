@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import { createOwnedLedger } from '../../server/kernel/owned-ledger.mjs';
+import { commitGate, currentGate, diskRecord, legacyPathFor, legacyTaskDirectory, ownerOf, pathFor, storageRoot,
+  taskDirectory, writeLocalRecord } from '../../server/kernel/ledger-owners.mjs';
+import { createTaskStore } from '../../server/integrations/ra-mcp/task-store.mjs';
+import { readClientRequestBinding, readOperationRecord, archiveOperationReceipt } from '../../server/integrations/ra-mcp/operation-archive.mjs';
+import { publishLedgerRecord } from '../../server/integrations/ra-mcp/ledger-file.mjs';
+import { unknownArchivePath } from '../../lib/task-retention.mjs';
+
+const id = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+const home = process.env.RA_MCP_TEST_ROOT;
+assert.equal(home, process.env.HOME);
+const device = 'fixture-device', project = home, now = Date.now();
+const fixtureTask = (n,state,extra={})=>({task_id:id(n),device,project,app:'opencode',prompt:'fixture',state,created:now,updated:now,...extra});
+const cut = (kernel,step) => kernel.cutover({step});
+const operation = (n, task, extra={}) => ({id:id(n),task_id:id(task),device,name:'submit_task',
+  hash:'a'.repeat(64),state:'COMPLETED',at:now,completedAt:now,...extra});
+const bKey='b'.repeat(64), genericKey='c'.repeat(64);
+const legacyBinding = legacyPathFor('binding',bKey);
+const fence = {phase:'submitting',request_id:id(2),message_id:'prior-native-id',at:now};
+const oldEvent = {name:'task.completed',occurrence:'completed',owner:device,app:'opencode',taskId:id(2),source:'mcp',
+  project,state:'completed',at:now,deliveries:{subscription:{state:'accepted'}}};
+
+test('B3 drain, migrate and rollback preserve legacy identities, archive, requests and new writes', () => {
+  const first = createOwnedLedger(randomUUID());
+  commitGate({mode:'kernel',boot_generation:randomUUID(),cutover_at:now});
+  const active=fixtureTask(1,'RUNNING');
+  publishLedgerRecord(legacyPathFor('task',id(1)),active,true);
+  const fenced=fixtureTask(2,'COMPLETED',{ owner:'kernel',operation_id:id(10), operation_input_sha256:'a'.repeat(64),
+    native_message_id:'prior-native-id',dispatch_boundary:fence,outbound_events:[oldEvent] });
+  publishLedgerRecord(legacyPathFor('task',id(2)),fenced,true);
+  const coldTask=fixtureTask(3,'UNKNOWN');
+  publishLedgerRecord(unknownArchivePath(legacyTaskDirectory,id(3)),coldTask,true);
+  const archive=path.join(home,'.agent-remote','ra-mcp-operations-archive-v1','00',id(10)+'.json.receipt');
+  publishLedgerRecord(archive,operation(10,2,{task_id:undefined,state:'RUNNING',result:{task_id:id(2),answer:'full receipt'}}),true);
+  publishLedgerRecord(legacyBinding,{id:id(10),fingerprint:'d'.repeat(64)},true);
+  const generic=operation(11,15,{name:'run_command',state:'SUCCEEDED'});
+  publishLedgerRecord(legacyPathFor('operation',id(11)),generic,true);
+  publishLedgerRecord(legacyPathFor('binding',genericKey),{id:id(11),fingerprint:'e'.repeat(64)},true);
+
+  const store=createTaskStore(legacyTaskDirectory,{locate:taskDirectory,attentionFor:()=>undefined,resolveScope:v=>v});
+  assert.equal(store.activeRows().length,1);
+  assert.equal(cut(first,'store_pause').mode,'paused');
+  assert.throws(()=>cut(first,'store_activate'),/kernel_tasks_still_active/);
+  assert.equal(currentGate().storage_frozen,undefined);
+  store.write({...active,state:'COMPLETED'},false);
+  const oldBytes=fs.readFileSync(legacyPathFor('task',id(2)));
+  const moved=cut(first,'store_activate');
+  assert.equal(moved.mode,'kernel');
+  assert.match(storageRoot(),/kernel-ledger-v1/);
+  assert(fs.readFileSync(legacyPathFor('task',id(2))).equals(oldBytes));
+  assert.equal(store.activeRows().length,0);
+  assert.equal(ownerOf(store.read(id(1))),'kernel');
+  assert.deepEqual(store.read(id(2)).outbound_events,[oldEvent]);
+  assert.deepEqual(store.read(id(2)).dispatch_boundary,fence);
+  assert.equal(store.lookup(id(3)).archived,true);
+  assert.equal(ownerOf(store.lookup(id(3)).row),'kernel');
+  assert.equal(readOperationRecord(id(10)).result.answer,'full receipt');
+  assert.equal(readOperationRecord(id(10)).state,'RUNNING');
+  assert.equal(readClientRequestBinding(legacyBinding).fingerprint,'d'.repeat(64));
+  assert.deepEqual(readOperationRecord(id(11)),generic);
+  assert.equal(diskRecord(pathFor('operation',id(11))),null);
+  assert.equal(diskRecord(pathFor('binding',genericKey)),null);
+  assert.equal(archiveOperationReceipt(id(10),operation(10,2)),false);
+  assert.throws(()=>writeLocalRecord(legacyPathFor('task',id(1)),'task',id(1),active,false),/ledger_owner_mismatch/);
+  assert.throws(()=>first.write({kind:'binding',id:genericKey,row:{id:id(10),owner:'kernel',fingerprint:'0'.repeat(64)},create:true}),/ledger_already_exists/);
+
+  const second=createOwnedLedger(randomUUID());
+  const newId=id(20),newOp=id(21),newKey='a'.repeat(64);
+  const req={owner:'kernel',id:newOp,task_id:newId,device,name:'submit_task',state:'STARTED',hash:'a'.repeat(64)};
+  second.write({kind:'binding',id:newKey,row:{owner:'kernel',id:newOp,fingerprint:'1'.repeat(64)},create:true,creates_task:true});
+  second.write({kind:'operation',id:newOp,row:req,create:true,creates_task:true});
+  const queued=fixtureTask(20,'QUEUED',{owner:'kernel',operation_id:newOp,operation_input_sha256:req.hash});
+  second.write({kind:'task',id:newId,row:queued,create:true,creates_task:true});
+  assert.equal(diskRecord(legacyPathFor('task',newId)),null);
+  cut(second,'rollback_pause');
+  assert.throws(()=>cut(second,'rollback'),/kernel_tasks_still_active/);
+  second.write({kind:'task',id:newId,row:{...queued,state:'CANCELLED'},create:false,expected_revision:diskRecord(pathFor('task',newId)).revision});
+  second.write({kind:'operation',id:newOp,row:{...req,state:'CANCELLED'},create:false,expected_revision:diskRecord(pathFor('operation',newOp)).revision});
+  const oldTarget=legacyPathFor('task',id(2));
+  publishLedgerRecord(oldTarget,{...fenced,prompt:'diverged'});
+  assert.throws(()=>cut(second,'rollback'),/kernel_export_incomplete/);
+  assert.equal(currentGate().mode,'rollback');
+  assert.equal(ownerOf(store.read(id(2))),'kernel');
+  assert.throws(()=>writeLocalRecord(legacyPathFor('task',id(1)),'task',id(1),active,false),/kernel_unavailable/);
+  publishLedgerRecord(oldTarget,fenced);
+  const rolled=cut(createOwnedLedger(randomUUID()),'rollback');
+  assert.equal(rolled.mode,'relay');
+  assert.equal(storageRoot(),undefined);
+  assert.deepEqual(rolled.counts,{task:4,operation:2,binding:2});
+  assert.equal(readClientRequestBinding(legacyPathFor('binding',newKey)).id,newOp);
+  assert.equal(store.read(newId).state,'CANCELLED');
+  assert.equal(ownerOf(store.read(newId)),'relay');
+  assert.deepEqual(store.read(id(2)).dispatch_boundary,fence);
+  assert.equal(store.lookup(id(3)).archived,true);
+  assert.deepEqual(readOperationRecord(id(11)),generic);
+});
