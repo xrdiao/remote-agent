@@ -733,6 +733,19 @@
                   "items": {
                     "$ref": "operation.json"
                   }
+                },
+                "request_bindings": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/shadow_request_binding"
+                  }
+                },
+                "shadow_issues": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
                 }
               }
             },
@@ -1422,6 +1435,28 @@
         },
         "capacity": {
           "$ref": "#/$defs/capacity_row"
+        }
+      }
+    },
+    "shadow_request_binding": {
+      "type": "object",
+      "required": [
+        "binding_key",
+        "operation_id",
+        "fingerprint"
+      ],
+      "properties": {
+        "binding_key": {
+          "$ref": "common.json#/$defs/digest"
+        },
+        "operation_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "fingerprint": {
+          "$ref": "common.json#/$defs/digest"
+        },
+        "window_id": {
+          "$ref": "common.json#/$defs/id"
         }
       }
     }

@@ -153,6 +153,9 @@
           "$ref": "common.json#/$defs/id"
         }
       }
+    },
+    "archived": {
+      "type": "boolean"
     }
   },
   "allOf": [

@@ -87,6 +87,12 @@
           "$ref": "common.json#/$defs/id"
         }
       }
+    },
+    "app": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "project_path": {
+      "$ref": "common.json#/$defs/id"
     }
   },
   "anyOf": [

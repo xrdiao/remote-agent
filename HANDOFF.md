@@ -1,10 +1,12 @@
 # Remote Agent 当前交接
 
-## 原生运行时重构 · 阶段 A（2026-12-07）
+## 原生运行时重构 · 阶段 B1（2026-12-07）
 
-候选 `refactor/kernel-phase-a`，从 `fix/optimization-batch1` 的 `9c2e1c43` 切出。已交付 [架构方案](docs/refactor/ra-native-runtime-architecture.md)、[现状所有者](docs/refactor/kernel-current-owners.md)、[内核契约](docs/refactor/kernel-contract.md)、[lihe 基线](docs/refactor/baseline-2026-12-07.md)、`schemas/kernel/` 及 `test/regression/kernel-contract.test.mjs`。运行时源码和正式版本仍为 v603 内容，本轮止于阶段 A。
+候选 `refactor/kernel-phase-b1` 源自阶段 A `1c64ea84`。阶段 A [契约](docs/refactor/kernel-contract.md) 与 [基线](docs/refactor/baseline-2026-12-07.md) 已固定。本轮 [B1 隔离验收](docs/refactor/kernel-phase-b1.md) 提供独立只读内核、`hello` / `event_read`、systemd 用户单元和显式 `kernel_shadow_diff` 诊断。业务写权、调度和投递仍归原 relay。
 
-本轮验证为离线回归 841 PASS / 0 FAIL（新增 7 项）和六项静态检查通过。产品指纹 `d60c92d77672d9d517ec4d01650b8074c6edd4bcaddcc77742f002d0ada14212`。基线原样本与测试日志在 `_shots/kernel-phase-a-20261207/`，正式 relay PID / InvocationID / NRestarts 未变化。
+lihe 隔离对比 38 条影子 Task、39 条 Operation、39 条请求键。无未解释差异，1 条归档 UNKNOWN 按旧语义只支持按 ID 查询。111 个账本文件在诊断前后摘要相同。3 次内核 SIGKILL 时 relay 的 MCP 读写继续成功，新代次恢复到 `hello` 的 P50 为 1.304 s。空闲 RSS P50 为 relay 171,720 KiB、kernel 79,432 KiB。正式服务仍为 v603，PID 3846473、NRestarts 0。产品指纹 `5519fd4b04bcf5e7613963f59e26f57fe75eb86c5cc5cbd4d71f80fa3e61ca44`，原始样本、差异 JSON 与回归日志位于 `_shots/kernel-phase-b1-20261207/`。
+
+门禁为全量离线回归 846 PASS / 0 FAIL（新增 5 项）和六项静态检查通过。B1 到此结束。
 
 ## v603 已确认上线
 

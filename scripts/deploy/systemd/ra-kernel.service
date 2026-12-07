@@ -1,0 +1,13 @@
+[Unit]
+Description=Remote Agent read-only shadow kernel
+
+[Service]
+Type=exec
+WorkingDirectory=@WORKTREE@
+ExecStart=:@NODE@ server/kernel/index.mjs
+Restart=always
+RestartSec=1s
+UMask=0077
+
+[Install]
+WantedBy=default.target
