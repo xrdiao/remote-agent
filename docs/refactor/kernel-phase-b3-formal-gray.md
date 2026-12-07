@@ -1,4 +1,6 @@
-# 阶段 B3 · lihe 正式灰度与回退
+# 阶段 B3 · lihe 正式灰度、回退与续测
+
+lihe 当前运行修复版 `dfab9d57`。首轮因旧回执问题回退，修复版在同一正式环境续测通过。
 
 2026-12-07，lihe 正式 `remote-agent.service`（3939）由 B2 `67258409` 加载 B3 `37c3ce1f`。产品 SHA-256 `87b626aaf58a55ad92d290d7518b1ab7abe5bd7aca0b6953931e7f1bceea06bd`。部署前活动任务数为 0，五个账本目录的 23,766 个文件已留存哈希清单。正反补丁、正式源码指纹、用户单元和六项静态检查均已核验。
 
@@ -35,3 +37,27 @@ Codex 三席占满，第四个任务保持原 ID 排队，内核恢复及席位�
 OpenCode 1.18.4 隔离复跑了新建、复用、运行中取消。真实取消调用返回 `ACKNOWLEDGED` 且没有工具错误，原生最终 `CANCELLED`。MCP 和 PWA 事件 ID 一致，影子差异和重复派发均为 0。全量回归 860 项通过、0 失败，六项静态检查通过。修复版产品 SHA-256 `958e747f066f00b5af411eb999f6d1dc5d0b3e03158eb04fcab53bbf9ef08652`，已保存在 `refactor/kernel-phase-b3`。
 
 原始证据位于 `_shots/kernel-phase-b3/formal-lihe/`，包括 `mcp-observations.json`、`opencode-native-transcripts.json`、两份 `sigkill-*.json`、`automatic-rollback.json`、`final-b2-status.json`、`archive-copy-proof.json`、`fix-native.log` 和 `fix-regression.log`。
+
+## 修复版续测通过（2026-12-07）
+
+正式检出 `dfab9d5708e8c3733c4ab27793b848768492e40e`，产品 SHA-256 `958e747f066f00b5af411eb999f6d1dc5d0b3e03158eb04fcab53bbf9ef08652`，工作区干净。部署前无活动任务，保留 24,547 个账本文件的哈希清单，双向补丁核验通过。正式续测只针对 lihe，NUC、sysu 未动。
+
+| 节点（UTC+8） | 结果 |
+| --- | --- |
+| 23:13:18.692 激活修复版独立账本 | 15,837 条记录比对一致 |
+| 正式回退演练 | 510 条任务、701 条操作回执、665 个请求键读回，512 条历史回执保留原归档位置，5 条已完成或取消的用例逐条保留原生身份 |
+| 23:14:40.710 回退后再次激活 | 15,862 条记录比对一致 |
+| 23:17:56.767 确认继续使用 B3 | 15,914 条记录比对一致，影子差异 0，重复派发 0 |
+
+| 驱动 | 模型 | 任务 | 完成 | 取消 | 原会话复用 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Codex | GPT‑6.2 Sol / low | 6 | 6 | 0 | 1 |
+| Cursor | Auto | 2 | 2 | 0 | 1 |
+| Devin | SWE 2 / medium | 2 | 2 | 0 | 1 |
+| OpenCode 1.18.4 | `opencode/big-pickle` | 5 | 4 | 1 | 1 |
+
+18 个首轮任务与本轮 15 个任务独立记账。续测的 15 条任务均进入终态，15 个原生消息 ID 和 15 个 MCP 终态事件均唯一。OpenCode 取消调用直接返回 `ACKNOWLEDGED`，读取任务确认 `CANCELLED`。回退并重新启用 B3 后，沿同一 `client_request_id` 重放取消仍返回相同操作 ID。该 OpenCode 原生消息只出现一次，助手记录确认 `MessageAbortedError`。只读项目文件未变。正式续测的事件验证走 MCP，签名 PWA 客户端事件沿用隔离复测证据。
+
+Codex 同 app 三席占满后第四条排队，重启后按原 ID 自动补位。原生已收消息时和有任务排队时分别执行 SIGKILL，到新代次 `hello` 分别为 1.220 和 1.242 秒。中继 PID 4080505 在这两次故障探针中保持，内核最终 PID 4083230，用户服务记录两次计划内重启。运行中的 4 席在两侧一致，终了占用归零。恢复后新认证写入成功。启动日志没有出现上轮历史归档告警。
+
+最终 `kernel_gray_status` 记录 520 条内核 Task、711 条内核 Operation、675 个内核请求键，影子差异和重复派发为 0，未发现账本问题。24 小时窗口仍包含 3 个早于此轮的历史样本。临时订阅与 OpenCode 验收服务已清理。原始证据在 `_shots/kernel-phase-b3/formal-lihe-r2/`。

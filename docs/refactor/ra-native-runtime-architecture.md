@@ -1,7 +1,7 @@
 # Remote Agent 原生运行时与嵌入式架构重构方案
 
 - 日期：2026-12-07（修订 r6：聚焦电脑控制；补充 UNKNOWN 兼容映射、分步编码与阶段 A 默认决定）
-- 状态：阶段 A、B1 与 B2 已交付，B2 已在 lihe 和 NUC 灰度。B3 候选通过 lihe 隔离迁移、回退和共享席位验证。
+- 状态：阶段 A、B1 与 B2 已交付，B2 已在 lihe 和 NUC 灰度。B3 通过 lihe 隔离迁移、回退和共享席位验证，修复版已在 lihe 正式灰度。
 - 适用范围：以桌面与服务器电脑为主要目标；嵌入式 Linux 与 RTOS / MCU 节点作为后续扩展。
 - 决策取向：以最终能力、资源可控性和长期结构为首要依据；迁移成本作为排期依据。
 - 写作位置：`/home/lihe/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`，初稿时 HEAD 为 `9c2e1c43541889e57ac76eb364eef57f6f9fa234`。
