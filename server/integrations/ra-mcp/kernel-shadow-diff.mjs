@@ -16,6 +16,7 @@ function fields(kernel, relay) {
     app: [kernel.app, relay.app],
     project_path: [kernel.project_path, relay.project],
     archived: [Boolean(kernel.archived), Boolean(relay.archived)],
+    owner: [kernel.owner ?? 'relay', relay.owner ?? 'relay'],
     updated_at: [kernel.updated_at, relay.updated ?? relay.created ?? 0],
   };
   if (kernel.native_ref) {
@@ -63,12 +64,16 @@ export async function kernelShadowDiff({ deviceId, principalId, projectPath, soc
           if (!differences.some(row => row.source === 'list_tasks' && row.record === error.record))
             differences.push({ source: 'list_tasks', reason: error.reason, record: error.record });
         }
-        for (const task of presentResult('list_tasks', page, true).tasks) listed.set(task.task_id, task);
+        for (const row of page.tasks) {
+          const task = presentResult('get_task', row, true);
+          listed.set(task.task_id, { ...task, owner: row.owner });
+        }
         cursor = page.next_cursor;
       } while (cursor);
       for (const [id, task] of shadow) {
         try {
-          const stored = presentResult('get_task', getStoredTask(device, id), true);
+          const row = getStoredTask(device, id);
+          const stored = { ...presentResult('get_task', row, true), owner: row.owner };
           const delta = fields(task, stored);
           if (Object.keys(delta).length) differences.push({ task_id: id, source: 'get_task', fields: delta });
         } catch (error) {

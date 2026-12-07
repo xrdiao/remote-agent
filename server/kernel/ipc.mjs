@@ -67,7 +67,7 @@ export async function connectKernel({ socketPath = kernelSocketPath(), timeoutMs
   try {
     const hello = await request('hello', { role: 'relay', supported_versions: [1] });
     if (hello?.selected_version !== 1 || typeof hello.boot_generation !== 'string') throw Error('invalid_kernel_hello');
-    return { hello, request, close: () => socket.destroy() };
+    return { hello, request, get open() { return !socket.destroyed && !socket.readableEnded; }, close: () => socket.destroy() };
   } catch (error) {
     socket.destroy();
     throw error;

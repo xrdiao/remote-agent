@@ -71,7 +71,7 @@ function holderState(row, now = Date.now()) {
   return { stale, expired, occupies: row.occupies !== false && !unknown && !expired };
 }
 
-export function dispatchCapacity(app, { details = false } = {}) {
+export function dispatchCapacity(app, { details = false, kernelTasks } = {}) {
   const config = readConfig();
   const limit = config.dispatchConcurrencyByApp?.[app] ?? config.dispatchConcurrency ?? 3;
   if (!Number.isSafeInteger(limit) || limit < 1) throw Error('invalid_dispatch_concurrency');
@@ -87,6 +87,7 @@ export function dispatchCapacity(app, { details = false } = {}) {
       sources.push({ source, observedAt: sourceObservedAt, fresh: false, error: reason });
       continue;
     }
+    if (source === 'mcp' && kernelTasks) rows = (rows || []).filter(row => row.ledgerOwner !== 'kernel').concat(kernelTasks);
     let holderCount = 0, invalidCount = 0, staleCount = 0, expiredCount = 0;
     for (const row of rows || []) {
       if (row.app !== app) continue;

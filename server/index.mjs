@@ -14,6 +14,9 @@ import { handleApi } from './http/api.mjs';
 import { relayHttp } from './http/relay.mjs';
 import { SECURITY_HEADERS, serveApp, json, corsHeaders, originAllowed } from './http/static.mjs';
 import { attachWss, deviceLatencyMs } from './ws.mjs';
+import { startKernelRelay } from './kernel/relay-runtime.mjs';
+import { writeContinuousShadowDiff } from './kernel/ledger-inventory.mjs';
+import { sessionLibrarySnapshot } from '../lib/session-library.mjs';
 import { preloadVoice } from './voice/service.mjs';
 import { offerFirstPairing } from './util.mjs';
 import { run } from './publish/pages.mjs';
@@ -92,13 +95,14 @@ function initializeRaCore() {
   }
 }
 
-let stopClaudeQueue, stopUnknownTaskReceipts;
+let stopClaudeQueue, stopUnknownTaskReceipts, stopKernelRelay;
 const stopDispatchOccupancy = watchDispatchOccupancy();
 const stopTaskDiagnostics = startTaskDiagnosticRetention();
 
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => {
   stopDispatchOccupancy();
   stopUnknownTaskReceipts?.();
+  stopKernelRelay?.();
   fusionRuntime.stopReconciliation();
   stopTaskDiagnostics();
   stopDurableTaskDispatch?.();
@@ -182,6 +186,23 @@ const lanIps = () => Object.values(os.networkInterfaces()).flat()
 
 server.listen(PORT, HOST, async () => {
   initializeRaCore();
+  stopKernelRelay = startKernelRelay({
+    deliverPwa(event, eventId) {
+      const message = JSON.stringify({ t: 'sessionLibrary', ...sessionLibrarySnapshot(),
+        task_event: { event_id: eventId, task_id: event.taskId, app: event.app, name: event.name, state: event.state } });
+      for (const connection of sockets.clients) {
+        if (connection.pairedDeviceId === event.owner && connection.readyState === 1) connection.send(message);
+      }
+    },
+    async recover() {
+      const { recoverKernelTasks } = await import('./integrations/ra-mcp/tasks.mjs');
+      return recoverKernelTasks();
+    },
+    async diagnostic() {
+      const { taskCapacityView } = await import('./integrations/ra-mcp/tasks.mjs');
+      return writeContinuousShadowDiff(taskCapacityView);
+    },
+  });
   startNativeWindows(watchTargets);
   attachFusionPresenter();
   const dispatchReady = remoteMcpUrl ? getRemoteMcp().catch(() => console.error('[ra-mcp] startup unavailable')) : undefined;

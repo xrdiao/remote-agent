@@ -3,6 +3,8 @@ import path from 'node:path';
 import { DATA_DIR } from '../../../lib/auth.mjs';
 import { settled } from './task-state.mjs';
 import { writeLedgerFile, fileReadReason } from './ledger-file.mjs';
+import { currentGate, ownerOf } from '../../kernel/ledger-owners.mjs';
+import { writeOwned } from '../../kernel/relay-ledger.mjs';
 
 const activeOperations = path.join(DATA_DIR, 'ra-mcp-operations');
 const operationArchive = path.join(DATA_DIR, 'ra-mcp-operations-archive-v1');
@@ -59,8 +61,7 @@ export function writeOperationRecord(id, row, create = false) {
   const target = opPath(id);
   validReceipt(row, id);
   if (create && (fs.existsSync(opArchivePath(id)) || fs.existsSync(opArchivePath(id) + '.receipt'))) throw Error('operation_id_conflict');
-  mkdir(target);
-  writeLedgerFile(target, row, create);
+  writeOwned('operation', target, id, row, create, { createsTask: ['create_task', 'submit_task', 'retry_task'].includes(row.name) });
 }
 
 export function canArchiveOperation(row, taskSettled = () => false) {
@@ -73,7 +74,8 @@ export function canArchiveOperation(row, taskSettled = () => false) {
 }
 
 export function archiveOperationReceipt(id, row, taskSettled) {
-  if (!canArchiveOperation(row, taskSettled)) return false;
+  if (!canArchiveOperation(row, taskSettled) || ownerOf(row) === 'kernel'
+      || row.kernel_rollback && currentGate().mode === 'rollback') return false;
   const active = opPath(id);
   const archive = opArchivePath(id);
   validReceipt(row, id);
@@ -107,13 +109,15 @@ export function readClientRequestBinding(file) {
 }
 
 export function archiveClientRequestBinding(file, operation, taskSettled) {
-  if (!canArchiveOperation(operation, taskSettled)) return false;
+  if (!canArchiveOperation(operation, taskSettled) || ownerOf(operation) === 'kernel'
+      || operation.kernel_rollback && currentGate().mode === 'rollback') return false;
   const name = path.basename(file);
   if (!hex.test(name)) invalid();
   let row;
   try { row = validBinding(read(file)); }
   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
   if (row.id !== operation.id) invalid();
+  if (ownerOf(row) === 'kernel' || row.kernel_rollback && currentGate().mode === 'rollback') return false;
   const archive = byShard(bindingArchive, name);
   mkdir(archive);
   writeLedgerFile(archive, row);

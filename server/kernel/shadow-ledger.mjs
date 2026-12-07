@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DATA_DIR } from '../../lib/auth.mjs';
+import { ownerOf } from './ledger-owners.mjs';
 import { UNKNOWN_ARCHIVE, taskFilename } from '../../lib/task-retention.mjs';
 import { agentDefinitions, taskAgentIds, taskTransport } from '../agents/definitions.mjs';
 import { ledgerTaskPhase } from '../integrations/ra-mcp/task-state.mjs';
@@ -69,7 +70,7 @@ function projectTask(row, computerId, archived) {
   const native_ref = nativeBinding(row, computerId);
   const intent = row.dispatch_intent;
   return { schema_version: 1, task_id: row.task_id, owner_device_id: row.device, app: row.app,
-    project_path: row.project, state, created_at, updated_at, archived,
+    project_path: row.project, state, created_at, updated_at, archived, owner: ownerOf(row),
     ...(present(row.project_scope) && { project_scope: row.project_scope }),
     ...(present(row.operation_id) && { operation_id: row.operation_id }),
     ...(present(row.retry_of) && { retry_of: row.retry_of }),
@@ -91,7 +92,7 @@ function projectOperation(row, computerId, task) {
     principal_id: row.controller_client || row.client || row.operation_owner || row.device,
     device_id: row.device, computer_id: computerId, action: row.name, authorization_ref: 'legacy-receipt:' + row.id,
     ...(present(task?.project_scope) && { workspace_scope: task.project_scope }),
-  }, intent_digest: row.hash, state: operationStates[row.state], at, updated_at, legacy: details,
+  }, intent_digest: row.hash, state: operationStates[row.state], at, updated_at, legacy: details, owner: ownerOf(row),
     ...(present(task_id) && { task_id }), ...(present(project) && { project_path: project }),
     ...((task?.app || row.result?.app) && { app: task?.app || row.result.app }),
     ...(native_ref && { native_ref }) };
@@ -159,9 +160,10 @@ export async function readShadowLedger(computerId) {
   }
   for (const key of new Set([...hotKeys, ...coldKeys])) {
     try {
-      const { id, fingerprint, window_id } = readClientRequestBinding(path.join(REQUEST_BINDING_DIR, key));
+      const row = readClientRequestBinding(path.join(REQUEST_BINDING_DIR, key));
+      const { id, fingerprint, window_id } = row;
       const list = bindings.get(id) ?? [];
-      list.push({ binding_key: key, operation_id: id, fingerprint, ...(window_id && { window_id }) });
+      list.push({ binding_key: key, operation_id: id, fingerprint, owner: ownerOf(row), ...(window_id && { window_id }) });
       bindings.set(id, list);
     } catch { issue('invalid_request_binding'); }
   }

@@ -669,6 +669,9 @@
         },
         "snapshot_token": {
           "$ref": "common.json#/$defs/id"
+        },
+        "relay_outbox": {
+          "type": "boolean"
         }
       }
     },
@@ -745,6 +748,12 @@
                   "additionalProperties": {
                     "type": "integer",
                     "minimum": 1
+                  }
+                },
+                "outbox": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
                   }
                 }
               }
@@ -873,6 +882,9 @@
         "result": {},
         "error": {
           "$ref": "common.json#/$defs/error"
+        },
+        "legacy_update": {
+          "$ref": "#/$defs/ledger_write_params"
         }
       }
     },
@@ -908,7 +920,12 @@
             "driver_report",
             "event_read",
             "capacity_report",
-            "dispatch_claim"
+            "dispatch_claim",
+            "ledger_write",
+            "ledger_read",
+            "ledger_cutover",
+            "seat_check",
+            "ledger_inventory"
           ]
         },
         "params": {
@@ -1168,6 +1185,86 @@
             "properties": {
               "params": {
                 "$ref": "#/$defs/dispatch_claim_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "ledger_write"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/ledger_write_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "ledger_read"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/ledger_read_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "ledger_cutover"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/ledger_cutover_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "seat_check"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/seat_check_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "ledger_inventory"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/ledger_inventory_params"
               }
             }
           }
@@ -1457,6 +1554,172 @@
         },
         "window_id": {
           "$ref": "common.json#/$defs/id"
+        }
+      }
+    },
+    "ledger_write_params": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id",
+        "row",
+        "create"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "task",
+            "operation",
+            "binding"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "row": {
+          "type": "object"
+        },
+        "create": {
+          "type": "boolean"
+        },
+        "expected_revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "creates_task": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ledger_write_result": {
+      "type": "object",
+      "required": [
+        "revision"
+      ],
+      "properties": {
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "ledger_read_params": {
+      "type": "object",
+      "required": [
+        "kind",
+        "ids"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "task",
+            "operation",
+            "binding"
+          ]
+        },
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 1000
+        }
+      }
+    },
+    "ledger_read_result": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "ledger_cutover_params": {
+      "type": "object",
+      "required": [
+        "step"
+      ],
+      "properties": {
+        "step": {
+          "enum": [
+            "status",
+            "pause",
+            "activate",
+            "resume_relay",
+            "rollback_pause",
+            "rollback"
+          ]
+        }
+      }
+    },
+    "ledger_cutover_result": {
+      "type": "object",
+      "required": [
+        "mode",
+        "boot_generation"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "relay",
+            "paused",
+            "kernel",
+            "rollback"
+          ]
+        },
+        "boot_generation": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "seat_check_params": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "nonce"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nonce": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "seat_check_result": {
+      "type": "object",
+      "required": [
+        "admitted"
+      ],
+      "properties": {
+        "admitted": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ledger_inventory_params": {
+      "type": "object",
+      "maxProperties": 0
+    },
+    "ledger_inventory_result": {
+      "type": "object",
+      "required": [
+        "entries",
+        "issues"
+      ],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "issues": {
+          "type": "object"
         }
       }
     }

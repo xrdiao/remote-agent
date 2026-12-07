@@ -184,6 +184,13 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
         postResult = nativeResult;
       }, error => { postError = error; });
       await (unsubscribe ? Promise.race([posted, accepted.promise]) : posted);
+      if (!compact && !(postError?.status >= 400 && postError.status < 500 && postError.status !== 408)) {
+        const checkAt = Date.now() + Math.min(timing('opencode_event_wait'), ackTimeoutMs);
+        while (Date.now() < checkAt && !submission?.error && !exactUser(exact, messageId, args.message, command)) {
+          const remaining = Math.max(0, Math.min(timing('opencode_event_poll'), checkAt - Date.now()));
+          await (unsubscribe ? Promise.race([accepted.promise, wait(remaining)]) : wait(remaining));
+        }
+      }
     } finally { unsubscribe?.(); }
 
     if (compact) {
@@ -195,9 +202,6 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
         && postError?.status >= 400 && postError.status < 500 && postError.status !== 408)
       return receipt(exact, context, id, undefined, 'unknown', 'native_send_failed');
     if (!exactUser(exact, messageId, args.message, command)) {
-      const checkAt = Date.now() + Math.min(timing('opencode_event_wait'), ackTimeoutMs);
-      while (Date.now() < checkAt && !submission?.error && !exactUser(exact, messageId, args.message, command))
-        await wait(Math.max(0, Math.min(timing('opencode_event_poll'), checkAt - Date.now())));
       if (!exactUser(exact, messageId, args.message, command)
           && await readAck(exact, Math.max(timing('opencode_history_min'), ackTimeoutMs - timing('opencode_event_wait')))) {
         const nativeError = submission && promptSubmissionError(exact, messageId);

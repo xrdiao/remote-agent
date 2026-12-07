@@ -27,13 +27,13 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
   const shouldReconcile = (row, threadId) => row?.state !== 'UNKNOWN' && canReconcile(row)
     && (!row.dispatch_isolation || row.dispatch_isolation.status === 'occupied' || !!threadId);
 
-  function activity(app, { details = false } = {}) {
-    return activeRows(app).flatMap(row => {
+  function activity(app, { details = false, rows = activeRows(app) } = {}) {
+    return rows.flatMap(row => {
       const holdsSeat = occupies(row);
       if (row.state === 'UNKNOWN' && !details) return [];
       if (!holdsSeat && !(details && row.state === 'UNKNOWN')) return [];
       return [{ id: row.task_id, taskId: row.task_id, app: row.app, threadId: row.thread_id, owner: row.device,
-        windowId: row.window_id, project: row.project, projectScope: row.project_scope, status: row.state, reason: row.note || row.error || row.reason,
+        windowId: row.window_id, project: row.project, projectScope: row.project_scope, status: row.state, reason: row.note || row.error || row.reason, ledgerOwner: row.owner ?? 'relay',
         nativeMessageId: row.native_message_id, nativeTurnId: row.native_turn_id ?? row.native_submission?.turnId,
         nativeQueueId: row.native_queue_id, nativeObservedAt: row.dispatch_native_observed_at,
         boundAt: row.submitted || row.created, updatedAt: row.updated, occupies: holdsSeat }];
@@ -77,9 +77,9 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       && taskSessionKey(row.app, other) === key && dispatchOrder(other, row) < 0);
   }
 
-  function admission(row) {
+  function admission(row, kernelTasks) {
     if (deferredIdleQueue(row) && row.updated + idleQueueRetryMs > Date.now()) return { reason: idleQueueWait };
-    const capacity = dispatchCapacity(row.app);
+    const capacity = dispatchCapacity(row.app, { kernelTasks });
     if (!capacity.available) return { capacity, reason: 'dispatch_capacity_full' };
     const next = nextDispatchWaiter(row.app);
     if (next && (next.source !== 'mcp' || next.id !== row.task_id)) return { reason: 'dispatch_queue_pending' };
@@ -94,8 +94,9 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       && shouldReconcile(row, threadId)).map(reconcileTask));
   }
 
-  function observe({ app, threadId, windowId, project, startup } = {}) {
+  function observe({ app, threadId, windowId, project, startup, kernelOnly } = {}) {
     return Promise.allSettled(activeRows(app).filter(row => !locked(row) && occupies(row)
+      && (!kernelOnly || row.owner === 'kernel')
       && (!threadId || row.thread_id === threadId) && (!windowId || row.window_id === windowId)
       && (!project || row.project === project)).map(row => observeTask(row, { startup })));
   }

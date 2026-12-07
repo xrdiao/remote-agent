@@ -2,7 +2,8 @@ import { taskAgentIds } from '../../agents/definitions.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { fileReadReason, writeLedgerFile } from './ledger-file.mjs';
+import { fileReadReason } from './ledger-file.mjs';
+import { writeOwned } from '../../kernel/relay-ledger.mjs';
 import { ledgerTaskPhase, settled, taskStates } from './task-state.mjs';
 import { describeUnknown } from './task-unknown.mjs';
 import { samePath } from '../../../lib/platform.mjs';
@@ -101,7 +102,7 @@ export function createTaskStore(directory, { attentionFor, resolveScope, resolve
       throw Error('task_archived_read_only');
     const snapshot = structuredClone(row);
     const projected = attentionFor(snapshot);
-    writeLedgerFile(target, snapshot, create);
+    writeOwned('task', target, row.task_id, snapshot, create, { createsTask: create });
     insert(snapshot, projected);
   }
 

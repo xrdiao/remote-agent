@@ -93,6 +93,12 @@
     },
     "project_path": {
       "$ref": "common.json#/$defs/id"
+    },
+    "owner": {
+      "enum": [
+        "relay",
+        "kernel"
+      ]
     }
   },
   "anyOf": [

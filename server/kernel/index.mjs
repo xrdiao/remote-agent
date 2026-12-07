@@ -4,6 +4,11 @@ import net from 'node:net';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { kernelSocketPath, listenKernel, readFrames, writeFrame } from './ipc.mjs';
 import { createShadowReader } from './event-read.mjs';
+import { createOwnedLedger } from './owned-ledger.mjs';
+import { createOwnedOutbox } from './owned-outbox.mjs';
+import { ledgerInventory } from './ledger-inventory.mjs';
+import { requestSeat } from './seat-bridge.mjs';
+import { b2Enabled, diskRecord, ownerOf, pathFor } from './ledger-owners.mjs';
 
 const schemaDir = new URL('../../schemas/kernel/', import.meta.url);
 const validator = new Ajv2020({ strict: false });
@@ -13,9 +18,12 @@ for (const file of fs.readdirSync(schemaDir)) {
 const ipcId = 'https://remote-agent.invalid/schemas/kernel/ipc.json#/$defs/';
 const validate = name => validator.getSchema(ipcId + name);
 const validRequest = validate('request');
-const replies = new Map(['hello', 'event_read'].map(method => [method, validate(method + '_result')]));
+const b2Methods = ['ledger_write', 'ledger_read', 'ledger_cutover', 'seat_check', 'ledger_inventory', 'driver_report'];
+const replies = new Map(['hello', 'event_read', ...b2Methods].map(method => [method, validate(method + '_result')]));
 const boot_generation = randomUUID();
 const read = createShadowReader(boot_generation);
+const owned = createOwnedLedger(boot_generation);
+const outbox = createOwnedOutbox(boot_generation);
 const capabilities = [{ schema_version: 1, id: 'kernel.event_read', resource: 'task', provider: 'ra-kernel',
   availability: 'ready', async: 'no', cancel: 'none', queue: 'none', idempotency: 'read_only',
   recovery: ['cursor_reset'] }];
@@ -44,8 +52,34 @@ async function handle(socket) {
         response = { result: { selected_version: 1, boot_generation, capabilities } };
       }
     } else if (!negotiated) response = fail('handshake_required');
-    else {
-      try { response = { result: await read(params) }; }
+    else if (b2Methods.includes(method)) {
+      if (!b2Enabled() && method !== 'ledger_cutover') response = fail('method_not_supported');
+      else {
+        try {
+          let value;
+          if (method === 'ledger_write') {
+            value = owned.write(params);
+            if (params.kind === 'task') outbox.note(params.row);
+          }
+          else if (method === 'ledger_read') value = owned.read(params);
+          else if (method === 'ledger_cutover') value = owned.cutover(params);
+          else if (method === 'ledger_inventory') value = await ledgerInventory();
+          else if (method === 'driver_report') {
+            value = owned.report(params);
+            if (!value.duplicate) outbox.note(params.legacy_update.row);
+          }
+          else {
+            const row = diskRecord(pathFor('task', params.task_id))?.row;
+            if (!row || ownerOf(row) !== 'kernel' || row.state !== 'QUEUED') throw Error('invalid_kernel_seat_request');
+            value = await requestSeat({ ...params, holders: owned.capacity(row.app) });
+          }
+          response = { result: value };
+        } catch (error) { response = fail(error.message); }
+      }
+    } else {
+      try {
+        response = { result: params.relay_outbox && b2Enabled() ? outbox.read(params) : await read(params) };
+      }
       catch (error) {
         if (['scope_denied', 'snapshot_token_expired'].includes(error.message)) response = fail(error.message);
         else {
@@ -86,7 +120,7 @@ try {
   await listenKernel(server, kernelSocketPath());
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
-  console.log('[ra-kernel] read-only IPC ready', boot_generation);
+  console.log('[ra-kernel] IPC ready', boot_generation);
 } catch (error) {
   console.error('[ra-kernel] IPC startup failed:', error.code || error.message);
   process.exitCode = 1;

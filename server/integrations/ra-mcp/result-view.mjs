@@ -9,7 +9,7 @@ const pick = (row, keys) => Object.fromEntries(keys.filter(key => row[key] !== u
 const taskKeys = ['task_id', 'app', 'project', 'state', 'phase', 'retry_of', 'updated', 'waiting_reason', 'next_action',
   'recovery', 'setting_feedback', 'archived'];
 const statusKeys = [...taskKeys, 'project_scope', 'state_source', 'state_observed_at', 'approval_blocker', 'approval_response',
-  'cancel_requested', 'cancel_waiting', 'fresh', 'timed_out', 'output_preview'];
+  'cancel_requested', 'cancel_waiting', 'fresh', 'timed_out', 'output_preview', 'kernel_available'];
 const receiptKeys = [...taskKeys, 'project_scope', 'sessionRoute', 'reason', 'approval_initialization',
   'approval_response', 'cancel_requested'];
 
@@ -51,12 +51,12 @@ function settingsView(data) {
 }
 
 export function presentReceipt(row, detail) {
-  const { id: operation_id, name: operation, hash, device, task_id, result, current_task,
+  const { id: operation_id, name: operation, hash, device, owner, kernel_rollback, task_id, result, current_task,
     observed_receipt, current_transfer, ...fields } = row;
   const state_source = row.original_receipt ? 'reconciled_operation_receipt' : 'operation_receipt';
   const displayed = row.state === 'STARTED' ? { ...fields, state: 'UNKNOWN', error: 'unconfirmed_outcome' } : fields;
   const base = detail ? { operation_id, operation, state_source, ...displayed }
-    : { operation_id, operation, state_source, ...pick(displayed, ['state', 'at', 'completedAt', 'computer_id', 'device_id', 'hint', 'candidates', 'original_receipt', 'setting_feedback']),
+    : { operation_id, operation, state_source, ...pick(displayed, ['state', 'at', 'completedAt', 'computer_id', 'device_id', 'hint', 'candidates', 'original_receipt', 'setting_feedback', 'kernel_available']),
       ...errorView(displayed) };
   const id = task_id || result?.task_id;
   let snapshot = result;

@@ -1,12 +1,12 @@
 # Remote Agent 当前交接
 
-## 原生运行时重构 · 阶段 B1（2026-12-07）
+## 原生运行时重构 · 阶段 B2（2026-12-07）
 
-候选 `refactor/kernel-phase-b1` 源自阶段 A `1c64ea84`。阶段 A [契约](docs/refactor/kernel-contract.md) 与 [基线](docs/refactor/baseline-2026-12-07.md) 已固定。本轮 [B1 隔离验收](docs/refactor/kernel-phase-b1.md) 提供独立只读内核、`hello` / `event_read`、systemd 用户单元和显式 `kernel_shadow_diff` 诊断。业务写权、调度和投递仍归原 relay。
+候选 `refactor/kernel-phase-b2` 源自 B1 `84f5aa9e`。已交付 [B2 隔离验收](docs/refactor/kernel-phase-b2.md)，包含对象级写权移交、`kernel_cutover`、双向席位 IPC 及 60 秒影子对比。Task、Operation 与请求键随新 Task 进入内核写权，旧组按原路径完成。3939、授权、Driver 接入、席位判定及事件投递仍归 relay。
 
-lihe 隔离对比 38 条影子 Task、39 条 Operation、39 条请求键。无未解释差异，1 条归档 UNKNOWN 按旧语义只支持按 ID 查询。111 个账本文件在诊断前后摘要相同。3 次内核 SIGKILL 时 relay 的 MCP 读写继续成功，新代次恢复到 `hello` 的 P50 为 1.304 s。空闲 RSS P50 为 relay 171,720 KiB、kernel 79,432 KiB。正式服务仍为 v603，PID 3846473、NRestarts 0。产品指纹 `5519fd4b04bcf5e7613963f59e26f57fe75eb86c5cc5cbd4d71f80fa3e61ca44`，原始样本、差异 JSON 与回归日志位于 `_shots/kernel-phase-b1-20261207/`。
+lihe 隔离结果为 5 个旧任务跨切换完成、30 个新任务完成。运行中 30 席对齐，收尾 113 条记录一致。原生 37 次发送无重复。回退前后各有 37 条 Task、37 条 Operation、37 个请求键，全部可由 relay 读回。合计空闲 RSS 最大 262,920 KiB，SIGKILL 到 `hello` 1.376 s、到认证写 1.572 s，提交 P95 234.544 ms、列表 P95 2.895 ms。正式服务仍为 v603，PID 3846473、NRestarts 0。
 
-门禁为全量离线回归 846 PASS / 0 FAIL（新增 5 项）和六项静态检查通过。B1 到此结束。
+原始结果与日志在 `_shots/kernel-phase-b2/`。产品指纹 `1c75e76186f6b8a9edb546591aa6b098378ade30ab265ba672e64817c2864fd4`。全量离线回归 852 PASS / 0 FAIL（新增 6 项），六项静态检查通过。实际 MCP pull 和签名 WebSocket 收到完成事件。本轮止于 B2。
 
 ## v603 已确认上线
 

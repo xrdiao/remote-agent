@@ -156,6 +156,12 @@
     },
     "archived": {
       "type": "boolean"
+    },
+    "owner": {
+      "enum": [
+        "relay",
+        "kernel"
+      ]
     }
   },
   "allOf": [
