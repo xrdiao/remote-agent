@@ -1,10 +1,10 @@
 # Remote Agent 当前交接
 
-## 原生运行时重构 · 阶段 B2 灰度预检（2026-12-07）
+## 原生运行时重构 · 阶段 B2 lihe 单机灰度（2026-12-07）
 
 候选分支 `refactor/kernel-phase-b2-gray` 基于 B2。详见 [隔离验收与正式预检](docs/refactor/kernel-phase-b2-gray.md)。真实 Codex、Cursor、Devin 的已适用用例通过，合计核对 12 个原生消息 ID 和 12 对 MCP/PWA 终态事件。影子差异与观察到的重复派发均为 0。Claude 原生端未登录。新增只读 `npm run --silent kernel_gray_status`，全量回归 854 PASS / 0 FAIL，六项静态检查通过。
 
-OpenCode 1.18.4 使用免费模型 `opencode/big-pickle`，已通过隔离 B2 原生提交、复用和取消。三条原生消息各出现一次，三对 MCP/PWA 事件一致，13 个对象对比无差异。正式部署未启动，正式 Operation 的一条历史零字节归档索引仍会触发 B2 影子诊断。正式 relay 保持 PID 3846473、启动代次 `b2145e0c3eff4fdf90226ad3700e5bb2`。初始状态与 22,696 个账本文件的只读摘要在 `_shots/kernel-phase-b2-gray/`。
+lihe 正式环境已灰度，`cutover_at` 为 2026-12-07 21:07:12.750（UTC+8）。零字节历史索引已按授权删除，完整回执保留。正式 MCP Codex 和 OpenCode 免费模型各完成一项，OpenCode 另取消一项。回退合并 11 条记录，14,980 个对象 ID 前后一致，正式 MCP 逐条读回。再次切换后 SIGKILL 到 `hello` 为 1.371 秒，relay 老任务和 kernel 新任务均完成。正式影子差异和观察到的重复派发均为 0。relay PID 3991611，kernel PID 3993266，后者系统重启计数 1。正式证据在 `_shots/kernel-phase-b2-gray/formal/`。NUC 和 sysu 未部署。
 
 ## 原生运行时重构 · 阶段 B2（2026-12-07）
 
