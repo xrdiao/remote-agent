@@ -6,16 +6,18 @@
 - 当前产品 SHA-256 `55f397f9f0fda1dc0192dca1dc7c1cb7246093e7ac9dbc28eb041e9976018de6`；QA `29041563d1c9489cbbf5f9a83659350ae5ec6bb02f48bfa06f72cb95253dd6be`；回归 suite `70258879230211c4378ee3518a9a3176006d5971b8f87b239328d98ed9fca530`。`scripts/page-exports.json` SHA-256 保持 `e12bd22aa5f3f6f4a497f744ca2bb82ac7e16b6bf9d1210baafe357edf77349f`。
 - 2026-12-06 13:21:15 UTC 切版已确认。`remote-agent.service` 正常，PID 2943146，NRestarts=0，3939 HTTP 正常，现有 ChatGPT MCP 连接已返回 API v2、单个 text 字段。切换前全部执行器占用为 0，热账本前后均为 COMPLETED=288 / FAILED=44 / UNKNOWN=19 / CANCELLED=36；不删除历史或 UNKNOWN。切版时未派发原生任务。当时未 push、未同步其他机器。
 - 本轮增量交付目录 `/home/lihe/atest/ra-v602-mcp-v2-delivery-JR6cIg/`：`deployment.json`、`forward.patch`（SHA-256 `b5ea3e5a502f63277d974ef109d4b24f6cdd0899fede6daa55c21187bb399e29`）、`rollback.patch`（`ca5ac63a3ff0bc2e46ab4711d46e4574dc9de30b32e496bacb5186098dc2625d`）、原正式 HANDOFF 备份。独立部署日志和状态备份 `/home/lihe/.agent-remote/deploy/release-VNuIFz/`，`switch.log` 已写入 CONFIRMED；静态检查全部通过，正反向补丁已验证。原 v600→v602 交付仍保留于 `/home/lihe/atest/ra-v602-delivery/` 和 `/home/lihe/.agent-remote/deploy/release-93NNMk/`。
+- NUC 正式仍为 MCP API v2，rong 正式仍为 v565。下文实机证据使用独立候选实例。
 
 ## 当前候选（MCP Action API v3）
 
-- 工作树 `/home/lihe/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`。本轮 v3-before 为 `35740bd24048faf795813391f5eaba0b7d19a719`，v3-final 以此分支收官提交和下方冻结材料为准。PWA v602，MCP Action API v3。
-- 产品 `d22396d1beaef3bf283daa69282d7726d753dd8518e07ec72785ef5c27106c36`，QA `fe6df7df46806913938a08ba8c657ee049a694c8baa7ad70fda49802b2f91bac`，回归 `a94bbaf8f6459dd8ee457eca6b77272430d47495da97219a2a9b50b25649fdf5`。
+- 工作树 `/home/lihe/atest/ra-optimization-batch1`，分支 `fix/optimization-batch1`。本轮收尾从候选 `a4f9fa52` 开始，PWA v602、MCP Action API v3。F1 `6c9c6ec9`、F2（含 R1）`ed09fef6`、F3 `d90a02be`、F4 `dfc8d200`、F5（含 R2）`6a9058e0` 已分别提交，产品内容停止修改。
+- F1 将手机目录改为配置显式启用，非法值安全关闭目录。F2 为会话读取和设置绑定确切原生地址，直连与 Hub 等价请求沿原回执恢复。F3 校正 Agent 文件传输平台能力。F4 两处当前任务读取可直接核验同一快照的完整短输出。F5 在同一 ACP turn 有多个权限请求时公开下一条可精确应答的请求。
 - Agent 通过 submit/retry 直接派发，按任务 ID 续接，写操作只接收稳定的 `client_request_id`。会话信息按所需视图读取。通过原回执同时查看历史操作和当前任务、已确认原生观察或传输证据。内部创建、启动、对账、席位和诊断能力继续服务其他入口。
 - `transfer_file` 使用现有 Hub/Peer 文件通道，双端授权、同一传输身份、原检查点、摘要和条件发布。Linux 独立 Relay＋HTTPS Hub 的故障与续传验证通过。Windows 实机、物理多机和其他宿主验收分开记录。
-- 全量离线 782 PASS／0 FAIL／2 既有 SKIP，静态与架构通过。隔离真实 Codex App Server 46/46。真实 Controller 3/3→3/3，合计 MCP 调用 21→20；文件和恢复减少，派发 8→11。SDK 同目标回包 14,653→11,262 B。
-- 已校验基于正式 v2 的正反补丁及隔离回退。等待正式切版授权。候选 ChatGPT 目录、物理 Peer、NUC Claude Haiku、Fusion 多 Worker、Work webhook 唤醒及续派均需各自的真实验收。正式 3939、源码差异与服务启动记录保持。本轮未切版、未同步、未 push。
-- [现行 MCP 契约](docs/integrations/ra-mcp.md) · [专项报告](docs/repair/v602-mcp-closeout.md) · [冻结与测试证据](_shots/v602-mcp-agent-final-20261207/) · [统一切版材料](_shots/v602-mcp-agent-final-20261207/release/)
+- `a4f9fa52` 基线全量离线 782 PASS／2 既有 SKIP，隔离真实 Codex App Server 46/46。真实 Controller 3/3→3/3，合计 MCP 调用 21→20；文件和恢复减少，派发 8→11。NUC 独立候选的三轮真实 Claude Haiku 均为 `claude-haiku-5-5`，自动复用和按原任务 ID 续接通过。lihe↔rong 独立候选的物理 Hub/Peer 传输基线 11/11，含原 8 MiB 检查点重启续传及双端摘要。
+- 最终同一内容的统一门禁为 **810 PASS／0 FAIL／2 既有 SKIP**（98 套件、812 测试），六项静态检查全部通过，arch 5／35／24。Devin Opus 5.5 medium + SWE 2.1 Sidekick 增量复核通过；门禁前后产品、QA、回归及 24 个待提交文件摘要相同。R1 保持原窗口绑定与原回执，R2 保留无法应答的原请求并继续公开后续可应答审批。产品 `72aa271a27f9f26e88e4cee277d7b4bb59c3bb98b23404397319cd07e3c3494d`，QA `fe6df7df46806913938a08ba8c657ee049a694c8baa7ad70fda49802b2f91bac`，回归 `ec50c098e2f832b423e286b52c0b171daecbd3b497b3f79b11e40b0c13520f2b`。
+- 当前正在按最终提交生成完整 Git tree 源码包、正反补丁和回滚材料；尚未切换正式服务。用户已授权统一部署和 NUC 同步测试。最终候选的物理 Hub MCP HTTP、NUC 增量、正式 ChatGPT 目录、Fusion 多 Worker、Work webhook 唤醒及续派继续按实际入口验收。
+- [现行 MCP 契约](docs/integrations/ra-mcp.md) · [专项报告](docs/repair/v602-mcp-closeout.md) · [收尾证据](_shots/v602-mcp-closeout-fixes-20261207/) · [物理双机基线](_shots/v602-mcp-closeout-readiness-20261207/physical-baseline/REPORT.md)
 
 ## 既有部署与审计证据
 
