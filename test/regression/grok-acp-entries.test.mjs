@@ -14,6 +14,7 @@ import { addDevice } from '../../lib/auth.mjs';
 import { FusionAgent } from '../../server/fusion/agent.mjs';
 import { FusionRunner } from '../../server/fusion/runner.mjs';
 import { FusionState, fusionProject, fusionState, newFusionRun } from '../../server/fusion/state.mjs';
+import { FusionStore } from '../../server/fusion/store.mjs';
 import { connectNativeTaskSignals } from '../../server/agent/native-task-signals.mjs';
 import { dispatchCapacity } from '../../server/agent/dispatch-capacity.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
@@ -81,33 +82,37 @@ function harness(t, ackMs = 900) {
 }
 const create = (routes, extra = {}) => routes.createNativeTaskSession(device, { app, window_id: 'backend', project: root }, { ...auth, ...extra });
 
-async function fusionCleanupFixture(t) {
+async function fusionCleanupFixture(t, { prompt = true } = {}) {
   const { runtime } = harness(t);
   const ref = await runtime.create(grokBinding(device.id, root));
-  const turn = await runtime.start(ref, { requestId: randomUUID(), content: [{ type: 'text', text: 'persistent fixture' }] });
-  await turn.completion.promise;
-  assert.equal(turn.state, 'completed');
+  if (prompt) {
+    const turn = await runtime.start(ref, { requestId: randomUUID(), content: [{ type: 'text', text: 'persistent fixture' }] });
+    await turn.completion.promise;
+    assert.equal(turn.state, 'completed');
+  }
   const project = fusionProject(root);
   const binding = { app, id: randomUUID(), role: 'main', windowId: 'backend', threadId: ref.threadId, project, created: true };
   const candidate = newFusionRun(device.id, project, { app, model: 'grok-4.7', effort: 'high' });
   candidate.main.bindingId = binding.id;
   candidate.bindings.push(binding);
-  const state = new FusionState({ store: { load: () => ({}), write() {} } });
+  const store = new FusionStore(path.join(root, randomUUID(), 'fusion.json'));
+  const state = new FusionState({ store });
   state.initialize();
   const run = state.create(candidate), agent = new FusionAgent(), runner = new FusionRunner(run, { agent });
   const unregister = fusionProviders.register(createGrokFusion({ runtime }));
   t.after(async () => { await runner.dispose(); unregister(); });
-  const native = await runtime.connect(), call = native.call.bind(native), nativeCloses = [];
+  const native = await runtime.connect(), call = native.call.bind(native), nativeCloses = [], historyLoads = [];
   const observed = (method, params, ...rest) => {
     if (method === 'session/close') nativeCloses.push(params.sessionId);
+    if (method === 'session/load') historyLoads.push(params);
     return call(method, params, ...rest);
   };
   native.call = observed;
-  return { runtime, ref, binding, state, run, agent, runner, native, observed, nativeCloses };
+  return { runtime, ref, binding, state, store, run, agent, runner, native, observed, nativeCloses, historyLoads };
 }
 
 test('Fusion workbench removal closes the exact Grok session and leaves native history readable', async t => {
-  const { runtime, ref, binding, state, run, agent, runner, nativeCloses } = await fusionCleanupFixture(t);
+  const { runtime, ref, binding, state, run, agent, runner, nativeCloses, historyLoads } = await fusionCleanupFixture(t);
   await assert.rejects(agent.cleanupBinding(run, binding, { archiveOnly: true }), /native_session_archive_unsupported/);
   for (const wrong of [{ project: fusionProject(other) }, { windowId: 'foreign-window' }, { id: randomUUID() }])
     await assert.rejects(agent.cleanupBinding(run, { ...binding, ...wrong }), /Binding/);
@@ -116,6 +121,11 @@ test('Fusion workbench removal closes the exact Grok session and leaves native h
   await assert.rejects(runner.remove(), /待核对/);
   assert.equal(run.removedAt, 0);
   state.commit(run, next => { next.attempts = []; });
+  for (const status of ['creating', 'unknown']) {
+    state.commit(run, next => { next.main.creations = [{ id: randomUUID(), status }]; });
+    await assert.rejects(runner.remove(), /待核对/);
+  }
+  state.commit(run, next => { next.main.creations = []; });
 
   const busy = await runtime.start(ref, { requestId: randomUUID(), content: [{ type: 'text', text: 'cancel me' }] });
   assert(await runtime.accepted(busy));
@@ -125,19 +135,112 @@ test('Fusion workbench removal closes the exact Grok session and leaves native h
   runtime.cancel(busy);
   await busy.completion.promise;
   const precedingCloses = nativeCloses.length;
+  const precedingLoads = historyLoads.length;
 
   await runner.remove();
   assert(run.removedAt > 0);
-  assert.deepEqual(nativeCloses.slice(precedingCloses), [ref.nativeSessionId]);
+  assert.deepEqual(nativeCloses.slice(precedingCloses), [ref.nativeSessionId, ref.nativeSessionId]);
+  assert.deepEqual(historyLoads.slice(precedingLoads), [{ sessionId: ref.nativeSessionId, cwd: root, mcpServers: [] }]);
   assert.deepEqual(run.bindings[0].cleanup, {
-    action: 'close', confirmed: true, historyPreserved: true, app, threadId: ref.threadId, at: run.bindings[0].cleanup.at,
+    action: 'close', confirmed: true, nativeCloseOutcome: 'notResident', historyPreserved: true,
+    app, threadId: ref.threadId, at: run.bindings[0].cleanup.at,
   });
   assert.equal(run.removal.done, 1);
   assert.equal(run.removal.historyPreserved, 1);
-  assert.equal((await agent.cleanupBinding(run, binding)).action, 'close');
-  assert.equal(nativeCloses.length, precedingCloses + 1);
+  assert.equal((await agent.cleanupBinding(run, binding)).nativeCloseOutcome, 'notResident');
+  assert.equal(nativeCloses.length, precedingCloses + 2);
+  assert.equal(historyLoads.length, precedingLoads + 1);
   const { rows } = await runtime.history(ref);
   assert(rows.some(row => row.blocks[0].text === 'persistent fixture'));
+});
+
+test('Fusion retains Grok workbench when directory survives close but original history cannot load', async t => {
+  const { ref, run, runner, native, observed, nativeCloses } = await fusionCleanupFixture(t);
+  const readbacks = [];
+  native.call = async (method, params, ...rest) => {
+    if (method === 'session/load' && nativeCloses.length) {
+      readbacks.push([params.sessionId, params.cwd]);
+      throw Error('fixture history load rejected');
+    }
+    return observed(method, params, ...rest);
+  };
+  await assert.rejects(runner.remove(), /fixture history load rejected/);
+  assert.deepEqual(readbacks, [[ref.nativeSessionId, root]]);
+  assert.equal(run.removedAt, 0);
+  assert.equal(run.removal.historyPreserved, 0);
+  assert.equal(run.effects.find(row => row.kind === 'native-cleanup').status, 'outcomeUnknown');
+  await assert.rejects(runner.remove(), /结果待核对/);
+  assert.deepEqual(nativeCloses, [ref.nativeSessionId]);
+});
+
+test('Fusion requires Grok release after reopening the history for verification', async t => {
+  const { ref, run, runner, native, observed, nativeCloses, historyLoads } = await fusionCleanupFixture(t);
+  native.call = async (method, params, ...rest) => {
+    if (method === 'session/close' && nativeCloses.length === 1) {
+      nativeCloses.push(params.sessionId);
+      return {};
+    }
+    return observed(method, params, ...rest);
+  };
+  await assert.rejects(runner.remove(), /grok_acp_receipt_invalid/);
+  assert.equal(historyLoads.length, 1);
+  assert.deepEqual(nativeCloses, [ref.nativeSessionId, ref.nativeSessionId]);
+  assert.equal(run.removedAt, 0);
+  assert.equal(run.removal.historyPreserved, 0);
+  const effect = run.effects.find(row => row.kind === 'native-cleanup');
+  assert.equal(effect.status, 'outcomeUnknown');
+  assert.equal(effect.receipt, undefined);
+});
+
+test('Fusion settles and replays native close of a never-prompted Grok session with no history', async t => {
+  const { ref, binding, store, run, agent, runner, nativeCloses, historyLoads } = await fusionCleanupFixture(t, { prompt: false });
+  await runner.remove();
+  assert(run.removedAt > 0);
+  assert.equal(run.removal.historyPreserved, 0);
+  const saved = store.load((_file, error) => { throw error; })[device.id].runs.find(row => row.id === run.id);
+  const cleanup = saved.effects.find(row => row.id === 'native-cleanup:' + binding.id);
+  assert.equal(cleanup.status, 'done');
+  assert.deepEqual(cleanup.receipt, {
+    confirmed: true, action: 'close', nativeCloseOutcome: 'closed', historyPreserved: false, historyWasEmpty: true,
+  });
+  const replay = await agent.cleanupBinding(run, binding);
+  assert.equal(replay.historyWasEmpty, true);
+  assert.equal(replay.nativeCloseOutcome, 'closed');
+  assert.deepEqual(nativeCloses, [ref.nativeSessionId]);
+  assert.deepEqual(historyLoads, []);
+});
+
+for (const [label, close, error] of [
+  ['missing close outcome', () => ({}), /grok_acp_receipt_invalid/],
+  ['invalid close outcome', () => ({ _meta: { 'x.ai/closeOutcome': 'maybe' } }), /grok_acp_receipt_invalid/],
+  ['rejected close', () => { throw Error('fixture close RPC rejected'); }, /fixture close RPC rejected/],
+  ['notResident without durable history', () => ({ _meta: { 'x.ai/closeOutcome': 'notResident' } }), /native_session_missing/],
+]) {
+  test('Fusion retains unverified Grok close with ' + label, async t => {
+    const { ref, run, runner, native, observed, nativeCloses, historyLoads } = await fusionCleanupFixture(t, { prompt: false });
+    native.call = async (method, params, ...rest) => {
+      if (method !== 'session/close') return observed(method, params, ...rest);
+      nativeCloses.push(params.sessionId);
+      return close();
+    };
+    await assert.rejects(runner.remove(), error);
+    assert.deepEqual(nativeCloses, [ref.nativeSessionId]);
+    assert.deepEqual(historyLoads, []);
+    assert.equal(run.removedAt, 0);
+    assert.equal(run.removal.historyPreserved, 0);
+    const effect = run.effects.find(row => row.kind === 'native-cleanup');
+    assert.equal(effect.status, 'outcomeUnknown');
+    assert.equal(effect.receipt, undefined);
+  });
+}
+
+test('Fusion does not interpret a missing Grok session as a confirmed empty close', async t => {
+  const { runtime, ref, run, runner, nativeCloses } = await fusionCleanupFixture(t, { prompt: false });
+  runtime.fresh.delete(ref.threadId);
+  await assert.rejects(runner.remove(), /native_session_missing/);
+  assert.deepEqual(nativeCloses, []);
+  assert.equal(run.removedAt, 0);
+  assert.equal(run.effects.some(row => row.kind === 'native-cleanup'), false);
 });
 
 test('Fusion retains the Grok workbench when native history cannot be verified after close', async t => {

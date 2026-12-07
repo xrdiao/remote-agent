@@ -21,6 +21,7 @@ import { agentDefinitions, taskSessionKey } from '../agents/definitions.mjs';
 import { chatForWire } from '../chat-images.mjs';
 import { publishSessionCleanup, publishSessionChange } from '../../lib/session-library.mjs';
 import { runNativeEffect, recordNativeTerminal } from './effects.mjs';
+import { confirmedFusionClose } from './provider-contract.mjs';
 import { remotePeerProject, verifyRemotePeerProject, executeRemotePeer, stopRemotePeer, closeRemotePeer, readRemotePeer, answerRemotePeer } from './remote-peer.mjs';
 
 const executeFile = promisify(execFile);
@@ -873,7 +874,7 @@ export class FusionAgent {
       let receipt;
       await runNativeEffect(controller, { id, kind: 'native-cleanup', data }, async () => {
         receipt = await provider.cleanup(this, context, action);
-        const confirmedAction = action === 'close' ? receipt?.action === 'close' && receipt.historyPreserved === true
+        const confirmedAction = action === 'close' ? confirmedFusionClose(receipt)
           : ['delete', 'archive'].includes(receipt?.action);
         if (receipt?.confirmed !== true || !confirmedAction)
           throw new Error('原生会话尚未确认清理完成');

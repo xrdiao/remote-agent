@@ -193,15 +193,15 @@ export class GrokAcpRuntime extends EventEmitter {
 
   async release(client, id) {
     if (client.closed) return;
-    if (client.closed) return;
     this.releasePending.set(id, client);
     const result = await client.call('session/close', { sessionId: rawId(id) });
     const state = result?._meta?.['x.ai/closeOutcome'];
     if (state !== 'closed' && state !== 'notResident') throw unknown('grok_acp_receipt_invalid');
     this.releasePending.delete(id);
+    return state;
   }
 
-  async access(binding, action, mcpServers = []) {
+  async access(binding, action, mcpServers = [], { verifyHistory = false } = {}) {
     this.assertBinding(binding);
     const id = binding.threadId;
     if (this.locks.has(id) || this.active.has(id)) throw refused('session_busy_or_waiting');
@@ -210,6 +210,7 @@ export class GrokAcpRuntime extends EventEmitter {
     let held;
     try {
       const row = await this.exact(binding), client = await this.connect();
+      if (verifyHistory && row.provisional) throw unknown('grok_acp_history_unverified');
       const state = row.provisional ? row : { client, rows: [], config: {} };
       if (row.provisional && mcpServers.length && !isDeepStrictEqual(row.mcpServers, mcpServers))
         throw refused('grok_acp_fusion_mcp_configuration_mismatch');
@@ -229,18 +230,26 @@ export class GrokAcpRuntime extends EventEmitter {
       return result;
     } finally {
       this.loaded.delete(id);
-      // A failed close leaves this session fenced without changing the
-      // preceding read or mutation receipt.
-      try { if (held && !this.active.has(id)) await this.release(held, id).catch(() => {}); }
-      finally { this.locks.delete(id); }
+      try {
+        if (held && !this.active.has(id)) {
+          const release = this.release(held, id);
+          if (verifyHistory) {
+            if (!await release) throw unknown('grok_acp_connection_closed');
+          } else {
+            // Ordinary reads keep their own receipt if the release fails.
+            await release.catch(() => {});
+          }
+        }
+      } finally { this.locks.delete(id); }
     }
   }
 
-  history(binding) {
+  history(binding, { verifyHistory = false } = {}) {
     this.assertBinding(binding);
     const running = this.active.get(binding.threadId);
-    if (running?.binding.projectPath === binding.projectPath && running.rows) return { rows: running.rows, config: running.config };
-    return this.access(binding, ({ rows, config }) => ({ rows, config }));
+    if (!verifyHistory && running?.binding.projectPath === binding.projectPath && running.rows)
+      return { rows: running.rows, config: running.config };
+    return this.access(binding, ({ rows, config }) => ({ rows, config }), [], { verifyHistory });
   }
 
   async setConfig(client, id, state, kind, value) {
@@ -280,12 +289,13 @@ export class GrokAcpRuntime extends EventEmitter {
       const owner = this.releasePending.get(id) || (row.provisional && row.client);
       const client = owner || await this.connect();
       if (client.closed) throw refused('grok_acp_connection_closed');
-      await this.release(client, id);
+      const historyWasEmpty = row.provisional === true && row.client === client && !row.promptStarted && row.rows.length === 0;
+      const nativeCloseOutcome = await this.release(client, id);
       if (owner) {
         this.fresh.delete(id);
         this.emit('directory');
       }
-      return { closed: true, persisted: !row.provisional };
+      return { closed: true, persisted: !row.provisional, nativeCloseOutcome, historyWasEmpty };
     } finally { this.locks.delete(id); }
   }
 
@@ -311,6 +321,7 @@ export class GrokAcpRuntime extends EventEmitter {
       this.turns.set(requestId, turn);
       pruneAcpTurnHistory(this.turns, value => value.terminal);
       turn.rows.push({ id: 'grok-submitted-' + requestId, nativeId: null, role: 'user', blocks: content });
+      if (state.provisional) state.promptStarted = true;
       void client.call('session/prompt', { sessionId: rawId(id), prompt: content }, { id: requestId, timeout: 0 })
         .then(result => this.finalize(turn, result), error => this.finish(turn,
           error.outcomeUnknown ? 'unknown' : 'failed', error.code || 'grok_acp_request_failed'));

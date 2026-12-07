@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { DATA_DIR } from '../../lib/auth.mjs';
 import { IS_WIN } from '../../lib/platform.mjs';
+import { confirmedFusionClose } from './provider-contract.mjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const records = value => Array.isArray(value) && value.every(object);
@@ -44,7 +45,7 @@ const effect = row => object(row.data) && optional(row.data.eventIds, strings)
   && (row.kind !== 'native-cleanup' || row.status !== 'done' || object(row.receipt)
     && string(row.data.bindingId) && string(row.data.threadId) && row.id === `native-cleanup:${row.data.bindingId}`
     && row.receipt.confirmed === true && (['delete', 'archive'].includes(row.receipt.action)
-      || row.receipt.action === 'close' && row.receipt.historyPreserved === true));
+      || confirmedFusionClose(row.receipt)));
 
 function validateRun(run, deviceId) {
   if (!object(run) || !run.id || !string(run.id) || run.deviceId !== deviceId || !string(deviceId) || !string(run.computer)

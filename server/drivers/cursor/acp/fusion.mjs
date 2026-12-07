@@ -220,9 +220,14 @@ export function createGrokFusion({ runtime = grokAcp, driver = createGrokDriver(
     },
     async cleanup(_agent, { ref }, action) {
       const result = await driver.session.manageSession(ref, { action });
-      if (result.closed !== true) throw Error('Grok 原生会话未确认关闭');
-      await driver.session.readSession(ref);
-      return { confirmed: true, action: 'close', historyPreserved: true };
+      const { nativeCloseOutcome } = result;
+      if (result.closed !== true || !['closed', 'notResident'].includes(nativeCloseOutcome))
+        throw Error('Grok 原生会话未确认关闭');
+      if (result.historyWasEmpty && nativeCloseOutcome === 'closed')
+        return { confirmed: true, action: 'close', nativeCloseOutcome, historyPreserved: false, historyWasEmpty: true };
+      const { rows } = await driver.session.readHistory(ref, { verifyHistory: true });
+      if (!rows.length) throw Error('grok_acp_history_unverified');
+      return { confirmed: true, action: 'close', nativeCloseOutcome, historyPreserved: true };
     },
   };
 }

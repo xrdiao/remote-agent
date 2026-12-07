@@ -3,6 +3,11 @@ const operations = ['create', 'submit', 'stop', 'status', 'subscribe', 'interact
   'open', 'info', 'readTurn', 'content', 'cleanupState', 'cleanup', 'connected'];
 const controllerOperations = ['bindController', 'unbindController', 'toolRequests', 'replyTool', 'toolReplyReceipt'];
 
+export function confirmedFusionClose(receipt) {
+  return receipt?.confirmed === true && receipt.action === 'close' && (receipt.historyPreserved === true
+    || receipt.historyWasEmpty === true && receipt.historyPreserved === false && receipt.nativeCloseOutcome === 'closed');
+}
+
 export function defineFusionProvider(definition, kind, provider) {
   const route = definition?.fusion?.routes?.[kind];
   const required = [...operations, ...(provider?.controller ? ['action'] : []),

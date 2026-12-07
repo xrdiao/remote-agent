@@ -67,10 +67,12 @@ createInterface({ input: process.stdin }).on('line', line => {
       row.mcpServers = params.mcpServers;
       for (const event of row.replay) update(row.sessionId, event);
       return reply(state(row));
-    case 'session/close':
+    case 'session/close': {
       if (!row) return fail(-32602, 'unknown session');
+      const closeOutcome = row.open ? 'closed' : 'notResident';
       row.open = false;
-      return reply({ _meta: { 'x.ai/closeOutcome': 'closed' } });
+      return reply({ _meta: { 'x.ai/closeOutcome': closeOutcome } });
+    }
     case 'session/set_config_option':
       row[params.configId === 'reasoning_effort' ? 'effort' : params.configId] = params.value;
       return reply({ configOptions: config(row) });
