@@ -36,7 +36,9 @@ test('B3 drain, migrate and rollback preserve legacy identities, archive, reques
   const coldTask=fixtureTask(3,'UNKNOWN');
   publishLedgerRecord(unknownArchivePath(legacyTaskDirectory,id(3)),coldTask,true);
   const archive=path.join(home,'.agent-remote','ra-mcp-operations-archive-v1','00',id(10)+'.json.receipt');
-  publishLedgerRecord(archive,operation(10,2,{task_id:undefined,state:'RUNNING',result:{task_id:id(2),answer:'full receipt'}}),true);
+  const archiveRow=operation(10,2,{task_id:undefined,state:'RUNNING',result:{task_id:id(2),answer:'full receipt'}});
+  publishLedgerRecord(archive,archiveRow,true);
+  const archiveBytes=fs.readFileSync(archive);
   publishLedgerRecord(legacyBinding,{id:id(10),fingerprint:'d'.repeat(64)},true);
   const generic=operation(11,15,{name:'run_command',state:'SUCCEEDED'});
   publishLedgerRecord(legacyPathFor('operation',id(11)),generic,true);
@@ -88,10 +90,17 @@ test('B3 drain, migrate and rollback preserve legacy identities, archive, reques
   assert.equal(ownerOf(store.read(id(2))),'kernel');
   assert.throws(()=>writeLocalRecord(legacyPathFor('task',id(1)),'task',id(1),active,false),/kernel_unavailable/);
   publishLedgerRecord(oldTarget,fenced);
+  publishLedgerRecord(archive,{...archiveRow,result:{task_id:id(2),answer:'changed archived receipt'}});
+  assert.throws(()=>cut(second,'rollback'),/kernel_export_incomplete/);
+  publishLedgerRecord(archive,archiveRow);
   const rolled=cut(createOwnedLedger(randomUUID()),'rollback');
   assert.equal(rolled.mode,'relay');
   assert.equal(storageRoot(),undefined);
   assert.deepEqual(rolled.counts,{task:4,operation:2,binding:2});
+  assert.equal(diskRecord(legacyPathFor('operation',id(10))),null);
+  assert.deepEqual(fs.readFileSync(archive),archiveBytes);
+  assert.equal(ownerOf(readOperationRecord(id(10))),'relay');
+  assert.equal(readOperationRecord(id(10)).result.answer,'full receipt');
   assert.equal(readClientRequestBinding(legacyPathFor('binding',newKey)).id,newOp);
   assert.equal(store.read(newId).state,'CANCELLED');
   assert.equal(ownerOf(store.read(newId)),'relay');

@@ -229,6 +229,34 @@ test('waiting and unknown retain their original identities and public suggestion
   assert.equal(repeated.output, undefined);
 });
 
+test('a native cancellation acknowledgement stays actionable when the Task is still UNKNOWN', async () => {
+  const action = 'cancel_task';
+  for (const acknowledged of [true, false]) {
+    const task_id = randomUUID(), operation_id = randomUUID();
+    const client_request_id = 'historical-cancel-' + acknowledged;
+    const digest = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+    const result = { task_id, state: 'UNKNOWN', cancel_operation_id: operation_id, cancel_acknowledged: acknowledged };
+    fs.writeFileSync(path.join(taskLedger, task_id + '.json'), JSON.stringify({ ...baseTask, ...result, app: 'opencode' }));
+    writeOperationRecord(operation_id, { id: operation_id, name: action, device: device.id,
+      controller_client: access.client, hash: digest([device.id, action, { task_id, operation_id }]),
+      task_id, state: 'UNKNOWN', completedAt: Date.now(), result });
+    const binding = digest(['remote-agent-mcp-operation-v2', access.client, device.id, action, client_request_id]);
+    fs.mkdirSync(REQUEST_BINDING_DIR, { recursive: true });
+    fs.writeFileSync(path.join(REQUEST_BINDING_DIR, binding), JSON.stringify({ id: operation_id, fingerprint: digest([{ task_id }]) }));
+    const expected = acknowledged ? 'ACKNOWLEDGED' : 'UNKNOWN';
+    const replay = await local('ra_control', action, { task_id, client_request_id, detail: true });
+    assert.equal(Boolean(replay.isError), !acknowledged);
+    const projected = toolPayload(replay);
+    assert.equal(projected.operation_id, operation_id);
+    assert.equal(projected.state, expected);
+    assert.equal(projected.result.state, 'UNKNOWN');
+    const recovered = await read('operation_status', { action, client_request_id, detail: true });
+    assert.equal(recovered.state, expected);
+    assert.equal(recovered.current_task.state, 'UNKNOWN');
+    assert.equal(recovered.result.cancel_acknowledged, acknowledged);
+  }
+});
+
 test('only current task reads act on a complete output preview from the same snapshot', async () => {
   const lengths = [12, 0, 1537, 16000];
   for (const length of lengths) {

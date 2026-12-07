@@ -40,6 +40,11 @@ function idempotency(row) {
 export function readLegacyOperationRecord(id) {
   try { return validReceipt(read(opPath(id)), id); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
+  return readLegacyArchivedOperationRecord(id);
+}
+
+export function readLegacyArchivedOperationRecord(id) {
+  opPath(id); // Validate before constructing an archive path.
   const archive = opArchivePath(id);
   let marker;
   try { marker = read(archive); }
@@ -55,6 +60,15 @@ export function readLegacyOperationRecord(id) {
   if (key.hash !== receipt.hash || key.device !== receipt.device || key.name !== receipt.name
       || key.state !== receipt.state || key.task_id !== (receipt.task_id || receipt.result?.task_id)) invalid();
   return receipt;
+}
+
+// The exported legacy copy adds owner and rollback provenance. An archival
+// receipt that already has the same execution evidence can remain in place.
+export function matchesLegacyArchivedOperation(row, archived) {
+  if (!row.kernel_rollback || !archived || ownerOf(row) !== 'relay' || ownerOf(archived) !== 'relay') return false;
+  const { owner, kernel_rollback, ...restored } = row;
+  const { owner: priorOwner, kernel_rollback: priorRollback, ...original } = archived;
+  return JSON.stringify(restored) === JSON.stringify(original);
 }
 
 export function readOperationRecord(id, root = storageRoot()) {
@@ -94,7 +108,7 @@ export function archiveOperationReceipt(id, row, taskSettled) {
     if (error.code === 'ENOENT') return false;
     if (error.code !== 'EEXIST') throw error;
     const old = validReceipt(read(archive + '.receipt'), id);
-    if (JSON.stringify(old) !== JSON.stringify(row)) invalid();
+    if (JSON.stringify(old) !== JSON.stringify(row) && !matchesLegacyArchivedOperation(row, old)) invalid();
   }
   writeLedgerFile(archive, idempotency(row));
   fs.unlinkSync(active);

@@ -1,16 +1,18 @@
 # Remote Agent 当前交接
 
-## 原生运行时重构 · 阶段 B3 候选
+## 原生运行时重构 · 阶段 B3 正式灰度已回退
 
-候选 `refactor/kernel-phase-b3` 基于 `1f59358e`。B3 的独立 Task 账本和内核共享席位已经在 lihe 隔离环境演练。正式 lihe / NUC 继续用 B2 `67258409`。运维命令、存储代次、回退和验收数据见 [阶段 B3](docs/refactor/kernel-phase-b3.md)。
+lihe 于 2026-12-07 22:51:01.858（UTC+8）激活 B3 `37c3ce1f`。正式 18 个真实任务终态齐全，18 个原生消息 ID 和 MCP 终态事件均唯一，影子差异 0。容量 3 的队列自动补位。排队中和派发后 SIGKILL 分别用 1.418 和 1.424 秒恢复 `hello`。正式演练 490/675/639 条 Task/Operation/请求键，全部合并读回后重新切回。过程及现场证据见 [B3 正式灰度](docs/refactor/kernel-phase-b3-formal-gray.md)。
 
-隔离验证容量 3 时第四个任务排队后自动补位，两次 SIGKILL 后均保留原请求和原生身份。37 条 Task、37 条 Operation、37 个请求键的批量演练全部合并读回，37 个原生消息 ID 唯一，影子差异为 0。lihe 正式账本副本导入 486 条 Task、671 条 Task Operation、635 个请求键，回退后数量一致。基线复测五项均在预算内。回归 859 通过、0 失败，六项静态检查和签名 PWA WebSocket 完成事件通过。原始证据在 `_shots/kernel-phase-b3/`。下一步是在确认 lihe 正式切换窗口后做单机 B3 灰度，验证真实驱动与常用入口。
+OpenCode 的取消实际生效，MCP 却误报 `INVALID_ARGUMENT`。正式回退合并 504/693/657 条，22:59:48.102 恢复 B2 模式。lihe 正式为干净的 `67258409`，relay PID `4061402`、kernel PID `4061401`，3939 健康。B2 对照复现同一回执错误。正式 NUC、sysu 均未改动。
+
+候选 `refactor/kernel-phase-b3` 已修复 OpenCode 的已确认取消回执和历史归档回退重复副本。真实 OpenCode 隔离复测通过，PWA 和 MCP 终态事件 ID 一致。回归 860 通过、0 失败，六项静态检查通过。修复版产品指纹 `958e747f066f00b5af411eb999f6d1dc5d0b3e03158eb04fcab53bbf9ef08652`。正式保留 B2。B3 迁移与席位机制见 [架构与隔离验收](docs/refactor/kernel-phase-b3.md)。
 
 ## 原生运行时重构 · 阶段 B2 lihe 单机灰度（2026-12-07）
 
 lihe 正式源码保持干净的 `67258409`。首轮和首次续测各发现一条 Devin 跨采样点差异并回退；同一记录稳定复读一致后，于 2026-12-07 21:40:19.506（UTC+8）保持内核写权并完成 60 个有效压力用例，每驱动 15 个。60 个原生消息 ID 唯一，终了 15,314 个对象稳定对比零差异，重复派发 0。Codex 完成原生单次审批；运行中和排队时两次 SIGKILL 分别用 1.238 和 1.376 秒恢复 `hello`。NUC 首次切换因旧 transient unit 退出后仍为 failed 而中止；用户启动原 relay 后，改为启动仍加载的同一单元，于 2026-12-07 22:04:54.991（UTC+8）干净部署与 lihe 相同的 `67258409`。NUC 回退演练 3,357 个对象前后相同，最终 cutover 为 22:06:53.165。Claude 5 条、AGY 10 条均进入完成或取消终态，两个驱动都覆盖新建、复用、单次审批和取消。15 个原生消息 ID 唯一，最终 3,416 个对象影子差异 0，重复派发 0。NUC relay PID 1626651、kernel PID 1627161，两机均保持内核写权。详见 [正式部署追溯与压测](docs/refactor/kernel-phase-b2-production-load.md)。
 
-lihe 正式仓库于 2026-12-07 21:21:04.156（UTC+8）切为干净的 detached checkout `672584091550542ec7adb749d1e13c53b450eeec`，产品 SHA-256 `54e975b023b57d1f10c12c56a6d3244d11aa177577123fbfdfa900eceb8353d2`，与候选冻结提交相同。切换前指纹 `f07ca147bf5e37af49e28bd2fc7941a35b68d13a402c695885189e2abd34ba9b`，六处差异均为 app 静态资源及前端样式。旧正式工作树含暂存、未跟踪内容，已通过 `refs/ra-deploy/lihe-pre-67258409` 保留。在零活动 Task 时重启 relay，现 PID `4002040`，启动代次 `e89c4e8f9ea44cbea4a9aad0f539009a`。kernel PID 与启动代次保持，切换状态文件逐字节保持，仍为 kernel 模式。
+lihe 正式仓库于 2026-12-07 21:21:04.156（UTC+8）切为干净的 detached checkout `672584091550542ec7adb749d1e13c53b450eeec`，产品 SHA-256 `54e975b023b57d1f10c12c56a6d3244d11aa177577123fbfdfa900eceb8353d2`，与候选冻结提交相同。切换前指纹 `f07ca147bf5e37af49e28bd2fc7941a35b68d13a402c695885189e2abd34ba9b`，六处差异均为 app 静态资源及前端样式。旧正式工作树含暂存、未跟踪内容，已通过 `refs/ra-deploy/lihe-pre-67258409` 保留。在零活动 Task 时重启 relay，当时 PID `4002040`，启动代次 `e89c4e8f9ea44cbea4a9aad0f539009a`。kernel PID 与启动代次保持，切换状态文件逐字节保持，仍为 kernel 模式。
 
 候选分支 `refactor/kernel-phase-b2-gray` 基于 B2。详见 [隔离验收与正式预检](docs/refactor/kernel-phase-b2-gray.md)。真实 Codex、Cursor、Devin 的已适用用例通过，合计核对 12 个原生消息 ID 和 12 对 MCP/PWA 终态事件。影子差异与观察到的重复派发均为 0。Claude 原生端未登录。新增只读 `npm run --silent kernel_gray_status`，全量回归 854 PASS / 0 FAIL，六项静态检查通过。
 

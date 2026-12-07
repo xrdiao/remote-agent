@@ -141,7 +141,8 @@ async function mutating(device,name,args,action,semantics,options) {
       const invoke = () => action({ taskId, operationId:id, inputSha256:key, beforeDirectSend, owner: ledgerOwner,
         onUnconfirmedSend: receipt => { lateSend = receipt; } });
       const value = await (trace ? withTaskDiagnostic(trace, invoke) : invoke());
-      const state = name === 'approve_task' && value?.approval_response?.state === 'UNCONFIRMED' ? 'UNKNOWN' : value?.state || 'SUCCEEDED';
+      const state = cancellationWasAcknowledged(row, value) ? 'ACKNOWLEDGED'
+        : name === 'approve_task' && value?.approval_response?.state === 'UNCONFIRMED' ? 'UNKNOWN' : value?.state || 'SUCCEEDED';
       done={...row,state,result:value,completedAt:Date.now()};
     }catch(e){
       const error = safeErr(e);
@@ -380,7 +381,14 @@ async function resolveTaskInput(device, { args, forced, explicit }, options, aut
   return { input, ...(forced ? { reason: 'explicit_new' } : { automatic: true }) };
 }
 
+function cancellationWasAcknowledged(row, task = row.result) {
+  return row.name === 'cancel_task' && task?.state === 'UNKNOWN' && task.cancel_acknowledged === true
+    && task.task_id === row.task_id && task.cancel_operation_id === row.id;
+}
+
 function recoverTaskReceipt(device, row) {
+  if (row.state === 'UNKNOWN' && !row.error && cancellationWasAcknowledged(row))
+    return { ...row, state: 'ACKNOWLEDGED', original_receipt: { state: row.state } };
   const receipt = row.state === 'STARTED' ? { ...row, state:'UNKNOWN', error:'unconfirmed_outcome' } : row;
   const followsApproval = row.name === 'approve_task' && !!row.result?.approval_response?.evidence?.sdkAnsweredRequestId;
   const followsCancel = row.name === 'cancel_task' && row.result?.cancel_requested && row.result.cancel_operation_id === row.id;
@@ -464,7 +472,7 @@ async function operationSnapshot(device, id, owner, client, action, options) {
       row = { ...row, kernel_available: false };
     }
   }
-  if (ownerOf(row) === 'kernel' || row.kernel_rollback) row = recoverTaskReceipt(device, row);
+  if (ownerOf(row) === 'kernel' || row.kernel_rollback || cancellationWasAcknowledged(row)) row = recoverTaskReceipt(device, row);
   if (row.name === 'transfer_file' && row.transfer_intent) {
     const { agentTransferStatus } = await import('../../http/transfer/agent.mjs');
     const status = agentTransferStatus({ device, id });

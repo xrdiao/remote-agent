@@ -3,7 +3,8 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { UNKNOWN_ARCHIVE } from '../../lib/task-retention.mjs';
 import { publishLedgerRecord, syncLedgerDirectory } from '../integrations/ra-mcp/ledger-file.mjs';
-import { readLegacyClientRequestBinding, readLegacyOperationRecord } from '../integrations/ra-mcp/operation-archive.mjs';
+import { matchesLegacyArchivedOperation, readLegacyArchivedOperationRecord, readLegacyClientRequestBinding,
+  readLegacyOperationRecord } from '../integrations/ra-mcp/operation-archive.mjs';
 import { settled } from '../integrations/ra-mcp/task-state.mjs';
 import { bindingIdPattern, diskRecord, ledgerDirectory, legacyPathFor, listLedger, operationIdPattern, ownerOf,
   pathFor, recordDirectory, storageRoot, taskIdPattern, taskOperations } from './ledger-owners.mjs';
@@ -133,9 +134,11 @@ export function importTaskLedger() {
   const root = storageRoot({ storage_generation: generation });
   fs.mkdirSync(scratch, { recursive: true, mode: 0o700 });
   fs.mkdirSync(root, { mode: 0o700 });
-  const prior = records.map(record => ({
-    key: keyOf(record), revision: diskRecord(targetOf(record, null))?.revision ?? null,
-  }));
+  const prior = records.map(record => {
+    const revision = diskRecord(targetOf(record, null))?.revision ?? null;
+    return { key: keyOf(record), revision,
+      ...(!revision && record.kind === 'operation' && { archive_revision: ledgerDigest(record.row) }) };
+  });
   for (const record of records)
     publishLedgerRecord(targetOf(record, root), { ...record.row, owner: 'kernel' }, true);
   const current = separateSnapshot(root);
@@ -177,21 +180,33 @@ export function mergeSeparateRollback(gate) {
       || !Array.isArray(manifest.prior) || ledgerDigest(manifest.prior) !== manifest.sha256)
     throw Error('kernel_export_incomplete');
   assertDrained(envelope.records);
-  const prior = new Map(manifest.prior.map(({ key, revision }) => [key, revision]));
+  const prior = new Map(manifest.prior.map(entry => [entry.key, entry]));
   const counts = { task: 0, operation: 0, binding: 0 };
   const merged = record => ({ ...record.row, owner: 'relay', kernel_rollback: envelope.sha256 });
+  const retainedArchives = new Map();
   for (const record of envelope.records) {
+    const key = keyOf(record), entry = prior.get(key);
     const revision = diskRecord(targetOf(record, null))?.revision ?? null;
-    if (revision !== (prior.get(keyOf(record)) ?? null) && revision !== ledgerDigest(merged(record)))
+    if (revision !== (entry?.revision ?? null) && revision !== ledgerDigest(merged(record)))
       throw Error('kernel_export_incomplete');
+    if (entry?.archive_revision) {
+      const archived = readLegacyArchivedOperationRecord(record.id);
+      if (ledgerDigest(archived) !== entry.archive_revision) throw Error('kernel_export_incomplete');
+      if (!revision && matchesLegacyArchivedOperation(merged(record), archived)) retainedArchives.set(key, entry.archive_revision);
+    }
   }
   for (const record of envelope.records) {
     const target = targetOf(record, null);
     const row = merged(record);
-    if (diskRecord(target)?.revision !== ledgerDigest(row)) publishLedgerRecord(target, row);
+    if (!retainedArchives.has(keyOf(record)) && diskRecord(target)?.revision !== ledgerDigest(row)) publishLedgerRecord(target, row);
     counts[record.kind]++;
   }
-  if (envelope.records.some(record => diskRecord(targetOf(record, null))?.revision !== ledgerDigest(merged(record))))
-    throw Error('kernel_export_incomplete');
+  for (const record of envelope.records) {
+    const retained = retainedArchives.get(keyOf(record));
+    const verified = retained ? !diskRecord(targetOf(record, null))
+      && ledgerDigest(readLegacyArchivedOperationRecord(record.id)) === retained
+      : diskRecord(targetOf(record, null))?.revision === ledgerDigest(merged(record));
+    if (!verified) throw Error('kernel_export_incomplete');
+  }
   return counts;
 }
