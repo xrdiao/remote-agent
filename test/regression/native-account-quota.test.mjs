@@ -24,7 +24,7 @@ const fixtureTime = Date.parse('2026-12-05T08:00:00Z');
 const originalSecret = 'fixture-key-not-an-account';
 const reset = '2026-12-05T13:00:00Z';
 
-test('Antigravity quota statusline stores only quota fields and Desktop never reuses the unscoped CLI snapshot', async () => {
+test('Antigravity Desktop can display a local CLI snapshot with explicit source and unverified identity', async () => {
   const script = new URL('../../server/drivers/agy/quota.mjs', import.meta.url);
   const input = { quota: {
     'gemini-four': { remaining_fraction: 0, reset_in_seconds: 3600, other: 'hidden value' },
@@ -50,9 +50,11 @@ test('Antigravity quota statusline stores only quota fields and Desktop never re
   assert.deepEqual(events, []);
   await dispatchAgentControl(view, { t: 'usage', sel: view.selectionKey() });
   const desktop = events.find(row => row.accountQuota).accountQuota;
-  assert.deepEqual(desktop.buckets, []);
-  assert.equal(desktop.state, 'unsupported');
-  assert.equal(desktop.source, 'agy-desktop');
+  assert.deepEqual(desktop.buckets.map(row => row.label), ['gemini-four', 'gemini-flash']);
+  assert.equal(desktop.state, 'available');
+  assert.equal(desktop.source, 'agy-cli/statusline');
+  assert.equal(desktop.account, null);
+  assert.match(desktop.detail, /未核实账号/);
 
 });
 
@@ -183,7 +185,7 @@ test('Claude starts a no-prompt metadata query with protected runtime and distin
       lastPrompt = params.prompt;
       assert.equal(params.options.pathToClaudeCodeExecutable, '/protected/claude');
       assert.equal(params.options.persistSession, false);
-      return { accountInfo: async () => ({ email: 'fixture@example.test', subscriptionType: 'max', apiProvider: 'firstParty' }),
+      return { accountInfo: async () => ({ email: 'fixture@example.test', subscriptionType: 'Claude Max', apiProvider: 'firstParty' }),
         async usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(opts) {
           assert.deepEqual(opts, { skipBehaviors: true });
           const rate_limits = reads++ === 0 ? null : {
@@ -208,6 +210,25 @@ test('Claude starts a no-prompt metadata query with protected runtime and distin
   assert.equal(value.buckets.at(-1).state, 'disabled');
   assert.equal(closed, 2);
   assert.doesNotMatch(JSON.stringify(value), /fixture@example/);
+});
+
+test('Claude falls back to a recent binding event when the SDK rejects account and usage requests', async () => {
+  const event = { utilization: 0.2, rateLimitType: 'five_hour', observedAt: Date.now() };
+  const runtime = async () => ({
+    executable: { pathToClaudeCodeExecutable: '/protected/claude' },
+    sdk: { query: () => ({
+      async accountInfo() { throw Error('account unavailable'); },
+      async usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET() { throw Error('usage unavailable'); },
+      close() {},
+    }) },
+  });
+  const quota = await readClaudeQuota({ event, runtime });
+  assert.equal(quota.buckets[0].pct, 20);
+  assert.equal(quota.source, 'claude-sdk/rate_limit_event');
+  assert.equal(quota.accountScope, 'binding');
+  assert.match(quota.detail, /未核实账号/);
+  const expired = await readClaudeQuota({ event: { ...event, observedAt: event.observedAt - 31 * 60_000 }, runtime });
+  assert.deepEqual(expired.buckets, []);
 });
 
 test('Grok native plan readings check identity after collecting a precise native percentage', async () => {

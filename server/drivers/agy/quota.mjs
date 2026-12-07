@@ -45,8 +45,8 @@ export async function saveAgyQuota(payload, { target = file, now = Date.now() } 
   }
 }
 
-// The legacy statusline file can be inspected independently. It carries no
-// account identity and cannot supply or extend a live CLI or Desktop quota.
+// Statusline observations carry no account identity. Keep their timestamp and
+// source when the active CLI query cannot provide quota.
 export async function readAgyQuota({ target = file, now = Date.now() } = {}) {
   let snapshot;
   try { snapshot = JSON.parse(await readFile(target, 'utf8')); }
@@ -103,7 +103,7 @@ export function parseAgyUsage(output) {
 }
 
 let pendingActiveUsage;
-export async function readAgyAccountQuota({ executable = agyExecutable, run = runAgy } = {}) {
+async function readAgyActiveQuota(executable, run) {
   let target;
   try { target = await executable(); }
   catch { return normalizeQuota(quotaUnavailable('not_configured', 'agy_usage_launcher_unavailable', 'Antigravity CLI 启动器不可用'), scope); }
@@ -131,8 +131,16 @@ export async function readAgyAccountQuota({ executable = agyExecutable, run = ru
   return request.promise;
 }
 
-export const agyDesktopQuota = () => normalizeQuota(quotaUnavailable('unsupported', 'agy_desktop_quota_account_unverified',
-  '无法核对 Desktop 登录账号，暂无法提供该账号的额度'), { source: 'agy-desktop', provider: scope.provider, refresh: false });
+export async function readAgyAccountQuota({ executable = agyExecutable, run = runAgy, readSnapshot = readAgyQuota } = {}) {
+  const active = await readAgyActiveQuota(executable, run);
+  if (active.buckets.length) return active;
+  const snapshot = await readSnapshot();
+  if (!snapshot.limits?.length) return active;
+  return normalizeQuota({ ...snapshot, expiresAt: snapshot.updated + maxAge,
+    detail: '本机 Antigravity CLI 状态栏快照，未核实账号' }, { ...scope, source: 'agy-cli/statusline' });
+}
+
+export const agyDesktopQuota = () => readAgyAccountQuota();
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {

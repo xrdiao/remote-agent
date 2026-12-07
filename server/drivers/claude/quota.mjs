@@ -9,8 +9,10 @@ const labels = { five_hour: '5 小时额度', seven_day: '每周额度', seven_d
   seven_day_overage_included: '每周额度（含额外用量）', overage: '额外用量' };
 const scope = { source: 'claude-sdk/get_usage', provider: 'anthropic', accountScope: 'machine' };
 const percent = value => Number.isFinite(value) && value >= 0;
+const planId = value => typeof value === 'string' ? value.trim().toLowerCase().replace(/^claude\s+/, '') || null : null;
+const eventMaxAge = 30 * 60_000;
 export function claudeQuotaIdentity(info) {
-  const entitlement = info?.subscriptionType || null;
+  const entitlement = planId(info?.subscriptionType);
   const provider = info?.apiProvider || scope.provider;
   const account = typeof info?.email === 'string' && info.email.trim() && entitlement
     ? createHash('sha256').update(JSON.stringify([info.email.trim().toLowerCase(), info.organization || '', entitlement])).digest('hex') : null;
@@ -77,35 +79,51 @@ export function claudeAccountUsage(rateLimit) {
 }
 
 export async function readClaudeQuota({ automatic, batch, event, runtime = async () => (await import('./state.mjs')).claudeCode.runtime(), cwd = homedir() } = {}) {
-  const receivedEvent = identity => identity.account && event?.quotaIdentity?.account === identity.account
-    ? normalizeQuota(claudeAccountUsage(event), { ...scope, ...identity, source: 'claude-sdk/rate_limit_event' }) : null;
+  const receivedEvent = (identity = {}) => {
+    const now = Date.now(), observedAt = event?.observedAt, previous = event?.quotaIdentity;
+    if (!Number.isFinite(observedAt) || observedAt > now || now - observedAt >= eventMaxAge) return null;
+    if (identity.account && previous?.account && identity.account !== previous.account) return null;
+    const raw = claudeAccountUsage(event);
+    if (!raw.limits.some(bucket => bucket.resetAt === null || bucket.resetAt > now)) return null;
+    const verified = Boolean(identity.account && identity.account === previous?.account);
+    const snapshot = currentQuota(normalizeQuota({ ...raw, expiresAt: observedAt + eventMaxAge,
+      detail: verified ? 'Claude SDK 最近一轮额度事件' : 'Claude SDK 最近一轮额度事件，未核实账号' },
+      { ...scope, ...identity, account: verified ? identity.account : null, accountScope: 'binding',
+        source: 'claude-sdk/rate_limit_event', now }), now);
+    return { ...snapshot, lastGood: true };
+  };
   const abortController = new AbortController();
   const timeout = setTimeout(() => abortController.abort(), 15_000);
   timeout.unref();
-  let metadata;
+  let metadata, identity;
   try {
     metadata = openClaudeMetadataQuery(await runtime(), { cwd, settingSources: ['user'], abortController });
     const { query } = metadata;
-    const identity = claudeQuotaIdentity(typeof query.accountInfo === 'function' ? await query.accountInfo() : null);
+    const accountInfo = typeof query.accountInfo === 'function'
+      ? await Promise.resolve().then(() => query.accountInfo()).catch(() => null) : null;
+    identity = claudeQuotaIdentity(accountInfo);
     if (typeof query[usageMethod] !== 'function')
       return receivedEvent(identity) || normalizeQuota(quotaUnavailable('unsupported', 'claude_usage_method_unavailable', '当前 Claude SDK 未提供主动额度接口'),
         { ...scope, ...identity, refresh: false });
     const result = await queryAccountQuota({ ...scope, ...identity },
       async () => {
         const raw = await query[usageMethod]({ skipBehaviors: true });
-        if (raw?.subscription_type && identity.entitlement && raw.subscription_type !== identity.entitlement)
+        const usagePlan = planId(raw?.subscription_type);
+        if (usagePlan && identity.entitlement && usagePlan !== identity.entitlement)
           return quotaUnavailable('not_observed', 'claude_usage_account_changed', 'Claude 订阅已切换，请重新读取额度');
         return claudeUsageWindows(raw);
       }, { automatic, batch });
-    const supplemental = currentQuota(receivedEvent(identity));
-    if (supplemental?.buckets.length && ['not_observed', 'failed'].includes(result.state) && !result.buckets.length)
-      return { ...supplemental, state: result.state, reason: result.reason, detail: result.detail, lastGood: true };
+    const supplemental = receivedEvent(identity);
+    if (supplemental?.buckets.length && ['not_observed', 'failed'].includes(result.state) && !result.buckets.length &&
+        result.reason !== 'claude_usage_account_changed') return { ...supplemental, reason: result.reason };
     if (result.state === 'available' && supplemental?.state === 'available') {
       const extra = supplemental.buckets.filter(bucket => !result.buckets.some(existing => existing.id === bucket.id));
       if (extra.length) return { ...result, buckets: [...result.buckets, ...extra] };
     }
     return result;
   } catch (error) {
+    const fallback = receivedEvent(identity);
+    if (fallback?.buckets.length) return fallback;
     if (/auth|login/i.test(String(error.code || '')))
       return normalizeQuota(quotaUnavailable('not_logged_in', 'claude_usage_auth', 'Claude 尚未登录'), scope);
     return normalizeQuota(quotaUnavailable('offline', 'claude_usage_unreachable', '暂时无法连接 Claude 额度来源'), scope);
