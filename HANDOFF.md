@@ -2,6 +2,8 @@
 
 ## 原生运行时重构 · 阶段 B2 lihe 单机灰度（2026-12-07）
 
+lihe 正式仓库于 2026-12-07 21:21:04.156（UTC+8）切为干净的 detached checkout `672584091550542ec7adb749d1e13c53b450eeec`，产品 SHA-256 `54e975b023b57d1f10c12c56a6d3244d11aa177577123fbfdfa900eceb8353d2`，与候选冻结提交相同。切换前指纹 `f07ca147bf5e37af49e28bd2fc7941a35b68d13a402c695885189e2abd34ba9b`，六处差异均为 app 静态资源及前端样式。旧正式工作树含暂存、未跟踪内容，已通过 `refs/ra-deploy/lihe-pre-67258409` 保留。在零活动 Task 时重启 relay，现 PID `4002040`，启动代次 `e89c4e8f9ea44cbea4a9aad0f539009a`。kernel PID 与启动代次保持，切换状态文件逐字节保持，仍为 kernel 模式。
+
 候选分支 `refactor/kernel-phase-b2-gray` 基于 B2。详见 [隔离验收与正式预检](docs/refactor/kernel-phase-b2-gray.md)。真实 Codex、Cursor、Devin 的已适用用例通过，合计核对 12 个原生消息 ID 和 12 对 MCP/PWA 终态事件。影子差异与观察到的重复派发均为 0。Claude 原生端未登录。新增只读 `npm run --silent kernel_gray_status`，全量回归 854 PASS / 0 FAIL，六项静态检查通过。
 
 lihe 正式环境已灰度，`cutover_at` 为 2026-12-07 21:07:12.750（UTC+8）。零字节历史索引已按授权删除，完整回执保留。正式 MCP Codex 和 OpenCode 免费模型各完成一项，OpenCode 另取消一项。回退合并 11 条记录，14,980 个对象 ID 前后一致，正式 MCP 逐条读回。再次切换后 SIGKILL 到 `hello` 为 1.371 秒，relay 老任务和 kernel 新任务均完成。正式影子差异和观察到的重复派发均为 0。relay PID 3991611，kernel PID 3993266，后者系统重启计数 1。正式证据在 `_shots/kernel-phase-b2-gray/formal/`。NUC 和 sysu 未部署。
