@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://remote-agent.invalid/schemas/kernel/event.json",
+  "title": "Kernel event and generation-scoped cursors",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "event_id",
+    "cursor",
+    "at",
+    "name",
+    "source",
+    "computer_id",
+    "payload"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "event_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "cursor": {
+      "$ref": "#/$defs/cursor"
+    },
+    "at": {
+      "$ref": "common.json#/$defs/timestamp_ms"
+    },
+    "name": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "source": {
+      "enum": [
+        "kernel",
+        "relay",
+        "mcp",
+        "fusion",
+        "driver",
+        "peer",
+        "manual"
+      ]
+    },
+    "computer_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "owner_device_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "operation_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "task_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "native_ref": {
+      "$ref": "common.json#/$defs/native_ref"
+    },
+    "subject_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "state": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "occurrence": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "$defs": {
+    "cursor": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:(0|[1-9][0-9]*)$"
+    }
+  }
+}

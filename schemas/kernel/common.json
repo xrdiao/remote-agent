@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://remote-agent.invalid/schemas/kernel/common.json",
+  "title": "Shared kernel definitions",
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "timestamp_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "client_request_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,160}$"
+    },
+    "boot_generation": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    },
+    "authority": {
+      "type": "object",
+      "required": [
+        "principal_id",
+        "device_id",
+        "computer_id",
+        "action",
+        "authorization_ref"
+      ],
+      "properties": {
+        "principal_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "device_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "computer_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspace_scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "authorization_ref": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "native_ref": {
+      "type": "object",
+      "required": [
+        "computer_id",
+        "app",
+        "transport",
+        "project_path",
+        "thread_id"
+      ],
+      "properties": {
+        "computer_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "app": {
+          "type": "string",
+          "minLength": 1
+        },
+        "transport": {
+          "type": "string",
+          "minLength": 1
+        },
+        "project_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "thread_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "window_id": {
+          "type": "string"
+        },
+        "native_request_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "native_message_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "native_turn_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "native_generation_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "native_queue_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "native_result_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "required": [
+        "source",
+        "observed_at"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "kernel",
+            "relay",
+            "driver",
+            "native_observation",
+            "legacy_ledger"
+          ]
+        },
+        "observed_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attempt_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "native_ref": {
+          "$ref": "#/$defs/native_ref"
+        },
+        "detail": {
+          "type": "object"
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "unverified",
+            "verified",
+            "failed"
+          ]
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "code",
+        "retry"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retry": {
+          "enum": [
+            "query_original",
+            "same_request",
+            "none"
+          ]
+        },
+        "details": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

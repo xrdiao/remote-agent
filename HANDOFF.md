@@ -1,5 +1,11 @@
 # Remote Agent 当前交接
 
+## 原生运行时重构 · 阶段 A（2026-12-07）
+
+候选 `refactor/kernel-phase-a`，从 `fix/optimization-batch1` 的 `9c2e1c43` 切出。已交付 [架构方案](docs/refactor/ra-native-runtime-architecture.md)、[现状所有者](docs/refactor/kernel-current-owners.md)、[内核契约](docs/refactor/kernel-contract.md)、[lihe 基线](docs/refactor/baseline-2026-12-07.md)、`schemas/kernel/` 及 `test/regression/kernel-contract.test.mjs`。运行时源码和正式版本仍为 v603 内容，本轮止于阶段 A。
+
+本轮验证为离线回归 841 PASS / 0 FAIL（新增 7 项）和六项静态检查通过。产品指纹 `d60c92d77672d9d517ec4d01650b8074c6edd4bcaddcc77742f002d0ada14212`。基线原样本与测试日志在 `_shots/kernel-phase-a-20261207/`，正式 relay PID / InvocationID / NRestarts 未变化。
+
 ## v603 已确认上线
 
 冻结源码 `829628d53037ccdca52526e23f0e25a91693edb6`。正式三机均为 PWA v603 / MCP Action API v3，产品指纹 `d60c92d77672d9d517ec4d01650b8074c6edd4bcaddcc77742f002d0ada14212`。全部正式服务 `NRestarts=0`，原服务路径和单元名保持。

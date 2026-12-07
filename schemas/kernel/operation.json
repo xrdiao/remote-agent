@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://remote-agent.invalid/schemas/kernel/operation.json",
+  "title": "Kernel Operation",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "operation_id",
+    "authority",
+    "intent_digest",
+    "state",
+    "at",
+    "updated_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "operation_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "authority": {
+      "$ref": "common.json#/$defs/authority"
+    },
+    "client_request_id": {
+      "$ref": "common.json#/$defs/client_request_id"
+    },
+    "intent_digest": {
+      "$ref": "common.json#/$defs/digest"
+    },
+    "task_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "state": {
+      "$ref": "#/$defs/state"
+    },
+    "dispatch_attempt_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "native_ref": {
+      "$ref": "common.json#/$defs/native_ref"
+    },
+    "at": {
+      "$ref": "common.json#/$defs/timestamp_ms"
+    },
+    "updated_at": {
+      "$ref": "common.json#/$defs/timestamp_ms"
+    },
+    "stale": {
+      "type": "boolean"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "common.json#/$defs/evidence"
+      }
+    },
+    "verification": {
+      "$ref": "common.json#/$defs/verification"
+    },
+    "result": {},
+    "error": {
+      "$ref": "common.json#/$defs/error"
+    },
+    "legacy": {
+      "type": "object",
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/legacy_state"
+        },
+        "waiting_reason": {
+          "type": "string"
+        },
+        "next_action": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "record_ref": {
+          "$ref": "common.json#/$defs/id"
+        }
+      }
+    }
+  },
+  "anyOf": [
+    {
+      "required": [
+        "client_request_id"
+      ]
+    },
+    {
+      "required": [
+        "legacy"
+      ]
+    }
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "stale": {
+            "const": true
+          }
+        },
+        "required": [
+          "stale"
+        ]
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "const": "UNCONFIRMED"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "state": {
+      "enum": [
+        "RECEIVED",
+        "DISPATCHED",
+        "ACCEPTED",
+        "RUNNING",
+        "UNCONFIRMED",
+        "SUCCEEDED",
+        "FAILED",
+        "CANCELLED"
+      ]
+    },
+    "legacy_state": {
+      "enum": [
+        "STARTED",
+        "QUEUED",
+        "STARTING",
+        "CREATED",
+        "SUBMITTING",
+        "ACKNOWLEDGED",
+        "RUNNING",
+        "WAITING",
+        "PAUSED",
+        "UNKNOWN",
+        "COMPLETED",
+        "SUCCEEDED",
+        "CONFIRMED",
+        "FAILED",
+        "BLOCKED",
+        "CANCELLED",
+        "NATIVE_SUBMITTING",
+        "NATIVE_QUEUED",
+        "NATIVE_RUNNING"
+      ]
+    }
+  },
+  "x-legacy-receipt-state-map": {
+    "STARTED": "UNCONFIRMED",
+    "QUEUED": "RECEIVED",
+    "STARTING": "DISPATCHED",
+    "CREATED": "DISPATCHED",
+    "SUBMITTING": "DISPATCHED",
+    "ACKNOWLEDGED": "ACCEPTED",
+    "RUNNING": "RUNNING",
+    "WAITING": "RUNNING",
+    "PAUSED": "RUNNING",
+    "UNKNOWN": "UNCONFIRMED",
+    "COMPLETED": "SUCCEEDED",
+    "SUCCEEDED": "SUCCEEDED",
+    "CONFIRMED": "SUCCEEDED",
+    "FAILED": "FAILED",
+    "BLOCKED": "FAILED",
+    "CANCELLED": "CANCELLED",
+    "NATIVE_SUBMITTING": "DISPATCHED",
+    "NATIVE_QUEUED": "ACCEPTED",
+    "NATIVE_RUNNING": "RUNNING"
+  },
+  "x-transitions": {
+    "RECEIVED": [
+      "DISPATCHED",
+      "FAILED",
+      "CANCELLED",
+      "SUCCEEDED"
+    ],
+    "DISPATCHED": [
+      "ACCEPTED",
+      "RUNNING",
+      "SUCCEEDED",
+      "FAILED",
+      "CANCELLED",
+      "UNCONFIRMED"
+    ],
+    "ACCEPTED": [
+      "RUNNING",
+      "SUCCEEDED",
+      "FAILED",
+      "CANCELLED",
+      "UNCONFIRMED"
+    ],
+    "RUNNING": [
+      "SUCCEEDED",
+      "FAILED",
+      "CANCELLED",
+      "UNCONFIRMED"
+    ],
+    "UNCONFIRMED": [
+      "ACCEPTED",
+      "RUNNING",
+      "SUCCEEDED",
+      "FAILED",
+      "CANCELLED"
+    ],
+    "SUCCEEDED": [],
+    "FAILED": [],
+    "CANCELLED": []
+  }
+}

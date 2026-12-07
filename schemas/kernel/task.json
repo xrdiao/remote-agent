@@ -1,0 +1,294 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://remote-agent.invalid/schemas/kernel/task.json",
+  "title": "Kernel Task",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "task_id",
+    "owner_device_id",
+    "app",
+    "project_path",
+    "state",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "task_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "operation_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "owner_device_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "app": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "project_path": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "project_scope": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "state": {
+      "$ref": "#/$defs/state"
+    },
+    "created_at": {
+      "$ref": "common.json#/$defs/timestamp_ms"
+    },
+    "updated_at": {
+      "$ref": "common.json#/$defs/timestamp_ms"
+    },
+    "dispatch_intent": {
+      "type": "object",
+      "required": [
+        "principal_id",
+        "operation_id",
+        "order"
+      ],
+      "properties": {
+        "principal_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "operation_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "order": {
+          "$ref": "common.json#/$defs/timestamp_ms"
+        }
+      }
+    },
+    "dispatch_attempt_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "session_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "native_ref": {
+      "$ref": "common.json#/$defs/native_ref"
+    },
+    "interactions": {
+      "type": "array",
+      "items": {
+        "$ref": "session.json#/$defs/interaction"
+      }
+    },
+    "retry_of": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "common.json#/$defs/evidence"
+      }
+    },
+    "verification": {
+      "$ref": "common.json#/$defs/verification"
+    },
+    "error": {
+      "$ref": "common.json#/$defs/error"
+    },
+    "stale": {
+      "type": "boolean"
+    },
+    "capacity_claim": {
+      "type": "object",
+      "required": [
+        "kind",
+        "source",
+        "basis",
+        "expires_at"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "reservation",
+            "observed"
+          ]
+        },
+        "source": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "basis": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "observed_at": {
+          "$ref": "common.json#/$defs/timestamp_ms"
+        },
+        "expires_at": {
+          "$ref": "common.json#/$defs/timestamp_ms"
+        }
+      }
+    },
+    "legacy": {
+      "type": "object",
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/legacy_state"
+        },
+        "phase": {
+          "$ref": "#/$defs/legacy_phase"
+        },
+        "waiting_reason": {
+          "type": "string"
+        },
+        "next_action": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "record_ref": {
+          "$ref": "common.json#/$defs/id"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "not": {
+              "enum": [
+                "DISPATCHING",
+                "ACTIVE",
+                "WAITING_INTERACTION"
+              ]
+            }
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "capacity_claim"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "stale": {
+            "const": true
+          }
+        },
+        "required": [
+          "stale"
+        ]
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "const": "UNCONFIRMED"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "state": {
+      "enum": [
+        "QUEUED",
+        "DISPATCHING",
+        "ACTIVE",
+        "WAITING_INTERACTION",
+        "UNCONFIRMED",
+        "SUCCEEDED",
+        "FAILED",
+        "CANCELLED"
+      ]
+    },
+    "legacy_state": {
+      "enum": [
+        "QUEUED",
+        "STARTING",
+        "CREATED",
+        "SUBMITTING",
+        "ACKNOWLEDGED",
+        "RUNNING",
+        "WAITING",
+        "UNKNOWN",
+        "COMPLETED",
+        "FAILED",
+        "CANCELLED"
+      ]
+    },
+    "legacy_phase": {
+      "enum": [
+        "finished",
+        "unknown",
+        "waiting",
+        "native_queued",
+        "executing",
+        "awaiting_dispatch",
+        "awaiting_start",
+        "dispatching"
+      ]
+    }
+  },
+  "x-legacy-task-state-map": {
+    "QUEUED": "QUEUED",
+    "STARTING": "DISPATCHING",
+    "CREATED": "DISPATCHING",
+    "SUBMITTING": "DISPATCHING",
+    "ACKNOWLEDGED": "ACTIVE",
+    "RUNNING": "ACTIVE",
+    "WAITING": "WAITING_INTERACTION",
+    "UNKNOWN": "UNCONFIRMED",
+    "COMPLETED": "SUCCEEDED",
+    "FAILED": "FAILED",
+    "CANCELLED": "CANCELLED"
+  },
+  "x-transitions": {
+    "QUEUED": [
+      "DISPATCHING",
+      "CANCELLED"
+    ],
+    "DISPATCHING": [
+      "QUEUED",
+      "ACTIVE",
+      "WAITING_INTERACTION",
+      "SUCCEEDED",
+      "FAILED",
+      "CANCELLED",
+      "UNCONFIRMED"
+    ],
+    "ACTIVE": [
+      "WAITING_INTERACTION",
+      "SUCCEEDED",
+      "FAILED",
+      "CANCELLED",
+      "UNCONFIRMED"
+    ],
+    "WAITING_INTERACTION": [
+      "ACTIVE",
+      "SUCCEEDED",
+      "FAILED",
+      "CANCELLED",
+      "UNCONFIRMED"
+    ],
+    "UNCONFIRMED": [
+      "ACTIVE",
+      "WAITING_INTERACTION",
+      "SUCCEEDED",
+      "FAILED",
+      "CANCELLED"
+    ],
+    "SUCCEEDED": [],
+    "FAILED": [],
+    "CANCELLED": []
+  }
+}

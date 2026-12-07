@@ -1,0 +1,1429 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://remote-agent.invalid/schemas/kernel/ipc.json",
+  "title": "Kernel IPC v1 NDJSON request and response",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/reply"
+    }
+  ],
+  "$defs": {
+    "hello_params": {
+      "type": "object",
+      "required": [
+        "supported_versions",
+        "role"
+      ],
+      "properties": {
+        "supported_versions": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "role": {
+          "enum": [
+            "relay",
+            "kernel"
+          ]
+        }
+      }
+    },
+    "hello_result": {
+      "type": "object",
+      "required": [
+        "selected_version",
+        "boot_generation",
+        "capabilities"
+      ],
+      "properties": {
+        "selected_version": {
+          "const": 1
+        },
+        "boot_generation": {
+          "$ref": "common.json#/$defs/boot_generation"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "capability.json"
+          }
+        }
+      }
+    },
+    "submit_task_params": {
+      "type": "object",
+      "required": [
+        "authority",
+        "client_request_id",
+        "prompt"
+      ],
+      "properties": {
+        "authority": {
+          "$ref": "common.json#/$defs/authority"
+        },
+        "client_request_id": {
+          "$ref": "common.json#/$defs/client_request_id"
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16000
+        },
+        "app": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "project_path": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "native_ref": {
+          "$ref": "common.json#/$defs/native_ref"
+        },
+        "session_policy": {
+          "enum": [
+            "reuse",
+            "new"
+          ]
+        },
+        "continue_task_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "when": {
+          "enum": [
+            "idle",
+            "now",
+            "queue"
+          ]
+        },
+        "model": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "effort": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "fast": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "approval_mode": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "exclusive_approval": {
+          "type": "boolean"
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "app",
+            "project_path"
+          ]
+        },
+        {
+          "required": [
+            "continue_task_id"
+          ]
+        }
+      ]
+    },
+    "submit_task_result": {
+      "type": "object",
+      "required": [
+        "operation",
+        "task"
+      ],
+      "properties": {
+        "operation": {
+          "$ref": "operation.json"
+        },
+        "task": {
+          "$ref": "task.json"
+        }
+      }
+    },
+    "get_task_params": {
+      "type": "object",
+      "required": [
+        "authority",
+        "task_id"
+      ],
+      "properties": {
+        "authority": {
+          "$ref": "common.json#/$defs/authority"
+        },
+        "task_id": {
+          "$ref": "common.json#/$defs/id"
+        }
+      }
+    },
+    "get_task_result": {
+      "type": "object",
+      "required": [
+        "task"
+      ],
+      "properties": {
+        "task": {
+          "$ref": "task.json"
+        }
+      }
+    },
+    "list_tasks_params": {
+      "type": "object",
+      "required": [
+        "authority"
+      ],
+      "properties": {
+        "authority": {
+          "$ref": "common.json#/$defs/authority"
+        },
+        "app": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "project_path": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "project_match": {
+          "enum": [
+            "workspace",
+            "directory"
+          ]
+        },
+        "state": {
+          "$ref": "task.json#/$defs/state"
+        },
+        "cursor": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "order": {
+          "enum": [
+            "ledger",
+            "attention"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "legacy_state": {
+          "$ref": "task.json#/$defs/legacy_state"
+        },
+        "include_capacity": {
+          "type": "boolean"
+        }
+      },
+      "not": {
+        "required": [
+          "state",
+          "legacy_state"
+        ]
+      }
+    },
+    "list_tasks_result": {
+      "type": "object",
+      "required": [
+        "tasks",
+        "next_cursor",
+        "matched",
+        "counts",
+        "complete",
+        "observed_at"
+      ],
+      "properties": {
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "task.json"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "capacity": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/capacity_row"
+          }
+        },
+        "matched": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "observed_at": {
+          "$ref": "common.json#/$defs/timestamp_ms"
+        }
+      }
+    },
+    "cancel_task_params": {
+      "type": "object",
+      "required": [
+        "authority",
+        "client_request_id",
+        "task_id"
+      ],
+      "properties": {
+        "authority": {
+          "$ref": "common.json#/$defs/authority"
+        },
+        "client_request_id": {
+          "$ref": "common.json#/$defs/client_request_id"
+        },
+        "task_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "native_ref": {
+          "$ref": "common.json#/$defs/native_ref"
+        }
+      }
+    },
+    "cancel_task_result": {
+      "type": "object",
+      "required": [
+        "operation",
+        "task"
+      ],
+      "properties": {
+        "operation": {
+          "$ref": "operation.json"
+        },
+        "task": {
+          "$ref": "task.json"
+        }
+      }
+    },
+    "approve_task_params": {
+      "type": "object",
+      "required": [
+        "authority",
+        "client_request_id",
+        "task_id",
+        "native_request_id",
+        "kind"
+      ],
+      "properties": {
+        "authority": {
+          "$ref": "common.json#/$defs/authority"
+        },
+        "client_request_id": {
+          "$ref": "common.json#/$defs/client_request_id"
+        },
+        "task_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "native_request_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "kind": {
+          "enum": [
+            "permission",
+            "question"
+          ]
+        },
+        "decision": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "answers": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "required": [
+            "answers"
+          ]
+        }
+      ]
+    },
+    "approve_task_result": {
+      "type": "object",
+      "required": [
+        "operation",
+        "task"
+      ],
+      "properties": {
+        "operation": {
+          "$ref": "operation.json"
+        },
+        "task": {
+          "$ref": "task.json"
+        }
+      }
+    },
+    "retry_task_params": {
+      "type": "object",
+      "required": [
+        "authority",
+        "client_request_id",
+        "task_id"
+      ],
+      "properties": {
+        "authority": {
+          "$ref": "common.json#/$defs/authority"
+        },
+        "client_request_id": {
+          "$ref": "common.json#/$defs/client_request_id"
+        },
+        "task_id": {
+          "$ref": "common.json#/$defs/id"
+        }
+      }
+    },
+    "retry_task_result": {
+      "type": "object",
+      "required": [
+        "operation",
+        "task"
+      ],
+      "properties": {
+        "operation": {
+          "$ref": "operation.json"
+        },
+        "task": {
+          "$ref": "task.json"
+        }
+      }
+    },
+    "operation_status_params": {
+      "type": "object",
+      "required": [
+        "authority"
+      ],
+      "properties": {
+        "authority": {
+          "$ref": "common.json#/$defs/authority"
+        },
+        "operation_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "action": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "client_request_id": {
+          "$ref": "common.json#/$defs/client_request_id"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "operation_id"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "action"
+                ]
+              },
+              {
+                "required": [
+                  "client_request_id"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "action",
+            "client_request_id"
+          ]
+        }
+      ]
+    },
+    "operation_status_result": {
+      "type": "object",
+      "required": [
+        "operation"
+      ],
+      "properties": {
+        "operation": {
+          "$ref": "operation.json"
+        },
+        "current_task": {
+          "$ref": "task.json"
+        }
+      }
+    },
+    "reconcile_params": {
+      "type": "object",
+      "required": [
+        "authority",
+        "client_request_id"
+      ],
+      "properties": {
+        "authority": {
+          "$ref": "common.json#/$defs/authority"
+        },
+        "client_request_id": {
+          "$ref": "common.json#/$defs/client_request_id"
+        },
+        "operation_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "common.json#/$defs/id"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "operation_id"
+          ]
+        },
+        {
+          "required": [
+            "task_id"
+          ]
+        }
+      ]
+    },
+    "reconcile_result": {
+      "type": "object",
+      "required": [
+        "operation"
+      ],
+      "properties": {
+        "operation": {
+          "$ref": "operation.json"
+        },
+        "subject_operation": {
+          "$ref": "operation.json"
+        },
+        "task": {
+          "$ref": "task.json"
+        }
+      }
+    },
+    "capacity_snapshot_params": {
+      "type": "object",
+      "required": [
+        "authority"
+      ],
+      "properties": {
+        "authority": {
+          "$ref": "common.json#/$defs/authority"
+        },
+        "app": {
+          "$ref": "common.json#/$defs/id"
+        }
+      }
+    },
+    "capacity_snapshot_result": {
+      "type": "object",
+      "required": [
+        "capacity"
+      ],
+      "properties": {
+        "capacity": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/capacity_row"
+          }
+        }
+      }
+    },
+    "driver_execute_params": {
+      "type": "object",
+      "required": [
+        "operation_id",
+        "task_id",
+        "attempt_id",
+        "action",
+        "authority",
+        "arguments"
+      ],
+      "properties": {
+        "operation_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "attempt_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "action": {
+          "enum": [
+            "submit",
+            "cancel",
+            "approve"
+          ]
+        },
+        "authority": {
+          "$ref": "common.json#/$defs/authority"
+        },
+        "native_ref": {
+          "$ref": "common.json#/$defs/native_ref"
+        },
+        "arguments": {
+          "type": "object"
+        }
+      }
+    },
+    "driver_execute_result": {
+      "$ref": "#/$defs/observation"
+    },
+    "driver_observe_params": {
+      "type": "object",
+      "required": [
+        "operation_id",
+        "reason"
+      ],
+      "properties": {
+        "operation_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "attempt_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "native_ref": {
+          "$ref": "common.json#/$defs/native_ref"
+        },
+        "reason": {
+          "$ref": "common.json#/$defs/id"
+        }
+      }
+    },
+    "driver_observe_result": {
+      "$ref": "#/$defs/observation"
+    },
+    "driver_report_params": {
+      "$ref": "#/$defs/observation"
+    },
+    "driver_report_result": {
+      "type": "object",
+      "required": [
+        "observation_id",
+        "recorded",
+        "duplicate"
+      ],
+      "properties": {
+        "observation_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "recorded": {
+          "type": "boolean"
+        },
+        "duplicate": {
+          "type": "boolean"
+        }
+      }
+    },
+    "event_read_params": {
+      "type": "object",
+      "required": [
+        "authority"
+      ],
+      "properties": {
+        "authority": {
+          "$ref": "common.json#/$defs/authority"
+        },
+        "cursor": {
+          "$ref": "event.json#/$defs/cursor"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "app": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "project_path": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "snapshot_token": {
+          "$ref": "common.json#/$defs/id"
+        }
+      }
+    },
+    "event_read_result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "cursor_reset",
+            "cursor",
+            "has_more",
+            "events"
+          ],
+          "properties": {
+            "cursor_reset": {
+              "const": false
+            },
+            "cursor": {
+              "$ref": "event.json#/$defs/cursor"
+            },
+            "has_more": {
+              "type": "boolean"
+            },
+            "events": {
+              "type": "array",
+              "items": {
+                "$ref": "event.json"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "cursor_reset",
+            "cursor",
+            "snapshot",
+            "has_more"
+          ],
+          "properties": {
+            "cursor_reset": {
+              "const": true
+            },
+            "cursor": {
+              "$ref": "event.json#/$defs/cursor"
+            },
+            "snapshot": {
+              "type": "object",
+              "required": [
+                "tasks",
+                "operations"
+              ],
+              "properties": {
+                "tasks": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "task.json"
+                  }
+                },
+                "operations": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "operation.json"
+                  }
+                }
+              }
+            },
+            "has_more": {
+              "type": "boolean"
+            },
+            "next_snapshot_token": {
+              "$ref": "common.json#/$defs/id"
+            }
+          }
+        }
+      ]
+    },
+    "capacity_row": {
+      "type": "object",
+      "required": [
+        "computer_id",
+        "app",
+        "limit",
+        "in_use",
+        "available",
+        "unconfirmed",
+        "complete",
+        "observed_at",
+        "sources"
+      ],
+      "properties": {
+        "computer_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "app": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "in_use": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "available": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "unconfirmed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "observed_at": {
+          "$ref": "common.json#/$defs/timestamp_ms"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "source",
+              "fresh"
+            ],
+            "properties": {
+              "source": {
+                "$ref": "common.json#/$defs/id"
+              },
+              "fresh": {
+                "type": "boolean"
+              },
+              "error": {
+                "$ref": "common.json#/$defs/id"
+              }
+            }
+          }
+        }
+      }
+    },
+    "observation": {
+      "type": "object",
+      "required": [
+        "observation_id",
+        "operation_id",
+        "kind",
+        "evidence"
+      ],
+      "properties": {
+        "observation_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "operation_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "attempt_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "kind": {
+          "enum": [
+            "bound",
+            "accepted",
+            "running",
+            "waiting",
+            "succeeded",
+            "failed",
+            "cancelled",
+            "unconfirmed",
+            "definitely_not_submitted"
+          ]
+        },
+        "evidence": {
+          "$ref": "common.json#/$defs/evidence"
+        },
+        "native_ref": {
+          "$ref": "common.json#/$defs/native_ref"
+        },
+        "interaction": {
+          "$ref": "session.json#/$defs/interaction"
+        },
+        "result": {},
+        "error": {
+          "$ref": "common.json#/$defs/error"
+        }
+      }
+    },
+    "request": {
+      "type": "object",
+      "required": [
+        "id",
+        "schema_version",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "method": {
+          "enum": [
+            "hello",
+            "submit_task",
+            "get_task",
+            "list_tasks",
+            "cancel_task",
+            "approve_task",
+            "retry_task",
+            "operation_status",
+            "reconcile",
+            "capacity_snapshot",
+            "driver_execute",
+            "driver_observe",
+            "driver_report",
+            "event_read",
+            "capacity_report",
+            "dispatch_claim"
+          ]
+        },
+        "params": {
+          "type": "object"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "hello"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/hello_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "submit_task"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/submit_task_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "get_task"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/get_task_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "list_tasks"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/list_tasks_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "cancel_task"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/cancel_task_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "approve_task"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/approve_task_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "retry_task"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/retry_task_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "operation_status"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/operation_status_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "reconcile"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/reconcile_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "capacity_snapshot"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/capacity_snapshot_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "driver_execute"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/driver_execute_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "driver_observe"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/driver_observe_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "driver_report"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/driver_report_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "event_read"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/event_read_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "capacity_report"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/capacity_report_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "dispatch_claim"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/dispatch_claim_params"
+              }
+            }
+          }
+        }
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "result"
+            ]
+          },
+          {
+            "required": [
+              "error"
+            ]
+          }
+        ]
+      }
+    },
+    "reply": {
+      "type": "object",
+      "required": [
+        "id",
+        "schema_version"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "result": {},
+        "error": {
+          "$ref": "common.json#/$defs/error"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "result"
+          ]
+        },
+        {
+          "required": [
+            "error"
+          ]
+        }
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "method"
+            ]
+          },
+          {
+            "required": [
+              "params"
+            ]
+          }
+        ]
+      }
+    },
+    "capacity_report_params": {
+      "type": "object",
+      "required": [
+        "authority",
+        "source",
+        "source_generation",
+        "revision",
+        "app",
+        "observed_at",
+        "holders",
+        "waiters",
+        "complete"
+      ],
+      "properties": {
+        "authority": {
+          "$ref": "common.json#/$defs/authority"
+        },
+        "source": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "source_generation": {
+          "$ref": "common.json#/$defs/boot_generation"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "app": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "observed_at": {
+          "$ref": "common.json#/$defs/timestamp_ms"
+        },
+        "holders": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "claim_id",
+              "owner_device_id",
+              "basis",
+              "observed_at",
+              "expires_at"
+            ],
+            "properties": {
+              "claim_id": {
+                "$ref": "common.json#/$defs/id"
+              },
+              "owner_device_id": {
+                "$ref": "common.json#/$defs/id"
+              },
+              "task_id": {
+                "$ref": "common.json#/$defs/id"
+              },
+              "native_ref": {
+                "$ref": "common.json#/$defs/native_ref"
+              },
+              "basis": {
+                "$ref": "common.json#/$defs/id"
+              },
+              "observed_at": {
+                "$ref": "common.json#/$defs/timestamp_ms"
+              },
+              "expires_at": {
+                "$ref": "common.json#/$defs/timestamp_ms"
+              }
+            }
+          }
+        },
+        "waiters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "owner_device_id",
+              "order"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "common.json#/$defs/id"
+              },
+              "owner_device_id": {
+                "$ref": "common.json#/$defs/id"
+              },
+              "order": {
+                "$ref": "common.json#/$defs/timestamp_ms"
+              }
+            }
+          }
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      }
+    },
+    "capacity_report_result": {
+      "type": "object",
+      "required": [
+        "recorded",
+        "capacity"
+      ],
+      "properties": {
+        "recorded": {
+          "type": "boolean"
+        },
+        "capacity": {
+          "$ref": "#/$defs/capacity_row"
+        }
+      }
+    },
+    "dispatch_claim_params": {
+      "type": "object",
+      "required": [
+        "authority",
+        "client_request_id",
+        "app",
+        "source",
+        "action"
+      ],
+      "properties": {
+        "authority": {
+          "$ref": "common.json#/$defs/authority"
+        },
+        "client_request_id": {
+          "$ref": "common.json#/$defs/client_request_id"
+        },
+        "app": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "source": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "waiter_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "claim_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "action": {
+          "enum": [
+            "reserve",
+            "release"
+          ]
+        },
+        "native_ref": {
+          "$ref": "common.json#/$defs/native_ref"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "reserve"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "waiter_id"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "release"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "claim_id"
+            ]
+          }
+        }
+      ]
+    },
+    "dispatch_claim_result": {
+      "type": "object",
+      "required": [
+        "admitted",
+        "capacity"
+      ],
+      "properties": {
+        "admitted": {
+          "type": "boolean"
+        },
+        "claim_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "expires_at": {
+          "$ref": "common.json#/$defs/timestamp_ms"
+        },
+        "reason": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "capacity": {
+          "$ref": "#/$defs/capacity_row"
+        }
+      }
+    }
+  }
+}

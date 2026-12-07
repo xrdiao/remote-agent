@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://remote-agent.invalid/schemas/kernel/session.json",
+  "title": "Kernel Session binding and native interaction",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "session_id",
+    "native_ref",
+    "project_scope",
+    "ownership_source",
+    "occupancy",
+    "observed_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "session_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "native_ref": {
+      "$ref": "common.json#/$defs/native_ref"
+    },
+    "project_scope": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "ownership_source": {
+      "enum": [
+        "relay",
+        "kernel",
+        "driver",
+        "external"
+      ]
+    },
+    "settings": {
+      "type": "object"
+    },
+    "occupancy": {
+      "enum": [
+        "idle",
+        "active",
+        "waiting",
+        "unknown"
+      ]
+    },
+    "observed_at": {
+      "$ref": "common.json#/$defs/timestamp_ms"
+    }
+  },
+  "$defs": {
+    "interaction": {
+      "type": "object",
+      "required": [
+        "native_request_id",
+        "kind",
+        "native_ref",
+        "state"
+      ],
+      "properties": {
+        "native_request_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "kind": {
+          "enum": [
+            "permission",
+            "question"
+          ]
+        },
+        "task_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "native_ref": {
+          "$ref": "common.json#/$defs/native_ref"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "answered",
+            "expired",
+            "unconfirmed"
+          ]
+        },
+        "evidence": {
+          "$ref": "common.json#/$defs/evidence"
+        }
+      }
+    }
+  }
+}

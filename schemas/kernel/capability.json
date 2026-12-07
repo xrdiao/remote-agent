@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://remote-agent.invalid/schemas/kernel/capability.json",
+  "title": "Kernel capability",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "resource",
+    "provider",
+    "availability",
+    "async",
+    "cancel",
+    "queue",
+    "idempotency",
+    "recovery"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "resource": {
+      "enum": [
+        "session",
+        "task",
+        "workspace",
+        "device",
+        "actuator"
+      ]
+    },
+    "provider": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "availability": {
+      "enum": [
+        "ready",
+        "unavailable",
+        "unsupported",
+        "unknown"
+      ]
+    },
+    "async": {
+      "enum": [
+        "yes",
+        "no",
+        "optional"
+      ]
+    },
+    "cancel": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "queue": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "idempotency": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "recovery": {
+      "type": "array",
+      "items": {
+        "$ref": "common.json#/$defs/id"
+      }
+    },
+    "params_schema": {
+      "type": "object"
+    },
+    "result_schema": {
+      "type": "object"
+    },
+    "limits": {
+      "type": "object"
+    }
+  }
+}
