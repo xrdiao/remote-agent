@@ -396,7 +396,8 @@ function assign(controller, work, task, execution, cost, selection, providers) {
       throw new Error('远端执行需要显式成本依据及来源列表；未知成本须如实说明');
   } else {
     if (work.project.host) providers.forProject(execution?.app, work.project, 'worker');
-    validateExecution(controller, execution, providers); validateCost(controller, cost, execution);
+    execution = validateExecution(controller, execution, providers);
+    validateCost(controller, cost, execution);
   }
   let agent = controller.agents.find(row => row.id === (task.workerId || selection?.workerId));
   if (selection?.workerId !== null && selection && !agent) throw new Error('选择的 Worker 不存在');

@@ -396,6 +396,32 @@ async function prepareWork(invoke) {
   return workId;
 }
 
+test('Fusion lists native effort IDs and records the same ID when dispatch accepts a unique label', async () => {
+  const { run, actor } = fixtureRun('fixture-effort-catalog');
+  const app = 'cursor', model = 'fixture-model';
+  const snapshot = { id: 'effort-catalog', app, available: true, models: [{ model, label: 'Fixture model',
+    efforts: [{ id: 'high', label: 'High' }, { id: 'extra-high', label: 'Extra High' },
+      { id: 'first-low', label: 'Low' }, { id: 'second-low', label: 'Low' }] }] };
+  fusionState.commit(run, next => { next.capabilities.push(snapshot); });
+  const invoke = action => applyFusionControl(run, action, { ...actor, requestId: randomUUID() });
+  const options = invoke({ action: 'list_models', app }).models[0].efforts;
+  assert.deepEqual(options, ['high', 'extra-high', 'first-low', 'second-low']);
+  const workId = await prepareWork(invoke);
+  const task = (id, effort) => ({
+    id, goal: 'Return ' + id, access: 'write', scope: ['.'], acceptance: ['Read back the marker'], dependsOn: [],
+    execution: { app, model, effort, input: '' },
+    cost: { reason: 'Use the fixture catalog', sources: [snapshot.id] },
+    worker: { workerId: null, label: id, reason: 'Use the configured native effort.' },
+  });
+  const dispatch = (...tasks) => invoke({ action: 'dispatch', workId, tasks });
+  assert.throws(() => dispatch(task('ambiguous', 'Low')), { code: 'native_setting_not_available' });
+  assert.throws(() => dispatch(task('unknown', 'HIGH')), { code: 'native_setting_not_available' });
+  assert.equal(run.attempts.length, 0);
+  dispatch(task('native-id', options[0]), task('legacy-label', 'Extra High'));
+  assert.deepEqual(run.assignments.map(row => row.effort), ['high', 'extra-high']);
+  assert.deepEqual(run.attempts.map(row => row.effort), ['high', 'extra-high']);
+});
+
 async function dispatchTask(invoke, run, workId, app, taskId, workerId = null) {
   const snapshot = run.capabilities.find(row => row.app === app && row.available);
   const { tasks: [dispatch] } = await invoke({ action: 'dispatch', workId, tasks: [{

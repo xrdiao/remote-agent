@@ -153,6 +153,43 @@ test('Grok settings confirm model and effort from configOptions and mode from cu
     { model: 'default', effort: 'low', permission: 'plan' });
 });
 
+test('Grok Fusion rebinds a saved native effort label without a write when already selected', async t => {
+  const { createGrokFusion } = await import('../../server/drivers/cursor/acp/fusion.mjs');
+  const cli = runtime(t), ref = await cli.create(binding());
+  const native = await cli.connect(), call = native.call.bind(native), writes = [];
+  native.call = (method, input, ...rest) => {
+    if (method === 'session/set_config_option') writes.push([input.configId, input.value]);
+    return call(method, input, ...rest);
+  };
+  const provider = createGrokFusion({ runtime: cli, mcp: { async bind() { return { async close() {} }; } } });
+  const row = { id: 'fixture-main', role: 'main', threadId: ref.threadId, project: { root } };
+  const run = { main: { bindingId: row.id, model: 'grok-4.7', effort: 'High' }, bindings: [row] };
+  const agent = { commit: (state, edit) => edit(state) };
+  const context = await provider.open(row);
+  const bind = () => provider.bindController(agent, context, run, {});
+  assert.deepEqual(await bind(), { profileReady: true });
+  assert.equal(context.ref.threadId, ref.threadId);
+  assert.equal(run.main.effort, 'high');
+  assert.deepEqual(writes, []);
+  await provider.unbindController(agent, context);
+
+  run.main.effort = 'Low';
+  assert.deepEqual(await bind(), { profileReady: true });
+  assert.equal(run.main.effort, 'low');
+  assert.deepEqual(await provider.info(agent, context, 'settings'), { model: 'grok-4.7', effort: 'low' });
+  assert.deepEqual(writes, [['reasoning_effort', 'low']]);
+  await provider.unbindController(agent, context);
+
+  const { config } = await cli.history(ref);
+  config.effort.items.push({ value: 'other-high', label: 'High' });
+  for (const value of ['High', 'Extra High']) {
+    run.main.effort = value;
+    await assert.rejects(bind(), { code: 'native_setting_not_available' });
+    assert.equal(run.main.effort, value);
+  }
+  assert.deepEqual(writes, [['reasoning_effort', 'low']]);
+});
+
 test('Grok answers only the exact native request including integer zero and preserves opaque tool IDs in history', async t => {
   const cli = runtime(t), ref = await cli.create(binding());
   const turn = await send(cli, ref, 'permission-yes', 'permission');

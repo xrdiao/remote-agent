@@ -129,9 +129,8 @@ export const FUSION_OWNER = {
     const run = requestedRun(this, message), runner = fusionRunner(run);
     await runner.setup(async () => {
       const previous = JSON.stringify({ tier: run.tier, budget: run.budget });
-      const main = message.main && mainOf(message.main, run.project);
+      const main = message.main && validateExecution(run, mainOf(message.main, run.project));
       if (main) {
-        validateExecution(run, main);
         if (run.main.bindingId && main.app !== run.main.app) throw new Error('更换主软件请新建工作台，已有主会话保留');
         if (run.main.bindingId && (main.model !== run.main.model || main.effort !== run.main.effort))
           throw new Error('已启用主 Agent 的模型与强度请使用普通原生模型菜单修改');

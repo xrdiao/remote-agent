@@ -9,7 +9,8 @@ const update = (sessionId, event) => packet({ method: 'session/update', params: 
 const opts = (id, category, currentValue, choices) => ({ id, category, currentValue,
   options: choices.map(value => ({ value, name: value })) });
 const config = row => [opts('model', 'model', row.model, ['grok-4.7','default']),
-  opts('reasoning_effort', 'thought_level', row.effort, ['low','high'])];
+  { id: 'reasoning_effort', category: 'thought_level', currentValue: row.effort,
+    options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] }];
 const state = row => ({ configOptions: config(row), modes: { currentModeId: row.mode,
   availableModes: ['default','plan','ask'].map(id => ({ id, name: id })) } });
 const content = text => ({ type: 'text', text });

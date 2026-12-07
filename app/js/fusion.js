@@ -369,11 +369,15 @@ function showFusionConfig(run) {
   if (!draft) fusionConfigDrafts.set(fusionSheetRun, draft = { ...run.main, tier: run.tier,
     budgetLimit: run.budget?.limit || '', budgetUnit: run.budget?.unit || '' });
   const candidate = run.capabilities.find(value => value.app === draft.app), model = candidate?.models.find(value => value.model === draft.model);
+  const effortOptions = model?.efforts.map(effort => {
+    const value = effort.value ?? effort.id ?? effort.label ?? effort;
+    return `<option value="${esc(value)}" ${value === draft.effort ? 'selected' : ''}>${esc(effort.label ?? value)}</option>`;
+  }).join('');
   openSheet('fusion-config', `<h3>${I18N.tr('主工作台设置')}</h3><p class="ovRaw">${esc(ovCompName(run.computer))} · ${esc(run.project.name)}</p><form class="fusion-form fusion-wizard" id="fusionConfigForm">`
     + (run.main.bindingId ? `<p>${I18N.tr('在主对话输入目标，使用会话的权限菜单和原生审批。')}</p>`
       : fusionAppSelect(run.computer, draft.app, run.main.preparing) + `<button type="button" data-fusion-prepare ${run.main.preparing ? 'disabled' : ''}>${I18N.tr(run.main.preparing ? '正在准备项目…' : '读取原生模型')}</button>`
       + `<label>${I18N.tr('主模型')}<select name="model" required><option value="">${I18N.tr('请选择主模型')}</option>${(candidate?.models || []).map(value => `<option value="${esc(value.model)}" ${draft.model === value.model ? 'selected' : ''}>${esc(value.label || value.model)}</option>`).join('')}</select></label>`
-      + (model?.efforts.length ? `<label>${I18N.tr('思考强度')}<select name="effort" required><option value="">${I18N.tr('请选择思考强度')}</option>${model.efforts.map(value => `<option value="${esc(value.label || value)}" ${(value.label || value) === draft.effort ? 'selected' : ''}>${esc(value.label || value)}</option>`).join('')}</select></label>` : ''))
+      + (effortOptions ? `<label>${I18N.tr('思考强度')}<select name="effort" required><option value="">${I18N.tr('请选择思考强度')}</option>${effortOptions}</select></label>` : ''))
     + fusionTierSelect(draft.tier) + `<details><summary>${I18N.tr('主动设置预算（可选）')}</summary><label>${I18N.tr('预算限额')}<input name="budgetLimit" type="number" min="0" step="any" value="${esc(draft.budgetLimit)}"></label><label>${I18N.tr('原生单位')}<input name="budgetUnit" value="${esc(draft.budgetUnit)}"></label><p class="hint">${I18N.tr('留空不设预算；未知金额不推算桌面订阅账单。')}</p></details>`
     + (!run.main.bindingId ? `<p class="hint">${I18N.tr('启用后会创建独立的原生主会话。目标在主对话输入，权限由原生会话管理。')}</p>` : '')
     + (run.main.error ? `<p class="fusion-error">${esc(run.main.error)}</p>` : '')

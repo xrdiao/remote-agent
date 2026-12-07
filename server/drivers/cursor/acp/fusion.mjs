@@ -1,6 +1,7 @@
 import { prepareAcpFusionQuestion } from '../../shared/acp-elicitation.mjs';
 import { createAcpFusionToolObserver } from '../../shared/acp-fusion-tools.mjs';
 import { fusionMcp } from '../../../fusion/mcp.mjs';
+import { nativeSettingChoice } from '../../../agent/setting-feedback.mjs';
 import { GROK_TRANSPORT, GROK_WINDOW } from './client.mjs';
 import { createGrokDriver } from './driver.mjs';
 import { grokAcp, grokBinding, grokProject } from './state.mjs';
@@ -34,8 +35,15 @@ export function createGrokFusion({ runtime = grokAcp, driver = createGrokDriver(
 
   async function setSettings(ref, wanted) {
     const { config } = await driver.session.readHistory(ref);
-    for (const field of ['model', 'effort']) if (wanted[field] && wanted[field] !== config[field]?.value)
-      await driver.settings.updateSettings(ref, field, wanted[field]);
+    let effort = config.effort;
+    if (wanted.model && wanted.model !== config.model?.value) {
+      await driver.settings.updateSettings(ref, 'model', wanted.model);
+      if (wanted.effort) effort = await driver.settings.readSettings(ref, 'effort');
+    }
+    if (!wanted.effort) return '';
+    const choice = nativeSettingChoice('effort', effort?.items || [], wanted.effort);
+    if (effort.value !== choice.value) await driver.settings.updateSettings(ref, 'effort', choice.value);
+    return choice.value;
   }
 
   return {
@@ -186,7 +194,12 @@ export function createGrokFusion({ runtime = grokAcp, driver = createGrokDriver(
         identify: args => observeTool(context.ref, args), changed: () => context.fusionChanged?.(),
         recordConfig: config => agent.commit(run, next => { next.bindings.find(row => row.id === binding.id).mcp = config; }),
       });
-      try { await setSettings(context.ref, run.main); }
+      try {
+        const wanted = run.main;
+        const effort = await setSettings(context.ref, wanted);
+        if (effort && effort !== wanted.effort && run.main.bindingId === binding.id && run.main.effort === wanted.effort)
+          agent.commit(run, next => { next.main.effort = effort; });
+      }
       catch (error) { await this.unbindController(agent, context); throw error; }
       return { profileReady: true };
     },

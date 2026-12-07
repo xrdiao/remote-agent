@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { fusionProviders } from '../agents/registry.mjs';
+import { nativeSettingChoice, nativeSettingValue } from '../agent/setting-feedback.mjs';
 import { fusionModelCatalog, modelKnowledgeSummary } from './model-catalog.mjs';
 import { FusionControlError, MODEL_PAGE_LIMIT, validateModelQuery } from './contract.mjs';
 export { modelQuery } from './contract.mjs';
@@ -9,6 +10,9 @@ export const FUSION_TIERS = {
   balanced: '均衡：比较预计总成本、完成时间、质量与返工风险。',
   performance: '性能：优先质量和交付时间，说明额外开销的收益。',
 };
+
+const effortItem = effort => typeof effort === 'string' ? { id: effort, label: effort } : effort;
+const effortValue = item => item.value ?? nativeSettingValue(item);
 
 export function nativeCostSnapshot(app, models, usage, origin = {}, at = Date.now()) {
   const candidates = models.filter(item => item.id).map(item => ({ model: item.id, label: item.label,
@@ -74,7 +78,7 @@ export function fusionModelView(controller, app, query = {}, catalog = fusionMod
       modelCount: row.models.length,
       read: { action: 'list_models', app: row.app, input: JSON.stringify({ snapshotIds: [row.id] }) } })),
     models: rows.slice(offset, end).map(({ snapshot, model }) => { const knowledge = modelKnowledgeSummary(model.knowledge); return { app: snapshot.app, model: model.model, label: model.label,
-      snapshotId: snapshot.id, efforts: model.efforts.map(row => row.label || row), pricing: model.pricing,
+      snapshotId: snapshot.id, efforts: model.efforts.map(effortItem).map(effortValue), pricing: model.pricing,
       fit: taskFit(knowledge, query.needs),
       read: { action: 'list_models', app: snapshot.app, input: JSON.stringify({ view: 'profile', model: model.model, snapshotIds: [snapshot.id] }) } }; }),
     nextOffset: end < rows.length ? end : null, ...(end < rows.length ? { read: selector({ offset: end, limit }) } : {}),
@@ -86,9 +90,10 @@ export function validateExecution(controller, execution, providers = fusionProvi
   if (!snapshot?.available) throw new Error(`尚无 ${execution.app} 的可用原生候选：${snapshot?.error || '请先 list_models'}`);
   const model = snapshot.models.find(row => row.model === execution.model);
   if (!model) throw new Error(`模型不属于本次原生候选：${execution.model || '未选择'}`);
-  if (model.efforts.length && !model.efforts.some(row => (row.label || row) === execution.effort)) throw new Error('思考强度不属于该模型实际选项');
+  const effort = execution.effort || '';
   if (!model.efforts.length && execution.effort) throw new Error('该模型没有可核实的思考强度');
-  return model;
+  return { ...execution, effort: model.efforts.length
+    ? effortValue(nativeSettingChoice('effort', model.efforts.map(effortItem), effort)) : effort };
 }
 export function validateCost(controller, cost, execution) {
   if (typeof cost?.reason !== 'string' || !cost.reason.trim()) throw new Error('成本选择需要 reason');

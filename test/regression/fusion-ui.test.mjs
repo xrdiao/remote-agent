@@ -5,6 +5,28 @@ import vm from 'node:vm';
 
 const read = name => fs.readFileSync(new URL('../../app/' + name, import.meta.url), 'utf8');
 
+test('Fusion renders effort labels and submits their native values', () => {
+  const source = read('js/fusion.js');
+  const form = { querySelector: () => ({ disabled: false }) };
+  const run = { id: 'run', computer: 'local', project: { name: 'fixture' },
+    main: { app: 'cursor', model: 'fixture', effort: 'high' },
+    capabilities: [{ app: 'cursor', models: [{ model: 'fixture', efforts: [
+      { id: 'high', label: 'High' }, { id: 'extra-high', label: 'Extra High' }, 'low',
+    ] }] }] };
+  let html, message;
+  const context = vm.createContext({ run, fusionSheetRun: '', fusionConfigDrafts: new Map(), fusionStateKey: () => 'run',
+    I18N: { tr: String }, esc: String, ovCompName: String, fusionAppSelect: () => '', $: () => form,
+    openSheet: (_kind, contents) => { html = contents; }, sendFusion: (_computer, value) => { message = value; } });
+  vm.runInContext(source.slice(source.indexOf('function fusionTierSelect('), source.indexOf('function paintFusionRun('))
+    + '\nshowFusionConfig(run);', context);
+  assert.match(html, /<option value="high" selected>High<\/option>/);
+  assert.match(html, /<option value="low"\s*>low<\/option>/);
+  const extra = /<option value="([^"]*)"\s*>Extra High<\/option>/.exec(html)[1];
+  form.onchange({ target: { name: 'effort', value: extra } });
+  form.onsubmit({ preventDefault() {} });
+  assert.equal(message.main.effort, 'extra-high');
+});
+
 test('opening a failed session or using its read action clears only that turn from attention', async () => {
   const source = read('js/overview.js');
   const data = new Map(), effects = [], handlers = new Map();
