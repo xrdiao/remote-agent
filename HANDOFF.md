@@ -21,7 +21,9 @@ F1手机动作显式启用、F2/R1原生会话地址/设置及原回执恢复、
 - AGY/Grok真实执行和两次正常once审批PASS；自然请求最多同时pending=1，不能声称真实并发审批已覆盖。
 - 810/0/2是fded完整性门禁，不等价于MCP效率指标。Agent真实调用对照见专项报告，后续只针对明确MCP变化补必要验证。
 
-**仍未闭合：Work原生事件订阅入口。** 两端服务器已实际广告events:{}，普通工具目录已刷新，但当前宿主没有lihe/NUC subscribe_to_events/update_subscription。通用automation发现枚举也不含RA。事件发现/导入或授权路径尚未核实；未新建Work automation、wakeup或A/B任务，原paused自动化保持。不以轮询或rong中转替代真实回调。断点：`_shots/v602-work-v3-closeout-20261207/`，最新状态 HOST_NATIVE_EVENT_ENTRYPOINT_MISSING。
+**仍未闭合：Work原生事件订阅入口。** 两端服务器已实际广告events:{}，本会话普通v3工具目录已刷新，但lihe/NUC仍无宿主原生subscribe_to_events/update_subscription。2026-12-07本次读取的两端连接授权均含ra:read、ra:control；事件服务与server.mjs从正式fded到当前候选无差异，未找到可确认的v3回归。仍缺宿主授权events/list的实际结果与事件导入结果，不能归因为缺scope、缓存或已证实的宿主故障。现有诊断跳过ChatGPT连接或只记录subscribe，不能以无日志证明无调用。未创建Work automation、wakeup或原生测试，原paused自动化保持，不用轮询或rong中转替代回调。断点仍为HOST_NATIVE_EVENT_ENTRYPOINT_MISSING；仅在原生入口可用或取得明确失败证据后继续该项。
+
+本次交接收尾已完成：lihe正式HANDOFF从旧v2状态校正为fded/v3，正式AGENTS同步现行read_session(view:"settings")及v3指引；NUC删除“宿主仍缓存v2”的过时结论。仅文档补丁，正反向检查与隔离往返通过；两端服务PID/InvocationID/NRestarts及事件源码摘要保持。候选产品代码未改，沿用既有同内容门禁，按已收束范围不重跑全量。[脱敏证据与文档回执](_shots/v602-work-v3-closeout-20261207/handoff-sync-20261207/BOUNDARY-EVIDENCE.json)。
 
 ## 额外 Fusion 修复已保留，暂停交付
 

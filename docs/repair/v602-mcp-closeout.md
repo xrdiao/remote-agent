@@ -8,6 +8,8 @@
 
 用户最新要求本轮不要在 rong 测试；后续验收只在 lihe / NUC。此前已完成的 rong 物理传输证据保留，不重复执行。本轮效率对照的历史 v3-before 为 `35740bd24048faf795813391f5eaba0b7d19a719`，前一实现为 `fee8b299f72fa25819f84df8a01b2b4b0b468336`；这些对照不代表当前正式版本。
 
+2026-12-07 本次续接完成文档收尾：lihe正式HANDOFF校正为fded/v3，AGENTS同步已发布的v3设置读取与MCP指引；NUC校正已刷新目录的状态。文档补丁正反向检查与隔离往返通过，两端服务PID、InvocationID、NRestarts及事件源码摘要保持；产品代码、Fusion/v603、自动化及原生任务均未变。沿用已有同内容门禁，本次不重跑全量。文档补丁、回退及回执见[handoff-sync-20261207](../../_shots/v602-work-v3-closeout-20261207/handoff-sync-20261207/)。
+
 ## Agent 操作与公开契约
 
 | v3-before 动作 | Agent 意图 | v3-final 入口 |
@@ -165,7 +167,7 @@ Devin 最终增量复核任务 `5c6c8a20-6985-456a-82c1-97af35e7c963`，保持�
 | lihe Grok 原生审批 | 一个有界真实尝试，实际 `grok-4.7/high/default`，两条已知无害 marker 命令各执行一次，真实执行和两次正常 once 审批 **PASS**。原生观察最大同时 pending=1，**真实并发审批 BLOCKED**，不将协议夹具或顺序审批计为并发通过。 [原始报告](../../_shots/v602-mcp-closeout-fixes-20261207/grok-final-qa/run-bnJly3/report.json) · [原生 pending 轨迹](../../_shots/v602-mcp-closeout-fixes-20261207/grok-final-qa/run-bnJly3/native-pending.jsonl) · [清理恢复与有效验收结论](../../_shots/v602-mcp-closeout-fixes-20261207/grok-final-qa/run-bnJly3/cleanup-recovery.json) |
 | Fusion 多 Worker 真实编排 | **v602 实机发现 F6/F7，v603首轮边界遗漏已跟进并通过823/0/2新门禁；新工作台正式复验已暂停，未运行或部署。** 使用 Grok4.7 high 主控，以及 Grok4.7 high 和 Devin Opus5.5 medium + Sidekick 两个 Worker；真实并行、review、delivery 和清理尚未合流。rong 本轮 Fusion 已停止且未创建原生任务。 |
 | ChatGPT 正式 v3 目录 | lihe / NUC 正式 `POST /mcp tools/list` 均 HTTP 200，实际 API3 的 18 读／17 写与 `describe` 一致，含 `transfer_file/manage_transfer`，已无 `create_task/start_task` 等旧公开动作。**用户刷新现已生效，当前宿主动作枚举为 API3 的18读/17写**，含 transfer_file/manage_transfer，已无 create_task/start_task。后续事件入口缺失须独立判定。 |
-| Work webhook、宿主唤醒和续派 | **BLOCKED，HOST_NATIVE_EVENT_ENTRYPOINT_MISSING。** lihe / NUC 正式 `initialize` 均已实际返回 `capabilities.events={}` 和 `server_event_methods=true`；普通工具目录已刷新，当前宿主仍未提供两端原生 `subscribe_to_events/update_subscription`。是否正确调用授权 `events/list` 以及事件扩展导入路径尚未核实，不能把缺少订阅工具写成已证明只是缓存。通用 automation webhook 发现工具的 connector_type 枚举也不含 RA，未猜造不受支持参数。未以普通业务订阅或轮询代替真实宿主回调；未在 rong 新建 automation、订阅、wakeup 或原生任务。 [正式事件发现核查](../../_shots/v602-work-v3-closeout-20261207/SERVER-EVENT-DISCOVERY-20261207.md) |
+| Work webhook、宿主唤醒和续派 | **BLOCKED，HOST_NATIVE_EVENT_ENTRYPOINT_MISSING。** 两端服务器已实际广告events:{}，本会话普通v3目录已刷新；lihe/NUC宿主原生订阅入口仍未提供。本次权限读取确认两端连接均有ra:read、ra:control。事件服务和server.mjs与fded一致，未发现可确认的v3事件回归；缺少宿主授权events/list及事件导入结果，根因仍未证实。现有诊断不提供ChatGPT事件发现的完整证据，不以无日志证明无调用。未新增Work任务、订阅、wakeup、轮询或rong中转；原paused自动化保持。 [历史服务器核查](../../_shots/v602-work-v3-closeout-20261207/SERVER-EVENT-DISCOVERY-20261207.md) · [本次脱敏证据](../../_shots/v602-work-v3-closeout-20261207/handoff-sync-20261207/BOUNDARY-EVIDENCE.json) |
 | Windows 实机 | **BLOCKED**，缺授权实测实例；回归继续校验平台边界。本轮未增加 Windows / Android / iOS 实机验证。 |
 
 Grok 的首个准备运行在建立原生任务前因 Unix socket 路径过长退出，属于验收环境问题；后续有界运行的原始报告保留了清理调用遗漏 `window_id=backend` 的错误。确认原生空闲后，已用正确原线程与项目关闭，回执 `edf73b44-9a86-40aa-a310-b9d150751fe3` 为 SUCCEEDED；独立 Relay 与临时凭据清理另有证据。没有重跑原生任务，也没有覆盖原始失败报告或将该脚本契约错误列为产品缺陷。
