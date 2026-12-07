@@ -1,12 +1,13 @@
 # Remote Agent 当前交接
 
-## 原生运行时重构 · 阶段 B3 已在 lihe 正式灰度
+## 原生运行时重构 · B3 收尾通过
 
-lihe 正式运行干净的 `dfab9d5708e8c3733c4ab27793b848768492e40e`，产品指纹 `958e747f066f00b5af411eb999f6d1dc5d0b3e03158eb04fcab53bbf9ef08652`。B3 当前存储于 2026-12-07 23:14:40.710（UTC+8）激活。relay PID `4080505`，kernel PID `4083230`，3939 正常。NUC、sysu 未改。详见 [B3 正式灰度与续测](docs/refactor/kernel-phase-b3-formal-gray.md)。
+lihe、NUC 均运行正式提交 `dfab9d5708e8c3733c4ab27793b848768492e40e`，产品指纹 `958e747f066f00b5af411eb999f6d1dc5d0b3e03158eb04fcab53bbf9ef08652`。两台 3939 正常，sysu 保持原版本。详见 [B3 收尾](docs/refactor/kernel-phase-b3-closeout.md) 和 [首轮灰度与续测](docs/refactor/kernel-phase-b3-formal-gray.md)。
 
-首轮 B3 跑完 18 个真实任务后因 OpenCode 取消回执误报回退，在正式 B2 上复现同一误报。修复版正式续测跑完 15 个真实任务，四个驱动均新建并复用原会话。OpenCode 取消返回 `ACKNOWLEDGED`，原生最终确认 `CANCELLED`，回退演练后重放仍是同一操作 ID。15 个原生消息 ID 和 15 条 MCP 终态事件均唯一，影子差异 0，重复派发 0。容量 3 的第四条任务自动补位，两次 SIGKILL 到 `hello` 分别为 1.220 和 1.242 秒，relay PID 不变。
+- lihe 正式复测 15 个真实任务，OpenCode 原取消回执修复已验证。此次正式 PWA 另核对 390×844 视口下的完成、运行中取消和断线重连，MCP 回读与两个原生消息 ID 一致。测试身份已撤销，测试会话已归档。relay PID `4080505`、kernel PID `4083230`。
+- NUC 正式回退演练合并读回 111 条任务、225 条操作回执、225 个请求键，98 条旧回执留在原归档位置。重新激活后 Claude、AGY 各 5 条，均覆盖新建、原会话复用、只读审批和取消。10 条终态 MCP 事件、10 个原生消息 ID 均唯一，影子差异、重复派发和未确认记录均为 0。relay PID `1656009`、kernel PID `1656001`，重启计数均为 0。
 
-回退演练校验 510 条任务、701 条操作回执、665 个请求键，512 条历史回执保留原归档位置，未再出现归档告警。确认后正式保留 B3。回归 860 通过、0 失败，六项静态检查通过。签名 PWA 客户端事件的证据来自隔离复测。原始证据在 `_shots/kernel-phase-b3/formal-lihe-r2/`。
+已完成 B3 收尾。下一阶段可以开始统一会话绑定与原生 Driver 契约。
 
 ## 原生运行时重构 · 阶段 B2 lihe 单机灰度（2026-12-07）
 
