@@ -793,11 +793,7 @@ function ovPatch(container, html) {
     node.getAttribute('data-ov-session') || node.getAttribute('data-ov-menu') || node.getAttribute('data-ov-node') || node.getAttribute('data-ov-input') || node.getAttribute('data-ov-scroll')
       || node.getAttribute('data-id') || node.getAttribute('data-v') || node.getAttribute('class')?.split(' ')[0] || ''].join('|') : node.nodeName;
   const patch = (parent, next) => {
-    const previous = [...parent.childNodes], pool = new Map();
-    for (const node of previous) { const k = key(node); if (!pool.has(k)) pool.set(k, []); pool.get(k).push(node); }
-    const children = [...next.childNodes].map(wanted => {
-      const node = pool.get(key(wanted))?.shift();
-      if (!node) return wanted;
+    const children = matchUiChildren([...parent.childNodes], [...next.childNodes], key, (node, wanted) => {
       if (node.nodeType === 1 && node.hasAttribute('data-ov-preserve')) return node;
       if (node === active && node.hasAttribute('data-ov-input') && composing) return node;
       if (node.isEqualNode(wanted)) return node;
@@ -809,17 +805,12 @@ function ovPatch(container, html) {
       }
       return node;
     });
-    // Moving a focused editor or held microphone would cancel IME input or pointer capture.
-    const pinned = children.findIndex(node => node.contains(anchor));
-    let before = pinned >= 0 ? children[pinned] : parent.firstChild;
-    for (let i = pinned - 1; i >= 0; i--) { if (children[i].nextSibling !== before) parent.insertBefore(children[i], before); before = children[i]; }
-    before = pinned >= 0 ? children[pinned].nextSibling : parent.firstChild;
-    for (let i = pinned + 1; i < children.length; i++) { if (children[i] !== before) parent.insertBefore(children[i], before); before = children[i].nextSibling; }
-    const kept = new Set(children);
-    if (ovToolState && previous.some(node => !kept.has(node) && node.contains(mentionInput))) {
-      mentionHide(mentionInput); mentionInput = text;
-    }
-    for (const node of previous) if (!kept.has(node)) node.remove();
+    syncChildren(parent, children, { anchor, beforeRemove(removed) {
+      if (ovToolState && removed.some(node => node.contains(mentionInput))) {
+        mentionHide(mentionInput);
+        mentionInput = text;
+      }
+    } });
   };
   patch(container, template.content);
   for (const input of container.querySelectorAll('[data-ov-input]')) ovPaintComposerInput(input);

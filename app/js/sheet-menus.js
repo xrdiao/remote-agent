@@ -363,7 +363,6 @@ function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing, op
       : `<button class="opt ${it.checked ? 'cur' : ''}" data-ui-key="${esc(JSON.stringify([kind, it.id ?? it.label]))}" data-kind="${kind}" data-label="${esc(it.label)}"${it.disabled ? ' disabled' : ''}${speedOption ? ` data-speed-id="${esc(it.id ?? '')}"` : ''}${agentFlag(currentApp, 'menu', 'modelUsesNativeId') && kind === 'model' ? ` data-model-id="${esc(it.id)}"` : ''}><span class="lbl">${shown}${detail ? `<span class="sub">${esc(detail)}</span>` : ''}${modelPricingHtml(it.pricing, it.checked)}</span>${it.label === 'Bypass Permissions' ? '<span class="tag" style="color:var(--status-wait)">⚠</span>' : ''}</button>`;
     return it.params ? `<div class="optRow">${pick}<button class="paramBtn" data-params="${esc(it.id)}" data-plabel="${esc(it.label)}">参数</button></div>` : pick;
   }).join('');
-  const agentRow = '';
   const speed = agentFlag(currentApp, 'menu', 'inlineFastChoice') ? fast?.items : null;
   const selectedSpeed = speed?.find(row => row.checked)?.label;
   const fastRow = supportsCapability('fast') && fast && !fusion && kind !== 'fast'
@@ -377,7 +376,7 @@ function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing, op
     : kind === 'effort' ? `<button class="opt" data-model-back>← 返回模型列表</button><p>${esc(model || lastChat?.model || '')}</p>${!items?.length ? '<p class="hint">这个模型没有可选的思考强度。</p>' : ''}` : '';
   const done = kind === 'effort' && !agentFlag(currentApp, 'menu', 'autoCloseEffort') ? '<button class="opt" data-model-done>完成</button>' : '';
   const priceSummary = kind === 'effort' && pricing && !items?.length ? `<div class="hint">${modelPricingHtml(pricing, true)}</div>` : '';
-  openSheet('menu', `<h3>${MENU_TITLE[kind] || ''} <span class="hint" data-menu-state role="status">${refreshing ? '更新中…' : ''}</span></h3>` + navigation + agentRow + (picking ? '' : fusionBlock(fusion)) + effortEntry + fastRow + maxRow + rows + priceSummary + done, { ...options, identity: kind });
+  openSheet('menu', `<h3>${MENU_TITLE[kind] || ''} <span class="hint" data-menu-state role="status">${refreshing ? '更新中…' : ''}</span></h3>` + navigation + (picking ? '' : fusionBlock(fusion)) + effortEntry + fastRow + maxRow + rows + priceSummary + done, { ...options, identity: kind });
   if (refreshing) $('sheet').setAttribute('aria-busy', 'true');
   else $('sheet').removeAttribute('aria-busy');
 }

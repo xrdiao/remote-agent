@@ -89,7 +89,7 @@ function readNativeInput(input) {
 function writeNativeInput(input, value) {
   if (input.type === 'radio' || input.type === 'checkbox') input.checked = value;
   else if (input.multiple) [...input.options].forEach(option => { option.selected = value.includes(option.value); });
-  else input.value = value;
+  else if (input.tagName !== 'SELECT' || [...input.options].some(option => option.value === value)) input.value = value;
 }
 function captureNativeCard(card, input) {
   const state = nativeCardState(card);
@@ -104,10 +104,7 @@ function captureNativeCard(card, input) {
 function restoreNativeCard(card, state) {
   for (const input of nativeCardInputs(card)) {
     const key = nativeInputKey(input);
-    if (!state?.draft?.has(key)) continue;
-    const value = state.draft.get(key);
-    if (input.tagName === 'SELECT' && !input.multiple && ![...input.options].some(option => option.value === value)) continue;
-    writeNativeInput(input, value);
+    if (state?.draft?.has(key)) writeNativeInput(input, state.draft.get(key));
   }
   paintNativeCardStatus(card, state);
 }
@@ -447,13 +444,27 @@ function openCodeQuestionAction(event, form) {
   return { id: form.dataset.opencodeQuestion, reject, answers };
 }
 
+function submitNativeCommand(submissions, key, command, reference, pendingText, onUnsent, requestId = crypto.randomUUID()) {
+  const operationId = crypto.randomUUID();
+  submissions.set(requestId, { ...reference, key, operationId });
+  nativeCardFeedback(key, 'pending', pendingText);
+  try {
+    if (send({ ...command, requestId, operationId })) return;
+  } catch {}
+  onUnsent({ requestId, ok: false, error: '连接已断开，操作未发送' });
+}
+function takeNativeSubmission(submissions, message, fields = []) {
+  const pending = submissions.get(message.requestId);
+  if (!pending || fields.some(field => message[field] != null && message[field] !== pending[field])) return null;
+  submissions.delete(message.requestId);
+  desktopOperations.remove(pending.operationId);
+  return pending;
+}
+
 const openCodeQuestionSubmissions = new Map();
 function finishOpenCodeQuestion(message) {
-  const pending = openCodeQuestionSubmissions.get(message.requestId);
-  if (!pending || message.id != null && pending.id !== message.id) return;
-  openCodeQuestionSubmissions.delete(message.requestId);
-  desktopOperations.remove(pending.operationId);
-  if (nativeCardStates.has(pending.key)) nativeCardFeedback(pending.key, message.unknown ? 'unknown' : message.ok ? 'sent' : 'error',
+  const pending = takeNativeSubmission(openCodeQuestionSubmissions, message, ['id']);
+  if (pending && nativeCardStates.has(pending.key)) nativeCardFeedback(pending.key, message.unknown ? 'unknown' : message.ok ? 'sent' : 'error',
     message.error || (message.unknown ? '回答结果未确认，请核对原生问题' : message.ok ? '已提交，等待原生确认' : '回答提交失败'));
 }
 function submitOpenCodeQuestion(e) {
@@ -466,15 +477,8 @@ function submitOpenCodeQuestion(e) {
     return status('当前会话尚未就绪', false);
   const action = openCodeQuestionAction(e, form);
   if (!action) return;
-  const requestId = crypto.randomUUID(), operationId = crypto.randomUUID();
-  openCodeQuestionSubmissions.set(requestId, { id, operationId, key: card.nativeKey });
-  nativeCardFeedback(card.nativeKey, 'pending', '正在提交回答…');
-  try {
-    if (send({ t: 'opencodeQuestion', ...action, requestId, operationId })) return;
-    finishOpenCodeQuestion({ requestId, ok: false, error: '连接已断开，回答未发送' });
-  } catch {
-    finishOpenCodeQuestion({ requestId, ok: false, error: '连接已断开，回答未发送' });
-  }
+  submitNativeCommand(openCodeQuestionSubmissions, card.nativeKey, { t: 'opencodeQuestion', ...action }, { id },
+    '正在提交回答…', message => finishOpenCodeQuestion({ ...message, error: '连接已断开，回答未发送' }));
 }
 $('qnBar').addEventListener('submit', submitOpenCodeQuestion);
 const thoughtFull = new Map();

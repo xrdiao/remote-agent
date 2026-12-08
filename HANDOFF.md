@@ -15,6 +15,10 @@
 
 切换前后逐行摘要核对通过。保留原任务行数 lihe 598、NUC 135、sysu 2，同时保留既有操作回执及请求键。三机原 UNKNOWN 任务分别为 22、2、1 条，原 UNKNOWN 操作分别为 32、13、1 条，载荷摘要均匹配。NUC 配对表在客户端重连后仅更新一条 lastSeen，用原时间戳重算的整文件摘要与切换前一致，见 NUC 的 pairing-metadata-proof.json。lihe 有一条上轮测试的 ACKNOWLEDGED 记录。其原生线程包含同一请求的回复且已空闲，保留原状态和原载荷。三台正式确认回执见各自目录的 `confirmed-hello.json`、`confirmed-ledger.json`、`switch.rc`。
 
+## RA 架构瘦身候选
+
+候选分支 refactor/slim-architecture，起点 d6248a3a，备份标签 core-unify-before-slim-20261209-d6248a3a。ACP 和驱动消费层提交 8517e61e，MCP 动作声明和旧调度清理提交 f06fb9d0，PWA v606 为后续独立提交。运行时源码净减 260 行，减半及各阶段规模目标未达成。验证和发布边界见 [候选报告](docs/refactor/slim-architecture.md)，原始回执位于候选树 _shots/slim-architecture。
+
 ## 本轮变更与验收
 
 - `9e3a0087` 优化 MCP 搜索、局部编辑、节点名称、短命令 PATH 和超时反馈。采用精确唯一文本替换的 `patch_file`，复用 SHA-256 版本检查和稳定写入回执。

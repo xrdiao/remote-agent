@@ -648,18 +648,39 @@ document.addEventListener('selectionchange', () => {
   if (deferredRender && !userSelecting()) { deferredRender = false; if (lastChat) renderChat(lastChat, chatStale); }
   applyPendingHistory();
 });
-function syncChildren(parent, els) {
+function matchUiChildren(previous, children, key, update = node => node) {
+  const reusable = new Map();
+  for (const node of previous) {
+    const identity = key(node);
+    if (!reusable.has(identity)) reusable.set(identity, []);
+    reusable.get(identity).push(node);
+  }
+  return children.map(wanted => {
+    const node = reusable.get(key(wanted))?.shift();
+    return node ? update(node, wanted) : wanted;
+  });
+}
+function syncChildren(parent, els, { anchor, beforeRemove } = {}) {
   const keep = new Set(els);
-  for (const child of [...parent.children]) if (!keep.has(child)) child.remove();
-  let cursor = parent.firstElementChild;
+  const previous = beforeRemove ? parent.childNodes : parent.children;
+  const removed = [...previous].filter(node => !keep.has(node));
+  if (!beforeRemove) for (const node of removed) node.remove();
+  const fixed = anchor && els.find(node => node.contains(anchor));
+  const next = beforeRemove ? 'nextSibling' : 'nextElementSibling';
+  let cursor = beforeRemove ? parent.firstChild : parent.firstElementChild;
   const fragment = document.createDocumentFragment();
   const flush = () => { if (fragment.childNodes.length) parent.insertBefore(fragment, cursor); };
-  for (const el of els) {
-    if (el === cursor) { flush(); cursor = cursor.nextElementSibling; }
-    else if (el.parentNode === parent) { flush(); parent.insertBefore(el, cursor); }
-    else fragment.append(el);
+  for (const node of els) {
+    // Skip over the active editor or held microphone without detaching it.
+    if (node === fixed || node === cursor) { flush(); cursor = node[next]; }
+    else if (node.parentNode === parent) { flush(); parent.insertBefore(node, cursor); }
+    else fragment.append(node);
   }
   flush();
+  if (beforeRemove) {
+    beforeRemove(removed);
+    for (const node of removed) node.remove();
+  }
 }
 // Pictures / files attached to Devin's prompt, with an x that takes them off again.
 // Devin's working directory (Agent view). Changeable only on a new session, before the first message.
@@ -837,9 +858,8 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   if (chat?.mode) { $('pickMode').textContent = chat.mode === 'Bypass Permissions' ? '⚠绕过' : chat.mode; $('pickMode').title = chat.mode; }
   $('pickMode').classList.toggle('bypass', chat?.mode === 'Bypass Permissions');
   const mdl = chat?.model || '模型';
-  const effLabel = chat?.effort && chat.effort !== 'Effort' ? String(chat.effort).replace(/^([a-z])/, c => c.toUpperCase()) : '';
-  const effSuffix = chat?.model !== 'Fusion' && effLabel && !mdl.toLowerCase().includes(effLabel.toLowerCase()) ? ` · ${effLabel}` : '';
-  $('pickModelLabel').textContent = mdl + effSuffix;
+  const effort = chat?.model === 'Fusion' || !chat?.effort ? '' : modelEffortLabel(mdl, String(chat.effort));
+  $('pickModelLabel').textContent = [mdl, effort].filter(Boolean).join(' · ');
   $('pickModel').title = chat?.fusion ? `${chat.fusion.lead} · ${chat.fusion.effort} · ${chat.fusion.sidekick}${chat.fusion.fast ? ' · Fast' : ''}` : (chat?.model || '更换模型');
   const permName = PERM_LABEL[chat?.permission]?.[0];
   $('pickPerm').hidden = !(chat?.permissionMenu || agentFlag(currentApp, 'menu', 'standalonePermission')) || !chat?.permission;
@@ -1038,13 +1058,8 @@ function sendQuestion(message) {
   }
   const key = nativeCardKey(questionScope(), request ? 'request:' + request.id : listQuestionKey(qnState));
   if (nativeCardLocked(nativeCardStates.get(key))) return;
-  const requestId = message.clientRequestId || crypto.randomUUID(), operationId = crypto.randomUUID();
-  questionSubmissions.set(requestId, { key, message, operationId });
-  nativeCardFeedback(key, 'pending', questionIsPermission(request) ? '正在提交审批…' : '正在提交回答…');
-  try {
-    if (send({ ...message, requestId, operationId })) return;
-  } catch {}
-  finishQuestion({ requestId, ok: false, error: '连接已断开，操作未发送' });
+  submitNativeCommand(questionSubmissions, key, message, { message },
+    questionIsPermission(request) ? '正在提交审批…' : '正在提交回答…', finishQuestion, message.clientRequestId || undefined);
 }
 function composerQuestionCard(key) {
   return [...$('qnBar').querySelectorAll('[data-native-card]')].find(card => card.nativeKey === key);
@@ -1091,10 +1106,8 @@ function submitQuestionCompose() {
   if (action) sendQuestion({ t: 'codexRequest', ...action });
 }
 function finishQuestion(message) {
-  const pending = questionSubmissions.get(message.requestId);
+  const pending = takeNativeSubmission(questionSubmissions, message);
   if (!pending) return;
-  questionSubmissions.delete(message.requestId);
-  desktopOperations.remove(pending.operationId);
   const selectionOnly = message.selectionOnly || pending.message.t === 'question' && pending.message.part === 'option';
   const advanced = message.advanced || pending.message.t === 'question' && ['prev', 'next'].includes(pending.message.part);
   const submitted = message.ok && !advanced && !selectionOnly;
@@ -1217,20 +1230,12 @@ async function submitPermission(button) {
   if (!active() || nativeCardLocked(nativeCardStates.get(key))) return;
   if (RISKY.test(actionLabel) && !await ask(`确定要点「${actionLabel}」吗？`, actionLabel)) return;
   if (!active() || nativeCardLocked(nativeCardStates.get(key))) return;
-  const requestId = crypto.randomUUID(), operationId = crypto.randomUUID();
-  permissionSubmissions.set(requestId, { key, item, actionId, operationId });
-  nativeCardFeedback(key, 'pending', '正在提交审批…');
-  try {
-    if (send({ t: 'click', item, actionId, label: actionLabel, n: Number(button.dataset.n), requestId, operationId })) return;
-  } catch {}
-  finishPermission({ requestId, error: '连接已断开，操作未发送' });
+  submitNativeCommand(permissionSubmissions, key, { t: 'click', item, actionId, label: actionLabel, n: Number(button.dataset.n) },
+    { item, actionId }, '正在提交审批…', finishPermission);
 }
 function finishPermission(message) {
-  const pending = permissionSubmissions.get(message.requestId);
-  if (!pending || message.item != null && pending.item !== message.item
-      || message.actionId != null && pending.actionId !== message.actionId) return false;
-  permissionSubmissions.delete(message.requestId);
-  desktopOperations.remove(pending.operationId);
+  const pending = takeNativeSubmission(permissionSubmissions, message, ['item', 'actionId']);
+  if (!pending) return false;
   if (nativeCardStates.has(pending.key)) nativeCardFeedback(pending.key, message.unknown ? 'unknown' : message.clicked ? 'sent' : 'error',
     message.error || (message.unknown ? '审批结果未确认，请核对原生请求' : message.clicked ? '已提交审批' : '审批提交失败'));
   return true;

@@ -780,10 +780,7 @@ function fusionPreserveSheet(paint, surface = null) {
   const nextDialogue = next.querySelector('[data-fusion-dialogue]');
   if (transcript && nextDialogue?.dataset.binding === dialogue.dataset.binding && nextDialogue.dataset.attempt === dialogue.dataset.attempt)
     nextDialogue.querySelector('.fusion-content').replaceWith(transcript);
-  restoreUiControls(next, controls, identify, (field, value) => {
-    if (field.tagName !== 'SELECT' || field.multiple || [...field.options].some(option => option.value === value))
-      writeNativeInput(field, value);
-  });
+  restoreUiControls(next, controls, identify, writeNativeInput);
   next.scrollTop = scroll;
 }
 function showFusionAttention(run, key) {

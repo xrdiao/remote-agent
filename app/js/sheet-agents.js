@@ -534,8 +534,8 @@ function showAgents(list) {
   if (keep) {
     const template = document.createElement('template');
     template.innerHTML = html;
-    const old = [...$('sheet').children];
-    syncChildren($('sheet'), [...template.content.children].map(node => old.find(el => el.outerHTML === node.outerHTML) || node));
+    const sheet = $('sheet');
+    syncChildren(sheet, matchUiChildren([...sheet.children], [...template.content.children], node => node.outerHTML));
   } else openSheet('agents', html);
   if (keep) requestAnimationFrame(() => {
     if (sheetKind !== 'agents' || revision !== projectRevealRevision) return;
