@@ -9,7 +9,7 @@ const reads = new Set(['hello', 'get_task', 'list_tasks', 'operation_status', 'c
 const unavailable = retry => Object.assign(Error('kernel_unavailable'), { code: 'kernel_unavailable', retry });
 const wireError = (message, code, retry) => Object.assign(Error(message || code), { code, retry });
 
-export async function connectRustCore(socketPath, { timeout = 2000 } = {}) {
+export async function connectRustCore(socketPath, { timeout = 2000, connectTimeout = timeout } = {}) {
   const socket = net.connect(socketPath);
   const pending = new Map();
   let buffer = '', closed = false;
@@ -65,7 +65,7 @@ export async function connectRustCore(socketPath, { timeout = 2000 } = {}) {
   }
 
   try {
-    await once(socket, 'connect', { signal: AbortSignal.timeout(timeout) });
+    await once(socket, 'connect', { signal: AbortSignal.timeout(connectTimeout) });
     const hello = await request('hello', { role: 'entrypoint', supported_versions: [version] });
     if (hello.selected_version !== version || typeof hello.boot_generation !== 'string' || !Array.isArray(hello.capabilities))
       throw wireError('invalid core hello', 'unsupported_schema_version', 'none');

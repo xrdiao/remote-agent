@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createFixture as createSeededFixture } from './js-fixture.mjs';
 
-export function createFixture() {
+export function createFixture({ capacity = 2, driverRequest } = {}) {
   const binary = process.env.RA_RUST_CORE_BIN;
   if (!binary) throw Error('RA_RUST_CORE_BIN is required for the external contract adapter');
   let executions = 0;
@@ -16,12 +16,14 @@ export function createFixture() {
     const listener = net.createServer(connection => {
       let line = '';
       connection.setEncoding('utf8');
+      connection.on('error', () => {});
       connection.on('data', text => {
         line += text;
         if (!line.includes('\n')) return;
         const frame = JSON.parse(line.trim());
         if (frame.method === 'driver_execute') executions++;
-        const result = frame.method === 'driver_report' ? { accepted: true }
+        const result = driverRequest ? driverRequest(frame)
+          : frame.method === 'driver_report' ? { accepted: true }
           : { state: 'ACCEPTED', native_message_id: 'fixture-message', executions };
         connection.end(JSON.stringify({ id: frame.id, schema_version: 1, result }) + '\n');
       });
@@ -30,7 +32,7 @@ export function createFixture() {
     await once(listener, 'listening');
     await fs.chmod(driver, 0o600);
     const child = spawn(binary, ['--database', path.join(data, 'core.sqlite'), '--socket', socket,
-      '--capacity', '2', '--driver-socket', driver],
+      '--capacity', String(capacity), '--driver-socket', driver],
       { stdio: ['ignore', 'ignore', 'pipe'] });
     const exited = once(child, 'exit');
     let log = '';

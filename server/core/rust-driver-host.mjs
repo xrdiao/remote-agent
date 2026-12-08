@@ -8,6 +8,7 @@ import { workspaceAllowsSession } from '../integrations/ra-mcp/workspace.mjs';
 import { localFilePath, samePath } from '../../lib/platform.mjs';
 import { connectRustCore } from './rust-client.mjs';
 import { withSessionMutation } from './session-mutation.mjs';
+import { fusionProject } from '../fusion/state.mjs';
 
 const frameLimit = 256 * 1024;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -41,7 +42,7 @@ async function runNativeControl(adapter, device, task, params, auth) {
   });
 }
 
-async function rustDriverAction(method, params, coreSocket) {
+async function rustDriverAction(method, params, coreSocket, authorizeDispatch) {
   const { authority, task, operation_id: operationId, attempt_id: attemptId, task_id: taskId } = params;
   if (method === 'driver_report') return { received: true };
   if (!authority?.device_id || !uuid.test(operationId || '') || !uuid.test(attemptId || '') ||
@@ -82,8 +83,13 @@ async function rustDriverAction(method, params, coreSocket) {
       native_submission: progress.nativeSubmission };
   }
   if (method !== 'driver_execute') throw Error('native_route_not_supported');
-  const auth = { scope: 'ra:control', allowSession: workspaceAllowsSession, taskId, operationId, assertDevice,
-    beforeCreate: assertDevice, beforeSubmit: assertDevice, authorizeDispatch: assertDevice };
+  const assertDispatch = () => {
+    assertDevice();
+    if (authorizeDispatch && authorizeDispatch(authority, params.action) !== true) throw Error('durable_dispatch_not_authorized');
+  };
+  assertDispatch();
+  const auth = { scope: 'ra:control', allowSession: workspaceAllowsSession, taskId, operationId, assertDevice: assertDispatch,
+    beforeCreate: assertDispatch, beforeSubmit: assertDispatch, authorizeDispatch: assertDispatch };
   if (params.action === 'cancel_task' || params.action === 'approve_task') {
     const reply = await runNativeControl(adapter, device, task, params, auth);
     return { ...identity, ...reply, thread_id: task.thread_id, native_message_id: task.native_message_id };
@@ -96,38 +102,70 @@ async function rustDriverAction(method, params, coreSocket) {
   const row = { ...task, ...requested, project: workspace, when: 'idle',
     ...(input.approval_mode && { requested_approval_mode: input.approval_mode }) };
   adapter.validateNativeTask(row);
-  let creation;
+  const explicit = !!row.thread_id;
+  let route, creation;
+  if (!explicit && input.session_policy === 'reuse' && !row.requested_approval_mode) {
+    const held = new Set((params.held_sessions || []).map(binding => JSON.stringify(binding)));
+    route = await adapter.reusableNativeSessions(device, { ...row, project: fusionProject(workspace) }, auth,
+      binding => !held.has(JSON.stringify([binding.windowId || '', binding.threadId])));
+    if (route?.sessionRoute === 'reused' && route.reason === 'exact_tuple_idle') {
+      row.window_id = route.window_id || '';
+      row.thread_id = route.thread_id;
+    } else route = undefined;
+  }
   if (row.thread_id) {
     const binding = await adapter.verifyExistingTaskSession(device, { app: row.app, project_path: workspace,
       window_id: row.window_id, thread_id: row.thread_id }, auth);
     row.window_id = binding.windowId || '';
-  } else {
-    if (input.session_policy !== 'new') throw Error('native_route_not_supported');
+  }
+
+  const create = async () => {
     creation = await adapter.createNativeTaskSession(device, row, auth);
     row.window_id = creation.window_id || '';
     row.thread_id = creation.thread_id;
+  };
+  if (!row.thread_id) await create();
+
+  const register = async () => {
+    if (!hasTaskAddress(row.app, row.window_id, row.thread_id)) throw Error('native_creation_identity_mismatch');
+    const transport = taskTransport(agentDefinitions[row.app]?.task, row.window_id, row.thread_id)?.transportId;
+    const checkpoint = await connectRustCore(coreSocket);
+    try {
+      const durable = await checkpoint.request('driver_checkpoint', {
+        ...identity, authority: { ...authority, action: 'driver_checkpoint' }, app: row.app, project_path: workspace,
+        window_id: row.window_id, thread_id: row.thread_id, transport, native_request_id: taskId,
+      });
+      if (durable.recorded !== true) throw Error('native_checkpoint_rejected');
+      return transport;
+    } finally { checkpoint.close(); }
+  };
+  let transport;
+  try { transport = await register(); }
+  catch (error) {
+    if (!route || error.code !== 'native_session_claimed') throw error;
+    // Only a refused reservation can select a new session. The driver has
+    // received no send request for either session at this point.
+    route = undefined;
+    row.window_id = '';
+    row.thread_id = '';
+    await create();
+    transport = await register();
   }
-  if (!hasTaskAddress(row.app, row.window_id, row.thread_id)) throw Error('native_creation_identity_mismatch');
-  const transport = taskTransport(agentDefinitions[row.app]?.task, row.window_id, row.thread_id)?.transportId;
-  const checkpoint = await connectRustCore(coreSocket);
-  try {
-    const durable = await checkpoint.request('driver_checkpoint', {
-      ...identity, authority: { ...authority, action: 'driver_checkpoint' }, app: row.app, project_path: workspace,
-      window_id: row.window_id, thread_id: row.thread_id, transport, native_request_id: taskId,
-    });
-    if (durable.recorded !== true) throw Error('native_checkpoint_rejected');
-  } finally { checkpoint.close(); }
   const receipt = await adapter.sendNativeMessage(device, {
     app: row.app, project_path: workspace, project_scope: row.project_scope, window_id: row.window_id,
     thread_id: row.thread_id, message: row.prompt, operation_id: taskId, when: 'idle',
     task_dispatch: true, model: row.model, effort: row.effort, fast: row.fast,
+    ...(route?.settings && { routing_settings: route.settings }),
     ...(creation && { created_session: { ...creation, task_id: taskId, app: row.app, project: workspace },
       new_task_approval_mode: input.approval_mode ?? agentDefinitions[row.app]?.task?.defaultNewApproval }),
   }, auth);
-  return { ...identity, ...receipt, project_path: workspace, transport, native_request_id: receipt.request_id };
+  return { ...identity, ...receipt, project_path: workspace, transport, native_request_id: receipt.request_id,
+    window_id: receipt.window_id ?? '',
+    sessionRoute: creation ? 'created' : 'reused',
+    reason: route?.reason ?? (explicit ? 'explicit_continuation' : input.session_policy === 'new' ? 'explicit_new' : 'no_reusable_session') };
 }
 
-export async function listenRustDriverHost(socket, coreSocket) {
+export async function listenRustDriverHost(socket, coreSocket, { authorizeDispatch } = {}) {
   const mode = (await fs.stat(path.dirname(socket))).mode;
   if (mode & 0o077) throw Error('driver_socket_directory_must_be_private');
   const listener = net.createServer(connection => {
@@ -144,7 +182,7 @@ export async function listenRustDriverHost(socket, coreSocket) {
       catch { connection.destroy(); return; }
       if (!frame?.id || frame.schema_version !== 1) { connection.destroy(); return; }
       const reply = result => connection.end(JSON.stringify({ id: frame.id, schema_version: 1, ...result }) + '\n');
-      void rustDriverAction(frame.method, frame.params, coreSocket).then(result => reply({ result }),
+      void rustDriverAction(frame.method, frame.params, coreSocket, authorizeDispatch).then(result => reply({ result }),
         error => {
           const code = error.code || error.message || 'native_operation_unconfirmed';
           console.error('[rust-driver-host]', frame.method, code);
@@ -153,7 +191,12 @@ export async function listenRustDriverHost(socket, coreSocket) {
     });
   });
   listener.listen(socket);
-  await once(listener, 'listening');
-  await fs.chmod(socket, 0o600);
-  return listener;
+  try {
+    await once(listener, 'listening');
+    await fs.chmod(socket, 0o600);
+    return listener;
+  } catch (error) {
+    listener.close();
+    throw error;
+  }
 }

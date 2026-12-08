@@ -26,6 +26,7 @@ pub struct Capacity {
     claims: HashMap<String, Claim>,
     replays: HashMap<([String; 4], String), (Value, Value)>,
     limit: u64,
+    durable: HashMap<(String,String),HashSet<String>>,
 }
 
 fn domain(auth: Authority<'_>, args: &Value) -> Result<[String; 4]> {
@@ -42,13 +43,13 @@ fn address(row: &Value) -> Option<&str> {
 
 impl Capacity {
     pub fn new(limit: u64) -> Self {
-        Self { reports: HashMap::new(), claims: HashMap::new(), replays: HashMap::new(), limit }
+        Self { reports: HashMap::new(), claims: HashMap::new(), replays: HashMap::new(), limit, durable: HashMap::new() }
     }
 
-    fn occupied(&self, app: &str) -> HashSet<String> {
+    fn occupied(&self, device: &str, app: &str) -> HashSet<String> {
         let now = timestamp();
         let mut seats = HashSet::new();
-        for (owner, report) in self.reports.iter().filter(|(key, _)| key[2] == app) {
+        for (owner, report) in self.reports.iter().filter(|(key, _)| key[1] == device && key[2] == app) {
             for holder in &report.holders {
                 if holder["status"] == "UNKNOWN" || holder["occupies"] == false {
                     continue;
@@ -60,7 +61,7 @@ impl Capacity {
                 }
             }
         }
-        for (id, claim) in self.claims.iter().filter(|(_, row)| row.owner[2] == app && row.expires > now) {
+        for (id, claim) in self.claims.iter().filter(|(_, row)| row.owner[1] == device && row.owner[2] == app && row.expires > now) {
             if let Some(thread) = address(&claim.binding) {
                 seats.insert(format!("session:{thread}"));
             } else {
@@ -70,10 +71,39 @@ impl Capacity {
         seats
     }
 
-    pub fn snapshot(&self, app: Option<&str>) -> Value {
+    pub fn set_durable(&mut self, rows: Vec<(String,String,String)>) {
+        self.durable.clear();
+        for (device,app,seat) in rows {
+            self.durable.entry((device,app)).or_default().insert(seat);
+        }
+    }
+
+    fn all_occupied(&self, device: &str, app: &str) -> HashSet<String> {
+        let mut occupied = self.occupied(device,app);
+        if let Some(durable) = self.durable.get(&(device.to_owned(),app.to_owned())) {
+            occupied.extend(durable.iter().cloned());
+        }
+        occupied
+    }
+
+    pub fn dispatch_constraints(&self) -> Value {
+        let domains: HashSet<_> = self.reports.keys().map(|key| (&key[1],&key[2]))
+            .chain(self.claims.values().map(|claim| (&claim.owner[1],&claim.owner[2]))).collect();
+        let mut occupied = Vec::new();
+        let mut incomplete = Vec::new();
+        for (device,app) in domains {
+            occupied.extend(self.occupied(device,app).into_iter().map(|seat| json!([device,app,seat])));
+            if self.reports.iter().any(|(owner, report)| owner[1] == *device && owner[2] == *app && !report.complete) {
+                incomplete.push(json!([device,app]));
+            }
+        }
+        json!({"occupied":occupied,"incomplete":incomplete})
+    }
+
+    pub fn snapshot(&self, device: &str, app: Option<&str>) -> Value {
         let rows: Vec<Value> = APPS.into_iter().filter(|id| app.is_none_or(|requested| *id == requested)).map(|id| {
-            let in_use = self.occupied(id).len() as u64;
-            let complete = self.reports.iter().filter(|(owner, _)| owner[2] == id).all(|(_, report)| report.complete);
+            let in_use = self.all_occupied(device,id).len() as u64;
+            let complete = self.reports.iter().filter(|(owner, _)| owner[1] == device && owner[2] == id).all(|(_, report)| report.complete);
             json!({"app":id,"limit":self.limit,"inUse":in_use,"available":self.limit.saturating_sub(in_use),"complete":complete})
         }).collect();
         json!({"capacity": rows})
@@ -95,7 +125,7 @@ impl Capacity {
             self.reports.insert(owner, Report { generation: generation.to_string(), revision, at,
                 holders: holders.clone(), waiters: waiters.clone(), complete });
         }
-        let mut response = self.snapshot(Some(&app));
+        let mut response = self.snapshot(auth.device_id,Some(&app));
         response["recorded"] = json!(recorded);
         Ok(response)
     }
@@ -121,8 +151,8 @@ impl Capacity {
             }
             "reserve" => {
                 let id = required(args, "waiter_id")?;
-                let active = self.occupied(app);
-                let sources: Vec<_> = self.reports.iter().filter(|(key, _)| key[2] == *app).collect();
+                let active = self.all_occupied(auth.device_id,app);
+                let sources: Vec<_> = self.reports.iter().filter(|(key, _)| key[1] == auth.device_id && key[2] == *app).collect();
                 let first = sources.iter().flat_map(|(scope, report)| report.waiters.iter().map(move |row| (scope, row)))
                     .min_by_key(|(_, row)| (row["order"].as_i64().unwrap_or_default(), string(row, "id")));
                 let binding = &args["native_ref"];
@@ -143,7 +173,7 @@ impl Capacity {
             }
             _ => return Err(Error::invalid("invalid_dispatch_claim")),
         };
-        reply["capacity"] = self.snapshot(Some(app))["capacity"].clone();
+        reply["capacity"] = self.snapshot(auth.device_id,Some(app))["capacity"].clone();
         self.replays.insert(key, (args.clone(), reply.clone()));
         Ok(reply)
     }

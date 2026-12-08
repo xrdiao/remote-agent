@@ -254,8 +254,8 @@ const readsInFlight = new Map();
 const waitingByDevice = new Map();
 let waiterCount = 0;
 
-async function pollTask(access, args, ms, signal, authorized) {
-  const key = access.device.id + '\0' + args.task_id;
+async function pollTask(access, args, ms, signal, authorized, readTask) {
+  const key = access.device.id + '\0' + (readTask ? 'rust\0' : '') + args.task_id;
   const count = waitingByDevice.get(access.device.id) || 0;
   if (count >= 4 || waiterCount >= 24) fail('task_poll_busy');
   waitingByDevice.set(access.device.id, count + 1);
@@ -268,7 +268,10 @@ async function pollTask(access, args, ms, signal, authorized) {
     if (!authorized()) fail('device_pairing_revoked');
   };
   try {
-    const { runTool } = await import('../../core/mcp.mjs');
+    if (!readTask) {
+      const { runTool } = await import('../../core/mcp.mjs');
+      readTask = () => runTool(access.device, access.scope, 'get_task', args);
+    }
     let snapshot;
     while (true) {
       recheck();
@@ -278,7 +281,7 @@ async function pollTask(access, args, ms, signal, authorized) {
       if (!pending) {
         if (readsInFlight.size >= 24 || [...readsInFlight.keys()].filter(value => value.startsWith(access.device.id + '\0')).length >= 4)
           fail('task_poll_busy');
-        const readOnce = runTool(access.device, access.scope, 'get_task', args);
+        const readOnce = readTask();
         pending = readOnce.finally(() => readsInFlight.delete(key));
         readsInFlight.set(key, pending);
       }
@@ -585,7 +588,7 @@ async function dispatchPairedPeer(access, tool, { action, params, computer_id },
 
 export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner, pairedHub, eventCall, authorizeBackground, canonicalInput,
   allowAction = () => true, describedTools = eventCall ? eventToolDefinitions : compactDefinitions,
-  loadTools = () => import('../../core/mcp.mjs'), onPreflightRejected, receiptTickets } = {}) {
+  loadTools = () => import('../../core/mcp.mjs'), onPreflightRejected, receiptTickets, taskPort } = {}) {
   let def, inputSchema, id, mayHaveReserved = false;
   try {
     const reading = name === 'ra_read';
@@ -618,6 +621,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     validateDetail(params);
     if (params.recovery_ticket !== undefined && params.write_ticket === undefined) fail('invalid_receipt_reference');
     if (delegatedWrite(action, params)) {
+      if (taskPort?.handles(action)) fail('kernel_unavailable');
       const cancel = action === 'cancel_task';
       if (cancel) checkArgs(def, { ...definitionArgs(def, params), operation_id: randomUUID() });
       else if (!validRouteTicket(params.write_ticket) ||
@@ -650,6 +654,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     }
     if (action === 'operation_status' && (params.issue_receipt_ticket !== undefined ||
         params.issue_cancel_ticket !== undefined || params.receipt_ticket !== undefined || params.prepare_write !== undefined)) {
+      if (taskPort?.handles(action)) fail('kernel_unavailable');
       checkArgs(def, params);
       if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
       if (params.issue_receipt_ticket === true || params.issue_cancel_ticket === true || params.prepare_write !== undefined) {
@@ -742,12 +747,15 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       args.verification = Object.fromEntries(Object.entries(args.verification).sort(([a], [b]) => a.localeCompare(b)));
     if (!reading) args.operation_id = randomUUID();
     if (!authorized()) fail('device_pairing_revoked');
-    const tools = ms ? null : await loadTools();
+    const rust = taskPort?.handles(action);
+    const tools = ms || rust ? null : await loadTools();
     if (action === 'submit_task') {
       const missing = ['app', 'project_path'].filter(key => !Object.hasOwn(args, key));
       if (missing.length) {
         if (!params.continue_task_id) fail('missing_required_argument', missing);
-        const defaults = tools.taskContinuationDefaults(access.device, params.continue_task_id);
+        const defaults = rust
+          ? await taskPort.continuationDefaults(access, params.continue_task_id, { signal, authorized, operationOwner })
+          : tools.taskContinuationDefaults(access.device, params.continue_task_id);
         args = definitionArgs(def, { ...defaults, ...args });
       }
     }
@@ -756,21 +764,21 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (!authorized()) fail('device_pairing_revoked');
     const options = { compact: true, publicCall: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
       controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall, authorizeBackground };
-    if (action === 'operation_status' && clientRequestId !== undefined) {
+    if (!rust && action === 'operation_status' && clientRequestId !== undefined) {
       if (!isReceiptAction(args.action) || !access.client) fail('invalid_receipt_reference');
       args.operation_id = lookupOperationId(access, args.action, clientRequestId);
       options.receiptAction = args.action;
       delete args.action;
       delete args.client_request_id;
     }
-    if (action === 'submit_task') options.taskRoute = tools.prepareTaskInput(args, options);
+    if (!rust && action === 'submit_task') options.taskRoute = tools.prepareTaskInput(args, options);
     if (action === 'transfer_file') {
       const transfer = await import('../../http/transfer/agent.mjs');
       options.transferIntent = await transfer.prepareAgentTransfer({ device: access.device, pairedHub, args, authorized, signal });
     }
     if (canonicalInput && canonicalInput !== forwardedControlIdentity(action, params, options.transferIntent, args))
       fail('workspace_authorization_changed');
-    if (!reading) {
+    if (!reading && !rust) {
       if (routedWriteActions.has(action)) options.routedIntent = preparedIntent(action, params);
       mayHaveReserved = true;
       args.operation_id = id = settingBinding?.id ?? reserveRequestId(access, action, clientRequestId, args, options);
@@ -785,8 +793,15 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
         if (!authorized()) fail('device_pairing_revoked');
       }
     }
-    result ??= ms ? await pollTask(access, args, ms, signal, authorized)
-      : await tools.runTool(access.device, access.scope, action, args, options);
+    if (rust) {
+      const run = () => taskPort.run(access, action, args, options);
+      if (!reading) mayHaveReserved = true;
+      result = ms ? await pollTask(access, args, ms, signal, authorized, run) : await run();
+      if (!reading) id = result.id;
+    } else {
+      result ??= ms ? await pollTask(access, args, ms, signal, authorized)
+        : await tools.runTool(access.device, access.scope, action, args, options);
+    }
     if (reading) {
       if (action === 'operation_status') return toolResult(presentReceipt(safeReceipt(result), params.detail));
       if (['get_task', 'read_task_output'].includes(action)) return respond(safeReceipt(result));
@@ -796,7 +811,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       }
       return respond(result);
     }
-    if (clientRequestId) {
+    if (!rust && clientRequestId) {
       try { archiveRequestKey(requestKeyDigest(access, action, clientRequestId), result); }
       catch (error) { console.error('[ra-mcp] request binding archive', id, error.code || 'archive_failed'); }
     }

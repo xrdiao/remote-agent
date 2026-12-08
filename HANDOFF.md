@@ -1,5 +1,11 @@
 # Remote Agent 当前交接
 
+## Core 统一 · Rust 持久调度与 MCP 接入续做
+
+Rust 的 Task、请求键和排队意图同事务写入 SQLite。进程重启后保留原 ID，自动观察在途任务并补位，支持排队取消和已确认终态的新重试。共享席位采样合并持久任务与外部报告。lihe 隔离真实 Codex 自动复用同一会话，原生 ACK 后 SIGKILL 约 242 ms 由宿主自动恢复，查回同一个原生消息。
+
+隔离 MCP v3 HTTP 已接入 Rust。lihe 的 Codex、Cursor、Devin 与 NUC 的 Claude Haiku、AGY 已通过真实提交、原回执重放、任务读回、列表和输出。两台正式仍为 JS。Rust 生产 daemon 接线、PWA/Fusion/Peer/工作区 API、跨入口回执票据和同口径性能验收仍待完成。详见 [Core 统一](docs/refactor/core-unify.md)。
+
 ## Core 统一 · 第一步：单进程正式验收收尾
 
 2026-12-08（UTC+8），lihe 与 NUC 正式运行 `aa3c37e7cfc0e96b0c3e243237857695a501e76d`，产品 SHA-256 `a1df2140bfb5663d7331f25919e50527e4ad8e2a08139acac6ec27d98002978c`。lihe 10:49:07、NUC 10:54:54 由 `ra-kernel.service` 接管 3939。两台的正式 MCP 执行与原回执读回、PWA 配对与签名会话列表均通过。冻结分支为 `refactor/kernel-monolith`。

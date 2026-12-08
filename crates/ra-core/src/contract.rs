@@ -30,7 +30,8 @@ pub fn task_phase(row: &Value) -> &'static str {
         "WAITING" => "waiting",
         "ACKNOWLEDGED" if row["native_queued"] == true => "native_queued",
         "RUNNING" | "ACKNOWLEDGED" => "executing",
-        "QUEUED" if row.get("dispatch_intent").is_some_and(|value| !value.is_null()) => "awaiting_dispatch",
+        "QUEUED" if row["rust_dispatch"].is_object()
+            || row.get("dispatch_intent").is_some_and(|value| !value.is_null()) => "awaiting_dispatch",
         "QUEUED" => "awaiting_start",
         _ => "dispatching",
     }
@@ -98,11 +99,31 @@ pub fn receipt_result(task: &Value) -> Value {
     let mut result = task.clone();
     if let Some(row) = result.as_object_mut() {
         for key in ["prompt", "native_submission", "codex_submit", "approval_native_command",
-            "exclusive_approval_client", "dispatch_intent", "routing_settings", "outbound_events"] {
+            "exclusive_approval_client", "dispatch_intent", "rust_dispatch", "routing_settings", "outbound_events"] {
             row.remove(key);
         }
     }
     result
+}
+
+pub fn mcp_task_row(row: &Value, archived: bool) -> Value {
+    let mut result = receipt_result(row);
+    if archived { result["archived"] = json!(true); }
+    if task_phase(row) == "awaiting_dispatch" { result["rust_awaiting_dispatch"] = json!(true); }
+    result
+}
+
+pub fn mcp_operation_row(row: &Value) -> Value {
+    let mut reply = json!({});
+    for key in ["id","name","state","at","completedAt","device","task_id","error",
+        "hint","result","original_receipt","observed_receipt"] {
+        if let Some(value) = row.get(key) { reply[key] = value.clone(); }
+    }
+    if string(row,"state") == Some("STARTED") {
+        reply["state"] = json!("UNKNOWN");
+        reply["error"] = json!("unconfirmed_outcome");
+    }
+    reply
 }
 
 pub fn operation_view(row: &Value, authority: Authority<'_>, request_id: Option<&str>) -> Result<Value> {

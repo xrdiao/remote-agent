@@ -28,3 +28,10 @@ export function openExecutionCore(dataDir, { computerId, sessions, agents, openC
 }
 
 export { connectNativeTaskSignals } from './native-task-signals.mjs';
+
+export async function openConfiguredExecutionCore(dataDir, { core_impl = 'js', ...options } = {}) {
+  if (core_impl === 'js') return openExecutionCore(dataDir, options);
+  if (core_impl !== 'rust') throw Error('invalid_core_implementation');
+  const { startRustExecutionCore } = await import('./rust-runtime.mjs');
+  return startRustExecutionCore(dataDir, options);
+}

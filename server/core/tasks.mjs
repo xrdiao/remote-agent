@@ -336,7 +336,7 @@ function taskNextAction(row, waitingReason, nativeObservedAt) {
       next_action: recovery.status === 'native_check_possible' ? 'get_task' : 'review_unconfirmed_task' };
   }
   if (row.state === 'QUEUED') {
-    if (row.dispatch_intent) return { waiting_reason: waitingReason || (waitsForIdleQueue(row) && row.note === idleQueueWait
+    if (row.dispatch_intent || row.rust_dispatch || row.rust_awaiting_dispatch) return { waiting_reason: waitingReason || (waitsForIdleQueue(row) && row.note === idleQueueWait
       ? idleQueueWait : 'automatic_dispatch_pending'), next_action: 'await_automatic_dispatch' };
     if (waitingReason) return { waiting_reason: waitingReason, next_action: 'review_dispatch_capacity' };
     return { waiting_reason: 'start_required', next_action: 'review_staged_task' };
@@ -354,9 +354,10 @@ function taskNextAction(row, waitingReason, nativeObservedAt) {
   return { next_action: 'get_task' };
 }
 function publicTask(row, { waitingReason, nativeObservedAt } = {}) {
-  const {prompt,native_submission,codex_submit,approval_native_command,automatic_route,routing_settings,event_approval_keys,dispatch_intent,desktop_callback,outbound_events,pending_continuation,route_diagnostic,unknown_settlement,exclusive_approval_client, ...rest}=row;
+  const {prompt='',native_submission,codex_submit,approval_native_command,automatic_route,routing_settings,event_approval_keys,dispatch_intent,rust_dispatch,rust_native_checkpoint,rust_awaiting_dispatch,desktop_callback,outbound_events,pending_continuation,route_diagnostic,unknown_settlement,exclusive_approval_client, ...rest}=row;
   const route = taskTransport(agentDefinitions[row.app]?.task, row.window_id, row.thread_id);
-  return {...rest, phase: ledgerTaskPhase(row), ...(route && { transport: route.transportId }),...(dispatch_intent ? {dispatch_operation_id:dispatch_intent.operation_id} : {}),
+  const phase = row.state === 'QUEUED' && (rust_dispatch || rust_awaiting_dispatch) ? 'awaiting_dispatch' : ledgerTaskPhase(row);
+  return {...rest, phase, ...(route && { transport: route.transportId }),...(dispatch_intent ? {dispatch_operation_id:dispatch_intent.operation_id} : {}),
     ...(exclusive_approval_client ? {exclusive_approval:true} : {}),
     ...(row.state === 'UNKNOWN' && { unknown_origin: describeUnknown(row) }),
     prompt_preview:limit(prompt,700),prompt_sha256:crypto.createHash('sha256').update(prompt).digest('hex'),
@@ -717,12 +718,19 @@ export function listTasks(device, options) {
 }
 const archivedTask = row => ({ ...publicTask(row), archived: true, state_source: 'task_archive',
   fresh: false, recovery: unknownRecovery(row, true), next_action: 'review_archived_task' });
+export function storedTaskView(row, archived = Boolean(row.archived)) {
+  return archived ? archivedTask(row) : publicTask(row);
+}
 export function getStoredTask(device, id) {
   const { row, archived } = lookup(device, id);
-  return archived ? archivedTask(row) : publicTask(row);
+  return storedTaskView(row, archived);
 }
 export function readStoredTaskOutput(device, { task_id, if_version }) {
   const { row, archived } = lookup(device, task_id);
+  return storedTaskOutput(row, if_version, archived);
+}
+export function storedTaskOutput(row, if_version, archived = Boolean(row.archived)) {
+  const { task_id } = row;
   const { app, state, updated, native_error } = row;
   const progress = row.progress || '', output = row.output || '';
   const version = crypto.createHash('sha256').update(JSON.stringify([task_id, progress, output])).digest('hex');
@@ -740,6 +748,9 @@ export function taskOutputPreview(device, task) {
   if (!['COMPLETED', 'FAILED', 'CANCELLED'].includes(task.state)) return undefined;
   const output = readStoredTaskOutput(device, task);
   if (task.state !== output.state || task.updated !== output.updated || (task.output || '') !== output.output) return undefined;
+  return outputPreview(output);
+}
+export function outputPreview(output) {
   const bytes = Buffer.from(output.output);
   const truncated = bytes.length > 1536;
   return { version: output.version, available: bytes.length > 0,

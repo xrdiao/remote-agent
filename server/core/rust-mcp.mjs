@@ -1,0 +1,101 @@
+import { localFilePath } from '../../lib/platform.mjs';
+import { workspaceAllowsSession } from '../agent/task-workspace.mjs';
+import { outputPreview, storedTaskOutput, storedTaskView } from './tasks.mjs';
+
+const actions = new Set(['submit_task','get_task','list_tasks','read_task_output','operation_status',
+  'approve_task','cancel_task','retry_task']);
+
+function projectTask(row, preview = false) {
+  if (!workspaceAllowsSession({ workspace: row?.project })) throw Error('task_not_found');
+  const task = storedTaskView(row);
+  if (!preview || !['COMPLETED','FAILED','CANCELLED'].includes(task.state)) return task;
+  const output_preview = outputPreview(storedTaskOutput(row));
+  const complete = output_preview.available && !output_preview.truncated && !output_preview.stored_at_limit;
+  return { ...task, output_preview, ...(task.next_action === 'verify_task_output' &&
+    { next_action: complete ? 'verify_included_output' : 'read_task_output' }) };
+}
+
+export function createRustMcpTaskPort(runtime, computerId) {
+  if (!runtime || typeof runtime.request !== 'function' || typeof computerId !== 'function')
+    throw Error('invalid_rust_mcp_task_port');
+
+  function request(access, action, data, options) {
+    if (options.signal?.aborted || options.authorized?.() === false) throw Error('device_pairing_revoked');
+    if (options.operationOwner || !access.client) throw Error('operation_not_found');
+    const computer_id = computerId();
+    return runtime.request(action, { ...data, authority: {
+      action, computer_id, authorization_ref: 'mcp-oauth', principal_id: access.client, device_id: access.device.id,
+    } });
+  }
+
+  const readRow = async (access, id, options, observe) => {
+    const params = { task_id: id, mcp_v3: true, observe: false };
+    const { task } = await request(access, 'get_task', params, options);
+    if (!workspaceAllowsSession({ workspace: task?.project })) throw Error('task_not_found');
+    if (!observe) return task;
+    const observed = await request(access, 'get_task', { ...params, observe: true }, options);
+    return observed.task;
+  };
+
+  async function receipt(access, ref, options, writing = false) {
+    let observed;
+    try { observed = await request(access, 'operation_status', { ...ref, mcp_v3: true }, options); }
+    catch (error) {
+      if (writing && error.code === 'kernel_unavailable') error.retry = 'query_original';
+      throw error;
+    }
+    const { operation, current_task } = observed;
+    const projected = current_task && projectTask(current_task, !writing);
+    const result = operation.result?.task_id
+      ? projectTask({ ...current_task, ...operation.result })
+      : writing && projected ? projected : operation.result;
+    return { ...operation, computer_id: computerId(), device_id: access.device.id,
+      ...(result !== undefined && { result }),
+      ...(!writing && projected && { current_task: projected }) };
+  }
+
+  return {
+    handles(action) { return actions.has(action); },
+    async continuationDefaults(access, taskId, options) {
+      const task = await readRow(access, taskId, options, false);
+      return { app: task.app, project_path: task.project };
+    },
+    async run(access, action, input, options) {
+      if (action === 'get_task') return projectTask(await readRow(access, input.task_id, options, true), true);
+      if (action === 'read_task_output') return storedTaskOutput(
+        await readRow(access, input.task_id, options, false), input.if_version);
+      if (action === 'list_tasks') {
+        const { state, include_capacity, ...filters } = input;
+        const { tasks, ...page } = await request(access, action, {
+          ...filters, ...(filters.project_path && { project_path: localFilePath(filters.project_path) }),
+          order: filters.order ?? 'attention', legacy_state: state, include_capacity: include_capacity !== false, mcp_v3: true,
+        }, options);
+        return { ...page, tasks: tasks.map(row => projectTask(row)) };
+      }
+      if (action === 'operation_status') {
+        const { action: name, operation_id, client_request_id } = input;
+        return receipt(access, client_request_id ? { action: name, client_request_id } : { operation_id }, options);
+      }
+      const { operation_id, window_id, thread_id, transport, request_id, answers_json, ...args } = input;
+      if (['submit_task','retry_task'].includes(action) && options.authorizeBackground?.() === false)
+        throw Error('durable_dispatch_not_authorized');
+      if (action === 'submit_task') {
+        args.project_path = localFilePath(args.project_path);
+        if (!workspaceAllowsSession({ workspace: args.project_path })) throw Error('task_project_outside_paired_root');
+        args.session_policy = options.sessionPolicy;
+        if (options.continuation) args.continue_task_id = options.continuation;
+        if (thread_id) args.native_ref = { app: args.app, project_path: args.project_path,
+          window_id: window_id || '', thread_id, transport };
+        else if (window_id === 'backend') args.session_policy = 'new';
+      } else {
+        await readRow(access, args.task_id, options, false);
+      }
+      if (action === 'approve_task') {
+        args.native_request_id = request_id;
+        if (answers_json !== undefined) args.answers = JSON.parse(answers_json);
+      }
+      const response = await request(access, action, { ...args, client_request_id: options.clientRequestId }, options);
+      return receipt(access, { operation_id: response.operation.operation_id }, options, true);
+    },
+  };
+}

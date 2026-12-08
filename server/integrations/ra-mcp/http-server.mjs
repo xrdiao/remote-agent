@@ -196,7 +196,7 @@ function observeTransport(transport,t,workTrace) {
 }
 export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(publicUrl),
   events, phoneEnabled = false, definitions = relayToolDefinitions(Boolean(events?.callTool), phoneEnabled),
-  dispatch = dispatchCompact, diagnostics = true, getPairedHub } = {}) {
+  dispatch = dispatchCompact, diagnostics = true, getPairedHub, taskPort } = {}) {
   const beginTrace=diagnostics ? connectionDiagnostics() : () => null;
   const workDiagnostics=workEventsDiagnostics();
   const catalog = catalogForTools(definitions);
@@ -270,7 +270,7 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
       const signal = AbortSignal.any([cancellation.signal, context.signal]);
       const stillAuthorized = () => !signal.aborted && authorized();
       const result = await dispatch(access,name,args,{
-        signal, authorized, authorizeBackground, describedTools: definitions, receiptTickets,
+        signal, authorized, authorizeBackground, describedTools: definitions, receiptTickets, taskPort,
         eventCall: events?.callTool && ((action, params) => events.callTool(action, params, access, stillAuthorized, signal)),
         pairedHub: getPairedHub?.(),
       });

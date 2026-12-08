@@ -115,3 +115,13 @@ Rust 待补的上线条件包括 Node 生产 `core_impl` 选择及生命周期�
 | 正式上线范围确认 | 本节所在提交 | 两台保持 JS，Rust 正式上线验收待完成 |
 
 最终核对两台的 3939 返回 `{"self":true}`，systemd 为 active、重启计数为 0、正式源码目录为干净的 `2b01499d`。全量回归 878 项通过，原测试无删减，七项静态检查通过。阶段二上线快照可供恢复。恢复单进程旧版前必须对齐当前 SQLite 与旧数据，否则可能丢失操作幂等键。Rust 隔离测试已验证 JS 可读回原 Operation 和任务，正式的 Rust 切换尚未发生。
+
+## Rust 续做 · 调度、宿主恢复与本地 MCP
+
+候选从 `7fbc294d` 继续。产品 SHA-256 为 `662fad060e4521eccc41d218cd51274fd53c48129f3520c2cc1f0f056f091415`。Rust 同事务受理 Task、Operation、请求键和排队意图；领取席位时把原 Task 切到派发态并保存派发边界。设备及应用独立计数，外部来源报告和 Rust 持久任务按会话去重。后台观察释放席位并补派；重启后恢复待派项。已取消的等待项禁止出队，已确认 FAILED/CANCELLED 可用新请求键重试，UNKNOWN 继续沿原回执核对。原生空闲会话复用调用既有 Driver 选择策略，Rust 在发送前核对会话占用。
+
+Node 的执行核心生命周期入口支持在隔离场景选择 `core_impl=rust`。宿主校验 SQLite 单写，监督 Rust 子进程，子进程死亡后重新拉起，提交结果不确定时返回按原请求键查询。隔离真实 Codex 强杀后约 242 ms 自动启动，原 Task、Operation、原生消息均保持。另一次 Codex 用例按项目及模型自动复用，两个意图的原生消息不同，重复请求读回原操作。正式 daemon 的五路切换尚待接线。
+
+本地 MCP v3 在隔离 HTTP 服务上接入 Rust，继续使用 OAuth、参数校验和 v3 结果投影。提交、读 Task、列表、读输出、查询原回执和任务控制现已具备端口。跨入口执行及回执票据仍待接入。lihe 的 Codex、Cursor、Devin 与 NUC 的 Claude Haiku、AGY 均用真实 Driver 通过提交、列表、内容读回和原回执重放。Cursor、Devin、AGY 使用隔离原生默认模型。NUC 候选最初因隔离包缺少依赖启动失败，补齐后发现无窗口 Driver 的空窗口 ID 表示不一致，导致有效原生 ACK 被拒绝。统一空窗口投影后，两项独立新请求通过，旧不确定请求未重发。原始日志和 JSON 分别在两台各自的 `_shots/core-unify/rust-native-{lihe,nuc}-*`。
+
+新增 HTTP 夹具、排队重启与共享席位验证，并保留回执前强杀用例。启动测试入口为 `RA_RUST_CORE_BIN=/path/to/ra-core node --test test/contract/rust-{queue,recovery,mcp}.test.mjs`。双方共享契约各 8 项，选定 13 个观察差分为 0。夹具指标只覆盖契约小样本。正式等效的五入口端到端、提交与列表 P95、两个进程合计空闲 RSS、Windows named pipe 实机以及 lihe 正式切换和回滚均未签收。

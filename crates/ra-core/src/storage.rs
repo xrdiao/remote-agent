@@ -1,4 +1,4 @@
-use crate::contract::{operation_view, task_phase, task_state, task_view, valid_scope};
+use crate::contract::{mcp_operation_row, mcp_task_row, operation_view, task_phase, task_state, task_view, valid_scope};
 use crate::error::{Error, Result};
 use crate::wire::{Authority, hash, request_key, required, string, timestamp};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -92,6 +92,7 @@ impl Ledger {
 
     pub fn get_task(&self, auth: Authority<'_>, args: &Value) -> Result<Value> {
         let (row, archived) = row_task(&self.db, auth, required(args, "task_id")?)?;
+        if args["mcp_v3"] == true { return Ok(json!({"task":mcp_task_row(&row,archived)})); }
         Ok(json!({"task": task_view(&row, archived, auth)?}))
     }
 
@@ -147,7 +148,16 @@ impl Ledger {
             let phase = task_phase(row);
             counts[phase] = json!(counts[phase].as_u64().unwrap_or_default() + 1);
         }
-        let rows = tasks[offset..end].iter().map(|row| task_view(row, false, auth)).collect::<Result<Vec<_>>>()?;
+        let rows = tasks[offset..end].iter().map(|row| {
+            if args["mcp_v3"] == true {
+                let mut projection = mcp_task_row(row,false);
+                if let Some(fields) = projection.as_object_mut() {
+                    fields.remove("output");
+                    fields.remove("progress");
+                }
+                Ok(projection)
+            } else { task_view(row,false,auth) }
+        }).collect::<Result<Vec<_>>>()?;
         Ok(json!({
             "tasks": rows, "next_cursor": (end < count).then(|| format!("{end}.{cursor_id}")), "matched": count,
             "active": counts["executing"].as_u64().unwrap_or_default() + counts["waiting"].as_u64().unwrap_or_default(),
@@ -175,6 +185,17 @@ impl Ledger {
             }
             _ => return Err(Error::invalid("invalid_receipt_reference")),
         };
+        if args["mcp_v3"] == true {
+            let mut output = json!({"operation":mcp_operation_row(&row)});
+            if let Some(id) = string(&row,"task_id") {
+                match row_task(&self.db,auth,id) {
+                    Ok((task, archived)) => output["current_task"] = mcp_task_row(&task,archived),
+                    Err(error) if error.code == "task_not_found" && auth.workspace_scope.is_none() => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            return Ok(output);
+        }
         let mut output = json!({"operation": operation_view(&row, auth, request)?});
         if let Some(task) = task_result(&self.db, auth, &row)? { output["current_task"] = task; }
         Ok(output)
@@ -207,6 +228,17 @@ impl Ledger {
         let at = timestamp();
         task["state"] = json!("CANCELLED");
         task["updated"] = json!(at);
+        if task["rust_dispatch"].is_object() {
+            let submit_id = required(&task,"operation_id")?;
+            let affected = tx.execute(
+                "UPDATE operations SET state='CANCELLED',payload=json_set(payload,
+                     '$.state','CANCELLED','$.completedAt',?2)
+                 WHERE id=?1 AND state='QUEUED' AND json_extract(payload,'$.task_id')=?3
+                   AND json_extract(payload,'$.rust_managed')=1", params![submit_id,at,id]
+            )?;
+            if affected != 1 { return Err(Error::unknown()); }
+            if let Some(row) = task.as_object_mut() { row.remove("rust_dispatch"); }
+        }
         let operation = json!({
             "id": op_id, "name":"cancel_task", "device":auth.device_id, "controller_client":auth.principal_id,
             "state":"CANCELLED", "at":at, "completedAt":at, "task_id":id,
@@ -380,3 +412,7 @@ pub use submission::Submit;
 #[path = "control.rs"]
 mod control;
 pub use control::Control;
+
+#[path = "schedule.rs"]
+mod schedule;
+pub use schedule::Dispatch;
