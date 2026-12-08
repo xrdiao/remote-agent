@@ -8,6 +8,7 @@ import { publishWindowsMcpFile, windowsMcpPath } from '../integrations/ra-mcp/pl
 import { windowsFileOperation, windowsFileRoot } from '../integrations/ra-mcp/platform/windows-secure-files.mjs';
 import { workspaceIsRestricted, workspaceRoot } from '../integrations/ra-mcp/workspace.mjs';
 import { checkArgs } from '../integrations/ra-mcp/schemas.mjs';
+import { patchWorkspaceFile } from '../integrations/ra-mcp/file-patch.mjs';
 import { grepWorkspaceFiles, readWorkspaceFile } from '../integrations/ra-mcp/file-reads.mjs';
 import { publicErrorCode } from '../integrations/ra-mcp/errors.mjs';
 import { controlLogEntry, controlLogOutcome } from '../control-log.mjs';
@@ -16,8 +17,8 @@ import { getValidDevice, operationFence, operationMatches, operationReceipt, rea
   writeCurrentOperation as persist, persistOperationOutcome } from './operation-receipt.mjs';
 
 export const hostActions = new Set(['list_devices', 'list_files', 'read_file', 'grep_files',
-  'create_file', 'save_file', 'run_command', 'transfer_file', 'manage_transfer']);
-const receiptActions = new Set(['create_file', 'save_file', 'run_command', 'transfer_file', 'manage_transfer']);
+  'create_file', 'save_file', 'patch_file', 'run_command', 'transfer_file', 'manage_transfer']);
+const receiptActions = new Set(['create_file', 'save_file', 'patch_file', 'run_command', 'transfer_file', 'manage_transfer']);
 const filePath = process.platform === 'win32' ? windowsMcpPath : input => input;
 const publishFile = process.platform === 'win32' ? publishWindowsMcpFile : undefined;
 
@@ -180,6 +181,7 @@ async function exec(device, name, args, options, runCommand) {
     ? windowsFileOperation('list',windowsFileRoot(),filePath(args.path)) : local.listFiles(workspaceRoot(),filePath(args.path));
   if(name==='read_file')return readWorkspaceFile(args);
   if(name==='grep_files')return grepWorkspaceFiles(args, options?.signal);
+  if (name === 'patch_file') return mutate(() => patchWorkspaceFile(args));
   if(name==='save_file'||name==='create_file')
     return mutate(()=>process.platform === 'win32'
       ? windowsFileOperation(name==='save_file'?'save':'create',windowsFileRoot(),filePath(args.path),args.content,

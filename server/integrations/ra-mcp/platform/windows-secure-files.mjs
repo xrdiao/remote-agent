@@ -94,7 +94,7 @@ export class WindowsFileAccess {
     if (Buffer.byteLength(frame) > maxFrame) return Promise.reject(fail('invalid_or_oversized_utf8', 413));
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.close(), 15000);
-      this.requests.set(id, { resolve, reject, timer, writing: command.action === 'create' || command.action === 'save' });
+      this.requests.set(id, { resolve, reject, timer, writing: ['create', 'save', 'patch'].includes(command.action) });
       try { this.child.stdin.write(frame, error => { if (error) this.close(); }); }
       catch { this.close(); }
     });

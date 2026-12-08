@@ -32,8 +32,8 @@ export function readFile(root,input,max=MAX_TEXT) {
   const r=readTextBytes(resolve(root,input),max);
   return {path:input,text:r.text,size:r.bytes.length,sha256:r.sha256};
 }
-export function writeFile(root, input, text, expected, publishFile) {
+export function writeFile(root, input, text, expected, publishFile, max = MAX_TEXT) {
   const creating = expected === undefined;
   return { path: input, ...writeVersionedText(() => resolve(root, input, creating), text,
-    { expected, max: MAX_TEXT, creating, publishFile }) };
+    { expected, max, creating, publishFile }) };
 }

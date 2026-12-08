@@ -83,12 +83,12 @@ function toolDefinitions(topology, includeEvents = false, includePhones = topolo
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
     const summary = readOnlyHint
       ? 'read_file(path) returns sha256; grep_files(path,pattern); get_task(task_id) returns status and output preview; operation_status(operation_id or action+client_request_id) recovers a receipt. list_tasks filters by project_path, app and state. Query list_app_capabilities(app) for readiness and slots. describe(action) for details.'
-      : 'Writes require client_request_id. save_file(path,content,expected_sha256) uses the hash from read_file. create_file(path,content) is exclusive. run_command(cwd,command) gets output. submit_task(prompt,app,project_path) submits, or use continue_task_id in place of app and project_path. approve_task(task_id,request_id,kind,decision or answers_json). transfer_file(source_computer_id,source_path,destination_path) copies to this target. Recover uncertain writes by original ID.';
+      : 'Writes require client_request_id. patch_file(path,old_text,new_text,expected_sha256) and save_file use the hash from read_file. create_file(path,content) is exclusive. run_command(cwd,command) gets output. submit_task(prompt,app,project_path) submits, or use continue_task_id in place of app and project_path. approve_task(task_id,request_id,kind,decision or answers_json). transfer_file(source_computer_id,source_path,destination_path) copies to this target. Recover uncertain writes by original ID.';
     return {
       name: readOnlyHint ? 'ra_read' : 'ra_control',
       description: addressing[topology].guidance + ' ' + (hostActions
         ? readOnlyHint ? 'Read files and host resources. Recover original receipts with operation_status. Describe supported actions.'
-          : 'Create and save files, run a short command, or transfer bytes to this computer. Writes require a stable client_request_id.'
+          : 'Create, patch and save files, run a short command, or transfer bytes to this computer. Writes require a stable client_request_id.'
         : summary),
       securitySchemes,
       _meta: { securitySchemes },
@@ -143,6 +143,8 @@ const quickCalls = [
   ['Check native readiness, submission modes and available slots', 'list_app_capabilities'],
   ['Find matching lines', 'grep_files', { path: '.', pattern: '<search text>', max_matches: 20 }],
   ['Read inclusive lines. Repeat with if_sha256 to skip unchanged text', 'read_file', { path: 'README.md', start_line: 1, end_line: 40 }],
+  ['Replace an exact text occurrence', 'patch_file', { path: '<file path>', old_text: '<existing text>',
+    new_text: '<replacement text>', expected_sha256: '<SHA-256 from read_file>', client_request_id: '<new stable request ID>' }],
   ['Save a verified edit', 'save_file', { path: '<file path>', content: '<new text>',
     expected_sha256: '<sha256 from read_file>', client_request_id: '<stable write ID>' }],
   ['Copy bytes directly from an authorized peer to this Relay', 'transfer_file',
@@ -496,7 +498,7 @@ function candidateReferences(code, candidates) {
     .map(({ app, window_id, thread_id }) => ({ app, window_id, thread_id })) };
 }
 
-const workspaceFileActions = new Set(['list_files', 'read_file', 'grep_files', 'create_file', 'save_file']);
+const workspaceFileActions = new Set(['list_files', 'read_file', 'grep_files', 'create_file', 'save_file', 'patch_file']);
 const filePathErrors = new Set(['invalid_path', 'relative_path_required', 'workspace_escape', 'path_not_found']);
 function workspaceHint(action, code) {
   if (workspaceFileActions.has(action) && filePathErrors.has(code))
@@ -509,6 +511,8 @@ function workspaceHint(action, code) {
 function recoveryHint(code) {
   if (code === 'expected_sha256_mismatch' || code === 'file_changed_before_write')
     return 'Read the current file and compare it with your intended edit. A new write requires a reviewed version.';
+  if (code === 'patch_text_not_found') return 'Read the current lines and copy old_text exactly, including line endings.';
+  if (code === 'patch_text_ambiguous') return 'Include more surrounding text in old_text to identify one occurrence.';
   if (code === 'history_cursor_expired' || code === 'native_history_cursor_invalid')
     return 'Read the latest page again without the history cursor.';
   if (['hub_unavailable', 'hub_offline', 'hub_local_authorization_required', 'peer_grant_required'].includes(code))
@@ -828,7 +832,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     }
     const failed = ['FAILED', 'UNKNOWN', 'BLOCKED'].includes(result.state);
     const response = presentReceipt(safeReceipt(result), params.detail);
-    if (action === 'save_file' && ['expected_sha256_mismatch', 'file_changed_before_write'].includes(result.error))
+    if (['save_file', 'patch_file'].includes(action) && ['expected_sha256_mismatch', 'file_changed_before_write'].includes(result.error))
       response.next_call = { name: 'ra_read', arguments: { action: 'read_file', params: { path: args.path } } };
     if (action === 'set_session_setting' && result.state === 'FAILED') {
       if (sessionAddressErrors.has(result.error) || result.error === 'native_setting_not_available')

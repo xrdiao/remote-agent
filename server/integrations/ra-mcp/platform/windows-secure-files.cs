@@ -4,13 +4,14 @@ using System.Text;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using Microsoft.Win32.SafeHandles;
 
 // One relay-owned child, private stdin/stdout only. No listeners, shell commands or path-based child I/O.
 internal static class WindowsSecureFiles {
-    const int MaxText = 256 * 1024, MaxLine = 2 * 1024 * 1024;
+    const int MaxText = 256 * 1024, MaxPatchText = 8 * 1024 * 1024, MaxLine = 2 * 1024 * 1024;
     const uint DirectoryAccess = 0x100081, FileReadAccess = 0x100081, TempAccess = 0x110183;
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = MaxLine, RecursionLimit = 16 };
@@ -76,7 +77,7 @@ internal static class WindowsSecureFiles {
         if (Info(h).Volume != RootInfo.Volume || !(p.Equals(RootPath, StringComparison.OrdinalIgnoreCase)
             || p.StartsWith(RootPath + "\\", StringComparison.OrdinalIgnoreCase))) throw new ToolError("workspace_escape");
     }
-    static SafeFileHandle Relative(SafeFileHandle parent, string name, bool directory, bool create = false) {
+    static SafeFileHandle Relative(SafeFileHandle parent, string name, bool directory, bool create = false, uint extraAccess = 0) {
         IntPtr text = Marshal.StringToHGlobalUni(name), pointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UnicodeString)));
         try {
             var u = new UnicodeString { Length = (ushort)(name.Length * 2), MaximumLength = (ushort)(name.Length * 2 + 2), Buffer = text };
@@ -85,7 +86,7 @@ internal static class WindowsSecureFiles {
             SafeFileHandle h; IoStatus io;
             // No FILE_SHARE_DELETE: ancestors cannot move. Directory WRITE sharing is required by NT rename.
             // Reparse changes on a pinned directory make relative opens fail, rather than follow its new target.
-            int status = NtCreateFile(out h, directory ? DirectoryAccess : create ? TempAccess : FileReadAccess,
+            int status = NtCreateFile(out h, (directory ? DirectoryAccess : create ? TempAccess : FileReadAccess) | extraAccess,
                 ref oa, out io, IntPtr.Zero, 0, directory ? 3u : create ? 0u : 1u, create ? 2u : 1u,
                 0x200020u | (directory ? 1u : 0x40u), IntPtr.Zero, 0);
             if (status < 0) { if (h != null) h.Dispose(); throw WinError(RtlNtStatusToDosError(status)); }
@@ -127,9 +128,9 @@ internal static class WindowsSecureFiles {
         }
         public void Dispose() { for (int i = handles.Count - 1; i >= 0; i--) handles[i].Dispose(); handles.Clear(); }
     }
-    sealed class ReadResult { public byte[] Bytes; public string Text, Sha; public FileInfo Info; }
+    sealed class ReadResult { public byte[] Bytes; public string Text, Sha; public FileInfo Info; public FileSecurity Security; }
     static string Sha(byte[] bytes) { using (var hash = SHA256.Create()) return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant(); }
-    static ReadResult Read(SafeFileHandle h, int max = MaxText) {
+    static ReadResult Read(SafeFileHandle h, int max = MaxText, bool readAccessRules = false) {
         Validate(h, false); WithinRoot(h); var before = Info(h); long changed = ChangeTime(h);
         if (before.Size > max) throw new ToolError("file_too_large");
         // The FileStream takes this handle, never a filename; duplicate ownership is avoided by the caller.
@@ -143,7 +144,7 @@ internal static class WindowsSecureFiles {
             byte[] bytes = new byte[size]; Buffer.BlockCopy(buffer, 0, bytes, 0, size); string text;
             try { text = Utf8.GetString(bytes); } catch (DecoderFallbackException) { throw new ToolError("utf8_text_only"); }
             if (text.IndexOf('\0') >= 0) throw new ToolError("utf8_text_only");
-            return new ReadResult { Bytes = bytes, Text = text, Sha = Sha(bytes), Info = after };
+            return new ReadResult { Bytes = bytes, Text = text, Sha = Sha(bytes), Info = after, Security = readAccessRules ? stream.GetAccessControl() : null };
         }
     }
     static int Option(Dictionary<string, object> options, string key, int fallback) {
@@ -203,25 +204,39 @@ internal static class WindowsSecureFiles {
             if (status < 0) throw WinError(RtlNtStatusToDosError(status));
         } finally { Marshal.FreeHGlobal(buffer); }
     }
-    static object Write(SafeFileHandle parent, string name, string input, string content, string expected) {
-        byte[] data;
-        try { data = Utf8.GetBytes(content); } catch (EncoderFallbackException) { throw new ToolError("invalid_or_oversized_utf8"); }
-        if (data.Length > MaxText || content.IndexOf('\0') >= 0) throw new ToolError("invalid_or_oversized_utf8");
-        bool creating = expected == null, published = false;
+    static object Write(SafeFileHandle parent, string name, string input, string content, string expected, string oldText = null) {
+        bool patching = oldText != null, creating = expected == null, published = false;
+        int max = patching ? MaxPatchText : MaxText;
         ReadResult previous = null;
         if (!creating) {
-            using (var h = Relative(parent, name, false)) previous = Read(h);
+            using (var h = Relative(parent, name, false, false, patching ? 0x20000u : 0u)) previous = Read(h, max, patching);
             if (previous.Sha != expected) throw new ToolError("expected_sha256_mismatch");
         }
-        using (var temp = Relative(parent, ".ra-mcp-" + Guid.NewGuid().ToString("N") + ".tmp", false, true)) {
+        if (patching) {
+            int start = previous.Text.IndexOf(oldText, StringComparison.Ordinal);
+            if (start < 0) throw new ToolError("patch_text_not_found");
+            if (previous.Text.IndexOf(oldText, start + 1, StringComparison.Ordinal) >= 0) throw new ToolError("patch_text_ambiguous");
+            content = previous.Text.Substring(0, start) + content + previous.Text.Substring(start + oldText.Length);
+        }
+        byte[] data;
+        try { data = Utf8.GetBytes(content); } catch (EncoderFallbackException) { throw new ToolError("invalid_or_oversized_utf8"); }
+        if (data.Length > max || content.IndexOf('\0') >= 0) throw new ToolError("invalid_or_oversized_utf8");
+        using (var temp = Relative(parent, ".ra-mcp-" + Guid.NewGuid().ToString("N") + ".tmp", false, true, patching ? 0x40000u : 0u)) {
             try {
                 WithinRoot(temp);
                 using (var stream = new FileStream(temp, FileAccess.ReadWrite, 4096, false)) {
                     try {
                         stream.Write(data, 0, data.Length); stream.Flush(true);
-                        if (!creating) using (var h = Relative(parent, name, false)) {
-                            var current = Read(h);
-                            if (current.Sha != expected || !Identity(current.Info, previous.Info)) throw new ToolError("file_changed_before_write");
+                        if (patching) {
+                            var access = new FileSecurity();
+                            access.SetSecurityDescriptorBinaryForm(previous.Security.GetSecurityDescriptorBinaryForm(), AccessControlSections.Access);
+                            stream.SetAccessControl(access);
+                        }
+                        if (!creating) using (var h = Relative(parent, name, false, false, patching ? 0x20000u : 0u)) {
+                            var current = Read(h, max, patching);
+                            if (current.Sha != expected || !Identity(current.Info, previous.Info)
+                                || patching && current.Security.GetSecurityDescriptorSddlForm(AccessControlSections.Access) != previous.Security.GetSecurityDescriptorSddlForm(AccessControlSections.Access))
+                                throw new ToolError("file_changed_before_write");
                         }
                         // As on POSIX, expected SHA + identity is a pre-publication check, not a kernel CAS.
                         // A racing leaf rename can only be replaced, never followed outside the parent handle.
@@ -258,6 +273,8 @@ internal static class WindowsSecureFiles {
             if (action == "read") using (var h = Relative(walk.Parent, parts[parts.Length - 1], false)) {
                 var r = Read(h); return new { path = input, text = r.Text, size = r.Bytes.Length, sha256 = r.Sha };
             }
+            if (action == "patch") return Write(walk.Parent, parts[parts.Length - 1], input,
+                (string)command["content"], (string)command["expected"], (string)options["old_text"]);
             if (action == "create" || action == "save") return Write(walk.Parent, parts[parts.Length - 1], input,
                 (string)command["content"], action == "create" ? null : (string)command["expected"]);
             throw new ToolError("windows_file_operation_failed");

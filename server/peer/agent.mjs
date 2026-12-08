@@ -33,8 +33,13 @@ function configuredAddress(id) {
 }
 
 export function directPeerDirectory() {
-  return Object.keys(readPeerFile('peer.json', {}).targets || {}).flatMap(id => configuredAddress(id) ?
-    [{ computer_id: id, name: id, online: true, route: 'paired_direct', peer_scope: fullScope, peer_access: 'control' }] : []);
+  const { targets, targetAliases } = readPeerFile('peer.json', {});
+  return Object.keys(targets || {}).flatMap(id => {
+    if (!configuredAddress(id)) return [];
+    const alias = targetAliases?.[id];
+    const name = typeof alias === 'string' && alias.trim() ? alias.trim().slice(0, 80) : id;
+    return [{ computer_id: id, name, online: true, route: 'paired_direct', peer_scope: fullScope, peer_access: 'control' }];
+  });
 }
 
 async function request(target, kind, input, signal) {

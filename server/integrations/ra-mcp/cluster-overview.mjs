@@ -7,7 +7,7 @@ export async function collectClusterNodes(nodes, read, { signal, authorized = ()
   const deadline = AbortSignal.timeout(timeoutMs);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const result = await Promise.all(nodes.map(async ({ computer_id, name, local, online, route, peer_access }) => {
-    const base = { computer_id, name, ...(local && { local: true }),
+    const base = { computer_id, name: name || computer_id, ...(local && { local: true }),
       ...(peer_access && { route: route || 'paired_hub', peer_access }) };
     if (!online) return { ...base, state: 'offline', online: false, latency_ms: null };
     const start = performance.now();
@@ -29,7 +29,9 @@ export async function collectClusterNodes(nodes, read, { signal, authorized = ()
     if (value?.error === 'timeout' || deadline.aborted) return { ...base, state: 'timeout', online: true, latency_ms: null };
     if (!value?.hardware || value.computer_id !== computer_id) return { ...base, state: 'unavailable', online: true, latency_ms: null };
     const { memory, gpu } = value.hardware;
-    return { ...base, state: 'online', online: true, latency_ms: local ? 0 : latency_ms,
+    const reported = typeof value.name === 'string' ? value.name.trim() : '';
+    const displayName = name && name !== computer_id ? name : reported || computer_id;
+    return { ...base, name: displayName, state: 'online', online: true, latency_ms: local ? 0 : latency_ms,
       observed_at: value.observed_at, hardware: { memory, gpu }, agents: value.agents, sessions: value.sessions };
   }));
   signal?.throwIfAborted();

@@ -179,7 +179,7 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 | --- | --- |
 | 发现能否派发 | `list_app_capabilities` 一次读取就绪、提交方式和调度席位 |
 | 查看设备与资源 | `list_devices`、`get_host_resources`、`list_cluster_overview` |
-| 读取和搜索文件 | `read_file`、`grep_files` |
+| 读取、搜索和编辑文件 | `read_file`、`grep_files`、`patch_file`、`save_file` |
 | 执行短命令 | `run_command`（`ra_control`） |
 | 创建并立即执行任务 | `submit_task` |
 | 查询任务与读取结果 | `list_tasks`、`get_task` 的终态预览，完整账本输出用 `read_task_output` |
@@ -237,11 +237,13 @@ Codex、Cursor、Devin 的 `read_session` 返回所选会话的结构化 `messag
 
 `read_file` 可用从 1 开始且包含两端的 `start_line`、`end_line` 读取片段。`max_bytes` 最多 256 KiB，有切片参数时可检查最多 8 MiB 的 UTF-8 文件。`total_lines`、`size` 和 `sha256` 描述整个文件，`truncated` 表示所选片段超过输出上限。只有返回完整文件且大小在写入上限以内时，`editable` 才为 `true`。切片继续提供全文件 `sha256` 供版本核对。重复读取同一路径和同一范围时，可传上一回执的 `if_sha256`。中继按原授权打开文件。全文件哈希匹配时返回 `path`、`sha256`、`size` 和 `unchanged:true`，可沿用上一回执的正文和切片信息。需要另一范围时直接读取该范围。
 
-`grep_files` 在目标电脑的授权目录内按 `pattern` 搜索 UTF-8 文本。默认按字面匹配，`regex:true` 开启正则，`glob` 匹配文件名或相对路径，`max_matches` 限制结果数。每条结果保留 `file`、从 1 开始的 `line` 和 `text`；短行返回完整文本，长行返回围绕命中的最多 512 个 UTF-16 码元的片段，并附 `text_truncated:true`、`match_column` 和 `text_start_column`。两种列号均从 1 开始，按原行的 UTF-16 码元计数，不是 UTF-8 字节位置；需要完整行时用 `read_file`。搜索跳过 `.git`、`node_modules` 和符号链接。用 `complete` 区分完整无匹配与仅扫描了部分内容；响应保留 `skipped`、`skipped_count`、`budget_reached` 和单文件预算 `file_max_bytes`。根目录、表达式或搜索执行无法开始时返回明确错误。
+`grep_files` 在目标电脑的授权目录内按 `pattern` 搜索 UTF-8 文本。默认按字面匹配，`regex:true` 开启正则，`glob` 匹配文件名或相对路径，`max_matches` 限制结果数。每条结果保留 `file`、从 1 开始的 `line` 和 `text`；短行返回完整文本，长行返回围绕命中的最多 512 个 UTF-16 码元的片段，并附 `text_truncated:true`、`match_column` 和 `text_start_column`。两种列号均从 1 开始，按原行的 UTF-16 码元计数，不是 UTF-8 字节位置；需要完整行时用 `read_file`。搜索默认跳过依赖、构建与产物目录（如 `.git`、`node_modules`、`target`、`dist`、`build`、`_shots`）、常见二进制扩展名和符号链接。`exclude_glob` 按文件名或相对搜索起点的路径排除文件与子目录，可以和 `glob` 同时使用。用 `complete` 区分完整无匹配与仅扫描了部分内容；响应保留 `skipped`、`skipped_count`、`budget_reached` 和单文件预算 `file_max_bytes`。根目录、表达式或搜索执行无法开始时返回明确错误。
 
 `save_file` 和 PWA 编辑器复用文件版本检查。编辑器预览返回的 `sha256` 也可用于 MCP 的 `expected_sha256`。遇到版本冲突时先重新读文件对照草稿，再提交基于新版本的修改。
 
-短命令使用 `ra_control` 的 `run_command`，传 `cwd`、`command` 与可选的 `timeout_ms`（默认 15000，最多 60000）。`cwd` 是目标机已有目录，可以相对配对根，也可以是授权终端范围内的绝对路径；`.` 表示配对根。回执外层 `state` 表示 RA 操作结果。`result.process_state` 表示实际子进程成功、非零退出或超时，`exit_code`、`timed_out`、`duration_ms`、`stdout`、`stderr` 和截断标记可进一步核对。断线后用 `operation_status` 沿原 `operation_id`，或原 `action:"run_command"` 和 `client_request_id` 读取既有回执。交互式终端继续使用原入口；`read_terminal` 可带 `since_seq` 拉取增量，或用 `tail_lines` 取末尾几行，增量已掉出保留窗口时返回 `truncated:true`，可重新读取快照。
+大文件或局部改动使用 `ra_control` 的 `patch_file`。先用带行范围的 `read_file` 取目标文本和整个文件的 SHA-256，再传 `path`、`old_text`、`new_text`、`expected_sha256` 和稳定的 `client_request_id`。只替换一处精确匹配，换行和空白也参与匹配。删除时传空字符串作为 `new_text`。文件上限为 8 MiB。无匹配返回 `patch_text_not_found`，多处匹配（含重叠）返回 `patch_text_ambiguous`，版本过期返回 `expected_sha256_mismatch`。恢复时读原回执。签名直连、Hub 和 Linux Lite 使用同一动作契约。
+
+短命令使用 `ra_control` 的 `run_command`，传 `cwd`、`command` 与可选的 `timeout_ms`（允许 1–60000 毫秒，默认 15000）。`cwd` 是目标机已有目录，可以相对配对根，也可以是授权终端范围内的绝对路径；`.` 表示配对根。回执外层 `state` 表示 RA 操作结果。`result.process_state` 表示实际子进程成功、非零退出或超时，`exit_code`、`timed_out`、`duration_ms`、`stdout`、`stderr` 和截断标记可进一步核对。超时结果另含 `timeout_ms` 和 `timeout_parameter`，后者给出参数名及最小、最大值。短命令的子进程 PATH 加入运行 Relay 的 Node 目录与存在的用户 Cargo 目录，并保留已有 PATH 项和其他环境变量。断线后用 `operation_status` 沿原 `operation_id`，或原 `action:"run_command"` 和 `client_request_id` 读取既有回执。交互式终端继续使用原入口；`read_terminal` 可带 `since_seq` 拉取增量，或用 `tail_lines` 取末尾几行，增量已掉出保留窗口时返回 `truncated:true`，可重新读取快照。
 
 `send_message` 和任务提交支持显式 `when`：`idle` 仅空闲发送，`queue` 请求原生排队，`now` 请求原生立即追加。Codex 使用原生 Steer；Devin 的立即发送遵循原生中断语义；Grok 与 Devin 的 ACP 后台支持 RA 排队，均不提供 `now`。旧桌面传输的即时输入以具体窗口能力为准。OpenCode 无 Queue、Steer 或 Fast。不会用 Stop 加重发模拟 Steer。
 
@@ -255,7 +257,7 @@ MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序�
 
 机主可在本机 `config.json` 的 `skillDirectories` 中配置绝对路径。每个路径可指向包含 `SKILL.md` 的 Skill 目录，或包含这些目录的父目录。快照返回名称、目录和短描述。`get_host_resources` 默认省略模型与 Skill 清单，传 `detail:true` 时返回。
 
-`list_cluster_overview` 在本机 MCP 返回本机及当前配对身份经 Hub 获得 `ra:read` 授权的电脑。Hub MCP 可省略 `computer_id`，一次读取该 Hub OAuth 入口可见的已登记电脑。节点并行查询，共享约 3.5 秒等待上限，分别标为 `online`、`offline`、`timeout` 或 `unavailable`。节点的 `latency_ms` 是本次快照查询耗时。会话统计来自当前可观察的原生状态，`sessions.partial` 表示存在未完成的探查。
+`list_cluster_overview` 在本机 MCP 返回本机及当前配对身份经 Hub 获得 `ra:read` 授权的电脑。Hub MCP 可省略 `computer_id`，一次读取该 Hub OAuth 入口可见的已登记电脑。已授权的签名直连节点也出现在目录中。节点的 `name` 优先取已配置的显示名，其次取授权响应里的真实主机名，最后回退到 `computer_id`。签名直连可选在本机 `peer.json` 的 `targetAliases` 中配置以 `computer_id` 为键的别名。调用始终用原 ID 寻址。节点并行查询，共享约 3.5 秒等待上限，分别标为 `online`、`offline`、`timeout` 或 `unavailable`。节点的 `latency_ms` 是本次快照查询耗时。会话统计来自当前可观察的原生状态，`sessions.partial` 表示存在未完成的探查。
 
 `read_session` 可传 `view:"summary"` 获取摘要，沿用精确地址与授权。它返回项目、原生模型、运行与待确认状态、观察到的改动文件数，以及最近用户消息和助手回复各最多 360 个字符的摘录。未观测到的字段返回 `null`，摘录通过 `truncated` 标识截断。摘要处理只使用正常历史读取的近期窗口。
 

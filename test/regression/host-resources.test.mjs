@@ -60,7 +60,7 @@ test('Hub cluster uses existing scope, skips offline nodes and releases the slow
   let aborted = false;
   const getResources = t.mock.fn(async frame => {
     assert.deepEqual(frame.arguments, { action: 'get_host_resources', params: {} });
-    return { result: hubPacket({ computer_id: fast, hardware: { gpu: [], memory: { total_bytes: 12 }, disk: {} },
+    return { result: hubPacket({ computer_id: fast, name: 'fixture-fast', hardware: { gpu: [], memory: { total_bytes: 12 }, disk: {} },
       observed_at: 123, agents: [{ app: 'codex', ready: true }], sessions: { active: 1, waiting: 1 }, skills: ['should not be forwarded'] }) };
   });
   const peers = new Map([
@@ -82,6 +82,8 @@ test('Hub cluster uses existing scope, skips offline nodes and releases the slow
   const packet = await router.dispatch(auth, 'ra_read', params, { authorized: () => true });
   const rows = new Map(JSON.parse(packet.content[0].text).nodes.map(row => [row.computer_id, row]));
   assert.equal(rows.get(fast).state, 'online');
+  assert.equal(rows.get(fast).name, 'fixture-fast');
+  assert.equal(rows.get(offline).name, offline);
   assert.deepEqual(rows.get(fast).hardware, { gpu: [], memory: { total_bytes: 12 } });
   assert.equal(rows.get(fast).sessions.waiting, 1);
   assert.equal(rows.get(offline).state, 'offline');
@@ -94,13 +96,16 @@ test('Hub cluster uses existing scope, skips offline nodes and releases the slow
 test('local cluster shows itself and only targets covered by its outgoing read grant', async t => {
   const local = { computer_id: 'local', name: 'Fixture Relay', online: true, local: true };
   const readLocal = t.mock.fn(async () => ({ computer_id: 'local', hardware: { gpu: [] } }));
-  const invokePeer = t.mock.fn(async (_device, request) => hubPacket({ computer_id: request.computer_id, hardware: { gpu: [] } }));
+  const invokePeer = t.mock.fn(async (_device, request) => hubPacket({ computer_id: request.computer_id, name: 'fixture-peer', hardware: { gpu: [] } }));
   const pairedHub = { describe: device => ({ devices: device.id === 'owner' ? [local,
     { computer_id: 'other', online: true }, { computer_id: 'readable', peer_scope: 'ra:read', online: true },
     { computer_id: 'offline', peer_scope: 'ra:read ra:control', online: false }] : [] }), invokePeer };
   const rows = await readPairedCluster({ id: 'owner' }, local, readLocal, { pairedHub });
   assert.deepEqual(rows.map(row => [row.computer_id, row.state]), [['local', 'online'], ['readable', 'online'], ['offline', 'offline']]);
   assert.equal(rows[0].local, true);
+  assert.equal(rows[0].name, 'Fixture Relay');
+  assert.equal(rows[1].name, 'fixture-peer');
+  assert.equal(rows[2].name, 'offline');
   assert.deepEqual(invokePeer.mock.calls[0].arguments[1], { computer_id: 'readable', tool: 'ra_read',
     action: 'get_host_resources', params: {} });
   assert.equal(invokePeer.mock.callCount(), 1);

@@ -8,10 +8,13 @@ import { windowsMcpPath } from './platform/windows.mjs';
 import { workspaceRoot } from './workspace.mjs';
 
 const windows = process.platform === 'win32';
-const rangeFileLimit = 8 * 1024 * 1024;
+export const rangeFileLimit = 8 * 1024 * 1024;
 const searchBudget = { entries: 4096, bytes: 16 * 1024 * 1024, ms: 3000 };
 const searchFileLimit = (windows ? 512 : 1024) * 1024;
-const excluded = name => ['.git', 'node_modules'].includes(name.toLowerCase());
+const protectedDirectories = new Set(['.git', 'node_modules']);
+const buildDirectories = new Set(['target', 'dist', 'build', '_build', 'out', 'coverage', '_shots',
+  '__pycache__', '.cache', '.next', '.nuxt', '.venv', '.gradle']);
+const binaryExtension = /\.(?:a|bin|class|dll|dylib|exe|gif|gz|ico|jar|jpe?g|lockb|mov|mp[34]|o|obj|pdf|png|pyc|rmeta|rlib|so(?:\.\d+)*|sqlite[3]?|tar|tgz|wasm|webp|woff2?|xz|zip|zst)$/i;
 const skippable = new Set(['file_too_large', 'utf8_text_only', 'regular_single_link_file_required',
   'symlink_or_invalid_path', 'relative_path_required', 'file_changed_during_read', 'path_not_found', 'permission_denied',
   'ENOENT', 'EACCES', 'EPERM']);
@@ -96,13 +99,14 @@ function matchLines(text, pattern, regex, limit, timeout) {
 }
 
 export async function grepWorkspaceFiles(args, signal) {
-  const { pattern, regex = false, glob, max_matches: limit = 50 } = args;
+  const { pattern, regex = false, glob, exclude_glob: excludeGlob, max_matches: limit = 50 } = args;
   if (glob && /[{}()]/.test(glob)) throw Error('invalid_glob');
+  if (excludeGlob && /[{}()]/.test(excludeGlob)) throw Error('invalid_exclude_glob');
   if (regex) {
     try { new RegExp(pattern, 'u'); } catch { throw Error('invalid_pattern'); }
   }
   const input = windows ? windowsMcpPath(args.path) : args.path;
-  if (input.split('/').some(excluded)) throw Error('invalid_path');
+  if (input.split('/').some(part => protectedDirectories.has(part.toLowerCase()))) throw Error('invalid_path');
   const root = windows ? windowsFileRoot() : workspaceRoot();
   const list = dir => windows ? windowsFileOperation('list', root, dir, undefined, undefined, { limit: searchBudget.entries })
     : local.listFiles(root, dir, searchBudget.entries);
@@ -144,8 +148,11 @@ export async function grepWorkspaceFiles(args, signal) {
       signal?.throwIfAborted();
       if (stopped()) break;
       remaining--;
-      if (excluded(row.name) || row.name.includes('/') || row.name.includes('\\') || ['.', '..'].includes(row.name)) continue;
+      const name = row.name.toLowerCase();
+      if (protectedDirectories.has(name) || row.name.includes('/') || row.name.includes('\\') || ['.', '..'].includes(row.name)) continue;
+      if (row.type === 'directory' ? buildDirectories.has(name) : binaryExtension.test(name)) continue;
       const relative = dir.relative ? dir.relative + '/' + row.name : row.name;
+      if (excludeGlob && matchesGlob(excludeGlob.includes('/') ? relative : row.name, excludeGlob)) continue;
       const file = dir.file === '.' ? row.name : dir.file + '/' + row.name;
       if (row.type === 'directory') { directories.push({ file, relative }); continue; }
       if (glob && !matchesGlob(glob.includes('/') ? relative : row.name, glob)) continue;

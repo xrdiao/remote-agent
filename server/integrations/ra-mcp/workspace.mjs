@@ -5,7 +5,7 @@ import { windowsMcpPath } from './platform/windows.mjs';
 
 export * from '../../agent/task-workspace.mjs';
 
-const fileActions = new Set(['list_files', 'read_file', 'grep_files', 'create_file', 'save_file']);
+const fileActions = new Set(['list_files', 'read_file', 'grep_files', 'create_file', 'save_file', 'patch_file']);
 const terminalActions = new Set(['open_terminal', 'run_command']);
 
 // Keep descendants lexical here. The file service opens the path itself and

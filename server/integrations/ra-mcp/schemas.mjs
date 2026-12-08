@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { commandTimeout } from './command-timeout.mjs';
 import { agentDefinitions, hasTaskAddress, isWindowlessTask, taskAddressCapability, taskAgentIds, taskSendModes, taskTransports } from '../../agents/definitions.mjs';
 import { taskStates } from '../../core/protocol.mjs';
 import { mcpPhoneSchemas, phoneTools, validateMcpPhoneArgs } from '../../phone/agent.mjs';
@@ -148,11 +149,14 @@ export const definitions=[
   tool('list_files','List an authorized directory on the target computer.',file),
   taskTool('read_file','Read a UTF-8 file in the paired root. Line ranges are inclusive and 1-indexed. SHA-256 and size describe the whole file. truncated indicates the selected range exceeded max_bytes. For a repeat read with the same range, if_sha256 omits the text when the whole file still has that hash.',
     { ...file, start_line: integer(1, 2147483647), end_line: integer(1, 2147483647), max_bytes: integer(1, 262144), if_sha256: sha256 }, ['path']),
-  taskTool('grep_files','Search UTF-8 files below an authorized directory. pattern is literal unless regex=true. glob matches filenames or paths relative to the search directory. Long matched lines return a bounded excerpt around the match, with text_truncated and one-based UTF-16 columns. Skips .git, node_modules and symlinks.',
-    { ...file, pattern: text(512), regex: { type: 'boolean' }, glob: text(256), max_matches: integer(1, 200) }, ['path', 'pattern']),
+  taskTool('grep_files','Search UTF-8 files below an authorized directory. pattern is literal unless regex=true. glob matches filenames or paths relative to the search directory. exclude_glob excludes matching files or whole directories. Skips symlinks, known binary extensions and build, dependency and artifact directories by default. Long matching lines return bounded excerpts and one-based UTF-16 columns.',
+    { ...file, pattern: text(512), regex: { type: 'boolean' }, glob: text(256), exclude_glob: text(256), max_matches: integer(1, 200) }, ['path', 'pattern']),
   tool('create_file','Create UTF-8 file without overwriting an existing file.',{...file,content:text(131072),...operation},mutation),
   tool('save_file','Replace existing UTF-8 file only if its SHA-256 matches.',{...file,content:text(131072),
     expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'},...operation},mutation),
+  tool('patch_file','Replace one exact text occurrence in an existing UTF-8 file up to 8 MiB. Read the relevant lines with read_file and pass its whole-file SHA-256. old_text must appear exactly once, including whitespace and line endings. Pass an empty new_text to delete the match.', {
+    ...file, old_text: text(131072), new_text: taskOptional(131072), expected_sha256: sha256, ...operation,
+  },mutation),
   taskTool('transfer_file','Copy a binary file through the existing authorized Hub connection. Call on the receiving Relay. Supply source_computer_id, source_path and destination_path; expected_sha256 is required to replace an existing target. Check progress with operation_status.',
     { source_computer_id: { type: 'string', pattern: '^[a-f0-9]{16}$' },
       source_path: text(2048), destination_path: text(2048), expected_sha256: sha256, ...operation },
@@ -162,9 +166,9 @@ export const definitions=[
     ['transfer_id', 'action', 'operation_id'], mutation),
   tool('list_terminals','List RA terminals belonging to this paired client.'),
   tool('open_terminal','Open an RA terminal in the requested directory; shell commands can access other OS paths.',{cwd:text(1024),...operation},mutation),
-  taskTool('run_command','Run a short non-interactive shell command under the same authorization as an RA terminal. Capture stdout and stderr separately (up to 64 KiB each). The receipt state is RA operation status; result.process_state and exit_code describe the command. Default timeout 15000 ms.',
+  taskTool('run_command','Run a short non-interactive shell command under the same authorization as an RA terminal. Capture stdout and stderr separately (up to 64 KiB each). The receipt state is RA operation status; result.process_state and exit_code describe the command. Set timeout_ms to 1–60000 ms (default 15000). On timeout, the result reports the effective timeout_ms and adjustable range.',
     { cwd: { ...text(1024), description: 'Existing directory on the target host, absolute within the authorized terminal scope or relative to its paired root. Use . for that root.' },
-      command: text(8192), timeout_ms: { ...integer(1, 60000), default: 15000 }, ...operation },
+      command: text(8192), timeout_ms: commandTimeout, ...operation },
     ['cwd', 'command', 'operation_id'], mutation),
   tool('send_terminal','Submit text to a previously opened RA terminal.',{...terminal,command:text(8192),...operation},mutation),
   taskTool('read_terminal','Read an owned RA terminal. since_seq returns output appended after that sequence; tail_lines limits either the snapshot or the update.',

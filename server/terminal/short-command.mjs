@@ -1,7 +1,10 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { IS_WIN } from '../../lib/platform.mjs';
+import { commandTimeout } from '../integrations/ra-mcp/command-timeout.mjs';
 
 const maxOutput = 64 * 1024;
 const maxConcurrent = 8;
@@ -39,13 +42,34 @@ function killTree(child) {
   killer.once('exit', code => { if (code) child.kill(); });
 }
 
-export async function runShortCommand(shell, env, { cwd, command, timeoutMs = 15000, signal }) {
+function commandEnvironment(env) {
+  const { BASH_ENV, ENV, ...result } = env;
+  const key = IS_WIN ? Object.keys(result).sort().find(key => key.toUpperCase() === 'PATH') ?? 'Path' : 'PATH';
+  const existing = (result[key] ?? '').split(path.delimiter).filter(Boolean);
+  const additions = [path.dirname(process.execPath), path.join(os.homedir(), '.cargo', 'bin')].filter(directory => {
+    if (!path.isAbsolute(directory) || directory.includes(path.delimiter)) return false;
+    try { return fs.statSync(directory, { throwIfNoEntry: false })?.isDirectory(); }
+    catch (error) {
+      if (['EACCES', 'EPERM', 'ENOTDIR'].includes(error.code)) return false;
+      throw error;
+    }
+  });
+  const paths = new Map();
+  for (const entry of [...additions, ...existing]) {
+    const identity = IS_WIN ? entry.toLowerCase() : entry;
+    if (!paths.has(identity)) paths.set(identity, entry);
+  }
+  result[key] = [...paths.values()].join(path.delimiter);
+  return result;
+}
+
+export async function runShortCommand(shell, env, { cwd, command, timeoutMs = commandTimeout.default, signal }) {
   signal?.throwIfAborted();
   if (active >= maxConcurrent) throw Error('terminal_command_busy');
   active++;
   const started = performance.now();
   try {
-    const { BASH_ENV, ENV, ...quietEnv } = env;
+    const quietEnv = commandEnvironment(env);
     const child = spawn(shell, ['--noprofile', '--norc', '-c', command], {
       cwd, env: quietEnv, detached: !IS_WIN, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -62,7 +86,9 @@ export async function runShortCommand(shell, env, { cwd, command, timeoutMs = 15
         if (error) return reject(Error('terminal_command_unavailable', { cause: error }));
         const out = stdout(), err = stderr();
         resolve({ stdout: out.text, stderr: err.text, exit_code: exitCode, timed_out: timedOut,
-          duration_ms: Math.round(performance.now() - started), stdout_truncated: out.truncated, stderr_truncated: err.truncated });
+          duration_ms: Math.round(performance.now() - started), stdout_truncated: out.truncated, stderr_truncated: err.truncated,
+          ...(timedOut && { timeout_ms: timeoutMs,
+            timeout_parameter: { name: 'timeout_ms', minimum: commandTimeout.minimum, maximum: commandTimeout.maximum } }) });
       };
       const terminate = () => {
         if (cleanupTimer) return;

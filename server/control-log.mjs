@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { computerId, DATA_DIR } from '../lib/auth.mjs';
-import { publicErrorCode } from './agent/operation-errors.mjs';
+import { publicErrorCode } from './integrations/ra-mcp/errors.mjs';
 
 const directory = path.join(DATA_DIR, 'control-log');
 const file = path.join(directory, 'recent.sqlite');
@@ -14,7 +14,7 @@ const labels = { mcp: 'Remote Agent MCP', local: 'Local MCP bridge', pwa: 'Paire
 const actions = new Set([
   'set_session_setting', 'queue_action', 'manage_session', 'create_task', 'submit_task',
   'start_task', 'cancel_task', 'approve_task', 'retry_task', 'send_message',
-  'create_file', 'save_file', 'open_terminal', 'send_terminal', 'close_terminal',
+  'create_file', 'save_file', 'patch_file', 'open_terminal', 'send_terminal', 'close_terminal',
   'phone_act', 'phone_release_lease', 'phone_disarm',
   'send', 'stop', 'queue', 'pickMenu', 'question', 'codexRequest', 'opencodeQuestion',
   'click', 'subagent', 'sessionManage', 'sessionBatch', 'codexRename', 'codexArchive',

@@ -114,6 +114,62 @@ test('grep_files applies regex, glob and match caps without traversing forbidden
   assert.equal((await rpc('read', 'grep_files', { ...base, regex: true, pattern: '(a+)+$', glob: 'slow.txt' })).result.error, 'grep_regex_timeout');
 });
 
+test('grep ignores build trees and binary candidates before reading and can prune custom globs', async () => {
+  const file = write('noise/docs/how.md', 'unique_marker\n');
+  write('noise/docs/generated.md', 'unique_marker\n');
+  write('noise/vendor/notes.md', 'unique_marker\n');
+  for (const name of ['target', 'dist', 'build', '_shots', 'node_modules'])
+    write('noise/' + name + '/nested/notes.md', 'unique_marker\n');
+  write('noise/docs/artifact.o', 'unique_marker\n');
+  write('noise/docs/artifact.bin', 'x'.repeat(1200000));
+  const query = { path: dir + '/noise', pattern: 'unique_marker', glob: '**/*.md' };
+  const sources = await good('read', 'grep_files', query);
+  assert.equal(sources.complete, true);
+  assert.equal(sources.matches.length, 3);
+  const one = await good('read', 'grep_files', { ...query, glob: 'how.md', exclude_glob: 'vendor' });
+  assert.equal(one.complete, true);
+  assert.deepEqual(one.matches, [{ file, line: 1, text: 'unique_marker' }]);
+  const withoutFilter = await good('read', 'grep_files', { path: query.path, pattern: query.pattern });
+  assert.equal(withoutFilter.complete, true);
+  assert.deepEqual(withoutFilter.matches.map(row => row.file).sort(), sources.matches.map(row => row.file).sort());
+  const withoutVendor = await good('read', 'grep_files', { ...query, exclude_glob: 'vendor' });
+  assert.equal(withoutVendor.matches.length, 2);
+  assert(withoutVendor.matches.every(row => !row.file.includes('/vendor/')));
+});
+
+test('patch_file edits a large file once, keeps its encoding and permissions, and rejects stale or ambiguous matches', async () => {
+  const prefix = '\ufeff' + '字'.repeat(100000) + '\r\n';
+  const file = write('patch-large.txt', prefix + 'unique line\r\nbanana\r\nfinal\r\n');
+  const target = path.join(home, file);
+  if (process.platform !== 'win32') fs.chmodSync(target, 0o640);
+  const { sha256 } = await good('read', 'read_file', { path: file, start_line: 2, end_line: 2 });
+  const args = { path: file, old_text: 'unique line\r\n', new_text: '新内容\r\n',
+    expected_sha256: sha256, client_request_id: 'patch-large-one' };
+  const found = await good('control', 'patch_file', args);
+  assert.equal(found.state, 'SUCCEEDED');
+  const replay = await good('control', 'patch_file', args);
+  assert.equal(replay.operation_id, found.operation_id);
+  assert.equal(replay.result.sha256, found.result.sha256);
+  assert.equal((await good('read', 'operation_status', { action: 'patch_file',
+    client_request_id: args.client_request_id })).operation_id, found.operation_id);
+  const { next_call, error } = (await rpc('control', 'patch_file', { ...args, client_request_id: 'patch-stale' })).result;
+  assert.equal(error, 'expected_sha256_mismatch');
+  assert.equal(next_call.arguments.params.path, file);
+  const live = { path: file, new_text: '', expected_sha256: found.result.sha256 };
+  assert.equal((await rpc('control', 'patch_file', { ...live, old_text: 'missing' })).result.error, 'patch_text_not_found');
+  assert.equal((await rpc('control', 'patch_file', { ...live, old_text: 'ana' })).result.error, 'patch_text_ambiguous');
+  assert.equal((await rpc('control', 'patch_file', { ...live, path: cwd + '/../../outside.txt', old_text: 'final' })).result.error, 'relative_path_required');
+  assert.equal(fs.readFileSync(target, 'utf8'), prefix + '新内容\r\nbanana\r\nfinal\r\n');
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(target).mode & 0o777, 0o640);
+    const link = path.join(cwd, 'patch-link.txt');
+    fs.symlinkSync(target, link);
+    assert.equal((await rpc('control', 'patch_file', { ...live, path: link, old_text: 'final' })).result.error, 'symlink_or_invalid_path');
+  }
+  assert.equal((await good('control', 'patch_file', { ...live, old_text: 'final\r\n' })).state, 'SUCCEEDED');
+  assert.equal(fs.readFileSync(target, 'utf8'), prefix + '新内容\r\nbanana\r\n');
+});
+
 test('run_command isolates stdout and stderr, preserves exit code, and never replays the same request', { skip: process.platform === 'win32' }, async () => {
   const args = { cwd: dir, command: "printf 'one\\n'; printf 'error\\n' >&2; printf x >> marker; exit 7", client_request_id: 'short-once' };
   const first = await good('control', 'run_command', args);
@@ -190,9 +246,21 @@ test('run_command returns partial output and terminates the process group on tim
   assert.equal(result.stderr, '');
   assert.equal(result.exit_code, null);
   assert.equal(result.timed_out, true);
+  assert.equal(result.timeout_ms, 250);
+  assert.deepEqual(result.timeout_parameter, { name: 'timeout_ms', minimum: 1, maximum: 60000 });
   assert(result.duration_ms >= 200 && result.duration_ms < 2000);
   await new Promise(resolve => setTimeout(resolve, 900));
   assert(!fs.existsSync(path.join(cwd, 'after-timeout')));
+});
+
+test('run_command discovers the relay Node and home toolchain without a login PATH', { skip: process.platform === 'win32' }, async () => {
+  const cargoBin = path.join(home, '.cargo', 'bin');
+  fs.mkdirSync(cargoBin, { recursive: true });
+  fs.writeFileSync(path.join(cargoBin, 'ra-test-toolchain'), '#!/bin/bash\nprintf toolchain', { mode: 0o755 });
+  const { result } = await good('control', 'run_command', { cwd,
+    command: 'node -p process.execPath && ra-test-toolchain' });
+  assert.equal(result.exit_code, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split('\n'), [process.execPath, 'toolchain']);
 });
 
 test('read_terminal uses the original sequence and returns only new output with an optional tail', { skip: process.platform === 'win32' }, async t => {
