@@ -119,3 +119,43 @@ test('Rust is the durable journal for workspace, Fusion, Peer and signed PWA ope
     await fixture.close();
   }
 });
+
+test('Fusion observes a native PWA turn while a new dispatch still cannot claim that session', async () => {
+  const fixture = await createFixture();
+  const { listDevices, computerId } = await import('../../lib/auth.mjs');
+  const device = listDevices()[0].id;
+  const threadId = 'fusion-main-bound-native-thread';
+  const taskId = randomUUID(), pwaId = randomUUID();
+  try {
+    const { id } = await fixture.call('pwa_reserve', {
+      device, pwa_id: pwaId, request_id: taskId, hash: 'e'.repeat(64), app: 'codex',
+    });
+    await fixture.call('pwa_fence', {
+      id, device, computer_id: computerId(), proof: { requestId: taskId },
+      task: { device, task_id: taskId, operation_id: id, execution_source: 'pwa', state: 'SUBMITTING',
+        app: 'codex', project: fixture.project, project_scope: fixture.project, thread_id: threadId,
+        window_id: 'backend', native_request_id: taskId, prompt: 'one native send', when: 'idle' },
+    });
+
+    const bindingId = 'fusion-main-binding';
+    const run = { id: 'observe-pwa', deviceId: device, computer: computerId(), revision: 1, main: { bindingId },
+      bindings: [{ id: bindingId, role: 'main', app: 'codex', threadId }] };
+    const commit = (attempt, revision = 1) => fixture.call('fusion_commit', {
+      run: { ...run, revision, attempts: [attempt] }, current: run.id,
+      seats: [{ id: attempt.id, app: 'codex', threadId, occupies: true }],
+    });
+    const observed = { id: 'observed', kind: 'main', bindingId, origin: 'user', submission: 'accepted', acceptedAt: Date.now(),
+      native: { threadId, turnId: 'native-turn', messageId: 'native-message' } };
+    await assert.rejects(commit({ ...observed, native: { threadId, turnId: 'native-turn' } }), { code: 'native_session_claimed' });
+    await assert.rejects(commit({ ...observed, origin: 'events' }), { code: 'native_session_claimed' });
+    await assert.rejects(commit({ ...observed, bindingId: 'other-binding' }), { code: 'native_session_claimed' });
+    assert.deepEqual(await commit(observed), { recorded: true });
+    const capacity = await fixture.call('capacity_snapshot', { app: 'codex' });
+    assert.equal(capacity.capacity[0].inUse, 1);
+    await assert.rejects(commit({ ...observed, id: 'unrelated', kind: 'task' }, 2), { code: 'native_session_claimed' });
+    const loaded = await fixture.call('fusion_load');
+    assert.deepEqual(loaded.owners[device].runs[0].attempts, [observed]);
+  } finally {
+    await fixture.close();
+  }
+});

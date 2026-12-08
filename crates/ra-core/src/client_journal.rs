@@ -101,7 +101,7 @@ impl Ledger {
             }
         }
         if let Some(seats) = args.get("seats") {
-            fusion_seats(&tx,&format!("fusion_capacity:{key}"),seats,true)?;
+            fusion_seats(&tx,&format!("fusion_capacity:{key}"),run,seats)?;
         }
         tx.execute("INSERT INTO fusion_runs VALUES (?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
             params![key,run.to_string()])?;
