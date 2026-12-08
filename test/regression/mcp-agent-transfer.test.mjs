@@ -835,7 +835,10 @@ test('signed direct peers use v3 without a phone session and revoke the original
       assert(issued.write_ticket && issued.receipt_ticket, JSON.stringify(issued));
       return { ...request, write_ticket: issued.write_ticket, recovery_ticket: issued.receipt_ticket };
     };
-    const input = { app: 'opencode', prompt: 'Read only isolated fixture', project_path: b.workspace, session_policy: 'new',
+    const narrow = path.join(b.workspace, 'narrow-submit');
+    fs.mkdirSync(narrow);
+    await b.call('directPair', { ...left, root: narrow });
+    const input = { app: 'opencode', prompt: 'Read only isolated fixture', project_path: narrow, session_policy: 'new',
       client_request_id: 'portable-submit-after-lost-direct-response' };
     const portable = await prepare(input);
     let id;
@@ -860,6 +863,9 @@ test('signed direct peers use v3 without a phone session and revoke the original
     const mismatched = await recover({ ...portable, prompt: 'changed input with a valid ticket' }, 'operation_receipt_unconfirmed');
     assert.equal(mismatched.result.state, 'UNKNOWN');
     assert.equal(mismatched.result.operation_id, undefined);
+    const outside = await prepare({ ...input, project_path: b.workspace, client_request_id: 'portable-submit-outside-root' });
+    assert.equal((await call('submit_task', outside, 'ra_control')).error, 'operation_not_found');
+    assert.equal(native.writes.length, 1);
     const untouched = await prepare({ ...input, client_request_id: 'portable-submit-unsent' });
     const unconfirmed = await recover(untouched, 'operation_receipt_unconfirmed');
     assert.equal(unconfirmed.result.state, 'UNKNOWN');

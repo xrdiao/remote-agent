@@ -15,7 +15,8 @@ import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
 import { actionCatalogMetadata } from './protocol.mjs';
 import { toolPayload, toolResult } from '../../../lib/mcp-tool-result.mjs';
 import { conditionalResult, presentReceipt, presentResult, taskWrites } from './result-view.mjs';
-import { normalizeMcpPaths, workspaceAllowsSession } from './workspace.mjs';
+import { normalizeMcpPaths, withPeerWorkspace, workspaceAllowsSession, workspaceRoot } from './workspace.mjs';
+import { localFilePath } from '../../../lib/platform.mjs';
 import { b2Enabled, ownerOf } from '../../kernel/ledger-owners.mjs';
 import { newTaskOwner, writeOwned } from '../../kernel/relay-ledger.mjs';
 import { hubUnknown, isDesktopAction, validComputerId } from '../../hub/protocol.mjs';
@@ -701,15 +702,16 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
           receiptTickets.open(params.recovery_ticket).write_ref !== writeTicketReference(params.write_ticket))
         fail('invalid_receipt_reference');
       const original = { device: getValidDevice(claim.device), client: claim.client, scope: 'ra:control' };
-      const allowed = () => !signal?.aborted && authorized() && receiptTickets.valid(claim);
+      const routeRoot = workspaceRoot();
+      const allowed = () => !signal?.aborted && authorized() && receiptTickets.valid(claim, routeRoot);
       const { cancel_ticket, write_ticket, recovery_ticket, ...input } = params;
-      // Source read tickets belong to the original destination-to-source channel.
-      // The incoming write channel cannot substitute its own source identity.
-      const transferTransport = action === 'manage_transfer' && input.action === 'resume'
-        ? receiptTickets.originTransferTransport?.() : pairedHub;
-      const delegated = await dispatchCompact(original, name, { action, params: input },
+      // The existing upload and source read tickets retain the original workspace and source channel.
+      const transfer = action === 'manage_transfer';
+      const transferTransport = transfer && input.action === 'resume' ? receiptTickets.originTransferTransport?.() : pairedHub;
+      const execute = () => dispatchCompact(original, name, { action, params: input },
         { signal, authorized: allowed, describedTools, allowAction, loadTools, pairedHub: transferTransport,
-          authorizeBackground: () => receiptTickets.valid(claim) && (!authorizeBackground || authorizeBackground()) });
+          authorizeBackground: () => receiptTickets.valid(claim, routeRoot) && (!authorizeBackground || authorizeBackground()) });
+      const delegated = await (transfer ? withPeerWorkspace(claim.workspace, execute) : execute());
       const result = toolPayload(delegated);
       if (result?.next_call?.arguments?.action !== 'operation_status') return delegated;
       const { next_call, ...status } = result;
@@ -725,10 +727,12 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
             !isDesktopAction(params.action) || eventActions.has(params.action) || !available(params.action))
           fail('invalid_receipt_reference');
         if (!hasControl(access.scope)) fail('scope_required');
+        let workspace_path;
         if (params.issue_cancel_ticket) {
           const tools = await loadTools();
           const task = tools.taskLedgerRecord(access.device, params.task_id);
           if (!workspaceAllowsSession({ workspace: task.project })) fail('task_not_found');
+          workspace_path = task.project;
           if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
         }
         let intent;
@@ -744,15 +748,20 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
           } catch (error) {
             if (error.code !== 'ENOENT') throw error;
           }
-          if (params.action === 'manage_transfer')
-            ownedOperationRecord(access.device, input.transfer_id, undefined, access.client, 'transfer_file');
-          if (params.action === 'approve_task' || params.action === 'retry_task') {
-            const task = (await loadTools()).taskLedgerRecord(access.device, input.task_id);
+          if (params.action === 'manage_transfer') {
+            const original = ownedOperationRecord(access.device, input.transfer_id, undefined, access.client, 'transfer_file');
+            if (!original.transfer_intent) fail('transfer_not_found');
+            workspace_path = path.dirname(original.transfer_intent.destination_path);
+          } else if (params.action === 'submit_task' && typeof input.project_path === 'string') {
+            workspace_path = localFilePath(normalizeMcpPaths(params.action, input).project_path);
+          } else {
+            const task = (await loadTools()).taskLedgerRecord(access.device, input.task_id ?? input.continue_task_id);
             if (!workspaceAllowsSession({ workspace: task.project })) fail('task_not_found');
+            workspace_path = task.project;
           }
           if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
         }
-        return toolResult(receiptTickets.issue(access, { ...params, intent }));
+        return toolResult(receiptTickets.issue(access, { ...params, intent, workspace_path }));
       }
       if (!receiptTickets) fail('operation_not_found');
       const claim = receiptTickets.open(params.receipt_ticket);

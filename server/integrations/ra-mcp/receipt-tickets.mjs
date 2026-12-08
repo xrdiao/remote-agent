@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { computerId } from '../../../lib/auth.mjs';
-import { samePath } from '../../../lib/platform.mjs';
+import { insidePath, samePath } from '../../../lib/platform.mjs';
 import { publishLedgerRecord } from './ledger-file.mjs';
-import { workspaceRoot } from './workspace.mjs';
+import { configuredWorkspace, workspaceRoot } from './workspace.mjs';
 
 const ttl = 60 * 60 * 1000;
 const domain = Buffer.from('remote-agent-operation-receipt-v1');
@@ -32,20 +32,24 @@ export function createReceiptTickets({ storeDir, issuer, canDispatch }) {
     const encrypted = Buffer.concat([cipher.update(JSON.stringify(claims)), cipher.final()]);
     return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString('base64url');
   }
-  function issue(access, { action, client_request_id, task_id, intent }) {
+  function issue(access, { action, client_request_id, task_id, intent, workspace_path }) {
     const owner = { device: access.device.id, client: access.client };
     if (!canDispatch(owner)) throw Error('scope_required');
     const exp = Date.now() + ttl, target = computerId();
     const claims = { ...owner, action, client_request_id, exp, target, issuer, workspace: workspaceRoot(),
-      ...(task_id && { task_id }) };
+      ...(task_id && { task_id }), ...(workspace_path && { workspace_path }) };
     const write_ticket = intent && seal({ ...claims, purpose: 'write', intent });
     return { receipt_ticket: seal({ ...claims, ...(write_ticket && { intent, write_ref: writeTicketReference(write_ticket) }) }),
       computer_id: target, expires_at: exp, ...(write_ticket && { write_ticket }),
       ...(task_id && { cancel_ticket: seal({ ...claims, purpose: 'cancel' }) }) };
   }
-  function valid(claims) {
-    return claims.exp > Date.now() && claims.target === computerId() && claims.issuer === issuer
-      && canDispatch(claims) && samePath(workspaceRoot(), claims.workspace);
+  function valid(claims, routeRoot = workspaceRoot()) {
+    if (claims.exp <= Date.now() || claims.target !== computerId() || claims.issuer !== issuer
+        || !canDispatch(claims) || !samePath(configuredWorkspace(), claims.workspace)) return false;
+    if (samePath(routeRoot, claims.workspace)) return true;
+    if (!claims.workspace_path || !insidePath(claims.workspace, routeRoot)) return false;
+    try { return insidePath(routeRoot, fs.realpathSync(claims.workspace_path)); }
+    catch { return false; }
   }
   function open(ticket, purpose = 'receipt') {
     try {

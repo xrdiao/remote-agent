@@ -12,7 +12,7 @@ export const workspaceRestricted = Boolean(testRoot) || configuredRoot !== undef
 const requestWorkspace = new AsyncLocalStorage();
 export const workspaceIsRestricted = () => workspaceRestricted || Boolean(requestWorkspace.getStore());
 
-function configuredWorkspace(errorCode = 'root_unavailable') {
+export function configuredWorkspace(errorCode = 'root_unavailable') {
   if (!testRoot && configuredRoot !== undefined &&
       (typeof configuredRoot !== 'string' || !path.isAbsolute(configuredRoot))) throw Error(errorCode);
   const root = fs.realpathSync(testRoot || configuredRoot || os.homedir());
