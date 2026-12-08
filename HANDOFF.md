@@ -1,8 +1,8 @@
 # Remote Agent 当前交接
 
-## 原生运行时重构 · 阶段 E 跨链路回执恢复通过
+## 原生运行时重构 · 阶段 E 跨链路取消与恢复通过
 
-2026-12-08（UTC+8），候选分支 refactor/kernel-phase-e。直连回包丢失后，签名直连 Peer、经 Hub 的 Peer 和 Hub MCP 均能鉴权查回同一笔操作，每个测试命令只执行一次。备用链路自动切换仅用于带票据的查回执。rong 完整和 Lite 专项各 17 通过，全量回归 870 通过。详见 [跨链路回执恢复](docs/refactor/kernel-phase-e-receipt-recovery.md)。后续整合重连、取消和生命周期。
+2026-12-08（UTC+8），候选分支 refactor/kernel-phase-e。直连 OAuth 可预领限定原 Task 和取消请求的执行票据。签名 Peer 和 Hub 使用原取消 ID 和原生轮次。rong 完整链路 19 项、Linux Lite 17 项、OpenCode 接口夹具 25 项、强杀后恢复 1 项、Lite 镜像冒烟 1 项均通过。原生中断只发送一次，证据不足保留 UNKNOWN。完整回归 873 项通过。见 [跨链路取消与执行恢复](docs/refactor/kernel-phase-e-cancel-recovery.md) 和 [跨链路回执恢复](docs/refactor/kernel-phase-e-receipt-recovery.md)。
 
 ## 原生运行时重构 · 阶段 D Linux Lite 验收通过
 

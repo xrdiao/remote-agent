@@ -84,6 +84,12 @@ const handlers = {
     receiptMcp = createMcpHttpServer(origin, lite ? { definitions: lite.linuxLiteToolSurface, dispatch: profile.mcp } : {});
     return { origin, token };
   },
+  async stagedCancelFixture() {
+    const { createTask } = await import('../../../server/integrations/ra-mcp/tasks.mjs');
+    const create = owner => createTask(owner, { app: 'opencode', project_path: path.join(home, 'workspace'),
+      prompt: 'Isolated staged cancellation task' }).task_id;
+    return { task: create(receiptDevice), sibling: create(receiptDevice), foreign: create(device) };
+  },
   revokeReceiptOwner() { removeDevice(receiptDevice.id); },
   async directListen() {
     directServer ??= createServer((req, res) => profile

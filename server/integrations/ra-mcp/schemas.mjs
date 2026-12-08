@@ -47,6 +47,7 @@ const taskListInput = {
 };
 const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 const operation={operation_id:{type:'string',pattern:mcpOperationUuid.source}};
+const routeTicket = { ...text(12000), pattern: '^[A-Za-z0-9_-]+$' };
 export const clientRequestIdSchema = { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,160}$',
   description: 'Caller-chosen stable ID for this request. Reuse that ID to recover the same operation.' };
 const terminal={terminal_id:text(64)};
@@ -138,7 +139,9 @@ export const definitions=[
   taskTool('operation_status','Read the original receipt by operation_id, or by action and client_request_id on the original connection and target. Direct OAuth controllers can issue a read-only receipt ticket before a write with issue_receipt_ticket:true and the original action and client_request_id. Redeem with receipt_ticket on this computer over an authorized route. A ticket reads the stored receipt.',
     { ...operation, action: text(160), client_request_id: clientRequestIdSchema, detail,
       issue_receipt_ticket: { type: 'boolean', description: 'Set true on the destination’s direct OAuth connection before sending the write.' },
-      receipt_ticket: { ...text(12000), pattern: '^[A-Za-z0-9_-]+$', description: 'Private ticket for this original operation. Use without other receipt selectors.' } }),
+      issue_cancel_ticket: { type: 'boolean', description: 'Set true on the destination’s direct OAuth connection with action=cancel_task, task_id and the intended cancellation client_request_id.' },
+      ...taskId,
+      receipt_ticket: { ...routeTicket, description: 'Private ticket for this original operation. Use without other receipt selectors.' } }),
   tool('list_files','List an authorized directory on the target computer.',file),
   taskTool('read_file','Read a UTF-8 file in the paired root. Line ranges are inclusive and 1-indexed. SHA-256 and size describe the whole file. truncated indicates the selected range exceeded max_bytes. For a repeat read with the same range, if_sha256 omits the text when the whole file still has that hash.',
     { ...file, start_line: integer(1, 2147483647), end_line: integer(1, 2147483647), max_bytes: integer(1, 262144), if_sha256: sha256 }, ['path']),
@@ -179,7 +182,8 @@ export const definitions=[
     { target_operation_id: operation.operation_id, ...operation }, ['target_operation_id','operation_id'], mutation),
   taskTool('reconcile_task','Check native evidence for the original task_id. Preserve proven running or waiting work and record an exact terminal result if available. Otherwise release the occupied seat as UNKNOWN. Does not submit, retry, or cancel native work.',{...taskId,...operation},['task_id','operation_id'],{ ...mutation, destructiveHint: false, idempotentHint: true }),
   taskTool('read_task_output','Read the bounded task ledger progress and output snapshot. if_version omits unchanged text; state and errors are still returned. Use read_session to inspect available native evidence.',{...taskId,if_version:sha256,detail},['task_id']),
-  taskTool('cancel_task','Cancel a queued task or request a native agent abort. For UNKNOWN, settle on the original ID when native evidence proves no submission or an exact terminal turn. Unresolved UNKNOWN is kept without retrying or aborting.',{...taskId,...operation},['task_id','operation_id'],mutation),
+  taskTool('cancel_task','Cancel a queued task or request a native agent abort. For UNKNOWN, settle on the original ID when native evidence proves no submission or an exact terminal turn. Unresolved UNKNOWN is kept without retrying or aborting. An explicitly issued cancel_ticket preserves the original cancellation identity over an authorized route.',
+    {...taskId,...operation,cancel_ticket:{...routeTicket, description:'Private authorization for this exact task and cancellation request ID.'}},['task_id','operation_id'],mutation),
   taskTool('approve_task','Answer a native question or permission request through the native app. Codex backend once confirms a command decision when the native server resolves that request. Unconfirmed decisions retain the original request and may be reconciled by native evidence. Codex backend file decisions apply to one request. Extra permissions use the native turn scope shown by grantScope. Reject can cancel the turn. Never resend the same request.',{...taskId,kind:{type:'string',enum:['permission','question']},
     request_id:text(140),decision:{type:'string',enum:['once','reject']},answers_json:taskOptional(3200),...operation},
     ['task_id','kind','request_id','operation_id'],mutation),
@@ -189,9 +193,12 @@ export const definitions=[
 const receiptSchema = definitions.find(def => def.name === 'operation_status').inputSchema;
 receiptSchema.properties.action.enum = definitions.filter(acceptsClientRequestId).map(def => def.name);
 receiptSchema.oneOf = [
-  { required: ['operation_id'], not: { anyOf: ['client_request_id', 'receipt_ticket', 'issue_receipt_ticket'].map(key => ({ required: [key] })) } },
-  { required: ['action', 'client_request_id'], not: { anyOf: ['operation_id', 'receipt_ticket'].map(key => ({ required: [key] })) } },
-  { required: ['receipt_ticket'], not: { anyOf: ['operation_id', 'action', 'client_request_id', 'issue_receipt_ticket'].map(key => ({ required: [key] })) } },
+  { required: ['operation_id'], not: { anyOf: ['client_request_id', 'receipt_ticket', 'issue_receipt_ticket', 'issue_cancel_ticket', 'task_id'].map(key => ({ required: [key] })) } },
+  { required: ['action', 'client_request_id'], not: { anyOf: ['operation_id', 'receipt_ticket', 'issue_cancel_ticket', 'task_id'].map(key => ({ required: [key] })) } },
+  { required: ['action', 'client_request_id', 'task_id', 'issue_cancel_ticket'],
+    properties: { action: { const: 'cancel_task' }, issue_cancel_ticket: { const: true } },
+    not: { anyOf: ['operation_id', 'receipt_ticket', 'issue_receipt_ticket'].map(key => ({ required: [key] })) } },
+  { required: ['receipt_ticket'], not: { anyOf: ['operation_id', 'action', 'client_request_id', 'issue_receipt_ticket', 'issue_cancel_ticket', 'task_id'].map(key => ({ required: [key] })) } },
 ];
 const addressedCapabilities = {
   read_session_setting: 'readSettings', set_session_setting: 'updateSettings',
@@ -267,12 +274,16 @@ export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
   if(!args||typeof args!=='object'||Array.isArray(args))throw Error('invalid_args');
   if(Object.keys(args).some(k=>!Object.hasOwn(def.inputSchema.properties,k)))throw Error('invalid_args');
   if (def.name === 'operation_status') {
-    const issuing = args.issue_receipt_ticket !== undefined;
+    const issuingReceipt = args.issue_receipt_ticket !== undefined;
+    const issuingCancel = args.issue_cancel_ticket !== undefined;
     const ticket = args.receipt_ticket !== undefined;
     const byId = args.operation_id !== undefined;
-    if (ticket ? ['operation_id', 'action', 'client_request_id', 'issue_receipt_ticket'].some(key => args[key] !== undefined)
-      : byId ? args.client_request_id !== undefined || issuing
-        : args.action === undefined || args.client_request_id === undefined || issuing && args.issue_receipt_ticket !== true)
+    const request = args.action !== undefined && args.client_request_id !== undefined;
+    const validCancel = issuingCancel && args.issue_cancel_ticket === true && args.action === 'cancel_task' && args.task_id !== undefined;
+    if (ticket ? ['operation_id', 'action', 'client_request_id', 'issue_receipt_ticket', 'issue_cancel_ticket', 'task_id'].some(key => args[key] !== undefined)
+      : byId ? args.client_request_id !== undefined || issuingReceipt || issuingCancel || args.task_id !== undefined
+        : !request || (issuingCancel ? !validCancel || issuingReceipt
+          : args.task_id !== undefined || issuingReceipt && args.issue_receipt_ticket !== true))
       throw Error('invalid_receipt_reference');
   }
   for(const [name,schema] of Object.entries(def.inputSchema.properties)){

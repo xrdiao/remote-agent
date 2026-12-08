@@ -411,6 +411,13 @@ async function operationSnapshot(device, id, owner, client, action, options) {
   if (!row.task_id || !taskReceiptActions.has(row.name)) return row;
   try {
     const task = taskService.getStoredTask(device, row.task_id);
+    if (options?.observeCancelSettlement && row.name === 'cancel_task' && task.cancel_operation_id === row.id) {
+      const settledReceipt = settled.has(task.state) && row.state !== task.state
+        ? { ...row, state: task.state, error: undefined, result: task,
+          original_receipt: row.original_receipt ?? { state: row.state, error: row.error } }
+        : row;
+      return { ...settledReceipt, current_task: withTaskOutputPreview(device, { ...task, fresh: false }) };
+    }
     if (createsTask.has(row.name) && (task.operation_id !== row.id || task.operation_input_sha256 !== row.hash)) return row;
     // A caller-supplied task_id in a failed control call does not prove
     // the operation was authorized to act on that task.
@@ -694,9 +701,17 @@ async function exec(device,name,args,options) {
     const stored = b2Enabled() ? taskService.getStoredTask(device, args.task_id, true) : undefined;
     return stored?.kernel_available === false ? { ...output, kernel_available: false } : output;
   }
-  if(name==='cancel_task')
-    return mutate(()=>taskService.cancelTask(device,args.task_id,
-      (task,options)=>cancelNativeTask(device,task,{...options,auth:{...controlAuth,operationId:args.operation_id}}), args.operation_id));
+  if (name === 'cancel_task') {
+    const authorize = () => {
+      const paired = getValidDevice(device.id);
+      options?.signal?.throwIfAborted();
+      if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
+      return paired;
+    };
+    return mutate(() => taskService.cancelTask(device, args.task_id, (task, request) =>
+      cancelNativeTask(device, task, { ...request, auth: { ...controlAuth, assertDevice: authorize, operationId: args.operation_id } }),
+    args.operation_id, authorize));
+  }
   if(name==='approve_task')
     return mutate(()=>taskService.approveTask(device,args.task_id,{
       kind:args.kind,request_id:args.request_id,decision:args.decision,operationId:args.operation_id,

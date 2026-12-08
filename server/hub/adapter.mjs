@@ -326,8 +326,8 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
           };
           const authorizeBackground = () => binding?.control === true && binding.publicKey === current.publicKey
             && binding.hubKey === current.hubKey && Boolean(findDevice(current.deviceId));
-          const receiptTickets = payload.arguments?.action === 'operation_status' && payload.arguments.params?.receipt_ticket
-            ? await getReceiptTickets?.() : undefined;
+          const proof = payload.arguments?.params;
+          const receiptTickets = proof?.receipt_ticket || proof?.cancel_ticket ? await getReceiptTickets?.() : undefined;
           send(await dispatch(payload, { receiptTickets, access: { scope, client, device }, authorized,
             signal: abort.signal, operationOwner, pairedHub, authorizeBackground }));
         } finally { submitted--; }

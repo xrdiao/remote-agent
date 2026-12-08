@@ -71,7 +71,7 @@ function directMcp(origin, token, action, params, tool = 'ra_read') {
   });
 }
 
-async function dropDirectResponse(credentials, params) {
+async function dropDirectResponse(credentials, params, action = 'run_command', expectedState = 'SUCCEEDED') {
   // The proxy reads a completed upstream response and resets its client connection before returning any bytes.
   let observed;
   const proxy = createServer((inbound, downstream) => {
@@ -89,8 +89,8 @@ async function dropDirectResponse(credentials, params) {
   });
   const address = 'http://127.0.0.1:' + await listen(proxy);
   try {
-    await assert.rejects(directMcp(address, credentials.token, 'run_command', params, 'ra_control'), { code: 'ECONNRESET' });
-    assert.equal(observed?.state, 'SUCCEEDED', JSON.stringify(observed));
+    await assert.rejects(directMcp(address, credentials.token, action, params, 'ra_control'), { code: 'ECONNRESET' });
+    assert.equal(observed?.state, expectedState, JSON.stringify(observed));
     return observed.operation_id;
   } finally {
     await new Promise(resolve => proxy.close(resolve));
@@ -128,7 +128,7 @@ function childRelay(t, directory) {
   const child = fork(fixture, [], {
     execArgv: [],
     env: { PATH: process.env.PATH, HOME: directory, USERPROFILE: directory, RA_TRANSFER_FIXTURE_HOME: directory,
-      RA_MCP_TEST_ROOT: workspace, RA_MCP_TASKS_DIR: path.join(directory, 'tasks'),
+      RA_MCP_TEST_ROOT: workspace, RA_MCP_TASKS_DIR: path.join(directory, 'tasks'), OPENCODE_URL: 'http://127.0.0.1:1',
       ...(process.env.RA_TEST_LINUX_LITE === '1' && { RA_TEST_LINUX_LITE: '1' }) },
   });
   const exited = once(child, 'exit');
@@ -485,6 +485,47 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     assert.equal((await hubLookup(ticket)).error, 'operation_not_found');
   });
 
+  if (process.env.RA_TEST_LINUX_LITE !== '1') {
+    await t.test('local and Hub Peer cancellations share their original task and request fence', async () => {
+      const local = await target.call('receiptListen');
+      const { task, sibling, foreign } = await target.call('stagedCancelFixture');
+      const direct = (action, params, name) => directMcp(local.origin, local.token, action, params, name);
+      const issue = (task_id, client_request_id) => direct('operation_status',
+        { action: 'cancel_task', task_id, client_request_id, issue_cancel_ticket: true });
+      const input = { task_id: task, client_request_id: 'stage-e-original-cancel' };
+      assert.equal((await issue(foreign, 'foreign-task')).error, 'task_not_found');
+      const issued = await issue(task, input.client_request_id);
+      assert(issued.cancel_ticket && issued.receipt_ticket, JSON.stringify(issued));
+      assert.equal((await invoke(control('cancel_task', { ...input, task_id: sibling, cancel_ticket: issued.cancel_ticket }))).error,
+        'invalid_receipt_reference');
+      assert.equal((await invoke(control('cancel_task', { ...input, cancel_ticket: issued.receipt_ticket }))).error, 'operation_not_found');
+      assert.equal((await direct('get_task', { task_id: sibling })).state, 'QUEUED');
+      const original = await dropDirectResponse(local, input, 'cancel_task', 'CANCELLED');
+      const lookup = (receipt_ticket) => invoke({ computer_id: dst.id, tool: 'ra_read', action: 'operation_status', params: { receipt_ticket } });
+      const replay = await invoke(control('cancel_task', { ...input, cancel_ticket: issued.cancel_ticket }));
+      assert.equal(replay.operation_id, original, JSON.stringify(replay));
+      const recovered = await lookup(issued.receipt_ticket);
+      assert.equal(recovered.operation_id, original);
+      assert.equal(recovered.current_task.state, 'CANCELLED');
+      assert.equal((await direct('get_task', { task_id: sibling })).state, 'QUEUED');
+
+      const second = { task_id: sibling, client_request_id: 'stage-e-hub-started-cancel' };
+      const delegated = await issue(sibling, second.client_request_id);
+      store.grantPeer(src.id, dst.id, 'ra:read');
+      const access = async mode => until(async () => (await source.call('directory')).devices.some(row => row.computer_id === dst.id
+        && row.peer_access === mode), 'Peer ' + mode);
+      await access('read');
+      assert.equal((await invoke(control('cancel_task', { ...second, cancel_ticket: delegated.cancel_ticket }))).error, 'scope_required');
+      store.grantPeer(src.id, dst.id, 'ra:read ra:control');
+      await access('control');
+      const viaHub = await invoke(control('cancel_task', { ...second, cancel_ticket: delegated.cancel_ticket }));
+      assert.equal(viaHub.state, 'CANCELLED', JSON.stringify(viaHub));
+      assert.equal((await direct('cancel_task', second, 'ra_control')).operation_id, viaHub.operation_id);
+      await target.call('revokeReceiptOwner');
+      assert.equal((await invoke(control('cancel_task', { ...second, cancel_ticket: delegated.cancel_ticket }))).error, 'operation_not_found');
+    });
+  }
+
   await t.test('normal Hub HTTPS OAuth requires control and publishes the expected digest', async () => {
     const http = httpClient(issuer, certificate);
     const observer = await authorize(http, store, 'ra:read');
@@ -612,6 +653,21 @@ test('signed direct peers use v3 without a phone session and revoke the original
     assert.equal((await call('operation_status', ticket)).operation_id, id);
     assert.equal(fs.readFileSync(path.join(b.workspace, 'phase-e-peer.log'), 'utf8'), 'once\n');
   });
+  if (process.env.RA_TEST_LINUX_LITE !== '1') {
+    await t.test('signed direct Peer preserves the original cancel operation and rejects a changed request ID', async () => {
+      const local = await b.call('receiptListen');
+      const { task } = await b.call('stagedCancelFixture');
+      const params = { task_id: task, client_request_id: 'stage-e-peer-cancel' };
+      const auth = await directMcp(local.origin, local.token, 'operation_status', { ...params, action: 'cancel_task', issue_cancel_ticket: true });
+      const denied = await call('cancel_task', { ...params, client_request_id: 'different', cancel_ticket: auth.cancel_ticket }, 'ra_control');
+      assert.equal(denied.error, 'invalid_receipt_reference');
+      const first = await call('cancel_task', { ...params, cancel_ticket: auth.cancel_ticket }, 'ra_control');
+      assert.equal(first.state, 'CANCELLED', JSON.stringify(first));
+      const otherRoute = await directMcp(local.origin, local.token, 'cancel_task', params, 'ra_control');
+      assert.equal(otherRoute.operation_id, first.operation_id);
+      assert.equal((await call('operation_status', { receipt_ticket: auth.receipt_ticket })).operation_id, first.operation_id);
+    });
+  }
   await b.call('directRevoke', left.id);
   assert.equal((await call('list_files', { path: '.' })).error, 'peer_direct_authorization_required');
 });

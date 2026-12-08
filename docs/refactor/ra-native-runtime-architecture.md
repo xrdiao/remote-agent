@@ -537,7 +537,7 @@ B3 将 Task 对象组一次性迁入独立内核账本，并让内核按各来�
 
 ### 阶段 E：多链路与生命周期整合
 
-[跨链路回执恢复](kernel-phase-e-receipt-recovery.md) 已验证直连 OAuth 的原操作可经签名 Peer 或 Hub 查回。备用链路自动切换沿用同一张查询票据。
+[跨链路回执恢复](kernel-phase-e-receipt-recovery.md) 已验证直连 OAuth 的原操作可经签名 Peer 或 Hub 查回。备用链路自动切换沿用同一张查询票据。 [跨链路取消与执行恢复](kernel-phase-e-cancel-recovery.md) 已验证显式备用链路取消、同一取消请求去重，以及 Relay 重启后按精确原生证据恢复。
 
 - 统一直连、Peer、Hub 和设备链路的身份与操作关联。
 - 打通自动选路、原操作恢复和各平台的执行生命周期。

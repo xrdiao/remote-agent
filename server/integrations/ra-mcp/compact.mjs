@@ -2,7 +2,7 @@ import { timing } from '../../task-timing.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { operationReceipt, ownedOperationRecord } from './operation-receipt.mjs';
+import { getValidDevice, operationReceipt, ownedOperationRecord } from './operation-receipt.mjs';
 import { REQUEST_BINDING_DIR, readClientRequestBinding, archiveClientRequestBinding } from './operation-archive.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { definitions, eventActions, checkArgs, acceptsClientRequestId, clientRequestIdSchema, declaredSessionAddress, detail,
@@ -14,7 +14,7 @@ import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
 import { actionCatalogMetadata } from './protocol.mjs';
 import { toolPayload, toolResult } from '../../../lib/mcp-tool-result.mjs';
 import { conditionalResult, presentReceipt, presentResult, taskWrites } from './result-view.mjs';
-import { normalizeMcpPaths } from './workspace.mjs';
+import { normalizeMcpPaths, workspaceAllowsSession } from './workspace.mjs';
 import { b2Enabled, ownerOf } from '../../kernel/ledger-owners.mjs';
 import { newTaskOwner, writeOwned } from '../../kernel/relay-ledger.mjs';
 import { hubUnknown, isDesktopAction, validComputerId } from '../../hub/protocol.mjs';
@@ -473,6 +473,10 @@ export function forwardedParameterFailure(action, params) {
       if (!def.annotations.readOnlyHint) args.operation_id = randomUUID();
       checkArgs(def, args, { deferSessionAddress: true });
     }
+    if (action === 'cancel_task' && params.cancel_ticket !== undefined) {
+      const def = byAction.get(action);
+      checkArgs(def, { ...definitionArgs(def, params), operation_id: randomUUID() });
+    }
     if (action === 'operation_status') {
       checkArgs(byAction.get(action), params);
       if (params.client_request_id !== undefined && !isReceiptAction(params.action)) fail('invalid_receipt_reference');
@@ -594,7 +598,7 @@ function safeReceipt(row) {
 }
 
 async function dispatchPairedPeer(access, tool, { action, params, computer_id }, { signal, authorized, pairedHub }) {
-  if (action === 'operation_status' && params?.issue_receipt_ticket !== undefined) fail('invalid_receipt_reference');
+  if (action === 'operation_status' && (params?.issue_receipt_ticket !== undefined || params?.issue_cancel_ticket !== undefined)) fail('invalid_receipt_reference');
   if (!validComputerId(computer_id)) fail('invalid_computer_id', ['computer_id']);
   if (!isDesktopAction(action) || eventActions.has(action)) fail('unsupported_peer_action', ['action']);
   const forwarded = forwardedToolDefinitions.find(def => def.name === tool);
@@ -605,7 +609,7 @@ async function dispatchPairedPeer(access, tool, { action, params, computer_id },
   if (!pairedHub) fail('hub_unavailable');
   if (params !== undefined && !obj(params)) fail('invalid_args', ['params']);
   let input = params;
-  if (params?.client_request_id !== undefined) {
+  if (params?.client_request_id !== undefined && !(action === 'cancel_task' && params.cancel_ticket !== undefined)) {
     const id = params.client_request_id;
     if (typeof id !== 'string' || !requestIdPattern.test(id)) fail('invalid_client_request_id', ['client_request_id']);
     // The signed Hub sees a computer principal. Keep its request key scoped
@@ -662,14 +666,39 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const params = Object.hasOwn(envelope, 'params') ? envelope.params : {};
     parameterError(inputSchema, params);
     validateDetail(params);
-    if (action === 'operation_status' && (params.issue_receipt_ticket !== undefined || params.receipt_ticket !== undefined)) {
+    if (action === 'cancel_task' && params.cancel_ticket !== undefined) {
+      checkArgs(def, { ...definitionArgs(def, params), operation_id: randomUUID() });
+      if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
+      if (!receiptTickets) fail('operation_not_found');
+      const claim = receiptTickets.open(params.cancel_ticket, 'cancel');
+      if (claim.action !== action || claim.task_id !== params.task_id || claim.client_request_id !== params.client_request_id)
+        fail('invalid_receipt_reference');
+      const original = { device: getValidDevice(claim.device), client: claim.client, scope: 'ra:control' };
+      const allowed = () => !signal?.aborted && authorized() && receiptTickets.valid(claim);
+      const delegated = await dispatchCompact(original, name, { action, params: { task_id: claim.task_id,
+        client_request_id: claim.client_request_id, ...(params.detail !== undefined && { detail: params.detail }) } },
+      { signal, authorized: allowed, describedTools, allowAction, loadTools });
+      const result = toolPayload(delegated);
+      if (result?.next_call?.arguments?.action !== 'operation_status') return delegated;
+      const { next_call, ...status } = result;
+      return toolResult({ ...status, next_action: 'operation_status',
+        hint: 'Use the receipt_ticket issued with this cancel_ticket to query the original cancellation.' }, delegated.isError);
+    }
+    if (action === 'operation_status' && (params.issue_receipt_ticket !== undefined ||
+        params.issue_cancel_ticket !== undefined || params.receipt_ticket !== undefined)) {
       checkArgs(def, params);
       if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
-      if (params.issue_receipt_ticket === true) {
+      if (params.issue_receipt_ticket === true || params.issue_cancel_ticket === true) {
         if (source !== 'mcp' || !receiptTickets || !isReceiptAction(params.action) ||
             !isDesktopAction(params.action) || eventActions.has(params.action) || !available(params.action))
           fail('invalid_receipt_reference');
         if (!hasControl(access.scope)) fail('scope_required');
+        if (params.issue_cancel_ticket) {
+          const tools = await loadTools();
+          const task = tools.taskLedgerRecord(access.device, params.task_id);
+          if (!workspaceAllowsSession({ workspace: task.project })) fail('task_not_found');
+          if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
+        }
         return toolResult(receiptTickets.issue(access, params));
       }
       if (!receiptTickets) fail('operation_not_found');
@@ -679,11 +708,19 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       try {
         const original = lookupOperationId({ device: originalDevice, client: claim.client }, claim.action, claim.client_request_id);
         row = ownedOperationRecord(originalDevice, original, undefined, claim.client, claim.action);
+        if (claim.task_id && row.task_id !== claim.task_id) fail('invalid_receipt_reference');
       } catch (error) {
         if (error.message === 'operation_not_found') return hubUnknown();
         throw error;
       }
       if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
+      if (row.name === 'cancel_task' && available('cancel_task')) {
+        const tools = await loadTools();
+        const receipt = await tools.runTool(getValidDevice(claim.device), 'ra:read', 'operation_status', { operation_id: row.id },
+          { receiptAction: claim.action, controllerClient: claim.client, observeCancelSettlement: true,
+            authorized: () => !signal?.aborted && authorized() && receiptTickets.valid(claim) });
+        return toolResult(presentReceipt(safeReceipt(receipt), params.detail));
+      }
       const { operation_owner, controller_client, transfer_intent, late_send, ...receipt } = operationReceipt(row);
       return toolResult(presentReceipt(safeReceipt(receipt), params.detail));
     }

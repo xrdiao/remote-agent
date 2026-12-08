@@ -135,7 +135,7 @@ export async function receivePeerAgent(req, res, { dispatch = dispatchHubFrame, 
     if (kind === 'invoke' && isRecord(input) && [readScope, fullScope].includes(input.scope)
         && validPeerInvocation(input.invocation) && input.invocation.computer_id === computerId()) {
       const { tool, action, params } = input.invocation;
-      const receiptTickets = action === 'operation_status' && params?.receipt_ticket ? await getReceiptTickets?.() : undefined;
+      const receiptTickets = params?.receipt_ticket || params?.cancel_ticket ? await getReceiptTickets?.() : undefined;
       ({ result, error } = await withPeerWorkspace(root, () => dispatch({ request_id: nonce, type: 'call', tool, arguments: { action, ...(params !== undefined && { params }) } },
         { access: { device, client: principal, scope: input.scope }, authorized, signal, operationOwner: principal, receiptTickets,
           pairedHub: { readAgentTransfer: readDirectAgentTransfer }, authorizeBackground: authorized })));

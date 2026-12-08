@@ -65,7 +65,9 @@ export function createHubRouter(store, connection) {
     const operation = params.operation_id;
     const request = params.client_request_id;
     const ticketLookup = action === 'operation_status' && params.receipt_ticket !== undefined;
-    if (action === 'operation_status' && params.issue_receipt_ticket !== undefined) return packet({ error: 'invalid_receipt_reference' });
+    const delegatedCancel = action === 'cancel_task' && params.cancel_ticket !== undefined;
+    if (action === 'operation_status' && (params.issue_receipt_ticket !== undefined || params.issue_cancel_ticket !== undefined))
+      return packet({ error: 'invalid_receipt_reference' });
     let prior, reservation;
     if (!reading || action === 'operation_status') {
       const failure = forwardedParameterFailure(action, params);
@@ -111,7 +113,7 @@ export function createHubRouter(store, connection) {
         params = { ...params, window_id: preflight.window_id };
       }
     }
-    if (!reading && !prior) {
+    if (!reading && !prior && !delegatedCancel) {
       try {
         const canDispatch = peer && !peer.busy() && peer.capabilities[name]?.includes(action);
         const { detail, ...operationParams } = params;
@@ -123,8 +125,8 @@ export function createHubRouter(store, connection) {
         return packet({ error: error.message === 'operation_id_conflict' ? error.message : 'hub_journal_unavailable' });
       }
     }
-    if (!peer) return prior || ticketLookup ? unknown(operation) : packet({ error: 'device_offline' });
-    if (peer.busy()) return prior || ticketLookup ? unknown(operation) : packet({ error: 'device_busy' });
+    if (!peer) return prior || ticketLookup || delegatedCancel ? unknown(operation) : packet({ error: 'device_offline' });
+    if (peer.busy()) return prior || ticketLookup || delegatedCancel ? unknown(operation) : packet({ error: 'device_busy' });
     if (!prior && !peer.capabilities[name]?.includes(action)) return packet({ error: 'unsupported_tool_action' });
     if (action === 'describe' && actionSets.get('ra_control').has(params.action)
         && (!hasControl(access.scope) || !peer.capabilities.ra_control.includes(params.action)))

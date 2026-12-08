@@ -709,6 +709,41 @@ run('uncertain approval retains original IDs until explicit task read despite na
   assert.equal(count('POST', '/' + requestId + '/reply'), 1);
 });
 
+run('a delegated running cancellation sends one exact native abort and recovers its terminal receipt', async () => {
+  const { createReceiptTickets } = await load('server/integrations/ra-mcp/receipt-tickets.mjs');
+  const receiptTickets = createReceiptTickets({ storeDir: path.join(home, '.agent-remote'), issuer: 'http://127.0.0.1:1',
+    canDispatch: owner => owner.device === device.id && owner.client === access.client });
+  const bridge = { device: addDevice('Isolated paired controller', { publicKey: key }).device,
+    client: 'isolated-peer', scope: 'ra:read ra:control' };
+  const delegated = (tool, action, params) => dispatchCompact(bridge, tool, { action, params },
+    { source: 'hub', operationOwner: bridge.client, receiptTickets }).then(result => JSON.parse(result.content[0].text));
+  scenario.send = (row, body) => recordUser(row, body);
+  const { value } = await submit('submit-for-route-cancel', 'fixture task with an exact user turn');
+  const input = { task_id: value.task_id, client_request_id: 'native-route-cancel' };
+  const minted = await dispatchCompact(access, 'ra_read', { action: 'operation_status',
+    params: { action: 'cancel_task', issue_cancel_ticket: true, ...input } }, { receiptTickets });
+  const proof = JSON.parse(minted.content[0].text);
+  assert(proof.cancel_ticket && proof.receipt_ticket, JSON.stringify(proof));
+  const aborts = count('POST', '/abort');
+  const stopped = await delegated('ra_control', 'cancel_task', { ...input, cancel_ticket: proof.cancel_ticket });
+  assert(stopped.operation_id, JSON.stringify(stopped));
+  assert.equal(count('POST', '/abort'), aborts + 1);
+  const replay = await good('control', 'cancel_task', input);
+  assert.equal(replay.operation_id, stopped.operation_id);
+  const resultId = complete(rows.get(value.result.thread_id), value.result.native_message_id,
+    { name: 'MessageAbortedError', data: { message: 'Aborted' } });
+  const stopSweep = startReceiptSweep();
+  try {
+    await expect(() => stored(value.task_id), row => row.state === 'CANCELLED');
+    const result = await delegated('ra_read', 'operation_status', { receipt_ticket: proof.receipt_ticket, detail: true });
+    assert.equal(result.operation_id, stopped.operation_id);
+    assert.equal(result.state, 'CANCELLED');
+    assert.equal(result.current_task.native_result_id, resultId);
+    assert.equal(result.original_receipt.state, stopped.state);
+  } finally { stopSweep(); }
+  assert.equal(count('POST', '/abort'), aborts + 1);
+});
+
 run('PWA sends, approves, aborts and applies the selected OpenCode variant', async () => {
   const row = session(project), threadId = row.info.id;
   const events = [];

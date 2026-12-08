@@ -24,20 +24,27 @@ export function createReceiptTickets({ storeDir, issuer, canDispatch }) {
     catch (error) { if (error.code !== 'EEXIST') throw error; }
     return key(false);
   }
-  function issue(access, { action, client_request_id }) {
-    const owner = { device: access.device.id, client: access.client };
-    if (!canDispatch(owner)) throw Error('scope_required');
-    const exp = Date.now() + ttl;
-    const target = computerId();
-    const claims = { ...owner, action, client_request_id, exp, target, issuer, workspace: workspaceRoot() };
+  function seal(claims) {
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', key(true), nonce);
     cipher.setAAD(domain);
     const encrypted = Buffer.concat([cipher.update(JSON.stringify(claims)), cipher.final()]);
-    const receipt_ticket = Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString('base64url');
-    return { receipt_ticket, computer_id: target, expires_at: exp };
+    return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString('base64url');
   }
-  function open(ticket) {
+  function issue(access, { action, client_request_id, task_id }) {
+    const owner = { device: access.device.id, client: access.client };
+    if (!canDispatch(owner)) throw Error('scope_required');
+    const exp = Date.now() + ttl, target = computerId();
+    const claims = { ...owner, action, client_request_id, exp, target, issuer, workspace: workspaceRoot(),
+      ...(task_id && { task_id }) };
+    return { receipt_ticket: seal(claims), computer_id: target, expires_at: exp,
+      ...(task_id && { cancel_ticket: seal({ ...claims, purpose: 'cancel' }) }) };
+  }
+  function valid(claims) {
+    return claims.exp > Date.now() && claims.target === computerId() && claims.issuer === issuer
+      && canDispatch(claims) && samePath(workspaceRoot(), claims.workspace);
+  }
+  function open(ticket, purpose = 'receipt') {
     try {
       const packed = Buffer.from(ticket, 'base64url');
       if (packed.length <= 28 || packed.toString('base64url') !== ticket) throw invalid();
@@ -45,12 +52,11 @@ export function createReceiptTickets({ storeDir, issuer, canDispatch }) {
       decipher.setAAD(domain);
       decipher.setAuthTag(packed.subarray(12, 28));
       const claims = JSON.parse(Buffer.concat([decipher.update(packed.subarray(28)), decipher.final()]).toString());
-      if (claims.exp <= Date.now() || claims.target !== computerId() || claims.issuer !== issuer
-          || !canDispatch(claims) || !samePath(workspaceRoot(), claims.workspace)) throw invalid();
+      if ((claims.purpose ?? 'receipt') !== purpose || !valid(claims)) throw invalid();
       return claims;
     } catch {
       throw invalid();
     }
   }
-  return { issue, open };
+  return { issue, open, valid };
 }

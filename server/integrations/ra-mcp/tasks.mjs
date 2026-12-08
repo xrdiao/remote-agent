@@ -1595,7 +1595,8 @@ async function refreshTaskRow(row, readExisting, { terminalOnly, eventRead, auto
     }
 }
 
-export async function cancelTask(device,id,cancelExisting,operationId) {
+export async function cancelTask(device,id,cancelExisting,operationId, authorize) {
+  authorize?.();
   const cancelQueued = row => {
     row.state='CANCELLED';row.cancelled=Date.now();row.cancel_operation_id=operationId;
     save(row);
@@ -1605,6 +1606,7 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
   if (queued.state === 'QUEUED') return cancelQueued(queued);
   return exclusive(device.id+':'+id,async()=>{
     const row=load(device,id);
+    authorize?.();
     if (row.state === 'QUEUED' && waitsForIdleQueue(row)) return cancelQueued(row);
     if (settled.has(row.state) || pendingCancel(row)) return publicTask(row);
     if (row.state==='UNKNOWN') {
@@ -1636,6 +1638,7 @@ export async function cancelTask(device,id,cancelExisting,operationId) {
         try { preflight=await cancelExisting(cancelRecord(),{checkOnly:true}); }
         catch (error) { scheduleTaskReconciliation(row); throw error; }
         if(!preflight?.supported)throw Error(limit(preflight?.reason,200)||'native_cancel_adapter_unavailable');
+        authorize?.();
         if(!row.native_message_id)throw Error('native_receipt_missing');
         binding=preflight.binding;
         adoptReviewedMessage(row, binding);

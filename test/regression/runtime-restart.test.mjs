@@ -15,6 +15,7 @@ const project = path.join(root, 'recovery-project');
 const ledger = path.join(root, 'rows.json');
 const native = path.join(root, 'native-observations.json');
 const writes = path.join(root, 'native-writes');
+const cancelWrites = path.join(root, 'native-cancel-writes');
 const candidate = process.env.CANDIDATE;
 const moduleURL = name => pathToFileURL(path.join(candidate, 'server', name)).href;
 const tasksURL = moduleURL('integrations/ra-mcp/tasks.mjs');
@@ -107,6 +108,21 @@ async function child(mode) {
     observations[id(expired)] = receipt(expired, { busy: false, confirmedCancellation: true, adapterCancellationConfirmed: true });
     observations[id(unconfirmed)] = receipt(unconfirmed, { busy: true, exactActive: true });
     assert.equal(state(id(expired)).note, note);
+    let stillAuthorized = true;
+    await assert.rejects(tasks.cancelTask(device, id(active), (_row, { checkOnly }) => {
+      assert.equal(checkOnly, true);
+      stillAuthorized = false;
+      return { supported: true, binding: { native: 'interrupt', transport: 'claude:agent-sdk', turnId: id(active) } };
+    }, randomUUID(), () => { if (!stillAuthorized) throw Error('device_pairing_revoked'); }), /device_pairing_revoked/);
+    assert.equal(state(id(active)).cancel_operation_id, undefined);
+    const inFlight = await start('cancel_sent_without_reply');
+    observations[id(inFlight)] = receipt(inFlight, { busy: false, confirmedCancellation: true, adapterCancellationConfirmed: true });
+    rows.cancelInFlightOperation = randomUUID();
+    void tasks.cancelTask(device, id(inFlight), (_row, { checkOnly }) => {
+      if (checkOnly) return { supported: true, binding: { native: 'interrupt', transport: 'claude:agent-sdk', turnId: id(inFlight) } };
+      fs.appendFileSync(cancelWrites, id(inFlight) + '\n');
+      return blocks('cancel_sent');
+    }, rows.cancelInFlightOperation);
 
     create('queued', { dispatchIntent: intent });
     create('preflight', { dispatchIntent: intent });
@@ -161,6 +177,14 @@ async function child(mode) {
     assert.equal(state(rows.waiting).state, 'WAITING');
     assert.equal(state(rows.waiting).pending.id, 'native-permission');
     assert.equal(state(rows.cancelled).state, 'CANCELLED');
+    const recoveredCancel = state(rows.cancel_sent_without_reply);
+    assert.equal(recoveredCancel.state, 'CANCELLED');
+    assert.equal(recoveredCancel.cancel_operation_id, rows.cancelInFlightOperation);
+    assert.equal(fs.readFileSync(cancelWrites, 'utf8'), rows.cancel_sent_without_reply + '\n');
+    const repeatedCancel = await tasks.cancelTask(device, rows.cancel_sent_without_reply, () => {
+      assert.fail('restart must not send another native interrupt');
+    }, rows.cancelInFlightOperation);
+    assert.equal(repeatedCancel.state, 'CANCELLED');
     assert.equal(state(rows.cancel_unverified).note, 'native_cancel_confirmation_timeout');
     assert.equal(state(rows.old_unknown).state, 'UNKNOWN');
     assert.equal(capacity.dispatchCapacity('claude').inUse, 2);
@@ -186,16 +210,17 @@ else test('SIGKILL preserves original IDs and recovers send, running, waiting, c
   const fences = new Set();
   old.on('message', ({ fence }) => {
     fences.add(fence);
-    if (fences.size === 3) old.kill('SIGKILL');
+    if (fences.size === 4) old.kill('SIGKILL');
   });
   try {
     assert.deepEqual(await once(old, 'exit', { signal: AbortSignal.timeout(4000) }), [null, 'SIGKILL']);
-    assert.deepEqual(fences, new Set(['preflight', 'sending', 'sending_without_proof']));
+    assert.deepEqual(fences, new Set(['preflight', 'sending', 'sending_without_proof', 'cancel_sent']));
     const rows = read(ledger);
     const disk = id => read(path.join(root, '.agent-remote', 'ra-mcp-tasks-v1', id + '.json'));
     assert.equal(disk(rows.sending).dispatch_boundary.phase, 'submitting');
     assert.equal(disk(rows.preflight).dispatch_boundary.phase, 'submit_preflight');
-    const deadline = Math.max(disk(rows.cancelled).cancel_deadline_at, disk(rows.cancel_unverified).cancel_deadline_at);
+    assert.equal(disk(rows.cancel_sent_without_reply).cancel_operation_id, rows.cancelInFlightOperation);
+    const deadline = Math.max(...[rows.cancelled, rows.cancel_unverified, rows.cancel_sent_without_reply].map(id => disk(id).cancel_deadline_at));
     await delay(Math.max(0, deadline - Date.now()) + 10);
     const next = launch('recover');
     try { assert.deepEqual(await once(next, 'exit', { signal: AbortSignal.timeout(4000) }), [0, null]); }
