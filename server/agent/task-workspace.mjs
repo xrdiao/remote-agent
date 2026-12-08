@@ -10,6 +10,7 @@ const testRoot = process.env.RA_MCP_TEST_ROOT;
 const configuredRoot = CONFIG.mcp?.workspaceRoot;
 export const workspaceRestricted = Boolean(testRoot) || configuredRoot !== undefined;
 const requestWorkspace = new AsyncLocalStorage();
+export const peerWorkspaceScope = () => requestWorkspace.getStore();
 export const workspaceIsRestricted = () => workspaceRestricted || Boolean(requestWorkspace.getStore());
 
 export function configuredWorkspace(errorCode = 'root_unavailable') {

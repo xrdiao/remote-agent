@@ -4,7 +4,7 @@ import { getCurrentRequestKey, requestKeyDigest } from './request-identity.mjs';
 import { rustHostJournal } from './rust-host-journal.mjs';
 import { IS_WIN, localFilePath } from '../../lib/platform.mjs';
 import { windowsProjectPath } from '../../lib/platform/windows.mjs';
-import { workspaceAllowsSession } from '../agent/task-workspace.mjs';
+import { peerWorkspaceScope, workspaceAllowsSession } from '../agent/task-workspace.mjs';
 import { outputPreview, storedTaskOutput, storedTaskView } from './tasks.mjs';
 
 const actions = new Set(['submit_task','get_task','list_tasks','read_task_output','operation_status',
@@ -33,8 +33,10 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
     const authorization_ref = options.pairedAuthority
       ? options.operationOwner ? 'paired-hub-peer' : 'paired-hub'
       : 'mcp-oauth';
+    const workspaceScope = options.pairedAuthority && peerWorkspaceScope();
     const authority = { action, computer_id: computerId(), authorization_ref,
-      principal_id: access.client, device_id: access.device.id };
+      principal_id: access.client, device_id: access.device.id,
+      ...(workspaceScope && { workspace_scope: workspaceScope }) };
     if (options.pairedAuthority && ['submit_task', 'retry_task', 'cancel_task', 'approve_task'].includes(action)
         && hubAuthority?.remember(authority, options.authorizeBackground || options.authorized) !== true)
       throw Error('durable_dispatch_not_authorized');

@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { createFixture } from './rust-fixture.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 
 test('Rust drives local MCP v3 over HTTP with the original task and receipt', { timeout: 12000 }, async () => {
-  let sends = 0;
+  let sends = 0, peerAuthority;
   const fixture = await createFixture({ driverRequest({ method, params }) {
     const { task_id, operation_id, attempt_id, task } = params;
-    if (method === 'driver_execute') sends++;
+    if (method === 'driver_execute') {
+      sends++;
+      if (params.authority.principal_id.startsWith('peer-direct-')) peerAuthority = params.authority;
+    }
     return { task_id, operation_id, attempt_id, exact: true, app: task.app, project_path: task.project,
       thread_id: 'rust-mcp-thread', transport: 'opencode:api', window_id: '', native_request_id: task_id,
       native_message_id: 'mcp-native-result',
@@ -17,7 +22,7 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
   } });
   let server, stopJournal, taskEvents, mcp;
   try {
-    const [{ listDevices, computerId, DATA_DIR }, { createRustMcpTaskPort }, { createRemoteMcpServer }, { createReceiptTickets },
+    const [{ listDevices, computerId, DATA_DIR }, { createRustMcpTaskPort, createRustHubAuthority }, { createRemoteMcpServer }, { createReceiptTickets },
       { createRustTaskEvents }, { installRustHostJournal }, { dispatchHubFrame }] = await Promise.all([
       import('../../lib/auth.mjs'), import('../../server/core/mcp.mjs'), import('../../server/integrations/ra-mcp/server.mjs'),
       import('../../server/integrations/ra-mcp/receipt-tickets.mjs'),
@@ -26,7 +31,11 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
     ]);
     const device = listDevices()[0];
     const access = { device, client: 'rust-http-test', scope: 'ra:read ra:control' };
-    server = http.createServer((req, res) => mcp.handle(req, res, new URL(req.url, mcp.origin)));
+    const { handleApi } = await import('../../server/http/api.mjs');
+    let peerPort;
+    server = http.createServer((req, res) => req.url === '/api/peer-agent'
+      ? handleApi(req, res, req.url, undefined, undefined, undefined, undefined, peerPort)
+      : mcp.handle(req, res, new URL(req.url, mcp.origin)));
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const origin = 'http://127.0.0.1:' + server.address().port;
@@ -35,7 +44,9 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
     const runtime = { request: fixture.call };
     taskEvents = await createRustTaskEvents(runtime);
     stopJournal = installRustHostJournal(runtime);
-    const taskPort = createRustMcpTaskPort(runtime, computerId);
+    const authority = createRustHubAuthority();
+    const taskPort = createRustMcpTaskPort(runtime, computerId, authority);
+    peerPort = taskPort;
     const receiptTickets = createReceiptTickets({ storeDir: DATA_DIR, issuer: origin, canDispatch });
     mcp = { ...createRemoteMcpServer(origin, {
       taskEventPort: taskEvents,
@@ -121,6 +132,34 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
     assert.equal((await rpc('events/pull', { id: sub.id, cursor: '0' })).events.length, 0);
     assert.equal(sends, 1);
     assert.equal((await call('ra_read', 'read_task_output', { task_id: first.task_id, if_version: output.version })).unchanged, true);
+
+    const { peerFingerprint, signPeer, trustWorkspacePeer, writePeerFile } = await import('../../server/peer/access.mjs');
+    const source = computerId() === '0000000000000001' ? '0000000000000002' : '0000000000000001';
+    trustWorkspacePeer(source, peerFingerprint());
+    writePeerFile('peer.json', { agentControlDevice: device.id, agentWorkspaceRoot: fixture.project });
+    async function fromPeer(tool, action, params) {
+      const payload = signPeer(['ra-peer-agent-v3', source, computerId(), Date.now(), randomUUID(), 'invoke',
+        { scope: access.scope, invocation: { tool, action, params, computer_id: computerId() } }], { includeKey: true });
+      const response = await fetch(origin + '/api/peer-agent', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+      });
+      assert.equal(response.status, 200);
+      const reply = JSON.parse((await response.json()).payload);
+      assert.equal(reply[6], null, JSON.stringify(reply));
+      return toolPayload(reply[5]);
+    }
+    const peerInput = { ...input, client_request_id: 'signed-direct-rust-original' };
+    const outside = await fromPeer('ra_control', 'submit_task', { ...peerInput, project_path: path.dirname(fixture.project),
+      client_request_id: 'signed-direct-outside' });
+    assert.equal(outside.error, 'task_project_outside_paired_root');
+    const peer = await fromPeer('ra_control', 'submit_task', peerInput);
+    assert.equal(peer.state, 'ACKNOWLEDGED');
+    assert.equal((await fromPeer('ra_control', 'submit_task', peerInput)).operation_id, peer.operation_id);
+    const peerStatus = await fromPeer('ra_read', 'operation_status', { operation_id: peer.operation_id });
+    assert.equal(peerStatus.current_task.task_id, peer.task_id);
+    assert.equal(sends, 2);
+    assert.equal(peerAuthority?.authorization_ref, "paired-hub-peer");
+    assert.equal(peerAuthority?.workspace_scope, fixture.project);
   } finally {
     mcp?.close();
     taskEvents?.close();

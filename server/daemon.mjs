@@ -125,7 +125,7 @@ const server = http.createServer(relayHttp(async (req, res, url) => {
       return json(req, res, 503, { error: 'ra_mcp_unavailable' }); }
   }
   if (url.pathname === '/url.json') return json(req, res, 200, { self: true });
-  if (url.pathname.startsWith('/api/')) return handleApi(req, res, url.pathname, core.workspace, getPairedHub, overviewConnection, getReceiptTickets);
+  if (url.pathname.startsWith('/api/')) return handleApi(req, res, url.pathname, core.workspace, getPairedHub, overviewConnection, getReceiptTickets, taskPort);
   if (req.method === 'GET' && serveApp(res, url.pathname === '/' ? 'index.html' : url.pathname)) return;
   res.writeHead(404, SECURITY_HEADERS).end('not found');
 }));

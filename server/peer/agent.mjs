@@ -123,7 +123,7 @@ export function agentPeerTransport(hub) {
   };
 }
 
-export async function receivePeerAgent(req, res, { dispatch = dispatchHubFrame, getReceiptTickets } = {}) {
+export async function receivePeerAgent(req, res, { dispatch = dispatchHubFrame, getReceiptTickets, taskPort } = {}) {
   if (req.method !== 'POST') return json(req, res, 405, { error: 'method_not_allowed' });
   try {
     const binding = owner();
@@ -156,7 +156,8 @@ export async function receivePeerAgent(req, res, { dispatch = dispatchHubFrame, 
       const receiptTickets = params?.receipt_ticket || params?.cancel_ticket || params?.write_ticket ? await getReceiptTickets?.() : undefined;
       ({ result, error } = await withPeerWorkspace(root, () => dispatch({ request_id: nonce, type: 'call', tool, arguments: { action, ...(params !== undefined && { params }) } },
         { access: { device, client: principal, scope: input.scope }, authorized, signal, operationOwner: principal, receiptTickets,
-          pairedHub: { readAgentTransfer: readDirectAgentTransfer }, authorizeBackground: authorized })));
+          pairedHub: { readAgentTransfer: readDirectAgentTransfer }, authorizeBackground: authorized,
+          taskPort, pairedAuthority: true })));
     } else if (kind === 'transfer' && validTransferRead(input) && input.agent) {
       const { readAgentTransferSource } = await import('../http/transfer.mjs');
       try { result = await withPeerWorkspace(root, () => readAgentTransferSource(device.id, source, hubDigest(principal), input, authorized, signal)); }
