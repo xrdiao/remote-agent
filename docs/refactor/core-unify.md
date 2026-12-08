@@ -157,9 +157,9 @@ OpenCode 1.15.5 连接免费模型时，原生端返回 HTTP 426。隔离测试�
 
 带历史的 Rust 首次列表 P95 为 8.181 ms。加入由 SQLite 事务更新失效标记的任务索引后为 3.171 ms，再复用同一授权和过滤条件的列表页后为 2.640 ms。正式切换前的历史负载和恢复证据分别在 _shots/core-unify/js-entry-history-performance.json 与 rust-entry-history-performance.json。候选产品内容 SHA-256 为 0a01c6df6bcdb644921358eadcda00cb0952956e0274e1ce0993636e2d27045a。Rust 发布二进制 SHA-256 为 a6403c13c3e493c022cb8de6a5f78e5da34a64777f85d383aef2dd0a52e8c5a0。
 
-### lihe 正式切换和回滚
+### lihe 首次 Rust 正式切换和回滚
 
-正式提交为 3795c00e88716ef155f17751be89838b12f7a39e。PWA 版本 v603，监听者仍为 ra-kernel.service，HTTP 端口 3939。以下时间均为 2026-12-08（UTC+8）。
+首次 Rust 正式提交为 3795c00e88716ef155f17751be89838b12f7a39e。PWA 版本 v603，监听者仍为 ra-kernel.service，HTTP 端口 3939。以下时间均为 2026-12-08（UTC+8）。
 
 | 时间 | 正式结果 |
 | --- | --- |
@@ -170,7 +170,7 @@ OpenCode 1.15.5 连接免费模型时，原生端返回 HTTP 426。隔离测试�
 
 正式只读用例的 Operation ID 为 cee89c22-ec05-4fbb-96d1-8d8ea5e86728，Task ID 为 f347b2a7-7ffc-4530-871d-f3d6a1a54430，输出为 RA_RUST_PRODUCTION_SMOKE_OK。正式 lihe 最终 Node PID 646673、Rust PID 646697，服务重启计数为 0。NUC 正式 JS 提交仍为 2b01499d，PID 1833303，端口 3939 正常。
 
-交付目录为 lihe 的 ~/atest/ra-agent-workspace/ra-core-unify-rust-prod-20261208/。source-before.tgz、ledger-before.tgz、ledger-before.sha256 和 snapshot.sha256 提供快照与校验，包含 34,683 个可恢复的正式文件。恢复 Rust 后复核了 34,660 个旧账本文件，哈希全部一致。正式可执行文件 ra-core 也保存在该目录，并由 95-core-implementation.conf 使用。
+交付目录为 lihe 的 ~/atest/ra-agent-workspace/ra-core-unify-rust-prod-20261208/。source-before.tgz、ledger-before.tgz、ledger-before.sha256 和 snapshot.sha256 提供快照与校验，包含 34,683 个可恢复的正式文件。恢复 Rust 后复核了 34,660 个旧账本文件，哈希全部一致。首次上线的可执行文件 `ra-core` 保存在该目录，当时 `95-core-implementation.conf` 指向此文件。
 
 ### 操作回滚
 
@@ -192,4 +192,38 @@ Fusion 修复候选 fbc918be 仅允许工作台记录已经被原生 Driver 接�
 
 归档或确认关闭的测试会话为 lihe 9 个、NUC 13 个，lihe 另关闭本轮 2 个临时 Peer 会话。只处理了可核对且空闲的测试对象。两份未移除的 Fusion 测试工作台保留原账本记录，原生测试 Codex 会话已经归档。
 
-观察由 lihe 的独立临时用户单元 ra-postrust-24h-observe 收集。2026-12-08 14:32（UTC+8）起每小时记录一次，结果在 _shots/core-unify/prod-e2e-20261208/observe.jsonl。首份有效采样没有发现近期 UNKNOWN 或重复原生消息 ID 候选，观察起点后的 Rust 重启日志为 0。列表 P95 采样经过本机 Rust IPC，统计限于本次 MCP 配对设备，完结任务列表标记了截断。明天 14:35（UTC+8）执行一次只读复查。
+首份有效观察没有发现窗口内的 UNKNOWN 或重复原生消息 ID 候选，Rust 子进程自动重启日志为 0。采样与收尾见 [lihe 24 小时观察收尾](#lihe-24-小时观察收尾)。
+
+## Rust 二进制安装、握手和 SQLite 持久性
+
+在目标提交的干净 Git 工作树构建 `cargo build --release --locked --manifest-path crates/ra-core/Cargo.toml`，计算产物的 SHA-256。使用 `scripts/deploy/install-rust-core.sh <正式工作树> <ra-core 产物> <产物 SHA-256>`。脚本核对哈希和二进制的完整 Git 提交，将产物安装到 `~/.local/share/remote-agent/bin/ra-core-<8 位提交号>`，原子更新 `ra-kernel.service.d/95-core-implementation.conf`。正式切换由独立 systemd 用户单元执行，待在途任务清空后停机，备份原 drop-in、源码和账本，再切换提交、安装产物、执行 `systemctl --user daemon-reload` 并启动。使用 IPC `hello`、实际子进程路径、HTTP / MCP / PWA 冒烟完成核验。按部署前记录的提交和 drop-in 一起回退，使用同一 SQLite。备份文件用于账本恢复演练或完整性故障处置，普通回退继续用现场数据库与 WAL。
+
+构建时把 Git 完整提交编入 Rust，`hello.build_commit` 返回同一值。Node 从代码所在 Git 工作树读 HEAD，先核对产物，再验证握手。Rust 在首次打开账本前也校验 Node 传入的预期提交。无匹配提交时 Rust 模式启动失败并打印错误。已经导入的数据由 Node 以只读模式检查，首次导入由既有事务路径初始化。Rust 写连接使用 WAL、`synchronous=FULL`、`busy_timeout=1000 ms`，延续现有单写者边界。线上 PRAGMA 取自 Rust 自己的写连接，由 `hello.sqlite` 报告。备份取停机一致点并包含存在的 SQLite 辅助文件。
+
+`npm run test:contract` 和 Rust adapter 共用测试用例与观察值，`node test/contract/differential.mjs` 按名称逐个比对同一组用例。覆盖 Task 和 Operation 的完整合法、非法迁移矩阵，与请求键、分别审批、取消、跨入口席位、排队顺序、强杀对账及一次性导入。SQLite 写入中途强杀测试另由 `cargo test --locked --manifest-path crates/ra-core/Cargo.toml` 执行，核对数据库完整性、已提交控制记录和未提交对象全量回滚。
+
+### lihe 正式安装验收
+
+`refactor/core-unify` 的实现提交为 `f3e2c9f70acd2b214d7800d523c0e4fddc7fe9a0`。lihe 基于首个 Rust 正式版本冻结本轮安装与契约加固，实装提交 `363a1706beb509a43a964873f43a6d9150f2f292`。Fusion 候选修复 `fbc918be` 仍待原生复验。两份提交分别在干净的隔离工作树验证。
+
+| 验收项 | 实现提交 | lihe 冻结提交 |
+| --- | --- | --- |
+| `npm run test:regression` | 878/878 | 878/878 |
+| JS / Rust 共享契约 | 各 148/148 | 各 148/148 |
+| 逐用例差分 | 148 项，差异 0 | 148 项，差异 0 |
+| Rust 专项与静态检查 | 6/6，七项检查通过 | 5/5，七项检查通过 |
+| SQLite SIGKILL 一致性 | 通过 | 通过 |
+
+2026-12-08 15:23:59（UTC+8）lihe 正式服务从 `/home/lihe/.local/share/remote-agent/bin/ra-core-363a1706` 启动通过，15:25:09 确认。生效的 drop-in 为 `ra-kernel.service.d/95-core-implementation.conf`，`RA_CORE_IMPL=rust`，`RA_RUST_CORE_BIN` 指向上述路径。产品内容 SHA-256 为 `fe4a6dc2be72783338f155d3522beffdf3b9577dd3a7d9fe82f39efbc783adcc`，二进制 SHA-256 为 `7b6b9c9e54d61ab34fcf4b00bb1a497b0bc82f4e4991a16d3571b34f64a2bd0f`。生产 IPC `hello.build_commit` 与源码提交相同。Rust 写连接返回 `journal_mode=wal`、`synchronous=2 (FULL)`、`busy_timeout=1000 ms`。NUC 使用 JS `2b01499dc07fa028fbf64c92c998c123a77b2b3c`。
+
+切换前等待正在运行的原生任务结束。停机后活动 Task、Fusion、Peer 均为 0，`PRAGMA quick_check` 为 `ok`，切换前源码及 34,684 个账本文件的可恢复快照通过校验。正式 3939、PWA 配对及签名会话列表通过，临时配对身份已撤回。切换前的 MCP Task `f347b2a7-7ffc-4530-871d-f3d6a1a54430` 保留原 Operation 和原生消息 ID。切换后新提交的 MCP Task `9f668474-4236-4d16-89a5-8db07beec7e5` 完成，原键重放保留 Task 和 Operation，Codex 原生记录中只有一条对应的用户消息。测试会话已归档。验收后服务自动重启计数为 0。
+
+原始证据在 `_shots/core-unify/installed-rust-20261208/`，包括 `release.txt`、`hello-wal-confirmed.json`、`mcp-smoke.json`、`native-smoke-count.json`、`pwa/pairing-evidence.json` 及两份回归和差分日志。回滚使用同目录的 `backward.patch` 和 `core-implementation-before.conf` 恢复 `3795c00e` 和原二进制路径，保留现场 SQLite 与 WAL。切换和自动回退入口为 `switch-release.sh`，源码和账本备份见 `snapshot.sha256`。
+
+### lihe 24 小时观察收尾
+
+`run-observation.sh` 的采样区间从 2026-12-08 14:32:38（UTC+8）开始，最后一次计划采样在 2026-12-09 14:32:38 附近。采样横跨两次 Rust 正式部署。每条有效记录保存 Node PID 和 Rust 启动代次，切换后另执行一次单独采样，确认新二进制可被识别，原定时序列保留原采样节奏。采样脚本完成后自动退出。独立定时单元 `ra-postrust-observation-finalize.timer` 预定 2026-12-09 14:36:00（UTC+8）运行，核实退出状态，必要时停止该观察单元，并把实际覆盖、错误样本、UNKNOWN、原生消息 ID 碰撞候选、重启和列表延迟写回本节与 HANDOFF。原始日志保留在 `_shots/core-unify/prod-e2e-20261208/observe.jsonl`。
+
+## JS core 退役条件
+
+扩充后的契约套件在 Rust 上全部通过。lihe 和 NUC 都以 Rust 正式连续运行满 7 天，期间零差异、零重复派发。两项都达成后删除 JS core 的执行路径，保留入口和对外投影。当前 NUC 仍运行 JS，退役条件尚未达成。

@@ -1,12 +1,20 @@
 # Remote Agent 当前交接
 
-## Core 统一 · 正式链路复验与 Fusion 候选修复
+## Core 统一 · Rust 正式安装和契约加固
+
+lihe 正式服务于 2026-12-08 15:23:59（UTC+8）从新安装路径启动 Rust，15:25:09 确认验收。正式提交 `363a1706beb509a43a964873f43a6d9150f2f292`，产品指纹 `fe4a6dc2be72783338f155d3522beffdf3b9577dd3a7d9fe82f39efbc783adcc`，生效的 `RA_RUST_CORE_BIN=/home/lihe/.local/share/remote-agent/bin/ra-core-363a1706`。NUC 正式保持 JS，提交 `2b01499dc07fa028fbf64c92c998c123a77b2b3c`。
+
+实现提交 `f3e2c9f7` 和 lihe 冻结提交的全量回归均为 878/878，JS 和 Rust 契约各 148/148，148 项差分零差异，SQLite 事务中途 SIGKILL 后完整回滚通过。正式 PWA、MCP 新任务和原回执冒烟均通过，同键重放核对到一条原生消息。Rust 写连接报告 WAL、FULL 和 1000 ms busy timeout。见 [正式安装验收](docs/refactor/core-unify.md#lihe-正式安装验收)。
+
+`run-observation.sh` 自 2026-12-08 14:32:38（UTC+8）起每小时只读采样 Rust 存活、重启、原生消息 ID 碰撞候选、UNKNOWN 和列表延迟。最后一次计划采样在 2026-12-09 14:32:38（UTC+8）附近完成，届时脚本退出。lihe 的定时收尾单元在 14:36 核实退出并汇总结果，详见 [Core 统一](docs/refactor/core-unify.md)。
+
+## Core 统一 · 首次 Rust 上线后的链路复验与 Fusion 候选修复
 
 Peer 与工作区 API 的 lihe 正式链路通过。NUC 发出的签名 Peer 请求只生成一条 OpenCode 原生用户消息，重放返回同一 ID。工作区 API 读取 NUC 临时文件成功，重放及独立回执查询命中原记录，授权额度只使用一次，临时授权已撤回。
 
-Fusion 的工作台、真实 Codex 绑定、PWA 重放和原生历史均确认了同一条消息，但正式 Rust 把 PWA 与 Fusion 对同一轮次的观察判成席位冲突，正式 Fusion 写入仍受影响。修复候选 fbc918be 已通过针对性 5 项、全量 878 项与静态检查。隔离真实 Codex 两次在发现工具清单时超时，本轮保留 lihe 正式 3795c00e，修复尚未上线。两个受影响的测试工作台保留为复验用例，对应原生会话已归档。
+Fusion 的工作台、真实 Codex 绑定、PWA 重放和原生历史均确认了同一条消息，但正式 Rust 把 PWA 与 Fusion 对同一轮次的观察判成席位冲突，正式 Fusion 写入仍受影响。修复候选 fbc918be 已通过针对性 5 项、全量 878 项与静态检查。隔离真实 Codex 两次在发现工具清单时超时，该次复验保留 lihe 正式 3795c00e，Fusion 修复留在候选分支。两个受影响的测试工作台保留为复验用例，对应原生会话已归档。
 
-lihe 的 9 个测试会话已归档或确认关闭，另关闭 2 个临时 Peer 会话。NUC 的 13 个测试会话已归档或关闭，正式仍为 JS 2b01499d。lihe 24 小时只读观察已启动。见 [正式链路复验](docs/refactor/core-unify.md#lihe-正式链路复验与-fusion-修复)。
+lihe 的 9 个测试会话已归档或确认关闭，另关闭 2 个临时 Peer 会话。NUC 的 13 个测试会话已归档或关闭，正式仍为 JS 2b01499d。见 [正式链路复验](docs/refactor/core-unify.md#lihe-正式链路复验与-fusion-修复)。
 
 ## Core 统一 · Rust 五路入口
 
@@ -14,7 +22,7 @@ PWA、Fusion、Peer、工作区授权与跨入口回执已接入 Rust 的 SQLite
 
 带 534 条历史任务的同口径压测中，Rust 提交 P95 157.914 ms、列表 P95 2.640 ms、空闲 RSS 峰值 152,696 KiB，SIGKILL 至 HTTP 可用为 1.305 s。JS 对照为 244.596 ms、2.856 ms、153,088 KiB、1.275 s。两组各 32 次原生发送，重复派发为 0。全量回归 878/878，JS 与 Rust 契约各 8/8，13 个差分观察一致。见 [Core 统一](docs/refactor/core-unify.md)。
 
-lihe 于 2026-12-08 14:02:24（UTC+8）上线 Rust 3795c00e。14:03:17 回切同版本 JS，用同一 SQLite 读回原 Task、Operation 和原生消息，14:03:55 恢复 Rust。正式 PWA 在首次切换和恢复 Rust 后均验收通过。正式 MCP 的原始请求完成，回切重放保留原 ID。切换前快照含 34,683 个可恢复文件，已有业务账本的 34,660 个文件复核哈希无变动。NUC 正式仍为 JS 2b01499d。正式证据及回滚步骤见 [Core 统一](docs/refactor/core-unify.md)。
+lihe 于 2026-12-08 14:02:24（UTC+8）首次上线 Rust `3795c00e88716ef155f17751be89838b12f7a39e`，产品指纹 `0a01c6df6bcdb644921358eadcda00cb0952956e0274e1ce0993636e2d27045a`，当时 `RA_RUST_CORE_BIN=/home/lihe/atest/ra-agent-workspace/ra-core-unify-rust-prod-20261208/ra-core`。14:03:17 回切同版本 JS，用同一 SQLite 读回原 Task、Operation 和原生消息，14:03:55 恢复 Rust。正式 PWA 在首次切换和恢复 Rust 后均验收通过。正式 MCP 的原始请求完成，回切重放保留原 ID。切换前快照含 34,683 个可恢复文件，已有业务账本的 34,660 个文件复核哈希无变动。NUC 正式仍为 JS 2b01499d。正式证据及回滚步骤见 [Core 统一](docs/refactor/core-unify.md)。
 
 ## Core 统一 · Rust 持久调度与 MCP 接入续做
 
@@ -53,13 +61,13 @@ lihe 首次启动时，高优先级 systemd drop-in 的 `ExecStart` 仍指向旧
 
 JS 与 Rust 契约样本各 8 项通过，13 个差分观察一致。模拟 Driver 已在原生发送后、回执提交前强杀 Rust，沿原 ID 读回终态，只发送一次。随后关闭 Rust，JS 打开同一数据库并按原请求键读回原生消息。详细证据、性能测量口径和待补范围见 [Core 统一](docs/refactor/core-unify.md)。
 
-两个正式主机继续运行 JS 提交 `2b01499d`。Rust 的生产 `core_impl` 启动和五路入口接入、全量调度和 v3 投影一致性、与 JS 同口径提交压测仍待完成。
+此次隔离验收时，两台正式主机运行 JS 提交 `2b01499d`。后续 Rust 启动、五路接入和同口径压测记录见上文。
 
 ## Core 统一 · 第四步：交付记录
 
 分支 `refactor/core-unify` 从 `aa3c37e7` 开始。第一步 `4ba6cbd4`，第二步 `2b01499d` 与正式记录 `2b9447c9`，第三步隔离候选 `b29021a6`。回归 878/878，七项静态检查通过。
 
-正式验收止于 JS。lihe 与 NUC 的 3939 健康，源码工作树干净，PID 分别为 416324、1833303，systemd 重启计数为 0。旧数据快照和检查清单保留在两台的交付目录。完整接口表、原生驱动结果、导入数、性能口径和回退顺序见 [Core 统一](docs/refactor/core-unify.md)。
+该阶段正式验收为 JS。lihe 与 NUC 的 3939 健康，源码工作树干净，PID 分别为 416324、1833303，systemd 重启计数为 0。旧数据快照和检查清单保留在两台的交付目录。完整接口表、原生驱动结果、导入数、性能口径和回退顺序见 [Core 统一](docs/refactor/core-unify.md)。
 
 ## 历史验收记录
 
