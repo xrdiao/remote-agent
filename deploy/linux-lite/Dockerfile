@@ -12,7 +12,7 @@ COPY server/agent/new-task-approval.mjs server/agent/operation-errors.mjs server
 COPY server/agents/definitions.mjs server/agents/
 COPY server/fusion/contract.mjs server/fusion/
 COPY server/phone/agent.mjs server/phone/safety.mjs server/phone/
-COPY server/kernel/ledger-owners.mjs server/kernel/relay-ledger.mjs server/kernel/
+COPY server/kernel/ledger.mjs server/kernel/
 COPY server/http/approval.mjs server/http/entries.mjs server/http/paired-hub.mjs server/http/ratelimit.mjs server/http/relay.mjs server/http/static.mjs server/http/transfer.mjs server/http/
 COPY server/http/transfer/ server/http/transfer/
 COPY server/hub/adapter.mjs server/hub/mobile-protocol.mjs server/hub/mobile-relay.mjs server/hub/protocol.mjs server/hub/storage.mjs server/hub/

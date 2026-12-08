@@ -1,8 +1,8 @@
 import { nativeConversationKey, sameNativeConversation } from '../session/identity.mjs';
 import { withSessionMutation } from '../session/mutation.mjs';
-import { coordinateDispatchSeat } from '../kernel/seat-report.mjs';
-import { dispatchCapacity, dispatchObservationInterval, onDispatchQueueChanged, reconcileDispatchCapacity,
-  registerDispatchWaiters, nextDispatchWaiter, dispatchRecovery } from '../agent/dispatch-capacity.mjs';
+import { coordinateDispatchSeat } from '../kernel/dispatch.mjs';
+import { dispatchObservationInterval, onDispatchQueueChanged, reconcileDispatchCapacity,
+  registerDispatchWaiters, dispatchRecovery } from '../agent/dispatch-capacity.mjs';
 import { fusionOutboxEvent, publishFusionTaskEvent, saveFusionTerminalEvent } from './task-events.mjs';
 import { publishTaskEvent } from '../agent/task-events.mjs';
 import { FusionAgent } from './agent.mjs';
@@ -337,8 +337,8 @@ export class FusionRunner {
         const binding = run.bindings.find(value => value.id === attempt().bindingId);
         const admission = coordinateDispatchSeat({ app: row.app, source: 'fusion', id: attemptId,
           device: run.deviceId, binding }, occupy);
-        if (admission?.admitted) return true;
-        if (admission ? admission.reason === 'dispatch_capacity_full' : !dispatchCapacity(row.app).available) {
+        if (admission.admitted) return true;
+        if (admission.reason === 'dispatch_capacity_full') {
           if (!capacityChecked) {
             capacityChecked = true;
             publishFusionTaskEvent(run, attempt(), 'blocked', 'dispatch_capacity_full', 'dispatch_capacity_full');
@@ -346,9 +346,7 @@ export class FusionRunner {
           }
           return false;
         }
-        if (admission) return false;
-        const next = nextDispatchWaiter(row.app);
-        if (next && (next.source !== 'fusion' || next.id !== attemptId)) return false;
+        return false;
       }
       if (!recovering) occupy();
       return true;

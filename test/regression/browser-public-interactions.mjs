@@ -85,7 +85,7 @@ try {
     RA_SETTINGS_BROWSER_FIXTURE: '1', CODEX_BIN: path.join(home, 'absent-codex'),
     RA_CURSOR_BIN: path.join(home, 'absent-grok'), RA_CLAUDE_BIN: path.join(home, 'absent-claude'),
     RA_AGY_BIN: path.join(home, 'absent-agy'), RA_MCP_TEST_ROOT: home, RA_DEVIN_BIN: fakeDevin, OPENCODE_URL: dead, CDP_URL: dead, CODEX_CDP_URL: dead, DEVIN_CDP_URL: dead };
-  launch('relay', node, ['--import', './test/regression/fixtures/settings-menu.mjs', 'server/index.mjs'], { env });
+  launch('relay', node, ['--import', './test/regression/fixtures/settings-menu.mjs', 'server/kernel/index.mjs'], { env });
   await waitFor(async () => (await fetch(origin + '/url.json')).ok && /本地入口/.test(logs.relay));
   const mcp = async (side, action, params) => {
     const r = await fetch(origin + '/mcp', { method: 'POST',

@@ -1,4 +1,4 @@
-import { coordinateDispatchSeat } from '../../kernel/seat-report.mjs';
+import { coordinateDispatchSeat } from '../../kernel/dispatch.mjs';
 import { pruneAcpRecords } from './acp-records.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,7 +9,7 @@ import { safeHomePath } from '../../agent/project-paths.mjs';
 import { assertNativeSessionUnclaimedByTask } from '../../session/task-ownership.mjs';
 import { withSessionMutation } from '../../session/mutation.mjs';
 import { fusionSessionReserved } from '../../fusion/state.mjs';
-import { dispatchCapacity, dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter,
+import { dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter,
   onDispatchQueueChanged, registerDispatchActivity, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
 import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
 const same = (a, b) => a.deviceId === b.deviceId && a.projectPath === b.projectPath && a.threadId === b.threadId;
@@ -148,8 +148,7 @@ export function createPersistentPromptQueue({
         const occupy = () => promoting.set(row.id, { app, id: row.id, ...activityBinding(row.binding),
           status: 'STARTING', boundAt: Date.now(), reserved: true });
         const admission = coordinateDispatchSeat({ app, source, id: row.id, device: row.binding.deviceId, binding: row.binding }, occupy);
-        if (admission ? !admission.admitted : !dispatchCapacity(app).available) return;
-        if (!admission) occupy();
+        if (!admission.admitted) return;
         void promote(row).catch(() => {});
         dispatchQueueChanged(app);
       };

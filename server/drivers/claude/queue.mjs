@@ -1,4 +1,4 @@
-import { coordinateDispatchSeat } from '../../kernel/seat-report.mjs';
+import { coordinateDispatchSeat } from '../../kernel/dispatch.mjs';
 import { withSessionMutation } from '../../session/mutation.mjs';
 import { timing } from '../../task-timing.mjs';
 import fs from 'node:fs';
@@ -10,7 +10,7 @@ import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
 import { TaskAdapterError } from '../../agent/task-adapter.mjs';
 import { assertNativeSessionUnclaimedByTask } from '../../session/task-ownership.mjs';
 import { fusionSessionReserved } from '../../fusion/state.mjs';
-import { dispatchCapacity, dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter, onDispatchQueueChanged,
+import { dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter, onDispatchQueueChanged,
   registerDispatchActivity, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
 import { claudeCode, claudeDirectory, sameClaudeConversation } from './state.mjs';
 import { claudeSettings } from './settings.mjs';
@@ -210,8 +210,7 @@ export function startClaudeQueue() {
       const row = load().get(next.id);
       const occupy = () => pending.set(row.id, Date.now());
       const admission = coordinateDispatchSeat({ app, source, id: row.id, device: row.binding.deviceId, binding: row.binding }, occupy);
-      if (admission ? !admission.admitted : !dispatchCapacity(app).available) return;
-      if (!admission) occupy();
+      if (!admission.admitted) return;
       void promote(row).catch(error => console.error('[claude-queue]', error.code || 'queue_write_failed'));
       dispatchQueueChanged(app);
     } catch (error) { console.error('[claude-queue]', error.code || 'queue_read_failed'); }

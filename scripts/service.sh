@@ -75,7 +75,7 @@ autostart_status() {
 case "${1:-}" in
   install)
     NODE="$(command -v node)"
-    write_agent 'PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin' -- "$NODE" "$DIR/../server/index.mjs" --tunnel
+    write_agent 'PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin' -- "$NODE" "$DIR/../server/kernel/index.mjs" --tunnel
     launchctl enable "$DOMAIN/$LABEL"
     launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
     for _ in $(seq 1 20); do launchctl list | grep -q "$LABEL" || break; sleep 0.5; done

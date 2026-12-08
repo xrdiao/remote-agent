@@ -43,9 +43,8 @@ export function scopedNativePermissions(grant, access, scope, nativeBase) {
   return rules;
 }
 
-import { dispatchCapacity, dispatchObservationInterval, dispatchQueueChanged, reconcileDispatchCapacity, registerDispatchActivity,
-  nextDispatchWaiter } from '../agent/dispatch-capacity.mjs';
-import { coordinateDispatchSeat } from '../kernel/seat-report.mjs';
+import { dispatchObservationInterval, dispatchQueueChanged, reconcileDispatchCapacity, registerDispatchActivity } from '../agent/dispatch-capacity.mjs';
+import { coordinateDispatchSeat } from '../kernel/dispatch.mjs';
 import { computerId } from '../../lib/auth.mjs';
 import { createMessageID, openCodeBinding, openCodeDriver, readOpenCodeNativeTurn } from '../drivers/opencode/index.mjs';
 import { PeerError, readPeerFile, writePeerFile } from './access.mjs';
@@ -186,16 +185,10 @@ function reconcilePeerJobs(hint) {
 function openWithSeat(grant, jobId, binding, publishHolder) {
   const admission = coordinateDispatchSeat({ app: peerApp, source: 'native-peer', id: jobKey(grant, jobId),
     device: grant.id, binding }, publishHolder);
-  if (admission) {
-    if (admission.admitted) return;
-    const capacity = admission.capacity;
-    const dispatchCapacity = capacity && { app: capacity.app, limit: capacity.limit, inUse: capacity.in_use, available: capacity.available };
-    return { jobId, state: admission.reason === 'dispatch_capacity_full' ? admission.reason : 'dispatch_queue_pending', dispatchCapacity };
-  }
-  const capacity = dispatchCapacity(peerApp);
-  if (!capacity.available) return { jobId, state: 'dispatch_capacity_full', dispatchCapacity: capacity };
-  if (nextDispatchWaiter(peerApp)) return { jobId, state: 'dispatch_queue_pending', dispatchCapacity: capacity };
-  publishHolder();
+  if (admission.admitted) return;
+  const { app, limit, inUse, available } = admission.capacity;
+  return { jobId, state: admission.reason === 'dispatch_capacity_full' ? admission.reason : 'dispatch_queue_pending',
+    dispatchCapacity: { app, limit, inUse, available } };
 }
 
 export async function peerNativeAction(grant, action, args = {}) {

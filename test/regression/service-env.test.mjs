@@ -10,15 +10,15 @@ import { findBin as windowsBin } from '../../lib/platform/windows.mjs';
 import { serviceLaunch } from '../../scripts/deploy/service-env.mjs';
 
 test('service environment contains only explicitly allowed values and local desktop session metadata', () => {
-  const launch = serviceLaunch('relay', { environment: { RA_MCP_TASKS_DIR: '/fixture/tasks', PORT: '3949' } },
+  const launch = serviceLaunch('kernel', { environment: { RA_MCP_TASKS_DIR: '/fixture/tasks', PORT: '3949' } },
     ['--tunnel'], { DISPLAY: ':0', SSH_AUTH_SOCK: '/private/agent', NODE_OPTIONS: '--inspect', OPENAI_API_KEY: 'secret' });
-  assert.deepEqual(launch.argv.slice(1), ['server/index.mjs', '--tunnel']);
+  assert.deepEqual(launch.argv.slice(1), ['server/kernel/index.mjs', '--tunnel']);
   assert.equal(launch.env.HOST, '127.0.0.1');
   assert.equal(launch.env.PORT, '3949');
   assert.equal(launch.env.DISPLAY, ':0');
   assert.equal(launch.env.RA_MCP_TASKS_DIR, '/fixture/tasks');
   for (const secret of ['SSH_AUTH_SOCK', 'NODE_OPTIONS', 'OPENAI_API_KEY']) assert(!Object.hasOwn(launch.env, secret));
-  assert.throws(() => serviceLaunch('relay', { environment: { NODE_OPTIONS: '--inspect' } }), /disallowed service environment/);
+  assert.throws(() => serviceLaunch('kernel', { environment: { NODE_OPTIONS: '--inspect' } }), /disallowed service environment/);
 });
 
 test('OpenCode serve is bound to loopback using an absolute native binary', () => {
@@ -27,17 +27,17 @@ test('OpenCode serve is bound to loopback using an absolute native binary', () =
   assert.throws(() => serviceLaunch('opencode', { executable: 'opencode' }), /absolute executable/);
 });
 
-test('the relay allowlist preserves an explicit Grok ACP launcher', () => {
-  const launch = serviceLaunch('relay', { environment: { RA_CURSOR_BIN: '/fixture/wrapped-grok' } }, [], {});
+test('the kernel allowlist preserves an explicit Grok ACP launcher', () => {
+  const launch = serviceLaunch('kernel', { environment: { RA_CURSOR_BIN: '/fixture/wrapped-grok' } }, [], {});
   assert.equal(launch.env.RA_CURSOR_BIN, '/fixture/wrapped-grok');
 });
 
 test('service environment forwards supported desktop and native tool executable overrides', () => {
   const values = Object.fromEntries(['CODE_BIN','CODEX_BIN','CURSOR_BIN','DEVIN_BIN','RA_DEVIN_BIN','RA_CURSOR_BIN',
     'RA_AGY_BIN','RA_CLAUDE_BIN','CLAUDE_BIN'].map(name => [name, '/fixture/' + name]));
-  const launch = serviceLaunch('relay', { environment: values }, [], {});
+  const launch = serviceLaunch('kernel', { environment: values }, [], {});
   for (const [name, file] of Object.entries(values)) assert.equal(launch.env[name], file);
-  assert.throws(() => serviceLaunch('relay', { environment: { UNKNOWN_BIN: '/fixture/no' } }, [], {}),
+  assert.throws(() => serviceLaunch('kernel', { environment: { UNKNOWN_BIN: '/fixture/no' } }, [], {}),
     /disallowed service environment name or value: UNKNOWN_BIN/);
 });
 

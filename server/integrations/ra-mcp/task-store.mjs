@@ -2,8 +2,8 @@ import { taskAgentIds } from '../../agents/definitions.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { fileReadReason } from './ledger-file.mjs';
-import { writeOwned } from '../../kernel/relay-ledger.mjs';
+import { fileReadReason, publishLedgerRecord } from './ledger-file.mjs';
+import { pathFor, storageRoot, writeTaskRecord } from '../../kernel/ledger.mjs';
 import { ledgerTaskPhase, settled, taskStates } from './task-state.mjs';
 import { describeUnknown } from './task-unknown.mjs';
 import { samePath } from '../../../lib/platform.mjs';
@@ -109,7 +109,12 @@ export function createTaskStore(directory, { attentionFor, resolveScope, resolve
       throw Error('task_archived_read_only');
     const snapshot = structuredClone(row);
     const projected = attentionFor(snapshot);
-    writeOwned('task', target, row.task_id, snapshot, create, { createsTask: create });
+    if (target === pathFor('task', row.task_id, storageRoot())) {
+      writeTaskRecord(row.task_id, snapshot, create);
+      if (create && storageRoot()) snapshot.owner = 'kernel';
+    } else {
+      publishLedgerRecord(target, snapshot, create);
+    }
     insert(snapshot, projected);
   }
 

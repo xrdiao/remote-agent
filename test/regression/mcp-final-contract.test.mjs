@@ -239,7 +239,7 @@ test('a native cancellation acknowledgement stays actionable when the Task is st
     fs.writeFileSync(path.join(taskLedger, task_id + '.json'), JSON.stringify({ ...baseTask, ...result, app: 'opencode' }));
     writeOperationRecord(operation_id, { id: operation_id, name: action, device: device.id,
       controller_client: access.client, hash: digest([device.id, action, { task_id, operation_id }]),
-      task_id, state: 'UNKNOWN', completedAt: Date.now(), result });
+      task_id, state: 'UNKNOWN', completedAt: Date.now(), result }, true);
     const binding = digest(['remote-agent-mcp-operation-v2', access.client, device.id, action, client_request_id]);
     fs.mkdirSync(REQUEST_BINDING_DIR, { recursive: true });
     fs.writeFileSync(path.join(REQUEST_BINDING_DIR, binding), JSON.stringify({ id: operation_id, fingerprint: digest([{ task_id }]) }));
@@ -267,7 +267,7 @@ test('only current task reads act on a complete output preview from the same sna
     fs.writeFileSync(path.join(taskLedger, task_id + '.json'), JSON.stringify(ledger));
     writeOperationRecord(operation_id, { id: operation_id, hash, device: device.id, controller_client: access.client,
       name: 'submit_task', state: 'ACKNOWLEDGED', task_id,
-      result: { task_id, state: 'ACKNOWLEDGED', next_action: 'get_task' } });
+      result: { task_id, state: 'ACKNOWLEDGED', next_action: 'get_task' } }, true);
     const expected = length === 12 ? 'verify_included_output' : 'read_task_output';
     for (const detail of [false, true]) {
       const task = await read('get_task', { task_id, detail });

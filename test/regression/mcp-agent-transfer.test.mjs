@@ -125,6 +125,22 @@ async function authorize(http, store, scope) {
 async function startNativeSubmitFixture(t) {
   const sessions = new Map(), streams = new Set();
   const writes = [], requests = [];
+  let clock = Date.now();
+  const emit = (row, type, properties) => {
+    const data = 'data: ' + JSON.stringify({ directory: row.info.directory, payload: { type, properties } }) + '\n\n';
+    for (const stream of streams) stream.write(data);
+  };
+  const setStatus = (row, type) => {
+    row.status = { type };
+    emit(row, 'session.status', { sessionID: row.info.id, status: row.status });
+  };
+  const append = (row, info, parts) => {
+    const message = { info, parts: parts.map(part => ({ ...part, id: 'prt_' + randomUUID(),
+      sessionID: row.info.id, messageID: info.id })) };
+    row.messages.push(message);
+    emit(row, 'message.updated', { info });
+    for (const part of message.parts) emit(row, 'message.part.updated', { part });
+  };
   const server = createServer(async (req, res) => {
     const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1');
     const directory = searchParams.get('directory');
@@ -143,10 +159,11 @@ async function startNativeSubmitFixture(t) {
     if (pathname === '/config') return answer({ model: 'mock/model' });
     if (pathname === '/experimental/session') return answer([...sessions.values()].map(row => row.info));
     if (pathname === '/command' || pathname === '/permission' || pathname === '/question') return answer([]);
-    if (pathname === '/session/status') return answer({});
+    if (pathname === '/session/status') return answer(Object.fromEntries([...sessions.values()]
+      .filter(row => row.info.directory === directory).map(row => [row.info.id, row.status])));
     if (pathname === '/session' && method === 'POST') {
       const id = 'ses_' + randomUUID(), info = { id, directory, title: 'isolated', time: { updated: Date.now() } };
-      sessions.set(id, { info, messages: [] });
+      sessions.set(id, { info, messages: [], status: { type: 'idle' } });
       return answer(info);
     }
     const [, id, resource, messageId] = pathname.split('/').slice(1);
@@ -159,18 +176,8 @@ async function startNativeSubmitFixture(t) {
         for await (const chunk of req) chunks.push(chunk);
         const body = JSON.parse(Buffer.concat(chunks).toString()), parentID = body.messageID;
         writes.push(parentID);
-        const user = { info: { id: parentID, sessionID: id, role: 'user', time: { created: Date.now() } }, parts: body.parts };
-        const assistant = { info: { id: 'msg_' + randomUUID(), sessionID: id, role: 'assistant', parentID, finish: 'stop',
-          time: { created: Date.now(), completed: Date.now() } }, parts: [{ type: 'text', text: 'portable fixture passed' }] };
-        for (const item of [user, assistant]) {
-          item.parts = item.parts.map(part => ({ ...part, id: 'prt_' + randomUUID(), sessionID: id, messageID: item.info.id }));
-          row.messages.push(item);
-          for (const stream of streams) {
-            const event = (type, properties) => stream.write('data: ' + JSON.stringify({ directory, payload: { type, properties } }) + '\n\n');
-            event('message.updated', { info: item.info });
-            for (const part of item.parts) event('message.part.updated', { part });
-          }
-        }
+        setStatus(row, 'busy');
+        append(row, { id: parentID, sessionID: id, role: 'user', time: { created: ++clock } }, body.parts);
         res.writeHead(204);
         return res.end();
       }
@@ -180,7 +187,14 @@ async function startNativeSubmitFixture(t) {
   });
   const url = 'http://127.0.0.1:' + await listen(server);
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-  return { url, writes, requests };
+  const complete = parentID => {
+    const row = [...sessions.values()].find(session => session.messages.some(message => message.info.id === parentID));
+    assert(row);
+    append(row, { id: 'msg_' + randomUUID(), sessionID: row.info.id, role: 'assistant', parentID, finish: 'stop',
+      time: { created: ++clock, completed: ++clock } }, [{ type: 'text', text: 'portable fixture passed' }]);
+    setStatus(row, 'idle');
+  };
+  return { url, writes, requests, complete };
 }
 
 function childRelay(t, directory, nativeUrl = 'http://127.0.0.1:1') {
@@ -614,6 +628,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
       prepare_write: { ...prepare_write, prompt: 'new intent, reused key' } });
     assert.equal(fresh.error, 'operation_id_conflict');
     assert.equal(native.writes.length, 1);
+    native.complete(native.writes[0]);
     await until(async () => (await direct('get_task', { task_id: returned.task_id })).state === 'COMPLETED', 'Hub task completed');
   });
 
@@ -853,6 +868,7 @@ test('signed direct peers use v3 without a phone session and revoke the original
     assert.equal(recovered.result.operation_id, id, JSON.stringify(recovered));
     assert.equal((await call('submit_task', portable, 'ra_control')).operation_id, id);
     assert.equal(native.writes.length, 1);
+    native.complete(native.writes[0]);
     await until(async () => {
       const task = await directMcp(local.origin, local.token, 'get_task', { task_id: recovered.result.task_id });
       return task.state === 'COMPLETED';

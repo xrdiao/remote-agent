@@ -23,8 +23,7 @@ import { awaitCdpRead } from '../../cdp.mjs';
 import { checkLateReceipt } from './late-receipts.mjs';
 import * as taskService from './tasks.mjs';
 import { dispatchCapacity } from '../../agent/dispatch-capacity.mjs';
-import { b2Enabled, ownerOf, ownerViolation } from '../../kernel/ledger-owners.mjs';
-import { kernelRead, newTaskOwner } from '../../kernel/relay-ledger.mjs';
+import { storageRoot } from '../../kernel/ledger.mjs';
 import { diagnosticEvent, readTaskDiagnostics, withTaskDiagnostic } from '../../agent/task-diagnostics.mjs';
 import { TASK_APPS } from './task-store.mjs';
 import { settled } from './task-state.mjs';
@@ -84,12 +83,7 @@ async function mutating(device,name,args,action,semantics,options) {
     value && typeof value==='object' && !Array.isArray(value)
       ? Object.fromEntries(Object.keys(value).sort().map(field=>[field,value[field]])) : value)) : legacyKey;
   const previous=record(id);
-  const ledgerOwner = options?.ledgerOwner ?? (taskReceiptActions.has(name) && b2Enabled()
-    ? previous ? ownerOf(previous)
-      : createsTask.has(name) ? newTaskOwner() : ownerOf(taskLedgerRecord(device, args.task_id))
-    : undefined);
   if(previous){
-    if (ledgerOwner && ownerOf(previous) !== ledgerOwner) ownerViolation('operation', id, ledgerOwner);
     if (!operationMatches(previous, device, options, [key, legacyKey]))
       throw Error('operation_id_conflict');
     if(name==='approve_task' && !options?.publicCall)throw Error('approval_operation_already_processed');
@@ -104,7 +98,7 @@ async function mutating(device,name,args,action,semantics,options) {
   locks.add(id);
   const taskId = createsTask.has(name) ? crypto.randomUUID() : eventActions.has(name) ? undefined : args.task_id;
   const row = operationFence(device, name, args, options, key, {
-    ...(taskId && { task_id: taskId }), ...(ledgerOwner && { owner: ledgerOwner }),
+    ...(taskId && { task_id: taskId }), ...(taskReceiptActions.has(name) && storageRoot() && { owner: 'kernel' }),
     ...(options?.transferIntent && { transfer_intent: options.transferIntent }),
   });
   try {
@@ -126,7 +120,7 @@ async function mutating(device,name,args,action,semantics,options) {
       persist(id, { ...row, result: nativeSend });
     } : undefined;
     try {
-      const invoke = () => action({ taskId, operationId:id, inputSha256:key, beforeDirectSend, owner: ledgerOwner,
+      const invoke = () => action({ taskId, operationId:id, inputSha256:key, beforeDirectSend,
         onUnconfirmedSend: receipt => { lateSend = receipt; } });
       const value = await (trace ? withTaskDiagnostic(trace, invoke) : invoke());
       const state = cancellationWasAcknowledged(row, value) ? 'ACKNOWLEDGED'
@@ -134,10 +128,6 @@ async function mutating(device,name,args,action,semantics,options) {
       done={...row,state,result:value,completedAt:Date.now()};
     }catch(e){
       const error = safeErr(e);
-      if (ledgerOwner === 'kernel' && error === 'kernel_unavailable') {
-        e.retry = 'query_original';
-        throw e;
-      }
       const rpcCode = e?.rpcCode ?? e?.acpDiagnostic?.rpc_code ?? e?.cause?.rpcCode;
       done={...row,state:e?.outcomeUnknown?'UNKNOWN':phoneBlockReasons.has(error)?'BLOCKED':'FAILED',error,completedAt:Date.now(),
         ...(error === 'native_setting_not_available' && (e.setting_feedback || name === 'set_session_setting')
@@ -395,14 +385,7 @@ function withTaskOutputPreview(device, task) {
 
 async function operationSnapshot(device, id, owner, client, action, options) {
   let row = ownedOperationRecord(device, id, owner, client, action);
-  if (ownerOf(row) === 'kernel') {
-    try { row = kernelRead('operation', [id])[0] ?? row; }
-    catch (error) {
-      if (error.message !== 'kernel_unavailable') throw error;
-      row = { ...row, kernel_available: false };
-    }
-  }
-  if (ownerOf(row) === 'kernel' || row.kernel_rollback || cancellationWasAcknowledged(row)) row = recoverTaskReceipt(device, row);
+  if (row.owner === 'kernel' || row.kernel_rollback || cancellationWasAcknowledged(row)) row = recoverTaskReceipt(device, row);
   if (row.name === 'transfer_file' && row.transfer_intent) return transferOperationSnapshot(device, row);
   if (options?.publicCall && row.name === 'send_message'
       && (row.late_send || ['STARTED', 'UNKNOWN'].includes(row.state))) {
@@ -673,18 +656,11 @@ async function exec(device,name,args,options) {
       return startOwnedTask(device,args.task_id,{ compact: options?.compact, dispatchIntent, startOperationId:args.operation_id, clientRequestId:options?.clientRequestId });
     });
   if (name === 'get_task') {
-    const stored = b2Enabled() ? taskService.getStoredTask(device, args.task_id, true) : undefined;
-    if (stored?.kernel_available === false) return withTaskOutputPreview(device, stored);
-    try {
-      const task = await taskService.refreshTask(device, args.task_id, row => readTaskNativeProgress(device, row, {
-        reconcileSubmission: taskService.canReconcileNativeSubmission(row),
-        manualSubmission: taskService.canReconcileSubmissionManually(row),
-      }));
-      return withTaskOutputPreview(device, task);
-    } catch (error) {
-      if (stored?.owner !== 'kernel' || error.message !== 'kernel_unavailable') throw error;
-      return withTaskOutputPreview(device, { ...stored, kernel_available: false });
-    }
+    const task = await taskService.refreshTask(device, args.task_id, row => readTaskNativeProgress(device, row, {
+      reconcileSubmission: taskService.canReconcileNativeSubmission(row),
+      manualSubmission: taskService.canReconcileSubmissionManually(row),
+    }));
+    return withTaskOutputPreview(device, task);
   }
   if(name==='reconcile_task')return mutate(({ operationId }) =>
     taskService.reconcileTaskOccupancy(device, args.task_id, { manual: true, operationId, authorize: () => {
@@ -692,16 +668,12 @@ async function exec(device,name,args,options) {
       if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
     } }));
   if (name === 'list_tasks') return {
-    ...taskService.listTasks(device, { ...args, order: args.order ?? 'attention' }, b2Enabled()),
+    ...taskService.listTasks(device, { ...args, order: args.order ?? 'attention' }),
     ...(args.include_capacity !== false && listDispatchCapacity(device, args.app, { summary: true })),
   };
   if(name==='list_task_unknown_sources')return taskService.listTaskUnknownSources(device,args);
   if(name==='list_dispatch_capacity')return listDispatchCapacity(device,args.app,{ summary: !args.detail });
-  if (name === 'read_task_output') {
-    const output = taskService.readStoredTaskOutput(device, args);
-    const stored = b2Enabled() ? taskService.getStoredTask(device, args.task_id, true) : undefined;
-    return stored?.kernel_available === false ? { ...output, kernel_available: false } : output;
-  }
+  if (name === 'read_task_output') return taskService.readStoredTaskOutput(device, args);
   if (name === 'cancel_task') {
     const authorize = () => {
       const paired = getValidDevice(device.id);

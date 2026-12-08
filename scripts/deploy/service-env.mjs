@@ -8,10 +8,9 @@ const session = ['XDG_RUNTIME_DIR', 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 
 const common = ['PATH', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', ...session,
   'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'];
 const allowed = {
-  relay: new Set([...common, 'HOST', 'PORT', 'CDP_URL', 'CURSOR_CDP_URL', 'CODEX_CDP_URL', 'DEVIN_CDP_URL',
+  kernel: new Set([...common, 'HOST', 'PORT', 'CDP_URL', 'CURSOR_CDP_URL', 'CODEX_CDP_URL', 'DEVIN_CDP_URL',
     'OPENCODE_URL', 'CR_PUBLISH_REPO', 'CR_PAGES_BRANCH', 'CR_ALLOWED_ORIGINS', 'CR_TUNNEL_ADDRESS_ONLY',
     'RA_MCP_PUBLIC_URL', 'RA_MCP_TASKS_DIR', 'RA_HUB_ADAPTER_URL', 'RA_CHATGPT_CONFIG',
-    'RA_KERNEL_B2', 'RA_KERNEL_SOCKET', 'RA_KERNEL_SHADOW_DIFF_INTERVAL_MS',
     'CODE_BIN', 'CODEX_BIN', 'CURSOR_BIN', 'DEVIN_BIN', 'CODEX_HOME', 'CODEX_APP_SERVER_PROXY', 'VSCODE_EXTENSIONS',
     'RA_CLAUDE_BIN', 'CLAUDE_BIN', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_PROCESS_WRAPPER', 'RA_AGY_BIN', 'RA_AGY_DESKTOP_BIN', 'RA_AGY_DESKTOP_SOCKET', 'RA_CURSOR_BIN', 'RA_DEVIN_BIN',
     'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']),
@@ -33,10 +32,10 @@ export function serviceLaunch(kind, config, args = [], parent = process.env) {
       throw Error('disallowed service environment name or value: ' + key);
     env[key] = value;
   }
-  if (kind === 'relay') {
+  if (kind === 'kernel') {
     if (args.some(arg => arg !== '--tunnel') || args.length > 1 || Object.hasOwn(config, 'executable') || Object.hasOwn(config, 'port'))
-      throw Error('invalid relay launch configuration');
-    return { executable: process.execPath, argv: [process.execPath, 'server/index.mjs', ...args],
+      throw Error('invalid kernel launch configuration');
+    return { executable: process.execPath, argv: [process.execPath, 'server/kernel/index.mjs', ...args],
       env: { HOST: '127.0.0.1', PORT: '3939', ...env } };
   }
   const { executable, port = 4096 } = config;

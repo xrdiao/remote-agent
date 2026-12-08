@@ -1,10 +1,10 @@
+import { dispatchAdmission } from '../../kernel/dispatch.mjs';
 import { timing } from '../../task-timing.mjs';
-import { dispatchCapacity, dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter, onDispatchQueueChanged,
+import { dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter, onDispatchQueueChanged,
   reconcileDispatchCapacity, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
 import { agentDefinitions, taskSessionKey, waitsForIdleQueue } from '../../agents/definitions.mjs';
 
 export { limitedDispatch } from '../../agent/dispatch-policy.mjs';
-import { storageRoot } from '../../kernel/ledger-owners.mjs';
 export const dispatchInProgress = new Set(['STARTING', 'CREATED', 'SUBMITTING']);
 export const idleQueueWait = 'session_busy_or_waiting';
 const idleQueueRetryMs = timing('idle_queue_poll');
@@ -34,7 +34,7 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       if (row.state === 'UNKNOWN' && !details) return [];
       if (!holdsSeat && !(details && row.state === 'UNKNOWN')) return [];
       return [{ id: row.task_id, taskId: row.task_id, app: row.app, threadId: row.thread_id, owner: row.device,
-        windowId: row.window_id, project: row.project, projectScope: row.project_scope, status: row.state, reason: row.note || row.error || row.reason, ledgerOwner: row.owner ?? 'relay',
+        windowId: row.window_id, project: row.project, projectScope: row.project_scope, status: row.state, reason: row.note || row.error || row.reason,
         nativeMessageId: row.native_message_id, nativeTurnId: row.native_turn_id ?? row.native_submission?.turnId,
         nativeQueueId: row.native_queue_id, nativeObservedAt: row.dispatch_native_observed_at,
         boundAt: row.submitted || row.created, updatedAt: row.updated, occupies: holdsSeat }];
@@ -78,13 +78,13 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       && taskSessionKey(row.app, other) === key && dispatchOrder(other, row) < 0);
   }
 
-  function admission(row, kernelTasks) {
+  function admission(row) {
     if (deferredIdleQueue(row) && row.updated + idleQueueRetryMs > Date.now()) return { reason: idleQueueWait };
-    const capacity = dispatchCapacity(row.app, { kernelTasks });
-    if (!capacity.available) return { capacity, reason: 'dispatch_capacity_full' };
-    const next = nextDispatchWaiter(row.app);
-    if (next && (next.source !== 'mcp' || next.id !== row.task_id)) return { reason: 'dispatch_queue_pending' };
-    return {};
+    const answer = dispatchAdmission({ app: row.app, source: 'mcp', id: row.task_id, device: row.device, binding: row });
+    if (answer.admitted) return {};
+    if (answer.reason === 'dispatch_capacity_full') return { reason: answer.reason, capacity: answer.capacity };
+    if (answer.reason === idleQueueWait) return { reason: idleQueueWait };
+    return { reason: 'dispatch_queue_pending' };
   }
 
   async function reconcile({ app, threadId, windowId, project } = {}) {
@@ -95,9 +95,8 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       && shouldReconcile(row, threadId)).map(reconcileTask));
   }
 
-  function observe({ app, threadId, windowId, project, startup, kernelOnly } = {}) {
+  function observe({ app, threadId, windowId, project, startup } = {}) {
     return Promise.allSettled(activeRows(app).filter(row => !locked(row) && occupies(row)
-      && (!kernelOnly || row.owner === 'kernel')
       && (!threadId || row.thread_id === threadId) && (!windowId || row.window_id === windowId)
       && (!project || row.project === project)).map(row => observeTask(row, { startup })));
   }
@@ -122,7 +121,7 @@ export function createTaskDispatch({ apps, activeRows, settled, locked, canRecon
       for (const app of appsToDrain) try {
         if (dispatchRecovery(app)) continue;
         const next = nextDispatchWaiter(app);
-        if (next?.source !== 'mcp' || starting.has(next.id) || !storageRoot() && !dispatchCapacity(app).available) continue;
+        if (next?.source !== 'mcp' || starting.has(next.id)) continue;
         starting.add(next.id);
         Promise.resolve().then(() => start({ id: next.owner }, next.id))
           .catch(reportFailure).finally(() => starting.delete(next.id));

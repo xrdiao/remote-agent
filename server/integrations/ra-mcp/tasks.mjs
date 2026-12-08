@@ -31,10 +31,7 @@ import { assertTaskTransition, ledgerTaskPhase, recoverableFencedPreflight, sett
 import { eventScope, migrateDesktopEvent, taskEventId, taskOutbox } from './task-outbox.mjs';
 import { desktopTerminalType } from './task-app-adapters.mjs';
 import { publicErrorCode } from './errors.mjs';
-import { ownerOf, storageRoot, taskDirectory } from '../../kernel/ledger-owners.mjs';
-import { kernelRead } from '../../kernel/relay-ledger.mjs';
-import { askKernelToCheckSeat } from '../../kernel/seat-bridge.mjs';
-import { claimKernelSeat, releaseKernelSeat } from '../../kernel/seat-report.mjs';
+import { taskDirectory } from '../../kernel/ledger.mjs';
 
 const DIR = process.env.RA_MCP_TASKS_DIR || path.join(DATA_DIR, 'ra-mcp-tasks-v1');
 const LOCKS = new Map();
@@ -119,7 +116,6 @@ export function taskEventScope(device, taskId) {
   try { return eventScope(load({ id: device }, taskId)); } catch { return null; }
 }
 function taskEvent(row, type, state, occurrence) {
-  if (ownerOf(row) === 'kernel') return;
   const name = 'task.' + type;
   const saved = (row.outbound_events || []).find(item => item.name === name && item.occurrence === occurrence);
   publishTaskEvent({ ...(saved || eventScope(row)), name, state, occurrence, at: saved?.at || row.updated,
@@ -310,7 +306,7 @@ function save(row,create=false, { preserveUpdated = false } = {}) {
   });
   manageCancelDeadline(row);
   taskDispatch.taskSaved(previous, row);
-  if (ownerOf(row) === 'relay') for (const event of newEvents) publishTaskEvent(event);
+  for (const event of newEvents) publishTaskEvent(event);
   return row;
 }
 const lostUnknownBindings = new Set(['task_project_changed', 'native_session_no_longer_exists',
@@ -572,12 +568,6 @@ function heldTasks(app) {
   return store.activeRows(app);
 }
 
-export const recoverKernelTasks = () => taskDispatch.observe({ startup: true, kernelOnly: true });
-
-export function taskCapacityView() {
-  return [...APPS].flatMap(app => taskDispatch.activity(app, { details: true }));
-}
-
 export function watchQueuedTaskDispatch(start) {
   return taskDispatch.watch((device, id) => cdpRead.run(null, () => withOperation(null, () => start(device, id))));
 }
@@ -703,7 +693,6 @@ export function createTask(device,args, { automatic, reason, policy, dispatchInt
     updated:Date.now(),native_message_id:'',pending:null,output:'',error:'',note:'',
     mode:threadId?'existing_session':(agentDefinitions[args.app]?.task?.creationMode || 'new_native_session')};
   if (operation) {
-    if (operation.owner) row.owner = operation.owner;
     row.operation_id = operation.operationId;
     row.operation_input_sha256 = operation.inputSha256;
   }
@@ -719,33 +708,14 @@ export function createTask(device,args, { automatic, reason, policy, dispatchInt
   save(row,true);
   return publicTask(row);
 }
-export function listTasks(device, options, readKernel = false) {
+export function listTasks(device, options) {
   const { rows, ...page } = store.list(device.id, options);
-  const ids = readKernel ? rows.filter(row => ownerOf(row) === 'kernel').map(row => row.task_id) : [];
-  if (ids.length) {
-    try {
-      const owned = new Map(kernelRead('task', ids).filter(row => row.device === device.id).map(row => [row.task_id, row]));
-      return { ...page, tasks: rows.map(row => publicTask(owned.get(row.task_id) ?? row)) };
-    } catch (error) {
-      if (error.message !== 'kernel_unavailable') throw error;
-      return { ...page, kernel_available: false, tasks: rows.map(row => publicTask(row)) };
-    }
-  }
   return { ...page, tasks: rows.map(row => publicTask(row)) };
 }
 const archivedTask = row => ({ ...publicTask(row), archived: true, state_source: 'task_archive',
   fresh: false, recovery: unknownRecovery(row, true), next_action: 'review_archived_task' });
-export function getStoredTask(device,id, readKernel = false) {
+export function getStoredTask(device, id) {
   const { row, archived } = lookup(device, id);
-  if (readKernel && !archived && ownerOf(row) === 'kernel') {
-    try {
-      const [confirmed] = kernelRead('task', [id]);
-      if (confirmed && confirmed.device === device.id) return publicTask(confirmed);
-    } catch (error) {
-      if (error.message !== 'kernel_unavailable') throw error;
-      return { ...publicTask(row), kernel_available: false };
-    }
-  }
   return archived ? archivedTask(row) : publicTask(row);
 }
 export function readStoredTaskOutput(device, { task_id, if_version }) {
@@ -867,33 +837,13 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
         save(row);
       }
     }
-    let seatClaim;
     if (limitedDispatch(row) || idleQueue) {
-      const kernelDecides = ownerOf(row) === 'kernel' && storageRoot();
-      const admit = () => {
-        if (!kernelDecides) return taskDispatch.admission(row);
-        const answer = claimKernelSeat(row);
-        if (answer.admitted) {
-          seatClaim = answer.claim_id;
-          return {};
-        }
-        const { app, limit, in_use: inUse, available, complete } = answer.capacity;
-        return { capacity: { app, limit, inUse, available, complete },
-          reason: answer.reason === 'dispatch_capacity_full' ? answer.reason : 'dispatch_queue_pending' };
-      };
-      let admission = admit();
+      let admission = taskDispatch.admission(row);
       if (admission.reason === 'dispatch_capacity_full') {
         await taskDispatch.reconcileCapacity({ app: row.app });
-        row=load(device,id);
-        if (row.state !== 'QUEUED') return publicTask(row);
-        admission = admit();
-      }
-      if (!kernelDecides && !admission.reason && ownerOf(row) === 'kernel') {
-        const admitted = await askKernelToCheckSeat(row.task_id, holders =>
-          !taskDispatch.admission(row, taskDispatch.activity(row.app, { rows: holders })).reason);
         row = load(device, id);
+        if (row.state !== 'QUEUED') return publicTask(row);
         admission = taskDispatch.admission(row);
-        if (!admitted && !admission.reason) admission = { reason: 'dispatch_queue_pending' };
       }
       const { capacity, reason } = admission;
       if (reason && terminalIfUnqueued && !row.dispatch_intent) {
@@ -923,11 +873,10 @@ export async function startTask(device,id,sendExisting,createNative, { compact, 
       if (row.thread_id && !row.automatic_route)
         taskEventDiagnostic(row, 'selection', { reason: row.reason || 'explicit_thread' });
       row.state = 'STARTING';
-      row.dispatch_boundary = { phase: 'preflight', at: Date.now(), ...(seatClaim && { claim_id: seatClaim }) };
+      row.dispatch_boundary = { phase: 'preflight', at: Date.now() };
       markNativePreflight(row);
       save(row);
     } catch (error) {
-      if (seatClaim) releaseKernelSeat(row, seatClaim);
       throw error;
     }
     let diagnostic;

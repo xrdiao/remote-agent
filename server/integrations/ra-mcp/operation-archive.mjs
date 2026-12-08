@@ -2,9 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from '../../../lib/auth.mjs';
 import { settled } from './task-state.mjs';
-import { writeLedgerFile, fileReadReason } from './ledger-file.mjs';
-import { currentGate, diskRecord, ownerOf, pathFor, storageRoot, taskOperations } from '../../kernel/ledger-owners.mjs';
-import { writeOwned } from '../../kernel/relay-ledger.mjs';
+import { publishLedgerRecord, writeLedgerFile, fileReadReason } from './ledger-file.mjs';
+import { diskRecord, pathFor, storageRoot, taskOperations } from '../../kernel/ledger.mjs';
 
 const activeOperations = path.join(DATA_DIR, 'ra-mcp-operations');
 const operationArchive = path.join(DATA_DIR, 'ra-mcp-operations-archive-v1');
@@ -65,7 +64,7 @@ export function readLegacyArchivedOperationRecord(id) {
 // The exported legacy copy adds owner and rollback provenance. An archival
 // receipt that already has the same execution evidence can remain in place.
 export function matchesLegacyArchivedOperation(row, archived) {
-  if (!row.kernel_rollback || !archived || ownerOf(row) !== 'relay' || ownerOf(archived) !== 'relay') return false;
+  if (!row.kernel_rollback || !archived) return false;
   const { owner, kernel_rollback, ...restored } = row;
   const { owner: priorOwner, kernel_rollback: priorRollback, ...original } = archived;
   return JSON.stringify(restored) === JSON.stringify(original);
@@ -77,10 +76,22 @@ export function readOperationRecord(id, root = storageRoot()) {
 }
 
 export function writeOperationRecord(id, row, create = false) {
-  const target = opPath(id);
+  const original = opPath(id);
+  const root = storageRoot();
+  const migrated = root && pathFor('operation', id, root);
+  const target = migrated && (create ? taskOperations.has(row.name) : fs.existsSync(migrated)) ? migrated : original;
   validReceipt(row, id);
   if (create && (fs.existsSync(opArchivePath(id)) || fs.existsSync(opArchivePath(id) + '.receipt'))) throw Error('operation_id_conflict');
-  writeOwned('operation', target, id, row, create, { createsTask: ['create_task', 'submit_task', 'retry_task'].includes(row.name) });
+  if (create && target === migrated && fs.existsSync(original))
+    throw Object.assign(Error('ledger_already_exists'), { code: 'EEXIST' });
+  const value = create && target === migrated ? { ...row, owner: 'kernel' } : row;
+  if (create) publishLedgerRecord(target, value, true);
+  else {
+    const previous = diskRecord(target)?.row;
+    if (!previous || ['id', 'device', 'name', 'hash', 'task_id', 'controller_client', 'operation_owner']
+      .some(key => previous[key] !== row[key])) throw Error('ledger_identity_changed');
+    writeLedgerFile(target, previous.owner !== undefined ? { ...value, owner: previous.owner } : value);
+  }
 }
 
 export function canArchiveOperation(row, taskSettled = () => false) {
@@ -93,11 +104,8 @@ export function canArchiveOperation(row, taskSettled = () => false) {
 }
 
 export function archiveOperationReceipt(id, row, taskSettled) {
-  const gate = currentGate();
-  const root = storageRoot(gate);
-  if (gate.storage_frozen && taskOperations.has(row.name) || root && fs.existsSync(pathFor('operation', id, root))) return false;
-  if (!canArchiveOperation(row, taskSettled) || ownerOf(row) === 'kernel'
-      || row.kernel_rollback && currentGate().mode === 'rollback') return false;
+  const root = storageRoot();
+  if (root && fs.existsSync(pathFor('operation', id, root)) || !canArchiveOperation(row, taskSettled)) return false;
   const active = opPath(id);
   const archive = opArchivePath(id);
   validReceipt(row, id);
@@ -138,16 +146,13 @@ export function readClientRequestBinding(file, root = storageRoot()) {
 }
 
 export function archiveClientRequestBinding(file, operation, taskSettled) {
-  if (currentGate().storage_frozen && taskOperations.has(operation?.name)) return false;
-  if (!canArchiveOperation(operation, taskSettled) || ownerOf(operation) === 'kernel'
-      || operation.kernel_rollback && currentGate().mode === 'rollback') return false;
+  if (!canArchiveOperation(operation, taskSettled)) return false;
   const name = path.basename(file);
   if (!hex.test(name)) invalid();
   let row;
   try { row = validBinding(read(file)); }
   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
   if (row.id !== operation.id) invalid();
-  if (ownerOf(row) === 'kernel' || row.kernel_rollback && currentGate().mode === 'rollback') return false;
   const archive = byShard(bindingArchive, name);
   mkdir(archive);
   writeLedgerFile(archive, row);

@@ -17,20 +17,9 @@ import { toolPayload, toolResult } from '../../../lib/mcp-tool-result.mjs';
 import { conditionalResult, presentReceipt, presentResult, taskWrites } from './result-view.mjs';
 import { normalizeMcpPaths, withPeerWorkspace, workspaceAllowsSession, workspaceRoot } from './workspace.mjs';
 import { localFilePath } from '../../../lib/platform.mjs';
-import { b2Enabled, ownerOf } from '../../kernel/ledger-owners.mjs';
-import { newTaskOwner, writeOwned } from '../../kernel/relay-ledger.mjs';
+import { writeTaskBinding } from '../../kernel/ledger.mjs';
+import { publishLedgerRecord } from './ledger-file.mjs';
 import { hubUnknown, isDesktopAction, validComputerId } from '../../hub/protocol.mjs';
-
-const newTaskActions = new Set(['create_task', 'submit_task', 'retry_task']);
-
-function taskWriteOwner(access, action, args, clientRequestId, tools) {
-  if (!taskWrites.has(action) || !b2Enabled()) return undefined;
-  const target = requestBindingPath(access, action, clientRequestId);
-  try { return ownerOf(readClientRequestBinding(target)); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
-  if (newTaskActions.has(action)) return newTaskOwner();
-  return ownerOf(tools.taskLedgerRecord(access.device, args.task_id));
-}
 
 const publicDefinitions = definitions.filter(def => !internalActions.has(def.name));
 const byAction = new Map(publicDefinitions.map(def => [def.name, def]));
@@ -362,7 +351,6 @@ function reserveRequestId(access, action, clientRequestId, args, options) {
   const fingerprint = requestFingerprint(action, args, options);
   const portable = options.routedIntent && { routed_intent: options.routedIntent };
   const target = requestBindingPath(access, action, clientRequestId);
-  const directory = path.dirname(target);
   const binding = () => {
     const saved = readClientRequestBinding(target);
     if (saved.fingerprint !== fingerprint) requestConflict(saved);
@@ -370,29 +358,16 @@ function reserveRequestId(access, action, clientRequestId, args, options) {
   };
   try { return binding(); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
-  if (options.ledgerOwner) {
-    try {
-      writeOwned('binding', target, path.basename(target), { id: proposed, fingerprint, ...portable, owner: options.ledgerOwner },
-        true, { createsTask: newTaskActions.has(action) });
-    } catch (error) {
-      if (error.code === 'EEXIST') return binding();
-      throw error;
-    }
-    return proposed;
-  }
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const tmp = target + '.' + randomUUID() + '.tmp';
+  const record = { id: proposed, fingerprint, ...portable,
+    ...(action === 'set_session_setting' && args.window_id && { window_id: args.window_id }) };
   try {
-    const record = { id: proposed, fingerprint, ...portable,
-      ...(action === 'set_session_setting' && args.window_id && { window_id: args.window_id }) };
-    fs.writeFileSync(tmp, JSON.stringify(record), { mode: 0o600, flag: 'wx' });
-    try { fs.linkSync(tmp, target); }
-    catch (error) {
-      if (error.code === 'EEXIST') return binding();
-      throw error;
-    }
-    return proposed;
-  } finally { fs.rmSync(tmp, { force: true }); }
+    if (taskWrites.has(action)) writeTaskBinding(path.basename(target), record);
+    else publishLedgerRecord(target, record, true);
+  } catch (error) {
+    if (error.code === 'EEXIST') return binding();
+    throw error;
+  }
+  return proposed;
 }
 
 function parameterError(input, params) {
@@ -841,7 +816,6 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (canonicalInput && canonicalInput !== forwardedControlIdentity(action, params, options.transferIntent, args))
       fail('workspace_authorization_changed');
     if (!reading) {
-      options.ledgerOwner = taskWriteOwner(access, action, args, clientRequestId, tools);
       if (routedWriteActions.has(action)) options.routedIntent = preparedIntent(action, params);
       mayHaveReserved = true;
       args.operation_id = id = settingBinding?.id ?? reserveRequestId(access, action, clientRequestId, args, options);

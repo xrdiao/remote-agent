@@ -15,7 +15,9 @@ export function dispatchObservationInterval() {
 }
 
 export function registerDispatchActivity(source, read, reconcile) {
-  activity.set(source, { read, reconcile });
+  const entry = { read, reconcile };
+  activity.set(source, entry);
+  return () => { if (activity.get(source) === entry) activity.delete(source); };
 }
 
 export function onDispatchQueueChanged(callback) {
@@ -76,7 +78,7 @@ function holderState(row, now = Date.now()) {
   return { stale, expired, occupies: row.occupies !== false && !unknown && !expired };
 }
 
-export function dispatchCapacity(app, { details = false, kernelTasks } = {}) {
+export function dispatchCapacity(app, { details = false } = {}) {
   const limit = dispatchLimit(app);
   const active = new Map(), sources = [], isolated = [];
   let unknownInUse = false;
@@ -90,7 +92,6 @@ export function dispatchCapacity(app, { details = false, kernelTasks } = {}) {
       sources.push({ source, observedAt: sourceObservedAt, fresh: false, error: reason });
       continue;
     }
-    if (source === 'mcp' && kernelTasks) rows = (rows || []).filter(row => row.ledgerOwner !== 'kernel').concat(kernelTasks);
     let holderCount = 0, invalidCount = 0, staleCount = 0, expiredCount = 0;
     for (const row of rows || []) {
       if (row.app !== app) continue;

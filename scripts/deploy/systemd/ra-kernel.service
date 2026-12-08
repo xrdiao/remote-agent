@@ -1,10 +1,11 @@
 [Unit]
-Description=Remote Agent read-only shadow kernel
+Description=Remote Agent kernel
+After=network-online.target
 
 [Service]
 Type=exec
 WorkingDirectory=@WORKTREE@
-ExecStart=:@NODE@ server/kernel/index.mjs
+ExecStart=:/usr/bin/env -i XDG_RUNTIME_DIR=%t DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus @NODE@ @LAUNCHER@ kernel @CONFIG@@TUNNEL@
 Restart=always
 RestartSec=1s
 UMask=0077

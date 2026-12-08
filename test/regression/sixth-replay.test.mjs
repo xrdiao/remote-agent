@@ -368,7 +368,7 @@ await testcase('stale memory holders release capacity and session claims with di
   }
 });
 
-await testcase('the relay occupancy timer bounds read failures after a transient grace period', async () => {
+await testcase('the kernel occupancy timer bounds read failures after a transient grace period', async () => {
   await reconcileDispatchClaims({ app, occupancy: true });
   const started = await start('fixture-timed-occupancy', 'clear the seat after missing reads');
   const session = sessions.get(started.result.thread_id);

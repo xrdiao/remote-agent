@@ -4,6 +4,8 @@ import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { publishLedgerRecord, writeLedgerFile } from '../integrations/ra-mcp/ledger-file.mjs';
 
+import { assertTaskTransition } from '../integrations/ra-mcp/task-state.mjs';
+
 export const ledgerDirectory = path.join(homedir(), '.agent-remote');
 export const legacyTaskDirectory = process.env.RA_MCP_TASKS_DIR || path.join(ledgerDirectory, 'ra-mcp-tasks-v1');
 const operationDirectory = path.join(ledgerDirectory, 'ra-mcp-operations');
@@ -18,26 +20,16 @@ export const taskOperations = new Set(['create_task', 'submit_task', 'retry_task
 const segments = { task: 'tasks', operation: 'operations', binding: 'requests' };
 const legacy = { task: legacyTaskDirectory, operation: operationDirectory, binding: bindingDirectory };
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-const diagnosed = new Set();
+let liveRoot;
 
-export function ownerOf(row) {
-  const owner = row?.owner ?? 'relay';
-  if (owner !== 'relay' && owner !== 'kernel') throw Error('invalid_ledger_owner');
-  return owner;
+export function storageRoot() {
+  return liveRoot ??= readStorageRoot();
 }
 
-export function ownerViolation(kind, id, actor) {
-  const key = JSON.stringify([kind, id, actor]);
-  if (!diagnosed.has(key)) {
-    if (diagnosed.size >= 1024) diagnosed.delete(diagnosed.values().next().value);
-    diagnosed.add(key);
-    console.warn(JSON.stringify({ event: 'kernel_owner_write_rejected', kind, id, actor }));
-  }
-  throw Error('ledger_owner_mismatch');
-}
-
-export function storageRoot(gate = currentGate()) {
-  const generation = gate.storage_generation;
+function readStorageRoot() {
+  // The existing pointer selects the ledger directory. The old writer mode
+  // has no bearing on which process is allowed to open it.
+  const generation = diskRecord(gatePath)?.row.storage_generation;
   if (generation === undefined) return undefined;
   if (!storeGeneration.test(generation)) throw Error('invalid_ledger_storage_generation');
   return path.join(ledgerDirectory, 'kernel-ledger-v1', generation);
@@ -64,38 +56,31 @@ export function diskRecord(file) {
   return { row: JSON.parse(bytes), revision: digest(bytes) };
 }
 
-export function currentGate() {
-  const tracker = diskRecord(gatePath)?.row;
-  if (!tracker) return { mode: 'relay' };
-  if (!['relay', 'paused', 'kernel', 'rollback'].includes(tracker.mode)) throw Error('invalid_cutover_state');
-  return tracker;
+export function writeTaskBinding(id, row) {
+  const root = storageRoot();
+  publishLedgerRecord(pathFor('binding', id, root), { ...row, ...(root && { owner: 'kernel' }) }, true);
 }
 
-export function b2Enabled() {
-  return process.env.RA_KERNEL_B2 === '1' || fs.existsSync(gatePath);
-}
-
-export function commitGate(gate) {
-  fs.mkdirSync(ledgerDirectory, { recursive: true, mode: 0o700 });
-  publishLedgerRecord(gatePath, gate);
-}
-
-export function assertRecordOwner(kind, id, actor, row, previous, create) {
-  if (ownerOf(row) !== actor || previous && ownerOf(previous.row) !== actor) ownerViolation(kind, id, actor);
-  if (create && previous) throw Object.assign(Error('ledger_already_exists'), { code: 'EEXIST' });
+export function writeTaskRecord(id, row, create) {
+  const root = storageRoot();
+  const file = pathFor('task', id, root);
+  const previous = create ? undefined : diskRecord(file)?.row;
   if (!create && !previous) throw Error('ledger_record_missing');
-}
-
-export function writeLocalRecord(file, kind, id, row, create) {
-  const gate = currentGate();
-  const taskScoped = kind !== 'operation' || taskOperations.has(row.name);
-  if (taskScoped && gate.storage_frozen) throw Error('kernel_unavailable');
-  if (taskScoped && gate.storage_generation) ownerViolation(kind, id, 'relay');
-  const previous = diskRecord(file);
-  if (ownerOf(row) !== 'relay' || previous && ownerOf(previous.row) !== 'relay') ownerViolation(kind, id, 'relay');
-  if (previous?.row.kernel_rollback && gate.mode === 'rollback') throw Error('kernel_unavailable');
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  writeLedgerFile(file, row, create);
+  if (previous && ['task_id', 'device', 'prompt', 'project', 'app', 'operation_id'].some(key => previous[key] !== row[key]))
+    throw Error('ledger_identity_changed');
+  assertTaskTransition(previous, row);
+  if (create && root && row.operation_id) {
+    const parent = diskRecord(pathFor('operation', row.operation_id, root))?.row;
+    if (!parent || parent.device !== row.device || parent.task_id !== id || parent.hash !== row.operation_input_sha256)
+      throw Error('kernel_task_operation_missing');
+  }
+  const fence = row.dispatch_boundary, prior = previous?.dispatch_boundary;
+  const durable = create || ['creating', 'submitting'].includes(fence?.phase)
+    && (fence.phase !== prior?.phase || fence.message_id !== prior?.message_id);
+  // Keep the old record layout so code-only rollback can reopen the same store.
+  const value = create && root ? { ...row, owner: 'kernel' } : row;
+  if (durable) publishLedgerRecord(file, value, create);
+  else writeLedgerFile(file, value);
 }
 
 export function listLedger(kind, root = storageRoot()) {

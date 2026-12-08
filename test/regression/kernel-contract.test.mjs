@@ -33,7 +33,7 @@ for (const file of fs.readdirSync(schemaDir)) {
   schemas.set(file.slice(0, -5), schema);
   validator.addSchema(schema);
 }
-const wholeSchemas = ['task', 'operation', 'session', 'ipc', 'event', 'capability'];
+const wholeSchemas = ['task', 'operation', 'session', 'event', 'capability'];
 for (const name of wholeSchemas) assert(validator.getSchema(schemas.get(name).$id));
 const validate = (name, row, definition = '') => {
   const schema = validator.getSchema(schemas.get(name).$id + definition);
@@ -60,7 +60,6 @@ const operationId = '00000000-0000-4000-8000-000000000002';
 const generation = '00000000-0000-4000-8000-000000000003';
 const cursor = generation + ':15';
 const at = 1_800_000_000_000;
-const request = (method, params) => ({ schema_version: 1, id: 'request-1', method, params });
 
 test('Task mapping reflects current public states, and all existing ordinary transitions fit the contract', () => {
   assert.deepEqual(Object.keys(taskStatesMap).sort(), [...taskStates].sort());
@@ -177,36 +176,34 @@ test('Read an existing-style UNKNOWN Operation and preserve its original receipt
   assert.equal(fs.readFileSync(pathname, 'utf8'), bytes);
 });
 
-test('IPC keeps version, write identity, original receipt lookup and reply variants unambiguous', () => {
-  const ipc = schemas.get('ipc');
-  for (const method of ipc.$defs.request.properties.method.enum) {
-    for (const suffix of ['params', 'result']) {
-      assert(validator.getSchema(ipc.$id + '#/$defs/' + method + '_' + suffix));
-    }
+test('the v3 catalog requires a write identity and lookup accepts exactly one original selector', async () => {
+  const { relayToolDefinitions, describeActions } = await fromRepo('server/integrations/ra-mcp/compact.mjs');
+  const { definitions, checkArgs } = await fromRepo('server/integrations/ra-mcp/schemas.mjs');
+  const [read, write] = relayToolDefinitions(true, false);
+  for (const definition of [read, write]) {
+    assert.equal(definition.inputSchema.required.includes('action'), true);
+    assert(validator.validateSchema(definition.inputSchema));
   }
-  const submit = request('submit_task', { authority: subject, client_request_id: 'caller-1', prompt: 'work',
-    app: 'codex', project_path: home });
-  validate('ipc', submit);
-  const { client_request_id: _, ...withoutId } = submit.params;
-  invalid('ipc', { ...submit, params: withoutId });
-  invalid('ipc', { ...submit, schema_version: 2 });
-  validate('ipc', request('operation_status', { authority: subject, operation_id: operationId }));
-  validate('ipc', request('operation_status', { authority: subject, action: 'submit_task', client_request_id: 'caller-1' }));
-  invalid('ipc', request('operation_status', { authority: subject, operation_id: operationId, client_request_id: 'caller-1' }));
-  invalid('ipc', request('list_tasks', { authority: subject, state: 'ACTIVE', legacy_state: 'RUNNING' }));
-  invalid('ipc', request('driver_report', { operation_id: operationId, kind: 'running' }));
-  const hello = { schema_version: 1, id: submit.id, result: { selected_version: 1, boot_generation: generation, capabilities: [] } };
-  validate('ipc', hello);
-  validate('ipc', hello.result, '#/$defs/hello_result');
-  invalid('ipc', { ...hello, error: { code: 'kernel_unavailable', retry: 'same_request' } });
-  invalid('ipc', { ...submit, result: hello.result });
+  const catalog = describeActions({ action: 'submit_task', detail: true }, [read, write]);
+  const selected = JSON.parse(catalog.content[0].text);
+  assert(selected.inputSchema.required.includes('client_request_id'));
+  assert(!selected.inputSchema.required.includes('operation_id'));
+  const status = definitions.find(row => row.name === 'operation_status');
+  const byRequest = { action: 'submit_task', client_request_id: 'caller-1' };
+  assert.doesNotThrow(() => checkArgs(status, byRequest));
+  assert.doesNotThrow(() => checkArgs(status, { operation_id: operationId }));
+  assert.throws(() => checkArgs(status, { ...byRequest, operation_id: operationId }), /invalid_receipt_reference/);
+  assert.throws(() => checkArgs(status, {}), /invalid_receipt_reference/);
 });
 
-test('Internal event cursors and snapshotted resets keep the old subscription cursor out of IPC', () => {
-  validate('ipc', request('event_read', { authority: subject, cursor }));
-  invalid('ipc', request('event_read', { authority: subject, cursor: '12' }));
-  const reset = { cursor_reset: true, cursor, snapshot: { tasks: [], operations: [] }, has_more: false };
-  validate('ipc', reset, '#/$defs/event_read_result');
-  invalid('ipc', { ...reset, cursor: '12' }, '#/$defs/event_read_result');
-  invalid('ipc', { cursor_reset: true, cursor, events: [], has_more: false }, '#/$defs/event_read_result');
+test('stable task event identity is independent of delivery attempt and internal cursor', async () => {
+  const { taskEventId } = await fromRepo('server/agent/task-events.mjs');
+  const delivery = { owner: subject.device_id, taskId, source: 'mcp', name: 'task.completed', occurrence: 'complete' };
+  const first = taskEventId(delivery);
+  assert.equal(taskEventId({ ...delivery, deliveries: { one: { attempts: 2 } } }), first);
+  assert.notEqual(taskEventId({ ...delivery, occurrence: 'second' }), first);
+  const event = { schema_version: 1, event_id: first, cursor, name: delivery.name, source: 'mcp', at,
+    computer_id: subject.computer_id, payload: { delivery } };
+  validate('event', event);
+  invalid('event', { ...event, cursor: '12' });
 });

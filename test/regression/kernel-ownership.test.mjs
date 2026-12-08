@@ -1,166 +1,93 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { after, before, test } from 'node:test';
-import { connectKernel } from '../../server/kernel/ipc.mjs';
-import { diskRecord, ownerOf, pathFor, writeLocalRecord } from '../../server/kernel/ledger-owners.mjs';
-import { newTaskOwner } from '../../server/kernel/relay-ledger.mjs';
-import { createTaskStore } from '../../server/integrations/ra-mcp/task-store.mjs';
-import { readOperationRecord, readClientRequestBinding } from '../../server/integrations/ra-mcp/operation-archive.mjs';
+import test from 'node:test';
+import { data, device, home, id, launch, portOnLoopback, seed } from './fixtures/kernel-daemon.mjs';
+import { diskRecord, gatePath, pathFor, storageRoot, writeTaskBinding, writeTaskRecord } from '../../server/kernel/ledger.mjs';
+import { readClientRequestBinding, readOperationRecord, writeOperationRecord } from '../../server/integrations/ra-mcp/operation-archive.mjs';
+import { publishTaskEvent, subscribeTaskEvents, taskEventId } from '../../server/agent/task-events.mjs';
 
-const home = process.env.RA_MCP_TEST_ROOT;
-assert.equal(home, process.env.HOME);
-const fixture = fs.mkdtempSync('/tmp/ra-kernel-b2-');
-const socketPath = path.join(fixture, 'kernel.sock');
-process.env.RA_KERNEL_SOCKET = socketPath;
-process.env.RA_KERNEL_B2 = '1';
+const at = Date.now();
+const generation = id(90);
+seed(gatePath, { mode: 'kernel', storage_generation: generation, cutover_at: at });
+const root = path.join(data, 'kernel-ledger-v1', generation);
+const base = { app: 'opencode', device, project: home, prompt: 'fixture', created: at, updated: at };
+const task = (n, extra = {}) => ({ ...base, task_id: id(n), state: 'QUEUED', ...extra });
 
-const id = index => '00000000-0000-4000-8000-' + String(index).padStart(12, '0');
-const relayTask = id(1), taskId = id(2), opId = id(3), key = 'f'.repeat(64);
-const timestamp = Date.now();
-const base = { device: 'fixture-device', app: 'opencode', project: home, prompt: 'fixture',
-  created: timestamp, updated: timestamp };
-const operation = { owner: 'kernel', id: opId, task_id: taskId, name: 'submit_task', device: base.device,
-  hash: 'a'.repeat(64), at: timestamp, state: 'STARTED' };
-const binding = { owner: 'kernel', id: opId, fingerprint: 'b'.repeat(64) };
-const task = { ...base, owner: 'kernel', task_id: taskId, operation_id: opId, operation_input_sha256: operation.hash, state: 'QUEUED' };
-const launchPath = path.join(process.env.CANDIDATE, 'server/kernel/index.mjs');
-let kernel, client;
-
-async function start() {
-  kernel = spawn(process.execPath, [launchPath], { env: process.env, stdio: ['ignore', 'ignore', 'ignore'] });
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
-    try { client = await connectKernel({ socketPath }); return; }
-    catch (error) {
-      if (!['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw error;
-      await delay(12);
-    }
-  }
-  throw Error('kernel did not start');
-}
-
-async function kill(signal) {
-  client?.close();
-  if (!kernel || kernel.exitCode !== null || kernel.signalCode !== null) return;
-  const exited = once(kernel, 'exit', { signal: AbortSignal.timeout(4000) });
-  kernel.kill(signal);
-  await exited;
-}
-
-const cut = step => client.request('ledger_cutover', { step });
-const write = (kind, identity, row, create = false, createsTask = false) =>
-  client.request('ledger_write', { kind, id: identity, row, create, creates_task: createsTask,
-    expected_revision: create ? undefined : diskRecord(pathFor(kind, identity))?.revision });
-
-before(async () => {
-  await start();
-  writeLocalRecord(pathFor('task', relayTask), 'task', relayTask,
-    { ...base, task_id: relayTask, state: 'RUNNING' }, true);
+test('single writer protects immutable task identity and refuses duplicate durable reservations', () => {
+  const row = task(1);
+  writeTaskRecord(row.task_id, row, true);
+  assert.throws(() => writeTaskRecord(row.task_id, row, true), { code: 'EEXIST' });
+  assert.throws(() => writeTaskRecord(row.task_id, { ...row, device: 'another-device' }), /ledger_identity_changed/);
+  assert.throws(() => writeTaskRecord(row.task_id, { ...row, prompt: 'changed intent' }), /ledger_identity_changed/);
+  assert.equal(diskRecord(pathFor('task', row.task_id)).row.prompt, 'fixture');
 });
 
-after(async () => {
-  await kill('SIGTERM');
-  fs.rmSync(fixture, { force: true, recursive: true });
+test('a rejected request has no side effect and the same request key subsequently executes once', async t => {
+  const server = launch(t, await portOnLoopback());
+  await server.ready();
+  const params = { cwd: home, command: "printf 'one\\n' >> effect.log", client_request_id: 'resume-original-key' };
+  const denied = await server.http('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'ra_control', arguments: { action: 'run_command', params } } }, 'invalid-fixture-token');
+  assert(denied.code === 401 || denied.body?.result?.isError);
+  assert(!fs.existsSync(path.join(home, 'effect.log')));
+  const accepted = await server.mcp('run_command', params, 'ra_control');
+  assert.equal(accepted.state, 'SUCCEEDED', JSON.stringify(accepted));
+  const repeat = await server.mcp('run_command', params, 'ra_control');
+  assert.equal(repeat.operation_id, accepted.operation_id);
+  assert.equal(fs.readFileSync(path.join(home, 'effect.log'), 'utf8'), 'one\n');
 });
 
-test('both writers reject records belonging to the other owner', async () => {
-  assert.equal(ownerOf(diskRecord(pathFor('task', relayTask)).row), 'relay');
-  await assert.rejects(write('task', relayTask, { ...base, owner: 'kernel', task_id: relayTask, state: 'COMPLETED' }),
-    /ledger_owner_mismatch/);
-  assert.throws(() => writeLocalRecord(pathFor('task', taskId), 'task', taskId, task, true), /ledger_owner_mismatch/);
-  assert.equal(diskRecord(pathFor('task', taskId)), null);
-  assert.equal(diskRecord(pathFor('task', relayTask)).row.state, 'RUNNING');
+test('a pre-existing task can finish through the single writer with its old storage fields intact', () => {
+  const old = task(2, { state: 'RUNNING' });
+  seed(pathFor('task', old.task_id), old);
+  writeTaskRecord(old.task_id, { ...old, state: 'COMPLETED' });
+  assert.deepEqual(diskRecord(pathFor('task', old.task_id)).row, { ...old, state: 'COMPLETED' });
 });
 
-test('pause rejects new requests without reserving their keys and the same key succeeds after cutover', async () => {
-  const paused = await cut('pause');
-  assert.equal(paused.mode, 'paused');
-  assert.throws(newTaskOwner, error => error.message === 'kernel_unavailable' && error.retry === 'same_request');
-  await assert.rejects(write('binding', key, binding, true, true), /kernel_unavailable/);
-  assert.equal(diskRecord(pathFor('binding',key)), null);
-  const active = await cut('activate');
-  assert.equal(active.cutover_at >= paused.paused_at, true);
-  assert.equal(active.boot_generation, client.hello.boot_generation);
-  assert.equal(newTaskOwner(), 'kernel');
-  await write('binding', key, binding, true, true);
-  await write('operation', opId, operation, true, true);
-  await write('task', taskId, task, true, true);
-  assert.equal(readClientRequestBinding(pathFor('binding',key)).id, opId);
+test('SIGKILL preserves a task submission fence and rereads the original operation and key', async t => {
+  const port = await portOnLoopback();
+  const row = task(3, { state: 'UNKNOWN', operation_id: id(4), operation_input_sha256: 'a'.repeat(64),
+    native_request_id: id(3), note: 'native_submit_unconfirmed',
+    dispatch_boundary: { phase: 'submitting', message_id: 'msg_fixture_restart' } });
+  seed(pathFor('task', row.task_id), row);
+  writeOperationRecord(id(4), { id: id(4), device, hash: row.operation_input_sha256, name: 'submit_task', state: 'STARTED',
+    task_id: row.task_id, at }, true);
+  const key = 'b'.repeat(64);
+  writeTaskBinding(key, { id: id(4), fingerprint: 'c'.repeat(64) });
+  const first = launch(t, port);
+  await first.ready();
+  const before = await first.mcp('operation_status', { operation_id: id(4), detail: true });
+  assert.equal(before.state, 'UNKNOWN');
+  await first.stop('SIGKILL');
+  const restored = launch(t, port, { credentials: false });
+  await restored.ready();
+  const after = await restored.mcp('operation_status', { operation_id: id(4), detail: true });
+  assert.equal(after.operation_id, before.operation_id);
+  assert.equal(after.current_task.task_id, row.task_id);
+  assert.equal(after.current_task.dispatch_boundary.message_id, 'msg_fixture_restart');
+  assert.equal(readClientRequestBinding(path.join(data, 'ra-mcp-request-ids-v2', key)).id, id(4));
 });
 
-test('a pre-cutover relay task can complete while the new writer is active', () => {
-  const store = createTaskStore(path.dirname(pathFor('task', relayTask)),
-    { attentionFor: () => undefined, resolveScope: value => value });
-  const completed = { ...store.read(relayTask), state: 'COMPLETED' };
-  store.write(completed, false);
-  assert.equal(store.read(relayTask).state, 'COMPLETED');
-  assert.equal(ownerOf(store.read(relayTask)), 'relay');
-  assert.equal(ownerOf(store.read(taskId)), 'kernel');
+test('a local event consumer receives the original stable outbox identity from the task record', t => {
+  const event = { owner: device, source: 'mcp', taskId: id(5), name: 'task.completed', state: 'completed',
+    at, occurrence: 'terminal', deliveries: {} };
+  const row = task(5, { state: 'COMPLETED', outbound_events: [event] });
+  seed(pathFor('task', row.task_id), row);
+  const received = [];
+  t.after(subscribeTaskEvents({ publish: current => received.push(taskEventId(current)) }));
+  for (const item of diskRecord(pathFor('task', row.task_id)).row.outbound_events) publishTaskEvent(item);
+  assert.deepEqual(received, [taskEventId(event)]);
 });
 
-test('SIGKILL preserves the dispatch fence, request key, and operation identity for recovery', async () => {
-  const starting = { ...task, state: 'STARTING' };
-  const fenced = { ...starting, state: 'SUBMITTING',
-    dispatch_boundary: { phase: 'submitting', at: timestamp, request_id: taskId, message_id: 'native-message' } };
-  await write('task', taskId, starting);
-  await write('task', taskId, fenced);
-  const first = client.hello.boot_generation;
-  await kill('SIGKILL');
-  await start();
-  assert.notEqual(client.hello.boot_generation, first);
-  const [recovered] = await client.request('ledger_read', { kind: 'task', ids: [taskId] });
-  assert.deepEqual(recovered.dispatch_boundary, fenced.dispatch_boundary);
-  await assert.rejects(write('binding', key, { ...binding, id: id(99) }, true, true), /ledger_already_exists/);
-  await assert.rejects(write('task', taskId, task, true, true), /ledger_already_exists/);
-  const outbox = { owner: base.device, source: 'mcp', taskId, app: base.app, project: base.project,
-    name: 'task.completed', state: 'completed', occurrence: 'completed', at: timestamp + 1, deliveries: {} };
-  const settled = { ...recovered, state: 'COMPLETED', native_message_id: 'native-message', outbound_events: [outbox] };
-  const report = { operation_id: opId, observation_id: 'driver-result', task_id: taskId, kind: 'succeeded',
-    evidence: { source: 'driver', observed_at: timestamp + 1 },
-    legacy_update: { kind: 'task', id: taskId, row: settled, create: false,
-      expected_revision: diskRecord(pathFor('task', taskId)).revision } };
-  assert.equal((await client.request('driver_report', report)).duplicate, false);
-  assert.equal((await client.request('driver_report', report)).duplicate, true);
-  await write('operation', opId, { ...operation, state: 'COMPLETED', completedAt: timestamp + 1 });
-});
-
-test('the kernel outbox delivers one stable event to the relay and advances its cursor', async () => {
-  const authority = { principal_id: 'local-relay', device_id: 'local-relay', computer_id: 'fixture-computer',
-    action: 'event_read', authorization_ref: 'kernel-outbox' };
-  const args = { authority, relay_outbox: true };
-  const first = await client.request('event_read', args);
-  assert.equal(first.cursor_reset, true);
-  assert.equal(first.snapshot.outbox.length, 1);
-  assert.equal(first.snapshot.outbox[0].delivery.taskId, taskId);
-  const next = await client.request('event_read', { ...args, cursor: first.cursor });
-  assert.deepEqual(next.events, []);
-});
-
-test('a verified rollback export lets existing ledger readers see all merged records', async () => {
-  const orphan = 'e'.repeat(64);
-  await write('binding', orphan, { ...binding, id: id(400) }, true, true);
-  await cut('rollback_pause');
-  const paused = await cut('status');
-  assert.equal(paused.mode, 'paused');
-  await assert.rejects(cut('rollback'), /kernel_export_incomplete/);
-  assert.equal((await cut('status')).mode, 'paused');
-  assert.equal(ownerOf(readOperationRecord(opId)), 'kernel');
-  fs.unlinkSync(pathFor('binding', orphan));
-  const rolled = await cut('rollback');
-  assert.equal(rolled.mode, 'relay');
-  assert.deepEqual(rolled.counts, { task: 1, operation: 1, binding: 1 });
-  assert.equal(fs.existsSync(rolled.export_file), true);
-  const store = createTaskStore(path.dirname(pathFor('task', taskId)),
-    { attentionFor: () => undefined, resolveScope: value => value });
-  assert.equal(store.list(base.device, {}).rows.length, 2);
-  assert.equal(ownerOf(store.read(taskId)), 'relay');
-  assert.equal(ownerOf(readOperationRecord(opId)), 'relay');
-  assert.equal(ownerOf(readClientRequestBinding(pathFor('binding',key))), 'relay');
-  assert.equal(readOperationRecord(opId).task_id, taskId);
-  store.write({ ...store.read(taskId), note: 'relay reads and can write after rollback' }, false);
-  assert.equal(store.read(taskId).note, 'relay reads and can write after rollback');
+test('the pinned layout keeps task, request and operation files readable through the existing record interfaces', () => {
+  assert.equal(storageRoot(), root);
+  const row = task(8, { operation_id: id(9), operation_input_sha256: 'f'.repeat(64) });
+  const op = { device, id: id(9), task_id: id(8), name: 'submit_task', hash: 'f'.repeat(64), state: 'STARTED', at };
+  writeOperationRecord(op.id, op, true);
+  writeTaskRecord(row.task_id, row, true);
+  writeTaskBinding('d'.repeat(64), { id: op.id, fingerprint: 'c'.repeat(64) });
+  assert.equal(readOperationRecord(op.id).task_id, row.task_id);
+  assert.equal(diskRecord(path.join(root, 'tasks', row.task_id + '.json')).row.operation_id, op.id);
+  assert.equal(diskRecord(path.join(root, 'requests', 'd'.repeat(64))).row.id, op.id);
 });
