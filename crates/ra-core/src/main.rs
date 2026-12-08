@@ -14,9 +14,10 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWrite
 use uuid::Uuid;
 use wire::{Authority, Request, string};
 
+const BUILD_COMMIT: &str = env!("RA_CORE_BUILD_COMMIT");
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 const CAPABILITIES: &[&str] = &["get_task", "list_tasks", "operation_status", "cancel_task",
-    "capacity_snapshot", "capacity_report", "dispatch_claim", "event_read", "retry_task", "reconcile"];
+    "capacity_snapshot", "capacity_report", "dispatch_claim", "check_transition", "event_read", "retry_task", "reconcile"];
 
 struct Core {
     ledger: Mutex<Ledger>,
@@ -32,7 +33,12 @@ impl Core {
             if !params["supported_versions"].as_array().is_some_and(|values| values.iter().any(|value| value.as_u64() == Some(1))) {
                 return Err(Error::invalid("unsupported_schema_version"));
             }
-            return Ok(json!({"selected_version":1,"boot_generation":self.generation,"capabilities": if self.driver.is_some() { CAPABILITIES.iter().copied().chain(["submit_task", "approve_task", "driver_checkpoint", "driver_execute", "driver_observe", "driver_report"]).collect::<Vec<_>>() } else { CAPABILITIES.to_vec() }}));
+            let capabilities = if self.driver.is_some() {
+                CAPABILITIES.iter().copied().chain(["submit_task", "approve_task", "driver_checkpoint", "driver_execute", "driver_observe", "driver_report"]).collect::<Vec<_>>()
+            } else { CAPABILITIES.to_vec() };
+            let sqlite = self.ledger.lock().map_err(|_| Error::unavailable())?.settings().clone();
+            return Ok(json!({"selected_version":1,"boot_generation":self.generation,
+                "build_commit":BUILD_COMMIT,"capabilities":capabilities,"sqlite":sqlite}));
         }
         if let Some(action) = method.strip_prefix("host_journal_") {
             return self.ledger.lock().map_err(|_| Error::unavailable())?.host_journal(action,params);
@@ -53,6 +59,10 @@ impl Core {
             return self.ledger.lock().map_err(|_| Error::unavailable())?.fusion(action,params);
         }
         let access = Authority::read(method, params)?;
+        if method == "check_transition" {
+            contract::check_transition(wire::required(params,"entity")?, wire::required(params,"from")?, wire::required(params,"to")?)?;
+            return Ok(json!({"allowed":true}));
+        }
         if matches!(method,"submit_task"|"retry_task") { return self.submit(access, params).await; }
         if matches!(method, "cancel_task" | "approve_task") {
             return self.control(access, method, params).await;
@@ -398,6 +408,10 @@ fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
         let value = args.next().ok_or("missing option value")?;
         match flag.to_str() {
             Some("--database") if database.is_none() => database = Some(PathBuf::from(value)),
+            Some("--expected-build-commit") if value != BUILD_COMMIT => {
+                return Err(format!("rust_core_build_commit_mismatch: expected {}, binary {BUILD_COMMIT}", value.to_string_lossy()).into());
+            }
+            Some("--expected-build-commit") => {}
             Some("--socket") if socket.is_none() => socket = Some(PathBuf::from(value)),
             Some("--driver-socket") if driver_socket.is_none() => driver_socket = Some(PathBuf::from(value)),
             Some("--capacity") => {
@@ -412,6 +426,10 @@ fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().skip(1).eq([std::ffi::OsString::from("--build-commit")]) {
+        println!("{BUILD_COMMIT}");
+        return Ok(());
+    }
     let config = options()?;
     let mut ledger = Ledger::open(&config.database)?;
     ledger.recover_workspace(wire::timestamp() as i64)?;

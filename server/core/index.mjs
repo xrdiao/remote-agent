@@ -7,11 +7,11 @@ import { requestKeyDigest, reserveRequestId } from './request-identity.mjs';
 import { listTasks, projectRoot, projectScope } from './tasks.mjs';
 import { createCapacityPort } from './contract-capacity.mjs';
 import { readCoreEvents } from './contract-outbox.mjs';
-import { coreOperationView, coreTaskView, legacyTaskStateFilter } from './contract-views.mjs';
+import { checkCoreTransition, coreOperationView, coreTaskView, legacyTaskStateFilter } from './contract-views.mjs';
 
 const writeActions = new Set(['submit_task', 'cancel_task', 'approve_task', 'retry_task', 'reconcile']);
 const methods = ['hello', ...writeActions, 'get_task', 'list_tasks', 'operation_status', 'capacity_snapshot',
-  'capacity_report', 'dispatch_claim', 'driver_execute', 'driver_observe', 'driver_report', 'event_read'];
+  'capacity_report', 'dispatch_claim', 'check_transition', 'driver_execute', 'driver_observe', 'driver_report', 'event_read'];
 const requestKey = /^[A-Za-z0-9_.:-]{1,160}$/;
 const simpleTaskOptions = ['model', 'effort', 'fast', 'when', 'approval_mode', 'exclusive_approval'];
 const authorityFields = ['principal_id', 'device_id', 'computer_id', 'action', 'authorization_ref'];
@@ -68,6 +68,7 @@ export function createCoreInterface({ authorize, drivers } = {}) {
     if (!database) throw Error('kernel_unavailable');
     if (!String(access.scope || '').split(/\s+/).some(scope => scope === 'ra:read' || scope === 'ra:control'))
       throw Error('scope_required');
+    if (method === 'check_transition') return checkCoreTransition(params);
     if (method === 'capacity_snapshot') return capacity.snapshot(params.app);
     if (method === 'capacity_report') return capacity.report(authority, params);
     if (method === 'dispatch_claim') return capacity.claim(authority, params);

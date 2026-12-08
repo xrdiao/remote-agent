@@ -2,8 +2,21 @@ import fs from 'node:fs';
 import { agentDefinitions, taskTransport } from '../agents/definitions.mjs';
 
 const schema = name => JSON.parse(fs.readFileSync(new URL('../../schemas/kernel/' + name + '.json', import.meta.url), 'utf8'));
-const taskStates = schema('task')['x-legacy-task-state-map'];
-const operationStates = schema('operation')['x-legacy-receipt-state-map'];
+const taskSchema = schema('task'), operationSchema = schema('operation');
+const taskStates = taskSchema['x-legacy-task-state-map'];
+const operationStates = operationSchema['x-legacy-receipt-state-map'];
+
+export function checkCoreTransition({ entity, from, to }) {
+  if (!['task', 'operation'].includes(entity)) throw Error('invalid_transition_entity');
+  const graph = (entity === 'task' ? taskSchema : operationSchema)['x-transitions'];
+  if (!Object.hasOwn(graph, from) || !Object.hasOwn(graph, to)) throw Error('invalid_' + entity + '_state');
+  if (from !== to && !graph[from].includes(to)) throw Error('invalid_' + entity + '_state_transition');
+  return { allowed: true };
+}
+
+export function checkLegacyTaskTransition(from, to) {
+  return checkCoreTransition({ entity: 'task', from: taskStates[from], to: taskStates[to] });
+}
 
 function nativeReference(row, authority) {
   const transport = typeof row.transport === 'string' ? row.transport :

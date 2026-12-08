@@ -123,7 +123,7 @@ impl Ledger {
                     {
                         let mut task = parse(payload)?;
                         if !matches!(string(&task,"state"),Some("FAILED"|"CANCELLED"|"COMPLETED")) {
-                            task["state"] = json!(state);
+                            crate::contract::set_task_state(&mut task, state)?;
                             task["updated"] = json!(now);
                             if ack { task["submitted"] = json!(now); }
                             if state == "UNKNOWN" { task["note"] = json!("native_submit_unconfirmed"); }

@@ -10,6 +10,7 @@ const APP_ID: u32 = 0x52414332;
 
 pub struct Ledger {
     db: Connection,
+    sqlite_settings: Value,
     task_index: task_index::TaskIndex,
 }
 
@@ -85,13 +86,22 @@ impl Ledger {
         let mut db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         db.busy_timeout(Duration::from_secs(1))?;
         db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
+        let app = db.query_row("PRAGMA application_id", [], |row| row.get::<_, u32>(0))?;
+        let version = db.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?;
+        if (app, version) != (APP_ID, 1) {
+            return Err(Error::invalid("invalid_core_database_identity"));
+        }
+        let journal_mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        if journal_mode != "wal" {
+            return Err(Error::invalid("core_database_requires_wal"));
+        }
+        let sqlite_settings = json!({
+            "journal_mode": journal_mode,
+            "synchronous": db.query_row("PRAGMA synchronous", [], |row| row.get::<_, u32>(0))?,
+            "busy_timeout": db.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, u32>(0))?,
+        });
         {
             let tx = db.transaction_with_behavior(TransactionBehavior::Exclusive)?;
-            let app = tx.query_row("PRAGMA application_id", [], |row| row.get::<_, u32>(0))?;
-            let version = tx.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?;
-            if (app, version) != (APP_ID, 1) {
-                return Err(Error::invalid("invalid_core_database_identity"));
-            }
             tx.execute_batch(
                 "CREATE INDEX IF NOT EXISTS operations_peer_native ON operations(id) WHERE source='peer-native';
                  CREATE INDEX IF NOT EXISTS tasks_dispatch_active ON tasks(app, device) WHERE archived=0
@@ -100,7 +110,11 @@ impl Ledger {
             tx.commit()?;
         }
         task_index::TaskIndex::initialize(&db)?;
-        Ok(Self { db, task_index: task_index::TaskIndex::default() })
+        Ok(Self { db, sqlite_settings, task_index: task_index::TaskIndex::default() })
+    }
+
+    pub fn settings(&self) -> &Value {
+        &self.sqlite_settings
     }
 
     pub fn get_task(&self, auth: Authority<'_>, args: &Value) -> Result<Value> {
@@ -463,3 +477,6 @@ mod client_seats;
 
 #[path = "task_index.rs"]
 mod task_index;
+
+#[cfg(test)]
+mod crash_test;

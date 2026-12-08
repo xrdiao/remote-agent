@@ -1,16 +1,17 @@
 import path from 'node:path';
 import net from 'node:net';
 import fs from 'node:fs/promises';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createFixture as createSeededFixture } from './js-fixture.mjs';
 
-export function createFixture({ capacity = 2, driverRequest } = {}) {
+export function createFixture({ capacity = 2, driverRequest, extended = false } = {}) {
   const binary = process.env.RA_RUST_CORE_BIN;
   if (!binary) throw Error('RA_RUST_CORE_BIN is required for the external contract adapter');
   let executions = 0;
-  return createSeededFixture(async ({ data }) => {
+  return createSeededFixture(async ({ data, native, crash }) => {
     const { connectRustCore } = await import('../../server/core/index.mjs');
     const socket = path.join(data, 'core.sock'), driver = path.join(data, 'driver.sock');
     const listener = net.createServer(connection => {
@@ -21,10 +22,22 @@ export function createFixture({ capacity = 2, driverRequest } = {}) {
         line += text;
         if (!line.includes('\n')) return;
         const frame = JSON.parse(line.trim());
-        if (frame.method === 'driver_execute') executions++;
-        const result = driverRequest ? driverRequest(frame)
-          : frame.method === 'driver_report' ? { accepted: true }
-          : { state: 'ACCEPTED', native_message_id: 'fixture-message', executions };
+        let result;
+        if (crash && frame.params.operation_id === crash.operationId) {
+          if (frame.method === 'driver_execute') {
+            writeFileSync(crash.journal, JSON.stringify({ state: 'ACCEPTED', native_message_id: 'before-kill', executions: 1 }),
+              { flag: 'wx', mode: 0o600 });
+            child.kill('SIGKILL');
+            connection.end();
+            return;
+          }
+          result = JSON.parse(readFileSync(crash.journal, 'utf8'));
+        } else {
+          if (frame.method === 'driver_execute') executions++;
+          result = native?.handle?.(frame) ?? (driverRequest ? driverRequest(frame)
+            : frame.method === 'driver_report' ? { accepted: true }
+            : { state: 'ACCEPTED', native_message_id: 'fixture-message', executions });
+        }
         connection.end(JSON.stringify({ id: frame.id, schema_version: 1, result }) + '\n');
       });
     });
@@ -51,6 +64,12 @@ export function createFixture({ capacity = 2, driverRequest } = {}) {
       if (!client) throw Error('Rust core did not become ready: ' + log);
       return {
         request: client.request,
+        async crashAfterNativeAcceptance(attempt) {
+          try { await client.request('driver_execute', attempt); }
+          catch (error) { if (error.retry !== 'query_original') throw error; }
+          const [code, signal] = await exited;
+          if (code !== null || signal !== 'SIGKILL') throw Error('expected actual SIGKILL');
+        },
         async extraRss() {
           if (process.platform !== 'linux') return 0;
           const status = await fs.readFile('/proc/' + child.pid + '/status', 'utf8');
@@ -67,5 +86,5 @@ export function createFixture({ capacity = 2, driverRequest } = {}) {
       await new Promise(resolve => listener.close(resolve));
       throw error;
     }
-  });
+  }, { extended });
 }

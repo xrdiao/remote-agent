@@ -1,3 +1,4 @@
+import { checkLegacyTaskTransition } from './contract-views.mjs';
 import { agentDefinitions, hasTaskAddress, taskAddressCapability, waitsForIdleQueue } from '../agents/definitions.mjs';
 
 const active = ['ACKNOWLEDGED', 'RUNNING', 'WAITING'];
@@ -47,6 +48,7 @@ export function recoverableFencedPreflight(row) {
 export function assertTaskTransition(previous, row) {
   if (!taskStates.has(row.state)) throw Error('invalid_task_state');
   if (!previous || previous.state === row.state) return;
+  checkLegacyTaskTransition(previous.state, row.state);
   if (previous.state === 'SUBMITTING' && row.state === 'QUEUED' && row.dispatch_intent
       && (waitsForIdleQueue(row) || recoverableFencedPreflight(previous))) return;
   if (!transitions.get(previous.state)?.includes(row.state)) throw Error('invalid_task_state_transition');

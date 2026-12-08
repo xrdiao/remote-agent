@@ -10,6 +10,30 @@ static OPERATION_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../schemas/kernel/operation.json")).expect("embedded operation schema")
 });
 
+pub fn check_transition(entity: &str, from: &str, to: &str) -> Result<()> {
+    let (schema, invalid_state, invalid_transition) = match entity {
+        "task" => (&*TASK_SCHEMA, "invalid_task_state", "invalid_task_state_transition"),
+        "operation" => (&*OPERATION_SCHEMA, "invalid_operation_state", "invalid_operation_state_transition"),
+        _ => return Err(Error::invalid("invalid_transition_entity")),
+    };
+    let graph = &schema["x-transitions"];
+    let outgoing = graph[from].as_array().ok_or(Error::invalid(invalid_state))?;
+    if !graph[to].is_array() {
+        return Err(Error::invalid(invalid_state));
+    }
+    if from != to && !outgoing.iter().any(|next| next.as_str() == Some(to)) {
+        return Err(Error::invalid(invalid_transition));
+    }
+    Ok(())
+}
+
+pub fn set_task_state(row: &mut Value, next: &str) -> Result<()> {
+    let current = row["state"].as_str().ok_or(Error::invalid("invalid_task_state"))?;
+    check_transition("task", task_state(current)?, task_state(next)?)?;
+    row["state"] = json!(next);
+    Ok(())
+}
+
 pub fn task_state(state: &str) -> Result<&'static str> {
     TASK_SCHEMA["x-legacy-task-state-map"][state].as_str().ok_or(Error::invalid("invalid_task_state"))
 }

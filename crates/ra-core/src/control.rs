@@ -140,7 +140,7 @@ impl Ledger {
                     task["approval_response"]["state"] = json!("CONFIRMED");
                     task["approval_response"]["evidence"] = proof["evidence"].clone();
                     if task["pending"]["id"] == work["arguments"]["request_id"] {
-                        task["state"] = json!("ACKNOWLEDGED");
+                        crate::contract::set_task_state(&mut task, "ACKNOWLEDGED")?;
                         task["pending"] = Value::Null;
                         tx.execute("DELETE FROM interactions WHERE task_id=?1",[task_id])?;
                     }

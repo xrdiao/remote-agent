@@ -171,7 +171,7 @@ impl Ledger {
             }
         }
         let at = timestamp();
-        task["state"] = json!(state);
+        crate::contract::set_task_state(&mut task, state)?;
         task["updated"] = json!(at);
         if state == "UNKNOWN" { task["note"] = json!("native_submit_unconfirmed"); }
         if matches!(state,"COMPLETED"|"FAILED"|"CANCELLED") {
@@ -351,7 +351,7 @@ impl Ledger {
             _ => return Err(Error::invalid("invalid_task_state")),
         };
         let at = timestamp();
-        task["state"] = json!(state);
+        crate::contract::set_task_state(&mut task, state)?;
         for field in ["native_result_id", "native_turn_id", "native_submission", "output", "error"] {
             if let Some(value) = observed.get(field) { task[field] = value.clone(); }
         }

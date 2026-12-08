@@ -21,6 +21,24 @@ export function openCoreDatabase(directory, initialize) {
   return database;
 }
 
+export function coreDatabaseImported(directory, markers) {
+  const file = path.join(directory, 'core.sqlite');
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return false;
+  if (!stat.isFile()) throw Error('invalid_core_database_file');
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 1000; PRAGMA trusted_schema = OFF;');
+    const { application_id: id } = db.prepare('PRAGMA application_id').get();
+    const { user_version: version } = db.prepare('PRAGMA user_version').get();
+    if (id === 0 && version === 0) return false;
+    if (id !== applicationId || version !== 1) throw Error('invalid_core_database_identity');
+    const has = db.prepare('SELECT 1 FROM core_metadata WHERE key = ?');
+    return markers.every(marker => has.get(marker));
+  } finally { db.close(); }
+}
+
 export class CoreDatabase {
   #db;
   #statements = new Map();

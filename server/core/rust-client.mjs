@@ -5,7 +5,7 @@ import { once } from 'node:events';
 const version = 1;
 const maxFrame = 16 * 1024 * 1024;
 const maxInflight = 128;
-const reads = new Set(['hello', 'get_task', 'list_tasks', 'operation_status', 'capacity_snapshot', 'event_read', 'workspace_activations', 'workspace_work', 'workspace_verify', 'workspace_can_activate', 'pwa_replay', 'peer_load', 'fusion_load', 'receipt_binding']);
+const reads = new Set(['hello', 'check_transition', 'get_task', 'list_tasks', 'operation_status', 'capacity_snapshot', 'event_read', 'workspace_activations', 'workspace_work', 'workspace_verify', 'workspace_can_activate', 'pwa_replay', 'peer_load', 'fusion_load', 'receipt_binding']);
 const unavailable = retry => Object.assign(Error('kernel_unavailable'), { code: 'kernel_unavailable', retry });
 const wireError = (message, code, retry) => Object.assign(Error(message || code), { code, retry });
 

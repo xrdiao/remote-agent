@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { openCoreDatabase } from './database.mjs';
+import { coreDatabaseImported, openCoreDatabase } from './database.mjs';
 import { bindingIdPattern, diskRecord, legacyTaskDirectory, operationIdPattern, pathFor,
   recordDirectory, storageRoot, taskIdPattern } from './ledger.mjs';
 import { readLegacyArchivedOperationRecord, readLegacyClientRequestBinding } from './operation-archive.mjs';
@@ -93,3 +93,9 @@ export const startCoreDatabase = directory => openCoreDatabase(directory, db => 
   importPeerNativeJournal(db, directory);
   importWorkspaceJournal(db, directory);
 });
+
+
+export function prepareRustCoreDatabase(directory) {
+  const markers = ['legacy_ledger_v1', 'legacy_fusion_v2', 'legacy_peer_native_v1', 'legacy_workspace_journal_v1'];
+  if (!coreDatabaseImported(directory, markers)) startCoreDatabase(directory).close();
+}
