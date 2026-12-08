@@ -17,9 +17,13 @@
 
 两台用户服务的描述已统一为 `Remote Agent single-process daemon`。通过 systemd 重新加载单元配置，lihe PID 300658 与 NUC PID 1811510 保持，两台 3939 健康检查通过。阶段一复用已完成的同一提交实机证据。
 
-## Core 统一 · 第二步：JS 隔离验收
+## Core 统一 · 第二步：JS 正式运行
 
-任务执行、席位、回执、旧数据导入和持久事件迁移到 \`server/core/\`。两台隔离环境的六个真实驱动已从 PWA 提交并在 MCP 读回完成记录，旧 MCP 原生测试另行覆盖。隔离强杀按原 ID 恢复，32 次原生调用无重复。提交 P95 242.469 ms，列表 P95 2.411 ms，空闲 RSS 峰值 145,200 KiB。\`npm run test:regression\` 878 项通过，JS 契约 8 项通过，七项静态检查通过。详细见 [Core 统一](docs/refactor/core-unify.md)。
+任务执行、席位、回执、旧数据导入和持久事件迁移到 `server/core/`。两台隔离环境的六个真实驱动已从 PWA 提交并在 MCP 读回完成记录，旧 MCP 原生测试另行覆盖。隔离强杀按原 ID 恢复，32 次原生调用无重复。提交 P95 242.469 ms，列表 P95 2.411 ms，空闲 RSS 峰值 145,200 KiB。`npm run test:regression` 878 项通过，JS 契约 8 项通过，七项静态检查通过。详细见 [Core 统一](docs/refactor/core-unify.md)。
+
+两台正式运行 JS 提交 `2b01499dc07fa028fbf64c92c998c123a77b2b3c`，产品 SHA-256 `b46d1ef129d0c69ee1456ff5a28af0114434db8dcaccbb12f60d0a694c5cec96`。2026-12-08（UTC+8），NUC 于 11:47:47 上线，lihe 于 12:14:06 恢复上线。两台已通过正式 PWA 配对与签名会话列表，正式 MCP 的 Codex 和 Claude 用例均完成且按原 Task ID 读回。
+
+lihe 首次启动时，高优先级 systemd drop-in 的 `ExecStart` 仍指向旧入口，导致 3939 暂停服务。在用户修正 drop-in 后，通过 `systemctl show` 核实实际入口为 `server/daemon.mjs`，旧任务 `15b8dad1-3d65-4b22-85de-b4cec5168eec` 的原 ID 仍可读到 COMPLETED。两台旧账本均保留，正式快照校验通过。备份、导入数量和回滚步骤见 [Core 统一](docs/refactor/core-unify.md)。
 
 ## 历史验收记录
 

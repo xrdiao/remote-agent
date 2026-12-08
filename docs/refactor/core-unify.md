@@ -51,3 +51,29 @@
 | SIGKILL 到 3939 HTTP 恢复 | 1.275 s | 原操作和任务按原 ID 对账 |
 
 强杀用例的 32 次原生调用全部具有唯一 ID，重复派发为 0，原 Task 达到 COMPLETED。证据位于候选树的 `_shots/core-unify/`，NUC 的记录位于隔离树对应目录。
+
+## 正式验收与回滚
+
+2026-12-08（UTC+8），两台通过正式冒烟，运行 `2b01499dc07fa028fbf64c92c998c123a77b2b3c`，产品 SHA-256 `b46d1ef129d0c69ee1456ff5a28af0114434db8dcaccbb12f60d0a694c5cec96`。
+
+| 证据 | lihe | NUC |
+| --- | --- | --- |
+| 上线时间 | 12:14:06 | 11:47:47.593 |
+| 首次通过冒烟的进程 PID | 416324 | 1833303 |
+| 正式 MCP 新任务 | Codex，`c9582853-b034-42d5-8c5e-775ff4a6f77e`，`CORE_JS_LIHE_OK` | Claude Haiku，`e371ecc3-2c7f-4da0-a2dd-f779275257e1`，`CORE_JS_NUC_OK` |
+| 正式 PWA | 配对和签名会话列表通过 | 配对和签名会话列表通过 |
+| 旧账本快照文件数 | 34,682 | 6,924 |
+| 导入 Task / Operation / 请求键 | 534 / 9,774 / 7,650 | 128 / 1,955 / 1,820 |
+| 导入 Session / Outbox / Fusion | 230 / 537 / 12 | 98 / 209 / 9 |
+| 导入问题 | 0 | 0 |
+
+两台的测试会话均已归档，PWA 烟测设备身份已撤销。备份及原始证据在各自的 `~/atest/ra-agent-workspace/ra-core-unify-prod-20261208/`。该目录内 `sha256sum -c snapshot.sha256` 可验证 `source-before.tgz`、`ledger-before.tgz` 与 `ledger-before.sha256`。旧账本文件的导入后哈希复核通过。
+
+lihe 的第一次切换在 12:10:22 开始，正式用户服务的 drop-in 保留旧 `ExecStart=… server/kernel/index.mjs`，覆盖了新版主 unit，导致启动失败。旧 JSON 和导入的 SQLite 均留在原处。用户修正后，核对生效命令、3939、正式 PWA 和原生任务读回。涉及入口迁移的发布须检查 `FragmentPath`、`DropInPaths` 和生效的 `ExecStart`。在打开数据写入前完成核验，备份与回退包含所有被修改的 unit 或 drop-in。
+
+### 对齐数据后回退到 `aa3c37e7`
+
+1. 确认无在途任务，停止 `ra-kernel.service`。保存当前 SQLite 及其附属文件和最新账本目录快照，校验摘要。
+2. 对部署目录执行 `sha256sum -c snapshot.sha256`。逐项对照 SQLite 当前数据与切换快照。若 JS 已接收请求，先把快照之后的 Task、原生发送围栏、回执、请求键及相关对象合并回旧存储，再校验原 ID、数量及回执一致。无法证明合并完整时保持停止，使用当前代码恢复服务并保留两份数据，避免旧调度器补发。
+3. 数据核对通过后，用 `source-before.tgz` 或已验证的反向补丁恢复旧源码。恢复 unit 和随入口迁移改动的 drop-in，执行 `systemctl --user daemon-reload`。检查旧版实际 `ExecStart` 指向恢复后的旧源码，再启动服务。
+4. 检查 3939、PWA 配对与签名会话列表、MCP 原任务及回执读回。保留回退前 SQLite 和两代快照。
