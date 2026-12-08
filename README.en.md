@@ -19,7 +19,7 @@ Above: the session overview and the initial RA terminal screen. All four images 
 
 ### Requirements
 
-- **Node.js 22+** and at least one installed, signed-in agent. Codex uses App Server, Claude uses its SDK, OpenCode uses a local API, and Devin, Grok CLI and Antigravity CLI use ACP.
+- **Node.js 22+** and optionally one or more installed, signed-in agents. Codex uses App Server, Claude uses its SDK, OpenCode uses a local API, and Devin, Grok CLI and Antigravity CLI use ACP.
 - **Chrome, Edge or Chromium** on the computer, with an available graphical desktop, to open the separate pairing approval window.
 - A phone browser that supports HTTPS and device-key storage, or a native shell.
 - **`cloudflared`** for the public-access launchers below. A personal fixed entry page also needs **GitHub CLI (`gh`)** and your own GitHub account. A temporary tunnel needs no GitHub login.
@@ -38,6 +38,8 @@ install -D -m 755 crates/ra-core/target/release/ra-core bin/ra-core
 ```
 
 For a Git-free Linux release, run `scripts/deploy/build-rust-release.sh /absolute/path/ra-release.tgz` from a clean Git checkout. Keep `ra-release.json` and the bundled binary together when unpacking, then install the Node dependencies and launch. The host verifies the source, manifest and binary. See [Core architecture](docs/refactor/core-unify.md).
+
+Rust `ra-core` owns task state, operation receipts, scheduling and durable events. The Node host provides HTTP, WebSocket, OAuth, MCP v3, the same-origin PWA and native Driver Host. Linux uses private Unix sockets and Windows uses inherited stdio. Set `RA_DRIVERS` to a comma-separated list to enable selected installed drivers, or to an empty string for a host with no execution drivers. See the [driver guide](docs/refactor/adding-an-app.md) and [documentation index](docs/README.md).
 
 ### Ubuntu launchers
 

@@ -21,7 +21,7 @@ Remote Agent（RA）在自己的电脑上运行中继（relay），通过 App Se
 
 ### 准备环境
 
-- **Node.js 22+**，以及至少一个已安装、已登录的原生 Agent。Codex 用 App Server，Claude 用 SDK，OpenCode 用本机 API，Devin、Grok CLI 和 Antigravity CLI 用 ACP。
+- **Node.js 22+**，原生任务另需安装并登录对应 Agent。Codex 用 App Server，Claude 用 SDK，OpenCode 用本机 API，Devin、Grok CLI 和 Antigravity CLI 用 ACP。
 - 电脑安装 **Chrome、Edge 或 Chromium**，并有可用图形桌面，用于打开独立配对审批窗口。
 - 手机使用支持 HTTPS 和设备密钥存储的浏览器，或原生壳。
 - 使用下述公网快捷入口需安装 **`cloudflared`**；选择个人固定入口还需 **GitHub CLI（`gh`）**及自己的 GitHub 账号。临时隧道无需 GitHub 登录。`npm install` 会提示缺少的工具和对应系统的安装命令，仍可正常完成。使用 GitHub 登记的固定公网入口时，先运行 `gh auth login --hostname github.com`。RA 在发放配对码前同步 `url.json`，同步失败时终止本次配对。
@@ -40,6 +40,8 @@ install -D -m 755 crates/ra-core/target/release/ra-core bin/ra-core
 ```
 
 没有 `.git` 的发行包应由发布者在干净 Git 工作树运行 `scripts/deploy/build-rust-release.sh /绝对路径/ra-release.tgz` 生成。解包后保留 `ra-release.json` 与随包二进制，安装 Node 依赖后启动。Node 校验源码、清单和二进制摘要。详见 [Core 统一](docs/refactor/core-unify.md)。
+
+Rust `ra-core` 持久化任务、原请求回执、席位调度和事件。Node 宿主提供 HTTP、WebSocket、OAuth、MCP v3、同源 PWA 和原生 Driver Host。Linux 使用私有 Unix socket，Windows 使用继承 stdio。`RA_DRIVERS` 可指定逗号分隔的已安装驱动，空字符串提供无执行驱动的宿主。见[驱动接入](docs/refactor/adding-an-app.md)与[文档索引](docs/README.md)。
 
 ### Ubuntu 快捷启动
 

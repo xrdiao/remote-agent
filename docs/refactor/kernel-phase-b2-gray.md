@@ -1,5 +1,7 @@
 # 阶段 B2 灰度验收（2026-12-07）
 
+> **历史记录。** 当时的实现、流程与验收留存于此。现行规范见 [Core 统一](core-unify.md) 与 [驱动接入](adding-an-app.md)。
+
 > 历史阶段记录。当前运行边界见 [Core 统一](core-unify.md) 和 [内核契约](kernel-contract.md)。
 
 分支 `refactor/kernel-phase-b2-gray` 基于 B2 `f8158e4f32ed561c5f857fc1ce9adfd4fd8a8536`。lihe 已就绪的真实原生驱动通过隔离验收。正式单机灰度已完成，新增 Task 由 kernel 持有写权。

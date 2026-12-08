@@ -1,5 +1,7 @@
 # 原生驱动整理进度
 
+> **历史记录。** 当时的实现、流程与验收留存于此。现行规范见 [Core 统一](core-unify.md) 与 [驱动接入](adding-an-app.md)。
+
 ## 阶段 0 · 2026-12-03
 
 已完成静态调用清单、架构检查、驱动契约草案和入口离线回归。工作树为 `repair/v566`，产品行为基于 `8885b4e`。正式环境验收沿用 `docs/repair/v566-review.md` 的既有记录。本阶段未修改生产入口逻辑，未部署或实机验收。
@@ -408,7 +410,7 @@ NUC 任务 `b0ada503-3369-4a3a-9bd7-39b6e34413f7` 的 Python 子进程在取消�
 
 ### 调度占用存活核对与人工释放
 
-[调度占用审计](dispatch-occupancy-audit.md)记录了 MCP、Fusion、Fusion 后台、peer 和 Claude next-turn 各自的占用入口、释放条件与已知漏点。任务 `250e3737-9772-43a9-a2b4-6221aea4337a` 的正式记录显示 Claude 返回未登录后仍占用名额。源码审计还确认了 Fusion 小写 `unknown` 被计数、peer 只对已有提交凭据的正常回合做终态核对，以及来源读失败会额外占位。
+调度占用审计（历史路径 `dispatch-occupancy-audit.md`）记录了 MCP、Fusion、Fusion 后台、peer 和 Claude next-turn 各自的占用入口、释放条件与已知漏点。任务 `250e3737-9772-43a9-a2b4-6221aea4337a` 的正式记录显示 Claude 返回未登录后仍占用名额。源码审计还确认了 Fusion 小写 `unknown` 被计数、peer 只对已有提交凭据的正常回合做终态核对，以及来源读失败会额外占位。
 
 - 中继每 30 秒读取各来源的原生状态，可用 `RA_DISPATCH_OBSERVATION_INTERVAL_MS` 调整。精确终态直接补记。原生明确空闲却找不到结果、会话消失或查询脱离时，任务落 `UNKNOWN` 并立即释放。临时读失败有两个周期的证据窗口。无有效启动保留或原生观察的 holder 最迟三个周期后停止计数。
 - Fusion 按 attempt 和原生回合核对，Codex 后台按线程、轮次和 App Server 连接核对，peer 保留 grant、原任务和消息绑定，Claude next-turn 按队列请求和所属 SDK 查询释放。来源异常仅显示诊断。`list_dispatch_capacity` 显示绑定、`native_observed_at`、`stale`、`expired` 和隔离记录，按原访问边界隐藏其他所有者的绑定。
@@ -654,7 +656,7 @@ NUC 自动化场景汇总 18 PASS、5 FAIL、2 BLOCKED。曾因测试工具前�
 
 ## 运行时状态与重启恢复
 
-- 运行时清单见 [runtime-state.md](runtime-state.md)。任务行、归属、原生绑定、审批与取消栅栏以及待派意图已持久化。连接、回调、锁和调度投影仍按原生状态重建。
+- 运行时清单见 runtime-state.md（历史路径 `runtime-state.md`）。任务行、归属、原生绑定、审批与取消栅栏以及待派意图已持久化。连接、回调、锁和调度投影仍按原生状态重建。
 - 启动时逐软件执行一次原生占用核对，复用运行中的证据判定，核对结束后唤醒该软件的队列。已派发但未确认的任务只读原生，不重发。没有终态证据的空闲会话、已脱离的原生查询、归属变化及核对不到的中断提交释放容量并保留 UNKNOWN 原因。已存在的 UNKNOWN 跳过自动恢复。尚未跨过派发边界的持久意图继续按原 ID 和现有授权排队。
 - 持久取消请求先读取同一原生回合。已中断则补记 CANCELLED，证据缺失且期限已过则降为 UNKNOWN，尚在期限内则重新设置原期限。Claude 队列为脱离旧 SDK 查询的已提交记录持久化 UNKNOWN 原因，保留接收证据；正常回合记录精确终态证据，旧的接收回执继续可读。
 - 隔离子进程回归实际发出 SIGKILL，重启后覆盖提交已完成、提交无证据、运行、脱离、空闲无结果、等待审批、已取消与取消无证据、排队以及已有 UNKNOWN。断言容量、原任务 ID、原生待办 ID 和发送次数。Claude 队列夹具补验磁盘降级、既有接收回执和精确终态证据。
@@ -672,7 +674,7 @@ NUC 自动化场景汇总 18 PASS、5 FAIL、2 BLOCKED。曾因测试工具前�
 
 ## MCP 实机验收脚本与双机试跑 · 2026-12-03
 
-仓库入口为 [scripts/acceptance/run.mjs](../../scripts/acceptance/run.mjs)，用法与部署接口见 [README](../../scripts/acceptance/README.md)。脚本调用配对中继的 `ra_read` 与 `ra_control`，每次写入前保存稳定 client request ID 和 operation ID，未知回执按原 ID 读取。各软件各用单独的隔离 Git 项目。队列核对原生运行和真实入队，审批只批准可逐字匹配的本轮命令，历史按唯一标记和可见原生消息 ID 核对。退出码 0 为核心项通过，1 为核心项失败，2 为核心项阻塞，3 为连接、身份或 runner 故障。部署脚本可用 `--core` 选择确认门禁，用同一 run-id 的 `--phase before-restart` 与 `--phase after-restart` 核对外部重启前后。
+仓库入口为 [scripts/acceptance/run.mjs](../../scripts/acceptance/run.mjs)，用法与部署接口见 README（历史路径 `../../scripts/acceptance/README.md`）。脚本调用配对中继的 `ra_read` 与 `ra_control`，每次写入前保存稳定 client request ID 和 operation ID，未知回执按原 ID 读取。各软件各用单独的隔离 Git 项目。队列核对原生运行和真实入队，审批只批准可逐字匹配的本轮命令，历史按唯一标记和可见原生消息 ID 核对。退出码 0 为核心项通过，1 为核心项失败，2 为核心项阻塞，3 为连接、身份或 runner 故障。部署脚本可用 `--core` 选择确认门禁，用同一 run-id 的 `--phase before-restart` 与 `--phase after-restart` 核对外部重启前后。
 
 | 目标 / 软件 | 新建 / 续写 | 排队 | 审批 | 运行中取消 | 设置读写 | 历史 / 归档 / 容量 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -688,12 +690,12 @@ OpenCode 纳入脚本用例矩阵。两台能力表都返回 `native_api_unavail
 - **NUC Claude**。同一会话 `2c654094-1f4a-4c3e-85db-016d54735e3a` 中，任务 `7687426c-8cce-4545-b9d5-4c3af0a29ba3` 首次回执 QUEUED，随后发送一次并完成。任务 `4f97e237-d2ae-46ce-84c4-ab56c7bcd5e4` 观察到审批请求 `5cb15806-aa15-429f-91a1-6273793bf63d`，批准后确认并完成。60 秒命令任务 `7bdeb5ec-9eca-458c-9381-cb357ee4a9be` 的取消操作 `fa57e48a-cba5-52b0-8ea9-60f486e7542d` 回执为 `RUNNING`、`cancel_requested=true`、`cancel_waiting.reason=native_tool_exit`，原 ID 随后达到 `CANCELLED/native_turn_interruption_confirmed`，结果 ID `11f1e007-0431-46a6-a749-10b69c44cdab`。定向设置任务 `d9948c53-1d77-4f86-953d-c4488adcc2f2` 的会话权限从 `default` 切换至 `plan` 并恢复，门禁退出 0。
 - **历史与收尾**。已部署的 Claude 历史响应只有 role/text。将原始实机响应按修正后的规则复核，5 个标记均可唯一定位用户消息和回复，见 `nuc-b562/history-readback.json`。首轮 JSON 保留严格要求历史携带 ID 时的旧脚本 FAIL。两台本轮建成的 3 条 Codex 与 2 条 Claude 会话均归档。四个指定软件最后均 `{"in_use":0,"available":3,"complete":true}`。
 - **重启门禁**。lihe 能对原 5 个 Codex 任务执行 `before-restart`，读取原终态并核对所有软件容量为空，退出 0。运行代际为 `192bd6d076244a7ba6abed9d6dfe908a`，PID 1259652，`NRestarts=0`。两台正式中继的 `after-restart` 实机结果为 BLOCKED。离线夹具通过独立启动代际验证了前后核对，并断言没有新增派发。
-- **证据与验证**。五轮的 JSON、Markdown 和原键账本，以及 lihe 的重启前检查点均在 [实机证据](../../_shots/mcp-acceptance/evidence/) 下。首轮和定向复测单独保留，覆盖脚本对 native queue 路由、旧版设置菜单和 Codex 命令批准引号的调整。全量回归 310 通过、0 失败。syntax、imports、page-exports、protocol、app-shell、arch 全过。
+- **证据与验证**。五轮的 JSON、Markdown 和原键账本，以及 lihe 的重启前检查点均在 实机证据（历史路径 `../../_shots/mcp-acceptance/evidence/`） 下。首轮和定向复测单独保留，覆盖脚本对 native queue 路由、旧版设置菜单和 Codex 命令批准引号的调整。全量回归 310 通过、0 失败。syntax、imports、page-exports、protocol、app-shell、arch 全过。
 - 本地实现提交为 `d8a20a9`，验收工具指纹为 `3e8682ef15e358632faf89979f60d85569b8df558445ab0eeacd05ad47cde191`。
 
 ## 状态判定时间窗与多入口并发
 
-审计基线为 106e4ce。[时间窗与写入顺序清单](timing-audit.md) 记录状态影响、默认值和可调参数。共享模块集中 98 个预算、轮询或重试参数。RA_TASK_TIMING 接受 JSON，保留原默认值和现有的取消、占用环境变量。Fusion 增加独立的有限补证据窗口。
+审计基线为 106e4ce。时间窗与写入顺序清单（历史路径 `timing-audit.md`） 记录状态影响、默认值和可调参数。共享模块集中 98 个预算、轮询或重试参数。RA_TASK_TIMING 接受 JSON，保留原默认值和现有的取消、占用环境变量。Fusion 增加独立的有限补证据窗口。
 
 - 多入口对同一原生会话的写入使用共同占用。PWA、MCP、Fusion 在锁内复查归属，停止时重读准确回合。显式持久队列在冲突时保留原任务 ID，随后只提交一次。并发夹具还验证同一 Codex 线程的桌面和后台归并、其他会话可独立执行、已拒绝的动作不变更审批或取消账本。
 - MCP 任务的 UNKNOWN 记录包含阶段、来源、原因和已知配置窗口。ra_read 的 list_task_unknown_sources 按当前配对设备和可选 app 读取聚合。当前不再 UNKNOWN 的任务不计入汇总，原有诊断在账本中保留。旧记录显示 legacy。
@@ -730,10 +732,10 @@ Fusion 观察另覆盖 2×、5×、10× 的原回执。在首个窗口到期后�
 
 ## 部署流程入库与网络暴露复查
 
-- [部署器与操作说明](../../scripts/deploy/README.md) 支持正式脏工作树的补丁切换和 NUC 的本地提交检出。切换单元核对指纹、补丁 SHA-256 和适用性、任务台账及服务代际，为源码与中继数据写备份，并在候选指纹与六项检查通过后重启指定单元。确认期限可配置，证据和日志写入数据目录。核心验收失败、显式回退或确认超时走对应回滚路径。自动补丁回滚使用已应用正向补丁的精确逆操作。
+- 部署器与操作说明（历史路径 `../../scripts/deploy/README.md`） 支持正式脏工作树的补丁切换和 NUC 的本地提交检出。切换单元核对指纹、补丁 SHA-256 和适用性、任务台账及服务代际，为源码与中继数据写备份，并在候选指纹与六项检查通过后重启指定单元。确认期限可配置，证据和日志写入数据目录。核心验收失败、显式回退或确认超时走对应回滚路径。自动补丁回滚使用已应用正向补丁的精确逆操作。
 - 可选 MCP 门禁调用现有 acceptance runner，原样传入核心项选择和原启动代际的检查点。用新 InvocationID 核对原任务和容量后，再执行独立的候选验收。正式切换和用户会话未参与本轮离线验证。
 - 提供 lihe、NUC 和 OpenCode 的 systemd 用户单元模板。启动器从白名单构建环境，OpenCode 模板仅监听 loopback。模板通过本机 systemd-analyze verify 静态核对，未在正式环境安装。
-- [主线迁移方案](mainline.md) 记录现场 Git 状态、干净工作树测试和原路回滚路径，并列出清理前需要归档的工作树和分支。[网络暴露面](network-exposure.md) 逐项记录 HTTP／WS 路由、公开发现和认证边界、NUC 临时隧道的风险与收紧方式。
+- 主线迁移方案（历史路径 `mainline.md`） 记录现场 Git 状态、干净工作树测试和原路回滚路径，并列出清理前需要归档的工作树和分支。网络暴露面（历史路径 `network-exposure.md`） 逐项记录 HTTP／WS 路由、公开发现和认证边界、NUC 临时隧道的风险与收紧方式。
 - 修复了 HTTP 和 WebSocket 错误可越过单请求边界、文件响应流错误及空媒体读取问题。匿名配对失败保留来源限频，但不再消耗全局 TOTP 额度。公开 OAuth 登记和授权页满额时，优先回收未完成配对的旧记录，保留已授权客户端和已送机主审核的事务。
 - 新增 13 个离线用例，覆盖源码切换、回退、验收代际和参数传递、白名单环境及网络失败边界。回归 353 项通过，六项 check 全部通过。page-exports 为 196，arch 仍为 5 处已审分支、42 处直接导入和 20 项动作统计。
 
@@ -741,7 +743,7 @@ Fusion 观察另覆盖 2×、5×、10× 的原回执。在首个窗口到期后�
 
 ## 数据留存与清理 dry-run
 
-- [数据清点及保留规则](data-retention.md) 记录 lihe 数据目录、ASR、测试材料、图片、MCP 操作收据与请求 ID 和 UNKNOWN 热账本。可重复执行的只读清点入口为 scripts/data-retention.mjs --dry-run。正式目录只读取，报告写入修复工作树的 _shots/data-retention-20261203。
+- 数据清点及保留规则（历史路径 `data-retention.md`） 记录 lihe 数据目录、ASR、测试材料、图片、MCP 操作收据与请求 ID 和 UNKNOWN 热账本。可重复执行的只读清点入口为 scripts/data-retention.mjs --dry-run。正式目录只读取，报告写入修复工作树的 _shots/data-retention-20261203。
 - 现场有 6.28 GiB 两份经过 SHA-256 校验的独立下载待审核删除，14.68 GiB 已禁用语音环境和三个旧测试目录待审核归档。验收证据、身份、配对、用户历史、上传与所有原 ID 去重围栏均保留。16 条 UNKNOWN 没有达到归档条件。
 - 候选支持 UNKNOWN 冷账本按原任务 ID 只读查询。归档不占用调度、不会参与恢复或触发原生观察。MCP 提供当前设备留存计数和只读语音运行态。新入口尚未上线。本轮没有执行归档、搬移、删除或正式服务操作。
 - 新增 6 个离线用例，覆盖文档引用固定、只读扫描、下载校验、UNKNOWN 策略、内容完整性、所有权与只读查询和语音 worker 观察。离线回归 359 项通过，六项 check 全部通过，arch 指标保持在基线内。
@@ -950,7 +952,7 @@ lihe 分别用 `~/atest/v568-accept/{codex,cursor,devin}` 的新 Git 项目，NU
 | 历史和 ID | NUC 的原生文本回放缺少消息 ID，已发送图片没有回放。兼容回执标记 `receipt_id_kind=acp_request`，历史显示键标记 `id_kind=ra_display`，原生结果 ID 缺失时保留空值。实际工具历史回放待验证。 |
 | 账本、诊断、版本与 Fusion | 纳入容量、UNKNOWN 来源、任务诊断和启动核对。合成用例覆盖异常退出、重启队列恢复、迟到回执与 Fusion Worker；无法证明原生只读沙箱时拒绝只读 Worker。Fusion Main 的 MCP 注入未验证，能力关闭。 |
 
-NUC 原始试验会话为 `889f0585-e133-4029-b8d1-df9f5da48b2a` 和 `c6eb2dcb-3c7d-4256-ac63-423df365c4ca`。探查和回读只涉及这两个隔离会话。握手、文本哈希和限制见 [agy 接入调研](agy-integration.md)。
+NUC 原始试验会话为 `889f0585-e133-4029-b8d1-df9f5da48b2a` 和 `c6eb2dcb-3c7d-4256-ac63-423df365c4ca`。探查和回读只涉及这两个隔离会话。握手、文本哈希和限制见 agy 接入调研（历史路径 `agy-integration.md`）。
 
 arch 增加 agy 的发送、取消、审批、设置四项，实测各为 1。驱动外软件专属分支和入口直接原生导入仍分别为 5 和 42，agy 驱动内重复为 0。现有软件的 arch 上限沿用原基线。
 
@@ -970,7 +972,7 @@ NUC 包装器上的 agy 1.5.23 通过隔离实测。RA 侧在修复工作树运�
 - `dc389a1d` 保留历史工具结果与 `resource_link`，报告原生图片回放边界。
 - `42c983d0` 根据 NUC 验证过的 MCP 2026-07-28 目录和工具回执，接入 Fusion Main 的私有 stdio 通道。首轮须先确认工具目录。Fusion Main 在 NUC 的原生注入探针和离线 Provider 均通过，正式 PWA 与主控、Worker 闭环等待 Prompt 3。
 
-全量回归 407 通过、0 失败，本轮新增 3 条 agy 回归。syntax、imports、page-exports、protocol、app-shell、arch 全通过。候选运行时指纹 `e32fe23209295112950fb71b98c25a8d7d585e96183ffd9a57bac46966cd6f7b`，QA 指纹 `8e41f3942eb98e4d0358072230d6041b23d543bd9ce329064a189409e4229a27`。原始回执在修复树 `_shots/agy-followup/`。八个本轮新建 NUC 会话及两个测试终端均已关闭，见 [会话清单与证据](agy-integration.md#nuc-补测与接入结果)。
+全量回归 407 通过、0 失败，本轮新增 3 条 agy 回归。syntax、imports、page-exports、protocol、app-shell、arch 全通过。候选运行时指纹 `e32fe23209295112950fb71b98c25a8d7d585e96183ffd9a57bac46966cd6f7b`，QA 指纹 `8e41f3942eb98e4d0358072230d6041b23d543bd9ce329064a189409e4229a27`。原始回执在修复树 `_shots/agy-followup/`。八个本轮新建 NUC 会话及两个测试终端均已关闭，见 会话清单与证据（历史路径 `agy-integration.md#nuc-补测与接入结果`）。
 
 ### RA MCP 事件拉取长轮询
 
@@ -1046,7 +1048,7 @@ NUC 用校验过 SHA-256 的 Git bundle 加载同一提交，`release-ni67SG/swi
 
 ## 后台统一
 
-基线 `6cbe1bd4` 保存已有 v570 第六轮记录后工作树干净，回归 422 通过、0 失败，六项 check 全过。探查独立提交 `5b79a0c9`。按 [后台统一实机探查](backend-unification-probe.md) 的结论，只修改 Codex。
+基线 `6cbe1bd4` 保存已有 v570 第六轮记录后工作树干净，回归 422 通过、0 失败，六项 check 全过。探查独立提交 `5b79a0c9`。按 后台统一实机探查（历史路径 `backend-unification-probe.md`） 的结论，只修改 Codex。
 
 | 软件 | 可达性与决定 | 证据 |
 | --- | --- | --- |
@@ -1069,7 +1071,7 @@ NUC 用校验过 SHA-256 的 Git bundle 加载同一提交，`release-ni67SG/swi
 
 ## Devin Local ACP 续测与后台接入
 
-已登录的 CLI 3000.16.16 和 Desktop 3.16.16 的续测记录见 [探查文档](backend-unification-probe.md#devin-desktop-31616-与已登录-cli-30001616)，提交 `3966f6ae`。结论为部分可达。共享目录、历史与原生消息身份已核验，活回合仅由持有连接交互。Desktop 的界面可见性仍待在隔离项目目视核对。
+已登录的 CLI 3000.16.16 和 Desktop 3.16.16 的续测记录见 探查文档（历史路径 `backend-unification-probe.md#devin-desktop-31616-与已登录-cli-30001616`），提交 `3966f6ae`。结论为部分可达。共享目录、历史与原生消息身份已核验，活回合仅由持有连接交互。Desktop 的界面可见性仍待在隔离项目目视核对。
 
 - `609f1a15` 新增受保护的 `RA_DEVIN_BIN` 启动、进程和原生锁管理、会话历史与工具 ID、迟到回执、取消及原生设置。新增六项原生协议回归。
 - `fbe0884f` 复用持久空闲队列。Devin 使用独立存储，重启后仍按原请求 ID 查询；跨写入边界而失去确证时保留 UNKNOWN。既有 agy 行为由原有回归覆盖。
@@ -1083,7 +1085,7 @@ NUC 用校验过 SHA-256 的 Git bundle 加载同一提交，`release-ni67SG/swi
 
 从干净的 `a8ebf358` 开始。Grok CLI 2.0.9 通过 `grok agent stdio` 实测新建、续写、一次允许和拒绝、活回合取消、模型和模式切换。新连接重载读回文本、工具和图片。助手历史缺通用原生消息 ID，取消已确认原回合终态，工具进程退出未单独证实。
 
-Grok CLI 与编辑器有两份存储。新版 Grok Build 3.32.25 的打包版拒绝现有 RA 窗口驱动依赖的 `--remote-debugging-port`，同一版本的普通启动已打开隔离窗口。双路并管在编辑器侧缺少可用接口，停在探查阶段。CLI 会话是否出现在普通编辑器界面仍待隔离项目目视核对。探查提交 `e0b83735`，见 [原生回执与结论](backend-unification-probe.md#grok-build-33225-与-cli-209)。
+Grok CLI 与编辑器有两份存储。新版 Grok Build 3.32.25 的打包版拒绝现有 RA 窗口驱动依赖的 `--remote-debugging-port`，同一版本的普通启动已打开隔离窗口。双路并管在编辑器侧缺少可用接口，停在探查阶段。CLI 会话是否出现在普通编辑器界面仍待隔离项目目视核对。探查提交 `e0b83735`，见 原生回执与结论（历史路径 `backend-unification-probe.md#grok-build-33225-与-cli-209`）。
 
 隔离会话 `2545e85a-671f-427b-8764-b9ead637ac41` 的全部 ACP 客户端均已原生关闭，持久记录保留用于目视核对。两个 QA 窗口单元均已退出。原始证据在 `_shots/backend-probe/`。本轮没有产品源码、接口、夹具、arch 基线或正式服务变更。
 
@@ -1091,20 +1093,20 @@ Grok CLI 与编辑器有两份存储。新版 Grok Build 3.32.25 的打包版拒
 
 ## agy 桌面探查与可选防护
 
-NUC 上包装器启动的 CLI 1.5.23 完成隔离提示，ACP v1 返回 `stopReason=end_turn`。单条测试会话 `911636dd-8039-4811-8186-57e07b565d59` 可按原 ID 从 CLI 目录读回，原生关闭后包装器退出 0。App 2.38.0 的桌面防护入口可以通过 CDP pipe 枚举页面，独立 profile 内观察到输入框，但未拿到隔离项目归属或原生会话证据，列表、历史、续写、取消、审批及双向互见仍待验证。桌面接入停在探查阶段。已关闭隔离探针和测试终端。见 [实机探查](backend-unification-probe.md#antigravity-app--agy) 与 `_shots/backend-probe/agy-desktop-nuc.json`。
+NUC 上包装器启动的 CLI 1.5.23 完成隔离提示，ACP v1 返回 `stopReason=end_turn`。单条测试会话 `911636dd-8039-4811-8186-57e07b565d59` 可按原 ID 从 CLI 目录读回，原生关闭后包装器退出 0。App 2.38.0 的桌面防护入口可以通过 CDP pipe 枚举页面，独立 profile 内观察到输入框，但未拿到隔离项目归属或原生会话证据，列表、历史、续写、取消、审批及双向互见仍待验证。桌面接入停在探查阶段。已关闭隔离探针和测试终端。见 实机探查（历史路径 `backend-unification-probe.md#antigravity-app--agy`） 与 `_shots/backend-probe/agy-desktop-nuc.json`。
 
 `2786f222` 修复未设置 `RA_AGY_BIN` 时仍强制包装器，以及探测固定报受保护的问题。显式覆盖独占启动选择并验证包装器，已知安装目标及指向它的别名会被拒绝。无覆盖时支持 PATH 和用户 bin 下普通可执行文件，MCP 能力报告 `protected: false`。新增两条回归先失败后通过，覆盖普通可执行文件真实握手与无 CLI／坏包装器的区分，并扩展包装器原回归。定向 19 通过、0 失败，全量 444 通过、0 失败，六项 check 全过。候选指纹 `c578bb92cc0fd72212857b0e9d95c918ba9912b5b2499decebd4215cd9c87484`。本轮未操作正式中继。
 
 ## Grok Build 编辑器攻关和最优性审查
 
-本轮从 `232d981b` 开始。Grok Build 3.32.25 的窗口可正常创建和打开会话。厂商从 3.32 起有意禁止打包版调试启动参数，公开 SDK 和远程 worker 未给出按现有本地编辑器 ID 接管活回合的契约。双路接入继续暂停。本地 ACP 已有原生证据，可另行接入并声明编辑器会话不受管。详见 `6a86c9c6` 的 [编辑器传输复核](backend-unification-probe.md#grok-build-编辑器传输复核)。
+本轮从 `232d981b` 开始。Grok Build 3.32.25 的窗口可正常创建和打开会话。厂商从 3.32 起有意禁止打包版调试启动参数，公开 SDK 和远程 worker 未给出按现有本地编辑器 ID 接管活回合的契约。双路接入继续暂停。本地 ACP 已有原生证据，可另行接入并声明编辑器会话不受管。详见 `6a86c9c6` 的 编辑器传输复核（历史路径 `backend-unification-probe.md#grok-build-编辑器传输复核`）。
 
 普通编辑器新建 `984da2b7-5669-48d2-9623-e6fed8eeebf3`，搜索和重开可见，ACP 未列到。CLI 会话 `2545e85a-671f-427b-8764-b9ead637ac41` 可从 ACP 重载，普通编辑器按 ID 和合成标记搜索均无结果。编辑器 QA 已用原生操作归档，CLI 已原生关闭，QA 窗口已退出。
 
 | 审查项 | 结论 |
 | --- | --- |
 | 死代码 | Grok 接入提交只涉及文档，未引入闲置实现。旧 `discoverCursorWindows` 仍由 `server/windows.mjs` 调用，兼容性探测也由页面注册表调用。3.32 的阻塞发生在连接前。旧传输对支持 CDP 的部署仍可达，保留。 |
-| 重复实现 | 尚无 Grok ACP 适配器或第二套运行时。PWA 与 MCP 的发送最终走同一窗体 composer；既有方案中两侧插话的编排和原生创建分支仍有重叠。合并需要保持 generation、队列与原生回执约束，本轮只报告。见 [驱动内部审计](driver-internal-audit.md#cursor)。 |
+| 重复实现 | 尚无 Grok ACP 适配器或第二套运行时。PWA 与 MCP 的发送最终走同一窗体 composer；既有方案中两侧插话的编排和原生创建分支仍有重叠。合并需要保持 generation、队列与原生回执约束，本轮只报告。见 驱动内部审计（历史路径 `driver-internal-audit.md#cursor`）。 |
 | 过时声明 | 入门指引把重启后开启调试端口当作通用方式，`66c72bd1` 已限于支持 CDP 的旧版。范式和交接的目视待办用本轮结果替换。新版 Agents Window 自带 Archive，RA 的旧传输仍不宣称可用。启动器与故障提示行为留待另项评估。 |
 | 结构 | 现有窗口发现和驱动契约已有清晰边界。只更改窗口标题识别无法绕过启动层阻塞。坐标操作只用于一次性目视对照，缺少按原生回合和请求 ID 的回执，不作为产品传输。未来 ACP 单路复用现有契约、队列和账本。 |
 
@@ -1112,7 +1114,7 @@ NUC 上包装器启动的 CLI 1.5.23 完成隔离提示，ACP v1 返回 `stopRea
 
 ## agy CLI 目视验收与最优性审查
 
-从干净的 `ae5743f1` 开始。NUC 上通过原生包装器新建 `e24874b6-5a4c-4384-8891-d2d130a74876`。正式 v570 的专用配对 PWA 从 Antigravity 目录打开原会话、显示 CLI 首轮并在同一 ID 续写。发送操作 `7ed672d9-9f3a-4517-a0d9-9dd155d8c557` 回执和两轮历史由 PWA 及 MCP 按原 ID 核对。会话、PWA 标签、测试浏览器进程和终端已关闭。桌面当前不在 RA 目录内，双向 GUI 互见沿用未验证状态。见 [目录与续写复验](backend-unification-probe.md#antigravity-cli-的-ra-目录与续写复验)。
+从干净的 `ae5743f1` 开始。NUC 上通过原生包装器新建 `e24874b6-5a4c-4384-8891-d2d130a74876`。正式 v570 的专用配对 PWA 从 Antigravity 目录打开原会话、显示 CLI 首轮并在同一 ID 续写。发送操作 `7ed672d9-9f3a-4517-a0d9-9dd155d8c557` 回执和两轮历史由 PWA 及 MCP 按原 ID 核对。会话、PWA 标签、测试浏览器进程和终端已关闭。桌面当前不在 RA 目录内，双向 GUI 互见沿用未验证状态。见 目录与续写复验（历史路径 `backend-unification-probe.md#antigravity-cli-的-ra-目录与续写复验`）。
 
 | 审查项 | 结论 |
 | --- | --- |
@@ -1126,7 +1128,7 @@ NUC 上包装器启动的 CLI 1.5.23 完成隔离提示，ACP v1 返回 `stopRea
 
 ## Devin Desktop 目视复验与最优性审查
 
-目视复验只使用 `probe-L74RvN` 的 `bristle-relish`。ACP v1 以精确 cwd 查到该 ID。普通 Desktop 窗口按会话标题找到条目，两次打开分别由原生日志 `session_load_local` 操作 `15`、`25` 绑定至 `devin-acp_devin-cli_bristle-relish`，结果均为 `failed`，正文未显示。再次尝试前后没有别的 ACP 持有者证据。未在无法核对原会话绑定的输入框中发送。验证前后 ACP 仍列到同一 ID，回放 21 条文本事件及其 ID、哈希完全一致。原会话已重新关闭，两个隔离窗口已关闭，测试目录恢复原有受限模式。见 [Devin 目视复验](backend-unification-probe.md#devin-desktop-会话列表与历史复验)。
+目视复验只使用 `probe-L74RvN` 的 `bristle-relish`。ACP v1 以精确 cwd 查到该 ID。普通 Desktop 窗口按会话标题找到条目，两次打开分别由原生日志 `session_load_local` 操作 `15`、`25` 绑定至 `devin-acp_devin-cli_bristle-relish`，结果均为 `failed`，正文未显示。再次尝试前后没有别的 ACP 持有者证据。未在无法核对原会话绑定的输入框中发送。验证前后 ACP 仍列到同一 ID，回放 21 条文本事件及其 ID、哈希完全一致。原会话已重新关闭，两个隔离窗口已关闭，测试目录恢复原有受限模式。见 Devin 目视复验（历史路径 `backend-unification-probe.md#devin-desktop-会话列表与历史复验`）。
 
 | 审查项 | 结论 |
 | --- | --- |
@@ -1139,7 +1141,7 @@ NUC 上包装器启动的 CLI 1.5.23 完成隔离提示，ACP v1 返回 `stopRea
 
 ## Codex 目视复验与最优性审查
 
-从干净的 `0a3d1127` 开始，审查范围为 Codex 驱动及 `2d9640fd^..c53e3ac1` 的后台统一改动。隔离窗口重开后可按标题打开后台创建的 `01a241e5-2791-7ae3-b3f8-9c215a1ce9e0`，原生侧栏显示同一提示与回复。编辑器新建的 `01a241e9-bb85-74f1-8f03-49f99eb424bb` 可按原 ID 列出，候选历史与完整 `thread/read` 的轮次、消息 ID 和哈希一致。编辑器运行时，候选后台拒绝第二写者 `codex_backend_native_owner`，原生 `turn/start` 拒绝请求，未产生额外回合。原回合完成后按原 ID 读回，两条线程均已归档，隔离窗口和后台进程已关闭。见 [Codex 双向目视与单写者复验](backend-unification-probe.md#codex-双向目视与单写者复验)。
+从干净的 `0a3d1127` 开始，审查范围为 Codex 驱动及 `2d9640fd^..c53e3ac1` 的后台统一改动。隔离窗口重开后可按标题打开后台创建的 `01a241e5-2791-7ae3-b3f8-9c215a1ce9e0`，原生侧栏显示同一提示与回复。编辑器新建的 `01a241e9-bb85-74f1-8f03-49f99eb424bb` 可按原 ID 列出，候选历史与完整 `thread/read` 的轮次、消息 ID 和哈希一致。编辑器运行时，候选后台拒绝第二写者 `codex_backend_native_owner`，原生 `turn/start` 拒绝请求，未产生额外回合。原回合完成后按原 ID 读回，两条线程均已归档，隔离窗口和后台进程已关闭。见 Codex 双向目视与单写者复验（历史路径 `backend-unification-probe.md#codex-双向目视与单写者复验`）。
 
 | 审查项 | 结论 |
 | --- | --- |
@@ -1156,7 +1158,7 @@ NUC 上包装器启动的 CLI 1.5.23 完成隔离提示，ACP v1 返回 `stopRea
 
 `2f7db4fa` 在 `cursor` 下注册 `cursor:acp`，PWA、MCP 共用 Grok 驱动和持久空闲队列。跟踪任务按原 ID 晋升并对账。显式 `window_id=backend` 新建 Grok，旧调用继续按原 CDP 新建。PWA 会话目录标明传输，Grok Build 3.32 起的普通编辑器会话不受管，旧版兼容 CDP 保留现有路径。模型、effort、模式、一次性审批、精确取消、文本发送和文本、工具、图片历史已接入。后台的同轮插话、提问、归档、附件发送和 Fusion 执行未声明为可用。
 
-隔离运行时实测会话 `0018090d-d922-4a8f-997f-980d47a53262` 完成两轮、模式确认和历史回放。最终 `session/close` 返回 `notResident`，前序读取后已释放。本轮未打开测试窗口。另见前序原生补探会话 `19945521-6cd7-4ce1-b912-2d22ee5d96cd` 的 `closed` 回执。见 [原生证据与接入](backend-unification-probe.md#grok-acp-接入与候选复测)。
+隔离运行时实测会话 `0018090d-d922-4a8f-997f-980d47a53262` 完成两轮、模式确认和历史回放。最终 `session/close` 返回 `notResident`，前序读取后已释放。本轮未打开测试窗口。另见前序原生补探会话 `19945521-6cd7-4ce1-b912-2d22ee5d96cd` 的 `closed` 回执。见 原生证据与接入（历史路径 `backend-unification-probe.md#grok-acp-接入与候选复测`）。
 
 新增 Grok 回归 14 条和服务启动配置回归 1 条。全量 459 通过、0 失败，六项 check 全过，arch 基线未上调。候选指纹 `e76715e4f1484f44c56187da8492cccb35a0adf101f630233968b62a3074831e`。正式环境未切换。
 
@@ -1296,9 +1298,9 @@ Muse 使用补丁部署单切换 lihe。日志 `/home/lihe/.agent-remote/deploy/
 
 离线候选保留默认创建路由 `agy:acp`，新增 `agy:desktop`。PWA 在统一目录保留独立的 Desktop 和 ACP 项目入口，MCP 用 `window_id=desktop` 和项目路径选择桌面。首次发送后从原生项目和路由读回会话 ID，沿原任务 ID 持久化提交边界与绑定。两种入口使用同一驱动发送、观察、审批、取消及设置。桌面写入检查当前项目、会话、既有草稿、原生控件和最近的用户回合，持有活回合期间限制后续写入。控制回执标明 DOM 观察来源。
 
-受保护方式保留 `RA_AGY_BIN`，桌面支持显式 `RA_AGY_DESKTOP_BIN` 或可核验的成对包装器。两个变量都未设置时，桌面从 PATH 与 `~/.local/bin` 发现并报告 `protected=false`。两配置均使用本地 pipe owner，控制器断开后可重接；包装器失败直接报告原因。接口详见 [agy 接入调研](agy-integration.md#桌面传输)。
+受保护方式保留 `RA_AGY_BIN`，桌面支持显式 `RA_AGY_DESKTOP_BIN` 或可核验的成对包装器。两个变量都未设置时，桌面从 PATH 与 `~/.local/bin` 发现并报告 `protected=false`。两配置均使用本地 pipe owner，控制器断开后可重接；包装器失败直接报告原因。接口详见 agy 接入调研（历史路径 `agy-integration.md#桌面传输`）。
 
-NUC Antigravity 2.38.0 / CDP 1.3 的受保护候选驱动在隔离会话 `1154068f-f552-4126-9c95-a15ad3f6274b` 完成新建、续写、目录、文本历史、权限档读写。从原生审批卡答复一次许可后，项目内前台工具 PID `940602` 被原生停止，随后归档该会话。保留桌面运行，探针和 RA 测试终端已关闭。回执、文件哈希和具体证据见 [候选驱动复验](backend-unification-probe.md#antigravity-桌面候选驱动复验)。
+NUC Antigravity 2.38.0 / CDP 1.3 的受保护候选驱动在隔离会话 `1154068f-f552-4126-9c95-a15ad3f6274b` 完成新建、续写、目录、文本历史、权限档读写。从原生审批卡答复一次许可后，项目内前台工具 PID `940602` 被原生停止，随后归档该会话。保留桌面运行，探针和 RA 测试终端已关闭。回执、文件哈希和具体证据见 候选驱动复验（历史路径 `backend-unification-probe.md#antigravity-桌面候选驱动复验`）。
 
 新增 10 条回归覆盖双配置与断线重接、明确降级、目录及分库归属、首次发送建账、PWA/MCP 入口、准确控制、防重发与草稿保护。全量回归 489 通过，0 失败。syntax、imports、page-exports、protocol、app-shell、arch 全过，arch 基线未调整。实机用隔离候选的共享驱动验证，PWA/MCP 的入口级回执由离线回归覆盖。纯 CDP 文件夹选择、桌面模型写入、独立 effort、完整工具或附件历史仍未核实。
 
@@ -1367,15 +1369,15 @@ lihe 本阶段保持 v572。预检时 lihe 有 1 个 Codex 名额占用。Muse �
 
 ### v573 agy 桌面四项补测预检
 
-NUC 正式中继持有 Antigravity Desktop 2.38.0 的唯一 CDP 写连接。新探针收到 `agy_desktop_writer_claimed`，新隔离项目的正式 RA 预检返回 `agy_desktop_project_not_bound`，无原生会话创建。纯 CDP 选目录、模型读写、独立 effort、工具和图片历史均暂记 BLOCKED。保留既有能力边界。无新增回归，全量 494 通过、0 失败，六项 check 全过。[四项记录及操作 ID](backend-unification-probe.md#antigravity-v573-桌面四项补测预检)
+NUC 正式中继持有 Antigravity Desktop 2.38.0 的唯一 CDP 写连接。新探针收到 `agy_desktop_writer_claimed`，新隔离项目的正式 RA 预检返回 `agy_desktop_project_not_bound`，无原生会话创建。纯 CDP 选目录、模型读写、独立 effort、工具和图片历史均暂记 BLOCKED。保留既有能力边界。无新增回归，全量 494 通过、0 失败，六项 check 全过。四项记录及操作 ID（历史路径 `backend-unification-probe.md#antigravity-v573-桌面四项补测预检`）
 
 ### v573 agy 桌面释放写连接复验
 
-NUC 在三次账本空闲的维护窗口短暂停启同一 v573。受保护桌面进程保持运行，探针取得 CDP 写连接。定位 New Project 后确认系统目录选择器是新隔离项目的前置条件。四项仍记 BLOCKED，保留既有能力边界。最终中继 PID `977052`，`active`，`NRestarts=0`。恢复后 Claude 和 agy ACP 冒烟完成并收尾，agy Desktop 预检因隔离目录未绑定而阻塞。全量 494 通过、0 失败，六项 check 全过，新增回归 0 条。[证据及冒烟任务](backend-unification-probe.md#antigravity-v573-桌面释放写连接复验)
+NUC 在三次账本空闲的维护窗口短暂停启同一 v573。受保护桌面进程保持运行，探针取得 CDP 写连接。定位 New Project 后确认系统目录选择器是新隔离项目的前置条件。四项仍记 BLOCKED，保留既有能力边界。最终中继 PID `977052`，`active`，`NRestarts=0`。恢复后 Claude 和 agy ACP 冒烟完成并收尾，agy Desktop 预检因隔离目录未绑定而阻塞。全量 494 通过、0 失败，六项 check 全过，新增回归 0 条。证据及冒烟任务（历史路径 `backend-unification-probe.md#antigravity-v573-桌面释放写连接复验`）
 
 ### v573 agy 桌面绑定后复验
 
-原生项目路径确认是本轮已有的 `project`。纯 CDP 选目录仍 BLOCKED，系统选择器绑定后 Local cwd 验证通过。模型写入与独立 effort BLOCKED。64×40 图片与文本按原生 ID 重开一致，工具输出缺少可核对的结果块，完整历史 FAIL，保留现有降级。NUC 最终恢复 v573，Claude、agy ACP 和 agy Desktop 的正式冒烟均为 COMPLETED。测试会话已收尾，六软件占用为 0。无源码变更，无新增回归，全量 494 通过、0 失败，六项 check 全过。[原生证据](backend-unification-probe.md#antigravity-v573-桌面绑定后复验)
+原生项目路径确认是本轮已有的 `project`。纯 CDP 选目录仍 BLOCKED，系统选择器绑定后 Local cwd 验证通过。模型写入与独立 effort BLOCKED。64×40 图片与文本按原生 ID 重开一致，工具输出缺少可核对的结果块，完整历史 FAIL，保留现有降级。NUC 最终恢复 v573，Claude、agy ACP 和 agy Desktop 的正式冒烟均为 COMPLETED。测试会话已收尾，六软件占用为 0。无源码变更，无新增回归，全量 494 通过、0 失败，六项 check 全过。原生证据（历史路径 `backend-unification-probe.md#antigravity-v573-桌面绑定后复验`）
 
 ### Antigravity RA-MCP、Hub 与手机 PWA 联调
 

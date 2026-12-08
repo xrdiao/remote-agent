@@ -1,5 +1,7 @@
 # 阶段 E · 跨链路回执恢复
 
+> **历史记录。** 当时的实现、流程与验收留存于此。现行规范见 [Core 统一](core-unify.md) 与 [驱动接入](adding-an-app.md)。
+
 > 历史阶段记录。当前运行边界见 [Core 统一](core-unify.md) 和 [内核契约](kernel-contract.md)。
 
 本批从 `refactor/kernel-phase-d@c2615d43` 切出 `refactor/kernel-phase-e`。直连 OAuth 已执行但回包丢失时，调用方可换签名直连 Peer、经 Hub 的 Peer 或 Hub MCP，按凭证查目标机原始回执。

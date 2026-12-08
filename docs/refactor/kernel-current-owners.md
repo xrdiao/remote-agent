@@ -8,6 +8,7 @@
 | HTTP、WebSocket、OAuth、配对和同源 PWA | `server/daemon.mjs`、`server/http/`、`app/` |
 | MCP v3 操作、授权、输出与事件投影 | `server/integrations/ra-mcp/` 与 `server/core/rust-mcp.mjs` |
 | 子进程监督、版本校验、Unix socket 和 Windows stdio | `server/core/rust-runtime.mjs`、`server/core/rust-client.mjs` |
+| 驱动发现、启用、目录与生命周期 | \`server/drivers/<app>/manifest.json\`、\`binding.mjs\`、\`server/agents/\` |
 | 原生应用调用与证据 | `server/core/rust-driver-host.mjs`、`server/drivers/` |
 | 一次性兼容导入及只读巡检 | `server/core/import-legacy.mjs`、`server/core/maintenance.mjs` |
 | 独立 Hub 和控制／任务诊断库 | `server/hub/storage.mjs`、`server/control-log.mjs`、`server/agent/task-diagnostics.mjs` |

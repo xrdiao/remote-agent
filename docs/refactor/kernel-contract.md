@@ -11,6 +11,8 @@
 - 写请求使用稳定的 `client_request_id`。v1 去重键是调用主体、目标电脑、设备、动作及客户请求 ID。键绑定一次 `operation_id` 与 `intent_digest`，相同意图返回原回执，摘要不同返回 `operation_id_conflict`，保留原记录。摘要由所有者按规范化真实路径、精确原生地址和执行参数计算，含 session policy 与 continuation。重复 ID、跨路径回执丢失和 `UNKNOWN` 都走原操作查询。存量请求键、旧摘要与操作 ID 原样保留，兼容读取按源格式核验；迁移时不可通过重新规范化改变历史去重身份。
 - 本机 IPC 失败时，Node 监督进程按原 SQLite 重新启动 Rust。在确定请求从未交给内核时，写返回 `kernel_unavailable`，retry 为 `same_request`，入口无影子队列。发送后失联且受理未知时，返回原请求关联的不确定回执，retry 为 `query_original`。恢复后的同键提交只允许查询到已有记录或使用同键在保证范围内重试，不能根据失联直接再次派发原生副作用。
 
+- Node 启动时传入已安装驱动的路由、席位启用状态与历史投影选项。Core 用已启用目录验证新提交和调度，用持久记录与已安装清单读取历史绑定。
+
 ## 2. Operation 生命周期
 
 | 内核状态 | 含义及证据 |

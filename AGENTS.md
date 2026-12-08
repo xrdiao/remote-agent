@@ -12,7 +12,7 @@
 - 保护只作用于真实风险：不重复发送、核对会话 ID 与项目、保留原生审批。不得因为能力无法确认就拒绝本可按原生默认完成的操作；无法确认时继续执行，并在回执中如实标注（如 `native_default`、`model_unconfirmed`）。
 
 ## 软件接入结构
-- 每个软件的原生交互只放在该软件的驱动中（`server/drivers/<app>/`，迁移进度见 `docs/refactor/native-driver-progress.md`）。PWA、MCP、Fusion、peer 等入口只调用驱动和 `server/agents/definitions.mjs` 的能力声明，不直接调用注入脚本、App Server、SDK 或 HTTP，不新增软件专属分支。
+- 每个软件的原生交互只放在该软件的驱动中（`server/drivers/<app>/`）。软件身份、能力、顺序、传输由同目录的 `manifest.json` 声明，驱动和生命周期由 `binding.mjs` 注册。PWA、MCP、Fusion、Peer 通过已启用驱动的目录和注册表调用，不直接调用注入脚本、App Server、SDK 或 HTTP，不新增软件专属分支。
 - 同一软件的发送、取消、审批、设置等在各入口共用。任务绑定、证据、错误和工作区判断由 `server/agent/` 管理，入口各自执行授权和协议投影。ACP 驱动共用 stdio 客户端、记录归并和持久队列，原生 ID、所有权和确认语义由各驱动维护。
 - `node scripts/check.mjs` 的 `arch` 项守住驱动外专属分支数、重复实现数和入口直接导入数，数字只能下降；确需例外时加入白名单并写明理由。
 
@@ -55,6 +55,6 @@
 - 安卓发布按项目 versionName/tag 和 AgentRemote.apk 约定；iOS 使用 TestFlight 脚本；未经用户明确授权不发布、不推送。
 
 ## 验收入口
-- 离线运行 `npm run check`（含 Core boundary）、`cargo test --manifest-path crates/ra-core/Cargo.toml`、`npm run test:contract` 与 `npm run test:regression`。Node 套件使用与候选提交匹配的 Rust 构建及隔离 HOME。保留 Windows 平台守卫和继承 stdio。
+- 离线运行 `npm run check`（含 Core SQLite 写入边界与驱动边界）、`cargo test --manifest-path crates/ra-core/Cargo.toml`、`npm run test:contract`、`node test/contract/differential.mjs` 与 `npm run test:regression`。Node 套件使用与候选提交匹配的 Rust 构建及隔离 HOME。保留 Windows 平台守卫和继承 stdio。
 - 实机：`npm test` 即 `npm run qa:browser`，按受影响软件/功能选择，见 `scripts/browser-tests/README.md`；MCP 入口用 `ra_read`/`ra_control` 对隔离项目操作。不以静态、模拟、ACK 或单一入口代替真实全链路。
 - MCP 效率评估保留正常工具发现条件下的真实 Agent 调用轨迹，以任务结果和原始证据验收，接受合法的等价调用方式。脚本最优路径、函数投影字节、HTTP 字节和宿主实际 token 分别报告；基础设施故障与产品失败分开保留。直连本机省略目标 ID，直连转发仅使用通过已配对 Hub 发现且授权的 Peer。公开写操作以调用方的稳定 client_request_id 绑定。回执查询读取原操作、关联任务及已确认的原生或传输证据。公开 MCP 只包含 Agent 业务操作，内部编排、统计和调试由内部接口承担。跨机文件使用授权 Hub 传输和双端工作区核验，原传输身份在续传时保持。

@@ -8,6 +8,8 @@ RA MCP 不要求单独的 RA 账号。OAuth 用于兼容远程 MCP 客户端，�
 
 默认不启用 MCP 入口。Node 维护 HTTPS、OAuth、设备授权和 MCP v3 客户端投影。Rust `ra-core` 持有任务、操作回执、原请求键和持久事件。原生执行由 Node Driver Host 完成，Linux 通过私有 Unix socket 与核心通信，Windows 通过继承的 stdio 管道通信。见 [Core RPC 与外部状态](../refactor/kernel-contract.md)。
 
+MCP 软件目录和 Rust 席位使用本机启用的驱动清单。停用的软件停止参与新提交与调度，旧 Task、Operation 和原请求键仍可按授权查询。见 [驱动启用](../refactor/adding-an-app.md)。
+
 ## 每台电脑单独启用
 
 每台 Windows 或 Ubuntu 电脑运行自己的 RA Relay，使用独立的 HTTPS 地址。在 ChatGPT 中为每台电脑添加一个自定义 MCP 连接，填入该电脑的 `https://<域名>/mcp`，再用该电脑生成的配对码授权。建议用电脑名命名连接，便于发送前核对目标。

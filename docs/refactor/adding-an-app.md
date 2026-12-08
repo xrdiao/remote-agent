@@ -2,9 +2,13 @@
 
 ## 声明能力和地址
 
-在 `server/agents/definitions.mjs` 登记稳定的软件 ID、显示名称、界面类型、支持的动作和原生传输。多传输的软件还要声明创建默认路由、窗口地址及会话归属。Fusion 单独声明 Main 和 Worker 可用的路由。能力声明描述实现支持，运行时探测确认当前窗口、模型、权限和原生连接的可用性。
+建立 `server/drivers/<app>/`，保持目录和 `manifest.json` 的 `id` 一致。清单是名称、排序、PWA 能力、窗口地址、原生传输、默认任务路由、席位及 Fusion 路由的声明入口。运行时探测负责确认真实窗口、模型和连接状态。
 
-在 `server/agents/registry.mjs` 绑定驱动及其 UI、任务和 Fusion 面。四类入口使用注册表和能力声明选取操作。peer 原生任务按已发布的签名协议开放。
+同目录的 `binding.mjs` 默认导出装配函数，使用传入的清单并返回 `driver`、`implementation`、`task`、`overview` 以及适用的 `fusion`、`fusionQuota`、`lifecycle`。生命周期可声明 `start`、`authorizeQueue`、`watch`、`ready`、`close`。支持桌面的驱动可声明 `discoverDesktop`、`windowPolicy`、`windowSource`。通过既有契约实现签名 Peer worker 的驱动声明 `peerNative`。
+
+注册表自动发现目录。省略配置时启用全部已安装驱动，`RA_DRIVERS=opencode` 只启用该驱动，`RA_DRIVERS=` 或配置 `enabled_drivers: []` 禁用全部执行驱动。逗号分隔环境变量优先于配置。重启后服务端、Rust 席位和同源 PWA 使用同一启用集合。停用曾使用的驱动时，其已安装清单仍提供历史显示元数据，历史任务与原回执保留。
+
+新增和移除目录后执行 `node scripts/generate-agent-catalog.mjs`，以更新静态 PWA 目录后备。删除既有目录前先检查旧宿主和页面的原生协议适配引用。当前 OpenCode 已演练目录移除，桌面注入及部分 PWA 专属投影仍依赖对应协议代码。
 
 ## 实现驱动契约
 
@@ -35,26 +39,26 @@
 
 ## 多传输的目录与写者
 
-按[传输范式](transport-paradigm.md)先以隔离会话验证目录、持久历史和活回合，再决定传输。Codex 对话与设置由 App Server 提供，CDP 只保留可选侧边栏刷新。Devin 用共享目录，默认 ACP，桌面持有时按原生证据保留桌面路由。Grok 与 Antigravity 各自按 `(app, transport)` 隔离存储、运行态和会话库。活动审批和提问由持有原生回合的连接处理。见[后台统一实机探查](backend-unification-probe.md)。
+按[传输范式](transport-paradigm.md)先以隔离会话验证目录、持久历史和活回合，再决定传输。Codex 对话与设置由 App Server 提供，CDP 只保留可选侧边栏刷新。Devin 用共享目录，默认 ACP，桌面持有时按原生证据保留桌面路由。Grok 与 Antigravity 各自按 `(app, transport)` 隔离存储、运行态和会话库。活动审批和提问由持有原生回合的连接处理。
 
-Antigravity 按范式 B 在同一目录呈现 `agy:acp` 与 `agy:desktop`。后台仍是默认创建路由。桌面路由用 `desktop` 作为窗口地址，首次发送后才出现原生会话 ID。此类传输在地址声明中用 `materializeOnSend`，先持久化原任务派发边界，再绑定已读回的原生会话 ID。PWA 和 MCP 复用同一发送、控制和状态观察。渲染器只有可核验的 DOM 证据时，要明确标注显示键与观察回执的来源。见 [Antigravity 桌面接入](agy-integration.md#桌面传输)。
+Antigravity 按范式 B 在同一目录呈现 `agy:acp` 与 `agy:desktop`。后台仍是默认创建路由。桌面路由用 `desktop` 作为窗口地址，首次发送后才出现原生会话 ID。此类传输在地址声明中用 `materializeOnSend`，先持久化原任务派发边界，再绑定已读回的原生会话 ID。PWA 和 MCP 复用同一发送、控制和状态观察。渲染器只有可核验的 DOM 证据时，要明确标注显示键与观察回执的来源。
 
 ## 验证
 
 - 在 `test/regression/` 覆盖驱动契约、各入口的发送、取消、审批及设置，并验证请求重放、切换会话和回执对账。
 - 在隔离项目验证受支持的入口和传输，核对原生会话、项目、请求、轮次与最终状态。
-- 运行 `npm run test:regression` 和 `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch`。用 `node scripts/arch-metrics.mjs --json` 查看分支和导入坐标。入口软件分支若属于现有协议的固定身份边界，按具体源码位置登记理由并审查。
+- 运行 `npm run test:regression`、`npm run test:contract` 和 `npm run check`。用 `node scripts/arch-metrics.mjs --json` 查看分支和导入坐标。入口软件分支若属于现有协议的固定身份边界，按具体源码位置登记理由并审查。
 
 
 ## ACP 软件示例
 
-Antigravity CLI 通过 `server/drivers/agy/` 的单一 stdio 连接工作。可用绝对路径环境变量指定受保护包装器，未配置时由 PATH 或用户 bin 发现普通 CLI。握手后由驱动管理会话与进程。PWA、MCP、Fusion 主控及 Worker 共用发送及停止。授权不跨设备和项目，自动路由只读目录元数据，显式打开线程才加载历史。软件声明的能力、实测证据与协议缺口分别记入 [接入调研](agy-integration.md)。
+Antigravity CLI 通过 `server/drivers/agy/` 的单一 stdio 连接工作。可用绝对路径环境变量指定受保护包装器，未配置时由 PATH 或用户 bin 发现普通 CLI。握手后由驱动管理会话与进程。PWA、MCP、Fusion 主控及 Worker 共用发送及停止。授权不跨设备和项目，自动路由只读目录元数据，显式打开线程才加载历史。软件能力以该驱动清单和当前原生探测为准。
 
 ACP 字符串请求 ID 可核对发送与取消，但原生历史消息 ID 需要独立证据。使用兼容回执字段时保留 ID 类型，UI 的本地历史显示键也要标明来源。没有原生插话时，可复用 RA 持久空闲队列。恢复时只晋升尚未提交的队列意图，已跨写入边界且缺回执的条目沿原 ID 核对。
 
 通过会话级 MCP 注入工具时，先实测该软件的 MCP 协议版本与目录请求。agy 1.5.23 在首轮前执行现代 `server/discover` 和 `tools/list`。主控收到目录就绪证据后才可以提交，并用同一轮的原生工具 ID 核对调用及结果。
 
 
-Devin Local 提供同库多连接的实例。ACP 的 `session/list` 可以观察外部持有状态，`session/load` 会取得原生写权限，并可能返回 `-32015`。按原生 ID 和精确 cwd 合并目录，显式后台地址与编辑器地址共用会话锁。短时历史或设置操作后调用 `session/close` 释放占用。实时消息和回放使用厂商提供的 client message ID 与 event ID，终态以原请求的 `stopReason` 为证据。见 [Devin 续测](backend-unification-probe.md#devin-desktop-31616-与已登录-cli-30001616)。
+Devin Local 提供同库多连接的实例。ACP 的 `session/list` 可以观察外部持有状态，`session/load` 会取得原生写权限，并可能返回 `-32015`。按原生 ID 和精确 cwd 合并目录，显式后台地址与编辑器地址共用会话锁。短时历史或设置操作后调用 `session/close` 释放占用。实时消息和回放使用厂商提供的 client message ID 与 event ID，终态以原请求的 `stopReason` 为证据。
 
-Grok CLI 是范式 B 后台侧已接入的实例。新版 Grok Build 编辑器缺少现有 CDP 传输，`cursor:cdp` 仍服务支持调试端口的旧版 Cursor。后台原生 ID 在目录中标明 `cursor:acp` 归属。空会话首发前可能未入目录，需保留原连接绑定。审批用稳定显示 ID，实际回答保留原生 JSON-RPC ID 和选项。可复用 `AcpStdioClient`、`createAcpWindowUi` 和 `createPersistentPromptQueue`。见[Grok 接入与候选复测](backend-unification-probe.md#grok-acp-接入与候选复测)。
+Grok CLI 是范式 B 后台侧已接入的实例。新版 Grok Build 编辑器缺少现有 CDP 传输，`cursor:cdp` 仍服务支持调试端口的旧版 Cursor。后台原生 ID 在目录中标明 `cursor:acp` 归属。空会话首发前可能未入目录，需保留原连接绑定。审批用稳定显示 ID，实际回答保留原生 JSON-RPC ID 和选项。可复用 `AcpStdioClient`、`createAcpWindowUi` 和 `createPersistentPromptQueue`。

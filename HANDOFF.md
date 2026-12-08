@@ -1,8 +1,8 @@
 # Remote Agent 当前交接
 
-## 单 Rust 内核灰度切版
+## 四机当前运行版本
 
-用户已授权先切版并实测。lihe、NUC、sysu 与 Windows DXR 已切至同一冻结快照。
+lihe、NUC、sysu 与 Windows DXR 上次实机回执对应同一单 Rust 内核冻结快照。新版验证结果见下节。
 
 - 提交：`ae4ab280e7eb5239af990900420bf4e50164781e`
 - 产品指纹：`e112ab788f0413b339542c35b65aae69eb97edf0dfd5156e04fddcadf4c5345b`
@@ -20,14 +20,12 @@ lihe 的签名 PWA、Fusion 同轮次及 MCP Codex 已通过，测试会话归�
 
 Windows DXR 于 2026-12-08 20:51:20（UTC+8）切版。二进制为 `%LOCALAPPDATA%\RemoteAgent\bin\ra-core-ae4ab280.exe`，PE SHA-256 `2994a2581589d474acb818124d638e6c17de53e60affacd76669df7c113d542c`。独立运行目录为 `%LOCALAPPDATA%\RemoteAgent\core-retire-ae4ab280\source`。Windows 原生契约 157 PASS、0 FAIL、4 项按平台跳过。正式 PWA 页面与健康端点均为 HTTP 200，原生 Codex MCP 完成，按原键重放保留 Task 和 Operation，原生历史只有一条测试消息，测试会话已归档。切换前 1261 个旧账本文件和 2 个身份文件逐个哈希一致，原 Task ID 可读。原工作树 `D:\jupyter\remote-agent` 仍在 `78030bc0`，回执保存在其 `.runtime\core-retire-ae4ab280-parts` 下。
 
-## 退役候选进度
+## 退役与驱动装配提交
 
-- Node 常规执行已由 Rust IPC 接管。Node SQLite 写入口收敛到一次性旧账本导入。保留 HTTP/WS、OAuth、MCP v3、同源 PWA、原生 Driver Host 和只读维护工具。
-- 开发分支已移除 JS 任务写内核、旧调度器和离线归档写入口。MCP 任务写入与回执由 Rust 处理，Node 保留宿主操作和协议投影。旧热账本与归档只参与读取或一次性导入。
-- 已将重启、历史回执、跨机传输和任务分页夹具接到 Rust，旧 JS 专用回归从现行测试入口清理。正式服务版本见上表。
-- 已取消 Fusion 对旧 `fusion_runs` 的运行期双写。回退至 `8477ff1d` 之前按下方指引重建一次兼容投影。
-- 隔离候选 `ae4ab280e7eb5239af990900420bf4e50164781e` 已通过静态检查、162 项 Rust 契约与专项、Cargo 2 项（含 SQLite 事务中途 SIGKILL）、Windows x64 交叉编译，以及无 Git 发行包的常规与 Linux Lite 启动。Unix socket 和继承 stdio 的 148 项契约观测一致。证据位于 `_shots/core-unify/retire-js/resume/latest-fixed/`。
-- 归档副本演练了新 Rust、`8477ff1d` 回退、再次升级。Fusion 最新修订完整，原 22 条 UNKNOWN Task 与 32 条 UNKNOWN Operation 的记录内容逐字节一致。上表记录本次灰度实际版本。
+- `616d1b9c` 退役 JS 写内核，移除 JS Task／Operation 状态机，保留 Node Driver Host、同源 PWA、MCP v3 及一次性兼容导入。Rust 中停止向旧 Fusion 投影双写。
+- `881c6a24` 从驱动目录发现清单，统一装配 Node 生命周期，按清单配置 Rust 路由和席位。PWA 接收启用目录并保留已安装软件的历史显示元数据。
+- 候选验收已通过静态边界检查、Cargo 2 项（含 SQLite 事务强杀回滚）、全量回归 682 项、Rust 契约 162 项及 Unix socket／继承 stdio 差分 0。证据位于 `_shots/core-unify/retire-js/milestone-{a,b}/`。
+- OpenCode 整目录移除、添加测试清单、单驱动与零驱动配置通过隔离验证。PWA 和桌面注入的存量协议投影见[接入指南](docs/refactor/adding-an-app.md)。
 
 ## 归档与回退
 

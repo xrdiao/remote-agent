@@ -1,5 +1,7 @@
 # 阶段 D · rong 低资源 Linux 对照基线
 
+> **历史记录。** 当时的实现、流程与验收留存于此。现行规范见 [Core 统一](core-unify.md) 与 [驱动接入](adding-an-app.md)。
+
 > 历史阶段记录。当前运行边界见 [Core 统一](core-unify.md) 和 [内核契约](kernel-contract.md)。
 
 2026-12-08 08:21–08:24（UTC+8），在 rong 上用限额容器测量阶段 C 完整版本。正式服务、账本和 rong 的原仓库保持原样。阶段 D 的 Linux 裁剪配置仍待实现，届时可用同样的场景复测。
