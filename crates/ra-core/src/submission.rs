@@ -15,6 +15,61 @@ fn result_pair(operation: &Value, task: &Value, auth: Authority<'_>, client: &st
     Ok(json!({"operation": operation_view(operation, auth, Some(client))?, "task": task_view(task, false, auth)?}))
 }
 
+fn canonical_project(value: &str) -> Result<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Path, Prefix};
+        let path = Path::new(value);
+        // The Node Driver Host only accepts local drive paths. Reject network and
+        // device paths before resolving them, including a junction's final target.
+        if !path.is_absolute() || !matches!(path.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
+        {
+            return Err(Error::invalid("invalid_task_project"));
+        }
+    }
+    let directory = std::fs::canonicalize(value).map_err(|_| Error::invalid("invalid_task_project"))?;
+    if !directory.is_dir() {
+        return Err(Error::invalid("invalid_task_project"));
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if !matches!(directory.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)))
+        {
+            return Err(Error::invalid("invalid_task_project"));
+        }
+        // std::fs::canonicalize returns a verbatim path on Windows. The
+        // ordinary drive spelling matches the existing Node ledger and IPC.
+        let normal = directory.to_str().and_then(|path| path.strip_prefix(r"\\?\"))
+            .ok_or(Error::invalid("invalid_task_project"))?;
+        return Ok(normal.into());
+    }
+    #[cfg(not(windows))]
+    Ok(directory)
+}
+
+#[cfg(windows)]
+fn project_in_scope(directory: &std::path::Path, scope: &str) -> bool {
+    canonical_project(scope).is_ok_and(|root| directory.starts_with(root))
+}
+
+#[cfg(not(windows))]
+fn project_in_scope(directory: &std::path::Path, scope: &str) -> bool {
+    directory.starts_with(scope)
+}
+
+#[cfg(windows)]
+fn same_project(value: Option<&str>, directory: &std::path::Path, project: &str) -> bool {
+    value == Some(project) || value.is_some_and(|path| canonical_project(path).is_ok_and(|resolved| resolved == directory))
+}
+
+#[cfg(not(windows))]
+fn same_project(value: Option<&str>, _directory: &std::path::Path, project: &str) -> bool {
+    value == Some(project)
+}
+
 impl Ledger {
     pub fn prepare_submit(&mut self, auth: Authority<'_>, args: &Value) -> Result<Submit> {
         self.stage_submit(auth,args,None)
@@ -63,11 +118,11 @@ impl Ledger {
         }
         let raw_path = string(args,"project_path").or_else(|| inherited.as_ref().and_then(|r|string(r,"project")))
             .or_else(||reference.and_then(|r|string(r,"project_path"))).ok_or(Error::invalid("invalid_task_project"))?;
-        let directory = std::fs::canonicalize(raw_path).map_err(|_| Error::invalid("invalid_task_project"))?;
-        let project = directory.to_str().filter(|_| directory.is_dir()).ok_or(Error::invalid("invalid_task_project"))?;
-        if auth.workspace_scope.is_some_and(|scope| !directory.starts_with(scope))
-            || inherited.as_ref().is_some_and(|r| string(r,"project") != Some(project) || string(r,"app") != Some(app))
-            || reference.is_some_and(|r| string(r,"project_path") != Some(project) || string(r,"app") != Some(app))
+        let directory = canonical_project(raw_path)?;
+        let project = directory.to_str().ok_or(Error::invalid("invalid_task_project"))?;
+        if auth.workspace_scope.is_some_and(|scope| !project_in_scope(&directory, scope))
+            || inherited.as_ref().is_some_and(|r| !same_project(string(r,"project"), &directory, project) || string(r,"app") != Some(app))
+            || reference.is_some_and(|r| !same_project(string(r,"project_path"), &directory, project) || string(r,"app") != Some(app))
         {
             return Err(Error::invalid("task_project_mismatch"));
         }
@@ -410,5 +465,26 @@ impl Ledger {
         }
         tx.commit()?;
         Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_project_tests {
+    use super::*;
+
+    #[test]
+    fn regular_drive_spelling_matches_scoped_and_foreign_separators() {
+        let temp = canonical_project(std::env::temp_dir().to_str().unwrap()).unwrap();
+        let scoped = temp.join(format!("ra-windows-scope-{}", Uuid::new_v4()));
+        let project = scoped.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let directory = canonical_project(project.to_str().unwrap()).unwrap();
+        let canonical = directory.to_str().unwrap();
+        assert!(!canonical.starts_with(r"\\?\"));
+        assert!(project_in_scope(&directory, scoped.to_str().unwrap()));
+        assert!(same_project(Some(&canonical.replace('\\', "/")), &directory, canonical));
+        assert!(!project_in_scope(&directory, project.join("different").to_str().unwrap()));
+        assert!(canonical_project(r"\\invalid.invalid\share").is_err());
+        std::fs::remove_dir_all(scoped).unwrap();
     }
 }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { localFilePath } from '../../lib/platform.mjs';
 
 export const cases = [
   ['dispatch seats are filled before queued waiters are admitted', async fixture => {
@@ -64,8 +65,9 @@ export const cases = [
     assert.equal(fusion.runs.length, 1);
     const [run] = fusion.runs;
     assert.equal(run.id, fusion.current);
-    assert.equal(run.project.root, fixture.project);
-    return [run.id === fusion.current, run.title, run.project.root === fixture.project];
+    const project = localFilePath(fixture.project);
+    assert.equal(run.project.root, project);
+    return [run.id === fusion.current, run.title, run.project.root === project];
   }],
   ['legacy peer JSON retains its original grant, job and native thread', async fixture => {
     const { peer } = await fixture.importSnapshot();

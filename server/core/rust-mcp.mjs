@@ -2,7 +2,8 @@ import { prepareTaskInput, runTool } from './operations.mjs';
 import { readCurrentOperation } from './operation-receipt.mjs';
 import { getCurrentRequestKey, requestKeyDigest } from './request-identity.mjs';
 import { rustHostJournal } from './rust-host-journal.mjs';
-import { localFilePath } from '../../lib/platform.mjs';
+import { IS_WIN, localFilePath } from '../../lib/platform.mjs';
+import { windowsProjectPath } from '../../lib/platform/windows.mjs';
 import { workspaceAllowsSession } from '../agent/task-workspace.mjs';
 import { outputPreview, storedTaskOutput, storedTaskView } from './tasks.mjs';
 
@@ -83,7 +84,8 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
       if (action === 'list_tasks') {
         const { state, include_capacity, ...filters } = input;
         const { tasks, ...page } = await request(access, action, {
-          ...filters, ...(filters.project_path && { project_path: localFilePath(filters.project_path) }),
+          ...filters, ...(filters.project_path && { project_path: IS_WIN
+            ? windowsProjectPath(filters.project_path) || filters.project_path : localFilePath(filters.project_path) }),
           order: filters.order ?? 'attention', legacy_state: state, include_capacity: include_capacity !== false, mcp_v3: true,
         }, options);
         const { capacity, ...rest } = page;

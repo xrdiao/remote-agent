@@ -15,65 +15,76 @@ test('Rust restart reconciles the fenced native send by its original IDs', { tim
   let child, accepted, executions = 0, observerCalls = 0;
   let observerError, stoppedAt, boot;
   const fixture = await createFixture(async ({ data }) => {
-    const { connectRustCore } = await import('../../server/core/index.mjs');
+    const { connectRustCore, connectRustStdio } = await import('../../server/core/rust-client.mjs');
     const driver = path.join(data, 'recover-driver.sock'), socket = path.join(data, 'recover-core.sock');
-    const listener = net.createServer(connection => {
-      const receive = async raw => {
-        const { id, method, params } = JSON.parse(raw);
-        const reply = result => connection.end(JSON.stringify({ id, schema_version: 1, result }) + '\n');
-        const { authority, operation_id, attempt_id, task_id, task } = params;
-        const identity = { operation_id, attempt_id, task_id };
-        if (method === 'driver_execute') {
-          const checkpointClient = await connectRustCore(socket);
-          try {
-            const checkpoint = { ...identity, authority: { ...authority, action: 'driver_checkpoint' },
-              app: task.app, project_path: task.project, window_id: '', thread_id: 'original-thread',
-              transport: 'opencode:backend', native_request_id: task_id };
-            assert.deepEqual(await checkpointClient.request('driver_checkpoint', checkpoint), { recorded: true });
-            await assert.rejects(checkpointClient.request('driver_checkpoint', checkpoint), { code: 'native_checkpoint_rejected' });
-          } finally { checkpointClient.close(); }
-          assert.equal(++executions, 1);
-          accepted = { ...identity, exact: true, thread_id: 'original-thread', native_request_id: task_id,
-            native_message_id: 'original-native-message', native_turn_id: 'original-native-turn' };
-          stoppedAt = performance.now();
-          child.kill('SIGKILL');
-          connection.end();
-        } else {
-          assert.equal(method, 'driver_observe');
-          assert.equal(task.thread_id, accepted.thread_id);
-          assert.equal(task.native_request_id, accepted.native_request_id);
-          assert.deepEqual(identity, Object.fromEntries(Object.keys(identity).map(k => [k, accepted[k]])));
-          observerCalls++;
-          reply({ ...accepted, state: observerCalls === 1 ? 'ACKNOWLEDGED' : 'COMPLETED' });
-        }
-      };
-      let frame = '';
-      connection.setEncoding('utf8');
-      connection.on('error', () => {});
-      function read(chunk) {
-        frame += chunk;
-        if (!frame.includes('\n')) return;
-        connection.off('data', read);
-        void receive(frame).catch(error => { observerError = error; connection.destroy(); });
+    const stdio = process.platform === 'win32';
+    let client, listener;
+    async function dispatch({ method, params }) {
+      const { authority, operation_id, attempt_id, task_id, task } = params;
+      const identity = { operation_id, attempt_id, task_id };
+      if (method === 'driver_execute') {
+        const checkpointClient = stdio ? client : await connectRustCore(socket);
+        try {
+          const checkpoint = { ...identity, authority: { ...authority, action: 'driver_checkpoint' },
+            app: task.app, project_path: task.project, window_id: '', thread_id: 'original-thread',
+            transport: 'opencode:backend', native_request_id: task_id };
+          assert.deepEqual(await checkpointClient.request('driver_checkpoint', checkpoint), { recorded: true });
+          await assert.rejects(checkpointClient.request('driver_checkpoint', checkpoint), { code: 'native_checkpoint_rejected' });
+        } finally { if (!stdio) checkpointClient.close(); }
+        assert.equal(++executions, 1);
+        accepted = { ...identity, exact: true, thread_id: 'original-thread', native_request_id: task_id,
+          native_message_id: 'original-native-message', native_turn_id: 'original-native-turn' };
+        stoppedAt = performance.now();
+        child.kill('SIGKILL');
+        return;
       }
-      connection.on('data', read);
-    });
-    listener.listen(driver);
-    await once(listener, 'listening');
-    await fs.chmod(driver, 0o600);
-    child = spawn(binary, ['--database', path.join(data, 'core.sqlite'), '--socket', socket, '--driver-socket', driver],
-      { stdio: ['ignore', 'ignore', 'pipe'] });
+      assert.equal(method, 'driver_observe');
+      assert.equal(task.thread_id, accepted.thread_id);
+      assert.equal(task.native_request_id, accepted.native_request_id);
+      assert.deepEqual(identity, Object.fromEntries(Object.keys(identity).map(k => [k, accepted[k]])));
+      observerCalls++;
+      return { ...accepted, state: observerCalls === 1 ? 'ACKNOWLEDGED' : 'COMPLETED' };
+    }
+    if (!stdio) {
+      listener = net.createServer(connection => {
+        let frame = '';
+        connection.setEncoding('utf8');
+        connection.on('error', () => {});
+        function read(chunk) {
+          frame += chunk;
+          if (!frame.includes('\n')) return;
+          connection.off('data', read);
+          const request = JSON.parse(frame);
+          void dispatch(request).then(result => connection.end(JSON.stringify({
+            id: request.id, schema_version: 1, result,
+          }) + '\n')).catch(error => { observerError = error; connection.destroy(); });
+        }
+        connection.on('data', read);
+      });
+      listener.listen(driver);
+      await once(listener, 'listening');
+      await fs.chmod(driver, 0o600);
+    }
+    child = spawn(binary, ['--database', path.join(data, 'core.sqlite'),
+      ...(stdio ? ['--transport', 'stdio'] : ['--socket', socket, '--driver-socket', driver])],
+    { stdio: stdio ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'ignore', 'pipe'] });
     const exited = once(child, 'exit');
-    let log = '', client;
+    let log = '';
     child.stderr.on('data', chunk => { log += chunk; });
     async function close() {
       client?.close();
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       await exited;
-      await new Promise(resolve => listener.close(resolve));
-      await fs.rm(driver, { force: true });
+      if (listener) {
+        await new Promise(resolve => listener.close(resolve));
+        await fs.rm(driver, { force: true });
+      }
     }
     try {
+      if (stdio) client = await connectRustStdio(child, async frame => {
+        try { return { result: await dispatch(frame) }; }
+        catch (error) { observerError = error; throw error; }
+      });
       const until = Date.now() + 4000;
       while (!client && Date.now() < until && child.exitCode === null && child.signalCode === null) {
         try { client = await connectRustCore(socket); }
