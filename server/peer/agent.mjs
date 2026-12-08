@@ -68,7 +68,7 @@ export async function invokeDirectPeer(_device, invocation, { signal, scope } = 
   catch (error) {
     const name = error instanceof PeerError ? error.message : 'peer_direct_result_unconfirmed';
     if ((invocation.tool === 'ra_control' || invocation.action === 'operation_status') && error.status !== 403)
-      return hubUnknown(invocation.params?.operation_id);
+      return hubUnknown(invocation.params?.operation_id, invocation);
     return hubPacket({ error: name });
   }
 }

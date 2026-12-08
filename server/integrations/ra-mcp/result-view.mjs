@@ -9,7 +9,7 @@ const pick = (row, keys) => Object.fromEntries(keys.filter(key => row[key] !== u
 const taskKeys = ['task_id', 'app', 'project', 'state', 'phase', 'retry_of', 'updated', 'waiting_reason', 'next_action',
   'recovery', 'setting_feedback', 'archived'];
 const statusKeys = [...taskKeys, 'project_scope', 'state_source', 'state_observed_at', 'approval_blocker', 'approval_response',
-  'cancel_requested', 'cancel_waiting', 'fresh', 'timed_out', 'output_preview', 'kernel_available'];
+  'cancel_requested', 'cancel_waiting', 'fresh', 'freshness_reason', 'suggested_wait_ms', 'timed_out', 'output_preview', 'kernel_available'];
 const receiptKeys = [...taskKeys, 'project_scope', 'sessionRoute', 'reason', 'approval_initialization',
   'approval_response', 'cancel_requested'];
 
@@ -76,13 +76,17 @@ export function presentReceipt(row, detail) {
     const { native_error, ...brief } = snapshot;
     snapshot = brief;
   }
+  const canResume = operation === 'transfer_file' && current_transfer &&
+    (current_transfer.state === 'PAUSED' || current_transfer.state === 'UNKNOWN' && Number.isSafeInteger(current_transfer.offset));
   return { ...base, ...(id && { task_id: id }), ...(snapshot !== undefined && { result: snapshot }),
     ...(current_task && { current_task: detail ? taskDetails(current_task) : taskView(current_task, statusKeys) }),
     ...(current_transfer && { current_transfer }),
     ...(observed_receipt && { observed_receipt }),
-    ...(displayed.state === 'UNKNOWN' && !snapshot?.next_action && { waiting_reason: 'operation_outcome_unconfirmed',
-      next_action: id ? 'get_task' : operation === 'send_message' && snapshot?.request_id === operation_id
-        ? 'operation_status' : 'review_unconfirmed_operation' }) };
+    ...(canResume ? { next_action: 'resume_transfer',
+      hint: 'Call manage_transfer with action=resume, the original transfer_id and a new client_request_id.' }
+      : displayed.state === 'UNKNOWN' && !snapshot?.next_action && { waiting_reason: 'operation_outcome_unconfirmed',
+        next_action: id ? 'get_task' : operation === 'send_message' && snapshot?.request_id === operation_id
+          ? 'operation_status' : 'review_unconfirmed_operation' }) };
 }
 
 export function presentResult(action, data, detail) {

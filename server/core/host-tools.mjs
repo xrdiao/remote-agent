@@ -48,11 +48,18 @@ function transferSnapshot(intent, status) {
 const transferTerminal = new Set(['COMPLETED', 'FAILED', 'CANCELLED']);
 
 function currentTransfer(row, status) {
-  if (status) return transferSnapshot(row.transfer_intent, status);
-  if (row.current_transfer) return row.current_transfer;
+  if (transferTerminal.has(row.current_transfer?.state)) return row.current_transfer;
   if (transferTerminal.has(row.result?.state)) return row.result;
+  if (status) return transferSnapshot(row.transfer_intent, status);
   if (!['STARTED', 'RUNNING', 'UNKNOWN'].includes(row.state)) return null;
   return transferSnapshot(row.transfer_intent, { id: row.id, state: 'UNKNOWN', error: 'transfer_checkpoint_unavailable' });
+}
+
+function projectTransferReceipt(row, status) {
+  const current_transfer = currentTransfer(row, status);
+  if (!current_transfer) return row;
+  const state = current_transfer.state === 'COMPLETED' ? 'SUCCEEDED' : current_transfer.state;
+  return { ...row, state, error: current_transfer.error, result: current_transfer, current_transfer };
 }
 
 function retainTransferResult(device, id, agentTransferStatus, completion) {
@@ -76,8 +83,7 @@ export async function transferOperationSnapshot(device, row) {
   const { id } = row;
   const status = agentTransferStatus({ device, id });
   if (!row.current_transfer && transferTerminal.has(status?.state)) retainTransferResult(device, id, agentTransferStatus);
-  const current_transfer = currentTransfer(row, status);
-  return { ...row, ...(current_transfer && { current_transfer }) };
+  return projectTransferReceipt(row, status);
 }
 
 async function mutating(device, name, args, action, options) {
@@ -156,8 +162,7 @@ async function exec(device, name, args, options, runCommand) {
           authorized: canContinue }));
       }, { ...options, transferIntent: prepared });
       if (['STARTED', 'RUNNING', 'UNKNOWN'].includes(row.state)) retain(row.id);
-      const current_transfer = currentTransfer(row, agentTransferStatus({ device, id: row.id }));
-      return { ...row, ...(current_transfer && { current_transfer }) };
+      return projectTransferReceipt(row, agentTransferStatus({ device, id: row.id }));
     }
     const original = await readOwnedOperation(device, args.transfer_id, operationOwner, controllerClient, 'transfer_file');
     const prepared = original.transfer_intent;

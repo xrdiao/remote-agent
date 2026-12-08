@@ -178,6 +178,23 @@ export function storedTaskView(row, archived = Boolean(row.archived)) {
   return archived ? archivedTask(row) : publicTask(row);
 }
 
+export function taskStatusView(row, task) {
+  if (settled.has(task.state)) {
+    const { fresh, ...terminal } = task;
+    return terminal;
+  }
+  if (task.fresh !== false) return task;
+  const freshness_reason = task.archived ? 'archived_snapshot'
+    : !row.native_message_id && !row.rust_native_checkpoint ? 'native_reference_unavailable'
+      : 'live_observation_unconfirmed';
+  if (task.next_action !== 'get_task') return { ...task, freshness_reason };
+  const next_action = task.state === 'UNKNOWN' ? 'review_unconfirmed_task'
+    : task.state === 'WAITING' && task.pending?.id && task.pending.native === true
+      ? 'review_pending_approval' : 'await_task_update';
+  return { ...task, freshness_reason, next_action,
+    ...(next_action === 'await_task_update' && { suggested_wait_ms: 5000 }) };
+}
+
 export function storedTaskOutput(row, if_version, archived = Boolean(row.archived)) {
   const { task_id } = row;
   const { app, state, updated, native_error } = row;

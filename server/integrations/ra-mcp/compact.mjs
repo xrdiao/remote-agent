@@ -297,8 +297,7 @@ async function pollTask(access, args, ms, signal, authorized, readTask, readStor
       await delay(Math.max(0, Math.min(timing('task_long_poll_read'), deadline - performance.now())), null, { signal: stop });
     }
     recheck();
-    return { ...(snapshot || await readStoredTask()),
-      timed_out: true, ...(snapshot ? {} : { fresh: false }) };
+    return { ...(snapshot || await readStoredTask()), timed_out: true };
   } finally {
     controller.abort();
     waiterCount--;
@@ -781,6 +780,8 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (!authorized()) fail('device_pairing_revoked');
     const options = { compact: true, publicCall: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
       controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall, authorizeBackground, pairedAuthority };
+    if (taskPort?.dispatchSlots && ['get_host_resources', 'list_cluster_overview', 'list_app_capabilities'].includes(action))
+      options.dispatchSlots = app => taskPort.dispatchSlots(access, app, options);
     if (!rust && action === 'operation_status' && clientRequestId !== undefined) {
       if (!isReceiptAction(args.action) || !access.client) fail('invalid_receipt_reference');
       args.operation_id = await lookupOperationId(access, args.action, clientRequestId);
@@ -843,7 +844,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
           ...(project_path !== undefined && { project_path: params.project_path }), thread_id, view: 'settings', kind } } };
       }
     }
-    if (result.state === 'UNKNOWN')
+    if (result.state === 'UNKNOWN' && response.next_action !== 'resume_transfer')
       response.next_call = { name: 'ra_read', arguments: { action: 'operation_status', params: { action, client_request_id: clientRequestId } } };
     return toolResult(response, failed);
   } catch (error) {
@@ -862,14 +863,13 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     } else if (obj(envelope?.params) && ['task_cursor_stale', 'session_cursor_stale', 'history_cursor_expired', 'native_history_cursor_invalid'].includes(code)) {
       const { cursor, before, ...filters } = envelope.params;
       next_call = nextCall('ra_read', envelope.action, filters);
-    } else if (envelope?.action === 'operation_status' && lostBinding) {
-      next_call = nextCall('ra_read', 'operation_status', envelope.params);
     }
     if (code === 'kernel_unavailable' && error.retry === 'query_original' && envelope?.params?.client_request_id)
       next_call = nextCall('ra_read', 'operation_status', { action: envelope.action, client_request_id: envelope.params.client_request_id });
     return toolResult({ error: code, ...(code === 'kernel_unavailable' && { retry: error.retry || 'same_request' }),
       ...(phoneBlockReasons.has(code) ? { state: 'BLOCKED' } : {}),
-      ...(lostBinding && { state: 'UNKNOWN', hint: 'No original receipt was found for this connection, action and request ID. This does not establish whether the action ran.' }),
+      ...(lostBinding && { state: 'UNKNOWN', next_action: 'review_unconfirmed_operation',
+        hint: 'Check the original connection and request ID, then verify the outcome before issuing another write.' }),
       ...(operationId ? { operation_id: operationId } : {}),
       ...(hint && { hint }),
       ...(next_call && { next_call }),

@@ -491,8 +491,13 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     const recovered = await invoke({ computer_id: dst.id, tool: 'ra_read', action: 'operation_status',
       params: { action: 'transfer_file', client_request_id: params.client_request_id } });
     assert.equal(recovered.operation_id, receivedAtBridge.operation_id, JSON.stringify(recovered));
-    assert.equal(recovered.state, receivedAtBridge.state);
     const done = recovered;
+    t.diagnostic(JSON.stringify({ transfer_receipt_bytes: Buffer.byteLength(JSON.stringify(done)), state: done.state,
+      result: { state: done.result?.state, offset: done.result?.offset }, current: done.current_transfer?.state }));
+    assert.equal(done.state, 'SUCCEEDED');
+    assert.equal(done.result.state, 'COMPLETED');
+    assert.equal(done.result.offset, small.length);
+    assert.equal(done.result.sha256, sha(small));
     assert.equal(done.current_transfer.state, 'COMPLETED');
     assert.equal(done.current_transfer.sha256, sha(small));
     assert.equal(done.current_transfer.total, small.length);
@@ -536,7 +541,9 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     assert.equal(handoff.computer_id, dst.id);
     const ticket = { receipt_ticket: handoff.receipt_ticket };
     const query = { computer_id: dst.id, tool: 'ra_read', action: 'operation_status', params: ticket };
-    assert.equal((await invoke(query)).state, 'UNKNOWN');
+    const beforeWrite = await invoke(query);
+    assert.equal(beforeWrite.state, 'UNKNOWN');
+    assert.equal(beforeWrite.next_call, undefined);
     const id = await dropDirectResponse(local, command);
     const ordinary = await invoke({ ...query, params: { action: 'run_command', client_request_id: requestId } });
     assert.equal(ordinary.state, 'UNKNOWN');
@@ -654,7 +661,10 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
       assert.equal(stopped.result.state, 'CANCELLED');
       assert.equal((await direct('manage_transfer', { ...prepare_write, client_request_id }, 'ra_control')).operation_id, stopped.operation_id);
       assert.equal((await direct('operation_status', { receipt_ticket: tickets.receipt_ticket })).operation_id, stopped.operation_id);
-      assert.equal((await direct('operation_status', { operation_id: transfer_id })).current_transfer.state, 'CANCELLED');
+      const cancelled = await direct('operation_status', { operation_id: transfer_id });
+      assert.equal(cancelled.state, 'CANCELLED');
+      assert.equal(cancelled.result.state, 'CANCELLED');
+      assert.equal(cancelled.current_transfer.state, 'CANCELLED');
       assert.equal(fs.existsSync(targetFile('portable-cancel.dat')), false);
     } finally { await source.call('releasePacket'); }
   });
@@ -671,9 +681,11 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     await source.stop();
     const paused = await until(async () => {
       const row = await direct('operation_status', { operation_id: transfer_id });
-      return row.current_transfer?.state === 'PAUSED' && row.current_transfer;
+      return row.current_transfer?.state === 'PAUSED' && row;
     }, 'original transfer paused');
-    assert.equal(paused.offset, 8 * MiB);
+    assert.equal(paused.state, 'PAUSED');
+    assert.equal(paused.next_action, 'resume_transfer');
+    assert.equal(paused.result.offset, 8 * MiB);
     assert.equal(fs.existsSync(targetFile('portable-resume.dat')), false);
     source = childRelay(t, sourceHome);
     await connect(source);

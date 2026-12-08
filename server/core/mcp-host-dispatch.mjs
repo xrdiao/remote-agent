@@ -143,7 +143,7 @@ async function exec(device,name,args,options) {
     const action = { settings: 'read_setting', queue: 'read_queue', actions: 'session_actions' }[view];
     return controlNativeSession(device, { ...args, action }, { scope: 'ra:read', allowSession: workspaceAllowsSession });
   }
-  if(name==='get_host_resources')return getHostResources(device,args);
+  if (name === 'get_host_resources') return getHostResources(device, args, options);
   if(name==='list_cluster_overview')return listClusterOverview(device,options);
   if (name === 'read_task_diagnostics') {
     try { return readTaskDiagnostics(device.id, args); }
@@ -164,13 +164,14 @@ async function exec(device,name,args,options) {
     const { detail, app, include_sessions = false } = args;
     const catalog = await discoverNativeApps(device.id, workspaceAllowsSession, undefined, app ? [app] : undefined,
       { view: detail ? 'detail' : 'summary', includeSessions: include_sessions, signal: options?.signal });
-    const { capacity } = listDispatchCapacity(device, app, { summary: true });
+    const capacity = options?.dispatchSlots ? await options.dispatchSlots(app)
+      : listDispatchCapacity(device, app, { summary: true }).capacity;
     for (const slots of capacity) {
       const entry = catalog.apps[slots.app];
       if (!entry) continue;
       const { ready, can_create_task: supported } = agentReadiness(entry);
       const dispatchable = ready === false || supported === false ? false
-        : ready === true && supported === true && slots.complete && Number.isInteger(slots.remaining_slots)
+        : ready === true && supported === true && (slots.caller_complete ?? slots.complete) && Number.isInteger(slots.remaining_slots)
           ? slots.remaining_slots > 0 : null;
       const { app: _app, ...counts } = slots;
       entry.dispatch = { ...counts, dispatchable };

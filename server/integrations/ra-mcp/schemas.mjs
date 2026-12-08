@@ -38,7 +38,7 @@ const versionCondition = { type: 'string', pattern: '^[a-f0-9]{64}$', descriptio
 const taskListInput = {
   if_version: versionCondition,
   detail,
-  order: { type: 'string', enum: ['ledger', 'attention'], default: 'attention', description: 'Attention puts native waiting and active work ahead of unresolved UNKNOWN records. Keep the same order when paging.' },
+  order: { type: 'string', enum: ['ledger', 'attention'], default: 'attention', description: 'Attention shows current work and skips historical UNKNOWN tasks. Use state=UNKNOWN or ledger order to review history. Keep the same order when paging.' },
   app: sess.app,
   project_path: text(2048), project_match: projectMatch,
   include_capacity: { type: 'boolean', default: true },

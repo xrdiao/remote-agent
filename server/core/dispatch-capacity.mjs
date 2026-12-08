@@ -180,6 +180,12 @@ export function signalDispatchTerminal(app, threadId, windowId) {
   if (threadId) reconcileDispatchClaims({ app, threadId, windowId }).catch(() => {});
 }
 
+export function publicDispatchSlots({ app, limit, hostInUse, hostComplete, inUse, available, complete }) {
+  return { app, limit, in_use: hostInUse, complete: hostComplete,
+    capacity_scope: 'host_app', limit_scope: 'device_app', caller_in_use: inUse,
+    remaining_slots: available, caller_complete: complete };
+}
+
 export function listDispatchCapacity(device, app, { summary = false } = {}) {
   const scoped = row => row.owner === device.id
     && (!row.project || workspaceAllowsSession({ workspace: row.project }));

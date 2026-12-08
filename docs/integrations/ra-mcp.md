@@ -212,9 +212,9 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 
 | 查询目的 | 默认结果与详细证据 |
 | --- | --- |
-| 提交或恢复原操作 | `operation_id`、`operation`、操作 `state` 和适用的 `task_id`。历史任务快照在 `result`，任务 ID 只在外层。`operation_status.current_task` 提供已确认关联的授权账本快照，`fresh:false`，原生核验用 `get_task` |
+| 提交或恢复原操作 | `operation_id`、`operation`、操作 `state` 和适用的 `task_id`。历史任务快照在 `result`，任务 ID 只在外层。`operation_status.current_task` 提供已确认关联的授权账本快照，原生核验用 `get_task` |
 | 当前任务与原生请求 | `get_task` 返回当前状态、观察时间、任务／会话和 pending；终态带最多 1536 UTF-8 字节的 `output_preview`，含输出版本、截断和存储上限标记。用实际输出核对业务目标。`detail:true` 读取针对执行判断的会话、模型和原生身份详情 |
-| 恢复多项工作 | `list_tasks` 合用任务摘要和席位数，默认 attention 顺序与 10 条分页。可用 `include_capacity:false` 省略席位。可传 `order:"ledger"` 使用台账顺序。分页保持配对身份、过滤条件、页大小和顺序；`task_cursor_stale` 时重新读第一页 |
+| 恢复多项工作 | `list_tasks` 默认使用 attention 顺序，每页最多 10 条。历史 UNKNOWN 通过 `state:"UNKNOWN"` 或 `order:"ledger"` 查询。可用 `include_capacity:false` 省略席位。分页保持配对身份、过滤条件、页大小和顺序，遇到 `task_cursor_stale` 时重新读第一页 |
 | 原生历史与已存输出 | `read_session` 默认返回消息页及分页边界，`detail:true` 额外提供原生摘要。已完成且两段内容相同的任务输出保留 `output` |
 | 席位与可执行性 | `list_app_capabilities(app)` 返回原生 readiness 与 `dispatch.remaining_slots`，`list_tasks` 可同时读任务及席位 |
 | 原生执行证据 | `get_task(detail:true)` 读取会话、消息、turn、模型证据与有限原生错误说明 |
@@ -277,16 +277,20 @@ MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序�
 
 同一 ID 携带不同参数时返回 MCP 工具错误 `isError: true`，JSON 文本中的业务码为 `operation_id_conflict`。原操作与回执仍可用。上层客户端若只显示通用错误，可查询原操作 ID 核对回执。
 
-`UNKNOWN` 表示副作用尚未确认。以原 `task_id` 调用 `get_task` 获取任务证据，或从 `operation_status` 读取原操作和对应的任务、原生发送或传输观察。观察不启动、重发或取消操作。原生证据不足会保留 UNKNOWN。
+`UNKNOWN` 表示副作用尚未确认。使用写回执的 `next_call` 读取原操作，或用原 `task_id` 查看任务证据。收到 `review_unconfirmed_operation` 时核对原连接、请求身份和实际效果，再决定是否有依据执行新操作。原生证据不足会保留 UNKNOWN。
+
+传输完成时，`operation_status.state` 为 `SUCCEEDED`，`result.state` 为 `COMPLETED`，并附已确认的 `offset` 和 `sha256`。失败或取消在这两层均给出对应终态。传输中断并保留检查点时，`PAUSED` 回执给出原 `transfer_id` 和已确认偏移。用 `manage_transfer` 的 `resume` 动作和新的稳定请求 ID 续传同一文件。
 
 自动派发容量按目标电脑和软件（app）配置。同一电脑的 MCP 和 Fusion 跨项目共享该软件的容量，Codex、Cursor、Devin、OpenCode 分别默认 3。使用 `dispatchConcurrencyByApp` 逐软件配置，例如 `{"codex": 3, "cursor": 3, "devin": 3}`。已有的 `dispatchConcurrency` 用作未单独配置软件的默认值。各软件独立准入，显式原生续接沿用原语义，已进入 RA 台账的续接占用计入该软件。
 
 具备持久派发授权时，`submit_task` 或 `retry_task` 通过原调度器进入自动派发与补位。席位满时已授权的等待任务保持 `QUEUED`，并附 `await_automatic_dispatch`。实际执行前复核原设备、OAuth 客户端、项目和原生目标。原生审批由对应软件处理。
 确认原任务 `FAILED` 或 `CANCELLED` 后，使用 `retry_task`、原任务 ID 和新的稳定请求 ID 授权一次新尝试。新任务记录 `retry_of`，在当前授权下提交或排队。不能持久等待且尚未提交的情况保留确定的准入结果。历史已准备任务可查询及取消。原任务 `UNKNOWN` 时继续沿原身份观察。
 
-`list_tasks` 的 `matched` 与 `counts` 按当前授权设备、过滤器和热台账统计，覆盖分页前的匹配任务。`active` 只含台账中正在执行或原生等待的任务。原生队列、等待派发、未启动、派发中、UNKNOWN 与终态分别计数。真实跨项目占用按软件读取 `capacity`，作用域为 `host_app`。
+`list_tasks` 的 `matched` 与 `counts` 按当前授权设备和过滤条件统计，覆盖分页前的台账记录。`active` 仅统计该设备正在执行或等待原生确认的任务。默认 attention 页略过超过一天未写入的 UNKNOWN，当前页条数可能低于 `limit`。归档任务可以用原 `task_id` 查询。沿 `next_cursor` 翻页可继续读取后面的当前任务。
 
-任务的 `updated` 是台账写入时间。列表的 `observed_at` 是此次台账查询时刻，详情的 `index_loaded_at` 记录索引首次加载时刻。`state_source:"native_observation"` 和 `state_observed_at` 表示这次读取获得了可关联的原生观察，详情的 `fresh` 只描述该次原生观察。审批或提问先用 `get_task` 查原请求。调用回执保留原 `operation_id` 与 `task_id`，原生线程、消息、轮次和详细失败记录可用 `detail:true` 读取。
+`list_tasks`、`list_app_capabilities` 和 `list_cluster_overview` 从同一 Rust 调度快照取得席位统计。`in_use` 是整机按应用去重的占用，`caller_in_use`、`limit` 和 `remaining_slots` 属于当前配对设备与应用，包含共享席位。跨设备占用可能大于单设备限额。拓扑的 `available` 同样表示该节点查询身份可用的设备席位。
+
+任务的 `updated` 是台账写入时间。列表的 `observed_at` 是此次台账查询时刻，详情的 `index_loaded_at` 记录索引首次加载时刻。`state_source:"native_observation"` 和 `state_observed_at` 表示这次读取获得了可关联的原生观察，详情的 `fresh` 只描述该次原生观察。终态直接返回已确认的台账结果。非终态如果本次读取缺少实时凭据，`fresh:false` 附带 `freshness_reason`。收到 `await_task_update` 时可等待任务事件，或按返回的 `suggested_wait_ms` 再确认。收到 `review_pending_approval` 时检查原审批或提问。调用回执保留原 `operation_id` 与 `task_id`，原生线程、消息、轮次和详细失败记录可用 `detail:true` 读取。
 
 `UNKNOWN` 的 `recovery.stale` 表示原记录至少一天没有写入。`native_check_possible` 表示有足够身份/回执线索来尝试原生对账，结论取决于真实结果。`unavailable`、缺失绑定或归档记录保留原状态，优先阅读既有记录。页查询和陈旧程度不会修改任务状态。
 

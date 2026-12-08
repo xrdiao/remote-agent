@@ -49,7 +49,7 @@ export function readPairedCluster(device, local, readLocal, { pairedHub, ...opti
     .filter(row => row.computer_id !== local.computer_id && row.peer_scope?.split(' ').includes('ra:read'));
   return collectClusterNodes([local, ...peers], async (computer_id, signal) => {
     const params = {};
-    return computer_id === local.computer_id ? readLocal(device, params)
+    return computer_id === local.computer_id ? readLocal(device, params, options)
       : unpackResourcePacket(await pairedHub.invokePeer(device, { computer_id, tool: 'ra_read', action: 'get_host_resources', params }, { signal }));
   }, options);
 }

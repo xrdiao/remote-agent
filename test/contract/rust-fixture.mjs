@@ -8,7 +8,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createFixture as createSeededFixture } from './seeded-fixture.mjs';
 
-export function createFixture({ capacity = 2, driverRequest, extended = false, fixtureHome, phaseFences = false, cancelConfirmationMs = 10_000, transport = process.env.RA_CONTRACT_TRANSPORT || (process.platform === "win32" ? "stdio" : "socket") } = {}) {
+export function createFixture({ capacity = 2, driverRequest, extended = false, fixtureHome, historicalUnknown = false, phaseFences = false, cancelConfirmationMs = 10_000, transport = process.env.RA_CONTRACT_TRANSPORT || (process.platform === "win32" ? "stdio" : "socket") } = {}) {
   const binary = process.env.RA_RUST_CORE_BIN;
   if (!binary) throw Error('RA_RUST_CORE_BIN is required for the external contract adapter');
   let executions = 0;
@@ -101,5 +101,5 @@ export function createFixture({ capacity = 2, driverRequest, extended = false, f
       if (listener) await new Promise(resolve => listener.close(resolve));
       throw error;
     }
-  }, { extended, fixtureHome });
+  }, { extended, fixtureHome, historicalUnknown });
 }

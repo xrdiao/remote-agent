@@ -6,7 +6,8 @@ import { rustHostJournal } from './rust-host-journal.mjs';
 import { IS_WIN, localFilePath } from '../../lib/platform.mjs';
 import { windowsProjectPath } from '../../lib/platform/windows.mjs';
 import { peerWorkspaceScope, workspaceAllowsSession } from '../agent/task-workspace.mjs';
-import { outputPreview, storedTaskOutput, storedTaskView } from './task-projection.mjs';
+import { outputPreview, storedTaskOutput, storedTaskView, taskStatusView, unknownRecovery } from './task-projection.mjs';
+import { publicDispatchSlots } from './dispatch-capacity.mjs';
 
 const actions = new Set(['submit_task','get_task','list_tasks','read_task_output','operation_status',
   'approve_task','cancel_task','retry_task']);
@@ -16,8 +17,10 @@ const taskProjectAllowed = project => workspaceAllowsSession({ workspace: projec
 
 function projectTask(row, preview = false, allowsProject = taskProjectAllowed) {
   if (!allowsProject(row?.project)) throw Error('task_not_found');
-  const task = storedTaskView(row);
-  if (!preview || !['COMPLETED','FAILED','CANCELLED'].includes(task.state)) return task;
+  const stored = storedTaskView(row);
+  if (!preview) return stored;
+  const task = taskStatusView(row, stored);
+  if (!['COMPLETED','FAILED','CANCELLED'].includes(task.state)) return task;
   const output_preview = outputPreview(storedTaskOutput(row));
   const complete = output_preview.available && !output_preview.truncated && !output_preview.stored_at_limit;
   return { ...task, output_preview, ...(task.next_action === 'verify_task_output' &&
@@ -73,6 +76,10 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
 
   return {
     handles(action) { return actions.has(action); },
+    async dispatchSlots(access, app, options) {
+      const { capacity } = await request(access, 'capacity_snapshot', { app, host_view: true }, options);
+      return capacity.map(publicDispatchSlots);
+    },
     receiptBinding(access, action, clientRequestId, options) {
       return request(access, 'receipt_binding', { action, client_request_id: clientRequestId }, options);
     },
@@ -88,21 +95,30 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
         await readRow(access, input.task_id, options, false), input.if_version);
       if (action === 'list_tasks') {
         const { state, include_capacity, ...filters } = input;
-        const { tasks, ...page } = await request(access, action, {
+        const query = {
           ...filters, ...(filters.project_path && { project_path: IS_WIN
             ? windowsProjectPath(filters.project_path) || filters.project_path : localFilePath(filters.project_path) }),
           order: filters.order ?? 'attention', legacy_state: state, include_capacity: include_capacity !== false, mcp_v3: true,
-        }, options);
-        const { capacity, ...rest } = page;
-        const capacityView = capacity && { capacity_kind: 'dispatch_slots', capacity_scope: 'host_app',
-          capacity: capacity.map(row => ({ app: row.app, limit: row.limit, in_use: row.inUse, remaining_slots: row.available,
-            complete: row.complete, unknown_in_use: false, observed_at: page.observed_at })) };
+        };
+        const currentOnly = !state && query.order === 'attention';
+        let tasks, capacity, rest;
+        do {
+          ({ tasks, capacity, ...rest } = await request(access, action, query, options));
+          if (currentOnly) tasks = tasks.filter(row => row.state !== 'UNKNOWN'
+            || !row.archived && !unknownRecovery(row).stale);
+          query.cursor = rest.next_cursor;
+        } while (currentOnly && tasks.length === 0 && query.cursor);
+        const capacityView = capacity && {
+          capacity_kind: 'dispatch_slots', capacity_scope: 'host_app',
+          capacity: capacity.map(row => ({ ...publicDispatchSlots(row), observed_at: rest.observed_at })),
+        };
         const projects = new Map();
         const allowsProject = project => {
           if (!projects.has(project)) projects.set(project, taskProjectAllowed(project));
           return projects.get(project);
         };
-        return { ...rest, ...capacityView, tasks: tasks.map(row => projectTask(row, false, allowsProject)) };
+        return { ...rest, task_view: currentOnly ? 'current_attention' : 'ledger',
+          ...capacityView, tasks: tasks.map(row => projectTask(row, false, allowsProject)) };
       }
       if (action === 'operation_status') {
         const { action: name, operation_id, client_request_id } = input;
