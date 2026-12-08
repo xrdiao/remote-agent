@@ -82,8 +82,8 @@ function toolDefinitions(topology, includeEvents = false, includePhones = topolo
       && (topology === 'hub' || process.platform === 'linux' || !transferActions.has(action)));
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
     const summary = readOnlyHint
-      ? 'read_file(path) returns sha256; grep_files(path,pattern); get_task(task_id) returns status and output preview; operation_status(operation_id or action+client_request_id) recovers a receipt. list_tasks filters by project_path, app and state. Query list_app_capabilities(app) for readiness and slots. describe(action) for details.'
-      : 'Writes require client_request_id. patch_file(path,old_text,new_text,expected_sha256) and save_file use the hash from read_file. create_file(path,content) is exclusive. run_command(cwd,command) gets output. submit_task(prompt,app,project_path) submits, or use continue_task_id in place of app and project_path. approve_task(task_id,request_id,kind,decision or answers_json). transfer_file(source_computer_id,source_path,destination_path) copies to this target. Recover uncertain writes by original ID.';
+      ? 'read_file(path) returns sha256; grep_files(path,pattern); get_task(task_id) returns status and output preview. operation_status(operation_id or action+client_request_id) recovers a receipt. list_tasks and list_sessions use limit and cursor. list_files(path,limit) lists a directory. Query list_app_capabilities(app) for readiness and slots. describe(action) for details.'
+      : 'Writes require client_request_id. patch_file(path,old_text,new_text,expected_sha256) and save_file use the hash from read_file. create_file(path,content) is exclusive. run_command(cwd,command) gets output. open_terminal(cwd) and send_terminal(terminal_id,command) use an interactive shell. submit_task(prompt,app,project_path) submits, or use continue_task_id in place of app and project_path. approve_task(task_id,request_id,kind,decision or answers_json). transfer_file(source_computer_id,source_path,destination_path) copies to this target. Recover uncertain writes by original ID.';
     return {
       name: readOnlyHint ? 'ra_read' : 'ra_control',
       description: addressing[topology].guidance + ' ' + (hostActions
@@ -172,9 +172,9 @@ const quickExamples = {
     params: { app: 'codex', project_path: '<project path>', thread_id: '<thread_id>', kind: 'fast',
       value: '<native value>', client_request_id: '<new stable request ID>' } }],
   submit_task: [
-    { goal: 'Submit new work or reuse a matching idle session', params: { app: 'codex', project_path: '<project path>',
+    { goal: 'Submit work', params: { app: 'codex', project_path: '<project path>',
       prompt: '<goal and acceptance>', client_request_id: '<new stable request ID>' } },
-    { goal: 'Continue the session linked to an owned task', params: { continue_task_id: '<task ID>',
+    { goal: 'Continue an owned task', params: { continue_task_id: '<task ID>',
       prompt: '<next goal>', client_request_id: '<new stable request ID>' } },
   ],
   update_event_subscription: [
@@ -200,6 +200,7 @@ function surfaceDescriptions(tools, allowed = () => true) {
 
 function describeContract(actions, tools) {
   const names = new Set(actions.map(entry => entry.action));
+  names.add('describe');
   const inputSchema = { type: 'object', additionalProperties: false, required: [], properties: {
     action: { type: 'string', enum: [...names] },
     detail: { type: 'boolean', description: 'Include the exact schema for the selected action.' },
@@ -208,7 +209,8 @@ function describeContract(actions, tools) {
     goal: goal ?? addressingForTools(tools).devicesGoal,
     tool: byAction.get(action).annotations.readOnlyHint ? 'ra_read' : 'ra_control', action, ...(params && { params }),
   }));
-  return { action: 'describe', readOnlyHint: true, inputSchema, guidance: mcpGuidance(tools), quick_start };
+  return { action: 'describe', description: 'Read the action guide or describe one action.', readOnlyHint: true,
+    inputSchema, guidance: mcpGuidance(tools), quick_start };
 }
 
 export function catalogActionDescriptions(tools) {
@@ -225,10 +227,20 @@ export function catalogForTools(tools) {
   return catalogCache.get(tools);
 }
 
+const ruleKeys = ['type', 'enum', 'minimum', 'maximum', 'default', 'minLength', 'maxLength', 'pattern'];
+function fieldRules(schema, fields, keys = ruleKeys) {
+  return Object.fromEntries(fields.filter(key => Object.hasOwn(schema.properties, key)).flatMap(key => {
+    const property = schema.properties[key];
+    const rules = keys.filter(rule => Object.hasOwn(property, rule)).map(rule => [rule, property[rule]]);
+    return rules.length ? [[key, Object.fromEntries(rules)]] : [];
+  }));
+}
+
 export function describeActions(params, tools, allowed, extra = {}) {
   const actions = surfaceDescriptions(tools, allowed);
   const catalog = catalogForTools(tools);
-  const { inputSchema, guidance, quick_start } = describeContract(actions, tools);
+  const { guidance, quick_start, ...describe } = describeContract(actions, tools);
+  const { inputSchema } = describe;
   try {
     parameterError(inputSchema, params);
     validateDetail(params);
@@ -236,18 +248,25 @@ export function describeActions(params, tools, allowed, extra = {}) {
       if (params.detail) fail('missing_required_argument', ['action']);
       return toolResult({ guidance, catalog, quick_start, ...extra });
     }
-    const entry = actions.find(row => row.action === params.action);
+    const entry = params.action === 'describe' ? describe : actions.find(row => row.action === params.action);
     if (!entry) fail('unknown_action', ['action']);
-    if (params.detail) return toolResult({ ...entry, catalog });
+    const schema = entry.inputSchema;
+    const required = schema.required;
+    const fields = Object.keys(schema.properties);
+    const optional = fields.filter(field => !required.includes(field));
+    const tool = entry.readOnlyHint ? 'ra_read' : 'ra_control';
+    const summary = { action: entry.action, description: entry.description, required, optional, tool, catalog };
+    if (params.detail) return toolResult({ ...entry, ...summary });
     const recipe = quick_start.find(row => row.action === entry.action);
     const examples = quickExamples[entry.action] ?? (recipe ? [{ goal: recipe.goal, params: recipe.params ?? {} }] : undefined);
-    return toolResult({ action: entry.action, description: entry.description,
-      ...(examples ? { examples } : { required: entry.inputSchema.required, optional: Object.keys(entry.inputSchema.properties)
-        .filter(field => !entry.inputSchema.required.includes(field)) }),
-      tool: entry.readOnlyHint ? 'ra_read' : 'ra_control', catalog });
+    const { oneOf, anyOf, allOf } = schema;
+    return toolResult({ ...summary, fields: fieldRules(schema, fields, ['enum', 'minimum', 'maximum', 'default']),
+      ...((oneOf || anyOf || allOf) && { conditions: { oneOf, anyOf, allOf } }),
+      ...(examples && { examples }) });
   } catch (error) {
-    return toolResult({ error: publicErrorCode(error), action: 'describe',
-      ...(error.fields && { fields: error.fields }), ...error[feedback] }, true);
+    const code = publicErrorCode(error);
+    return toolResult({ error: code, action: 'describe',
+      ...parameterFeedback(error, code, 'describe', inputSchema, params) }, true);
   }
 }
 const active = task => ['RUNNING', 'ACKNOWLEDGED', 'STARTING', 'CREATED', 'SUBMITTING'].includes(task.state)
@@ -382,13 +401,15 @@ function parameterFeedback(error, code, action, inputSchema, params) {
   const session = (parameterProblem || sessionAddressErrors.has(code) || code === 'native_setting_not_available')
     && inputSchema && sessionParameterFeedback(action, params, code, inputSchema);
   const recipe = parameterProblem && inputSchema && !session?.example && quickCalls.find(([, candidate]) => candidate === action);
+  const rules = inputSchema && fieldRules(inputSchema, [...new Set([...fields, ...inputSchema.required.filter(key => !Object.hasOwn(params ?? {}, key))])]);
   return {
     ...(fields.length ? { fields } : {}),
     ...((code === 'missing_required_argument' || code === 'client_request_id_required') && { missing_fields: fields }),
     ...error[feedback],
-    ...(inputSchema && parameterProblem && { action }),
+    ...(inputSchema && parameterProblem && { ...(action && { action }),
+      required_fields: inputSchema.required, allowed_fields: Object.keys(inputSchema.properties),
+      ...(Object.keys(rules).length && { field_rules: rules }) }),
     ...(recipe?.[2] && { example: { action, params: recipe[2] } }),
-    ...(parameterProblem && !recipe && !session?.example && inputSchema && { next_action: 'describe', action }),
     ...session,
   };
 }
@@ -500,6 +521,8 @@ function candidateReferences(code, candidates) {
 const workspaceFileActions = new Set(['list_files', 'read_file', 'grep_files', 'create_file', 'save_file', 'patch_file']);
 const filePathErrors = new Set(['invalid_path', 'relative_path_required', 'workspace_escape', 'path_not_found']);
 function workspaceHint(action, code) {
+  if (action === 'create_file' && code === 'parent_not_found')
+    return { hint: 'The parent directory is missing. Use an existing directory or create the parent before retrying with a new client_request_id.' };
   if (workspaceFileActions.has(action) && filePathErrors.has(code))
     return { hint: 'Use a path within the root returned by list_devices, either absolute or relative to that root. . selects the root directory.' };
   if (['open_terminal', 'run_command'].includes(action) && ['invalid_cwd', 'invalid_terminal_directory', 'path_not_found'].includes(code))
@@ -849,6 +872,8 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     return toolResult(response, failed);
   } catch (error) {
     const code = signal?.aborted ? 'request_cancelled' : publicErrorCode(error);
+    const topLevel = !inputSchema || error[feedback]?.field_scope === 'arguments';
+    const envelopeSchema = describedTools.find(tool => tool.name === name)?.inputSchema;
     if (name === 'ra_control' && !mayHaveReserved && !signal?.aborted) onPreflightRejected?.();
     const operationId = id || (code === 'operation_id_conflict' ? error.operationId : undefined);
     const lostBinding = envelope?.action === 'operation_status' && code === 'operation_not_found';
@@ -880,6 +905,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
         ? { hint: 'Restart from the first page without cursor; keep the intended filters.' } : {}),
       ...(code === 'session_not_found_or_remote' && def?.name === 'read_session'
         ? { hint: 'Verify the native address on this computer. If the application no longer exposes the session, use read_task_output with the original task_id.' } : {}),
-      ...(!mayHaveReserved && parameterFeedback(error, code, def?.name, inputSchema, envelope?.params)) }, true);
+      ...(!mayHaveReserved && parameterFeedback(error, code, def?.name,
+        topLevel ? envelopeSchema : inputSchema, topLevel ? envelope : envelope?.params)) }, true);
   }
 }

@@ -110,7 +110,7 @@ node server/hub/main.mjs code admin
 | `ra_read` 的调用 | 返回内容 |
 | --- | --- |
 | `{action:"describe"}` | 使用说明、当前目录信息和常用动作示例 |
-| `{action:"describe",params:{action:"submit_task"}}` | 该动作的说明及可直接填参的示例。无示例的动作列出必填和选填字段 |
+| `{action:"describe",params:{action:"submit_task"}}` | 该动作的说明、`required`、`optional`、字段约束及可用示例 |
 | `{action:"describe",params:{action:"submit_task",detail:true}}` | 单个动作的完整参数 schema |
 | MCP `tools/list` | 当前授权范围内双入口与全部可用动作名 |
 
@@ -127,6 +127,10 @@ Hub MCP 同样在顶层指定目标。Hub 的 `list_devices`、`list_cluster_ove
 参数错误返回业务码和需修正的字段，并可附 `fields`、`field_scope`、`unknown_field_count` 和 `example`。字段名经过限制，示例使用固定占位值。已知动作选错双工具时可附 `correct_tool` 和所需的 `required_scope`，这些提示不赋予权限。路径错误指向目标配对根，按原授权边界修正路径。
 
 经现有配对授权的 Codex 后台会话可在首个 MCP 请求时连接本机 app-server。若桌面正在持有该线程，后台入口返回 `codex_backend_native_owner`，应沿授权目录核对原生所有者，等待持有连接释放后再继续后台写入。
+
+参数错误会附 `required_fields`、`allowed_fields` 和适用的 `field_rules`。可据此直接修改原请求。条件必填项在 `describe` 的 `conditions` 里列出。
+
+`list_files` 的 `limit` 默认 128，可指定 1–512。如果 `create_file` 返回 `parent_not_found`，请先准备父目录或改用一个现有目录。成功打开的 `open_terminal` 回执包含 `terminal_id` 和终端的 `pid`、`cwd`、`cols`、`rows`。
 
 ## 协议版本与工具列表刷新
 
@@ -214,7 +218,7 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 | --- | --- |
 | 提交或恢复原操作 | `operation_id`、`operation`、操作 `state` 和适用的 `task_id`。历史任务快照在 `result`，任务 ID 只在外层。`operation_status.current_task` 提供已确认关联的授权账本快照，原生核验用 `get_task` |
 | 当前任务与原生请求 | `get_task` 返回当前状态、观察时间、任务／会话和 pending；终态带最多 1536 UTF-8 字节的 `output_preview`，含输出版本、截断和存储上限标记。用实际输出核对业务目标。`detail:true` 读取针对执行判断的会话、模型和原生身份详情 |
-| 恢复多项工作 | `list_tasks` 默认使用 attention 顺序，每页最多 10 条。历史 UNKNOWN 通过 `state:"UNKNOWN"` 或 `order:"ledger"` 查询。可用 `include_capacity:false` 省略席位。分页保持配对身份、过滤条件、页大小和顺序，遇到 `task_cursor_stale` 时重新读第一页 |
+| 恢复多项工作 | `list_tasks` 默认使用 attention 顺序，每页最多 10 条。历史 UNKNOWN 通过 `state:"UNKNOWN"` 或 `order:"ledger"` 查询。指定 `app` 时附该应用的席位，跨应用统计用 `include_capacity:true`。分页保持配对身份、过滤条件、页大小和顺序，遇到 `task_cursor_stale` 时重新读第一页 |
 | 原生历史与已存输出 | `read_session` 默认返回消息页及分页边界，`detail:true` 额外提供原生摘要。已完成且两段内容相同的任务输出保留 `output` |
 | 席位与可执行性 | `list_app_capabilities(app)` 返回原生 readiness 与 `dispatch.remaining_slots`，`list_tasks` 可同时读任务及席位 |
 | 原生执行证据 | `get_task(detail:true)` 读取会话、消息、turn、模型证据与有限原生错误说明 |
@@ -225,7 +229,7 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 
 `read_task_output` 返回台账当前保留的 `progress` 与 `output` 字符串。后续传上一回执的 `if_version`，正文相同就返回 `unchanged:true`，同时保留当前状态、错误和更新时间。正文变化时返回整个当前保留快照。版本绑定原任务及两段正文，可以在重连后使用。`stored_char_limit` 是台账字符串上限。`progress_at_limit`、`output_at_limit` 表示已达到上限，旧记录仅凭长度无法判断是否有更多内容。需要验证原始内容时，沿绑定会话使用 `read_session` 的历史分页，并检查其原生保留边界。
 
-`list_sessions` 保留无参调用和 `sessions` 数组，优先返回有最新活动时间的已授权本机会话。`app` 按 Agent 筛选，`active_only: true` 仅返回运行中或待确认的会话，`workspace` 按目录边界匹配项目及其子目录。`limit` 为 1–150，默认 150。保持配对、过滤条件和页大小一致，将 `next_cursor` 原样传作下一页的 `cursor`。`next_cursor: null` 表示读完。目录成员或排序变化导致 `session_cursor_stale` 时，从第一页重新遍历。
+`list_sessions` 保留无参调用和 `sessions` 数组，优先返回有最新活动时间的已授权本机会话。`app` 按 Agent 筛选，`active_only: true` 仅返回运行中或待确认的会话，`workspace` 按目录边界匹配项目及其子目录。`limit` 为 1–150，默认 10。保持配对、过滤条件和页大小一致，将 `next_cursor` 原样传作下一页的 `cursor`。`next_cursor: null` 表示读完。目录成员或排序变化导致 `session_cursor_stale` 时，从第一页重新遍历。
 
 `read_session` 和 `set_session_setting` 可用 `app`、`thread_id` 与该传输所需的 `project_path` 寻址。Codex 的后台窗口由注册表确定。存在多个窗口传输时，中继按授权目录和原生线程查找唯一窗口。无法确认唯一窗口时，按错误中的 `list_sessions` 建议查找精确 `window_id`，再保留原视图、设置类别和线程。显式窗口仍决定传输归属。所传项目路径必须与原生会话一致。
 

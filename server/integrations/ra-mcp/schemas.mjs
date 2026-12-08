@@ -23,12 +23,13 @@ const windowedAppIds = [...new Set(windowRoutes.map(route => route.app))];
 const unscopedWindowedAppIds = [...new Set(windowRoutes.filter(route => !route.requiresProjectPath).map(route => route.app))];
 const headlessAppIds = taskAgentIds.filter(app => isWindowlessTask(app));
 const windowSession = { ...sess, app: { ...sess.app, enum: windowedAppIds } };
-export const SESSION_PAGE_LIMIT = 150;
+export const DEFAULT_LIST_PAGE_SIZE = 10;
+const SESSION_PAGE_LIMIT = 150;
 const sessionListInput = {
   app: sess.app,
   active_only: { type: 'boolean' },
   workspace: text(2048),
-  limit: { type: 'integer', minimum: 1, maximum: SESSION_PAGE_LIMIT },
+  limit: { ...integer(1, SESSION_PAGE_LIMIT), default: DEFAULT_LIST_PAGE_SIZE },
   cursor: { ...text(75), pattern: '^[1-9][0-9]{0,9}\\.[a-f0-9]{64}$' },
 };
 export const detail = { type: 'boolean', default: false, description: 'Include detailed evidence.' };
@@ -41,9 +42,9 @@ const taskListInput = {
   order: { type: 'string', enum: ['ledger', 'attention'], default: 'attention', description: 'Attention shows current work and skips historical UNKNOWN tasks. Use state=UNKNOWN or ledger order to review history. Keep the same order when paging.' },
   app: sess.app,
   project_path: text(2048), project_match: projectMatch,
-  include_capacity: { type: 'boolean', default: true },
+  include_capacity: { type: 'boolean', description: 'Include dispatch slots. Defaults to true when app is supplied.' },
   state: { type: 'string', enum: [...taskStates] },
-  limit: { type: 'integer', minimum: 1, maximum: 100, default: 10 },
+  limit: { ...integer(1, 100), default: DEFAULT_LIST_PAGE_SIZE },
   cursor: { ...text(75), pattern: '^[1-9][0-9]{0,9}\\.[a-f0-9]{64}$' },
 };
 const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
@@ -125,7 +126,7 @@ export const definitions=[
   tool('list_agents','Discover native agents available on this paired computer.'),
   taskTool('get_host_resources', 'Read the paired host’s hardware, Agent readiness, and dispatch occupancy. Set detail=true for model and skill catalogs.', { detail }),
   tool('list_cluster_overview', 'Read a bounded overview of connected, authorized computers. Offline or slow nodes are reported separately.'),
-  taskTool('list_sessions','List authorized local RA sessions by recent activity. active_only includes running or waiting sessions; workspace matches a directory and its descendants. Continue with next_cursor and the same filters and limit.',sessionListInput),
+  taskTool('list_sessions','List authorized local sessions by recent activity, 10 per page by default. active_only includes running or waiting sessions. Use next_cursor with the same filters and limit.',sessionListInput),
   taskTool('read_session','Read session status and bounded native conversation messages in chronological order. Choose view=history, summary, settings, queue or actions. Settings takes kind. History is paged with next_before as before.',
     {...sess,detail,summary:{type:'boolean',default:false},view:{type:'string',enum:['history','summary','settings','queue','actions'],default:'history'},...setting,if_version:versionCondition,limit:{type:'integer',minimum:1,maximum:30},before:text(2048)},Object.keys(sess)),
   taskTool('send_message','Send to an exact native session. Default idle refuses busy; explicitly choose queue or now. Cursor CDP now requires exact same-generation steer proof. Grok ACP supports idle and queue. Claude now requests text-only native priority next on a compatible SDK turn, including a turn owned by this task caller. Read the original operation_status for native_append with same_turn or next_turn and the native result UUID. UNKNOWN preserves the original ID for readback. Devin now may interrupt. Unsupported modes fail. For task events, use submit_task with the same thread_id.',{...sess,message:taskOptional(16000),when,...operation,
@@ -146,7 +147,9 @@ export const definitions=[
       prepare_write: { type: 'object', description: 'Parameters of a write to pre-authorize on this direct target. Supply action and its original client_request_id separately.' },
       receipt_ticket: { ...routeTicket, description: 'Private ticket for this original operation. Use without other receipt selectors.' },
       receipt_request: { type: 'object', description: 'Original submit parameters for an automatic recovery check. Requires its prepared receipt ticket.' } }),
-  tool('list_files','List an authorized directory on the target computer.',file),
+  taskTool('list_files', 'List up to 128 entries of an authorized directory by default. Use limit (1–512) to change the bound.', {
+    ...file, limit: { ...integer(1, 512), default: 128 },
+  }, ['path']),
   taskTool('read_file','Read a UTF-8 file in the paired root. Line ranges are inclusive and 1-indexed. SHA-256 and size describe the whole file. truncated indicates the selected range exceeded max_bytes. For a repeat read with the same range, if_sha256 omits the text when the whole file still has that hash.',
     { ...file, start_line: integer(1, 2147483647), end_line: integer(1, 2147483647), max_bytes: integer(1, 262144), if_sha256: sha256 }, ['path']),
   taskTool('grep_files','Search UTF-8 files below an authorized directory. pattern is literal unless regex=true. glob matches filenames or paths relative to the search directory. exclude_glob excludes matching files or whole directories. Skips symlinks, known binary extensions and build, dependency and artifact directories by default. Long matching lines return bounded excerpts and one-based UTF-16 columns.',
@@ -180,11 +183,11 @@ export const definitions=[
   taskTool('list_task_unknown_sources','Count current UNKNOWN task records owned by this paired device, grouped by app, phase, timing window and reason. Historical records without an origin report legacy. Does not read or mutate native sessions.',{app:sess.app},[]),
   taskTool('list_dispatch_capacity','Read scheduler seats by app. Available seats do not imply native readiness. Use list_app_capabilities for executability. Set detail=true for holders and evidence.',{app:sess.app,detail},[]),
   taskTool('create_task','Create only. Use start_task on the returned task_id when execution is authorized and ready. ' + taskRouteHelp + ' ' + newTaskApprovalHelp,taskInput,['app','project_path','prompt','operation_id'],mutation),
-  taskTool('submit_task','Submit authorized work. Use a stable client_request_id. RA reuses a matching idle session and waits automatically for a dispatch slot. Correct validation errors without a receipt using the same ID. For bound or uncertain operations, recover the original receipt.',
+  taskTool('submit_task','Submit a prompt with app and project_path, or continue_task_id. Use a stable client_request_id. RA reuses a matching idle session and queues authorized work.',
     {...taskInput,exclusive_approval:{type:'boolean',description:'For a new idle Codex backend task using ask, reserve RA approval responses and retain its native approval settings while the task is active. The submitting MCP client can answer via approve_task.'}},['app','project_path','prompt','operation_id'],mutation),
   taskTool('start_task','Request execution of the same create-only task using task_id and a stable client_request_id or operation_id. For review_dispatch_capacity, advance independent work and re-evaluate on new capacity evidence. Durably authorized automatic waits start on their own.',{...taskId,...operation},['task_id','operation_id'],mutation),
   taskTool('get_task','Read the original task_id and any current pending approval. Terminal tasks include a bounded ledger output preview for business verification. state_source identifies the ledger, archive or a correlated native observation; updated is the ledger write time. Set detail=true for native IDs and evidence. For UNKNOWN follow recovery guidance on the original ID.',{...taskId,detail,if_version:versionCondition},['task_id']),
-  taskTool('list_tasks','List owned ledger tasks, 10 per page by default. Filter by app, project_path, project_match or state. Reuse the filters, order and limit with next_cursor. Counts cover all matches before paging. Scheduler slots are included unless include_capacity=false. Use detail=true for full records.',taskListInput,[]),
+  taskTool('list_tasks','List owned ledger tasks, 10 per page by default. Filter by app, project_path, project_match or state. Reuse the filters, order and limit with next_cursor. Counts cover all ledger matches. Pass app for its dispatch slots, or include_capacity=true for every app. Use detail=true for full records.',taskListInput,[]),
   taskTool('reconcile_operation','Check existing native evidence for an uncertain send_message operation on its original ID. This never sends work. Read operation_status for the updated receipt.',
     { target_operation_id: operation.operation_id, ...operation }, ['target_operation_id','operation_id'], mutation),
   taskTool('reconcile_task','Check native evidence for the original task_id. Preserve proven running or waiting work and record an exact terminal result if available. Otherwise release the occupied seat as UNKNOWN. Does not submit, retry, or cancel native work.',{...taskId,...operation},['task_id','operation_id'],{ ...mutation, destructiveHint: false, idempotentHint: true }),

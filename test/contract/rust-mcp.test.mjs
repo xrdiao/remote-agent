@@ -8,10 +8,42 @@ import { test } from 'node:test';
 import { createFixture } from './rust-fixture.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 
+function sessionDirectory() {
+  let sessions = [];
+  const server = http.createServer((req, res) => {
+    const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1');
+    if (pathname === '/global/event') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(': fixture\n\n');
+      return;
+    }
+    const secondPage = searchParams.has('cursor');
+    const data = { '/global/health': { healthy: true }, '/experimental/session': secondPage ? sessions.slice(100) : sessions.slice(0, 100),
+      '/config/providers': { providers: [] }, '/config': {}, '/session/status': {}, '/permission': [], '/question': [] }[pathname];
+    if (!data) return res.writeHead(404).end();
+    res.writeHead(200, { 'content-type': 'application/json',
+      ...(pathname === '/experimental/session' && !secondPage && { 'x-next-cursor': 'second' }) });
+    res.end(JSON.stringify(data));
+  });
+  return { server, seed(directory) {
+    sessions = Array.from({ length: 123 }, (_, index) => ({
+      id: 'ses_' + String(index).padStart(16, '0'), directory, title: 'Fixture session ' + index,
+      time: { created: 10000 + index, updated: 10000 + index },
+    }));
+  } };
+}
+
 test('Rust drives local MCP v3 over HTTP with the original task and receipt', { timeout: 20000 }, async t => {
   let sends = 0, peerAuthority, observeCompletion = false, dropCommandCommit = false;
   process.env.RA_DRIVERS = 'opencode';
-  process.env.OPENCODE_URL = 'http://127.0.0.1:1';
+  const directory = sessionDirectory();
+  directory.server.listen(0, '127.0.0.1');
+  await once(directory.server, 'listening');
+  t.after(() => {
+    directory.server.closeAllConnections();
+    return new Promise(resolve => directory.server.close(resolve));
+  });
+  process.env.OPENCODE_URL = 'http://127.0.0.1:' + directory.server.address().port;
   const fixture = await createFixture({ historicalUnknown: true, driverRequest({ method, params }) {
     const { task_id, operation_id, attempt_id, task } = params;
     if (method === 'driver_execute') {
@@ -24,6 +56,7 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
       native_message_id: 'mcp-native-result',
       state: method === 'driver_execute' ? 'ACKNOWLEDGED' : 'COMPLETED', output: 'Rust MCP read-only result' };
   } });
+  directory.seed(fixture.project);
   let server, stopJournal, taskEvents, mcp;
   try {
     const [{ listDevices, computerId, DATA_DIR }, { createRustMcpTaskPort, createRustHubAuthority }, { createRemoteMcpServer }, { createReceiptTickets },
@@ -135,6 +168,22 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
     }
     t.diagnostic(JSON.stringify({ list_tasks_bytes: Buffer.byteLength(JSON.stringify(tasks)),
       active: tasks.active, host_in_use: tasks.capacity[0].in_use, caller_in_use: tasks.capacity[0].caller_in_use }));
+
+    const initialSessions = await call('ra_read', 'list_sessions');
+    assert.equal(initialSessions.sessions.length, 10);
+    assert.ok(initialSessions.next_cursor);
+    const latest = initialSessions.sessions[0];
+    assert.equal(latest.thread_id, 'ses_0000000000000122');
+    const sessionPages = [...initialSessions.sessions];
+    let sessionCursor = initialSessions.next_cursor;
+    while (sessionCursor) {
+      const page = await call('ra_read', 'list_sessions', { cursor: sessionCursor });
+      sessionPages.push(...page.sessions);
+      sessionCursor = page.next_cursor;
+    }
+    assert.equal(new Set(sessionPages.map(row => row.thread_id)).size, 123);
+    t.diagnostic(JSON.stringify({ list_sessions_bytes: Buffer.byteLength(JSON.stringify(initialSessions)),
+      first_page: initialSessions.sessions.length, total: sessionPages.length }));
 
     const seen = [];
     let cursor;

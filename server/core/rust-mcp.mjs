@@ -98,7 +98,7 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
         const query = {
           ...filters, ...(filters.project_path && { project_path: IS_WIN
             ? windowsProjectPath(filters.project_path) || filters.project_path : localFilePath(filters.project_path) }),
-          order: filters.order ?? 'attention', legacy_state: state, include_capacity: include_capacity !== false, mcp_v3: true,
+          order: filters.order ?? 'attention', legacy_state: state, include_capacity: include_capacity ?? Boolean(input.app), mcp_v3: true,
         };
         const currentOnly = !state && query.order === 'attention';
         let tasks, capacity, rest;

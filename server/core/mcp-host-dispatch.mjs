@@ -207,8 +207,9 @@ async function exec(device,name,args,options) {
   }
   if(name==='open_terminal')return mutate(async()=>{
     const cwd=terminalDirectory(args.cwd);
-    const t=await terminalService.create({cwd});terminalOwner.set(t.id,device.id);
-    return {terminal_id:t.id,terminal:terminalService.snapshot(t.id)};
+    const terminal = await terminalService.create({ cwd });
+    terminalOwner.set(terminal.id, device.id);
+    return { terminal_id: terminal.id, terminal };
   });
   if(name==='send_terminal')return mutate(async()=>{
     if(terminalOwner.get(args.terminal_id)!==device.id)throw Error('terminal_not_owned');

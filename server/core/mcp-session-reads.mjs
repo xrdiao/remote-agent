@@ -5,7 +5,7 @@ import { computerId, computerName } from '../../lib/auth.mjs';
 import { localFilePath, samePath, insidePath as inside } from '../../lib/platform.mjs';
 import { mcpOverviewSnapshot } from '../overview.mjs';
 import { workspaceAllowsSession, workspaceRoot } from '../integrations/ra-mcp/workspace.mjs';
-import { sessionAddress, SESSION_PAGE_LIMIT } from '../integrations/ra-mcp/schemas.mjs';
+import { sessionAddress, DEFAULT_LIST_PAGE_SIZE } from '../integrations/ra-mcp/schemas.mjs';
 import { getHostResources } from '../integrations/ra-mcp/host-resources.mjs';
 import { readPairedCluster } from '../integrations/ra-mcp/cluster-overview.mjs';
 import { summarizeSession } from '../integrations/ra-mcp/session-summary.mjs';
@@ -52,7 +52,7 @@ export function exactSessionArgs(args) {
   return { ...args, window_id: windowId, ...(project && { project_path: project }) };
 }
 
-export async function listSessions(device, { app, active_only = false, workspace, limit = SESSION_PAGE_LIMIT, cursor }) {
+export async function listSessions(device, { app, active_only = false, workspace, limit = DEFAULT_LIST_PAGE_SIZE, cursor }) {
   const authorized = new Map();
   const prefix = workspace && path.resolve(workspaceRoot(), localFilePath(workspace));
   let snapshot;

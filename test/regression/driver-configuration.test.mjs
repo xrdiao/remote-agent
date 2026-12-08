@@ -30,7 +30,9 @@ for (const selection of ['', 'opencode']) {
     assert.equal(denied.error, 'invalid_app');
     const list = await server.mcp('list_tasks');
     assert.deepEqual(list.tasks.map(task => task.task_id), [task_id]);
-    assert.deepEqual(list.capacity.map(seat => seat.app), expected);
+    assert.equal(list.capacity, undefined);
+    const slots = await server.mcp('list_tasks', { include_capacity: true });
+    assert.deepEqual(slots.capacity.map(seat => seat.app), expected);
     assert.equal(fs.readFileSync(legacy, 'utf8'), bytes);
   });
 }

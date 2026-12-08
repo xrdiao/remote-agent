@@ -182,17 +182,25 @@ async function exec(device, name, args, options, runCommand) {
       return transferSnapshot(prepared, status);
     });
   }
-  if(name==='list_files')return process.platform === 'win32'
-    ? windowsFileOperation('list',windowsFileRoot(),filePath(args.path)) : local.listFiles(workspaceRoot(),filePath(args.path));
+  if (name === 'list_files') return process.platform === 'win32'
+    ? windowsFileOperation('list', windowsFileRoot(), filePath(args.path), undefined, undefined, { limit: args.limit })
+    : local.listFiles(workspaceRoot(), filePath(args.path), args.limit);
   if(name==='read_file')return readWorkspaceFile(args);
   if(name==='grep_files')return grepWorkspaceFiles(args, options?.signal);
   if (name === 'patch_file') return mutate(() => patchWorkspaceFile(args));
-  if(name==='save_file'||name==='create_file')
-    return mutate(()=>process.platform === 'win32'
-      ? windowsFileOperation(name==='save_file'?'save':'create',windowsFileRoot(),filePath(args.path),args.content,
-        name==='save_file'?args.expected_sha256:undefined)
-      : local.writeFile(workspaceRoot(),filePath(args.path),args.content,
-      name==='save_file'?args.expected_sha256:undefined,publishFile));
+  if (name === 'save_file' || name === 'create_file') return mutate(async () => {
+    const creating = name === 'create_file';
+    const expected = creating ? undefined : args.expected_sha256;
+    try {
+      return await (process.platform === 'win32'
+        ? windowsFileOperation(creating ? 'create' : 'save', windowsFileRoot(), filePath(args.path), args.content, expected)
+        : local.writeFile(workspaceRoot(), filePath(args.path), args.content, expected, publishFile));
+    } catch (error) {
+      if (creating && !error.outcomeUnknown && (error.code === 'ENOENT' || error.message === 'path_not_found'))
+        throw Error('parent_not_found');
+      throw error;
+    }
+  });
   if (name === 'run_command') return mutate(() => {
     options?.signal?.throwIfAborted();
     if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');

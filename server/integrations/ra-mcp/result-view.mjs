@@ -97,6 +97,9 @@ export function presentResult(action, data, detail) {
   if (action === 'list_tasks' && detail) return { ...data, tasks: data.tasks.map(taskDetails) };
   if (detail) return data;
   if (action === 'get_task') return taskView(data, statusKeys);
+  if (action === 'get_host_resources' && Array.isArray(data.agents))
+    return { ...data, agents: data.agents.map(agent => pick(agent, ['app', 'ready', 'can_create_task', 'dispatchable',
+      'limit', 'in_use', 'available', 'remaining_slots', 'caller_in_use', 'limit_scope', 'capacity_scope', 'complete', 'caller_complete'])) };
   if (action === 'list_tasks') {
     const { index_loaded_at, invalid_records, fresh, ...page } = data;
     return { ...page, tasks: page.tasks.map(task => taskView(task, taskKeys, { summary: true })) };
