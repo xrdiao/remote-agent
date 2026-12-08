@@ -1,5 +1,13 @@
 # Remote Agent 当前交接
 
+## Core 统一 · 正式链路复验与 Fusion 候选修复
+
+Peer 与工作区 API 的 lihe 正式链路通过。NUC 发出的签名 Peer 请求只生成一条 OpenCode 原生用户消息，重放返回同一 ID。工作区 API 读取 NUC 临时文件成功，重放及独立回执查询命中原记录，授权额度只使用一次，临时授权已撤回。
+
+Fusion 的工作台、真实 Codex 绑定、PWA 重放和原生历史均确认了同一条消息，但正式 Rust 把 PWA 与 Fusion 对同一轮次的观察判成席位冲突，正式 Fusion 写入仍受影响。修复候选 fbc918be 已通过针对性 5 项、全量 878 项与静态检查。隔离真实 Codex 两次在发现工具清单时超时，本轮保留 lihe 正式 3795c00e，修复尚未上线。两个受影响的测试工作台保留为复验用例，对应原生会话已归档。
+
+lihe 的 9 个测试会话已归档或确认关闭，另关闭 2 个临时 Peer 会话。NUC 的 13 个测试会话已归档或关闭，正式仍为 JS 2b01499d。lihe 24 小时只读观察已启动。见 [正式链路复验](docs/refactor/core-unify.md#lihe-正式链路复验与-fusion-修复)。
+
 ## Core 统一 · Rust 五路入口
 
 PWA、Fusion、Peer、工作区授权与跨入口回执已接入 Rust 的 SQLite 写入路径。lihe 隔离验证了真实 Codex、Cursor、Devin、OpenCode，NUC 隔离验证了真实 Claude Haiku、AGY。六个 Driver 的 PWA 原生发送均可在 MCP 按同一原生消息 ID 读回。Fusion 实测复用原生 Codex 会话，Peer 实测以相同 job ID 读回原 OpenCode 消息。隔离同库 Rust → JS → Rust 回滚演练通过。

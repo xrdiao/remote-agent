@@ -177,3 +177,19 @@ OpenCode 1.15.5 连接免费模型时，原生端返回 HTTP 426。隔离测试�
 1. 先核对 lihe 没有活动任务。通过 systemd-run --user 从独立单元执行交付目录中的 deploy-rust.sh rollback。脚本停止服务、校验 SQLite 和活动记录、移除 Rust 环境的 drop-in，再启动 JS。
 2. 保留当前 core.sqlite。用 MCP 的 operation_status 按原 client_request_id 核对 Task、Operation 和原生消息 ID，并读取 PWA 签名会话列表。
 3. 要恢复 Rust，确认空闲后从独立单元执行 deploy-rust.sh restore-rust。同一数据库继续使用。若需恢复旧源码，先确认 JS 对当前数据库的读回通过，再依交付目录的 backward.patch 或 source-before.tgz 恢复到 2b01499d。源码和账本快照须先用 snapshot.sha256 校验。只有恢复故障数据时才取用账本归档，避免覆盖切换后收到的任务和回执。
+
+### lihe 正式链路复验与 Fusion 修复
+
+2026-12-08（UTC+8），lihe 运行 Rust 3795c00e，NUC 运行 JS 2b01499d。正规签名 Peer 与工作区授权沿用两台已有的互信。测试工作区和授权只覆盖临时目录，结束后撤回两边临时授权并归档测试登记。正式服务和 NUC 部署未重启或切版。
+
+| 链路 | 正式证据 |
+| --- | --- |
+| Peer | NUC 走签名 Peer HTTP 入口在 lihe 发出只读 OpenCode 请求。原生历史恰好 1 条用户消息，重放返回原 job ID 和消息 ID，原生任务为 completed。首次因测试目录正好是工作树根被拦，原记录确认 submission=none 后，才以新 job ID 复测。两个临时 Peer 会话均已关闭 |
+| 工作区 API | lihe 配对 PWA 绑定真实 Codex 会话后，通过正式工作区 API 读 NUC 测试文件。重放、work 和 links 读回同一 Operation ID，授权使用次数为 1，测试授权已撤销 |
+| Fusion | 创建重放读回原工作台。真实绑定的 Codex 线程只收到一条 PWA 用户消息，重放时 PWA 返回同一原生消息 ID，Fusion 历史读回模型输出。Rust 工作台账本却在记录该轮次时返回 native_session_claimed，工作台写入受阻 |
+
+Fusion 修复候选 fbc918be 仅允许工作台记录已经被原生 Driver 接受的主会话轮次。Rust 核对工作台主 Binding、应用、原生会话、已接受状态以及 turn 和 message ID。Fusion 自己要派发的新任务仍受现有席位冲突校验约束。新增用例在 PWA Task 仍占席时验证已观察的同一个会话只算 1 个席位，缺少原生消息 ID、绑定不匹配及独立调度仍被拒绝。Rust 定向回归 5/5，项目回归 878/878，静态检查通过。隔离真实 Codex 两次在原生 MCP 工具清单查询时超时，均未进入此次新增用例的真实派发阶段。正式继续运行 3795c00e，修复包和正反向补丁在 _shots/core-unify/prod-e2e-20261208/fusion-hotfix-candidate/，待真实隔离复验后再安排上线。
+
+归档或确认关闭的测试会话为 lihe 9 个、NUC 13 个，lihe 另关闭本轮 2 个临时 Peer 会话。只处理了可核对且空闲的测试对象。两份未移除的 Fusion 测试工作台保留原账本记录，原生测试 Codex 会话已经归档。
+
+观察由 lihe 的独立临时用户单元 ra-postrust-24h-observe 收集。2026-12-08 14:32（UTC+8）起每小时记录一次，结果在 _shots/core-unify/prod-e2e-20261208/observe.jsonl。首份有效采样没有发现近期 UNKNOWN 或重复原生消息 ID 候选，观察起点后的 Rust 重启日志为 0。列表 P95 采样经过本机 Rust IPC，统计限于本次 MCP 配对设备，完结任务列表标记了截断。明天 14:35（UTC+8）执行一次只读复查。
