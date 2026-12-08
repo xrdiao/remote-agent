@@ -220,6 +220,21 @@ Fusion 修复候选 fbc918be 仅允许工作台记录已经被原生 Driver 接�
 
 原始证据在 `_shots/core-unify/installed-rust-20261208/`，包括 `release.txt`、`hello-wal-confirmed.json`、`mcp-smoke.json`、`native-smoke-count.json`、`pwa/pairing-evidence.json` 及两份回归和差分日志。回滚使用同目录的 `backward.patch` 和 `core-implementation-before.conf` 恢复 `3795c00e` 和原二进制路径，保留现场 SQLite 与 WAL。切换和自动回退入口为 `switch-release.sh`，源码和账本备份见 `snapshot.sha256`。
 
+### Fusion 席位修复实机复验
+
+2026-12-08（UTC+8），基于 lihe 正式 `363a1706` 冻结 `e8c98028b7da735844c0543c81947b40b4fca50f`，仅叠加 `fbc918be`。Node/PWA 产品指纹保持 `fe4a6dc2be72783338f155d3522beffdf3b9577dd3a7d9fe82f39efbc783adcc`，现有指纹范围为 Node/PWA 源码。Rust 二进制 SHA-256 为 `5232ea952bea0d4b250e9b3c07416b83fa3bf3350ef3aee59b1b44a9711656ce`。回归 878/878，JS 与 Rust 共享契约各 148/148，148 项差分一致，Rust 专项 6/6 和七项静态检查通过。
+
+隔离 RA 使用独立签名身份、账本与单席 Codex 配置，通过 lihe 的真实 Codex App Server 创建测试会话。全新隔离 Codex profile 的原生工具清单查询仍超时。改用现有 App Server 后，工作台通过完整原生绑定与工具清单确认。
+
+| 检查 | 实机证据 |
+| --- | --- |
+| 同一活跃轮次 | PWA 为 ACKNOWLEDGED，Fusion 为 running。两条记录的线程、轮次和消息 ID 对齐，Rust 实测 1/1 席。PWA 同键重放保留原消息 ID |
+| 同会话独立 Fusion 预留 | 在同一真实 PWA 轮次活跃时调用隔离账本的 Fusion 预留边界，返回 `native_session_claimed` |
+| 独立跨会话派发 | 满席返回 `dispatch_capacity_full`。通过签名 MCP 另交真实 Codex Task `40d4bcb4-dbfa-4ad0-8aad-2755f706ebe1`，满席时为 QUEUED，尚无原生轮次。原轮次结算并释放后，同一 Task 完成 |
+| 原生历史 | 两个会话各仅一条对应用户消息。排队 Task 的原生消息在原轮次结算后 5.639 秒写入。终了席位为 0，两条测试会话已归档 |
+
+证据在 `_shots/core-unify/fusion-formal-20261208/` 的 `candidate-native-evidence.json`、`candidate-native-order.json` 及发布验证日志。lihe 正式切换等待在途任务自然结束。
+
 ### lihe 24 小时观察收尾
 
 `run-observation.sh` 的采样区间从 2026-12-08 14:32:38（UTC+8）开始，最后一次计划采样在 2026-12-09 14:32:38 附近。采样横跨两次 Rust 正式部署。每条有效记录保存 Node PID 和 Rust 启动代次，切换后另执行一次单独采样，确认新二进制可被识别，原定时序列保留原采样节奏。采样脚本完成后自动退出。独立定时单元 `ra-postrust-observation-finalize.timer` 预定 2026-12-09 14:36:00（UTC+8）运行，核实退出状态，必要时停止该观察单元，并把实际覆盖、错误样本、UNKNOWN、原生消息 ID 碰撞候选、重启和列表延迟写回本节与 HANDOFF。原始日志保留在 `_shots/core-unify/prod-e2e-20261208/observe.jsonl`。
