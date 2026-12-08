@@ -192,9 +192,9 @@ impl Ledger {
         Ok(json!({"id":operation["id"],"task_id":operation["task_id"],"routed_intent":row["routed_intent"]}))
     }
 
-    pub fn operation_status(&self, auth: Authority<'_>, args: &Value) -> Result<Value> {
+    fn operation_status_row(&self, auth: Authority<'_>, args: &Value) -> Result<Value> {
         let request = string(args, "client_request_id");
-        let row = match (string(args, "operation_id"), request) {
+        Ok(match (string(args, "operation_id"), request) {
             (Some(id), None) => row_operation(&self.db, auth, id)?,
             (None, Some(request)) => {
                 request_key(args)?;
@@ -210,7 +210,12 @@ impl Ledger {
                 row
             }
             _ => return Err(Error::invalid("invalid_receipt_reference")),
-        };
+        })
+    }
+
+    pub fn operation_status(&self, auth: Authority<'_>, args: &Value) -> Result<Value> {
+        let request = string(args, "client_request_id");
+        let row = self.operation_status_row(auth, args)?;
         if args["mcp_v3"] == true {
             let mut output = json!({"operation":mcp_operation_row(&row)});
             if let Some(id) = string(&row,"task_id") {

@@ -66,6 +66,9 @@ impl Core {
         if method == "get_task" && params["observe"] != false {
             return self.observe(params.clone()).await;
         }
+        if method == "operation_status" {
+            self.observe_approval(params).await?;
+        }
         if method == "reconcile" {
             let original = params.clone();
             let id = self.with_ledger(true, move |_, ledger| {
@@ -73,6 +76,9 @@ impl Core {
                 ledger.reconcile_subject(access, &original)
             }).await?;
             self.observe(json!({"task_id":id, "authority":params["authority"]})).await?;
+            if let Some(operation_id) = string(params, "operation_id") {
+                self.observe_approval(&json!({"operation_id":operation_id, "authority":params["authority"]})).await?;
+            }
             let original = params.clone();
             return self.with_ledger(false, move |_, ledger| {
                 ledger.reconciliation_receipt(Authority::read("reconcile", &original)?, &original, &id)
@@ -106,6 +112,9 @@ impl Core {
         }
         if method == "get_task" { return ledger.get_task(access, params); }
         if method == "driver_checkpoint" && self.driver.is_some() {
+            if params.get("approval").is_some() {
+                return ledger.checkpoint_approval(access, params);
+            }
             let constraints = self.capacity.lock().map_err(|_| Error::unavailable())?.dispatch_constraints();
             let app = wire::required(params,"app")?;
             let session = format!("session:{}",wire::required(params,"thread_id")?);
@@ -239,6 +248,23 @@ impl Core {
             let method = wire::required(&params["authority"], "action")?;
             ledger.get_task(Authority::read(method, &params)?, &params)
         }).await
+    }
+
+    async fn observe_approval(self: &Arc<Self>, params: &Value) -> Result<()> {
+        let Some(driver) = self.driver.as_ref() else { return Ok(()); };
+        let input = params.clone();
+        let request = self.with_ledger(true, move |_, ledger| {
+            let method = wire::required(&input["authority"], "action")?;
+            ledger.approval_observation_request(Authority::read(method, &input)?, &input)
+        }).await?;
+        let Some(request) = request else { return Ok(()); };
+        if let Ok(observation) = driver.call("driver_observe", &request).await {
+            self.with_ledger(false, move |_, ledger| {
+                let method = wire::required(&request["authority"], "action")?;
+                ledger.record_approval_observation(Authority::read(method, &request)?, &request, &observation)
+            }).await?;
+        }
+        Ok(())
     }
 
     async fn driver_dispatch(self: &Arc<Self>, method: String, params: Value) -> Result<Value> {

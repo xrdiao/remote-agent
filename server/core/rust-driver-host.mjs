@@ -13,7 +13,7 @@ import { fusionProject } from '../fusion/state.mjs';
 const frameLimit = 256 * 1024;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
-async function runNativeControl(adapter, device, task, params, auth) {
+async function runNativeControl(adapter, device, task, params, auth, checkpoint) {
   const { action, arguments: input } = params;
   if (!hasTaskAddress(task.app, task.window_id, task.thread_id) || !task.native_message_id)
     throw Error('native_receipt_missing');
@@ -24,6 +24,15 @@ async function runNativeControl(adapter, device, task, params, auth) {
       try {
         if (prepared.nativeMessageId && prepared.nativeMessageId !== task.native_message_id)
           throw Error('native_observation_identity_mismatch');
+        const command = prepared.approvalPlan?.deferred && prepared.approvalPlan.command;
+        if (command) {
+          const { operation_id, attempt_id, task_id, authority } = params;
+          const saved = await checkpoint('driver_checkpoint', {
+            operation_id, attempt_id, task_id, authority: { ...authority, action: 'driver_checkpoint' },
+            approval: { request_id: input.request_id, decision: input.decision, command },
+          });
+          if (saved.recorded !== true) throw Error('native_checkpoint_rejected');
+        }
         auth.assertDevice();
         const confirmed = await prepared.submit();
         return { acknowledged: confirmed === true, request_id: input.request_id, evidence: prepared.receipt?.() };
@@ -71,6 +80,15 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
       return { ...identity, exact, thread_id: task.thread_id, native_request_id: task.native_request_id,
         ...(exact && { state: 'ACKNOWLEDGED', native_message_id: receipt.native_message_id, native_turn_id: receipt.native_turn_id }) };
     }
+    if (params.approval) {
+      const approval = params.approval;
+      const progress = await adapter.readTaskNativeProgress(device, {
+        ...task, approval_native_command: approval.command,
+        approval_response: { request_id: approval.request_id, decision: approval.decision, state: 'UNCONFIRMED' },
+      }, { terminalOnly: false });
+      return { ...identity, thread_id: task.thread_id, native_message_id: progress.lastUserMessageId,
+        native_turn_id: progress.nativeTurnId, command_approval: progress.commandApproval };
+    }
     const progress = await adapter.readTaskNativeProgress(device, task, { terminalOnly: false });
     const exact = progress.lastUserMessageId === task.native_message_id && (progress.exactCompletion || progress.confirmedFailure
       || progress.confirmedCancellation || progress.exactActive || !!progress.pending?.native);
@@ -91,7 +109,7 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
   const auth = { scope: 'ra:control', allowSession: workspaceAllowsSession, taskId, operationId, assertDevice: assertDispatch,
     beforeCreate: assertDispatch, beforeSubmit: assertDispatch, authorizeDispatch: assertDispatch };
   if (params.action === 'cancel_task' || params.action === 'approve_task') {
-    const reply = await runNativeControl(adapter, device, task, params, auth);
+    const reply = await runNativeControl(adapter, device, task, params, auth, checkpoint);
     return { ...identity, ...reply, thread_id: task.thread_id, native_message_id: task.native_message_id };
   }
   const input = params.arguments;

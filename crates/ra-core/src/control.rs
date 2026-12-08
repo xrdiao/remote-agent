@@ -134,32 +134,137 @@ impl Ledger {
         let state = if proof.is_some() { "ACKNOWLEDGED" } else { "UNKNOWN" };
         operation["state"] = json!(state);
         operation["completedAt"] = json!(at);
-        if !archived && !matches!(string(&task,"state"), Some("COMPLETED" | "FAILED" | "CANCELLED")) {
+        if !archived {
+            let terminal = matches!(string(&task, "state"), Some("COMPLETED" | "FAILED" | "CANCELLED"));
             if work["action"] == "approve_task" && task["approval_operation_id"] == id {
                 if let Some(proof) = proof {
                     task["approval_response"]["state"] = json!("CONFIRMED");
                     task["approval_response"]["evidence"] = proof["evidence"].clone();
-                    if task["pending"]["id"] == work["arguments"]["request_id"] {
+                    if !terminal && task["pending"]["id"] == work["arguments"]["request_id"] {
                         crate::contract::set_task_state(&mut task, "ACKNOWLEDGED")?;
                         task["pending"] = Value::Null;
                         tx.execute("DELETE FROM interactions WHERE task_id=?1",[task_id])?;
                     }
                 }
-            } else if task["cancel_operation_id"] == id {
+            } else if !terminal && task["cancel_operation_id"] == id {
                 task["cancel_requested"] = json!(true);
                 task["cancel_acknowledged"] = json!(proof.is_some());
                 task["cancel_native_turn_id"] = work["task"]["native_turn_id"].clone();
                 task["cancel_native_generation_id"] = work["task"]["native_generation_id"].clone();
                 task["note"] = json!("native_cancel_requested_unconfirmed");
             }
-            task["updated"] = json!(at);
-            tx.execute("UPDATE tasks SET state=?2,payload=?3 WHERE id=?1",
-                params![task_id,required(&task,"state")?,task.to_string()])?;
+            if !terminal || work["action"] == "approve_task" && task["approval_operation_id"] == id && proof.is_some() {
+                task["updated"] = json!(at);
+                tx.execute("UPDATE tasks SET state=?2,payload=?3 WHERE id=?1",
+                    params![task_id,required(&task,"state")?,task.to_string()])?;
+            }
         }
         let public = receipt_result(&task);
         operation["result"] = public;
         tx.execute("UPDATE operations SET state=?2,payload=?3 WHERE id=?1",params![id,state,operation.to_string()])?;
         tx.commit()?;
         pair(&operation,&task,archived,auth,client)
+    }
+}
+
+impl Ledger {
+    pub fn checkpoint_approval(&mut self, auth: Authority<'_>, args: &Value) -> Result<Value> {
+        let id = required(args, "operation_id")?;
+        let task_id = required(args, "task_id")?;
+        let approval = &args["approval"];
+        let command = &approval["command"];
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut operation = row_operation(&tx, auth, id)?;
+        let (task, archived) = row_task(&tx, auth, task_id)?;
+        if archived || operation["state"] != "STARTED" || operation["name"] != "approve_task"
+            || operation["rust_managed"] != true || operation["controller_client"] != auth.principal_id
+            || operation["task_id"] != task_id || operation["dispatch_attempt_id"] != args["attempt_id"]
+            || operation.get("approval_checkpoint").is_some() || task["state"] != "WAITING"
+            || task["approval_operation_id"] != id || !matches!(string(approval, "decision"), Some("once" | "reject"))
+            || string(approval, "request_id").is_none()
+            || approval["request_id"] != task["approval_response"]["request_id"]
+            || approval["decision"] != task["approval_response"]["decision"]
+            || approval["request_id"] != task["pending"]["id"]
+            || command["requestId"].is_null() || command["requestId"] != task["pending"]["native"]["requestId"]
+            || string(command, "turnId").is_none() || command["turnId"] != task["native_turn_id"]
+            || command["turnId"] != task["pending"]["native"]["turnId"]
+            || string(command, "itemId").is_none()
+        {
+            return Err(Error::invalid("native_checkpoint_rejected"));
+        }
+        operation["approval_checkpoint"] = json!({
+            "request_id":approval["request_id"], "decision":approval["decision"], "command":command,
+            "thread_id":task["thread_id"], "native_message_id":task["native_message_id"]
+        });
+        tx.execute("UPDATE operations SET payload=?2 WHERE id=?1", params![id,operation.to_string()])?;
+        tx.commit()?;
+        Ok(json!({"recorded":true}))
+    }
+
+    pub fn approval_observation_request(&self, auth: Authority<'_>, args: &Value) -> Result<Option<Value>> {
+        let operation = self.operation_status_row(auth, args)?;
+        let Some(approval) = operation.get("approval_checkpoint").filter(|_| operation["state"] == "UNKNOWN"
+            && operation["name"] == "approve_task" && operation["rust_managed"] == true) else { return Ok(None); };
+        let (task, archived) = row_task(&self.db, auth, required(&operation, "task_id")?)?;
+        if archived || task["thread_id"] != approval["thread_id"]
+            || task["native_message_id"] != approval["native_message_id"]
+            || task["native_turn_id"] != approval["command"]["turnId"]
+        {
+            return Ok(None);
+        }
+        Ok(Some(json!({
+            "authority":auth.as_json(), "operation_id":operation["id"], "attempt_id":operation["dispatch_attempt_id"],
+            "task_id":task["task_id"], "task":task, "approval":approval
+        })))
+    }
+
+    pub fn record_approval_observation(&mut self, auth: Authority<'_>, request: &Value, observed: &Value) -> Result<()> {
+        let id = required(request, "operation_id")?;
+        let task_id = required(request, "task_id")?;
+        let approval = &request["approval"];
+        let command = &approval["command"];
+        let evidence = &observed["command_approval"];
+        let exact_outcome = matches!(
+            (string(approval, "decision"), string(evidence, "outcome"), string(evidence, "status")),
+            (Some("once"), Some("executed"), Some("completed" | "failed"))
+                | (Some("reject"), Some("declined"), Some("declined"))
+        );
+        if observed["operation_id"] != id || observed["task_id"] != task_id
+            || observed["attempt_id"] != request["attempt_id"] || observed["thread_id"] != approval["thread_id"]
+            || observed["native_message_id"] != approval["native_message_id"]
+            || observed["native_turn_id"] != command["turnId"] || evidence["turnId"] != command["turnId"]
+            || evidence["itemId"] != command["itemId"] || !exact_outcome
+        {
+            return Ok(());
+        }
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut operation = row_operation(&tx, auth, id)?;
+        let (mut task, archived) = row_task(&tx, auth, task_id)?;
+        if archived || operation["state"] != "UNKNOWN" || operation["approval_checkpoint"] != *approval
+            || operation["dispatch_attempt_id"] != request["attempt_id"]
+            || task["thread_id"] != approval["thread_id"] || task["native_message_id"] != approval["native_message_id"]
+            || task["native_turn_id"] != command["turnId"]
+        {
+            return Ok(());
+        }
+        let at = timestamp();
+        let response = json!({
+            "request_id":approval["request_id"], "decision":approval["decision"], "state":"CONFIRMED", "evidence":evidence
+        });
+        if task["approval_operation_id"] == id {
+            task["approval_response"] = response.clone();
+            task["updated"] = json!(at);
+            tx.execute("UPDATE tasks SET payload=?2 WHERE id=?1", params![task_id,task.to_string()])?;
+        }
+        let mut result = receipt_result(&task);
+        result["approval_response"] = response;
+        operation["original_receipt"] = json!({"state":"UNKNOWN", "completedAt":operation["completedAt"]});
+        operation["observed_receipt"] = evidence.clone();
+        operation["state"] = json!("ACKNOWLEDGED");
+        operation["completedAt"] = json!(at);
+        operation["result"] = result;
+        tx.execute("UPDATE operations SET state='ACKNOWLEDGED',payload=?2 WHERE id=?1", params![id,operation.to_string()])?;
+        tx.commit()?;
+        Ok(())
     }
 }
