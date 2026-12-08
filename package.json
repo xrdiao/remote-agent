@@ -20,7 +20,7 @@
     "voice:setup": "node cli/voice-setup.mjs",
     "qa:browser": "node scripts/browser-tests/run.mjs",
     "test:regression": "bash test/regression/run.sh",
-    "test:contract": "node --test test/contract/core.test.mjs"
+    "test:contract": "node test/contract/run.mjs"
   },
   "engines": {
     "node": ">=22"

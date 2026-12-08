@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { runContractChild } from './child.mjs';
 
 if (!process.env.RA_RUST_CORE_BIN) throw Error('RA_RUST_CORE_BIN is required');
 const trace = fileURLToPath(new URL('./trace.mjs', import.meta.url));
 const rust = fileURLToPath(new URL('./rust-fixture.mjs', import.meta.url));
 const jsEnv = { ...process.env };
 delete jsEnv.RA_CONTRACT_ADAPTER;
-const run = env => JSON.parse(execFileSync(process.execPath, [trace], { env, encoding: 'utf8', timeout: 120000 }));
+function run(env) {
+  const result = runContractChild([trace], { env, encoding: 'utf8', timeout: 120000 });
+  if (result.status !== 0) throw Error('contract trace failed: ' + (result.stderr || result.signal));
+  return JSON.parse(result.stdout);
+}
 const js = run(jsEnv);
 const native = run({ ...jsEnv, RA_CONTRACT_ADAPTER: rust });
 assert.equal(native.trace.length, js.trace.length);

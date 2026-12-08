@@ -10,7 +10,8 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 
 export async function createFixture(external, { extended = false } = {}) {
   const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, RA_MCP_TEST_ROOT: process.env.RA_MCP_TEST_ROOT };
-  const root = await fs.mkdtemp(path.join(tmpdir(), 'ra-core-contract-'));
+  const parentRoot = process.env.RA_CONTRACT_PARENT_TEMP;
+  const root = await fs.mkdtemp(path.join(parentRoot || tmpdir(), 'ra-core-contract-'));
   const data = path.join(root, '.agent-remote'), project = path.join(root, 'project');
   Object.assign(process.env, { HOME: root, USERPROFILE: root, RA_MCP_TEST_ROOT: root });
   await fs.mkdir(project);
@@ -167,7 +168,7 @@ export async function createFixture(external, { extended = false } = {}) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
-      await fs.rm(root, { recursive: true, force: true });
+      if (!parentRoot) await fs.rm(root, { recursive: true, force: true });
     },
   };
 }
