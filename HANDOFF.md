@@ -1,36 +1,33 @@
 # Remote Agent 当前交接
 
-## 四机当前运行版本
+## 正式运行和待切换
 
-lihe、NUC、sysu 与 Windows DXR 上次实机回执对应同一单 Rust 内核冻结快照。新版验证结果见下节。
+冻结产品提交 `35d742e475c7f5068de27cc000808c37d1701e3a`，产品指纹 `65b3f99343b05d725215d56a284625b0740bb235b9398b66d3fe6dc4cb79f0f7`。正式运行以现场记录为准。
 
-- 提交：`ae4ab280e7eb5239af990900420bf4e50164781e`
-- 产品指纹：`e112ab788f0413b339542c35b65aae69eb97edf0dfd5156e04fddcadf4c5345b`
-- Linux 二进制：各机 `~/.local/share/remote-agent/bin/ra-core-ae4ab280`
-- Linux 3939、Unix IPC、WAL/FULL/1000 ms 与原有 UNKNOWN 逐条核对均通过。证据各自在 `~/atest/ra-agent-workspace/core-retire-ae4ab280/`。
+| 主机 | 运行提交 | Node / Rust PID | 稳定性 |
+| --- | --- | --- | --- |
+| lihe | `ae4ab280e7eb5239af990900420bf4e50164781e` | 1199661 / 1199680 | `NRestarts=0`。CWM 原生轮次在途，待空闲切换。 |
+| NUC | `35d742e4` | 1941776 / 1941799 | `NRestarts=0`，WAL/FULL/1000 ms |
+| sysu | `35d742e4` | 24840 / 24863 | `NRestarts=0`，WAL/FULL/1000 ms |
+| Windows DXR | `35d742e4` | 25928 / 60496 | 3939、PWA v604 HTTP 200，PID 复核稳定，继承 stdio |
 
-| 主机 | 用户服务 | Node PID | Rust PID | NRestarts |
-| --- | --- | ---: | ---: | ---: |
-| lihe | `ra-kernel.service` | 1199661 | 1199680 | 0 |
-| NUC | `ra-kernel.service` | 1919873 | 1919896 | 0 |
-| sysu | `remote-agent.service` | 18024 | 18055 | 0 |
-| Windows DXR | Windows 用户进程，继承 stdio | 46372 | 32820 | PID 稳定 |
+- Linux 新二进制 `~/.local/share/remote-agent/bin/ra-core-35d742e4`，SHA-256 `cf95361d4458a7ec7d12953193474f12cfbd3f6761f19d2527e2ecf24b3115fa`。Windows 新二进制 `%LOCALAPPDATA%\RemoteAgent\bin\ra-core-35d742e4.exe`，SHA-256 `04cca9182bbc53564de0b635961a1e8a6360ed215f0244b7af19fdab78de9e79`。
+- 正式证据在 Linux 各机的 `~/atest/ra-agent-workspace/core-final-35d742e4/`，Windows 切换回执和日志位于 `D:\jupyter\remote-agent\.runtime\core-final-35d742e4-parts`。NUC config、两个 netguard 与 launcher 哈希前后 4/4 一致。NUC、sysu 与 Windows 历史行逐条摘要一致，既有 UNKNOWN 可读。
+- NUC Haiku Task `72ed2837-0e88-4528-80c2-e8bdcd0e86cc` 完成并归档。Windows Codex Task `5a3b6032-e213-4b1f-8308-f54c036e25e6` 完成、原键重放一致，原生历史一个用户消息，会话已归档。Windows 首次因配对记录的动态字段触发回退，复切逐条校验配对和密钥字段通过。
+- lihe 与 NUC、sysu 两组双向签名直控已在混合版本验证，四向原键重放均返回原 Operation。待 lihe 切换后按新版本补验双向签名及 PWA、Fusion、MCP Codex。
 
-lihe 的签名 PWA、Fusion 同轮次及 MCP Codex 已通过，测试会话归档，临时配对撤销。NUC Haiku 完成并归档，四个保护摘要一致。lihe ↔ sysu 与 lihe → NUC 的签名直控原键重放一致。NUC → lihe 的签名读取已验真，反向写从该路径返回 UNKNOWN，lihe 未找到原键绑定，保留原请求身份。汇总见 lihe 切版目录的 `smoke-summary.json`。
+## 代码与门禁
 
-Windows DXR 于 2026-12-08 20:51:20（UTC+8）切版。二进制为 `%LOCALAPPDATA%\RemoteAgent\bin\ra-core-ae4ab280.exe`，PE SHA-256 `2994a2581589d474acb818124d638e6c17de53e60affacd76669df7c113d542c`。独立运行目录为 `%LOCALAPPDATA%\RemoteAgent\core-retire-ae4ab280\source`。Windows 原生契约 157 PASS、0 FAIL、4 项按平台跳过。正式 PWA 页面与健康端点均为 HTTP 200，原生 Codex MCP 完成，按原键重放保留 Task 和 Operation，原生历史只有一条测试消息，测试会话已归档。切换前 1261 个旧账本文件和 2 个身份文件逐个哈希一致，原 Task ID 可读。原工作树 `D:\jupyter\remote-agent` 仍在 `78030bc0`，回执保存在其 `.runtime\core-retire-ae4ab280-parts` 下。
-
-## 退役与驱动装配提交
-
-- `616d1b9c` 退役 JS 写内核，移除 JS Task／Operation 状态机，保留 Node Driver Host、同源 PWA、MCP v3 及一次性兼容导入。Rust 中停止向旧 Fusion 投影双写。
-- `881c6a24` 从驱动目录发现清单，统一装配 Node 生命周期，按清单配置 Rust 路由和席位。PWA 接收启用目录并保留已安装软件的历史显示元数据。
-- 候选验收已通过静态边界检查、Cargo 2 项（含 SQLite 事务强杀回滚）、全量回归 682 项、Rust 契约 162 项及 Unix socket／继承 stdio 差分 0。证据位于 `_shots/core-unify/retire-js/milestone-{a,b}/`。
-- OpenCode 整目录移除、添加测试清单、单驱动与零驱动配置通过隔离验证。PWA 和桌面注入的存量协议投影见[接入指南](docs/refactor/adding-an-app.md)。
+- `616d1b9c` 退役 JS 写状态机与旧 Fusion 投影双写，保留一次性兼容导入、Node Driver Host 及同源 PWA/MCP。
+- `881c6a24` 将驱动清单、装配和生命周期接入目录。Rust 从 Node 获取启用驱动及路由。PWA 使用同源目录并保留已安装软件的历史显示元数据。部分 PWA 和桌面注入仍有软件专属协议投影，见[驱动接入](docs/refactor/adding-an-app.md)。
+- `35d742e4` 的静态门禁、Cargo 2 项、全量回归 682 项、Rust 契约 162 项均通过。Unix socket／继承 stdio 比较 148 项、0 差异。无 Git 常规和 Linux Lite 发行包启动，以及 Windows x64 PE 交叉构建与 Windows 原生契约 157 通过、4 项按平台跳过，均已验真。
 
 ## 归档与回退
 
-- Git 标签 `core-unify-dual-20261208-8477ff1d`、分支 `archive/core-unify-dual-20261208-8477ff1d`。lihe 的 `~/atest/ra-agent-workspace/core-unify-git-archive-8477ff1d/dual-core.bundle` 已验证可恢复两者。
-- 三机各有 `~/atest/ra-agent-workspace/core-unify-archive-8477ff1d/`。执行 `sha256sum -c SHA256SUMS` 核对源码、二进制、SQLite 和 systemd 归档。
-- [回退顺序](docs/refactor/core-unify.md#回退顺序)适用于原主机原用户服务。正常回退沿用现场 SQLite 和历史证据。
+- 双内核标签 `core-unify-dual-20261208-8477ff1d`、分支 `archive/core-unify-dual-20261208-8477ff1d`。恢复 bundle 位于 lihe 的 `~/atest/ra-agent-workspace/core-unify-git-archive-8477ff1d/dual-core.bundle`。
+- 三台 Linux 的物理快照位于各自 `~/atest/ra-agent-workspace/core-unify-archive-8477ff1d/`。按 [回退顺序](docs/refactor/core-unify.md#回退顺序)校验源码、二进制、SQLite 与服务单元，再选择回退版本。
+- 回退至单内核 `ae4ab280` 时沿用现场账本。Linux 先核对在途状态并用独立单元停止对应服务，备份现场账本，将本次 `zzz-core-retire-35d742e4.conf` 移出有效 drop-in 目录，lihe 的正式 Git 工作树切回 `ae4ab280`，执行 `daemon-reload` 并启动验证。NUC 和 sysu 的上一版源码目录由原 drop-in 恢复。
+- Windows 先核对当前 3939 进程与在途状态，再由独立宿主停止新 Node。用原 Node 在 `%LOCALAPPDATA%\RemoteAgent\core-retire-ae4ab280\source` 启动 `server/daemon.mjs`，将 `RA_RUST_CORE_BIN` 指向 `%LOCALAPPDATA%\RemoteAgent\bin\ra-core-ae4ab280.exe`。验证 3939、继承 stdio、历史任务和现有配对。
+- 只有回退至双内核归档 `8477ff1d` 时才按 [Fusion 兼容投影步骤](docs/refactor/core-unify.md#回退顺序)重建旧表。普通回退继续使用现场 SQLite。
 
-[历史交接快照](docs/history/HANDOFF-before-rust-only-20261208.md)保留此前验收和证据索引。
+[历史交接快照](docs/history/HANDOFF-before-rust-only-20261208.md)保留双内核阶段记录。
