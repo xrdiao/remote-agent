@@ -133,7 +133,9 @@ export function createCodexTaskAdapter(definition) {
     async verifyBinding(binding, { args }, context) {
       const { verifyExistingCodexSession } = await import('./environment.mjs');
       const row = await verifyExistingCodexSession(context.device, args, context.auth, context.deps);
-      const exact = bind(context, row);
+      // The catalog path has already been verified against the requested
+      // directory. Preserve that verified spelling in the receipt.
+      const exact = bind(context, { ...row, project_path: args.project_path || row.workspace });
       return { binding: exact, proof: evidence('binding', exact) };
     },
     send,

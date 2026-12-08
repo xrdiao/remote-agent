@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { homedir } from 'node:os';
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { createCodexDriver } from '../../server/drivers/codex/driver.mjs';
 import { assertDriverReceipt, DRIVER_CONTRACT_VERSION, TaskAdapterError } from '../../server/drivers/contract.mjs';
@@ -27,6 +29,23 @@ test('Codex registry supplies only the App Server transport, the grouped driver 
     assert(Object.isFrozen(codexDriver[section]));
   assert.equal(codexDriver.ledger.requiresCommit({ window_id: 'backend' }), true);
   assert.equal(codexDriver.ledger.requiresCommit({ window_id: 'page-1' }), false);
+});
+
+test('Codex continuation evidence preserves a verified project path across catalog spellings', async () => {
+  const args = { app: binding.app, window_id: binding.windowId, thread_id: binding.threadId,
+    project_path: binding.projectPath };
+  const catalogPath = binding.projectPath + path.sep + '.';
+  const context = { device: { id: binding.deviceId }, auth: { scope: 'ra:control' }, deps: {
+    validDevice: async () => true,
+    snapshot: async () => ({ sessions: [{ app: binding.app, windowId: binding.windowId,
+      threadId: binding.threadId, workspace: catalogPath }] }),
+    nativeInfo: async () => ({ targets: [] }),
+    backendInfo: async () => ({ exists: true, allowed: true, ready: true, writable: true }),
+    projectMatches: (catalog, requested) => realpathSync(catalog) === realpathSync(requested),
+  } };
+  const verified = await codexTask.verifyBinding(binding, { args }, context);
+  assert.equal(verified.binding.projectPath, args.project_path);
+  assert.equal(verified.proof.exactIds.threadId, args.thread_id);
 });
 
 test('Codex maps start, steer and queue to the same task path and retains the original IDs without retry', async () => {
