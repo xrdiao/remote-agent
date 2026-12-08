@@ -10,7 +10,7 @@ const independentSqlite = new Set([
 const retiredWriters = new Set(['tasks', 'operations', 'task-store', 'database', 'index',
   'import-legacy', 'legacy-import-database', 'legacy-task-retention']
   .map(entry => 'server/core/' + entry + '.mjs'));
-const explicitReadOnlySqlite = new Set(['server/core/maintenance.mjs']);
+const explicitReadOnlySqlite = new Set(['server/core/maintenance.mjs', 'server/drivers/devin/local-data.mjs']);
 const ownCorePath = new Set([
   'server/core/maintenance.mjs', 'server/core/rust-runtime.mjs',
 ]);

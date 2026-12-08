@@ -1,4 +1,5 @@
 import { readDevinAcpQuota } from '../quota.mjs';
+import { readDevinContext } from './context.mjs';
 import { createAcpWindowUi } from '../../shared/acp-window-ui.mjs';
 import { DEVIN_ACP_WINDOW } from './client.mjs';
 import { devinAcp, devinAcpBinding, devinProject } from './state.mjs';
@@ -20,7 +21,7 @@ const view = createAcpWindowUi({
   app: 'devin', name: 'Devin', windowId: DEVIN_ACP_WINDOW, makeBinding: devinAcpBinding, project: devinProject,
   runtime: devinAcp, driver: devinAcpDriver, queue: devinAcpQueue, unsupported: unsupportedAcp, labels, renderImages: true,
   effort: true, capabilities: { effort: true, usage: true },
-  accountUsage: readDevinAcpQuota, modelMenu: devinFusionMenu,
+  accountUsage: readDevinAcpQuota, readContext: readDevinContext, modelMenu: devinFusionMenu,
   startView: () => devinAcp.probe(),
   mainContext(view, required) {
     const run = view.fusionRun;

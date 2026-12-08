@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,8 @@ import { normalizeQuota, queryAccountQuota } from '../../server/agent/quota.mjs'
 import { readClaudeQuota } from '../../server/drivers/claude/quota.mjs';
 import { readGrokQuota } from '../../server/drivers/cursor/acp/quota.mjs';
 import { readDevinAcpQuota } from '../../server/drivers/devin/quota.mjs';
+import { createDevinContextReader } from '../../server/drivers/devin/acp/context.mjs';
+import { createGrokContextReader } from '../../server/drivers/cursor/acp/context.mjs';
 import { openCode } from '../../server/drivers/opencode/state.mjs';
 
 assert(path.basename(homedir()).startsWith('.test-'));
@@ -253,6 +256,95 @@ test('Grok quota coalesces concurrent reads and keeps one cache window between n
   const latest = await read();
   assert.equal(latest.reason, 'grok_quota_login_required');
   assert.deepEqual(latest.buckets, []);
+});
+
+test('Grok context uses the latest exact turn, inclusive input accounting and native model limits', async () => {
+  const sessionId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const home = path.join(homedir(), 'grok-context');
+  const directory = path.join(home, '.grok', 'agent-host');
+  await mkdir(directory, { recursive: true });
+  await writeFile(path.join(directory, 'models_cache.json'), JSON.stringify({ models: { '0001': {
+    name: 'grok-4.7', contextTokenLimit: 256_000, contextTokenLimitForMaxMode: 500_000,
+  } } }));
+  const newest = { turnNumber: 2, inputTokens: 24000, outputTokens: 1200, cachedReadTokens: 8000,
+    reasoningTokens: 400, modelCalls: 1, primaryModelId: 'grok-4.7' };
+  const data = { sessionId, session: { inputTokens: 999999 }, turns: [newest, {
+    turnNumber: 1, inputTokens: 70000, outputTokens: 4300, modelCalls: 1, primaryModelId: 'grok-4.7',
+  }] };
+  let calls = 0, now = fixtureTime;
+  const read = createGrokContextReader({ home, now: () => now, executable: async () => ({ file: '/native/grok' }),
+    run: async (_file, args) => {
+      assert.deepEqual(args, ['usage', sessionId]);
+      calls++;
+      return { stdout: JSON.stringify(data) };
+    } });
+  const latest = await read(sessionId);
+  assert.deepEqual([latest.used, latest.limit, latest.pct], [25200, 256000, 9.8]);
+  assert.strictEqual(await read(sessionId), latest);
+  assert.equal(calls, 1);
+  assert.equal((await read(sessionId, { maxMode: true })).limit, 500000);
+  now += 15001;
+  newest.modelCalls = 2;
+  assert.equal(await read(sessionId), null);
+  newest.modelCalls = 1;
+  newest.primaryModelId = 'unknown';
+  now += 15001;
+  assert.equal(await read(sessionId), null);
+});
+
+test('Devin context reads only the latest token metadata for the exact session', async () => {
+  const file = path.join(homedir(), 'devin-sessions.db');
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE sessions (id TEXT, model TEXT);
+    CREATE TABLE message_nodes (row_id INTEGER, session_id TEXT, created_at INTEGER, metadata TEXT);
+    INSERT INTO sessions VALUES ('one', 'swe-2-1-medium'), ('other', 'model-without-limit');
+    INSERT INTO message_nodes VALUES (1, 'one', 1, '{"num_tokens_preceding":123}'),
+      (2, 'one', 1796656507, '{"num_tokens_preceding":26200}'), (3, 'one', 1796656508, 'not json'),
+      (4, 'other', 4, '{"num_tokens_preceding":999}');`);
+  db.close();
+  const before = (await stat(file)).mtimeMs;
+  let calls = 0;
+  const read = createDevinContextReader({ database: () => file, executable: async () => ({ file: '/native/devin' }),
+    execute: async (_file, args) => {
+      assert.deepEqual(args, ['models', '--process-model', 'in-process']);
+      calls++;
+      return { stdout: '  swe-2-1-medium    SWE 2.1 [262K context, Free]\n' };
+    } });
+  const context = await read('one');
+  assert.deepEqual([context.model, context.used, context.limit, context.pct], ['swe-2-1-medium', 26200, 262000, 10]);
+  assert.equal(context.updated, 1796656507000);
+  assert.equal(await read('other'), null);
+  assert.equal(await read('missing'), null);
+  assert.equal(calls, 1);
+  assert.equal((await stat(file)).mtimeMs, before);
+  const unavailable = createDevinContextReader({ database: () => file + '-missing' });
+  assert.equal(await unavailable('one'), null);
+});
+
+test('Devin quota uses only the exact CLI account cache row and honors hidden limits', async () => {
+  const file = path.join(homedir(), 'devin-state.vscdb');
+  const db = new DatabaseSync(file);
+  db.exec('CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)');
+  const key = 'windsurf.reactSettings.cachedPlanInfoData:';
+  const quota = { hideDailyQuota: true, dailyRemainingPercent: 10, weeklyRemainingPercent: 87,
+    weeklyResetAtUnix: (fixtureTime + 1000000) / 1000, overageBalanceMicros: 2300000 };
+  const put = db.prepare('INSERT INTO ItemTable VALUES (?, ?)');
+  put.run(key + 'other', JSON.stringify({ quota: { ...quota, weeklyRemainingPercent: 1 } }));
+  put.run(key + 'mine', Buffer.from(JSON.stringify({ planName: 'Fixture', quota })));
+  db.close();
+  const before = (await stat(file)).mtimeMs;
+  const read = id => readDevinAcpQuota({ database: () => file, now: () => fixtureTime,
+    executable: async () => ({ file: '/native/devin' }), execute: async (_file, args) => {
+      assert.deepEqual(args, ['auth', 'status', '--process-model', 'in-process']);
+      return { stdout: 'Logged in (via Devin).\nUser ID: ' + id + '\n' };
+    } });
+  const result = await read('mine');
+  assert.equal(result.state, 'available');
+  assert.equal(result.source, 'devin-desktop/state.vscdb');
+  assert.deepEqual(result.buckets.map(row => [row.id, row.pct, row.value]), [['weekly', 87, null], ['overage_balance', null, 2.3]]);
+  assert.equal(result.buckets[0].resetAt, fixtureTime + 1000000);
+  assert.equal((await read('missing')).reason, 'devin_acp_quota_unreported');
+  assert.equal((await stat(file)).mtimeMs, before);
 });
 
 test('Devin ACP reports a missing native quota API without fabricating limits', async () => {

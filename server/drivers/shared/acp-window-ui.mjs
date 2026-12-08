@@ -41,7 +41,7 @@ export function acpHistoryPage(rows, cursor, view, render) {
 export function createAcpWindowUi({ app, name, windowId, makeBinding, project, runtime, driver, queue,
   unsupported, labels, renderImages = false, effort = false, startView, capabilities, onClaimed, mainContext,
   nativeTransport = 'backend', projectFromWindow, readHistory = driver?.session.readHistory, currentHistory, preparePrompt,
-  mentionFiles, accountUsage, modelMenu, presentation = {}, retainDrafts = false }) {
+  mentionFiles, accountUsage, readContext, modelMenu, presentation = {}, retainDrafts = false }) {
   const explained = method => async function (...args) {
     try { return await method.apply(this, args); }
     catch (error) { if (labels[error.code]) error.message = labels[error.code]; throw error; }
@@ -103,9 +103,20 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     if (!view.acpWindowView || !view.connectionView.matchesDelivery()) return false;
     const binding = ref(view), native = activeTurn(binding);
     if (native?.rows) view.acpWindowView.history = { rows: native.rows, config: native.config };
-    const { history, count } = view.acpWindowView;
-    view.emit({ t: 'chat', sel: view.selectionKey(),
-      chat: chat(binding, currentHistory ? currentHistory(binding) : history, native, queue.list(binding), count) }, sent);
+    const { history, count, context } = view.acpWindowView;
+    const payload = chat(binding, currentHistory ? currentHistory(binding) : history, native, queue.list(binding), count);
+    if (readContext) payload.context = context ?? null;
+    view.emit({ t: 'chat', sel: view.selectionKey(), chat: payload }, sent);
+    return true;
+  }
+
+  async function refreshContext(view) {
+    if (!readContext || !view.acpWindowView || !view.threadId) return false;
+    const selection = ConversationRef.capture(view);
+    const state = view.acpWindowView;
+    const value = await readContext(selection.threadId).catch(() => null);
+    if (!selection.isCurrent(view) || view.acpWindowView !== state) return false;
+    state.context = value;
     return true;
   }
 
@@ -163,8 +174,10 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
         if (binding.threadId !== this.threadId || binding.projectPath !== rootOf(this)) return;
         if (turn?.rows) this.acpWindowView.history = { rows: turn.rows, config: turn.config };
         refresh();
+        if (turn?.terminal) void refreshContext(this).then(updated => { if (updated) refresh(); });
       }), sent => publish(this, sent));
     publish(this);
+    if (readContext) void refreshContext(this).then(updated => { if (updated) publish(this); });
   }
 
   function attachInProject(view, request) {
@@ -397,9 +410,13 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
         : await projectFileMentions(await acpWorkspaceRoot(binding.nativeProject), q, 40, { references: true });
       if (binding.isCurrent(this)) this.emit({ t: 'mentions', sel: binding.key, seq: Number(message.seq) || 0, q, rows });
     },
-    usage(message) {
+    async usage(message) {
+      const selection = ConversationRef.capture(this);
+      if (message.sel && message.sel !== selection.key) return;
+      if (readContext) await refreshContext(this);
+      if (!selection.isCurrent(this)) return;
       return publishSelectedQuota(this, message, {
-        context: this.acpWindowView?.history?.context ?? null,
+        context: readContext ? this.acpWindowView?.context ?? null : this.acpWindowView?.history?.context ?? null,
         read: accountUsage ? () => accountUsage({ automatic: message.automatic }) : () => normalizeQuota(
           quotaUnavailable('unsupported', 'acp_account_quota_unsupported', name + ' 的 ACP 未提供账号额度接口'),
           { source: app + ':acp', refresh: false }),
