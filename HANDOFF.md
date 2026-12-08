@@ -1,20 +1,21 @@
 # Remote Agent 当前交接
 
-## 正式运行和待切换
+## 四机正式运行
 
-冻结产品提交 `35d742e475c7f5068de27cc000808c37d1701e3a`，产品指纹 `65b3f99343b05d725215d56a284625b0740bb235b9398b66d3fe6dc4cb79f0f7`。正式运行以现场记录为准。
+冻结产品提交 `35d742e475c7f5068de27cc000808c37d1701e3a`，产品指纹 `65b3f99343b05d725215d56a284625b0740bb235b9398b66d3fe6dc4cb79f0f7`。四机正式运行同一冻结提交。
 
 | 主机 | 运行提交 | Node / Rust PID | 稳定性 |
 | --- | --- | --- | --- |
-| lihe | `ae4ab280e7eb5239af990900420bf4e50164781e` | 1199661 / 1199680 | `NRestarts=0`。CWM 原生轮次在途，待空闲切换。 |
+| lihe | `35d742e4` | 1436192 / 1436217 | `NRestarts=0`，WAL/FULL/1000 ms |
 | NUC | `35d742e4` | 1941776 / 1941799 | `NRestarts=0`，WAL/FULL/1000 ms |
 | sysu | `35d742e4` | 24840 / 24863 | `NRestarts=0`，WAL/FULL/1000 ms |
 | Windows DXR | `35d742e4` | 25928 / 60496 | 3939、PWA v604 HTTP 200，PID 复核稳定，继承 stdio |
 
 - Linux 新二进制 `~/.local/share/remote-agent/bin/ra-core-35d742e4`，SHA-256 `cf95361d4458a7ec7d12953193474f12cfbd3f6761f19d2527e2ecf24b3115fa`。Windows 新二进制 `%LOCALAPPDATA%\RemoteAgent\bin\ra-core-35d742e4.exe`，SHA-256 `04cca9182bbc53564de0b635961a1e8a6360ed215f0244b7af19fdab78de9e79`。
-- 正式证据在 Linux 各机的 `~/atest/ra-agent-workspace/core-final-35d742e4/`，Windows 切换回执和日志位于 `D:\jupyter\remote-agent\.runtime\core-final-35d742e4-parts`。NUC config、两个 netguard 与 launcher 哈希前后 4/4 一致。NUC、sysu 与 Windows 历史行逐条摘要一致，既有 UNKNOWN 可读。
-- NUC Haiku Task `72ed2837-0e88-4528-80c2-e8bdcd0e86cc` 完成并归档。Windows Codex Task `5a3b6032-e213-4b1f-8308-f54c036e25e6` 完成、原键重放一致，原生历史一个用户消息，会话已归档。Windows 首次因配对记录的动态字段触发回退，复切逐条校验配对和密钥字段通过。
-- lihe 与 NUC、sysu 两组双向签名直控已在混合版本验证，四向原键重放均返回原 Operation。待 lihe 切换后按新版本补验双向签名及 PWA、Fusion、MCP Codex。
+- 正式证据在 Linux 各机的 `~/atest/ra-agent-workspace/core-final-35d742e4/`，Windows 切换回执和日志位于 `D:\jupyter\remote-agent\.runtime\core-final-35d742e4-parts`。NUC config、两个 netguard 与 launcher 哈希前后 4/4 一致。四机历史行逐条摘要一致，既有 UNKNOWN 可读。
+- NUC Haiku Task `72ed2837-0e88-4528-80c2-e8bdcd0e86cc` 完成并归档。Windows Codex Task `5a3b6032-e213-4b1f-8308-f54c036e25e6` 完成、原键重放一致，原生历史一个用户消息，会话已归档。Windows 首次确认发现配对文件的原始摘要变化并自动回退。复切逐条核验全部身份和密钥字段，连接时间 lastSeen 单独处理。
+- lihe 签名 PWA v604 与 Fusion 已通过。Fusion 原生轮次 `01a25630-627a-7d22-adcc-0001a7974e35` 含唯一用户消息、同轮回复和原生完成。MCP Codex Task `f608bbce-c2a2-4848-9794-97d93edccf76` 完成并原键重放。测试会话已归档，临时配对已撤销。
+- 四机同版本后，lihe 与 NUC、sysu 两组双向签名直控和四向原键重放通过。NUC→lihe 正式 Operation 为 `f9c84832-0f85-4df2-95fe-c760e3f129cd`。
 
 ## 代码与门禁
 
