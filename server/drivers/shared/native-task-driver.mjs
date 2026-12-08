@@ -16,7 +16,7 @@ function receipt(kind, binding, result) {
   });
 }
 
-export function createDesktopDriver(definition, task, discover) {
+export function createNativeTaskDriver(definition, task, discover) {
   const driver = defineDriver({
     contractVersion: DRIVER_CONTRACT_VERSION,
     runtime: { probe: task.probeRuntime, discover },

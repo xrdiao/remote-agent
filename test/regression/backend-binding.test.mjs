@@ -52,15 +52,7 @@ test('all backend bindings select native routes and dispatch without a window or
       assert.equal(await session.handleSelected({ t, sel: binding.key }), binding.key, app);
   }
 
-  const editor = makeView('cursor', '', 'cursor-editor');
-  assert.equal(isBackendBinding(editor), false);
-  assert.throws(() => dispatchAgentControl(editor, { t: 'changeAction' }, { run: () => assert.fail('disconnected editor dispatched') }), /尚未连接/);
-  SessionBinding.commit(editor, { cdp: { wsUrl: 'fixture' } });
-  let locked = 0;
-  editor.dispatch = () => 'editor';
-  editor.withFocus = action => { locked++; return action(); };
-  assert.equal(await editor.handleSelected({ t: 'changeAction' }), 'editor');
-  assert.equal(locked, 1);
+
 });
 
 test('a backend binding releases its original owner and transport swaps invalidate references', async () => {
@@ -172,16 +164,4 @@ test('PWA Codex selects the backend queue without consulting a desktop renderer'
   view.withFocus = () => assert.fail('unexpected focus');
   view.dispatch = message => message.sel;
   assert.equal(await view.handleSelected({ t: 'queue', action: 'read', sel: view.selectionKey() }), view.selectionKey());
-});
-
-test('the desktop helper bundle still initializes and exposes native watchers and file search', async () => {
-  const { runInNewContext } = await import('node:vm');
-  const { PAGE_SRC } = await import('../../server/page/build.mjs');
-  const document = { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] };
-  const helpers = runInNewContext(PAGE_SRC, { document, window: {} });
-  assert.equal(typeof helpers.watchDesktopChat, 'function');
-  assert.equal(helpers.chatRevision(), 0);
-  assert.equal(helpers.quickOpenRows(), null);
-  for (const old of ['waitCodexReceipt', 'openCodexThread', 'terminalDump', 'newTerminalDirect'])
-    assert.equal(helpers[old], undefined);
 });

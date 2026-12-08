@@ -37,8 +37,8 @@ export function createAgentRegistry(definitions, bindings = {}) {
     const providers = binding?.fusion && Object.freeze(Object.fromEntries(
       Object.entries(binding.fusion).map(([kind, provider]) => [kind, defineFusionProvider(definition, kind, provider)])));
     registry[id] = Object.freeze({ id, name, role, definition, ui: uiAdapter,
-      task: taskAdapter, driver: binding?.driver ?? null, overview: binding?.overview, discoverDesktop: binding?.discoverDesktop,
-      windowPolicy: binding?.windowPolicy, windowSource: binding?.windowSource, desktopTask: binding?.desktopTask,
+      task: taskAdapter, driver: binding?.driver ?? null, overview: binding?.overview,
+      desktopTask: binding?.desktopTask,
       chatImages: binding?.chatImages, phoneConversation: binding?.phoneConversation, peerNative: binding?.peerNative, fusionQuota: binding?.fusionQuota, fusion: providers || null, lifecycle: binding?.lifecycle });
   }
   return Object.freeze(registry);

@@ -1,21 +1,17 @@
+import { cdpRead } from './cdp.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from './agent/task-diagnostics.mjs';
 import { agentDefinitions, connectionAgentIds } from './agents/definitions.mjs';
 import { ConversationRef, isBackendBinding } from './session/binding.mjs';
 import { updateDevice } from '../lib/auth.mjs';
-import { Cdp, cdpRead } from './cdp.mjs';
 import { listWindows, phoneWindows } from './windows.mjs';
-import { helpersCall } from './page/build.mjs';
 import { appPlans, agentErrorMessage } from './agent/context.mjs';
-import { probeLatency } from './latency.mjs';
 import { launchAgents, detectAgents } from './launch.mjs';
-import { EDITORS } from './config.mjs';
 import { deliverHistoryPage } from './agent/history-page.mjs';
 import { AGENT_REGISTRY, nativeRoute, runAdapterMethod, runNativeAction, runNativeQueue } from './apps/index.mjs';
 import { unsupportedCapability } from './apps/adapter.mjs';
 import { importLibrary, favoriteSession, sessionLibrarySnapshot } from '../lib/session-library.mjs';
 import { computerId } from '../lib/auth.mjs';
-import { scanProjectWindows, projectWindowSettings } from './project-windows.mjs';
-import { nativeWindowAt, withNativeWindowRead } from './native-windows.mjs';
+import { projectWindowSettings } from './project-windows.mjs';
 import { manageOverviewSession } from './overview-actions.mjs';
 import { withOperation, lookupOperations, captureSavePreflightFailure } from './core/pwa.mjs';
 import { controlLogEntry, controlLogOutcome } from './control-log.mjs';
@@ -93,52 +89,13 @@ const cleanMentions = list => (Array.isArray(list) ? list : []).slice(0, 12)
   }))
   .filter(m => m.token && m.label);
 
-// Fills appPlans right after the phone's connAgents probe so plan badges don't wait for a usage read.
-let plansRead = null;
-
-function readAllPlans(session, windows) {
-  const view = session.connectionView, connection = view.generation;
-  const probe = (url, app, id, read) => {
-    const run = () => withNativeWindowRead(url, app, id, read);
-    const source = nativeWindowAt(url);
-    return source ? source.deferBackgroundRead('app-plan', run, null) : run();
-  };
-  plansRead ||= cdpRead.run(null, async () => {
-    const wins = windows || await listWindows();
-    await Promise.allSettled(Object.values(AGENT_REGISTRY).map(async ({ app, adapter }) => {
-      const plan = await adapter.readPlan?.(wins.filter(win => win.app === app), probe, () => appPlans[app]);
-      if (plan !== undefined) appPlans[app] = plan;
-    }));
-  }).finally(() => { plansRead = null; });
-  return plansRead.then(() => {
-    if (view.current(connection)) view.run(() => session.emit({ t: 'plans', plans: appPlans }), connection);
-  });
-}
-
-// An independent diagnostic connection never attaches, focuses or changes a session.
-async function inspectCompatibility(app, windowId = '') {
-  const editor = EDITORS.find(entry => entry.app === app);
-  if (!editor) return { state: 'unknown', reason: 'unsupported-app' };
-  let host, chat;
+async function inspectCompatibility(app, windowId) {
+  const probe = AGENT_REGISTRY[app]?.driver?.runtime.probe;
+  if (!probe) return { state: 'unknown', reason: 'unsupported-app' };
   try {
-    const windows = (await AGENT_REGISTRY[app]?.discover() || []).filter(win => !win.app || win.app === app);
-    const target = windowId ? windows.find(win => (win.pageId || win.id) === windowId) : windows[0];
-    if (!target) return { state: 'pending', reason: 'window-unavailable' };
-    host = new Cdp(target.ws);
-    await host.connect(3000);
-    const expression = helpersCall(`agentCompatibility(${JSON.stringify(app)})`);
-    const data = await host.evaluate(expression, { timeout: 5000 });
-    if (target.chatWs) {
-      chat = new Cdp(target.chatWs);
-      await chat.connect(3000);
-      const view = await chat.evaluate(expression, { timeout: 5000 });
-      data.features = view.features;
-      data.versions.extension = view.versions.extension;
-    }
-    return { ...data, windowId: target.pageId || target.id };
-  } catch {
-    return { state: 'unknown', reason: 'read-failed' };
-  } finally { chat?.close(); host?.close(); }
+    const runtime = await probe({});
+    return { state: runtime.available || runtime.ready ? 'available' : 'pending', ...runtime.compatibility, windowId };
+  } catch { return { state: 'unknown', reason: 'read-failed' }; }
 }
 
 const questionDone = (s, m, result) => s.emit({ t: 'questionDone', requestId: m.requestId, sel: s.selectionKey(), ok: true,
@@ -197,10 +154,7 @@ export const ROUTES = {
     const data = await inspectCompatibility(app, String(m.windowId || ''));
     s.emit({ t: 'compatibility', app, requestId: m.requestId, ...data });
   } },
-  projectWindows: { pre: async s => {
-    await scanProjectWindows(false);
-    s.emit({ t: 'projectWindows', ...projectWindowSettings() });
-  } },
+  projectWindows: { pre: s => s.emit({ t: 'projectWindows', ...projectWindowSettings() }) },
   projectWindowSet: { pre: (s, m) => s.emit({ t: 'projectWindows', ...projectWindowSettings(m.change) }) },
   sessionBatch: { accept: (s, m) => s.beginSessionBatch(m.requestId), run: (s, m) => s.batchSessions(Array.isArray(m.ids) ? m.ids.map(String) : [], m.requestId), fail: (s, m) => s.emit({ t: 'sessionBatchProgress', app: s.app, requestId: m.requestId, total: m.ids?.length || 0, results: (m.ids || []).map(id => ({ id, ok: false, error: '批量操作未执行，请刷新列表' })), done: true }) },
   sessionBatchCancel: { fast: true, fastRun: (s, m) => { if (s.sessionBatch?.requestId === m.requestId) s.sessionBatch.cancelled = true; } },
@@ -217,7 +171,7 @@ export const ROUTES = {
     try { favoriteSession(String(m.app || ''), m.id, m.favorite === true, String(m.windowId || '')); }
     catch (error) { s.emit({ t: 'status', ok: false, msg: error.message }); }
   } },
-  latency: { fast: true, fastRun: (s, m) => { probeLatency(s, m).catch(() => {}); } },
+  latency: { fast: true, fastRun: () => {} },
   // Liveness probe for the phone's dead-socket detection: an open-but-dead connection
   // silently swallows sends, so the phone pings and reconnects when nothing comes back.
   ping: { fast: true, fastRun: (s, m) => {
@@ -229,7 +183,7 @@ export const ROUTES = {
     fail: (s, m, error) => s.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: m.host || '', ok: false, error: error?.message || '保存未执行', code: error?.code }),
   },
   connAgents: { switchRead: true, connection: true,
-    pre: async (s, options = {}) => {
+    pre: async s => {
       const probe = s.agentProbe = (s.agentProbe || 0) + 1;
       const catalog = detectAgents();
       const agents = [], found = new Map();
@@ -245,7 +199,6 @@ export const ROUTES = {
       }));
       if (s.agentProbe !== probe) return [...found.values()];
       const wins = [...found.values()];
-      if (!options.deferPlans && wins.length) readAllPlans(s, wins).catch(() => {});
       catalog.then(list => { if (s.agentProbe === probe) s.emit({ t: 'agentCatalog', agents: list.map(a => agents.some(r => r.app === a.app && r.windows) ? { ...a, installed: true, running: true, reason: '' } : a) }); }).catch(() => {});
       return wins;
     },
@@ -254,16 +207,9 @@ export const ROUTES = {
   attach: { switchRead: true, navigation: true,
     fail: (s, m, error) => s.emit({ t: 'attachFailed', ready: s.bindingReady === true, message: error?.message }),
     pre: async (s, m) => {
-      if (!m.initial || m.resume && s.bindingReady) return s.attach(m);
-      const navigation = AGENT_REGISTRY[String(m.id || '').split(':')[0]]?.navigation;
-      if (navigation?.explicitBackendAttach) return s.attach(m);
-      const signal = cdpRead.getStore();
-      const probe = cdpRead.run(null, () => ROUTES.connAgents.pre(s, { deferPlans: true }));
-      try {
-        await s.attach(m);
-      } finally {
-        probe.then(wins => { if (!signal?.aborted && wins.length) readAllPlans(s, wins).catch(() => {}); }).catch(() => {});
-      }
+      if (m.initial && !(m.resume && s.bindingReady) && !m.windowId && !String(m.id || '').includes(':'))
+        void cdpRead.run(null, () => ROUTES.connAgents.pre(s)).catch(() => {});
+      return s.attach(m);
     },
   },
   launchAgents: {
@@ -291,9 +237,7 @@ export const ROUTES = {
       let ok = false, reason = 'native-readback';
       try {
         if (read) {
-          text = s.adapter?.readDraft
-            ? await s.adapter?.readDraft.call(s)
-            : await s.cdp.evaluate(helpersCall('composerDraft()'));
+          text = await s.adapter?.readDraft?.call(s);
           ok = typeof text === 'string';
         }
         else ok = await s.setDraft(text);

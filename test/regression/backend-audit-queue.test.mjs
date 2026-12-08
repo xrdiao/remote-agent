@@ -146,13 +146,23 @@ test('Grok ACP holder identifies the backend transport used for session deduplic
     t.diagnostic(JSON.stringify({ exact, inUse: seen.inUse, holders: seen.holders.map(rows => rows.map(({source, windowId}) => ({source, windowId}))) }));
     assert.equal(exact, true, 'look up the real queue holder using a valid backend session address');
     assert.equal(seen.inUse, 1, 'exact views of one native conversation occupy one seat');
-    registerDispatchActivity('mcp', () => [{ ...binding, windowId: 'editor', transportId: 'cursor:cdp',
-      id: 'same-id-on-desktop', nativeObservedAt: Date.now() }]);
-    assert.equal(dispatchCapacity(app).inUse, 2, 'desktop and ACP occupy independent seats');
   } finally {
     stopQueue();
     registerDispatchActivity('mcp', () => []);
   }
+});
+
+test('AGY Desktop and ACP reserve independent seats for the same native ID', async () => {
+  const { registerDispatchActivity } = await import('../../server/core/dispatch-capacity.mjs');
+  const base = { ...turn('agy', 'shared-native-id', ''), nativeObservedAt: Date.now() };
+  const reports = [
+    { ...base, id: 'original-acp', transportId: 'agy:acp' },
+    { ...base, id: 'duplicate-acp', transportId: 'agy:acp' },
+    { ...base, id: 'desktop', windowId: 'desktop', transportId: 'agy:desktop' },
+  ];
+  registerDispatchActivity('mcp', () => reports);
+  try { assert.equal(dispatchCapacity('agy').inUse, 2); }
+  finally { registerDispatchActivity('mcp', () => []); }
 });
 
 const appTests = [

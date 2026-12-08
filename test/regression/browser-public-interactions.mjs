@@ -98,7 +98,7 @@ try {
   const caps = await mcp('read','list_app_capabilities',{app:'devin',view:'detail',include_sessions:true});
   const cap = caps.apps ? caps.apps.devin : caps.app === 'devin' ? caps : caps;
   assert.equal(cap.actions?.send?.available, true, 'Devin ACP send available');
-  assert.equal(cap.transports['devin:cdp'].available, false);
+  assert.deepEqual(Object.keys(cap.transports), ['devin:acp']);
   assert(cap.sessions.some(row => row.transport === 'devin:acp' && row.thread_id.endsWith('/batch1-probe')));
   console.log('PASS MCP /mcp Devin catalog: backend ready, Desktop absent, session belongs to devin:acp');
   const submitted = await mcp('control','submit_task',{ app:'devin', window_id:'backend', thread_id:'acp/devin-cli/batch1-probe',

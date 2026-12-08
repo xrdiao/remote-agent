@@ -9,7 +9,7 @@ assert(path.basename(homedir()).startsWith('.test-'));
 const load = file => import(pathToFileURL(path.join(process.env.CANDIDATE, file)).href);
 await load('server/overview.mjs');
 const { agentDefinitions, taskTransport, taskSendModes, taskSessionKey } = await load('server/agents/definitions.mjs');
-const { withDevinAcpTask, createDevinAcpTask } = await load('server/drivers/devin/acp/task.mjs');
+const { createDevinBackendTask, createDevinAcpTask } = await load('server/drivers/devin/acp/task.mjs');
 const { createDevinAcpQueue } = await load('server/drivers/devin/acp/queue.mjs');
 const { devinAcpChat } = await load('server/drivers/devin/acp/ui.mjs');
 const { nativeRoute } = await load('server/apps/index.mjs');
@@ -19,34 +19,26 @@ const home = homedir(), device = { id: 'paired-test' }, thread = 'acp/devin-cli/
 const definition = agentDefinitions.devin, projectPath = await fs.mkdtemp(path.join(home, 'devin-acp-project-'));
 const exact = devinAcpBinding(device.id, projectPath, thread);
 
-test('Devin creation defaults to ACP and an explicit editor address keeps CDP', async () => {
+test('Devin creation defaults to ACP and rejects an explicit retired window', async () => {
   const app = 'devin';
-  const wrap = withDevinAcpTask(definition, {
-    planCreate(input) { return { input, binding: { transportId:'devin:cdp' } }; },
-    async createSession(plan) { assert.equal(plan.binding.transportId, 'devin:cdp'); return plan.binding; },
-    send(binding) { return 'window:' + binding.threadId; },
-  }, {
+  const wrap = createDevinBackendTask(definition, {
     async planCreate(input, binding) { return { input, binding }; },
     async createSession(plan) { assert.equal(plan.binding.transportId, 'devin:acp'); return plan.binding; },
     send(binding) { return 'backend:' + binding.threadId; },
   });
   assert.equal((await wrap.createSession(await wrap.planCreate({ app }, { device }))).transportId, 'devin:acp');
   assert.equal((await wrap.createSession(await wrap.planCreate({ app, window_id: 'backend' }, { device }))).transportId, 'devin:acp');
-  assert.equal((await wrap.createSession(await wrap.planCreate({ app, window_id: 'devin:fixture' }, { device }))).transportId, 'devin:cdp');
+  assert.throws(() => wrap.planCreate({ app, window_id: 'devin:fixture' }, { device }), { code: 'binding_mismatch' });
   assert.equal(wrap.send(exact), 'backend:' + thread);
-  assert.equal(wrap.send({ ...exact, transportId: 'devin:cdp' }), 'window:' + thread);
   assert.equal(taskTransport(definition.task, 'backend', thread).transportId, 'devin:acp');
   assert.deepEqual(taskSendModes(app, 'backend', true), ['idle','queue']);
   assert.equal(taskSessionKey(app, exact), taskSessionKey(app, { ...exact, windowId: 'editor-window' }));
 });
 
-test('the Devin capability report distinguishes shared discovery from native history handoff', async () => {
+test('the Devin capability report distinguishes shared discovery from interactions owned by another writer', async () => {
   const app = 'devin';
-  const task = withDevinAcpTask(definition, {
-    async probeRuntime() { return { app, state: 'unavailable',
-      legacy: { available: false, sessions: [], actions: {} }, compatibility: [] }; },
-  }, { async probeRuntime() {
-    return { available: true, protected: false, version: '3000.16.16', protocolVersion: 1 };
+  const task = createDevinBackendTask(definition, { async probeRuntime() {
+    return { available: true, protected: false, version: '3000.16.16', protocolVersion: 1, sessions: [] };
   } });
   const routes = createNativeTaskRoutes(() => ({ devin: { definition, task } }));
   const report = (await routes.discoverNativeApps(device, () => true)).apps.devin;
@@ -54,9 +46,7 @@ test('the Devin capability report distinguishes shared discovery from native his
     { available: false, status: 'unsupported', reason: 'native_session_claimed' });
   const boundaries = report.compatibility.transports.find(row => row.transport === 'devin:acp').support_boundaries;
   assert.equal(boundaries.shared_session_directory, true);
-  assert.deepEqual(boundaries.acp_to_desktop_history,
-    { available: false, status: 'degraded', reason: 'native_session_claimed' });
-  assert.deepEqual(boundaries.desktop_to_acp_history, { status: 'supported', requires: 'native_owner_release' });
+  assert.deepEqual(report.compatibility.transports.map(row => row.transport), ['devin:acp']);
 });
 
 test('the Devin MCP facade proves a terminal result only from the original ACP callback', async () => {
@@ -73,7 +63,7 @@ test('the Devin MCP facade proves a terminal result only from the original ACP c
     } },
   };
   const backend = createDevinAcpTask({ runtime, driver, allows: () => true });
-  const task = withDevinAcpTask(definition, {}, backend);
+  const task = createDevinBackendTask(definition, backend);
   const routes = createNativeTaskRoutes(() => ({ devin: { definition, task } }));
   const { native_message_id } = await routes.sendNativeMessage(device, {
     app: 'devin', window_id: 'backend', thread_id: thread, project_path: projectPath, operation_id: id, message: 'synthetic fixture',
@@ -91,7 +81,7 @@ test('the Devin MCP facade proves a terminal result only from the original ACP c
 
 test('the PWA exposes only the selected Devin transport and native once choices', () => {
   assert.equal(typeof nativeRoute({ app: 'devin', nativeTransport: 'backend' }, 'send'), 'function');
-  assert.equal(nativeRoute({ app: 'devin', nativeTransport: '' }, 'send'), undefined);
+  assert.equal(typeof nativeRoute({ app: 'devin', nativeTransport: '' }, 'send'), 'function');
   const row = { id: 'permission-id', title: 'terminal', options: [{ kind: 'allow_once', optionId: 'once-native' },
     { kind: 'reject_once', optionId: 'reject-native' }, { kind: 'allow_always', optionId: 'global-native' }] };
   const turn = { binding: exact, pending: new Map([[row.id, row]]) };
@@ -118,7 +108,7 @@ test('Devin ACP queue survives restart under its original request ID and never r
   assert.throws(() => recovered.action(exact, 'stable', 'send'), { code:'session_busy_or_waiting' });
 });
 
-test('the Devin directory keeps a single row and routes a live Desktop holder to CDP', async () => {
+test('the Devin directory keeps a single row and reports an external owner over ACP', async () => {
   const { devinOverview } = await load('server/drivers/devin/overview.mjs');
   const { devinAcp } = await load('server/drivers/devin/acp/state.mjs');
   const old = devinAcp.list;
@@ -130,15 +120,11 @@ test('the Devin directory keeps a single row and routes a live Desktop holder to
   try {
     await devinOverview.refresh();
     const projectId = (app, root, host) => JSON.stringify([app, root, host]);
-    const key = id => JSON.stringify([projectId('devin', projectPath, ''), id]);
-    const window = id => ({ value: { app: 'devin', threadId: id, currentRenderer: id === thread,
-      workspace: projectPath, windowId: 'desktop', statusKnown: true } });
-    const collected = new Map([[key(thread), window(thread)], [key(other), window(other)]]);
     const api = { windows: [], sessions: [] };
-    devinOverview.collect({ excluded: { sessions: new Set() }, projectId, collected, api });
-    assert.equal(collected.get(key(thread)).value.transport, 'devin:cdp');
-    assert.equal(collected.has(key(other)), false);
-    assert.deepEqual(api.sessions.map(row => [row.threadId, row.transport, row.windowId]), [[other,'devin:acp','backend']]);
+    devinOverview.collect({ excluded: { sessions: new Set() }, projectId, api });
+    assert.deepEqual(api.sessions.map(row => [row.threadId, row.transport, row.windowId]),
+      [[thread,'devin:acp','backend'], [other,'devin:acp','backend']]);
+    assert.equal(api.sessions.find(row => row.threadId === thread).routeReason, 'devin_acp_external_writer');
   } finally { devinAcp.list = old; }
 });
 
@@ -182,18 +168,14 @@ test('Devin ACP-only capabilities and sessions survive a closed Desktop, without
         { id: 'acp/devin-cli/denied', cwd: projectPath }]; } },
     },
   });
-  const task = withDevinAcpTask(definition, {
-    async probeRuntime() { return { app: 'devin', state: 'unavailable', ready: false, compatibility: [],
-      legacy: { available: false, service_available: false, can_create_task: false, sessions: [], capabilities: { steer: true },
-        actions: { send: { available: false }, steer: { available: false } }, unavailable: ['native_service_unavailable', 'send_unavailable'] } }; },
-  }, backend);
+  const task = createDevinBackendTask(definition, backend);
   const routes = createNativeTaskRoutes(() => ({ devin: { definition, task } }));
   const report = (await routes.discoverNativeApps(device, row => row.threadId === thread)).apps.devin;
   assert.equal(report.available, true);
   assert.equal(report.actions.create_task.available, report.can_create_task);
   assert.equal(report.actions.send.available, report.capabilities.send);
   assert.equal(report.unavailable.includes('send_unavailable'), false);
-  assert.equal(report.transports['devin:cdp'].available, false);
+  assert.deepEqual(Object.keys(report.transports), ['devin:acp']);
   assert.equal(report.sessions.length, 1);
   assert.equal(report.sessions[0].transport, 'devin:acp');
   assert.equal(report.sessions[0].capabilities.steer, false);

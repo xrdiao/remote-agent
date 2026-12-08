@@ -2,26 +2,6 @@ import { agentDefinitions } from '../agents/definitions.mjs';
 import { getUiAdapter } from '../agents/registry.mjs';
 import { invalidateSelection, recoveryScope, recoverySnapshot } from '../../lib/auth.mjs';
 import { cdpRead } from '../cdp.mjs';
-import { withNativeWindowRead } from '../native-windows.mjs';
-import { helpersCall } from '../page/build.mjs';
-import { listWindows } from '../windows.mjs';
-
-async function desktopSelectionMissing(selection, signal) {
-  const { app, threadId } = selection;
-  const prefix = agentDefinitions[app]?.ui?.project?.recoveryPrefix;
-  if (prefix && !threadId.startsWith(prefix)) return false;
-  const localWindows = async () => (await listWindows(null, app)).filter(win => win.kind !== 'ssh');
-  const windows = await localWindows();
-  if (!windows.length) return false;
-  const read = helpersCall(`nativeSessionInfo(${JSON.stringify(app)}, [${JSON.stringify(threadId)}], true)`);
-  const results = await Promise.allSettled(windows.map(win => withNativeWindowRead(win.ws, app, win.id,
-    cdp => cdp.evaluate(read, { timeout: 6000 }))));
-  if (!results.every(result => result.status === 'fulfilled' && catalogProvesAbsence(app, threadId, result.value))) return false;
-  signal.throwIfAborted();
-  const current = await localWindows();
-  // A disconnected or newly discovered window leaves the directory incomplete.
-  return windows.length === current.length && windows.every(win => current.some(row => row.id === win.id && row.ws === win.ws));
-}
 
 export function catalogProvesAbsence(app, threadId, catalog) {
   return catalog?.ready === true && Array.isArray(catalog.rows) && !catalog.rows.some(row => row.id === threadId)
@@ -37,7 +17,6 @@ async function provesAbsence(selection, signal) {
     const result = await native(selection, signal);
     if (result !== undefined) return result;
   }
-  if (agentDefinitions[selection.app]?.ui?.project?.recoveryCatalog) return desktopSelectionMissing(selection, signal);
   return false;
 }
 

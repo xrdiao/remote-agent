@@ -4,7 +4,6 @@ import path from 'node:path';
 import test from 'node:test';
 import { Session } from '../../server/session.mjs';
 import { CommandScheduler } from '../../server/ws/scheduler.mjs';
-import { showDesktopSettings } from '../../server/apps/capabilities/desktop-editor.mjs';
 import { bindSettingsMenuFixture } from './fixtures/settings-menu.mjs';
 
 assert(path.basename(homedir()).startsWith('.test-'));
@@ -12,7 +11,7 @@ function context(mode, options) {
   const frames = [];
   const session = new Session({ readyState: 1, send: packet => frames.push(JSON.parse(packet)) }, 'settings-fixture');
   bindSettingsMenuFixture(session, mode, options);
-  // Desktop I/O is synthetic. Keep the Scheduler, dispatch, actual menu
+  // ACP I/O is synthetic. Keep the Scheduler, dispatch, actual menu
   // producers and the real Session.emit correlation in the path.
   session.handle = message => session.dispatch(message);
   const scheduler = new CommandScheduler(session, () => true);
@@ -26,7 +25,7 @@ function context(mode, options) {
   return { session, run };
 }
 
-for (const mode of ['native', 'legacy']) {
+for (const mode of ['native']) {
   test(mode + ' Fusion options and refresh preserve request identity through production routing', async () => {
     const { run, session } = context(mode);
     for (const [part, labels] of Object.entries({ lead: ['Lead A', 'Lead B'], effort: ['Low', 'High'], sidekick: ['Sidekick A', 'Sidekick B'] })) {
@@ -61,36 +60,10 @@ test('failed refresh does not change the preceding pick receipt, and old selecti
   assert.equal(legacyWire.kind, 'fusion-lead');
 });
 
-test('desktop producer errors return a scoped terminal reply, with no untagged success frame', async () => {
+test('ACP producer errors return a scoped terminal reply, with no untagged success frame', async () => {
   const { run } = context('failure');
   const failed = await run('fusionOptions', { part: 'sidekick' });
   assert.equal(failed.ok, false);
   assert.equal(failed.t, 'settingsResult');
-  assert.match(failed.error, /没有打开/);
-});
-
-
-test('untagged desktop settings and parameter producers use the same negotiated contract', async () => {
-  const { run, session } = context('native');
-  session.showSettings = showDesktopSettings;
-  session.ensureSettings = async () => {};
-  session.editorCdp = { evaluate: async call => call.endsWith('settingsOpen(false)') ? true
-    : { current: 'General', sections: [{ label: 'Display' }] } };
-  const settings = await run('settings', { section: 'General' });
-  assert.equal(settings.ok, true);
-  assert.equal(settings.frames[0].t, 'settings');
-  assert.equal(settings.frames[0].current, 'General');
-
-  session.openParamMenu = async model => {
-    if (model !== 'known') throw new Error('fixture model unavailable');
-    return [{ title: 'Effort', items: [{ label: 'High', checked: true }] }];
-  };
-  const params = await run('params', { model: 'known', label: 'Known' });
-  assert.equal(params.ok, true);
-  assert.equal(params.frames[0].t, 'params');
-  assert.equal(params.frames[0].model, 'known');
-  const failed = await run('params', { model: 'unknown' });
-  assert.equal(failed.ok, false);
-  assert.equal(failed.command, 'params');
-  assert.equal(failed.error, 'fixture model unavailable');
+  assert.match(failed.error, /先把模型切换到 Fusion/);
 });

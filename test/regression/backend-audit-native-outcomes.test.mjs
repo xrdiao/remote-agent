@@ -84,8 +84,8 @@ test('all six executors register a task adapter and the intended native Fusion t
   const expected = {
     codex: ['codex:app-server', ['codex:app-server'], true],
     claude: ['claude:agent-sdk', ['claude:agent-sdk'], true],
-    cursor: ['cursor:acp', ['cursor:cdp', 'cursor:acp'], true],
-    devin: ['devin:acp', ['devin:cdp', 'devin:acp'], true],
+    cursor: ['cursor:acp', ['cursor:acp'], true],
+    devin: ['devin:acp', ['devin:acp'], true],
     opencode: ['opencode:api', ['opencode:api'], false],
     agy: ['agy:acp', ['agy:acp', 'agy:desktop'], true],
   };

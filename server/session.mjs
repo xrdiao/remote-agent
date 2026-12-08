@@ -1,7 +1,6 @@
 import { captureSettingsFrame } from './ws/settings-command.mjs';
 import { parseAgentRef } from '../lib/shared-rules.mjs';
 import { cdpRead } from './cdp.mjs';
-import { PAGE_SRC } from './page/build.mjs';
 import { AgentContext } from './agent/context.mjs';
 import { savedFusion, allFusionRuns } from './fusion/state.mjs';
 import { FUSION_OWNER } from './fusion/owner.mjs';
@@ -12,11 +11,9 @@ import { dispatchAgentControl } from './agent/control.mjs';
 import { chatForWire } from './chat-images.mjs';
 import { AGENT_REGISTRY } from './apps/index.mjs';
 import { sessionRows } from '../lib/session-library.mjs';
-import { catalogSessions, touchProjectWindow, bindProjectWindow } from './project-windows.mjs';
+import { catalogSessions } from './project-windows.mjs';
 import { leaseWindow, windowOperationLocked } from './window-use.mjs';
 import { visualCapture } from './visual/capture.mjs';
-import { rememberSelection } from '../lib/auth.mjs';
-import { nativeWindow } from './native-windows.mjs';
 import { captureOperation } from './core/pwa.mjs';
 import { ConnectionView } from './session/connection-view.mjs';
 import { bindingMethods } from './session/navigation.mjs';
@@ -24,7 +21,7 @@ import { isCurrentMcpMutation, isSessionMutationMessage, withSessionMutation } f
 import { ConversationRef, isBackendBinding } from './session/binding.mjs';
 import { subscriptionMethods } from './session/subscriptions.mjs';
 import { resolveAgentCapabilities } from './agents/capabilities.mjs';
-import { agentDefinitions, isHeadlessAgent, isWindowAgent } from './agents/definitions.mjs';
+import { agentDefinitions, isHeadlessAgent } from './agents/definitions.mjs';
 
 export async function withTemporarySession(client, deviceId, action) {
   const session = new Session(client, deviceId);
@@ -97,28 +94,8 @@ export class Session extends AgentContext {
       const capabilities = obj.capabilities || AGENT_REGISTRY[obj.app].capabilities;
       obj = { ...obj, capabilities, effectiveCapabilities: resolveAgentCapabilities(AGENT_REGISTRY[obj.app].capabilities,
         { transport: capabilities, ready: obj.ready }) };
-      if (obj.ready && !this.fusionBinding && !isBackendBinding(this) && isWindowAgent(obj.app))
-        bindProjectWindow(obj.app, obj.windowId);
     }
     if ((obj?.t === 'chat' || obj?.t === 'attached') && obj.sel && obj.chat) {
-      if (!this.fusionBinding && this.bindingReady && obj.sel === this.selectionKey() && !obj.cached
-          && (!obj.chat.readonly || obj.chat.empty) && !obj.chat.subagent
-          && obj.chat.thread === this.threadId && !isBackendBinding(this) && isWindowAgent(this.app)
-          && this.rememberedSelection !== obj.sel && this.rememberingSelection?.generation !== this.sel) {
-        const binding = ConversationRef.capture(this);
-        const selection = { id: this.targetId, app: this.app, windowId: this.windowId, threadId: this.threadId };
-        const pending = this.rememberingSelection = { key: obj.sel, generation: binding.sel };
-        const project = this.sessionProject;
-        const projectRoots = project?.generation === binding.sel ? Promise.resolve(project.roots) : this.currentRoots();
-        projectRoots.then(roots => {
-          if (this.bindingReady && binding.isCurrent(this) && this.connectionView.acceptsDelivery() && !cdpRead.getStore()?.aborted) {
-            rememberSelection(this.deviceId, { ...selection, project: roots[0] || null });
-            this.rememberedSelection = obj.sel;
-          }
-        }).catch(() => {}).finally(() => {
-          if (this.rememberingSelection === pending) this.rememberingSelection = null;
-        });
-      }
       (this.chatBySel ||= new Map()).delete(obj.sel);
       this.chatBySel.set(obj.sel, obj.chat);
       if (this.chatBySel.size > 12) this.chatBySel.delete(this.chatBySel.keys().next().value);
@@ -140,33 +117,6 @@ export class Session extends AgentContext {
     return this.connectionView.matchesDelivery() && !cdpRead.getStore()?.aborted && super.liveRead(cdp, sel);
   }
 
-  // Warms the phone's sheet caches with whatever can be read without opening visible UI.
-
-  async prefetchMenus() {
-    return this.deferWindowRead('menus', () => this.readPrefetchedMenus());
-  }
-
-  async readPrefetchedMenus() {
-    if (agentDefinitions[this.app]?.ui?.window?.deferMenuPrefetch) {
-      if (this.bindingReady && this.mode === 'chat' && this.threadId) await this.adapter.readModelMenu.call(this, 'model');
-      return;
-    }
-    const cdp = this.cdp;
-    if (!cdp || this.app === 'fusion' || !this.visible) return;
-    const sel = this.selectionKey(), generation = this.sel;
-    const [items, fast, models] = await cdp.evaluate(`(() => {
-      const h = ${PAGE_SRC};
-      return ['effortItems', 'fastInfo', 'modelItemsFast'].map(name => {
-        try { return h[name](); } catch { return null; }
-      });
-    })()`).catch(() => [null, null, null]);
-    if (!this.liveRead(cdp, generation)) return;
-    if (items?.length) this.emit({ t: 'menu', kind: 'effort', items, fast, cached: true, sel });
-    if (models?.length) this.emit({ t: 'menu', kind: 'model', items: models, fast, cached: true, sel });
-  }
-
-  // Focus emulation breaks real typing while it is on, so it only wraps phone-driven
-  // actions that type/tap, and is switched off again shortly after they finish.
 
   async snapshot() {
     return visualCapture.publish(this);
@@ -245,11 +195,7 @@ export class Session extends AgentContext {
     const target = /^(?:project|thread):/.test(msg.id || '') ? parseAgentRef(msg.id).windowId : binding.windowId;
     if (windowOperationLocked(binding.app, target, this)) throw new Error('窗口正在批量处理会话，请稍后操作');
     const release = leaseWindow(binding.app, binding.windowId, this);
-    if (!['ping', 'visible', 'usage', 'agents', 'connAgents', 'windows', 'sessionLibrary', 'sessionActions'].includes(msg.t)) touchProjectWindow(this.app, this.windowId);
     try {
-      const source = nativeWindow(binding.cdp);
-      if (source && route && !route.connection && !route.navigation && !flag(route.readOnly, this, msg))
-        return await source.run(execute);
       return await execute();
     } finally { release(); }
   }

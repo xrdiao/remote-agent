@@ -4,12 +4,8 @@ import { agentDefinitions } from '../../../agents/definitions.mjs';
 import { ConversationRef } from '../../../session/binding.mjs';
 import { bindConnectionDelivery } from '../../../session/connection-view.mjs';
 import { parseAgentRef } from '../../../../lib/shared-rules.mjs';
-import { Cdp, cdpRead, awaitCdpRead } from '../../../cdp.mjs';
+import { cdpRead, awaitCdpRead } from '../../../cdp.mjs';
 import { IS_WIN, samePath, localFilePath } from '../../../../lib/platform.mjs';
-import { codexSidebarSockets } from '../window/discovery.mjs';
-import { editorUrl } from '../../../config.mjs';
-const CODEX_CDP_URL = editorUrl('codex') || process.env.CODEX_CDP_URL || 'http://127.0.0.1:9224';
-import { refreshSidebarCatalog } from '../window/catalog.mjs';
 import { publishSessionChange, readLibrary, rememberSessionMessage, rememberSessionStatuses } from '../../../../lib/session-library.mjs';
 import { bindOperation, currentOperation } from '../../../core/pwa.mjs';
 import { markSendSubmitted } from '../../../core/pwa.mjs';
@@ -123,23 +119,6 @@ function backendCommands() {
   ].map(([key, label, sub]) => ({ key, label, sub, section: 'commands' })).concat(goalCommand);
 }
 
-async function syncCodexCatalog() {
-  // Refresh the extension directory only. RA conversations stay on App Server.
-  const sockets = await codexSidebarSockets(CODEX_CDP_URL);
-  await Promise.all(sockets.map(async socket => {
-    const cdp = new Cdp(socket);
-    try {
-      await cdp.connect();
-      await cdp.evaluate(refreshSidebarCatalog());
-    } finally { cdp.close(); }
-  }));
-}
-
-codexBackend.on('catalogChanged', id => {
-  if (codexBackend.phoneControl(id)) return;
-  syncCodexCatalog().catch(error => console.error('Codex 桌面会话列表同步失败:', error.message));
-});
-
 async function bindBackend(s, req) {
   const origin = ConversationRef.capture(s);
   if (req.project?.host) throw new Error('请选择目标机器的 Remote Agent 打开该项目');
@@ -174,7 +153,6 @@ async function bindBackend(s, req) {
     if (!binding.isCurrent(s) || !s.connectionView.matchesDelivery()) return;
     const updated = await codexBackend.account().catch(() => null);
     if (updated && binding.isCurrent(s) && s.connectionView.matchesDelivery()) publishCodexAccount(s, codexAccountMetadata(updated));
-    if (binding.isCurrent(s)) s.prefetchMenus().catch(() => {});
   })));
 }
 
@@ -261,8 +239,7 @@ const backendRoutes = {
     }
     this.expandedTools ||= new Set();
     if (m.open) this.expandedTools.add(m.i); else this.expandedTools.delete(m.i);
-    if (this.nativeTransport === CODEX_BACKEND) return backendPublish(this);
-    return this.pollChat(true);
+    return backendPublish(this);
   },
   scrollChat(m) {
     if (!m.history) return;

@@ -8,7 +8,6 @@ import { themeFor } from '../../lib/theme.mjs';
 import { gitMarks, agentMarks, parseGitDiff, lastCommitMarks } from '../../lib/marks.mjs';
 import { IS_WIN, mod, pathKey, localFilePath } from '../../lib/platform.mjs';
 import { defaultEditorUrl, EDITORS } from '../config.mjs';
-import { helpersCall } from '../page/build.mjs';
 import { ConversationRef, isBackendBinding } from '../session/binding.mjs';
 import { SourceRef } from '../session/source-ref.mjs';
 
@@ -50,33 +49,11 @@ export const methods = {
 
 
   // Asks Cursor's own Cmd+P index where a bare file name lives, then closes the picker again.
-  async quickOpen(name) {
-    await this.key(mod('p'), { cdp: this.editorCdp });
-    try {
-      let rows = null;
-      for (let i = 0; i < 6 && !rows; i++) {
-        await new Promise(r => setTimeout(r, 150));
-        rows = await this.editorCdp.evaluate(helpersCall('quickOpenRows()'));
-      }
-      if (!rows) return [];
-      await this.editorCdp.send('Input.insertText', { text: name });
-      let hits = [];
-      for (let i = 0; i < 12; i++) {
-        await new Promise(r => setTimeout(r, 250));
-        hits = (await this.editorCdp.evaluate(helpersCall('quickOpenRows()')) || []).filter(r => r.name === name);
-        if (hits.length) break;
-      }
-      return hits;
-    } finally {
-      await this.key('Escape', { cdp: this.editorCdp });
-    }
-  },
   async resolveFile(text) {
     if (isBackendBinding(this) && this.adapter?.resolveBackendFile) return this.adapter.resolveBackendFile.call(this, text);
     const ref = parseRef(text);
     if (!ref.p) throw new Error('不是文件路径');
     const roots = await this.currentRoots();
-    const ws = roots[0] || null;
     const p = IS_WIN ? localFilePath(ref.p) : ref.p;
     const { line } = ref;
     const join = (root, ...parts) => localFilePath(path.join(root.root, ...parts));
@@ -111,26 +88,6 @@ export const methods = {
       }
       throw new Error(`找不到文件（可能已被删除或移动）：${p}`);
     }
-    const name = path.posix.basename(p);
-    const dir = path.posix.dirname(p);
-    if (isAbs || roots.length && dir !== '.') throw new Error(`找不到文件（可能已被删除或移动）：${p}`);
-    const hits = await this.quickOpen(name);
-    // Prefer matches inside this workspace (relative dir) whose folder ends with the path the chat showed.
-    const ranked = hits
-      .map(h => {
-        const dir = IS_WIN ? localFilePath(h.dir) : h.dir;
-        const absolute = path.isAbsolute(dir);
-        return { ...h, absolute, abs: absolute ? join({ root: dir }, name) : ws ? join(ws, dir, name) : null };
-      })
-      .filter(h => h.abs && (isAbs ? h.abs === p : dir === '.' || h.abs.endsWith('/' + p)))
-      .sort((a, b) => (dir !== '.' && b.abs.endsWith('/' + p)) - (dir !== '.' && a.abs.endsWith('/' + p)) || Number(a.absolute) - Number(b.absolute));
-    const matches = [];
-    for (const h of ranked) {
-      const hit = await tryPath(h.abs);
-      if (hit) matches.push(hit);
-    }
-    if (matches.length > 1) throw new Error(`找到多个同名文件，请使用完整路径：${p}`);
-    if (matches.length === 1) return matches[0];
     throw new Error(`找不到文件（可能已被删除或移动）：${p}`);
   },
 

@@ -12,8 +12,6 @@ assert.equal(homedir(), process.env.RA_MCP_TEST_ROOT);
 await import('../../server/overview.mjs');
 const { createAcpWindowUi } = await import('../../server/drivers/shared/acp-window-ui.mjs');
 const { acpProjectChanges } = await import('../../server/drivers/shared/acp-workspace.mjs');
-const { navigation } = await import('../../server/drivers/devin/ui.mjs');
-const { devinSource } = await import('../../server/drivers/devin/window.mjs');
 const { FusionAgent } = await import('../../server/fusion/agent.mjs');
 const { createDevinFusion } = await import('../../server/drivers/devin/fusion-acp.mjs');
 const { DevinAcpRuntime, devinAcp, devinAcpBinding } = await import('../../server/drivers/devin/acp/state.mjs');
@@ -27,8 +25,6 @@ const { buildFilePreview } = await import('../../server/file-preview.mjs');
 const { resolveRoute } = await import('../../server/routes.mjs');
 const { manageOverviewSession } = await import('../../server/overview-actions.mjs');
 const { overviewSnapshot } = await import('../../server/overview.mjs');
-const { navigation: cursorNavigation } = await import('../../server/drivers/cursor/ui.mjs');
-const { grokAcp } = await import('../../server/drivers/cursor/acp/state.mjs');
 
 const root = await fs.mkdtemp(path.join(homedir(), 'workspace-'));
 const other = await fs.mkdtemp(path.join(homedir(), 'unrelated-'));
@@ -37,18 +33,6 @@ const device = 'fixture-device';
 const selection = { id: 'devin', project: { root } };
 
 test('Devin default PWA and MCP creation use ACP with a canonical backend address', async () => {
-  assert.equal(navigation.backendAttach.call({}, selection), selection);
-  const existing = { ...selection, threadId: thread };
-  assert.equal(navigation.backendAttach.call({ cdp: {} }, existing), existing);
-  assert.equal(navigation.canReuseWindow(existing), false);
-  const restored = { ...existing, id: 'devin:editor', windowId: 'devin:editor', restore: true };
-  assert.equal(navigation.backendAttach.call({}, restored), restored);
-  assert.equal(navigation.canReuseWindow(restored), false);
-  for (const request of [{ ...existing, windowId: 'devin:editor' }, { ...existing, id: 'devin:editor' },
-    { ...existing, projectSwitch: true }, { ...existing, project: { root, host: 'ssh' } }])
-    assert.equal(navigation.backendAttach.call({}, request), undefined);
-  assert.equal(navigation.backendProject.call({}, root, true, '').newSession, true);
-  assert.equal(navigation.backendProject.call({}, root, true, '', { desktop: true }), undefined);
   const task = createDevinAcpTask({ allows: () => true, driver: { runtime: { async probe() { return { available: true }; } } } });
   const plan = await task.planCreate({}, devinAcpBinding(device, root, ''), { device, auth: { scope: 'ra:control' } });
   assert.equal(plan.binding.windowId, 'backend');
@@ -121,11 +105,6 @@ test('shared Devin and Grok ACP PWA browse, edit and find project files without 
 
 test('Devin and Grok attach and create without an editor and report only their ACP controls', async t => {
   t.mock.method(globalThis, 'fetch', async () => ({ json: async () => [] }));
-  t.mock.method(grokAcp, 'probe', async () => ({ available: true }));
-  assert.equal((await cursorNavigation.backendAttach.call({}, { id: 'cursor' })).windowId, 'backend');
-  assert.equal(await cursorNavigation.backendAttach.call({}, { id: 'cursor', windowId: 'editor' }), undefined);
-  assert.equal(await cursorNavigation.backendAttach.call({}, { id: 'cursor', projectSwitch: true }), undefined);
-  assert.equal(await cursorNavigation.backendAttach.call({}, { id: 'cursor', threadId: 'editor-thread' }), undefined);
   for (const app of ['devin', 'cursor']) {
     const { ui, view, trace } = viewFixture(app, { availability: false });
     await ui.attach.call(view, { project: { root }, newSession: true });
@@ -245,26 +224,6 @@ test('ACP image capability and accepted receipt control attachment consumption',
   assert.equal(content[2].data, payload.toString('base64'));
   assert.equal(uploads.get(id).pending, false);
   assert.deepEqual(trace.find(row => row.t === 'sent').consumedUploadIds, [id]);
-});
-
-test('only a unique matching current Devin renderer can take over an ACP lock rejection', async () => {
-  const held = { id: 'devin:editor', ws: 'local-editor', app: 'devin' };
-  const source = { win: held, cdp: { ws: { readyState: 1 } }, devinCatalog: new Map([[thread, { workspace: root }]]),
-    snapshot: { chat: { thread } } };
-  const choose = windows => devinSource(windows, () => assert.fail('background history attempted a renderer mutation'),
-    thread, '', { root }, { currentOnly: true });
-  assert.equal(await choose([source, { ...source, snapshot: { chat: { thread: 'other' } } }]), source);
-  assert.equal(await choose([source, { ...source }]), undefined);
-  const history = async () => { throw Object.assign(Error('locked'), { code: 'native_session_claimed' }); };
-  const { ui, view, trace } = viewFixture('devin', { history, onClaimed: async (_req, binding) => {
-    assert.deepEqual([binding.threadId, binding.projectPath], [thread, root]);
-    return (await choose([source]))?.win;
-  } });
-  await ui.attach.call(view, { project: { root }, threadId: thread });
-  assert.deepEqual(trace, [{ window: held, ws: held.ws, options: { threadId: thread, windowId: held.id, initial: false } }]);
-  const unmatched = viewFixture('devin', { history, onClaimed: () => choose([]) });
-  await assert.rejects(unmatched.ui.attach.call(unmatched.view, { threadId: thread }), { code: 'native_session_claimed' });
-  assert.deepEqual(unmatched.trace, []);
 });
 
 test('Devin Fusion resolves both roles and rejects an old saved window binding without rewriting native identity', () => {

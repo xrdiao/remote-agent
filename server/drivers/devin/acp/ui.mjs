@@ -3,7 +3,6 @@ import { createAcpWindowUi } from '../../shared/acp-window-ui.mjs';
 import { DEVIN_ACP_WINDOW } from './client.mjs';
 import { devinAcp, devinAcpBinding, devinProject } from './state.mjs';
 import { devinAcpDriver, unsupportedAcp } from './driver.mjs';
-import { nativeSessionSource } from '../../../native-windows.mjs';
 import { devinAcpQueue } from './queue.mjs';
 import { devinFusionMenu } from './fusion-menu.mjs';
 
@@ -33,11 +32,6 @@ const view = createAcpWindowUi({
     if (context?.ref?.deviceId === 'fusion:' + main.id && context.ref.projectPath === view.nativeProject
         && context.ref.threadId === main.threadId && context.fusionMcp) return context;
     if (required) throw Error('Devin Fusion 主会话的 MCP 通道尚未就绪');
-  },
-  async onClaimed(request, binding) {
-    if (devinAcp.active.has(binding.threadId) || devinAcp.locks.has(binding.threadId)) return;
-    const source = await nativeSessionSource('devin', binding.threadId, request.windowId, { root: binding.projectPath }, { currentOnly: true });
-    return source?.win;
   },
 });
 export const attachDevinAcp = view.attach;

@@ -1,10 +1,6 @@
-import { agentDefinitions, isDesktopDispatchAgent } from '../agents/definitions.mjs';
-import { invalidateSelection } from '../../lib/auth.mjs';
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { parseAgentRef } from '../../lib/shared-rules.mjs';
-import { Cdp } from '../cdp.mjs';
-import { listWindows } from '../windows.mjs';
-import { helpersCall } from '../page/build.mjs';
-import { sessionId, removeLibrarySession, publishSessionChange } from '../../lib/session-library.mjs';
+import { sessionId } from '../../lib/session-library.mjs';
 import { leaseWindow } from '../window-use.mjs';
 import { fusionBindingInUse } from '../fusion/state.mjs';
 
@@ -46,54 +42,5 @@ export const methods = {
       for (const release of releases) release();
       progress(true);
     }
-  },
-  async withManagedSession(value, callback) {
-    const app = this.app;
-    if (!isDesktopDispatchAgent(app)) throw new Error('当前 Agent 不支持此操作');
-    let windowId = this.targetId;
-    if (String(value).startsWith('project:')) windowId = parseAgentRef(value).windowId;
-    const id = sessionId(app, value);
-    if (!id) throw new Error('没有读取到会话标识，请刷新会话列表');
-    const own = windowId === this.targetId;
-    const page = !own && (await listWindows(null, app)).find(w => w.id === windowId);
-    if (!own && !page) throw new Error('会话所属窗口已经关闭，请刷新列表');
-    const cdp = own ? this.cdp : new Cdp(page.ws);
-    try {
-      if (!own) { await cdp.connect(); }
-      return await callback(cdp, app, id);
-    } finally {
-      if (!own) cdp.close();
-    }
-  },
-  async sessionActions(value, requestId) {
-    const app = this.app;
-    const info = await this.withManagedSession(value, (cdp, app, id) => cdp.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(app)}, ${JSON.stringify(id)}, 'actions')`)));
-    this.emit({ t: 'sessionActions', app, id: value, requestId, actions: info?.actions || [] });
-  },
-  async manageSession(value, action, name) {
-    if (!['rename', 'delete', 'archive', 'remove'].includes(action)) throw new Error('不支持的会话操作');
-    const title = String(name || '').trim().slice(0, 80);
-    if (action === 'rename' && !title) throw new Error('会话名称不能为空');
-    const app = this.app, id = sessionId(app, value);
-    await this.withManagedSession(value, async (cdp, app, id) => {
-      const args = `${JSON.stringify(app)}, ${JSON.stringify(id)}`;
-      const before = await cdp.evaluate(helpersCall(`nativeSessionInfo(${args}, 'actions')`));
-      if (action === 'remove') {
-        if (before?.running) throw new Error('会话正在运行，已跳过');
-        action = agentDefinitions[app]?.ui?.project?.removeByArchive && before?.actions.includes('archive') ? 'archive' : before?.actions.includes('delete') ? 'delete' : 'archive';
-      }
-      if (!before?.actions.includes(action)) throw new Error('此会话没有对应的原生操作入口');
-      const context = action === 'delete'
-        ? await cdp.evaluate(helpersCall(`nativeSessionInfo(${args}, 'context')`)).catch(() => null) : null;
-      const result = await cdp.evaluate(helpersCall(`nativeSessionAction(${args}, ${JSON.stringify(action)}, ${JSON.stringify(title)})`));
-      if (!result?.confirmed) throw new Error('桌面端尚未确认会话操作完成，请刷新列表查看');
-      action = result.action;
-      if (action === 'delete' && context?.app === app && context.threadId === id)
-        invalidateSelection({ app, threadId: id, project: { root: context.cwd, host: context.host } });
-    });
-    if (action === 'delete') removeLibrarySession(app, id);
-    publishSessionChange(app, id, { action, ...(action === 'rename' ? { title } : {}) });
-    this.projectAgentCache?.clear();
-    this.emit({ t: 'status', ok: true, msg: action === 'rename' ? '已重命名会话' : action === 'delete' ? '已删除会话' : action === 'clear' ? '已清空会话' : '已归档会话' });
   },
 };

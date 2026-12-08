@@ -255,31 +255,13 @@ test('Grok quota coalesces concurrent reads and keeps one cache window between n
   assert.deepEqual(latest.buckets, []);
 });
 
-test('Devin ACP cannot reuse Desktop data when the CLI and Desktop team differ', async () => {
-  let matched = false;
-  const opts = { executable: async () => ({ file: '/native/devin' }),
-    execute: async () => ({ stdout: 'Logged in (via Devin).\nUser ID: 1\nTeam ID: 2\nPlan: Fixture Plan\n' }),
-    desktops: () => [{ app: 'devin', ws: 'ws://test', id: 'test' }],
-    readWindow: (_, __, ___, cb) => cb({ evaluate: async () => ({ identity: { userId: 1, teamId: matched ? 2 : 3, plan: 'Fixture Plan' },
-      limits: [{ label: '每周额度', pct: 0, basis: 'remaining' }] }) }) };
-  const mismatch = await readDevinAcpQuota(opts);
-  assert.equal(mismatch.reason, 'devin_acp_quota_unverified');
-  assert.deepEqual(mismatch.buckets, []);
-  matched = true;
-  assert.equal((await readDevinAcpQuota(opts)).buckets[0].pct, 0);
-});
-
-test('Devin can read one local desktop without an exact CLI identity and labels its source', async () => {
-  const opts = { executable: async () => ({ file: '/native/devin' }),
-    execute: async () => ({ stdout: 'Logged in (via Devin).\n' }),
-    desktops: () => [{ app: 'devin', ws: 'ws://test', id: 'test' }],
-    readWindow: (_, __, ___, cb) => cb({ evaluate: async () => ({ identity: { userId: 1 },
-      limits: [{ label: '每周额度', pct: 7, basis: 'remaining' }] }) }) };
-  const quota = await readDevinAcpQuota(opts);
-  assert.equal(quota.buckets[0].pct, 7);
-  assert.equal(quota.account, null);
-  assert.match(quota.detail, /未完全核实/);
-  assert.equal((await readDevinAcpQuota({ ...opts, desktops: () => [] })).reason, 'devin_desktop_quota_window_missing');
+test('Devin ACP reports a missing native quota API without fabricating limits', async () => {
+  const executable = async () => ({ file: '/native/devin' });
+  const quota = await readDevinAcpQuota({ executable, execute: async () => ({ stdout: 'Logged in (via Devin).' }) });
+  assert.equal(quota.reason, 'devin_acp_quota_unreported');
+  assert.deepEqual(quota.buckets, []);
+  const denied = await readDevinAcpQuota({ executable, execute: async () => ({ stdout: 'Not logged in' }) });
+  assert.equal(denied.reason, 'devin_quota_login_required');
 });
 
 test('cache keeps newer observations, labels expired data and isolates account and provider', async () => {
@@ -382,17 +364,4 @@ test('Fusion quota routes project two worker bindings through one verified Go ac
   assert.equal(reply.accounts[0].accountQuota.buckets[0].pct, 0);
   assert.equal(reply.accounts[1].accountQuota.buckets[1].pct, 77.42);
   assert.doesNotMatch(JSON.stringify(reply), new RegExp(key));
-});
-
-test('Devin native statusbar supplies labeled weekly usage when the account service is absent', async () => {
-  const text = await readFile(new URL('../../server/drivers/devin/page/composer.js', import.meta.url), 'utf8');
-  const first = text.slice(0, text.indexOf('const DEVIN_MODES'));
-  const doc = { getElementById: id => id === 'codeium.windsurf.settings.planInfo'
-    ? { getAttribute: key => key === 'aria-label' ? 'Max, Weekly: 27% quota used' : null } : null };
-  const quota = await vm.runInNewContext(first + 'readDevinUsage(false)', { doc, devinAccountServices: () => null });
-  assert.equal(quota.source, 'devin-desktop/statusbar');
-  assert.equal(quota.limits[0].basis, 'used');
-  assert.equal(quota.limits[0].pct, 27);
-  assert.equal(quota.plan, 'Max');
-  assert.equal('identity' in quota, false);
 });

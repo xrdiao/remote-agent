@@ -12,7 +12,6 @@ const { dispatchAgentControl } = await import('../../server/agent/control.mjs');
 const { methods: menus } = await import('../../server/agent/menus.mjs');
 const { bindingMethods } = await import('../../server/session/navigation.mjs');
 const { cdpRead } = await import('../../server/cdp.mjs');
-const { navigation } = await import('../../server/drivers/cursor/ui.mjs');
 const { devinAcpChat } = await import('../../server/drivers/devin/acp/ui.mjs');
 const { grokUi } = await import('../../server/drivers/cursor/acp/ui.mjs');
 const { claudeAccountUsage } = await import('../../server/drivers/claude/transcript.mjs');
@@ -61,36 +60,6 @@ test('ACP assistants deliver Markdown text under the original native message ID'
   }
 });
 
-test('Cursor local thread without a window opens the desktop project and explicit Grok remains backend', async () => {
-  const root = homedir();
-  const s = { ...view('devin', 'backend'), useProject: (...args) => args };
-  const local = { id: 'cursor', project: { root }, threadId: 'editor-thread' };
-  assert.deepEqual(await bindingMethods.attach.call(s, local, []),
-    [root, false, 'editor-thread', '', '', { desktopApp: 'cursor' }]);
-  assert.deepEqual(await bindingMethods.attach.call(s, { id: 'cursor', project: { root }, newSession: true }, []),
-    [root, true, '', '', '', { desktopApp: 'cursor' }]);
-  assert.equal(navigation.explicitBackendAttach({ id: 'cursor', projectSwitch: true }), undefined);
-  const explicit = { id: 'cursor', windowId: 'backend', projectSwitch: true };
-  assert.equal(navigation.explicitBackendAttach(explicit), explicit);
-});
-
-test('a missing desktop debug listener launches the project with the configured port and reports launch failure', async () => {
-  const file = source('server/agent/projects.mjs');
-  const start = file.indexOf('  async useProject('), end = file.indexOf('\n  },', start);
-  const root = homedir(), launches = [];
-  const methods = vm.runInNewContext('({' + file.slice(start, end + '\n  },'.length) + '})', {
-    cdpRead: { getStore: () => undefined }, safeHomePath: () => ({ real: root }),
-    AGENT_REGISTRY: { cursor: { navigation: {} } }, agentDefinitions: {}, EDITORS: [{ app: 'cursor', url: 'http://localhost:9190' }],
-    fetch: async () => { throw Error('debug listener down'); },
-    orderedProjectWindows: (_app, pages) => pages,
-    openFolder: async (...args) => { launches.push(args); throw Error('unsupported startup argument'); },
-    AbortSignal, URL, awaitCdpRead: async () => {}, setTimeout: resolve => { resolve(); },
-  });
-  await assert.rejects(methods.useProject.call(view('devin'), root, false, 'editor-thread', '', '', { desktopApp: 'cursor' }),
-    /项目窗口启动失败.*unsupported startup argument.*端口 9190/);
-  assert.deepEqual(launches, [[root, 'cursor', true, true]]);
-});
-
 test('windowless usage accepts live delivery and drops aborted or replaced selections', async () => {
   const s = view('agy', 'acp');
   await menus.fetchUsage.call(s, { manual: false });
@@ -120,54 +89,6 @@ test('Claude maps SDK utilization and its reset, leaving percentages absent with
   assert.notEqual(read.limits[0].reset, '');
   assert.equal(read.updated, 1796390000000);
   assert.equal(claudeAccountUsage({ status: 'allowed' }).missing, true);
-});
-
-test('Cursor desktop usage keeps independent reset times and normalizes ARIA ranges', () => {
-  const file = source('server/drivers/shared/page/settings.js');
-  const settings = file.slice(file.indexOf('  const usageLabels'), file.indexOf('\n\n\n  // Full xterm'));
-  const attr = (properties, parentElement) => ({
-    getAttribute: key => properties[key] ?? null, hasAttribute: key => key in properties, parentElement,
-  });
-  const nav = attr({ 'aria-label': '套餐与用量' });
-  const bar = (name, min, now, max, text) => attr({ 'aria-label': name, 'aria-valuemin': min, 'aria-valuenow': now, 'aria-valuemax': max },
-    { ...attr({}), innerText: text, querySelectorAll: () => [1] });
-  const bars = [bar('5 小时', 10, 60, 110, '50% remaining\nResets Tuesday'), bar('每周', 0, 0, 100, '已用 0%\n星期五重置')];
-  const panel = { innerText: 'CURRENT PLAN\nPro\nResets Tuesday\n星期五重置',
-    querySelectorAll: selector => selector.startsWith('button') ? [nav] : selector === '[role=progressbar]' ? bars : [] };
-  const usage = vm.runInNewContext(settings + '\n({ target: usageNavTarget(), data: readUsage() })',
-    { settingsPanel: () => panel, vis: () => true, center: e => e === nav, cellText: () => '', fullText: e => e.innerText || '' });
-  assert.equal(usage.target, true);
-  assert.deepEqual(JSON.parse(JSON.stringify(usage.data.limits)), [
-    { label: '5 小时', kind: 'limit', basis: 'remaining', pct: 50, reset: 'Resets Tuesday' },
-    { label: '每周', kind: 'limit', basis: 'used', pct: 0, reset: '星期五重置' },
-  ]);
-});
-
-test('Devin desktop keeps native zero and reset, skips unknown quotas and refreshes only when requested', async () => {
-  const file = source('server/drivers/devin/page/composer.js');
-  const code = file.slice(0, file.indexOf('  const DEVIN_MODES'));
-  let listener, calls = 0, planStatus = { dailyQuotaRemainingPercent: 0, dailyQuotaResetAtUnix: 1796400000 };
-  const api = {
-    auth: {
-      onDidChangeUserStatus(fn) { listener = fn; return () => { listener = null; }; },
-      getUserStatusBinaryBase64: () => 'AA==',
-    },
-    executeCommand: async () => { calls++; listener(); },
-  };
-  const read = vm.runInNewContext(code + '\nreadDevinUsage', {
-    atob, doc: { getElementById: () => null },
-    devinAccountServices: () => ({ api, UserStatus: { fromBinary: () => ({ planStatus }) } }),
-  });
-  const cached = await read();
-  assert.equal(cached.cached, true);
-  assert.equal(cached.limits.length, 1);
-  assert.equal(cached.limits[0].pct, 0);
-  assert.notEqual(cached.limits[0].reset, '');
-  assert.equal(calls, 0);
-  assert.ok((await read(true)).updated > 0);
-  assert.equal(calls, 1);
-  planStatus = {};
-  assert.equal((await read()).missing, true);
 });
 
 test('usage panel spells out unsupported accounts and renders zero correctly', () => {

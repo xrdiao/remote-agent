@@ -6,7 +6,7 @@ import { codexBackend, CODEX_BACKEND } from './app-server/index.mjs';
 import { adapter as codexAdapter } from './ui/index.mjs';
 import { cdpRead } from '../../cdp.mjs';
 import { agentDefinitions } from '../../agents/definitions.mjs';
-import { assertNativeProject } from '../shared/window-session.mjs';
+import { assertNativeProject } from '../shared/native-task-context.mjs';
 const backendTransport = { transport: agentDefinitions.codex.task.transports.backend, transportLabel: 'App Server' };
 
 async function refreshCodexOverview(threadId) {

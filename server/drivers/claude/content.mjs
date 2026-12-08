@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { chatImageReaders } from '../../page/chat-image-sources.mjs';
+import { chatImageReaders } from '../../chat-image-sources.mjs';
 import { driverAttachment } from '../../../lib/driver-attachment.mjs';
 import { TaskAdapterError } from '../../agent/task-adapter.mjs';
 

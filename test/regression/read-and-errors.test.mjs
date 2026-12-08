@@ -16,15 +16,7 @@ const project = fs.mkdtempSync(path.join(home, 'fixture-project-'));
 const otherProject = fs.mkdtempSync(path.join(home, 'other-project-'));
 const threadId = 'exact-codex-thread', app = 'codex', windowId = 'desktop-window', ws = 'ws://fixture/desktop';
 const selections = [], reads = [];
-const target = { app, id: windowId, pageId: windowId, ws };
-const cd = { app, threadId, cwd: project, host: '' };
-const live = { async connect() {}, cdp: { async evaluate(expression) {
-  if (!expression.startsWith('(async () => (function projectHistory')) return { ...cd, cwd: fixture.wrongContext ? otherProject : project };
-  reads.push('desktop-history');
-  return { messages: [{ id: 'desktop-item', role: 'assistant', text: 'desktop exact' }], nativeEarlier: false };
-} } };
 const fixture = { wrongContext: false, rebind: false, denied: false,
-  targets: () => [target], window: url => url === ws ? live : undefined,
   snapshot(deviceId, wantedApp, { threadId: wanted, allowSession }) {
     assert.equal(wantedApp, app);
     assert.equal(wanted, threadId);
@@ -40,8 +32,6 @@ const f = `globalThis[Symbol.for('ra.step3.exact-read')]`;
 const substitutions = new Map([
   ['/server/overview.mjs', [['export async function mcpOverviewSnapshot(deviceId, app, { threadId, allowSession, rememberStatus = true } = {}) {',
     `\n  return ${f}.snapshot(deviceId, app, { threadId, allowSession });`]]],
-  ['/server/native-windows.mjs', [['export const nativeTargets = () => targets;', `export const nativeTargets = ${f}.targets;`],
-    ['export const nativeWindowAt = url => windows.get(url);', `export const nativeWindowAt = ${f}.window;`]]],
 ]);
 registerHooks({ load(url, context, nextLoad) {
   const result = nextLoad(url, context);

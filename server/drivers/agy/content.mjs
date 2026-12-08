@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { agyError } from './client.mjs';
-import { chatImageReaders } from '../../page/chat-image-sources.mjs';
+import { chatImageReaders } from '../../chat-image-sources.mjs';
 
 const { imageSource } = chatImageReaders();
 const textDecoder = new TextDecoder('utf-8', { fatal: true });

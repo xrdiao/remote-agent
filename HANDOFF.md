@@ -1,5 +1,9 @@
 # Remote Agent 当前交接
 
+## 第一档历史链路清理候选
+
+候选分支为 `refactor/slim-architecture`，基线为 `e70a9f42`。Cursor 和 Devin 只通过 ACP 提供会话，Codex 通过 App Server，Claude 通过 Agent SDK，OpenCode 通过其 API，Antigravity 保留 ACP 与独立桌面传输。旧 ChatGPT 私有桥接已退役，标准 MCP v3 保持现有入口。新数据库初始化由 Rust 完成，已迁移的 SQLite 历史任务和 UNKNOWN 记录继续使用原有读取路径。本轮验证使用候选目录下的隔离环境，正式版本沿用下表。
+
 ## 三台 Linux 正式运行
 
 | 主机 | 产品提交 | Node / Rust PID | 运行状态 |

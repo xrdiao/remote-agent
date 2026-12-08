@@ -1,25 +1,4 @@
-import { FOCUS_PRELUDE_SRC, COMPOSER_TARGET_SRC } from '../page/build.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
-
-// Cursor's chat composer is a ProseMirror contenteditable; selectors ordered from most to least specific.
-export const FOCUS_COMPOSER = `(() => {
-  // Codex draws its prompt inside a same-origin iframe. Cursor and Devin use this page.
-  const doc = document.getElementById('active-frame')?.contentDocument || document;
-  ${FOCUS_PRELUDE_SRC}
-  typeof revealDevinComposer === 'function' && revealDevinComposer();
-  ${COMPOSER_TARGET_SRC}
-  const el = composerTarget(doc);
-  if (!el) return null;
-  el.focus();
-  const range = doc.createRange();
-  range.selectNodeContents(el);
-  range.collapse(false);
-  const sel = doc.defaultView.getSelection();
-  sel.removeAllRanges();
-  sel.addRange(range);
-  return true;
-})()`;
-
 
 export const appPlans = {};
 

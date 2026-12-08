@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readNativeTranscript } from '../../drivers/shared/desktop-history.mjs';
+import { readNativeTranscript } from '../../drivers/shared/native-history.mjs';
 
 export async function readSessionHistory(row, { limit = 30, before, summaryMetadata }) {
   const binding = createHash('sha256').update(JSON.stringify([row.app, row.windowId, row.threadId, row.workspace])).digest('hex');

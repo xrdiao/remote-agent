@@ -8,8 +8,8 @@ import { fusionProject } from '../../server/fusion/state.mjs';
 import { agentDefinitions, publicAgentCatalog } from '../../server/agents/definitions.mjs';
 import { resolveAgentCapabilities } from '../../server/agents/capabilities.mjs';
 import { createNativeTaskRoutes } from '../../server/core/native-apps.mjs';
-import { createGrokTask, withGrokTask } from '../../server/drivers/cursor/acp/task.mjs';
-import { createDevinAcpTask, withDevinAcpTask } from '../../server/drivers/devin/acp/task.mjs';
+import { createGrokTask, createGrokBackendTask } from '../../server/drivers/cursor/acp/task.mjs';
+import { createDevinAcpTask, createDevinBackendTask } from '../../server/drivers/devin/acp/task.mjs';
 import { prepareTaskInput } from '../../server/core/task-input.mjs';
 import { evidence, taskBinding } from '../../server/core/native-task-adapter.mjs';
 
@@ -18,8 +18,8 @@ const device = { id: 'batch2-paired' }, auth = { scope: 'ra:control' };
 const readApp = file => fs.readFile(new URL('../../app/js/' + file, import.meta.url), 'utf8');
 
 for (const [app, transport, prefix, wrap, create, ready] of [
-  ['cursor', 'cursor:acp', 'acp/grok/', withGrokTask, createGrokTask, 'grok_acp_executable_unavailable'],
-  ['devin', 'devin:acp', 'acp/devin-cli/', withDevinAcpTask, createDevinAcpTask, 'devin_acp_executable_unavailable'],
+  ['cursor', 'cursor:acp', 'acp/grok/', createGrokBackendTask, createGrokTask, 'grok_acp_executable_unavailable'],
+  ['devin', 'devin:acp', 'acp/devin-cli/', createDevinBackendTask, createDevinAcpTask, 'devin_acp_executable_unavailable'],
 ]) {
   test(app + ' selects ACP for default creation and exact automatic reuse while Desktop is closed', async () => {
     const definition = agentDefinitions[app], thread = prefix + 'existing', fresh = prefix + 'created';
@@ -40,12 +40,7 @@ for (const [app, transport, prefix, wrap, create, ready] of [
         },
       },
     } });
-    const task = wrap(definition, {
-      async listSessions() { assert.fail('ordinary routing attempted the desktop directory'); },
-      async planCreate(input, context) {
-        return { binding: taskBinding(definition, context.device, input) };
-      },
-    }, native);
+    const task = wrap(definition, native);
     const routes = createNativeTaskRoutes(() => ({ [app]: { definition, task } }));
     const query = { app, project: fusionProject(root), model: 'native-model', when: 'idle' };
     const select = async () => routes.reusableNativeSessions(device, query, auth, () => true);

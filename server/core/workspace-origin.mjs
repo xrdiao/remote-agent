@@ -1,7 +1,5 @@
 import { pathKey } from '../../lib/platform.mjs';
-import { helpersCall } from '../page/build.mjs';
-import { agentDefinitions } from '../agents/definitions.mjs';
-import { ConversationRef, isBackendBinding } from '../session/binding.mjs';
+import { ConversationRef } from '../session/binding.mjs';
 import { digestId, hash, RaCoreError } from './workspace-contract.mjs';
 
 export function createOriginRegistry({ computerId, sessions, agents }) {
@@ -11,15 +9,8 @@ export function createOriginRegistry({ computerId, sessions, agents }) {
     if (session.deviceId !== deviceId || session.disposed || session.switchingThread || session.offThread
       || !binding.bindingReady || binding.selectionHome || !agents[app]?.discover
       || typeof threadId !== 'string' || !threadId || threadId.length > 512 || /[\x00-\x1f\x7f]/.test(threadId)) return;
-    let roots;
-    if (isBackendBinding(binding)) {
-      roots = agents[app]?.adapter?.originRoots?.(binding);
-      if (!roots) return;
-    } else {
-      if (binding.cdp?.ws?.readyState !== 1 || binding.editorCdp?.ws?.readyState !== 1
-        || sessionProject?.generation !== binding.sel || sessionProject.selection !== binding.key) return;
-      roots = sessionProject.roots;
-    }
+    const roots = agents[app]?.adapter?.originRoots?.(binding);
+    if (!roots) return;
     const project = roots.filter(row => row.root).map(({ host, root }) => JSON.stringify([host || '', pathKey(root, !host)])).sort();
     const projectId = project.length ? hash(project) : undefined;
     const origin = { id: hash([computerId, deviceId, app, threadId, projectId || null]), deviceId, computerId, app, threadId,
@@ -40,13 +31,6 @@ export function createOriginRegistry({ computerId, sessions, agents }) {
     require: (deviceId, id) => find(deviceId, id).origin,
     async verify(deviceId, id) {
       const { origin, session, binding } = find(deviceId, id);
-      if (!isBackendBinding(binding)) {
-        let thread;
-        try {
-          thread = await binding.cdp.evaluate(helpersCall(agentDefinitions[binding.app]?.ui?.window?.threadExpression || 'activeThread()'), { timeout: 5000 });
-        } catch { throw new RaCoreError(409, 'origin_stale'); }
-        if (thread !== origin.threadId) throw new RaCoreError(409, 'origin_stale');
-      }
       if (!binding.isCurrent(session) || ![...sessions(deviceId)].includes(session) || candidate(deviceId, session)?.origin.id !== id)
         throw new RaCoreError(409, 'origin_stale');
       return origin;

@@ -16,7 +16,6 @@ const { adapter, methods } = await load('server/drivers/codex/ui/index.mjs');
 const { listCodexDirectory } = await load('server/drivers/codex/app-server/directory.mjs');
 const { readCodexModelMenu, pickCodexModelMenu } = await load('server/drivers/codex/ui/model-settings.mjs');
 const { publishCodexAccount } = await load('server/drivers/codex/ui/account-usage.mjs');
-const { inspectNativeWindow, inspectDesktopDispatchWindow, prepareNativeView } = await load('server/drivers/shared/window-session.mjs');
 const { ROUTES, resolveRoute } = await load('server/routes.mjs');
 const { backgroundCodex } = await load('server/drivers/codex/fusion/app-server.mjs');
 const project = await mkdtemp(path.join(homedir(), 'project-'));
@@ -144,72 +143,6 @@ test('native catalog and exact writer evidence are independent of missing displa
   assert(state.hasObservedTurn(id, 'original-turn'));
   state.notification({ method: 'thread/closed', params: { threadId: id } });
   assert(!state.hasWriter(id));
-});
-
-test('shared MCP window checks use real session context despite a stale display hint', async () => {
-  const context = { app: 'cursor', threadId: id, cwd: project, roots: [{ root: project }], host: '' };
-  const cdp = { async evaluate(source) {
-    const exp = source.slice(-240);
-    if (exp.includes(').agentStartupState(')) return { login: true, thread: id };
-    if (exp.includes(').agentState(')) return { thread: id, busy: false };
-    if (exp.includes(').composerDraft(')) return '';
-    if (exp.includes("'dispatchWindow'")) return { ready: true, threadId: id, surface: 'agent', agentRoot: { root: project } };
-    if (exp.includes("'context'")) return context;
-    if (exp.includes(').activeThread(')) return id;
-    assert.fail(exp.slice(-250));
-  } };
-  assert.equal((await inspectNativeWindow(cdp, 'cursor')).context, context);
-  assert.equal((await inspectDesktopDispatchWindow(cdp, null, 'cursor')).workspace, project);
-});
-
-test('Devin continued sends use session cwd even when the editor is open in another project', async () => {
-  const thread = 'acp/devin-cli/fixture';
-  const context = { app: 'devin', threadId: thread, cwd: project, roots: [{ root: project }], host: '' };
-  const row = { app: 'devin', threadId: thread };
-  const state = { ready: true, threadId: thread, surface: 'editor' };
-  const cdp = { async evaluate(source) {
-    const exp = source.slice(-230);
-    if (exp.includes(').agentStartupState(')) return { thread };
-    if (exp.includes("'dispatchWindow'")) return state;
-    if (exp.includes("'context'")) return context;
-    if (exp.includes(').activeThread(')) return thread;
-    assert.fail(exp);
-  } };
-  const view = { cdp, windowId: 'fixture', editorCdp: {
-    async evaluate() { assert.fail('Existing Devin sessions must not read editor roots'); },
-  }, projectWindowState: async () => ({}), async assertSelectedThread() { assert.equal(this.threadId, thread); } };
-  await prepareNativeView(view, row, project, { desktopDispatch: true });
-  await assert.rejects(prepareNativeView(view, row, project + '/wrong', { desktopDispatch: true }),
-    { code: 'native_project_context_mismatch' });
-  state.draft = true;
-  await assert.rejects(prepareNativeView(view, row, project, { desktopDispatch: true }),
-    { code: 'native_window_busy_waiting_or_draft' });
-});
-
-test('Devin waits for the newly selected session composer even without a model picker', async () => {
-  const thread = 'acp/devin-cli/obtainable-agenda';
-  let selected = '', reads = 0, opens = 0;
-  const native = { app: 'devin', threadId: thread, cwd: project, roots: [{ root: project }], host: '' };
-  const cdp = { async evaluate(source) {
-    const exp = source.slice(-280);
-    if (exp.includes(').agentStartupState(')) {
-      assert.match(exp, /"devin", false/);
-      return { thread: selected };
-    }
-    if (exp.includes("'dispatchWindow'"))
-      return { ready: !selected || ++reads >= 2, threadId: selected, surface: 'editor' };
-    if (exp.includes("'context'")) return native;
-    if (exp.includes("'dispatchSettings'")) return { statusKnown: true, busy: false };
-    if (exp.includes(').activeThread(')) return selected;
-    assert.fail(exp);
-  } };
-  const view = { cdp, windowId: 'fixture', editorCdp: { evaluate: () => assert.fail('course of send must use the native session project') },
-    adapter: { async openAgent(id) { opens++; selected = id; } },
-    projectWindowState: async () => ({}), async assertSelectedThread() { assert.equal(this.threadId, thread); } };
-  await prepareNativeView(view, { app: 'devin', threadId: thread }, project, { desktopDispatch: true });
-  assert.equal(opens, 1);
-  assert.equal(reads, 2);
-  assert.equal(view.bindingReady, true);
 });
 
 test('PWA account display updates the quota cache without invalidating native operation menus', async () => {

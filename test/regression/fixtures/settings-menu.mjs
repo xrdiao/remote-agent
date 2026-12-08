@@ -1,53 +1,40 @@
-// Fixture for both desktop Fusion picker variants. All command dispatch and
-// reply attribution remain in the production Scheduler, routes and Session.
-const initial = () => ({ lead: 'Lead A', effort: 'Low', sidekick: 'Sidekick A', fast: false });
-const choices = { lead: ['Lead A', 'Lead B'], effort: ['Low', 'High'], sidekick: ['Sidekick A', 'Sidekick B'] };
+import { devinAcp, devinNativeId } from '../../../server/drivers/devin/acp/state.mjs';
+import { homedir } from 'node:os';
+
+const choices = [
+  ['fusion-a-low-sidekick-a', 'Lead A Low + Sidekick A'],
+  ['fusion-a-low-sidekick-b', 'Lead A Low + Sidekick B'],
+  ['fusion-a-high-sidekick-a', 'Lead A High + Sidekick A'],
+  ['fusion-b-low-sidekick-a', 'Lead B Low + Sidekick A'],
+].map(([value, label]) => ({ value, label: 'Fusion (' + label + ')' }));
 
 export function bindSettingsMenuFixture(session, mode, { delay = 0, refreshError = false } = {}) {
-  const config = initial();
-  let part, chosen, failNextReadback = false;
-  session.app = 'devin';
-  session.nativeTransport = '';
-  session.windowId = 'menu-fixture';
-  session.threadId = mode;
-  session.closeMenus = async () => {};
-  session.refreshSoon = () => {};
-  session.tapCss = async () => { config[part] = chosen; };
-  session.waitFor = async expression => {
-    if (expression.startsWith('fusionOptionTarget(')) {
-      chosen = JSON.parse(expression.slice('fusionOptionTarget('.length, -1));
-      return { x: 1, y: 2 };
-    }
-    return expression.includes(JSON.stringify(config[part])) ? { ...config } : null;
+  const originalHistory = devinAcp.history.bind(devinAcp);
+  const originalSet = devinAcp.setSetting.bind(devinAcp);
+  const threadId = 'acp/devin-cli/menu-fixture';
+  if (!devinNativeId(threadId)) throw Error('Invalid Devin fixture thread');
+  let value = mode === 'failure' ? 'ordinary' : choices[0].value;
+  let failNextReadback = false;
+  const setting = () => ({ value, label: value, items: choices });
+  Object.assign(session, { app: 'devin', nativeTransport: 'backend', nativeProject: homedir(),
+    windowId: 'menu-fixture', threadId,
+    acpWindowView: { history: { rows: [], config: { model: setting() } }, count: 80 } });
+  devinAcp.history = async (binding, ...args) => {
+    if (binding.threadId !== threadId) return originalHistory(binding, ...args);
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    if (failNextReadback) { failNextReadback = false; throw Error('fixture refresh failed'); }
+    return { rows: [], config: { model: setting() } };
   };
-  session.cdp = {
-    async evaluate(expression) {
-      expression = expression.slice(-450);
-      if (expression.includes('.devinVariants(')) {
-        const read = expression.includes('.map(({ label, checked, pricing })');
-        if (delay && read) await new Promise(resolve => setTimeout(resolve, delay));
-        part = /h\.devinVariants\("([^"]+)"/.exec(expression)?.[1];
-        if (mode !== 'native') return read ? [] : false;
-        if (read) return choices[part].map(label => ({ label, checked: label === config[part] }));
-        chosen = /x\.label === ("[^"]+")/.exec(expression)?.[1];
-        config[part] = JSON.parse(chosen);
-        failNextReadback = refreshError;
-        return true;
-      }
-      if (expression.endsWith('modelItemsFast()')) {
-        if (failNextReadback) { failNextReadback = false; throw new Error('fixture refresh failed'); }
-        return [{ label: 'Fusion', checked: true }];
-      }
-      if (/fusionConfig\((?:true)?\)$/.test(expression)) return { ...config };
-      if (expression.endsWith('fusionOptionItems()')) return choices[part].map(label => ({ label }));
-      if (expression.includes('clickFusionCombo(')) return mode !== 'failure';
-      return null;
-    },
+  devinAcp.setSetting = async (binding, kind, next, authorize) => {
+    if (binding.threadId !== threadId) return originalSet(binding, kind, next, authorize);
+    authorize();
+    value = next;
+    failNextReadback = refreshError;
+    return setting();
   };
-  return config;
 }
 
-// Enable deliberately synthetic desktop bindings only in an isolated relay
+// Enable deliberately synthetic ACP bindings only in an isolated relay
 // started by the browser acceptance probe.
 if (process.env.RA_SETTINGS_BROWSER_FIXTURE === '1') {
   const { Session } = await import('../../../server/session.mjs');

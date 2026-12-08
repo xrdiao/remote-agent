@@ -11,7 +11,7 @@ import { AGENT_REGISTRY } from '../agents/registry.mjs';
 import { executionAgentIds, hasTaskAddress, taskAddressCapability } from '../agents/definitions.mjs';
 import { TaskAdapterError, hasExactEvidence, sameBinding, taskBinding } from '../agent/task-adapter.mjs';
 import { taskContext } from './native-task-adapter.mjs';
-import { readDesktopCatalog } from '../drivers/shared/desktop-task-runtime.mjs';
+import { readNativeTaskCatalog } from '../drivers/shared/native-task-runtime.mjs';
 import { workspaceAllowsSession } from '../integrations/ra-mcp/workspace.mjs';
 
 export const nativeTaskLedger = app => AGENT_REGISTRY[app]?.task?.ledger;
@@ -137,7 +137,7 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
       const reports = await cdpRead.run(probeSignal, () => Promise.all(catalogIds.map(async app => {
         const entry = resolveRegistry()[app];
         let snapshot;
-        const legacyCatalog = () => snapshot ??= readDesktopCatalog(device, allowSession, deps, { ...options, app });
+        const legacyCatalog = () => snapshot ??= readNativeTaskCatalog(device, allowSession, deps, { ...options, app });
         try {
           probeSignal.throwIfAborted();
           const { task } = adapterFor(app, 'probeRuntime');

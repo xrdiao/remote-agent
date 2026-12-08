@@ -2,10 +2,7 @@
 //   1. node --check on every .mjs/.js the project owns.
 //   2. Protocol: message types the frontend sends must be handled by the server,
 //      and message types the server emits must be handled by the frontend.
-//   3. The injected page-helper script must compile and export exactly the names
-//      in scripts/page-exports.json.
 import fs from 'node:fs';
-import { runInNewContext } from 'node:vm';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { availableParallelism } from 'node:os';
@@ -106,43 +103,6 @@ async function checkProtocol() {
   const unhandled = [...emitted].filter(t => !frontendHandled.has(t) && !EMIT_OK.has(t));
   if (unhandled.length) fail(`server emits but frontend never handles: ${unhandled.join(', ')}`);
   else console.log(`ok   protocol: ${emitted.size} emitted types all handled`);
-}
-
-/* 3. page-helper exports */
-async function pageSource() {
-  try {
-    const m = await import(pathToFileURL(path.join(ROOT, 'server', 'page', 'build.mjs')));
-    if (m.PAGE_SRC) return m.PAGE_SRC;
-  } catch {}
-  return null;
-}
-
-async function checkPageExports() {
-  const src = await pageSource();
-  if (!src) {
-    fail('page helper source not found (server/page/build.mjs)');
-  } else {
-    let names;
-    try {
-      const document = { getElementById: () => null };
-      const helpers = runInNewContext(src, { document, window: {} }, { timeout: 1000 });
-      names = Object.keys(helpers);
-      if (Object.values(helpers).some(value => typeof value !== 'function'))
-        throw new Error('page helper exports must be functions');
-      console.log('ok   page helper bundle initializes');
-    } catch (error) {
-      fail(`page helper initialization: ${error.message}`);
-      return;
-    }
-    const want = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts', 'page-exports.json'), 'utf8'));
-    if (JSON.stringify(names) !== JSON.stringify(want)) {
-      const extra = names.filter(n => !want.includes(n));
-      const gone = want.filter(n => !names.includes(n));
-      fail(`page exports differ: +${extra.join(',') || '∅'} -${gone.join(',') || '∅'}`);
-    } else {
-      console.log(`ok   page exports: ${names.length} helpers`);
-    }
-  }
 }
 
 /* 4. missing imports */
@@ -363,7 +323,6 @@ async function checkDriverBoundary() {
 const checks = new Map([
   ['syntax', checkSyntax],
   ['protocol', checkProtocol],
-  ['page-exports', checkPageExports],
   ['imports', checkImports],
   ['app-shell', checkAppShell],
   ['app-globals', checkGlobals],

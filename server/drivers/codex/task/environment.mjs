@@ -18,8 +18,8 @@ export async function evaluateCodexBackend(row, env, deviceId) {
 }
 
 export async function verifyExistingCodexSession(device, args, auth, deps) {
-  const { desktopTaskTransport: { requireScope, resolveDeps, deviceIdOf, selectArgs, selectSession, fail } } =
-    await import('../../shared/desktop-task-runtime.mjs');
+  const { nativeTaskTransport: { requireScope, resolveDeps, deviceIdOf, selectArgs, selectSession, fail } } =
+    await import('../../shared/native-task-runtime.mjs');
   requireScope(auth, ['ra:control']);
   const env = await resolveDeps(deps), id = deviceIdOf(device), selection = selectArgs(args);
   const { row, verdict } = await selectSession(id, selection, env, auth.allowSession, args.project_path, null, true);

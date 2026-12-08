@@ -1,38 +1,14 @@
 import { agentDefinitions, connectionAgentIds } from './agents/definitions.mjs';
-import { EDITORS } from './config.mjs';
-import { editorWorkbenches } from './window-targets.mjs';
 
-export { editorWorkbenches };
-
-
-const discoveryOrder = [...connectionAgentIds].sort((a, b) =>
-  Number(agentDefinitions[b].ui.kind === 'window') - Number(agentDefinitions[a].ui.kind === 'window'));
-
-export async function listWindows(report = null, app = null, { desktopOnly = false } = {}) {
-  const { getAgent, getUiAdapter } = await import('./agents/registry.mjs');
-  const lists = await Promise.all(EDITORS.filter(ed => getAgent(ed.app)?.discoverDesktop && (!app || ed.app === app)).map(async ed => {
-    try {
-      return await getAgent(ed.app).discoverDesktop(ed, report);
-    } catch (error) {
-      report?.push({ app: ed.app, windows: 0, address: ed.url, error: String(error), timeout: error.name === 'TimeoutError' });
-      return [];
-    }
-  }));
-  const wins = lists.flat();
-  if (desktopOnly) return wins;
-  for (const id of discoveryOrder.filter(id => !app || app === id)) {
+export async function listWindows(report = null, app = null) {
+  const { getUiAdapter } = await import('./agents/registry.mjs');
+  const wins = [];
+  for (const id of connectionAgentIds) {
+    if (app && app !== id) continue;
     const ui = getUiAdapter(id);
-    if (ui?.kind === 'window') {
-      const discover = ui.adapter.discoverAdditionalWindows
-        || (!wins.some(win => win.app === id) && ui.adapter.discoverWithoutWindow);
-      if (discover) wins.push(...await discover(report));
-    } else if (ui) wins.push(...await ui.discover(report));
+    if (ui?.discover) wins.push(...await ui.discover(report));
   }
-  if (!wins.length) {
-    const addresses = EDITORS.filter(ed => !app || ed.app === app)
-      .map(ed => (agentDefinitions[ed.app]?.name || ed.app) + ' ' + ed.url).join('、');
-    throw new Error('连不上已启用的 Agent' + (addresses ? '。请检查调试地址：' + addresses : ''));
-  }
+  if (!wins.length) throw Error('连不上已启用的 Agent');
   return wins;
 }
 

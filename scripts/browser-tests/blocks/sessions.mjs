@@ -1,8 +1,6 @@
 import { attr, by } from '../context.mjs';
 import { Unavailable } from '../browser.mjs';
-import { Cdp } from '../../../server/cdp.mjs';
 import { listWindows } from '../../../server/windows.mjs';
-import { helpersCall } from '../../../server/page/build.mjs';
 import { OpenCodeClient } from '../../../server/drivers/opencode/client.mjs';
 import { CodexClient } from '../../../server/drivers/codex/app-server/client.mjs';
 import { samePath } from '../../../lib/platform.mjs';
@@ -74,33 +72,17 @@ export default [
     c.equal(await c.b.read('lastChat.thread'), target.thread, '模型和回复属于新项目会话');
     return { project, navigationId: navigation.navigationId, model: next.label, ack: ack.native };
   } },
-  { id: 'sessions.id-read', title: 'Devin 未在桌面展开的已有 ID 可读取摘要和正文', refs: ['F04', 'F07', 'R01'], mode: 'read', apps: ['devin'], async run(c, app) {
-    const target = await c.target(app, 'cold'), pages = await listWindows(null, app);
-    const connection = helpersCall(`nativeSessionInfo('devin', ${attr(target.thread)}, 'connection')`);
-    const states = await Promise.all(pages.map(async page => {
-      const native = new Cdp(page.ws);
-      try {
-        await native.connect();
-        return { page, connector: await native.evaluate(connection) };
-      } finally { native.close(); }
-    }));
-    const owner = states.find(row => row.connector === 'success');
-    const page = owner?.page || states.find(row => row.page.id === target.window && row.connector !== 'failed')?.page;
-    if (!page) throw new Unavailable('Devin 桌面连接尚未就绪');
-    const native = new Cdp(page.ws); await native.connect();
-    try {
-      const before = await native.evaluate(helpersCall('activeThread()'));
-      if (before === target.thread) throw new Unavailable('指定样本已在桌面展开，需要另一个已有会话 ID');
-      await c.reveal(target);
-      const preview = await c.preview(target);
-      c.check(preview.available, '未展开的会话按 ID 取得真实摘要');
-      c.equal(await native.evaluate(helpersCall('activeThread()')), before, '读取摘要没有切换桌面会话');
-      await c.open(target);
-      c.equal(await c.b.read('lastChat.thread'), target.thread, '按相同 ID 打开正文');
-      if (owner) c.equal(await c.b.read("viewSel.split('|')[1]"), page.id, '正文使用同一会话已确认的原生持有窗口');
-      c.check(await c.b.read('lastChat.items.length>0'), '已有会话正文实际呈现');
-      return { thread: target.thread, desktopBefore: before, ownerWindow: owner?.page.id, previewAvailable: preview.available };
-    } finally { native.close(); }
+  { id: 'sessions.id-read', title: 'Devin ACP 通过已有会话 ID 读取摘要和正文', refs: ['F04', 'F07', 'R01'], mode: 'read', apps: ['devin'], async run(c, app) {
+    const target = await c.target(app, 'cold');
+    const selection = await c.b.read('viewSel');
+    await c.reveal(target);
+    const preview = await c.preview(target);
+    c.check(preview.available, 'ACP 通过准确会话 ID 返回摘要');
+    c.equal(await c.b.read('viewSel'), selection, '读取摘要保持当前选中会话');
+    await c.open(target);
+    c.equal(await c.b.read('lastChat.thread'), target.thread, '正文来自相同原生 ID');
+    c.check(await c.b.read('lastChat.items.length>0'), '已有会话正文实际呈现');
+    return { thread: target.thread, previewAvailable: preview.available };
   } },
   { id: 'sessions.archive', title: '原生归档成功后移除列表和管理缓存', refs: ['F05', 'F09'], mode: 'write', apps: ['codex', 'opencode'], async run(c, app) {
     const target = await c.target(app, 'archive', true), card = await c.reveal(target);
@@ -269,7 +251,7 @@ export default [
     if (failure) throw failure;
     return detection;
   } },
-  { id: 'sessions.native-created', title: '空会话有原生 ID、持久记录和电脑端目录入口', refs: ['F04', 'F05', 'M03'], mode: 'write', apps: true, async run(c, app) {
+  { id: 'sessions.native-created', title: '空会话有原生 ID、持久记录和电脑端目录入口', refs: ['F04', 'F05', 'M03'], mode: 'write', apps: ['codex', 'opencode'], async run(c, app) {
     const target = await c.target(app, 'native-created', true); await c.open(target);
     c.check(!!target.thread, '发送第一条消息前已有原生会话 ID');
     c.check(!await c.b.read("lastChat.items.some(item=>item.k==='human')"), '检查对象是尚未发送消息的空会话');
@@ -287,15 +269,6 @@ export default [
         ({ thread: row } = await client.request('thread/read', { threadId: target.thread, includeTurns: false }));
         c.equal(row.id, target.thread, 'Codex app-server 可直接读取已保存的空会话');
       } finally { client.close(); }
-    } else {
-      const page = (await listWindows(null, app)).find(page => page.id === target.window);
-      if (!page) throw new Unavailable('原生桌面窗口尚未就绪');
-      const native = new Cdp(page.ws); await native.connect();
-      try {
-        const { rows } = await native.evaluate(helpersCall(`nativeSessionInfo(${attr(app)}, [], true)`));
-        row = rows.find(row => row.id === target.thread);
-        c.check(!!row && !row.archived, '电脑端原生会话目录包含同一 ID');
-      } finally { native.close(); }
     }
     c.check(!!row, '原生目录确认空会话已保存');
     await c.reveal(target); await c.open(target);

@@ -1,4 +1,4 @@
-import { agentCatalogScript, isWindowAgent } from './agents/definitions.mjs';
+import { agentCatalogScript } from './agents/definitions.mjs';
 import { agentAppearanceCss } from './agents/appearance.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -18,8 +18,6 @@ import { preloadVoice } from './voice/service.mjs';
 import { offerFirstPairing } from './util.mjs';
 import { run } from './publish/pages.mjs';
 import { startTunnel } from './publish/tunnel.mjs';
-import { startProjectWindowCleanup } from './project-windows.mjs';
-import { NativeCdp, nativeWindow, nativeTargets, startNativeWindows } from './native-windows.mjs';
 
 import { AGENT_REGISTRY } from './apps/index.mjs';
 import { AGENT_LIFECYCLES } from './agents/registry.mjs';
@@ -143,24 +141,6 @@ export async function detectAppUrl() {
   } catch {}
 }
 
-// Notifications follow native conversation identities.
-let qaNativeDiscoverySignature = '';
-async function watchTargets() {
-  const report = process.env.RA_MCP_TEST_ROOT ? [] : null;
-  const wins = await listWindows(report);
-  if (report) {
-    const diagnostic = JSON.stringify(report.map(({app,windows,address,error,timeout}) => ({app,windows,address,error,timeout})));
-    if (diagnostic !== qaNativeDiscoverySignature) {
-      qaNativeDiscoverySignature = diagnostic;
-      console.log('[ra-native-qa] ' + diagnostic);
-    }
-  }
-  const out = wins.filter(win => isWindowAgent(win.app));
-  for (const { adapter } of Object.values(AGENT_REGISTRY)) if (adapter.watchTargets)
-    out.push(...await adapter.watchTargets());
-  return out;
-}
-
 const lanIps = () => Object.values(os.networkInterfaces()).flat()
   .filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address);
 
@@ -192,7 +172,6 @@ server.listen(PORT, HOST, async () => {
       }
     },
   });
-  startNativeWindows(watchTargets);
   attachFusionPresenter();
   const dispatchReady = remoteMcpUrl ? getRemoteMcp().catch(() => console.error('[ra-mcp] startup unavailable')) : undefined;
   fusionRuntime.initialize({ adapterRegistry: AGENT_REGISTRY, dispatchReady });
@@ -210,19 +189,16 @@ server.listen(PORT, HOST, async () => {
   console.log(`数据目录：${DATA_DIR}`);
   console.log(`已配对 ${listDevices().length} 台设备。添加新设备：npm run pair`);
   detectAppUrl();
-  startProjectWindowCleanup();
   if (dispatchReady) await dispatchReady;
   const watchers = AGENT_LIFECYCLES.flatMap(({ watch }) => watch ? [watch] : []);
   startWatcher({
-    listWindows: () => [...nativeTargets(), ...watchers.flatMap(watch => watch.listWindows())],
+    listWindows: () => watchers.flatMap(watch => watch.listWindows()),
     openCdp: async address => {
       const watch = watchers.find(entry => entry.matches(address));
-      if (watch) return { watch, close() {} };
-      const cdp = new NativeCdp(address);
-      await cdp.connect();
-      return cdp;
+      if (!watch) throw Error('native_watch_target_unavailable');
+      return { watch, close() {} };
     },
-    readStates: async cdp => cdp.watch ? cdp.watch.readStates() : (await nativeWindow(cdp).read()).states,
+    readStates: target => target.watch.readStates(),
   });
   try {
     const wins = await listWindows();

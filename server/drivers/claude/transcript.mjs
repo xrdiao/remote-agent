@@ -1,5 +1,5 @@
 import { contentText } from './protocol.mjs';
-import { chatImageReaders } from '../../page/chat-image-sources.mjs';
+import { chatImageReaders } from '../../chat-image-sources.mjs';
 
 // Pure projections of native Claude Code rows. A row is one native message as
 // returned by the SDK's history reader or carried by a live query frame.

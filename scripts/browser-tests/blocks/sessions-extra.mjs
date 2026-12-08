@@ -1,10 +1,7 @@
 import fs from 'node:fs/promises';
 import { Browser, Unavailable, browserDeadline } from '../browser.mjs';
 import { Context, attr, by } from '../context.mjs';
-import { editorRoots } from '../../../lib/files.mjs';
 import { samePath } from '../../../lib/platform.mjs';
-import { Cdp } from '../../../server/cdp.mjs';
-import { helpersCall } from '../../../server/page/build.mjs';
 
 const cardOf = target => by('data-ov-session', target.key);
 const openButton = target => cardOf(target) + ' [data-ov="full"]';
@@ -238,43 +235,7 @@ async function confirmedReply(c, target, marker, sent, b) {
 }
 
 export default [
-  { id: 'sessions.cursor-projectless', title: 'Cursor 按配置打开无项目原生会话并只读核对正文', refs: ['F04', 'F07'], mode: 'read', apps: ['cursor'], async run(c, app) {
-    const configured = c.options.targets?.cursor?.projectless;
-    if (typeof configured !== 'string' || !configured.trim()) throw new Unavailable('需要在 --targets 登记 cursor.projectless 的精确原生会话 ID');
-    const target = await c.target(app, 'projectless');
-    const directory = await c.overview();
-    c.equal(directory.id, target.comp, '签名目录属于本轮配对电脑');
-    const row = directory.sessions.find(s => matchesRow(s, target) && s.windowId === target.window);
-    if (!row || row.workspace || row.host || row.dormant || row.busy || row.waiting)
-      throw new Unavailable('配置的 Cursor 会话缺少本机无项目空闲样本');
-    const { listWindows } = await import('../../../server/windows.mjs');
-    const window = (await listWindows(null, app)).find(w => w.id === row.windowId);
-    if (!window) throw new Unavailable('配置的样本缺少精确 Cursor 原生窗口');
-    const native = new Cdp(window.ws);
-    await native.connect();
-    const trace = c.b.traceNavigation;
-    try {
-      const [context, roots] = await Promise.all([
-        native.evaluate(helpersCall(`nativeSessionInfo('cursor', ${attr(target.thread)}, 'context')`)),
-        editorRoots(native, 'cursor'),
-      ]);
-      if (context.threadId !== target.thread || context.projectless !== true || context.cwd || context.host
-          || context.roots.length || roots.length) throw new Unavailable('Cursor 原生会话或其窗口未明确证实无项目');
-      const preview = await c.preview(target);
-      if (!preview.available || !preview.last) throw new Unavailable('配置的无项目样本缺少可核对的原生助手正文');
-      c.check(preview.computer === target.comp && preview.win === target.win && preview.windowId === target.window
-        && preview.threadId === target.thread, '签名摘要回包绑定精确电脑、窗口和会话');
-      c.b.traceNavigation = true;
-      const opened = await openTraced(c, target);
-      const reply = await c.b.wait(`(()=>{
-        const i=lastChat?.items.findLast(i=>i.k==='assistant'&&i.t?.replace(/\\s+/g,' ').trim().endsWith(${attr(preview.last)}));
-        return i&&[...document.querySelectorAll('#items .assistant[data-i]')].some(e=>e.dataset.i===i.i&&e.textContent.trim())?i.i:null;
-      })()`, '无项目会话显示与原生摘要一致的助手正文');
-      c.equal(target.window, row.windowId, '摘要、正文和原生项目核对使用同一窗口');
-      c.equal((await editorRoots(native, 'cursor')).length, 0, '打开正文后原生窗口仍无项目');
-      return { thread: target.thread, window: target.window, projectless: true, reply, opened };
-    } finally { c.b.traceNavigation = trace; native.close(); }
-  } },
+
   { id: 'sessions.batch-partial-native', title: '批量删除报告已消失会话的真实失败并继续删除有效目标', refs: ['F05'], mode: 'write', apps: ['opencode'], async run(c, app) {
     const parked = await c.target(app);
     const missing = await c.target(app, 'batch-missing', true), valid = await c.target(app, 'batch-valid', true);

@@ -9,7 +9,7 @@ import { invalidateSelection, readState, saveState } from '../../../lib/auth.mjs
 import { rememberSessionMessage } from '../../../lib/session-library.mjs';
 import { isAbortedOpenCodeRequest } from './requests.mjs';
 import { openCodeQuestionCard } from './questions.mjs';
-import { chatImageReaders } from '../../page/chat-image-sources.mjs';
+import { chatImageReaders } from '../../chat-image-sources.mjs';
 
 const { markdownImageSources } = chatImageReaders();
 

@@ -29,10 +29,6 @@ const knownAgentCatalog = [
       "modeWhenToolbarHidden": true,
       "autoCloseEffort": true
     },
-    "window": {
-      "desktopEditorFallback": true,
-      "preferredDesktop": true
-    },
     "context": {
       "windowScopedCache": true,
       "unprefixedNativeThreadId": true
@@ -123,15 +119,6 @@ const knownAgentCatalog = [
       "confirmListedModel": true,
       "hideMode": true,
       "modeAsPermission": true
-    },
-    "window": {
-      "verifyInitialSession": true,
-      "recoverEmpty": true,
-      "desktopEditorFallback": true,
-      "conversationTitle": "Devin agent",
-      "legacyTabPrefix": true,
-      "notificationReplies": true,
-      "bodyClass": "devin"
     },
     "icons": {
       "dark": "logo-devin-dark.svg",

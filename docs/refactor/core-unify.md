@@ -5,7 +5,7 @@
 ## 写入和兼容
 
 - Rust 独占任务、Operation、原请求键、派发、审批、取消、席位、事件、Fusion 文档和工作区授权的持续写入。Node 通过 Core RPC 持有授权上下文并转发原生请求、回传原生证据。
-- 首次升级用 Node 导入工具只读打开旧 JSON 和 SQLite 来源，在一次事务中写入新库并记录导入标记。Node 日常投影和维护接口只读。Hub 和诊断 SQLite 独立于 Core 库。
+- 新数据目录由 Rust 在现有单写者锁内用原表结构初始化。现有数据库直接校验应用标识与版本。旧 JSON 导入器保留在归档 `core-unify-dual-20261208-8477ff1d`。Node 通过 RPC 请求写入，并仅在维护入口以 `readOnly: true` 查询 Core SQLite。Hub 和诊断 SQLite 使用独立库。
 - Fusion 首次从 `fusion_runs` 导入 `documents`，运行中只写新文档集合。老任务、旧回执、原请求键和 UNKNOWN 可继续读取与核验。
 - Linux/macOS 使用私有 Unix socket，Windows 使用子进程继承的 stdio。启动时比较 Rust 和源码提交，发行包还检查随包清单及二进制摘要。SQLite 为 WAL、FULL、1000 ms busy timeout。
 

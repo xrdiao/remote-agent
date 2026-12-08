@@ -1,258 +1,33 @@
-import { agentDefinitions, isDesktopDispatchAgent } from '../agents/definitions.mjs';
 import { localFilePath } from '../../lib/platform.mjs';
 import { recoverEntrySelection } from './selection-recovery.mjs';
 import { cdpRead } from '../cdp.mjs';
 import { listWindows } from '../windows.mjs';
-import { helpersCall, PAGE_SRC } from '../page/build.mjs';
-import { appPlans } from '../agent/context.mjs';
-import { hasLaunched, takeLaunched } from '../launch.mjs';
 import { assertFusionReady } from '../fusion/state.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
-import { orderedProjectWindows } from '../project-windows.mjs';
-import { NativeCdp, nativeWindow, nativeSessionCatalog } from '../native-windows.mjs';
 import { ConversationRef, isBackendBinding, SessionBinding } from './binding.mjs';
 
 export const bindingMethods = {
   async attach(target, windows) {
     const origin = ConversationRef.capture(this);
-    let req = target && typeof target === 'object' ? target : { id: target || '' };
-    const app = String(req.id || '').replace(/:.*$/, '');
-    const windowPolicy = agentDefinitions[app]?.ui?.window;
-    if (req.project?.host) throw new Error('请选择目标机器的 Remote Agent 打开该项目');
-    const agent = AGENT_REGISTRY[app], navigation = agent?.navigation;
-    const explicit = navigation?.explicitBackendAttach?.(req);
-    if (explicit && !req.restore) return agent.adapter.attachBackend.call(this, explicit);
-    const verifyRecovery = !this.fusionBinding && !req.projectSwitch && !hasLaunched(app);
-    if (req.restore || verifyRecovery && req.initial) {
-      req = await recoverEntrySelection(this.deviceId, app, req, () => origin.assertCurrent(this), verifyRecovery);
-      const restored = navigation?.explicitBackendAttach?.(req);
-      if (restored) return agent.adapter.attachBackend.call(this, restored);
+    let request = target && typeof target === 'object' ? target : { id: target || '' };
+    if (request.project?.host) throw Error('请选择目标机器的 Remote Agent 打开该项目');
+    let app = String(request.id || '').split(':')[0];
+    if (!app) {
+      const [first] = windows || await listWindows();
+      app = first.app;
+      request = { ...request, id: first.id, windowId: first.windowId || request.windowId };
     }
-    if (isDesktopDispatchAgent(app) && req.threadId && !req.project && !req.projectSwitch && !this.fusionBinding) {
-      const row = nativeSessionCatalog(app)?.rows.find(row => row.id === req.threadId);
-      if (row?.workspace) req = { ...req, project: { root: row.workspace, host: row.host || '' } };
-    }
-    if (req.project?.host) throw new Error('请选择目标机器的 Remote Agent 打开该项目');
-    const nativeThread = req.threadId && !req.projectSwitch && !this.fusionBinding;
-    const carrier = nativeThread && navigation?.threadCarrier?.call(this, req);
-    const requestedWindow = req.windowId || (String(req.id || '').startsWith(app + ':') && req.id);
-    const sameWindow = this.bindingReady && this.app === app && this.mode === 'chat'
-      && this.cdp?.ws?.readyState === 1 && !this.pendingProject && !this.selectionHome;
-    if (nativeThread && sameWindow && !req.initial && !req.resume && (!requestedWindow || requestedWindow === this.windowId)
-        && navigation?.canReuseWindow?.call(this, req, carrier)) {
-      const options = await navigation.sameWindowOptions.call(this, req, origin);
-      if (options) {
-        const tracked = this.prioritizeNavigationRead(this.cdp, this.editorCdp);
-        const release = tracked ? null : nativeWindow(this.cdp)?.beginForegroundRead(cdpRead.getStore());
-        try {
-          await this.withFocus(() => this.adapter.openAgent.call(this, req.threadId, '', options));
-          // Overview hides the viewer, not the verified binding. Reinstall only
-          // the missing subscription, without re-reading the same first screen.
-          if (this.visible && !this.chatUpdatesStop) await this.setMode('chat', false, true);
-          return;
-        } finally { release?.(); }
-      }
-    }
-    if (carrier) req = await navigation.bindThreadCarrier.call(this, req, carrier);
-    if (req.project && !req.project.host) req = { ...req, project: { ...req.project, root: localFilePath(req.project.root) } };
-    if (isBackendBinding({ app })) return agent.adapter.attach.call(this, req);
-    const backend = await navigation?.backendAttach?.call(this, req);
-    if (backend) return agent.adapter.attachBackend.call(this, backend);
-    if (sameWindow && await navigation?.reuseVisibleOwner?.call(this, req, origin)) return;
-    if (req.resume && this.bindingReady && this.cdp?.ws?.readyState === 1 && this.app === app
-        && this.windowId === req.windowId && this.threadId === (req.threadId || '')) {
-      const actual = await this.cdp.evaluate(helpersCall(windowPolicy?.threadExpression || 'activeThread()'));
-      origin.assertCurrent(this);
-      cdpRead.getStore()?.throwIfAborted();
-      if (actual === origin.threadId) {
-        this.prioritizeNavigationRead(this.cdp, this.editorCdp);
-        this.emit({ ...this.connectionMessages.get('attached'), keepQuota: false, initial: req.initial === true, ready: true });
-        return this.setMode(this.mode, true);
-      }
-    }
-    if (req.initial && hasLaunched(app) && !(req.project && navigation?.openLocalProjectDirectly?.())) req = { ...req, id: app, windowId: '', threadId: '', project: null };
-    if (req.project && !req.projectSwitch && navigation?.projectAttach)
-      req = navigation.projectAttach.call(this, req);
-    if (req.project && !req.projectSwitch) {
-      // Bind only the app first. The saved project, not a fallback window, owns the thread.
-      const source = navigation?.projectThreadCarrier && req.threadId && !req.project.host
-        ? await navigation.projectThreadCarrier.call(this, req) : null;
-      let carrier = source?.win || navigation?.projectWindowCarrier?.call(this, req);
-      if (!carrier && !req.project.host && navigation?.openLocalProjectWithoutWindow && !this.fusionBinding) {
-        windows ||= await agent.discover();
-        carrier = windows.find(win => win.app === app && win.id === req.windowId)
-          || orderedProjectWindows(app, windows.filter(win => win.app === app))[0];
-        origin.assertCurrent(this);
-        if (!carrier) return navigation.openLocalProjectWithoutWindow.call(this, req);
-      }
-      origin.assertCurrent(this);
-      if (navigation?.openLocalProjectDirectly?.() && !req.project.host)
-        return this.useProject(req.project.root, req.newSession === true, req.threadId || '', '', carrier?.id || req.windowId || '', { desktop: true, app });
-      await this.attach({ ...req, id: carrier?.id || app, windowId: carrier?.id || '', restore: false, project: null, threadId: '', projectSwitch: true }, windows);
-      if (!this.cdp || this.app !== app) throw new Error('所选 Agent 尚未连接，请重试');
-      return this.useProject(req.project.root, req.newSession === true, req.threadId || '', '', source?.win?.id || req.windowId || '', { desktop: true });
-    }
-    let appId = String(req.id || '');
-    let windowId = String(req.windowId || '');
-    const threadId = String(req.threadId || '');
-    const resolved = await navigation?.resolveWindow?.call(this, windowId, threadId);
-    if (AGENT_REGISTRY[appId]?.kind === 'orchestrator') {
+    const adapter = AGENT_REGISTRY[app]?.adapter;
+    if (!adapter?.attach) throw Error('这个会话的 Agent 已停用，请重新选择');
+    if (app === 'fusion') {
       assertFusionReady();
-      return AGENT_REGISTRY[appId].adapter.attach.call(this, req);
+      return adapter.attach.call(this, request);
     }
-    const targetApp = Object.keys(AGENT_REGISTRY).find(app => appId === app || appId.startsWith(app + ':'));
-    const discover = () => navigation?.explicitBackendAttach ? listWindows(null, targetApp, { desktopOnly: true })
-      : targetApp ? AGENT_REGISTRY[targetApp].discover() : listWindows();
-    const wins = windows || resolved?.windows || await discover();
-    cdpRead.getStore()?.throwIfAborted();
+    request = await recoverEntrySelection(this.deviceId, app, request, () => origin.assertCurrent(this), !this.fusionBinding);
     origin.assertCurrent(this);
-    if (!appId && wins[0]?.windowId && AGENT_REGISTRY[wins[0].app]?.navigation?.explicitBackendAttach)
-      return this.attach({ ...req, id: wins[0].id, windowId: wins[0].windowId }, wins);
-    if (!appId && isBackendBinding(wins[0] || {}))
-      return this.attach({ ...req, id: wins[0].app }, wins);
-    if (resolved) return navigation.openResolvedWindow.call(this, req, resolved, wins, threadId);
-    const available = navigation?.explicitBackendAttach ? wins.filter(row => row.ws) : wins;
-    const win = available.find(w => w.id === appId) || available.find(w => appId && w.id.endsWith(':' + appId))
-      || (appId && !appId.includes(':') ? orderedProjectWindows(appId, available.filter(w => w.app === appId))[0] : null);
-    if (appId && !win) {
-      throw new Error(navigation?.windowUnavailable?.() || '这个窗口已经关闭，请重新选择');
-    }
-    const chosen = win || available[0];
-    if (!chosen) throw new Error('没有找到可用的 Agent。Cursor 桌面需开启调试端口，Devin 桌面可用 scripts/start-devin.sh 启动');
-    await this.openBound(chosen, chosen.ws, { windowId: chosen.id, threadId, deferred: req.projectSwitch === true,
-      initial: req.initial === true });
-  },
-
-  async openBound(win, editorWs, selection) {
-    const origin = ConversationRef.capture(this);
-    const cdp = new NativeCdp(editorWs, win.app);
-    const definition = agentDefinitions[win.app], policy = definition?.ui?.window;
-    const navigation = AGENT_REGISTRY[win.app]?.navigation;
-    this.prioritizeNavigationRead(cdp, cdp);
-    // A phone-launched app keeps its native home/new-chat view, not a remembered thread.
-    // Keep the marker until startup and the first chat read complete successfully.
-    const launchDefault = selection.initial === true && hasLaunched(win.app);
-    let thread = '', trust, viewport, home = false;
-    try {
-      await cdp.connect();
-      const checkMissing = policy?.verifyInitialSession && !selection.deferred && !selection.threadId;
-      const state = await cdp.evaluate(`(async () => {
-        const h = ${PAGE_SRC};
-        const trust = h.workspaceTrustState(), viewport = { w: innerWidth, h: innerHeight };
-        const thread = h.activeThread() || '';
-        const home = ${checkMissing} && !!thread && await h.nativeSessionInfo(${JSON.stringify(win.app)}, thread, 'missing');
-        return { trust, viewport, thread: home ? '' : thread, home };
-      })()`);
-      ({ trust, viewport, thread, home } = state);
-      cdpRead.getStore()?.throwIfAborted();
-      origin.assertCurrent(this);
-      if (cdp.ws?.readyState !== 1) throw new Error('窗口连接已断开');
-    } catch (error) {
-      cdp.close();
-      this.emit({ t: 'attachFailed', ready: this.app === 'fusion' || !!this.cdp });
-      throw error;
-    }
-    const startupThread = thread;
-    if (selection.deferred && selection.threadId) thread = selection.threadId;
-    this.replaceBinding({
-      editorCdp: cdp, cdp, bindingReady: false, selectionHome: home, windowId: selection.windowId,
-      threadId: thread, selectedThread: thread,
-      targetId: win.id, winTitle: win.title, app: win.app || 'cursor',
-    });
-    this.launchDefault = launchDefault;
-    if (viewport) this.viewport = viewport;
-    const source = nativeWindow(cdp);
-    source.start({ id: win.id, ws: cdp.wsUrl, editorWs, app: win.app, pageId: selection.windowId }).catch(() => {});
-    source.setThread(thread);
-    if (this.pendingProject && (this.pendingProject.app !== this.app || this.pendingProject.windowId !== this.windowId)) this.pendingProject = null;
-    this.resetCaches();
-    this.itemCache = source.itemCache;
-    const onclose = error => {
-      if (this.cdp !== cdp || this.editorCdp !== cdp) return;
-      this.detach();
-      this.emit({ t: 'attached', id: win.id, app: win.app, windowId: selection.windowId,
-        closed: true, ready: false, message: error?.message || this.appMessage('{app} 窗口连接已断开') });
-    };
-    cdp.onclose = onclose;
-    const attached = async () => {
-      const binding = ConversationRef.capture(this);
-      if (binding.bindingReady && this.sessionProject?.generation !== binding.sel) await this.currentRoots();
-      binding.assertCurrent(this);
-      cdpRead.getStore()?.throwIfAborted();
-      this.emit({
-        t: 'attached', id: win.id, title: win.title, app: win.app,
-        appName: this.appMessage('{app}'), project: this.projectName(), windowId: this.windowId || '', threadId: this.threadId || '', sel: this.selectionKey(), plans: appPlans, initial: selection.initial === true, ready: this.bindingReady === true,
-      });
-    };
-    if (trust.required) {
-      await attached();
-      await this.checkProjectTrust({ threadId: selection.threadId || '' }, trust);
-      if (!selection.deferred) this.setMode(this.mode).catch(e => this.emit({ t: 'status', ok: false, msg: e.message }));
-      return;
-    }
-    if (navigation?.activateSession && !selection.deferred && !this.selectionHome
-        && await this.withFocus(() => navigation.activateSession.call(this, selection))) {
-      if (launchDefault) takeLaunched(win.app);
-      return;
-    }
-    const restore = !selection.deferred && selection.threadId && selection.threadId !== this.threadId && !launchDefault;
-    const recoverInitial = policy?.recoverInitial && selection.initial === true && !startupThread;
-    const startup = !selection.deferred && !this.selectionHome && (launchDefault || recoverInitial || policy?.recoverEmpty && !this.threadId);
-    if (restore) SessionBinding.commit(this, { threadId: selection.threadId, selectedThread: selection.threadId });
-    if (startup || (restore && selection.initial)) await attached();
-    if (restore) {
-      const id = navigation?.threadRef?.call(this, selection.threadId) ?? selection.threadId;
-      await this.withFocus(() => this.openAgent(id));
-      if (this.cdp !== cdp) return;
-      if (this.bindingReady && this.chatUpdatesStop && this.lastChat) {
-        if (!policy?.deferMenuPrefetch) this.prefetchMenus().catch(() => {});
-        return;
-      }
-    } else if (startup) {
-      const pending = this.startupPending = {};
-      try {
-        await this.withFocus(async () => {
-          await this.adapter.openDefaultSession?.call(this);
-          if (this.pendingProject?.trust) return null;
-          const state = await this.waitFor(`agentStartupState(${JSON.stringify(win.app)}, true)`, 250);
-          if (!state) throw new Error('会话输入区尚未就绪，请重试');
-          cdpRead.getStore()?.throwIfAborted();
-          SessionBinding.commit(this, { threadId: state.thread || '', selectedThread: state.thread || '' });
-        });
-        cdpRead.getStore()?.throwIfAborted();
-        this.startupPending = null;
-        if (this.pendingProject?.trust) return;
-        this.bindingReady = true;
-        await attached();
-        await this.withFocus(() => this.setMode(this.mode, true));
-        for (let i = 0; this.mode === 'chat' && !this.lastChat && i < 40; i++) {
-          await new Promise(resolve => setTimeout(resolve, 120));
-          cdpRead.getStore()?.throwIfAborted();
-          await this.pollChat(true);
-        }
-        if (this.mode === 'chat' && !this.lastChat) throw new Error('当前会话尚未就绪，请重试');
-        if (launchDefault) takeLaunched(win.app);
-        if (!policy?.deferMenuPrefetch) this.prefetchMenus().catch(() => {});
-      }
-      catch (error) {
-        if (this.startupPending === pending || !this.startupPending) {
-          this.startupPending = null;
-        }
-        throw error;
-      }
-      return;
-    } else if (!selection.deferred && definition?.ui?.chat?.reopenComposer && this.threadId && !await this.cdp.evaluate(helpersCall('hasComposer()'))) {
-      await this.withFocus(() => this.adapter.openAgent.call(this, this.threadId));
-    }
-    this.bindingReady = !selection.deferred && !this.startupPending;
-    await attached();
-    if (this.startupPending || selection.deferred) return { trust };
-    // A restored Cursor thread can still be enriching the first read. That
-    // work waits for focus to be released before another first read can finish.
-    if (this.mode === 'chat' && restore && definition?.ui?.chat?.reopenComposer)
-      await this.setMode(this.mode, true);
-    else await this.withFocus(() => this.setMode(this.mode, true));
-    if (this.cdp === cdp && !policy?.deferMenuPrefetch) this.prefetchMenus().catch(() => {});
+    cdpRead.getStore()?.throwIfAborted();
+    if (request.project) request = { ...request, project: { ...request.project, root: localFilePath(request.project.root) } };
+    return adapter.attach.call(this, request);
   },
 
   navigationFailed(message, error) {
@@ -337,20 +112,6 @@ export const bindingMethods = {
     this.navigationFirstScreen = null;
     SessionBinding.commit(this, { navigationId: message.navigationId }, true);
     if (collect) return signal.navigation = this.navigationResult = { id: message.navigationId };
-  },
-
-  prioritizeNavigationRead(...connections) {
-    const signal = cdpRead.getStore(), result = signal?.navigation;
-    if (!result || result !== this.navigationResult || signal.aborted || this.mode !== 'chat') return;
-    const sources = new Set(connections.map(nativeWindow).filter(Boolean));
-    const reads = result.foregroundReads ||= new Map();
-    for (const source of sources) if (!reads.has(source)) reads.set(source, source.beginForegroundRead(signal));
-    for (const [source, release] of reads) {
-      if (sources.has(source)) continue;
-      release();
-      reads.delete(source);
-    }
-    return true;
   },
 
   stageNavigationEvent(obj, sent) {

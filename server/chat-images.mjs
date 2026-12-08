@@ -7,7 +7,7 @@ import { localFilePath } from '../lib/platform.mjs';
 import { readImagePreview } from '../lib/files.mjs';
 import { previewImageTypes } from '../lib/shared-rules.mjs';
 import { AGENT_REGISTRY, getAgent } from './agents/registry-access.mjs';
-import { chatImageReaders } from './page/chat-image-sources.mjs';
+import { chatImageReaders } from './chat-image-sources.mjs';
 
 const directory = path.join(DATA_DIR, 'chat-images');
 const reading = new Map();

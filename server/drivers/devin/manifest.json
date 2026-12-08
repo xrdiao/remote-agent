@@ -28,26 +28,8 @@
     "editorBin": "devin",
     "terminalLaunchWithoutProxy": true,
     "resolveTextFileLocally": true,
-    "chatgpt": {
-      "read": true,
-      "requiresWindow": true
-    },
-    "window": {
-      "verifyInitialSession": true,
-      "recoverEmpty": true,
-      "desktopEditorFallback": true,
-      "conversationTitle": "Devin agent",
-      "legacyTabPrefix": true,
-      "notificationReplies": true,
-      "bodyClass": "devin"
-    },
     "project": {
-      "grouped": true,
-      "sessionCwd": true,
-      "standaloneRestore": true,
-      "recoveryCatalog": "confirmed-missing",
-      "recoveryPrefix": "acp/devin-cli/",
-      "removeByArchive": true
+      "grouped": true
     },
     "chat": {
       "nativeDetails": true,
@@ -71,14 +53,9 @@
       "hideMode": true,
       "modeAsPermission": true
     },
-    "kind": "window",
+    "kind": "headless",
     "connection": true,
     "sessionLibrary": true,
-    "cdp": {
-      "url": "DEVIN_CDP_URL",
-      "port": "DEVIN_CDP_PORT",
-      "defaultPort": 9223
-    },
     "capabilities": {
       "model": true,
       "effort": true,
@@ -142,17 +119,9 @@
     "order": 3,
     "catalogOrder": 2,
     "transports": {
-      "window": "devin:cdp",
       "backend": "devin:acp"
     },
-    "desktopDispatch": true,
-    "legacyDesktopCallback": true,
-    "workspaceTrustRequired": true,
     "addressing": {
-      "window": {
-        "otherWindows": true,
-        "create": true
-      },
       "backend": {
         "windowId": "backend",
         "create": true,
@@ -163,7 +132,6 @@
       }
     },
     "createTransport": "devin:acp",
-    "exactWindowActions": true,
     "cancelBinding": "turn",
     "waitForIdleQueue": true,
     "submissionModes": [
@@ -202,56 +170,6 @@
     }
   },
   "registryOrder": 1,
-  "page": {
-    "fragments": [
-      [
-        2,
-        "page/devin-composer.js"
-      ],
-      [
-        3,
-        "page/devin.js"
-      ],
-      [
-        5,
-        "page/menus.js"
-      ],
-      [
-        8,
-        "page/chat-devin-transcript.js"
-      ],
-      [
-        13,
-        "page/chat-extract.js"
-      ],
-      [
-        16,
-        "page/composer.js"
-      ],
-      [
-        20,
-        "page/agents.js"
-      ],
-      [
-        23,
-        "page/settings.js"
-      ],
-      [
-        25,
-        "page/turn-receipt.js"
-      ],
-      [
-        28,
-        "page/session-actions.js"
-      ],
-      [
-        31,
-        "page/compatibility.js"
-      ]
-    ],
-    "focusPrelude": "page/devin-composer.js",
-    "profile": "tabbed-session"
-  },
   "platform": {
     "workspaceStorage": "devin",
     "userDir": "Devin",

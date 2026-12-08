@@ -11,15 +11,8 @@
       "queueOnBusy": true
     },
     "editorBin": "cursor",
-    "chatgpt": {
-      "read": true,
-      "requiresWindow": true
-    },
     "project": {
-      "grouped": true,
-      "exactWindowsCatalog": true,
-      "requireConfirmedRoot": true,
-      "recoveryCatalog": "complete"
+      "grouped": true
     },
     "chat": {
       "prefetchThinking": true,
@@ -38,14 +31,9 @@
       "modeWhenToolbarHidden": true,
       "autoCloseEffort": true
     },
-    "kind": "window",
+    "kind": "headless",
     "connection": true,
     "sessionLibrary": true,
-    "cdp": {
-      "url": "CDP_URL",
-      "port": "CDP_PORT",
-      "defaultPort": 9222
-    },
     "capabilities": {
       "model": true,
       "effort": true,
@@ -71,10 +59,6 @@
     "queue": {
       "restoreDraftAfterSend": true,
       "steerOnSend": true
-    },
-    "window": {
-      "desktopEditorFallback": true,
-      "preferredDesktop": true
     },
     "icons": {
       "dark": "logo-cursor-dark.svg",
@@ -104,15 +88,9 @@
     "order": 2,
     "catalogOrder": 1,
     "transports": {
-      "window": "cursor:cdp",
       "backend": "cursor:acp"
     },
     "addressing": {
-      "window": {
-        "otherWindows": true,
-        "create": true,
-        "identityScope": "transport"
-      },
       "backend": {
         "windowId": "backend",
         "create": true,
@@ -126,9 +104,6 @@
       }
     },
     "createTransport": "cursor:acp",
-    "desktopDispatch": true,
-    "legacyDesktopCallback": true,
-    "exactWindowActions": true,
     "generationBound": true,
     "projectlessContext": true,
     "waitForIdleQueue": true,
@@ -188,51 +163,6 @@
     ]
   },
   "registryOrder": 0,
-  "page": {
-    "fragments": [
-      [
-        4,
-        "page/menus.js"
-      ],
-      [
-        9,
-        "page/chat-cursor-times.js"
-      ],
-      [
-        10,
-        "page/chat-native-items.js"
-      ],
-      [
-        12,
-        "page/chat-extract.js"
-      ],
-      [
-        15,
-        "page/composer.js"
-      ],
-      [
-        19,
-        "page/agents.js"
-      ],
-      [
-        22,
-        "page/settings.js"
-      ],
-      [
-        26,
-        "page/turn-receipt.js"
-      ],
-      [
-        27,
-        "page/session-actions.js"
-      ],
-      [
-        30,
-        "page/compatibility.js"
-      ]
-    ],
-    "profile": "editor-service"
-  },
   "platform": {
     "workspaceStorage": "cursor",
     "userDir": "Cursor",

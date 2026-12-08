@@ -5,8 +5,7 @@ import { automaticSessionReason, rememberRoutingSettings, reusableSessionReason,
 import { fusionProject } from '../../../fusion/state.mjs';
 import { leaseWindow } from '../../../window-use.mjs';
 import { workspaceAllowsSession } from '../../../agent/task-workspace.mjs';
-import { desktopTaskTransport as transport, desktopTaskWindowGone } from '../../shared/desktop-task-runtime.mjs';
-import { isNativeWindowChange, retryNativeWindowRead } from '../../shared/desktop-task-context.mjs';
+import { nativeTaskTransport as transport } from '../../shared/native-task-runtime.mjs';
 import { normalizeLegacyProgress } from './task-progress-wire.mjs';
 import { codexBackendSubmission } from './task-native.mjs';
 export { normalizeLegacyProgress } from './task-progress-wire.mjs';
@@ -224,17 +223,14 @@ export async function readNativeProgress(device, args, deps, { taskProof = false
   const reviewer = typeof args?.auth?.allowSession === 'function' ? args.auth.allowSession : env.allowSession;
   try {
     if (sel.windowId !== CODEX_BACKEND) fail('native_cdp_unavailable');
-    return await retryNativeWindowRead(() => selectSession(id, sel, env, reviewer, args.project_path),
-      (selected, reselect) => readSelectedNativeProgress(id, sel, args, env, selected, reselect, taskProof));
+    const selected = await selectSession(id, sel, env, reviewer, args.project_path);
+    return await readSelectedNativeProgress(id, sel, args, env, selected, undefined, taskProof);
   }
   catch (error) {
-    const gone = args.observe_dispatch && sel.windowId !== 'backend'
-      && await desktopTaskWindowGone({ deviceId: id, app: sel.app, windowId: sel.windowId }, env).catch(() => false);
     return { app: sel.app, window_id: sel.windowId, thread_id: sel.threadId, available: false,
-      ...(gone ? { dispatch_liveness: 'gone' } : {}),
       busy: false, waiting: '', last_reply: '', status_known: false, assistant_after: false,
       can_confirm_completion: false, waiting_request: null, approval_available: false,
-      last_user_message_id: '', reason: gone ? 'native_window_closed' : isNativeWindowChange(error) ? 'native_read_binding_changed' : error.code || 'session_unavailable' };
+      last_user_message_id: '', reason: error.code || 'session_unavailable' };
   }
 }
 
@@ -255,7 +251,6 @@ async function readSelectedNativeProgress(id, sel, args, env, selected, reselect
   let info;
   try { info = await env.progress(id, selected.row, { ...args, expected_native_submission: submission }) || {}; }
   catch (error) {
-    if (!selected.verdict.backend && isNativeWindowChange(error)) throw error;
     info = { reason: error.code || 'native_info_unavailable' };
   }
   if (reconcileBackend && !await env.validDevice(id)) info = {};

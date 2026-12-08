@@ -1,14 +1,9 @@
 import { timing } from './task-timing.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { PAGE_FACTORY, PAGE_VERSION } from './page/build.mjs';
 
 // A window switch cancels only reads running in the previous binding's scope.
 export const cdpRead = new AsyncLocalStorage();
-const pageHelper = `globalThis.__remoteAgentPage_${PAGE_VERSION}`;
-const helperMissing = `RemoteAgent page helper missing: ${PAGE_VERSION}`;
-const helperInstalls = new WeakMap();
-
 export function awaitCdpRead(pending) {
   const signal = cdpRead.getStore();
   if (!signal) return pending;
@@ -128,37 +123,7 @@ export class Cdp {
     const params = { returnByValue: true, awaitPromise: true,
       ...(opts.contextId != null ? { contextId: opts.contextId } : {}) };
     const timeout = opts.timeout ?? timing('cdp_evaluate');
-    const evaluate = (source, remaining = timeout) =>
-      this.send('Runtime.evaluate', { ...params, expression: source }, remaining);
-    let r;
-    if (expression.includes(PAGE_FACTORY)) {
-      const deadline = performance.now() + timeout;
-      const remaining = () => Math.max(1, deadline - performance.now());
-      // Guard before evaluating the caller's expression. On a context reset, only
-      // the guard has run, so action expressions can safely follow installation.
-      const cached = `typeof ${pageHelper} === "function"
-        ? (${expression.replaceAll(PAGE_FACTORY, pageHelper)}\n)
-        : (() => { throw ${JSON.stringify(helperMissing)}; })()`;
-      r = await evaluate(cached, remaining());
-      if (r.exceptionDetails?.exception?.value === helperMissing) {
-        const socket = this.ws, context = opts.contextId ?? null;
-        let installs = helperInstalls.get(socket);
-        if (!installs) helperInstalls.set(socket, installs = new Map());
-        let install = installs.get(context);
-        if (!install) {
-          // Other reads in the same execution context can use this installation
-          // even if the navigation that initiated it is superseded.
-          install = cdpRead.run(null, () =>
-            evaluate(`typeof ${pageHelper} === "function" || (${pageHelper} = ${PAGE_FACTORY}, true)`, remaining()))
-            .then(result => {
-              if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || 'page helper install failed');
-            }).finally(() => installs.delete(context));
-          installs.set(context, install);
-        }
-        await awaitCdpRead(install);
-        r = await evaluate(cached, remaining());
-      }
-    } else r = await evaluate(expression);
+    const r = await this.send('Runtime.evaluate', { ...params, expression }, timeout);
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || 'evaluate failed');
     return r.result.value;
   }

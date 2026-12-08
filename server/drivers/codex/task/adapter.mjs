@@ -5,7 +5,7 @@ import { codexSignals } from './task-signals.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../../agent/task-adapter.mjs';
 
 const protocol = () => import('./task-transport.mjs');
-const directory = () => import('../../shared/desktop-task-runtime.mjs');
+const directory = () => import('../../shared/native-task-runtime.mjs');
 const unknown = code => new TaskAdapterError('outcome_unknown', code);
 const known = value => value == null || value === '' ? undefined : value;
 
@@ -75,9 +75,9 @@ export function createCodexTaskAdapter(definition) {
     contractVersion: TASK_ADAPTER_VERSION,
     ledger: codexTaskLedger,
     async probeRuntime(context) {
-      const { readDesktopCatalog, probeDesktopAgent } = await directory();
-      const snapshot = await (context.legacyCatalog?.() || readDesktopCatalog(context.device, context.allowSession, context.deps));
-      const report = await probeDesktopAgent(app, snapshot);
+      const { readNativeTaskCatalog, probeNativeTaskAgent } = await directory();
+      const snapshot = await (context.legacyCatalog?.() || readNativeTaskCatalog(context.device, context.allowSession, context.deps));
+      const report = await probeNativeTaskAgent(app, snapshot);
       const { codexBackend } = await import('../app-server/state.mjs');
       const client = codexBackend.client;
       const native = client.ready && client.compatibilityProbe.snapshot();
@@ -89,8 +89,8 @@ export function createCodexTaskAdapter(definition) {
     },
     async listSessions(context, query) {
       if (query.routing) {
-        const { desktopTaskTransport } = await directory();
-        const route = await desktopTaskTransport.routeSession(context.device, query.routing, context.auth, query.free, context.deps);
+        const { nativeTaskTransport } = await directory();
+        const route = await nativeTaskTransport.routeSession(context.device, query.routing, context.auth, query.free, context.deps);
         return { route, sessions: route?.thread_id ? [bind(context, { ...route, project: query.routing.project.root })] : [] };
       }
       const snapshot = await context.sessionSnapshot();

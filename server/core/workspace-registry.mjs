@@ -3,7 +3,6 @@ import os from 'node:os';
 import { findBin, IS_WIN } from '../../lib/platform.mjs';
 import { AGENT_REGISTRY } from '../agents/registry.mjs';
 import { filePlatform } from '../http/transfer.mjs';
-import { nativeTargets, nativeWindowAt } from '../native-windows.mjs';
 import { peerId } from '../peer/access.mjs';
 import { boundPeerWorkspace, peerWorkspaceBindings, peerWorkspaceGrants } from '../peer/workspace.mjs';
 import { phoneTargets } from '../phone/control.mjs';
@@ -16,7 +15,7 @@ function access(file, mode) {
 }
 
 function localCapabilities(deviceId) {
-  const live = new Set(nativeTargets().filter(win => nativeWindowAt(win.ws)?.cdp.ws?.readyState === 1).map(win => win.app));
+  const live = new Set();
   for (const { id, lifecycle } of Object.values(AGENT_REGISTRY))
     if (lifecycle?.ready?.()) live.add(id);
   const { phones, conversations } = phoneTargets(deviceId);

@@ -4,12 +4,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { localFilePath } from '../../../lib/platform.mjs';
-import { Cdp } from '../../../server/cdp.mjs';
 import { CodexClient } from '../../../server/drivers/codex/app-server/client.mjs';
-import { helpersCall } from '../../../server/page/build.mjs';
-import { cursorGeneratedImagePath, cursorImageAssetDir } from '../../../server/drivers/cursor/image-sources.mjs';
+import { cursorImageAssetDir } from '../../../server/drivers/cursor/image-sources.mjs';
 import { OpenCodeClient } from '../../../server/drivers/opencode/client.mjs';
-import { listWindows } from '../../../server/windows.mjs';
 import { Unavailable } from '../browser.mjs';
 import { attr, by } from '../context.mjs';
 
@@ -145,44 +142,6 @@ async function openNative(c, target, env) {
         })), replies: turn.items.filter(row => row.type === 'agentMessage').map(row => ({ id: row.id, text: row.text })) };
     } };
   }
-  if (app === 'cursor') {
-    const window = (await listWindows(null, app).catch(() => [])).find(row => row.id === target.window);
-    if (!window?.ws || window.kind === 'ssh') throw new Unavailable('Cursor 本机归属窗口的原生回读未就绪');
-    const native = new Cdp(window.ws);
-    try {
-      await native.connect();
-      const context = await native.evaluate(helpersCall(`nativeSessionInfo('cursor', ${attr(thread)}, 'context')`));
-      c.check(!context.host && context.roots.some(row => row.root === root), 'Cursor 原生项目与本轮专用项目一致');
-    } catch (error) {
-      native.close();
-      if (error.code === 'ERR_ASSERTION') throw error;
-      throw new Unavailable(`Cursor 原生回读未就绪 ${error.message}`);
-    }
-    return { source: 'Cursor 原生 composer 消息存储', close: () => native.close(), read: (user, marker) => native.evaluate(`(async()=>{
-      const thread=${attr(thread)}, service=window.__remoteAgentCursorServices?.data;
-      const imagePath=(${cursorGeneratedImagePath.toString()});
-      const peek=await service?.composerDataHandleManager.peekComposerData(thread);
-      const data=peek?.source==='memory'?peek.handle.data:peek?.data;
-      if(data?.composerId!==thread)return null;
-      const ids=data.fullConversationHeadersOnly.map(row=>row.bubbleId);
-      const stored=await service._composerMessageStorageService.retrieveMessagesBatch(thread,ids);
-      const messages=ids.map(id=>stored.get(id)).filter(Boolean);
-      const users=messages.filter(row=>row.type===1&&row.text?.includes(${attr(marker)}));
-      const at=messages.findIndex(row=>row.type===1&&row.bubbleId===${attr(user)}&&users.includes(row));
-      if(at<0)return null;
-      const rows=messages.slice(at+1), tools=[];
-      for(const row of rows){
-        const tool=row.toolFormerData;
-        if(!tool)continue;
-        const live=data.conversationMap[row.bubbleId]?.toolFormerData;
-        const file=imagePath(tool)||(live?.toolCallId===tool.toolCallId?imagePath(live):'');
-        tools.push({id:row.bubbleId,callId:tool.toolCallId,name:tool.name,status:tool.status,
-          file,resultType:typeof tool.result,output:tool.params?.command||tool.params?.relativeWorkspacePath||tool.params?.targetFile});
-      }
-      return {thread,status:data.status,user:${attr(user)},userCount:users.length,tools,
-        replies:rows.filter(row=>!row.toolFormerData&&row.type!==1).map(row=>({id:row.bubbleId,text:row.text}))};
-    })()`) };
-  }
   const client = new OpenCodeClient(env.OPENCODE_URL);
   try { await client.health(AbortSignal.timeout(c.options.timeout)); }
   catch (error) { throw new Unavailable(`OpenCode 原生服务未就绪 ${error.message}`); }
@@ -291,7 +250,7 @@ async function verifyToolPicture(c, trace, phase, tool, asset) {
 
 export default {
   id: 'conversation.generated-images', title: '现场生成图片、签名渲染、触控及精确会话冷回读',
-  refs: ['F07', 'F10', 'F18'], mode: 'generate', apps: ['codex', 'cursor', 'opencode'],
+  refs: ['F07', 'F10', 'F18'], mode: 'generate', apps: ['codex', 'opencode'],
   async run(c, app, { requireProgressive = false } = {}) {
     const b = c.b;
     if (!b.mobile) throw new Unavailable('生成图片需要既有配对浏览器的手机触控视口');

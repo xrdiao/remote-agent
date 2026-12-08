@@ -18,7 +18,7 @@ import { withOperation } from '../../../core/pwa.mjs';
 import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
 import { elicitationFields, elicitationForm } from '../../../../lib/shared-rules.mjs';
 import { codexFileDiff } from '../../../../lib/codex-diff.mjs';
-import { chatImageReaders } from '../../../page/chat-image-sources.mjs';
+import { chatImageReaders } from '../../../chat-image-sources.mjs';
 import { dispatchCapacity, dispatchQueueChanged, registerDispatchActivity } from '../../../core/driver.mjs';
 
 export const CODEX_BACKEND = 'backend';

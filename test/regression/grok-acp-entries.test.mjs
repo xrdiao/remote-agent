@@ -21,7 +21,7 @@ import { dispatchCapacity } from '../../server/core/dispatch-capacity.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
 import { GrokAcpClient } from '../../server/drivers/cursor/acp/client.mjs';
 import { createGrokFusion } from '../../server/drivers/cursor/acp/fusion.mjs';
-import { createGrokTask, withGrokTask } from '../../server/drivers/cursor/acp/task.mjs';
+import { createGrokTask, createGrokBackendTask } from '../../server/drivers/cursor/acp/task.mjs';
 import { GrokAcpRuntime, grokAcp, grokBinding } from '../../server/drivers/cursor/acp/state.mjs';
 import { grokOverview } from '../../server/drivers/cursor/acp/overview.mjs';
 import { grokUi } from '../../server/drivers/cursor/acp/ui.mjs';
@@ -41,23 +41,6 @@ exec "${process.execPath}" "${fixture}"
 const device = { id: 'paired-device' }, app = 'cursor', definition = agentDefinitions.cursor;
 const auth = { scope: 'ra:read ra:control', allowSession: row => row.workspace === root };
 
-function desktop() {
-  return {
-    async probeRuntime() {
-      const actions = Object.fromEntries(['create_session', 'create_task', 'send', 'cancel', 'approve']
-        .map(action => [action, { available: false, reason: 'native_window_not_ready' }]));
-      return { app, state: 'unavailable', ready: false, compatibility: [],
-        sessions: [], legacy: { available: false, service_available: false, sessions: [], actions,
-          unavailable: ['send_unavailable', 'native_service_unavailable'],
-          capabilities: { send: false, read: false, cancel: false, queue: false, approvals: false } } };
-    },
-    async listSessions() { return { sessions: [{ app, transportId: 'cursor:cdp', threadId: 'legacy-fixture',
-      windowId: 'legacy-window', projectPath: root, session: { title: 'legacy' } }] }; },
-    planCreate(input) { return { input, binding: { transportId: 'cursor:cdp' } }; },
-    send(binding) { return 'legacy:' + binding.threadId; },
-  };
-}
-
 const address = binding => ({ app, window_id: 'backend', thread_id: binding.threadId, project_path: root });
 const taskRow = (binding, requestId, receipt) => ({ ...address(binding), project: root, device: device.id,
   task_id: requestId, native_request_id: requestId, native_message_id: receipt.native_message_id, native_turn_id: receipt.native_turn_id,
@@ -76,7 +59,7 @@ function harness(t, ackMs = 900) {
     connect: args => GrokAcpClient.connect({ ...args, env: { ...process.env, RA_CURSOR_BIN: exe }, requestMs: 2000 }) });
   t.after(() => runtime.close());
   const backend = createGrokTask({ runtime, allowWorkspace: () => true });
-  const adapter = withGrokTask(definition, desktop(), backend);
+  const adapter = createGrokBackendTask(definition, backend);
   const routes = createNativeTaskRoutes(() => ({ [app]: { definition, task: adapter } }));
   return { routes, adapter, runtime };
 }
@@ -259,9 +242,9 @@ test('Fusion retains the Grok workbench when native history cannot be verified a
   assert.equal(run.effects.find(row => row.kind === 'native-cleanup').status, 'outcomeUnknown');
 });
 
-test('Grok is registered on the exact backend address and keeps the legacy CDP entry and lifecycle', async () => {
+test('Grok is registered on the exact backend address and retains the ACP entry and lifecycle', async () => {
   assert.equal(taskTransport(definition.task, 'backend', 'any').transportId, 'cursor:acp');
-  assert.equal(taskTransport(definition.task, 'old-window', 'any').transportId, 'cursor:cdp');
+  assert.equal(taskTransport(definition.task, 'old-window', 'any'), undefined);
   assert.equal(taskTransport(definition.task).transportId, 'cursor:acp');
   assert.deepEqual(taskSendModes(app, 'backend', true), ['idle','queue']);
   assert.deepEqual(taskSendModes(app, 'backend'), ['idle','queue']);
@@ -270,16 +253,10 @@ test('Grok is registered on the exact backend address and keeps the legacy CDP e
   assert.equal(prepared.args.window_id, undefined);
   assert(AGENT_LIFECYCLES.some(row => row.start === grokQueue.start));
   assert.equal(typeof nativeRoute({ app, nativeTransport: 'backend' }, 'send'), 'function');
-  assert.equal(nativeRoute({ app }, 'send'), undefined);
-  assert.deepEqual(await getAgent(app).ui.navigation.explicitBackendAttach({ id: app, windowId: 'backend' }),
-    { id: app, windowId: 'backend' });
-  const wrapper = withGrokTask(definition, desktop(), {});
-  assert.equal(wrapper.send({ transportId: 'cursor:cdp', threadId: 'keep' }), 'legacy:keep');
-  assert.throws(() => wrapper.send({ transportId: 'cursor:cdp', threadId: 'acp/grok/' + randomUUID() }), { code: 'binding_mismatch' });
-  assert.throws(() => wrapper.send({ transportId: 'cursor:acp', threadId: 'keep' }), { code: 'binding_mismatch' });
+  assert.equal(typeof nativeRoute({ app }, 'send'), 'function');
 });
 
-test('an unopened legacy editor degrades only CDP when Grok ACP is available', async t => {
+test('Grok ACP reports its capabilities without a renderer transport', async t => {
   const { routes } = harness(t);
   const report = (await routes.discoverNativeApps(device, auth.allowSession)).apps.cursor;
   assert.equal(report.service_available, true);
@@ -289,8 +266,7 @@ test('an unopened legacy editor degrades only CDP when Grok ACP is available', a
   assert.equal(report.capabilities.cancel, true);
   assert.equal(report.capabilities.queue, true);
   assert.deepEqual(report.unavailable, []);
-  const editor = report.compatibility.transports.find(row => row.transport === 'cursor:cdp');
-  assert.deepEqual(editor.actions.send, { status: 'degraded', reason: 'native_window_not_ready' });
+  assert.deepEqual(report.compatibility.transports.map(row => row.transport), ['cursor:acp']);
   assert.equal(report.acp.actions.editor_sessions.reason, 'grok_build_remote_debugging_disabled');
 });
 
@@ -324,42 +300,15 @@ test('Grok contributes a transport-labelled row and PWA permission options witho
   assert.equal(grokUi.chat({ ...binding, deviceId: 'other' }, history, turn, [], 20).items.length, 1);
 });
 
-test('Cursor desktop selection launches only its scoped project and rejects mixed transport addresses', async () => {
-  const { bindingMethods } = await import('../../server/session/navigation.mjs');
-  const { taskSessionKey } = await import('../../server/agents/definitions.mjs');
-  const desktop = 'cursor:closed', acp = 'acp/grok/' + randomUUID();
-  const route = getAgent(app).ui.navigation;
-  assert.notEqual(taskSessionKey(app, { threadId: acp, windowId: 'backend' }),
-    taskSessionKey(app, { threadId: acp, windowId: desktop }));
-  assert.equal(definition.task.capabilities.sharedSessionDirectory, false);
-  assert.throws(() => route.explicitBackendAttach({ id: desktop, threadId: acp }), /不能跨传输/);
-  assert.throws(() => route.explicitBackendAttach({ id: app, windowId: 'backend', threadId: 'desktop-thread' }), /不能跨传输/);
-  assert.equal(route.explicitBackendAttach({ id: app, threadId: acp }).threadId, acp);
-  const call = [];
-  const view = { app, windowId: 'backend', nativeTransport: 'backend', threadId: acp,
-    selectionKey: () => [app, 'backend', acp].join('|'),
-    useProject(...args) { call.push(args); },
-  };
-  await bindingMethods.attach.call(view, { id: desktop, windowId: desktop, threadId: 'desktop-thread', project: { root } }, []);
-  assert.deepEqual(call, [[root, false, 'desktop-thread', '', desktop, { desktopApp: app }]]);
-  await assert.rejects(bindingMethods.attach.call(view, { id: desktop, windowId: desktop, threadId: acp }, []), /不能跨传输/);
-  await assert.rejects(bindingMethods.attach.call(view, { id: desktop, windowId: desktop, threadId: 'desktop-thread' }, []), /CDP 调试端口/);
-});
-
-test('Cursor discovery keeps separate explicit choices and cold ACP attach skips desktop preflight', async t => {
+test('Cursor discovery advertises ACP and fails explicitly when ACP is unavailable', async t => {
   const { phoneWindows } = await import('../../server/windows.mjs');
   const { bindingMethods } = await import('../../server/session/navigation.mjs');
   const { resolveRoute } = await import('../../server/routes.mjs');
-  const navigation = getAgent(app).ui.navigation;
   t.mock.method(grokAcp, 'probe', async () => ({ available: true }));
-  const backend = await getAgent(app).ui.adapter.discoverAdditionalWindows();
-  const id = 'cursor:cdp-fixture';
-  const menu = phoneWindows([{ app, id, ws: 'fixture' }, ...backend], id);
-  assert.deepEqual(menu.map(row => [row.id, row.windowId, row.transportLabel]),
-    [[id, undefined, undefined], ['cursor:backend', 'backend', 'Grok ACP']]);
-  assert.equal(navigation.restoreCompatible(menu[0], menu[1]), false);
-  assert.equal(navigation.restoreCompatible(menu[1], menu[0]), false);
-  assert.equal(navigation.restoreCompatible(menu[0], { id: 'cursor:other-editor' }), true);
+  const backend = await getAgent(app).ui.discover();
+  const id = 'cursor:backend';
+  assert.deepEqual(phoneWindows(backend, id).map(row => [row.id, row.windowId, row.transportLabel]),
+    [[id, 'backend', 'Grok ACP']]);
   t.mock.method(grokAcp, 'probe', async () => ({ available: false, reason: 'grok_acp_executable_unavailable' }));
   const request = { t: 'attach', id: 'cursor:backend', initial: true, windowId: 'backend', project: { root } };
   const view = { attach: bindingMethods.attach, app, windowId: id, threadId: '', selectionKey: () => app + '|' + id + '|' };

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { cdpRead } from '../../../cdp.mjs';
 import { codexApprovalSignal, codexQuestionSignal } from './task-signals.mjs';
 import { fail, nativeQuestionAnswers, samePath }
-  from '../../shared/desktop-task-context.mjs';
+  from '../../shared/native-task-context.mjs';
 
 import { codexBackendSubmission, codexNativeApprovalChoice } from './task-ledger.mjs';
 export { codexBackendSubmission } from './task-ledger.mjs';

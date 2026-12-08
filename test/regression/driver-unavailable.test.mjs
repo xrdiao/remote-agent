@@ -11,8 +11,6 @@ import { createAgyTaskAdapter } from '../../server/drivers/agy/task.mjs';
 import { ClaudeState } from '../../server/drivers/claude/state.mjs';
 import { CodexState } from '../../server/drivers/codex/app-server/state.mjs';
 import { codexBinary } from '../../server/drivers/codex/app-server/client.mjs';
-import { discoverCursorWindows } from '../../server/drivers/cursor/discovery.mjs';
-import { discoverDevinWindows } from '../../server/drivers/devin/discovery.mjs';
 import { DevinAcpRuntime } from '../../server/drivers/devin/acp/state.mjs';
 import { acpError } from '../../server/drivers/devin/acp/client.mjs';
 import { OpenCodeState } from '../../server/drivers/opencode/state.mjs';
@@ -73,22 +71,19 @@ test('uninstalled or logged-out Claude keeps an explicit read-only reason across
   assert.equal(logs(), 0);
 });
 
-test('closed legacy Cursor and Devin windows, and an offline OpenCode service, report quietly', async t => {
+test('an offline OpenCode service reports quietly', async t => {
   const logs = logCalls(t);
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json([]));
-  const options = app => ({ app, url: app === 'cursor' ? 'http://127.0.0.1:1' : 'http://127.0.0.1:3' });
   const code = new OpenCodeState({ url: 'http://127.0.0.1:2', async health() { throw Error('fixture unavailable'); } });
   const report = [];
   await repeat(async () => {
     const result = await Promise.all([
-      discoverCursorWindows(options('cursor'), report),
-      discoverDevinWindows(options('devin'), report),
       code.discover(report),
     ]);
-    assert.deepEqual(result, [[], [], []]);
+    assert.deepEqual(result, [[]]);
   });
-  assert.equal(fetch.mock.callCount(), 8);
-  assert.equal(report.length, 12);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(report.length, 4);
   assert(report.filter(row => row.app === 'opencode').every(row => row.error === 'fixture unavailable'));
   assert(report.every(row => row.windows === 0));
   assert.equal(logs(), 0);

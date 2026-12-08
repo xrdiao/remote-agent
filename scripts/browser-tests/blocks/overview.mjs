@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { attr, by } from '../context.mjs';
 import { Unavailable } from '../browser.mjs';
 import { assertOverviewPaint, makeOverviewObserver } from '../overview-state-checks.mjs';
@@ -70,50 +69,8 @@ async function nativeSourceSend(c, target, prompt) {
       status: posted.status, ...(model && { expectedModel: model }) } };
   }
 
-  const windowId = c.options.targets?.overview?.desktopWindows?.[target.app];
-  if (!windowId) throw new Unavailable('需要 --targets 登记本轮可用的独立原生桌面窗口 overview.desktopWindows');
-  const { Cdp } = await import('../../../server/cdp.mjs');
-  const { listWindows } = await import('../../../server/windows.mjs');
-  const { PAGE_SRC } = await import('../../../server/page/build.mjs');
-  const windows = await listWindows(null, target.app);
-  const window = windows.find(row => row.id === windowId && row.ws);
-  if (!window) throw new Unavailable('登记的独立桌面窗口没有可读原生对话面板');
-  const desktop = new Cdp(window.ws), app = attr(target.app), id = attr(target.thread), requestId = randomUUID();
-  const call = (body) => desktop.evaluate(`(async()=>{const h=${PAGE_SRC}; ${body}})()`, { timeout: c.options.timeout });
-  const selected = `h.activeThread()===${id}`;
-  try {
-    await desktop.connect();
-    const initial = await call(`
-      if (!(${selected})) return null;
-      const owner=await h.nativeSessionInfo(${app},${id},'context');
-      const state=h.agentStates(${app}).find(row=>row.thread===${id});
-      return (${selected})&&owner?.cwd===${attr(target.root)}&&!owner.host&&!state?.busy&&!state?.waiting
-        &&!h.composerDraft()?{cwd:owner.cwd}:null;
-    `);
-    if (!initial) throw new Unavailable('桌面未独立选中本轮创建的空闲 QA 会话，保持原选择与草稿');
-    const ok = await call(`
-      if (!(${selected})||h.composerDraft()) return false;
-      if (${app}==='cursor') return h.nativeSessionAction(${app},${id},'send',{text:${attr(prompt)},requestId:${attr(requestId)},when:'idle',requireActive:true});
-      if (!h.setComposerDraft(${attr(prompt)})||!(${selected})) return false;
-      return true;
-    `).catch(error => { throw nativeOutcomeUnknown(c, target, requestId, error); });
-    if (ok === false) throw new Error('精确桌面目标的原生发送没有确认提交');
-    if (target.app === 'devin') {
-      await c.b.wait(() => call(`return (${selected})&&h.hasComposer()&&h.composerDraft()===${attr(prompt)};`), 'Devin 桌面原生输入回读');
-      const submitted = await call(`
-        if (!(${selected})||h.composerDraft()!==${attr(prompt)}) return false;
-        return h.nativeSessionAction(${app},${id},'submitPrompt',{});
-      `).catch(error => { throw nativeOutcomeUnknown(c, target, requestId, error); });
-      if (submitted === false) throw new Error('精确桌面会话或原生草稿已变化，未提交');
-    }
-    const native = await c.b.wait(() => call(`
-      if (!(${selected})) return null;
-      const message=(await h.extract())?.items?.find(o=>o.k==='human'&&o.t?.trim()===${attr(prompt.trim())});
-      return message && { id: message.i, ids: message.nativeIds || [] };
-    `), '精确桌面渲染器出现实际原生用户消息').catch(error => { throw nativeOutcomeUnknown(c, target, requestId, error); });
-    c.check(native.id, '独立桌面原生消息有精确标识');
-    return { ids: [native.id, ...native.ids], native: { window: window.id, requestId, messageId: native.id, source: 'desktop-native-renderer' } };
-  } finally { desktop.close(); }
+  throw new Unavailable('该原生派发验收使用 OpenCode API');
+
 }
 
 async function reconnectWithOldSnapshot(c, target, observer, before) {
@@ -262,7 +219,7 @@ export async function liveTransitions(c, app, entry = 'composer') {
       await b.click(card + ' .ov-close', { settle: false });
       await b.wait(`ovS.open!==${attr(target.key)}`, '同一实际卡片关闭扩展输入');
     }
-  } else if (entry === 'desktop' || entry === 'native-api') {
+  } else if (entry === 'native-api') {
     const first = b.events.length;
     c.check(!initial.opened && !initial.conversation, '独立原生触发前目标卡片和对话保持关闭');
     receipt = await nativeSourceSend(c, target, prompt);
@@ -385,8 +342,6 @@ export default [
     mode: 'generate', apps: true, run: liveTransitions },
   { id: 'overview.card-transitions', title: '卡片直接发送后的同一原生状态、分组及未读恢复', refs: ['F03', 'F06', 'R01'],
     mode: 'generate', apps: true, run: (c, app) => liveTransitions(c, app, 'card') },
-  { id: 'overview.desktop-transitions', title: '桌面原生输入后的同一状态、归属与分组', refs: ['F03', 'R01'],
-    mode: 'generate', apps: ['cursor', 'devin'], run: (c, app) => liveTransitions(c, app, 'desktop') },
   { id: 'overview.native-api-transitions', title: '本机 OpenCode 原生接口派发后的同一状态与分组', refs: ['F03', 'R01'],
     mode: 'generate', apps: ['opencode'], run: (c, app) => liveTransitions(c, app, 'native-api') },
   { id: 'overview.status-source-recovery', title: '真实重连丢弃迟到目录、筛选搜索和原状态恢复', refs: ['F01', 'F03', 'R01', 'R12'],

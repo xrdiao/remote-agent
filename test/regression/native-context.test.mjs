@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdtemp } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -10,27 +9,6 @@ import { randomUUID } from 'node:crypto';
 
 assert.equal(homedir(), process.env.RA_MCP_TEST_ROOT);
 const candidate = path.resolve(process.argv[2]), root = pathToFileURL(candidate + '/').href;
-const windowUrl = new URL('server/native-windows.mjs', root).href;
-const nativeView = {};
-globalThis[Symbol.for('ra.native-context.catalog')] = nativeView;
-registerHooks({ load(url, ctx, next) {
-  const loaded = next(url, ctx);
-  if (url !== windowUrl) return loaded;
-  const source = String(loaded.source);
-  const fixture = "globalThis[Symbol.for('ra.native-context.catalog')]";
-  const changes = [
-    ['export const nativeTargets = () => targets;', `export const nativeTargets = () => ${fixture}.targets || targets;`],
-    ['export const nativeWindowAt = url => windows.get(url);', `export const nativeWindowAt = url => ${fixture}.window || windows.get(url);`],
-    ['export const nativeSessionCatalog = app => catalogReads.get(app)?.catalog;',
-      `export const nativeSessionCatalog = app => ${fixture}.catalog?.[app] || catalogReads.get(app)?.catalog;`],
-  ];
-  let nextSource = source;
-  for (const [before, after] of changes) {
-    assert.equal(nextSource.split(before).length, 2, before);
-    nextSource = nextSource.replace(before, after);
-  }
-  return { ...loaded, source: nextSource };
-} });
 const { CodexState, codexBackend } = await import(root + 'server/drivers/codex/app-server/state.mjs');
 const { mcpOverviewSnapshot, overviewSnapshot } = await import(root + 'server/overview.mjs');
 const { adapter: codexAdapter, nativeCapabilities: codexCapabilities } = await import(root + 'server/drivers/codex/ui/index.mjs');

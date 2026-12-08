@@ -1,39 +1,18 @@
-import { desktopEditorApp } from '../../agents/platform-catalog.mjs';
 import { timing } from '../../task-timing.mjs';
 import { failDesktopTask as fail } from './desktop-task-errors.mjs';
-import { agentDefinitions, taskCatalogAgentIds as NAMES, isDesktopDispatchAgent as desktopDispatchApp } from '../../agents/definitions.mjs';
+import { agentDefinitions, taskCatalogAgentIds as NAMES } from '../../agents/definitions.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import { setAgentSetting, manageAgentSession, runAgentControl } from '../../agent/control.mjs';
 import { automaticSessionReason, rememberRoutingSettings, reusableSessionReason, routingEffort, routingKey, routingSettingsIndex } from '../../core/driver.mjs';
-import { leaseWindow } from '../../window-use.mjs';
-import { ConversationRef } from '../../session/binding.mjs';
-import { helpersCall } from '../../page/build.mjs';
 import { IS_WIN } from '../../../lib/platform.mjs';
 import { sameWindowsRealProject } from '../../../lib/platform/windows.mjs';
 import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
-import { cdpRead } from '../../cdp.mjs';
-import { assertNativeProject, nativeSettingWriter, readNativeContext, inspectNativeWindow, inspectDesktopDispatchWindow,
-  readDesktopDispatchSettings, prepareNativeView, createNativeSessionOnView } from './window-session.mjs';
-import { isNativeWindowChange, retryNativeWindowRead } from './desktop-task-context.mjs';
+import { assertNativeProject } from './native-task-context.mjs';
 import { getAgent } from '../../agents/registry-access.mjs';
 
-const desktopWindowDispatches = new Map();
-
-// A carrier is used only to prepare and submit. Native turns keep running after its release.
-async function onDesktopDispatchWindow(app, windowId, action) {
-  const key = JSON.stringify([app, windowId]);
-  const previous = desktopWindowDispatches.get(key);
-  const current = Promise.resolve(previous).catch(() => {}).then(() => {
-    cdpRead.getStore()?.throwIfAborted();
-    return action();
-  });
-  desktopWindowDispatches.set(key, current);
-  try { return await current; }
-  finally { if (desktopWindowDispatches.get(key) === current) desktopWindowDispatches.delete(key); }
-}
 const backgroundTask = app => agentDefinitions[app]?.task?.backgroundDesktop;
 const isBackground = row => {
   const background = backgroundTask(row.app);
@@ -85,21 +64,10 @@ async function evaluate(row, app, native, env, deviceId) {
     if (!info?.exists || !info.allowed || !info.ready) return { ok: false, reason: backgroundTask(app).unavailable };
     return { ok: true, backend: true, writer: !!info.writer, writable: info.writable, resumable: info.resumable };
   }
-  if (row.dormant) return { ok: false, reason: 'native_window_not_ready' };
-  const targets = (native.targets || []).filter(item => item.app === app
-    && str(item.pageId || item.id) === str(row.windowId) && item.ws);
-  const target = targets.length === 1 ? targets[0] : null;
-  return target ? { ok: true, target } : { ok: false, reason: 'native_cdp_unavailable' };
+  return { ok: false, reason: 'native_cdp_unavailable' };
 }
 
-export async function desktopTaskWindowGone(binding, env) {
-  const native = await env.nativeInfo(binding.deviceId, binding.app);
-  return native.catalogReady?.(binding.app) === true && Array.isArray(native.targets)
-    && !native.targets.some(target => target.app === binding.app
-      && str(target.pageId || target.id) === binding.windowId);
-}
-
-async function selectSession(deviceId, sel, env, reviewer, project = '', createdContext = null, requireCatalog = false, desktopDispatch = false) {
+async function selectSession(deviceId, sel, env, reviewer, project = '', createdContext = null, requireCatalog = false) {
   if (!await env.validDevice(deviceId)) fail('device_pairing_revoked');
   const { sessions = [] } = await env.snapshot(deviceId, sel.app, sel.threadId);
   const rows = sessions.filter(row => row && row.app === sel.app
@@ -117,12 +85,7 @@ async function selectSession(deviceId, sel, env, reviewer, project = '', created
     else rows.push(row);
   }
   if (rows.length !== 1) fail('session_not_found_or_ambiguous');
-  let row = rows[0];
-  if (desktopDispatch && row.dormant) {
-    const context = createdContext || await env.readContext(sel, native);
-    assertNativeProject(context, project, sel.threadId);
-    row = { ...row, dormant: false };
-  }
+  const row = rows[0];
   if (project && !await (env.projectMatches || sameProject)(row.workspace, project)) fail('task_project_mismatch');
   if (typeof reviewer === 'function' && !reviewer(row)) fail('session_not_allowed');
   const verdict = await evaluate(row, sel.app, native, env, deviceId);
@@ -135,75 +98,11 @@ async function selectCreatedSession(id, sel, env, reviewer, args) {
   if (!proof || proof.task_id !== args.operation_id || proof.app !== sel.app || proof.project !== args.project_path
       || proof.window_id !== sel.windowId || proof.thread_id !== sel.threadId || !proof.transport
       || typeof env.readContext !== 'function') fail('native_creation_identity_mismatch');
-  if (isBackground(sel)) {
-    if (proof.transport !== backgroundTask(sel.app).transport) fail('native_creation_identity_mismatch');
-    const selected = await selectSession(id, sel, env, reviewer, args.project_path, null, true);
-    const context = await env.readContext(sel, selected.native);
-    assertNativeProject(context, args.project_path, sel.threadId);
-    return selected;
-  }
-  // Only read-only probes are retried. No attach, selection, creation or send
-  // can run until this function has returned verified readiness.
-  const timeout = Math.max(1, Math.min(timing('desktop_create_ready'), env.creationReadyTimeoutMs ?? timing('desktop_create_ready')));
-  const poll = Math.max(1, Math.min(timing('desktop_create_poll'), env.creationReadyPollMs ?? timing('desktop_create_poll')));
-  const deadline = performance.now() + timeout;
-  const probe = async () => {
-    if (!await env.validDevice(id)) fail('device_pairing_revoked');
-    if (performance.now() >= deadline) return null;
-    const native = await env.nativeInfo(id);
-    if (performance.now() >= deadline) return null;
-    const targets = (native.targets || []).filter(target => target.app === sel.app
-      && str(target.pageId || target.id) === sel.windowId && target.ws);
-    if (targets.length > 1) fail('native_creation_window_ambiguous');
-    if (!targets.length) return null;
-    if (targets[0].ws !== proof.transport) fail('native_window_context_changed');
-    let context;
-    try { context = await env.readContext(sel, native); }
-    catch { return null; } // Read failure cannot have submitted a prompt.
-    if (performance.now() >= deadline) return null;
-    if (!context) return null;
-    if (context.host || str(context.threadId) !== sel.threadId || context.roots?.some(root => root.host))
-      fail('native_project_context_mismatch');
-    if (!context.cwd || !context.roots?.length) return null;
-    assertNativeProject(context, args.project_path, sel.threadId);
-    if (context.roots.length !== 1 || !await sameProject(context.roots[0].root, args.project_path))
-      fail('native_window_project_ambiguous');
-    let selected;
-    try { selected = await selectSession(id, sel, env, reviewer, args.project_path, context, false,
-      desktopDispatchApp(sel.app) && !!args.confirmed_target); }
-    catch (error) {
-      // A nonempty catalog workspace may also lag creation. Keep waiting for
-      // it to agree, but only AFTER exact live native scope was proven above.
-      if (['native_window_not_ready', 'task_project_mismatch'].includes(error.code)) return null;
-      throw error;
-    }
-    if (selected.verdict.target?.ws !== proof.transport) fail('native_window_context_changed');
-    return selected;
-  };
-  let timer;
-  try {
-    return await Promise.race([
-      (async () => {
-        while (performance.now() < deadline) {
-          const selected = await probe();
-          if (performance.now() >= deadline) break;
-          if (selected) return selected;
-          await new Promise(resolve => setTimeout(resolve, Math.min(poll, Math.max(1, deadline - performance.now()))));
-        }
-        fail('native_created_session_readiness_timeout');
-      })(),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(
-        Error('native_created_session_readiness_timeout'), { outcomeUnknown: false })), timeout); }),
-    ]);
-  } finally { clearTimeout(timer); }
-}
-
-function attachRequest(row, app, native, backend) {
-  const windowId = str(row.windowId), threadId = str(row.threadId);
-  if (backend) return { req: { id: app, windowId: backgroundTask(app).windowId, threadId, backend: true }, windows: [] };
-  const target = native.targets.find(item => item.app === app
-    && str(item.pageId || item.id) === windowId && item.ws);
-  return { req: { id: windowId, windowId, threadId, projectSwitch: true }, windows: [target] };
+  if (!isBackground(sel) || proof.transport !== backgroundTask(sel.app).transport)
+    fail('native_creation_identity_mismatch');
+  const selected = await selectSession(id, sel, env, reviewer, args.project_path, null, true);
+  assertNativeProject(await env.readContext(sel, selected.native), args.project_path, sel.threadId);
+  return selected;
 }
 
 function assertBinding(view, row, app, backend) {
@@ -224,22 +123,10 @@ async function sameProject(workspace, project) {
 
 let realDeps;
 async function createRealDeps() {
-  const [overview, native, registry, sessionModule, authModule, files] = await Promise.all([
-    import('../../overview.mjs'),
-    import('../../native-windows.mjs'),
-    import('../../agents/registry.mjs'),
-    import('../../session.mjs'),
-    import('../../../lib/auth.mjs'),
-    import('../../../lib/files.mjs'),
+  const [overview, registry, sessionModule, authModule] = await Promise.all([
+    import('../../overview.mjs'), import('../../agents/registry.mjs'),
+    import('../../session.mjs'), import('../../../lib/auth.mjs'),
   ]);
-  const sourceFor = (sel, info) => {
-    const targets = (info?.targets || native.nativeTargets()).filter(item => item.app === sel.app
-      && str(item.pageId || item.id) === str(sel.windowId));
-    if (targets.length !== 1 || !targets[0].ws) fail('native_cdp_unavailable');
-    const source = native.nativeWindowAt(targets[0].ws);
-    if (!source) fail('native_cdp_unavailable');
-    return source;
-  };
   const background = Object.values(registry.AGENT_REGISTRY).find(agent => agent.desktopTask?.environment);
   const backgroundEnv = background?.desktopTask.environment() || {};
   return {
@@ -250,77 +137,16 @@ async function createRealDeps() {
     },
     snapshot: (id, app, threadId, { rememberStatus } = {}) => overview.mcpOverviewSnapshot(id, app,
       { threadId, allowSession: workspaceAllowsSession, rememberStatus }),
-    nativeInfo: async () => ({
-      targets: native.nativeTargets(),
-      catalogReady: app => !!native.nativeSessionCatalog(app)?.ready,
-      compatibility: app => native.nativeCompatibilityReports(app),
-    }),
-    sourceFor,
+    nativeInfo: async () => ({}),
     capabilities: async app => registry.getUiAdapter(app)?.capabilities || {},
-    async routingTarget(app, project, requested, native, _snapshot, sessionProject = false) {
-      if (desktopDispatchApp(app)) {
-        const targets = native.targets.filter(target => target.app === app && target.ws);
-        const results = await Promise.allSettled(targets.map(async target => {
-          const source = sourceFor({ app, windowId: target.pageId || target.id }, native);
-          if ((agentDefinitions[app]?.task?.rendererProfile === 'editor-service') || !requested.model) {
-            const state = await inspectDesktopDispatchWindow(source.cdp, source.cdp, app, sessionProject);
-            if (!await sameProject(state.workspace, project.root)) return null;
-          }
-          return source.cdp.evaluate(helpersCall(
-            `nativeSessionInfo(${JSON.stringify(app)}, '', 'dispatchTarget', ${JSON.stringify(requested)})`), { timeout: timing('desktop_target_read') });
-        }));
-        const resolved = new Map(results.filter(item => item.status === 'fulfilled' && item.value)
-          .map(item => [JSON.stringify([item.value.model, item.value.effort]), item.value]));
-        return resolved.size === 1 ? resolved.values().next().value : {};
-      }
+    async routingTarget(app, project, requested) {
       if (requested.model && requested.effort) return requested;
       return app === background?.id ? backgroundEnv.routingTarget(project, requested) : requested;
     },
-    async readDesktopSetting(row, native, kind) {
-      const source = sourceFor(row, native);
-      return source.cdp.evaluate(helpersCall(
-        `nativeSessionInfo(${JSON.stringify(row.app)}, ${JSON.stringify(row.threadId)}, 'settingsMenu', ${JSON.stringify(kind)})`),
-      { timeout: timing('desktop_target_read') });
-    },
-    desktopRoutingSettings: (row, native, fresh) => readDesktopDispatchSettings(row, native.targets, sel => sourceFor(sel, native), fresh),
-    async routingSettings(row, native, diagnostic) {
-      if (isBackground(row)) return backgroundEnv.routingSettings(row, native, diagnostic);
-      const source = sourceFor(row, native);
-      return source.cdp.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(row.app)}, ${JSON.stringify(row.threadId)}, 'settings')`),
-        { timeout: timing('desktop_target_read') });
-    },
+    routingSettings: backgroundEnv.routingSettings,
     projectMatches: sameProject,
-    readContext: async (sel, info) => {
-      if (isBackground(sel)) return backgroundEnv.readBackendContext(sel);
-      return readNativeContext(sourceFor(sel, info).cdp, sel.app, sel.threadId);
-    },
-    // The shared overview manager reads the original directory key and resolves ownership itself.
+    readContext: backgroundEnv.readBackendContext,
     manageSession: (id, row, action, name) => manageAgentSession(id, row, action, name),
-    prepareView: prepareNativeView,
-    createOnView: createNativeSessionOnView,
-    async workspaceTrust(target) {
-      const source = sourceFor({ app: target.app, windowId: target.pageId || target.id });
-      const trust = await source.cdp.evaluate(helpersCall('workspaceTrustState()'));
-      if (!trust?.required) return null;
-      const roots = await files.editorRoots(source.cdp, desktopEditorApp(target.app, IS_WIN)).catch(() => []);
-      return { roots };
-    },
-    windowState: async (target, desktopDispatch, sessionProject = false) => {
-      const source = sourceFor({ app: target.app, windowId: target.pageId || target.id });
-      if (desktopDispatch) return inspectDesktopDispatchWindow(source.cdp, source.cdp, target.app, sessionProject);
-      const state = await inspectNativeWindow(source.cdp, target.app);
-      if (IS_WIN && (agentDefinitions[target.app]?.task?.rendererProfile === 'tabbed-session') && await source.cdp.evaluate(helpersCall('devinSurface()')) !== 'editor')
-        return { ...state, creationReady: false };
-      if (state.context) return { ...state, workspace: state.context.cwd, host: state.context.host,
-        ambiguous: state.context.roots?.length !== 1 };
-      // Home/new-chat views have no thread context: read the live editor roots.
-      const editor = new native.NativeCdp(target.editorWs || target.ws, target.app);
-      try {
-        await editor.connect();
-        const roots = await files.editorRoots(editor, desktopEditorApp(target.app, IS_WIN));
-        return { ...state, workspace: roots[0]?.root, host: roots[0]?.host, ambiguous: roots.length !== 1 };
-      } finally { editor.close(); }
-    },
     exactCancel: async (row, receipt, checkOnly, options) => {
       const verified = await backgroundEnv.exactBackendCancel(row, receipt, options);
       if (checkOnly) return { supported: true, binding: verified.binding, turnId: verified.turn.turnId,
@@ -328,11 +154,6 @@ async function createRealDeps() {
       const ack = await verified.stop();
       return { supported: true, state: ack === true ? 'ACKNOWLEDGED' : 'UNKNOWN',
         reason: ack === true ? '' : 'native_cancel_receipt_unconfirmed', basis: 'native_exact_turn_ack' };
-    },
-    prepareQuestion: (row, receipt, pending, options) => desktopHook(row.app)?.prepareQuestion?.(
-      sourceFor({ app: row.app, windowId: row.windowId }), row, receipt, pending, options),
-    preparePermission: (row, receipt, pending, options) => {
-      return desktopHook(row.app)?.preparePermission?.(sourceFor({ app: row.app, windowId: row.windowId }), row, receipt, pending, options);
     },
     newRequestId: async () => crypto.randomUUID(),
     withSession: (id, client, action) => sessionModule.withTemporarySession(client, id, action),
@@ -370,87 +191,11 @@ async function resolveDeps(deps) {
   return realDeps;
 }
 
-async function creationWindows(app, project, native, env, reviewer, desktopDispatch = false, sessionProject = false, onUntrusted, requestedWindow) {
-  if (typeof env.windowState !== 'function' || typeof env.createOnView !== 'function') return [];
-  const targets = (native.targets || []).filter(target => target.app === app && target.ws && (!requestedWindow || str(target.pageId || target.id) === requestedWindow));
-  const checked = await Promise.all(targets.map(async target => {
-    const windowId = str(target.pageId || target.id);
-    if (targets.filter(item => str(item.pageId || item.id) === windowId).length !== 1) return null;
-    try {
-      if (onUntrusted && agentDefinitions[app]?.task?.workspaceTrustRequired) {
-        const trust = await env.workspaceTrust?.(target);
-        if (trust) {
-          const [root] = trust.roots;
-          const row = { app, windowId, threadId: '', workspace: root?.root, host: root?.host };
-          if (trust.roots.length === 1 && !row.host && row.workspace
-              && await (env.projectMatches || sameProject)(row.workspace, project) && (!reviewer || reviewer(row))) onUntrusted();
-          return null;
-        }
-      }
-      const state = await env.windowState(target, desktopDispatch, sessionProject);
-      const row = { app, windowId, threadId: str(state.threadId), workspace: str(state.workspace), host: state.host };
-      if (!sessionProject && !state.workspace || state.creationReady === false || state.host || !desktopDispatch && state.busy || state.waiting || state.draft || state.ambiguous
-          || project && !await (env.projectMatches || sameProject)(state.workspace, project)
-          || reviewer && !reviewer(row)) return null;
-      return { row, target, surface: state.surface };
-    } catch { return null; }
-  }));
-  return checked.filter(Boolean).sort((a, b) => desktopDispatch
-    ? Number(b.surface === 'editor') - Number(a.surface === 'editor') || a.row.windowId.localeCompare(b.row.windowId) : 0);
-}
-
 async function canCreateCodexSession(env) {
   return typeof env.createCodexSession === 'function' && (await env.codexCreationReady?.()) === true;
 }
 
-async function createDesktopTaskSession(env, id, task, auth, reviewer, beforeCreate) {
-  const native = await env.nativeInfo(id);
-  const desktopDispatch = desktopDispatchApp(task.app);
-  const resolvedSettings = desktopDispatch && (task.routing_settings?.model ? task.routing_settings
-    : await env.routingTarget(task.app, fusionProject(task.project), { model:task.model, effort:task.effort }, native));
-  const settings = resolvedSettings?.model && resolvedSettings.effort !== undefined ? resolvedSettings : undefined;
-  let untrusted = false;
-  const candidates = await creationWindows(task.app, task.project, native, env, reviewer, desktopDispatch, false,
-    () => { untrusted = true; }, task.window_id);
-  if (!candidates.length && untrusted) fail('native_workspace_untrusted');
-  if (desktopDispatch && (task.model || task.effort) && !settings) fail('native_task_model_unavailable');
-  if (!candidates.length || !desktopDispatch && candidates.length !== 1) fail('native_creation_window_missing_or_ambiguous');
-  const { row, target } = candidates[0], transport = target.ws;
-  const client = Object.assign(new EventEmitter(), { readyState: 1, send() {}, ping(payload) { this.emit('pong', payload); } });
-  let created;
-  try {
-    const create = () => env.withSession(id, client, async view => {
-      const release = leaseWindow(task.app, row.windowId, view, true);
-      try {
-        auth.authorizeDispatch?.();
-        const { req, windows } = attachRequest(row, task.app, native, false);
-        const attached = await view.attach(req, windows);
-        if (attached?.trust?.required && agentDefinitions[task.app]?.task?.workspaceTrustRequired) fail('native_workspace_untrusted');
-        if (attached?.trust?.required || view.pendingProject) fail('native_project_context_pending');
-        assertBinding(view, row, task.app, false);
-        auth.authorizeDispatch?.();
-        let result;
-        try { result = await env.createOnView(view, desktopDispatch ? { ...task, routing_settings:settings || {} } : task, beforeCreate); }
-        catch (error) {
-          if (error.created_session?.window_id === row.windowId)
-            error.created_session.transport = transport;
-          throw error;
-        }
-        if (str(result?.window_id) !== row.windowId || !result?.thread_id) throw Error('binding_mismatch');
-        created = { ...result, transport,
-          ...(desktopDispatch && !settings ? { model_unconfirmed: true } : {}) };
-        auth.onCreated?.(created);
-        return created;
-      } finally { release(); }
-    });
-    return await (desktopDispatch ? onDesktopDispatchWindow(task.app, row.windowId, create) : create());
-  } catch (error) {
-    if (created) Object.assign(error, { outcomeUnknown: true, created_session: created });
-    throw error;
-  }
-}
-
-export async function readDesktopCatalog(device, reviewer, deps, options) {
+export async function readNativeTaskCatalog(device, reviewer, deps, options) {
   const env = await resolveDeps(deps), id = deviceIdOf(device);
   if (!await env.validDevice(id)) fail('device_pairing_revoked');
   reviewer = typeof reviewer === 'function' ? reviewer : env.allowSession;
@@ -459,7 +204,7 @@ export async function readDesktopCatalog(device, reviewer, deps, options) {
   return { env, id, rows, reviewer, snapshot, native };
 }
 
-export async function probeDesktopAgent(app, { env, id, rows, reviewer, native }, { existingSessionInteractions = false } = {}) {
+export async function probeNativeTaskAgent(app, { env, id, rows, reviewer, native }, { existingSessionInteractions = false } = {}) {
   const list = rows.filter(row => row.app === app);
   const { name, task } = agentDefinitions[app];
   const impl = { create_session: !!task.capabilities.createSession, send: !!task.capabilities.send,
@@ -468,8 +213,7 @@ export async function probeDesktopAgent(app, { env, id, rows, reviewer, native }
   const [verdicts, base, canCreateSession] = await Promise.all([
     Promise.all(list.map(row => evaluate(row, app, native, env, id))),
     env.capabilities(app),
-    backgroundTask(app) ? canCreateCodexSession(env)
-      : creationWindows(app, '', native, env, reviewer, desktopDispatchApp(app)).then(ready => ready.length > 0),
+    canCreateCodexSession(env),
   ]);
   const sessions = [], limited = [];
   for (const [index, row] of list.entries()) {
@@ -559,16 +303,10 @@ export async function probeDesktopAgent(app, { env, id, rows, reviewer, native }
   };
 }
 
-const desktopRoutingState = (row, actual) => ({
-  ...row, statusKnown: actual?.statusKnown === true,
-  busy: actual?.statusKnown ? !!actual.busy : !!row.busy,
-  waiting: actual?.statusKnown ? actual.waiting : row.waiting,
-});
-
-function routingDirectoryRejection(row, desktopDispatch, seen, auth, project) {
+function routingDirectoryRejection(row, seen, auth, project) {
   if (row.host) return 'remote_session';
   if (!row.threadId || !row.windowId) return 'missing_binding';
-  if (row.dormant && !desktopDispatch) return 'dormant';
+  if (row.dormant) return 'dormant';
   if (row.archived) return 'archived';
   if (row.workspaceMissing) return 'workspace_missing';
   if (seen.get(row.threadId) !== 1) return 'ambiguous_thread';
@@ -586,16 +324,9 @@ export async function reusableNativeSessions(device, { app, project, model, effo
   const { sessions = [] } = snapshot;
   const native = await env.nativeInfo(id, app);
   let defaults;
-  const desktopDispatch = desktopDispatchApp(app) && typeof env.desktopRoutingSettings === 'function';
-  const sessionProject = desktopDispatch && agentDefinitions[app]?.ui?.project?.sessionCwd === true;
-  try { defaults = await env.routingTarget(app, project, requested, native, snapshot, sessionProject); }
-  catch { defaults = desktopDispatch ? {} : requested; }
+  try { defaults = await env.routingTarget(app, project, requested, native, snapshot); }
+  catch { defaults = requested; }
   const target = { app, project, ...defaults, when };
-  const reviewer = typeof auth.allowSession === 'function' ? auth.allowSession : env.allowSession;
-  const windows = desktopDispatch && target.model && target.effort !== undefined
-    ? await creationWindows(app, sessionProject ? '' : project.root, native, env, reviewer, true, sessionProject) : [];
-  if (desktopDispatch && !windows.length)
-    return { reason: target.model && target.effort !== undefined ? 'target_busy' : 'tuple_unconfirmed', settings: defaults };
   const seen = new Map(), reasons = new Set();
   for (const row of sessions) if (row.app === app) seen.set(row.threadId, (seen.get(row.threadId) || 0) + 1);
   diagnostic?.step('directory', 'snapshot', null, { threads: seen.size });
@@ -614,26 +345,9 @@ export async function reusableNativeSessions(device, { app, project, model, effo
     const backendQueue = when === 'queue' && isBackground(row);
     const inFlight = backendQueue && auth.inFlight?.(row) === true;
     if (isBackground(row) && row.readOnly && !inFlight) continue;
-    const filtered = routingDirectoryRejection(row, desktopDispatch, seen, auth, project);
+    const filtered = routingDirectoryRejection(row, seen, auth, project);
     if (filtered) {
       diagnostic?.candidate(filtered, !row.host && row.workspace === project.root && filtered !== 'access_denied' ? row.threadId : null);
-      continue;
-    }
-    if (desktopDispatch) {
-      const carriers = windows.slice().sort((a, b) => Number(b.row.threadId === row.threadId) - Number(a.row.threadId === row.threadId));
-      for (const { row: carrier } of carriers) {
-        const selected = { ...row, windowId: carrier.windowId, dormant: false };
-        if (reviewer && !reviewer(selected)) continue;
-        const actual = await env.desktopRoutingSettings(selected, native).catch(() => null);
-        const reason = automaticSessionReason(target, desktopRoutingState(selected, actual), actual);
-        if (!reusableSessionReason(reason)) { reasons.add(reason); continue; }
-        if (!free({ app, threadId: row.threadId, project })) { reasons.add('target_busy'); continue; }
-        try {
-          const context = await env.readContext(selected, native);
-          assertNativeProject(context, project.root, selected.threadId);
-        } catch { reasons.add('tuple_unconfirmed'); continue; }
-        return { window_id: selected.windowId, thread_id: selected.threadId, sessionRoute: 'reused', reason, settings: defaults };
-      }
       continue;
     }
     let actual, readFailed = false;
@@ -681,18 +395,10 @@ async function withNativeControl(device, args, auth, options, action, deps) {
   const env = await resolveDeps(deps), id = deviceIdOf(device);
   requireScope(auth, options.readOnly ? ['ra:read', 'ra:control'] : ['ra:control']);
   const sel = selectArgs(args), requestId = str(args.operation_id) || await env.newRequestId();
-  if (options.requireWorkspaceTrust && agentDefinitions[sel.app]?.task?.workspaceTrustRequired && env.workspaceTrust) {
-    if (!await env.validDevice(id)) fail('device_pairing_revoked');
-    const native = await env.nativeInfo(id, sel.app);
-    const windows = native.targets.filter(target => target.app === sel.app && target.ws
-      && str(target.pageId || target.id) === sel.windowId);
-    if (windows.length === 1 && await env.workspaceTrust(windows[0]).catch(() => null)) fail('native_workspace_untrusted');
-  }
   const reviewer = typeof auth?.allowSession === 'function' ? auth.allowSession : env.allowSession;
-  const select = () => selectSession(id, sel, env, reviewer, args.project_path, null, false, options.desktopDispatch);
+  const select = () => selectSession(id, sel, env, reviewer, args.project_path);
   const run = (selected, recheckRead) => runNativeControl({ env, id, sel, requestId, reviewer, args, auth, options, action, select },
     selected, recheckRead);
-  if (options.readOnly || options.retryRead) return retryNativeWindowRead(select, run);
   return run(args.created_session ? await selectCreatedSession(id, sel, env, reviewer, args) : await select());
 }
 
@@ -703,7 +409,7 @@ async function runNativeControl({ env, id, sel, requestId, reviewer, args, auth,
   const events = [], client = Object.assign(new EventEmitter(), { readyState: 1,
     send(raw) { const message = JSON.parse(raw); events.push(message); },
     ping(payload) { this.emit('pong', payload); } });
-  const { req, windows } = attachRequest(row, sel.app, native, verdict.backend);
+  const req = { id: sel.app, windowId: sel.windowId, threadId: sel.threadId, backend: true };
   let started = false;
   const control = () => env.withSession(id, client, async view => {
     view.visible = view.notifyVisible = false;
@@ -712,18 +418,9 @@ async function runNativeControl({ env, id, sel, requestId, reviewer, args, auth,
       if (reviewer && !reviewer(row)) fail('session_not_allowed');
       auth.authorizeDispatch?.();
     };
-    const release = !verdict.backend ? leaseWindow(sel.app, sel.windowId, view, true) : () => {};
-    try {
-      auth.authorizeDispatch?.();
-      const attached = await view.attach(req, windows);
-      if (attached?.trust?.required && options.requireWorkspaceTrust) fail('native_workspace_untrusted');
-      if (attached?.trust?.required || view.pendingProject) fail('native_project_context_pending');
-      assertBinding(view, row, sel.app, verdict.backend);
-      if (!verdict.backend) {
-        if (typeof env.prepareView !== 'function') fail('native_selection_adapter_unavailable');
-        await env.prepareView(view, row, args.project_path || row.workspace, options);
-        assertBinding(view, row, sel.app, false);
-      }
+    auth.authorizeDispatch?.();
+    await view.attach(req, []);
+    assertBinding(view, row, sel.app, true);
       // Recheck authorization and the transport after attaching/selecting.
       const reselect = async () => {
         const current = await (recheckRead || select)();
@@ -733,15 +430,7 @@ async function runNativeControl({ env, id, sel, requestId, reviewer, args, auth,
         return current;
       };
       const current = await reselect();
-      const setSetting = async (kind, value, normalize) => {
-        const writer = nativeSettingWriter(current.row.app, kind);
-        const receipt = writer && await writer(view, row, verdict.target?.ws, value, async () => {
-          const latest = await reselect();
-          if (latest.row.workspace !== row.workspace) fail('native_window_context_changed');
-          await view.controlAuthorization();
-        });
-        return receipt ?? setAgentSetting(view, kind, value, events, requestId, normalize);
-      };
+      const setSetting = (kind, value, normalize) => setAgentSetting(view, kind, value, events, requestId, normalize);
       const result = await runAgentControl(view, () => {
         auth.beforeAction?.();
         started = true;
@@ -755,9 +444,8 @@ async function runNativeControl({ env, id, sel, requestId, reviewer, args, auth,
         assertBinding(view, row, sel.app, verdict.backend);
       }
       return result;
-    } finally { release(); }
   });
-  try { return await (options.desktopDispatch ? onDesktopDispatchWindow(sel.app, sel.windowId, control) : control()); }
+  try { return await control(); }
   catch (error) {
     if (error.outcomeUnknown === undefined) error.outcomeUnknown = started && !options.readOnly;
     throw error;
@@ -780,34 +468,7 @@ async function manageNativeSession(device, args, auth, deps) {
   catch (error) { throw Object.assign(error, { outcomeUnknown: args.action === 'manage_session' }); }
 }
 
-async function readDesktopNativeSetting(device, args, auth, deps) {
-  const env = await resolveDeps(deps), id = deviceIdOf(device), sel = selectArgs(args);
-  requireScope(auth, ['ra:read', 'ra:control']);
-  const reviewer = typeof auth?.allowSession === 'function' ? auth.allowSession : env.allowSession;
-  const select = () => selectSession(id, sel, env, reviewer, args.project_path, null, true);
-  return retryNativeWindowRead(select, async ({ row, native }, reselect) => {
-    auth.authorizeDispatch?.();
-    let receipt;
-    try { receipt = await env.readDesktopSetting(row, native, args.kind); }
-    catch (error) {
-      if (isNativeWindowChange(error)) throw error;
-      fail('native_settings_receipt_unconfirmed');
-    }
-    if (receipt?.context?.app !== sel.app) fail('native_settings_receipt_unconfirmed');
-    assertNativeProject(receipt.context, row.workspace || '', row.threadId);
-    if (!receipt.menu) fail('native_settings_receipt_unconfirmed');
-    await reselect();
-    auth.beforeAction?.();
-    const { model, fast, items } = receipt.menu;
-    return { kind: args.kind, model, fast,
-      items: items.map(item => ({ ...item, value: String(item.id ?? item.label) })),
-      selection: new ConversationRef(sel).key };
-  });
-}
-
-export const desktopTaskTransport = Object.freeze({
-  resolveDeps, deviceIdOf, requireScope, selectArgs, selectSession, evaluate, creationWindows,
-  sameProject, fail,
-  createDesktopTaskSession, withNativeControl, readDesktopNativeSetting, manageNativeSession,
-  routeSession: reusableNativeSessions,
+export const nativeTaskTransport = Object.freeze({
+  resolveDeps, deviceIdOf, requireScope, selectArgs, selectSession, evaluate, sameProject, fail,
+  withNativeControl, manageNativeSession, routeSession: reusableNativeSessions,
 });

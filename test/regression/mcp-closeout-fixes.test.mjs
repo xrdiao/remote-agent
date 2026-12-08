@@ -238,19 +238,13 @@ test('settings errors preserve intent and a bound FAILED write remains recoverab
   assert.deepEqual(ok.result.fast, { on: false });
 });
 
-test('an exact native route is selected and competing desktop owners require an explicit window', async () => {
+test('the Cursor backend resolves its canonical address and rejects a retired window', async () => {
   const cursor = { ...settings, app: 'cursor' };
-  windows = ['backend'];
-  assert.equal((await call('ra_read', 'read_session', cursor)).selection, 'backend');
   windows = ['backend', 'window-41'];
-  const ambiguous = await call('ra_read', 'read_session', cursor);
-  assert.equal(ambiguous.error, 'session_not_found_or_ambiguous');
-  assert.deepEqual(ambiguous.next_call.arguments, { action: 'list_sessions', params: { app: 'cursor', workspace: project } });
-  assert.equal(ambiguous.example.params.view, 'settings');
-  assert.equal(ambiguous.example.params.kind, 'fast');
-  assert.equal((await call('ra_read', 'read_session', { ...cursor, window_id: 'window-41' })).selection, 'window-41');
-  windows = ['window-41'];
-  assert.equal((await call('ra_read', 'read_session', cursor)).selection, 'window-41');
+  assert.equal((await call('ra_read', 'read_session', cursor)).selection, 'backend');
+  assert.equal((await call('ra_read', 'read_session', { ...cursor, window_id: 'backend' })).selection, 'backend');
+  const retired = await call('ra_read', 'read_session', { ...cursor, window_id: 'window-41' });
+  assert(retired.error, JSON.stringify(retired));
 });
 
 function settingsHub(t) {
@@ -294,12 +288,12 @@ test('Hub journal and target binding use the same canonical session address', as
       .operation_id, original.operation_id);
   }
   windows = ['backend', 'window-41'];
-  const ambiguous = await invoke('set_session_setting', { app: 'cursor', thread_id: thread, project_path: project,
-    kind: 'fast', value: 'Standard', client_request_id: 'hub-ambiguous-owner' });
-  assert.equal(ambiguous.error, 'session_not_found_or_ambiguous');
-  assert.equal(ambiguous.next_call.arguments.computer_id, computer_id);
-  assert.equal(ambiguous.example.params.thread_id, thread);
-  assert.equal(store.findOperation(computer_id, device.id, 'set_session_setting', undefined, 'hub-ambiguous-owner'), undefined);
+  const count = updates.length;
+  const retired = await invoke('set_session_setting', { app: 'cursor', thread_id: thread, project_path: project,
+    window_id: 'window-41', kind: 'fast', value: 'Standard', client_request_id: 'hub-retired-window' });
+  assert(retired.error, JSON.stringify(retired));
+  assert.equal(updates.length, count);
+  assert.equal(store.findOperation(computer_id, device.id, 'set_session_setting', undefined, 'hub-retired-window'), undefined);
 });
 
 async function replayBoundSetting(invoke, args) {

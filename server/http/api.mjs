@@ -1,4 +1,3 @@
-import { agentDefinitions } from '../agents/definitions.mjs';
 import crypto from 'node:crypto';
 import { approvalApi } from './approval.mjs';
 import { pairedHubApi } from './paired-hub.mjs';
@@ -7,16 +6,12 @@ import { authenticateRequest, verifyBodyDigest } from '../../lib/device-proof.mj
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream';
-import { DATA_DIR, findDevice, needsTotp, totpConfig, verifyTotp, pairingSession, consumePairing, listDevices, removeDevice, updateDevice, computerId, computerName, urlKey, appBase, groupDevices, deviceGrouping, redeemTrustedEntry } from '../../lib/auth.mjs';
+import { DATA_DIR, findDevice, needsTotp, totpConfig, verifyTotp, pairingSession, listDevices, removeDevice, updateDevice, computerId, computerName, urlKey, appBase, groupDevices, deviceGrouping, redeemTrustedEntry } from '../../lib/auth.mjs';
 import { inviteEntry, joinEntry, entryRequests, decideEntry, entryStatus, cancelEntry, requestPairing } from './entries.mjs';
 import { pushPublicKey, openEventStream, closeEventStreams, deliver } from '../../lib/notify.mjs';
 import { clientIp, lockedOut, recordFailure } from './ratelimit.mjs';
 import { json, readJson, verifyBufferedBody, originAllowed, corsHeaders, SECURITY_HEADERS } from './static.mjs';
 import { readChatImage } from '../chat-images.mjs';
-import { listWindows } from '../windows.mjs';
-import { Cdp } from '../cdp.mjs';
-import { helpersCall } from '../page/build.mjs';
-import { withTemporarySession } from '../session.mjs';
 import { videoGrant, serveVideo, servePdf } from './video.mjs';
 import { transferApi, serveTransfer, filePlatform } from './transfer.mjs';
 import { peerTransferApi } from './transfer/peer.mjs';
@@ -47,30 +42,6 @@ function bearer(req) {
 function deviceView(d, current) {
   return { id: d.id, name: d.name, groupId: d.groupId || d.id, groupName: d.groupName || d.name, entryName: d.entryName || d.name,
     created: d.created, lastSeen: d.lastSeen, current: d.id === current?.id };
-}
-
-async function actOnWindow(deviceId, { win, threadId, act, index, text, question }) {
-  const wins = await listWindows();
-  const w = wins.find(x => x.id === String(win));
-  if (!w || !agentDefinitions[w.app]?.ui?.window?.notificationReplies) throw new Error('找不到这个窗口，或它不支持通知里的操作');
-  return withTemporarySession({ readyState: 3, send() {} }, deviceId, async s => {
-    s.cdp = new Cdp(w.ws);
-    await s.cdp.connect();
-    s.app = w.app;
-    s.targetId = w.id;
-    s.windowId = w.id;
-    s.editorCdp = s.cdp;
-    s.threadId = await s.cdp.evaluate(helpersCall('activeThread()'));
-    if (!threadId || s.threadId !== threadId) throw new Error('通知对应的会话已切换，请打开该会话后操作');
-    if (question && question !== (await s.cdp.evaluate(helpersCall('agentState()')))?.waiting) throw new Error('通知中的问题已变更，请查看最新问题');
-    const reply = String(text ?? '').trim().slice(0, 3000);
-    if (act === 'opt') await s.answerQuestion(0, Math.max(0, Number(index) || 0), 'option');
-    else if (act === 'reply') {
-      if (!reply) throw new Error('回复内容为空');
-      await s.sendMessage(reply, true);
-    } else if (act === 'acceptAll') await s.changeAction(0, 'Accept all', 'bar');
-    else throw new Error('不支持的操作');
-  });
 }
 
 export async function handleApi(req, res, route, raCore, getPairedHub, overviewConnection, getReceiptTickets, taskPort) {
@@ -331,15 +302,9 @@ export async function handleApi(req, res, route, raCore, getPairedHub, overviewC
   }
   // The Android app holds this open with POST: quick tunnels buffer GET event streams.
   if (route === '/api/events') return openEventStream(req, res, device.id);
-  // Actions from an Android notification (reply / pick an option / accept the changes), run on that window.
   if (route === '/api/act' && req.method === 'POST') {
-    const body = await readJson(req);
-    try {
-      await actOnWindow(device.id, body);
-      return json(req, res, 200, { ok: true });
-    } catch (e) {
-      return json(req, res, 409, { error: e.message });
-    }
+    await readJson(req);
+    return json(req, res, 409, { error: '此通知属于已退役的编辑窗口，请打开后台会话' });
   }
   if (route === '/api/overview' && req.method === 'GET') {
     refreshOverview();

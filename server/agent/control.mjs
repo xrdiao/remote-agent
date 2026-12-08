@@ -4,7 +4,6 @@ import { computerId } from '../../lib/auth.mjs';
 import { manageOverviewSession } from '../overview-actions.mjs';
 import { ConversationRef, isBackendBinding } from '../session/binding.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
-import { helpersCall } from '../page/build.mjs';
 import { rememberRoutingSettings } from '../core/driver.mjs';
 import { nativeSettingChoice, nativeSettingValue } from './setting-feedback.mjs';
 
@@ -33,8 +32,7 @@ async function recordManualRoutingSettings(session, binding) {
   const workspace = binding.nativeProject || binding.sessionProject?.root || binding.sessionCwd;
   if (!workspace) return;
   const read = AGENT_REGISTRY[app]?.adapter.promptRoutingSettings;
-  const actual = isBackendBinding(binding) ? await read?.(binding)
-    : await cdp?.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(app)}, ${JSON.stringify(threadId)}, 'settings')`));
+  const actual = await read?.(binding);
   if (actual && binding.isCurrent(session))
     rememberRoutingSettings({ ...binding, workspace, host: binding.sessionProject?.host || '' }, actual);
 }

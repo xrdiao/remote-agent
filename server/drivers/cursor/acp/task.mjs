@@ -10,7 +10,7 @@ import { acpPendingPermission, acpTaskQuestion, acpWaiting,
   prepareAcpTaskQuestion, validateAcpTaskPermission } from '../../shared/acp-elicitation.mjs';
 import { answerAcpTaskQuestion } from '../../shared/acp-task-questions.mjs';
 import { acpTaskObservation, acpTaskPermission } from '../../shared/acp-task-view.mjs';
-import { withAcpWindowTask } from '../../shared/acp-task-routing.mjs';
+import { taskBinding } from '../../../agent/task-adapter.mjs';
 import { GROK_TRANSPORT, GROK_WINDOW, requestIdValue } from './client.mjs';
 import { createGrokDriver, grokTurnIds, unsupportedGrok } from './driver.mjs';
 import { grokQueue } from './queue.mjs';
@@ -296,31 +296,17 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
   };
 }
 
-export function withGrokTask(definition, window, backend = createGrokTask()) {
-  const isBackend = binding => {
-    const acp = binding.transportId === GROK_TRANSPORT;
-    if (binding.threadId && acp !== isGrokThread(binding.threadId))
-      fail('binding_mismatch', 'binding_mismatch');
-    return acp;
-  };
+export function createGrokBackendTask(definition, backend = createGrokTask()) {
   return {
-    ...withAcpWindowTask(definition, window, backend, isBackend),
-    async listSessions(context, query = {}) {
-      if (query.routing) return backend.listSessions(context, query);
-      const native = await backend.listSessions(context, query);
-      const desktop = await window.listSessions(context, query);
-      return { sessions: [...native.sessions, ...desktop.sessions.filter(row => row.transportId !== GROK_TRANSPORT)] };
+    ...backend,
+    validateTask({ model }) { return { model }; },
+    planCreate(input, context) {
+      return backend.planCreate(input, taskBinding(definition, context.device, input), context);
     },
     async probeRuntime(context) {
-      if (context.legacyCursorSessions) return window.probeRuntime(context);
-      const [legacy, native] = await Promise.all([window.probeRuntime(context), backend.probeRuntime(context)]);
-      const desktopCompatibility = legacy.compatibility || [];
-      return { ...mergeAcpCapabilities(legacy, native, { app, transport: GROK_TRANSPORT, address: GROK_WINDOW,
-        desktopTransport: definition.task.transports.window }),
-        compatibility: [...desktopCompatibility, native.compatibility,
-          ...(!desktopCompatibility.length && legacy.legacy && !legacy.legacy.service_available ? [
-            compatibilitySnapshot(app, definition.task.transports.window, { reason: 'native_window_not_ready' }),
-          ] : [])] };
+      const native = await backend.probeRuntime(context);
+      return { ...mergeAcpCapabilities({}, native, { app, transport: GROK_TRANSPORT, address: GROK_WINDOW }),
+        compatibility: [native.compatibility] };
     },
   };
 }

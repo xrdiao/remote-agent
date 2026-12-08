@@ -1,12 +1,10 @@
-import { MOD, NAMED_KEYS, cdpRead, awaitCdpRead, pollUntil } from '../cdp.mjs';
-import { EDITORS } from '../config.mjs';
-import { helpersCall } from '../page/build.mjs';
+import { MOD, NAMED_KEYS, cdpRead, awaitCdpRead } from '../cdp.mjs';
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { tapCss } from './primitives.mjs';
 import { AgentServices } from './services.mjs';
 import { ADAPTERS } from '../apps/index.mjs';
 import { resetThinkingCaches } from './thinking-cache.mjs';
 import { ConversationRef, SessionBinding } from '../session/binding.mjs';
-import { nativeWindow } from '../native-windows.mjs';
 
 export * from './primitives.mjs';
 
@@ -46,7 +44,7 @@ export class AgentContext extends AgentServices {
 
   appMessage(template) {
     if (this.app === 'fusion') return template.replaceAll('{app}', 'Fusion');
-    const name = EDITORS.find(ed => ed.app === this.app)?.name || '当前应用';
+    const name = agentDefinitions[this.app]?.name || '当前应用';
     return template.replaceAll('{app}', name);
   }
 
@@ -83,44 +81,13 @@ export class AgentContext extends AgentServices {
     return true;
   }
 
-  async assertSelectedThread() {
-    if (!this.selectedThread) return;
-    const active = await this.cdp.evaluate(helpersCall('activeThread()'));
-    if (active !== this.selectedThread) throw new Error('当前窗口已不在所选会话，请从项目/会话重新连接后操作');
-  }
 
   liveRead(cdp, sel) {
     return cdp && cdp === this.cdp && sel === this.sel && !this.switchingThread;
   }
 
-  async waitFor(call, tries = 10) {
-    const cdp = this.cdp, expression = helpersCall(call);
-    return pollUntil(() => cdp.evaluate(expression), { timeout: tries * 120, delays: [120] });
-  }
 
-  async deferWindowRead(kind, read, source = nativeWindow(this.cdp)) {
-    const signal = cdpRead.getStore(), binding = ConversationRef.capture(this);
-    const view = this.connectionView, connection = view?.generation;
-    const current = () => !signal?.aborted && !this.disposed && binding.isCurrent(this) && (!view || view.current(connection));
-    if (!current()) return;
-    const run = () => {
-      if (!current()) return;
-      return view ? view.run(read, connection) : read();
-    };
-    if (!source) return run();
-    let pending = this.windowReadKeys;
-    if (pending?.sel !== binding.sel || pending?.connection !== connection) {
-      this.cancelWindowReads();
-      this.windowReadKeys = pending = { sel: binding.sel, connection, keys: new Map(), controller: new AbortController() };
-    }
-    if (!pending.keys.has(kind)) pending.keys.set(kind, {});
-    const lifetime = pending.controller.signal;
-    try {
-      return await source.deferBackgroundRead(pending.keys.get(kind), run, signal ? AbortSignal.any([signal, lifetime]) : lifetime);
-    } catch (error) {
-      if (!lifetime.aborted) throw error;
-    }
-  }
+  async deferWindowRead(_kind, read) { return read(); }
 
   cancelWindowReads() {
     this.windowReadKeys?.controller.abort(new Error('窗口或连接已切换，后台读取已失效'));
@@ -212,23 +179,4 @@ export class AgentContext extends AgentServices {
     }
   }
 
-  async clickButton(item, n, actionId, label, sel, requestId) {
-    let clicked = false;
-    try {
-    await this.assertSelectedThread();
-    if (sel != null && sel !== this.selectionKey()) throw new Error('会话已切换，请使用当前会话的按钮');
-    const terminalDecision = await ADAPTERS[this.app]?.answerTerminalButton?.call(this, item, actionId, label);
-    if (!terminalDecision) {
-      const pos = await this.cdp.evaluate(helpersCall(`locate(${JSON.stringify(String(item))}, ${Number(n) || 0}, ${JSON.stringify(actionId || '')}, ${JSON.stringify(label || '')})`));
-      if (!pos) { await this.pollChat(true); throw new Error('请求已更新，请查看最新选项'); }
-      if (/^(Fork chat from here|Open agent|View agent|View subagent)$/.test(label || '')) this.selectedThread = '';
-      if (pos.fork) {
-        if (!await this.cdp.evaluate(helpersCall(`forkCodexTurn(${JSON.stringify(String(item))})`))) throw new Error('请求已更新，请查看最新选项');
-      } else await this.tapCss(pos.x, pos.y);
-    }
-    clicked = true;
-    await new Promise(r => setTimeout(r, 200));
-    await this.pollChat(true);
-    } finally { this.emit({ t: 'clickDone', item, actionId, sel, clicked, requestId }); }
-  }
   }
