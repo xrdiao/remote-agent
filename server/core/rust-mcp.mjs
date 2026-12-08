@@ -1,14 +1,16 @@
-import { prepareTaskInput, runTool } from './operations.mjs';
+import { prepareTaskInput } from './task-input.mjs';
+import { readHostOperationStatus } from './host-operation-status.mjs';
 import { readCurrentOperation } from './operation-receipt.mjs';
 import { getCurrentRequestKey, requestKeyDigest } from './request-identity.mjs';
 import { rustHostJournal } from './rust-host-journal.mjs';
 import { IS_WIN, localFilePath } from '../../lib/platform.mjs';
 import { windowsProjectPath } from '../../lib/platform/windows.mjs';
 import { peerWorkspaceScope, workspaceAllowsSession } from '../agent/task-workspace.mjs';
-import { outputPreview, storedTaskOutput, storedTaskView } from './tasks.mjs';
+import { outputPreview, storedTaskOutput, storedTaskView } from './task-projection.mjs';
 
 const actions = new Set(['submit_task','get_task','list_tasks','read_task_output','operation_status',
   'approve_task','cancel_task','retry_task']);
+const historicalTaskReceipts = new Set(['create_task', 'start_task', 'reconcile_task']);
 
 const taskProjectAllowed = project => workspaceAllowsSession({ workspace: project });
 
@@ -74,6 +76,7 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
     receiptBinding(access, action, clientRequestId, options) {
       return request(access, 'receipt_binding', { action, client_request_id: clientRequestId }, options);
     },
+    async storedTask(access, id, options) { return projectTask(await readRow(access, id, options, false), true); },
     taskRow(access, id, options) { return readRow(access, id, options, false); },
     async continuationDefaults(access, taskId, options) {
       const task = await readRow(access, taskId, options, false);
@@ -110,8 +113,8 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
             catch (error) { if (error.code === 'ENOENT') throw Error('operation_not_found'); throw error; }
           }
           const row = id && await readCurrentOperation(id);
-          if (row && !actions.has(row.name))
-            return runTool(access.device, access.scope, 'operation_status', { operation_id: id },
+          if (row && !actions.has(row.name) && !historicalTaskReceipts.has(row.name))
+            return readHostOperationStatus(access.device, access.scope, id,
               { ...options, controllerClient: access.client, receiptAction: name });
         }
         return receipt(access, client_request_id ? { action: name, client_request_id } : { operation_id }, options);

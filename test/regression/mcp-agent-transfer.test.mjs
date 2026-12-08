@@ -203,7 +203,7 @@ function childRelay(t, directory, nativeUrl = 'http://127.0.0.1:1') {
   const child = fork(fixture, [], {
     execArgv: [],
     env: { PATH: process.env.PATH, HOME: directory, USERPROFILE: directory, RA_TRANSFER_FIXTURE_HOME: directory,
-      RA_MCP_TEST_ROOT: workspace, RA_MCP_TASKS_DIR: path.join(directory, 'tasks'), OPENCODE_URL: nativeUrl,
+      RA_RUST_CORE_BIN: process.env.RA_RUST_CORE_BIN, RA_MCP_TEST_ROOT: workspace, RA_MCP_TASKS_DIR: path.join(directory, 'tasks'), OPENCODE_URL: nativeUrl,
       ...(process.env.RA_TEST_LINUX_LITE === '1' && { RA_TEST_LINUX_LITE: '1' }) },
   });
   const exited = once(child, 'exit');

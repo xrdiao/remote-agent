@@ -6,7 +6,8 @@ import net from 'node:net';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
-import { createFixture } from './js-fixture.mjs';
+import { createFixture } from './seeded-fixture.mjs';
+import { createFixture as createRustFixture } from './rust-fixture.mjs';
 
 const binary = process.env.RA_RUST_CORE_BIN;
 
@@ -122,12 +123,12 @@ test('Rust restart reconciles the fenced native send by its original IDs', { tim
     assert.equal(finished.task.state, 'SUCCEEDED');
     const operation = await fixture.call('operation_status', { operation_id: accepted.operation_id });
     assert.equal(operation.operation.operation_id, accepted.operation_id);
-    await fixture.restart({ useJs: true });
-    const rollback = await fixture.call('operation_status', { action: 'submit_task', client_request_id: input.client_request_id });
-    assert.equal(rollback.operation.operation_id, accepted.operation_id);
-    assert.equal(rollback.current_task.task_id, accepted.task_id);
-    assert.equal(rollback.current_task.native_ref.native_message_id, accepted.native_message_id);
-    assert.equal(rollback.current_task.state, 'SUCCEEDED');
+    await fixture.restart();
+    const restored = await fixture.call('operation_status', { action: 'submit_task', client_request_id: input.client_request_id });
+    assert.equal(restored.operation.operation_id, accepted.operation_id);
+    assert.equal(restored.current_task.task_id, accepted.task_id);
+    assert.equal(restored.current_task.native_ref.native_message_id, accepted.native_message_id);
+    assert.equal(restored.current_task.state, 'SUCCEEDED');
     assert.equal(executions, 1);
     assert.ifError(observerError);
     console.log(JSON.stringify({ startup_ms: startupMs, executions, observer_calls: observerCalls }));
@@ -230,4 +231,158 @@ test('Rust only settles an interrupted approval from its original native command
   } finally {
     await fixture.close();
   }
+});
+
+
+test('restart reclaims untouched preflight under its original receipt and refuses the abandoned attempt', { timeout: 12000 }, async () => {
+  const entered = Promise.withResolvers();
+  const restartReady = Promise.withResolvers();
+  const completed = Promise.withResolvers();
+  let fixture, prior, executions = 0, failure;
+  const address = { thread_id: 'recovered-thread', window_id: '', transport: 'opencode:api' };
+  const fence = (attempt, task, extra) => fixture.call('driver_checkpoint', {
+    operation_id: attempt.operation_id, task_id: attempt.task_id, attempt_id: attempt.attempt_id,
+    app: task.app, project_path: task.project, native_request_id: attempt.task_id, ...extra,
+  });
+  fixture = await createRustFixture({ phaseFences: true, async driverRequest({ method, params }) {
+    if (method !== 'driver_execute') return {};
+    const { operation_id, task_id, attempt_id, task } = params;
+    const attempt = { operation_id, task_id, attempt_id };
+    if (!prior) {
+      prior = attempt;
+      entered.resolve();
+      return new Promise(() => {});
+    }
+    await restartReady.promise;
+    try {
+      assert.equal(operation_id, prior.operation_id);
+      assert.equal(task_id, prior.task_id);
+      assert.notEqual(attempt_id, prior.attempt_id);
+      assert.equal(task.dispatch_boundary.phase, 'submit_preflight');
+      await assert.rejects(fence(prior, task, { phase: 'creating' }), { code: 'native_checkpoint_rejected' });
+      assert.deepEqual(await fence(attempt, task, { phase: 'creating' }), { recorded: true });
+      assert.deepEqual(await fence(attempt, task, address), { recorded: true });
+      executions++;
+      return { ...attempt, ...address, state: 'COMPLETED', app: task.app, project_path: task.project,
+        native_request_id: task_id, native_message_id: 'recovered-message', native_turn_id: 'recovered-turn' };
+    } catch (error) {
+      failure = error;
+      throw error;
+    } finally { completed.resolve(); }
+  } });
+  try {
+    const input = { app: 'opencode', project_path: fixture.project, prompt: 'recover untouched preflight',
+      client_request_id: 'recover-untouched-preflight' };
+    const first = fixture.call('submit_task', input).catch(error => error);
+    await entered.promise;
+    await fixture.restart();
+    restartReady.resolve();
+    await first;
+    await completed.promise;
+    assert.ifError(failure);
+    let receipt;
+    for (let index = 0; index < 80; index++) {
+      receipt = await fixture.call('operation_status', { action: 'submit_task', client_request_id: input.client_request_id });
+      if (receipt.current_task?.state === 'SUCCEEDED') break;
+      await delay(25);
+    }
+    assert.equal(receipt.operation.operation_id, prior.operation_id);
+    assert.equal(receipt.current_task.task_id, prior.task_id);
+    assert.equal(receipt.current_task.state, 'SUCCEEDED');
+    assert.equal(receipt.current_task.native_ref.native_message_id, 'recovered-message');
+    const replayed = await fixture.call('submit_task', input);
+    assert.equal(replayed.operation.operation_id, prior.operation_id);
+    assert.equal(replayed.task.task_id, prior.task_id);
+    assert.equal(executions, 1);
+  } finally {
+    restartReady.resolve();
+    await fixture.close();
+  }
+});
+
+
+test('a lost receipt after fencing native creation stays unconfirmed without dispatching again', { timeout: 12000 }, async () => {
+  const fenced = Promise.withResolvers();
+  let fixture, executions = 0;
+  fixture = await createRustFixture({ phaseFences: true, transport: 'stdio', async driverRequest({ method, params }) {
+    if (method !== 'driver_execute') return {};
+    executions++;
+    const { operation_id, task_id, attempt_id, task } = params;
+    try {
+      await fixture.call('driver_checkpoint', {
+        operation_id, task_id, attempt_id, app: task.app, project_path: task.project,
+        native_request_id: task_id, phase: 'creating',
+      });
+      fenced.resolve({ operation_id, task_id });
+    } catch (error) {
+      fenced.reject(error);
+      throw error;
+    }
+    return new Promise(() => {});
+  } });
+  try {
+    const input = { app: 'opencode', project_path: fixture.project, prompt: 'lost native creation receipt',
+      client_request_id: 'lost-native-creation-receipt' };
+    const first = fixture.call('submit_task', input).catch(error => error);
+    const original = await fenced.promise;
+    await fixture.restart();
+    await first;
+    const receipt = await fixture.call('operation_status', { action: 'submit_task', client_request_id: input.client_request_id });
+    assert.equal(receipt.operation.operation_id, original.operation_id);
+    assert.equal(receipt.current_task.task_id, original.task_id);
+    assert.equal(receipt.current_task.state, 'UNCONFIRMED');
+    const replayed = await fixture.call('submit_task', input);
+    assert.equal(replayed.operation.operation_id, original.operation_id);
+    assert.equal(replayed.task.task_id, original.task_id);
+    assert.equal(replayed.task.state, 'UNCONFIRMED');
+    await delay(300);
+    assert.equal(executions, 1);
+    assert.equal((await fixture.call('capacity_snapshot', { app: 'opencode' })).capacity[0].inUse, 0);
+  } finally { await fixture.close(); }
+});
+
+
+test('an unverified cancellation expires after restart and the original key never sends a second interrupt', { timeout: 12000 }, async () => {
+  let interrupts = 0, nativeTerminal = false;
+  const fixture = await createRustFixture({ cancelConfirmationMs: 650, driverRequest({ method, params }) {
+    const { operation_id, attempt_id, task_id, task } = params;
+    const reference = { operation_id, attempt_id, task_id, exact: true, thread_id: 'cancel-deadline-thread',
+      window_id: '', transport: 'opencode:api', app: task.app, project_path: task.project,
+      native_request_id: task_id, native_message_id: 'cancel-deadline-message', native_turn_id: 'cancel-deadline-turn' };
+    if (params.action === 'cancel_task') {
+      interrupts++;
+      return { ...reference, acknowledged: true };
+    }
+    if (method === 'driver_observe' && nativeTerminal)
+      return { ...reference, state: 'CANCELLED' };
+    return { ...reference, state: 'RUNNING' };
+  } });
+  try {
+    const active = await fixture.call('submit_task', { app: 'opencode', project_path: fixture.project,
+      prompt: 'cancel deadline', client_request_id: 'cancel-deadline-submit' });
+    const task_id = active.task.task_id;
+    const request = { task_id, client_request_id: 'cancel-deadline-replay' };
+    const before = await fixture.call('cancel_task', request);
+    assert.equal(before.operation.state, 'ACCEPTED');
+    assert.equal(before.task.state, 'ACTIVE');
+    await fixture.restart();
+    let after;
+    for (let index = 0; index < 100; index++) {
+      after = (await fixture.call('get_task', { task_id, observe: false })).task;
+      if (after.state === 'UNCONFIRMED') break;
+      await delay(25);
+    }
+    assert.equal(after.state, 'UNCONFIRMED');
+    const raw = (await fixture.call('get_task', { task_id, mcp_v3: true, observe: false })).task;
+    assert.equal(raw.note, 'native_cancel_confirmation_timeout');
+    assert.equal(raw.cancel_operation_id, before.operation.operation_id);
+    const replay = await fixture.call('cancel_task', request);
+    assert.equal(replay.operation.operation_id, before.operation.operation_id);
+    assert.equal(replay.task.state, 'UNCONFIRMED');
+    assert.equal(interrupts, 1);
+    assert.equal((await fixture.call('capacity_snapshot', { app: 'opencode' })).capacity[0].inUse, 0);
+    nativeTerminal = true;
+    assert.equal((await fixture.call('get_task', { task_id })).task.state, 'CANCELLED');
+    assert.equal(interrupts, 1);
+  } finally { await fixture.close(); }
 });

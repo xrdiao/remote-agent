@@ -196,7 +196,7 @@ export class DevinAcpRuntime extends EventEmitter {
 
   async create(binding, authorize) {
     const cwd = await devinProject(binding.projectPath), client = await this.connect();
-    authorize?.();
+    await authorize?.();
     const result = await client.call('session/new', { cwd, mcpServers: [],
       _meta: { 'cognition.ai/persistOnCreate': true } });
     if (!nativeId(result?.sessionId)) throw acpError('outcome_unknown', 'native_creation_identity_mismatch');

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { randomUUID, generateKeyPairSync } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { createFixture } from '../contract/rust-fixture.mjs';
 
 const home = os.homedir();
 const rollback = process.env.RA_FUSION_ROLLBACK === 'stage-7';
@@ -36,13 +37,11 @@ const { fusionState, fusionProject, newFusionRun, recordFusionReceipt } = await 
 const { fusionTaskEvent } = await importRoot('server/fusion/task-events.mjs');
 const { codexBackend } = await importRoot('server/drivers/codex/app-server/state.mjs');
 const { openCode } = await importRoot('server/drivers/opencode/state.mjs');
-const { dispatchCapacity } = await importRoot('server/core/dispatch-capacity.mjs');
+const { dispatchCapacity, listDispatchCapacity } = await importRoot('server/core/dispatch-capacity.mjs');
 const { subscribeTaskEvents } = await importRoot('server/core/task-events.mjs');
 const { addDevice, saveConfig } = await importRoot('lib/auth.mjs');
-const { dispatchCompact } = await importRoot('server/integrations/ra-mcp/compact.mjs');
-const { runTool } = await importRoot('server/core/operations.mjs');
 const { controlNativeSession } = await importRoot('server/core/native-apps.mjs');
-const { getStoredTask } = await importRoot('server/core/tasks.mjs');
+const { createRustTaskEvents } = await importRoot('server/core/rust-events.mjs');
 
 const project = fusionProject(root);
 const role = { controller: false, worker: true };
@@ -452,17 +451,26 @@ const historicalTasks = [
 for (const row of historicalTasks) {
   fs.writeFileSync(path.join(ledger, row.task_id + '.json'), JSON.stringify(row));
 }
+const core = await createFixture({ transport: 'stdio', fixtureHome: home });
 saveConfig({ dispatchConcurrencyByApp: { opencode: 3 } });
+const rustEvents = await createRustTaskEvents({ request: core.call });
+test.after(async () => {
+  rustEvents.close();
+  await core.close();
+});
 fusionRuntime.initialize({ adapterRegistry: UI_AGENT_REGISTRY });
 
-test('Fusion can bind sessions from historical MCP tasks but rejects an exactly claimed session', { skip: rollback }, () => {
+test('Fusion can bind sessions from historical MCP tasks but rejects an exactly claimed session', { skip: rollback }, async () => {
   const { run } = fixtureRun('fixture-a4');
   const bindWorker = threadId => fusionState.commit(run, next => {
     next.bindings.push({ id: randomUUID(), role: 'worker', app: 'opencode', windowId: 'opencode', threadId, project });
   });
   for (const row of historicalTasks) {
     bindWorker(row.thread_id);
-    assert.equal(getStoredTask(device, row.task_id).state, row.state);
+    const { task } = await core.call('get_task', { task_id: row.task_id, mcp_v3: true, observe: false,
+      authority: { principal_id: 'fusion-fixture', device_id: device.id, computer_id: 'fixture',
+        authorization_ref: 'fixture', action: 'get_task' } });
+    assert.equal(task.state, row.state);
   }
   assert.throws(() => bindWorker('fixture-mcp-holder'), { message: 'native_session_claimed' });
   assert.deepEqual(run.bindings.filter(row => row.role === 'worker').map(row => row.threadId),
@@ -531,8 +539,7 @@ test('production OpenCode Fusion worker uses shared MCP capacity and isolates co
   runner = fusionRuntime.runner(run);
   const invoke = (action, native = actor) => runner.control(action, { ...native, requestId: randomUUID() });
   const attempts = () => run.attempts.filter(row => row.kind === 'task');
-  const readCapacity = async () => (await runTool(device, 'ra:read ra:control',
-    'list_dispatch_capacity', { app: 'opencode', detail: true })).capacity[0];
+  const readCapacity = () => listDispatchCapacity(device, 'opencode').capacity[0];
   try {
     const initial = await readCapacity();
     assert.equal(initial.in_use, 1);

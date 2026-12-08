@@ -70,27 +70,21 @@ test('slow receipt policy measures all app and action lanes without redispatch',
 });
 
 test('UNKNOWN source counts are per paired device and legacy rows have a bounded label', async () => {
-  const { randomUUID } = await import('node:crypto');
-  const { mkdtemp } = await import('node:fs/promises');
-  const { join } = await import('node:path');
-  const { createTaskStore } = await import('../../server/core/task-store.mjs');
-  const { describeUnknown } = await import('../../server/core/task-unknown.mjs');
-  const directory = await mkdtemp(join(process.env.RA_MCP_TEST_ROOT, 'timing-store-'));
-  const store = createTaskStore(directory, { attentionFor() {}, resolveScope() {} });
-  const row = { task_id: randomUUID(), app: 'claude', device: 'paired-one', state: 'UNKNOWN',
-    prompt: 'private prompt', project: directory, note: 'native_cancel_confirmation_timeout' };
-  store.write({ ...row, unknown_origin: describeUnknown(row, true) }, true);
-  store.write({ ...row, task_id: randomUUID(), app: 'codex' }, true);
-  store.write({ ...row, task_id: randomUUID(), device: 'paired-two' }, true);
-  const report = store.unknownSources('paired-one');
+  const { describeUnknown, summarizeUnknownSources } = await import('../../server/core/task-unknown.mjs');
+  const row = { app: 'claude', device: 'paired-one', state: 'UNKNOWN', prompt: 'private prompt',
+    note: 'native_cancel_confirmation_timeout' };
+  const records = [{ ...row, unknown_origin: describeUnknown(row, true) },
+    { ...row, app: 'codex' }, { ...row, device: 'paired-two' }];
+  const sources = (device, options) => summarizeUnknownSources(records, device, options);
+  const report = sources('paired-one');
   assert.equal(report.total, 2);
   assert.deepEqual(report.sources.map(({ app, phase, window, count }) => [app, phase, window, count]),
     [['claude', 'cancel', 'cancel_confirmation', 1], ['codex', 'legacy', null, 1]]);
-  assert.equal(store.unknownSources('paired-one', { app: 'claude' }).total, 1);
-  assert.equal(store.unknownSources('paired-two').total, 1);
+  assert.equal(sources('paired-one', { app: 'claude' }).total, 1);
+  assert.equal(sources('paired-two').total, 1);
   assert(!JSON.stringify(report).includes(row.prompt));
-  store.write({ ...row, state: 'CANCELLED' }, false);
-  assert.equal(store.unknownSources('paired-one').total, 1);
+  records[0] = { ...records[0], state: 'CANCELLED' };
+  assert.equal(sources('paired-one').total, 1);
 });
 
 test('Fusion retains the original observer through a bounded late native receipt window', async () => {

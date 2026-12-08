@@ -9,6 +9,7 @@ import { localFilePath, samePath } from '../../lib/platform.mjs';
 import { connectRustCore } from './rust-client.mjs';
 import { withSessionMutation } from './session-mutation.mjs';
 import { fusionProject } from '../fusion/state.mjs';
+import { publicErrorCode } from '../agent/operation-errors.mjs';
 
 const frameLimit = 256 * 1024;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -46,7 +47,12 @@ async function runNativeControl(adapter, device, task, params, auth, checkpoint)
         task.native_generation_id && task.native_generation_id !== binding.generationId ||
         binding.nativeMessageId && task.native_message_id !== binding.nativeMessageId)
       throw Error('native_cancel_binding_missing');
-    auth.assertDevice();
+    try { auth.assertDevice(); }
+    catch (error) {
+      if (error.message === 'device_pairing_revoked' || error.message === 'durable_dispatch_not_authorized')
+        return { rejected_before_interrupt: error.message };
+      throw error;
+    }
     const reply = await adapter.cancelNativeTask(device, task, { auth, binding });
     return { acknowledged: reply.supported === true && reply.state === 'ACKNOWLEDGED' };
   });
@@ -90,15 +96,21 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
       return { ...identity, thread_id: task.thread_id, native_message_id: progress.lastUserMessageId,
         native_turn_id: progress.nativeTurnId, command_approval: progress.commandApproval };
     }
-    const progress = await adapter.readTaskNativeProgress(device, task, { terminalOnly: false });
+    const progress = await adapter.readTaskNativeProgress(device, task, {
+      terminalOnly: false, occupancy: task.rust_recovery_pending === true,
+    });
     const exact = progress.lastUserMessageId === task.native_message_id && (progress.exactCompletion || progress.confirmedFailure
       || progress.confirmedCancellation || progress.exactActive || !!progress.pending?.native);
     return { ...identity, exact, thread_id: task.thread_id, native_message_id: progress.lastUserMessageId,
       native_request_id: task.native_request_id, native_turn_id: progress.nativeTurnId,
-      native_result_id: progress.adapterResultId,
+      native_result_id: progress.adapterResultId, native_generation_id: progress.nativeGenerationId,
       state: !exact ? 'UNKNOWN' : progress.confirmedCompletion ? 'COMPLETED' : progress.confirmedFailure ? 'FAILED'
         : progress.confirmedCancellation ? 'CANCELLED' : progress.pending ? 'WAITING' : 'RUNNING',
       pending: progress.pending, output: progress.text, error: progress.errorCode,
+      ...(task.rust_recovery_pending === true && {
+        occupancy: progress.adapterDetached || progress.nativeGone ? 'detached'
+          : progress.nativeIdle || progress.dispatchOccupancy === 'clear' ? 'idle' : undefined,
+      }),
       native_submission: progress.nativeSubmission };
   }
   if (method !== 'driver_execute') throw Error('native_route_not_supported');
@@ -138,8 +150,24 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
     row.window_id = binding.windowId || '';
   }
 
+  const record = async data => {
+    const durable = await checkpoint('driver_checkpoint', {
+      ...identity, authority: { ...authority, action: 'driver_checkpoint' }, app: row.app,
+      project_path: workspace, native_request_id: taskId, ...data,
+    });
+    if (durable.recorded !== true) throw Error('native_checkpoint_rejected');
+  };
   const create = async () => {
-    creation = await adapter.createNativeTaskSession(device, row, auth);
+    let fenced = false;
+    creation = await adapter.createNativeTaskSession(device, row, {
+      ...auth,
+      beforeCreate: async () => {
+        assertDispatch();
+        await record({ phase: 'creating' });
+        fenced = true;
+      },
+    });
+    if (!fenced) throw Object.assign(Error('native_checkpoint_rejected'), { outcomeUnknown: true });
     row.window_id = creation.window_id || '';
     row.thread_id = creation.thread_id;
   };
@@ -148,11 +176,7 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
   const register = async () => {
     if (!hasTaskAddress(row.app, row.window_id, row.thread_id)) throw Error('native_creation_identity_mismatch');
     const transport = taskTransport(agentDefinitions[row.app]?.task, row.window_id, row.thread_id)?.transportId;
-    const durable = await checkpoint('driver_checkpoint', {
-      ...identity, authority: { ...authority, action: 'driver_checkpoint' }, app: row.app, project_path: workspace,
-      window_id: row.window_id, thread_id: row.thread_id, transport, native_request_id: taskId,
-    });
-    if (durable.recorded !== true) throw Error('native_checkpoint_rejected');
+    await record({ window_id: row.window_id, thread_id: row.thread_id, transport });
     return transport;
   };
   let transport;
@@ -183,9 +207,20 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
 
 export function rustDriverHandler(requestCore, authorizeDispatch) {
   return async frame => {
+    let checkpointRequested = false;
+    const checkpoint = (method, input) => {
+      checkpointRequested = true;
+      return requestCore(method, input);
+    };
     try {
-      return { result: await rustDriverAction(frame.method, frame.params, requestCore, authorizeDispatch) };
+      return { result: await rustDriverAction(frame.method, frame.params, checkpoint, authorizeDispatch) };
     } catch (error) {
+      if (frame.method === 'driver_execute' && frame.params?.action === 'submit_task'
+          && !checkpointRequested && error.outcomeUnknown !== true) {
+        const { operation_id, task_id, attempt_id } = frame.params;
+        return { result: { operation_id, task_id, attempt_id, preflight_error: publicErrorCode(error),
+          ...(error.setting_feedback && { setting_feedback: error.setting_feedback }) } };
+      }
       const code = error.code || error.message || 'native_operation_unconfirmed';
       console.error('[rust-driver-host]', frame.method, code);
       return { error: { code, retry: 'query_original' } };

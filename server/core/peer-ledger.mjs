@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { commitRustJournal } from './rust-journal-commit.mjs';
-import { currentCoreDatabase } from './database.mjs';
 import { readPeerFile, writePeerFile } from '../peer/access.mjs';
 
 const name = 'peer-native-requests.json';
@@ -36,14 +35,7 @@ export function readPeerNativeJournal() {
     if (rust.error) throw rust.error;
     return { ...rust.rows };
   }
-  const db = currentCoreDatabase();
-  if (!db) return readPeerFile(name, {});
-  const entries = db.statement('SELECT payload FROM operations WHERE source = ?').all(source)
-    .map(({ payload }) => {
-      const { key, job } = JSON.parse(payload);
-      return [key, job];
-    });
-  return Object.fromEntries(entries);
+  return readPeerFile(name, {});
 }
 
 function storePeerJobs(db, rows) {
@@ -81,9 +73,7 @@ export function persistPeerNativeJournal(rows) {
     });
     return journal.tail;
   }
-  const db = currentCoreDatabase();
-  if (db) storePeerJobs(db, rows);
-  else writePeerFile(name, rows);
+  writePeerFile(name, rows);
 }
 
 export function importPeerNativeJournal(db, directory) {

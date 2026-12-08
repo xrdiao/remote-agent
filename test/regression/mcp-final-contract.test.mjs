@@ -1,17 +1,21 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { addDevice, DATA_DIR } from '../../lib/auth.mjs';
+import { addDevice, computerId, DATA_DIR } from '../../lib/auth.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { catalogActionDescriptions, dispatchCompact, eventToolDefinitions, forwardedToolDefinitions,
   hubToolDefinitions } from '../../server/integrations/ra-mcp/compact.mjs';
 import { dispatchHubFrame } from '../../server/integrations/ra-mcp/hub-adapter.mjs';
-import { REQUEST_BINDING_DIR, writeOperationRecord } from '../../server/core/operation-archive.mjs';
-import { getStoredTask, taskOutputPreview } from '../../server/core/tasks.mjs';
-import { runTool } from '../../server/core/operations.mjs';
+import { REQUEST_BINDING_DIR } from '../../server/core/operation-archive.mjs';
+import { matchingTaskOutputPreview, storedTaskOutput, storedTaskView } from '../../server/core/task-projection.mjs';
+import { createRustMcpTaskPort } from '../../server/core/rust-mcp.mjs';
+import { installRustHostJournal } from '../../server/core/rust-host-journal.mjs';
+import { rustDriverHandler } from '../../server/core/rust-driver-host.mjs';
+import { createFixture } from '../contract/rust-fixture.mjs';
 
 const home = os.homedir();
 assert.equal(home, process.env.RA_MCP_TEST_ROOT);
@@ -160,25 +164,75 @@ test('phone and event control take caller request IDs while receipts keep server
   assert.equal(updates, 1);
 });
 
-test('an existing historical action remains addressable through both receipt selectors', async () => {
-  const client_request_id = 'historical-create-only';
-  const created = await runTool(device, access.scope, 'create_task', {
-    app: 'agy', project_path: home, prompt: 'historical create only', operation_id: ids.legacy,
-  }, { compact: true, sessionPolicy: 'new', controllerClient: access.client });
-  assert.equal(created.state, 'QUEUED');
-  // Persist the prior public binding format for a receipt whose write action is now internal.
-  const hash = createHash('sha256').update(JSON.stringify([
-    'remote-agent-mcp-operation-v2', access.client, device.id, 'create_task', client_request_id,
-  ])).digest('hex');
-  fs.mkdirSync(REQUEST_BINDING_DIR, { recursive: true });
-  fs.writeFileSync(path.join(REQUEST_BINDING_DIR, hash), JSON.stringify({ id: ids.legacy, fingerprint: '0'.repeat(64) }));
-  for (const ref of [{ operation_id: ids.legacy }, { action: 'create_task', client_request_id }]) {
-    const original = await read('operation_status', ref);
-    assert.equal(original.operation_id, ids.legacy);
-    assert.equal(original.task_id, created.result.task_id);
-    assert.equal(original.current_task.state, 'QUEUED');
-    assert.notEqual(original.current_task.next_action, 'start_task');
+const legacyRequestId = 'historical-create-only';
+const legacyTask = randomUUID();
+const legacyHash = '0'.repeat(64);
+const digest = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+function seedTaskReceipt(task, receipt, clientRequestId, fingerprint) {
+  fs.writeFileSync(path.join(taskLedger, task.task_id + '.json'), JSON.stringify(task));
+  const ops = path.join(DATA_DIR, 'ra-mcp-operations');
+  fs.mkdirSync(ops, { recursive: true });
+  fs.writeFileSync(path.join(ops, receipt.id + '.json'), JSON.stringify({ ...receipt,
+    task_id: task.task_id, device: device.id, controller_client: access.client, at: Date.now() }), { flag: 'wx' });
+  if (clientRequestId) {
+    fs.mkdirSync(REQUEST_BINDING_DIR, { recursive: true });
+    const binding = digest(['remote-agent-mcp-operation-v2', access.client, device.id, receipt.name, clientRequestId]);
+    fs.writeFileSync(path.join(REQUEST_BINDING_DIR, binding), JSON.stringify({ id: receipt.id, fingerprint }));
   }
+}
+
+const historicalCancels = [true, false].map(acknowledged => ({
+  acknowledged, task_id: randomUUID(), operation_id: randomUUID(), client_request_id: 'historical-cancel-' + acknowledged,
+}));
+const previewCases = [12, 0, 1537, 16000].map(length => ({ length, task_id: randomUUID(), operation_id: randomUUID() }));
+let historicalCore, historicalTaskPort;
+test.after(() => historicalCore?.close());
+
+async function historicalPort() {
+  if (historicalTaskPort) return historicalTaskPort;
+  seedTaskReceipt({ ...baseTask, task_id: legacyTask, operation_id: ids.legacy, operation_input_sha256: legacyHash,
+    state: 'QUEUED' }, { id: ids.legacy, name: 'create_task', hash: legacyHash, state: 'QUEUED',
+      result: { task_id: legacyTask, state: 'QUEUED' } }, legacyRequestId, legacyHash);
+  for (const { acknowledged, task_id, operation_id, client_request_id } of historicalCancels) {
+    const result = { task_id, state: 'UNKNOWN', cancel_operation_id: operation_id, cancel_acknowledged: acknowledged };
+    seedTaskReceipt({ ...baseTask, ...result, app: 'opencode' }, { id: operation_id, name: 'cancel_task',
+      hash: digest([device.id, 'cancel_task', { task_id, operation_id }]),
+      state: 'UNKNOWN', completedAt: Date.now(), result }, client_request_id, digest([{ task_id }]));
+  }
+  for (const item of previewCases) {
+    const { length, task_id, operation_id } = item;
+    const hash = createHash('sha256').update(operation_id).digest('hex');
+    item.ledger = { ...baseTask, task_id, operation_id, operation_input_sha256: hash,
+      state: 'COMPLETED', output: 'A'.repeat(length) };
+    seedTaskReceipt(item.ledger, { id: operation_id, hash, name: 'submit_task', state: 'ACKNOWLEDGED',
+      result: { task_id, state: 'ACKNOWLEDGED', next_action: 'get_task' } });
+  }
+  const host = rustDriverHandler((method, input) => historicalCore.call(method, input), () => true);
+  historicalCore = await createFixture({ transport: 'stdio', fixtureHome: home, phaseFences: true,
+    async driverRequest(frame) {
+      const reply = await host(frame);
+      if (reply.error) throw Error(reply.error.code);
+      return reply.result;
+    },
+  });
+  historicalTaskPort = createRustMcpTaskPort({ request: historicalCore.call }, computerId);
+  return historicalTaskPort;
+}
+const readRust = async (action, params) => toolPayload(await local('ra_read', action, params,
+  { taskPort: await historicalPort() }));
+
+test('Rust reads a historical create-only action through both original receipt selectors', async () => {
+  const taskPort = await historicalPort();
+  const releaseHost = installRustHostJournal({ request: historicalCore.call });
+  try {
+    for (const ref of [{ operation_id: ids.legacy }, { action: 'create_task', client_request_id: legacyRequestId }]) {
+      const original = toolPayload(await local('ra_read', 'operation_status', ref, { taskPort }));
+      assert.equal(original.operation_id, ids.legacy);
+      assert.equal(original.task_id, legacyTask);
+      assert.equal(original.current_task.state, 'QUEUED');
+      assert.notEqual(original.current_task.next_action, 'start_task');
+    }
+  } finally { releaseHost(); }
 });
 
 test('retry watches original terminal proof and creates just one attempt on its stable request ID', async t => {
@@ -188,69 +242,64 @@ test('retry watches original terminal proof and creates just one attempt on its 
     if (oldBin === undefined) delete process.env.RA_AGY_BIN;
     else process.env.RA_AGY_BIN = oldBin;
   });
-  const initialLedger = fs.readdirSync(taskLedger).sort();
+  const taskPort = await historicalPort();
+  const database = new DatabaseSync(path.join(historicalCore.data, 'core.sqlite'), { readOnly: true });
+  t.after(() => database.close());
+  const ledgerIds = () => database.prepare('SELECT id FROM tasks WHERE device=? ORDER BY id').all(device.id).map(row => row.id);
+  const initialLedger = ledgerIds();
+  const retry = async params => toolPayload(await local('ra_control', 'retry_task', params, { taskPort }));
   for (const key of ['unknown', 'wait', 'complete']) {
-    const rejected = await write('retry_task', { task_id: ids[key], client_request_id: 'reject-' + key });
+    const rejected = await retry({ task_id: ids[key], client_request_id: 'reject-' + key });
     assert.equal(rejected.error, 'task_retry_not_safe', key);
     assertPublicGuidance(rejected);
-    assert.deepEqual(fs.readdirSync(taskLedger).sort(), initialLedger, key);
+    assert.deepEqual(ledgerIds(), initialLedger, key);
   }
   for (const key of ['failed', 'cancelled']) {
     const params = { task_id: ids[key], client_request_id: 'retry-' + key, detail: true };
-    const attempt = await write('retry_task', params);
+    const attempt = await retry(params);
     assert(attempt.task_id && attempt.task_id !== ids[key], JSON.stringify(attempt));
     assert.equal(attempt.result.retry_of, ids[key]);
     assert.equal(attempt.state, 'FAILED', 'fixture attempts native preflight and the isolated wrapper is missing');
     assert.equal(attempt.result.error, 'agy_wrapper_unavailable');
-    assert.equal((await write('retry_task', params)).task_id, attempt.task_id);
-    const original = await read('get_task', { task_id: ids[key] });
+    assert.equal((await retry(params)).task_id, attempt.task_id);
+    const original = await readRust('get_task', { task_id: ids[key] });
     assert.equal(original.state, key.toUpperCase());
-    const recovery = await read('operation_status', { action: 'retry_task', client_request_id: params.client_request_id, detail: true });
+    const recovery = await readRust('operation_status', { action: 'retry_task', client_request_id: params.client_request_id, detail: true });
     assert.equal(recovery.operation_id, attempt.operation_id);
     assert.equal(recovery.current_task.retry_of, ids[key]);
   }
 });
 
 test('waiting and unknown retain their original identities and public suggestions, and terminal output is conditional', async () => {
-  const { tasks } = await read('list_tasks', { app: 'agy' });
+  const { tasks } = await readRust('list_tasks', { app: 'agy' });
   const pending = tasks.find(row => row.task_id === ids.wait);
   assert.deepEqual([pending.state, pending.pending.kind, pending.pending.id], ['WAITING', 'permission', 'fixture-approval']);
-  const unknown = await read('get_task', { task_id: ids.unknown, detail: true });
+  const unknown = await readRust('get_task', { task_id: ids.unknown, detail: true });
   assert.equal(unknown.state, 'UNKNOWN');
   assert.equal(unknown.task_id, ids.unknown);
   assert.equal(unknown.occupancy_release, undefined);
   for (const task of [unknown, pending]) assertPublicGuidance(task);
-  const terminal = await read('get_task', { task_id: ids.complete });
+  const terminal = await readRust('get_task', { task_id: ids.complete });
   assert.equal(terminal.state, 'COMPLETED');
   assert.match(JSON.stringify(terminal.output_preview), /fixture terminal output/);
-  const output = await read('read_task_output', { task_id: ids.complete, detail: true });
-  const repeated = await read('read_task_output', { task_id: ids.complete, if_version: output.version });
+  const output = await readRust('read_task_output', { task_id: ids.complete, detail: true });
+  const repeated = await readRust('read_task_output', { task_id: ids.complete, if_version: output.version });
   assert.equal(repeated.unchanged, true);
   assert.equal(repeated.output, undefined);
 });
 
 test('a native cancellation acknowledgement stays actionable when the Task is still UNKNOWN', async () => {
   const action = 'cancel_task';
-  for (const acknowledged of [true, false]) {
-    const task_id = randomUUID(), operation_id = randomUUID();
-    const client_request_id = 'historical-cancel-' + acknowledged;
-    const digest = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
-    const result = { task_id, state: 'UNKNOWN', cancel_operation_id: operation_id, cancel_acknowledged: acknowledged };
-    fs.writeFileSync(path.join(taskLedger, task_id + '.json'), JSON.stringify({ ...baseTask, ...result, app: 'opencode' }));
-    writeOperationRecord(operation_id, { id: operation_id, name: action, device: device.id,
-      controller_client: access.client, hash: digest([device.id, action, { task_id, operation_id }]),
-      task_id, state: 'UNKNOWN', completedAt: Date.now(), result }, true);
-    const binding = digest(['remote-agent-mcp-operation-v2', access.client, device.id, action, client_request_id]);
-    fs.mkdirSync(REQUEST_BINDING_DIR, { recursive: true });
-    fs.writeFileSync(path.join(REQUEST_BINDING_DIR, binding), JSON.stringify({ id: operation_id, fingerprint: digest([{ task_id }]) }));
+  const taskPort = await historicalPort();
+  for (const { acknowledged, task_id, operation_id, client_request_id } of historicalCancels) {
     const expected = acknowledged ? 'ACKNOWLEDGED' : 'UNKNOWN';
-    const replay = await local('ra_control', action, { task_id, client_request_id, detail: true });
+    const replay = await local('ra_control', action, { task_id, client_request_id, detail: true }, { taskPort });
     assert.equal(Boolean(replay.isError), !acknowledged);
     const projected = toolPayload(replay);
     assert.equal(projected.operation_id, operation_id);
     assert.equal(projected.state, expected);
     assert.equal(projected.result.state, 'UNKNOWN');
-    const recovered = await read('operation_status', { action, client_request_id, detail: true });
+    const recovered = await readRust('operation_status', { action, client_request_id, detail: true });
     assert.equal(recovered.state, expected);
     assert.equal(recovered.current_task.state, 'UNKNOWN');
     assert.equal(recovered.result.cancel_acknowledged, acknowledged);
@@ -258,20 +307,12 @@ test('a native cancellation acknowledgement stays actionable when the Task is st
 });
 
 test('only current task reads act on a complete output preview from the same snapshot', async () => {
-  const lengths = [12, 0, 1537, 16000];
-  for (const length of lengths) {
-    const task_id = randomUUID(), operation_id = randomUUID();
-    const hash = createHash('sha256').update(operation_id).digest('hex');
-    const output = 'A'.repeat(length);
-    const ledger = { ...baseTask, task_id, operation_id, operation_input_sha256: hash, state: 'COMPLETED', output };
-    fs.writeFileSync(path.join(taskLedger, task_id + '.json'), JSON.stringify(ledger));
-    writeOperationRecord(operation_id, { id: operation_id, hash, device: device.id, controller_client: access.client,
-      name: 'submit_task', state: 'ACKNOWLEDGED', task_id,
-      result: { task_id, state: 'ACKNOWLEDGED', next_action: 'get_task' } }, true);
+  await historicalPort();
+  for (const { length, task_id, operation_id, ledger } of previewCases) {
     const expected = length === 12 ? 'verify_included_output' : 'read_task_output';
     for (const detail of [false, true]) {
-      const task = await read('get_task', { task_id, detail });
-      const receipt = await read('operation_status', { operation_id, detail });
+      const task = await readRust('get_task', { task_id, detail });
+      const receipt = await readRust('operation_status', { operation_id, detail });
       assert.equal(receipt.state, 'ACKNOWLEDGED');
       assert.equal(receipt.result.next_action, 'get_task');
       for (const view of [task, receipt.current_task]) {
@@ -284,15 +325,16 @@ test('only current task reads act on a complete output preview from the same sna
         }
       }
     }
-    const same = getStoredTask(device, task_id);
-    assert.equal(taskOutputPreview(device, { ...same, output: 'changed within the same millisecond' }), undefined);
-    assert.equal(taskOutputPreview(device, { ...same, updated: same.updated + 1 }), undefined);
+    const same = storedTaskView(ledger);
+    const snapshot = storedTaskOutput(ledger);
+    assert.equal(matchingTaskOutputPreview({ ...same, output: 'changed within the same millisecond' }, snapshot), undefined);
+    assert.equal(matchingTaskOutputPreview({ ...same, updated: same.updated + 1 }, snapshot), undefined);
     assert.equal(same.next_action, 'verify_task_output');
-    const stored = await read('read_task_output', { task_id });
+    const stored = await readRust('read_task_output', { task_id });
     assert.equal(stored.next_action, 'verify_task_output');
   }
-  const brief = await read('get_task', { task_id: ids.complete, wait_ms: 1000 });
+  const brief = await readRust('get_task', { task_id: ids.complete, wait_ms: 1000 });
   assert.equal(brief.next_action, 'verify_included_output');
-  assert.equal((await read('get_task', { task_id: ids.failed })).next_action, 'review_failure');
-  assert.equal((await read('get_task', { task_id: ids.cancelled })).next_action, 'review_cancellation');
+  assert.equal((await readRust('get_task', { task_id: ids.failed })).next_action, 'review_failure');
+  assert.equal((await readRust('get_task', { task_id: ids.cancelled })).next_action, 'review_cancellation');
 });

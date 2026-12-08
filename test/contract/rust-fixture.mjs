@@ -5,9 +5,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createFixture as createSeededFixture } from './js-fixture.mjs';
+import { createFixture as createSeededFixture } from './seeded-fixture.mjs';
 
-export function createFixture({ capacity = 2, driverRequest, extended = false, transport = process.platform === "win32" ? "stdio" : "socket" } = {}) {
+export function createFixture({ capacity = 2, driverRequest, extended = false, fixtureHome, phaseFences = false, cancelConfirmationMs = 10_000, transport = process.env.RA_CONTRACT_TRANSPORT || (process.platform === "win32" ? "stdio" : "socket") } = {}) {
   const binary = process.env.RA_RUST_CORE_BIN;
   if (!binary) throw Error('RA_RUST_CORE_BIN is required for the external contract adapter');
   let executions = 0;
@@ -40,15 +40,18 @@ export function createFixture({ capacity = 2, driverRequest, extended = false, t
           line += text;
           if (!line.includes('\n')) return;
           const frame = JSON.parse(line.trim());
-          const result = handle(frame);
-          connection.end(JSON.stringify({ id: frame.id, schema_version: 1, result }) + '\n');
+          void Promise.resolve().then(() => handle(frame)).then(
+            result => connection.end(JSON.stringify({ id: frame.id, schema_version: 1, result }) + '\n'),
+            error => connection.end(JSON.stringify({ id: frame.id, schema_version: 1, error: { code: error.message } }) + '\n'),
+          );
         });
       });
       listener.listen(driver);
       await once(listener, 'listening');
       await fs.chmod(driver, 0o600);
     }
-    const child = spawn(binary, ['--database', path.join(data, 'core.sqlite'), '--capacity', String(capacity),
+    const child = spawn(binary, ['--database', path.join(data, 'core.sqlite'), '--capacity', String(capacity), '--cancel-confirmation-ms', String(cancelConfirmationMs),
+      ...(phaseFences ? ['--driver-phase-fences', 'required'] : []),
       ...(stdio ? ['--transport', 'stdio'] : ['--socket', socket, '--driver-socket', driver])],
     { stdio: stdio ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'ignore', 'pipe'] });
     const exited = once(child, 'exit');
@@ -56,12 +59,18 @@ export function createFixture({ capacity = 2, driverRequest, extended = false, t
     child.stderr.on('data', chunk => { log += chunk; });
     const until = Date.now() + 8000;
     let client;
-    const stop = async signal => {
-      if (child.exitCode === null && child.signalCode === null) child.kill(signal);
-      await exited;
+    const stop = async (signal, requireSignal = false) => {
+      const signalled = child.exitCode === null && child.signalCode === null && child.kill(signal);
+      const [code, received] = await exited;
+      if (requireSignal && (!signalled || code !== null || received !== signal)) {
+        throw Error('expected actual ' + signal + ', got ' + code + '/' + received + ': ' + log);
+      }
     };
     try {
-      if (stdio) client = await connectRustStdio(child, async frame => ({ result: await handle(frame) }));
+      if (stdio) client = await connectRustStdio(child, async frame => {
+        try { return { result: await handle(frame) }; }
+        catch (error) { return { error: { code: error.message } }; }
+      });
       while (!client && Date.now() < until && child.exitCode === null && child.signalCode === null) {
         try { client = await connectRustCore(socket); }
         catch { await delay(30); }
@@ -80,9 +89,9 @@ export function createFixture({ capacity = 2, driverRequest, extended = false, t
           const status = await fs.readFile('/proc/' + child.pid + '/status', 'utf8');
           return Number(/^VmRSS:\s+(\d+) kB$/m.exec(status)?.[1] || 0);
         },
-        async close() {
+        async close({ requireSignal } = {}) {
+          await stop('SIGKILL', requireSignal);
           client.close();
-          await stop('SIGKILL');
           if (listener) await new Promise(resolve => listener.close(resolve));
         },
       };
@@ -91,5 +100,5 @@ export function createFixture({ capacity = 2, driverRequest, extended = false, t
       if (listener) await new Promise(resolve => listener.close(resolve));
       throw error;
     }
-  }, { extended });
+  }, { extended, fixtureHome });
 }

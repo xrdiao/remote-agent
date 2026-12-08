@@ -34,8 +34,16 @@ fn approval_args(input: &Value) -> Result<Value> {
     Ok(arguments)
 }
 
+fn cancel_preflight_rejection(receipt: &Value) -> Option<&'static str> {
+    match string(receipt, "rejected_before_interrupt") {
+        Some("device_pairing_revoked") => Some("device_pairing_revoked"),
+        Some("durable_dispatch_not_authorized") => Some("durable_dispatch_not_authorized"),
+        _ => None,
+    }
+}
+
 impl Ledger {
-    pub fn prepare_control(&mut self, auth: Authority<'_>, method: &str, input: &Value, driver_available: bool) -> Result<Control> {
+    pub fn prepare_control(&mut self, auth: Authority<'_>, method: &str, input: &Value, driver_available: bool, cancel_confirmation_ms: u64) -> Result<Control> {
         let task_id = required(input, "task_id")?;
         let client = request_key(input)?;
         let approval = method == "approve_task";
@@ -48,6 +56,9 @@ impl Ledger {
         if let Some(saved) = binding(&tx,&key)? {
             if string(&saved,"fingerprint") != Some(&digest) { return Err(Error::invalid("operation_id_conflict")); }
             let op = row_operation(&tx,auth,required(&saved,"id")?)?;
+            if let Some(code) = cancel_preflight_rejection(&op) {
+                return Err(Error::invalid(code));
+            }
             return Ok(Control::Replay(pair(&op,&task,archived,auth,client)?));
         }
         let current = required(&task,"state")?.to_owned();
@@ -81,6 +92,7 @@ impl Ledger {
         });
         if let Some(owner) = auth.operation_owner() { operation["operation_owner"] = json!(owner); }
         if terminal { operation["completedAt"] = json!(at); }
+        let prior_note = task.get("note").cloned();
         if approval {
             let native = required(&arguments,"request_id")?;
             if current != "WAITING" || task["pending"]["kind"] != arguments["kind"] || task["pending"]["id"] != native {
@@ -101,6 +113,7 @@ impl Ledger {
             if string(&task,"cancel_operation_id").is_some() { return Err(Error::unknown()); }
             task["cancel_operation_id"] = json!(id);
             task["cancel_requested"] = json!(true);
+            task["cancel_deadline_at"] = json!(at.saturating_add(cancel_confirmation_ms));
             task["cancel_native_turn_id"] = task["native_turn_id"].clone();
             task["cancel_native_generation_id"] = task["native_generation_id"].clone();
             task["note"] = json!("native_cancel_requested_unconfirmed");
@@ -113,7 +126,7 @@ impl Ledger {
         tx.commit()?;
         if terminal { return Ok(Control::Replay(pair(&operation,&task,archived,auth,client)?)); }
         Ok(Control::Dispatch(json!({"authority":auth.as_json(),"operation_id":id,"attempt_id":attempt,
-            "task_id":task_id,"action":method,"arguments":arguments,"task":task})))
+            "task_id":task_id,"action":method,"arguments":arguments,"task":task,"prior_note":prior_note})))
     }
 
     pub fn finish_control(&mut self, auth: Authority<'_>, input: &Value, work: &Value, receipt: Option<Value>) -> Result<Value> {
@@ -131,6 +144,36 @@ impl Ledger {
             && receipt["thread_id"] == work["task"]["thread_id"]
             && (work["action"] != "approve_task" || receipt["request_id"] == work["arguments"]["request_id"]));
         let at = timestamp();
+        if work["action"] == "cancel_task" {
+            if let Some(code) = receipt.as_ref().filter(|row| {
+                row["operation_id"] == id && row["task_id"] == task_id
+                    && row["attempt_id"] == work["attempt_id"]
+                    && row["native_message_id"] == work["task"]["native_message_id"]
+                    && row["thread_id"] == work["task"]["thread_id"]
+            }).and_then(cancel_preflight_rejection) {
+                operation["state"] = json!("FAILED");
+                operation["completedAt"] = json!(at);
+                operation["error"] = json!(code);
+                operation["rejected_before_interrupt"] = json!(code);
+                tx.execute("UPDATE operations SET state='FAILED',payload=?2 WHERE id=?1", params![id,operation.to_string()])?;
+                if !archived && task["cancel_operation_id"] == id && task["cancel_requested"] == true
+                    && matches!(string(&task, "state"), Some("ACKNOWLEDGED" | "RUNNING" | "WAITING"))
+                {
+                    let row = task.as_object_mut().ok_or(Error::invalid("invalid_task"))?;
+                    for field in ["cancel_operation_id", "cancel_requested", "cancel_deadline_at",
+                                  "cancel_native_turn_id", "cancel_native_generation_id"] {
+                        row.remove(field);
+                    }
+                    if row.get("note").is_some_and(|note| note == "native_cancel_requested_unconfirmed") {
+                        if work["prior_note"].is_null() { row.remove("note"); }
+                        else { row.insert("note".into(), work["prior_note"].clone()); }
+                    }
+                    tx.execute("UPDATE tasks SET payload=?2 WHERE id=?1",params![task_id,task.to_string()])?;
+                }
+                tx.commit()?;
+                return Err(Error::invalid(code));
+            }
+        }
         let state = if proof.is_some() { "ACKNOWLEDGED" } else { "UNKNOWN" };
         operation["state"] = json!(state);
         operation["completedAt"] = json!(at);
@@ -146,7 +189,7 @@ impl Ledger {
                         tx.execute("DELETE FROM interactions WHERE task_id=?1",[task_id])?;
                     }
                 }
-            } else if !terminal && task["cancel_operation_id"] == id {
+            } else if !terminal && task["state"] != "UNKNOWN" && task["cancel_operation_id"] == id {
                 task["cancel_requested"] = json!(true);
                 task["cancel_acknowledged"] = json!(proof.is_some());
                 task["cancel_native_turn_id"] = work["task"]["native_turn_id"].clone();
@@ -165,6 +208,40 @@ impl Ledger {
         tx.commit()?;
         pair(&operation,&task,archived,auth,client)
     }
+
+    pub fn expire_cancel_deadlines(&mut self) -> Result<()> {
+        let now = timestamp();
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let expired = {
+            let mut stmt = tx.prepare(
+                "SELECT task.id,task.payload FROM tasks AS task JOIN operations AS op
+                   ON op.id=json_extract(task.payload,'$.cancel_operation_id')
+                 WHERE task.archived=0 AND task.state IN ('ACKNOWLEDGED','RUNNING','WAITING')
+                   AND json_extract(op.payload,'$.rust_managed')=1 AND json_extract(task.payload,'$.cancel_requested')=1
+                   AND json_extract(task.payload,'$.cancel_deadline_at')<=?1
+                 AND coalesce(json_extract(task.payload,'$.rust_recovery_pending'),0)=0",
+            )?;
+            stmt.query_map([now], |row| Ok((row.get::<_,String>(0)?, row.get::<_,String>(1)?)))?
+                .collect::<std::result::Result<Vec<_>,_>>()?
+        };
+        for (id, raw) in expired {
+            let mut task = super::parse(raw)?;
+            crate::contract::set_task_state(&mut task, "UNKNOWN")?;
+            task["note"] = json!("native_cancel_confirmation_timeout");
+            task["error"] = task["note"].clone();
+            task["updated"] = json!(now);
+            task["pending"] = Value::Null;
+            if let Some(row) = task.as_object_mut() {
+                row.remove("cancel_requested");
+                row.remove("cancel_waiting");
+            }
+            tx.execute("DELETE FROM interactions WHERE task_id=?1",[&id])?;
+            tx.execute("UPDATE tasks SET state='UNKNOWN',payload=?2 WHERE id=?1",params![id,task.to_string()])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
 }
 
 impl Ledger {

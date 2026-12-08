@@ -86,7 +86,7 @@ export async function createNativeTaskSession(device, task, auth, deps) {
   const reviewer = auth?.allowSession || env.allowSession;
   const beforeCreate = () => {
     auth.authorizeDispatch?.();
-    auth.beforeCreate?.();
+    return auth.beforeCreate?.();
   };
   if (!agentDefinitions[task.app]?.task?.exactWindowActions || !task.project) fail('invalid_task');
   const row = { app: task.app, windowId: CODEX_BACKEND, workspace: task.project };

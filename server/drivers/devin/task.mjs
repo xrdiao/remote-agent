@@ -443,7 +443,7 @@ export function createDevinTaskAdapter(definition) {
       const transport = await transportFor();
       const value = await transport.createDesktopTaskSession(env, id, input, context.auth, reviewer(context, env), () => {
         context.auth.authorizeDispatch?.();
-        context.auth.beforeCreate?.();
+        return context.auth.beforeCreate?.();
       });
       const created = { ...binding, windowId: value.window_id, threadId: value.thread_id,
         nativeSessionId: value.thread_id, transportAddress: value.transport };

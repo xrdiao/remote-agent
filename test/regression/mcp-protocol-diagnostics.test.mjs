@@ -165,13 +165,14 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   assert.deepEqual(detail._meta[DISCOVERY_META], metadata);
   const diagnostics = await describe(readonly, { action: 'read_task_diagnostics', detail: true });
   assert.equal(toolPayload(diagnostics).error, 'unknown_action');
-  const { definitions, runTool } = await import('../../server/core/operations.mjs');
-  const rawSchema = definitions.find(tool => tool.name === 'read_task_diagnostics').inputSchema;
+  const { checkArgs, definitions } = await import('../../server/integrations/ra-mcp/schemas.mjs');
+  const definition = definitions.find(tool => tool.name === 'read_task_diagnostics');
+  const rawSchema = definition.inputSchema;
   assert.deepEqual(rawSchema.oneOf, [{ required: ['task_id'] }, { required: ['operation_id'] }]);
   for (const params of [{}, {
     task_id: '00000000-0000-4000-8000-000000000001', operation_id: '00000000-0000-4000-8000-000000000002',
   }]) {
-    await assert.rejects(runTool({ id: 'synthetic-device' }, 'ra:read', 'read_task_diagnostics', params),
+    assert.throws(() => checkArgs(definition, params),
       { message: 'invalid_diagnostic_selector' });
   }
   assert.deepEqual((await client('tools/list', {}))._meta[DISCOVERY_META], metadata);

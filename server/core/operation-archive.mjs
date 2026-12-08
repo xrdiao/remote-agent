@@ -4,8 +4,7 @@ import { DATA_DIR } from '../../lib/auth.mjs';
 import { settled } from './task-state.mjs';
 import { publishLedgerRecord, writeLedgerFile, fileReadReason } from '../integrations/ra-mcp/ledger-file.mjs';
 import { rustHostJournal } from './rust-host-journal.mjs';
-import { currentCoreDatabase } from './database.mjs';
-import { diskRecord, pathFor, storageRoot, taskOperations, writeTaskBinding } from './ledger.mjs';
+import { diskRecord, pathFor, storageRoot, taskOperations } from './ledger.mjs';
 
 const activeOperations = path.join(DATA_DIR, 'ra-mcp-operations');
 const operationArchive = path.join(DATA_DIR, 'ra-mcp-operations-archive-v1');
@@ -74,11 +73,6 @@ export function matchesLegacyArchivedOperation(row, archived) {
 
 export function readOperationRecord(id, root) {
   if (!operationId.test(id)) throw Error('invalid_operation_id');
-  const db = currentCoreDatabase();
-  if (db) {
-    const saved = db.operation(id);
-    return saved && validReceipt(saved, id);
-  }
   if (root === undefined) root = storageRoot();
   const migrated = root && diskRecord(pathFor('operation', id, root));
   return migrated ? validReceipt(migrated.row, id) : readLegacyOperationRecord(id);
@@ -86,45 +80,29 @@ export function readOperationRecord(id, root) {
 
 export function writeOperationRecord(id, row, create = false) {
   if (rustHostJournal()) throw Error('kernel_unavailable');
-  const original = opPath(id);
-  const db = currentCoreDatabase();
-  if (db) {
-    validReceipt(row, id);
-    return db.transaction(() => {
-      const previous = db.operation(id);
-      if (!create && (!previous || ['id', 'device', 'name', 'hash', 'task_id', 'controller_client', 'operation_owner']
-        .some(key => previous[key] !== row[key]))) throw Error('ledger_identity_changed');
-      db.putOperation(id, row, create);
-    });
-  }
-  const root = storageRoot();
-  const migrated = root && pathFor('operation', id, root);
-  const target = migrated && (create ? taskOperations.has(row.name) : fs.existsSync(migrated)) ? migrated : original;
+  if (taskOperations.has(row.name)) throw Error('kernel_unavailable');
+  const target = opPath(id);
   validReceipt(row, id);
   if (create && (fs.existsSync(opArchivePath(id)) || fs.existsSync(opArchivePath(id) + '.receipt'))) throw Error('operation_id_conflict');
-  if (create && target === migrated && fs.existsSync(original))
-    throw Object.assign(Error('ledger_already_exists'), { code: 'EEXIST' });
-  const value = create && target === migrated ? { ...row, owner: 'kernel' } : row;
-  if (create) publishLedgerRecord(target, value, true);
+  if (create) publishLedgerRecord(target, row, true);
   else {
     const previous = diskRecord(target)?.row;
     if (!previous || ['id', 'device', 'name', 'hash', 'task_id', 'controller_client', 'operation_owner']
       .some(key => previous[key] !== row[key])) throw Error('ledger_identity_changed');
-    writeLedgerFile(target, previous.owner !== undefined ? { ...value, owner: previous.owner } : value);
+    writeLedgerFile(target, previous.owner !== undefined ? { ...row, owner: previous.owner } : row);
   }
 }
 
 export function canArchiveOperation(row, taskSettled = () => false) {
   if (row?.name === 'transfer_file' && ['COMPLETED', 'FAILED', 'CANCELLED'].includes(row.current_transfer?.state))
     return true;
-  if (!row || ['STARTED', 'UNKNOWN'].includes(row.state)) return false;
+  if (!row || taskOperations.has(row.name) || ['STARTED', 'UNKNOWN'].includes(row.state)) return false;
   if (settled.has(row.state) || ['SUCCEEDED', 'BLOCKED'].includes(row.state)) return true;
-  if (row.name === 'create_task' || row.name === 'retry_task') return row.state === 'QUEUED';
-  return ['start_task', 'submit_task'].includes(row.name) && taskSettled(row);
+  return false;
 }
 
 export function archiveOperationReceipt(id, row, taskSettled) {
-  if (currentCoreDatabase() || rustHostJournal()) return false;
+  if (rustHostJournal()) return false;
   const root = storageRoot();
   if (root && fs.existsSync(pathFor('operation', id, root)) || !canArchiveOperation(row, taskSettled)) return false;
   const active = opPath(id);
@@ -162,8 +140,6 @@ export function readLegacyClientRequestBinding(file) {
 export function readClientRequestBinding(file, root) {
   const name = path.basename(file);
   if (!hex.test(name)) invalid();
-  const db = currentCoreDatabase();
-  if (db) return validBinding(db.requestKey(name));
   if (root === undefined) root = storageRoot();
   const migrated = root && diskRecord(pathFor('binding', name, root));
   return migrated ? validBinding(migrated.row) : readLegacyClientRequestBinding(file);
@@ -171,7 +147,6 @@ export function readClientRequestBinding(file, root) {
 
 export function archiveClientRequestBinding(file, operation, taskSettled) {
   if (rustHostJournal()) return false;
-  if (currentCoreDatabase()) return false;
   if (!canArchiveOperation(operation, taskSettled)) return false;
   const name = path.basename(file);
   if (!hex.test(name)) invalid();
@@ -188,7 +163,7 @@ export function archiveClientRequestBinding(file, operation, taskSettled) {
 
 export async function archiveOperationHistory(taskSettled, report) {
   const result = { operations: 0, bindings: 0, invalid: 0 };
-  if (currentCoreDatabase() || rustHostJournal()) return result;
+  if (rustHostJournal()) return result;
   async function sweep(directory, valid, action, key) {
     let entries;
     try { entries = await fs.promises.opendir(directory); }
@@ -222,11 +197,10 @@ export function getRequestKey(id) {
   return readClientRequestBinding(requestBindingFile(id));
 }
 
-export function createRequestKey(id, record, task) {
+export function createRequestKey(id, record) {
   if (rustHostJournal()) throw Error('kernel_unavailable');
   validBinding(record);
-  if (currentCoreDatabase() || task) writeTaskBinding(id, record);
-  else publishLedgerRecord(requestBindingFile(id), record, true);
+  publishLedgerRecord(requestBindingFile(id), record, true);
 }
 
 export function archiveRequestKey(id, operation) {

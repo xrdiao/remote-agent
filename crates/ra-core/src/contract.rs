@@ -123,7 +123,8 @@ pub fn receipt_result(task: &Value) -> Value {
     let mut result = task.clone();
     if let Some(row) = result.as_object_mut() {
         for key in ["prompt", "native_submission", "codex_submit", "approval_native_command",
-            "exclusive_approval_client", "dispatch_intent", "rust_dispatch", "routing_settings", "outbound_events"] {
+            "exclusive_approval_client", "dispatch_intent", "rust_dispatch", "rust_recovery_pending",
+            "routing_settings", "outbound_events"] {
             row.remove(key);
         }
     }
@@ -137,6 +138,13 @@ pub fn mcp_task_row(row: &Value, archived: bool) -> Value {
     result
 }
 
+fn acknowledged_unconfirmed_cancel(row: &Value) -> bool {
+    row["name"] == "cancel_task" && row["state"] == "UNKNOWN" && string(row, "error").is_none()
+        && row["result"]["state"] == "UNKNOWN" && row["result"]["cancel_acknowledged"] == true
+        && string(row, "id").is_some() && row["result"]["cancel_operation_id"] == row["id"]
+        && string(row, "task_id").is_some() && row["result"]["task_id"] == row["task_id"]
+}
+
 pub fn mcp_operation_row(row: &Value) -> Value {
     let mut reply = json!({});
     for key in ["id","name","state","at","completedAt","device","task_id","error",
@@ -146,13 +154,20 @@ pub fn mcp_operation_row(row: &Value) -> Value {
     if string(row,"state") == Some("STARTED") {
         reply["state"] = json!("UNKNOWN");
         reply["error"] = json!("unconfirmed_outcome");
+    } else if acknowledged_unconfirmed_cancel(row) {
+        reply["state"] = json!("ACKNOWLEDGED");
+        reply["original_receipt"] = json!({"state":"UNKNOWN"});
+    }
+    if reply["error"] == "task_retry_requires_confirmed_terminal" {
+        reply["error"] = json!("task_retry_not_safe");
     }
     reply
 }
 
 pub fn operation_view(row: &Value, authority: Authority<'_>, request_id: Option<&str>) -> Result<Value> {
     let saved = string(row, "state").ok_or(Error::invalid("invalid_operation_state"))?;
-    let state = if saved == "STARTED" { "UNKNOWN" } else { saved };
+    let state = if saved == "STARTED" { "UNKNOWN" }
+        else if acknowledged_unconfirmed_cancel(row) { "ACKNOWLEDGED" } else { saved };
     let mut value = json!({
         "schema_version": 1, "operation_id": row["id"], "authority": authority.as_json(), "state": operation_state(state)?,
         "intent_digest": row["hash"], "at": row["at"], "updated_at": row["completedAt"].as_u64().unwrap_or_else(|| row["at"].as_u64().unwrap_or(0)),

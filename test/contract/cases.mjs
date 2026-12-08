@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { cases as scenarios } from './scenarios.mjs';
 
 export async function startFixture() {
-  const override = process.env.RA_CONTRACT_ADAPTER;
-  const { createFixture } = await import(override ? pathToFileURL(resolve(override)).href : './js-fixture.mjs');
-  return override ? createFixture({ extended: true }) : createFixture(undefined, { extended: true });
+  const { createFixture } = await import('./rust-fixture.mjs');
+  return createFixture({ extended: true });
 }
 
 export function registerCases(fixture) {
@@ -44,6 +41,8 @@ export function registerCases(fixture) {
     const archived = (await call('get_task', { task_id: fixture.tasks.archived })).task;
     assert.equal(archived.state, 'UNCONFIRMED');
     assert.equal(archived.archived, true);
+    await assert.rejects(call('reconcile', { task_id: fixture.tasks.archived, client_request_id: 'reconcile-archived' }),
+      { code: 'task_archived_read_only' });
     const page = await call('list_tasks', { state: 'UNCONFIRMED' });
     assert.deepEqual(page.tasks.map(row => row.task_id), [task_id]);
     const retry = await call('retry_task', { task_id, client_request_id: 'retry-unknown' });

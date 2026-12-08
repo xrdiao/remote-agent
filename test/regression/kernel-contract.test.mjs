@@ -2,18 +2,19 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { launch, portOnLoopback } from './fixtures/kernel-daemon.mjs';
 
 const home = process.env.RA_MCP_TEST_ROOT;
 assert.equal(home, homedir());
 const repo = process.env.CANDIDATE;
 const fromRepo = name => import(pathToFileURL(path.join(repo, name)));
-const [{ taskStates, settled, assertTaskTransition }, { createTaskStore }, { readOperationRecord },
+const [{ taskStates, settled, assertTaskTransition }, { readOperationRecord },
   { presentReceipt }, { DATA_DIR }, { unknownArchivePath }] = await Promise.all([
   fromRepo('server/core/task-state.mjs'),
-  fromRepo('server/core/task-store.mjs'),
   fromRepo('server/core/operation-archive.mjs'),
   fromRepo('server/integrations/ra-mcp/result-view.mjs'),
   fromRepo('lib/auth.mjs'),
@@ -123,8 +124,8 @@ test('Legacy receipt states remain stable in the existing public presenter', () 
   }
 });
 
-test('Read hot and archived UNKNOWN fixtures through the existing Task store without rewriting either', () => {
-  const storeRoot = path.join(home, 'phase-a-ledger');
+test('Rust reads imported hot and archived UNKNOWN fixtures without rewriting either', async t => {
+  const storeRoot = path.join(DATA_DIR, 'ra-mcp-tasks-v1');
   const archivedId = '00000000-0000-4000-8000-000000000004';
   const hot = path.join(storeRoot, taskId + '.json');
   const archived = unknownArchivePath(storeRoot, archivedId);
@@ -139,12 +140,20 @@ test('Read hot and archived UNKNOWN fixtures through the existing Task store wit
   fs.writeFileSync(hot, bytes);
   fs.writeFileSync(archived, archivedBytes);
 
-  const store = createTaskStore(storeRoot, { attentionFor: () => null, resolveScope: value => value });
-  assert.equal(store.lookup(archivedId).archived, true);
-  assert.deepEqual(store.list(subject.device_id, { state: 'UNKNOWN' }).rows.map(row => row.task_id), [taskId]);
-  const { row, archived: wasArchived } = store.lookup(taskId);
-  assert.equal(wasArchived, false);
-  assert.deepEqual(row, legacy);
+  const relay = launch(t, await portOnLoopback());
+  await relay.ready();
+  const archivedTask = await relay.mcp('get_task', { task_id: archivedId, detail: true });
+  assert.equal(archivedTask.archived, true);
+  const hotPage = await relay.mcp('list_tasks', { state: 'UNKNOWN' });
+  assert.deepEqual(hotPage.tasks?.map(task => task.task_id), [taskId]);
+  const database = new DatabaseSync(path.join(DATA_DIR, 'core.sqlite'), { readOnly: true });
+  let row;
+  try {
+    const stored = database.prepare('SELECT payload, archived FROM tasks WHERE id=?').get(taskId);
+    assert.equal(stored.archived, 0);
+    row = JSON.parse(stored.payload);
+    assert.deepEqual(row, legacy);
+  } finally { database.close(); }
   const { state, waiting_reason, next_action, note, error } = row;
   const normalized = {
     schema_version: 1, task_id: row.task_id, operation_id: row.operation_id, owner_device_id: row.device,

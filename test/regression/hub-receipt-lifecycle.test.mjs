@@ -10,11 +10,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
-import { addDevice } from '../../lib/auth.mjs';
+import { addDevice, DATA_DIR } from '../../lib/auth.mjs';
 import { createPairedHubAdapter, localHubBindingPath } from '../../server/hub/adapter.mjs';
 import { createSelfHostedHub } from '../../server/hub/hub-server.mjs';
 import { hubKeyPair } from '../../server/hub/protocol.mjs';
 import { openHubStore } from '../../server/hub/storage.mjs';
+import { openRustExecutionCore } from '../../server/core/lifecycle.mjs';
+import { createRustHubAuthority, createRustMcpTaskPort } from '../../server/core/mcp.mjs';
 
 const root = process.env.RA_MCP_TEST_ROOT;
 assert.equal(root, os.homedir());
@@ -97,6 +99,12 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
   let store = openHubStore(dir, { initialize: true });
   let hub, adapters = [];
   const { device } = addDevice('isolated relay owner');
+  const hubAuthority = createRustHubAuthority();
+  const core = await openRustExecutionCore(DATA_DIR, { binary: process.env.RA_RUST_CORE_BIN, transport: 'stdio',
+    authorizeDispatch: authority => hubAuthority.permits(authority) });
+  const taskPort = createRustMcpTaskPort(core, () => target, hubAuthority);
+  t.after(() => core.close());
+
   const credentials = new Map([source, target].map(id => [id, hubKeyPair()]));
   for (const [id, { publicKey }] of credentials) {
     const entry = store.request('device', id, { code: store.createInvite('device'), key: publicKey, label: id });
@@ -110,12 +118,12 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
       fs.mkdirSync(path.dirname(binding), { mode: 0o700 });
       fs.writeFileSync(binding, JSON.stringify({ ...credentials.get(id), url: issuer.replace('https:', 'wss:') + '/adapter',
         hubKey: store.key().public, deviceId: device.id, control: true }), { mode: 0o600 });
-      return createPairedHubAdapter({ dir, id: () => id, name: () => id, tls: { ca: tls.cert },
+      return createPairedHubAdapter({ dir, taskPort, id: () => id, name: () => id, tls: { ca: tls.cert },
         findDevice: owner => owner === device.id ? device : undefined });
     });
   }
   async function start() {
-    hub = createSelfHostedHub({ issuer, dataDir: dir, store, tls, requestTimeout: 400, heartbeatInterval: 100 });
+    hub = createSelfHostedHub({ issuer, dataDir: dir, store, tls, requestTimeout: 400 });
     await listen(hub.server, port);
     adapters = adaptersForStore();
     await waitFor(() => adapters[0].describe(device).devices.some(row => row.computer_id === target && row.peer_access === 'control'));

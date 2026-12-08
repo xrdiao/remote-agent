@@ -8,7 +8,6 @@ import { FusionAgent } from '../../server/fusion/agent.mjs';
 import { fusionState } from '../../server/fusion/state.mjs';
 import { createNativeTaskRoutes } from '../../server/core/native-apps.mjs';
 import { evidence } from '../../server/core/native-task-adapter.mjs';
-import { approveTask, cancelTask, createTask, getStoredTask, startTask } from '../../server/core/tasks.mjs';
 import { Session } from '../../server/session.mjs';
 import { matchesNativeTaskSignal, matchesNativeTurn, nativeConversationKey } from '../../server/session/identity.mjs';
 import { dispatchCapacity, registerDispatchActivity } from '../../server/core/dispatch-capacity.mjs';
@@ -63,36 +62,6 @@ test('MCP send holds the same conversation against PWA and Fusion controls', asy
   assert.equal(await Session.prototype.handleSelected.call(pwa, { t: 'stop' }), true);
 });
 
-test('PWA send prevents MCP cancel or approval from changing the ledger before acquiring the session', async () => {
-  const project = await mkdtemp(join(process.env.RA_MCP_TEST_ROOT, 'session-mutation-'));
-  const binding = { app: 'claude', threadId: randomUUID(), windowId: '' };
-  const staged = createTask(device, { app: binding.app, thread_id: binding.threadId, project_path: project, prompt: 'fixture' });
-  const task = await startTask(device, staged.task_id, (row, _approval, _commit, beforeSubmit) => {
-    beforeSubmit({ threadId: binding.threadId, requestId: row.task_id, method: 'query', messageId: row.task_id });
-    return { state: 'ACKNOWLEDGED', request_id: row.task_id, native_message_id: row.task_id, native_turn_id: row.task_id,
-      pending: { kind: 'permission', id: 'fixture-approval', native: { turnId: row.task_id, messageId: row.task_id } } };
-  });
-  assert.equal(task.state, 'WAITING');
-  const gate = Promise.withResolvers(), started = Promise.withResolvers();
-  const pending = Session.prototype.handleSelected.call(pwaView(binding, () => {
-    started.resolve();
-    return gate.promise;
-  }), { t: 'send' });
-  try {
-    await started.promise;
-    await assert.rejects(cancelTask(device, task.task_id, () => assert.fail('unexpected native cancel'), randomUUID()), blocked);
-    await assert.rejects(approveTask(device, task.task_id, { kind: 'permission', request_id: 'fixture-approval',
-      decision: 'once', operationId: randomUUID() }, () => assert.fail('unexpected native approval')), blocked);
-    const current = getStoredTask(device, task.task_id);
-    assert.equal(current.state, 'WAITING');
-    assert.equal(current.pending.id, 'fixture-approval');
-    assert.equal(current.cancel_requested, undefined);
-    assert.equal(current.approval_response, undefined);
-    assert.equal(await withSessionMutation({ ...binding, threadId: randomUUID() }, 'fusion', () => 'independent'), 'independent');
-  } finally { gate.resolve(); }
-  await pending;
-});
-
 test('Codex window aliases share the same claim and only an internal MCP view may borrow it', async () => {
   const backend = { app: 'codex', threadId: randomUUID(), windowId: 'backend' };
   const window = { ...backend, windowId: 'editor-target' };
@@ -107,32 +76,6 @@ test('Codex window aliases share the same claim and only an internal MCP view ma
   assert.equal(await inherited, false);
   await assert.rejects(withSessionMutation(window, 'fusion', () => { throw Error('fixture failure'); }), /fixture failure/);
   assert.equal(await withSessionMutation(backend, 'pwa', () => true), true);
-});
-
-test('explicit idle queue preserves its task ID when a PWA action holds the session', async () => {
-  const project = await mkdtemp(join(process.env.RA_MCP_TEST_ROOT, 'queued-mutation-'));
-  const binding = { app: 'claude', threadId: randomUUID(), windowId: '' };
-  const intent = { device: device.id, client: 'fixture-durable-client' };
-  const original = createTask(device, { app: binding.app, thread_id: binding.threadId, project_path: project,
-    prompt: 'fixture queued intent', when: 'queue' }, { dispatchIntent: intent });
-  const writes = [];
-  const launch = () => startTask(device, original.task_id, (row, _approval, _commit, beforeSubmit) =>
-    withSessionMutation(row, 'mcp', () => {
-      beforeSubmit({ threadId: row.thread_id, requestId: row.task_id, method: 'query', messageId: row.task_id });
-      writes.push(row.task_id);
-      return { state: 'ACKNOWLEDGED', request_id: row.task_id, native_message_id: row.task_id, native_turn_id: row.task_id };
-    }), undefined, { compact: true, authorizeDispatch: stored => assert.equal(stored.client, intent.client) });
-  await withSessionMutation(binding, 'pwa', async () => {
-    const result = await launch();
-    assert.equal(result.task_id, original.task_id);
-    assert.equal(result.state, 'QUEUED', JSON.stringify(result));
-    assert.deepEqual(writes, []);
-  });
-  await new Promise(resolve => setTimeout(resolve, 2050));
-  const acknowledged = await launch();
-  assert.equal(acknowledged.state, 'ACKNOWLEDGED');
-  assert.equal(acknowledged.task_id, original.task_id);
-  assert.deepEqual(writes, [original.task_id]);
 });
 
 test('Fusion rereads a stopped or replaced turn while holding the session', async () => {

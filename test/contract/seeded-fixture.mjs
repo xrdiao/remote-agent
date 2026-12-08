@@ -1,24 +1,20 @@
 import { createNativeFixture } from './native-fixture.mjs';
 import { seedLegacy } from './legacy-fixture.mjs';
 import fs from 'node:fs/promises';
-import { fork } from 'node:child_process';
-import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 
-export async function createFixture(external, { extended = false } = {}) {
+export async function createFixture(external, { extended = false, fixtureHome } = {}) {
   const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, RA_MCP_TEST_ROOT: process.env.RA_MCP_TEST_ROOT };
   const parentRoot = process.env.RA_CONTRACT_PARENT_TEMP;
-  const root = await fs.mkdtemp(path.join(parentRoot || tmpdir(), 'ra-core-contract-'));
+  const root = fixtureHome ?? await fs.mkdtemp(path.join(parentRoot || tmpdir(), 'ra-core-contract-'));
   const data = path.join(root, '.agent-remote'), project = path.join(root, 'project');
   Object.assign(process.env, { HOME: root, USERPROFILE: root, RA_MCP_TEST_ROOT: root });
   await fs.mkdir(project);
   const { addDevice, computerId, saveConfig } = await import('../../lib/auth.mjs');
-  const { openExecutionCore } = await import('../../server/core/lifecycle.mjs');
+  const { prepareRustCoreDatabase } = await import('../../server/core/import-legacy.mjs');
   const { closeTaskDiagnostics } = await import('../../server/agent/task-diagnostics.mjs');
-  const { createCoreInterface } = await import('../../server/core/index.mjs');
   const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const { device } = addDevice('Core contract owner', { publicKey: publicKey.export({ type: 'spki', format: 'der' }).toString('base64url') });
   const computer = computerId();
@@ -44,7 +40,7 @@ export async function createFixture(external, { extended = false } = {}) {
   for (const key of ['queued', 'other']) await seed('ra-mcp-tasks-v1/' + tasks[key] + '.json', task(tasks[key], 'QUEUED'));
   await seed('ra-mcp-tasks-v1/' + tasks.unknown + '.json', task(tasks.unknown, 'UNKNOWN', { operation_id: operations.uncertain }));
   await seed('ra-mcp-tasks-v1/archive-unknown-v1/' + tasks.archived + '.json',
-    task(tasks.archived, 'UNKNOWN', { operation_id: operations.uncertain }));
+    task(tasks.archived, 'UNKNOWN', { operation_id: operations.uncertain, native_message_id: 'archived-native-message' }));
   await seed('ra-mcp-tasks-v1/' + tasks.driver + '.json',
     task(tasks.driver, 'QUEUED', { operation_id: operations.driver }));
   await seed('ra-mcp-tasks-v1/' + tasks.terminal + '.json', task(tasks.terminal, 'COMPLETED', { operation_id: operations.terminal,
@@ -60,99 +56,45 @@ export async function createFixture(external, { extended = false } = {}) {
   if (legacy) touched.set(legacy.file, legacy.digest);
   const crashJournal = path.join(root, 'crash-native-receipt.json');
   const crash = extended && { operationId: operations.crash, journal: crashJournal };
-  let service, api, workspace, restoreNative, executions = 0;
-  const reports = [];
-  async function boot(implementation = external) {
-    service = openExecutionCore(data);
-    if (implementation) {
-      service.close();
-      service = null;
-      api = await implementation({ root, data, native, crash });
-      return;
-    }
-    if (legacy) {
-      restoreNative ||= await native.openJsDriver();
-      const { currentCoreDatabase } = await import('../../server/core/database.mjs');
-      const { RaCoreJournal } = await import('../../server/core/workspace-journal.mjs');
-      workspace = new RaCoreJournal(currentCoreDatabase());
-    }
-    api = createCoreInterface({
-      authorize(authority) {
-        if (authority.device_id !== device.id || authority.computer_id !== computer || authority.authorization_ref !== 'fixture') return;
-        return { scope: 'ra:read ra:control', role: authority.principal_id === 'driver' ? 'driver' : 'entrypoint' };
-      },
-      drivers: {
-        verify: (row, params) => [operations.driver, operations.crash].includes(row.id) && params.attempt_id === 'original-attempt',
-        execute: () => ({ state: 'ACCEPTED', native_message_id: 'fixture-message', executions: ++executions }),
-        observe: async row => row.id === operations.crash ? JSON.parse(await fs.readFile(crashJournal, 'utf8'))
-          : { state: 'ACCEPTED', native_message_id: 'fixture-message', executions },
-        report: (_row, observation) => reports.push(observation.observation_id),
-      },
-    });
+  let api;
+  async function boot() {
+    prepareRustCoreDatabase(data);
+    api = await external({ root, data, native, crash });
   }
   await boot();
   return {
-    tasks, operations, project, legacy, native,
+    tasks, operations, data, project, legacy, native,
     async importSnapshot() {
-      let fusion, peer, activations, work;
-      if (service) {
-        const { FusionStore } = await import('../../server/core/fusion-store.mjs');
-        const { readPeerNativeJournal } = await import('../../server/core/peer-ledger.mjs');
-        fusion = new FusionStore().load();
-        peer = readPeerNativeJournal();
-        activations = workspace.activations(device.id, legacy.origin);
-        work = workspace.work(device.id, legacy.origin, legacy.work);
-      } else {
-        const { loadRustFusionSnapshot } = await import('../../server/core/fusion-store.mjs');
-        ({ owners: fusion } = await loadRustFusionSnapshot(api));
-        const { loadRustPeerJobs } = await import('../../server/core/peer-ledger.mjs');
-        peer = await loadRustPeerJobs(api);
-        const { RustWorkspaceJournal } = await import('../../server/core/rust-workspace.mjs');
-        const grants = new RustWorkspaceJournal(api);
-        activations = await grants.activations(device.id, legacy.origin);
-        work = await grants.work(device.id, legacy.origin, legacy.work);
-      }
-      return { fusion: fusion[device.id], peer: peer[legacy.peer.grant + ':' + legacy.peer.id], activations, work };
+      const { loadRustFusionSnapshot } = await import('../../server/core/fusion-store.mjs');
+      const { owners } = await loadRustFusionSnapshot(api);
+      const { loadRustPeerJobs } = await import('../../server/core/peer-ledger.mjs');
+      const peer = await loadRustPeerJobs(api);
+      const { RustWorkspaceJournal } = await import('../../server/core/rust-workspace.mjs');
+      const grants = new RustWorkspaceJournal(api);
+      const activations = await grants.activations(device.id, legacy.origin);
+      const work = await grants.work(device.id, legacy.origin, legacy.work);
+      return { fusion: owners[device.id], peer: peer[legacy.peer.grant + ':' + legacy.peer.id], activations, work };
     },
-    call(method, params = {}, principal = 'mcp') {
+    call(method, params = {}, principal = 'mcp', authorizationRef = 'fixture') {
       if (method === 'hello') return api.request(method, { supported_versions: [1], ...params });
       return api.request(method, { authority: { principal_id: principal, device_id: device.id, computer_id: computer,
-        authorization_ref: 'fixture', action: method }, ...params });
+        authorization_ref: authorizationRef, action: method }, ...params });
     },
     async crashAfterNativeAcceptance() {
       const action = 'driver_execute', attempt = {
         operation_id: operations.crash, task_id: tasks.crash, attempt_id: 'original-attempt',
         authority: { principal_id: 'driver', device_id: device.id, computer_id: computer, authorization_ref: 'fixture', action },
       };
-      if (external) {
-        await api.crashAfterNativeAcceptance(attempt);
-        await api.close();
-      } else {
-        await api.close();
-        service.close();
-        service = null;
-        const child = fork(fileURLToPath(new URL('./crash-worker.mjs', import.meta.url)),
-          [data, crashJournal, JSON.stringify(attempt)], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
-        const exited = once(child, 'exit');
-        try {
-          const message = await Promise.race([
-            once(child, 'message', { signal: AbortSignal.timeout(5000) }).then(([value]) => value),
-            exited.then(([code]) => { throw Error('crash fixture exited before native acceptance: ' + code); }),
-          ]);
-          if (message !== 'driver-accepted') throw Error('missing native acceptance');
-        } finally { child.kill('SIGKILL'); }
-        const [code, signal] = await exited;
-        if (code !== null || signal !== 'SIGKILL') throw Error('expected actual SIGKILL');
-      }
+      await api.crashAfterNativeAcceptance(attempt);
+      await api.close();
       await boot();
       const recovered = await api.request(action, attempt);
       return { recovered, durable: JSON.parse(await fs.readFile(crashJournal, 'utf8')) };
     },
     extraRss() { return api.extraRss?.() || 0; },
-    async restart({ useJs = false } = {}) {
-      await api.close();
-      service?.close();
-      await boot(useJs ? null : external);
+    async restart(options) {
+      await api.close(options);
+      await boot();
     },
     async legacyUnchanged() {
       for (const [file, digest] of touched) {
@@ -162,13 +104,13 @@ export async function createFixture(external, { extended = false } = {}) {
       return true;
     },
     async close() {
-      await api.close(); service?.close(); restoreNative?.();
+      await api.close();
       closeTaskDiagnostics();
       for (const [key, value] of Object.entries(previous)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
-      if (!parentRoot) await fs.rm(root, { recursive: true, force: true });
+      if (!parentRoot && !fixtureHome) await fs.rm(root, { recursive: true, force: true });
     },
   };
 }

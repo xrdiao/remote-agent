@@ -14,9 +14,12 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
          INSERT INTO documents
            SELECT 'workbench-v2',id,
                   CASE WHEN json_type(payload,'$.revision')='integer' THEN json_extract(payload,'$.revision') ELSE 0 END,
-                  payload FROM fusion_runs WHERE 1
+                  payload FROM fusion_runs
+            WHERE NOT EXISTS (SELECT 1 FROM core_metadata WHERE key='workbench_documents_imported_v1')
            ON CONFLICT(collection,key) DO UPDATE SET revision=excluded.revision,payload=excluded.payload
-           WHERE documents.payload<>excluded.payload;"
+           WHERE excluded.revision>documents.revision;
+         INSERT INTO core_metadata VALUES ('workbench_documents_imported_v1','1')
+           ON CONFLICT(key) DO NOTHING;"
     )?;
     Ok(())
 }
@@ -105,11 +108,6 @@ impl Ledger {
         tx.execute("INSERT INTO documents VALUES (?1,?2,?3,?4)
             ON CONFLICT(collection,key) DO UPDATE SET revision=excluded.revision,payload=excluded.payload",
             params![name,key,revision,document.to_string()])?;
-        // This projection is still read by the archived JS writer and by the prior deployment.
-        if name == LEGACY_WORKBENCH {
-            tx.execute("INSERT INTO fusion_runs VALUES (?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
-                params![key,document.to_string()])?;
-        }
         tx.execute("INSERT INTO core_metadata VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![format!("{}{owner}",prefix(name)),current])?;
         if let Some(bindings) = input.get("sessions") {

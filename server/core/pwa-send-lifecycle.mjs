@@ -1,4 +1,4 @@
-import { commitPwaNativeFence, executePwaSend } from './pwa-operations.mjs';
+import { commitPwaNativeFence } from './pwa-operations.mjs';
 import { cdpRead } from '../cdp.mjs';
 import { withOperation } from './pwa-registry.mjs';
 import { diagnosticEvent, withTaskDiagnostic } from '../agent/task-diagnostics.mjs';
@@ -101,8 +101,7 @@ export class SendLifecycle {
   dispatch(request) {
     if (request.selection !== this.#session.selectionKey() || request.binding && !request.binding.isCurrent(this.#session))
       throw new Error('会话已切换，操作未执行');
-    return executePwaSend(request.operation?.coreId || request.diagnostic?.coreOperationId,
-      () => cdpRead.run(request.signal, () => this.#session.handle(request.message)));
+    return cdpRead.run(request.signal, () => this.#session.handle(request.message));
   }
 
   #cancel(matches, message) {

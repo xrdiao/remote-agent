@@ -36,15 +36,27 @@ impl Ledger {
             "active_tasks" => {
                 let mut query = self.db.prepare_cached(
                     "SELECT id, device, app, state, json_extract(payload,'$.thread_id'),
-                            json_extract(payload,'$.window_id'), json_extract(payload,'$.project')
+                            json_extract(payload,'$.window_id'), json_extract(payload,'$.project'),
+                            json_type(payload,'$.exclusive_approval_client')='text'
+                            AND coalesce(json_extract(payload,'$.dispatch_isolation.status'),'')<>'released'
                      FROM tasks WHERE archived=0 AND state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING')")?;
                 let rows = query.query_map([], |row| Ok(json!({
                     "id":row.get::<_,String>(0)?,"owner":row.get::<_,String>(1)?,"app":row.get::<_,String>(2)?,
                     "status":row.get::<_,String>(3)?,"threadId":row.get::<_,Option<String>>(4)?,
                     "windowId":row.get::<_,Option<String>>(5)?,"project":row.get::<_,Option<String>>(6)?,
+                    "exclusiveApproval":row.get::<_,Option<bool>>(7)?.unwrap_or(false),
                     "reserved":true,"occupies":true
                 })))?.collect::<std::result::Result<Vec<_>,_>>()?;
                 Ok(json!(rows))
+            }
+            "continuations" => {
+                let owner = required(input, "owner")?;
+                let mut stmt = self.db.prepare_cached(
+                    "SELECT payload FROM tasks WHERE device=?1 AND archived=0 AND state='UNKNOWN'
+                       AND json_type(payload,'$.pending_continuation.task_id')='text' ORDER BY rowid")?;
+                let rows = stmt.query_map([owner], |row| row.get::<_, String>(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                Ok(json!(rows.into_iter().map(parse).collect::<Result<Vec<_>>>()?))
             }
             "task" => {
                 let owner = required(input, "owner")?;

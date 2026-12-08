@@ -35,6 +35,6 @@ if [[ -e "$destination" ]]; then
 else
   mv -T -- "$binary_tmp" "$destination"
 fi
-printf '[Service]\nEnvironment="RA_CORE_IMPL=rust"\nEnvironment="RA_RUST_CORE_BIN=%%h/.local/share/remote-agent/bin/ra-core-%s"\n' "${commit:0:8}" >"$override_tmp"
+printf '[Service]\nEnvironment="RA_RUST_CORE_BIN=%%h/.local/share/remote-agent/bin/ra-core-%s"\n' "${commit:0:8}" >"$override_tmp"
 mv -T -- "$override_tmp" "$override"
 printf '%s\n' "$destination"

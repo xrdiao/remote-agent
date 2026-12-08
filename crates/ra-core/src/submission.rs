@@ -196,24 +196,42 @@ impl Ledger {
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut operation = row_operation(&tx, auth, id)?;
         let (mut task, archived) = row_task(&tx,auth,task_id)?;
-        if archived || operation["state"] != "STARTED" { return Err(Error::unknown()); }
+        if archived || operation["state"] != "STARTED" || operation["dispatch_attempt_id"] != original["dispatch_attempt_id"] {
+            return Err(Error::unknown());
+        }
         let evidence = reply.as_ref().filter(|reply| {
             reply["operation_id"] == id && reply["task_id"] == task_id
                 && reply["attempt_id"] == original["dispatch_attempt_id"]
                 && reply["native_request_id"] == task_id
                 && reply["app"] == task["app"] && reply["project_path"] == task["project"]
                 && string(reply,"thread_id").is_some()
+                && task["dispatch_boundary"]["phase"] != "submit_preflight"
                 && (task["rust_native_checkpoint"] != true
                     || reply["thread_id"] == task["thread_id"]
                         && reply["window_id"].as_str().unwrap_or_default() == task["window_id"].as_str().unwrap_or_default()
                         && reply["transport"] == task["transport"])
         });
-        let state = evidence.and_then(|reply| match string(reply,"state") {
+        let rejected_preflight = reply.as_ref().filter(|reply| {
+            task["dispatch_boundary"]["phase"] == "submit_preflight"
+                && reply["operation_id"] == id && reply["task_id"] == task_id
+                && reply["attempt_id"] == original["dispatch_attempt_id"]
+                && string(reply, "preflight_error").is_some()
+        });
+        let state = if rejected_preflight.is_some() { "FAILED" } else {
+            evidence.and_then(|reply| match string(reply,"state") {
             Some("ACKNOWLEDGED" | "RUNNING" | "WAITING" | "COMPLETED" | "FAILED" | "CANCELLED")
                 if string(reply,"native_message_id").is_some()
                     || reply["queued"] == true && string(reply,"native_queue_id").is_some() => string(reply,"state"),
             _ => None,
-        }).unwrap_or("UNKNOWN");
+            }).unwrap_or("UNKNOWN")
+        };
+        if let Some(rejection) = rejected_preflight {
+            task["error"] = rejection["preflight_error"].clone();
+            operation["error"] = task["error"].clone();
+            if let Some(feedback) = rejection.get("setting_feedback") {
+                task["setting_feedback"] = feedback.clone();
+            }
+        }
         if let Some(evidence) = evidence {
             for name in ["thread_id","window_id","transport","native_message_id","native_turn_id","native_queue_id",
                 "native_generation_id","native_submission","approval_initialization","sessionRoute","reason","pending","output","note","error"] {
@@ -226,6 +244,9 @@ impl Ledger {
             }
         }
         let at = timestamp();
+        if let Some(authority) = task.pointer("/rust_dispatch/authority").cloned() {
+            task["rust_dispatch"] = json!({"authority":authority});
+        }
         crate::contract::set_task_state(&mut task, state)?;
         task["updated"] = json!(at);
         if state == "UNKNOWN" { task["note"] = json!("native_submit_unconfirmed"); }
@@ -260,7 +281,8 @@ impl Ledger {
             (None, Some(id)) => required(&row_operation(&self.db, auth, id)?, "task_id")?.to_owned(),
             _ => return Err(Error::invalid("invalid_receipt_reference")),
         };
-        row_task(&self.db, auth, &id)?;
+        let (_, archived) = row_task(&self.db, auth, &id)?;
+        if archived { return Err(Error::invalid("task_archived_read_only")); }
         Ok(id)
     }
 
@@ -303,6 +325,40 @@ impl Ledger {
     pub fn recover_pending_dispatches(&mut self) -> Result<()> {
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let stamp = timestamp();
+        let preflights = {
+            let mut select = tx.prepare(
+                "SELECT t.id,o.id FROM tasks t JOIN operations o ON o.id=json_extract(t.payload,'$.operation_id')
+                 WHERE t.archived=0 AND t.state='SUBMITTING' AND o.state='STARTED'
+                   AND json_extract(o.payload,'$.rust_managed')=1
+                   AND json_extract(t.payload,'$.dispatch_boundary.phase')='submit_preflight'
+                   AND json_type(t.payload,'$.rust_dispatch.arguments')='object'
+                   AND json_extract(t.payload,'$.rust_dispatch.authority.authorization_ref')
+                       NOT IN ('paired-hub','paired-hub-peer')",
+            )?;
+            select.query_map([], |row| Ok((row.get::<_,String>(0)?, row.get::<_,String>(1)?)))?
+                .collect::<std::result::Result<Vec<_>,_>>()?
+        };
+        for (task, operation) in preflights {
+            tx.execute(
+                "UPDATE tasks SET state='QUEUED',payload=json_remove(json_set(payload,
+                   '$.state','QUEUED','$.note','waiting_for_dispatch_slot','$.updated',?2),'$.dispatch_boundary')
+                 WHERE id=?1",
+                params![task, stamp],
+            )?;
+            tx.execute("UPDATE operations SET state='QUEUED',payload=json_set(payload,
+                '$.state','QUEUED','$.dispatch_attempt_id',?2) WHERE id=?1",
+                params![operation,Uuid::new_v4().to_string()])?;
+        }
+        tx.execute(
+            "UPDATE tasks SET payload=json_set(payload,'$.rust_recovery_pending',json('true'))
+              WHERE archived=0 AND json_type(payload,'$.rust_dispatch.authority')='object'
+                AND json_extract(payload,'$.thread_id')<>''
+                AND (state IN ('ACKNOWLEDGED','RUNNING','WAITING')
+                  OR (state='SUBMITTING' AND json_extract(payload,'$.rust_native_checkpoint')=1))
+                AND (json_extract(payload,'$.native_message_id') IS NOT NULL
+                  OR json_extract(payload,'$.rust_native_checkpoint')=1)",
+            [],
+        )?;
         tx.execute(
             "UPDATE tasks SET state='UNKNOWN', payload=json_set(payload,
                 '$.state','UNKNOWN','$.note','native_submit_unconfirmed','$.updated',?1)
@@ -325,9 +381,6 @@ impl Ledger {
     pub fn checkpoint_driver(&mut self, auth: Authority<'_>, args: &Value) -> Result<Value> {
         let task_id = required(args, "task_id")?;
         let operation_id = required(args, "operation_id")?;
-        let thread = required(args, "thread_id")?;
-        let transport = required(args, "transport")?;
-        let window = args["window_id"].as_str().ok_or(Error::invalid("invalid_native_binding"))?;
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let operation = row_operation(&tx, auth, operation_id)?;
         let (mut task, archived) = row_task(&tx, auth, task_id)?;
@@ -340,6 +393,19 @@ impl Ledger {
         {
             return Err(Error::invalid("native_checkpoint_rejected"));
         }
+        if args["phase"] == "creating" {
+            if task["dispatch_boundary"]["phase"] != "submit_preflight" {
+                return Err(Error::invalid("native_checkpoint_rejected"));
+            }
+            task["dispatch_boundary"]["phase"] = json!("creating");
+            task["dispatch_boundary"]["at"] = json!(timestamp());
+            tx.execute("UPDATE tasks SET payload=?2 WHERE id=?1", params![task_id, task.to_string()])?;
+            tx.commit()?;
+            return Ok(json!({"recorded":true}));
+        }
+        let thread = required(args, "thread_id")?;
+        let transport = required(args, "transport")?;
+        let window = args["window_id"].as_str().ok_or(Error::invalid("invalid_native_binding"))?;
         if string(&task,"thread_id").is_some_and(|id| id != thread || task["window_id"] != window) {
             return Err(Error::invalid("native_observation_identity_mismatch"));
         }
@@ -354,6 +420,7 @@ impl Ledger {
         task["thread_id"] = json!(thread);
         task["window_id"] = json!(window);
         task["transport"] = json!(transport);
+        task["dispatch_boundary"]["phase"] = json!("submitting");
         task["dispatch_boundary"]["thread_id"] = json!(thread);
         task["rust_native_checkpoint"] = json!(true);
         tx.execute("UPDATE tasks SET payload=?2 WHERE id=?1", params![task_id, task.to_string()])?;
@@ -384,8 +451,42 @@ impl Ledger {
         if archived || matches!(string(&task,"state"), Some("COMPLETED" | "FAILED" | "CANCELLED")) {
             return Ok(());
         }
+        if &task != expected { return Ok(()); }
+        let startup = task["rust_recovery_pending"] == true;
         let operation = row_operation(&tx,auth,required(&task,"operation_id")?)?;
-        if observed["exact"] != true || &task != expected {
+        if observed["exact"] != true {
+            let same_binding = observed["attempt_id"] == operation["dispatch_attempt_id"]
+                && observed["operation_id"] == operation["id"] && observed["thread_id"] == task["thread_id"]
+                && observed["native_request_id"] == task["native_request_id"];
+            let state = required(&task, "state")?.to_string();
+            let reason = match string(observed, "occupancy") {
+                Some("detached") if same_binding => Some("native_query_detached"),
+                Some("idle") if same_binding && task["cancel_requested"] != true => Some("native_idle_without_terminal_result"),
+                _ => None,
+            };
+            let release = if startup && state == "UNKNOWN" {
+                Some(("SUBMITTING", "native_dispatch_unconfirmed_after_restart"))
+            } else if matches!(state.as_str(), "ACKNOWLEDGED" | "RUNNING" | "WAITING") {
+                reason.map(|note| (state.as_str(), note))
+            } else { None };
+            if let Some((prior, note)) = release {
+                crate::contract::set_task_state(&mut task, "UNKNOWN")?;
+                let now = timestamp();
+                task["note"] = json!(note);
+                task["error"] = json!(note);
+                task["updated"] = json!(now);
+                task["pending"] = Value::Null;
+                task["occupancy_release"] = json!({"previous_state":prior,"reason":note,"observed_at":now});
+                if startup { task["occupancy_release"]["source"] = json!("relay_startup"); }
+                if let Some(row) = task.as_object_mut() {
+                    row.remove("cancel_requested");
+                    row.remove("cancel_waiting");
+                }
+                tx.execute("DELETE FROM interactions WHERE task_id=?1",[id])?;
+            } else if !startup { return Ok(()); }
+            if let Some(row) = task.as_object_mut() { row.remove("rust_recovery_pending"); }
+            tx.execute("UPDATE tasks SET state=?2,payload=?3 WHERE id=?1",params![id,task["state"].as_str(),task.to_string()])?;
+            tx.commit()?;
             return Ok(());
         }
         let recovering_send = task["rust_native_checkpoint"] == true && string(&task,"native_message_id").is_none()
@@ -405,6 +506,23 @@ impl Ledger {
             "UNKNOWN" => return Ok(()),
             _ => return Err(Error::invalid("invalid_task_state")),
         };
+        if previous == "UNKNOWN" && task["note"] == "native_cancel_confirmation_timeout"
+            && !matches!(state, "COMPLETED" | "FAILED" | "CANCELLED")
+        {
+            return Ok(());
+        }
+        if state == "CANCELLED" && string(&task, "cancel_operation_id").is_some() {
+            for (key, native_key) in [("cancel_native_turn_id", "native_turn_id"),
+                                      ("cancel_native_generation_id", "native_generation_id")] {
+                if !task[key].is_null() && task[key] != observed[native_key] {
+                    return Err(Error::invalid("native_observation_identity_mismatch"));
+                }
+            }
+            if let Some(row) = task.as_object_mut() {
+                row.remove("cancel_requested");
+                row.remove("cancel_waiting");
+            }
+        }
         let at = timestamp();
         crate::contract::set_task_state(&mut task, state)?;
         for field in ["native_result_id", "native_turn_id", "native_submission", "output", "error"] {
@@ -417,6 +535,7 @@ impl Ledger {
             if task["note"] == "native_submit_unconfirmed" { task["note"] = json!(""); }
         }
         task["pending"] = observed.get("pending").cloned().unwrap_or(Value::Null);
+        if let Some(row) = task.as_object_mut() { row.remove("rust_recovery_pending"); }
         if &task == expected { return Ok(()); }
         task["updated"] = json!(at);
         let terminal = match state { "COMPLETED" => Some("completed"),"FAILED"=>Some("failed"),"CANCELLED"=>Some("cancelled"),_=>None };

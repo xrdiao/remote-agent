@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { createFixture } from './rust-fixture.mjs';
@@ -104,13 +106,18 @@ test('Rust is the durable journal for workspace, Fusion, Peer and signed PWA ope
     const { loadRustPeerJobs } = await import('../../server/core/peer-ledger.mjs');
     assert.equal((await loadRustPeerJobs(runtime))[peerKey].threadId, 'peer-native-thread');
     assert.equal((await workspace.revoke(device, { originId, activationId: activation.id }, () => true)).activation.state, 'revoked');
-    await fixture.restart({ useJs: true });
-    const { RaCoreJournal } = await import('../../server/core/workspace-journal.mjs');
-    const { currentCoreDatabase } = await import('../../server/core/database.mjs');
-    const js = new RaCoreJournal(currentCoreDatabase());
-    assert.equal(js.work(device, originId, operationId)[0].id, operationId);
-    assert.equal(new FusionStore().load()[device].runs.find(candidate => candidate.id === fusionId).revision, revision);
-    assert.equal(readPeerNativeJournal()[peerKey].threadId, 'peer-native-thread');
+    await fixture.restart();
+    const restored = await workspace.snapshot(device, originId);
+    assert.equal(restored.activations.find(row => row.id === activation.id).state, 'revoked');
+    assert.equal((await loadRustFusionSnapshot(runtime)).owners[device].runs.find(candidate => candidate.id === fusionId).revision, revision);
+    assert.equal((await loadRustPeerJobs(runtime))[peerKey].threadId, 'peer-native-thread');
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(path.join(fixture.data, 'core.sqlite'), { readOnly: true });
+    try {
+      const key = createHash('sha256').update(JSON.stringify([device, fusionId])).digest('hex');
+      assert.equal(db.prepare('SELECT payload FROM fusion_runs WHERE id=?').get(key), undefined);
+      assert.equal(db.prepare("SELECT revision FROM documents WHERE collection='workbench-v2' AND key=?").get(key).revision, revision);
+    } finally { db.close(); }
     assert.equal((await fixture.call('get_task', { task_id: taskId })).task.native_ref.native_message_id, 'pwa-native-message');
     assert.equal(await fixture.legacyUnchanged(), true);
     await fixture.restart();

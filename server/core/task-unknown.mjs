@@ -65,3 +65,19 @@ export function describeUnknown(row, record = false) {
   return { phase, window, basis, reason, observed_at: Date.now(),
     ...(window && { configured_ms: timing(window) }) };
 }
+
+export function summarizeUnknownSources(rows, device, { app, invalidCount = 0 } = {}) {
+  const groups = new Map();
+  let total = 0;
+  for (const row of rows) {
+    if (row.device !== device || row.state !== 'UNKNOWN' || app && row.app !== app) continue;
+    const { phase, window, basis, reason } = describeUnknown(row);
+    const key = JSON.stringify([row.app, phase, window, basis, reason]);
+    if (!groups.has(key)) groups.set(key, { app: row.app, phase, window, basis, reason, count: 0 });
+    groups.get(key).count++;
+    total++;
+  }
+  return { total, sources: [...groups.values()].sort((a, b) => b.count - a.count
+    || a.app.localeCompare(b.app) || a.phase.localeCompare(b.phase) || a.reason.localeCompare(b.reason)),
+    complete: !invalidCount, invalid_record_count: invalidCount, state_source: 'task_ledger', fresh: false };
+}

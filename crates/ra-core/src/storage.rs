@@ -77,6 +77,47 @@ fn task_result(db: &Connection, auth: Authority<'_>, row: &Value) -> Result<Opti
     Ok(None)
 }
 
+// Share the existing SQLite inode as the writer admission boundary. This
+// leaves WAL readers and SQLite's transaction byte ranges independent.
+pub fn acquire_writer(file: &Path) -> std::io::Result<std::fs::File> {
+    if !std::fs::symlink_metadata(file)?.file_type().is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid_core_database_file"));
+    }
+    let handle = std::fs::OpenOptions::new().read(true).write(true).open(file)?;
+    lock_writer(&handle)?;
+    Ok(handle)
+}
+
+#[cfg(unix)]
+fn lock_writer(handle: &std::fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the live File owns the descriptor, and flock retains no pointer.
+    let rc = unsafe { libc::flock(handle.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(windows)]
+fn lock_writer(handle: &std::fs::File) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
+    use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY};
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+    let mut range = OVERLAPPED::default();
+    // This byte lies beyond SQLite's maximum database size.
+    range.Anonymous.Anonymous.OffsetHigh = 0x4000_0000;
+    // SAFETY: the handle remains valid. FAIL_IMMEDIATELY on a synchronous
+    // file handle means this call cannot retain the stack-backed range.
+    let rc = unsafe {
+        LockFileEx(handle.as_raw_handle(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &mut range)
+    };
+    if rc != 0 { return Ok(()); }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) {
+        return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+    }
+    Err(error)
+}
+
 impl Ledger {
     pub fn open(file: &Path) -> Result<Self> {
         if !std::fs::symlink_metadata(file).is_ok_and(|metadata| metadata.file_type().is_file()) {
@@ -429,7 +470,7 @@ impl Ledger {
         let mut operation = json!({
             "id":op, "device":auth.device_id, "controller_client":auth.principal_id, "name":"retry_task",
             "hash":hash(&json!([auth.device_id,"retry_task",{"task_id":id,"operation_id":op}])),
-            "state":"FAILED", "at":now, "completedAt":now, "error":"task_retry_requires_confirmed_terminal"
+            "state":"FAILED", "at":now, "completedAt":now, "error":"task_retry_not_safe"
         });
         if let Some(owner) = auth.operation_owner() { operation["operation_owner"] = json!(owner); }
         tx.execute("INSERT INTO request_keys VALUES (?1,?2)", params![bind_id,request_binding(&op,&digest,args).to_string()])?;

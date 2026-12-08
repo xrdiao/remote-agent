@@ -11,7 +11,7 @@ pub struct Dispatch {
 }
 
 impl Ledger {
-    pub fn claim_dispatch(&mut self, preferred: Option<&str>, limit: u64, constraints: &Value) -> Result<Option<Dispatch>> {
+    pub fn claim_dispatch(&mut self, preferred: Option<&str>, limit: u64, constraints: &Value, phase_fences: bool) -> Result<Option<Dispatch>> {
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let raw: Option<(String, String)> = tx.query_row(
             "SELECT queued.payload, submit.payload FROM tasks AS queued
@@ -24,6 +24,10 @@ impl Ledger {
                ))
                AND NOT EXISTS (SELECT 1 FROM json_each(?3,'$.incomplete') AS source
                     WHERE json_extract(source.value,'$[0]')=queued.device AND json_extract(source.value,'$[1]')=queued.app)
+               AND NOT EXISTS (SELECT 1 FROM tasks AS recovering
+                    WHERE recovering.device=queued.device AND recovering.app=queued.app AND recovering.archived=0
+                      AND recovering.state IN ('ACKNOWLEDGED','RUNNING','WAITING','UNKNOWN')
+                      AND json_extract(recovering.payload,'$.rust_recovery_pending')=1)
                AND (SELECT count(*) FROM (
                     SELECT CASE WHEN coalesce(json_extract(occupying.payload,'$.thread_id'),'')=''
                        THEN 'pending:' || occupying.id
@@ -76,11 +80,14 @@ impl Ledger {
                 .collect::<std::result::Result<Vec<_>,_>>()?
         };
         let now = timestamp();
-        task["rust_dispatch"] = json!({"authority":auth.as_json()});
+        if !phase_fences {
+            task["rust_dispatch"] = json!({"authority":auth.as_json()});
+        }
         task["state"] = json!("SUBMITTING");
         task["updated"] = json!(now);
         task["note"] = json!("");
-        task["dispatch_boundary"] = json!({"phase":"submitting","at":now,"request_id":task_id});
+        let phase = if phase_fences { "submit_preflight" } else { "submitting" };
+        task["dispatch_boundary"] = json!({"phase":phase,"at":now,"request_id":task_id});
         operation["state"] = json!("STARTED");
         tx.execute("UPDATE operations SET state='STARTED',payload=?2 WHERE id=?1",
             params![required(&operation,"id")?,operation.to_string()])?;
@@ -104,7 +111,8 @@ impl Ledger {
         let mut stmt = self.db.prepare_cached(
             "SELECT rowid,id,json_extract(payload,'$.rust_dispatch.authority') FROM tasks
              WHERE rowid>?1 AND archived=0
-               AND state IN ('ACKNOWLEDGED','RUNNING','WAITING')
+               AND (state IN ('ACKNOWLEDGED','RUNNING','WAITING')
+                 OR (state='UNKNOWN' AND json_extract(payload,'$.rust_recovery_pending')=1))
                AND json_type(payload,'$.rust_dispatch.authority')='object'
              ORDER BY rowid LIMIT 1"
         )?;

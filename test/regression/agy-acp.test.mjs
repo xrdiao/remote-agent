@@ -1,4 +1,3 @@
-import { internalMcpPacket, nativeOperationResult } from './fixtures/internal-mcp.mjs';
 import { taskWrites } from '../../server/integrations/ra-mcp/result-view.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -25,7 +24,6 @@ import { agyChat } from '../../server/drivers/agy/ui.mjs';
 import { addDevice } from '../../lib/auth.mjs';
 import { fusionState } from '../../server/fusion/state.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
-import { initializeDurableTaskDispatch, runTool } from '../../server/core/operations.mjs';
 import { readOperationRecord } from '../../server/core/operation-archive.mjs';
 import { agyHub } from './fixtures/agy-hub.mjs';
 
@@ -534,117 +532,4 @@ test('agy PWA uses the exact bound Fusion Main tools for send and native approva
     }
     await agy.close();
   }
-});
-
-test('agy registered MCP persists a busy-session queue and settles on the original task ID', async t => {
-  Object.assign(process.env, env);
-  fusionState.initialize();
-  const stop = initializeDurableTaskDispatch(() => true);
-  agyQueue.authorize(() => true);
-  const stopSignals = connectNativeTaskSignals();
-  const peer = addDevice('agy MCP fixture', { publicKey: generateKeyPairSync('ec', { namedCurve:'prime256v1' })
-    .publicKey.export({ format:'der',type:'spki' }).toString('base64url') }).device;
-  const access = { device:peer,scope:'ra:read ra:control',client:'fixture' };
-  const hub = await agyHub(t, access);
-  async function call(side, action, params, remote = false) {
-    if (taskWrites.has(action) || action === 'operation_status') params = { ...params, detail: true };
-    const packet = side.startsWith('internal-') ? await internalMcpPacket(runTool, access, side, action, params)
-      : remote ? await hub.call(side, action, params) : await dispatchCompact(access,'ra_' + side,{ action,params });
-    const result = JSON.parse(packet.content[0].text);
-    assert(!packet.isError || params.client_request_id === 'agy-fixture-late' && result.state === 'UNKNOWN',
-      action + ': ' + JSON.stringify(result));
-    return result;
-  }
-  const read = task_id => call('internal-read','get_task',{ task_id });
-  try {
-    const first = await call('control','submit_task',{ app:'agy',project_path:root,prompt:'hold fixture',
-      session_policy:'new',client_request_id:'agy-fixture-first' }, true);
-    const running = await until(async () => {
-      const result = await read(first.task_id);
-      return ['RUNNING','ACKNOWLEDGED'].includes(result.state) && result;
-    });
-    const args = { app:'agy',project_path:root,prompt:'queue fixture',when:'queue',
-      continue_task_id:first.task_id,client_request_id:'agy-fixture-queued' };
-    const address = { app:'agy', project_path:root, thread_id:running.thread_id };
-    const direct = await call('control','send_message',{ ...address, message:'withdraw this', when:'queue',
-      client_request_id:'agy-fixture-direct-queue' }, true);
-    const queue = await call('read','read_session',{ ...address, view: 'queue' },true);
-    assert.equal(queue.items[0].id,direct.result.queue_id);
-    assert.deepEqual(queue.capabilities, { read: true, edit: 'inPlace', clear: true, send: 'onIdle', steer: false });
-    const removal = await call('control','queue_action',{ ...address, action:'remove', queue_id:direct.result.queue_id,
-      client_request_id:'agy-fixture-remove' }, true);
-    const trace = await call('internal-read','read_task_diagnostics',{ operation_id:removal.operation_id }, true);
-    assert(trace.traces.flatMap(row => row.events).some(row => row.phase === 'receipt'
-      && row.action === 'queue_action' && row.transport === 'agy:acp' && row.confirmation === 'cancelled'));
-    assert.deepEqual((await call('read','read_session',{ ...address, view: 'queue' },true)).items,[]);
-    const queued = await call('control','submit_task',args,true);
-    assert.equal(queued.result.state,'QUEUED');
-    assert.equal((await call('control','submit_task',args)).task_id,queued.task_id);
-    await call('control','cancel_task',{ task_id:first.task_id,client_request_id:'agy-fixture-cancel' }, true);
-    await until(async () => (await read(first.task_id)).state === 'CANCELLED');
-    let last;
-    const settled = await until(async () => {
-      const result = last = await read(queued.task_id);
-      assert(!['FAILED','UNKNOWN'].includes(result.state), JSON.stringify(result));
-      return result.state === 'COMPLETED' && result;
-    }, 6500).catch(error => { throw Error(error.message + ': ' + JSON.stringify(last)); });
-    assert.equal(settled.thread_id,running.thread_id);
-    assert.equal((await read(first.task_id)).state,'CANCELLED');
-    assert.equal(settled.output,'synthetic reply');
-    assert.equal(agy.sessions.get(running.thread_id).rows.filter(row => row.requestId === queued.task_id).length,1);
-    const receipt = await call('read','operation_status',{ operation_id:queued.operation_id });
-    assert.equal(receipt.state,'QUEUED');
-    assert.equal(receipt.current_task.state,'COMPLETED');
-    const follow = await call('control','submit_task',{ ...args,when:'idle',client_request_id:'agy-fixture-approval',prompt:'permission fixture' });
-    const waiting = await until(async () => {
-      const result = await read(follow.task_id);
-      return result.state === 'WAITING' && result;
-    });
-    assert.equal(waiting.pending.kind,'permission');
-    const approval = await call('control','approve_task',{ task_id:follow.task_id,kind:'permission',
-      request_id:waiting.pending.id,decision:'once',client_request_id:'agy-fixture-permission-once' }, true);
-    assert.equal(approval.result.approval_response.state,'CONFIRMED');
-    await until(async () => (await read(follow.task_id)).state === 'COMPLETED');
-    assert.equal(dispatchCapacity('agy').inUse,0);
-    const originalTimeout = agy.ackMs;
-    agy.ackMs = 30;
-    try {
-      const late = await call('control','submit_task',{ ...args, when:'idle',
-        client_request_id:'agy-fixture-late', prompt:'late fixture' });
-      assert.equal(late.result.state,'UNKNOWN');
-      assert.equal(nativeOperationResult(readOperationRecord, late).unknown_origin.window,'agy_acceptance');
-      const turn = agy.find(agyBinding(peer.id,root,running.thread_id),late.task_id);
-      await turn.completion.promise;
-      const result = await read(late.task_id);
-      assert.equal(result.state,'COMPLETED');
-      assert.equal(result.native_message_id,late.task_id);
-      assert.equal(agy.sessions.get(running.thread_id).rows.filter(row => row.requestId === late.task_id).length,1);
-    } finally { agy.ackMs = originalTimeout; }
-    const sessions = await call('read','list_sessions',{ app:'agy' },true);
-    const row = sessions.sessions.find(item => item.thread_id === running.thread_id);
-    assert.equal(row.transport,'agy:acp');
-    assert.equal(row.window_id,undefined);
-    assert.equal((await call('read','read_session',address,true)).transport,'agy:acp');
-    assert.equal((await call('internal-read','list_dispatch_capacity',{ app:'agy' , detail: true},true)).capacity[0].in_use,0);
-    assert.equal((await call('internal-read','list_task_unknown_sources',{ app:'agy' },true)).total,0);
-    assert.equal((await call('internal-control','reconcile_task',{ task_id:queued.task_id,client_request_id:'agy-fixture-reconcile' },true)).result.state,'COMPLETED');
-    const setting = await call('read','read_session',{ view: 'settings', ...address,kind:'effort' },true);
-    assert.equal(setting.value,'high');
-    const write = await call('control','set_session_setting',{ ...address,kind:'effort',value:'low',
-      client_request_id:'agy-fixture-effort' },true);
-    assert.equal(write.result.value,'low');
-    assert.deepEqual((await call('read','read_session',{ ...address, view: 'actions' },true)).actions,['close']);
-    const directIdle = await call('control','send_message',{ ...address,message:'hold fixture',
-      client_request_id:'agy-fixture-direct-idle' },true);
-    assert.equal(directIdle.state,'ACKNOWLEDGED');
-    const size = () => call('internal-read','list_dispatch_capacity',{ app:'agy' , detail: true},true);
-    assert.equal((await size()).capacity[0].in_use,1);
-    const directTurn = agy.find(agyBinding(peer.id,root,running.thread_id),directIdle.operation_id);
-    agy.cancel(directTurn);
-    await directTurn.completion.promise;
-    assert.equal((await size()).capacity[0].in_use,0);
-    const close = await call('control','manage_session',{ ...address,action:'close',client_request_id:'agy-fixture-close' },true);
-    assert.equal(close.result.action,'close');
-    assert.equal(agy.sessions.has(running.thread_id),false);
-  } finally { stopSignals(); stop?.(); agyQueue.authorize(undefined); agy.close(); }
 });

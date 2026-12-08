@@ -1,4 +1,4 @@
-import { agentDefinitions, taskCatalogAgentIds as apps } from '../../agents/definitions.mjs';
+import { taskCatalogAgentIds as apps } from '../../agents/definitions.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,9 +9,7 @@ import { subscribeTaskEvents } from '../../core/driver.mjs';
 import { allFusionRuns } from '../../fusion/state.mjs';
 import { fusionOutboxEvent, recordFusionOutboundDelivery } from '../../fusion/task-events.mjs';
 import { hasControl, hasRead } from './compact.mjs';
-import { projectRoot, projectScope, taskEventScope, restoreDesktopCallback,
-  pendingOutboundEvents, recordOutboundDelivery, pendingTaskContinuations } from '../../core/mcp.mjs';
-import { taskEventId as eventIdFor } from '../../core/mcp.mjs';
+import { projectRoot, projectScope, taskEventId as eventIdFor } from '../../core/mcp.mjs';
 import { CallbackError, callbackUrl, createWebhookDelivery, webhookSecret } from './webhook.mjs';
 import { WORK_WAKEUP, WAKEUP_RECEIPT } from './work-wakeup.mjs';
 
@@ -77,10 +75,7 @@ function filtersFor(args, name) {
 }
 
 function ownedTaskScopes(device, taskId, identity) {
-  if (identity?.source !== 'fusion') {
-    const mcp = taskEventScope(device, taskId);
-    if (mcp || identity) return mcp ? [mcp] : [];
-  }
+  if (identity && identity.source !== 'fusion') return [];
   return allFusionRuns().filter(run => run.deviceId === device && (!identity || run.id === identity.runId)).flatMap(run =>
     run.tasks.filter(task => task.id === taskId && task.executor !== 'main').flatMap(task => {
       const work = run.works.find(work => work.id === task.workId);
@@ -126,9 +121,8 @@ const capabilities = Object.freeze({ webhook: true, pull: true, ack: true, run_n
 
 export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targetId = computerId,
   file = path.join(DATA_DIR, 'ra-mcp-events.json'), taskScopes = ownedTaskScopes, retry = backoff,
-  restoreDesktopTaskId = process.env.RA_MCP_RESTORE_DESKTOP_CALLBACK_TASK_ID,
-  pendingEvents = pendingOutboundEvents, recordOutbound = recordOutboundDelivery,
-  taskEventPort, continuations = pendingTaskContinuations, fusionRuns = allFusionRuns } = {}) {
+  pendingEvents = () => [], recordOutbound = () => { throw Error('kernel_unavailable'); },
+  taskEventPort, continuations = taskEventPort?.continuations || (() => []), fusionRuns = allFusionRuns } = {}) {
   const subscriptions = new Map();
   const wakeups = new Map();
   let stored;
@@ -150,7 +144,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
   const verifications = new Map(), verifyRates = new Map(), requests = new Map(), active = new Map();
   const pendingOutbound = new Map();
   const pullWaiters = new Map();
-  let timer, closed = false, restorePending = restoreDesktopTaskId;
+  let timer, closed = false;
   const recordDelivery = async (owner, event, subscriptionId, outcome) => {
     if (event.data.source === 'fusion') {
       const run = fusionRuns().find(row => row.id === event.data.run_id && row.deviceId === owner);
@@ -552,17 +546,6 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
   async function recoverDurableEvents(only) {
     try {
       const pending = only ? new Map() : pendingOutbound;
-      if (!only && restorePending && [...subscriptions.values()].some(row => matchesEvent(row, 'task.completed') && live(row)
-          && (!row.filters.app || agentDefinitions[row.filters.app]?.task?.legacyDesktopCallback))) {
-        try {
-          const restored = await restoreDesktopCallback(restorePending, task => [...subscriptions.values()].some(row =>
-            matchesEvent(row, task.name) && live(row) && fits(row, task, checkedProject(task)) && !row.seen.includes(eventIdFor(task))));
-          if (restored) restorePending = null;
-        } catch {
-          restorePending = null;
-          console.warn('[ra-events] original desktop callback unavailable');
-        }
-      }
       for (const task of await (taskEventPort?.pendingEvents || pendingEvents)()) pending.set(eventIdFor(task), task);
       for (const run of fusionRuns()) {
         for (const attempt of run.attempts || []) {
@@ -637,10 +620,10 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       ...(pull && { data: item.event.data }),
       platform_wake: 'not_observable' };
   }
-  function continuationView(row) {
+  async function continuationView(row) {
     if (row.name === WORK_WAKEUP) return [];
     let rows = [];
-    try { rows = continuations(); } catch { return []; }
+    try { rows = await continuations(row.owner.device); } catch { return []; }
     return rows.filter(item => fits(row, item, checkedProject(item)))
       .map(item => ({ source: item.source, task_id: item.task_id, project: item.project,
       thread_id: item.thread_id || '', waiting_reason: item.waiting_reason || '', next_action: item.next_action,
@@ -655,7 +638,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
   // The reference binds the retained event and exact native identity to this subscription.
   const ackReference = (row, item, identity = eventIdentity(item)) =>
     hash(['pull-ack-v1', row.id, item.event.eventId, identity]).slice(0, 32);
-  function pullSnapshot(row, after, limit, includeContinuations) {
+  async function pullSnapshot(row, after, limit, includeContinuations) {
     const pull = isPull(row);
     const entries = [...(row.held || []), ...(row.overflow || [])].filter(item => Number(item.cursor) > after);
     if (pull) entries.sort((a, b) => Number(a.cursor) - Number(b.cursor));
@@ -666,10 +649,10 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       return { id: row.id, cursor: has_more ? page.at(-1).cursor : cursor, has_more, truncated,
         events: page.map(item => ({ event_id: item.event.eventId, cursor: item.cursor, name: item.event.name,
           project: item.project, timestamp: item.event.timestamp, ...item.nativeRefs, ack_ref: ackReference(row, item), data: item.event.data })),
-        ...(includeContinuations && { continuations: continuationView(row) }) };
+        ...(includeContinuations && { continuations: await continuationView(row) }) };
     }
     return { id: row.id, cursor, events: entries.map(item => heldView(item, pull)),
-      continuations: continuationView(row), truncated };
+      continuations: await continuationView(row), truncated };
   }
   async function waitForPull(row, after, wait, authorized, signal, limit, includeContinuations) {
     const deadline = performance.now() + wait;
@@ -682,7 +665,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       await waitForPullChange(row, Math.min(Math.ceil(remaining), row.expiresAt - Date.now()), signal);
     }
   }
-  function retention(method, params, owner, authorized, signal, fromTool) {
+  async function retention(method, params, owner, authorized, signal, fromTool) {
     const row = ownedSubscription(method, params, owner);
     const pull = isPull(row);
     if (method === 'events/status') {
@@ -695,7 +678,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
           : [...(row.held || []), ...(row.overflow || []), ...(row.acceptedEvidence || [])].filter(item => item.handledAt).length,
         ...(pull && { mode: 'pull' }),
         lastFailure: last ? { reason: last.reason, cursor: last.cursor, at: new Date(last.at).toISOString() } : null,
-        retentionExhausted: row.retentionExhausted || null, continuations: continuationView(row), capabilities };
+        retentionExhausted: row.retentionExhausted || null, continuations: await continuationView(row), capabilities };
     }
     if (method === 'events/pull') {
       if (params.cursor != null && (typeof params.cursor !== 'string' || !/^[0-9]{1,15}$/.test(params.cursor))) invalid();

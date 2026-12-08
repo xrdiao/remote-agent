@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { commitRustJournal } from './rust-journal-commit.mjs';
-import { currentCoreDatabase } from './database.mjs';
 import { DATA_DIR } from '../../lib/auth.mjs';
 import { IS_WIN } from '../../lib/platform.mjs';
 import { confirmedFusionClose } from '../fusion/provider-contract.mjs';
@@ -139,18 +138,7 @@ export class FusionStore {
       for (const { id, detail } of issues) report(this.file, new Error(detail), { runId: id });
       return owners;
     }
-    const db = this.file === sourceFile ? currentCoreDatabase() : null;
-    if (!db) return this.loadLegacy(report);
-    const owners = Object.create(null);
-    for (const { key, value } of db.statement("SELECT key, value FROM core_metadata WHERE key LIKE 'fusion_owner:%'").all())
-      owners[key.slice('fusion_owner:'.length)] = { current: value, runs: [] };
-    for (const { payload } of db.statement('SELECT payload FROM fusion_runs ORDER BY rowid').all()) {
-      const run = JSON.parse(payload);
-      validateRun(run, run.deviceId);
-      (owners[run.deviceId] ||= { current: '', runs: [] }).runs.push(run);
-    }
-    for (const { id, detail } of db.issues('fusion')) report(this.file, new Error(detail), { runId: id });
-    return owners;
+    return this.loadLegacy(report);
   }
 
   loadLegacy(report) {
@@ -217,13 +205,6 @@ export class FusionStore {
       }));
       journal.tail = journal.tail.then(() => commitRustFusionRun(journal.runtime, run, current, seats));
       return journal.tail;
-    }
-    const db = this.file === sourceFile ? currentCoreDatabase() : null;
-    if (db) {
-      validateRun(run, run.deviceId);
-      if (db.statement("SELECT 1 FROM import_issues WHERE kind = 'fusion' AND id = ?").get(run.id))
-        throw Error('fusion_run_import_unconfirmed');
-      return db.transaction(() => storeFusionRun(db, this, run, current));
     }
     const file = this.runFile(run.deviceId, run.id);
     if (this.unreadable.has(file)) throw new Error('Fusion 分片无法读取，已保留原始文件');

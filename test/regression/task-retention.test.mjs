@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { archiveUnknownFile, dayMs, eligibleUnknown, sha256, unknownArchivePath } from '../../server/core/legacy-task-retention.mjs';
-import { createTaskStore } from '../../server/core/task-store.mjs';
+import { dayMs, eligibleUnknown } from '../../server/core/legacy-task-retention.mjs';
+import { storedTaskView } from '../../server/core/task-projection.mjs';
+import { createFixture } from '../contract/rust-fixture.mjs';
 import { runtimes, voiceRetentionStats } from '../../server/voice/service.mjs';
 
 const now = Date.now();
@@ -21,46 +21,32 @@ test('UNKNOWN eligibility respects age, excess rank and pending evidence', () =>
     { cancel_requested: true }, { outbound_events: [{ deliveries: {} }] }]) assert(!eligibleUnknown(row(field), now));
 });
 
-test('old UNKNOWN is preserved byte for byte and excluded from hot or pending rows', () => {
-  const root = fs.mkdtempSync(path.join(process.env.RA_MCP_TEST_ROOT, 'task-archive-'));
-  const task = row();
-  const file = path.join(root, task.task_id + '.json');
-  const data = JSON.stringify(task, null, 2);
-  fs.writeFileSync(file, data);
-  assert(archiveUnknownFile(root, task.task_id, sha256(data), now, 0));
-  assert(!fs.existsSync(file));
-  assert.equal(fs.readFileSync(unknownArchivePath(root, task.task_id), 'utf8'), data);
-  assert.equal(archiveUnknownFile(root, task.task_id, sha256(data), now, 0), false);
-  const store = createTaskStore(root, { attentionFor: () => assert.fail('archive does not enter outbox'),
-    resolveScope: value => value });
-  assert.deepEqual(store.lookup(task.task_id), { row: task, archived: true });
-  assert.deepEqual(store.retentionStats(task.device), { hot_records: 0, hot_unknown: 0, archived_unknown: 1 });
-  assert.equal(store.retentionStats('other').archived_unknown, 0);
-  assert.deepEqual(store.activeRows(), []);
-  assert.deepEqual(store.pendingRows(), []);
-  assert.deepEqual(store.list(task.device).rows, []);
-  assert(store.nativeMessageClaimed(row(), task.native_message_id));
-  assert.throws(() => store.write(task, false), /task_archived_read_only/);
-  assert.throws(() => store.write(task, true), /task_archived_read_only/);
-});
-
 test('task entry points can read the original ID without touching native state and enforce ownership', async () => {
-  const { getStoredTask, refreshTask, reconcileTaskOccupancy } = await import('../../server/core/tasks.mjs');
-  const root = path.join(process.env.RA_MCP_TEST_ROOT, '.agent-remote', 'ra-mcp-tasks-v1');
-  const task = row();
-  const target = unknownArchivePath(root, task.task_id);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, JSON.stringify(task));
-  const owner = { id: task.device };
-  const result = await refreshTask(owner, task.task_id, () => assert.fail('must not call native'));
-  assert.equal(result.archived, true);
-  assert.equal(result.state, 'UNKNOWN');
-  assert.equal(result.state_source, 'task_archive');
-  assert.equal(result.fresh, false);
-  assert.equal(result.native_message_id, task.native_message_id);
-  assert.equal(getStoredTask(owner, task.task_id).task_id, task.task_id);
-  assert.throws(() => getStoredTask({ id: 'other' }, task.task_id), /task_not_found/);
-  await assert.rejects(reconcileTaskOccupancy(owner, task.task_id, { manual: true }), /task_archived_read_only/);
+  let observed = 0;
+  const fixture = await createFixture({ transport: 'stdio', fixtureHome: process.env.RA_MCP_TEST_ROOT, driverRequest() {
+    observed++;
+    assert.fail('must not call native');
+  } });
+  try {
+    const { archived: task_id } = fixture.tasks;
+    const { task } = await fixture.call('get_task', { task_id, mcp_v3: true });
+    const result = storedTaskView(task, task.archived);
+    assert.equal(result.archived, true);
+    assert.equal(result.state, 'UNKNOWN');
+    assert.equal(result.state_source, 'task_archive');
+    assert.equal(result.fresh, false);
+    assert.equal(result.native_message_id, 'archived-native-message');
+    assert.equal(result.task_id, task_id);
+    await assert.rejects(fixture.call('get_task', { task_id,
+      authority: { principal_id: 'mcp', device_id: 'other', computer_id: 'fixture',
+        authorization_ref: 'fixture', action: 'get_task' } }), /task_not_found/);
+    await assert.rejects(fixture.call('reconcile', { task_id, client_request_id: 'read-only-archive' }), /task_archived_read_only/);
+    assert.equal(observed, 0);
+    assert(!(await fixture.call('delivery_active_tasks')).some(row => row.id === task_id));
+    assert(!(await fixture.call('delivery_list', { pending: true })).events.some(row => row.taskId === task_id));
+    assert(!(await fixture.call('list_tasks', { state: 'UNCONFIRMED' })).tasks.some(row => row.task_id === task_id));
+    assert.equal(await fixture.legacyUnchanged(), true);
+  } finally { await fixture.close(); }
 });
 
 test('retention statistics read present voice workers without waking them', () => {

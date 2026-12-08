@@ -9,12 +9,14 @@ import { connectRustCore, connectRustStdio } from './rust-client.mjs';
 import { expectedRustBuild } from '../../lib/rust-provenance.mjs';
 import { listenRustDriverHost, rustDriverHandler } from './rust-driver-host.mjs';
 import { IS_WIN } from '../../lib/platform.mjs';
+import { timing } from '../task-timing.mjs';
 
 const exec = promisify(execFile);
 const sourceRoot = fileURLToPath(new URL('../../', import.meta.url));
 const restartDelay = 200;
 const linkTimeout = 750;
 const maxIdleClients = 4;
+const writerBusyExit = 73;
 
 function unavailable(retry = 'same_request') {
   return Object.assign(Error('kernel_unavailable'), { code: 'kernel_unavailable', retry });
@@ -26,7 +28,10 @@ function checkCommit(expected, actual) {
     + (/^[0-9a-f]{40,64}$/.test(actual || '') ? actual : '(missing or invalid)')), { code: 'rust_core_build_commit_mismatch' });
 }
 
-export async function startRustExecutionCore(dataDir, { binary, capacity = 3, authorizeDispatch, transport = IS_WIN ? 'stdio' : 'socket' } = {}) {
+export async function startRustExecutionCore(dataDir, {
+  binary = path.join(sourceRoot, 'bin', IS_WIN ? 'ra-core.exe' : 'ra-core'),
+  capacity = 3, authorizeDispatch, transport = IS_WIN ? 'stdio' : 'socket',
+} = {}) {
   if (!['stdio', 'socket'].includes(transport) || IS_WIN && transport !== 'stdio') throw Error('rust_core_invalid_transport');
   const stdio = transport === 'stdio';
   if (!path.isAbsolute(binary || '')) throw Error('rust_core_binary_required');
@@ -40,15 +45,19 @@ export async function startRustExecutionCore(dataDir, { binary, capacity = 3, au
   checkCommit(expectedCommit, version);
   prepareRustCoreDatabase(dataDir);
 
-  const socketDir = stdio ? null : await fs.mkdtemp(path.join(dataDir, '.core-'));
+  const socketPrefix = path.join(dataDir, '.core-');
+  // Preserve private sockets for data directories that exceed sockaddr_un.
+  const shortPrefix = Buffer.byteLength(socketPrefix + 'XXXXXX/d.sock') < 104 ? socketPrefix : '/tmp/ra-core-';
+  const socketDir = stdio ? null : await fs.mkdtemp(shortPrefix);
   const socket = socketDir && path.join(socketDir, 'r.sock');
   const driverSocket = socketDir && path.join(socketDir, 'd.sock');
   const args = ['--database', path.join(dataDir, 'core.sqlite'), '--capacity', String(capacity),
-    '--expected-build-commit', expectedCommit, ...(stdio ? ['--transport', 'stdio']
-      : ['--socket', socket, '--driver-socket', driverSocket])];
+    '--expected-build-commit', expectedCommit, '--driver-phase-fences', 'required',
+    '--cancel-confirmation-ms', String(timing('cancel_confirmation')), ...(stdio ? ['--transport', 'stdio']
+      : ['--socket', socket, '--driver-socket', driverSocket, '--parent-pid', String(process.pid)])];
   const clients = new Set();
   const idle = [];
-  let driver, child, exited, restartTimer, closed = false, closing, pageReader, pipe;
+  let driver, child, exited, restartTimer, closed = false, closing, pageReader, pipe, startupError;
 
   function launch() {
     if (closed) return;
@@ -80,7 +89,9 @@ export async function startRustExecutionCore(dataDir, { binary, capacity = 3, au
         void pageReader.connection.then(client => client.close(), () => {});
         pageReader = undefined;
       }
-      if (!closed) {
+      if (!closed && code === writerBusyExit) {
+        startupError = Object.assign(Error('kernel_data_directory_already_in_use'), { code: 'kernel_data_directory_already_in_use' });
+      } else if (!closed) {
         console.error('[rust-core] restarting', signal || code);
         restartTimer = setTimeout(launch, restartDelay);
       }
@@ -189,6 +200,7 @@ export async function startRustExecutionCore(dataDir, { binary, capacity = 3, au
     launch();
     const until = Date.now() + 5000;
     while (Date.now() < until) {
+      if (startupError) throw startupError;
       const hello = await request('hello').catch(error => {
         if (error.code === 'rust_core_build_commit_mismatch' || error.message === 'rust_core_release_manifest_mismatch') throw error;
         return null;

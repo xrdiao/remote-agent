@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { coreDatabaseImported, openCoreDatabase } from './database.mjs';
+import { coreDatabaseImported, LegacyCoreImportDatabase } from './legacy-import-database.mjs';
 import { bindingIdPattern, diskRecord, legacyTaskDirectory, operationIdPattern, pathFor,
   recordDirectory, storageRoot, taskIdPattern } from './ledger.mjs';
 import { readLegacyArchivedOperationRecord, readLegacyClientRequestBinding } from './operation-archive.mjs';
@@ -62,7 +62,7 @@ export function importLegacyLedger(db, directory) {
         typeof row.project !== 'string' || !taskAgentIds.includes(row.app) || !taskStates.has(row.state) ||
         source === archived && row.state !== 'UNKNOWN') throw Error('invalid_legacy_record');
     return row;
-  }, (id, row, source) => db.putTask(id, row, { create: true, archived: source === archived }));
+  }, (id, row, source) => db.putTask(id, row, { archived: source === archived }));
 
   for (const [kind, pattern, ext, archive] of [
     ['operation', operationIdPattern, '.json', 'ra-mcp-operations-archive-v1'],
@@ -87,7 +87,7 @@ export function importLegacyLedger(db, directory) {
   db.setMetadata('legacy_ledger_v1', JSON.stringify({ imported_at: Date.now(), generation: root ? path.basename(root) : null }));
 }
 
-export const startCoreDatabase = directory => openCoreDatabase(directory, db => {
+const startCoreDatabase = directory => new LegacyCoreImportDatabase(directory, db => {
   importLegacyLedger(db, directory);
   importFusionStore(db, directory);
   importPeerNativeJournal(db, directory);

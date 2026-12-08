@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
-import { archiveUnknownFile, dayMs, eligibleUnknown, readTaskRows, sha256, UNKNOWN_ARCHIVE, unknownPolicy } from './legacy-task-retention.mjs';
+import { dayMs, eligibleUnknown, readTaskRows, sha256, UNKNOWN_ARCHIVE, unknownPolicy } from './legacy-task-retention.mjs';
 
 const source = fileURLToPath(new URL('../../', import.meta.url));
 const retentionScript = 'scripts/data-retention.mjs';
@@ -219,8 +219,7 @@ export async function runRetentionCli() {
     'dry-run': { type: 'boolean' }, data: { type: 'string', default: path.join(os.homedir(), '.agent-remote') },
     shots: { type: 'string' },
     'docs-root': { type: 'string', default: source }, output: { type: 'string' }, 'verify-assets': { type: 'boolean' },
-    'archive-unknown': { type: 'string' }, confirm: { type: 'string' }, 'relay-unit': { type: 'string' },
-    'relay-source': { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) {
     console.log('Usage: node ' + retentionScript + ' --dry-run --shots DIR [--output NEW_PRIVATE_DIR] [--verify-assets]');
@@ -228,55 +227,7 @@ export async function runRetentionCli() {
   }
   if (!values.shots?.trim()) throw Error('explicit --shots is required');
   const data = path.resolve(values.data), shots = path.resolve(values.shots), docsRoot = path.resolve(values['docs-root']);
-  if (values['archive-unknown'] && !values['dry-run']) {
-    const bytes = fs.readFileSync(values['archive-unknown']);
-    const reviewed = JSON.parse(bytes);
-    if (reviewed.version !== 1 || sha256(bytes) !== values.confirm || reviewed.roots?.data !== data
-        || reviewed.roots?.shots !== shots || path.resolve(reviewed.docsRoot) !== docsRoot)
-      throw Error('reviewed archive plan or digest does not match');
-    const wanted = reviewed.tasks?.candidates;
-    if (!Array.isArray(wanted) || !wanted.length) { console.log('no reviewed UNKNOWN candidates'); return; }
-    const unit = values['relay-unit'], relay = values['relay-source'];
-    if (!/^[\w.-]+\.service$/.test(unit || '') || !relay
-        || ['server/core/task-store.mjs', 'server/integrations/ra-mcp/task-store.mjs'].every(file =>
-          !fs.statSync(path.join(relay, file), { throwIfNoEntry: false })?.isFile() ||
-          !fs.readFileSync(path.join(relay, file), 'utf8').includes('unknownArchivePath')))
-      throw Error('the deployed relay must support read-only task archives');
-    const state = () => execFileSync('systemctl', ['--user', 'show', unit, '-p', 'LoadState', '-p', 'ActiveState', '-p', 'WorkingDirectory'],
-      { encoding: 'utf8', timeout: 5000 });
-    const assertOffline = () => {
-      const lines = state().split('\n');
-      if (!lines.includes('LoadState=loaded') || !lines.includes('ActiveState=inactive')
-          || !lines.includes('WorkingDirectory=' + fs.realpathSync(relay)))
-        throw Error('archive requires the specified relay service to be inactive');
-    };
-    withoutLinks(data);
-    const assertLegacyWriter = () => {
-      if (fs.existsSync(path.join(data, 'core.sqlite'))) throw Error('the JSON task ledger is read-only');
-      let gate;
-      try { gate = JSON.parse(fs.readFileSync(path.join(data, 'kernel-cutover-v1.json'), 'utf8')); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; }
-      if (gate?.storage_generation || gate?.storage_frozen) throw Error('the legacy task directory is retired');
-    };
-    assertOffline();
-    assertLegacyWriter();
-    withoutLinks(path.join(data, ledger));
-    const now = Date.now();
-    const eligible = new Map(unknownCandidates(data, readDocs(new Set([docsRoot, path.dirname(shots)])), now)
-      .candidates.map(row => [row.task_id, row]));
-    for (const row of wanted) {
-      const fresh = eligible.get(row.task_id);
-      if (fresh?.sha256 !== row.sha256) throw Error('archive candidates changed; rerun dry-run');
-    }
-    for (const row of wanted) {
-      assertOffline();
-      assertLegacyWriter();
-      if (archiveUnknownFile(path.join(data, ledger), row.task_id, row.sha256, now, eligible.get(row.task_id).rank))
-        console.log('ARCHIVED', row.task_id);
-    }
-    return;
-  }
-  if (!values['dry-run'] || values['archive-unknown']) throw Error('explicit --dry-run is required');
+  if (!values['dry-run']) throw Error('explicit --dry-run is required');
   const report = await planRetention({ data, shots, docsRoot, verify: values['verify-assets'] });
   const result = JSON.stringify(report, null, 2) + '\n';
   if (values.output) {

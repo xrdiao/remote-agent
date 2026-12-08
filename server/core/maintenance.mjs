@@ -42,7 +42,11 @@ export function readFusionAcceptanceRecord(directory, shard) {
   if (!/^[a-f0-9]{64}\.json$/.test(shard)) throw Error('invalid_fusion_shard_id');
   const file = path.join(directory, 'core.sqlite');
   if (fs.existsSync(file)) return withReadOnlyDatabase(file, db => {
-    const row = db.prepare('SELECT payload FROM fusion_runs WHERE id = ?').get(shard.slice(0, -5));
+    const key = shard.slice(0, -5);
+    const hasDocuments = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='documents'").get();
+    const row = hasDocuments
+      ? db.prepare("SELECT payload FROM documents WHERE collection='workbench-v2' AND key=?").get(key)
+      : db.prepare('SELECT payload FROM fusion_runs WHERE id = ?').get(key);
     if (!row) throw Error('fusion_run_not_found');
     return JSON.parse(row.payload);
   });

@@ -161,7 +161,7 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
     },
     createSession({ binding }, context) {
       return driver.session.createSession(binding, {
-        beforeCreate() { forWrite(binding, context)(); context.auth?.beforeCreate?.(); },
+        beforeCreate() { forWrite(binding, context)(); return context.auth?.beforeCreate?.(); },
         onCreated(exact) { return context.auth?.onCreated?.({ window_id: exact.windowId, thread_id: exact.threadId, transport: DEVIN_ACP }); },
       });
     },

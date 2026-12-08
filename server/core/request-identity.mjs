@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { getRequestKey, createRequestKey } from './operation-archive.mjs';
 import { rustHostJournal } from './rust-host-journal.mjs';
-import { taskWrites } from '../integrations/ra-mcp/result-view.mjs';
 
 const taskActions = new Set(['create_task', 'submit_task']);
 
@@ -42,7 +41,7 @@ export function reserveRequestId(access, action, clientRequestId, args, options)
   try { return binding(); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   try {
-    createRequestKey(target, record, taskWrites.has(action));
+    createRequestKey(target, record);
   } catch (error) {
     if (error.code === 'EEXIST') return binding();
     throw error;

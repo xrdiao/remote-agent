@@ -19,12 +19,18 @@ if [[ ${#suites[@]} -eq 0 ]]; then
   exit 1
 fi
 
+core_bin=$(realpath -m -- "${RA_RUST_CORE_BIN:-$repo/bin/ra-core}")
+if [[ ! -x $core_bin ]]; then
+  printf "Missing executable Rust core at %s. Build ra-core or set RA_RUST_CORE_BIN.\\n" "$core_bin" >&2
+  exit 1
+fi
+
 out="$here/.out"; rm -rf "$out"; mkdir -p "$out"
 sdk=$(ls "$repo"/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs 2>/dev/null | head -1)
 total_pass=0; total_fail=0; failed=()
 for f in "${suites[@]}"; do
   name=$(basename "$f" .test.mjs)
-  h=$(mktemp -d "$here/.test-XXXXXXXX")
+  h=$(mktemp -d "$here/.test-XXXXXXXX") || exit 1
   mkdir -p "$h/claude-config/sessions"
   printf '%s\n' '#!/bin/sh' 'test "$#" -eq 2 && test "$1" = agents && test "$2" = --json || exit 126' "echo \"error: unknown option '--json'\" >&2" 'exit 1' > "$h/protected-claude"; chmod 755 "$h/protected-claude"
   guard=(--import "$here/fixture-guard.mjs"); args=("$repo"); extra=()
@@ -36,8 +42,8 @@ for f in "${suites[@]}"; do
   env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$h" USERPROFILE="$h" TMPDIR="$h" \
     CANDIDATE="$repo" RA_QA_CANDIDATE="$repo" CURSOR_QA_CANDIDATE="$repo" RA_QA_FIXTURE_ROOT="$here" RA_MCP_TEST_ROOT="$h" \
     CLAUDE_CONFIG_DIR="$h/claude-config" RA_CLAUDE_BIN="$h/protected-claude" SDK_ENTRY="$sdk" RA_CLAUDE_SDK_ENTRY="$sdk" \
-    "${extra[@]}" \
-    timeout 300 "$node_bin" "${guard[@]}" "$f" "${args[@]}" > "$out/$name.tap" 2>&1
+    RA_RUST_CORE_BIN="$core_bin" "${extra[@]}" \
+    timeout -k 5 300 "$node_bin" "${guard[@]}" "$f" "${args[@]}" > "$out/$name.tap" 2>&1
   rc=$?
   p=$(awk '/^# pass /{print $3}' "$out/$name.tap" | tail -1); x=$(awk '/^# fail /{print $3}' "$out/$name.tap" | tail -1)
   p=${p:-0}; x=${x:-0}; [[ $rc -ne 0 && $x -eq 0 ]] && x=1

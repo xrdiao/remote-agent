@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import WebSocket from 'ws';
 
 const home = homedir();
@@ -29,7 +30,7 @@ const device = listDevices()[0] ?? addDevice('isolated transfer test', {
   publicKey: generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'),
 }).device;
 const bindingPath = localHubBindingPath(DATA_DIR);
-let adapter, directServer, receiptMcp, receiptDevice, guardDispatch, gate, packetGate, dropSubmitResponse, control = true;
+let adapter, directServer, receiptMcp, receiptDevice, gate, packetGate, dropSubmitResponse, control = true;
 const getReceiptTickets = () => receiptMcp?.auth.receiptTickets;
 const keys = fs.existsSync(bindingPath) ? JSON.parse(fs.readFileSync(bindingPath, 'utf8')) : hubKeyPair();
 const authorized = () => control;
@@ -73,8 +74,24 @@ const pairedHub = {
   },
 };
 
+let core, taskPort, startingCore;
+function ensureCore() {
+  if (lite) return;
+  return startingCore ??= (async () => {
+    const { openRustExecutionCore } = await import('../../../server/core/lifecycle.mjs');
+    const { createRustHubAuthority, createRustMcpTaskPort } = await import('../../../server/core/mcp.mjs');
+    const hub = createRustHubAuthority();
+    core = await openRustExecutionCore(DATA_DIR, { binary: process.env.RA_RUST_CORE_BIN, transport: 'stdio',
+      authorizeDispatch: authority => authority.authorization_ref === 'mcp-oauth'
+        ? receiptMcp?.auth.canDispatch({ device: authority.device_id, client: authority.principal_id }) === true
+        : hub.permits(authority) });
+    taskPort = createRustMcpTaskPort(core, computerId, hub);
+  })();
+}
+
 const handlers = {
   async receiptListen() {
+    await ensureCore();
     const server = createServer((req, res) => receiptMcp.handle(req, res, new URL(req.url, origin)));
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const origin = 'http://127.0.0.1:' + server.address().port;
@@ -92,28 +109,34 @@ const handlers = {
       ],
     }), { mode: 0o600 });
     const { createMcpHttpServer } = await import('../../../server/integrations/ra-mcp/http-server.mjs');
-    receiptMcp = createMcpHttpServer(origin, { getPairedHub: () => pairedHub,
+    receiptMcp = createMcpHttpServer(origin, { getPairedHub: () => pairedHub, taskPort,
       ...(lite && { definitions: lite.linuxLiteToolSurface, dispatch: profile.mcp }) });
-    if (!lite) {
-      const { fusionState } = await import('../../../server/fusion/state.mjs');
-      fusionState.initialize();
-      const { initializeDurableTaskDispatch } = await import('../../../server/core/operations.mjs');
-      guardDispatch?.();
-      guardDispatch = initializeDurableTaskDispatch(receiptMcp.auth.canDispatch);
-    }
     return { origin, token };
   },
   async stagedCancelFixture() {
-    const { createTask } = await import('../../../server/core/tasks.mjs');
-    const create = owner => createTask(owner, { app: 'opencode', project_path: path.join(home, 'workspace'),
-      prompt: 'Isolated staged cancellation task' }).task_id;
-    return { task: create(receiptDevice), sibling: create(receiptDevice), foreign: create(device) };
+    await ensureCore();
+    const database = new DatabaseSync(path.join(DATA_DIR, 'core.sqlite'));
+    try {
+      database.exec('PRAGMA busy_timeout=1000');
+      const insert = database.prepare('INSERT INTO tasks VALUES (?,?,?,?,?,?)');
+      const create = owner => {
+        const task_id = randomUUID(), at = Date.now();
+        const project = path.join(home, 'workspace');
+        insert.run(task_id, owner.id, 'opencode', 'QUEUED', 0, JSON.stringify({
+          task_id, device: owner.id, app: 'opencode', state: 'QUEUED', project,
+          project_scope: project, prompt: 'Isolated staged cancellation task', created: at, updated: at,
+        }));
+        return task_id;
+      };
+      return { task: create(receiptDevice), sibling: create(receiptDevice), foreign: create(device) };
+    } finally { database.close(); }
   },
   revokeReceiptOwner() { removeDevice(receiptDevice.id); },
   async directListen() {
+    await ensureCore();
     directServer ??= createServer((req, res) => profile
       ? receivePeerAgent(req, res, { dispatch: profile.peer, getReceiptTickets })
-      : handleApi(req, res, new URL(req.url, 'http://127.0.0.1').pathname, undefined, undefined, undefined, getReceiptTickets));
+      : handleApi(req, res, new URL(req.url, 'http://127.0.0.1').pathname, undefined, undefined, undefined, getReceiptTickets, taskPort));
     await new Promise(resolve => directServer.listen(0, '127.0.0.1', resolve));
     return { id: computerId(), address: 'http://127.0.0.1:' + directServer.address().port, fingerprint: peerFingerprint() };
   },
@@ -123,7 +146,7 @@ const handlers = {
   },
   directInvoke: async ({ tool, ...envelope }) => JSON.parse((await (profile?.mcp ?? dispatchCompact)({
     device, scope: 'ra:read ra:control', client: 'isolated-direct-peer-client',
-  }, tool, envelope, { pairedHub: agentPeerTransport(), ...(lite && { describedTools: lite.linuxLiteToolSurface }) })).content[0].text),
+  }, tool, envelope, { taskPort, pairedHub: agentPeerTransport(), ...(lite && { describedTools: lite.linuxLiteToolSurface }) })).content[0].text),
   async ticketFallback({ computer_id, params, hubError }) {
     let hubCalls = 0;
     const transport = agentPeerTransport({
@@ -150,13 +173,14 @@ const handlers = {
     return { hubCalls, result: JSON.parse(packet.content[0].text) };
   },
   directRevoke: revokeWorkspacePeer,
-  connect({ issuer, hubKey, certificate }) {
+  async connect({ issuer, hubKey, certificate }) {
+    await ensureCore();
     if (!fs.existsSync(bindingPath)) {
       fs.mkdirSync(path.dirname(bindingPath), { recursive: true, mode: 0o700 });
       fs.writeFileSync(bindingPath, JSON.stringify({ ...keys, url: issuer.replace('https:', 'wss:') + '/adapter',
         deviceId: device.id, control: true, hubKey }), { mode: 0o600 });
     }
-    adapter = createPairedHubAdapter({ tls: { ca: certificate }, getReceiptTickets,
+    adapter = createPairedHubAdapter({ tls: { ca: certificate }, getReceiptTickets, taskPort,
       ...(lite && { dispatch: profile.peer, tools: lite.linuxLiteHubCapabilities }) });
   },
   directory: () => adapter.describe(device),
@@ -189,5 +213,5 @@ process.on('message', async ({ seq, method, args }) => {
   try { process.send({ seq, value: await handlers[method](args) }); }
   catch (error) { process.send({ seq, error: error.message }); }
 });
-process.on('disconnect', () => { adapter?.close(); process.exit(0); });
+process.on('disconnect', async () => { adapter?.close(); await core?.close(); process.exit(0); });
 process.send({ event: 'identity', id: computerId(), publicKey: keys.publicKey });

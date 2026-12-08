@@ -2,10 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { publishLedgerRecord, writeLedgerFile } from '../integrations/ra-mcp/ledger-file.mjs';
 
-import { currentCoreDatabase } from './database.mjs';
-import { assertTaskTransition } from './task-state.mjs';
 
 export const ledgerDirectory = path.join(homedir(), '.agent-remote');
 export const legacyTaskDirectory = process.env.RA_MCP_TASKS_DIR || path.join(ledgerDirectory, 'ra-mcp-tasks-v1');
@@ -55,37 +52,6 @@ export function diskRecord(file) {
   try { bytes = fs.readFileSync(file); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   return { row: JSON.parse(bytes), revision: digest(bytes) };
-}
-
-export function writeTaskBinding(id, row) {
-  const db = currentCoreDatabase();
-  if (db) return db.putRequestKey(id, row);
-  const root = storageRoot();
-  publishLedgerRecord(pathFor('binding', id, root), { ...row, ...(root && { owner: 'kernel' }) }, true);
-}
-
-export function writeTaskRecord(id, row, create) {
-  const db = currentCoreDatabase();
-  const root = db ? undefined : storageRoot();
-  const file = db ? undefined : pathFor('task', id, root);
-  const previous = create ? undefined : (db ? db.task(id) : diskRecord(file))?.row;
-  if (!create && !previous) throw Error('ledger_record_missing');
-  if (previous && ['task_id', 'device', 'prompt', 'project', 'app', 'operation_id'].some(key => previous[key] !== row[key]))
-    throw Error('ledger_identity_changed');
-  assertTaskTransition(previous, row);
-  if (create && (db || root) && row.operation_id) {
-    const parent = db ? db.operation(row.operation_id) : diskRecord(pathFor('operation', row.operation_id, root))?.row;
-    if (!parent || parent.device !== row.device || parent.task_id !== id || parent.hash !== row.operation_input_sha256)
-      throw Error('kernel_task_operation_missing');
-  }
-  if (db) return db.putTask(id, row, { create });
-  const fence = row.dispatch_boundary, prior = previous?.dispatch_boundary;
-  const durable = create || ['creating', 'submitting'].includes(fence?.phase)
-    && (fence.phase !== prior?.phase || fence.message_id !== prior?.message_id);
-  // Keep the old record layout so code-only rollback can reopen the same store.
-  const value = create && root ? { ...row, owner: 'kernel' } : row;
-  if (durable) publishLedgerRecord(file, value, create);
-  else writeLedgerFile(file, value);
 }
 
 export function listLedger(kind, root = storageRoot()) {

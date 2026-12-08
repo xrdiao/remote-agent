@@ -23,11 +23,11 @@ Windows DXR 于 2026-12-08 20:51:20（UTC+8）切版。二进制为 `%LOCALAPPDA
 ## 退役候选进度
 
 - Node 常规执行已由 Rust IPC 接管。Node SQLite 写入口收敛到一次性旧账本导入。保留 HTTP/WS、OAuth、MCP v3、同源 PWA、原生 Driver Host 和只读维护工具。
+- 开发分支已移除 JS 任务写内核、旧调度器和离线归档写入口。MCP 任务写入与回执由 Rust 处理，Node 保留宿主操作和协议投影。旧热账本与归档只参与读取或一次性导入。
+- 已将重启、历史回执、跨机传输和任务分页夹具接到 Rust，旧 JS 专用回归从现行测试入口清理。正式服务版本见上表。
 - 已取消 Fusion 对旧 `fusion_runs` 的运行期双写。回退至 `8477ff1d` 之前按下方指引重建一次兼容投影。
-- 当前回归仍有 JS 状态机夹具。最近一轮完整回归 879 PASS / 1 FAIL，失败项 `runtime-restart` 仍直接调用原 JS SQLite 写入口。其发送、在途恢复、排队补位、取消和审批断言应迁移到 Rust 并逐项保持，完成后再删除剩余 JS 状态机。
 - 隔离候选 `ae4ab280e7eb5239af990900420bf4e50164781e` 已通过静态检查、162 项 Rust 契约与专项、Cargo 2 项（含 SQLite 事务中途 SIGKILL）、Windows x64 交叉编译，以及无 Git 发行包的常规与 Linux Lite 启动。Unix socket 和继承 stdio 的 148 项契约观测一致。证据位于 `_shots/core-unify/retire-js/resume/latest-fixed/`。
 - 归档副本演练了新 Rust、`8477ff1d` 回退、再次升级。Fusion 最新修订完整，原 22 条 UNKNOWN Task 与 32 条 UNKNOWN Operation 的记录内容逐字节一致。上表记录本次灰度实际版本。
-- 剩余 JS 写路径包括 `server/core/tasks.mjs`、`operations.mjs`、`task-store.mjs` 中的旧运行与夹具依赖。JS 写内核完整退役的剩余工作是迁移这些回归夹具，保留原断言并通过全部门禁。
 
 ## 归档与回退
 

@@ -254,8 +254,8 @@ const readsInFlight = new Map();
 const waitingByDevice = new Map();
 let waiterCount = 0;
 
-async function pollTask(access, args, ms, signal, authorized, readTask) {
-  const key = access.device.id + '\0' + (readTask ? 'rust\0' : '') + args.task_id;
+async function pollTask(access, args, ms, signal, authorized, readTask, readStoredTask) {
+  const key = access.device.id + '\0' + args.task_id;
   const count = waitingByDevice.get(access.device.id) || 0;
   if (count >= 4 || waiterCount >= 24) fail('task_poll_busy');
   waitingByDevice.set(access.device.id, count + 1);
@@ -268,10 +268,6 @@ async function pollTask(access, args, ms, signal, authorized, readTask) {
     if (!authorized()) fail('device_pairing_revoked');
   };
   try {
-    if (!readTask) {
-      const { runTool } = await import('../../core/mcp.mjs');
-      readTask = () => runTool(access.device, access.scope, 'get_task', args);
-    }
     let snapshot;
     while (true) {
       recheck();
@@ -299,8 +295,7 @@ async function pollTask(access, args, ms, signal, authorized, readTask) {
       await delay(Math.max(0, Math.min(timing('task_long_poll_read'), deadline - performance.now())), null, { signal: stop });
     }
     recheck();
-    const { getStoredTask } = await import('../../core/mcp.mjs');
-    return { ...(snapshot || getStoredTask(access.device, args.task_id)),
+    return { ...(snapshot || await readStoredTask()),
       timed_out: true, ...(snapshot ? {} : { fresh: false }) };
   } finally {
     controller.abort();
@@ -662,9 +657,8 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
         if (!hasControl(access.scope)) fail('scope_required');
         let workspace_path;
         if (params.issue_cancel_ticket) {
-          const task = taskPort?.handles(params.action)
-            ? await taskPort.taskRow(access, params.task_id, { signal, authorized })
-            : (await loadTools()).taskLedgerRecord(access.device, params.task_id);
+          if (!taskPort?.handles(params.action)) fail('kernel_unavailable');
+          const task = await taskPort.taskRow(access, params.task_id, { signal, authorized });
           if (!workspaceAllowsSession({ workspace: task.project })) fail('task_not_found');
           workspace_path = task.project;
           if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
@@ -692,8 +686,8 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
             workspace_path = localFilePath(normalizeMcpPaths(params.action, input).project_path);
           } else {
             const id = input.task_id ?? input.continue_task_id;
-            const task = taskPort?.handles(params.action) ? await taskPort.taskRow(access, id, { signal, authorized })
-              : (await loadTools()).taskLedgerRecord(access.device, id);
+            if (!taskPort?.handles(params.action)) fail('kernel_unavailable');
+            const task = await taskPort.taskRow(access, id, { signal, authorized });
             if (!workspaceAllowsSession({ workspace: task.project })) fail('task_not_found');
             workspace_path = task.project;
           }
@@ -767,14 +761,14 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (!reading) args.operation_id = randomUUID();
     if (!authorized()) fail('device_pairing_revoked');
     const rust = taskPort?.handles(action);
-    const tools = ms || rust ? null : await loadTools();
+    if (!rust && (taskWrites.has(action) || ['get_task', 'list_tasks', 'read_task_output'].includes(action)))
+      fail('kernel_unavailable');
+    const tools = rust ? null : await loadTools();
     if (action === 'submit_task') {
       const missing = ['app', 'project_path'].filter(key => !Object.hasOwn(args, key));
       if (missing.length) {
         if (!params.continue_task_id) fail('missing_required_argument', missing);
-        const defaults = rust
-          ? await taskPort.continuationDefaults(access, params.continue_task_id, { signal, authorized, operationOwner, pairedAuthority })
-          : tools.taskContinuationDefaults(access.device, params.continue_task_id);
+        const defaults = await taskPort.continuationDefaults(access, params.continue_task_id, { signal, authorized, operationOwner, pairedAuthority });
         args = definitionArgs(def, { ...defaults, ...args });
       }
     }
@@ -790,7 +784,6 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       delete args.action;
       delete args.client_request_id;
     }
-    if (!rust && action === 'submit_task') options.taskRoute = tools.prepareTaskInput(args, options);
     if (action === 'transfer_file') {
       const transfer = await import('../../http/transfer/agent.mjs');
       options.transferIntent = await transfer.prepareAgentTransfer({ device: access.device, pairedHub, args, authorized, signal });
@@ -815,11 +808,10 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (rust) {
       const run = () => taskPort.run(access, action, args, options);
       if (!reading) mayHaveReserved = true;
-      result = ms ? await pollTask(access, args, ms, signal, authorized, run) : await run();
+      result = ms ? await pollTask(access, args, ms, signal, authorized, run, () => taskPort.storedTask(access, args.task_id, options)) : await run();
       if (!reading) id = result.id;
     } else {
-      result ??= ms ? await pollTask(access, args, ms, signal, authorized)
-        : await tools.runTool(access.device, access.scope, action, args, options);
+      result ??= await tools.runTool(access.device, access.scope, action, args, options);
     }
     if (reading) {
       if (action === 'operation_status') return toolResult(presentReceipt(safeReceipt(result), params.detail));

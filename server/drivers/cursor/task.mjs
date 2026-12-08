@@ -364,7 +364,7 @@ export function createCursorTaskAdapter(definition) {
       const { input, binding, env, id } = plan;
       const result = await transport.createDesktopTaskSession(env, id, input, context.auth, reviewer(context, env), () => {
         context.auth.authorizeDispatch?.();
-        context.auth.beforeCreate?.();
+        return context.auth.beforeCreate?.();
       });
       const created = { ...binding, windowId: result.window_id, threadId: result.thread_id,
         nativeSessionId: result.thread_id, transportAddress: result.transport };

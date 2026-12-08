@@ -1,7 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { currentCoreDatabase } from './database.mjs';
 import { agentDefinitions, hasTaskAddress, isWindowlessTask, taskTransport } from '../agents/definitions.mjs';
-import { settled } from './task-state.mjs';
 
 let taskPipeline, rust;
 
@@ -46,28 +44,14 @@ export function rustPwaSendJournal(runtime) {
 }
 
 export function reservePwaSend(session, message) {
-  const db = currentCoreDatabase();
-  if ((!db && !rust) || !session.deviceId || message.t !== 'send' || message.submit === false || session.app === 'fusion') return;
+  if (!rust || !session.deviceId || message.t !== 'send' || message.submit === false || session.app === 'fusion') return;
   const pwaId = message.operationId || message.requestId || randomUUID();
-  const id = key(session.deviceId, pwaId);
-  const hash = digest(JSON.stringify(message));
-  if (rust) return rust.reserve({ device: session.deviceId, pwa_id: pwaId, hash,
+  return rust.reserve({ device: session.deviceId, pwa_id: pwaId, hash: digest(JSON.stringify(message)),
     app: session.app || '', request_id: message.requestId });
-  return db.transaction(() => {
-    const previous = db.operation(id);
-    if (previous) return previous.hash === hash && previous.source === 'pwa'
-      ? { replay: true, id, frame: previous.frame } : { conflict: true };
-    db.putOperation(id, { id, hash, device: session.deviceId, source: 'pwa', name: 'send_message',
-      state: 'RECEIVED', at: Date.now(), app: session.app || '', pwa_id: pwaId, request_id: message.requestId }, true);
-    return { id };
-  });
 }
 
 export function replayPwaSend(device, pwaId) {
-  if (rust) return rust.replay({ device, pwa_id: pwaId });
-  const db = currentCoreDatabase();
-  const row = db?.operation(key(device, pwaId));
-  return row?.source === 'pwa' ? row.frame : undefined;
+  return rust?.replay({ device, pwa_id: pwaId });
 }
 
 function pwaTask(id, session, message, proof, at) {
@@ -93,46 +77,14 @@ function pwaTask(id, session, message, proof, at) {
 }
 
 export function commitPwaNativeFence(id, session, message, proof = {}) {
-  const db = currentCoreDatabase();
-  if ((!db && !rust) || !id) return;
-  const at = Date.now();
-  const task = pwaTask(id, session, message, proof, at);
-  if (rust) return rust.fence({ id, device: session.deviceId, computer_id: taskPipeline.computerId(), task, proof });
-  db.transaction(() => {
-    const row = db.operation(id);
-    if (!row || row.device !== session.deviceId || row.source !== 'pwa' || row.state !== 'RECEIVED')
-      throw Object.assign(Error('operation_already_started'), { outcomeUnknown: true });
-    db.putOperation(id, { ...row, state: 'STARTED', app: session.app, task_id: task?.task_id, boundary: { at, ...proof } }, false);
-    if (task) taskPipeline.storePwaTask({ ...task, created: row.at, operation_input_sha256: row.hash }, true);
-  });
+  if (!id) return;
+  if (!rust) throw Error('kernel_unavailable');
+  const task = pwaTask(id, session, message, proof, Date.now());
+  return rust.fence({ id, device: session.deviceId, computer_id: taskPipeline.computerId(), task, proof });
 }
 
 export function commitPwaSendReceipt(id, frame, message, device) {
-  if (rust && id) return rust.finish({ id, frame, message, device });
-  const db = currentCoreDatabase();
-  if (!db || !id) return;
-  db.transaction(() => {
-    const row = db.operation(id);
-    if (row?.source !== 'pwa') return;
-    const acknowledged = message?.t === 'sent' && !message.pending && (message.messageId || message.queueId);
-    const state = acknowledged ? 'ACKNOWLEDGED' : message?.cancelled ? 'CANCELLED'
-      : !message || message.unknown || message.t === 'sent' ? 'UNKNOWN' : 'FAILED';
-    if (['ACKNOWLEDGED', 'FAILED', 'CANCELLED'].includes(row.state)) return;
-    db.putOperation(id, { ...row, state, ...(frame && { frame }), completedAt: Date.now() }, false);
-    if (!row.task_id) return;
-    const saved = db.task(row.task_id);
-    if (!saved || settled.has(saved.row.state)) return;
-    const task = { ...saved.row, state, ...(acknowledged && { submitted: Date.now() }),
-      ...(message?.messageId && { native_message_id: message.messageId }),
-      ...(message?.turnId && { native_turn_id: message.turnId }),
-      ...(message?.queueId && { native_queue_id: message.queueId, native_queued: message.queued === true }),
-      ...(state === 'UNKNOWN' && { note: 'native_submit_unconfirmed' }) };
-    taskPipeline.storePwaTask(task, false);
-  });
-}
-
-export function executePwaSend(id, dispatch) {
-  if (!rust && id && currentCoreDatabase()?.operation(id)?.state !== 'RECEIVED')
-    throw Object.assign(Error('operation_already_started'), { outcomeUnknown: true });
-  return dispatch();
+  if (!id) return;
+  if (!rust) throw Error('kernel_unavailable');
+  return rust.finish({ id, frame, message, device });
 }

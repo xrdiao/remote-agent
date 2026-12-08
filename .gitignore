@@ -1,4 +1,6 @@
 node_modules/
+/bin/ra-core
+/bin/ra-core.exe
 .runtime/
 nul
 .DS_Store

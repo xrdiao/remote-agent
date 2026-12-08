@@ -10,7 +10,7 @@ import { resolveAgentCapabilities } from '../../server/agents/capabilities.mjs';
 import { createNativeTaskRoutes } from '../../server/core/native-apps.mjs';
 import { createGrokTask, withGrokTask } from '../../server/drivers/cursor/acp/task.mjs';
 import { createDevinAcpTask, withDevinAcpTask } from '../../server/drivers/devin/acp/task.mjs';
-import { prepareTaskInput } from '../../server/core/operations.mjs';
+import { prepareTaskInput } from '../../server/core/task-input.mjs';
 import { evidence, taskBinding } from '../../server/core/native-task-adapter.mjs';
 
 const root = await fs.mkdtemp(path.join(homedir(), 'route-probe-'));

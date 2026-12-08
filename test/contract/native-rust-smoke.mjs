@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { openConfiguredExecutionCore } from '../../server/core/lifecycle.mjs';
+import { openRustExecutionCore } from '../../server/core/lifecycle.mjs';
 import { computerId } from '../../lib/auth.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { AGENT_LIFECYCLES } from '../../server/agents/registry.mjs';
@@ -21,8 +21,8 @@ const bearer = scenario === 'mcp' && process.env.RA_MCP_ISOLATED_BEARER;
 if (scenario === 'mcp' && (!bearer || !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin || '')))
   throw Error('isolated MCP URL and access required');
 const auth = origin && (await import('../../server/integrations/ra-mcp/authorization.mjs')).createMcpAuthorization(origin);
-const runtime = await openConfiguredExecutionCore(data, {
-  core_impl: 'rust', binary: bin,
+const runtime = await openRustExecutionCore(data, {
+  binary: bin,
   authorizeDispatch: authority => authority.device_id === device && (auth
     ? auth.canDispatch({ device: authority.device_id, client: authority.principal_id })
     : authority.principal_id === 'native-rust-isolation'),

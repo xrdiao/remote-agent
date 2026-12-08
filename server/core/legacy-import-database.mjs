@@ -10,17 +10,6 @@ const schema = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8')
 const missing = () => Object.assign(Error('ledger_record_missing'), { code: 'ENOENT' });
 const exists = () => Object.assign(Error('ledger_already_exists'), { code: 'EEXIST' });
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-let current;
-
-export const currentCoreDatabase = () => current;
-
-export function openCoreDatabase(directory, initialize) {
-  if (current) throw Error('core_database_already_open');
-  const database = new CoreDatabase(directory, initialize);
-  current = database;
-  return database;
-}
-
 export function coreDatabaseImported(directory, markers) {
   const file = path.join(directory, 'core.sqlite');
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
@@ -39,10 +28,10 @@ export function coreDatabaseImported(directory, markers) {
   } finally { db.close(); }
 }
 
-export class CoreDatabase {
+export class LegacyCoreImportDatabase {
   #db;
   #statements = new Map();
-  #afterCommit;
+  #inTransaction = false;
 
   constructor(directory, initialize) {
     const { DatabaseSync } = require('node:sqlite');
@@ -72,7 +61,6 @@ export class CoreDatabase {
 
   close() {
     this.#db.close();
-    if (current === this) current = undefined;
   }
 
   exec(sql) { this.#db.exec(sql); }
@@ -83,9 +71,9 @@ export class CoreDatabase {
   }
 
   transaction(action) {
-    if (this.#afterCommit) return action();
+    if (this.#inTransaction) return action();
     this.#db.exec('BEGIN EXCLUSIVE');
-    const committed = this.#afterCommit = [];
+    this.#inTransaction = true;
     let value;
     try {
       value = action();
@@ -95,15 +83,9 @@ export class CoreDatabase {
       this.#db.exec('ROLLBACK');
       throw error;
     } finally {
-      this.#afterCommit = undefined;
+      this.#inTransaction = false;
     }
-    for (const publish of committed) publish();
     return value;
-  }
-
-  afterCommit(publish) {
-    if (this.#afterCommit) this.#afterCommit.push(publish);
-    else publish();
   }
 
   metadata(key) {
@@ -118,36 +100,17 @@ export class CoreDatabase {
     this.statement('INSERT INTO import_issues VALUES (?, ?, ?) ON CONFLICT(kind,id) DO NOTHING').run(kind, id, detail);
   }
 
-  issues(kind) {
-    return this.statement('SELECT id, detail FROM import_issues WHERE kind = ? ORDER BY id').all(kind);
-  }
-
   #known(kind, id) {
     if (this.statement('SELECT 1 FROM import_issues WHERE kind = ? AND id = ?').get(kind, id))
       throw Error(kind === 'task' ? 'invalid_task_record' : 'operation_receipt_unconfirmed');
   }
 
-  task(id) {
-    const saved = this.statement('SELECT archived, payload FROM tasks WHERE id = ?').get(id);
-    if (saved) return { row: JSON.parse(saved.payload), archived: saved.archived === 1 };
-    this.#known('task', id);
-    return null;
-  }
-
-  tasks(archived = false) {
-    return this.statement('SELECT payload FROM tasks WHERE archived = ? ORDER BY id').all(Number(archived))
-      .map(entry => JSON.parse(entry.payload));
-  }
-
-  putTask(id, row, { create, archived = false }) {
+  putTask(id, row, { archived = false }) {
     this.#known('task', id);
     this.transaction(() => {
       const values = [id, row.device, row.app, row.state, Number(archived), JSON.stringify(row)];
-      if (create) {
-        if (!this.statement('INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING').run(...values).changes)
-          throw exists();
-      } else if (!this.statement('UPDATE tasks SET device = ?, app = ?, state = ?, archived = ?, payload = ? WHERE id = ? AND archived = 0')
-        .run(...values.slice(1), id).changes) throw missing();
+      if (!this.statement('INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING').run(...values).changes)
+        throw exists();
       if (row.thread_id) {
         const identity = [row.app, row.transport || '', row.project, row.window_id || '', row.thread_id];
         this.statement('INSERT INTO sessions VALUES (?, ?) ON CONFLICT(id) DO NOTHING')
@@ -184,21 +147,9 @@ export class CoreDatabase {
     if (!replaced.changes) throw create ? exists() : missing();
   }
 
-  requestKey(id) {
-    const saved = this.statement('SELECT payload FROM request_keys WHERE id = ?').get(id);
-    if (saved) return JSON.parse(saved.payload);
-    this.#known('binding', id);
-    throw missing();
-  }
-
   putRequestKey(id, row) {
     this.#known('binding', id);
     if (!this.statement('INSERT INTO request_keys VALUES (?, ?) ON CONFLICT(id) DO NOTHING').run(id, JSON.stringify(row)).changes)
       throw exists();
   }
-}
-
-export function publishAfterCoreCommit(action) {
-  if (current) current.afterCommit(action);
-  else action();
 }

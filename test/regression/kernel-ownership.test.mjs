@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { data, device, home, id, launch, portOnLoopback, seed } from './fixtures/kernel-daemon.mjs';
-import { diskRecord, gatePath, pathFor, storageRoot, writeTaskBinding, writeTaskRecord } from '../../server/core/ledger.mjs';
-import { readClientRequestBinding, readOperationRecord, writeOperationRecord } from '../../server/core/operation-archive.mjs';
+import { diskRecord, gatePath, pathFor, storageRoot } from '../../server/core/ledger.mjs';
+import { readClientRequestBinding, readOperationRecord } from '../../server/core/operation-archive.mjs';
 import { publishTaskEvent, subscribeTaskEvents, taskEventId } from '../../server/core/task-events.mjs';
 
 const at = Date.now();
@@ -14,14 +14,6 @@ const root = path.join(data, 'kernel-ledger-v1', generation);
 const base = { app: 'opencode', device, project: home, prompt: 'fixture', created: at, updated: at };
 const task = (n, extra = {}) => ({ ...base, task_id: id(n), state: 'QUEUED', ...extra });
 
-test('single writer protects immutable task identity and refuses duplicate durable reservations', () => {
-  const row = task(1);
-  writeTaskRecord(row.task_id, row, true);
-  assert.throws(() => writeTaskRecord(row.task_id, row, true), { code: 'EEXIST' });
-  assert.throws(() => writeTaskRecord(row.task_id, { ...row, device: 'another-device' }), /ledger_identity_changed/);
-  assert.throws(() => writeTaskRecord(row.task_id, { ...row, prompt: 'changed intent' }), /ledger_identity_changed/);
-  assert.equal(diskRecord(pathFor('task', row.task_id)).row.prompt, 'fixture');
-});
 
 test('a rejected request has no side effect and the same request key subsequently executes once', async t => {
   const isolated = fs.mkdtempSync(path.join(home, 'reject-before-admission-'));
@@ -39,12 +31,6 @@ test('a rejected request has no side effect and the same request key subsequentl
   assert.equal(fs.readFileSync(path.join(isolated, 'effect.log'), 'utf8'), 'one\n');
 });
 
-test('a pre-existing task can finish through the single writer with its old storage fields intact', () => {
-  const old = task(2, { state: 'RUNNING' });
-  seed(pathFor('task', old.task_id), old);
-  writeTaskRecord(old.task_id, { ...old, state: 'COMPLETED' });
-  assert.deepEqual(diskRecord(pathFor('task', old.task_id)).row, { ...old, state: 'COMPLETED' });
-});
 
 test('SIGKILL preserves a task submission fence and rereads the original operation and key', async t => {
   const port = await portOnLoopback();
@@ -52,10 +38,10 @@ test('SIGKILL preserves a task submission fence and rereads the original operati
     native_request_id: id(3), note: 'native_submit_unconfirmed',
     dispatch_boundary: { phase: 'submitting', message_id: 'msg_fixture_restart' } });
   seed(pathFor('task', row.task_id), row);
-  writeOperationRecord(id(4), { id: id(4), device, hash: row.operation_input_sha256, name: 'submit_task', state: 'STARTED',
-    task_id: row.task_id, at }, true);
+  seed(pathFor('operation', id(4)), { id: id(4), device, hash: row.operation_input_sha256, name: 'submit_task', state: 'STARTED',
+    task_id: row.task_id, at });
   const key = 'b'.repeat(64);
-  writeTaskBinding(key, { id: id(4), fingerprint: 'c'.repeat(64) });
+  seed(pathFor('binding', key), { id: id(4), fingerprint: 'c'.repeat(64) });
   const first = launch(t, port);
   await first.ready();
   const before = await first.mcp('operation_status', { operation_id: id(4), detail: true });
@@ -85,9 +71,9 @@ test('the pinned layout keeps task, request and operation files readable through
   assert.equal(storageRoot(), root);
   const row = task(8, { operation_id: id(9), operation_input_sha256: 'f'.repeat(64) });
   const op = { device, id: id(9), task_id: id(8), name: 'submit_task', hash: 'f'.repeat(64), state: 'STARTED', at };
-  writeOperationRecord(op.id, op, true);
-  writeTaskRecord(row.task_id, row, true);
-  writeTaskBinding('d'.repeat(64), { id: op.id, fingerprint: 'c'.repeat(64) });
+  seed(pathFor('operation', op.id), op);
+  seed(pathFor('task', row.task_id), row);
+  seed(pathFor('binding', 'd'.repeat(64)), { id: op.id, fingerprint: 'c'.repeat(64) });
   assert.equal(readOperationRecord(op.id).task_id, row.task_id);
   assert.equal(diskRecord(path.join(root, 'tasks', row.task_id + '.json')).row.operation_id, op.id);
   assert.equal(diskRecord(path.join(root, 'requests', 'd'.repeat(64))).row.id, op.id);

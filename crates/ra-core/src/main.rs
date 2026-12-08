@@ -19,6 +19,7 @@ use wire::{Authority, Request, string};
 
 const BUILD_COMMIT: &str = env!("RA_CORE_BUILD_COMMIT");
 const RELEASE_MANIFEST_SHA256: Option<&str> = option_env!("RA_CORE_RELEASE_MANIFEST_SHA256");
+const WRITER_BUSY_EXIT: i32 = 73;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 const CAPABILITIES: &[&str] = &["get_task", "list_tasks", "operation_status", "cancel_task",
     "capacity_snapshot", "capacity_report", "dispatch_claim", "check_transition", "event_read", "retry_task", "reconcile"];
@@ -29,6 +30,8 @@ struct Core {
     sqlite_settings: Value,
     capacity: Mutex<Capacity>,
     dispatch_limit: u64,
+    driver_phase_fences: bool,
+    cancel_confirmation_ms: u64,
     generation: String,
     driver: Option<driver::DriverHost>,
 }
@@ -115,6 +118,9 @@ impl Core {
             if params.get("approval").is_some() {
                 return ledger.checkpoint_approval(access, params);
             }
+            if params["phase"] == "creating" {
+                return ledger.checkpoint_driver(access, params);
+            }
             let constraints = self.capacity.lock().map_err(|_| Error::unavailable())?.dispatch_constraints();
             let app = wire::required(params,"app")?;
             let session = format!("session:{}",wire::required(params,"thread_id")?);
@@ -158,7 +164,7 @@ impl Core {
         let before = params.clone();
         let planned = self.with_ledger(false, move |core, ledger| {
             let auth = Authority::read(&method, &before)?;
-            let planned = ledger.prepare_control(auth, &method, &before, core.driver.is_some())?;
+            let planned = ledger.prepare_control(auth, &method, &before, core.driver.is_some(), core.cancel_confirmation_ms)?;
             match planned {
                 Control::LocalCancel => Ok(Control::Replay(ledger.cancel_queued(auth, &before)?)),
                 _ => Ok(planned),
@@ -206,7 +212,7 @@ impl Core {
     fn claim_on_writer(&self, ledger: &mut Ledger, preferred: Option<&str>) -> Result<Option<Dispatch>> {
         let mut constraints = self.capacity.lock().map_err(|_| Error::unavailable())?.dispatch_constraints();
         constraints["shared"] = json!(ledger.shared_dispatch_seats()?);
-        ledger.claim_dispatch(preferred,self.dispatch_limit,&constraints)
+        ledger.claim_dispatch(preferred, self.dispatch_limit, &constraints, self.driver_phase_fences)
     }
 
     async fn claim(self: &Arc<Self>, preferred: Option<String>) -> Result<Option<Dispatch>> {
@@ -235,7 +241,12 @@ impl Core {
                 ledger.observation_request(Authority::read(method, &input)?, &input)
             }).await?;
             if let Some(request) = request {
-                if let Ok(observation) = driver.call("driver_observe", &request).await {
+                let observation = driver.call("driver_observe", &request).await;
+                if observation.is_ok() || request["task"]["rust_recovery_pending"] == true {
+                    let observation = match observation {
+                        Ok(row) if row["exact"] == true || row.get("task_id").is_some() => row,
+                        _ => json!({"task_id":request["task_id"],"exact":false}),
+                    };
                     let input = params.clone();
                     self.with_ledger(false, move |_, ledger| {
                         let method = wire::required(&input["authority"], "action")?;
@@ -362,6 +373,9 @@ async fn observation_worker(core: Arc<Core>) {
                 id
             });
         }
+        if let Err(error) = core.with_ledger(false, |_, ledger| ledger.expire_cancel_deadlines()).await {
+            eprintln!("expire cancel deadlines: {error}");
+        }
     }
 }
 
@@ -420,7 +434,7 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, core: Arc<Core
 }
 
 #[cfg(unix)]
-async fn serve(file: PathBuf, core: Arc<Core>) -> io::Result<()> {
+async fn serve(file: PathBuf, core: Arc<Core>, parent_pid: Option<u32>) -> io::Result<()> {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use tokio::net::{UnixListener, UnixStream};
     let directory = file.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -441,10 +455,19 @@ async fn serve(file: PathBuf, core: Arc<Core>) -> io::Result<()> {
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
     start_workers(&core);
     let shutdown = tokio::signal::ctrl_c();
-    tokio::pin!(shutdown);
+    let parent_gone = async {
+        let Some(parent_pid) = parent_pid else { return std::future::pending::<()>().await; };
+        loop {
+            // SAFETY: getppid reads process metadata and has no arguments.
+            if unsafe { libc::getppid() } as u32 != parent_pid { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    tokio::pin!(shutdown, parent_gone);
     loop {
         tokio::select! {
             _ = &mut shutdown => break,
+            _ = &mut parent_gone => break,
             peer = listener.accept() => {
                 let (stream, _) = peer?;
                 let core = Arc::clone(&core);
@@ -457,7 +480,7 @@ async fn serve(file: PathBuf, core: Arc<Core>) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-async fn serve(_pipe: PathBuf, _core: Arc<Core>) -> io::Result<()> {
+async fn serve(_pipe: PathBuf, _core: Arc<Core>, _parent_pid: Option<u32>) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::PermissionDenied, "Windows core requires inherited stdio"))
 }
 
@@ -467,6 +490,9 @@ struct Options {
     socket: Option<PathBuf>,
     stdio: bool,
     driver_socket: Option<PathBuf>,
+    parent_pid: Option<u32>,
+    driver_phase_fences: bool,
+    cancel_confirmation_ms: u64,
     capacity: u64,
 }
 
@@ -475,6 +501,9 @@ fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
     let mut database = None;
     let mut socket = None;
     let mut driver_socket = None;
+    let mut parent_pid = None;
+    let mut driver_phase_fences = false;
+    let mut cancel_confirmation_ms = 10_000;
     let mut capacity = 3;
     let mut stdio = false;
     while let Some(flag) = args.next() {
@@ -488,6 +517,18 @@ fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
             Some("--socket") if socket.is_none() => socket = Some(PathBuf::from(value)),
             Some("--driver-socket") if driver_socket.is_none() => driver_socket = Some(PathBuf::from(value)),
             Some("--transport") if value == "stdio" => stdio = true,
+            Some("--driver-phase-fences") if value == "required" => driver_phase_fences = true,
+            Some("--cancel-confirmation-ms") => {
+                cancel_confirmation_ms = value.to_str().ok_or("invalid cancel confirmation interval")?.parse()?;
+                if !(1..=i32::MAX as u64).contains(&cancel_confirmation_ms) {
+                    return Err("invalid cancel confirmation interval".into());
+                }
+            }
+            Some("--parent-pid") if cfg!(unix) && parent_pid.is_none() => {
+                let pid = value.to_str().ok_or("invalid parent pid")?.parse::<u32>()?;
+                if pid == 0 { return Err("invalid parent pid".into()); }
+                parent_pid = Some(pid);
+            }
             Some("--capacity") => {
                 capacity = value.to_str().ok_or("invalid capacity")?.parse()?;
                 if !(1..=100).contains(&capacity) { return Err("invalid capacity".into()); }
@@ -496,10 +537,24 @@ fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
         }
     }
     if cfg!(windows) && !stdio { return Err("Windows core requires inherited stdio".into()); }
-    if stdio && (socket.is_some() || driver_socket.is_some()) || !stdio && socket.is_none() {
+    if stdio && (socket.is_some() || driver_socket.is_some() || parent_pid.is_some()) || !stdio && socket.is_none() {
         return Err("provide socket paths or select stdio transport".into());
     }
-    Ok(Options { database: database.ok_or("missing --database")?, socket, stdio, driver_socket, capacity })
+    Ok(Options { database: database.ok_or("missing --database")?, socket, stdio, driver_socket, capacity, parent_pid, driver_phase_fences, cancel_confirmation_ms })
+}
+
+#[cfg(target_os = "linux")]
+fn bind_parent_lifetime(parent_pid: Option<u32>) -> io::Result<()> {
+    let Some(parent_pid) = parent_pid else { return Ok(()); };
+    // SAFETY: prctl takes an integer signal and does not retain memory.
+    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: getppid reads process metadata and has no arguments.
+    if unsafe { libc::getppid() } as u32 != parent_pid {
+        return Err(io::Error::new(io::ErrorKind::BrokenPipe, "core parent exited"));
+    }
+    Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -513,6 +568,16 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let config = options()?;
+    #[cfg(target_os = "linux")]
+    bind_parent_lifetime(config.parent_pid)?;
+    let _writer = match storage::acquire_writer(&config.database) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            eprintln!("kernel_data_directory_already_in_use");
+            std::process::exit(WRITER_BUSY_EXIT);
+        }
+        Err(error) => return Err(error.into()),
+    };
     let mut ledger = Ledger::open(&config.database)?;
     ledger.recover_grant_uses(wire::timestamp() as i64)?;
     if config.stdio || config.driver_socket.is_some() {
@@ -527,12 +592,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     let core = Arc::new(Core { ledger: Arc::new(tokio::sync::Mutex::new(ledger)),
         reader: Arc::new(tokio::sync::Mutex::new(reader)), sqlite_settings,
-        dispatch_limit: config.capacity, capacity: Mutex::new(Capacity::new(config.capacity)),
+        dispatch_limit: config.capacity, driver_phase_fences: config.driver_phase_fences,
+        cancel_confirmation_ms: config.cancel_confirmation_ms, capacity: Mutex::new(Capacity::new(config.capacity)),
         generation: Uuid::new_v4().to_string(), driver });
     if let Some((port, frames)) = stdio {
         stdio::serve(core, port, frames).await?;
     } else {
-        serve(config.socket.expect("validated socket option"), core).await?;
+        serve(config.socket.expect("validated socket option"), core, config.parent_pid).await?;
     }
     Ok(())
 }

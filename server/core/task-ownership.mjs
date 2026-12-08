@@ -3,15 +3,19 @@ let taskOwner = () => false;
 let approvalOwner = () => undefined;
 
 export function registerNativeTaskOwnership(check) {
+  const previous = taskOwner;
   taskOwner = check;
+  return () => { if (taskOwner === check) taskOwner = previous; };
 }
 
 export function registerCodexTaskApprovalOwnership(findOwner) {
+  const previous = approvalOwner;
   approvalOwner = findOwner;
+  return () => { if (approvalOwner === findOwner) approvalOwner = previous; };
 }
 
 export function assertCodexTaskApprovalOwner(threadId, taskId) {
-  const owner = approvalOwner(threadId);
+  const owner = approvalOwner({ app: 'codex', windowId: 'backend', threadId });
   if (owner && owner !== taskId) throw new Error('native_approval_owned_by_submitter');
 }
 
