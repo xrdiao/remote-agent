@@ -249,13 +249,33 @@ lihe 于 2026-12-08 16:01:57（UTC+8）正式切换至 `e8c98028b7da735844c0543c
 
 ## 阶段一架构收尾
 
-开发基线实际为 `5c21c520`，包含指令所列 `da3e98a6` 和后续 Fusion 验收。lihe 正式 `e8c98028` 与 `fbc918be` 的稳定补丁 ID 一致。2026-12-08 16:04、16:12、16:19、16:27（UTC+8）采样的 Rust 均为 PID 836909、RSS 49,548 KiB、FD 12。数据库 60,882,944 字节，WAL 8,804,472 字节，NRestarts 为 0。Node PID 836884 的 RSS 为 268,800–350,176 KiB，FD 42–46。短时采样未观察到 Rust RSS、FD 或 WAL 持续增长，证据范围限定于该窗口。原始样本在 `_shots/core-unify/evolution-20261208/health.jsonl`。
+开发基线实际为 `5c21c520`，包含指令所列 `da3e98a6` 和后续 Fusion 验收。lihe 正式 `e8c98028` 与 `fbc918be` 的稳定补丁 ID 一致。2026-12-08 16:04、16:12、16:19、16:27、16:34（UTC+8）采样的 Rust 均为 PID 836909、RSS 49,548 KiB、FD 12。数据库 60,882,944 字节，WAL 8,804,472 字节，NRestarts 为 0。Node PID 836884 的 RSS 为 268,800–350,176 KiB，FD 42–46。短时采样未观察到 Rust RSS、FD 或 WAL 持续增长，证据范围限定于该窗口。原始样本在 `_shots/core-unify/evolution-20261208/health.jsonl`。
 
 - Core 以外部发送、Operation CAS、文档修订和授权额度等通用 RPC 处理持久化。Node 解释 PWA 帧、Peer 作业、Fusion 观测和工作区动作。Fusion 文档和 legacy 投影同事务更新，工作区授权使用现有兼容表。旧 JS 路径可以读到已有协议形态和原回执。兼容代码仍知道旧表与席位活动的格式。
 - Git 工作树继续校验源码提交。无 Git 发行物由 `scripts/deploy/build-rust-release.sh <产物.tar.gz>` 从干净工作树打包。二进制绑定完整提交和清单 SHA-256，Node 在打开账本前逐个核对随包运行源码文件摘要，并核对握手。Linux 常规短调用复用空闲 IPC 客户端，列表使用独立连接。SQLite WAL 持续启用 FULL，运行时使用单写连接及独立的只读快照连接，阻塞 I/O 在 Tokio 阻塞线程执行。
 - SQLite 任务索引保存列表所需字段，按设备、作用域、项目和状态筛选。高频原生线程和消息字段有表达式索引。已有 JSON 继续无损保存，事务内更新索引，列表只解析当页所需的完整对象。
 - Windows 选用 Node 与 Rust 子进程继承的双向管道。核心 RPC 和 Driver 回调在同一传输上以独立信封区分，进程间端点随子进程退出回收，保留 Windows 传输守卫。Linux 合同覆盖该传输的握手、重启、队列和回调。Windows 实机待核验。
 - 本轮候选保留 JS 与 Rust 两条写实现，以及同账本回退。必须先关闭阶段一的离线、实机和正式对齐门禁，再做阶段二三机物理快照和 Git 归档，之后才进入写路径退役。
+
+### 阶段一验收记录与门禁
+
+候选 `1156863700becd802574653343ee657e8bda0a74`，产品 SHA-256 `bfd474f4c8c30da02d779bfb4c53d2437d52c32cbdb7fb4879d054d5b45527b6`。Linux socket 与 stdio 均已通过同一组排队、席位补位、重启和原请求重放断言。WAL 写连接被事务占用时，独立只读连接仍可完成列表查询。隔离账本的 SQLite 中途 SIGKILL 测试通过，已提交记录可读，未提交记录回滚。JS 与 Rust 共享契约各 148/148，148 项逐用例差分为 0。冻结提交的 `npm run check` 通过，全量离线回归 878/878、Rust 专项 10/10、`cargo test` 2/2。
+
+无 Git Linux 发行包 `ra-core-linux-11568637.tar.gz` 已实测两种传输启动。源码增改测试在打开数据库前被拒绝。Windows x64 GNU 交叉构建生成 PE32+，SHA-256 `543f6d229141f9919ed86910a7b50a221b766faecfb4cd1f9f24f6328d57c17b`。Windows 连接器的 describe、设备和 Agent 查询均报 MCP `-32603`，未获得实机。Windows 待查常规用户启动和继承句柄边界、真实 Driver 新建发送与审批取消、崩溃后原 ID 恢复，以及 PWA/MCP 与跨机回执冒烟。
+
+lihe 的候选真实 Codex 隔离验收中，PWA 和 Fusion 对齐同一个原生轮次，1/1 席。独立 Fusion 预留返回 `native_session_claimed`，跨会话提交遇到满席后排队，沿原 Task ID 完成。重放不增加原生消息，终了席位为 0，两条会话均已归档。lihe 正式 PID 与运行提交在隔离测试期间保持。
+
+| 534 条历史任务与模拟 Driver 的同口径压测 | 上一 Rust 基线 | 阶段一候选 |
+| --- | ---: | ---: |
+| 提交 P95 | 157.914 ms | 142.480 ms |
+| 列表 P95 | 2.640 ms | 2.623 ms |
+| Node + Rust 空闲 RSS 峰值 | 152,696 KiB | 153,820 KiB |
+| SIGKILL 到 HTTP 可用 | 1.305 s | 1.311 s |
+| 原生发送数 / 重复派发 | 32 / 0 | 32 / 0 |
+
+候选隔离 SQLite 主库 2,809,856 字节，WAL 4,152,992 字节，旧基线未采集可直接对照的 WAL。原始证据、发行包、Windows 编译产物与校验均在 `_shots/core-unify/evolution-20261208/`。
+
+阶段一尚未通过。当前正式环境为 lihe `e8c98028`、NUC `2b01499d`、sysu `68e1c91a`。三机未加载该候选。待补 Windows 实机验收、NUC 保护摘要与真实驱动、跨机互控冒烟、三机正式对齐及生产指标。阶段二归档标签、备份分支和正式快照尚未创建，阶段三和四未开始。双内核保留，各机已有历史、配对和密钥由原正式服务继续管理。
 
 ## JS core 退役条件
 
