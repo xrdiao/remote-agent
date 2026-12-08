@@ -1,64 +1,44 @@
 use super::*;
-use std::collections::HashMap;
 
-#[derive(Default)]
-pub(super) struct TaskIndex {
-    pub rows: HashMap<String,Value>,
-    initialized: bool,
-    pub page: Option<(Value,Value)>,
+pub(super) struct Listing {
+    pub id: String,
+    pub created: u64,
+    pub phase: String,
 }
 
-fn list_record(payload: String) -> Result<Value> {
-    let mut row = parse(payload)?;
-    if let Some(fields) = row.as_object_mut() {
-        for field in ["output", "progress", "outbound_events", "desktop_callback"] {
-            fields.remove(field);
-        }
-    }
-    Ok(row)
+pub(super) fn initialize(db: &Connection) -> Result<()> {
+    db.execute_batch(include_str!("task_index.sql"))?;
+    Ok(())
 }
 
-impl TaskIndex {
-    pub fn initialize(db: &Connection) -> Result<()> {
-        db.execute_batch(
-            "CREATE TEMP TABLE changed_task_rows (id TEXT PRIMARY KEY) WITHOUT ROWID;
-             CREATE TEMP TRIGGER task_list_insert AFTER INSERT ON main.tasks
-             BEGIN INSERT OR REPLACE INTO changed_task_rows VALUES (new.id); END;
-             CREATE TEMP TRIGGER task_list_update AFTER UPDATE ON main.tasks
-             BEGIN INSERT OR REPLACE INTO changed_task_rows VALUES (new.id); END;
-             CREATE TEMP TRIGGER task_list_delete AFTER DELETE ON main.tasks
-             BEGIN INSERT OR REPLACE INTO changed_task_rows VALUES (old.id); END;"
-        )?;
-        Ok(())
-    }
-
-    pub fn refresh(&mut self, db: &Connection) -> Result<()> {
-        let mut changed = false;
-        if self.initialized {
-            let mut query = db.prepare_cached(
-                "SELECT changed.id, task.payload FROM changed_task_rows changed
-                 LEFT JOIN tasks task ON task.id=changed.id AND task.archived=0")?;
-            let mut rows = query.query([])?;
-            while let Some(row) = rows.next()? {
-                changed = true;
-                let id: String = row.get(0)?;
-                if let Some(payload) = row.get::<_,Option<String>>(1)? {
-                    self.rows.insert(id,list_record(payload)?);
-                } else {
-                    self.rows.remove(&id);
-                }
-            }
-        } else {
-            let mut query = db.prepare_cached("SELECT id,payload FROM tasks WHERE archived=0")?;
-            let mut rows = query.query([])?;
-            while let Some(row) = rows.next()? { self.rows.insert(row.get(0)?,list_record(row.get(1)?)?); }
-            self.initialized = true;
-            changed = true;
+pub(super) fn list(db: &Connection, auth: Authority<'_>, args: &Value) -> Result<Vec<Listing>> {
+    let scope_column = if string(args, "project_match") == Some("directory") { "project" } else { "scope" };
+    let options = [
+        ("app", string(args, "app")),
+        ("state", string(args, "legacy_state")),
+        (scope_column, string(args, "project_path")),
+        ("scope", auth.workspace_scope),
+    ];
+    let mut sql = String::from("SELECT id,state,created,phase FROM task_listing WHERE device=?");
+    let mut values = vec![auth.device_id];
+    for (column, value) in options {
+        if let Some(value) = value {
+            sql.push_str(" AND ");
+            sql.push_str(column);
+            sql.push_str("=?");
+            values.push(value);
         }
-        if changed {
-            self.page = None;
-            db.execute("DELETE FROM changed_task_rows",[])?;
-        }
-        Ok(())
     }
+    let canonical = string(args, "state");
+    let mut query = db.prepare_cached(&sql)?;
+    let mut rows = query.query(rusqlite::params_from_iter(values))?;
+    let mut matched = Vec::new();
+    while let Some(row) = rows.next()? {
+        let state: String = row.get(1)?;
+        if canonical.is_some_and(|state_filter| task_state(&state).ok() != Some(state_filter)) {
+            continue;
+        }
+        matched.push(Listing { id: row.get(0)?, created: row.get(2)?, phase: row.get(3)? });
+    }
+    Ok(matched)
 }

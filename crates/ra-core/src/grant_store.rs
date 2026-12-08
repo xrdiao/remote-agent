@@ -1,13 +1,11 @@
 use super::Ledger;
 use crate::error::{Error, Result};
-use crate::wire::{hash, required, string};
+use crate::wire::{required, string};
 use rusqlite::{Connection, OptionalExtension, Params, Row, TransactionBehavior, params, types::ValueRef};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 const RETENTION: i64 = 7 * 86_400_000;
-const ACTIONS: &[&str] = &["list-files","read-file","create-file","save-file",
-    "open-terminal","read-terminal","send-terminal","interrupt-terminal","close-terminal"];
 
 fn field<'a>(args: &'a Value, key: &str) -> Result<&'a str> { required(args,key) }
 
@@ -97,7 +95,10 @@ fn reserve(db: &Connection, device: &str, origin: &str, args: &Value, now: i64) 
     let activation = verify_action(db,device,origin,args,now)?;
     if activation["binding_key"] != args["bindingKey"] { return Err(Error::invalid("binding_stale")); }
     let id = field(args,"id")?;
-    let request_hash = hash(&json!([args["node"],args["workspace"],args["action"],args["args"]]));
+    let request_hash = field(args,"request_hash")?;
+    if request_hash.len()!=64 || !request_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::invalid("invalid_grant_receipt_digest"));
+    }
     if let Some(known) = operation(db,device,origin,id)? {
         if known["request_hash"] != request_hash { return Err(Error::invalid("operation_id_conflict")); }
         return Ok(json!({"row":known,"replay":true}));
@@ -118,14 +119,14 @@ fn reserve(db: &Connection, device: &str, origin: &str, args: &Value, now: i64) 
         (device,origin,id,computer,app,thread,project,node,workspace,activation,action,request_hash,
             artifact_path,use_number,use_limit,state,reserved_at)
         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,'RESERVED',?16)",
-        params![device,origin,id,field(&args["binding"],"computerId")?,field(&args["binding"],"app")?,
-            field(&args["binding"],"threadId")?,string(&args["binding"],"projectId"),field(args,"node")?,
-            field(args,"workspace")?,activation_id,field(args,"action")?,request_hash,string(&args["args"],"path"),uses+1,max_uses,now])?;
+        params![device,origin,id,field(&args["evidence"],"computer")?,field(&args["evidence"],"app")?,
+            field(&args["evidence"],"thread")?,string(&args["evidence"],"project"),field(args,"node")?,
+            field(args,"workspace")?,activation_id,field(args,"action")?,request_hash,string(&args["evidence"],"artifact"),uses+1,max_uses,now])?;
     Ok(json!({"row":operation(db,device,origin,id)?,"replay":false}))
 }
 
 impl Ledger {
-    pub fn recover_workspace(&mut self, now: i64) -> Result<()> {
+    pub fn recover_grant_uses(&mut self, now: i64) -> Result<()> {
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         prune(&tx,now)?;
         tx.execute("UPDATE workspace_operations SET state='UNKNOWN',finished_at=?1,error_code='relay_restarted'
@@ -134,7 +135,7 @@ impl Ledger {
         Ok(())
     }
 
-    pub fn workspace(&mut self, method: &str, args: &Value) -> Result<Value> {
+    pub fn grants(&mut self, method: &str, args: &Value) -> Result<Value> {
         let device = field(args,"device")?;
         let origin = field(args,"origin")?;
         let id = || field(args,"id");
@@ -163,8 +164,9 @@ impl Ledger {
                 let max_uses = number(args,"maxUses")?;
                 let expires = number(args,"expiresAt")?;
                 let verified = number(args,"verifiedAt")?;
-                if actions.len() > 16 || !actions.iter().all(|value| value.as_str().is_some_and(|s|
-                    ACTIONS.contains(&s)))
+                if actions.len() > 16 || !actions.iter().all(|value| value.as_str().is_some_and(|action|
+                    !action.is_empty() && action.len() <= 96 &&
+                    action.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))))
                     || !(1..=100).contains(&max_uses) || expires <= now || expires > now + 86_400_000
                 {
                     return Err(Error::invalid("invalid_activation_limits"));

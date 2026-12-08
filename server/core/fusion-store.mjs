@@ -70,9 +70,52 @@ function validateRun(run, deviceId) {
   }
 }
 
+const collection = 'workbench-v2';
+const workbenchKey = (...identity) => createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+
+function observesNativeMainTurn(run, seat) {
+  if (!run.main.bindingId || !run.bindings.some(binding => binding.id === run.main.bindingId &&
+      binding.role === 'main' && binding.app === seat.app && binding.threadId === seat.threadId)) return false;
+  return run.attempts.some(attempt => attempt.id === seat.id && attempt.kind === 'main' &&
+    attempt.bindingId === run.main.bindingId && attempt.origin === 'user' && attempt.submission === 'accepted' &&
+    Number.isSafeInteger(attempt.acceptedAt) && attempt.acceptedAt > 0 && attempt.native?.threadId === seat.threadId &&
+    typeof attempt.native.turnId === 'string' && attempt.native.turnId.length > 0 &&
+    typeof attempt.native.messageId === 'string' && attempt.native.messageId.length > 0);
+}
+
+export async function loadRustFusionSnapshot(runtime) {
+  const { pointers, documents, issues } = await runtime.request('document_snapshot', { collection });
+  const owners = Object.create(null);
+  for (const [device, current] of Object.entries(pointers)) owners[device] = { current, runs: [] };
+  for (const run of documents) (owners[run.deviceId] ||= { current: '', runs: [] }).runs.push(run);
+  return { owners, issues };
+}
+
+export async function commitRustFusionRun(runtime, run, current, seats) {
+  const owner = run.deviceId;
+  const sessions = run.bindings.map(binding => ({
+    id: workbenchKey(owner, run.id, binding.id),
+    record: { source: 'fusion', run_id: run.id, device: owner, binding },
+  }));
+  const args = {
+    collection, key: workbenchKey(owner, run.id), owner, current, revision: run.revision,
+    legacy_id: run.id, identity: { id: run.id, deviceId: owner, computer: run.computer }, document: run, sessions,
+    ...(seats !== undefined && { activity: seats.map(seat => ({
+      ...seat, observed_native_receipt: observesNativeMainTurn(run, seat),
+    })) }),
+  };
+  try { return await commitRustJournal(runtime, 'document_commit', args); }
+  catch (error) {
+    if (error.code === 'document_revision_conflict') {
+      throw Object.assign(Error('fusion_revision_conflict'), { code: 'fusion_revision_conflict' });
+    }
+    throw error;
+  }
+}
+
 let rust;
 export async function installRustFusionJournal(runtime) {
-  const snapshot = await runtime.request('fusion_load');
+  const snapshot = await loadRustFusionSnapshot(runtime);
   const journal = { runtime, snapshot, tail: Promise.resolve() };
   rust = journal;
   return () => { if (rust === journal) rust = undefined; };
@@ -172,7 +215,7 @@ export class FusionStore {
       const seats = (activity?.() || []).map(({ id, app, threadId, occupies }) => ({
         id, app, threadId, occupies: occupies !== false,
       }));
-      journal.tail = journal.tail.then(() => commitRustJournal(journal.runtime, 'fusion_commit', { run, current, seats }));
+      journal.tail = journal.tail.then(() => commitRustFusionRun(journal.runtime, run, current, seats));
       return journal.tail;
     }
     const db = this.file === sourceFile ? currentCoreDatabase() : null;

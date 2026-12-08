@@ -3,6 +3,7 @@ mod contract;
 mod driver;
 mod error;
 mod storage;
+mod stdio;
 mod wire;
 
 use capacity::Capacity;
@@ -10,17 +11,22 @@ use error::{Error, Result};
 use serde_json::{Value, json};
 use std::{io, path::PathBuf, sync::{Arc, Mutex}};
 use storage::{Control, Dispatch, DriverWork, Ledger, Submit};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
+#[cfg(unix)]
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use uuid::Uuid;
 use wire::{Authority, Request, string};
 
 const BUILD_COMMIT: &str = env!("RA_CORE_BUILD_COMMIT");
+const RELEASE_MANIFEST_SHA256: Option<&str> = option_env!("RA_CORE_RELEASE_MANIFEST_SHA256");
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 const CAPABILITIES: &[&str] = &["get_task", "list_tasks", "operation_status", "cancel_task",
     "capacity_snapshot", "capacity_report", "dispatch_claim", "check_transition", "event_read", "retry_task", "reconcile"];
 
 struct Core {
-    ledger: Mutex<Ledger>,
+    ledger: Arc<tokio::sync::Mutex<Ledger>>,
+    reader: Arc<tokio::sync::Mutex<Ledger>>,
+    sqlite_settings: Value,
     capacity: Mutex<Capacity>,
     dispatch_limit: u64,
     generation: String,
@@ -28,7 +34,18 @@ struct Core {
 }
 
 impl Core {
-    async fn dispatch(&self, method: &str, params: &Value) -> Result<Value> {
+    async fn with_ledger<T: Send + 'static>(
+        self: &Arc<Self>, read_only: bool,
+        run: impl FnOnce(&Self, &mut Ledger) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let core = Arc::clone(self);
+        let executor = if read_only { &self.reader } else { &self.ledger };
+        let mut ledger = Arc::clone(executor).lock_owned().await;
+        tokio::task::spawn_blocking(move || run(&core, &mut ledger))
+            .await.map_err(|_| Error::unavailable())?
+    }
+
+    async fn dispatch(self: &Arc<Self>, method: &str, params: &Value) -> Result<Value> {
         if method == "hello" {
             if !params["supported_versions"].as_array().is_some_and(|values| values.iter().any(|value| value.as_u64() == Some(1))) {
                 return Err(Error::invalid("unsupported_schema_version"));
@@ -36,66 +53,73 @@ impl Core {
             let capabilities = if self.driver.is_some() {
                 CAPABILITIES.iter().copied().chain(["submit_task", "approve_task", "driver_checkpoint", "driver_execute", "driver_observe", "driver_report"]).collect::<Vec<_>>()
             } else { CAPABILITIES.to_vec() };
-            let sqlite = self.ledger.lock().map_err(|_| Error::unavailable())?.settings().clone();
+            let sqlite = &self.sqlite_settings;
             return Ok(json!({"selected_version":1,"boot_generation":self.generation,
-                "build_commit":BUILD_COMMIT,"capabilities":capabilities,"sqlite":sqlite}));
+                "build_commit":BUILD_COMMIT,"release_manifest_sha256":RELEASE_MANIFEST_SHA256,"capabilities":capabilities,"sqlite":sqlite}));
         }
-        if let Some(action) = method.strip_prefix("host_journal_") {
-            return self.ledger.lock().map_err(|_| Error::unavailable())?.host_journal(action,params);
+        if matches!(method, "submit_task" | "retry_task") {
+            return self.submit(params.clone(), method.to_owned()).await;
         }
-        if let Some(action) = method.strip_prefix("delivery_") {
-            return self.ledger.lock().map_err(|_| Error::unavailable())?.delivery(action,params);
+        if matches!(method, "cancel_task" | "approve_task") {
+            return self.control(method.to_owned(), params.clone()).await;
         }
-        if let Some(action) = method.strip_prefix("workspace_") {
-            return self.ledger.lock().map_err(|_| Error::unavailable())?.workspace(action,params);
+        if method == "get_task" && params["observe"] != false {
+            return self.observe(params.clone()).await;
         }
-        if let Some(action) = method.strip_prefix("pwa_") {
-            return self.ledger.lock().map_err(|_| Error::unavailable())?.pwa(action,params);
+        if method == "reconcile" {
+            let original = params.clone();
+            let id = self.with_ledger(true, move |_, ledger| {
+                let access = Authority::read("reconcile", &original)?;
+                ledger.reconcile_subject(access, &original)
+            }).await?;
+            self.observe(json!({"task_id":id, "authority":params["authority"]})).await?;
+            let original = params.clone();
+            return self.with_ledger(false, move |_, ledger| {
+                ledger.reconciliation_receipt(Authority::read("reconcile", &original)?, &original, &id)
+            }).await;
         }
-        if let Some(action) = method.strip_prefix("peer_") {
-            return self.ledger.lock().map_err(|_| Error::unavailable())?.peer(action,params);
+        if method.starts_with("driver_") && method != "driver_checkpoint" {
+            return self.driver_dispatch(method.to_owned(), params.clone()).await;
         }
-        if let Some(action) = method.strip_prefix("fusion_") {
-            return self.ledger.lock().map_err(|_| Error::unavailable())?.fusion(action,params);
-        }
+        let method = method.to_owned();
+        let params = params.clone();
+        let read_only = matches!(method.as_str(), "get_task" | "list_tasks" | "capacity_snapshot"
+            | "operation_status" | "receipt_binding" | "event_read" | "check_transition"
+            | "document_snapshot" | "operation_scan_external" | "external_send_replay"
+            | "grant_activations" | "grant_work" | "grant_can_activate" | "grant_verify");
+        self.with_ledger(read_only, move |core, ledger| core.dispatch_local(ledger, &method, &params)).await
+    }
+
+    fn dispatch_local(&self, ledger: &mut Ledger, method: &str, params: &Value) -> Result<Value> {
+        if let Some(action) = method.strip_prefix("host_journal_") { return ledger.host_journal(action,params); }
+        if let Some(action) = method.strip_prefix("delivery_") { return ledger.delivery(action,params); }
+        if let Some(action) = method.strip_prefix("grant_") { return ledger.grants(action,params); }
+        if let Some(action) = method.strip_prefix("external_send_") { return ledger.external_send(action,params); }
+        if method == "operation_scan_external" { return ledger.scan_external_operations(params); }
+        if method == "operation_cas_external" { return ledger.compare_and_set_external_operations(params); }
+        if method == "document_snapshot" { return ledger.document_snapshot(params); }
+        if method == "document_commit" { return ledger.document_commit(params); }
         let access = Authority::read(method, params)?;
         if method == "check_transition" {
             contract::check_transition(wire::required(params,"entity")?, wire::required(params,"from")?, wire::required(params,"to")?)?;
             return Ok(json!({"allowed":true}));
         }
-        if matches!(method,"submit_task"|"retry_task") { return self.submit(access, params).await; }
-        if matches!(method, "cancel_task" | "approve_task") {
-            return self.control(access, method, params).await;
-        }
-        if method == "get_task" {
-            if params["observe"] == false {
-                return self.ledger.lock().map_err(|_| Error::unavailable())?.get_task(access,params);
-            }
-            return self.observe(access, params).await;
-        }
-        if method == "reconcile" {
-            let id = self.ledger.lock().map_err(|_| Error::unavailable())?.reconcile_subject(access, params)?;
-            self.observe(access, &json!({"task_id": id})).await?;
-            return self.ledger.lock().map_err(|_| Error::unavailable())?.reconciliation_receipt(access, params, &id);
-        }
+        if method == "get_task" { return ledger.get_task(access, params); }
         if method == "driver_checkpoint" && self.driver.is_some() {
-            let mut ledger = self.ledger.lock().map_err(|_| Error::unavailable())?;
-            let capacity = self.capacity.lock().map_err(|_| Error::unavailable())?;
+            let constraints = self.capacity.lock().map_err(|_| Error::unavailable())?.dispatch_constraints();
             let app = wire::required(params,"app")?;
             let session = format!("session:{}",wire::required(params,"thread_id")?);
-            if capacity.dispatch_constraints()["occupied"].as_array().is_some_and(|occupied| {
+            if constraints["occupied"].as_array().is_some_and(|occupied| {
                 occupied.iter().any(|seat| seat[1] == app && seat[2] == session)
             }) { return Err(Error::invalid("native_session_claimed")); }
             ledger.check_external_session(app,wire::required(params,"thread_id")?)?;
             return ledger.checkpoint_driver(access, params);
         }
-        if method.starts_with("driver_") {
-            return self.driver_dispatch(access, method, params).await;
-        }
         if matches!(method, "capacity_snapshot" | "capacity_report" | "dispatch_claim") {
-            let ledger = self.ledger.lock().map_err(|_| Error::unavailable())?;
+            let occupied = ledger.occupied_dispatch_seats()?;
+            let shared = ledger.shared_dispatch_seats()?;
             let mut capacity = self.capacity.lock().map_err(|_| Error::unavailable())?;
-            capacity.set_durable(ledger.occupied_dispatch_seats()?, ledger.shared_dispatch_seats()?);
+            capacity.set_durable(occupied, shared);
             return match method {
                 "capacity_snapshot" => Ok(capacity.snapshot(access.device_id,string(params, "app"))),
                 "capacity_report" => capacity.report(access, params),
@@ -103,13 +127,14 @@ impl Core {
                 _ => unreachable!(),
             };
         }
-        let mut ledger = self.ledger.lock().map_err(|_| Error::unavailable())?;
         match method {
             "list_tasks" => {
                 let mut reply = ledger.list_tasks(access, params)?;
                 if params["include_capacity"] == true {
+                    let occupied = ledger.occupied_dispatch_seats()?;
+                    let shared = ledger.shared_dispatch_seats()?;
                     let mut capacity = self.capacity.lock().map_err(|_| Error::unavailable())?;
-                    capacity.set_durable(ledger.occupied_dispatch_seats()?, ledger.shared_dispatch_seats()?);
+                    capacity.set_durable(occupied, shared);
                     reply["capacity"] = capacity.snapshot(access.device_id,string(params, "app"))["capacity"].clone();
                 }
                 Ok(reply)
@@ -120,51 +145,66 @@ impl Core {
             _ => Err(Error::invalid("method_not_found")),
         }
     }
-    async fn control(&self, auth: Authority<'_>, method: &str, params: &Value) -> Result<Value> {
-        let planned = self.ledger.lock().map_err(|_| Error::unavailable())?
-            .prepare_control(auth, method, params, self.driver.is_some())?;
+    async fn control(self: &Arc<Self>, method: String, params: Value) -> Result<Value> {
+        let before = params.clone();
+        let planned = self.with_ledger(false, move |core, ledger| {
+            let auth = Authority::read(&method, &before)?;
+            let planned = ledger.prepare_control(auth, &method, &before, core.driver.is_some())?;
+            match planned {
+                Control::LocalCancel => Ok(Control::Replay(ledger.cancel_queued(auth, &before)?)),
+                _ => Ok(planned),
+            }
+        }).await?;
         match planned {
-            Control::LocalCancel => self.ledger.lock().map_err(|_| Error::unavailable())?.cancel_queued(auth,params),
             Control::Replay(result) => Ok(result),
+            Control::LocalCancel => unreachable!(),
             Control::Dispatch(work) => {
                 let driver = self.driver.as_ref().ok_or(Error::unavailable())?;
                 let reply = driver.call("driver_execute", &work).await.ok();
-                self.ledger.lock().map_err(|_| Error::unknown())?.finish_control(auth,params,&work,reply)
+                self.with_ledger(false, move |_, ledger| {
+                    let method = wire::required(&params["authority"], "action")?;
+                    ledger.finish_control(Authority::read(method, &params)?, &params, &work, reply)
+                }).await
             }
         }
     }
 
-    async fn submit(&self, auth: Authority<'_>, params: &Value) -> Result<Value> {
-        let intent = {
-            let mut ledger = self.ledger.lock().map_err(|_| Error::unavailable())?;
-            if auth.action == "retry_task" {
-                ledger.prepare_retry(auth,params,self.driver.is_some())?
+    async fn submit(self: &Arc<Self>, params: Value, method: String) -> Result<Value> {
+        let (intent, work) = self.with_ledger(false, move |core, ledger| {
+            let auth = Authority::read(&method, &params)?;
+            let intent = if method == "retry_task" {
+                ledger.prepare_retry(auth, &params, core.driver.is_some())?
+            } else if core.driver.is_some() {
+                ledger.prepare_submit(auth, &params)?
             } else {
-                if self.driver.is_none() { return Err(Error::unavailable()); }
-                ledger.prepare_submit(auth,params)?
-            }
-        };
-        match intent {
-            Submit::Replay(receipt) => Ok(receipt),
-            Submit::Prepared { task_id, queued } => {
-                let work = self.claim(Some(&task_id))?;
-                match work {
-                    Some(work) => self.execute_submit(work).await,
-                    None => Ok(queued),
-                }
-            }
+                return Err(Error::unavailable());
+            };
+            // Claim the just-admitted task on the same writer turn, before
+            // the background scheduler can independently claim the same ID.
+            let work = match &intent {
+                Submit::Prepared { task_id, .. } => core.claim_on_writer(ledger, Some(task_id))?,
+                Submit::Replay(_) => None,
+            };
+            Ok((intent, work))
+        }).await?;
+        match (intent, work) {
+            (_, Some(work)) => self.execute_submit(work).await,
+            (Submit::Replay(receipt), None) => Ok(receipt),
+            (Submit::Prepared { queued, .. }, None) => Ok(queued),
         }
     }
 
-    fn claim(&self, preferred: Option<&str>) -> Result<Option<Dispatch>> {
-        let mut ledger = self.ledger.lock().map_err(|_| Error::unavailable())?;
-        let capacity = self.capacity.lock().map_err(|_| Error::unavailable())?;
-        let mut constraints = capacity.dispatch_constraints();
+    fn claim_on_writer(&self, ledger: &mut Ledger, preferred: Option<&str>) -> Result<Option<Dispatch>> {
+        let mut constraints = self.capacity.lock().map_err(|_| Error::unavailable())?.dispatch_constraints();
         constraints["shared"] = json!(ledger.shared_dispatch_seats()?);
         ledger.claim_dispatch(preferred,self.dispatch_limit,&constraints)
     }
 
-    async fn execute_submit(&self, work: Dispatch) -> Result<Value> {
+    async fn claim(self: &Arc<Self>, preferred: Option<String>) -> Result<Option<Dispatch>> {
+        self.with_ledger(false, move |core, ledger| core.claim_on_writer(ledger, preferred.as_deref())).await
+    }
+
+    async fn execute_submit(self: &Arc<Self>, work: Dispatch) -> Result<Value> {
         let driver = self.driver.as_ref().ok_or(Error::unavailable())?;
         let auth = Authority::read(wire::required(&work.operation,"name")?, &work.intent)?;
         let reply = driver.call("driver_execute", &json!({
@@ -172,29 +212,46 @@ impl Core {
             "task_id":work.task["task_id"], "attempt_id":work.operation["dispatch_attempt_id"],
             "arguments":work.intent["arguments"], "task":work.task, "held_sessions":work.held_sessions
         })).await.ok();
-        self.ledger.lock().map_err(|_| Error::unknown())?.finish_submit(auth,&work.intent,&work.operation,reply)
+        self.with_ledger(false, move |_, ledger| {
+            let auth = Authority::read(wire::required(&work.operation, "name")?, &work.intent)?;
+            ledger.finish_submit(auth, &work.intent, &work.operation, reply)
+        }).await
     }
 
-    async fn observe(&self, auth: Authority<'_>, params: &Value) -> Result<Value> {
+    async fn observe(self: &Arc<Self>, params: Value) -> Result<Value> {
         if let Some(driver) = self.driver.as_ref() {
-            let request = self.ledger.lock().map_err(|_| Error::unavailable())?.observation_request(auth, params)?;
+            let input = params.clone();
+            let request = self.with_ledger(true, move |_, ledger| {
+                let method = wire::required(&input["authority"], "action")?;
+                ledger.observation_request(Authority::read(method, &input)?, &input)
+            }).await?;
             if let Some(request) = request {
                 if let Ok(observation) = driver.call("driver_observe", &request).await {
-                    self.ledger.lock().map_err(|_| Error::unavailable())?.record_observation(auth,&request["task"],&observation)?;
+                    let input = params.clone();
+                    self.with_ledger(false, move |_, ledger| {
+                        let method = wire::required(&input["authority"], "action")?;
+                        ledger.record_observation(Authority::read(method, &input)?, &request["task"], &observation)
+                    }).await?;
                 }
             }
         }
-        self.ledger.lock().map_err(|_| Error::unavailable())?.get_task(auth,params)
+        self.with_ledger(true, move |_, ledger| {
+            let method = wire::required(&params["authority"], "action")?;
+            ledger.get_task(Authority::read(method, &params)?, &params)
+        }).await
     }
 
-    async fn driver_dispatch(&self, auth: Authority<'_>, method: &str, params: &Value) -> Result<Value> {
+    async fn driver_dispatch(self: &Arc<Self>, method: String, params: Value) -> Result<Value> {
         let driver = self.driver.as_ref().ok_or(Error::unavailable())?;
-        let work = self.ledger.lock().map_err(|_| Error::unavailable())?.driver_work(auth, method, params)?;
+        let input = params.clone();
+        let work = self.with_ledger(false, move |_, ledger| {
+            ledger.driver_work(Authority::read(&method, &input)?, &method, &input)
+        }).await?;
         match work {
-            DriverWork::Observe => driver.call("driver_observe", params).await,
-            DriverWork::Execute => driver.call("driver_execute", params).await,
+            DriverWork::Observe => driver.call("driver_observe", &params).await,
+            DriverWork::Execute => driver.call("driver_execute", &params).await,
             DriverWork::Report => {
-                driver.call("driver_report", params).await?;
+                driver.call("driver_report", &params).await?;
                 Ok(json!({"observation_id": params["observation_id"], "recorded":true, "duplicate":false}))
             }
             DriverWork::Duplicate => {
@@ -222,7 +279,7 @@ async fn dispatch_worker(core: Arc<Core>) {
             if let Err(error) = result { eprintln!("dispatch worker: {error}"); }
         }
         while running.len() < 16 {
-            match core.claim(None) {
+            match core.claim(None).await {
                 Ok(Some(work)) => {
                     let core = Arc::clone(&core);
                     running.spawn(async move {
@@ -262,8 +319,7 @@ async fn observation_worker(core: Arc<Core>) {
             }
         }
         for _ in 0..(8usize.saturating_sub(running.len())) {
-            let next = core.ledger.lock().map_err(|_| Error::unavailable())
-                .and_then(|ledger| ledger.next_dispatch_observation(cursor));
+            let next = core.with_ledger(true, move |_, ledger| ledger.next_dispatch_observation(cursor)).await;
             let (rowid, request) = match next {
                 Ok(Some(row)) => row,
                 Ok(None) => { cursor = 0; break; }
@@ -274,11 +330,8 @@ async fn observation_worker(core: Arc<Core>) {
             if !active.insert(id.clone()) { continue; }
             let core = Arc::clone(&core);
             running.spawn(async move {
-                let action = string(&request["authority"], "action").unwrap_or_default();
-                if let Ok(authority) = Authority::read(action, &request) {
-                    if let Err(error) = core.observe(authority,&request).await {
-                        eprintln!("task observation: {error}");
-                    }
+                if let Err(error) = core.observe(request).await {
+                    eprintln!("task observation: {error}");
                 }
                 id
             });
@@ -302,6 +355,7 @@ async fn read_frame<R: AsyncBufRead + Unpin>(reader: &mut R, bytes: &mut Vec<u8>
     }
 }
 
+#[cfg(unix)]
 async fn connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, core: Arc<Core>) -> io::Result<()> {
     let (read, mut write) = tokio::io::split(stream);
     let mut reader = BufReader::new(read);
@@ -377,23 +431,15 @@ async fn serve(file: PathBuf, core: Arc<Core>) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-async fn serve(pipe: PathBuf, core: Arc<Core>) -> io::Result<()> {
-    use tokio::net::windows::named_pipe::ServerOptions;
-    let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&pipe)?;
-    start_workers(&core);
-    loop {
-        server.connect().await?;
-        let next = ServerOptions::new().reject_remote_clients(true).create(&pipe)?;
-        let core = Arc::clone(&core);
-        tokio::spawn(async move { let _ = connection(server, core).await; });
-        server = next;
-    }
+async fn serve(_pipe: PathBuf, _core: Arc<Core>) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, "Windows core requires inherited stdio"))
 }
 
 #[derive(Debug)]
 struct Options {
     database: PathBuf,
-    socket: PathBuf,
+    socket: Option<PathBuf>,
+    stdio: bool,
     driver_socket: Option<PathBuf>,
     capacity: u64,
 }
@@ -404,6 +450,7 @@ fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
     let mut socket = None;
     let mut driver_socket = None;
     let mut capacity = 3;
+    let mut stdio = false;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or("missing option value")?;
         match flag.to_str() {
@@ -414,6 +461,7 @@ fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
             Some("--expected-build-commit") => {}
             Some("--socket") if socket.is_none() => socket = Some(PathBuf::from(value)),
             Some("--driver-socket") if driver_socket.is_none() => driver_socket = Some(PathBuf::from(value)),
+            Some("--transport") if value == "stdio" => stdio = true,
             Some("--capacity") => {
                 capacity = value.to_str().ok_or("invalid capacity")?.parse()?;
                 if !(1..=100).contains(&capacity) { return Err("invalid capacity".into()); }
@@ -421,7 +469,11 @@ fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
             _ => return Err("unsupported command-line option".into()),
         }
     }
-    Ok(Options { database: database.ok_or("missing --database")?, socket: socket.ok_or("missing --socket")?, driver_socket, capacity })
+    if cfg!(windows) && !stdio { return Err("Windows core requires inherited stdio".into()); }
+    if stdio && (socket.is_some() || driver_socket.is_some()) || !stdio && socket.is_none() {
+        return Err("provide socket paths or select stdio transport".into());
+    }
+    Ok(Options { database: database.ok_or("missing --database")?, socket, stdio, driver_socket, capacity })
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -430,14 +482,31 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         println!("{BUILD_COMMIT}");
         return Ok(());
     }
+    if std::env::args_os().skip(1).eq([std::ffi::OsString::from("--release-manifest-sha256")]) {
+        println!("{}", RELEASE_MANIFEST_SHA256.unwrap_or_default());
+        return Ok(());
+    }
     let config = options()?;
     let mut ledger = Ledger::open(&config.database)?;
-    ledger.recover_workspace(wire::timestamp() as i64)?;
-    if config.driver_socket.is_some() {
+    ledger.recover_grant_uses(wire::timestamp() as i64)?;
+    if config.stdio || config.driver_socket.is_some() {
         ledger.recover_pending_dispatches()?;
     }
-    let core = Arc::new(Core { ledger: Mutex::new(ledger),
-        dispatch_limit: config.capacity, capacity: Mutex::new(Capacity::new(config.capacity)), generation: Uuid::new_v4().to_string(), driver: config.driver_socket.map(driver::DriverHost::new) });
-    serve(config.socket, core).await?;
+    let reader = Ledger::open_reader(&config.database)?;
+    let sqlite_settings = ledger.settings().clone();
+    let stdio = config.stdio.then(stdio::DriverPort::new);
+    let driver = match &stdio {
+        Some((port, _)) => Some(driver::DriverHost::Stdio(Arc::clone(port))),
+        None => config.driver_socket.map(driver::DriverHost::new),
+    };
+    let core = Arc::new(Core { ledger: Arc::new(tokio::sync::Mutex::new(ledger)),
+        reader: Arc::new(tokio::sync::Mutex::new(reader)), sqlite_settings,
+        dispatch_limit: config.capacity, capacity: Mutex::new(Capacity::new(config.capacity)),
+        generation: Uuid::new_v4().to_string(), driver });
+    if let Some((port, frames)) = stdio {
+        stdio::serve(core, port, frames).await?;
+    } else {
+        serve(config.socket.expect("validated socket option"), core).await?;
+    }
     Ok(())
 }

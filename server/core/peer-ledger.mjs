@@ -9,10 +9,21 @@ const name = 'peer-native-requests.json';
 const source = 'peer-native';
 const idFor = key => createHash('sha256').update(source + '\0' + key).digest('hex');
 
+function recordFor(key, job) {
+  if (!job || typeof job.grant !== 'string' || typeof job.id !== 'string' ||
+      key !== job.grant + ':' + job.id || typeof job.phase !== 'string') throw Error('invalid_peer_native_journal');
+  return { id: idFor(key), key, device: job.grant, source, state: job.terminal?.state || job.phase, job };
+}
+
+export async function loadRustPeerJobs(runtime) {
+  const records = await runtime.request('operation_scan_external', { source });
+  return Object.fromEntries(records.map(({ key, job }) => [key, job]));
+}
+
 let rust;
 
 export async function installRustPeerJournal(runtime) {
-  const rows = await runtime.request('peer_load');
+  const rows = await loadRustPeerJobs(runtime);
   const journal = { runtime, rows, tail: Promise.resolve(), error: null };
   rust = journal;
   return () => { if (rust === journal) rust = undefined; };
@@ -38,11 +49,9 @@ export function readPeerNativeJournal() {
 function storePeerJobs(db, rows) {
   db.transaction(() => {
     for (const [key, job] of Object.entries(rows)) {
-      if (!job || typeof job.grant !== 'string' || typeof job.id !== 'string' ||
-          key !== job.grant + ':' + job.id || typeof job.phase !== 'string') throw Error('invalid_peer_native_journal');
-      const id = idFor(key);
+      const saved = recordFor(key, job);
+      const id = saved.id;
       const previous = db.operation(id);
-      const saved = { id, key, device: job.grant, source, state: job.terminal?.state || job.phase, job };
       if (previous?.source && previous.source !== source) throw Error('operation_id_conflict');
       if (!previous || JSON.stringify(previous.job) !== JSON.stringify(job)) db.putOperation(id, saved, !previous);
     }
@@ -55,11 +64,18 @@ export function persistPeerNativeJournal(rows) {
     if (journal.error) throw journal.error;
     const changes = Object.entries(rows).flatMap(([key, job]) => {
       const previous = journal.rows[key] || null;
-      return JSON.stringify(previous) === JSON.stringify(job) ? [] : [{ key, previous, job }];
+      if (JSON.stringify(previous) === JSON.stringify(job)) return [];
+      const record = recordFor(key, job);
+      const expected = previous && recordFor(key, previous);
+      return [{ record, expected, ...(job.threadId && job.threadId !== previous?.threadId && job.phase === 'open'
+        && { unoccupied_session: { app: 'opencode', thread_id: job.threadId } }) }];
     });
     if (!changes.length) return journal.tail;
-    for (const { key, job } of changes) journal.rows[key] = job;
-    journal.tail = journal.tail.then(() => commitRustJournal(journal.runtime, 'peer_commit', { changes })).catch(error => {
+    for (const { record } of changes) journal.rows[record.key] = record.job;
+    journal.tail = journal.tail.then(() => commitRustJournal(journal.runtime, 'operation_cas_external', { source, changes })).catch(error => {
+      if (error.code === 'external_operation_revision_conflict') {
+        error = Object.assign(Error('peer_native_revision_conflict'), { code: 'peer_native_revision_conflict' });
+      }
       journal.error = error;
       throw error;
     });

@@ -1,4 +1,4 @@
-use crate::contract::{mcp_operation_row, mcp_task_row, operation_view, task_phase, task_state, task_view, valid_scope};
+use crate::contract::{mcp_operation_row, mcp_task_row, operation_view, task_state, task_view, valid_scope};
 use crate::error::{Error, Result};
 use crate::wire::{Authority, hash, request_key, required, string, timestamp};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -11,7 +11,6 @@ const APP_ID: u32 = 0x52414332;
 pub struct Ledger {
     db: Connection,
     sqlite_settings: Value,
-    task_index: task_index::TaskIndex,
 }
 
 fn parse(value: String) -> Result<Value> {
@@ -85,7 +84,7 @@ impl Ledger {
         }
         let mut db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         db.busy_timeout(Duration::from_secs(1))?;
-        db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
+        db.execute_batch("PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
         let app = db.query_row("PRAGMA application_id", [], |row| row.get::<_, u32>(0))?;
         let version = db.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?;
         if (app, version) != (APP_ID, 1) {
@@ -103,14 +102,22 @@ impl Ledger {
         {
             let tx = db.transaction_with_behavior(TransactionBehavior::Exclusive)?;
             tx.execute_batch(
-                "CREATE INDEX IF NOT EXISTS operations_peer_native ON operations(id) WHERE source='peer-native';
+                "CREATE INDEX IF NOT EXISTS operations_by_source ON operations(source);
                  CREATE INDEX IF NOT EXISTS tasks_dispatch_active ON tasks(app, device) WHERE archived=0
                      AND state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING');"
             )?;
+            task_index::initialize(&tx)?;
+            document_store::initialize(&tx)?;
             tx.commit()?;
         }
-        task_index::TaskIndex::initialize(&db)?;
-        Ok(Self { db, sqlite_settings, task_index: task_index::TaskIndex::default() })
+        Ok(Self { db, sqlite_settings })
+    }
+
+    pub fn open_reader(file: &Path) -> Result<Self> {
+        let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        db.busy_timeout(Duration::from_secs(1))?;
+        db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
+        Ok(Self { db, sqlite_settings: Value::Null })
     }
 
     pub fn settings(&self) -> &Value {
@@ -131,41 +138,17 @@ impl Ledger {
         let canonical = string(args, "state");
         let attention = string(args, "order") == Some("attention");
         let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 100) as usize;
-        self.task_index.refresh(&self.db)?;
-        let page_key = json!([auth.as_json(), args]);
-        if let Some((_, snapshot)) = self.task_index.page.as_ref().filter(|(key,_)| *key == page_key) {
-            let mut snapshot = snapshot.clone();
-            snapshot["observed_at"] = json!(timestamp());
-            return Ok(snapshot);
-        }
-        let mut tasks = Vec::new();
-        for row in self.task_index.rows.values() {
-            if row["device"] != auth.device_id || app.is_some_and(|app| row["app"] != app) { continue; }
-            let state = required(row, "state")?;
-            let matches = valid_scope(row, auth)
-                && scope.is_none_or(|s| {
-                    let project = string(&row, "project");
-                    let workspace = if exact { project } else { string(&row, "project_scope").or(project) };
-                    workspace == Some(s)
-                })
-                && requested.is_none_or(|r| r == state)
-                && canonical.is_none_or(|r| task_state(state).ok() == Some(r));
-            if matches { tasks.push(row); }
-        }
-        let rank = |row: &Value| {
-            let phase = task_phase(row);
+        let read = self.db.unchecked_transaction()?;
+        let mut tasks = task_index::list(&read, auth, args)?;
+        let rank = |phase: &str| {
             if !attention { return u8::from(phase == "finished"); }
             match phase { "waiting" => 0, "executing" => 1, "unknown" => 3, "finished" => 4, _ => 2 }
         };
-        tasks.sort_by(|a, b| {
-            let a_time = a["created"].as_u64().unwrap_or(0);
-            let b_time = b["created"].as_u64().unwrap_or(0);
-            rank(a).cmp(&rank(b)).then_with(|| {
-                if task_phase(a) == "finished" { b_time.cmp(&a_time) } else { a_time.cmp(&b_time) }
-            }).then_with(|| string(a, "task_id").cmp(&string(b, "task_id")))
-        });
+        tasks.sort_by(|a, b| rank(&a.phase).cmp(&rank(&b.phase)).then_with(|| {
+            if a.phase == "finished" { b.created.cmp(&a.created) } else { a.created.cmp(&b.created) }
+        }).then_with(|| a.id.cmp(&b.id)));
         let count = tasks.len();
-        let ids: Vec<&str> = tasks.iter().filter_map(|row| string(row, "task_id")).collect();
+        let ids: Vec<&str> = tasks.iter().map(|row| row.id.as_str()).collect();
         let cursor_id = hash(&json!([auth.device_id, app, scope, exact, requested, canonical, limit, ids, attention]));
         let mut offset = 0;
         if let Some(cursor) = string(args, "cursor") {
@@ -177,20 +160,26 @@ impl Ledger {
         let end = (offset + limit).min(count);
         let mut counts = json!({"executing":0,"waiting":0,"native_queued":0,"awaiting_dispatch":0,"awaiting_start":0,"dispatching":0,"unknown":0,"finished":0});
         for row in &tasks {
-            let phase = task_phase(row);
+            let phase = row.phase.as_str();
             counts[phase] = json!(counts[phase].as_u64().unwrap_or_default() + 1);
         }
         let rows = tasks[offset..end].iter().map(|row| {
-            if args["mcp_v3"] == true { Ok(mcp_task_row(row,false)) } else { task_view(row,false,auth) }
+            let (mut payload, archived) = row_task(&read, auth, &row.id)?;
+            if let Some(fields) = payload.as_object_mut() {
+                for field in ["output", "progress", "outbound_events", "desktop_callback"] {
+                    fields.remove(field);
+                }
+            }
+            if args["mcp_v3"] == true { Ok(mcp_task_row(&payload,archived)) }
+            else { task_view(&payload,archived,auth) }
         }).collect::<Result<Vec<_>>>()?;
-        let page = json!({
+        read.commit()?;
+        Ok(json!({
             "tasks": rows, "next_cursor": (end < count).then(|| format!("{end}.{cursor_id}")), "matched": count,
             "active": counts["executing"].as_u64().unwrap_or_default() + counts["waiting"].as_u64().unwrap_or_default(),
             "counts": counts, "complete": true, "invalid_record_count": 0, "observed_at": timestamp(),
             "state_source": "task_ledger", "fresh": false
-        });
-        self.task_index.page = Some((page_key,page.clone()));
-        Ok(page)
+        }))
     }
 
     pub fn receipt_binding(&self, auth: Authority<'_>, args: &Value) -> Result<Value> {
@@ -457,17 +446,17 @@ pub use control::Control;
 mod schedule;
 pub use schedule::Dispatch;
 
-#[path = "workspace.rs"]
-mod workspace;
+#[path = "grant_store.rs"]
+mod grant_store;
 
-#[path = "pwa.rs"]
-mod pwa;
+#[path = "external_send.rs"]
+mod external_send;
 
 #[path = "delivery.rs"]
 mod delivery;
 
-#[path = "client_journal.rs"]
-mod client_journal;
+#[path = "document_store.rs"]
+mod document_store;
 
 #[path = "host_journal.rs"]
 mod host_journal;
@@ -480,3 +469,6 @@ mod task_index;
 
 #[cfg(test)]
 mod crash_test;
+
+#[path = "operation_store.rs"]
+mod operation_store;

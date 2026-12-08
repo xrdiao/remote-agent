@@ -7,7 +7,7 @@ let taskPipeline, rust;
 
 export function installPwaTaskPipeline(pipeline, runtime) {
   taskPipeline = pipeline;
-  rust = runtime;
+  rust = runtime && rustPwaSendJournal(runtime);
 }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -18,13 +18,40 @@ function key(device, id) {
     '8' + value.slice(17, 20), value.slice(20, 32)].join('-');
 }
 
+export function rustPwaSendJournal(runtime) {
+  const request = (action, input) => runtime.request('external_send_' + action, { ...input, source: 'pwa' });
+  return {
+    reserve({ device, pwa_id, hash, app, request_id }) {
+      return request('reserve', { id: key(device, pwa_id), device,
+        record: { name: 'send_message', pwa_id, hash, app, request_id } });
+    },
+    replay({ device, pwa_id }) {
+      return request('replay', { device, id: key(device, pwa_id) });
+    },
+    fence({ id, device, computer_id, task, proof }) {
+      const authority = { action: 'submit_task', authorization_ref: 'paired-pwa', device_id: device,
+        computer_id, principal_id: 'pwa:' + device };
+      return request('fence', { id, device, authority, task, proof });
+    },
+    finish({ id, frame, message, device }) {
+      const acknowledged = message?.t === 'sent' && message.pending !== true &&
+        [message.messageId, message.queueId].some(value => typeof value === 'string' && value.length > 0);
+      const state = acknowledged ? 'ACKNOWLEDGED' : message?.cancelled === true ? 'CANCELLED'
+        : !message || message.unknown === true || message.t === 'sent' ? 'UNKNOWN' : 'FAILED';
+      const receipt = message && { request_id: message.requestId, native_message_id: message.messageId,
+        native_turn_id: message.turnId, native_queue_id: message.queueId, native_queued: message.queued };
+      return request('finish', { id, device, state, receipt, projection: frame });
+    },
+  };
+}
+
 export function reservePwaSend(session, message) {
   const db = currentCoreDatabase();
   if ((!db && !rust) || !session.deviceId || message.t !== 'send' || message.submit === false || session.app === 'fusion') return;
   const pwaId = message.operationId || message.requestId || randomUUID();
   const id = key(session.deviceId, pwaId);
   const hash = digest(JSON.stringify(message));
-  if (rust) return rust.request('pwa_reserve', { device: session.deviceId, pwa_id: pwaId, hash,
+  if (rust) return rust.reserve({ device: session.deviceId, pwa_id: pwaId, hash,
     app: session.app || '', request_id: message.requestId });
   return db.transaction(() => {
     const previous = db.operation(id);
@@ -37,7 +64,7 @@ export function reservePwaSend(session, message) {
 }
 
 export function replayPwaSend(device, pwaId) {
-  if (rust) return rust.request('pwa_replay', { device, pwa_id: pwaId });
+  if (rust) return rust.replay({ device, pwa_id: pwaId });
   const db = currentCoreDatabase();
   const row = db?.operation(key(device, pwaId));
   return row?.source === 'pwa' ? row.frame : undefined;
@@ -70,7 +97,7 @@ export function commitPwaNativeFence(id, session, message, proof = {}) {
   if ((!db && !rust) || !id) return;
   const at = Date.now();
   const task = pwaTask(id, session, message, proof, at);
-  if (rust) return rust.request('pwa_fence', { id, device: session.deviceId, computer_id: taskPipeline.computerId(), task, proof });
+  if (rust) return rust.fence({ id, device: session.deviceId, computer_id: taskPipeline.computerId(), task, proof });
   db.transaction(() => {
     const row = db.operation(id);
     if (!row || row.device !== session.deviceId || row.source !== 'pwa' || row.state !== 'RECEIVED')
@@ -81,7 +108,7 @@ export function commitPwaNativeFence(id, session, message, proof = {}) {
 }
 
 export function commitPwaSendReceipt(id, frame, message, device) {
-  if (rust && id) return rust.request('pwa_finish', { id, frame, message, device });
+  if (rust && id) return rust.finish({ id, frame, message, device });
   const db = currentCoreDatabase();
   if (!db || !id) return;
   db.transaction(() => {

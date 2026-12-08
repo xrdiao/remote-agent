@@ -11,11 +11,13 @@ async function until(predicate) {
   assert.fail('queued dispatch did not progress');
 }
 
-test('Rust preserves queued identities, cancels before dispatch, and refills the seat after restart', { timeout: 12000 }, async () => {
+for (const transport of process.platform === 'win32' ? ['stdio'] : ['socket', 'stdio'])
+test('Rust preserves queued identities and refills the seat after restart through ' + transport, { timeout: 12000 }, async () => {
   const submissions = [];
   const completed = new Set();
   const fixture = await createFixture({
     capacity: 1,
+    transport,
     driverRequest({ method, params }) {
       const { operation_id, attempt_id, task_id, task } = params;
       if (method === 'driver_execute') submissions.push(task_id);

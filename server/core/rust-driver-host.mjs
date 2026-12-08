@@ -42,7 +42,7 @@ async function runNativeControl(adapter, device, task, params, auth) {
   });
 }
 
-async function rustDriverAction(method, params, coreSocket, authorizeDispatch) {
+async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
   const { authority, task, operation_id: operationId, attempt_id: attemptId, task_id: taskId } = params;
   if (method === 'driver_report') return { received: true };
   if (!authority?.device_id || !uuid.test(operationId || '') || !uuid.test(attemptId || '') ||
@@ -129,15 +129,12 @@ async function rustDriverAction(method, params, coreSocket, authorizeDispatch) {
   const register = async () => {
     if (!hasTaskAddress(row.app, row.window_id, row.thread_id)) throw Error('native_creation_identity_mismatch');
     const transport = taskTransport(agentDefinitions[row.app]?.task, row.window_id, row.thread_id)?.transportId;
-    const checkpoint = await connectRustCore(coreSocket);
-    try {
-      const durable = await checkpoint.request('driver_checkpoint', {
-        ...identity, authority: { ...authority, action: 'driver_checkpoint' }, app: row.app, project_path: workspace,
-        window_id: row.window_id, thread_id: row.thread_id, transport, native_request_id: taskId,
-      });
-      if (durable.recorded !== true) throw Error('native_checkpoint_rejected');
-      return transport;
-    } finally { checkpoint.close(); }
+    const durable = await checkpoint('driver_checkpoint', {
+      ...identity, authority: { ...authority, action: 'driver_checkpoint' }, app: row.app, project_path: workspace,
+      window_id: row.window_id, thread_id: row.thread_id, transport, native_request_id: taskId,
+    });
+    if (durable.recorded !== true) throw Error('native_checkpoint_rejected');
+    return transport;
   };
   let transport;
   try { transport = await register(); }
@@ -165,7 +162,24 @@ async function rustDriverAction(method, params, coreSocket, authorizeDispatch) {
     reason: route?.reason ?? (explicit ? 'explicit_continuation' : input.session_policy === 'new' ? 'explicit_new' : 'no_reusable_session') };
 }
 
+export function rustDriverHandler(requestCore, authorizeDispatch) {
+  return async frame => {
+    try {
+      return { result: await rustDriverAction(frame.method, frame.params, requestCore, authorizeDispatch) };
+    } catch (error) {
+      const code = error.code || error.message || 'native_operation_unconfirmed';
+      console.error('[rust-driver-host]', frame.method, code);
+      return { error: { code, retry: 'query_original' } };
+    }
+  };
+}
+
 export async function listenRustDriverHost(socket, coreSocket, { authorizeDispatch } = {}) {
+  const handle = rustDriverHandler(async (method, input) => {
+    const core = await connectRustCore(coreSocket);
+    try { return await core.request(method, input); }
+    finally { core.close(); }
+  }, authorizeDispatch);
   const mode = (await fs.stat(path.dirname(socket))).mode;
   if (mode & 0o077) throw Error('driver_socket_directory_must_be_private');
   const listener = net.createServer(connection => {
@@ -182,12 +196,7 @@ export async function listenRustDriverHost(socket, coreSocket, { authorizeDispat
       catch { connection.destroy(); return; }
       if (!frame?.id || frame.schema_version !== 1) { connection.destroy(); return; }
       const reply = result => connection.end(JSON.stringify({ id: frame.id, schema_version: 1, ...result }) + '\n');
-      void rustDriverAction(frame.method, frame.params, coreSocket, authorizeDispatch).then(result => reply({ result }),
-        error => {
-          const code = error.code || error.message || 'native_operation_unconfirmed';
-          console.error('[rust-driver-host]', frame.method, code);
-          reply({ error: { code, retry: 'query_original' } });
-        });
+      void handle(frame).then(reply);
     });
   });
   listener.listen(socket);

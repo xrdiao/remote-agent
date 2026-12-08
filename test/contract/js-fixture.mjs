@@ -101,10 +101,14 @@ export async function createFixture(external, { extended = false } = {}) {
         activations = workspace.activations(device.id, legacy.origin);
         work = workspace.work(device.id, legacy.origin, legacy.work);
       } else {
-        ({ owners: fusion } = await api.request('fusion_load'));
-        peer = await api.request('peer_load');
-        activations = await api.request('workspace_activations', { device: device.id, origin: legacy.origin });
-        work = await api.request('workspace_work', { device: device.id, origin: legacy.origin, id: legacy.work });
+        const { loadRustFusionSnapshot } = await import('../../server/core/fusion-store.mjs');
+        ({ owners: fusion } = await loadRustFusionSnapshot(api));
+        const { loadRustPeerJobs } = await import('../../server/core/peer-ledger.mjs');
+        peer = await loadRustPeerJobs(api);
+        const { RustWorkspaceJournal } = await import('../../server/core/rust-workspace.mjs');
+        const grants = new RustWorkspaceJournal(api);
+        activations = await grants.activations(device.id, legacy.origin);
+        work = await grants.work(device.id, legacy.origin, legacy.work);
       }
       return { fusion: fusion[device.id], peer: peer[legacy.peer.grant + ':' + legacy.peer.id], activations, work };
     },

@@ -7,46 +7,50 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createFixture as createSeededFixture } from './js-fixture.mjs';
 
-export function createFixture({ capacity = 2, driverRequest, extended = false } = {}) {
+export function createFixture({ capacity = 2, driverRequest, extended = false, transport = process.platform === "win32" ? "stdio" : "socket" } = {}) {
   const binary = process.env.RA_RUST_CORE_BIN;
   if (!binary) throw Error('RA_RUST_CORE_BIN is required for the external contract adapter');
   let executions = 0;
   return createSeededFixture(async ({ data, native, crash }) => {
-    const { connectRustCore } = await import('../../server/core/index.mjs');
+    const { connectRustCore, connectRustStdio } = await import('../../server/core/rust-client.mjs');
     const socket = path.join(data, 'core.sock'), driver = path.join(data, 'driver.sock');
-    const listener = net.createServer(connection => {
-      let line = '';
-      connection.setEncoding('utf8');
-      connection.on('error', () => {});
-      connection.on('data', text => {
-        line += text;
-        if (!line.includes('\n')) return;
-        const frame = JSON.parse(line.trim());
-        let result;
-        if (crash && frame.params.operation_id === crash.operationId) {
-          if (frame.method === 'driver_execute') {
-            writeFileSync(crash.journal, JSON.stringify({ state: 'ACCEPTED', native_message_id: 'before-kill', executions: 1 }),
-              { flag: 'wx', mode: 0o600 });
-            child.kill('SIGKILL');
-            connection.end();
-            return;
-          }
-          result = JSON.parse(readFileSync(crash.journal, 'utf8'));
-        } else {
-          if (frame.method === 'driver_execute') executions++;
-          result = native?.handle?.(frame) ?? (driverRequest ? driverRequest(frame)
-            : frame.method === 'driver_report' ? { accepted: true }
-            : { state: 'ACCEPTED', native_message_id: 'fixture-message', executions });
+    function handle(frame) {
+      if (crash && frame.params.operation_id === crash.operationId) {
+        if (frame.method === 'driver_execute') {
+          writeFileSync(crash.journal, JSON.stringify({ state: 'ACCEPTED', native_message_id: 'before-kill', executions: 1 }),
+            { flag: 'wx', mode: 0o600 });
+          child.kill('SIGKILL');
+          return;
         }
-        connection.end(JSON.stringify({ id: frame.id, schema_version: 1, result }) + '\n');
+        return JSON.parse(readFileSync(crash.journal, 'utf8'));
+      }
+      if (frame.method === 'driver_execute') executions++;
+      return native?.handle?.(frame) ?? (driverRequest ? driverRequest(frame)
+        : frame.method === 'driver_report' ? { accepted: true }
+        : { state: 'ACCEPTED', native_message_id: 'fixture-message', executions });
+    }
+    let listener;
+    const stdio = transport === 'stdio';
+    if (!stdio) {
+      listener = net.createServer(connection => {
+        let line = '';
+        connection.setEncoding('utf8');
+        connection.on('error', () => {});
+        connection.on('data', text => {
+          line += text;
+          if (!line.includes('\n')) return;
+          const frame = JSON.parse(line.trim());
+          const result = handle(frame);
+          connection.end(JSON.stringify({ id: frame.id, schema_version: 1, result }) + '\n');
+        });
       });
-    });
-    listener.listen(driver);
-    await once(listener, 'listening');
-    await fs.chmod(driver, 0o600);
-    const child = spawn(binary, ['--database', path.join(data, 'core.sqlite'), '--socket', socket,
-      '--capacity', String(capacity), '--driver-socket', driver],
-      { stdio: ['ignore', 'ignore', 'pipe'] });
+      listener.listen(driver);
+      await once(listener, 'listening');
+      await fs.chmod(driver, 0o600);
+    }
+    const child = spawn(binary, ['--database', path.join(data, 'core.sqlite'), '--capacity', String(capacity),
+      ...(stdio ? ['--transport', 'stdio'] : ['--socket', socket, '--driver-socket', driver])],
+    { stdio: stdio ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'ignore', 'pipe'] });
     const exited = once(child, 'exit');
     let log = '';
     child.stderr.on('data', chunk => { log += chunk; });
@@ -57,6 +61,7 @@ export function createFixture({ capacity = 2, driverRequest, extended = false } 
       await exited;
     };
     try {
+      if (stdio) client = await connectRustStdio(child, async frame => ({ result: await handle(frame) }));
       while (!client && Date.now() < until && child.exitCode === null && child.signalCode === null) {
         try { client = await connectRustCore(socket); }
         catch { await delay(30); }
@@ -78,12 +83,12 @@ export function createFixture({ capacity = 2, driverRequest, extended = false } 
         async close() {
           client.close();
           await stop('SIGKILL');
-          await new Promise(resolve => listener.close(resolve));
+          if (listener) await new Promise(resolve => listener.close(resolve));
         },
       };
     } catch (error) {
       await stop('SIGKILL');
-      await new Promise(resolve => listener.close(resolve));
+      if (listener) await new Promise(resolve => listener.close(resolve));
       throw error;
     }
   }, { extended });

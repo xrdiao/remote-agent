@@ -5,13 +5,16 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { prepareRustCoreDatabase } from './import-legacy.mjs';
-import { connectRustCore } from './rust-client.mjs';
-import { listenRustDriverHost } from './rust-driver-host.mjs';
+import { connectRustCore, connectRustStdio } from './rust-client.mjs';
+import { expectedRustBuild } from '../../lib/rust-provenance.mjs';
+import { listenRustDriverHost, rustDriverHandler } from './rust-driver-host.mjs';
+import { IS_WIN } from '../../lib/platform.mjs';
 
 const exec = promisify(execFile);
 const sourceRoot = fileURLToPath(new URL('../../', import.meta.url));
 const restartDelay = 200;
 const linkTimeout = 750;
+const maxIdleClients = 4;
 
 function unavailable(retry = 'same_request') {
   return Object.assign(Error('kernel_unavailable'), { code: 'kernel_unavailable', retry });
@@ -23,46 +26,56 @@ function checkCommit(expected, actual) {
     + (/^[0-9a-f]{40,64}$/.test(actual || '') ? actual : '(missing or invalid)')), { code: 'rust_core_build_commit_mismatch' });
 }
 
-async function sourceCommit() {
-  let stdout;
-  try {
-    ({ stdout } = await exec('git', ['rev-parse', '--verify', 'HEAD^{commit}'], { cwd: sourceRoot, timeout: 3000 }));
-  } catch (error) {
-    throw Error('rust_core_source_commit_unavailable: cannot resolve Git HEAD in ' + sourceRoot, { cause: error });
-  }
-  const commit = stdout.trim();
-  if (!/^[0-9a-f]{40,64}$/.test(commit)) throw Error('rust_core_source_commit_unavailable: invalid Git HEAD');
-  return commit;
-}
-
-export async function startRustExecutionCore(dataDir, { binary, capacity = 3, authorizeDispatch } = {}) {
-  if (process.platform === 'win32') throw Error('rust_core_windows_driver_host_unverified');
+export async function startRustExecutionCore(dataDir, { binary, capacity = 3, authorizeDispatch, transport = IS_WIN ? 'stdio' : 'socket' } = {}) {
+  if (!['stdio', 'socket'].includes(transport) || IS_WIN && transport !== 'stdio') throw Error('rust_core_invalid_transport');
+  const stdio = transport === 'stdio';
   if (!path.isAbsolute(binary || '')) throw Error('rust_core_binary_required');
   if (!Number.isInteger(capacity) || capacity < 1 || capacity > 100) throw Error('invalid_dispatch_capacity');
   if (typeof authorizeDispatch !== 'function') throw Error('core_dispatch_authorization_required');
   await fs.access(binary, constants.X_OK);
-  const expectedCommit = await sourceCommit();
+  const { commit: expectedCommit, manifestSha256 } = await expectedRustBuild(sourceRoot, binary);
   let version;
   try { version = (await exec(binary, ['--build-commit'], { timeout: 3000, maxBuffer: 1024 })).stdout.trim(); }
   catch (error) { throw Error('rust_core_build_commit_unavailable: ' + binary, { cause: error }); }
   checkCommit(expectedCommit, version);
   prepareRustCoreDatabase(dataDir);
 
-  const socketDir = await fs.mkdtemp(path.join(dataDir, '.core-'));
-  const socket = path.join(socketDir, 'r.sock');
-  const driverSocket = path.join(socketDir, 'd.sock');
-  const args = ['--database', path.join(dataDir, 'core.sqlite'), '--socket', socket,
-    '--driver-socket', driverSocket, '--capacity', String(capacity), '--expected-build-commit', expectedCommit];
+  const socketDir = stdio ? null : await fs.mkdtemp(path.join(dataDir, '.core-'));
+  const socket = socketDir && path.join(socketDir, 'r.sock');
+  const driverSocket = socketDir && path.join(socketDir, 'd.sock');
+  const args = ['--database', path.join(dataDir, 'core.sqlite'), '--capacity', String(capacity),
+    '--expected-build-commit', expectedCommit, ...(stdio ? ['--transport', 'stdio']
+      : ['--socket', socket, '--driver-socket', driverSocket])];
   const clients = new Set();
-  let driver, child, exited, restartTimer, closed = false, closing, pageReader;
+  const idle = [];
+  let driver, child, exited, restartTimer, closed = false, closing, pageReader, pipe;
 
   function launch() {
     if (closed) return;
-    const current = spawn(binary, args, { stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true });
+    const current = spawn(binary, args, { stdio: stdio ? ['pipe', 'pipe', 'inherit'] : ['ignore', 'ignore', 'inherit'], windowsHide: true });
     child = current;
     current.on('error', error => console.error('[rust-core] process unavailable', error.code || 'spawn_failed'));
+    if (stdio) {
+      const handle = rustDriverHandler(async (method, input) => {
+        const client = await connection;
+        if (closed || child !== current) throw unavailable();
+        return client.request(method, input, 3000);
+      }, (authority, action) => !closed && child === current && authorizeDispatch(authority, action) === true);
+      const connection = connectRustStdio(current, handle).then(verify);
+      void connection.catch(() => {});
+      pipe = { child: current, connection };
+    }
     exited = new Promise(resolve => current.once('close', (code, signal) => {
       if (child === current) child = null;
+      if (pipe?.child === current) pipe = undefined;
+      for (const slot of clients) {
+        if (slot.child !== current) continue;
+        slot.client.close();
+        clients.delete(slot);
+      }
+      for (let index = idle.length - 1; index >= 0; index--) {
+        if (idle[index].child === current) idle.splice(index, 1);
+      }
       if (pageReader?.child === current) {
         void pageReader.connection.then(client => client.close(), () => {});
         pageReader = undefined;
@@ -75,11 +88,17 @@ export async function startRustExecutionCore(dataDir, { binary, capacity = 3, au
     }));
   }
 
-  async function connect(options) {
-    const client = await connectRustCore(socket, options);
-    try { checkCommit(expectedCommit, client.hello.build_commit); }
+  function verify(client) {
+    try {
+      checkCommit(expectedCommit, client.hello.build_commit);
+      if (manifestSha256 && client.hello.release_manifest_sha256 !== manifestSha256) throw Error('rust_core_release_manifest_mismatch');
+    }
     catch (error) { client.close(); throw error; }
     return client;
+  }
+
+  async function connect(options) {
+    return verify(await connectRustCore(socket, options));
   }
 
   async function pageRequest(current, method, params) {
@@ -105,22 +124,41 @@ export async function startRustExecutionCore(dataDir, { binary, capacity = 3, au
   async function request(method, params) {
     if (closed || !child) throw unavailable();
     const current = child;
+    if (stdio) {
+      const active = pipe;
+      if (!active || active.child !== current) throw unavailable();
+      const link = await active.connection;
+      if (closed || child !== current) throw unavailable();
+      return method === 'hello' ? link.hello : link.request(method, params,
+        method === 'list_tasks' || method === 'capacity_snapshot' ? 3000 : 34000);
+    }
     // A list scan must not sit behind a native submit or approval on the same socket.
     if (method === 'list_tasks' || method === 'capacity_snapshot') return pageRequest(current, method, params);
-    let client;
+    let slot = idle.pop();
     try {
-      client = await connect({ connectTimeout: linkTimeout, timeout: 34000 });
+      if (!slot) {
+        const client = await connect({ connectTimeout: linkTimeout, timeout: 34000 });
+        slot = { child: current, client };
+        clients.add(slot);
+      }
     } catch (error) {
-      if (error.code === 'rust_core_build_commit_mismatch') throw error;
+      if (error.code === 'rust_core_build_commit_mismatch' || error.message === 'rust_core_release_manifest_mismatch') throw error;
       throw unavailable();
     }
-    clients.add(client);
+    let reusable = true;
     try {
-      if (closed || child !== current) throw unavailable();
-      return method === 'hello' ? client.hello : await client.request(method, params);
+      if (closed || child !== current || slot.child !== current) throw unavailable();
+      return method === 'hello' ? slot.client.hello : await slot.client.request(method, params);
+    } catch (error) {
+      reusable = error.code !== 'kernel_unavailable';
+      throw error;
     } finally {
-      clients.delete(client);
-      client.close();
+      if (reusable && !closed && child === current && idle.length < maxIdleClients) {
+        idle.push(slot);
+      } else {
+        clients.delete(slot);
+        slot.client.close();
+      }
     }
   }
 
@@ -128,7 +166,9 @@ export async function startRustExecutionCore(dataDir, { binary, capacity = 3, au
     if (closing) return closing;
     closed = true;
     clearTimeout(restartTimer);
-    for (const client of clients) client.close();
+    for (const slot of clients) slot.client.close();
+    clients.clear();
+    idle.length = 0;
     if (pageReader) void pageReader.connection.then(client => client.close(), () => {});
     pageReader = undefined;
     const current = child;
@@ -137,20 +177,20 @@ export async function startRustExecutionCore(dataDir, { binary, capacity = 3, au
     current?.kill('SIGTERM');
     const force = current && setTimeout(() => current.kill('SIGKILL'), 2000);
     force?.unref();
-    closing = Promise.all([exited, driverClosed]).then(() => fs.rm(socketDir, { recursive: true, force: true }))
+    closing = Promise.all([exited, driverClosed]).then(() => socketDir && fs.rm(socketDir, { recursive: true, force: true }))
       .finally(() => clearTimeout(force));
     return closing;
   }
 
   try {
-    driver = await listenRustDriverHost(driverSocket, socket, {
+    if (!stdio) driver = await listenRustDriverHost(driverSocket, socket, {
       authorizeDispatch: (authority, action) => !closed && authorizeDispatch(authority, action) === true,
     });
     launch();
     const until = Date.now() + 5000;
     while (Date.now() < until) {
       const hello = await request('hello').catch(error => {
-        if (error.code === 'rust_core_build_commit_mismatch') throw error;
+        if (error.code === 'rust_core_build_commit_mismatch' || error.message === 'rust_core_release_manifest_mismatch') throw error;
         return null;
       });
       if (hello?.capabilities.includes('driver_checkpoint') && hello.capabilities.includes('submit_task')) {

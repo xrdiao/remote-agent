@@ -4,49 +4,54 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-fn pwa_id(device: &str, id: &str) -> String {
-    let hex = hash(&json!(["pwa.send.v1",device,id]));
-    format!("{}-{}-4{}-8{}-{}", &hex[..8], &hex[8..12], &hex[13..16], &hex[17..20], &hex[20..32])
+fn operation(db: &Connection, id: &str, device: &str, source: &str) -> Result<Option<Value>> {
+    db.query_row("SELECT payload FROM operations WHERE id=?1 AND device=?2 AND source=?3",
+        params![id,device,source], |row| row.get::<_,String>(0)).optional()?.map(parse).transpose()
 }
 
-fn operation(db: &Connection, id: &str, device: &str) -> Result<Option<Value>> {
-    db.query_row("SELECT payload FROM operations WHERE id=?1 AND device=?2 AND source='pwa'",params![id,device],
-        |row| row.get::<_,String>(0)).optional()?.map(parse).transpose()
-}
-
-fn set_operation(db: &Connection, row: &Value) -> Result<()> {
-    let changed = db.execute("UPDATE operations SET state=?2,payload=?3 WHERE id=?1 AND source='pwa'",
-        params![required(row,"id")?,required(row,"state")?,row.to_string()])?;
+fn set_operation(db: &Connection, row: &Value, source: &str) -> Result<()> {
+    let changed = db.execute("UPDATE operations SET state=?2,payload=?3 WHERE id=?1 AND source=?4",
+        params![required(row,"id")?,required(row,"state")?,row.to_string(),source])?;
     if changed != 1 { return Err(Error::unknown()); }
     Ok(())
 }
 
 impl Ledger {
-    pub fn pwa(&mut self, method: &str, args: &Value) -> Result<Value> {
+    pub fn external_send(&mut self, method: &str, args: &Value) -> Result<Value> {
         let device = required(args,"device")?;
+        let source = required(args,"source")?;
+        let id = required(args,"id")?;
+        if Uuid::parse_str(id).is_err() || source == "mcp" || source == "hub" {
+            return Err(Error::invalid("invalid_external_operation"));
+        }
         if method == "replay" {
-            return Ok(operation(&self.db,&pwa_id(device,required(args,"pwa_id")?),device)?
+            return Ok(operation(&self.db,id,device,source)?
                 .and_then(|row| row.get("frame").cloned()).unwrap_or(Value::Null));
         }
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let result = match method {
             "reserve" => {
-                let public = required(args,"pwa_id")?;
-                let id = pwa_id(device,public);
-                if let Some(row) = operation(&tx,&id,device)? {
-                    return Ok(if row["hash"] == args["hash"] {
+                let proposal = args["record"].as_object().ok_or(Error::invalid("invalid_external_operation"))?;
+                let mut row = Value::Object(proposal.clone());
+                if let Some(row) = operation(&tx,id,device,source)? {
+                    return Ok(if row["hash"] == args["record"]["hash"] {
                         json!({"id":id,"replay":true,"frame":row["frame"]})
                     } else { json!({"conflict":true}) });
                 }
-                let row = json!({"id":id,"device":device,"name":"send_message","source":"pwa","rust_managed":true,
-                    "state":"RECEIVED","at":timestamp(),"hash":required(args,"hash")?,"app":args["app"],
-                    "pwa_id":public,"request_id":args["request_id"],"dispatch_attempt_id":Uuid::new_v4().to_string()});
-                tx.execute("INSERT INTO operations VALUES (?1,?2,'pwa','RECEIVED',?3)",params![id,device,row.to_string()])?;
+                required(&row,"hash")?;
+                required(&row,"name")?;
+                row["id"] = json!(id);
+                row["device"] = json!(device);
+                row["source"] = json!(source);
+                row["rust_managed"] = json!(true);
+                row["state"] = json!("RECEIVED");
+                row["at"] = json!(timestamp());
+                row["dispatch_attempt_id"] = json!(Uuid::new_v4().to_string());
+                tx.execute("INSERT INTO operations VALUES (?1,?2,?3,'RECEIVED',?4)",params![id,device,source,row.to_string()])?;
                 json!({"id":id})
             }
             "fence" => {
-                let id = required(args,"id")?;
-                let mut row = operation(&tx,id,device)?.ok_or(Error::unknown())?;
+                let mut row = operation(&tx,id,device,source)?.ok_or(Error::unknown())?;
                 if row["state"] != "RECEIVED" { return Err(Error::unknown()); }
                 let at = timestamp();
                 row["state"] = json!("STARTED");
@@ -56,9 +61,9 @@ impl Ledger {
                     let mut task = task.clone();
                     let task_id = required(&task,"task_id")?.to_owned();
                     if Uuid::parse_str(&task_id).is_err() || task["device"] != device || task["operation_id"] != id
-                        || task["execution_source"] != "pwa" || task["state"] != "SUBMITTING"
+                        || task["execution_source"] != source || task["state"] != "SUBMITTING"
                     {
-                        return Err(Error::invalid("invalid_pwa_task_binding"));
+                        return Err(Error::invalid("invalid_external_task_binding"));
                     }
                     let app = required(&task,"app")?.to_owned();
                     if task["when"] == "idle" {
@@ -82,8 +87,9 @@ impl Ledger {
                     if task["native_request_id"] == task_id {
                         task["rust_native_checkpoint"] = json!(true);
                     }
-                    task["rust_dispatch"] = json!({"authority":{"action":"submit_task","authorization_ref":"paired-pwa",
-                        "device_id":device,"computer_id":required(args,"computer_id")?,"principal_id":format!("pwa:{device}")}});
+                    let authority = crate::wire::Authority::read("submit_task", args)?;
+                    if authority.device_id != device { return Err(Error::invalid("invalid_authority")); }
+                    task["rust_dispatch"] = json!({"authority":authority.as_json()});
                     tx.execute("INSERT INTO tasks VALUES (?1,?2,?3,'SUBMITTING',0,?4)",
                         params![task_id,device,app,task.to_string()])?;
                     let identity = json!([task["app"],task["transport"].as_str().unwrap_or_default(),
@@ -92,31 +98,33 @@ impl Ledger {
                         json!({"app":task["app"],"transport":task["transport"],"project":task["project"],
                             "window_id":task["window_id"],"thread_id":task["thread_id"]}).to_string()])?;
                 }
-                set_operation(&tx,&row)?;
+                set_operation(&tx,&row,source)?;
                 json!({"recorded":true})
             }
             "finish" => {
-                let id = required(args,"id")?;
-                let Some(mut row) = operation(&tx,id,device)? else { return Err(Error::unknown()); };
+                let Some(mut row) = operation(&tx,id,device,source)? else { return Err(Error::unknown()); };
                 if matches!(string(&row,"state"),Some("ACKNOWLEDGED"|"FAILED"|"CANCELLED"|"COMPLETED")) {
                     return Ok(Value::Null);
                 }
-                let receipt = &args["message"];
-                if !receipt.is_null() && row["request_id"].is_string() && receipt["requestId"] != row["request_id"] {
+                let receipt = &args["receipt"];
+                if !receipt.is_null() && row["request_id"].is_string() && receipt["request_id"] != row["request_id"] {
                     return Err(Error::invalid("native_observation_identity_mismatch"));
                 }
-                let ack = receipt["t"] == "sent" && receipt["pending"] != true
-                    && (string(receipt,"messageId").is_some() || string(receipt,"queueId").is_some());
-                if ack && row["boundary"].is_null() { return Err(Error::unknown()); }
-                let state = if ack { "ACKNOWLEDGED" }
-                    else if receipt["cancelled"] == true { "CANCELLED" }
-                    else if receipt.is_null() || receipt["unknown"] == true || receipt["t"] == "sent" { "UNKNOWN" }
-                    else { "FAILED" };
+                let state = required(args,"state")?;
+                let ack = state == "ACKNOWLEDGED";
+                if !matches!(state,"ACKNOWLEDGED"|"CANCELLED"|"UNKNOWN"|"FAILED") {
+                    return Err(Error::invalid("invalid_external_receipt"));
+                }
+                if ack && (row["boundary"].is_null() ||
+                    string(receipt,"native_message_id").is_none() && string(receipt,"native_queue_id").is_none())
+                {
+                    return Err(Error::unknown());
+                }
                 let now = timestamp();
                 row["state"] = json!(state);
-                if args["frame"].is_object() { row["frame"] = args["frame"].clone(); }
+                if args["projection"].is_object() { row["frame"] = args["projection"].clone(); }
                 row["completedAt"] = json!(now);
-                set_operation(&tx,&row)?;
+                set_operation(&tx,&row,source)?;
                 if let Some(id) = string(&row,"task_id") {
                     if let Some(payload) = tx.query_row("SELECT payload FROM tasks WHERE id=?1 AND device=?2 AND archived=0",
                         params![id,device],|row| row.get::<_,String>(0)).optional()?
@@ -127,10 +135,12 @@ impl Ledger {
                             task["updated"] = json!(now);
                             if ack { task["submitted"] = json!(now); }
                             if state == "UNKNOWN" { task["note"] = json!("native_submit_unconfirmed"); }
-                            for (from,to) in [("messageId","native_message_id"),("turnId","native_turn_id"),("queueId","native_queue_id")] {
-                                if !receipt[from].is_null() { task[to] = receipt[from].clone(); }
+                            for field in ["native_message_id","native_turn_id","native_queue_id"] {
+                                if !receipt[field].is_null() { task[field] = receipt[field].clone(); }
                             }
-                            if string(receipt,"queueId").is_some() { task["native_queued"] = json!(receipt["queued"]==true); }
+                            if string(receipt,"native_queue_id").is_some() {
+                                task["native_queued"] = json!(receipt["native_queued"]==true);
+                            }
                             tx.execute("UPDATE tasks SET state=?2,payload=?3 WHERE id=?1",params![id,state,task.to_string()])?;
                         }
                     }

@@ -1,16 +1,17 @@
 use crate::{error::{Error, Result}, read_frame};
 use serde_json::{Value, json};
-use std::{path::{Path, PathBuf}, time::Duration};
+use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use uuid::Uuid;
 
-pub struct DriverHost {
-    socket: PathBuf,
+pub enum DriverHost {
+    Socket(PathBuf),
+    Stdio(Arc<crate::stdio::DriverPort>),
 }
 
 impl DriverHost {
     pub fn new(socket: PathBuf) -> Self {
-        Self { socket }
+        Self::Socket(socket)
     }
 
     pub async fn call(&self, method: &str, arguments: &Value) -> Result<Value> {
@@ -24,8 +25,13 @@ impl DriverHost {
     }
 
     async fn exchange(&self, method: &str, arguments: &Value) -> Result<Value> {
-        let stream = connect(&self.socket).await.map_err(|_| Error::unavailable())?;
-        self.transact(stream, method, arguments).await
+        match self {
+            Self::Socket(socket) => {
+                let stream = connect(socket).await.map_err(|_| Error::unavailable())?;
+                self.transact(stream, method, arguments).await
+            }
+            Self::Stdio(port) => port.call(method, arguments).await,
+        }
     }
 
     async fn transact<S: AsyncRead + AsyncWrite + Unpin>(&self, stream: S, method: &str, arguments: &Value) -> Result<Value> {

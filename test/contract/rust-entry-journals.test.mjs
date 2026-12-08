@@ -12,6 +12,7 @@ test('Rust is the durable journal for workspace, Fusion, Peer and signed PWA ope
       state: 'COMPLETED', output: 'isolated signed PWA result' };
   } });
   const runtime = { request: fixture.call };
+  const { rustPwaSendJournal } = await import('../../server/core/pwa-operations.mjs');
   const [{ listDevices, computerId }, { RustWorkspaceJournal }, { createRaCoreService },
     { FusionStore, installRustFusionJournal }, { FusionState, newFusionRun, fusionProject },
     { installRustPeerJournal, persistPeerNativeJournal, readPeerNativeJournal }] = await Promise.all([
@@ -73,17 +74,17 @@ test('Rust is the durable journal for workspace, Fusion, Peer and signed PWA ope
     const revision = run.revision;
     const pwaId = randomUUID(), taskId = randomUUID();
     const send = { device, pwa_id: pwaId, request_id: taskId, hash: 'd'.repeat(64), app: 'opencode' };
-    const reserved = await runtime.request('pwa_reserve', send);
+    const reserved = await rustPwaSendJournal(runtime).reserve(send);
     const task = { device, task_id: taskId, operation_id: reserved.id, execution_source: 'pwa', state: 'SUBMITTING',
       app: 'opencode', project: fixture.project, project_scope: fixture.project, thread_id: 'pwa-thread', window_id: '',
       transport: 'opencode:api', native_request_id: taskId, prompt: 'read only', when: 'idle' };
     const fence = { id: reserved.id, device, computer_id: computer, proof: { requestId: taskId }, task };
-    await assert.rejects(runtime.request('pwa_fence', { ...fence,
+    await assert.rejects(rustPwaSendJournal(runtime).fence({ ...fence,
       task: { ...task, thread_id: 'peer-native-thread' } }), { code: 'native_session_claimed' });
-    assert.deepEqual(await runtime.request('pwa_fence', fence), { recorded: true });
-    await assert.rejects(runtime.request('pwa_fence', fence), { retry: 'query_original' });
+    assert.deepEqual(await rustPwaSendJournal(runtime).fence(fence), { recorded: true });
+    await assert.rejects(rustPwaSendJournal(runtime).fence(fence), { retry: 'query_original' });
     const frame = { t: 'operation', id: pwaId, done: true, events: [] };
-    await runtime.request('pwa_finish', { id: reserved.id, device, frame,
+    await rustPwaSendJournal(runtime).finish({ id: reserved.id, device, frame,
       message: { t: 'sent', requestId: taskId, messageId: 'pwa-native-message' } });
     assert.equal((await fixture.call('get_task', { task_id: taskId })).task.native_ref.native_message_id, 'pwa-native-message');
 
@@ -94,12 +95,14 @@ test('Rust is the durable journal for workspace, Fusion, Peer and signed PWA ope
     assert.equal(recovered.body.operation.id, operationId);
     assert.equal(recovered.body.replayed, true);
     assert.equal(reads, 1);
-    assert.deepEqual(await runtime.request('pwa_replay', { device, pwa_id: pwaId }), frame);
-    assert.equal((await runtime.request('pwa_reserve', send)).replay, true);
-    const fusion = (await runtime.request('fusion_load')).owners[device].runs.find(candidate => candidate.id === fusionId);
+    assert.deepEqual(await rustPwaSendJournal(runtime).replay({ device, pwa_id: pwaId }), frame);
+    assert.equal((await rustPwaSendJournal(runtime).reserve(send)).replay, true);
+    const { loadRustFusionSnapshot } = await import('../../server/core/fusion-store.mjs');
+    const fusion = (await loadRustFusionSnapshot(runtime)).owners[device].runs.find(candidate => candidate.id === fusionId);
     assert.equal(fusion.revision, revision);
     assert.equal(fusion.title, 'Rust journal revision');
-    assert.equal((await runtime.request('peer_load'))[peerKey].threadId, 'peer-native-thread');
+    const { loadRustPeerJobs } = await import('../../server/core/peer-ledger.mjs');
+    assert.equal((await loadRustPeerJobs(runtime))[peerKey].threadId, 'peer-native-thread');
     assert.equal((await workspace.revoke(device, { originId, activationId: activation.id }, () => true)).activation.state, 'revoked');
     await fixture.restart({ useJs: true });
     const { RaCoreJournal } = await import('../../server/core/workspace-journal.mjs');
@@ -111,7 +114,7 @@ test('Rust is the durable journal for workspace, Fusion, Peer and signed PWA ope
     assert.equal((await fixture.call('get_task', { task_id: taskId })).task.native_ref.native_message_id, 'pwa-native-message');
     assert.equal(await fixture.legacyUnchanged(), true);
     await fixture.restart();
-    assert.deepEqual(await runtime.request('pwa_replay', { device, pwa_id: pwaId }), frame);
+    assert.deepEqual(await rustPwaSendJournal(runtime).replay({ device, pwa_id: pwaId }), frame);
 
   } finally {
     stopFusion?.();
@@ -122,15 +125,16 @@ test('Rust is the durable journal for workspace, Fusion, Peer and signed PWA ope
 
 test('Fusion observes a native PWA turn while a new dispatch still cannot claim that session', async () => {
   const fixture = await createFixture();
+  const { rustPwaSendJournal } = await import('../../server/core/pwa-operations.mjs');
   const { listDevices, computerId } = await import('../../lib/auth.mjs');
   const device = listDevices()[0].id;
   const threadId = 'fusion-main-bound-native-thread';
   const taskId = randomUUID(), pwaId = randomUUID();
   try {
-    const { id } = await fixture.call('pwa_reserve', {
+    const { id } = await rustPwaSendJournal({ request: (...args) => fixture.call(...args) }).reserve({
       device, pwa_id: pwaId, request_id: taskId, hash: 'e'.repeat(64), app: 'codex',
     });
-    await fixture.call('pwa_fence', {
+    await rustPwaSendJournal({ request: (...args) => fixture.call(...args) }).fence({
       id, device, computer_id: computerId(), proof: { requestId: taskId },
       task: { device, task_id: taskId, operation_id: id, execution_source: 'pwa', state: 'SUBMITTING',
         app: 'codex', project: fixture.project, project_scope: fixture.project, thread_id: threadId,
@@ -140,10 +144,11 @@ test('Fusion observes a native PWA turn while a new dispatch still cannot claim 
     const bindingId = 'fusion-main-binding';
     const run = { id: 'observe-pwa', deviceId: device, computer: computerId(), revision: 1, main: { bindingId },
       bindings: [{ id: bindingId, role: 'main', app: 'codex', threadId }] };
-    const commit = (attempt, revision = 1) => fixture.call('fusion_commit', {
-      run: { ...run, revision, attempts: [attempt] }, current: run.id,
-      seats: [{ id: attempt.id, app: 'codex', threadId, occupies: true }],
-    });
+    const { commitRustFusionRun, loadRustFusionSnapshot } = await import('../../server/core/fusion-store.mjs');
+    const runtime = { request: (...args) => fixture.call(...args) };
+    const commit = (attempt, revision = 1) => commitRustFusionRun(runtime,
+      { ...run, revision, attempts: [attempt] }, run.id,
+      [{ id: attempt.id, app: 'codex', threadId, occupies: true }]);
     const observed = { id: 'observed', kind: 'main', bindingId, origin: 'user', submission: 'accepted', acceptedAt: Date.now(),
       native: { threadId, turnId: 'native-turn', messageId: 'native-message' } };
     await assert.rejects(commit({ ...observed, native: { threadId, turnId: 'native-turn' } }), { code: 'native_session_claimed' });
@@ -153,7 +158,7 @@ test('Fusion observes a native PWA turn while a new dispatch still cannot claim 
     const capacity = await fixture.call('capacity_snapshot', { app: 'codex' });
     assert.equal(capacity.capacity[0].inUse, 1);
     await assert.rejects(commit({ ...observed, id: 'unrelated', kind: 'task' }, 2), { code: 'native_session_claimed' });
-    const loaded = await fixture.call('fusion_load');
+    const loaded = await loadRustFusionSnapshot(runtime);
     assert.deepEqual(loaded.owners[device].runs[0].attempts, [observed]);
   } finally {
     await fixture.close();

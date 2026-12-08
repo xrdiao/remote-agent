@@ -21,4 +21,10 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rustc-env=RA_CORE_BUILD_COMMIT={commit}");
+    println!("cargo:rerun-if-env-changed=RA_CORE_RELEASE_MANIFEST_SHA256");
+    if let Ok(hash) = std::env::var("RA_CORE_RELEASE_MANIFEST_SHA256") {
+        assert!(hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+            "invalid release manifest SHA-256");
+        println!("cargo:rustc-env=RA_CORE_RELEASE_MANIFEST_SHA256={hash}");
+    }
 }

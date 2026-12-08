@@ -1,5 +1,11 @@
 # Remote Agent 当前交接
 
+## Core 统一 · 架构收尾阶段一
+
+2026-12-08 16:04（UTC+8），lihe 的 24 小时观察脚本及收尾服务、定时器均已停止，相关定时复查已暂停。16:04 至 16:27 的四次即时采样中，Rust PID 836909、RSS 49,548 KiB、FD 12、WAL 8,804,472 字节与 NRestarts=0 保持稳定。样本范围见 [阶段一收尾](docs/refactor/core-unify.md#阶段一架构收尾)。lihe 的 Fusion 席位修复补丁与正式 e8c98028 完全一致。
+
+阶段一的候选包含入口适配、包指纹、IPC、WAL 读写和索引调整。Windows 实机连接器仍返回内部错误。阶段一门禁完成前，三机正式环境沿用原版本，阶段二备份归档和阶段三 JS 写路径退役均待执行。
+
 ## Core 统一 · Fusion 席位修复原生复验
 
 `fbc918be` 已叠加到 lihe 正式基线 `363a1706`，冻结发布提交 `e8c98028`。隔离 RA 账本与真实 Codex 验证通过：PWA 与 Fusion 同时记录同一线程、轮次和消息时仅占一个席位；同一会话的独立 Fusion 预留被拒绝；应用席位满时，独立 MCP Codex 任务排队，释放后沿原 Task ID 完成，原生历史各只有一条测试消息。lihe 于 2026-12-08 16:01:57（UTC+8）正式切换至 `e8c98028`，16:02:32 完成确认。生效二进制为 `/home/lihe/.local/share/remote-agent/bin/ra-core-e8c98028`。正式 PWA 与 Fusion 再次读到同一个真实 Codex 轮次，原键重放仍只有一条原生消息，SQLite WAL 核验通过。见 [Fusion 实机复验](docs/refactor/core-unify.md#fusion-席位修复实机复验)。
@@ -10,7 +16,7 @@ lihe 上一次正式服务于 2026-12-08 15:23:59（UTC+8）从新安装路径�
 
 实现提交 `f3e2c9f7` 和 lihe 冻结提交的全量回归均为 878/878，JS 和 Rust 契约各 148/148，148 项差分零差异，SQLite 事务中途 SIGKILL 后完整回滚通过。正式 PWA、MCP 新任务和原回执冒烟均通过，同键重放核对到一条原生消息。Rust 写连接报告 WAL、FULL 和 1000 ms busy timeout。见 [正式安装验收](docs/refactor/core-unify.md#lihe-正式安装验收)。
 
-`run-observation.sh` 自 2026-12-08 14:32:38（UTC+8）起每小时只读采样 Rust 存活、重启、原生消息 ID 碰撞候选、UNKNOWN 和列表延迟。最后一次计划采样在 2026-12-09 14:32:38（UTC+8）附近完成，届时脚本退出。lihe 的定时收尾单元在 14:36 核实退出并汇总结果，详见 [Core 统一](docs/refactor/core-unify.md)。
+旧观察脚本和定时收尾单元现已停止，见上文。
 
 ## Core 统一 · 首次 Rust 上线后的链路复验与 Fusion 候选修复
 
