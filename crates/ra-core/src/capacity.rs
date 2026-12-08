@@ -1,0 +1,150 @@
+use crate::error::{Error, Result};
+use crate::wire::{Authority, request_key, required, string, timestamp};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+const APPS: [&str; 6] = ["opencode", "codex", "cursor", "devin", "claude", "agy"];
+
+struct Report {
+    generation: String,
+    revision: u64,
+    at: u64,
+    holders: Vec<Value>,
+    waiters: Vec<Value>,
+    complete: bool,
+}
+
+struct Claim {
+    owner: [String; 4],
+    binding: Value,
+    expires: u64,
+}
+
+pub struct Capacity {
+    reports: HashMap<[String; 4], Report>,
+    claims: HashMap<String, Claim>,
+    replays: HashMap<([String; 4], String), (Value, Value)>,
+    limit: u64,
+}
+
+fn domain(auth: Authority<'_>, args: &Value) -> Result<[String; 4]> {
+    let app = required(args, "app")?;
+    if !APPS.contains(&app) {
+        return Err(Error::invalid("invalid_app"));
+    }
+    Ok([auth.principal_id.to_string(), auth.device_id.to_string(), app.to_string(), required(args, "source")?.to_string()])
+}
+
+fn address(row: &Value) -> Option<&str> {
+    string(row, "threadId").or_else(|| string(row, "thread_id"))
+}
+
+impl Capacity {
+    pub fn new(limit: u64) -> Self {
+        Self { reports: HashMap::new(), claims: HashMap::new(), replays: HashMap::new(), limit }
+    }
+
+    fn occupied(&self, app: &str) -> HashSet<String> {
+        let now = timestamp();
+        let mut seats = HashSet::new();
+        for (owner, report) in self.reports.iter().filter(|(key, _)| key[2] == app) {
+            for holder in &report.holders {
+                if holder["status"] == "UNKNOWN" || holder["occupies"] == false {
+                    continue;
+                }
+                if let Some(thread) = address(holder) {
+                    seats.insert(format!("session:{thread}"));
+                } else if let Some(id) = string(holder, "id") {
+                    seats.insert(format!("holder:{}:{}:{id}", owner[0], owner[3]));
+                }
+            }
+        }
+        for (id, claim) in self.claims.iter().filter(|(_, row)| row.owner[2] == app && row.expires > now) {
+            if let Some(thread) = address(&claim.binding) {
+                seats.insert(format!("session:{thread}"));
+            } else {
+                seats.insert(format!("claim:{id}"));
+            }
+        }
+        seats
+    }
+
+    pub fn snapshot(&self, app: Option<&str>) -> Value {
+        let rows: Vec<Value> = APPS.into_iter().filter(|id| app.is_none_or(|requested| *id == requested)).map(|id| {
+            let in_use = self.occupied(id).len() as u64;
+            let complete = self.reports.iter().filter(|(owner, _)| owner[2] == id).all(|(_, report)| report.complete);
+            json!({"app":id,"limit":self.limit,"inUse":in_use,"available":self.limit.saturating_sub(in_use),"complete":complete})
+        }).collect();
+        json!({"capacity": rows})
+    }
+
+    pub fn report(&mut self, auth: Authority<'_>, args: &Value) -> Result<Value> {
+        let owner = domain(auth, args)?;
+        let app = owner[2].clone();
+        let generation = required(args, "source_generation")?;
+        let revision = args["revision"].as_u64().ok_or(Error::invalid("invalid_capacity_report"))?;
+        let at = args["observed_at"].as_u64().ok_or(Error::invalid("invalid_capacity_report"))?;
+        let holders = args["holders"].as_array().ok_or(Error::invalid("invalid_capacity_report"))?;
+        let waiters = args["waiters"].as_array().ok_or(Error::invalid("invalid_capacity_report"))?;
+        let complete = args["complete"].as_bool().ok_or(Error::invalid("invalid_capacity_report"))?;
+        let recorded = !self.reports.get(&owner).is_some_and(|prior| {
+            if prior.generation == generation { prior.revision >= revision } else { prior.at >= at }
+        });
+        if recorded {
+            self.reports.insert(owner, Report { generation: generation.to_string(), revision, at,
+                holders: holders.clone(), waiters: waiters.clone(), complete });
+        }
+        let mut response = self.snapshot(Some(&app));
+        response["recorded"] = json!(recorded);
+        Ok(response)
+    }
+
+    pub fn claim(&mut self, auth: Authority<'_>, args: &Value) -> Result<Value> {
+        let owner = domain(auth, args)?;
+        let app = &owner[2];
+        let request = request_key(args)?;
+        let action = required(args, "action")?;
+        let key = (owner.clone(), request.to_string());
+        if let Some((intent, response)) = self.replays.get(&key) {
+            if intent != args { return Err(Error::invalid("operation_id_conflict")); }
+            return Ok(response.clone());
+        }
+        let mut reply = match action {
+            "release" => {
+                let id = required(args, "claim_id")?;
+                if !self.claims.get(id).is_some_and(|claim| claim.owner == owner) {
+                    return Err(Error::invalid("dispatch_claim_not_found"));
+                }
+                self.claims.remove(id);
+                json!({"admitted": true, "claim_id": id})
+            }
+            "reserve" => {
+                let id = required(args, "waiter_id")?;
+                let active = self.occupied(app);
+                let sources: Vec<_> = self.reports.iter().filter(|(key, _)| key[2] == *app).collect();
+                let first = sources.iter().flat_map(|(scope, report)| report.waiters.iter().map(move |row| (scope, row)))
+                    .min_by_key(|(_, row)| (row["order"].as_i64().unwrap_or_default(), string(row, "id")));
+                let binding = &args["native_ref"];
+                if sources.iter().any(|(_, report)| !report.complete) {
+                    json!({"admitted":false, "reason":"dispatch_capacity_unconfirmed"})
+                } else if active.len() as u64 >= self.limit {
+                    json!({"admitted":false, "reason":"dispatch_capacity_full"})
+                } else if first.is_some_and(|(scope, row)| **scope != owner || string(row,"id") != Some(id)) {
+                    json!({"admitted":false, "reason":"dispatch_queue_pending"})
+                } else if address(binding).is_some_and(|thread| active.contains(&format!("session:{thread}"))) {
+                    json!({"admitted":false, "reason":"session_busy_or_waiting"})
+                } else {
+                    let claim_id = Uuid::new_v4().to_string();
+                    let expires = timestamp() + 20000;
+                    self.claims.insert(claim_id.clone(), Claim { owner: owner.clone(), binding: binding.clone(), expires });
+                    json!({"admitted":true, "claim_id":claim_id, "expires_at":expires})
+                }
+            }
+            _ => return Err(Error::invalid("invalid_dispatch_claim")),
+        };
+        reply["capacity"] = self.snapshot(Some(app))["capacity"].clone();
+        self.replays.insert(key, (args.clone(), reply.clone()));
+        Ok(reply)
+    }
+}

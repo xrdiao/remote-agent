@@ -25,6 +25,14 @@
 
 lihe 首次启动时，高优先级 systemd drop-in 的 `ExecStart` 仍指向旧入口，导致 3939 暂停服务。在用户修正 drop-in 后，通过 `systemctl show` 核实实际入口为 `server/daemon.mjs`，旧任务 `15b8dad1-3d65-4b22-85de-b4cec5168eec` 的原 ID 仍可读到 COMPLETED。两台旧账本均保留，正式快照校验通过。备份、导入数量和回滚步骤见 [Core 统一](docs/refactor/core-unify.md)。
 
+## Core 统一 · 第三步：Rust 隔离候选
+
+`crates/ra-core` 可独立打开同一个 `core.sqlite`，通过 NDJSON 与 Node Driver Host 双向通信。lihe 隔离通过 Codex、Cursor、Devin，NUC 隔离通过 Claude Haiku、AGY，五个新建任务均沿原 ID 读回。Codex 另通过显式复用、原生审批和运行中取消。相同请求重放得到原操作和原任务，隔离样本未观察到重复派发。
+
+JS 与 Rust 契约样本各 8 项通过，13 个差分观察一致。模拟 Driver 已在原生发送后、回执提交前强杀 Rust，沿原 ID 读回终态，只发送一次。随后关闭 Rust，JS 打开同一数据库并按原请求键读回原生消息。详细证据、性能测量口径和待补范围见 [Core 统一](docs/refactor/core-unify.md)。
+
+两个正式主机继续运行 JS 提交 `2b01499d`。Rust 的生产 `core_impl` 启动和五路入口接入、全量调度和 v3 投影一致性、与 JS 同口径提交压测仍待完成。
+
 ## 历史验收记录
 
 ## 原生运行时重构 · 阶段 E 跨链路取消与恢复通过

@@ -77,3 +77,29 @@ lihe 的第一次切换在 12:10:22 开始，正式用户服务的 drop-in 保�
 2. 对部署目录执行 `sha256sum -c snapshot.sha256`。逐项对照 SQLite 当前数据与切换快照。若 JS 已接收请求，先把快照之后的 Task、原生发送围栏、回执、请求键及相关对象合并回旧存储，再校验原 ID、数量及回执一致。无法证明合并完整时保持停止，使用当前代码恢复服务并保留两份数据，避免旧调度器补发。
 3. 数据核对通过后，用 `source-before.tgz` 或已验证的反向补丁恢复旧源码。恢复 unit 和随入口迁移改动的 drop-in，执行 `systemctl --user daemon-reload`。检查旧版实际 `ExecStart` 指向恢复后的旧源码，再启动服务。
 4. 检查 3939、PWA 配对与签名会话列表、MCP 原任务及回执读回。保留回退前 SQLite 和两代快照。
+
+## 第三步 · Rust 隔离候选
+
+Rust stable 使用 Tokio、Serde 和 rusqlite。Unix socket 位于权限为 0700 的目录，socket 为 0600。账本沿用现有 SQLite schema，以排他方式打开。Win32 已有 named pipe 接收代码，Node 宿主及 Windows 权限尚待实测。
+
+已接的接口为 `hello`、`get_task`、`list_tasks`、`operation_status`、`submit_task`、`cancel_task`、`approve_task`、`reconcile`、`event_read`、`capacity_snapshot`、`capacity_report`、`dispatch_claim`、`driver_execute`、`driver_observe`、`driver_report`。目前 `retry_task` 只实现拒绝对不确定结果重试的兼容分支。Rust 与 Driver Host 的内部 `driver_checkpoint` 在原生发送前持久化原 Task、Operation、attempt、线程及请求身份。
+
+隔离实机调用直接走 Rust 接口和 Node Driver Host，在临时目录，用只读任务。以下是成功用例中单次冷启动到原生 ACK 的耗时。
+
+| 驱动 | 主机 | 模型 | 新建耗时 | 同一请求重放 |
+| --- | --- | --- | ---: | --- |
+| Codex | lihe | gpt-6.2-sol low | 3,889.1 ms | 原操作与原 Task |
+| Cursor | lihe | 隔离配置原生默认值 | 7,539.1 ms | 原操作与原 Task |
+| Devin | lihe | 隔离配置原生默认值 | 2,514.6 ms | 原操作与原 Task |
+| Claude | NUC | Haiku | 5,074.6 ms | 原操作与原 Task |
+| AGY | NUC | 原生默认值 | 5,419.7 ms | 原操作与原 Task |
+
+Codex 显式继续原会话、一次原生审批和运行中取消也通过。Cursor 和 Devin 首次测试的显式模型值未被隔离原生端接纳，原请求维持 UNCONFIRMED，后续使用原生默认值发起独立样本。AGY 首次隔离环境缺少二进制安装路径，补齐隔离环境的已有路径引用后用独立样本通过。Codex 第一次取消缺原生提交证据，安全拒绝。补齐内部保存的证据后，独立取消样本通过。测试中源凭据文件校验一致，两台正式守护进程未重启。
+
+启动差分用 `cargo build --release --locked --manifest-path crates/ra-core/Cargo.toml` 编译，设置 `RA_RUST_CORE_BIN` 指向构建产物。JS 用 `npm run test:contract`，Rust 用 `RA_CONTRACT_ADAPTER=test/contract/rust-fixture.mjs npm run test:contract`。两边均 8/8。用 `node test/contract/differential.mjs` 对同一序列选定的 13 个观察比对，差异 0。用 `node --test test/contract/rust-recovery.test.mjs` 验证派发围栏和在途回执。测试在模拟 Driver 接收任务后、内核持久化回执前发送 SIGKILL，手动拉起 Rust 并按原 ID 对账，约 23 ms 可连接，只发送了一次。随后关闭 Rust，用 JS 打开同一 SQLite，并按原请求键核对回执、Task 和原生消息 ID。
+
+在同一契约夹具中，最后一次记录的列表 P95 为 JS 0.170 ms、Rust IPC 0.073 ms。夹具采样 RSS 为 JS 131,996 KiB，Rust 路径为 Node 131,180 KiB 加 Rust 4,928 KiB，共 136,108 KiB。这组数字来自小样本测试驱动。正式等效的任务提交 P95 和守护进程 RSS 仍待测。JS 的生产等效隔离基线见上节。
+
+Rust 待补的上线条件包括 Node 生产 `core_impl` 选择及生命周期、五条真实入口的接入、自动会话匹配和持久队列派发、所有 MCP v3 字段及 PWA 回报的差分、其余真实驱动控制场景、同口径性能及生产级自动恢复。两台正式保持 JS。Rust 支持的隔离回退为关闭 Rust 进程后让 JS 独占打开同一 SQLite。生产配置回退须在实现选择器后按该顺序验证。
+
+原始结果位于 lihe 候选目录的 `_shots/core-unify/`，NUC 的结果位于 `~/atest/ra-agent-workspace/ra-core-unify-preview/src/_shots/core-unify/`。阶段二源码切换脚本的修订版 `_shots/core-unify/deploy-core-js-effective-unit.sh` 加了生效 `ExecStart` 与 drop-in 备份检查，已通过 Bash 语法检查。

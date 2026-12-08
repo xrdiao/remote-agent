@@ -91,12 +91,12 @@ test('restart changes boot generation and resolves the original dispatch without
 });
 
 test('imports legacy data with stable outbox event IDs and keeps its source bytes', async () => {
-  const first = await call('event_read', { task_id: fixture.tasks.driver });
+  const first = await call('event_read', { task_id: fixture.tasks.terminal });
   assert.equal(first.events.length, 1);
   assert.equal(first.events[0].name, 'task.completed');
-  const live = await call('event_read', { task_id: fixture.tasks.driver, cursor: first.cursor });
+  const live = await call('event_read', { task_id: fixture.tasks.terminal, cursor: first.cursor });
   assert.deepEqual(live.events, []);
-  const reset = await call('event_read', { task_id: fixture.tasks.driver, cursor: 'obsolete:0' });
+  const reset = await call('event_read', { task_id: fixture.tasks.terminal, cursor: 'obsolete:0' });
   assert.equal(reset.cursor_reset, true);
   assert.equal(reset.snapshot[0].event_id, first.events[0].event_id);
   assert.equal(await fixture.legacyUnchanged(), true);

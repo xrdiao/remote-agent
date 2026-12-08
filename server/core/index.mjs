@@ -113,6 +113,7 @@ export function createCoreInterface({ authorize, drivers } = {}) {
         const identity = 'driver_dispatch:' + row.id + ':' + (params.attempt_id || '');
         const reserved = database.transaction(() => {
           if (database.metadata(identity)) return false;
+          if (!['RECEIVED', 'QUEUED'].includes(row.state)) throw Error('operation_receipt_unconfirmed');
           database.setMetadata(identity, 'started');
           return true;
         });
@@ -160,3 +161,5 @@ export function createCoreInterface({ authorize, drivers } = {}) {
 
   return { request, close() { closed = true; capacity.close(); } };
 }
+
+export { connectRustCore } from './rust-client.mjs';

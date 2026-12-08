@@ -1,0 +1,335 @@
+use super::{Ledger, binding, binding_id, row_operation, row_task};
+use crate::contract::{operation_view, receipt_result, task_view};
+use crate::error::{Error, Result};
+use crate::wire::{Authority, hash, request_key, required, string, timestamp};
+use rusqlite::{TransactionBehavior, params};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+pub enum Submit {
+    Replay(Value),
+    Dispatch { operation: Value, task: Value, input: Value },
+}
+
+fn result_pair(operation: &Value, task: &Value, auth: Authority<'_>, client: &str) -> Result<Value> {
+    Ok(json!({"operation": operation_view(operation, auth, Some(client))?, "task": task_view(task, false, auth)?}))
+}
+
+impl Ledger {
+    pub fn prepare_submit(&mut self, auth: Authority<'_>, args: &Value) -> Result<Submit> {
+        let client = request_key(args)?;
+        let policy = string(args, "session_policy").unwrap_or("reuse");
+        let previous = string(args, "continue_task_id");
+        if !matches!(policy, "new" | "reuse") || policy == "new" && previous.is_some() {
+            return Err(Error::invalid("invalid_session_policy"));
+        }
+        let reference = args.get("native_ref");
+        let inherited = previous.map(|id| row_task(&self.db, auth, id)).transpose()?.map(|(row, _)| row);
+        let app = string(args, "app").or_else(|| inherited.as_ref().and_then(|r| string(r,"app")))
+            .or_else(|| reference.and_then(|r| string(r,"app"))).ok_or(Error::invalid("invalid_app"))?;
+        if !matches!(app, "opencode" | "codex" | "cursor" | "devin" | "claude" | "agy") {
+            return Err(Error::invalid("invalid_app"));
+        }
+        let raw_path = string(args,"project_path").or_else(|| inherited.as_ref().and_then(|r|string(r,"project")))
+            .or_else(||reference.and_then(|r|string(r,"project_path"))).ok_or(Error::invalid("invalid_task_project"))?;
+        let directory = std::fs::canonicalize(raw_path).map_err(|_| Error::invalid("invalid_task_project"))?;
+        let project = directory.to_str().filter(|_| directory.is_dir()).ok_or(Error::invalid("invalid_task_project"))?;
+        if auth.workspace_scope.is_some_and(|scope| !directory.starts_with(scope))
+            || inherited.as_ref().is_some_and(|r| string(r,"project") != Some(project) || string(r,"app") != Some(app))
+            || reference.is_some_and(|r| string(r,"project_path") != Some(project) || string(r,"app") != Some(app))
+        {
+            return Err(Error::invalid("task_project_mismatch"));
+        }
+        let prompt = required(args,"prompt")?;
+        if prompt.len() > 16_000 { return Err(Error::invalid("invalid_task_prompt")); }
+        let mut input = json!({"app":app,"project_path":project,"prompt":prompt});
+        for key in ["model","effort","fast","when","approval_mode","exclusive_approval"] {
+            if let Some(value) = args.get(key) { input[key] = value.clone(); }
+        }
+        if let Some(address) = reference {
+            for key in ["window_id","thread_id","transport"] {
+                if let Some(value) = address.get(key) { input[key] = value.clone(); }
+            }
+        }
+        let digest = hash(&json!([input, policy, previous]));
+        let key = binding_id(auth, "submit_task", client);
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(saved) = binding(&tx, &key)? {
+            if string(&saved,"fingerprint") != Some(&digest) { return Err(Error::invalid("operation_id_conflict")); }
+            let operation = row_operation(&tx, auth, required(&saved,"id")?)?;
+            let (task, _) = row_task(&tx, auth, required(&operation,"task_id")?)?;
+            return Ok(Submit::Replay(result_pair(&operation,&task,auth,client)?));
+        }
+        let at = timestamp();
+        let operation_id = Uuid::new_v4().to_string();
+        let task_id = Uuid::new_v4().to_string();
+        let attempt = Uuid::new_v4().to_string();
+        let identity = hash(&json!([auth.device_id,"submit_task",input,
+            {"session_policy":policy,"continue_task_id":previous}]));
+        let operation = json!({
+            "id":operation_id, "device":auth.device_id, "controller_client":auth.principal_id,
+            "name":"submit_task","hash":identity,"state":"STARTED","at":at,"task_id":task_id,
+            "dispatch_attempt_id":attempt,"rust_managed":true
+        });
+        let who = reference.or(inherited.as_ref()).unwrap_or(&Value::Null);
+        let task = json!({
+            "task_id":task_id,"operation_id":operation_id,"operation_input_sha256":identity,"device":auth.device_id,
+            "app":app,"project":project,"project_scope":auth.workspace_scope.unwrap_or(project),"prompt":prompt,
+            "state":"SUBMITTING","attempt":1,"created":at,"updated":at,"native_request_id":task_id,
+            "window_id":who["window_id"].as_str().unwrap_or_default(),"thread_id":who["thread_id"].as_str().unwrap_or_default(),
+            "when":input["when"].as_str().unwrap_or("idle"),"model":input["model"].as_str().unwrap_or_default(),
+            "effort":input["effort"].as_str().unwrap_or_default(),"fast":input["fast"].as_str().unwrap_or_default(),
+            "pending":null,"note":"","error":"","output":"","dispatch_boundary":{"phase":"submitting","at":at,"request_id":task_id}
+        });
+        let mut task = task;
+        if input["exclusive_approval"] == true {
+            task["exclusive_approval_client"] = json!(auth.principal_id);
+        }
+        tx.execute("INSERT INTO request_keys VALUES (?1,?2)", params![key,json!({"id":operation_id,"fingerprint":digest}).to_string()])?;
+        tx.execute("INSERT INTO operations VALUES (?1,?2,'mcp','STARTED',?3)", params![operation_id,auth.device_id,operation.to_string()])?;
+        tx.execute("INSERT INTO tasks VALUES (?1,?2,?3,'SUBMITTING',0,?4)", params![task_id,auth.device_id,app,task.to_string()])?;
+        tx.commit()?;
+        input["session_policy"] = json!(policy);
+        if let Some(id) = previous { input["continue_task_id"] = json!(id); }
+        Ok(Submit::Dispatch { operation, task, input })
+    }
+
+    pub fn finish_submit(&mut self, auth: Authority<'_>, request: &Value, original: &Value, reply: Option<Value>) -> Result<Value> {
+        let id = required(original,"id")?;
+        let task_id = required(original,"task_id")?;
+        let client = request_key(request)?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut operation = row_operation(&tx, auth, id)?;
+        let (mut task, archived) = row_task(&tx,auth,task_id)?;
+        if archived || operation["state"] != "STARTED" { return Err(Error::unknown()); }
+        let evidence = reply.as_ref().filter(|reply| {
+            reply["operation_id"] == id && reply["task_id"] == task_id
+                && reply["attempt_id"] == original["dispatch_attempt_id"]
+                && reply["native_request_id"] == task_id
+                && reply["app"] == task["app"] && reply["project_path"] == task["project"]
+                && string(reply,"thread_id").is_some()
+        });
+        let state = evidence.and_then(|reply| match string(reply,"state") {
+            Some("ACKNOWLEDGED" | "RUNNING" | "WAITING" | "COMPLETED" | "FAILED" | "CANCELLED")
+                if string(reply,"native_message_id").is_some() => string(reply,"state"),
+            _ => None,
+        }).unwrap_or("UNKNOWN");
+        if let Some(evidence) = evidence {
+            for name in ["thread_id","window_id","transport","native_message_id","native_turn_id","native_queue_id",
+                "native_generation_id","native_submission","approval_initialization","pending","output","note","error"] {
+                if let Some(field) = evidence.get(name) { task[name] = field.clone(); }
+            }
+            task["dispatch_boundary"]["thread_id"] = task["thread_id"].clone();
+            task["native_queued"] = json!(evidence["queued"] == true);
+            if let Some(msg) = string(&task,"native_message_id") {
+                task["dispatch_boundary"]["message_id"] = json!(msg);
+            }
+        }
+        let at = timestamp();
+        task["state"] = json!(state);
+        task["updated"] = json!(at);
+        if state == "UNKNOWN" { task["note"] = json!("native_submit_unconfirmed"); }
+        operation["state"] = json!(state);
+        operation["completedAt"] = json!(at);
+        let public = receipt_result(&task);
+        operation["result"] = public;
+        tx.execute("UPDATE tasks SET state=?2,payload=?3 WHERE id=?1",params![task_id,state,task.to_string()])?;
+        tx.execute("UPDATE operations SET state=?2,payload=?3 WHERE id=?1",params![id,state,operation.to_string()])?;
+        if string(&task,"thread_id").is_some() && evidence.is_some() {
+            let identity = json!([task["app"],task["transport"].as_str().unwrap_or_default(),
+                task["project"],task["window_id"],task["thread_id"]]);
+            tx.execute("INSERT INTO sessions VALUES (?1,?2) ON CONFLICT(id) DO NOTHING",params![hash(&identity),
+                json!({"app":task["app"],"transport":task["transport"],"project":task["project"],
+                    "window_id":task["window_id"],"thread_id":task["thread_id"]}).to_string()])?;
+        }
+        tx.commit()?;
+        result_pair(&operation,&task,auth,client)
+    }
+}
+
+impl Ledger {
+    pub fn reconcile_subject(&self, auth: Authority<'_>, args: &Value) -> Result<String> {
+        request_key(args)?;
+        let task_id = string(args,"task_id");
+        let operation_id = string(args,"operation_id");
+        let id = match (task_id, operation_id) {
+            (Some(id), None) => id.to_owned(),
+            (None, Some(id)) => required(&row_operation(&self.db, auth, id)?, "task_id")?.to_owned(),
+            _ => return Err(Error::invalid("invalid_receipt_reference")),
+        };
+        row_task(&self.db, auth, &id)?;
+        Ok(id)
+    }
+
+    pub fn reconciliation_receipt(&mut self, auth: Authority<'_>, args: &Value, task_id: &str) -> Result<Value> {
+        let client = request_key(args)?;
+        let name = "reconcile_task";
+        let key = binding_id(auth, name, client);
+        let digest = hash(&json!([{"task_id":task_id}]));
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (task, archived) = row_task(&tx, auth, task_id)?;
+        let operation = if let Some(saved) = binding(&tx, &key)? {
+            if string(&saved,"fingerprint") != Some(&digest) { return Err(Error::invalid("operation_id_conflict")); }
+            row_operation(&tx, auth, required(&saved,"id")?)?
+        } else {
+            let id = Uuid::new_v4().to_string();
+            let at = timestamp();
+            let state = required(&task, "state")?;
+            let public = receipt_result(&task);
+            let mut operation = json!({
+                "id":id,"name":name,"device":auth.device_id,"controller_client":auth.principal_id,
+                "at":at,"completedAt":at,"state":state,"task_id":task_id,"result":public,
+                "hash":hash(&json!([auth.device_id,name,{"task_id":task_id}]))
+            });
+            if let Some(subject) = args.get("operation_id") {
+                operation["subject_operation_id"] = subject.clone();
+            }
+            tx.execute("INSERT INTO request_keys VALUES (?1,?2)", params![key,json!({"id":id,"fingerprint":digest}).to_string()])?;
+            tx.execute("INSERT INTO operations VALUES (?1,?2,'mcp',?3,?4)",params![id,auth.device_id,state,operation.to_string()])?;
+            operation
+        };
+        let mut result = json!({"operation":operation_view(&operation,auth,Some(client))?,
+            "task":task_view(&task,archived,auth)?});
+        if let Some(subject) = string(&operation, "subject_operation_id") {
+            result["subject_operation"] = operation_view(&row_operation(&tx,auth,subject)?,auth,None)?;
+        }
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn recover_pending_dispatches(&mut self) -> Result<()> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stamp = timestamp();
+        tx.execute(
+            "UPDATE tasks SET state='UNKNOWN', payload=json_set(payload,
+                '$.state','UNKNOWN','$.note','native_submit_unconfirmed','$.updated',?1)
+             WHERE state='SUBMITTING' AND json_extract(payload,'$.operation_id') IN (
+                 SELECT id FROM operations
+                 WHERE state='STARTED' AND json_extract(payload,'$.rust_managed')=1
+             )",
+            [stamp],
+        )?;
+        tx.execute(
+            "UPDATE operations SET state='UNKNOWN', payload=json_set(payload,
+                '$.state','UNKNOWN','$.completedAt',?1)
+             WHERE state='STARTED' AND json_extract(payload,'$.rust_managed')=1",
+            [stamp],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn checkpoint_driver(&mut self, auth: Authority<'_>, args: &Value) -> Result<Value> {
+        let task_id = required(args, "task_id")?;
+        let operation_id = required(args, "operation_id")?;
+        let thread = required(args, "thread_id")?;
+        let transport = required(args, "transport")?;
+        let window = args["window_id"].as_str().ok_or(Error::invalid("invalid_native_binding"))?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let operation = row_operation(&tx, auth, operation_id)?;
+        let (mut task, archived) = row_task(&tx, auth, task_id)?;
+        if archived || task["state"] != "SUBMITTING" || operation["state"] != "STARTED"
+            || operation["rust_managed"] != true || operation["dispatch_attempt_id"] != args["attempt_id"]
+            || operation["task_id"] != task_id || task["operation_id"] != operation_id
+            || task["app"] != args["app"] || task["project"] != args["project_path"]
+            || task["native_request_id"] != args["native_request_id"]
+            || task["rust_native_checkpoint"] == true
+        {
+            return Err(Error::invalid("native_checkpoint_rejected"));
+        }
+        task["thread_id"] = json!(thread);
+        task["window_id"] = json!(window);
+        task["transport"] = json!(transport);
+        task["dispatch_boundary"]["thread_id"] = json!(thread);
+        task["rust_native_checkpoint"] = json!(true);
+        tx.execute("UPDATE tasks SET payload=?2 WHERE id=?1", params![task_id, task.to_string()])?;
+        tx.commit()?;
+        Ok(json!({"recorded": true}))
+    }
+
+    pub fn observation_request(&self, auth: Authority<'_>, args: &Value) -> Result<Option<Value>> {
+        let (task, archived) = row_task(&self.db, auth, required(args, "task_id")?)?;
+        if archived || !matches!(string(&task,"state"), Some("ACKNOWLEDGED" | "RUNNING" | "WAITING" | "UNKNOWN"))
+            || string(&task,"native_message_id").is_none() && task["rust_native_checkpoint"] != true
+        {
+            return Ok(None);
+        }
+        let Some(id) = string(&task,"operation_id") else { return Ok(None); };
+        let operation = row_operation(&self.db,auth,id)?;
+        if operation["rust_managed"] != true {
+            return Ok(None);
+        }
+        Ok(Some(json!({"authority":auth.as_json(), "operation_id":id, "task_id":task["task_id"],
+            "attempt_id":operation["dispatch_attempt_id"],"task":task})))
+    }
+
+    pub fn record_observation(&mut self, auth: Authority<'_>, observed: &Value) -> Result<()> {
+        let id = required(observed,"task_id")?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (mut task, archived) = row_task(&tx,auth,id)?;
+        if archived || matches!(string(&task,"state"), Some("COMPLETED" | "FAILED" | "CANCELLED")) {
+            return Ok(());
+        }
+        let operation = row_operation(&tx,auth,required(&task,"operation_id")?)?;
+        if observed["exact"] != true {
+            return Ok(());
+        }
+        let recovering_send = task["rust_native_checkpoint"] == true && string(&task,"native_message_id").is_none()
+            && operation["state"] == "UNKNOWN" && string(observed,"native_message_id").is_some();
+        if operation["rust_managed"] != true || observed["attempt_id"] != operation["dispatch_attempt_id"]
+            || observed["operation_id"] != operation["id"] || observed["thread_id"] != task["thread_id"]
+            || !recovering_send && observed["native_message_id"] != task["native_message_id"]
+            || observed["native_request_id"] != task["native_request_id"]
+        {
+            return Err(Error::invalid("native_observation_identity_mismatch"));
+        }
+        let previous = required(&task,"state")?.to_string();
+        let state = match required(observed,"state")? {
+            state @ ("ACKNOWLEDGED" | "RUNNING" | "WAITING" | "COMPLETED" | "FAILED" | "CANCELLED") => state,
+            "UNKNOWN" => return Ok(()),
+            _ => return Err(Error::invalid("invalid_task_state")),
+        };
+        let at = timestamp();
+        task["updated"] = json!(at);
+        task["state"] = json!(state);
+        for field in ["native_result_id", "native_turn_id", "native_submission", "output", "error"] {
+            if let Some(value) = observed.get(field) { task[field] = value.clone(); }
+        }
+        if recovering_send {
+            task["native_message_id"] = observed["native_message_id"].clone();
+            task["dispatch_boundary"]["message_id"] = observed["native_message_id"].clone();
+            if task["note"] == "native_submit_unconfirmed" { task["note"] = json!(""); }
+        }
+        task["pending"] = observed.get("pending").cloned().unwrap_or(Value::Null);
+        let interest = match state { "COMPLETED" => Some("completed"),"FAILED"=>Some("failed"),"CANCELLED"=>Some("cancelled"),_=>None };
+        if let Some(interest) = interest.filter(|_| previous != state) {
+            let name = format!("task.{interest}");
+            let event_id = format!("evt_{}", hash(&json!([auth.device_id,"mcp",id,null,null,name,interest])));
+            let event = json!({"owner":auth.device_id,"source":"mcp","app":task["app"],"taskId":id,
+                "threadId":task["thread_id"],"project":task["project"],"projectScope":task["project_scope"],
+                "nativeMessageId":task["native_message_id"],"name":name,"state":interest,"occurrence":interest,"at":at,"deliveries":{}});
+            if !task["outbound_events"].is_array() { task["outbound_events"] = json!([]); }
+            if let Some(events) = task["outbound_events"].as_array_mut() { events.push(event.clone()); }
+            tx.execute("INSERT INTO outbox VALUES (?1,?2,?3) ON CONFLICT(id) DO NOTHING",params![event_id,id,event.to_string()])?;
+        }
+        tx.execute("DELETE FROM interactions WHERE task_id=?1",[id])?;
+        if let Some(pending) = observed.get("pending") {
+            if let Some(request) = string(pending,"id") {
+                tx.execute("INSERT INTO interactions VALUES (?1,?2,?3)",params![id,request,pending.to_string()])?;
+            }
+        }
+        tx.execute("UPDATE tasks SET state=?2,payload=?3 WHERE id=?1",params![id,state,task.to_string()])?;
+        if recovering_send {
+            let mut receipt = operation;
+            let public = receipt_result(&task);
+            receipt["state"] = json!("ACKNOWLEDGED");
+            receipt["result"] = public;
+            receipt["reconciledAt"] = json!(at);
+            receipt["original_receipt"] = json!({"state":"UNKNOWN","reason":"native_submit_unconfirmed"});
+            tx.execute("UPDATE operations SET state='ACKNOWLEDGED',payload=?2 WHERE id=?1",
+                params![required(&receipt,"id")?, receipt.to_string()])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
