@@ -1,5 +1,9 @@
 # Remote Agent 当前交接
 
+## 原生运行时重构 · 阶段 E 跨链路回执恢复通过
+
+2026-12-08（UTC+8），候选分支 refactor/kernel-phase-e。直连回包丢失后，签名直连 Peer、经 Hub 的 Peer 和 Hub MCP 均能鉴权查回同一笔操作，每个测试命令只执行一次。备用链路自动切换仅用于带票据的查回执。rong 完整和 Lite 专项各 17 通过，全量回归 870 通过。详见 [跨链路回执恢复](docs/refactor/kernel-phase-e-receipt-recovery.md)。后续整合重连、取消和生命周期。
+
 ## 原生运行时重构 · 阶段 D Linux Lite 验收通过
 
 2026-12-08（UTC+8），候选分支 refactor/kernel-phase-d 完成 Linux Lite。rong 同一基础镜像、1 核 / 512 MiB 实测，镜像 1,352 MB → 245 MB，空闲 RSS 193,944 → 94,032 KiB，首次认证读取 811.9 → 350.5 ms。断网和强杀后按原 ID 查回，两个用例均只执行一次。签名 Peer / Hub 传输在相同限额下 15 通过，完整回归 868 通过，静态检查通过。详见 [验收记录](docs/refactor/kernel-phase-d-linux-lite.md) 和 [部署步骤](deploy/linux-lite/README.md)。ARM64、MCU、设备功耗与整机掉电待实机验证。

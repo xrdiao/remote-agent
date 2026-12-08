@@ -22,10 +22,12 @@ const mcp = createMcpHttpServer(publicUrl, {
   dispatch: dispatch.mcp,
   getPairedHub: () => agentPeerTransport(pairedHub),
 });
+const getReceiptTickets = () => mcp.auth.receiptTickets;
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
 const pairedHub = createPairedHubAdapter({
   defaultUrl: process.env.RA_HUB_ADAPTER_URL,
   dispatch: dispatch.peer,
+  getReceiptTickets,
   tools: linuxLiteHubCapabilities,
 });
 
@@ -37,7 +39,7 @@ const server = http.createServer(relayHttp(async (req, res, url) => {
   if (req.method === 'POST' && !originAllowed(req)) return json(req, res, 403, { error: 'bad origin' });
   if (route === '/url.json') return json(req, res, 200, { self: true });
   if (route.startsWith('/api/approval/')) return approvalApi(req, res, route);
-  if (route === '/api/peer-agent') return receivePeerAgent(req, res, { dispatch: dispatch.peer });
+  if (route === '/api/peer-agent') return receivePeerAgent(req, res, { dispatch: dispatch.peer, getReceiptTickets });
   if (route === '/api/hub' || route === '/api/hub/invoke') {
     const device = authenticateRequest(req);
     if (!device || needsTotp(device)) return json(req, res, 401, { error: 'device_not_authorized' });

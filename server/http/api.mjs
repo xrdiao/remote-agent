@@ -72,12 +72,12 @@ async function actOnWindow(deviceId, { win, threadId, act, index, text, question
   });
 }
 
-export async function handleApi(req, res, route, raCore, getPairedHub, overviewConnection) {
+export async function handleApi(req, res, route, raCore, getPairedHub, overviewConnection, getReceiptTickets) {
   const ip = clientIp(req);
   if (req.method === 'POST' && !originAllowed(req)) return json(req, res, 403, { error: 'bad origin' });
   if (route === '/api/peer-task') return receivePeerTask(req, res);
   if (route === '/api/peer-workspace') return receivePeerWorkspace(req, res);
-  if (route === '/api/peer-agent') return (await import('../peer/agent.mjs')).receivePeerAgent(req, res);
+  if (route === '/api/peer-agent') return (await import('../peer/agent.mjs')).receivePeerAgent(req, res, { getReceiptTickets });
   if (route.startsWith('/api/video/') && ['GET', 'HEAD'].includes(req.method)) {
     const grant = videoGrant(route.slice('/api/video/'.length));
     if (!grant) return json(req, res, 401, { error: '视频链接已过期或设备授权已失效，请重新打开视频' });

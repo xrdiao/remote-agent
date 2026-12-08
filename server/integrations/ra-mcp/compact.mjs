@@ -2,6 +2,7 @@ import { timing } from '../../task-timing.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { operationReceipt, ownedOperationRecord } from './operation-receipt.mjs';
 import { REQUEST_BINDING_DIR, readClientRequestBinding, archiveClientRequestBinding } from './operation-archive.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { definitions, eventActions, checkArgs, acceptsClientRequestId, clientRequestIdSchema, declaredSessionAddress, detail,
@@ -593,6 +594,7 @@ function safeReceipt(row) {
 }
 
 async function dispatchPairedPeer(access, tool, { action, params, computer_id }, { signal, authorized, pairedHub }) {
+  if (action === 'operation_status' && params?.issue_receipt_ticket !== undefined) fail('invalid_receipt_reference');
   if (!validComputerId(computer_id)) fail('invalid_computer_id', ['computer_id']);
   if (!isDesktopAction(action) || eventActions.has(action)) fail('unsupported_peer_action', ['action']);
   const forwarded = forwardedToolDefinitions.find(def => def.name === tool);
@@ -629,7 +631,7 @@ async function dispatchPairedPeer(access, tool, { action, params, computer_id },
 
 export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner, pairedHub, eventCall, authorizeBackground, canonicalInput,
   allowAction = () => true, describedTools = eventCall ? eventToolDefinitions : compactDefinitions,
-  loadTools = () => import('./tools.mjs'), onPreflightRejected } = {}) {
+  loadTools = () => import('./tools.mjs'), onPreflightRejected, receiptTickets } = {}) {
   let def, inputSchema, id, mayHaveReserved = false;
   try {
     const reading = name === 'ra_read';
@@ -660,6 +662,31 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const params = Object.hasOwn(envelope, 'params') ? envelope.params : {};
     parameterError(inputSchema, params);
     validateDetail(params);
+    if (action === 'operation_status' && (params.issue_receipt_ticket !== undefined || params.receipt_ticket !== undefined)) {
+      checkArgs(def, params);
+      if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
+      if (params.issue_receipt_ticket === true) {
+        if (source !== 'mcp' || !receiptTickets || !isReceiptAction(params.action) ||
+            !isDesktopAction(params.action) || eventActions.has(params.action) || !available(params.action))
+          fail('invalid_receipt_reference');
+        if (!hasControl(access.scope)) fail('scope_required');
+        return toolResult(receiptTickets.issue(access, params));
+      }
+      if (!receiptTickets) fail('operation_not_found');
+      const claim = receiptTickets.open(params.receipt_ticket);
+      const originalDevice = { id: claim.device };
+      let row;
+      try {
+        const original = lookupOperationId({ device: originalDevice, client: claim.client }, claim.action, claim.client_request_id);
+        row = ownedOperationRecord(originalDevice, original, undefined, claim.client, claim.action);
+      } catch (error) {
+        if (error.message === 'operation_not_found') return hubUnknown();
+        throw error;
+      }
+      if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
+      const { operation_owner, controller_client, transfer_intent, late_send, ...receipt } = operationReceipt(row);
+      return toolResult(presentReceipt(safeReceipt(receipt), params.detail));
+    }
     const respond = (payload, isError) =>
       toolResult(conditionalResult(action, presentResult(action, payload, params.detail), args), isError);
     let args = definitionArgs(def, params);

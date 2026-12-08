@@ -135,8 +135,10 @@ export const definitions=[
   tool('read_session_queue','Read the exact session queue. Claude reports the RA next-turn queue.',windowSession),
   taskTool('queue_action','Operate an exact queue item or clear waiting items when advertised. Send follows the delivery mode returned by the queue provider.',{...windowSession,action:{type:'string',enum:['edit','send','remove','clear']},queue_id:taskOptional(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','operation_id'],mutation),
   diagnosticsRead,
-  taskTool('operation_status','Read the original receipt by operation_id, or by action and client_request_id on the original connection and target. Includes current task ledger, transfer progress or corroborated native send evidence when available. Recover UNKNOWN on the original IDs.',
-    { ...operation, action: text(160), client_request_id: clientRequestIdSchema, detail }),
+  taskTool('operation_status','Read the original receipt by operation_id, or by action and client_request_id on the original connection and target. Direct OAuth controllers can issue a read-only receipt ticket before a write with issue_receipt_ticket:true and the original action and client_request_id. Redeem with receipt_ticket on this computer over an authorized route. A ticket reads the stored receipt.',
+    { ...operation, action: text(160), client_request_id: clientRequestIdSchema, detail,
+      issue_receipt_ticket: { type: 'boolean', description: 'Set true on the destination’s direct OAuth connection before sending the write.' },
+      receipt_ticket: { ...text(12000), pattern: '^[A-Za-z0-9_-]+$', description: 'Private ticket for this original operation. Use without other receipt selectors.' } }),
   tool('list_files','List an authorized directory on the target computer.',file),
   taskTool('read_file','Read a UTF-8 file in the paired root. Line ranges are inclusive and 1-indexed. SHA-256 and size describe the whole file. truncated indicates the selected range exceeded max_bytes. For a repeat read with the same range, if_sha256 omits the text when the whole file still has that hash.',
     { ...file, start_line: integer(1, 2147483647), end_line: integer(1, 2147483647), max_bytes: integer(1, 262144), if_sha256: sha256 }, ['path']),
@@ -187,8 +189,9 @@ export const definitions=[
 const receiptSchema = definitions.find(def => def.name === 'operation_status').inputSchema;
 receiptSchema.properties.action.enum = definitions.filter(acceptsClientRequestId).map(def => def.name);
 receiptSchema.oneOf = [
-  { required: ['operation_id'], not: { required: ['client_request_id'] } },
-  { required: ['action', 'client_request_id'], not: { required: ['operation_id'] } },
+  { required: ['operation_id'], not: { anyOf: ['client_request_id', 'receipt_ticket', 'issue_receipt_ticket'].map(key => ({ required: [key] })) } },
+  { required: ['action', 'client_request_id'], not: { anyOf: ['operation_id', 'receipt_ticket'].map(key => ({ required: [key] })) } },
+  { required: ['receipt_ticket'], not: { anyOf: ['operation_id', 'action', 'client_request_id', 'issue_receipt_ticket'].map(key => ({ required: [key] })) } },
 ];
 const addressedCapabilities = {
   read_session_setting: 'readSettings', set_session_setting: 'updateSettings',
@@ -263,8 +266,15 @@ export const transferActions = new Set(['transfer_file', 'manage_transfer']);
 export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
   if(!args||typeof args!=='object'||Array.isArray(args))throw Error('invalid_args');
   if(Object.keys(args).some(k=>!Object.hasOwn(def.inputSchema.properties,k)))throw Error('invalid_args');
-  if (def.name === 'operation_status' && (args.operation_id !== undefined ? args.client_request_id !== undefined
-    : args.action === undefined || args.client_request_id === undefined)) throw Error('invalid_receipt_reference');
+  if (def.name === 'operation_status') {
+    const issuing = args.issue_receipt_ticket !== undefined;
+    const ticket = args.receipt_ticket !== undefined;
+    const byId = args.operation_id !== undefined;
+    if (ticket ? ['operation_id', 'action', 'client_request_id', 'issue_receipt_ticket'].some(key => args[key] !== undefined)
+      : byId ? args.client_request_id !== undefined || issuing
+        : args.action === undefined || args.client_request_id === undefined || issuing && args.issue_receipt_ticket !== true)
+      throw Error('invalid_receipt_reference');
+  }
   for(const [name,schema] of Object.entries(def.inputSchema.properties)){
     const value=args[name];
     if(value===undefined&&!def.inputSchema.required.includes(name))continue;

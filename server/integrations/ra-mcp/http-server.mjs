@@ -269,7 +269,7 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
       const signal = AbortSignal.any([cancellation.signal, context.signal]);
       const stillAuthorized = () => !signal.aborted && authorized();
       const result = await dispatch(access,name,args,{
-        signal, authorized, authorizeBackground, describedTools: definitions,
+        signal, authorized, authorizeBackground, describedTools: definitions, receiptTickets: auth.receiptTickets,
         eventCall: events?.callTool && ((action, params) => events.callTool(action, params, access, stillAuthorized, signal)),
         pairedHub: getPairedHub?.(),
       });

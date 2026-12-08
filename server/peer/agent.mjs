@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { computerId, listDevices, needsTotp } from '../../lib/auth.mjs';
 import { peerWorkspaceRoot, withPeerWorkspace } from '../agent/task-workspace.mjs';
 import { dispatchHubFrame } from '../integrations/ra-mcp/hub-adapter.mjs';
@@ -15,6 +16,7 @@ const seen = new Map();
 const isRecord = value => value && typeof value === 'object' && !Array.isArray(value);
 const fullScope = 'ra:read ra:control';
 const readScope = 'ra:read';
+const receiptRouteErrors = new Set(['hub_offline', 'peer_target_unavailable', 'device_offline', 'device_disconnected', 'device_busy']);
 
 function owner() {
   const { agentControlDevice, agentWorkspaceRoot } = readPeerFile('peer.json', {});
@@ -81,8 +83,18 @@ export function agentPeerTransport(hub) {
     describe,
     invokePeer(device, invocation, options) {
       const target = describe(device).devices.find(row => row.computer_id === invocation.computer_id);
-      return target?.route === 'paired_direct' ? invokeDirectPeer(device, invocation, options)
-        : hub?.invokePeer(device, invocation, options) ?? hubPacket({ error: 'peer_target_unavailable' });
+      if (target?.route === 'paired_direct') return invokeDirectPeer(device, invocation, options);
+      const fromHub = hub?.invokePeer(device, invocation, options) ?? hubPacket({ error: 'peer_target_unavailable' });
+      if (invocation.tool !== 'ra_read' || invocation.action !== 'operation_status' ||
+          !invocation.params?.receipt_ticket || !configuredAddress(invocation.computer_id)) return fromHub;
+      return Promise.resolve(fromHub).then(result => {
+        const receipt = toolPayload(result);
+        const unconfirmedRoute = receipt?.error === 'operation_receipt_unconfirmed' &&
+          !receipt.operation_id && !receipt.state_source;
+        if (!options?.signal?.aborted && (receiptRouteErrors.has(receipt?.error) || unconfirmedRoute))
+          return invokeDirectPeer(device, invocation, options);
+        return result;
+      });
     },
     readAgentTransfer(device, source, read, options) {
       const target = describe(device).devices.find(row => row.computer_id === source);
@@ -93,7 +105,7 @@ export function agentPeerTransport(hub) {
   };
 }
 
-export async function receivePeerAgent(req, res, { dispatch = dispatchHubFrame } = {}) {
+export async function receivePeerAgent(req, res, { dispatch = dispatchHubFrame, getReceiptTickets } = {}) {
   if (req.method !== 'POST') return json(req, res, 405, { error: 'method_not_allowed' });
   try {
     const binding = owner();
@@ -123,8 +135,9 @@ export async function receivePeerAgent(req, res, { dispatch = dispatchHubFrame }
     if (kind === 'invoke' && isRecord(input) && [readScope, fullScope].includes(input.scope)
         && validPeerInvocation(input.invocation) && input.invocation.computer_id === computerId()) {
       const { tool, action, params } = input.invocation;
+      const receiptTickets = action === 'operation_status' && params?.receipt_ticket ? await getReceiptTickets?.() : undefined;
       ({ result, error } = await withPeerWorkspace(root, () => dispatch({ request_id: nonce, type: 'call', tool, arguments: { action, ...(params !== undefined && { params }) } },
-        { access: { device, client: principal, scope: input.scope }, authorized, signal, operationOwner: principal,
+        { access: { device, client: principal, scope: input.scope }, authorized, signal, operationOwner: principal, receiptTickets,
           pairedHub: { readAgentTransfer: readDirectAgentTransfer }, authorizeBackground: authorized })));
     } else if (kind === 'transfer' && validTransferRead(input) && input.agent) {
       const { readAgentTransferSource } = await import('../http/transfer.mjs');

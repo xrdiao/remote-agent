@@ -41,11 +41,11 @@ export async function handleHubRequest(frame, { id, getAuthorization, signal }) 
     const current = recheck();
     return current?.device.id === access.device.id && current.client === access.client && current.scope === access.scope;
   };
-  return dispatchHubFrame(frame, { access, authorized, signal });
+  return dispatchHubFrame(frame, { access, authorized, signal, receiptTickets: auth.receiptTickets });
 }
 
 export async function dispatchHubFrame(frame, { access, authorized, signal, operationOwner, pairedHub, authorizeBackground,
-  describedTools = forwardedToolDefinitions, loadTools }) {
+  describedTools = forwardedToolDefinitions, loadTools, receiptTickets }) {
   const [readActions, controlActions] = describedTools.map(tool => new Set(tool.inputSchema.properties.action.enum));
   const reply = { type: 'result', request_id: frame.request_id };
   const reject = error => ({ ...reply, error });
@@ -94,7 +94,7 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
     pairedHub, authorizeBackground: authorizeBackground ?? authorized,
     canonicalInput: frame.canonical_input,
     onPreflightRejected: () => { preflight_rejected = true; },
-    describedTools, loadTools,
+    describedTools, loadTools, receiptTickets,
     allowAction: args.action === 'describe' && !hasControl(access.scope) ? action => readActions.has(action) : allowAction });
   const code = frame.type === 'receipt' && result.isError ? toolPayload(result)?.error : undefined;
   if (frame.type === 'receipt' && frame.client_request_id !== undefined && code) {

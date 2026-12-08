@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { request } from 'node:https';
+import { createServer, request as httpRequest } from 'node:http';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -49,6 +50,51 @@ function httpClient(issuer, ca) {
     req.on('error', reject);
     req.end(body === undefined || typeof body === 'string' ? body : JSON.stringify(body));
   });
+}
+
+function directMcp(origin, token, action, params, tool = 'ra_read') {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(origin + '/mcp', { method: 'POST', headers: {
+      authorization: 'Bearer ' + token, 'content-type': 'application/json', accept: 'application/json, text/event-stream',
+    } }, async response => {
+      try {
+        const chunks = [];
+        for await (const chunk of response) chunks.push(chunk);
+        assert.equal(response.statusCode, 200);
+        const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        resolve(JSON.parse(envelope.result.content[0].text));
+      } catch (error) { reject(error); }
+    });
+    req.setTimeout(4000, () => req.destroy(Error('isolated MCP timeout')));
+    req.once('error', reject);
+    req.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: { action, params } } }));
+  });
+}
+
+async function dropDirectResponse(credentials, params) {
+  // The proxy reads a completed upstream response and resets its client connection before returning any bytes.
+  let observed;
+  const proxy = createServer((inbound, downstream) => {
+    const { host } = new URL(credentials.origin);
+    const upstream = httpRequest(credentials.origin + '/mcp',
+      { method: 'POST', headers: { ...inbound.headers, host } }, async response => {
+        try {
+          const chunks = [];
+          for await (const chunk of response) chunks.push(chunk);
+          observed = JSON.parse(JSON.parse(Buffer.concat(chunks).toString()).result.content[0].text);
+        } finally { downstream.destroy(); }
+      });
+    upstream.on('error', () => downstream.destroy());
+    inbound.pipe(upstream);
+  });
+  const address = 'http://127.0.0.1:' + await listen(proxy);
+  try {
+    await assert.rejects(directMcp(address, credentials.token, 'run_command', params, 'ra_control'), { code: 'ECONNRESET' });
+    assert.equal(observed?.state, 'SUCCEEDED', JSON.stringify(observed));
+    return observed.operation_id;
+  } finally {
+    await new Promise(resolve => proxy.close(resolve));
+  }
 }
 
 async function authorize(http, store, scope) {
@@ -405,6 +451,40 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     readBack('signed-resume.dat', large);
   });
 
+  await t.test('a direct OAuth command can recover its lost receipt through the signed Peer and Hub HTTP', async () => {
+    const local = await target.call('receiptListen');
+    const requestId = 'cross-route-hub-recovery';
+    const command = { cwd: target.workspace, command: "printf 'once\\n' >> phase-e-hub.log", client_request_id: requestId };
+    const handoff = await directMcp(local.origin, local.token, 'operation_status',
+      { action: 'run_command', client_request_id: requestId, issue_receipt_ticket: true });
+    assert.equal(handoff.computer_id, dst.id);
+    const ticket = { receipt_ticket: handoff.receipt_ticket };
+    const query = { computer_id: dst.id, tool: 'ra_read', action: 'operation_status', params: ticket };
+    assert.equal((await invoke(query)).state, 'UNKNOWN');
+    const id = await dropDirectResponse(local, command);
+    const ordinary = await invoke({ ...query, params: { action: 'run_command', client_request_id: requestId } });
+    assert.equal(ordinary.state, 'UNKNOWN');
+    const recovered = await invoke(query);
+    assert.equal(recovered.operation_id, id);
+    assert.equal(recovered.state, 'SUCCEEDED');
+    const hubHttp = httpClient(issuer, certificate);
+    const observer = await authorize(hubHttp, store, 'ra:read');
+    const hubLookup = async params => {
+      const response = await hubHttp('/mcp', { authorization: observer.authorization,
+        accept: 'application/json, text/event-stream',
+        body: { jsonrpc: '2.0', id: 1, method: 'tools/call',
+          params: { name: 'ra_read', arguments: { computer_id: dst.id, action: query.action, params } } } });
+      return JSON.parse(response.json.result.content[0].text);
+    };
+    assert.equal((await hubLookup(ticket)).operation_id, id);
+    assert.equal((await hubLookup({ ...ticket, operation_id: id })).error, 'invalid_receipt_reference');
+    const replay = await directMcp(local.origin, local.token, 'run_command', command, 'ra_control');
+    assert.equal(replay.operation_id, id);
+    assert.equal(fs.readFileSync(targetFile('phase-e-hub.log'), 'utf8'), 'once\n');
+    await target.call('revokeReceiptOwner');
+    assert.equal((await hubLookup(ticket)).error, 'operation_not_found');
+  });
+
   await t.test('normal Hub HTTPS OAuth requires control and publishes the expected digest', async () => {
     const http = httpClient(issuer, certificate);
     const observer = await authorize(http, store, 'ra:read');
@@ -505,6 +585,33 @@ test('signed direct peers use v3 without a phone session and revoke the original
     return receipt.current_transfer?.state === 'COMPLETED' || fs.existsSync(path.join(b.workspace, 'copied.bin'));
   }, 'direct large transfer');
   assert.equal(sha(fs.readFileSync(path.join(b.workspace, 'copied.bin'))), sha(data));
+  await t.test('signed direct Peer reads the same receipt after the caller loses its direct HTTP reply', async () => {
+    const local = await b.call('receiptListen');
+    const requestId = 'cross-route-direct-peer-recovery';
+    const input = { cwd: b.workspace, client_request_id: requestId, command: "printf 'once\\n' >> phase-e-peer.log" };
+    const issued = await directMcp(local.origin, local.token, 'operation_status', { action: 'run_command',
+      client_request_id: requestId, issue_receipt_ticket: true });
+    assert(issued.receipt_ticket, JSON.stringify(issued));
+    const ticket = { receipt_ticket: issued.receipt_ticket };
+    const id = await dropDirectResponse(local, input);
+    const got = await call('operation_status', ticket);
+    assert.equal(got.operation_id, id, JSON.stringify(got));
+    assert.equal(got.state, 'SUCCEEDED');
+    const fallback = await a.call('ticketFallback', { computer_id: right.id, params: ticket, hubError: 'device_disconnected' });
+    assert.equal(fallback.hubCalls, 1);
+    assert.equal(fallback.result.operation_id, id);
+    const denied = await a.call('ticketFallback', { computer_id: right.id, params: ticket, hubError: 'peer_grant_required' });
+    assert.equal(denied.result.error, 'peer_grant_required');
+    const flip = (issued.receipt_ticket[4] === 'A' ? 'B' : 'A') + issued.receipt_ticket.slice(5);
+    assert.equal((await call('operation_status', { receipt_ticket: issued.receipt_ticket.slice(0, 4) + flip })).error, 'operation_not_found');
+    const subdir = path.join(b.workspace, 'narrow');
+    fs.mkdirSync(subdir);
+    await b.call('directPair', { ...left, root: subdir });
+    assert.equal((await call('operation_status', ticket)).error, 'operation_not_found');
+    await b.call('directPair', left);
+    assert.equal((await call('operation_status', ticket)).operation_id, id);
+    assert.equal(fs.readFileSync(path.join(b.workspace, 'phase-e-peer.log'), 'utf8'), 'once\n');
+  });
   await b.call('directRevoke', left.id);
   assert.equal((await call('list_files', { path: '.' })).error, 'peer_direct_authorization_required');
 });

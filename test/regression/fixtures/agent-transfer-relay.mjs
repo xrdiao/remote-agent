@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
@@ -11,9 +11,9 @@ assert.equal(home, process.env.RA_TRANSFER_FIXTURE_HOME);
 assert(path.basename(home).startsWith('relay-'));
 assert.equal(process.env.RA_MCP_TEST_ROOT, path.join(home, 'workspace'));
 
-const { addDevice, computerId, listDevices, DATA_DIR } = await import('../../../lib/auth.mjs');
+const { addDevice, computerId, listDevices, removeDevice, DATA_DIR } = await import('../../../lib/auth.mjs');
 const { createPairedHubAdapter, localHubBindingPath } = await import('../../../server/hub/adapter.mjs');
-const { hubKeyPair } = await import('../../../server/hub/protocol.mjs');
+const { hubKeyPair, hubPacket } = await import('../../../server/hub/protocol.mjs');
 const { agentTransferStatus, cancelAgentTransfer, prepareAgentTransfer, startAgentTransfer }
   = await import('../../../server/http/transfer/agent.mjs');
 
@@ -29,7 +29,8 @@ const device = listDevices()[0] ?? addDevice('isolated transfer test', {
   publicKey: generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'),
 }).device;
 const bindingPath = localHubBindingPath(DATA_DIR);
-let adapter, directServer, gate, packetGate, control = true;
+let adapter, directServer, receiptMcp, receiptDevice, gate, packetGate, control = true;
+const getReceiptTickets = () => receiptMcp?.auth.receiptTickets;
 const keys = fs.existsSync(bindingPath) ? JSON.parse(fs.readFileSync(bindingPath, 'utf8')) : hubKeyPair();
 const authorized = () => control;
 const send = WebSocket.prototype.send;
@@ -62,20 +63,52 @@ const pairedHub = {
 };
 
 const handlers = {
+  async receiptListen() {
+    const server = createServer((req, res) => receiptMcp.handle(req, res, new URL(req.url, origin)));
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    receiptDevice = addDevice('isolated direct OAuth controller', {
+      publicKey: generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'),
+    }).device;
+    const client = randomBytes(24).toString('base64url');
+    const token = randomBytes(32).toString('base64url');
+    const exp = Date.now() + 300000;
+    const row = { client, device: receiptDevice.id, scope: 'ra:read ra:control', aud: origin + '/mcp', version: 2, exp };
+    fs.writeFileSync(path.join(DATA_DIR, 'ra-mcp-oauth.json'), JSON.stringify({
+      clients: [{ id: client, exp }], codes: [], tokens: [
+        { ...row, kind: 'access', hash: createHash('sha256').update(token).digest('hex') },
+        { ...row, kind: 'refresh', hash: randomBytes(32).toString('hex') },
+      ],
+    }), { mode: 0o600 });
+    const { createMcpHttpServer } = await import('../../../server/integrations/ra-mcp/http-server.mjs');
+    receiptMcp = createMcpHttpServer(origin, lite ? { definitions: lite.linuxLiteToolSurface, dispatch: profile.mcp } : {});
+    return { origin, token };
+  },
+  revokeReceiptOwner() { removeDevice(receiptDevice.id); },
   async directListen() {
     directServer ??= createServer((req, res) => profile
-      ? receivePeerAgent(req, res, { dispatch: profile.peer })
-      : handleApi(req, res, new URL(req.url, 'http://127.0.0.1').pathname));
+      ? receivePeerAgent(req, res, { dispatch: profile.peer, getReceiptTickets })
+      : handleApi(req, res, new URL(req.url, 'http://127.0.0.1').pathname, undefined, undefined, undefined, getReceiptTickets));
     await new Promise(resolve => directServer.listen(0, '127.0.0.1', resolve));
     return { id: computerId(), address: 'http://127.0.0.1:' + directServer.address().port, fingerprint: peerFingerprint() };
   },
-  directPair({ id, address, fingerprint }) {
+  directPair({ id, address, fingerprint, root }) {
     trustWorkspacePeer(id, fingerprint);
-    writePeerFile('peer.json', { agentControlDevice: device.id, targets: { [id]: address } });
+    writePeerFile('peer.json', { agentControlDevice: device.id, ...(root && { agentWorkspaceRoot: root }), targets: { [id]: address } });
   },
   directInvoke: async ({ tool, ...envelope }) => JSON.parse((await (profile?.mcp ?? dispatchCompact)({
     device, scope: 'ra:read ra:control', client: 'isolated-direct-peer-client',
   }, tool, envelope, { pairedHub: agentPeerTransport(), ...(lite && { describedTools: lite.linuxLiteToolSurface }) })).content[0].text),
+  async ticketFallback({ computer_id, params, hubError }) {
+    let hubCalls = 0;
+    const transport = agentPeerTransport({
+      describe: () => ({ devices: [{ computer_id, online: true, route: 'paired_hub' }] }),
+      invokePeer() { hubCalls++; return hubPacket({ error: hubError }); },
+    });
+    const result = await transport.invokePeer(device, { computer_id, params, tool: 'ra_read', action: 'operation_status' },
+      { scope: 'ra:read' });
+    return { hubCalls, result: JSON.parse(result.content[0].text) };
+  },
   directRevoke: revokeWorkspacePeer,
   connect({ issuer, hubKey, certificate }) {
     if (!fs.existsSync(bindingPath)) {
@@ -83,7 +116,7 @@ const handlers = {
       fs.writeFileSync(bindingPath, JSON.stringify({ ...keys, url: issuer.replace('https:', 'wss:') + '/adapter',
         deviceId: device.id, control: true, hubKey }), { mode: 0o600 });
     }
-    adapter = createPairedHubAdapter({ tls: { ca: certificate },
+    adapter = createPairedHubAdapter({ tls: { ca: certificate }, getReceiptTickets,
       ...(lite && { dispatch: profile.peer, tools: lite.linuxLiteHubCapabilities }) });
   },
   directory: () => adapter.describe(device),

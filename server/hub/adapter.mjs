@@ -31,7 +31,7 @@ function readPrivateJson(file) {
 }
 
 export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name = computerName, findDevice = paired,
-  defaultUrl = '', tls, onPaired, mobileUrl, dispatch = dispatchHubFrame, tools } = {}) {
+  defaultUrl = '', tls, onPaired, mobileUrl, dispatch = dispatchHubFrame, tools, getReceiptTickets } = {}) {
   const bindingPath = localHubBindingPath(dir);
   const delegatePath = path.join(path.dirname(bindingPath), 'mobile-delegates.json');
   let binding = readPrivateJson(bindingPath), delegates;
@@ -326,7 +326,9 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
           };
           const authorizeBackground = () => binding?.control === true && binding.publicKey === current.publicKey
             && binding.hubKey === current.hubKey && Boolean(findDevice(current.deviceId));
-          send(await dispatch(payload, { access: { scope, client, device }, authorized,
+          const receiptTickets = payload.arguments?.action === 'operation_status' && payload.arguments.params?.receipt_ticket
+            ? await getReceiptTickets?.() : undefined;
+          send(await dispatch(payload, { receiptTickets, access: { scope, client, device }, authorized,
             signal: abort.signal, operationOwner, pairedHub, authorizeBackground }));
         } finally { submitted--; }
       } catch {

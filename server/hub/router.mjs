@@ -64,11 +64,13 @@ export function createHubRouter(store, connection) {
     const receiptClient = fromPeer ? 'peer:' + client : client;
     const operation = params.operation_id;
     const request = params.client_request_id;
+    const ticketLookup = action === 'operation_status' && params.receipt_ticket !== undefined;
+    if (action === 'operation_status' && params.issue_receipt_ticket !== undefined) return packet({ error: 'invalid_receipt_reference' });
     let prior, reservation;
     if (!reading || action === 'operation_status') {
       const failure = forwardedParameterFailure(action, params);
       if (failure) return withRecoveryTarget(failure, computer);
-      if (reading) {
+      if (reading && !ticketLookup) {
         prior = store.findOperation(computer, receiptClient, params.action, operation, request);
         if (!prior) return unknown(operation);
       }
@@ -121,8 +123,8 @@ export function createHubRouter(store, connection) {
         return packet({ error: error.message === 'operation_id_conflict' ? error.message : 'hub_journal_unavailable' });
       }
     }
-    if (!peer) return prior ? unknown(operation) : packet({ error: 'device_offline' });
-    if (peer.busy()) return prior ? unknown(operation) : packet({ error: 'device_busy' });
+    if (!peer) return prior || ticketLookup ? unknown(operation) : packet({ error: 'device_offline' });
+    if (peer.busy()) return prior || ticketLookup ? unknown(operation) : packet({ error: 'device_busy' });
     if (!prior && !peer.capabilities[name]?.includes(action)) return packet({ error: 'unsupported_tool_action' });
     if (action === 'describe' && actionSets.get('ra_control').has(params.action)
         && (!hasControl(access.scope) || !peer.capabilities.ra_control.includes(params.action)))
@@ -142,7 +144,7 @@ export function createHubRouter(store, connection) {
     if (action === 'get_host_resources' && !response)
       return packet({ error: connection(computer) ? 'timeout' : 'device_offline' });
     if (!response || response.state === 'UNKNOWN' || response.error === 'operation_not_found')
-      return fromPeer || !reading || prior ? unknown(operation) : packet({ error: 'device_disconnected' });
+      return fromPeer || !reading || prior || ticketLookup ? unknown(operation) : packet({ error: 'device_disconnected' });
     try {
       // Only the first call can release its own reservation. A lookup, timeout,
       // or unmarked response never proves the target stopped before its write fence.

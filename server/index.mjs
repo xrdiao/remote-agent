@@ -53,7 +53,7 @@ const remoteMcpUrl = process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
 const hubUrl = process.env.RA_HUB_ADAPTER_URL || '';
 const getPairedHub = () => pairedHub ??= import('./hub/adapter.mjs')
   .then(({ createPairedHubAdapter }) => pairedHubInstance = createPairedHubAdapter({
-    defaultUrl: hubUrl, onPaired: () => hubAdapter?.close(),
+    defaultUrl: hubUrl, getReceiptTickets, onPaired: () => hubAdapter?.close(),
     mobileUrl: () => {
       const address = server.address();
       if (!address?.port) return '';
@@ -78,6 +78,8 @@ const getRemoteMcp = () => remoteMcp ??= Promise.all([import('./integrations/ra-
     overviewEntries.push({ id: 'mcp', name: 'MCP' });
     return mcp;
   });
+
+const getReceiptTickets = async () => remoteMcpUrl ? (await getRemoteMcp()).auth.receiptTickets : undefined;
 
 function initializeRaCore() {
   try {
@@ -137,7 +139,7 @@ const server = http.createServer(relayHttp(async (req, res, url) => {
       return json(req, res, 503, { error: 'ra_mcp_unavailable' }); }
   }
   if (url.pathname === '/url.json') return json(req, res, 200, { self: true });
-  if (url.pathname.startsWith('/api/')) return handleApi(req, res, url.pathname, raCore, getPairedHub, overviewConnection);
+  if (url.pathname.startsWith('/api/')) return handleApi(req, res, url.pathname, raCore, getPairedHub, overviewConnection, getReceiptTickets);
   if (req.method === 'GET' && serveApp(res, url.pathname === '/' ? 'index.html' : url.pathname)) return;
   res.writeHead(404, SECURITY_HEADERS).end('not found');
 }));

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DATA_DIR, computerId, listDevices, needsTotp, pairingSession } from '../../../lib/auth.mjs';
 import { requestPairing, entryStatus } from '../../http/entries.mjs';
 import { clientIp } from '../../http/ratelimit.mjs';
+import { createReceiptTickets } from './receipt-tickets.mjs';
 
 const AUTHORIZATION_VERSION = 2;
 const random = () => crypto.randomBytes(32).toString('base64url');
@@ -303,5 +304,6 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
     }
     return error(res,'not_found',404);
   }
-  return {handle,token,challenge,issuer,resource,clientKind,canSubscribe,canDispatch};
+  const receiptTickets = pairing ? undefined : createReceiptTickets({ storeDir, issuer, canDispatch });
+  return {handle,token,challenge,issuer,resource,clientKind,canSubscribe,canDispatch,receiptTickets};
 }
