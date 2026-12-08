@@ -274,13 +274,16 @@ test('the unified directory lists a closed Devin ACP session under its backend t
   t.after(() => devinAcp.close());
   const created = await devinAcp.create(devinAcpBinding(device.id, project));
 
-  const response = await dispatchCompact({ device, client: 'fixture', scope: 'ra:read' },
-    'ra_read', { action: 'list_sessions', params: { app: 'devin' } });
-  assert(!response.isError, response.content[0].text);
-  const { sessions } = JSON.parse(response.content[0].text);
-  assert.deepEqual(sessions.filter(row => row.thread_id === created.threadId)
-    .map(row => [row.app, row.window_id, row.transport, row.workspace]),
-  [['devin', 'backend', 'devin:acp', project]]);
+  const list = async detail => {
+    const response = await dispatchCompact({ device, client: 'fixture', scope: 'ra:read' },
+      'ra_read', { action: 'list_sessions', params: { app: 'devin', detail } });
+    assert(!response.isError, response.content[0].text);
+    return JSON.parse(response.content[0].text).sessions.filter(row => row.thread_id === created.threadId);
+  };
+  assert.deepEqual((await list(false)).map(row => [row.app, row.window_id, row.transport, row.workspace]),
+    [['devin', 'backend', undefined, project]]);
+  assert.deepEqual((await list(true)).map(row => [row.app, row.window_id, row.transport, row.workspace]),
+    [['devin', 'backend', 'devin:acp', project]]);
   assert.deepEqual(overviewSnapshot(device.id).sessions.filter(row => row.threadId === created.threadId)
     .map(row => [row.app, row.windowId, row.transport, row.workspace]),
   [['devin', 'backend', 'devin:acp', project]]);

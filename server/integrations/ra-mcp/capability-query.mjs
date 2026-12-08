@@ -61,6 +61,42 @@ export function agentReadiness(row) {
     ...(row.transport_status?.length && { transport_status: row.transport_status }) };
 }
 
+export function hostAgentsView({ agents, unavailable_agent_count = 0 }, detail) {
+  if (!Array.isArray(agents)) return {};
+  if (detail) return { agents };
+  const ready = agents.filter(agent => agent.ready === true || agent.runtime_availability?.state === 'ready'
+    || agent.state === 'ready');
+  const omitted = unavailable_agent_count + agents.length - ready.length;
+  return { agents: ready.map(agent => ({
+    app: agent.app, state: 'ready', dispatchable: agent.dispatchable,
+    in_use: agent.in_use, available: agent.remaining_slots ?? agent.available,
+    limit: agent.limit, caller_in_use: agent.caller_in_use,
+    ...(agent.caller_complete === false || agent.complete === false || agent.capacity_unconfirmed === true
+      ? { capacity_unconfirmed: true } : {}),
+  })), ...(omitted > 0 && { unavailable_agent_count: omitted }) };
+}
+
+export function hostSessionsView(sessions, detail) {
+  if (!sessions || detail) return sessions;
+  const { source, ...summary } = sessions;
+  return summary;
+}
+
+export function omitObservationDetails(row) {
+  const { transport, route_reason, native_route_reason, state_source, state_observed_at, observed_at, ...decision } = row;
+  return decision;
+}
+
+export function appDecisionView(row) {
+  const { app, name, available, task_submission_modes, runtime_availability, session_count, sendable_session_count,
+    dispatch, sessions } = row;
+  const { state, authentication, next_action } = runtime_availability ?? {};
+  const slots = dispatch && omitObservationDetails(dispatch);
+  return { app, name, available, task_submission_modes, ...(state && { runtime_availability: { state, authentication, next_action } }),
+    session_count, sendable_session_count, ...(slots && { dispatch: slots }),
+    ...(sessions && { sessions: sessions.map(omitObservationDetails) }) };
+}
+
 function legacyReason(actions) {
   return (actions.create_task || actions.create_session || actions.send)?.reason;
 }

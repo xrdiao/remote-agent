@@ -430,14 +430,16 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
   assert.equal(summary.counts.finished, 1);
   assert.equal(summary.matched, 2);
   assert.equal(summary.fresh, undefined);
-  assert.equal(summary.state_source, 'task_ledger');
+  assert.equal(summary.state_source, undefined);
   assert.equal((await success('read', 'list_tasks', { limit: 1 })).capacity, undefined);
   assert.equal((await success('read', 'list_tasks', { app: 'codex', include_capacity: false })).capacity, undefined);
   assert((await success('read', 'list_tasks', { include_capacity: true })).capacity.length > 1);
   assert.equal(summary.capacity[0].app, 'codex');
-  assert(Number.isFinite(summary.capacity[0].observed_at));
+  assert.equal(summary.capacity[0].observed_at, undefined);
   assert(!Object.hasOwn(summary.capacity[0], 'holders'));
   const detail = await success('read', 'list_tasks', { project_path: cwd, app: 'codex', order: 'ledger', detail: true, limit: 1, cursor: summary.next_cursor });
+  assert.equal(detail.state_source, 'task_ledger');
+  assert(Number.isFinite(detail.capacity[0].observed_at));
   assert.equal(detail.tasks[0].task_id, id(2));
   assert.equal(detail.tasks[0].state, 'COMPLETED');
   assert.equal(detail.tasks[0].output, undefined);
@@ -466,7 +468,9 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
   assert.equal((await invoke('read', 'read_task_output', { task_id: id(2), if_version: 'x' })).result.error, 'invalid_if_version');
   const archived = await success('read', 'read_task_output', { task_id: id(4) });
   assert.equal(archived.archived, true);
-  assert.equal(archived.state_source, 'task_archive');
+  assert.equal(archived.state_source, undefined);
+  const archivedDetail = await success('read', 'read_task_output', { task_id: id(4), detail: true });
+  assert.equal(archivedDetail.state_source, 'task_archive');
   assert.equal(archived.next_action, 'review_archived_task');
   assert.equal(archived.output, 'archived output');
 

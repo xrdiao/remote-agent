@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { nativeSettingValue } from '../../agent/setting-feedback.mjs';
 import { publicErrorCode } from './errors.mjs';
+import { appDecisionView, hostAgentsView, hostSessionsView, omitObservationDetails } from './capability-query.mjs';
 
 export const taskWrites = new Set(['submit_task', 'create_task', 'start_task', 'cancel_task', 'reconcile_task', 'retry_task', 'approve_task']);
 const pick = (row, keys) => Object.fromEntries(keys.filter(key => row[key] !== undefined && row[key] !== '' && row[key] !== null)
@@ -10,6 +11,7 @@ const taskKeys = ['task_id', 'app', 'project', 'state', 'phase', 'retry_of', 'up
   'recovery', 'setting_feedback', 'archived'];
 const statusKeys = [...taskKeys, 'project_scope', 'state_source', 'state_observed_at', 'approval_blocker', 'approval_response',
   'cancel_requested', 'cancel_waiting', 'fresh', 'freshness_reason', 'suggested_wait_ms', 'timed_out', 'output_preview', 'kernel_available'];
+const taskSummaryKeys = statusKeys.filter(key => key !== 'state_source' && key !== 'state_observed_at');
 const receiptKeys = [...taskKeys, 'project_scope', 'sessionRoute', 'reason', 'approval_initialization',
   'approval_response', 'cancel_requested'];
 
@@ -79,8 +81,9 @@ export function presentReceipt(row, detail) {
   const canResume = operation === 'transfer_file' && current_transfer &&
     (current_transfer.state === 'PAUSED' || current_transfer.state === 'UNKNOWN' && Number.isSafeInteger(current_transfer.offset));
   return { ...base, ...(id && { task_id: id }), ...(snapshot !== undefined && { result: snapshot }),
-    ...(current_task && { current_task: detail ? taskDetails(current_task) : taskView(current_task, statusKeys) }),
-    ...(current_transfer && { current_transfer }),
+    ...(current_task && { current_task: detail ? taskDetails(current_task) : taskView(current_task, taskSummaryKeys) }),
+    ...(current_transfer && { current_transfer: detail ? current_transfer
+      : pick(current_transfer, ['transfer_id', 'state', 'offset', 'total', 'sha256', 'error']) }),
     ...(observed_receipt && { observed_receipt }),
     ...(canResume ? { next_action: 'resume_transfer',
       hint: 'Call manage_transfer with action=resume, the original transfer_id and a new client_request_id.' }
@@ -90,27 +93,36 @@ export function presentReceipt(row, detail) {
 }
 
 export function presentResult(action, data, detail) {
-  if (action === 'read_session' && data.kind === 'fast') return settingsView(data);
+  if (action === 'read_session' && data.kind === 'fast') data = settingsView(data);
   if (detail && action === 'get_task') {
     return taskDetails(data);
   }
   if (action === 'list_tasks' && detail) return { ...data, tasks: data.tasks.map(taskDetails) };
   if (detail) return data;
-  if (action === 'get_task') return taskView(data, statusKeys);
-  if (action === 'get_host_resources' && Array.isArray(data.agents))
-    return { ...data, agents: data.agents.map(agent => pick(agent, ['app', 'ready', 'can_create_task', 'dispatchable',
-      'limit', 'in_use', 'available', 'remaining_slots', 'caller_in_use', 'limit_scope', 'capacity_scope', 'complete', 'caller_complete'])) };
-  if (action === 'list_tasks') {
-    const { index_loaded_at, invalid_records, fresh, ...page } = data;
-    return { ...page, tasks: page.tasks.map(task => taskView(task, taskKeys, { summary: true })) };
+  if (action === 'get_task') return taskView(data, taskSummaryKeys);
+  if (action === 'get_host_resources') {
+    const { agents, observed_at, sessions, ...host } = data;
+    return { ...host, ...hostAgentsView(data, false), sessions: hostSessionsView(sessions, false) };
   }
-  if (action === 'read_session' && Array.isArray(data.messages)
-      && data.history_status !== 'unavailable' && !data.preview_only) {
-    const { text, last, ...history } = data;
+  if (action === 'list_app_capabilities') {
+    const { apps, pending_windows, sessions, ...catalog } = data;
+    return { ...catalog, apps: Object.fromEntries(Object.entries(apps).map(([app, row]) => [app, appDecisionView(row)])),
+      ...(sessions && { sessions: sessions.map(omitObservationDetails) }) };
+  }
+  if (action === 'list_sessions') return { ...data, sessions: data.sessions.map(omitObservationDetails) };
+  if (action === 'list_tasks') {
+    const { index_loaded_at, invalid_records, fresh, state_source, observed_at, capacity, ...page } = data;
+    return { ...page, ...(capacity && { capacity: capacity.map(omitObservationDetails) }),
+      tasks: page.tasks.map(task => taskView(task, taskKeys, { summary: true })) };
+  }
+  if (action === 'read_session') {
+    const session = omitObservationDetails(data);
+    if (!Array.isArray(data.messages) || data.history_status === 'unavailable' || data.preview_only) return session;
+    const { text, last, ...history } = session;
     return history;
   }
   if (action === 'read_task_output') {
-    const { native_error, fresh, ...output } = data;
+    const { native_error, fresh, state_source, ...output } = data;
     if (output.state === 'COMPLETED' && typeof output.output === 'string' && output.progress === output.output) {
       delete output.progress;
       delete output.progress_at_limit;

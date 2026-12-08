@@ -37,7 +37,7 @@ export function createLinuxLiteDispatch(shutdown) {
     if (name === 'operation_status') result = await readHostOperation(device, args, options);
     else if (name === 'get_host_resources') result = await getResources(device, args);
     else if (name === 'list_cluster_overview') result = {
-      nodes: await readPairedCluster(device, { ...identity(), local: true, online: true }, getResources, options),
+      nodes: await readPairedCluster(device, { ...identity(), local: true, online: true }, getResources, { ...options, detail: args.detail }),
     };
     else return executeHostTool(device, name, args, options, runCommand);
     getValidDevice(device.id);

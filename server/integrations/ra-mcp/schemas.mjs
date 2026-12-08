@@ -28,6 +28,7 @@ const SESSION_PAGE_LIMIT = 150;
 const sessionListInput = {
   app: sess.app,
   active_only: { type: 'boolean' },
+  detail: { type: 'boolean', default: false },
   workspace: text(2048),
   limit: { ...integer(1, SESSION_PAGE_LIMIT), default: DEFAULT_LIST_PAGE_SIZE },
   cursor: { ...text(75), pattern: '^[1-9][0-9]{0,9}\\.[a-f0-9]{64}$' },
@@ -124,8 +125,8 @@ export const definitions=[
   ...phoneDefinitions,
   tool('list_devices','List the paired RA computer represented by this server.'),
   tool('list_agents','Discover native agents available on this paired computer.'),
-  taskTool('get_host_resources', 'Read the paired host’s hardware, Agent readiness, and dispatch occupancy. Set detail=true for model and skill catalogs.', { detail }),
-  tool('list_cluster_overview', 'Read a bounded overview of connected, authorized computers. Offline or slow nodes are reported separately.'),
+  taskTool('get_host_resources', 'Read host hardware and ready Agents. Set detail=true for all Agents, installed models and skills.', { detail }),
+  taskTool('list_cluster_overview', 'Read a bounded overview of authorized computers and ready Agents. Set detail=true for all Agents and readiness evidence.', { detail }),
   taskTool('list_sessions','List authorized local sessions by recent activity, 10 per page by default. active_only includes running or waiting sessions. Use next_cursor with the same filters and limit.',sessionListInput),
   taskTool('read_session','Read session status and bounded native conversation messages in chronological order. Choose view=history, summary, settings, queue or actions. Settings takes kind. History is paged with next_before as before.',
     {...sess,detail,summary:{type:'boolean',default:false},view:{type:'string',enum:['history','summary','settings','queue','actions'],default:'history'},...setting,if_version:versionCondition,limit:{type:'integer',minimum:1,maximum:30},before:text(2048)},Object.keys(sess)),

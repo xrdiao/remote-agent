@@ -44,11 +44,13 @@ export function createHubRouter(store, connection) {
     if (reading && action === 'list_devices' && computer === undefined) return packet({ devices: deviceList(access.scope) });
     if (reading && !fromPeer && action === 'list_cluster_overview' && computer === undefined) {
       if (!hasRead(access.scope)) return packet({ error: 'scope_required' });
-      if (Object.keys(params).length) return packet({ error: 'invalid_args' });
+      const invalid = forwardedParameterFailure(action, params);
+      if (invalid) return invalid;
       try {
+        const detail = params.detail === true;
         const nodes = await collectClusterNodes(deviceList(access.scope), async (computer_id, deadline) =>
           unpackResourcePacket(await dispatch(access, name, { action: 'get_host_resources', computer_id,
-            params: {} }, { authorized, signal: deadline })), { authorized, signal });
+            params: detail ? { detail: true } : {} }, { authorized, signal: deadline })), { authorized, signal, detail });
         return packet({ nodes });
       } catch { return packet({ error: signal?.aborted ? 'request_cancelled' : 'authentication_required' }); }
     }

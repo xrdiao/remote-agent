@@ -229,7 +229,7 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 
 `read_task_output` 返回台账当前保留的 `progress` 与 `output` 字符串。后续传上一回执的 `if_version`，正文相同就返回 `unchanged:true`，同时保留当前状态、错误和更新时间。正文变化时返回整个当前保留快照。版本绑定原任务及两段正文，可以在重连后使用。`stored_char_limit` 是台账字符串上限。`progress_at_limit`、`output_at_limit` 表示已达到上限，旧记录仅凭长度无法判断是否有更多内容。需要验证原始内容时，沿绑定会话使用 `read_session` 的历史分页，并检查其原生保留边界。
 
-`list_sessions` 保留无参调用和 `sessions` 数组，优先返回有最新活动时间的已授权本机会话。`app` 按 Agent 筛选，`active_only: true` 仅返回运行中或待确认的会话，`workspace` 按目录边界匹配项目及其子目录。`limit` 为 1–150，默认 10。保持配对、过滤条件和页大小一致，将 `next_cursor` 原样传作下一页的 `cursor`。`next_cursor: null` 表示读完。目录成员或排序变化导致 `session_cursor_stale` 时，从第一页重新遍历。
+`list_sessions` 保留无参调用和 `sessions` 数组，优先返回有最新活动时间的已授权本机会话。调用 `list_sessions` 或 `read_session` 时，可用 `detail:true` 查看已有的原生传输和路由证据。`app` 按 Agent 筛选，`active_only: true` 仅返回运行中或待确认的会话，`workspace` 按目录边界匹配项目及其子目录。`limit` 为 1–150，默认 10。保持配对、过滤条件和页大小一致，将 `next_cursor` 原样传作下一页的 `cursor`。`next_cursor: null` 表示读完。目录成员或排序变化导致 `session_cursor_stale` 时，从第一页重新遍历。
 
 `read_session` 和 `set_session_setting` 可用 `app`、`thread_id` 与该传输所需的 `project_path` 寻址。Codex 的后台窗口由注册表确定。存在多个窗口传输时，中继按授权目录和原生线程查找唯一窗口。无法确认唯一窗口时，按错误中的 `list_sessions` 建议查找精确 `window_id`，再保留原视图、设置类别和线程。显式窗口仍决定传输归属。所传项目路径必须与原生会话一致。
 
@@ -257,7 +257,7 @@ Codex、Cursor、Devin 的 `read_session` 返回所选会话的结构化 `messag
 
 MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序消费方解析该文本；`isError` 标识工具失败，图片作为独立内容块。直连、Hub 和 Peer 使用相同表示。RA Action API 版本与 MCP 握手的线协议版本独立。业务对象和传输字节都应与宿主实际 token 分开计量。
 
-`get_host_resources` 返回本机 CPU、内存、工作区文件系统容量和可观察的 GPU。应用运行态和席位来自与 `list_app_capabilities` 同一 Driver 和调度数据。原生软件可用性、空闲调度席位、任务在途状态和 UNKNOWN 各自独立。安装和登录按已观察证据呈现。
+`get_host_resources` 返回本机 CPU、内存、工作区文件系统容量、可观察的 GPU 和已就绪的 Agent。`list_cluster_overview` 同样默认展示已就绪的 Agent，其他 Agent 计入 `unavailable_agent_count`，节点离线和超时状态继续单独报告。两项查询都可用 `detail:true` 查看完整应用列表和运行证据。应用是否就绪和调用设备是否有空闲席位分别通过 `state` 和 `dispatchable` 表示。
 
 机主可在本机 `config.json` 的 `skillDirectories` 中配置绝对路径。每个路径可指向包含 `SKILL.md` 的 Skill 目录，或包含这些目录的父目录。快照返回名称、目录和短描述。`get_host_resources` 默认省略模型与 Skill 清单，传 `detail:true` 时返回。
 
@@ -294,7 +294,7 @@ MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序�
 
 `list_tasks`、`list_app_capabilities` 和 `list_cluster_overview` 从同一 Rust 调度快照取得席位统计。`in_use` 是整机按应用去重的占用，`caller_in_use`、`limit` 和 `remaining_slots` 属于当前配对设备与应用，包含共享席位。跨设备占用可能大于单设备限额。拓扑的 `available` 同样表示该节点查询身份可用的设备席位。
 
-任务的 `updated` 是台账写入时间。列表的 `observed_at` 是此次台账查询时刻，详情的 `index_loaded_at` 记录索引首次加载时刻。`state_source:"native_observation"` 和 `state_observed_at` 表示这次读取获得了可关联的原生观察，详情的 `fresh` 只描述该次原生观察。终态直接返回已确认的台账结果。非终态如果本次读取缺少实时凭据，`fresh:false` 附带 `freshness_reason`。收到 `await_task_update` 时可等待任务事件，或按返回的 `suggested_wait_ms` 再确认。收到 `review_pending_approval` 时检查原审批或提问。调用回执保留原 `operation_id` 与 `task_id`，原生线程、消息、轮次和详细失败记录可用 `detail:true` 读取。
+任务的 `updated` 是台账写入时间。`detail:true` 的列表视图保留查询时刻 `observed_at`，以及可用的索引与运行证据。`state_source:"native_observation"` 和 `state_observed_at` 表示这次读取获得了可关联的原生观察，详情的 `fresh` 只描述该次原生观察。终态直接返回已确认的台账结果。非终态如果本次读取缺少实时凭据，`fresh:false` 附带 `freshness_reason`。收到 `await_task_update` 时可等待任务事件，或按返回的 `suggested_wait_ms` 再确认。收到 `review_pending_approval` 时检查原审批或提问。调用回执保留原 `operation_id` 与 `task_id`，原生线程、消息、轮次和详细失败记录可用 `detail:true` 读取。
 
 `UNKNOWN` 的 `recovery.stale` 表示原记录至少一天没有写入。`native_check_possible` 表示有足够身份/回执线索来尝试原生对账，结论取决于真实结果。`unavailable`、缺失绑定或归档记录保留原状态，优先阅读既有记录。页查询和陈旧程度不会修改任务状态。
 

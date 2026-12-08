@@ -501,6 +501,11 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     assert.equal(done.current_transfer.state, 'COMPLETED');
     assert.equal(done.current_transfer.sha256, sha(small));
     assert.equal(done.current_transfer.total, small.length);
+    assert.equal(done.current_transfer.source_path, undefined);
+    assert.ok(done.result.source_path.endsWith('binary.dat'));
+    const detailed = await invoke({ ...lookup(recovered.operation_id),
+      params: { operation_id: recovered.operation_id, detail: true } });
+    assert.equal(detailed.current_transfer.source_path, done.result.source_path);
     const published = fs.statSync(targetFile('signed-peer.dat'), { bigint: true });
     const duplicate = await invoke(control('transfer_file', { ...params, source_path: sourceFile('binary.dat') }));
     assert.equal(duplicate.operation_id, recovered.operation_id, JSON.stringify(duplicate));

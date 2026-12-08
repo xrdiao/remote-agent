@@ -1,9 +1,10 @@
 import { toolPayload } from '../../../lib/mcp-tool-result.mjs';
+import { hostAgentsView, hostSessionsView } from './capability-query.mjs';
 
 export const RESOURCE_QUERY_TIMEOUT_MS = 3500;
 
 // A node can be on an older relay or stop responding after the directory was read.
-export async function collectClusterNodes(nodes, read, { signal, authorized = () => true, timeoutMs = RESOURCE_QUERY_TIMEOUT_MS } = {}) {
+export async function collectClusterNodes(nodes, read, { signal, authorized = () => true, timeoutMs = RESOURCE_QUERY_TIMEOUT_MS, detail = false } = {}) {
   const deadline = AbortSignal.timeout(timeoutMs);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const result = await Promise.all(nodes.map(async ({ computer_id, name, local, online, route, peer_access }) => {
@@ -32,7 +33,8 @@ export async function collectClusterNodes(nodes, read, { signal, authorized = ()
     const reported = typeof value.name === 'string' ? value.name.trim() : '';
     const displayName = name && name !== computer_id ? name : reported || computer_id;
     return { ...base, name: displayName, state: 'online', online: true, latency_ms: local ? 0 : latency_ms,
-      observed_at: value.observed_at, hardware: { memory, gpu }, agents: value.agents, sessions: value.sessions };
+      hardware: { memory, gpu }, ...hostAgentsView(value, detail), sessions: hostSessionsView(value.sessions, detail),
+      ...(detail && { observed_at: value.observed_at }) };
   }));
   signal?.throwIfAborted();
   if (!authorized()) throw Error('device_pairing_revoked');
@@ -44,12 +46,12 @@ export function unpackResourcePacket(packet) {
   return value?.state === 'UNKNOWN' ? { error: 'timeout' } : value ?? { error: 'unavailable' };
 }
 
-export function readPairedCluster(device, local, readLocal, { pairedHub, ...options } = {}) {
+export function readPairedCluster(device, local, readLocal, { pairedHub, detail = false, ...options } = {}) {
   const peers = (pairedHub?.describe(device).devices || [])
     .filter(row => row.computer_id !== local.computer_id && row.peer_scope?.split(' ').includes('ra:read'));
   return collectClusterNodes([local, ...peers], async (computer_id, signal) => {
-    const params = {};
+    const params = detail ? { detail: true } : {};
     return computer_id === local.computer_id ? readLocal(device, params, options)
       : unpackResourcePacket(await pairedHub.invokePeer(device, { computer_id, tool: 'ra_read', action: 'get_host_resources', params }, { signal }));
-  }, options);
+  }, { ...options, detail });
 }

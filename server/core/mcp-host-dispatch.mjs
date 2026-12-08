@@ -144,7 +144,7 @@ async function exec(device,name,args,options) {
     return controlNativeSession(device, { ...args, action }, { scope: 'ra:read', allowSession: workspaceAllowsSession });
   }
   if (name === 'get_host_resources') return getHostResources(device, args, options);
-  if(name==='list_cluster_overview')return listClusterOverview(device,options);
+  if (name === 'list_cluster_overview') return listClusterOverview(device, { ...options, detail: args.detail });
   if (name === 'read_task_diagnostics') {
     try { return readTaskDiagnostics(device.id, args); }
     catch { throw Error('task_diagnostics_unavailable'); }

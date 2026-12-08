@@ -163,9 +163,26 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
     for (const slots of [tasks.capacity[0], appSlots, nodeSlots]) {
       assert.equal(slots.in_use, 2);
       assert.equal(slots.caller_in_use, 1);
+    }
+    for (const slots of [tasks.capacity[0], appSlots]) {
       assert.equal(slots.limit_scope, 'device_app');
       assert.equal(slots.remaining_slots, 1);
     }
+    assert.equal(nodeSlots.available, 1);
+    assert.equal(cluster.nodes[0].agents.length, 1);
+    assert.equal(cluster.nodes[0].unavailable_agent_count, 5);
+    assert.equal(cluster.nodes[0].observed_at, undefined);
+    assert.equal(capabilities.apps.opencode.available, true);
+    assert.equal(capabilities.apps.opencode.can_create_task, undefined);
+    assert.equal(capabilities.apps.opencode.runtime_availability.observed_at, undefined);
+
+    const clusterDetail = await call('ra_read', 'list_cluster_overview', { detail: true });
+    assert.equal(clusterDetail.nodes[0].agents.length, 6);
+    assert(Number.isFinite(clusterDetail.nodes[0].observed_at));
+    assert(Buffer.byteLength(JSON.stringify(cluster)) < Buffer.byteLength(JSON.stringify(clusterDetail)));
+    const capsDetail = await call('ra_read', 'list_app_capabilities', { app: 'opencode', detail: true });
+    assert.equal(capsDetail.apps.opencode.can_create_task, true);
+    assert(Number.isFinite(capsDetail.apps.opencode.runtime_availability.observed_at));
     t.diagnostic(JSON.stringify({ list_tasks_bytes: Buffer.byteLength(JSON.stringify(tasks)),
       active: tasks.active, host_in_use: tasks.capacity[0].in_use, caller_in_use: tasks.capacity[0].caller_in_use }));
 
@@ -174,6 +191,11 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
     assert.ok(initialSessions.next_cursor);
     const latest = initialSessions.sessions[0];
     assert.equal(latest.thread_id, 'ses_0000000000000122');
+    assert.equal(latest.transport, undefined);
+    const addressed = await call('ra_read', 'list_sessions', { limit: 1, detail: true });
+    assert.equal(addressed.sessions[0].thread_id, latest.thread_id);
+    assert.equal(addressed.sessions[0].window_id, latest.window_id);
+    assert.equal(addressed.sessions[0].workspace, latest.workspace);
     const sessionPages = [...initialSessions.sessions];
     let sessionCursor = initialSessions.next_cursor;
     while (sessionCursor) {
