@@ -102,4 +102,16 @@ Codex 显式继续原会话、一次原生审批和运行中取消也通过。Cu
 
 Rust 待补的上线条件包括 Node 生产 `core_impl` 选择及生命周期、五条真实入口的接入、自动会话匹配和持久队列派发、所有 MCP v3 字段及 PWA 回报的差分、其余真实驱动控制场景、同口径性能及生产级自动恢复。两台正式保持 JS。Rust 支持的隔离回退为关闭 Rust 进程后让 JS 独占打开同一 SQLite。生产配置回退须在实现选择器后按该顺序验证。
 
-原始结果位于 lihe 候选目录的 `_shots/core-unify/`，NUC 的结果位于 `~/atest/ra-agent-workspace/ra-core-unify-preview/src/_shots/core-unify/`。阶段二源码切换脚本的修订版 `_shots/core-unify/deploy-core-js-effective-unit.sh` 加了生效 `ExecStart` 与 drop-in 备份检查，已通过 Bash 语法检查。
+原始结果位于 lihe 候选目录的 `_shots/core-unify/`，NUC 的结果位于 `~/atest/ra-agent-workspace/ra-core-unify-preview/src/_shots/core-unify/`。阶段二源码切换脚本的修订版 `_shots/core-unify/deploy-core-js-effective-unit.sh` 加了生效 `ExecStart` 与 drop-in 备份检查，已通过 Bash 语法检查及主 unit 和 drop-in 同时覆盖旧入口的夹具测试。
+
+## 第四步 · 提交与上线范围
+
+| 阶段 | 提交 | 结果 |
+| --- | --- | --- |
+| 单进程收尾 | `4ba6cbd4` | 双机线上验收和服务描述 |
+| JS 核心 | `2b01499d` | lihe 和 NUC 正式运行 |
+| JS 正式验收记录 | `2b9447c9` | 双机冒烟、导入统计、快照与启动恢复 |
+| Rust 隔离候选 | `b29021a6` | 五个真实驱动的新建样本以及隔离强杀、读回测试 |
+| 正式上线范围确认 | 本节所在提交 | 两台保持 JS，Rust 正式上线验收待完成 |
+
+最终核对两台的 3939 返回 `{"self":true}`，systemd 为 active、重启计数为 0、正式源码目录为干净的 `2b01499d`。全量回归 878 项通过，原测试无删减，七项静态检查通过。阶段二上线快照可供恢复。恢复单进程旧版前必须对齐当前 SQLite 与旧数据，否则可能丢失操作幂等键。Rust 隔离测试已验证 JS 可读回原 Operation 和任务，正式的 Rust 切换尚未发生。
