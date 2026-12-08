@@ -233,11 +233,19 @@ Fusion 修复候选 fbc918be 仅允许工作台记录已经被原生 Driver 接�
 | 独立跨会话派发 | 满席返回 `dispatch_capacity_full`。通过签名 MCP 另交真实 Codex Task `40d4bcb4-dbfa-4ad0-8aad-2755f706ebe1`，满席时为 QUEUED，尚无原生轮次。原轮次结算并释放后，同一 Task 完成 |
 | 原生历史 | 两个会话各仅一条对应用户消息。排队 Task 的原生消息在原轮次结算后 5.639 秒写入。终了席位为 0，两条测试会话已归档 |
 
-证据在 `_shots/core-unify/fusion-formal-20261208/` 的 `candidate-native-evidence.json`、`candidate-native-order.json` 及发布验证日志。lihe 正式切换等待在途任务自然结束。
+证据在 `_shots/core-unify/fusion-formal-20261208/` 的 `candidate-native-evidence.json`、`candidate-native-order.json` 及发布验证日志。正式切换记录见下节。
+
+### lihe 正式上线 Fusion 席位修复
+
+lihe 于 2026-12-08 16:01:57（UTC+8）正式切换至 `e8c98028b7da735844c0543c81947b40b4fca50f`，16:02:32 确认。产品指纹 `fe4a6dc2be72783338f155d3522beffdf3b9577dd3a7d9fe82f39efbc783adcc`，Rust 二进制 SHA-256 `5232ea952bea0d4b250e9b3c07416b83fa3bf3350ef3aee59b1b44a9711656ce`，生效路径 `/home/lihe/.local/share/remote-agent/bin/ra-core-e8c98028`。
+
+正式 PWA 通过配对与签名会话列表。真实 Codex 在 PWA 为 ACKNOWLEDGED、Fusion 为 running 时读到相同轮次 `01a254ac-8fad-7560-b85e-8ade991f2ef1`。PWA 同键重放保留原消息 ID，Fusion 账本只有一个对应 attempt，原生历史只有一条对应消息。旧 Task `f347b2a7-7ffc-4530-871d-f3d6a1a54430` 仍可读回原生身份。新建测试工作台已停止，测试原生会话已归档，临时配对身份已撤回。正式 IPC 校验 `hello.build_commit`、WAL、FULL 和 1000 ms busy timeout。
+
+切换使用 `_shots/core-unify/fusion-formal-20261208/` 下的冻结包和可回退快照。该目录中的 `formal-proof.json`、`pwa/pairing-evidence.json`、`hello-wal-confirmed.json`、`formal-native-cleanup.jsonl` 和 `snapshot.sha256` 保存验收证据。回退点为 `363a1706` 和上一版 drop-in。NUC 本轮保持 JS。
 
 ### lihe 24 小时观察收尾
 
-`run-observation.sh` 的采样区间从 2026-12-08 14:32:38（UTC+8）开始，最后一次计划采样在 2026-12-09 14:32:38 附近。采样横跨两次 Rust 正式部署。每条有效记录保存 Node PID 和 Rust 启动代次，切换后另执行一次单独采样，确认新二进制可被识别，原定时序列保留原采样节奏。采样脚本完成后自动退出。独立定时单元 `ra-postrust-observation-finalize.timer` 预定 2026-12-09 14:36:00（UTC+8）运行，核实退出状态，必要时停止该观察单元，并把实际覆盖、错误样本、UNKNOWN、原生消息 ID 碰撞候选、重启和列表延迟写回本节与 HANDOFF。原始日志保留在 `_shots/core-unify/prod-e2e-20261208/observe.jsonl`。
+`run-observation.sh` 的采样区间从 2026-12-08 14:32:38（UTC+8）开始，最后一次计划采样在 2026-12-09 14:32:38 附近。采样横跨多次 Rust 正式部署。每条有效记录保存 Node PID 和 Rust 启动代次，切换后另执行一次单独采样，确认新二进制可被识别，原定时序列保留原采样节奏。采样脚本完成后自动退出。独立定时单元 `ra-postrust-observation-finalize.timer` 预定 2026-12-09 14:36:00（UTC+8）运行，核实退出状态，必要时停止该观察单元，并把实际覆盖、错误样本、UNKNOWN、原生消息 ID 碰撞候选、重启和列表延迟写回本节与 HANDOFF。原始日志保留在 `_shots/core-unify/prod-e2e-20261208/observe.jsonl`。
 
 ## JS core 退役条件
 

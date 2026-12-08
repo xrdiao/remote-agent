@@ -2,11 +2,11 @@
 
 ## Core 统一 · Fusion 席位修复原生复验
 
-`fbc918be` 已叠加到 lihe 正式基线 `363a1706`，冻结发布提交 `e8c98028`。隔离 RA 账本与真实 Codex 验证通过：PWA 与 Fusion 同时记录同一线程、轮次和消息时仅占一个席位；同一会话的独立 Fusion 预留被拒绝；应用席位满时，独立 MCP Codex 任务排队，释放后沿原 Task ID 完成，原生历史各只有一条测试消息。当前正式切换等待既有任务结束。见 [Fusion 实机复验](docs/refactor/core-unify.md#fusion-席位修复实机复验)。
+`fbc918be` 已叠加到 lihe 正式基线 `363a1706`，冻结发布提交 `e8c98028`。隔离 RA 账本与真实 Codex 验证通过：PWA 与 Fusion 同时记录同一线程、轮次和消息时仅占一个席位；同一会话的独立 Fusion 预留被拒绝；应用席位满时，独立 MCP Codex 任务排队，释放后沿原 Task ID 完成，原生历史各只有一条测试消息。lihe 于 2026-12-08 16:01:57（UTC+8）正式切换至 `e8c98028`，16:02:32 完成确认。生效二进制为 `/home/lihe/.local/share/remote-agent/bin/ra-core-e8c98028`。正式 PWA 与 Fusion 再次读到同一个真实 Codex 轮次，原键重放仍只有一条原生消息，SQLite WAL 核验通过。见 [Fusion 实机复验](docs/refactor/core-unify.md#fusion-席位修复实机复验)。
 
-## Core 统一 · Rust 正式安装和契约加固
+## Core 统一 · 上一次 Rust 安装和契约加固
 
-lihe 正式服务于 2026-12-08 15:23:59（UTC+8）从新安装路径启动 Rust，15:25:09 确认验收。正式提交 `363a1706beb509a43a964873f43a6d9150f2f292`，产品指纹 `fe4a6dc2be72783338f155d3522beffdf3b9577dd3a7d9fe82f39efbc783adcc`，生效的 `RA_RUST_CORE_BIN=/home/lihe/.local/share/remote-agent/bin/ra-core-363a1706`。NUC 正式保持 JS，提交 `2b01499dc07fa028fbf64c92c998c123a77b2b3c`。
+lihe 上一次正式服务于 2026-12-08 15:23:59（UTC+8）从新安装路径启动 Rust，15:25:09 确认验收。正式提交 `363a1706beb509a43a964873f43a6d9150f2f292`，产品指纹 `fe4a6dc2be72783338f155d3522beffdf3b9577dd3a7d9fe82f39efbc783adcc`，当时的 `RA_RUST_CORE_BIN=/home/lihe/.local/share/remote-agent/bin/ra-core-363a1706`。NUC 正式保持 JS，提交 `2b01499dc07fa028fbf64c92c998c123a77b2b3c`。
 
 实现提交 `f3e2c9f7` 和 lihe 冻结提交的全量回归均为 878/878，JS 和 Rust 契约各 148/148，148 项差分零差异，SQLite 事务中途 SIGKILL 后完整回滚通过。正式 PWA、MCP 新任务和原回执冒烟均通过，同键重放核对到一条原生消息。Rust 写连接报告 WAL、FULL 和 1000 ms busy timeout。见 [正式安装验收](docs/refactor/core-unify.md#lihe-正式安装验收)。
 
