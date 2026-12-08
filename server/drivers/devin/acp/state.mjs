@@ -3,9 +3,7 @@ import { acpModeCategories, acpText as textOf, appendAcpUpdate, hasAcpToolProgre
 import { acpPromptTerminalState, createAcpRoutingSettings, pruneAcpTurnHistory } from '../../shared/acp-records.mjs';
 import { acceptAcpTurn, acpProbeDetails, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
 import { acpWaiting, observeAcpElicitation, receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
-import { EventEmitter } from 'node:events';
-import { realpath, stat } from 'node:fs/promises';
-import path from 'node:path';
+import { acpProjectMismatch as mismatch, acpProjectDirectory as devinProject, acpSessionMetadata, AcpRuntime, readAcpDirectory } from '../../shared/acp-runtime.mjs';
 import os from 'node:os';
 import { timing } from '../../../task-timing.mjs';
 import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
@@ -17,7 +15,6 @@ const prefix = 'acp/devin-cli/';
 const clientMessage = 'cognition.ai/clientMessageId';
 const eventId = 'cognition.ai/eventId';
 const daemonStatus = 'cognition.ai/daemon/sessionStatus';
-const mismatch = () => acpError('binding_mismatch', 'native_project_context_mismatch');
 const unavailable = code => acpError('temporarily_unavailable', code);
 const refused = code => acpError('definitely_not_applied', code);
 const busy = () => refused('session_busy_or_waiting');
@@ -41,12 +38,7 @@ export const devinAcpBinding = (deviceId, projectPath, threadId) => ({
   deviceId, projectPath, threadId, nativeSessionId: threadId,
 });
 
-export async function devinProject(value) {
-  if (typeof value !== 'string' || !path.isAbsolute(value)) throw mismatch();
-  const canonical = await realpath(value).catch(() => null);
-  if (!canonical || !(await stat(canonical).catch(() => null))?.isDirectory()) throw mismatch();
-  return canonical;
-}
+export { devinProject };
 
 const replay = {
   messageId(update, role) {
@@ -69,46 +61,20 @@ export function devinReplayResult(rows, requestId, expected) {
   return { nativeMessageId: requestId, resultId: result?.nativeId, output: result && textOf(result.blocks) };
 }
 
-export class DevinAcpRuntime extends EventEmitter {
+export class DevinAcpRuntime extends AcpRuntime {
   constructor({ connect = DevinAcpClient.connect, home = os.homedir(), ackMs = timing('devin_acp_acceptance') } = {}) {
-    super();
-    this.connectNative = connect;
-    this.home = home;
-    this.ackMs = ackMs;
-    this.active = new Map();
+    super({ connect, home, ackMs, retryMs: () => 5000 });
     this.routingSettings = createAcpRoutingSettings();
-    this.turns = new Map();
     this.loading = new Map();
     this.releasePending = new Map();
     this.locks = new Set();
   }
 
-  connect() {
-    if (this.client && !this.client.closed) return Promise.resolve(this.client);
-    if (this.unavailableUntil > Date.now()) return Promise.reject(this.lastError);
-    this.connecting ||= this.connectNative({ cwd: this.home }).then(client => {
-      this.client = client;
-      client.on('notification', frame => this.update(client, frame));
-      client.on('request', frame => this.permission(client, frame));
-      client.once('disconnect', () => {
-        if (this.client !== client) return;
-        this.client = null;
-        this.releasePending.clear();
-        for (const turn of this.active.values()) {
-          if (turn.client !== client || turn.terminal) continue;
-          this.finish(turn, 'unknown', 'devin_acp_connection_closed');
-        }
-      });
-      return client;
-    }).catch(error => {
-      this.lastError = error;
-      this.unavailableUntil = Date.now() + 5000;
-      throw error;
-    }).finally(() => { this.connecting = null; });
-    return this.connecting;
+  onDisconnect(client) {
+    this.releasePending.clear();
+    for (const turn of this.active.values())
+      if (turn.client === client && !turn.terminal) this.finish(turn, 'unknown', 'devin_acp_connection_closed');
   }
-
-  close() { this.client?.close(); }
 
   async probe() {
     let client;
@@ -126,8 +92,7 @@ export class DevinAcpRuntime extends EventEmitter {
       const protectedPath = client?.protected ?? error.protected, version = client?.info?.agentInfo?.version;
       if (error.code === 'devin_acp_authentication_required' && client === this.client
           && !this.active.size && !this.locks.size && !this.releasePending.size && !client?.pending?.size) {
-        this.lastError = error;
-        this.unavailableUntil = Date.now() + 5000;
+        this.deferConnection(error);
         client?.close();
       }
       return { available: false, reason: error.code || 'devin_acp_handshake_failed',
@@ -141,30 +106,23 @@ export class DevinAcpRuntime extends EventEmitter {
 
   async list(project) {
     if (project) project = await devinProject(project);
-    const client = await this.connect(), rows = new Map(), seen = new Set();
-    let cursor;
-    do {
-      const page = await client.call('session/list', { ...(project && { cwd: project }), ...(cursor && { cursor }) });
-      if (!Array.isArray(page?.sessions)) throw unavailable('devin_acp_receipt_invalid');
-      for (const item of page.sessions) {
-        if (!nativeId(item?.sessionId) || !item.cwd) continue;
+    const client = await this.connect();
+    const rows = await readAcpDirectory({ project,
+      readPage: args => client.call('session/list', args),
+      invalid: () => unavailable('devin_acp_receipt_invalid'),
+      hasCursor: Boolean,
+      async normalize(item) {
+        if (!nativeId(item?.sessionId) || !item.cwd) return;
         const cwd = await devinProject(item.cwd).catch(() => null);
-        if (!cwd || project && cwd !== project) continue;
-        const id = devinThread(item.sessionId), prior = rows.get(id);
-        if (prior && prior.cwd !== cwd) throw mismatch();
-        const state = item._meta?.[daemonStatus];
-        rows.set(id, { id, cwd, title: String(item.title || '').slice(0, 200),
-          updatedAt: Date.parse(item.updatedAt || '') || 0,
+        if (!cwd || project && cwd !== project) return;
+        const id = devinThread(item.sessionId), state = item._meta?.[daemonStatus];
+        return [id, { id, cwd, ...acpSessionMetadata(item),
           archived: item._meta?.['cognition.ai/isArchived'] === true,
           held: state?.held === true || item._meta?.['cognition.ai/isLocked'] === true,
           state: state?.state,
-        });
-      }
-      cursor = page.nextCursor;
-      if (cursor && (typeof cursor !== 'string' || seen.has(cursor) || seen.size >= 100))
-        throw unavailable('devin_acp_receipt_invalid');
-      seen.add(cursor);
-    } while (cursor);
+        }];
+      },
+    });
     return [...rows.values()].map(row => ({ ...row, ...devinSessionStatus(row) }));
   }
 

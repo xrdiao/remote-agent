@@ -54,7 +54,7 @@ export function driverBoundaryErrors(root, { validateManifests = true } = {}) {
       }
     }
     for (const [index, line] of lines.entries()) {
-      if (selector.test(line) || compares.test(line) || nativeList.test(line)) {
+      if (ids.size && (selector.test(line) || compares.test(line) || nativeList.test(line))) {
         if (!legacyRoutes.some(([owner, snippet]) => file === owner && line.includes(snippet)))
           errors.push(file + ':' + (index + 1) + ' branches on a software ID');
       }

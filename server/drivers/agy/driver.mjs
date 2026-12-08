@@ -1,4 +1,5 @@
 import { defineDriver, DRIVER_CONTRACT_VERSION, assertDriverSendRequest, evidence } from '../contract.mjs';
+import { acpDriverEvents } from '../shared/acp-driver.mjs';
 import { AGY, AGY_TRANSPORT, agy, agyDirectory, turnId, unsupported, rejectUnsupported } from './state.mjs';
 import { fileMentions, prepareContent, uploadAttachment } from './content.mjs';
 
@@ -12,7 +13,6 @@ function receipt(kind, binding, ids = {}, nativeResult) {
   return { outcome: 'submitted', binding, ids, proof: evidence(kind, binding, ids), nativeResult };
 }
 export function createAgyDriver(runtime = agy, queue) {
-  const listeners = listener => { runtime.on('change', listener); return () => runtime.off('change', listener); };
   return defineDriver({
     contractVersion: DRIVER_CONTRACT_VERSION,
     runtime: {
@@ -73,6 +73,6 @@ export function createAgyDriver(runtime = agy, queue) {
       updateSettings: (binding, kind, value, authorize) => runtime.updateSetting(binding, kind, value, authorize),
     },
     files: { fileMentions, prepareContent, uploadAttachment },
-    events: { subscribe: listeners },
+    events: acpDriverEvents(runtime),
   }, { fileMentions: true, attachments: true });
 }

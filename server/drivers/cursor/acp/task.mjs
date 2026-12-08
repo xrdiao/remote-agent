@@ -2,13 +2,15 @@ import { isAcpQueuePredecessor } from '../../shared/persistent-prompt-queue.mjs'
 import { selectBackendTaskSession } from '../../../core/driver.mjs';
 import { nativeDefaultApproval } from '../../../agent/new-task-approval.mjs';
 import { workspaceAllowsSession } from '../../../agent/task-workspace.mjs';
-import { evidence, TASK_ADAPTER_VERSION, taskBinding } from '../../../agent/task-adapter.mjs';
+import { evidence, TASK_ADAPTER_VERSION } from '../../../agent/task-adapter.mjs';
 import { compatibilitySnapshot } from '../../compatibility.mjs';
 import { acpError } from '../../shared/acp-stdio-client.mjs';
 import { mergeAcpCapabilities } from '../../shared/acp-capabilities.mjs';
-import { acpPendingPermission, acpPermissionOptions, acpTaskQuestion, acpWaiting,
+import { acpPendingPermission, acpTaskQuestion, acpWaiting,
   prepareAcpTaskQuestion, validateAcpTaskPermission } from '../../shared/acp-elicitation.mjs';
-import { acpTaskQuestionObservation, answerAcpTaskQuestion } from '../../shared/acp-task-questions.mjs';
+import { answerAcpTaskQuestion } from '../../shared/acp-task-questions.mjs';
+import { acpTaskObservation, acpTaskPermission } from '../../shared/acp-task-view.mjs';
+import { withAcpWindowTask } from '../../shared/acp-task-routing.mjs';
 import { GROK_TRANSPORT, GROK_WINDOW, requestIdValue } from './client.mjs';
 import { createGrokDriver, grokTurnIds, unsupportedGrok } from './driver.mjs';
 import { grokQueue } from './queue.mjs';
@@ -29,13 +31,10 @@ const missing = new Set(['grok_acp_executable_unavailable', 'grok_acp_executable
 function pendingPermission(turn, request = acpPendingPermission(turn)) {
   if (!request) return;
   const ids = idsFor(turn);
-  const options = acpPermissionOptions(request).map(option => option.optionId);
-  return { kind: 'permission', requestId: request.id, native: {
-    id: request.id, command: request.command, action: request.title, permission: request.title,
-    options, ...(!options.length && { reason: 'native_permission_option_not_once' }),
-    native: { requestId: request.id, rpcRequestId: request.wireId, toolUseId: request.toolId, messageId: ids.nativeMessageId,
-      turnId: ids.nativeTurnId, generationId: ids.generationId, sessionId: turn.binding.threadId },
-  } };
+  return acpTaskPermission(request, request.id, {
+    requestId: request.id, rpcRequestId: request.wireId, toolUseId: request.toolId, messageId: ids.nativeMessageId,
+    turnId: ids.nativeTurnId, generationId: ids.generationId, sessionId: turn.binding.threadId,
+  });
 }
 
 function submission(binding, turn, outcome) {
@@ -107,16 +106,11 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
         proof: evidence('observation', binding) };
     }
     const ids = idsFor(turn), pending = acpTaskQuestion(turn, ids) || pendingPermission(turn);
-    return { binding, ...ids, accepted: turn.accepted, state: pending ? 'waiting' : turn.state,
+    return acpTaskObservation({ binding, task, turn, ids, pending, requestId: id, projection: {
       ...(turn.accepted && !turn.terminal && { activeTurn: ids }),
-      ...(pending && { pendingRequest: pending }), output: turn.output, reason: turn.reason,
-      errorCode: turn.state === 'failed' ? turn.reason : undefined, error: turn.state === 'failed' ? turn.reason : undefined,
-      submissionFailed: turn.state === 'failed' && !turn.accepted,
+      ...(pending && { pendingRequest: pending }),
       dispatchLiveness: turn.state === 'unknown' && turn.terminal ? 'gone' : undefined,
-      proof: evidence('observation', binding, { ...ids, requestId: pending?.requestId, resultId: turn.resultId,
-        ...(turn.state === 'failed' && !turn.accepted && { submissionMessageId: id }) }),
-      ...acpTaskQuestionObservation(turn, task, binding, ids, pending),
-    };
+    } });
   }
 
   return {
@@ -303,22 +297,14 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
 }
 
 export function withGrokTask(definition, window, backend = createGrokTask()) {
-  const route = binding => {
+  const isBackend = binding => {
     const acp = binding.transportId === GROK_TRANSPORT;
     if (binding.threadId && acp !== isGrokThread(binding.threadId))
       fail('binding_mismatch', 'binding_mismatch');
-    return acp ? backend : window;
+    return acp;
   };
-  const operations = ['readSession','verifyBinding','send','steer','readProgress','reconcile','prepareCancel','cancel','verifyCancel',
-    'prepareApproval','approve','prepareQuestion','answerQuestion','readSettings','updateSettings','manageSession','readQueue','queueAction'];
-  const byBinding = Object.fromEntries(operations.map(name => [name, (binding, ...args) => route(binding)[name](binding, ...args)]));
   return {
-    ...window, ...byBinding,
-    planCreate(input, context) {
-      const binding = taskBinding(definition, context.device, input);
-      return route(binding) === backend ? backend.planCreate(input, binding, context) : window.planCreate(input, context);
-    },
-    createSession(plan, context) { return route(plan.binding).createSession(plan, context); },
+    ...withAcpWindowTask(definition, window, backend, isBackend),
     async listSessions(context, query = {}) {
       if (query.routing) return backend.listSessions(context, query);
       const native = await backend.listSessions(context, query);
@@ -335,11 +321,6 @@ export function withGrokTask(definition, window, backend = createGrokTask()) {
           ...(!desktopCompatibility.length && legacy.legacy && !legacy.legacy.service_available ? [
             compatibilitySnapshot(app, definition.task.transports.window, { reason: 'native_window_not_ready' }),
           ] : [])] };
-    },
-    async subscribeSignals(context, notify) {
-      const stopWindow = await window.subscribeSignals(context, notify);
-      const stopBackend = backend.subscribeSignals(context, notify);
-      return () => { stopWindow?.(); stopBackend(); };
     },
   };
 }

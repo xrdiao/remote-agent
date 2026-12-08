@@ -11,23 +11,22 @@ import { agyQueue } from './queue.mjs';
 import { agyDesktopOperations } from './desktop/task.mjs';
 import { DESKTOP } from './desktop/runtime.mjs';
 import { compatibilitySnapshot, warnCompatibility } from '../compatibility.mjs';
-import { acpPendingPermission, acpPermissionOptions, acpTaskQuestion, acpWaiting,
+import { acpPendingPermission, acpTaskQuestion, acpWaiting,
   prepareAcpTaskQuestion, validateAcpTaskPermission } from '../shared/acp-elicitation.mjs';
-import { acpTaskQuestionObservation, answerAcpTaskQuestion } from '../shared/acp-task-questions.mjs';
+import { answerAcpTaskQuestion } from '../shared/acp-task-questions.mjs';
+import { acpTaskObservation, acpTaskPermission } from '../shared/acp-task-view.mjs';
+import { routeTaskOperations } from '../shared/acp-task-routing.mjs';
 
 const reject = (kind, code) => { throw new TaskAdapterError(kind, code); };
 const deviceId = context => typeof context.device === 'string' ? context.device : context.device?.id;
 
 function pendingPermission(turn, ids, request = acpPendingPermission(turn)) {
   if (!request) return;
-  const options = acpPermissionOptions(request).map(row => row.name);
-  return { kind: 'permission', requestId: request.id, native: {
-    id: request.id, command: request.command, action: request.title, permission: request.title,
-    options, ...(!options.length && { reason: 'native_permission_option_not_once' }),
-    native: { requestId: request.requestId, toolUseId: request.toolUseId,
-      messageId: ids.nativeMessageId, turnId: ids.nativeTurnId, sessionId: turn.binding.threadId,
-      connectionGeneration: turn.client.generation },
-  } };
+  return acpTaskPermission(request, request.id, {
+    requestId: request.requestId, toolUseId: request.toolUseId,
+    messageId: ids.nativeMessageId, turnId: ids.nativeTurnId, sessionId: turn.binding.threadId,
+    connectionGeneration: turn.client.generation,
+  }, option => option.name);
 }
 
 function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgyDriver(runtime, agyQueue), allowWorkspace = workspaceAllowsSession } = {}) {
@@ -81,18 +80,11 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
     };
     const ids = turnIds(turn);
     const pending = acpTaskQuestion(turn, ids) || pendingPermission(turn, ids);
-    return {
-      binding: exact, ...ids, state: pending ? 'waiting' : turn.state, accepted: turn.accepted,
+    return acpTaskObservation({ binding: exact, task, turn, ids, pending, requestId: turn.requestId, projection: {
       ...(['running','waiting'].includes(turn.state) && { activeTurn: ids }),
       ...(pending && { pendingRequest: pending }),
-      reason: turn.reason, output: turn.output, errorCode: turn.state === 'failed' ? turn.reason : undefined,
-      error: turn.state === 'failed' ? turn.reason : undefined,
       ...(turn.state === 'unknown' && { dispatchLiveness: 'gone' }),
-      submissionFailed: turn.state === 'failed' && !turn.accepted,
-      proof: evidence('observation', exact, { ...ids, resultId: turn.resultId, requestId: pending?.requestId,
-        ...(turn.state === 'failed' && !turn.accepted && { submissionMessageId: turn.requestId }) }),
-      ...acpTaskQuestionObservation(turn, task, exact, ids, pending),
-    };
+    } });
   }
   async function targetTurn(binding, task, context) {
     const exact = await checked(binding, context, true);
@@ -312,13 +304,9 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
 export function createAgyTaskAdapter(definition, options = {}) {
   const acp = createAgyAcpTaskAdapter(definition, options);
   const desktop = options.desktop || agyDesktopOperations(definition, undefined, undefined, options.allowWorkspace);
-  const operations = ['readSession', 'verifyBinding', 'send', 'readProgress', 'reconcile', 'prepareCancel', 'cancel',
-    'verifyCancel', 'prepareApproval', 'approve', 'prepareQuestion', 'answerQuestion', 'readSettings', 'updateSettings',
-    'manageSession', 'enqueue', 'readQueue', 'queueAction'];
-  const routed = Object.fromEntries(operations.map(name => [name,
-    (binding, ...args) => (binding.transportId === DESKTOP ? desktop : acp)[name](binding, ...args)]));
   return {
-    ...acp, ...routed,
+    ...acp,
+    ...routeTaskOperations(binding => binding.transportId === DESKTOP ? desktop : acp, 'enqueue'),
     validateTask(input) {
       if (input.window_id === definition.task.addressing.desktop.windowId
           && (input.model || input.effort || input.fast || input.when && input.when !== 'idle')) throw unsupported();
@@ -332,9 +320,6 @@ export function createAgyTaskAdapter(definition, options = {}) {
     planCreate(input, context) {
       return input.window_id === definition.task.addressing.desktop.windowId
         ? desktop.planCreate(input, context) : acp.planCreate(input, context);
-    },
-    createSession(plan, context) {
-      return (plan.binding.transportId === DESKTOP ? desktop : acp).createSession(plan, context);
     },
     async probeRuntime(context) {
       const [report, native] = await Promise.all([acp.probeRuntime(context), desktop.probe()]);

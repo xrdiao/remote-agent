@@ -1,3 +1,5 @@
+import { acpFusionTurn, acpUserMessageIds as userIds, createAcpFusionBridge,
+  readAcpFusionSession, sameAcpSession } from '../shared/acp-fusion-bridge.mjs';
 import { prepareAcpFusionQuestion } from '../shared/acp-elicitation.mjs';
 import { fileURLToPath } from 'node:url';
 import { createAcpFusionToolObserver } from '../shared/acp-fusion-tools.mjs';
@@ -10,8 +12,6 @@ import { devinAcpChat } from './acp/ui.mjs';
 const entry = fileURLToPath(new URL('./acp/mcp-stdio.mjs', import.meta.url));
 const toolName = tool => 'mcp__ra-fusion__' + tool;
 const identity = (threadId, cwd) => ({ app: 'devin', threadId, cwd, host: '', roots: [{ root: cwd, host: '' }] });
-const same = (left, right) => left?.binding.threadId === right.threadId && left.binding.projectPath === right.projectPath;
-const userIds = rows => rows.filter(row => row.role === 'user' && row.nativeId).map(row => row.nativeId);
 const pending = turn => Boolean(turn?.pending.size);
 const nativeSettings = config => ({ model: config?.model?.value || '', effort: config?.effort?.value || '' });
 
@@ -23,25 +23,25 @@ export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpD
 
   function running(ref) {
     const turn = runtime.active.get(ref.threadId);
-    return same(turn, ref) && !turn.terminal ? turn : null;
-  }
-
-  async function start(context, input, beforeSubmit) {
-    const { ref } = context, channel = context.fusionMcp;
-    if (context.role === 'main' && !channel) throw Error('Devin Fusion 主会话的 MCP 通道尚未就绪');
-    return driver.submission.send(ref, { mode: 'start', native: {
-      ...input, mcpServers: channel ? [channel.stdio] : [],
-      beforeSubmit() {
-        if (channel && context.fusionMcp !== channel) throw Error('Devin Fusion 主控通道已改变');
-        return beforeSubmit?.();
-      },
-    } });
+    return turn && sameAcpSession(turn.binding, ref) && !turn.terminal ? turn : null;
   }
 
   return {
     app: 'devin', name: 'Devin', kind: 'backend', transport: DEVIN_ACP, windowId: DEVIN_ACP_WINDOW,
-    controller: true, worker: true, modelSource: 'Devin ACP configOptions', cleanupAction: 'close',
-    async connected() { return (await runtime.probe()).available; },
+    ...createAcpFusionBridge({ label: 'Devin', driver, runtime, mcp, observeTool, renderChat: devinAcpChat, active: running,
+      transportConfig: channel => channel.stdio, generationId: true,
+      configureChannel(channel) {
+        channel.stdio = { name: channel.config.name, command: process.execPath, args: [entry],
+          env: [{ name: 'RA_DEVIN_FUSION_ENDPOINT', value: channel.config.url }] };
+      },
+      async initializeController(_agent, context, run) {
+        const { config, rows } = await driver.session.readHistory(context.ref);
+        context.userIds = userIds(rows);
+        for (const kind of ['model', 'effort']) if (run.main[kind] && run.main[kind] !== config[kind]?.value)
+          await driver.settings.updateSettings(context.ref, kind, run.main[kind]);
+      },
+    }),
+    modelSource: 'Devin ACP configOptions',
     models: project => runtime.models(project),
     resourceModels(allowSession) {
       return [...runtime.turns.values()].filter(row => allowSession({ workspace: row.binding.projectPath }))
@@ -75,15 +75,10 @@ export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpD
       if (attempt.effort && attempt.effort !== config.effort?.value) await driver.settings.updateSettings(ref, 'effort', attempt.effort);
       return attempt.id;
     },
-    async submit(_agent, context, input, beforeSubmit) {
-      const result = await start(context, { requestId: input.requestId, content: [{ type: 'text', text: input.text }] }, beforeSubmit);
-      if (result.outcome === 'submitted') return { thread: context.ref.threadId,
-        turnId: result.ids.nativeTurnId, messageId: result.ids.nativeMessageId, generationId: result.ids.nativeTurnId };
-    },
     async readTurn(_agent, context, { id, attemptId, generationId } = {}) {
       const { ref } = context;
       const key = generationId || id || attemptId;
-      const possible = key ? runtime.find(ref, key) : [...runtime.turns.values()].findLast(row => same(row, ref)
+      const possible = key ? runtime.find(ref, key) : [...runtime.turns.values()].findLast(row => sameAcpSession(row.binding, ref)
         && row.binding.deviceId === ref.deviceId && row.accepted);
       const turn = possible?.binding.deviceId === ref.deviceId ? possible : null;
       const cached = turn?.userIds || (!key && !turn && context.userIds);
@@ -93,36 +88,12 @@ export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpD
         const replay = key && devinReplayResult(rows, key);
         return { threadId: ref.threadId, ids, ...(replay && { id: key, turnId: key, accepted: true }) };
       }
-      return { threadId: ref.threadId, id: turn.requestId, ids, turnId: turn.requestId, generationId: turn.requestId,
-        accepted: true, current: runtime.owns(turn), ended: !!turn.finishedAt, completed: turn.state === 'completed',
-        stopped: turn.state === 'cancelled', error: ['failed', 'unknown'].includes(turn.state) ? turn.reason : '',
-        user: turn.user, text: turn.output, settings: nativeSettings(turn.config) };
-    },
-    async content(_agent, { ref }, history, before) {
-      const turn = running(ref), data = await driver.session.readHistory(ref);
-      const count = 80;
-      if (history && before != null) {
-        const index = data.rows.findIndex(row => (row.nativeId || row.id) === before);
-        if (index < 0) throw Error('未找到 Devin 历史消息');
-        const chat = devinAcpChat(ref, { ...data, rows: data.rows.slice(0, index) }, null, [], count);
-        if (chat.earlier) chat.before = chat.items[0]?.i;
-        return chat;
-      }
-      const chat = devinAcpChat(ref, data, turn, [], count);
-      if (chat.earlier) chat.before = chat.items[0]?.i;
-      return chat;
+      return acpFusionTurn(runtime, ref, turn, ids, nativeSettings(turn.config));
     },
     async routingStatus({ ref }) {
       const turn = running(ref), row = await driver.session.readSession(ref);
       return { busy: Boolean(turn || row.held || row.busy), waiting: pending(turn) };
     },
-    async status(agent, context) {
-      const chat = await this.content(agent, context);
-      return { chat, state: { busy: chat.busy, waiting: chat.waiting, waitingText: chat.waitingText, ...chat.nativeInteraction } };
-    },
-    subscribe({ ref }, notify) { return driver.events.subscribe(binding => {
-      if (binding.threadId === ref.threadId && binding.projectPath === ref.projectPath) notify();
-    }); },
     async info(_agent, { ref, native }, field) {
       if (field === 'name') return { exists: true, title: (await driver.session.readSession(ref)).title, context: native };
       if (field === 'settings' || field === 'routingSettings') return nativeSettings((await driver.session.readHistory(ref)).config);
@@ -150,44 +121,8 @@ export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpD
           || !item.startsWith('permission:') || !['once', 'reject'].includes(action.actionId)) throw Error('Devin 原生审批已变化');
       return driver.control.approve(ref, { turn, requestId: item.slice(11), decision: action.actionId });
     },
-    async bindController(agent, context, run, spec) {
-      const binding = run.bindings.find(row => row.id === run.main.bindingId);
-      if (!binding || context.role !== 'main' || context.ref.deviceId !== 'fusion:' + binding.id)
-        throw Error('Devin Fusion 主会话身份不匹配');
-      if (context.fusionMcp) return { profileReady: true };
-      await this.prepareProject();
-      const channel = await mcp.bind(binding, {
-        tools: spec.tools, instructions: spec.instructions,
-        identify: args => observeTool(context.ref, args), changed: () => context.fusionChanged?.(),
-        recordConfig: config => agent.commit(run, next => { next.bindings.find(row => row.id === binding.id).mcp = config; }),
-      });
-      channel.stdio = { name: channel.config.name, command: process.execPath, args: [entry],
-        env: [{ name: 'RA_DEVIN_FUSION_ENDPOINT', value: channel.config.url }] };
-      context.fusionMcp = channel;
-      try {
-        const { config, rows } = await driver.session.readHistory(context.ref);
-        context.userIds = userIds(rows);
-        for (const kind of ['model', 'effort']) if (run.main[kind] && run.main[kind] !== config[kind]?.value)
-          await driver.settings.updateSettings(context.ref, kind, run.main[kind]);
-      } catch (error) {
-        await this.unbindController(agent, context);
-        throw error;
-      }
-      return { profileReady: true };
-    },
-    async unbindController(_agent, context) {
-      const channel = context.fusionMcp;
-      context.fusionMcp = null;
-      await channel?.close();
-    },
-    toolRequests(_agent, { fusionMcp }) { return fusionMcp?.requests() || []; },
-    replyTool(_agent, { fusionMcp }, request, result) { return fusionMcp.reply(request.id, result); },
-    toolReplyReceipt() { return null; },
     async cleanupState(_agent, { ref, native }) {
-      const row = await driver.session.readSession(ref).catch(error => {
-        if (error.code === 'native_session_missing') return null;
-        throw error;
-      });
+      const row = await readAcpFusionSession(driver, ref);
       const ownedRelease = runtime.releasePending.has(ref.threadId);
       return { exists: Boolean(row), archived: row?.archived,
         action: runtime.supportsArchive(runtime.client) ? 'archive' : 'close',

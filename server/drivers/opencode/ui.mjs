@@ -1,3 +1,4 @@
+import { emitNativeAttachments, nativeProjectRoutes, resolveNativeProjectFile, saveNativeProjectFile } from '../shared/native-project-ui.mjs';
 import { timing } from '../../task-timing.mjs';
 import { detectOpenCode, launchOpenCode } from './launch.mjs';
 import { agentDefinitions } from '../../agents/definitions.mjs';
@@ -9,9 +10,9 @@ import os from 'node:os';
 import { openCode } from './state.mjs';
 import { openCodeBinding, openCodeDriver } from './driver.mjs';
 import { cdpRead, awaitCdpRead } from '../../cdp.mjs';
-import { safeHomePath, projectList, createProjectFolder } from '../../agent/project-paths.mjs';
+import { safeHomePath, projectList } from '../../agent/project-paths.mjs';
 import { rememberSelection } from '../../../lib/auth.mjs';
-import { resolveLocal, writeTextFile } from '../../../lib/files.mjs';
+import { resolveLocal } from '../../../lib/files.mjs';
 import { rememberSessionMessage, rememberSessionStatuses } from '../../../lib/session-library.mjs';
 import { currentOperation, withOperation } from '../../core/pwa.mjs';
 import { createMessageID } from './client.mjs';
@@ -19,7 +20,6 @@ import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload,
 import { watchChatUpdates } from '../../agent/updates.mjs';
 import { markSendSubmitted } from '../../core/pwa.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
-import { SourceRef, projectWritablePath } from '../../session/source-ref.mjs';
 import { normalizeOpenCodeQuestions, validateOpenCodeAnswers } from './questions.mjs';
 import { readOpenCodeQuota, openCodeProviderOf } from './quota.mjs';
 import { publishSelectedQuota } from '../../agent/quota-view.mjs';
@@ -212,9 +212,7 @@ const routes = {
   openAgent(m) {
     return bind(this, m.id.startsWith('new:') ? { project: { root: decodeURIComponent(m.id.slice(4)) }, newSession: true } : { threadId: m.id });
   },
-  newProjectChat() { return bind(this, { project: { root: this.nativeProject }, newSession: true }); },
-  openProject(m) { return bind(this, { project: { root: m.path }, newSession: m.newSession }); },
-  newProject(m) { return bind(this, { project: { root: createProjectFolder(m.parent, m.name) }, newSession: true }); },
+  ...nativeProjectRoutes(bind, view => view.nativeProject),
   projects(m) {
     const data = projectList(m.path || '');
     if (!m.path) data.recent = [...new Set(openCodeDriver.session.listSessions().map(row => row.directory))].map(root => ({ name: path.basename(root), path: root }));
@@ -377,7 +375,7 @@ const routes = {
   },
   async attachments(m) {
     const sel = m.sel || this.selectionKey();
-    this.emit({ t: 'attachments', sel, list: uploadAttachments(sel, this.deviceId) });
+    emitNativeAttachments(this, sel);
     return { ok: true };
   },
   async image(m) {
@@ -386,7 +384,7 @@ const routes = {
     if (m.sel && upload.sel && m.sel !== upload.sel) throw new Error('上传所属会话不匹配');
     updateUpload(upload, { pending: true });
     const sel = this.selectionKey();
-    this.emit({ t: 'attachments', sel, list: uploadAttachments(sel, this.deviceId) });
+    emitNativeAttachments(this, sel);
     return m.uploadId;
   },
   async removeAttachment(m) {
@@ -395,7 +393,7 @@ const routes = {
     if (f && f.deviceId === this.deviceId && f.pending && f.sel === sel) {
       removeUpload(m.id);
     }
-    this.emit({ t: 'attachments', sel, list: uploadAttachments(sel, this.deviceId) });
+    emitNativeAttachments(this, sel);
     return { ok: true };
   },
   async usage(m) {
@@ -481,12 +479,9 @@ const routes = {
   },
   async saveFile(m) {
     const binding = ConversationRef.capture(this);
-    const source = new SourceRef('chat-file', { binding, root: binding.nativeProject });
-    if (m.host || m.root && !samePath(m.root, source.root)) throw new Error('文件来源项目已切换，请重新打开');
-    const file = await resolveLocal({ root: source.root, host: '' }, m.path);
-    const target = await projectWritablePath(source, file.path);
-    const receipt = await writeTextFile(target, m.text, { expected: m.expected_sha256, requireVersion: true });
-    this.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: true, ...receipt });
+    if (m.host || m.root && !samePath(m.root, binding.nativeProject)) throw new Error('文件来源项目已切换，请重新打开');
+    return saveNativeProjectFile(this, m, { binding,
+      resolve: resolveNativeProjectFile });
   },
   async changes() {
     const files = await openCodeDriver.session.readChanges(openCodeBinding(this.threadId, this.nativeProject),

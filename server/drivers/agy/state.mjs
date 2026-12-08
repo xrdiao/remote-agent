@@ -3,9 +3,8 @@ import { acpModeCategories, acpText as textOf, appendAcpUpdate, isAcpToolUpdate,
 import { acpPromptTerminalState, pruneAcpTurnHistory } from '../shared/acp-records.mjs';
 import { acceptAcpTurn, acpProbeDetails, observeAcp } from '../shared/acp-observation.mjs';
 import { observeAcpElicitation, receiveAcpElicitation } from '../shared/acp-elicitation.mjs';
-import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { realpath, stat } from 'node:fs/promises';
+import { acpProjectMismatch as mismatch, acpProjectDirectory as agyDirectory, acpSessionMetadata, AcpRuntime, readAcpDirectory } from '../shared/acp-runtime.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import { AgyClient, agyError } from './client.mjs';
@@ -20,14 +19,8 @@ export const unsupported = () => agyError('unsupported', 'native_operation_unsup
 export function rejectUnsupported() { throw unsupported(); }
 const digest = value => createHash('sha256').update(value).digest('hex');
 const busy = () => agyError('definitely_not_applied', 'session_busy_or_waiting');
-const mismatch = () => agyError('binding_mismatch', 'native_project_context_mismatch');
 
-export async function agyDirectory(value) {
-  if (typeof value !== 'string' || !path.isAbsolute(value)) throw mismatch();
-  const canonical = await realpath(value).catch(() => null);
-  if (!canonical || !(await stat(canonical).catch(() => null))?.isDirectory()) throw mismatch();
-  return canonical;
-}
+export { agyDirectory };
 
 const settings = rows => normalizeAcpSettings(rows, {
   categories: acpModeCategories, validId: idValue, validCurrent: value => typeof value === 'string',
@@ -55,47 +48,22 @@ export function agyToolCommand(tool) {
   return typeof value === 'string' && value.length <= 2000 ? value : undefined;
 }
 
-export class AgyRuntime extends EventEmitter {
+export class AgyRuntime extends AcpRuntime {
   constructor({ connect = AgyClient.connect, home = os.homedir(), ackMs = timing('agy_acceptance') } = {}) {
-    super();
-    this.connectNative = connect;
-    this.home = home;
-    this.ackMs = ackMs;
+    super({ connect, home, ackMs, retryMs: () => timing('agy_reconnect') });
     this.sessions = new Map();
-    this.turns = new Map();
-    this.active = new Map();
     this.loading = new Map();
     this.settingWrites = new Set();
   }
 
-  connect() {
-    if (this.client && !this.client.closed) return Promise.resolve(this.client);
-    if (this.recheckAt > Date.now()) return Promise.reject(this.unavailable);
-    this.starting ||= this.connectNative({ cwd: this.home }).then(client => {
-      this.client = client;
-      client.on('notification', row => this.update(client, row));
-      client.on('request', row => this.requestPermission(client, row));
-      client.once('disconnect', () => {
-        if (this.client !== client) return;
-        this.client = null;
-        for (const [id, row] of this.sessions) if (row.client === client) {
-          this.sessions.delete(id);
-          void row.tools?.close().catch(() => {});
-        }
-        for (const turn of this.active.values()) {
-          if (turn.client !== client) continue;
-          this.finish(turn, 'unknown', 'agy_connection_closed');
-        }
-      });
-      return client;
-    }).catch(error => {
-      this.unavailable = error;
-      this.recheckAt = Date.now() + timing('agy_reconnect');
-      throw error;
-    }).finally(() => { this.starting = null; });
-    return this.starting;
+  onDisconnect(client) {
+    for (const [id, row] of this.sessions) if (row.client === client) {
+      this.sessions.delete(id);
+      void row.tools?.close().catch(() => {});
+    }
+    for (const turn of this.active.values())
+      if (turn.client === client) this.finish(turn, 'unknown', 'agy_connection_closed');
   }
-  close() { this.client?.close(); }
 
   async probe() {
     try {
@@ -104,8 +72,7 @@ export class AgyRuntime extends EventEmitter {
       const reason = client.authRequired ? 'agy_authentication_failed' : '';
       const details = acpProbeDetails(client);
       if (reason && !this.active.size) {
-        this.unavailable = Object.assign(agyError('temporarily_unavailable', reason), { protected: client.protected, ...details });
-        this.recheckAt = Date.now() + timing('agy_reconnect');
+        this.deferConnection(Object.assign(agyError('temporarily_unavailable', reason), { protected: client.protected, ...details }));
         client.close();
       }
       return { available: !reason, reason, protected: client.protected, version: client.info.agentInfo?.version,
@@ -120,27 +87,17 @@ export class AgyRuntime extends EventEmitter {
     if (project) project = await agyDirectory(project);
     const client = await this.connect();
     if (!client.info.agentCapabilities?.sessionCapabilities?.list) throw unsupported();
-    const found = new Map(), cursors = new Set();
-    let cursor;
-    do {
-      const response = await client.request('session/list', { ...(project && { cwd: project }), ...(cursor && { cursor }) });
-      if (!Array.isArray(response?.sessions)) throw agyError('temporarily_unavailable', 'agy_native_response_invalid');
-      for (const row of response.sessions) {
-        if (!idValue(row?.sessionId) || typeof row.cwd !== 'string' || !path.isAbsolute(row.cwd)) continue;
-        // Discard every non-matching project before retaining titles or other metadata.
+    const found = await readAcpDirectory({ project,
+      readPage: args => client.request('session/list', args),
+      invalid: () => agyError('temporarily_unavailable', 'agy_native_response_invalid'),
+      async normalize(row) {
+        if (!idValue(row?.sessionId) || typeof row.cwd !== 'string' || !path.isAbsolute(row.cwd)) return;
+        // Discard non-matching projects before retaining any metadata.
         const cwd = await agyDirectory(row.cwd).catch(() => null);
-        if (!cwd || project && cwd !== project) continue;
-        const info = { sessionId: row.sessionId, cwd, title: String(row.title || '').slice(0, 200),
-          updatedAt: Date.parse(row.updatedAt || '') || 0 };
-        const prior = found.get(row.sessionId);
-        if (prior && prior.cwd !== cwd) throw mismatch();
-        found.set(row.sessionId, info);
-      }
-      cursor = response.nextCursor;
-      if (cursor != null && (typeof cursor !== 'string' || cursors.has(cursor) || cursors.size >= 100))
-        throw agyError('temporarily_unavailable', 'agy_native_response_invalid');
-      cursors.add(cursor);
-    } while (cursor);
+        if (!cwd || project && cwd !== project) return;
+        return [row.sessionId, { sessionId: row.sessionId, cwd, ...acpSessionMetadata(row) }];
+      },
+    });
     for (const row of this.sessions.values())
       if (row.client === client && (!project || row.cwd === project) && !found.has(row.sessionId)) found.set(row.sessionId, this.meta(row));
     return [...found.values()].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -347,6 +304,8 @@ export class AgyRuntime extends EventEmitter {
     }
     this.changed(turn);
   }
+
+  onRequest(client, frame) { return this.requestPermission(client, frame); }
 
   requestPermission(client, row) {
     if (client === this.client && receiveAcpElicitation(client, row, id => this.active.get(id), turn => {

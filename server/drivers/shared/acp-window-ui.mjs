@@ -1,14 +1,14 @@
+import { emitNativeAttachments, nativeProjectRoutes, saveNativeProjectFile } from './native-project-ui.mjs';
 import { publishSelectedQuota } from '../../agent/quota-view.mjs';
 import { normalizeQuota, quotaUnavailable } from '../../agent/quota.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { rememberSelection } from '../../../lib/auth.mjs';
-import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../../lib/uploads.mjs';
-import { writeTextFile } from '../../../lib/files.mjs';
+import { uploads, pendingUploads, removeUpload, updateUpload, consumePendingUploads } from '../../../lib/uploads.mjs';
 import { samePath } from '../../../lib/platform.mjs';
 import { acpProjectFile, acpProjectChanges, acpImageUpload, acpReferencedFiles, acpWorkspaceRoot } from './acp-workspace.mjs';
 import { projectFileMentions } from './file-mentions.mjs';
-import { safeHomePath, projectList, createProjectFolder } from '../../agent/project-paths.mjs';
+import { safeHomePath, projectList } from '../../agent/project-paths.mjs';
 import { assertNativeSessionUnclaimedByTask } from '../../core/driver.mjs';
 import { ConversationRef } from '../../session/binding.mjs';
 import { deliverHistoryPage } from '../../agent/history-page.mjs';
@@ -199,11 +199,7 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     openAgent(message) {
       return attachInProject(this, message.id === 'new' ? { newSession: true } : { threadId: message.id });
     },
-    newProjectChat() { return attachInProject(this, { newSession: true }); },
-    openProject(message) { return attach.call(this, { project: { root: message.path }, newSession: message.newSession }); },
-    newProject(message) {
-      return attach.call(this, { project: { root: createProjectFolder(message.parent, message.name) }, newSession: true });
-    },
+    ...nativeProjectRoutes((view, request) => attach.call(view, request), rootOf),
     projects(message) { this.emit({ t: 'projects', ...projectList(message.path || '') }); },
     draft(message) {
       assertSelection(this, message);
@@ -351,7 +347,7 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     attachments(message) {
       assertSelection(this, message);
       const sel = this.selectionKey();
-      this.emit({ t: 'attachments', sel, list: uploadAttachments(sel, this.deviceId) });
+      emitNativeAttachments(this, sel);
     },
     image(message) {
       assertSelection(this, message);
@@ -382,10 +378,9 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       const binding = ConversationRef.capture(this);
       if (message.host || message.root && !samePath(message.root, binding.nativeProject))
         throw Error('文件来源项目已切换，请重新打开');
-      const { path } = await acpProjectFile(binding, message.path);
-      binding.assertCurrent(this);
-      const receipt = await writeTextFile(path, String(message.text ?? ''), { expected: message.expected_sha256, requireVersion: true });
-      this.emit({ t: 'saved', requestId: message.requestId, path: message.path, host: '', ok: true, ...receipt });
+      return saveNativeProjectFile(this, message, {
+        binding, resolve: acpProjectFile, verifySelection: true, text: String(message.text ?? ''),
+      });
     },
     async changes(message) {
       assertSelection(this, message);

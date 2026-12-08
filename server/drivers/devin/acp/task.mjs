@@ -3,7 +3,7 @@ import { isAcpQueuePredecessor } from '../../shared/persistent-prompt-queue.mjs'
 import { selectBackendTaskSession } from '../../../core/driver.mjs';
 import { nativeDefaultApproval } from '../../../agent/new-task-approval.mjs';
 import { workspaceAllowsSession } from '../../../agent/task-workspace.mjs';
-import { evidence, TASK_ADAPTER_VERSION, taskBinding } from '../../../agent/task-adapter.mjs';
+import { evidence, TASK_ADAPTER_VERSION } from '../../../agent/task-adapter.mjs';
 import { DEVIN_ACP, DEVIN_ACP_WINDOW, acpError, nativeId } from './client.mjs';
 import { createDevinAcpDriver, turnIds, unsupportedAcp } from './driver.mjs';
 import { devinAcpQueue } from './queue.mjs';
@@ -11,9 +11,11 @@ import { compatibilitySnapshot } from '../../compatibility.mjs';
 import { devinAcp, devinProject, devinReplayResult, devinSessionStatus } from './state.mjs';
 import { manageAcpSession } from '../../shared/acp-session-actions.mjs';
 import { mergeAcpCapabilities } from '../../shared/acp-capabilities.mjs';
-import { acpPendingPermission, acpPermissionOptions, acpTaskQuestion, acpWaiting,
+import { acpPendingPermission, acpTaskQuestion, acpWaiting,
   prepareAcpTaskQuestion, validateAcpTaskPermission } from '../../shared/acp-elicitation.mjs';
-import { acpTaskQuestionObservation, answerAcpTaskQuestion } from '../../shared/acp-task-questions.mjs';
+import { answerAcpTaskQuestion } from '../../shared/acp-task-questions.mjs';
+import { acpTaskObservation, acpTaskPermission } from '../../shared/acp-task-view.mjs';
+import { withAcpWindowTask } from '../../shared/acp-task-routing.mjs';
 
 const fail = (kind, code) => { throw acpError(kind, code); };
 const scope = context => String(context.auth?.scope || '').split(/\s+/);
@@ -26,13 +28,10 @@ function permission(turn, request = acpPendingPermission(turn)) {
   const prefix = 'devin-acp-permission:';
   const id = /^[A-Za-z0-9_.:-]{4,160}$/.test(request.id) && !request.id.startsWith(prefix)
     ? request.id : prefix + createHash('sha256').update(JSON.stringify(request.wireId)).digest('hex');
-  const options = acpPermissionOptions(request).map(option => option.optionId);
-  return { kind: 'permission', requestId: id, native: {
-    id, command: request.command, action: request.title, permission: request.title,
-    options, ...(!options.length && { reason: 'native_permission_option_not_once' }),
-    native: { requestId: id, rpcRequestId: request.wireId, toolUseId: request.toolId, messageId: turn.requestId,
-      turnId: turn.requestId, sessionId: turn.binding.threadId, connectionGeneration: turn.client.generation },
-  } };
+  return acpTaskPermission(request, id, {
+    requestId: id, rpcRequestId: request.wireId, toolUseId: request.toolId, messageId: turn.requestId,
+    turnId: turn.requestId, sessionId: turn.binding.threadId, connectionGeneration: turn.client.generation,
+  });
 }
 
 export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcpDriver(runtime), allows = workspaceAllowsSession } = {}) {
@@ -90,15 +89,10 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
       const replay = await driver.session.readHistory(binding).then(history => devinReplayResult(history.rows, requestId, task?.prompt)).catch(() => null);
       if (replay?.resultId && replay.output?.trim() === turn.output.trim()) turn.resultId = replay.resultId;
     }
-    return { binding, ...ids, accepted: turn.accepted, state: pending ? 'waiting' : turn.state,
-      activeTurn: !turn.terminal && ids, pendingRequest: pending, output: turn.output, reason: turn.reason,
-      errorCode: turn.state === 'failed' ? turn.reason : undefined, error: turn.state === 'failed' ? turn.reason : undefined,
-      submissionFailed: turn.state === 'failed' && !turn.accepted,
+    return acpTaskObservation({ binding, task, turn, ids, pending, requestId, projection: {
+      activeTurn: !turn.terminal && ids, pendingRequest: pending,
       dispatchLiveness: turn.state === 'unknown' ? 'gone' : undefined,
-      proof: evidence('observation', binding, { ...ids, requestId: pending?.requestId, resultId: turn.resultId,
-        ...(!turn.accepted && turn.state === 'failed' && { submissionMessageId: requestId }) }),
-      ...acpTaskQuestionObservation(turn, task, binding, ids, pending),
-    };
+    } });
   }
 
   const visible = (context, row) => {
@@ -299,27 +293,13 @@ const actionState = (available, status, reason) => ({ available, status, reason 
 const noForeground = actionState(false, 'unsupported', 'native_operation_unsupported');
 
 export function withDevinAcpTask(definition, window, backend = createDevinAcpTask()) {
-  const operations = ['verifyBinding','send','steer','readSession','readProgress','reconcile','prepareCancel','cancel','verifyCancel',
-    'prepareApproval','approve','prepareQuestion','answerQuestion','readSettings','updateSettings','manageSession','readQueue','queueAction'];
-  const choose = binding => binding.transportId === DEVIN_ACP ? backend : window;
-  const byBinding = Object.fromEntries(operations.map(name => [name, (binding, ...args) => choose(binding)[name](binding, ...args)]));
   return {
-    ...window, ...byBinding,
-    planCreate(input, context) {
-      const binding = taskBinding(definition, context.device, input);
-      return binding.transportId === DEVIN_ACP ? backend.planCreate(input, binding, context) : window.planCreate(input, context);
-    },
-    createSession(plan, context) { return choose(plan.binding).createSession(plan, context); },
+    ...withAcpWindowTask(definition, window, backend, binding => binding.transportId === DEVIN_ACP),
     async listSessions(context, query = {}) {
       if (query.routing) return backend.listSessions(context, query);
       // The overview already merges the shared Devin directory and preserves
       // the verified native owner when a Desktop writer holds the session.
       return window.listSessions(context, query);
-    },
-    async subscribeSignals(context, notify) {
-      const stopWindow = await window.subscribeSignals(context, notify);
-      const stopBackend = backend.subscribeSignals(context, notify);
-      return () => { stopWindow?.(); stopBackend(); };
     },
     async probeRuntime(context) {
       const [desktop, native] = await Promise.all([window.probeRuntime(context), backend.probeRuntime(context)]);

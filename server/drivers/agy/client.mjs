@@ -1,5 +1,4 @@
-import { spawn } from 'node:child_process';
-import { AcpStdioClient, acpSpawnFailure, resolveAcpExecutable, acpError as agyError } from '../shared/acp-stdio-client.mjs';
+import { AcpStdioClient, connectAcpStdio, acpError as agyError } from '../shared/acp-stdio-client.mjs';
 import { timing } from '../../task-timing.mjs';
 import { agyExecutable } from './launcher.mjs';
 
@@ -19,28 +18,12 @@ export class AgyClient extends AcpStdioClient {
     child.stderr.on('data', data => { this.authRequired ||= authentication.test(String(data)); });
   }
 
-  static async connect({ executable = agyExecutable, spawnProcess = spawn, env = process.env, cwd, requestMs } = {}) {
-    const target = await resolveAcpExecutable(executable, { env });
-    const { file, protected: protectedPath } = target;
-    let client;
-    try {
-      const child = spawnProcess(file, ['acp'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-      client = new AgyClient(child, { requestMs });
-      client.protected = protectedPath;
-      client.identifyLaunch(target);
-      const init = await client.request('initialize', {
-        protocolVersion: 1, clientInfo: { name: 'Remote Agent', version: '1' }, clientCapabilities: {},
-      });
-      client.observeInitialize(init);
-      if (init?.protocolVersion !== 1) throw agyError('unsupported', 'agy_protocol_unsupported');
-      client.info = init;
-      return client;
-    } catch (cause) {
-      const error = ['agy_authentication_failed', 'agy_protocol_unsupported'].includes(cause.code)
-        ? cause : agyError('temporarily_unavailable', 'agy_handshake_failed', cause);
-      const acpDiagnostic = client ? client.initializeFailure(cause) : acpSpawnFailure(error, target);
-      throw Object.assign(error, { protected: protectedPath, acpDiagnostic });
-    }
+  static connect({ executable = agyExecutable, spawnProcess, env = process.env, cwd, requestMs } = {}) {
+    return connectAcpStdio({ executable, env, cwd, spawnProcess, args: ['acp'],
+      createClient: child => new AgyClient(child, { requestMs }),
+      protocolCode: 'agy_protocol_unsupported', authenticationCode: 'agy_authentication_failed',
+      handshakeCode: 'agy_handshake_failed',
+    });
   }
 
   request(method, params, options) { return this.call(method, params, options); }

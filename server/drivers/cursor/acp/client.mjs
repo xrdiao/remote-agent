@@ -1,11 +1,11 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { configuredExecutable } from '../../../../lib/native-executable.mjs';
-import { AcpStdioClient, acpSpawnFailure, resolveAcpExecutable, acpError } from '../../shared/acp-stdio-client.mjs';
+import { AcpStdioClient, connectAcpStdio, acpError } from '../../shared/acp-stdio-client.mjs';
 import { timing } from '../../../task-timing.mjs';
 
 export const GROK_TRANSPORT = 'cursor:acp';
@@ -56,32 +56,16 @@ function classifyError(value) {
 }
 
 export class GrokAcpClient extends AcpStdioClient {
-  static async connect({ env = process.env, cwd, executable = grokExecutable, spawnProcess = spawn,
+  static connect({ env = process.env, cwd, executable = grokExecutable, spawnProcess,
     requestMs = timing('cursor_acp_rpc') } = {}) {
-    const target = await resolveAcpExecutable(executable, { env, cwd });
-    let client;
-    try {
-      client = new GrokAcpClient(spawnProcess(target.file, ['agent', 'stdio'], {
-        cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
-      }), { requestMs, prefix: 'grok_acp', classifyError });
-      client.protected = target.protected;
-      client.version = target.version;
-      client.identifyLaunch(target);
-      const info = await client.call('initialize', {
-        protocolVersion: 1, clientInfo: { name: 'Remote Agent', version: '1' }, clientCapabilities: {},
-      });
-      client.observeInitialize(info);
-      const caps = info?.agentCapabilities;
-      if (info?.protocolVersion !== 1 || !caps?.loadSession || !caps.sessionCapabilities?.list
-          || !caps.sessionCapabilities?.close || !info.authMethods?.some(method => method.id === 'grok.com'))
-        throw acpError('unsupported', 'grok_acp_protocol_unsupported');
-      client.info = info;
-      return client;
-    } catch (cause) {
-      const error = ['grok_acp_authentication_required', 'grok_acp_protocol_unsupported'].includes(cause.code)
-        ? cause : acpError('temporarily_unavailable', 'grok_acp_handshake_failed', cause);
-      const acpDiagnostic = client ? client.initializeFailure(cause) : acpSpawnFailure(error, target);
-      throw Object.assign(error, { protected: target.protected, acpDiagnostic });
-    }
+    return connectAcpStdio({ executable, env, cwd, executableOptions: { env, cwd }, spawnProcess,
+      args: ['agent', 'stdio'],
+      createClient: child => new GrokAcpClient(child, { requestMs, prefix: 'grok_acp', classifyError }),
+      identify(client, target) { client.protected = target.protected; client.version = target.version; },
+      validate: info => info.agentCapabilities?.loadSession && info.agentCapabilities.sessionCapabilities?.list
+        && info.agentCapabilities.sessionCapabilities?.close && info.authMethods?.some(method => method.id === 'grok.com'),
+      protocolCode: 'grok_acp_protocol_unsupported', authenticationCode: 'grok_acp_authentication_required',
+      handshakeCode: 'grok_acp_handshake_failed',
+    });
   }
 }

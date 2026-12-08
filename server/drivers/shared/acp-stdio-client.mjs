@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
@@ -31,6 +32,34 @@ export async function resolveAcpExecutable(executable, options) {
 }
 
 export function acpSpawnFailure(error, target) { return acpLaunchFailure(error, target, 'spawn').acpDiagnostic; }
+
+export async function connectAcpStdio({ executable, env, cwd, executableOptions = { env },
+  spawnProcess = spawn, args, createClient, validate, protocolCode, authenticationCode, handshakeCode,
+  identify, afterInitialize }) {
+  const target = await resolveAcpExecutable(executable, executableOptions);
+  let client;
+  try {
+    client = createClient(spawnProcess(target.file, args, {
+      cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+    }));
+    if (identify) identify(client, target);
+    else if (!afterInitialize) client.protected = target.protected;
+    client.identifyLaunch(target);
+    const info = await client.call('initialize', {
+      protocolVersion: 1, clientInfo: { name: 'Remote Agent', version: '1' }, clientCapabilities: {},
+    });
+    client.observeInitialize(info);
+    if (info?.protocolVersion !== 1 || validate && !validate(info)) throw acpError('unsupported', protocolCode);
+    client.info = info;
+    afterInitialize?.(client, target);
+    return client;
+  } catch (cause) {
+    const error = cause.code === authenticationCode || cause.code === protocolCode
+      ? cause : acpError('temporarily_unavailable', handshakeCode, cause);
+    const acpDiagnostic = client ? client.initializeFailure(cause) : acpSpawnFailure(error, target);
+    throw Object.assign(error, { protected: target.protected, acpDiagnostic });
+  }
+}
 
 export class AcpStdioClient extends EventEmitter {
   constructor(child, { requestMs, prefix, classifyError }) {

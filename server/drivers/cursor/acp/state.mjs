@@ -4,9 +4,8 @@ import { acpPromptTerminalState, createAcpRoutingSettings, pruneAcpTurnHistory }
 import { acceptAcpTurn, acpProbeDetails, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
 import { observeAcpElicitation, receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
 import { isDeepStrictEqual } from 'node:util';
-import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { realpath, stat } from 'node:fs/promises';
+import { acpProjectMismatch as mismatch, acpProjectDirectory as grokProject, acpSessionMetadata, AcpRuntime, readAcpDirectory } from '../../shared/acp-runtime.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { timing } from '../../../task-timing.mjs';
@@ -26,14 +25,8 @@ export const grokBinding = (deviceId, projectPath, threadId, origin) => ({
 const unavailable = code => acpError('temporarily_unavailable', code);
 const refused = code => acpError('definitely_not_applied', code);
 const unknown = code => acpError('outcome_unknown', code);
-const mismatch = () => acpError('binding_mismatch', 'native_project_context_mismatch');
 
-export async function grokProject(value) {
-  if (typeof value !== 'string' || !path.isAbsolute(value)) throw mismatch();
-  const directory = await realpath(value).catch(() => null);
-  if (!directory || !(await stat(directory).catch(() => null))?.isDirectory()) throw mismatch();
-  return directory;
-}
+export { grokProject };
 
 export { grokText };
 const toolIdValue = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !value.includes('\0');
@@ -56,52 +49,29 @@ function options(result, previous = {}) {
   return configs;
 }
 
-export class GrokAcpRuntime extends EventEmitter {
+export class GrokAcpRuntime extends AcpRuntime {
   constructor({ connect = GrokAcpClient.connect, home = os.homedir(), ackMs = timing('cursor_acp_acceptance') } = {}) {
-    super();
-    this.connectNative = connect;
-    this.home = home;
-    this.ackMs = ackMs;
-    this.active = new Map();
+    super({ connect, home, ackMs, retryMs: () => timing('cursor_acp_probe') });
     this.routingSettings = createAcpRoutingSettings();
-    this.turns = new Map();
     this.fresh = new Map();
     this.releasePending = new Map();
     this.loaded = new Map();
     this.locks = new Set();
   }
 
-  connect() {
-    if (this.client && !this.client.closed) return Promise.resolve(this.client);
-    if (this.retryAt > Date.now()) return Promise.reject(this.unavailable);
-    this.connecting ||= this.connectNative({ cwd: this.home }).then(client => {
-      this.client = client;
-      client.on('notification', frame => this.update(client, frame));
-      client.on('request', frame => this.permission(client, frame));
-      client.once('disconnect', () => {
-        if (this.client !== client) return;
-        this.client = null;
-        this.fresh.clear();
-        this.releasePending.clear();
-        for (const turn of this.active.values())
-          if (turn.client === client) this.finish(turn, 'unknown', 'grok_acp_connection_closed');
-      });
-      return client;
-    }).catch(error => {
-      this.unavailable = error;
-      this.retryAt = Date.now() + timing('cursor_acp_probe');
-      throw error;
-    }).finally(() => { this.connecting = null; });
-    return this.connecting;
+  onDisconnect(client) {
+    this.fresh.clear();
+    this.releasePending.clear();
+    for (const turn of this.active.values())
+      if (turn.client === client) this.finish(turn, 'unknown', 'grok_acp_connection_closed');
   }
-
-  close() { this.client?.close(); }
 
   releaseUnauthenticated(client, error) {
     if (client !== this.client || !client.authenticationRequired || this.active.size || this.fresh.size
         || this.locks.size || this.releasePending.size || client.pending?.size) return;
-    this.unavailable = Object.assign(error, { protected: client.protected, version: client.version, ...acpProbeDetails(client, error) });
-    this.retryAt = Date.now() + timing('cursor_acp_probe');
+    this.deferConnection(Object.assign(error, {
+      protected: client.protected, version: client.version, ...acpProbeDetails(client, error),
+    }));
     client.close();
   }
 
@@ -135,28 +105,26 @@ export class GrokAcpRuntime extends EventEmitter {
 
   async list(project) {
     if (project) project = await grokProject(project);
-    const client = await this.connect(), rows = new Map(), cursors = new Set();
-    let cursor;
-    do {
-      const page = await client.call('session/list', { ...(project && { cwd: project }), ...(cursor && { cursor }) }).catch(error => {
+    const client = await this.connect();
+    const rows = await readAcpDirectory({ project,
+      readPage: args => client.call('session/list', args).catch(error => {
         if (error.code === 'grok_acp_authentication_required') this.releaseUnauthenticated(client, error);
         throw error;
-      });
-      if (!Array.isArray(page?.sessions)) throw unavailable('grok_acp_receipt_invalid');
-      for (const row of page.sessions) {
-        if (!nativeGrokId(row?.sessionId) || !path.isAbsolute(typeof row.cwd === 'string' ? row.cwd : '')) continue;
-        if (project && path.normalize(row.cwd) !== project) continue;
+      }),
+      invalid: () => unavailable('grok_acp_receipt_invalid'),
+      hasCursor(value) {
+        if (value === '') throw unavailable('grok_acp_receipt_invalid');
+        return value != null;
+      },
+      async normalize(row) {
+        if (!nativeGrokId(row?.sessionId) || !path.isAbsolute(typeof row.cwd === 'string' ? row.cwd : '')) return;
+        if (project && path.normalize(row.cwd) !== project) return;
         const cwd = await grokProject(row.cwd).catch(() => null);
-        if (!cwd || project && cwd !== project) continue;
+        if (!cwd || project && cwd !== project) return;
         const id = prefix + row.sessionId;
-        if (rows.has(id) && rows.get(id).cwd !== cwd) throw mismatch();
-        rows.set(id, { id, cwd, title: String(row.title || '').slice(0, 200), updatedAt: Date.parse(row.updatedAt || '') || 0 });
-      }
-      cursor = page.nextCursor;
-      if (cursor != null && (typeof cursor !== 'string' || !cursor || cursors.has(cursor) || cursors.size >= 100))
-        throw unavailable('grok_acp_receipt_invalid');
-      cursors.add(cursor);
-    } while (cursor);
+        return [id, { id, cwd, ...acpSessionMetadata(row) }];
+      },
+    });
     for (const [id, entry] of this.fresh)
       if (!rows.has(id) && (!project || project === entry.cwd))
         rows.set(id, { id, cwd: entry.cwd, title: '', updatedAt: entry.updatedAt });

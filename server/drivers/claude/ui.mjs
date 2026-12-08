@@ -1,3 +1,4 @@
+import { emitNativeAttachments, nativeProjectRoutes, saveNativeProjectFile } from '../shared/native-project-ui.mjs';
 import { publishSelectedQuota } from '../../agent/quota-view.mjs';
 import { readClaudeQuota } from './quota.mjs';
 import { timing } from '../../task-timing.mjs';
@@ -5,10 +6,10 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { ConversationRef, SessionBinding } from '../../session/binding.mjs';
 import { SourceRef, projectWritablePath } from '../../session/source-ref.mjs';
-import { safeHomePath, projectList, createProjectFolder } from '../../agent/project-paths.mjs';
+import { safeHomePath, projectList } from '../../agent/project-paths.mjs';
 import { invalidateSelection, rememberSelection } from '../../../lib/auth.mjs';
 import { projectPathAllowed, samePath } from '../../../lib/platform.mjs';
-import { resolveLocal, writeTextFile } from '../../../lib/files.mjs';
+import { resolveLocal } from '../../../lib/files.mjs';
 import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../../lib/uploads.mjs';
 import { publishSessionChange, rememberSessionMessage, rememberSessionStatuses, removeLibrarySession } from '../../../lib/session-library.mjs';
 import { cdpRead, awaitCdpRead } from '../../cdp.mjs';
@@ -267,9 +268,7 @@ const routes = {
     const ref = await sessionRef(this, m.id);
     return bind(this, { project: { root: ref.projectPath }, threadId: ref.threadId });
   }),
-  newProjectChat() { return bind(this, { project: { root: this.windowId }, newSession: true }); },
-  openProject(m) { return bind(this, { project: { root: m.path }, newSession: m.newSession }); },
-  newProject(m) { return bind(this, { project: { root: createProjectFolder(m.parent, m.name) }, newSession: true }); },
+  ...nativeProjectRoutes(bind, view => view.windowId),
   async projects(m) {
     const origin = ConversationRef.capture(this), data = projectList(m.path || '');
     if (!m.path) {
@@ -491,7 +490,7 @@ const routes = {
   attachments(m) {
     assertView(this, m);
     const sel = this.selectionKey();
-    this.emit({ t: 'attachments', sel, list: uploadAttachments(sel, this.deviceId) });
+    emitNativeAttachments(this, sel);
     return { ok: true };
   },
   image(m) {
@@ -500,14 +499,14 @@ const routes = {
     if (!upload || upload.deviceId !== this.deviceId) throw Error('图片上传已失效');
     if (upload.sel && upload.sel !== sel) throw Error('上传所属会话不匹配');
     updateUpload(upload, { pending: true, sel });
-    this.emit({ t: 'attachments', sel, list: uploadAttachments(sel, this.deviceId) });
+    emitNativeAttachments(this, sel);
     return m.uploadId;
   },
   removeAttachment(m) {
     assertView(this, m);
     const sel = this.selectionKey(), file = uploads.get(m.id);
     if (file && file.deviceId === this.deviceId && file.pending && file.sel === sel) removeUpload(m.id);
-    this.emit({ t: 'attachments', sel, list: uploadAttachments(sel, this.deviceId) });
+    emitNativeAttachments(this, sel);
     return { ok: true };
   },
   async usage(m) {
@@ -561,11 +560,9 @@ const routes = {
   },
   async saveFile(m) {
     const binding = ConversationRef.capture(this);
-    if (m.host || m.root && !samePath(m.root, binding.windowId)) throw Error('文件来源项目已切换，请重新打开');
-    const { path: target } = await projectFile(binding, m.path);
-    binding.assertCurrent(this);
-    const receipt = await writeTextFile(target, m.text, { expected: m.expected_sha256, requireVersion: true });
-    this.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: true, ...receipt });
+    if (m.host || m.root && !samePath(m.root, binding.windowId))
+      throw Error('文件来源项目已切换，请重新打开');
+    return saveNativeProjectFile(this, m, { binding, resolve: projectFile, verifySelection: true });
   },
   changes() {
     const root = this.windowId;

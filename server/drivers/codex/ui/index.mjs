@@ -1,3 +1,4 @@
+import { emitNativeAttachments, nativeProjectRoutes, resolveNativeProjectFile, saveNativeProjectFile } from '../../shared/native-project-ui.mjs';
 import { publishSelectedQuota } from '../../../agent/quota-view.mjs';
 import { agentDefinitions } from '../../../agents/definitions.mjs';
 import { ConversationRef } from '../../../session/binding.mjs';
@@ -15,14 +16,13 @@ import { markSendSubmitted } from '../../../core/pwa.mjs';
 import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
 import { codexBackend, CODEX_BACKEND, isCompletedFileChange, codexChildThreadIds } from '../app-server/state.mjs';
 import { assertTaskApprovalOwner } from '../../../core/driver.mjs';
-import { safeHomePath, createProjectFolder, projectList } from '../../../agent/project-paths.mjs';
+import { safeHomePath, projectList } from '../../../agent/project-paths.mjs';
 import { rememberSelection } from '../../../../lib/auth.mjs';
-import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../../../lib/uploads.mjs';
+import { uploads, pendingUploads, removeUpload, updateUpload, consumePendingUploads } from '../../../../lib/uploads.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { resolveLocal, writeTextFile } from '../../../../lib/files.mjs';
-import { SourceRef, projectWritablePath } from '../../../session/source-ref.mjs';
+import { resolveLocal } from '../../../../lib/files.mjs';
 import { watchChatUpdates } from '../../../agent/updates.mjs';
 import { randomUUID } from 'node:crypto';
 import { backendCodexUsage, codexAccountMetadata, publishCodexAccount } from './account-usage.mjs';
@@ -218,9 +218,7 @@ const backendRoutes = {
     if (kind === 'new') return bindBackend(this, { project: { root: id }, newSession: true });
     return bindBackend(this, { threadId: id });
   },
-  newProjectChat() { return bindBackend(this, { project: { root: this.nativeProject }, newSession: true }); },
-  openProject(m) { return bindBackend(this, { project: { root: m.path }, newSession: m.newSession }); },
-  newProject(m) { return bindBackend(this, { project: { root: createProjectFolder(m.parent, m.name) }, newSession: true }); },
+  ...nativeProjectRoutes(bindBackend, view => view.nativeProject),
   projects(m) {
     const data = projectList(m.path || '');
     if (!m.path) data.recent = [...new Set([...codexBackend.records.values()].map(row => row.cwd))]
@@ -366,7 +364,7 @@ const backendRoutes = {
   },
   attachments() {
     const sel = this.selectionKey();
-    this.emit({ t: 'attachments', sel, list: uploadAttachments(sel, this.deviceId) });
+    emitNativeAttachments(this, sel);
   },
   image(m) {
     const file = uploads.get(m.uploadId);
@@ -396,12 +394,9 @@ const backendRoutes = {
   file(m) { return this.openFile(m.path, m.diff || '', m.changes === true, m.requestId); },
   async saveFile(m) {
     const binding = ConversationRef.capture(this);
-    const source = new SourceRef('chat-file', { binding, root: binding.nativeProject });
     if (m.host) throw new Error('只支持修改本地文件');
-    const file = await resolveLocal({ root: source.root, host: '' }, m.path);
-    const target = await projectWritablePath(source, file.path);
-    const receipt = await writeTextFile(target, String(m.text), { expected: m.expected_sha256, requireVersion: true });
-    this.emit({ t: 'saved', requestId: m.requestId, path: m.path, host: '', ok: true, ...receipt });
+    return saveNativeProjectFile(this, m, { binding, text: String(m.text),
+      resolve: resolveNativeProjectFile });
   },
   changes(m) {
     const thread = codexBackend.threads.get(this.threadId);
@@ -567,7 +562,7 @@ export const adapter = {
       if (!result.queued) rememberSessionMessage('codex', id, Date.now());
       this.emit({ t: 'sent', ...receipt, ...result, sel, sentAt: Date.now(), consumedUploadIds });
       if (sel !== this.selectionKey() || binding.isCurrent(this))
-        this.emit({ t: 'attachments', sel, list: uploadAttachments(sel, this.deviceId) });
+        emitNativeAttachments(this, sel);
       if (binding.isCurrent(this)) backendPublish(this);
     };
     const unknown = (error, awaitingReceipt) => {

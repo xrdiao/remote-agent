@@ -1,10 +1,9 @@
-import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { configuredExecutable } from '../../../../lib/native-executable.mjs';
-import { acpError, acpSpawnFailure, resolveAcpExecutable, AcpStdioClient } from '../../shared/acp-stdio-client.mjs';
+import { acpError, connectAcpStdio, AcpStdioClient } from '../../shared/acp-stdio-client.mjs';
 import { timing } from '../../../task-timing.mjs';
 
 export { acpError };
@@ -46,29 +45,14 @@ export class DevinAcpClient extends AcpStdioClient {
     super(child, { requestMs, prefix: 'devin_acp', classifyError: errorFor });
   }
 
-  static async connect({ env = process.env, cwd, executable = devinExecutable, spawnProcess = spawn, requestMs } = {}) {
-    const target = await resolveAcpExecutable(executable, { env });
-    let client;
-    try {
-      client = new DevinAcpClient(spawnProcess(target.file, ['acp', '--process-model', 'daemon'], {
-        cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
-      }), requestMs);
-      client.identifyLaunch(target);
-      const info = await client.call('initialize', {
-        protocolVersion: 1, clientInfo: { name: 'Remote Agent', version: '1' }, clientCapabilities: {},
-      });
-      client.observeInitialize(info);
-      if (info?.protocolVersion !== 1 || info?.agentInfo?.name !== 'affogato' || !info.agentCapabilities?.loadSession
-          || !info.agentCapabilities.sessionCapabilities?.list || !info.agentCapabilities.sessionCapabilities?.close)
-        throw acpError('unsupported', 'devin_acp_protocol_unsupported');
-      client.info = info;
-      client.protected = target.protected;
-      return client;
-    } catch (cause) {
-      const error = ['devin_acp_authentication_required', 'devin_acp_protocol_unsupported'].includes(cause.code)
-        ? cause : acpError('temporarily_unavailable', 'devin_acp_handshake_failed', cause);
-      const acpDiagnostic = client ? client.initializeFailure(cause) : acpSpawnFailure(error, target);
-      throw Object.assign(error, { protected: target.protected, acpDiagnostic });
-    }
+  static connect({ env = process.env, cwd, executable = devinExecutable, spawnProcess, requestMs } = {}) {
+    return connectAcpStdio({ executable, env, cwd, spawnProcess, args: ['acp', '--process-model', 'daemon'],
+      createClient: child => new DevinAcpClient(child, requestMs),
+      afterInitialize(client, target) { client.protected = target.protected; },
+      validate: info => info.agentInfo?.name === 'affogato' && info.agentCapabilities?.loadSession
+        && info.agentCapabilities.sessionCapabilities?.list && info.agentCapabilities.sessionCapabilities?.close,
+      protocolCode: 'devin_acp_protocol_unsupported', authenticationCode: 'devin_acp_authentication_required',
+      handshakeCode: 'devin_acp_handshake_failed',
+    });
   }
 }
