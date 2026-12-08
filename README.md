@@ -32,6 +32,15 @@ cd remote-agent
 npm install
 ```
 
+从源码运行时需有 Rust/Cargo 与本机 C 工具链。从仓库根目录构建匹配提交的 `ra-core`，并安装到默认位置。Windows 使用对应平台构建的 `bin/ra-core.exe`，也可将 `RA_RUST_CORE_BIN` 指向匹配提交的绝对路径。
+
+```bash
+cargo build --release --locked --manifest-path crates/ra-core/Cargo.toml
+install -D -m 755 crates/ra-core/target/release/ra-core bin/ra-core
+```
+
+没有 `.git` 的发行包应由发布者在干净 Git 工作树运行 `scripts/deploy/build-rust-release.sh /绝对路径/ra-release.tgz` 生成。解包后保留 `ra-release.json` 与随包二进制，安装 Node 依赖后启动。Node 校验源码、清单和二进制摘要。详见 [Core 统一](docs/refactor/core-unify.md)。
+
 ### Ubuntu 快捷启动
 
 在仓库目录运行：

@@ -8,7 +8,7 @@
 | 对接 Work、MCP 或其他电脑 | [RA MCP 协议](integrations/ra-mcp.md) · [ChatGPT 接入](integrations/chatgpt.md) · [Peer 任务](peer-tasks.md) |
 | 接手开发 | [当前交接](../HANDOFF.md) · [仓库协作约定](../AGENTS.md) |
 | 进行测试、全项目主动排查 | [全项目主动审计（默认测试 Prompt）](testing/full-project-audit.md) |
-| 查架构和用户可见行为 | [RA Core](architecture/ra-core-v1.md) · [RA UI](architecture/ra-ui-v1.md) · [功能基线目录](baselines/README.md) · [Fusion 基线](baselines/07-fusion.md) |
+| 查架构和用户可见行为 | [Core 统一](refactor/core-unify.md) · [Core RPC](refactor/kernel-contract.md) · [模块所有者](refactor/kernel-current-owners.md) · [工作区 API](architecture/ra-core-v1.md) · [RA UI](architecture/ra-ui-v1.md) · [功能基线目录](baselines/README.md) · [Fusion 基线](baselines/07-fusion.md) |
 | 查历史缺陷、验收和版本差异 | [问题记录](problem.md) · [功能检查报告](functional-check-report.md) · [上一轮交接全文](history/HANDOFF-before-native-backend-20261202.md) |
 
 ## 专项方案与历史归档

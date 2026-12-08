@@ -6,7 +6,7 @@ ChatGPT / Codex / 其他 Remote MCP Harness → HTTPS 入口 → RA Relay 的 `/
 
 RA MCP 不要求单独的 RA 账号。OAuth 用于兼容远程 MCP 客户端，支持 DCR、Authorization Code、PKCE S256、令牌刷新和撤销。授权绑定现有 RA 设备；使用令牌时仍复核设备配对与二次验证状态。MCP 接入不会替代手机端原有配对、PWA 或 WebSocket 工作流。
 
-默认不启用 MCP 入口。MCP 复用原生应用和 RA 的控制能力，任务状态、操作回执和客户端协议由接入层维护。发现问题时分别核对原生应用、RA 共享功能、应用适配器和 MCP，避免用接入层补丁掩盖原生状态或共享功能错误。
+默认不启用 MCP 入口。Node 维护 HTTPS、OAuth、设备授权和 MCP v3 客户端投影。Rust `ra-core` 持有任务、操作回执、原请求键和持久事件。原生执行由 Node Driver Host 完成，Linux 通过私有 Unix socket 与核心通信，Windows 通过继承的 stdio 管道通信。见 [Core RPC 与外部状态](../refactor/kernel-contract.md)。
 
 ## 每台电脑单独启用
 
@@ -154,7 +154,7 @@ CLI 使用私有数据目录中的按 PID Unix socket，不读取或复制 Work 
 
 Work 对独立 `work.wakeup` 按 event ID 去重，在最新用户授权及 HANDOFF 范围内检查可执行项，尊重已关闭和跳过范围。不得伪造 `task.completed` 唤醒，不用空任务占席；正常任务仍由真实 task 回调推进。HTTP `accepted` 只代表接收方响应；本地 `platform_wake=not_observable` 保持原义，另用平台 run ID 和实际消费结果证明确实运行。自动回路不以轮询或主动 `get_task` 结算替代回调。
 
-v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、原生提问→Work 单次回答→同 turn 完成的真实 webhook 闭环。原 completed、failed、approval_required、work.wakeup 四订阅保持，新增 cancelled、question_required，现为六条有效订阅。事件、原生 turn、HTTP 与 Work run 证据见 [取消/提问与 F06 结果](../../_shots/rong-v557-cancel-question-f06-20261130/RESULT.md)；当前版本及续期观察见 [HANDOFF](../../HANDOFF.md)。旧 manifest 中“宿主未公开/平台未验”仅描述其制作时点。
+v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、原生提问→Work 单次回答→同 turn 完成的真实 webhook 闭环。原 completed、failed、approval_required、work.wakeup 四订阅保持，新增 cancelled、question_required，现为六条有效订阅。事件、原生 turn、HTTP 与 Work run 证据见 取消/提问与 F06 结果（`_shots/rong-v557-cancel-question-f06-20261130/RESULT.md`）；当前版本及续期观察见 [HANDOFF](../../HANDOFF.md)。旧 manifest 中“宿主未公开/平台未验”仅描述其制作时点。
 
 ## 通过工具拉取任务事件
 

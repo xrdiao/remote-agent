@@ -1,5 +1,7 @@
 # Remote Agent 原生运行时与嵌入式架构重构方案
 
+> 已交付架构见 [Core 统一](core-unify.md)、[模块所有者](kernel-current-owners.md) 与 [内核契约](kernel-contract.md)。下文保存原生运行时与嵌入式的设计历史，扩展方向以各平台实测结果为准。
+
 - 日期：2026-12-07（修订 r6：聚焦电脑控制；补充 UNKNOWN 兼容映射、分步编码与阶段 A 默认决定）
 - 状态：阶段 A、B1 与 B2 已交付，B2 已在 lihe 和 NUC 灰度。B3 通过 lihe 正式 PWA 与共享席位验证，以及 lihe 和 NUC 的回退演练。两机均运行修复版。
 - 适用范围：以桌面与服务器电脑为主要目标；嵌入式 Linux 与 RTOS / MCU 节点作为后续扩展。

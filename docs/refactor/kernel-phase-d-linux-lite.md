@@ -1,5 +1,7 @@
 # 阶段 D · Linux Lite 实现和 rong 验收
 
+> 历史阶段记录。当前运行边界见 [Core 统一](core-unify.md) 和 [内核契约](kernel-contract.md)。
+
 2026-12-08 08:45–08:47（UTC+8），在 rong 隔离环境完成打包、功能和限额复测。分支 `refactor/kernel-phase-d`。部署步骤见 [Linux Lite](../../deploy/linux-lite/README.md)。
 
 ## 实现

@@ -1,5 +1,7 @@
 # 阶段 E 多链路写入与回执收尾
 
+> 历史阶段记录。当前运行边界见 [Core 统一](core-unify.md) 和 [内核契约](kernel-contract.md)。
+
 ## 调用与写入归属
 
 直连 OAuth 控制端可为 `submit_task`、`approve_task`、`retry_task` 和 `manage_transfer` 调用 `operation_status`，同时提供动作名、原 `client_request_id` 与 `prepare_write`。后者放原写入参数。服务端签发有效期一小时的执行票据 `write_ticket` 和只读票据 `receipt_ticket`。取消任务继续使用已上线的 `issue_cancel_ticket`。目标在实际执行前复核原 OAuth 授权、当前路由授权、工作区、动作、请求 ID 和参数。原直连 OAuth 与 Peer 的工作区根可不同。票据绑定具体项目或传输目的目录，由较窄的一方限定授权。跨根调用使用目标机绝对项目路径。票据按 Bearer 凭据处理。

@@ -1,5 +1,7 @@
 # 阶段 B1 隔离验收（2026-12-07，lihe）
 
+> 历史阶段记录。当前运行边界见 [Core 统一](core-unify.md) 和 [内核契约](kernel-contract.md)。
+
 候选 `refactor/kernel-phase-b1`，从阶段 A 提交 `1c64ea84` 切出。B1 将内核作为独立 Node 进程运行。3939 relay 继续执行原有写入、调度、审批、原生回收和事件投递。
 
 ## 运行与诊断

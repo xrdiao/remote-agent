@@ -10,7 +10,7 @@
 |---|---|---|
 | 一台保持开机的电脑，装有 Cursor、Devin 或 Codex | 中继控制它上面的应用 | |
 | Node.js 22 或更高版本 | 运行中继 | `node -v` |
-| Git（或直接下载仓库 ZIP） | 获取本代码 | `git --version` |
+| Git、Cargo 和本机 C 工具链 | 从源码构建匹配的 Rust Core | `git --version`、`cargo --version` |
 | `cloudflared` | 公网隧道。手机与电脑同一 Wi-Fi 时可选 | `cloudflared --version` |
 | 一部装有现代浏览器的手机 | 遥控器 | |
 
@@ -34,7 +34,9 @@ cd remote-agent
 npm install
 ```
 
-使用自己的 fork 时替换仓库地址。没有 Git？下载 ZIP 解压后，在该文件夹打开终端即可。
+使用自己的 fork 时替换仓库地址。
+
+源码安装还需执行 `cargo build --release --locked --manifest-path crates/ra-core/Cargo.toml`，再将产物放在 `bin/ra-core`（Windows 为 `bin/ra-core.exe`）。也可通过 `RA_RUST_CORE_BIN` 指定匹配二进制的绝对路径。无 Git 部署使用[带清单与二进制的发行包](../README.md#准备环境)。
 
 ## 第 2 步：安装 cloudflared（用于从外面访问）
 

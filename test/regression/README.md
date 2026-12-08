@@ -1,6 +1,6 @@
 # Offline regression suite
 
-`npm run test:regression` runs every `*.test.mjs` here against this checkout, each in its own throwaway HOME under `test/regression/.test-*` (removed afterwards). TAP output goes to `test/regression/.out/`.
+`npm run test:regression` runs every `*.test.mjs` here against this checkout, each in its own throwaway HOME under `test/regression/.test-*` (removed afterwards). Set `RA_RUST_CORE_BIN` to an absolute path to the matching Rust binary, or build it at `bin/ra-core`. TAP output goes to `test/regression/.out/`.
 
 - `npm run test:regression -- cursor` runs only fixtures whose name contains `cursor`.
 - `RA_REGRESSION_TREE=/path/to/other/tree test/regression/run.sh` runs the env-based fixtures against another source tree (useful for bisecting candidates). Fixtures that import `../../server/...` directly always test this checkout.

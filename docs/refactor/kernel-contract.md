@@ -1,15 +1,15 @@
 # RA 内核契约 v1
 
-本契约以 [现状所有者清单](kernel-current-owners.md) 和 [阶段 A 基线](baseline-2026-12-07.md) 为依据。对象与消息使用 [JSON Schema Draft 2020-12](../../schemas/kernel/)。`x-transitions` 和 `x-legacy-*-state-map` 是一致性测试读取的规范数据；JSON Schema 校验单条消息，版本选择、状态迁移、证据与授权由运行时校验。阶段 A 只交付契约、映射和离线测试。
+本机 Core RPC 由 Rust `crates/ra-core` 实现。外部入口与 Driver Host 的边界见 [模块所有者](kernel-current-owners.md)。对象与消息使用 [JSON Schema Draft 2020-12](../../schemas/kernel/)。`x-transitions` 和 `x-legacy-*-state-map` 是一致性测试读取的规范数据；JSON Schema 校验单条消息，版本选择、状态迁移、证据与授权由运行时校验。
 
 ## 1. 本机协议与身份
 
 - v1 使用 Node.js ESM 和本机 IPC。Linux/macOS 使用 RA 数据目录内的 Unix domain socket，`0600`，同一 OS 用户。Windows 的目标为当前用户 ACL 的 named pipe。受配对权限保护的 HTTP、WebSocket、OAuth、MCP 继续由 relay 监听 3939。
 - UTF-8 NDJSON。请求为 `{id,schema_version,method,params}`，回复为 `{id,schema_version,result}` 或 `{id,schema_version,error}`。`id` 为连接内的关联符，一条连接支持在途请求，按 ID 对应，回复可乱序。一次写入一行，行末 LF，内部换行按 JSON 转义。错误含 `code`、`retry`，可含 `message`、`details`。IPC 断线后各方丢弃半帧，原操作按身份查询。毫秒时间戳使用 Unix epoch 整数，游标及标识使用字符串。
-- 握手用 `hello` 引导格式 v1。双方确认支持的最低共同版本，返回 `boot_generation` 与能力列表。无共同版本返回 `unsupported_schema_version` 并断开。每次内核启动生成新的 UUID，持久操作、任务、原生标识和事件 ID 保持。兼容版本只增加可选字段，字段弃用至少跨一个版本，增删方法或封闭枚举值须通过版本或能力协商。
+- 握手用 `hello` 引导格式 v1。双方确认支持的最低共同版本，返回 `boot_generation`、`build_commit`、发行清单摘要、能力列表和 SQLite 参数。Node 对比当前 Git 提交或发行清单，提交不匹配时拒绝启动。无共同版本返回 `unsupported_schema_version` 并断开。每次内核启动生成新的 UUID，持久操作、任务、原生标识和事件 ID 保持。兼容版本只增加可选字段，字段弃用至少跨一个版本，增删方法或封闭枚举值须通过版本或能力协商。
 - `authority` 是 relay 按当前认证和工作区授权生成的上下文，含调用主体、目标电脑和设备、动作、可审计授权引用及可选 scope。每次查询按当前授权校验归属，后台派发重新检查仍有效的派发授权；同 OS 用户 IPC 边界外无需携带 OAuth 凭据。Driver 回报还须验证连接角色与被分配的 attempt 和原生对象。临时断链后恢复时核验原身份。
 - 写请求使用稳定的 `client_request_id`。v1 去重键是调用主体、目标电脑、设备、动作及客户请求 ID。键绑定一次 `operation_id` 与 `intent_digest`，相同意图返回原回执，摘要不同返回 `operation_id_conflict`，保留原记录。摘要由所有者按规范化真实路径、精确原生地址和执行参数计算，含 session policy 与 continuation。重复 ID、跨路径回执丢失和 `UNKNOWN` 都走原操作查询。存量请求键、旧摘要与操作 ID 原样保留，兼容读取按源格式核验；迁移时不可通过重新规范化改变历史去重身份。
-- 本机 IPC 失败时入口可从最后一次权限匹配的完整快照服务读取，标注 `kernel_available:false`。在确定请求从未交给内核时，写返回 `kernel_unavailable`，retry 为 `same_request`，入口无影子队列。发送后失联且受理未知时，返回原请求关联的不确定回执，retry 为 `query_original`。恢复后的同键提交只允许查询到已有记录或使用同键在保证范围内重试，不能根据失联直接再次派发原生副作用。
+- 本机 IPC 失败时，Node 监督进程按原 SQLite 重新启动 Rust。在确定请求从未交给内核时，写返回 `kernel_unavailable`，retry 为 `same_request`，入口无影子队列。发送后失联且受理未知时，返回原请求关联的不确定回执，retry 为 `query_original`。恢复后的同键提交只允许查询到已有记录或使用同键在保证范围内重试，不能根据失联直接再次派发原生副作用。
 
 ## 2. Operation 生命周期
 
@@ -42,7 +42,7 @@
 | `FAILED` | `FAILED` | 确认失败。 |
 | `CANCELLED` | `CANCELLED` | 确认取消。 |
 
-保留 `task-state.mjs:assertTaskTransition` 的旧阶段级规则。粗粒度允许 `DISPATCHING → QUEUED` 时还须通过旧语义要求的派发意图、idle queue 或 fenced preflight 证据，已经施加副作用的 attempt 不重新排队。Task 与操作分别进入终态，重试用稳定的新请求 ID 和新 task ID，`retry_of` 指向原 Task，按现行规则仅接受 `FAILED` 或 `CANCELLED` 的 Task。
+Rust 保留旧阶段级规则和公开状态映射。粗粒度允许 `DISPATCHING → QUEUED` 时还须通过旧语义要求的派发意图、idle queue 或 fenced preflight 证据，已经施加副作用的 attempt 不重新排队。Task 与操作分别进入终态，重试用稳定的新请求 ID 和新 task ID，`retry_of` 指向原 Task，按现行规则仅接受 `FAILED` 或 `CANCELLED` 的 Task。
 
 Session 以电脑、app、transport、真实项目、thread/window 绑定。Driver 可识别无窗口 transport；不能把不同 transport 同名 thread 归到一起。原生请求、消息、轮次、generation、queue 和结果 ID 独立保留。同一会话按当前源 `taskSessionKey` 去重，占用判断保留每来源的预留、观测时间、失效时间与 `complete`。Task 状态只是容量的候选条件：`DISPATCHING`、`ACTIVE`、`WAITING_INTERACTION` 加可信预留或未失效的占用证据才计入。Fusion、Driver、Peer 的本机占用也要归并，UNKNOWN 单列，不把读取失败当作空闲。限额按设备 + app，缺省 3；保持跨项目队列顺序和每会话的 native queue。多条 Interaction 各自用原生 ID 定位，禁止用最近一条代答。
 
@@ -67,11 +67,11 @@ Hub/Peer 转发缺证据也可能返回 `UNKNOWN`；请求键未找到时的 `UN
 
 ## 5. IPC 方法
 
-参数 `A` 为 `authority`，`K` 为稳定 `client_request_id`；方括号表示可选字段。成功数据还须按关联请求的 `$defs/<method>_result` 校验。下面的方法均为本机协议，阶段 B 切换的公开范围限定为 Task/Operation、会话关联和调度。
+参数 `A` 为 `authority`，`K` 为稳定 `client_request_id`；方括号表示可选字段。成功数据还须按关联请求的 `$defs/<method>_result` 校验。下面的方法均为本机协议。
 
 | 方法及方向 | 参数 | 成功结果 |
 | --- | --- | --- |
-| `hello` relay → kernel | `supported_versions[]`, `role` | `selected_version`, `boot_generation`, `capabilities[]` |
+| `hello` relay → kernel | `supported_versions[]`, `role` | `selected_version`, `boot_generation`, `build_commit`, `release_manifest_sha256`, `capabilities[]`, `sqlite` |
 | `submit_task` relay → kernel | A, K, `prompt`, `app` + `project_path` 或 `continue_task_id`; [`session_policy`, `when`, `native_ref`, `model`, `effort`, `fast`, `approval_mode`, `exclusive_approval`] | `operation`, `task` |
 | `get_task` relay → kernel | A, `task_id` | `task` |
 | `list_tasks` relay → kernel | A, [`app`, `project_path`, `project_match`, `state` 或 `legacy_state`, `cursor`, `order`, `limit`, `include_capacity`] | `tasks[]`, `next_cursor`, `matched`, `counts`, `complete`, `observed_at`, [`capacity[]`] |
@@ -88,7 +88,9 @@ Hub/Peer 转发缺证据也可能返回 `UNKNOWN`；请求键未找到时的 `UN
 | `driver_report` Driver Host → kernel | observation，含稳定 `observation_id` | `observation_id`, `recorded`, `duplicate` |
 | `event_read` relay → kernel | A, [`cursor`, `limit`, `app`, `project_path`, `task_id`, `snapshot_token`] | `cursor_reset`, `cursor`, `has_more`, `events[]` 或 `snapshot` + [`next_snapshot_token`] |
 
-`list_tasks` v3 精确状态筛选走 `legacy_state`，保留 `ledger` / `attention` 顺序和原分页语义。`capacity_report` 用来源代次与单调 revision 幂等发布同 app 的完整观察切片，不凭报告自动新增预留。分离进程中的已有调度来源用 `dispatch_claim` 请求或释放内核预留，按全来源的等待顺序、对象去重和实际限额给出结果。B3 的 relay 汇报各来源队首，等待项带 `source`。已绑定原生会话通过 `seat_key` 归并，同一会话已有占用时无法再次预留。MCP Task 用内核账本的实际绑定，其他来源提交本机已授权绑定。内核启动代次变化后，原预留失效，恢复依据持久派发围栏。`driver_execute.arguments` 使用能力声明的参数 schema，实际原生提交前由执行者核对授权引用、工作区以及原生目标。网络或本机调用失败后，只凭错误字符串不能重放。只有持久派发边界经确认未越过，或原生协议的幂等保证覆盖旧 attempt，才允许对同一意图继续执行。
+`list_tasks` v3 精确状态筛选走 `legacy_state`，保留 `ledger` / `attention` 顺序和原分页语义。`capacity_report` 用来源代次与单调 revision 幂等发布同 app 的完整观察切片，不凭报告自动新增预留。分离进程中的已有调度来源用 `dispatch_claim` 请求或释放内核预留，按全来源的等待顺序、对象去重和实际限额给出结果。Node relay 汇报各来源队首，等待项带 `source`。已绑定原生会话通过 `seat_key` 归并，同一会话已有占用时无法再次预留。MCP Task 用内核账本的实际绑定，其他来源提交本机已授权绑定。内核启动代次变化后，原预留失效，恢复依据持久派发围栏。`driver_execute.arguments` 使用能力声明的参数 schema，实际原生提交前由执行者核对授权引用、工作区以及原生目标。网络或本机调用失败后，只凭错误字符串不能重放。只有持久派发边界经确认未越过，或原生协议的幂等保证覆盖旧 attempt，才允许对同一意图继续执行。
+
+Node 内部还调用 `receipt_binding` 查询绑定，使用 `host_journal_*` 写入或读取宿主操作和请求键，使用 `external_send_*` 保存 PWA 发送围栏与观察结果，使用 `document_snapshot` / `document_commit` 保存 Fusion 工作台，使用 `grant_*` 管理工作区激活及回执，并通过 `delivery_*` 更新事件投递记录。具体参数以 `crates/ra-core/src/main.rs` 的分派及相应实现为准。
 
 ## 6. 提交流程与事件
 
@@ -99,16 +101,12 @@ Hub/Peer 转发缺证据也可能返回 `UNKNOWN`；请求键未找到时的 `UN
 
 事件 ID 来源于原来稳定的业务身份，游标 `<boot_generation>:<sequence>` 只是内核内续读位置。旧、过期或其他代次的内核游标使一次读取返回 `cursor_reset:true`，并提供经过权限过滤的完整快照与同一高水位。需要分页时令牌绑定权限、高水位和过滤条件，快照页全部消费后从高水位增量恢复。内核游标和 v3 每订阅数字游标各自持有。relay 在内部 reset 后恢复并按稳定事件 ID 去重，保留 v3 的订阅、游标、待处理列表、Webhook 与 Work 唤醒。PWA WebSocket 保持当前模型层级、折叠、设置读回、多审批卡片、流式输出、重连以及 Fusion binding 行为。真实投递、已读和已处理分别保留证据。
 
-## 7. 切换边界与目标
+## 7. 数据兼容与回退
 
-阶段 B 首个宿主为 lihe 的完整 Ubuntu x86-64 用户服务。轻量候选为 ARM64 Linux 单板机配置（仅宿主文件／命令／传输和受控状态服务，后续实机复核）；MCU、RTOS 与板卡选型延后。Windows 和 macOS 记录目标 IPC，监管路径按实际启动入口验证。
+Rust 持有 `core.sqlite` 的持续写权，连接使用 WAL、FULL 和 1000 ms busy timeout。首次启动读取历史源并事务导入。回退使用原应用版本和匹配的 Rust 二进制，普通回退继续使用现场账本。见 [回退顺序](core-unify.md#回退顺序)。
 
-3939、OAuth 授权、配对、现有订阅和 UI 投影留在 relay。内核独占 Task、Operation、请求键及随对象保存的 outbox。阶段 B 采用单写者移交，旧执行所有者先排空无法附着的对象。回退导出包含 Task、Operation、原请求键与关联的 outbox／确认，以及原 fencing 和摘要；任何潜在副作用发生前，须有可恢复的围栏。回退先停止新写者并验证导出水位、顺序和完整性，再离线合并新产生的旧格式记录。若无法证明完整，保留新账本证据并阻止旧写者自动补派。迁移前通过差分和故障注入门槛，再考虑移交写权。
+## 8. Driver Host 边界
 
-Phase A 的回归骨架固定旧状态匹配、迁移图、读取存量 UNKNOWN 及 JSON 消息边界。阶段 B 才将同一骨架接到内核实现，加入影子差分、进程故障注入、Driver 事件回放和真正的写者切换验证。
-
-## 8. 阶段 C 的 Driver Host 边界
-
-共用会话身份由 `server/session/identity.mjs` 提供，按主机、app 和 Driver 声明的 transport 范围收敛。原生 Task 信号另核对项目、设备、transport 以及已登记的请求、消息、轮次、generation 或队列 ID。账本与跨来源席位协议继续沿用 B3，MCP、PWA 与 Fusion 的入口授权和公开事件格式保持。
+共用会话身份由 `server/session/identity.mjs` 提供，按主机、app 和 Driver 声明的 transport 范围收敛。原生 Task 信号另核对项目、设备、transport 以及已登记的请求、消息、轮次、generation 或队列 ID。账本与跨来源席位协议由 Rust 持有，MCP、PWA 与 Fusion 的入口授权和公开事件格式保持。
 
 Claude Agent SDK 在 relay 按需启动的 Node 子进程内运行。子进程以私有 Node IPC 承接 SDK 查询、只读历史和会话管理，按原调用关联输入流、审批、取消和 Fusion 的内置 MCP 工具。Host 断开时，未决调用失去确认，原生历史和持久回执仍可核对。旧版 SDK 的关闭确认必须由持有原 query 的 Host 返回。第 5 节描述跨内核边界的 Driver 执行目标，当前 Claude SDK 通道位于 relay 与子进程之间。

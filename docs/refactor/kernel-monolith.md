@@ -1,5 +1,7 @@
 # RA 单进程内核
 
+> 历史阶段记录。当前运行边界见 [Core 统一](core-unify.md) 和 [内核契约](kernel-contract.md)。
+
 `refactor/kernel-monolith` 从正式部署的 `0a56b177bddfec02cf6a337dbef5f6a1d15e2b58` 派生。lihe、NUC 部署 `aa3c37e7cfc0e96b0c3e243237857695a501e76d`，产品 SHA-256 为 `a1df2140bfb5663d7331f25919e50527e4ad8e2a08139acac6ec27d98002978c`。
 
 `ra-kernel.service` 启动 `server/kernel/index.mjs`，持有 3939 的 HTTP、WebSocket、OAuth、MCP 和 PWA。任务执行、账本、席位、Driver 接入和事件分发在同进程通过函数调用完成。Claude SDK Host 继续独立运行。

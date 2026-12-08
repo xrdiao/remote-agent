@@ -1,5 +1,7 @@
 # 阶段 E · 跨链路取消与执行恢复
 
+> 历史阶段记录。当前运行边界见 [Core 统一](core-unify.md) 和 [内核契约](kernel-contract.md)。
+
 基于 `refactor/kernel-phase-e@59786358`。本批将同一笔取消操作延伸到已授权的备用链路。目标 Relay 核对原 OAuth 授权、目标机、工作区、Task 和取消请求 ID，使用原身份进入现有取消路径。Ledger 写入及原生调用仍由原 Task 所有者处理。
 
 ## 调用方法

@@ -4,10 +4,13 @@
 
 ## 构建和启动
 
-在仓库根目录构建。镜像内含 Node 22 和单独锁定的运行依赖。
+在干净的 Linux Git 工作树生成含 Rust 二进制和清单的发行包。Docker 以解包目录为构建上下文，镜像使用 Node 22、锁定的运行依赖和相同的 Rust 核心。镜像架构需要与发行包的 Linux 二进制一致。
 
 ```sh
-docker build -f deploy/linux-lite/Dockerfile -t ra-linux-lite .
+./scripts/deploy/build-rust-release.sh "$PWD/ra-linux-release.tgz"
+mkdir -p ra-linux-release
+tar -xzf ra-linux-release.tgz -C ra-linux-release
+docker build -f ra-linux-release/deploy/linux-lite/Dockerfile -t ra-linux-lite ra-linux-release
 mkdir -p ra-lite-state ra-lite-work
 chmod 700 ra-lite-state
 test -e ra-lite-state/config.json || printf '%s\n' '{"mcp":{"workspaceRoot":"/work"}}' > ra-lite-state/config.json

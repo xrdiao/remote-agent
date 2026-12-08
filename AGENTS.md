@@ -42,19 +42,19 @@
 5. 回调核验沿原 event/task/project/thread/native message/turn ID，区分原生完成、业务验收、HTTP 投递、Work 唤醒与已处理；对重复、遗漏、乱序、错误归属去重并记录恢复动作。只有发布或明确要求才跑全量。
 
 ## 正式服务操作
-- 正式 RA 服务（lihe、NUC 3939，`ra-kernel.service`）的切版、重启和回退，由获授权的执行者按以下流程进行：
+- 正式 RA 服务（lihe、NUC 的 `ra-kernel.service`，sysu 的 `remote-agent.service`，均监听 3939）的切版、重启和回退，由获授权的执行者按以下流程进行：
   1. 前置核对：当前指纹、没有 RUNNING/WAITING/ACKNOWLEDGED 在途任务、补丁 sha256、`git apply --check` 正反向均通过；备份正式目录未提交改动与 `~/.agent-remote` 状态（不含 asr、聊天图片和归档）。
   2. 用独立 systemd 用户单元（`systemd-run --user`）执行切换脚本，不能在正式服务自身的终端里直接重启：应用补丁 → 核对目标指纹 → check → 重启 → HTTP 版本与进程稳定性检查 → 等待验收确认，超时或任一步失败自动回滚。
   3. 执行后核对 PID、HTTP、版本、指纹、项目订阅和隧道，并以真实原生回执和实机读回确认结果。
 - 正式服务重启会结束从其终端启动的子进程（例如临时启动的 `opencode serve`）；需要长期运行的原生服务用独立单元或 setsid 启动。
 
 ## 文件与交付
-- `server/` 为内核/Agent/MCP/Hub（驱动在 `server/drivers/`），`lib/` 为共用能力，`app/` 为 PWA，`cli/` 为本机管理，`scripts/` 为验收/启动，`test/regression/` 为离线回归，`android/`、`ios/` 为原生壳，`push-service/` 为通知。
+- `crates/ra-core/` 为任务、回执、席位、事件与工作区授权的唯一写内核，`server/daemon.mjs` 提供同源 HTTP/WS、OAuth、MCP v3 和 PWA，`server/drivers/` 连接原生应用，`server/core/` 提供 Rust IPC、Driver Host、兼容投影与一次性导入，`lib/` 为共用能力，`app/` 为 PWA，`cli/` 为本机管理，`scripts/` 为验收/启动，`test/regression/` 为离线回归，`android/`、`ios/` 为原生壳，`push-service/` 为通知。
 - 测试临时材料放 `_shots`；保留必要原始回执、真实配对、关键日志、冻结补丁和可执行回退。部署补丁、回滚补丁与切换前备份放 对应版本的交付目录。历史源码副本、重复日志和废弃方案及时归档压缩，校验可恢复后清理；不删身份、用户历史、UNKNOWN 台账及有效证据。
 - 每轮更新 HANDOFF 和 AGENTS 时先核对现有条目：替换过时版本、状态、规则和下一步，合并重复或冲突内容，删除已失效要求与已关闭待办，不只追加。HANDOFF 只写实际版本、当前任务、剩余问题、证据与下一步；AGENTS 只写现行长期规则。
 - 安卓发布按项目 versionName/tag 和 AgentRemote.apk 约定；iOS 使用 TestFlight 脚本；未经用户明确授权不发布、不推送。
 
 ## 验收入口
-- 离线：`npm run test:regression`（隔离 HOME，见 `test/regression/README.md`）；`node scripts/check.mjs --only …`。
+- 离线运行 `npm run check`（含 Core boundary）、`cargo test --manifest-path crates/ra-core/Cargo.toml`、`npm run test:contract` 与 `npm run test:regression`。Node 套件使用与候选提交匹配的 Rust 构建及隔离 HOME。保留 Windows 平台守卫和继承 stdio。
 - 实机：`npm test` 即 `npm run qa:browser`，按受影响软件/功能选择，见 `scripts/browser-tests/README.md`；MCP 入口用 `ra_read`/`ra_control` 对隔离项目操作。不以静态、模拟、ACK 或单一入口代替真实全链路。
 - MCP 效率评估保留正常工具发现条件下的真实 Agent 调用轨迹，以任务结果和原始证据验收，接受合法的等价调用方式。脚本最优路径、函数投影字节、HTTP 字节和宿主实际 token 分别报告；基础设施故障与产品失败分开保留。直连本机省略目标 ID，直连转发仅使用通过已配对 Hub 发现且授权的 Peer。公开写操作以调用方的稳定 client_request_id 绑定。回执查询读取原操作、关联任务及已确认的原生或传输证据。公开 MCP 只包含 Agent 业务操作，内部编排、统计和调试由内部接口承担。跨机文件使用授权 Hub 传输和双端工作区核验，原传输身份在续传时保持。

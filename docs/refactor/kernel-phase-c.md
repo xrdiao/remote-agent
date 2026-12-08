@@ -1,4 +1,6 @@
 
+
+> 历史阶段记录。当前运行边界见 [Core 统一](core-unify.md) 和 [内核契约](kernel-contract.md)。
 # 阶段 C 候选验收
 
 分支 `refactor/kernel-phase-c` 基于 B3 收尾 `a193360c`。产品 SHA-256 为 `887a69681c03714bbe8e939519f9612466fc49b97fc87d815e1f52c22177a581`。

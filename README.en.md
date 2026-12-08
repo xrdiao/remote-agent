@@ -30,6 +30,15 @@ cd remote-agent
 npm install
 ```
 
+Source checkouts require Rust/Cargo and the host C toolchain. From the repository root, build the matching `ra-core` and install it at the default path. On Windows, use a native build at `bin/ra-core.exe`. `RA_RUST_CORE_BIN` accepts an absolute path to a matching binary.
+
+```bash
+cargo build --release --locked --manifest-path crates/ra-core/Cargo.toml
+install -D -m 755 crates/ra-core/target/release/ra-core bin/ra-core
+```
+
+For a Git-free Linux release, run `scripts/deploy/build-rust-release.sh /absolute/path/ra-release.tgz` from a clean Git checkout. Keep `ra-release.json` and the bundled binary together when unpacking, then install the Node dependencies and launch. The host verifies the source, manifest and binary. See [Core architecture](docs/refactor/core-unify.md).
+
 ### Ubuntu launchers
 
 From the repository directory, run:

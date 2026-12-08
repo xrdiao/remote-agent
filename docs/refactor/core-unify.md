@@ -1,6 +1,6 @@
 # Core 统一
 
-基线为正式提交 `aa3c37e7`。JS 候选把任务及操作写权收敛到 `server/core/`，`server/daemon.mjs` 持有 3939。PWA 资产、MCP v3 动作目录和既有 WebSocket 帧格式沿用原版。
+Rust `ra-core` 持有任务、回执、请求键、审批、取消、持久队列、事件和工作区授权的 SQLite 写权。Node `server/daemon.mjs` 提供 3939 的 HTTP、WebSocket、OAuth、MCP v3 和同源 PWA。Node Driver Host 调用 `server/drivers/` 中的原生应用，提供原生回执和状态观察。Linux 用私有 Unix socket，Windows 用继承的 stdio 管道，两个传输都校验构建提交。下方的历史验收引用对应阶段的代码。
 
 ## 业务入口
 
@@ -14,7 +14,7 @@
 | `driver_execute`、`driver_observe`、`driver_report` | 原生执行、按原证据查询和回报 |
 | `event_read` | 按权限读取持久事件、游标失效时重建视图 |
 
-核心中的 `index.mjs` 提供 `request(method, params)`。Node 入口通过公开模块接入既有 PWA registry、MCP 投影适配和 Driver 回调。静态检查拦截入口对私有账本路径、核心实现模块和 SQLite 的直接访问，Hub 与任务诊断的独立数据保留。回归夹具允许构造、检查旧数据。
+Node 通过 `rust-runtime.mjs` 的 `request(method, params)` 接入 Core。见 [RPC 和投影契约](kernel-contract.md) 与 [模块所有者](kernel-current-owners.md)。
 
 ## 五条路径
 
@@ -27,6 +27,8 @@
 `core.sqlite` 保存 tasks、operations、request_keys、interactions、sessions、outbox、Fusion 运行及工作区操作。对外状态继续由旧投影转换。导入、任务更新与对应会话、待答交互、事件扩展在事务内提交。进入原生执行后出现断开，由已持久化的原身份对账。
 
 ## 隔离验收
+
+> 历史验收。以下记录包含迁移期实现和对应版本的结果。
 
 六个驱动均通过 PWA 发送、MCP 任务列表和原 ID 读回；六个驱动均有独立的正式软件 MCP 样本。使用各宿主的临时测试项目。Codex、Cursor、Devin、OpenCode 在 lihe，Claude 与 AGY 在 NUC。OpenCode 补测的验收脚本末尾仍引用完整四场景断言，本次补测只执行新建与 PWA 发消息，已分别检查原生消息 ID 和 MCP 终态。
 
@@ -313,7 +315,7 @@ AGY 跨机失败定位到签名直连 `/api/peer-agent` 缺少 Rust Task Port。
 
 回退使用归档中的提交、匹配的 `ra-core` 与对应机器的 systemd 配置。先用 `sha256sum -c SHA256SUMS` 校验，使用现有切版脚本的停机与在途检查，恢复源码和对应 drop-in，再重载并启动同一用户单元，验收 3939 与 IPC。普通回退继续使用该机现场 SQLite 和 WAL。只有现场账本发生完整性故障时才使用这里的 SQLite 快照。阶段一试切的独立回退记录位于各机 `~/atest/ra-agent-workspace/core-unify-peer-route-retry/`，lihe 在 `lihe/` 子目录。
 
-JS 写路径仍保留。19:25:47（UTC+8）是两台连续七天观察的最早共同起点。若持续健康、零差异且零重复派发，最早在 2026-12-15 19:25:47（UTC+8）达到时间门槛。
+阶段一正式验收和阶段二归档均已闭环，用户已批准直接进入退役。
 
 ### Windows 实机复验
 
@@ -334,6 +336,25 @@ JS 写路径仍保留。19:25:47（UTC+8）是两台连续七天观察的最早�
 
 按后续授权，rong 用既有 KVM 运行隔离 AVD `ra-phone-qa`。Android 35 x86_64，ADB `emulator-5568`，启用独立的回环 ADB 服务。已核验系统启动、打开设置和回主页。Android 客户端由候选的 Android 源码子树构建，APK SHA-256 为 `20fec0ad3a539342fde5785cd34fe6911ddecab44eec627e03564f8864e955f2`，ADB 安装成功，主 Activity 已前台启动。签名 HTTPS 远控链路尚未验收。此期间 rong 未部署电脑端 RA 中继。
 
-## JS core 退役条件
+## JS 写入退役
 
-阶段一离线与实机门禁、目标主机 Rust 对齐以及阶段二 Git 归档和各机物理快照校验均须通过。现有退役条件还要求 lihe 和 NUC 都以 Rust 正式运行满 7 天，期间零差异、零重复派发。24 小时采样已独立收尾。达到退役条件后删除 JS core 的写执行路径，保留入口和对外投影。
+保留 `import-legacy.mjs` 的一次性导入。历史 JSON、旧 workspace SQLite 和原 UNKNOWN 记录保持可读。Fusion 从旧 `fusion_runs` 导入 `documents` 后由 Rust 只更新 `documents`。退役候选、剩余 JS 状态机迁移与正式部署状态见 [当前交接](../../HANDOFF.md)。
+
+## 回退顺序
+
+1. 在目标机确认用户服务名、实际工作目录和 DropInPaths。进入 `~/atest/ra-agent-workspace/core-unify-archive-8477ff1d/` 运行 `sha256sum -c SHA256SUMS`。准备原主机的源码目录、`ra-core-8477ff1d` 与 `systemd/` 快照。
+2. 核查在途任务和原生进程，通过独立的 systemd 用户单元运行切换。记录当前工作树、二进制及 drop-in，并在当前服务停止后保留现场账本一致性备份。
+3. 从退役版本回到 `8477ff1d` 前，在服务停止且完成现场备份后执行下方 Fusion 投影重建。再将服务工作目录、可执行入口和 Rust 二进制恢复为 `8477ff1d` 对应配置。普通回退继续使用现场 SQLite 及其 WAL，保留现场数据的配对和密钥。NUC 恢复前后对比四项保护配置摘要。
+4. 用 `systemctl --user daemon-reload` 重新载入配置并启动相同用户服务。核对 3939、Node 与 Rust PID、版本握手、WAL/FULL/1000 ms 及历史 Task、Operation 和 UNKNOWN 记录。现场账本出现完整性问题时单独保全现场副本，再从已校验的快照恢复。
+
+回退至 `8477ff1d` 时，旧 Rust 会在启动时从 `fusion_runs` 重建工作台投影。以下语句把现场最新工作台投影拷入其旧入口，只作用于 Fusion 兼容表及对应导入标记。执行前验证文件路径与快照完整性，执行后再次运行 `PRAGMA integrity_check`。清理导入标记允许再次升级时导入回退期间产生的更高修订。
+
+```sql
+BEGIN EXCLUSIVE;
+INSERT INTO fusion_runs (id, payload)
+SELECT key, payload FROM documents WHERE collection = 'workbench-v2'
+ON CONFLICT(id) DO UPDATE SET payload = excluded.payload
+WHERE fusion_runs.payload <> excluded.payload;
+DELETE FROM core_metadata WHERE key = 'workbench_documents_imported_v1';
+COMMIT;
+```

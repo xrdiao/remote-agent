@@ -1,16 +1,15 @@
-# 阶段 A：现状所有者清单
+# RA 模块所有者
 
-取证基线为候选源码 `9c2e1c43541889e57ac76eb364eef57f6f9fa234`。路径均相对仓库，表内函数指当前实现。lihe 正式入口经只读核对，3939 由 `remote-agent.service` 用户单元托管的 Node 进程独占监听。
+| 职责 | 实现 |
+| --- | --- |
+| Task、Operation、原请求键、原生 attempt 与交互 | `crates/ra-core/src/` |
+| 席位、派发、取消、审批、持久恢复 | `crates/ra-core/src/` |
+| Fusion 持久对象、Peer 作业、工作区授权与回执、持久事件 | Rust Core，通过 Node 的 journal 和 RPC 投影接入 |
+| HTTP、WebSocket、OAuth、配对和同源 PWA | `server/daemon.mjs`、`server/http/`、`app/` |
+| MCP v3 操作、授权、输出与事件投影 | `server/integrations/ra-mcp/` 与 `server/core/rust-mcp.mjs` |
+| 子进程监督、版本校验、Unix socket 和 Windows stdio | `server/core/rust-runtime.mjs`、`server/core/rust-client.mjs` |
+| 原生应用调用与证据 | `server/core/rust-driver-host.mjs`、`server/drivers/` |
+| 一次性兼容导入及只读巡检 | `server/core/import-legacy.mjs`、`server/core/maintenance.mjs` |
+| 独立 Hub 和控制／任务诊断库 | `server/hub/storage.mjs`、`server/control-log.mjs`、`server/agent/task-diagnostics.mjs` |
 
-| 领域 | 入口文件与函数 | 事实来源与写入边界 |
-| --- | --- | --- |
-| 账本 · 请求身份和回执 | `server/integrations/ra-mcp/compact.mjs`：`dispatchCompact`、`requestBindingPath`、`reserveRequestId`、`lookupOperationId`；同目录 `tools.mjs`：`runTool`、`mutating`、`recoverTaskReceipt`、`operationSnapshot`；`operation-archive.mjs`：`readOperationRecord`、`writeOperationRecord`、`archiveOperationReceipt`、`readClientRequestBinding`、`archiveClientRequestBinding` | 热回执 `ra-mcp-operations/`、热请求键 `ra-mcp-request-ids-v2/` 及各自归档分开保存。原请求键、操作摘要、已确认的 task 关联共同限制重放。首次副作用前写 `STARTED`，丢失回执走读回或对账。 |
-| 账本 · Task | `server/integrations/ra-mcp/tasks.mjs`：`createTask`、`startTask`、`save`、`refreshTask`、`reconcileTaskOccupancy`、`listTasks`；`task-state.mjs`：`assertTaskTransition`、`ledgerTaskPhase`；`task-store.mjs`：`createTaskStore` 的 `initialize`、`readRecord`、`write`、`list`；`ledger-file.mjs`：`writeLedgerFile` | Task 热记录为 `ra-mcp-tasks-v1/`（可用 `RA_MCP_TASKS_DIR` 覆盖），`archive-unknown-v1/` 中的历史 UNKNOWN 可只读查询。Task 状态、调度围栏、原生绑定、outbox 保存在同一条 task 记录内。Operation 与 Task 分目录，现有写入跨文件，需依 ID、输入摘要和证据恢复。 |
-| 账本 · 其他状态存储 | `server/index.mjs`：`initializeRaCore`；`server/ra-core/journal.mjs`：`RaCoreJournal.reserve`；`server/fusion/state.mjs`：`FusionState.commit`、`recordFusionReceipt`；`server/fusion/store.mjs`：`FusionStore`；`server/peer/native-agent.mjs`：`journal`；`server/integrations/ra-mcp/authorization.mjs`：`createMcpAuthorization`、`persist` | 既有 RA Core API 的 `ra-core-v1.sqlite`、Fusion runs、peer jobs、OAuth 授权各自持有记录。继续按各自范围写入。已有相同术语时按来源区分，避免把其他账本直接当成 MCP 回执。 |
-| 调度容量 | `server/agent/dispatch-capacity.mjs`：`registerDispatchActivity`、`dispatchCapacity`、`holderState`、`registerDispatchWaiters`、`nextDispatchWaiter`、`reconcileDispatchClaims`、`startDispatchRecovery`；`server/integrations/ra-mcp/task-dispatch.mjs`：`createTaskDispatch`、`dispatchIsolation`；`server/fusion/scheduler.mjs`：`FusionScheduler.dispatchWaiters`、`drain` | 每设备本地、按 app 取限额，默认 3。按 `taskSessionKey` 去重，同 app 跨项目排队按 order 和 ID 决胜。MCP、Fusion、native-peer、Claude/共享原生队列，以及 Codex Fusion 后台、AGY、Devin 的活动注册可提供占用。保留 reservation、观测时间、失效和源读失败语义。UNKNOWN 和失效占用释放，有证据才恢复。PWA `server/ws/scheduler.mjs:CommandScheduler` 管 WebSocket 指令顺序。 |
-| 会话关联 | `server/integrations/ra-mcp/tools.mjs`：`prepareTaskInput`、`resolveTaskInput`、`startOwnedTask`；同目录 `tasks.mjs`：`taskOwnsSession`、`matchesNativeSignal`、`reusableSessionFilter`、`setNativeCreation`、`recordNativeReceipt`；`server/agents/definitions.mjs`：`taskSessionKey`；`server/agent/task-routing.mjs`：`rememberRoutingSettings`、`selectBackendTaskSession`；`server/session/task-ownership.mjs`：`registerNativeTaskOwnership`、`assertNativeSessionUnclaimedByTask`、`assertCodexTaskApprovalOwner` | Task 持久关联 operation、app、真实项目、transport、thread/window 及原生请求／消息／轮次／队列 ID。原生 Driver 提供身份和证据，RA 校验精确匹配。Fusion 的 binding 由 `server/fusion/state.mjs:fusionBindingInUse`、`fusionSessionReserved` 与 runner 持有。PWA 当前连接选择由 `server/session/binding.mjs:SessionBinding.commit`、`ConversationRef.capture` 持有，`server/ws/recovery.mjs:SessionRecovery` 和 `lib/auth.mjs:rememberSelection` 管重连续接。 |
-| 事件 | `server/agent/task-events.mjs`：`publishTaskEvent`、`subscribeTaskEvents`、`taskEventId`、`signalNativeTaskChange`；MCP `tasks.mjs`：`taskEvent`、`pendingOutboundEvents`、`recordOutboundDelivery`；`server/fusion/task-events.mjs`：`publishFusionTaskEvent`、`saveFusionTerminalEvent`、`recordFusionOutboundDelivery`；`server/integrations/ra-mcp/events.mjs`：`createMcpEvents`、`assignCursor`、`pullSnapshot`、`recoverDurableEvents`、`callTool`；`server/operations.mjs:subscribeOperations`、`server/ws.mjs:attachWss` | 来源持有 task/Fusion outbox 和稳定事件 ID，进程内总线通知订阅方。MCP 单独持有订阅、数字游标、Webhook、Work 唤醒及确认；投递、读取、处理分别发生。PWA 另有 WebSocket 渲染、会话重连和流式状态。 |
-
-## 阶段 B 写权边界
-
-3939 的 HTTP、WebSocket、OAuth、MCP 及入口授权仍由 relay 持有。OAuth 持久授权由 relay 的授权模块单写，配对和设备记录沿用现有宿主授权路径及其序列化。内核从带授权信息的 IPC 请求取身份。MCP Task、Operation 与请求键须作为一组移交给新内核，连同这些对象上保存的 outbox 和回执归属。Fusion、原生驱动、Peer 使用自己的执行或持久状态，作为受校验的证据来源；现行 MCP 订阅及投递仍由入口持有。迁移中的活动对象在原所有者结束前须保持唯一执行权。
+Linux Lite 使用同一 Rust 核心保存宿主操作及原请求键，公开目录由轻量 Node 入口提供。接口、状态及原 ID 恢复见 [内核契约](kernel-contract.md)，原迁移阶段见 [Core 统一](core-unify.md)。

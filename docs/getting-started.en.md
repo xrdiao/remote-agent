@@ -10,7 +10,7 @@ You need:
 |---|---|---|
 | A computer that stays on, with Cursor, Devin or Codex installed | The relay controls the apps on it | |
 | Node.js 22 or newer | Runs the relay | `node -v` |
-| Git (or download the repo as a ZIP) | Gets this code | `git --version` |
+| Git, Cargo and the host C toolchain | Build the matching Rust Core from source | `git --version`, `cargo --version` |
 | `cloudflared` | Public tunnel. Optional if the phone is on the same Wi-Fi | `cloudflared --version` |
 | A phone with any modern browser | The remote control | |
 
@@ -34,7 +34,9 @@ cd remote-agent
 npm install
 ```
 
-Replace the repository URL if you use your own fork. No Git? Download the ZIP, unpack it, and open a terminal in that folder.
+Replace the repository URL if you use your own fork.
+
+For a source checkout, run `cargo build --release --locked --manifest-path crates/ra-core/Cargo.toml` and install the binary at `bin/ra-core` (`bin/ra-core.exe` on Windows). You can also set `RA_RUST_CORE_BIN` to its absolute path. For a Git-free deployment use the [release package with its manifest and binary](../README.en.md#requirements).
 
 ## Step 2. Install cloudflared (for access from outside your home)
 
