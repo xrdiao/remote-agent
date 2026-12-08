@@ -93,7 +93,7 @@ export function agentPeerTransport(hub) {
   };
 }
 
-export async function receivePeerAgent(req, res) {
+export async function receivePeerAgent(req, res, { dispatch = dispatchHubFrame } = {}) {
   if (req.method !== 'POST') return json(req, res, 405, { error: 'method_not_allowed' });
   try {
     const binding = owner();
@@ -123,7 +123,7 @@ export async function receivePeerAgent(req, res) {
     if (kind === 'invoke' && isRecord(input) && [readScope, fullScope].includes(input.scope)
         && validPeerInvocation(input.invocation) && input.invocation.computer_id === computerId()) {
       const { tool, action, params } = input.invocation;
-      ({ result, error } = await withPeerWorkspace(root, () => dispatchHubFrame({ request_id: nonce, type: 'call', tool, arguments: { action, ...(params !== undefined && { params }) } },
+      ({ result, error } = await withPeerWorkspace(root, () => dispatch({ request_id: nonce, type: 'call', tool, arguments: { action, ...(params !== undefined && { params }) } },
         { access: { device, client: principal, scope: input.scope }, authorized, signal, operationOwner: principal,
           pairedHub: { readAgentTransfer: readDirectAgentTransfer }, authorizeBackground: authorized })));
     } else if (kind === 'transfer' && validTransferRead(input) && input.agent) {

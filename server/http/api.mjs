@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
-import { toolPayload } from '../../lib/mcp-tool-result.mjs';
+import { approvalApi } from './approval.mjs';
+import { pairedHubApi } from './paired-hub.mjs';
 import QRCode from 'qrcode-terminal/vendor/QRCode/index.js';
 import { authenticateRequest, verifyBodyDigest } from '../../lib/device-proof.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream';
-import { DATA_DIR, findDevice, needsTotp, totpConfig, verifyTotp, pairingSession, pairingDetails, consumePairing, listDevices, removeDevice, updateDevice, computerId, computerName, urlKey, appBase, groupDevices, deviceGrouping, redeemTrustedEntry } from '../../lib/auth.mjs';
-import { inviteEntry, joinEntry, entryRequests, decideEntry, entryStatus, cancelEntry, requestPairing, decideEntries, closePairingRequests } from './entries.mjs';
+import { DATA_DIR, findDevice, needsTotp, totpConfig, verifyTotp, pairingSession, consumePairing, listDevices, removeDevice, updateDevice, computerId, computerName, urlKey, appBase, groupDevices, deviceGrouping, redeemTrustedEntry } from '../../lib/auth.mjs';
+import { inviteEntry, joinEntry, entryRequests, decideEntry, entryStatus, cancelEntry, requestPairing } from './entries.mjs';
 import { pushPublicKey, openEventStream, closeEventStreams, deliver } from '../../lib/notify.mjs';
 import { clientIp, lockedOut, recordFailure } from './ratelimit.mjs';
 import { json, readJson, verifyBufferedBody, originAllowed, corsHeaders, SECURITY_HEADERS } from './static.mjs';
@@ -88,33 +89,7 @@ export async function handleApi(req, res, route, raCore, getPairedHub, overviewC
     return servePdf(req, res, grant);
   }
   if (route.startsWith('/api/transfer/get/') && req.method === 'GET') return serveTransfer(req, res, route.slice('/api/transfer/get/'.length));
-  if (route.startsWith('/api/approval/')) {
-    const approval = /^Approval (.+)$/.exec(req.headers.authorization || '')?.[1];
-    const batch = pairingSession(approval, true);
-    if (!batch) return json(req, res, 401, { error: '电脑授权窗口已失效，请重新运行 npm run pair' });
-    if (route === '/api/approval/info' && req.method === 'GET') {
-      const details = pairingDetails(approval), qr = new QRCode(-1, 1);
-      qr.addData(details.link); qr.make();
-      return json(req, res, 200, { ...details, qr: qr.modules });
-    }
-    if (route === '/api/approval/requests' && req.method === 'GET') return json(req, res, 200, { requests: entryRequests(batch.id), expires: batch.expires, groupName: batch.groupName });
-    if (req.method !== 'POST') return json(req, res, 405, { error: 'method not allowed' });
-    const body = await readJson(req);
-    if (!pairingSession(approval, true)) return json(req, res, 401, { error: '电脑授权窗口已失效' });
-    if (route === '/api/approval/close') {
-      if (consumePairing(approval)) closePairingRequests(batch.id);
-      return json(req, res, 200, { ok: true });
-    }
-    if (route === '/api/approval/next') return json(req, res, 200, pairingDetails(approval, true));
-    if (route === '/api/approval/decide' && typeof body.approve === 'boolean') {
-      try {
-        decideEntries(batch.id, body.selections, body.approve, batch.once ? () => consumePairing(approval) : undefined);
-        return json(req, res, 200, { ok: true });
-      }
-      catch (error) { return json(req, res, 409, { error: error.message }); }
-    }
-    return json(req, res, 400, { error: '授权操作无效' });
-  }
+  if (route.startsWith('/api/approval/')) return approvalApi(req, res, route);
   const device = deviceFor(req);
 
   if (route === '/api/entries/import-key' && req.method === 'POST') {
@@ -214,33 +189,8 @@ export async function handleApi(req, res, route, raCore, getPairedHub, overviewC
       return json(req, res, 503, { error: 'task_diagnostics_unavailable' });
     }
   }
-  if (route === '/api/hub' && getPairedHub) {
-    if (!['GET', 'POST'].includes(req.method)) return json(req, res, 405, { error: 'method_not_allowed' });
-    try {
-      const hub = await getPairedHub();
-      const result = req.method === 'POST' ? hub.configure(device, await readJson(req)) : hub.describe(device);
-      return json(req, res, 200, result);
-    } catch (error) {
-      const code = error.message;
-      const known = ['hub_wss_required', 'invalid_hub_pairing', 'invalid_hub_action',
-        'hub_disconnect_before_pairing', 'hub_local_authorization_required'].includes(code);
-      return json(req, res, known ? 400 : 503, { error: known ? code : 'hub_unavailable' });
-    }
-  }
-  if (route === '/api/hub/invoke') {
-    if (req.method !== 'POST') return json(req, res, 405, { error: 'method_not_allowed' });
-    if (!getPairedHub) return json(req, res, 503, { error: 'hub_unavailable' });
-    try {
-      const input = await readJson(req);
-      const hub = await getPairedHub();
-      const result = await hub.invokePeer(device, input);
-      const code = toolPayload(result)?.error;
-      const status = code === 'hub_local_authorization_required' ? 403 : code === 'invalid_peer_invocation' ? 400 : 200;
-      return json(req, res, status, result);
-    } catch {
-      return json(req, res, 503, { error: 'hub_unavailable' });
-    }
-  }
+  if (route === '/api/hub/invoke' || route === '/api/hub' && getPairedHub)
+    return pairedHubApi(req, res, route, device, getPairedHub);
   if (route.startsWith('/api/ra-core/')) return handleRaCore(req, res, route, device.id, () => {
     const paired = findDevice(bearer(req));
     return paired?.id === device.id && !needsTotp(paired);

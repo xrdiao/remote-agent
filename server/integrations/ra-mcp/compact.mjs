@@ -84,9 +84,10 @@ const addressing = {
   },
 };
 
-function toolDefinitions(topology, includeEvents = false, includePhones = topology === 'relay') {
+function toolDefinitions(topology, includeEvents = false, includePhones = topology === 'relay', hostActions) {
   return [true, false].map(readOnlyHint => {
-    const actions = (readOnlyHint ? read : control).filter(action => (topology === 'relay' || isDesktopAction(action))
+    const actions = (readOnlyHint ? read : control).filter(action => (!hostActions || hostActions.has(action))
+      && (topology === 'relay' || isDesktopAction(action))
       && (includeEvents || !eventActions.has(action)) && (includePhones || !phoneNames.has(action))
       && (topology === 'hub' || process.platform === 'linux' || !transferActions.has(action)));
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
@@ -95,7 +96,10 @@ function toolDefinitions(topology, includeEvents = false, includePhones = topolo
       : 'Writes require client_request_id. save_file(path,content,expected_sha256) uses the hash from read_file. create_file(path,content) is exclusive. run_command(cwd,command) gets output. submit_task(prompt,app,project_path) submits, or use continue_task_id in place of app and project_path. approve_task(task_id,request_id,kind,decision or answers_json). transfer_file(source_computer_id,source_path,destination_path) copies to this target. Recover uncertain writes by original ID.';
     return {
       name: readOnlyHint ? 'ra_read' : 'ra_control',
-      description: addressing[topology].guidance + ' ' + summary,
+      description: addressing[topology].guidance + ' ' + (hostActions
+        ? readOnlyHint ? 'Read files and host resources. Recover original receipts with operation_status. Describe supported actions.'
+          : 'Create and save files, run a short command, or transfer bytes to this computer. Writes require a stable client_request_id.'
+        : summary),
       securitySchemes,
       _meta: { securitySchemes },
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: true },
@@ -120,12 +124,17 @@ export const relayToolDefinitions = (events, phone) => phone
   ? events ? eventToolDefinitions : compactDefinitions
   : events ? relayEventsWithoutPhone : relayWithoutPhone;
 
+export const hostToolSurface = (actions, forwarded = false) =>
+  toolDefinitions(forwarded ? 'forwarded' : 'relay', false, false, actions);
+
 function addressingForTools(tools) {
-  if (tools === forwardedToolDefinitions) return addressing.forwarded;
+  if (!tools[0]?.inputSchema.properties.computer_id) return addressing.forwarded;
   return tools === hubToolDefinitions ? addressing.hub : addressing.relay;
 }
 
-export const mcpGuidance = tools => addressingForTools(tools).guidance + '\n' + RA_MCP_GUIDANCE;
+export const mcpGuidance = tools => addressingForTools(tools).guidance + '\n' +
+  (tools.some(tool => tool.inputSchema.properties.action.enum.includes('submit_task')) ? RA_MCP_GUIDANCE
+    : 'Use list_devices for the paired root and describe for supported actions. Recover uncertain writes by the original request ID.');
 
 const scopes = value => String(value || '').split(/\s+/);
 export const hasControl = scope => scopes(scope).includes('ra:control');
@@ -619,7 +628,8 @@ async function dispatchPairedPeer(access, tool, { action, params, computer_id },
 }
 
 export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner, pairedHub, eventCall, authorizeBackground, canonicalInput,
-  allowAction = () => true, describedTools = eventCall ? eventToolDefinitions : compactDefinitions, onPreflightRejected } = {}) {
+  allowAction = () => true, describedTools = eventCall ? eventToolDefinitions : compactDefinitions,
+  loadTools = () => import('./tools.mjs'), onPreflightRejected } = {}) {
   let def, inputSchema, id, mayHaveReserved = false;
   try {
     const reading = name === 'ra_read';
@@ -630,8 +640,10 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (unknown.length) fail('invalid_args', undefined, fieldFeedback(unknown, 'arguments'));
     const { action } = envelope;
     if (!Object.hasOwn(envelope, 'action')) fail('missing_required_argument', ['action']);
-    if (Object.hasOwn(envelope, 'computer_id'))
+    if (Object.hasOwn(envelope, 'computer_id')) {
+      if (!allowAction(action)) fail('unknown_action', ['action']);
       return await dispatchPairedPeer(access, name, envelope, { signal, authorized, pairedHub });
+    }
     const available = action => describedTools.some(tool => tool.inputSchema.properties.action.enum.includes(action))
       && allowAction(action) && (eventCall || !eventActions.has(action));
     if (reading && action === 'describe') return describeActions(Object.hasOwn(envelope, 'params') ? envelope.params : {},
@@ -665,7 +677,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       args.verification = Object.fromEntries(Object.entries(args.verification).sort(([a], [b]) => a.localeCompare(b)));
     if (!reading) args.operation_id = randomUUID();
     if (!authorized()) fail('device_pairing_revoked');
-    const tools = ms ? null : await import('./tools.mjs');
+    const tools = ms ? null : await loadTools();
     if (action === 'submit_task') {
       const missing = ['app', 'project_path'].filter(key => !Object.hasOwn(args, key));
       if (missing.length) {

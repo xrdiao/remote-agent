@@ -13,8 +13,8 @@ import { createMobileRelay } from './mobile-relay.mjs';
 import { agentTransferSupported } from '../http/transfer/agent-path.mjs';
 
 export const localHubBindingPath = dir => path.join(dir, 'hub-adapter', 'binding.json');
-export const hubIdentityCapabilities = ({ control, mobile, platform = process.platform }) => ({
-  ...hubAdapterCapabilities, peer_invocation: true,
+export const hubIdentityCapabilities = ({ control, mobile, platform = process.platform, tools = hubAdapterCapabilities }) => ({
+  ...tools, peer_invocation: true,
   ...(mobile && { mobile_proxy: control ? 'enabled' : 'disabled' }),
   ...(control ? { file_transfer: true, ...(agentTransferSupported(platform) && { agent_transfer: true }) } : { ra_control: [] }),
 });
@@ -31,7 +31,7 @@ function readPrivateJson(file) {
 }
 
 export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name = computerName, findDevice = paired,
-  defaultUrl = '', tls, onPaired, mobileUrl } = {}) {
+  defaultUrl = '', tls, onPaired, mobileUrl, dispatch = dispatchHubFrame, tools } = {}) {
   const bindingPath = localHubBindingPath(dir);
   const delegatePath = path.join(path.dirname(bindingPath), 'mobile-delegates.json');
   let binding = readPrivateJson(bindingPath), delegates;
@@ -157,7 +157,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         if (frame.type === 'challenge' && nonce === undefined) {
           if (frame.protocol_version !== HUB_VERSION || typeof frame.nonce !== 'string') return ws.close(4406);
           nonce = frame.nonce;
-          const capabilities = hubIdentityCapabilities({ control: current.control, mobile: Boolean(mobile) });
+          const capabilities = hubIdentityCapabilities({ control: current.control, mobile: Boolean(mobile), tools });
           const identity = {
             computer_id: id(), label: name(), public_key: current.publicKey, capabilities,
             ...(code && !current.hubKey ? { code } : {}),
@@ -326,7 +326,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
           };
           const authorizeBackground = () => binding?.control === true && binding.publicKey === current.publicKey
             && binding.hubKey === current.hubKey && Boolean(findDevice(current.deviceId));
-          send(await dispatchHubFrame(payload, { access: { scope, client, device }, authorized,
+          send(await dispatch(payload, { access: { scope, client, device }, authorized,
             signal: abort.signal, operationOwner, pairedHub, authorizeBackground }));
         } finally { submitted--; }
       } catch {

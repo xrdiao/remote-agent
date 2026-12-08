@@ -6,7 +6,6 @@ import { pipeline } from 'node:stream/promises';
 import { zipFiles } from '../../lib/archive.mjs';
 import { listDevices, needsTotp } from '../../lib/auth.mjs';
 import { json, readBody, SECURITY_HEADERS, corsHeaders } from './static.mjs';
-import { buildFilePreview } from '../file-preview.mjs';
 import { collisionPath } from '../../lib/file-actions.mjs';
 import { IS_WIN, pathKey } from '../../lib/platform.mjs';
 import { transferDigestBlockSize } from '../../lib/shared-rules.mjs';
@@ -285,6 +284,7 @@ export async function transferApi(req, res, route, device) {
     if (route === '/api/transfer/preview' && req.method === 'GET') {
       const file = localPath(query.get('path')), stat = await fsp.stat(file);
       const info = { name: path.basename(file), path: file, root: path.parse(file).root, size: stat.size };
+      const { buildFilePreview } = await import('../file-preview.mjs');
       const body = await buildFilePreview({ path: file, size: stat.size }, device.id, () => query.get('theme') === 'light' ? 'light-plus' : 'dark-plus');
       return json(req, res, 200, { ...info, ...body });
     }

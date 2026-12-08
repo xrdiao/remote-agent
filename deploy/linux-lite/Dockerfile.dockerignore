@@ -1,0 +1,14 @@
+**
+!deploy/
+!deploy/linux-lite/
+!deploy/linux-lite/package.json
+!deploy/linux-lite/package-lock.json
+!server/
+!server/**
+!lib/
+!lib/**
+!cli/
+!cli/pair-mcp.mjs
+!app/
+!app/js/
+!app/js/shared-rules.js

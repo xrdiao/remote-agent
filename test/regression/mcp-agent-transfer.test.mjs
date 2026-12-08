@@ -82,7 +82,8 @@ function childRelay(t, directory) {
   const child = fork(fixture, [], {
     execArgv: [],
     env: { PATH: process.env.PATH, HOME: directory, USERPROFILE: directory, RA_TRANSFER_FIXTURE_HOME: directory,
-      RA_MCP_TEST_ROOT: workspace, RA_MCP_TASKS_DIR: path.join(directory, 'tasks') },
+      RA_MCP_TEST_ROOT: workspace, RA_MCP_TASKS_DIR: path.join(directory, 'tasks'),
+      ...(process.env.RA_TEST_LINUX_LITE === '1' && { RA_TEST_LINUX_LITE: '1' }) },
   });
   const exited = once(child, 'exit');
   let seq = 0;

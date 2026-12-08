@@ -17,9 +17,12 @@ const { hubKeyPair } = await import('../../../server/hub/protocol.mjs');
 const { agentTransferStatus, cancelAgentTransfer, prepareAgentTransfer, startAgentTransfer }
   = await import('../../../server/http/transfer/agent.mjs');
 
-const { agentPeerTransport } = await import('../../../server/peer/agent.mjs');
+const { agentPeerTransport, receivePeerAgent } = await import('../../../server/peer/agent.mjs');
 const { dispatchCompact } = await import('../../../server/integrations/ra-mcp/compact.mjs');
-const { handleApi } = await import('../../../server/http/api.mjs');
+const lite = process.env.RA_TEST_LINUX_LITE === '1'
+  ? await import('../../../server/integrations/ra-mcp/linux-lite.mjs') : null;
+const profile = lite?.createLinuxLiteDispatch(new AbortController().signal);
+const handleApi = lite ? null : (await import('../../../server/http/api.mjs')).handleApi;
 const { peerFingerprint, revokeWorkspacePeer, trustWorkspacePeer, writePeerFile } = await import('../../../server/peer/access.mjs');
 
 const device = listDevices()[0] ?? addDevice('isolated transfer test', {
@@ -60,7 +63,9 @@ const pairedHub = {
 
 const handlers = {
   async directListen() {
-    directServer ??= createServer((req, res) => handleApi(req, res, new URL(req.url, 'http://127.0.0.1').pathname));
+    directServer ??= createServer((req, res) => profile
+      ? receivePeerAgent(req, res, { dispatch: profile.peer })
+      : handleApi(req, res, new URL(req.url, 'http://127.0.0.1').pathname));
     await new Promise(resolve => directServer.listen(0, '127.0.0.1', resolve));
     return { id: computerId(), address: 'http://127.0.0.1:' + directServer.address().port, fingerprint: peerFingerprint() };
   },
@@ -68,9 +73,9 @@ const handlers = {
     trustWorkspacePeer(id, fingerprint);
     writePeerFile('peer.json', { agentControlDevice: device.id, targets: { [id]: address } });
   },
-  directInvoke: async ({ tool, ...envelope }) => JSON.parse((await dispatchCompact({
+  directInvoke: async ({ tool, ...envelope }) => JSON.parse((await (profile?.mcp ?? dispatchCompact)({
     device, scope: 'ra:read ra:control', client: 'isolated-direct-peer-client',
-  }, tool, envelope, { pairedHub: agentPeerTransport() })).content[0].text),
+  }, tool, envelope, { pairedHub: agentPeerTransport(), ...(lite && { describedTools: lite.linuxLiteToolSurface }) })).content[0].text),
   directRevoke: revokeWorkspacePeer,
   connect({ issuer, hubKey, certificate }) {
     if (!fs.existsSync(bindingPath)) {
@@ -78,7 +83,8 @@ const handlers = {
       fs.writeFileSync(bindingPath, JSON.stringify({ ...keys, url: issuer.replace('https:', 'wss:') + '/adapter',
         deviceId: device.id, control: true, hubKey }), { mode: 0o600 });
     }
-    adapter = createPairedHubAdapter({ tls: { ca: certificate } });
+    adapter = createPairedHubAdapter({ tls: { ca: certificate },
+      ...(lite && { dispatch: profile.peer, tools: lite.linuxLiteHubCapabilities }) });
   },
   directory: () => adapter.describe(device),
   gatePacket(block) { packetGate = { block, count: 0 }; },

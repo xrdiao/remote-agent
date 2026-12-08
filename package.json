@@ -8,6 +8,7 @@
     "postinstall": "node scripts/postinstall-check.mjs",
     "setup": "node cli/setup.mjs",
     "start": "node server/index.mjs",
+    "start:linux-lite": "node server/linux-lite.mjs",
     "public": "node server/index.mjs --tunnel",
     "pair": "node cli/devices.mjs pair",
     "devices": "node cli/devices.mjs",

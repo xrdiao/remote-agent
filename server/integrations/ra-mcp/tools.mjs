@@ -7,17 +7,12 @@ import { settingFailureDetails } from '../../agent/setting-feedback.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { computerId, computerName, listDevices, needsTotp } from '../../../lib/auth.mjs';
-import { IS_WIN, localFilePath, samePath } from '../../../lib/platform.mjs';
+import { computerId, computerName } from '../../../lib/auth.mjs';
+import { IS_WIN, localFilePath, samePath, insidePath as inside } from '../../../lib/platform.mjs';
 import { mcpOverviewSnapshot } from '../../overview.mjs';
 import { terminalService } from '../../terminal-service.mjs';
-import * as local from '../chatgpt/local-files.mjs';
-import { insidePath as inside } from '../../../lib/platform.mjs';
-import { publishWindowsMcpFile, windowsMcpPath } from './platform/windows.mjs';
-import { windowsFileOperation, windowsFileRoot } from './platform/windows-secure-files.mjs';
-import { workspaceAllowsSession, workspaceIsRestricted, workspaceRoot } from './workspace.mjs';
+import { workspaceAllowsSession, workspaceRoot } from './workspace.mjs';
 import { checkArgs, definitions, eventActions, mcpOperationUuid, phoneDefinitions, phoneNames, sessionAddress, SESSION_PAGE_LIMIT, usesSessionAddress } from './schemas.mjs';
-import { grepWorkspaceFiles, readWorkspaceFile } from './file-reads.mjs';
 import { getHostResources } from './host-resources.mjs';
 import { readPairedCluster } from './cluster-overview.mjs';
 import { summarizeSession } from './session-summary.mjs';
@@ -38,10 +33,11 @@ import { readOperationRecord as record, writeOperationRecord as persist,
 import { nativeTaskLedger, discoverNativeApps, listNativeSessions, readNativeSession, sendNativeMessage, readTaskNativeProgress, cancelNativeTask, createNativeTaskSession, reusableNativeSessions, verifyExistingTaskSession,
   prepareNativeTaskApproval, controlNativeSession, readNativeSendAcknowledgement } from './native-apps.mjs';
 
+import { getValidDevice, operationFence, operationMatches, operationReceipt, ownedOperationRecord, persistOperationOutcome } from './operation-receipt.mjs';
+import { executeHostTool, hostActions, terminalDirectory, transferOperationSnapshot } from './host-tools.mjs';
+
 export { checkArgs, definitions } from './schemas.mjs';
 const observedReads = new Set(['operation_status', 'get_host_resources', 'list_cluster_overview', 'read_session', 'get_task', 'list_app_capabilities']);
-const filePath = process.platform === 'win32' ? windowsMcpPath : input => input;
-const publishFile = process.platform === 'win32' ? publishWindowsMcpFile : undefined;
 const selected = async (device, args, snapshotOptions) => {
   const snapshot=await mcpOverviewSnapshot(device.id,args.app,{...snapshotOptions,threadId:args.thread_id,allowSession:workspaceAllowsSession});
   const list=snapshot.sessions.filter(s=>s.app===args.app&&s.windowId===args.window_id&&s.threadId===args.thread_id&&!s.dormant&&workspaceAllowsSession(s));
@@ -49,11 +45,6 @@ const selected = async (device, args, snapshotOptions) => {
   if (args.project_path && (!list[0].workspace || !samePath(fs.realpathSync(list[0].workspace), args.project_path)))
     throw Error('task_project_mismatch');
   return list[0];
-};
-const getValidDevice = id => {
-  const d=listDevices().find(x=>x.id===id);
-  if(!d||needsTotp(d))throw Error('device_pairing_revoked');
-  return d;
 };
 const sha=v=>crypto.createHash('sha256').update(v).digest('hex');
 const safeErr = publicErrorCode;
@@ -99,8 +90,7 @@ async function mutating(device,name,args,action,semantics,options) {
     : undefined);
   if(previous){
     if (ledgerOwner && ownerOf(previous) !== ledgerOwner) ownerViolation('operation', id, ledgerOwner);
-    if((previous.hash!==key&&previous.hash!==legacyKey)||previous.device!==device.id||previous.operation_owner!==operationOwner
-        ||previous.controller_client && previous.controller_client!==client)
+    if (!operationMatches(previous, device, options, [key, legacyKey]))
       throw Error('operation_id_conflict');
     if(name==='approve_task' && !options?.publicCall)throw Error('approval_operation_already_processed');
     if (name === 'send_message' && (previous.result?.native_append || previous.late_send)) {
@@ -113,12 +103,10 @@ async function mutating(device,name,args,action,semantics,options) {
   if(locks.has(id))throw Error('operation_in_progress');
   locks.add(id);
   const taskId = createsTask.has(name) ? crypto.randomUUID() : eventActions.has(name) ? undefined : args.task_id;
-  const row={id,name,device:device.id,hash:key,state:'STARTED',at:Date.now(),
-    ...(taskId ? { task_id:taskId } : {}), ...(source === 'hub' ? { source } : {}),
-    ...(operationOwner ? { operation_owner: operationOwner } : {}),
-    ...(options?.publicCall && client ? { controller_client: client } : {}),
-    ...(ledgerOwner && { owner: ledgerOwner }),
-    ...(options?.transferIntent && { transfer_intent: options.transferIntent })};
+  const row = operationFence(device, name, args, options, key, {
+    ...(taskId && { task_id: taskId }), ...(ledgerOwner && { owner: ledgerOwner }),
+    ...(options?.transferIntent && { transfer_intent: options.transferIntent }),
+  });
   try {
     persist(id,row,true);
     const audit = controlLogEntry({ source, client, device: device.id, id, action: name, at: row.at, phoneId: args.phone_id });
@@ -162,18 +150,7 @@ async function mutating(device,name,args,action,semantics,options) {
     const late = lateSend && done.state === 'UNKNOWN' && done.result?.request_id === id
       ? { projectPath: lateSend.binding.projectPath, proof: lateSend.lateSend } : null;
     if (late && lateSend.durableLateSend) done.late_send = late;
-    try { persist(id,done); }
-    catch {
-      // The action may already have happened. A receipt storage failure must never
-      // turn that action into a retryable FAILED result. STARTED remains a fence
-      // even when the best-effort UNKNOWN write also fails.
-      const unknown={...row,state:'UNKNOWN',error:'operation_receipt_unconfirmed',
-        ...(done.result!==undefined?{result:done.result}:{}),completedAt:Date.now()};
-      try { persist(id,unknown); } catch {}
-      if (ledgerOwner === 'kernel' && !record(id)?.completedAt)
-        unknown.retry = 'query_original';
-      done = unknown;
-    }
+    done = persistOperationOutcome(row, done);
     archiveReceipt(done);
     const result = done.result;
     if (trace && ['FAILED', 'UNKNOWN', 'BLOCKED'].includes(done.state)) {
@@ -268,13 +245,6 @@ function exactSessionArgs(args) {
     if (projectAlias && !samePath(project, fs.realpathSync(localFilePath(projectAlias)))) throw Error('task_project_mismatch');
   }
   return { ...args, window_id: windowId, ...(project && { project_path: project }) };
-}
-
-function terminalDirectory(cwd) {
-  const root = workspaceRoot(), directory = fs.realpathSync(path.resolve(root, cwd));
-  if (!fs.statSync(directory).isDirectory() || workspaceIsRestricted() && !inside(root, directory))
-    throw Error('invalid_terminal_directory');
-  return directory;
 }
 
 async function listSessions(device, { app, active_only = false, workspace, limit = SESSION_PAGE_LIMIT, cursor }) {
@@ -389,7 +359,7 @@ function cancellationWasAcknowledged(row, task = row.result) {
 function recoverTaskReceipt(device, row) {
   if (row.state === 'UNKNOWN' && !row.error && cancellationWasAcknowledged(row))
     return { ...row, state: 'ACKNOWLEDGED', original_receipt: { state: row.state } };
-  const receipt = row.state === 'STARTED' ? { ...row, state:'UNKNOWN', error:'unconfirmed_outcome' } : row;
+  const receipt = operationReceipt(row);
   const followsApproval = row.name === 'approve_task' && !!row.result?.approval_response?.evidence?.sdkAnsweredRequestId;
   const followsCancel = row.name === 'cancel_task' && row.result?.cancel_requested && row.result.cancel_operation_id === row.id;
   if (!row.task_id || !followsApproval && !followsCancel && !['STARTED','UNKNOWN','QUEUED'].includes(row.state)
@@ -416,46 +386,6 @@ function recoverTaskReceipt(device, row) {
 
 const eventOperationOwner = client => client && 'event-client:' + client;
 
-function ownedOperationRecord(device,id,operationOwner,client,action) {
-  const row=record(id);
-  const owner = row?.name === 'update_event_subscription' ? eventOperationOwner(client) : operationOwner;
-  if(!row||row.device!==device.id||row.operation_owner!==owner||row.controller_client&&row.controller_client!==client||action!==undefined&&row.name!==action)throw Error('operation_not_found');
-  return row;
-}
-
-function transferSnapshot(intent, status) {
-  if (!status) return null;
-  const { id, ...progress } = status;
-  return { transfer_id: id, source_computer_id: intent.source, source_path: intent.source_path,
-    destination_path: intent.destination_path, ...progress };
-}
-
-const transferTerminal = new Set(['COMPLETED', 'FAILED', 'CANCELLED']);
-
-function currentTransfer(row, status) {
-  if (status) return transferSnapshot(row.transfer_intent, status);
-  if (row.current_transfer) return row.current_transfer;
-  if (transferTerminal.has(row.result?.state)) return row.result;
-  if (!['STARTED', 'RUNNING', 'UNKNOWN'].includes(row.state)) return null;
-  return transferSnapshot(row.transfer_intent, { id: row.id, state: 'UNKNOWN', error: 'transfer_checkpoint_unavailable' });
-}
-
-function retainTransferResult(device, id, agentTransferStatus, completion) {
-  const retain = () => {
-    const status = agentTransferStatus({ device, id });
-    if (!transferTerminal.has(status?.state)) return;
-    const row = record(id);
-    if (row?.device !== device.id || !row.transfer_intent || row.current_transfer
-        || !['STARTED', 'RUNNING', 'UNKNOWN'].includes(row.state)) return;
-    const next = { ...row, current_transfer: transferSnapshot(row.transfer_intent, status) };
-    persist(id, next);
-    archiveReceipt(next);
-  };
-  const report = error => reportArchiveError(id, error.code || 'transfer_receipt_update_failed');
-  if (completion) void completion.then(retain).catch(report);
-  else try { retain(); } catch (error) { report(error); }
-}
-
 function withTaskOutputPreview(device, task) {
   const output_preview = taskService.taskOutputPreview(device, task);
   if (task.state !== 'COMPLETED' || task.next_action !== 'verify_task_output') return { ...task, output_preview };
@@ -473,13 +403,7 @@ async function operationSnapshot(device, id, owner, client, action, options) {
     }
   }
   if (ownerOf(row) === 'kernel' || row.kernel_rollback || cancellationWasAcknowledged(row)) row = recoverTaskReceipt(device, row);
-  if (row.name === 'transfer_file' && row.transfer_intent) {
-    const { agentTransferStatus } = await import('../../http/transfer/agent.mjs');
-    const status = agentTransferStatus({ device, id });
-    if (!row.current_transfer && transferTerminal.has(status?.state)) retainTransferResult(device, id, agentTransferStatus);
-    const current_transfer = currentTransfer(row, status);
-    return { ...row, ...(current_transfer && { current_transfer }) };
-  }
+  if (row.name === 'transfer_file' && row.transfer_intent) return transferOperationSnapshot(device, row);
   if (options?.publicCall && row.name === 'send_message'
       && (row.late_send || ['STARTED', 'UNKNOWN'].includes(row.state))) {
     return reconcileSendReceipt(device, id, owner, client, options.authorized, true);
@@ -655,7 +579,6 @@ async function exec(device,name,args,options) {
     const write=phoneDefinitions.some(def=>def.name===name&&!def.annotations.readOnlyHint);
     return write?mutate(call):call();
   }
-  if(name==='list_devices')return {devices:[{computer_id:computerId(),device_id:device.id,name:computerName(),kind:'local',root:workspaceRoot()}]};
   if (name === 'list_agents') {
     const { apps, partial } = await discoverNativeApps(device, workspaceAllowsSession, undefined, undefined,
       { view: 'summary', includeSessions: false, signal: options?.signal });
@@ -789,53 +712,6 @@ async function exec(device,name,args,options) {
     return options?.publicCall ? startOwnedTask(device, created.task_id, { compact: true,
       clientRequestId: options.clientRequestId, terminalIfUnqueued: true }) : created;
   });
-  if (name === 'transfer_file' || name === 'manage_transfer') {
-    const { prepareAgentTransfer, startAgentTransfer, cancelAgentTransfer, agentTransferStatus } =
-      await import('../../http/transfer/agent.mjs');
-    const { runningPeerTransfer } = await import('../../http/transfer/peer.mjs');
-    const retain = id => retainTransferResult(device, id, agentTransferStatus, runningPeerTransfer(device, id)?.done);
-    const { pairedHub, authorized, signal, operationOwner, controllerClient } = options ?? {};
-    const canContinue = options?.authorizeBackground ?? authorized;
-    if (!authorized?.() || !canContinue?.()) throw Error('transfer_authorization_lost');
-    if (name === 'transfer_file') {
-      const prepared = options?.transferIntent ?? await prepareAgentTransfer({ device, pairedHub, args, authorized, signal });
-      const row = await mutating(device, name, args, async ({ operationId }) => {
-        if (!authorized()) throw Error('device_pairing_revoked');
-        return transferSnapshot(prepared, await startAgentTransfer({ device, pairedHub, id: operationId, prepared,
-          authorized: canContinue }));
-      }, undefined, { ...options, transferIntent: prepared });
-      if (['STARTED', 'RUNNING', 'UNKNOWN'].includes(row.state)) retain(row.id);
-      const current_transfer = currentTransfer(row, agentTransferStatus({ device, id: row.id }));
-      return { ...row, ...(current_transfer && { current_transfer }) };
-    }
-    const original = ownedOperationRecord(device, args.transfer_id, operationOwner, controllerClient, 'transfer_file');
-    const prepared = original.transfer_intent;
-    if (!prepared) throw Error('transfer_not_found');
-    return mutate(async () => {
-      if (!authorized()) throw Error('device_pairing_revoked');
-      let status = agentTransferStatus({ device, id: original.id });
-      if (args.action === 'cancel') status = await cancelAgentTransfer({ device, id: original.id });
-      else if (status?.state === 'PAUSED' || status?.state === 'UNKNOWN' || !status && original.state === 'STARTED')
-        status = await startAgentTransfer({ device, pairedHub, id: original.id, ...(!status && { prepared }),
-          authorized: canContinue });
-      if (!status) {
-        if (original.current_transfer) return original.current_transfer;
-        throw Error('transfer_checkpoint_unavailable');
-      }
-      retain(original.id);
-      return transferSnapshot(prepared, status);
-    });
-  }
-  if(name==='list_files')return process.platform === 'win32'
-    ? windowsFileOperation('list',windowsFileRoot(),filePath(args.path)) : local.listFiles(workspaceRoot(),filePath(args.path));
-  if(name==='read_file')return readWorkspaceFile(args);
-  if(name==='grep_files')return grepWorkspaceFiles(args, options?.signal);
-  if(name==='save_file'||name==='create_file')
-    return mutate(()=>process.platform === 'win32'
-      ? windowsFileOperation(name==='save_file'?'save':'create',windowsFileRoot(),filePath(args.path),args.content,
-        name==='save_file'?args.expected_sha256:undefined)
-      : local.writeFile(workspaceRoot(),filePath(args.path),args.content,
-      name==='save_file'?args.expected_sha256:undefined,publishFile));
   if(name==='send_message')return mutate(({ beforeDirectSend, onUnconfirmedSend })=>
     sendNativeMessage(device,args,{ ...controlAuth,
       onUnconfirmedSend,
@@ -858,13 +734,6 @@ async function exec(device,name,args,options) {
     const cwd=terminalDirectory(args.cwd);
     const t=await terminalService.create({cwd});terminalOwner.set(t.id,device.id);
     return {terminal_id:t.id,terminal:terminalService.snapshot(t.id)};
-  });
-  if (name === 'run_command') return mutate(() => {
-    options?.signal?.throwIfAborted();
-    if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
-    getValidDevice(device.id);
-    return terminalService.runCommand({ cwd: terminalDirectory(args.cwd), command: args.command,
-      timeoutMs: args.timeout_ms, signal: options?.signal });
   });
   if(name==='send_terminal')return mutate(async()=>{
     if(terminalOwner.get(args.terminal_id)!==device.id)throw Error('terminal_not_owned');
@@ -890,6 +759,7 @@ export async function runTool(device,scope,name,args,options) {
     options = { ...options, operationInput: args };
     args = exactSessionArgs(args);
   }
+  if (hostActions.has(name)) return executeHostTool(device, name, args, options, value => terminalService.runCommand(value));
   let result = await exec(device,name,args,options);
   if (observedReads.has(name)) {
     getValidDevice(device.id);

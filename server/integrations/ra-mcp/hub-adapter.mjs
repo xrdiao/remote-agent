@@ -6,13 +6,11 @@ import { forwardedToolDefinitions, dispatchCompact, hasControl, isReceiptAction,
 import { validHubRequestId } from '../../hub/protocol.mjs';
 
 const protocolVersion = 1;
-const [readActions, controlActions] = forwardedToolDefinitions.map(tool => new Set(tool.inputSchema.properties.action.enum));
-export const hubAdapterCapabilities = {
-  ra_read: [...readActions],
-  ra_control: [...controlActions],
-  receipt_lookup: true,
-  canonical_write: true,
-};
+export function hubToolsCapabilities(tools = forwardedToolDefinitions) {
+  const [ra_read, ra_control] = tools.map(tool => tool.inputSchema.properties.action.enum);
+  return { ra_read, ra_control, receipt_lookup: true, canonical_write: true };
+}
+export const hubAdapterCapabilities = hubToolsCapabilities();
 const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
 
 function endpoint(value) {
@@ -46,7 +44,9 @@ export async function handleHubRequest(frame, { id, getAuthorization, signal }) 
   return dispatchHubFrame(frame, { access, authorized, signal });
 }
 
-export async function dispatchHubFrame(frame, { access, authorized, signal, operationOwner, pairedHub, authorizeBackground }) {
+export async function dispatchHubFrame(frame, { access, authorized, signal, operationOwner, pairedHub, authorizeBackground,
+  describedTools = forwardedToolDefinitions, loadTools }) {
+  const [readActions, controlActions] = describedTools.map(tool => new Set(tool.inputSchema.properties.action.enum));
   const reply = { type: 'result', request_id: frame.request_id };
   const reject = error => ({ ...reply, error });
   if (!authorized()) return reject('authentication_required');
@@ -94,7 +94,7 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
     pairedHub, authorizeBackground: authorizeBackground ?? authorized,
     canonicalInput: frame.canonical_input,
     onPreflightRejected: () => { preflight_rejected = true; },
-    describedTools: forwardedToolDefinitions,
+    describedTools, loadTools,
     allowAction: args.action === 'describe' && !hasControl(access.scope) ? action => readActions.has(action) : allowAction });
   const code = frame.type === 'receipt' && result.isError ? toolPayload(result)?.error : undefined;
   if (frame.type === 'receipt' && frame.client_request_id !== undefined && code) {

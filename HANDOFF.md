@@ -1,8 +1,8 @@
 # Remote Agent 当前交接
 
-## 原生运行时重构 · 阶段 D 对照基线
+## 原生运行时重构 · 阶段 D Linux Lite 验收通过
 
-2026-12-08（UTC+8），在 rong 的 1 核 / 512 MiB 容器用阶段 C 正式提交完成对照。两进程空闲 RSS 中位数为 192,316 KiB，kernel 强杀后 1.282 秒恢复，断网和容器强杀后用原请求 ID 重试无重复执行，二进制传输回归 15 通过。阶段 D 裁剪配置待实现。详见 [rong 低资源 Linux 对照基线](docs/refactor/kernel-phase-d-rong-baseline.md)。
+2026-12-08（UTC+8），候选分支 refactor/kernel-phase-d 完成 Linux Lite。rong 同一基础镜像、1 核 / 512 MiB 实测，镜像 1,352 MB → 245 MB，空闲 RSS 193,944 → 94,032 KiB，首次认证读取 811.9 → 350.5 ms。断网和强杀后按原 ID 查回，两个用例均只执行一次。签名 Peer / Hub 传输在相同限额下 15 通过，完整回归 868 通过，静态检查通过。详见 [验收记录](docs/refactor/kernel-phase-d-linux-lite.md) 和 [部署步骤](deploy/linux-lite/README.md)。ARM64、MCU、设备功耗与整机掉电待实机验证。
 
 ## 原生运行时重构 · 阶段 C 正式灰度通过
 
