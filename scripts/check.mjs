@@ -336,6 +336,13 @@ async function checkArch() {
     `ok   arch: ${current.outsideDriverBranches.total} reviewed branches, ${current.directNativeImports.total} direct native imports, ${actionCount} action counts within baseline`);
 }
 
+async function checkCoreBoundary() {
+  const { coreBoundaryErrors } = await import('./check-core-boundary.mjs');
+  const errors = coreBoundaryErrors(ROOT, [...walk(ROOT)].filter(jsSource));
+  for (const message of errors) fail('core boundary: ' + message);
+  if (!errors.length) console.log('ok   core boundary: private ledger and implementation imports');
+}
+
 const checks = new Map([
   ['syntax', checkSyntax],
   ['protocol', checkProtocol],
@@ -344,6 +351,7 @@ const checks = new Map([
   ['app-shell', checkAppShell],
   ['app-globals', checkGlobals],
   ['arch', checkArch],
+  ['core-boundary', checkCoreBoundary],
 ]);
 
 function options(args) {

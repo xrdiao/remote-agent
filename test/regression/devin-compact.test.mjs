@@ -437,14 +437,14 @@ registerHooks({ load(url, context, next) {
 const { addDevice } = await load('lib/auth.mjs');
 const { dispatchCompact } = await load('server/integrations/ra-mcp/compact.mjs');
 const nativeTaskReceipt = wire => ({ ...nativeOperationResult(readOperationRecord, wire), task_id: wire.task_id });
-const { readOperationRecord } = await load('server/integrations/ra-mcp/operation-archive.mjs');
-const { initializeDurableTaskDispatch, runTool } = await load('server/integrations/ra-mcp/tools.mjs');
+const { readOperationRecord } = await load('server/core/operation-archive.mjs');
+const { initializeDurableTaskDispatch, runTool } = await load('server/core/operations.mjs');
 const { getAgent, getTaskAdapter, getFusionProvider } = await load('server/agents/registry.mjs');
-const { pendingOutboundEvents, getStoredTask } = await load('server/integrations/ra-mcp/tasks.mjs');
-const { dispatchCapacity } = await load('server/agent/dispatch-capacity.mjs');
-const { signalNativeTaskChange } = await load('server/agent/task-events.mjs');
+const { pendingOutboundEvents, getStoredTask } = await load('server/core/tasks.mjs');
+const { dispatchCapacity } = await load('server/core/dispatch-capacity.mjs');
+const { signalNativeTaskChange } = await load('server/core/task-events.mjs');
 const { leaseWindow } = await load('server/window-use.mjs');
-const native = await load('server/integrations/ra-mcp/native-apps.mjs');
+const native = await load('server/core/native-apps.mjs');
 const { fusionState } = await load('server/fusion/state.mjs');
 ({ adapter: ui } = await load('server/drivers/devin/ui.mjs'));
 ({ submitPromptKey } = await load('server/apps/capabilities/window-receipt.mjs'));
@@ -1185,7 +1185,7 @@ run('Devin exact idle ACP transcript without a reply releases the original task'
   Object.assign(row.transcript, { promptInFlight: false, pendingPrompts: 0 });
   row.active = false;
   assert.equal((await get(task.task_id)).state, 'ACKNOWLEDGED');
-  const { reconcileDispatchClaims } = await import('../../server/agent/dispatch-capacity.mjs');
+  const { reconcileDispatchClaims } = await import('../../server/core/dispatch-capacity.mjs');
   await reconcileDispatchClaims({ app, threadId: row.threadId, occupancy: true });
   const result = getStoredTask(device, task.task_id);
   assert.equal(result.state, 'UNKNOWN');
@@ -1195,7 +1195,7 @@ run('Devin exact idle ACP transcript without a reply releases the original task'
 
 run('Devin closed window releases the seat for the original native binding', async () => {
   const task = nativeTaskReceipt(await submit('devin-closed-window', 'Claude or Cursor must not hold this Devin seat'));
-  const { reconcileDispatchClaims } = await import('../../server/agent/dispatch-capacity.mjs');
+  const { reconcileDispatchClaims } = await import('../../server/core/dispatch-capacity.mjs');
   const before = touches('submitPrompt').length;
   stages.targetWindow = 'another-window';
   try {

@@ -17,6 +17,10 @@
 
 两台用户服务的描述已统一为 `Remote Agent single-process daemon`。通过 systemd 重新加载单元配置，lihe PID 300658 与 NUC PID 1811510 保持，两台 3939 健康检查通过。阶段一复用已完成的同一提交实机证据。
 
+## Core 统一 · 第二步：JS 隔离验收
+
+任务执行、席位、回执、旧数据导入和持久事件迁移到 \`server/core/\`。两台隔离环境的六个真实驱动已从 PWA 提交并在 MCP 读回完成记录，旧 MCP 原生测试另行覆盖。隔离强杀按原 ID 恢复，32 次原生调用无重复。提交 P95 242.469 ms，列表 P95 2.411 ms，空闲 RSS 峰值 145,200 KiB。\`npm run test:regression\` 878 项通过，JS 契约 8 项通过，七项静态检查通过。详细见 [Core 统一](docs/refactor/core-unify.md)。
+
 ## 历史验收记录
 
 ## 原生运行时重构 · 阶段 E 跨链路取消与恢复通过

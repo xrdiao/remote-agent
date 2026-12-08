@@ -1,0 +1,53 @@
+# Core 统一
+
+基线为正式提交 `aa3c37e7`。JS 候选把任务及操作写权收敛到 `server/core/`，`server/daemon.mjs` 持有 3939。PWA 资产、MCP v3 动作目录和既有 WebSocket 帧格式沿用原版。
+
+## 业务入口
+
+| 接口 | 用途 |
+| --- | --- |
+| `hello` | 协商版本和读取启动代次 |
+| `submit_task`、`get_task`、`list_tasks` | 持久受理、原 ID 查询和分页 |
+| `cancel_task`、`approve_task`、`retry_task` | 精确任务和原生交互控制 |
+| `operation_status`、`reconcile` | 读回原回执、对账 |
+| `capacity_snapshot`、`capacity_report`、`dispatch_claim` | 席位快照、来源观察和同会话预留 |
+| `driver_execute`、`driver_observe`、`driver_report` | 原生执行、按原证据查询和回报 |
+| `event_read` | 按权限读取持久事件、游标失效时重建视图 |
+
+核心中的 `index.mjs` 提供 `request(method, params)`。Node 入口通过公开模块接入既有 PWA registry、MCP 投影适配和 Driver 回调。静态检查拦截入口对私有账本路径、核心实现模块和 SQLite 的直接访问，Hub 与任务诊断的独立数据保留。回归夹具允许构造、检查旧数据。
+
+## 五条路径
+
+- MCP 保留协议、授权、事件投递和 v3 投影。任务状态机、执行、回执及请求键均在 core。
+- PWA 按原操作编号持久受理，在 Driver 提交前写围栏，同事务记录对应 Task。跨入口查到原生任务使用原 request、message、thread ID。原 PWA 交互和帧字段沿用。
+- Fusion 编排走 core 的会话锁、席位和对象存储。现有 `fusion.json` 及分片导入 SQLite，原文件只读保留。
+- Peer 的原生作业以原 grant 和 job ID 确定操作身份，导入 `peer-native-requests.json` 后在 core 中写入。
+- RA Core 工作区 API 使用同一个数据库。原 `ra-core-v1.sqlite` 以只读方式导入，保留激活和操作回执。
+
+`core.sqlite` 保存 tasks、operations、request_keys、interactions、sessions、outbox、Fusion 运行及工作区操作。对外状态继续由旧投影转换。导入、任务更新与对应会话、待答交互、事件扩展在事务内提交。进入原生执行后出现断开，由已持久化的原身份对账。
+
+## 隔离验收
+
+六个驱动均通过 PWA 发送、MCP 任务列表和原 ID 读回；六个驱动均有独立的正式软件 MCP 样本。使用各宿主的临时测试项目。Codex、Cursor、Devin、OpenCode 在 lihe，Claude 与 AGY 在 NUC。OpenCode 补测的验收脚本末尾仍引用完整四场景断言，本次补测只执行新建与 PWA 发消息，已分别检查原生消息 ID 和 MCP 终态。
+
+| 旧备份导入 | lihe | NUC |
+| --- | ---: | ---: |
+| Task | 529 | 127 |
+| Operation | 9,490 | 1,924 |
+| 请求键 | 7,366 | 1,789 |
+| Session | 227 | 97 |
+| Outbox 事件 | 532 | 208 |
+| Fusion 运行 | 12 | 9 |
+| 持久待答交互 / 工作区 API 操作 / 激活 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 导入问题 | 0 | 0 |
+
+两台基线备份中的旧文件均通过导入后 SHA-256 复核。离线回归保持 878 项。可替换传输的契约测试入口为 `npm run test:contract`，以 `RA_CONTRACT_ADAPTER` 指定测试适配器。JS 套件 8 项通过。套件用模拟 Driver 验证分开的交互回报 ID；真实原生审批另在实际驱动验收中执行。
+
+| 指标 | JS 结果 | 门槛 |
+| --- | ---: | ---: |
+| 提交 P95，30 次 | 242.469 ms | ≤ 320 ms |
+| 列表 P95，100 次 | 2.411 ms | ≤ 5 ms |
+| 空闲 RSS 峰值，3 轮 | 145,200 KiB | — |
+| SIGKILL 到 3939 HTTP 恢复 | 1.275 s | 原操作和任务按原 ID 对账 |
+
+强杀用例的 32 次原生调用全部具有唯一 ID，重复派发为 0，原 Task 达到 COMPLETED。证据位于候选树的 `_shots/core-unify/`，NUC 的记录位于隔离树对应目录。

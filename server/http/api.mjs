@@ -30,7 +30,7 @@ import { localFilePath } from '../../lib/platform.mjs';
 import { relayAutostart } from '../autostart.mjs';
 import { managePeerTasks, receivePeerTask, receivePeerWorkspace } from '../peer/api.mjs';
 import { phoneTargets, phoneTicket, stopPhoneControl } from '../phone/control.mjs';
-import { handleRaCore } from '../ra-core/api.mjs';
+import { handleRaCore } from './ra-core.mjs';
 import { readTaskDiagnostics } from '../agent/task-diagnostics.mjs';
 
 // A device is usable once paired and, when 2FA asks for it, re-verified.

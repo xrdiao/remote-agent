@@ -9,14 +9,14 @@ import { samePath } from '../../../lib/platform.mjs';
 import { acpProjectFile, acpProjectChanges, acpImageUpload, acpReferencedFiles, acpWorkspaceRoot } from './acp-workspace.mjs';
 import { projectFileMentions } from './file-mentions.mjs';
 import { safeHomePath, projectList, createProjectFolder } from '../../agent/project-paths.mjs';
-import { assertNativeSessionUnclaimedByTask } from '../../session/task-ownership.mjs';
+import { assertNativeSessionUnclaimedByTask } from '../../core/driver.mjs';
 import { ConversationRef } from '../../session/binding.mjs';
 import { deliverHistoryPage } from '../../agent/history-page.mjs';
 import { watchChatUpdates } from '../../agent/updates.mjs';
-import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
+import { markSendSubmitted } from '../../core/pwa.mjs';
 import { acpNativeInteraction, acpQuestionCards, acpWaiting, answerAcpElicitation } from './acp-elicitation.mjs';
 import { manageAcpSession } from './acp-session-actions.mjs';
-import { currentOperation, withOperation } from '../../operations.mjs';
+import { currentOperation, withOperation } from '../../core/pwa.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 
 export const acpUiCapabilities = Object.freeze({
@@ -239,8 +239,8 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       const fields = { requestId: message.requestId, sel: current.key, ...(current.key !== draft && { materializedFrom: draft }) };
       if (message.when === 'queue') {
         if (main) throw Error('Fusion 主会话请在空闲时发送');
+        markSendSubmitted({ threadId: binding.threadId, project: binding.projectPath, requestId: id });
         const row = queue.enqueue(binding, { requestId: id, text });
-        markSendSubmitted();
         if (!drafts && current.isCurrent(this) && this.acpWindowView.draft === text) this.acpWindowView.draft = '';
         this.emit({ t: 'sent', ...fields, draft: message.draft, queued: row.state === 'QUEUED',
           ...(deferred && { pending: ['SUBMITTING', 'UNKNOWN'].includes(row.state) }), queueId: row.id });
@@ -262,7 +262,7 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
             if (main && mainContext(this, true) !== main) throw Error('Fusion 主会话已改变');
             assertNativeSessionUnclaimedByTask(binding);
           }
-          markSendSubmitted();
+          markSendSubmitted({ threadId: binding.threadId, project: binding.projectPath, requestId: id, messageId: id, method: 'session/prompt' });
         },
       } });
       if (deferred) {

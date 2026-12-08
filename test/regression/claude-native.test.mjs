@@ -14,7 +14,7 @@ const { ClaudeState } = await load('server/drivers/claude/state.mjs');
 const { createClaudeReceiptStore } = await load('server/drivers/claude/receipts.mjs');
 const { createClaudeTaskAdapter } = await load('server/drivers/claude/task.mjs');
 const { agentDefinitions } = await load('server/agents/definitions.mjs');
-const { createNativeTaskRoutes } = await load('server/integrations/ra-mcp/native-apps.mjs');
+const { createNativeTaskRoutes } = await load('server/core/native-apps.mjs');
 
 const root = homedir(), config = process.env.CLAUDE_CONFIG_DIR;
 const project = await fs.realpath(await fs.mkdtemp(path.join(root, 'project-')));

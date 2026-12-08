@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { FusionAgent } from '../../server/fusion/agent.mjs';
 import { FusionRunner } from '../../server/fusion/runner.mjs';
 import { FusionState, fusionProject, newFusionAttempt, newFusionRun } from '../../server/fusion/state.mjs';
-import { FusionStore } from '../../server/fusion/store.mjs';
+import { FusionStore } from '../../server/core/fusion-store.mjs';
 import { createMcpEvents } from '../../server/integrations/ra-mcp/events.mjs';
 import { createWebhookDelivery } from '../../server/integrations/ra-mcp/webhook.mjs';
 

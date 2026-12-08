@@ -11,7 +11,7 @@ const { devinDriver, devinTask, fusionDevinAcp } = await import('../../server/dr
 const { cursorComposer } = await import('../../server/drivers/cursor/composer.mjs');
 const { createDesktopDriver } = await import('../../server/drivers/shared/desktop-driver.mjs');
 const { assertDriverReceipt } = await import('../../server/drivers/contract.mjs');
-const { createNativeTaskRoutes } = await import('../../server/integrations/ra-mcp/native-apps.mjs');
+const { createNativeTaskRoutes } = await import('../../server/core/native-apps.mjs');
 const { publicErrorCode } = await import('../../server/integrations/ra-mcp/errors.mjs');
 
 test('Cursor archive fails explicitly before looking up a native window', async () => {

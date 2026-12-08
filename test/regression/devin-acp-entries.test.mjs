@@ -14,7 +14,7 @@ const { createDevinAcpQueue } = await load('server/drivers/devin/acp/queue.mjs')
 const { devinAcpChat } = await load('server/drivers/devin/acp/ui.mjs');
 const { nativeRoute } = await load('server/apps/index.mjs');
 const { devinAcpBinding } = await load('server/drivers/devin/acp/state.mjs');
-const { createNativeTaskRoutes } = await load('server/integrations/ra-mcp/native-apps.mjs');
+const { createNativeTaskRoutes } = await load('server/core/native-apps.mjs');
 const home = homedir(), device = { id: 'paired-test' }, thread = 'acp/devin-cli/isolated';
 const definition = agentDefinitions.devin, projectPath = await fs.mkdtemp(path.join(home, 'devin-acp-project-'));
 const exact = devinAcpBinding(device.id, projectPath, thread);

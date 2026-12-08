@@ -21,7 +21,7 @@ fs.writeFileSync(cache, JSON.stringify({ idleMinutes: 30, enabled: true,
 }));
 const { FusionRuntime, FusionRunner } = await import('../../server/fusion/runner.mjs');
 const { FusionState, fusionProject, newFusionRun } = await import('../../server/fusion/state.mjs');
-const { FusionStore } = await import('../../server/fusion/store.mjs');
+const { FusionStore } = await import('../../server/core/fusion-store.mjs');
 const { AGENT_REGISTRY } = await import('../../server/agents/registry.mjs');
 const { overviewSnapshot } = await import('../../server/overview.mjs');
 const { catalogSessions, reconcileSessionCatalog, storedProjectSession } = await import('../../server/project-windows.mjs');

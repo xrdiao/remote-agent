@@ -11,8 +11,8 @@ import { createGrokTask } from '../../server/drivers/cursor/acp/task.mjs';
 import { DevinAcpRuntime } from '../../server/drivers/devin/acp/state.mjs';
 import { createDevinAcpTask } from '../../server/drivers/devin/acp/task.mjs';
 import { acpWaiting } from '../../server/drivers/shared/acp-elicitation.mjs';
-import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-apps.mjs';
-import { approveTask, createTask, refreshTask, startTask } from '../../server/integrations/ra-mcp/tasks.mjs';
+import { createNativeTaskRoutes } from '../../server/core/native-apps.mjs';
+import { approveTask, createTask, refreshTask, startTask } from '../../server/core/tasks.mjs';
 
 assert(path.basename(homedir()).startsWith('.test-'));
 const device = { id: 'fixture-owner' };

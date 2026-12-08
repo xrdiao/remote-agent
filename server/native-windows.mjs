@@ -4,15 +4,15 @@ import { watchChat } from './agent/updates.mjs';
 import { observeDesktopCompatibility } from './drivers/shared/desktop-compatibility.mjs';
 import { PAGE_SRC, helpersCall } from './page/build.mjs';
 import { editorRoots } from '../lib/files.mjs';
-import { bindOperation, withOperation } from './operations.mjs';
+import { bindOperation, withOperation } from './core/pwa.mjs';
 import { projectSessionIds, reconcileSessionCatalog, updateProjectWindowTargets } from './project-windows.mjs';
 import { desktopAgentIds } from './agents/definitions.mjs';
 import { cursorWindow, cursorSource as findCursorSource } from './drivers/cursor/window.mjs';
 import { devinWindow, devinSource as findDevinSource } from './drivers/devin/window.mjs';
 
 import { rememberSessionStatuses, sessionId } from '../lib/session-library.mjs';
-import { signalDispatchTerminal } from './agent/dispatch-capacity.mjs';
-import { isDesktopTaskApp, signalNativeTaskChange } from './agent/task-events.mjs';
+import { signalDispatchTerminal } from './core/driver.mjs';
+import { isDesktopTaskApp, signalNativeTaskChange } from './core/driver.mjs';
 
 const desktopWindows = { __proto__: null, cursor: cursorWindow, devin: devinWindow };
 // The page extract keeps the native turn on _nativeState for session status.

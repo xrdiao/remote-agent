@@ -1,4 +1,4 @@
-import { dispatchQueueChanged } from '../agent/dispatch-capacity.mjs';
+import { dispatchQueueChanged } from '../core/driver.mjs';
 
 export class FusionScheduler {
   constructor() {

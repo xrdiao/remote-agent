@@ -13,7 +13,7 @@ import { agyChat } from '../../server/drivers/agy/ui.mjs';
 import { createAcpWindowUi } from '../../server/drivers/shared/acp-window-ui.mjs';
 import { acpWaiting, answerAcpElicitation, observeAcpElicitation } from '../../server/drivers/shared/acp-elicitation.mjs';
 import { agentDefinitions } from '../../server/agents/definitions.mjs';
-import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-apps.mjs';
+import { createNativeTaskRoutes } from '../../server/core/native-apps.mjs';
 import { createAgyTaskAdapter } from '../../server/drivers/agy/task.mjs';
 import { createDevinAcpTask } from '../../server/drivers/devin/acp/task.mjs';
 import { createGrokTask } from '../../server/drivers/cursor/acp/task.mjs';

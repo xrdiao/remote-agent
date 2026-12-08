@@ -7,15 +7,15 @@ import { ConversationRef } from '../../session/binding.mjs';
 import { rememberSelection } from '../../../lib/auth.mjs';
 import { publishSessionChange } from '../../../lib/session-library.mjs';
 import { pendingUploads } from '../../../lib/uploads.mjs';
-import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
-import { currentOperation } from '../../operations.mjs';
+import { markSendSubmitted } from '../../core/pwa.mjs';
+import { currentOperation } from '../../core/pwa.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { AGY, agy, agyDirectory, agyToolCommand, rejectUnsupported } from './state.mjs';
 import { agyBinding, createAgyDriver } from './driver.mjs';
 import { historyAttachments } from './content.mjs';
 import { agyQueue } from './queue.mjs';
-import { withSessionMutation } from '../../session/mutation.mjs';
-import { assertNativeSessionUnclaimedByTask } from '../../session/task-ownership.mjs';
+import { withSessionMutation } from '../../core/driver.mjs';
+import { assertNativeSessionUnclaimedByTask } from '../../core/driver.mjs';
 import { DESKTOP, DESKTOP_WINDOW, agyDesktop, agyDesktopDriver, desktopBinding } from './desktop/runtime.mjs';
 import { agyDesktopExecutable } from './desktop/launcher.mjs';
 import { requireAgyFusionTools, toolNotReady } from './fusion-mcp.mjs';
@@ -191,10 +191,14 @@ async function sendDesktop(view, message) {
   operation?.expectReceipt();
   try {
     const turn = await withSessionMutation(binding, 'pwa', async () => {
+      const requestId = message.requestId || randomUUID();
       const { nativeResult } = await agyDesktopDriver.submission.send(binding, { mode: 'start', native: {
-        requestId: message.requestId || randomUUID(), text: String(message.text || ''),
+        requestId, text: String(message.text || ''),
         beforeSubmit: () => origin.assertCurrent(view),
-        authorizeCommit: () => { origin.assertCurrent(view); markSendSubmitted(); },
+        authorizeCommit: () => {
+          origin.assertCurrent(view);
+          markSendSubmitted({ threadId: binding.threadId, requestId });
+        },
       } });
       return nativeResult;
     });

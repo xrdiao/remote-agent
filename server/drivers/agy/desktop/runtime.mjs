@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { defineDriver, DRIVER_CONTRACT_VERSION, evidence } from '../../contract.mjs';
-import { dispatchQueueChanged, registerDispatchActivity } from '../../../agent/dispatch-capacity.mjs';
+import { dispatchQueueChanged, registerDispatchActivity } from '../../../core/driver.mjs';
 import { AGY, agyDirectory, unsupported, rejectUnsupported } from '../state.mjs';
 import { agyDesktopExecutable, desktopError } from './launcher.mjs';
 import { connectDesktopOwner, desktopSocket, launchDesktopOwner } from './owner.mjs';

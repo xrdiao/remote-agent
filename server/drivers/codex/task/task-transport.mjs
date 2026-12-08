@@ -1,6 +1,6 @@
 import { agentDefinitions, taskCatalogAgentIds as NAMES } from '../../../agents/definitions.mjs';
 import { executeAgentControl, assertSendMode, readAgentSetting, setAgentSetting } from '../../../agent/control.mjs';
-import { automaticSessionReason, rememberRoutingSettings, reusableSessionReason, routingEffort } from '../../../agent/task-routing.mjs';
+import { automaticSessionReason, rememberRoutingSettings, reusableSessionReason, routingEffort } from '../../../core/driver.mjs';
 import { fusionProject } from '../../../fusion/state.mjs';
 import { leaseWindow } from '../../../window-use.mjs';
 import { workspaceAllowsSession } from '../../../agent/task-workspace.mjs';

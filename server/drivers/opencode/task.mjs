@@ -13,7 +13,7 @@ import { isAbortedOpenCodeRequest } from './requests.mjs';
 import { isOpenCodeTaskCancellation } from './task-cancellation.mjs';
 import { preflightOpenCodeCreate, prepareOpenCodeTaskSettings, routingSettings,
   taskTarget } from './task-settings.mjs';
-import { automaticSessionReason, rememberRoutingSettings } from '../../agent/task-routing.mjs';
+import { automaticSessionReason, rememberRoutingSettings } from '../../core/driver.mjs';
 import { nativeDefaultApproval } from '../../agent/new-task-approval.mjs';
 import { normalizeOpenCodeQuestions } from './questions.mjs';
 import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';

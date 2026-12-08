@@ -9,9 +9,9 @@ import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { catalogActionDescriptions, dispatchCompact, eventToolDefinitions, forwardedToolDefinitions,
   hubToolDefinitions } from '../../server/integrations/ra-mcp/compact.mjs';
 import { dispatchHubFrame } from '../../server/integrations/ra-mcp/hub-adapter.mjs';
-import { REQUEST_BINDING_DIR, writeOperationRecord } from '../../server/integrations/ra-mcp/operation-archive.mjs';
-import { getStoredTask, taskOutputPreview } from '../../server/integrations/ra-mcp/tasks.mjs';
-import { runTool } from '../../server/integrations/ra-mcp/tools.mjs';
+import { REQUEST_BINDING_DIR, writeOperationRecord } from '../../server/core/operation-archive.mjs';
+import { getStoredTask, taskOutputPreview } from '../../server/core/tasks.mjs';
+import { runTool } from '../../server/core/operations.mjs';
 
 const home = os.homedir();
 assert.equal(home, process.env.RA_MCP_TEST_ROOT);

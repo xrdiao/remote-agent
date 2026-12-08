@@ -5,9 +5,9 @@ import { constants } from 'node:fs';
 import { computerId, computerName, readConfig } from '../../../lib/auth.mjs';
 import { taskAgentIds, taskSessionKey } from '../../agents/definitions.mjs';
 import { getFusionProvider } from '../../agents/registry.mjs';
-import { dispatchCapacity } from '../../agent/dispatch-capacity.mjs';
+import { dispatchCapacity } from '../../core/driver.mjs';
 import { overviewSnapshot } from '../../overview.mjs';
-import { discoverNativeApps } from './native-apps.mjs';
+import { discoverNativeApps } from '../../core/mcp.mjs';
 import { workspaceAllowsSession } from './workspace.mjs';
 
 import { readHardware } from './host-hardware.mjs';

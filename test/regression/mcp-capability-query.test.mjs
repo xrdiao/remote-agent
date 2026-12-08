@@ -7,7 +7,7 @@ import test from 'node:test';
 import { addDevice } from '../../lib/auth.mjs';
 import { agentDefinitions, taskCatalogAgentIds } from '../../server/agents/definitions.mjs';
 import { compatibilitySnapshot } from '../../server/drivers/compatibility.mjs';
-import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-apps.mjs';
+import { createNativeTaskRoutes } from '../../server/core/native-apps.mjs';
 import { createRemoteMcpServer } from '../../server/integrations/ra-mcp/server.mjs';
 
 const home = os.homedir();

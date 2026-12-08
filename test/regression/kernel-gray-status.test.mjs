@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import path from 'node:path';
-import { dispatchCapacity, registerDispatchActivity } from '../../server/agent/dispatch-capacity.mjs';
-import { listLedger, pathFor } from '../../server/kernel/ledger.mjs';
+import { dispatchCapacity, registerDispatchActivity } from '../../server/core/dispatch-capacity.mjs';
+import { listLedger, pathFor } from '../../server/core/ledger.mjs';
 import { data, device, home, id, seed } from './fixtures/kernel-daemon.mjs';
 
 test('live capacity reports current outstanding work instead of retaining old observations', t => {

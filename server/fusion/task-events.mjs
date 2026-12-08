@@ -1,4 +1,4 @@
-import { publishTaskEvent, taskEventId } from '../agent/task-events.mjs';
+import { publishTaskEvent, taskEventId } from '../core/driver.mjs';
 import { commitFusion } from './state.mjs';
 
 export function fusionStatusEvent(state, native) {

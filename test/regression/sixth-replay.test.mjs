@@ -129,18 +129,18 @@ registerHooks({ load(url, context, next) {
   return module;
 }});
 
-const { evidence, TaskAdapterError } = await import('../../server/integrations/ra-mcp/task-adapter.mjs');
+const { evidence, TaskAdapterError } = await import('../../server/core/native-task-adapter.mjs');
 const { fusionState } = await import('../../server/fusion/state.mjs');
 fusionState.initialize();
 const { addDevice } = await import('../../lib/auth.mjs');
 const { handleHubRequest } = await import('../../server/integrations/ra-mcp/hub-adapter.mjs');
 const { dispatchCompact } = await import('../../server/integrations/ra-mcp/compact.mjs');
-const { runTool } = await import('../../server/integrations/ra-mcp/tools.mjs');
+const { runTool } = await import('../../server/core/operations.mjs');
 const { getAgent } = await import('../../server/agents/registry.mjs');
-const { taskEventId } = await import('../../server/integrations/ra-mcp/task-outbox.mjs');
-const { pendingOutboundEvents, recordOutboundDelivery } = await import('../../server/integrations/ra-mcp/tasks.mjs');
-const { signalNativeTaskChange } = await import('../../server/agent/task-events.mjs');
-const { dispatchCapacity, otherDispatchHolder, reconcileDispatchClaims, registerDispatchActivity, watchDispatchOccupancy } = await import('../../server/agent/dispatch-capacity.mjs');
+const { taskEventId } = await import('../../server/core/task-outbox.mjs');
+const { pendingOutboundEvents, recordOutboundDelivery } = await import('../../server/core/tasks.mjs');
+const { signalNativeTaskChange } = await import('../../server/core/task-events.mjs');
+const { dispatchCapacity, otherDispatchHolder, reconcileDispatchClaims, registerDispatchActivity, watchDispatchOccupancy } = await import('../../server/core/dispatch-capacity.mjs');
 
 const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'der', type: 'spki' });
 const device = addDevice('Isolated fixture', { publicKey: key.toString('base64url') }).device;

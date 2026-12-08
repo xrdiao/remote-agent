@@ -11,7 +11,7 @@ import os from 'node:os';
 import { AgyClient, agyError } from './client.mjs';
 import { timing } from '../../task-timing.mjs';
 import { diagnosticEvent } from '../../agent/task-diagnostics.mjs';
-import { registerDispatchActivity } from '../../agent/dispatch-capacity.mjs';
+import { registerDispatchActivity } from '../../core/driver.mjs';
 
 export const AGY = 'agy';
 export const AGY_TRANSPORT = 'agy:acp';

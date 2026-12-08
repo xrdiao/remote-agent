@@ -163,17 +163,17 @@ registerHooks({ load(url, context, next) {
 const { addDevice } = await import('../../lib/auth.mjs');
 const { fusionState } = await import('../../server/fusion/state.mjs');
 const { compactDefinitions, dispatchCompact } = await import('../../server/integrations/ra-mcp/compact.mjs');
-const { readOperationRecord } = await import('../../server/integrations/ra-mcp/operation-archive.mjs');
-const { initializeDurableTaskDispatch, runTool } = await import('../../server/integrations/ra-mcp/tools.mjs');
+const { readOperationRecord } = await import('../../server/core/operation-archive.mjs');
+const { initializeDurableTaskDispatch, runTool } = await import('../../server/core/operations.mjs');
 const { AGENT_REGISTRY, getFusionProvider } = await import('../../server/agents/registry.mjs');
-const { discoverNativeApps } = await import('../../server/integrations/ra-mcp/native-apps.mjs');
+const { discoverNativeApps } = await import('../../server/core/native-apps.mjs');
 const { listWindows } = await import('../../server/windows.mjs');
 const { Session } = await import('../../server/session.mjs');
-const { connectNativeTaskSignals } = await import('../../server/agent/native-task-signals.mjs');
+const { connectNativeTaskSignals } = await import('../../server/core/native-task-signals.mjs');
 const { codexBackend } = await import('../../server/drivers/codex/app-server/state.mjs');
 const { openCode } = await import('../../server/drivers/opencode/state.mjs');
-const { pendingOutboundEvents, getStoredTask } = await import('../../server/integrations/ra-mcp/tasks.mjs');
-const { dispatchCapacity } = await import('../../server/agent/dispatch-capacity.mjs');
+const { pendingOutboundEvents, getStoredTask } = await import('../../server/core/tasks.mjs');
+const { dispatchCapacity } = await import('../../server/core/dispatch-capacity.mjs');
 fusionState.initialize();
 const stopSignals = connectNativeTaskSignals(codexBackend, openCode);
 test.after(() => stopSignals());
@@ -845,7 +845,7 @@ run('Claude exits without a result and the original task releases its seat', asy
   const query = queries.at(-1);
   await wait(() => readTask(receipt.task_id), row => row.state === 'RUNNING');
   query.close();
-  const { reconcileDispatchClaims } = await import('../../server/agent/dispatch-capacity.mjs');
+  const { reconcileDispatchClaims } = await import('../../server/core/dispatch-capacity.mjs');
   await wait(async () => {
     await reconcileDispatchClaims({ app: 'claude', occupancy: true });
     return (await call('read', 'list_tasks', { app: 'claude', detail: true })).receipt;

@@ -1,13 +1,13 @@
 import { sharesFusionMainCapacity } from '../agents/definitions.mjs';
 import { nativeConversationKey, sameNativeConversation } from '../session/identity.mjs';
-import { dispatchQueueChanged, registerDispatchActivity } from '../agent/dispatch-capacity.mjs';
-import { assertNativeSessionUnclaimedByTask } from '../session/task-ownership.mjs';
+import { dispatchQueueChanged, registerDispatchActivity } from '../core/driver.mjs';
+import { assertNativeSessionUnclaimedByTask } from '../core/driver.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { computerId } from '../../lib/auth.mjs';
 import { normPath, pathKey, localFilePath } from '../../lib/platform.mjs';
-import { FusionStore } from './store.mjs';
+import { FusionStore } from '../core/clients.mjs';
 
 export const FUSION_ACTIVE = ['running', 'waiting', 'recovering', 'stopping'];
 export const NATIVE_UNSETTLED = ['preparing', 'submitting', 'running', 'unknown', 'stopping'];

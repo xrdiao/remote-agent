@@ -4,12 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { startDispatchRecovery } from '../../../server/agent/dispatch-capacity.mjs';
+import { startDispatchRecovery } from '../../../server/core/dispatch-capacity.mjs';
 import { openCode } from '../../../server/drivers/opencode/state.mjs';
 import { FusionRunner, FusionRuntime } from '../../../server/fusion/runner.mjs';
 import { FusionState, fusionState, fusionProject, newFusionRun, newFusionAttempt } from '../../../server/fusion/state.mjs';
-import { FusionStore } from '../../../server/fusion/store.mjs';
-import { createTask, getStoredTask, startTask, watchQueuedTaskDispatch } from '../../../server/integrations/ra-mcp/tasks.mjs';
+import { FusionStore } from '../../../server/core/fusion-store.mjs';
+import { createTask, getStoredTask, startTask, watchQueuedTaskDispatch } from '../../../server/core/tasks.mjs';
 
 const home = os.homedir();
 assert.equal(home, process.env.RA_MCP_TEST_ROOT);

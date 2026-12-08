@@ -1,7 +1,7 @@
 import { timing } from '../../task-timing.mjs';
 import { ConversationRef } from '../../session/binding.mjs';
 import { PAGE_SRC } from '../../page/build.mjs';
-import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
+import { markSendSubmitted } from '../../core/pwa.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { normalizeReceiptText, withoutAttachmentLabels } from '../../../lib/shared-rules.mjs';
 

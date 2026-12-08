@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { peerNativeAction } from './native-agent.mjs';
+import { peerNativeAction } from '../core/peer.mjs';
 import { computerId, computerName, DATA_DIR } from '../../lib/auth.mjs';
 import { previewImageTypes } from '../../lib/shared-rules.mjs';
 import { readTextPreview, writeTextFile } from '../../lib/files.mjs';

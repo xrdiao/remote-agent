@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createPersistentPromptQueue } from '../../server/drivers/shared/persistent-prompt-queue.mjs';
-import { dispatchCapacity, registerDispatchWaiters } from '../../server/agent/dispatch-capacity.mjs';
+import { dispatchCapacity, registerDispatchWaiters } from '../../server/core/dispatch-capacity.mjs';
 import { grokQueue } from '../../server/drivers/cursor/acp/queue.mjs';
 import { devinAcpQueue } from '../../server/drivers/devin/acp/queue.mjs';
 import { agyQueue } from '../../server/drivers/agy/queue.mjs';
@@ -138,7 +138,7 @@ test('Grok ACP holder identifies the backend transport used for session deduplic
   const queue = queueFixture(app, source, path.join(root, 'transport.json'), runtime);
   const stopQueue = queue.start();
   // The collector's second record is a duplicate view of this native ACP session.
-  const { registerDispatchActivity, otherDispatchHolder } = await import('../../server/agent/dispatch-capacity.mjs');
+  const { registerDispatchActivity, otherDispatchHolder } = await import('../../server/core/dispatch-capacity.mjs');
   try {
     const exact = otherDispatchHolder(binding);
     registerDispatchActivity('mcp', () => [{ ...binding, id: 'same-session-view', nativeObservedAt: Date.now() }]);
@@ -196,7 +196,7 @@ test('waiter lookup isolates an inaccessible source so ready siblings can be adm
   });
   const unregisterGood = registerDispatchWaiters(source, () => [{ id: 'known', order: 1 }]);
   try {
-    const { nextDispatchWaiter } = await import('../../server/agent/dispatch-capacity.mjs');
+    const { nextDispatchWaiter } = await import('../../server/core/dispatch-capacity.mjs');
     let observed;
     try { observed = nextDispatchWaiter(app); } catch (error) { observed = { error: error.code }; }
     t.diagnostic(JSON.stringify({ observed }));

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { activeTasksForProcess } from '../../server/core/maintenance.mjs';
+export { readActiveTasks } from '../../server/core/maintenance.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -12,7 +14,6 @@ const self = fileURLToPath(import.meta.url);
 const hex = /^[a-f0-9]{64}$/;
 const revision = /^[a-f0-9]{40,64}$/;
 const version = /^v\d+$/;
-const active = new Set(['STARTING', 'CREATED', 'SUBMITTING', 'ACKNOWLEDGED', 'RUNNING', 'WAITING']);
 const checks = 'syntax,imports,page-exports,protocol,app-shell,arch';
 const say = (...parts) => console.log(new Date().toISOString(), ...parts);
 const insist = (condition, message) => { if (!condition) throw Error(message); };
@@ -70,22 +71,6 @@ function serves(port, wanted) {
     const script = command('curl', ['-fsS', '--noproxy', '*', '--max-time', '5', 'http://127.0.0.1:' + port + '/js/core.js']);
     return /\bAPP_VERSION\s*=\s*['"](v\d+)['"]/.exec(script)?.[1] === wanted;
   } catch { return false; }
-}
-
-export function readActiveTasks(directory) {
-  return fs.readdirSync(directory).filter(name => /^[a-f0-9-]{36}\.json$/.test(name)).flatMap(name => {
-    const task = JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'));
-    insist(typeof task.state === 'string' && task.task_id === name.slice(0, -5), 'invalid ledger row');
-    return active.has(task.state) ? [{ task_id: task.task_id, state: task.state }] : [];
-  });
-}
-
-function ledgerFor(pid, home) {
-  const environment = fs.readFileSync('/proc/' + pid + '/environ', 'utf8');
-  const override = environment.split('\0').find(entry => entry.startsWith('RA_MCP_TASKS_DIR='));
-  const dir = override ? override.slice('RA_MCP_TASKS_DIR='.length) : path.join(home, '.agent-remote/ra-mcp-tasks-v1');
-  insist(absolute(dir), 'relay ledger directory must be absolute');
-  return dir;
 }
 
 async function restart(config) {
@@ -158,7 +143,7 @@ function backup(config, runDir, home) {
 
 export async function switchRelease(config, runDir, platform = {}, signal = new AbortController().signal) {
   const { home = os.homedir(), show = showService, versionAt = serves, restartService = restart,
-    requireIdle = pid => readActiveTasks(ledgerFor(pid, home)), acceptance = verifyAcceptance } = platform;
+    requireIdle = pid => activeTasksForProcess(pid, home), acceptance = verifyAcceptance } = platform;
   const git = (...args) => command('git', args, { cwd: config.worktree });
   const fingerprint = async () => (await sourceFingerprint(config.worktree)).diffSha256;
   const getHead = () => git('rev-parse', 'HEAD').trim();

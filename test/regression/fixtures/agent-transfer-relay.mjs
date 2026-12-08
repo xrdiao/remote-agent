@@ -97,14 +97,14 @@ const handlers = {
     if (!lite) {
       const { fusionState } = await import('../../../server/fusion/state.mjs');
       fusionState.initialize();
-      const { initializeDurableTaskDispatch } = await import('../../../server/integrations/ra-mcp/tools.mjs');
+      const { initializeDurableTaskDispatch } = await import('../../../server/core/operations.mjs');
       guardDispatch?.();
       guardDispatch = initializeDurableTaskDispatch(receiptMcp.auth.canDispatch);
     }
     return { origin, token };
   },
   async stagedCancelFixture() {
-    const { createTask } = await import('../../../server/integrations/ra-mcp/tasks.mjs');
+    const { createTask } = await import('../../../server/core/tasks.mjs');
     const create = owner => createTask(owner, { app: 'opencode', project_path: path.join(home, 'workspace'),
       prompt: 'Isolated staged cancellation task' }).task_id;
     return { task: create(receiptDevice), sibling: create(receiptDevice), foreign: create(device) };

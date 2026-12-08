@@ -11,10 +11,11 @@ const task = (n, extra = {}) => ({ task_id: id(n), device, project: home, app: '
 let server;
 
 test('one daemon serves HTTP and denies a second writer for the same state directory', async t => {
-  const first = launch(t, await portOnLoopback());
+  const isolated = fs.mkdtempSync(path.join(home, 'single-writer-'));
+  const first = launch(t, await portOnLoopback(), { root: isolated });
   await first.ready();
   assert.deepEqual((await first.http('/url.json')).body, { self: true });
-  const duplicate = launch(t, await portOnLoopback(), { credentials: false });
+  const duplicate = launch(t, await portOnLoopback(), { credentials: false, root: isolated });
   const [code] = await duplicate.exited;
   assert.notEqual(code, 0);
   assert.match(duplicate.log(), /kernel_data_directory_already_in_use/);

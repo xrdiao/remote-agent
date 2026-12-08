@@ -8,7 +8,7 @@ import { claudeSdkCompatibility } from '../../server/drivers/claude/compatibilit
 import { CodexClient } from '../../server/drivers/codex/app-server/client.mjs';
 import { OpenCodeClient } from '../../server/drivers/opencode/client.mjs';
 import { compatibilityReport, compatibilitySnapshot, nativeVersion, warnCompatibility } from '../../server/drivers/compatibility.mjs';
-import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-apps.mjs';
+import { createNativeTaskRoutes } from '../../server/core/native-apps.mjs';
 
 const load = name => readFile(new URL('../../server/drivers/' + name, import.meta.url), 'utf8');
 const fragments = await Promise.all(['cursor/page/compatibility.js', 'devin/page/compatibility.js',

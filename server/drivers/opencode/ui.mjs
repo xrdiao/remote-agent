@@ -13,11 +13,11 @@ import { safeHomePath, projectList, createProjectFolder } from '../../agent/proj
 import { rememberSelection } from '../../../lib/auth.mjs';
 import { resolveLocal, writeTextFile } from '../../../lib/files.mjs';
 import { rememberSessionMessage, rememberSessionStatuses } from '../../../lib/session-library.mjs';
-import { currentOperation, withOperation } from '../../operations.mjs';
+import { currentOperation, withOperation } from '../../core/pwa.mjs';
 import { createMessageID } from './client.mjs';
 import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../../lib/uploads.mjs';
 import { watchChatUpdates } from '../../agent/updates.mjs';
-import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
+import { markSendSubmitted } from '../../core/pwa.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { SourceRef, projectWritablePath } from '../../session/source-ref.mjs';
 import { normalizeOpenCodeQuestions, validateOpenCodeAnswers } from './questions.mjs';
@@ -236,11 +236,11 @@ const routes = {
     origin.assertCurrent(this);
     const binding = await ensureSession(this);
     binding.assertCurrent(this);
-    markSendSubmitted();
     this.draftEpoch = m.draftEpoch || this.draftEpoch;
     const { threadId: threadID, key: selectedScope } = binding;
     const messageID = createMessageID();
     const compact = command === COMPACT;
+    markSendSubmitted({ threadId: threadID, project: directory, requestId: m.requestId, messageId: compact ? undefined : messageID });
     if (!compact) diagnosticEvent('baseline', {
       reason: 'native_reservation_id', thread_id: threadID, expected_message_id: messageID,
     });

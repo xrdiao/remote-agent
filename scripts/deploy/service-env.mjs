@@ -35,7 +35,7 @@ export function serviceLaunch(kind, config, args = [], parent = process.env) {
   if (kind === 'kernel') {
     if (args.some(arg => arg !== '--tunnel') || args.length > 1 || Object.hasOwn(config, 'executable') || Object.hasOwn(config, 'port'))
       throw Error('invalid kernel launch configuration');
-    return { executable: process.execPath, argv: [process.execPath, 'server/kernel/index.mjs', ...args],
+    return { executable: process.execPath, argv: [process.execPath, 'server/daemon.mjs', ...args],
       env: { HOST: '127.0.0.1', PORT: '3939', ...env } };
   }
   const { executable, port = 4096 } = config;

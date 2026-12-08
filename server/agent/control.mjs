@@ -5,7 +5,7 @@ import { manageOverviewSession } from '../overview-actions.mjs';
 import { ConversationRef, isBackendBinding } from '../session/binding.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
 import { helpersCall } from '../page/build.mjs';
-import { rememberRoutingSettings } from './task-routing.mjs';
+import { rememberRoutingSettings } from '../core/driver.mjs';
 import { nativeSettingChoice, nativeSettingValue } from './setting-feedback.mjs';
 
 // Shared by phone Session dispatch and structured clients. Selection, ownership,

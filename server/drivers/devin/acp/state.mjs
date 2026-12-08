@@ -9,7 +9,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { timing } from '../../../task-timing.mjs';
 import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
-import { dispatchQueueChanged, registerDispatchActivity } from '../../../agent/dispatch-capacity.mjs';
+import { dispatchQueueChanged, registerDispatchActivity } from '../../../core/driver.mjs';
 import { acpPreflightError, acpWireId, acpWireKey } from '../../shared/acp-stdio-client.mjs';
 import { DEVIN_ACP, DEVIN_ACP_WINDOW, DevinAcpClient, acpError, nativeId } from './client.mjs';
 

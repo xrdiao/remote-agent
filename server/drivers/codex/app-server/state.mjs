@@ -10,16 +10,16 @@ import { CodexClient } from './client.mjs';
 import { asyncQuestionAnswer, asyncQuestionIdentity, latestAsyncQuestion, mergeAgentQuestion, preserveAsyncQuestions,
   rpcQuestionActions, rpcQuestionAnswer, rpcQuestionFields } from './questions.mjs';
 import { codexDirectoryRow, codexPages, listCodexDirectory, readCodexHistory } from './directory.mjs';
-import { assertCodexTaskApprovalOwner } from '../../../session/task-ownership.mjs';
+import { assertCodexTaskApprovalOwner } from '../../../core/driver.mjs';
 import { DATA_DIR } from '../../../../lib/auth.mjs';
 import { observeSessionTitle, rememberSessionMessage, syncLibrarySessions } from '../../../../lib/session-library.mjs';
 import { cdpRead, pollUntil } from '../../../cdp.mjs';
-import { withOperation } from '../../../operations.mjs';
+import { withOperation } from '../../../core/pwa.mjs';
 import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
 import { elicitationFields, elicitationForm } from '../../../../lib/shared-rules.mjs';
 import { codexFileDiff } from '../../../../lib/codex-diff.mjs';
 import { chatImageReaders } from '../../../page/chat-image-sources.mjs';
-import { dispatchCapacity, dispatchQueueChanged, registerDispatchActivity } from '../../../agent/dispatch-capacity.mjs';
+import { dispatchCapacity, dispatchQueueChanged, registerDispatchActivity } from '../../../core/driver.mjs';
 
 export const CODEX_BACKEND = 'backend';
 const turnRequests = Object.freeze({ start: 'turn/start', steer: 'turn/steer', queue: 'thread/queue/add' });

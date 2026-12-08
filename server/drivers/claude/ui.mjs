@@ -12,8 +12,8 @@ import { resolveLocal, writeTextFile } from '../../../lib/files.mjs';
 import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../../lib/uploads.mjs';
 import { publishSessionChange, rememberSessionMessage, rememberSessionStatuses, removeLibrarySession } from '../../../lib/session-library.mjs';
 import { cdpRead, awaitCdpRead } from '../../cdp.mjs';
-import { currentOperation, withOperation } from '../../operations.mjs';
-import { markSendSubmitted } from '../../ws/send-lifecycle.mjs';
+import { currentOperation, withOperation } from '../../core/pwa.mjs';
+import { markSendSubmitted } from '../../core/pwa.mjs';
 import { diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { watchChatUpdates } from '../../agent/updates.mjs';
 import { beginNativeAppend, claudeAppendNotices,
@@ -303,10 +303,10 @@ const routes = {
       await claudeDriver.session.readSession(ref);
       signal?.throwIfAborted();
       origin.assertCurrent(this);
+      markSendSubmitted({ threadId: origin.threadId, project: origin.windowId, requestId: m.requestId });
       const { nativeResult: row } = await claudeDriver.submission.send(ref, {
         mode: 'queue', native: { id: m.requestId, text: prompt },
       });
-      markSendSubmitted();
       this.emit({ t: 'sent', requestId: m.requestId, sel: origin.key, draft: m.draft, queueId: row.id,
         queued: row.state === 'QUEUED', pending: row.state === 'UNKNOWN' || row.state === 'SUBMITTING',
         ...(row.native_message_id && { messageId: row.native_message_id }), message: '已加入 RA 队列，下一轮发送' });
@@ -333,8 +333,8 @@ const routes = {
           beforeSubmit: original => {
             signal?.throwIfAborted();
             origin.assertCurrent(this);
+            markSendSubmitted({ threadId: origin.threadId, project: origin.windowId, requestId: id });
             beginNativeAppend(ref, id, original, prompt);
-            markSendSubmitted();
           },
           update: result => {
             const row = updateNativeAppend(ref, id, result);
@@ -387,7 +387,7 @@ const routes = {
         beforeSubmit: () => {
           signal?.throwIfAborted();
           origin.assertCurrent(this);
-          markSendSubmitted();
+          markSendSubmitted({ threadId: id, project: origin.windowId, requestId: m.requestId || messageId, messageId, method: 'query' });
           diagnosticEvent('submit', { reason: 'native_write_started', thread_id: id, method: 'query',
             expected_message_id: messageId, native_request_id: m.requestId || messageId });
           if (!created) return;

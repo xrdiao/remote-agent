@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { registerHooks } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,7 +19,7 @@ const writes = path.join(root, 'native-writes');
 const cancelWrites = path.join(root, 'native-cancel-writes');
 const candidate = process.env.CANDIDATE;
 const moduleURL = name => pathToFileURL(path.join(candidate, 'server', name)).href;
-const tasksURL = moduleURL('integrations/ra-mcp/tasks.mjs');
+const tasksURL = moduleURL('core/tasks.mjs');
 const fixture = Symbol.for('ra.regression.startup.native');
 const device = { id: 'recovery-device' };
 const intent = { device: device.id, client: 'durable-client' };
@@ -57,9 +58,12 @@ async function child(mode) {
   } });
 
   const tasks = await import(tasksURL);
+  const { startCoreDatabase } = await import(moduleURL('core/import-legacy.mjs'));
+  const database = startCoreDatabase(path.join(root, '.agent-remote'));
+  process.once('exit', () => database.close());
   const { fusionState } = await import(moduleURL('fusion/state.mjs'));
   fusionState.initialize();
-  const capacity = await import(moduleURL('agent/dispatch-capacity.mjs'));
+  const capacity = await import(moduleURL('core/dispatch-capacity.mjs'));
   const id = row => row.task_id;
   const state = taskId => tasks.getStoredTask(device, taskId);
   const send = (row, _approval, _commit, beforeSubmit) => {
@@ -216,11 +220,14 @@ else test('SIGKILL preserves original IDs and recovers send, running, waiting, c
     assert.deepEqual(await once(old, 'exit', { signal: AbortSignal.timeout(4000) }), [null, 'SIGKILL']);
     assert.deepEqual(fences, new Set(['preflight', 'sending', 'sending_without_proof', 'cancel_sent']));
     const rows = read(ledger);
-    const disk = id => read(path.join(root, '.agent-remote', 'ra-mcp-tasks-v1', id + '.json'));
+    const database = new DatabaseSync(path.join(root, '.agent-remote', 'core.sqlite'), { readOnly: true });
+    const statement = database.prepare('SELECT payload FROM tasks WHERE id = ?');
+    const disk = id => JSON.parse(statement.get(id).payload);
     assert.equal(disk(rows.sending).dispatch_boundary.phase, 'submitting');
     assert.equal(disk(rows.preflight).dispatch_boundary.phase, 'submit_preflight');
     assert.equal(disk(rows.cancel_sent_without_reply).cancel_operation_id, rows.cancelInFlightOperation);
     const deadline = Math.max(...[rows.cancelled, rows.cancel_unverified, rows.cancel_sent_without_reply].map(id => disk(id).cancel_deadline_at));
+    database.close();
     await delay(Math.max(0, deadline - Date.now()) + 10);
     const next = launch('recover');
     try { assert.deepEqual(await once(next, 'exit', { signal: AbortSignal.timeout(4000) }), [0, null]); }

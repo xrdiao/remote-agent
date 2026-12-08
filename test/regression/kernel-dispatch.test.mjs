@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import path from 'node:path';
-import { dispatchCapacity, registerDispatchActivity, registerDispatchWaiters } from '../../server/agent/dispatch-capacity.mjs';
-import { coordinateDispatchSeat, dispatchAdmission } from '../../server/kernel/dispatch.mjs';
+import { dispatchCapacity, registerDispatchActivity, registerDispatchWaiters } from '../../server/core/dispatch-capacity.mjs';
+import { coordinateDispatchSeat, dispatchAdmission } from '../../server/core/dispatch.mjs';
 import { data, device, home, id, seed } from './fixtures/kernel-daemon.mjs';
 
 const app = 'opencode';

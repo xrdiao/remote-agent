@@ -4,7 +4,7 @@ import { localFilePath, pathKey } from '../../../lib/platform.mjs';
 import { OpenCodeClient, readEvents } from './client.mjs';
 import { replyOpenCodeRequest } from './native-operations.mjs';
 import { cdpRead } from '../../cdp.mjs';
-import { withOperation } from '../../operations.mjs';
+import { withOperation } from '../../core/pwa.mjs';
 import { invalidateSelection, readState, saveState } from '../../../lib/auth.mjs';
 import { rememberSessionMessage } from '../../../lib/session-library.mjs';
 import { isAbortedOpenCodeRequest } from './requests.mjs';

@@ -27,7 +27,7 @@ const { hubKeyPair, hubPacket } = await import('../../server/hub/protocol.mjs');
 const { createHubRouter } = await import('../../server/hub/router.mjs');
 const { openHubStore } = await import('../../server/hub/storage.mjs');
 const { dispatchCompact } = await import('../../server/integrations/ra-mcp/compact.mjs');
-const { initializeDurableTaskDispatch } = await import('../../server/integrations/ra-mcp/tools.mjs');
+const { initializeDurableTaskDispatch } = await import('../../server/core/operations.mjs');
 
 const value = packet => JSON.parse(packet.content[0].text);
 const read = (computer_id = B) => ({ computer_id, tool: 'ra_read', action: 'list_devices' });

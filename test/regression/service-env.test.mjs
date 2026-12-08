@@ -12,7 +12,7 @@ import { serviceLaunch } from '../../scripts/deploy/service-env.mjs';
 test('service environment contains only explicitly allowed values and local desktop session metadata', () => {
   const launch = serviceLaunch('kernel', { environment: { RA_MCP_TASKS_DIR: '/fixture/tasks', PORT: '3949' } },
     ['--tunnel'], { DISPLAY: ':0', SSH_AUTH_SOCK: '/private/agent', NODE_OPTIONS: '--inspect', OPENAI_API_KEY: 'secret' });
-  assert.deepEqual(launch.argv.slice(1), ['server/kernel/index.mjs', '--tunnel']);
+  assert.deepEqual(launch.argv.slice(1), ['server/daemon.mjs', '--tunnel']);
   assert.equal(launch.env.HOST, '127.0.0.1');
   assert.equal(launch.env.PORT, '3949');
   assert.equal(launch.env.DISPLAY, ':0');

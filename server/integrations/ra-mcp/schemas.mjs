@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { agentDefinitions, hasTaskAddress, isWindowlessTask, taskAddressCapability, taskAgentIds, taskSendModes, taskTransports } from '../../agents/definitions.mjs';
-import { taskStates } from './task-state.mjs';
+import { taskStates } from '../../core/protocol.mjs';
 import { mcpPhoneSchemas, phoneTools, validateMcpPhoneArgs } from '../../phone/agent.mjs';
 import { NEW_TASK_APPROVAL_MODES } from '../../agent/new-task-approval.mjs';
 

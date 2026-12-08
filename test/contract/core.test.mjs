@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const override = process.env.RA_CONTRACT_ADAPTER;
+const { createFixture } = await import(override ? pathToFileURL(resolve(override)).href : './js-fixture.mjs');
+let fixture;
+before(async () => { fixture = await createFixture(); });
+after(async () => { await fixture?.close(); });
+const call = (...args) => fixture.call(...args);
+
+test('negotiates the supported version and rejects an unsupported version', async () => {
+  const hello = await call('hello');
+  assert.equal(hello.selected_version, 1);
+  assert.match(hello.boot_generation, /^[0-9a-f-]{36}$/);
+  await assert.rejects(call('hello', { supported_versions: [22] }), /unsupported_schema_version/);
+});
+
+test('cancels a queued task and returns the same receipt for the same request key', async () => {
+  const task_id = fixture.tasks.queued, client_request_id = 'contract-cancel';
+  assert.equal((await call('get_task', { task_id })).task.state, 'QUEUED');
+  const first = await call('cancel_task', { task_id, client_request_id });
+  assert.equal(first.task.state, 'CANCELLED');
+  const again = await call('cancel_task', { task_id, client_request_id });
+  assert.equal(again.operation.operation_id, first.operation.operation_id);
+  await assert.rejects(call('cancel_task', { task_id: fixture.tasks.other, client_request_id }), /operation_id_conflict/);
+  const original = await call('operation_status', { action: 'cancel_task', client_request_id });
+  assert.equal(original.operation.operation_id, first.operation.operation_id);
+  assert.equal(original.current_task.state, 'CANCELLED');
+});
+
+test('projects old UNKNOWN without granting a retry or making the archived record hot', async () => {
+  const task_id = fixture.tasks.unknown;
+  const original = (await call('get_task', { task_id })).task;
+  assert.equal(original.state, 'UNCONFIRMED');
+  assert.equal(original.legacy.state, 'UNKNOWN');
+  const archived = (await call('get_task', { task_id: fixture.tasks.archived })).task;
+  assert.equal(archived.state, 'UNCONFIRMED');
+  assert.equal(archived.archived, true);
+  const page = await call('list_tasks', { state: 'UNCONFIRMED' });
+  assert.deepEqual(page.tasks.map(row => row.task_id), [task_id]);
+  const retry = await call('retry_task', { task_id, client_request_id: 'retry-unknown' });
+  assert.equal(retry.operation.state, 'FAILED');
+  assert.equal(retry.task, undefined);
+  assert.equal((await call('get_task', { task_id })).task.state, 'UNCONFIRMED');
+});
+
+test('accounts for each source once and follows source revision', async () => {
+  const app = 'opencode';
+  const report = { app, source: 'contract-fixture', source_generation: 'first', revision: 1, observed_at: Date.now(),
+    holders: [{ id: 'reported-holder', thread_id: 'reported-thread', reserved: true, status: 'RUNNING' }], waiters: [], complete: true };
+  assert.equal((await call('capacity_report', report)).recorded, true);
+  assert.equal((await call('capacity_report', report)).recorded, false);
+  assert.equal((await call('capacity_snapshot', { app })).capacity[0].inUse, 1);
+  assert.equal((await call('capacity_report', { ...report, revision: 2, holders: [] })).recorded, true);
+});
+
+test('only one of simultaneous PWA and MCP reservations can hold the same native session', async () => {
+  const request = { app: 'opencode', action: 'reserve', source: 'contract-fixture',
+    native_ref: { thread_id: 'one-native-session', project_path: fixture.project } };
+  const names = ['pwa', 'mcp'];
+  const answers = await Promise.all(names.map(name => call('dispatch_claim', { ...request,
+    waiter_id: 'waiter-' + name, client_request_id: 'claim-' + name }, name)));
+  assert.equal(answers.filter(row => row.admitted).length, 1);
+  const chosen = answers.findIndex(row => row.admitted);
+  assert.equal((await call('dispatch_claim', { app: request.app, source: request.source, action: 'release',
+    client_request_id: 'release-original', claim_id: answers[chosen].claim_id }, names[chosen])).admitted, true);
+});
+
+test('retains separate native interaction observations and deduplicates by their exact ID', async () => {
+  const original = { operation_id: fixture.operations.driver, task_id: fixture.tasks.driver, attempt_id: 'original-attempt' };
+  for (const observation_id of ['permission-one', 'permission-two']) {
+    const reply = await call('driver_report', { ...original, observation_id }, 'driver');
+    assert.deepEqual(reply, { observation_id, recorded: true, duplicate: false });
+  }
+  const replay = await call('driver_report', { ...original, observation_id: 'permission-one' }, 'driver');
+  assert.equal(replay.duplicate, true);
+  await assert.rejects(call('driver_report', { ...original, attempt_id: 'other-attempt', observation_id: 'wrong' }, 'driver'), /identity/);
+});
+
+test('restart changes boot generation and resolves the original dispatch without another native call', async () => {
+  const original = { operation_id: fixture.operations.driver, task_id: fixture.tasks.driver, attempt_id: 'original-attempt' };
+  const hello = await call('hello');
+  const send = await call('driver_execute', original, 'driver');
+  await fixture.restart();
+  assert.notEqual((await call('hello')).boot_generation, hello.boot_generation);
+  const readback = await call('driver_execute', original, 'driver');
+  assert.deepEqual(readback, send);
+  assert.equal(readback.executions, 1);
+});
+
+test('imports legacy data with stable outbox event IDs and keeps its source bytes', async () => {
+  const first = await call('event_read', { task_id: fixture.tasks.driver });
+  assert.equal(first.events.length, 1);
+  assert.equal(first.events[0].name, 'task.completed');
+  const live = await call('event_read', { task_id: fixture.tasks.driver, cursor: first.cursor });
+  assert.deepEqual(live.events, []);
+  const reset = await call('event_read', { task_id: fixture.tasks.driver, cursor: 'obsolete:0' });
+  assert.equal(reset.cursor_reset, true);
+  assert.equal(reset.snapshot[0].event_id, first.events[0].event_id);
+  assert.equal(await fixture.legacyUnchanged(), true);
+});

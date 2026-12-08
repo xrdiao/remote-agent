@@ -83,6 +83,15 @@ export function createClaudeTaskAdapter(definition, {
   const taskIds = (request, context) => {
     const task = request.task;
     const boundary = task?.dispatch_boundary;
+    if (task?.execution_source === 'pwa') {
+      // The SDK's PWA turn remains directly controllable from the original UI.
+      // The core correlates it through the exact fenced message, not the UI ID.
+      const messageId = task.native_message_id || boundary?.message_id;
+      const exact = boundary?.phase === 'submitting' && boundary.method === 'query'
+        && boundary.thread_id === task.thread_id && messageId === boundary.message_id
+        && boundary.request_id === task.native_request_id;
+      return exact ? { messageId, requestId: task.native_request_id } : {};
+    }
     const exactBoundary = boundary?.phase === 'submitting' && boundary.method === 'query'
       && boundary.request_id === task?.task_id && boundary.thread_id === task?.thread_id;
     const messageId = task?.native_message_id || (exactBoundary ? boundary.message_id : request.args?.native_message_id);

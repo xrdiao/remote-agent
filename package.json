@@ -3,13 +3,13 @@
   "version": "1.0.0",
   "description": "Remote Agent: use Cursor and Devin on this computer from your phone. Free and self-hosted.",
   "type": "module",
-  "main": "server/kernel/index.mjs",
+  "main": "server/daemon.mjs",
   "scripts": {
     "postinstall": "node scripts/postinstall-check.mjs",
     "setup": "node cli/setup.mjs",
-    "start": "node server/kernel/index.mjs",
+    "start": "node server/daemon.mjs",
     "start:linux-lite": "node server/linux-lite.mjs",
-    "public": "node server/kernel/index.mjs --tunnel",
+    "public": "node server/daemon.mjs --tunnel",
     "pair": "node cli/devices.mjs pair",
     "devices": "node cli/devices.mjs",
     "peer": "node cli/peer.mjs",
@@ -19,7 +19,8 @@
     "reset": "node -e \"const d=require('os').homedir()+'/.agent-remote/';for(const f of ['url-key','devices.json','pairing.json','totp.json','config.json','state.json'])require('fs').rmSync(d+f,{force:true});console.log('已重置：所有设备需要重新配对，二次验证已关闭')\"",
     "voice:setup": "node cli/voice-setup.mjs",
     "qa:browser": "node scripts/browser-tests/run.mjs",
-    "test:regression": "bash test/regression/run.sh"
+    "test:regression": "bash test/regression/run.sh",
+    "test:contract": "node --test test/contract/core.test.mjs"
   },
   "engines": {
     "node": ">=22"

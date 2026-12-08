@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { data, device, home, id, launch, portOnLoopback, seed } from './fixtures/kernel-daemon.mjs';
-import { diskRecord, gatePath, pathFor, storageRoot, writeTaskBinding, writeTaskRecord } from '../../server/kernel/ledger.mjs';
-import { readClientRequestBinding, readOperationRecord, writeOperationRecord } from '../../server/integrations/ra-mcp/operation-archive.mjs';
-import { publishTaskEvent, subscribeTaskEvents, taskEventId } from '../../server/agent/task-events.mjs';
+import { diskRecord, gatePath, pathFor, storageRoot, writeTaskBinding, writeTaskRecord } from '../../server/core/ledger.mjs';
+import { readClientRequestBinding, readOperationRecord, writeOperationRecord } from '../../server/core/operation-archive.mjs';
+import { publishTaskEvent, subscribeTaskEvents, taskEventId } from '../../server/core/task-events.mjs';
 
 const at = Date.now();
 const generation = id(90);
@@ -24,18 +24,19 @@ test('single writer protects immutable task identity and refuses duplicate durab
 });
 
 test('a rejected request has no side effect and the same request key subsequently executes once', async t => {
-  const server = launch(t, await portOnLoopback());
+  const isolated = fs.mkdtempSync(path.join(home, 'reject-before-admission-'));
+  const server = launch(t, await portOnLoopback(), { root: isolated });
   await server.ready();
-  const params = { cwd: home, command: "printf 'one\\n' >> effect.log", client_request_id: 'resume-original-key' };
+  const params = { cwd: isolated, command: "printf 'one\\n' >> effect.log", client_request_id: 'resume-original-key' };
   const denied = await server.http('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call',
     params: { name: 'ra_control', arguments: { action: 'run_command', params } } }, 'invalid-fixture-token');
   assert(denied.code === 401 || denied.body?.result?.isError);
-  assert(!fs.existsSync(path.join(home, 'effect.log')));
+  assert(!fs.existsSync(path.join(isolated, 'effect.log')));
   const accepted = await server.mcp('run_command', params, 'ra_control');
   assert.equal(accepted.state, 'SUCCEEDED', JSON.stringify(accepted));
   const repeat = await server.mcp('run_command', params, 'ra_control');
   assert.equal(repeat.operation_id, accepted.operation_id);
-  assert.equal(fs.readFileSync(path.join(home, 'effect.log'), 'utf8'), 'one\n');
+  assert.equal(fs.readFileSync(path.join(isolated, 'effect.log'), 'utf8'), 'one\n');
 });
 
 test('a pre-existing task can finish through the single writer with its old storage fields intact', () => {

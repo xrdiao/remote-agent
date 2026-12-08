@@ -6,7 +6,7 @@ import { clientIp } from './http/ratelimit.mjs';
 import { originAllowed } from './http/static.mjs';
 import { requestUrl } from './http/relay.mjs';
 import { subscribeLibrary } from '../lib/session-library.mjs';
-import { subscribeOperations } from './operations.mjs';
+import { subscribeOperations } from './core/pwa.mjs';
 import { voiceWss } from './voice/service.mjs';
 import { phoneWss } from './phone/control.mjs';
 import { CommandScheduler } from './ws/scheduler.mjs';

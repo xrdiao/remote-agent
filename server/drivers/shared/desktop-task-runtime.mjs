@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import { setAgentSetting, manageAgentSession, runAgentControl } from '../../agent/control.mjs';
-import { automaticSessionReason, rememberRoutingSettings, reusableSessionReason, routingEffort, routingKey, routingSettingsIndex } from '../../agent/task-routing.mjs';
+import { automaticSessionReason, rememberRoutingSettings, reusableSessionReason, routingEffort, routingKey, routingSettingsIndex } from '../../core/driver.mjs';
 import { leaseWindow } from '../../window-use.mjs';
 import { ConversationRef } from '../../session/binding.mjs';
 import { helpersCall } from '../../page/build.mjs';

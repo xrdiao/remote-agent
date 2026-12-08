@@ -9,11 +9,11 @@ import { codexSidebarSockets } from '../window/discovery.mjs';
 import { CODEX_CDP_URL } from '../../../config.mjs';
 import { refreshSidebarCatalog } from '../window/catalog.mjs';
 import { publishSessionChange, readLibrary, rememberSessionMessage, rememberSessionStatuses } from '../../../../lib/session-library.mjs';
-import { bindOperation, currentOperation } from '../../../operations.mjs';
-import { markSendSubmitted } from '../../../ws/send-lifecycle.mjs';
+import { bindOperation, currentOperation } from '../../../core/pwa.mjs';
+import { markSendSubmitted } from '../../../core/pwa.mjs';
 import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
 import { codexBackend, CODEX_BACKEND, isCompletedFileChange, codexChildThreadIds } from '../app-server/state.mjs';
-import { assertCodexTaskApprovalOwner } from '../../../session/task-ownership.mjs';
+import { assertCodexTaskApprovalOwner } from '../../../core/driver.mjs';
 import { safeHomePath, createProjectFolder, projectList } from '../../../agent/project-paths.mjs';
 import { rememberSelection } from '../../../../lib/auth.mjs';
 import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../../../lib/uploads.mjs';
@@ -576,10 +576,11 @@ export const adapter = {
       this.emit({ t: 'sent', ...receipt, pending: true, message: error.message, sel });
     };
     const taskRequest = this.mcpCodexBackendSubmit ? receipt?.requestId : '';
-    const result = await submitCodexNative({ state: codexBackend, backend: [id, input, when, taskRequest || randomUUID(), {
+    const nativeRequestId = taskRequest || randomUUID();
+    const result = await submitCodexNative({ state: codexBackend, backend: [id, input, when, nativeRequestId, {
       beforeSubmit: (method, turnId) => {
         if (!binding.isCurrent(this)) throw new Error('会话已切换，消息未发送');
-        markSendSubmitted();
+        markSendSubmitted({ threadId: id, project: resumeProject, requestId: nativeRequestId, method, turnId });
         diagnosticEvent('submit', { reason: 'native_write_started', thread_id: id, method, expected_turn_id: turnId });
         this.mcpCodexBackendSubmit?.({ threadId: id, requestId: taskRequest, method, turnId });
       },

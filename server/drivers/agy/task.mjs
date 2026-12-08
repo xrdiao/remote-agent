@@ -1,7 +1,7 @@
 import { isAcpQueuePredecessor } from '../shared/persistent-prompt-queue.mjs';
 import { TaskAdapterError, evidence, taskBinding, TASK_ADAPTER_VERSION } from '../../agent/task-adapter.mjs';
 import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
-import { selectBackendTaskSession } from '../../agent/task-routing.mjs';
+import { selectBackendTaskSession } from '../../core/driver.mjs';
 import { nativeDefaultApproval } from '../../agent/new-task-approval.mjs';
 import { AGY, AGY_TRANSPORT, agy, agyDirectory, idValue, unsupported, rejectUnsupported } from './state.mjs';
 import { createAgyDriver, turnIds } from './driver.mjs';

@@ -1,5 +1,5 @@
 import { finishCursorSteer } from './steer.mjs';
-import { automaticSessionReason, rememberRoutingSettings, reusableSessionReason, routingEffort } from '../../agent/task-routing.mjs';
+import { automaticSessionReason, rememberRoutingSettings, reusableSessionReason, routingEffort } from '../../core/driver.mjs';
 import { nativeDefaultApproval } from '../../agent/new-task-approval.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import { leaseWindow } from '../../window-use.mjs';

@@ -194,14 +194,14 @@ registerHooks({ load(url, context, next) {
   return module;
 }});
 const load = file => import('../../' + file);
-const { evidence, TaskAdapterError } = await load('server/integrations/ra-mcp/task-adapter.mjs');
+const { evidence, TaskAdapterError } = await load('server/core/native-task-adapter.mjs');
 const { getAgent, getFusionProvider, getTaskAdapter } = await load('server/agents/registry.mjs');
 const { FusionRunner } = await load('server/fusion/runner.mjs');
 const { fusionState, fusionProject, newFusionRun } = await load('server/fusion/state.mjs');
 const { dispatchCompact } = await load('server/integrations/ra-mcp/compact.mjs');
-const { runTool } = await load('server/integrations/ra-mcp/tools.mjs');
-const { pendingOutboundEvents, getStoredTask } = await load('server/integrations/ra-mcp/tasks.mjs');
-const { connectNativeTaskSignals } = await load('server/agent/native-task-signals.mjs');
+const { runTool } = await load('server/core/operations.mjs');
+const { pendingOutboundEvents, getStoredTask } = await load('server/core/tasks.mjs');
+const { connectNativeTaskSignals } = await load('server/core/native-task-signals.mjs');
 const { addDevice } = await load('lib/auth.mjs');
 fusionState.initialize();
 const device = addDevice('Final sixth fixture', { publicKey: generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey

@@ -4,9 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { peerNativeAction } from '../../server/peer/native-agent.mjs';
+import { peerNativeAction } from '../../server/core/peer-native.mjs';
 import { readPeerFile, writePeerFile } from '../../server/peer/access.mjs';
-import { dispatchCapacity, otherDispatchHolder, reconcileDispatchClaims } from '../../server/agent/dispatch-capacity.mjs';
+import { dispatchCapacity, otherDispatchHolder, reconcileDispatchClaims } from '../../server/core/dispatch-capacity.mjs';
 
 assert.equal(os.homedir(), process.env.RA_MCP_TEST_ROOT);
 

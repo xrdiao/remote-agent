@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { agentDefinitions, taskAgentIds } from '../../server/agents/definitions.mjs';
-import { checkLateReceipt } from '../../server/integrations/ra-mcp/late-receipts.mjs';
+import { checkLateReceipt } from '../../server/core/late-receipts.mjs';
 import { rendererTiming, timing } from '../../server/task-timing.mjs';
 
 test('timing defaults, bounded overrides and existing environment names', () => {
@@ -73,8 +73,8 @@ test('UNKNOWN source counts are per paired device and legacy rows have a bounded
   const { randomUUID } = await import('node:crypto');
   const { mkdtemp } = await import('node:fs/promises');
   const { join } = await import('node:path');
-  const { createTaskStore } = await import('../../server/integrations/ra-mcp/task-store.mjs');
-  const { describeUnknown } = await import('../../server/integrations/ra-mcp/task-unknown.mjs');
+  const { createTaskStore } = await import('../../server/core/task-store.mjs');
+  const { describeUnknown } = await import('../../server/core/task-unknown.mjs');
   const directory = await mkdtemp(join(process.env.RA_MCP_TEST_ROOT, 'timing-store-'));
   const store = createTaskStore(directory, { attentionFor() {}, resolveScope() {} });
   const row = { task_id: randomUUID(), app: 'claude', device: 'paired-one', state: 'UNKNOWN',

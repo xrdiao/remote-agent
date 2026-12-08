@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import { openExecutionCore } from './core/lifecycle.mjs';
 import { CONFIG, PORT } from './config.mjs';
 import { DATA_DIR, needsTotp } from '../lib/auth.mjs';
 import { authenticateRequest } from '../lib/device-proof.mjs';
@@ -15,6 +16,7 @@ import { agentPeerTransport, receivePeerAgent } from './peer/agent.mjs';
 if (process.platform !== 'linux') throw Error('RA Linux Lite requires Linux');
 const publicUrl = process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
 if (!publicUrl) throw Error('Configure RA_MCP_PUBLIC_URL or mcp.publicUrl for the Linux Lite OAuth issuer');
+const core = openExecutionCore(DATA_DIR);
 const shutdown = new AbortController();
 const dispatch = createLinuxLiteDispatch(shutdown.signal);
 const mcp = createMcpHttpServer(publicUrl, {
@@ -58,6 +60,7 @@ const server = http.createServer(relayHttp(async (req, res, url) => {
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
   shutdown.abort();
   mcp.close();
+  core.close();
   pairedHub.close();
   server.close(() => { process.exitCode = signal === 'SIGINT' ? 130 : 143; });
   const timer = setTimeout(() => server.closeAllConnections(), 1500);

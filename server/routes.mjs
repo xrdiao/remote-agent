@@ -17,7 +17,7 @@ import { computerId } from '../lib/auth.mjs';
 import { scanProjectWindows, projectWindowSettings } from './project-windows.mjs';
 import { nativeWindowAt, withNativeWindowRead } from './native-windows.mjs';
 import { manageOverviewSession } from './overview-actions.mjs';
-import { withOperation, lookupOperations, captureSavePreflightFailure } from './operations.mjs';
+import { withOperation, lookupOperations, captureSavePreflightFailure } from './core/pwa.mjs';
 import { controlLogEntry, controlLogOutcome } from './control-log.mjs';
 import { realpath } from 'node:fs/promises';
 import { writeTextFile } from '../lib/files.mjs';

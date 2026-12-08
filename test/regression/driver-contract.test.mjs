@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { agentDefinitions } from '../../server/agents/definitions.mjs';
-import * as adapter from '../../server/integrations/ra-mcp/task-adapter.mjs';
+import * as adapter from '../../server/core/native-task-adapter.mjs';
 import { DRIVER_CONTRACT_VERSION, TaskAdapterError, assertDriverReceipt, assertDriverSendRequest, defineDriver,
   evidence, taskBinding } from '../../server/drivers/contract.mjs';
 

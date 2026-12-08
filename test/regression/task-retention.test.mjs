@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { archiveUnknownFile, dayMs, eligibleUnknown, sha256, unknownArchivePath } from '../../lib/task-retention.mjs';
-import { createTaskStore } from '../../server/integrations/ra-mcp/task-store.mjs';
+import { archiveUnknownFile, dayMs, eligibleUnknown, sha256, unknownArchivePath } from '../../server/core/legacy-task-retention.mjs';
+import { createTaskStore } from '../../server/core/task-store.mjs';
 import { runtimes, voiceRetentionStats } from '../../server/voice/service.mjs';
 
 const now = Date.now();
@@ -45,7 +45,7 @@ test('old UNKNOWN is preserved byte for byte and excluded from hot or pending ro
 });
 
 test('task entry points can read the original ID without touching native state and enforce ownership', async () => {
-  const { getStoredTask, refreshTask, reconcileTaskOccupancy } = await import('../../server/integrations/ra-mcp/tasks.mjs');
+  const { getStoredTask, refreshTask, reconcileTaskOccupancy } = await import('../../server/core/tasks.mjs');
   const root = path.join(process.env.RA_MCP_TEST_ROOT, '.agent-remote', 'ra-mcp-tasks-v1');
   const task = row();
   const target = unknownArchivePath(root, task.task_id);

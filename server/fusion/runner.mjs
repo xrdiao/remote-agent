@@ -1,10 +1,10 @@
 import { nativeConversationKey, sameNativeConversation } from '../session/identity.mjs';
-import { withSessionMutation } from '../session/mutation.mjs';
-import { coordinateDispatchSeat } from '../kernel/dispatch.mjs';
+import { withSessionMutation } from '../core/driver.mjs';
+import { coordinateDispatchSeat } from '../core/driver.mjs';
 import { dispatchObservationInterval, onDispatchQueueChanged, reconcileDispatchCapacity,
-  registerDispatchWaiters, dispatchRecovery } from '../agent/dispatch-capacity.mjs';
+  registerDispatchWaiters, dispatchRecovery } from '../core/driver.mjs';
 import { fusionOutboxEvent, publishFusionTaskEvent, saveFusionTerminalEvent } from './task-events.mjs';
-import { publishTaskEvent } from '../agent/task-events.mjs';
+import { publishTaskEvent } from '../core/driver.mjs';
 import { FusionAgent } from './agent.mjs';
 import { sharesFusionMainCapacity } from '../agents/definitions.mjs';
 import { remotePeerProject, remotePeerCatalog } from './remote-peer.mjs';

@@ -1,3 +1,4 @@
+import { readFusionAcceptanceRecord } from '../../../server/core/maintenance.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { attr, by } from '../context.mjs';
@@ -24,7 +25,7 @@ async function sampleLedger(c, expected) {
     throw new Unavailable('需要登记本轮或前一批自有工作台的 ID、分片文件名、项目和主线程');
   if (!/^\/home\/rong\/atest\/remote-agent\/_shots\/browser-tests\/[^/]+\/worker-\d+\/[^/]+\/qa-work\/projects\/fusion[^/]*$/.test(expected.project))
     throw new Unavailable('只读取本机浏览器 QA 登记的专用测试工作台');
-  const { run } = JSON.parse(await fs.readFile(path.join(c.options.registryConfig.relay.dataDir, 'fusion.json.runs', expected.shard), 'utf8'));
+  const run = readFusionAcceptanceRecord(c.options.registryConfig.relay.dataDir, expected.shard);
   c.equal(run.id, expected.runId, '落盘记录的工作台 ID 和登记一致');
   c.equal(run.project.root, expected.project, '落盘项目范围和登记一致');
   const main = run.bindings.find(row => row.id === run.main.bindingId);

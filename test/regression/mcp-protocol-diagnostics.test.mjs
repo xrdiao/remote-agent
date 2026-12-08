@@ -165,7 +165,7 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   assert.deepEqual(detail._meta[DISCOVERY_META], metadata);
   const diagnostics = await describe(readonly, { action: 'read_task_diagnostics', detail: true });
   assert.equal(toolPayload(diagnostics).error, 'unknown_action');
-  const { definitions, runTool } = await import('../../server/integrations/ra-mcp/tools.mjs');
+  const { definitions, runTool } = await import('../../server/core/operations.mjs');
   const rawSchema = definitions.find(tool => tool.name === 'read_task_diagnostics').inputSchema;
   assert.deepEqual(rawSchema.oneOf, [{ required: ['task_id'] }, { required: ['operation_id'] }]);
   for (const params of [{}, {

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { addDevice } from '../../lib/auth.mjs';
-import { publishTaskEvent } from '../../server/agent/task-events.mjs';
+import { publishTaskEvent } from '../../server/core/task-events.mjs';
 import { createMcpEvents } from '../../server/integrations/ra-mcp/events.mjs';
 import { createRemoteMcpServer } from '../../server/integrations/ra-mcp/server.mjs';
 import { createWebhookDelivery } from '../../server/integrations/ra-mcp/webhook.mjs';

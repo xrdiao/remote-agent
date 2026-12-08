@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isAcpQueuePredecessor } from '../../shared/persistent-prompt-queue.mjs';
-import { selectBackendTaskSession } from '../../../agent/task-routing.mjs';
+import { selectBackendTaskSession } from '../../../core/driver.mjs';
 import { nativeDefaultApproval } from '../../../agent/new-task-approval.mjs';
 import { workspaceAllowsSession } from '../../../agent/task-workspace.mjs';
 import { evidence, TASK_ADAPTER_VERSION, taskBinding } from '../../../agent/task-adapter.mjs';

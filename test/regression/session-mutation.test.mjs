@@ -6,13 +6,13 @@ import test from 'node:test';
 import { agentDefinitions } from '../../server/agents/definitions.mjs';
 import { FusionAgent } from '../../server/fusion/agent.mjs';
 import { fusionState } from '../../server/fusion/state.mjs';
-import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-apps.mjs';
-import { evidence } from '../../server/integrations/ra-mcp/task-adapter.mjs';
-import { approveTask, cancelTask, createTask, getStoredTask, startTask } from '../../server/integrations/ra-mcp/tasks.mjs';
+import { createNativeTaskRoutes } from '../../server/core/native-apps.mjs';
+import { evidence } from '../../server/core/native-task-adapter.mjs';
+import { approveTask, cancelTask, createTask, getStoredTask, startTask } from '../../server/core/tasks.mjs';
 import { Session } from '../../server/session.mjs';
 import { matchesNativeTaskSignal, matchesNativeTurn, nativeConversationKey } from '../../server/session/identity.mjs';
-import { dispatchCapacity, registerDispatchActivity } from '../../server/agent/dispatch-capacity.mjs';
-import { isCurrentMcpMutation, withSessionMutation } from '../../server/session/mutation.mjs';
+import { dispatchCapacity, registerDispatchActivity } from '../../server/core/dispatch-capacity.mjs';
+import { isCurrentMcpMutation, withSessionMutation } from '../../server/core/session-mutation.mjs';
 
 fusionState.initialize();
 

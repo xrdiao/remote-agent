@@ -1,5 +1,5 @@
-import { coordinateDispatchSeat } from '../../kernel/dispatch.mjs';
-import { withSessionMutation } from '../../session/mutation.mjs';
+import { coordinateDispatchSeat } from '../../core/driver.mjs';
+import { withSessionMutation } from '../../core/driver.mjs';
 import { timing } from '../../task-timing.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,10 +8,10 @@ import { DATA_DIR, listDevices, needsTotp } from '../../../lib/auth.mjs';
 import { safeHomePath } from '../../agent/project-paths.mjs';
 import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
 import { TaskAdapterError } from '../../agent/task-adapter.mjs';
-import { assertNativeSessionUnclaimedByTask } from '../../session/task-ownership.mjs';
+import { assertNativeSessionUnclaimedByTask } from '../../core/driver.mjs';
 import { fusionSessionReserved } from '../../fusion/state.mjs';
 import { dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter, onDispatchQueueChanged,
-  registerDispatchActivity, registerDispatchWaiters } from '../../agent/dispatch-capacity.mjs';
+  registerDispatchActivity, registerDispatchWaiters } from '../../core/driver.mjs';
 import { claudeCode, claudeDirectory, sameClaudeConversation } from './state.mjs';
 import { claudeSettings } from './settings.mjs';
 import { UUID } from './protocol.mjs';

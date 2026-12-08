@@ -7,11 +7,11 @@ import test from 'node:test';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { addDevice, DATA_DIR } from '../../lib/auth.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
-import { unknownArchivePath } from '../../lib/task-retention.mjs';
+import { unknownArchivePath } from '../../server/core/legacy-task-retention.mjs';
 import { buildFilePreview } from '../../server/file-preview.mjs';
 import { ROUTES } from '../../server/routes.mjs';
 import { terminalService } from '../../server/terminal-service.mjs';
-import { createTaskStore } from '../../server/integrations/ra-mcp/task-store.mjs';
+import { createTaskStore } from '../../server/core/task-store.mjs';
 import { preflightCodexCreate } from '../../server/drivers/codex/task/task-settings.mjs';
 
 const home = os.homedir();
@@ -298,7 +298,7 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
   assert.equal(summary.tasks[0].operation_id, undefined);
   const queuedDetail = await good('read', 'get_task', { task_id: id(1), detail: true });
   assert.equal(queuedDetail.task_id, id(1));
-  const { runTool } = await import('../../server/integrations/ra-mcp/tools.mjs');
+  const { runTool } = await import('../../server/core/operations.mjs');
   assert.equal((await runTool(device, 'ra:read', 'get_task', { task_id: id(1) })).operation_id, id(11));
   for (const field of ['progress', 'output', 'prompt_preview', 'prompt_sha256'])
     assert(!Object.hasOwn(summary.tasks[0], field), field);
@@ -351,7 +351,7 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
 });
 
 test('native speed preflight exposes its observed value without starting a native turn', async () => {
-  const { createTask, startTask } = await import('../../server/integrations/ra-mcp/tasks.mjs');
+  const { createTask, startTask } = await import('../../server/core/tasks.mjs');
   const project = path.join(cwd, 'native-settings');
   fs.mkdirSync(path.join(project, '.git'), { recursive: true });
   const native = { readConfig: async () => ({ model: 'fixture-model' }),

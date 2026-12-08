@@ -7,11 +7,11 @@ import vm from 'node:vm';
 import { fusionProject } from '../../server/fusion/state.mjs';
 import { agentDefinitions, publicAgentCatalog } from '../../server/agents/definitions.mjs';
 import { resolveAgentCapabilities } from '../../server/agents/capabilities.mjs';
-import { createNativeTaskRoutes } from '../../server/integrations/ra-mcp/native-apps.mjs';
+import { createNativeTaskRoutes } from '../../server/core/native-apps.mjs';
 import { createGrokTask, withGrokTask } from '../../server/drivers/cursor/acp/task.mjs';
 import { createDevinAcpTask, withDevinAcpTask } from '../../server/drivers/devin/acp/task.mjs';
-import { prepareTaskInput } from '../../server/integrations/ra-mcp/tools.mjs';
-import { evidence, taskBinding } from '../../server/integrations/ra-mcp/task-adapter.mjs';
+import { prepareTaskInput } from '../../server/core/operations.mjs';
+import { evidence, taskBinding } from '../../server/core/native-task-adapter.mjs';
 
 const root = await fs.mkdtemp(path.join(homedir(), 'route-probe-'));
 const device = { id: 'batch2-paired' }, auth = { scope: 'ra:control' };

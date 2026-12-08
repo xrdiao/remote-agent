@@ -17,8 +17,8 @@ registerHooks({ load(sourceURL, context, next) {
 } });
 const { handleApi } = await import(apiURL);
 const { CommandScheduler } = await import(url('server/ws/scheduler.mjs'));
-const { markSendSubmitted } = await import(url('server/ws/send-lifecycle.mjs'));
-const { bindOperation, captureOperation, currentOperation, lookupOperations, OperationRegistry } = await import(url('server/operations.mjs'));
+const { markSendSubmitted } = await import(url('server/core/pwa-send-lifecycle.mjs'));
+const { bindOperation, captureOperation, currentOperation, lookupOperations, OperationRegistry } = await import(url('server/core/pwa-registry.mjs'));
 const { diagnosticEvent } = await import(url('server/agent/task-diagnostics.mjs'));
 
 async function endpoint(params, fixtureDevice, method = 'GET') {

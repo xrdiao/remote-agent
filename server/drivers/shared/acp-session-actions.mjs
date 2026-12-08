@@ -1,6 +1,6 @@
 import { acpError } from './acp-stdio-client.mjs';
 import { publishSessionChange } from '../../../lib/session-library.mjs';
-import { assertNativeSessionUnclaimedByTask } from '../../session/task-ownership.mjs';
+import { assertNativeSessionUnclaimedByTask } from '../../core/driver.mjs';
 
 export async function manageAcpSession(driver, binding, action, name, assertCurrent = () => {}) {
   if (action === 'actions') return driver.session.manageSession(binding, { action });

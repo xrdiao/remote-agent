@@ -12,12 +12,12 @@ const repo = process.env.CANDIDATE;
 const fromRepo = name => import(pathToFileURL(path.join(repo, name)));
 const [{ taskStates, settled, assertTaskTransition }, { createTaskStore }, { readOperationRecord },
   { presentReceipt }, { DATA_DIR }, { unknownArchivePath }] = await Promise.all([
-  fromRepo('server/integrations/ra-mcp/task-state.mjs'),
-  fromRepo('server/integrations/ra-mcp/task-store.mjs'),
-  fromRepo('server/integrations/ra-mcp/operation-archive.mjs'),
+  fromRepo('server/core/task-state.mjs'),
+  fromRepo('server/core/task-store.mjs'),
+  fromRepo('server/core/operation-archive.mjs'),
   fromRepo('server/integrations/ra-mcp/result-view.mjs'),
   fromRepo('lib/auth.mjs'),
-  fromRepo('lib/task-retention.mjs'),
+  fromRepo('server/core/legacy-task-retention.mjs'),
 ]);
 
 // Ajv is already locked and installed by the MCP SDK. The existing runner
@@ -197,7 +197,7 @@ test('the v3 catalog requires a write identity and lookup accepts exactly one or
 });
 
 test('stable task event identity is independent of delivery attempt and internal cursor', async () => {
-  const { taskEventId } = await fromRepo('server/agent/task-events.mjs');
+  const { taskEventId } = await fromRepo('server/core/task-events.mjs');
   const delivery = { owner: subject.device_id, taskId, source: 'mcp', name: 'task.completed', occurrence: 'complete' };
   const first = taskEventId(delivery);
   assert.equal(taskEventId({ ...delivery, deliveries: { one: { attempts: 2 } } }), first);

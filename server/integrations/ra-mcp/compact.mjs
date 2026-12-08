@@ -3,8 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { writeTicketReference } from './receipt-tickets.mjs';
-import { getValidDevice, operationReceipt, ownedOperationRecord } from './operation-receipt.mjs';
-import { REQUEST_BINDING_DIR, readClientRequestBinding, archiveClientRequestBinding } from './operation-archive.mjs';
+import { getValidDevice, operationReceipt, ownedOperationRecord } from '../../core/receipts.mjs';
+import { getRequestKey, archiveRequestKey, requestConflict, requestFingerprint, requestKeyDigest, reserveRequestId } from '../../core/receipts.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { definitions, eventActions, checkArgs, acceptsClientRequestId, clientRequestIdSchema, declaredSessionAddress, detail,
   internalActions, needsSessionWindow, routedWriteActions, phoneNames, publicSessionSchema, transferActions, usesImplicitSessionAddress } from './schemas.mjs';
@@ -17,8 +17,6 @@ import { toolPayload, toolResult } from '../../../lib/mcp-tool-result.mjs';
 import { conditionalResult, presentReceipt, presentResult, taskWrites } from './result-view.mjs';
 import { normalizeMcpPaths, withPeerWorkspace, workspaceAllowsSession, workspaceRoot } from './workspace.mjs';
 import { localFilePath } from '../../../lib/platform.mjs';
-import { writeTaskBinding } from '../../kernel/ledger.mjs';
-import { publishLedgerRecord } from './ledger-file.mjs';
 import { hubUnknown, isDesktopAction, validComputerId } from '../../hub/protocol.mjs';
 
 const publicDefinitions = definitions.filter(def => !internalActions.has(def.name));
@@ -270,7 +268,7 @@ async function pollTask(access, args, ms, signal, authorized) {
     if (!authorized()) fail('device_pairing_revoked');
   };
   try {
-    const { runTool } = await import('./tools.mjs');
+    const { runTool } = await import('../../core/mcp.mjs');
     let snapshot;
     while (true) {
       recheck();
@@ -298,7 +296,7 @@ async function pollTask(access, args, ms, signal, authorized) {
       await delay(Math.max(0, Math.min(timing('task_long_poll_read'), deadline - performance.now())), null, { signal: stop });
     }
     recheck();
-    const { getStoredTask } = await import('./tasks.mjs');
+    const { getStoredTask } = await import('../../core/mcp.mjs');
     return { ...(snapshot || getStoredTask(access.device, args.task_id)),
       timed_out: true, ...(snapshot ? {} : { fresh: false }) };
   } finally {
@@ -310,64 +308,21 @@ async function pollTask(access, args, ms, signal, authorized) {
   }
 }
 
-function requestBindingPath(access, action, clientRequestId) {
-  const digest = createHash('sha256').update(JSON.stringify([
-    'remote-agent-mcp-operation-v2', access.client, access.device.id, action, clientRequestId,
-  ])).digest('hex');
-  return path.join(REQUEST_BINDING_DIR, digest);
-}
-
 function lookupOperationId(access, action, clientRequestId) {
   if (typeof clientRequestId !== 'string' || !requestIdPattern.test(clientRequestId))
     fail('invalid_client_request_id');
-  const target = requestBindingPath(access, action, clientRequestId);
-  try { return readClientRequestBinding(target).id; }
+  const target = requestKeyDigest(access, action, clientRequestId);
+  try { return getRequestKey(target).id; }
   catch (error) {
     if (error.code === 'ENOENT') fail('operation_not_found');
     throw error;
   }
 }
 
-function requestFingerprint(action, { operation_id, ...parameters }, { transferIntent, sessionPolicy, continuation } = {}) {
-  return createHash('sha256').update(JSON.stringify([
-    transferIntent ? { ...parameters, source_path: transferIntent.source_path,
-      destination_path: transferIntent.destination_path } : parameters, ...(taskActions.has(action) ? [sessionPolicy, continuation ?? null] : []),
-  ])).digest('hex');
-}
-
-function requestConflict(saved) {
-  throw Object.assign(Error('operation_id_conflict'), { operationId: saved.id });
-}
-
 function settingRequestBinding(access, action, clientRequestId) {
   if (action !== 'set_session_setting') return undefined;
-  try { return readClientRequestBinding(requestBindingPath(access, action, clientRequestId)); }
+  try { return getRequestKey(requestKeyDigest(access, action, clientRequestId)); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
-}
-
-function reserveRequestId(access, action, clientRequestId, args, options) {
-  const proposed = args.operation_id;
-  if (!clientRequestId) return proposed;
-  const fingerprint = requestFingerprint(action, args, options);
-  const portable = options.routedIntent && { routed_intent: options.routedIntent };
-  const target = requestBindingPath(access, action, clientRequestId);
-  const binding = () => {
-    const saved = readClientRequestBinding(target);
-    if (saved.fingerprint !== fingerprint) requestConflict(saved);
-    return saved.id;
-  };
-  try { return binding(); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
-  const record = { id: proposed, fingerprint, ...portable,
-    ...(action === 'set_session_setting' && args.window_id && { window_id: args.window_id }) };
-  try {
-    if (taskWrites.has(action)) writeTaskBinding(path.basename(target), record);
-    else publishLedgerRecord(target, record, true);
-  } catch (error) {
-    if (error.code === 'EEXIST') return binding();
-    throw error;
-  }
-  return proposed;
 }
 
 function parameterError(input, params) {
@@ -486,7 +441,7 @@ async function normalizeCallArgs(action, args, device, settingBinding) {
       if (!settingBinding.window_id) requestConflict(settingBinding);
       addressed.window_id = settingBinding.window_id;
     } else {
-      const { resolveSessionWindow } = await import('./native-apps.mjs');
+      const { resolveSessionWindow } = await import('../../core/mcp.mjs');
       addressed = { ...addressed, window_id: await resolveSessionWindow(device, addressed) };
     }
   }
@@ -630,7 +585,7 @@ async function dispatchPairedPeer(access, tool, { action, params, computer_id },
 
 export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner, pairedHub, eventCall, authorizeBackground, canonicalInput,
   allowAction = () => true, describedTools = eventCall ? eventToolDefinitions : compactDefinitions,
-  loadTools = () => import('./tools.mjs'), onPreflightRejected, receiptTickets } = {}) {
+  loadTools = () => import('../../core/mcp.mjs'), onPreflightRejected, receiptTickets } = {}) {
   let def, inputSchema, id, mayHaveReserved = false;
   try {
     const reading = name === 'ra_read';
@@ -718,7 +673,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
           const input = { ...raw, client_request_id: params.client_request_id };
           intent = preparedIntent(params.action, input);
           try {
-            const bound = readClientRequestBinding(requestBindingPath(access, params.action, params.client_request_id));
+            const bound = getRequestKey(requestKeyDigest(access, params.action, params.client_request_id));
             if (bound.routed_intent !== intent) requestConflict(bound);
           } catch (error) {
             if (error.code !== 'ENOENT') throw error;
@@ -749,7 +704,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       }
       let row;
       try {
-        const binding = readClientRequestBinding(requestBindingPath(
+        const binding = getRequestKey(requestKeyDigest(
           { device: originalDevice, client: claim.client }, claim.action, claim.client_request_id));
         if (claim.write_ref && binding.routed_intent !== claim.intent) fail('invalid_receipt_reference');
         row = ownedOperationRecord(originalDevice, binding.id, undefined, claim.client, claim.action);
@@ -842,7 +797,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       return respond(result);
     }
     if (clientRequestId) {
-      try { archiveClientRequestBinding(requestBindingPath(access, action, clientRequestId), result); }
+      try { archiveRequestKey(requestKeyDigest(access, action, clientRequestId), result); }
       catch (error) { console.error('[ra-mcp] request binding archive', id, error.code || 'archive_failed'); }
     }
     const failed = ['FAILED', 'UNKNOWN', 'BLOCKED'].includes(result.state);

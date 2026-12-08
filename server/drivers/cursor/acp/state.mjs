@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { timing } from '../../../task-timing.mjs';
 import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
-import { dispatchQueueChanged } from '../../../agent/dispatch-capacity.mjs';
+import { dispatchQueueChanged } from '../../../core/driver.mjs';
 import { acpError, acpPreflightError, acpWireId, acpWireKey } from '../../shared/acp-stdio-client.mjs';
 import { GROK_TRANSPORT, GROK_WINDOW, GrokAcpClient, nativeGrokId, requestIdValue } from './client.mjs';
 

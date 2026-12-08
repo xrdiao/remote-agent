@@ -1,6 +1,6 @@
 import { FusionAgent } from './agent.mjs';
 import { allFusionRuns, fusionProject } from './state.mjs';
-import { withSessionMutation } from '../session/mutation.mjs';
+import { withSessionMutation } from '../core/driver.mjs';
 import { TaskAdapterError } from '../agent/task-adapter.mjs';
 import { workspaceAllowsSession } from '../agent/task-workspace.mjs';
 

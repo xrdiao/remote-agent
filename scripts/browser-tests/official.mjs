@@ -35,7 +35,7 @@ function officialAdapter(directory) {
       fs.realpath(root), fs.readlink(`/proc/${pid}/cwd`), fs.readFile(`/proc/${pid}/cmdline`, 'utf8'),
       exec('ss', ['-Hltnp', `sport = :${port}`]), readJson(path.join(directory, 'mcp-post.json')), legacySourceDiff(root),
     ]);
-    if (runningCwd !== cwd || !args.split('\0').some(arg => arg === 'server/kernel/index.mjs' || arg === path.join(cwd, 'server/kernel/index.mjs'))
+    if (runningCwd !== cwd || !args.split('\0').some(arg => arg === 'server/daemon.mjs' || arg === path.join(cwd, 'server/daemon.mjs'))
         || !new RegExp(`\\bpid=${pid}[,)]`).test(listeners.stdout) || !post.sameGrantAndIdentity || legacy !== installed.sourceDiff)
       throw Error('正式中继进程、源码或既有 OAuth 证明不匹配');
 

@@ -5,13 +5,13 @@ import path from 'node:path';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { DATA_DIR, computerId } from '../../../lib/auth.mjs';
 import { localFilePath, samePath } from '../../../lib/platform.mjs';
-import { subscribeTaskEvents } from '../../agent/task-events.mjs';
+import { subscribeTaskEvents } from '../../core/driver.mjs';
 import { allFusionRuns } from '../../fusion/state.mjs';
 import { fusionOutboxEvent, recordFusionOutboundDelivery } from '../../fusion/task-events.mjs';
 import { hasControl, hasRead } from './compact.mjs';
 import { projectRoot, projectScope, taskEventScope, restoreDesktopCallback,
-  pendingOutboundEvents, recordOutboundDelivery, pendingTaskContinuations } from './tasks.mjs';
-import { taskEventId as eventIdFor } from './task-outbox.mjs';
+  pendingOutboundEvents, recordOutboundDelivery, pendingTaskContinuations } from '../../core/mcp.mjs';
+import { taskEventId as eventIdFor } from '../../core/mcp.mjs';
 import { CallbackError, callbackUrl, createWebhookDelivery, webhookSecret } from './webhook.mjs';
 import { WORK_WAKEUP, WAKEUP_RECEIPT } from './work-wakeup.mjs';
 

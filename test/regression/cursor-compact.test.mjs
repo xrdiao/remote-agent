@@ -300,13 +300,13 @@ globalThis.WebSocket = class { constructor() { throw Error('fixture forbids live
 
 const { dispatchCompact } = await load('server/integrations/ra-mcp/compact.mjs');
 const nativeTaskReceipt = wire => ({ ...nativeOperationResult(readOperationRecord, wire), task_id: wire.task_id });
-const { readOperationRecord } = await load('server/integrations/ra-mcp/operation-archive.mjs');
-const { initializeDurableTaskDispatch, runTool } = await load('server/integrations/ra-mcp/tools.mjs');
+const { readOperationRecord } = await load('server/core/operation-archive.mjs');
+const { initializeDurableTaskDispatch, runTool } = await load('server/core/operations.mjs');
 const { getAgent, getTaskAdapter, getFusionProvider } = await load('server/agents/registry.mjs');
-const { pendingOutboundEvents, getStoredTask } = await load('server/integrations/ra-mcp/tasks.mjs');
-const { dispatchCapacity } = await load('server/agent/dispatch-capacity.mjs');
-const { signalNativeTaskChange } = await load('server/agent/task-events.mjs');
-const { sendNativeMessage, prepareNativeTaskQuestion } = await load('server/integrations/ra-mcp/native-apps.mjs');
+const { pendingOutboundEvents, getStoredTask } = await load('server/core/tasks.mjs');
+const { dispatchCapacity } = await load('server/core/dispatch-capacity.mjs');
+const { signalNativeTaskChange } = await load('server/core/task-events.mjs');
+const { sendNativeMessage, prepareNativeTaskQuestion } = await load('server/core/native-apps.mjs');
 const { fusionState } = await load('server/fusion/state.mjs');
 ({ adapter: cursor } = await load('server/drivers/cursor/ui.mjs'));
 ({ submitPromptKey } = await load('server/apps/capabilities/window-receipt.mjs'));

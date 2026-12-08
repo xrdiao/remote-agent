@@ -59,7 +59,7 @@ const { dispatchHubFrame, hubAdapterCapabilities } = await import('../../server/
 const { createHubRouter } = await import('../../server/hub/router.mjs');
 const { openHubStore } = await import('../../server/hub/storage.mjs');
 const { hubKeyPair } = await import('../../server/hub/protocol.mjs');
-const { REQUEST_BINDING_DIR } = await import('../../server/integrations/ra-mcp/operation-archive.mjs');
+const { REQUEST_BINDING_DIR } = await import('../../server/core/operation-archive.mjs');
 
 const control = 'Bearer synthetic-control';
 const read = 'Bearer synthetic-read';

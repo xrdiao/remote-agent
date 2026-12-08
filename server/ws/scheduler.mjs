@@ -2,10 +2,10 @@ import { settingsCommand, runSettingsCommand, sendSettingsResult } from './setti
 import { timing } from '../task-timing.mjs';
 import { cdpRead } from '../cdp.mjs';
 import { agentErrorMessage } from '../agent/context.mjs';
-import { beginOperation, pwaDiagnostic, withOperation } from '../operations.mjs';
+import { beginOperation, pwaDiagnostic, withOperation } from '../core/pwa.mjs';
 import { diagnosticEvent, withTaskDiagnostic } from '../agent/task-diagnostics.mjs';
 import { ROUTES, resolveRoute, flag } from '../routes.mjs';
-import { SendLifecycle } from './send-lifecycle.mjs';
+import { SendLifecycle } from '../core/pwa.mjs';
 
 const questions = new Set(['question', 'codexRequest', 'opencodeQuestion']);
 const sameWindow = (session, msg) => !msg.sel || msg.sel.split('|', 2).join('|') === session.selectionKey().split('|', 2).join('|');
@@ -43,13 +43,16 @@ export class CommandScheduler {
   accept(msg) {
     if (!this.#canRun()) return;
     const session = this.#session, route = resolveRoute(session, msg.t);
-    const request = beginOperation(session, msg);
+    let request;
+    try { request = beginOperation(session, msg); }
+    catch (error) { return this.#fail(route, msg, error); }
     if (request?.duplicate) return;
     if (request?.collision) {
       this.#fail(route, msg, new Error('操作编号已用于另一种操作，请使用新的编号'));
       return;
     }
     const operation = request?.operation, diagnostic = operation?.diagnostic || pwaDiagnostic(session, msg);
+    if (diagnostic && request?.coreId) diagnostic.coreOperationId = request.coreId;
     let batch;
     try { batch = route?.accept?.(session, msg); }
     catch (error) {

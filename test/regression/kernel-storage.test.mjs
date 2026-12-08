@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { data, device, home, id, seed } from './fixtures/kernel-daemon.mjs';
-import { gatePath, pathFor, storageRoot, taskDirectory, writeTaskRecord } from '../../server/kernel/ledger.mjs';
-import { createTaskStore } from '../../server/integrations/ra-mcp/task-store.mjs';
-import { readOperationRecord, readClientRequestBinding } from '../../server/integrations/ra-mcp/operation-archive.mjs';
-import { unknownArchivePath } from '../../lib/task-retention.mjs';
+import { gatePath, pathFor, storageRoot, taskDirectory, writeTaskRecord } from '../../server/core/ledger.mjs';
+import { createTaskStore } from '../../server/core/task-store.mjs';
+import { readOperationRecord, readClientRequestBinding } from '../../server/core/operation-archive.mjs';
+import { unknownArchivePath } from '../../server/core/legacy-task-retention.mjs';
 
 test('the previous generation pointer, archive and request key survive the move into one process', () => {
   const root = path.join(data, 'kernel-ledger-v1', id(99));

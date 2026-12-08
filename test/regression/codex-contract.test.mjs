@@ -136,17 +136,17 @@ registerHooks({load(url,ctx,next){
 }});
 const { dispatchCompact }=await import('../../server/integrations/ra-mcp/compact.mjs');
 const nativeTaskReceipt = wire => ({ ...nativeOperationResult(readOperationRecord, wire), task_id: wire.task_id });
-const { readOperationRecord }=await import('../../server/integrations/ra-mcp/operation-archive.mjs');
-const { runTool }=await import('../../server/integrations/ra-mcp/tools.mjs');
+const { readOperationRecord }=await import('../../server/core/operation-archive.mjs');
+const { runTool }=await import('../../server/core/operations.mjs');
 const { CodexState }=await import('../../server/drivers/codex/app-server/state.mjs');
 const { CodexClient }=await import('../../server/drivers/codex/app-server/client.mjs');
 const { readCodexBackendTaskProgress, prepareCodexBackendInteraction, cancelExactCodexBackendTurn }=await import('../../server/drivers/codex/task/task-native.mjs');
-const { getStoredTask, pendingOutboundEvents }=await import('../../server/integrations/ra-mcp/tasks.mjs');
-const { connectNativeTaskSignals }=await import('../../server/agent/native-task-signals.mjs');
-const { signalNativeTaskChange }=await import('../../server/agent/task-events.mjs');
+const { getStoredTask, pendingOutboundEvents }=await import('../../server/core/tasks.mjs');
+const { connectNativeTaskSignals }=await import('../../server/core/native-task-signals.mjs');
+const { signalNativeTaskChange }=await import('../../server/core/task-events.mjs');
 const { addDevice }=await import('../../lib/auth.mjs');
 const { getAgent, getTaskAdapter, getFusionProvider }=await import('../../server/agents/registry.mjs');
-const routes=await import('../../server/integrations/ra-mcp/native-apps.mjs');
+const routes=await import('../../server/core/native-apps.mjs');
 const { fusionState }=await import('../../server/fusion/state.mjs');
 fusionState.initialize();
 caps=getAgent(app).ui.capabilities;
@@ -276,7 +276,7 @@ test('Codex compact projection preserves MCP identity, live Bash details and agg
 });
 
 run('Codex project queue uses the unique tracked in-flight thread when native routing readback is partial',async()=>{
-  const { initializeDurableTaskDispatch }=await import('../../server/integrations/ra-mcp/tools.mjs');
+  const { initializeDurableTaskDispatch }=await import('../../server/core/operations.mjs');
   const stop=initializeDurableTaskDispatch(({device:owner,client})=>owner===device.id&&client===grant.client);
   const receipts=[], anchors=[];
   try {
@@ -328,7 +328,7 @@ run('Codex project queue uses the unique tracked in-flight thread when native ro
 });
 
 run('Codex defers project and explicit continuation queues in the original thread',async()=>{
-  const { initializeDurableTaskDispatch } = await import('../../server/integrations/ra-mcp/tools.mjs');
+  const { initializeDurableTaskDispatch } = await import('../../server/core/operations.mjs');
   const stop = initializeDurableTaskDispatch(({ device: owner, client }) => owner === device.id && client === grant.client);
   async function until(getValue, expected) {
     for (let count = 0; count < 120; count++) {
