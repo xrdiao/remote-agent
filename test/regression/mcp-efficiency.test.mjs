@@ -266,7 +266,11 @@ test('read_terminal uses the original sequence and returns only new output with 
   let data, exit;
   t.mock.method(terminalService, 'spawn', () => ({ pid: 4242, onData: fn => { data = fn; queueMicrotask(() => data('\x1b]777;RA;ready\x07')); },
     onExit: fn => { exit = fn; } }));
-  const { result: { terminal_id } } = await good('control', 'open_terminal', { cwd });
+  const { result: { terminal_id, terminal } } = await good('control', 'open_terminal', { cwd });
+  assert.equal(terminal.id, terminal_id);
+  assert.equal(terminal.pid, 4242);
+  assert.equal(terminal.cwd, cwd);
+  assert.deepEqual([terminal.cols, terminal.rows], [120, 50]);
   t.after(async () => {
     exit({ exitCode: 0 });
     await good('control', 'close_terminal', { terminal_id });
@@ -341,6 +345,21 @@ test('MCP and PWA share file versions and stale PWA saves keep the newer content
 });
 
 
+test('list_files honors limit and create_file distinguishes a missing parent', async () => {
+  for (const name of ['a', 'b', 'c']) write('limit-files/' + name, '');
+  const limited = await good('read', 'list_files', { path: dir + '/limit-files', limit: 2 });
+  assert.equal(limited.entries.length, 2);
+  assert.equal(limited.truncated, true);
+  assert.equal((await good('read', 'list_files', { path: dir + '/limit-files' })).entries.length, 3);
+  const invalid = (await rpc('read', 'list_files', { path: dir + '/limit-files', limit: 0 })).result;
+  assert.deepEqual(invalid.field_rules.limit, { type: 'integer', minimum: 1, maximum: 512, default: 128 });
+  const missing = await rpc('control', 'create_file', { path: dir + '/absent-parent/new.txt', content: 'proof' });
+  assert.equal(missing.result.error, 'parent_not_found');
+  assert.match(missing.result.hint, /parent directory is missing/i);
+  const outside = await rpc('control', 'create_file', { path: '../outside/forbidden.txt', content: 'proof' });
+  assert.equal(outside.result.error, 'relative_path_required');
+});
+
 test('conditional file reads keep range semantics and still authorize and read the file', async () => {
   const file = write('conditional.txt', 'one\n二三\nlast\n');
   const args = { path: file, start_line: 2, end_line: 2, max_bytes: 4 };
@@ -412,11 +431,16 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
   assert.equal(summary.counts.finished, 1);
   assert.equal(summary.matched, 2);
   assert.equal(summary.fresh, undefined);
-  assert.equal(summary.state_source, 'task_ledger');
+  assert.equal(summary.state_source, undefined);
+  assert.equal((await success('read', 'list_tasks', { limit: 1 })).capacity, undefined);
+  assert.equal((await success('read', 'list_tasks', { app: 'codex', include_capacity: false })).capacity, undefined);
+  assert((await success('read', 'list_tasks', { include_capacity: true })).capacity.length > 1);
   assert.equal(summary.capacity[0].app, 'codex');
-  assert(Number.isFinite(summary.capacity[0].observed_at));
+  assert.equal(summary.capacity[0].observed_at, undefined);
   assert(!Object.hasOwn(summary.capacity[0], 'holders'));
   const detail = await success('read', 'list_tasks', { project_path: cwd, app: 'codex', order: 'ledger', detail: true, limit: 1, cursor: summary.next_cursor });
+  assert.equal(detail.state_source, 'task_ledger');
+  assert(Number.isFinite(detail.capacity[0].observed_at));
   assert.equal(detail.tasks[0].task_id, id(2));
   assert.equal(detail.tasks[0].state, 'COMPLETED');
   assert.equal(detail.tasks[0].output, undefined);
@@ -445,7 +469,9 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
   assert.equal((await invoke('read', 'read_task_output', { task_id: id(2), if_version: 'x' })).result.error, 'invalid_if_version');
   const archived = await success('read', 'read_task_output', { task_id: id(4) });
   assert.equal(archived.archived, true);
-  assert.equal(archived.state_source, 'task_archive');
+  assert.equal(archived.state_source, undefined);
+  const archivedDetail = await success('read', 'read_task_output', { task_id: id(4), detail: true });
+  assert.equal(archivedDetail.state_source, 'task_archive');
   assert.equal(archived.next_action, 'review_archived_task');
   assert.equal(archived.output, 'archived output');
 

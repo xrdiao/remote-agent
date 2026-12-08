@@ -137,6 +137,8 @@ impl Core {
             let mut capacity = self.capacity.lock().map_err(|_| Error::unavailable())?;
             capacity.set_durable(occupied, shared);
             return match method {
+                "capacity_snapshot" if params["host_view"] == true =>
+                    Ok(capacity.host_snapshot(access.device_id, string(params, "app"))),
                 "capacity_snapshot" => Ok(capacity.snapshot(access.device_id,string(params, "app"))),
                 "capacity_report" => capacity.report(access, params),
                 "dispatch_claim" => capacity.claim(access, params),
@@ -151,7 +153,10 @@ impl Core {
                     let shared = ledger.shared_dispatch_seats()?;
                     let mut capacity = self.capacity.lock().map_err(|_| Error::unavailable())?;
                     capacity.set_durable(occupied, shared);
-                    reply["capacity"] = capacity.snapshot(access.device_id,string(params, "app"))["capacity"].clone();
+                    let app = string(params, "app");
+                    let snapshot = if params["mcp_v3"] == true { capacity.host_snapshot(access.device_id, app) }
+                        else { capacity.snapshot(access.device_id, app) };
+                    reply["capacity"] = snapshot["capacity"].clone();
                 }
                 Ok(reply)
             }

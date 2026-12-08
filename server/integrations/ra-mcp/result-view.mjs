@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { nativeSettingValue } from '../../agent/setting-feedback.mjs';
 import { publicErrorCode } from './errors.mjs';
+import { appDecisionView, hostAgentsView, hostSessionsView, omitObservationDetails } from './capability-query.mjs';
 
 import { actionPolicy, taskReceiptActions } from './schemas.mjs';
 
@@ -11,7 +12,8 @@ const pick = (row, keys) => Object.fromEntries(keys.filter(key => row[key] !== u
 const taskKeys = ['task_id', 'app', 'project', 'state', 'phase', 'retry_of', 'updated', 'waiting_reason', 'next_action',
   'recovery', 'setting_feedback', 'archived'];
 const statusKeys = [...taskKeys, 'project_scope', 'state_source', 'state_observed_at', 'approval_blocker', 'approval_response',
-  'cancel_requested', 'cancel_waiting', 'fresh', 'timed_out', 'output_preview', 'kernel_available'];
+  'cancel_requested', 'cancel_waiting', 'fresh', 'freshness_reason', 'suggested_wait_ms', 'timed_out', 'output_preview', 'kernel_available'];
+const taskSummaryKeys = statusKeys.filter(key => key !== 'state_source' && key !== 'state_observed_at');
 const receiptKeys = [...taskKeys, 'project_scope', 'sessionRoute', 'reason', 'approval_initialization',
   'approval_response', 'cancel_requested'];
 
@@ -79,32 +81,52 @@ export function presentReceipt(row, detail) {
     const { native_error, ...brief } = snapshot;
     snapshot = brief;
   }
+  const canResume = operation === 'transfer_file' && current_transfer &&
+    (current_transfer.state === 'PAUSED' || current_transfer.state === 'UNKNOWN' && Number.isSafeInteger(current_transfer.offset));
   return { ...base, ...(id && { task_id: id }), ...(snapshot !== undefined && { result: snapshot }),
-    ...(current_task && { current_task: detail ? taskDetails(current_task) : taskView(current_task, statusKeys) }),
-    ...(current_transfer && { current_transfer }),
+    ...(current_task && { current_task: detail ? taskDetails(current_task) : taskView(current_task, taskSummaryKeys) }),
+    ...(current_transfer && { current_transfer: detail ? current_transfer
+      : pick(current_transfer, ['transfer_id', 'state', 'offset', 'total', 'sha256', 'error']) }),
     ...(observed_receipt && { observed_receipt }),
-    ...(displayed.state === 'UNKNOWN' && !snapshot?.next_action && { waiting_reason: 'operation_outcome_unconfirmed',
-      next_action: id ? 'get_task' : operation === 'send_message' && snapshot?.request_id === operation_id
-        ? 'operation_status' : 'review_unconfirmed_operation' }) };
+    ...(canResume ? { next_action: 'resume_transfer',
+      hint: 'Call manage_transfer with action=resume, the original transfer_id and a new client_request_id.' }
+      : displayed.state === 'UNKNOWN' && !snapshot?.next_action && { waiting_reason: 'operation_outcome_unconfirmed',
+        next_action: id ? 'get_task' : operation === 'send_message' && snapshot?.request_id === operation_id
+          ? 'operation_status' : 'review_unconfirmed_operation' }) };
 }
 
 export function presentResult(action, data, detail) {
   const { projection } = actionPolicy(action);
-  if (projection === 'task') return detail ? taskDetails(data) : taskView(data, statusKeys);
+  if (projection === 'session' && data.kind === 'fast') data = settingsView(data);
+  if (detail && projection === 'task') {
+    return taskDetails(data);
+  }
+  if (projection === 'taskPage' && detail) return { ...data, tasks: data.tasks.map(taskDetails) };
+  if (detail) return data;
+  if (projection === 'task') return taskView(data, taskSummaryKeys);
+  if (projection === 'hostResources') {
+    const { agents, observed_at, sessions, ...host } = data;
+    return { ...host, ...hostAgentsView(data, false), sessions: hostSessionsView(sessions, false) };
+  }
+  if (projection === 'appCapabilities') {
+    const { apps, pending_windows, sessions, ...catalog } = data;
+    return { ...catalog, apps: Object.fromEntries(Object.entries(apps).map(([app, row]) => [app, appDecisionView(row)])),
+      ...(sessions && { sessions: sessions.map(omitObservationDetails) }) };
+  }
+  if (projection === 'sessionPage') return { ...data, sessions: data.sessions.map(omitObservationDetails) };
   if (projection === 'taskPage') {
-    if (detail) return { ...data, tasks: data.tasks.map(taskDetails) };
-    const { index_loaded_at, invalid_records, fresh, ...page } = data;
-    return { ...page, tasks: page.tasks.map(task => taskView(task, taskKeys, { summary: true })) };
+    const { index_loaded_at, invalid_records, fresh, state_source, observed_at, capacity, ...page } = data;
+    return { ...page, ...(capacity && { capacity: capacity.map(omitObservationDetails) }),
+      tasks: page.tasks.map(task => taskView(task, taskKeys, { summary: true })) };
   }
   if (projection === 'session') {
-    if (data.kind === 'fast') return settingsView(data);
-    if (!detail && Array.isArray(data.messages) && data.history_status !== 'unavailable' && !data.preview_only) {
-      const { text, last, ...history } = data;
-      return history;
-    }
+    const session = omitObservationDetails(data);
+    if (!Array.isArray(data.messages) || data.history_status === 'unavailable' || data.preview_only) return session;
+    const { text, last, ...history } = session;
+    return history;
   }
-  if (!detail && projection === 'taskOutput') {
-    const { native_error, fresh, ...output } = data;
+  if (projection === 'taskOutput') {
+    const { native_error, fresh, state_source, ...output } = data;
     if (output.state === 'COMPLETED' && typeof output.output === 'string' && output.progress === output.output) {
       delete output.progress;
       delete output.progress_at_limit;

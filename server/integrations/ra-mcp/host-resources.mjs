@@ -130,12 +130,21 @@ export function createHostResourceReader({ hardware = readHardware, applications
       return { app, source: models.size ? 'native' : 'unobserved', count: models.size, items: [...models.values()].slice(0, 12) };
     }));
   });
-  return async (device, { detail = false } = {}) => {
+  return async (device, { detail = false } = {}, { dispatchSlots } = {}) => {
     const summary = !detail;
-    const [hardware, software, models, skills] = await Promise.all([
-      readHardwareCached(), readApps(device.id), summary ? null : readModels(), summary ? null : readSkills(),
+    const [hardware, software, models, skills, slots] = await Promise.all([
+      readHardwareCached(), readApps(device.id), summary ? null : readModels(), summary ? null : readSkills(), dispatchSlots?.(),
     ]);
-    return { ...identity(), hardware, ...software,
+    const byApp = new Map(slots?.map(row => [row.app, row]));
+    const agents = software.agents.map(agent => {
+      const counts = byApp.get(agent.app);
+      if (!counts) return agent;
+      const dispatchable = agent.can_create_task === false || agent.ready === false ? false
+        : agent.can_create_task === true && agent.ready === true && counts.caller_complete
+          ? counts.remaining_slots > 0 : null;
+      return { ...agent, ...counts, available: counts.remaining_slots, dispatchable };
+    });
+    return { ...identity(), hardware, ...software, agents,
       ...(!summary && { models, skills }) };
   };
 }

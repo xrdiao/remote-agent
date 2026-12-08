@@ -1,6 +1,6 @@
 import { publicErrorCode as sharedErrorCode } from '../../agent/operation-errors.mjs';
 
-const mcpCodes = new Set(['invalid_exclude_glob', 'invalid_old_text', 'invalid_new_text',
+const mcpCodes = new Set(['parent_not_found', 'invalid_include_capacity', 'invalid_exclude_glob', 'invalid_old_text', 'invalid_new_text',
   'patch_text_not_found', 'patch_text_ambiguous']);
 
 export function publicErrorCode(error) {

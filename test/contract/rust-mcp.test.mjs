@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -7,19 +8,55 @@ import { test } from 'node:test';
 import { createFixture } from './rust-fixture.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 
-test('Rust drives local MCP v3 over HTTP with the original task and receipt', { timeout: 12000 }, async () => {
-  let sends = 0, peerAuthority;
-  const fixture = await createFixture({ driverRequest({ method, params }) {
+function sessionDirectory() {
+  let sessions = [];
+  const server = http.createServer((req, res) => {
+    const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1');
+    if (pathname === '/global/event') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(': fixture\n\n');
+      return;
+    }
+    const secondPage = searchParams.has('cursor');
+    const data = { '/global/health': { healthy: true }, '/experimental/session': secondPage ? sessions.slice(100) : sessions.slice(0, 100),
+      '/config/providers': { providers: [] }, '/config': {}, '/session/status': {}, '/permission': [], '/question': [] }[pathname];
+    if (!data) return res.writeHead(404).end();
+    res.writeHead(200, { 'content-type': 'application/json',
+      ...(pathname === '/experimental/session' && !secondPage && { 'x-next-cursor': 'second' }) });
+    res.end(JSON.stringify(data));
+  });
+  return { server, seed(directory) {
+    sessions = Array.from({ length: 123 }, (_, index) => ({
+      id: 'ses_' + String(index).padStart(16, '0'), directory, title: 'Fixture session ' + index,
+      time: { created: 10000 + index, updated: 10000 + index },
+    }));
+  } };
+}
+
+test('Rust drives local MCP v3 over HTTP with the original task and receipt', { timeout: 20000 }, async t => {
+  let sends = 0, peerAuthority, observeCompletion = false, dropCommandCommit = false;
+  process.env.RA_DRIVERS = 'opencode';
+  const directory = sessionDirectory();
+  directory.server.listen(0, '127.0.0.1');
+  await once(directory.server, 'listening');
+  t.after(() => {
+    directory.server.closeAllConnections();
+    return new Promise(resolve => directory.server.close(resolve));
+  });
+  process.env.OPENCODE_URL = 'http://127.0.0.1:' + directory.server.address().port;
+  const fixture = await createFixture({ historicalUnknown: true, driverRequest({ method, params }) {
     const { task_id, operation_id, attempt_id, task } = params;
     if (method === 'driver_execute') {
       sends++;
       if (params.authority.principal_id.startsWith('peer-direct-')) peerAuthority = params.authority;
     }
+    if (method === 'driver_observe' && !observeCompletion) return { task_id, exact: false };
     return { task_id, operation_id, attempt_id, exact: true, app: task.app, project_path: task.project,
       thread_id: 'rust-mcp-thread', transport: 'opencode:api', window_id: '', native_request_id: task_id,
       native_message_id: 'mcp-native-result',
       state: method === 'driver_execute' ? 'ACKNOWLEDGED' : 'COMPLETED', output: 'Rust MCP read-only result' };
   } });
+  directory.seed(fixture.project);
   let server, stopJournal, taskEvents, mcp;
   try {
     const [{ listDevices, computerId, DATA_DIR }, { createRustMcpTaskPort, createRustHubAuthority }, { createRemoteMcpServer }, { createReceiptTickets },
@@ -41,7 +78,14 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
     const origin = 'http://127.0.0.1:' + server.address().port;
     const delegate = { ...access, client: 'rust-http-delegate' };
     const canDispatch = owner => owner.device === device.id && [access.client, delegate.client].includes(owner.client);
-    const runtime = { request: fixture.call };
+    const runtime = { request(method, params) {
+      if (dropCommandCommit && method === 'host_journal_operation'
+          && params.record?.name === 'run_command' && params.record.state === 'SUCCEEDED') {
+        dropCommandCommit = false;
+        throw Error('injected_command_receipt_commit_loss');
+      }
+      return fixture.call(method, params);
+    } };
     taskEvents = await createRustTaskEvents(runtime);
     stopJournal = installRustHostJournal(runtime);
     const authority = createRustHubAuthority();
@@ -98,8 +142,92 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
     assert.equal(hub.result.isError, false);
     assert.equal(toolPayload(hub.result).operation_id, first.operation_id);
 
+    const live = await call('ra_read', 'get_task', { task_id: first.task_id });
+    assert.equal(live.state, 'ACKNOWLEDGED');
+    assert.equal(live.fresh, false);
+    assert.equal(live.freshness_reason, 'live_observation_unconfirmed');
+    assert.equal(live.next_action, 'await_task_update');
+    assert.ok(live.suggested_wait_ms > 0);
+
+    await fixture.call('capacity_report', { app: 'opencode', source: 'another-source', source_generation: 'one',
+      revision: 1, observed_at: Date.now(), holders: [{ thread_id: 'other-device-thread', status: 'RUNNING' }],
+      waiters: [], complete: true, authority: { action: 'capacity_report',
+        device_id: 'another-device', principal_id: 'another-client', computer_id: computerId(), authorization_ref: 'fixture' } });
+    const tasks = await call('ra_read', 'list_tasks', { app: 'opencode', include_capacity: true });
+    const capabilities = await call('ra_read', 'list_app_capabilities', { app: 'opencode' });
+    const cluster = await call('ra_read', 'list_cluster_overview', {});
+    const appSlots = capabilities.apps.opencode.dispatch;
+    const nodeSlots = cluster.nodes[0].agents.find(row => row.app === 'opencode');
+    assert.equal(tasks.active, 1);
+    assert.equal(tasks.capacity_scope, 'host_app');
+    for (const slots of [tasks.capacity[0], appSlots, nodeSlots]) {
+      assert.equal(slots.in_use, 2);
+      assert.equal(slots.caller_in_use, 1);
+    }
+    for (const slots of [tasks.capacity[0], appSlots]) {
+      assert.equal(slots.limit_scope, 'device_app');
+      assert.equal(slots.remaining_slots, 1);
+    }
+    assert.equal(nodeSlots.available, 1);
+    assert.equal(cluster.nodes[0].agents.length, 1);
+    assert.equal(cluster.nodes[0].unavailable_agent_count, 5);
+    assert.equal(cluster.nodes[0].observed_at, undefined);
+    assert.equal(capabilities.apps.opencode.available, true);
+    assert.equal(capabilities.apps.opencode.can_create_task, undefined);
+    assert.equal(capabilities.apps.opencode.runtime_availability.observed_at, undefined);
+
+    const clusterDetail = await call('ra_read', 'list_cluster_overview', { detail: true });
+    assert.equal(clusterDetail.nodes[0].agents.length, 6);
+    assert(Number.isFinite(clusterDetail.nodes[0].observed_at));
+    assert(Buffer.byteLength(JSON.stringify(cluster)) < Buffer.byteLength(JSON.stringify(clusterDetail)));
+    const capsDetail = await call('ra_read', 'list_app_capabilities', { app: 'opencode', detail: true });
+    assert.equal(capsDetail.apps.opencode.can_create_task, true);
+    assert(Number.isFinite(capsDetail.apps.opencode.runtime_availability.observed_at));
+    t.diagnostic(JSON.stringify({ list_tasks_bytes: Buffer.byteLength(JSON.stringify(tasks)),
+      active: tasks.active, host_in_use: tasks.capacity[0].in_use, caller_in_use: tasks.capacity[0].caller_in_use }));
+
+    const initialSessions = await call('ra_read', 'list_sessions');
+    assert.equal(initialSessions.sessions.length, 10);
+    assert.ok(initialSessions.next_cursor);
+    const latest = initialSessions.sessions[0];
+    assert.equal(latest.thread_id, 'ses_0000000000000122');
+    assert.equal(latest.transport, undefined);
+    const addressed = await call('ra_read', 'list_sessions', { limit: 1, detail: true });
+    assert.equal(addressed.sessions[0].thread_id, latest.thread_id);
+    assert.equal(addressed.sessions[0].window_id, latest.window_id);
+    assert.equal(addressed.sessions[0].workspace, latest.workspace);
+    const sessionPages = [...initialSessions.sessions];
+    let sessionCursor = initialSessions.next_cursor;
+    while (sessionCursor) {
+      const page = await call('ra_read', 'list_sessions', { cursor: sessionCursor });
+      sessionPages.push(...page.sessions);
+      sessionCursor = page.next_cursor;
+    }
+    assert.equal(new Set(sessionPages.map(row => row.thread_id)).size, 123);
+    t.diagnostic(JSON.stringify({ list_sessions_bytes: Buffer.byteLength(JSON.stringify(initialSessions)),
+      first_page: initialSessions.sessions.length, total: sessionPages.length }));
+
+    const seen = [];
+    let cursor;
+    do {
+      const page = await call('ra_read', 'list_tasks', { limit: 1, ...(cursor && { cursor }) });
+      seen.push(...page.tasks.map(row => row.task_id));
+      cursor = page.next_cursor;
+    } while (cursor);
+    assert.ok(seen.includes(fixture.tasks.unknown));
+    assert.ok(seen.includes(fixture.tasks.terminal));
+    assert.ok(!seen.includes(fixture.tasks.historicalUnknown));
+    assert.equal(new Set(seen).size, seen.length);
+    const unknown = await call('ra_read', 'list_tasks', { state: 'UNKNOWN', detail: true });
+    assert.ok(unknown.tasks.some(row => row.task_id === fixture.tasks.historicalUnknown && row.recovery.stale));
+    const archived = await call('ra_read', 'get_task', { task_id: fixture.tasks.archived, detail: true });
+    assert.equal(archived.archived, true);
+    assert.equal(archived.state, 'UNKNOWN');
+
+    observeCompletion = true;
     const task = await call('ra_read', 'get_task', { task_id: first.task_id, detail: true, wait_ms: 1000 });
     assert.equal(task.state, 'COMPLETED');
+    assert.equal(task.fresh, undefined);
     assert.equal(task.native_message_id, 'mcp-native-result');
     assert.equal(task.output_preview.preview, 'Rust MCP read-only result');
     const list = await call('ra_read', 'list_tasks', { state: 'COMPLETED', project_path: fixture.project });
@@ -127,6 +255,23 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
     assert.equal((await call('ra_control', 'run_command', command)).operation_id, host.operation_id);
     assert.equal((await call('ra_read', 'operation_status', { action: 'run_command',
       client_request_id: command.client_request_id })).operation_id, host.operation_id);
+    dropCommandCommit = true;
+    const uncertainCommand = { cwd: fixture.project, command: 'printf once >> command-commit-loss',
+      client_request_id: 'host-command-commit-loss' };
+    const uncertain = toolPayload(await rpc('tools/call', { name: 'ra_control',
+      arguments: { action: 'run_command', params: uncertainCommand } }));
+    assert.equal(uncertain.state, 'UNKNOWN');
+    assert.deepEqual(uncertain.next_call.arguments, { action: 'operation_status',
+      params: { action: 'run_command', client_request_id: uncertainCommand.client_request_id } });
+    const ambiguous = await call('ra_read', 'operation_status', { operation_id: uncertain.operation_id });
+    assert.equal(ambiguous.state, 'UNKNOWN');
+    assert.equal(ambiguous.next_action, 'review_unconfirmed_operation');
+    const blockedReplay = toolPayload(await rpc('tools/call', { name: 'ra_control',
+      arguments: { action: 'run_command', params: uncertainCommand } }));
+    assert.equal(blockedReplay.operation_id, uncertain.operation_id);
+    assert.equal(blockedReplay.state, 'UNKNOWN');
+    assert.equal(await readFile(path.join(fixture.project, 'command-commit-loss'), 'utf8'), 'once');
+
     await fixture.restart();
     assert.equal((await call('ra_read', 'operation_status', { operation_id: host.operation_id })).state, 'SUCCEEDED');
     assert.equal((await rpc('events/pull', { id: sub.id, cursor: '0' })).events.length, 0);

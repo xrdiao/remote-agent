@@ -44,11 +44,13 @@ export function createHubRouter(store, connection) {
     if (reading && action === 'list_devices' && computer === undefined) return packet({ devices: deviceList(access.scope) });
     if (reading && !fromPeer && action === 'list_cluster_overview' && computer === undefined) {
       if (!hasRead(access.scope)) return packet({ error: 'scope_required' });
-      if (Object.keys(params).length) return packet({ error: 'invalid_args' });
+      const invalid = forwardedParameterFailure(action, params);
+      if (invalid) return invalid;
       try {
+        const detail = params.detail === true;
         const nodes = await collectClusterNodes(deviceList(access.scope), async (computer_id, deadline) =>
           unpackResourcePacket(await dispatch(access, name, { action: 'get_host_resources', computer_id,
-            params: {} }, { authorized, signal: deadline })), { authorized, signal });
+            params: detail ? { detail: true } : {} }, { authorized, signal: deadline })), { authorized, signal, detail });
         return packet({ nodes });
       } catch { return packet({ error: signal?.aborted ? 'request_cancelled' : 'authentication_required' }); }
     }
@@ -64,6 +66,7 @@ export function createHubRouter(store, connection) {
     const receiptClient = fromPeer ? 'peer:' + client : client;
     const operation = params.operation_id;
     const request = params.client_request_id;
+    const unconfirmed = operationId => unknown(operationId, { tool: name, action, computer_id: computer, params: input });
     const ticketLookup = action === 'operation_status' && params.receipt_ticket !== undefined;
     const isDelegated = delegatedWrite(action, params);
     if (action === 'operation_status' && (params.issue_receipt_ticket !== undefined || params.issue_cancel_ticket !== undefined || params.prepare_write !== undefined))
@@ -74,7 +77,7 @@ export function createHubRouter(store, connection) {
       if (failure) return withRecoveryTarget(failure, computer);
       if (reading && !ticketLookup) {
         prior = store.findOperation(computer, receiptClient, params.action, operation, request);
-        if (!prior) return unknown(operation);
+        if (!prior) return unconfirmed(operation);
       }
     }
     const peer = connection(computer);
@@ -96,14 +99,14 @@ export function createHubRouter(store, connection) {
       catch (error) { if (error.message !== 'operation_id_conflict') return packet({ error: 'hub_journal_unavailable' }); }
     }
     if (!prior && (pathIdentity || windowLookup)) {
-      if (!peer || peer.busy()) return existing ? unknown(existing.op) : packet({ error: peer ? 'device_busy' : 'device_offline' });
+      if (!peer || peer.busy()) return existing ? unconfirmed(existing.op) : packet({ error: peer ? 'device_busy' : 'device_offline' });
       if (!peer.capabilities[name]?.includes(action)) return packet({ error: 'unsupported_tool_action' });
       if (!peer.capabilities.canonical_write) return packet({ error: 'target_contract_refresh_required' });
       const preflight = await peer.request({ type: 'canonical_write', tool: name, arguments: { action, params } }, actor, 'invoke', signal);
       if (!authorized() || !preflight || connection(computer) !== peer)
-        return existing ? unknown(existing.op) : packet({ error: 'device_disconnected' });
+        return existing ? unconfirmed(existing.op) : packet({ error: 'device_disconnected' });
       if (preflight.result?.isError) return withRecoveryTarget(preflight.result, computer);
-      if (preflight.error) return existing ? unknown(existing.op) : packet({ error: preflight.error });
+      if (preflight.error) return existing ? unconfirmed(existing.op) : packet({ error: preflight.error });
       canonicalInput = preflight.canonical_input;
       if (typeof canonicalInput !== 'string' || !/^[a-f0-9]{64}$/.test(canonicalInput))
         return existing ? unknown(existing.op) : packet({ error: 'target_contract_refresh_required' });
@@ -125,8 +128,8 @@ export function createHubRouter(store, connection) {
         return packet({ error: error.message === 'operation_id_conflict' ? error.message : 'hub_journal_unavailable' });
       }
     }
-    if (!peer) return prior || ticketLookup || isDelegated ? unknown(operation) : packet({ error: 'device_offline' });
-    if (peer.busy()) return prior || ticketLookup || isDelegated ? unknown(operation) : packet({ error: 'device_busy' });
+    if (!peer) return prior || ticketLookup || isDelegated ? unconfirmed(operation) : packet({ error: 'device_offline' });
+    if (peer.busy()) return prior || ticketLookup || isDelegated ? unconfirmed(operation) : packet({ error: 'device_busy' });
     if (!prior && !peer.capabilities[name]?.includes(action)) return packet({ error: 'unsupported_tool_action' });
     if (action === 'describe' && actionSets.get('ra_control').has(params.action)
         && (!hasControl(access.scope) || !peer.capabilities.ra_control.includes(params.action)))
@@ -135,14 +138,14 @@ export function createHubRouter(store, connection) {
       ? { type: 'receipt', ...(prior.op ? { operation_id: prior.op } : { action: prior.action, client_request_id: request }),
         ...(params.detail !== undefined && { detail: params.detail }) }
       : { type: 'call', tool: name, arguments: { action, params }, ...(canonicalInput && { canonical_input: canonicalInput }) };
-    if (fromPeer && !authorized()) return !reading || prior ? unknown(operation) : packet({ error: 'authentication_required' });
+    if (fromPeer && !authorized()) return !reading || prior ? unconfirmed(operation) : packet({ error: 'authentication_required' });
     let resourceSignal;
     if (action === 'get_host_resources') {
       const deadline = AbortSignal.timeout(RESOURCE_QUERY_TIMEOUT_MS);
       resourceSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
     }
     const response = await peer.request(frame, actor, 'invoke', resourceSignal);
-    if (!authorized()) return !reading || prior ? unknown(operation) : packet({ error: 'authentication_required' });
+    if (!authorized()) return !reading || prior ? unconfirmed(operation) : packet({ error: 'authentication_required' });
     if (action === 'get_host_resources' && !response)
       return packet({ error: connection(computer) ? 'timeout' : 'device_offline' });
     if (!response || response.state === 'UNKNOWN' || response.error === 'operation_not_found') {
@@ -154,21 +157,21 @@ export function createHubRouter(store, connection) {
         const matched = matchRoutedSubmitReceipt(invocation, recovered);
         if (matched) return matched;
       }
-      return fromPeer || !reading || prior || ticketLookup ? unknown(operation) : packet({ error: 'device_disconnected' });
+      return fromPeer || !reading || prior || ticketLookup ? unconfirmed(operation) : packet({ error: 'device_disconnected' });
     }
     try {
       // Only the first call can release its own reservation. A lookup, timeout,
       // or unmarked response never proves the target stopped before its write fence.
       if (reservation && response.preflight_rejected === true && response.result?.isError === true) {
-        if (!store.releaseUnapplied(reservation)) return unknown(operation);
+        if (!store.releaseUnapplied(reservation)) return unconfirmed(operation);
       } else {
         const journal = prior ?? reservation;
         if (journal && !journal.op) {
           const id = generatedOperationId(response.result, journal.action);
-          if (id && !store.bindOperation(journal, id)) return unknown(operation);
+          if (id && !store.bindOperation(journal, id)) return unconfirmed(operation);
         }
       }
-    } catch { return unknown(operation); }
+    } catch { return unconfirmed(operation); }
     return withRecoveryTarget(response.result, computer) ?? packet({ error: 'device_request_rejected' });
   };
   const peerScope = (source, target) => {

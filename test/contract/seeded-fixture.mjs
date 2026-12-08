@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 
-export async function createFixture(external, { extended = false, fixtureHome } = {}) {
+export async function createFixture(external, { extended = false, fixtureHome, historicalUnknown = false } = {}) {
   const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, RA_MCP_TEST_ROOT: process.env.RA_MCP_TEST_ROOT };
   const parentRoot = process.env.RA_CONTRACT_PARENT_TEMP;
   const root = fixtureHome ?? await fs.mkdtemp(path.join(parentRoot || tmpdir(), 'ra-core-contract-'));
@@ -40,6 +40,12 @@ export async function createFixture(external, { extended = false, fixtureHome } 
     project_scope: project, app: 'opencode', prompt: 'fixture', state, created: at, updated: at, ...fields });
   for (const key of ['queued', 'other']) await seed('ra-mcp-tasks-v1/' + tasks[key] + '.json', task(tasks[key], 'QUEUED'));
   await seed('ra-mcp-tasks-v1/' + tasks.unknown + '.json', task(tasks.unknown, 'UNKNOWN', { operation_id: operations.uncertain }));
+  if (historicalUnknown) {
+    tasks.historicalUnknown = id(20);
+    const old = at - 2 * 86400000;
+    await seed('ra-mcp-tasks-v1/' + tasks.historicalUnknown + '.json',
+      task(tasks.historicalUnknown, 'UNKNOWN', { created: old, updated: old }));
+  }
   await seed('ra-mcp-tasks-v1/archive-unknown-v1/' + tasks.archived + '.json',
     task(tasks.archived, 'UNKNOWN', { operation_id: operations.uncertain, native_message_id: 'archived-native-message' }));
   await seed('ra-mcp-tasks-v1/' + tasks.driver + '.json',

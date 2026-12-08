@@ -58,7 +58,7 @@ impl Capacity {
                 if let Some(thread) = address(holder) {
                     seats.insert(format!("session:{thread}"));
                 } else if let Some(id) = string(holder, "id") {
-                    seats.insert(format!("holder:{}:{}:{id}", owner[0], owner[3]));
+                    seats.insert(format!("holder:{}:{}:{}:{id}", owner[1], owner[0], owner[3]));
                 }
             }
         }
@@ -111,6 +111,25 @@ impl Capacity {
             json!({"app":id,"limit":self.limit,"inUse":in_use,"available":self.limit.saturating_sub(in_use),"complete":complete})
         }).collect();
         json!({"capacity": rows})
+    }
+
+    pub fn host_snapshot(&self, device: &str, app: Option<&str>) -> Value {
+        let mut snapshot = self.snapshot(device, app);
+        for row in snapshot["capacity"].as_array_mut().expect("snapshot capacity rows") {
+            let id = row["app"].as_str().expect("snapshot app ID");
+            let devices: HashSet<_> = self.durable.keys().filter(|(_, app)| app == id).map(|(owner, _)| owner.as_str())
+                .chain(self.reports.keys().filter(|owner| owner[2] == id).map(|owner| owner[1].as_str()))
+                .chain(self.claims.values().filter(|claim| claim.owner[2] == id).map(|claim| claim.owner[1].as_str()))
+                .collect();
+            let mut occupied = self.shared.get(id).cloned().unwrap_or_default();
+            for owner in devices {
+                occupied.extend(self.all_occupied(owner, id));
+            }
+            let complete = self.reports.iter().filter(|(owner, _)| owner[2] == id).all(|(_, report)| report.complete);
+            row["hostInUse"] = json!(occupied.len());
+            row["hostComplete"] = json!(complete);
+        }
+        snapshot
     }
 
     pub fn report(&mut self, auth: Authority<'_>, args: &Value) -> Result<Value> {

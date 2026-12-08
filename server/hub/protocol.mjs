@@ -61,10 +61,26 @@ export function matchRoutedSubmitReceipt(invocation, packet) {
   return toolResult(receipt, packet.isError);
 }
 
-export const hubUnknown = operation_id => hubPacket({
-  state: 'UNKNOWN', error: 'operation_receipt_unconfirmed',
-  ...(validOperationId(operation_id) ? { operation_id } : {}),
-});
+function originalReceiptCall(action, params, computer_id) {
+  const { operation_id, client_request_id, recovery_ticket, write_ticket } = params ?? {};
+  let reference;
+  if (typeof recovery_ticket === 'string' && recovery_ticket && typeof write_ticket === 'string' && write_ticket)
+    reference = { receipt_ticket: recovery_ticket };
+  else if (validOperationId(operation_id)) reference = { operation_id };
+  else if (typeof action === 'string' && validHubRequestId(client_request_id))
+    reference = { action, client_request_id };
+  if (!reference) return;
+  return { name: 'ra_read', arguments: { action: 'operation_status', params: reference,
+    ...(computer_id && { computer_id }) } };
+}
+
+export const hubUnknown = (operation_id, invocation) => {
+  const next_call = invocation?.tool === 'ra_control'
+    && originalReceiptCall(invocation.action, invocation.params, invocation.computer_id);
+  return hubPacket({ state: 'UNKNOWN', error: 'operation_receipt_unconfirmed',
+    ...(validOperationId(operation_id) && { operation_id }),
+    ...(next_call && { next_call }) });
+};
 
 export function hubKeyPair() {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');

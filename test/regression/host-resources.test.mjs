@@ -59,9 +59,12 @@ test('Hub cluster uses existing scope, skips offline nodes and releases the slow
   const [fast, offline, slow, legacy] = nodes;
   let aborted = false;
   const getResources = t.mock.fn(async frame => {
-    assert.deepEqual(frame.arguments, { action: 'get_host_resources', params: {} });
+    assert.equal(frame.arguments.action, 'get_host_resources');
     return { result: hubPacket({ computer_id: fast, name: 'fixture-fast', hardware: { gpu: [], memory: { total_bytes: 12 }, disk: {} },
-      observed_at: 123, agents: [{ app: 'codex', ready: true }], sessions: { active: 1, waiting: 1 }, skills: ['should not be forwarded'] }) };
+      observed_at: 123, agents: [
+        { app: 'codex', ready: true, dispatchable: false, available: 0, in_use: 2, transport_status: [{ transport: 'codex:app-server' }] },
+        { app: 'cursor', ready: false, transport_status: [{ transport: 'cursor:cdp' }], reason: 'native_interface_not_observed' },
+      ], sessions: { active: 1, waiting: 1 }, skills: ['should not be forwarded'] }) };
   });
   const peers = new Map([
     [fast, { request: getResources, capabilities: { ra_read: ['get_host_resources'] }, busy: () => false }],
@@ -90,7 +93,19 @@ test('Hub cluster uses existing scope, skips offline nodes and releases the slow
   assert.equal(rows.get(slow).state, 'timeout');
   assert.equal(rows.get(legacy).state, 'unavailable');
   assert.equal(getResources.mock.callCount(), 1);
+  assert.deepEqual(getResources.mock.calls[0].arguments[0].arguments.params, {});
   assert(aborted);
+  assert.deepEqual(rows.get(fast).agents, [{ app: 'codex', state: 'ready', dispatchable: false, in_use: 2, available: 0 }]);
+  assert.equal(rows.get(fast).unavailable_agent_count, 1);
+  assert.equal(rows.get(fast).observed_at, undefined);
+
+  const oneNode = createHubRouter({ ...store, computers: () => [{ id: fast, label: 'fast' }] }, id => peers.get(id));
+  const detailed = await oneNode.dispatch(auth, 'ra_read', { ...params, params: { detail: true } }, { authorized: () => true });
+  const [detailedNode] = toolPayload(detailed).nodes;
+  assert.deepEqual(getResources.mock.calls[1].arguments[0].arguments.params, { detail: true });
+  assert.equal(detailedNode.agents[1].transport_status[0].transport, 'cursor:cdp');
+  assert.equal(detailedNode.agents[1].reason, 'native_interface_not_observed');
+  assert.equal(detailedNode.observed_at, 123);
 });
 
 test('local cluster shows itself and only targets covered by its outgoing read grant', async t => {

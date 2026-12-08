@@ -88,6 +88,22 @@ test('the public catalog and detailed describe share the exact callable action b
   }
   const quick = await read('describe', {});
   assert(quick.quick_start.every(({ action }) => !removedActions.includes(action)));
+  for (const { action, inputSchema } of catalogActionDescriptions(eventToolDefinitions)) {
+    const description = await read('describe', { action });
+    if (description.error === 'unknown_action') continue;
+    assert.deepEqual(description.required, inputSchema.required, action);
+    assert.deepEqual(description.optional, Object.keys(inputSchema.properties)
+      .filter(key => !inputSchema.required.includes(key)), action);
+  }
+  const submitGuide = await read('describe', { action: 'submit_task' });
+  assert.deepEqual(submitGuide.conditions.allOf[0].anyOf, [{ required: ['app', 'project_path'] }, { required: ['continue_task_id'] }]);
+  const wrong = toolPayload(await local('ra_control', 'send_terminal', {
+    terminal_id: 'fixture', input: 'text', client_request_id: 'wrong-terminal-argument',
+  }));
+  assert.equal(wrong.error, 'invalid_args');
+  assert.deepEqual(wrong.allowed_fields, ['terminal_id', 'command', 'client_request_id']);
+  assert.deepEqual(wrong.required_fields, ['terminal_id', 'command', 'client_request_id']);
+  assert.equal(wrong.next_action, undefined);
   const session = (await read('describe', { action: 'read_session', detail: true })).inputSchema;
   assert.deepEqual(session.properties.view.enum, ['history', 'summary', 'settings', 'queue', 'actions']);
   assert(!Object.hasOwn(session.properties, 'summary'));
