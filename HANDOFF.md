@@ -1,29 +1,33 @@
 # Remote Agent 当前交接
 
-## 四机正式运行
+## 三台 Linux 正式运行
 
-冻结产品提交 `35d742e475c7f5068de27cc000808c37d1701e3a`，产品指纹 `65b3f99343b05d725215d56a284625b0740bb235b9398b66d3fe6dc4cb79f0f7`。四机正式运行同一冻结提交。
-
-| 主机 | 运行提交 | Node / Rust PID | 稳定性 |
+| 主机 | 产品提交 | Node / Rust PID | 运行状态 |
 | --- | --- | --- | --- |
-| lihe | `35d742e4` | 1436192 / 1436217 | `NRestarts=0`，WAL/FULL/1000 ms |
-| NUC | `35d742e4` | 1941776 / 1941799 | `NRestarts=0`，WAL/FULL/1000 ms |
-| sysu | `35d742e4` | 24840 / 24863 | `NRestarts=0`，WAL/FULL/1000 ms |
-| Windows DXR | `35d742e4` | 25928 / 60496 | 3939、PWA v604 HTTP 200，PID 复核稳定，继承 stdio |
+| lihe | `d8dbbe1d` | 1629355 / 1629375 | PWA v605，`NRestarts=0`，WAL/FULL/1000 ms |
+| NUC | `d8dbbe1d` | 1955336 / 1955359 | PWA v605，`NRestarts=0`，WAL/FULL/1000 ms，四项保护摘要一致 |
+| sysu | `d8dbbe1d` | 29636 / 29667 | PWA v605，`NRestarts=0`，WAL/FULL/1000 ms |
+| Windows DXR | `35d742e4` | 本轮未查 | 沿用上次上线版本，待单独统一升级 |
 
-- Linux 新二进制 `~/.local/share/remote-agent/bin/ra-core-35d742e4`，SHA-256 `cf95361d4458a7ec7d12953193474f12cfbd3f6761f19d2527e2ecf24b3115fa`。Windows 新二进制 `%LOCALAPPDATA%\RemoteAgent\bin\ra-core-35d742e4.exe`，SHA-256 `04cca9182bbc53564de0b635961a1e8a6360ed215f0244b7af19fdab78de9e79`。
-- 正式证据在 Linux 各机的 `~/atest/ra-agent-workspace/core-final-35d742e4/`，Windows 切换回执和日志位于 `D:\jupyter\remote-agent\.runtime\core-final-35d742e4-parts`。NUC config、两个 netguard 与 launcher 哈希前后 4/4 一致。四机历史行逐条摘要一致，既有 UNKNOWN 可读。
-- NUC Haiku Task `72ed2837-0e88-4528-80c2-e8bdcd0e86cc` 完成并归档。Windows Codex Task `5a3b6032-e213-4b1f-8308-f54c036e25e6` 完成、原键重放一致，原生历史一个用户消息，会话已归档。Windows 首次确认发现配对文件的原始摘要变化并自动回退。复切逐条核验全部身份和密钥字段，连接时间 lastSeen 单独处理。
-- lihe 签名 PWA v604 与 Fusion 已通过。Fusion 原生轮次 `01a25630-627a-7d22-adcc-0001a7974e35` 含唯一用户消息、同轮回复和原生完成。MCP Codex Task `f608bbce-c2a2-4848-9794-97d93edccf76` 完成并原键重放。测试会话已归档，临时配对已撤销。
-- 四机同版本后，lihe 与 NUC、sysu 两组双向签名直控和四向原键重放通过。NUC→lihe 正式 Operation 为 `f9c84832-0f85-4df2-95fe-c760e3f129cd`。
+冻结产品 `d8dbbe1dd9b322b46e1e65d54ec25ab6ea2164ba` 的产品指纹为 `32fcc47c31d108a9647103e1dd926f330aa9449e17302f5bca67a2bc4eaafd65`。三台 Linux 的同提交二进制均安装到 `~/.local/share/remote-agent/bin/ra-core-d8dbbe1d`，SHA-256 为 `b0fe4b884b8186fcf686bf7b7e4ed0b94d3d02f1466fafc0bb9c204471cf4a5a`。
 
-## 代码与门禁
+三台 Linux 的当前运行源码和切换证据都在各自的 `~/atest/ra-agent-workspace/core-ux-d8dbbe1d/`。 lihe 的原正式工作树还有两处既存的未提交文档修改，本轮通过独立工作树部署并保留原目录。lihe 的 Relay PATH 加入 RA 目录内经核对的 Rust 工具链，Cargo 1.100.1。sysu 在原机器人项目安装进程结束后切换。
 
-- `616d1b9c` 退役 JS 写状态机与旧 Fusion 投影双写，保留一次性兼容导入、Node Driver Host 及同源 PWA/MCP。
-- `881c6a24` 将驱动清单、装配和生命周期接入目录。Rust 从 Node 获取启用驱动及路由。PWA 使用同源目录并保留已安装软件的历史显示元数据。部分 PWA 和桌面注入仍有软件专属协议投影，见[驱动接入](docs/refactor/adding-an-app.md)。
-- `35d742e4` 的静态门禁、Cargo 2 项、全量回归 682 项、Rust 契约 162 项均通过。Unix socket／继承 stdio 比较 148 项、0 差异。无 Git 常规和 Linux Lite 发行包启动，以及 Windows x64 PE 交叉构建与 Windows 原生契约 157 通过、4 项按平台跳过，均已验真。
+切换前后逐行摘要核对通过。保留原任务行数 lihe 598、NUC 135、sysu 2，同时保留既有操作回执及请求键。三机原 UNKNOWN 任务分别为 22、2、1 条，原 UNKNOWN 操作分别为 32、13、1 条，载荷摘要均匹配。NUC 配对表在客户端重连后仅更新一条 lastSeen，用原时间戳重算的整文件摘要与切换前一致，见 NUC 的 pairing-metadata-proof.json。lihe 有一条上轮测试的 ACKNOWLEDGED 记录。其原生线程包含同一请求的回复且已空闲，保留原状态和原载荷。三台正式确认回执见各自目录的 `confirmed-hello.json`、`confirmed-ledger.json`、`switch.rc`。
 
-## 归档与回退
+## 本轮变更与验收
+
+- `9e3a0087` 优化 MCP 搜索、局部编辑、节点名称、短命令 PATH 和超时反馈。采用精确唯一文本替换的 `patch_file`，复用 SHA-256 版本检查和稳定写入回执。
+- `d8dbbe1d` 将软件专属展示资料、原生注入片段、平台路径和绑定钩子收口到驱动。扩展后的边界规则在同一基线扫描下命中 232 → 0，保留两处签名 Fusion Peer Worker 的兼容身份检查。六个驱动逐一物理移除及零驱动的隔离 Relay、页面注入、静态检查和 Chrome 页面加载均通过。
+- 精确产品提交通过全部静态检查、685 项回归、162 项契约、2 项 Cargo 测试和 148 项 IPC 对比（0 差异）。同提交无 Git 常规与 Linux Lite 发行包均启动成功。离线 Windows x64 PE 制品存于 lihe 开发树的 `_shots/core-ux-1419914c/release-d8dbbe1d/ra-core.exe`，SHA-256 为 `023f8882117f9daf7668a98c5c2577a6f79f2e76ac418bebd5e1bc610d4cb232`。
+- lihe ↔ NUC、lihe ↔ sysu 四个方向签名直连、命令原键重放及可读主机名通过。NUC 的签名 `patch_file` 回执 `01942cb5-40ea-4f0b-9fae-50ec046f44d2` 覆盖大文件读回、原键重放及过期哈希。lihe 直连 Node v22.23.3 和 Cargo 1.100.1，NUC Node v22.23.5，默认 15000 ms 及显式 120 ms 的超时回执均正确。
+- 三台正式 PWA v605 页面返回成功。相同产品的隔离签名浏览器完成配对、会话目录和 Fusion 工作台新建／读回。lihe 正式 MCP Codex 任务 `ecf70a76-5715-4b16-8b14-59cad5cf4b56` 返回预期结果，原请求重放后原生历史仍只有一条用户消息。该测试会话已归档。
+
+## 本轮回退
+
+在目标机通过独立 systemd 用户单元操作。保留现场 SQLite，移出本轮 `zzzz-core-ux-d8dbbe1d.conf`，重载并启动先前的服务配置。三台的上一版都为 `35d742e4`。先核对是否有在途工作，再验证健康、PWA 版本、核心提交以及现场配对。各机切换目录包含原单元及 SQLite 备份。
+
+## 双内核历史归档
 
 - 双内核标签 `core-unify-dual-20261208-8477ff1d`、分支 `archive/core-unify-dual-20261208-8477ff1d`。恢复 bundle 位于 lihe 的 `~/atest/ra-agent-workspace/core-unify-git-archive-8477ff1d/dual-core.bundle`。
 - 三台 Linux 的物理快照位于各自 `~/atest/ra-agent-workspace/core-unify-archive-8477ff1d/`。按 [回退顺序](docs/refactor/core-unify.md#回退顺序)校验源码、二进制、SQLite 与服务单元，再选择回退版本。
