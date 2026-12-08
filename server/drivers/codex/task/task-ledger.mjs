@@ -150,15 +150,23 @@ function promotedReceipt(row, status) {
     ? `${row.thread_id}:user-message:${submission.messageId}` : '';
 }
 
+export function codexNativeApprovalChoice(decisions, decision) {
+  if (decision === 'once') return 'accept';
+  return (!decisions || decisions.includes('decline')) ? 'decline' : 'cancel';
+}
+
 function approvalPlan(task, options) {
   const native = task.pending?.native;
   const isCommand = task.pending.permission === 'commandExecution' && options.kind === 'permission';
   if (!isCommand) return { retainError: options.kind === 'permission', turnId: native?.turnId };
   const { id, params } = JSON.parse(task.pending.permissionKey);
   const command = { requestId: id, turnId: params.turnId, itemId: params.itemId };
-  const deferred = task.window_id !== 'backend' || options.decision !== 'once';
+  const choice = codexNativeApprovalChoice(params.availableDecisions, options.decision);
+  const deferred = task.window_id !== 'backend' || choice === 'decline';
   return { command, deferred, retainError: true, turnId: native?.turnId,
-    ...(deferred ? {} : { receipt: { requestId: id, itemId: params.itemId } }) };
+    ...(deferred ? {} : { receipt: { requestId: id, itemId: params.itemId,
+      ...(choice === 'cancel' && { turnId: params.turnId, nativeDecision: choice, confirmation: 'serverRequest/resolved' }),
+    } }) };
 }
 
 export const codexTaskLedger = Object.freeze({

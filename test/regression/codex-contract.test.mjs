@@ -603,6 +603,31 @@ run('Default command permission id 0 sends accept once and retains item identity
   assert.equal((await get(ack.task_id)).state,'COMPLETED');
 });
 
+run('a Codex cancel-only approval records the resolved native request separately from turn completion', async()=>{
+  const ack=nativeTaskReceipt((await submit('cancel-only-approval','fixture command')).value);
+  const active=last(ack.thread_id);
+  request(ack,'item/commandExecution/requestApproval',{...commandParams,
+    availableDecisions:['accept',{acceptWithExecpolicyAmendment:{execpolicy_amendment:['ls']}},'cancel']});
+  const waiting=await get(ack.task_id);
+  const before=replies.length;
+  const key={client_request_id:'cancel-only-approval-reply'};
+  const answered=await approve(ack,waiting.pending,'reject',key);
+  assert(!answered.bad);
+  assert.equal(answered.value.result.approval_response.state,'CONFIRMED');
+  assert.deepEqual(answered.value.result.approval_response.evidence,{
+    method:'item/commandExecution/requestApproval',turnId:active.id,outcome:'answered',
+    requestId:0,itemId:commandParams.itemId,nativeDecision:'cancel',confirmation:'serverRequest/resolved',
+  });
+  assert.equal(active.status,'inProgress');
+  const replay=await approve(ack,waiting.pending,'reject',key);
+  assert.equal(replay.value.operation_id,answered.value.operation_id);
+  assert.deepEqual(replies.slice(before),[{id:0,result:{decision:'cancel'}}]);
+  assert.equal(foreign.at(-1),true);
+  active.status='interrupted';
+  active.completedAt=Date.now();
+  assert.equal((await get(ack.task_id)).state,'CANCELLED');
+});
+
 run('recorded Stage 6 IDs replay through the Stage 7 facade with distinct receipt and user item IDs',async()=>{
   // lihe-native/pending-binding-stage6.json and the recorded task ledger.
   const threadId=add('01a2353c-bf10-71a0-8725-064e5a946b76');

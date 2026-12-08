@@ -9,7 +9,7 @@ import { codexApprovalSignal, codexQuestionSignal } from './task-signals.mjs';
 import { fail, nativeQuestionAnswers, samePath }
   from '../../shared/desktop-task-context.mjs';
 
-import { codexBackendSubmission } from './task-ledger.mjs';
+import { codexBackendSubmission, codexNativeApprovalChoice } from './task-ledger.mjs';
 export { codexBackendSubmission } from './task-ledger.mjs';
 
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{4,160}$/;
@@ -400,7 +400,7 @@ export function prepareCodexBackendInteraction(backend, row, receipt, pending, {
     const { params } = JSON.parse(current.permissionKey || current.questionKey);
     const question = current.kind === 'question', grant = current.permission === 'permissions';
     const decisions = params.availableDecisions ?? ['accept', 'acceptForSession', 'decline', 'cancel'];
-    const choice = decision === 'once' ? 'accept' : decisions.includes('decline') ? 'decline' : 'cancel';
+    const choice = codexNativeApprovalChoice(decisions, decision);
     const index = question ? rpcQuestionActions(params.questions).find(row => row.role === (decision === 'once' ? 'submit' : 'skip')).n
       : grant ? (decision === 'once' ? 0 : 1) : decisions.indexOf(choice);
     const fields = question && response ? response.map((value, n) => ({ n, value: value[0] })) : [];
@@ -408,6 +408,8 @@ export function prepareCodexBackendInteraction(backend, row, receipt, pending, {
     await answerCodexNative({ backend, threadId, expectedTurnId: turnId, approvalTaskId,
       action: { id: (question ? 'async:' : 'approval:') + JSON.stringify([threadId, turnId, requestId]), n: index, fields },
     });
-    return current.permission === 'commandExecution' && decision === 'reject' ? 'UNCONFIRMED' : true;
+    // answer waits for the exact serverRequest/resolved notification. A cancel
+    // answer can resolve that request without producing a declined command item.
+    return current.permission === 'commandExecution' && choice === 'decline' ? 'UNCONFIRMED' : true;
   };
 }

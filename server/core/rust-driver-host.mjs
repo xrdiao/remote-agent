@@ -35,7 +35,8 @@ async function runNativeControl(adapter, device, task, params, auth, checkpoint)
         }
         auth.assertDevice();
         const confirmed = await prepared.submit();
-        return { acknowledged: confirmed === true, request_id: input.request_id, evidence: prepared.receipt?.() };
+        return { acknowledged: confirmed === true, request_id: input.request_id,
+          ...(confirmed === true && { evidence: prepared.receipt?.() ?? prepared.approvalPlan?.receipt }) };
       } finally { prepared.release?.(); }
     }
     const preflight = await adapter.cancelNativeTask(device, task, { auth, checkOnly: true });
