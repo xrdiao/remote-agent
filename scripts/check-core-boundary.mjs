@@ -7,12 +7,12 @@ const publicModules = new Set(['driver', 'pwa', 'mcp', 'protocol', 'clients', 'p
 const independentSqlite = new Set([
   'server/hub/storage.mjs', 'server/agent/task-diagnostics.mjs', 'server/control-log.mjs',
 ]);
-const retiredWriters = new Set(['tasks', 'operations', 'task-store', 'database', 'index']
+const retiredWriters = new Set(['tasks', 'operations', 'task-store', 'database', 'index',
+  'import-legacy', 'legacy-import-database', 'legacy-task-retention']
   .map(entry => 'server/core/' + entry + '.mjs'));
-const legacyImport = 'server/core/legacy-import-database.mjs';
-const explicitReadOnlySqlite = new Set(['server/core/maintenance.mjs', 'server/core/workspace-journal.mjs']);
+const explicitReadOnlySqlite = new Set(['server/core/maintenance.mjs']);
 const ownCorePath = new Set([
-  legacyImport, 'server/core/maintenance.mjs', 'server/core/rust-runtime.mjs', 'server/core/data-retention.mjs',
+  'server/core/maintenance.mjs', 'server/core/rust-runtime.mjs',
 ]);
 const coreFile = 'core' + '.sqlite';
 const sqliteModule = /(['"`])(?:node:sqlite|better-sqlite3|sqlite3|sql\.js)\1/g;
@@ -32,14 +32,12 @@ export function coreBoundaryErrors(root, sourceFiles) {
       if (/\s/.test(code[hit.index])) continue;
       const target = hit[2].startsWith('.') ? path.posix.join(path.posix.dirname(name), hit[2]) : hit[2];
       if (retiredWriters.has(target)) errors.push(name + ' imports retired JS core: ' + target);
-      if (target === legacyImport && name !== 'server/core/import-legacy.mjs')
-        errors.push(name + ' imports the one-time SQLite writer');
       if (!name.startsWith('server/core/') && target.startsWith('server/core/') && !publicModules.has(target))
         errors.push(name + ' imports a core implementation module: ' + target);
     }
     for (const hit of source.matchAll(sqliteModule)) {
       if (literals[hit.index] !== '§') continue;
-      if (!independentSqlite.has(name) && !explicitReadOnlySqlite.has(name) && name !== legacyImport)
+      if (!independentSqlite.has(name) && !explicitReadOnlySqlite.has(name))
         errors.push(name + ' accesses SQLite outside its authorized module');
     }
     if (explicitReadOnlySqlite.has(name)) {

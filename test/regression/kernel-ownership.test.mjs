@@ -1,3 +1,4 @@
+import { seedExistingLedger } from '../contract/sqlite-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -42,6 +43,11 @@ test('SIGKILL preserves a task submission fence and rereads the original operati
     task_id: row.task_id, at });
   const key = 'b'.repeat(64);
   seed(pathFor('binding', key), { id: id(4), fingerprint: 'c'.repeat(64) });
+  seedExistingLedger(data, ledger => {
+    ledger.task(row);
+    ledger.operation(diskRecord(pathFor('operation', id(4))).row);
+    ledger.binding(key, { id: id(4), fingerprint: 'c'.repeat(64) });
+  });
   const first = launch(t, port);
   await first.ready();
   const before = await first.mcp('operation_status', { operation_id: id(4), detail: true });

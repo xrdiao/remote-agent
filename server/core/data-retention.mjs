@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
-import { dayMs, eligibleUnknown, readTaskRows, sha256, UNKNOWN_ARCHIVE, unknownPolicy } from './legacy-task-retention.mjs';
+import { dayMs, eligibleUnknown, readTaskRows, sha256, UNKNOWN_ARCHIVE, unknownPolicy } from './retention-policy.mjs';
 
 const source = fileURLToPath(new URL('../../', import.meta.url));
 const retentionScript = 'scripts/data-retention.mjs';

@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { commitRustJournal } from './rust-journal-commit.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
@@ -39,18 +37,6 @@ export function readPeerNativeJournal() {
   return readPeerFile(name, {});
 }
 
-function storePeerJobs(db, rows) {
-  db.transaction(() => {
-    for (const [key, job] of Object.entries(rows)) {
-      const saved = recordFor(key, job);
-      const id = saved.id;
-      const previous = db.operation(id);
-      if (previous?.source && previous.source !== source) throw Error('operation_id_conflict');
-      if (!previous || JSON.stringify(previous.job) !== JSON.stringify(job)) db.putOperation(id, saved, !previous);
-    }
-  });
-}
-
 export function persistPeerNativeJournal(rows) {
   if (rust) {
     const journal = rust;
@@ -76,14 +62,4 @@ export function persistPeerNativeJournal(rows) {
     return journal.tail;
   }
   writePeerFile(name, rows);
-}
-
-export function importPeerNativeJournal(db, directory) {
-  if (db.metadata('legacy_peer_native_v1') !== undefined) return;
-  let rows = {};
-  try { rows = JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8')); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
-  if (!rows || typeof rows !== 'object' || Array.isArray(rows)) throw Error('invalid_peer_native_journal');
-  storePeerJobs(db, rows);
-  db.setMetadata('legacy_peer_native_v1', JSON.stringify({ imported: Object.keys(rows).length }));
 }

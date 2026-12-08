@@ -1,3 +1,4 @@
+import { seedExistingLedger } from '../contract/sqlite-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,9 +7,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { createFixture } from '../contract/rust-fixture.mjs';
 import { data, device, home, id, seed } from './fixtures/kernel-daemon.mjs';
 import { gatePath, pathFor, storageRoot, taskDirectory } from '../../server/core/ledger.mjs';
-import { unknownArchivePath } from '../../server/core/legacy-task-retention.mjs';
+import { unknownArchivePath } from '../../server/core/retention-policy.mjs';
 
-test('Rust imports the previous generation pointer, archived task, receipt and request key', async () => {
+test('Rust reads an existing SQLite archive, receipt and request key without writing the old generation', async () => {
   const root = path.join(data, 'kernel-ledger-v1', id(99));
   const gate = seed(gatePath, { mode: 'kernel', storage_generation: id(99), cutover_at: 10 });
   assert.equal(storageRoot(), root);
@@ -25,6 +26,12 @@ test('Rust imports the previous generation pointer, archived task, receipt and r
   const prior = seed(legacy, receipt);
   const binding = pathFor('binding', 'a'.repeat(64), null);
   seed(binding, { id: id(3), fingerprint: 'd'.repeat(64) });
+  seedExistingLedger(data, ledger => {
+    ledger.task(row);
+    ledger.task({ ...row, task_id: id(2), state: 'UNKNOWN' }, true);
+    ledger.operation(receipt);
+    ledger.binding('a'.repeat(64), { id: id(3), fingerprint: 'd'.repeat(64) });
+  });
   const fixture = await createFixture({ transport: 'stdio', fixtureHome: home, driverRequest({ method, params }) {
     assert.equal(method, 'driver_observe');
     assert.equal(params.operation_id, receipt.id);

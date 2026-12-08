@@ -1,3 +1,4 @@
+import { seedExistingLedger } from '../contract/sqlite-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -37,14 +38,13 @@ function assertPublicGuidance(result) {
   const suggestions = [result.hint, result.next_action, result.recovery?.action].filter(Boolean).join(' ');
   for (const action of removedActions) assert(!new RegExp('\\b' + action + '\\b').test(suggestions), suggestions);
 }
-const taskLedger = path.join(DATA_DIR, 'ra-mcp-tasks-v1');
+const rows = { tasks: [], operations: [], bindings: [] };
 const ids = {
   legacy: randomUUID(), wait: randomUUID(), unknown: randomUUID(), complete: randomUUID(),
   cancelled: randomUUID(), failed: randomUUID(),
 };
 const baseTask = { app: 'agy', device: device.id, project: home, project_scope: home, prompt: 'isolated fixture',
   created: Date.now(), updated: Date.now(), when: 'idle', thread_id: '', window_id: '', mode: 'new_native_session' };
-fs.mkdirSync(taskLedger, { recursive: true });
 for (const [key, fields] of Object.entries({
   wait: { state: 'WAITING', pending: { kind: 'permission', id: 'fixture-approval' } },
   unknown: { state: 'UNKNOWN', note: 'native_submit_unconfirmed' },
@@ -53,7 +53,7 @@ for (const [key, fields] of Object.entries({
   failed: { state: 'FAILED', error: 'agy_wrapper_unavailable' },
 })) {
   const task_id = ids[key];
-  fs.writeFileSync(path.join(taskLedger, task_id + '.json'), JSON.stringify({ ...baseTask, ...fields, task_id }));
+  rows.tasks.push({ ...baseTask, ...fields, task_id });
 }
 
 test('the public catalog and detailed describe share the exact callable action boundary', async () => {
@@ -169,15 +169,12 @@ const legacyTask = randomUUID();
 const legacyHash = '0'.repeat(64);
 const digest = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 function seedTaskReceipt(task, receipt, clientRequestId, fingerprint) {
-  fs.writeFileSync(path.join(taskLedger, task.task_id + '.json'), JSON.stringify(task));
-  const ops = path.join(DATA_DIR, 'ra-mcp-operations');
-  fs.mkdirSync(ops, { recursive: true });
-  fs.writeFileSync(path.join(ops, receipt.id + '.json'), JSON.stringify({ ...receipt,
-    task_id: task.task_id, device: device.id, controller_client: access.client, at: Date.now() }), { flag: 'wx' });
+  rows.tasks.push(task);
+  rows.operations.push({ ...receipt, task_id: task.task_id, device: device.id,
+    controller_client: access.client, at: Date.now() });
   if (clientRequestId) {
-    fs.mkdirSync(REQUEST_BINDING_DIR, { recursive: true });
-    const binding = digest(['remote-agent-mcp-operation-v2', access.client, device.id, receipt.name, clientRequestId]);
-    fs.writeFileSync(path.join(REQUEST_BINDING_DIR, binding), JSON.stringify({ id: receipt.id, fingerprint }));
+    const key = digest(['remote-agent-mcp-operation-v2', access.client, device.id, receipt.name, clientRequestId]);
+    rows.bindings.push([key, { id: receipt.id, fingerprint }]);
   }
 }
 
@@ -207,6 +204,11 @@ async function historicalPort() {
     seedTaskReceipt(item.ledger, { id: operation_id, hash, name: 'submit_task', state: 'ACKNOWLEDGED',
       result: { task_id, state: 'ACKNOWLEDGED', next_action: 'get_task' } });
   }
+  seedExistingLedger(DATA_DIR, ledger => {
+    rows.tasks.forEach(row => ledger.task(row));
+    rows.operations.forEach(row => ledger.operation(row));
+    rows.bindings.forEach(args => ledger.binding(...args));
+  });
   const host = rustDriverHandler((method, input) => historicalCore.call(method, input), () => true);
   historicalCore = await createFixture({ transport: 'stdio', fixtureHome: home, phaseFences: true,
     async driverRequest(frame) {

@@ -1,3 +1,4 @@
+import { seedExistingLedger } from '../contract/sqlite-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,6 +13,7 @@ for (const selection of ['', 'opencode']) {
     const legacy = path.join(root, '.agent-remote', 'ra-mcp-tasks-v1', task_id + '.json');
     const bytes = seed(legacy, { task_id, app: 'codex', device, project: root, project_scope: root,
       prompt: 'isolated historical fixture', state: 'UNKNOWN', created: at, updated: at });
+    seedExistingLedger(path.dirname(path.dirname(legacy)), store => store.task(JSON.parse(bytes)));
     const server = launch(t, await portOnLoopback(), { root, enabledDrivers: selection });
     await server.ready();
     const catalog = await server.http('/js/agent-catalog.js');

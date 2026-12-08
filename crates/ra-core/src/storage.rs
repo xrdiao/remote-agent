@@ -80,10 +80,30 @@ fn task_result(db: &Connection, auth: Authority<'_>, row: &Value) -> Result<Opti
 // Share the existing SQLite inode as the writer admission boundary. This
 // leaves WAL readers and SQLite's transaction byte ranges independent.
 pub fn acquire_writer(file: &Path) -> std::io::Result<std::fs::File> {
-    if !std::fs::symlink_metadata(file)?.file_type().is_file() {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid_core_database_file"));
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let handle = std::fs::OpenOptions::new().read(true).write(true).open(file)?;
+    let handle = match std::fs::symlink_metadata(file) {
+        Ok(metadata) if metadata.file_type().is_file() => options.open(file)?,
+        Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid_core_database_file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match options.clone().create_new(true).open(file) {
+                Ok(created) => created,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if !std::fs::symlink_metadata(file)?.file_type().is_file() {
+                        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid_core_database_file"));
+                    }
+                    options.open(file)?
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(error) => return Err(error),
+    };
     lock_writer(&handle)?;
     Ok(handle)
 }
@@ -128,7 +148,21 @@ impl Ledger {
         db.execute_batch("PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
         let app = db.query_row("PRAGMA application_id", [], |row| row.get::<_, u32>(0))?;
         let version = db.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?;
-        if (app, version) != (APP_ID, 1) {
+        if (app, version) == (0, 0) {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+            let has_tables = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')", [],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if has_tables {
+                return Err(Error::invalid("invalid_core_database_identity"));
+            }
+            tx.pragma_update(None, "application_id", APP_ID)?;
+            tx.pragma_update(None, "user_version", 1)?;
+            tx.execute_batch(include_str!("../../../server/core/schema.sql"))?;
+            tx.execute_batch(include_str!("../../../server/core/workspace-schema.sql"))?;
+            tx.commit()?;
+        } else if (app, version) != (APP_ID, 1) {
             return Err(Error::invalid("invalid_core_database_identity"));
         }
         let journal_mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;

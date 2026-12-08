@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import test from 'node:test';
-import { dayMs, eligibleUnknown } from '../../server/core/legacy-task-retention.mjs';
+import { dayMs, eligibleUnknown } from '../../server/core/retention-policy.mjs';
 import { storedTaskView } from '../../server/core/task-projection.mjs';
 import { createFixture } from '../contract/rust-fixture.mjs';
 import { runtimes, voiceRetentionStats } from '../../server/voice/service.mjs';

@@ -1,3 +1,4 @@
+import { seedExistingLedger } from '../contract/sqlite-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -451,6 +452,10 @@ const historicalTasks = [
 for (const row of historicalTasks) {
   fs.writeFileSync(path.join(ledger, row.task_id + '.json'), JSON.stringify(row));
 }
+seedExistingLedger(path.join(home, '.agent-remote'), store => {
+  store.task(JSON.parse(fs.readFileSync(path.join(ledger, mcpTaskId + '.json'), 'utf8')));
+  historicalTasks.forEach(row => store.task(row));
+});
 const core = await createFixture({ transport: 'stdio', fixtureHome: home });
 saveConfig({ dispatchConcurrencyByApp: { opencode: 3 } });
 const rustEvents = await createRustTaskEvents({ request: core.call });

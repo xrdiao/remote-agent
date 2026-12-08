@@ -1,3 +1,4 @@
+import { seedExistingLedger } from '../contract/sqlite-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,6 +31,12 @@ test('authenticated HTTP filters hot tasks, rejects other owners, and reads the 
   const receipt = { id: id(3), name: 'submit_task', device, hash: 'a'.repeat(64), at: 20, state: 'COMPLETED', task_id: id(1) };
   seed(archived, receipt);
   seed(archived + '.receipt', receipt);
+  seedExistingLedger(data, ledger => {
+    ledger.task(task(1));
+    ledger.task(task(2, { device: 'different-device' }));
+    ledger.task(task(4, { state: 'UNKNOWN' }), true);
+    ledger.operation(receipt);
+  });
   server = launch(t, await portOnLoopback());
   await server.ready();
   const list = await server.mcp('list_tasks', { app: 'codex', limit: 10 });

@@ -1,3 +1,4 @@
+import { seedExistingLedger } from '../contract/sqlite-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -18,7 +19,7 @@ const [{ taskStates, settled, assertTaskTransition }, { readOperationRecord },
   fromRepo('server/core/operation-archive.mjs'),
   fromRepo('server/integrations/ra-mcp/result-view.mjs'),
   fromRepo('lib/auth.mjs'),
-  fromRepo('server/core/legacy-task-retention.mjs'),
+  fromRepo('server/core/retention-policy.mjs'),
 ]);
 
 // Ajv is already locked and installed by the MCP SDK. The existing runner
@@ -139,6 +140,10 @@ test('Rust reads imported hot and archived UNKNOWN fixtures without rewriting ei
   const archivedBytes = JSON.stringify({ ...legacy, task_id: archivedId }) + '\n';
   fs.writeFileSync(hot, bytes);
   fs.writeFileSync(archived, archivedBytes);
+  seedExistingLedger(DATA_DIR, ledger => {
+    ledger.task(legacy);
+    ledger.task({ ...legacy, task_id: archivedId }, true);
+  });
 
   const relay = launch(t, await portOnLoopback());
   await relay.ready();

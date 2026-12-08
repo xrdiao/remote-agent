@@ -1,3 +1,4 @@
+import { seedExistingLedger } from '../contract/sqlite-fixture.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,7 +9,7 @@ import test from 'node:test';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { addDevice, computerId, DATA_DIR } from '../../lib/auth.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
-import { unknownArchivePath } from '../../server/core/legacy-task-retention.mjs';
+import { unknownArchivePath } from '../../server/core/retention-policy.mjs';
 import { buildFilePreview } from '../../server/file-preview.mjs';
 import { ROUTES } from '../../server/routes.mjs';
 import { terminalService } from '../../server/terminal-service.mjs';
@@ -45,8 +46,9 @@ async function good(...args) {
   return result;
 }
 
-async function bootCore(t) {
+async function bootCore(t, seed) {
   const directory = fs.mkdtempSync(path.join(home, 'efficiency-core-'));
+  if (seed) seedExistingLedger(directory, seed);
   const core = await startRustExecutionCore(directory, { binary: process.env.RA_RUST_CORE_BIN,
     transport: 'stdio', capacity: 10, authorizeDispatch: authority => authority.device_id === device.id
       && authority.principal_id === 'mcp-efficiency' });
@@ -217,15 +219,12 @@ test('a globbed source hit past the line preview cap retains the match in a sing
 
 test('attention order brings waiting and running work past a page of old UNKNOWN tasks', async t => {
   const project = fs.mkdtempSync(path.join(home, 'attention-'));
-  const directory = path.join(DATA_DIR, 'ra-mcp-tasks-v1');
-  fs.mkdirSync(directory, { recursive: true });
   const id = n => 'acced001-0000-4000-8000-' + String(n).padStart(12, '0');
   const states = [...Array(5).fill('UNKNOWN'), 'RUNNING', 'WAITING', 'ACKNOWLEDGED', 'QUEUED', 'COMPLETED'];
-  states.forEach((state, n) => fs.writeFileSync(path.join(directory, id(n) + '.json'), JSON.stringify({
+  const core = await bootCore(t, ledger => states.forEach((state, n) => ledger.task({
     task_id: id(n), device: device.id, app: 'codex', state, created: n,
     project, project_scope: project, prompt: 'isolated fixture',
   })));
-  const core = await bootCore(t);
   const list = args => coreRead(core, 'list_tasks', args);
   const query = { limit: 3, app: 'codex', project_path: project };
   const ledger = await list(query);
@@ -370,7 +369,9 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
   const owner = addDevice('Other task owner', { publicKey }).device;
   const task = (n, state, fields = {}) => ({ task_id: id(n), project: cwd, project_scope: cwd, app: 'codex',
     device: device.id, state, prompt: 'private prompt preview', created: n, updated: n + 10, ...fields });
+  const rows = [];
   const store = (row, archived = false) => {
+    rows.push([row, archived]);
     const file = archived ? unknownArchivePath(ledger, row.task_id) : path.join(ledger, row.task_id + '.json');
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify(row));
@@ -381,7 +382,7 @@ test('task summary and capacity reuse the ledger and keep owner, paging and nati
   const finished = store(task(2, 'COMPLETED', { output }));
   store(task(3, 'UNKNOWN', { device: owner.id, output }));
   store(task(4, 'UNKNOWN', { output: 'archived output' }), true);
-  const core = await bootCore(t);
+  const core = await bootCore(t, ledger => rows.forEach(args => ledger.task(...args)));
   const taskPort = createRustMcpTaskPort(core, computerId);
   const invoke = (side, action, params) => rpc(side, action, params, undefined, taskPort);
   const success = async (...args) => {

@@ -1,5 +1,6 @@
 import { createNativeFixture } from './native-fixture.mjs';
 import { seedLegacy } from './legacy-fixture.mjs';
+import { seedExistingLedger } from './sqlite-fixture.mjs';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,7 +14,6 @@ export async function createFixture(external, { extended = false, fixtureHome } 
   Object.assign(process.env, { HOME: root, USERPROFILE: root, RA_MCP_TEST_ROOT: root });
   await fs.mkdir(project);
   const { addDevice, computerId, saveConfig } = await import('../../lib/auth.mjs');
-  const { prepareRustCoreDatabase } = await import('../../server/core/import-legacy.mjs');
   const { closeTaskDiagnostics } = await import('../../server/agent/task-diagnostics.mjs');
   const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const { device } = addDevice('Core contract owner', { publicKey: publicKey.export({ type: 'spki', format: 'der' }).toString('base64url') });
@@ -27,12 +27,13 @@ export async function createFixture(external, { extended = false, fixtureHome } 
     Object.assign(operations, { live: id(13), approval: id(14), crash: id(15) });
   }
   const at = Date.now();
-  const touched = new Map();
+  const touched = new Map(), rows = new Map();
   async function seed(relative, data) {
     const file = path.join(root, '.agent-remote', relative);
     const bytes = JSON.stringify(data);
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     await fs.writeFile(file, bytes, { mode: 0o600, flag: 'wx' });
+    rows.set(relative, data);
     touched.set(file, createHash('sha256').update(bytes).digest('hex'));
   }
   const task = (taskId, state, fields = {}) => ({ task_id: taskId, device: device.id, project,
@@ -56,9 +57,21 @@ export async function createFixture(external, { extended = false, fixtureHome } 
   if (legacy) touched.set(legacy.file, legacy.digest);
   const crashJournal = path.join(root, 'crash-native-receipt.json');
   const crash = extended && { operationId: operations.crash, journal: crashJournal };
+  seedExistingLedger(data, ledger => {
+    for (const [relative, row] of rows) {
+      if (relative.startsWith('ra-mcp-tasks-v1/')) ledger.task(row, relative.includes('/archive-unknown-v1/'));
+      if (relative.startsWith('ra-mcp-operations/')) ledger.operation(row);
+      if (relative.startsWith('ra-mcp-request-ids-v2/')) ledger.binding(path.basename(relative), row);
+    }
+    if (legacy) {
+      ledger.fusion(legacy.run);
+      ledger.peer(legacy.peer);
+      ledger.activation(legacy.activationRow);
+      ledger.workspaceOperation(legacy.operationRow);
+    }
+  });
   let api;
   async function boot() {
-    prepareRustCoreDatabase(data);
     api = await external({ root, data, native, crash });
   }
   await boot();

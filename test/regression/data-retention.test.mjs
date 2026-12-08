@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { dayMs, sha256 } from '../../server/core/legacy-task-retention.mjs';
+import { dayMs, sha256 } from '../../server/core/retention-policy.mjs';
 import { planRetention } from '../../scripts/data-retention.mjs';
 
 const cli = fileURLToPath(new URL('../../scripts/data-retention.mjs', import.meta.url));

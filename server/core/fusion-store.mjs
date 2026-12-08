@@ -225,32 +225,3 @@ export class FusionStore {
     this.sequence = sequence;
   }
 }
-
-function storeFusionRun(db, store, run, current) {
-  const key = path.basename(store.runFile(run.deviceId, run.id), '.json');
-  db.statement('INSERT INTO fusion_runs VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload')
-    .run(key, JSON.stringify(run));
-  db.setMetadata(ownerKey(run.deviceId), current);
-  for (const binding of run.bindings) {
-    const id = createHash('sha256').update(JSON.stringify([run.deviceId, run.id, binding.id])).digest('hex');
-    db.statement('INSERT INTO sessions VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload')
-      .run(id, JSON.stringify({ source: 'fusion', run_id: run.id, device: run.deviceId, binding }));
-  }
-}
-
-export function importFusionStore(db, directory) {
-  if (db.metadata('legacy_fusion_v2') !== undefined) return;
-  const store = new FusionStore(path.join(directory, 'fusion.json'));
-  const owners = store.loadLegacy((file, error, identity) => {
-    db.issue('fusion', identity?.runId || path.basename(file), 'invalid_fusion_legacy_record');
-  });
-  let count = 0;
-  for (const [device, { current, runs }] of Object.entries(owners)) {
-    db.setMetadata(ownerKey(device), current);
-    for (const run of runs) {
-      storeFusionRun(db, store, run, current);
-      count++;
-    }
-  }
-  db.setMetadata('legacy_fusion_v2', JSON.stringify({ imported: count }));
-}

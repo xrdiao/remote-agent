@@ -4,7 +4,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { prepareRustCoreDatabase } from './import-legacy.mjs';
 import { connectRustCore, connectRustStdio } from './rust-client.mjs';
 import { expectedRustBuild } from '../../lib/rust-provenance.mjs';
 import { listenRustDriverHost, rustDriverHandler } from './rust-driver-host.mjs';
@@ -44,7 +43,7 @@ export async function startRustExecutionCore(dataDir, {
   try { version = (await exec(binary, ['--build-commit'], { timeout: 3000, maxBuffer: 1024 })).stdout.trim(); }
   catch (error) { throw Error('rust_core_build_commit_unavailable: ' + binary, { cause: error }); }
   checkCommit(expectedCommit, version);
-  prepareRustCoreDatabase(dataDir);
+  await fs.mkdir(dataDir, { recursive: true, mode: 0o700 });
 
   const socketPrefix = path.join(dataDir, '.core-');
   // Preserve private sockets for data directories that exceed sockaddr_un.
