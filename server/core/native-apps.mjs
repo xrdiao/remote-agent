@@ -161,10 +161,6 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
         pending_windows: Math.max(0, ...observed.map(report => report.pendingWindows || 0)), partial, apps,
         ...(includeSessions && { sessions: Object.values(apps).flatMap(app => app.sessions.filter(item => item.sendable)) }) };
     },
-    async hasReadyCursorSession(device, sessions, deps) {
-      const { task } = adapterFor('cursor', 'probeRuntime');
-      return (await task.probeRuntime({ ...taskContext(device, undefined, deps), legacyCursorSessions: sessions })).ready;
-    },
     async listNativeSessions(device, args, context) {
       const apps = args.app ? [args.app] : executionAgentIds(definitions());
       return (await Promise.all(apps.map(async app => {
@@ -329,7 +325,7 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
 }
 
 export const {
-  discoverNativeApps, hasReadyCursorSession, listNativeSessions, readNativeSession, validateNativeTask,
+  discoverNativeApps, listNativeSessions, readNativeSession, validateNativeTask,
   createNativeTaskSession, verifyExistingTaskSession, reusableNativeSessions, sendNativeMessage,
   readNativeSendAcknowledgement, readNativeProgress, readTaskNativeProgress, cancelNativeTask,
   prepareNativeTaskApproval, prepareNativeTaskQuestion, controlNativeSession,

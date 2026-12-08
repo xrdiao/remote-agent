@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { commitRustJournal } from './rust-journal-commit.mjs';
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { readPeerFile, writePeerFile } from '../peer/access.mjs';
 
 const name = 'peer-native-requests.json';
@@ -59,8 +60,9 @@ export function persistPeerNativeJournal(rows) {
       if (JSON.stringify(previous) === JSON.stringify(job)) return [];
       const record = recordFor(key, job);
       const expected = previous && recordFor(key, previous);
-      return [{ record, expected, ...(job.threadId && job.threadId !== previous?.threadId && job.phase === 'open'
-        && { unoccupied_session: { app: 'opencode', thread_id: job.threadId } }) }];
+      const app = job.app ?? Object.values(agentDefinitions).find(entry => entry.fusion?.peerWorker)?.id;
+      return [{ record, expected, ...(app && job.threadId && job.threadId !== previous?.threadId && job.phase === 'open'
+        && { unoccupied_session: { app, thread_id: job.threadId } }) }];
     });
     if (!changes.length) return journal.tail;
     for (const { record } of changes) journal.rows[record.key] = record.job;

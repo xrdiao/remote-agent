@@ -2,7 +2,7 @@ import { agentDefinitions, isWindowAgent } from '../agents/definitions.mjs';
 import { isBackendBinding } from './binding.mjs';
 import { cdpRead } from '../cdp.mjs';
 import { watchChat } from '../agent/updates.mjs';
-import { nativeWindow, subscribeCatalog, cursorSource } from '../native-windows.mjs';
+import { nativeWindow, subscribeCatalog, nativeSessionSource } from '../native-windows.mjs';
 import { visualCapture, visualWindows, isWayland } from '../visual/capture.mjs';
 import { terminalService } from '../terminal-service.mjs';
 import { bindConnectionDelivery } from './connection-view.mjs';
@@ -141,7 +141,7 @@ export const subscriptionMethods = {
           if (!watchingView() || !this.visible || this.mode !== 'chat' || this.cdp !== cdp) return;
           if (error) this.emit({ t: 'status', ok: false, msg: error.message });
           else if (agentDefinitions[this.app]?.ui?.chat?.reopenComposer) {
-            const newer = this.bindingReady && !this.switchingThread && cursorSource(this.threadId);
+            const newer = this.bindingReady && !this.switchingThread && nativeSessionSource(this.app, this.threadId);
             this.connectionView.run(() => {
               const read = newer && newer.cdp.wsUrl !== cdp.wsUrl
                 ? cdpRead.run(null, () => this.attach({ id: newer.win.id, windowId: newer.win.id, threadId: this.threadId })) : this.pollChat(true);

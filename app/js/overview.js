@@ -85,7 +85,7 @@ const ovFmt = ms => {
   const minutes = Math.floor(seconds / 60);
   return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 };
-const ovAg = app => `<span class="ov-ag">${agentBrandFiles[app]
+const ovAg = app => `<span class="ov-ag">${agentUi[app]?.brand
   ? `<img src="${agentBrand(app)}" alt="">`
   : `<img class="on-dark" src="${agentBrand(app, 'dark')}" alt=""><img class="on-light" src="${agentBrand(app, 'light')}" alt="">`}</span>`;
 const ovLogo = (inner, cls = '') => `<span class="ov-logo${cls}">${inner}</span>`;

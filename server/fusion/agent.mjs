@@ -16,7 +16,7 @@ import { assertNativeSessionUnclaimedByTask, reconcileNativeSessionTaskClaim } f
 import { nativeCostSnapshot } from './cost.mjs';
 import { fusionModelCatalog } from './model-catalog.mjs';
 import { FUSION_TOOLS, fusionControllerPrompt, fusionTaskInput } from './control.mjs';
-import { fusionProviders, UI_AGENT_REGISTRY } from '../agents/registry.mjs';
+import { fusionProviders, UI_AGENT_REGISTRY } from '../agents/registry-access.mjs';
 import { resolveAgentCapabilities } from '../agents/capabilities.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
 import { chatForWire } from '../chat-images.mjs';

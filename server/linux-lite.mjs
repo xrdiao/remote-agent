@@ -17,6 +17,7 @@ if (process.platform !== 'linux') throw Error('RA Linux Lite requires Linux');
 const publicUrl = process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
 if (!publicUrl) throw Error('Configure RA_MCP_PUBLIC_URL or mcp.publicUrl for the Linux Lite OAuth issuer');
 const core = await openRustExecutionCore(DATA_DIR, {
+  enabledDrivers: [],
   binary: process.env.RA_RUST_CORE_BIN || CONFIG.rust_core_binary,
   authorizeDispatch: () => false,
 });

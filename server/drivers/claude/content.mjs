@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chatImageReaders } from '../../page/chat-image-sources.mjs';
-import { openCodeAttachment } from '../opencode/index.mjs';
+import { driverAttachment } from '../../../lib/driver-attachment.mjs';
 import { TaskAdapterError } from '../../agent/task-adapter.mjs';
 
 const { imageSource } = chatImageReaders();
@@ -23,7 +23,7 @@ export async function claudeUploadBlock(file) {
     return { type: 'document', title: file.name,
       source: { type: 'base64', media_type: 'application/pdf', data: bytes.toString('base64') } };
   }
-  const part = await openCodeAttachment(file, null);
+  const part = await driverAttachment(file, null, 'Claude');
   if (part.mime?.startsWith('image/')) {
     try { return imageBlock(part.url); }
     catch (cause) { throw Error(`${file.name} 不是有效的 PNG、JPEG、GIF 或 WebP 图片`, { cause }); }

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { fusionProviders } from '../agents/registry.mjs';
+import { fusionProviders } from '../agents/registry-access.mjs';
 import { nativeSettingChoice, nativeSettingValue } from '../agent/setting-feedback.mjs';
 import { fusionModelCatalog, modelKnowledgeSummary } from './model-catalog.mjs';
 import { FusionControlError, MODEL_PAGE_LIMIT, validateModelQuery } from './contract.mjs';

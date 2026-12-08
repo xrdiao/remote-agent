@@ -6,6 +6,9 @@ import { chatItems, transcriptRows } from '../../server/drivers/claude/transcrip
 
 const source = fs.readFileSync(new URL('../../app/js/chat-transcript.js', import.meta.url), 'utf8');
 const chat = fs.readFileSync(new URL('../../app/js/chat.js', import.meta.url), 'utf8');
+const catalog = fs.readFileSync(new URL('../../app/js/agent-catalog.js', import.meta.url), 'utf8');
+const core = fs.readFileSync(new URL('../../app/js/core.js', import.meta.url), 'utf8');
+const ui = catalog + '\n' + core.slice(core.indexOf('const agentNames'), core.indexOf('const store'));
 const testable = source.slice(0, source.indexOf("$('chatSearchToggle').onclick"))
   + chat.slice(chat.indexOf('function cleanShellCommand('), chat.indexOf('function renderTool('));
 function fakeRow(item, protectedDom = false) {
@@ -166,7 +169,7 @@ test('Claude forks from the completed native message and checks that the convers
       return { dataset: {}, querySelector: () => null, insertAdjacentHTML(_where, html) { this.innerHTML += html; } };
     } },
   };
-  const renderItem = vm.runInNewContext(chat.slice(0, chat.indexOf('const openCodeQuestionSubmissions'))
+  const renderItem = vm.runInNewContext(ui + chat.slice(0, chat.indexOf('const openCodeQuestionSubmissions'))
     + chat.slice(chat.indexOf('function renderItem('), chat.indexOf('const nearBottom')) + '\nrenderItem', context);
   assert.match(renderItem(item).innerHTML, /data-claude-fork="native-boundary">从此轮分叉/);
   assert.doesNotMatch(renderItem(item, true).innerHTML, /data-claude-fork/);

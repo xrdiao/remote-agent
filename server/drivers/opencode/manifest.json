@@ -1,0 +1,89 @@
+{
+  "id": "opencode",
+  "name": "OpenCode",
+  "role": "executor",
+  "ui": {
+    "routes": {
+      "backgroundUsage": true
+    },
+    "serviceEntry": true,
+    "chatgpt": {
+      "read": true,
+      "send": true
+    },
+    "nativeLauncher": true,
+    "kind": "api",
+    "discoverAtStartup": true,
+    "applyNativeRouteLeases": true,
+    "overviewOrder": 0,
+    "connection": true,
+    "sessionLibrary": true,
+    "capabilities": {
+      "model": true,
+      "effort": true,
+      "fast": false,
+      "queue": false,
+      "steer": false,
+      "queueEdit": false,
+      "questions": true,
+      "approvals": true,
+      "attachments": true,
+      "fileReferences": false,
+      "editor": true,
+      "terminal": true,
+      "settings": false,
+      "usage": true,
+      "fork": false,
+      "extraActions": false,
+      "permissionReceipt": true
+    }
+  },
+  "task": {
+    "order": 0,
+    "catalogOrder": 3,
+    "createTransport": "opencode:api",
+    "transports": {
+      "api": "opencode:api"
+    },
+    "fencedSubmission": true,
+    "recoverFencedPreflight": true,
+    "creationMode": "new_opencode_session",
+    "reconcileEmptyCreation": "native_opencode_submit_never_dispatched",
+    "reconcileRetiredRequests": true,
+    "preflightFailureDuringSubmit": true,
+    "cancellationIsolationBasis": "native_opencode_cancel_state",
+    "approvalViaApi": true,
+    "defaultEffortAliases": [
+      "default",
+      "默认（服务端）"
+    ],
+    "capabilities": {
+      "listSessions": true,
+      "readSession": true,
+      "createSession": true,
+      "send": true,
+      "readProgress": true,
+      "exactCancel": true,
+      "permissionApproval": true,
+      "question": true,
+      "readSettings": true,
+      "updateSettings": true,
+      "manageSession": true
+    },
+    "allowMissingWindowForProjection": true,
+    "approvalWindow": "opencode_control"
+  },
+  "fusion": {
+    "kind": "api",
+    "peerWorker": true,
+    "routes": {
+      "api": {
+        "transport": "opencode:api",
+        "windowId": "opencode",
+        "controller": false,
+        "worker": true
+      }
+    }
+  },
+  "registryOrder": 3
+}

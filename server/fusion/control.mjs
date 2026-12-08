@@ -7,7 +7,7 @@ import { workspaces } from '../../lib/files.mjs';
 import { commitFusion, fusionProject, fusionEffect, newFusionAttempt, fusionAttemptWorkIds, NATIVE_UNSETTLED } from './state.mjs';
 import { FUSION_TIERS, validateExecution, validateCost, modelQuery, fusionModelView } from './cost.mjs';
 import { remotePeerProject, peerFusionProjects, verifyRemotePeerProject } from './remote-peer.mjs';
-import { fusionProviders } from '../agents/registry.mjs';
+import { fusionProviders } from '../agents/registry-access.mjs';
 import { indexFusionRun } from './run-index.mjs';
 import { RA_WORK_GUIDANCE, FUSION_ACTIONS, ACTION_FIELDS, FusionControlError, WORKSPACE_VIEWS, EVIDENCE_FIELDS, scopeList, validateFusionAction, validateFusionSnapshot } from './contract.mjs';
 export { FUSION_ACTIONS, FUSION_TOOLS } from './contract.mjs';

@@ -43,14 +43,14 @@ export function scopedNativePermissions(grant, access, scope, nativeBase) {
   return rules;
 }
 
-import { dispatchObservationInterval, dispatchQueueChanged, reconcileDispatchCapacity, registerDispatchActivity } from './dispatch-capacity.mjs';
-import { coordinateDispatchSeat } from './dispatch.mjs';
-import { computerId } from '../../lib/auth.mjs';
-import { createMessageID, openCodeBinding, openCodeDriver, readOpenCodeNativeTurn } from '../drivers/opencode/index.mjs';
-import { PeerError } from '../peer/access.mjs';
-import { peerWorkspaceGrants } from '../peer/workspace.mjs';
+import { dispatchObservationInterval, dispatchQueueChanged, reconcileDispatchCapacity, registerDispatchActivity } from '../../core/driver.mjs';
+import { coordinateDispatchSeat } from '../../core/driver.mjs';
+import { computerId } from '../../../lib/auth.mjs';
+import { createMessageID, openCodeBinding, openCodeDriver, readOpenCodeNativeTurn } from './index.mjs';
+import { PeerError } from '../../peer/access.mjs';
+import { peerWorkspaceGrants } from '../../peer/workspace.mjs';
 
-import { readPeerNativeJournal as journal, persistPeerNativeJournal as persist, hasRustPeerJournal } from './peer-ledger.mjs';
+import { readPeerNativeJournal as journal, persistPeerNativeJournal as persist, hasRustPeerJournal } from '../../core/peer.mjs';
 const holdsDispatch = row => ['opening', 'open', 'stopped'].includes(row?.phase) && !row.terminal;
 const occupiesDispatch = row => holdsDispatch(row) && !row.occupancyRelease;
 const peerApp = 'opencode';
@@ -207,7 +207,7 @@ export async function peerNativeAction(grant, action, args = {}) {
         if ((existed.previousJobId || '') !== (previousId || '')) throw new PeerError(409, '远程任务已绑定其他前序执行');
         return { jobId: id, state: existed.phase, threadId: existed.threadId || '' };
       }
-      const intent = { grant: grant.id, root: grant.root, id, phase: 'opening', submission: 'none',
+      const intent = { grant: grant.id, root: grant.root, id, app: peerApp, phase: 'opening', submission: 'none',
         createdAt: Date.now(), threadId: '' };
       if (previousKey) {
         const { row: previous } = rowFor(grant, previousId);

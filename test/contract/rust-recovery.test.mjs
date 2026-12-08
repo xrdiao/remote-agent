@@ -1,3 +1,4 @@
+import { coreDriverCatalogArgs } from '../../server/agents/core-catalog.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -66,7 +67,7 @@ test('Rust restart reconciles the fenced native send by its original IDs', { tim
       await once(listener, 'listening');
       await fs.chmod(driver, 0o600);
     }
-    child = spawn(binary, ['--database', path.join(data, 'core.sqlite'),
+    child = spawn(binary, [...coreDriverCatalogArgs(), '--database', path.join(data, 'core.sqlite'),
       ...(stdio ? ['--transport', 'stdio'] : ['--socket', socket, '--driver-socket', driver])],
     { stdio: stdio ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'ignore', 'pipe'] });
     const exited = once(child, 'exit');
@@ -146,7 +147,7 @@ test('Rust only settles an interrupted approval from its original native command
   let finished = false;
   const fixture = await createFixture(async ({ data }) => {
     const { connectRustStdio } = await import('../../server/core/rust-client.mjs');
-    child = spawn(binary, ['--database', path.join(data, 'core.sqlite'), '--transport', 'stdio'],
+    child = spawn(binary, [...coreDriverCatalogArgs(), '--database', path.join(data, 'core.sqlite'), '--transport', 'stdio'],
       { stdio: ['pipe', 'pipe', 'inherit'] });
     const exited = once(child, 'exit');
     const client = await connectRustStdio(child, async ({ method, params }) => {

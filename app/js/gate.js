@@ -128,9 +128,9 @@ function compatibilityText(app) {
   if (report.state === 'loading') return tr('正在只读检查版本与适配…');
   if (report.reason) return tr(report.reason === 'window-unavailable' ? '窗口尚未就绪，未检查适配' : '适配信息读取失败，请重新检查');
   const versions = report.versions || {};
-  const lines = [`${tr(app === 'codex' ? 'VS Code 版本' : '应用版本')}：${versions.application || tr('未知')}`];
+  const lines = [`${tr(agentFlag(app, 'window', 'editorVersionLabel') ? 'VS Code 版本' : '应用版本')}：${versions.application || tr('未知')}`];
   if (versions.base) lines.push(`${tr('基础版本')}：${versions.base}`);
-  if (app === 'codex') lines.push(`${tr('Codex 扩展版本')}：${versions.extension || tr('未知')}`);
+  if (agentFlag(app, 'window', 'extensionVersion')) lines.push(`${tr('Codex 扩展版本')}：${versions.extension || tr('未知')}`);
   const labels = { input: '输入入口', models: '模型数据', sessions: '会话标识' };
   const states = { identified: '已识别', pending: '尚未就绪', unknown: '尚未确认' };
   for (const [key, feature] of Object.entries(report.features || {})) lines.push(`${tr(labels[key] || key)}：${tr(states[feature.state] || '尚未确认')}`);

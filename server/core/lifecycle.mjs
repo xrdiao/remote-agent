@@ -7,9 +7,9 @@ import { installRustHostJournal } from './rust-host-journal.mjs';
 import { createRustTaskEvents } from './rust-events.mjs';
 import { createRaCoreService } from './workspace-service.mjs';
 
-function workspaceService(journal, { computerId, sessions, agents, openCodeDriver }) {
+function workspaceService(journal, { computerId, sessions, agents }) {
   return computerId && createRaCoreService({ journal, nodes: createNodeRegistry(computerId),
-    origins: createOriginRegistry({ computerId, sessions, agents, openCodeDriver }) });
+    origins: createOriginRegistry({ computerId, sessions, agents }) });
 }
 
 export async function openRustExecutionCore(dataDir, options = {}) {

@@ -1,27 +1,28 @@
-import { agentDefinitions } from '../../agents/definitions.mjs';
+import { getAgent } from '../../agents/registry-access.mjs';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { openCodeBinding, openCodeDriver } from '../../drivers/opencode/index.mjs';
 import { overviewSession, overviewPreview } from '../../overview.mjs';
 import { withTemporarySession } from '../../session.mjs';
 import { fail } from './auth.mjs';
 
 // V1 sends only to exact, pre-authorized local OpenCode sessions. Other
 // native sessions may be explicitly registered for bounded preview reads.
-async function openCodeSession(s,w) {
-  await openCodeDriver.runtime.connect();
-  const live=await openCodeDriver.session.readSession(openCodeBinding(s.threadId,w.root),{
+async function nativeSession(s,w,{driver,bind}) {
+  await driver.runtime.connect();
+  const live=await driver.session.readSession(bind(s.threadId,w.root),{
     signal:AbortSignal.timeout(8000)});
   if(live?.id!==s.threadId || live.parentID || live.time?.archived || s.windowId!==w.root
-      || fs.realpathSync(live.directory)!==w.root || !openCodeDriver.session.cachedSession(s.threadId))
+      || fs.realpathSync(live.directory)!==w.root || !driver.session.cachedSession(s.threadId))
     throw fail('native_session_identity_changed',409);
   return live;
 }
 export async function readSession(client,s,w) {
-  if(agentDefinitions[s.app]?.ui?.chatgpt?.send){
-    const live=await openCodeSession(s,w);
-    const chat=await openCodeDriver.session.recentChat(s.threadId,20,AbortSignal.timeout(10000));
+  const integration=getAgent(s.app)?.chatgpt;
+  if(integration){
+    const live=await nativeSession(s,w,integration);
+    const {driver}=integration;
+    const chat=await driver.session.recentChat(s.threadId,20,AbortSignal.timeout(10000));
     const messages=chat.items.filter(x=>x.k==='human'||x.k==='assistant'||x.k==='notice')
       .slice(-20).map(x=>({role:x.k==='human'?'user':x.k==='assistant'?'assistant':'status',text:String(x.t||'').slice(0,8000),id:x.i}));
     return {session_id:s.id,native_thread_id:live.id,busy:!!chat.busy,waiting:!!chat.waiting,model:chat.model,messages};
@@ -35,16 +36,18 @@ export async function readSession(client,s,w) {
     waiting:!!session.waiting,model:preview.model,last:String(preview.last||'').slice(0,600),text:String(preview.text||'').slice(0,600),preview_only:true};
 }
 export async function sendMessage(client,s,w,text,id,recheck) {
-  if(!agentDefinitions[s.app]?.ui?.chatgpt?.send)throw fail('native_send_not_enabled_for_app',403);
+  const integration=getAgent(s.app)?.chatgpt;
+  if(!integration)throw fail('native_send_not_enabled_for_app',403);
   if(!text.trim() || /^\s*\//.test(text))throw fail('plain_nonempty_message_required',400);
-  await openCodeSession(s,w);
+  await nativeSession(s,w,integration);
+  const {driver}=integration;
   const [statuses,permissions,questions]=await Promise.all([
-    openCodeDriver.session.readStatus(w.root,{signal:AbortSignal.timeout(8000)}),
-    openCodeDriver.control.readRequests(w.root,'permission',{signal:AbortSignal.timeout(8000)}),
-    openCodeDriver.control.readRequests(w.root,'question',{signal:AbortSignal.timeout(8000)})]);
+    driver.session.readStatus(w.root,{signal:AbortSignal.timeout(8000)}),
+    driver.control.readRequests(w.root,'permission',{signal:AbortSignal.timeout(8000)}),
+    driver.control.readRequests(w.root,'question',{signal:AbortSignal.timeout(8000)})]);
   if((statuses[s.threadId] && statuses[s.threadId].type!=='idle')
       || permissions.some(p=>p.sessionID===s.threadId) || questions.some(q=>q.sessionID===s.threadId)
-      || openCodeDriver.settings.isAutomatic(s.threadId))throw fail('agent_busy_waiting_or_auto_approved',409);
+      || driver.settings.isAutomatic(s.threadId))throw fail('agent_busy_waiting_or_auto_approved',409);
   let receipt=null;
   // Implement the local RA client contract without a network WebSocket.
   const clientView=Object.assign(new EventEmitter(),{readyState:1,send(raw,options,done){const p=JSON.parse(raw);
@@ -54,7 +57,7 @@ export async function sendMessage(client,s,w,text,id,recheck) {
   },ping(data){this.emit('pong',data);}});
   return withTemporarySession(clientView,client,async view=>{
     view.visible=view.notifyVisible=false;
-    await view.attach({id:'opencode',windowId:w.root,threadId:s.threadId,project:{root:w.root,host:''}});
+    await view.attach({id:s.app,windowId:w.root,threadId:s.threadId,project:{root:w.root,host:''}});
     if(view.app!==s.app || view.threadId!==s.threadId || view.nativeProject!==w.root || !view.bindingReady)
       throw fail('ra_session_binding_not_verified',409);
     recheck();

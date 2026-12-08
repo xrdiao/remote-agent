@@ -568,7 +568,7 @@ function paintThinking(el, it) {
   let btn = el.querySelector('.thbtn');
   let box = el.querySelector('.thb');
   if (!btn || !box) {
-    el.innerHTML = `<button type="button" class="thbtn" data-think="">${it.src === 'devin' ? ICON.brain : ''}<span class="tht"></span><span class="tha"></span></button><div class="thb"></div>`;
+    el.innerHTML = `<button type="button" class="thbtn" data-think="">${agentFlag(it.src, 'chat', 'thinkingIcon') ? ICON.brain : ''}<span class="tht"></span><span class="tha"></span></button><div class="thb"></div>`;
     btn = el.querySelector('.thbtn');
     box = el.querySelector('.thb');
     box._thinkingScroll = { follow: true, top: box.scrollTop };
@@ -583,7 +583,7 @@ function paintThinking(el, it) {
   const loading = more && thoughtFull.has(it.i) && full === undefined;
   const body = loading ? '加载中…' : more && full === null ? '内容未保存' : rest;
   box.classList.toggle('loading', loading);
-  box.classList.toggle('markdown', currentApp === 'codex');
+  box.classList.toggle('markdown', agentFlag(currentApp, 'chat', 'markdown'));
   if (currentApp === 'codex') {
     const html = codexReplyHtml({ t: body });
     if (box._thinkingHtml !== html) {
@@ -751,17 +751,17 @@ function renderItem(it, readOnly = false) {
   }
   if (it.k === 'tasks') { el.innerHTML = `<details class="tcard" data-task="${esc(it.i)}" ${taskOpen.has(it.i) ? 'open' : ''}><summary class="tprog-head">${I18N.tr('任务')} ${it.done}/${it.total}</summary>${tasksHtml(it)}</details>`; return el; }
   if (it.k === 'human') {
-    const mh = it.src === 'devin' ? mathHtml(it.t || '') : null;
+    const mh = agentFlag(it.src, 'chat', 'mathUserText') ? mathHtml(it.t || '') : null;
     el.copyText = it.t || '';
     const stamp = it.sentAt ? new Date(it.sentAt) : null;
     const time = stamp ? `<time datetime="${stamp.toISOString()}" title="${esc(stamp.toLocaleString())}">${esc(stamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }))}</time>` : '';
     el.innerHTML = `<div class="humanContent"><div class="bubble">${mh?.any ? mh.html : esc(it.t || '')}</div><div class="messageMeta">${time}<button data-copy-message>复制</button></div></div>`;
     if (mh?.any) typesetMath(el);
-    if (it.src === 'devin' && !readOnly) el.insertAdjacentHTML('beforeend', `<div class="rv"><button class="foldBtn" data-fold="${esc(it.i)}" title="折叠这一轮">▾</button><span class="turnSum"></span><button class="revertBtn" data-revert="${esc(it.i)}">回到这里</button></div>`);
+    if (agentFlag(it.src, 'chat', 'inlineRunDetails') && !readOnly) el.insertAdjacentHTML('beforeend', `<div class="rv"><button class="foldBtn" data-fold="${esc(it.i)}" title="折叠这一轮">▾</button><span class="turnSum"></span><button class="revertBtn" data-revert="${esc(it.i)}">回到这里</button></div>`);
   }
   // it.h comes from the whitelist sanitizer in server/page/common.js (clean): plain tags only, text escaped.
-  else if (it.k === 'assistant') { el.copyText = it.t || ''; el.innerHTML = currentApp === 'codex' || it.bodyFormat === 'markdown' || !it.h && usesServiceEntry(currentApp) ? codexReplyHtml(it, imageRefs) : it.h || ''; dressMessage(el);
-    if (currentApp === 'claude' && it.forkMessageId && !it.live && !readOnly)
+  else if (it.k === 'assistant') { el.copyText = it.t || ''; el.innerHTML = agentFlag(currentApp, 'chat', 'markdown') || it.bodyFormat === 'markdown' || !it.h && usesServiceEntry(currentApp) ? codexReplyHtml(it, imageRefs) : it.h || ''; dressMessage(el);
+    if (agentFlag(currentApp, 'chat', 'forkFromMessage') && it.forkMessageId && !it.live && !readOnly)
       el.insertAdjacentHTML('beforeend', `<button class="msg-action" data-claude-fork="${esc(it.forkMessageId)}">从此轮分叉</button>`);
   }
   else if (it.k === 'opencodeQuestion') el.innerHTML = openCodeQuestionHtml(it, { readOnly: true });

@@ -10,7 +10,7 @@ import { changeDesktopFiles, desktopUsageContext, showDesktopSettings, terminalP
 import { fusionModelMenu } from '../../apps/capabilities/fusion-model-menu.mjs';
 import { ConversationRef, SessionBinding } from '../../session/binding.mjs';
 import { localFilePath, mod, samePath } from '../../../lib/platform.mjs';
-import { cursorSource } from '../../native-windows.mjs';
+import { nativeSessionSource } from '../../native-windows.mjs';
 import { editorRoots } from '../../../lib/files.mjs';
 import { helpersCall, PAGE_SRC } from '../../page/build.mjs';
 import { normalizeQuota, quotaUnavailable } from '../../agent/quota.mjs';
@@ -165,7 +165,7 @@ export const navigation = {
   },
 
   threadCarrier(req) {
-    if (!isGrokThread(req.threadId)) return cursorSource(req.threadId, req.project);
+    if (!isGrokThread(req.threadId)) return nativeSessionSource('cursor', req.threadId, req.project);
   },
 
   canReuseWindow(req, source) {
@@ -309,7 +309,7 @@ export const adapter = {
   async openAgent(id, title = '', { reuseWindow = false, context } = {}) {
     if (!id || id.length > 200) throw new Error('这条 Agent 已经不在列表里');
     const origin = ConversationRef.capture(this);
-    const source = !reuseWindow && !this.fusionBinding && cursorSource(id);
+    const source = !reuseWindow && !this.fusionBinding && nativeSessionSource('cursor', id);
     if (source && source.cdp.wsUrl !== this.cdp.wsUrl) {
       const context = await source.cdp.evaluate(helpersCall(`nativeSessionInfo('cursor', ${JSON.stringify(id)}, 'context')`));
       const roots = await editorRoots(source.cdp, 'cursor');

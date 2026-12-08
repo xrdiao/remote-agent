@@ -5,7 +5,6 @@ import { bindingIdPattern, diskRecord, legacyTaskDirectory, operationIdPattern, 
   recordDirectory, storageRoot, taskIdPattern } from './ledger.mjs';
 import { readLegacyArchivedOperationRecord, readLegacyClientRequestBinding } from './operation-archive.mjs';
 import { UNKNOWN_ARCHIVE } from './legacy-task-retention.mjs';
-import { taskAgentIds } from '../agents/definitions.mjs';
 import { importFusionStore } from './fusion-store.mjs';
 import { importPeerNativeJournal } from './peer-ledger.mjs';
 import { importWorkspaceJournal } from './workspace-journal.mjs';
@@ -59,7 +58,7 @@ export function importLegacyLedger(db, directory) {
   importRecords(db, 'task', tasks, (id, source) => {
     const row = diskRecord(path.join(source, id + '.json'))?.row;
     if (!row || row.task_id !== id || typeof row.device !== 'string' || typeof row.prompt !== 'string' ||
-        typeof row.project !== 'string' || !taskAgentIds.includes(row.app) || !taskStates.has(row.state) ||
+        typeof row.project !== 'string' || (typeof row.app !== 'string' || !/^[a-z][a-z0-9-]*$/.test(row.app)) || !taskStates.has(row.state) ||
         source === archived && row.state !== 'UNKNOWN') throw Error('invalid_legacy_record');
     return row;
   }, (id, row, source) => db.putTask(id, row, { archived: source === archived }));

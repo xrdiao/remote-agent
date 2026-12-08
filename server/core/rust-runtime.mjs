@@ -9,6 +9,7 @@ import { connectRustCore, connectRustStdio } from './rust-client.mjs';
 import { expectedRustBuild } from '../../lib/rust-provenance.mjs';
 import { listenRustDriverHost, rustDriverHandler } from './rust-driver-host.mjs';
 import { IS_WIN } from '../../lib/platform.mjs';
+import { coreDriverCatalogArgs } from '../agents/core-catalog.mjs';
 import { timing } from '../task-timing.mjs';
 
 const exec = promisify(execFile);
@@ -30,7 +31,7 @@ function checkCommit(expected, actual) {
 
 export async function startRustExecutionCore(dataDir, {
   binary = path.join(sourceRoot, 'bin', IS_WIN ? 'ra-core.exe' : 'ra-core'),
-  capacity = 3, authorizeDispatch, transport = IS_WIN ? 'stdio' : 'socket',
+  capacity = 3, authorizeDispatch, enabledDrivers, transport = IS_WIN ? 'stdio' : 'socket',
 } = {}) {
   if (!['stdio', 'socket'].includes(transport) || IS_WIN && transport !== 'stdio') throw Error('rust_core_invalid_transport');
   const stdio = transport === 'stdio';
@@ -51,7 +52,7 @@ export async function startRustExecutionCore(dataDir, {
   const socketDir = stdio ? null : await fs.mkdtemp(shortPrefix);
   const socket = socketDir && path.join(socketDir, 'r.sock');
   const driverSocket = socketDir && path.join(socketDir, 'd.sock');
-  const args = ['--database', path.join(dataDir, 'core.sqlite'), '--capacity', String(capacity),
+  const args = [...coreDriverCatalogArgs(enabledDrivers), '--database', path.join(dataDir, 'core.sqlite'), '--capacity', String(capacity),
     '--expected-build-commit', expectedCommit, '--driver-phase-fences', 'required',
     '--cancel-confirmation-ms', String(timing('cancel_confirmation')), ...(stdio ? ['--transport', 'stdio']
       : ['--socket', socket, '--driver-socket', driverSocket, '--parent-pid', String(process.pid)])];

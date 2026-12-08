@@ -13,7 +13,7 @@ const nodesOf = node => Array.isArray(node) ? node.flatMap(nodesOf)
 
 const core = fs.readFileSync(new URL('../../app/js/core.js', import.meta.url), 'utf8');
 const catalog = fs.readFileSync(new URL('../../app/js/agent-catalog.js', import.meta.url), 'utf8');
-const { agentNames, agentBrand, agentBrandFiles } = vm.runInNewContext(catalog + '\n' + core.slice(0, core.indexOf('const store =')) + '\n({ agentNames, agentBrand, agentBrandFiles })');
+const { agentNames, agentBrand, agentFlag, agentUi } = vm.runInNewContext(catalog + '\n' + core.slice(0, core.indexOf('const store =')) + '\n' + core.match(/const APP_VERSION = [^;]+;/)[0] + '\n({ agentNames, agentBrand, agentFlag, agentUi })');
 const source = fs.readFileSync(new URL('../../app/js/overview.js', import.meta.url), 'utf8');
 const chat = fs.readFileSync(new URL('../../app/js/chat.js', import.meta.url), 'utf8');
 const sheets = fs.readFileSync(new URL('../../app/js/sheet-usage.js', import.meta.url), 'utf8');
@@ -41,7 +41,8 @@ const overview = vm.runInNewContext(source.slice(0, startup)
   fusionAttentionCount: () => 0, fusionWorkbenchRecords: () => [],
   currentComputer: () => ({ id: 'first', key: 'paired' }),
   windowReady: false, viewSel: 'devin|local|other-thread',
-  agentBrandFiles,
+  agentFlag,
+  agentUi,
   agentBrand: (app, theme) => `logo-${app}-${theme}.svg`,
   agentSessionCommon: session => session.favorite,
   esc: String,

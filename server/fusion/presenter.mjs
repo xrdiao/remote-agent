@@ -1,4 +1,4 @@
-import { getFusionProvider } from '../agents/registry.mjs';
+import { getFusionProvider } from '../agents/registry-access.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
 import crypto from 'node:crypto';
 import { fusionSummary, NATIVE_UNSETTLED, stateOfFusionRun } from './state.mjs';

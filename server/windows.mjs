@@ -1,20 +1,18 @@
-import { discoverCursorWindows } from './drivers/cursor/discovery.mjs';
-import { discoverDevinWindows } from './drivers/devin/discovery.mjs';
 import { agentDefinitions, connectionAgentIds } from './agents/definitions.mjs';
 import { EDITORS } from './config.mjs';
 import { editorWorkbenches } from './window-targets.mjs';
 
 export { editorWorkbenches };
 
-const desktopDiscovery = Object.freeze({ cursor: discoverCursorWindows, devin: discoverDevinWindows });
 
 const discoveryOrder = [...connectionAgentIds].sort((a, b) =>
   Number(agentDefinitions[b].ui.kind === 'window') - Number(agentDefinitions[a].ui.kind === 'window'));
 
 export async function listWindows(report = null, app = null, { desktopOnly = false } = {}) {
-  const lists = await Promise.all(EDITORS.filter(ed => desktopDiscovery[ed.app] && (!app || ed.app === app)).map(async ed => {
+  const { getAgent, getUiAdapter } = await import('./agents/registry.mjs');
+  const lists = await Promise.all(EDITORS.filter(ed => getAgent(ed.app)?.discoverDesktop && (!app || ed.app === app)).map(async ed => {
     try {
-      return await desktopDiscovery[ed.app](ed, report);
+      return await getAgent(ed.app).discoverDesktop(ed, report);
     } catch (error) {
       report?.push({ app: ed.app, windows: 0, address: ed.url, error: String(error), timeout: error.name === 'TimeoutError' });
       return [];
@@ -22,7 +20,6 @@ export async function listWindows(report = null, app = null, { desktopOnly = fal
   }));
   const wins = lists.flat();
   if (desktopOnly) return wins;
-  const { getUiAdapter } = await import('./agents/registry.mjs');
   for (const id of discoveryOrder.filter(id => !app || app === id)) {
     const ui = getUiAdapter(id);
     if (ui?.kind === 'window') {
@@ -31,7 +28,11 @@ export async function listWindows(report = null, app = null, { desktopOnly = fal
       if (discover) wins.push(...await discover(report));
     } else if (ui) wins.push(...await ui.discover(report));
   }
-  if (!wins.length) throw new Error('连不上 Cursor、Devin 或 Codex。Cursor 用调试端口 9222，Devin 用 ./scripts/start-devin.sh（端口 9223），Codex 用 ./scripts/start-codex.sh（端口 9224）');
+  if (!wins.length) {
+    const addresses = EDITORS.filter(ed => !app || ed.app === app)
+      .map(ed => (agentDefinitions[ed.app]?.name || ed.app) + ' ' + ed.url).join('、');
+    throw new Error('连不上已启用的 Agent' + (addresses ? '。请检查调试地址：' + addresses : ''));
+  }
   return wins;
 }
 

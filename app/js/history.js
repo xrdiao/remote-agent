@@ -727,7 +727,7 @@ function pendingEchoEls() {
     return el;
   });
 }
-const executionRecordsShown = () => (store.get('show-execution-' + currentApp) ?? (currentApp === 'codex' ? '1' : '0')) === '1';
+const executionRecordsShown = () => (store.get('show-execution-' + currentApp) ?? (agentFlag(currentApp, 'chat', 'showExecutionRecords') ? '1' : '0')) === '1';
 function executionRecord(it) {
   return it.k === 'tool' && (it.execution || ['command', 'read', 'search', 'explore'].includes(it.kind)
     || String(it.i).includes(':exec:'));
@@ -784,7 +784,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     historyCursor = chat.historyCursor ?? chat.historyBefore ?? null;
     if (typeof chat.earlier === 'boolean') historyAtEnd = !chat.earlier;
   }
-  const paged = currentApp === 'codex' && Number.isFinite(chat?.historyBefore) && !stale && !previousStale;
+  const paged = agentFlag(currentApp, 'chat', 'pagedHistory') && Number.isFinite(chat?.historyBefore) && !stale && !previousStale;
   if (chat && previous?.thread === chat.thread && (historyExpanded || paged) && !chat.windowed) {
     const updates = new Map(chat.items.map(it => [it.i, it]));
     const bodies = previous.items.flatMap(item => {
@@ -829,7 +829,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   $('empty').firstChild.textContent = I18N.tr(imageOnly ? '电脑端正在查看图片，暂无已同步的对话。关闭图片预览后会自动恢复。' : loading ? '正在加载对话…' : '没找到聊天面板。');
   $('emptyHint').hidden = loading || imageOnly;
   $('older').hidden = !chat || chat.earlier === false;
-  $('pickMode').hidden = currentApp === 'devin' || currentApp === 'cursor' || !chat?.mode;
+  $('pickMode').hidden = agentFlag(currentApp, 'menu', 'hideMode') || !chat?.mode;
   // A native Codex thread can be ready before its first model is selected.
   // The picker must remain available so the user can choose that model.
   $('pickModel').hidden = !supportsCapability('model') || (currentApp === 'codex' && chatStale);
@@ -1010,7 +1010,7 @@ itemsEl.addEventListener('click', e => {
   const agent = e.target.closest('[data-codex-agent]')?.dataset.codexAgent;
   if (!agent) return;
   const [, windowId] = viewSel.split('|');
-  send({ t: 'openAgent', id: currentApp === 'cursor' ? agent : `thread:${windowId}:${agent}` });
+  send({ t: 'openAgent', id: agentFlag(currentApp, 'context', 'unprefixedNativeThreadId') ? agent : `thread:${windowId}:${agent}` });
 });
 $('taskChip').onclick = () => showTasks();
 itemsEl.addEventListener('toggle', e => { const id = e.target.dataset.task; if (id) e.target.open ? taskOpen.add(id) : taskOpen.delete(id); }, true);

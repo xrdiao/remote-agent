@@ -1,0 +1,94 @@
+{
+  "id": "claude",
+  "name": "Claude",
+  "role": "executor",
+  "ui": {
+    "routes": {
+      "backgroundUsage": true
+    },
+    "kind": "headless",
+    "label": "Claude Code",
+    "serviceEntry": true,
+    "onDemand": true,
+    "composer": {
+      "queueOnBusy": true,
+      "append": "claudeCanAppend",
+      "uuidRequestId": true
+    },
+    "overviewOrder": 1,
+    "connection": true,
+    "sessionLibrary": true,
+    "capabilities": {
+      "model": true,
+      "effort": true,
+      "fast": true,
+      "queue": true,
+      "steer": false,
+      "queueEdit": true,
+      "questions": true,
+      "approvals": true,
+      "attachments": true,
+      "fileReferences": true,
+      "editor": true,
+      "terminal": true,
+      "settings": false,
+      "usage": true,
+      "fork": false,
+      "extraActions": false,
+      "permissionReceipt": true,
+      "goalPause": false,
+      "goalResume": false
+    },
+    "chat": {
+      "forkFromMessage": true
+    }
+  },
+  "task": {
+    "order": 4,
+    "catalogOrder": 4,
+    "createTransport": "claude:agent-sdk",
+    "windowless": true,
+    "fencedSubmission": true,
+    "transports": {
+      "sdk": "claude:agent-sdk"
+    },
+    "waitForIdleQueue": true,
+    "submissionModes": [
+      "idle",
+      "queue"
+    ],
+    "directSubmissionFence": true,
+    "imageOnlyInput": true,
+    "nativeDefaultApproval": true,
+    "retainCancelTurn": true,
+    "capabilities": {
+      "listSessions": true,
+      "readSession": true,
+      "createSession": true,
+      "send": true,
+      "readProgress": true,
+      "exactCancel": true,
+      "permissionApproval": true,
+      "question": true,
+      "readSettings": true,
+      "updateSettings": true,
+      "manageSession": true,
+      "raQueue": true,
+      "steer": true
+    },
+    "approvalWindow": "claude_decision"
+  },
+  "fusion": {
+    "kind": "sdk",
+    "routes": {
+      "sdk": {
+        "transport": "claude:agent-sdk",
+        "windowId": "claude",
+        "controller": true,
+        "worker": true,
+        "sharedMainCapacity": true
+      }
+    }
+  },
+  "registryOrder": 5
+}

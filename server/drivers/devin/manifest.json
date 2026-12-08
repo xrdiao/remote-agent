@@ -1,0 +1,145 @@
+{
+  "id": "devin",
+  "name": "Devin",
+  "role": "executor",
+  "ui": {
+    "routes": {
+      "backgroundUsage": true
+    },
+    "overviewOrder": 5,
+    "composer": {
+      "actionProfile": "devinActions",
+      "countAttachmentPreviews": true
+    },
+    "queue": {
+      "edit": "takeBack",
+      "clear": true,
+      "send": "immediate",
+      "steer": false
+    },
+    "editorBin": "devin",
+    "terminalLaunchWithoutProxy": true,
+    "resolveTextFileLocally": true,
+    "chatgpt": {
+      "read": true,
+      "requiresWindow": true
+    },
+    "window": {
+      "verifyInitialSession": true,
+      "recoverEmpty": true
+    },
+    "project": {
+      "grouped": true,
+      "sessionCwd": true,
+      "standaloneRestore": true,
+      "recoveryCatalog": "confirmed-missing",
+      "recoveryPrefix": "acp/devin-cli/",
+      "removeByArchive": true
+    },
+    "chat": {
+      "nativeDetails": true,
+      "queueDeliveryReceipt": true,
+      "editReturnsDraft": true,
+      "nativeTextQuestion": true,
+      "thinkingIcon": true,
+      "mediaDiff": true,
+      "mathUserText": true,
+      "inlineRunDetails": true
+    },
+    "menu": {
+      "threadBoundFast": true,
+      "fusionPicker": true,
+      "confirmListedModel": true,
+      "hideMode": true
+    },
+    "kind": "window",
+    "connection": true,
+    "sessionLibrary": true,
+    "cdp": {
+      "url": "DEVIN_CDP_URL",
+      "port": "DEVIN_CDP_PORT",
+      "defaultPort": 9223
+    },
+    "capabilities": {
+      "model": true,
+      "effort": true,
+      "fast": true,
+      "queue": true,
+      "steer": true,
+      "queueEdit": true,
+      "questions": true,
+      "approvals": true,
+      "attachments": true,
+      "fileReferences": true,
+      "editor": true,
+      "terminal": true,
+      "settings": true,
+      "usage": true,
+      "fork": false,
+      "extraActions": true
+    }
+  },
+  "task": {
+    "order": 3,
+    "catalogOrder": 2,
+    "transports": {
+      "window": "devin:cdp",
+      "backend": "devin:acp"
+    },
+    "desktopDispatch": true,
+    "legacyDesktopCallback": true,
+    "workspaceTrustRequired": true,
+    "addressing": {
+      "window": {
+        "otherWindows": true,
+        "create": true
+      },
+      "backend": {
+        "windowId": "backend",
+        "create": true,
+        "sendModes": [
+          "idle",
+          "queue"
+        ]
+      }
+    },
+    "createTransport": "devin:acp",
+    "exactWindowActions": true,
+    "cancelBinding": "turn",
+    "waitForIdleQueue": true,
+    "submissionModes": [
+      "idle",
+      "queue"
+    ],
+    "capabilities": {
+      "listSessions": true,
+      "readSession": true,
+      "createSession": true,
+      "send": true,
+      "readProgress": true,
+      "exactCancel": true,
+      "permissionApproval": true,
+      "question": true,
+      "readSettings": true,
+      "updateSettings": true,
+      "manageSession": true,
+      "nativeQueue": true,
+      "steer": true,
+      "sharedSessionDirectory": true,
+      "crossTransportActiveInteraction": false
+    }
+  },
+  "fusion": {
+    "kind": "backend",
+    "routes": {
+      "backend": {
+        "transport": "devin:acp",
+        "windowId": "backend",
+        "sharedMainCapacity": true,
+        "controller": true,
+        "worker": true
+      }
+    }
+  },
+  "registryOrder": 1
+}

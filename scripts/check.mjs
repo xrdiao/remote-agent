@@ -343,6 +343,16 @@ async function checkCoreBoundary() {
   if (!errors.length) console.log('ok   core boundary: private ledger and implementation imports');
 }
 
+async function checkDriverBoundary() {
+  const { driverBoundaryErrors } = await import('./check-driver-boundary.mjs');
+  const { agentCatalogScript } = await import('../server/agents/definitions.mjs');
+  const errors = driverBoundaryErrors(ROOT);
+  const catalog = fs.readFileSync(path.join(ROOT, 'app/js/agent-catalog.js'), 'utf8');
+  if (!catalog.endsWith(agentCatalogScript())) errors.push('regenerate app/js/agent-catalog.js from the driver manifests');
+  for (const message of errors) fail('driver boundary: ' + message);
+  if (!errors.length) console.log('ok   driver boundary: driver registration, Rust and host modules');
+}
+
 const checks = new Map([
   ['syntax', checkSyntax],
   ['protocol', checkProtocol],
@@ -352,6 +362,7 @@ const checks = new Map([
   ['app-globals', checkGlobals],
   ['arch', checkArch],
   ['core-boundary', checkCoreBoundary],
+  ['driver-boundary', checkDriverBoundary],
 ]);
 
 function options(args) {

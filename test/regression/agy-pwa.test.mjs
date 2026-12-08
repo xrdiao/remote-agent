@@ -7,6 +7,8 @@ const read = name => fs.readFile(new URL('../../app/' + name, import.meta.url), 
 const [catalog, core, gate, notify, overview, sheets, relay, css, overviewCss, icon] = await Promise.all(
   ['js/agent-catalog.js','js/core.js','js/gate.js','js/notify.js','js/overview.js','js/sheet-agents.js','js/relay-events.js','css/chat.css','css/overview.css','logo-agy.svg'].map(read));
 const block = (text, from, to) => text.slice(text.indexOf(from), text.indexOf(to));
+const ui = catalog + '\n' + block(core, 'const agentNames', 'const store')
+  + '\n' + core.match(/^const APP_VERSION = .*$/m)[0] + '\n';
 const project = '/synthetic/desktop-project';
 const shell = () => {
   const entry = { id: 'pc', name: 'Fixture', c: { key: 'pc' } };
@@ -19,8 +21,7 @@ const shell = () => {
     currentApp: 'agy', authed: true, windowReady: true, selectedConversation: {}, openSheet(_kind, html) { fixture.html = html; },
   };
   const ctx = vm.createContext(fixture);
-  vm.runInContext(catalog + '\n' + block(core, 'const agentNames', 'const store')
-    + '\n' + core.match(/^const esc = .*$/m)[0] + '\n'
+  vm.runInContext(ui + core.match(/^const esc = .*$/m)[0] + '\n'
     + block(overview, 'const ovAg =', 'const ovLogo')
     + block(overview, 'const ovTarget =', 'const ovNativeKey')
     + block(gate, 'function agentAvailabilityNote(', 'function connLaunchNote(')
@@ -85,7 +86,7 @@ test('Antigravity picker caches directory, usage and opened time by transport', 
   const ctx = vm.createContext({
     currentApp: 'agy', currentAppName: 'Antigravity', currentComputer: () => computer, linkForComputerKey: () => link,
   });
-  vm.runInContext(block(core, 'const agentListKey =', 'function receiveAgents(')
+  vm.runInContext(ui + block(core, 'const agentListKey =', 'function receiveAgents(')
     + block(sheets, 'const agyOrderingKey =', 'const agentFilterKey ='), ctx);
   const keys = () => vm.runInContext("[agentListKey(), agentUsageKey('same-id'), agentOpenedKey('same-id')]", ctx);
   const acp = keys();

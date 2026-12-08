@@ -3,7 +3,7 @@ import { taskNextAction } from './task-projection.mjs';
 import { eventScope } from './task-outbox.mjs';
 import { publishTaskEvent } from './task-events.mjs';
 import { sameNativeConversation } from '../session/identity.mjs';
-import { registerCodexTaskApprovalOwnership, registerNativeTaskOwnership } from './task-ownership.mjs';
+import { registerTaskApprovalOwnership, registerNativeTaskOwnership } from './task-ownership.mjs';
 
 export async function createRustTaskEvents(core) {
   let cursor = await core.request('delivery_head'), closed = false, busy = false;
@@ -16,7 +16,7 @@ export async function createRustTaskEvents(core) {
   });
   const detachOwnership = registerNativeTaskOwnership(binding =>
     seats.some(row => sameNativeConversation(row, binding)));
-  const detachApproval = registerCodexTaskApprovalOwnership(binding =>
+  const detachApproval = registerTaskApprovalOwnership(binding =>
     seats.find(row => row.exclusiveApproval && sameNativeConversation(row, binding))?.id);
   const readPage = (pending, after) => core.request('delivery_list', { pending, after });
   async function pendingEvents() {

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { projectPathAllowed } from '../../../lib/platform.mjs';
 import { fusionSessionKey, readLibrary } from '../../../lib/session-library.mjs';
 import { safeHomePath } from '../../agent/project-paths.mjs';
-import { devinSource } from '../../native-windows.mjs';
+import { nativeSessionSource } from '../../native-windows.mjs';
 import { DEVIN_ACP, DEVIN_ACP_WINDOW } from './acp/client.mjs';
 import { devinAcp, devinAcpBinding, devinSessionStatus } from './acp/state.mjs';
 import { devinAcpDriver } from './acp/driver.mjs';
@@ -75,7 +75,7 @@ export const devinOverview = {
     return previewAcpSession(devinAcpDriver, devinAcpBinding(device, session.workspace, session.threadId), target);
   },
   previewSource(session, threadId, windowId) {
-    if (!session.host && session.workspace) return devinSource(threadId, windowId, { root: session.workspace });
+    if (!session.host && session.workspace) return nativeSessionSource('devin', threadId, windowId, { root: session.workspace });
   },
   favoriteFields: { devin: true },
 };

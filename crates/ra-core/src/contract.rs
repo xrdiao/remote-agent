@@ -72,16 +72,7 @@ fn reference(row: &Value, authority: Authority<'_>) -> Option<Value> {
     let project = string(row, "project").or_else(|| string(row, "project_path"))?;
     let thread = string(row, "thread_id")?;
     let window = string(row, "window_id").unwrap_or_default();
-    let transport = string(row, "transport").or(match (app, window) {
-        ("codex", "backend") => Some("codex:app-server"),
-        ("cursor", "backend") => Some("cursor:acp"),
-        ("devin", "backend") => Some("devin:acp"),
-        ("opencode", _) => Some("opencode:api"),
-        ("claude", "") => Some("claude:agent-sdk"),
-        ("agy", "") => Some("agy:acp"),
-        ("agy", "desktop") => Some("agy:desktop"),
-        _ => None,
-    })?;
+    let transport = string(row, "transport").or_else(|| crate::driver_catalog::catalog().transport(app, window))?;
     let mut value = json!({
         "computer_id": authority.computer_id, "app": app, "transport": transport, "project_path": project,
         "window_id": window, "thread_id": thread

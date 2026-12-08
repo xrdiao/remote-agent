@@ -4,7 +4,7 @@ import { agentDefinitions } from '../agents/definitions.mjs';
 import { ConversationRef, isBackendBinding } from '../session/binding.mjs';
 import { digestId, hash, RaCoreError } from './workspace-contract.mjs';
 
-export function createOriginRegistry({ computerId, sessions, agents, openCodeDriver }) {
+export function createOriginRegistry({ computerId, sessions, agents }) {
   function candidate(deviceId, session) {
     const binding = ConversationRef.capture(session);
     const { app, threadId, sessionProject } = binding;
@@ -13,7 +13,7 @@ export function createOriginRegistry({ computerId, sessions, agents, openCodeDri
       || typeof threadId !== 'string' || !threadId || threadId.length > 512 || /[\x00-\x1f\x7f]/.test(threadId)) return;
     let roots;
     if (isBackendBinding(binding)) {
-      roots = agents[app]?.adapter?.originRoots?.(binding, openCodeDriver);
+      roots = agents[app]?.adapter?.originRoots?.(binding);
       if (!roots) return;
     } else {
       if (binding.cdp?.ws?.readyState !== 1 || binding.editorCdp?.ws?.readyState !== 1

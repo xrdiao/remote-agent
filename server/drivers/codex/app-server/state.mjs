@@ -10,7 +10,7 @@ import { CodexClient } from './client.mjs';
 import { asyncQuestionAnswer, asyncQuestionIdentity, latestAsyncQuestion, mergeAgentQuestion, preserveAsyncQuestions,
   rpcQuestionActions, rpcQuestionAnswer, rpcQuestionFields } from './questions.mjs';
 import { codexDirectoryRow, codexPages, listCodexDirectory, readCodexHistory } from './directory.mjs';
-import { assertCodexTaskApprovalOwner } from '../../../core/driver.mjs';
+import { assertTaskApprovalOwner } from '../../../core/driver.mjs';
 import { DATA_DIR } from '../../../../lib/auth.mjs';
 import { observeSessionTitle, rememberSessionMessage, syncLibrarySessions } from '../../../../lib/session-library.mjs';
 import { cdpRead, pollUntil } from '../../../cdp.mjs';
@@ -1117,7 +1117,7 @@ export class CodexState extends EventEmitter {
   answerInteraction(id, action, { expectedTurnId, approvalTaskId, resumeProject, authorize } = {}) {
     const question = asyncQuestionIdentity(action.id);
     return this.runCommand(id, async () => {
-      const verify = () => { authorize?.(); assertCodexTaskApprovalOwner(id, approvalTaskId); };
+      const verify = () => { authorize?.(); assertTaskApprovalOwner({ app: 'codex', windowId: 'backend', threadId: id }, approvalTaskId); };
       verify();
       if (!question) return this.answer(id, action.id, action.n, action.fields, expectedTurnId, approvalTaskId);
       if (question.threadId !== id || expectedTurnId !== undefined && question.turnId !== expectedTurnId)
@@ -1196,7 +1196,7 @@ export class CodexState extends EventEmitter {
 
   async answer(id, requestId, n, fields = [], expectedTurnId, approvalTaskId) {
     if (!this.hasWriter(id) || this.releasing.has(id)) throw new Error('Codex 原生会话写入所有者未确认');
-    assertCodexTaskApprovalOwner(id, approvalTaskId);
+    assertTaskApprovalOwner({ app: 'codex', windowId: 'backend', threadId: id }, approvalTaskId);
     const request = [...this.requests.values()].find(row => requestKey(row) === requestId && row.params.threadId === id
       && (expectedTurnId === undefined || row.params.turnId === expectedTurnId));
     if (!request) throw new Error('这条请求已处理或不属于当前会话');

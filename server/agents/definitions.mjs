@@ -1,24 +1,12 @@
+import { readdirSync, readFileSync } from 'node:fs';
+
 // Static declarations only. Entry order is the established UI/Fusion order.
 // MCP schemas and event/catalog entries have their own published order.
-const desktopUi = {
-  model: true, effort: true, fast: true,
-  queue: true, steer: true, queueEdit: true,
-  questions: true, approvals: true, attachments: true, fileReferences: false,
-  editor: true, terminal: true, settings: true, usage: true,
-  fork: false, extraActions: true,
-};
 const noComposerUi = {
   model: false, effort: false, fast: false, queue: false, steer: false, queueEdit: false,
   questions: false, approvals: false, attachments: false, fileReferences: false,
   editor: false, terminal: false, settings: false, usage: false, fork: false, extraActions: false,
 };
-const nativeTask = {
-  listSessions: true, readSession: true, createSession: true, send: true, readProgress: true,
-  exactCancel: true, permissionApproval: true, question: true,
-  readSettings: true, updateSettings: true, manageSession: true,
-};
-const fusionRoles = { controller: true, worker: true };
-
 function freeze(value) {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
     for (const child of Object.values(value)) freeze(child);
@@ -58,98 +46,31 @@ export function defineAgentDefinitions(entries) {
   return Object.freeze(byId);
 }
 
-export const agentDefinitions = defineAgentDefinitions([
-  {
-    id: 'cursor', name: 'Cursor', role: 'executor',
-    ui: { routes: { backgroundUsage: true }, overviewOrder: 4, composer: { queueOnBusy: true }, editorBin: 'cursor', chatgpt: { read: true, requiresWindow: true }, project: { grouped: true, exactWindowsCatalog: true, requireConfirmedRoot: true, recoveryCatalog: 'complete' }, chat: { prefetchThinking: true, reopenComposer: true }, menu: { sharedRead: ['model', 'effort'] }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'CDP_URL', port: 'CDP_PORT', defaultPort: 9222 }, capabilities: { ...desktopUi } },
-    task: { order: 2, catalogOrder: 1, transports: { window: 'cursor:cdp', backend: 'cursor:acp' },
-      addressing: { window: { otherWindows: true, create: true, identityScope: 'transport' }, backend: { windowId: 'backend', create: true,
-        identityScope: 'transport', sendModes: ['idle', 'queue'], fencedSubmission: true, directSubmissionFence: true } },
-      createTransport: 'cursor:acp', desktopDispatch: true, legacyDesktopCallback: true,
-      exactWindowActions: true, generationBound: true, projectlessContext: true, waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
-      capabilities: { ...nativeTask, archiveSession: false, nativeQueue: true, steer: true, raQueue: true,
-        closeSession: true, sharedSessionDirectory: false, crossTransportActiveInteraction: false } },
-    fusion: { kind: 'acp', modelCatalog: { adaptiveIds: ['default', 'auto', 'Auto', 'auto-smart'],
-      adaptiveDescription: 'Cursor 原生 Auto；内部型号未知，按当前软件计费口径比较。' },
-      routes: { acp: { transport: 'cursor:acp', windowId: 'backend', sharedMainCapacity: true, ...fusionRoles } } },
-  },
-  {
-    id: 'devin', name: 'Devin', role: 'executor',
-    ui: { routes: { backgroundUsage: true }, overviewOrder: 5, composer: { actionProfile: 'devinActions' },
-      queue: { edit: 'takeBack', clear: true, send: 'immediate', steer: false }, editorBin: 'devin', terminalLaunchWithoutProxy: true, resolveTextFileLocally: true, chatgpt: { read: true, requiresWindow: true }, window: { verifyInitialSession: true, recoverEmpty: true }, project: { grouped: true, sessionCwd: true, standaloneRestore: true, recoveryCatalog: 'confirmed-missing', recoveryPrefix: 'acp/devin-cli/', removeByArchive: true }, chat: { nativeDetails: true, queueDeliveryReceipt: true, editReturnsDraft: true, nativeTextQuestion: true }, menu: { threadBoundFast: true, fusionPicker: true, confirmListedModel: true }, kind: 'window', connection: true, sessionLibrary: true, cdp: { url: 'DEVIN_CDP_URL', port: 'DEVIN_CDP_PORT', defaultPort: 9223 },
-      capabilities: { ...desktopUi, fileReferences: true } },
-    task: { order: 3, catalogOrder: 2, transports: { window: 'devin:cdp', backend: 'devin:acp' }, desktopDispatch: true, legacyDesktopCallback: true, workspaceTrustRequired: true,
-      addressing: { window: { otherWindows: true, create: true }, backend: { windowId: 'backend', create: true, sendModes: ['idle', 'queue'] } },
-      createTransport: 'devin:acp', exactWindowActions: true, cancelBinding: 'turn', waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
-      capabilities: { ...nativeTask, nativeQueue: true, steer: true, sharedSessionDirectory: true, crossTransportActiveInteraction: false } },
-    fusion: { kind: 'backend',
-      routes: { backend: { transport: 'devin:acp', windowId: 'backend', sharedMainCapacity: true, ...fusionRoles } } },
-  },
-  {
-    id: 'codex', name: 'Codex', role: 'executor',
-    ui: { editorBin: 'code', composer: { nativeFollow: 'codex' }, chatgpt: { read: true },
-      chat: { nativeSendReceipts: true, retryCapacity: true, editUpdatesQueue: true },
-      menu: { threadBoundPermission: true, standaloneFastMenu: true, confirmListedModel: true }, routes: { earlyCatalog: true, backgroundUsage: true, backgroundHistory: true },
-      kind: 'headless', connection: true, sessionLibrary: true, cdp: { url: 'CODEX_CDP_URL', port: 'CODEX_CDP_PORT', defaultPort: 9224 },
-      overviewOrder: 2, capabilities: { ...desktopUi, extraActions: false, permissionReceipt: true, fileReferences: true, fork: true } },
-    task: { order: 1, catalogOrder: 0, transports: { backend: 'codex:app-server' },
-      addressing: { backend: { windowId: 'backend', create: true } },
-      exactWindowActions: true, cancelBinding: 'turn', waitForIdleQueue: true, defaultNewApproval: 'approve_for_me',
-      createTransport: 'codex:app-server', submissionModes: ['idle', 'queue', 'now'],
-      exclusiveNewApproval: true, capabilities: { ...nativeTask, nativeQueue: true, taskQueue: true, steer: true,
-        sharedSessionDirectory: true, crossTransportActiveInteraction: false } },
-    fusion: { kind: 'backend', modelCatalog: { providerPrefix: 'openai/' },
-      routes: { backend: { transport: 'codex:app-server', windowId: 'backend', sharedMainCapacity: true, ...fusionRoles } } },
-  },
-  {
-    id: 'opencode', name: 'OpenCode', role: 'executor',
-    ui: { routes: { backgroundUsage: true }, serviceEntry: true, chatgpt: { read: true, send: true }, nativeLauncher: true, kind: 'api', discoverAtStartup: true, applyNativeRouteLeases: true, overviewOrder: 0, connection: true, sessionLibrary: true,
-      capabilities: { ...noComposerUi, model: true, effort: true, questions: true, approvals: true, permissionReceipt: true,
-        attachments: true, editor: true, terminal: true, usage: true } },
-    task: { order: 0, catalogOrder: 3, createTransport: 'opencode:api', transports: { api: 'opencode:api' }, fencedSubmission: true,
-      recoverFencedPreflight: true, creationMode: 'new_opencode_session',
-      reconcileEmptyCreation: 'native_opencode_submit_never_dispatched', reconcileRetiredRequests: true, preflightFailureDuringSubmit: true,
-      cancellationIsolationBasis: 'native_opencode_cancel_state', approvalViaApi: true,
-      defaultEffortAliases: ['default', '默认（服务端）'],
-      capabilities: { ...nativeTask } },
-    fusion: { kind: 'api', peerWorker: true, routes: { api: { transport: 'opencode:api', windowId: 'opencode', controller: false, worker: true } } },
-  },
-  {
-    id: 'fusion', name: 'Fusion', role: 'orchestrator',
-    ui: { kind: 'orchestrator', capabilities: noComposerUi },
-  },
-  {
-    id: 'claude', name: 'Claude', role: 'executor',
-    ui: { routes: { backgroundUsage: true }, kind: 'headless', label: 'Claude Code', serviceEntry: true, onDemand: true, composer: { queueOnBusy: true, append: 'claudeCanAppend' }, overviewOrder: 1, connection: true, sessionLibrary: true, capabilities: {
-      ...noComposerUi, model: true, effort: true, fast: true, questions: true, approvals: true, permissionReceipt: true, attachments: true, editor: true, fileReferences: true,
-      terminal: true, usage: true, queue: true, queueEdit: true, goalPause: false, goalResume: false,
-    } },
-    task: { order: 4, catalogOrder: 4, createTransport: 'claude:agent-sdk', windowless: true, fencedSubmission: true, transports: { sdk: 'claude:agent-sdk' },
-      waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
-      directSubmissionFence: true, imageOnlyInput: true, nativeDefaultApproval: true, retainCancelTurn: true,
-      capabilities: { ...nativeTask, raQueue: true, steer: true } },
-    fusion: { kind: 'sdk', routes: { sdk: { transport: 'claude:agent-sdk',
-      windowId: 'claude', controller: true, worker: true, sharedMainCapacity: true } } },
-  },
-  {
-    id: 'agy', name: 'Antigravity', role: 'executor',
-    ui: { routes: { backgroundUsage: true }, kind: 'headless', serviceEntry: true, onDemand: true, nativeLauncher: true, overviewOrder: 3, connection: true, sessionLibrary: true, sessionLibraryByTransport: true, capabilities: {
-      ...noComposerUi, model: true, effort: true, approvals: true, permissionReceipt: true,
-      queue: true, queueEdit: true, attachments: true, fileReferences: true, terminal: true,
-    } },
-    task: { order: 5, catalogOrder: 5, windowless: true, fencedSubmission: true, directSubmissionFence: true,
-      transports: { acp: 'agy:acp', desktop: 'agy:desktop' }, createTransport: 'agy:acp',
-      addressing: { acp: { windowless: true, projectAddressedUi: true, identityScope: 'transport' },
-        desktop: { windowId: 'desktop', create: true, materializeOnSend: true, requiresProjectPath: true,
-          sendModes: ['idle'], identityScope: 'transport' } },
-      waitForIdleQueue: true, submissionModes: ['idle', 'queue'],
-      imageOnlyInput: true, nativeDefaultApproval: true, retainCancelTurn: true, cancelBinding: 'turn',
-      capabilities: { ...nativeTask, archiveSession: false, closeSession: true, raQueue: true, sharedSessionDirectory: false, crossTransportActiveInteraction: false } },
-    fusion: { kind: 'acp', routes: { acp: {
-      transport: 'agy:acp', windowId: 'agy', controller: true, worker: true,
-    } } },
-  },
-]);
+const driverRoot = new URL('../drivers/', import.meta.url);
+const driverManifests = readdirSync(driverRoot, { withFileTypes: true }).flatMap(entry => {
+  if (!entry.isDirectory() || !/^[a-z][a-z0-9-]*$/.test(entry.name)) return [];
+  let bytes;
+  try { bytes = readFileSync(new URL(entry.name + '/manifest.json', driverRoot), 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  const manifest = JSON.parse(bytes);
+  if (manifest.id !== entry.name || manifest.role !== 'executor' || !Number.isSafeInteger(manifest.registryOrder))
+    throw Error('Invalid installed driver manifest: ' + entry.name);
+  return [manifest];
+});
+const fusion = { id: 'fusion', name: 'Fusion', role: 'orchestrator', registryOrder: 4,
+  ui: { kind: 'orchestrator', capabilities: noComposerUi } };
+
+export const agentDefinitions = defineAgentDefinitions([...driverManifests, fusion]
+  .sort((a, b) => a.registryOrder - b.registryOrder || a.id.localeCompare(b.id)));
+
+export function enabledDriverIds(selection) {
+  const installed = driverManifests.map(row => row.id);
+  if (selection === undefined) return installed;
+  const names = typeof selection === 'string' ? selection.split(',').map(id => id.trim()).filter(Boolean) : selection;
+  if (!Array.isArray(names) || names.some(id => !installed.includes(id)))
+    throw Error('Invalid enabled driver list');
+  return [...new Set(names)];
+}
 
 export function executionAgentIds(definitions = agentDefinitions, order = 'order') {
   return Object.values(definitions)
@@ -161,7 +82,17 @@ export const publicAgentCatalog = Object.freeze(Object.values(agentDefinitions).
   app: id, name: ui.label || name, role, ...(ui.connection && { connection: true }),
   ...(ui.serviceEntry && { service: true }), ...(ui.onDemand && { onDemand: true }),
   ...(ui.composer && { composer: ui.composer }), ...(ui.queue && { queue: ui.queue }),
+  ...(ui.chat && { chat: ui.chat }), ...(ui.menu && { menu: ui.menu }),
+  ...(ui.window && { window: ui.window }), ...(ui.uiContext && { context: ui.uiContext }),
+  ...(ui.brand && { brand: ui.brand }), capabilities: ui.capabilities,
 })));
+
+export function agentCatalogScript(selection) {
+  const enabled = JSON.stringify(enabledDriverIds(selection)).replaceAll('<', '\\u003c');
+  return 'const knownAgentCatalog = ' + JSON.stringify(publicAgentCatalog, null, 2)
+    .replaceAll('<', '\\u003c') + ';\nconst publicAgentCatalog = knownAgentCatalog.filter(row => '
+    + "row.role !== 'executor' || " + enabled + '.includes(row.app));\n';
+}
 
 export const taskAgentIds = Object.freeze(executionAgentIds());
 export const taskCatalogAgentIds = Object.freeze(executionAgentIds(agentDefinitions, 'catalogOrder'));

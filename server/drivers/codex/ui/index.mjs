@@ -13,7 +13,7 @@ import { bindOperation, currentOperation } from '../../../core/pwa.mjs';
 import { markSendSubmitted } from '../../../core/pwa.mjs';
 import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
 import { codexBackend, CODEX_BACKEND, isCompletedFileChange, codexChildThreadIds } from '../app-server/state.mjs';
-import { assertCodexTaskApprovalOwner } from '../../../core/driver.mjs';
+import { assertTaskApprovalOwner } from '../../../core/driver.mjs';
 import { safeHomePath, createProjectFolder, projectList } from '../../../agent/project-paths.mjs';
 import { rememberSelection } from '../../../../lib/auth.mjs';
 import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../../../lib/uploads.mjs';
@@ -294,7 +294,7 @@ const backendRoutes = {
     else throw new Error('当前后台没有此设置');
     await codexBackend.withWriter(id, async thread => {
       binding.assertCurrent(this);
-      assertCodexTaskApprovalOwner(id);
+      assertTaskApprovalOwner({ app: 'codex', windowId: 'backend', threadId: id });
       await codexBackend.updateThreadSettings(id, { ...update });
       const turn = thread.turns.findLast(turn => turn.status === 'inProgress');
       const result = turn && await codexBackend.client.request('turn/settings/update', {

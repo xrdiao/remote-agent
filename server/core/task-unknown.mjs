@@ -1,4 +1,4 @@
-import { agentDefinitions, taskTransport } from '../agents/definitions.mjs';
+import { agentDefinitions } from '../agents/definitions.mjs';
 import { timing } from '../task-timing.mjs';
 import { publicErrorCode } from '../integrations/ra-mcp/errors.mjs';
 
@@ -12,11 +12,6 @@ const byNote = {
   native_session_no_longer_exists: ['observation', null, 'native_gone'],
   native_dispatch_unconfirmed_after_restart: ['recovery', null, 'interrupted_dispatch'],
   task_project_changed: ['observation', null, 'binding_changed'],
-};
-const approvalWindow = {
-  'claude:agent-sdk': 'claude_decision',
-  'codex:app-server': 'codex_decision',
-  'opencode:api': 'opencode_control',
 };
 const submitWindow = {
   query: 'claude_ack',
@@ -39,8 +34,7 @@ function sourceFields(row) {
   if (row.occupancy_release?.operation_id && row.note === 'native_occupancy_unverified')
     return ['observation', null, 'manual_reconcile'];
   if (row.note === 'native_approval_submit_unconfirmed') {
-    const route = taskTransport(agentDefinitions[row.app]?.task, row.window_id, row.thread_id);
-    return ['approval', approvalWindow[route?.transportId] ?? null, 'unconfirmed'];
+    return ['approval', agentDefinitions[row.app]?.task?.approvalWindow ?? null, 'unconfirmed'];
   }
   if (Object.hasOwn(byNote, row.note)) return byNote[row.note];
   if (row.native_creation && row.error === 'native_created_session_readiness_timeout')

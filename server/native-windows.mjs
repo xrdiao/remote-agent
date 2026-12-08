@@ -6,15 +6,13 @@ import { PAGE_SRC, helpersCall } from './page/build.mjs';
 import { editorRoots } from '../lib/files.mjs';
 import { bindOperation, withOperation } from './core/pwa.mjs';
 import { projectSessionIds, reconcileSessionCatalog, updateProjectWindowTargets } from './project-windows.mjs';
-import { desktopAgentIds } from './agents/definitions.mjs';
-import { cursorWindow, cursorSource as findCursorSource } from './drivers/cursor/window.mjs';
-import { devinWindow, devinSource as findDevinSource } from './drivers/devin/window.mjs';
+import { AGENT_REGISTRY, getAgent } from './agents/registry-access.mjs';
 
 import { rememberSessionStatuses, sessionId } from '../lib/session-library.mjs';
 import { signalDispatchTerminal } from './core/driver.mjs';
 import { isDesktopTaskApp, signalNativeTaskChange } from './core/driver.mjs';
 
-const desktopWindows = { __proto__: null, cursor: cursorWindow, devin: devinWindow };
+const windowPolicy = app => getAgent(app)?.windowPolicy;
 // The page extract keeps the native turn on _nativeState for session status.
 // Desktop send receipts only carry the user message id, so the published chat
 // must keep that same turn. Fusion media reads it as lastChat.run.
@@ -50,7 +48,7 @@ const publishCatalog = (app, error) => withOperation(null, () => {
 });
 async function refreshSessionCatalog(source, changed, background = false) {
   const app = source.win?.app;
-  const policy = desktopWindows[app];
+  const policy = windowPolicy(app);
   if (!policy) return;
   if (!catalogReads.has(app)) catalogReads.set(app, { at: 0 });
   const read = catalogReads.get(app);
@@ -149,9 +147,8 @@ export class NativeCdp extends Cdp {
 }
 
 export function nativeWindow(cdp) { return cdp?.nativeWindow; }
-export const cursorSource = (thread, project) => findCursorSource(windows.values(), thread, project);
-export const devinSource = (thread, preferred, project, options) =>
-  findDevinSource(windows.values(), refreshSessionCatalog, thread, preferred, project, options);
+export const nativeSessionSource = (app, ...args) =>
+  getAgent(app)?.windowSource?.(windows.values(), refreshSessionCatalog, ...args);
 export const nativeWindowAt = url => windows.get(url);
 function liveReadWindow(url, app, pageId) {
   const source = nativeWindowAt(url);
@@ -219,7 +216,7 @@ export class NativeWindow {
     });
     return connecting.then(() => {
       const app = this.app || this.win?.app;
-      const policy = desktopWindows[app];
+      const policy = windowPolicy(app);
       const ready = Promise.resolve().then(() => policy?.connect?.call(this));
       if (this.win && policy && !this.compatibilityRead) {
         const probe = this.compatibilityRead = cdpRead.run(null, () => ready.then(
@@ -251,7 +248,7 @@ export class NativeWindow {
     this.watching = cdpRead.run(null, async () => {
       await this.connect();
       this.deferBackgroundRead('startup-catalog', async () => {
-        await desktopWindows[win.app]?.beforeCatalog?.(this);
+        await windowPolicy(win.app)?.beforeCatalog?.(this);
         await refreshSessionCatalog(this, false, true);
       }, null).catch(error => { if (windows.get(this.cdp.wsUrl) === this) publishCatalog(win.app, error); });
       const observer = this.observer = new NativeCdp(this.cdp.wsUrl);
@@ -399,7 +396,7 @@ export class NativeWindow {
   overviewStates(threadId) {
     const rows = this.snapshot?.states || [];
     const states = new Map((threadId ? rows.filter(row => row.thread === threadId) : rows).map(row => [row.thread, row]));
-    if (this.win && desktopWindows[this.win.app]?.enrichConversation) for (const view of this.conversations.values()) {
+    if (this.win && windowPolicy(this.win.app)?.enrichConversation) for (const view of this.conversations.values()) {
       const state = view.snapshot?.state;
       if (!state?.thread || threadId && threadId !== state.thread || view.at < this.updatedAt && states.has(state.thread)) continue;
       states.set(state.thread, { ...states.get(state.thread), ...state, observedAt: view.at });
@@ -440,7 +437,7 @@ export class NativeWindow {
     const revision = view.revision;
     view.reading = cdpRead.run(null, async () => {
       await this.connect();
-      const policy = desktopWindows[context.app];
+      const policy = windowPolicy(context.app);
       const chat = await this.cdp.evaluate(helpersCall(`extract(false, [], ${policy?.ownerExpression ? 120 : 0})`, context));
       await policy?.enrichConversation?.(this, context, chat);
       const { chat: published, state } = conversationChatSnapshot(chat);
@@ -481,7 +478,7 @@ export class NativeWindow {
   startSnapshotRead(fresh) {
     const revision = this.revision, controller = new AbortController();
     const read = { controller, revision };
-    const app = this.win?.app, policy = desktopWindows[app];
+    const app = this.win?.app, policy = windowPolicy(app);
     read.promise = cdpRead.run(controller.signal, async () => {
       await this.connect();
       const result = await this.cdp.evaluate(`(async () => {
@@ -555,7 +552,7 @@ export class NativeWindow {
     // Native catalog reads can take hundreds of milliseconds on a busy renderer.
     // Chat snapshots do not imply a changed catalog: coalesce the frequent
     // observer-triggered reads while direct user catalog requests stay fresh.
-    if (desktopWindows[this.win?.app] && this.catalogAt && this.catalog) {
+    if (windowPolicy(this.win?.app) && this.catalogAt && this.catalog) {
       const age = Date.now() - this.catalogAt;
       if (age < 900) {
         // A native event received during this window still needs a refresh
@@ -575,14 +572,14 @@ export class NativeWindow {
     const app = this.win.app;
     this.catalogReading = cdpRead.run(null, async () => {
       await this.connect();
-      const catalog = await this.cdp.evaluate(helpersCall(desktopWindows[app].catalogExpression)).catch(error => {
+      const catalog = await this.cdp.evaluate(helpersCall(windowPolicy(app).catalogExpression)).catch(error => {
           throw new Error(`${this.win.id} 窗口会话列表：${error.message}`, { cause: error });
         });
       if (catalog === null) return;
       // A workbench can reuse the same CDP target after opening a project.
       // Its initial roots are no longer evidence of window ownership.
       let changedRoots = false, rootsError;
-      if (desktopWindows[app].liveRoots) {
+      if (windowPolicy(app).liveRoots) {
         try {
           const roots = await editorRoots(this.cdp, app);
           changedRoots = JSON.stringify(roots) !== JSON.stringify(this.roots);
@@ -646,14 +643,15 @@ export function startNativeWindows(listWindows) {
     if (discovering) return;
     discovering = (async () => {
       const previous = targets;
-      targets = (await discover()).filter(win => win.ws && win.app !== 'fusion');
+      targets = (await discover()).filter(win => win.ws && getAgent(win.app)?.role === 'executor');
       updateProjectWindowTargets(targets);
       for (const win of targets) {
         let source = windows.get(win.ws);
         if (!source) windows.set(win.ws, source = new NativeWindow(win.ws));
         source.start(win).catch(() => {});
       }
-      for (const app of desktopAgentIds) {
+      for (const { id: app, windowPolicy } of Object.values(AGENT_REGISTRY)) {
+        if (!windowPolicy) continue;
         const signature = rows => JSON.stringify(rows.filter(window => window.app === app).map(window => window.ws).sort());
         if (signature(previous) !== signature(targets)) publishCatalog(app);
       }

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { peerNativeAction } from '../../server/core/peer-native.mjs';
+import { peerNativeAction } from '../../server/drivers/opencode/peer.mjs';
 import { readPeerFile, writePeerFile } from '../../server/peer/access.mjs';
 import { dispatchCapacity, otherDispatchHolder, reconcileDispatchClaims } from '../../server/core/dispatch-capacity.mjs';
 

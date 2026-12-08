@@ -1,6 +1,7 @@
 mod capacity;
 mod contract;
 mod driver;
+mod driver_catalog;
 mod error;
 mod storage;
 mod stdio;
@@ -487,6 +488,7 @@ async fn serve(_pipe: PathBuf, _core: Arc<Core>, _parent_pid: Option<u32>) -> io
 #[derive(Debug)]
 struct Options {
     database: PathBuf,
+    driver_catalog: String,
     socket: Option<PathBuf>,
     stdio: bool,
     driver_socket: Option<PathBuf>,
@@ -499,6 +501,7 @@ struct Options {
 fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let mut database = None;
+    let mut driver_catalog = None;
     let mut socket = None;
     let mut driver_socket = None;
     let mut parent_pid = None;
@@ -514,6 +517,9 @@ fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
                 return Err(format!("rust_core_build_commit_mismatch: expected {}, binary {BUILD_COMMIT}", value.to_string_lossy()).into());
             }
             Some("--expected-build-commit") => {}
+            Some("--driver-catalog") if driver_catalog.is_none() => {
+                driver_catalog = Some(value.into_string().map_err(|_| "invalid driver catalog encoding")?);
+            }
             Some("--socket") if socket.is_none() => socket = Some(PathBuf::from(value)),
             Some("--driver-socket") if driver_socket.is_none() => driver_socket = Some(PathBuf::from(value)),
             Some("--transport") if value == "stdio" => stdio = true,
@@ -540,7 +546,7 @@ fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
     if stdio && (socket.is_some() || driver_socket.is_some() || parent_pid.is_some()) || !stdio && socket.is_none() {
         return Err("provide socket paths or select stdio transport".into());
     }
-    Ok(Options { database: database.ok_or("missing --database")?, socket, stdio, driver_socket, capacity, parent_pid, driver_phase_fences, cancel_confirmation_ms })
+    Ok(Options { database: database.ok_or("missing --database")?, driver_catalog: driver_catalog.unwrap_or_else(|| "[]".to_owned()), socket, stdio, driver_socket, capacity, parent_pid, driver_phase_fences, cancel_confirmation_ms })
 }
 
 #[cfg(target_os = "linux")]
@@ -568,6 +574,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let config = options()?;
+    driver_catalog::install(&config.driver_catalog)?;
     #[cfg(target_os = "linux")]
     bind_parent_lifetime(config.parent_pid)?;
     let _writer = match storage::acquire_writer(&config.database) {

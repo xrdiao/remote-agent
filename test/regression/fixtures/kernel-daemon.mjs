@@ -53,7 +53,7 @@ export function localHttp(port, route, payload, bearer, headers = {}) {
   });
 }
 
-export function launch(t, port, { nativePort = 1, credentials = true, root = home } = {}) {
+export function launch(t, port, { nativePort = 1, credentials = true, root = home, enabledDrivers } = {}) {
   const origin = 'http://127.0.0.1:' + port;
   if (credentials) {
     seed(path.join(root, '.agent-remote', 'devices.json'), [
@@ -65,7 +65,9 @@ export function launch(t, port, { nativePort = 1, credentials = true, root = hom
       tokens: [{ ...owner, kind: 'access', hash: hash(token) }, { ...owner, kind: 'refresh', hash: hash(token + ':refresh') }] });
   }
   const child = spawn(process.execPath, [path.join(process.env.CANDIDATE, 'server/daemon.mjs')], {
-    cwd: process.env.CANDIDATE, env: { ...process.env, HOME: root, USERPROFILE: root, RA_MCP_TEST_ROOT: root, HOST: '127.0.0.1',
+    cwd: process.env.CANDIDATE, env: { ...process.env,
+      ...(enabledDrivers !== undefined && { RA_DRIVERS: enabledDrivers }),
+      HOME: root, USERPROFILE: root, RA_MCP_TEST_ROOT: root, HOST: '127.0.0.1',
       PORT: String(port), RA_MCP_PUBLIC_URL: origin, CDP_URL: 'http://127.0.0.1:1', CURSOR_CDP_URL: 'http://127.0.0.1:1',
       CODEX_CDP_URL: 'http://127.0.0.1:1', DEVIN_CDP_URL: 'http://127.0.0.1:1', OPENCODE_URL: 'http://127.0.0.1:' + nativePort },
     stdio: ['ignore', 'pipe', 'pipe'],

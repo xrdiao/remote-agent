@@ -113,7 +113,7 @@ impl Ledger {
         let inherited = previous.map(|id| row_task(&self.db, auth, id)).transpose()?.map(|(row, _)| row);
         let app = string(args, "app").or_else(|| inherited.as_ref().and_then(|r| string(r,"app")))
             .or_else(|| reference.and_then(|r| string(r,"app"))).ok_or(Error::invalid("invalid_app"))?;
-        if !matches!(app, "opencode" | "codex" | "cursor" | "devin" | "claude" | "agy") {
+        if !crate::driver_catalog::catalog().supports(app) {
             return Err(Error::invalid("invalid_app"));
         }
         let raw_path = string(args,"project_path").or_else(|| inherited.as_ref().and_then(|r|string(r,"project")))

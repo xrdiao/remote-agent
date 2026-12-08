@@ -1,0 +1,127 @@
+{
+  "id": "codex",
+  "name": "Codex",
+  "role": "executor",
+  "ui": {
+    "editorBin": "code",
+    "composer": {
+      "nativeFollow": "codex",
+      "nativeMentions": true,
+      "nativeCommandSections": true,
+      "rememberReceiptInput": true
+    },
+    "chatgpt": {
+      "read": true
+    },
+    "chat": {
+      "nativeSendReceipts": true,
+      "retryCapacity": true,
+      "editUpdatesQueue": true,
+      "markdown": true,
+      "showExecutionRecords": true,
+      "pagedHistory": true,
+      "mergeHistoryIncrementally": true
+    },
+    "menu": {
+      "threadBoundPermission": true,
+      "standaloneFastMenu": true,
+      "confirmListedModel": true
+    },
+    "routes": {
+      "earlyCatalog": true,
+      "backgroundUsage": true,
+      "backgroundHistory": true
+    },
+    "kind": "headless",
+    "connection": true,
+    "sessionLibrary": true,
+    "cdp": {
+      "url": "CODEX_CDP_URL",
+      "port": "CODEX_CDP_PORT",
+      "defaultPort": 9224
+    },
+    "overviewOrder": 2,
+    "capabilities": {
+      "model": true,
+      "effort": true,
+      "fast": true,
+      "queue": true,
+      "steer": true,
+      "queueEdit": true,
+      "questions": true,
+      "approvals": true,
+      "attachments": true,
+      "fileReferences": true,
+      "editor": true,
+      "terminal": true,
+      "settings": true,
+      "usage": true,
+      "fork": true,
+      "extraActions": false,
+      "permissionReceipt": true
+    },
+    "window": {
+      "editorVersionLabel": true,
+      "extensionVersion": true
+    }
+  },
+  "task": {
+    "order": 1,
+    "catalogOrder": 0,
+    "transports": {
+      "backend": "codex:app-server"
+    },
+    "addressing": {
+      "backend": {
+        "windowId": "backend",
+        "create": true
+      }
+    },
+    "exactWindowActions": true,
+    "cancelBinding": "turn",
+    "waitForIdleQueue": true,
+    "defaultNewApproval": "approve_for_me",
+    "createTransport": "codex:app-server",
+    "submissionModes": [
+      "idle",
+      "queue",
+      "now"
+    ],
+    "exclusiveNewApproval": true,
+    "capabilities": {
+      "listSessions": true,
+      "readSession": true,
+      "createSession": true,
+      "send": true,
+      "readProgress": true,
+      "exactCancel": true,
+      "permissionApproval": true,
+      "question": true,
+      "readSettings": true,
+      "updateSettings": true,
+      "manageSession": true,
+      "nativeQueue": true,
+      "taskQueue": true,
+      "steer": true,
+      "sharedSessionDirectory": true,
+      "crossTransportActiveInteraction": false
+    },
+    "approvalWindow": "codex_decision"
+  },
+  "fusion": {
+    "kind": "backend",
+    "modelCatalog": {
+      "providerPrefix": "openai/"
+    },
+    "routes": {
+      "backend": {
+        "transport": "codex:app-server",
+        "windowId": "backend",
+        "sharedMainCapacity": true,
+        "controller": true,
+        "worker": true
+      }
+    }
+  },
+  "registryOrder": 2
+}

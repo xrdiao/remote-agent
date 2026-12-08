@@ -3,7 +3,7 @@ import { createAcpWindowUi } from '../../shared/acp-window-ui.mjs';
 import { DEVIN_ACP_WINDOW } from './client.mjs';
 import { devinAcp, devinAcpBinding, devinProject } from './state.mjs';
 import { devinAcpDriver, unsupportedAcp } from './driver.mjs';
-import { devinSource } from '../../../native-windows.mjs';
+import { nativeSessionSource } from '../../../native-windows.mjs';
 import { devinAcpQueue } from './queue.mjs';
 import { devinFusionMenu } from './fusion-menu.mjs';
 
@@ -36,7 +36,7 @@ const view = createAcpWindowUi({
   },
   async onClaimed(request, binding) {
     if (devinAcp.active.has(binding.threadId) || devinAcp.locks.has(binding.threadId)) return;
-    const source = await devinSource(binding.threadId, request.windowId, { root: binding.projectPath }, { currentOnly: true });
+    const source = await nativeSessionSource('devin', binding.threadId, request.windowId, { root: binding.projectPath }, { currentOnly: true });
     return source?.win;
   },
 });

@@ -1,0 +1,145 @@
+{
+  "id": "cursor",
+  "name": "Cursor",
+  "role": "executor",
+  "ui": {
+    "routes": {
+      "backgroundUsage": true
+    },
+    "overviewOrder": 4,
+    "composer": {
+      "queueOnBusy": true
+    },
+    "editorBin": "cursor",
+    "chatgpt": {
+      "read": true,
+      "requiresWindow": true
+    },
+    "project": {
+      "grouped": true,
+      "exactWindowsCatalog": true,
+      "requireConfirmedRoot": true,
+      "recoveryCatalog": "complete"
+    },
+    "chat": {
+      "prefetchThinking": true,
+      "reopenComposer": true
+    },
+    "menu": {
+      "sharedRead": [
+        "model",
+        "effort"
+      ],
+      "hideMode": true
+    },
+    "kind": "window",
+    "connection": true,
+    "sessionLibrary": true,
+    "cdp": {
+      "url": "CDP_URL",
+      "port": "CDP_PORT",
+      "defaultPort": 9222
+    },
+    "capabilities": {
+      "model": true,
+      "effort": true,
+      "fast": true,
+      "queue": true,
+      "steer": true,
+      "queueEdit": true,
+      "questions": true,
+      "approvals": true,
+      "attachments": true,
+      "fileReferences": false,
+      "editor": true,
+      "terminal": true,
+      "settings": true,
+      "usage": true,
+      "fork": false,
+      "extraActions": true
+    },
+    "uiContext": {
+      "windowScopedCache": true,
+      "unprefixedNativeThreadId": true
+    }
+  },
+  "task": {
+    "order": 2,
+    "catalogOrder": 1,
+    "transports": {
+      "window": "cursor:cdp",
+      "backend": "cursor:acp"
+    },
+    "addressing": {
+      "window": {
+        "otherWindows": true,
+        "create": true,
+        "identityScope": "transport"
+      },
+      "backend": {
+        "windowId": "backend",
+        "create": true,
+        "identityScope": "transport",
+        "sendModes": [
+          "idle",
+          "queue"
+        ],
+        "fencedSubmission": true,
+        "directSubmissionFence": true
+      }
+    },
+    "createTransport": "cursor:acp",
+    "desktopDispatch": true,
+    "legacyDesktopCallback": true,
+    "exactWindowActions": true,
+    "generationBound": true,
+    "projectlessContext": true,
+    "waitForIdleQueue": true,
+    "submissionModes": [
+      "idle",
+      "queue"
+    ],
+    "capabilities": {
+      "listSessions": true,
+      "readSession": true,
+      "createSession": true,
+      "send": true,
+      "readProgress": true,
+      "exactCancel": true,
+      "permissionApproval": true,
+      "question": true,
+      "readSettings": true,
+      "updateSettings": true,
+      "manageSession": true,
+      "archiveSession": false,
+      "nativeQueue": true,
+      "steer": true,
+      "raQueue": true,
+      "closeSession": true,
+      "sharedSessionDirectory": false,
+      "crossTransportActiveInteraction": false
+    }
+  },
+  "fusion": {
+    "kind": "acp",
+    "modelCatalog": {
+      "adaptiveIds": [
+        "default",
+        "auto",
+        "Auto",
+        "auto-smart"
+      ],
+      "adaptiveDescription": "Cursor 原生 Auto；内部型号未知，按当前软件计费口径比较。"
+    },
+    "routes": {
+      "acp": {
+        "transport": "cursor:acp",
+        "windowId": "backend",
+        "sharedMainCapacity": true,
+        "controller": true,
+        "worker": true
+      }
+    }
+  },
+  "registryOrder": 0
+}

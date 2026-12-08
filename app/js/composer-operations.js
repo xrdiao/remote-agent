@@ -30,7 +30,7 @@ function updateComposerSendAvailability() {
 }
 function sendReceipt(value, terminal) {
   if (pendingComposerSend(value)) return null;
-  const requestId = currentApp === 'claude' && mode === 'chat' ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const requestId = agentFlag(currentApp, 'composer', 'uuidRequestId') && mode === 'chat' ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
   if (mode === 'chat') {
     clearTimeout(draftPushTimer);
     draftRevision++;
@@ -42,7 +42,7 @@ function sendReceipt(value, terminal) {
   const latest = candidate?.thread === targetThread ? candidate : null;
   pendingSends.set(requestId, { requestId, terminal, state: 'pending', draft: activeDraft, text: value, computer: currentComputer()?.id || '', app: currentApp, mode, version: draftVersions.get(activeDraft) || 0, revision: inputRevision,
     mentions: JSON.stringify(mentionsFor(value)), attachmentIds: desktopAttachments.map(file => file.id),
-    imageCount: currentApp === 'devin' ? desktopAttachments.filter(file => file.preview).length : 0,
+    imageCount: agentFlag(currentApp, 'composer', 'countAttachmentPreviews') ? desktopAttachments.filter(file => file.preview).length : 0,
     ...(mode === 'chat' ? { scope: messageScope(), thread: targetThread, before: new Set((latest?.items || []).filter(it => it.k === 'human').map(it => it.i)),
       beforeQueues: new Set((latest?.queued || []).map(it => it.id)) } : {}) });
   document.dispatchEvent(new Event('composer-state'));
@@ -87,7 +87,7 @@ function confirmSent(m, render = true, computer = currentComputer()?.id || '') {
   }
   sent.state = 'confirmed';
   pendingSends.delete(m.requestId);
-  if (sent.mode === 'chat' && sent.app === 'codex' && (m.messageId || m.queueId)) rememberSentInput(sent, m);
+  if (sent.mode === 'chat' && agentFlag(sent.app, 'composer', 'rememberReceiptInput') && (m.messageId || m.queueId)) rememberSentInput(sent, m);
   for (const key of inputHistory.keys()) if (key.startsWith(sent.draft + '|')) inputHistory.delete(key);
   const unchanged = sent.mode === 'chat' && currentApp !== 'fusion' ? composerSendMatches(sent)
     : (draftVersions.get(activeDraft) || 0) === sent.version && text.value === sent.text;

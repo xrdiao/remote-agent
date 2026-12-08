@@ -8,14 +8,14 @@ export function registerNativeTaskOwnership(check) {
   return () => { if (taskOwner === check) taskOwner = previous; };
 }
 
-export function registerCodexTaskApprovalOwnership(findOwner) {
+export function registerTaskApprovalOwnership(findOwner) {
   const previous = approvalOwner;
   approvalOwner = findOwner;
   return () => { if (approvalOwner === findOwner) approvalOwner = previous; };
 }
 
-export function assertCodexTaskApprovalOwner(threadId, taskId) {
-  const owner = approvalOwner({ app: 'codex', windowId: 'backend', threadId });
+export function assertTaskApprovalOwner(binding, taskId) {
+  const owner = approvalOwner(binding);
   if (owner && owner !== taskId) throw new Error('native_approval_owned_by_submitter');
 }
 

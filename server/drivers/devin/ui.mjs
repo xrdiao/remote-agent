@@ -19,7 +19,7 @@ import { listWindows } from '../../windows.mjs';
 import { cdpRead, awaitCdpRead, pollUntil } from '../../cdp.mjs';
 import { PAGE_SRC, helpersCall } from '../../page/build.mjs';
 import { FOCUS_COMPOSER } from '../../agent/primitives.mjs';
-import { devinSource, nativeTargets, nativeSessionCatalog, nativeWindowAt, withNativeWindowRead } from '../../native-windows.mjs';
+import { nativeSessionSource, nativeTargets, nativeSessionCatalog, nativeWindowAt, withNativeWindowRead } from '../../native-windows.mjs';
 
 // Shared across phone sessions: thread|start → end ms (null while the turn is still running).
 const devinTurnEnds = new Map();
@@ -126,7 +126,7 @@ export const navigation = {
       this.bindingReady = false;
       try {
         if (!newSession && selected) {
-          const source = await devinSource(selected, this.windowId, { root: real });
+          const source = await nativeSessionSource('devin', selected, this.windowId, { root: real });
           if (source && source.win.id !== this.windowId) {
             await this.openBound(source.win, source.win.editorWs || source.win.ws, {
               windowId: source.win.id, threadId: selected, deferred: true,
@@ -162,13 +162,13 @@ export const navigation = {
     const { project } = req;
     if (trust.required || !this.projectMatches(roots, project.root, project.host || '')
         || !this.projectMatches([project], row?.workspace || '')) return;
-    const owner = await devinSource(id, this.windowId, project, { legacyOwnerOnly: true });
+    const owner = await nativeSessionSource('devin', id, this.windowId, project, { legacyOwnerOnly: true });
     origin.assertCurrent(this);
     if (!owner || owner.win.id === this.windowId) return { projectRoot: project.root };
   },
 
   projectThreadCarrier(req) {
-    return devinSource(req.threadId, req.windowId, req.project);
+    return nativeSessionSource('devin', req.threadId, req.windowId, req.project);
   },
 
   projectWindowCarrier(req) {

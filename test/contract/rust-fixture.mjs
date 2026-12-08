@@ -1,3 +1,4 @@
+import { coreDriverCatalogArgs } from '../../server/agents/core-catalog.mjs';
 import path from 'node:path';
 import net from 'node:net';
 import fs from 'node:fs/promises';
@@ -50,7 +51,7 @@ export function createFixture({ capacity = 2, driverRequest, extended = false, f
       await once(listener, 'listening');
       await fs.chmod(driver, 0o600);
     }
-    const child = spawn(binary, ['--database', path.join(data, 'core.sqlite'), '--capacity', String(capacity), '--cancel-confirmation-ms', String(cancelConfirmationMs),
+    const child = spawn(binary, [...coreDriverCatalogArgs(), '--database', path.join(data, 'core.sqlite'), '--capacity', String(capacity), '--cancel-confirmation-ms', String(cancelConfirmationMs),
       ...(phaseFences ? ['--driver-phase-fences', 'required'] : []),
       ...(stdio ? ['--transport', 'stdio'] : ['--socket', socket, '--driver-socket', driver])],
     { stdio: stdio ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'ignore', 'pipe'] });

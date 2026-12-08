@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-const APPS: [&str; 6] = ["opencode", "codex", "cursor", "devin", "claude", "agy"];
+use crate::driver_catalog::catalog;
 
 struct Report {
     generation: String,
@@ -32,7 +32,7 @@ pub struct Capacity {
 
 fn domain(auth: Authority<'_>, args: &Value) -> Result<[String; 4]> {
     let app = required(args, "app")?;
-    if !APPS.contains(&app) {
+    if !catalog().supports(app) {
         return Err(Error::invalid("invalid_app"));
     }
     Ok([auth.principal_id.to_string(), auth.device_id.to_string(), app.to_string(), required(args, "source")?.to_string()])
@@ -105,7 +105,7 @@ impl Capacity {
     }
 
     pub fn snapshot(&self, device: &str, app: Option<&str>) -> Value {
-        let rows: Vec<Value> = APPS.into_iter().filter(|id| app.is_none_or(|requested| *id == requested)).map(|id| {
+        let rows: Vec<Value> = catalog().active().iter().map(String::as_str).filter(|id| app.is_none_or(|requested| *id == requested)).map(|id| {
             let in_use = self.all_occupied(device,id).len() as u64;
             let complete = self.reports.iter().filter(|(owner, _)| owner[1] == device && owner[2] == id).all(|(_, report)| report.complete);
             json!({"app":id,"limit":self.limit,"inUse":in_use,"available":self.limit.saturating_sub(in_use),"complete":complete})

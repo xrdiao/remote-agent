@@ -1,5 +1,4 @@
-import { isWindowAgent } from './agents/definitions.mjs';
-import { openCodeDriver } from './drivers/opencode/index.mjs';
+import { agentCatalogScript, isWindowAgent } from './agents/definitions.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,8 +25,6 @@ import { AGENT_LIFECYCLES } from './agents/registry.mjs';
 import { fusionRuntime } from './fusion/runner.mjs';
 import { attachFusionPresenter } from './fusion/presenter.mjs';
 import { terminalService } from './terminal-service.mjs';
-import { codexBackend } from './drivers/codex/app-server/index.mjs';
-import { authorizeClaudeQueueMcp, claudeDriver, startClaudeQueue } from './drivers/claude/index.mjs';
 import { initializeUploads } from '../lib/uploads.mjs';
 import { stopPeerJobs } from './peer/jobs.mjs';
 import { watchDispatchOccupancy } from './core/driver.mjs';
@@ -65,7 +62,6 @@ const getRemoteMcp = () => remoteMcp ??= Promise.all([import('./integrations/ra-
       phoneEnabled: configuredMcpPhones(CONFIG),
       ...(rustAuth && { auth: rustAuth, taskPort, taskEventPort: core.events }),
     });
-    authorizeClaudeQueueMcp(mcp.auth.canDispatch);
     for (const lifecycle of AGENT_LIFECYCLES) lifecycle.authorizeQueue?.(mcp.auth.canDispatch);
     if (mcp.manualWakeup) void listenForWorkWakeups(DATA_DIR, mcp.manualWakeup)
       .then(socket => { workWakeupSocket = socket; })
@@ -77,7 +73,7 @@ const getRemoteMcp = () => remoteMcp ??= Promise.all([import('./integrations/ra-
 const getReceiptTickets = async () => remoteMcpUrl ? (await getRemoteMcp()).auth.receiptTickets : undefined;
 
 
-let stopClaudeQueue, stopPwaTaskEvents;
+let stopPwaTaskEvents;
 const stopDispatchOccupancy = watchDispatchOccupancy();
 const stopTaskDiagnostics = startTaskDiagnosticRetention();
 
@@ -92,10 +88,6 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(s
   try { chatgptBridge?.close(); } catch (error) { console.error('[chatgpt] bridge cleanup failed'); }
   try { stopPeerJobs(); } catch (error) { console.error('[peer]', error.message); }
   terminalService.dispose();
-  openCodeDriver.runtime.close();
-  stopClaudeQueue?.();
-  claudeDriver.runtime.close();
-  codexBackend.close();
   for (const stop of stopDriverLifecycles) stop?.();
   for (const lifecycle of AGENT_LIFECYCLES) lifecycle.close?.();
   try { await core?.close(); }
@@ -115,6 +107,10 @@ const server = http.createServer(relayHttp(async (req, res, url) => {
     }
     catch (error) { console.error('[ra-mcp] unavailable: ' + error.message);
       return json(req, res, 503, { error: 'ra_mcp_unavailable' }); }
+  }
+  if (req.method === 'GET' && url.pathname === '/js/agent-catalog.js') {
+    res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
+    return res.end(agentCatalogScript(process.env.RA_DRIVERS ?? CONFIG.enabled_drivers));
   }
   if (url.pathname === '/url.json') return json(req, res, 200, { self: true });
   if (url.pathname.startsWith('/api/')) return handleApi(req, res, url.pathname, core.workspace, getPairedHub, overviewConnection, getReceiptTickets, taskPort);
@@ -143,7 +139,7 @@ export async function detectAppUrl() {
   } catch {}
 }
 
-// Notifications follow each real Codex chat, not the single merged Codex entry.
+// Notifications follow native conversation identities.
 let qaNativeDiscoverySignature = '';
 async function watchTargets() {
   const report = process.env.RA_MCP_TEST_ROOT ? [] : null;
@@ -166,9 +162,9 @@ const lanIps = () => Object.values(os.networkInterfaces()).flat()
 
 core = await openRustExecutionCore(DATA_DIR, {
   computerId: computerId(), sessions: device => recovery.activeSessions(device),
-  agents: AGENT_REGISTRY, openCodeDriver,
+  agents: AGENT_REGISTRY,
   binary: process.env.RA_RUST_CORE_BIN || CONFIG.rust_core_binary,
-  capacity: CONFIG.dispatchConcurrency ?? 3,
+  capacity: CONFIG.dispatchConcurrency ?? 3, enabledDrivers: process.env.RA_DRIVERS ?? CONFIG.enabled_drivers,
   authorizeDispatch: authority => authority.authorization_ref === 'mcp-oauth'
       ? rustAuth?.canDispatch({ device: authority.device_id, client: authority.principal_id }) === true
       : hubAuthority.permits(authority),
@@ -196,7 +192,6 @@ server.listen(PORT, HOST, async () => {
   attachFusionPresenter();
   const dispatchReady = remoteMcpUrl ? getRemoteMcp().catch(() => console.error('[ra-mcp] startup unavailable')) : undefined;
   fusionRuntime.initialize({ adapterRegistry: AGENT_REGISTRY, dispatchReady });
-  stopClaudeQueue = startClaudeQueue();
   for (const lifecycle of AGENT_LIFECYCLES) stopDriverLifecycles.push(lifecycle.start?.());
   if (fs.existsSync(path.join(DATA_DIR, 'hub-adapter', 'binding.json'))) {
     getPairedHub().catch(() => console.error('[hub-adapter] startup rejected'));
@@ -222,13 +217,17 @@ server.listen(PORT, HOST, async () => {
   detectAppUrl();
   startProjectWindowCleanup();
   if (dispatchReady) await dispatchReady;
+  const watchers = AGENT_LIFECYCLES.flatMap(({ watch }) => watch ? [watch] : []);
   startWatcher({
-    listWindows: () => [...nativeTargets(), ...(codexBackend.threads.size ? [{ id: 'codex:backend', pageId: 'backend', title: 'Codex', app: 'codex', ws: 'codex-backend', kind: 'api' }] : [])],
-    openCdp: async ws => {
-      if (ws === 'codex-backend') return { backend: true, close() {} };
-      const c = new NativeCdp(ws); await c.connect(); return c;
+    listWindows: () => [...nativeTargets(), ...watchers.flatMap(watch => watch.listWindows())],
+    openCdp: async address => {
+      const watch = watchers.find(entry => entry.matches(address));
+      if (watch) return { watch, close() {} };
+      const cdp = new NativeCdp(address);
+      await cdp.connect();
+      return cdp;
     },
-    readStates: async cdp => cdp.backend ? codexBackend.states().filter(row => !codexBackend.phoneControl(row.thread)) : (await nativeWindow(cdp).read()).states,
+    readStates: async cdp => cdp.watch ? cdp.watch.readStates() : (await nativeWindow(cdp).read()).states,
   });
   try {
     const wins = await listWindows();

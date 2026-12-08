@@ -17,6 +17,7 @@ impl Ledger {
             "SELECT queued.payload, submit.payload FROM tasks AS queued
              JOIN operations AS submit ON submit.id=json_extract(queued.payload,'$.operation_id')
              WHERE queued.state='QUEUED' AND queued.archived=0
+               AND queued.app IN (SELECT value FROM json_each(?4))
                AND submit.state='QUEUED' AND json_extract(submit.payload,'$.rust_managed')=1
                AND json_type(queued.payload,'$.rust_dispatch')='object'
                AND (?1 IS NULL OR (queued.device,queued.app)=(
@@ -53,7 +54,7 @@ impl Ledger {
                       AND coalesce(json_extract(occupying.payload,'$.window_id'),'')=coalesce(json_extract(queued.payload,'$.window_id'),'')
                )
              ORDER BY queued.rowid LIMIT 1",
-            params![preferred, limit, constraints.to_string()], |row| Ok((row.get(0)?, row.get(1)?)),
+            params![preferred, limit, constraints.to_string(), json!(crate::driver_catalog::catalog().active()).to_string()], |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?;
         let Some((task, operation)) = raw else { return Ok(None); };
         let mut task = parse(task)?;
