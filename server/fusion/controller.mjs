@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { FUSION_TOOLS, fusionControllerPrompt, readFusionSnapshot } from './control.mjs';
 import { fusionEvent, newFusionAttempt, stateOfFusionRun } from './state.mjs';
 import { FUSION_READ_TOOL, FusionControlError } from './contract.mjs';
-import { runNativeEffect, recordNativeTerminal } from './effects.mjs';
+import { nativeStopId, nativeTerminalOf, recordNativeTerminal, runNativeEffect, runNativeStop } from './effects.mjs';
 
 const requestKey = (turnId, requestId) => JSON.stringify([turnId, String(requestId)]);
 const toolFingerprint = value => crypto.createHash('sha256').update(JSON.stringify(value, (_key, item) =>
@@ -359,10 +359,7 @@ export class FusionController {
     if (!current || current.endedAt) return;
     const terminal = current.nativeTerminal || this.runner.commit(next => {
       const row = next.attempts.find(row => row.id === attempt.id);
-      const terminal = { text: turn.text || '', completed: !turn.supersededBy && !!turn.completed, error: turn.error || '',
-        endedAt: Date.now(), stopped: !!turn.supersededBy || !!turn.stopped,
-        confirmedCancellation: turn.stopped === true && !turn.supersededBy,
-        ...(turn.supersededBy ? { supersededBy: turn.supersededBy } : {}) };
+      const terminal = nativeTerminalOf(turn);
       recordNativeTerminal(next, row, terminal);
       return terminal;
     });
@@ -432,9 +429,8 @@ export class FusionController {
       return this.terminal(attempt, turn);
     }
     if (!turn.current) throw new Error('主会话已不在本次轮次，未停止其他执行');
-    const id = `native-stop:${attempt.id}:${native.turnId}`;
-    if (attempt.stopOutcomeUnknown || this.run.effects.some(row => row.id === id)) return;
-    await runNativeEffect(this.run, { id, kind: 'native-stop', data: { attemptId: attempt.id, native }, canSettle: () => !this.runner.closed },
+    if (attempt.stopOutcomeUnknown || this.run.effects.some(row => row.id === nativeStopId(attempt.id, native))) return;
+    await runNativeStop(this.run, attempt.id, native, () => !this.runner.closed,
       () => this.provider(context).stop(this.runner.agent, context, native));
     await this.check();
   }

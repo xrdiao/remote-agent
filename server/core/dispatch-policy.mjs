@@ -1,9 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readConfig } from '../../lib/auth.mjs';
-import { taskSessionKey, waitsForIdleQueue } from '../agents/definitions.mjs';
-
-export const limitedDispatch = row => row.automatic_route || row.reason === 'explicit_new' || row.session_policy === 'new';
-export const needsDispatchSeat = row => limitedDispatch(row) || waitsForIdleQueue(row);
+import { taskSessionKey } from '../agents/definitions.mjs';
 
 export function dispatchLimit(app) {
   const config = readConfig();

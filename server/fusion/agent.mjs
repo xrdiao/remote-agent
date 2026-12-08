@@ -21,7 +21,7 @@ import { resolveAgentCapabilities } from '../agents/capabilities.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
 import { chatForWire } from '../chat-images.mjs';
 import { publishSessionCleanup, publishSessionChange } from '../../lib/session-library.mjs';
-import { runNativeEffect, recordNativeTerminal } from './effects.mjs';
+import { markFusionSubmitting, nativeStopId, nativeTerminalOf, recordNativeTerminal, runNativeEffect, runNativeStop } from './effects.mjs';
 import { confirmedFusionClose } from './provider-contract.mjs';
 import { remotePeerProject, verifyRemotePeerProject, executeRemotePeer, stopRemotePeer, closeRemotePeer, readRemotePeer, answerRemotePeer } from './remote-peer.mjs';
 
@@ -343,9 +343,8 @@ export class FusionAgent {
         validateSubmit();
         this.commit(run, next => {
           const row = next.attempts.find(row => row.id === attemptId);
-          if (row.submission !== 'not_submitted') throw new Error('远端提交已登记或结果未知，不能重复派工');
-          Object.assign(row, { status: 'submitting', submission: 'submitting',
-            submittedAt: Date.now(), submitIntent: { requestId: attemptId, bindingId: binding.id, threadId: binding.threadId } });
+          markFusionSubmitting(row, { requestId: attemptId, bindingId: binding.id, threadId: binding.threadId },
+            '远端提交已登记或结果未知，不能重复派工');
         });
         await flushFusion(run);
         validateSubmit();
@@ -478,10 +477,8 @@ export class FusionAgent {
                 if (runtime.done) throw new Error('原生观察已关闭，提交尚未发生');
                 validateSubmit();
                 update(attempt => {
-                  if (attempt.submission !== 'not_submitted') throw new Error('Fusion 提交已登记，结果待核对');
-                  Object.assign(attempt, { status: 'submitting', submission: 'submitting', submittedAt: Date.now(),
-                    submitIntent: { requestId: attemptId, threadId: binding.threadId, bindingId: binding.id,
-                      messageId: attempt.messageId || '', beforeTurnId: attempt.beforeTurnId } });
+                  markFusionSubmitting(attempt, { requestId: attemptId, threadId: binding.threadId, bindingId: binding.id,
+                    messageId: attempt.messageId || '', beforeTurnId: attempt.beforeTurnId }, 'Fusion 提交已登记，结果待核对');
                 });
                 await flushFusion(run);
                 checkCancelled();
@@ -592,10 +589,7 @@ export class FusionAgent {
             const native = { threadId: binding.threadId, turnId: turn.turnId, messageId: turn.id || attempt.native?.messageId,
               generationId: turn.generationId || attempt.native?.generationId || '' };
             if (!native.turnId || !native.messageId) throw new Error('原生回执缺少轮次身份');
-            const terminal = turn.ended ? { native, text: turn.text || '', completed: !turn.supersededBy && !!turn.completed,
-              stopped: !!turn.supersededBy || !!turn.stopped, confirmedCancellation: turn.stopped === true && !turn.supersededBy,
-              error: turn.error || '', endedAt: Date.now(),
-              ...(turn.supersededBy ? { supersededBy: turn.supersededBy } : {}) } : null;
+            const terminal = turn.ended ? { native, ...nativeTerminalOf(turn) } : null;
             const now = Date.now();
             if (terminal || attempt.submission !== 'accepted' || attempt.status === 'unknown' || !attempt.native?.turnId
                 || turn.current && (polling || !attempt.nativeObservedAt)) update((row, next) => {
@@ -703,8 +697,7 @@ export class FusionAgent {
     const { provider, context, run, binding } = runtime;
     const { native } = runtime.current();
     if (!native || runtime.current().nativeTerminal || runtime.current().stopOutcomeUnknown) return;
-    const id = `native-stop:${attemptId}:${native.turnId}`;
-    if (run.effects.some(row => row.id === id)) return;
+    if (run.effects.some(row => row.id === nativeStopId(attemptId, native))) return;
     runtime.stoppingJob = withSessionMutation(binding, 'fusion', async () => {
       const turn = await provider.readTurn(this, context, {
         id: native.messageId, attemptId, generationId: native.generationId,
@@ -712,7 +705,7 @@ export class FusionAgent {
       if (turn.ended) { runtime.changed(); return; }
       if (!turn.current || !matchesNativeTurn(native, turn))
         throw new Error('原生已不在该任务轮次，不能停止其他执行');
-      await runNativeEffect(run, { id, kind: 'native-stop', data: { attemptId, native }, canSettle: () => !this.disposed }, () => provider.stop(this, context, native));
+      await runNativeStop(run, attemptId, native, () => !this.disposed, () => provider.stop(this, context, native));
       runtime.changed();
     }).finally(() => { runtime.stoppingJob = null; });
     return runtime.stoppingJob;

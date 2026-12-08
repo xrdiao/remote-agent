@@ -3,7 +3,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { nativeSettingValue } from '../../agent/setting-feedback.mjs';
 import { publicErrorCode } from './errors.mjs';
 
-export const taskWrites = new Set(['submit_task', 'create_task', 'start_task', 'cancel_task', 'reconcile_task', 'retry_task', 'approve_task']);
+import { actionPolicy, taskReceiptActions } from './schemas.mjs';
+
+export { taskReceiptActions as taskWrites };
 const pick = (row, keys) => Object.fromEntries(keys.filter(key => row[key] !== undefined && row[key] !== '' && row[key] !== null)
   .map(key => [key, row[key]]));
 const taskKeys = ['task_id', 'app', 'project', 'state', 'phase', 'retry_of', 'updated', 'waiting_reason', 'next_action',
@@ -60,9 +62,10 @@ export function presentReceipt(row, detail) {
       ...errorView(displayed) };
   const id = task_id || result?.task_id;
   let snapshot = result;
-  if (operation === 'set_session_setting') snapshot = settingsView(result);
+  const { receipt } = actionPolicy(operation);
+  if (receipt === 'settings') snapshot = settingsView(result);
   if (result?.task_id) {
-    snapshot = !taskWrites.has(operation) ? { ...result }
+    snapshot = receipt !== 'task' ? { ...result }
       : detail ? taskDetails(result) : taskView(result, receiptKeys);
     delete snapshot.task_id;
     delete snapshot.state_source;
@@ -70,7 +73,7 @@ export function presentReceipt(row, detail) {
     if (!detail && snapshot.state === row.state) delete snapshot.state;
     if (!detail && snapshot.updated === row.completedAt) delete snapshot.updated;
   }
-  if (operation === 'run_command' && result && (Number.isInteger(result.exit_code) || result.timed_out))
+  if (receipt === 'process' && result && (Number.isInteger(result.exit_code) || result.timed_out))
     snapshot = { ...result, process_state: result.timed_out ? 'timed_out' : result.exit_code === 0 ? 'succeeded' : 'failed' };
   if (!detail && snapshot?.native_error) {
     const { native_error, ...brief } = snapshot;
@@ -86,23 +89,21 @@ export function presentReceipt(row, detail) {
 }
 
 export function presentResult(action, data, detail) {
-  if (action === 'read_session' && data.kind === 'fast') return settingsView(data);
-  if (detail && action === 'get_task') {
-    return taskDetails(data);
-  }
-  if (action === 'list_tasks' && detail) return { ...data, tasks: data.tasks.map(taskDetails) };
-  if (detail) return data;
-  if (action === 'get_task') return taskView(data, statusKeys);
-  if (action === 'list_tasks') {
+  const { projection } = actionPolicy(action);
+  if (projection === 'task') return detail ? taskDetails(data) : taskView(data, statusKeys);
+  if (projection === 'taskPage') {
+    if (detail) return { ...data, tasks: data.tasks.map(taskDetails) };
     const { index_loaded_at, invalid_records, fresh, ...page } = data;
     return { ...page, tasks: page.tasks.map(task => taskView(task, taskKeys, { summary: true })) };
   }
-  if (action === 'read_session' && Array.isArray(data.messages)
-      && data.history_status !== 'unavailable' && !data.preview_only) {
-    const { text, last, ...history } = data;
-    return history;
+  if (projection === 'session') {
+    if (data.kind === 'fast') return settingsView(data);
+    if (!detail && Array.isArray(data.messages) && data.history_status !== 'unavailable' && !data.preview_only) {
+      const { text, last, ...history } = data;
+      return history;
+    }
   }
-  if (action === 'read_task_output') {
+  if (!detail && projection === 'taskOutput') {
     const { native_error, fresh, ...output } = data;
     if (output.state === 'COMPLETED' && typeof output.output === 'string' && output.progress === output.output) {
       delete output.progress;
@@ -113,11 +114,10 @@ export function presentResult(action, data, detail) {
   return data;
 }
 
-const versionedReads = new Set(['get_task', 'list_tasks', 'read_session', 'list_app_capabilities']);
 const observations = new Set(['if_version', 'wait_ms', 'observed_at', 'state_observed_at', 'index_loaded_at']);
 
 export function conditionalResult(action, data, params) {
-  if (!versionedReads.has(action)) return data;
+  if (!actionPolicy(action).versioned) return data;
   const version = createHash('sha256').update(JSON.stringify([action, params, data],
     (key, value) => observations.has(key) ? undefined : value)).digest('hex');
   if (params.if_version !== version || data.partial || data.timed_out || data.history_status === 'unavailable')

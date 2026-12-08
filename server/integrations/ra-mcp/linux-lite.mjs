@@ -2,16 +2,11 @@ import { computerId, computerName } from '../../../lib/auth.mjs';
 import { hostToolSurface, dispatchCompact } from './compact.mjs';
 import { readPairedCluster } from './cluster-overview.mjs';
 import { readHardware } from './host-hardware.mjs';
-import { checkHostTool, executeHostTool, hostActions, readHostOperation } from '../../core/mcp.mjs';
+import { checkHostTool, executeHostTool, readHostOperation } from '../../core/mcp.mjs';
 import { getValidDevice } from '../../core/receipts.mjs';
-import { definitions } from './schemas.mjs';
+import { definitionForAction, linuxLiteActions as actions } from './schemas.mjs';
 import { dispatchHubFrame, hubToolsCapabilities } from './hub-adapter.mjs';
 import { runShortCommand } from '../../terminal/short-command.mjs';
-
-const resourceActions = new Set(['get_host_resources', 'list_cluster_overview']);
-const actions = new Set([...hostActions, ...resourceActions, 'operation_status', 'describe']);
-const toolsByName = new Map(definitions.filter(def => actions.has(def.name))
-  .map(def => [def.name, def]));
 
 export const linuxLiteToolSurface = hostToolSurface(actions);
 const forwardedTools = hostToolSurface(actions, true);
@@ -28,8 +23,8 @@ export function createLinuxLiteDispatch(shutdown) {
     ...args, signal: signal ? AbortSignal.any([shutdown, signal]) : shutdown,
   });
   async function runTool(device, scope, name, args, options) {
-    const def = toolsByName.get(name);
-    if (!def) throw Error('tool_not_found');
+    const def = definitionForAction(name);
+    if (!def || !actions.has(name)) throw Error('tool_not_found');
     checkHostTool(device, scope, def, args);
     options?.signal?.throwIfAborted();
     if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');

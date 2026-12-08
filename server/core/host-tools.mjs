@@ -7,7 +7,7 @@ import * as local from '../integrations/chatgpt/local-files.mjs';
 import { publishWindowsMcpFile, windowsMcpPath } from '../integrations/ra-mcp/platform/windows.mjs';
 import { windowsFileOperation, windowsFileRoot } from '../integrations/ra-mcp/platform/windows-secure-files.mjs';
 import { workspaceIsRestricted, workspaceRoot } from '../integrations/ra-mcp/workspace.mjs';
-import { checkArgs } from '../integrations/ra-mcp/schemas.mjs';
+import { acceptsClientRequestId, checkArgs, definitionForAction, hostActions } from '../integrations/ra-mcp/schemas.mjs';
 import { patchWorkspaceFile } from '../integrations/ra-mcp/file-patch.mjs';
 import { grepWorkspaceFiles, readWorkspaceFile } from '../integrations/ra-mcp/file-reads.mjs';
 import { publicErrorCode } from '../integrations/ra-mcp/errors.mjs';
@@ -16,9 +16,8 @@ import { archiveOperationReceipt } from './operation-archive.mjs';
 import { getValidDevice, operationFence, operationMatches, operationReceipt, readOwnedOperation, readCurrentOperation as record,
   writeCurrentOperation as persist, persistOperationOutcome } from './operation-receipt.mjs';
 
-export const hostActions = new Set(['list_devices', 'list_files', 'read_file', 'grep_files',
-  'create_file', 'save_file', 'patch_file', 'run_command', 'transfer_file', 'manage_transfer']);
-const receiptActions = new Set(['create_file', 'save_file', 'patch_file', 'run_command', 'transfer_file', 'manage_transfer']);
+export { hostActions };
+const hasHostReceipt = action => hostActions.has(action) && acceptsClientRequestId(definitionForAction(action));
 const filePath = process.platform === 'win32' ? windowsMcpPath : input => input;
 const publishFile = process.platform === 'win32' ? publishWindowsMcpFile : undefined;
 
@@ -112,7 +111,7 @@ async function mutating(device, name, args, action, options) {
 
 export async function executeHostTool(device, name, args, options, runCommand) {
   const value = await exec(device, name, args, options, runCommand);
-  if (!receiptActions.has(name)) return value;
+  if (!hasHostReceipt(name)) return value;
   const { operation_owner, controller_client, transfer_intent, ...receipt } = value;
   return { ...receipt, computer_id: computerId(), device_id: device.id };
 }
@@ -120,7 +119,7 @@ export async function executeHostTool(device, name, args, options, runCommand) {
 export async function readHostOperation(device, args, options) {
   const row = await readOwnedOperation(device, args.operation_id, options?.operationOwner,
     options?.controllerClient, options?.receiptAction);
-  if (!receiptActions.has(row.name)) throw Error('operation_not_found');
+  if (!hasHostReceipt(row.name)) throw Error('operation_not_found');
   const value = row.name === 'transfer_file' && row.transfer_intent
     ? await transferOperationSnapshot(device, row) : operationReceipt(row);
   const { operation_owner, controller_client, transfer_intent, ...receipt } = value;

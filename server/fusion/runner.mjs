@@ -298,7 +298,7 @@ export class FusionRunner {
     const run = this.run;
     const attempt = () => run.attempts.find(row => row.id === attemptId);
     const row = attempt();
-    if (!row || row.endedAt || !['queued', ...NATIVE_UNSETTLED].includes(row.status)) return;
+    if (!row || !unfinishedFusionAttempt(row)) return;
     recovering ??= row.submission !== 'not_submitted';
     const main = row.kind === 'main';
     const task = () => run.tasks.find(value => value.id === row.taskId);
@@ -623,8 +623,8 @@ export class FusionRunner {
       }
       for (const task of next.tasks.filter(row => (!workId || row.workId === workId) && (!taskId || row.id === taskId))) task.stopRequested = true;
       if (!all) resumeUserWait(next, next.works.find(row => row.id === (workId || next.tasks.find(task => task.id === taskId)?.workId)));
-      const targets = next.attempts.filter(row => !row.endedAt && (!workId || fusionAttemptWorkIds(next, row).includes(workId))
-        && (!taskId || row.taskId === taskId) && (row.status === 'queued' || NATIVE_UNSETTLED.includes(row.status)));
+      const targets = next.attempts.filter(row => unfinishedFusionAttempt(row) && (!workId || fusionAttemptWorkIds(next, row).includes(workId))
+        && (!taskId || row.taskId === taskId));
       for (const row of targets) this.markStopped(next, row);
       return targets.map(row => row.id);
     });
@@ -634,10 +634,9 @@ export class FusionRunner {
   }
   finishStop() {
     const run = this.run;
-    const unsettled = attempt => !attempt.endedAt && (NATIVE_UNSETTLED.includes(attempt.status) || attempt.status === 'queued');
     const works = run.works.filter(work => work.status === 'stopping'
-      && !run.attempts.some(row => fusionAttemptWorkIds(run, row).includes(work.id) && unsettled(row))).map(row => row.id);
-    const status = run.stopRequested ? run.attempts.some(unsettled) ? 'stopping' : 'stopped' : run.status;
+      && !run.attempts.some(row => fusionAttemptWorkIds(run, row).includes(work.id) && unfinishedFusionAttempt(row))).map(row => row.id);
+    const status = run.stopRequested ? run.attempts.some(unfinishedFusionAttempt) ? 'stopping' : 'stopped' : run.status;
     if (works.length || status !== run.status) this.commit(next => {
       next.status = status;
       for (const work of next.works.filter(row => works.includes(row.id))) work.status = 'stopped';

@@ -26,6 +26,27 @@ export async function runNativeEffect(run, { id, kind, data, canSettle = () => t
   await flushFusion(run);
 }
 
+export const nativeStopId = (attemptId, native) => 'native-stop:' + attemptId + ':' + native.turnId;
+
+export function runNativeStop(run, attemptId, native, canSettle, perform) {
+  return runNativeEffect(run, {
+    id: nativeStopId(attemptId, native), kind: 'native-stop', data: { attemptId, native }, canSettle,
+  }, perform);
+}
+
+export function markFusionSubmitting(attempt, intent, duplicateMessage) {
+  if (attempt.submission !== 'not_submitted') throw new Error(duplicateMessage);
+  Object.assign(attempt, { status: 'submitting', submission: 'submitting',
+    submittedAt: Date.now(), submitIntent: intent });
+}
+
+export function nativeTerminalOf(turn) {
+  return { text: turn.text || '', completed: !turn.supersededBy && !!turn.completed, error: turn.error || '',
+    endedAt: Date.now(), stopped: !!turn.supersededBy || !!turn.stopped,
+    confirmedCancellation: turn.stopped === true && !turn.supersededBy,
+    ...(turn.supersededBy ? { supersededBy: turn.supersededBy } : {}) };
+}
+
 export function recordNativeTerminal(run, attempt, terminal) {
   Object.assign(attempt, { nativeTerminal: terminal, nativeGenerationEndedAt: terminal.endedAt });
   delete attempt.stopError;

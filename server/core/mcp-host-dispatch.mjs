@@ -3,11 +3,12 @@ import { agentReadiness } from '../integrations/ra-mcp/capability-query.mjs';
 import { publicErrorCode } from '../integrations/ra-mcp/errors.mjs';
 import { settingFailureDetails } from '../agent/setting-feedback.mjs';
 import crypto from 'node:crypto';
+import { computerId } from '../../lib/auth.mjs';
 import { terminalService } from '../terminal-service.mjs';
 import { workspaceAllowsSession } from '../integrations/ra-mcp/workspace.mjs';
-import { eventActions, mcpOperationUuid, phoneDefinitions, phoneNames } from '../integrations/ra-mcp/schemas.mjs';
+import { acceptsClientRequestId, actionPolicy, checkArgs, definitionForAction, eventActions, mcpOperationUuid, phoneNames, usesSessionAddress } from '../integrations/ra-mcp/schemas.mjs';
 import { getHostResources } from '../integrations/ra-mcp/host-resources.mjs';
-import { listClusterOverview, listSessions, readSession, readSessionSummary } from './mcp-session-reads.mjs';
+import { exactSessionArgs, listClusterOverview, listSessions, readSession, readSessionSummary } from './mcp-session-reads.mjs';
 import { phoneCapabilities } from '../phone/control.mjs';
 import { phoneBlockReasons } from '../phone/safety.mjs';
 import { controlLogEntry, controlLogOutcome, confirmMcpControl } from '../control-log.mjs';
@@ -19,10 +20,9 @@ import { discoverNativeApps, sendNativeMessage, controlNativeSession } from './n
 
 import { getValidDevice, operationFence, operationMatches, operationReceipt, readOwnedOperation, readCurrentOperation as record,
   writeCurrentOperation as persist, persistOperationOutcome } from './operation-receipt.mjs';
-import { terminalDirectory } from './host-tools.mjs';
+import { executeHostTool, hostActions, terminalDirectory } from './host-tools.mjs';
 
 export { checkArgs, definitions } from '../integrations/ra-mcp/schemas.mjs';
-import { createToolDispatch } from './mcp-tool-dispatch.mjs';
 const sha=v=>crypto.createHash('sha256').update(v).digest('hex');
 const safeErr = publicErrorCode;
 const sessionMutations = new Set(['manage_session', 'set_session_setting', 'queue_action']);
@@ -127,7 +127,7 @@ async function exec(device,name,args,options) {
   }
   if (phoneNames.has(name)) {
     const call=()=>phoneCapabilities.call(device,name,args,options?.signal,options?.authorized);
-    const write=phoneDefinitions.some(def=>def.name===name&&!def.annotations.readOnlyHint);
+    const write = acceptsClientRequestId(definitionForAction(name));
     return write?mutate(call):call();
   }
   if (name === 'list_agents') {
@@ -221,4 +221,34 @@ async function exec(device,name,args,options) {
   });
   throw Error('tool_not_found');
 }
-export const runTool = createToolDispatch(exec);
+export async function runTool(device, scope, name, args, options) {
+  const definition = definitionForAction(name), { observe } = actionPolicy(name);
+  if (!definition) throw Error('tool_not_found');
+  checkArgs(definition, args);
+  const scopes = String(scope || '').split(/\s+/);
+  if (!scopes.includes('ra:control') && !definition.annotations.readOnlyHint) throw Error('write_scope_required');
+  if ((observe || eventActions.has(name) || name === 'read_task_diagnostics' || phoneNames.has(name))
+      && !scopes.includes('ra:read') && !scopes.includes('ra:control')) throw Error('scope_required');
+  getValidDevice(device.id);
+  if (usesSessionAddress(name)) {
+    options = { ...options, operationInput: args };
+    args = exactSessionArgs(args);
+  }
+  if (hostActions.has(name)) return executeHostTool(device, name, args, options, value => terminalService.runCommand(value));
+  let result = await exec(device, name, args, options);
+  if (observe) {
+    getValidDevice(device.id);
+    if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
+  }
+  if (result && (Object.hasOwn(result, 'operation_owner') || Object.hasOwn(result, 'controller_client')
+      || Object.hasOwn(result, 'transfer_intent'))) {
+    const { operation_owner, controller_client, transfer_intent, ...receipt } = result;
+    result = receipt;
+  }
+  if (name === 'operation_status' || name === 'send_message') {
+    const { late_send, ...receipt } = result;
+    return { ...receipt, computer_id: computerId(), device_id: device.id };
+  }
+  return name === 'list_app_capabilities' || name === 'list_dispatch_capacity' || !definition.annotations.readOnlyHint
+    ? { ...result, computer_id: computerId(), device_id: device.id } : result;
+}
