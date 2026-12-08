@@ -156,3 +156,24 @@ OpenCode 1.15.5 连接免费模型时，原生端返回 HTTP 426。隔离测试�
 | 原生发送、唯一消息、重复 | 32、32、0 | 32、32、0 | 重复为 0 |
 
 带历史的 Rust 首次列表 P95 为 8.181 ms。加入由 SQLite 事务更新失效标记的任务索引后为 3.171 ms，再复用同一授权和过滤条件的列表页后为 2.640 ms。正式切换前的历史负载和恢复证据分别在 _shots/core-unify/js-entry-history-performance.json 与 rust-entry-history-performance.json。候选产品内容 SHA-256 为 0a01c6df6bcdb644921358eadcda00cb0952956e0274e1ce0993636e2d27045a。Rust 发布二进制 SHA-256 为 a6403c13c3e493c022cb8de6a5f78e5da34a64777f85d383aef2dd0a52e8c5a0。
+
+### lihe 正式切换和回滚
+
+正式提交为 3795c00e88716ef155f17751be89838b12f7a39e。PWA 版本 v603，监听者仍为 ra-kernel.service，HTTP 端口 3939。以下时间均为 2026-12-08（UTC+8）。
+
+| 时间 | 正式结果 |
+| --- | --- |
+| 14:02:04 | lihe 切换前停机校验通过。活动 Task、Fusion、Peer 均为 0，SQLite quick_check 为 ok。源码、账本归档和哈希校验通过 |
+| 14:02:24 | Rust 通过 3939 与进程健康检查。签名 PWA 配对和会话列表通过，临时测试身份已清除。正式 MCP 的 Codex 只读任务完成 |
+| 14:03:17 | 停 Rust，使用同一版本的 JS 打开原 SQLite。按原 client_request_id 查询，Operation、Task、原生消息 ID 和 COMPLETED 状态均相同 |
+| 14:03:55 | 恢复 Rust。重放原请求获得原 Operation、Task，查询仍为 COMPLETED。再次通过签名 PWA 冒烟，临时测试身份已清除 |
+
+正式只读用例的 Operation ID 为 cee89c22-ec05-4fbb-96d1-8d8ea5e86728，Task ID 为 f347b2a7-7ffc-4530-871d-f3d6a1a54430，输出为 RA_RUST_PRODUCTION_SMOKE_OK。正式 lihe 最终 Node PID 646673、Rust PID 646697，服务重启计数为 0。NUC 正式 JS 提交仍为 2b01499d，PID 1833303，端口 3939 正常。
+
+交付目录为 lihe 的 ~/atest/ra-agent-workspace/ra-core-unify-rust-prod-20261208/。source-before.tgz、ledger-before.tgz、ledger-before.sha256 和 snapshot.sha256 提供快照与校验，包含 34,683 个可恢复的正式文件。恢复 Rust 后复核了 34,660 个旧账本文件，哈希全部一致。正式可执行文件 ra-core 也保存在该目录，并由 95-core-implementation.conf 使用。
+
+### 操作回滚
+
+1. 先核对 lihe 没有活动任务。通过 systemd-run --user 从独立单元执行交付目录中的 deploy-rust.sh rollback。脚本停止服务、校验 SQLite 和活动记录、移除 Rust 环境的 drop-in，再启动 JS。
+2. 保留当前 core.sqlite。用 MCP 的 operation_status 按原 client_request_id 核对 Task、Operation 和原生消息 ID，并读取 PWA 签名会话列表。
+3. 要恢复 Rust，确认空闲后从独立单元执行 deploy-rust.sh restore-rust。同一数据库继续使用。若需恢复旧源码，先确认 JS 对当前数据库的读回通过，再依交付目录的 backward.patch 或 source-before.tgz 恢复到 2b01499d。源码和账本快照须先用 snapshot.sha256 校验。只有恢复故障数据时才取用账本归档，避免覆盖切换后收到的任务和回执。

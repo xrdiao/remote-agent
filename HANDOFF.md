@@ -6,13 +6,13 @@ PWA、Fusion、Peer、工作区授权与跨入口回执已接入 Rust 的 SQLite
 
 带 534 条历史任务的同口径压测中，Rust 提交 P95 157.914 ms、列表 P95 2.640 ms、空闲 RSS 峰值 152,696 KiB，SIGKILL 至 HTTP 可用为 1.305 s。JS 对照为 244.596 ms、2.856 ms、153,088 KiB、1.275 s。两组各 32 次原生发送，重复派发为 0。全量回归 878/878，JS 与 Rust 契约各 8/8，13 个差分观察一致。见 [Core 统一](docs/refactor/core-unify.md)。
 
-本条提交冻结隔离验收版本。正式 lihe 和 NUC 当前为 JS 2b01499d，待 lihe 切换和回滚演练记录。NUC 正式仅运行 JS。
+lihe 于 2026-12-08 14:02:24（UTC+8）上线 Rust 3795c00e。14:03:17 回切同版本 JS，用同一 SQLite 读回原 Task、Operation 和原生消息，14:03:55 恢复 Rust。正式 PWA 在首次切换和恢复 Rust 后均验收通过。正式 MCP 的原始请求完成，回切重放保留原 ID。切换前快照含 34,683 个可恢复文件，已有业务账本的 34,660 个文件复核哈希无变动。NUC 正式仍为 JS 2b01499d。正式证据及回滚步骤见 [Core 统一](docs/refactor/core-unify.md)。
 
 ## Core 统一 · Rust 持久调度与 MCP 接入续做
 
 Rust 的 Task、请求键和排队意图同事务写入 SQLite。进程重启后保留原 ID，自动观察在途任务并补位，支持排队取消和已确认终态的新重试。共享席位采样合并持久任务与外部报告。lihe 隔离真实 Codex 自动复用同一会话，原生 ACK 后 SIGKILL 约 242 ms 由宿主自动恢复，查回同一个原生消息。
 
-隔离 MCP v3 HTTP 已接入 Rust。lihe 的 Codex、Cursor、Devin 与 NUC 的 Claude Haiku、AGY 已通过真实提交、原回执重放、任务读回、列表和输出。两台正式仍为 JS。Rust 生产 daemon 接线、PWA/Fusion/Peer/工作区 API、跨入口回执票据和同口径性能验收仍待完成。详见 [Core 统一](docs/refactor/core-unify.md)。
+该轮隔离 MCP v3 HTTP 接入 Rust。lihe 的 Codex、Cursor、Devin 与 NUC 的 Claude Haiku、AGY 通过真实提交、原回执重放、任务读回、列表和输出。执行范围见 [Core 统一](docs/refactor/core-unify.md)。
 
 ## Core 统一 · 第一步：单进程正式验收收尾
 
