@@ -48,6 +48,7 @@ const taskListInput = {
 const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 const operation={operation_id:{type:'string',pattern:mcpOperationUuid.source}};
 const routeTicket = { ...text(12000), pattern: '^[A-Za-z0-9_-]+$' };
+export const routedWriteActions = new Set(['submit_task', 'approve_task', 'retry_task', 'manage_transfer']);
 export const clientRequestIdSchema = { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,160}$',
   description: 'Caller-chosen stable ID for this request. Reuse that ID to recover the same operation.' };
 const terminal={terminal_id:text(64)};
@@ -141,7 +142,9 @@ export const definitions=[
       issue_receipt_ticket: { type: 'boolean', description: 'Set true on the destination’s direct OAuth connection before sending the write.' },
       issue_cancel_ticket: { type: 'boolean', description: 'Set true on the destination’s direct OAuth connection with action=cancel_task, task_id and the intended cancellation client_request_id.' },
       ...taskId,
-      receipt_ticket: { ...routeTicket, description: 'Private ticket for this original operation. Use without other receipt selectors.' } }),
+      prepare_write: { type: 'object', description: 'Parameters of a write to pre-authorize on this direct target. Supply action and its original client_request_id separately.' },
+      receipt_ticket: { ...routeTicket, description: 'Private ticket for this original operation. Use without other receipt selectors.' },
+      receipt_request: { type: 'object', description: 'Original submit parameters for an automatic recovery check. Requires its prepared receipt ticket.' } }),
   tool('list_files','List an authorized directory on the target computer.',file),
   taskTool('read_file','Read a UTF-8 file in the paired root. Line ranges are inclusive and 1-indexed. SHA-256 and size describe the whole file. truncated indicates the selected range exceeded max_bytes. For a repeat read with the same range, if_sha256 omits the text when the whole file still has that hash.',
     { ...file, start_line: integer(1, 2147483647), end_line: integer(1, 2147483647), max_bytes: integer(1, 262144), if_sha256: sha256 }, ['path']),
@@ -190,15 +193,24 @@ export const definitions=[
   taskTool('retry_task','After a confirmed FAILED or CANCELLED outcome, submit a separately authorized new attempt using the original task_id and a new client_request_id. For UNKNOWN use get_task or operation_status with the original IDs.',{...taskId,...operation},['task_id','operation_id'],mutation),
 
 ];
+for (const definition of definitions) {
+  if (!routedWriteActions.has(definition.name)) continue;
+  definition.inputSchema.properties.write_ticket = { ...routeTicket, description: 'Private authorization bound to the complete original write intent.' };
+  if (definition.name === 'submit_task')
+    definition.inputSchema.properties.recovery_ticket = { ...routeTicket, description: 'The corresponding read ticket used for routed submit recovery.' };
+}
 const receiptSchema = definitions.find(def => def.name === 'operation_status').inputSchema;
 receiptSchema.properties.action.enum = definitions.filter(acceptsClientRequestId).map(def => def.name);
 receiptSchema.oneOf = [
-  { required: ['operation_id'], not: { anyOf: ['client_request_id', 'receipt_ticket', 'issue_receipt_ticket', 'issue_cancel_ticket', 'task_id'].map(key => ({ required: [key] })) } },
-  { required: ['action', 'client_request_id'], not: { anyOf: ['operation_id', 'receipt_ticket', 'issue_cancel_ticket', 'task_id'].map(key => ({ required: [key] })) } },
+  { required: ['operation_id'], not: { anyOf: ['client_request_id', 'receipt_ticket', 'issue_receipt_ticket', 'issue_cancel_ticket', 'task_id', 'prepare_write', 'receipt_request'].map(key => ({ required: [key] })) } },
+  { required: ['action', 'client_request_id'], not: { anyOf: ['operation_id', 'receipt_ticket', 'issue_cancel_ticket', 'task_id', 'prepare_write', 'receipt_request'].map(key => ({ required: [key] })) } },
   { required: ['action', 'client_request_id', 'task_id', 'issue_cancel_ticket'],
     properties: { action: { const: 'cancel_task' }, issue_cancel_ticket: { const: true } },
-    not: { anyOf: ['operation_id', 'receipt_ticket', 'issue_receipt_ticket'].map(key => ({ required: [key] })) } },
-  { required: ['receipt_ticket'], not: { anyOf: ['operation_id', 'action', 'client_request_id', 'issue_receipt_ticket', 'issue_cancel_ticket', 'task_id'].map(key => ({ required: [key] })) } },
+    not: { anyOf: ['operation_id', 'receipt_ticket', 'issue_receipt_ticket', 'prepare_write', 'receipt_request'].map(key => ({ required: [key] })) } },
+  { required: ['action', 'client_request_id', 'prepare_write'],
+    properties: { action: { enum: [...routedWriteActions] } },
+    not: { anyOf: ['operation_id', 'receipt_ticket', 'issue_receipt_ticket', 'issue_cancel_ticket', 'task_id', 'receipt_request'].map(key => ({ required: [key] })) } },
+  { required: ['receipt_ticket'], not: { anyOf: ['operation_id', 'action', 'client_request_id', 'issue_receipt_ticket', 'issue_cancel_ticket', 'task_id', 'prepare_write'].map(key => ({ required: [key] })) } },
 ];
 const addressedCapabilities = {
   read_session_setting: 'readSettings', set_session_setting: 'updateSettings',
@@ -276,14 +288,16 @@ export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
   if (def.name === 'operation_status') {
     const issuingReceipt = args.issue_receipt_ticket !== undefined;
     const issuingCancel = args.issue_cancel_ticket !== undefined;
+    const preparingWrite = args.prepare_write !== undefined;
     const ticket = args.receipt_ticket !== undefined;
     const byId = args.operation_id !== undefined;
     const request = args.action !== undefined && args.client_request_id !== undefined;
     const validCancel = issuingCancel && args.issue_cancel_ticket === true && args.action === 'cancel_task' && args.task_id !== undefined;
-    if (ticket ? ['operation_id', 'action', 'client_request_id', 'issue_receipt_ticket', 'issue_cancel_ticket', 'task_id'].some(key => args[key] !== undefined)
-      : byId ? args.client_request_id !== undefined || issuingReceipt || issuingCancel || args.task_id !== undefined
-        : !request || (issuingCancel ? !validCancel || issuingReceipt
-          : args.task_id !== undefined || issuingReceipt && args.issue_receipt_ticket !== true))
+    if (!ticket && args.receipt_request !== undefined) throw Error('invalid_receipt_reference');
+    if (ticket ? ['operation_id', 'action', 'client_request_id', 'issue_receipt_ticket', 'issue_cancel_ticket', 'task_id', 'prepare_write'].some(key => args[key] !== undefined)
+      : byId ? args.client_request_id !== undefined || issuingReceipt || issuingCancel || preparingWrite || args.task_id !== undefined
+        : !request || (preparingWrite ? issuingCancel || issuingReceipt || args.task_id !== undefined || !routedWriteActions.has(args.action)
+          : issuingCancel ? !validCancel || issuingReceipt : args.task_id !== undefined || issuingReceipt && args.issue_receipt_ticket !== true))
       throw Error('invalid_receipt_reference');
   }
   for(const [name,schema] of Object.entries(def.inputSchema.properties)){

@@ -1,4 +1,4 @@
-import { toolResult } from '../../lib/mcp-tool-result.mjs';
+import { toolPayload, toolResult } from '../../lib/mcp-tool-result.mjs';
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
 
 export const HUB_VERSION = 2;
@@ -42,6 +42,25 @@ export const validPeerInvocation = value => hubObject(value)
   && isDesktopAction(value.action) && value.action.length <= 160
   && (!Object.hasOwn(value, 'params') || hubObject(value.params));
 export const hubPacket = value => toolResult(value, Boolean(value.error));
+export function routedSubmitLookup(invocation) {
+  const params = invocation?.params;
+  if (invocation?.tool !== 'ra_control' || invocation.action !== 'submit_task'
+      || typeof params?.write_ticket !== 'string' || !params.write_ticket
+      || typeof params.recovery_ticket !== 'string' || !params.recovery_ticket) return;
+  const { write_ticket, recovery_ticket, ...receipt_request } = params;
+  return { computer_id: invocation.computer_id, tool: 'ra_read', action: 'operation_status',
+    params: { receipt_ticket: recovery_ticket, receipt_request } };
+}
+
+export function matchRoutedSubmitReceipt(invocation, packet) {
+  if (!packet) return;
+  const result = toolPayload(packet);
+  if (result?.operation !== 'submit_task' || !validOperationId(result.operation_id)
+      || result.write_ref !== hubDigest(invocation.params.write_ticket)) return;
+  const { write_ref, ...receipt } = result;
+  return toolResult(receipt, packet.isError);
+}
+
 export const hubUnknown = operation_id => hubPacket({
   state: 'UNKNOWN', error: 'operation_receipt_unconfirmed',
   ...(validOperationId(operation_id) ? { operation_id } : {}),

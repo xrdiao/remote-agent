@@ -656,7 +656,8 @@ async function exec(device,name,args,options) {
         && (queuedSubmit || (route.automatic || route.reason === 'explicit_new') && (!args.when || args.when === 'idle'))
         ? durable : null;
       const dispatchIntent = dispatch && { client: options.controllerClient, operation_id: args.operation_id };
-      if (dispatch && (!options.authorized() || !dispatch.canDispatch({ device: device.id, client: dispatchIntent.client })))
+      if (options?.authorized && !options.authorized()) throw deniedDispatch();
+      if (dispatch && !dispatch.canDispatch({ device: device.id, client: dispatchIntent.client }))
         throw deniedDispatch();
       const created=taskService.createTask(device,route.input,{ automatic:route.automatic, reason:route.reason, dispatchIntent, operation,
         exclusiveApprovalClient:args.exclusive_approval ? options.controllerClient : undefined });
@@ -712,13 +713,24 @@ async function exec(device,name,args,options) {
       cancelNativeTask(device, task, { ...request, auth: { ...controlAuth, assertDevice: authorize, operationId: args.operation_id } }),
     args.operation_id, authorize));
   }
-  if(name==='approve_task')
+  if (name === 'approve_task') {
+    const authorize = () => {
+      const paired = getValidDevice(device.id);
+      options?.signal?.throwIfAborted();
+      if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
+      return paired;
+    };
     return mutate(()=>taskService.approveTask(device,args.task_id,{
       kind:args.kind,request_id:args.request_id,decision:args.decision,operationId:args.operation_id,
       controllerClient:options?.source === 'mcp' ? options.controllerClient : undefined,
       answers:args.answers_json?JSON.parse(args.answers_json):[]},
-      (task,options)=>prepareNativeTaskApproval(device,task,options,{...controlAuth,operationId:args.operation_id})));
+      (task,request) => {
+        authorize();
+        return prepareNativeTaskApproval(device, task, request, { ...controlAuth, assertDevice: authorize, operationId: args.operation_id });
+      }));
+  }
   if (name === 'retry_task') return mutate(async operation => {
+    if (options?.authorized && !options.authorized()) throw deniedDispatch();
     const dispatch = options?.publicCall && !options.operationOwner && options.controllerClient && durableTaskDispatch;
     const dispatchIntent = dispatch ? { client: options.controllerClient, operation_id: operation.operationId } : undefined;
     if (dispatch && (!options.authorized() || !dispatch.canDispatch({ device: device.id, client: dispatchIntent.client })))

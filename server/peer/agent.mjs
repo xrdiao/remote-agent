@@ -3,7 +3,7 @@ import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { computerId, listDevices, needsTotp } from '../../lib/auth.mjs';
 import { peerWorkspaceRoot, withPeerWorkspace } from '../agent/task-workspace.mjs';
 import { dispatchHubFrame } from '../integrations/ra-mcp/hub-adapter.mjs';
-import { MAX_HUB_FRAME, hubDigest, hubPacket, hubUnknown, validOperationId, validPeerInvocation, validTransferRead } from '../hub/protocol.mjs';
+import { MAX_HUB_FRAME, hubDigest, hubPacket, hubUnknown, matchRoutedSubmitReceipt, routedSubmitLookup, validOperationId, validPeerInvocation, validTransferRead } from '../hub/protocol.mjs';
 import { json, readBody } from '../http/static.mjs';
 import { PeerError, PEER_REQUEST_TTL, peerId, peerOrigin, readPeerFile, readSignedPeer, sendSignedPeer, signPeer,
   workspaceFingerprint, workspaceFingerprints } from './access.mjs';
@@ -83,7 +83,25 @@ export function agentPeerTransport(hub) {
     describe,
     invokePeer(device, invocation, options) {
       const target = describe(device).devices.find(row => row.computer_id === invocation.computer_id);
-      if (target?.route === 'paired_direct') return invokeDirectPeer(device, invocation, options);
+      const direct = target?.route === 'paired_direct';
+      const directRoute = value => invokeDirectPeer(device, value, options);
+      const lookup = routedSubmitLookup(invocation);
+      if (lookup) {
+        let unsent = false;
+        const first = direct ? directRoute(invocation) : hub?.invokePeer(device, invocation,
+          { ...options, onUnsent: () => { unsent = true; } }) ?? hubPacket({ error: 'peer_target_unavailable' });
+        return Promise.resolve(first).then(async result => {
+          const directConfigured = configuredAddress(invocation.computer_id);
+          const choseFallback = !options?.signal?.aborted && unsent && Boolean(directConfigured);
+          if (choseFallback) result = await directRoute(invocation);
+          const payload = toolPayload(result);
+          if (options?.signal?.aborted || payload?.state !== 'UNKNOWN' || payload.state_source) return result;
+          const recovered = !direct && !choseFallback && directConfigured ? await directRoute(lookup)
+            : await hub?.invokePeer(device, lookup, options);
+          return matchRoutedSubmitReceipt(invocation, recovered) ?? result;
+        });
+      }
+      if (direct) return directRoute(invocation);
       const fromHub = hub?.invokePeer(device, invocation, options) ?? hubPacket({ error: 'peer_target_unavailable' });
       if (invocation.tool !== 'ra_read' || invocation.action !== 'operation_status' ||
           !invocation.params?.receipt_ticket || !configuredAddress(invocation.computer_id)) return fromHub;
@@ -135,7 +153,7 @@ export async function receivePeerAgent(req, res, { dispatch = dispatchHubFrame, 
     if (kind === 'invoke' && isRecord(input) && [readScope, fullScope].includes(input.scope)
         && validPeerInvocation(input.invocation) && input.invocation.computer_id === computerId()) {
       const { tool, action, params } = input.invocation;
-      const receiptTickets = params?.receipt_ticket || params?.cancel_ticket ? await getReceiptTickets?.() : undefined;
+      const receiptTickets = params?.receipt_ticket || params?.cancel_ticket || params?.write_ticket ? await getReceiptTickets?.() : undefined;
       ({ result, error } = await withPeerWorkspace(root, () => dispatch({ request_id: nonce, type: 'call', tool, arguments: { action, ...(params !== undefined && { params }) } },
         { access: { device, client: principal, scope: input.scope }, authorized, signal, operationOwner: principal, receiptTickets,
           pairedHub: { readAgentTransfer: readDirectAgentTransfer }, authorizeBackground: authorized })));

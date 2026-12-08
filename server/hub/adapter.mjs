@@ -327,7 +327,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
           const authorizeBackground = () => binding?.control === true && binding.publicKey === current.publicKey
             && binding.hubKey === current.hubKey && Boolean(findDevice(current.deviceId));
           const proof = payload.arguments?.params;
-          const receiptTickets = proof?.receipt_ticket || proof?.cancel_ticket ? await getReceiptTickets?.() : undefined;
+          const receiptTickets = proof?.receipt_ticket || proof?.cancel_ticket || proof?.write_ticket ? await getReceiptTickets?.() : undefined;
           send(await dispatch(payload, { receiptTickets, access: { scope, client, device }, authorized,
             signal: abort.signal, operationOwner, pairedHub, authorizeBackground }));
         } finally { submitted--; }
@@ -359,11 +359,14 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     describe,
     canTransfer,
     readAgentTransfer,
-    async invokePeer(device, invocation, { signal } = {}) {
+    async invokePeer(device, invocation, { signal, onUnsent } = {}) {
       if (!canInvoke(device)) return hubPacket({ error: 'hub_local_authorization_required' });
       if (!validPeerInvocation(invocation) || invocation.computer_id === id())
         return hubPacket({ error: 'invalid_peer_invocation' });
-      if (status !== 'online' || !peerInvoker) return hubPacket({ error: 'hub_offline' });
+      if (status !== 'online' || !peerInvoker) {
+        onUnsent?.();
+        return hubPacket({ error: 'hub_offline' });
+      }
       const grant = peerTargets.get(invocation.computer_id);
       if (!grant) return hubPacket({ error: 'peer_grant_required' });
       if (!allowsPeerTool(grant.scope, invocation.tool)) return hubPacket({ error: 'scope_required' });

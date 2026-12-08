@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { computerId } from '../../../lib/auth.mjs';
 import { samePath } from '../../../lib/platform.mjs';
 import { publishLedgerRecord } from './ledger-file.mjs';
@@ -9,6 +9,7 @@ import { workspaceRoot } from './workspace.mjs';
 const ttl = 60 * 60 * 1000;
 const domain = Buffer.from('remote-agent-operation-receipt-v1');
 const invalid = () => new Error('operation_not_found');
+export const writeTicketReference = ticket => createHash('sha256').update(ticket).digest('hex');
 
 export function createReceiptTickets({ storeDir, issuer, canDispatch }) {
   const file = path.join(storeDir, 'ra-mcp-receipt-ticket-v1.json');
@@ -31,13 +32,15 @@ export function createReceiptTickets({ storeDir, issuer, canDispatch }) {
     const encrypted = Buffer.concat([cipher.update(JSON.stringify(claims)), cipher.final()]);
     return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString('base64url');
   }
-  function issue(access, { action, client_request_id, task_id }) {
+  function issue(access, { action, client_request_id, task_id, intent }) {
     const owner = { device: access.device.id, client: access.client };
     if (!canDispatch(owner)) throw Error('scope_required');
     const exp = Date.now() + ttl, target = computerId();
     const claims = { ...owner, action, client_request_id, exp, target, issuer, workspace: workspaceRoot(),
       ...(task_id && { task_id }) };
-    return { receipt_ticket: seal(claims), computer_id: target, expires_at: exp,
+    const write_ticket = intent && seal({ ...claims, purpose: 'write', intent });
+    return { receipt_ticket: seal({ ...claims, ...(write_ticket && { intent, write_ref: writeTicketReference(write_ticket) }) }),
+      computer_id: target, expires_at: exp, ...(write_ticket && { write_ticket }),
       ...(task_id && { cancel_ticket: seal({ ...claims, purpose: 'cancel' }) }) };
   }
   function valid(claims) {

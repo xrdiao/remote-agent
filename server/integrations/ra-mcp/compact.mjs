@@ -2,11 +2,12 @@ import { timing } from '../../task-timing.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeTicketReference } from './receipt-tickets.mjs';
 import { getValidDevice, operationReceipt, ownedOperationRecord } from './operation-receipt.mjs';
 import { REQUEST_BINDING_DIR, readClientRequestBinding, archiveClientRequestBinding } from './operation-archive.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { definitions, eventActions, checkArgs, acceptsClientRequestId, clientRequestIdSchema, declaredSessionAddress, detail,
-  internalActions, needsSessionWindow, phoneNames, publicSessionSchema, transferActions, usesImplicitSessionAddress } from './schemas.mjs';
+  internalActions, needsSessionWindow, routedWriteActions, phoneNames, publicSessionSchema, transferActions, usesImplicitSessionAddress } from './schemas.mjs';
 import { isWindowlessTask } from '../../agents/definitions.mjs';
 import { publicErrorCode } from './errors.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
@@ -358,6 +359,7 @@ function reserveRequestId(access, action, clientRequestId, args, options) {
   const proposed = args.operation_id;
   if (!clientRequestId) return proposed;
   const fingerprint = requestFingerprint(action, args, options);
+  const portable = options.routedIntent && { routed_intent: options.routedIntent };
   const target = requestBindingPath(access, action, clientRequestId);
   const directory = path.dirname(target);
   const binding = () => {
@@ -369,7 +371,7 @@ function reserveRequestId(access, action, clientRequestId, args, options) {
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   if (options.ledgerOwner) {
     try {
-      writeOwned('binding', target, path.basename(target), { id: proposed, fingerprint, owner: options.ledgerOwner },
+      writeOwned('binding', target, path.basename(target), { id: proposed, fingerprint, ...portable, owner: options.ledgerOwner },
         true, { createsTask: newTaskActions.has(action) });
     } catch (error) {
       if (error.code === 'EEXIST') return binding();
@@ -380,7 +382,7 @@ function reserveRequestId(access, action, clientRequestId, args, options) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const tmp = target + '.' + randomUUID() + '.tmp';
   try {
-    const record = { id: proposed, fingerprint,
+    const record = { id: proposed, fingerprint, ...portable,
       ...(action === 'set_session_setting' && args.window_id && { window_id: args.window_id }) };
     fs.writeFileSync(tmp, JSON.stringify(record), { mode: 0o600, flag: 'wx' });
     try { fs.linkSync(tmp, target); }
@@ -476,6 +478,11 @@ export function forwardedParameterFailure(action, params) {
     if (action === 'cancel_task' && params.cancel_ticket !== undefined) {
       const def = byAction.get(action);
       checkArgs(def, { ...definitionArgs(def, params), operation_id: randomUUID() });
+    }
+    if (routedWriteActions.has(action) && (params.write_ticket !== undefined || params.recovery_ticket !== undefined)) {
+      const { write_ticket, recovery_ticket } = params;
+      if (!validRouteTicket(write_ticket) || recovery_ticket !== undefined && !validRouteTicket(recovery_ticket))
+        fail('invalid_receipt_reference');
     }
     if (action === 'operation_status') {
       checkArgs(byAction.get(action), params);
@@ -597,8 +604,20 @@ function safeReceipt(row) {
     ...(obj(row.result) && row.result.error ? { result: safeReceipt(row.result) } : {}) };
 }
 
+const validRouteTicket = value => typeof value === 'string' && value.length <= 12000 && /^[A-Za-z0-9_-]+$/.test(value);
+
+export const delegatedWrite = (action, params) => action === 'cancel_task' && params?.cancel_ticket !== undefined
+  || routedWriteActions.has(action) && params?.write_ticket !== undefined;
+
+function preparedIntent(action, params) {
+  const { write_ticket, recovery_ticket, detail, ...intent } = params;
+  parameterError(describedByAction.get(action).inputSchema, intent);
+  validateDetail(params);
+  return forwardedControlIdentity(action, intent);
+}
+
 async function dispatchPairedPeer(access, tool, { action, params, computer_id }, { signal, authorized, pairedHub }) {
-  if (action === 'operation_status' && (params?.issue_receipt_ticket !== undefined || params?.issue_cancel_ticket !== undefined)) fail('invalid_receipt_reference');
+  if (action === 'operation_status' && (params?.issue_receipt_ticket !== undefined || params?.issue_cancel_ticket !== undefined || params?.prepare_write !== undefined)) fail('invalid_receipt_reference');
   if (!validComputerId(computer_id)) fail('invalid_computer_id', ['computer_id']);
   if (!isDesktopAction(action) || eventActions.has(action)) fail('unsupported_peer_action', ['action']);
   const forwarded = forwardedToolDefinitions.find(def => def.name === tool);
@@ -609,7 +628,7 @@ async function dispatchPairedPeer(access, tool, { action, params, computer_id },
   if (!pairedHub) fail('hub_unavailable');
   if (params !== undefined && !obj(params)) fail('invalid_args', ['params']);
   let input = params;
-  if (params?.client_request_id !== undefined && !(action === 'cancel_task' && params.cancel_ticket !== undefined)) {
+  if (params?.client_request_id !== undefined && !delegatedWrite(action, params)) {
     const id = params.client_request_id;
     if (typeof id !== 'string' || !requestIdPattern.test(id)) fail('invalid_client_request_id', ['client_request_id']);
     // The signed Hub sees a computer principal. Keep its request key scoped
@@ -666,29 +685,42 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const params = Object.hasOwn(envelope, 'params') ? envelope.params : {};
     parameterError(inputSchema, params);
     validateDetail(params);
-    if (action === 'cancel_task' && params.cancel_ticket !== undefined) {
-      checkArgs(def, { ...definitionArgs(def, params), operation_id: randomUUID() });
+    if (params.recovery_ticket !== undefined && params.write_ticket === undefined) fail('invalid_receipt_reference');
+    if (delegatedWrite(action, params)) {
+      const cancel = action === 'cancel_task';
+      if (cancel) checkArgs(def, { ...definitionArgs(def, params), operation_id: randomUUID() });
+      else if (!validRouteTicket(params.write_ticket) ||
+          params.recovery_ticket !== undefined && !validRouteTicket(params.recovery_ticket)) fail('invalid_receipt_reference');
       if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
       if (!receiptTickets) fail('operation_not_found');
-      const claim = receiptTickets.open(params.cancel_ticket, 'cancel');
-      if (claim.action !== action || claim.task_id !== params.task_id || claim.client_request_id !== params.client_request_id)
+      const claim = receiptTickets.open(cancel ? params.cancel_ticket : params.write_ticket, cancel ? 'cancel' : 'write');
+      if (claim.action !== action || claim.client_request_id !== params.client_request_id || cancel && claim.task_id !== params.task_id)
+        fail('invalid_receipt_reference');
+      if (!cancel && claim.intent !== preparedIntent(action, params)) fail('operation_id_conflict');
+      if (params.recovery_ticket !== undefined &&
+          receiptTickets.open(params.recovery_ticket).write_ref !== writeTicketReference(params.write_ticket))
         fail('invalid_receipt_reference');
       const original = { device: getValidDevice(claim.device), client: claim.client, scope: 'ra:control' };
       const allowed = () => !signal?.aborted && authorized() && receiptTickets.valid(claim);
-      const delegated = await dispatchCompact(original, name, { action, params: { task_id: claim.task_id,
-        client_request_id: claim.client_request_id, ...(params.detail !== undefined && { detail: params.detail }) } },
-      { signal, authorized: allowed, describedTools, allowAction, loadTools });
+      const { cancel_ticket, write_ticket, recovery_ticket, ...input } = params;
+      // Source read tickets belong to the original destination-to-source channel.
+      // The incoming write channel cannot substitute its own source identity.
+      const transferTransport = action === 'manage_transfer' && input.action === 'resume'
+        ? receiptTickets.originTransferTransport?.() : pairedHub;
+      const delegated = await dispatchCompact(original, name, { action, params: input },
+        { signal, authorized: allowed, describedTools, allowAction, loadTools, pairedHub: transferTransport,
+          authorizeBackground: () => receiptTickets.valid(claim) && (!authorizeBackground || authorizeBackground()) });
       const result = toolPayload(delegated);
       if (result?.next_call?.arguments?.action !== 'operation_status') return delegated;
       const { next_call, ...status } = result;
       return toolResult({ ...status, next_action: 'operation_status',
-        hint: 'Use the receipt_ticket issued with this cancel_ticket to query the original cancellation.' }, delegated.isError);
+        hint: 'Use the receipt_ticket issued with the execution ticket to query the original operation.' }, delegated.isError);
     }
     if (action === 'operation_status' && (params.issue_receipt_ticket !== undefined ||
-        params.issue_cancel_ticket !== undefined || params.receipt_ticket !== undefined)) {
+        params.issue_cancel_ticket !== undefined || params.receipt_ticket !== undefined || params.prepare_write !== undefined)) {
       checkArgs(def, params);
       if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
-      if (params.issue_receipt_ticket === true || params.issue_cancel_ticket === true) {
+      if (params.issue_receipt_ticket === true || params.issue_cancel_ticket === true || params.prepare_write !== undefined) {
         if (source !== 'mcp' || !receiptTickets || !isReceiptAction(params.action) ||
             !isDesktopAction(params.action) || eventActions.has(params.action) || !available(params.action))
           fail('invalid_receipt_reference');
@@ -699,30 +731,60 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
           if (!workspaceAllowsSession({ workspace: task.project })) fail('task_not_found');
           if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
         }
-        return toolResult(receiptTickets.issue(access, params));
+        let intent;
+        if (params.prepare_write !== undefined) {
+          const { prepare_write: raw } = params;
+          if (['write_ticket', 'recovery_ticket', 'client_request_id', 'operation_id'].some(key => Object.hasOwn(raw, key)))
+            fail('invalid_receipt_reference');
+          const input = { ...raw, client_request_id: params.client_request_id };
+          intent = preparedIntent(params.action, input);
+          try {
+            const bound = readClientRequestBinding(requestBindingPath(access, params.action, params.client_request_id));
+            if (bound.routed_intent !== intent) requestConflict(bound);
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+          }
+          if (params.action === 'manage_transfer')
+            ownedOperationRecord(access.device, input.transfer_id, undefined, access.client, 'transfer_file');
+          if (params.action === 'approve_task' || params.action === 'retry_task') {
+            const task = (await loadTools()).taskLedgerRecord(access.device, input.task_id);
+            if (!workspaceAllowsSession({ workspace: task.project })) fail('task_not_found');
+          }
+          if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
+        }
+        return toolResult(receiptTickets.issue(access, { ...params, intent }));
       }
       if (!receiptTickets) fail('operation_not_found');
       const claim = receiptTickets.open(params.receipt_ticket);
       const originalDevice = { id: claim.device };
+      if (params.receipt_request !== undefined) {
+        if (!claim.write_ref || claim.action !== 'submit_task'
+            || params.receipt_request.client_request_id !== claim.client_request_id
+            || preparedIntent(claim.action, params.receipt_request) !== claim.intent)
+          fail('invalid_receipt_reference');
+      }
       let row;
       try {
-        const original = lookupOperationId({ device: originalDevice, client: claim.client }, claim.action, claim.client_request_id);
-        row = ownedOperationRecord(originalDevice, original, undefined, claim.client, claim.action);
+        const binding = readClientRequestBinding(requestBindingPath(
+          { device: originalDevice, client: claim.client }, claim.action, claim.client_request_id));
+        if (claim.write_ref && binding.routed_intent !== claim.intent) fail('invalid_receipt_reference');
+        row = ownedOperationRecord(originalDevice, binding.id, undefined, claim.client, claim.action);
         if (claim.task_id && row.task_id !== claim.task_id) fail('invalid_receipt_reference');
       } catch (error) {
-        if (error.message === 'operation_not_found') return hubUnknown();
+        if (error.code === 'ENOENT' || error.message === 'operation_not_found')
+          return claim.write_ref ? toolResult({ ...toolPayload(hubUnknown()), write_ref: claim.write_ref }, true) : hubUnknown();
         throw error;
       }
       if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
-      if (row.name === 'cancel_task' && available('cancel_task')) {
+      if ((row.name === 'cancel_task' || claim.write_ref) && available(row.name)) {
         const tools = await loadTools();
         const receipt = await tools.runTool(getValidDevice(claim.device), 'ra:read', 'operation_status', { operation_id: row.id },
           { receiptAction: claim.action, controllerClient: claim.client, observeCancelSettlement: true,
             authorized: () => !signal?.aborted && authorized() && receiptTickets.valid(claim) });
-        return toolResult(presentReceipt(safeReceipt(receipt), params.detail));
+        return toolResult({ ...presentReceipt(safeReceipt(receipt), params.detail), ...(claim.write_ref && { write_ref: claim.write_ref }) });
       }
       const { operation_owner, controller_client, transfer_intent, late_send, ...receipt } = operationReceipt(row);
-      return toolResult(presentReceipt(safeReceipt(receipt), params.detail));
+      return toolResult({ ...presentReceipt(safeReceipt(receipt), params.detail), ...(claim.write_ref && { write_ref: claim.write_ref }) });
     }
     const respond = (payload, isError) =>
       toolResult(conditionalResult(action, presentResult(action, payload, params.detail), args), isError);
@@ -771,6 +833,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       fail('workspace_authorization_changed');
     if (!reading) {
       options.ledgerOwner = taskWriteOwner(access, action, args, clientRequestId, tools);
+      if (routedWriteActions.has(action)) options.routedIntent = preparedIntent(action, params);
       mayHaveReserved = true;
       args.operation_id = id = settingBinding?.id ?? reserveRequestId(access, action, clientRequestId, args, options);
     }

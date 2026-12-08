@@ -201,6 +201,7 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
   const workDiagnostics=workEventsDiagnostics();
   const catalog = catalogForTools(definitions);
   const instructions = mcpGuidance(definitions);
+  const receiptTickets = auth.receiptTickets && { ...auth.receiptTickets, originTransferTransport: getPairedHub };
   const build = observeMcpServerBuild();
   async function handle(req,res,url) {
     const trace=beginTrace(req,res,url);
@@ -269,7 +270,7 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
       const signal = AbortSignal.any([cancellation.signal, context.signal]);
       const stillAuthorized = () => !signal.aborted && authorized();
       const result = await dispatch(access,name,args,{
-        signal, authorized, authorizeBackground, describedTools: definitions, receiptTickets: auth.receiptTickets,
+        signal, authorized, authorizeBackground, describedTools: definitions, receiptTickets,
         eventCall: events?.callTool && ((action, params) => events.callTool(action, params, access, stillAuthorized, signal)),
         pairedHub: getPairedHub?.(),
       });
@@ -290,5 +291,5 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
       else res.once('close',()=>sdk.close().catch(()=>{}));
     }
   }
-  return {handle,auth,manualWakeup:events?.manualWakeup,close() { workDiagnostics.close(); events?.close(); }};
+  return {handle,auth:{ ...auth, receiptTickets },manualWakeup:events?.manualWakeup,close() { workDiagnostics.close(); events?.close(); }};
 }

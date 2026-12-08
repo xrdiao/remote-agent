@@ -1,8 +1,8 @@
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
-import { hubToolDefinitions, describeActions, fieldFeedback, forwardedParameterFailure, hasControl, hasRead, needsPathIdentity, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
+import { hubToolDefinitions, describeActions, delegatedWrite, fieldFeedback, forwardedParameterFailure, hasControl, hasRead, needsPathIdentity, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
 import { declaredSessionAddress, needsSessionWindow } from '../integrations/ra-mcp/schemas.mjs';
 import { collectClusterNodes, RESOURCE_QUERY_TIMEOUT_MS, unpackResourcePacket } from '../integrations/ra-mcp/cluster-overview.mjs';
-import { allowsPeerTool, hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown,
+import { allowsPeerTool, hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown, matchRoutedSubmitReceipt, routedSubmitLookup,
   validComputerId, validOperationId, validPeerInvocation } from './protocol.mjs';
 
 export { hubToolDefinitions };
@@ -65,8 +65,8 @@ export function createHubRouter(store, connection) {
     const operation = params.operation_id;
     const request = params.client_request_id;
     const ticketLookup = action === 'operation_status' && params.receipt_ticket !== undefined;
-    const delegatedCancel = action === 'cancel_task' && params.cancel_ticket !== undefined;
-    if (action === 'operation_status' && (params.issue_receipt_ticket !== undefined || params.issue_cancel_ticket !== undefined))
+    const isDelegated = delegatedWrite(action, params);
+    if (action === 'operation_status' && (params.issue_receipt_ticket !== undefined || params.issue_cancel_ticket !== undefined || params.prepare_write !== undefined))
       return packet({ error: 'invalid_receipt_reference' });
     let prior, reservation;
     if (!reading || action === 'operation_status') {
@@ -85,9 +85,9 @@ export function createHubRouter(store, connection) {
       return packet({ error: 'unsupported_tool_action' });
     const actor = { client, scope: access.scope, ...(fromPeer ? { kind: 'peer', computer_id: fromComputer } : { oauth_client: access.client }) };
     let canonicalInput;
-    const pathIdentity = !reading && needsPathIdentity(action, params);
+    const pathIdentity = !reading && !isDelegated && needsPathIdentity(action, params);
     if (!reading) params = declaredSessionAddress(action, params);
-    const windowLookup = !reading && needsSessionWindow(action, params);
+    const windowLookup = !reading && !isDelegated && needsSessionWindow(action, params);
     const existing = pathIdentity || windowLookup ? store.findOperation(computer, receiptClient, action, undefined, request) : undefined;
     if (existing && pathIdentity && action === 'set_session_setting' && input.window_id) {
       // MCP v2 journaled the full explicit-window request before canonical_write existed.
@@ -113,7 +113,7 @@ export function createHubRouter(store, connection) {
         params = { ...params, window_id: preflight.window_id };
       }
     }
-    if (!reading && !prior && !delegatedCancel) {
+    if (!reading && !prior && !isDelegated) {
       try {
         const canDispatch = peer && !peer.busy() && peer.capabilities[name]?.includes(action);
         const { detail, ...operationParams } = params;
@@ -125,8 +125,8 @@ export function createHubRouter(store, connection) {
         return packet({ error: error.message === 'operation_id_conflict' ? error.message : 'hub_journal_unavailable' });
       }
     }
-    if (!peer) return prior || ticketLookup || delegatedCancel ? unknown(operation) : packet({ error: 'device_offline' });
-    if (peer.busy()) return prior || ticketLookup || delegatedCancel ? unknown(operation) : packet({ error: 'device_busy' });
+    if (!peer) return prior || ticketLookup || isDelegated ? unknown(operation) : packet({ error: 'device_offline' });
+    if (peer.busy()) return prior || ticketLookup || isDelegated ? unknown(operation) : packet({ error: 'device_busy' });
     if (!prior && !peer.capabilities[name]?.includes(action)) return packet({ error: 'unsupported_tool_action' });
     if (action === 'describe' && actionSets.get('ra_control').has(params.action)
         && (!hasControl(access.scope) || !peer.capabilities.ra_control.includes(params.action)))
@@ -145,8 +145,17 @@ export function createHubRouter(store, connection) {
     if (!authorized()) return !reading || prior ? unknown(operation) : packet({ error: 'authentication_required' });
     if (action === 'get_host_resources' && !response)
       return packet({ error: connection(computer) ? 'timeout' : 'device_offline' });
-    if (!response || response.state === 'UNKNOWN' || response.error === 'operation_not_found')
+    if (!response || response.state === 'UNKNOWN' || response.error === 'operation_not_found') {
+      const invocation = { tool: name, action, computer_id: computer, params };
+      const lookup = !fromPeer && routedSubmitLookup(invocation);
+      if (lookup) {
+        const recovered = await dispatch(access, lookup.tool, { action: lookup.action, computer_id: computer, params: lookup.params },
+          { authorized, signal });
+        const matched = matchRoutedSubmitReceipt(invocation, recovered);
+        if (matched) return matched;
+      }
       return fromPeer || !reading || prior || ticketLookup ? unknown(operation) : packet({ error: 'device_disconnected' });
+    }
     try {
       // Only the first call can release its own reservation. A lookup, timeout,
       // or unmarked response never proves the target stopped before its write fence.

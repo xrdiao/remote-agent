@@ -29,7 +29,7 @@ const device = listDevices()[0] ?? addDevice('isolated transfer test', {
   publicKey: generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'),
 }).device;
 const bindingPath = localHubBindingPath(DATA_DIR);
-let adapter, directServer, receiptMcp, receiptDevice, gate, packetGate, control = true;
+let adapter, directServer, receiptMcp, receiptDevice, guardDispatch, gate, packetGate, dropSubmitResponse, control = true;
 const getReceiptTickets = () => receiptMcp?.auth.receiptTickets;
 const keys = fs.existsSync(bindingPath) ? JSON.parse(fs.readFileSync(bindingPath, 'utf8')) : hubKeyPair();
 const authorized = () => control;
@@ -41,6 +41,17 @@ WebSocket.prototype.send = function (data, ...args) {
       packetGate.release = () => send.call(this, data, ...args);
       process.send({ event: 'packet-gated', block: packetGate.block });
       return;
+    }
+  }
+  if (dropSubmitResponse && typeof data === 'string') {
+    const frame = JSON.parse(data);
+    if (frame.type === 'result' && frame.result?.content?.[0]?.text) {
+      const row = JSON.parse(frame.result.content[0].text);
+      if (row.operation === 'submit_task' && row.state === 'ACKNOWLEDGED') {
+        dropSubmitResponse = false;
+        process.send({ event: 'dropped-submit', operation_id: row.operation_id });
+        return;
+      }
     }
   }
   return send.call(this, data, ...args);
@@ -81,7 +92,15 @@ const handlers = {
       ],
     }), { mode: 0o600 });
     const { createMcpHttpServer } = await import('../../../server/integrations/ra-mcp/http-server.mjs');
-    receiptMcp = createMcpHttpServer(origin, lite ? { definitions: lite.linuxLiteToolSurface, dispatch: profile.mcp } : {});
+    receiptMcp = createMcpHttpServer(origin, { getPairedHub: () => pairedHub,
+      ...(lite && { definitions: lite.linuxLiteToolSurface, dispatch: profile.mcp }) });
+    if (!lite) {
+      const { fusionState } = await import('../../../server/fusion/state.mjs');
+      fusionState.initialize();
+      const { initializeDurableTaskDispatch } = await import('../../../server/integrations/ra-mcp/tools.mjs');
+      guardDispatch?.();
+      guardDispatch = initializeDurableTaskDispatch(receiptMcp.auth.canDispatch);
+    }
     return { origin, token };
   },
   async stagedCancelFixture() {
@@ -115,6 +134,21 @@ const handlers = {
       { scope: 'ra:read' });
     return { hubCalls, result: JSON.parse(result.content[0].text) };
   },
+  async submitFallback({ computer_id, params, hubError, unsent }) {
+    let hubCalls = 0;
+    const transport = agentPeerTransport({
+      describe: () => ({ devices: [{ computer_id, online: true, route: 'paired_hub' }] }),
+      invokePeer(_device, invocation, options) {
+        assert.equal(invocation.action, 'submit_task');
+        hubCalls++;
+        if (unsent) options.onUnsent();
+        return hubPacket(hubError === 'operation_receipt_unconfirmed' ? { state: 'UNKNOWN', error: hubError } : { error: hubError });
+      },
+    });
+    const packet = await transport.invokePeer(device, { computer_id, params, tool: 'ra_control', action: 'submit_task' },
+      { scope: 'ra:read ra:control' });
+    return { hubCalls, result: JSON.parse(packet.content[0].text) };
+  },
   directRevoke: revokeWorkspacePeer,
   connect({ issuer, hubKey, certificate }) {
     if (!fs.existsSync(bindingPath)) {
@@ -133,6 +167,7 @@ const handlers = {
     blocked?.release?.();
   },
   gate(value) { gate = value; },
+  dropSubmitResponse() { dropSubmitResponse = true; },
   release({ disconnect = false, revoke = false } = {}) {
     if (disconnect) adapter.close();
     if (revoke) control = false;

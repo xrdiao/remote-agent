@@ -193,6 +193,26 @@ async function good(...args) {
   assert(!error, args[1] + ': ' + JSON.stringify(value));
   return value;
 }
+async function preparedWrite(action, params) {
+  const { client_request_id, ...prepare_write } = params;
+  const { createReceiptTickets } = await load('server/integrations/ra-mcp/receipt-tickets.mjs');
+  const routedTickets = createReceiptTickets({ storeDir: path.join(home, '.agent-remote'), issuer: 'http://127.0.0.1:1',
+    canDispatch: owner => owner.device === device.id && owner.client === access.client });
+  const routeAccess = { device: addDevice('Paired write controller', { publicKey: key }).device,
+    client: 'paired-control-peer', scope: 'ra:read ra:control' };
+  const result = await dispatchCompact(access, 'ra_read', { action: 'operation_status',
+    params: { action, client_request_id, prepare_write } }, { receiptTickets: routedTickets });
+  const tickets = JSON.parse(result.content[0].text);
+  assert(tickets.write_ticket && tickets.receipt_ticket, JSON.stringify(tickets));
+  return {
+    async invoke(input = params) {
+      const result = await dispatchCompact(routeAccess, 'ra_control',
+        { action, params: { ...input, write_ticket: tickets.write_ticket, detail: true } },
+        { source: 'hub', receiptTickets: routedTickets, authorized: () => true });
+      return JSON.parse(result.content[0].text);
+    },
+  };
+}
 const submit = (id, prompt, extra = {}) => rpc('control', 'submit_task', {
   app, project_path: project, prompt, client_request_id: id, session_policy: 'new', ...extra,
 });
@@ -306,7 +326,9 @@ run('public retry of a cancelled task starts once and retains both task identiti
   };
   const sends = count('POST', '/prompt_async');
   const params = { task_id, client_request_id: 'retry-cancelled-once' };
-  const attempt = await good('control', 'retry_task', params);
+  const prepared = await preparedWrite('retry_task', params);
+  const attempt = await prepared.invoke();
+  assert(attempt.operation_id, JSON.stringify(attempt));
   assert.notEqual(attempt.task_id, task_id);
   assert.equal(attempt.result.retry_of, task_id);
   const done = await expect(() => good('read', 'get_task', { task_id: attempt.task_id }), row => row.state === 'COMPLETED');
@@ -500,7 +522,12 @@ run('approval and multi-question revalidate current tool identity and send one n
   const attempt = await rpc('control', 'approve_task', { ...args, answers_json: '[["bogus"],["One","Two"]]', client_request_id: 'invalid-label' });
   assert(attempt.error);
   assert(!calls.some(call => call.route.endsWith('/' + question + '/reply')));
-  const answered = await good('control', 'approve_task', args);
+  const prepared = await preparedWrite('approve_task', args);
+  const wrong = await prepared.invoke({ ...args, answers_json: '[["Red"],["One"]]' });
+  assert.equal(wrong.error, 'operation_id_conflict');
+  assert.equal(count('POST', '/' + question + '/reply'), 0);
+  const answered = await prepared.invoke();
+  assert(answered.operation_id, JSON.stringify(answered));
   assert.deepEqual(calls.findLast(call => call.route.endsWith('/' + question + '/reply')).body,
     { answers: [['Blue'],['One','Two']] });
   assert.equal((await good('control', 'approve_task', args)).operation_id, answered.operation_id);
@@ -707,6 +734,46 @@ run('uncertain approval retains original IDs until explicit task read despite na
   assert.equal(result.native_message_id, messageId);
   assert.equal(result.native_result_id, resultId);
   assert.equal(count('POST', '/' + requestId + '/reply'), 1);
+});
+
+run('a direct and delegated submit use one native message and one occupied slot', async () => {
+  const { createReceiptTickets } = await load('server/integrations/ra-mcp/receipt-tickets.mjs');
+  const receiptTickets = createReceiptTickets({ storeDir: path.join(home, '.agent-remote'), issuer: 'http://127.0.0.1:1',
+    canDispatch: owner => owner.device === device.id && owner.client === access.client });
+  const bridge = { device: addDevice('Paired submit controller', { publicKey: key }).device,
+    client: 'paired-submit-peer', scope: 'ra:read ra:control' };
+  const direct = (tool, action, params) => dispatchCompact(access, tool, { action, params }, { receiptTickets })
+    .then(result => JSON.parse(result.content[0].text));
+  const routed = (tool, action, params) => dispatchCompact(bridge, tool, { action, params },
+    { source: 'hub', operationOwner: bridge.client, receiptTickets }).then(result => JSON.parse(result.content[0].text));
+  const client_request_id = 'portable-submit-once';
+  const params = { app, project_path: project, prompt: 'isolated cross-route submit', session_policy: 'new' };
+  const proof = await direct('ra_read', 'operation_status', { action: 'submit_task', client_request_id, prepare_write: params });
+  assert(proof.write_ticket && proof.receipt_ticket, JSON.stringify(proof));
+  scenario.send = (row, body) => recordUser(row, body);
+  const writes = count('POST', '/prompt_async');
+  const occupied = dispatchCapacity(app).inUse;
+  const input = { ...params, client_request_id };
+  const forwarded = { ...input, write_ticket: proof.write_ticket, recovery_ticket: proof.receipt_ticket };
+  const bad = await routed('ra_control', 'submit_task', { ...forwarded, prompt: 'a different input' });
+  assert.equal(bad.error, 'operation_id_conflict');
+  assert.equal(count('POST', '/prompt_async'), writes);
+  const [local, parallel] = await Promise.all([
+    direct('ra_control', 'submit_task', input), routed('ra_control', 'submit_task', forwarded),
+  ]);
+  const replay = await routed('ra_control', 'submit_task', forwarded);
+  assert.equal(replay.operation_id, local.operation_id);
+  assert.equal(replay.task_id, local.task_id);
+  assert.equal(parallel.operation_id, local.operation_id);
+  const got = await routed('ra_read', 'operation_status', { receipt_ticket: proof.receipt_ticket, detail: true });
+  assert.equal(got.operation_id, local.operation_id);
+  const saved = stored(replay.task_id);
+  assert(saved.native_message_id);
+  assert.equal(count('POST', '/prompt_async'), writes + 1);
+  assert.equal(dispatchCapacity(app).inUse, occupied + 1);
+  assert.equal(rows.get(saved.thread_id).messages.filter(message => message.info.role === 'user').length, 1);
+  complete(rows.get(saved.thread_id), saved.native_message_id);
+  await expect(() => get(saved.task_id), value => value.state === 'COMPLETED');
 });
 
 run('a delegated running cancellation sends one exact native abort and recovers its terminal receipt', async () => {

@@ -61,6 +61,12 @@ node server/hub/main.mjs peer-revoke "$A" "$B"
 
 返回 RA 紧凑工具回执。写操作使用稳定的 `client_request_id`，`operation_id` 由回执返回。断线或等待超时后收到 `UNKNOWN`，用同一目标和原 ID 发起 `ra_read` 的 `operation_status`。只持有请求 ID 时同时传原 action。不同源电脑各自查询自己的操作回执。`submit_task` 的 RA 持久排队需要原有 OAuth 续派授权。Hub 电脑授权只覆盖当前调用。
 
+### 在备用链路继续原操作
+
+在目标的直连 OAuth 上调用 `operation_status`，传入原动作名、`client_request_id` 和 `prepare_write`（原写入参数）。`submit_task`、`approve_task`、`retry_task` 和 `manage_transfer` 可使用返回的 `write_ticket`。在目标的另一条已授权链路调用原动作，保留原 ID 和参数并附票据。普通查询使用 `receipt_ticket`，也可在 `submit_task` 传为 `recovery_ticket`，允许发起端在回执中断后自动查询。票据有效一小时，原 OAuth 撤销后失效。
+
+原路径明确未发送时才会换路发送。若收到 `UNKNOWN`，继续使用原回执票据查询。不要用新请求 ID 重发。旧目标若不支持预授权字段，沿原连接提交和查询。取消任务沿用 `issue_cancel_ticket` 与原 `task_id`。
+
 ## 手机直连 Hub
 
 Hub 机主可在 Hub 主机上生成三分钟有效的一次性配对码。先把 `RA_HUB_DATA_DIR` 设为现有 Hub 的数据目录。
