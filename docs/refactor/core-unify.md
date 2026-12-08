@@ -254,7 +254,7 @@ lihe 于 2026-12-08 16:01:57（UTC+8）正式切换至 `e8c98028b7da735844c0543c
 - Core 以外部发送、Operation CAS、文档修订和授权额度等通用 RPC 处理持久化。Node 解释 PWA 帧、Peer 作业、Fusion 观测和工作区动作。Fusion 文档和 legacy 投影同事务更新，工作区授权使用现有兼容表。旧 JS 路径可以读到已有协议形态和原回执。兼容代码仍知道旧表与席位活动的格式。
 - Git 工作树继续校验源码提交。无 Git 发行物由 `scripts/deploy/build-rust-release.sh <产物.tar.gz>` 从干净工作树打包。二进制绑定完整提交和清单 SHA-256，Node 在打开账本前逐个核对随包运行源码文件摘要，并核对握手。Linux 常规短调用复用空闲 IPC 客户端，列表使用独立连接。SQLite WAL 持续启用 FULL，运行时使用单写连接及独立的只读快照连接，阻塞 I/O 在 Tokio 阻塞线程执行。
 - SQLite 任务索引保存列表所需字段，按设备、作用域、项目和状态筛选。高频原生线程和消息字段有表达式索引。已有 JSON 继续无损保存，事务内更新索引，列表只解析当页所需的完整对象。
-- Windows 选用 Node 与 Rust 子进程继承的双向管道。核心 RPC 和 Driver 回调在同一传输上以独立信封区分，进程间端点随子进程退出回收，保留 Windows 传输守卫。Linux 合同覆盖该传输的握手、重启、队列和回调。Windows 实机待核验。
+- Windows 选用 Node 与 Rust 子进程继承的双向管道。核心 RPC 和 Driver 回调在同一传输上以独立信封区分，进程间端点随子进程退出回收，保留 Windows 传输守卫。Linux 合同与 Windows 实机覆盖该传输的握手、重启、队列和回调。
 - 本轮候选保留 JS 与 Rust 两条写实现，以及同账本回退。必须先关闭阶段一的离线、实机和正式对齐门禁，再做阶段二三机物理快照和 Git 归档，之后才进入写路径退役。
 
 ### 阶段一验收记录与门禁
@@ -275,8 +275,65 @@ lihe 的候选真实 Codex 隔离验收中，PWA 和 Fusion 对齐同一个原�
 
 候选隔离 SQLite 主库 2,809,856 字节，WAL 4,152,992 字节，旧基线未采集可直接对照的 WAL。原始证据、发行包、Windows 编译产物与校验均在 `_shots/core-unify/evolution-20261208/`。
 
-阶段一尚未通过。当前正式环境为 lihe `e8c98028`、NUC `2b01499d`、sysu `68e1c91a`。三机未加载该候选。待补 Windows 实机验收、NUC 保护摘要与真实驱动、跨机互控冒烟、三机正式对齐及生产指标。阶段二归档标签、备份分支和正式快照尚未创建，阶段三和四未开始。双内核保留，各机已有历史、配对和密钥由原正式服务继续管理。
+初次三机对齐在 NUC 的跨机原生派发上触发回退。下文保留故障和回退实录，修复后正式状态见 [8477ff1d 正式对齐与退役前归档](#8477ff1d-正式对齐与退役前归档)。
+
+### 三机对齐与 NUC 跨机派发门禁
+
+用户确认全部以 lihe 候选源码为准。发布提交 `58cb4cd097837a63eb67e005c848b8f30637ddf7`，产品指纹 `e338f71c47d9e4db11de174f3c2c17e5584cfe2866aaaa8075a2ee711ae551d6`。三机发布及回退资料分别位于各机 `~/atest/ra-agent-workspace/core-unify-stage-one-58cb4cd0/`，lihe 使用其 `lihe/` 子目录。以下时间为 2026-12-08 UTC+8。
+
+| 主机 | 正式记录 | 原地保护与验收 |
+| --- | --- | --- |
+| lihe | 19:02:13 启动 Rust，19:05:03 确认，PID 1067612，NRestarts=0 | 安装 `~/.local/share/remote-agent/bin/ra-core-58cb4cd0`。签名 PWA 与 Fusion 同一原生轮次，重放只有一条原生消息。真实 MCP Codex 完成并保留原回执。两条测试会话已归档。与切换前快照逐字节比对，22 条历史 UNKNOWN Task 和 32 条 UNKNOWN Operation 无变化。 |
+| sysu | 19:08:38 启动 Rust，确认返回 0，PID 7473，NRestarts=0 | 正式服务指向独立的 lihe 同源工作树。原目录 110 项已跟踪与 15 项未跟踪改动归档到 `rollback-source/`。旧设备、配置、任务和操作记录逐项校验一致。MCP 与 lihe→sysu 签名命令通过，原键重放命中原回执。 |
+| NUC | 试切 PID 1907635。随后回退到 JS `2b01499d`，恢复 PID 1908451，NRestarts=0 | Claude Haiku、AGY 直连完成。双向签名命令通过。lihe 转发原生 AGY 派发返回 `kernel_unavailable`。回退脚本的首次健康探针超时，随后经 3939、实际源码提交和服务状态证实恢复。切换前后四项保护摘要均一致。 |
+
+Rust IPC 核验 `journal_mode=wal`、`synchronous=2`、`busy_timeout=1000`。NUC、sysu 各自离线契约差分 148 项、零差异。sysu 的 JS 夹具第一次碰到已运行的本机 OpenCode 服务，复跑时将原生端口限定为空闲回环端口。切换回退用快照已校验，lihe 与 NUC 分别归档 34,686 与 6,926 条可恢复账本文件，sysu 归档 17,471 条。NUC 和 sysu 的切换前 SQLite 通过物理备份与完整性检查。最终退役前备份尚待阶段二。
+
+AGY 跨机失败定位到签名直连 `/api/peer-agent` 缺少 Rust Task Port。修复将已认证的对端、工作区根和原请求身份沿入口传给 Rust，并补用例验证路径越界拒绝与原键重放只派发一次。修复提交 `8477ff1d` 通过回归后完成正式复验。
+
+### 8477ff1d 正式对齐与退役前归档
+
+正式源码为 `8477ff1d4b168e611db40d6878d7986a5c864099`，产品指纹 `c25108397811f06e74635e108ed117432b4ed3000ad1beb5d85026e7e03cdc02`。Linux 二进制 SHA-256 为 `5408a9bfbbdd2204b0b1190def8a070605f3cd4e44dc65455b5d2f482d1b5bed`，Windows PE SHA-256 为 `6312c5cbfcbfabb2e90f9405ccf352c6c2132c190846c75627a279629c3ccae1`。
+
+| 主机 | 正式启动时间（UTC+8） | Node PID | NRestarts | 复验 |
+| --- | --- | --- | --- | --- |
+| lihe | 2026-12-08 19:25:47 | 1105097 | 0 | PWA 签名配对、Fusion 同轮对照和单条原生消息。NUC→lihe 的签名 Codex 完成，复用原 Operation `89f4f5d3-3e2b-4703-8ba0-5d5309099db4`。 |
+| NUC | 2026-12-08 19:23:18 | 1910730 | 0 | lihe→NUC 的签名 AGY 任务完成并重放同一 Operation `6f3aeb74-1df1-40a3-a8d6-9ab84f649fe5`。Haiku 直连通过。四项保护摘要相同，2 条旧 UNKNOWN Task 和 13 条旧 UNKNOWN Operation 无变化。 |
+| sysu | 2026-12-08 19:25:47 | 9099 | 0 | lihe→sysu 签名命令完成。旧 JS 源码改动归档在原切换交付目录的 `rollback-source/`。本次比对旧账本中各 1 条 UNKNOWN Task 和 Operation 内容未变。 |
+
+三台 3939 健康，生效二进制均为 `~/.local/share/remote-agent/bin/ra-core-8477ff1d`。IPC 拿到 SQLite WAL、FULL 和 1000 ms busy timeout。切换后抽样 WAL 分别为 lihe 11,317,672、NUC 910,552、sysu 4,120,032 字节。lihe 的 QA 配对已撤销，Codex 测试会话均已归档；NUC 测试 AGY 已关闭，Haiku 会话已归档。
+
+最终候选静态检查通过，Linux 全量回归 880/880，Cargo 2/2，Rust 专项 11/11。初次全量运行触发 Devin 的延迟控制用例失配，之后通过。较深临时路径上的复跑超出 Unix Socket 路径限制，改回指定验收目录后整套通过。Linux 与 Windows 的 JS、Rust 契约各 148 项、零差异。Windows 精确构建 Rust 专项 3/3，签名直连测试与真实 Codex 拒绝审批及崩溃恢复通过，原生审批回执 `7dea8ad7-cfe2-4e95-b6b4-a372655cfc3a` 为 ACCEPTED，任务为 CANCELLED。
+
+同口径 534 条历史任务压测中，从 `58cb4cd0` 到 `8477ff1d`，提交 P95 为 142.785 → 140.925 ms，列表 P95 为 2.549 → 2.590 ms，Node+Rust 空闲 RSS 峰值为 155,292 → 149,876 KiB，WAL 为 4,152,992 → 4,177,712 字节，强杀到 HTTP 恢复为 1.570 → 1.432 秒。32 次模拟派发对应 32 条唯一消息，强杀后仍通过原 ID 对账。复测没有重启正式服务，证据在 `approval/peer-route-fix/frozen/benchmark-linux.json`。
+
+阶段二 Git 本地保留标签 `core-unify-dual-20261208-8477ff1d` 与只用于留存的分支 `archive/core-unify-dual-20261208-8477ff1d`。只读 `dual-core.bundle` 位于 lihe 的 `~/atest/ra-agent-workspace/core-unify-git-archive-8477ff1d/`。已核对 SHA-256，并在临时 Git 库复原分支、标签和双内核源码。
+
+三台分别在本机 `~/atest/ra-agent-workspace/core-unify-archive-8477ff1d/` 保存 `source.tgz`、一致性的 `core.sqlite`、`ra-core`、systemd 单元及全部 drop-in。各机 `SHA256SUMS` 全部通过，备份数据库均通过 `PRAGMA integrity_check`。快照行数为 lihe 575 Task / 10,905 Operation，NUC 133 / 2,127，sysu 2 / 5,926。
+
+回退使用归档中的提交、匹配的 `ra-core` 与对应机器的 systemd 配置。先用 `sha256sum -c SHA256SUMS` 校验，使用现有切版脚本的停机与在途检查，恢复源码和对应 drop-in，再重载并启动同一用户单元，验收 3939 与 IPC。普通回退继续使用该机现场 SQLite 和 WAL。只有现场账本发生完整性故障时才使用这里的 SQLite 快照。阶段一试切的独立回退记录位于各机 `~/atest/ra-agent-workspace/core-unify-peer-route-retry/`，lihe 在 `lihe/` 子目录。
+
+JS 写路径仍保留。19:25:47（UTC+8）是两台连续七天观察的最早共同起点。若持续健康、零差异且零重复派发，最早在 2026-12-15 19:25:47（UTC+8）达到时间门槛。
+
+### Windows 实机复验
+
+2026-12-08，现有 ra-win 中继以 `feature/ra-peer-tasks` 的 `78030bc0` 提供访问。候选在 Windows x64 独立工作树、隔离用户数据及回环 HTTP 下验证。现有 RA 的工作树、正式中继、配对和账本保持原有部署。候选 `c39250e6` 的产品指纹为 `8acf64bfe2b3014fd0ace532421657353124427e1a9ad3457c20c1a60542d237`，Windows PE SHA-256 为 `bce5797b5af612be117cf6cf72f2aad197d81f3d7161ffce74a0088da87db0e6`。
+
+- `5e0e4b8f` 统一 Windows 本地盘项目路径和作用域，复用现有路径解析守卫，保留 UNC 输入防护。原发送崩溃恢复契约在 Windows 使用 stdio。实际 Rust Windows 测试 3 项通过，覆盖本地路径、强杀中途写事务和原提交记录完整性。
+- `5a7d91ec` 在夹具退出时关闭诊断数据库。`70985c9b` 由 Windows 测试父进程等子进程退出后删除隔离目录，解决 SQLite 仍持有文件句柄时触发的 EBUSY。Linux 和 Windows 的 JS/Rust 共享契约各 148/148，Windows Rust 专项 5/5，双方差分均为 148 项零差异。Linux 另通过 Rust 专项 10/10、`cargo test` 2/2、静态检查和全量回归 879/879。
+- 以 Windows 当前账户实测候选 Node 与 Rust 的继承管道。握手提交与源码一致，拒绝旧 socket 传输，PRAGMA 显示 `journal_mode=wal`、`synchronous=2`、`busy_timeout=1000`。Node 只读连接拒绝写入。强杀子进程后启动代次变化，原数据库正常重新打开。
+- 测试进程沿用 Windows 已有的系统代理，未修改系统设置。真实 Codex 的 MCP 派发走到 COMPLETED，原键重放返回同一 Task 和 Operation。签名 PWA 派发重放返回同一条原生消息。原生取消走到 CANCELLED。派发后强杀 Rust，约 225 ms 恢复握手，原 Task、Operation 和原生消息 ID 一致，任务最终完成。
+- `c39250e6` 在 Codex 核验项目目录后，保留请求中的路径表示，避免 Windows 会话目录的等价写法导致 `binding_mismatch`。真实 Codex 在同一线程完成第二个任务，第二条消息具有独立的原生消息 ID，重放仍命中同一操作。
+- `0d77acd1` 让 Rust 在原生送出延迟确认的审批前记录请求、轮次和命令项。按原 Operation 查询会核验准确的原生命令结果，强杀 Rust 后仍沿原 ID 对账。缺失证据、错误的消息或轮次、以及不同命令项或决定都保留 UNCONFIRMED。历史 UNKNOWN 记录保持原有内容。
+- `58cb4cd0` 处理 Windows Codex 只提供 `cancel` 的审批选项。App Server 按原 `requestId` 和会话回送 `serverRequest/resolved` 后确认拒绝回复，任务单独核验到 CANCELLED。Windows 冻结候选实测原审批 Operation `afcd4dfb-dc03-4578-8ed2-e8885c7ce381` 为 ACCEPTED，按原请求键与回执 ID 查询一致，重复回答返回 `native_approval_not_current`。Windows 契约 148 项差分为 0，Rust 恢复专项 2/2。Cursor 和 Devin 的窗口投影仍无可用会话。
+- 冻结候选 `58cb4cd097837a63eb67e005c848b8f30637ddf7` 的产品 SHA-256 为 `e338f71c47d9e4db11de174f3c2c17e5584cfe2866aaaa8075a2ee711ae551d6`，Windows PE SHA-256 为 `c8f7523fd7ac85f7e75dfee7e5ee0908a4b152a51a8bcbd4e6acdba09f061e2f`。Linux 静态检查、Cargo 2/2、Rust 专项 11/11、回归 880/880 全通过，双内核共享契约各 148/148，差分为 0。回执摘要与构建材料在 `_shots/core-unify/evolution-20261208/approval/final/`。
+
+冻结候选 `58cb4cd0` 在 lihe 使用同一隔离测试口径复测。提交 P95 由 142.480 ms 到 142.785 ms，列表 P95 由 2.623 ms 到 2.549 ms，Node 与 Rust 合计最高空闲 RSS 由 153,820 KiB 到 155,292 KiB。WAL 为 4,152,992 字节，32 次原生模拟发送对应 32 条唯一消息。强杀至 HTTP 恢复为 1.570 秒，按原 ID 对账成功。正式进程 PID 与重启次数在测试期间保持。性能、候选校验清单及 sysu 路径比对在同一 `approval/final/` 证据目录。
+
+### Android 测试客体
+
+按后续授权，rong 用既有 KVM 运行隔离 AVD `ra-phone-qa`。Android 35 x86_64，ADB `emulator-5568`，启用独立的回环 ADB 服务。已核验系统启动、打开设置和回主页。Android 客户端由候选的 Android 源码子树构建，APK SHA-256 为 `20fec0ad3a539342fde5785cd34fe6911ddecab44eec627e03564f8864e955f2`，ADB 安装成功，主 Activity 已前台启动。签名 HTTPS 远控链路尚未验收。此期间 rong 未部署电脑端 RA 中继。
 
 ## JS core 退役条件
 
-扩充后的契约套件在 Rust 上全部通过。lihe 和 NUC 都以 Rust 正式连续运行满 7 天，期间零差异、零重复派发。两项都达成后删除 JS core 的执行路径，保留入口和对外投影。当前 NUC 仍运行 JS，退役条件尚未达成。
+阶段一离线与实机门禁、目标主机 Rust 对齐以及阶段二 Git 归档和各机物理快照校验均须通过。现有退役条件还要求 lihe 和 NUC 都以 Rust 正式运行满 7 天，期间零差异、零重复派发。24 小时采样已独立收尾。达到退役条件后删除 JS core 的写执行路径，保留入口和对外投影。

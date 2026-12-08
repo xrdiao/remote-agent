@@ -2,9 +2,16 @@
 
 ## Core 统一 · 架构收尾阶段一
 
-2026-12-08 16:04（UTC+8），lihe 的 24 小时观察脚本及收尾服务、定时器均已停止，相关定时复查已暂停。16:04 至 16:34 的五次即时采样中，Rust PID 836909、RSS 49,548 KiB、FD 12、WAL 8,804,472 字节与 NRestarts=0 保持稳定。样本范围见 [阶段一收尾](docs/refactor/core-unify.md#阶段一架构收尾)。lihe 的 Fusion 席位修复补丁与正式 e8c98028 完全一致。
+2026-12-08 16:04（UTC+8），lihe 的 24 小时观察脚本及收尾服务、定时器均已停止，相关定时复查已暂停。16:04 至 16:34 的五次即时采样中，Rust PID 836909、RSS 49,548 KiB、FD 12、WAL 8,804,472 字节与 NRestarts=0 保持稳定。样本范围见 [阶段一收尾](docs/refactor/core-unify.md#阶段一架构收尾)。当时 lihe 正式运行包含同一 Fusion 席位修复的 `e8c98028`。
 
-阶段一候选 `11568637` 已完成无 Git 包启动、Windows x64 交叉构建、Linux 双传输契约及 lihe 隔离真实 Codex 冒烟。Windows 实机连接器仍返回内部错误。阶段一门禁完成前，三机正式环境沿用原版本，阶段二备份归档和阶段三 JS 写路径退役均待执行。
+阶段一候选 `58cb4cd0` 的静态检查、Linux 全量回归 880 项、Rust 专项 11 项和 Cargo 2 项通过。Linux 与 Windows 的 JS/Rust 共享契约各 148 项通过，差分为 0。Windows 真实 Codex 拒绝审批已闭合。原审批 Operation 为 ACCEPTED，原生轮次为 CANCELLED，按原键重放与按 ID 查询命中同一回执。Windows 的 MCP/PWA 派发、Codex 同线程续接、原生取消和强杀后原回执恢复证据见 [Windows 实机复验](docs/refactor/core-unify.md#windows-实机复验)。
+
+2026-12-08（UTC+8），三台正式主机已按 lihe 候选源码统一为 Rust `8477ff1d`，产品指纹 `c25108397811f06e74635e108ed117432b4ed3000ad1beb5d85026e7e03cdc02`。NUC 19:23:18 切换，PID 1910730。lihe、sysu 19:25:47 切换，PID 分别 1105097、9099。三台均为 NRestarts=0，3939 健康，二进制为 `~/.local/share/remote-agent/bin/ra-core-8477ff1d`，IPC 确认 WAL、FULL、1000 ms busy timeout。
+
+lihe 和 NUC 双向签名原生任务均已完成并按原键重放。lihe 的 PWA/Fusion 真机复验记录到同一 Codex 轮次和一条消息。NUC 的 Haiku 直连、四项保护摘要均通过。sysu 的旧 125 项本机改动已校验归档，正式工作树使用 lihe 同源代码；签名互控和旧账本校验通过。Windows 在相同候选提交复验了真实 Codex 拒绝审批、共享契约及 Rust 崩溃恢复。
+
+阶段一和二已通过。双内核标签 `core-unify-dual-20261208-8477ff1d` 与备份分支 `archive/core-unify-dual-20261208-8477ff1d` 已归档并从 bundle 复原校验。三机各自在 `~/atest/ra-agent-workspace/core-unify-archive-8477ff1d/` 保留源码、SQLite、二进制及 systemd 配置，SHA-256 与 SQLite 完整性检查通过。JS 写路径仍在，须完成两机连续 7 天零差异、零重复派发的正式运行门禁。详见 [三机对齐与退役前归档](docs/refactor/core-unify.md#8477ff1d-正式对齐与退役前归档)。
+
 
 ## Core 统一 · Fusion 席位修复原生复验
 
